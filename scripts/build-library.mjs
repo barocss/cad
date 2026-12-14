@@ -45,6 +45,9 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-ai-diff', dir: 'packages/barocss-plugin-ai-diff', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-mold-plastics', dir: 'packages/barocss-plugin-mold-plastics', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-convergent-mesh', dir: 'packages/barocss-plugin-convergent-mesh', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-lattice-3mf', dir: 'packages/barocss-plugin-lattice-3mf', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-vcarve-text', dir: 'packages/barocss-plugin-vcarve-text', deps: ['barocss-cad'] },
 ]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));

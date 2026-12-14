@@ -4483,6 +4483,7 @@
             "circleSilhouetteSupport",
             "clearanceOf",
             "combineMassProperties",
+            "compactPointPositions",
             "convexCylinderRimSupport",
             "createPluginCapabilityEnforcer",
             "createWorkerRealmHardeningPrelude",
@@ -4582,6 +4583,7 @@
             "segStart",
             "sketchToWorldCurves",
             "splitBodies",
+            "splitSoup",
             "strictestPluginChannel",
             "sub",
             "surfaceDomain",
@@ -4602,7 +4604,8 @@
             "validatePluginParams",
             "validateSriSha384",
             "validateSurface",
-            "volumeOfSolid"
+            "volumeOfSolid",
+            "weldPoints27"
           ],
           "types": [
             "CadPluginChannel",

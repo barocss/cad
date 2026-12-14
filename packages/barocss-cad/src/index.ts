@@ -458,12 +458,14 @@ export { decimateMesh, type DecimateOptions, type DecimateReport, type DecimateR
 export { meshDistance, type MeshDistance } from './mesh/mesh-distance.js';
 // K2 (D141): the one triangle hierarchy, its ray and nearest-point queries.
 export { triangleBvh, rayHit, nearestDistance2, pointTriangleDistance2, closestPointOnTriangle, type TriangleBvh, type TriangleBvhOptions } from './mesh/triangle-bvh.js';
+/** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 // K3 (D142): the least distance between two meshes' surfaces, exactly, with the closest points.
 export { meshClearance, type MeshClearance, type MeshClearanceOptions } from './mesh/mesh-clearance.js';
 // K4 (D143): the nearest point of a NURBS surface.
 export { closestPointOnSurface, surfaceSeedGrid, surfaceD1Near, type SurfaceClosestPoint, type SurfaceClosestOptions, type SurfaceSeedGrid } from './nurbs/surfaces/surface-closest.js';
 // K5 (D144): section properties of polygons, a symmetric 3 × 3 eigen solver, a mesh's volume.
 export { polygonSectionProperties, symmetricEigen3, symmetricEigen3InPlace, meshVolume, type SectionProperties, type Matrix3, type Vector3 } from './features/section-properties.js';
+/** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 // K6 (D145): a mesh on a voxel grid (inside flags, capped depth) and marching tetrahedra.
 export { voxelInsideFlags, voxelDepth, marchingTetrahedra, voxelNode, VOXEL_CORNERS, VOXEL_TETRAHEDRA, type VoxelField, type VoxelPoint } from './mesh/voxel-field.js';
 // K7b (D147): plain (uncertified) B-spline fitting — interpolation, least squares, the surface tensor, knot removal.
@@ -965,6 +967,7 @@ export {
   type ExplodedTextContourOptions,
   type ExplodedTextContourResult,
 } from './sketch/explode-text.js';
+/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export {
   explodeTextContours,
   extrudeExplodedText,
@@ -1001,6 +1004,7 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './mesh/point-cloud-spatial.js';
+/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export {
   PointCloudImportError,
   unitScaleToMM,
@@ -1121,6 +1125,7 @@ export {
   type ClearanceOptions,
 } from './analysis/assembly-anchors.js';
 
+/** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export {
   evaluateTpmsField,
   generateTpmsLatticeMesh,
@@ -2187,11 +2192,13 @@ export type {
   DifferentiableOptimizationResult,
 } from './analysis/differentiable-brep.js';
 
+/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export {
   meshToBrep,
   applyConvergentMeshFeature,
 } from './features/convergent-mesh-brep.js';
 
+/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export type {
   ScanTriangleMesh,
   ReverseEngineeredPrimitiveKind,
@@ -2229,10 +2236,12 @@ export type {
   SubdToMinimalNurbsResult,
 } from './features/subd-minimal-nurbs.js';
 
+/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export {
   buildEquationSurface3D,
   buildMedialAxisVCarve,
 } from './features/equation-surface-vcarve.js';
+/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 export type {
   EquationSurfaceCoordSystem,
   EquationSurfaceAngleUnit,

@@ -99,6 +99,9 @@ jobs:
             packages/barocss-plugin-plm-streaming/dist
             packages/barocss-plugin-ai-diff/dist
             packages/barocss-plugin-mold-plastics/dist
+            packages/barocss-plugin-convergent-mesh/dist
+            packages/barocss-plugin-lattice-3mf/dist
+            packages/barocss-plugin-vcarve-text/dist
           key: libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-${{ github.sha }}
           restore-keys: |
             libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
@@ -146,6 +149,7 @@ jobs:
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
             "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
             "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
+            "plugin-wave3::pnpm --filter @barocss/plugin-convergent-mesh test && pnpm --filter @barocss/plugin-lattice-3mf test && pnpm --filter @barocss/plugin-vcarve-text test" \
             "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
             "physics::pnpm --filter @barocss/physics test" \
             "viewer::pnpm --filter @barocss/viewer test" \
