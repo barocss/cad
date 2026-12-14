@@ -25,7 +25,7 @@ import {
 import { locateInRegion, regionInteriorPoint, segAt as segAtAny, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { to3 } from '../brep/analytic-surface.js';
+import { normalOut, to3 } from '../brep/analytic-surface.js';
 
 export type ExtendSurfaceMode = 'linear' | 'natural';
 export type ExtendBoundarySide = 'u-min' | 'u-max' | 'v-min' | 'v-max';
@@ -356,12 +356,22 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       const d0 = unit(sub(pts[0], baseP)), d1 = unit(sub(pts[1], baseP));
       const dotD = dot(d0, d1);
       if (dotD > -0.7 && len(sub(d0, d1)) > 1e-4) {
+        // Base miter length on actual arc chord displacement instead of raw arc length `distance` (#3758).
+        const avgChord = 0.5 * (len(sub(pts[0], baseP)) + len(sub(pts[1], baseP)));
         const bis = unit(add(d0, d1));
-        const miterL = distance / Math.max(0.35, dot(bis, d0));
+        const miterL = avgChord / Math.max(0.35, dot(bis, d0));
         tipP = add(baseP, scale(bis, miterL));
-        const mb = unit(add(unit(sub(mids[0], baseP)), unit(sub(mids[1], baseP))));
-        const mDist = len(sub(mids[0], baseP)) / Math.max(0.35, dot(mb, unit(sub(mids[0], baseP))));
-        midP = add(baseP, scale(mb, mDist));
+        const md0 = unit(sub(mids[0], baseP));
+        const md1 = unit(sub(mids[1], baseP));
+        const mbRaw = add(md0, md1);
+        if (len(mbRaw) > 1e-9) {
+          const mb = unit(mbRaw);
+          const avgMidChord = 0.5 * (len(sub(mids[0], baseP)) + len(sub(mids[1], baseP)));
+          const mDist = avgMidChord / Math.max(0.35, dot(mb, md0));
+          midP = add(baseP, scale(mb, mDist));
+        } else {
+          midP = scale(add(mids[0], mids[1]), 0.5);
+        }
       } else {
         tipP = scale(add(pts[0], pts[1]), 0.5);
         midP = scale(add(mids[0], mids[1]), 0.5);
@@ -384,17 +394,20 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     const cEnd = sharedOuterVert.get(prep.vEndId)!;
 
     const trMid = trajectoryAt(prep, 0.5);
-    const useCurvedQuad = mode === 'natural' && (trMid.phi > 1e-4 || endInfo[pi].tr0.phi > 1e-4 || endInfo[pi].tr1.phi > 1e-4);
+    const useCurvedQuad = mode === 'natural' && (trMid.phi > 1e-4 || cStart.phi > 1e-4 || cEnd.phi > 1e-4 || endInfo[pi].tr0.phi > 1e-4 || endInfo[pi].tr1.phi > 1e-4);
 
-    // Side edges: base -> outer corner
-    const makeSideEdge = (baseVid: string, basePt: Point, outer: typeof cStart, trPhi: number) => {
+    // Side edges: base -> outer corner (using outer.phi consistently across shared corners & surface boundary weights, #3758)
+    const sideWeightOf = (outerPhi: number): number =>
+      (!useCurvedQuad || outerPhi <= 1e-5) ? 1 : Math.max(0.5, Math.cos(outerPhi * 0.5));
+
+    const makeSideEdge = (baseVid: string, basePt: Point, outer: typeof cStart) => {
       if (sideEdgesCreated.has(baseVid)) return sideEdgesCreated.get(baseVid)!;
       const eid = `${id}_es_${baseVid}`;
       let curve: Curve;
-      if (!useCurvedQuad || trPhi <= 1e-5) {
+      if (!useCurvedQuad || outer.phi <= 1e-5) {
         curve = lineCurve(eid, basePt, outer.point);
       } else {
-        const w1 = Math.max(0.5, Math.cos(outer.phi * 0.5));
+        const w1 = sideWeightOf(outer.phi);
         curve = {
           kind: 'curve',
           id: eid,
@@ -411,8 +424,8 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       return res;
     };
 
-    const sideStart = makeSideEdge(prep.vStartId, vStartBase, cStart, endInfo[pi].tr0.phi);
-    const sideEnd = makeSideEdge(prep.vEndId, vEndBase, cEnd, endInfo[pi].tr1.phi);
+    const sideStart = makeSideEdge(prep.vStartId, vStartBase, cStart);
+    const sideEnd = makeSideEdge(prep.vEndId, vEndBase, cEnd);
 
     // Preserve exact base curve along seam; fit Q1 & Q2 curves in exact rational basis of baseCurve!
     const baseCps = [...baseC.controlPoints];
@@ -450,13 +463,24 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         weights: baseC.weights.map(w => [w, w]),
       };
     } else {
+      // At u=0 and u=1, use exact midpoints when a corner side edge is linear so degree-2 V matches degree-1 side edge identically.
+      const startMidPt = cStart.phi <= 1e-5 ? scale(add(vStartBase, cStart.point), 0.5) : cStart.mid;
+      const endMidPt = cEnd.phi <= 1e-5 ? scale(add(vEndBase, cEnd.point), 0.5) : cEnd.mid;
       const q1Cps = fitCompanionCurveInRationalBasis(
         baseC,
         uNorm => trajectoryAt(prep, uNorm).q1,
-        cStart.mid,
-        cEnd.mid,
+        startMidPt,
+        endMidPt,
       );
-      const wMid = Math.max(0.5, Math.cos(trMid.phi * 0.5));
+      const m = baseCps.length;
+      const wStart = sideWeightOf(cStart.phi);
+      const wEnd = sideWeightOf(cEnd.phi);
+      const vMidWeights = baseCps.map((_, k) => {
+        if (k === 0) return wStart;
+        if (k === m - 1) return wEnd;
+        const localPhi = trajectoryAt(prep, k / (m - 1)).phi;
+        return localPhi <= 1e-5 ? 1 : Math.max(0.5, Math.cos(localPhi * 0.5));
+      });
       surface = {
         kind: 'surface',
         id: `${id}_s_${pi}`,
@@ -465,7 +489,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
         knotsU: [...baseC.knots],
         knotsV: [0, 0, 0, 1, 1, 1],
         controlPoints: baseCps.map((p, k) => [p, q1Cps[k], q2Cps[k]]),
-        weights: baseC.weights.map(w => [w, w * wMid, w]),
+        weights: baseC.weights.map((w, k) => [w, w * vMidWeights[k], w]),
       };
     }
     validateSurface(surface);
@@ -591,10 +615,25 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     }
   } else {
     if (!options.tool.curves.length) throw new TrimExtendError('INPUT', 'trim tool curve list cannot be empty');
+    const curveTouchTol = Math.max(tol * 25, 1e-3 * scaleSize);
     for (const c of options.tool.curves) {
       const k3 = curve3FromBrepCurve(c, true);
+      const [c0, c1] = curveDomain(c);
+      const curvePts: Point[] = [];
+      for (let k = 0; k <= 12; k++) {
+        curvePts.push(evaluateCurve(c, c0 + ((c1 - c0) * k) / 12));
+      }
       for (const te of targetEntries) {
-        te.face.cuts.push(curve3ToSegment2(te.face, k3, tol));
+        // Only cut target faces that the 3D curve actually touches/crosses (#3758).
+        let minD = Infinity;
+        for (const cp of curvePts) {
+          const hit = closestPointAndNormalOnGFace(te.face, cp, tol);
+          if (hit.dist < minD) minD = hit.dist;
+          if (minD <= curveTouchTol) break;
+        }
+        if (minD <= curveTouchTol) {
+          te.face.cuts.push(curve3ToSegment2(te.face, k3, tol));
+        }
       }
     }
   }
@@ -680,28 +719,33 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     const wantOut = keep === 'outside' || keep === 'positive';
     keptPieces = pieces.filter(p => isInsideToolSolid(p.point3) !== wantOut);
   } else {
-    // Tool is open sheet or curves: classify relative to tool sheet normal or curve loop winding in target domain.
+    // Tool is open sheet or curves: classify relative to nearest tool face local UV normal or curve loop/open side (#3758).
     const tool = options.tool;
     if (tool.kind === 'curves') {
-      const wantIn = keep === 'inside' || keep === 'negative';
-      // Test whether piece interior sits inside projected curve ring in target UV domain (or drop uncut vs inner ring).
-      keptPieces = pieces.filter(p => {
-        const uvs = tool.curves.map(c => curve3ToSegment2(p.face, curve3FromBrepCurve(c, true), tol));
-        const loc = locateInRegion(regionInteriorPoint(p.region) ?? p.key, { outer: uvs, holes: [] }, tol);
-        return wantIn ? loc === 'in' : loc === 'out';
-      });
+      const loopTol = Math.max(tol * 25, 1e-3 * scaleSize);
+      const isClosedCurveLoop = curvesFormClosedLoop(tool.curves, loopTol);
+      if (isClosedCurveLoop) {
+        const wantIn = keep === 'inside' || keep === 'negative';
+        keptPieces = pieces.filter(p => {
+          const uvs = tool.curves.map(c => curve3ToSegment2(p.face, curve3FromBrepCurve(c, true), tol));
+          const loc = locateInRegion(regionInteriorPoint(p.region) ?? p.key, { outer: uvs, holes: [] }, tol);
+          return wantIn ? loc === 'in' : loc === 'out';
+        });
+      } else {
+        // Open cutting curve(s): classify each piece by signed side dot(p - q, N_face x T_curve) relative to closest curve point.
+        const wantPos = keep === 'positive' || keep === 'outside';
+        keptPieces = pieces.filter(p => {
+          const nearest = closestPointAndTangentOnCurves(tool.curves, p.point3);
+          const faceN = normalOut(p.face, p.point3);
+          const sideVec = cross(faceN, nearest.tangent);
+          const side = len(sideVec) > 1e-12 ? dot(sub(p.point3, nearest.point), sideVec) : 1;
+          return wantPos ? side >= 0 : side < 0;
+        });
+      }
     } else {
-      const toolS = toolGFaces[0];
       const wantPos = keep === 'positive' || keep === 'outside';
       keptPieces = pieces.filter(p => {
-        const q = to3(toolS, nurbsNearestOrTo2(toolS, p.point3));
-        const n = cross(
-          sub(to3(toolS, [0.1, 0]), to3(toolS, [0, 0])),
-          sub(to3(toolS, [0, 0.1]), to3(toolS, [0, 0])),
-        );
-        const side = toolS.surf.kind === 'plane'
-          ? dot(sub(p.point3, toolS.surf.o), toolS.surf.n)
-          : len(n) > 1e-12 ? dot(sub(p.point3, q), n) : 1;
+        const side = nearestToolFaceSignedSide(toolGFaces, p.point3, tol);
         return wantPos ? side >= 0 : side < 0;
       });
     }
@@ -723,6 +767,129 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       surfaceArea: piecesSurfaceArea(keptPieces, tol),
     },
   };
+}
+
+function closestPointOnRegionBoundary2D(
+  uv: readonly [number, number],
+  outer: readonly CurveSegment2[],
+): [number, number] {
+  let best: [number, number] = [uv[0], uv[1]];
+  let bestD2 = Infinity;
+  for (const s of outer) {
+    if (s.kind === 'line') {
+      const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1];
+      const l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((uv[0] - s.a[0]) * dx + (uv[1] - s.a[1]) * dy) / l2)) : 0;
+      const qx = s.a[0] + dx * t, qy = s.a[1] + dy * t;
+      const d2 = (uv[0] - qx) ** 2 + (uv[1] - qy) ** 2;
+      if (d2 < bestD2) { bestD2 = d2; best = [qx, qy]; }
+    } else {
+      const steps = 16;
+      for (let k = 0; k <= steps; k++) {
+        const q = segAtAny(s, k / steps);
+        const d2 = (uv[0] - q[0]) ** 2 + (uv[1] - q[1]) ** 2;
+        if (d2 < bestD2) { bestD2 = d2; best = [q[0], q[1]]; }
+      }
+    }
+  }
+  return best;
+}
+
+/** Find closest point on finite GFace patch and exact local outward normal at that UV (#3758). */
+function closestPointAndNormalOnGFace(
+  f: GFace,
+  pt: Point,
+  tol: number,
+): { point: Point; normal: Point; dist: number } {
+  if (f.surf.kind === 'nurbs') {
+    const proj = closestSurfacePointUV(f.surf.S, pt);
+    const uvScaled: [number, number] = [proj.u * f.surf.ku, proj.v * f.surf.kv];
+    let rawU = proj.u, rawV = proj.v;
+    let q = to3(f, uvScaled);
+    if (f.region.outer.length > 0 && locateInRegion(uvScaled, f.region, tol) === 'out') {
+      const clamped = closestPointOnRegionBoundary2D(uvScaled, f.region.outer);
+      rawU = clamped[0] / f.surf.ku;
+      rawV = clamped[1] / f.surf.kv;
+      q = to3(f, clamped);
+    }
+    const faceSense: 'forward' | 'reversed' = (f.surf.sense * f.out) >= 0 ? 'forward' : 'reversed';
+    const n = surfaceFrameAt(f.surf.S, rawU, rawV, faceSense).normal;
+    return { point: q, normal: n, dist: len(sub(pt, q)) };
+  }
+  const uv = nurbsNearestOrTo2(f, pt);
+  const clampedUV = f.region.outer.length > 0 && locateInRegion(uv, f.region, tol) === 'out'
+    ? closestPointOnRegionBoundary2D(uv, f.region.outer)
+    : uv;
+  const q = to3(f, clampedUV);
+  const n = normalOut(f, q);
+  return { point: q, normal: n, dist: len(sub(pt, q)) };
+}
+
+/** Classify `pt` against the nearest finite face across all open-sheet `toolGFaces` using exact local UV normal. */
+function nearestToolFaceSignedSide(toolGFaces: readonly GFace[], pt: Point, tol: number): number {
+  let best = closestPointAndNormalOnGFace(toolGFaces[0], pt, tol);
+  for (let i = 1; i < toolGFaces.length; i++) {
+    const cand = closestPointAndNormalOnGFace(toolGFaces[i], pt, tol);
+    if (cand.dist < best.dist) best = cand;
+  }
+  return dot(sub(pt, best.point), best.normal);
+}
+
+/** Detect whether a set of 3D trim curves forms a closed loop (no open degree-1 endpoints). */
+function curvesFormClosedLoop(curves: readonly Curve[], linkTol: number): boolean {
+  if (!curves.length) return false;
+  const ends: Point[] = [];
+  for (const c of curves) {
+    const [t0, t1] = curveDomain(c);
+    ends.push(evaluateCurve(c, t0), evaluateCurve(c, t1));
+  }
+  if (curves.length === 1) {
+    return len(sub(ends[0], ends[1])) <= linkTol;
+  }
+  // Every curve endpoint must match at least one other endpoint within linkTol (even degree >= 2).
+  for (let i = 0; i < ends.length; i++) {
+    let matches = 0;
+    for (let j = 0; j < ends.length; j++) {
+      if (i !== j && len(sub(ends[i], ends[j])) <= linkTol) matches++;
+    }
+    if (matches === 0) return false;
+  }
+  return true;
+}
+
+/** Find closest point and unit tangent on a set of 3D curves for open-curve signed trim classification. */
+function closestPointAndTangentOnCurves(
+  curves: readonly Curve[],
+  pt: Point,
+): { point: Point; tangent: Point; dist: number } {
+  let bestC = curves[0];
+  let bestT = curveDomain(curves[0])[0];
+  let bestD = Infinity;
+  const samples = 32;
+  for (const c of curves) {
+    const [t0, t1] = curveDomain(c);
+    for (let k = 0; k <= samples; k++) {
+      const t = t0 + ((t1 - t0) * k) / samples;
+      const d = len(sub(pt, evaluateCurve(c, t)));
+      if (d < bestD) { bestD = d; bestC = c; bestT = t; }
+    }
+  }
+  // Local ternary refinement around bestT for accurate curve point & tangent.
+  const [t0, t1] = curveDomain(bestC);
+  let lo = Math.max(t0, bestT - (t1 - t0) / samples);
+  let hi = Math.min(t1, bestT + (t1 - t0) / samples);
+  for (let it = 0; it < 20; it++) {
+    const m1 = lo + (hi - lo) / 3;
+    const m2 = hi - (hi - lo) / 3;
+    const d1 = len(sub(pt, evaluateCurve(bestC, m1)));
+    const d2 = len(sub(pt, evaluateCurve(bestC, m2)));
+    if (d1 < d2) hi = m2;
+    else lo = m1;
+  }
+  const tFinal = 0.5 * (lo + hi);
+  const q = evaluateCurve(bestC, tFinal);
+  const T = curveTangentAt(bestC, tFinal);
+  return { point: q, tangent: T, dist: len(sub(pt, q)) };
 }
 
 function nurbsNearestOrTo2(f: GFace, pt: Point): [number, number] {
