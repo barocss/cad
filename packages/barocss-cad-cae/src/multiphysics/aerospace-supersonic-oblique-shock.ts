@@ -67,12 +67,14 @@ export function evaluateThetaBetaM(mach1: number, betaRad: number, gamma = 1.4):
  * Evaluates the exact Prandtl-Meyer function nu(M) in degrees for supersonic Mach >= 1.
  */
 export function computePrandtlMeyerAngleDeg(mach: number, gamma = 1.4): number {
-  if (mach < 1.0 || gamma <= 1.0) {
-    throw new Error('Prandtl-Meyer function requires Mach >= 1.0 and gamma > 1.0');
+  if (!Number.isFinite(mach) || mach < 1.0 || !Number.isFinite(gamma) || gamma <= 1.0) {
+    throw new Error('Prandtl-Meyer function requires finite Mach >= 1.0 and finite gamma > 1.0');
   }
-  const m2m1 = mach * mach - 1;
+  const rootM2m1 = mach > 1e8
+    ? mach * Math.sqrt(1 - (1 / mach) * (1 / mach))
+    : Math.sqrt(mach * mach - 1);
   const c = Math.sqrt((gamma + 1) / (gamma - 1));
-  const nuRad = c * Math.atan(Math.sqrt(m2m1 / (c * c))) - Math.atan(Math.sqrt(m2m1));
+  const nuRad = c * Math.atan(rootM2m1 / c) - Math.atan(rootM2m1);
   return nuRad * RAD2DEG;
 }
 
@@ -84,21 +86,47 @@ export function solvePrandtlMeyerExpansion(
   turnAngleDeg: number,
   gamma = 1.4
 ): PrandtlMeyerExpansionResult {
-  if (upstreamMach < 1.0 || turnAngleDeg < 0 || gamma <= 1.0) {
-    throw new Error('Requires upstreamMach >= 1.0, turnAngleDeg >= 0, and gamma > 1.0');
+  if (
+    !Number.isFinite(upstreamMach) || upstreamMach < 1.0
+    || !Number.isFinite(turnAngleDeg) || turnAngleDeg < 0
+    || !Number.isFinite(gamma) || gamma <= 1.0
+  ) {
+    throw new Error('Requires finite upstreamMach >= 1.0, turnAngleDeg >= 0, and gamma > 1.0');
   }
   const nu1Deg = computePrandtlMeyerAngleDeg(upstreamMach, gamma);
+  if (turnAngleDeg === 0) {
+    return {
+      upstreamMach,
+      expansionTurnAngleDeg: 0,
+      upstreamPrandtlMeyerDeg: nu1Deg,
+      downstreamPrandtlMeyerDeg: nu1Deg,
+      downstreamMach: upstreamMach,
+      staticPressureRatioP2OverP1: 1,
+      staticTemperatureRatioT2OverT1: 1,
+    };
+  }
+
   const nuMaxDeg = (Math.sqrt((gamma + 1) / (gamma - 1)) - 1) * 90;
   const nu2Deg = nu1Deg + turnAngleDeg;
-  if (nu2Deg >= nuMaxDeg) {
+  if (!Number.isFinite(nu2Deg) || nu2Deg >= nuMaxDeg) {
     throw new Error('Expansion turn exceeds maximum theoretical Prandtl-Meyer vacuum turning angle');
   }
 
-  // Invert nu(M2) = nu2Deg via monotonic bisection
+  // Invert nu(M2) = nu2Deg via bounded bracket expansion + monotonic bisection (#3821)
+  const MAX_MACH_CAP = 1e9;
+  const MAX_BRACKET_STEPS = 64;
   let lo = upstreamMach;
   let hi = Math.max(20, upstreamMach * 2);
+  if (hi > MAX_MACH_CAP) hi = Math.max(lo, MAX_MACH_CAP);
+  let bracketSteps = 0;
   while (computePrandtlMeyerAngleDeg(hi, gamma) < nu2Deg) {
-    hi *= 2;
+    if (hi >= MAX_MACH_CAP || bracketSteps >= MAX_BRACKET_STEPS) {
+      throw new Error(
+        'Expansion turn reaches or is numerically indistinguishable from the Prandtl-Meyer vacuum limit',
+      );
+    }
+    hi = Math.min(MAX_MACH_CAP, hi * 2);
+    bracketSteps += 1;
   }
   for (let i = 0; i < 80; i++) {
     const mid = 0.5 * (lo + hi);
@@ -109,6 +137,9 @@ export function solvePrandtlMeyerExpansion(
     }
   }
   const m2 = 0.5 * (lo + hi);
+  if (!Number.isFinite(m2)) {
+    throw new Error('Prandtl-Meyer expansion failed to converge to a finite downstream Mach number');
+  }
   const tRatio = (1 + 0.5 * (gamma - 1) * upstreamMach * upstreamMach) / (1 + 0.5 * (gamma - 1) * m2 * m2);
   const pRatio = Math.pow(tRatio, gamma / (gamma - 1));
 
@@ -131,8 +162,12 @@ export function analyzeSupersonicObliqueShock(
   input: ObliqueShockInput
 ): ObliqueShockResult {
   const { upstreamMach: m1, deflectionAngleDeg: thetaDeg, gamma = 1.4 } = input;
-  if (m1 <= 1.0 || thetaDeg <= 0 || thetaDeg >= 90 || gamma <= 1.0) {
-    throw new Error('Requires supersonic Mach M_1 > 1.0, deflection angle in (0, 90) deg, and gamma > 1.0');
+  if (
+    !Number.isFinite(m1) || m1 <= 1.0
+    || !Number.isFinite(thetaDeg) || thetaDeg <= 0 || thetaDeg >= 90
+    || !Number.isFinite(gamma) || gamma <= 1.0
+  ) {
+    throw new Error('Requires finite supersonic Mach M_1 > 1.0, deflection angle in (0, 90) deg, and gamma > 1.0');
   }
 
   const muRad = Math.asin(1 / m1);

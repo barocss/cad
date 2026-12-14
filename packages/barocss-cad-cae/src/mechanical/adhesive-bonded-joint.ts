@@ -109,6 +109,10 @@ export function analyzeAdhesiveLapJoint(
   const a2 = input.adherend2 ?? input.adherend1;
   const adh = input.adhesive;
 
+  if (input.jointKind !== 'single-lap' && input.jointKind !== 'double-lap') {
+    throw new Error(`jointKind must be 'single-lap' or 'double-lap' (got ${String(input.jointKind)})`);
+  }
+
   assertPositive(a1.modulusMPa, 'adherend1.modulusMPa');
   assertPositive(a1.thicknessMM, 'adherend1.thicknessMM');
   assertPositive(a2.modulusMPa, 'adherend2.modulusMPa');
@@ -121,6 +125,23 @@ export function analyzeAdhesiveLapJoint(
   assertPositive(input.overlapLengthMM, 'overlapLengthMM');
   assertPositive(input.bondWidthMM, 'bondWidthMM');
   assertPositive(input.appliedLoadN, 'appliedLoadN');
+
+  const nu1 = a1.poissonRatio ?? 0.33;
+  if (!Number.isFinite(nu1) || !(nu1 > -1 && nu1 < 0.5)) {
+    throw new Error(`adherend1.poissonRatio must be finite in (-1, 0.5) (got ${nu1})`);
+  }
+  if (input.adherend2?.poissonRatio !== undefined) {
+    const nu2 = input.adherend2.poissonRatio;
+    if (!Number.isFinite(nu2) || !(nu2 > -1 && nu2 < 0.5)) {
+      throw new Error(`adherend2.poissonRatio must be finite in (-1, 0.5) (got ${nu2})`);
+    }
+  }
+  if (a1.yieldStrengthMPa !== undefined) {
+    assertPositive(a1.yieldStrengthMPa, 'adherend1.yieldStrengthMPa');
+  }
+  if (input.adherend2?.yieldStrengthMPa !== undefined) {
+    assertPositive(input.adherend2.yieldStrengthMPa, 'adherend2.yieldStrengthMPa');
+  }
 
   const nStations = input.profileStations ?? 21;
   if (!Number.isInteger(nStations) || nStations < 3) {
@@ -185,7 +206,6 @@ export function analyzeAdhesiveLapJoint(
   // Goland-Reissner eccentric bending moment factor k and peak peel stress (single-lap only)
   let golandReissnerBendingFactorK = 0;
   let peakPeelStressMPa = 0;
-  const nu1 = a1.poissonRatio ?? 0.33;
   const tRef = Math.min(a1.thicknessMM, a2.thicknessMM);
   const eRef = Math.min(a1.modulusMPa, a2.modulusMPa);
 
@@ -246,6 +266,16 @@ export function analyzeAdhesiveLapJoint(
   const fullyPlasticPerPlane = L * adh.shearStrengthMPa;
   const ultPerPlane = Math.min(hsLongOverlapPerPlane, fullyPlasticPerPlane);
   const hartSmithUltimateLoadN = (isDouble ? 2 : 1) * b * ultPerPlane;
+
+  if (!Number.isFinite(peakShear) || peakShear <= 0) {
+    throw new Error(`Computed invalid peakVolkersenShearMPa (${peakShear})`);
+  }
+  if (!Number.isFinite(peakPeelStressMPa) || peakPeelStressMPa < 0) {
+    throw new Error(`Computed invalid peakPeelStressMPa (${peakPeelStressMPa})`);
+  }
+  if (!Number.isFinite(peakAdherendStressMPa) || peakAdherendStressMPa <= 0) {
+    throw new Error(`Computed invalid peakAdherendStressMPa (${peakAdherendStressMPa})`);
+  }
 
   const elasticShearSafetyFactor = adh.shearStrengthMPa / peakShear;
   const peelSafetyFactor =
