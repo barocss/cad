@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  registerFrameEndpointBeadHooks,
+  registerKernelPartOperation,
+  registerSheetFlatPatternProvider,
+} from '../dist/plugin/index.js';
+import {
   brepFromPrismatic,
   checkOutput,
   evaluateCadPart,
@@ -60,4 +65,83 @@ test('PartOperationRegistry registers, evaluates, and disposes custom domain ope
 
   assert.equal(hasPartOperation(kind), false);
   assert.equal(unregisterPartOperation(kind), false);
+});
+
+test('part-registry enforces low-level ownerId protection on replace and unregister', () => {
+  const kind = 'test-owned-op-r4';
+  const h1 = () => () => ({ kind: 'solid', breps: [] });
+  const h2 = () => () => ({ kind: 'solid', breps: [] });
+  const dispose = registerPartOperation(kind, h1, { domain: 'plugin-a', ownerId: 'plugin-a' });
+  try {
+    // Unowned or foreign-owner replace MUST be rejected even with { replace: true }!
+    assert.throws(
+      () => registerPartOperation(kind, h2, { replace: true }),
+      /owned by "plugin-a"/,
+    );
+    assert.throws(
+      () => registerPartOperation(kind, h2, { replace: true, ownerId: 'plugin-b' }),
+      /owned by "plugin-a"/,
+    );
+    // Unowned or foreign-owner unregister MUST be rejected!
+    assert.throws(
+      () => unregisterPartOperation(kind),
+      /owned by "plugin-a"/,
+    );
+    assert.throws(
+      () => unregisterPartOperation(kind, { ownerId: 'plugin-b' }),
+      /owned by "plugin-a"/,
+    );
+    assert.equal(hasPartOperation(kind), true);
+
+    // Same ownerId can cleanly replace and unregister.
+    const dispose2 = registerPartOperation(kind, h2, { domain: 'plugin-a', ownerId: 'plugin-a', replace: true });
+    assert.equal(unregisterPartOperation(kind, { ownerId: 'plugin-a' }), true);
+    assert.equal(hasPartOperation(kind), false);
+    dispose2();
+  } finally {
+    dispose();
+  }
+});
+
+test('part-registry freezes kernel hook registrations against runtime overwrite (#3642)', () => {
+  const kHandler1 = () => () => ({ kind: 'solid', breps: [] });
+  const kHandler2 = () => () => ({ kind: 'solid', breps: [] });
+  registerKernelPartOperation(['test-kernel-hook-3642'], kHandler1);
+  registerKernelPartOperation(['test-kernel-hook-3642'], kHandler1);
+  assert.throws(
+    () => registerKernelPartOperation(['test-kernel-hook-3642'], kHandler2),
+    /already registered and immutable/,
+  );
+
+  const frameHooks1 = {
+    isEndpointBead: () => false,
+    endpointContext: () => ({}),
+    planEndpointBeads: () => new Map(),
+  };
+  const frameHooks2 = {
+    isEndpointBead: () => false,
+    endpointContext: () => ({}),
+    planEndpointBeads: () => new Map(),
+  };
+  registerFrameEndpointBeadHooks(frameHooks1);
+  registerFrameEndpointBeadHooks({ ...frameHooks1 });
+  assert.throws(
+    () => registerFrameEndpointBeadHooks(frameHooks2),
+    /already registered and immutable/,
+  );
+
+  const sheetProvider1 = {
+    flatPattern: () => { throw new Error('stub'); },
+    isFlatPatternError: () => false,
+  };
+  const sheetProvider2 = {
+    flatPattern: () => { throw new Error('stub'); },
+    isFlatPatternError: () => false,
+  };
+  registerSheetFlatPatternProvider(sheetProvider1);
+  registerSheetFlatPatternProvider({ ...sheetProvider1 });
+  assert.throws(
+    () => registerSheetFlatPatternProvider(sheetProvider2),
+    /already registered and immutable/,
+  );
 });

@@ -167,7 +167,7 @@ export function attachViewerKeyboardControls(
   let disposed = false;
   const keydown = (event: KeyboardEvent): void => {
     if (disposed || host.isDisposed() || event.target !== canvas || event.repeat || event.isComposing
-      || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key !== 'f' && event.key !== 'F' && event.key !== 'Escape') return;
     try {
       if (event.key === 'Escape') host.selectGeometry(null);

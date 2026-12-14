@@ -800,6 +800,7 @@ function registerPluginInternal(
       const sameOwnerReplace = Boolean(existingOp && (existingOp.domain === id || existingOp.domain === op.domain));
       const regOpts: RegisterPartOperationOptions = {
         domain: op.domain,
+        ownerId: id,
         hostUi: op.hostUi,
         ...(sameOwnerReplace ? { replace: true } : {}),
       };
@@ -995,6 +996,7 @@ export function defineCadPlugin(definition: CadPluginDefinition): DefinedCadPlug
           }
           const safeOpts: RegisterPartOperationOptions = {
             domain,
+            ownerId: id,
             hostUi,
             ...(existingOp ? { replace: true } : {}),
           };

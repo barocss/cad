@@ -311,7 +311,7 @@ export class CadPluginHostV3 {
           const existing = getPartOperation(nodeSpec.kind);
           if (!existing || existing.handler !== nodeSpec.evaluate) {
             addedDisposers.push(
-              registerPartOperation(nodeSpec.kind, nodeSpec.evaluate, { domain: rec.plugin.id, replace: false }),
+              registerPartOperation(nodeSpec.kind, nodeSpec.evaluate, { domain: rec.plugin.id, ownerId: rec.plugin.id, replace: false }),
             );
           }
         }
