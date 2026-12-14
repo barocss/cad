@@ -15,10 +15,10 @@
  * 5. **100% Tool Surface Parity with `stdio` Mode** (routes directly into `createMcpDispatcher`).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { tmpdir, userInfo } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import {
   createMcpDispatcher,
   type JsonRpcRequest,
@@ -30,6 +30,8 @@ import { writeAtomicBytes } from './refusal.ts';
 export const SESSION_DESCRIPTOR_SCHEMA = 'barocss-cad-session' as const;
 export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB
 export const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+export const MAX_SESSIONS = 64;
+export const MAX_FIFO_QUEUE_DEPTH = 64;
 
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
 const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -47,6 +49,12 @@ export interface WarmSessionServerOptions extends McpOptions {
   readonly idleTtlMs?: number;
   /** Maximum JSON request body size in bytes (default 4 MiB). */
   readonly maxBodyBytes?: number;
+  /** Maximum concurrent tracked MCP client sessions (default `MAX_SESSIONS = 64`). */
+  readonly maxSessions?: number;
+  /** Maximum pending FIFO request queue depth before returning `503` backpressure (default `MAX_FIFO_QUEUE_DEPTH = 64`). */
+  readonly maxFifoQueueDepth?: number;
+  /** Optional pre-built `McpDispatcher` instance (defaults to creating one via `createMcpDispatcher`). */
+  readonly dispatcher?: McpDispatcher;
 }
 
 export interface SessionDescriptor {
@@ -88,8 +96,64 @@ interface ClientSessionEntry {
   lastAccessAt: number;
 }
 
+function isRegularNonSymlinkFile(absPath: string): boolean {
+  try {
+    const st = lstatSync(absPath);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+/** Returns the user-private (`0o700`) runtime directory for warm session descriptors (#3656). */
+export function defaultSessionRuntimeDir(): string {
+  const xdg = process.env.XDG_RUNTIME_DIR?.trim();
+  if (xdg) {
+    return join(resolve(xdg), 'barocss-cad');
+  }
+  const uidPart =
+    typeof process.getuid === 'function'
+      ? `uid-${process.getuid()}`
+      : `user-${(userInfo().username || 'local').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  return join(tmpdir(), `barocss-cad-${uidPart}`);
+}
+
 export function defaultSessionDescriptorPath(): string {
-  return join(tmpdir(), 'barocss-cad-session.json');
+  return join(defaultSessionRuntimeDir(), 'session.json');
+}
+
+function ensurePrivateSessionParentDir(descriptorPath: string): void {
+  const parentDir = dirname(descriptorPath);
+  const privateDir = resolve(defaultSessionRuntimeDir());
+  const isPrivateRuntimeDir = resolve(parentDir) === privateDir;
+  if (existsSync(parentDir)) {
+    const st = lstatSync(parentDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new RangeError(`Session descriptor directory "${parentDir}" must be a real directory, not a symlink.`);
+    }
+    if (isPrivateRuntimeDir) {
+      try { chmodSync(parentDir, 0o700); } catch { /* ignore on platforms without POSIX chmod */ }
+    }
+    return;
+  }
+  mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  if (isPrivateRuntimeDir) {
+    try { chmodSync(parentDir, 0o700); } catch { /* ignore on platforms without POSIX chmod */ }
+  }
+}
+
+/** Validates that a persisted session descriptor URL uses `http:` strictly on a loopback host (#3656). */
+export function isAllowedLoopbackSessionUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    if (parsed.search !== '' || parsed.hash !== '') return false;
+    return LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 export function isLoopbackBindHost(host: string): boolean {
@@ -239,9 +303,11 @@ export async function startWarmMcpHttpSession(
     : randomBytes(32).toString('hex');
   const idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? MAX_SESSIONS));
+  const maxFifoQueueDepth = Math.max(1, Math.floor(options.maxFifoQueueDepth ?? MAX_FIFO_QUEUE_DEPTH));
   const descriptorPath = options.descriptorPath ? resolve(options.descriptorPath) : null;
 
-  const dispatcher: McpDispatcher = await createMcpDispatcher(options);
+  const dispatcher: McpDispatcher = options.dispatcher ?? await createMcpDispatcher(options);
   const rootSessionId = `ms_${randomBytes(8).toString('hex')}`;
   const startedAt = new Date().toISOString();
   const startedAtMs = Date.now();
@@ -402,8 +468,24 @@ export async function startWarmMcpHttpSession(
             activeSessionId = headerSessionId;
             sessions.get(headerSessionId)!.lastAccessAt = Date.now();
           } else {
-            activeSessionId = `ms_${randomBytes(8).toString('hex')}`;
             const now = Date.now();
+            pruneExpiredSessions(now);
+            if (sessions.size >= maxSessions) {
+              sendJsonResponse(
+                res,
+                503,
+                {
+                  ok: false,
+                  refusal: {
+                    code: 'SESSION_LIMIT_EXCEEDED',
+                    message: `Warm session limit reached (${sessions.size}/${maxSessions}). Detach or wait for idle sessions to expire.`,
+                  },
+                },
+                { 'Retry-After': '1' },
+              );
+              return;
+            }
+            activeSessionId = `ms_${randomBytes(8).toString('hex')}`;
             sessions.set(activeSessionId, { id: activeSessionId, createdAt: now, lastAccessAt: now });
           }
         } else if (headerSessionId) {
@@ -424,6 +506,22 @@ export async function startWarmMcpHttpSession(
         } else {
           activeSessionId = rootSessionId;
           sessions.get(rootSessionId)!.lastAccessAt = Date.now();
+        }
+
+        if (queueDepth >= maxFifoQueueDepth) {
+          sendJsonResponse(
+            res,
+            503,
+            {
+              ok: false,
+              refusal: {
+                code: 'FIFO_QUEUE_OVERLOADED',
+                message: `Warm session FIFO queue depth limit reached (${queueDepth}/${maxFifoQueueDepth}). Retry shortly.`,
+              },
+            },
+            { 'Retry-After': '1' },
+          );
+          return;
         }
 
         // Strict FIFO serialization of all operations on the shared in-RAM document
@@ -547,10 +645,10 @@ export async function startWarmMcpHttpSession(
       server.close(() => resolveClose());
     });
     dispatcher.dispose();
-    if (descriptorPath && existsSync(descriptorPath)) {
+    if (descriptorPath && isRegularNonSymlinkFile(descriptorPath)) {
       try {
         const raw = JSON.parse(readFileSync(descriptorPath, 'utf8')) as { sessionId?: unknown };
-        if (raw.sessionId === rootSessionId) {
+        if (raw.sessionId === rootSessionId && isRegularNonSymlinkFile(descriptorPath)) {
           unlinkSync(descriptorPath);
         }
       } catch {
@@ -574,6 +672,7 @@ export async function startWarmMcpHttpSession(
   const mcpUrl = `${url}/mcp`;
 
   if (descriptorPath) {
+    ensurePrivateSessionParentDir(descriptorPath);
     const state = dispatcher.getSessionState();
     const descriptor: SessionDescriptor = {
       schema: SESSION_DESCRIPTOR_SCHEMA,
@@ -611,18 +710,22 @@ export async function startWarmMcpHttpSession(
   };
 }
 
-/** Read a persisted session daemon descriptor from disk if present and valid. */
+/** Read a persisted session daemon descriptor from disk if present, regular non-symlink, and loopback-only. */
 export function readSessionDescriptor(descriptorPath = defaultSessionDescriptorPath()): SessionDescriptor | null {
   const abs = resolve(descriptorPath);
-  if (!existsSync(abs)) return null;
+  if (!isRegularNonSymlinkFile(abs)) return null;
   try {
     const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Partial<SessionDescriptor>;
     if (
       parsed.schema === SESSION_DESCRIPTOR_SCHEMA &&
       parsed.schemaVersion === 1 &&
       typeof parsed.url === 'string' &&
+      isAllowedLoopbackSessionUrl(parsed.url) &&
+      (parsed.mcpUrl === undefined || isAllowedLoopbackSessionUrl(parsed.mcpUrl)) &&
       typeof parsed.token === 'string' &&
-      typeof parsed.sessionId === 'string'
+      parsed.token.length > 0 &&
+      typeof parsed.sessionId === 'string' &&
+      parsed.sessionId.length > 0
     ) {
       return parsed as SessionDescriptor;
     }
@@ -672,8 +775,13 @@ export async function stopWarmSessionDaemon(
     }
     return { ok: false, stopped: false, message: `Shutdown request returned HTTP ${res.status}.` };
   } catch (err) {
-    // Stale descriptor pointing to a dead process: clean it up safely.
-    try { unlinkSync(resolve(descriptorPath)); } catch { /* ignore */ }
+    // Stale descriptor pointing to a dead process: clean it up safely (never unlink symlinks).
+    const abs = resolve(descriptorPath);
+    try {
+      if (isRegularNonSymlinkFile(abs)) {
+        unlinkSync(abs);
+      }
+    } catch { /* ignore */ }
     return {
       ok: true,
       stopped: false,
