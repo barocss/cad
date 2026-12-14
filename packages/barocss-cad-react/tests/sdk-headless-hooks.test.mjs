@@ -190,3 +190,186 @@ test('useCadMeasure computes 3D distance, delta, midpoint, and unit formatting w
   assert.equal(measureApi.pointA, null);
   assert.equal(measureApi.pointB, null);
 });
+
+test('#3833: useCadMeasure safely normalizes negative, >20, fractional, and non-finite precision without RangeError', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const { useCadMeasure } = sdk;
+  let measureApi;
+
+  function Harness({ precision }) {
+    measureApi = useCadMeasure({ precision });
+    return h('div', null, measureApi.result?.formatted ?? 'none');
+  }
+
+  const m = mount(t);
+  await m.render(h(Harness, { precision: -1 }));
+  await React.act(async () => {
+    measureApi.pickPoint({ pointMM: [0, 0, 0] });
+    measureApi.pickPoint({ pointMM: [10, 0, 0] });
+  });
+  assert.equal(measureApi.result?.distanceMM, 10);
+  assert.equal(measureApi.result?.formatted, '10 mm');
+
+  for (const [precision, expected] of [
+    [-100, '10 mm'],
+    [0, '10 mm'],
+    [2.9, '10.00 mm'],
+    [25, `${(10).toFixed(20)} mm`],
+    [101, `${(10).toFixed(20)} mm`],
+    [Number.NaN, '10.000 mm'],
+    [Number.POSITIVE_INFINITY, '10.000 mm'],
+    [Number.NEGATIVE_INFINITY, '10.000 mm'],
+    [undefined, '10.000 mm'],
+  ]) {
+    await m.render(h(Harness, { precision }));
+    assert.equal(
+      measureApi.result?.formatted,
+      expected,
+      `precision=${String(precision)} formatted=${measureApi.result?.formatted} vs ${expected}`,
+    );
+  }
+});
+
+test('#3833: useCadParameters synchronizes defaults across document swaps and never re-injects stale keys on resetAll/reset', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const { useCadDocument, useCadParameters } = sdk;
+  let docApi;
+  let paramsApi;
+
+  const partA = {
+    schemaVersion: 1,
+    parameters: { width: 10, depth: 20 },
+    features: [{ id: 'partA_box', kind: 'box' }],
+  };
+  const partB = {
+    schemaVersion: 1,
+    parameters: { radius: 5 },
+    features: [{ id: 'partB_cyl', kind: 'cylinder' }],
+  };
+  const partC = {
+    schemaVersion: 1,
+    parameters: { radius: 18, height: 42 },
+    features: [{ id: 'partC_boss', kind: 'extrude' }],
+  };
+
+  function Harness() {
+    docApi = useCadDocument(partA, { autoEvaluate: false });
+    paramsApi = useCadParameters(docApi);
+    return h('div', null, JSON.stringify(paramsApi.values));
+  }
+
+  const m = mount(t);
+  await m.render(h(React.StrictMode, null, h(Harness)));
+  assert.deepEqual(paramsApi.values, { width: 10, depth: 20 });
+  assert.equal(paramsApi.hasChanges, false);
+
+  // Edit Part A then swap to disjoint Part B via doc.reset(partB)
+  await React.act(async () => {
+    paramsApi.set('width', 35);
+  });
+  assert.equal(paramsApi.hasChanges, true);
+
+  await React.act(async () => {
+    docApi.reset(partB);
+  });
+  assert.deepEqual(paramsApi.values, { radius: 5 });
+  assert.equal(paramsApi.hasChanges, false);
+  assert.deepEqual(paramsApi.entries.map(e => [e.name, e.value, e.defaultValue, e.dirty]), [
+    ['radius', 5, 5, false],
+  ]);
+
+  // Edit Part B, call stale reset('width') and resetAll(): Part B MUST NOT be polluted with old Part A keys!
+  await React.act(async () => {
+    paramsApi.set('radius', 12);
+  });
+  assert.equal(paramsApi.values.radius, 12);
+  assert.equal(paramsApi.hasChanges, true);
+
+  await React.act(async () => {
+    paramsApi.reset('width');
+  });
+  assert.equal('width' in docApi.document.parameters, false);
+  assert.equal('depth' in docApi.document.parameters, false);
+
+  await React.act(async () => {
+    paramsApi.resetAll();
+  });
+  assert.deepEqual(docApi.document.parameters, { radius: 5 });
+  assert.equal(paramsApi.hasChanges, false);
+
+  // Swap from Part B to distinct Part C sharing key name 'radius' with a new baseline value (18)
+  await React.act(async () => {
+    paramsApi.set('radius', 9);
+  });
+  await React.act(async () => {
+    docApi.reset(partC);
+  });
+  assert.deepEqual(paramsApi.values, { radius: 18, height: 42 });
+  assert.equal(paramsApi.hasChanges, false);
+
+  await React.act(async () => {
+    paramsApi.set('radius', 24);
+  });
+  assert.equal(paramsApi.hasChanges, true);
+  await React.act(async () => {
+    paramsApi.resetAll();
+  });
+  assert.deepEqual(docApi.document.parameters, { radius: 18, height: 42 });
+  assert.equal(paramsApi.hasChanges, false);
+});
+
+test('#3833: useCadParameters normalizes inverted min > max bounds and ignores non-finite defaultValue', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const { useCadDocument, useCadParameters } = sdk;
+  let paramsApi;
+
+  const initialDoc = {
+    schemaVersion: 1,
+    parameters: { width: 50, fillet: 4 },
+    features: [],
+  };
+  const defs = [
+    { name: 'width', label: 'Width', min: 100, max: 10, defaultValue: Number.NaN },
+    { name: 'fillet', label: 'Fillet', min: 10, max: 2 },
+  ];
+
+  function Harness() {
+    const doc = useCadDocument(initialDoc, { autoEvaluate: false });
+    paramsApi = useCadParameters(doc, defs);
+    return h('div', null, `${paramsApi.values.width},${paramsApi.values.fillet}`);
+  }
+
+  const m = mount(t);
+  await m.render(h(Harness));
+  assert.equal(paramsApi.entries[0].min, 10);
+  assert.equal(paramsApi.entries[0].max, 100);
+  assert.equal(paramsApi.entries[0].defaultValue, 50);
+  assert.equal(paramsApi.entries[0].dirty, false);
+  assert.equal(paramsApi.entries[1].min, 2);
+  assert.equal(paramsApi.entries[1].max, 10);
+
+  // Mid-range value stays intact; out-of-range values clamp to [10, 100] and [2, 10]
+  await React.act(async () => {
+    paramsApi.set('width', 65);
+    paramsApi.set('fillet', 0.5);
+  });
+  assert.equal(paramsApi.values.width, 65);
+  assert.equal(paramsApi.values.fillet, 2);
+
+  await React.act(async () => {
+    paramsApi.setMany({ width: 5, fillet: 99 });
+  });
+  assert.equal(paramsApi.values.width, 10);
+  assert.equal(paramsApi.values.fillet, 10);
+
+  await React.act(async () => {
+    paramsApi.set('width', 250);
+  });
+  assert.equal(paramsApi.values.width, 100);
+
+  await React.act(async () => {
+    paramsApi.resetAll();
+  });
+  assert.deepEqual(paramsApi.values, { width: 50, fillet: 4 });
+  assert.equal(paramsApi.hasChanges, false);
+});
