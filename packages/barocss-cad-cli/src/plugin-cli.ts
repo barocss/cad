@@ -12,18 +12,20 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PLUGIN_STATIC_SCAN_DISCLAIMER,
   PLUGIN_STATIC_SCAN_MODE,
   createWorkerRealmHardeningPrelude,
   extractAllowedFetchOrigins,
 } from '@barocss/cad/plugin';
+import { isAllowedLoopbackHostHeader, isAllowedLoopbackOriginHeader } from './mcpHttpSession.ts';
+import { writeAtomicBytes } from './refusal.ts';
 
 // ── Frozen Policy Constants ──
 
@@ -432,18 +434,61 @@ export function scanPluginSourceSecurity(
   return issues;
 }
 
+const ALLOWED_PLUGIN_DEV_STUDIO_ORIGINS: ReadonlySet<string> = new Set([
+  'https://cad.barocss.com',
+]);
+
+function isInsideRoot(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function isAllowedPluginDevOrigin(originHeader: string | undefined): boolean {
+  if (originHeader === undefined) return true;
+  const trimmed = originHeader.trim();
+  if (!trimmed) return false;
+  if (ALLOWED_PLUGIN_DEV_STUDIO_ORIGINS.has(trimmed)) return true;
+  return isAllowedLoopbackOriginHeader(trimmed);
+}
+
 function readPluginManifest(pluginDir: string): {
   readonly manifest: PluginManifestFile | null;
   readonly errors: string[];
 } {
   const errors: string[] = [];
-  const manifestPath = join(pluginDir, 'barocss-plugin.json');
-  if (!existsSync(manifestPath)) {
+  if (!existsSync(pluginDir)) {
+    return { manifest: null, errors: [`Missing plugin directory: ${pluginDir}`] };
+  }
+  const dirReal = realpathSync(pluginDir);
+  const manifestPath = join(dirReal, 'barocss-plugin.json');
+  let manifestPresent = false;
+  try {
+    lstatSync(manifestPath);
+    manifestPresent = true;
+  } catch {
+    manifestPresent = false;
+  }
+  if (!manifestPresent) {
     return { manifest: null, errors: [`Missing barocss-plugin.json in ${pluginDir}`] };
+  }
+  let manifestReal: string;
+  try {
+    manifestReal = realpathSync(manifestPath);
+  } catch {
+    return {
+      manifest: null,
+      errors: [`PLUGIN_ENTRY_OUT_OF_BOUNDS: barocss-plugin.json could not be resolved safely inside ${dirReal}`],
+    };
+  }
+  if (!isInsideRoot(dirReal, manifestReal) || !statSync(manifestReal).isFile()) {
+    return {
+      manifest: null,
+      errors: [`PLUGIN_ENTRY_OUT_OF_BOUNDS: barocss-plugin.json escapes plugin directory ${dirReal}`],
+    };
   }
   let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+    raw = JSON.parse(readFileSync(manifestReal, 'utf8')) as Record<string, unknown>;
   } catch (err) {
     return {
       manifest: null,
@@ -469,11 +514,14 @@ function readPluginManifest(pluginDir: string): {
 
   let license = typeof raw.license === 'string' ? raw.license.trim() : '';
   if (!license) {
-    const pkgPath = join(pluginDir, 'package.json');
+    const pkgPath = join(dirReal, 'package.json');
     if (existsSync(pkgPath)) {
       try {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { license?: unknown };
-        if (typeof pkg.license === 'string') license = pkg.license.trim();
+        const pkgReal = realpathSync(pkgPath);
+        if (isInsideRoot(dirReal, pkgReal) && statSync(pkgReal).isFile()) {
+          const pkg = JSON.parse(readFileSync(pkgReal, 'utf8')) as { license?: unknown };
+          if (typeof pkg.license === 'string') license = pkg.license.trim();
+        }
       } catch {
         // ignore invalid package.json here
       }
@@ -517,16 +565,55 @@ function readPluginManifest(pluginDir: string): {
 }
 
 function resolvePluginEntryPath(pluginDir: string, manifestEntry?: string): string | null {
-  const candidates = [
-    ...(manifestEntry ? [resolve(pluginDir, manifestEntry)] : []),
-    join(pluginDir, 'dist', 'plugin.mjs'),
-    join(pluginDir, 'src', 'index.mjs'),
-    join(pluginDir, 'src', 'index.ts'),
-    join(pluginDir, 'index.mjs'),
-    join(pluginDir, 'index.js'),
-  ];
+  if (!existsSync(pluginDir)) return null;
+  const dirReal = realpathSync(pluginDir);
+  const candidates: string[] = [];
+
+  if (typeof manifestEntry === 'string' && manifestEntry.trim()) {
+    const rawEntry = manifestEntry.trim();
+    const entryCandidate = resolve(dirReal, rawEntry);
+    if (!isInsideRoot(dirReal, entryCandidate)) {
+      throw new RangeError(
+        `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin manifest entry "${rawEntry}" escapes plugin directory "${dirReal}".`,
+      );
+    }
+    candidates.push(entryCandidate);
+  }
+
+  candidates.push(
+    join(dirReal, 'dist', 'plugin.mjs'),
+    join(dirReal, 'src', 'index.mjs'),
+    join(dirReal, 'src', 'index.ts'),
+    join(dirReal, 'index.mjs'),
+    join(dirReal, 'index.js'),
+  );
+
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    let present = false;
+    try {
+      lstatSync(candidate);
+      present = true;
+    } catch {
+      present = false;
+    }
+    if (!present) continue;
+
+    let candidateReal: string;
+    try {
+      candidateReal = realpathSync(candidate);
+    } catch {
+      throw new RangeError(
+        `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin entry "${candidate}" could not be resolved inside "${dirReal}".`,
+      );
+    }
+    if (!isInsideRoot(dirReal, candidateReal)) {
+      throw new RangeError(
+        `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin entry "${candidate}" resolves outside plugin directory "${dirReal}".`,
+      );
+    }
+    if (statSync(candidateReal).isFile()) {
+      return candidateReal;
+    }
   }
   return null;
 }
@@ -595,7 +682,7 @@ function resolveCadPackagePaths(pluginDir: string): {
   // 1. Check built workspace dist/ walking up from CLI root, module location, pluginDir, and process.cwd()
   const roots = [
     ...(process.env.BAROCSS_CAD_CLI_ROOT ? [process.env.BAROCSS_CAD_CLI_ROOT] : []),
-    dirname(new URL(import.meta.url).pathname),
+    dirname(fileURLToPath(import.meta.url)),
     process.cwd(),
     pluginDir,
   ];
@@ -685,7 +772,7 @@ function executePluginInIsolatedChild(
     writeFileSync(
       sandboxPluginPath,
       rewriteCadImportsForSandbox(bundleCode, cadMainUrl, cadPluginUrl),
-      'utf8',
+      { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
 
     const runnerSource = `
@@ -752,7 +839,7 @@ try {
         version: 1,
         units: 'mm',
         parameters: {},
-        features: [{ id: 'verify_op', kind: op.kind, ...validated.values }],
+        features: [{ ...validated.values, id: 'verify_op', kind: op.kind }],
       });
       const out = outputOf(snap, 'verify_op');
       if (!out || !out.brep) {
@@ -827,7 +914,7 @@ try {
 __writeOut(JSON.stringify(report));
 `;
 
-    writeFileSync(runnerPath, runnerSource, 'utf8');
+    writeFileSync(runnerPath, runnerSource, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
 
     // Strictly isolated child process: empty env (`env: {}`) and bounded timeout (`5s`).
     const res = spawnSync(process.execPath, ['--no-warnings', runnerPath], {
@@ -1109,7 +1196,7 @@ Submit your published HTTPS ESM URL & \`sha384\` hash via the **Submit Plugin** 
   for (const [rel, content] of filesToWrite) {
     const abs = join(targetDir, rel);
     mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content, 'utf8');
+    writeAtomicBytes(abs, content);
     createdFiles.push(rel);
   }
 
@@ -1129,8 +1216,13 @@ export async function verifyCadPlugin(options: PluginVerifyOptions = {}): Promis
   const timeoutMs = options.timeoutMs ?? PLUGIN_EXEC_TIMEOUT_MS;
   const { manifest, errors } = readPluginManifest(dir);
 
-  const entryPath = resolvePluginEntryPath(dir, manifest?.entry);
-  if (!entryPath) {
+  let entryPath: string | null = null;
+  try {
+    entryPath = resolvePluginEntryPath(dir, manifest?.entry);
+  } catch (err) {
+    errors.push(err instanceof Error ? err.message : String(err));
+  }
+  if (!entryPath && !errors.some((e) => e.includes('PLUGIN_ENTRY_OUT_OF_BOUNDS'))) {
     errors.push(
       `Could not locate plugin entry file in ${dir} (checked manifest.entry, dist/plugin.mjs, src/index.mjs, src/index.ts)`,
     );
@@ -1209,9 +1301,10 @@ export async function verifyCadPlugin(options: PluginVerifyOptions = {}): Promis
     };
 
     if (options.manifestOut) {
-      manifestOutPath = resolve(options.manifestOut);
-      mkdirSync(dirname(manifestOutPath), { recursive: true });
-      writeFileSync(manifestOutPath, `${JSON.stringify(communityManifest, null, 2)}\n`, 'utf8');
+      manifestOutPath = writeAtomicBytes(
+        resolve(options.manifestOut),
+        `${JSON.stringify(communityManifest, null, 2)}\n`,
+      ).path;
     }
   }
 
@@ -1261,16 +1354,46 @@ export async function startPluginDevServer(
 
   let baseUrl = '';
 
-  const applyCors = (res: ServerResponse): void => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+  const applyCors = (res: ServerResponse, origin: string | undefined): void => {
+    res.setHeader('Vary', 'Origin');
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Private-Network', 'true');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-    res.setHeader('Access-Control-Allow-Private-Network', 'true');
     res.setHeader('Cache-Control', 'no-store');
   };
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-    applyCors(res);
+    if (!isAllowedLoopbackHostHeader(req.headers.host)) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'FORBIDDEN_HOST',
+          error: 'Plugin dev server accepts loopback Host headers only.',
+        }),
+      );
+      return;
+    }
+
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
+    if (rawOrigin !== undefined && !isAllowedPluginDevOrigin(rawOrigin)) {
+      res.statusCode = 403;
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(
+        JSON.stringify({
+          ok: false,
+          code: 'FORBIDDEN_ORIGIN',
+          error: 'Plugin dev server accepts loopback or https://cad.barocss.com Origin headers only.',
+        }),
+      );
+      return;
+    }
+
+    applyCors(res, rawOrigin);
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
       res.end();
@@ -1279,7 +1402,21 @@ export async function startPluginDevServer(
 
     const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (reqUrl.pathname === '/plugin.mjs') {
-      const freshEntry = resolvePluginEntryPath(dir, readPluginManifest(dir).manifest?.entry) ?? entryPath;
+      let freshEntry: string;
+      try {
+        freshEntry = resolvePluginEntryPath(dir, readPluginManifest(dir).manifest?.entry) ?? entryPath;
+      } catch (err) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            ok: false,
+            code: 'PLUGIN_ENTRY_OUT_OF_BOUNDS',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return;
+      }
       void buildPluginBundleCode(freshEntry)
         .then(({ code, sha384 }) => {
           res.statusCode = 200;
@@ -1297,7 +1434,21 @@ export async function startPluginDevServer(
 
     if (reqUrl.pathname === '/manifest.json') {
       const fresh = readPluginManifest(dir);
-      const freshEntry = resolvePluginEntryPath(dir, fresh.manifest?.entry) ?? entryPath;
+      let freshEntry: string;
+      try {
+        freshEntry = resolvePluginEntryPath(dir, fresh.manifest?.entry) ?? entryPath;
+      } catch (err) {
+        res.statusCode = 403;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({
+            ok: false,
+            code: 'PLUGIN_ENTRY_OUT_OF_BOUNDS',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        return;
+      }
       void buildPluginBundleCode(freshEntry)
         .then(({ bytes, sha384 }) => {
           res.statusCode = 200;

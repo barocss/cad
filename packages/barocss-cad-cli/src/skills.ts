@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readBundledSkillMarkdown } from './init.ts';
 import type { CliRefusal } from './refusal.ts';
@@ -121,11 +121,37 @@ function packageRootCandidates(): readonly string[] {
   return candidates;
 }
 
-/** Resolve a bundled skill markdown path relative to the `@barocss/cad-cli` package root. */
+function isInsideRoot(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/** Resolve a bundled skill markdown path relative to the `@barocss/cad-cli` package root (strictly contained). */
 export function resolveSkillFilePath(relativePath: string): string | null {
+  if (typeof relativePath !== 'string') return null;
+  const trimmed = relativePath.trim();
+  if (!trimmed || trimmed.includes('\0') || isAbsolute(trimmed)) return null;
+  if (trimmed.split(/[\\/]+/).includes('..')) return null;
+
   for (const root of packageRootCandidates()) {
-    const candidate = resolve(root, relativePath);
-    if (existsSync(candidate)) return candidate;
+    if (!existsSync(root)) continue;
+    let rootReal: string;
+    try {
+      rootReal = realpathSync(root);
+    } catch {
+      continue;
+    }
+    const candidate = resolve(rootReal, trimmed);
+    if (!isInsideRoot(rootReal, candidate)) continue;
+    if (!existsSync(candidate)) continue;
+    try {
+      const candidateReal = realpathSync(candidate);
+      if (isInsideRoot(rootReal, candidateReal) && statSync(candidateReal).isFile()) {
+        return candidateReal;
+      }
+    } catch {
+      // Skip unreadable or broken entries.
+    }
   }
   return null;
 }
@@ -207,7 +233,21 @@ export interface McpPrintConfigReport {
 }
 
 function escapeToml(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    const code = value.charCodeAt(i);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (code === 0x08) out += '\\b';
+    else if (code === 0x09) out += '\\t';
+    else if (code === 0x0a) out += '\\n';
+    else if (code === 0x0c) out += '\\f';
+    else if (code === 0x0d) out += '\\r';
+    else if (code < 0x20 || code === 0x7f) out += `\\u${code.toString(16).padStart(4, '0')}`;
+    else out += ch;
+  }
+  return out;
 }
 
 /**

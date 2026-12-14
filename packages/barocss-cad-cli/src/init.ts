@@ -102,8 +102,28 @@ export function upsertClaudeMcpJson(
   return `${JSON.stringify(root, null, 2)}\n`;
 }
 
+const TOML_BARE_KEY_RE = /^[A-Za-z0-9_-]+$/;
+
 function escapeTomlString(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    const code = value.charCodeAt(i);
+    if (ch === '\\') out += '\\\\';
+    else if (ch === '"') out += '\\"';
+    else if (code === 0x08) out += '\\b';
+    else if (code === 0x09) out += '\\t';
+    else if (code === 0x0a) out += '\\n';
+    else if (code === 0x0c) out += '\\f';
+    else if (code === 0x0d) out += '\\r';
+    else if (code < 0x20 || code === 0x7f) out += `\\u${code.toString(16).padStart(4, '0')}`;
+    else out += ch;
+  }
+  return out;
+}
+
+function formatTomlKey(key: string): string {
+  return TOML_BARE_KEY_RE.test(key) ? key : `"${escapeTomlString(key)}"`;
 }
 
 function formatTomlStringArray(values: readonly string[]): string {
@@ -119,6 +139,9 @@ export function upsertCodexMcpToml(
   serverEntry: { command: string; args: readonly string[]; env?: Record<string, string> },
   serverKey = 'barocss_cad',
 ): string {
+  if (!TOML_BARE_KEY_RE.test(serverKey)) {
+    throw new RangeError(`Invalid Codex MCP server key "${serverKey}": expected bare TOML identifier [A-Za-z0-9_-]+.`);
+  }
   const header = `[mcp_servers.${serverKey}]`;
   const blockLines = [
     header,
@@ -128,7 +151,7 @@ export function upsertCodexMcpToml(
   if (serverEntry.env && Object.keys(serverEntry.env).length) {
     const envPairs = Object.entries(serverEntry.env)
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => `${k} = "${escapeTomlString(v)}"`)
+      .map(([k, v]) => `${formatTomlKey(k)} = "${escapeTomlString(v)}"`)
       .join(', ');
     blockLines.push(`env = { ${envPairs} }`);
   }

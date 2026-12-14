@@ -11,7 +11,11 @@ import {
   type FSWatcher,
 } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
-import { isAllowedLoopbackHostHeader, isAllowedLoopbackOriginHeader } from './mcpHttpSession.ts';
+import {
+  isAllowedLoopbackHostHeader,
+  isAllowedLoopbackOriginHeader,
+  isLoopbackBindHost,
+} from './mcpHttpSession.ts';
 import { writeAtomicBytes } from './refusal.ts';
 
 export interface StudioSelectionSnapshot {
@@ -142,7 +146,7 @@ function readRequestBuffer(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Pro
       const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
       total += buf.length;
       if (total > maxBytes) {
-        reject(new Error(`Request payload exceeds ${maxBytes} bytes.`));
+        reject(Object.assign(new Error(`Request payload exceeds ${maxBytes} bytes.`), { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -186,7 +190,12 @@ function readDocStat(docPath: string | null): { stamp: string; mtimeMs: number; 
  * - Optional static Studio bundle serving (`staticDir`)
  */
 export async function startStudioBridgeServer(options: StudioBridgeOptions = {}): Promise<StudioBridgeHandle> {
-  const host = options.host ?? '127.0.0.1';
+  const host = (options.host ?? '127.0.0.1').trim();
+  if (!isLoopbackBindHost(host)) {
+    throw new RangeError(
+      `Refusing non-loopback bind host "${host}". Live Studio bridge is strictly loopback-only (127.0.0.1 / localhost / ::1).`,
+    );
+  }
   const requestedPort = options.port ?? 52024;
   const docPath = options.docPath ? resolve(options.docPath) : null;
   const workspaceDir = options.workspaceDir
@@ -383,8 +392,10 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
         broadcastSse('doc-updated', status);
         writeJson(res, 200, { ok: true, ...status });
       } catch (error) {
-        writeJson(res, 500, {
+        const status = (error as { statusCode?: number })?.statusCode === 413 ? 413 : 500;
+        writeJson(res, status, {
           ok: false,
+          ...(status === 413 ? { code: 'PAYLOAD_TOO_LARGE' } : {}),
           error: error instanceof Error ? error.message : 'Failed to save document.',
         });
       }
@@ -411,8 +422,10 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
         broadcastSse('selection-updated', latestSelection);
         writeJson(res, 200, { ok: true, selection: latestSelection });
       } catch (error) {
-        writeJson(res, 400, {
+        const status = (error as { statusCode?: number })?.statusCode === 413 ? 413 : 400;
+        writeJson(res, status, {
           ok: false,
+          ...(status === 413 ? { code: 'PAYLOAD_TOO_LARGE' } : {}),
           error: error instanceof Error ? error.message : 'Invalid selection payload.',
         });
       }
@@ -422,11 +435,14 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
     if (pathname === '/api/mcp-live-workspace' && method === 'GET') {
       const files: Array<{ name: string; path: string; sizeBytes: number; mtimeMs: number; active: boolean }> = [];
       if (workspaceDir && existsSync(workspaceDir)) {
+        const workspaceReal = realpathSync(workspaceDir);
         for (const entry of readdirSync(workspaceDir)) {
           if (!entry.toLowerCase().endsWith('.bcad')) continue;
           const full = join(workspaceDir, entry);
           try {
-            const st = statSync(full);
+            const fullReal = realpathSync(full);
+            if (!isInsideRoot(workspaceReal, fullReal)) continue;
+            const st = statSync(fullReal);
             if (!st.isFile()) continue;
             files.push({
               name: entry,
@@ -436,7 +452,7 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
               active: docPath === full,
             });
           } catch {
-            // Skip unreadable entry.
+            // Skip unreadable or broken entries.
           }
         }
         files.sort((a, b) => a.name.localeCompare(b.name));

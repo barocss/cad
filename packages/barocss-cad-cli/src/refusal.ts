@@ -123,7 +123,7 @@ export async function loadBcadDocument(
 /** Atomically writes bytes or UTF-8 text to disk via an exclusive CSPRNG temp file in the destination folder, refusing symlink targets. */
 export function writeAtomicBytes(filePath: string, data: Uint8Array | string): { path: string; bytes: number; sha256: string } {
   const abs = resolve(filePath);
-  if (existsSync(abs)) {
+  try {
     const st = lstatSync(abs);
     if (st.isSymbolicLink()) {
       throw new CliRefusalError({
@@ -132,6 +132,10 @@ export function writeAtomicBytes(filePath: string, data: Uint8Array | string): {
         details: { path: abs },
       });
     }
+  } catch (err) {
+    if (err instanceof CliRefusalError) throw err;
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
   }
   const dir = dirname(abs);
   mkdirSync(dir, { recursive: true });
