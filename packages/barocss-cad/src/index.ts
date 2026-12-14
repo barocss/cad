@@ -669,6 +669,7 @@ export {
   type PartOperationHandler,
   type PartOperationRegistration,
   type RegisterPartOperationOptions,
+  type UnregisterPartOperationOptions,
 } from './part/part-registry.js';
 export { transformFaceBrep, type TransformFaceSpec } from './features/transform-face.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';

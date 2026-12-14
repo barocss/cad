@@ -6,9 +6,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   CORE_MCP_TOOL_NAMES,
+  MAX_CONCURRENT_RENDER_JOBS,
   STRUCTURED_MCP_TOOLS,
+  cancelRenderJob,
   createMcpDispatcher,
+  getRenderJobStatus,
   measureToolExposureSavings,
+  startRenderJob,
 } from '../src/index.ts';
 
 async function callTool(
@@ -170,6 +174,39 @@ test('#3605 full MCP visual verification loop: start -> status (cross-session) -
   } finally {
     dispatcher.dispose();
     rmSync(dir, { recursive: true, force: true });
+    rmSync(jobDir, { recursive: true, force: true });
+  }
+});
+
+test('renderJobs enforces MAX_CONCURRENT_RENDER_JOBS = 4 concurrency cap and releases slots on cancel/completion', async () => {
+  assert.equal(MAX_CONCURRENT_RENDER_JOBS, 4);
+  const jobDir = mkdtempSync(join(tmpdir(), 'barocss-render-cap-'));
+  const doc = {
+    schema: 'barocss-studio',
+    schemaVersion: 1,
+    units: 'mm',
+    features: [],
+  } as unknown as Parameters<typeof startRenderJob>[0];
+  const startedIds: string[] = [];
+  try {
+    for (let i = 0; i < MAX_CONCURRENT_RENDER_JOBS; i++) {
+      const rec = startRenderJob(doc, { jobDir, labels: 'none' });
+      startedIds.push(rec.jobId);
+    }
+    assert.throws(
+      () => startRenderJob(doc, { jobDir, labels: 'none' }),
+      (err: unknown) =>
+        err instanceof RangeError &&
+        (err as Error & { code?: string }).code === 'RENDER_JOB_LIMIT_EXCEEDED',
+    );
+    for (const id of startedIds) {
+      await cancelRenderJob(id, { jobDir });
+      await getRenderJobStatus(id, { jobDir, waitMs: 500 });
+    }
+    const nextRec = startRenderJob(doc, { jobDir, labels: 'none' });
+    await cancelRenderJob(nextRec.jobId, { jobDir });
+    await getRenderJobStatus(nextRec.jobId, { jobDir, waitMs: 500 });
+  } finally {
     rmSync(jobDir, { recursive: true, force: true });
   }
 });

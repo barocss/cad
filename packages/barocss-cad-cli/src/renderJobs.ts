@@ -99,6 +99,9 @@ export interface ExportRenderJobResult {
   readonly image?: string;
 }
 
+/** Maximum number of concurrent in-flight headless render jobs allowed per process. */
+export const MAX_CONCURRENT_RENDER_JOBS = 4;
+
 const JOB_ID_RE = /^rj_[a-f0-9]{16}$/;
 const activePromises = new Map<string, Promise<RenderJobRecord>>();
 const cancelledIds = new Set<string>();
@@ -149,6 +152,13 @@ export function startRenderJob(
   doc: StudioDoc,
   options: StartRenderJobOptions = {},
 ): RenderJobRecord {
+  if (activePromises.size >= MAX_CONCURRENT_RENDER_JOBS) {
+    const err = new RangeError(
+      `Render job concurrency limit exceeded (${activePromises.size}/${MAX_CONCURRENT_RENDER_JOBS} active). Wait for an active render job to complete or cancel one before starting a new job.`,
+    );
+    (err as Error & { code?: string }).code = 'RENDER_JOB_LIMIT_EXCEEDED';
+    throw err;
+  }
   const dir = resolveJobDir(options.jobDir);
   const jobId = `rj_${randomBytes(8).toString('hex')}`;
   const labels = options.labels ?? 'faces';
@@ -186,31 +196,132 @@ export function startRenderJob(
   const work = new Promise<RenderJobRecord>(resolveJob => {
     setImmediate(async () => {
       const startMs = performance.now();
-      if (cancelledIds.has(jobId)) {
-        const cancelled: RenderJobRecord = {
-          ...initial,
-          status: 'cancelled',
-          completedAt: new Date().toISOString(),
-          elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-        };
-        saveJobRecord(dir, cancelled);
-        cancelledIds.delete(jobId);
-        activePromises.delete(jobId);
-        resolveJob(cancelled);
-        return;
-      }
-
-      const running: RenderJobRecord = {
-        ...initial,
-        status: 'running',
-        progress: 25,
-        startedAt: new Date().toISOString(),
+      let settled = false;
+      const finish = (rec: RenderJobRecord): void => {
+        if (settled) return;
+        settled = true;
+        resolveJob(rec);
       };
-      saveJobRecord(dir, running);
-
       try {
-        const ev = evaluateDoc(docClone, 0, 8, false);
-        if (!ev.ok) {
+        if (cancelledIds.has(jobId)) {
+          const cancelled: RenderJobRecord = {
+            ...initial,
+            status: 'cancelled',
+            completedAt: new Date().toISOString(),
+            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+          };
+          if (existsSync(dir)) {
+            saveJobRecord(dir, cancelled);
+          }
+          finish(cancelled);
+          return;
+        }
+
+        const running: RenderJobRecord = {
+          ...initial,
+          status: 'running',
+          progress: 25,
+          startedAt: new Date().toISOString(),
+        };
+        saveJobRecord(dir, running);
+
+        try {
+          const ev = evaluateDoc(docClone, 0, 8, false);
+          if (!ev.ok) {
+            const failed: RenderJobRecord = {
+              ...running,
+              status: 'failed',
+              progress: 100,
+              completedAt: new Date().toISOString(),
+              elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+              error: {
+                code: ev.error.code ?? 'EVALUATION_FAILED',
+                message: ev.error.detail || ev.error.title || 'Document evaluation failed.',
+              },
+            };
+            saveJobRecord(dir, failed);
+            finish(failed);
+            return;
+          }
+          if (ev.bodies.length === 0) {
+            const failed: RenderJobRecord = {
+              ...running,
+              status: 'failed',
+              progress: 100,
+              completedAt: new Date().toISOString(),
+              elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+              error: { code: 'NO_BODY', message: 'There is no solid body to render.' },
+            };
+            saveJobRecord(dir, failed);
+            finish(failed);
+            return;
+          }
+
+          if (cancelledIds.has(jobId)) {
+            const cancelled: RenderJobRecord = {
+              ...running,
+              status: 'cancelled',
+              completedAt: new Date().toISOString(),
+              elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+            };
+            if (existsSync(dir)) saveJobRecord(dir, cancelled);
+            finish(cancelled);
+            return;
+          }
+
+          const evalFn = async (d: StudioDoc): Promise<EvalResult | null> => evaluateDoc(d, 0, 8, false);
+          const rendered = await renderViews(docClone, ev.bodies, evalFn, {
+            labels,
+            ...(highlight.length > 0 ? { highlight } : {}),
+          });
+
+          if (cancelledIds.has(jobId)) {
+            const cancelled: RenderJobRecord = {
+              ...running,
+              status: 'cancelled',
+              completedAt: new Date().toISOString(),
+              elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+            };
+            if (existsSync(dir)) saveJobRecord(dir, cancelled);
+            finish(cancelled);
+            return;
+          }
+
+          if (typeof rendered === 'string') {
+            const failed: RenderJobRecord = {
+              ...running,
+              status: 'failed',
+              progress: 100,
+              completedAt: new Date().toISOString(),
+              elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+              error: { code: 'RENDER_FAILED', message: rendered },
+            };
+            saveJobRecord(dir, failed);
+            finish(failed);
+            return;
+          }
+
+          const pngBytes = Buffer.from(rendered.image, 'base64');
+          const sha256 = createHash('sha256').update(pngBytes).digest('hex');
+          const writtenPng = writeAtomicBytes(jobPngPath(dir, jobId), pngBytes).path;
+
+          const completed: RenderJobRecord = {
+            ...running,
+            status: 'completed',
+            progress: 100,
+            completedAt: new Date().toISOString(),
+            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
+            pngPath: writtenPng,
+            bytes: pngBytes.byteLength,
+            sha256,
+            views: rendered.views,
+            legend: rendered.legend,
+            notes: [...rendered.notes],
+            error: null,
+          };
+          saveJobRecord(dir, completed);
+          finish(completed);
+        } catch (err) {
           const failed: RenderJobRecord = {
             ...running,
             status: 'failed',
@@ -218,103 +329,16 @@ export function startRenderJob(
             completedAt: new Date().toISOString(),
             elapsedMs: Number((performance.now() - startMs).toFixed(3)),
             error: {
-              code: ev.error.code ?? 'EVALUATION_FAILED',
-              message: ev.error.detail || ev.error.title || 'Document evaluation failed.',
+              code: 'RENDER_ERROR',
+              message: err instanceof Error ? err.message : String(err),
             },
           };
-          saveJobRecord(dir, failed);
-          activePromises.delete(jobId);
-          resolveJob(failed);
-          return;
+          if (existsSync(dir)) saveJobRecord(dir, failed);
+          finish(failed);
         }
-        if (ev.bodies.length === 0) {
-          const failed: RenderJobRecord = {
-            ...running,
-            status: 'failed',
-            progress: 100,
-            completedAt: new Date().toISOString(),
-            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-            error: { code: 'NO_BODY', message: 'There is no solid body to render.' },
-          };
-          saveJobRecord(dir, failed);
-          activePromises.delete(jobId);
-          resolveJob(failed);
-          return;
-        }
-
-        if (cancelledIds.has(jobId)) {
-          const cancelled: RenderJobRecord = {
-            ...running,
-            status: 'cancelled',
-            completedAt: new Date().toISOString(),
-            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-          };
-          saveJobRecord(dir, cancelled);
-          cancelledIds.delete(jobId);
-          activePromises.delete(jobId);
-          resolveJob(cancelled);
-          return;
-        }
-
-        const evalFn = async (d: StudioDoc): Promise<EvalResult | null> => evaluateDoc(d, 0, 8, false);
-        const rendered = await renderViews(docClone, ev.bodies, evalFn, {
-          labels,
-          ...(highlight.length > 0 ? { highlight } : {}),
-        });
-
-        if (cancelledIds.has(jobId)) {
-          const cancelled: RenderJobRecord = {
-            ...running,
-            status: 'cancelled',
-            completedAt: new Date().toISOString(),
-            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-          };
-          saveJobRecord(dir, cancelled);
-          cancelledIds.delete(jobId);
-          activePromises.delete(jobId);
-          resolveJob(cancelled);
-          return;
-        }
-
-        if (typeof rendered === 'string') {
-          const failed: RenderJobRecord = {
-            ...running,
-            status: 'failed',
-            progress: 100,
-            completedAt: new Date().toISOString(),
-            elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-            error: { code: 'RENDER_FAILED', message: rendered },
-          };
-          saveJobRecord(dir, failed);
-          activePromises.delete(jobId);
-          resolveJob(failed);
-          return;
-        }
-
-        const pngBytes = Buffer.from(rendered.image, 'base64');
-        const sha256 = createHash('sha256').update(pngBytes).digest('hex');
-        const writtenPng = writeAtomicBytes(jobPngPath(dir, jobId), pngBytes).path;
-
-        const completed: RenderJobRecord = {
-          ...running,
-          status: 'completed',
-          progress: 100,
-          completedAt: new Date().toISOString(),
-          elapsedMs: Number((performance.now() - startMs).toFixed(3)),
-          pngPath: writtenPng,
-          bytes: pngBytes.byteLength,
-          sha256,
-          views: rendered.views,
-          legend: rendered.legend,
-          notes: [...rendered.notes],
-          error: null,
-        };
-        saveJobRecord(dir, completed);
-        activePromises.delete(jobId);
-        resolveJob(completed);
       } catch (err) {
-        const failed: RenderJobRecord = {
-          ...running,
+        finish({
+          ...initial,
           status: 'failed',
           progress: 100,
           completedAt: new Date().toISOString(),
@@ -323,10 +347,10 @@ export function startRenderJob(
             code: 'RENDER_ERROR',
             message: err instanceof Error ? err.message : String(err),
           },
-        };
-        saveJobRecord(dir, failed);
+        });
+      } finally {
+        cancelledIds.delete(jobId);
         activePromises.delete(jobId);
-        resolveJob(failed);
       }
     });
   });
@@ -373,6 +397,9 @@ export function cancelRenderJob(
     return existing;
   }
   cancelledIds.add(jobId);
+  if (existing.status === 'queued') {
+    activePromises.delete(jobId);
+  }
   const cancelled: RenderJobRecord = {
     ...existing,
     status: 'cancelled',

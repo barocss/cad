@@ -48,15 +48,23 @@ export type PartOperationHandler = (
 export interface RegisterPartOperationOptions {
   /** Logical domain owner label (e.g. `'parts'`, `'sheet'`, `'frames'`, `'custom'`). */
   readonly domain?: string;
+  /** Optional ownership identifier; when set, only the same `ownerId` (or the returned disposer) may replace or unregister this operation. */
+  readonly ownerId?: string;
   /** Allow replacing an existing registration for the same `kind` (default: `false`). */
   readonly replace?: boolean;
   /** Whether host UI surfaces should advertise this operation (default: `true`; set `false` for MCP/headless-only ops). */
   readonly hostUi?: boolean;
 }
 
+export interface UnregisterPartOperationOptions {
+  /** Required when unregistering an operation registered with an `ownerId`. */
+  readonly ownerId?: string;
+}
+
 export interface PartOperationRegistration {
   readonly kind: string;
   readonly domain: string;
+  readonly ownerId?: string;
   readonly hostUi: boolean;
   readonly handler: PartOperationHandler;
 }
@@ -82,12 +90,25 @@ export function registerPartOperation(
   if (options.hostUi !== undefined && typeof options.hostUi !== 'boolean') {
     throw new TypeError(`registerPartOperation(${trimmed}): hostUi must be a boolean`);
   }
-  if (registry.has(trimmed) && options.replace !== true) {
-    throw new Error(`registerPartOperation: feature kind "${trimmed}" is already registered (pass { replace: true } to override)`);
+  if (options.ownerId !== undefined && (typeof options.ownerId !== 'string' || !options.ownerId.trim())) {
+    throw new TypeError(`registerPartOperation(${trimmed}): ownerId must be a non-empty string when provided`);
+  }
+  const ownerId = options.ownerId?.trim();
+  const existing = registry.get(trimmed);
+  if (existing) {
+    if (options.replace !== true) {
+      throw new Error(`registerPartOperation: feature kind "${trimmed}" is already registered (pass { replace: true } to override)`);
+    }
+    if (existing.ownerId !== undefined && existing.ownerId !== ownerId) {
+      throw new RangeError(
+        `registerPartOperation: feature kind "${trimmed}" is owned by "${existing.ownerId}" and cannot be replaced by "${ownerId ?? 'unowned'}"`,
+      );
+    }
   }
   const entry: PartOperationRegistration = Object.freeze({
     kind: trimmed,
     domain: options.domain?.trim() || 'custom',
+    ...(ownerId !== undefined ? { ownerId } : {}),
     hostUi: options.hostUi ?? true,
     handler,
   });
@@ -99,9 +120,23 @@ export function registerPartOperation(
   };
 }
 
-/** Remove a registered feature `kind`. Returns `true` if a handler was removed. */
-export function unregisterPartOperation(kind: string): boolean {
-  return registry.delete(kind.trim());
+/** Remove a registered feature `kind`. Returns `true` if a handler was removed. Throws `RangeError` if owned by a different `ownerId`. */
+export function unregisterPartOperation(
+  kind: string,
+  options?: UnregisterPartOperationOptions,
+): boolean {
+  const trimmed = kind.trim();
+  const existing = registry.get(trimmed);
+  if (!existing) return false;
+  if (existing.ownerId !== undefined) {
+    const callerOwner = options?.ownerId?.trim();
+    if (callerOwner !== existing.ownerId) {
+      throw new RangeError(
+        `unregisterPartOperation: feature kind "${trimmed}" is owned by "${existing.ownerId}" and cannot be unregistered by "${callerOwner || 'unowned'}"`,
+      );
+    }
+  }
+  return registry.delete(trimmed);
 }
 
 /** Look up a registered feature `kind`. */
@@ -147,13 +182,31 @@ const kernelRegistry = new Map<string, KernelPartOperationHandler>();
 let frameEndpointBeadHooks: FrameEndpointBeadHooks | undefined;
 let sheetFlatPatternProvider: SheetFlatPatternProvider | undefined;
 
-/** Register an official domain package's internal part-operation dispatcher for a list of feature kinds. */
+/**
+ * Register an official domain package's internal part-operation dispatcher for a list of feature kinds.
+ * First-writer-wins immutability: once a kernel kind is registered during bootstrap, subsequent calls
+ * cannot overwrite the registered handler (safely ignoring duplicate bundle-bootstrap calls while
+ * preventing runtime hijacking).
+ */
 export function registerKernelPartOperation(
   kinds: readonly string[],
   handler: KernelPartOperationHandler,
 ): void {
-  for (const kind of kinds) {
-    kernelRegistry.set(kind, handler);
+  if (typeof handler !== 'function') {
+    throw new TypeError('registerKernelPartOperation: handler must be a function');
+  }
+  const normalized: string[] = [];
+  for (const rawKind of kinds) {
+    const kind = rawKind.trim();
+    if (!kind) {
+      throw new RangeError('registerKernelPartOperation: kind must be a non-empty string');
+    }
+    normalized.push(kind);
+  }
+  for (const kind of normalized) {
+    if (!kernelRegistry.has(kind)) {
+      kernelRegistry.set(kind, handler);
+    }
   }
 }
 
@@ -162,9 +215,13 @@ export function getKernelPartOperation(kind: string): KernelPartOperationHandler
   return kernelRegistry.get(kind);
 }
 
-/** Register frame endpoint weld-bead planning hooks from `@barocss/cad-frames`. */
+/**
+ * Register frame endpoint weld-bead planning hooks from `@barocss/cad-frames`.
+ * First-writer-wins immutability: freezes the initial registration so subsequent runtime calls cannot overwrite it.
+ */
 export function registerFrameEndpointBeadHooks(hooks: FrameEndpointBeadHooks): void {
-  frameEndpointBeadHooks = hooks;
+  if (frameEndpointBeadHooks !== undefined) return;
+  frameEndpointBeadHooks = Object.freeze({ ...hooks });
 }
 
 /** Retrieve registered frame endpoint weld-bead planning hooks (undefined when `@barocss/cad-frames` is not registered). */
@@ -172,9 +229,13 @@ export function getFrameEndpointBeadHooks(): FrameEndpointBeadHooks | undefined 
   return frameEndpointBeadHooks;
 }
 
-/** Register sheet-metal flat-pattern unfolding hooks from `@barocss/cad-sheet`. */
+/**
+ * Register sheet-metal flat-pattern unfolding hooks from `@barocss/cad-sheet`.
+ * First-writer-wins immutability: freezes the initial registration so subsequent runtime calls cannot overwrite it.
+ */
 export function registerSheetFlatPatternProvider(provider: SheetFlatPatternProvider): void {
-  sheetFlatPatternProvider = provider;
+  if (sheetFlatPatternProvider !== undefined) return;
+  sheetFlatPatternProvider = Object.freeze({ ...provider });
 }
 
 /** Retrieve registered sheet-metal flat-pattern provider (undefined when `@barocss/cad-sheet` is not registered). */

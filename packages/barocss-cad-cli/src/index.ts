@@ -51,6 +51,7 @@ export {
 export { encodeBodiesGlb } from './glb.ts';
 export {
   HEADLESS_RENDER_CAPABILITY,
+  MAX_CONCURRENT_RENDER_JOBS,
   defaultRenderJobDir,
   startRenderJob,
   getRenderJobStatus,

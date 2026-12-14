@@ -10,6 +10,7 @@ const built = await build({
   stdin: {
     contents: `
 export { computeOrbitCamera, computePanCamera, computeZoomCamera } from './packages/barocss-viewer/src/viewer-camera.ts';
+export { attachViewerKeyboardControls } from './packages/barocss-viewer/src/viewer-controls.ts';
 export { projectNativePointToScreen } from './packages/barocss-viewer/src/viewer-native-measurement.ts';
 export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
 `,
@@ -42,7 +43,7 @@ try {
   await rm(temp, { recursive: true });
 }
 
-const { computeOrbitCamera, computePanCamera, computeZoomCamera, projectNativePointToScreen, prepareViewerReviewCandidate } = api;
+const { computeOrbitCamera, computePanCamera, computeZoomCamera, attachViewerKeyboardControls, projectNativePointToScreen, prepareViewerReviewCandidate } = api;
 
 const BASE_CAMERA = {
   eye: [0, 0, 10],
@@ -147,4 +148,40 @@ test('prepareViewerReviewCandidate validates scene pins, visibility, and materia
     ),
     /Review selection must be visible/,
   );
+});
+
+test('attachViewerKeyboardControls ignores Safari/WebKit IME keyCode === 229 events while preserving normal F/Escape shortcuts', () => {
+  const listeners = new Map();
+  const canvas = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); },
+  };
+  let fitCount = 0;
+  let clearCount = 0;
+  const controls = attachViewerKeyboardControls(canvas, {
+    isDisposed: () => false,
+    fit: () => { fitCount += 1; },
+    selectGeometry: (v) => { if (v === null) clearCount += 1; },
+  });
+  try {
+    const keydown = listeners.get('keydown');
+    assert.equal(typeof keydown, 'function');
+
+    // Safari/WebKit IME composition end fires isComposing: false with keyCode === 229 -> MUST be ignored!
+    let prevented = 0;
+    keydown({ target: canvas, repeat: false, isComposing: false, keyCode: 229, key: 'f', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault: () => { prevented += 1; } });
+    keydown({ target: canvas, repeat: false, isComposing: false, keyCode: 229, key: 'Escape', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault: () => { prevented += 1; } });
+    assert.equal(fitCount, 0);
+    assert.equal(clearCount, 0);
+    assert.equal(prevented, 0);
+
+    // Normal F and Escape fire as expected.
+    keydown({ target: canvas, repeat: false, isComposing: false, keyCode: 70, key: 'f', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault: () => { prevented += 1; } });
+    keydown({ target: canvas, repeat: false, isComposing: false, keyCode: 27, key: 'Escape', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault: () => { prevented += 1; } });
+    assert.equal(fitCount, 1);
+    assert.equal(clearCount, 1);
+    assert.equal(prevented, 2);
+  } finally {
+    controls.dispose();
+  }
 });
