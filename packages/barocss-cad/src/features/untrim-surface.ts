@@ -1,4 +1,4 @@
-// Surface Untrim (layer 3 feature — Fusion 360 / Rhino 8 / SolidWorks Untrim Surface):
+// Surface Untrim (layer 3 feature — parametric surface untrimming):
 // Restores trimmed surface faces by either:
 // - `mode: 'internal'` (default): removing inner hole trim loops while preserving outer boundaries
 //   and adjacent stitched faces on an open sheet (or extracting untrimmed sheet faces from a solid).
@@ -11,7 +11,7 @@ import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import {
   buildBrep, checkBrep,
-  type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput,
+  type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput,
 } from '../brep/brep-core.js';
 import {
   normalizeBrepEdgeNames,
@@ -136,6 +136,10 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
     for (const f of src.faces) targetFaceIds.add(f.id);
   }
 
+  if (options.tolerance !== undefined && (!Number.isFinite(options.tolerance) || options.tolerance <= 0)) {
+    throw new UntrimSurfaceError('PARAMETER', `untrim surface tolerance must be a finite positive number (got ${String(options.tolerance)})`);
+  }
+
   const allPts = src.vertices.map(v => v.point);
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
   const weldTol = Math.max(tol * 2, 1e-5);
@@ -179,15 +183,23 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
     });
   };
 
-  const weldNewVertex = (pt: Point, pool: { id: string; point: Point }[]): string => {
+  const weldNewVertex = (pt: Point, pool: { id: string; point: Point }[]): { id: string; point: Point } => {
+    let best: { id: string; point: Point } | null = null;
+    let bestDist = weldTol;
     for (const existing of pool) {
-      if (dist(existing.point, pt) <= weldTol) return existing.id;
+      const d = dist(existing.point, pt);
+      if (d <= bestDist) {
+        best = existing;
+        bestDist = d;
+      }
     }
+    if (best) return best;
     const vid = `${id}_v_${nextVert++}`;
     const copy: Point = [pt[0], pt[1], pt[2]];
-    pool.push({ id: vid, point: copy });
+    const entry = { id: vid, point: copy };
+    pool.push(entry);
     vertices.push({ id: vid, point: copy, tolerance: tol });
-    return vid;
+    return entry;
   };
 
   let untrimmedFaceCount = 0;
@@ -241,14 +253,19 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
           uses.push({ edge: matchedEdgeId, sense: matchedSense });
         } else {
           const [t0, t1] = curveDomain(side.curve);
-          const vStart = weldNewVertex(evaluateCurve(side.curve, t0), faceVerts);
-          const vEnd = weldNewVertex(evaluateCurve(side.curve, t1), faceVerts);
+          const p0 = evaluateCurve(side.curve, t0);
+          const p1 = evaluateCurve(side.curve, t1);
+          const vStart = weldNewVertex(p0, faceVerts);
+          const vEnd = weldNewVertex(p1, faceVerts);
+          const g0 = dist(p0, vStart.point);
+          const g1 = dist(p1, vEnd.point);
+          const edgeTol = Math.max(tol, g0 * 2, g1 * 2);
           const eid = `${id}_e_${nextEdge++}`;
           edges.push({
             id: eid,
             curve: side.curve,
-            vertices: [vStart, vEnd],
-            tolerance: tol,
+            vertices: [vStart.id, vEnd.id],
+            tolerance: edgeTol,
           });
           createdEdges.push({ id: eid, curve: side.curve });
           uses.push({ edge: eid, sense: side.reversed ? 'reversed' : 'forward' });
@@ -315,6 +332,46 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
     );
   }
 
+  // Partition output faces into edge-connected open shells so non-adjacent solid faces,
+  // multi-shell sheets, and mode='all' untrimmed faces stay strictly valid (#3725).
+  const edgeToFaces = new Map<string, number[]>();
+  faces.forEach((f, idx) => {
+    for (const lp of f.loops) {
+      for (const u of lp.uses) {
+        const list = edgeToFaces.get(u.edge);
+        if (list) list.push(idx);
+        else edgeToFaces.set(u.edge, [idx]);
+      }
+    }
+  });
+  const visited = new Uint8Array(faces.length);
+  const shells: BrepBuildInput['bodies'][number]['shells'][number][] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visited[start]) continue;
+    const comp: BrepFaceInput[] = [];
+    const queue = [start];
+    visited[start] = 1;
+    while (queue.length) {
+      const cur = queue.shift()!;
+      comp.push(faces[cur]);
+      for (const lp of faces[cur].loops) {
+        for (const u of lp.uses) {
+          for (const nb of edgeToFaces.get(u.edge) ?? []) {
+            if (!visited[nb]) {
+              visited[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+    shells.push({
+      id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`,
+      closed: false,
+      faces: comp,
+    });
+  }
+
   const brep = buildBrep({
     source: { family: 'untrim-surface', id },
     vertices,
@@ -322,11 +379,7 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
     bodies: [{
       id: `${id}_sheet`,
       kind: 'sheet',
-      shells: [{
-        id: `${id}_shell`,
-        closed: false,
-        faces,
-      }],
+      shells,
     }],
     tolerance: tol,
   });
