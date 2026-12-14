@@ -179,7 +179,11 @@ interface TriMesh {
   readonly scaleMM: number;
   readonly extentMM: number;
   readonly volumeMM3: number;
+  readonly signedVolumeMM3: number;
   readonly areaMM2: number;
+  readonly isVoid: boolean;
+  readonly parentOuterIndex: number | null;
+  readonly bbox: readonly [number, number, number, number, number, number];
 }
 
 interface RegionInfo {
@@ -188,15 +192,55 @@ interface RegionInfo {
   model: RegionModel;
   maxErr: number;
   rmsErr: number;
+  readonly fromUnrecognizedFacets?: boolean;
 }
 
 const TAU = 2 * Math.PI;
+const CONTAINMENT_RAY_DIRS: readonly (readonly [number, number, number])[] = Object.freeze([
+  Object.freeze([0.9731, 0.1943, 0.1237] as const),
+  Object.freeze([0.2113, 0.9417, 0.2619] as const),
+  Object.freeze([-0.3171, 0.2739, 0.9081] as const),
+]);
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const normalizeAngle = (a: number) => {
   let x = a % TAU;
   if (x < 0) x += TAU;
   return x;
 };
+
+/** Exact Möller–Trumbore ray-cast parity test (3-ray majority vote) for point-in-closed-triangle-mesh containment. */
+function pointInsideClosedTriMesh(pt: Point, positions: Float64Array, tris: Uint32Array): boolean {
+  const [ox, oy, oz] = pt;
+  let insideVotes = 0;
+  for (let r = 0; r < CONTAINMENT_RAY_DIRS.length; r++) {
+    const [dx, dy, dz] = CONTAINMENT_RAY_DIRS[r];
+    let hits = 0;
+    for (let i = 0; i < tris.length; i += 3) {
+      const ia = 3 * tris[i], ib = 3 * tris[i + 1], ic = 3 * tris[i + 2];
+      const ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
+      const e1x = positions[ib] - ax, e1y = positions[ib + 1] - ay, e1z = positions[ib + 2] - az;
+      const e2x = positions[ic] - ax, e2y = positions[ic + 1] - ay, e2z = positions[ic + 2] - az;
+      const px = dy * e2z - dz * e2y;
+      const py = dz * e2x - dx * e2z;
+      const pz = dx * e2y - dy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-14) continue;
+      const invDet = 1 / det;
+      const tx = ox - ax, ty = oy - ay, tz = oz - az;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dx * qx + dy * qy + dz * qz) * invDet;
+      if (v < 0 || u + v > 1) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t > 1e-12) hits++;
+    }
+    if ((hits & 1) === 1) insideVotes++;
+  }
+  return insideVotes >= 2;
+}
 
 /** Extract flat triangle vertex soup + welded vertex graph from any supported input. */
 function extractInputSoup(input: MeshToCadInput): { positions: Float64Array; indices: Uint32Array | null } {
@@ -440,8 +484,10 @@ function preprocessMesh(
     compList.push(members);
   }
 
-  // Build compacted TriMesh per component with outward signed volume, surface area, and self-intersection preflight
-  return compList.map(members => {
+  // Build compacted TriMesh per component with outward-oriented fitting geometry, containment depth
+  // classification (preserving nested inner void shells instead of flipping them outward, #3644),
+  // surface area, and self-intersection preflight.
+  const rawComps = compList.map(members => {
     const used = new Map<number, number>();
     const pos: number[] = [];
     const tris = new Uint32Array(members.length * 3);
@@ -489,6 +535,8 @@ function preprocessMesh(
         recoveryHint: 'Provide a watertight shell with non-zero enclosed volume.',
       });
     }
+    // Orient local triangle winding outward for analytic surface fitting; nested void shells are
+    // classified by enclosure parity below and inverted back to inward-pointing B-rep void shells.
     if (vol6 < 0) {
       for (let i = 0; i < tris.length; i += 3) {
         const tmp = tris[i + 1];
@@ -518,6 +566,13 @@ function preprocessMesh(
       }
     }
     const cExtent = Math.max(1e-3, cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+    const a0 = 3 * tris[0], b0 = 3 * tris[1], c0 = 3 * tris[2];
+    const samplePt: Point = [
+      (posArr[a0] + posArr[b0] + posArr[c0]) / 3,
+      (posArr[a0 + 1] + posArr[b0 + 1] + posArr[c0 + 1]) / 3,
+      (posArr[a0 + 2] + posArr[b0 + 2] + posArr[c0 + 2]) / 3,
+    ];
+    const bbox: readonly [number, number, number, number, number, number] = [cMinX, cMinY, cMinZ, cMaxX, cMaxY, cMaxZ];
     return {
       positions: posArr,
       vertexCount: pos.length / 3,
@@ -527,6 +582,46 @@ function preprocessMesh(
       extentMM: cExtent,
       volumeMM3: absVol,
       areaMM2: areaSum,
+      bbox,
+      samplePt,
+    };
+  });
+
+  // Classify nested void shells via exact ray-cast enclosure depth among strictly larger shells.
+  return rawComps.map((comp, i): TriMesh => {
+    let isVoid = false;
+    let parentOuterIndex: number | null = null;
+    if (rawComps.length > 1) {
+      const [sx, sy, sz] = comp.samplePt;
+      const enclosing: number[] = [];
+      for (let j = 0; j < rawComps.length; j++) {
+        if (j === i || !(rawComps[j].volumeMM3 > comp.volumeMM3)) continue;
+        const b = rawComps[j].bbox;
+        if (sx < b[0] || sx > b[3] || sy < b[1] || sy > b[4] || sz < b[2] || sz > b[5]) continue;
+        if (pointInsideClosedTriMesh(comp.samplePt, rawComps[j].positions, rawComps[j].tris)) {
+          enclosing.push(j);
+        }
+      }
+      if ((enclosing.length & 1) === 1) {
+        isVoid = true;
+        // Attach the void shell to its immediate (smallest-volume) enclosing outer solid shell.
+        enclosing.sort((a, b) => rawComps[a].volumeMM3 - rawComps[b].volumeMM3);
+        parentOuterIndex = enclosing[0];
+      }
+    }
+    return {
+      positions: comp.positions,
+      vertexCount: comp.vertexCount,
+      tris: comp.tris,
+      triCount: comp.triCount,
+      scaleMM: comp.scaleMM,
+      extentMM: comp.extentMM,
+      volumeMM3: comp.volumeMM3,
+      signedVolumeMM3: isVoid ? -comp.volumeMM3 : comp.volumeMM3,
+      areaMM2: comp.areaMM2,
+      isVoid,
+      parentOuterIndex,
+      bbox: comp.bbox,
     };
   });
 }
@@ -1794,6 +1889,23 @@ function descriptorOf(m: RegionModel): AnalyticSurfaceDescriptor | undefined {
   return undefined;
 }
 
+/** Invert an analytic descriptor's outward sense for inward-oriented void cavity shells (#3644). */
+function invertDescriptor(desc: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined {
+  if (!desc) return undefined;
+  if (desc.kind === 'plane') {
+    return analyticPlane(
+      desc.origin,
+      scale(desc.normal, -1),
+      desc.xAxis,
+      desc.yAxis ? scale(desc.yAxis, -1) : undefined,
+    );
+  }
+  if (desc.kind === 'cylinder') return analyticCylinder(desc.origin, desc.axis, desc.radius, desc.outward === 1 ? -1 : 1);
+  if (desc.kind === 'cone') return analyticCone(desc.origin, desc.axis, desc.radius, desc.halfAngle, desc.outward === 1 ? -1 : 1);
+  if (desc.kind === 'sphere') return analyticSphere(desc.center, desc.radius, desc.outward === 1 ? -1 : 1);
+  return desc;
+}
+
 function buildComponentBrep(
   idPrefix: string,
   mesh: TriMesh,
@@ -1801,6 +1913,7 @@ function buildComponentBrep(
   regions: readonly RegionInfo[],
   residualTol: number,
   forcePlanarUnrecognized: boolean,
+  faceNamePrefix = '',
 ): { brep: Brep; faceReports: RecognizedFaceReport[] } {
   const effectiveRegions = forcePlanarUnrecognized
     ? explodeFacetRegionsToPlanes(mesh, geom, regions)
@@ -1946,9 +2059,10 @@ function buildComponentBrep(
   };
 
   // Helper: fit analytic intersection curve for an open chain or pair of split closed-loop halves
+  const scaleEdgeTol = Math.max(1e-5, 1e-6 * mesh.scaleMM);
   const edges: GraphEdge[] = [];
   const edgeById = new Map<string, GraphEdge>();
-  const addEdge = (v0: string, v1: string, curve: Curve, tolerance = 1e-5): GraphEdge => {
+  const addEdge = (v0: string, v1: string, curve: Curve, tolerance = scaleEdgeTol): GraphEdge => {
     const ge: GraphEdge = { id: curve.id, v0, v1, curve, tolerance };
     edges.push(ge);
     edgeById.set(ge.id, ge);
@@ -1984,7 +2098,7 @@ function buildComponentBrep(
       const samples = Math.max(9, c.controlPoints.length * 2);
       for (let k = 0; k <= samples; k++) checkPt(evaluateCurve(c, t0 + (t1 - t0) * k / samples));
     }
-    return Math.max(1e-5, Math.min(Math.max(1e-5, worst * 0.5), cap));
+    return Math.max(scaleEdgeTol, Math.min(Math.max(scaleEdgeTol, worst * 0.5), cap));
   };
 
   // Detect closed circular intersections between (mA, mB)
@@ -2216,9 +2330,9 @@ function buildComponentBrep(
         const p1 = sub(circ.center, scale(U, circ.radius));
         const v0 = newFreeVertex(p0), v1 = newFreeVertex(p1);
         const c1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, 0, Math.PI), v0.point, v1.point);
-        const ge1 = addEdge(v0.id, v1.id, c1, 1e-5);
+        const ge1 = addEdge(v0.id, v1.id, c1, computeEdgeTolerance(c1, mA, mB));
         const c2 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, circ.center, U, V, circ.radius, Math.PI, Math.PI), v1.point, v0.point);
-        const ge2 = addEdge(v1.id, v0.id, c2, 1e-5);
+        const ge2 = addEdge(v1.id, v0.id, c2, computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
           forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
           axisFrame: { a: circ.normal, e1: U, e2: V },
@@ -2244,9 +2358,9 @@ function buildComponentBrep(
           return { kind: 'curve', id, degree: 2, knots: halfArc.knots, controlPoints: cps, weights: halfArc.w };
         };
         const c1 = snapEndpointsToVertices(mapHalf(1, 0, `${idPrefix}_e${edges.length}`), v0.point, v1.point);
-        const ge1 = addEdge(v0.id, v1.id, c1, 1e-5);
+        const ge1 = addEdge(v0.id, v1.id, c1, computeEdgeTolerance(c1, mA, mB));
         const c2 = snapEndpointsToVertices(mapHalf(-1, 0, `${idPrefix}_e${edges.length}`), v1.point, v0.point);
-        const ge2 = addEdge(v1.id, v0.id, c2, 1e-5);
+        const ge2 = addEdge(v1.id, v0.id, c2, computeEdgeTolerance(c2, mA, mB));
         builtChainEdges.set(canonKey, {
           forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
           axisFrame: frame,
@@ -2364,9 +2478,19 @@ function buildComponentBrep(
         kind: idx === 0 ? 'outer' : 'inner',
         uses: orientUses(r.uses, idx === 0 ? m.normal : scale(m.normal, -1)),
       }));
-      const desc = descriptorOf(m);
-      faces.push({ id: fid, name: `plane${reg.id}`, surface: surf, sense: senseFor(surf, m.normal), analytic: desc, loops });
-      faceReports.push({ faceId: fid, name: `plane${reg.id}`, kind: 'plane', triangleCount: reg.tris.length, maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+      const isExplodedFacet = reg.fromUnrecognizedFacets === true;
+      const desc = isExplodedFacet ? undefined : descriptorOf(m);
+      const faceName = `${faceNamePrefix}${isExplodedFacet ? 'facets' : 'plane'}${reg.id}`;
+      faces.push({ id: fid, name: faceName, surface: surf, sense: senseFor(surf, m.normal), analytic: desc, loops });
+      faceReports.push({
+        faceId: fid,
+        name: faceName,
+        kind: isExplodedFacet ? 'facets' : 'plane',
+        triangleCount: reg.tris.length,
+        maxVertexErrorMM: reg.maxErr,
+        rmsVertexErrorMM: reg.rmsErr,
+        ...(desc ? { analytic: desc } : {}),
+      });
       continue;
     }
 
@@ -2385,9 +2509,9 @@ function buildComponentBrep(
         const vS = newFreeVertex(southPt), vN = newFreeVertex(northPt);
         const meridian0 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, m.center, axis, U, m.radius, Math.PI, -Math.PI), southPt, northPt);
         // Note: from -axis (pi) via +U (pi/2) to +axis (0): in (axis, U) plane, vector is (-cos a)*axis? Actually axis=e_x, U=e_y: angle pi -> -axis, pi/2 -> +U, 0 -> +axis, sweep = -pi!
-        const eM0 = addEdge(vS.id, vN.id, meridian0, 1e-5);
+        const eM0 = addEdge(vS.id, vN.id, meridian0, scaleEdgeTol);
         const meridian1 = snapEndpointsToVertices(circularArcCurve3(`${idPrefix}_e${edges.length}`, m.center, axis, scale(U, -1), m.radius, Math.PI, -Math.PI), southPt, northPt);
-        const eM1 = addEdge(vS.id, vN.id, meridian1, 1e-5);
+        const eM1 = addEdge(vS.id, vN.id, meridian1, scaleEdgeTol);
         const desc = descriptorOf(m);
         for (const [k, [phi0, phi1]] of [[0, [0, Math.PI]], [1, [Math.PI, TAU]]] as const) {
           const fid = `${idPrefix}_f${faces.length}`;
@@ -2398,8 +2522,8 @@ function buildComponentBrep(
             ? [{ edge: eM0.id, sense: 'forward' }, { edge: eM1.id, sense: 'reversed' }]
             : [{ edge: eM1.id, sense: 'forward' }, { edge: eM0.id, sense: 'reversed' }];
           const uses = orientUses(rawUses, outMid);
-          faces.push({ id: fid, name: `sphere${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
-          faceReports.push({ faceId: fid, name: `sphere${reg.id}#${k + 1}`, kind: 'sphere', triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+          faces.push({ id: fid, name: `${faceNamePrefix}sphere${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+          faceReports.push({ faceId: fid, name: `${faceNamePrefix}sphere${reg.id}#${k + 1}`, kind: 'sphere', triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
         }
         continue;
       }
@@ -2445,8 +2569,8 @@ function buildComponentBrep(
             const planeU = unit(sub(p0, add(m.center, scale(axis, dot(sub(p0, m.center), axis)))));
             return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
           };
-          const seam0 = addEdge(bot.splitVerts![0].id, top.splitVerts![0].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![0].point, top.splitVerts![0].point), 1e-5);
-          const seam1 = addEdge(bot.splitVerts![1].id, top.splitVerts![1].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![1].point, top.splitVerts![1].point), 1e-5);
+          const seam0 = addEdge(bot.splitVerts![0].id, top.splitVerts![0].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![0].point, top.splitVerts![0].point), scaleEdgeTol);
+          const seam1 = addEdge(bot.splitVerts![1].id, top.splitVerts![1].id, seamCurve(`${idPrefix}_e${edges.length}`, bot.splitVerts![1].point, top.splitVerts![1].point), scaleEdgeTol);
 
           // Orient each half loop cleanly against outward normal at half-face midpoint
           const makeChain = (halfIdx: 0 | 1) => {
@@ -2486,8 +2610,8 @@ function buildComponentBrep(
             const rawUses = makeChain(k);
             // Fix winding if edge order didn't match endpoints cleanly: stitch directly by vertex matching
             const uses = orientUses(rawUses, outwardMid);
-            faces.push({ id: fid, name: `${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
-            faceReports.push({ faceId: fid, name: `${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+            faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
           }
           continue;
         }
@@ -2513,8 +2637,8 @@ function buildComponentBrep(
             return circularArcCurve3(id, m.center, planeU, axis, m.radius, lat0, lat1 - lat0);
           };
           const rimSplit = rim.splitVerts!;
-          const seam0 = addEdge(rimSplit[0].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[0].point), 1e-5);
-          const seam1 = addEdge(rimSplit[1].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[1].point), 1e-5);
+          const seam0 = addEdge(rimSplit[0].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[0].point), scaleEdgeTol);
+          const seam1 = addEdge(rimSplit[1].id, vPole.id, seamCurve(`${idPrefix}_e${edges.length}`, rimSplit[1].point), scaleEdgeTol);
 
           for (const [k, [phi0, phi1]] of [[0, [0, Math.PI]], [1, [Math.PI, TAU]]] as const) {
             const fid = `${idPrefix}_f${faces.length}`;
@@ -2537,8 +2661,8 @@ function buildComponentBrep(
               { edge: firstSeam.id, sense: 'reversed' },
             ];
             const uses = orientUses(rawUses, outwardMid);
-            faces.push({ id: fid, name: `${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
-            faceReports.push({ faceId: fid, name: `${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+            faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
           }
           continue;
         }
@@ -2591,8 +2715,8 @@ function buildComponentBrep(
           uses: orientUses(r.uses, idx === 0 ? outwardMid : scale(outwardMid, -1)),
         }));
         const desc = descriptorOf(m);
-        faces.push({ id: fid, name: `${m.kind}${reg.id}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops });
-        faceReports.push({ faceId: fid, name: `${m.kind}${reg.id}`, kind: m.kind, triangleCount: reg.tris.length, maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
+        faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops });
+        faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}`, kind: m.kind, triangleCount: reg.tris.length, maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
         continue;
       }
       // Fall through to FacetPatch emitter below for degenerate sliver curved regions.
@@ -2623,8 +2747,8 @@ function buildComponentBrep(
       kind: idx === 0 ? 'outer' : 'inner',
       uses: orientUses(r.uses, idx === 0 ? patchVec : scale(patchVec, -1)),
     }));
-    faces.push({ id: fid, name: `facets${reg.id}`, surface: patch, sense: 'forward', loops });
-    faceReports.push({ faceId: fid, name: `facets${reg.id}`, kind: 'facets', triangleCount: reg.tris.length, maxVertexErrorMM: 0, rmsVertexErrorMM: 0 });
+    faces.push({ id: fid, name: `${faceNamePrefix}facets${reg.id}`, surface: patch, sense: 'forward', loops });
+    faceReports.push({ faceId: fid, name: `${faceNamePrefix}facets${reg.id}`, kind: 'facets', triangleCount: reg.tris.length, maxVertexErrorMM: 0, rmsVertexErrorMM: 0 });
   }
 
   // Name edges meaningfully by owner face names
@@ -2657,6 +2781,40 @@ function buildComponentBrep(
     cp[cp.length - 1] = ptOf.get(e.vertices[1])!.slice() as Point;
   }
 
+  // Invert face senses, loop winding, and analytic descriptors for nested void shells (#3644)
+  // so void normals point inward into the cavity and contribute negative enclosed volume.
+  const finalFaces: BrepFaceInput[] = faces.map((f): BrepFaceInput => {
+    if (!mesh.isVoid) {
+      return {
+        id: f.id,
+        name: f.name,
+        surface: f.surface,
+        sense: f.sense,
+        ...(f.analytic ? { analytic: f.analytic } : {}),
+        loops: f.loops as readonly BrepLoopInput[],
+      };
+    }
+    const invAnalytic = invertDescriptor(f.analytic);
+    return {
+      id: f.id,
+      name: f.name,
+      surface: f.surface,
+      sense: f.sense === 'forward' ? 'reversed' : 'forward',
+      ...(invAnalytic ? { analytic: invAnalytic } : {}),
+      loops: f.loops.map(l => ({
+        kind: l.kind,
+        uses: [...l.uses].reverse().map(u => ({
+          edge: u.edge,
+          sense: (u.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+        })),
+      })),
+    };
+  });
+
+  const finalFaceReports: RecognizedFaceReport[] = mesh.isVoid
+    ? faceReports.map(fr => (fr.analytic ? { ...fr, analytic: invertDescriptor(fr.analytic) } : fr))
+    : faceReports;
+
   const brep = buildBrep({
     source: { family: 'convert-mesh-to-cad', id: idPrefix },
     vertices: vertices.map(v => ({ id: v.id, point: v.point })),
@@ -2667,19 +2825,12 @@ function buildComponentBrep(
       shells: [{
         id: `${idPrefix}_shell`,
         closed: true,
-        faces: faces.map((f): BrepFaceInput => ({
-          id: f.id,
-          name: f.name,
-          surface: f.surface,
-          sense: f.sense,
-          ...(f.analytic ? { analytic: f.analytic } : {}),
-          loops: f.loops as readonly BrepLoopInput[],
-        })),
+        faces: finalFaces,
       }],
     }],
   });
 
-  return { brep, faceReports };
+  return { brep, faceReports: finalFaceReports };
 }
 
 /** Fallback: decompose any unrecognized curved `'facets'` regions into per-triangle planar patches if mixed `FacetPatch` boundaries exceed strict tolerances. */
@@ -2698,54 +2849,85 @@ function explodeFacetRegionsToPlanes(mesh: TriMesh, geom: TriGeom, regions: read
         id: out.length,
         tris: [t],
         model: { kind: 'plane', origin: o, normal: n, uAxis: e1, vAxis: e2 },
-        maxErr: 0,
-        rmsErr: 0,
+        maxErr: r.maxErr,
+        rmsErr: r.rmsErr,
+        fromUnrecognizedFacets: true,
       });
     }
   }
   return out;
 }
 
-/** Merge multiple component B-reps into one B-rep document. */
-function combineBreps(id: string, comps: readonly Brep[]): Brep {
+/** Merge multiple component B-reps into one B-rep document, attaching void shells onto their parent outer body (#3644). */
+function combineBreps(id: string, comps: readonly Brep[], meta: readonly TriMesh[]): Brep {
   if (comps.length === 1) return comps[0];
+
+  const extractShellInputs = (b: Brep) => {
+    const loopsById = new Map(b.loops.map(l => [l.id, l]));
+    const coedgesById = new Map(b.coedges.map(c => [c.id, c]));
+    return b.bodies.flatMap(body => body.shells.map(sid => {
+      const s = b.shells.find(sh => sh.id === sid)!;
+      return {
+        id: s.id,
+        closed: s.closed,
+        faces: s.faces.map(fid => {
+          const f = b.faces.find(fa => fa.id === fid)!;
+          return {
+            id: f.id,
+            name: f.name,
+            surface: f.surface,
+            sense: f.sense,
+            ...(f.analytic ? { analytic: f.analytic } : {}),
+            loops: f.loops.map(lid => {
+              const l = loopsById.get(lid)!;
+              return {
+                kind: l.kind,
+                uses: l.coedges.map(cid => {
+                  const c = coedgesById.get(cid)!;
+                  return { edge: c.edge, sense: c.sense };
+                }),
+              };
+            }),
+          };
+        }),
+      };
+    }));
+  };
+
+  const childVoidsByParent = new Map<number, number[]>();
+  for (let i = 0; i < meta.length; i++) {
+    const parentIdx = meta[i].parentOuterIndex;
+    if (meta[i].isVoid && parentIdx !== null && parentIdx >= 0 && parentIdx < comps.length && !meta[parentIdx].isVoid) {
+      const list = childVoidsByParent.get(parentIdx);
+      if (list) list.push(i); else childVoidsByParent.set(parentIdx, [i]);
+    }
+  }
+
+  const bodies: { id: string; kind: 'solid' | 'sheet' | 'general'; shells: ReturnType<typeof extractShellInputs> }[] = [];
+  for (let i = 0; i < comps.length; i++) {
+    const parentIdx = meta[i].parentOuterIndex;
+    if (meta[i].isVoid && parentIdx !== null && parentIdx >= 0 && parentIdx < comps.length && !meta[parentIdx].isVoid) {
+      continue;
+    }
+    const b = comps[i];
+    const voidIndices = childVoidsByParent.get(i) ?? [];
+    const primaryBody = b.bodies[0];
+    const combinedShells = [
+      ...extractShellInputs(b),
+      ...voidIndices.flatMap(vi => extractShellInputs(comps[vi])),
+    ];
+    bodies.push({
+      id: primaryBody?.id ?? `${id}_p${i}_body`,
+      kind: primaryBody?.kind ?? 'solid',
+      shells: combinedShells,
+    });
+  }
+
   return buildBrep({
     source: { family: 'convert-mesh-to-cad', id },
     vertices: comps.flatMap(b => b.vertices),
     edges: comps.flatMap(b => b.edges),
-    bodies: comps.flatMap(b => b.bodies.map(body => ({
-      id: body.id,
-      kind: body.kind,
-      shells: body.shells.map(sid => {
-        const s = b.shells.find(sh => sh.id === sid)!;
-        const loopsById = new Map(b.loops.map(l => [l.id, l]));
-        const coedgesById = new Map(b.coedges.map(c => [c.id, c]));
-        return {
-          id: s.id,
-          closed: s.closed,
-          faces: s.faces.map(fid => {
-            const f = b.faces.find(fa => fa.id === fid)!;
-            return {
-              id: f.id,
-              name: f.name,
-              surface: f.surface,
-              sense: f.sense,
-              ...(f.analytic ? { analytic: f.analytic } : {}),
-              loops: f.loops.map(lid => {
-                const l = loopsById.get(lid)!;
-                return {
-                  kind: l.kind,
-                  uses: l.coedges.map(cid => {
-                    const c = coedgesById.get(cid)!;
-                    return { edge: c.edge, sense: c.sense };
-                  }),
-                };
-              }),
-            };
-          }),
-        };
-      }),
-    }))),
+    bodies,
   });
 }
 
@@ -2779,18 +2961,19 @@ export function convertMeshToCad(
   for (let c = 0; c < components.length; c++) {
     const mesh = components[c];
     totalWeldedVerts += mesh.vertexCount;
-    volumeMeshMm3 += mesh.volumeMM3;
+    volumeMeshMm3 += mesh.signedVolumeMM3;
     areaMeshMm2 += mesh.areaMM2;
     const geom = buildTriGeom(mesh);
     const residualTol = options.residualToleranceMM ?? Math.max(0.008, 3e-4 * mesh.extentMM);
     const regions = segmentAndFitMesh(mesh, geom, planarAngleDeg, smoothAngleDeg, residualTol, minCurvedTriangles);
     const compId = components.length > 1 ? `${id}_p${c}` : id;
+    const faceNamePrefix = components.length > 1 ? `p${c}_` : '';
     let activeRegions: readonly RegionInfo[] = regions;
     let usedExplodedFallback = false;
 
     let built: { brep: Brep; faceReports: RecognizedFaceReport[] };
     try {
-      built = buildComponentBrep(compId, mesh, geom, regions, residualTol, !keepUnrecognizedFacets);
+      built = buildComponentBrep(compId, mesh, geom, regions, residualTol, !keepUnrecognizedFacets, faceNamePrefix);
       let chk = checkBrep(built.brep, { strict: true });
       if (!chk.valid && keepUnrecognizedFacets) {
         // Targeted sliver-to-facet demotion (#30276): demote any offending or thin curved/conic regions
@@ -2799,7 +2982,7 @@ export function convertMeshToCad(
         const badRegionIds = new Set<number>();
         for (const r of regions) {
           if (r.model.kind === 'cone' || r.model.kind === 'cylinder' || r.model.kind === 'sphere') {
-            if (issueText.includes(`${r.model.kind}${r.id}`)) badRegionIds.add(r.id);
+            if (issueText.includes(`${faceNamePrefix}${r.model.kind}${r.id}`)) badRegionIds.add(r.id);
           }
         }
         if (badRegionIds.size === 0) {
@@ -2818,7 +3001,7 @@ export function convertMeshToCad(
             badRegionIds.has(r.id) ? Object.assign({}, r, { model: { kind: 'facets' as const }, maxErr: 0, rmsErr: 0 }) : r
           ));
           try {
-            const retried = buildComponentBrep(compId, mesh, geom, demoted, residualTol, false);
+            const retried = buildComponentBrep(compId, mesh, geom, demoted, residualTol, false, faceNamePrefix);
             const rChk = checkBrep(retried.brep, { strict: true });
             if (rChk.valid) {
               built = retried;
@@ -2836,17 +3019,17 @@ export function convertMeshToCad(
           r.model.kind === 'plane' ? r : { ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 }
         ));
         try {
-          const fallback = buildComponentBrep(compId, mesh, geom, explodedRegions, residualTol, true);
+          const fallback = buildComponentBrep(compId, mesh, geom, explodedRegions, residualTol, true, faceNamePrefix);
           if (checkBrep(fallback.brep, { strict: true }).valid) {
             built = fallback;
             activeRegions = explodedRegions;
             usedExplodedFallback = true;
           } else {
-            built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+            built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true, faceNamePrefix);
             usedExplodedFallback = true;
           }
         } catch {
-          built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+          built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true, faceNamePrefix);
           usedExplodedFallback = true;
         }
       }
@@ -2854,13 +3037,13 @@ export function convertMeshToCad(
       // Fallback: triangulated exact planar B-rep preserves strict validity cleanly
       const allFacets: RegionInfo[] = regions.map(r => ({ ...r, model: { kind: 'facets' }, maxErr: 0, rmsErr: 0 }));
       try {
-        built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+        built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true, faceNamePrefix);
         if (!checkBrep(built.brep, { strict: true }).valid) {
-          built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+          built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true, faceNamePrefix);
           activeRegions = allFacets;
         }
       } catch {
-        built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+        built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true, faceNamePrefix);
         activeRegions = allFacets;
       }
       usedExplodedFallback = true;
@@ -2872,7 +3055,7 @@ export function convertMeshToCad(
       if (r.model.kind !== 'facets') continue;
       let regArea = 0;
       for (const t of r.tris) regArea += geom.areas[t];
-      const fname = `facets${r.id}`;
+      const fname = `${faceNamePrefix}facets${r.id}`;
       const matched = faceReportByName.get(fname);
       unrecognizedClusters.push({
         clusterId: r.id,
@@ -2893,7 +3076,7 @@ export function convertMeshToCad(
     allFaceReports.push(...built.faceReports);
   }
 
-  const combinedBrep = combineBreps(id, builtBreps);
+  const combinedBrep = combineBreps(id, builtBreps, components);
   const brep = attachOperationLineage(combinedBrep, [], id, 'convert-mesh-to-cad');
   const reportCheck = checkBrep(brep, { strict: true });
   if (!reportCheck.valid) {

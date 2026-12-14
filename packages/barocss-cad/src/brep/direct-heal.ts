@@ -416,15 +416,22 @@ export function resolveFaceSelection(
     for (const f of base) selected.add(f.id);
   }
   if (expandCoaxial) {
-    const initial = [...selected];
-    for (const fid of initial) {
+    // Expand coaxial cylindrical halves strictly via shared-edge BFS (`idx.faceNeighbors`) so
+    // disconnected coaxial holes (e.g. opposite ears of a clevis across an air gap) are NEVER
+    // cascade-deleted (#3647).
+    const queue = [...selected];
+    while (queue.length > 0) {
+      const fid = queue.shift()!;
       const g = idx.faceGeo.get(fid);
       if (!g || g.kind !== 'cylinder') continue;
-      for (const other of brep.faces) {
-        if (selected.has(other.id)) continue;
-        const og = idx.faceGeo.get(other.id);
+      const neighbors = idx.faceNeighbors.get(fid);
+      if (!neighbors) continue;
+      for (const nbId of neighbors) {
+        if (selected.has(nbId)) continue;
+        const og = idx.faceGeo.get(nbId);
         if (og && og.kind === 'cylinder' && sameCylinderCarrier(g, og, idx.tol)) {
-          selected.add(other.id);
+          selected.add(nbId);
+          queue.push(nbId);
         }
       }
     }
@@ -457,15 +464,23 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     const g0 = idx.faceGeo.get(startId)!;
     if (g0.kind !== 'cylinder') continue;
 
-    // Collect connected/coaxial faces with identical cylinder carrier
+    // Collect topologically connected coaxial faces via shared-edge BFS so disconnected coaxial
+    // holes across an air gap (e.g. clevis ears) remain separate recognized features (#3647).
     const group: string[] = [startId];
     visitedCyl.add(startId);
-    for (const otherId of cylFaceIds) {
-      if (visitedCyl.has(otherId)) continue;
-      const og = idx.faceGeo.get(otherId)!;
-      if (og.kind === 'cylinder' && sameCylinderCarrier(g0, og, idx.tol)) {
-        group.push(otherId);
-        visitedCyl.add(otherId);
+    const bfsQueue: string[] = [startId];
+    while (bfsQueue.length > 0) {
+      const curId = bfsQueue.shift()!;
+      const neighbors = idx.faceNeighbors.get(curId);
+      if (!neighbors) continue;
+      for (const nbId of neighbors) {
+        if (visitedCyl.has(nbId)) continue;
+        const og = idx.faceGeo.get(nbId);
+        if (og && og.kind === 'cylinder' && sameCylinderCarrier(g0, og, idx.tol)) {
+          group.push(nbId);
+          visitedCyl.add(nbId);
+          bfsQueue.push(nbId);
+        }
       }
     }
 
@@ -1297,7 +1312,12 @@ export function deleteFacesAndHeal(
   faceNames: readonly string[],
   options: DeleteFaceHealOptions = {},
 ): DirectModelingResult {
-  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
+  if (
+    brep.bodies.length !== 1
+    || brep.bodies[0].kind !== 'solid'
+    || brep.shells.length === 0
+    || !brep.shells.every(s => s.closed)
+  ) {
     throw buildHealRefusalError({
       diagnosticCode: 'HEAL_NON_SOLID_BODY',
       reasonCategory: 'non-solid-body',
