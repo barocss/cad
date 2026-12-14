@@ -3,6 +3,7 @@ import { annotationsOf, outputSchemaOf, type JsonSchema, type ToolAnnotations } 
 import { CHAT_COMMANDS, COMMAND_DOCS } from '@barocss/cad-model/chat/part/features';
 import { TOOLS } from '@barocss/cad-model/chat/toolDefinitions';
 import { TOOLS_V2 } from '@barocss/cad-model/chat/toolset';
+import { cadCommandRegistry, type CadCommandMetadata } from '@barocss/cad-model/commands/commandRegistry';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
 import { coreToolJsonSchemas } from '@barocss/cad-model/schema/tools';
 import { DOMAIN_SKILL_TOPICS } from './skills.ts';
@@ -1431,6 +1432,100 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['action', 'dryRun', 'healedFaceCount', 'volumeDeltaMm3', 'warnings']),
     annotations: { title: 'Delete Face & Analytic Heal', readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: 'list_registered_commands',
+    title: 'List Unified CAD Command Registry',
+    description:
+      'List all commands registered in the single-source-of-truth CadCommandRegistry (ID, category, sideEffects, description, and strict JSON inputSchema).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          enum: ['document', 'sketch', 'solid', 'modify', 'direct', 'carve', 'mesh', 'export'],
+          description: 'Optional category filter.',
+        },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      commandCount: { type: 'integer' },
+      commands: { type: 'array', items: { type: 'object' } },
+    }, ['commandCount', 'commands']),
+    annotations: { title: 'List Unified CAD Command Registry', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'run_command_script',
+    title: 'Execute JSON Command Script via Unified Registry',
+    description:
+      'Execute a declarative JSON Command Script ({ schemaVersion: 1, commands: [{ id, params, label? }] }) through the unified CadCommandRegistry with strict schema validation, typo suggestions, artifact emission (STEP/STL), and full atomic rollback on failure.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        script: {
+          type: 'object',
+          description: 'Command script object ({ schemaVersion: 1, commands: [{ id, params, label? }] }).',
+        },
+        dryRun: { type: 'boolean', description: 'Validate and run all steps returning receipts without mutating the active session document.' },
+        part: { type: 'string', description: 'Optional assembly instance id (default "base").' },
+        expectedRevision: { type: 'string', description: 'Optional 16-hex revision pin.' },
+      },
+      required: ['script'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      dryRun: { type: 'boolean' },
+      rolledBack: { type: 'boolean' },
+      totalSteps: { type: 'integer' },
+      completedSteps: { type: 'integer' },
+      revisionBefore: { type: 'string' },
+      revisionAfter: { type: 'string' },
+      digest: { type: 'string' },
+      bodyCount: { type: 'integer' },
+      volumeMm3: { type: ['number', 'null'] },
+      wrote: { type: 'array', items: { type: 'string' } },
+      steps: { type: 'array', items: { type: 'object' } },
+      savedPath: { type: ['string', 'null'] },
+    }, ['dryRun', 'rolledBack', 'totalSteps', 'completedSteps', 'revisionBefore', 'revisionAfter', 'steps']),
+    annotations: { title: 'Execute JSON Command Script', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'export_command_script',
+    title: 'Export Timeline as JSON Command Script',
+    description:
+      'Reverse-export the active parametric CAD document timeline into a reproducible JSON Command Script (schemaVersion: 1) for CadCommandRegistry replay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional .bcad file path (defaults to active session document).' },
+        name: { type: 'string', description: 'Optional script title.' },
+        out: { type: 'string', description: 'Optional destination file path to write JSON atomically (omits inline script unless includeInline: true).' },
+        includeInline: { type: 'boolean', description: 'Also return inline script payload when writing to `out` (default false).' },
+        includeExportStep: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            out: { type: 'string' },
+            schema: { type: 'string', enum: ['ap214', 'ap242'] },
+          },
+          additionalProperties: false,
+          description: 'Optional trailing export.step command to include in the exported script.',
+        },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      schemaVersion: { type: 'integer' },
+      commandCount: { type: 'integer' },
+      bytes: { type: 'integer' },
+      out: { type: ['string', 'null'] },
+      unsupportedNodes: { type: 'array', items: { type: 'object' } },
+      warnings: { type: 'array', items: { type: 'string' } },
+      script: { type: 'object' },
+    }, ['schema', 'schemaVersion', 'commandCount', 'bytes', 'unsupportedNodes', 'warnings']),
+    annotations: { title: 'Export Timeline as JSON Command Script', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
@@ -1529,6 +1624,7 @@ export interface CommandSchemasCatalog {
     annotations: ToolAnnotations;
   }>;
   coreZodSchemas: ReturnType<typeof coreToolJsonSchemas>;
+  registeredCommands: readonly CadCommandMetadata[];
   mcpStructuredTools: readonly StructuredMcpToolSpec[];
   cliCommands: readonly Record<string, unknown>[];
 }
@@ -1637,6 +1733,7 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
     agentGroups,
     agentActions,
     coreZodSchemas: coreToolJsonSchemas({ stripSchemaHeader: true }),
+    registeredCommands: cadCommandRegistry.list(),
     mcpStructuredTools,
     cliCommands,
   };

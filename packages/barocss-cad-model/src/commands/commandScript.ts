@@ -1,0 +1,626 @@
+/**
+ * Deterministic JSON Command Script Runner & Timeline-to-Script Exporter (`barocss/cad#3604`).
+ *
+ * - `runCommandScript(script, options)`: Executes `{ schemaVersion: 1, commands: [{ id, params, label? }] }`
+ *   sequentially through `CadCommandRegistry` with per-step receipts and full atomic rollback on failure.
+ * - `exportDocumentToCommandScript(doc, options)`: Reverse-exports a parametric `StudioDoc` timeline
+ *   into a reproducible JSON command script that round-trips cleanly back through `runCommandScript`.
+ */
+import { dimNumber } from '../doc/dim';
+import { featureId } from '../doc/ids';
+import type { Dim, DocPlane, StudioDoc } from '../doc/types';
+import { emptyDoc } from '../engine/doc';
+import { evaluateDoc } from '../engine/evaluate';
+import { revisionOf } from '../util/revision';
+import {
+  cadCommandRegistry,
+  type CadCommandArtifact,
+  type CadCommandRefusal,
+  type CadCommandRegistry,
+} from './commandRegistry';
+
+export const COMMAND_SCRIPT_SCHEMA = 'barocss-cad-command-script' as const;
+export const COMMAND_SCRIPT_VERSION = 1 as const;
+
+export interface CommandScriptStep {
+  readonly id: string;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly label?: string;
+}
+
+export interface CommandScriptDocument {
+  readonly schema: typeof COMMAND_SCRIPT_SCHEMA;
+  readonly schemaVersion: typeof COMMAND_SCRIPT_VERSION;
+  readonly name?: string;
+  readonly commands: readonly CommandScriptStep[];
+}
+
+export interface CommandScriptStepReceipt {
+  readonly stepIndex: number;
+  readonly id: string;
+  readonly label?: string;
+  readonly ok: boolean;
+  readonly historyDelta: number;
+  readonly addedFeatureIds: readonly string[];
+  readonly bodyCount: number;
+  readonly volumeMm3: number | null;
+  readonly artifact?: CadCommandArtifact;
+  readonly receipt?: Readonly<Record<string, unknown>>;
+  readonly warnings: readonly string[];
+  readonly refusal?: CadCommandRefusal;
+}
+
+export interface RunCommandScriptOptions {
+  /** Initial document state (defaults to `emptyDoc()`). */
+  readonly initialDoc?: StudioDoc;
+  /** Registry to dispatch commands through (defaults to `cadCommandRegistry`). */
+  readonly registry?: CadCommandRegistry;
+  /** When true, runs all steps and computes receipts/artifacts without committing mutations to caller state. */
+  readonly dryRun?: boolean;
+  /** Optional artifact hook invoked whenever a step emits a STEP/STL artifact (skipped on rollback). */
+  readonly onArtifact?: (artifact: CadCommandArtifact, stepIndex: number) => void;
+}
+
+export interface RunCommandScriptResult {
+  readonly ok: boolean;
+  readonly dryRun: boolean;
+  readonly rolledBack: boolean;
+  readonly totalSteps: number;
+  readonly completedSteps: number;
+  readonly failedStepIndex: number | null;
+  readonly failedCommandId: string | null;
+  readonly revisionBefore: string;
+  readonly revisionAfter: string;
+  readonly bodyCount: number;
+  readonly volumeMm3: number | null;
+  readonly doc: StudioDoc;
+  readonly steps: readonly CommandScriptStepReceipt[];
+  readonly artifacts: readonly CadCommandArtifact[];
+  readonly refusal: CadCommandRefusal | null;
+}
+
+export interface ExportCommandScriptOptions {
+  readonly name?: string;
+  /** Optional trailing `export.step` command step appended to the generated script. */
+  readonly includeExportStep?: { readonly name?: string; readonly out?: string; readonly schema?: 'ap214' | 'ap242' };
+}
+
+export interface ExportCommandScriptResult {
+  readonly script: CommandScriptDocument;
+  readonly unsupportedNodes: readonly { readonly index: number; readonly id: string; readonly kind: string }[];
+  readonly warnings: readonly string[];
+}
+
+const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
+
+function totalSolidVolume(doc: StudioDoc): { bodyCount: number; volumeMm3: number | null } {
+  const ev = evaluateDoc(doc, 0, 8, false);
+  if (!ev.ok) return { bodyCount: 0, volumeMm3: null };
+  let sum = 0;
+  let found = false;
+  for (const b of ev.bodies) {
+    if (typeof b.volume === 'number' && Number.isFinite(b.volume)) {
+      sum += b.volume;
+      found = true;
+    }
+  }
+  return { bodyCount: ev.bodies.length, volumeMm3: found ? Math.round(sum * 1e6) / 1e6 : null };
+}
+
+/**
+ * Execute a declarative JSON command script (`schemaVersion: 1`) end-to-end through `CadCommandRegistry`
+ * with per-step receipts and full atomic rollback on any validation or execution failure.
+ */
+export function runCommandScript(
+  rawScript: unknown,
+  options: RunCommandScriptOptions = {},
+): RunCommandScriptResult {
+  const initialDoc = options.initialDoc ?? emptyDoc();
+  const registry = options.registry ?? cadCommandRegistry;
+  const dryRun = options.dryRun === true;
+  const revisionBefore = revisionOf(initialDoc);
+
+  if (!rawScript || typeof rawScript !== 'object' || Array.isArray(rawScript)) {
+    const baseStats = totalSolidVolume(initialDoc);
+    return {
+      ok: false,
+      dryRun,
+      rolledBack: true,
+      totalSteps: 0,
+      completedSteps: 0,
+      failedStepIndex: null,
+      failedCommandId: null,
+      revisionBefore,
+      revisionAfter: revisionBefore,
+      bodyCount: baseStats.bodyCount,
+      volumeMm3: baseStats.volumeMm3,
+      doc: initialDoc,
+      steps: [],
+      artifacts: [],
+      refusal: { code: 'INVALID_SCRIPT', message: 'Command script must be a JSON object.' },
+    };
+  }
+
+  const scriptObj = rawScript as Partial<CommandScriptDocument>;
+  if (scriptObj.schemaVersion !== 1) {
+    const baseStats = totalSolidVolume(initialDoc);
+    return {
+      ok: false,
+      dryRun,
+      rolledBack: true,
+      totalSteps: 0,
+      completedSteps: 0,
+      failedStepIndex: null,
+      failedCommandId: null,
+      revisionBefore,
+      revisionAfter: revisionBefore,
+      bodyCount: baseStats.bodyCount,
+      volumeMm3: baseStats.volumeMm3,
+      doc: initialDoc,
+      steps: [],
+      artifacts: [],
+      refusal: {
+        code: 'UNSUPPORTED_SCHEMA_VERSION',
+        message: `Command script schemaVersion must be 1 (got ${String(scriptObj.schemaVersion)}).`,
+      },
+    };
+  }
+
+  if (!Array.isArray(scriptObj.commands) || scriptObj.commands.length === 0) {
+    const baseStats = totalSolidVolume(initialDoc);
+    return {
+      ok: false,
+      dryRun,
+      rolledBack: true,
+      totalSteps: 0,
+      completedSteps: 0,
+      failedStepIndex: null,
+      failedCommandId: null,
+      revisionBefore,
+      revisionAfter: revisionBefore,
+      bodyCount: baseStats.bodyCount,
+      volumeMm3: baseStats.volumeMm3,
+      doc: initialDoc,
+      steps: [],
+      artifacts: [],
+      refusal: {
+        code: 'EMPTY_SCRIPT',
+        message: 'Command script requires a non-empty "commands" array.',
+      },
+    };
+  }
+
+  let currentDoc = initialDoc;
+  const stepReceipts: CommandScriptStepReceipt[] = [];
+  const artifacts: CadCommandArtifact[] = [];
+
+  for (let i = 0; i < scriptObj.commands.length; i++) {
+    const step = scriptObj.commands[i] as Partial<CommandScriptStep> | null | undefined;
+    if (!step || typeof step !== 'object' || typeof step.id !== 'string' || !step.id.trim()) {
+      const refusal: CadCommandRefusal = {
+        code: 'INVALID_STEP',
+        message: `Script step[${i}] must be an object with a non-empty string "id".`,
+        details: { stepIndex: i },
+      };
+      stepReceipts.push({
+        stepIndex: i,
+        id: String(step?.id ?? ''),
+        ok: false,
+        historyDelta: 0,
+        addedFeatureIds: [],
+        bodyCount: 0,
+        volumeMm3: null,
+        warnings: EMPTY_WARNINGS,
+        refusal,
+      });
+      const baseStats = totalSolidVolume(initialDoc);
+      return {
+        ok: false,
+        dryRun,
+        rolledBack: true,
+        totalSteps: scriptObj.commands.length,
+        completedSteps: i,
+        failedStepIndex: i,
+        failedCommandId: null,
+        revisionBefore,
+        revisionAfter: revisionBefore,
+        bodyCount: baseStats.bodyCount,
+        volumeMm3: baseStats.volumeMm3,
+        doc: initialDoc,
+        steps: stepReceipts,
+        artifacts: [],
+        refusal,
+      };
+    }
+
+    const commandId = step.id.trim();
+    const label = typeof step.label === 'string' ? step.label : undefined;
+    const res = registry.execute({ doc: currentDoc }, commandId, step.params ?? {});
+
+    if (!res.ok) {
+      stepReceipts.push({
+        stepIndex: i,
+        id: commandId,
+        ...(label ? { label } : {}),
+        ok: false,
+        historyDelta: 0,
+        addedFeatureIds: [],
+        bodyCount: 0,
+        volumeMm3: null,
+        warnings: res.warnings,
+        refusal: res.refusal,
+      });
+      const baseStats = totalSolidVolume(initialDoc);
+      return {
+        ok: false,
+        dryRun,
+        rolledBack: true,
+        totalSteps: scriptObj.commands.length,
+        completedSteps: i,
+        failedStepIndex: i,
+        failedCommandId: commandId,
+        revisionBefore,
+        revisionAfter: revisionBefore,
+        bodyCount: baseStats.bodyCount,
+        volumeMm3: baseStats.volumeMm3,
+        doc: initialDoc,
+        steps: stepReceipts,
+        artifacts: [],
+        refusal: {
+          code: res.refusal.code,
+          message: `Script rolled back at step[${i}] ("${commandId}"): ${res.refusal.message}`,
+          details: { stepIndex: i, commandId, cause: res.refusal },
+        },
+      };
+    }
+
+    currentDoc = res.doc;
+    if (res.artifact) {
+      artifacts.push(res.artifact);
+    }
+    stepReceipts.push({
+      stepIndex: i,
+      id: commandId,
+      ...(label ? { label } : {}),
+      ok: true,
+      historyDelta: res.historyDelta,
+      addedFeatureIds: res.addedFeatureIds,
+      bodyCount: res.bodyCount,
+      volumeMm3: res.volumeMm3,
+      ...(res.artifact ? { artifact: res.artifact } : {}),
+      ...(res.receipt ? { receipt: res.receipt } : {}),
+      warnings: res.warnings,
+    });
+  }
+
+  if (!dryRun && options.onArtifact) {
+    for (const step of stepReceipts) {
+      if (step.artifact) {
+        options.onArtifact(step.artifact, step.stepIndex);
+      }
+    }
+  }
+
+  const finalStats = totalSolidVolume(currentDoc);
+  return {
+    ok: true,
+    dryRun,
+    rolledBack: false,
+    totalSteps: scriptObj.commands.length,
+    completedSteps: scriptObj.commands.length,
+    failedStepIndex: null,
+    failedCommandId: null,
+    revisionBefore,
+    revisionAfter: revisionOf(dryRun ? initialDoc : currentDoc),
+    bodyCount: finalStats.bodyCount,
+    volumeMm3: finalStats.volumeMm3,
+    doc: dryRun ? initialDoc : currentDoc,
+    steps: stepReceipts,
+    artifacts,
+    refusal: null,
+  };
+}
+
+function resolveDim(d: Dim, params: Readonly<Record<string, number>>): number {
+  return dimNumber(d, params);
+}
+
+function serializePlane(plane: DocPlane | undefined): DocPlane | undefined {
+  if (!plane) return undefined;
+  return {
+    origin: [plane.origin[0], plane.origin[1], plane.origin[2]],
+    normal: [plane.normal[0], plane.normal[1], plane.normal[2]],
+    xAxis: [plane.xAxis[0], plane.xAxis[1], plane.xAxis[2]],
+  };
+}
+
+/**
+ * Reverse-export an existing parametric `StudioDoc` timeline into a reproducible
+ * JSON `CommandScriptDocument` (`schemaVersion: 1`) that round-trips cleanly through `runCommandScript`.
+ */
+export function exportDocumentToCommandScript(
+  doc: StudioDoc,
+  options: ExportCommandScriptOptions = {},
+): ExportCommandScriptResult {
+  const commands: CommandScriptStep[] = [];
+  const unsupportedNodes: { index: number; id: string; kind: string }[] = [];
+  const warnings: string[] = [];
+
+  // Seed document + named parameters deterministically
+  const paramEntries = Object.entries(doc.parameters ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  commands.push({
+    id: 'doc.new',
+    params: paramEntries.length > 0 ? { units: 'mm', parameters: Object.fromEntries(paramEntries) } : { units: 'mm' },
+    label: 'Initialize document',
+  });
+
+  // Track original node index -> replayed node index so indices stay aligned even if suppressed/unsupported nodes exist.
+  const indexMap = new Map<number, number>();
+  let nextNodeIndex = 0;
+
+  for (let i = 0; i < doc.nodes.length; i++) {
+    const node = doc.nodes[i];
+    const id = featureId(doc.nodes, i);
+    if (node.suppressed) {
+      warnings.push(`Skipped suppressed node ${id} (${node.kind}).`);
+      continue;
+    }
+
+    const mapIdx = (orig: number): number => indexMap.get(orig) ?? orig;
+
+    switch (node.kind) {
+      case 'sketch': {
+        const plane = serializePlane(node.plane);
+        if (node.profile === 'rectangle') {
+          commands.push({
+            id: 'sketch.rectangle',
+            label: id,
+            params: {
+              min: [resolveDim(node.min[0], doc.parameters), resolveDim(node.min[1], doc.parameters)],
+              max: [resolveDim(node.max[0], doc.parameters), resolveDim(node.max[1], doc.parameters)],
+              ...(plane ? { plane } : {}),
+            },
+          });
+          indexMap.set(i, nextNodeIndex++);
+        } else if (node.profile === 'circle') {
+          commands.push({
+            id: 'sketch.circle',
+            label: id,
+            params: {
+              center: [resolveDim(node.center[0], doc.parameters), resolveDim(node.center[1], doc.parameters)],
+              radius: resolveDim(node.radius, doc.parameters),
+              ...(plane ? { plane } : {}),
+            },
+          });
+          indexMap.set(i, nextNodeIndex++);
+        } else if (node.profile === 'polygon') {
+          commands.push({
+            id: 'sketch.polygon',
+            label: id,
+            params: {
+              points: node.points.map(([x, y]) => [resolveDim(x, doc.parameters), resolveDim(y, doc.parameters)]),
+              ...(plane ? { plane } : {}),
+            },
+          });
+          indexMap.set(i, nextNodeIndex++);
+        } else {
+          unsupportedNodes.push({ index: i, id, kind: `sketch:${node.profile}` });
+          warnings.push(`Node ${id} (sketch:${node.profile}) is not yet representable in command-script v1.`);
+        }
+        break;
+      }
+
+      case 'extrude': {
+        const ext = node as Extract<StudioDoc['nodes'][number], { kind: 'extrude' }> & {
+          symmetric?: boolean;
+          flip?: boolean;
+          draft?: Dim;
+        };
+        commands.push({
+          id: 'extrude',
+          label: id,
+          params: {
+            sketch: mapIdx(ext.sketch),
+            height: resolveDim(ext.height, doc.parameters),
+            ...(ext.symmetric ? { symmetric: true } : {}),
+            ...(ext.flip ? { flip: true } : {}),
+            ...(ext.draft !== undefined ? { draft: resolveDim(ext.draft, doc.parameters) } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'revolve': {
+        commands.push({
+          id: 'revolve',
+          label: id,
+          params: {
+            sketch: mapIdx(node.sketch),
+            axis: node.axis,
+            angle: node.angle,
+            ...(node.origin
+              ? { origin: [resolveDim(node.origin[0], doc.parameters), resolveDim(node.origin[1], doc.parameters)] }
+              : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'sweep-curve': {
+        commands.push({
+          id: 'sweep',
+          label: id,
+          params: {
+            sketch: mapIdx(node.sketch),
+            name: node.name,
+            path: structuredClone(node.path),
+            ...(node.mode ? { mode: node.mode } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'carve-views': {
+        commands.push({
+          id: 'carve',
+          label: id,
+          params: {
+            viewSketches: node.views.map(mapIdx),
+            ...(node.autoAlignCenters ? { autoAlignCenters: true } : {}),
+            ...(node.extrusionMarginMM !== undefined
+              ? { extrusionMarginMM: resolveDim(node.extrusionMarginMM, doc.parameters) }
+              : {}),
+            ...(node.softFilletRadius !== undefined
+              ? { softFilletRadius: resolveDim(node.softFilletRadius, doc.parameters) }
+              : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'fillet': {
+        if (node.radius === undefined) {
+          unsupportedNodes.push({ index: i, id, kind: 'fillet:variable' });
+          warnings.push(`Node ${id} (variable-radius fillet) is not yet mapped to command-script v1.`);
+          break;
+        }
+        commands.push({
+          id: 'fillet',
+          label: id,
+          params: {
+            edges: [...node.edges],
+            radius: resolveDim(node.radius, doc.parameters),
+            targetNode: mapIdx(node.parent.node),
+            ...(node.overflow ? { overflow: node.overflow } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'chamfer': {
+        commands.push({
+          id: 'chamfer',
+          label: id,
+          params: {
+            edges: [...node.edges],
+            distance: resolveDim(node.distance, doc.parameters),
+            targetNode: mapIdx(node.parent.node),
+            ...(node.distance2 !== undefined ? { distance2: resolveDim(node.distance2, doc.parameters) } : {}),
+            ...(node.angle !== undefined ? { angle: node.angle } : {}),
+            ...(node.overflow ? { overflow: node.overflow } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'hole': {
+        commands.push({
+          id: 'hole',
+          label: id,
+          params: {
+            center: [resolveDim(node.center[0], doc.parameters), resolveDim(node.center[1], doc.parameters)],
+            radius: resolveDim(node.radius, doc.parameters),
+            targetNode: mapIdx(node.parent.node),
+            ...(node.depth !== undefined ? { depth: resolveDim(node.depth, doc.parameters) } : {}),
+            ...(node.axis ? { axis: node.axis } : {}),
+            ...(node.side ? { side: node.side } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'union': {
+        commands.push({
+          id: 'boolean',
+          label: id,
+          params: {
+            operation: 'union',
+            targetNode: mapIdx(node.left.node),
+            toolNode: mapIdx(node.right.node),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'difference': {
+        commands.push({
+          id: 'boolean',
+          label: id,
+          params: {
+            operation: 'difference',
+            targetNode: mapIdx(node.parent.node),
+            toolNode: mapIdx(node.tool.node),
+            ...(node.keepTool ? { keepTool: true } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'intersect': {
+        commands.push({
+          id: 'boolean',
+          label: id,
+          params: {
+            operation: 'intersect',
+            targetNode: mapIdx(node.left.node),
+            toolNode: mapIdx(node.right.node),
+            ...(node.keepTool ? { keepTool: true } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      case 'delete-face': {
+        commands.push({
+          id: 'delete_face_heal',
+          label: id,
+          params: {
+            faces: [...node.faces],
+            ...(node.expandCoaxial !== undefined ? { expandCoaxial: node.expandCoaxial } : {}),
+          },
+        });
+        indexMap.set(i, nextNodeIndex++);
+        break;
+      }
+
+      default: {
+        unsupportedNodes.push({ index: i, id, kind: node.kind });
+        warnings.push(`Node ${id} (${node.kind}) is not yet mapped to a command-script v1 command.`);
+        break;
+      }
+    }
+  }
+
+  if (options.includeExportStep) {
+    commands.push({
+      id: 'export.step',
+      label: 'Export STEP',
+      params: {
+        ...(options.includeExportStep.name ? { name: options.includeExportStep.name } : {}),
+        ...(options.includeExportStep.schema ? { schema: options.includeExportStep.schema } : {}),
+        ...(options.includeExportStep.out ? { out: options.includeExportStep.out } : {}),
+      },
+    });
+  }
+
+  return {
+    script: {
+      schema: COMMAND_SCRIPT_SCHEMA,
+      schemaVersion: COMMAND_SCRIPT_VERSION,
+      ...(options.name ? { name: options.name } : {}),
+      commands,
+    },
+    unsupportedNodes,
+    warnings,
+  };
+}

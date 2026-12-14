@@ -105,6 +105,7 @@ jobs:
       - name: Audit public API surface, release manifests, bundle size & analytic oracle
         run: |
           pnpm check:api
+          pnpm check:commands
           pnpm check:release
           pnpm check:bundle-size -- --check
           node --test scripts/check-bundle-size.test.mjs
