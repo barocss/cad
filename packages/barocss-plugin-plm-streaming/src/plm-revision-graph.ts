@@ -171,17 +171,77 @@ function computeRevisionContentHash(rev: Omit<PlmPartRevision, 'contentHash'>): 
   return `plm-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
+const VALID_LIFECYCLE_STATES: ReadonlySet<PlmLifecycleState> = new Set([
+  'WIP',
+  'IN_REVIEW',
+  'RELEASED',
+  'OBSOLETE',
+]);
+
+function normalizeApprovers(approvers: readonly string[] | undefined): string[] {
+  if (!Array.isArray(approvers)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of approvers) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function assertNonNegativeFinite(value: number, name: string): void {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number (got ${value})`);
+  }
+}
+
+function assertNonNegativeInteger(value: number, name: string): void {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite integer (got ${value})`);
+  }
+}
+
 /**
  * Evaluates mandatory CAD/CAE/Approval Release Gate checks before an ECO can transition to RELEASED.
  */
 export function evaluateEcoReleaseGate(checks: EcoGateChecks): EcoGateVerdict {
   const blockingReasons: string[] = [];
   if (!checks.brepValid) blockingReasons.push('B-Rep topology validation (checkBrep) failed');
-  if (checks.dfmCriticalCount > 0) blockingReasons.push(`${checks.dfmCriticalCount} critical DFM violations unresolved`);
-  if (checks.assemblyInterferenceCount > 0) blockingReasons.push(`${checks.assemblyInterferenceCount} assembly interference clashes unresolved`);
-  if (checks.approversSigned.length < checks.requiredApprovals) {
-    blockingReasons.push(`Approvals incomplete (${checks.approversSigned.length}/${checks.requiredApprovals})`);
+
+  if (!Number.isInteger(checks.dfmCriticalCount) || checks.dfmCriticalCount < 0) {
+    blockingReasons.push(
+      `Invalid critical DFM violation count (${checks.dfmCriticalCount}); expected non-negative finite integer`,
+    );
+  } else if (checks.dfmCriticalCount > 0) {
+    blockingReasons.push(`${checks.dfmCriticalCount} critical DFM violations unresolved`);
   }
+
+  if (
+    !Number.isInteger(checks.assemblyInterferenceCount)
+    || checks.assemblyInterferenceCount < 0
+  ) {
+    blockingReasons.push(
+      `Invalid assembly interference count (${checks.assemblyInterferenceCount}); expected non-negative finite integer`,
+    );
+  } else if (checks.assemblyInterferenceCount > 0) {
+    blockingReasons.push(`${checks.assemblyInterferenceCount} assembly interference clashes unresolved`);
+  }
+
+  if (!Array.isArray(checks.approversSigned)) {
+    blockingReasons.push('Invalid approversSigned list; expected array of approver identifiers');
+  }
+  const uniqueApprovers = normalizeApprovers(checks.approversSigned);
+  if (!Number.isInteger(checks.requiredApprovals) || checks.requiredApprovals < 0) {
+    blockingReasons.push(
+      `Invalid requiredApprovals (${checks.requiredApprovals}); expected non-negative finite integer`,
+    );
+  } else if (uniqueApprovers.length < checks.requiredApprovals) {
+    blockingReasons.push(`Approvals incomplete (${uniqueApprovers.length}/${checks.requiredApprovals})`);
+  }
+
   return {
     passed: blockingReasons.length === 0,
     blockingReasons,
@@ -279,19 +339,42 @@ export class PlmVault {
   ): PlmPartRevision {
     const key = revKey(rev.partId, rev.revision);
     const existing = this.revisions.get(key);
-    if (existing && existing.state === 'RELEASED') {
-      throw new Error(`Immutable RELEASED revision ${key} cannot be overwritten; branch a new revision instead`);
+    if (existing && (existing.state === 'RELEASED' || existing.state === 'OBSOLETE')) {
+      throw new Error(`Immutable ${existing.state} revision ${key} cannot be overwritten; branch a new revision instead`);
+    }
+
+    assertNonNegativeFinite(rev.unitMassG, 'unitMassG');
+    const unitCostUsd = rev.unitCostUsd ?? 0;
+    assertNonNegativeFinite(unitCostUsd, 'unitCostUsd');
+    if (rev.sheetCutAreaMM2 !== undefined) {
+      assertNonNegativeFinite(rev.sheetCutAreaMM2, 'sheetCutAreaMM2');
+    }
+    if (rev.harnessLengthMM !== undefined) {
+      assertNonNegativeFinite(rev.harnessLengthMM, 'harnessLengthMM');
+    }
+    assertNonNegativeInteger(rev.requiredApprovals, 'requiredApprovals');
+    const state: PlmLifecycleState = rev.state ?? 'WIP';
+    if (!VALID_LIFECYCLE_STATES.has(state)) {
+      throw new RangeError(`Invalid PLM lifecycle state "${String(state)}" for ${key}`);
+    }
+    for (let i = 0; i < rev.children.length; i++) {
+      const child = rev.children[i];
+      if (!Number.isFinite(child.qty) || child.qty <= 0) {
+        throw new RangeError(
+          `BOM child[${i}] (${child.partId}@${child.revision}) qty must be a positive finite number (got ${child.qty})`,
+        );
+      }
     }
 
     const base: Omit<PlmPartRevision, 'contentHash'> = {
       ...rev,
-      unitCostUsd: rev.unitCostUsd ?? 0,
+      unitCostUsd,
       processCategory: rev.processCategory ?? (rev.children.length > 0 ? 'assembly' : 'cnc'),
       linkedDrawingIds: [...(rev.linkedDrawingIds ?? [])],
       linkedMateIds: [...(rev.linkedMateIds ?? [])],
       linkedSimIds: [...(rev.linkedSimIds ?? [])],
-      state: rev.state ?? 'WIP',
-      approvers: [...(rev.approvers ?? [])],
+      state,
+      approvers: normalizeApprovers(rev.approvers),
     };
     const entry: PlmPartRevision = {
       ...base,
@@ -365,10 +448,17 @@ export class PlmVault {
   }
 
   approve(partId: string, revision: string, approver: string): PlmPartRevision {
+    if (typeof approver !== 'string' || approver.trim().length === 0) {
+      throw new RangeError('Approver identifier must be a non-empty string');
+    }
+    const trimmedApprover = approver.trim();
     const cur = this.revisions.get(revKey(partId, revision));
     if (!cur) throw new Error(`Unknown revision ${partId}@${revision}`);
     if (cur.state !== 'IN_REVIEW') throw new Error(`Cannot approve ${partId}@${revision} in state ${cur.state}`);
-    const approvers = cur.approvers.includes(approver) ? cur.approvers : [...cur.approvers, approver];
+    const existingApprovers = normalizeApprovers(cur.approvers);
+    const approvers = existingApprovers.includes(trimmedApprover)
+      ? existingApprovers
+      : [...existingApprovers, trimmedApprover];
     const nextState: PlmLifecycleState = approvers.length >= cur.requiredApprovals ? 'RELEASED' : 'IN_REVIEW';
     const next: PlmPartRevision = { ...cur, approvers, state: nextState };
     this.storeRevision(next);
@@ -647,9 +737,10 @@ export class PlmVault {
     impact: EcoImpactAnalysis,
     gateChecks: EcoGateChecks,
   ): EcoReleasePackage {
-    const verdict = evaluateEcoReleaseGate(gateChecks);
-    if (!verdict.passed) {
-      throw new Error(`ECO ${impact.ecoId} blocked by release gate: ${verdict.blockingReasons.join('; ')}`);
+    if (impact.fromRevision === impact.toRevision) {
+      throw new RangeError(
+        `ECO ${impact.ecoId} requires distinct source and target revisions (got ${impact.targetPartId}@${impact.fromRevision})`,
+      );
     }
 
     const oldKey = revKey(impact.targetPartId, impact.fromRevision);
@@ -658,20 +749,44 @@ export class PlmVault {
     const newRev = this.revisions.get(newKey);
     if (!oldRev || !newRev) throw new Error(`Missing revisions for ECO release ${impact.ecoId}`);
 
+    if (newRev.state !== 'WIP' && newRev.state !== 'IN_REVIEW') {
+      throw new Error(
+        `ECO ${impact.ecoId} cannot release target revision ${newKey} from state ${newRev.state}`,
+      );
+    }
+    if (oldRev.state === 'OBSOLETE') {
+      throw new Error(
+        `ECO ${impact.ecoId} cannot supersede already OBSOLETE revision ${oldKey}`,
+      );
+    }
+
+    const effectiveRequiredApprovals =
+      Number.isInteger(gateChecks.requiredApprovals) && gateChecks.requiredApprovals >= 0
+        ? Math.max(gateChecks.requiredApprovals, newRev.requiredApprovals)
+        : gateChecks.requiredApprovals;
+    const verdict = evaluateEcoReleaseGate({
+      ...gateChecks,
+      requiredApprovals: effectiveRequiredApprovals,
+    });
+    if (!verdict.passed) {
+      throw new Error(`ECO ${impact.ecoId} blocked by release gate: ${verdict.blockingReasons.join('; ')}`);
+    }
+
     const obsoleted: PlmPartRevision = { ...oldRev, state: 'OBSOLETE' };
     const released: PlmPartRevision = {
       ...newRev,
       state: 'RELEASED',
-      approvers: [...gateChecks.approversSigned],
+      approvers: normalizeApprovers(gateChecks.approversSigned),
     };
-    this.storeRevision(obsoleted);
-    this.storeRevision(released);
-    this.latestByPart.set(released.partId, released);
 
     const bom = this.computeRollupBom(impact.topAssemblyId, impact.topAssemblyRevision);
     const bomCsv = exportBomToCsv(bom);
     const erpJson = exportBomToErpJson(bom);
     const packageHash = computeRevisionContentHash({ ...released, name: `${impact.ecoId}:${released.name}` });
+
+    this.storeRevision(obsoleted);
+    this.storeRevision(released);
+    this.latestByPart.set(released.partId, released);
 
     return {
       ecoId: impact.ecoId,
