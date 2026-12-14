@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Wave 33 Item 4 (#2455): Hooke / Cardan Universal Joint & Double-Cardan Driveline Kinematics.
  *
@@ -70,6 +72,7 @@ export interface DoubleCardanDrivelineResult {
 }
 
 export function evaluateCardanJoint(input: CardanJointInput): CardanJointResult {
+  assertAllFiniteFields(input, 'evaluateCardanJoint');
   if (input.jointAngleDeg < 0 || input.jointAngleDeg > 45) {
     throw new Error('jointAngleDeg must be in [0, 45]');
   }
@@ -122,6 +125,7 @@ export function evaluateCardanJoint(input: CardanJointInput): CardanJointResult 
 export function evaluateDoubleCardanDriveline(
   input: DoubleCardanDrivelineInput,
 ): DoubleCardanDrivelineResult {
+  assertAllFiniteFields(input, 'evaluateDoubleCardanDriveline');
   if (
     input.joint1AngleDeg < 0 ||
     input.joint1AngleDeg > 45 ||

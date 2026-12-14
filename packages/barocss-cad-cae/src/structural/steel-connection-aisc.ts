@@ -1,5 +1,7 @@
 // #2386 Wave 22 Item 1: AISC 360-22 Structural Steel Bolted/Welded Connection & Column Base-Plate Analyzer
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 const DEG_TO_RAD = Math.PI / 180;
 
 export interface AiscBoltBearingInput {
@@ -128,6 +130,7 @@ export interface AiscColumnBasePlateResult {
 export function analyzeAiscBoltBearing(
   input: AiscBoltBearingInput,
 ): AiscBoltBearingResult {
+  assertAllFiniteFields(input, 'analyzeAiscBoltBearing');
   if (input.boltDiameterMm <= 0 || input.plateThicknessMm <= 0 || input.plateFuMpa <= 0) {
     throw new Error('boltDiameterMm, plateThicknessMm, and plateFuMpa must be positive.');
   }
@@ -175,6 +178,7 @@ export function analyzeAiscBoltBearing(
 export function analyzeAiscBlockShear(
   input: AiscBlockShearInput,
 ): AiscBlockShearResult {
+  assertAllFiniteFields(input, 'analyzeAiscBlockShear');
   if (
     input.grossShearAreaMm2 < 0 ||
     input.netShearAreaMm2 < 0 ||
@@ -214,6 +218,7 @@ export function analyzeAiscBlockShear(
 export function analyzeAiscFilletWeld(
   input: AiscFilletWeldInput,
 ): AiscFilletWeldResult {
+  assertAllFiniteFields(input, 'analyzeAiscFilletWeld');
   if (input.weldLegMm <= 0 || input.weldLengthMm <= 0 || input.electrodeFexxMpa <= 0) {
     throw new Error('weldLegMm, weldLengthMm, and electrodeFexxMpa must be positive.');
   }
@@ -248,6 +253,7 @@ export function analyzeAiscFilletWeld(
 export function analyzeColumnBasePlateAisc(
   input: AiscColumnBasePlateInput,
 ): AiscColumnBasePlateResult {
+  assertAllFiniteFields(input, 'analyzeColumnBasePlateAisc');
   if (
     input.factoredAxialLoadKn <= 0 ||
     input.plateLengthNMm <= 0 ||

@@ -13,6 +13,7 @@ import {
   type FeaMesh3D,
   type FeaNodalLoad,
 } from './structural-fea.js';
+import { assertOwnKey } from '../internal/validation.js';
 
 export type ModalMassFormulation = 'consistent' | 'lumped';
 
@@ -107,9 +108,7 @@ const HEX8_ZET = Object.freeze([-1, -1, -1, -1, 1, 1, 1, 1] as const);
 
 function resolveMaterial(material: FeaMaterialId | FeaMaterialSpec): FeaMaterialSpec {
   if (typeof material === 'string') {
-    const found = FEA_MATERIALS[material];
-    if (!found) throw new Error(`modal-buckling-fea: unknown material "${material}"`);
-    return found;
+    return assertOwnKey(FEA_MATERIALS, material, 'material');
   }
   return material;
 }

@@ -1,5 +1,10 @@
 // #1585: 1D/3D Yee-Grid FDTD Electromagnetic Shielding & 3D Antenna Radiation Pattern
 
+import { assertAllFiniteFields, assertFiniteRange, assertIntegerRange, assertNonNegative, assertPositive } from '../internal/validation.js';
+
+const MAX_FDTD_GRID_CELLS = 100_000;
+const MAX_FDTD_STEPS = 100_000;
+
 export interface FdtdShieldingSpec {
   readonly gridCells: number;
   readonly cellSizeMM: number;
@@ -29,6 +34,14 @@ export interface DipoleAntennaPatternSample {
  * enclosure wall and computes electromagnetic shielding effectiveness in dB.
  */
 export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShieldingResult {
+  assertAllFiniteFields(spec, 'simulateFdtdEmiShielding');
+  assertIntegerRange(spec.gridCells, 'gridCells', 1, MAX_FDTD_GRID_CELLS);
+  assertIntegerRange(spec.steps, 'steps', 1, MAX_FDTD_STEPS);
+  assertPositive(spec.cellSizeMM, 'cellSizeMM');
+  assertPositive(spec.sourceFrequencyGHz, 'sourceFrequencyGHz');
+  assertNonNegative(spec.shieldConductivitySPerM, 'shieldConductivitySPerM');
+  assertIntegerRange(spec.shieldStartCell, 'shieldStartCell', 0, Math.max(32, spec.gridCells) - 1);
+  assertIntegerRange(spec.shieldEndCell, 'shieldEndCell', spec.shieldStartCell, Math.max(32, spec.gridCells) - 1);
   const c0 = 2.99792458e8;
   const eps0 = 8.854187817e-12;
   const mu0 = 4 * Math.PI * 1e-7;
@@ -96,6 +109,7 @@ export function simulateFdtdEmiShielding(spec: FdtdShieldingSpec): FdtdShielding
  * Evaluates a half-wave dipole 3D far-field radiation pattern across elevation angle theta in [0, 180] deg.
  */
 export function evaluateHalfWaveDipolePattern(stepDeg = 15): readonly DipoleAntennaPatternSample[] {
+  assertFiniteRange(stepDeg, 'stepDeg', 0.1, 180);
   const out: DipoleAntennaPatternSample[] = [];
   const maxDirectivityLinear = 1.6409; // 2.15 dBi
   for (let deg = 0; deg <= 180; deg += stepDeg) {

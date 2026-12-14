@@ -1,5 +1,13 @@
 // #1593: Multi-Body Dynamics (MBD) — Contact Friction, Spring-Damper & Peak Dynamic Load FEA Handoff
 
+import {
+  assertAllFiniteFields,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_MBD_STEPS = 500_000;
+
 export interface MbdSpringDamperBody {
   readonly id: string;
   readonly massKg: number;
@@ -42,10 +50,22 @@ export function simulateMbdSpringFriction(
   body: MbdSpringDamperBody,
   options: { readonly durationS?: number; readonly dtS?: number; readonly gravityMPerS2?: number } = {},
 ): MbdSimulationResult {
+  assertAllFiniteFields(body, 'simulateMbdSpringFriction.body');
+  assertAllFiniteFields(options, 'simulateMbdSpringFriction.options');
+  assertPositive(body.massKg, 'body.massKg');
+  assertNonNegative(body.stiffnessNPerM, 'body.stiffnessNPerM');
+  assertNonNegative(body.dampingNPerMPerS, 'body.dampingNPerMPerS');
+  assertNonNegative(body.frictionMu, 'body.frictionMu');
   const duration = options.durationS ?? 1.0;
   const dt = options.dtS ?? 0.002;
   const g = options.gravityMPerS2 ?? 9.81;
+  assertPositive(duration, 'options.durationS');
+  assertPositive(dt, 'options.dtS');
+  assertNonNegative(g, 'options.gravityMPerS2');
   const steps = Math.max(1, Math.floor(duration / dt));
+  if (steps > MAX_MBD_STEPS) {
+    throw new RangeError(`MBD step count (${steps}) exceeds safe limit (${MAX_MBD_STEPS})`);
+  }
   const normalN = body.massKg * g;
   const maxFrictionN = body.frictionMu * normalN;
 

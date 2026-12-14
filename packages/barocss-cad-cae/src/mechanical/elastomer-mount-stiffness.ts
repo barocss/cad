@@ -1,5 +1,7 @@
 // #2394 Wave 23 Item 4: Bonded Elastomer Vibration Mount & Rubber Bushing Stiffness (Gent-Lindley)
 
+import { assertAllFiniteFields, assertFinite, assertPositive } from '../internal/validation.js';
+
 export interface ElastomerModuliResult {
   readonly shoreA: number;
   readonly youngsModulusMpa: number;
@@ -79,6 +81,8 @@ export function shoreAToElastomerModuli(
   shoreA: number,
   bulkModulusMpa = 2000,
 ): ElastomerModuliResult {
+  assertFinite(shoreA, 'shoreA');
+  assertPositive(bulkModulusMpa, 'bulkModulusMpa');
   if (shoreA < 20 || shoreA > 90) {
     throw new Error('shoreA must be within [20, 90].');
   }
@@ -103,6 +107,7 @@ export function shoreAToElastomerModuli(
 export function analyzeBondedElastomerPad(
   input: BondedElastomerPadInput,
 ): BondedElastomerPadResult {
+  assertAllFiniteFields(input, 'analyzeBondedElastomerPad');
   if (input.layerThicknessMm <= 0) {
     throw new Error('layerThicknessMm must be positive.');
   }
@@ -194,6 +199,7 @@ export function analyzeBondedElastomerPad(
 export function analyzeRubberBushingStiffness(
   input: RubberBushingInput,
 ): RubberBushingResult {
+  assertAllFiniteFields(input, 'analyzeRubberBushingStiffness');
   const ri = input.innerRadiusMm;
   const ro = input.outerRadiusMm;
   const L = input.lengthMm;

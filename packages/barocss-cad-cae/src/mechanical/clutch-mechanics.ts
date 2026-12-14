@@ -1,5 +1,7 @@
 // #2386 Wave 22 Item 2: Multi-Disc, Cone & Centrifugal Friction Clutch Mechanics
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 const DEG_TO_RAD = Math.PI / 180;
 
 export type ClutchPressureModel = 'uniform-wear' | 'uniform-pressure';
@@ -84,6 +86,7 @@ export interface CentrifugalClutchResult {
 export function analyzeFrictionPlateClutch(
   input: FrictionPlateClutchInput,
 ): FrictionPlateClutchResult {
+  assertAllFiniteFields(input, 'analyzeFrictionPlateClutch');
   const ro = input.outerRadiusM;
   const ri = input.innerRadiusM;
   const mu = input.frictionCoeff;
@@ -181,6 +184,7 @@ export function analyzeFrictionPlateClutch(
 export function analyzeCentrifugalClutch(
   input: CentrifugalClutchInput,
 ): CentrifugalClutchResult {
+  assertAllFiniteFields(input, 'analyzeCentrifugalClutch');
   if (
     input.shoeCount < 1 ||
     input.shoeMassKg <= 0 ||

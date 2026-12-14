@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Active Magnetic Bearing (AMB) Radial Electromagnetic Actuator Analyzer.
  *
@@ -70,6 +72,7 @@ export function computeAmbLinearizedStiffness(params: {
   currentStiffnessNPerA: number;
   negativePositionStiffnessNPerMm: number;
 } {
+  assertAllFiniteFields(params, 'computeAmbLinearizedStiffness');
   const {
     poleFaceAreaMm2,
     turnsPerPolePair: n,
@@ -110,6 +113,7 @@ export function computeAmbLinearizedStiffness(params: {
 export function analyzeActiveMagneticBearing(
   input: ActiveMagneticBearingInput,
 ): ActiveMagneticBearingResult {
+  assertAllFiniteFields(input, 'analyzeActiveMagneticBearing');
   const poleHalfAngleDeg = input.poleHalfAngleDeg ?? 22.5;
   const ic = input.controlCurrentA ?? 0;
   const xMm = input.rotorDisplacementMm ?? 0;

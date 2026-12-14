@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+
 /**
  * ISO 5167-2 Orifice Plate Differential-Pressure Flowmeter Solver
  *
@@ -69,6 +71,9 @@ export function computeReaderHarrisGallagherC(
   pipeInnerDiameterMm: number,
   tappingType: OrificeTappingType
 ): number {
+  assertFinite(betaRatio, 'betaRatio');
+  assertFinite(pipeReynoldsNumber, 'pipeReynoldsNumber');
+  assertFinite(pipeInnerDiameterMm, 'pipeInnerDiameterMm');
   if (betaRatio <= 0 || betaRatio >= 1 || pipeReynoldsNumber <= 0 || pipeInnerDiameterMm <= 0) {
     throw new Error('Beta ratio must lie in (0, 1), and Re_D and pipe diameter must be > 0');
   }
@@ -119,6 +124,7 @@ export function computeReaderHarrisGallagherC(
 export function analyzeOrificePlateIso5167(
   input: OrificePlateIso5167Input
 ): OrificePlateIso5167Result {
+  assertAllFiniteFields(input, 'analyzeOrificePlateIso5167');
   const {
     pipeInnerDiameterMm: dPipeMm,
     orificeBoreDiameterMm: dBoreMm,

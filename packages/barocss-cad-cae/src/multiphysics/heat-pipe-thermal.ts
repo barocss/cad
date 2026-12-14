@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 /**
  * Wave 29 Item 1 (#2431): Heat Pipe Transport Limits & Thermal Network Solver.
  *
@@ -183,10 +185,7 @@ export function getHeatPipeFluidProperties(
   fluid: HeatPipeFluid,
   temperatureC: number,
 ): HeatPipeFluidProperties {
-  const table = FLUID_TABLES[fluid];
-  if (!table) {
-    throw new Error(`Unsupported heat pipe fluid: ${String(fluid)}`);
-  }
+  const table = assertOwnKey(FLUID_TABLES, fluid, 'heat pipe fluid');
   const rows = table.rows;
   const first = rows[0]!;
   const last = rows[rows.length - 1]!;
@@ -239,6 +238,7 @@ export function getHeatPipeFluidProperties(
 }
 
 export function evaluateHeatPipeThermal(input: HeatPipeInput): HeatPipeAnalysisResult {
+  assertAllFiniteFields(input, 'evaluateHeatPipeThermal');
   if (input.appliedHeatLoadW < 0) throw new Error('appliedHeatLoadW must be >= 0');
   if (input.outerDiameterMM <= 0 || input.wallThicknessMM <= 0 || input.wickThicknessMM <= 0) {
     throw new Error('outerDiameterMM, wallThicknessMM, and wickThicknessMM must be positive');

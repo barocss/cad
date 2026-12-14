@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 /**
  * IEC 60865-1 High-Voltage Rigid Busbar Short-Circuit Mechanical & Thermal Solver
  *
@@ -126,6 +128,7 @@ function computeDynamicFactor(fcHz: number, fSysHz: number): number {
 export function analyzeBusbarShortCircuitIec60865(
   input: BusbarShortCircuitIecInput
 ): BusbarShortCircuitIecResult {
+  assertAllFiniteFields(input, 'analyzeBusbarShortCircuitIec60865');
   const {
     initialSymmetricalFaultKa: ik3Ka,
     peakFactorKappa: kappa = 1.8,
@@ -182,7 +185,7 @@ export function analyzeBusbarShortCircuitIec60865(
     plasticityFactorQ = 1.27;
   }
 
-  const mat = MATERIAL_PROPS[material];
+  const mat = assertOwnKey(MATERIAL_PROPS, material, 'material');
   const peakShortCircuitCurrentKa = Math.SQRT2 * kappa * ik3Ka;
 
   // IEC 60865-1 peak 3-phase electromagnetic force between main conductors (N -> kN)

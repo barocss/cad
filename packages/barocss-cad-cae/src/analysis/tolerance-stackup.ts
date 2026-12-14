@@ -1,6 +1,16 @@
 // #1571: 3D Tolerance Stack-Up & Statistical Process Capability Engine
 // (Worst-Case, RSS / Modified RSS, 3D Sensitivity Jacobian, Seeded Monte Carlo, Cp/Cpk/Pp/Ppk & DPMO).
 
+import {
+  assertFinite,
+  assertIntegerRange,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_MONTE_CARLO_SAMPLES = 500_000;
+const MAX_HISTOGRAM_BINS = 1_000;
+
 export type ToleranceVec3 = readonly [number, number, number];
 
 export type ToleranceDistribution = 'normal' | 'uniform' | 'triangular';
@@ -236,6 +246,11 @@ interface NormalizedVariable {
 }
 
 function normalizeVariable(v: ToleranceVariable3D): NormalizedVariable {
+  assertFinite(v.nominal, `variable "${v.id}".nominal`);
+  assertNonNegative(v.plusTol, `variable "${v.id}".plusTol`);
+  assertNonNegative(v.minusTol, `variable "${v.id}".minusTol`);
+  if (v.meanShift !== undefined) assertFinite(v.meanShift, `variable "${v.id}".meanShift`);
+  if (v.processCp !== undefined) assertPositive(v.processCp, `variable "${v.id}".processCp`);
   const plus = Math.max(0, v.plusTol);
   const minus = Math.max(0, v.minusTol);
   const minVal = v.nominal - minus;
@@ -454,10 +469,14 @@ export function analyzeToleranceStackUp1D(
   contributors: readonly ToleranceContributor1D[],
   options: StackUpOptions = {},
 ): ToleranceStackUpResult {
-  const vars = contributors.map(c => ({
-    norm: normalizeVariable(c),
-    sens: c.sensitivity ?? 1,
-  }));
+  const vars = contributors.map(c => {
+    const sens = c.sensitivity ?? 1;
+    assertFinite(sens, `contributor "${c.id}".sensitivity`);
+    return {
+      norm: normalizeVariable(c),
+      sens,
+    };
+  });
 
   let nominal = 0;
   let mean = 0;
@@ -489,6 +508,10 @@ export function analyzeToleranceStackUp1D(
   const capability = computeProcessCapability(mean, sigma, spec);
 
   const sampleCount = options.samples ?? 10_000;
+  assertIntegerRange(sampleCount, 'options.samples', 0, MAX_MONTE_CARLO_SAMPLES);
+  const histogramBins = options.histogramBins ?? 20;
+  assertIntegerRange(histogramBins, 'options.histogramBins', 1, MAX_HISTOGRAM_BINS);
+  if (options.modifiedRssFactor !== undefined) assertPositive(options.modifiedRssFactor, 'options.modifiedRssFactor');
   const seed = options.seed ?? 0x51a7c0de;
   let monteCarlo: MonteCarloReport | null = null;
   if (sampleCount > 0) {
@@ -501,7 +524,7 @@ export function analyzeToleranceStackUp1D(
       }
       results[s] = acc;
     }
-    monteCarlo = buildMonteCarloReport(results, seed, spec, options.histogramBins ?? 20);
+    monteCarlo = buildMonteCarloReport(results, seed, spec, histogramBins);
   }
 
   const reports: ContributorSensitivityReport[] = vars.map(({ norm, sens }) => {
@@ -627,6 +650,11 @@ export function analyzeToleranceStackUp3D(
   const capability = computeProcessCapability(meanAtCenter, sigma, spec);
 
   const sampleCount = options.samples ?? 10_000;
+  assertIntegerRange(sampleCount, 'options.samples', 0, MAX_MONTE_CARLO_SAMPLES);
+  const histogramBins = options.histogramBins ?? 20;
+  assertIntegerRange(histogramBins, 'options.histogramBins', 1, MAX_HISTOGRAM_BINS);
+  if (options.modifiedRssFactor !== undefined) assertPositive(options.modifiedRssFactor, 'options.modifiedRssFactor');
+  if (options.sensitivityStep !== undefined) assertPositive(options.sensitivityStep, 'options.sensitivityStep');
   const seed = options.seed ?? 0x51a7c0de;
   let monteCarlo: MonteCarloReport | null = null;
   if (sampleCount > 0) {
@@ -642,7 +670,7 @@ export function analyzeToleranceStackUp3D(
         ? value
         : requireFinite(value, `Monte Carlo trial ${s + 1} of ${results.length}`);
     }
-    monteCarlo = buildMonteCarloReport(results, seed, spec, options.histogramBins ?? 20);
+    monteCarlo = buildMonteCarloReport(results, seed, spec, histogramBins);
   }
 
   const reports: ContributorSensitivityReport[] = norms.map((v, i) => {

@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertNonNegative } from '../internal/validation.js';
+
 /**
  * Wave 35 Item 1 (#2467): API 520 / API 526 Pressure Relief Valve (PSV) Orifice Sizing.
  *
@@ -125,6 +127,7 @@ export function selectApi526Orifice(requiredAreaMM2: number): {
   readonly areaMM2: number | null;
   readonly utilizationPct: number | null;
 } {
+  assertNonNegative(requiredAreaMM2, 'requiredAreaMM2');
   for (const entry of API_526_ORIFICES) {
     if (entry.areaMM2 >= requiredAreaMM2) {
       return {
@@ -138,6 +141,7 @@ export function selectApi526Orifice(requiredAreaMM2: number): {
 }
 
 export function sizeGasReliefValveApi520(input: GasPrvApi520Input): GasPrvApi520Result {
+  assertAllFiniteFields(input, 'sizeGasReliefValveApi520');
   if (input.massFlowKgPerH <= 0 || input.setPressureKPaG <= 0) {
     throw new Error('massFlowKgPerH and setPressureKPaG must be positive');
   }
@@ -206,6 +210,7 @@ export function sizeGasReliefValveApi520(input: GasPrvApi520Input): GasPrvApi520
 }
 
 export function sizeLiquidReliefValveApi520(input: LiquidPrvApi520Input): LiquidPrvApi520Result {
+  assertAllFiniteFields(input, 'sizeLiquidReliefValveApi520');
   if (input.volumetricFlowLPerMin <= 0 || input.setPressureKPaG <= 0 || input.specificGravity <= 0) {
     throw new Error('volumetricFlowLPerMin, setPressureKPaG, and specificGravity must be positive');
   }

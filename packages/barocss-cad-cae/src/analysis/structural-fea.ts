@@ -7,6 +7,9 @@ import type { Brep } from '@barocss/cad';
 import { tessellateBrep } from '@barocss/cad/brep';
 
 import type { Vec3 } from '@barocss/cad';
+import { assertIntegerRange, assertOwnKey, assertPositive } from '../internal/validation.js';
+
+const MAX_FEA_ITERATIONS = 100_000;
 
 export type FeaVec3 = Vec3;
 
@@ -666,7 +669,10 @@ export interface PreparedStructuralFeaSystem {
  * and external load vector for both CPU and WebGPU matrix-free Jacobi-PCG solvers.
  */
 export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStructuralFeaSystem {
-  const mat = typeof input.material === 'string' ? FEA_MATERIALS[input.material] : input.material;
+  const mat =
+    typeof input.material === 'string'
+      ? assertOwnKey(FEA_MATERIALS, input.material, 'material')
+      : input.material;
   const { mesh } = input;
   const nNodes = mesh.nodeCount;
   const nElem = mesh.elementCount;
@@ -674,6 +680,8 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
   const nodesPerElem: 8 | 4 = mesh.elementKind === 'hex8' ? 8 : 4;
   const fixedMask = structuralBoundaryMask(input, nodesPerElem);
   const elemDof = nodesPerElem * 3;
+  if (input.tolerance !== undefined) assertPositive(input.tolerance, 'tolerance');
+  if (input.maxIterations !== undefined) assertIntegerRange(input.maxIterations, 'maxIterations', 1, MAX_FEA_ITERATIONS);
   const tol = Math.max(1e-13, input.tolerance ?? 1e-8);
   const maxIter = Math.max(10, Math.floor(input.maxIterations ?? 4000));
 

@@ -5,6 +5,8 @@
 // ISO 21940-13 two-plane complex influence-coefficient balancing, and
 // classical mechanical vibration isolation sizing (Rao / Inman / Harris).
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type Iso21940BalanceGrade = 'G0.4' | 'G1' | 'G2.5' | 'G6.3' | 'G16' | 'G40';
 
 export interface Iso21940GradeEntry {
@@ -79,10 +81,11 @@ export interface Iso21940UnbalanceResult {
 export function computeIso21940PermissibleUnbalance(
   spec: Iso21940UnbalanceSpec,
 ): Iso21940UnbalanceResult {
+  assertAllFiniteFields(spec, 'computeIso21940PermissibleUnbalance');
   if (!(spec.rotorMassKg > 0) || !(spec.serviceSpeedRPM > 0)) {
     throw new Error('Iso21940UnbalanceSpec requires positive rotorMassKg and serviceSpeedRPM.');
   }
-  const entry = ISO_21940_BALANCE_GRADES[spec.grade];
+  const entry = assertOwnKey(ISO_21940_BALANCE_GRADES, spec.grade, 'grade');
   const planes = spec.planes ?? 2;
   const omega = (2 * Math.PI * spec.serviceSpeedRPM) / 60;
   // G = e_per(mm) * omega(rad/s) -> e_per(mm) = G / omega; e_per(um) = e_per(mm) * 1000
@@ -214,6 +217,7 @@ function cNeg(a: Cplx): Cplx {
 export function solveTwoPlaneRotorBalancing(
   input: TwoPlaneBalancingInput,
 ): TwoPlaneBalancingResult {
+  assertAllFiniteFields(input, 'solveTwoPlaneRotorBalancing');
   if (!(input.trialWeightA.massG > 0) || !(input.trialWeightB.massG > 0)) {
     throw new Error('TwoPlaneBalancingInput requires positive trialWeightA.massG and trialWeightB.massG.');
   }
@@ -312,6 +316,7 @@ export interface VibrationIsolationResult {
 export function analyzeVibrationIsolation(
   spec: VibrationIsolationSpec,
 ): VibrationIsolationResult {
+  assertAllFiniteFields(spec, 'analyzeVibrationIsolation');
   if (!(spec.supportedMassKg > 0) || !(spec.totalStiffnessNPerMM > 0) || spec.dampingRatio < 0 || spec.disturbanceFrequencyHz < 0) {
     throw new Error('VibrationIsolationSpec requires positive mass & stiffness, dampingRatio >= 0, and frequency >= 0.');
   }
@@ -388,6 +393,7 @@ export interface IsolatorSizingResult {
  * to achieve a specified vibration isolation percentage at a given disturbance frequency.
  */
 export function sizeVibrationIsolatorMounts(spec: IsolatorSizingSpec): IsolatorSizingResult {
+  assertAllFiniteFields(spec, 'sizeVibrationIsolatorMounts');
   if (!(spec.supportedMassKg > 0) || !(spec.disturbanceFrequencyHz > 0)) {
     throw new Error('IsolatorSizingSpec requires positive supportedMassKg and disturbanceFrequencyHz.');
   }

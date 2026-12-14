@@ -13,6 +13,7 @@ import {
   type FeaMesh3D,
   type FeaNodalLoad,
 } from './structural-fea.js';
+import { assertOwnKey } from '../internal/validation.js';
 
 export type ExternalSolverKind = 'calculix' | 'openfoam' | 'elmer';
 
@@ -224,9 +225,7 @@ function fmtSci(v: number): string {
 
 function resolveMaterial(mat: FeaMaterialId | FeaMaterialSpec): FeaMaterialSpec {
   if (typeof mat === 'string') {
-    const found = FEA_MATERIALS[mat];
-    if (!found) throw new Error(`solver-bridge: unknown FEA material id "${mat}"`);
-    return found;
+    return assertOwnKey(FEA_MATERIALS, mat, 'material');
   }
   if (!Number.isFinite(mat.youngsModulusMPa) || mat.youngsModulusMPa <= 0) {
     throw new Error(`solver-bridge: material youngsModulusMPa must be finite and > 0`);

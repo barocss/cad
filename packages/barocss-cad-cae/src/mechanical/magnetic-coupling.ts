@@ -1,4 +1,13 @@
 // #2410 Wave 26 Item 1: Concentric Synchronous Magnetic Coupling & Containment-Can Eddy-Current Loss
+import {
+  assertAllFiniteFields,
+  assertFiniteRange,
+  assertNonNegative,
+  assertOwnKey,
+  assertPositive,
+} from '../internal/validation.js';
+
+const ALLOW_INF_RESISTIVITY = new Set(['shroudResistivityOhmM']);
 
 const MU_0 = 4 * Math.PI * 1e-7;
 
@@ -65,24 +74,40 @@ export interface MagneticCouplingResult {
 export function analyzeMagneticCoupling(
   input: MagneticCouplingInput,
 ): MagneticCouplingResult {
+  assertAllFiniteFields(input, 'analyzeMagneticCoupling', ALLOW_INF_RESISTIVITY);
   const p = Math.round(input.polePairs);
-  if (p < 2) throw new Error('polePairs must be >= 2.');
-  if (
-    input.airGapMeanRadiusM <= 0 ||
-    input.magnetAxialLengthM <= 0 ||
-    input.magnetThicknessM <= 0 ||
-    input.radialAirGapM <= 0 ||
-    input.magnetRemanenceT <= 0 ||
-    input.speedRpm < 0
-  ) {
-    throw new Error('Geometry, remanence, and speed must be positive/non-negative.');
+  if (!Number.isInteger(input.polePairs) || p < 2) {
+    throw new RangeError('polePairs must be an integer >= 2.');
   }
+  assertPositive(input.airGapMeanRadiusM, 'airGapMeanRadiusM');
+  assertPositive(input.magnetAxialLengthM, 'magnetAxialLengthM');
+  assertPositive(input.magnetThicknessM, 'magnetThicknessM');
+  assertPositive(input.radialAirGapM, 'radialAirGapM');
+  assertPositive(input.magnetRemanenceT, 'magnetRemanenceT');
+  assertNonNegative(input.speedRpm, 'speedRpm');
 
   const muR = input.magnetRecoilPermeability ?? 1.05;
   const alphaP = input.poleArcFraction ?? 0.85;
-  if (muR <= 0 || alphaP <= 0 || alphaP > 1) {
-    throw new Error('Invalid magnetRecoilPermeability or poleArcFraction.');
+  assertPositive(muR, 'magnetRecoilPermeability');
+  assertFiniteRange(alphaP, 'poleArcFraction', 0, 1, { minExclusive: true });
+  if (input.loadTorqueNm !== undefined) {
+    assertNonNegative(input.loadTorqueNm, 'loadTorqueNm');
   }
+  const defaultShroudRhoS = assertOwnKey(
+    SHROUD_RESISTIVITY_OHM_M,
+    input.shroudMaterial ?? 'hastelloy-c276',
+    'shroudMaterial',
+  );
+  if (input.shroudResistivityOhmM !== undefined) {
+    if (
+      typeof input.shroudResistivityOhmM !== 'number' ||
+      Number.isNaN(input.shroudResistivityOhmM) ||
+      input.shroudResistivityOhmM <= 0
+    ) {
+      throw new RangeError('shroudResistivityOhmM must be positive (or Infinity for insulator).');
+    }
+  }
+  const ts = assertNonNegative(input.shroudThicknessM ?? 0.0015, 'shroudThicknessM');
 
   const rg = input.airGapMeanRadiusM;
   const lm = input.magnetAxialLengthM;
@@ -113,10 +138,7 @@ export function analyzeMagneticCoupling(
   const electricalLoadAngleDeg = (electricalLoadAngleRad * 180) / Math.PI;
 
   // Metallic containment shroud eddy-current loss (thin-shell Russell-Norsworthy axial end factor)
-  const rhoS =
-    input.shroudResistivityOhmM ??
-    SHROUD_RESISTIVITY_OHM_M[input.shroudMaterial ?? 'hastelloy-c276'];
-  const ts = input.shroudThicknessM ?? 0.0015;
+  const rhoS = input.shroudResistivityOhmM ?? defaultShroudRhoS;
   const omega = (2 * Math.PI * input.speedRpm) / 60;
 
   let eddyCurrentPowerLossW = 0;

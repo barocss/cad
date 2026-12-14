@@ -2,7 +2,9 @@
 // Stress Invariants & Failure Theories (von Mises, Tresca, Rankine, Brittle Mohr-Coulomb, Modified Mohr),
 // and 45-deg Rectangular / 60-deg Delta Strain-Gauge Rosette Decoder.
 //
-// Benchmarks ANSYS / NASTRAN / SolidWorks Simulation / Shigley Ch. 3 & Ch. 5.
+// Benchmarks analytical continuum mechanics & Shigley Ch. 3 / Ch. 5 failure criteria.
+
+import { assertAllFiniteFields } from '../internal/validation.js';
 
 export interface StressTensor3D {
   /** Normal stress components in MPa. */
@@ -130,6 +132,8 @@ export function analyzeStressTensor3D(
   tensor: StressTensor3D,
   material?: FailureMaterialLimits,
 ): StressTensor3DResult {
+  assertAllFiniteFields(tensor, 'analyzeStressTensor3D.tensor');
+  if (material) assertAllFiniteFields(material, 'analyzeStressTensor3D.material');
   const { sx, sy, sz, txy, tyz, tzx } = tensor;
   const { values, vectors } = solveSymmetric3x3Eigen(sx, sy, sz, txy, tyz, tzx);
   const [s1, s2, s3] = values;
@@ -269,6 +273,7 @@ export interface StrainRosetteResult {
  * Cartesian/principal strains, principal angle, and isotropic plane-stress components.
  */
 export function decodeStrainGaugeRosette(spec: StrainRosetteSpec): StrainRosetteResult {
+  assertAllFiniteFields(spec, 'decodeStrainGaugeRosette');
   const E = spec.elasticModulusMPa;
   const nu = spec.poissonsRatio;
   if (!(E > 0) || !(nu > -1 && nu < 0.5)) {

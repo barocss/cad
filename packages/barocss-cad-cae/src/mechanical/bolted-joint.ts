@@ -7,6 +7,8 @@
 //   3. Proof-load, load-factor, joint-separation, under-head bearing, friction slip, and Modified Goodman fatigue safety factors
 //   4. Arbitrary 2D eccentric bolt-group primary + torsional secondary shear & plate bearing analysis
 
+import { assertAllFiniteFields, assertFinite, assertOwnKey } from '../internal/validation.js';
+
 export type IsoMetricThreadSize =
   | 'M3'
   | 'M4'
@@ -286,6 +288,11 @@ export function computeConicalFrustumStiffness(
   thicknessMM: number,
   alphaRad: number,
 ): number {
+  assertFinite(elasticModulusMPa, 'elasticModulusMPa');
+  assertFinite(holeDiameterMM, 'holeDiameterMM');
+  assertFinite(smallEndOuterDiameterMM, 'smallEndOuterDiameterMM');
+  assertFinite(thicknessMM, 'thicknessMM');
+  assertFinite(alphaRad, 'alphaRad');
   if (!(thicknessMM > 0)) return Infinity;
   const tanA = Math.tan(alphaRad);
   const d = holeDiameterMM;
@@ -302,14 +309,15 @@ export function computeConicalFrustumStiffness(
  * Analyzes a preloaded ISO metric bolted joint per VDI 2230 / ISO 898-1 / Shigley.
  */
 export function analyzeBoltedJoint(spec: BoltedJointSpec): BoltedJointResult {
+  assertAllFiniteFields(spec, 'analyzeBoltedJoint');
   if (spec.layers.length === 0) {
     throw new Error('BoltedJointSpec requires at least one clamped member layer.');
   }
   const thread = typeof spec.thread === 'string'
-    ? ISO_METRIC_COARSE_THREADS[spec.thread]
+    ? assertOwnKey(ISO_METRIC_COARSE_THREADS, spec.thread, 'thread')
     : spec.thread;
   const cls = typeof spec.propertyClass === 'string'
-    ? ISO_BOLT_PROPERTY_CLASSES[spec.propertyClass]
+    ? assertOwnKey(ISO_BOLT_PROPERTY_CLASSES, spec.propertyClass, 'propertyClass')
     : spec.propertyClass;
 
   const gripLengthMM = spec.layers.reduce((acc, l) => {
@@ -561,6 +569,7 @@ export interface EccentricBoltGroupResult {
 export function analyzeBoltGroupEccentricShear(
   spec: EccentricBoltGroupSpec,
 ): EccentricBoltGroupResult {
+  assertAllFiniteFields(spec, 'analyzeBoltGroupEccentricShear');
   if (spec.bolts.length === 0) {
     throw new Error('EccentricBoltGroupSpec requires at least one bolt.');
   }
@@ -630,7 +639,7 @@ export function analyzeBoltGroupEccentricShear(
     sumRm += dx * tFy - dy * tFx;
 
     const shearStressMPa = resultant / (effArea * planes);
-    const propClass = ISO_BOLT_PROPERTY_CLASSES[b.propertyClass ?? '8.8'];
+    const propClass = assertOwnKey(ISO_BOLT_PROPERTY_CLASSES, b.propertyClass ?? '8.8', 'propertyClass');
     const shearYieldMPa = 0.5773502691896257 * propClass.yieldStrengthMPa;
     const shearYieldSafetyFactor = shearStressMPa > 1e-12 ? shearYieldMPa / shearStressMPa : Infinity;
     const plateBearingStressMPa =

@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type ColdFormedSteelGrade = 'grade33' | 'grade50' | 'grade55' | 'custom';
 
 export interface ColdFormedCSectionInput {
@@ -166,6 +168,7 @@ export function computeEdgeStiffenedFlangeK(
 export function analyzeColdFormedSteelCSection(
   input: ColdFormedCSectionInput,
 ): ColdFormedCSectionResult {
+  assertAllFiniteFields(input, 'analyzeColdFormedSteelCSection');
   const {
     depthMm: D,
     flangeWidthMm: B,
@@ -183,7 +186,7 @@ export function analyzeColdFormedSteelCSection(
   }
   const grade: ColdFormedSteelGrade = input.grade ?? (input.yieldStressMpa ? 'custom' : 'grade50');
   const fy =
-    input.yieldStressMpa ?? (grade === 'custom' ? 344.7 : GRADE_FY_MPA[grade]);
+    input.yieldStressMpa ?? (grade === 'custom' ? 344.7 : assertOwnKey(GRADE_FY_MPA, grade, 'grade'));
   if (fy <= 0) {
     throw new Error('Yield stress Fy must be > 0');
   }

@@ -3,6 +3,10 @@
 //
 // Benchmarks Mastercam, Sandvik CoroPlus & Yusuf Altintas "Manufacturing Automation".
 
+import { assertAllFiniteFields, assertIntegerRange, assertOwnKey } from '../internal/validation.js';
+
+const MAX_CHATTER_SAMPLES = 10_000;
+
 export type MachiningMaterialId =
   | 'aluminum-6061'
   | 'steel-1045'
@@ -169,7 +173,7 @@ export interface MillingCuttingPhysicsResult {
 function resolveWorkpieceMaterial(
   m: MachiningMaterialId | MachiningWorkpieceMaterialSpec,
 ): MachiningWorkpieceMaterialSpec {
-  return typeof m === 'string' ? MACHINING_WORKPIECE_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(MACHINING_WORKPIECE_MATERIALS, m, 'workpieceMaterial') : m;
 }
 
 /**
@@ -179,6 +183,7 @@ function resolveWorkpieceMaterial(
 export function analyzeMillingCuttingPhysics(
   spec: MillingCuttingPhysicsSpec,
 ): MillingCuttingPhysicsResult {
+  assertAllFiniteFields(spec, 'analyzeMillingCuttingPhysics');
   const D = spec.toolDiameterMM;
   const z = Math.max(1, Math.round(spec.fluteCount));
   const L = spec.toolOverhangMM;
@@ -330,6 +335,7 @@ export interface ChatterStabilityLobeResult {
 export function computeChatterStabilityLobes(
   spec: ChatterStabilityLobeSpec,
 ): ChatterStabilityLobeResult {
+  assertAllFiniteFields(spec, 'computeChatterStabilityLobes');
   const fn = spec.naturalFrequencyHz;
   const zeta = spec.dampingRatio;
   const k = spec.modalStiffnessNPerM;
@@ -391,7 +397,8 @@ export function computeChatterStabilityLobes(
   }
 
   // Evaluate lower envelope across uniform RPM grid in [minRpm, maxRpm]
-  const nPts = Math.max(10, spec.sampleCount ?? 120);
+  const nPts = Math.max(10, Math.round(spec.sampleCount ?? 120));
+  assertIntegerRange(nPts, 'sampleCount', 10, MAX_CHATTER_SAMPLES);
   const stabilityEnvelope: ChatterStabilityPoint[] = [];
   let sweetSpotRpm = spec.minRpm;
   let sweetSpotCriticalDepthMM = 0;

@@ -3,6 +3,8 @@
 //
 // Benchmarks Autodesk Inventor Design Accelerator / KISSsoft / DIN 6885-1 / DIN 6892 / DIN 5480.
 
+import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+
 export interface Din6885KeyRow {
   readonly minShaftDiameterMM: number;
   readonly maxShaftDiameterMM: number;
@@ -39,6 +41,7 @@ export const DIN_6885_PARALLEL_KEYS: readonly Din6885KeyRow[] = [
 
 /** Looks up the standard DIN 6885-1 parallel key row for a given shaft diameter (6..150 mm). */
 export function lookupDin6885Key(shaftDiameterMM: number): Din6885KeyRow {
+  assertFinite(shaftDiameterMM, 'shaftDiameterMM');
   if (!(shaftDiameterMM >= 6 && shaftDiameterMM <= 150)) {
     throw new Error('DIN 6885-1 standard lookup supports shaftDiameterMM in [6, 150] mm.');
   }
@@ -100,6 +103,7 @@ export interface ParallelKeyJointResult {
  * shaft keyseat crushing, hub keyway crushing, and minimum required key length.
  */
 export function analyzeParallelKeyJoint(spec: ParallelKeyJointSpec): ParallelKeyJointResult {
+  assertAllFiniteFields(spec, 'analyzeParallelKeyJoint');
   const d = spec.shaftDiameterMM;
   if (!(d > 0) || !(spec.keyLengthMM > 0) || !(spec.keyYieldMPa > 0) || spec.torqueNm < 0) {
     throw new Error('ParallelKeyJointSpec requires positive shaftDiameterMM, keyLengthMM, keyYieldMPa, and torqueNm >= 0.');
@@ -223,6 +227,7 @@ export interface InvoluteSplineJointResult {
 export function analyzeInvoluteSplineJoint(
   spec: InvoluteSplineJointSpec,
 ): InvoluteSplineJointResult {
+  assertAllFiniteFields(spec, 'analyzeInvoluteSplineJoint');
   const m = spec.moduleMM;
   const z = Math.floor(spec.toothCount);
   const L = spec.engagementLengthMM;
@@ -329,6 +334,7 @@ export interface CrossPinShearJointResult {
 export function analyzeCrossPinShearJoint(
   spec: CrossPinShearJointSpec,
 ): CrossPinShearJointResult {
+  assertAllFiniteFields(spec, 'analyzeCrossPinShearJoint');
   const d = spec.shaftDiameterMM;
   const D = spec.hubOuterDiameterMM;
   const dp = spec.pinDiameterMM;

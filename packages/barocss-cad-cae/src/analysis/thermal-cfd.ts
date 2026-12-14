@@ -3,6 +3,22 @@
 // D2Q9 BGK incompressible flow with Zou-He inlet, bounce-back obstacles, momentum-exchange drag/lift,
 // and WebGPU WGSL LBM compute kernel generation.
 
+import {
+  assertFinite,
+  assertFiniteRange,
+  assertIntegerRange,
+  assertOwnKey,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_THERMAL_AXIS_CELLS = 256;
+const MAX_THERMAL_TOTAL_CELLS = 500_000;
+const MAX_THERMAL_STEADY_ITERS = 100_000;
+const MAX_THERMAL_TRANSIENT_STEPS = 200_000;
+const MAX_LBM_AXIS_CELLS = 1_024;
+const MAX_LBM_TOTAL_CELLS = 250_000;
+const MAX_LBM_STEPS = 50_000;
+
 export type ThermalVec3 = readonly [number, number, number];
 
 export type ThermalMaterialId =
@@ -127,12 +143,29 @@ export interface ThermalConductionResult {
  * with Dirichlet fixed-temperature, Robin convective cooling, Neumann heat-flux, and volumetric heat sources.
  */
 export function solveThermalConduction3D(input: ThermalConductionInput): ThermalConductionResult {
-  const mat = typeof input.material === 'string' ? THERMAL_MATERIALS[input.material] : input.material;
+  const mat =
+    typeof input.material === 'string'
+      ? assertOwnKey(THERMAL_MATERIALS, input.material, 'material')
+      : input.material;
+  assertPositive(mat.conductivityWPerMK, 'material.conductivityWPerMK');
+  assertPositive(mat.densityKgPerM3, 'material.densityKgPerM3');
+  assertPositive(mat.specificHeatJPerKgK, 'material.specificHeatJPerKgK');
   const [bMin, bMax] = input.boundsMM;
-  const nx = Math.max(2, Math.floor(input.resolution[0]));
-  const ny = Math.max(2, Math.floor(input.resolution[1]));
-  const nz = Math.max(2, Math.floor(input.resolution[2]));
+  assertIntegerRange(input.resolution[0], 'resolution[0]', 2, MAX_THERMAL_AXIS_CELLS);
+  assertIntegerRange(input.resolution[1], 'resolution[1]', 2, MAX_THERMAL_AXIS_CELLS);
+  assertIntegerRange(input.resolution[2], 'resolution[2]', 2, MAX_THERMAL_AXIS_CELLS);
+  const nx = input.resolution[0];
+  const ny = input.resolution[1];
+  const nz = input.resolution[2];
   const nTotal = nx * ny * nz;
+  if (nTotal > MAX_THERMAL_TOTAL_CELLS) {
+    throw new RangeError(`Thermal grid exceeds maximum cell count (${nTotal} > ${MAX_THERMAL_TOTAL_CELLS})`);
+  }
+  if (input.volumetricHeatWPerM3 !== undefined) assertFinite(input.volumetricHeatWPerM3, 'volumetricHeatWPerM3');
+  if (input.initialTempC !== undefined) assertFinite(input.initialTempC, 'initialTempC');
+  if (input.toleranceC !== undefined) assertPositive(input.toleranceC, 'toleranceC');
+  if (input.maxIterations !== undefined) assertIntegerRange(input.maxIterations, 'maxIterations', 1, MAX_THERMAL_STEADY_ITERS);
+  if (input.durationSec !== undefined) assertPositive(input.durationSec, 'durationSec');
 
   const width = bMax.map((v, i) => v - bMin[i]);
   if (!width.every(v => Number.isFinite(v) && v > 0)) {
@@ -333,6 +366,9 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
     const maxDiagG = 2 * (gx + gy + gz) * 1.1;
     const dtStable = 0.85 * (rhoCp / maxDiagG);
     const steps = Math.max(1, Math.ceil(duration / dtStable));
+    if (steps > MAX_THERMAL_TRANSIENT_STEPS) {
+      throw new RangeError(`Thermal transient step count (${steps}) exceeds safe limit (${MAX_THERMAL_TRANSIENT_STEPS})`);
+    }
     const dt = duration / steps;
     const Tnext = new Float64Array(nTotal);
 
@@ -470,13 +506,22 @@ const D2Q9_OPP = [0, 3, 4, 1, 2, 7, 8, 5, 6] as const;
  * and vorticity/pressure-drop post-processing.
  */
 export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
-  const nx = Math.max(8, Math.floor(input.nx));
-  const ny = Math.max(6, Math.floor(input.ny));
+  assertIntegerRange(input.nx, 'nx', 8, MAX_LBM_AXIS_CELLS);
+  assertIntegerRange(input.ny, 'ny', 6, MAX_LBM_AXIS_CELLS);
+  const nx = input.nx;
+  const ny = input.ny;
+  if (nx * ny > MAX_LBM_TOTAL_CELLS) {
+    throw new RangeError(`LBM grid exceeds maximum cell count (${nx * ny} > ${MAX_LBM_TOTAL_CELLS})`);
+  }
+  if (input.inletVelocityLU !== undefined) assertFiniteRange(input.inletVelocityLU, 'inletVelocityLU', 1e-6, 0.25);
+  if (input.viscosityLU !== undefined) assertPositive(input.viscosityLU, 'viscosityLU');
+  const rawSteps = input.steps ?? 400;
+  assertIntegerRange(rawSteps, 'steps', 1, MAX_LBM_STEPS);
   const uIn = Math.max(1e-4, Math.min(0.18, input.inletVelocityLU ?? 0.08));
   const nu = Math.max(0.004, input.viscosityLU ?? 0.02);
   const tau = 3 * nu + 0.5;
   const omega = 1 / tau;
-  const steps = Math.max(1, Math.floor(input.steps ?? 400));
+  const steps = rawSteps;
   const channelWalls = input.channelWalls ?? true;
 
   const nCells = nx * ny;

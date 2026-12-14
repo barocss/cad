@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * ASTM A255 Grossmann Ferrous Steel Hardenability & Weldability Carbon Equivalent Solver
  *
@@ -75,6 +77,7 @@ function computeBaseCarbonDiameterIn(carbonPct: number, grainSize: number): numb
 export function analyzeSteelHardenabilityGrossmann(
   input: SteelHardenabilityGrossmannInput
 ): SteelHardenabilityGrossmannResult {
+  assertAllFiniteFields(input, 'analyzeSteelHardenabilityGrossmann');
   const {
     carbonPct: C,
     manganesePct: Mn,

@@ -6,6 +6,8 @@
 // into primary direct shear, in-plane torsional shear, and out-of-plane (including unsymmetric) bending
 // force flows on the effective 45-deg weld throat.
 
+import { assertAllFiniteFields, assertOwnKey, assertPositive } from '../internal/validation.js';
+
 export type AwsWeldElectrodeId =
   | 'E60XX'
   | 'E70XX'
@@ -173,13 +175,15 @@ export interface FilletWeldGroupResult {
 
 function resolveElectrode(e?: AwsWeldElectrodeId | AwsWeldElectrodeSpec): AwsWeldElectrodeSpec {
   if (!e) return AWS_WELD_ELECTRODES.E70XX;
-  return typeof e === 'string' ? AWS_WELD_ELECTRODES[e] : e;
+  return typeof e === 'string' ? assertOwnKey(AWS_WELD_ELECTRODES, e, 'electrode') : e;
 }
 
 /**
  * Convenience builder for a 4-sided rectangular closed-box weld pattern centered at (0, 0).
  */
 export function buildBoxWeldPattern(widthMM: number, heightMM: number): readonly WeldLineSegmentSpec[] {
+  assertPositive(widthMM, 'widthMM');
+  assertPositive(heightMM, 'heightMM');
   const hx = widthMM * 0.5;
   const hy = heightMM * 0.5;
   return [
@@ -198,6 +202,8 @@ export function buildCChannelWeldPattern(
   flangeWidthMM: number,
   heightMM: number,
 ): readonly WeldLineSegmentSpec[] {
+  assertPositive(flangeWidthMM, 'flangeWidthMM');
+  assertPositive(heightMM, 'heightMM');
   const hy = heightMM * 0.5;
   return [
     { id: 'top-flange', startMM: [0, hy], endMM: [flangeWidthMM, hy] },
@@ -213,6 +219,8 @@ export function buildParallelWeldPattern(
   lengthMM: number,
   spacingMM: number,
 ): readonly WeldLineSegmentSpec[] {
+  assertPositive(lengthMM, 'lengthMM');
+  assertPositive(spacingMM, 'spacingMM');
   const hl = lengthMM * 0.5;
   const hs = spacingMM * 0.5;
   return [
@@ -226,6 +234,7 @@ export function buildParallelWeldPattern(
  * using the Blodgett / Shigley unit-throat line method and AWS D1.1 allowable stresses.
  */
 export function analyzeFilletWeldGroup(spec: FilletWeldGroupSpec): FilletWeldGroupResult {
+  assertAllFiniteFields(spec, 'analyzeFilletWeldGroup');
   if (spec.segments.length === 0) {
     throw new Error('FilletWeldGroupSpec requires at least one weld line segment.');
   }

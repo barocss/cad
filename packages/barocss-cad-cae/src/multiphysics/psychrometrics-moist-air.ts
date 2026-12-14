@@ -1,5 +1,7 @@
 // #2398 Wave 24 Item 3: ASHRAE Psychrometrics, Moist-Air Properties, Mixing & Condensing Coil Analyzer
 
+import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+
 const STD_ATM_PA = 101_325;
 const R_DA = 287.042; // Dry air gas constant J/(kg*K)
 
@@ -61,6 +63,7 @@ export interface CoolingCoilPsychrometricsResult {
  * over liquid water (T >= 0 C) and ice (T < 0 C).
  */
 export function saturationVaporPressurePa(tempC: number): number {
+  assertFinite(tempC, 'tempC');
   if (tempC >= 0) {
     return 611.21 * Math.exp((18.678 - tempC / 234.5) * (tempC / (257.14 + tempC)));
   }
@@ -128,6 +131,7 @@ function solveWetBulbC(tDb: number, wTarget: number, pTotalPa: number): number {
 export function analyzeMoistAirState(
   input: MoistAirStateInput,
 ): MoistAirStateResult {
+  assertAllFiniteFields(input, 'analyzeMoistAirState');
   const p = input.pressurePa ?? STD_ATM_PA;
   if (p <= 1000) throw new Error('pressurePa must be > 1000 Pa.');
   const tDb = input.dryBulbC;
@@ -186,6 +190,8 @@ export function mixMoistAirStreams(
   streamA: MoistAirMixStream,
   streamB: MoistAirMixStream,
 ): MoistAirMixResult {
+  assertAllFiniteFields(streamA, 'mixMoistAirStreams.streamA');
+  assertAllFiniteFields(streamB, 'mixMoistAirStreams.streamB');
   if (streamA.dryAirMassFlowKgS <= 0 || streamB.dryAirMassFlowKgS <= 0) {
     throw new Error('Both stream dryAirMassFlowKgS values must be positive.');
   }
@@ -220,6 +226,7 @@ export function mixMoistAirStreams(
 export function analyzeCoolingCoilPsychrometrics(
   input: CoolingCoilPsychrometricsInput,
 ): CoolingCoilPsychrometricsResult {
+  assertAllFiniteFields(input, 'analyzeCoolingCoilPsychrometrics');
   if (input.dryAirMassFlowKgS <= 0) {
     throw new Error('dryAirMassFlowKgS must be positive.');
   }

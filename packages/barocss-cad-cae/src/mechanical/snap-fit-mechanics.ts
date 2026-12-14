@@ -2,6 +2,8 @@
 // Mechanics Calculator (tapered beam exact integration, wall-flexibility Q-factor, base fillet
 // stress concentration, mating insertion & pull-out retention forces).
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type PolymerSnapMaterialId =
   | 'abs'
   | 'pc'
@@ -177,7 +179,7 @@ export interface CantileverSnapFitResult {
 }
 
 function resolvePolymer(m: PolymerSnapMaterialId | PolymerSnapMaterialSpec): PolymerSnapMaterialSpec {
-  return typeof m === 'string' ? POLYMER_SNAP_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(POLYMER_SNAP_MATERIALS, m, 'material') : m;
 }
 
 /**
@@ -194,6 +196,7 @@ function computeRootFilletKt(rOverH: number): number {
  * Analyzes a straight or linearly tapered polymer cantilever snap-fit beam per BASF / Bayer / Bonenberger.
  */
 export function analyzeCantileverSnapFit(spec: CantileverSnapFitSpec): CantileverSnapFitResult {
+  assertAllFiniteFields(spec, 'analyzeCantileverSnapFit');
   const L = spec.lengthMM;
   const h0 = spec.baseThicknessMM;
   const h1 = spec.tipThicknessMM ?? h0;
@@ -352,6 +355,7 @@ export interface AnnularSnapFitResult {
  * Analyzes a cylindrical annular press-on polymer snap-fit per Bayer / BASF Annular Snap-Fit theory.
  */
 export function analyzeAnnularSnapFit(spec: AnnularSnapFitSpec): AnnularSnapFitResult {
+  assertAllFiniteFields(spec, 'analyzeAnnularSnapFit');
   const D = spec.matingDiameterMM;
   const Do = spec.hubOuterDiameterMM;
   const y = spec.radialUndercutMM;

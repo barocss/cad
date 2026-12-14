@@ -3,6 +3,8 @@
 //
 // Benchmarks KISSsoft / Autodesk Inventor / AGMA 6034-B92 / Shigley Ch. 13 & Ch. 15.
 
+import { assertAllFiniteFields, assertFinite, assertOwnKey } from '../internal/validation.js';
+
 export type WormWheelBronzeKind =
   | 'sand-cast-bronze'
   | 'chill-cast-bronze'
@@ -79,6 +81,7 @@ const BRONZE_CS_FACTOR: Readonly<Record<WormWheelBronzeKind, number>> = {
 
 /** AGMA 6034-B92 bronze-on-hardened-steel running friction coefficient mu(v_s). */
 export function computeAgma6034WormFriction(slidingVelocityMPerSec: number): number {
+  assertFinite(slidingVelocityMPerSec, 'slidingVelocityMPerSec');
   const vsFpm = Math.max(0, slidingVelocityMPerSec) * 196.850394;
   if (vsFpm <= 0.1) return 0.15;
   if (vsFpm <= 10) {
@@ -93,6 +96,7 @@ export function computeAgma6034WormFriction(slidingVelocityMPerSec: number): num
  * bronze surface wear rating, and steady-state gearbox oil temperature.
  */
 export function analyzeWormGearDrive(spec: WormGearDriveSpec): WormGearDriveResult {
+  assertAllFiniteFields(spec, 'analyzeWormGearDrive');
   const mx = spec.axialModuleMM;
   const z1 = Math.floor(spec.wormStarts);
   const z2 = Math.floor(spec.wheelTeeth);
@@ -149,7 +153,7 @@ export function analyzeWormGearDrive(spec: WormGearDriveSpec): WormGearDriveResu
   // W_t2_allow(lbf) = Cs * D_g(in)^0.8 * F_e(in) * Cm * Cv
   const d2In = d2 / 25.4;
   const feIn = Math.min(b, 0.67 * d1) / 25.4;
-  const Cs = BRONZE_CS_FACTOR[bronze];
+  const Cs = assertOwnKey(BRONZE_CS_FACTOR, bronze, 'bronzeMaterial');
   let Cm: number;
   if (ratio <= 20) {
     Cm = 0.0200 * Math.sqrt(-ratio * ratio + 40 * ratio - 76) + 0.46;

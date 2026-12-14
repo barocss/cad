@@ -1,5 +1,7 @@
 // #2376 Wave 20 Item 1: Centrifugal Pump TDH, NPSH Cavitation, Specific Speed & Affinity Laws
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 const GRAVITY = 9.80665;
 const M3S_TO_GPM = 15850.323141489;
 const M_TO_FT = 3.2808398950131;
@@ -191,6 +193,7 @@ function classifyImpeller(omegaS: number): PumpImpellerClass {
 export function analyzeCentrifugalPumpSystem(
   input: CentrifugalPumpSystemInput,
 ): CentrifugalPumpSystemResult {
+  assertAllFiniteFields(input, 'analyzeCentrifugalPumpSystem');
   if (input.flowRateM3s <= 0) {
     throw new Error('flowRateM3s must be positive.');
   }
@@ -284,6 +287,7 @@ export function analyzeCentrifugalPumpSystem(
  * Applies centrifugal pump affinity laws for rotational speed change and impeller diameter trim.
  */
 export function scalePumpAffinity(input: PumpAffinityInput): PumpAffinityResult {
+  assertAllFiniteFields(input, 'scalePumpAffinity');
   if (input.speed1Rpm <= 0 || input.speed2Rpm <= 0) {
     throw new Error('Pump speeds must be positive.');
   }
@@ -315,6 +319,7 @@ export function scalePumpAffinity(input: PumpAffinityInput): PumpAffinityResult 
 export function solvePumpOperatingPoint(
   input: PumpOperatingPointInput,
 ): PumpOperatingPointResult {
+  assertAllFiniteFields(input, 'solvePumpOperatingPoint');
   const nPar = Math.max(1, Math.round(input.parallelCount ?? 1));
   const nSer = Math.max(1, Math.round(input.seriesCount ?? 1));
   const a1 = input.linearCoeff ?? 0;

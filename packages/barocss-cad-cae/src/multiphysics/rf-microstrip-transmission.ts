@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Wave 36 Item 2 (#2475): PCB RF Microstrip & Stripline Controlled-Impedance Solver.
  *
@@ -62,6 +64,7 @@ export interface TransmissionLineResult {
 }
 
 export function evaluateMicrostripLine(input: MicrostripLineInput): TransmissionLineResult {
+  assertAllFiniteFields(input, 'evaluateMicrostripLine');
   const w = input.traceWidthMM;
   const h = input.substrateHeightMM;
   const t = input.copperThicknessMM ?? 0.035;
@@ -137,6 +140,7 @@ export function evaluateMicrostripLine(input: MicrostripLineInput): Transmission
 }
 
 export function evaluateStripline(input: StriplineInput): TransmissionLineResult {
+  assertAllFiniteFields(input, 'evaluateStripline');
   const w = input.traceWidthMM;
   const b = input.planeSeparationMM;
   const t = input.copperThicknessMM ?? 0.035;

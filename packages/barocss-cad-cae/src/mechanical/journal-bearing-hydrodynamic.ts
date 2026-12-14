@@ -3,6 +3,8 @@
 //
 // Benchmarks SolidWorks / CATIA / Shigley Ch. 12 / Raimondi & Boyd (1958) / ISO VG lubricants.
 
+import { assertAllFiniteFields, assertFinite, assertOwnKey } from '../internal/validation.js';
+
 export type IsoVgOilGrade = 'ISO-VG-10' | 'ISO-VG-22' | 'ISO-VG-32' | 'ISO-VG-46' | 'ISO-VG-68' | 'ISO-VG-100';
 
 export interface LubricantOilSpec {
@@ -74,7 +76,12 @@ export function evaluateOilDynamicViscosityPaSec(
   oil: IsoVgOilGrade | LubricantOilSpec,
   temperatureC: number,
 ): number {
-  const spec = typeof oil === 'string' ? ISO_VG_LUBRICANT_OILS[oil] : oil;
+  assertFinite(temperatureC, 'temperatureC');
+  const spec =
+    typeof oil === 'string'
+      ? assertOwnKey(ISO_VG_LUBRICANT_OILS, oil, 'oil')
+      : oil;
+  assertAllFiniteFields(spec, 'evaluateOilDynamicViscosityPaSec.oil');
   if (!(temperatureC > -40 && temperatureC < 250)) {
     throw new Error('Oil temperatureC must lie in (-40, 250) C.');
   }
@@ -209,7 +216,11 @@ export interface JournalBearingHydrodynamicResult {
 export function analyzeJournalBearingHydrodynamic(
   spec: JournalBearingHydrodynamicSpec,
 ): JournalBearingHydrodynamicResult {
-  const oil = typeof spec.oil === 'string' ? ISO_VG_LUBRICANT_OILS[spec.oil] : spec.oil;
+  assertAllFiniteFields(spec, 'analyzeJournalBearingHydrodynamic');
+  const oil =
+    typeof spec.oil === 'string'
+      ? assertOwnKey(ISO_VG_LUBRICANT_OILS, spec.oil, 'oil')
+      : spec.oil;
   const d = spec.journalDiameterMM;
   const l = spec.bearingLengthMM;
   const c = spec.radialClearanceMM;

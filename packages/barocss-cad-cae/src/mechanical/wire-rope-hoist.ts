@@ -1,6 +1,9 @@
 // #2376 Wave 20 Item 2: ISO 4308 Wire-Rope Hoist, Sheave Bending Fatigue & Drum Fleet-Angle Analyzer
 
+import { assertAllFiniteFields, assertIntegerRange, assertOwnKey } from '../internal/validation.js';
+
 const GRAVITY = 9.80665;
+const MAX_DRUM_LAYERS = 100;
 
 export type WireRopeConstruction = '6x7' | '6x19' | '6x37' | '8x19';
 export type CraneDutyGroup = 'M1' | 'M2' | 'M3' | 'M4' | 'M5' | 'M6' | 'M7' | 'M8';
@@ -161,13 +164,14 @@ export interface HoistDrumCapacityResult {
  * static & net safety factors, Drucker-Tachau bearing pressure ratio, and drum torque/power.
  */
 export function analyzeWireRopeHoist(input: WireRopeHoistInput): WireRopeHoistResult {
+  assertAllFiniteFields(input, 'analyzeWireRopeHoist');
   if (input.ropeDiameterMm <= 0) throw new Error('ropeDiameterMm must be positive.');
   if (input.loadMassKg <= 0) throw new Error('loadMassKg must be positive.');
   if (input.sheavePitchDiameterMm <= 0 || input.drumPitchDiameterMm <= 0) {
     throw new Error('Sheave and drum pitch diameters must be positive.');
   }
-  const spec = ROPE_SPECS[input.construction];
-  const duty = ISO4308_DUTY_GROUPS[input.dutyGroup ?? 'M5'];
+  const spec = assertOwnKey(ROPE_SPECS, input.construction, 'construction');
+  const duty = assertOwnKey(ISO4308_DUTY_GROUPS, input.dutyGroup ?? 'M5', 'dutyGroup');
   const parts = Math.max(1, Math.round(input.partsOfLine ?? 1));
   const etaSheave = input.sheaveEfficiency ?? 0.985;
   if (etaSheave <= 0 || etaSheave > 1) {
@@ -256,6 +260,7 @@ export function analyzeWireRopeHoist(input: WireRopeHoistInput): WireRopeHoistRe
 export function analyzeHoistDrumCapacity(
   input: HoistDrumCapacityInput,
 ): HoistDrumCapacityResult {
+  assertAllFiniteFields(input, 'analyzeHoistDrumCapacity');
   if (input.ropeDiameterMm <= 0 || input.drumPitchDiameterMm <= 0 || input.drumFaceWidthMm <= 0) {
     throw new Error('Rope diameter, drum pitch diameter, and face width must be positive.');
   }
@@ -267,6 +272,7 @@ export function analyzeHoistDrumCapacity(
   const deadTurns = input.deadTurns ?? 3;
   const reserveTurns = input.reserveTurns ?? 2;
   const maxLayers = Math.max(1, Math.round(input.maxLayers ?? 1));
+  assertIntegerRange(maxLayers, 'maxLayers', 1, MAX_DRUM_LAYERS);
 
   const d = input.ropeDiameterMm;
   const groovePitchMm = d * pitchFactor;

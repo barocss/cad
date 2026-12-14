@@ -1,7 +1,9 @@
 // Wave 16 Item 4 (#2349): ASHRAE HVAC Duct Pressure Drop (Huebscher Equivalent Diameter),
 // Fan-System Operating Point Solver, and AMCA 210 Fan Affinity Laws.
 //
-// Benchmarks SolidWorks Flow / ASHRAE Fundamentals Ch. 21 Duct Design / AMCA 210.
+// Benchmarks ASHRAE Fundamentals Ch. 21 Duct Design & AMCA 210 fan laws.
+
+import { assertAllFiniteFields } from '../internal/validation.js';
 
 export type DuctSectionSpec =
   | { readonly kind: 'round'; readonly diameterMM: number }
@@ -56,6 +58,7 @@ const CFM_PER_M3_PER_SEC = 2118.880003;
 export function analyzeDuctBranchPressureLoss(
   spec: DuctBranchPressureSpec,
 ): DuctBranchPressureResult {
+  assertAllFiniteFields(spec, 'analyzeDuctBranchPressureLoss');
   const Q = spec.airflowM3PerSec !== undefined
     ? spec.airflowM3PerSec
     : spec.airflowCfm !== undefined
@@ -177,6 +180,7 @@ export interface FanSystemOperatingResult {
 export function solveFanSystemOperatingPoint(
   spec: FanSystemOperatingSpec,
 ): FanSystemOperatingResult {
+  assertAllFiniteFields(spec, 'solveFanSystemOperatingPoint');
   const kSys = spec.systemResistanceCoeffPaSec2PerM6;
   const pFixed = spec.fixedStaticPressurePa ?? 0;
   const etaFan = spec.fanEfficiency ?? 0.68;
@@ -282,6 +286,7 @@ export interface FanAffinityResult {
  * (N^3*D^5*rho) via exact AMCA 210 / ASHRAE Fan Affinity Laws.
  */
 export function applyFanAffinityLaws(spec: FanAffinitySpec): FanAffinityResult {
+  assertAllFiniteFields(spec, 'applyFanAffinityLaws');
   const n1 = spec.baseSpeedRPM;
   const d1 = spec.baseImpellerDiameterMM;
   const rho1 = spec.baseAirDensityKgPerM3 ?? 1.204;

@@ -1,7 +1,9 @@
 // Wave 14 Item 4 (#2336): ANSI/ISA-75.01 Control Valve Sizing (Liquid Cv/Kv & Choked Gas Flow)
 // and NFPA / ISO 6020 Hydraulic & Pneumatic Cylinder Force / Speed / Euler-Johnson Buckling Analyzer.
 //
-// Benchmarks SolidWorks Flow / Festo / Parker / ANSI-ISA-75.01.01 / NFPA T3.6.7.
+// Benchmarks ANSI-ISA-75.01.01 / NFPA T3.6.7 standard fluid actuator sizing calculations.
+
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
 
 export type IndustrialGasId = 'air' | 'nitrogen' | 'oxygen' | 'co2' | 'methane' | 'argon';
 
@@ -67,6 +69,7 @@ const KV_PER_CV = 0.865;
  * cavitation index, choked-flow delta-P limit, and flashing diagnostics.
  */
 export function sizeControlValveLiquid(spec: LiquidValveSizingSpec): LiquidValveSizingResult {
+  assertAllFiniteFields(spec, 'sizeControlValveLiquid');
   const p1 = spec.inletPressureBarAbs;
   const p2 = spec.outletPressureBarAbs;
   if (!(p1 > p2) || !(p2 > 0)) {
@@ -167,7 +170,11 @@ export interface GasValveSizingResult {
  * and Mach-1 choked sonic flow limit) for industrial gases.
  */
 export function sizeControlValveGas(spec: GasValveSizingSpec): GasValveSizingResult {
-  const gas = typeof spec.gas === 'string' ? INDUSTRIAL_GASES[spec.gas] : spec.gas;
+  assertAllFiniteFields(spec, 'sizeControlValveGas');
+  const gas =
+    typeof spec.gas === 'string'
+      ? assertOwnKey(INDUSTRIAL_GASES, spec.gas, 'gas')
+      : spec.gas;
   const p1 = spec.inletPressureBarAbs;
   const p2 = spec.outletPressureBarAbs;
   if (!(p1 > p2) || !(p2 > 0)) {
@@ -299,6 +306,7 @@ const MOUNTING_K_FACTOR: Readonly<Record<CylinderMountingStyle, number>> = {
  * velocities, cycle time, hydraulic power, and NFPA Euler-Johnson piston-rod buckling.
  */
 export function analyzeHydraulicCylinder(spec: HydraulicCylinderSpec): HydraulicCylinderResult {
+  assertAllFiniteFields(spec, 'analyzeHydraulicCylinder');
   const D = spec.boreDiameterMM;
   const dr = spec.rodDiameterMM;
   const S = spec.strokeMM;
@@ -349,7 +357,7 @@ export function analyzeHydraulicCylinder(spec: HydraulicCylinderSpec): Hydraulic
   }
 
   // Euler-Johnson rod buckling under peak extend force
-  const K = MOUNTING_K_FACTOR[mounting];
+  const K = assertOwnKey(MOUNTING_K_FACTOR, mounting, 'mounting');
   const le = K * (S + extraL);
   const rg = dr / 4; // radius of gyration of solid circular rod = sqrt(I/A) = d/4
   const sr = le / rg;

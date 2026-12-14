@@ -7,6 +7,16 @@
 
 import { marchingTetrahedra } from '@barocss/cad/mesh';
 import type { VoxelField } from '@barocss/cad';
+import {
+  assertAllFiniteFields,
+  assertFinite,
+  assertIntegerRange,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_SDF_GRID_AXIS = 512;
+const MAX_SDF_GRID_CELLS = 2_000_000;
+const MAX_SDF_PAD_CELLS = 64;
 
 export type SdfVec3 = readonly [number, number, number];
 
@@ -352,8 +362,11 @@ export function sampleImplicitSdfGrid(
   padCells = 2,
   isoLevel = 0,
 ): VoxelField {
-  if (!(cellSize > 0)) throw new Error('sampleImplicitSdfGrid requires positive cellSize.');
-  const pad = Math.max(1, Math.floor(padCells));
+  assertAllFiniteFields(bounds, 'sampleImplicitSdfGrid.bounds');
+  assertPositive(cellSize, 'cellSize');
+  assertIntegerRange(padCells, 'padCells', 1, MAX_SDF_PAD_CELLS);
+  assertFinite(isoLevel, 'isoLevel');
+  const pad = padCells;
   const ox = bounds.min[0] - pad * cellSize;
   const oy = bounds.min[1] - pad * cellSize;
   const oz = bounds.min[2] - pad * cellSize;
@@ -361,11 +374,16 @@ export function sampleImplicitSdfGrid(
   const spanY = bounds.max[1] - bounds.min[1];
   const spanZ = bounds.max[2] - bounds.min[2];
   if (spanX < 0 || spanY < 0 || spanZ < 0) {
-    throw new Error('sampleImplicitSdfGrid requires bounds.max >= bounds.min on every axis.');
+    throw new RangeError('sampleImplicitSdfGrid requires bounds.max >= bounds.min on every axis.');
   }
   const nx = Math.max(4, Math.ceil(spanX / cellSize) + 2 * pad + 1);
   const ny = Math.max(4, Math.ceil(spanY / cellSize) + 2 * pad + 1);
   const nz = Math.max(4, Math.ceil(spanZ / cellSize) + 2 * pad + 1);
+  if (nx > MAX_SDF_GRID_AXIS || ny > MAX_SDF_GRID_AXIS || nz > MAX_SDF_GRID_AXIS || nx * ny * nz > MAX_SDF_GRID_CELLS) {
+    throw new RangeError(
+      `sampleImplicitSdfGrid resolution (${nx}x${ny}x${nz}) exceeds safe limit (max axis ${MAX_SDF_GRID_AXIS}, max cells ${MAX_SDF_GRID_CELLS})`,
+    );
+  }
 
   const minVal = 1e-5 * cellSize;
   const phi = new Float64Array(nx * ny * nz);

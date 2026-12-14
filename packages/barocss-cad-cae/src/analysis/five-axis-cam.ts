@@ -15,6 +15,17 @@ import {
   pointToSegmentDistance3 as pointToSegmentDistMM,
   type Vec3,
 } from '@barocss/cad';
+import {
+  assertAllFiniteFields,
+  assertFinite,
+  assertFiniteRange,
+  assertIntegerRange,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_SMOOTH_ITERATIONS = 1_000;
+const MAX_IMPELLER_BLADES = 256;
+const MAX_BLADE_SAMPLES = 2_000;
 
 export type Cam5Vec3 = Vec3;
 
@@ -110,6 +121,7 @@ export interface Impeller5AxisBenchmarkResult {
  * Solves A/C trunnion 5-axis inverse kinematics from a unit tool-axis vector `[i, j, k]`.
  */
 export function solveAcTrunnionIk(toolAxis: Cam5Vec3): { readonly aDeg: number; readonly cDeg: number } {
+  assertAllFiniteFields(toolAxis, 'solveAcTrunnionIk.toolAxis');
   const len = Math.hypot(toolAxis[0], toolAxis[1], toolAxis[2]) || 1;
   const i = toolAxis[0] / len;
   const j = toolAxis[1] / len;
@@ -131,6 +143,8 @@ export function solveFiveAxisKinematics(
   kinematics: FiveAxisKinematicsKind = 'trunnion-ac',
   prevAngles?: { readonly primaryDeg: number; readonly cDeg: number },
 ): { readonly primaryDeg: number; readonly cDeg: number } {
+  assertAllFiniteFields(toolAxisRaw, 'solveFiveAxisKinematics.toolAxisRaw');
+  if (prevAngles) assertAllFiniteFields(prevAngles, 'solveFiveAxisKinematics.prevAngles');
   const u = norm3(toolAxisRaw);
   const primaryRad = Math.acos(clamp(u[2], -1, 1));
   const primaryDeg = (primaryRad * 180) / Math.PI;
@@ -144,10 +158,10 @@ export function solveFiveAxisKinematics(
     rawCDeg = (cRad * 180) / Math.PI;
   }
 
-  // Continuous C-axis unwrapping to choose shortest rotary path from previous waypoint
+  // Continuous C-axis unwrapping in O(1) to choose shortest rotary path from previous waypoint
   if (prevAngles) {
-    while (rawCDeg - prevAngles.cDeg > 180) rawCDeg -= 360;
-    while (rawCDeg - prevAngles.cDeg < -180) rawCDeg += 360;
+    const delta = ((((rawCDeg - prevAngles.cDeg) + 180) % 360) + 360) % 360 - 180;
+    rawCDeg = prevAngles.cDeg + delta;
   }
 
   return {
@@ -170,6 +184,10 @@ export function computeLeadLagTiltAxis(
   leadDeg: number,
   tiltDeg: number,
 ): Cam5Vec3 {
+  assertAllFiniteFields(surfaceNormalRaw, 'computeLeadLagTiltAxis.surfaceNormalRaw');
+  assertAllFiniteFields(feedTangentRaw, 'computeLeadLagTiltAxis.feedTangentRaw');
+  assertFinite(leadDeg, 'leadDeg');
+  assertFinite(tiltDeg, 'tiltDeg');
   const n = norm3(surfaceNormalRaw);
   const tProj = sub3(feedTangentRaw, scale3(n, dot3(feedTangentRaw, n)));
   const t = len3(tProj) > 1e-8 ? norm3(tProj) : norm3(cross3([0, 0, 1], n));
@@ -193,6 +211,9 @@ export function smoothToolAxesC2(
   iterations = 10,
   blendAlpha = 0.45,
 ): readonly Cam5Vec3[] {
+  assertIntegerRange(iterations, 'iterations', 0, MAX_SMOOTH_ITERATIONS);
+  assertFiniteRange(blendAlpha, 'blendAlpha', 0, 1);
+  assertAllFiniteFields(rawAxes, 'smoothToolAxesC2.rawAxes');
   const n = rawAxes.length;
   if (n <= 2) return rawAxes.map((a) => norm3(a));
 
@@ -316,6 +337,14 @@ export function postProcessFiveAxisRtcp(
 
 /** Builds twisted ruled blade hub & shroud curves for an N-blade turbocharger impeller. */
 export function buildImpellerBladeSurfaces(spec: ImpellerSpec, samplesPerBlade = 24): readonly ImpellerBladeSurface[] {
+  assertAllFiniteFields(spec, 'buildImpellerBladeSurfaces.spec');
+  assertIntegerRange(spec.bladeCount, 'bladeCount', 1, MAX_IMPELLER_BLADES);
+  assertIntegerRange(samplesPerBlade, 'samplesPerBlade', 2, MAX_BLADE_SAMPLES);
+  assertPositive(spec.heightMM, 'heightMM');
+  assertPositive(spec.hubInletRadiusMM, 'hubInletRadiusMM');
+  assertPositive(spec.hubOutletRadiusMM, 'hubOutletRadiusMM');
+  assertPositive(spec.shroudInletRadiusMM, 'shroudInletRadiusMM');
+  assertPositive(spec.bladeThicknessMM, 'bladeThicknessMM');
   const blades: ImpellerBladeSurface[] = [];
   const wrapRad = (spec.wrapAngleDeg * Math.PI) / 180;
 
@@ -404,6 +433,8 @@ export function evaluateRotaryDynamics(
   feedMMPerMin: number,
   maxAccelLimitDegPerSec2 = 400,
 ): RotaryDynamicsStats {
+  assertPositive(feedMMPerMin, 'feedMMPerMin');
+  assertPositive(maxAccelLimitDegPerSec2, 'maxAccelLimitDegPerSec2');
   const feedMmPerSec = Math.max(1, feedMMPerMin / 60);
   let maxStepA = 0;
   let maxStepC = 0;

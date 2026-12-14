@@ -3,6 +3,11 @@
 //
 // Benchmarks KISSsoft, Autodesk Inventor & H.W. Mueller "Epicyclic Drive Trains".
 
+import { assertAllFiniteFields, assertIntegerRange } from '../internal/validation.js';
+
+const MAX_PLANETARY_TEETH = 2_000;
+const MAX_PLANET_COUNT = 64;
+
 export type PlanetaryInversionMode =
   | 'ring-fixed-sun-in'
   | 'ring-fixed-carrier-in'
@@ -108,6 +113,7 @@ export interface PlanetaryToothCandidate {
 export function analyzePlanetaryGearStage(
   spec: PlanetaryGearStageSpec,
 ): PlanetaryGearStageResult {
+  assertAllFiniteFields(spec, 'analyzePlanetaryGearStage');
   const { moduleMM: m, sunTeeth: Zs, planetTeeth: Zp, ringTeeth: Zr } = spec;
   const Np = Math.max(1, Math.round(spec.planetCount));
   if (!(m > 0) || !(Zs >= 6) || !(Zp >= 6) || !(Zr > Zs)) {
@@ -287,12 +293,16 @@ export function analyzePlanetaryGearStage(
 export function enumeratePlanetaryToothSolutions(
   options: PlanetaryToothSearchOptions,
 ): readonly PlanetaryToothCandidate[] {
+  assertAllFiniteFields(options, 'enumeratePlanetaryToothSolutions');
   const mode = options.mode ?? 'ring-fixed-sun-in';
   const Np = Math.max(2, Math.round(options.planetCount ?? 3));
   const minZs = Math.max(10, Math.round(options.minSunTeeth ?? 14));
   const maxZs = Math.max(minZs, Math.round(options.maxSunTeeth ?? 45));
   const minZp = Math.max(10, Math.round(options.minPlanetTeeth ?? 12));
   const maxZr = Math.max(minZs + 2 * minZp, Math.round(options.maxRingTeeth ?? 160));
+  assertIntegerRange(Np, 'planetCount', 2, MAX_PLANET_COUNT);
+  assertIntegerRange(maxZs, 'maxSunTeeth', 10, MAX_PLANETARY_TEETH);
+  assertIntegerRange(maxZr, 'maxRingTeeth', 30, MAX_PLANETARY_TEETH);
   const m = options.moduleMM ?? 2.0;
   const target = Math.abs(options.targetRatio);
 

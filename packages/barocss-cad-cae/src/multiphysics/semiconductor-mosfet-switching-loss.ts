@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Power Electronics SiC MOSFET / IGBT Half-Bridge Switching & Electro-Thermal Loss Solver
  *
@@ -86,6 +88,7 @@ export interface MosfetSwitchingThermalResult {
 export function analyzeMosfetSwitchingThermal(
   input: MosfetSwitchingThermalInput
 ): MosfetSwitchingThermalResult {
+  assertAllFiniteFields(input, 'analyzeMosfetSwitchingThermal');
   const {
     dcBusVoltageV: vdc,
     rmsSwitchCurrentA: irms,

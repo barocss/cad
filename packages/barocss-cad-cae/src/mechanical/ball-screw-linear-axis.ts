@@ -3,6 +3,8 @@
 //
 // Benchmarks THK / HIWIN / Bosch Rexroth linear motion engineering catalogs & ISO 3408-5.
 
+import { assertOwnKey } from '../internal/validation.js';
+
 export type BallScrewEndSupport =
   | 'fixed-free'
   | 'supported-supported'
@@ -186,7 +188,7 @@ export function analyzeBallScrewAxis(spec: BallScrewAxisSpec): BallScrewAxisResu
 
   // First-mode critical whipping speed (exact Euler-Bernoulli beam formula with 0.8 THK safety factor)
   // f_n = (lambda1^2 / (2*pi)) * sqrt((E*I) / (rho*A*L^4)); I/A = dr^2 / 16
-  const { lambda1Sq, buckleEta } = SUPPORT_CONSTANTS[support];
+  const { lambda1Sq, buckleEta } = assertOwnKey(SUPPORT_CONSTANTS, support, 'endSupport');
   const drM = dr / 1000;
   const ePa = E * 1e6;
   const omegaCrit = lambda1Sq * Math.sqrt((ePa * drM * drM) / (16 * rho)) / (lm * lm);

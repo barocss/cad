@@ -1,4 +1,7 @@
-import { assertPositive } from '../internal/validation.js';
+import { assertAllFiniteFields, assertIntegerRange, assertPositive } from '../internal/validation.js';
+
+const MAX_BRAGG_PAIRS = 200;
+const MAX_SPECTRUM_STEPS = 20_000;
 /**
  * Multilayer Optical Thin-Film Coating Transfer Matrix Method (TMM)
  *
@@ -186,6 +189,7 @@ function solvePolarizationTmm(
  * and angle of incidence for TE (s), TM (p), and unpolarized light.
  */
 export function evaluateThinFilmStack(input: ThinFilmStackInput): ThinFilmPointResult {
+  assertAllFiniteFields(input, 'evaluateThinFilmStack');
   assertPositive(input.incidentIndex, 'incidentIndex');
   assertPositive(input.substrateIndex, 'substrateIndex');
   assertPositive(input.wavelengthNm, 'wavelengthNm');
@@ -242,9 +246,7 @@ export function buildBraggMirrorStack(
   assertPositive(highIndex, 'highIndex');
   assertPositive(lowIndex, 'lowIndex');
   assertPositive(designWavelengthNm, 'designWavelengthNm');
-  if (!Number.isInteger(pairCount) || pairCount < 1) {
-    throw new Error('pairCount must be a positive integer');
-  }
+  assertIntegerRange(pairCount, 'pairCount', 1, MAX_BRAGG_PAIRS);
 
   const dH = designWavelengthNm / (4 * highIndex);
   const dL = designWavelengthNm / (4 * lowIndex);
@@ -274,9 +276,7 @@ export function sweepThinFilmSpectrum(
   if (endWavelengthNm <= startWavelengthNm) {
     throw new Error('endWavelengthNm must exceed startWavelengthNm');
   }
-  if (!Number.isInteger(numSteps) || numSteps < 2) {
-    throw new Error('numSteps must be an integer >= 2');
-  }
+  assertIntegerRange(numSteps, 'numSteps', 2, MAX_SPECTRUM_STEPS);
 
   const points: ThinFilmPointResult[] = [];
   let sumR = 0;

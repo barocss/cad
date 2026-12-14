@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertFinite } from '../internal/validation.js';
+
 /**
  * Serial Robot Manipulator DH Forward Kinematics, Geometric Jacobian & Static Torque
  *
@@ -101,6 +103,10 @@ export function buildDhTransform4x4(
   dM: number,
   thetaRad: number,
 ): Mat4 {
+  assertFinite(aM, 'aM');
+  assertFinite(alphaRad, 'alphaRad');
+  assertFinite(dM, 'dM');
+  assertFinite(thetaRad, 'thetaRad');
   const ct = Math.cos(thetaRad);
   const st = Math.sin(thetaRad);
   const ca = Math.cos(alphaRad);
@@ -144,6 +150,7 @@ function det3x3(m: number[][]): number {
 export function analyzeRobotManipulator(
   input: RobotManipulatorInput,
 ): RobotManipulatorResult {
+  assertAllFiniteFields(input, 'analyzeRobotManipulator');
   const { joints, endEffectorWrench = [0, 0, 0, 0, 0, 0] } = input;
   if (!joints || joints.length === 0) {
     throw new Error('At least one DH joint is required');

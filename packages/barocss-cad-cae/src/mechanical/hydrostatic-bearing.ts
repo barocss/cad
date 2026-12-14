@@ -1,4 +1,11 @@
 // #2386 Wave 22 Item 4: Hydrostatic Externally Pressurized Thrust Pad Bearing Sizing (Rowe / Raimondi-Boyd)
+import {
+  assertAllFiniteFields,
+  assertEnumValue,
+  assertFiniteRange,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
 
 export type HydrostaticCompensatorType = 'capillary' | 'orifice' | 'constant-flow';
 
@@ -58,28 +65,42 @@ export interface HydrostaticThrustBearingResult {
 export function analyzeHydrostaticThrustBearing(
   input: HydrostaticThrustBearingInput,
 ): HydrostaticThrustBearingResult {
+  assertAllFiniteFields(input, 'analyzeHydrostaticThrustBearing');
   const ro = input.outerRadiusM;
   const ri = input.recessRadiusM;
   const h = input.filmThicknessM;
   const ps = input.supplyPressurePa;
   const mu = input.viscosityPaS;
 
-  if (ro <= ri || ri <= 0 || h <= 0 || ps <= 0 || mu <= 0) {
-    throw new Error('Require outerRadiusM > recessRadiusM > 0 and positive filmThicknessM, supplyPressurePa, viscosityPaS.');
+  assertPositive(ri, 'recessRadiusM');
+  assertPositive(ro, 'outerRadiusM');
+  if (ro <= ri) {
+    throw new RangeError('Require outerRadiusM > recessRadiusM > 0.');
   }
+  assertPositive(h, 'filmThicknessM');
+  assertPositive(ps, 'supplyPressurePa');
+  assertPositive(mu, 'viscosityPaS');
 
-  const compensator: HydrostaticCompensatorType = input.compensator ?? 'capillary';
+  const compensator = assertEnumValue<HydrostaticCompensatorType>(
+    input.compensator ?? 'capillary',
+    ['capillary', 'orifice', 'constant-flow'],
+    'compensator',
+  );
   const defaultBeta = compensator === 'orifice' ? 2 / 3 : 0.5;
-  const beta = input.pressureRatioBeta ?? defaultBeta;
-  if (beta <= 0 || beta >= 1) {
-    throw new Error('pressureRatioBeta must lie in (0, 1).');
-  }
+  const beta = assertFiniteRange(input.pressureRatioBeta ?? defaultBeta, 'pressureRatioBeta', 0, 1, {
+    minExclusive: true,
+    maxExclusive: true,
+  });
 
-  const speedRpm = input.speedRpm ?? 0;
+  const speedRpm = assertNonNegative(input.speedRpm ?? 0, 'speedRpm');
   const rho = input.oilDensityKgM3 ?? 870;
   const cp = input.oilSpecificHeatJKgK ?? 1950;
   const cd = input.orificeDischargeCoeff ?? 0.62;
   const capLoverD = input.capillaryLoverD ?? 50;
+  assertPositive(rho, 'oilDensityKgM3');
+  assertPositive(cp, 'oilSpecificHeatJKgK');
+  assertPositive(cd, 'orificeDischargeCoeff');
+  assertPositive(capLoverD, 'capillaryLoverD');
 
   const lnRatio = Math.log(ro / ri);
   const recessPressurePa = beta * ps;

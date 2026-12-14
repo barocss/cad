@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 /**
  * Wave 30 Item 3 (#2435): Wire EDM & Die-Sinking EDM Process Planner.
  *
@@ -110,8 +112,8 @@ const EDM_MATERIALS: Readonly<Record<EdmWorkpieceMaterial, EdmMaterialProps>> = 
 };
 
 export function evaluateWireEdmPass(input: WireEdmPassInput): WireEdmPassResult {
-  const mat = EDM_MATERIALS[input.material];
-  if (!mat) throw new Error(`Unsupported EDM material: ${String(input.material)}`);
+  assertAllFiniteFields(input, 'evaluateWireEdmPass');
+  const mat = assertOwnKey(EDM_MATERIALS, input.material, 'EDM material');
   if (input.workpieceThicknessMM <= 0 || input.wireDiameterMM <= 0 || input.profileLengthMM <= 0) {
     throw new Error('workpieceThicknessMM, wireDiameterMM, and profileLengthMM must be positive');
   }
@@ -191,8 +193,8 @@ export function evaluateWireEdmPass(input: WireEdmPassInput): WireEdmPassResult 
 }
 
 export function evaluateDieSinkerEdm(input: DieSinkerEdmInput): DieSinkerEdmResult {
-  const mat = EDM_MATERIALS[input.material];
-  if (!mat) throw new Error(`Unsupported EDM material: ${String(input.material)}`);
+  assertAllFiniteFields(input, 'evaluateDieSinkerEdm');
+  const mat = assertOwnKey(EDM_MATERIALS, input.material, 'EDM material');
   if (input.cavityVolumeMM3 <= 0) throw new Error('cavityVolumeMM3 must be positive');
   if (input.peakCurrentA <= 0 || input.pulseOnUs <= 0 || input.pulseOffUs <= 0) {
     throw new Error('peakCurrentA, pulseOnUs, and pulseOffUs must be positive');

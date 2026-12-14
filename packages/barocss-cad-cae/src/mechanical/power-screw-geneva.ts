@@ -1,5 +1,7 @@
 // #2423 Wave 28 Item 4: Shigley Ch. 8 Power-Screw (Acme/Trapezoidal/Square) & External Geneva Indexing Drive
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 
@@ -86,6 +88,7 @@ export interface ExternalGenevaWheelResult {
 export function analyzePowerScrewDrive(
   input: PowerScrewDriveInput,
 ): PowerScrewDriveResult {
+  assertAllFiniteFields(input, 'analyzePowerScrewDrive');
   const d = input.majorDiameterMm;
   const p = input.pitchMm;
   const starts = Math.max(1, Math.round(input.starts ?? 1));
@@ -102,7 +105,7 @@ export function analyzePowerScrewDrive(
   const nutLen = input.nutEngagementLengthMm ?? 1.5 * d;
 
   const lambdaRad = Math.atan(l / (Math.PI * dm));
-  const alphaRad = THREAD_HALF_ANGLE_DEG[input.threadForm] * DEG_TO_RAD;
+  const alphaRad = assertOwnKey(THREAD_HALF_ANGLE_DEG, input.threadForm, 'threadForm') * DEG_TO_RAD;
   const alphaNRad = Math.atan(Math.tan(alphaRad) * Math.cos(lambdaRad));
   const secAlphaN = 1 / Math.cos(alphaNRad);
 
@@ -166,6 +169,7 @@ export function analyzePowerScrewDrive(
 export function analyzeExternalGenevaWheel(
   input: ExternalGenevaWheelInput,
 ): ExternalGenevaWheelResult {
+  assertAllFiniteFields(input, 'analyzeExternalGenevaWheel');
   const N = Math.round(input.slotCount);
   if (N < 3 || N > 12) {
     throw new Error('slotCount N must be an integer in [3, 12].');

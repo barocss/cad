@@ -3,6 +3,8 @@
 //
 // Benchmarks Siemens NX Additive / ANSYS Additive / Rosenthal (1946) / Tang-Pistorius-Beuth (2017).
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type LpbfMetalAlloyId =
   | 'ti6al4v'
   | 'alsi10mg'
@@ -171,7 +173,11 @@ function solveRosenthalMeltRadiusM(
 export function analyzeLpbfProcessWindow(
   spec: LpbfProcessWindowSpec,
 ): LpbfProcessWindowResult {
-  const alloy = typeof spec.alloy === 'string' ? LPBF_METAL_ALLOYS[spec.alloy] : spec.alloy;
+  assertAllFiniteFields(spec, 'analyzeLpbfProcessWindow');
+  const alloy =
+    typeof spec.alloy === 'string'
+      ? assertOwnKey(LPBF_METAL_ALLOYS, spec.alloy, 'alloy')
+      : spec.alloy;
   const P = spec.laserPowerW;
   const v = spec.scanSpeedMMPerSec;
   const h = spec.hatchSpacingMM;
