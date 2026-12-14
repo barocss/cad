@@ -181,11 +181,39 @@ fn fs_bim_rte(in: BimVertOut) -> @location(0) vec4<f32> {
 // Double-Single (RTE) Floating-Origin Coordinate Math
 // ---------------------------------------------------------------------------
 
+const MAX_CELLS_PER_ELEMENT = 512;
+const MAX_TOTAL_GRID_CELL_INSERTIONS = 2_000_000;
+
+function assertFiniteVec3(v: BimVec3, label: string): void {
+  if (
+    !Array.isArray(v)
+    || v.length !== 3
+    || !Number.isFinite(v[0])
+    || !Number.isFinite(v[1])
+    || !Number.isFinite(v[2])
+  ) {
+    throw new RangeError(`${label} must be a finite [x, y, z] coordinate vector`);
+  }
+}
+
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /** Splits a 64-bit world coordinate `(x, y, z)` into exact Float32 `(high, low)` pair for RTE WGSL. */
 export function encodeDoubleSingleF32(p: BimVec3): DoubleSingleSplit {
+  assertFiniteVec3(p, 'p');
   const hx = Math.fround(p[0]);
   const hy = Math.fround(p[1]);
   const hz = Math.fround(p[2]);
+  if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(hz)) {
+    throw new RangeError('Coordinate exceeds finite Float32 range for double-single encoding');
+  }
   const lx = Math.fround(p[0] - hx);
   const ly = Math.fround(p[1] - hy);
   const lz = Math.fround(p[2] - hz);
@@ -209,6 +237,8 @@ export function transformLargeCoordsRte(worldM: BimVec3, cameraM: BimVec3): read
 export function measureLargeCoordinateJitterMM(
   siteOriginM: BimVec3 = [350_000, 4_150_200, 18.5],
 ): LargeCoordJitterComparison {
+  assertFiniteVec3(siteOriginM, 'siteOriginM');
+  encodeDoubleSingleF32(siteOriginM);
   const camM: BimVec3 = [siteOriginM[0] + 12.345, siteOriginM[1] - 18.765, siteOriginM[2] + 6.2];
   let naiveMaxMM = 0;
   let rteMaxMM = 0;
@@ -293,9 +323,14 @@ export function parseIfc43Spf(spfText: string): Ifc43ParsedModel {
     const typeUpper = match[2].toUpperCase();
     const args = match[3];
 
-    // Extract single-quoted strings & numeric tuples cleanly
-    const strings = [...args.matchAll(/'([^']*)'/g)].map((m) => m[1]);
-    const nums = [...args.matchAll(/-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g)].map((m) => Number(m[0]));
+    // Extract single-quoted strings (respecting STEP '' escapes) & strip them before parsing numeric args
+    const strings = [...args.matchAll(/'((?:''|[^'])*)'/g)].map((m) => m[1].replace(/''/g, "'"));
+    const argsWithoutStrings = args.replace(/'(?:''|[^'])*'/g, "''");
+    const nums = [
+      ...argsWithoutStrings.matchAll(/(?:^|[\s,(])([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)(?=$|[\s,)])/g),
+    ]
+      .map((m) => Number(m[1]))
+      .filter(Number.isFinite);
 
     if (typeUpper === 'IFCSITE') {
       siteName = strings[1] ?? strings[0] ?? siteName;
@@ -395,15 +430,37 @@ export function detectBimDisciplineClashes(
   } = {},
 ): BimClashReport {
   const t0 = performance.now();
-  const cellSize = Math.max(0.5, options.cellSizeM ?? 4.0);
+  const rawCellSize = options.cellSizeM ?? 4.0;
+  if (!Number.isFinite(rawCellSize) || rawCellSize <= 0) {
+    throw new RangeError(`cellSizeM must be a positive finite number (got ${rawCellSize})`);
+  }
+  const cellSize = Math.max(0.5, rawCellSize);
   const invCell = 1 / cellSize;
-  const softClearM = Math.max(0, options.softClearanceM ?? 0);
-  const maxReport = Math.max(1, Math.floor(options.maxReportedClashes ?? 2000));
 
-  // Index only structural/MEP objects into 3D integer grid cells
+  const softClearM = options.softClearanceM ?? 0;
+  if (!Number.isFinite(softClearM) || softClearM < 0) {
+    throw new RangeError(`softClearanceM must be a non-negative finite number (got ${softClearM})`);
+  }
+
+  const maxReport = options.maxReportedClashes ?? 2000;
+  if (!Number.isInteger(maxReport) || maxReport < 0) {
+    throw new RangeError(`maxReportedClashes must be a non-negative finite integer (got ${maxReport})`);
+  }
+
+  // Validate bounds and index objects into 3D integer grid cells (with oversized fallback to prevent OOM)
   const grid = new Map<string, number[]>();
+  const oversized: number[] = [];
+  let totalGridInsertions = 0;
+
   for (let i = 0; i < elements.length; i++) {
-    const b = elements[i].boundsM;
+    const el = elements[i];
+    const b = el.boundsM;
+    assertFiniteVec3(b.min, `Element "${el.globalId}" boundsM.min`);
+    assertFiniteVec3(b.max, `Element "${el.globalId}" boundsM.max`);
+    if (b.min[0] > b.max[0] || b.min[1] > b.max[1] || b.min[2] > b.max[2]) {
+      throw new RangeError(`Element "${el.globalId}" has inverted boundsM (min > max)`);
+    }
+
     const ix0 = Math.floor((b.min[0] - softClearM) * invCell);
     const iy0 = Math.floor((b.min[1] - softClearM) * invCell);
     const iz0 = Math.floor((b.min[2] - softClearM) * invCell);
@@ -411,6 +468,21 @@ export function detectBimDisciplineClashes(
     const iy1 = Math.floor((b.max[1] + softClearM) * invCell);
     const iz1 = Math.floor((b.max[2] + softClearM) * invCell);
 
+    const nx = ix1 - ix0 + 1;
+    const ny = iy1 - iy0 + 1;
+    const nz = iz1 - iz0 + 1;
+    const cellSpan = nx * ny * nz;
+
+    if (
+      !Number.isFinite(cellSpan)
+      || cellSpan > MAX_CELLS_PER_ELEMENT
+      || totalGridInsertions + cellSpan > MAX_TOTAL_GRID_CELL_INSERTIONS
+    ) {
+      oversized.push(i);
+      continue;
+    }
+
+    totalGridInsertions += cellSpan;
     for (let iz = iz0; iz <= iz1; iz++) {
       for (let iy = iy0; iy <= iy1; iy++) {
         for (let ix = ix0; ix <= ix1; ix++) {
@@ -435,78 +507,89 @@ export function detectBimDisciplineClashes(
   let softClashCount = 0;
   const stride = elements.length + 1;
 
+  const checkPair = (idxA: number, idxB: number): void => {
+    const elA = elements[idxA];
+    const elB = elements[idxB];
+    // Cross-discipline clashes only (e.g., Structural vs HVAC, Structural vs Fire, HVAC vs Fire)
+    if (elA.discipline === elB.discipline) return;
+
+    const lo = idxA < idxB ? idxA : idxB;
+    const hi = idxA < idxB ? idxB : idxA;
+    const pairKey = lo * stride + hi;
+    if (seenPairs.has(pairKey)) return;
+    seenPairs.add(pairKey);
+    candidatePairsChecked++;
+
+    const ba = elA.boundsM;
+    const bb = elB.boundsM;
+    const ox = Math.min(ba.max[0], bb.max[0]) - Math.max(ba.min[0], bb.min[0]);
+    const oy = Math.min(ba.max[1], bb.max[1]) - Math.max(ba.min[1], bb.min[1]);
+    const oz = Math.min(ba.max[2], bb.max[2]) - Math.max(ba.min[2], bb.min[2]);
+
+    const isHard = ox > 1e-4 && oy > 1e-4 && oz > 1e-4;
+    let kind: 'hard-clash' | 'soft-clearance' | null = null;
+    let metricMM = 0;
+
+    if (isHard) {
+      kind = 'hard-clash';
+      metricMM = Math.min(ox, oy, oz) * 1000;
+      hardClashCount++;
+    } else if (softClearM > 0) {
+      const gx = Math.max(0, -ox);
+      const gy = Math.max(0, -oy);
+      const gz = Math.max(0, -oz);
+      const gapM = Math.hypot(gx, gy, gz);
+      if (gapM < softClearM) {
+        kind = 'soft-clearance';
+        metricMM = gapM * 1000;
+        softClashCount++;
+      }
+    }
+
+    if (!kind) return;
+
+    const pairLabel =
+      elA.discipline < elB.discipline
+        ? `${elA.discipline} × ${elB.discipline}`
+        : `${elB.discipline} × ${elA.discipline}`;
+    groupedByStorey[elA.storeyName] = (groupedByStorey[elA.storeyName] ?? 0) + 1;
+    groupedByDisciplinePair[pairLabel] = (groupedByDisciplinePair[pairLabel] ?? 0) + 1;
+
+    if (clashes.length < maxReport) {
+      const cx = 0.5 * (Math.max(ba.min[0], bb.min[0]) + Math.min(ba.max[0], bb.max[0]));
+      const cy = 0.5 * (Math.max(ba.min[1], bb.min[1]) + Math.min(ba.max[1], bb.max[1]));
+      const cz = 0.5 * (Math.max(ba.min[2], bb.min[2]) + Math.min(ba.max[2], bb.max[2]));
+      clashes.push({
+        clashId: `CLASH-${String(clashes.length + 1).padStart(4, '0')}`,
+        kind,
+        disciplinePair: pairLabel,
+        storeyName: elA.storeyName,
+        elementAId: elA.globalId,
+        elementBId: elB.globalId,
+        elementAName: elA.name,
+        elementBName: elB.name,
+        penetrationOrClearanceMM: Number(metricMM.toFixed(2)),
+        centroidM: [Number(cx.toFixed(3)), Number(cy.toFixed(3)), Number(cz.toFixed(3))],
+      });
+    }
+  };
+
   for (const bucket of grid.values()) {
     const len = bucket.length;
     if (len < 2) continue;
     for (let a = 0; a < len; a++) {
       const idxA = bucket[a];
-      const elA = elements[idxA];
       for (let b = a + 1; b < len; b++) {
-        const idxB = bucket[b];
-        const elB = elements[idxB];
-        // Cross-discipline clashes only (e.g., Structural vs HVAC, Structural vs Fire, HVAC vs Fire)
-        if (elA.discipline === elB.discipline) continue;
-
-        const lo = idxA < idxB ? idxA : idxB;
-        const hi = idxA < idxB ? idxB : idxA;
-        const pairKey = lo * stride + hi;
-        if (seenPairs.has(pairKey)) continue;
-        seenPairs.add(pairKey);
-        candidatePairsChecked++;
-
-        const ba = elA.boundsM;
-        const bb = elB.boundsM;
-        const ox = Math.min(ba.max[0], bb.max[0]) - Math.max(ba.min[0], bb.min[0]);
-        const oy = Math.min(ba.max[1], bb.max[1]) - Math.max(ba.min[1], bb.min[1]);
-        const oz = Math.min(ba.max[2], bb.max[2]) - Math.max(ba.min[2], bb.min[2]);
-
-        const isHard = ox > 1e-4 && oy > 1e-4 && oz > 1e-4;
-        let kind: 'hard-clash' | 'soft-clearance' | null = null;
-        let metricMM = 0;
-
-        if (isHard) {
-          kind = 'hard-clash';
-          metricMM = Math.min(ox, oy, oz) * 1000;
-          hardClashCount++;
-        } else if (softClearM > 0) {
-          const gx = Math.max(0, -ox);
-          const gy = Math.max(0, -oy);
-          const gz = Math.max(0, -oz);
-          const gapM = Math.hypot(gx, gy, gz);
-          if (gapM < softClearM) {
-            kind = 'soft-clearance';
-            metricMM = gapM * 1000;
-            softClashCount++;
-          }
-        }
-
-        if (!kind) continue;
-
-        const pairLabel =
-          elA.discipline < elB.discipline
-            ? `${elA.discipline} × ${elB.discipline}`
-            : `${elB.discipline} × ${elA.discipline}`;
-        groupedByStorey[elA.storeyName] = (groupedByStorey[elA.storeyName] ?? 0) + 1;
-        groupedByDisciplinePair[pairLabel] = (groupedByDisciplinePair[pairLabel] ?? 0) + 1;
-
-        if (clashes.length < maxReport) {
-          const cx = 0.5 * (Math.max(ba.min[0], bb.min[0]) + Math.min(ba.max[0], bb.max[0]));
-          const cy = 0.5 * (Math.max(ba.min[1], bb.min[1]) + Math.min(ba.max[1], bb.max[1]));
-          const cz = 0.5 * (Math.max(ba.min[2], bb.min[2]) + Math.min(ba.max[2], bb.max[2]));
-          clashes.push({
-            clashId: `CLASH-${String(clashes.length + 1).padStart(4, '0')}`,
-            kind,
-            disciplinePair: pairLabel,
-            storeyName: elA.storeyName,
-            elementAId: elA.globalId,
-            elementBId: elB.globalId,
-            elementAName: elA.name,
-            elementBName: elB.name,
-            penetrationOrClearanceMM: Number(metricMM.toFixed(2)),
-            centroidM: [Number(cx.toFixed(3)), Number(cy.toFixed(3)), Number(cz.toFixed(3))],
-          });
-        }
+        checkPair(idxA, bucket[b]);
       }
+    }
+  }
+
+  for (let o = 0; o < oversized.length; o++) {
+    const idxA = oversized[o];
+    for (let idxB = 0; idxB < elements.length; idxB++) {
+      if (idxB === idxA) continue;
+      checkPair(idxA, idxB);
     }
   }
 
@@ -530,6 +613,9 @@ export function exportClashesToBcf(
   projectName = 'Barocss Plant BIM',
   maxTopics = 25,
 ): BcfExportBundle {
+  if (!Number.isInteger(maxTopics) || maxTopics < 0) {
+    throw new RangeError(`maxTopics must be a non-negative finite integer (got ${maxTopics})`);
+  }
   const slice = report.clashes.slice(0, maxTopics);
   const topics = slice.map((c, idx) => ({
     guid: `bcf-${String(idx + 1).padStart(4, '0')}-${c.clashId.toLowerCase()}`,
@@ -543,17 +629,17 @@ export function exportClashesToBcf(
   const xmlTopics = topics
     .map(
       (t) =>
-        `  <Topic Guid="${t.guid}" TopicType="Clash" TopicStatus="Open">\n` +
-        `    <Title>${t.title.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</Title>\n` +
-        `    <Priority>${t.priority}</Priority>\n` +
-        `    <Components><Component IfcGuid="${t.components[0]}" /><Component IfcGuid="${t.components[1]}" /></Components>\n` +
+        `  <Topic Guid="${escapeXml(t.guid)}" TopicType="Clash" TopicStatus="Open">\n` +
+        `    <Title>${escapeXml(t.title)}</Title>\n` +
+        `    <Priority>${escapeXml(t.priority)}</Priority>\n` +
+        `    <Components><Component IfcGuid="${escapeXml(t.components[0])}" /><Component IfcGuid="${escapeXml(t.components[1])}" /></Components>\n` +
         `  </Topic>`,
     )
     .join('\n');
 
   const markupXml =
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
-    `<Markup xmlns="http://www.buildingsmart-tech.org/bcf/markup/2.1" Project="${projectName}">\n` +
+    `<Markup xmlns="http://www.buildingsmart-tech.org/bcf/markup/2.1" Project="${escapeXml(projectName)}">\n` +
     `${xmlTopics}\n` +
     `</Markup>\n`;
 
@@ -580,6 +666,10 @@ export function benchmarkBimFactory50kClashes(
   objectCount = 50_000,
   siteOriginM: BimVec3 = [350_000, 4_150_200, 18.5],
 ): BimFactory50kBenchmarkResult {
+  if (!Number.isInteger(objectCount) || objectCount < 0) {
+    throw new RangeError(`objectCount must be a non-negative finite integer (got ${objectCount})`);
+  }
+  assertFiniteVec3(siteOriginM, 'siteOriginM');
   const storeyCount = 5;
   const storeyHeightM = 4.5;
   const perStorey = Math.floor(objectCount / storeyCount);
