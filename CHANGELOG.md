@@ -4,6 +4,26 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.11] - 2026-12-14
+
+### Highlights — 3D Sketch & Surfacing Correctness, SubD ↔ NURBS Bridge, Shared 27-Neighbor Vertex Welder + Pillar 5 Invariants (`79/79`), TNP Lineage & Full CLI/Bridge Security Hardening
+- **3D Sketch Solver Single-Tangent NURBS, Persistent G2 Continuity, 360° Arc Rebuild & Geodesic Clipping (`@barocss/cad`, #3693, PR #3698)**:
+  - Fixes 2-point single-tangent spline degree/knot consistency via exact quadratic-to-cubic degree elevation, persists `equal-curvature` G2 targets with Boehm knot insertion and 3D curvature vector diagnostics, rebuilds 360° full-circle arcs without collinearity errors, and clips `traceGeodesicUv` cleanly at surface domain exits.
+- **Transverse CLI/Bridge Security Boundary Sweep across all 11 Modules (`@barocss/cad-cli`, #3671, #3681, PR #3674, PR #3682, PR #3694)**:
+  - Enforces `realpathSync` + `path.relative` containment across `plugin-cli.ts`, `mcp-plugins.ts`, `skills.ts`, `renderJobs.ts`, `studioBridge.ts`, and `workspace_list`; closes dangling-symlink escapes in `mcpHardening.ts` and `writeAtomicBytes`; blocks non-loopback `studio_selection` SSRF and non-loopback `studioBridge` binding; adds `Host`/`Origin` guards on `plugin dev` and `studioBridge` with `413`/`503` caps; escapes TOML control characters in `init.ts`/`skills.ts`.
+- **Shared 27-Neighbor Spatial Vertex Welder & Pillar 5 Kernel Invariants (`@barocss/cad`, PR #3692)**:
+  - Introduces shared `SpatialVertexIndex27` / `weldPositions27` (`spatial-vertex-welder.ts`), migrates all 6 remaining single-cell vertex-hash seam sites (`mesh-brep`, `thicken-solid`, `setback-corner`/`setback-strip`, `convergent-mesh-brep`, `subd-sculpting-completeness`, `surface-emboss`), and expands `check:kernel-invariants` to `79/79` checks.
+- **Thicken Solid & Surface Revolve Hardening (`@barocss/cad`, #3685, #3686, PR #3691)**:
+  - Adds exact crease/corner miter offsets and crease-aware `OFFSET_FOLDS` refusal in `thickenSheetBrep`, plus single closed C2 spline splitting and cyclic loop rotation for on-axis segments in `revolveSurfaceSheet`.
+- **SubD ↔ NURBS Bridge Symmetry, Spatial Matching, Pole Welding & Semi-Sharp Creases (`@barocss/cad`, #3687, PR #3690)**:
+  - Eliminates 2× symmetry sculpt double-accumulation in $O(V + E)$, upgrades `enforceSubdCageSymmetry` to $O(V)$ 1:1 27-neighbor spatial matching, welds spherical/conical poles into manifold triangle fans in `nurbsSurfaceToSubdCage`, and fixes DeRose–Kass–Truong `sAvg` weight and remaining crease promotion.
+- **Surface Sweep, N-Sided Fill & Multi-Guide Loft Fidelity (`@barocss/cad`, #3675, #3684, PR #3679, PR #3680, PR #3688, PR #3689)**:
+  - Preserves `-N` orientation parity, adds closed 3D RMF holonomy closure and analytic curve tangents in `surface-sweep.ts`; adds Tikhonov-damped quad target fitting and symmetric G1/G2 corner compatibility in `nsided-fill`; preserves rational NURBS guide weights, auto-flips reversed guides, and tracks per-section circular rail phase in `loft-multi-guides` / `surface-loft`.
+- **TNP Lineage Rematching & Watertight CDT/Seam Normalization (`@barocss/cad`, `@barocss/cad-model`, #3670, PR #3672, PR #3674, PR #3676)**:
+  - Blocks silent edge misbinding on `legacyEdgeFaceMismatch` with per-node TopoKey caching, traces merged→split/deleted lineage aliases with multi-body scoping, and hardens watertight CDT/T-junction scanning and periodic seam/pole normalization.
+- **CI Coverage Expansion (`@barocss/viewer`, `@barocss/gpu`, PR #3669)**:
+  - Adds `+678` headless viewer (`103`) and GPU contract (`575`) tests to `CAD CI`.
+
 ## [0.5.10] - 2026-12-14
 
 ### Highlights — Kernel Invariants CI Gate (`75/75`), B-Rep Healing & Cellular Stabilization, Mesh Void Preservation, Sketch Graph Solver & `RegionRef` Lineage, Warm MCP Session Security
