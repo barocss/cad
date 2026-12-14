@@ -208,15 +208,30 @@ export {
 } from './v3.js';
 
 export {
+  GlobalKernelOpShadowHarness,
   KernelOpShadowHarness,
   type KernelOpExecutionMode,
   type KernelOpKind,
   type KernelOpSpec,
+  type ShadowCandidateSummary,
   type ShadowDiffReport,
   type ShadowDiffVerdict,
+  type ShadowHarnessOptions,
+  type ShadowPromotionDecision,
+  type ShadowPromotionPolicy,
   type ShadowRunOptions,
   type ShadowRunOutcome,
 } from './shadow-harness.js';
+
+export {
+  runShadowBoolean,
+  runShadowCarve,
+  runShadowFillet,
+  type ShadowBooleanInput,
+  type ShadowCarveInput,
+  type ShadowFilletInput,
+  type ShadowRouteCallOptions,
+} from './shadow-routing.js';
 
 export {
   PLUGIN_STATIC_SCAN_DISCLAIMER,
