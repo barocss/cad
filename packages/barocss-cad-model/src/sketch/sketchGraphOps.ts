@@ -907,10 +907,26 @@ function buildGcsFromSketchGraph(
         if (val <= 1e-9) {
           pushConstraint({ id: c.id, kind: 'point-on-line', pointId: c.vertexId, lineId: seg.id }, c.id);
         } else {
-          const dx = vb.x - va.x, dy = vb.y - va.y;
+          const dx = vb.x - va.x;
+          const dy = vb.y - va.y;
+          const segLen = Math.hypot(dx, dy);
           const lenSq = Math.max(dx * dx + dy * dy, 1e-12);
           const t = ((vp.x - va.x) * dx + (vp.y - va.y) * dy) / lenSq;
-          const fx = va.x + t * dx, fy = va.y + t * dy;
+          let fx = va.x + t * dx;
+          let fy = va.y + t * dy;
+          const perpX = vp.x - fx;
+          const perpY = vp.y - fy;
+          if (Math.hypot(perpX, perpY) <= 1e-6) {
+            // Avoid 0/0 distance-Jacobian singularity when `vp` starts directly on `seg`:
+            // offset initial `pFoot` along the line normal so `distance(vp, pFoot, val)` has
+            // a well-conditioned unit gradient from iteration 0.
+            const nx = segLen > 1e-12 ? -dy / segLen : 0;
+            const ny = segLen > 1e-12 ? dx / segLen : 1;
+            const sideSign = perpX * nx + perpY * ny < -1e-12 ? -1 : 1;
+            const initOffset = Math.min(1e-3, val * 0.1);
+            fx -= sideSign * nx * initOffset;
+            fy -= sideSign * ny * initOffset;
+          }
           const pFoot = addAuxPoint(fx, fy);
           const lPerp = ensureVirtualLine(c.vertexId, pFoot);
           pushConstraint({ id: `${c.id}__on`, kind: 'point-on-line', pointId: pFoot, lineId: seg.id }, c.id);
@@ -953,9 +969,26 @@ function buildGcsFromSketchGraph(
       case 'collinear': {
         const ea = eMap.get(c.segmentAId);
         const eb = eMap.get(c.segmentBId);
-        if (ea && eb && lineByEdgeId.has(ea.id) && lineByEdgeId.has(eb.id)) {
-          pushConstraint({ id: `${c.id}__0`, kind: 'point-on-line', pointId: eb.startVertexId, lineId: ea.id }, c.id);
-          pushConstraint({ id: `${c.id}__1`, kind: 'point-on-line', pointId: eb.endVertexId, lineId: ea.id }, c.id);
+        if (ea && eb && ea.id !== eb.id && lineByEdgeId.has(ea.id) && lineByEdgeId.has(eb.id)) {
+          // Exclude endpoints of `eb` shared with `ea` (and duplicate endpoints of `eb`):
+          // emitting `point-on-line(v, ea)` when `v ∈ {ea.startVertexId, ea.endVertexId}`
+          // injects an identically zero Jacobian row that falsely flags the sketch over-constrained.
+          const unshared: string[] = [];
+          for (const vid of [eb.startVertexId, eb.endVertexId]) {
+            if (vid === ea.startVertexId || vid === ea.endVertexId) continue;
+            if (!unshared.includes(vid)) unshared.push(vid);
+          }
+          for (let i = 0; i < unshared.length; i++) {
+            pushConstraint(
+              {
+                id: unshared.length === 1 ? c.id : `${c.id}__${i}`,
+                kind: 'point-on-line',
+                pointId: unshared[i],
+                lineId: ea.id,
+              },
+              c.id,
+            );
+          }
         }
         break;
       }

@@ -101,6 +101,17 @@ export type ViewPickResult =
 
 const EPS = 1e-9;
 
+const ALLOWED_VIEW_PRESETS: ReadonlySet<string> = new Set<ViewPickPreset>([
+  'front',
+  'back',
+  'top',
+  'bottom',
+  'right',
+  'left',
+  'iso',
+  'iso-opposite',
+]);
+
 function round6(x: number): number {
   const r = Math.round(x * 1e6) / 1e6;
   return Object.is(r, -0) ? 0 : r;
@@ -212,8 +223,22 @@ function resolveRay(
       return { ok: false, code: 'VALUE', message: 'view_pick camera origin and target must be distinct.' };
     }
     const forward = unit(forwardRaw);
-    const upHint: Vec3 = isFiniteVec3(cam.up) ? [cam.up[0], cam.up[1], cam.up[2]] : [0, 0, 1];
-    const fallbackUp: Vec3 = Math.abs(dot(forward, unit(upHint))) > 0.999 ? [0, 1, 0] : unit(upHint);
+    let unitUp: Vec3;
+    if (cam.up !== undefined) {
+      if (!isFiniteVec3(cam.up) || len(cam.up) <= 1e-12) {
+        return {
+          ok: false,
+          code: 'VALUE',
+          message: 'view_pick camera up must be a finite non-zero [x, y, z] vector.',
+        };
+      }
+      unitUp = unit([cam.up[0], cam.up[1], cam.up[2]]);
+    } else {
+      unitUp = [0, 0, 1];
+    }
+    const fallbackUp: Vec3 = Math.abs(dot(forward, unitUp)) > 0.999
+      ? (Math.abs(forward[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0])
+      : unitUp;
     const right = unit(cross(forward, fallbackUp));
     const up = unit(cross(right, forward));
     const fovDeg = cam.fovDeg ?? 45;
@@ -232,7 +257,15 @@ function resolveRay(
     return { ok: true, origin: [cam.origin[0], cam.origin[1], cam.origin[2]], direction: dir };
   }
 
-  const preset: ViewPickPreset = input.view ?? 'iso';
+  const rawView: unknown = input.view ?? 'iso';
+  if (typeof rawView !== 'string' || !ALLOWED_VIEW_PRESETS.has(rawView)) {
+    return {
+      ok: false,
+      code: 'VALUE',
+      message: `view_pick: unsupported view preset "${String(rawView)}". Expected one of: front, back, top, bottom, right, left, iso, iso-opposite.`,
+    };
+  }
+  const preset = rawView as ViewPickPreset;
   const { viewDir, right, up } = presetCameraBasis(preset);
   const { min, max } = combinedBounds(bodies);
   const center: Vec3 = [
