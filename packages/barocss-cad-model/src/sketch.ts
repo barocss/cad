@@ -63,4 +63,5 @@ export * from './sketch/outlineStroke';
 export * from './sketch/shapeBounds2d';
 export * from './sketch/vectorNetworkOps';
 export * from './sketch/sketchGraphOps';
+export * from './sketch/sketchGraphMigration';
 export * from './frames/sketch3dCurves';
