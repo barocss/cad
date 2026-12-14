@@ -158,6 +158,7 @@ interface McpSession {
 }
 
 const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
+const BUILTIN_TOOL_NAMES: ReadonlySet<string> = new Set(STRUCTURED_MCP_TOOLS.map(t => t.name));
 
 export interface DiskFileMeta {
   readonly path: string;
@@ -953,15 +954,17 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'RENDER_FAILED', message: rendered });
         }
         let savedPath: string | null = null;
+        const pngBytes = Buffer.from(rendered.image, 'base64');
         if (typeof args.out === 'string' && args.out.trim()) {
           const safePngOut = scopePath(session, args.out);
-          const pngBytes = Buffer.from(rendered.image, 'base64');
           savedPath = writeAtomicBytes(safePngOut, pngBytes).path;
         }
+        const includeInline = !savedPath || args.includeInline === true;
         return toolOk({
           ok: true,
           imageSha256: rendered.imageSha256,
-          image: rendered.image,
+          bytes: pngBytes.byteLength,
+          ...(includeInline ? { image: rendered.image } : {}),
           out: savedPath,
           views: rendered.views,
           notes: rendered.notes,
@@ -986,14 +989,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           const safeScriptOut = scopePath(session, args.out);
           savedPath = writeAtomicBytes(safeScriptOut, res.text).path;
         }
+        const includeInline = !savedPath || args.includeInline === true;
         return toolOk({
           ok: true,
           format: res.format,
           sha256: res.sha256,
+          bytes: Buffer.byteLength(res.text, 'utf8'),
           out: savedPath,
           metadata: res.metadata,
-          script: res.script,
-          text: res.text,
+          ...(includeInline ? { script: res.script, text: res.text } : {}),
         });
       }
 
@@ -1619,11 +1623,16 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
                 details: { failedStepIndex: i },
               });
             }
-            const stepArgs = isRecord(rawStep.arguments) ? rawStep.arguments : {};
+            const stepArgs = rawStep.arguments === undefined ? {} : rawStep.arguments;
             const stepSpec = STRUCTURED_MCP_TOOLS.find(t => t.name === stepTool);
+            const stepPluginSpec = !stepSpec
+              ? discoverPluginMcpTools(BUILTIN_TOOL_NAMES, session.localPlugins.values()).find(
+                  pt => pt.name === stepTool,
+                )
+              : undefined;
             const paramValidation = validateToolArguments(
               stepTool,
-              stepSpec?.inputSchema,
+              (stepSpec?.inputSchema ?? stepPluginSpec?.inputSchema) as Readonly<Record<string, unknown>> | undefined,
               stepArgs,
               session.paramCheck,
             );
