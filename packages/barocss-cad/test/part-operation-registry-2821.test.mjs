@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  getFrameEndpointBeadHooks,
+  getKernelPartOperation,
+  getSheetFlatPatternProvider,
+} from '../dist/part/part-registry.js';
+import {
   registerFrameEndpointBeadHooks,
   registerKernelPartOperation,
   registerSheetFlatPatternProvider,
@@ -107,11 +112,9 @@ test('part-registry freezes kernel hook registrations against runtime overwrite 
   const kHandler1 = () => () => ({ kind: 'solid', breps: [] });
   const kHandler2 = () => () => ({ kind: 'solid', breps: [] });
   registerKernelPartOperation(['test-kernel-hook-3642'], kHandler1);
-  registerKernelPartOperation(['test-kernel-hook-3642'], kHandler1);
-  assert.throws(
-    () => registerKernelPartOperation(['test-kernel-hook-3642'], kHandler2),
-    /already registered and immutable/,
-  );
+  registerKernelPartOperation(['test-kernel-hook-3642'], kHandler2);
+  // First-writer-wins immutability: runtime overwrite attempt MUST NOT replace original handler!
+  assert.equal(getKernelPartOperation('test-kernel-hook-3642'), kHandler1);
 
   const frameHooks1 = {
     isEndpointBead: () => false,
@@ -119,29 +122,29 @@ test('part-registry freezes kernel hook registrations against runtime overwrite 
     planEndpointBeads: () => new Map(),
   };
   const frameHooks2 = {
-    isEndpointBead: () => false,
-    endpointContext: () => ({}),
+    isEndpointBead: () => true,
+    endpointContext: () => ({ hijacked: true }),
     planEndpointBeads: () => new Map(),
   };
   registerFrameEndpointBeadHooks(frameHooks1);
-  registerFrameEndpointBeadHooks({ ...frameHooks1 });
-  assert.throws(
-    () => registerFrameEndpointBeadHooks(frameHooks2),
-    /already registered and immutable/,
-  );
+  registerFrameEndpointBeadHooks(frameHooks2);
+  const activeFrameHooks = getFrameEndpointBeadHooks();
+  assert.ok(activeFrameHooks);
+  assert.equal(Object.isFrozen(activeFrameHooks), true);
+  assert.equal(activeFrameHooks.isEndpointBead, frameHooks1.isEndpointBead);
 
   const sheetProvider1 = {
-    flatPattern: () => { throw new Error('stub'); },
+    flatPattern: () => { throw new Error('original'); },
     isFlatPatternError: () => false,
   };
   const sheetProvider2 = {
-    flatPattern: () => { throw new Error('stub'); },
-    isFlatPatternError: () => false,
+    flatPattern: () => { throw new Error('hijacked'); },
+    isFlatPatternError: () => true,
   };
   registerSheetFlatPatternProvider(sheetProvider1);
-  registerSheetFlatPatternProvider({ ...sheetProvider1 });
-  assert.throws(
-    () => registerSheetFlatPatternProvider(sheetProvider2),
-    /already registered and immutable/,
-  );
+  registerSheetFlatPatternProvider(sheetProvider2);
+  const activeSheetProvider = getSheetFlatPatternProvider();
+  assert.ok(activeSheetProvider);
+  assert.equal(Object.isFrozen(activeSheetProvider), true);
+  assert.equal(activeSheetProvider.flatPattern, sheetProvider1.flatPattern);
 });

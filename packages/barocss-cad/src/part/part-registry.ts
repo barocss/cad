@@ -184,7 +184,9 @@ let sheetFlatPatternProvider: SheetFlatPatternProvider | undefined;
 
 /**
  * Register an official domain package's internal part-operation dispatcher for a list of feature kinds.
- * Once a kernel kind is registered, attempting to overwrite it with a different handler throws `RangeError`.
+ * First-writer-wins immutability: once a kernel kind is registered during bootstrap, subsequent calls
+ * cannot overwrite the registered handler (safely ignoring duplicate bundle-bootstrap calls while
+ * preventing runtime hijacking).
  */
 export function registerKernelPartOperation(
   kinds: readonly string[],
@@ -199,16 +201,12 @@ export function registerKernelPartOperation(
     if (!kind) {
       throw new RangeError('registerKernelPartOperation: kind must be a non-empty string');
     }
-    const existing = kernelRegistry.get(kind);
-    if (existing !== undefined && existing !== handler) {
-      throw new RangeError(
-        `registerKernelPartOperation: kernel feature kind "${kind}" is already registered and immutable`,
-      );
-    }
     normalized.push(kind);
   }
   for (const kind of normalized) {
-    kernelRegistry.set(kind, handler);
+    if (!kernelRegistry.has(kind)) {
+      kernelRegistry.set(kind, handler);
+    }
   }
 }
 
@@ -219,21 +217,10 @@ export function getKernelPartOperation(kind: string): KernelPartOperationHandler
 
 /**
  * Register frame endpoint weld-bead planning hooks from `@barocss/cad-frames`.
- * Immutable after first registration (re-registering identical hook functions is a no-op; overwriting throws `RangeError`).
+ * First-writer-wins immutability: freezes the initial registration so subsequent runtime calls cannot overwrite it.
  */
 export function registerFrameEndpointBeadHooks(hooks: FrameEndpointBeadHooks): void {
-  if (frameEndpointBeadHooks !== undefined) {
-    if (
-      frameEndpointBeadHooks.isEndpointBead === hooks.isEndpointBead &&
-      frameEndpointBeadHooks.endpointContext === hooks.endpointContext &&
-      frameEndpointBeadHooks.planEndpointBeads === hooks.planEndpointBeads
-    ) {
-      return;
-    }
-    throw new RangeError(
-      'registerFrameEndpointBeadHooks: frame endpoint bead hooks are already registered and immutable',
-    );
-  }
+  if (frameEndpointBeadHooks !== undefined) return;
   frameEndpointBeadHooks = Object.freeze({ ...hooks });
 }
 
@@ -244,20 +231,10 @@ export function getFrameEndpointBeadHooks(): FrameEndpointBeadHooks | undefined 
 
 /**
  * Register sheet-metal flat-pattern unfolding hooks from `@barocss/cad-sheet`.
- * Immutable after first registration (re-registering identical provider functions is a no-op; overwriting throws `RangeError`).
+ * First-writer-wins immutability: freezes the initial registration so subsequent runtime calls cannot overwrite it.
  */
 export function registerSheetFlatPatternProvider(provider: SheetFlatPatternProvider): void {
-  if (sheetFlatPatternProvider !== undefined) {
-    if (
-      sheetFlatPatternProvider.flatPattern === provider.flatPattern &&
-      sheetFlatPatternProvider.isFlatPatternError === provider.isFlatPatternError
-    ) {
-      return;
-    }
-    throw new RangeError(
-      'registerSheetFlatPatternProvider: sheet flat-pattern provider is already registered and immutable',
-    );
-  }
+  if (sheetFlatPatternProvider !== undefined) return;
   sheetFlatPatternProvider = Object.freeze({ ...provider });
 }
 
