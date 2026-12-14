@@ -1195,9 +1195,148 @@ function buildStripSpans(
     return spans;
   }
 
-  // Case 3: Mismatched corner counts (e.g. rectangle to circle, or U-chain to L-chain).
-  // Merge all corners from Side A and aligned Side B into exact paired strip breaks so NO strip
-  // crosses a corner on either side and nearly-coincident corners snap cleanly without micro-strips.
+  // Case 3: Mismatched corner counts (e.g. rectangle to circle, chamfered 5-corner to 4-corner, or U-to-L).
+  // Merge all corners in unwrapped monotonic coordinates (uA, uB) maintaining strict simultaneous
+  // monotonicity in BOTH uA and uB at every step (zero fold-back, zero 360-deg wrap-around, zero dropped corners).
+  const mergeUnwrappedBreakPairs = (
+    cAList: readonly number[],
+    cBList: readonly number[],
+    isClosed: boolean,
+    shiftVal: number,
+    revFlag: boolean,
+  ): { readonly uA: number; readonly uB: number }[] => {
+    const cycDist = (x: number, y: number): number => {
+      const d = Math.abs(x - y);
+      return Math.min(d, 1 - d);
+    };
+    const cycFwd = (from: number, to: number): number => {
+      const d = wrap01(to - from);
+      return d <= 1e-12 ? 1 : d;
+    };
+    const strictBetween = (lo: number, val: number, hi: number, count: number): boolean => {
+      const eps = 1e-6;
+      if (!isClosed) return val > lo + eps && val < hi - eps;
+      if (count <= 1) return true;
+      if (count === 2) return cycDist(val, lo) > eps && cycDist(val, hi) > eps;
+      const span = cycFwd(lo, hi);
+      const off = wrap01(val - lo);
+      return off > eps && off < span - eps;
+    };
+
+    const pairs: { uA: number; uB: number; fixedA: boolean; fixedB: boolean }[] = [];
+    if (!isClosed) {
+      pairs.push({ uA: 0, uB: 0, fixedA: true, fixedB: true });
+      pairs.push({ uA: 1, uB: 1, fixedA: true, fixedB: true });
+      for (const c of cAList) {
+        if (c <= 1e-5 || c >= 1 - 1e-5) continue;
+        if (pairs.every(p => Math.abs(p.uA - c) > 1e-5)) {
+          pairs.push({ uA: c, uB: c, fixedA: true, fixedB: false });
+        }
+      }
+    } else {
+      for (const c of cAList) {
+        const w = wrap01(c);
+        if (pairs.every(p => cycDist(p.uA, w) > 1e-5)) {
+          pairs.push({ uA: w, uB: w, fixedA: true, fixedB: false });
+        }
+      }
+    }
+    pairs.sort((x, y) => x.uA - y.uA);
+
+    for (const c of cBList) {
+      const uTarget = isClosed
+        ? wrap01(revFlag ? shiftVal - c : c - shiftVal)
+        : (revFlag ? 1 - c : c);
+      if (!isClosed && (uTarget <= 1e-5 || uTarget >= 1 - 1e-5)) continue;
+      // Skip if an already-fixed Side B corner matches within 1e-6.
+      if (pairs.some(p => p.fixedB && (isClosed ? cycDist(p.uB, uTarget) : Math.abs(p.uB - uTarget)) <= 1e-6)) {
+        continue;
+      }
+
+      if (pairs.length === 0) {
+        pairs.push({ uA: uTarget, uB: uTarget, fixedA: false, fixedB: true });
+        continue;
+      }
+
+      // 1. Find the CLOSEST unsnapped pair within 1e-3 whose snap preserves strict uB monotonicity.
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      const n = pairs.length;
+      for (let i = 0; i < n; i++) {
+        if (pairs[i].fixedB) continue;
+        const d = isClosed ? cycDist(pairs[i].uA, uTarget) : Math.abs(pairs[i].uA - uTarget);
+        if (d > 1e-3 || d >= bestDist) continue;
+        const prevIdx = isClosed ? (i - 1 + n) % n : i - 1;
+        const nextIdx = isClosed ? (i + 1) % n : i + 1;
+        if (!isClosed && (prevIdx < 0 || nextIdx >= n)) continue;
+        if (strictBetween(pairs[prevIdx].uB, uTarget, pairs[nextIdx].uB, n)) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        pairs[bestIdx].uB = uTarget;
+        pairs[bestIdx].fixedB = true;
+        continue;
+      }
+
+      // 2. Otherwise splice a new pair inside the unique monotonic uB interval containing uTarget,
+      // choosing uA strictly inside the corresponding (prev.uA, next.uA) interval.
+      if (isClosed && n === 1) {
+        const only = pairs[0];
+        const gap = cycFwd(only.uB, uTarget);
+        const uANew = wrap01(only.uA + gap);
+        pairs.push({ uA: uANew, uB: uTarget, fixedA: false, fixedB: true });
+        pairs.sort((x, y) => x.uA - y.uA);
+        continue;
+      }
+
+      const intervalCount = isClosed ? n : n - 1;
+      let insAfter = -1;
+      for (let i = 0; i < intervalCount; i++) {
+        const j = (i + 1) % n;
+        const loB = pairs[i].uB;
+        const hiB = pairs[j].uB;
+        const spanB = isClosed ? cycFwd(loB, hiB) : hiB - loB;
+        const offB = isClosed ? wrap01(uTarget - loB) : uTarget - loB;
+        if (offB > 1e-6 && offB < spanB - 1e-6) {
+          insAfter = i;
+          break;
+        }
+      }
+      if (insAfter < 0) continue;
+
+      const j = (insAfter + 1) % n;
+      const loA = pairs[insAfter].uA;
+      const hiA = pairs[j].uA;
+      const spanA = isClosed ? cycFwd(loA, hiA) : hiA - loA;
+      const loB = pairs[insAfter].uB;
+      const hiB = pairs[j].uB;
+      const spanB = isClosed ? cycFwd(loB, hiB) : hiB - loB;
+      const offB = isClosed ? wrap01(uTarget - loB) : uTarget - loB;
+      const fracB = spanB > 1e-12 ? offB / spanB : 0.5;
+      const offATarget = isClosed ? wrap01(uTarget - loA) : uTarget - loA;
+      const minStepA = Math.min(1e-5, 0.2 * spanA);
+      const offANew = (offATarget > minStepA && offATarget < spanA - minStepA)
+        ? offATarget
+        : Math.max(minStepA, Math.min(spanA - minStepA, fracB * spanA));
+      const uANew = isClosed ? wrap01(loA + offANew) : loA + offANew;
+      pairs.splice(insAfter + 1, 0, { uA: uANew, uB: uTarget, fixedA: false, fixedB: true });
+    }
+
+    if (isClosed && pairs.length > 1) {
+      // Rotate cyclic pairs so the smallest uA is first (preserving cyclic order of BOTH uA and uB).
+      let minIdx = 0;
+      for (let i = 1; i < pairs.length; i++) {
+        if (pairs[i].uA < pairs[minIdx].uA) minIdx = i;
+      }
+      if (minIdx > 0) {
+        return [...pairs.slice(minIdx), ...pairs.slice(0, minIdx)].map(p => ({ uA: p.uA, uB: p.uB }));
+      }
+    }
+    return pairs.map(p => ({ uA: p.uA, uB: p.uB }));
+  };
+
   if (!closed) {
     const evalOpenCost = (rev: boolean): number => {
       let cost = 0;
@@ -1212,69 +1351,26 @@ function buildStripSpans(
     };
     const bestRev = evalOpenCost(true) < evalOpenCost(false);
     const useRev = reverseOption ? !bestRev : bestRev;
-    const pairs: { a: number; b: number }[] = [
-      { a: 0, b: useRev ? 1 : 0 },
-      { a: 1, b: useRev ? 0 : 1 },
-    ];
-    for (const c of cA) {
-      if (c <= 1e-4 || c >= 1 - 1e-4) continue;
-      if (pairs.every(p => Math.abs(p.a - c) > 1e-4)) {
-        pairs.push({ a: c, b: useRev ? 1 - c : c });
-      }
-    }
-    for (const c of cB) {
-      if (c <= 1e-4 || c >= 1 - 1e-4) continue;
-      const aMapped = useRev ? 1 - c : c;
-      const near = pairs.find(p => Math.abs(p.a - aMapped) <= 1e-3);
-      if (near) {
-        if (near.a > 1e-4 && near.a < 1 - 1e-4) near.b = c;
-      } else {
-        pairs.push({ a: aMapped, b: c });
-      }
-    }
-    pairs.sort((x, y) => x.a - y.a);
+    const merged = mergeUnwrappedBreakPairs(cA, cB, false, 0, useRev);
     const spans: StripSpan[] = [];
-    for (let s = 0; s < pairs.length - 1; s++) {
-      spans.push({
-        a0: pairs[s].a,
-        da: pairs[s + 1].a - pairs[s].a,
-        b0: pairs[s].b,
-        db: pairs[s + 1].b - pairs[s].b,
-        smoothJoinEnd: false,
-      });
+    for (let s = 0; s < merged.length - 1; s++) {
+      const a0 = merged[s].uA;
+      const da = merged[s + 1].uA - merged[s].uA;
+      const b0 = useRev ? 1 - merged[s].uB : merged[s].uB;
+      const b1 = useRev ? 1 - merged[s + 1].uB : merged[s + 1].uB;
+      spans.push({ a0, da, b0, db: b1 - b0, smoothJoinEnd: false });
     }
     return spans;
   }
 
   const { shift, useRev } = fineClosedShiftAlignment(samplerA, samplerB, reverseOption);
   const bSign = useRev ? -1 : 1;
-  const pairs: { a: number; b: number }[] = [];
-  const cycDist = (x: number, y: number): number => {
-    const d = Math.abs(x - y);
-    return Math.min(d, 1 - d);
-  };
-  for (const c of cA) {
-    const aVal = wrap01(c);
-    if (pairs.every(p => cycDist(p.a, aVal) > 1e-4)) {
-      pairs.push({ a: aVal, b: wrap01(shift + bSign * aVal) });
-    }
-  }
-  for (const c of cB) {
-    const bVal = wrap01(c);
-    const aMapped = wrap01(useRev ? shift - bVal : bVal - shift);
-    const near = pairs.find(p => cycDist(p.a, aMapped) <= 1e-3);
-    if (near) {
-      near.b = bVal;
-    } else {
-      pairs.push({ a: aMapped, b: bVal });
-    }
-  }
-  pairs.sort((x, y) => x.a - y.a);
+  const merged = mergeUnwrappedBreakPairs(cA, cB, true, shift, useRev);
 
-  if (pairs.length === 1) {
+  if (merged.length === 1) {
     const subCount = 4;
-    const baseA = pairs[0].a;
-    const baseB = pairs[0].b;
+    const baseA = merged[0].uA;
+    const baseB = wrap01(shift + bSign * merged[0].uB);
     const spans: StripSpan[] = [];
     for (let s = 0; s < subCount; s++) {
       spans.push({
@@ -1289,14 +1385,15 @@ function buildStripSpans(
   }
 
   const spans: StripSpan[] = [];
-  for (let s = 0; s < pairs.length; s++) {
-    const cur = pairs[s];
-    const nxt = pairs[(s + 1) % pairs.length];
-    const rawDa = wrap01(nxt.a - cur.a);
+  for (let s = 0; s < merged.length; s++) {
+    const cur = merged[s];
+    const nxt = merged[(s + 1) % merged.length];
+    const rawDa = wrap01(nxt.uA - cur.uA);
     const da = rawDa <= 1e-12 ? 1 : rawDa;
-    const rawDbMag = useRev ? wrap01(cur.b - nxt.b) : wrap01(nxt.b - cur.b);
+    const rawDbMag = wrap01(nxt.uB - cur.uB);
     const dbMag = rawDbMag <= 1e-12 ? 1 : rawDbMag;
-    spans.push({ a0: cur.a, da, b0: cur.b, db: bSign * dbMag, smoothJoinEnd: false });
+    const b0 = wrap01(shift + bSign * cur.uB);
+    spans.push({ a0: cur.uA, da, b0, db: bSign * dbMag, smoothJoinEnd: false });
   }
   return spans;
 }

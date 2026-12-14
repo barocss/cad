@@ -902,3 +902,138 @@ test('8. Single-corner closed teardrop loop exercises multi-strip smooth-run Boe
   assert.ok(vA0 && len3(sub3(vA0.point, [0, 0, 0])) < 1e-4, `Apex A exact at origin, got [${vA0?.point}]`);
   assert.ok(vB0 && len3(sub3(vB0.point, [0, 0, 18])) < 1e-4, `Apex B exact at (0,0,18), got [${vB0?.point}]`);
 });
+
+test('9. Chamfered 5-corner <-> 4-corner closed & open Case 3 merges preserve strict b-monotonicity without wrap-around or fold-back (#3756)', () => {
+  const makePolygonSheet = (id, pts2d, zVal) => {
+    const xs = pts2d.map(p => p[0]);
+    const ys = pts2d.map(p => p[1]);
+    const minX = Math.min(...xs) - 5;
+    const minY = Math.min(...ys) - 5;
+    const maxX = Math.max(...xs) + 5;
+    const maxY = Math.max(...ys) + 5;
+    const surf = planeSurface(`${id}_s`, [minX, minY, zVal], [maxX - minX, 0, 0], [0, maxY - minY, 0]);
+    const n = pts2d.length;
+    const pts3 = pts2d.map(([x, y]) => [x, y, zVal]);
+    const vertices = pts3.map((p, i) => ({ id: `${id}_v${i}`, point: p }));
+    const edges = pts3.map((p, i) => {
+      const nxt = pts3[(i + 1) % n];
+      return {
+        id: `${id}_e${i}`,
+        name: `${id}.e${i}`,
+        curve: lineCurve(`${id}_c${i}`, p, nxt),
+        vertices: [`${id}_v${i}`, `${id}_v${(i + 1) % n}`],
+      };
+    });
+    return buildBrep({
+      source: { family: 'test', id },
+      vertices,
+      edges,
+      bodies: [{
+        id: `${id}_body`,
+        kind: 'sheet',
+        shells: [{
+          id: `${id}_shell`,
+          closed: false,
+          faces: [{
+            id: `${id}_f0`,
+            name: `${id}.face`,
+            surface: surf,
+            sense: 'forward',
+            loops: [{
+              kind: 'outer',
+              uses: edges.map(e => ({ edge: e.id, sense: 'forward' })),
+            }],
+          }],
+        }],
+      }],
+    });
+  };
+
+  const curveArcLength = c => {
+    const [t0, t1] = curveDomain(c);
+    let total = 0;
+    let prev = evaluateCurve(c, t0);
+    for (let i = 1; i <= 32; i++) {
+      const p = evaluateCurve(c, t0 + ((t1 - t0) * i) / 32);
+      total += len3(sub3(p, prev));
+      prev = p;
+    }
+    return total;
+  };
+
+  // (9a) Closed 5-corner chamfered 100x100 square (0.2 mm chamfer at corner (100,0)) -> 4-corner 100.3x100 rect
+  // Side A corners: (0,0), (99.8,0), (100,0.2), (100,100), (0,100) => s ≈ 0, 0.2496, 0.2503, 0.5, 0.75
+  // Side B corners: (0,0), (100.3,0), (100.3,100), (0,100) => s ≈ 0, 0.25037, 0.5000, 0.75037
+  const chamf5Pts = [[0, 0], [99.8, 0], [100, 0.2], [100, 100], [0, 100]];
+  const sq4Pts = [[0, 0], [100.3, 0], [100.3, 100], [0, 100]];
+  const chamf5Brep = makePolygonSheet('ch5', chamf5Pts, 0);
+  const sq4Brep = makePolygonSheet('sq4', sq4Pts, 20);
+
+  const res5to4 = blendSurfaceSheet({
+    id: 'chamf5_to_sq4',
+    sideA: { brep: chamf5Brep, edges: ['ch5.e0', 'ch5.e1', 'ch5.e2', 'ch5.e3', 'ch5.e4'] },
+    sideB: { brep: sq4Brep, edges: ['sq4.e0', 'sq4.e1', 'sq4.e2', 'sq4.e3'] },
+    continuity: 'g0',
+  });
+  assert.equal(checkBrep(res5to4.brep, { strict: true }).valid, true);
+  assert.equal(res5to4.report.closedLoop, true);
+  assert.equal(res5to4.report.faceCount, 5);
+  const eu1_5to4 = res5to4.brep.edges.filter(e => e.id.includes('_eu1_')).map(e => e.curve);
+  const totalLenB_5to4 = eu1_5to4.reduce((acc, c) => acc + curveArcLength(c), 0);
+  assert.ok(
+    Math.abs(totalLenB_5to4 - 400.6) < 0.2,
+    `5->4 Side B total arc length must equal true perimeter 400.6 mm (no 360° wrap-around!), got ${totalLenB_5to4.toFixed(3)} mm`,
+  );
+  const segsChamf5 = chamf5Pts.map((p, i) => {
+    const q = chamf5Pts[(i + 1) % 5];
+    return [[p[0], p[1], 0], [q[0], q[1], 0]];
+  });
+  const segsSq4 = sq4Pts.map((p, i) => {
+    const q = sq4Pts[(i + 1) % 4];
+    return [[p[0], p[1], 20], [q[0], q[1], 20]];
+  });
+  assert.ok(maxCurveToSegmentsError(res5to4.brep.edges.filter(e => e.id.includes('_eu0_')).map(e => e.curve), segsChamf5) < 1e-3);
+  assert.ok(maxCurveToSegmentsError(eu1_5to4, segsSq4) < 1e-3);
+
+  // (9b) Reversed: 4-corner square on Side A -> 5-corner chamfered square on Side B
+  // Tests two cB chamfer corners within 1e-3 of the same cA corner without overwriting/dropping either corner!
+  const res4to5 = blendSurfaceSheet({
+    id: 'sq4_to_chamf5',
+    sideA: { brep: sq4Brep, edges: ['sq4.e0', 'sq4.e1', 'sq4.e2', 'sq4.e3'] },
+    sideB: { brep: chamf5Brep, edges: ['ch5.e0', 'ch5.e1', 'ch5.e2', 'ch5.e3', 'ch5.e4'] },
+    continuity: 'g0',
+  });
+  assert.equal(checkBrep(res4to5.brep, { strict: true }).valid, true);
+  assert.equal(res4to5.report.faceCount, 5);
+  const eu1_4to5 = res4to5.brep.edges.filter(e => e.id.includes('_eu1_')).map(e => e.curve);
+  const totalLenB_4to5 = eu1_4to5.reduce((acc, c) => acc + curveArcLength(c), 0);
+  const expectedChamfPerim = 99.8 + Math.hypot(0.2, 0.2) + 99.8 + 100 + 100;
+  assert.ok(
+    Math.abs(totalLenB_4to5 - expectedChamfPerim) < 0.2,
+    `4->5 Side B total arc length must equal ${expectedChamfPerim.toFixed(3)} mm, got ${totalLenB_4to5.toFixed(3)} mm`,
+  );
+  assert.ok(maxCurveToSegmentsError(eu1_4to5, segsChamf5) < 1e-3);
+
+  // (9c) Open chamfered 3-segment L-chain (cA=[0.4995, 0.5005]) -> 2-segment asymmetric L-chain (cB=[0.5008])
+  // Verifies zero fold-back strip on open Case 3!
+  const openA = makePolygonSheet('opA', [[0, 0], [19.98, 0], [20, 0.02], [20, 20], [0, 20]], 0);
+  const openB = makePolygonSheet('opB', [[0, 0], [20.06, 0], [20.06, 19.94], [0, 19.94]], 15);
+  const resOpen = blendSurfaceSheet({
+    id: 'open_chamf_3to2',
+    sideA: { brep: openA, edges: ['opA.e0', 'opA.e1', 'opA.e2'] },
+    sideB: { brep: openB, edges: ['opB.e0', 'opB.e1'] },
+    continuity: 'g0',
+  });
+  assert.equal(checkBrep(resOpen.brep, { strict: true }).valid, true);
+  assert.equal(resOpen.report.closedLoop, false);
+  const eu1_open = resOpen.brep.edges.filter(e => e.id.includes('_eu1_')).map(e => e.curve);
+  const totalLenB_open = eu1_open.reduce((acc, c) => acc + curveArcLength(c), 0);
+  assert.ok(
+    Math.abs(totalLenB_open - 40.0) < 0.05,
+    `Open 3->2 Side B total arc length must equal 40.0 mm (zero fold-back!), got ${totalLenB_open.toFixed(4)} mm`,
+  );
+  assert.ok(maxCurveToSegmentsError(eu1_open, [
+    [[0, 0, 15], [20.06, 0, 15]],
+    [[20.06, 0, 15], [20.06, 19.94, 15]],
+  ]) < 1e-3);
+});
