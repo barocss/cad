@@ -60,6 +60,7 @@ jobs:
             tsbuildinfo-sdk-${{ runner.os }}-
       - run: pnpm check:deps
       - run: pnpm check:microkernel
+      - run: pnpm check:antipatterns
       - name: Type-check all 13 MIT SDKs
         run: pnpm type-check
 
@@ -117,6 +118,8 @@ jobs:
           node --test scripts/check-bundle-size.test.mjs
           pnpm check:oracle
           node --test scripts/check-oracle.test.mjs
+          pnpm check:antipatterns
+          node --test scripts/check-kernel-antipatterns.test.mjs
           pnpm check:kernel-invariants
 
   test:
@@ -143,7 +146,7 @@ jobs:
       - name: Run SDK unit and integration test suites in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
-            "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
+            "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/adversarial-fixtures-meta.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
@@ -155,7 +158,7 @@ jobs:
             "viewer::pnpm --filter @barocss/viewer test" \
             "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
             "starters::pnpm test:starters" \
-            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs"
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs"
 
   test-projection:
     needs: changes
