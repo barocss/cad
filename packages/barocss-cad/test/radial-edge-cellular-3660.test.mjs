@@ -99,3 +99,28 @@ test('#3660 [2]: 27-neighbor spatial welding & face-centroid deduplication survi
   assert.equal(complex.cells.filter((c) => c.kind === 'interior').length, 2, 'must classify 2 interior cells');
   assert.equal(complex.nonManifoldEdgeIds.length, 4, '4 shared perimeter edges must have radial degree 3');
 });
+
+test('#3660 [3]: 27-neighbor edge-midpoint bucketing welds edges within 4*tol even when endpoints exceed 1*tol', () => {
+  // Shift right cube by 2*tol (exceeds 1*tol vertex tolerance, but lies inside 4*tol edge & 10*tol wall tolerance).
+  const tol = 1e-4;
+  const left = makeCubePolygonFaces('left2', 0, 0, 0, 10);
+  const right = makeCubePolygonFaces('right2', 10 + 2 * tol, 0, 0, 10);
+
+  const complex = buildRadialEdgeComplex({
+    id: 'seam_2tol',
+    polygonFaces: [...left, ...right],
+    tolerance: tol,
+  });
+  const rep = verifyRadialEdgeComplex(complex);
+  assert.equal(rep.valid, true, `verification failed: ${rep.issues.join('; ')}`);
+  assert.equal(complex.faces.length, 11, 'shared wall within 10*tol must deduplicate to 11 faces');
+  assert.equal(complex.edges.length, 20, '4 perimeter edges within 4*tol must weld into 20 edges (not 24)');
+  assert.equal(complex.sharedInternalFaceIds.length, 1, 'shared wall must classify as 1 internal shared face');
+  assert.equal(complex.nonManifoldEdgeIds.length, 4, '4 shared perimeter edges must have radial degree 3');
+  assert.equal(complex.cells.filter((c) => c.kind === 'interior').length, 2, 'both cells must remain closed interior regions');
+  assert.equal(
+    complex.vertices.filter((v) => v.incidentEdgeIds.length === 0).length,
+    0,
+    'must not leave orphan vertices when edges match an existing edge',
+  );
+});

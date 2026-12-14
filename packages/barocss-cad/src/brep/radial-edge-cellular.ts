@@ -822,12 +822,16 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
     throw reInputError('no valid NURBS or polygonal faces found to construct radial-edge complex');
   }
 
-  // Deduplicate vertices & edges in O(V + E + F) using 27-neighbor spatial hashing and endpoint bucketing (#3660).
+  // Deduplicate vertices & edges in O(V + E + F) using 27-neighbor spatial hashing (#3660).
   const vertCoords: Array<{ readonly id: string; readonly point: Point; readonly edges: Set<string> }> = [];
   const vertexIndex = new SpatialVertexIndex27(tolerance);
   const vertIndexById = new Map<string, number>();
   const tempEdges: ReTempEdge[] = [];
-  const edgeBucketByPair = new Map<string, ReTempEdge[]>();
+  // reCurvesCoincide(a, b, 4 * tol) guarantees dist(midA, midB) <= 4 * (4 * tol) = 16 * tol.
+  // Use cell size slightly above 16 * tol so |floor(x1/h) - floor(x2/h)| <= 1 strictly even at exact boundary.
+  const edgeCellSize = Math.max(tolerance * 16 * (1 + 1e-6), 1e-12);
+  const invEdgeCell = 1 / edgeCellSize;
+  const edgeBucketsByCell = new Map<string, ReTempEdge[]>();
   const rawUsesPerEdge = new Map<
     string,
     Array<{ readonly faceId: string; readonly sense: 'forward' | 'reversed'; readonly faceCentroid: Point }>
@@ -847,7 +851,7 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
   // so every pair within Euclidean `<= faceCentTol` is guaranteed to be compared in O(F) amortized time.
   const prelimFaces: RadialFace[] = [];
   const faceCentTol = Math.max(tolerance * 10, 1e-12);
-  const invFaceCell = 1 / faceCentTol;
+  const invFaceCell = 1 / (faceCentTol * (1 + 1e-6));
   const faceSignaturesByCell = new Map<
     string,
     Array<{ readonly centroid: Point; readonly areaMM2: number; readonly normal: Point }>
@@ -897,36 +901,45 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
     for (let ci = 0; ci < rf.boundaryCurves.length; ci++) {
       const bc = rf.boundaryCurves[ci];
       const [t0, t1] = curveDomain(bc.curve);
+      const tMid = 0.5 * (t0 + t1);
       const p0 = evaluateCurve(bc.curve, t0);
       const p1 = evaluateCurve(bc.curve, t1);
-      if (dist(p0, p1) <= tolerance && dist(p0, evaluateCurve(bc.curve, 0.5 * (t0 + t1))) <= tolerance) {
+      const pMid = evaluateCurve(bc.curve, tMid);
+      if (dist(p0, p1) <= tolerance && dist(p0, pMid) <= tolerance) {
         continue;
       }
 
-      const sv = getOrAddVertex(p0);
-      const ev = getOrAddVertex(p1);
-      const pairKey = sv <= ev ? `${sv}|${ev}` : `${ev}|${sv}`;
-      const pairBucket = edgeBucketByPair.get(pairKey);
+      // Check all 27 neighboring edge-midpoint cells so any curve coinciding within 4 * tol
+      // (whose midpoint is guaranteed within 16 * tol) matches even if endpoints are 1..4 * tol apart.
+      const ecx = Math.floor(pMid[0] * invEdgeCell);
+      const ecy = Math.floor(pMid[1] * invEdgeCell);
+      const ecz = Math.floor(pMid[2] * invEdgeCell);
 
       let edgeId: string | null = null;
       let effSense: 'forward' | 'reversed' = bc.sense;
-      if (pairBucket) {
-        for (let ei = 0; ei < pairBucket.length; ei++) {
-          const rel = reCurvesCoincide(bc.curve, pairBucket[ei].curve, tolerance * 4);
-          if (rel) {
-            edgeId = pairBucket[ei].id;
-            const same = rel === 'forward';
-            effSense = (bc.sense === 'forward' ? same : !same) ? 'forward' : 'reversed';
-            break;
+      for (let dx = -1; dx <= 1 && !edgeId; dx++) {
+        for (let dy = -1; dy <= 1 && !edgeId; dy++) {
+          for (let dz = -1; dz <= 1 && !edgeId; dz++) {
+            const cellEdges = edgeBucketsByCell.get(`${ecx + dx},${ecy + dy},${ecz + dz}`);
+            if (!cellEdges) continue;
+            for (let ei = 0; ei < cellEdges.length; ei++) {
+              const rel = reCurvesCoincide(bc.curve, cellEdges[ei].curve, tolerance * 4);
+              if (rel) {
+                edgeId = cellEdges[ei].id;
+                const same = rel === 'forward';
+                effSense = (bc.sense === 'forward' ? same : !same) ? 'forward' : 'reversed';
+                break;
+              }
+            }
           }
         }
       }
 
       if (!edgeId) {
+        const sv = getOrAddVertex(p0);
+        const ev = getOrAddVertex(p1);
         edgeId = `${id}_e${tempEdges.length}`;
-        const tMid = 0.5 * (t0 + t1);
         const h = Math.max((t1 - t0) * 1e-3, 1e-6);
-        const pMid = evaluateCurve(bc.curve, tMid);
         const tan = reUnitSafe(
           sub(evaluateCurve(bc.curve, Math.min(t1, tMid + h)), evaluateCurve(bc.curve, Math.max(t0, tMid - h))),
           reUnitSafe(sub(p1, p0), [1, 0, 0]),
@@ -939,8 +952,10 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
           midpoint: pMid,
         };
         tempEdges.push(tempEdge);
-        if (pairBucket) pairBucket.push(tempEdge);
-        else edgeBucketByPair.set(pairKey, [tempEdge]);
+        const edgeHomeKey = `${ecx},${ecy},${ecz}`;
+        const edgeHomeBucket = edgeBucketsByCell.get(edgeHomeKey);
+        if (edgeHomeBucket) edgeHomeBucket.push(tempEdge);
+        else edgeBucketsByCell.set(edgeHomeKey, [tempEdge]);
         rawUsesPerEdge.set(edgeId, []);
         const svIdx = vertIndexById.get(sv);
         if (svIdx !== undefined) vertCoords[svIdx].edges.add(edgeId);
