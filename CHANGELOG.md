@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.18] - 2026-12-15
+
+### Highlights — WebGPU Compute Accel, Three.js Bridge, V-Carve & Structural Frame Hardware Hardening (5 Issues Closed Across 5 PRs)
+- **WebGPU Compute Accel & Multiphysics Buffer/CSR Hardening (`@barocss/gpu`, `#3913`, `#3920`, PRs #3916, #3923)**:
+  - Hardened `cad-compute-accel.ts` (`extractFrustumPlanesFromViewProj`, `packInstanceAabbs`, `cullInstanceAabbsCpu`, `FRUSTUM_CULL_AABB_WGSL`, `tessellateBicubicPatchCpu/WebGpu`, `PARAMETRIC_PATCH_TESSELLATE_WGSL`, `validateComputeWgslSource`, `benchmarkFrustumCulling10k`) against non-finite/infinite projection matrices, inverted/non-finite AABBs, large-coordinate normal overflow, nested/unclosed WGSL comments, and invalid benchmark bounds (`#3920`).
+  - Isolated GPU buffer `destroy()`/`unmap()` teardown across all 4 WebGPU multiphysics executors (`executeStructuralFeaGpu`, FDTD, LBM, Rayleigh) and validated FEA CSR node indices, mesh bounds, `tolerance`, and `maxIterations` (`#3913`).
+- **Three.js Bridge Normal, Style-Sync & Disposal Hardening (`@barocss/cad-interop`, `#3919`, PR #3921)**:
+  - Guarded non-finite normals, synchronized `updateThreeCadGroup` style options cleanly, and isolated `dispose()` teardown so a throwing geometry/material disposal never leaks sibling resources.
+- **V-Carve & Equation-Surface Parameter/UV Validation (`@barocss/plugin-vcarve-text`, `#3917`, PR #3918)**:
+  - Validated optional V-carve and parametric equation-surface parameters and UV bounds upfront with clear structured errors.
+- **Structural Frame Corner Bracket & Sibling Hardware Builders (`@barocss/cad-frames`, `#3922`, PR #3924)**:
+  - Enforced upfront `Number.isFinite` & physical domain `fail('PARAMETER', ...)` guards across all 7 numeric inputs and enums in `buildFrameCornerBracket` plus `legHolePositions` overflow checks, and audited/hardened `frame-base-plate`, `frame-clamp`, `frame-lug`, and `frame-splice`.
+
 ## [0.5.17] - 2026-12-15
 
 ### Highlights — GPU Rollback Safety, MBD Infinite-Loop & Codec Hardening Across 6 Core SDKs (7 Issues Closed Across 5 PRs)

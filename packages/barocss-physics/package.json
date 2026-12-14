@@ -1,6 +1,6 @@
 {
   "name": "@barocss/physics",
-  "version": "0.5.17",
+  "version": "0.5.18",
   "private": false,
   "type": "module",
   "sideEffects": false,
