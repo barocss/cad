@@ -1627,8 +1627,11 @@ export function optimizeParametricCadWithGradients(
 ): DifferentiableOptimizationResult {
   const maxIterations = options.maxIterations ?? 9;
   const tolerance = options.tolerance ?? 1e-6;
-  if (!Number.isInteger(maxIterations) || maxIterations < 1) {
-    diffBrepFail('maxIterations must be a positive integer');
+  if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 1000) {
+    diffBrepFail(`maxIterations must be an integer in [1, 1000] (got ${maxIterations})`);
+  }
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    diffBrepFail(`tolerance must be a non-negative finite number (got ${tolerance})`);
   }
 
   const activeSet = options.activeParameters ? new Set(options.activeParameters) : null;
@@ -1640,12 +1643,20 @@ export function optimizeParametricCadWithGradients(
 
   for (let i = 0; i < model.parameters.length; i++) {
     const p = model.parameters[i];
+    if (!Number.isFinite(p.value)) {
+      diffBrepFail(`Parameter "${p.name}" initial value must be finite (got ${p.value})`);
+    }
+    const lo = p.min ?? -Infinity;
+    const hi = p.max ?? Infinity;
+    if (Number.isNaN(lo) || Number.isNaN(hi) || lo > hi) {
+      diffBrepFail(`Parameter "${p.name}" bounds [${lo}, ${hi}] are invalid`);
+    }
     baseParams[p.name] = p.value;
     if (!activeSet || activeSet.has(p.name)) {
       activeNames.push(p.name);
       initList.push(p.value);
-      minList.push(p.min ?? -Infinity);
-      maxList.push(p.max ?? Infinity);
+      minList.push(lo);
+      maxList.push(hi);
     }
   }
   if (activeNames.length === 0) {

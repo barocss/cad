@@ -144,14 +144,32 @@ function snapArcPrimitive(
   };
 }
 
+function assertFiniteXY(pt: readonly [number, number] | undefined, label: string): void {
+  if (!Array.isArray(pt) || pt.length < 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+    fail('EXPLODE_TEXT_INPUT', `${label} must be a finite 2D point.`);
+  }
+}
+
 export function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimitive[] {
-  if (!ring.length) fail('EXPLODE_TEXT_TOPOLOGY', 'Arranged region ring is empty.');
+  if (!Array.isArray(ring) || !ring.length) fail('EXPLODE_TEXT_TOPOLOGY', 'Arranged region ring is empty.');
   const raw: ExplodedProfilePrimitive[] = [];
   for (let i = 0; i < ring.length; i++) {
     const s = ring[i];
+    if (!s || typeof s !== 'object') {
+      fail('EXPLODE_TEXT_INPUT', `Ring segment[${i}] must be a valid CurveSegment2 object.`);
+    }
     if (s.kind === 'line') {
+      assertFiniteXY(s.a, `Ring segment[${i}].a`);
+      assertFiniteXY(s.b, `Ring segment[${i}].b`);
       raw.push({ kind: 'line', start: [s.a[0], s.a[1]], end: [s.b[0], s.b[1]] });
     } else if (s.kind === 'arc') {
+      assertFiniteXY(s.c, `Ring segment[${i}].c`);
+      if (!Number.isFinite(s.r) || s.r <= 0) {
+        fail('EXPLODE_TEXT_INPUT', `Ring arc segment[${i}].r must be a positive finite radius (got ${String(s.r)}).`);
+      }
+      if (!Number.isFinite(s.t0) || !Number.isFinite(s.sweep)) {
+        fail('EXPLODE_TEXT_INPUT', `Ring arc segment[${i}] requires finite t0 and sweep angles.`);
+      }
       let sweep = s.sweep;
       // Preserve full circles even with floating-point overshoot (e.g. 2*PI + 1e-12) (#3813)
       if (Math.abs(Math.abs(sweep) - TAU) <= 1e-6) {
@@ -176,6 +194,8 @@ export function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfil
       for (let k = 0; k < subArcs.length; k++) raw.push(subArcs[k]);
     } else {
       const start = segStart(s), end = segEnd(s);
+      assertFiniteXY(start, `Ring segment[${i}] start`);
+      assertFiniteXY(end, `Ring segment[${i}] end`);
       raw.push({ kind: 'line', start: [start[0], start[1]], end: [end[0], end[1]] });
     }
   }
@@ -332,6 +352,15 @@ export function extrudeExplodedText(
   }
   if (!Number.isFinite(options.height) || options.height <= 0 || options.height > CadNumericPolicy.coordinateAbs) {
     fail('EXPLODE_TEXT_INPUT', 'Extrude height must be positive and within CAD bounds.');
+  }
+  const from = options.from ?? 0;
+  if (
+    !Number.isFinite(from)
+    || Math.abs(from) > CadNumericPolicy.coordinateAbs
+    || !Number.isFinite(from + options.height)
+    || Math.abs(from + options.height) > CadNumericPolicy.coordinateAbs
+  ) {
+    fail('EXPLODE_TEXT_INPUT', 'Extrude from elevation and [from, from + height] span must be finite and within CAD bounds.');
   }
   const tagPrefix = options.tag ?? 'text';
   let solid: PrismaticSolid | null = null;

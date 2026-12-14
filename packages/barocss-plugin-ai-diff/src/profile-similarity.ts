@@ -1244,8 +1244,17 @@ export function queryProfileSimilarity(
 ): ProfileSimilarityQueryResult {
   const tStart = nowMs();
   const mode: ProfileSimilarityMode = options.mode ?? 'original-size';
+  if (mode !== 'original-size' && mode !== 'shape-only') {
+    throw new RangeError(`Profile similarity mode must be 'original-size' or 'shape-only' (got ${String(mode)})`);
+  }
   const threshold = options.threshold ?? 0.85;
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+    throw new RangeError(`Profile similarity threshold must be finite in [0, 1] (got ${threshold})`);
+  }
   const querySequence = options.querySequence ?? 1;
+  if (!Number.isFinite(querySequence)) {
+    throw new RangeError(`Profile similarity querySequence must be finite (got ${querySequence})`);
+  }
   const expectedVersion = options.expectedDescriptorVersion ?? PROFILE_SIMILARITY_DESCRIPTOR_VERSION;
 
   const baseProvenance = {
