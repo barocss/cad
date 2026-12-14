@@ -91,6 +91,8 @@ export function findDownstreamPlanarFace(
 
   for (const other of body.edges) {
     if (other.id === edge.id) continue;
+    // Guard against curved boundary edges whose chord happens to align with the filleted straight edge (#3646).
+    if (other.curve.degree !== 1 || other.curve.controlPoints.length !== 2) continue;
     const uses = coedgesByEdge.get(other.id);
     if (!uses || uses.length !== 2) continue;
     const idxNarrow = uses.findIndex(u => u.faceId === narrowFace.id);
@@ -245,26 +247,47 @@ export function solveCliffSection(
   if (!(disc > tol * tol)) return null;
 
   const root = Math.sqrt(disc);
-  const candT = [pw + root, pw - root].filter(t => t > tol && t <= wWideLimit + tol);
-  if (!candT.length) return null;
-  // Choose smaller non-negative contact setback along wide face when both fall in bounds.
-  const tWide = candT.sort((a, b) => a - b)[0];
+  // Evaluate quadratic contact roots `[pw + root, pw - root]` and select the geometrically valid branch
+  // whose fillet arc bridges across `origin2` on the proper solid/air side (at acute corners `pw > root`,
+  // `pw - root` places the rolling ball on the wrong side of `pCliff`, producing an inverted section, #3646).
+  const sideSign = convex ? -1 : 1;
+  const normalSign = convex ? 1 : -1;
+  let chosen: {
+    readonly tWide: number;
+    readonly centre: XY;
+    readonly contactWide: XY;
+    readonly arcDir: 'ccw' | 'cw';
+    readonly a1: number;
+    readonly marker: XY;
+  } | null = null;
+  for (const cand of [pw + root, pw - root]) {
+    if (!(cand > tol && cand <= wWideLimit + tol)) continue;
+    const cCand = add2(origin2, add2(scale2(wideW, cand), scale2(wideN, dn)));
+    const cwCand = add2(origin2, scale2(wideW, cand));
+    const uCand = unit2(sub2(cwCand, cCand));
+    const vCand = unit2(sub2(pCliff, cCand));
+    // Valid branch must face `origin2` (`pw - cand < 0`, i.e., `cand > pw`) and exit `F_narrow` with
+    // outward radial normal aligned with `narrowN` (convex) or inward against `narrowN` (concave).
+    if (dot2(sub2(pCliff, cCand), wideW) >= -tol) continue;
+    if (normalSign * dot2(vCand, narrowN) <= -tol) continue;
+    const dirCand: 'ccw' | 'cw' = cross2(uCand, vCand) > 0 ? 'ccw' : 'cw';
+    const a0Cand = Math.atan2(uCand[1], uCand[0]);
+    const a1Cand = Math.atan2(vCand[1], vCand[0]);
+    let sweepCand = dirCand === 'ccw' ? a1Cand - a0Cand : a0Cand - a1Cand;
+    while (sweepCand < 0) sweepCand += 2 * Math.PI;
+    while (sweepCand > 2 * Math.PI) sweepCand -= 2 * Math.PI;
+    if (!(sweepCand > 1e-6 && sweepCand < Math.PI)) continue;
+    const aMidCand = dirCand === 'ccw' ? a0Cand + sweepCand / 2 : a0Cand - sweepCand / 2;
+    const mCand: XY = [cCand[0] + radius * Math.cos(aMidCand), cCand[1] + radius * Math.sin(aMidCand)];
+    // Arc midpoint must lie strictly on the solid side (convex cut) or air side (concave fill) of both support faces.
+    if (sideSign * dot2(sub2(mCand, origin2), wideN) <= tol) continue;
+    if (sideSign * dot2(sub2(mCand, origin2), narrowN) <= tol) continue;
+    chosen = { tWide: cand, centre: cCand, contactWide: cwCand, arcDir: dirCand, a1: a1Cand, marker: mCand };
+    break;
+  }
+  if (!chosen) return null;
 
-  const centre = add2(origin2, add2(scale2(wideW, tWide), scale2(wideN, dn)));
-  const contactWide = add2(origin2, scale2(wideW, tWide));
-  const uC = unit2(sub2(contactWide, centre));
-  const vC = unit2(sub2(pCliff, centre));
-  const arcDir: 'ccw' | 'cw' = cross2(uC, vC) > 0 ? 'ccw' : 'cw';
-
-  const a0 = Math.atan2(uC[1], uC[0]);
-  const a1 = Math.atan2(vC[1], vC[0]);
-  let sweep = arcDir === 'ccw' ? a1 - a0 : a0 - a1;
-  while (sweep < 0) sweep += 2 * Math.PI;
-  while (sweep > 2 * Math.PI) sweep -= 2 * Math.PI;
-  if (!(sweep > 1e-6 && sweep < Math.PI)) return null;
-
-  const aMid = arcDir === 'ccw' ? a0 + sweep / 2 : a0 - sweep / 2;
-  const marker: XY = [centre[0] + radius * Math.cos(aMid), centre[1] + radius * Math.sin(aMid)];
+  const { tWide, centre, contactWide, arcDir, a1, marker } = chosen;
 
   const growth = Math.max(tol * 20, Math.min(radius * 0.2, wNarrow * 0.2, tWide * 0.2, 0.25));
   const dirWide = convex ? wideN : scale2(wideN, -1);
@@ -523,6 +546,7 @@ export function solveSmoothFilletOverflowSection(
   const wideW = wideIndex === 0 ? s0W : s1W;
   const wideN = wideIndex === 0 ? s0N : s1N;
   const narrowW = narrowIndex === 0 ? s0W : s1W;
+  const narrowN = narrowIndex === 0 ? s0N : s1N;
 
   // F_wide and F_next must be non-parallel so a unique rolling-ball center tangent to both exists.
   const det = cross2(wideN, down.n);
@@ -564,7 +588,14 @@ export function solveSmoothFilletOverflowSection(
   const aMid = arcDir === 'ccw' ? a0 + sweep / 2 : a0 - sweep / 2;
   const marker: XY = [centre[0] + radius * Math.cos(aMid), centre[1] + radius * Math.sin(aMid)];
 
-  // Ensure the arc's midpoint lies on the solid side of the consumed strip (convex cut, not reflex).
+  // Ensure the arc's midpoint lies strictly on the solid side of F_wide, F_narrow, and F_next (convex cut, not reflex, #3646).
+  if (
+    !(dot2(sub2(marker, origin2), wideN) < -tol
+      && dot2(sub2(marker, origin2), narrowN) < -tol
+      && dot2(sub2(marker, pCliff), down.n) < -tol)
+  ) {
+    return null;
+  }
   const growth = Math.max(tol * 20, Math.min(radius * 0.25, tWide * 0.35, tNext * 0.35, 0.5));
   // Extend slightly past both tangent contacts along their plane lines into air, and enclose the virtual corner.
   const vVirtX = (dot2(origin2, wideN) * down.n[1] - wideN[1] * dot2(pCliff, down.n)) / det;

@@ -427,36 +427,111 @@ function sampleFaceRepresentativePoint(face: BrepFace, idx: AnalyticHealAdjacenc
   return avg;
 }
 
-function pointMatchesAnyPlaneFace(pt: Point, brep: Brep, distTol: number): boolean {
-  for (const f of brep.faces) {
-    const fg = faceGeometry(f);
-    if (fg?.kind === 'plane') {
-      const d = Math.abs(dot(sub(pt, fg.o), fg.n));
-      if (d <= distTol) {
-        if (f.surface.kind === 'surface') {
-          let minX = Infinity, minY = Infinity, minZ = Infinity;
-          let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-          for (const row of f.surface.controlPoints) {
-            for (const cp of row) {
-              if (cp[0] < minX) minX = cp[0];
-              if (cp[1] < minY) minY = cp[1];
-              if (cp[2] < minZ) minZ = cp[2];
-              if (cp[0] > maxX) maxX = cp[0];
-              if (cp[1] > maxY) maxY = cp[1];
-              if (cp[2] > maxZ) maxZ = cp[2];
-            }
-          }
-          const pad = Math.max(0.5, 10 * distTol);
-          if (
-            pt[0] >= minX - pad && pt[0] <= maxX + pad
-            && pt[1] >= minY - pad && pt[1] <= maxY + pad
-            && pt[2] >= minZ - pad && pt[2] <= maxZ + pad
-          ) {
-            return true;
-          }
-        } else {
+function pointWithinFaceControlBounds(pt: Point, face: BrepFace, pad: number): boolean {
+  if (face.surface.kind !== 'surface') return true;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const row of face.surface.controlPoints) {
+    for (const cp of row) {
+      if (cp[0] < minX) minX = cp[0];
+      if (cp[1] < minY) minY = cp[1];
+      if (cp[2] < minZ) minZ = cp[2];
+      if (cp[0] > maxX) maxX = cp[0];
+      if (cp[1] > maxY) maxY = cp[1];
+      if (cp[2] > maxZ) maxZ = cp[2];
+    }
+  }
+  return (
+    pt[0] >= minX - pad && pt[0] <= maxX + pad
+    && pt[1] >= minY - pad && pt[1] <= maxY + pad
+    && pt[2] >= minZ - pad && pt[2] <= maxZ + pad
+  );
+}
+
+/**
+ * Verifies whether a surviving or deleted face (planar OR non-planar: cylinder, cone, sphere,
+ * torus, NURBS) still matches a corresponding face at `sample` on `candidate` (#3647).
+ */
+function faceSampleMatchesOnCandidate(
+  origFace: BrepFace,
+  origGeo: ReturnType<typeof faceGeometry> | undefined,
+  sample: Point,
+  candidate: Brep,
+  surfTol: number,
+): boolean {
+  const pad = Math.max(0.5, 10 * surfTol);
+  if (origGeo?.kind === 'plane') {
+    for (const cf of candidate.faces) {
+      const cfg = faceGeometry(cf);
+      if (cfg?.kind === 'plane' && dot(cfg.n, origGeo.n) > 1 - 1e-4) {
+        if (Math.abs(dot(sub(sample, cfg.o), cfg.n)) <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
           return true;
         }
+      }
+    }
+    return false;
+  }
+
+  if (origGeo?.kind === 'cylinder') {
+    for (const cf of candidate.faces) {
+      const cfg = faceGeometry(cf);
+      if (cfg?.kind !== 'cylinder') continue;
+      if (Math.abs(dot(cfg.a, origGeo.a)) < 1 - 1e-4) continue;
+      if (Math.abs(cfg.r - origGeo.r) > surfTol) continue;
+      const diff = sub(cfg.c, origGeo.c);
+      const perp = sub(diff, scale(origGeo.a, dot(diff, origGeo.a)));
+      if (len(perp) > surfTol) continue;
+      // Check sample lies on the cylinder carrier and within face bounds.
+      const sRel = sub(sample, cfg.c);
+      const sPerp = sub(sRel, scale(cfg.a, dot(sRel, cfg.a)));
+      if (Math.abs(len(sPerp) - cfg.r) <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // General non-planar faces (cone, sphere, torus, freeform NURBS): match analytic descriptor or surface proximity.
+  const origAna = origFace.analytic;
+  for (const cf of candidate.faces) {
+    const cfg = faceGeometry(cf);
+    if (cfg?.kind === 'plane') continue;
+    if (origAna && cf.analytic && origAna.kind !== cf.analytic.kind) continue;
+    if (origAna?.kind === 'sphere' && cf.analytic?.kind === 'sphere') {
+      if (Math.abs(origAna.radius - cf.analytic.radius) > surfTol) continue;
+      if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
+      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
+      continue;
+    }
+    if (origAna?.kind === 'torus' && cf.analytic?.kind === 'torus') {
+      if (Math.abs(origAna.majorRadius - cf.analytic.majorRadius) > surfTol) continue;
+      if (Math.abs(origAna.minorRadius - cf.analytic.minorRadius) > surfTol) continue;
+      if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
+      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
+      continue;
+    }
+    if (origAna?.kind === 'cone' && cf.analytic?.kind === 'cone') {
+      if (Math.abs(dot(origAna.axis, cf.analytic.axis)) < 1 - 1e-4) continue;
+      if (Math.abs(origAna.halfAngle - cf.analytic.halfAngle) > 1e-3) continue;
+      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
+      continue;
+    }
+    // Freeform NURBS: sample a 3x3 surface grid to check proximity to `sample`.
+    if (cf.surface.kind === 'surface' && pointWithinFaceControlBounds(sample, cf, pad)) {
+      try {
+        const dom = surfaceDomain(cf.surface);
+        let minDist = Infinity;
+        for (let iu = 0; iu <= 4; iu++) {
+          const u = dom.u[0] + ((dom.u[1] - dom.u[0]) * iu) / 4;
+          for (let iv = 0; iv <= 4; iv++) {
+            const v = dom.v[0] + ((dom.v[1] - dom.v[0]) * iv) / 4;
+            const d = len(sub(evaluateSurface(cf.surface, u, v), sample));
+            if (d < minDist) minDist = d;
+          }
+        }
+        if (minDist <= Math.max(surfTol * 5, 0.25)) return true;
+      } catch {
+        // Ignore un-evaluable patch.
       }
     }
   }
@@ -476,8 +551,13 @@ function validateHealedCandidate(
   if (!chk.valid) {
     return { ok: false, reason: `healed candidate failed strict B-rep check: ${chk.issues[0] ?? 'invalid'}` };
   }
-  if (candidate.bodies.length !== 1 || candidate.shells.length !== 1 || !candidate.shells[0].closed) {
-    return { ok: false, reason: 'healed candidate did not remain a single closed solid body' };
+  if (
+    candidate.bodies.length !== 1
+    || candidate.shells.length === 0
+    || candidate.shells.length !== original.shells.length
+    || !candidate.shells.every(s => s.closed)
+  ) {
+    return { ok: false, reason: 'healed candidate did not preserve closed solid body shell structure' };
   }
   const volAfter = safeVol(candidate);
   if (!(volAfter > 1e-8)) {
@@ -492,44 +572,33 @@ function validateHealedCandidate(
     return { ok: false, reason: 'protrusion trim did not decrease solid volume' };
   }
 
-  // Verify deleted planar faces were genuinely removed from the healed boundary.
+  // Verify deleted faces (planar AND non-planar) were genuinely removed from the healed boundary (#3647).
   const surfTol = Math.max(1e-3, 10 * idx.tol);
-  let deletedPlanarChecked = 0;
-  let deletedPlanarStillPresent = 0;
+  let deletedChecked = 0;
+  let deletedStillPresent = 0;
   for (const fid of deleteIds) {
     const f = idx.faceById.get(fid);
+    if (!f) continue;
     const g = idx.faceGeo.get(fid);
-    if (!f || g?.kind !== 'plane') continue;
     const sample = sampleFaceRepresentativePoint(f, idx);
     if (!sample) continue;
-    deletedPlanarChecked++;
-    // Check if any face on candidate shares both the same plane AND covers the sample point.
-    let stillSamePlane = false;
-    for (const cf of candidate.faces) {
-      const cfg = faceGeometry(cf);
-      if (cfg?.kind === 'plane' && dot(cfg.n, g.n) > 1 - 1e-4) {
-        if (Math.abs(dot(sub(sample, cfg.o), cfg.n)) <= surfTol) {
-          if (pointMatchesAnyPlaneFace(sample, { ...candidate, faces: [cf] }, surfTol)) {
-            stillSamePlane = true;
-            break;
-          }
-        }
-      }
+    deletedChecked++;
+    if (faceSampleMatchesOnCandidate(f, g, sample, candidate, surfTol)) {
+      deletedStillPresent++;
     }
-    if (stillSamePlane) deletedPlanarStillPresent++;
   }
-  if (deletedPlanarChecked > 0 && deletedPlanarStillPresent === deletedPlanarChecked) {
+  if (deletedChecked > 0 && deletedStillPresent === deletedChecked) {
     return { ok: false, reason: 'deleted faces remained unchanged on candidate boundary' };
   }
 
-  // Collateral damage check: unrelated surviving planar faces (outside deleteIds U neighborIds) must survive!
+  // Collateral damage check: EVERY unrelated surviving face (planar AND non-planar cylinders,
+  // fillets, bosses, cones, spheres, tori, NURBS) outside deleteIds U neighborIds must survive (#3647)!
   for (const f of original.faces) {
     if (deleteIds.has(f.id) || neighborIds.has(f.id)) continue;
     const g = idx.faceGeo.get(f.id);
-    if (g?.kind !== 'plane') continue;
     const sample = sampleFaceRepresentativePoint(f, idx);
     if (!sample) continue;
-    if (!pointMatchesAnyPlaneFace(sample, candidate, surfTol)) {
+    if (!faceSampleMatchesOnCandidate(f, g, sample, candidate, surfTol)) {
       return { ok: false, reason: `unrelated surviving face "${f.name ?? f.id}" was collaterally altered` };
     }
   }
