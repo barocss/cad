@@ -53,16 +53,22 @@ test('Kernel test-only or benchmark markdown PR skips projection shards, app bui
   });
 });
 
-test('Non-kernel SDK package (e.g. physics) skips 4x projection shards and docs', () => {
-  const res = classifyChangedFiles(['packages/barocss-physics/src/world.ts']);
-  assert.deepEqual(res, {
-    run_type_check: true,
-    run_libs_build: true,
-    run_apps_build: true,
-    run_docs: false,
-    run_tests: true,
-    run_projection: false,
-  });
+test('Non-kernel SDK package (e.g. physics, viewer, gpu) triggers tests/build/type-check and skips 4x projection shards and docs', () => {
+  for (const file of [
+    'packages/barocss-physics/src/world.ts',
+    'packages/barocss-viewer/src/index.ts',
+    'packages/barocss-gpu/src/index.ts',
+  ]) {
+    const res = classifyChangedFiles([file]);
+    assert.deepEqual(res, {
+      run_type_check: true,
+      run_libs_build: true,
+      run_apps_build: true,
+      run_docs: false,
+      run_tests: true,
+      run_projection: false,
+    }, `unexpected lane classification for ${file}`);
+  }
 });
 
 test('Lockfile or workflow changes conservatively trigger all lanes', () => {

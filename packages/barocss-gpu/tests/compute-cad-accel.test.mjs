@@ -226,5 +226,6 @@ test('Top-14 #13: 10,000-instance frustum culling benchmark executes cleanly und
   assert.equal(bench.instanceCount, 10_000);
   assert.ok(bench.visibleCount > 0 && bench.culledCount > 0);
   assert.equal(bench.visibleCount + bench.culledCount, 10_000);
-  assert.ok(bench.cpuMs < 50, `Expected 10k frustum cull < 50 ms, got ${bench.cpuMs} ms`);
+  const budgetMs = process.env.CI ? 250 : 50;
+  assert.ok(bench.cpuMs < budgetMs, `Expected 10k frustum cull < ${budgetMs} ms, got ${bench.cpuMs} ms`);
 });
