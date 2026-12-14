@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { bracketedCode } from '@barocss/cad/api';
 import { readStudioFile, validateSafeSave, validateSafeSaveSync, type SafeSaveReport } from '@barocss/cad-model/engine/container';
@@ -119,17 +120,34 @@ export async function loadBcadDocument(
   }
 }
 
-/** Atomically writes bytes or UTF-8 text to disk via a temporary file in the destination folder. */
+/** Atomically writes bytes or UTF-8 text to disk via an exclusive CSPRNG temp file in the destination folder, refusing symlink targets. */
 export function writeAtomicBytes(filePath: string, data: Uint8Array | string): { path: string; bytes: number; sha256: string } {
   const abs = resolve(filePath);
+  if (existsSync(abs)) {
+    const st = lstatSync(abs);
+    if (st.isSymbolicLink()) {
+      throw new CliRefusalError({
+        code: 'SYMLINK_WRITE_DENIED',
+        message: `Refusing to atomically overwrite symbolic link target: ${abs}`,
+        details: { path: abs },
+      });
+    }
+  }
   const dir = dirname(abs);
   mkdirSync(dir, { recursive: true });
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
-  const tmp = join(dir, `.barocss-cad-${process.pid}-${Date.now()}.tmp`);
+  const tmp = join(dir, `.barocss-cad-${process.pid}-${randomUUID()}.tmp`);
+  let fd: number | null = null;
   try {
-    writeFileSync(tmp, bytes);
+    fd = openSync(tmp, 'wx', 0o600);
+    writeFileSync(fd, bytes);
+    closeSync(fd);
+    fd = null;
     renameSync(tmp, abs);
   } catch (error) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore fd close errors */ }
+    }
     try { unlinkSync(tmp); } catch { /* ignore cleanup errors */ }
     throw error;
   }

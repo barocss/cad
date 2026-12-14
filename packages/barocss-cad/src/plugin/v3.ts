@@ -10,6 +10,7 @@
  * - Idempotent `register` / `dispose` with atomic cleanup across all 4 contribution slots.
  */
 import {
+  getPartOperation,
   registerPartOperation,
   type PartOperationHandler,
 } from '../part/part-registry.js';
@@ -142,6 +143,25 @@ const PLUGIN_ID_V3_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/;
 const SEMVER_V3_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const VALID_CHANNELS: readonly CadPluginChannel[] = Object.freeze(['stable', 'lab', 'experimental']);
 
+const CHANNEL_STRICTNESS: Readonly<Record<CadPluginChannel, number>> = Object.freeze({
+  stable: 0,
+  lab: 1,
+  experimental: 2,
+});
+
+/**
+ * Returns the stricter of an owner plugin channel and an individual contribution's channel
+ * (`experimental` > `lab` > `stable`) so an experimental plugin cannot bypass channel gating
+ * by labeling a contribution `'stable'`.
+ */
+export function strictestPluginChannel(
+  ownerChannel: CadPluginChannel,
+  specChannel?: CadPluginChannel,
+): CadPluginChannel {
+  if (!specChannel) return ownerChannel;
+  return CHANNEL_STRICTNESS[specChannel] >= CHANNEL_STRICTNESS[ownerChannel] ? specChannel : ownerChannel;
+}
+
 /**
  * Validates and freezes a unified `CadPluginV3` plugin definition.
  */
@@ -231,6 +251,7 @@ export function defineCadPluginV3(plugin: CadPluginV3): Readonly<CadPluginV3> {
 interface RegisteredPluginRecord {
   readonly plugin: Readonly<CadPluginV3>;
   readonly partOpDisposers: (() => void)[];
+  nodesActivated: boolean;
 }
 
 export interface CadPluginHostV3Options {
@@ -272,15 +293,65 @@ export class CadPluginHostV3 {
     for (let i = 0; i < channels.length; i++) {
       if (VALID_CHANNELS.includes(channels[i])) this.enabledChannels.add(channels[i]);
     }
+    for (const rec of this.plugins.values()) {
+      this.syncRecordNodeActivation(rec);
+    }
   }
 
   isChannelEnabled(channel: CadPluginChannel): boolean {
     return this.enabledChannels.has(channel);
   }
 
+  private activatePluginNodes(rec: RegisteredPluginRecord): void {
+    if (rec.nodesActivated) return;
+    const addedDisposers: (() => void)[] = [];
+    try {
+      for (const nodeSpec of rec.plugin.contributes.nodes ?? []) {
+        if (nodeSpec.evaluate) {
+          const existing = getPartOperation(nodeSpec.kind);
+          if (!existing || existing.handler !== nodeSpec.evaluate) {
+            addedDisposers.push(
+              registerPartOperation(nodeSpec.kind, nodeSpec.evaluate, { domain: rec.plugin.id, replace: false }),
+            );
+          }
+        }
+        if (this.onNodeRegistered) {
+          const cleanup = this.onNodeRegistered(nodeSpec);
+          if (typeof cleanup === 'function') addedDisposers.push(cleanup);
+        }
+      }
+      rec.partOpDisposers.push(...addedDisposers);
+      rec.nodesActivated = true;
+    } catch (err) {
+      for (let i = addedDisposers.length - 1; i >= 0; i--) {
+        try { addedDisposers[i](); } catch { /* ignore rollback errors */ }
+      }
+      throw err;
+    }
+  }
+
+  private deactivatePluginNodes(rec: RegisteredPluginRecord): void {
+    if (!rec.nodesActivated) return;
+    while (rec.partOpDisposers.length > 0) {
+      const fn = rec.partOpDisposers.pop();
+      try { fn?.(); } catch { /* idempotent dispose */ }
+    }
+    rec.nodesActivated = false;
+  }
+
+  private syncRecordNodeActivation(rec: RegisteredPluginRecord): void {
+    if (this.enabledChannels.has(rec.plugin.channel)) {
+      this.activatePluginNodes(rec);
+    } else {
+      this.deactivatePluginNodes(rec);
+    }
+  }
+
   /**
    * Idempotently registers a `CadPluginV3` and returns an idempotent `dispose()` function.
    * Re-registering the exact same plugin ID replaces the previous registration cleanly after disposing it.
+   * Inactive-channel (`lab` / `experimental`) plugins do NOT write into global `PartOperationRegistry`
+   * until their channel is explicitly enabled, and default to `replace: false` to prevent silent overrides.
    */
   register(input: CadPluginV3): () => void {
     const plugin = defineCadPluginV3(input);
@@ -288,7 +359,11 @@ export class CadPluginHostV3 {
       this.dispose(plugin.id);
     }
 
-    const partOpDisposers: (() => void)[] = [];
+    const rec: RegisteredPluginRecord = {
+      plugin,
+      partOpDisposers: [],
+      nodesActivated: false,
+    };
     const addedNodes: string[] = [];
     const addedActions: string[] = [];
     const addedViews: string[] = [];
@@ -303,15 +378,10 @@ export class CadPluginHostV3 {
         }
         this.nodeOwners.set(nodeSpec.kind, { pluginId: plugin.id, spec: nodeSpec });
         addedNodes.push(nodeSpec.kind);
-        if (nodeSpec.evaluate) {
-          partOpDisposers.push(
-            registerPartOperation(nodeSpec.kind, nodeSpec.evaluate, { domain: plugin.id, replace: true }),
-          );
-        }
-        if (this.onNodeRegistered) {
-          const cleanup = this.onNodeRegistered(nodeSpec);
-          if (typeof cleanup === 'function') partOpDisposers.push(cleanup);
-        }
+      }
+
+      if (this.enabledChannels.has(plugin.channel)) {
+        this.activatePluginNodes(rec);
       }
 
       for (const actionSpec of plugin.contributes.actions ?? []) {
@@ -344,12 +414,10 @@ export class CadPluginHostV3 {
         addedOps.push(opSpec.id);
       }
 
-      this.plugins.set(plugin.id, { plugin, partOpDisposers });
+      this.plugins.set(plugin.id, rec);
     } catch (err) {
       // Atomic rollback on partial registration failure
-      for (let i = partOpDisposers.length - 1; i >= 0; i--) {
-        try { partOpDisposers[i](); } catch { /* ignore rollback errors */ }
-      }
+      this.deactivatePluginNodes(rec);
       for (const k of addedNodes) this.nodeOwners.delete(k);
       for (const k of addedActions) this.actionOwners.delete(k);
       for (const k of addedViews) this.viewOwners.delete(k);
@@ -369,9 +437,7 @@ export class CadPluginHostV3 {
     const rec = this.plugins.get(pluginId);
     if (!rec) return false;
     this.plugins.delete(pluginId);
-    for (let i = rec.partOpDisposers.length - 1; i >= 0; i--) {
-      try { rec.partOpDisposers[i](); } catch { /* idempotent dispose */ }
-    }
+    this.deactivatePluginNodes(rec);
     for (const [k, v] of this.nodeOwners.entries()) if (v.pluginId === pluginId) this.nodeOwners.delete(k);
     for (const [k, v] of this.actionOwners.entries()) if (v.pluginId === pluginId) this.actionOwners.delete(k);
     for (const [k, v] of this.viewOwners.entries()) if (v.pluginId === pluginId) this.viewOwners.delete(k);
@@ -419,7 +485,7 @@ export class CadPluginHostV3 {
     for (const entry of this.actionOwners.values()) {
       const owner = this.plugins.get(entry.pluginId)?.plugin;
       if (!owner) continue;
-      const channel = entry.spec.channel ?? owner.channel;
+      const channel = strictestPluginChannel(owner.channel, entry.spec.channel);
       if (!this.enabledChannels.has(channel)) continue;
       if (!entry.spec.entities.includes(context.entity)) continue;
       if (entry.spec.minCount !== undefined && context.count < entry.spec.minCount) continue;
@@ -436,7 +502,7 @@ export class CadPluginHostV3 {
     for (const entry of this.viewOwners.values()) {
       const owner = this.plugins.get(entry.pluginId)?.plugin;
       if (!owner) continue;
-      const channel = entry.spec.channel ?? owner.channel;
+      const channel = strictestPluginChannel(owner.channel, entry.spec.channel);
       if (!this.enabledChannels.has(channel)) continue;
       if (slot && entry.spec.slot !== slot) continue;
       out.push(entry.spec);
@@ -450,7 +516,7 @@ export class CadPluginHostV3 {
     for (const entry of this.kernelOpOwners.values()) {
       const owner = this.plugins.get(entry.pluginId)?.plugin;
       if (!owner) continue;
-      const channel = entry.spec.channel ?? owner.channel;
+      const channel = strictestPluginChannel(owner.channel, entry.spec.channel);
       if (!this.enabledChannels.has(channel)) continue;
       if (op && entry.spec.op !== op) continue;
       out.push(entry.spec);
@@ -466,8 +532,9 @@ export class CadPluginHostV3 {
       const entry = this.kernelOpOwners.get(candidateId);
       if (!entry || entry.spec.op !== op) return undefined;
       const owner = this.plugins.get(entry.pluginId)?.plugin;
-      const channel = entry.spec.channel ?? owner?.channel;
-      if (!owner || !channel || !this.enabledChannels.has(channel)) return undefined;
+      if (!owner) return undefined;
+      const channel = strictestPluginChannel(owner.channel, entry.spec.channel);
+      if (!this.enabledChannels.has(channel)) return undefined;
       return entry.spec as KernelOpSpec<TInput, TResult>;
     }
     return this.listKernelOps(op)[0] as KernelOpSpec<TInput, TResult> | undefined;

@@ -487,6 +487,11 @@ export class KernelOpShadowHarness {
     const expBrep = extract(expResult as TResult);
     const expInfo = inspectBrep(expBrep);
 
+    // Guard against candidate returning null/non-B-Rep or missing volume when baseline produced a valid B-Rep solid
+    const missingCandidateBrep = baseBrep !== null && expBrep === null;
+    const missingCandidateVolume = baseInfo.volumeMm3 !== null && expInfo.volumeMm3 === null;
+    const expValid = expInfo.valid && !missingCandidateBrep && !missingCandidateVolume;
+
     const volumeDeltaMm3 =
       baseInfo.volumeMm3 !== null && expInfo.volumeMm3 !== null
         ? expInfo.volumeMm3 - baseInfo.volumeMm3
@@ -507,8 +512,13 @@ export class KernelOpShadowHarness {
     const topoKeyStabilityRatio = computeTopoKeyStabilityRatio(baseBrep, expBrep);
 
     const extraIssues: string[] = [...expInfo.issues];
+    if (missingCandidateBrep) {
+      extraIssues.push('Candidate returned null/non-B-Rep output while baseline produced a valid B-Rep');
+    } else if (missingCandidateVolume) {
+      extraIssues.push('Candidate produced a B-Rep without finite volume while baseline had finite volume');
+    }
     let verdict: ShadowDiffVerdict = 'PROMOTE_CANDIDATE';
-    if (!expInfo.valid) {
+    if (!expValid) {
       verdict = 'BLOCKED_NON_MANIFOLD_OR_CRASH';
     } else if (
       (volumeDriftRatio !== null && volumeDriftRatio > maxDrift) ||
@@ -545,7 +555,7 @@ export class KernelOpShadowHarness {
       mode,
       verdict,
       baseValid: baseInfo.valid,
-      expValid: expInfo.valid,
+      expValid,
       baseVolumeMm3: baseInfo.volumeMm3,
       expVolumeMm3: expInfo.volumeMm3,
       volumeDeltaMm3,
