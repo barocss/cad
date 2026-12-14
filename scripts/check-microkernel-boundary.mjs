@@ -49,6 +49,14 @@ export const FORBIDDEN_DOMAIN_PACKAGES = Object.freeze([
   '@barocss/viewer',
 ]);
 
+/**
+ * Package prefixes that `@barocss/cad` (all layers, not only Layer 0) must NEVER import,
+ * enforcing strict one-way `plugin -> @barocss/cad` micro-kernel dependency direction.
+ */
+export const FORBIDDEN_DOMAIN_PACKAGE_PREFIXES = Object.freeze([
+  '@barocss/plugin-',
+]);
+
 function toPosix(p) {
   return p.split(sep).join('/');
 }
@@ -96,21 +104,30 @@ function collectSpecifiers(sourcePath) {
   return found;
 }
 
-function matchesForbiddenPackage(specifier) {
-  for (const pkg of FORBIDDEN_DOMAIN_PACKAGES) {
-    if (specifier === pkg || specifier.startsWith(`${pkg}/`)) return pkg;
+function matchesForbiddenPluginPrefix(specifier) {
+  for (const prefix of FORBIDDEN_DOMAIN_PACKAGE_PREFIXES) {
+    if (specifier.startsWith(prefix)) return specifier.split('/').slice(0, 2).join('/');
   }
   return null;
 }
 
+function matchesForbiddenPackage(specifier) {
+  for (const pkg of FORBIDDEN_DOMAIN_PACKAGES) {
+    if (specifier === pkg || specifier.startsWith(`${pkg}/`)) return pkg;
+  }
+  return matchesForbiddenPluginPrefix(specifier);
+}
+
 /**
  * Scans `packages/barocss-cad/src/{core,brep,nurbs,intersect,blend,mesh}` under `rootDir`
- * and partitions upward imports into `hardViolations` and `legacyFeatureEdges`.
+ * for Layer 0 upward imports AND scans all of `packages/barocss-cad/src/` for any reverse
+ * dependency on `@barocss/plugin-*` packages.
  */
 export function scanMicrokernelBoundary(rootDir = ROOT) {
   const cadSrc = resolve(rootDir, 'packages/barocss-cad/src');
   const hardViolations = [];
   const legacyFeatureEdges = [];
+  const layer0DirSet = new Set(LAYER0_DIRS);
 
   for (const layerDir of LAYER0_DIRS) {
     const absDir = join(cadSrc, layerDir);
@@ -124,7 +141,7 @@ export function scanMicrokernelBoundary(rootDir = ROOT) {
           hardViolations.push({
             file: relFile,
             specifier,
-            reason: `Layer 0 (${layerDir}/) must never import domain/higher-layer package "${badPkg}"`,
+            reason: `Layer 0 (${layerDir}/) must never import domain/plugin package "${badPkg}"`,
           });
           continue;
         }
@@ -153,6 +170,23 @@ export function scanMicrokernelBoundary(rootDir = ROOT) {
             legacyFeatureEdges.push(edgeKey);
           }
         }
+      }
+    }
+  }
+
+  // Enforce strict one-way `plugin -> @barocss/cad` across ALL non-Layer-0 files in `@barocss/cad/src/`
+  for (const file of walkSourceFiles(cadSrc)) {
+    const relFile = toPosix(relative(cadSrc, file));
+    const topDir = relFile.includes('/') ? relFile.split('/')[0] : '';
+    if (layer0DirSet.has(topDir)) continue;
+    for (const { specifier } of collectSpecifiers(file)) {
+      const badPlugin = matchesForbiddenPluginPrefix(specifier);
+      if (badPlugin) {
+        hardViolations.push({
+          file: relFile,
+          specifier,
+          reason: `@barocss/cad must never import plugin package "${badPlugin}" (one-way plugin -> core boundary)`,
+        });
       }
     }
   }

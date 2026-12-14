@@ -1,0 +1,79 @@
+{
+  "name": "@barocss/plugin-plm-streaming",
+  "version": "0.5.11",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Official BaroCSS CAD SPI v3 plugin for CAD-native PLM revision DAG / EBOM-MBOM / ECO release gates and 10,000+ part SAH-BVH HLOD out-of-core assembly streaming",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-plugin-plm-streaming"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-plugin-plm-streaming#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./plm": {
+      "types": "./src/plm-revision-graph.ts",
+      "import": "./src/plm-revision-graph.ts"
+    },
+    "./streaming": {
+      "types": "./src/assembly-streaming-hlod.ts",
+      "import": "./src/assembly-streaming-hlod.ts"
+    },
+    "./plugin": {
+      "types": "./src/plugin.ts",
+      "import": "./src/plugin.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./plm": {
+        "types": "./dist/plm-revision-graph.d.ts",
+        "import": "./dist/plm-revision-graph.js"
+      },
+      "./streaming": {
+        "types": "./dist/assembly-streaming-hlod.d.ts",
+        "import": "./dist/assembly-streaming-hlod.js"
+      },
+      "./plugin": {
+        "types": "./dist/plugin.d.ts",
+        "import": "./dist/plugin.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-plugin-plm-streaming.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

@@ -55,6 +55,7 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-viewer'] },
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
+  { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
 ]);
 
 /**
