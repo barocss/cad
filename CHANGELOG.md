@@ -4,6 +4,27 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.14] - 2026-12-14
+
+### Highlights — Full Workspace QA Sweep (29 Core Issues Closed Across 9 PRs; 0 Open Core Kernel / Model / CLI / CAE QA Issues)
+- **Core Kernel Surfacing, Blend/Offset, Direct Heal & O(N) Radial-Edge Cellular Complex (`@barocss/cad`, `@barocss/cad-parts`, #3660, #3697, #3768, #3770, #3774, #3802, PR #3825, PR #3826, PR #3827)**:
+  - Exact rational NURBS 1st derivatives + multi-seed damped 2×2 Gauss-Newton + station-first grid locking in `network-surface` (`#3697`).
+  - True analytic/curvature classification on zero-offset `offsetSurface` (`#3770`) and circular gap-complement arc-span unwrapping across `±π` in `rollover-fillet` (`#3768`).
+  - Exact analytic cone carrier verification and inner void-shell removal (`Strategy 3v`) in `direct-heal-analytic` (`#3774`).
+  - Eliminated $O(N^2)$ hotspots in `buildRadialEdgeComplex` via 27-neighbor vertex, edge-midpoint (`4*tol` seam-safe), and face-centroid spatial grids + $O(1)$ head-index BFS + `WeakMap` lookup cache (`#3660`).
+  - Multi-step shaft `axialEndBore` wall-thickness & blind-depth validation across all overlapped/shoulder steps in `createAnchoredShaft` (`#3802`).
+- **2D Sketch Solver, Model Validation, View Picking, Interop & CLI Lifecycle (`@barocss/cad-model`, `@barocss/cad-interop`, `@barocss/cad-cli`, #3788, #3789, #3791, #3819, #3823, #3824, PR #3818, PR #3829)**:
+  - Shared-vertex `collinear` zero-row Jacobian elimination and on-line `point_line_distance` normal initialization (`#3819`).
+  - Strict `cam.up`, non-collinear `±Y` camera fallback, and `ALLOWED_VIEW_PRESETS` validation in `viewPick` (`#3823`).
+  - Strict plane/array validation, script `featureId` remapping, and `edgeMaterial` disposal lifecycle (`#3788`, `#3789`, `#3791`).
+  - Unref'd/finally-cleared `waitMs` timeout in `getRenderJobStatus` and active-only `cancelledIds` guard in `cancelRenderJob` (`#3824`).
+- **Engineering Drawing Projection, 3D Viewer & React Viewport (`@barocss/cad-projection`, `@barocss/viewer`, `@barocss/cad-react`, #3787, #3790, #3792–#3797, PR #3816, PR #3817, PR #3826)**:
+  - Right-handed stepped section slabs, segment-based cut axis, and pre-margin broken-out depth guard (`#3787`, `#3790`).
+  - Fallback clip sign, offscreen shader probe, orthographic projection, pure selection effect, deferred object-URL revoke, and deduplicated `onBackendChange` across 3D & 2D fallback backends (`#3792`–`#3797`).
+- **Engineering CAE Structural, Fatigue, Buckling, Aerodynamics & Bonded-Joint Solvers (`@barocss/cad-cae`, #3798–#3801, #3803, #3804, #3820–#3822, PR #3828, PR #3830)**:
+  - Directional plate buckling (`#3798`), cancellation-free curved beam Winkler-Bach (`#3799`), fatigue static-overload & finite guards (`#3800`), `kgScale`-normalized FEA linear buckling (`#3801`), unit-torque Bredt torsion `J_eff` (`#3803`), and exact 2/4-wheel crane runway girder envelopes (`#3804`).
+  - Unified NACA 4-digit domain validation (`#3820`), overflow-free/bounded Prandtl-Meyer expansion (`#3821`), and adhesive lap-joint isotropic Poisson/yield/peel guards (`#3822`).
+
 ## [0.5.13] - 2026-12-14
 
 ### Highlights — Complete Tier-0 Core Kernel Sweep (0 Open Core P0/P1 Issues): Blend/Fillet/Shell, Periodic Seams, Tolerant SSI & Analytic Booleans, Surfacing, 2D GCS Barrier, Sketch Model & Kernel Rigor Guardrails
@@ -215,8 +236,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.5.0] - 2026-12-13
 
-### Highlights — Core B-Rep, Direct Editing, Figma Vector Network 2D Sketch & Kernel Architecture
-- **Figma-Style Vector Network & 2D Sketch Booleans (#3513, PR #3526)**: Bézier/Spline planar curve arrangement auto-regions, arbitrary-degree branching vertices, direct Arc/Bézier segment bending, non-destructive corner radii, Smart/Heal-Delete, and 2D Sketch Booleans (`Union`, `Subtract`, `Intersect`, `Exclude` — live non-destructive & `Flatten`).
+### Highlights — Core B-Rep, Direct Editing, Planar Vector Network 2D Sketch & Kernel Architecture
+- **Planar Vector Network & 2D Sketch Booleans (#3513, PR #3526)**: Bézier/Spline planar curve arrangement auto-regions, arbitrary-degree branching vertices, direct Arc/Bézier segment bending, non-destructive corner radii, Smart/Heal-Delete, and 2D Sketch Booleans (`Union`, `Subtract`, `Intersect`, `Exclude` — live non-destructive & `Flatten`).
 - **Core B-Rep Solid & Sketch Hardening**:
   - Tolerant B-Rep modeling & unified general NURBS–NURBS / tangent-coincident SSI Boolean solver (#3489, PR #3515).
   - Roll-Over / Overflow fillets & post-Boolean intersection-edge fillet healing (#3485, PR #3508).
@@ -307,7 +328,7 @@ Official Milestone 3 stable release spanning **50 merged PRs (`#3370`–`#3421`)
 - **Layer 2 Direct Manipulation, Instant3D Provenance & 5 MCP Tools** (`#3395`, `#3398`):
   - Kernel `classifyEdgeDrag`, `directMoveEdges`, and exact conical frustum direct modeling (`@barocss/cad`); document-level `directMoveEdge`, `directMoveFace`, `directResizeCylinder`, `resolveEntityProvenance`, `applyInstant3dEdit`, 64-sided prisms (`@barocss/cad-model`), and 5 headless MCP tools (`move_edge`, `move_face`, `resize_cylinder`, `inspect_entity_provenance`, `edit_upstream_feature`).
 - **Smooth Face-Consumption Overflow (`overflow: 'auto'`) & Selective 2D/3D Edge Extrude** (`#3399`, `#3400`, `#3401`):
-  - Plasticity-style `overflow?: 'auto' | 'none'` cleanly consuming narrow adjacent bevels/fillets in kernel, `.bcad` nodes, schemas, and MCP, plus per-edge `edgeIndices` filtering on `surface-extrude`/`thin-extrude` and direct 3D body edge extrusion.
+  - Automatic `overflow?: 'auto' | 'none'` cleanly consuming narrow adjacent bevels/fillets in kernel, `.bcad` nodes, schemas, and MCP, plus per-edge `edgeIndices` filtering on `surface-extrude`/`thin-extrude` and direct 3D body edge extrusion.
 - **External FEA/CFD Solver Bridges, Modal/Buckling FEA, WebGPU PCG & Midsurface Joints** (`#3373`, `#3378`, `#3388`, `#3390`):
   - Pure-TS CalculiX / OpenFOAM / Elmer solver bridge SPI, deterministic Pareto DoE design sweeps, 3D modal & linear buckling FEA, live WebGPU matrix-free structural PCG, midsurface L/T/X joint analysis, and MCP `--step-log` JSONL audit logging.
 - **Standard Parts, 56 EN/AISC Frame Catalogs, Named Anchors, Plugin SPI & Wave 12–14 Kernel Expansion** (`#3370`, `#3372`, `#3376`, `#3385`, `#3392`, `#3394`, `#3406`, `#3409`, `#3410`, `#3411`):
