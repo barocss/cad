@@ -2,12 +2,12 @@
 // 1. Curvature-exceeding offset collapse & sliver-fillet collapse (r - t < 0.01 mm) without false refusals.
 // 2. Pairwise offset-surface SSI local self-intersection diagnostics, inverted-loop pruning & inner-shell verification.
 // 3. 2D-curved extrusion (ellipse/spline/equation-curve) & multi-face-removed thick-wall shell routing.
-import { BrepError, checkBrep, isFacetFace, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, loopVectorArea, loopWindsInDomain, type Brep, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
-import { circleOf } from '../brep/brep-tessellate.js';
+import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
@@ -73,6 +73,10 @@ export interface LocalSelfIntersectionTrimOptions {
   readonly tol?: number;
   /** Maximum number of curved face pairs to run full NURBS SSI on (default 12). */
   readonly maxNurbsPairs?: number;
+  /** Optional target B-Rep (e.g. candidate shelled solid) to audit and prune/heal directly. */
+  readonly targetBrep?: Brep;
+  /** Operation identifier used when pruning/healing inverted faces on `targetBrep`. */
+  readonly id?: string;
 }
 
 export interface LocalSelfIntersectionReport {
@@ -82,6 +86,12 @@ export interface LocalSelfIntersectionReport {
   readonly maxSsiDeviationMM: number;
   readonly closedInnerShellVerified: boolean;
   readonly pairs: readonly LocalSelfIntersectionPairReport[];
+  /** Repaired B-Rep produced when inverted/degenerate faces were genuinely pruned & healed. */
+  readonly repairedBrep?: Brep;
+  /** Faces flagged with inverted or degenerate offset trim loops. */
+  readonly invertedFaceNames?: readonly string[];
+  /** Faces actually removed and healed on the B-Rep. */
+  readonly prunedFaceNames?: readonly string[];
 }
 
 export type ResilientShellRoute =
@@ -277,15 +287,207 @@ function analyticPlaneOffsetIntersects(a: BrepFace, b: BrepFace): boolean {
   return false;
 }
 
-function detectLoopInversion(uvPts: readonly (readonly [number, number])[]): boolean {
-  if (uvPts.length < 3) return false;
+/**
+ * Detect whether a sampled 2D UV trim loop is inverted or zero-area degenerate.
+ *
+ * Orientation contract:
+ * - On a `'forward'` face (`n = +Su × Sv`), `'outer'` loops wind CCW (`twiceArea > 1e-12`)
+ *   and `'inner'` hole loops wind CW (`twiceArea < -1e-12`).
+ * - On a `'reversed'` face (`n = -Su × Sv`), `'outer'` loops wind CW (`twiceArea < -1e-12`)
+ *   and `'inner'` hole loops wind CCW (`twiceArea > 1e-12`).
+ *
+ * Returns `true` for BOTH zero-area degenerate loops (`|twiceArea| < 1e-12`) AND wrong-winding
+ * inverted loops (`twiceArea * expectedSign < 1e-12`), as well as `< 3` points or non-finite UV coordinates.
+ */
+export function detectLoopInversion(
+  uvPts: readonly (readonly [number, number])[],
+  loopKind: 'outer' | 'inner' = 'outer',
+  faceSense: 'forward' | 'reversed' = 'forward',
+): boolean {
+  if (uvPts.length < 3) return true;
+  const u0 = uvPts[0][0];
+  const v0 = uvPts[0][1];
+  if (!Number.isFinite(u0) || !Number.isFinite(v0)) return true;
   let twiceArea = 0;
   for (let i = 0; i < uvPts.length; i++) {
     const a = uvPts[i];
     const b = uvPts[(i + 1) % uvPts.length];
-    twiceArea += a[0] * b[1] - b[0] * a[1];
+    if (
+      !Number.isFinite(a[0]) || !Number.isFinite(a[1])
+      || !Number.isFinite(b[0]) || !Number.isFinite(b[1])
+    ) {
+      return true;
+    }
+    twiceArea += (a[0] - u0) * (b[1] - v0) - (b[0] - u0) * (a[1] - v0);
   }
-  return Math.abs(twiceArea) < 1e-12;
+  const expectedSign = (loopKind === 'inner' ? -1 : 1) * (faceSense === 'reversed' ? -1 : 1);
+  return twiceArea * expectedSign < 1e-12;
+}
+
+export interface BrepTrimLoopInversion {
+  readonly faceId: string;
+  readonly faceName: string;
+  readonly loopId: string;
+  readonly loopKind: 'outer' | 'inner';
+}
+
+/**
+ * Audit every face and trim loop on `brep` for inverted winding or zero-area degeneracy
+ * under the exact outer/inner loop and face sense orientation contract.
+ */
+export function auditBrepTrimLoopInversions(brep: Brep): readonly BrepTrimLoopInversion[] {
+  const loopById = new Map<string, BrepLoop>(brep.loops.map(l => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const findings: BrepTrimLoopInversion[] = [];
+
+  for (const face of brep.faces) {
+    if (face.surface.kind !== 'surface') continue;
+    const S = face.surface as Surface;
+    const faceName = face.name ?? face.id;
+    const plane = planar(S);
+
+    for (const loopId of face.loops) {
+      const lp = loopById.get(loopId);
+      if (!lp || lp.coedges.length === 0) {
+        findings.push({ faceId: face.id, faceName, loopId, loopKind: lp?.kind ?? 'outer' });
+        continue;
+      }
+
+      if (plane) {
+        const nOut = face.sense === 'forward' ? plane.normal : scale(plane.normal, -1);
+        const e1 = unit(Math.abs(nOut[0]) < 0.9 ? cross([1, 0, 0], nOut) : cross([0, 1, 0], nOut));
+        const e2 = cross(nOut, e1);
+        const uvPts: [number, number][] = [];
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid);
+          const edge = co ? edgeById.get(co.edge) : undefined;
+          if (!co || !edge) continue;
+          const curve = edge.curve;
+          if (curve.degree === 1 && curve.controlPoints.length === 2) {
+            const p = curve.controlPoints[co.sense === 'forward' ? 0 : 1];
+            const d = sub(p, plane.origin);
+            uvPts.push([dot(d, e1), dot(d, e2)]);
+          } else {
+            const [t0, t1] = curveDomain(curve);
+            const segSamples = 8;
+            for (let k = 0; k < segSamples; k++) {
+              const frac = k / segSamples;
+              const t = co.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+              const d = sub(evaluateCurve(curve, t), plane.origin);
+              uvPts.push([dot(d, e1), dot(d, e2)]);
+            }
+          }
+        }
+        if (detectLoopInversion(uvPts, lp.kind, 'forward')) {
+          findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
+        }
+        continue;
+      }
+
+      // Curved (non-planar) NURBS / analytic face: prefer exact pcurves when every coedge carries a continuous closed UV pcurve loop.
+      const coedges = lp.coedges.map(cid => coedgeById.get(cid)).filter(Boolean);
+      if (coedges.length === lp.coedges.length && coedges.every(co => co!.pcurve !== null)) {
+        const dom = surfaceDomain(S);
+        const uvSpan = Math.max(1, dom.u[1] - dom.u[0], dom.v[1] - dom.v[0]);
+        const uvJumpTol = 1e-3 * uvSpan;
+        const uvPts: [number, number][] = [];
+        let lastEndUV: [number, number] | null = null;
+        let continuousInUv = true;
+        for (const co of coedges) {
+          const pc = co!.pcurve!;
+          const [t0, t1] = curveDomain(pc);
+          const tStart = co!.sense === 'forward' ? t0 : t1;
+          const tEnd = co!.sense === 'forward' ? t1 : t0;
+          const startUv = evaluateCurve(pc, tStart);
+          if (
+            lastEndUV !== null
+            && Math.hypot(startUv[0] - lastEndUV[0], startUv[1] - lastEndUV[1]) > uvJumpTol
+          ) {
+            continuousInUv = false;
+            break;
+          }
+          const segSamples = pc.degree === 1 && pc.controlPoints.length === 2 ? 1 : 8;
+          for (let k = 0; k < segSamples; k++) {
+            const frac = k / segSamples;
+            const t = co!.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+            const uv = evaluateCurve(pc, t);
+            uvPts.push([uv[0], uv[1]]);
+          }
+          const endUv = evaluateCurve(pc, tEnd);
+          lastEndUV = [endUv[0], endUv[1]];
+        }
+        const isClosedInUv =
+          continuousInUv
+          && uvPts.length > 0
+          && lastEndUV !== null
+          && Math.hypot(lastEndUV[0] - uvPts[0][0], lastEndUV[1] - uvPts[0][1]) <= uvJumpTol;
+        if (isClosedInUv) {
+          if (detectLoopInversion(uvPts, lp.kind, face.sense)) {
+            findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
+          }
+          continue;
+        }
+      }
+
+      const uses: { readonly curve: Brep['edges'][number]['curve']; readonly sense: 'forward' | 'reversed' }[] = [];
+      let maxTol = 0;
+      let extent = 1;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      let allStraight = true;
+      for (const co of coedges) {
+        const edge = edgeById.get(co!.edge);
+        if (!edge) continue;
+        uses.push({ curve: edge.curve, sense: co!.sense });
+        if (edge.tolerance > maxTol) maxTol = edge.tolerance;
+        if (edge.curve.degree !== 1) allStraight = false;
+        for (const pt of edge.curve.controlPoints) {
+          const ax = Math.abs(pt[0]), ay = Math.abs(pt[1]), az = Math.abs(pt[2]);
+          if (ax > extent) extent = ax;
+          if (ay > extent) extent = ay;
+          if (az > extent) extent = az;
+          if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
+          if (pt[2] < minZ) minZ = pt[2]; if (pt[2] > maxZ) maxZ = pt[2];
+        }
+      }
+      if (uses.length === 0) {
+        findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
+        continue;
+      }
+      const reach = Math.max(100 * maxTol, 1e-4 * extent);
+      const winds = loopWindsInDomain(S, uses, reach);
+      if (winds !== undefined) {
+        const expectedCCW = (lp.kind === 'outer') === (face.sense === 'forward');
+        if (winds !== expectedCCW) {
+          findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
+        }
+      } else {
+        const spanMM = Number.isFinite(minX) ? Math.hypot(maxX - minX, maxY - minY, maxZ - minZ) : 0;
+        const vecArea = loopVectorArea(uses);
+        if (spanMM < 1e-9 || (allStraight && len(vecArea) < 1e-12)) {
+          findings.push({ faceId: face.id, faceName, loopId, loopKind: lp.kind });
+        }
+      }
+    }
+  }
+
+  return findings;
+}
+
+function matchesInnerOffsetFaceName(candidateName: string, sourceFaceName: string): boolean {
+  const srcBase = sourceFaceName.replace(/#\d+$/, '');
+  const patterns = srcBase === sourceFaceName ? [sourceFaceName] : [sourceFaceName, srcBase];
+  for (const pat of patterns) {
+    const marker = `.in.${pat}`;
+    const idx = candidateName.indexOf(marker);
+    if (idx < 0) continue;
+    const after = candidateName.slice(idx + marker.length);
+    if (after === '' || /^#\d+$/.test(after) || /^\.c\d+_\d+$/.test(after)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function enqueueFacePair(
@@ -359,11 +561,13 @@ export function pruneLocalOffsetSelfIntersections(
 
   const pairs: LocalSelfIntersectionPairReport[] = [];
   let ssiChainsComputed = 0;
-  let invertedLoopsPruned = 0;
   let maxSsiDeviationMM = 0;
   let nurbsPairsEvaluated = 0;
 
+  const loopById = new Map(body.loops.map(l => [l.id, l]));
   const offsetCache = new Map<string, ReturnType<typeof approximateTrimmedOffsetSurface>>();
+  const ssiInvertedSourceIds = new Set<string>();
+  const ssiInvertedSourceNames = new Set<string>();
 
   for (const item of pairQueue) {
     const nameA = item.a.name ?? item.a.id;
@@ -392,10 +596,21 @@ export function pruneLocalOffsetSelfIntersections(
       try {
         const offA = getCachedOffsetSurface(body, thicknessMM, offsetCache, item.a);
         const offB = getCachedOffsetSurface(body, thicknessMM, offsetCache, item.b);
-        const invA = offA.trimLoops.some(l => detectLoopInversion(l.uvPoints)) || offA.folded;
-        const invB = offB.trimLoops.some(l => detectLoopInversion(l.uvPoints)) || offB.folded;
+        const invA = offA.trimLoops.some(l =>
+          detectLoopInversion(l.uvPoints, loopById.get(l.loopId)?.kind ?? 'outer', item.a.sense),
+        ) || offA.folded;
+        const invB = offB.trimLoops.some(l =>
+          detectLoopInversion(l.uvPoints, loopById.get(l.loopId)?.kind ?? 'outer', item.b.sense),
+        ) || offB.folded;
         const inverted = invA || invB;
-        if (inverted) invertedLoopsPruned += 1;
+        if (invA) {
+          ssiInvertedSourceIds.add(item.a.id);
+          ssiInvertedSourceNames.add(nameA);
+        }
+        if (invB) {
+          ssiInvertedSourceIds.add(item.b.id);
+          ssiInvertedSourceNames.add(nameB);
+        }
         const ssi = intersectOffsetFacePair(offA.surface, offB.surface, { tol });
         ssiChainsComputed += ssi.chains.length;
         if (ssi.maxDeviationMM > maxSsiDeviationMM) maxSsiDeviationMM = ssi.maxDeviationMM;
@@ -424,13 +639,95 @@ export function pruneLocalOffsetSelfIntersections(
     }
   }
 
+  // Audit the actual target B-Rep (or `body` when invoked standalone) for inverted / degenerate trim loops
+  // and map any SSI-flagged folded offset faces to surviving faces so pruning mutates real B-Rep topology.
+  const auditBrep = options.targetBrep ?? body;
+  const brepInversions = auditBrepTrimLoopInversions(auditBrep);
+  const offendingFaceIds = new Set<string>();
+  const offendingFaceNames = new Set<string>();
+
+  for (const inv of brepInversions) {
+    offendingFaceIds.add(inv.faceId);
+    offendingFaceNames.add(inv.faceName);
+  }
+  if (ssiInvertedSourceNames.size > 0) {
+    if (options.targetBrep) {
+      // Also match inner void shell faces that preserve original face names without a `.in.` prefix
+      // (order-independent across `targetBrep.shells` by checking flipped sense vs source face).
+      const srcSenseByName = new Map<string, 'forward' | 'reversed'>();
+      for (const f of body.faces) {
+        const fn = f.name ?? f.id;
+        srcSenseByName.set(fn, f.sense);
+        srcSenseByName.set(fn.replace(/#\d+$/, ''), f.sense);
+      }
+      const isMultiShell = options.targetBrep.shells.length >= 2;
+      for (const tf of options.targetBrep.faces) {
+        const tn = tf.name ?? tf.id;
+        const tBase = tn.replace(/#\d+$/, '');
+        for (const srcName of ssiInvertedSourceNames) {
+          const srcBase = srcName.replace(/#\d+$/, '');
+          const srcSense = srcSenseByName.get(srcName) ?? srcSenseByName.get(srcBase);
+          const sameNameFlippedOnVoid =
+            isMultiShell
+            && srcSense !== undefined
+            && tf.sense !== srcSense
+            && (tn === srcName || tBase === srcBase);
+          if (matchesInnerOffsetFaceName(tn, srcName) || sameNameFlippedOnVoid) {
+            offendingFaceIds.add(tf.id);
+            offendingFaceNames.add(tn);
+          }
+        }
+      }
+    } else {
+      for (const fid of ssiInvertedSourceIds) offendingFaceIds.add(fid);
+      for (const fn of ssiInvertedSourceNames) offendingFaceNames.add(fn);
+    }
+  }
+
+  let repairedBrep: Brep | undefined;
+  let prunedFaceNames: string[] = [];
+  let invertedLoopsPruned = 0;
+  let closedInnerShellVerified = auditBrep.shells.every(s => s.closed);
+
+  if (offendingFaceIds.size > 0) {
+    try {
+      const healed = deleteFacesAndHeal(auditBrep, [...offendingFaceIds], {
+        id: options.id ?? 'prune_offset_self_intersection',
+        expandCoaxial: false,
+      });
+      if (
+        healed.check.valid
+        && healed.brep
+        && checkBrep(healed.brep, { strict: true }).valid
+        && healed.brep.shells.every(s => s.closed)
+        && auditBrepTrimLoopInversions(healed.brep).length === 0
+      ) {
+        const healedVol = brepMassProperties(healed.brep, 1).volume;
+        if (Number.isFinite(healedVol) && healedVol > 1e-12) {
+          repairedBrep = healed.brep;
+          prunedFaceNames = [...healed.removedFaceNames];
+          invertedLoopsPruned = Math.max(prunedFaceNames.length, offendingFaceIds.size);
+          closedInnerShellVerified = true;
+        }
+      }
+    } catch {
+      // Unrecoverable by direct face pruning — surface explicit unverified state below.
+    }
+    if (!repairedBrep) {
+      closedInnerShellVerified = false;
+    }
+  }
+
   return {
     pairsChecked: pairs.length,
     ssiChainsComputed,
     invertedLoopsPruned,
     maxSsiDeviationMM,
-    closedInnerShellVerified: body.shells.every(s => s.closed),
+    closedInnerShellVerified,
     pairs,
+    ...(repairedBrep ? { repairedBrep } : {}),
+    ...(offendingFaceNames.size > 0 ? { invertedFaceNames: [...offendingFaceNames] } : {}),
+    ...(prunedFaceNames.length > 0 ? { prunedFaceNames } : {}),
   };
 }
 
@@ -733,8 +1030,54 @@ export function shellSolidResilient(
   }
 
   const openSet = normalizeOpenSet(options.openFaces);
-  const origVol = brepMassProperties(body, 1).volume;
-  const collapseAnalysis = analyzeCurvatureCollapse(body, t, openSet);
+
+  // Pre-flight trim-loop inversion audit: if the input B-Rep carries inverted/degenerate trim loops,
+  // genuinely prune & heal recoverable local faces before shelling, or refuse with OFFSET_FOLDS.
+  let workBody = body;
+  const prePrunedFaceNames: string[] = [];
+  const inputInversions = auditBrepTrimLoopInversions(body);
+  if (inputInversions.length > 0) {
+    const invIds = [...new Set(inputInversions.map(x => x.faceId))];
+    const invNames = [...new Set(inputInversions.map(x => x.faceName))];
+    let preHealedBrep: Brep | null = null;
+    if (runSsiTrimDiagnostics && invIds.length < body.faces.length) {
+      try {
+        const preHealed = deleteFacesAndHeal(body, invIds, {
+          id: `${id}_preprune`,
+          expandCoaxial: false,
+        });
+        if (
+          preHealed.check.valid
+          && preHealed.brep
+          && checkBrep(preHealed.brep, { strict: true }).valid
+          && preHealed.brep.shells.every(s => s.closed)
+          && auditBrepTrimLoopInversions(preHealed.brep).length === 0
+        ) {
+          preHealedBrep = preHealed.brep;
+          prePrunedFaceNames.push(...preHealed.removedFaceNames);
+        }
+      } catch { /* fall through to structured refusal */ }
+    }
+    if (!preHealedBrep) {
+      throw new BrepError(
+        'GEOMETRY',
+        `[OFFSET_FOLDS] unrecoverable inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')} at t=${t} mm`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'OFFSET_FOLDS',
+          entityIds: invNames,
+          measured: t,
+          unit: 'mm',
+          recoveryHint: 'Repair or defeature inverted/degenerate faces before shelling.',
+        },
+      );
+    }
+    workBody = preHealedBrep;
+  }
+
+  const origVol = brepMassProperties(workBody, 1).volume;
+  const collapseAnalysis = analyzeCurvatureCollapse(workBody, t, openSet);
   if (collapseAnalysis.collapsingFaces.length > 0 && !collapseAnalysis.collapsible) {
     throw new BrepError(
       'INPUT',
@@ -753,7 +1096,7 @@ export function shellSolidResilient(
   // Route 1: Explicit per-face thickness overrides.
   if (perFaceThickness && Object.keys(perFaceThickness).length > 0) {
     try {
-      const res = perFaceShell(body, buildPerFaceWallThicknessMap(body, openSet, t, perFaceThickness), openSet, { id, join });
+      const res = perFaceShell(workBody, buildPerFaceWallThicknessMap(workBody, openSet, t, perFaceThickness), openSet, { id, join });
       if (checkBrep(res.brep, { strict: true }).valid) {
         brep = res.brep;
         routeUsed = 'per-face';
@@ -764,11 +1107,11 @@ export function shellSolidResilient(
   }
 
   // Route 2: Smooth closed/open NURBS/SubD body via exact/fitted offset route.
-  if (!brep && smoothOffsetBody(body, openSet)) {
+  if (!brep && smoothOffsetBody(workBody, openSet)) {
     try {
       const made = openSet.size > 0
-        ? offsetShell(body, t, openSet, id).shell
-        : withCavities(body, offsetCavity(body, t, id).cavity, { family: 'shell', id });
+        ? offsetShell(workBody, t, openSet, id).shell
+        : withCavities(workBody, offsetCavity(workBody, t, id).cavity, { family: 'shell', id });
       if (checkBrep(made, { strict: true }).valid) {
         brep = attachOperationLineage(made, [body], id, 'shell');
         routeUsed = 'smooth-offset';
@@ -782,7 +1125,7 @@ export function shellSolidResilient(
   const hasSliver = collapseSliverFillets && collapseAnalysis.sliverFaces.length > 0;
   if (!brep && !hasSliver) {
     try {
-      const candidate = generalShell(body, t, openSet, id, join);
+      const candidate = generalShell(workBody, t, openSet, id, join);
       if (checkBrep(candidate, { strict: true }).valid) {
         brep = candidate;
         routeUsed = 'general';
@@ -801,7 +1144,7 @@ export function shellSolidResilient(
         for (const sf of collapseAnalysis.sliverFaces) {
           overrides[sf.faceName] = sf.minInwardCurvatureRadiusMM + 1e-6;
         }
-        const res = perFaceShell(body, buildPerFaceWallThicknessMap(body, openSet, t, overrides), openSet, { id, join });
+        const res = perFaceShell(workBody, buildPerFaceWallThicknessMap(workBody, openSet, t, overrides), openSet, { id, join });
         if (checkBrep(res.brep, { strict: true }).valid) {
           brep = res.brep;
           routeUsed = 'sliver-collapse';
@@ -813,7 +1156,7 @@ export function shellSolidResilient(
     // 4b: Try healing/removing the collapsing sliver fillet faces first and shelling the healed solid.
     if (!brep && collapseAnalysis.sliverFaces.length > 0) {
       try {
-        const healed = deleteFacesAndHeal(body, collapseAnalysis.sliverFaces.map(f => f.faceId));
+        const healed = deleteFacesAndHeal(workBody, collapseAnalysis.sliverFaces.map(f => f.faceId));
         if (healed.check.valid && healed.brep) {
           const candidate = generalShell(healed.brep, t, openSet, id, join);
           if (checkBrep(candidate, { strict: true }).valid) {
@@ -830,7 +1173,7 @@ export function shellSolidResilient(
       const maxSliverR = Math.max(...collapseAnalysis.sliverFaces.map(f => f.minInwardCurvatureRadiusMM));
       if (maxSliverR - t > 0 && maxSliverR - t <= SLIVER_BAND_MM) {
         try {
-          const candidate = generalShell(body, maxSliverR + 1e-6, openSet, id, join);
+          const candidate = generalShell(workBody, maxSliverR + 1e-6, openSet, id, join);
           if (checkBrep(candidate, { strict: true }).valid) {
             brep = candidate;
             routeUsed = 'sliver-collapse';
@@ -846,7 +1189,7 @@ export function shellSolidResilient(
   // arbitrary-pose prisms, and convex polyhedra with exact meridian/plane reintersection).
   if (!brep && !hasSliver) {
     try {
-      const res = perFaceShell(body, buildPerFaceWallThicknessMap(body, openSet, t, {}), openSet, { id, join });
+      const res = perFaceShell(workBody, buildPerFaceWallThicknessMap(workBody, openSet, t, {}), openSet, { id, join });
       if (checkBrep(res.brep, { strict: true }).valid) {
         brep = attachOperationLineage(res.brep, [body], id, 'shell');
         routeUsed = 'per-face';
@@ -859,7 +1202,7 @@ export function shellSolidResilient(
   // Route 6: Mixed smooth-region + bounding-plane shell (domes, fillets on curved bodies, lofted shells).
   if (!brep) {
     try {
-      const reg = regionShellWithReport(body, t, openSet, id);
+      const reg = regionShellWithReport(workBody, t, openSet, id);
       if (checkBrep(reg.brep, { strict: true }).valid) {
         brep = attachOperationLineage(reg.brep, [body], id, 'shell');
         routeUsed = 'region-shell';
@@ -869,10 +1212,10 @@ export function shellSolidResilient(
     }
   }
 
-  // Route 6: 2D-curved prismatic section erosion (ellipses, splines, equation curves, dense biarcs, open curved walls).
+  // Route 7: 2D-curved prismatic section erosion (ellipses, splines, equation curves, dense biarcs, open curved walls).
   if (!brep) {
     try {
-      const prismShell = tryPrismaticSectionErodeShell(body, t, openSet, id);
+      const prismShell = tryPrismaticSectionErodeShell(workBody, t, openSet, id);
       if (prismShell) {
         brep = prismShell;
         routeUsed = 'prismatic-section-erode';
@@ -890,22 +1233,115 @@ export function shellSolidResilient(
     );
   }
 
+  let selfIntersectionReport: LocalSelfIntersectionReport;
+  if (runSsiTrimDiagnostics) {
+    selfIntersectionReport = pruneLocalOffsetSelfIntersections(workBody, t, openSet, {
+      targetBrep: brep,
+      id: `${id}_prune`,
+    });
+    if (selfIntersectionReport.repairedBrep) {
+      brep = attachOperationLineage(selfIntersectionReport.repairedBrep, [body], id, 'shell');
+    } else if (
+      (selfIntersectionReport.invertedFaceNames?.length ?? 0) > 0
+      && !selfIntersectionReport.closedInnerShellVerified
+    ) {
+      const unrepaired = selfIntersectionReport.invertedFaceNames!;
+      let recovered: Brep | null = null;
+      try {
+        const sourceFaceIds = workBody.faces
+          .filter(f => {
+            const fn = f.name ?? f.id;
+            return unrepaired.some(u => u === fn || u === f.id || matchesInnerOffsetFaceName(u, fn));
+          })
+          .map(f => f.id);
+        if (sourceFaceIds.length > 0 && sourceFaceIds.length < workBody.faces.length) {
+          const preHealed = deleteFacesAndHeal(workBody, sourceFaceIds, {
+            id: `${id}_preprune`,
+            expandCoaxial: false,
+          });
+          if (preHealed.check.valid && preHealed.brep) {
+            const reShelled = generalShell(preHealed.brep, t, openSet, id, join);
+            if (
+              checkBrep(reShelled, { strict: true }).valid
+              && reShelled.shells.every(s => s.closed)
+              && auditBrepTrimLoopInversions(reShelled).length === 0
+            ) {
+              const reVol = brepMassProperties(reShelled, 1).volume;
+              if (Number.isFinite(reVol) && reVol > 1e-12 && reVol < origVol) {
+                recovered = attachOperationLineage(reShelled, [body], id, 'shell');
+              }
+            }
+          }
+        }
+      } catch { /* fall through to explicit structured refusal */ }
+
+      if (recovered) {
+        brep = recovered;
+        selfIntersectionReport = {
+          ...selfIntersectionReport,
+          repairedBrep: recovered,
+          prunedFaceNames: [...prePrunedFaceNames, ...unrepaired],
+          invertedLoopsPruned: prePrunedFaceNames.length + unrepaired.length,
+          closedInnerShellVerified: true,
+        };
+      } else {
+        throw new BrepError(
+          'GEOMETRY',
+          `[OFFSET_FOLDS] unrecoverable inverted or degenerate offset trim loop(s) on face(s): ${unrepaired.join(', ')} at t=${t} mm`,
+          undefined,
+          undefined,
+          {
+            diagnosticCode: 'OFFSET_FOLDS',
+            entityIds: unrepaired,
+            measured: t,
+            unit: 'mm',
+            recoveryHint: 'Reduce wall thickness or defeature high-curvature / inverted faces before shelling.',
+          },
+        );
+      }
+    }
+    if (prePrunedFaceNames.length > 0) {
+      const combinedPruned = [...new Set([...prePrunedFaceNames, ...(selfIntersectionReport.prunedFaceNames ?? [])])];
+      const combinedInverted = [...new Set([...prePrunedFaceNames, ...(selfIntersectionReport.invertedFaceNames ?? [])])];
+      selfIntersectionReport = {
+        ...selfIntersectionReport,
+        repairedBrep: brep,
+        invertedFaceNames: combinedInverted,
+        prunedFaceNames: combinedPruned,
+        invertedLoopsPruned: Math.max(selfIntersectionReport.invertedLoopsPruned, combinedPruned.length),
+      };
+    }
+  } else {
+    const brepInversions = auditBrepTrimLoopInversions(brep);
+    if (brepInversions.length > 0) {
+      const invNames = [...new Set(brepInversions.map(x => x.faceName))];
+      throw new BrepError(
+        'GEOMETRY',
+        `[OFFSET_FOLDS] resulting shell contains inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')}`,
+        undefined,
+        undefined,
+        {
+          diagnosticCode: 'OFFSET_FOLDS',
+          entityIds: invNames,
+          measured: t,
+          unit: 'mm',
+          recoveryHint: 'Enable runSsiTrimDiagnostics or reduce wall thickness to avoid inverted offset trim loops.',
+        },
+      );
+    }
+    selfIntersectionReport = {
+      pairsChecked: 0,
+      ssiChainsComputed: 0,
+      invertedLoopsPruned: 0,
+      maxSsiDeviationMM: 0,
+      closedInnerShellVerified: brep.shells.every(s => s.closed),
+      pairs: [],
+    };
+  }
+
   const check = checkBrep(brep, { strict: true });
   const shelledVol = brepMassProperties(brep, 1).volume;
   const innerShellClosed = brep.shells.every(s => s.closed);
-  const selfIntersectionReport = runSsiTrimDiagnostics
-    ? {
-        ...pruneLocalOffsetSelfIntersections(body, t, openSet),
-        closedInnerShellVerified: innerShellClosed,
-      }
-    : {
-        pairsChecked: 0,
-        ssiChainsComputed: 0,
-        invertedLoopsPruned: 0,
-        maxSsiDeviationMM: 0,
-        closedInnerShellVerified: innerShellClosed,
-        pairs: [],
-      };
 
   return {
     brep,
