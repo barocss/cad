@@ -82,6 +82,16 @@ import {
   loadCadPluginFromSpecifier,
   parsePluginSpecifiersFromEnv,
 } from './mcp-plugins.ts';
+import {
+  compactMcpPayload,
+  filterToolsForExposure,
+  isHiddenEntryName,
+  resolveScopedFilePath,
+  validateToolArguments,
+  type McpFileScopePolicy,
+  type McpParamCheckMode,
+  type McpToolExposureTier,
+} from './mcpHardening.ts';
 
 export interface McpOptions {
   structured?: boolean;
@@ -96,6 +106,16 @@ export interface McpOptions {
   plugins?: readonly DefinedCadPlugin[];
   /** Whether to also load specifiers from `BAROCSS_CAD_PLUGINS` env var (default `true`). */
   loadEnvPlugins?: boolean;
+  /** Tool catalog exposure tier (`'core'` default exposes 10 essential tools + plugins; `'full'` exposes all built-ins, `#3606`). */
+  toolExposure?: McpToolExposureTier;
+  /** Emit compacted JSON summaries for snapshot/body/sketch outputs (`--compact`, `#3606`). */
+  compact?: boolean;
+  /** Parameter schema validation mode (`'off' | 'warn' | 'strict'`, default `'warn'`, `#3606`). */
+  paramCheck?: McpParamCheckMode;
+  /** Explicit allowlisted directories for file reads/writes/exports (`--allow-dir`, `#3606`). Defaults to `[workspaceDir]` when `workspaceDir` is passed. */
+  allowedDirs?: readonly string[];
+  /** Reject hidden path segments (`.env`, `.git`, etc., default `true`, `#3606`). */
+  denyHidden?: boolean;
 }
 
 export interface McpStepLogEntry {
@@ -130,6 +150,11 @@ interface McpSession {
   bridgeUrl: string | null;
   chatState: ChatState;
   localPlugins: Map<string, DefinedCadPlugin>;
+  toolExposure: McpToolExposureTier;
+  compact: boolean;
+  paramCheck: McpParamCheckMode;
+  fileScope: McpFileScopePolicy;
+  inBatch: boolean;
 }
 
 const SUPPORTED_VERSIONS = new Set(['2025-03-26', '2024-11-05']);
@@ -228,7 +253,7 @@ function commitSessionDoc(
   const revision = revisionOf(doc);
   const digest = digestOf(doc);
   const targetPath = options.docPath !== undefined ? options.docPath : session.docPath;
-  const shouldPersist = options.persist !== false;
+  const shouldPersist = options.persist !== false && !session.inBatch;
   const saved = targetPath && shouldPersist ? saveBcadDocument(targetPath, doc) : undefined;
   const nextPath = saved ? saved.path : targetPath;
 
@@ -426,9 +451,14 @@ function toOutcomeRefusal(
   return Object.keys(details).length > 0 ? { ...base, details } : base;
 }
 
+function scopePath(session: McpSession, rawPath: string): string {
+  return resolveScopedFilePath(rawPath, session.fileScope, session.workspaceDir);
+}
+
 async function resolveTargetDoc(session: McpSession, pathArg: unknown): Promise<{ doc: StudioDoc; path?: string }> {
   if (typeof pathArg === 'string' && pathArg.length > 0) {
-    const loaded = await loadBcadDocument(pathArg);
+    const safePath = scopePath(session, pathArg);
+    const loaded = await loadBcadDocument(safePath);
     if (!loaded.ok) throw new CliRefusalError(loaded.refusal);
     return { doc: loaded.doc, path: loaded.path };
   }
@@ -449,7 +479,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'VALUE', message: 'doc_create `path` must be a string.' });
         }
         const doc = emptyDoc();
-        const pathArg = typeof args.path === 'string' && args.path.trim() ? resolve(args.path) : null;
+        const pathArg = typeof args.path === 'string' && args.path.trim() ? scopePath(session, args.path) : null;
         if (pathArg && existsSync(pathArg) && args.overwrite !== true) {
           return toolRefusal({
             code: 'FILE_EXISTS',
@@ -477,7 +507,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (typeof args.path !== 'string' || !args.path.trim()) {
           return toolRefusal({ code: 'VALUE', message: 'doc_open requires a non-empty file path.' });
         }
-        const loaded = await loadBcadDocument(args.path);
+        const safeOpenPath = scopePath(session, args.path);
+        const loaded = await loadBcadDocument(safeOpenPath);
         if (!loaded.ok) return toolRefusal(loaded.refusal);
         const units = loaded.doc.units ?? 'mm';
         const featureCount = loaded.doc.nodes.length;
@@ -507,12 +538,23 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (args.path !== undefined && args.path !== null && typeof args.path !== 'string') {
           return toolRefusal({ code: 'VALUE', message: 'doc_save `path` must be a string.' });
         }
-        const dest = typeof args.path === 'string' && args.path.trim() ? args.path : session.docPath;
-        if (!dest) {
+        const rawDest = typeof args.path === 'string' && args.path.trim() ? args.path : session.docPath;
+        if (!rawDest) {
           return toolRefusal({ code: 'NO_PATH', message: 'No destination path specified and no session document path is bound.' });
         }
+        const dest = scopePath(session, rawDest);
         const revision = revisionOf(session.doc);
         const digest = digestOf(session.doc);
+        if (session.inBatch) {
+          session.docPath = dest;
+          return toolOk({
+            ok: true,
+            path: dest,
+            deferredUntilBatchCommit: true,
+            revision,
+            digest,
+          });
+        }
         const saved = await saveBcadDocumentSafe(dest, session.doc);
         session.docPath = saved.path;
         return toolOk({
@@ -716,7 +758,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 
       case 'export_step': {
         const target = await resolveTargetDoc(session, args.path);
-        const outPath = typeof args.out === 'string' && args.out.trim() ? args.out : null;
+        const outPath = typeof args.out === 'string' && args.out.trim() ? scopePath(session, args.out) : null;
         if (outPath) {
           const res = exportDocument(target.doc, {
             format: 'step',
@@ -757,7 +799,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const { readFileSync } = await import('node:fs');
         let stepText: string | null = typeof args.content === 'string' && args.content.trim() ? args.content : null;
         if (!stepText && typeof args.path === 'string' && args.path.trim()) {
-          const abs = resolve(args.path);
+          const abs = scopePath(session, args.path);
           if (!existsSync(abs)) {
             return toolRefusal({ code: 'DOCUMENT_NOT_FOUND', message: `STEP file does not exist: ${args.path}` });
           }
@@ -787,7 +829,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 
       case 'export_stl': {
         const target = await resolveTargetDoc(session, args.path);
-        const outPath = typeof args.out === 'string' && args.out.trim() ? args.out : null;
+        const outPath = typeof args.out === 'string' && args.out.trim() ? scopePath(session, args.out) : null;
         if (outPath) {
           const res = exportDocument(target.doc, {
             format: 'stl',
@@ -836,10 +878,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'VALUE', message: 'export_asset requires non-empty `out` path.' });
         }
         const target = await resolveTargetDoc(session, args.path);
+        const safeOut = scopePath(session, args.out);
         const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
         const res = exportDocument(target.doc, {
           format: args.format as ExportFormat,
-          out: args.out,
+          out: safeOut,
           ...(typeof args.body === 'string' ? { body: args.body } : {}),
           ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
           ...(typeof args.name === 'string' ? { name: args.name } : {}),
@@ -865,10 +908,11 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal({ code: 'VALUE', message: 'export_drawing orientation must be "landscape" or "portrait".' });
         }
         const target = await resolveTargetDoc(session, args.path);
+        const safeDrawingOut = scopePath(session, args.out);
         const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
         const res = exportDocument(target.doc, {
           format: args.format as DrawingExportFormat,
-          out: args.out,
+          out: safeDrawingOut,
           ...(typeof args.body === 'string' ? { body: args.body } : {}),
           ...(typeof args.name === 'string' ? { name: args.name } : {}),
           ...(typeof args.view === 'string' && isValidDrawingView(args.view) ? { view: args.view } : {}),
@@ -910,8 +954,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         }
         let savedPath: string | null = null;
         if (typeof args.out === 'string' && args.out.trim()) {
+          const safePngOut = scopePath(session, args.out);
           const pngBytes = Buffer.from(rendered.image, 'base64');
-          savedPath = writeAtomicBytes(args.out, pngBytes).path;
+          savedPath = writeAtomicBytes(safePngOut, pngBytes).path;
         }
         return toolOk({
           ok: true,
@@ -938,7 +983,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         });
         let savedPath: string | null = null;
         if (typeof args.out === 'string' && args.out.trim()) {
-          savedPath = writeAtomicBytes(args.out, res.text).path;
+          const safeScriptOut = scopePath(session, args.out);
+          savedPath = writeAtomicBytes(safeScriptOut, res.text).path;
         }
         return toolOk({
           ok: true,
@@ -958,7 +1004,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         } else if (isRecord(args.source)) {
           scriptInput = args.source as unknown as TimelineScriptDocument;
         } else if (typeof args.path === 'string' && args.path.trim()) {
-          const absScript = resolve(args.path);
+          const absScript = scopePath(session, args.path);
           if (!existsSync(absScript)) {
             return toolRefusal({ code: 'SCRIPT_NOT_FOUND', message: `Script file not found: ${absScript}` });
           }
@@ -969,7 +1015,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 
         let baseDoc: StudioDoc = emptyDoc();
         if (typeof args.basePath === 'string' && args.basePath.trim()) {
-          const loadedBase = await loadBcadDocument(args.basePath);
+          const safeBasePath = scopePath(session, args.basePath);
+          const loadedBase = await loadBcadDocument(safeBasePath);
           if (!loadedBase.ok) return toolRefusal(loadedBase.refusal);
           baseDoc = loadedBase.doc;
         }
@@ -990,7 +1037,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         let savedPath: string | null = null;
         if (!dryRun) {
           if (typeof args.savePath === 'string' && args.savePath.trim()) {
-            const saved = await saveBcadDocumentSafe(args.savePath, replayed.doc);
+            const safeReplaySave = scopePath(session, args.savePath);
+            const saved = await saveBcadDocumentSafe(safeReplaySave, replayed.doc);
             savedPath = saved.path;
             commitSessionDoc(session, replayed.doc, { bodies: replayed.state.bodies, docPath: saved.path, persist: false });
           } else {
@@ -1023,7 +1071,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
 
         let referenceBytes: Uint8Array;
         if (typeof args.referencePath === 'string' && args.referencePath.trim()) {
-          const absRef = resolve(args.referencePath);
+          const absRef = scopePath(session, args.referencePath);
           if (!existsSync(absRef)) {
             return toolRefusal({ code: 'IMAGE_NOT_FOUND', message: `Reference image not found: ${absRef}`, details: { path: absRef } });
           }
@@ -1121,18 +1169,20 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(segmentationMode ? { segmentationMode } : {}),
           ...(backgroundColor ? { backgroundColor } : {}),
           ...(mask !== undefined ? { mask } : {}),
-          ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: args.diffOut } : {}),
+          ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: scopePath(session, args.diffOut) } : {}),
           ...(typeof args.includeDiffImage === 'boolean' ? { includeDiffImage: args.includeDiffImage } : {}),
         });
         return toolOk(report as unknown as Record<string, unknown>);
       }
 
       case 'workspace_list': {
-        const dirArg = typeof args.dir === 'string' && args.dir.trim() ? resolve(args.dir.trim()) : null;
-        const targetDir = dirArg ?? session.workspaceDir ?? (session.docPath ? dirname(session.docPath) : null);
+        const dirArg = typeof args.dir === 'string' && args.dir.trim() ? scopePath(session, args.dir.trim()) : null;
+        const rawTargetDir = dirArg ?? session.workspaceDir ?? (session.docPath ? dirname(session.docPath) : null);
+        const targetDir = rawTargetDir ? scopePath(session, rawTargetDir) : null;
         const files: Array<{ name: string; path: string; sizeBytes: number; mtimeMs: number; active: boolean }> = [];
         if (targetDir && existsSync(targetDir)) {
           for (const entry of readdirSync(targetDir)) {
+            if (isHiddenEntryName(entry)) continue;
             if (!entry.toLowerCase().endsWith('.bcad')) continue;
             const full = join(targetDir, entry);
             try {
@@ -1521,6 +1571,190 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         });
       }
 
+      case 'batch': {
+        if (session.inBatch) {
+          return toolRefusal({
+            code: 'NESTED_BATCH_REFUSED',
+            message: 'Nested `batch` tool calls are not allowed.',
+          });
+        }
+        if (!Array.isArray(args.steps) || args.steps.length === 0) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: '`batch` requires a non-empty `steps` array.',
+          });
+        }
+        if (args.steps.length > 64) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: '`batch` supports at most 64 steps per atomic transaction.',
+          });
+        }
+        const revRefusal = checkExpectedRevision(session.doc, args.expectedRevision, 'COMMAND');
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const prevDoc = structuredClone(session.doc);
+        const prevDocPath = session.docPath;
+        const prevChatState = makeChatState(prevDoc, [...session.chatState.bodies]);
+        const revisionBefore = revisionOf(prevDoc);
+        const stepResults: Array<Record<string, unknown>> = [];
+
+        session.inBatch = true;
+        try {
+          for (let i = 0; i < args.steps.length; i++) {
+            const rawStep = args.steps[i];
+            if (!isRecord(rawStep) || typeof rawStep.tool !== 'string' || !rawStep.tool.trim()) {
+              throw new CliRefusalError({
+                code: 'VALUE',
+                message: `batch step[${i}] must be an object with a non-empty string "tool".`,
+                details: { failedStepIndex: i },
+              });
+            }
+            const stepTool = rawStep.tool.trim();
+            const stepId = typeof rawStep.id === 'string' ? rawStep.id : undefined;
+            if (stepTool === 'batch') {
+              throw new CliRefusalError({
+                code: 'NESTED_BATCH_REFUSED',
+                message: `batch step[${i}] cannot invoke nested "batch".`,
+                details: { failedStepIndex: i },
+              });
+            }
+            const stepArgs = isRecord(rawStep.arguments) ? rawStep.arguments : {};
+            const stepSpec = STRUCTURED_MCP_TOOLS.find(t => t.name === stepTool);
+            const paramValidation = validateToolArguments(
+              stepTool,
+              stepSpec?.inputSchema,
+              stepArgs,
+              session.paramCheck,
+            );
+            if (!paramValidation.ok) {
+              session.doc = prevDoc;
+              session.docPath = prevDocPath;
+              session.chatState = prevChatState;
+              const structuredFail = {
+                ok: false,
+                committed: false,
+                rolledBack: true,
+                totalSteps: args.steps.length,
+                completedCount: i,
+                failedStepIndex: i,
+                ...(stepId ? { failedStepId: stepId } : {}),
+                failedTool: stepTool,
+                revisionBefore,
+                revisionAfter: revisionBefore,
+                steps: stepResults,
+                refusal: {
+                  code: 'BATCH_ROLLED_BACK',
+                  message: `Batch rolled back at step[${i}] ("${stepTool}"): ${paramValidation.warnings[0] ?? 'invalid parameters'}`,
+                  details: {
+                    failedStepIndex: i,
+                    failedTool: stepTool,
+                    issues: paramValidation.issues,
+                  },
+                },
+              };
+              return {
+                content: [{ type: 'text', text: JSON.stringify(structuredFail) }],
+                structuredContent: structuredFail,
+                isError: true,
+              };
+            }
+
+            const res = await handleToolCall(session, stepTool, stepArgs);
+            if (res.isError) {
+              // Full atomic rollback: restore exact pre-batch session doc, path, and chat state
+              session.doc = prevDoc;
+              session.docPath = prevDocPath;
+              session.chatState = prevChatState;
+              const failedPayload = res.structuredContent as { refusal?: CliRefusal } | undefined;
+              const causeMessage = failedPayload?.refusal?.message ?? `Step "${stepTool}" returned an error.`;
+              const structuredFail = {
+                ok: false,
+                committed: false,
+                rolledBack: true,
+                totalSteps: args.steps.length,
+                completedCount: i,
+                failedStepIndex: i,
+                ...(stepId ? { failedStepId: stepId } : {}),
+                failedTool: stepTool,
+                revisionBefore,
+                revisionAfter: revisionBefore,
+                steps: stepResults,
+                refusal: {
+                  code: 'BATCH_ROLLED_BACK',
+                  message: `Batch rolled back at step[${i}] ("${stepTool}"): ${causeMessage}`,
+                  details: {
+                    failedStepIndex: i,
+                    failedTool: stepTool,
+                    cause: failedPayload?.refusal ?? null,
+                  },
+                },
+              };
+              return {
+                content: [{ type: 'text', text: JSON.stringify(structuredFail) }],
+                structuredContent: structuredFail,
+                isError: true,
+              };
+            }
+            stepResults.push({
+              index: i,
+              ...(stepId ? { id: stepId } : {}),
+              tool: stepTool,
+              ok: true,
+              result: res.structuredContent,
+            });
+          }
+        } catch (batchErr) {
+          session.doc = prevDoc;
+          session.docPath = prevDocPath;
+          session.chatState = prevChatState;
+          const cause = toCliRefusal(batchErr, 'BATCH_STEP_ERROR');
+          const structuredFail = {
+            ok: false,
+            committed: false,
+            rolledBack: true,
+            totalSteps: args.steps.length,
+            completedCount: stepResults.length,
+            failedStepIndex: stepResults.length,
+            failedTool: null,
+            revisionBefore,
+            revisionAfter: revisionBefore,
+            steps: stepResults,
+            refusal: {
+              code: 'BATCH_ROLLED_BACK',
+              message: `Batch rolled back: ${cause.message}`,
+              details: { cause },
+            },
+          };
+          return {
+            content: [{ type: 'text', text: JSON.stringify(structuredFail) }],
+            structuredContent: structuredFail,
+            isError: true,
+          };
+        } finally {
+          session.inBatch = false;
+        }
+
+        // All steps succeeded -> persist atomically once if a document path is bound
+        const finalCommitted = commitSessionDoc(session, session.doc, {
+          docPath: session.docPath,
+          persist: Boolean(session.docPath),
+        });
+        return toolOk({
+          ok: true,
+          committed: true,
+          rolledBack: false,
+          totalSteps: args.steps.length,
+          completedCount: stepResults.length,
+          failedStepIndex: null,
+          failedTool: null,
+          revisionBefore,
+          revisionAfter: finalCommitted.revision,
+          ...(finalCommitted.saved ? { saved: finalCommitted.saved } : {}),
+          steps: stepResults,
+        });
+      }
+
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
         if (pluginRes) return pluginRes;
@@ -1564,8 +1798,23 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     appendFileSync(stepLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
   };
 
+  const toolExposure: McpToolExposureTier = options.toolExposure ?? 'core';
+  const compact = options.compact === true;
+  const paramCheck: McpParamCheckMode = options.paramCheck ?? 'warn';
+  const explicitAllowedDirs = (options.allowedDirs ?? []).map(d => resolve(d));
+  const scopedDirs =
+    explicitAllowedDirs.length > 0
+      ? Array.from(new Set([...explicitAllowedDirs, ...(options.workspaceDir ? [resolve(options.workspaceDir)] : [])]))
+      : options.workspaceDir
+        ? [resolve(options.workspaceDir)]
+        : [];
+  const fileScope: McpFileScopePolicy = {
+    ...(scopedDirs.length > 0 ? { allowedDirs: scopedDirs } : {}),
+    denyHidden: options.denyHidden ?? true,
+  };
+
   if (options.docPath) {
-    const abs = resolve(options.docPath);
+    const abs = resolveScopedFilePath(options.docPath, fileScope, workspaceDir);
     docPath = abs;
     if (existsSync(abs)) {
       const loaded = await loadBcadDocument(abs);
@@ -1586,6 +1835,11 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     bridgeUrl,
     chatState: makeChatState(doc, ev.ok ? ev.bodies : []),
     localPlugins,
+    toolExposure,
+    compact,
+    paramCheck,
+    fileScope,
+    inBatch: false,
   };
 
   const pluginDisposers: Array<() => void> = [];
@@ -1663,6 +1917,10 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
 
       case 'tools/list': {
         if (isNotification) return null;
+        const requestedTier = req.params?.tier;
+        const activeTier: McpToolExposureTier =
+          requestedTier === 'core' || requestedTier === 'full' ? requestedTier : session.toolExposure;
+        const exposedBuiltins = filterToolsForExposure(STRUCTURED_MCP_TOOLS, activeTier);
         const pluginTools = discoverPluginMcpTools(builtinToolNames, localPlugins.values()).map((pt) => ({
           name: pt.name,
           title: pt.title,
@@ -1675,7 +1933,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
           id,
           result: {
             tools: [
-              ...STRUCTURED_MCP_TOOLS.map(t => ({
+              ...exposedBuiltins.map(t => ({
                 name: t.name,
                 title: t.title,
                 description: t.description,
@@ -1702,7 +1960,50 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
             : {};
         const revBefore = revisionOf(session.doc);
         const startMs = performance.now();
-        const callResult = await handleToolCall(session, toolName, rawArgs);
+
+        // Parameter validation (`--param-check off|warn|strict`, `#3606`)
+        const builtinSpec = STRUCTURED_MCP_TOOLS.find(t => t.name === toolName);
+        const pluginSpec = !builtinSpec
+          ? discoverPluginMcpTools(builtinToolNames, localPlugins.values()).find(pt => pt.name === toolName)
+          : undefined;
+        const paramCheckResult = validateToolArguments(
+          toolName,
+          (builtinSpec?.inputSchema ?? pluginSpec?.inputSchema) as Readonly<Record<string, unknown>> | undefined,
+          rawArgs,
+          session.paramCheck,
+        );
+
+        let callResult: Awaited<ReturnType<typeof handleToolCall>>;
+        if (!paramCheckResult.ok) {
+          callResult = toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: paramCheckResult.warnings.join(' '),
+            details: {
+              tool: toolName,
+              mode: session.paramCheck,
+              issues: paramCheckResult.issues,
+            },
+          });
+        } else {
+          callResult = await handleToolCall(session, toolName, rawArgs);
+          if (callResult.isError !== true) {
+            let finalStructured = callResult.structuredContent as Record<string, unknown>;
+            if (paramCheckResult.warnings.length > 0) {
+              finalStructured = {
+                ...finalStructured,
+                paramWarnings: [...paramCheckResult.warnings],
+              };
+            }
+            if (session.compact) {
+              finalStructured = compactMcpPayload(finalStructured) as Record<string, unknown>;
+            }
+            callResult = {
+              ...callResult,
+              structuredContent: finalStructured,
+              content: [{ type: 'text', text: JSON.stringify(finalStructured) }],
+            };
+          }
+        }
         const elapsedMs = Number((performance.now() - startMs).toFixed(3));
         const revAfter = revisionOf(session.doc);
         const ok = callResult.isError !== true;

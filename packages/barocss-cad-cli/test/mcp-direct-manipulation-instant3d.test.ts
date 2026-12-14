@@ -20,7 +20,7 @@ async function callTool(
 }
 
 test('#113 MCP exposes move_edge, move_face, resize_cylinder, inspect_entity_provenance, and edit_upstream_feature end-to-end', async () => {
-  const dispatcher = await createMcpDispatcher();
+  const dispatcher = await createMcpDispatcher({ toolExposure: 'full' });
 
   const listed = await dispatcher.handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
   assert.ok(listed && !listed.error);

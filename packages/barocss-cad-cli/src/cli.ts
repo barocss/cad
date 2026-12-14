@@ -57,8 +57,8 @@ Usage:
   barocss-cad run <script.js|script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Evaluate a parametric build script or timeline script headlessly.
 
-  barocss-cad mcp [--structured] [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>] [--step-log <file.jsonl>] [--plugin <path-or-specifier>]...
-      Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call; auto-discovers BAROCSS_CAD_PLUGINS & --plugin tools).
+  barocss-cad mcp [--structured] [--tools core|full] [--compact] [--param-check off|warn|strict] [--allow-dir <dir>]... [--doc <file.bcad>] [--workspace <dir>] [--bridge-url <url>] [--step-log <file.jsonl>] [--plugin <path-or-specifier>]...
+      Run stdio JSON-RPC 2.0 MCP server (initialize, tools/list, tools/call; default --tools core exposes 10 core tools + discovered --plugin tools).
 
   barocss-cad mcp --print-config [--client claude|codex|cursor|all] [--command <bin>] [--doc <file.bcad>] [--workspace <dir>]
       Print ready-to-paste MCP client configuration snippets for Claude Code, Cursor, and OpenAI Codex.
@@ -486,10 +486,28 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
     const structured = rest.includes('--structured') || true;
     const pluginSpecifiers = getFlagValues(rest, ['--plugin']);
+    const allowedDirs = getFlagValues(rest, ['--allow-dir']);
+    const compact = rest.includes('--compact');
+    const toolsRaw = rest.includes('--all-tools')
+      ? 'full'
+      : (getFlagValue(rest, ['--tools']) ?? 'core').toLowerCase();
+    if (toolsRaw !== 'core' && toolsRaw !== 'full') {
+      writeErr(`Unsupported --tools "${toolsRaw}". Expected core or full.`);
+      return 2;
+    }
+    const paramCheckRaw = (getFlagValue(rest, ['--param-check']) ?? 'warn').toLowerCase();
+    if (paramCheckRaw !== 'off' && paramCheckRaw !== 'warn' && paramCheckRaw !== 'strict') {
+      writeErr(`Unsupported --param-check "${paramCheckRaw}". Expected off, warn, or strict.`);
+      return 2;
+    }
     return serveStructuredMcp({
       structured,
+      toolExposure: toolsRaw,
+      compact,
+      paramCheck: paramCheckRaw,
       ...(docPath ? { docPath } : {}),
       ...(workspaceDir ? { workspaceDir } : {}),
+      ...(allowedDirs.length > 0 ? { allowedDirs } : {}),
       ...(bridgeUrl ? { bridgeUrl } : {}),
       ...(stepLogPath ? { stepLogPath } : {}),
       ...(pluginSpecifiers.length > 0 ? { pluginSpecifiers } : {}),
