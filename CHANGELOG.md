@@ -4,6 +4,26 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.9] - 2026-12-14
+
+### Highlights — Sketch Graph Ops & Lossless Migration, Unified `CadCommandRegistry`, Mesh-to-B-Rep `53/53` Oracle, V-E-F-B Agent Actions, Async Render Jobs & `view_pick` `TopoKey v2` Ray Picking
+- **Persistent Async Render Jobs, `view_pick` `TopoKey v2` Ray Picking & Visual Verification Loop (`@barocss/cad-model` & `@barocss/cad-cli`, #3605, PR #3633)**:
+  - Adds cross-session persistent async render jobs (`startRenderJob`, `getRenderJobStatus`, `cancelRenderJob`, `exportRenderJobPng`) with deterministic GPU-free CPU fallback rasterization and atomic `O_EXCL` PNG export, plus exact 3D ray picking (`pickViewRay`) returning analytic face normals and `TopoKey v2` signatures (`render_job_*` & `view_pick` exposed in MCP `full` tier; `core` 10-tool token budget preserved).
+- **Lossless Legacy Loop Sketch → Sketch Graph Migration (`@barocss/cad-model`, #3556, PR #3632)**:
+  - Adds `migrateLegacySketchToGraph`, `openSketchForEditing`, and `revertSketchGraphMigration` for `schemaVersion: 1 → 2` lossless analytic conversion (`Rectangle`, `Circle`, `Slot`, `Polygon`, `2-Vertex Curved Loop`, `Holed Multi-Loop`, `Arc`, `Cubic Bézier`, `Construction`) with automatic Green's theorem area & strict B-Rep extrude volume equivalence gating (`maxRelError <= 1e-4`), Paint Bucket `selectedRegionIds` reconciliation, and bit-exact snapshot revert.
+- **Unified `CadCommandRegistry` ("Everything is a Command"), JSON Script Runner & Reverse Export (`@barocss/cad-model` & `@barocss/cad-cli`, #3604, PR #3631)**:
+  - Registers 19 core modeling/inspection/export commands with strict `additionalProperties: false` JSON schemas, Levenshtein typo suggestions, atomic JSON script runner (`runCommandScript` / `run-script`), timeline-to-script reverse export (`exportDocumentToCommandScript` / `export-command-script`), and CI-enforced `docs/commands-reference.md` drift check (`pnpm check:commands`).
+- **Typed Sketch Graph Local Operations Diff API & 5-Stage Validation Ladder (`@barocss/cad-model`, #3557, PR #3630)**:
+  - Adds `applySketchGraphOps`, `previewSketchGraphOps`, and `applyApprovedSketchGraphOps` with per-op atomic rollback, 2D GCS constraint solving, exact analytic arc/Bézier segment splitting, Stage 4 strict B-Rep extrude validation, and structured diff/diagnostic receipts.
+- **V-E-F-B Typed Agent Action Primitives, Intent-First Diagnostics & Batch Replay (`@barocss/cad-model` & `@barocss/cad-cli`, #3594, PR #3629)**:
+  - Exposes typed `V-E-F-B` modeling actions with upfront parameter/topology intent diagnostics, deterministic batch replay, and atomic rollback across model and CLI/MCP surfaces.
+- **`mesh.convert` Watertightness/Self-Intersection Preflight, Accuracy Report & `53/53` Closed-Form Analytic Oracle (`@barocss/cad` & `@barocss/cad-model`, #3608, PR #3628)**:
+  - Hardens `meshConvert` / `mesh.convert` with watertightness & self-intersection preflight checks, explicit unrecognized cluster diagnostics, mesh-vs-B-Rep volume/area accuracy reporting, `TopoKey v2` lineage, and 5 closed-form `mesh-convert` oracle cases bringing `pnpm check:oracle` to **53/53 (100.0%)** across 14 categories.
+- **Rollover-Fillet Finite Curved-Seam Reach, Multi-Shell Inner Voids & `BENCHMARKS.md` Baseline (`@barocss/cad`, PR #3627)**:
+  - Adds finite analytic curved-seam reach and closed multi-shell inner void support in `rollover-fillet.ts`, plus fresh `v0.5.8` interactive kernel benchmarks in `packages/barocss-cad/BENCHMARKS.md`.
+- **Plugin SPI v2 Hardening, ReDoS Guards & MCP Schema Deduplication (`@barocss/cad` & `@barocss/cad-cli`, PR #3626)**:
+  - Hardens plugin SPI v2 validation, eliminates regex ReDoS vectors, and deduplicates MCP schema definitions cleanly.
+
 ## [0.5.8] - 2026-12-14
 
 ### Highlights — Delete Face & Heal Generalization, MCP Hardening (`-75.9%` Tokens), P0 TNP 2/3-Hole & `100%` Inverse Validity, Rollover-Fillet & Plugin/CLI Security Hardening
