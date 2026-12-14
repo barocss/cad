@@ -80,13 +80,13 @@ export function computeFrameSpliceBoltCenters(
     rowGauge,
   } = params;
 
-  if (!(length >= 16)) fail('PARAMETER', 'frame-splice length must be at least 16 mm');
-  if (!(width >= 8)) fail('PARAMETER', 'frame-splice width must be at least 8 mm');
-  if (!(chamfer >= 0)) fail('PARAMETER', 'frame-splice chamfer cannot be negative');
+  if (!Number.isFinite(length) || length < 16) fail('PARAMETER', 'frame-splice length must be a finite number at least 16 mm');
+  if (!Number.isFinite(width) || width < 8) fail('PARAMETER', 'frame-splice width must be a finite number at least 8 mm');
+  if (!Number.isFinite(chamfer) || chamfer < 0) fail('PARAMETER', 'frame-splice chamfer must be a finite non-negative number');
   if (chamfer >= Math.min(length, width) / 2 - 0.5) {
     fail('PARAMETER', `frame-splice chamfer (${chamfer} mm) is too large for plate (${length} × ${width} mm)`);
   }
-  if (!(boltDiameter >= 1)) fail('PARAMETER', 'frame-splice boltDiameter must be at least 1 mm');
+  if (!Number.isFinite(boltDiameter) || boltDiameter < 1) fail('PARAMETER', 'frame-splice boltDiameter must be a finite number at least 1 mm');
   if (!Number.isInteger(boltsPerSide) || boltsPerSide < 1 || boltsPerSide > 4) {
     fail('PARAMETER', `frame-splice boltsPerSide must be an integer between 1 and 4 (got ${String(boltsPerSide)})`);
   }
@@ -98,13 +98,13 @@ export function computeFrameSpliceBoltCenters(
   const minLigament = 1.0;
   const minEdge = 1.0;
 
-  if (!(seamSpan >= boltDiameter + minLigament)) {
+  if (!Number.isFinite(seamSpan) || seamSpan < boltDiameter + minLigament) {
     fail('PARAMETER', `frame-splice seamSpan (${seamSpan} mm) must leave at least 1 mm between inner bolt holes (Ø${boltDiameter} mm)`);
   }
-  if (boltsPerSide > 1 && !(boltPitch >= boltDiameter + minLigament)) {
+  if (boltsPerSide > 1 && (!Number.isFinite(boltPitch) || boltPitch < boltDiameter + minLigament)) {
     fail('PARAMETER', `frame-splice boltPitch (${boltPitch} mm) must leave at least 1 mm between adjacent bolt holes (Ø${boltDiameter} mm)`);
   }
-  if (boltRows === 2 && !(rowGauge >= boltDiameter + minLigament)) {
+  if (boltRows === 2 && (!Number.isFinite(rowGauge) || rowGauge < boltDiameter + minLigament)) {
     fail('PARAMETER', `frame-splice rowGauge (${rowGauge} mm) must leave at least 1 mm between bolt rows (Ø${boltDiameter} mm)`);
   }
 
@@ -151,8 +151,12 @@ export function buildFrameSplicePlate(
   fail: EnclosureFail,
 ): Brep {
   const { center, length, width, thickness, chamfer, boltDiameter, angleDeg, embed } = params;
-  if (!(thickness >= 1)) fail('PARAMETER', 'frame-splice thickness must be at least 1 mm');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'frame-splice center must be finite [u, v] coordinates');
+  }
+  if (!Number.isFinite(thickness) || thickness < 1) fail('PARAMETER', 'frame-splice thickness must be a finite number at least 1 mm');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-splice angle must be a finite number');
+  if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-splice embed must be a finite non-negative number');
 
   const boltCenters = computeFrameSpliceBoltCenters(params, fail);
   const r = boltDiameter / 2;

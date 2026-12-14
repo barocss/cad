@@ -97,11 +97,18 @@ export function buildFrameLugSolids(
     embed,
   } = params;
 
-  if (!(width >= 6)) fail('PARAMETER', 'frame-lug width must be at least 6 mm');
-  if (!(height >= 4)) fail('PARAMETER', 'frame-lug height must be at least 4 mm');
-  if (!(thickness >= 1)) fail('PARAMETER', 'frame-lug thickness must be at least 1 mm');
-  if (!(holeDiameter >= 1)) fail('PARAMETER', 'frame-lug holeDiameter must be at least 1 mm');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'frame-lug center must be finite [u, v] coordinates');
+  }
+  if (style !== 'single' && style !== 'clevis') {
+    fail('PARAMETER', `frame-lug style must be single or clevis (got ${String(style)})`);
+  }
+  if (!Number.isFinite(width) || width < 6) fail('PARAMETER', 'frame-lug width must be a finite number at least 6 mm');
+  if (!Number.isFinite(height) || height < 4) fail('PARAMETER', 'frame-lug height must be a finite number at least 4 mm');
+  if (!Number.isFinite(thickness) || thickness < 1) fail('PARAMETER', 'frame-lug thickness must be a finite number at least 1 mm');
+  if (!Number.isFinite(holeDiameter) || holeDiameter < 1) fail('PARAMETER', 'frame-lug holeDiameter must be a finite number at least 1 mm');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'frame-lug angle must be a finite number');
+  if (!Number.isFinite(embed) || embed < 0) fail('PARAMETER', 'frame-lug embed must be a finite non-negative number');
 
   const rTip = width / 2;
   const rHole = holeDiameter / 2;
@@ -111,8 +118,8 @@ export function buildFrameLugSolids(
   if (!(height >= rHole + 1.5)) {
     fail('PARAMETER', `frame-lug height (${height} mm) must exceed pin hole radius (${rHole} mm) by at least 1.5 mm`);
   }
-  if (style === 'clevis' && !(clevisGap >= 2)) {
-    fail('PARAMETER', 'frame-lug clevisGap must be at least 2 mm in clevis style');
+  if (style === 'clevis' && (!Number.isFinite(clevisGap) || clevisGap < 2)) {
+    fail('PARAMETER', 'frame-lug clevisGap must be a finite number at least 2 mm in clevis style');
   }
 
   const angleRad = ((angleDeg * Math.PI) / 180) * frame.vSign;

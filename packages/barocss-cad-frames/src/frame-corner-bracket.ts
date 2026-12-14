@@ -148,6 +148,9 @@ function legHolePositions(
   const usableEnd = legSpan - 3;
   const usableSpan = usableEnd - usableStart;
   const slotFootprint = boltDiameter + slotLength;
+  if (!Number.isFinite(usableSpan) || !Number.isFinite(slotFootprint)) {
+    fail('PARAMETER', `frame-corner-bracket ${legLabel} hole layout overflowed finite bounds`);
+  }
   if (holesPerLeg === 1) {
     if (slotFootprint > usableSpan) {
       fail('PARAMETER', `frame-corner-bracket ${legLabel} (${legSpan} mm) is too short for Ø${boltDiameter} mm bolt + ${slotLength} mm slot`);
@@ -155,7 +158,7 @@ function legHolePositions(
     return [(usableStart + usableEnd) / 2];
   }
   const requiredSpan = 2 * slotFootprint + 3;
-  if (requiredSpan > usableSpan) {
+  if (!Number.isFinite(requiredSpan) || requiredSpan > usableSpan) {
     fail('PARAMETER', `frame-corner-bracket ${legLabel} (${legSpan} mm) cannot fit 2 holes/slots (need at least ${(wallThickness + 6 + requiredSpan).toFixed(1)} mm)`);
   }
   const pitch = (usableSpan - slotFootprint) / 2;
@@ -187,15 +190,28 @@ export function buildFrameCornerBracket(
   if (gussetStyle !== 'twin-side' && gussetStyle !== 'center' && gussetStyle !== 'none') {
     fail('PARAMETER', `frame-corner-bracket gussetStyle must be twin-side, center, or none (got ${String(gussetStyle)})`);
   }
-  if (!(legLength >= 18)) fail('PARAMETER', 'frame-corner-bracket legLength must be at least 18 mm');
-  if (!(legHeight >= 18)) fail('PARAMETER', 'frame-corner-bracket legHeight must be at least 18 mm');
-  if (!(width >= 12)) fail('PARAMETER', 'frame-corner-bracket width must be at least 12 mm');
-  if (!(wallThickness >= 2.5)) fail('PARAMETER', 'frame-corner-bracket wallThickness must be at least 2.5 mm');
+  if (!Number.isFinite(legLength) || legLength < 18) {
+    fail('PARAMETER', 'frame-corner-bracket legLength must be a finite number at least 18 mm');
+  }
+  if (!Number.isFinite(legHeight) || legHeight < 18) {
+    fail('PARAMETER', 'frame-corner-bracket legHeight must be a finite number at least 18 mm');
+  }
+  if (!Number.isFinite(width) || width < 12) {
+    fail('PARAMETER', 'frame-corner-bracket width must be a finite number at least 12 mm');
+  }
+  if (!Number.isFinite(wallThickness) || wallThickness < 2.5) {
+    fail('PARAMETER', 'frame-corner-bracket wallThickness must be a finite number at least 2.5 mm');
+  }
   if (wallThickness > Math.min(legLength, legHeight) * 0.4) {
     fail('PARAMETER', `frame-corner-bracket wallThickness (${wallThickness} mm) is too thick for legs (${legLength} × ${legHeight} mm)`);
   }
+  if (!Number.isFinite(gussetThickness)) {
+    fail('PARAMETER', 'frame-corner-bracket gussetThickness must be a finite number');
+  }
   if (gussetStyle !== 'none') {
-    if (!(gussetThickness >= 2)) fail('PARAMETER', 'frame-corner-bracket gussetThickness must be at least 2 mm when gussets are enabled');
+    if (gussetThickness < 2) {
+      fail('PARAMETER', 'frame-corner-bracket gussetThickness must be at least 2 mm when gussets are enabled');
+    }
     if (gussetStyle === 'twin-side' && gussetThickness * 2 >= width - 4) {
       fail('PARAMETER', `frame-corner-bracket twin-side gussetThickness (2 × ${gussetThickness} mm) leaves insufficient pocket inside width (${width} mm)`);
     }
@@ -203,8 +219,12 @@ export function buildFrameCornerBracket(
       fail('PARAMETER', `frame-corner-bracket center gussetThickness (${gussetThickness} mm) leaves insufficient clearance inside width (${width} mm)`);
     }
   }
-  if (boltDiameter < 0) fail('PARAMETER', 'frame-corner-bracket boltDiameter must be non-negative');
-  if (slotLength < 0) fail('PARAMETER', 'frame-corner-bracket slotLength must be non-negative');
+  if (!Number.isFinite(boltDiameter) || boltDiameter < 0) {
+    fail('PARAMETER', 'frame-corner-bracket boltDiameter must be a finite non-negative number');
+  }
+  if (!Number.isFinite(slotLength) || slotLength < 0) {
+    fail('PARAMETER', 'frame-corner-bracket slotLength must be a finite non-negative number');
+  }
   if (holesPerLeg !== 1 && holesPerLeg !== 2) {
     fail('PARAMETER', `frame-corner-bracket holesPerLeg must be 1 or 2 (got ${String(holesPerLeg)})`);
   }
