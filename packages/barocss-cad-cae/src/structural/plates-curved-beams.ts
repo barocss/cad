@@ -150,10 +150,16 @@ export function analyzeFlatPlateBending(spec: FlatPlateSpec): FlatPlateResult {
     };
   }
 
-  // Rectangular plate under uniform pressure (Roark Table 11.4 Cases 1a & 8a, nu = 0.3 reference)
+  // Rectangular plate under uniform pressure (Roark Table 11.4 Cases 1a & 8a, nu = 0.3 reference).
+  // Symmetric (b <= a) ordering applies strictly to transverse pressure bending ONLY.
+  if (
+    !Number.isFinite(spec.widthMM) || !(spec.widthMM > 0)
+    || !Number.isFinite(spec.lengthMM) || !(spec.lengthMM > 0)
+  ) {
+    throw new Error('RectangularPlateSpec requires positive finite widthMM and lengthMM.');
+  }
   const b = Math.min(spec.widthMM, spec.lengthMM);
   const a = Math.max(spec.widthMM, spec.lengthMM);
-  if (!(b > 0)) throw new Error('RectangularPlateSpec requires positive widthMM and lengthMM.');
   const aspect = a / b;
   const q = Math.abs(spec.pressureMPa);
   const nuScale = (1 - nu * nu) / 0.91;
@@ -181,23 +187,31 @@ export function analyzeFlatPlateBending(spec: FlatPlateSpec): FlatPlateResult {
   const wMax = (alpha * q * Math.pow(b, 4)) / (E * t * t * t);
   const sigmaMax = (beta * q * b * b) / (t * t);
 
-  // Exact Bryan / Timoshenko uniaxial plate elastic buckling coefficient k
+  // Exact Bryan / Timoshenko uniaxial plate elastic buckling coefficient k.
+  // Uniaxial compression acts along lengthMM (aLoad) across loaded edge widthMM (bLoad):
+  // NEVER swap (aLoad, bLoad) because sigma_cr ∝ k(aLoad / bLoad) * (t / bLoad)^2 is directional!
+  const aLoad = spec.lengthMM;
+  const bLoad = spec.widthMM;
+  const buckleAspect = aLoad / bLoad;
   let kBuckle: number;
   if (spec.support === 'simply-supported') {
-    kBuckle = Infinity;
-    const maxM = Math.max(4, Math.ceil(aspect * 2));
-    for (let m = 1; m <= maxM; m++) {
-      const val = Math.pow((m * b) / a + a / (m * b), 2);
-      if (val < kBuckle) kBuckle = val;
-    }
+    // g(m) = m / r + r / m (r = aLoad / bLoad) is strictly convex on m > 0 with real minimum at m = r,
+    // so the exact global integer minimizer m >= 1 is always floor(r) or ceil(r) (O(1) for any aspect ratio).
+    const mLo = Math.max(1, Math.floor(buckleAspect));
+    const mHi = Math.max(1, Math.ceil(buckleAspect));
+    const kLo = Math.pow(mLo / buckleAspect + buckleAspect / mLo, 2);
+    const kHi = Math.pow(mHi / buckleAspect + buckleAspect / mHi, 2);
+    kBuckle = Math.min(kLo, kHi);
   } else {
-    // Roark Table 15.2 all-edges-clamped uniaxial compression buckling fit
+    // Roark Table 15.2 all-edges-clamped uniaxial compression buckling (continuous into wide-strip limit aLoad/bLoad < 0.5)
     const clBuckleTbl: ReadonlyArray<readonly [number, number]> = [
-      [0.75, 11.69], [1.0, 10.07], [1.5, 8.35], [2.0, 7.81], [3.0, 7.37], [5.0, 7.05], [10.0, 6.97],
+      [0.5, 19.4], [0.75, 11.69], [1.0, 10.07], [1.5, 8.35], [2.0, 7.81], [3.0, 7.37], [5.0, 7.05], [10.0, 6.97],
     ];
-    kBuckle = interpTable(clBuckleTbl, aspect);
+    kBuckle = buckleAspect < 0.5
+      ? 4 / (buckleAspect * buckleAspect) + 3.4
+      : interpTable(clBuckleTbl, buckleAspect);
   }
-  const sigmaCr = (kBuckle * Math.PI * Math.PI * E * (t / b) * (t / b)) / (12 * (1 - nu * nu));
+  const sigmaCr = (kBuckle * Math.PI * Math.PI * E * (t / bLoad) * (t / bLoad)) / (12 * (1 - nu * nu));
   const compStress = spec.inPlaneCompressionMPa ?? 0;
   const bucklingSF = compStress > 1e-12 ? sigmaCr / compStress : Infinity;
 
@@ -281,11 +295,10 @@ export function analyzeCurvedBeamWinklerBach(
     const b = s.widthMM;
     h = s.heightMM;
     if (!(b > 0) || !(h > 0)) throw new Error('Rectangular curved beam requires positive widthMM and heightMM.');
-    const ro = ri + h;
     A = b * h;
     I = (b * h * h * h) / 12;
     rc = ri + 0.5 * h;
-    rn = h / Math.log(ro / ri);
+    rn = h / Math.log1p(h / ri);
   } else if (s.kind === 'circular') {
     const d = s.diameterMM;
     if (!(d > 0)) throw new Error('Circular curved beam requires positive diameterMM.');
@@ -294,18 +307,25 @@ export function analyzeCurvedBeamWinklerBach(
     A = Math.PI * R * R;
     I = (Math.PI / 4) * Math.pow(R, 4);
     rc = ri + R;
-    rn = (R * R) / (2 * (rc - Math.sqrt(rc * rc - R * R)));
+    // Cancellation-free rationalized form of R^2 / (2 * (rc - sqrt(rc^2 - R^2)))
+    rn = 0.5 * (rc + Math.sqrt(rc * rc - R * R));
   } else if (s.kind === 'trapezoidal') {
     const bi = s.innerWidthMM;
     const bo = s.outerWidthMM;
     h = s.heightMM;
     if (!(bi > 0) || !(bo > 0) || !(h > 0)) throw new Error('Trapezoidal curved beam requires positive widths and height.');
-    const ro = ri + h;
     A = 0.5 * (bi + bo) * h;
     const yBarFromInner = (h * (bi + 2 * bo)) / (3 * (bi + bo));
     rc = ri + yBarFromInner;
     I = (h * h * h * (bi * bi + 4 * bi * bo + bo * bo)) / (36 * (bi + bo));
-    const integral = ((bi * ro - bo * ri) / h) * Math.log(ro / ri) - (bi - bo);
+    // Cancellation-free evaluation of ((bi*ro - bo*ri)/h)*ln(ro/ri) - (bi - bo)
+    // = (bi - bo) * ((ln(1 + u) - u) / u) + bi * ln(1 + u), where u = h / ri.
+    const u = h / ri;
+    const log1pU = Math.log1p(u);
+    const log1pMinusUOverU = u < 1e-3
+      ? -u * (0.5 - u * (1 / 3 - u * (0.25 - u * (0.2 - u / 6))))
+      : (log1pU - u) / u;
+    const integral = (bi - bo) * log1pMinusUOverU + bi * log1pU;
     rn = A / integral;
   } else {
     const bf = s.innerFlangeWidthMM;
@@ -316,7 +336,6 @@ export function analyzeCurvedBeamWinklerBach(
       throw new Error('T-section curved beam requires positive flange and web dimensions.');
     }
     h = tf + hw;
-    const ro = ri + h;
     const rStep = ri + tf;
     const A1 = bf * tf;
     const A2 = tw * hw;
@@ -327,25 +346,31 @@ export function analyzeCurvedBeamWinklerBach(
     I =
       (bf * Math.pow(tf, 3)) / 12 + A1 * Math.pow(rc1 - rc, 2) +
       (tw * Math.pow(hw, 3)) / 12 + A2 * Math.pow(rc2 - rc, 2);
-    const integral = bf * Math.log(rStep / ri) + tw * Math.log(ro / rStep);
+    const integral = bf * Math.log1p(tf / ri) + tw * Math.log1p(hw / rStep);
     rn = A / integral;
   }
 
   const ro = ri + h;
-  const e = rc - rn;
+  const eRaw = rc - rn;
   const ci = rn - ri;
   const co = ro - rn;
   const M = spec.bendingMomentNmm;
   const F = spec.axialForceN ?? 0;
 
-  const sigmaBendInner = e > 1e-12 ? (M * ci) / (A * e * ri) : 0;
-  const sigmaBendOuter = e > 1e-12 ? (-M * co) / (A * e * ro) : 0;
+  const straightBeamInnerBendingMPa = (M * (rc - ri)) / I;
+  const straightBeamOuterBendingMPa = (-M * (ro - rc)) / I;
+  // In the large-radius straight-beam limit (h / ri <= 1e-5 or e <= 1e-11 * rc), Winkler-Bach
+  // smoothly converges to straight-beam bending M*y/I (leading eccentricity e ≈ I / (A * rc))
+  // without catastrophic float64 cancellation or collapsing to 0 MPa.
+  const useStraightFallback = (h / ri) <= 1e-5 || !Number.isFinite(eRaw) || eRaw <= 1e-11 * rc;
+  const e = useStraightFallback ? I / (A * rc) : eRaw;
+  const sigmaBendInner = useStraightFallback ? straightBeamInnerBendingMPa : (M * ci) / (A * e * ri);
+  const sigmaBendOuter = useStraightFallback ? straightBeamOuterBendingMPa : (-M * co) / (A * e * ro);
   const sigmaDirect = F / A;
 
   const innerFiberStressMPa = sigmaBendInner + sigmaDirect;
   const outerFiberStressMPa = sigmaBendOuter + sigmaDirect;
 
-  const straightBeamInnerBendingMPa = (M * (rc - ri)) / I;
   const innerStressFactorKi =
     Math.abs(straightBeamInnerBendingMPa) > 1e-12
       ? sigmaBendInner / straightBeamInnerBendingMPa

@@ -115,6 +115,12 @@ function resolveMaterial(material: FeaMaterialId | FeaMaterialSpec): FeaMaterial
 }
 
 function isotropicD(E: number, nu: number): Float64Array {
+  if (!Number.isFinite(E) || !(E > 0)) {
+    throw new Error(`modal-buckling-fea: elastic modulus E must be positive finite (got ${E})`);
+  }
+  if (!Number.isFinite(nu) || !(nu > -1 && nu < 0.5)) {
+    throw new Error(`modal-buckling-fea: Poisson's ratio nu must be finite in (-1, 0.5) (got ${nu})`);
+  }
   const c = E / ((1 + nu) * (1 - 2 * nu));
   const d1 = c * (1 - nu);
   const d2 = c * nu;
@@ -563,6 +569,14 @@ function symmetricJacobiEigen(
   const V = new Float64Array(q * q);
   for (let i = 0; i < q; i++) V[i * q + i] = 1;
 
+  let matScale = 0;
+  for (let i = 0; i < q * q; i++) {
+    const a = Math.abs(M[i]);
+    if (a > matScale) matScale = a;
+  }
+  const offTol = 1e-14 * Math.max(matScale, 1e-300);
+  const pivotTol = 1e-15 * Math.max(matScale, 1e-300);
+
   for (let sweep = 0; sweep < maxSweeps; sweep++) {
     let maxOff = 0;
     for (let p = 0; p < q; p++) {
@@ -571,12 +585,12 @@ function symmetricJacobiEigen(
         if (a > maxOff) maxOff = a;
       }
     }
-    if (maxOff < 1e-14) break;
+    if (maxOff <= offTol) break;
 
     for (let p = 0; p < q - 1; p++) {
       for (let r = p + 1; r < q; r++) {
         const apr = M[p * q + r];
-        if (Math.abs(apr) < 1e-15) continue;
+        if (Math.abs(apr) <= pivotTol) continue;
         const app = M[p * q + p];
         const arr = M[r * q + r];
         const tau = (arr - app) / (2 * apr);
@@ -838,7 +852,7 @@ export function solveStructuralModal(input: StructuralModalInput): StructuralMod
       const lam = Math.max(0, values[order[m]]);
       curEigs[m] = lam;
       const rel = Number.isFinite(prevEigs[m])
-        ? Math.abs(lam - prevEigs[m]) / Math.max(1e-12, Math.abs(lam))
+        ? Math.abs(lam - prevEigs[m]) / Math.max(1e-300, Math.abs(lam))
         : 1;
       if (rel > maxRelChange) maxRelChange = rel;
       prevEigs[m] = lam;
@@ -1090,8 +1104,20 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     }
   }
 
-  // Step 3: K-orthonormalized Subspace Iteration on symmetric operator A = K^{-1} (-K_G)
-  // Finds largest positive eigenvalues mu = 1 / lambda (smallest positive critical buckling load factors)
+  // Scale negKG by its max absolute entry so subspace power iteration is invariant to reference load scale
+  // (e.g. unit 1 N reference load on a stiff structure where unscaled mu <= 1e-12).
+  let kgScale = 0;
+  for (let i = 0; i < negKG.data.length; i++) {
+    const av = Math.abs(negKG.data[i]);
+    if (av > kgScale) kgScale = av;
+  }
+  if (kgScale > 0) {
+    const invKgScale = 1 / kgScale;
+    for (let i = 0; i < negKG.data.length; i++) negKG.data[i] *= invKgScale;
+  }
+
+  // Step 3: K-orthonormalized Subspace Iteration on symmetric operator A = K^{-1} (-K_G / kgScale)
+  // Finds largest positive eigenvalues mu = mu_scaled * kgScale = 1 / lambda (smallest positive critical buckling load factors)
   const modeCount = Math.min(nFree, Math.max(1, Math.floor(input.modeCount ?? 4)));
   const q = Math.min(nFree, Math.max(modeCount + 8, Math.min(2 * modeCount, modeCount + 12)));
   const rand = createDeterministicRand(33710411);
@@ -1115,17 +1141,17 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
   let converged = false;
   let iterations = 0;
 
-  for (let iter = 1; iter <= maxIter; iter++) {
+  for (let iter = 1; iter <= maxIter && kgScale > 0; iter++) {
     iterations = iter;
 
-    // Power step: Y_j = K^{-1} * (-K_G) * Q_j
+    // Power step: Y_j = K^{-1} * (-K_G_scaled) * Q_j
     for (let j = 0; j < q; j++) {
       bandMatVec(negKG, Q[j], tmp);
       solveBandLdlt(facK, tmp, Y[j]);
     }
     bOrthonormalize(Y, K, tmp, rand);
 
-    // Rayleigh-Ritz in K-orthonormal basis Y: Ar_ij = Y_i^T (-K_G) Y_j (exact symmetric!)
+    // Rayleigh-Ritz in K-orthonormal basis Y: Ar_ij = Y_i^T (-K_G_scaled) Y_j (exact symmetric!)
     for (let j = 0; j < q; j++) bandMatVec(negKG, Y[j], NY[j]);
     for (let i = 0; i < q; i++) {
       for (let j = i; j < q; j++) {
@@ -1136,13 +1162,19 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     }
 
     const { values, vectors } = symmetricJacobiEigen(Ar, q);
+    let maxAbsVal = 0;
+    for (let i = 0; i < q; i++) {
+      const av = Math.abs(values[i]);
+      if (av > maxAbsVal) maxAbsVal = av;
+    }
+    const posTol = Math.max(1e-300, 1e-14 * maxAbsVal);
     // Sort by descending |mu| so both positive buckling modes and dominant modes stay in the subspace,
     // prioritizing positive mu first for convergence tracking
     const posIndices = Array.from({ length: q }, (_, i) => i)
-      .filter(i => values[i] > 1e-15)
+      .filter(i => values[i] > posTol)
       .sort((a, b) => values[b] - values[a]);
     const nonPosIndices = Array.from({ length: q }, (_, i) => i)
-      .filter(i => values[i] <= 1e-15)
+      .filter(i => values[i] <= posTol)
       .sort((a, b) => Math.abs(values[b]) - Math.abs(values[a]));
     const order = [...posIndices, ...nonPosIndices];
 
@@ -1159,16 +1191,15 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
     for (let m = 0; m < q; m++) Q[m] = nextQ[m];
     bOrthonormalize(Q, K, tmp, rand);
 
-    bestPosMus = posIndices.slice(0, modeCount).map(idx => values[idx]);
+    bestPosMus = posIndices.slice(0, modeCount).map(idx => values[idx] * kgScale);
     bestVecs = posIndices.slice(0, modeCount).map((_, m) => Q[m]);
 
-    if (bestPosMus.length > 0) {
+    if (bestPosMus.length >= modeCount) {
       let maxRel = 0;
-      const trackCount = Math.min(modeCount, bestPosMus.length);
-      for (let m = 0; m < trackCount; m++) {
+      for (let m = 0; m < modeCount; m++) {
         const mu = bestPosMus[m];
         const rel = Number.isFinite(prevMus[m])
-          ? Math.abs(mu - prevMus[m]) / Math.max(1e-12, Math.abs(mu))
+          ? Math.abs(mu - prevMus[m]) / Math.max(1e-300, Math.abs(mu))
           : 1;
         if (rel > maxRel) maxRel = rel;
         prevMus[m] = mu;
@@ -1177,6 +1208,9 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
         converged = true;
         break;
       }
+    } else {
+      for (let m = 0; m < bestPosMus.length; m++) prevMus[m] = bestPosMus[m];
+      for (let m = bestPosMus.length; m < modeCount; m++) prevMus[m] = Infinity;
     }
   }
 

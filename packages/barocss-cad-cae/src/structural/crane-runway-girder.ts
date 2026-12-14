@@ -154,6 +154,137 @@ export function computeTwoWheelMaxDeflectionMM(
   return Math.max(deflSingle, deflTwo);
 }
 
+function buildWheelOffsets(wheelsOnGirder: 2 | 4, wheelSpacingM: number): readonly number[] {
+  if (wheelsOnGirder === 2) return [0, wheelSpacingM];
+  return [0, wheelSpacingM, 2 * wheelSpacingM, 3 * wheelSpacingM];
+}
+
+/**
+ * Exact Eddy's influence-line maximum bending moment for N equal moving point loads at
+ * fixed relative offsets `offsets` on a simply supported span `spanM`.
+ */
+function computeMultiWheelMaxMoment(
+  spanM: number,
+  wheelLoadKN: number,
+  offsets: readonly number[],
+): { readonly maxMomentKNM: number; readonly criticalWheelPosM: number } {
+  const n = offsets.length;
+  let bestMoment = 0;
+  let bestCritPos = spanM / 2;
+
+  const evalMomentAt = (shift: number, targetIdx: number): number => {
+    const xTarget = shift + offsets[targetIdx];
+    if (!(xTarget > 0 && xTarget < spanM)) return 0;
+    let m = 0;
+    for (let j = 0; j < n; j++) {
+      const xj = shift + offsets[j];
+      if (xj <= 0 || xj >= spanM) continue;
+      m += xj <= xTarget
+        ? wheelLoadKN * xj * (spanM - xTarget) / spanM
+        : wheelLoadKN * xTarget * (spanM - xj) / spanM;
+    }
+    return m;
+  };
+
+  for (let start = 0; start < n; start++) {
+    for (let end = start; end < n; end++) {
+      const baseSpan = offsets[end] - offsets[start];
+      if (baseSpan > spanM + 1e-12) continue;
+      const count = end - start + 1;
+      let sumRel = 0;
+      for (let j = start; j <= end; j++) sumRel += offsets[j] - offsets[start];
+      const dBar = sumRel / count;
+      const sLo = Math.max(
+        -offsets[start],
+        end + 1 < n ? spanM - offsets[end + 1] : Number.NEGATIVE_INFINITY,
+      );
+      const sHi = Math.min(
+        spanM - offsets[end],
+        start > 0 ? -offsets[start - 1] : Number.POSITIVE_INFINITY,
+      );
+      if (sLo > sHi + 1e-12) continue;
+
+      for (let k = start; k <= end; k++) {
+        const dk = offsets[k] - offsets[start];
+        // Eddy's optimum: midspan bisects wheel k and subset resultant centroid
+        const sOpt = 0.5 * (spanM - dBar - dk) - offsets[start];
+        const candidates = [
+          Math.max(sLo, Math.min(sHi, sOpt)),
+          sLo,
+          sHi,
+        ];
+        for (const s of candidates) {
+          const mom = evalMomentAt(s, k);
+          if (mom > bestMoment + 1e-12) {
+            bestMoment = mom;
+            bestCritPos = s + offsets[k];
+          }
+        }
+      }
+    }
+  }
+  return { maxMomentKNM: bestMoment, criticalWheelPosM: bestCritPos };
+}
+
+/**
+ * Exact maximum end support reaction / shear for N equal moving point loads on span `spanM`.
+ */
+function computeMultiWheelMaxShearKN(
+  spanM: number,
+  wheelLoadKN: number,
+  offsets: readonly number[],
+): number {
+  let maxShear = 0;
+  for (let start = 0; start < offsets.length; start++) {
+    let shear = 0;
+    for (let j = start; j < offsets.length; j++) {
+      const x = offsets[j] - offsets[start];
+      if (x >= 0 && x < spanM) {
+        shear += wheelLoadKN * (1 - x / spanM);
+      }
+    }
+    if (shear > maxShear) maxShear = shear;
+  }
+  return maxShear;
+}
+
+/**
+ * Exact Euler-Bernoulli superposition peak elastic deflection (mm) for N equal moving point loads
+ * placed symmetrically about midspan across every contiguous on-span wheel subset.
+ */
+function computeMultiWheelMaxDeflectionMM(
+  spanM: number,
+  wheelLoadKN: number,
+  offsets: readonly number[],
+  elasticModulusMPa: number,
+  inertiaMM4: number,
+): number {
+  const L = spanM * 1000;
+  const P = wheelLoadKN * 1000;
+  const EI = elasticModulusMPa * inertiaMM4;
+  const xMid = 0.5 * L;
+  let maxDefl = 0;
+
+  for (let m = 1; m <= offsets.length; m++) {
+    const subSpanMM = (offsets[m - 1] - offsets[0]) * 1000;
+    if (subSpanMM > L + 1e-9) continue;
+    const shiftMM = 0.5 * (L - subSpanMM);
+    let defl = 0;
+    for (let j = 0; j < m; j++) {
+      const aPos = shiftMM + (offsets[j] - offsets[0]) * 1000;
+      if (aPos <= 0 || aPos >= L) continue;
+      const bPos = L - aPos;
+      if (xMid <= aPos) {
+        defl += (P * bPos * xMid * (L * L - bPos * bPos - xMid * xMid)) / (6 * L * EI);
+      } else {
+        defl += (P * aPos * (L - xMid) * (L * L - aPos * aPos - (L - xMid) * (L - xMid))) / (6 * L * EI);
+      }
+    }
+    if (defl > maxDefl) maxDefl = defl;
+  }
+  return maxDefl;
+}
+
 /**
  * Performs AISC Design Guide 7 / CMAA structural check of a simply supported
  * overhead bridge crane runway girder under vertical, lateral, and longitudinal crane loads.
@@ -192,6 +323,10 @@ export function analyzeCraneRunwayGirder(
   assertPositive(Fy, 'yieldStrengthMPa');
 
   const wheelsOnGirder = input.wheelsOnGirder ?? 2;
+  if (wheelsOnGirder !== 2 && wheelsOnGirder !== 4) {
+    throw new Error(`wheelsOnGirder must be 2 or 4 (got ${String(wheelsOnGirder)})`);
+  }
+  const wheelOffsets = buildWheelOffsets(wheelsOnGirder, input.wheelSpacingM);
   const wheelLoadWithImpactKN = input.maxStaticWheelLoadKN * (1 + impact);
 
   // Lateral force per ASCE 7 / AISC DG7: 20% of (lifted load + trolley weight),
@@ -202,8 +337,10 @@ export function analyzeCraneRunwayGirder(
   // Longitudinal braking/tractive force: 10% of max static wheel loads on girder
   const longitudinalTractiveForceKN = 0.10 * wheelsOnGirder * input.maxStaticWheelLoadKN;
 
-  // Vertical bending moment (2-wheel moving truck; conservative Eddy's theorem)
-  const vertMom = computeTwoWheelMaxMoment(input.spanM, wheelLoadWithImpactKN, input.wheelSpacingM);
+  // Vertical bending moment (exact N-wheel Eddy's influence-line envelope for 2 or 4 wheels)
+  const vertMom = wheelsOnGirder === 2
+    ? computeTwoWheelMaxMoment(input.spanM, wheelLoadWithImpactKN, input.wheelSpacingM)
+    : computeMultiWheelMaxMoment(input.spanM, wheelLoadWithImpactKN, wheelOffsets);
   const maxLiveMomentXKNM = vertMom.maxMomentKNM;
   const deadLoadMomentXKNM = (wDl * input.spanM * input.spanM) / 8;
   // Combine live moment at critical wheel position with dead load moment at same position
@@ -211,15 +348,14 @@ export function analyzeCraneRunwayGirder(
   const deadAtCritKNM = 0.5 * wDl * xCrit * (input.spanM - xCrit);
   const totalMomentXKNM = maxLiveMomentXKNM + deadAtCritKNM;
 
-  // Maximum end reaction / shear: place first wheel directly over support, second at distance a
-  const liveShearKN =
-    input.wheelSpacingM < input.spanM
-      ? wheelLoadWithImpactKN * (1 + (input.spanM - input.wheelSpacingM) / input.spanM)
-      : wheelLoadWithImpactKN;
+  // Maximum end reaction / shear across all on-span wheels
+  const liveShearKN = computeMultiWheelMaxShearKN(input.spanM, wheelLoadWithImpactKN, wheelOffsets);
   const maxSupportShearKN = liveShearKN + 0.5 * wDl * input.spanM;
 
   // Lateral bending moment carried by top flange (no vertical impact applied to lateral force)
-  const latMom = computeTwoWheelMaxMoment(input.spanM, lateralForcePerWheelKN, input.wheelSpacingM);
+  const latMom = wheelsOnGirder === 2
+    ? computeTwoWheelMaxMoment(input.spanM, lateralForcePerWheelKN, input.wheelSpacingM)
+    : computeMultiWheelMaxMoment(input.spanM, lateralForcePerWheelKN, wheelOffsets);
   const maxLateralMomentYKNM = latMom.maxMomentKNM;
 
   // Bending stresses: M [kN*m] * 1e6 = N*mm; / S [mm^3] = MPa
@@ -232,20 +368,36 @@ export function analyzeCraneRunwayGirder(
     bendingStressXMPa / allowableStressMPa + bendingStressYMPa / allowableStressMPa;
 
   // Serviceability deflections (unfactored static wheel loads — no impact per AISC DG7)
-  const verticalDeflectionMM = computeTwoWheelMaxDeflectionMM(
-    input.spanM,
-    input.maxStaticWheelLoadKN,
-    input.wheelSpacingM,
-    E,
-    input.momentOfInertiaIxMM4,
-  );
-  const horizontalDeflectionMM = computeTwoWheelMaxDeflectionMM(
-    input.spanM,
-    lateralForcePerWheelKN,
-    input.wheelSpacingM,
-    E,
-    input.topFlangeInertiaIyMM4,
-  );
+  const verticalDeflectionMM = wheelsOnGirder === 2
+    ? computeTwoWheelMaxDeflectionMM(
+        input.spanM,
+        input.maxStaticWheelLoadKN,
+        input.wheelSpacingM,
+        E,
+        input.momentOfInertiaIxMM4,
+      )
+    : computeMultiWheelMaxDeflectionMM(
+        input.spanM,
+        input.maxStaticWheelLoadKN,
+        wheelOffsets,
+        E,
+        input.momentOfInertiaIxMM4,
+      );
+  const horizontalDeflectionMM = wheelsOnGirder === 2
+    ? computeTwoWheelMaxDeflectionMM(
+        input.spanM,
+        lateralForcePerWheelKN,
+        input.wheelSpacingM,
+        E,
+        input.topFlangeInertiaIyMM4,
+      )
+    : computeMultiWheelMaxDeflectionMM(
+        input.spanM,
+        lateralForcePerWheelKN,
+        wheelOffsets,
+        E,
+        input.topFlangeInertiaIyMM4,
+      );
 
   const spanMM = input.spanM * 1000;
   const verticalDeflectionSpanRatio = verticalDeflectionMM > 0 ? spanMM / verticalDeflectionMM : Number.POSITIVE_INFINITY;
