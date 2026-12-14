@@ -139,34 +139,110 @@ function makeArcSubSpan(center: XY2, radius: number, turn: 1 | -1, startRad: XY2
 }
 
 /**
- * Parse and certify a closed planar degree-2 rational NURBS path consisting of G1-joined straight lines
- * and circular arcs (rounded rectangles, obrounds, L-loops, multi-arc closed rails).
- * Returns `null` if the path is open, non-planar, non-quadratic, non-G1, or contains non-circular splines.
+ * Extract one equivalent planar quadratic span `(a, b, c, w)` from a clamped degree-2
+ * or degree-3 rational Bezier span (using exact algebraic degree reduction for degree-3
+ * rational circular arcs and monotone collinear verification for degree-3 straight lines).
+ */
+function extractPlanarQuadraticSpan(
+  degree: 2 | 3,
+  controlPoints: readonly Point[],
+  weights: readonly number[],
+  spanIndex: number,
+  to2D: (p: Point) => XY2,
+  tol: number,
+): { readonly a: XY2; readonly b: XY2; readonly c: XY2; readonly w: number } | null {
+  if (degree === 2) {
+    const w0 = weights[2 * spanIndex];
+    const w1 = weights[2 * spanIndex + 1];
+    const w2 = weights[2 * spanIndex + 2];
+    if (Math.abs(w0 - w2) > 1e-9 * Math.max(1, w0)) return null;
+    return {
+      a: to2D(controlPoints[2 * spanIndex]),
+      b: to2D(controlPoints[2 * spanIndex + 1]),
+      c: to2D(controlPoints[2 * spanIndex + 2]),
+      w: w1 / w0,
+    };
+  }
+  // Degree 3: exact degree-elevated straight line [1, 1, 1, 1] or circular arc [1, (1+2wq)/3, (1+2wq)/3, 1].
+  const base = 3 * spanIndex;
+  const w0 = weights[base];
+  const w1 = weights[base + 1];
+  const w2 = weights[base + 2];
+  const w3 = weights[base + 3];
+  if (Math.abs(w0 - w3) > 1e-9 * Math.max(1, w0)) return null;
+  const w1n = w1 / w0;
+  const w2n = w2 / w0;
+  if (Math.abs(w1n - w2n) > 1e-6 * Math.max(1, w1n)) return null;
+  const a = to2D(controlPoints[base]);
+  const p1 = to2D(controlPoints[base + 1]);
+  const p2 = to2D(controlPoints[base + 2]);
+  const c = to2D(controlPoints[base + 3]);
+  const wq = (3 * w1n - 1) * 0.5;
+  if (Math.abs(wq - 1) <= 1e-5) {
+    // Straight cubic span: certify both interior poles lie strictly and monotonically on chord a -> c.
+    const chord = sub2(c, a);
+    const chordLen = len2(chord);
+    if (!(chordLen > tol)) return null;
+    const v1 = sub2(p1, a);
+    const v2 = sub2(p2, a);
+    if (Math.abs(cross2(v1, chord)) > 10 * tol * chordLen) return null;
+    if (Math.abs(cross2(v2, chord)) > 10 * tol * chordLen) return null;
+    const d1 = dot2(v1, chord) / chordLen;
+    const d2 = dot2(v2, chord) / chordLen;
+    if (!(d1 > tol && d2 > d1 + tol && d2 < chordLen - tol)) return null;
+    return { a, b: scale2(add2(a, c), 0.5), c, w: 1 };
+  }
+  if (wq > 1e-4 && wq < 1 - 1e-6) {
+    // Exact inverse of rational quadratic-to-cubic degree elevation:
+    // (1 + 2*wq)*P1 = P0 + 2*wq*Q1, (1 + 2*wq)*P2 = P3 + 2*wq*Q1.
+    const denom = 1 + 2 * wq;
+    const inv2w = 0.5 / wq;
+    const q1a: XY2 = [(denom * p1[0] - a[0]) * inv2w, (denom * p1[1] - a[1]) * inv2w];
+    const q1b: XY2 = [(denom * p2[0] - c[0]) * inv2w, (denom * p2[1] - c[1]) * inv2w];
+    const chordLen = len2(sub2(c, a));
+    if (len2(sub2(q1a, q1b)) > 20 * tol + 1e-5 * Math.max(1, chordLen)) return null;
+    return { a, b: scale2(add2(q1a, q1b), 0.5), c, w: wq };
+  }
+  return null;
+}
+
+/**
+ * Parse and certify a closed planar degree-2 or degree-3 rational NURBS path consisting of G1-joined
+ * straight lines and circular arcs (rounded rectangles, obrounds, L-loops, multi-arc closed rails,
+ * and degree-elevated 3D skeleton paths).
+ * Returns `null` if the path is open, non-planar, unsupported degree, non-G1, or contains non-circular splines.
  */
 export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPath | null {
   const { degree, knots, weights, controlPoints } = path;
-  if (degree !== 2) return null;
+  if (degree !== 2 && degree !== 3) return null;
   const n = controlPoints.length;
-  if (n < 5 || n % 2 === 0) return null;
-  const spanCount = (n - 1) / 2;
-  if (knots.length !== n + 3 || weights.length !== n) return null;
-  // Require clamped quadratic spans with interior double knots [k0,k0,k0, k1,k1, ..., km,km,km].
-  if (knots[0] !== knots[1] || knots[1] !== knots[2]) return null;
-  if (knots[knots.length - 1] !== knots[knots.length - 2] || knots[knots.length - 2] !== knots[knots.length - 3]) {
-    return null;
+  if (weights.length !== n || knots.length !== n + degree + 1) return null;
+  if ((n - 1) % degree !== 0) return null;
+  const spanCount = (n - 1) / degree;
+  if (spanCount < 2) return null;
+  // Require finite knots and clamped Bezier spans with interior degree-multiplicity knots:
+  // deg 2: [k0,k0,k0, k1,k1, ..., km,km,km]
+  // deg 3: [k0,k0,k0,k0, k1,k1,k1, ..., km,km,km,km]
+  for (const k of knots) {
+    if (!Number.isFinite(k)) return null;
+  }
+  for (let d = 1; d <= degree; d++) {
+    if (knots[d] !== knots[0]) return null;
+    if (knots[knots.length - 1 - d] !== knots[knots.length - 1]) return null;
   }
   for (let i = 1; i < spanCount; i++) {
-    const kPrev = knots[2 * i + 1];
-    const kA = knots[2 * i + 1];
-    const kB = knots[2 * i + 2];
-    if (kA !== kB) return null;
-    if (!(kA > knots[2 * i - 1])) return null;
-    void kPrev;
+    const startIdx = degree * i + 1;
+    const kVal = knots[startIdx];
+    for (let d = 1; d < degree; d++) {
+      if (knots[startIdx + d] !== kVal) return null;
+    }
+    if (!(kVal > knots[startIdx - 1])) return null;
   }
-  if (!(knots[knots.length - 1] > knots[knots.length - 4])) return null;
+  if (!(knots[knots.length - 1] > knots[knots.length - degree - 2])) return null;
 
   let maxCoord = 1;
   for (const p of controlPoints) {
+    if (!(Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]))) return null;
     maxCoord = Math.max(maxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
   }
   const tol = 1e-6 * maxCoord;
@@ -216,12 +292,9 @@ export function parseClosedPlanarLineArcPath(path: Curve): ParsedClosedPlanarPat
   let prevTan: XY2 | null = null;
 
   for (let s = 0; s < spanCount; s++) {
-    const w0 = weights[2 * s], w1 = weights[2 * s + 1], w2 = weights[2 * s + 2];
-    if (Math.abs(w0 - w2) > 1e-9 * Math.max(1, w0)) return null;
-    const w = w1 / w0;
-    const a = to2D(controlPoints[2 * s]);
-    const b = to2D(controlPoints[2 * s + 1]);
-    const c = to2D(controlPoints[2 * s + 2]);
+    const extracted = extractPlanarQuadraticSpan(degree, controlPoints, weights, s, to2D, tol);
+    if (!extracted) return null;
+    const { a, b, c, w } = extracted;
     const v0 = sub2(b, a);
     const v1 = sub2(c, b);
     const l0 = len2(v0);
