@@ -4,6 +4,28 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.13] - 2026-12-14
+
+### Highlights — Complete Tier-0 Core Kernel Sweep (0 Open Core P0/P1 Issues): Blend/Fillet/Shell, Periodic Seams, Tolerant SSI & Analytic Booleans, Surfacing, 2D GCS Barrier, Sketch Model & Kernel Rigor Guardrails
+- **Periodic Seam Normalization — Exact Rational Boehm Splitting & Full Branch Preservation (`@barocss/cad`, #3780, PR #3783)**:
+  - Preserves ALL seam-crossing pcurve branches via 2-pass synchronized 3D edge, twin coedge, and loop splitting (both `forward` & `reversed` senses) using exact 4D homogeneous Boehm knot insertion so NURBS `degree >= 2` and rational `weights` are preserved identically with `strictCheck: true` and strict idempotency.
+- **Tolerant SSI & Sketch Edge Extraction (`@barocss/cad` & `@barocss/cad-model`, #3764, #3778, PR #3786)**:
+  - Requires symmetric `2×2` grid quad + midpoint support for 2D `'coincident-overlap'` (fixing diagonal/circular 1D tangent classification), adds coupled 4-variable damped Newton refinement + `SpatialVertexIndex27` welding + BFS multi-branch splitting + flush-preserving/volume-bounded boolean fallbacks.
+  - Enforces `CHAIN_TOL` connectivity, mirrored-knot rational NURBS reversal, and geometric closed-loop detection for `profile: 'curve'` selections; resolves `driven-sketch` constraints via layer-1 IoC `drivenSketchResolver` with `full-sketch` parity.
+- **Rollover Fillet Multi-Shell Order Independence & Resilient Shell Loop Inversion Pruning (`@barocss/cad`, #3767, #3769, PR #3784)**:
+  - Validates closed solid shells independent of `body.shells` array order (`isClosedShell`, `computeShellSignedVolume`, `hasValidClosedSolidShells`).
+  - Fixes `detectLoopInversion` for both zero-area degeneracy and wrong-winding inversions across `outer`/`inner` × `forward`/`reversed` (with coedge-to-coedge UV continuity gating on periodic seam-split loops) and genuinely prunes/heals offending faces via `deleteFacesAndHeal` or refuses explicitly with `[OFFSET_FOLDS]`.
+- **Analytic Boolean Cylinder Tolerance, Symmetric Sew Non-Manifold Guard & Scale-Invariant UV Delaunay (`@barocss/cad`, #3773, #3772, #3771, PR #3781)**:
+  - Scales `curve3Of` cylinder collapse by modeling tolerance `Math.max(tol, 1e-9 * s.r)` across all call sites; catches 3+ surfaces sharing one edge symmetrically in `sewSolid`; center-shifts & `1 / quadScale`-normalizes Lawson UV Delaunay predicates and area-scales `cotessPointInTriangle2D`.
+- **Blend Surface Corner-Based Splitting, Periodic C2 Seams, Shared-Face/Viterbi DP & Signed Side A+B G1 (`@barocss/cad`, #3756, PR #3779)**:
+  - Eliminates Gibbs corner overshoot and mid-edge seams via G0 corner pairing, global periodic C2 cubic interpolation + Boehm extraction for smooth loops, simultaneous `(uA, uB)` monotonic Case 3 merging, shared-face/DP face selection, and signed multi-sample Side A+B G1 diagnostics.
+- **Ruled Surface & Surface Extrude Single-Closed-Curve & Mitering Hardening (`@barocss/cad`, #3749, #3782, PR #3757, PR #3785)**:
+  - Fixes single closed curve (`curves.length === 1`) duplicate/orphan seam emission, exact 3D drafted corner miter planes, and smooth-seam angular tolerance.
+- **2D GCS Inversion Barrier, Surface Patch / Trim-Extend, Boundary Fill, Schema Migration, Live Rules & Crush Rib (`@barocss/cad`, `@barocss/cad-model`, #3740, #3745, #3758, #3759, #3760, #3761, #3762, PR #3747, PR #3748, PR #3763, PR #3765, PR #3777)**:
+  - Hardens 2D GCS inversion barrier (`L¹`/`L²` dynamic margin, zero-barrier polish, canonical sorted `triKey`, homotopy initialization), Coons/Gordon `surface-patch` & `trim-extend-surface`, cavity-aware `boundary-fill` & `schemaMigration`, analytic/NURBS `live-rules` symmetry, and `crush-rib` draft/spacing.
+- **Kernel Rigor CI Guardrail (`PR #3766`)**:
+  - Adds `cad-kernel-rigor` skill, shared `adversarial-fixtures.mjs`, and `pnpm check:antipatterns` enforced in `cad-ci.yml`.
+
 ## [0.5.12] - 2026-12-14
 
 ### Highlights — Tier-0 Core Kernel Hardening (Full-Round Fillet, Untrim, Cap Surface, Dome, Convergent Scan-to-B-Rep, Surface Repair & Helix Sweep) + Stage 2A Microkernel SPI v3 Plugin Architecture (`6` Official `@barocss/plugin-*` Packages)
