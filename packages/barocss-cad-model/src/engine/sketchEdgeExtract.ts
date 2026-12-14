@@ -4,8 +4,10 @@
 // `loop`, `curve`, or `driven-sketch`) into an ordered open-path `SketchNode` on the exact same
 // plane (`plane`, `planeRef`, `on`), ready for `surface-extrude` or `thin-extrude` without
 // requiring the user to redraw the edge(s) as a separate open sketch.
+import { evaluateCurve, type Curve } from '@barocss/cad';
 import { dimNumber } from '../doc/dim';
 import type { Dim, DrivenSketchNode, LoopSegment, SketchNode, ThinExtrudeCurveInput } from '../doc/types';
+import { getDrivenSketchResolver } from './drivenSketchResolver';
 import { refusal } from './refusal';
 
 export type SketchEdgeSource = SketchNode | DrivenSketchNode;
@@ -26,13 +28,20 @@ interface NormalizedEdge {
   readonly endDim: [Dim, Dim];
 }
 
+interface NormalizedCurve {
+  readonly index: number;
+  readonly curve: ThinExtrudeCurveInput;
+  readonly start: [number, number];
+  readonly end: [number, number];
+  readonly numericCurve: Curve;
+}
+
 const CHAIN_TOL = 1e-4;
 
 function evalCoord(d: Dim, params: Readonly<Record<string, number>>): number {
-  if (typeof d === 'number') return d;
-  const v = dimNumber(d, params);
+  const v = typeof d === 'number' ? d : dimNumber(d, params);
   if (!Number.isFinite(v)) {
-    throw refusal('VALUE', 'Selected sketch edge contains an unresolved dimension expression.');
+    throw refusal('VALUE', 'Selected sketch edge contains a non-finite or unresolved dimension expression.');
   }
   return v;
 }
@@ -92,6 +101,76 @@ function reverseSegment(edge: NormalizedEdge): NormalizedEdge {
   };
 }
 
+function toNumericCurve(
+  curve: ThinExtrudeCurveInput,
+  index: number,
+  params: Readonly<Record<string, number>>,
+): Curve {
+  const { degree, knots, controlPoints, weights } = curve;
+  if (!Number.isInteger(degree) || degree < 1) {
+    throw refusal('VALUE', `Selected sketch curve ${index} has invalid degree ${String(degree)}.`);
+  }
+  if (!Array.isArray(controlPoints) || controlPoints.length < degree + 1) {
+    throw refusal('VALUE', `Selected sketch curve ${index} must have at least ${degree + 1} control points.`);
+  }
+  if (!Array.isArray(knots) || knots.length !== controlPoints.length + degree + 1) {
+    throw refusal('VALUE', `Selected sketch curve ${index} has invalid knot vector length.`);
+  }
+  if (!Array.isArray(weights) || weights.length !== controlPoints.length) {
+    throw refusal('VALUE', `Selected sketch curve ${index} has mismatched weights length.`);
+  }
+  for (let i = 0; i < knots.length; i++) {
+    if (!Number.isFinite(knots[i]) || (i > 0 && knots[i] < knots[i - 1])) {
+      throw refusal('VALUE', `Selected sketch curve ${index} has non-monotonic or non-finite knots.`);
+    }
+  }
+  for (let i = 0; i < weights.length; i++) {
+    if (!Number.isFinite(weights[i]) || weights[i] <= 0) {
+      throw refusal('VALUE', `Selected sketch curve ${index} has non-positive or non-finite weight.`);
+    }
+  }
+  const numCps: [number, number, number][] = controlPoints.map(cp => [
+    evalCoord(cp[0], params),
+    evalCoord(cp[1], params),
+    evalCoord(cp[2], params),
+  ]);
+  return {
+    kind: 'curve',
+    id: `sketch_edge_${index}`,
+    degree,
+    knots: [...knots],
+    controlPoints: numCps,
+    weights: [...weights],
+  };
+}
+
+function reverseCurveInput(item: NormalizedCurve): NormalizedCurve {
+  const c = item.curve;
+  const kMin = c.knots[0] ?? 0;
+  const kMax = c.knots[c.knots.length - 1] ?? 1;
+  const revKnots = [...c.knots].reverse().map(k => kMin + kMax - k);
+  const revCps = [...c.controlPoints].reverse();
+  const revWeights = [...c.weights].reverse();
+  const revNumCps = [...item.numericCurve.controlPoints].reverse();
+  return {
+    index: item.index,
+    curve: {
+      degree: c.degree,
+      knots: revKnots,
+      controlPoints: revCps,
+      weights: revWeights,
+    },
+    start: item.end,
+    end: item.start,
+    numericCurve: {
+      ...item.numericCurve,
+      knots: revKnots,
+      controlPoints: revNumCps,
+      weights: revWeights,
+    },
+  };
+}
+
 function planeFieldsOf(source: SketchEdgeSource): Pick<SketchNode, 'plane' | 'planeRef' | 'on'> {
   const out: { plane?: SketchNode['plane']; planeRef?: number; on?: SketchNode['on'] } = {};
   if (source.plane !== undefined) out.plane = source.plane;
@@ -101,27 +180,9 @@ function planeFieldsOf(source: SketchEdgeSource): Pick<SketchNode, 'plane' | 'pl
 }
 
 function normalizedEdgesOf(
-  source: SketchEdgeSource,
+  source: SketchNode,
   params: Readonly<Record<string, number>>,
-): { edges: NormalizedEdge[]; isClosedSource: boolean } | { curves: readonly ThinExtrudeCurveInput[]; isClosedSource: boolean } {
-  if (source.kind === 'driven-sketch') {
-    const segs = source.seed.segments;
-    const n = segs.length;
-    const edges: NormalizedEdge[] = [];
-    for (let i = 0; i < n; i++) {
-      const seg = segs[i] as LoopSegment;
-      const next = segs[(i + 1) % n] as LoopSegment;
-      edges.push({
-        index: i,
-        segment: seg,
-        start: evalPt2(seg.start, params),
-        end: evalPt2(next.start, params),
-        endDim: next.start,
-      });
-    }
-    return { edges, isClosedSource: true };
-  }
-
+): { edges: NormalizedEdge[]; isClosedSource: boolean } | { curves: NormalizedCurve[]; isClosedSource: boolean } {
   switch (source.profile) {
     case 'rectangle': {
       const [x0, y0] = source.min;
@@ -181,7 +242,30 @@ function normalizedEdgesOf(
       return { edges, isClosedSource: closed };
     }
     case 'curve': {
-      return { curves: source.curves, isClosedSource: source.closed === true };
+      const curves: NormalizedCurve[] = source.curves.map((c, index) => {
+        const numericCurve = toNumericCurve(c, index, params);
+        const t0 = numericCurve.knots[numericCurve.degree];
+        const t1 = numericCurve.knots[numericCurve.knots.length - 1 - numericCurve.degree];
+        let p0: [number, number, number];
+        let p1: [number, number, number];
+        try {
+          p0 = evaluateCurve(numericCurve, t0);
+          p1 = evaluateCurve(numericCurve, t1);
+        } catch (err) {
+          throw refusal('VALUE', `Selected sketch curve ${index} is invalid: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (!Number.isFinite(p0[0]) || !Number.isFinite(p0[1]) || !Number.isFinite(p1[0]) || !Number.isFinite(p1[1])) {
+          throw refusal('VALUE', `Selected sketch curve ${index} evaluated to non-finite endpoints.`);
+        }
+        return {
+          index,
+          curve: c,
+          start: [p0[0], p0[1]],
+          end: [p1[0], p1[1]],
+          numericCurve,
+        };
+      });
+      return { curves, isClosedSource: source.closed === true };
     }
     default:
       throw refusal(
@@ -221,11 +305,14 @@ function dedupeEdgeIndices(edgeIndices: readonly number[], totalCount: number): 
   return out;
 }
 
-/** Chains an arbitrary subset of edges into a single contiguous ordered sequence (handling wrap-around & reversals). */
-function orderEdgeChain(picked: readonly NormalizedEdge[]): NormalizedEdge[] {
+/** Chains an arbitrary subset of edges or curves into a single contiguous ordered sequence (handling wrap-around & reversals). */
+function orderChain<T extends { readonly start: [number, number]; readonly end: [number, number] }>(
+  picked: readonly T[],
+  reverse: (item: T) => T,
+): T[] {
   if (picked.length <= 1) return [...picked];
   const remaining = [...picked];
-  const chain: NormalizedEdge[] = [remaining.shift()!];
+  const chain: T[] = [remaining.shift()!];
 
   let progress = true;
   while (remaining.length > 0 && progress) {
@@ -241,7 +328,7 @@ function orderEdgeChain(picked: readonly NormalizedEdge[]): NormalizedEdge[] {
         break;
       }
       if (dist2(tail.end, cand.end) <= CHAIN_TOL) {
-        chain.push(reverseSegment(cand));
+        chain.push(reverse(cand));
         remaining.splice(i, 1);
         progress = true;
         break;
@@ -253,7 +340,7 @@ function orderEdgeChain(picked: readonly NormalizedEdge[]): NormalizedEdge[] {
         break;
       }
       if (dist2(cand.start, head.start) <= CHAIN_TOL) {
-        chain.unshift(reverseSegment(cand));
+        chain.unshift(reverse(cand));
         remaining.splice(i, 1);
         progress = true;
         break;
@@ -278,10 +365,12 @@ function midpointOfChain(chain: readonly NormalizedEdge[]): [number, number] {
   ];
 }
 
-function midpointOfCurve(curve: ThinExtrudeCurveInput, params: Readonly<Record<string, number>>): [number, number] {
-  if (curve.controlPoints.length === 0) return [0, 0];
-  const mid = curve.controlPoints[Math.floor(curve.controlPoints.length / 2)];
-  return [evalCoord(mid[0], params), evalCoord(mid[1], params)];
+function midpointOfCurve(curve: NormalizedCurve): [number, number] {
+  const nc = curve.numericCurve;
+  const t0 = nc.knots[nc.degree];
+  const t1 = nc.knots[nc.knots.length - 1 - nc.degree];
+  const mid = evaluateCurve(nc, 0.5 * (t0 + t1));
+  return [mid[0], mid[1]];
 }
 
 /**
@@ -293,38 +382,57 @@ export function extractSketchEdgeChain(
   edgeIndices: readonly number[],
   params: Readonly<Record<string, number>> = {},
 ): ExtractedSketchEdgeChain {
-  const planeFields = planeFieldsOf(source);
-  const norm = normalizedEdgesOf(source, params);
+  let resolvedSource: SketchNode;
+  if (source.kind === 'driven-sketch') {
+    const resolve = getDrivenSketchResolver();
+    if (!resolve) {
+      throw refusal('VALUE', 'Driven sketch resolver is unavailable; resolve the driven sketch before edge extraction.');
+    }
+    resolvedSource = resolve(source, params);
+  } else {
+    resolvedSource = source;
+  }
+  const planeFields = planeFieldsOf(resolvedSource);
+  const norm = normalizedEdgesOf(resolvedSource, params);
 
   if ('curves' in norm) {
     const indices = dedupeEdgeIndices(edgeIndices, norm.curves.length);
-    const selectedCurves = indices.map(i => norm.curves[i]);
+    const picked = indices.map(i => norm.curves[i]);
+    const ordered = orderChain(picked, reverseCurveInput);
+    const orderedCurves = ordered.map(c => c.curve);
+    const isSingleClosedCurve = ordered.length === 1
+      && dist2(ordered[0].start, ordered[0].end) <= CHAIN_TOL
+      && ordered[0].numericCurve.controlPoints.some(cp => dist2(ordered[0].start, [cp[0], cp[1]]) > CHAIN_TOL);
+    const isClosedLoop = isSingleClosedCurve
+      || (ordered.length >= 2 && dist2(ordered[0].start, ordered[ordered.length - 1].end) <= CHAIN_TOL);
+    const isFullClosed = norm.isClosedSource && ordered.length === norm.curves.length;
+    const closed = isClosedLoop || isFullClosed;
     const sketch: SketchNode = {
       kind: 'sketch',
       profile: 'curve',
-      curves: selectedCurves,
-      ...(norm.isClosedSource && indices.length === norm.curves.length ? { closed: true } : { closed: false }),
+      curves: orderedCurves,
+      closed,
       ...planeFields,
     };
-    const mid = midpointOfCurve(selectedCurves[Math.floor(selectedCurves.length / 2)], params);
+    const mid = midpointOfCurve(ordered[Math.floor(ordered.length / 2)]);
     return {
-      kind: norm.isClosedSource && indices.length === norm.curves.length ? 'full-sketch' : 'open-sketch',
+      kind: isFullClosed ? 'full-sketch' : 'open-sketch',
       sketch,
-      edgeCount: indices.length,
-      orderedIndices: indices,
+      edgeCount: ordered.length,
+      orderedIndices: ordered.map(c => c.index),
       midpoint2d: mid,
     };
   }
 
   const indices = dedupeEdgeIndices(edgeIndices, norm.edges.length);
   const picked = indices.map(i => norm.edges[i]);
-  const ordered = orderEdgeChain(picked);
+  const ordered = orderChain(picked, reverseSegment);
   const mid = midpointOfChain(ordered);
 
-  if (norm.isClosedSource && ordered.length === norm.edges.length && source.kind === 'sketch') {
+  if (norm.isClosedSource && ordered.length === norm.edges.length) {
     return {
       kind: 'full-sketch',
-      sketch: source,
+      sketch: resolvedSource,
       edgeCount: ordered.length,
       orderedIndices: ordered.map(e => e.index),
       midpoint2d: mid,
