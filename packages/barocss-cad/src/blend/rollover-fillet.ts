@@ -1179,6 +1179,30 @@ function collectFaceBoundaryPoints(
   return { points, segments, diagMM };
 }
 
+/**
+ * Compute the minimal covering circular angular span (in `[0, 2π]`) of a set of angles (radians)
+ * using the largest-circular-gap complement (`2π - maxGap`). Immune to `±π` and `0 / 2π` branch cuts.
+ */
+export function computeCircularArcSpanRad(angles: readonly number[]): number {
+  const TAU = 2 * Math.PI;
+  const norm: number[] = [];
+  for (let i = 0; i < angles.length; i++) {
+    const a = angles[i];
+    if (!Number.isFinite(a)) continue;
+    const wrapped = ((a % TAU) + TAU) % TAU;
+    norm.push(wrapped);
+  }
+  if (norm.length < 2) return 0;
+  norm.sort((a, b) => a - b);
+  let maxGap = norm[0] + TAU - norm[norm.length - 1];
+  for (let i = 1; i < norm.length; i++) {
+    const gap = norm[i] - norm[i - 1];
+    if (gap > maxGap) maxGap = gap;
+  }
+  const span = TAU - maxGap;
+  return span > 0 ? Math.min(span, TAU) : 0;
+}
+
 function estimateCurvedSeamFaceReachMM(
   body: Brep,
   topo: RolloverTopology,
@@ -1354,18 +1378,20 @@ function estimateCurvedSeamFaceReachMM(
         return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
       }
     } else {
-      // Spherical / toroidal / revolved-fillet arc profile: bounded by arc radius * meridian angular span.
+      // Spherical / toroidal / revolved-fillet arc profile: bounded by arc radius * ±π-safe circular meridian angular span.
       const rArc = Math.max(1e-6, pr.r);
-      let aMin = Infinity, aMax = -Infinity;
+      const angles: number[] = [];
       for (let i = 0; i < points.length; i++) {
         const d = sub(points[i], rev.c);
         const h = dot(d, rev.a);
         const rho = len(sub(d, scale(rev.a, h)));
-        const ang = Math.atan2(h - pr.c[1], rho - pr.c[0]);
-        if (ang < aMin) aMin = ang;
-        if (ang > aMax) aMax = ang;
+        const dr = rho - pr.c[0];
+        const dh = h - pr.c[1];
+        if (Math.hypot(dr, dh) <= 1e-9) continue;
+        angles.push(Math.atan2(dh, dr));
       }
-      const sweep = Number.isFinite(aMin) ? Math.min(Math.max(aMax - aMin, 1e-3), Math.PI) : Math.PI;
+      const rawSweep = computeCircularArcSpanRad(angles);
+      const sweep = angles.length >= 2 ? Math.min(Math.max(rawSweep, 1e-3), 2 * Math.PI) : Math.PI;
       const reachMM = Math.min(rArc * sweep, diagMM);
       return { reachMM: Math.max(1e-6, reachMM), isClosedPlanarCap: false };
     }
