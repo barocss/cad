@@ -108,18 +108,43 @@ function sm_cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+const FNV1A_64_OFFSET = 0xcbf29ce484222325n;
+const FNV1A_64_PRIME = 0x100000001b3n;
+const FNV1A_64_MASK = 0xffffffffffffffffn;
+
+function sm_fnv1a64UpdateByte(hash: bigint, byte: number): bigint {
+  return ((hash ^ BigInt(byte & 0xff)) * FNV1A_64_PRIME) & FNV1A_64_MASK;
+}
+
+/** Standard 64-bit FNV-1a hex digest over exact UTF-8 bytes (zero Node/DOM globals). */
 function sm_fnv1a64Hex(text: string): string {
-  let hi = 0xcbf29ce4;
-  let lo = 0x84222325;
+  let hash = FNV1A_64_OFFSET;
   for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    lo ^= code & 0xff;
-    const t0 = Math.imul(lo, 0x01b3);
-    const t1 = Math.imul(hi, 0x01b3) + Math.imul(lo, 0x0100);
-    lo = t0 >>> 0;
-    hi = (t1 + ((t0 / 0x100000000) | 0)) >>> 0;
+    let cp = text.charCodeAt(i);
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = 0x10000 + ((cp - 0xd800) << 10) + (low - 0xdc00);
+        i += 1;
+      }
+    }
+    if (cp < 0x80) {
+      hash = sm_fnv1a64UpdateByte(hash, cp);
+    } else if (cp < 0x800) {
+      hash = sm_fnv1a64UpdateByte(hash, 0xc0 | (cp >> 6));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+      hash = sm_fnv1a64UpdateByte(hash, 0xe0 | (cp >> 12));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | ((cp >> 6) & 0x3f));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | (cp & 0x3f));
+    } else {
+      hash = sm_fnv1a64UpdateByte(hash, 0xf0 | (cp >> 18));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | ((cp >> 12) & 0x3f));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | ((cp >> 6) & 0x3f));
+      hash = sm_fnv1a64UpdateByte(hash, 0x80 | (cp & 0x3f));
+    }
   }
-  return `${hi.toString(16).padStart(8, '0')}${lo.toString(16).padStart(8, '0')}`;
+  return hash.toString(16).padStart(16, '0');
 }
 
 function sm_utf8ByteLength(text: string): number {
@@ -129,8 +154,13 @@ function sm_utf8ByteLength(text: string): number {
     if (cp < 0x80) bytes += 1;
     else if (cp < 0x800) bytes += 2;
     else if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
-      bytes += 4;
-      i++;
+      const low = text.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
     } else bytes += 3;
   }
   return bytes;
@@ -267,21 +297,36 @@ function sm_migrateV1ToV2(
 
   const nodes = Array.isArray(o.nodes) ? (o.nodes as Record<string, unknown>[]) : [];
   let maxSerial = typeof o.nextId === 'number' && Number.isInteger(o.nextId) && o.nextId >= 0 ? o.nextId : 0;
-  let assignedCount = 0;
+  const usedIds = new Set<string>();
+  const needsAssign: number[] = [];
+
+  // Pass 1: collect all existing valid n<k> IDs and highest serial; flag missing/invalid/duplicate IDs
   for (let i = 0; i < nodes.length; i++) {
     const node = nodes[i];
     if (!sm_isObj(node)) continue;
     if (typeof node.id === 'string' && /^n(\d+)$/.test(node.id)) {
       const serial = Number(node.id.slice(1));
       if (serial > maxSerial) maxSerial = serial;
+      if (usedIds.has(node.id)) {
+        needsAssign.push(i);
+      } else {
+        usedIds.add(node.id);
+      }
     } else {
-      maxSerial += 1;
-      node.id = `n${maxSerial}`;
-      assignedCount += 1;
+      needsAssign.push(i);
     }
   }
-  if (assignedCount > 0) {
-    changes.push(`Assigned stable feature IDs to ${assignedCount} legacy node(s)`);
+
+  // Pass 2: assign guaranteed collision-free n<k> IDs
+  for (let k = 0; k < needsAssign.length; k++) {
+    const node = nodes[needsAssign[k]];
+    maxSerial += 1;
+    const nextNodeId = `n${maxSerial}`;
+    node.id = nextNodeId;
+    usedIds.add(nextNodeId);
+  }
+  if (needsAssign.length > 0) {
+    changes.push(`Assigned stable feature IDs to ${needsAssign.length} legacy node(s)`);
   }
   o.nextId = maxSerial;
   o.schema = 2;
@@ -373,10 +418,42 @@ function sm_migrateV3ToV4(
   };
 }
 
+function sm_downgradeV4ToV3(
+  o: Record<string, unknown>,
+  warnings: BcadMigrationWarning[],
+): BcadMigrationStepRecord {
+  const changes: string[] = [];
+  if (Object.hasOwn(o, 'routeBundles')) {
+    const bundleCount = Array.isArray(o.routeBundles) ? o.routeBundles.length : 0;
+    delete o.routeBundles;
+    changes.push(
+      bundleCount > 0
+        ? `Removed ${bundleCount} routeBundle(s) unsupported in schema v3`
+        : 'Removed routeBundles field for schema v3 compatibility',
+    );
+    warnings.push({
+      code: 'LEGACY_SCHEMA_MIGRATED',
+      severity: 'warning',
+      message: bundleCount > 0
+        ? `Downgraded schema v4 document to v3 and stripped ${bundleCount} routeBundle(s) unsupported in v3.`
+        : 'Downgraded schema v4 document to v3 and removed routeBundles field.',
+      path: 'routeBundles',
+    });
+  }
+  o.schema = 3;
+  return {
+    fromSchema: 4,
+    toSchema: 3,
+    summary: 'Downgraded schema v4 document to schema v3 (removed routeBundles)',
+    changes,
+  };
+}
+
 function sm_migrateNestedDocs(
   o: Record<string, unknown>,
   warnings: BcadMigrationWarning[],
-): void {
+): boolean {
+  let nestedMigrated = false;
   if (Array.isArray(o.instances)) {
     for (let i = 0; i < o.instances.length; i++) {
       const inst = o.instances[i];
@@ -384,6 +461,7 @@ function sm_migrateNestedDocs(
       // Nested documents cannot carry route bundles (schema >= 4 is forbidden on nested docs).
       const sub = migrateStudioDoc(inst.doc, { targetSchema: 3 });
       inst.doc = sub.doc;
+      if (sub.migrated) nestedMigrated = true;
       for (let w = 0; w < sub.warnings.length; w++) {
         const sw = sub.warnings[w];
         warnings.push({
@@ -398,6 +476,7 @@ function sm_migrateNestedDocs(
       if (!sm_isObj(pending) || !sm_isObj(pending.doc)) continue;
       const sub = migrateStudioDoc(pending.doc, { targetSchema: 3 });
       pending.doc = sub.doc;
+      if (sub.migrated) nestedMigrated = true;
       for (let w = 0; w < sub.warnings.length; w++) {
         const sw = sub.warnings[w];
         warnings.push({
@@ -407,6 +486,7 @@ function sm_migrateNestedDocs(
       }
     }
   }
+  return nestedMigrated;
 }
 
 // ---- Public Migration Pipeline APIs (#3480) -----------------------------------------------------------
@@ -502,16 +582,8 @@ export function migrateStudioDoc(
     };
   }
 
-  let backup: BcadBackupSnapshot | null = null;
   const needsUpgrade = fromSchema < targetSchema;
-  if (needsUpgrade) {
-    backup = createBcadBackupSnapshot(rawDoc, fromSchema, targetSchema, {
-      filePath: options.filePath,
-      timestamp: options.timestamp,
-      includeVersionInBackupName: options.includeVersionInBackupName,
-    });
-    if (options.onBackupCreated) options.onBackupCreated(backup);
-  }
+  const needsDowngrade = fromSchema === 4 && targetSchema === 3;
 
   let curSchema = fromSchema;
   if (curSchema === 0 && curSchema < targetSchema) {
@@ -530,8 +602,23 @@ export function migrateStudioDoc(
     steps.push(sm_migrateV3ToV4(working));
     curSchema = 4;
   }
+  if (curSchema === 4 && targetSchema === 3) {
+    steps.push(sm_downgradeV4ToV3(working, warnings));
+    curSchema = 3;
+  }
 
-  sm_migrateNestedDocs(working, warnings);
+  const nestedMigrated = sm_migrateNestedDocs(working, warnings);
+  const didMigrate = needsUpgrade || needsDowngrade || nestedMigrated;
+
+  let backup: BcadBackupSnapshot | null = null;
+  if (didMigrate) {
+    backup = createBcadBackupSnapshot(rawDoc, fromSchema, curSchema, {
+      filePath: options.filePath,
+      timestamp: options.timestamp,
+      includeVersionInBackupName: options.includeVersionInBackupName,
+    });
+    if (options.onBackupCreated) options.onBackupCreated(backup);
+  }
 
   if (needsUpgrade) {
     warnings.push({
@@ -541,6 +628,10 @@ export function migrateStudioDoc(
       path: 'schema',
     });
     notes.push(`Migrated schema v${fromSchema} -> v${curSchema} across ${steps.length} step(s).`);
+  } else if (needsDowngrade) {
+    notes.push(`Downgraded schema v${fromSchema} -> v${curSchema} (backup snapshot prepared at ${backup!.backupPath}).`);
+  } else if (nestedMigrated) {
+    notes.push(`Migrated nested sub-document(s) to schema v3 (backup snapshot prepared at ${backup!.backupPath}).`);
   }
 
   const finalSchema: 3 | 4 = curSchema === 4 ? 4 : 3;
@@ -560,7 +651,7 @@ export function migrateStudioDoc(
     doc: docWithOutputs,
     fromSchema,
     toSchema: finalSchema,
-    migrated: needsUpgrade,
+    migrated: didMigrate,
     isNewerSchema: false,
     forwardCompatibilityWarning: null,
     backup,
@@ -586,26 +677,21 @@ export function readStudioDocWithMigration(
     return { error: 'This is not a BaroCSS model file (it is not valid JSON).' };
   }
 
-  const fromSchema = sm_isObj(raw) ? sm_detectRawSchema(raw) : 0;
-  const targetSchema: 3 | 4 = options.targetSchema ?? sm_defaultTargetSchema(raw);
-
-  let verbatimBackup: BcadBackupSnapshot | null = null;
-  if (fromSchema < targetSchema) {
-    verbatimBackup = createBcadBackupSnapshot(text, fromSchema, targetSchema, {
-      filePath: options.filePath,
-      timestamp: options.timestamp,
-      includeVersionInBackupName: options.includeVersionInBackupName,
-    });
-  }
-
   const migrated = migrateStudioDoc(raw, {
     ...options,
     onBackupCreated: undefined,
   });
 
-  const finalBackup = verbatimBackup ?? migrated.backup;
-  if (finalBackup && options.onBackupCreated) {
-    options.onBackupCreated(finalBackup);
+  let finalBackup: BcadBackupSnapshot | null = null;
+  if (migrated.migrated) {
+    finalBackup = createBcadBackupSnapshot(text, migrated.fromSchema, migrated.toSchema, {
+      filePath: options.filePath,
+      timestamp: options.timestamp,
+      includeVersionInBackupName: options.includeVersionInBackupName,
+    });
+    if (options.onBackupCreated) {
+      options.onBackupCreated(finalBackup);
+    }
   }
 
   const validated = readStudioDocValue(migrated.doc);
