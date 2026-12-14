@@ -700,15 +700,33 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         let r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset;
         let r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
         const capEps = Math.min(0.05, (r1 - r0) * 0.02);
-        if (Math.abs(r0 - t0) < capEps) r0 = t0 + capEps;
-        if (Math.abs(t1 - r1) < capEps) r1 = t1 - capEps;
+        const minZ = t0 + capEps;
+        const maxZ = t1 - capEps;
+        if (r0 < minZ) {
+          const shift = minZ - r0;
+          r0 = minZ;
+          r1 = Math.min(maxZ, r1 + shift);
+        }
+        if (r1 > maxZ) {
+          const shift = r1 - maxZ;
+          r1 = maxZ;
+          r0 = Math.max(minZ, r0 - shift);
+        }
         const actualLen = r1 - r0;
+        if (!(actualLen >= 1.0 - tol)) {
+          fail(
+            'PARAMETER',
+            `crush rib span after end-cap clearance (${+actualLen.toFixed(3)} mm) is below the 1.0 mm minimum on bore depth ${+L.toFixed(2)} mm`,
+          );
+        }
         const effLeadIn = Math.min(leadIn, actualLen * 0.45);
         const embed = Math.min(0.45, Math.max(0.15, height * 0.45, R * 0.04));
 
-        // Guard circumferential overlap between adjacent ribs
+        // Guard circumferential overlap between adjacent ribs at both bore wall R and embedded backing rBack (#3739)
         const circumPitch = (2 * Math.PI * R) / count;
-        if (width >= circumPitch * 0.85) {
+        const rBack = R + embed;
+        const maxBackChord = 2 * rBack * Math.tan(Math.PI / count);
+        if (width >= circumPitch * 0.85 || width >= maxBackChord * 0.9) {
           fail('PARAMETER', `crush rib width (${width} mm) × ${count} ribs overlaps around Ø${+(2 * R).toFixed(2)} mm bore`);
         }
 
