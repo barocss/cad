@@ -263,25 +263,78 @@ export function revolveSurfaceSheet(options: RevolveSurfaceSheetOptions): Revolv
 
   // Filter out degenerate zero-radius meridian segments that lie entirely on the revolve axis.
   const expandedCurves = options.curves.flatMap(splitC0Curve);
-  const activeCurves = expandedCurves.filter(c =>
+  const expN = expandedCurves.length;
+  const isCurveActive = expandedCurves.map(c =>
     c.controlPoints.some(p => radialDistance(p, origin, axis) > poleTol),
   );
-  if (!activeCurves.length) {
+  const activeCount = isCurveActive.filter(Boolean).length;
+  if (activeCount === 0) {
     throw new SurfaceRevolveError('GEOMETRY', 'profile lies entirely on the axis of revolution');
   }
 
-  // Verify continuity of the meridian chain and determine if it is closed.
-  const n = activeCurves.length;
-  for (let i = 0; i < n - 1; i++) {
+  // If the original expanded curve list formed a closed loop and removing on-axis segments split
+  // the remaining open chain across the array wrap boundary (e.g. [topSeg, axisSeg, bottomSeg, outerSeg]),
+  // cyclically rotate the filtered chain starting immediately after a removed axis segment (#3686).
+  let activeCurves: Curve[];
+  if (activeCount < expN && expN >= 2) {
+    let expIsClosed = true;
+    for (let i = 0; i < expN; i++) {
+      const curr = expandedCurves[i];
+      const next = expandedCurves[(i + 1) % expN];
+      const endCurr = curr.controlPoints[curr.controlPoints.length - 1];
+      const startNext = next.controlPoints[0];
+      if (len(sub(endCurr, startNext)) > poleTol * 5) {
+        expIsClosed = false;
+        break;
+      }
+    }
+    if (expIsClosed) {
+      let startIdx = 0;
+      for (let i = 0; i < expN; i++) {
+        if (isCurveActive[i] && !isCurveActive[(i + expN - 1) % expN]) {
+          startIdx = i;
+          break;
+        }
+      }
+      activeCurves = [];
+      for (let step = 0; step < expN; step++) {
+        const idx = (startIdx + step) % expN;
+        if (isCurveActive[idx]) activeCurves.push(expandedCurves[idx]);
+      }
+    } else {
+      activeCurves = expandedCurves.filter((_, idx) => isCurveActive[idx]);
+    }
+  } else {
+    activeCurves = expandedCurves.filter((_, idx) => isCurveActive[idx]);
+  }
+
+  // Verify continuity of the meridian chain and determine if it is closed (including n === 1 closed splines, #3686).
+  for (let i = 0; i < activeCurves.length - 1; i++) {
     const endI = activeCurves[i].controlPoints[activeCurves[i].controlPoints.length - 1];
     const startNext = activeCurves[i + 1].controlPoints[0];
     if (len(sub(endI, startNext)) > poleTol * 5) {
       throw new SurfaceRevolveError('GEOMETRY', `meridian curve ${i} does not meet curve ${i + 1}`);
     }
   }
-  const firstStart = activeCurves[0].controlPoints[0];
+  const rawFirstStart = activeCurves[0].controlPoints[0];
+  const rawLastEnd = activeCurves[activeCurves.length - 1].controlPoints[
+    activeCurves[activeCurves.length - 1].controlPoints.length - 1
+  ];
+  const closedProfile = activeCurves.length >= 1 && len(sub(rawFirstStart, rawLastEnd)) <= poleTol * 5;
+
+  // When a single smooth closed meridian spline (n === 1) is revolved, split it at its parametric
+  // midpoint into 2 smooth meridian arcs so checkBrep never sees a 1-edge self-touching seam loop (#3686).
+  if (closedProfile && activeCurves.length === 1) {
+    const single = activeCurves[0];
+    const [lo, hi] = curveDomain(single);
+    const mid = 0.5 * (lo + hi);
+    activeCurves = [
+      curvePiece(single, lo, mid, `${single.id}_m0`),
+      curvePiece(single, mid, hi, `${single.id}_m1`),
+    ];
+  }
+  const n = activeCurves.length;
   const lastEnd = activeCurves[n - 1].controlPoints[activeCurves[n - 1].controlPoints.length - 1];
-  const closedProfile = n >= 2 && len(sub(firstStart, lastEnd)) <= poleTol * 5;
 
   const flip = options.flip === true;
   let theta0: number;
