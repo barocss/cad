@@ -74,6 +74,24 @@ export {
   type McpStepLogEntry,
 } from './mcp.ts';
 export {
+  SESSION_DESCRIPTOR_SCHEMA,
+  DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_IDLE_TTL_MS,
+  defaultSessionDescriptorPath,
+  isLoopbackBindHost,
+  isAllowedLoopbackHostHeader,
+  isAllowedLoopbackOriginHeader,
+  verifyBearerToken,
+  startWarmMcpHttpSession,
+  readSessionDescriptor,
+  probeWarmSessionDaemon,
+  stopWarmSessionDaemon,
+  connectOrStartWarmSession,
+  type WarmSessionServerOptions,
+  type SessionDescriptor,
+  type WarmSessionHandle,
+} from './mcpHttpSession.ts';
+export {
   CORE_MCP_TOOL_NAMES,
   CORE_MCP_TOOL_SELECTION_RATIONALE,
   compactMcpPayload,
