@@ -233,3 +233,202 @@ test('(3) extrudeSurfaceSheet symmetric & two-sided draft stays anchored at Z=0 
   for (const v of circPos) assert.ok(Math.abs(Math.hypot(v.point[0], v.point[1]) - expectedSymHalf) < 1e-4);
   for (const v of circNeg) assert.ok(Math.abs(Math.hypot(v.point[0], v.point[1]) - expectedSymHalf) < 1e-4);
 });
+
+function makeFullCircleNurbs(id, radius = 10, z = 0) {
+  const w = Math.SQRT1_2;
+  return {
+    kind: 'curve',
+    id,
+    degree: 2,
+    knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+    controlPoints: [
+      [radius, 0, z],
+      [radius, radius, z],
+      [0, radius, z],
+      [-radius, radius, z],
+      [-radius, 0, z],
+      [-radius, -radius, z],
+      [0, -radius, z],
+      [radius, -radius, z],
+      [radius, 0, z],
+    ],
+    weights: [1, w, 1, w, 1, w, 1, w, 1],
+  };
+}
+
+function assertZeroOrphans(brep, label) {
+  const edgeIdsInLoops = new Set(brep.coedges.map(ce => ce.edge));
+  for (const e of brep.edges) {
+    assert.ok(edgeIdsInLoops.has(e.id), `${label}: orphan edge ${e.id} not referenced by any coedge`);
+  }
+  const vertIdsInEdges = new Set();
+  for (const e of brep.edges) {
+    vertIdsInEdges.add(e.vertices[0]);
+    vertIdsInEdges.add(e.vertices[1]);
+  }
+  for (const v of brep.vertices) {
+    assert.ok(vertIdsInEdges.has(v.id), `${label}: orphan vertex ${v.id} not referenced by any edge`);
+  }
+}
+
+test('(4) ruledSurface & extrudeSurfaceSheet on single closed curves (closed && n === 1) emit zero orphan vertices/edges and pass strict B-Rep (#3782)', () => {
+  const fullCircle = makeFullCircleNurbs('circle_360', 10, 0);
+
+  // (4a) Single 360-deg rational NURBS circle across miter/split and draftAngle 0°/15°
+  for (const cornerMode of ['miter', 'split']) {
+    for (const draftAngle of [0, 15]) {
+      const length = 10;
+      const rad = (draftAngle * Math.PI) / 180;
+      const res = ruledSurface({
+        id: `single_circle_${cornerMode}_${draftAngle}`,
+        curves: [fullCircle],
+        referenceNormal: [0, 0, 1],
+        directionMode: 'direction',
+        direction: [0, 0, 1],
+        length,
+        draftAngle,
+        cornerMode,
+      });
+      const chk = checkBrep(res.brep, { strict: true });
+      assert.equal(chk.valid, true, `circle (${cornerMode}, draft=${draftAngle}°) strict check failed: ${chk.issues.join('; ')}`);
+      assert.equal(res.report.closedLoop, true);
+      assert.equal(res.brep.faces.length, 1);
+      assert.equal(res.brep.vertices.length, 2, `circle (${cornerMode}, draft=${draftAngle}°) must have exactly 2 vertices (1 bottom + 1 top), got ${res.brep.vertices.length}`);
+      assert.equal(res.brep.edges.length, 3, `circle (${cornerMode}, draft=${draftAngle}°) must have exactly 3 edges (bottom + top + seam), got ${res.brep.edges.length}`);
+      assertZeroOrphans(res.brep, `circle_${cornerMode}_${draftAngle}`);
+
+      const topV = res.brep.vertices.find(v => v.point[2] > 1);
+      assert.ok(topV, 'top seam vertex exists');
+      assert.ok(Math.abs(topV.point[2] - length * Math.cos(rad)) < 1e-5);
+      assert.ok(Math.abs(Math.hypot(topV.point[0], topV.point[1]) - (10 + length * Math.sin(rad))) < 1e-4);
+    }
+  }
+
+  // (4b) extrudeSurfaceSheet on single 360-deg NURBS circle: direction='one' (0° & 15°) and 'symmetric' (15°)
+  const extOne0 = extrudeSurfaceSheet({
+    id: 'single_circle_ext_one_0',
+    curves: [fullCircle],
+    axis: [0, 0, 1],
+    distance: 12,
+    direction: 'one',
+    draftAngle: 0,
+  });
+  assert.equal(checkBrep(extOne0.brep, { strict: true }).valid, true);
+  assert.equal(extOne0.brep.vertices.length, 2);
+  assert.equal(extOne0.brep.edges.length, 3);
+  assertZeroOrphans(extOne0.brep, 'extOne0');
+
+  const extOne15 = extrudeSurfaceSheet({
+    id: 'single_circle_ext_one_15',
+    curves: [fullCircle],
+    axis: [0, 0, 1],
+    distance: 12,
+    direction: 'one',
+    draftAngle: 15,
+  });
+  assert.equal(checkBrep(extOne15.brep, { strict: true }).valid, true);
+  assert.equal(extOne15.brep.vertices.length, 2);
+  assert.equal(extOne15.brep.edges.length, 3);
+  assertZeroOrphans(extOne15.brep, 'extOne15');
+
+  const extSym15 = extrudeSurfaceSheet({
+    id: 'single_circle_ext_sym_15',
+    curves: [fullCircle],
+    axis: [0, 0, 1],
+    distance: 20,
+    direction: 'symmetric',
+    draftAngle: 15,
+  });
+  assert.equal(checkBrep(extSym15.brep, { strict: true }).valid, true);
+  assert.equal(extSym15.brep.shells.length, 1);
+  assert.equal(extSym15.brep.faces.length, 2);
+  assert.equal(extSym15.brep.vertices.length, 3);
+  assert.equal(extSym15.brep.edges.length, 5);
+  assertZeroOrphans(extSym15.brep, 'extSym15');
+  const expectedSymR = 10 + 10 * Math.tan((15 * Math.PI) / 180);
+  for (const v of extSym15.brep.vertices) {
+    if (Math.abs(v.point[2]) > 1) {
+      assert.ok(Math.abs(Math.hypot(v.point[0], v.point[1]) - expectedSymR) < 1e-4);
+    } else {
+      assert.ok(Math.abs(Math.hypot(v.point[0], v.point[1]) - 10) < 1e-5);
+    }
+  }
+
+  // (4c) Single closed smooth cubic B-spline (G1-smooth seam)
+  const smoothCubic = {
+    kind: 'curve',
+    id: 'smooth_closed_cubic',
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.25, 0.5, 0.75, 1, 1, 1, 1],
+    controlPoints: [
+      [10, 0, 0],
+      [10, 8, 0],
+      [-10, 12, 0],
+      [-12, 0, 0],
+      [-10, -12, 0],
+      [10, -8, 0],
+      [10, 0, 0],
+    ],
+    weights: [1, 1, 1, 1, 1, 1, 1],
+  };
+  const smoothRes = ruledSurface({
+    id: 'single_smooth_cubic_15',
+    curves: [smoothCubic],
+    referenceNormal: [0, 0, 1],
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+    length: 10,
+    draftAngle: 15,
+    cornerMode: 'miter',
+  });
+  assert.equal(checkBrep(smoothRes.brep, { strict: true }).valid, true);
+  assert.equal(smoothRes.brep.vertices.length, 2);
+  assert.equal(smoothRes.brep.edges.length, 3);
+  assertZeroOrphans(smoothRes.brep, 'smoothCubic');
+
+  // (4d) Adversarial: single closed 1-curve teardrop WITH a G0 kink at the seam (startRuling != endRuling under draft)
+  const teardrop = {
+    kind: 'curve',
+    id: 'teardrop_kink',
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [
+      [0, 0, 0],
+      [20, 15, 0],
+      [20, -15, 0],
+      [0, 0, 0],
+    ],
+    weights: [1, 1, 1, 1],
+  };
+  const tdMiter = ruledSurface({
+    id: 'teardrop_miter',
+    curves: [teardrop],
+    referenceNormal: [0, 0, 1],
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+    length: 10,
+    draftAngle: 15,
+    cornerMode: 'miter',
+  });
+  assert.equal(checkBrep(tdMiter.brep, { strict: true }).valid, true);
+  assert.equal(tdMiter.report.miteredCorners, 1);
+  assert.equal(tdMiter.brep.vertices.length, 2);
+  assert.equal(tdMiter.brep.edges.length, 3);
+  assertZeroOrphans(tdMiter.brep, 'tdMiter');
+
+  const tdSplit = ruledSurface({
+    id: 'teardrop_split',
+    curves: [teardrop],
+    referenceNormal: [0, 0, 1],
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+    length: 10,
+    draftAngle: 15,
+    cornerMode: 'split',
+  });
+  assert.equal(checkBrep(tdSplit.brep, { strict: true }).valid, true);
+  assert.equal(tdSplit.report.miteredCorners, 0);
+  assert.equal(tdSplit.brep.vertices.length, 2, 'single closed curve keeps 1 closed periodic seam (2 vertices, zero orphans)');
+  assert.equal(tdSplit.brep.edges.length, 3, 'single closed curve keeps 1 closed periodic seam (3 edges, zero orphans)');
+  assertZeroOrphans(tdSplit.brep, 'tdSplit');
+});

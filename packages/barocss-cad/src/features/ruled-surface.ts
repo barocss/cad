@@ -286,18 +286,34 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
   let miteredCorners = 0;
   const maxMiterLen = length * 4.0;
 
-  if (n >= 2) {
+  if (n >= 2 || closed) {
     const joinCount = closed ? n : n - 1;
+    const smoothCos = Math.cos((0.25 * Math.PI) / 180);
     for (let i = 0; i < joinCount; i++) {
       const j = (i + 1) % n;
       const rPrev = endRulings[i];
       const rNext = startRulings[j];
-      if (len(sub(rPrev, rNext)) <= Math.max(tol * 10, 1e-6 * length)) {
+      const dPrev = endFrames[i].dir;
+      const dNext = startFrames[j].dir;
+      if (len(sub(rPrev, rNext)) <= Math.max(tol * 10, 1e-6 * length) || dot(dPrev, dNext) >= smoothCos) {
+        const avgDir = add(dPrev, dNext);
+        const sharedSmooth = len(avgDir) > 1e-12 ? scale(unit(avgDir), length) : rNext;
+        endRulings[i] = sharedSmooth;
+        startRulings[j] = sharedSmooth;
         cornerJoined[j] = true;
         continue;
       }
       if (cornerMode !== 'miter') {
-        cornerJoined[j] = false;
+        if (closed && n === 1) {
+          // A single closed face cannot split its sole periodic seam without pinching its closed base vertex.
+          const avgDir = add(dPrev, dNext);
+          const sharedSeam = len(avgDir) > 1e-12 ? scale(unit(avgDir), length) : rNext;
+          endRulings[0] = sharedSeam;
+          startRulings[0] = sharedSeam;
+          cornerJoined[0] = true;
+        } else {
+          cornerJoined[j] = false;
+        }
         continue;
       }
 
@@ -353,6 +369,13 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
         startRulings[j] = shared;
         cornerJoined[j] = true;
         miteredCorners++;
+      } else if (closed && n === 1) {
+        // Single closed face cannot split its sole periodic seam: fall back to averaged seam ruling.
+        const avgDir = add(d0, d1);
+        const sharedSeam = len(avgDir) > 1e-12 ? scale(unit(avgDir), length) : rNext;
+        endRulings[0] = sharedSeam;
+        startRulings[0] = sharedSeam;
+        cornerJoined[0] = true;
       } else {
         // Degenerate/acute corner exceeds miter limit -> cleanly split instead of distorting.
         cornerJoined[j] = false;
@@ -409,32 +432,33 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     endSideEdge[n - 1] = last.se;
   }
 
-  const joinCount = closed ? n : n - 1;
-  for (let i = 0; i < joinCount; i++) {
-    const j = (i + 1) % n;
-    const vb = botVerts[j];
-    if (cornerJoined[j]) {
-      const joined = makeTopVertAndSide(`${id}_vt${j}`, `${id}_es${j}`, vb, startRulings[j]);
-      endTopVert[i] = joined.tv;
-      endSideEdge[i] = joined.se;
-      startTopVert[j] = joined.tv;
-      startSideEdge[j] = joined.se;
-    } else {
-      const endSplit = makeTopVertAndSide(`${id}_vt_e${i}`, `${id}_es_e${i}`, vb, endRulings[i]);
-      endTopVert[i] = endSplit.tv;
-      endSideEdge[i] = endSplit.se;
-      const startSplit = makeTopVertAndSide(`${id}_vt_s${j}`, `${id}_es_s${j}`, vb, startRulings[j]);
-      startTopVert[j] = startSplit.tv;
-      startSideEdge[j] = startSplit.se;
-    }
-  }
   if (closed && n === 1) {
-    // Single closed curve (e.g. periodic closed loop): start and end meet at botVerts[0].
+    // Single closed curve (e.g. 360-deg NURBS circle or closed B-spline): emit exactly 1 top vertex and 1 seam edge (#3782).
     const single = makeTopVertAndSide(`${id}_vt0`, `${id}_es0`, botVerts[0], startRulings[0]);
     startTopVert[0] = single.tv;
     startSideEdge[0] = single.se;
     endTopVert[0] = single.tv;
     endSideEdge[0] = single.se;
+  } else {
+    const joinCount = closed ? n : n - 1;
+    for (let i = 0; i < joinCount; i++) {
+      const j = (i + 1) % n;
+      const vb = botVerts[j];
+      if (cornerJoined[j]) {
+        const joined = makeTopVertAndSide(`${id}_vt${j}`, `${id}_es${j}`, vb, startRulings[j]);
+        endTopVert[i] = joined.tv;
+        endSideEdge[i] = joined.se;
+        startTopVert[j] = joined.tv;
+        startSideEdge[j] = joined.se;
+      } else {
+        const endSplit = makeTopVertAndSide(`${id}_vt_e${i}`, `${id}_es_e${i}`, vb, endRulings[i]);
+        endTopVert[i] = endSplit.tv;
+        endSideEdge[i] = endSplit.se;
+        const startSplit = makeTopVertAndSide(`${id}_vt_s${j}`, `${id}_es_s${j}`, vb, startRulings[j]);
+        startTopVert[j] = startSplit.tv;
+        startSideEdge[j] = startSplit.se;
+      }
+    }
   }
 
   const faces: BrepFaceInput[] = [];
