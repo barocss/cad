@@ -1,7 +1,7 @@
 // Wave 12 Item 1 (#2320): ASTM E1049-85 Rainflow Cycle Counting, Variable-Amplitude
 // Palmgren-Miner S-N Fatigue & LEFM Paris-Erdogan Fracture Crack-Growth Engine.
 //
-// Benchmarks ANSYS nCode DesignLife, SolidWorks Simulation Fatigue & NASGRO.
+// Benchmarks standard S-N fatigue & LEFM crack-growth reference suites (ASTM E1049-85 & NASGRO).
 
 export interface RainflowCycle {
   /** Peak-to-valley stress range delta_sigma = |max - min|. */
@@ -50,6 +50,11 @@ function extractTurningPoints(signal: readonly number[]): number[] {
  * Performs exact ASTM E1049-85 (§5.4.4) Rainflow cycle counting on an arbitrary load/stress history.
  */
 export function rainflowCountCycles(signal: readonly number[]): RainflowCountResult {
+  for (let i = 0; i < signal.length; i++) {
+    if (!Number.isFinite(signal[i])) {
+      throw new Error(`signal[${i}] must be a finite number.`);
+    }
+  }
   const turningPoints = extractTurningPoints(signal);
   const stack: number[] = [];
   const cycles: RainflowCycle[] = [];
@@ -151,21 +156,64 @@ export interface VariableAmplitudeFatigueResult {
 export function evaluateVariableAmplitudeFatigue(
   spec: VariableAmplitudeFatigueSpec,
 ): VariableAmplitudeFatigueResult {
-  if (!(spec.basquinStrengthCoeffMPa > 0) || !(spec.basquinExponentB < 0)) {
-    throw new Error('Basquin S-N curve requires basquinStrengthCoeffMPa > 0 and basquinExponentB < 0.');
+  if (
+    !Number.isFinite(spec.basquinStrengthCoeffMPa) || !(spec.basquinStrengthCoeffMPa > 0)
+    || !Number.isFinite(spec.basquinExponentB) || !(spec.basquinExponentB < 0)
+  ) {
+    throw new Error('Basquin S-N curve requires finite basquinStrengthCoeffMPa > 0 and basquinExponentB < 0.');
   }
-  const rf = rainflowCountCycles(spec.stressHistoryMPa);
+  for (let i = 0; i < spec.stressHistoryMPa.length; i++) {
+    if (!Number.isFinite(spec.stressHistoryMPa[i])) {
+      throw new Error(`stressHistoryMPa[${i}] must be a finite number.`);
+    }
+  }
   const method: MeanStressCorrectionKind = spec.meanStressCorrection ?? 'goodman';
   const Sut = spec.ultimateStrengthMPa;
+  if ((method === 'goodman' || method === 'gerber') && (!Number.isFinite(Sut) || !(Sut > 0))) {
+    throw new Error(`Mean-stress correction "${method}" requires finite ultimateStrengthMPa > 0.`);
+  }
+  if (spec.enduranceLimitMPa !== undefined && (!Number.isFinite(spec.enduranceLimitMPa) || spec.enduranceLimitMPa < 0)) {
+    throw new Error('enduranceLimitMPa must be a non-negative finite number.');
+  }
+  const rf = rainflowCountCycles(spec.stressHistoryMPa);
   const Se = Math.max(0, spec.enduranceLimitMPa ?? 0);
 
   let damage = 0;
   let maxEqAmp = 0;
   let damagingEntries = 0;
 
+  // Constant-stress histories (e.g. [600, 600, 600]) collapse to 0 rainflow cycles after turning-point
+  // deduplication; still enforce static tensile overload check before returning zero damage.
+  if (rf.cycles.length === 0 && spec.stressHistoryMPa.length > 0) {
+    let maxStaticStress = -Infinity;
+    for (const s of spec.stressHistoryMPa) {
+      if (s > maxStaticStress) maxStaticStress = s;
+    }
+    const staticOverload =
+      ((method === 'goodman' || method === 'gerber') && maxStaticStress >= Sut)
+      || (method === 'morrow' && maxStaticStress >= spec.basquinStrengthCoeffMPa);
+    if (staticOverload) {
+      damage = Infinity;
+      maxEqAmp = Infinity;
+      damagingEntries = 1;
+    }
+  }
+
   for (const c of rf.cycles) {
     const sa = c.amplitude;
     const smPos = Math.max(0, c.mean); // Conservative: compressive mean stress treated as zero
+
+    // Check static tensile overload BEFORE skipping zero-amplitude (sa <= 1e-12) cycles!
+    const staticOverload =
+      ((method === 'goodman' || method === 'gerber') && smPos >= Sut)
+      || (method === 'morrow' && smPos >= spec.basquinStrengthCoeffMPa);
+    if (staticOverload) {
+      damage = Infinity;
+      maxEqAmp = Infinity;
+      damagingEntries++;
+      continue;
+    }
+
     let sEq: number;
     if (method === 'goodman') {
       const denom = Math.max(1e-6, 1 - smPos / Sut);
@@ -182,7 +230,7 @@ export function evaluateVariableAmplitudeFatigue(
     }
 
     if (sEq > maxEqAmp) maxEqAmp = sEq;
-    if (sEq <= Se || sEq <= 1e-12) continue;
+    if (sa <= 1e-12 || sEq <= Se || sEq <= 1e-12) continue;
 
     // Basquin law: sEq = sigma_f' * (2*N)^b  =>  N = 0.5 * (sEq / sigma_f')^(1/b)
     const Nf = 0.5 * Math.pow(sEq / spec.basquinStrengthCoeffMPa, 1 / spec.basquinExponentB);

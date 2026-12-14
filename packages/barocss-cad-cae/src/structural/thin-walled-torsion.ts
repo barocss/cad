@@ -249,16 +249,25 @@ export function analyzeMultiCellBredtTorsion(
     }
   }
 
+  if (!Number.isFinite(spec.torqueNmm)) {
+    throw new Error('torqueNmm must be a finite number.');
+  }
+
   for (let k = 0; k < N; k++) {
     A[k][N] = -1.0; // - (G * theta') = 0
     A[N][k] = 2 * spec.cells[k].enclosedAreaMM2; // 2 * sum(A_k * q_k) = T
   }
-  rhs[N] = spec.torqueNmm;
+  // Solve compatibility system for unit torque (rhs[N] = 1) so the geometric torsional constant
+  // J_eff = 1 / (G * theta'_unit) is strictly positive and independent of spec.torqueNmm (incl. torqueNmm === 0).
+  rhs[N] = 1.0;
+  const solUnit = solveLinearSystem(A, rhs);
+  const unitGThetaPrime = solUnit[N];
+  const effectiveJ = Math.abs(unitGThetaPrime) > 1e-30 ? 1 / unitGThetaPrime : 0;
 
-  const sol = solveLinearSystem(A, rhs);
-  const gThetaPrime = sol[N];
+  const torque = spec.torqueNmm;
+  const sol = solUnit.map(v => v * torque);
+  const gThetaPrime = unitGThetaPrime * torque;
   const twistRateRadPerMM = gThetaPrime / spec.shearModulusMPa;
-  const effectiveJ = Math.abs(gThetaPrime) > 1e-18 ? spec.torqueNmm / gThetaPrime : 0;
 
   const cellShearFlowsNPerMM = spec.cells.map((c, idx) => ({
     id: c.id,
