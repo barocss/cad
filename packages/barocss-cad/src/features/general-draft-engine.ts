@@ -837,6 +837,341 @@ interface ExtractedWallLoopItem {
   readonly normals2D: readonly XY[];
 }
 
+interface PreservedThroughHole {
+  readonly botLoopUses: readonly { readonly edgeId: string; readonly sense: 'forward' | 'reversed' }[];
+  readonly topLoopUses: readonly { readonly edgeId: string; readonly sense: 'forward' | 'reversed' }[];
+  readonly botSample2D: readonly XY[];
+  readonly topSample2D: readonly XY[];
+  readonly wallFaces: readonly BrepFace[];
+}
+
+function dot2(a: XY, b: XY): number {
+  return a[0] * b[0] + a[1] * b[1];
+}
+
+function dist2XY(a: XY, b: XY): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+function sampleLoop2D(
+  loop: BrepLoop,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+  o3: Point,
+  e1: Point,
+  e2: Point,
+): XY[] {
+  const pts: XY[] = [];
+  for (const cid of loop.coedges) {
+    const ce = coedgeById.get(cid);
+    if (!ce) continue;
+    const ed = edgeById.get(ce.edge);
+    if (!ed) continue;
+    const [t0, t1] = curveDomain(ed.curve);
+    const isStraight = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+    const steps = isStraight ? 4 : 16;
+    for (let k = 0; k < steps; k++) {
+      const frac = ce.sense === 'forward' ? k / steps : 1 - k / steps;
+      pts.push(projectTo2D(evaluateCurve(ed.curve, t0 + (t1 - t0) * frac), o3, e1, e2));
+    }
+  }
+  return pts;
+}
+
+function reparameterizeOffsetRow2D(
+  item: ExtractedWallLoopItem,
+  rawOffset2D: readonly XY[],
+  cStart2D: XY,
+  cEnd2D: XY,
+  shifts: readonly number[],
+  levelName: string,
+  tol: number,
+): XY[] {
+  const m = item.points2D.length;
+  if (m < 2) return [cStart2D];
+
+  if (item.isStraight) {
+    const p0 = item.points2D[0];
+    const p1 = item.points2D[m - 1];
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const L0 = Math.hypot(dx, dy);
+    if (!(L0 > tol)) {
+      throw new BrepError('GEOMETRY', `Parting-line draft encountered degenerate wall '${item.faceName}'.`);
+    }
+    const tDir: XY = [dx / L0, dy / L0];
+    const nDir: XY = item.normals2D[0];
+    const uStart = dot2([cStart2D[0] - p0[0], cStart2D[1] - p0[1]], tDir);
+    const uEnd = dot2([cEnd2D[0] - p0[0], cEnd2D[1] - p0[1]], tDir);
+    if (!(uEnd - uStart > tol * 10)) {
+      throw new BrepError(
+        'GEOMETRY',
+        `Parting-line draft collapsed or inverted wall '${item.faceName}' at ${levelName} boundary (span=${(uEnd - uStart).toFixed(4)} mm).`,
+      );
+    }
+    const vStart = dot2([cStart2D[0] - p0[0], cStart2D[1] - p0[1]], nDir);
+    const vEnd = dot2([cEnd2D[0] - p0[0], cEnd2D[1] - p0[1]], nDir);
+    const dvStart = vStart - (-shifts[0]);
+    const dvEnd = vEnd - (-shifts[m - 1]);
+    const out: XY[] = new Array(m);
+    out[0] = [cStart2D[0], cStart2D[1]];
+    out[m - 1] = [cEnd2D[0], cEnd2D[1]];
+    for (let k = 1; k < m - 1; k++) {
+      const frac = k / (m - 1);
+      const u = uStart + (uEnd - uStart) * frac;
+      const v = -shifts[k] + dvStart * (1 - frac) + dvEnd * frac;
+      out[k] = [
+        p0[0] + u * tDir[0] + v * nDir[0],
+        p0[1] + u * tDir[1] + v * nDir[1],
+      ];
+    }
+    return out;
+  }
+
+  // Curved segment: verify raw offset did not invert past center of curvature, then trim/extend monotonically to [cStart2D, cEnd2D].
+  const cum: number[] = [0];
+  for (let k = 0; k < m - 1; k++) {
+    const oDx = item.points2D[k + 1][0] - item.points2D[k][0];
+    const oDy = item.points2D[k + 1][1] - item.points2D[k][1];
+    const nDx = rawOffset2D[k + 1][0] - rawOffset2D[k][0];
+    const nDy = rawOffset2D[k + 1][1] - rawOffset2D[k][1];
+    if (oDx * nDx + oDy * nDy <= 0) {
+      throw new BrepError(
+        'GEOMETRY',
+        `Parting-line draft inverted curved wall '${item.faceName}' at ${levelName} boundary (draft offset exceeds local radius of curvature).`,
+      );
+    }
+    cum.push(cum[k] + Math.hypot(nDx, nDy));
+  }
+  const totalLen = cum[m - 1];
+  if (!(totalLen > tol * 10)) {
+    throw new BrepError('GEOMETRY', `Parting-line draft collapsed curved wall '${item.faceName}' at ${levelName} boundary.`);
+  }
+
+  const startTanRaw: XY = [rawOffset2D[1][0] - rawOffset2D[0][0], rawOffset2D[1][1] - rawOffset2D[0][1]];
+  const startTanLen = Math.hypot(startTanRaw[0], startTanRaw[1]);
+  const tStart: XY = startTanLen > 1e-12 ? [startTanRaw[0] / startTanLen, startTanRaw[1] / startTanLen] : [1, 0];
+  const endTanRaw: XY = [rawOffset2D[m - 1][0] - rawOffset2D[m - 2][0], rawOffset2D[m - 1][1] - rawOffset2D[m - 2][1]];
+  const endTanLen = Math.hypot(endTanRaw[0], endTanRaw[1]);
+  const tEnd: XY = endTanLen > 1e-12 ? [endTanRaw[0] / endTanLen, endTanRaw[1] / endTanLen] : [1, 0];
+
+  const projectArcLen = (pt: XY, preferEnd: boolean): number => {
+    const sBefore = dot2([pt[0] - rawOffset2D[0][0], pt[1] - rawOffset2D[0][1]], tStart);
+    if (!preferEnd && sBefore < 0) return sBefore;
+    const sAfter = dot2([pt[0] - rawOffset2D[m - 1][0], pt[1] - rawOffset2D[m - 1][1]], tEnd);
+    if (preferEnd && sAfter > 0) return totalLen + sAfter;
+    let bestD2 = Infinity;
+    let bestS = preferEnd ? totalLen : 0;
+    for (let k = 0; k < m - 1; k++) {
+      const a = rawOffset2D[k];
+      const b = rawOffset2D[k + 1];
+      const sx = b[0] - a[0];
+      const sy = b[1] - a[1];
+      const segLen2 = sx * sx + sy * sy;
+      if (!(segLen2 > 1e-24)) continue;
+      const t = Math.max(0, Math.min(1, ((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / segLen2));
+      const px = a[0] + t * sx;
+      const py = a[1] + t * sy;
+      const d2 = (pt[0] - px) * (pt[0] - px) + (pt[1] - py) * (pt[1] - py);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestS = cum[k] + t * Math.sqrt(segLen2);
+      }
+    }
+    if (!preferEnd && sBefore < 0) return sBefore;
+    if (preferEnd && sAfter > 0) return totalLen + sAfter;
+    return bestS;
+  };
+
+  const sStart = projectArcLen(cStart2D, false);
+  const sEnd = projectArcLen(cEnd2D, true);
+  if (!(sEnd - sStart > tol * 10)) {
+    throw new BrepError(
+      'GEOMETRY',
+      `Parting-line draft collapsed or inverted curved wall '${item.faceName}' at ${levelName} boundary.`,
+    );
+  }
+
+  const evalPolylineAt = (s: number): XY => {
+    if (s <= 0) {
+      const denom = Math.max(1e-12, -sStart);
+      const alpha = Math.max(0, Math.min(1, (s - sStart) / denom));
+      return [
+        cStart2D[0] + (rawOffset2D[0][0] - cStart2D[0]) * alpha,
+        cStart2D[1] + (rawOffset2D[0][1] - cStart2D[1]) * alpha,
+      ];
+    }
+    if (s >= totalLen) {
+      const denom = Math.max(1e-12, sEnd - totalLen);
+      const alpha = Math.max(0, Math.min(1, (s - totalLen) / denom));
+      return [
+        rawOffset2D[m - 1][0] + (cEnd2D[0] - rawOffset2D[m - 1][0]) * alpha,
+        rawOffset2D[m - 1][1] + (cEnd2D[1] - rawOffset2D[m - 1][1]) * alpha,
+      ];
+    }
+    let lo = 0;
+    let hi = m - 2;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (cum[mid] <= s) lo = mid;
+      else hi = mid - 1;
+    }
+    const segLen = cum[lo + 1] - cum[lo];
+    const alpha = segLen > 1e-15 ? (s - cum[lo]) / segLen : 0;
+    const a = rawOffset2D[lo];
+    const b = rawOffset2D[lo + 1];
+    return [a[0] + (b[0] - a[0]) * alpha, a[1] + (b[1] - a[1]) * alpha];
+  };
+
+  const baseStart = evalPolylineAt(sStart);
+  const baseEnd = evalPolylineAt(sEnd);
+  const errStart: XY = [cStart2D[0] - baseStart[0], cStart2D[1] - baseStart[1]];
+  const errEnd: XY = [cEnd2D[0] - baseEnd[0], cEnd2D[1] - baseEnd[1]];
+
+  const out: XY[] = new Array(m);
+  out[0] = [cStart2D[0], cStart2D[1]];
+  out[m - 1] = [cEnd2D[0], cEnd2D[1]];
+  for (let k = 1; k < m - 1; k++) {
+    const frac = k / (m - 1);
+    const s = sStart + (sEnd - sStart) * frac;
+    const p = evalPolylineAt(s);
+    out[k] = [
+      p[0] + errStart[0] * (1 - frac) + errEnd[0] * frac,
+      p[1] + errStart[1] * (1 - frac) + errEnd[1] * frac,
+    ];
+  }
+  return out;
+}
+
+function segmentsProperlyIntersect2D(a0: XY, a1: XY, b0: XY, b1: XY, eps: number): boolean {
+  const cross2 = (o: XY, p: XY, q: XY): number => (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+  const minAx = Math.min(a0[0], a1[0]) - eps;
+  const maxAx = Math.max(a0[0], a1[0]) + eps;
+  const minAy = Math.min(a0[1], a1[1]) - eps;
+  const maxAy = Math.max(a0[1], a1[1]) + eps;
+  const minBx = Math.min(b0[0], b1[0]) - eps;
+  const maxBx = Math.max(b0[0], b1[0]) + eps;
+  const minBy = Math.min(b0[1], b1[1]) - eps;
+  const maxBy = Math.max(b0[1], b1[1]) + eps;
+  if (maxAx < minBx || maxBx < minAx || maxAy < minBy || maxBy < minAy) return false;
+  const c1 = cross2(a0, a1, b0);
+  const c2 = cross2(a0, a1, b1);
+  const c3 = cross2(b0, b1, a0);
+  const c4 = cross2(b0, b1, a1);
+  const scaleA = dist2XY(a0, a1);
+  const scaleB = dist2XY(b0, b1);
+  const thr = Math.max(1e-12, eps * Math.max(scaleA, scaleB));
+  return ((c1 > thr && c2 < -thr) || (c1 < -thr && c2 > thr))
+    && ((c3 > thr && c4 < -thr) || (c3 < -thr && c4 > thr));
+}
+
+function flattenClosedRows2D(rows: readonly (readonly XY[])[]): XY[] {
+  const ring: XY[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    for (let k = 0; k < r.length - 1; k++) {
+      ring.push(r[k]);
+    }
+  }
+  return ring;
+}
+
+function validateClosedLoop2D(ring: readonly XY[], label: string, tol: number): void {
+  const n = ring.length;
+  if (n < 3) {
+    throw new BrepError('GEOMETRY', `Parting-line draft collapsed ${label} boundary loop.`);
+  }
+  let twiceArea = 0;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % n];
+    twiceArea += a[0] * b[1] - b[0] * a[1];
+  }
+  if (!(twiceArea > tol * tol * 100)) {
+    throw new BrepError(
+      'GEOMETRY',
+      `Parting-line draft inverted or collapsed ${label} boundary loop (signed area=${(0.5 * twiceArea).toFixed(4)} mm^2).`,
+    );
+  }
+  for (let i = 0; i < n; i++) {
+    const a0 = ring[i];
+    const a1 = ring[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const b0 = ring[j];
+      const b1 = ring[(j + 1) % n];
+      if (segmentsProperlyIntersect2D(a0, a1, b0, b1, tol)) {
+        throw new BrepError(
+          'GEOMETRY',
+          `Parting-line draft produced a self-intersecting ${label} boundary loop.`,
+        );
+      }
+    }
+  }
+}
+
+function pointInPolygon2D(pt: XY, ring: readonly XY[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const crosses = (yi > pt[1]) !== (yj > pt[1]);
+    if (crosses) {
+      const xHit = ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi;
+      if (pt[0] < xHit) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function minDistPointToPolygon2D(pt: XY, ring: readonly XY[]): number {
+  let best = Infinity;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i];
+    const b = ring[(i + 1) % ring.length];
+    const sx = b[0] - a[0];
+    const sy = b[1] - a[1];
+    const l2 = sx * sx + sy * sy;
+    const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((pt[0] - a[0]) * sx + (pt[1] - a[1]) * sy) / l2)) : 0;
+    const d = Math.hypot(pt[0] - (a[0] + t * sx), pt[1] - (a[1] + t * sy));
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function makePlanarWallSurface(
+  id: string,
+  p0: XY,
+  t2: XY,
+  uMin: number,
+  uMax: number,
+  zLo: number,
+  zHi: number,
+  o3: Point,
+  e1: Point,
+  e2: Point,
+  d: Point,
+): Surface {
+  const p00 = liftTo3D([p0[0] + uMin * t2[0], p0[1] + uMin * t2[1]], zLo, o3, e1, e2, d);
+  const p10 = liftTo3D([p0[0] + uMax * t2[0], p0[1] + uMax * t2[1]], zLo, o3, e1, e2, d);
+  const p01 = liftTo3D([p0[0] + uMin * t2[0], p0[1] + uMin * t2[1]], zHi, o3, e1, e2, d);
+  const p11 = liftTo3D([p0[0] + uMax * t2[0], p0[1] + uMax * t2[1]], zHi, o3, e1, e2, d);
+  const surf: Surface = {
+    kind: 'surface',
+    id: safeId(id),
+    degreeU: 1,
+    degreeV: 1,
+    knotsU: [0, 0, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [[p00, p01], [p10, p11]],
+    weights: [[1, 1], [1, 1]],
+  };
+  validateSurface(surf);
+  return surf;
+}
+
 function computeMitredCorner2D(
   items: readonly ExtractedWallLoopItem[],
   iPrev: number,
@@ -869,7 +1204,18 @@ function extractPrismaticOuterLoop(
   sMax: number,
   selectedIds: ReadonlySet<string>,
   samplesPerSegment: number,
-): { readonly botCap: BrepFace; readonly topCap: BrepFace; readonly items: readonly ExtractedWallLoopItem[] } | null {
+): {
+  readonly botCap: BrepFace;
+  readonly topCap: BrepFace;
+  readonly items: readonly ExtractedWallLoopItem[];
+  readonly holes: readonly PreservedThroughHole[];
+} | null {
+  if (brep.shells.length !== 1) {
+    throw new BrepError(
+      'GEOMETRY',
+      'Parting-line draft does not support multi-shell or internal-cavity solids without explicit shell preservation.',
+    );
+  }
   const H = sMax - sMin;
   const scaleMM = geometryScaleMM(brep.vertices.map(v => v.point));
   const capTol = Math.max(1e-4 * H, 1e-5);
@@ -958,7 +1304,139 @@ function extractPrismaticOuterLoop(
     };
   });
 
-  return { botCap, topCap, items };
+  // Extract and validate all prismatic through-holes (inner loops on botCap & topCap) so none are ever silently dropped.
+  const outerFaceIds = new Set<string>([botCap.id, topCap.id, ...items.map(it => it.face.id)]);
+  const botInnerLoopIds = botCap.loops.filter(lid => loopById.get(lid)?.kind === 'inner');
+  const topInnerLoopIds = topCap.loops.filter(lid => loopById.get(lid)?.kind === 'inner');
+
+  if (botInnerLoopIds.length !== topInnerLoopIds.length) {
+    throw new BrepError(
+      'GEOMETRY',
+      'Parting-line draft requires matching through-hole inner loops on both end caps; blind pockets or unmatched cap holes cannot be silently removed.',
+    );
+  }
+
+  const topInnerLoopByEdge = new Map<string, string>();
+  for (const tid of topInnerLoopIds) {
+    const tl = loopById.get(tid)!;
+    for (const cid of tl.coedges) {
+      topInnerLoopByEdge.set(coedgeById.get(cid)!.edge, tid);
+    }
+  }
+  const botInnerLoopByEdge = new Map<string, string>();
+  for (const bid of botInnerLoopIds) {
+    const bl = loopById.get(bid)!;
+    for (const cid of bl.coedges) {
+      botInnerLoopByEdge.set(coedgeById.get(cid)!.edge, bid);
+    }
+  }
+
+  const holes: PreservedThroughHole[] = [];
+  const claimedTopLoops = new Set<string>();
+  const claimedHoleFaces = new Set<string>();
+
+  for (const bid of botInnerLoopIds) {
+    const bLoop = loopById.get(bid)!;
+    const queue: BrepFace[] = [];
+    const compFaces = new Map<string, BrepFace>();
+    for (const cid of bLoop.coedges) {
+      const eid = coedgeById.get(cid)!.edge;
+      for (const adj of facesByEdge.get(eid) ?? []) {
+        if (adj.id === botCap.id) continue;
+        if (outerFaceIds.has(adj.id)) {
+          throw new BrepError(
+            'GEOMETRY',
+            'Parting-line draft cannot preserve a hole wall that merges directly with the outer perimeter.',
+          );
+        }
+        if (!compFaces.has(adj.id)) {
+          compFaces.set(adj.id, adj);
+          queue.push(adj);
+        }
+      }
+    }
+
+    const touchedTopLoops = new Set<string>();
+    const touchedBotLoops = new Set<string>([bid]);
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      if (selectedIds.has(cur.id)) {
+        throw new BrepError(
+          'GEOMETRY',
+          `Parting-line draft on interior hole face '${stableFaceName(cur)}' is not supported; select outer perimeter walls only.`,
+        );
+      }
+      for (const lid of cur.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const eid = coedgeById.get(cid)!.edge;
+          const hitTop = topInnerLoopByEdge.get(eid);
+          if (hitTop) touchedTopLoops.add(hitTop);
+          const hitBot = botInnerLoopByEdge.get(eid);
+          if (hitBot) touchedBotLoops.add(hitBot);
+          for (const adj of facesByEdge.get(eid) ?? []) {
+            if (adj.id === botCap.id || adj.id === topCap.id) continue;
+            if (outerFaceIds.has(adj.id)) {
+              throw new BrepError(
+                'GEOMETRY',
+                'Parting-line draft cannot preserve non-isolated interior hole topology connected to outer walls.',
+              );
+            }
+            if (!compFaces.has(adj.id)) {
+              compFaces.set(adj.id, adj);
+              queue.push(adj);
+            }
+          }
+        }
+      }
+    }
+
+    if (touchedBotLoops.size !== 1 || touchedTopLoops.size !== 1) {
+      throw new BrepError(
+        'GEOMETRY',
+        'Parting-line draft requires each through-hole to connect a single bottom cap inner loop to a single top cap inner loop.',
+      );
+    }
+    const [tid] = [...touchedTopLoops];
+    if (claimedTopLoops.has(tid)) {
+      throw new BrepError(
+        'GEOMETRY',
+        'Parting-line draft encountered branching through-hole topology across cap inner loops.',
+      );
+    }
+    claimedTopLoops.add(tid);
+    for (const fid of compFaces.keys()) {
+      if (claimedHoleFaces.has(fid)) {
+        throw new BrepError('GEOMETRY', 'Parting-line draft encountered overlapping through-hole wall faces.');
+      }
+      claimedHoleFaces.add(fid);
+    }
+
+    const tLoop = loopById.get(tid)!;
+    holes.push({
+      botLoopUses: bLoop.coedges.map(cid => {
+        const ce = coedgeById.get(cid)!;
+        return { edgeId: ce.edge, sense: ce.sense };
+      }),
+      topLoopUses: tLoop.coedges.map(cid => {
+        const ce = coedgeById.get(cid)!;
+        return { edgeId: ce.edge, sense: ce.sense };
+      }),
+      botSample2D: sampleLoop2D(bLoop, coedgeById, edgeById, o3, e1, e2),
+      topSample2D: sampleLoop2D(tLoop, coedgeById, edgeById, o3, e1, e2),
+      wallFaces: [...compFaces.values()],
+    });
+  }
+
+  // Refuse if any unaccounted faces (e.g. side-drilled cross-holes, stepped pockets) would be silently dropped.
+  if (outerFaceIds.size + claimedHoleFaces.size !== brep.faces.length) {
+    throw new BrepError(
+      'GEOMETRY',
+      'Parting-line draft encountered non-prismatic features (side cross-holes, blind pockets, or stepped recesses) that cannot be preserved without geometry loss.',
+    );
+  }
+
+  return { botCap, topCap, items, holes };
 }
 
 export function draftFromPartingLine(
@@ -1030,7 +1508,9 @@ export function draftFromPartingLine(
       opId,
       draftFail,
     );
-    if (exact) {
+    const inputInnerLoopCount = working.loops.filter(l => l.kind === 'inner').length;
+    const exactInnerLoopCount = exact ? exact.loops.filter(l => l.kind === 'inner').length : 0;
+    if (exact && exactInnerLoopCount >= inputInnerLoopCount) {
       const check = checkBrep(exact, { strict: true });
       if (check.valid) {
         const withLineage = attachOperationLineage(exact, [brep], opId, 'draft');
@@ -1072,6 +1552,7 @@ export function draftFromPartingLine(
   }
 
   const items = extracted.items;
+  const holes = extracted.holes;
   const nSeg = items.length;
   const slopeUp = (mode === 'one-sided' && options.side === 'lower') ? 0 : Math.tan(angle1Rad);
   const slopeDn = mode === 'two-sided'
@@ -1092,19 +1573,65 @@ export function draftFromPartingLine(
     partSBySeg[next][0] = sAvg;
   }
 
+  const hasStep = mode === 'step';
+  const rawScaleMM = geometryScaleMM(working.vertices.map(v => v.point));
+  const rawTol = linearToleranceMM(rawScaleMM);
+
+  // 1. Compute exact 2D miter corners at every corner j = 0..nSeg-1 BEFORE reparameterizing interior samples.
+  const botCorners2D: XY[] = new Array(nSeg);
+  const stepCorners2D: XY[] = new Array(nSeg);
+  const topCorners2D: XY[] = new Array(nSeg);
+  for (let i = 0; i < nSeg; i++) {
+    const j = (i + 1) % nSeg;
+    const sCorner = partSBySeg[j][0];
+    const selI = items[i].selected;
+    const selJ = items[j].selected;
+    botCorners2D[j] = computeMitredCorner2D(
+      items,
+      i,
+      j,
+      selI ? (sCorner - sMin) * slopeDn : 0,
+      selJ ? (sCorner - sMin) * slopeDn : 0,
+    );
+    stepCorners2D[j] = computeMitredCorner2D(
+      items,
+      i,
+      j,
+      selI ? stepOffset : 0,
+      selJ ? stepOffset : 0,
+    );
+    topCorners2D[j] = computeMitredCorner2D(
+      items,
+      i,
+      j,
+      selI ? stepOffset + (sMax - sCorner) * slopeUp : 0,
+      selJ ? stepOffset + (sMax - sCorner) * slopeUp : 0,
+    );
+  }
+
+  // 2. Reparameterize interior samples monotonically between mitered corners (no fold-back or self-intersection!).
+  const botRows2D: XY[][] = [];
+  const partLoRows2D: XY[][] = [];
+  const partHiRows2D: XY[][] = [];
+  const topRows2D: XY[][] = [];
   const botPts3: Point[][] = [];
   const partLoPts3: Point[][] = [];
   const partHiPts3: Point[][] = [];
   const topPts3: Point[][] = [];
 
   for (let i = 0; i < nSeg; i++) {
+    const j = (i + 1) % nSeg;
     const it = items[i];
     const m = it.points2D.length;
     const sArr = partSBySeg[i];
-    const bRow: Point[] = [];
-    const plRow: Point[] = [];
-    const phRow: Point[] = [];
-    const tRow: Point[] = [];
+
+    const rawBot2D: XY[] = [];
+    const rawStep2D: XY[] = [];
+    const rawTop2D: XY[] = [];
+    const botShifts: number[] = [];
+    const stepShifts: number[] = [];
+    const topShifts: number[] = [];
+
     for (let k = 0; k < m; k++) {
       const sP = sArr[k];
       const p2 = it.points2D[k];
@@ -1112,55 +1639,77 @@ export function draftFromPartingLine(
       const shiftBot = it.selected ? (sP - sMin) * slopeDn : 0;
       const shiftStep = it.selected ? stepOffset : 0;
       const shiftTop = it.selected ? shiftStep + (sMax - sP) * slopeUp : 0;
-      bRow.push(liftTo3D([p2[0] - shiftBot * n2[0], p2[1] - shiftBot * n2[1]], sMin, o3, e1, e2, d));
-      plRow.push(liftTo3D(p2, sP, o3, e1, e2, d));
-      phRow.push(liftTo3D([p2[0] - shiftStep * n2[0], p2[1] - shiftStep * n2[1]], sP, o3, e1, e2, d));
-      tRow.push(liftTo3D([p2[0] - shiftTop * n2[0], p2[1] - shiftTop * n2[1]], sMax, o3, e1, e2, d));
+      botShifts.push(shiftBot);
+      stepShifts.push(shiftStep);
+      topShifts.push(shiftTop);
+      rawBot2D.push([p2[0] - shiftBot * n2[0], p2[1] - shiftBot * n2[1]]);
+      rawStep2D.push([p2[0] - shiftStep * n2[0], p2[1] - shiftStep * n2[1]]);
+      rawTop2D.push([p2[0] - shiftTop * n2[0], p2[1] - shiftTop * n2[1]]);
     }
+
+    const bot2D = reparameterizeOffsetRow2D(it, rawBot2D, botCorners2D[i], botCorners2D[j], botShifts, 'bottom cap', rawTol);
+    const step2D = hasStep
+      ? reparameterizeOffsetRow2D(it, rawStep2D, stepCorners2D[i], stepCorners2D[j], stepShifts, 'step parting', rawTol)
+      : it.points2D.map(p => [p[0], p[1]] as XY);
+    const top2D = reparameterizeOffsetRow2D(it, rawTop2D, topCorners2D[i], topCorners2D[j], topShifts, 'top cap', rawTol);
+    const partLo2D = it.points2D.map(p => [p[0], p[1]] as XY);
+
+    botRows2D.push(bot2D);
+    partLoRows2D.push(partLo2D);
+    partHiRows2D.push(step2D);
+    topRows2D.push(top2D);
+
+    const bRow: Point[] = [];
+    const plRow: Point[] = [];
+    const phRow: Point[] = [];
+    const tRow: Point[] = [];
+    for (let k = 0; k < m; k++) {
+      const sP = sArr[k];
+      bRow.push(liftTo3D(bot2D[k], sMin, o3, e1, e2, d));
+      plRow.push(liftTo3D(partLo2D[k], sP, o3, e1, e2, d));
+      phRow.push(liftTo3D(step2D[k], sP, o3, e1, e2, d));
+      tRow.push(liftTo3D(top2D[k], sMax, o3, e1, e2, d));
+    }
+    // Enforce exact corner height agreement across neighboring walls.
+    plRow[0] = liftTo3D(partLo2D[0], partSBySeg[i][0], o3, e1, e2, d);
+    plRow[m - 1] = liftTo3D(partLo2D[m - 1], partSBySeg[j][0], o3, e1, e2, d);
+    phRow[0] = liftTo3D(stepCorners2D[i], partSBySeg[i][0], o3, e1, e2, d);
+    phRow[m - 1] = liftTo3D(stepCorners2D[j], partSBySeg[j][0], o3, e1, e2, d);
+
     botPts3.push(bRow);
     partLoPts3.push(plRow);
     partHiPts3.push(phRow);
     topPts3.push(tRow);
   }
 
-  for (let i = 0; i < nSeg; i++) {
-    const j = (i + 1) % nSeg;
-    const sCorner = partSBySeg[j][0];
-    const selI = items[i].selected;
-    const selJ = items[j].selected;
-
-    const cBot = computeMitredCorner2D(items, i, j, selI ? (sCorner - sMin) * slopeDn : 0, selJ ? (sCorner - sMin) * slopeDn : 0);
-    const cStep = computeMitredCorner2D(items, i, j, selI ? stepOffset : 0, selJ ? stepOffset : 0);
-    const cTop = computeMitredCorner2D(
-      items,
-      i,
-      j,
-      selI ? stepOffset + (sMax - sCorner) * slopeUp : 0,
-      selJ ? stepOffset + (sMax - sCorner) * slopeUp : 0,
-    );
-
-    const pBot3 = liftTo3D(cBot, sMin, o3, e1, e2, d);
-    const pPartLo3 = liftTo3D(items[j].points2D[0], sCorner, o3, e1, e2, d);
-    const pPartHi3 = liftTo3D(cStep, sCorner, o3, e1, e2, d);
-    const pTop3 = liftTo3D(cTop, sMax, o3, e1, e2, d);
-
-    botPts3[i][botPts3[i].length - 1] = pBot3;
-    botPts3[j][0] = pBot3;
-    partLoPts3[i][partLoPts3[i].length - 1] = pPartLo3;
-    partLoPts3[j][0] = pPartLo3;
-    partHiPts3[i][partHiPts3[i].length - 1] = pPartHi3;
-    partHiPts3[j][0] = pPartHi3;
-    topPts3[i][topPts3[i].length - 1] = pTop3;
-    topPts3[j][0] = pTop3;
-  }
-
   const scaleMM = geometryScaleMM([...botPts3.flat(), ...topPts3.flat()]);
   const tol = linearToleranceMM(scaleMM);
-  for (let i = 0; i < nSeg; i++) {
-    const bLen = dist(botPts3[i][0], botPts3[i][botPts3[i].length - 1]);
-    const tLen = dist(topPts3[i][0], topPts3[i][topPts3[i].length - 1]);
-    if (bLen <= tol * 10 || tLen <= tol * 10) {
-      throw new BrepError('GEOMETRY', `Parting-line draft collapsed wall '${items[i].faceName}' at cap boundary.`);
+
+  // Validate closed outer loops have positive signed area and zero self-intersections.
+  const botRing2D = flattenClosedRows2D(botRows2D);
+  const stepRing2D = hasStep ? flattenClosedRows2D(partHiRows2D) : null;
+  const topRing2D = flattenClosedRows2D(topRows2D);
+  validateClosedLoop2D(botRing2D, 'bottom cap', tol);
+  if (stepRing2D) validateClosedLoop2D(stepRing2D, 'step parting', tol);
+  validateClosedLoop2D(topRing2D, 'top cap', tol);
+
+  // Verify every preserved through-hole stays strictly inside the drafted outer perimeter at all levels.
+  if (holes.length > 0) {
+    const holeClearance = tol * 10;
+    const checkLoopClearance = (pts: readonly XY[], outerRing: readonly XY[], label: string): void => {
+      for (const pt of pts) {
+        if (!pointInPolygon2D(pt, outerRing) || minDistPointToPolygon2D(pt, outerRing) <= holeClearance) {
+          throw new BrepError(
+            'GEOMETRY',
+            `Parting-line draft intrudes on an existing through-hole inner loop at ${label} boundary.`,
+          );
+        }
+      }
+    };
+    for (const h of holes) {
+      checkLoopClearance(h.botSample2D, botRing2D, 'bottom cap');
+      if (stepRing2D) checkLoopClearance(h.botSample2D, stepRing2D, 'step parting');
+      checkLoopClearance(h.topSample2D, topRing2D, 'top cap');
     }
   }
 
@@ -1169,15 +1718,35 @@ export function draftFromPartingLine(
   const faces: BrepFaceInput[] = [];
   const curveOf = new Map<string, Curve>();
 
-  const hasStep = mode === 'step';
+  const hasStepCorner: boolean[] = Array.from(
+    { length: nSeg },
+    (_, k) => hasStep && dist(partLoPts3[k][0], partHiPts3[k][0]) > tol * 2,
+  );
+  const upperCornerVid = (k: number): string => (hasStepCorner[k] ? `${opId}_phv${k}` : `${opId}_plv${k}`);
+  const upperCornerPt = (k: number): Point => (hasStepCorner[k] ? partHiPts3[k][0] : partLoPts3[k][0]);
+
   for (let k = 0; k < nSeg; k++) {
     vertices.push({ id: `${opId}_bv${k}`, point: botPts3[k][0], tolerance: 1e-6 });
     vertices.push({ id: `${opId}_plv${k}`, point: partLoPts3[k][0], tolerance: 1e-6 });
-    if (hasStep) {
+    if (hasStepCorner[k]) {
       vertices.push({ id: `${opId}_phv${k}`, point: partHiPts3[k][0], tolerance: 1e-6 });
     }
     vertices.push({ id: `${opId}_tv${k}`, point: topPts3[k][0], tolerance: 1e-6 });
   }
+
+  // Track per-wall unselected step transition topology so unselected walls emit zero degenerate edges/faces.
+  interface UnselectedStepWallPlan {
+    readonly isPlanarSurface: boolean;
+    readonly p0: XY;
+    readonly t2: XY;
+    readonly uMin: number;
+    readonly uMax: number;
+    readonly startInward: boolean;
+    readonly startOutward: boolean;
+    readonly endInward: boolean;
+    readonly endOutward: boolean;
+  }
+  const unselectedStepPlans = new Map<number, UnselectedStepWallPlan>();
 
   const partingEdgeNames: string[] = [];
   const splitFaceNames: string[] = [];
@@ -1185,20 +1754,15 @@ export function draftFromPartingLine(
 
   for (let k = 0; k < nSeg; k++) {
     const kn = (k + 1) % nSeg;
+    const it = items[k];
     const cBot = makePolylineCurve(`${opId}_bc${k}`, botPts3[k]);
-    const cPartLo = makePolylineCurve(`${opId}_plc${k}`, partLoPts3[k]);
     const cTop = makePolylineCurve(`${opId}_tc${k}`, topPts3[k]);
     const cSeamLo = lineCurve(`${opId}_slo${k}`, botPts3[k][0], partLoPts3[k][0]);
+    const cSeamHi = lineCurve(`${opId}_shi${k}`, upperCornerPt(k), topPts3[k][0]);
 
     validateCurve(cBot);
     curveOf.set(`${opId}_be${k}`, cBot);
     edges.push({ id: `${opId}_be${k}`, vertices: [`${opId}_bv${k}`, `${opId}_bv${kn}`], curve: cBot, tolerance: 1e-6 });
-
-    const peName = `parting_${items[k].faceName}`;
-    validateCurve(cPartLo);
-    curveOf.set(`${opId}_ple${k}`, cPartLo);
-    edges.push({ id: `${opId}_ple${k}`, name: peName, vertices: [`${opId}_plv${k}`, `${opId}_plv${kn}`], curve: cPartLo, tolerance: 1e-6 });
-    partingEdgeNames.push(peName);
 
     validateCurve(cTop);
     curveOf.set(`${opId}_te${k}`, cTop);
@@ -1208,26 +1772,128 @@ export function draftFromPartingLine(
     curveOf.set(`${opId}_selo${k}`, cSeamLo);
     edges.push({ id: `${opId}_selo${k}`, vertices: [`${opId}_bv${k}`, `${opId}_plv${k}`], curve: cSeamLo, tolerance: 1e-6 });
 
-    if (hasStep) {
-      const cPartHi = makePolylineCurve(`${opId}_phc${k}`, partHiPts3[k]);
-      const cStepSeam = lineCurve(`${opId}_sstep${k}`, partLoPts3[k][0], partHiPts3[k][0]);
-      const cSeamHi = lineCurve(`${opId}_shi${k}`, partHiPts3[k][0], topPts3[k][0]);
-      validateCurve(cPartHi);
-      curveOf.set(`${opId}_phe${k}`, cPartHi);
-      edges.push({ id: `${opId}_phe${k}`, vertices: [`${opId}_phv${k}`, `${opId}_phv${kn}`], curve: cPartHi, tolerance: 1e-6 });
+    validateCurve(cSeamHi);
+    curveOf.set(`${opId}_sehi${k}`, cSeamHi);
+    edges.push({ id: `${opId}_sehi${k}`, vertices: [upperCornerVid(k), `${opId}_tv${k}`], curve: cSeamHi, tolerance: 1e-6 });
 
+    if (hasStepCorner[k]) {
+      const cStepSeam = lineCurve(`${opId}_sstep${k}`, partLoPts3[k][0], partHiPts3[k][0]);
       validateCurve(cStepSeam);
       curveOf.set(`${opId}_sest${k}`, cStepSeam);
       edges.push({ id: `${opId}_sest${k}`, vertices: [`${opId}_plv${k}`, `${opId}_phv${k}`], curve: cStepSeam, tolerance: 1e-6 });
+    }
 
-      validateCurve(cSeamHi);
-      curveOf.set(`${opId}_sehi${k}`, cSeamHi);
-      edges.push({ id: `${opId}_sehi${k}`, vertices: [`${opId}_phv${k}`, `${opId}_tv${k}`], curve: cSeamHi, tolerance: 1e-6 });
+    const peName = `parting_${it.faceName}`;
+
+    if (!hasStep) {
+      const cPartLo = makePolylineCurve(`${opId}_plc${k}`, partLoPts3[k]);
+      validateCurve(cPartLo);
+      curveOf.set(`${opId}_ple${k}`, cPartLo);
+      edges.push({ id: `${opId}_ple${k}`, name: peName, vertices: [`${opId}_plv${k}`, `${opId}_plv${kn}`], curve: cPartLo, tolerance: 1e-6 });
+      partingEdgeNames.push(peName);
+    } else if (it.selected) {
+      if (!hasStepCorner[k] || !hasStepCorner[kn]) {
+        throw new BrepError(
+          'GEOMETRY',
+          `Step draft produced a degenerate zero-length step corner on selected wall '${it.faceName}'.`,
+        );
+      }
+      const cPartLo = makePolylineCurve(`${opId}_plc${k}`, partLoPts3[k]);
+      const cPartHi = makePolylineCurve(`${opId}_phc${k}`, partHiPts3[k]);
+      validateCurve(cPartLo);
+      curveOf.set(`${opId}_ple${k}`, cPartLo);
+      edges.push({ id: `${opId}_ple${k}`, name: peName, vertices: [`${opId}_plv${k}`, `${opId}_plv${kn}`], curve: cPartLo, tolerance: 1e-6 });
+      partingEdgeNames.push(peName);
+
+      validateCurve(cPartHi);
+      curveOf.set(`${opId}_phe${k}`, cPartHi);
+      edges.push({ id: `${opId}_phe${k}`, vertices: [`${opId}_phv${k}`, `${opId}_phv${kn}`], curve: cPartHi, tolerance: 1e-6 });
     } else {
-      const cSeamHi = lineCurve(`${opId}_shi${k}`, partLoPts3[k][0], topPts3[k][0]);
-      validateCurve(cSeamHi);
-      curveOf.set(`${opId}_sehi${k}`, cSeamHi);
-      edges.push({ id: `${opId}_sehi${k}`, vertices: [`${opId}_plv${k}`, `${opId}_tv${k}`], curve: cSeamHi, tolerance: 1e-6 });
+      // Unselected wall in step mode: NEVER emit a zero-area step face or zero-length step seam!
+      const stepAtStart = hasStepCorner[k];
+      const stepAtEnd = hasStepCorner[kn];
+      if (!stepAtStart && !stepAtEnd) {
+        const cPartLo = makePolylineCurve(`${opId}_plc${k}`, partLoPts3[k]);
+        validateCurve(cPartLo);
+        curveOf.set(`${opId}_ple${k}`, cPartLo);
+        edges.push({ id: `${opId}_ple${k}`, name: peName, vertices: [`${opId}_plv${k}`, `${opId}_plv${kn}`], curve: cPartLo, tolerance: 1e-6 });
+        partingEdgeNames.push(peName);
+      } else {
+        if (!it.isStraight) {
+          throw new BrepError(
+            'GEOMETRY',
+            `Step draft partial selection adjacent to unselected curved wall '${it.faceName}' requires selecting the adjacent curved wall or enabling tangent propagation.`,
+          );
+        }
+        const p0 = it.points2D[0];
+        const p1 = it.points2D[it.points2D.length - 1];
+        const L0 = dist2XY(p0, p1);
+        const t2: XY = [(p1[0] - p0[0]) / L0, (p1[1] - p0[1]) / L0];
+        const n2: XY = it.normals2D[0];
+        const dStart = stepAtStart ? dot2([stepCorners2D[k][0] - p0[0], stepCorners2D[k][1] - p0[1]], n2) : 0;
+        const dEnd = stepAtEnd ? dot2([stepCorners2D[kn][0] - p0[0], stepCorners2D[kn][1] - p0[1]], n2) : 0;
+        if (Math.abs(dStart) > tol * 10 || Math.abs(dEnd) > tol * 10) {
+          throw new BrepError(
+            'GEOMETRY',
+            `Step draft transition at unselected wall '${it.faceName}' is non-coplanar (enable tangentPropagation or select adjacent tangent walls together).`,
+          );
+        }
+        const b0 = stepAtStart ? dot2([stepCorners2D[k][0] - p0[0], stepCorners2D[k][1] - p0[1]], t2) : 0;
+        const b1 = stepAtEnd ? dot2([stepCorners2D[kn][0] - p0[0], stepCorners2D[kn][1] - p0[1]], t2) : L0;
+        const mid0 = Math.max(0, b0);
+        const mid1 = Math.min(L0, b1);
+        if (!(mid1 - mid0 > tol * 10)) {
+          throw new BrepError(
+            'GEOMETRY',
+            `Step draft offset collapsed unselected wall '${it.faceName}' at parting boundary.`,
+          );
+        }
+        const startInward = stepAtStart && b0 > tol * 2;
+        const startOutward = stepAtStart && b0 < -tol * 2;
+        const endInward = stepAtEnd && b1 < L0 - tol * 2;
+        const endOutward = stepAtEnd && b1 > L0 + tol * 2;
+        const midStartVid = startInward ? `${opId}_phv${k}` : `${opId}_plv${k}`;
+        const midEndVid = endInward ? `${opId}_phv${kn}` : `${opId}_plv${kn}`;
+        const midStartPt = startInward ? partHiPts3[k][0] : partLoPts3[k][0];
+        const midEndPt = endInward ? partHiPts3[kn][0] : partLoPts3[kn][0];
+
+        const mPts = it.points2D.length;
+        const midPts3: Point[] = [];
+        for (let idx = 0; idx < mPts; idx++) {
+          if (idx === 0) {
+            midPts3.push(midStartPt);
+          } else if (idx === mPts - 1) {
+            midPts3.push(midEndPt);
+          } else {
+            const frac = idx / (mPts - 1);
+            const u = mid0 + (mid1 - mid0) * frac;
+            const xy: XY = [p0[0] + u * t2[0], p0[1] + u * t2[1]];
+            const sMid = heightField.isNonPlanar
+              ? evalPartingSFromSamples(heightField.samples2D, xy)
+              : partSBySeg[k][0];
+            midPts3.push(liftTo3D(xy, sMid, o3, e1, e2, d));
+          }
+        }
+        const cMid = heightField.isNonPlanar
+          ? makePolylineCurve(`${opId}_plc${k}`, midPts3)
+          : lineCurve(`${opId}_plc${k}`, midStartPt, midEndPt);
+        validateCurve(cMid);
+        curveOf.set(`${opId}_ple${k}`, cMid);
+        edges.push({ id: `${opId}_ple${k}`, name: peName, vertices: [midStartVid, midEndVid], curve: cMid, tolerance: 1e-6 });
+        partingEdgeNames.push(peName);
+
+        unselectedStepPlans.set(k, {
+          isPlanarSurface: true,
+          p0,
+          t2,
+          uMin: Math.min(0, b0, b1) - Math.max(1, 0.1 * L0),
+          uMax: Math.max(L0, b0, b1) + Math.max(1, 0.1 * L0),
+          startInward,
+          startOutward,
+          endInward,
+          endOutward,
+        });
+      }
     }
   }
 
@@ -1241,26 +1907,26 @@ export function draftFromPartingLine(
     const cPartLo = curveOf.get(`${opId}_ple${k}`)!;
     const cTop = curveOf.get(`${opId}_te${k}`)!;
 
-    const surfLo = makeRuledSurface(`${opId}_flo_${k}`, cBot, cPartLo);
-    const loName = `${it.faceName}.lo`;
-    splitFaceNames.push(loName);
-    faces.push({
-      id: `${opId}_flo_${k}`,
-      name: loName,
-      surface: surfLo,
-      sense: surfaceSenseForOutward(surfLo, outW3),
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: `${opId}_be${k}`, sense: 'forward' },
-          { edge: `${opId}_selo${kn}`, sense: 'forward' },
-          { edge: `${opId}_ple${k}`, sense: 'reversed' },
-          { edge: `${opId}_selo${k}`, sense: 'reversed' },
-        ],
-      }],
-    });
+    if (hasStep && it.selected) {
+      const surfLo = makeRuledSurface(`${opId}_flo_${k}`, cBot, cPartLo);
+      const loName = `${it.faceName}.lo`;
+      splitFaceNames.push(loName);
+      faces.push({
+        id: `${opId}_flo_${k}`,
+        name: loName,
+        surface: surfLo,
+        sense: surfaceSenseForOutward(surfLo, outW3),
+        loops: [{
+          kind: 'outer',
+          uses: [
+            { edge: `${opId}_be${k}`, sense: 'forward' },
+            { edge: `${opId}_selo${kn}`, sense: 'forward' },
+            { edge: `${opId}_ple${k}`, sense: 'reversed' },
+            { edge: `${opId}_selo${k}`, sense: 'reversed' },
+          ],
+        }],
+      });
 
-    if (hasStep) {
       const cPartHi = curveOf.get(`${opId}_phe${k}`)!;
       const surfStep = makeRuledSurface(`${opId}_fst_${k}`, cPartLo, cPartHi);
       const stepOutward = stepOffset > 0 ? d : scale(d, -1);
@@ -1300,7 +1966,98 @@ export function draftFromPartingLine(
           ],
         }],
       });
+    } else if (hasStep && unselectedStepPlans.has(k)) {
+      const plan = unselectedStepPlans.get(k)!;
+      const padH = Math.max(1, 0.1 * H);
+      const surfLo = makePlanarWallSurface(
+        `${opId}_flo_${k}`,
+        plan.p0,
+        plan.t2,
+        plan.uMin,
+        plan.uMax,
+        sMin - padH,
+        sMax + padH,
+        o3,
+        e1,
+        e2,
+        d,
+      );
+      const senseLo = surfaceSenseForOutward(surfLo, outW3);
+      const loUses: { edge: string; sense: 'forward' | 'reversed' }[] = [
+        { edge: `${opId}_be${k}`, sense: 'forward' },
+        { edge: `${opId}_selo${kn}`, sense: 'forward' },
+      ];
+      if (plan.endInward) loUses.push({ edge: `${opId}_sest${kn}`, sense: 'forward' });
+      loUses.push({ edge: `${opId}_ple${k}`, sense: 'reversed' });
+      if (plan.startInward) loUses.push({ edge: `${opId}_sest${k}`, sense: 'reversed' });
+      loUses.push({ edge: `${opId}_selo${k}`, sense: 'reversed' });
+
+      const loName = `${it.faceName}.lo`;
+      splitFaceNames.push(loName);
+      faces.push({
+        id: `${opId}_flo_${k}`,
+        name: loName,
+        surface: surfLo,
+        sense: senseLo,
+        analytic: planeDescriptorFromBilinear(surfLo, senseLo) ?? undefined,
+        loops: [{ kind: 'outer', uses: loUses }],
+      });
+
+      const surfHi = makePlanarWallSurface(
+        `${opId}_fhi_${k}`,
+        plan.p0,
+        plan.t2,
+        plan.uMin,
+        plan.uMax,
+        sMin - padH,
+        sMax + padH,
+        o3,
+        e1,
+        e2,
+        d,
+      );
+      const senseHi = surfaceSenseForOutward(surfHi, outW3);
+      const hiUses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+      if (plan.startOutward) hiUses.push({ edge: `${opId}_sest${k}`, sense: 'reversed' });
+      hiUses.push({ edge: `${opId}_ple${k}`, sense: 'forward' });
+      if (plan.endOutward) hiUses.push({ edge: `${opId}_sest${kn}`, sense: 'forward' });
+      hiUses.push(
+        { edge: `${opId}_sehi${kn}`, sense: 'forward' },
+        { edge: `${opId}_te${k}`, sense: 'reversed' },
+        { edge: `${opId}_sehi${k}`, sense: 'reversed' },
+      );
+
+      const hiName = `${it.faceName}.hi`;
+      splitFaceNames.push(hiName);
+      faces.push({
+        id: `${opId}_fhi_${k}`,
+        name: hiName,
+        surface: surfHi,
+        sense: senseHi,
+        analytic: planeDescriptorFromBilinear(surfHi, senseHi) ?? undefined,
+        loops: [{ kind: 'outer', uses: hiUses }],
+      });
     } else {
+      // Standard one-sided / two-sided OR unselected wall in step mode with neither neighbor stepped.
+      const surfLo = makeRuledSurface(`${opId}_flo_${k}`, cBot, cPartLo);
+      const loName = `${it.faceName}.lo`;
+      splitFaceNames.push(loName);
+      faces.push({
+        id: `${opId}_flo_${k}`,
+        name: loName,
+        surface: surfLo,
+        sense: surfaceSenseForOutward(surfLo, outW3),
+        loops: [{
+          kind: 'outer',
+          uses: [
+            { edge: `${opId}_be${k}`, sense: 'forward' },
+            { edge: `${opId}_selo${kn}`, sense: 'forward' },
+            { edge: `${opId}_ple${k}`, sense: 'reversed' },
+            { edge: `${opId}_selo${k}`, sense: 'reversed' },
+          ],
+        }],
+      });
+
       const surfHi = makeRuledSurface(`${opId}_fhi_${k}`, cPartLo, cTop);
       const hiName = `${it.faceName}.hi`;
       splitFaceNames.push(hiName);
@@ -1322,11 +2079,112 @@ export function draftFromPartingLine(
     }
   }
 
+  // Clone verified prismatic through-hole vertices, edges, wall faces, and cap inner loops intact.
+  const botInnerLoops: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
+  const topInnerLoops: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
+  const clonedHolePoints: Point[] = [];
+
+  if (holes.length > 0) {
+    const origVertById = new Map(working.vertices.map(v => [v.id, v]));
+    const origEdgeById = new Map(working.edges.map(e => [e.id, e]));
+    const origLoopById = new Map(working.loops.map(l => [l.id, l]));
+    const origCoedgeById = new Map(working.coedges.map(c => [c.id, c]));
+    const vertIdMap = new Map<string, string>();
+    const edgeIdMap = new Map<string, string>();
+    let vCounter = 0;
+    let eCounter = 0;
+    let fCounter = 0;
+
+    const ensureHoleVertex = (origVid: string): string => {
+      const existing = vertIdMap.get(origVid);
+      if (existing) return existing;
+      const v = origVertById.get(origVid)!;
+      const newId = `${opId}_hv_${vCounter++}`;
+      vertIdMap.set(origVid, newId);
+      vertices.push({ id: newId, point: [v.point[0], v.point[1], v.point[2]], tolerance: v.tolerance });
+      clonedHolePoints.push(v.point);
+      return newId;
+    };
+
+    const ensureHoleEdge = (origEid: string): string => {
+      const existing = edgeIdMap.get(origEid);
+      if (existing) return existing;
+      const e = origEdgeById.get(origEid)!;
+      const newId = `${opId}_he_${eCounter++}`;
+      edgeIdMap.set(origEid, newId);
+      const v0 = ensureHoleVertex(e.vertices[0]);
+      const v1 = ensureHoleVertex(e.vertices[1]);
+      const clonedCurve: Curve = {
+        ...e.curve,
+        id: safeId(`${newId}_c`),
+        knots: [...e.curve.knots],
+        controlPoints: e.curve.controlPoints.map(p => [p[0], p[1], p[2]] as Point),
+        weights: [...e.curve.weights],
+      };
+      edges.push({
+        id: newId,
+        name: e.name,
+        curve: clonedCurve,
+        vertices: [v0, v1],
+        tolerance: e.tolerance,
+      });
+      return newId;
+    };
+
+    for (const h of holes) {
+      for (const f of h.wallFaces) {
+        const fid = `${opId}_hf_${fCounter++}`;
+        const clonedLoops = f.loops.map(lid => {
+          const lp = origLoopById.get(lid)!;
+          return {
+            kind: lp.kind,
+            uses: lp.coedges.map(cid => {
+              const ce = origCoedgeById.get(cid)!;
+              return { edge: ensureHoleEdge(ce.edge), sense: ce.sense };
+            }),
+          };
+        });
+        const clonedSurface = f.surface.kind === 'surface'
+          ? {
+            ...f.surface,
+            id: safeId(`${fid}_s`),
+            knotsU: [...f.surface.knotsU],
+            knotsV: [...f.surface.knotsV],
+            controlPoints: f.surface.controlPoints.map(row => row.map(p => [p[0], p[1], p[2]] as Point)),
+            weights: f.surface.weights.map(row => [...row]),
+          }
+          : {
+            ...f.surface,
+            id: safeId(`${fid}_s`),
+            positions: new Float64Array(f.surface.positions),
+            indices: new Uint32Array(f.surface.indices),
+            bounds: new Float64Array(f.surface.bounds),
+          };
+        faces.push({
+          id: fid,
+          name: stableFaceName(f),
+          surface: clonedSurface,
+          sense: f.sense,
+          analytic: f.analytic,
+          loops: clonedLoops,
+        });
+      }
+      botInnerLoops.push({
+        kind: 'inner',
+        uses: h.botLoopUses.map(u => ({ edge: ensureHoleEdge(u.edgeId), sense: u.sense })),
+      });
+      topInnerLoops.push({
+        kind: 'inner',
+        uses: h.topLoopUses.map(u => ({ edge: ensureHoleEdge(u.edgeId), sense: u.sense })),
+      });
+    }
+  }
+
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const p of [...botPts3.flat(), ...topPts3.flat()]) {
+  for (const p of [...botPts3.flat(), ...topPts3.flat(), ...clonedHolePoints]) {
     const r = sub(p, o3);
     const x = dot(r, e1);
     const y = dot(r, e2);
@@ -1348,9 +2206,9 @@ export function draftFromPartingLine(
     d,
   );
 
-  for (const [capFace, sVal, outward, uses, tag] of [
-    [extracted.botCap, sMin, scale(d, -1), botUses, 'botCap'] as const,
-    [extracted.topCap, sMax, d, topUses, 'topCap'] as const,
+  for (const [capFace, sVal, outward, uses, innerLoops, tag] of [
+    [extracted.botCap, sMin, scale(d, -1), botUses, botInnerLoops, 'botCap'] as const,
+    [extracted.topCap, sMax, d, topUses, topInnerLoops, 'topCap'] as const,
   ]) {
     const capId = `${opId}_${tag}`;
     const surf: Surface = {
@@ -1373,7 +2231,7 @@ export function draftFromPartingLine(
       surface: surf,
       sense,
       analytic: planeDescriptorFromBilinear(surf, sense) ?? analyticPlane(liftTo3D([minX, minY], sVal, o3, e1, e2, d), outward),
-      loops: [{ kind: 'outer', uses }],
+      loops: [{ kind: 'outer', uses }, ...innerLoops],
     });
   }
 
