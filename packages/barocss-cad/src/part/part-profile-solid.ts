@@ -18,6 +18,15 @@ import {
   type ThinWallSide,
 } from '../features/thin-extrude.js';
 import { extractPlanarSupport } from '../features/construction-planes.js';
+import {
+  resolveOriginPlane,
+  resolveRevolveTerminationAngles,
+  solveExtrudeWithTermination,
+  type ExtrudeFromSpec,
+  type ExtrudeToSpec,
+  type OriginPlaneName,
+  type RevolveBoundarySpec,
+} from '../features/termination-helpers.js';
 import { validateCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
@@ -26,10 +35,10 @@ import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js'
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { Curve } from '../types.js';
 import type {
-  CadPartDim, CadPartFeature, CadPartPoint2, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
+  CadPartDim, CadPartFeature, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
 } from './part-types.js';
 import type { Tools } from './part-model.js';
-import { boolean as partBoolean, brepOf } from './part-runtime.js';
+import { boolean as partBoolean, brepOf, volumeOfSolid } from './part-runtime.js';
 
 // Private structural dependency contract; the evaluator passes one module-level frozen bag.
 interface ProfileSolidHelpers {
@@ -329,10 +338,57 @@ function literalAnnularExtrudeSketch(reference: unknown, owner: ReturnType<Tools
     && hole.start.every(value => typeof value === 'number' && Number.isFinite(value));
 }
 
+function resolvePlaneOrPointBoundary(
+  raw: unknown,
+  role: string,
+  t: Tools,
+  k: ProfileSolidHelpers,
+): ExtrudeFromSpec {
+  const { xyz, ref, fail } = t;
+  const { isRecord, frameOf } = k;
+  if (!isRecord(raw)) return fail('INPUT', `${role} must be { plane }, { planeRef }, or { constructPoint }`);
+  const obj = raw as Record<string, unknown>;
+  if ('constructPoint' in obj && obj.constructPoint !== undefined) {
+    return { kind: 'point', point: xyz(obj.constructPoint as CadPartPoint3, `${role}.constructPoint`) };
+  }
+  if ('planeRef' in obj && obj.planeRef !== undefined) {
+    if (typeof obj.planeRef !== 'string' || !obj.planeRef) return fail('INPUT', `${role}.planeRef must be a feature id`);
+    const owner = ref(obj.planeRef, `${role}.planeRef`);
+    if (owner.part !== null || owner.result.kind !== 'plane') {
+      return fail('REFERENCE', `${role}.planeRef: ${obj.planeRef} is not a construction plane`);
+    }
+    const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+    return {
+      kind: 'plane',
+      plane: {
+        point: pf.o,
+        normal: [pf.m[2], pf.m[5], pf.m[8]],
+        xAxis: [pf.m[0], pf.m[3], pf.m[6]],
+      },
+    };
+  }
+  if ('plane' in obj && obj.plane !== undefined) {
+    const p = obj.plane;
+    if (p === 'xy' || p === 'xz' || p === 'yz') {
+      return { kind: 'plane', plane: resolveOriginPlane(p as OriginPlaneName) };
+    }
+    const pf = frameOf(p as CadPartSketchPlane, xyz, fail);
+    return {
+      kind: 'plane',
+      plane: {
+        point: pf.o,
+        normal: [pf.m[2], pf.m[5], pf.m[8]],
+        xAxis: [pf.m[0], pf.m[3], pf.m[6]],
+      },
+    };
+  }
+  return fail('INPUT', `${role} must specify plane, planeRef, or constructPoint`);
+}
+
 /** Resolve the same inputs now and return the same deferred operation closure. */
 export function profileSolidOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: ProfileSolidHelpers): () => Result {
-  const { dim, xy, ref, fail, at } = t;
-  const { isRecord, CadPartLimits, placed, sweepBrep, guideInFrame } = k;
+  const { dim, xy, ref, solids, fail, at } = t;
+  const { isRecord, CadPartLimits, placed, sweepBrep, guideInFrame, empty } = k;
   switch (f.kind) {
     case 'extrude': {
       if (f.thin !== undefined) {
@@ -342,11 +398,84 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const sketchOwner = ref(f.sketch, 'sketch'), sketch = sketchOwner.result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
       assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'extrude', fail);
-      const h = dim(f.height as CadPartDim, 'height'), from = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
-      if (h === 0) fail('PARAMETER', 'height must not be zero');
       const { outer, frame, regions, holes, tags, authoredCircle } = sketch as Extract<Result, { kind: 'sketch' }>;
+      const from = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
       const draft = f.draft === undefined ? 0 : f.draft as unknown;
       if (typeof draft !== 'number' || !Number.isFinite(draft) || !(Math.abs(draft) < 89)) fail('INPUT', 'draft must be a number of degrees below 89 in size');
+
+      const hasTermination = f.to !== undefined || f.fromObject !== undefined || (f.op !== undefined && f.op !== 'new') || f.target !== undefined;
+      if (hasTermination) {
+        const rawOp = f.op === undefined ? 'new' : f.op;
+        if (rawOp !== 'new' && rawOp !== 'join' && rawOp !== 'cut' && rawOp !== 'intersect') {
+          fail('INPUT', 'extrude.op must be new, join, cut, or intersect');
+        }
+        const op = rawOp as 'new' | 'join' | 'cut' | 'intersect';
+        const rawDir = f.direction;
+        if (rawDir !== undefined && rawDir !== 1 && rawDir !== -1) {
+          fail('INPUT', 'extrude.direction must be 1 or -1');
+        }
+        const direction = rawDir as (1 | -1 | undefined);
+        const hOpt = f.height === undefined ? undefined : dim(f.height as CadPartDim, 'height');
+        if (f.to === undefined && (hOpt === undefined || hOpt === 0)) {
+          fail('PARAMETER', 'height must be non-zero when to is not specified');
+        }
+        const fromObject = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'extrude.fromObject', t, k);
+        let toSpec: ExtrudeToSpec | undefined;
+        if (f.to === 'next') {
+          toSpec = { kind: 'next' };
+        } else if (f.to !== undefined) {
+          const rawTo = f.to as unknown;
+          if (isRecord(rawTo) && typeof rawTo.target === 'string') {
+            const owner = ref(rawTo.target, 'extrude.to.target');
+            if (owner.result.kind !== 'solid') return fail('REFERENCE', `extrude.to.target: ${rawTo.target} is not a solid`);
+            const solidRes = owner.result as Extract<Result, { kind: 'solid' }>;
+            const parts = owner.part === null ? solidRes.parts : [solidRes.parts[owner.part]];
+            if (!parts.length || parts.every(p => empty(p.solid))) return fail('SELECTION', `extrude.to.target: ${rawTo.target} is empty`);
+            let faces: readonly string[] | undefined;
+            if (rawTo.faces !== undefined) {
+              if (!Array.isArray(rawTo.faces) || !rawTo.faces.every((n: unknown) => typeof n === 'string')) {
+                return fail('INPUT', 'extrude.to.faces must be an array of face names');
+              }
+              faces = rawTo.faces as string[];
+            }
+            toSpec = { kind: 'object', part: parts[0], ...(faces ? { faces } : {}) };
+          } else {
+            toSpec = resolvePlaneOrPointBoundary(rawTo, 'extrude.to', t, k);
+          }
+        }
+        const explicitTargets = f.target !== undefined ? solids(f.target, 'target') : undefined;
+        if (op !== 'new' && !explicitTargets && toSpec?.kind !== 'next') {
+          fail('REFERENCE', `extrude with op '${op}' requires target solid (or to: "next")`);
+        }
+        // Register active solids as dependencies during input resolution so parametric reevaluate invalidates cleanly.
+        const activeSolids = toSpec?.kind === 'next' && !explicitTargets ? t.activeSolids() : [];
+        const consumeActive = (id: string, partIndex: number) => t.consumePart(id, partIndex);
+        return () => {
+          const parts = solveExtrudeWithTermination({
+            at,
+            outer,
+            ...(regions ? { regions } : {}),
+            ...(holes ? { holes } : {}),
+            ...(frame ? { frame } : {}),
+            draft: draft as number,
+            from,
+            ...(hOpt !== undefined ? { height: hOpt } : {}),
+            ...(direction !== undefined ? { direction } : {}),
+            ...(fromObject ? { fromObject } : {}),
+            ...(toSpec ? { to: toSpec } : {}),
+            op,
+            ...(explicitTargets ? { targetParts: explicitTargets } : {}),
+            activeSolids,
+            consumeActive,
+            ops: { boolean: partBoolean, brepOf, volumeOfSolid, empty },
+            fail,
+          });
+          return { kind: 'solid', parts };
+        };
+      }
+
+      const h = dim(f.height as CadPartDim, 'height');
+      if (h === 0) fail('PARAMETER', 'height must not be zero');
       if (draft === 0) return placed(frame, () => {
         const solid = prismaticFromProfile({ outer, ...(regions ? { regions } : {}), ...(holes ? { holes } : {}),
           ...(tags ? { sideTags: tags } : {}), height: Math.abs(h), from: h > 0 ? from : from + h, tag: at });
@@ -402,18 +531,44 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       const sketch = ref(f.sketch, 'sketch').result;
       if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
       assertClosedSketch(sketch as Extract<Result, { kind: 'sketch' }>, 'revolve', fail);
-      if ((sketch as Extract<Result, { kind: 'sketch' }>).regions?.length) fail('CAPABILITY', 'revolve takes one outer loop with optional holes (no regions)');
+      const sk = sketch as Extract<Result, { kind: 'sketch' }>;
+      if (sk.regions?.length) fail('CAPABILITY', 'revolve takes one outer loop with optional holes (no regions)');
       const ax = f.axis as { origin?: CadPartPoint2; direction?: unknown } | undefined;
       // The axis lies in the sketch plane: along its X or Y, or any direction [dx, dy] there.
       const free = Array.isArray(ax?.direction) && ax!.direction.length === 2 && ax!.direction.every(v => typeof v === 'number' && Number.isFinite(v)) && Math.hypot(...(ax!.direction as number[])) > 1e-12;
       if (!isRecord(ax) || (ax.direction !== 'x' && ax.direction !== 'y' && !free)) fail('INPUT', 'axis must be { origin: [x, y], direction: "x" | "y" | [dx, dy] }');
-      const origin = xy(ax!.origin, 'axis origin'), deg = f.angle === undefined ? 360 : f.angle as number;
-      if (typeof deg !== 'number' || !(deg > 0 && deg <= 360)) fail('INPUT', 'angle must be in (0, 360]');
-      const startDeg = f.startAngle === undefined ? 0 : f.startAngle as number;
-      if (typeof startDeg !== 'number' || !Number.isFinite(startDeg) || Math.abs(startDeg) >= 360) fail('INPUT', 'startAngle must be in (-360, 360)');
-      const rtags = (sketch as Extract<Result, { kind: 'sketch' }>).tags;
-      const input = { id: at, profile: (sketch as Extract<Result, { kind: 'sketch' }>).outer, axis: { origin, direction: (free ? ax!.direction : ax!.direction === 'x' ? [1, 0] : [0, 1]) as XY }, angle: deg, ...(startDeg !== 0 ? { startAngle: startDeg } : {}), ...((sketch as Extract<Result, { kind: 'sketch' }>).holes?.length ? { holes: (sketch as Extract<Result, { kind: 'sketch' }>).holes } : {}), ...(rtags ? { sideTags: rtags.outer, holeTags: rtags.holes } : {}) };
-      return placed((sketch as Extract<Result, { kind: 'sketch' }>).frame, () => ({ kind: 'solid', parts: [{ solid: { kind: 'brep', brep: revolveProfile(input) }, mass: (density: number) => revolveMassProperties(input, density), revolved: input }] }));
+      const origin = xy(ax!.origin, 'axis origin');
+      const axisDir = (free ? ax!.direction : ax!.direction === 'x' ? [1, 0] : [0, 1]) as XY;
+      const hasBound = f.to !== undefined || f.fromObject !== undefined;
+      let deg = f.angle === undefined ? 360 : f.angle as number;
+      let startDeg = f.startAngle === undefined ? 0 : f.startAngle as number;
+      if (hasBound) {
+        if (f.direction !== undefined && f.direction !== 1 && f.direction !== -1) {
+          fail('INPUT', 'revolve.direction must be 1 or -1');
+        }
+        const fromObject: RevolveBoundarySpec | undefined = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'revolve.fromObject', t, k);
+        const to: RevolveBoundarySpec | undefined = f.to === undefined ? undefined : resolvePlaneOrPointBoundary(f.to, 'revolve.to', t, k);
+        const resolved = resolveRevolveTerminationAngles({
+          profile: sk.outer,
+          axisOrigin: origin,
+          axisDirection: axisDir,
+          ...(sk.frame ? { frame: sk.frame } : {}),
+          ...(fromObject ? { fromObject } : {}),
+          ...(to ? { to } : {}),
+          ...(f.angle !== undefined ? { explicitAngle: f.angle as number } : {}),
+          ...(f.startAngle !== undefined ? { explicitStartAngle: f.startAngle as number } : {}),
+          ...(f.direction !== undefined ? { direction: f.direction as 1 | -1 } : {}),
+          fail,
+        });
+        deg = resolved.angle;
+        startDeg = resolved.startAngle;
+      } else {
+        if (typeof deg !== 'number' || !(deg > 0 && deg <= 360)) fail('INPUT', 'angle must be in (0, 360]');
+        if (typeof startDeg !== 'number' || !Number.isFinite(startDeg) || Math.abs(startDeg) >= 360) fail('INPUT', 'startAngle must be in (-360, 360)');
+      }
+      const rtags = sk.tags;
+      const input = { id: at, profile: sk.outer, axis: { origin, direction: axisDir }, angle: deg, ...(startDeg !== 0 ? { startAngle: startDeg } : {}), ...(sk.holes?.length ? { holes: sk.holes } : {}), ...(rtags ? { sideTags: rtags.outer, holeTags: rtags.holes } : {}) };
+      return placed(sk.frame, () => ({ kind: 'solid', parts: [{ solid: { kind: 'brep', brep: revolveProfile(input) }, mass: (density: number) => revolveMassProperties(input, density), revolved: input }] }));
     }
     case 'sweep': {
       const sketch = ref(f.sketch, 'sketch').result;

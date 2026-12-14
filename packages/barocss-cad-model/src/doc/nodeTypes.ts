@@ -1151,14 +1151,29 @@ export type NodeExtras = {
 export const NODE_EXTRA_FIELDS = ['suppressed', 'id', 'rematched', 'sigs', 'held', 'bought', 'pluginId', 'fallbackSnapshot'] as const satisfies readonly (keyof NodeExtras)[];
 export const _nodeFieldsComplete: [Exclude<keyof NodeExtras, typeof NODE_EXTRA_FIELDS[number]>] extends [never] ? true : never = true;
 
+type TerminationBoundaryNode =
+  | { plane: 'xy' | 'xz' | 'yz' | DocPlane }
+  | { planeRef: number }
+  | { constructPoint: number | { node: number; point?: number } | [Dim, Dim, Dim] };
+
+type HoleFarSeatNode =
+  | 'same'
+  | { type: 'counterbore'; diameter: Dim; depth: Dim }
+  | { type: 'countersink'; diameter: Dim; angle?: Dim };
+
 type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangleInsetNode | SketchNode | TextNode | TextReliefNode | ProfileReliefNode | WeldBeadNode | CylindricalWrapNode | ProjectCurveNode | SurfaceEmbossNode | OffsetFaceNode | ReplaceFaceNode | DeleteFaceNode | DefeatureNode | SplitLineNode | DirectMoveEdgeNode
   | MountingBossNode | LipGrooveNode | SnapFitNode | SnapGrooveNode | KeyholeSlotNode | CaptiveNutSlotNode | PanelCutoutNode | CableGrommetNode | VentNode | WebNode | PlasticRestNode | LivingHingeNode | CellGridNode
   | RegionExtrudeNode
   | {
       kind: 'extrude';
       sketch: number;
-      height: Dim;
+      height?: Dim;
       from?: Dim;
+      fromObject?: TerminationBoundaryNode;
+      to?: 'next' | TerminationBoundaryNode | { target: BodyRef; faces?: string[] };
+      direction?: 1 | -1;
+      op?: 'new' | 'join' | 'cut' | 'intersect';
+      target?: BodyRef;
       draft?: number;
       thin?: { wallThickness: Dim; wallSide?: 'one-side' | 'other-side' | 'symmetric'; endCap?: 'miter' | 'round' | 'square' };
       made?: Made;
@@ -1188,7 +1203,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       made?: Made;
     }
   | FaceEndExtrudeNode
-  | { kind: 'revolve'; sketch: number; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle: number; direction?: 'one-side' | 'symmetric' | 'two-sided'; angle2?: number; dir?: [number, number]; axisRef?: RevolveAxisRef; made?: Made }
+  | { kind: 'revolve'; sketch: number; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle?: number; direction?: 'one-side' | 'symmetric' | 'two-sided' | 1 | -1; angle2?: number; dir?: [number, number]; axisRef?: RevolveAxisRef; fromObject?: TerminationBoundaryNode; to?: TerminationBoundaryNode; made?: Made }
   | { kind: 'translate'; parent: BodyRef; offset: [Dim, Dim, Dim]; made?: Made }
   | { kind: 'rotate'; parent: BodyRef; axis: Axis; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
   | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }
@@ -1568,7 +1583,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'convert-mesh-to-cad'; parent: BodyRef; planarAngle?: number; smoothAngle?: number; residualTolerance?: number; keepUnrecognizedFacets?: boolean }
   | { kind: 'fit-mesh-section'; target: BodyRef; plane?: 'xy' | 'xz' | 'yz' | DocPlane; planeRef?: number; offset?: Dim; lineTolerance?: number; arcTolerance?: number; minCircleVertices?: number }
   | { kind: 'blind-drill-hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; depth: Dim; face: string; pointAngle?: number }
-  | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; countersink?: number; countersinkAngle?: number; csk?: number; plane?: DocPlane; planeRef?: number };
+  | { kind: 'hole'; parent: BodyRef; center: [Dim, Dim]; radius: Dim; axis?: Axis; side?: 'min' | 'max'; depth?: Dim; thread?: string; pattern?: HolePattern; made?: Made; face?: string; counterbore?: { diameter: Dim; depth: Dim }; countersink?: number; countersinkAngle?: number; csk?: number; plane?: DocPlane; planeRef?: number; fromObject?: TerminationBoundaryNode; to?: 'through' | TerminationBoundaryNode; far?: HoleFarSeatNode };
 
 /** A fillet's section between its contacts (R10.5b, D103): a conic of rho in (0, 1), or G2 (tension in (0, 1), default 0.5). */
 export type FilletSection = { kind: 'conic'; rho: number } | { kind: 'g2'; tension?: number };

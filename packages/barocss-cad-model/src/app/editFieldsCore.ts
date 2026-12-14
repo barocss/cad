@@ -446,11 +446,11 @@ export function editFieldsCore(
     case 'extrude': {
       if (editableCutDepth(nodes, i)) out.push(cutDepthModeField(i));
       out.push(...sketchFields(nodes, node.sketch, '', parameters));
-      if (node.cutDepth === 'through') break;
+      if (node.cutDepth === 'through' || (node.to !== undefined && node.height === undefined)) break;
       out.push({
         kind: 'number', key: 'h', label: 'Distance', unit: 'mm',
         get: (n, ctx = EMPTY_DIM_CONTEXT) => {
-          const height = ctx.num(self<typeof node>(n).height);
+          const height = ctx.num(self<typeof node>(n).height ?? 0);
           return isSketchAnchoredCut(n, i) ? Math.abs(height) : height;
         },
         set: (n, height) => {
@@ -519,16 +519,20 @@ export function editFieldsCore(
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
         options: REVOLVE_DIRECTION_OPTIONS,
-        get: n => self<typeof node>(n).direction ?? 'one-side',
+        get: n => {
+          const d = self<typeof node>(n).direction;
+          return d === 'symmetric' || d === 'two-sided' ? d : 'one-side';
+        },
         set: (n, value) => {
           const cur = self<typeof node>(n);
+          const curAngle = cur.angle ?? 360;
           if (value === 'symmetric') {
-            const next: typeof node = { ...cur, direction: 'symmetric', angle: cur.angle >= 360 ? 180 : cur.angle };
+            const next: typeof node = { ...cur, direction: 'symmetric', angle: curAngle >= 360 ? 180 : curAngle };
             delete next.angle2;
             return replace(n, i, next);
           }
           if (value === 'two-sided') {
-            const angle = cur.angle >= 360 ? 120 : cur.angle;
+            const angle = curAngle >= 360 ? 120 : curAngle;
             const angle2 = cur.angle2 && cur.angle2 > 0 ? Math.min(cur.angle2, Math.max(1, 360 - angle)) : Math.min(60, Math.max(1, 360 - angle));
             return replace(n, i, { ...cur, direction: 'two-sided', angle, angle2 });
           }
@@ -539,7 +543,7 @@ export function editFieldsCore(
         },
       });
       const angleLabel = node.direction === 'symmetric' ? 'Total angle' : node.direction === 'two-sided' ? 'Angle 1' : 'Angle';
-      number('deg', angleLabel, '°', n => (n as typeof node).angle, (n, v) => ({ ...(n as typeof node), angle: v }));
+      number('deg', angleLabel, '°', n => (n as typeof node).angle ?? 360, (n, v) => ({ ...(n as typeof node), angle: v }));
       if (node.direction === 'two-sided') {
         number('deg2', 'Angle 2', '°', n => (n as typeof node).angle2 ?? 60, (n, v) => ({ ...(n as typeof node), angle2: v }));
       }

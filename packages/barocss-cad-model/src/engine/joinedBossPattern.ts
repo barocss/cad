@@ -78,6 +78,7 @@ function joinedBossPatternProblem(doc: Pick<StudioDoc, 'nodes' | 'parameters'>, 
   if (!source) return 'Keep the original rectangular boss and its upper Fillet edges active.';
   if (!stock || source.support.node !== join.left.node) return 'The rectangular boss must use this original plate.';
   const seed = rectangleBounds(source.sketch, parameters), target = rectangleBounds(stock, parameters);
+  if (plate.height === undefined || source.extrude.height === undefined) return 'The plate and boss must have explicit heights.';
   const baseHeight = dim(plate.height, parameters), height = dim(source.extrude.height, parameters);
   if (!seed || !target || !(baseHeight > 0 && baseHeight <= CadPartLimits.length && height > 0 && height <= CadPartLimits.length) ||
     seed.z !== target.z + baseHeight) return 'The boss must start on the original upper face of the plate.';

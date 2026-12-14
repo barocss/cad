@@ -170,13 +170,17 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       if (node.cutDepth === 'through') return 'Extrude · Through all';
       const s = nodes[node.sketch];
       const kind = s && s.kind === 'sketch' && s.profile === 'circle' ? 'Cylinder' : 'Extrude';
-      return `${kind} ${n(node.height)}${node.draft ? ` · ${node.draft}°` : ''}`;
+      if (node.to === 'next') return `${kind} · To next${node.draft ? ` · ${node.draft}°` : ''}`;
+      if (node.to !== undefined && node.height === undefined) return `${kind} · To object${node.draft ? ` · ${node.draft}°` : ''}`;
+      return `${kind} ${n(node.height ?? 0)}${node.draft ? ` · ${node.draft}°` : ''}`;
     }
-    case 'revolve': return node.direction === 'symmetric'
-      ? `Revolve ${node.angle}° sym`
-      : node.direction === 'two-sided'
-        ? `Revolve ${node.angle}° / ${node.angle2 ?? 0}°`
-        : `Revolve ${node.angle}°`;
+    case 'revolve': return node.to !== undefined && node.angle === undefined
+      ? 'Revolve · To object'
+      : node.direction === 'symmetric'
+        ? `Revolve ${node.angle ?? 360}° sym`
+        : node.direction === 'two-sided'
+          ? `Revolve ${node.angle ?? 360}° / ${node.angle2 ?? 0}°`
+          : `Revolve ${node.angle ?? 360}°`;
     case 'delete-face': return node.sigs?.[node.faces[0]]?.k === 'plane'
       ? /\.face(?:#[12])?$/.test(node.faces[0]) ? 'Delete face · Heal chamfer' : 'Delete face · Heal boss'
       : node.faces[0].endsWith('.face') ? 'Delete face · Heal fillet' : 'Delete face · Heal through hole';
@@ -206,7 +210,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       ? `Tilt edge ${n(node.angle ?? 0)}°`
       : `Move edge × ${node.edges.length}`;
     case 'blind-drill-hole': return `Blind drill Ø${dia(node.radius)}${node.pointAngle !== undefined && node.pointAngle !== 118 ? ` · ${node.pointAngle}°` : ''}`;
-    case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : 'Hole'} Ø${dia(node.radius)}`) + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
+    case 'hole': return (node.thread ? `Tapped ${node.thread}` : `${node.countersink ? 'Countersunk' : node.counterbore ? 'Counterbored' : 'Hole'} Ø${dia(node.radius)}`) + (node.far ? ' · Far seat' : '') + (node.pattern && node.pattern.count > 1 ? ` × ${node.pattern.count}` : '');
     case 'chamfer': return `Chamfer ${n(node.distance)}`;
     case 'draft': return node.hingeEdge === undefined
       ? (node.angle2 !== undefined

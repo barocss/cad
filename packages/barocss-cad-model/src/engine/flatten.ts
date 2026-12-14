@@ -53,6 +53,18 @@ export function flattenPlan(doc: StudioDoc): { doc: StudioDoc; placed: { id: str
   return { doc: prefixDoc({ ...own, nodes, nextId: nextSerial({ nodes, nextId: own.nextId }) }, nodes.length), placed: placedAt };
 }
 
+function shiftBoundary<T>(spec: T, k: number): T {
+  if (!spec || typeof spec !== 'object') return spec;
+  const obj = spec as Record<string, unknown>;
+  if (typeof obj.planeRef === 'number') return { ...obj, planeRef: obj.planeRef + k } as T;
+  if (typeof obj.constructPoint === 'number') return { ...obj, constructPoint: obj.constructPoint + k } as T;
+  if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
+    const cp = obj.constructPoint as { node?: unknown; point?: unknown };
+    if (typeof cp.node === 'number') return { ...obj, constructPoint: { ...cp, node: cp.node + k } } as T;
+  }
+  return spec;
+}
+
 /**
  * A node's references to earlier nodes moved `k` on (indices), and its feature ids, its own and those inside
  * face and edge names, `s` on (serials).
@@ -129,9 +141,27 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'thicken': return node.parent ? { ...node, parent: ref(node.parent) } : node;
     case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sprocket': case 'pulley': case 'coupling': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'library': case 'sheet-contour': return node;
     case 'region-extrude': return { ...node, sketch: node.sketch + k, sourceFeature: id(node.sourceFeature) };
-    case 'revolve': return { ...node, sketch: node.sketch + k,
-      ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}) };
-    case 'extrude': case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
+    case 'revolve': return {
+      ...node,
+      sketch: node.sketch + k,
+      ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}),
+      ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
+      ...(node.to ? { to: shiftBoundary(node.to, k) } : {}),
+    };
+    case 'extrude': return {
+      ...node,
+      sketch: node.sketch + k,
+      ...(node.target ? { target: ref(node.target) } : {}),
+      ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
+      ...(node.to !== undefined ? {
+        to: node.to === 'next'
+          ? 'next'
+          : 'target' in node.to
+            ? { ...node.to, target: ref(node.to.target) }
+            : shiftBoundary(node.to, k),
+      } : {}),
+    };
+    case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
     case 'thin-extrude': return {
       ...node,
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),
@@ -353,6 +383,8 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       parent: ref(node.parent),
       ...(node.face ? { face: name(node.face) } : {}),
       ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
+      ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
+      ...(node.to !== undefined ? { to: node.to === 'through' ? 'through' : shiftBoundary(node.to, k) } : {}),
     };
     case 'carve-views': return {
       ...node,
