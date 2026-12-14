@@ -61,9 +61,17 @@ export function computeWlfShiftFactor(
   wlfC1 = 17.44,
   wlfC2K = 51.6
 ): { log10At: number; aT: number } {
+  if (
+    !Number.isFinite(operatingTempC) ||
+    !Number.isFinite(referenceTempC) ||
+    !Number.isFinite(wlfC1) ||
+    !Number.isFinite(wlfC2K)
+  ) {
+    throw new RangeError('WLF temperatures and constants C1, C2 must be finite numbers');
+  }
   const dT = operatingTempC - referenceTempC;
-  if (wlfC1 <= 0 || wlfC2K <= 0 || wlfC2K + dT <= 0.5) {
-    throw new Error('WLF parameters require C1 > 0, C2 > 0, and T > T_ref - C2 + 0.5 K');
+  if (!(wlfC1 > 0) || !(wlfC2K > 0) || !(wlfC2K + dT > 0.5)) {
+    throw new RangeError('WLF parameters require C1 > 0, C2 > 0, and T > T_ref - C2 + 0.5 K');
   }
   const rawLog10At = (-wlfC1 * dT) / (wlfC2K + dT);
   const log10At = rawLog10At === 0 ? 0 : rawLog10At;
@@ -89,8 +97,23 @@ export function analyzePolymerViscoelasticWlf(
     dmaFrequencyHz: fHz,
   } = input;
 
-  if (eInf <= 0 || e0 <= eInf || tauRef <= 0 || tEval < 0 || fHz <= 0) {
-    throw new Error('Moduli (E_0 > E_inf > 0), relaxation time, time >= 0, and frequency > 0 must be valid');
+  if (
+    !Number.isFinite(eInf) ||
+    !Number.isFinite(e0) ||
+    !Number.isFinite(tauRef) ||
+    !Number.isFinite(tRef) ||
+    !Number.isFinite(tOp) ||
+    !Number.isFinite(wlfC1) ||
+    !Number.isFinite(wlfC2K) ||
+    !Number.isFinite(tEval) ||
+    !Number.isFinite(fHz) ||
+    !(eInf > 0) ||
+    !(e0 > eInf) ||
+    !(tauRef > 0) ||
+    !(tEval >= 0) ||
+    !(fHz > 0)
+  ) {
+    throw new RangeError('Moduli (E_0 > E_inf > 0), relaxation time, time >= 0, and frequency > 0 must be finite and valid');
   }
 
   const { log10At, aT } = computeWlfShiftFactor(tOp, tRef, wlfC1, wlfC2K);
@@ -99,17 +122,37 @@ export function analyzePolymerViscoelasticWlf(
   const shiftedRetardationTimeS = shiftedRelaxationTimeS * (e0 / eInf);
 
   // Time-domain relaxation modulus E(t) & exact Zener creep compliance J(t)
-  const relaxationModulusMpa = eInf + e1 * Math.exp(-tEval / shiftedRelaxationTimeS);
-  const creepCompliancePerMpa =
-    1 / eInf - (1 / eInf - 1 / e0) * Math.exp(-tEval / shiftedRetardationTimeS);
+  // Guard tEval === 0 so extreme-temperature underflow (aT === 0) never yields 0 / 0 = NaN.
+  const relaxExp = tEval === 0
+    ? 1
+    : shiftedRelaxationTimeS === 0
+      ? 0
+      : Math.exp(-tEval / shiftedRelaxationTimeS);
+  const creepExp = tEval === 0
+    ? 1
+    : shiftedRetardationTimeS === 0
+      ? 0
+      : Math.exp(-tEval / shiftedRetardationTimeS);
+  const relaxationModulusMpa = eInf + e1 * relaxExp;
+  const creepCompliancePerMpa = 1 / eInf - (1 / eInf - 1 / e0) * creepExp;
 
-  // Frequency-domain DMA properties at omega = 2 * pi * f
+  // Frequency-domain DMA properties at omega = 2 * pi * f.
+  // Use reciprocal form 1 / wt in the glassy high-wt regime (wt >= 1e8 or overflowed aT)
+  // so wt * wt never overflows to Infinity / Infinity = NaN (#3904).
   const omega = 2 * Math.PI * fHz;
   const wt = omega * shiftedRelaxationTimeS;
-  const denom = 1 + wt * wt;
-
-  const storageModulusMpa = eInf + (e1 * wt * wt) / denom;
-  const lossModulusMpa = (e1 * wt) / denom;
+  let storageModulusMpa: number;
+  let lossModulusMpa: number;
+  if (!Number.isFinite(wt) || wt >= 1e8) {
+    const invWt = Number.isFinite(wt) ? 1 / wt : 0;
+    const invDenom = 1 + invWt * invWt;
+    storageModulusMpa = eInf + e1 / invDenom;
+    lossModulusMpa = (e1 * invWt) / invDenom;
+  } else {
+    const denom = 1 + wt * wt;
+    storageModulusMpa = eInf + (e1 * wt * wt) / denom;
+    lossModulusMpa = (e1 * wt) / denom;
+  }
   const complexModulusMpa = Math.hypot(storageModulusMpa, lossModulusMpa);
   const lossTangentTanDelta = lossModulusMpa / storageModulusMpa;
   const phaseLagDeg = (Math.atan(lossTangentTanDelta) * 180) / Math.PI;
