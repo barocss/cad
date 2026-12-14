@@ -316,6 +316,59 @@ function detectTorus(
   return null;
 }
 
+function sampleMaxCurvature(surface: Surface, offsetSign: 1 | -1 | 0): number {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  let maxK = 0;
+  const KG = 17;
+  for (let i = 0; i < KG; i++) {
+    const u = u0 + ((u1 - u0) * i) / (KG - 1);
+    for (let j = 0; j < KG; j++) {
+      const v = v0 + ((v1 - v0) * j) / (KG - 1);
+      try {
+        const cur = evaluateSurfaceCurvature(surface, u, v);
+        // Principal curvature k > 0 bends TOWARD +n, so moving by +offsetMM folds when offsetMM * k >= 1.
+        // When offsetSign === 0 (zero-offset identity), compute unsigned max |k| for true minimum radius 1 / |κ|_max.
+        for (const k of cur.principalCurvaturesPer) {
+          const effK = offsetSign === 0 ? Math.abs(k) : offsetSign * k;
+          if (effK > maxK) maxK = effK;
+        }
+      } catch {
+        /* skip degenerate corner */
+      }
+    }
+  }
+  return maxK;
+}
+
+function classifyZeroOffsetSurface(
+  surface: Surface,
+  samples: readonly { u: number; v: number; p: Point; n: Point }[],
+): { readonly surfaceKind: OffsetSurfaceKind; readonly minCurvatureRadiusMM: number } {
+  if (detectPlane(surface, samples)) {
+    return { surfaceKind: 'plane', minCurvatureRadiusMM: Infinity };
+  }
+  const cyl = detectCylinder(samples);
+  if (cyl) {
+    return { surfaceKind: 'cylinder', minCurvatureRadiusMM: cyl.radius };
+  }
+  const sph = detectSphere(samples);
+  if (sph) {
+    return { surfaceKind: 'sphere', minCurvatureRadiusMM: sph.radius };
+  }
+  const tor = detectTorus(surface, samples);
+  if (tor) {
+    return {
+      surfaceKind: 'torus',
+      minCurvatureRadiusMM: Math.min(tor.minorRadius, tor.majorRadius - tor.minorRadius),
+    };
+  }
+  const maxAbsK = sampleMaxCurvature(surface, 0);
+  return {
+    surfaceKind: 'nurbs',
+    minCurvatureRadiusMM: maxAbsK > 1e-12 ? 1 / maxAbsK : Infinity,
+  };
+}
+
 /**
  * Offsets a surface by signed distance `offsetMM` along its `Su × Sv` unit normal.
  * - Analytic surfaces (`plane`, `cylinder`, `sphere`, `torus`) return an exact same-type NURBS
@@ -335,7 +388,10 @@ export function offsetSurface(
     failOffset('INPUT', `offsetSurface: offsetMM must be finite (got ${offsetMM})`);
   }
   const id = options.id ?? `${surface.id}_offset`;
+  const samples = sampleInteriorUV(surface, 9);
+
   if (Math.abs(offsetMM) === 0) {
+    const { surfaceKind, minCurvatureRadiusMM } = classifyZeroOffsetSurface(surface, samples);
     return {
       surface: {
         ...surface,
@@ -348,12 +404,10 @@ export function offsetSurface(
       offsetMM: 0,
       deviationMM: 0,
       exact: true,
-      surfaceKind: 'plane',
-      minCurvatureRadiusMM: Infinity,
+      surfaceKind,
+      minCurvatureRadiusMM,
     };
   }
-
-  const samples = sampleInteriorUV(surface, 9);
 
   // 1. Exact Plane
   const pl = detectPlane(surface, samples);
@@ -503,25 +557,8 @@ export function offsetSurface(
 
   // 5. General Freeform NURBS patch: strict curvature fold check + certified fitted approximation
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const offsetSign = offsetMM > 0 ? 1 : -1;
-  let maxDirectionalK = 0;
-  const KG = 17;
-  for (let i = 0; i < KG; i++) {
-    const u = u0 + ((u1 - u0) * i) / (KG - 1);
-    for (let j = 0; j < KG; j++) {
-      const v = v0 + ((v1 - v0) * j) / (KG - 1);
-      try {
-        const cur = evaluateSurfaceCurvature(surface, u, v);
-        // Principal curvature k > 0 bends TOWARD +n, so moving by +offsetMM folds when offsetMM * k >= 1.
-        for (const k of cur.principalCurvaturesPer) {
-          const dirK = offsetSign * k;
-          if (dirK > maxDirectionalK) maxDirectionalK = dirK;
-        }
-      } catch {
-        /* skip degenerate corner */
-      }
-    }
-  }
+  const offsetSign: 1 | -1 = offsetMM > 0 ? 1 : -1;
+  const maxDirectionalK = sampleMaxCurvature(surface, offsetSign);
   const minCurvatureRadiusMM = maxDirectionalK > 1e-12 ? 1 / maxDirectionalK : Infinity;
   const foldLimit = minCurvatureRadiusMM - (options.foldMarginMM ?? 0);
   if (Math.abs(offsetMM) >= foldLimit) {
