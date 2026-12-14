@@ -16,6 +16,7 @@ export {
   analyticCylinder,
   analyticPlane,
   analyticTorus,
+  planeDescriptorFromBilinear,
   type AnalyticSurfaceDescriptor,
 } from '../brep/analytic-descriptor.js';
 export {
@@ -33,6 +34,7 @@ export {
   type BrepEdge,
   type BrepFace,
   type BrepFaceInput,
+  type BrepLoop,
   type BrepVertex,
 } from '../brep/brep-core.js';
 export { assignBrepEdgeNames } from '../brep/edge-names.js';
@@ -86,11 +88,24 @@ export {
 export { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 export type { SideTags } from '../document/side-names.js';
 export { draftedExtrusion } from '../features/drafted-extrusion.js';
+export { draftCircularWallIfAdmitted } from '../features/bored-cap-offset.js';
+export { draftTwoSidedPartingPlane } from '../features/parting-draft.js';
+export { draftPlanarWallGroup } from '../features/planar-group-draft.js';
+export { draftTangentCurvedWallGroup } from '../features/tangent-curved-draft.js';
 export {
+  buildLipGrooveTool,
+  buildMountingBossTools,
+  buildSnapFitTool,
+  buildSnapGrooveTools,
   frameAffine,
+  frameToWorld,
+  measureWallThickness,
   resolveEnclosureFaceFrame,
   type EnclosureFaceFrame,
   type EnclosureFail,
+  type LipGrooveMode,
+  type LipGrooveSide,
+  type SnapGrooveStyle,
 } from '../features/enclosure-features.js';
 export { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 export {

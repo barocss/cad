@@ -1380,6 +1380,11 @@ export {
   type CopilotDfmViolation,
   type CopilotRepairReport,
 } from './document/ai-copilot-graph.js';
+/**
+ * @deprecated Stage 2A migration: import AI copilot B-Rep compiler APIs from
+ * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/copilot`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   compileCopilotGraphToBrep,
   STANDARD_MECHANICAL_30_PROMPTS,
@@ -1570,6 +1575,11 @@ export {
   type SmoothScrewQualificationReport,
 } from './features/smooth-screw.js';
 
+/**
+ * @deprecated Stage 2A migration: import 2D profile similarity search APIs from
+ * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/similarity`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   PROFILE_SIMILARITY_DESCRIPTOR_VERSION,
   PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
@@ -1775,6 +1785,11 @@ export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
+/**
+ * @deprecated Stage 2A migration: import plastic enclosure DFM feature APIs from
+ * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/plastics`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   plasticRibNetwork,
   plasticMountingBoss,
@@ -1924,6 +1939,11 @@ export {
   type TolerantBooleanResult,
 } from './brep/tolerant-ssi-boolean.js';
 
+/**
+ * @deprecated Stage 2A migration: import general draft engine APIs from
+ * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/draft`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   analyzeDraftTangentChain,
   draftWallsNeutralPlane,
@@ -2124,6 +2144,11 @@ export type {
   CowMemoryProfile,
 } from './brep/cow-brep-rollmark.js';
 
+/**
+ * @deprecated Stage 2A migration: import differentiable B-Rep Jacobian & optimization APIs from
+ * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/differentiable`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   createDualScalar,
   dualAdd,
@@ -2310,6 +2335,11 @@ export type {
   StepParallelImportResult,
 } from './io/step-streaming-indexer.js';
 
+/**
+ * @deprecated Stage 2A migration: import injection-mold tooling split APIs from
+ * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/mold`) instead.
+ * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
+ */
 export {
   classifyMoldFaces,
   extractPartingLine,
