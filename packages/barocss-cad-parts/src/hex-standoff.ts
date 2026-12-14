@@ -60,8 +60,8 @@ export function buildHexStandoff(spec: HexStandoffSpec): HexStandoffResult {
   const acrossFlats = spec.acrossFlats;
   const bodyHeight = spec.bodyHeight;
   const boreDiameter = spec.boreDiameter;
-  const center: XY = spec.center ?? [0, 0];
-  const from = spec.from ?? 0;
+  const center: XY = spec.center === undefined ? [0, 0] : spec.center;
+  const from = spec.from === undefined ? 0 : spec.from;
 
   if (!(Number.isFinite(acrossFlats) && acrossFlats >= 3)) {
     throw new RangeError('hex-standoff acrossFlats must be at least 3 mm');
@@ -74,6 +74,12 @@ export function buildHexStandoff(spec: HexStandoffSpec): HexStandoffResult {
   }
   if (!(boreDiameter <= acrossFlats - 1.0)) {
     throw new RangeError(`hex-standoff boreDiameter (${boreDiameter} mm) leaves less than 0.5 mm wall inside acrossFlats (${acrossFlats} mm)`);
+  }
+  if (!Array.isArray(center) || center.length !== 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    throw new RangeError('hex-standoff center must be a finite [x, y] tuple');
+  }
+  if (!Number.isFinite(from)) {
+    throw new RangeError(`hex-standoff from (${from} mm) must be a finite number`);
   }
 
   const hexOuter = hexOuterProfile(acrossFlats);
@@ -93,7 +99,7 @@ export function buildHexStandoff(spec: HexStandoffSpec): HexStandoffResult {
   } else {
     const studDiameter = spec.studDiameter ?? boreDiameter;
     const studLength = spec.studLength ?? Math.max(4, Math.min(10, bodyHeight * 0.5));
-    const boreDepth = spec.boreDepth ?? Math.min(bodyHeight - 1.5, Math.max(1.5, bodyHeight * 0.65));
+    const boreDepth = spec.boreDepth ?? Math.min(bodyHeight - 1.0, Math.max(1.0, bodyHeight * 0.65));
 
     if (!(Number.isFinite(studDiameter) && studDiameter >= 1 && studDiameter <= acrossFlats - 0.6)) {
       throw new RangeError(`hex-standoff studDiameter (${studDiameter} mm) must lie within [1, acrossFlats - 0.6] mm`);

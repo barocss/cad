@@ -87,12 +87,23 @@ export function analyzeSteelWebCripplingAisc(
     stiffenerYieldStrengthMpa: fyst = input.webYieldStrengthMpa,
   } = input;
 
-  if (d <= 0 || tw <= 0 || tf <= 0 || k < tf || lb <= 0 || xEnd < 0 || ruKn < 0 || fyw <= 0 || E <= 0 || fyst <= 0) {
-    throw new Error('Section dimensions, bearing length, and material strengths must be valid positive values');
+  if (
+    !Number.isFinite(d) || d <= 0
+    || !Number.isFinite(tw) || tw <= 0
+    || !Number.isFinite(tf) || tf <= 0
+    || !Number.isFinite(k) || k < tf
+    || !Number.isFinite(lb) || lb <= 0
+    || !Number.isFinite(xEnd) || xEnd < 0
+    || !Number.isFinite(ruKn) || ruKn < 0
+    || !Number.isFinite(fyw) || fyw <= 0
+    || !Number.isFinite(E) || E <= 0
+    || !Number.isFinite(fyst) || fyst <= 0
+  ) {
+    throw new RangeError('Section dimensions, bearing length, and material strengths must be valid finite positive values');
   }
   const clearWebHeightHMm = d - 2 * k;
-  if (clearWebHeightHMm <= 0) {
-    throw new Error('Clear web height h = d - 2*k must be strictly positive');
+  if (!Number.isFinite(clearWebHeightHMm) || clearWebHeightHMm <= 0) {
+    throw new RangeError('Clear web height h = d - 2*k must be strictly positive');
   }
 
   // 1. AISC 360-22 §J10.2 Web Local Yielding

@@ -58,25 +58,36 @@ export function analyzeCopvFilamentWinding(
   const R = input.innerRadiusMm;
   const Lcyl = input.cylinderLengthMm;
   const r0 = input.polarBossRadiusMm;
-  if (R <= 0 || Lcyl < 0 || r0 <= 0 || r0 >= R || input.operatingPressureMpa <= 0) {
-    throw new Error('Require innerRadiusMm > polarBossRadiusMm > 0, cylinderLengthMm >= 0, and operatingPressureMpa > 0.');
+  const pOp = input.operatingPressureMpa;
+  if (
+    !Number.isFinite(R) || R <= 0
+    || !Number.isFinite(Lcyl) || Lcyl < 0
+    || !Number.isFinite(r0) || r0 <= 0 || r0 >= R
+    || !Number.isFinite(pOp) || pOp <= 0
+  ) {
+    throw new RangeError('Require finite innerRadiusMm > polarBossRadiusMm > 0, cylinderLengthMm >= 0, and operatingPressureMpa > 0.');
   }
 
   const sf = input.burstSafetyFactor ?? 2.25;
   const sigmaU = input.compositeFiberStrengthMpa ?? 2400;
   const rhoC = input.compositeDensityKgM3 ?? 1580;
   const linerMass = input.linerAndBossMassKg ?? 0;
-  if (sf < 1 || sigmaU <= 0 || rhoC <= 0 || linerMass < 0) {
-    throw new Error('Invalid safety factor, composite strength, density, or liner mass.');
+  if (
+    !Number.isFinite(sf) || sf < 1
+    || !Number.isFinite(sigmaU) || sigmaU <= 0
+    || !Number.isFinite(rhoC) || rhoC <= 0
+    || !Number.isFinite(linerMass) || linerMass < 0
+  ) {
+    throw new RangeError('Invalid safety factor, composite strength, density, or liner mass.');
   }
 
-  const pBurst = input.operatingPressureMpa * sf; // MPa = N/mm^2
+  const pBurst = pOp * sf; // MPa = N/mm^2
   const balancedNettingAngleDeg = Math.atan(Math.SQRT2) * RAD_TO_DEG; // 54.73561 deg
   const geodesicDomeAngleDeg = Math.asin(r0 / R) * RAD_TO_DEG;
 
   const alphaDeg = input.helicalAngleDeg ?? geodesicDomeAngleDeg;
-  if (alphaDeg <= 0 || alphaDeg >= 85) {
-    throw new Error('helicalAngleDeg must lie in (0, 85) degrees.');
+  if (!Number.isFinite(alphaDeg) || alphaDeg <= 0 || alphaDeg >= 85) {
+    throw new RangeError('helicalAngleDeg must be finite and lie in (0, 85) degrees.');
   }
   const alphaRad = alphaDeg * DEG_TO_RAD;
   const cosA = Math.cos(alphaRad);

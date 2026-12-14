@@ -55,9 +55,17 @@ export function analyzeVortexSheddingViv(
   const fn = input.naturalFrequencyHz;
   const U = input.flowVelocityMs;
   const rho = input.fluidDensityKgM3;
+  const ms = input.structuralMassPerLengthKgM;
 
-  if (D <= 0 || L <= 0 || fn <= 0 || U <= 0 || rho <= 0 || input.structuralMassPerLengthKgM <= 0) {
-    throw new Error('Diameter, length, naturalFrequencyHz, flowVelocityMs, fluidDensityKgM3, and mass must be positive.');
+  if (
+    !Number.isFinite(D) || D <= 0
+    || !Number.isFinite(L) || L <= 0
+    || !Number.isFinite(fn) || fn <= 0
+    || !Number.isFinite(U) || U <= 0
+    || !Number.isFinite(rho) || rho <= 0
+    || !Number.isFinite(ms) || ms <= 0
+  ) {
+    throw new RangeError('Diameter, length, naturalFrequencyHz, flowVelocityMs, fluidDensityKgM3, and mass must be positive finite numbers.');
   }
 
   const zeta = input.dampingRatio ?? 0.005;
@@ -66,8 +74,15 @@ export function analyzeVortexSheddingViv(
   const cd = input.dragCoeff ?? 1.2;
   const ca = input.addedMassCoeff ?? 1.0;
 
-  if (zeta <= 0 || mu <= 0 || st <= 0) {
-    throw new Error('dampingRatio, dynamicViscosityPaS, and strouhalNumber must be positive.');
+  if (
+    !Number.isFinite(zeta) || zeta <= 0
+    || !Number.isFinite(mu) || mu <= 0
+    || !Number.isFinite(st) || st <= 0
+  ) {
+    throw new RangeError('dampingRatio, dynamicViscosityPaS, and strouhalNumber must be positive finite numbers.');
+  }
+  if (!Number.isFinite(cd) || cd < 0 || !Number.isFinite(ca) || ca < 0) {
+    throw new RangeError('dragCoeff and addedMassCoeff must be finite non-negative numbers.');
   }
 
   const reynoldsNumber = (rho * U * D) / mu;
