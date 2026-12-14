@@ -84,7 +84,8 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
   const seenEdgeIds = new Set<string>();
 
   if (opts.sides?.length) {
-    for (const side of opts.sides) {
+    for (let sideIdx = 0; sideIdx < opts.sides.length; sideIdx++) {
+      const side = opts.sides[sideIdx];
       if (!side.edges.length) throw new SurfacePatchError('INPUT', 'patch side edge list cannot be empty');
       const { brep } = side;
       const loopById = new Map(brep.loops.map(l => [l.id, l]));
@@ -109,7 +110,7 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
         const matched = brep.edges.filter(e => e.name === req || e.id === req);
         if (!matched.length) throw new SurfacePatchError('REFERENCE', `edge ${req} not found on source body`);
         for (const e of matched) {
-          const globalKey = `${side.body ?? 'b'}::${e.id}`;
+          const globalKey = `${side.body ?? `b${sideIdx}`}::${e.id}`;
           if (seenEdgeIds.has(globalKey)) throw new SurfacePatchError('INPUT', `duplicate edge ${req} in patch loop`);
           seenEdgeIds.add(globalKey);
           const [t0, t1] = curveDomain(e.curve);
@@ -191,21 +192,28 @@ function buildClosedLoop(opts: SurfacePatchOptions, tol: number): { segs: LoopEd
     throw new SurfacePatchError('INPUT', `patch boundary loop is open (gap ${closeGap.toFixed(4)} mm)`);
   }
 
-  // Ensure a consistent loop sense against adjacent face normals or Newell normal.
+  // Ensure a consistent loop sense against adjacent face normals (when present) or PCA Newell normal.
   const loopPts: Point[] = [];
   for (const s of segs) {
     const [t0, t1] = curveDomain(s.curve);
     for (let k = 0; k < 6; k++) loopPts.push(evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / 6));
   }
   const plane = fitBestPlane(loopPts);
-  let area2 = 0;
-  for (let i = 0; i < loopPts.length; i++) {
-    const a = loopPts[i], b = loopPts[(i + 1) % loopPts.length];
-    const pa = [dot(sub(a, plane.origin), plane.e1), dot(sub(a, plane.origin), plane.e2)];
-    const pb = [dot(sub(b, plane.origin), plane.e1), dot(sub(b, plane.origin), plane.e2)];
-    area2 += pa[0] * pb[1] - pb[0] * pa[1];
+  let targetNormal = plane.normal;
+  let adjSum: Point = [0, 0, 0];
+  for (const s of segs) {
+    if (!s.adj) continue;
+    const [t0, t1] = curveDomain(s.curve);
+    const midPt = evaluateCurve(s.curve, (t0 + t1) * 0.5);
+    const proj = closestSurfacePointUV(s.adj.surface, midPt);
+    const nAdj = surfaceFrameAt(s.adj.surface, proj.u, proj.v, s.adj.face.sense).normal;
+    adjSum = add(adjSum, nAdj);
   }
-  if (area2 < 0) {
+  if (len(adjSum) > 1e-6) {
+    targetNormal = unit(adjSum);
+  }
+  const loopAreaVec = loopVectorArea(segs.map(s => ({ curve: s.curve, sense: 'forward' as const })));
+  if (dot(loopAreaVec, targetNormal) < 0) {
     const reversed: LoopEdgeSeg[] = [];
     for (let i = segs.length - 1; i >= 0; i--) {
       const s = segs[i];
@@ -256,7 +264,7 @@ function adjSampleOnEdge(
   return { point, tangent, adjNormal, inward };
 }
 
-/** Measure max normal angle deviation (degrees) across edges that have adjacent faces. */
+/** Measure max signed normal angle deviation (degrees) across edges that have adjacent faces (#3759). */
 function measureSeamNormalDeviation(
   faceSurface: Surface,
   faceSense: 'forward' | 'reversed',
@@ -272,7 +280,8 @@ function measureSeamNormalDeviation(
       if (!s.adjNormal) continue;
       const proj = closestSurfacePointUV(faceSurface, s.point);
       const patchN = surfaceFrameAt(faceSurface, proj.u, proj.v, faceSense).normal;
-      const c = Math.min(1, Math.max(-1, Math.abs(dot(patchN, s.adjNormal))));
+      // Use signed dot product so 180° inverted normals report 180° instead of being masked as 0° G1.
+      const c = Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)));
       const deg = (Math.acos(c) * 180) / Math.PI;
       if (deg > maxDeg) maxDeg = deg;
     }
@@ -284,11 +293,11 @@ function measureSeamNormalDeviation(
 function assembleSingleFaceSheet(
   id: string,
   surface: Surface,
-  sense: 'forward' | 'reversed',
+  _sense: 'forward' | 'reversed',
   analytic: AnalyticSurfaceDescriptor | undefined,
   segs: readonly LoopEdgeSeg[],
   tol: number,
-): { brep: Brep; maxGap: number } {
+): { brep: Brep; maxGap: number; resolvedSense: 'forward' | 'reversed' } {
   const n = segs.length;
   const vertices: BrepVertexInput[] = [];
   for (let i = 0; i < n; i++) {
@@ -356,7 +365,7 @@ function assembleSingleFaceSheet(
     tolerance: Math.max(tol, maxGap),
   });
   normalizeBrepEdgeNames(brep);
-  return { brep, maxGap };
+  return { brep, maxGap, resolvedSense };
 }
 
 /**
@@ -614,14 +623,29 @@ function buildStarQuadFallback(
 
   // Build N Coons bilinear/bicubic quad faces meeting at center.
   const edgeMap = new Map(edges.map(e => [e.id, e.curve]));
+  const edgeGapById = new Map<string, number>();
+  let maxBoundaryGap = 0;
+  const evalEdgeGap = (surf: Surface, c: Curve): number => {
+    const [a, b] = curveDomain(c);
+    let maxD = 0;
+    for (let k = 0; k <= 8; k++) {
+      const pt = evaluateCurve(c, a + ((b - a) * k) / 8);
+      maxD = Math.max(maxD, closestSurfacePointUV(surf, pt).dist);
+    }
+    return maxD;
+  };
+
+  const quadMeta: { surf: Surface; sense: 'forward' | 'reversed'; prevSegIdx: number; curSegIdx: number }[] = [];
   for (let i = 0; i < n; i++) {
     const prev = (i - 1 + n) % n;
     // Quad edges CCW around corner i:
-    // bottom: secondHalf(prev) (vm[prev] -> vk[i])
-    // right: radial(i) via firstHalf(i)? Wait: vk[i] -> vm[i] is firstHalf(i), vm[i] -> vc is radial(i), vc -> vm[prev] is radial(prev) rev.
+    // v=0 (u: 0->1): secondHalf(prev) (vm[prev] -> vk[i])
+    // u=1 (v: 0->1): firstHalf(i)     (vk[i] -> vm[i])
+    // v=1 (u: 0->1): rev(radial(i))   (vc -> vm[i])
+    // u=0 (v: 0->1): radial(prev)     (vm[prev] -> vc)
     const cS = edgeMap.get(secondHalfIds[prev])!; // u: 0->1 (vm[prev] -> vk[i])
     const cE = edgeMap.get(firstHalfIds[i])!;     // v: 0->1 (vk[i] -> vm[i])
-    const cN = curveReversed(edgeMap.get(radialIds[i])!); // vm[i] -> vc => rev is vc -> vm[i], u: 0->1 goes vc -> vm[i]
+    const cN = curveReversed(edgeMap.get(radialIds[i])!); // u: 0->1 (vc -> vm[i])
     const cW = edgeMap.get(radialIds[prev])!;     // v: 0->1 (vm[prev] -> vc)
 
     const evalNorm = (c: Curve, u: number) => {
@@ -629,8 +653,6 @@ function buildStarQuadFallback(
       return evaluateCurve(c, a + (b - a) * u);
     };
     const nu = 10, nv = 10;
-    const p00 = evalNorm(cS, 0), p10 = evalNorm(cS, 1);
-    const p01 = evalNorm(cW, 1), p11 = evalNorm(cN, 1);
     const constraints: {
       u: number; v: number; pos: Point; posWeight: number;
       adjNormal?: Point; g1Weight?: number; inwardUV?: [number, number];
@@ -640,50 +662,93 @@ function buildStarQuadFallback(
       const f = k / 9;
       constraints.push({ u: f, v: 0, pos: evalNorm(cS, f), posWeight: 1e6 });
       constraints.push({ u: 1, v: f, pos: evalNorm(cE, f), posWeight: 1e6 });
-      constraints.push({ u: f, v: 1, pos: evalNorm(cN, 1 - f), posWeight: 1e6 });
+      // cN is already oriented vc -> vm[i] so u: 0->1 tracks vc -> vm[i] cleanly without bowtie fold (#3759).
+      constraints.push({ u: f, v: 1, pos: evalNorm(cN, f), posWeight: 1e6 });
       constraints.push({ u: 0, v: f, pos: evalNorm(cW, f), posWeight: 1e6 });
     }
-    void p00; void p10; void p01; void p11;
     const surf = solveThinPlateG1Bspline(`${id}_q${i}`, nu, nv, constraints, plane.normal, center);
+
+    const quadUses: { edge: string; sense: 'forward' | 'reversed' }[] = [
+      { edge: secondHalfIds[prev], sense: 'forward' },
+      { edge: firstHalfIds[i], sense: 'forward' },
+      { edge: radialIds[i], sense: 'forward' },
+      { edge: radialIds[prev], sense: 'reversed' },
+    ];
+    for (const u of quadUses) {
+      const g = evalEdgeGap(surf, edgeMap.get(u.edge)!);
+      maxBoundaryGap = Math.max(maxBoundaryGap, g);
+      edgeGapById.set(u.edge, Math.max(edgeGapById.get(u.edge) ?? 0, g));
+    }
+
+    const loopArea = loopVectorArea(quadUses.map(u => ({ curve: edgeMap.get(u.edge)!, sense: u.sense })));
+    const surfN = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
+    const sense: 'forward' | 'reversed' = dot(loopArea, surfN) >= 0 ? 'forward' : 'reversed';
+    quadMeta.push({ surf, sense, prevSegIdx: prev, curSegIdx: i });
+
     faces.push({
       id: `${id}_fq${i}`,
       name: `${id}.face${i}`,
       surface: surf,
-      sense: 'forward',
-      loops: [{
-        kind: 'outer',
-        uses: [
-          { edge: secondHalfIds[prev], sense: 'forward' },
-          { edge: firstHalfIds[i], sense: 'forward' },
-          { edge: radialIds[i], sense: 'forward' },
-          { edge: radialIds[prev], sense: 'reversed' },
-        ],
-      }],
+      sense,
+      loops: [{ kind: 'outer', uses: quadUses }],
     });
   }
+
+  const adjustedEdges: BrepEdgeInput[] = edges.map(e => {
+    const g = edgeGapById.get(e.id) ?? 0;
+    return { ...e, tolerance: Math.max(tol, g * 1.25) };
+  });
 
   const brep = buildBrep({
     source: { family: 'surface-patch', id },
     vertices,
-    edges,
+    edges: adjustedEdges,
     bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: [{ id: `${id}_shell`, closed: false, faces }] }],
-    tolerance: tol,
+    tolerance: Math.max(tol, maxBoundaryGap),
   });
   normalizeBrepEdgeNames(brep);
   const strict = checkBrep(brep, { strict: true });
   if (!strict.valid) {
     throw new SurfacePatchError('GEOMETRY', `star-center patch fallback failed strict check: ${strict.issues[0]}`);
   }
+
+  // Measure real signed normal deviation against any adjacent boundary faces (#3759).
+  let maxNormalDeviationDeg = 0;
+  for (const qm of quadMeta) {
+    const prevSeg = segs[qm.prevSegIdx];
+    if (prevSeg.adj) {
+      for (const u of [0.65, 0.85]) {
+        const s = adjSampleOnEdge(prevSeg, u, center, tol);
+        if (!s.adjNormal) continue;
+        const proj = closestSurfacePointUV(qm.surf, s.point);
+        const patchN = surfaceFrameAt(qm.surf, proj.u, proj.v, qm.sense).normal;
+        const deg = (Math.acos(Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)))) * 180) / Math.PI;
+        if (deg > maxNormalDeviationDeg) maxNormalDeviationDeg = deg;
+      }
+    }
+    const curSeg = segs[qm.curSegIdx];
+    if (curSeg.adj) {
+      for (const u of [0.15, 0.35]) {
+        const s = adjSampleOnEdge(curSeg, u, center, tol);
+        if (!s.adjNormal) continue;
+        const proj = closestSurfacePointUV(qm.surf, s.point);
+        const patchN = surfaceFrameAt(qm.surf, proj.u, proj.v, qm.sense).normal;
+        const deg = (Math.acos(Math.min(1, Math.max(-1, dot(patchN, s.adjNormal)))) * 180) / Math.PI;
+        if (deg > maxNormalDeviationDeg) maxNormalDeviationDeg = deg;
+      }
+    }
+  }
+
   return {
     brep,
     report: {
       continuityRequested: continuity,
-      continuityAchieved: continuity,
+      continuityAchieved: 'C0',
       sides: segs.length,
       faces: faces.length,
       planar: false,
-      maxBoundaryGap: tol,
-      maxNormalDeviationDeg: 0,
+      maxBoundaryGap,
+      maxNormalDeviationDeg,
     },
   };
 }
@@ -734,15 +799,15 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     }
     const pad = Math.max(1, 0.1 * Math.max(u1 - u0, v1 - v0));
     const { surface, analytic } = buildPlaneSurface(`${id}_s0`, center, plane.e1, plane.e2, u0 - pad, u1 + pad, v0 - pad, v1 + pad);
-    const { brep, maxGap } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
+    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
     const strict = checkBrep(brep, { strict: true });
     if (strict.valid) {
-      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, 'forward', segs, center, tol) : 0;
+      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, resolvedSense, segs, center, tol) : 0;
       return {
         brep,
         report: {
           continuityRequested: continuity,
-          continuityAchieved: continuity === 'G1' && hasAdj ? 'G1' : 'C0',
+          continuityAchieved: continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0',
           sides: segs.length,
           faces: 1,
           planar: true,
@@ -823,15 +888,16 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
       ? { centerPos: add(center, scale(plane.normal, bulge * 0.25 * scaleSize)), weight: 5e2 }
       : undefined;
 
+    const maxAllowedGap = Math.max(tol * 50, 5e-4 * scaleSize);
     for (const gridN of [12, 16]) {
       const surf = solveThinPlateG1Bspline(id, gridN, gridN, constraints, plane.normal, center, bulgeCfg);
       // Determine natural face sense matching positive (e1 x e2) or meanAdjNormal at center.
       const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
       const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
-      const { brep, maxGap } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+      const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
       const strict = checkBrep(brep, { strict: true });
-      if (strict.valid) {
-        const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, sense, segs, center, tol) : 0;
+      if (strict.valid && maxGap <= maxAllowedGap) {
+        const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
         const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
         return {
           brep,
@@ -914,10 +980,10 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     const surf = solveThinPlateG1Bspline(id, gridN, gridN, constraintsN, plane.normal, center, bulgeCfgN);
     const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
     const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
-    const { brep, maxGap } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
     const strict = checkBrep(brep, { strict: true });
     if (strict.valid && maxGap <= Math.max(tol * 50, 5e-4 * scaleSize)) {
-      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, sense, segs, center, tol) : 0;
+      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
       const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
       return {
         brep,

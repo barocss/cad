@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  buildBrep,
+  checkBrep,
+  extendSurfaceSheet,
+  extrudeSurfaceSheet,
+  lineCurve,
+  ruledSurface,
+  sketchToWorldCurves,
+  surfacePatch,
+  trimSurfaceSheet,
+} from '../dist/index.js';
+
+function makeFlatSquareSheet(size = 40, z = 0, id = 'sq') {
+  return surfacePatch({
+    id,
+    curves: [
+      lineCurve('e0', [0, 0, z], [size, 0, z]),
+      lineCurve('e1', [size, 0, z], [size, size, z]),
+      lineCurve('e2', [size, size, z], [0, size, z]),
+      lineCurve('e3', [0, size, z], [0, 0, z]),
+    ],
+  }).brep;
+}
+
+test('(1) open-sheet trim classifies pieces using nearest tool face and local UV normal (180° curved & multi-face L-sheet tools) (#3758)', () => {
+  // (1a) Flat target sheet Z=0 ([-30..30] x [-30..30]) trimmed by a 180° open cylindrical sheet (R=15, X in [-15..15], Y >= 0)
+  const target = surfacePatch({
+    id: 'target_big',
+    curves: [
+      lineCurve('t0', [-25, -25, 0], [25, -25, 0]),
+      lineCurve('t1', [25, -25, 0], [25, 25, 0]),
+      lineCurve('t2', [25, 25, 0], [-25, 25, 0]),
+      lineCurve('t3', [-25, 25, 0], [-25, -25, 0]),
+    ],
+  }).brep;
+
+  const cylCurves = sketchToWorldCurves('cyl_tool', {
+    outer: [{ kind: 'arc', start: [12, 0], center: [0, 0], direction: 'ccw' }],
+  });
+  const cylTool = extrudeSurfaceSheet({
+    id: 'cyl_tool_sheet',
+    curves: cylCurves,
+    axis: [0, 0, 1],
+    distance: 20,
+    direction: 'symmetric',
+  }).brep;
+
+  const outside = trimSurfaceSheet({
+    id: 'trim_cyl_pos',
+    target,
+    tool: { kind: 'brep', brep: cylTool },
+    keep: 'positive',
+  });
+  const inside = trimSurfaceSheet({
+    id: 'trim_cyl_neg',
+    target,
+    tool: { kind: 'brep', brep: cylTool },
+    keep: 'negative',
+  });
+  assert.equal(checkBrep(outside.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(inside.brep, { strict: true }).valid, true);
+  // piecesSurfaceArea samples curved arcs with an 8-step chord polygon per 180° arc (16-gon area = 8 * 144 * sin(pi/8) ≈ 440.85 mm²)
+  const expected16Gon = 8 * 12 * 12 * Math.sin(Math.PI / 8);
+  const totalArea = 50 * 50; // 2500 mm²
+  assert.ok(
+    Math.abs(inside.report.surfaceArea - expected16Gon) < 2,
+    `expected inside area ~${expected16Gon.toFixed(1)}, got ${inside.report.surfaceArea.toFixed(1)}`,
+  );
+  assert.ok(
+    Math.abs(outside.report.surfaceArea - (totalArea - expected16Gon)) < 2,
+    `expected outside area ~${(totalArea - expected16Gon).toFixed(1)}, got ${outside.report.surfaceArea.toFixed(1)}`,
+  );
+  // Also verify exact circle radius on trimmed boundary vertices
+  for (const v of inside.brep.vertices) {
+    assert.ok(Math.abs(Math.hypot(v.point[0], v.point[1]) - 12) < 1e-4, `trimmed circle vertex not on R=12: ${v.point}`);
+  }
+
+  // (1b) Multi-face L-shaped open sheet tool cutting a flat square [0..40] x [0..40] into corner [0..20]x[0..20] vs L-rest
+  const sq = makeFlatSquareSheet(40, 0, 'sq40');
+  const lTool = ruledSurface({
+    id: 'l_tool',
+    curves: [
+      lineCurve('l0', [-5, 20, -10], [20, 20, -10]),
+      lineCurve('l1', [20, 20, -10], [20, -5, -10]),
+    ],
+    referenceNormal: [0, 0, 1],
+    directionMode: 'direction',
+    direction: [0, 0, 1],
+    length: 20,
+  }).brep;
+  assert.equal(lTool.faces.length, 2);
+
+  const keepA = trimSurfaceSheet({
+    id: 'trim_l_pos',
+    target: sq,
+    tool: { kind: 'brep', brep: lTool },
+    keep: 'positive',
+  });
+  const keepB = trimSurfaceSheet({
+    id: 'trim_l_neg',
+    target: sq,
+    tool: { kind: 'brep', brep: lTool },
+    keep: 'negative',
+  });
+  assert.equal(checkBrep(keepA.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(keepB.brep, { strict: true }).valid, true);
+  const areas = [keepA.report.surfaceArea, keepB.report.surfaceArea].sort((a, b) => a - b);
+  assert.ok(Math.abs(areas[0] - 400) < 2, `expected corner piece ~400 mm², got ${areas[0].toFixed(2)}`);
+  // (1c) Curved NURBS open-sheet tool with non-[0,1] knot domain ([10, 20] x [5, 15])
+  const nurbsToolSurf = {
+    kind: 'surface',
+    id: 'non01_nurbs_tool',
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [10, 10, 10, 20, 20, 20],
+    knotsV: [5, 5, 15, 15],
+    controlPoints: [
+      [[0, -15, -10], [0, -15, 10]],
+      [[10, 0, -10], [10, 0, 10]],
+      [[0, 15, -10], [0, 15, 10]],
+    ],
+    weights: [[1, 1], [1, 1], [1, 1]],
+  };
+  const cBot = {
+    kind: 'curve', id: 'nt_bot', degree: 2, knots: [10, 10, 10, 20, 20, 20],
+    controlPoints: [[0, -15, -10], [10, 0, -10], [0, 15, -10]], weights: [1, 1, 1],
+  };
+  const cTop = {
+    kind: 'curve', id: 'nt_top', degree: 2, knots: [10, 10, 10, 20, 20, 20],
+    controlPoints: [[0, -15, 10], [10, 0, 10], [0, 15, 10]], weights: [1, 1, 1],
+  };
+  const nurbsToolBrep = buildBrep({
+    source: { family: 'test', id: 'non01_nurbs_tool_brep' },
+    vertices: [
+      { id: 'v0', point: [0, -15, -10], tolerance: 1e-4 },
+      { id: 'v1', point: [0, 15, -10], tolerance: 1e-4 },
+      { id: 'v2', point: [0, 15, 10], tolerance: 1e-4 },
+      { id: 'v3', point: [0, -15, 10], tolerance: 1e-4 },
+    ],
+    edges: [
+      { id: 'eb', curve: cBot, vertices: ['v0', 'v1'], tolerance: 1e-4 },
+      { id: 'er', curve: lineCurve('er', [0, 15, -10], [0, 15, 10]), vertices: ['v1', 'v2'], tolerance: 1e-4 },
+      { id: 'et', curve: cTop, vertices: ['v3', 'v2'], tolerance: 1e-4 },
+      { id: 'el', curve: lineCurve('el', [0, -15, -10], [0, -15, 10]), vertices: ['v0', 'v3'], tolerance: 1e-4 },
+    ],
+    bodies: [{
+      id: 'b0', kind: 'sheet', shells: [{
+        id: 'sh0', closed: false, faces: [{
+          id: 'f0', surface: nurbsToolSurf, sense: 'forward',
+          loops: [{ kind: 'outer', uses: [{ edge: 'eb', sense: 'forward' }, { edge: 'er', sense: 'forward' }, { edge: 'et', sense: 'reversed' }, { edge: 'el', sense: 'reversed' }] }],
+        }],
+      }],
+    }],
+    tolerance: 1e-4,
+  });
+  assert.equal(checkBrep(nurbsToolBrep, { strict: true }).valid, true);
+  const sqMid = surfacePatch({
+    id: 'sq_mid',
+    curves: [
+      lineCurve('m0', [-10, -10, 0], [15, -10, 0]),
+      lineCurve('m1', [15, -10, 0], [15, 10, 0]),
+      lineCurve('m2', [15, 10, 0], [-10, 10, 0]),
+      lineCurve('m3', [-10, 10, 0], [-10, -10, 0]),
+    ],
+  }).brep;
+  const nPos = trimSurfaceSheet({ id: 'nt_pos', target: sqMid, tool: { kind: 'brep', brep: nurbsToolBrep }, keep: 'positive' });
+  const nNeg = trimSurfaceSheet({ id: 'nt_neg', target: sqMid, tool: { kind: 'brep', brep: nurbsToolBrep }, keep: 'negative' });
+  assert.equal(checkBrep(nPos.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(nNeg.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(nPos.report.surfaceArea + nNeg.report.surfaceArea - 500) < 5, `non-[0,1] NURBS tool split areas must sum to 500 mm²`);
+});
+
+test('(2) open-curve trim cleanly splits into positive/negative halves and filters non-touching faces (#3758)', () => {
+  // Single open straight cutting line across [0..30] x [0..30] at X=10 -> splits into 300 mm² and 600 mm² halves
+  const sq = makeFlatSquareSheet(30, 0, 'sq30');
+  const cutLine = lineCurve('open_cut', [10, -5, 0], [10, 35, 0]);
+
+  const posHalf = trimSurfaceSheet({
+    id: 'trim_open_pos',
+    target: sq,
+    tool: { kind: 'curves', curves: [cutLine] },
+    keep: 'positive',
+  });
+  const negHalf = trimSurfaceSheet({
+    id: 'trim_open_neg',
+    target: sq,
+    tool: { kind: 'curves', curves: [cutLine] },
+    keep: 'negative',
+  });
+  assert.equal(checkBrep(posHalf.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(negHalf.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(posHalf.report.surfaceArea - 300) < 2, `expected positive half ~300 mm², got ${posHalf.report.surfaceArea.toFixed(2)}`);
+  assert.ok(Math.abs(negHalf.report.surfaceArea - 600) < 2, `expected negative half ~600 mm², got ${negHalf.report.surfaceArea.toFixed(2)}`);
+
+  // Non-intersecting curve floating 20 mm above the sheet must be rejected cleanly by proximity filter
+  assert.throws(
+    () => trimSurfaceSheet({
+      id: 'trim_miss',
+      target: sq,
+      tool: { kind: 'curves', curves: [lineCurve('miss', [10, -5, 20], [10, 35, 20])] },
+      keep: 'positive',
+    }),
+    /does not intersect/i,
+  );
+});
+
+test('(3) natural extend maintains rational weight parity on variable-curvature surfaces and chord-length corner miters (#3758)', () => {
+  // Variable-curvature elliptic cylinder sheet (rx=20, ry=8 -> curvature varies 6.25x around the boundary!)
+  const rx = 20, ry = 8, h = 16;
+  const wMid = Math.SQRT1_2;
+  const baseEllipseQuarter = {
+    kind: 'curve',
+    id: 'ell_q',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[rx, 0, 0], [rx, ry, 0], [0, ry, 0]],
+    weights: [1, wMid, 1],
+  };
+  const topEllipseQuarter = {
+    kind: 'curve',
+    id: 'ell_q_top',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[rx, 0, h], [rx, ry, h], [0, ry, h]],
+    weights: [1, wMid, 1],
+  };
+  const ellSurf = {
+    kind: 'surface',
+    id: 'ell_surf',
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [[rx, 0, 0], [rx, 0, h]],
+      [[rx, ry, 0], [rx, ry, h]],
+      [[0, ry, 0], [0, ry, h]],
+    ],
+    weights: [
+      [1, 1],
+      [wMid, wMid],
+      [1, 1],
+    ],
+  };
+  const ellSheet = buildBrep({
+    source: { family: 'test', id: 'ell_cyl_sheet' },
+    vertices: [
+      { id: 'v0', point: [rx, 0, 0], tolerance: 1e-4 },
+      { id: 'v1', point: [0, ry, 0], tolerance: 1e-4 },
+      { id: 'v2', point: [0, ry, h], tolerance: 1e-4 },
+      { id: 'v3', point: [rx, 0, h], tolerance: 1e-4 },
+    ],
+    edges: [
+      { id: 'e_bot', name: 'ell.bot', curve: baseEllipseQuarter, vertices: ['v0', 'v1'], tolerance: 1e-4 },
+      { id: 'e_end', name: 'ell.end', curve: lineCurve('e_end', [0, ry, 0], [0, ry, h]), vertices: ['v1', 'v2'], tolerance: 1e-4 },
+      { id: 'e_top', name: 'ell.top', curve: topEllipseQuarter, vertices: ['v3', 'v2'], tolerance: 1e-4 },
+      { id: 'e_start', name: 'ell.start', curve: lineCurve('e_start', [rx, 0, 0], [rx, 0, h]), vertices: ['v0', 'v3'], tolerance: 1e-4 },
+    ],
+    bodies: [{
+      id: 'b0',
+      kind: 'sheet',
+      shells: [{
+        id: 'sh0',
+        closed: false,
+        faces: [{
+          id: 'f0',
+          name: 'ell.face0',
+          surface: ellSurf,
+          sense: 'forward',
+          loops: [{
+            kind: 'outer',
+            uses: [
+              { edge: 'e_bot', sense: 'forward' },
+              { edge: 'e_end', sense: 'forward' },
+              { edge: 'e_top', sense: 'reversed' },
+              { edge: 'e_start', sense: 'reversed' },
+            ],
+          }],
+        }],
+      }],
+    }],
+    tolerance: 1e-4,
+  });
+  assert.equal(checkBrep(ellSheet, { strict: true }).valid, true);
+
+  // Natural extend along the curved edge where curvature varies strongly from sharp major-axis tip to flat minor-axis side
+  const extEll = extendSurfaceSheet({
+    id: 'ext_ell_nat',
+    brep: ellSheet,
+    edges: ['ell.start'],
+    distance: 6,
+    mode: 'natural',
+  });
+  assert.equal(checkBrep(extEll.brep, { strict: true }).valid, true);
+  assert.ok(extEll.report.maxCurvatureKappa > 0.05);
+
+  // Also test extending TWO adjacent curved/straight edges simultaneously (shared miter corner on curved surface!)
+  const extCorner = extendSurfaceSheet({
+    id: 'ext_ell_corner',
+    brep: ellSheet,
+    edges: ['ell.start', 'ell.top'],
+    distance: 6,
+    mode: 'natural',
+  });
+  const chkCorner = checkBrep(extCorner.brep, { strict: true });
+  assert.equal(chkCorner.valid, true, `natural corner extend strict check failed: ${chkCorner.issues.join('; ')}`);
+  assert.equal(extCorner.report.addedFaces, 2);
+});
