@@ -119,7 +119,12 @@ export function rankAlike(old: Signature, candidates: ReadonlyMap<string, Signat
  * The name among `candidates` that `old` became: the nearest alike one, when clearly the nearest; or the
  * candidates when that cannot be told (none alike: an empty list).
  */
-export function matchSignature(old: Signature, candidates: ReadonlyMap<string, Signature>, edge: boolean): string | string[] {
+export function matchSignature(
+  old: Signature,
+  candidates: ReadonlyMap<string, Signature>,
+  edge: boolean,
+  maxSingleDistanceMM?: number,
+): string | string[] {
   // (Names sharing one signature are one face or edge — the pieces of a display edge, a general fillet's patches,
   // D90: the first of them by name stands for it.)
   const seen = new Set<string>(), key = (s: Signature) => JSON.stringify([s.kind, s.at, s.dir, s.size, s.radius]);
@@ -127,7 +132,11 @@ export function matchSignature(old: Signature, candidates: ReadonlyMap<string, S
     .filter(([, s]) => { const k = key(s); if (seen.has(k)) return false; seen.add(k); return true; })
     .map(([name, s]) => ({ name, d: Math.hypot(s.at[0] - old.at[0], s.at[1] - old.at[1], s.at[2] - old.at[2]) })).sort((x, y) => x.d - y.d);
   if (!near.length) return [];
-  if (near.length === 1 || near[1].d >= CLEARLY_NEARER * near[0].d && near[1].d > 0) return near[0].name;
+  if (near.length === 1) {
+    if (maxSingleDistanceMM !== undefined && near[0].d > maxSingleDistanceMM) return [near[0].name];
+    return near[0].name;
+  }
+  if (near[1].d >= CLEARLY_NEARER * near[0].d && near[1].d > 0) return near[0].name;
   return near.filter(x => x.d <= CLEARLY_NEARER * near[0].d).map(x => x.name);
 }
 
@@ -533,8 +542,14 @@ export async function rematchNames(
       if (!sig) return { resolved: name };
       // Fallback: legacy geometric signature matching (`CLEARLY_NEARER = 2`), escalated to
       // TopoKey v2 (L2 Calibrated Semantic-TNP #3462 + L3 Relative BBox + Coaxial Seam Equivalence + 15° tilt)
-      // when rigid 1°/radius/absolute-distance matching returns empty or ambiguous.
-      const legacyMatch = matchSignature(sig, now, what.edge);
+      // when rigid 1°/radius/absolute-distance matching returns empty, ambiguous, or exceeds single-candidate distance cap (#3600).
+      const afterDiag = Math.hypot(
+        after.mesh.bounds.max[0] - after.mesh.bounds.min[0],
+        after.mesh.bounds.max[1] - after.mesh.bounds.min[1],
+        after.mesh.bounds.max[2] - after.mesh.bounds.min[2],
+      );
+      const maxSingleDistMM = Math.max(afterDiag * 0.25, 1.0);
+      const legacyMatch = matchSignature(sig, now, what.edge, maxSingleDistMM);
       let m: string | string[] = legacyMatch;
       let topoReceipt: SemanticTnpHealReceipt | null = null;
       // For edges, verify that a single legacy distance match actually preserves incident-face normals
