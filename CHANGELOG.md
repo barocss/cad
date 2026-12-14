@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.6] - 2026-12-14
+
+### Highlights — Multi-Edge Fillet (`3.86×` Faster) & 3-View Carve + Soft-Fillet (`2.46×` Faster) Kernel Optimization
+- **Exact Analytic Stokes Volume Fast-Path (`@barocss/cad`, #3591, PR #3592)**:
+  - Adds internal `brepSignedVolumeFast` (`brep/solid-mass.ts`, WeakMap-cached, `API_SURFACE_ZERO_DRIFT`) computing exact signed volume via 1D Stokes/divergence boundary integrals (`G8` Gauss–Legendre on curved edges, closed-form on straight edges) for polyhedral, faceted, planar, cylindrical, conical, and sub-hemisphere spherical faces — eliminating centroid, 3×3 inertia, `transformBrep` cloning, and dual-resolution `q=8`/`q=16` Richardson tessellation from `rolloverSafeVolume` (`blend/rollover-fillet.ts`) and `trySoftCarveFillet`/`carveSolidFromViews` (`features/silhouette-carve.ts`), with automatic exact fallback for general NURBS/tori/>180° spheres (`ΔV <= 2.0e-6 mm³` vs `brepMassProperties`).
+- **Analytic/NURBS Boolean Hot-Loop Allocation & Evaluation Elimination (`@barocss/cad`, #3591, PR #3592)**:
+  - Adds single-span clamped Bézier fast-paths (`deg = 1..3`) and same-`(u, v)` output caching in `surfaceEvaluatorInto` & `surfaceD1Into` (`core/math.ts`), zero-allocation scalar `revolutionCoords`/`patchMarginXYZ` (`surface-revolution.ts`), scalar `arcAt`/`wrap`/`to2XYZInto` (`analytic-surface.ts`), tight 3D circle AABB early rejection + single-pass `patchIntervals`/`betweenSamples` + zero-alloc `.into` evaluators + analytic arc/line derivatives & linear Newton warm-start + fast shell-sign divergence integration (`analytic-boolean.ts`), and reusable scratch chord-AABB buffers + `segAtInto` (`curved-arrangement.ts`).
+  - Certified via `KernelOpShadowHarness` (`shadow-compare`, `PROMOTE_CANDIDATE`, `faceCountDelta = 0`, `edgeCountDelta = 0`, `|ΔV| < 1e-4 mm³`, 100% strict manifold PASS): 12-edge Body Fillet (`60×40×12`, `R1.5`) drops from `406.8 ms → 105.5 ms` (`min 100.8 ms`) and 3-View Carve + Soft-Fillet (`R1.5`) drops from `142.3 ms → 57.8 ms` (`min 53.8 ms`), with zero regression on fast paths.
+
 ## [0.5.5] - 2026-12-14
 
 ### Highlights — Edge-Level `TopoKey v2` TNP Survival (100%) & Layer 0 Micro-Kernel Boundary Burn-Down (`52 -> 3`)
