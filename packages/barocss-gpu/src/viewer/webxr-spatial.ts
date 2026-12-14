@@ -257,16 +257,65 @@ function vCross(a: XrVec3, b: XrVec3): [number, number, number] {
     a[0] * b[1] - a[1] * b[0],
   ];
 }
+function isFiniteVec3(v: XrVec3 | null | undefined): v is XrVec3 {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    Number.isFinite(v[0]) &&
+    Number.isFinite(v[1]) &&
+    Number.isFinite(v[2])
+  );
+}
+function clampFinite(value: number | undefined, fallback: number, min: number, max: number): number {
+  const safe = value !== undefined && Number.isFinite(value) ? value : fallback;
+  return Math.max(min, Math.min(max, safe));
+}
 function vLen(a: XrVec3): number {
   return Math.hypot(a[0], a[1], a[2]);
 }
-function vNorm(a: XrVec3): [number, number, number] {
+function vNorm(a: XrVec3, fallback: XrVec3 = [0, 0, 1]): [number, number, number] {
+  if (!isFiniteVec3(a)) return [fallback[0], fallback[1], fallback[2]];
   const l = vLen(a);
-  return l > 1e-12 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1];
+  if (!Number.isFinite(l) || l <= 1e-12) return [fallback[0], fallback[1], fallback[2]];
+  const nx = a[0] / l;
+  const ny = a[1] / l;
+  const nz = a[2] / l;
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+    return [fallback[0], fallback[1], fallback[2]];
+  }
+  return [nx, ny, nz];
+}
+function normalizeQuat(q: XrQuat | null | undefined): [number, number, number, number] {
+  if (
+    !Array.isArray(q) ||
+    q.length !== 4 ||
+    !Number.isFinite(q[0]) ||
+    !Number.isFinite(q[1]) ||
+    !Number.isFinite(q[2]) ||
+    !Number.isFinite(q[3])
+  ) {
+    return [0, 0, 0, 1];
+  }
+  const l = Math.hypot(q[0], q[1], q[2], q[3]);
+  if (!Number.isFinite(l) || l <= 1e-12) return [0, 0, 0, 1];
+  const x = q[0] / l;
+  const y = q[1] / l;
+  const z = q[2] / l;
+  const w = q[3] / l;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z) || !Number.isFinite(w)) {
+    return [0, 0, 0, 1];
+  }
+  return [x, y, z, w];
+}
+function wrapAngleRad(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
+  let wrapped = (((rad + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  if (wrapped <= -Math.PI) wrapped += 2 * Math.PI;
+  return Object.is(wrapped, -0) ? 0 : wrapped;
 }
 
 function rotateByQuat(v: XrVec3, q: XrQuat): [number, number, number] {
-  const [qx, qy, qz, qw] = q;
+  const [qx, qy, qz, qw] = normalizeQuat(q);
   const qv: XrVec3 = [qx, qy, qz];
   const t = vScale(vCross(qv, v), 2);
   return vAdd(vAdd(v, vScale(t, qw)), vCross(qv, t));
@@ -285,16 +334,20 @@ export function planWebXrStereoFrame(
   parts: readonly XrAssemblyPartLod[],
   config: XrFoveationConfig = {},
 ): XrStereoFramePlan {
-  const ipdMM = Math.max(50, Math.min(78, config.ipdMM ?? 63));
-  const realScaleFactor = Math.max(0.05, Math.min(10, config.realScaleFactor ?? 1.0));
-  const innerRadius = Math.max(0.15, Math.min(0.95, config.innerRadius ?? 0.42));
-  const peripheralRate = Math.max(0.25, Math.min(1.0, config.peripheralRate ?? 0.45));
-  const targetRefreshHz = Math.max(60, Math.min(144, config.targetRefreshHz ?? 90));
+  if (!isFiniteVec3(headPose?.positionMM)) {
+    throw new RangeError('planWebXrStereoFrame: headPose.positionMM must be a finite 3D vector');
+  }
+  const ipdMM = clampFinite(config.ipdMM, 63, 50, 78);
+  const realScaleFactor = clampFinite(config.realScaleFactor, 1.0, 0.05, 10);
+  const innerRadius = clampFinite(config.innerRadius, 0.42, 0.15, 0.95);
+  const peripheralRate = clampFinite(config.peripheralRate, 0.45, 0.25, 1.0);
+  const targetRefreshHz = clampFinite(config.targetRefreshHz, 90, 60, 144);
   const targetFrameBudgetMs = Number((1000 / targetRefreshHz).toFixed(3));
 
-  const forward = vNorm(rotateByQuat([0, 1, 0], headPose.orientation));
-  const right = vNorm(rotateByQuat([1, 0, 0], headPose.orientation));
-  const up = vNorm(vCross(right, forward));
+  const unitQuat = normalizeQuat(headPose.orientation);
+  const forward = vNorm(rotateByQuat([0, 1, 0], unitQuat), [0, 1, 0]);
+  const right = vNorm(rotateByQuat([1, 0, 0], unitQuat), [1, 0, 0]);
+  const up = vNorm(vCross(right, forward), [0, 0, 1]);
 
   const halfIpd = (ipdMM * 0.5) / realScaleFactor;
   const leftPos = vSub(headPose.positionMM, vScale(right, halfIpd));
@@ -310,14 +363,18 @@ export function planWebXrStereoFrame(
   let visibleBatches = 0;
 
   for (const part of parts) {
-    totalSceneTriangles += part.lod0Triangles;
-    if (part.visible === false) {
+    const lod0 = Number.isFinite(part.lod0Triangles) ? Math.max(0, part.lod0Triangles) : 0;
+    const lod1 = Number.isFinite(part.lod1Triangles) ? Math.max(0, part.lod1Triangles) : 0;
+    const lod2 = Number.isFinite(part.lod2Triangles) ? Math.max(0, part.lod2Triangles) : 0;
+    totalSceneTriangles += lod0;
+    if (part.visible === false || !isFiniteVec3(part.centerMM) || !Number.isFinite(part.radiusMM) || part.radiusMM < 0) {
       culledPartsCount++;
       continue;
     }
 
     const toPart = vSub(part.centerMM, headPose.positionMM);
-    const dist = Math.max(1, vLen(toPart));
+    const rawDist = vLen(toPart);
+    const dist = Number.isFinite(rawDist) ? Math.max(1, rawDist) : Number.MAX_VALUE;
     const dir = vScale(toPart, 1 / dist);
     const cosAng = vDot(dir, forward);
 
@@ -332,10 +389,10 @@ export function planWebXrStereoFrame(
     const projRatio = (part.radiusMM * 2) / (dist * Math.tan(fovRad * 0.5));
     const triCount =
       projRatio > 0.28
-        ? part.lod0Triangles
+        ? lod0
         : projRatio > 0.11
-          ? part.lod1Triangles
-          : part.lod2Triangles;
+          ? lod1
+          : lod2;
 
     renderedTrianglesPerEye += triCount;
     visibleBatches++;
@@ -384,9 +441,17 @@ export function evaluateTwoHandSectionPlane(
   rightHand: XrHandState,
   pinchThreshold = 0.65,
 ): XrSectionPlane {
+  if (!isFiniteVec3(leftHand.indexTipMM) || !isFiniteVec3(rightHand.indexTipMM)) {
+    throw new RangeError('evaluateTwoHandSectionPlane: hand tip positions must be finite 3D coordinates');
+  }
+  if (!Number.isFinite(pinchThreshold)) {
+    throw new RangeError('evaluateTwoHandSectionPlane: pinchThreshold must be finite');
+  }
   const active =
     leftHand.tracked &&
     rightHand.tracked &&
+    Number.isFinite(leftHand.pinchStrength) &&
+    Number.isFinite(rightHand.pinchStrength) &&
     leftHand.pinchStrength >= pinchThreshold &&
     rightHand.pinchStrength >= pinchThreshold;
 
@@ -396,12 +461,22 @@ export function evaluateTwoHandSectionPlane(
     (leftHand.indexTipMM[2] + rightHand.indexTipMM[2]) * 0.5,
   ];
   const spanVec = vSub(rightHand.indexTipMM, leftHand.indexTipMM);
-  const spanWidthMM = Math.max(40, vLen(spanVec));
-  const handAxis = vLen(spanVec) > 1e-4 ? vNorm(spanVec) : ([1, 0, 0] as XrVec3);
+  const spanLen = vLen(spanVec);
+  const spanWidthMM = Number.isFinite(spanLen) ? Math.max(40, spanLen) : 40;
+  const handAxis: [number, number, number] =
+    Number.isFinite(spanLen) && spanLen > 1e-4 ? vNorm(spanVec, [1, 0, 0]) : [1, 0, 0];
 
-  const avgPalm = vNorm(vAdd(leftHand.palmNormal, rightHand.palmNormal));
-  // Make plane normal strictly orthogonal to the two-hand span axis
-  const orthoBitangent = vNorm(vCross(avgPalm, handAxis));
+  const avgPalm = vNorm(vAdd(leftHand.palmNormal, rightHand.palmNormal), [0, 0, 1]);
+  // Construct a strictly orthonormal (handAxis, orthoBitangent, normal) basis even when avgPalm || handAxis
+  const rawBitangent = vCross(avgPalm, handAxis);
+  const rawBitangentLen = vLen(rawBitangent);
+  let orthoBitangent: [number, number, number];
+  if (Number.isFinite(rawBitangentLen) && rawBitangentLen > 1e-6) {
+    orthoBitangent = vNorm(rawBitangent);
+  } else {
+    const aux: XrVec3 = Math.abs(handAxis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    orthoBitangent = vNorm(vCross(aux, handAxis));
+  }
   const normal = vNorm(vCross(handAxis, orthoBitangent));
   const offsetMM = -vDot(normal, centerMM);
 
@@ -436,14 +511,37 @@ export function evaluatePinchManipulation(
   currRight: XrHandState,
   pinchThreshold = 0.65,
 ): XrPinchTransformDelta {
-  const leftActive = prevLeft.tracked && currLeft.tracked && prevLeft.pinchStrength >= pinchThreshold && currLeft.pinchStrength >= pinchThreshold;
-  const rightActive = prevRight.tracked && currRight.tracked && prevRight.pinchStrength >= pinchThreshold && currRight.pinchStrength >= pinchThreshold;
+  if (!Number.isFinite(pinchThreshold)) {
+    throw new RangeError('evaluatePinchManipulation: pinchThreshold must be finite');
+  }
+  const leftActive =
+    prevLeft.tracked &&
+    currLeft.tracked &&
+    Number.isFinite(prevLeft.pinchStrength) &&
+    Number.isFinite(currLeft.pinchStrength) &&
+    prevLeft.pinchStrength >= pinchThreshold &&
+    currLeft.pinchStrength >= pinchThreshold;
+  const rightActive =
+    prevRight.tracked &&
+    currRight.tracked &&
+    Number.isFinite(prevRight.pinchStrength) &&
+    Number.isFinite(currRight.pinchStrength) &&
+    prevRight.pinchStrength >= pinchThreshold &&
+    currRight.pinchStrength >= pinchThreshold;
 
   if (!leftActive && !rightActive) {
     return { mode: 'none', translationMM: [0, 0, 0], yawDeltaRad: 0, scaleRatio: 1 };
   }
 
   if (leftActive && rightActive) {
+    if (
+      !isFiniteVec3(prevLeft.indexTipMM) ||
+      !isFiniteVec3(prevRight.indexTipMM) ||
+      !isFiniteVec3(currLeft.indexTipMM) ||
+      !isFiniteVec3(currRight.indexTipMM)
+    ) {
+      throw new RangeError('evaluatePinchManipulation: active hand tip positions must be finite');
+    }
     const prevMid = vScale(vAdd(prevLeft.indexTipMM, prevRight.indexTipMM), 0.5);
     const currMid = vScale(vAdd(currLeft.indexTipMM, currRight.indexTipMM), 0.5);
     const translationMM = vSub(currMid, prevMid);
@@ -452,18 +550,28 @@ export function evaluatePinchManipulation(
     const currSpan = vSub(currRight.indexTipMM, currLeft.indexTipMM);
     const prevYaw = Math.atan2(prevSpan[1], prevSpan[0]);
     const currYaw = Math.atan2(currSpan[1], currSpan[0]);
-    const scaleRatio = Math.max(0.25, Math.min(4.0, vLen(currSpan) / Math.max(1e-3, vLen(prevSpan))));
+    const yawDeltaRad = wrapAngleRad(currYaw - prevYaw);
+    const prevSpanLen = vLen(prevSpan);
+    const currSpanLen = vLen(currSpan);
+    const rawScale =
+      Number.isFinite(prevSpanLen) && Number.isFinite(currSpanLen)
+        ? currSpanLen / Math.max(1e-3, prevSpanLen)
+        : 1;
+    const scaleRatio = clampFinite(rawScale, 1, 0.25, 4.0);
 
     return {
       mode: 'two-hand-manipulate',
       translationMM,
-      yawDeltaRad: currYaw - prevYaw,
+      yawDeltaRad,
       scaleRatio: Number(scaleRatio.toFixed(4)),
     };
   }
 
   const prevTip = leftActive ? prevLeft.indexTipMM : prevRight.indexTipMM;
   const currTip = leftActive ? currLeft.indexTipMM : currRight.indexTipMM;
+  if (!isFiniteVec3(prevTip) || !isFiniteVec3(currTip)) {
+    throw new RangeError('evaluatePinchManipulation: active hand tip positions must be finite');
+  }
   return {
     mode: 'single-hand-translate',
     translationMM: vSub(currTip, prevTip),
@@ -490,8 +598,9 @@ function snapPointToTargets(
   let bestDist = snapRadiusMM;
 
   for (const t of targets) {
+    if (!isFiniteVec3(t.positionMM)) continue;
     const d = vLen(vSub(rawMM, t.positionMM));
-    if (d <= bestDist) {
+    if (Number.isFinite(d) && d <= bestDist) {
       bestDist = d;
       bestTarget = t;
     }
@@ -524,6 +633,12 @@ export function measureSpatialSnapDistance(
   snapTargets: readonly XrSnapTarget[],
   snapRadiusMM = 15,
 ): XrSpatialMeasurement {
+  if (!isFiniteVec3(rawStartMM) || !isFiniteVec3(rawEndMM)) {
+    throw new RangeError('measureSpatialSnapDistance: probe positions must be finite 3D coordinates');
+  }
+  if (typeof snapRadiusMM !== 'number' || !Number.isFinite(snapRadiusMM) || snapRadiusMM < 0) {
+    throw new RangeError(`measureSpatialSnapDistance: snapRadiusMM must be a finite non-negative number (got ${String(snapRadiusMM)})`);
+  }
   const s = snapPointToTargets(rawStartMM, snapTargets, snapRadiusMM);
   const e = snapPointToTargets(rawEndMM, snapTargets, snapRadiusMM);
   const deltaMM = vSub(e.pointMM, s.pointMM);
@@ -544,7 +659,11 @@ export function measureSpatialSnapDistance(
     ],
     startSnapResidualMM: s.residualMM,
     endSnapResidualMM: e.residualMM,
-    meetsSubHalfMmAccuracy: s.residualMM < 0.5 && e.residualMM < 0.5,
+    meetsSubHalfMmAccuracy:
+      s.kind !== 'free' &&
+      e.kind !== 'free' &&
+      s.residualMM < 0.5 &&
+      e.residualMM < 0.5,
   };
 }
 
@@ -558,7 +677,8 @@ export class WebXrCollabSession {
   private lamportClock = 0;
 
   upsertParticipant(participant: Omit<XrCollabParticipant, 'updatedAtMs'>, timestampMs = Date.now()): XrCollabParticipant {
-    const rec: XrCollabParticipant = { ...participant, updatedAtMs: timestampMs };
+    const safeTs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
+    const rec: XrCollabParticipant = { ...participant, updatedAtMs: safeTs };
     this.participants.set(rec.userId, rec);
     return rec;
   }
@@ -573,6 +693,9 @@ export class WebXrCollabSession {
     readonly timestampMs?: number;
   }): XrSpatialReviewPin {
     this.lamportClock++;
+    const safeTs = input.timestampMs !== undefined && Number.isFinite(input.timestampMs)
+      ? input.timestampMs
+      : Date.now();
     const pin: XrSpatialReviewPin = {
       pinId: input.pinId,
       partId: input.partId,
@@ -582,7 +705,7 @@ export class WebXrCollabSession {
       comment: input.comment,
       resolved: false,
       lamportClock: this.lamportClock,
-      updatedAtMs: input.timestampMs ?? Date.now(),
+      updatedAtMs: safeTs,
     };
     this.pins.set(pin.pinId, pin);
     return pin;
@@ -595,6 +718,9 @@ export class WebXrCollabSession {
   }): void {
     if (remote.participants) {
       for (const p of remote.participants) {
+        if (!Number.isFinite(p.updatedAtMs) || !isFiniteVec3(p.headPositionMM) || !isFiniteVec3(p.gazeDir)) {
+          continue;
+        }
         const cur = this.participants.get(p.userId);
         if (!cur || p.updatedAtMs >= cur.updatedAtMs) {
           this.participants.set(p.userId, p);
@@ -603,6 +729,15 @@ export class WebXrCollabSession {
     }
     if (remote.pins) {
       for (const pin of remote.pins) {
+        if (
+          !Number.isSafeInteger(pin.lamportClock) ||
+          pin.lamportClock < 0 ||
+          pin.lamportClock >= Number.MAX_SAFE_INTEGER ||
+          !Number.isFinite(pin.updatedAtMs) ||
+          !isFiniteVec3(pin.positionMM)
+        ) {
+          continue;
+        }
         if (pin.lamportClock > this.lamportClock) this.lamportClock = pin.lamportClock;
         const cur = this.pins.get(pin.pinId);
         if (
@@ -610,7 +745,7 @@ export class WebXrCollabSession {
           pin.lamportClock > cur.lamportClock ||
           (pin.lamportClock === cur.lamportClock && pin.updatedAtMs >= cur.updatedAtMs)
         ) {
-          this.pins.set(pin.pinId, pin);
+          this.pins.set(pin.pinId, { ...pin, normal: vNorm(pin.normal) });
         }
       }
     }

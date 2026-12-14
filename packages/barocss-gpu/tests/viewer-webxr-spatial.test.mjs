@@ -139,3 +139,208 @@ test('benchmarkWebXrChassisStereo90Fps sustains 90fps stereo on 1.2M-triangle el
   );
   assert.ok(Math.abs(eyeDist - 64) < 1e-6);
 });
+
+test('#3938 [1]: evaluateTwoHandSectionPlane builds an orthonormal basis & 2D gizmo quad when avgPalm is parallel to handAxis', () => {
+  const cases = [
+    { leftTip: [0, 0, 0], rightTip: [0, 0, 200], palm: [0, 0, 1], axis: [0, 0, 1] },
+    { leftTip: [0, 0, 0], rightTip: [0, 0, 200], palm: [0, 0, -1], axis: [0, 0, 1] },
+    { leftTip: [0, 0, 0], rightTip: [0, 200, 0], palm: [0, 1, 0], axis: [0, 1, 0] },
+  ];
+  for (const c of cases) {
+    const left = {
+      handedness: 'left',
+      pinchStrength: 0.9,
+      indexTipMM: c.leftTip,
+      thumbTipMM: c.leftTip,
+      palmNormal: c.palm,
+      tracked: true,
+    };
+    const right = {
+      handedness: 'right',
+      pinchStrength: 0.9,
+      indexTipMM: c.rightTip,
+      thumbTipMM: c.rightTip,
+      palmNormal: c.palm,
+      tracked: true,
+    };
+    const plane = evaluateTwoHandSectionPlane(left, right);
+    assert.equal(plane.active, true);
+    const nLen = Math.hypot(...plane.normal);
+    assert.ok(Math.abs(nLen - 1) < 1e-6, `normal must be unit length, got ${nLen}`);
+    const dotAxis =
+      plane.normal[0] * c.axis[0] +
+      plane.normal[1] * c.axis[1] +
+      plane.normal[2] * c.axis[2];
+    assert.ok(Math.abs(dotAxis) < 1e-6, `normal must be orthogonal to handAxis, got dot=${dotAxis}`);
+
+    // Gizmo quad must be a non-degenerate 2D rectangle (edge01 perpendicular to edge03, area > 0)
+    const [c0, c1, , c3] = plane.gizmoCornersMM;
+    const e1 = [c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]];
+    const e2 = [c3[0] - c0[0], c3[1] - c0[1], c3[2] - c0[2]];
+    const l1 = Math.hypot(...e1);
+    const l2 = Math.hypot(...e2);
+    assert.ok(l1 > 100 && l2 > 100, `gizmo quad sides must be non-degenerate (${l1}, ${l2})`);
+    const edgeDot = (e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2]) / (l1 * l2);
+    assert.ok(Math.abs(edgeDot) < 1e-6, `gizmo quad edges must be orthogonal, got cos=${edgeDot}`);
+  }
+
+  assert.throws(
+    () =>
+      evaluateTwoHandSectionPlane(
+        { handedness: 'left', pinchStrength: 0.9, indexTipMM: [Number.NaN, 0, 0], thumbTipMM: [0, 0, 0], palmNormal: [0, 0, 1], tracked: true },
+        { handedness: 'right', pinchStrength: 0.9, indexTipMM: [100, 0, 0], thumbTipMM: [100, 0, 0], palmNormal: [0, 0, 1], tracked: true },
+      ),
+    RangeError,
+  );
+});
+
+test('#3938 [2]: evaluatePinchManipulation wraps yawDeltaRad cleanly across ±π and guards non-finite active poses', () => {
+  const mkHand = (handedness, tip) => ({
+    handedness,
+    pinchStrength: 0.9,
+    indexTipMM: tip,
+    thumbTipMM: tip,
+    palmNormal: [0, 0, 1],
+    tracked: true,
+  });
+
+  // +179° -> -179° should produce +2° (+0.0349 rad), NOT -358° (-6.248 rad)
+  const rad179 = (179 * Math.PI) / 180;
+  const r = 100;
+  const prevL = mkHand('left', [0, 0, 0]);
+  const prevR = mkHand('right', [r * Math.cos(rad179), r * Math.sin(rad179), 0]);
+  const currL = mkHand('left', [0, 0, 0]);
+  const currR = mkHand('right', [r * Math.cos(-rad179), r * Math.sin(-rad179), 0]);
+
+  const fwd = evaluatePinchManipulation(prevL, prevR, currL, currR);
+  assert.equal(fwd.mode, 'two-hand-manipulate');
+  const expectedTwoDeg = (2 * Math.PI) / 180;
+  assert.ok(Math.abs(fwd.yawDeltaRad - expectedTwoDeg) < 1e-6, `expected +2deg (+0.0349), got ${fwd.yawDeltaRad}`);
+
+  // Reverse -179° -> +179° should produce -2° (-0.0349 rad)
+  const rev = evaluatePinchManipulation(currL, currR, prevL, prevR);
+  assert.ok(Math.abs(rev.yawDeltaRad + expectedTwoDeg) < 1e-6, `expected -2deg (-0.0349), got ${rev.yawDeltaRad}`);
+
+  // Non-finite active hand tip throws RangeError
+  assert.throws(
+    () => evaluatePinchManipulation(prevL, prevR, mkHand('left', [Number.POSITIVE_INFINITY, 0, 0]), currR),
+    RangeError,
+  );
+});
+
+test('#3938 [3]: planWebXrStereoFrame guards NaN/Infinity config, normalizes non-unit/zero quats, and rejects non-finite headPose', () => {
+  const part = {
+    partId: 'p1',
+    centerMM: [0, 600, 900],
+    radiusMM: 100,
+    lod0Triangles: 4000,
+    lod1Triangles: 1500,
+    lod2Triangles: 500,
+  };
+  for (const quat of [
+    [0, 0, 2, 2], // non-unit quaternion
+    [0, 0, 0, 0], // zero quaternion -> identity fallback
+    [Number.NaN, 0, 0, 1], // NaN quaternion -> identity fallback
+  ]) {
+    const plan = planWebXrStereoFrame(
+      { positionMM: [0, 0, 900], orientation: quat },
+      [part],
+      {
+        ipdMM: Number.NaN,
+        realScaleFactor: Number.POSITIVE_INFINITY,
+        innerRadius: Number.NaN,
+        peripheralRate: Number.NaN,
+        targetRefreshHz: Number.NaN,
+      },
+    );
+    assert.ok(Number.isFinite(plan.ipdMM) && plan.ipdMM === 63);
+    assert.ok(Number.isFinite(plan.realScaleFactor) && plan.realScaleFactor === 1);
+    assert.ok(Number.isFinite(plan.foveationPixelSavingsRatio));
+    assert.ok(Number.isFinite(plan.estimatedFrameMs));
+    assert.ok(Number.isFinite(plan.targetFrameBudgetMs));
+    assert.ok(plan.leftEye.positionMM.every(Number.isFinite));
+    assert.ok(plan.rightEye.positionMM.every(Number.isFinite));
+
+    // Eye camera basis must remain strictly orthonormal
+    const { forward: f, right: r, up: u } = plan.leftEye;
+    assert.ok(Math.abs(Math.hypot(...f) - 1) < 1e-6);
+    assert.ok(Math.abs(Math.hypot(...r) - 1) < 1e-6);
+    assert.ok(Math.abs(Math.hypot(...u) - 1) < 1e-6);
+    assert.ok(Math.abs(f[0] * r[0] + f[1] * r[1] + f[2] * r[2]) < 1e-6);
+    assert.ok(Math.abs(r[0] * u[0] + r[1] * u[1] + r[2] * u[2]) < 1e-6);
+    assert.ok(Math.abs(f[0] * u[0] + f[1] * u[1] + f[2] * u[2]) < 1e-6);
+  }
+
+  assert.throws(
+    () => planWebXrStereoFrame({ positionMM: [Number.NaN, 0, 0], orientation: [0, 0, 0, 1] }, [part]),
+    RangeError,
+  );
+});
+
+test('#3938 [4]: measureSpatialSnapDistance requires both endpoints snapped for meetsSubHalfMmAccuracy and validates snapRadiusMM', () => {
+  // Unsnapped ('free') endpoints with snapRadiusMM < 0.5 MUST report meetsSubHalfMmAccuracy = false
+  const freeSmall = measureSpatialSnapDistance([0, 0, 0], [100, 0, 0], [], 0.2);
+  assert.equal(freeSmall.startSnap, 'free');
+  assert.equal(freeSmall.endSnap, 'free');
+  assert.equal(freeSmall.meetsSubHalfMmAccuracy, false);
+
+  // Only one endpoint snapped -> still false!
+  const oneTarget = [{ id: 'v0', kind: 'vertex', partId: 'p1', positionMM: [0, 0, 0] }];
+  const halfFree = measureSpatialSnapDistance([0.05, 0, 0], [100, 0, 0], oneTarget, 0.2);
+  assert.equal(halfFree.startSnap, 'vertex');
+  assert.equal(halfFree.endSnap, 'free');
+  assert.equal(halfFree.meetsSubHalfMmAccuracy, false);
+
+  // Negative, NaN, Infinity snapRadiusMM & non-finite probe coords -> RangeError
+  for (const badRadius of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => measureSpatialSnapDistance([0, 0, 0], [10, 0, 0], [], badRadius),
+      RangeError,
+    );
+  }
+  assert.throws(() => measureSpatialSnapDistance([Number.NaN, 0, 0], [10, 0, 0], [], 5), RangeError);
+});
+
+test('#3938 [5]: WebXrCollabSession.mergeRemoteState ignores poisoned lamportClock/updatedAtMs without corrupting local clock', () => {
+  const session = new WebXrCollabSession();
+  const basePin = {
+    pinId: 'pin-valid',
+    partId: 'frame',
+    positionMM: [10, 20, 30],
+    normal: [0, 0, 1],
+    author: 'Peer',
+    comment: 'Valid remote note',
+    resolved: false,
+    lamportClock: 5,
+    updatedAtMs: 2000,
+  };
+
+  session.mergeRemoteState({
+    pins: [
+      basePin,
+      { ...basePin, pinId: 'pin-inf', lamportClock: Number.POSITIVE_INFINITY },
+      { ...basePin, pinId: 'pin-nan', lamportClock: Number.NaN },
+      { ...basePin, pinId: 'pin-neg', lamportClock: -3 },
+      { ...basePin, pinId: 'pin-frac', lamportClock: 7.5 },
+      { ...basePin, pinId: 'pin-maxsafe', lamportClock: Number.MAX_SAFE_INTEGER },
+      { ...basePin, pinId: 'pin-bad-ts', lamportClock: 8, updatedAtMs: Number.NaN },
+    ],
+  });
+
+  // Only the valid pin merged
+  assert.equal(session.getReviewPins().length, 1);
+  assert.equal(session.getReviewPins()[0].pinId, 'pin-valid');
+
+  // Local clock advanced cleanly to 5, so next local pin gets lamportClock === 6 (never Infinity/NaN)
+  const localPin = session.addReviewPin({
+    pinId: 'pin-local',
+    partId: 'frame',
+    positionMM: [1, 2, 3],
+    normal: [0, 1, 0],
+    author: 'Local',
+    comment: 'Follow-up',
+    timestampMs: 3000,
+  });
+  assert.equal(localPin.lamportClock, 6);
+  assert.ok(Number.isSafeInteger(localPin.lamportClock));
+});
