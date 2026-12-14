@@ -1031,30 +1031,58 @@ function intersectExtrudedPoints(
   return add(pA, scale(nA, s));
 }
 
+function wrapUnit(t: number): number {
+  const w = ((t % 1) + 1) % 1;
+  return w >= 1 ? 0 : w;
+}
+
+function wrapDelta(from: number, to: number, closed: boolean): number {
+  let d = to - from;
+  if (closed) {
+    if (d > 0.5) d -= 1;
+    else if (d < -0.5) d += 1;
+  }
+  return d;
+}
+
+function uvTorusDist(a: GridPoint2D, b: GridPoint2D, closedU: boolean, closedV: boolean): number {
+  let du = Math.abs(a.u - b.u);
+  if (closedU) du = Math.min(du, 1 - du);
+  let dv = Math.abs(a.v - b.v);
+  if (closedV) dv = Math.min(dv, 1 - dv);
+  return Math.hypot(du, dv);
+}
+
 function polishContourUV(
   uInit: number,
   vInit: number,
   evalA: (t: number) => Point,
   evalB: (t: number) => Point,
   axis: Point,
+  closedU = false,
+  closedV = false,
 ): GridPoint2D {
-  let u = uInit;
-  let v = vInit;
+  let u = closedU ? wrapUnit(uInit) : Math.max(0, Math.min(1, uInit));
+  let v = closedV ? wrapUnit(vInit) : Math.max(0, Math.min(1, vInit));
   const h = 1e-6;
   for (let iter = 0; iter < 6; iter++) {
     const ka = dot(evalA(u), axis);
     const kb = dot(evalB(v), axis);
     const f = ka - kb;
     if (Math.abs(f) <= 1e-12) break;
-    const ua = Math.max(0, u - h), ub = Math.min(1, u + h);
-    const va = Math.max(0, v - h), vb = Math.min(1, v + h);
-    const dfdu = (dot(evalA(ub), axis) - dot(evalA(ua), axis)) / Math.max(1e-12, ub - ua);
-    const dfdv = -(dot(evalB(vb), axis) - dot(evalB(va), axis)) / Math.max(1e-12, vb - va);
+    const ua = closedU ? wrapUnit(u - h) : Math.max(0, u - h);
+    const ub = closedU ? wrapUnit(u + h) : Math.min(1, u + h);
+    const duSpan = closedU ? 2 * h : Math.max(1e-12, ub - ua);
+    const va = closedV ? wrapUnit(v - h) : Math.max(0, v - h);
+    const vb = closedV ? wrapUnit(v + h) : Math.min(1, v + h);
+    const dvSpan = closedV ? 2 * h : Math.max(1e-12, vb - va);
+    const dfdu = (dot(evalA(ub), axis) - dot(evalA(ua), axis)) / duSpan;
+    const dfdv = -(dot(evalB(vb), axis) - dot(evalB(va), axis)) / dvSpan;
     const grad2 = dfdu * dfdu + dfdv * dfdv;
     if (!(grad2 > 1e-20)) break;
     const step = f / grad2;
-    u = Math.max(0, Math.min(1, u - step * dfdu));
-    v = Math.max(0, Math.min(1, v - step * dfdv));
+    u = closedU ? wrapUnit(u - step * dfdu) : Math.max(0, Math.min(1, u - step * dfdu));
+    v = closedV ? wrapUnit(v - step * dfdv) : Math.max(0, Math.min(1, v - step * dfdv));
   }
   return { u, v };
 }
@@ -1086,14 +1114,21 @@ function extractMarchingSquaresSegments(
       if ((f10 <= 0 && f11 > 0) || (f10 > 0 && f11 <= 0)) hits.push(interpEdgeUV(u1, v0, f10, u1, v1, f11));
       if ((f11 <= 0 && f01 > 0) || (f11 > 0 && f01 <= 0)) hits.push(interpEdgeUV(u1, v1, f11, u0, v1, f01));
       if ((f01 <= 0 && f00 > 0) || (f01 > 0 && f00 <= 0)) hits.push(interpEdgeUV(u0, v1, f01, u0, v0, f00));
+      const pushNonDegenerate = (a: GridPoint2D, b: GridPoint2D): void => {
+        if (Math.hypot(a.u - b.u, a.v - b.v) > 1e-12) {
+          segs.push([a, b]);
+        }
+      };
       if (hits.length === 2) {
-        segs.push([hits[0], hits[1]]);
+        pushNonDegenerate(hits[0], hits[1]);
       } else if (hits.length === 4) {
         const center = 0.25 * (f00 + f10 + f11 + f01);
         if ((f00 > 0) === (center > 0)) {
-          segs.push([hits[0], hits[1]], [hits[2], hits[3]]);
+          pushNonDegenerate(hits[0], hits[1]);
+          pushNonDegenerate(hits[2], hits[3]);
         } else {
-          segs.push([hits[0], hits[3]], [hits[1], hits[2]]);
+          pushNonDegenerate(hits[0], hits[3]);
+          pushNonDegenerate(hits[1], hits[2]);
         }
       }
     }
@@ -1104,53 +1139,111 @@ function extractMarchingSquaresSegments(
 function chainContourSegments(
   segs: readonly (readonly [GridPoint2D, GridPoint2D])[],
   tol: number,
+  closedU = false,
+  closedV = false,
 ): GridPoint2D[][] {
   const used = new Uint8Array(segs.length);
   const chains: GridPoint2D[][] = [];
-  const uvDist = (a: GridPoint2D, b: GridPoint2D) => Math.hypot(a.u - b.u, a.v - b.v);
+  const uvDist = (a: GridPoint2D, b: GridPoint2D) => uvTorusDist(a, b, closedU, closedV);
+  const unitDir = (from: GridPoint2D, to: GridPoint2D): [number, number] | null => {
+    const du = wrapDelta(from.u, to.u, closedU);
+    const dv = wrapDelta(from.v, to.v, closedV);
+    const l = Math.hypot(du, dv);
+    return l > 1e-12 ? [du / l, dv / l] : null;
+  };
+  const closeTol = 1e-9;
+  const tieTol = Math.min(tol * 0.1, 1e-6);
+
+  const pickNextSegment = (
+    anchor: GridPoint2D,
+    prevDir: [number, number] | null,
+    matchEndFirst: boolean,
+  ): { idx: number; flip: boolean } => {
+    let bestIdx = -1;
+    let bestDist = tol;
+    let bestAlign = -Infinity;
+    let bestFlip = false;
+
+    const consider = (idx: number, near: GridPoint2D, far: GridPoint2D, flip: boolean): void => {
+      const d = uvDist(anchor, near);
+      if (d >= tol) return;
+      const candDir = unitDir(near, far);
+      const align = prevDir && candDir ? prevDir[0] * candDir[0] + prevDir[1] * candDir[1] : 0;
+      if (bestIdx < 0) {
+        bestIdx = idx;
+        bestDist = d;
+        bestAlign = align;
+        bestFlip = flip;
+        return;
+      }
+      const bothNearExact = d <= tieTol && bestDist <= tieTol;
+      const distClose = Math.abs(d - bestDist) <= tieTol;
+      if (bothNearExact || distClose) {
+        if (align > bestAlign + 1e-6 || (Math.abs(align - bestAlign) <= 1e-6 && d < bestDist)) {
+          bestIdx = idx;
+          bestDist = d;
+          bestAlign = align;
+          bestFlip = flip;
+        }
+      } else if (d < bestDist) {
+        bestIdx = idx;
+        bestDist = d;
+        bestAlign = align;
+        bestFlip = flip;
+      }
+    };
+
+    for (let i = 0; i < segs.length; i++) {
+      if (used[i]) continue;
+      if (matchEndFirst) {
+        consider(i, segs[i][1], segs[i][0], false);
+        consider(i, segs[i][0], segs[i][1], true);
+      } else {
+        consider(i, segs[i][0], segs[i][1], false);
+        consider(i, segs[i][1], segs[i][0], true);
+      }
+    }
+    return { idx: bestIdx, flip: bestFlip };
+  };
 
   for (let start = 0; start < segs.length; start++) {
     if (used[start]) continue;
     used[start] = 1;
     const chain: GridPoint2D[] = [segs[start][0], segs[start][1]];
+    let loopClosed = false;
+
     let extended = true;
     while (extended) {
       extended = false;
       const tail = chain[chain.length - 1];
-      let bestIdx = -1;
-      let bestDist = tol;
-      let flip = false;
-      for (let i = 0; i < segs.length; i++) {
-        if (used[i]) continue;
-        const d0 = uvDist(tail, segs[i][0]);
-        if (d0 < bestDist) { bestDist = d0; bestIdx = i; flip = false; }
-        const d1 = uvDist(tail, segs[i][1]);
-        if (d1 < bestDist) { bestDist = d1; bestIdx = i; flip = true; }
+      if (chain.length >= 4 && uvDist(tail, chain[0]) <= closeTol) {
+        loopClosed = true;
+        break;
       }
-      if (bestIdx >= 0) {
-        used[bestIdx] = 1;
-        chain.push(flip ? segs[bestIdx][0] : segs[bestIdx][1]);
+      const prevDir = unitDir(chain[chain.length - 2], tail);
+      const { idx, flip } = pickNextSegment(tail, prevDir, false);
+      if (idx >= 0) {
+        used[idx] = 1;
+        chain.push(flip ? segs[idx][0] : segs[idx][1]);
         extended = true;
       }
     }
-    extended = true;
-    while (extended) {
-      extended = false;
-      const head = chain[0];
-      let bestIdx = -1;
-      let bestDist = tol;
-      let flip = false;
-      for (let i = 0; i < segs.length; i++) {
-        if (used[i]) continue;
-        const d1 = uvDist(head, segs[i][1]);
-        if (d1 < bestDist) { bestDist = d1; bestIdx = i; flip = false; }
-        const d0 = uvDist(head, segs[i][0]);
-        if (d0 < bestDist) { bestDist = d0; bestIdx = i; flip = true; }
-      }
-      if (bestIdx >= 0) {
-        used[bestIdx] = 1;
-        chain.unshift(flip ? segs[bestIdx][1] : segs[bestIdx][0]);
-        extended = true;
+
+    if (!loopClosed) {
+      extended = true;
+      while (extended) {
+        extended = false;
+        const head = chain[0];
+        if (chain.length >= 4 && uvDist(head, chain[chain.length - 1]) <= closeTol) {
+          break;
+        }
+        const prevDir = unitDir(chain[1], head);
+        const { idx, flip } = pickNextSegment(head, prevDir, true);
+        if (idx >= 0) {
+          used[idx] = 1;
+          chain.unshift(flip ? segs[idx][1] : segs[idx][0]);
+          extended = true;
+        }
       }
     }
     chains.push(chain);
@@ -1255,7 +1348,8 @@ export function projectedCurveFromViews(
   }
 
   const rawSegs = extractMarchingSquaresSegments(gridF, N);
-  const chains = chainContourSegments(rawSegs, 1.5 / N);
+  const chainTol = 0.25 / N;
+  const chains = chainContourSegments(rawSegs, chainTol, cA.closed, cB.closed);
   const nA = cA.frame.normal;
   const nB = cB.frame.normal;
   const cDot = dot(nA, nB);
@@ -1271,7 +1365,15 @@ export function projectedCurveFromViews(
     const worldPts: Point[] = [];
     let branchErr = 0;
     for (let k = 0; k < ch.length; k++) {
-      const polished = polishContourUV(ch[k].u, ch[k].v, cA.evalWorld, cB.evalWorld, sharedAxis);
+      const polished = polishContourUV(
+        ch[k].u,
+        ch[k].v,
+        cA.evalWorld,
+        cB.evalWorld,
+        sharedAxis,
+        cA.closed,
+        cB.closed,
+      );
       const pA = cA.evalWorld(polished.u);
       const pB = cB.evalWorld(polished.v);
       const p3 = intersectExtrudedPoints(pA, nA, pB, nB, cDot, det);
@@ -1283,9 +1385,16 @@ export function projectedCurveFromViews(
     }
     const fitPts = downsamplePoints3D(worldPts, maxCP);
     if (fitPts.length < 2) continue;
-    const isClosed = fitPts.length >= 4 && dist(fitPts[0], fitPts[fitPts.length - 1]) <= Math.max(1e-3, 2 * dist(fitPts[0], fitPts[1]));
-    if (isClosed && dist(fitPts[0], fitPts[fitPts.length - 1]) > 1e-9) {
-      fitPts.push([fitPts[0][0], fitPts[0][1], fitPts[0][2]]);
+    const uvClosed = ch.length >= 4 && uvTorusDist(ch[0], ch[ch.length - 1], cA.closed, cB.closed) <= chainTol;
+    const firstStep = dist(fitPts[0], fitPts[1]);
+    const endGap = dist(fitPts[0], fitPts[fitPts.length - 1]);
+    const isClosed = fitPts.length >= 4 && (uvClosed || endGap <= Math.max(1e-3, 2 * firstStep));
+    if (isClosed && endGap > 1e-9) {
+      if (endGap < 0.25 * firstStep) {
+        fitPts[fitPts.length - 1] = [fitPts[0][0], fitPts[0][1], fitPts[0][2]];
+      } else {
+        fitPts.push([fitPts[0][0], fitPts[0][1], fitPts[0][2]]);
+      }
     }
     let lengthMM = 0;
     for (let k = 1; k < fitPts.length; k++) lengthMM += dist(fitPts[k], fitPts[k - 1]);
