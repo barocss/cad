@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, queryBrepDisplayMetadata, queryFaceEditCapabilities, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
 export { checkBrep, type Brep } from '@barocss/cad';
 import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
@@ -33,13 +33,9 @@ export interface EvalOperationOptions {
   /** Attach general high-resolution display buffers (`smoothDetail`) for curved/circular B-rep bodies in viewport rendering. */
   readonly smoothDisplay?: boolean;
 }
-import { bodyMesh, canonicalSweepCapSamples, type DisplayMesh } from './mesh';
+import { bodyMesh, type DisplayMesh } from './mesh';
 import { evaluatePointCloudBodies, type PointCloudBodyData } from './pointCloud';
-import { cylinderDisplayMesh, draftedSectorDisplayMesh, steppedShaftDisplayMesh } from './cylinderDisplay';
-import { arcSweepDisplayMesh } from './arcSweepDisplay';
-import { arcSweepMixedDisplayMesh, mixedSweepFilletExterior } from './arcSweepMixedDisplay';
 import { bandRailDisplayMesh } from './bandRailDisplay';
-import { loftDisplayMesh, smoothTurnDisplayMesh } from './loftDisplay';
 import { smoothDisplayMesh } from './smoothDisplay';
 import { hasExternalScrewSections, smoothScrewWindingRule } from '../app/smoothLoftTurn';
 import { lumpTouches } from './lumps';
@@ -47,29 +43,26 @@ import { friendlyCause, type FriendlyError } from './errors';
 import type { Datum } from './schema/references';
 import { bodyKeyOf, partSnapshot, partSnapshotAsync } from './part';
 import { bodyKey } from '../doc/graph';
-import { isAnnularReplacementSource } from '../doc/validateFaceEditSources';
+import { FeatureNodeRegistry } from '../doc/featureNodeRegistry';
 import { effectiveInstanceDoc, placedBase, placedDoc } from './placedDoc';
 import type { BodyRef, ModelNode, PartInstance, Side, StudioDoc } from '../doc/types';
 import { placementOf, rotationMatrix } from './placement';
-import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf, serialOf } from '../doc/ids';
+import { bodyKeyFor, bodyNodeOf, featureId, nodeIndexOf } from '../doc/ids';
 import { cutsOf, registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
 import { evaluationKey } from './evalMemo';
-import { fastenerLinkNotes } from './fastenerLinks';
-import { fastenerSizesOf } from './fastenerSizeRows';
 import { revisionOf } from '../util/revision';
 import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, recognitionNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
-import { circularPatternOverlapDiagnostic } from './circularPatternSpan';
 import { refusal } from './refusal';
 import { stableNames } from './occurrences';
 import { rememberNativeMass } from './nativeMassWire';
 import { placeBody, placedMassFields, setPlaceBodyMeshSharing } from './placeBody';
 export { placeBody, placedMassFields };
-import { nativeClosedFilletTorusOf, nativeClosedFilletTorusPairOf, nativeFilletTorusOf, nativeFilletTorusPairOf, type NativeClosedFilletTorus, type NativeFilletTorus, type NativeFilletTorusPair } from './nativeFilletTorus';
-import { nativeFilletPairOf, type NativeFilletPair } from './nativeFilletPair';
-import { nativeBoxTopFilletsOf, type NativeBoxTopFillet } from './nativeBoxTopFillets';
-import { angledTopFilletSource, nativeAngledTopFilletOf, type NativeAngledTopFillet } from './nativeAngledTopFillet';
-import { nativeVerticalFilletsOf, type NativeVerticalFillet } from './nativeVerticalFillets';
+import type { NativeClosedFilletTorus, NativeFilletTorus, NativeFilletTorusPair } from './nativeFilletTorus';
+import type { NativeFilletPair } from './nativeFilletPair';
+import type { NativeBoxTopFillet } from './nativeBoxTopFillets';
+import type { NativeAngledTopFillet } from './nativeAngledTopFillet';
+import type { NativeVerticalFillet } from './nativeVerticalFillets';
 import { curveToSweepPath, projectedCurveDisplay, type ProjectedCurveResult } from './projectCurve';
 export type { ProjectedCurveResult } from './projectCurve';
 import {
@@ -77,6 +70,21 @@ import {
   pluginEvaluationKeySuffix,
   type PluginNodeDiagnostic,
 } from '../doc/pluginNodeResolve';
+import {
+  applyPreviewAdvisoryForNode,
+  collectNodeBodyNotes,
+  enrichNodeBody,
+  ensureBuiltinEvaluateNodeHooks,
+  formatNodeEvalError,
+  previewSectionCapsForNode,
+  projectedCurveLabelForNode,
+  refineBodiesViaRegistry,
+  refineSingleBodyMeshForNode,
+  rigidPlacementStepForNode,
+  type RigidPlacementStep,
+} from './evaluateNodeHooks';
+
+ensureBuiltinEvaluateNodeHooks({ hasExternalScrewSections, nativeSectionCaps });
 
 /** A kernel output's body key and the node and side it is now. */
 /** A body's role, from the node that made it (O60: 'infill' on a print infill's mesh node). */
@@ -91,12 +99,6 @@ export interface VolumeBasis { method: 'tessellated'; bound: number | null }
 /** The reported tessellation estimate; other or unknown methods supply no volume basis. */
 export function volumeBasisOf(m: { readonly method?: string; readonly volumeBound?: number }): VolumeBasis | undefined {
   return m.method === 'tessellated' ? { method: 'tessellated', bound: m.volumeBound ?? null } : undefined;
-}
-function importedSurfaceLook(brep: Brep): BodyLook | undefined {
-  const color = brep.bodies[0]?.color;
-  const faces = Object.fromEntries(brep.faces.flatMap(f => f.color && f.name ? [[f.name, f.color]] : []));
-  if (!color && !Object.keys(faces).length) return undefined;
-  return { ...(color ? { color } : {}), ...(Object.keys(faces).length ? { faces } : {}) };
 }
 
 export interface BodyResult {
@@ -437,13 +439,13 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   let A = areas.get(o.brep);
   if (A === undefined) { try { A = brepSurfaceArea(o.brep); if (!Number.isFinite(A)) A = null; } catch { A = null; } areas.set(o.brep, A); }
   const mass = defer ? { volume: null, mass: null, massRef: deferredRef(o) } : massFields(m);
-  const at = keyed(o.id, doc.nodes), lib = at.ref ? doc.nodes[at.ref.node] : undefined;
-  // (A library part: where it comes from, and its estimates and caveats, on the body.)
-  const libNotes = lib?.kind === 'library' ? [{ text: `From ${lib.library.library} ${lib.library.version}: ${lib.library.part}${lib.library.variant ? ` (${lib.library.variant})` : ''}` }, ...lib.warnings.map(text => ({ text, warning: true })), ...fastenerLinkNotes(lib.library, fastenerSizesOf(doc)).map(text => ({ text, warning: true }))] : null;
+  const at = keyed(o.id, doc.nodes), node = at.ref ? doc.nodes[at.ref.node] : undefined;
+  const bodyEvalCtx = node ? { node, output: o, doc, ref: at.ref } : undefined;
+  const nodeEvalNotes = collectNodeBodyNotes(bodyEvalCtx);
   const inner = o.brep.bodies.reduce((n, body) => n + (body.kind === 'solid' ? Math.max(0, body.shells.length - 1) : 0), 0);
   // (Every source's notes, in one list: a library part's and a member's, a gear's and its mesh's … — O142: before, a later
   // source's replaced an earlier one's.)
-  const node = at.ref ? doc.nodes[at.ref.node] : undefined, sheet = o.sheet ? sheetOf(o) : null;
+  const sheet = o.sheet ? sheetOf(o) : null;
   const filletCorners = o.fillet?.flatMap(r => r.corners ?? []) ?? [];
   const filletFit = filletCorners.length ? {
     cornerCount: filletCorners.length,
@@ -453,7 +455,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     poleGrid: filletCorners[0].poleGrid,
   } : undefined;
   const notes: NonNullable<BodyResult['notes']> = [
-    ...(libNotes ?? []),
+    ...nodeEvalNotes,
     ...(o.cylindricalWrap ? [{ text: 'Wrap mass uses the closed reference. Surface joins follow the model tolerance.' }] : []),
     ...(o.band ? [{ text: o.band.note }] : []),
     ...(o.gear ? [...gearNotes(o.gear), ...meshNotes(o.gearPlacement)] : []),
@@ -478,40 +480,17 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     ...(o.subd && o.subd.caps ? subdNotes(o.subd) : []),
     ...(o.decimate ? decimateNotes(o.decimate) : []),
     ...(o.recognition ? recognitionNotes(o.recognition) : []),
-    ...(node?.kind === 'circular-pattern' ? (() => { const diag = circularPatternOverlapDiagnostic(node); return diag ? [{ text: diag.text, warning: true }] : []; })() : []),
     ...(o.diagnostics?.length ? o.diagnostics.map(d => ({ text: d.message, warning: d.warning })) : []),
     ...(sheet?.notes ?? []),
     ...(filletFit ? [{ text: `Setback corners (${filletFit.cornerCount}, ${filletFit.poleGrid[0]}x${filletFit.poleGrid[1]} poles): G1 deviation ${+filletFit.maxNormalDevDeg.toFixed(3)}° / ${+filletFit.angularBoundDeg.toFixed(2)}° bound (edge gap ${+filletFit.maxEdgeGapMM.toExponential(2)} mm).` }] : []),
-    ...(o.member ? memberNotes(o.member, lib ?? node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
+    ...(o.member ? memberNotes(o.member, node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
   ];
   const element = elementOf(o, node);
-  const nativeFilletTorus = node?.kind === 'fillet' && !node.radii && !node.section && node.sigs?.[node.edges[0]]?.k === 'curve'
-    ? nativeFilletTorusOf(o) : undefined;
-  const nativeFilletTorusPair = node?.kind === 'fillet' && !node.radii && !node.section && node.edges.length === 2 &&
-    node.edges[0] !== node.edges[1] && node.edges.every(edge => node.sigs?.[edge]?.k === 'curve' &&
-      node.sigs[edge].n === undefined && o.filletTargets?.includes(edge))
-    ? nativeFilletTorusPairOf(o) : undefined;
-  const closedRimCount = node?.kind === 'fillet' && !node.radii && !node.section && (node.edges.length === 2 || node.edges.length === 4) &&
-    new Set(node.edges).size === node.edges.length && node.edges.every(edge => node.sigs?.[edge]?.k === 'curve' &&
-      node.sigs[edge].n === 2 && node.sigs[edge].d === undefined && node.sigs[edge].r === undefined && o.filletTargets?.includes(edge))
-    ? node.edges.length / 2 : 0;
-  const nativeClosedFilletTorus = closedRimCount === 1 ? nativeClosedFilletTorusOf(o) : undefined;
-  const nativeClosedFilletTorusPair = closedRimCount === 2 ? nativeClosedFilletTorusPairOf(o) : undefined;
-  const nativeFilletPair = node?.kind === 'fillet' && !node.radii && !node.section && node.edges.length === 2 &&
-    node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeFilletPairOf(o) : undefined;
-  const nativeBoxTopFillets = node?.kind === 'fillet' && typeof node.radius === 'number' && !node.radii && !node.section &&
-    node.edges.length === 4 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeBoxTopFilletsOf(o) : undefined;
-  const angledSource = node?.kind === 'fillet' && at.ref && angledTopFilletSource(doc.nodes, at.ref.node);
-  const nativeAngledTopFillet = angledSource ? nativeAngledTopFilletOf(o, angledSource) : undefined;
-  const nativeVerticalFillets = node?.kind === 'fillet' && typeof node.radius === 'number' && !node.radii && !node.section &&
-    node.edges.length === 3 && node.edges.every(edge => node.sigs?.[edge]?.k === 'line') ? nativeVerticalFilletsOf(o) : undefined;
-  const halfRingFilletRims = node?.kind === 'intersect' ? queryBrepDisplayMetadata(o.brep, { includeCompactTurn: false }).halfRingFilletRims : undefined;
+  const enriched = enrichNodeBody(bodyEvalCtx);
   const lineage = o.lineage ?? o.brep.lineage;
-  const importedLook = node?.kind === 'import' ? importedSurfaceLook(o.brep) : undefined;
-  return { ...at, ...(importedLook ? { importedLook } : {}), topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(lib) ? { role: roleOf(lib) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, mesh), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  return { ...at, topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(node) ? { role: roleOf(node) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, mesh), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
-    ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(nativeFilletTorus ? { nativeFilletTorus } : {}), ...(nativeFilletTorusPair ? { nativeFilletTorusPair } : {}), ...(nativeClosedFilletTorus ? { nativeClosedFilletTorus } : {}), ...(nativeFilletPair ? { nativeFilletPair } : {}),
-    ...(nativeClosedFilletTorusPair ? { nativeClosedFilletTorusPair } : {}), ...(nativeVerticalFillets ? { nativeVerticalFillets } : {}), ...(nativeBoxTopFillets ? { nativeBoxTopFillets } : {}), ...(nativeAngledTopFillet ? { nativeAngledTopFillet } : {}), ...(halfRingFilletRims ? { halfRingFilletRims } : {}) };
+    ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(enriched ?? {}) };
 }
 
 /** The main part's evaluation profiles its features (O10; a reused snapshot keeps the option). */
@@ -550,25 +529,9 @@ const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && 
 function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): EvalResult {
   let error = friendlyCause(cause);
   if (doc) {
-    if (error.code === 'GEOMETRY' && error.feature && doc.nodes[nodeIndexOf(doc.nodes, error.feature)]?.kind === 'intersect'
-      && /^B-rep: analytic Boolean: the result is not a manifold solid \(edge \d+ (?:from [^\n]+ )?has \d+ uses\b/.test(error.detail)) {
-      error = { ...error, title: 'Intersect could not form a solid',
-        hint: 'The attempted intersection contains an edge with an invalid number of adjacent faces.' };
-    }
-    if (error.feature && doc.nodes[nodeIndexOf(doc.nodes, error.feature)]?.kind === 'chamfer') {
-      if (error.code === 'CONTACT_LEAVES_FACE') {
-        error = {
-          ...error,
-          title: 'The chamfer runs off its faces',
-          hint: 'At this distance the bevel would run onto the next face. Use a smaller Distance, or finish that edge first.',
-        };
-      } else if (/does not fit inside a circle|full round/i.test(error.detail)) {
-        error = {
-          ...error,
-          title: 'The chamfer is as large as the circle',
-          hint: 'Use a Distance smaller than the circle’s radius.',
-        };
-      }
+    const failedNode = error.feature ? doc.nodes[nodeIndexOf(doc.nodes, error.feature)] : undefined;
+    if (failedNode) {
+      error = formatNodeEvalError({ node: failedNode, error, doc }) ?? error;
     }
     error = sewGapLocation(doc, cause, holeMissLocation(doc, cause, error));
   }
@@ -579,7 +542,7 @@ function projectedCurvesOf(doc: StudioDoc, snapshot: CadPartSnapshot): Projected
   return snapshot.curves.map(entry => {
     const nodeIdx = nodeIndexOf(doc.nodes, entry.feature);
     const node = nodeIdx >= 0 ? doc.nodes[nodeIdx] : undefined;
-    const label = node?.kind === 'project-curve' && node.name ? node.name : `Projected ${entry.feature}`;
+    const label = projectedCurveLabelForNode(node, entry.feature);
     return {
       id: entry.id,
       node: nodeIdx,
@@ -632,61 +595,8 @@ async function partResultAsync(
   }
   return buildPartResult(doc, snapshot, revision, rawBodies, shopRows, t0);
 }
-function refineSmoothTurns(bodies: BodyResult[], snapshot: CadPartSnapshot, doc: StudioDoc, scope?: number | 'screw'): void {
-  for (const [i, body] of bodies.entries()) {
-    const ref = body.ref;
-    if (!ref || (typeof scope === 'number' && ref.node !== scope)) continue;
-    const node = doc.nodes[ref.node];
-    const structured = node?.kind === 'loft' && hasExternalScrewSections(doc.nodes, ref.node);
-    if (scope === 'screw' && !structured) continue;
-    const sections = node?.kind === 'loft' && node.smooth && !node.guide && !node.guides
-      && node.sections.every(section => !section.frame) ? node.sections.length : undefined;
-    if (node?.kind !== 'import' && sections === undefined) continue;
-    const mesh = smoothTurnDisplayMesh(body.mesh, snapshot.outputs[i].brep, sections, structured);
-    if (mesh !== body.mesh) bodies[i] = { ...body, mesh };
-  }
-}
-function refineLoftBody(bodies: BodyResult[], snapshot: CadPartSnapshot, doc: StudioDoc): void {
-  if (bodies.length !== 1 || snapshot.outputs.length !== 1) return;
-  const body = bodies[0], node = body.ref && doc.nodes[body.ref.node];
-  if (node?.kind !== 'import' && (node?.kind !== 'loft' || !node.guides)) return;
-  const mesh = loftDisplayMesh(body.mesh, snapshot.outputs[0].brep);
-  if (mesh !== body.mesh) bodies[0] = { ...body, mesh };
-}
-const filletExteriorMeshes = new WeakMap<DisplayMesh, DisplayMesh>();
-function refineSweepFillet(base: DisplayMesh, output: CadPartOutput, doc: StudioDoc, node: Extract<ModelNode, { kind: 'fillet' }>): DisplayMesh {
-  const parent = doc.nodes[node.parent.node], reports = output.fillet;
-  if (parent?.kind !== 'sweep-curve' || parent.mode !== 'exact' || node.radii || node.section
-    || reports?.length !== 1) return base;
-  const report = reports[0], sweepId = featureId(doc.nodes, node.parent.node);
-  if (report.edges.length !== 2 || !report.edges.every(edge => edge.split('|').includes(`${sweepId}.start`))) return base;
-  // Only the qualified circular start-rim blend, with a bounded number of native fitted patches.
-  if (report.patches < 2 || report.patches > 16) return base;
-  const capSamples = canonicalSweepCapSamples(output.brep);
-  if (!capSamples) return base;
-  const cached = filletExteriorMeshes.get(base);
-  if (cached) return cached;
-  const detail = mixedSweepFilletExterior(base, output.brep, { sweepId, capSamples, patchCount: report.patches });
-  const mesh = detail ? { ...base, arcSweepExteriorDetail: detail } : base;
-  filletExteriorMeshes.set(base, mesh);
-  return mesh;
-}
 /** The document with its parameter-bound skeletons solved for its parameters now (O140; the same document when none moved); their refusal thrown. */
 function skeletonsNow(doc: StudioDoc): StudioDoc { return resolveSkeletons(doc).doc; }
-function uprightTubeDisplaySource(nodes: readonly ModelNode[], index: number, brep: Brep): boolean {
-  const node = nodes[index];
-  if (!node || node.suppressed || node.held) return false;
-  const offset = node.kind === 'offset-face' ? node : undefined;
-  if (offset && (offset.target !== undefined || offset.faces.length !== 1 || offset.parent.side !== 'solid'
-    || !(typeof offset.distance === 'number' && Number.isFinite(offset.distance) && offset.distance !== 0)
-    || !queryFaceEditCapabilities(brep, offset.faces[0], { mode: 'offset', families: ['bore-wall'] }).offset)) return false;
-  const holeIndex = offset ? offset.parent.node : index, hole = nodes[holeIndex];
-  if (hole?.kind !== 'hole' || !isAnnularReplacementSource(nodes, holeIndex) || hole.suppressed || hole.held) return false;
-  const stock = nodes[hole.parent.node];
-  if (stock?.kind !== 'extrude' || stock.cutDepth !== undefined) return false;
-  const sketch = nodes[stock.sketch];
-  return sketch?.kind === 'sketch' && sketch.profile === 'circle' && !sketch.plane && !sketch.on;
-}
 function requireScrewWindingOutput(doc: StudioDoc, snapshot: CadPartSnapshot, index: number): void {
   const feature = featureId(doc.nodes, index);
   const output = snapshot.outputs.find(candidate => candidate.feature === feature && candidate.brep.bodies.length === 1
@@ -706,34 +616,22 @@ function finalizeDocResult(
   smoothDisplay = false,
 ): EvalResult {
   if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
-    const body = result.bodies[0], node = body.ref && doc.nodes[body.ref.node];
-    const source = node && node.kind === 'extrude' ? doc.nodes[node.sketch] : undefined;
-    if ((source?.kind === 'sketch' && source.profile === 'circle' && !source.plane)
-      || (node?.kind === 'sweep-curve' && node.mode === 'exact-straight')
-      || (body.ref && uprightTubeDisplaySource(doc.nodes, body.ref.node, snapshot.outputs[0].brep))) {
-      const mesh = cylinderDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
-      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-    } else if (node?.kind === 'extrude' && node.draft && source?.kind === 'sketch' && source.profile === 'loop') {
-      const mesh = draftedSectorDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision);
-      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-    } else if (node?.kind === 'sweep-curve' && node.mode === 'exact') {
-      const { brep } = snapshot.outputs[0];
-      const mesh = arcSweepMixedDisplayMesh(arcSweepDisplayMesh(body.mesh, brep), brep);
-      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-    } else if (node?.kind === 'import' || (node?.kind === 'shaft' && node.steps.length === 2
-      && !node.rotation && !node.from && node.center.every(value => value === 0)
-      && !node.holes?.length && !node.chamfers?.some(Boolean)
-      && node.steps.every(step => !step.fillet && !step.undercut && !step.grooves?.length && !step.keyseats?.length))) {
-      const mesh = steppedShaftDisplayMesh(body.mesh, snapshot.outputs[0].brep, revision, node.kind === 'import' ? node.step : undefined);
-      if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
-    } else if (node?.kind === 'fillet') {
-      const mesh = refineSweepFillet(body.mesh, snapshot.outputs[0], doc, node);
+    const body = result.bodies[0], node = body.ref ? doc.nodes[body.ref.node] : undefined;
+    if (node) {
+      const mesh = refineSingleBodyMeshForNode({
+        node,
+        mesh: body.mesh,
+        output: snapshot.outputs[0],
+        doc,
+        ref: body.ref,
+        revision,
+      });
       if (mesh !== body.mesh) result.bodies[0] = { ...body, mesh };
     }
   }
   if (refineDisplay && quality === 8) {
-    refineLoftBody(result.bodies, snapshot, doc);
-    refineSmoothTurns(result.bodies, snapshot, doc);
+    refineBodiesViaRegistry(result.bodies, snapshot, doc, 'loft');
+    refineBodiesViaRegistry(result.bodies, snapshot, doc, 'smooth-turn');
     const band = result.bodies.findIndex(body => body.band?.closed && body.band.exact && body.band.pairs === 2);
     const body = result.bodies[band];
     if (body && snapshot.outputs[band]) {
@@ -874,8 +772,10 @@ function previewBodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, re
   const owner = keyed(o.id, doc.nodes);
   const at = owner.ref?.node;
   const mesh = meshOf(o.brep, revision, quality);
-  const caps = slot === 'section' && at !== undefined && doc.nodes[at]?.kind === 'split'
-    ? nativeSectionCaps(o.brep, mesh, serialOf(featureId(doc.nodes, at))) : [];
+  const atNode = at !== undefined ? doc.nodes[at] : undefined;
+  const caps = slot === 'section' && at !== undefined && atNode
+    ? previewSectionCapsForNode<SectionCapEvidence>({ node: atNode, nodeIndex: at, brep: o.brep, mesh, doc })
+    : [];
   const lineage = o.lineage ?? o.brep.lineage;
   return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), family: o.representation, mesh,
     ...(caps.length ? { sectionCaps: caps } : {}),
@@ -897,26 +797,12 @@ function finalizePreviewResult(
   // Ordinary previews do not calculate a flat. The caller must opt in for the exact final
   // Flange and the worker returns only an advisory for its unique native solid output.
   const tail = doc.nodes.length - 1, node = doc.nodes[tail];
-  if (slot === 'preview' && flangeFeature && node?.kind === 'sheet-flange'
-      && !node.suppressed && !node.held && featureId(doc.nodes, tail) === flangeFeature) {
-    const outputKey = bodyKeyFor(doc.nodes, tail, 'solid');
-    const matches = bodies.map((body, i) => ({body, i})).filter(({body}) => body.ref?.node === tail);
-    const match = matches.length === 1 ? matches[0] : undefined;
-    const out = match ? snapshot.outputs[match.i] : undefined;
-    if (match && match.body.key === outputKey && match.body.ref?.side === 'solid'
-        && doc.outputs[outputKey]?.node === tail && doc.outputs[outputKey]?.side === 'solid' && out?.sheet) {
-      try {
-        const flat = sheetOf(out);
-        if (flat.flat) match.body.flangePreviewFlat = { status: 'available' };
-        else if (flat.flatRefused) match.body.flangePreviewFlat = { status: 'refused', reason: flat.flatRefused };
-      } catch {
-        // Unexpected advisory failures must not turn a valid constructive preview into a refusal.
-      }
-    }
+  if (slot === 'preview' && node) {
+    applyPreviewAdvisoryForNode({ node, tail, flangeFeature, doc, snapshot, bodies });
   }
   if (slot === 'preview' && quality === 8) {
-    refineLoftBody(bodies, snapshot, doc);
-    if (node?.kind === 'loft' && node.smooth) refineSmoothTurns(bodies, snapshot, doc, tail);
+    refineBodiesViaRegistry(bodies, snapshot, doc, 'loft');
+    refineBodiesViaRegistry(bodies, snapshot, doc, 'preview-smooth-turn', tail);
   }
   const pointClouds = evaluatePointCloudBodies(doc) as unknown as BodyResult[];
   return { ok: true, revision, bodies: pointClouds.length ? [...bodies, ...pointClouds] : bodies, wallTime: (performance.now() - t0) / 1000 };
@@ -1001,7 +887,7 @@ export type PartSlot = 'part' | 'check' | 'refs' | 'agent' | 'proposal-display' 
 const lastParts = new Map<PartSlot, CadPartSnapshot>();
 function finalizePartResult(doc: StudioDoc, snapshot: CadPartSnapshot, result: Extract<EvalResult, { ok: true }>, slot: PartSlot, screwWinding?: number): EvalResult {
   if (screwWinding !== undefined) result.checkedScrewWinding = screwWinding;
-  if (slot === 'proposal-display' && result.bodies.length === 1) refineSmoothTurns(result.bodies, snapshot, doc, 'screw');
+  if (slot === 'proposal-display' && result.bodies.length === 1) refineBodiesViaRegistry(result.bodies, snapshot, doc, 'smooth-turn', 'screw');
   return result;
 }
 export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot: PartSlot = 'part', screwWinding?: number, options?: EvalOperationOptions): EvalResult {
@@ -1094,21 +980,6 @@ function cachedOriginSnapshot(base: StudioDoc): { snapshot: CadPartSnapshot; key
   return { snapshot, key };
 }
 
-function rigidTurn(axis: 'x' | 'y' | 'z', deg: number): number[] {
-  const k = Math.round(deg / 90);
-  if (k * 90 === deg) {
-    const turns = ((k % 4) + 4) % 4, c = [1, 0, -1, 0][turns], s = [0, 1, 0, -1][turns];
-    return axis === 'x' ? [1, 0, 0, 0, c, -s, 0, s, c] : axis === 'y' ? [c, 0, s, 0, 1, 0, -s, 0, c] : [c, -s, 0, s, c, 0, 0, 0, 1];
-  }
-  const r = deg * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
-  return axis === 'z' ? [c, -sn, 0, sn, c, 0, 0, 0, 1] : axis === 'x' ? [1, 0, 0, 0, c, -sn, 0, sn, c] : [c, 0, sn, 0, 1, 0, -sn, 0, c];
-}
-function mulMat3(a: readonly number[], b: readonly number[]): number[] {
-  const out = Array<number>(9);
-  for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) out[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-  return out;
-}
-
 /**
  * Whether `placed` is purely `base` followed by rigid `rotate`/`translate` tail chains on every base output
  * composing to the exact rigid placement `(place.m, place.t)` — as `placedDoc(inst, parent)` always produces.
@@ -1135,24 +1006,16 @@ function isPureRigidPlacement(placed: StudioDoc, base: StudioDoc, baseKey: strin
   const tol = 1e-9;
   for (const outRef of placedOuts) {
     // Walk backward from output node through rigid tail nodes to the base output ref.
-    const chain: ModelNode[] = [];
+    const chain: RigidPlacementStep[] = [];
     let cur: BodyRef = outRef;
     while (cur.node >= baseLen) {
       if (cur.side !== 'solid') return false;
       const n = placed.nodes[cur.node];
       if (!n || n.suppressed || n.held) return false;
-      if (n.kind === 'rotate') {
-        if (typeof n.angle !== 'number' || !Number.isFinite(n.angle) || n.pivot !== undefined) return false;
-        if ((n.axis === 'x' || n.axis === 'y') && Math.round(n.angle / 90) * 90 !== n.angle) return false;
-        chain.push(n);
-        cur = n.parent;
-      } else if (n.kind === 'translate') {
-        if (!Array.isArray(n.offset) || n.offset.length !== 3 || !n.offset.every(v => typeof v === 'number' && Number.isFinite(v))) return false;
-        chain.push(n);
-        cur = n.parent;
-      } else {
-        return false;
-      }
+      const step = rigidPlacementStepForNode(n);
+      if (!step) return false;
+      chain.push(step);
+      cur = step.parent;
     }
     const baseRefKey = `${cur.node}:${cur.side}`;
     if (!expectedBaseRefs.has(baseRefKey) || seenBaseRefs.has(baseRefKey)) return false;
@@ -1161,15 +1024,9 @@ function isPureRigidPlacement(placed: StudioDoc, base: StudioDoc, baseKey: strin
     let m = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     let t: [number, number, number] = [0, 0, 0];
     for (let i = chain.length - 1; i >= 0; i--) {
-      const n = chain[i];
-      if (n.kind === 'rotate') {
-        const r = rigidTurn(n.axis, n.angle as number);
-        m = mulMat3(r, m);
-        t = [r[0] * t[0] + r[1] * t[1] + r[2] * t[2], r[3] * t[0] + r[4] * t[1] + r[5] * t[2], r[6] * t[0] + r[7] * t[1] + r[8] * t[2]];
-      } else if (n.kind === 'translate') {
-        const o = n.offset as [number, number, number];
-        t = [t[0] + o[0], t[1] + o[1], t[2] + o[2]];
-      }
+      const next = chain[i].apply(m, t);
+      m = next.m;
+      t = next.t;
     }
     for (let k = 0; k < 9; k++) if (Math.abs(m[k] - place.m[k]) > tol) return false;
     for (let k = 0; k < 3; k++) if (Math.abs(t[k] - place.t[k]) > tol) return false;
@@ -1339,7 +1196,7 @@ function stepProfileLosses(
 ): string[] {
   let history = false, parameters = false, directGeometry = false, bodyLabels = false, appearance = false, pmi = false, datums = false;
   const visit = (part: StudioDoc, isRoot: boolean) => {
-    history ||= part.nodes.some(node => node.kind !== 'import' && node.kind !== 'mesh' && node.kind !== 'base-feature');
+    history ||= part.nodes.some(node => !FeatureNodeRegistry.isNonHistoryImport(node));
     parameters ||= Object.keys(part.parameters ?? {}).length > 0;
     directGeometry ||= !!part.direct?.objects.length;
     pmi ||= !!part.drawing;
@@ -1403,7 +1260,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
     for (const o of snapshotOf(d).outputs) {
       const at = keyed(o.id, d.nodes), r = at.ref;
       const knd = r ? d.nodes[r.node]?.kind : undefined;
-      if (knd === 'band-surface' || knd === 'blend-surface' || knd === 'network-surface' || knd === 'surface-patch' || knd === 'surface-extrude' || knd === 'surface-revolve' || knd === 'surface-loft' || knd === 'surface-sweep' || knd === 'offset-surface' || knd === 'ruled-surface' || knd === 'trim-surface' || knd === 'extend-surface' || knd === 'reverse-surface' || knd === 'unstitch-surface' || knd === 'untrim-surface') sheets.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
+      if (FeatureNodeRegistry.isStepSheetOutput(knd)) sheets.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
       else if (r && roleOf(d.nodes[r.node])) left.push(`${keyPrefix}${bodyKeyOf(o.id, d.nodes)}`);
       else {
         const look = r && /^b\d+(_.+)?$/.test(at.key) ? bodyKey(bodyLookRef(d.nodes, r), d.nodes) : at.key;
