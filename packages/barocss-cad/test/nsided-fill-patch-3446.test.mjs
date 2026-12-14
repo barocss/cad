@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import {
   createNSidedFillPatch,
   sewNSidedFillIntoSolid,
-  checkEdgeContinuity,
   checkBrep,
   evaluateSurface,
 } from '../dist/index.js';
@@ -246,9 +245,9 @@ test('sewNSidedFillIntoSolid: 4-sided single-quad G2 fill patch sews into strict
   assert.equal(recheck.valid, true);
   assert.equal(res.edgeContinuity.length, 4);
   assert.ok(res.edgeContinuity.every((c) => c.isG0));
-  // Bottom and top G2 edges must achieve G1/G2
+  // All 4 G2 edges (bottom, right, top, left) must achieve G1/G2 simultaneously (#3683)
   const g2Edges = res.edgeContinuity.filter((c) => c.isG2);
-  assert.ok(g2Edges.length >= 2, `expected >= 2 G2 edges on quad fill, got ${g2Edges.length}`);
+  assert.equal(g2Edges.length, 4, `expected all 4 G2 edges on quad fill, got ${g2Edges.length}`);
 });
 
 test('createNSidedFillPatch: 7-sided heptagonal fill patch builds cleanly and refuses invalid inputs with [INVALID_INPUT]', () => {
@@ -287,4 +286,200 @@ test('createNSidedFillPatch: 7-sided heptagonal fill patch builds cleanly and re
     () => sewNSidedFillIntoSolid({ edges: cup7.topEdges, sewWithSurfaces: [] }),
     /\[INVALID_INPUT\]/,
   );
+});
+
+test('#3683-1: 4-sided single-quad damped least-squares prevents boundary-adjacent target / diagonal guide spike', () => {
+  const flanged = makeFlangedNSidedOpening(4, 12, 20, 10, 'quad_damp');
+  // Diagonal arched guide curve running from corner innerTop[0] -> center +2mm -> innerTop[2]
+  // (has samples at k=1,5 near corners (u,v) ~ (1/6,1/6) where old 0.75/w blew up 307x!)
+  const p0 = flanged.innerTop[0];
+  const p2 = flanged.innerTop[2];
+  const diagGuide = {
+    kind: 'curve',
+    id: 'quad_diag_guide',
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [p0, [0, 0, 14], p2],
+    weights: [1, 1, 1],
+  };
+  // Plus a boundary-adjacent passing point near corner (1/6, 1/6) with +2mm height offset
+  const nearCornerTarget = [
+    p0[0] * 0.7 + p2[0] * 0.3 + 2,
+    p0[1] * 0.7 + p2[1] * 0.3 + 2,
+    12,
+  ];
+
+  const res = sewNSidedFillIntoSolid({
+    id: 'fill4_damped',
+    edges: flanged.edges,
+    guideCurves: [diagGuide],
+    passingPoints: [nearCornerTarget],
+    sewWithSurfaces: flanged.surfaces,
+  });
+
+  assert.equal(res.strictCheck.valid, true, `damped quad fill failed strictCheck: ${res.strictCheck.issues.join('; ')}`);
+  const surf = res.fill.patches[0];
+  // Every control point must stay smoothly bounded (zero 307x blow-up!).
+  for (let i = 0; i < surf.controlPoints.length; i++) {
+    for (let j = 0; j < surf.controlPoints[i].length; j++) {
+      const z = surf.controlPoints[i][j][2];
+      assert.ok(z >= 6 && z <= 22, `control point Q[${i}][${j}].z=${z} spiked out of bounds [6, 22]`);
+    }
+  }
+  // Every sampled surface point must stay smoothly bounded near [10, 14]
+  for (let iu = 0; iu <= 6; iu++) {
+    for (let iv = 0; iv <= 6; iv++) {
+      const pt = evaluateSurface(surf, iu / 6, iv / 6);
+      assert.ok(pt[2] >= 9.5 && pt[2] <= 15.0, `surface point z=${pt[2]} spiked at (${iu}/6, ${iv}/6)`);
+    }
+  }
+  assert.ok(res.edgeContinuity.every((c) => c.isG1 && c.isG2), 'damped interior fitting must preserve G1/G2 on all 4 edges');
+});
+
+test('#3683-2: vertical cylinder support walls orient consistently without flips and honor explicit supportSense: reversed', () => {
+  // Build 4 quarter-cylinder vertical walls (R = 15, z in [0, 20]) where outward normal is purely radial (dot(n, +Z) === 0).
+  const R = 15;
+  const H = 20;
+  const w = Math.SQRT1_2;
+  const quadCorners = [
+    [[R, 0], [R, R], [0, R]],
+    [[0, R], [-R, R], [-R, 0]],
+    [[-R, 0], [-R, -R], [0, -R]],
+    [[0, -R], [R, -R], [R, 0]],
+  ];
+  const makeCylWall = (idx) => {
+    const pts = quadCorners[idx];
+    return {
+      kind: 'surface',
+      id: `vcyl_wall_${idx}`,
+      degreeU: 2,
+      degreeV: 1,
+      knotsU: [0, 0, 0, 1, 1, 1],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: pts.map(([x, y]) => [[x, y, 0], [x, y, H]]),
+      weights: [[1, 1], [w, w], [1, 1]],
+    };
+  };
+  const makeTopArc = (idx) => {
+    const pts = quadCorners[idx];
+    return {
+      kind: 'curve',
+      id: `vcyl_rim_${idx}`,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: pts.map(([x, y]) => [x, y, H]),
+      weights: [1, w, 1],
+    };
+  };
+
+  const walls = [0, 1, 2, 3].map(makeCylWall);
+  const botCenter = [0, 0, 0];
+  const botCaps = [0, 1, 2, 3].map((idx) => {
+    const pts = quadCorners[idx];
+    return {
+      kind: 'surface',
+      id: `vcyl_bot_${idx}`,
+      degreeU: 2,
+      degreeV: 1,
+      knotsU: [0, 0, 0, 1, 1, 1],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: pts.map(([x, y]) => [[x, y, 0], botCenter]),
+      weights: [[1, 1], [w, w], [1, 1]],
+    };
+  });
+
+  // Auto-oriented vertical walls: all 4 walls orient consistently outward (+r), doming smoothly UPWARD (+Z)!
+  const autoFill = createNSidedFillPatch({
+    id: 'vcyl_auto',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `rim_${i}`,
+      curve: makeTopArc(i),
+      continuity: 'G1',
+      supportSurface: walls[i],
+    })),
+    topology: 'radial-star',
+    sewWithSurfaces: [...botCaps, ...walls],
+  });
+  assert.equal(autoFill.strictCheck.valid, true, `vertical cylinder dome failed strictCheck: ${autoFill.strictCheck.issues.join('; ')}`);
+  // Verify EVERY patch's G1 tangent row j=1 rises consistently above z = H (zero random flips!).
+  for (const patch of autoFill.patches) {
+    for (let i = 1; i <= 4; i++) {
+      assert.ok(patch.controlPoints[i][1][2] > H + 0.1, `vertical wall G1 pole flipped downward: z=${patch.controlPoints[i][1][2]}`);
+    }
+  }
+  assert.ok(
+    autoFill.edgeContinuity.every((c) => c.maxTangentAngleDeg < 0.5),
+    `vertical cylinder rim edges must achieve < 0.5 deg G1 angle, got ${JSON.stringify(autoFill.edgeContinuity.map((c) => c.maxTangentAngleDeg))}`,
+  );
+
+  // Also test vertical planar walls (open 4-sided cup where walls have dot(n, +Z) === 0 and exact linear rim edges):
+  const cup4 = makeOpenNSidedCup(4, 12, 16, 'vwall4');
+  const cupWalls = cup4.surfaces.slice(4); // 4 vertical side walls
+  const cupAuto = sewNSidedFillIntoSolid({
+    id: 'vwall4_dome',
+    edges: cup4.topEdges.map((e, i) => ({
+      ...e,
+      continuity: 'G1',
+      supportSurface: cupWalls[i],
+    })),
+    topology: 'radial-star',
+    sewWithSurfaces: cup4.surfaces,
+  });
+  assert.equal(cupAuto.strictCheck.valid, true, `vertical planar wall dome failed strictCheck: ${cupAuto.strictCheck.issues.join('; ')}`);
+  assert.ok(cupAuto.edgeContinuity.every((c) => c.isG0 && c.isG1 && c.maxTangentAngleDeg < 0.5), 'vertical planar walls must achieve exact G0 + G1');
+
+  // Explicit supportSense: 'forward' vs 'reversed' MUST produce opposite dome directions (+Z vs -Z) instead of being overridden!
+  const fwdFill = createNSidedFillPatch({
+    id: 'vcyl_fwd',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `rim_f_${i}`,
+      curve: makeTopArc(i),
+      continuity: 'G1',
+      supportSurface: walls[i],
+      supportSense: 'forward',
+    })),
+    topology: 'radial-star',
+  });
+  const revFill = createNSidedFillPatch({
+    id: 'vcyl_rev',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `rim_r_${i}`,
+      curve: makeTopArc(i),
+      continuity: 'G1',
+      supportSurface: walls[i],
+      supportSense: 'reversed',
+    })),
+    topology: 'radial-star',
+  });
+  const fwdZ = fwdFill.patches[0].controlPoints[2][1][2] - H;
+  const revZ = revFill.patches[0].controlPoints[2][1][2] - H;
+  assert.ok(fwdZ * revZ < -0.1, `explicit supportSense forward (${fwdZ}) vs reversed (${revZ}) must oppose signs`);
+});
+
+test('#3683-3: 4-sided single-quad mixed G0/G1/G2 continuity satisfies left/right G1 & G2 and corner compatibility', () => {
+  const flanged = makeFlangedNSidedOpening(4, 10, 18, 8, 'quad_mixed');
+  // Bottom (0) = G0, Right (1) = G2, Top (2) = G0, Left (3) = G1
+  // With bottom & top set to G0, corners and left/right edges MUST still obey right=G2 and left=G1!
+  const mixedEdges = [
+    { ...flanged.edges[0], continuity: 'G0' },
+    { ...flanged.edges[1], continuity: 'G2' },
+    { ...flanged.edges[2], continuity: 'G0' },
+    { ...flanged.edges[3], continuity: 'G1' },
+  ];
+  const res = sewNSidedFillIntoSolid({
+    id: 'fill4_mixed',
+    edges: mixedEdges,
+    passingPoints: [[0, 0, 10]],
+    sewWithSurfaces: flanged.surfaces,
+  });
+
+  assert.equal(res.strictCheck.valid, true, `mixed quad fill failed strictCheck: ${res.strictCheck.issues.join('; ')}`);
+  assert.equal(res.edgeContinuity.length, 4);
+  assert.ok(res.edgeContinuity.every((c) => c.isG0));
+
+  // Verify the right (G2) and left (G1) edges BOTH achieved G1, and right achieved G2!
+  const g1Count = res.edgeContinuity.filter((c) => c.isG1).length;
+  const g2Count = res.edgeContinuity.filter((c) => c.isG2).length;
+  assert.ok(g1Count >= 2, `expected left (G1) & right (G2) edges to pass G1, got ${g1Count}`);
+  assert.ok(g2Count >= 1, `expected right (G2) edge to pass G2, got ${g2Count}`);
 });

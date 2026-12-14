@@ -20,7 +20,7 @@ import { sewSolid } from '../brep/sew-solid.js';
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export type NSidedFillContinuity = 'G0' | 'G1' | 'G2';
@@ -430,20 +430,39 @@ function nfillSampleEdgeFrame(
 
   if (edge.input.supportSurface) {
     const surf = edge.input.supportSurface;
+    const explicitSense = edge.input.supportSense !== undefined;
     const senseSign: 1 | -1 = edge.input.supportSense === 'reversed' ? -1 : 1;
     const [u, v] = nfillProjectPointOnSurface(surf, pt);
     const sD1 = surfaceD1Evaluator(surf)(u, v);
     const rawN = cross(sD1.du, sD1.dv);
     if (len(rawN) > 1e-12) {
       let nUnit = scale(rawN, senseSign / len(rawN));
-      // Align outward normal orientation consistently with the loop Newell normal unless inverted
-      if (dot(nUnit, loopNormal) < 0) nUnit = scale(nUnit, -1);
+      if (!explicitSense) {
+        const alignDot = dot(nUnit, loopNormal);
+        if (Math.abs(alignDot) > 0.1) {
+          // Non-vertical support surface: align outward normal consistently with the loop Newell normal.
+          if (alignDot < 0) nUnit = scale(nUnit, -1);
+        } else {
+          // Vertical / orthogonal support wall (e.g. cylindrical opening where dot(nUnit, loopNormal) ~ 0):
+          // orient outward consistently away from loop centroid so adjacent samples never flip sign (#3683).
+          const outwardRad = sub(pt, center);
+          const radDot = dot(nUnit, outwardRad);
+          if (Math.abs(radDot) > 1e-6) {
+            if (radDot < 0) nUnit = scale(nUnit, -1);
+          } else if (dot(nUnit, cross(edgeTangent, loopNormal)) < 0) {
+            nUnit = scale(nUnit, -1);
+          }
+        }
+      }
       normal = nUnit;
       hasSupport = true;
 
       const toCenter = sub(center, pt);
       const projIn = sub(toCenter, scale(normal, dot(toCenter, normal)));
-      const inwardDir = nfillUnitSafe(projIn, nfillUnitSafe(cross(normal, edgeTangent)));
+      const inwardDir =
+        len(projIn) > 1e-6 * Math.max(1, len(toCenter))
+          ? scale(projIn, 1 / len(projIn))
+          : nfillUnitSafe(cross(normal, edgeTangent), loopNormal);
       const curv = nfillSignedNormalCurvature(surf, dot(scale(rawN, 1 / len(rawN)), normal) >= 0 ? 1 : -1, u, v, inwardDir);
       if (curv) kappa = curv.kappa;
     }
@@ -451,8 +470,10 @@ function nfillSampleEdgeFrame(
 
   const toCenter = sub(center, pt);
   const projIn = sub(toCenter, scale(normal, dot(toCenter, normal)));
-  let inwardTangent = nfillUnitSafe(projIn, nfillUnitSafe(cross(normal, edgeTangent)));
-  if (dot(inwardTangent, toCenter) < 0) inwardTangent = scale(inwardTangent, -1);
+  const inwardTangent =
+    len(projIn) > 1e-6 * Math.max(1, len(toCenter))
+      ? scale(projIn, 1 / len(projIn))
+      : nfillUnitSafe(cross(normal, edgeTangent), loopNormal);
 
   return {
     point: pt,
@@ -734,7 +755,7 @@ function nfillBuildRadialStarPatches(
             denom += w * w;
           }
           if (denom <= 1e-10) continue;
-          const alpha = 0.65 / denom;
+          const alpha = 0.65 / (denom + 0.02);
           for (let i = 1; i <= 4; i++) {
             const delta = scale(err, ws[i - 1] * alpha);
             Q[i][3] = add(Q[i][3], delta);
@@ -842,6 +863,41 @@ function nfillFitCurveToCubic7(curve: Curve, reversed: boolean): Point[] {
   return ctrl;
 }
 
+interface NFillPlaneConstraint {
+  readonly normal: Point;
+  readonly offset: number;
+}
+
+/**
+ * Projects `base` onto 1 or 2 linear plane constraints `dot(P, normal) = offset` with minimum
+ * Euclidean displacement so shared corner / G1xG2 / G2xG2 poles satisfy both incident edges simultaneously (#3683).
+ */
+function nfillProjectOntoPlanes(base: Point, planes: readonly NFillPlaneConstraint[]): Point {
+  if (planes.length === 0) return base;
+  if (planes.length === 1) {
+    const p0 = planes[0];
+    const err = p0.offset - dot(base, p0.normal);
+    return add(base, scale(p0.normal, err));
+  }
+  const n1 = planes[0].normal;
+  const c1 = planes[0].offset;
+  const n2 = planes[1].normal;
+  const c2 = planes[1].offset;
+  const g = dot(n1, n2);
+  const r1 = c1 - dot(base, n1);
+  const r2 = c2 - dot(base, n2);
+  if (Math.abs(g) < 0.999) {
+    const det = 1 - g * g;
+    const lam1 = (r1 - g * r2) / det;
+    const lam2 = (r2 - g * r1) / det;
+    return add(add(base, scale(n1, lam1)), scale(n2, lam2));
+  }
+  // Nearly parallel/anti-parallel constraint normals: project onto the compatible average plane.
+  const c2Aligned = g >= 0 ? c2 : -c2;
+  const cAvg = 0.5 * (c1 + c2Aligned);
+  return add(base, scale(n1, cAvg - dot(base, n1)));
+}
+
 function nfillBuildSingleQuadPatch(
   id: string,
   edges: readonly NFillOrientedEdge[],
@@ -878,58 +934,206 @@ function nfillBuildSingleQuadPatch(
     Q[6][i] = [eRight[i][0], eRight[i][1], eRight[i][2]];
   }
 
-  for (let i = 1; i <= 5; i++) {
-    const frac = i / 6;
-    const fBot = nfillSampleEdgeFrame(edges[0], frac, center, centerNormal);
-    if (edges[0].continuity !== 'G0' && fBot.hasSupport) {
+  // Pre-sample frames along all 4 boundary edges at interior stations 1..5.
+  const botFrames: NFillSampledFrame[] = new Array(7);
+  const topFrames: NFillSampledFrame[] = new Array(7);
+  const leftFrames: NFillSampledFrame[] = new Array(7);
+  const rightFrames: NFillSampledFrame[] = new Array(7);
+  for (let k = 1; k <= 5; k++) {
+    const frac = k / 6;
+    botFrames[k] = nfillSampleEdgeFrame(edges[0], frac, center, centerNormal);
+    topFrames[k] = nfillSampleEdgeFrame(edges[2], 1 - frac, center, centerNormal);
+    leftFrames[k] = nfillSampleEdgeFrame(edges[3], 1 - frac, center, centerNormal);
+    rightFrames[k] = nfillSampleEdgeFrame(edges[1], frac, center, centerNormal);
+  }
+
+  const botG1 = edges[0].continuity !== 'G0';
+  const topG1 = edges[2].continuity !== 'G0';
+  const leftG1 = edges[3].continuity !== 'G0';
+  const rightG1 = edges[1].continuity !== 'G0';
+  const botG2 = edges[0].continuity === 'G2';
+  const topG2 = edges[2].continuity === 'G2';
+  const leftG2 = edges[3].continuity === 'G2';
+  const rightG2 = edges[1].continuity === 'G2';
+
+  // Track G1 plane constraints per pole so Phase 2 G2 ribbon updates never clobber Phase 1 G1 tangency (#3683).
+  const g1Planes: (NFillPlaneConstraint[] | null)[][] = Array.from({ length: 7 }, () =>
+    new Array<NFillPlaneConstraint[] | null>(7).fill(null),
+  );
+  const addG1Plane = (i: number, j: number, normal: Point, boundaryPt: Point) => {
+    let list = g1Planes[i][j];
+    if (!list) {
+      list = [];
+      g1Planes[i][j] = list;
+    }
+    list.push({ normal, offset: dot(boundaryPt, normal) });
+  };
+
+  // Phase 1: Symmetric G1 cross-boundary tangent ribbons on all 4 edges + compatible corner twists.
+  for (let i = 2; i <= 4; i++) {
+    const fBot = botFrames[i];
+    if (botG1 && fBot.hasSupport) {
       const L = Math.max(dist(Q[i][0], Q[i][6]), 1e-6) * edges[0].tangentScale;
       Q[i][1] = add(Q[i][0], scale(fBot.inwardTangent, L / 12));
-      if (edges[0].continuity === 'G2') {
-        const tangDelta = sub(Q[i][2], Q[i][0]);
-        const tangProj = sub(tangDelta, scale(fBot.normal, dot(tangDelta, fBot.normal)));
-        Q[i][2] = add(add(Q[i][0], tangProj), scale(fBot.normal, (fBot.transverseCurvature * L * L) / 48));
-      }
+      addG1Plane(i, 1, fBot.normal, Q[i][0]);
     }
-
-    const fTop = nfillSampleEdgeFrame(edges[2], 1 - frac, center, centerNormal);
-    if (edges[2].continuity !== 'G0' && fTop.hasSupport) {
+    const fTop = topFrames[i];
+    if (topG1 && fTop.hasSupport) {
       const L = Math.max(dist(Q[i][6], Q[i][0]), 1e-6) * edges[2].tangentScale;
       Q[i][5] = add(Q[i][6], scale(fTop.inwardTangent, L / 12));
-      if (edges[2].continuity === 'G2') {
-        const tangDelta = sub(Q[i][4], Q[i][6]);
-        const tangProj = sub(tangDelta, scale(fTop.normal, dot(tangDelta, fTop.normal)));
-        Q[i][4] = add(add(Q[i][6], tangProj), scale(fTop.normal, (fTop.transverseCurvature * L * L) / 48));
-      }
+      addG1Plane(i, 5, fTop.normal, Q[i][6]);
     }
   }
-
   for (let j = 2; j <= 4; j++) {
-    const frac = j / 6;
-    const fLeft = nfillSampleEdgeFrame(edges[3], 1 - frac, center, centerNormal);
-    if (edges[3].continuity !== 'G0' && fLeft.hasSupport) {
+    const fLeft = leftFrames[j];
+    if (leftG1 && fLeft.hasSupport) {
       const L = Math.max(dist(Q[0][j], Q[6][j]), 1e-6) * edges[3].tangentScale;
       Q[1][j] = add(Q[0][j], scale(fLeft.inwardTangent, L / 12));
-      if (edges[3].continuity === 'G2' && j === 3) {
-        const tangDelta = sub(Q[2][j], Q[0][j]);
-        const tangProj = sub(tangDelta, scale(fLeft.normal, dot(tangDelta, fLeft.normal)));
-        Q[2][j] = add(add(Q[0][j], tangProj), scale(fLeft.normal, (fLeft.transverseCurvature * L * L) / 48));
-      }
+      addG1Plane(1, j, fLeft.normal, Q[0][j]);
     }
-
-    const fRight = nfillSampleEdgeFrame(edges[1], frac, center, centerNormal);
-    if (edges[1].continuity !== 'G0' && fRight.hasSupport) {
+    const fRight = rightFrames[j];
+    if (rightG1 && fRight.hasSupport) {
       const L = Math.max(dist(Q[6][j], Q[0][j]), 1e-6) * edges[1].tangentScale;
       Q[5][j] = add(Q[6][j], scale(fRight.inwardTangent, L / 12));
-      if (edges[1].continuity === 'G2' && j === 3) {
-        const tangDelta = sub(Q[4][j], Q[6][j]);
-        const tangProj = sub(tangDelta, scale(fRight.normal, dot(tangDelta, fRight.normal)));
-        Q[4][j] = add(add(Q[6][j], tangProj), scale(fRight.normal, (fRight.transverseCurvature * L * L) / 48));
+      addG1Plane(5, j, fRight.normal, Q[6][j]);
+    }
+  }
+
+  // Corner twist poles Q[1][1], Q[5][1], Q[1][5], Q[5][5]: combine BOTH incident edge G1 constraints
+  // cleanly (handling mixed G0/G1/G2 corners without ignoring either incident edge).
+  const applyCornerTwist = (
+    ci: number,
+    cj: number,
+    vActive: boolean,
+    vFrame: NFillSampledFrame,
+    vBoundary: Point,
+    vOpp: Point,
+    vScale: number,
+    uActive: boolean,
+    uFrame: NFillSampledFrame,
+    uBoundary: Point,
+    uOpp: Point,
+    uScale: number,
+  ) => {
+    const vOk = vActive && vFrame.hasSupport;
+    const uOk = uActive && uFrame.hasSupport;
+    if (!vOk && !uOk) return;
+    const planes: NFillPlaneConstraint[] = [];
+    let basePt: Point = Q[ci][cj];
+    if (vOk && uOk) {
+      const Lv = Math.max(dist(vBoundary, vOpp), 1e-6) * vScale;
+      const Lu = Math.max(dist(uBoundary, uOpp), 1e-6) * uScale;
+      const pV = add(vBoundary, scale(vFrame.inwardTangent, Lv / 12));
+      const pU = add(uBoundary, scale(uFrame.inwardTangent, Lu / 12));
+      basePt = nfillLerp3(pV, pU, 0.5);
+      planes.push({ normal: vFrame.normal, offset: dot(vBoundary, vFrame.normal) });
+      planes.push({ normal: uFrame.normal, offset: dot(uBoundary, uFrame.normal) });
+    } else if (vOk) {
+      const Lv = Math.max(dist(vBoundary, vOpp), 1e-6) * vScale;
+      basePt = add(vBoundary, scale(vFrame.inwardTangent, Lv / 12));
+      planes.push({ normal: vFrame.normal, offset: dot(vBoundary, vFrame.normal) });
+    } else {
+      const Lu = Math.max(dist(uBoundary, uOpp), 1e-6) * uScale;
+      basePt = add(uBoundary, scale(uFrame.inwardTangent, Lu / 12));
+      planes.push({ normal: uFrame.normal, offset: dot(uBoundary, uFrame.normal) });
+    }
+    Q[ci][cj] = nfillProjectOntoPlanes(basePt, planes);
+    g1Planes[ci][cj] = planes;
+  };
+
+  applyCornerTwist(1, 1, botG1, botFrames[1], Q[1][0], Q[1][6], edges[0].tangentScale, leftG1, leftFrames[1], Q[0][1], Q[6][1], edges[3].tangentScale);
+  applyCornerTwist(5, 1, botG1, botFrames[5], Q[5][0], Q[5][6], edges[0].tangentScale, rightG1, rightFrames[1], Q[6][1], Q[0][1], edges[1].tangentScale);
+  applyCornerTwist(1, 5, topG1, topFrames[1], Q[1][6], Q[1][0], edges[2].tangentScale, leftG1, leftFrames[5], Q[0][5], Q[6][5], edges[3].tangentScale);
+  applyCornerTwist(5, 5, topG1, topFrames[5], Q[5][6], Q[5][0], edges[2].tangentScale, rightG1, rightFrames[5], Q[6][5], Q[0][5], edges[1].tangentScale);
+
+  // Phase 2: Symmetric G2 curvature ribbons across ALL 4 edges (i=1..5 for bottom/top, j=1..5 for left/right).
+  // Every G2 condition on Q[i][j] is expressed as a linear plane constraint using the finalized Phase 1 G1 pole,
+  // and combined simultaneously with any existing G1 or orthogonal G2 plane on that pole so nothing clobbers!
+  const g2Planes: (NFillPlaneConstraint[] | null)[][] = Array.from({ length: 7 }, () =>
+    new Array<NFillPlaneConstraint[] | null>(7).fill(null),
+  );
+  const addG2Constraint = (
+    pi: number,
+    pj: number,
+    bPt: Point,
+    g1Pt: Point,
+    frame: NFillSampledFrame,
+  ) => {
+    // Exact clamped cubic B-spline (U=[0,0,0,0,0.25,0.5,0.75,1,1,1,1]) boundary 2nd derivative:
+    // S''(0) = 48 (Q2 - Q0) - 144 (Q1 - Q0), S'(0) = 12 (Q1 - Q0)
+    // => dot(Q2 - Q0, N) = 3 * dot(Q1 - Q0, N) + kappa * |12*(Q1 - Q0)|^2 / 48.
+    const d1Vec = sub(g1Pt, bPt);
+    const d1Norm = dot(d1Vec, frame.normal);
+    const speed = 12 * len(d1Vec);
+    const targetNormalOffset = dot(bPt, frame.normal) + 3 * d1Norm + (frame.transverseCurvature * speed * speed) / 48;
+    let list = g2Planes[pi][pj];
+    if (!list) {
+      list = [];
+      g2Planes[pi][pj] = list;
+    }
+    list.push({ normal: frame.normal, offset: targetNormalOffset });
+  };
+
+  for (let i = 1; i <= 5; i++) {
+    if (botG2 && botFrames[i].hasSupport) addG2Constraint(i, 2, Q[i][0], Q[i][1], botFrames[i]);
+    if (topG2 && topFrames[i].hasSupport) addG2Constraint(i, 4, Q[i][6], Q[i][5], topFrames[i]);
+  }
+  for (let j = 1; j <= 5; j++) {
+    if (leftG2 && leftFrames[j].hasSupport) addG2Constraint(2, j, Q[0][j], Q[1][j], leftFrames[j]);
+    if (rightG2 && rightFrames[j].hasSupport) addG2Constraint(4, j, Q[6][j], Q[5][j], rightFrames[j]);
+  }
+
+  for (let i = 1; i <= 5; i++) {
+    for (let j = 1; j <= 5; j++) {
+      const g2List = g2Planes[i][j];
+      if (!g2List || g2List.length === 0) continue;
+      const g1List = g1Planes[i][j];
+      // Combine G1 plane (if this pole is also a G1 ribbon pole) with G2 plane(s) simultaneously.
+      const combined: NFillPlaneConstraint[] = g1List ? [...g1List, ...g2List] : g2List;
+      if (combined.length <= 2) {
+        Q[i][j] = nfillProjectOntoPlanes(Q[i][j], combined);
+      } else {
+        // Rare 3-constraint pole: prioritize the G1 plane + averaged G2 constraint.
+        Q[i][j] = nfillProjectOntoPlanes(Q[i][j], [combined[0], combined[1]]);
       }
     }
   }
 
+  // Phase 3: Tikhonov-damped simultaneous least-squares fitting over unconstrained interior poles Q[2..4][2..4].
+  // Prevents single-pole 0.75/w blow-up near boundaries while fitting passing points & guide curves smoothly (#3683).
   if (targets.length > 0) {
-    for (let pass = 0; pass < 8; pass++) {
+    const freeIndices: Array<readonly [number, number]> = [];
+    for (let i = 2; i <= 4; i++) {
+      for (let j = 2; j <= 4; j++) {
+        if (!g2Planes[i][j] && !g1Planes[i][j]) {
+          freeIndices.push([i, j]);
+        }
+      }
+    }
+    if (freeIndices.length === 0) freeIndices.push([3, 3]);
+
+    const F = freeIndices.length;
+    const baseFree: Point[] = freeIndices.map(([fi, fj]) => [Q[fi][fj][0], Q[fi][fj][1], Q[fi][fj][2]]);
+    const patchScale = Math.max(1, dist(Q[0][0], Q[6][6]), dist(Q[6][0], Q[0][6]));
+    const initSurf: Surface = {
+      kind: 'surface',
+      id: `${id}_quad`,
+      degreeU: 3,
+      degreeV: 3,
+      knotsU: [...NFILL_CUBIC_KNOTS_7],
+      knotsV: [...NFILL_CUBIC_KNOTS_7],
+      controlPoints: Q,
+      weights: NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]),
+    };
+    let maxTargetOffset = 0;
+    for (let ti = 0; ti < targets.length; ti++) {
+      const [u0, v0] = nfillProjectPointOnSurface(initSurf, targets[ti]);
+      maxTargetOffset = Math.max(maxTargetOffset, dist(targets[ti], evaluateSurface(initSurf, u0, v0)));
+    }
+    const maxPoleDisp = Math.max(patchScale * 0.5, maxTargetOffset * 3.0);
+    const lambda = 0.02;
+
+    for (let pass = 0; pass < 6; pass++) {
       const tmpSurf: Surface = {
         kind: 'surface',
         id: `${id}_quad`,
@@ -940,14 +1144,54 @@ function nfillBuildSingleQuadPatch(
         controlPoints: Q,
         weights: NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]),
       };
+      const A: number[][] = Array.from({ length: F }, () => new Array<number>(F).fill(0));
+      const bx = new Array<number>(F).fill(0);
+      const by = new Array<number>(F).fill(0);
+      const bz = new Array<number>(F).fill(0);
+      for (let a = 0; a < F; a++) A[a][a] = lambda;
+
+      let activeCount = 0;
       for (let ti = 0; ti < targets.length; ti++) {
         const target = targets[ti];
         const [u, v] = nfillProjectPointOnSurface(tmpSurf, target);
         const onSurf = evaluateSurface(tmpSurf, u, v);
         const err = sub(target, onSurf);
-        const w = nfillCubicBasis7(3, u) * nfillCubicBasis7(3, v);
-        if (w < 1e-4) continue;
-        Q[3][3] = add(Q[3][3], scale(err, 0.75 / w));
+        const phi = new Array<number>(F);
+        let norm2 = 0;
+        for (let a = 0; a < F; a++) {
+          const [fi, fj] = freeIndices[a];
+          const w = nfillCubicBasis7(fi, u) * nfillCubicBasis7(fj, v);
+          phi[a] = w;
+          norm2 += w * w;
+        }
+        if (norm2 < 1e-8) continue;
+        activeCount++;
+        for (let a = 0; a < F; a++) {
+          const wa = phi[a];
+          if (wa === 0) continue;
+          bx[a] += wa * err[0];
+          by[a] += wa * err[1];
+          bz[a] += wa * err[2];
+          for (let b = 0; b < F; b++) {
+            A[a][b] += wa * phi[b];
+          }
+        }
+      }
+      if (activeCount === 0) break;
+
+      const dx = nfillSolveLinearN(A, bx);
+      const dy = nfillSolveLinearN(A, by);
+      const dz = nfillSolveLinearN(A, bz);
+      for (let a = 0; a < F; a++) {
+        const [fi, fj] = freeIndices[a];
+        const cand: Point = [Q[fi][fj][0] + dx[a], Q[fi][fj][1] + dy[a], Q[fi][fj][2] + dz[a]];
+        const disp = sub(cand, baseFree[a]);
+        const dLen = len(disp);
+        if (dLen > maxPoleDisp && dLen > 1e-12) {
+          Q[fi][fj] = add(baseFree[a], scale(disp, maxPoleDisp / dLen));
+        } else {
+          Q[fi][fj] = cand;
+        }
       }
     }
   }
