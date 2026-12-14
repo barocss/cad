@@ -482,7 +482,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        out: { type: 'string', description: 'Optional path to save the rendered PNG file.' },
+        out: { type: 'string', description: 'Optional path to save the rendered PNG file. When provided, inline base64 image is omitted unless includeInline: true.' },
+        includeInline: { type: 'boolean', description: 'Also return inline base64 image payload when writing to `out` (default: false).' },
         highlight: { type: 'array', items: { type: 'string' } },
         labels: { type: 'string', enum: ['none', 'faces', 'edges', 'both'] },
       },
@@ -491,6 +492,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     outputSchema: wrapOutput({
       imageSha256: { type: 'string' },
       image: { type: 'string' },
+      bytes: { type: 'integer' },
       out: { type: ['string', 'null'] },
       views: { type: 'object' },
       notes: { type: 'array', items: { type: 'string' } },
@@ -506,7 +508,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       properties: {
         path: { type: 'string', description: 'Optional path to a .bcad file (defaults to active session document).' },
         format: { type: 'string', enum: ['json', 'js', 'cli'], description: 'Output script format (default: json).' },
-        out: { type: 'string', description: 'Optional path to write the generated script text atomically.' },
+        out: { type: 'string', description: 'Optional path to write the generated script text atomically. When provided, inline `text`/`script` are omitted unless includeInline: true.' },
+        includeInline: { type: 'boolean', description: 'Also return inline `script` and `text` when writing to `out` (default: false).' },
         preferCommands: { type: 'boolean', description: 'Collapse untouched primitive/feature macros into command calls when exact AST match is verified (default: true).' },
         includeComments: { type: 'boolean', description: 'Include descriptive header comments in js/cli output (default: true).' },
         outDocPath: { type: 'string', description: 'Default output .bcad path embedded in cli shell script format.' },
@@ -516,11 +519,12 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     outputSchema: wrapOutput({
       format: { type: 'string', enum: ['json', 'js', 'cli'] },
       sha256: { type: 'string' },
+      bytes: { type: 'integer' },
       out: { type: ['string', 'null'] },
       metadata: { type: 'object' },
       script: { type: 'object' },
       text: { type: 'string' },
-    }, ['format', 'sha256', 'metadata', 'script', 'text']),
+    }, ['format', 'sha256', 'metadata']),
     annotations: { title: 'Export Timeline Script', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {

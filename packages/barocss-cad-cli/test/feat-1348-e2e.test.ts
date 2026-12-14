@@ -252,7 +252,7 @@ test('MCP stdio E2E covers compare_picture, export_script, replay_script, and Sa
     assert.equal((cmpBadBytes.data.refusal as { code: string }).code, 'IMAGE_DECODE_FAILED');
 
     // 3. Export script -> Replay dryRun -> Replay & Save
-    const exp = await client.callTool('export_script', { format: 'json', out: scriptOutPath });
+    const exp = await client.callTool('export_script', { format: 'json', out: scriptOutPath, includeInline: true });
     assert.equal(exp.isError, false);
     assert.equal(exp.data.format, 'json');
     assert.ok(typeof exp.data.text === 'string' && exp.data.text.includes('barocss-cad-timeline-script'));

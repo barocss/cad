@@ -209,8 +209,9 @@ export function validateToolArguments(
   const issues: ParamCheckIssue[] = [];
 
   // 1. Unknown / misspelled parameters
-  if (properties) {
-    const validKeys = Object.keys(properties);
+  const effectiveProperties = properties ?? (allowAdditional ? null : {});
+  if (effectiveProperties) {
+    const validKeys = Object.keys(effectiveProperties);
     const validSet = new Set(validKeys);
     for (const key of Object.keys(args)) {
       if (validSet.has(key)) continue;
@@ -293,6 +294,40 @@ export function validateToolArguments(
             kind: 'range-error',
             key,
             message: `Parameter "${key}" must be <= ${propSchema.maximum} (got ${val}).`,
+          });
+        }
+      }
+
+      if (typeof val === 'string') {
+        if (typeof propSchema.minLength === 'number' && val.length < propSchema.minLength) {
+          issues.push({
+            kind: 'range-error',
+            key,
+            message: `Parameter "${key}" length must be >= ${propSchema.minLength} (got ${val.length}).`,
+          });
+        }
+        if (typeof propSchema.maxLength === 'number' && val.length > propSchema.maxLength) {
+          issues.push({
+            kind: 'range-error',
+            key,
+            message: `Parameter "${key}" length must be <= ${propSchema.maxLength} (got ${val.length}).`,
+          });
+        }
+      }
+
+      if (Array.isArray(val)) {
+        if (typeof propSchema.minItems === 'number' && val.length < propSchema.minItems) {
+          issues.push({
+            kind: 'range-error',
+            key,
+            message: `Parameter "${key}" must contain at least ${propSchema.minItems} item(s) (got ${val.length}).`,
+          });
+        }
+        if (typeof propSchema.maxItems === 'number' && val.length > propSchema.maxItems) {
+          issues.push({
+            kind: 'range-error',
+            key,
+            message: `Parameter "${key}" must contain at most ${propSchema.maxItems} item(s) (got ${val.length}).`,
           });
         }
       }

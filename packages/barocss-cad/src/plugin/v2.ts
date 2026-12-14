@@ -10,6 +10,7 @@
  * 100% pure TypeScript with zero `node:*` imports (browser/Worker/Edge/Node-safe).
  */
 import {
+  getPartOperation,
   registerPartOperation,
   type PartOperationHandler,
   type RegisterPartOperationOptions,
@@ -347,6 +348,66 @@ function normalizeStudioUi(id: string, raw: CadPluginStudioUi): CadPluginStudioU
 
 // ── Validation & Schema Helpers ──
 
+const MAX_PARAM_PATTERN_LENGTH = 128;
+
+/**
+ * Heuristic check rejecting nested-quantifier regex patterns prone to catastrophic backtracking (ReDoS),
+ * e.g. `(a+)+`, `([a-z]+)*`, `(a{1,5})+`, `(?:a+){2,}`, `(a+b*)+`.
+ */
+function hasNestedQuantifierPattern(pattern: string): boolean {
+  let inClass = false;
+  let escaped = false;
+  const groupStack: boolean[] = [];
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (ch === ']') inClass = false;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === '(') {
+      groupStack.push(false);
+      continue;
+    }
+    if (ch === ')') {
+      const hadQuantifierInside = groupStack.pop() ?? false;
+      const next = pattern[i + 1];
+      const groupQuantified = next === '+' || next === '*' || next === '{';
+      if (hadQuantifierInside && groupQuantified) {
+        return true;
+      }
+      if ((hadQuantifierInside || groupQuantified) && groupStack.length > 0) {
+        groupStack[groupStack.length - 1] = true;
+      }
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{' || ch === '|') {
+      if (ch !== '|') {
+        const prev = pattern[i - 1];
+        if (prev === '+' || prev === '*' || prev === '?' || prev === '}') {
+          return true;
+        }
+      }
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1] = true;
+      }
+    }
+  }
+  return false;
+}
+
 function validateParamSchema(opKind: string, paramName: string, schema: PluginParamSchema): void {
   if (!schema || typeof schema !== 'object' || !VALID_PARAM_KINDS.has(schema.kind)) {
     throw new TypeError(
@@ -404,6 +465,28 @@ function validateParamSchema(opKind: string, paramName: string, schema: PluginPa
     case 'string':
       if (typeof schema.default !== 'string') {
         throw new TypeError(`defineCadPlugin(${opKind}.${paramName}): default must be a string`);
+      }
+      if (schema.pattern !== undefined) {
+        if (typeof schema.pattern !== 'string' || schema.pattern.length === 0) {
+          throw new RangeError(`defineCadPlugin(${opKind}.${paramName}): pattern must be a non-empty string`);
+        }
+        if (schema.pattern.length > MAX_PARAM_PATTERN_LENGTH) {
+          throw new RangeError(
+            `defineCadPlugin(${opKind}.${paramName}): pattern exceeds maximum length of ${MAX_PARAM_PATTERN_LENGTH} characters`,
+          );
+        }
+        if (hasNestedQuantifierPattern(schema.pattern)) {
+          throw new RangeError(
+            `defineCadPlugin(${opKind}.${paramName}): pattern contains nested quantifiers disallowed for ReDoS safety`,
+          );
+        }
+        try {
+          new RegExp(schema.pattern);
+        } catch (err) {
+          throw new RangeError(
+            `defineCadPlugin(${opKind}.${paramName}): invalid RegExp pattern "${schema.pattern}": ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       break;
     case 'selection':
@@ -522,6 +605,15 @@ export function validatePluginParams(
 ): PluginParamValidationResult {
   const errors: string[] = [];
   const values: Record<string, unknown> = {};
+
+  for (const key of Object.keys(rawParams)) {
+    if (
+      rawParams[key] !== undefined &&
+      !Object.prototype.hasOwnProperty.call(params, key)
+    ) {
+      errors.push(`unknown parameter "${key}"`);
+    }
+  }
 
   for (const [name, schema] of Object.entries(params)) {
     const hasOwn = Object.prototype.hasOwnProperty.call(rawParams, name) && rawParams[name] !== undefined;
@@ -699,10 +791,17 @@ function registerPluginInternal(
   const replaceOpt = options?.replace ? { replace: true } : undefined;
   try {
     for (const op of plugin.operations) {
+      const existingOp = getPartOperation(op.kind);
+      if (existingOp && existingOp.domain !== id && existingOp.domain !== op.domain) {
+        throw new RangeError(
+          `CadPluginRegistry(${id}): cannot overwrite operation "${op.kind}" owned by "${existingOp.domain}"`,
+        );
+      }
+      const sameOwnerReplace = Boolean(existingOp && (existingOp.domain === id || existingOp.domain === op.domain));
       const regOpts: RegisterPartOperationOptions = {
         domain: op.domain,
         hostUi: op.hostUi,
-        ...(op.replace || options?.replace ? { replace: true } : {}),
+        ...(sameOwnerReplace ? { replace: true } : {}),
       };
       disposers.push(registerPartOperation(op.kind, op.handler, regOpts));
     }
@@ -876,9 +975,6 @@ export function defineCadPlugin(definition: CadPluginDefinition): DefinedCadPlug
     const hostUi = rawOp.ui?.hostUi ?? rawOp.hostUi ?? true;
     const replace = rawOp.replace;
     const handler = rawOp.handler;
-    const regOptions: RegisterPartOperationOptions = replace === undefined
-      ? { domain, hostUi }
-      : { domain, replace, hostUi };
 
     operations.push(
       Object.freeze({
@@ -890,7 +986,20 @@ export function defineCadPlugin(definition: CadPluginDefinition): DefinedCadPlug
         ...(rawOp.ui ? { ui: Object.freeze({ ...rawOp.ui }) } : {}),
         ...(rawOp.mcp ? { mcp: Object.freeze({ ...rawOp.mcp }) } : {}),
         handler,
-        register: () => registerPartOperation(kind, handler, regOptions),
+        register: () => {
+          const existingOp = getPartOperation(kind);
+          if (existingOp && existingOp.domain !== domain && existingOp.domain !== id) {
+            throw new RangeError(
+              `defineCadPlugin(${id}): cannot overwrite operation "${kind}" owned by "${existingOp.domain}"`,
+            );
+          }
+          const safeOpts: RegisterPartOperationOptions = {
+            domain,
+            hostUi,
+            ...(existingOp ? { replace: true } : {}),
+          };
+          return registerPartOperation(kind, handler, safeOpts);
+        },
       }),
     );
   }
