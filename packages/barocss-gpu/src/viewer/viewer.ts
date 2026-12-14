@@ -2040,10 +2040,16 @@ export class Viewer {
   // ---- Device loss and disposal -------------------------------------------------------------------
 
   private invalidateLostSceneResources(): void {
-    for (const target of this.renderTargets) target.invalidate('DEVICE_LOST');
+    const renderTargets = [...this.renderTargets];
     this.renderTargets.clear();
-    for (const session of this.pathTraces) session.dispose();
+    for (const target of renderTargets) {
+      try { target.invalidate('DEVICE_LOST'); } catch { /* Best-effort cleanup so device-loss recovery always starts. */ }
+    }
+    const pathTraces = [...this.pathTraces];
     this.pathTraces.clear();
+    for (const session of pathTraces) {
+      try { session.dispose(); } catch { /* Best-effort cleanup so device-loss recovery always starts. */ }
+    }
     for (const g of this.geometries) { g.gpu = null; g.scalarGpu = null; }
     for (const t of this.textures) t.gpu = null;
     for (const m of this.meshes) {
@@ -2142,23 +2148,33 @@ export class Viewer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    for (const target of this.renderTargets) target.invalidate('DISPOSED');
+    const renderTargets = [...this.renderTargets];
     this.renderTargets.clear();
-    for (const session of this.pathTraces) session.dispose();
+    for (const target of renderTargets) {
+      try { target.invalidate('DISPOSED'); } catch { /* Best-effort cleanup. */ }
+    }
+    const pathTraces = [...this.pathTraces];
     this.pathTraces.clear();
-    this.controls?.dispose();
+    for (const session of pathTraces) {
+      try { session.dispose(); } catch { /* Best-effort cleanup. */ }
+    }
+    const controls = this.controls;
     (this as { controls: OrbitControls | null }).controls = null;
-    this.resizeObserver?.disconnect();
+    try { controls?.dispose(); } catch { /* Best-effort cleanup. */ }
+    const resizeObserver = this.resizeObserver;
     this.resizeObserver = null;
+    try { resizeObserver?.disconnect(); } catch { /* Best-effort cleanup. */ }
     if (this.onCanvasContextLost && typeof this.canvas.removeEventListener === 'function') {
-      this.canvas.removeEventListener('webglcontextlost', this.onCanvasContextLost);
+      const onLost = this.onCanvasContextLost;
       this.onCanvasContextLost = null;
+      try { this.canvas.removeEventListener('webglcontextlost', onLost); } catch { /* Best-effort cleanup. */ }
     }
     if (this.onCanvasContextRestored && typeof this.canvas.removeEventListener === 'function') {
-      this.canvas.removeEventListener('webglcontextrestored', this.onCanvasContextRestored);
+      const onRestored = this.onCanvasContextRestored;
       this.onCanvasContextRestored = null;
+      try { this.canvas.removeEventListener('webglcontextrestored', onRestored); } catch { /* Best-effort cleanup. */ }
     }
-    this.cancelScheduled();
+    try { this.cancelScheduled(); } catch { /* Best-effort cleanup. */ }
     for (const g of this.geometries) { try { g.release(); } catch { /* Best-effort cleanup. */ } }
     for (const m of this.meshes) {
       safeDestroy(m.instances?.buffer);

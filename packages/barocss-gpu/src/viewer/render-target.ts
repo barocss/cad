@@ -114,8 +114,17 @@ export class ViewerRenderTarget implements RenderTarget {
   private release(): void {
     if (this.released) return;
     this.released = true;
-    this.texture.destroy();
-    this.onRelease(this);
+    try {
+      this.texture.destroy();
+    } catch {
+      // Best-effort cleanup so a throwing destroy never strands this target or aborts Viewer disposal/recovery.
+    } finally {
+      try {
+        this.onRelease(this);
+      } catch {
+        // Best-effort registry cleanup.
+      }
+    }
   }
 
   dispose(): void {
@@ -129,11 +138,13 @@ export class ViewerRenderTarget implements RenderTarget {
     if (!this.hasFrame) throw new ViewerError('TEXTURE_INVALID', 'The render target has no frame to read');
     const width = this.width, height = this.height, row = Math.ceil(width * 4 / 256) * 256;
     const buffer = this.device.createBuffer({ size: row * height, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST, label: 'viewer target readback' });
+    let mapped = false;
     try {
       const encoder = this.device.createCommandEncoder();
       encoder.copyTextureToBuffer({ texture: this.texture }, { buffer, bytesPerRow: row }, [width, height]);
       this.device.queue.submit([encoder.finish()]);
       await buffer.mapAsync(MapMode.READ);
+      mapped = true;
       // The scene's pixels were copied earlier, but disposal, resize or loss can occur while mapAsync waits.
       this.check();
       const src = new Uint8Array(buffer.getMappedRange()), data = new Uint8Array(width * height * 4), bgra = this.format.startsWith('bgra');
@@ -141,12 +152,16 @@ export class ViewerRenderTarget implements RenderTarget {
         const s = y * row + x * 4, d = (y * width + x) * 4;
         data[d] = src[s + (bgra ? 2 : 0)]; data[d + 1] = src[s + 1]; data[d + 2] = src[s + (bgra ? 0 : 2)]; data[d + 3] = src[s + 3];
       }
-      buffer.unmap();
       return { width, height, data };
     } catch (error) {
       // Prefer the target's observed invalidation, but keep unrelated GPU errors intact.
       this.check();
       throw error;
-    } finally { buffer.destroy(); }
+    } finally {
+      if (mapped) {
+        try { buffer.unmap(); } catch { /* Best-effort unmap so original error is never masked. */ }
+      }
+      try { buffer.destroy(); } catch { /* Best-effort destroy so original error is never masked. */ }
+    }
   }
 }
