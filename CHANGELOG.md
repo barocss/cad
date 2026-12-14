@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.7] - 2026-12-14
+
+### Highlights — P0 TNP Safety, Plugin Isolation, Hard-Zero Micro-Kernel Boundary & 48/48 Closed-Form Analytic Oracle
+- **P0 TNP False Auto-Heal Prevention (`@barocss/cad` & `@barocss/cad-model`, #3600, PR #3612)**:
+  - Enforces a positional proximity floor (`minAutoAcceptProximity = 0.40`) and real competitor-margin requirement (`competitor !== null`) in `semantic-tnp-heal.ts`, and caps lone-candidate distance in `rematch.ts` (`max(afterDiag * 0.25, 1.0)`) so deleted holes/features with a distant surviving sibling demote cleanly to `needs-review` instead of silently misbinding, while preserving whole-body translation healing and 10/10 Face (`#3576`) + 10/10 Edge (`#3588`) TNP survival.
+- **P0 Plugin Static Scan Honesty & Runtime Realm Isolation (`@barocss/cad` & `@barocss/cad-cli`, #3601, PR #3611)**:
+  - Reclassifies static regex scanning as honest `heuristic-lint` with explicit disclaimer (`PLUGIN_STATIC_SCAN_MODE`, `PLUGIN_STATIC_SCAN_DISCLAIMER`) and adds zero-`node:*` `worker-isolation.ts` primitives (`parseSriSha384`, `validateSriSha384`, `createPluginCapabilityEnforcer`, `createWorkerRealmHardeningPrelude`) plus hardened CLI plugin child-process isolation.
+- **Layer 0 Micro-Kernel Boundary Permanent Hard Zero (`@barocss/cad`, #3599, PR #3613)**:
+  - Eliminates the final 3 upward Layer 0 → `features/` imports (`brep/direct-heal.ts`, `nurbs/surfaces/piecewise-rational-loft.ts`) and locks all 6 Layer 0 directories (`core`, `brep`, `nurbs`, `intersect`, `blend`, `mesh`) permanently at **HARD ZERO (`0`)** in `scripts/check-microkernel-boundary.mjs` (`legacyFeatureEdges: []`, `@barocss/cad` `runtime-sccs=0`, `upward-layer=33`).
+- **48/48 Closed-Form Analytic Oracle Verification Suite (`docs/oracle.md`, #3602, PR #3616)**:
+  - Adds `pnpm check:oracle` (`scripts/oracle-suite.mjs`, `scripts/check-oracle.mjs`, `scripts/check-oracle.test.mjs`) verifying **48/48 (100.0%)** deterministic reference parts across 13 operation categories (`primitives`, `extrude`, `revolve`, `sweep`, `loft`, `fillet`, `chamfer`, `shell`, `boolean`, `draft`, `pattern`, `sheet-metal`, `carve`) against exact closed-form volume (`max rel err 3.26e-11`), surface area (`8.25e-9`), centroid (`8.74e-10 mm`), bbox (`7.11e-15 mm`), and strict `checkBrep` validity in CI.
+- **ShadowHarness Real-Op Routing & Promotion Gate (`@barocss/cad`, #3596, PR #3614)**:
+  - Tightens `KernelOpShadowHarness` parity metrics (volume drift ratio, Hausdorff, TopoKey Jaccard, mandatory corpus certification for `override`), wires live shadow routing (`runShadowFillet`/`runShadowBoolean`/`runShadowCarve`), and adds `packages/barocss-cad/scripts/check-shadow-promotion.mjs`.
+- **Inverse Class 1 (`+0`) Coverage Corpus Suite (`@barocss/cad-model`, #3595, PR #3615)**:
+  - Adds a 15-model, 338-probe face + edge coverage suite (`inverseEditResolverCoverage.ts`) with ranked fallback telemetry and CI regression thresholds (baseline: **80.8%** overall `+0`, **84.1%** face `+0`, **98.6%** post-edit validity).
+- **`evaluate.ts` → `FeatureNodeRegistry` Evaluate Slot Ratchet (`@barocss/cad-model`, #3598, PR #3617)**:
+  - Migrates 17 built-in node kinds and 15 open-surface STEP checks into extensible `FeatureNodeEvaluateSlot` hooks (`engine/evaluateNodeHooks.ts`) so custom `CadPluginV3` nodes share the exact evaluation dispatch path as built-ins.
+
 ## [0.5.6] - 2026-12-14
 
 ### Highlights — Multi-Edge Fillet (`3.86×` Faster) & 3-View Carve + Soft-Fillet (`2.46×` Faster) Kernel Optimization
