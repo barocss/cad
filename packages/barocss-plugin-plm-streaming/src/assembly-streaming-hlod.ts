@@ -281,7 +281,73 @@ function aabbsOverlap(a: StreamAabb3, b: StreamAabb3): boolean {
   );
 }
 
+const MIN_SAH_BINS = 2;
+const MAX_SAH_BINS = 64;
+
+function assertFiniteAabb(bounds: StreamAabb3, label: string): void {
+  if (
+    !Array.isArray(bounds)
+    || bounds.length !== 6
+    || !Number.isFinite(bounds[0])
+    || !Number.isFinite(bounds[1])
+    || !Number.isFinite(bounds[2])
+    || !Number.isFinite(bounds[3])
+    || !Number.isFinite(bounds[4])
+    || !Number.isFinite(bounds[5])
+    || bounds[0] > bounds[3]
+    || bounds[1] > bounds[4]
+    || bounds[2] > bounds[5]
+  ) {
+    throw new RangeError(`${label} must be a finite [minX, minY, minZ, maxX, maxY, maxZ] AABB with min <= max`);
+  }
+}
+
+function assertFiniteVec3(vec: StreamVec3, label: string): void {
+  if (
+    !Array.isArray(vec)
+    || vec.length !== 3
+    || !Number.isFinite(vec[0])
+    || !Number.isFinite(vec[1])
+    || !Number.isFinite(vec[2])
+  ) {
+    throw new RangeError(`${label} must be a finite [x, y, z] vector`);
+  }
+}
+
 function resolveDefinition(def: StreamingPartDefinition): ResolvedPartDefinition {
+  if (!Number.isFinite(def.lod0Triangles) || def.lod0Triangles < 0) {
+    throw new RangeError(
+      `Definition "${def.definitionId}" lod0Triangles must be a non-negative finite number (got ${def.lod0Triangles})`,
+    );
+  }
+  if (!Number.isFinite(def.lod0Bytes) || def.lod0Bytes < 0) {
+    throw new RangeError(
+      `Definition "${def.definitionId}" lod0Bytes must be a non-negative finite number (got ${def.lod0Bytes})`,
+    );
+  }
+  if (def.localBounds !== undefined) {
+    assertFiniteAabb(def.localBounds, `Definition "${def.definitionId}" localBounds`);
+  }
+  if (def.lodTriangles !== undefined) {
+    if (
+      def.lodTriangles.length !== 4
+      || !def.lodTriangles.every(v => Number.isFinite(v) && v >= 0)
+    ) {
+      throw new RangeError(
+        `Definition "${def.definitionId}" lodTriangles must contain 4 non-negative finite numbers`,
+      );
+    }
+  }
+  if (def.lodBytes !== undefined) {
+    if (
+      def.lodBytes.length !== 4
+      || !def.lodBytes.every(v => Number.isFinite(v) && v >= 0)
+    ) {
+      throw new RangeError(
+        `Definition "${def.definitionId}" lodBytes must contain 4 non-negative finite numbers`,
+      );
+    }
+  }
   const t0 = Math.max(12, Math.floor(def.lod0Triangles));
   const b0 = Math.max(256, Math.floor(def.lod0Bytes));
   const lodTriangles: [number, number, number, number] = def.lodTriangles
@@ -304,9 +370,25 @@ export function buildAssemblyHlodTree(
   instances: readonly StreamingInstanceSpec[],
   options: HlodBuildOptions = {},
 ): AssemblyHlodTree {
-  const maxLeafSize = Math.max(1, Math.floor(options.maxLeafSize ?? 8));
-  const sahBins = Math.max(4, Math.min(32, Math.floor(options.sahBins ?? 12)));
-  const hlodRatio = Math.max(0.01, Math.min(0.5, options.hlodSimplificationRatio ?? 0.08));
+  const rawMaxLeafSize = options.maxLeafSize ?? 8;
+  if (!Number.isSafeInteger(rawMaxLeafSize) || rawMaxLeafSize < 1) {
+    throw new RangeError(`maxLeafSize must be a positive safe integer (got ${rawMaxLeafSize})`);
+  }
+  const rawSahBins = options.sahBins ?? 12;
+  if (!Number.isSafeInteger(rawSahBins) || rawSahBins < MIN_SAH_BINS || rawSahBins > MAX_SAH_BINS) {
+    throw new RangeError(
+      `sahBins must be a finite integer in [${MIN_SAH_BINS}, ${MAX_SAH_BINS}] (got ${rawSahBins})`,
+    );
+  }
+  const rawHlodRatio = options.hlodSimplificationRatio ?? 0.08;
+  if (!Number.isFinite(rawHlodRatio) || rawHlodRatio <= 0 || rawHlodRatio > 1) {
+    throw new RangeError(
+      `hlodSimplificationRatio must be a finite number in (0, 1] (got ${rawHlodRatio})`,
+    );
+  }
+  const maxLeafSize = rawMaxLeafSize;
+  const sahBins = rawSahBins;
+  const hlodRatio = Math.max(0.01, Math.min(0.5, rawHlodRatio));
 
   const defMap = new Map<string, ResolvedPartDefinition>();
   for (const d of definitions) {
@@ -330,6 +412,7 @@ export function buildAssemblyHlodTree(
     ordered[i] = i;
     const inst = instances[i];
     const b = inst.bounds;
+    assertFiniteAabb(b, `Instance "${inst.instanceId}" bounds`);
     centroids[i * 3] = 0.5 * (b[0] + b[3]);
     centroids[i * 3 + 1] = 0.5 * (b[1] + b[4]);
     centroids[i * 3 + 2] = 0.5 * (b[2] + b[5]);
@@ -591,20 +674,52 @@ function buildCameraFrustum(cam: StreamingCameraState): {
   readonly near: number;
   readonly sseScale: number;
 } {
+  assertFiniteVec3(cam.eye, 'camera.eye');
+  assertFiniteVec3(cam.target, 'camera.target');
   const eye = cam.eye;
-  const forward = norm3(sub3(cam.target, eye));
+  const viewVec = sub3(cam.target, eye);
+  if (Math.hypot(viewVec[0], viewVec[1], viewVec[2]) <= 1e-12) {
+    throw new RangeError('StreamingCameraState requires distinct finite eye and target positions');
+  }
+  const forward = norm3(viewVec);
+
   const upHint = cam.up ?? [0, 0, 1];
+  assertFiniteVec3(upHint, 'camera.up');
+  if (Math.hypot(upHint[0], upHint[1], upHint[2]) <= 1e-12) {
+    throw new RangeError('StreamingCameraState camera.up must be a non-zero finite vector');
+  }
   const rightRaw = cross3(forward, upHint);
   const right = Math.hypot(rightRaw[0], rightRaw[1], rightRaw[2]) > 1e-6
     ? norm3(rightRaw)
     : norm3(cross3(forward, [0, 1, 0]));
   const up = norm3(cross3(right, forward));
 
-  const fovYRad = ((cam.fovYDeg ?? 45) * Math.PI) / 180;
-  const aspect = Math.max(0.1, cam.aspect ?? 16 / 9);
-  const near = Math.max(1e-3, cam.near ?? 1.0);
-  const far = Math.max(near + 1, cam.far ?? 1_000_000);
-  const vpH = Math.max(100, cam.viewportHeightPx ?? 1080);
+  const fovYDeg = cam.fovYDeg ?? 45;
+  if (!Number.isFinite(fovYDeg) || fovYDeg <= 0 || fovYDeg >= 180) {
+    throw new RangeError(`camera.fovYDeg must be a finite angle in (0, 180) degrees (got ${fovYDeg})`);
+  }
+  const rawAspect = cam.aspect ?? 16 / 9;
+  if (!Number.isFinite(rawAspect) || rawAspect <= 0) {
+    throw new RangeError(`camera.aspect must be a positive finite number (got ${rawAspect})`);
+  }
+  const rawNear = cam.near ?? 1.0;
+  if (!Number.isFinite(rawNear) || rawNear <= 0) {
+    throw new RangeError(`camera.near must be a positive finite number (got ${rawNear})`);
+  }
+  const rawFar = cam.far ?? Math.max(rawNear + 1, 1_000_000);
+  if (!Number.isFinite(rawFar) || rawFar <= rawNear) {
+    throw new RangeError(`camera.far (${rawFar}) must be finite and greater than camera.near (${rawNear})`);
+  }
+  const rawVpH = cam.viewportHeightPx ?? 1080;
+  if (!Number.isFinite(rawVpH) || rawVpH <= 0) {
+    throw new RangeError(`camera.viewportHeightPx must be a positive finite number (got ${rawVpH})`);
+  }
+
+  const fovYRad = (fovYDeg * Math.PI) / 180;
+  const aspect = rawAspect;
+  const near = rawNear;
+  const far = rawFar;
+  const vpH = rawVpH;
 
   const halfTanV = Math.tan(fovYRad * 0.5);
   const halfTanH = halfTanV * aspect;
@@ -697,10 +812,27 @@ export function evaluateAssemblyStreamingFrame(
   options: StreamingFrameOptions = {},
 ): StreamingFrameResult {
   const enableHlod = options.enableHlodClusters ?? true;
-  const minPx = Math.max(0, options.minInstancePixels ?? 1.5);
-  const baseHlodThresh = Math.max(0.1, options.hlodPixelErrorThreshold ?? 3.5);
+  const rawMinPx = options.minInstancePixels ?? 1.5;
+  if (!Number.isFinite(rawMinPx) || rawMinPx < 0) {
+    throw new RangeError(`minInstancePixels must be a non-negative finite number (got ${rawMinPx})`);
+  }
+  const rawHlodThresh = options.hlodPixelErrorThreshold ?? 3.5;
+  if (!Number.isFinite(rawHlodThresh) || rawHlodThresh <= 0) {
+    throw new RangeError(`hlodPixelErrorThreshold must be a positive finite number (got ${rawHlodThresh})`);
+  }
   const baseLodThresholds = options.lodPixelThresholds ?? [140, 48, 14];
+  if (
+    baseLodThresholds.length !== 3
+    || !baseLodThresholds.every(v => Number.isFinite(v) && v >= 0)
+  ) {
+    throw new RangeError('lodPixelThresholds must contain 3 non-negative finite numbers');
+  }
   const maxTriBudget = options.maxFrameTriangles;
+  if (maxTriBudget !== undefined && (!Number.isFinite(maxTriBudget) || maxTriBudget <= 0)) {
+    throw new RangeError(`maxFrameTriangles must be a positive finite number (got ${maxTriBudget})`);
+  }
+  const minPx = rawMinPx;
+  const baseHlodThresh = Math.max(0.1, rawHlodThresh);
 
   const runPass = (qualityScale: number): StreamingFrameResult => {
     const frustum = buildCameraFrustum(camera);
@@ -890,7 +1022,11 @@ export class AssemblyStreamingCache {
     const budget = options.memoryBudgetBytes ?? 256 * 1024 * 1024;
     if (!Number.isSafeInteger(budget) || budget < 0) throw new RangeError('Memory budget must be a nonnegative safe integer in bytes');
     this.budgetBytes = budget;
-    this.maxRequestsPerFrame = Math.max(1, Math.floor(options.maxRequestsPerFrame ?? 16));
+    const maxReqs = options.maxRequestsPerFrame ?? 16;
+    if (!Number.isSafeInteger(maxReqs) || maxReqs < 1) {
+      throw new RangeError(`maxRequestsPerFrame must be a positive safe integer (got ${maxReqs})`);
+    }
+    this.maxRequestsPerFrame = maxReqs;
   }
 
   /** Definition keys retain their existing form; proxy keys have a disjoint suffix. */
@@ -1308,7 +1444,16 @@ export class OpfsOutOfCoreChunkStore implements OutOfCoreChunkStore {
     if (!this.dirPromise) {
       const storage = (globalThis as unknown as { navigator?: { storage?: { getDirectory?: () => Promise<{ getDirectoryHandle(name: string, opts?: { create?: boolean }): Promise<unknown> }> } } }).navigator?.storage;
       if (!storage?.getDirectory) throw new Error('OPFS is not available in this runtime');
-      this.dirPromise = storage.getDirectory().then(root => root.getDirectoryHandle(this.dirName, { create: true }));
+      const pending = storage
+        .getDirectory()
+        .then(root => root.getDirectoryHandle(this.dirName, { create: true }))
+        .catch((err: unknown) => {
+          if (this.dirPromise === pending) {
+            this.dirPromise = null;
+          }
+          throw err;
+        });
+      this.dirPromise = pending;
     }
     return this.dirPromise as Promise<{
       getFileHandle(name: string, opts?: { create?: boolean }): Promise<{
