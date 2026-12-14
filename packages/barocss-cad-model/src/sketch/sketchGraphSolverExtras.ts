@@ -183,7 +183,9 @@ export function evaluateSketchDimensionExpression(
       consume();
       const next = peek();
       if (next?.kind === 'op' && next.ch === '(') {
-        const fn = BUILTIN_FUNCTIONS[t.name];
+        const fn = Object.prototype.hasOwnProperty.call(BUILTIN_FUNCTIONS, t.name)
+          ? BUILTIN_FUNCTIONS[t.name]
+          : undefined;
         if (!fn) throw new Error(`Unknown function '${t.name}' in dimension expression.`);
         consume(); // '('
         const args: number[] = [];

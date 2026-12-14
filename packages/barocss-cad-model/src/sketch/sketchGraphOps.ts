@@ -1733,6 +1733,16 @@ interface SingleOpApplyOutcome {
   readonly message: string;
 }
 
+function isInvalidDimensionValue(kind: SketchGraphDimensionConstraint['kind'], value: number): boolean {
+  return (
+    !isFiniteNum(value)
+    || (kind === 'angle' && Math.abs(value) >= 360)
+    || (kind === 'arc_angle' && (value <= 0 || value >= 360))
+    || ((kind === 'dx' || kind === 'dy' || kind === 'point_line_distance') && value < 0)
+    || ((kind === 'distance' || kind === 'length' || kind === 'radius' || kind === 'diameter') && value <= 0)
+  );
+}
+
 function validateConstraintPreconditions(
   state: SketchGraphState,
   c: SketchGraphConstraint,
@@ -2252,10 +2262,44 @@ function applySingleOpStage1(
           const measured = measureSketchGraphDimensionValue(state, fullConstraint);
           if (measured !== null && Number.isFinite(measured)) {
             fullConstraint = { ...fullConstraint, value: measured };
+          } else if (!isFiniteNum(fullConstraint.value)) {
+            return {
+              ok: false,
+              state,
+              entityIds: [cid],
+              code: 'INVALID_PARAMETER',
+              message: `Invalid dimension value ${fullConstraint.value} for driven ${fullConstraint.kind} constraint '${cid}'.`,
+            };
           }
         } else if (fullConstraint.expression !== undefined && fullConstraint.expression.length > 0) {
           const ev = evaluateSketchDimensionExpression(fullConstraint.expression, mergedVars);
-          if (ev.ok) fullConstraint = { ...fullConstraint, value: ev.value };
+          if (!ev.ok) {
+            return {
+              ok: false,
+              state,
+              entityIds: [cid],
+              code: 'INVALID_EXPRESSION',
+              message: `Invalid dimension expression '${fullConstraint.expression}': ${ev.error}`,
+            };
+          }
+          if (isInvalidDimensionValue(fullConstraint.kind, ev.value)) {
+            return {
+              ok: false,
+              state,
+              entityIds: [cid],
+              code: 'INVALID_PARAMETER',
+              message: `Invalid dimension value ${ev.value} for ${fullConstraint.kind} constraint '${cid}'.`,
+            };
+          }
+          fullConstraint = { ...fullConstraint, value: ev.value };
+        } else if (isInvalidDimensionValue(fullConstraint.kind, fullConstraint.value)) {
+          return {
+            ok: false,
+            state,
+            entityIds: [cid],
+            code: 'INVALID_PARAMETER',
+            message: `Invalid dimension value ${fullConstraint.value} for ${fullConstraint.kind} constraint '${cid}'.`,
+          };
         }
       }
       return {
@@ -2337,13 +2381,7 @@ function applySingleOpStage1(
           );
         nextExpr = numericOverridesExpr ? undefined : existingExpr;
       }
-      const invalidVal =
-        !isFiniteNum(resolvedValue)
-        || (existing.kind === 'angle' && Math.abs(resolvedValue) >= 360)
-        || (existing.kind === 'arc_angle' && (resolvedValue <= 0 || resolvedValue >= 360))
-        || ((existing.kind === 'dx' || existing.kind === 'dy' || existing.kind === 'point_line_distance') && resolvedValue < 0)
-        || ((existing.kind === 'distance' || existing.kind === 'length' || existing.kind === 'radius' || existing.kind === 'diameter') && resolvedValue <= 0);
-      if (invalidVal) {
+      if (isInvalidDimensionValue(existing.kind, resolvedValue)) {
         return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_PARAMETER', message: `Invalid dimension value ${resolvedValue} for ${existing.kind} constraint '${op.constraintId}'.` };
       }
       const nextConstraints = state.constraints.map(c => {
