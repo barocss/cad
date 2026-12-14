@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.17] - 2026-12-15
+
+### Highlights — GPU Rollback Safety, MBD Infinite-Loop & Codec Hardening Across 6 Core SDKs (7 Issues Closed Across 5 PRs)
+- **WebGPU Viewer Rollback-Safe Resource Allocation & Isolated Teardown (`@barocss/gpu`, P1 `#3908`, PR #3911)**:
+  - Made `Viewer.ensureTargets()`, `ensureOit()`, and post-processing render-target allocators strictly rollback-safe on partial WebGPU allocation failures and isolated `dispose()` teardown so failed allocations never leak orphaned textures or leave half-initialized render targets.
+- **Multibody Dynamics Solver Infinite-Loop, Crash & Domain Hardening (`@barocss/physics`, P1 `#3912`, PR #3914)**:
+  - Enforced `Number.isFinite`, positive/non-negative physical domain, integer sampling, and `10_000_000`-step cap `RangeError` guards across `simulateHarmonicOscillatorRk4`, `simulateCamFollowerMbd`, `evaluateCamMotionLaw`, `compileCamSegments`, and `sampleCamProfileMeters` — eliminating `dtS=0`/`Infinity` hangs, empty-`samples` crashes, and negative `hertzStiffnessNPerM15` `NaN` propagation.
+- **Plane-Clipping Math, `<CadViewport />` Fallback Demotion, CAE Manufacturing Solvers & Image Codec Security (`#3897`, `#3899`, `#3904`–`#3906`, PRs #3902, #3907, #3910)**:
+  - `@barocss/cad-projection`: Added `[0, 1]`-clamped `clipPlaneParam` and consistent boundary classification across `clipTriangleByPlane`, `clipTriangleCutSegment`, and `clipSegmentByPlane` (`#3897`).
+  - `@barocss/cad-react`: Reordered 2D SVG & HLR fallback evaluation strictly before `status`/`activeBackend`/`onBackendChange` so failed fallbacks demote cleanly to `status="error"`, `activeBackend="none"`, and error UI + `Retry 3D` (`#3899`).
+  - `@barocss/cad-cae`: Hardened manufacturing solvers against WLF viscosity overflow, invalid presets, non-finite inputs, and shallow-cup empty stages (`#3904`, `#3905`).
+  - `@barocss/cad-cli`: Hardened JPEG marker/bit-reader bounds, PNG `inflateSync` bounded output (`maxOutputLength` zlib-bomb OOM guard across standard & Adam7 interlaced PNGs), and strict ISO/IEC 15948 `(colorType, bitDepth)` validation (`#3906`).
+
 ## [0.5.16] - 2026-12-15
 
 ### Highlights — Exact Degree-3 Sweep Unions, Real B-Rep Mold Tooling Split & Full 19-Package Hardening (11 Issues Closed Across 7 PRs)
