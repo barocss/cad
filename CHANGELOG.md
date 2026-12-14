@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.21] - 2026-12-15
+
+### Highlights — All 4 Package-Wide Sweeps + 7 Automated Boundary Fuzz Suites (8 Issues Closed Across 6 PRs, incl. 5 P1s)
+- **`@barocss/gpu` Package-Wide Sweep & Fuzz Suite (P1 `#3947`, P1 `#3948`, PR #3954)**:
+  - Hardened `class-a-surface.ts` (finite 16-CV checks, bounded `sampleCount ∈ [3, 4096]`, domain guards, WGSL `smoothstep` divisor guard), `digital-twin.ts` (NaN-free thermal RGB/uniforms, monotonic ring `ingest()`, capped `anomalyLog <= 4096`, bounded `benchmarkDigitalTwinThroughput`), `webxr-spatial.ts` (monotonic WGSL `smoothstep`), `compute/dispatch.ts` (rejected-pipeline eviction + fault-isolated `unmap()`/`destroy()`), and compute/engine grid & counter bounds + `gpu-boundary-fuzz-sweep.test.mjs`.
+- **`@barocss/cad-cae` Package-Wide Sweep across 83 Files & Fuzz Suite (`#3950`, PR #3956)**:
+  - Hardened `harmonic-strain-wave-gear`, `hydrostatic-bearing`, `magnetic-coupling`, and `mechanical-face-seal`, introduced shared internal `src/internal/validation.ts`, added `O(1)` modulo C-axis unwrapping and OOM/step/grid caps across Tier A analysis/CAM/SDF/FEA solvers, enforced prototype-safe `assertOwnKey` across all lookup tables, and added `cae-boundary-fuzz-sweep.test.mjs` (`800+` fuzz mutations).
+- **`@barocss/cad-parts` + `@barocss/cad-projection` Package-Wide Sweeps & Fuzz Suites (P1 `#3945`, `#3951`, PRs #3949, #3955)**:
+  - Hardened `buildTSlotNut` and all 14 sibling `build*` part builders via internal `part-validation.ts` + prototype-safe table lookups + `parts-boundary-fuzz-sweep.test.mjs`.
+  - Hardened `shop-annotations.ts` (`boltCircles`, `revisionClouds` scallop caps, hole/bend/centermark/ordinate/table guards), `detail.ts`, `break-view.ts`, `sheet-layout.ts` (`O(1)` silhouette extrema & prototype-safe presets), `dxf.ts`, `section-views.ts`, `diff.ts`, and `inspect.ts` + `projection-boundary-fuzz-sweep.test.ts`.
+- **External `@barocss/plugin-*` Package-Wide Sweep & Mold-Plastics B-Rep Hardening (P1 `#3943`, `#3952`, P1 `#3953`, PRs #3944, #3957)**:
+  - `@barocss/plugin-mold-plastics`: Distinguished subsumed sliders from disjoint booleans, preserved curved NURBS inner-loop shut-offs, and hardened concave `'ruled'` parting skirts and slider bounds (`#3943`).
+  - `@barocss/plugin-lattice-3mf`, `@barocss/plugin-vcarve-text`, `@barocss/plugin-convergent-mesh`, `@barocss/plugin-ai-diff`: Added TPMS node (`<= 2_000_000`) & SIMP element (`<= 20_000`) OOM caps (`#3953`), `extrudeExplodedText` `from` & `ringToPrimitives` guards (`#3952`), convergent-mesh & AI-diff domain bounds, and 4 automated boundary fuzz suites.
+
 ## [0.5.20] - 2026-12-15
 
 ### Highlights — PLM ECO Gate & HLOD/OPFS Recovery, BIM/IFC/BCF Hardening & WebXR Spatial Guards (4 Issues Closed Across 3 PRs, incl. 2 P1s)
