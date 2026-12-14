@@ -263,3 +263,260 @@ test('renderDisplayMeshesSvg produces pure SSR-safe SVG without DOM/GPU globals 
   assert.ok(svg.includes('<polygon '), 'must contain projected shaded triangles');
   assert.ok(svg.endsWith('</svg>'));
 });
+
+test('fallback WebGL2 and 2D Canvas enforce standard section clip plane sign dot(n,p) - offset >= 0 (#3792)', async t => {
+  const prevCanvas = globalThis.HTMLCanvasElement;
+  globalThis.HTMLCanvasElement = FakeCanvas;
+  t.after(() => { globalThis.HTMLCanvasElement = prevCanvas; });
+
+  const mod = await loadViewerWithWebGpuFailure(t);
+
+  // (1) WebGL2: verify u_clipPlane receives [nx, ny, nz, -offset]
+  const clipUniforms = [];
+  const gl = makeFakeWebGL2Context(320, 240);
+  gl.uniform4f = (loc, x, y, z, w) => {
+    if (loc && loc.name === 'u_clipPlane') clipUniforms.push([x, y, z, w]);
+  };
+  const glCanvas = new FakeCanvas(320, 240, { webgl2: gl });
+  const glRes = mod.createFallbackCore(glCanvas, [0.95, 0.96, 0.98], 'webgl2');
+  const triGeom = glRes.core.createGeometry({
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+  });
+  glRes.core.add(triGeom, { material: { color: [0.5, 0.6, 0.7] } });
+
+  glRes.core.clipPlane = { normal: [0, 0, 1], offset: 0.1 };
+  glRes.core.render();
+  assert.deepEqual(clipUniforms.at(-1), [0, 0, 1, -0.1], 'WebGL2 u_clipPlane.w must be -offset for dot(n,p) + w >= 0');
+
+  glRes.core.clipPlane = { normal: [0, 0, -1], offset: -0.05 };
+  glRes.core.render();
+  assert.deepEqual(clipUniforms.at(-1), [0, 0, -1, 0.05], 'WebGL2 u_clipPlane.w must negate negative offsets too');
+  glRes.core.dispose();
+
+  // (2) 2D Canvas: two front-facing triangles at z = 0.05 (cut side for z >= 0.1) and z = 0.20 (kept side)
+  // plus two line segments at z = 0.05 and z = 0.20
+  let lineStrokes = 0;
+  const filledCenters = [];
+  let curPts = [];
+  const ctx2d = makeFake2DContext(200, 200);
+  ctx2d.beginPath = () => { curPts = []; };
+  ctx2d.moveTo = (x, y) => { curPts.push([x, y]); };
+  ctx2d.lineTo = (x, y) => { curPts.push([x, y]); };
+  ctx2d.fill = () => {
+    const cx = curPts.reduce((s, p) => s + p[0], 0) / curPts.length;
+    const cy = curPts.reduce((s, p) => s + p[1], 0) / curPts.length;
+    filledCenters.push([cx, cy]);
+  };
+  ctx2d.stroke = () => {
+    if (curPts.length === 2) lineStrokes += 1;
+  };
+  const c2dCanvas = new FakeCanvas(200, 200, { '2d': ctx2d });
+  const c2dRes = mod.createFallbackCore(c2dCanvas, [1, 1, 1], '2d-canvas');
+  // Camera at (0, 0, 6) looking at (0, 0, 0), up (0, 1, 0): CCW triangles in XY face +Z (front-facing!)
+  const twoTris = c2dRes.core.createGeometry({
+    positions: new Float32Array([
+      // Triangle A (left, x in [-2, -1], z = 0.05) -> cut when dot([0,0,1], p) - 0.1 < 0
+      -2, -0.5, 0.05, -1, -0.5, 0.05, -1.5, 0.5, 0.05,
+      // Triangle B (right, x in [+1, +2], z = 0.20) -> kept when dot([0,0,1], p) - 0.1 >= 0
+      1, -0.5, 0.20, 2, -0.5, 0.20, 1.5, 0.5, 0.20,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+  });
+  const twoLines = c2dRes.core.createGeometry({
+    topology: 'lines',
+    positions: new Float32Array([
+      -2, 0, 0.05, -1, 0, 0.05,
+      1, 0, 0.20, 2, 0, 0.20,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 3]),
+  });
+  c2dRes.core.add(twoTris, { material: { color: [0.2, 0.4, 0.8] } });
+  c2dRes.core.add(twoLines, { material: { color: [0, 0, 0], unlit: true } });
+
+  // Unclipped: both triangles and both lines render
+  c2dRes.core.render();
+  assert.equal(filledCenters.length, 2);
+  assert.equal(lineStrokes, 2);
+
+  // Clip z >= 0.1: ONLY right triangle (x > 0, screen x > 100) and kept line remain!
+  filledCenters.length = 0;
+  lineStrokes = 0;
+  c2dRes.core.clipPlane = { normal: [0, 0, 1], offset: 0.1 };
+  c2dRes.core.render();
+  assert.equal(filledCenters.length, 1, 'only triangle on kept side (z=0.20 >= 0.1) must render');
+  assert.ok(filledCenters[0][0] > 100, `kept triangle must be on right half (x>100), got ${filledCenters[0][0]}`);
+  assert.equal(lineStrokes, 1, 'only line segment on kept side must render');
+
+  // Flip clip to z <= 0.1 (normal=[0,0,-1], offset=-0.1): ONLY left triangle (screen x < 100) remains!
+  filledCenters.length = 0;
+  lineStrokes = 0;
+  c2dRes.core.clipPlane = { normal: [0, 0, -1], offset: -0.1 };
+  c2dRes.core.render();
+  assert.equal(filledCenters.length, 1, 'only triangle on flipped kept side (z=0.05 <= 0.1) must render');
+  assert.ok(filledCenters[0][0] < 100, `kept triangle must be on left half (x<100), got ${filledCenters[0][0]}`);
+  assert.equal(lineStrokes, 1);
+  c2dRes.core.dispose();
+});
+
+test('fallback pre-validates WebGL2 shaders offscreen to prevent canvas lock and throws on null 2D context (#3793)', async t => {
+  const prevCanvas = globalThis.HTMLCanvasElement;
+  const prevOffscreen = globalThis.OffscreenCanvas;
+  globalThis.HTMLCanvasElement = FakeCanvas;
+  t.after(() => {
+    globalThis.HTMLCanvasElement = prevCanvas;
+    globalThis.OffscreenCanvas = prevOffscreen;
+  });
+
+  const mod = await loadViewerWithWebGpuFailure(t);
+
+  // HTML Canvas spec-compliant canvas: acquiring 'webgl2' permanently locks out '2d'!
+  class SpecLockingCanvas extends EventTarget {
+    constructor(w, h, glFactory, ctx2dFactory) {
+      super();
+      this.width = w;
+      this.height = h;
+      this._locked = null;
+      this._glFactory = glFactory;
+      this._ctx2dFactory = ctx2dFactory;
+      this.requestedContexts = [];
+    }
+    getContext(kind) {
+      this.requestedContexts.push(kind);
+      if (this._locked && this._locked !== kind) return null;
+      const ctx = kind === 'webgl2' ? this._glFactory() : kind === '2d' ? this._ctx2dFactory() : null;
+      if (ctx) this._locked = kind;
+      return ctx;
+    }
+    getBoundingClientRect() {
+      return { left: 0, top: 0, width: this.width, height: this.height };
+    }
+  }
+
+  const makeFailingShaderGl = () => {
+    const gl = makeFakeWebGL2Context(1, 1);
+    gl.getShaderParameter = () => false;
+    gl.getExtension = () => ({ loseContext() {} });
+    return gl;
+  };
+
+  // (1) With OffscreenCanvas available, shader compilation fails on the probe canvas WITHOUT touching
+  // target canvas.getContext('webgl2'), so 2D Canvas fallback acquires cleanly and renders!
+  globalThis.OffscreenCanvas = class FakeOffscreenCanvas {
+    constructor(w, h) { this.width = w; this.height = h; }
+    getContext(kind) { return kind === 'webgl2' ? makeFailingShaderGl() : null; }
+  };
+  const ctx2d = makeFake2DContext(200, 150);
+  const canvasWithProbe = new SpecLockingCanvas(200, 150, makeFailingShaderGl, () => ctx2d);
+  const res = mod.createFallbackCore(canvasWithProbe, [0.95, 0.95, 0.95], 'auto');
+  assert.equal(res.backend, '2d-canvas');
+  assert.deepEqual(
+    canvasWithProbe.requestedContexts,
+    ['2d'],
+    'target canvas must NOT be locked by getContext("webgl2") when offscreen shader probe fails',
+  );
+  res.core.render();
+  assert.ok(ctx2d.fillRectCalls >= 1);
+  res.core.dispose();
+
+  // (2) Without OffscreenCanvas (or when 2D context is null for any reason), createFallbackCore MUST throw
+  // instead of silently returning a blank 2D Canvas renderer!
+  globalThis.OffscreenCanvas = undefined;
+  const lockedCanvas = new SpecLockingCanvas(200, 150, makeFailingShaderGl, () => makeFake2DContext(200, 150));
+  assert.throws(
+    () => mod.createFallbackCore(lockedCanvas, [0.95, 0.95, 0.95], 'auto'),
+    /canvas\.getContext\("2d"\) returned null/,
+  );
+});
+
+test('fallback WebGL2 and 2D Canvas honor camera.projection === "orthographic" without perspective distortion (#3794)', async t => {
+  const prevCanvas = globalThis.HTMLCanvasElement;
+  globalThis.HTMLCanvasElement = FakeCanvas;
+  t.after(() => { globalThis.HTMLCanvasElement = prevCanvas; });
+
+  const mod = await loadViewerWithWebGpuFailure(t);
+
+  // (1) WebGL2: inspect uploaded u_viewProj for orthographic vs perspective
+  const viewProjs = [];
+  const gl = makeFakeWebGL2Context(400, 200);
+  gl.uniformMatrix4fv = (loc, _transpose, value) => {
+    if (loc && loc.name === 'u_viewProj') viewProjs.push(Array.from(value));
+  };
+  const glCanvas = new FakeCanvas(400, 200, { webgl2: gl });
+  const glRes = mod.createFallbackCore(glCanvas, [1, 1, 1], 'webgl2');
+  glRes.core.camera.position = [0, 0, 10];
+  glRes.core.camera.target = [0, 0, 0];
+  glRes.core.camera.up = [0, 1, 0];
+  glRes.core.camera.fovY = 45;
+  glRes.core.camera.near = 0.1;
+  glRes.core.camera.far = 100;
+
+  glRes.core.camera.projection = 'perspective';
+  glRes.core.render();
+  const perspVP = viewProjs.at(-1);
+  assert.ok(Math.abs(perspVP[11] - -1) < 1e-6, 'perspective projection has m[11] = -1');
+
+  glRes.core.camera.projection = 'orthographic';
+  glRes.core.render();
+  const orthoDerivedVP = viewProjs.at(-1);
+  const expectedHalfH = 10 * Math.tan((45 * Math.PI) / 360);
+  const aspect = 400 / 200;
+  assert.ok(Math.abs(orthoDerivedVP[0] - 1 / (expectedHalfH * aspect)) < 1e-5, 'ortho X scale matches derived halfHeight*aspect');
+  assert.ok(Math.abs(orthoDerivedVP[5] - 1 / expectedHalfH) < 1e-5, 'ortho Y scale matches derived halfHeight');
+  assert.ok(Math.abs(orthoDerivedVP[11]) < 1e-6 && Math.abs(orthoDerivedVP[15] - 1) < 1e-6, 'ortho has zero perspective divide');
+
+  // Explicit camera.halfHeight override
+  glRes.core.camera.halfHeight = 2.5;
+  glRes.core.render();
+  const orthoExplicitVP = viewProjs.at(-1);
+  assert.ok(Math.abs(orthoExplicitVP[0] - 1 / (2.5 * aspect)) < 1e-5);
+  assert.ok(Math.abs(orthoExplicitVP[5] - 1 / 2.5) < 1e-5);
+  glRes.core.dispose();
+
+  // (2) 2D Canvas: two identical 1x1 triangles at z = 0 (near) and z = -4 (far) must have IDENTICAL pixel size
+  // under orthographic projection, and strictly DIFFERENT pixel sizes under perspective projection!
+  const polyWidths = [];
+  let curPts = [];
+  const ctx2d = makeFake2DContext(400, 400);
+  ctx2d.beginPath = () => { curPts = []; };
+  ctx2d.moveTo = (x, y) => { curPts.push([x, y]); };
+  ctx2d.lineTo = (x, y) => { curPts.push([x, y]); };
+  ctx2d.fill = () => {
+    const xs = curPts.map(p => p[0]);
+    polyWidths.push(Math.max(...xs) - Math.min(...xs));
+  };
+  const c2dCanvas = new FakeCanvas(400, 400, { '2d': ctx2d });
+  const c2dRes = mod.createFallbackCore(c2dCanvas, [1, 1, 1], '2d-canvas');
+  c2dRes.core.camera.position = [0, 0, 6];
+  c2dRes.core.camera.target = [0, 0, 0];
+  c2dRes.core.camera.up = [0, 1, 0];
+  c2dRes.core.camera.near = 0.1;
+  c2dRes.core.camera.far = 50;
+  const depthPair = c2dRes.core.createGeometry({
+    positions: new Float32Array([
+      // Near triangle at z = 0, base width 1.0
+      -0.5, 0, 0, 0.5, 0, 0, 0, 1, 0,
+      // Far triangle at z = -4, identical base width 1.0
+      -0.5, 0, -4, 0.5, 0, -4, 0, 1, -4,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+  });
+  c2dRes.core.add(depthPair, { material: { color: [0.3, 0.5, 0.7] } });
+
+  // Perspective: far triangle (depth 10) is 6/10 = 0.6x the width of near triangle (depth 6)
+  polyWidths.length = 0;
+  c2dRes.core.camera.projection = 'perspective';
+  c2dRes.core.render();
+  assert.equal(polyWidths.length, 2);
+  assert.ok(Math.abs(polyWidths[0] / polyWidths[1] - 0.6) < 1e-3, `perspective ratio expected 0.6, got ${polyWidths[0] / polyWidths[1]}`);
+
+  // Orthographic (halfHeight = 2 => 4 units across 400px => 1.0 unit === 100.0 px at ALL depths!)
+  polyWidths.length = 0;
+  c2dRes.core.camera.projection = 'orthographic';
+  c2dRes.core.camera.halfHeight = 2;
+  c2dRes.core.render();
+  assert.equal(polyWidths.length, 2);
+  assert.ok(Math.abs(polyWidths[0] - 100) < 1e-4, `far ortho triangle width expected 100 px, got ${polyWidths[0]}`);
+  assert.ok(Math.abs(polyWidths[1] - 100) < 1e-4, `near ortho triangle width expected 100 px, got ${polyWidths[1]}`);
+  c2dRes.core.dispose();
+});
