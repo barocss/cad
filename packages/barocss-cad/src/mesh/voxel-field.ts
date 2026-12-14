@@ -15,6 +15,20 @@ export interface VoxelField { readonly o: VoxelPoint; readonly h: number; readon
  * node. A row through an edge or a vertex is the caller's to avoid (an irrational offset of the grid).
  */
 export function voxelInsideFlags(positions: ArrayLike<number>, indices: ArrayLike<number>, o: readonly number[], h: number, n: readonly number[]): Uint8Array {
+  if (!Number.isFinite(h) || !(h > 0)) {
+    throw new RangeError(`voxelInsideFlags requires a positive finite voxel spacing h (got ${h})`);
+  }
+  if (
+    !n || n.length < 3
+    || !Number.isInteger(n[0]) || n[0] < 0
+    || !Number.isInteger(n[1]) || n[1] < 0
+    || !Number.isInteger(n[2]) || n[2] < 0
+  ) {
+    throw new RangeError(`voxelInsideFlags requires 3 non-negative finite integer grid dimensions n`);
+  }
+  if (!o || o.length < 3 || !Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2])) {
+    throw new RangeError(`voxelInsideFlags requires a finite 3D grid origin o`);
+  }
   const T = packed(positions, indices), out = new Uint8Array(n[0] * n[1] * n[2]), nt = T.length / 9, xs: number[] = [];
   // (Triangles binned by row: each in the rows its YZ box covers.)
   const rows = new Map<number, number[]>();
@@ -41,8 +55,9 @@ export function voxelInsideFlags(positions: ArrayLike<number>, indices: ArrayLik
 const ascending = (p: number, q: number) => p - q;
 /** The mesh's triangles, nine coordinates each (double precision). */
 function packed(P: ArrayLike<number>, I: ArrayLike<number>): Float64Array {
-  const T = new Float64Array(I.length * 3);
-  for (let t = 0; t < I.length; t++) { const v = I[t]; T[t * 3] = P[v * 3]; T[t * 3 + 1] = P[v * 3 + 1]; T[t * 3 + 2] = P[v * 3 + 2]; }
+  const len = Math.floor(I.length / 3) * 3;
+  const T = new Float64Array(len * 3);
+  for (let t = 0; t < len; t++) { const v = I[t]; T[t * 3] = P[v * 3]; T[t * 3 + 1] = P[v * 3 + 1]; T[t * 3 + 2] = P[v * 3 + 2]; }
   return T;
 }
 

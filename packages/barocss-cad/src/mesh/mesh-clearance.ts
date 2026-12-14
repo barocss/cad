@@ -29,6 +29,9 @@ let stack = new Int32Array(512);
 export function meshClearance(pa: ArrayLike<number>, ia: ArrayLike<number>, pb: ArrayLike<number>, ib: ArrayLike<number>, options: MeshClearanceOptions = {}): MeshClearance {
   if (!(ia.length >= 3 && ib.length >= 3)) return { distance: Infinity, pointA: null, pointB: null, triangleA: -1, triangleB: -1 };
   const A = options.bvhA ?? triangleBvh(pa, ia), B = options.bvhB ?? triangleBvh(pb, ib);
+  if (A.order.length === 0 || B.order.length === 0 || A.box.length < 6 || B.box.length < 6) {
+    return { distance: Infinity, pointA: null, pointB: null, triangleA: -1, triangleB: -1 };
+  }
   let best = Infinity, bestA = -1, bestB = -1, top = 0;
   stack[top++] = 0; stack[top++] = 0;
   while (top) {
@@ -37,9 +40,11 @@ export function meshClearance(pa: ArrayLike<number>, ia: ArrayLike<number>, pb: 
     const la = A.left[na], lb = B.left[nb];
     if (la < 0 && lb < 0) {
       for (let i = A.start[na], ie = i + A.count[na]; i < ie; i++) {
-        const ta = A.order[i]; load(TA, A.positions, A.indices, ta);
+        const ta = A.order[i];
+        if (!load(TA, A.positions, A.indices, ta)) continue;
         for (let j = B.start[nb], je = j + B.count[nb]; j < je; j++) {
-          const tb = B.order[j]; load(TB, B.positions, B.indices, tb);
+          const tb = B.order[j];
+          if (!load(TB, B.positions, B.indices, tb)) continue;
           const d = triangleTriangle2(best);
           if (d < best) { best = d; bestA = ta; bestB = tb; BEST.set(CP); if (d === 0) return result(0, bestA, bestB); }
         }
@@ -62,6 +67,9 @@ export function meshClearance(pa: ArrayLike<number>, ia: ArrayLike<number>, pb: 
   return result(best, bestA, bestB);
 }
 function result(d2: number, ta: number, tb: number): MeshClearance {
+  if (ta < 0 || tb < 0 || !Number.isFinite(d2)) {
+    return { distance: Infinity, pointA: null, pointB: null, triangleA: -1, triangleB: -1 };
+  }
   return { distance: Math.sqrt(d2), pointA: [BEST[0], BEST[1], BEST[2]], pointB: [BEST[3], BEST[4], BEST[5]], triangleA: ta, triangleB: tb };
 }
 /** The squared gap between two boxes (0 when they overlap). */
@@ -70,8 +78,14 @@ function boxGap2(X: Float64Array, a: number, Y: Float64Array, b: number): number
   return dx * dx + dy * dy + dz * dz;
 }
 const extent = (X: Float64Array, a: number) => Math.max(X[a + 3] - X[a], X[a + 4] - X[a + 1], X[a + 5] - X[a + 2]);
-function load(T: Float64Array, P: ArrayLike<number>, I: ArrayLike<number>, k: number): void {
-  for (let v = 0; v < 3; v++) { const p = 3 * I[3 * k + v]; T[3 * v] = P[p]; T[3 * v + 1] = P[p + 1]; T[3 * v + 2] = P[p + 2]; }
+function load(T: Float64Array, P: ArrayLike<number>, I: ArrayLike<number>, k: number): boolean {
+  for (let v = 0; v < 3; v++) {
+    const p = 3 * I[3 * k + v];
+    const x = P[p], y = P[p + 1], z = P[p + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return false;
+    T[3 * v] = x; T[3 * v + 1] = y; T[3 * v + 2] = z;
+  }
+  return true;
 }
 
 /**
@@ -102,12 +116,14 @@ function edgeCrosses(T: Float64Array, e: number, U: Float64Array): boolean {
   const e1x = U[3] - U[0], e1y = U[4] - U[1], e1z = U[5] - U[2], e2x = U[6] - U[0], e2y = U[7] - U[1], e2z = U[8] - U[2];
   const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x;
   const sp = nx * (px - U[0]) + ny * (py - U[1]) + nz * (pz - U[2]), sq = nx * (qx - U[0]) + ny * (qy - U[1]) + nz * (qz - U[2]);
-  if ((sp > 0 && sq > 0) || (sp < 0 && sq < 0) || sp === sq) return false;
-  const t = sp / (sp - sq), x = px + t * (qx - px), y = py + t * (qy - py), z = pz + t * (qz - pz);
+  if (!Number.isFinite(sp) || !Number.isFinite(sq) || (sp > 0 && sq > 0) || (sp < 0 && sq < 0) || sp === sq) return false;
+  const t = sp / (sp - sq);
+  if (!Number.isFinite(t)) return false;
+  const x = px + t * (qx - px), y = py + t * (qy - py), z = pz + t * (qz - pz);
   // Inside: on the inner side of each of U's edges (with its normal).
   for (let k = 0; k < 3; k++) {
     const l = (k + 1) % 3, ux = U[3 * l] - U[3 * k], uy = U[3 * l + 1] - U[3 * k + 1], uz = U[3 * l + 2] - U[3 * k + 2], wx = x - U[3 * k], wy = y - U[3 * k + 1], wz = z - U[3 * k + 2];
-    if ((uy * wz - uz * wy) * nx + (uz * wx - ux * wz) * ny + (ux * wy - uy * wx) * nz < 0) return false;
+    if (!((uy * wz - uz * wy) * nx + (uz * wx - ux * wz) * ny + (ux * wy - uy * wx) * nz >= 0)) return false;
   }
   CP[0] = x; CP[1] = y; CP[2] = z; CP[3] = x; CP[4] = y; CP[5] = z;
   return true;
@@ -124,11 +140,32 @@ function cornerTriangle2(px: number, py: number, pz: number, T: Float64Array): n
   let cx: number, cy: number, cz: number;
   if (d1 <= 0 && d2 <= 0) { cx = ax; cy = ay; cz = az; }
   else if (d3 >= 0 && d4 <= d3) { cx = T[3]; cy = T[4]; cz = T[5]; }
-  else if (vc <= 0 && d1 >= 0 && d3 <= 0) { const v = d1 / (d1 - d3); cx = ax + v * abx; cy = ay + v * aby; cz = az + v * abz; }
+  else if (vc <= 0 && d1 >= 0 && d3 <= 0) { const denom = d1 - d3; const v = denom > 1e-30 ? d1 / denom : 0; cx = ax + v * abx; cy = ay + v * aby; cz = az + v * abz; }
   else if (d6 >= 0 && d5 <= d6) { cx = T[6]; cy = T[7]; cz = T[8]; }
-  else if (vb <= 0 && d2 >= 0 && d6 <= 0) { const w = d2 / (d2 - d6); cx = ax + w * acx; cy = ay + w * acy; cz = az + w * acz; }
-  else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const w = (d4 - d3) / ((d4 - d3) + (d5 - d6)); cx = T[3] + w * (T[6] - T[3]); cy = T[4] + w * (T[7] - T[4]); cz = T[5] + w * (T[8] - T[5]); }
-  else { const den = 1 / (va + vb + vc), v = vb * den, w = vc * den; cx = ax + abx * v + acx * w; cy = ay + aby * v + acy * w; cz = az + abz * v + acz * w; }
+  else if (vb <= 0 && d2 >= 0 && d6 <= 0) { const denom = d2 - d6; const w = denom > 1e-30 ? d2 / denom : 0; cx = ax + w * acx; cy = ay + w * acy; cz = az + w * acz; }
+  else if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) { const num = d4 - d3; const denom = num + (d5 - d6); const w = denom > 1e-30 ? num / denom : 0; cx = T[3] + w * (T[6] - T[3]); cy = T[4] + w * (T[7] - T[4]); cz = T[5] + w * (T[8] - T[5]); }
+  else {
+    const sum = va + vb + vc;
+    if (sum > 1e-30 && Number.isFinite(sum)) {
+      const den = 1 / sum, v = vb * den, w = vc * den;
+      cx = ax + abx * v + acx * w; cy = ay + aby * v + acy * w; cz = az + abz * v + acz * w;
+    } else {
+      // Collinear/degenerate triangle fallback: exact closest point across the 3 edges (covering all 3 vertices).
+      const edges: readonly [number, number][] = [[0, 3], [3, 6], [6, 0]];
+      let bestD2 = Infinity;
+      cx = ax; cy = ay; cz = az;
+      for (const [i0, i1] of edges) {
+        const ex = T[i1] - T[i0], ey = T[i1 + 1] - T[i0 + 1], ez = T[i1 + 2] - T[i0 + 2];
+        const len2 = ex * ex + ey * ey + ez * ez;
+        const t = len2 > 1e-30
+          ? Math.min(1, Math.max(0, ((px - T[i0]) * ex + (py - T[i0 + 1]) * ey + (pz - T[i0 + 2]) * ez) / len2))
+          : 0;
+        const qx = T[i0] + ex * t, qy = T[i0 + 1] + ey * t, qz = T[i0 + 2] + ez * t;
+        const dd = (px - qx) * (px - qx) + (py - qy) * (py - qy) + (pz - qz) * (pz - qz);
+        if (dd < bestD2) { bestD2 = dd; cx = qx; cy = qy; cz = qz; }
+      }
+    }
+  }
   Q[0] = cx; Q[1] = cy; Q[2] = cz;
   const dx = px - cx, dy = py - cy, dz = pz - cz;
   return dx * dx + dy * dy + dz * dz;
