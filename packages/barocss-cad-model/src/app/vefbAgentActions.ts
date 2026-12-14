@@ -30,7 +30,7 @@ import {
   type InverseEditClass,
   type InverseEditTarget,
 } from '../engine/inverseEditResolver';
-import type { DisplayEdge, DisplayFace } from '../engine/mesh';
+import type { DisplayEdge, DisplayFace, DisplayMesh } from '../engine/mesh';
 import type { NativeCircle } from '../engine/nativeCircle';
 import { isRefusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
@@ -358,38 +358,88 @@ function findDisplayEdge(
   return null;
 }
 
+/** Compute a length-weighted interior sample point along a display edge's tessellated segments (#3653). */
+function sampleDisplayEdgeMidpoint(mesh: DisplayMesh, edge: DisplayEdge): Vec3 | null {
+  const { edgeLines, edgeOfSegment } = mesh;
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  let totalLen = 0;
+  for (let s = 0; 2 * s < edgeOfSegment.length && s * 6 + 5 < edgeLines.length; s++) {
+    if (edgeOfSegment[2 * s] !== edge.index) continue;
+    const base = s * 6;
+    const ax = edgeLines[base];
+    const ay = edgeLines[base + 1];
+    const az = edgeLines[base + 2];
+    const bx = edgeLines[base + 3];
+    const by = edgeLines[base + 4];
+    const bz = edgeLines[base + 5];
+    const segLen = Math.hypot(bx - ax, by - ay, bz - az);
+    if (!(segLen > 1e-12)) continue;
+    sx += 0.5 * (ax + bx) * segLen;
+    sy += 0.5 * (ay + by) * segLen;
+    sz += 0.5 * (az + bz) * segLen;
+    totalLen += segLen;
+  }
+  if (totalLen > 1e-9) {
+    return [sx / totalLen, sy / totalLen, sz / totalLen];
+  }
+  return edge.nativeFilletRim?.midpoint ?? null;
+}
+
 /** Build an exact rational quadratic NURBS sweep path from a circular/arc B-Rep display edge. */
 function buildAnalyticCircleArcPath(
   circle: NativeCircle,
   a: Vec3,
   b: Vec3,
   nativeLength?: number,
-): SweepCurvePath {
+  midSample?: Vec3 | null,
+): { readonly path: SweepCurvePath; readonly absSweep: number } {
   const { centre, normal, radius } = circle;
   const n = unit(normal);
   const ra = sub(a, centre);
   const uAxis = unit(ra);
   const vAxis = unit(cross(n, uAxis));
 
+  const pointAt = (theta: number, scaleR = 1): [number, number, number] => {
+    const c = Math.cos(theta) * radius * scaleR;
+    const s = Math.sin(theta) * radius * scaleR;
+    const p = add(centre, add(scale(uAxis, c), scale(vAxis, s)));
+    return [p[0], p[1], p[2]];
+  };
+
   const chord = len(sub(b, a));
-  let sweep: number;
+  let sweep = 0;
   if (chord <= Math.max(1e-5, radius * 1e-4)) {
     sweep = Math.PI * 2;
   } else {
     const rb = sub(b, centre);
     let ang = Math.atan2(dot(rb, vAxis), dot(rb, uAxis));
     if (ang < 0) ang += Math.PI * 2;
-    if (nativeLength !== undefined && Number.isFinite(nativeLength) && nativeLength > 0) {
-      const expected = nativeLength / radius;
-      const alt = Math.PI * 2 - ang;
-      if (Math.abs(alt - expected) < Math.abs(ang - expected)) {
-        // Flip direction to match exact native arc sweep length.
-        sweep = -alt;
-      } else {
-        sweep = ang;
+    const alt = Math.PI * 2 - ang;
+    let decidedBySample = false;
+    if (midSample) {
+      // Compare distance from the actual tessellated edge sample to the +ang vs -(2pi - ang)
+      // arc midpoints (exact antipodes on the circle), disambiguating 180-degree semicircles (#3653).
+      const dPos = len(sub(midSample, pointAt(ang / 2)));
+      const dNeg = len(sub(midSample, pointAt(-alt / 2)));
+      if (Math.abs(dPos - dNeg) > 1e-6 * radius) {
+        sweep = dNeg < dPos ? -alt : ang;
+        decidedBySample = true;
       }
-    } else {
-      sweep = ang > Math.PI ? -(Math.PI * 2 - ang) : ang;
+    }
+    if (!decidedBySample) {
+      if (nativeLength !== undefined && Number.isFinite(nativeLength) && nativeLength > 0) {
+        const expected = nativeLength / radius;
+        if (Math.abs(alt - expected) < Math.abs(ang - expected)) {
+          // Flip direction to match exact native arc sweep length.
+          sweep = -alt;
+        } else {
+          sweep = ang;
+        }
+      } else {
+        sweep = ang > Math.PI ? -alt : ang;
+      }
     }
   }
 
@@ -398,13 +448,6 @@ function buildAnalyticCircleArcPath(
   const half = dTheta / 2;
   const wMid = Math.cos(half);
   const sec = 1 / wMid;
-
-  const pointAt = (theta: number, scaleR = 1): [number, number, number] => {
-    const c = Math.cos(theta) * radius * scaleR;
-    const s = Math.sin(theta) * radius * scaleR;
-    const p = add(centre, add(scale(uAxis, c), scale(vAxis, s)));
-    return [p[0], p[1], p[2]];
-  };
 
   const controlPoints: [number, number, number][] = [pointAt(0)];
   const weights: number[] = [1];
@@ -426,7 +469,7 @@ function buildAnalyticCircleArcPath(
     }
   }
 
-  return { degree: 2, knots, controlPoints, weights };
+  return { path: { degree: 2, knots, controlPoints, weights }, absSweep: Math.abs(sweep) };
 }
 
 function resolveNamedViewPlane(plane: PromoteNamedViewPlane | DocPlane): DocPlane {
@@ -597,7 +640,7 @@ export function executePromoteAction(
 
     const { edge } = foundEdge;
     let sweepPath: SweepCurvePath;
-    let sweepMode: 'exact' | 'exact-straight';
+    let sweepMode: 'exact' | 'exact-straight' | undefined;
     if (edge.straight) {
       if (len(sub(edge.b, edge.a)) <= 1e-6) {
         return failPromote(doc, mode, dryRun, {
@@ -616,8 +659,14 @@ export function executePromoteAction(
       };
       sweepMode = 'exact-straight';
     } else if (edge.nativeCircle) {
-      sweepPath = buildAnalyticCircleArcPath(edge.nativeCircle, edge.a, edge.b, edge.nativeLength);
-      sweepMode = 'exact';
+      const midSample = sampleDisplayEdgeMidpoint(targetBody.mesh, edge);
+      const built = buildAnalyticCircleArcPath(edge.nativeCircle, edge.a, edge.b, edge.nativeLength, midSample);
+      sweepPath = built.path;
+      // `mode: 'exact'` admits full 360-deg circles and open circular arcs in [30 deg, 120 deg];
+      // open arcs outside that range (including 180-deg semicircles) route through the general smooth sweep (#3653).
+      const isFullCircle = Math.abs(built.absSweep - Math.PI * 2) <= 1e-4;
+      const isExactOpenArc = built.absSweep >= Math.PI / 6 - 1e-4 && built.absSweep <= (2 * Math.PI) / 3 + 1e-4;
+      sweepMode = isFullCircle || isExactOpenArc ? 'exact' : undefined;
     } else {
       return failPromote(doc, mode, dryRun, {
         code: 'UNSUPPORTED_EDGE_CURVE',
@@ -638,7 +687,7 @@ export function executePromoteAction(
       kind: 'sweep-curve',
       sketch: sketchIndex,
       name: `pipe:${input.edge.trim()}`,
-      mode: sweepMode,
+      ...(sweepMode ? { mode: sweepMode } : {}),
       path: sweepPath,
     });
     nextDoc = appendBooleanIfRequested(nextDoc, targetBody.ref, sweepIndex, input.booleanOp);
@@ -900,6 +949,7 @@ export function executePromoteAction(
       }, volBefore, baseBodies.length);
     }
 
+    const carveIndex = nextDoc.nodes.length;
     nextDoc = withNode(nextDoc, {
       kind: 'carve-views',
       views: sketchIndices,
@@ -907,6 +957,18 @@ export function executePromoteAction(
       ...(input.extrusionMarginMM !== undefined ? { extrusionMarginMM: input.extrusionMarginMM } : {}),
       ...(input.softFilletRadius !== undefined ? { softFilletRadius: input.softFilletRadius } : {}),
     });
+
+    const targetBody =
+      input.booleanOp && input.booleanOp !== 'new' && baseEv.ok
+        ? resolveTargetBody(baseBodies, input.body)
+        : null;
+    const effectiveBooleanOp: PromoteActionInput['booleanOp'] = targetBody?.ref ? input.booleanOp : 'new';
+    if (input.booleanOp && input.booleanOp !== 'new' && !targetBody?.ref) {
+      warnings.push(
+        `promote(silhouettes-to-carve): requested booleanOp "${input.booleanOp}" fell back to "new" because no target solid body exists.`,
+      );
+    }
+    nextDoc = appendBooleanIfRequested(nextDoc, targetBody?.ref, carveIndex, effectiveBooleanOp);
 
     const nextEv = evaluateDoc(nextDoc, 0, 8, false);
     if (!nextEv.ok) {
@@ -933,6 +995,7 @@ export function executePromoteAction(
       details: {
         viewCount: sketchIndices.length,
         viewSketches: sketchIndices,
+        booleanOp: effectiveBooleanOp ?? 'new',
         ...(input.softFilletRadius !== undefined ? { softFilletRadius: input.softFilletRadius } : {}),
       },
     };
@@ -1193,8 +1256,13 @@ export function executeDeleteFaceHealAction(
         details: { face: name },
       }, volBefore, faceCountBefore, baseBodies.length);
     }
-    // Use native face member name when a curved display face merges twin halves (e.g. cylinder walls)
-    const canonicalName = found.face.nativePlaneName
+    // Preserve exact native split-face name when caller explicitly targeted a member of nativeFaces
+    // (e.g. `n2.side0#2` or `[n2.side0#1, n2.side0#2]` under `expandCoaxial: false`, #3653);
+    // otherwise normalize a merged curved display face to its primary native face member.
+    const trimmed = name.trim();
+    const matchedNative = found.face.nativeFaces?.find(nf => nf.name === trimmed)?.name;
+    const canonicalName = matchedNative
+      ?? found.face.nativePlaneName
       ?? found.face.nativeFaces?.[0]?.name
       ?? found.face.name;
     if (!resolvedFaces.includes(canonicalName)) {
