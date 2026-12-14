@@ -17,6 +17,8 @@
     "check:oracle": "node scripts/check-oracle.mjs",
     "check:api": "node scripts/check-api-surface.mjs --check",
     "check:api:write": "node scripts/check-api-surface.mjs --write",
+    "generate:commands": "node scripts/generate-command-reference.mjs --write",
+    "check:commands": "node scripts/generate-command-reference.mjs --check",
     "check:release": "node scripts/check-release-pack.mjs",
     "check:release:pack": "node scripts/check-release-pack.mjs --pack",
     "check:bundle-size": "node scripts/check-bundle-size.mjs",

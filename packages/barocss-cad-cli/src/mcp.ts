@@ -33,6 +33,16 @@ import {
   executePromoteAction,
   type PromoteActionInput,
 } from '@barocss/cad-model/app/vefbAgentActions';
+import {
+  cadCommandRegistry,
+  type CadCommandCategory,
+} from '@barocss/cad-model/commands/commandRegistry';
+import {
+  COMMAND_SCRIPT_SCHEMA,
+  exportDocumentToCommandScript,
+  runCommandScript,
+  type ExportCommandScriptOptions,
+} from '@barocss/cad-model/commands/commandScript';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import {
@@ -1684,6 +1694,138 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           revision: finalized.revision,
           digest: finalized.digest,
           savedPath: finalized.path,
+        });
+      }
+
+      case 'list_registered_commands': {
+        const category = typeof args.category === 'string' ? (args.category as CadCommandCategory) : undefined;
+        const commands = category ? cadCommandRegistry.listByCategory(category) : cadCommandRegistry.list();
+        return toolOk({
+          ok: true,
+          commandCount: commands.length,
+          commands,
+        });
+      }
+
+      case 'run_command_script': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const dryRun = args.dryRun === true;
+        const result = runCommandScript(args.script, {
+          initialDoc: scope.doc,
+          registry: cadCommandRegistry,
+          dryRun,
+        });
+        if (!result.ok) {
+          return toolRefusal(result.refusal ?? { code: 'COMMAND_SCRIPT_FAILED', message: 'Command script failed.' });
+        }
+
+        const wrote: string[] = [];
+        if (!dryRun) {
+          for (const art of result.artifacts) {
+            if (art.out) {
+              const safeOut = scopePath(session, art.out);
+              if (art.text !== undefined) {
+                wrote.push(writeAtomicBytes(safeOut, art.text).path);
+              } else if (art.bytesBase64 !== undefined) {
+                wrote.push(writeAtomicBytes(safeOut, Buffer.from(art.bytesBase64, 'base64')).path);
+              }
+            }
+          }
+          const nextRoot = applyScopedPartDoc(session.doc, scope.part, result.doc);
+          const finalized = commitSessionDoc(session, nextRoot);
+          return toolOk({
+            ok: true,
+            dryRun: false,
+            rolledBack: false,
+            totalSteps: result.totalSteps,
+            completedSteps: result.completedSteps,
+            revisionBefore: result.revisionBefore,
+            revisionAfter: finalized.revision,
+            digest: finalized.digest,
+            bodyCount: result.bodyCount,
+            volumeMm3: result.volumeMm3,
+            wrote,
+            steps: result.steps.map(s => ({
+              stepIndex: s.stepIndex,
+              id: s.id,
+              ...(s.label ? { label: s.label } : {}),
+              ok: s.ok,
+              historyDelta: s.historyDelta,
+              addedFeatureIds: s.addedFeatureIds,
+              bodyCount: s.bodyCount,
+              volumeMm3: s.volumeMm3,
+              ...(s.receipt ? { receipt: s.receipt } : {}),
+              warnings: s.warnings,
+            })),
+            savedPath: finalized.path,
+          });
+        }
+
+        return toolOk({
+          ok: true,
+          dryRun: true,
+          rolledBack: false,
+          totalSteps: result.totalSteps,
+          completedSteps: result.completedSteps,
+          revisionBefore: result.revisionBefore,
+          revisionAfter: result.revisionAfter,
+          digest: digestOf(session.doc),
+          bodyCount: result.bodyCount,
+          volumeMm3: result.volumeMm3,
+          wrote,
+          steps: result.steps.map(s => ({
+            stepIndex: s.stepIndex,
+            id: s.id,
+            ...(s.label ? { label: s.label } : {}),
+            ok: s.ok,
+            historyDelta: s.historyDelta,
+            addedFeatureIds: s.addedFeatureIds,
+            bodyCount: s.bodyCount,
+            volumeMm3: s.volumeMm3,
+            ...(s.receipt ? { receipt: s.receipt } : {}),
+            warnings: s.warnings,
+          })),
+          savedPath: session.docPath,
+        });
+      }
+
+      case 'export_command_script': {
+        const target = await resolveTargetDoc(session, args.path);
+        const includeStep: ExportCommandScriptOptions['includeExportStep'] = isRecord(args.includeExportStep)
+          ? {
+              ...(typeof args.includeExportStep.name === 'string' ? { name: args.includeExportStep.name } : {}),
+              ...(typeof args.includeExportStep.out === 'string' ? { out: args.includeExportStep.out } : {}),
+              ...(args.includeExportStep.schema === 'ap214' || args.includeExportStep.schema === 'ap242'
+                ? { schema: args.includeExportStep.schema as 'ap214' | 'ap242' }
+                : {}),
+            }
+          : undefined;
+        const opts: ExportCommandScriptOptions = {
+          ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
+          ...(includeStep ? { includeExportStep: includeStep } : {}),
+        };
+        const exported = exportDocumentToCommandScript(target.doc, opts);
+        const text = `${JSON.stringify(exported.script, null, 2)}\n`;
+        let savedPath: string | null = null;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          const safeOut = scopePath(session, args.out);
+          savedPath = writeAtomicBytes(safeOut, text).path;
+        }
+        const includeInline = !savedPath || args.includeInline === true;
+        return toolOk({
+          ok: true,
+          schema: COMMAND_SCRIPT_SCHEMA,
+          schemaVersion: exported.script.schemaVersion,
+          commandCount: exported.script.commands.length,
+          bytes: Buffer.byteLength(text, 'utf8'),
+          out: savedPath,
+          unsupportedNodes: exported.unsupportedNodes,
+          warnings: exported.warnings,
+          ...(includeInline ? { script: exported.script } : {}),
         });
       }
 

@@ -77,6 +77,7 @@ const PACKAGES = {
       mould: 2,
       casting: 2,
       app: 3,
+      commands: 3,
       chat: 4,
       team: 4,
       versions: 4,

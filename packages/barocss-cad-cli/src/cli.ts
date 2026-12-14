@@ -6,6 +6,12 @@ import {
   TIMELINE_SCRIPT_SCHEMA,
   type TimelineScriptFormat,
 } from '@barocss/cad-model/chat/timelineScript';
+import { cadCommandRegistry } from '@barocss/cad-model/commands/commandRegistry';
+import {
+  COMMAND_SCRIPT_SCHEMA,
+  exportDocumentToCommandScript,
+  runCommandScript,
+} from '@barocss/cad-model/commands/commandScript';
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
@@ -50,6 +56,12 @@ Usage:
 
   barocss-cad replay-script <script.json|script.js|-> [-o <out.bcad>] [--doc <base.bcad>] [--step <out.step>] [--stl <out.stl>] [--check] [--dry-run]
       Replay a deterministic JSON timeline script or JS build script headlessly with Safe Save validation.
+
+  barocss-cad run-script <command-script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--dry-run]
+      Execute a declarative JSON Command Script (schemaVersion: 1) through the unified CadCommandRegistry with atomic rollback.
+
+  barocss-cad export-command-script <file.bcad> [--out <path>] [--name <title>] [--step <out.step>]
+      Reverse-export a parametric .bcad timeline into a reproducible JSON Command Script (schemaVersion: 1).
 
   barocss-cad commands [--schemas] [--group <name>] [--id <id>] [--out <path>]
       Emit machine-readable JSON Schemas for modeling, assembly, inspection, and MCP commands.
@@ -730,6 +742,156 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
     writeErr(`Unknown plugin subcommand "${action}". Expected init, verify, or dev.`);
     return 2;
+  }
+
+async function handleCommandScriptRun(argv: readonly string[]): Promise<number> {
+  const inputArg = firstPositional(argv, new Set(['-o', '--out', '--doc']));
+  if (!inputArg) {
+    writeErr('Usage: barocss-cad run-script <command-script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--dry-run]');
+    return 2;
+  }
+  let rawText: string;
+  if (inputArg === '-') {
+    rawText = readFileSync(0, 'utf8');
+  } else {
+    const absPath = resolve(inputArg);
+    if (!existsSync(absPath)) {
+      writeOut({ ok: false, refusal: { code: 'FILE_NOT_FOUND', message: `Command script not found: ${absPath}` } });
+      return 1;
+    }
+    rawText = readFileSync(absPath, 'utf8');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    writeOut({ ok: false, refusal: toCliRefusal(err, 'INVALID_JSON') });
+    return 1;
+  }
+
+  let initialDoc: StudioDoc = emptyDoc();
+  const basePath = getFlagValue(argv, ['--doc']);
+  if (basePath) {
+    const loaded = await loadBcadDocument(basePath);
+    if (!loaded.ok) {
+      writeOut({ ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    initialDoc = loaded.doc;
+  }
+
+  const dryRun = argv.includes('--dry-run');
+  const result = runCommandScript(parsed, {
+    initialDoc,
+    registry: cadCommandRegistry,
+    dryRun,
+  });
+
+  if (!result.ok) {
+    writeOut({
+      ok: false,
+      dryRun: result.dryRun,
+      rolledBack: result.rolledBack,
+      failedStepIndex: result.failedStepIndex,
+      failedCommandId: result.failedCommandId,
+      refusal: result.refusal,
+      steps: result.steps,
+    });
+    return 1;
+  }
+
+  const wrote: string[] = [];
+  if (!dryRun) {
+    try {
+      for (const art of result.artifacts) {
+        if (art.out) {
+          if (art.text !== undefined) {
+            wrote.push(writeAtomicBytes(art.out, art.text).path);
+          } else if (art.bytesBase64 !== undefined) {
+            wrote.push(writeAtomicBytes(art.out, Buffer.from(art.bytesBase64, 'base64')).path);
+          }
+        }
+      }
+      const outBcad = getFlagValue(argv, ['-o', '--out']);
+      if (outBcad) {
+        wrote.push((await saveBcadDocumentSafe(outBcad, result.doc)).path);
+      }
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'EXPORT_ERROR') });
+      return 1;
+    }
+  }
+
+  writeOut({
+    ok: true,
+    dryRun: result.dryRun,
+    totalSteps: result.totalSteps,
+    completedSteps: result.completedSteps,
+    revisionBefore: result.revisionBefore,
+    revisionAfter: result.revisionAfter,
+    digest: digestOf(result.doc),
+    bodyCount: result.bodyCount,
+    volumeMm3: result.volumeMm3,
+    wrote,
+    steps: result.steps.map(s => ({
+      stepIndex: s.stepIndex,
+      id: s.id,
+      ...(s.label ? { label: s.label } : {}),
+      ok: s.ok,
+      historyDelta: s.historyDelta,
+      addedFeatureIds: s.addedFeatureIds,
+      bodyCount: s.bodyCount,
+      volumeMm3: s.volumeMm3,
+      ...(s.receipt ? { receipt: s.receipt } : {}),
+      warnings: s.warnings,
+    })),
+  });
+  return 0;
+}
+
+async function handleExportCommandScript(argv: readonly string[]): Promise<number> {
+  const filePath = firstPositional(argv, new Set(['-o', '--out', '--name', '--step']));
+  if (!filePath) {
+    writeErr('Usage: barocss-cad export-command-script <file.bcad> [--out <path>] [--name <title>] [--step <out.step>]');
+    return 2;
+  }
+  const loaded = await loadBcadDocument(filePath);
+  if (!loaded.ok) {
+    writeOut({ ok: false, refusal: loaded.refusal });
+    return 1;
+  }
+  const name = getFlagValue(argv, ['--name']);
+  const stepOut = getFlagValue(argv, ['--step']);
+  const exported = exportDocumentToCommandScript(loaded.doc, {
+    ...(name ? { name } : {}),
+    ...(stepOut ? { includeExportStep: { name: name ?? 'part', out: stepOut } } : {}),
+  });
+  const text = `${JSON.stringify(exported.script, null, 2)}\n`;
+  const outPath = getFlagValue(argv, ['-o', '--out']);
+  let savedPath: string | null = null;
+  if (outPath) {
+    savedPath = writeAtomicBytes(outPath, text).path;
+  }
+  writeOut({
+    ok: true,
+    schema: COMMAND_SCRIPT_SCHEMA,
+    schemaVersion: exported.script.schemaVersion,
+    commandCount: exported.script.commands.length,
+    unsupportedNodes: exported.unsupportedNodes,
+    warnings: exported.warnings,
+    out: savedPath,
+    script: exported.script,
+  });
+  return 0;
+}
+
+  if (sub === 'run-script') {
+    return handleCommandScriptRun(rest);
+  }
+
+  if (sub === 'export-command-script') {
+    return handleExportCommandScript(rest);
   }
 
   if (sub === 'run' || sub === 'replay-script') {

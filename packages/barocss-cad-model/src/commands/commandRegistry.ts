@@ -1,0 +1,1586 @@
+/**
+ * Unified Command Registry — "Everything is a Command" (`barocss/cad#3604`).
+ *
+ * Single source of truth for CAD command IDs, JSON Schema 2020-12 parameter definitions,
+ * strict parameter validation with Levenshtein typo suggestions (`operaton → operation`,
+ * `raduis → radius`), execution handlers, and deterministic reference documentation generation.
+ *
+ * Studio UI actions, MCP tools, CLI subcommands (`run-script`), and JSON command scripts
+ * all invoke the exact same registered handlers through `cadCommandRegistry`.
+ */
+import { meshConvert } from '@barocss/cad';
+import {
+  executeDeleteFaceHealAction,
+  executeInverseEditAction,
+  executePromoteAction,
+  type PromoteActionInput,
+} from '../app/vefbAgentActions';
+import { withNode } from '../doc/graph';
+import { featureId } from '../doc/ids';
+import type {
+  BodyRef,
+  DocPlane,
+  ModelNode,
+  SketchNode,
+  StudioDoc,
+  SweepCurvePath,
+} from '../doc/types';
+import { emptyDoc } from '../engine/doc';
+import {
+  evaluateDoc,
+  exportStudioStep,
+  stlFor,
+  type BodyResult,
+} from '../engine/evaluate';
+import { isRefusal } from '../engine/refusal';
+import { revisionOf } from '../util/revision';
+
+export type CadCommandSideEffects = 'none' | 'doc' | 'io';
+
+export type CadCommandCategory =
+  | 'document'
+  | 'sketch'
+  | 'solid'
+  | 'modify'
+  | 'direct'
+  | 'carve'
+  | 'mesh'
+  | 'export';
+
+export interface CadCommandJsonSchemaProperty {
+  readonly type: string | readonly string[];
+  readonly description?: string;
+  readonly enum?: readonly unknown[];
+  readonly items?: Readonly<Record<string, unknown>>;
+  readonly properties?: Readonly<Record<string, CadCommandJsonSchemaProperty>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties?: boolean;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly exclusiveMinimum?: number;
+  readonly minItems?: number;
+  readonly maxItems?: number;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly default?: unknown;
+}
+
+export interface CadCommandJsonSchema {
+  readonly type: 'object';
+  readonly properties: Readonly<Record<string, CadCommandJsonSchemaProperty>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties: false;
+}
+
+export interface CadCommandValidationIssue {
+  readonly kind: 'unknown-param' | 'missing-required' | 'type-mismatch' | 'enum-mismatch' | 'range-error';
+  readonly key: string;
+  readonly message: string;
+  readonly suggestion?: string;
+}
+
+export interface CadCommandValidationResult {
+  readonly ok: boolean;
+  readonly issues: readonly CadCommandValidationIssue[];
+  readonly warnings: readonly string[];
+}
+
+export interface CadCommandRefusal {
+  readonly code: string;
+  readonly message: string;
+  readonly details?: Readonly<Record<string, unknown>>;
+}
+
+export interface CadCommandArtifact {
+  readonly format: 'step' | 'stl';
+  readonly out?: string;
+  readonly text?: string;
+  readonly bytesBase64?: string;
+  readonly bytes: number;
+  readonly sha256?: string;
+  readonly name?: string;
+}
+
+export interface CadCommandContext {
+  readonly doc: StudioDoc;
+  readonly onArtifact?: (artifact: CadCommandArtifact) => void;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+export type CadCommandExecutionResult =
+  | {
+      readonly ok: true;
+      readonly commandId: string;
+      readonly doc: StudioDoc;
+      readonly historyDelta: number;
+      readonly addedNodeIndices: readonly number[];
+      readonly addedFeatureIds: readonly string[];
+      readonly bodyCount: number;
+      readonly volumeMm3: number | null;
+      readonly revisionBefore: string;
+      readonly revisionAfter: string;
+      readonly artifact?: CadCommandArtifact;
+      readonly receipt?: Readonly<Record<string, unknown>>;
+      readonly warnings: readonly string[];
+    }
+  | {
+      readonly ok: false;
+      readonly commandId: string;
+      readonly doc: StudioDoc;
+      readonly refusal: CadCommandRefusal;
+      readonly warnings: readonly string[];
+    };
+
+export interface CadCommandDefinition {
+  readonly id: string;
+  readonly category: CadCommandCategory;
+  readonly description: string;
+  readonly sideEffects: CadCommandSideEffects;
+  readonly inputSchema: CadCommandJsonSchema;
+  readonly execute: (
+    ctx: CadCommandContext,
+    params: Readonly<Record<string, unknown>>,
+  ) => CadCommandExecutionResult;
+}
+
+export interface CadCommandMetadata {
+  readonly id: string;
+  readonly category: CadCommandCategory;
+  readonly description: string;
+  readonly sideEffects: CadCommandSideEffects;
+  readonly inputSchema: CadCommandJsonSchema;
+}
+
+const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
+const EMPTY_INDICES: readonly number[] = Object.freeze([]);
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+
+function round6(x: number): number {
+  const r = Math.round(x * 1e6) / 1e6;
+  return Object.is(r, -0) ? 0 : r;
+}
+
+function totalSolidVolume(bodies: readonly BodyResult[]): number | null {
+  let sum = 0;
+  let found = false;
+  for (const b of bodies) {
+    if (typeof b.volume === 'number' && Number.isFinite(b.volume)) {
+      sum += b.volume;
+      found = true;
+    }
+  }
+  return found ? round6(sum) : null;
+}
+
+function toRefusal(err: unknown, fallbackCode: string): CadCommandRefusal {
+  if (isRefusal(err)) {
+    return {
+      code: err.code,
+      message: err.message,
+      ...(err.details ? { details: err.details as Readonly<Record<string, unknown>> } : {}),
+    };
+  }
+  if (err && typeof err === 'object') {
+    const rec = err as { code?: unknown; diagnosticCode?: unknown; message?: unknown; summary?: unknown; details?: unknown };
+    const message = typeof rec.message === 'string'
+      ? rec.message
+      : typeof rec.summary === 'string'
+        ? rec.summary
+        : String(err);
+    const code = typeof rec.diagnosticCode === 'string' && rec.diagnosticCode.length > 0
+      ? rec.diagnosticCode
+      : typeof rec.code === 'string' && rec.code.length > 0
+        ? rec.code
+        : fallbackCode;
+    return {
+      code,
+      message,
+      ...(rec.details && typeof rec.details === 'object'
+        ? { details: rec.details as Readonly<Record<string, unknown>> }
+        : {}),
+    };
+  }
+  return { code: fallbackCode, message: String(err) };
+}
+
+/** Compute Levenshtein edit distance for parameter & command typo suggestions. */
+export function commandLevenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  let prev = Array.from({ length: n + 1 }, (_, i) => i);
+  let curr = new Array<number>(n + 1);
+  for (let i = 1; i <= m; i++) {
+    curr[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= n; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n];
+}
+
+/** Suggest the closest known key for a misspelled parameter or command ID, or `null` if none is close. */
+export function suggestClosestIdentifier(
+  unknownKey: string,
+  candidates: readonly string[],
+): string | null {
+  if (candidates.length === 0) return null;
+  const lower = unknownKey.toLowerCase();
+  const maxDist = Math.max(2, Math.min(4, Math.floor(unknownKey.length / 2) + 1));
+  let best: string | null = null;
+  let bestDist = Infinity;
+  for (const candidate of candidates) {
+    const cLower = candidate.toLowerCase();
+    if (cLower === lower) return candidate;
+    const dist = commandLevenshteinDistance(lower, cLower);
+    if (dist < bestDist && dist <= maxDist) {
+      bestDist = dist;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function matchesSchemaType(value: unknown, expected: string): boolean {
+  switch (expected) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return typeof value === 'object' && value !== null && !Array.isArray(value);
+    case 'null':
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+/** Validate command parameters strictly against a command's JSON Schema, emitting typo suggestions. */
+export function validateCommandParams(
+  commandId: string,
+  schema: CadCommandJsonSchema,
+  rawParams: unknown,
+): CadCommandValidationResult {
+  if (
+    rawParams !== undefined &&
+    (typeof rawParams !== 'object' || rawParams === null || Array.isArray(rawParams))
+  ) {
+    const issue: CadCommandValidationIssue = {
+      kind: 'type-mismatch',
+      key: '$root',
+      message: `Command "${commandId}" params must be a JSON object.`,
+    };
+    return Object.freeze({ ok: false, issues: Object.freeze([issue]), warnings: Object.freeze([issue.message]) });
+  }
+
+  const params = (rawParams ?? {}) as Record<string, unknown>;
+  const validKeys = Object.keys(schema.properties);
+  const validSet = new Set(validKeys);
+  const issues: CadCommandValidationIssue[] = [];
+
+  // 1. Unknown / misspelled parameters (`additionalProperties: false`)
+  for (const key of Object.keys(params)) {
+    if (params[key] === undefined) continue;
+    if (validSet.has(key)) continue;
+    const suggestion = suggestClosestIdentifier(key, validKeys);
+    issues.push({
+      kind: 'unknown-param',
+      key,
+      ...(suggestion ? { suggestion } : {}),
+      message: suggestion
+        ? `Unknown parameter "${key}" for command "${commandId}". Did you mean "${suggestion}"?`
+        : `Unknown parameter "${key}" for command "${commandId}". Valid parameters: ${validKeys.join(', ') || '(none)'}.`,
+    });
+  }
+
+  // 2. Required parameters
+  for (const reqKey of schema.required ?? []) {
+    if (!(reqKey in params) || params[reqKey] === undefined) {
+      issues.push({
+        kind: 'missing-required',
+        key: reqKey,
+        message: `Missing required parameter "${reqKey}" for command "${commandId}".`,
+      });
+    }
+  }
+
+  // 3. Property-level type / enum / numeric & length bounds
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined) continue;
+    const prop = schema.properties[key];
+    if (!prop) continue;
+
+    const types = Array.isArray(prop.type) ? prop.type : [prop.type];
+    if (!types.some(t => matchesSchemaType(val, t))) {
+      issues.push({
+        kind: 'type-mismatch',
+        key,
+        message: `Parameter "${key}" for command "${commandId}" must be of type ${types.join(' | ')}.`,
+      });
+      continue;
+    }
+
+    if (Array.isArray(prop.enum) && !prop.enum.includes(val)) {
+      const strEnums = prop.enum.filter((v): v is string => typeof v === 'string');
+      const suggestion = typeof val === 'string' ? suggestClosestIdentifier(val, strEnums) : null;
+      issues.push({
+        kind: 'enum-mismatch',
+        key,
+        ...(suggestion ? { suggestion } : {}),
+        message: suggestion
+          ? `Invalid value "${String(val)}" for "${key}" in command "${commandId}". Did you mean "${suggestion}"?`
+          : `Invalid value "${String(val)}" for "${key}" in command "${commandId}". Allowed: ${prop.enum.map(String).join(', ')}.`,
+      });
+    }
+
+    if (typeof val === 'number') {
+      if (typeof prop.minimum === 'number' && val < prop.minimum) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" must be >= ${prop.minimum} (got ${val}).`,
+        });
+      }
+      if (typeof prop.exclusiveMinimum === 'number' && val <= prop.exclusiveMinimum) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" must be > ${prop.exclusiveMinimum} (got ${val}).`,
+        });
+      }
+      if (typeof prop.maximum === 'number' && val > prop.maximum) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" must be <= ${prop.maximum} (got ${val}).`,
+        });
+      }
+    }
+
+    if (typeof val === 'string') {
+      if (typeof prop.minLength === 'number' && val.length < prop.minLength) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" length must be >= ${prop.minLength}.`,
+        });
+      }
+      if (typeof prop.maxLength === 'number' && val.length > prop.maxLength) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" length must be <= ${prop.maxLength}.`,
+        });
+      }
+    }
+
+    if (Array.isArray(val)) {
+      if (typeof prop.minItems === 'number' && val.length < prop.minItems) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" must contain at least ${prop.minItems} item(s).`,
+        });
+      }
+      if (typeof prop.maxItems === 'number' && val.length > prop.maxItems) {
+        issues.push({
+          kind: 'range-error',
+          key,
+          message: `Parameter "${key}" must contain at most ${prop.maxItems} item(s).`,
+        });
+      }
+    }
+  }
+
+  return Object.freeze({
+    ok: issues.length === 0,
+    issues: Object.freeze(issues),
+    warnings: Object.freeze(issues.map(i => i.message)),
+  });
+}
+
+/**
+ * Single-source-of-truth command registry (`#3604`).
+ */
+export class CadCommandRegistry {
+  private readonly commands = new Map<string, CadCommandDefinition>();
+
+  register(def: CadCommandDefinition, options?: { readonly replace?: boolean }): () => void {
+    const id = def.id.trim();
+    if (!id) throw new RangeError('CadCommandRegistry.register: command id must be non-empty.');
+    if (this.commands.has(id) && !options?.replace) {
+      throw new RangeError(`CadCommandRegistry.register: command "${id}" is already registered.`);
+    }
+    const frozen: CadCommandDefinition = Object.freeze({ ...def, id });
+    this.commands.set(id, frozen);
+    return () => {
+      if (this.commands.get(id) === frozen) {
+        this.commands.delete(id);
+      }
+    };
+  }
+
+  get(id: string): CadCommandDefinition | undefined {
+    return this.commands.get(id);
+  }
+
+  has(id: string): boolean {
+    return this.commands.has(id);
+  }
+
+  list(): readonly CadCommandMetadata[] {
+    return [...this.commands.values()]
+      .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id, category, description, sideEffects, inputSchema }) =>
+        Object.freeze({ id, category, description, sideEffects, inputSchema }),
+      );
+  }
+
+  listByCategory(category: CadCommandCategory): readonly CadCommandMetadata[] {
+    return this.list().filter(c => c.category === category);
+  }
+
+  validateParams(commandId: string, params: unknown): CadCommandValidationResult {
+    const cmd = this.commands.get(commandId);
+    if (!cmd) {
+      const suggestion = suggestClosestIdentifier(commandId, [...this.commands.keys()]);
+      const message = suggestion
+        ? `Unknown command "${commandId}". Did you mean "${suggestion}"?`
+        : `Unknown command "${commandId}".`;
+      const issue: CadCommandValidationIssue = {
+        kind: 'unknown-param',
+        key: '$command',
+        message,
+        ...(suggestion ? { suggestion } : {}),
+      };
+      return Object.freeze({
+        ok: false,
+        issues: Object.freeze([issue]),
+        warnings: Object.freeze([message]),
+      });
+    }
+    return validateCommandParams(commandId, cmd.inputSchema, params);
+  }
+
+  execute(
+    ctx: CadCommandContext,
+    commandId: string,
+    rawParams: unknown = {},
+  ): CadCommandExecutionResult {
+    const cmd = this.commands.get(commandId);
+    if (!cmd) {
+      const suggestion = suggestClosestIdentifier(commandId, [...this.commands.keys()]);
+      return {
+        ok: false,
+        commandId,
+        doc: ctx.doc,
+        refusal: {
+          code: 'UNKNOWN_COMMAND',
+          message: suggestion
+            ? `Unknown command "${commandId}". Did you mean "${suggestion}"?`
+            : `Unknown command "${commandId}".`,
+          details: { commandId, ...(suggestion ? { suggestion } : {}) },
+        },
+        warnings: EMPTY_WARNINGS,
+      };
+    }
+
+    const validation = validateCommandParams(commandId, cmd.inputSchema, rawParams);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        commandId,
+        doc: ctx.doc,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: validation.warnings.join(' '),
+          details: { commandId, issues: validation.issues },
+        },
+        warnings: EMPTY_WARNINGS,
+      };
+    }
+
+    const params = (rawParams ?? {}) as Readonly<Record<string, unknown>>;
+    try {
+      const result = cmd.execute(ctx, params);
+      if (result.ok && result.artifact && ctx.onArtifact) {
+        ctx.onArtifact(result.artifact);
+      }
+      return result;
+    } catch (err) {
+      return {
+        ok: false,
+        commandId,
+        doc: ctx.doc,
+        refusal: toRefusal(err, 'COMMAND_EXECUTION_FAILED'),
+        warnings: EMPTY_WARNINGS,
+      };
+    }
+  }
+
+  toJsonSchemaCatalog(): readonly CadCommandMetadata[] {
+    return this.list();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Internal Execution Helpers for Built-In Core Commands
+// ---------------------------------------------------------------------------
+
+function resolvePlaneParam(raw: unknown): DocPlane | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw === 'string') {
+    switch (raw.toLowerCase()) {
+      case 'xy':
+      case 'top':
+        return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+      case 'xz':
+      case 'front':
+        return { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+      case 'yz':
+      case 'side':
+      case 'right':
+        return { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
+      default:
+        return undefined;
+    }
+  }
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+    const p = raw as { origin?: unknown; normal?: unknown; xAxis?: unknown };
+    if (
+      Array.isArray(p.origin) && p.origin.length === 3 &&
+      Array.isArray(p.normal) && p.normal.length === 3 &&
+      Array.isArray(p.xAxis) && p.xAxis.length === 3
+    ) {
+      return {
+        origin: [Number(p.origin[0]), Number(p.origin[1]), Number(p.origin[2])],
+        normal: [Number(p.normal[0]), Number(p.normal[1]), Number(p.normal[2])],
+        xAxis: [Number(p.xAxis[0]), Number(p.xAxis[1]), Number(p.xAxis[2])],
+      };
+    }
+  }
+  return undefined;
+}
+
+function lastSolidBodyRef(doc: StudioDoc, targetNode?: unknown): BodyRef | null {
+  if (typeof targetNode === 'number' && Number.isInteger(targetNode) && targetNode >= 0 && targetNode < doc.nodes.length) {
+    return { node: targetNode, side: 'solid' };
+  }
+  const ev = evaluateDoc(doc, 0, 8, false);
+  if (!ev.ok || ev.bodies.length === 0) return null;
+  const solid = [...ev.bodies].reverse().find(b => b.ref?.side === 'solid') ?? ev.bodies[ev.bodies.length - 1];
+  return solid?.ref ?? null;
+}
+
+function finalizeDocMutation(
+  commandId: string,
+  prevDoc: StudioDoc,
+  nextDoc: StudioDoc,
+  receipt?: Readonly<Record<string, unknown>>,
+  warnings: readonly string[] = EMPTY_WARNINGS,
+): CadCommandExecutionResult {
+  const ev = evaluateDoc(nextDoc, 0, 8, false);
+  if (!ev.ok) {
+    return {
+      ok: false,
+      commandId,
+      doc: prevDoc,
+      refusal: toRefusal(ev.error, 'EVAL_FAILED'),
+      warnings: EMPTY_WARNINGS,
+    };
+  }
+  const addedNodeIndices: number[] = [];
+  const addedFeatureIds: string[] = [];
+  for (let i = prevDoc.nodes.length; i < nextDoc.nodes.length; i++) {
+    addedNodeIndices.push(i);
+    addedFeatureIds.push(featureId(nextDoc.nodes, i));
+  }
+  return {
+    ok: true,
+    commandId,
+    doc: nextDoc,
+    historyDelta: nextDoc.nodes.length - prevDoc.nodes.length,
+    addedNodeIndices,
+    addedFeatureIds,
+    bodyCount: ev.bodies.length,
+    volumeMm3: totalSolidVolume(ev.bodies),
+    revisionBefore: revisionOf(prevDoc),
+    revisionAfter: revisionOf(nextDoc),
+    ...(receipt ? { receipt } : {}),
+    warnings,
+  };
+}
+
+function resolveSketchIndex(doc: StudioDoc, raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    if (raw >= 0 && raw < doc.nodes.length && doc.nodes[raw].kind === 'sketch') return raw;
+    return null;
+  }
+  // Default to most recently added sketch
+  for (let i = doc.nodes.length - 1; i >= 0; i--) {
+    if (doc.nodes[i].kind === 'sketch') return i;
+  }
+  return null;
+}
+
+function applyBooleanOperation(
+  prevDoc: StudioDoc,
+  docWithTool: StudioDoc,
+  toolIndex: number,
+  operation: unknown,
+  targetNode: unknown,
+): StudioDoc | CadCommandRefusal {
+  if (!operation || operation === 'new') return docWithTool;
+  const parentRef = lastSolidBodyRef(prevDoc, targetNode);
+  if (!parentRef) {
+    return {
+      code: 'NO_BODY',
+      message: `Operation "${String(operation)}" requires an existing solid target body.`,
+    };
+  }
+  const toolRef: BodyRef = { node: toolIndex, side: 'solid' };
+  if (operation === 'union') {
+    return withNode(docWithTool, { kind: 'union', left: parentRef, right: toolRef });
+  }
+  if (operation === 'difference') {
+    return withNode(docWithTool, { kind: 'difference', parent: parentRef, tool: toolRef });
+  }
+  if (operation === 'intersect') {
+    return withNode(docWithTool, { kind: 'intersect', left: parentRef, right: toolRef });
+  }
+  return docWithTool;
+}
+
+function fnv1aHex(bytes: Uint8Array): string {
+  // Deterministic non-cryptographic digest fallback (browser/edge-safe, zero node:crypto import).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 ^= bytes[i];
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= bytes[i] ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+// ---------------------------------------------------------------------------
+// Register Default Built-In Command Set
+// ---------------------------------------------------------------------------
+
+/** Registers the full core CAD command set into a `CadCommandRegistry` instance. */
+export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
+  // 1. doc.new
+  registry.register({
+    id: 'doc.new',
+    category: 'document',
+    description: 'Create or reset an empty parametric CAD document.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        units: { type: 'string', enum: ['mm'], description: 'Length units (default "mm").' },
+        parameters: { type: 'object', description: 'Optional initial named numeric parameter map.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const next = emptyDoc();
+      if (params.parameters && typeof params.parameters === 'object' && !Array.isArray(params.parameters)) {
+        for (const [k, v] of Object.entries(params.parameters as Record<string, unknown>)) {
+          if (typeof v !== 'number' || !Number.isFinite(v)) {
+            return {
+              ok: false,
+              commandId: 'doc.new',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: `Parameter "${k}" must be a finite number.` },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          next.parameters[k] = v;
+        }
+      }
+      return {
+        ok: true,
+        commandId: 'doc.new',
+        doc: next,
+        historyDelta: next.nodes.length - ctx.doc.nodes.length,
+        addedNodeIndices: EMPTY_INDICES,
+        addedFeatureIds: EMPTY_IDS,
+        bodyCount: 0,
+        volumeMm3: null,
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(next),
+        warnings: EMPTY_WARNINGS,
+      };
+    },
+  });
+
+  // 2. doc.set_parameter
+  registry.register({
+    id: 'doc.set_parameter',
+    category: 'document',
+    description: 'Create or update a named numeric parameter in the active document.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', minLength: 1, description: 'Parameter identifier.' },
+        value: { type: 'number', description: 'Finite numeric parameter value.' },
+      },
+      required: ['name', 'value'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const name = (params.name as string).trim();
+      const value = params.value as number;
+      const nextDoc: StudioDoc = {
+        ...ctx.doc,
+        parameters: { ...ctx.doc.parameters, [name]: value },
+      };
+      return finalizeDocMutation('doc.set_parameter', ctx.doc, nextDoc, {
+        name,
+        previousValue: ctx.doc.parameters[name] ?? null,
+        value,
+      });
+    },
+  });
+
+  // 3. sketch.rectangle
+  registry.register({
+    id: 'sketch.rectangle',
+    category: 'sketch',
+    description: 'Create a 2D rectangular sketch profile on XY/XZ/YZ or an explicit plane.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        min: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Lower-left corner [u, v] in mm.' },
+        max: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Upper-right corner [u, v] in mm.' },
+        plane: { type: ['string', 'object'], description: 'Named plane ("xy"|"xz"|"yz"|"top"|"front"|"side") or {origin, normal, xAxis}.' },
+      },
+      required: ['min', 'max'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const min = params.min as [number, number];
+      const max = params.max as [number, number];
+      if (!(max[0] > min[0] && max[1] > min[1])) {
+        return {
+          ok: false,
+          commandId: 'sketch.rectangle',
+          doc: ctx.doc,
+          refusal: { code: 'VALUE', message: 'sketch.rectangle requires max[0] > min[0] and max[1] > min[1].' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const plane = resolvePlaneParam(params.plane);
+      const node: SketchNode = {
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [min[0], min[1]],
+        max: [max[0], max[1]],
+        ...(plane ? { plane } : {}),
+      };
+      const nextDoc = withNode(ctx.doc, node);
+      return finalizeDocMutation('sketch.rectangle', ctx.doc, nextDoc);
+    },
+  });
+
+  // 4. sketch.circle
+  registry.register({
+    id: 'sketch.circle',
+    category: 'sketch',
+    description: 'Create a 2D circular sketch profile on XY/XZ/YZ or an explicit plane.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        center: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Center [u, v] in mm.' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: 'Circle radius in mm.' },
+        plane: { type: ['string', 'object'], description: 'Named plane or explicit {origin, normal, xAxis}.' },
+      },
+      required: ['center', 'radius'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const center = params.center as [number, number];
+      const radius = params.radius as number;
+      const plane = resolvePlaneParam(params.plane);
+      const node: SketchNode = {
+        kind: 'sketch',
+        profile: 'circle',
+        center: [center[0], center[1]],
+        radius,
+        ...(plane ? { plane } : {}),
+      };
+      const nextDoc = withNode(ctx.doc, node);
+      return finalizeDocMutation('sketch.circle', ctx.doc, nextDoc);
+    },
+  });
+
+  // 5. sketch.polygon
+  registry.register({
+    id: 'sketch.polygon',
+    category: 'sketch',
+    description: 'Create a closed 2D polygonal sketch profile.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        points: { type: 'array', minItems: 3, items: { type: 'array' }, description: 'Ordered 2D vertices [[u, v], ...].' },
+        plane: { type: ['string', 'object'], description: 'Named plane or explicit {origin, normal, xAxis}.' },
+      },
+      required: ['points'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const rawPoints = params.points as Array<[number, number]>;
+      const points: [number, number][] = [];
+      for (const pt of rawPoints) {
+        if (!Array.isArray(pt) || pt.length !== 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+          return {
+            ok: false,
+            commandId: 'sketch.polygon',
+            doc: ctx.doc,
+            refusal: { code: 'VALUE', message: 'sketch.polygon points must be finite [u, v] pairs.' },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+        points.push([pt[0], pt[1]]);
+      }
+      const plane = resolvePlaneParam(params.plane);
+      const node: SketchNode = {
+        kind: 'sketch',
+        profile: 'polygon',
+        points,
+        ...(plane ? { plane } : {}),
+      };
+      const nextDoc = withNode(ctx.doc, node);
+      return finalizeDocMutation('sketch.polygon', ctx.doc, nextDoc);
+    },
+  });
+
+  // 6. extrude
+  registry.register({
+    id: 'extrude',
+    category: 'solid',
+    description: 'Extrude a closed 2D sketch into a solid body with optional boolean operation.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'integer', minimum: 0, description: 'Sketch node index (defaults to latest sketch).' },
+        height: { type: 'number', exclusiveMinimum: 0, description: 'Extrusion distance in mm.' },
+        operation: { type: 'string', enum: ['new', 'union', 'difference', 'intersect'], description: 'Boolean operation with target body (default "new").' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index for boolean operations.' },
+        symmetric: { type: 'boolean', description: 'Extrude symmetrically on both sides of the sketch plane.' },
+        flip: { type: 'boolean', description: 'Flip extrusion direction along -normal.' },
+        draft: { type: 'number', description: 'Optional draft angle in degrees.' },
+      },
+      required: ['height'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const sketchIndex = resolveSketchIndex(ctx.doc, params.sketch);
+      if (sketchIndex === null) {
+        return {
+          ok: false,
+          commandId: 'extrude',
+          doc: ctx.doc,
+          refusal: { code: 'NO_SKETCH', message: 'extrude requires a valid sketch node index.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const toolIndex = ctx.doc.nodes.length;
+      const extNode = {
+        kind: 'extrude',
+        sketch: sketchIndex,
+        height: params.height as number,
+        ...(params.symmetric === true ? { symmetric: true } : {}),
+        ...(params.flip === true ? { flip: true } : {}),
+        ...(typeof params.draft === 'number' ? { draft: params.draft } : {}),
+      } as Extract<ModelNode, { kind: 'extrude' }>;
+      const withExt = withNode(ctx.doc, extNode);
+      const combined = applyBooleanOperation(ctx.doc, withExt, toolIndex, params.operation, params.targetNode);
+      if ('code' in combined) {
+        return { ok: false, commandId: 'extrude', doc: ctx.doc, refusal: combined, warnings: EMPTY_WARNINGS };
+      }
+      return finalizeDocMutation('extrude', ctx.doc, combined);
+    },
+  });
+
+  // 7. revolve
+  registry.register({
+    id: 'revolve',
+    category: 'solid',
+    description: 'Revolve a closed 2D sketch around an axis in sketch space.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'integer', minimum: 0, description: 'Sketch node index (defaults to latest sketch).' },
+        axis: { type: 'string', enum: ['x', 'y'], description: 'Sketch axis ("x" | "y", default "y").' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, description: 'Revolve sweep angle in degrees (default 360).' },
+        origin: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Optional 2D axis origin [u, v] in mm.' },
+        operation: { type: 'string', enum: ['new', 'union', 'difference', 'intersect'], description: 'Boolean operation with target body (default "new").' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const sketchIndex = resolveSketchIndex(ctx.doc, params.sketch);
+      if (sketchIndex === null) {
+        return {
+          ok: false,
+          commandId: 'revolve',
+          doc: ctx.doc,
+          refusal: { code: 'NO_SKETCH', message: 'revolve requires a valid sketch node index.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const toolIndex = ctx.doc.nodes.length;
+      const revNode: Extract<ModelNode, { kind: 'revolve' }> = {
+        kind: 'revolve',
+        sketch: sketchIndex,
+        axis: (params.axis === 'x' ? 'x' : 'y'),
+        angle: typeof params.angle === 'number' ? params.angle : 360,
+        ...(Array.isArray(params.origin)
+          ? { origin: [Number(params.origin[0]), Number(params.origin[1])] as [number, number] }
+          : {}),
+      };
+      const withRev = withNode(ctx.doc, revNode);
+      const combined = applyBooleanOperation(ctx.doc, withRev, toolIndex, params.operation, params.targetNode);
+      if ('code' in combined) {
+        return { ok: false, commandId: 'revolve', doc: ctx.doc, refusal: combined, warnings: EMPTY_WARNINGS };
+      }
+      return finalizeDocMutation('revolve', ctx.doc, combined);
+    },
+  });
+
+  // 8. sweep
+  registry.register({
+    id: 'sweep',
+    category: 'solid',
+    description: 'Sweep a closed 2D profile sketch along a NURBS curve path (`sweep-curve`).',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'integer', minimum: 0, description: 'Profile sketch node index.' },
+        path: { type: 'object', description: 'NURBS path `{ degree, knots, controlPoints, weights }`.' },
+        name: { type: 'string', description: 'Optional path label.' },
+        mode: { type: 'string', enum: ['exact', 'exact-straight'], description: 'Exact sweep mode.' },
+      },
+      required: ['sketch', 'path'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const sketchIndex = resolveSketchIndex(ctx.doc, params.sketch);
+      if (sketchIndex === null) {
+        return {
+          ok: false,
+          commandId: 'sweep',
+          doc: ctx.doc,
+          refusal: { code: 'NO_SKETCH', message: 'sweep requires a valid profile sketch node index.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const nextDoc = withNode(ctx.doc, {
+        kind: 'sweep-curve',
+        sketch: sketchIndex,
+        name: typeof params.name === 'string' && params.name.trim() ? params.name.trim() : 'sweep-path',
+        path: params.path as SweepCurvePath,
+        ...(params.mode === 'exact' || params.mode === 'exact-straight' ? { mode: params.mode } : {}),
+      });
+      return finalizeDocMutation('sweep', ctx.doc, nextDoc);
+    },
+  });
+
+  // 9. carve
+  registry.register({
+    id: 'carve',
+    category: 'carve',
+    description: 'Carve 2–3 directional silhouette sketches into one watertight B-Rep solid.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        viewSketches: { type: 'array', items: { type: 'integer' }, minItems: 2, description: 'Existing 2–3 sketch node indices.' },
+        views: { type: 'array', items: { type: 'object' }, minItems: 2, description: 'Inline 2–3 silhouette view specifications.' },
+        autoAlignCenters: { type: 'boolean', description: 'Auto-align silhouette view centers along shared axes.' },
+        extrusionMarginMM: { type: 'number', exclusiveMinimum: 0, description: 'Symmetric extrusion margin in mm.' },
+        softFilletRadius: { type: 'number', exclusiveMinimum: 0, description: 'Optional Soft Carve ridge fillet radius in mm.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const receipt = executePromoteAction(ctx.doc, {
+        mode: 'silhouettes-to-carve',
+        ...(Array.isArray(params.viewSketches) ? { viewSketches: params.viewSketches as number[] } : {}),
+        ...(Array.isArray(params.views) ? { views: params.views as PromoteActionInput['views'] } : {}),
+        ...(params.autoAlignCenters === true ? { autoAlignCenters: true } : {}),
+        ...(typeof params.extrusionMarginMM === 'number' ? { extrusionMarginMM: params.extrusionMarginMM } : {}),
+        ...(typeof params.softFilletRadius === 'number' ? { softFilletRadius: params.softFilletRadius } : {}),
+      });
+      if (!receipt.ok) {
+        return {
+          ok: false,
+          commandId: 'carve',
+          doc: ctx.doc,
+          refusal: receipt.refusal ?? { code: 'CARVE_FAILED', message: 'Carve failed.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      return {
+        ok: true,
+        commandId: 'carve',
+        doc: receipt.doc,
+        historyDelta: receipt.historyDelta,
+        addedNodeIndices: receipt.addedNodeIndices,
+        addedFeatureIds: receipt.addedFeatureIds,
+        bodyCount: receipt.bodyCount,
+        volumeMm3: receipt.volumeAfterMm3,
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(receipt.doc),
+        receipt: { mode: receipt.mode, details: receipt.details },
+        warnings: receipt.warnings,
+      };
+    },
+  });
+
+  // 10. fillet
+  registry.register({
+    id: 'fillet',
+    category: 'modify',
+    description: 'Apply a constant-radius edge fillet to one or more solid edges.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        edges: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Target edge names (e.g. ["n1.side0|n1.top"]).' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: 'Fillet radius in mm.' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
+        overflow: { type: 'string', enum: ['auto', 'none'], description: 'Overflow rollover behavior.' },
+      },
+      required: ['edges', 'radius'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const parent = lastSolidBodyRef(ctx.doc, params.targetNode);
+      if (!parent) {
+        return {
+          ok: false,
+          commandId: 'fillet',
+          doc: ctx.doc,
+          refusal: { code: 'NO_BODY', message: 'fillet requires an existing solid body.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const nextDoc = withNode(ctx.doc, {
+        kind: 'fillet',
+        parent,
+        edges: [...(params.edges as string[])],
+        radius: params.radius as number,
+        ...(params.overflow === 'auto' || params.overflow === 'none' ? { overflow: params.overflow } : {}),
+      });
+      return finalizeDocMutation('fillet', ctx.doc, nextDoc);
+    },
+  });
+
+  // 11. chamfer
+  registry.register({
+    id: 'chamfer',
+    category: 'modify',
+    description: 'Apply an edge chamfer to one or more solid edges.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        edges: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Target edge names.' },
+        distance: { type: 'number', exclusiveMinimum: 0, description: 'Primary chamfer setback in mm.' },
+        distance2: { type: 'number', exclusiveMinimum: 0, description: 'Optional second asymmetric setback in mm.' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 89.9, description: 'Optional chamfer angle in degrees.' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
+        overflow: { type: 'string', enum: ['auto', 'none'], description: 'Overflow handling mode.' },
+      },
+      required: ['edges', 'distance'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const parent = lastSolidBodyRef(ctx.doc, params.targetNode);
+      if (!parent) {
+        return {
+          ok: false,
+          commandId: 'chamfer',
+          doc: ctx.doc,
+          refusal: { code: 'NO_BODY', message: 'chamfer requires an existing solid body.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const nextDoc = withNode(ctx.doc, {
+        kind: 'chamfer',
+        parent,
+        edges: [...(params.edges as string[])],
+        distance: params.distance as number,
+        ...(typeof params.distance2 === 'number' ? { distance2: params.distance2 } : {}),
+        ...(typeof params.angle === 'number' ? { angle: params.angle } : {}),
+        ...(params.overflow === 'auto' || params.overflow === 'none' ? { overflow: params.overflow } : {}),
+      });
+      return finalizeDocMutation('chamfer', ctx.doc, nextDoc);
+    },
+  });
+
+  // 12. hole
+  registry.register({
+    id: 'hole',
+    category: 'modify',
+    description: 'Cut a through or blind circular hole into an existing solid body.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        center: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Hole center [a, b] in mm.' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: 'Hole radius in mm.' },
+        depth: { type: 'number', exclusiveMinimum: 0, description: 'Optional blind depth in mm (omit for through hole).' },
+        axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'Hole axis (default "z").' },
+        side: { type: 'string', enum: ['min', 'max'], description: 'Entry side along axis (default "max").' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
+      },
+      required: ['center', 'radius'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const parent = lastSolidBodyRef(ctx.doc, params.targetNode);
+      if (!parent) {
+        return {
+          ok: false,
+          commandId: 'hole',
+          doc: ctx.doc,
+          refusal: { code: 'NO_BODY', message: 'hole requires an existing solid body.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const center = params.center as [number, number];
+      const nextDoc = withNode(ctx.doc, {
+        kind: 'hole',
+        parent,
+        center: [center[0], center[1]],
+        radius: params.radius as number,
+        ...(typeof params.depth === 'number' ? { depth: params.depth } : {}),
+        ...(params.axis === 'x' || params.axis === 'y' || params.axis === 'z' ? { axis: params.axis } : {}),
+        ...(params.side === 'min' || params.side === 'max' ? { side: params.side } : {}),
+      });
+      return finalizeDocMutation('hole', ctx.doc, nextDoc);
+    },
+  });
+
+  // 13. boolean
+  registry.register({
+    id: 'boolean',
+    category: 'modify',
+    description: 'Combine two solid bodies via union, difference, or intersect.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        operation: { type: 'string', enum: ['union', 'difference', 'intersect'], description: 'Boolean operation.' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Target/left solid node index.' },
+        toolNode: { type: 'integer', minimum: 0, description: 'Tool/right solid node index.' },
+        keepTool: { type: 'boolean', description: 'Preserve tool body after difference/intersect.' },
+      },
+      required: ['operation', 'targetNode', 'toolNode'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const left: BodyRef = { node: params.targetNode as number, side: 'solid' };
+      const right: BodyRef = { node: params.toolNode as number, side: 'solid' };
+      const op = params.operation as 'union' | 'difference' | 'intersect';
+      const nextDoc = op === 'union'
+        ? withNode(ctx.doc, { kind: 'union', left, right })
+        : op === 'intersect'
+          ? withNode(ctx.doc, { kind: 'intersect', left, right, ...(params.keepTool === true ? { keepTool: true } : {}) })
+          : withNode(ctx.doc, { kind: 'difference', parent: left, tool: right, ...(params.keepTool === true ? { keepTool: true } : {}) });
+      return finalizeDocMutation('boolean', ctx.doc, nextDoc);
+    },
+  });
+
+  // 14. promote (delegates directly to #3594 executePromoteAction)
+  registry.register({
+    id: 'promote',
+    category: 'direct',
+    description: 'Promote V-E-F-B entities: edge-to-pipe, face-to-extrude, face-to-revolve, or silhouettes-to-carve.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['edge-to-pipe', 'face-to-extrude', 'face-to-revolve', 'silhouettes-to-carve'], description: 'Promotion mode.' },
+        edge: { type: 'string', description: 'Source edge name (edge-to-pipe).' },
+        face: { type: 'string', description: 'Source planar face name (face-to-extrude, face-to-revolve).' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: 'Pipe radius in mm.' },
+        distance: { type: 'number', description: 'Extrude distance in mm.' },
+        symmetric: { type: 'boolean', description: 'Symmetric extrude.' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, description: 'Revolve angle in degrees.' },
+        axis: { type: 'string', enum: ['x', 'y'], description: 'Sketch revolve axis.' },
+        axisOrigin: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Explicit 2D revolve axis origin.' },
+        axisOffsetMm: { type: 'number', minimum: 0, description: 'Auto-axis outward offset in mm.' },
+        booleanOp: { type: 'string', enum: ['new', 'union', 'difference'], description: 'Optional boolean with parent solid.' },
+        viewSketches: { type: 'array', items: { type: 'integer' }, minItems: 2, description: 'Existing sketch indices for carve.' },
+        views: { type: 'array', items: { type: 'object' }, minItems: 2, description: 'Inline silhouette views for carve.' },
+        autoAlignCenters: { type: 'boolean', description: 'Auto-align silhouette centers.' },
+        softFilletRadius: { type: 'number', exclusiveMinimum: 0, description: 'Soft carve ridge fillet radius.' },
+        dryRun: { type: 'boolean', description: 'Preview diff without mutating document.' },
+      },
+      required: ['mode'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const receipt = executePromoteAction(ctx.doc, params as unknown as PromoteActionInput);
+      if (!receipt.ok) {
+        return {
+          ok: false,
+          commandId: 'promote',
+          doc: ctx.doc,
+          refusal: receipt.refusal ?? { code: 'PROMOTE_FAILED', message: 'Promote failed.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const { doc: nextDoc, ...publicReceipt } = receipt;
+      return {
+        ok: true,
+        commandId: 'promote',
+        doc: nextDoc,
+        historyDelta: receipt.historyDelta,
+        addedNodeIndices: receipt.addedNodeIndices,
+        addedFeatureIds: receipt.addedFeatureIds,
+        bodyCount: receipt.bodyCount,
+        volumeMm3: receipt.volumeAfterMm3,
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(nextDoc),
+        receipt: publicReceipt,
+        warnings: receipt.warnings,
+      };
+    },
+  });
+
+  // 15. inverse_edit (delegates directly to #3594 executeInverseEditAction)
+  registry.register({
+    id: 'inverse_edit',
+    category: 'direct',
+    description: 'Direct-to-parametric inverse/reverse edit via InverseEditResolver (Class 1/2/3).',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        face: { type: 'string', description: 'Target face name.' },
+        edge: { type: 'string', description: 'Target edge name.' },
+        delta: { type: 'number', description: 'Signed outward delta (mm or deg).' },
+        value: { type: 'number', description: 'Absolute target value.' },
+        unit: { type: 'string', enum: ['mm', 'deg'], description: 'Optional unit override.' },
+        includeDirectAlternative: { type: 'boolean', description: 'Emit Class 2 multi-candidate alternatives.' },
+        candidateId: { type: 'string', description: 'Explicit Class 2 candidate id.' },
+        dryRun: { type: 'boolean', description: 'Preview receipt & diff without mutating document.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const receipt = executeInverseEditAction(ctx.doc, params);
+      if (!receipt.ok) {
+        return {
+          ok: false,
+          commandId: 'inverse_edit',
+          doc: ctx.doc,
+          refusal: receipt.refusal ?? { code: 'INVERSE_EDIT_FAILED', message: 'Inverse edit failed.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const { doc: nextDoc, ...publicReceipt } = receipt;
+      return {
+        ok: true,
+        commandId: 'inverse_edit',
+        doc: nextDoc,
+        historyDelta: receipt.historyDelta,
+        addedNodeIndices: receipt.diff?.addedNodes.map(n => n.index) ?? EMPTY_INDICES,
+        addedFeatureIds: receipt.diff?.addedNodes.map(n => n.id) ?? EMPTY_IDS,
+        bodyCount: receipt.bodyCount,
+        volumeMm3: receipt.volumeAfterMm3,
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(nextDoc),
+        receipt: publicReceipt,
+        warnings: receipt.warnings,
+      };
+    },
+  });
+
+  // 16. delete_face_heal (delegates directly to #3594 + #3619 executeDeleteFaceHealAction)
+  registry.register({
+    id: 'delete_face_heal',
+    category: 'direct',
+    description: 'Remove solid faces and analytically heal surrounding faces via deleteFacesAndHeal.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        faces: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'One or more face names to delete and heal.' },
+        expandCoaxial: { type: 'boolean', description: 'Automatically expand cylindrical face selection to coaxial twins.' },
+        dryRun: { type: 'boolean', description: 'Preview receipt & diff without mutating document.' },
+      },
+      required: ['faces'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const receipt = executeDeleteFaceHealAction(ctx.doc, {
+        faces: params.faces as string[],
+        ...(typeof params.expandCoaxial === 'boolean' ? { expandCoaxial: params.expandCoaxial } : {}),
+        ...(params.dryRun === true ? { dryRun: true } : {}),
+      });
+      if (!receipt.ok) {
+        return {
+          ok: false,
+          commandId: 'delete_face_heal',
+          doc: ctx.doc,
+          refusal: receipt.refusal ?? { code: 'DELETE_FACE_HEAL_FAILED', message: 'Delete face heal failed.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const { doc: nextDoc, ...publicReceipt } = receipt;
+      return {
+        ok: true,
+        commandId: 'delete_face_heal',
+        doc: nextDoc,
+        historyDelta: receipt.historyDelta,
+        addedNodeIndices: receipt.addedNodeIndex !== null ? [receipt.addedNodeIndex] : EMPTY_INDICES,
+        addedFeatureIds: receipt.addedFeatureId !== null ? [receipt.addedFeatureId] : EMPTY_IDS,
+        bodyCount: receipt.bodyCount,
+        volumeMm3: receipt.volumeAfterMm3,
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(nextDoc),
+        receipt: publicReceipt,
+        warnings: receipt.warnings,
+      };
+    },
+  });
+
+  // 17. mesh.convert (delegates directly to #3608 meshConvert)
+  registry.register({
+    id: 'mesh.convert',
+    category: 'mesh',
+    description: 'Convert a watertight triangle mesh into an analytic B-Rep base-feature solid.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        positions: { type: 'array', items: { type: 'number' }, minItems: 9, description: 'Flat vertex xyz array (length multiple of 3).' },
+        indices: { type: 'array', items: { type: 'integer' }, minItems: 12, description: 'Flat triangle index array (length multiple of 3).' },
+        name: { type: 'string', description: 'Optional base-feature name.' },
+        planarAngleDeg: { type: 'number', exclusiveMinimum: 0, maximum: 90, description: 'Planar face segmentation angle threshold in degrees.' },
+        smoothAngleDeg: { type: 'number', exclusiveMinimum: 0, maximum: 90, description: 'Smooth analytic segmentation angle threshold in degrees.' },
+      },
+      required: ['positions', 'indices'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const positions = new Float32Array(params.positions as number[]);
+      const indices = new Uint32Array(params.indices as number[]);
+      const report = meshConvert(
+        { positions, indices },
+        {
+          ...(typeof params.planarAngleDeg === 'number' ? { planarAngleDeg: params.planarAngleDeg } : {}),
+          ...(typeof params.smoothAngleDeg === 'number' ? { smoothAngleDeg: params.smoothAngleDeg } : {}),
+        },
+      );
+      if (!report.ok || !report.brep) {
+        return {
+          ok: false,
+          commandId: 'mesh.convert',
+          doc: ctx.doc,
+          refusal: toRefusal(report.diagnostic ?? 'mesh.convert failed.', 'MESH_CONVERT_FAILED'),
+          warnings: report.warnings,
+        };
+      }
+      const nextDoc = withNode(ctx.doc, {
+        kind: 'base-feature',
+        name: typeof params.name === 'string' && params.name.trim() ? params.name.trim() : 'converted-mesh',
+        brep: report.brep,
+        units: 'mm',
+      });
+      return finalizeDocMutation(
+        'mesh.convert',
+        ctx.doc,
+        nextDoc,
+        {
+          recognizedFaces: report.recognizedFaces,
+          unrecognizedTriangleCount: report.unrecognizedTriangleCount,
+          volumeMeshMm3: report.volumeMeshMm3,
+          volumeBrepMm3: report.volumeBrepMm3,
+          volumeRelError: report.volumeRelError,
+          maxFitResidualMm: report.maxFitResidualMm,
+        },
+        report.warnings,
+      );
+    },
+  });
+
+  // 18. export.step
+  registry.register({
+    id: 'export.step',
+    category: 'export',
+    description: 'Export the active document solid(s) to deterministic ISO 10303-21 STEP.',
+    sideEffects: 'io',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'STEP product name (default "part").' },
+        schema: { type: 'string', enum: ['ap214', 'ap242'], description: 'STEP schema (default "ap214").' },
+        out: { type: 'string', description: 'Optional destination file path for CLI/MCP script runners.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const name = typeof params.name === 'string' && params.name.trim() ? params.name.trim() : 'part';
+      const schema = params.schema === 'ap242' ? 'AP242' : 'AP214';
+      const step = exportStudioStep(ctx.doc, {
+        name,
+        schema,
+        timestamp: '1970-01-01T00:00:00',
+      });
+      const bytes = new TextEncoder().encode(step.text);
+      const artifact: CadCommandArtifact = {
+        format: 'step',
+        ...(typeof params.out === 'string' && params.out.trim() ? { out: params.out.trim() } : {}),
+        text: step.text,
+        bytes: bytes.byteLength,
+        sha256: fnv1aHex(bytes),
+        name,
+      };
+      const ev = evaluateDoc(ctx.doc, 0, 8, false);
+      const bodies = ev.ok ? ev.bodies : [];
+      return {
+        ok: true,
+        commandId: 'export.step',
+        doc: ctx.doc,
+        historyDelta: 0,
+        addedNodeIndices: EMPTY_INDICES,
+        addedFeatureIds: EMPTY_IDS,
+        bodyCount: bodies.length,
+        volumeMm3: totalSolidVolume(bodies),
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(ctx.doc),
+        artifact,
+        receipt: {
+          format: 'step',
+          name,
+          schema,
+          bytes: artifact.bytes,
+          ...(artifact.out ? { out: artifact.out } : {}),
+          ...(step.omitted ? { omitted: step.omitted } : {}),
+        },
+        warnings: step.omitted ?? EMPTY_WARNINGS,
+      };
+    },
+  });
+
+  // 19. export.stl
+  registry.register({
+    id: 'export.stl',
+    category: 'export',
+    description: 'Export the active solid body to STL mesh bytes.',
+    sideEffects: 'io',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bodyKey: { type: 'string', description: 'Optional body key (defaults to last solid body).' },
+        format: { type: 'string', enum: ['binary', 'ascii'], description: 'STL format (default "binary").' },
+        out: { type: 'string', description: 'Optional destination file path for CLI/MCP script runners.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const ev = evaluateDoc(ctx.doc, 0, 8, false);
+      if (!ev.ok || ev.bodies.length === 0) {
+        return {
+          ok: false,
+          commandId: 'export.stl',
+          doc: ctx.doc,
+          refusal: { code: 'NO_BODY', message: 'export.stl requires at least one evaluated solid body.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const key = typeof params.bodyKey === 'string' && params.bodyKey.trim()
+        ? params.bodyKey.trim()
+        : ev.bodies[ev.bodies.length - 1].key;
+      const bytes = stlFor(ctx.doc, key, {
+        format: params.format === 'ascii' ? 'ascii-named-faces' : 'binary',
+      });
+      if (!bytes) {
+        return {
+          ok: false,
+          commandId: 'export.stl',
+          doc: ctx.doc,
+          refusal: { code: 'EXPORT_STL_FAILED', message: `export.stl: could not tessellate body "${key}".` },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const artifact: CadCommandArtifact = {
+        format: 'stl',
+        ...(typeof params.out === 'string' && params.out.trim() ? { out: params.out.trim() } : {}),
+        bytesBase64: encodeBase64(bytes),
+        bytes: bytes.byteLength,
+        sha256: fnv1aHex(bytes),
+        name: key,
+      };
+      return {
+        ok: true,
+        commandId: 'export.stl',
+        doc: ctx.doc,
+        historyDelta: 0,
+        addedNodeIndices: EMPTY_INDICES,
+        addedFeatureIds: EMPTY_IDS,
+        bodyCount: ev.bodies.length,
+        volumeMm3: totalSolidVolume(ev.bodies),
+        revisionBefore: revisionOf(ctx.doc),
+        revisionAfter: revisionOf(ctx.doc),
+        artifact,
+        receipt: {
+          format: 'stl',
+          bodyKey: key,
+          bytes: artifact.bytes,
+          ...(artifact.out ? { out: artifact.out } : {}),
+        },
+        warnings: EMPTY_WARNINGS,
+      };
+    },
+  });
+}
+
+/** Create a fresh `CadCommandRegistry` preloaded with all built-in CAD commands. */
+export function createDefaultCadCommandRegistry(): CadCommandRegistry {
+  const reg = new CadCommandRegistry();
+  registerBuiltInCadCommands(reg);
+  return reg;
+}
+
+/** Shared singleton `CadCommandRegistry` used across Studio UI, MCP, CLI, and JSON scripts. */
+export const cadCommandRegistry: CadCommandRegistry = createDefaultCadCommandRegistry();
