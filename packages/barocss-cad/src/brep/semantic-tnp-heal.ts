@@ -54,6 +54,8 @@ export interface SemanticTnpHealOptions {
   readonly autoAcceptConfidence?: number;
   readonly reviewConfidence?: number;
   readonly minMargin?: number;
+  /** Minimum positional `centroidProximity` (0..1) required for `'auto-healed'` or `'exact-match'` (#3600, default: 0.40). */
+  readonly minAutoAcceptProximity?: number;
   readonly maxCandidates?: number;
   readonly scaleMM?: number;
   /** Maximum angular tilt (degrees) treated as compatible orientation (default: 15°). */
@@ -62,11 +64,12 @@ export interface SemanticTnpHealOptions {
   readonly coaxialSeamEquivalence?: boolean;
 }
 
-/** Calibrated TopoKey v2 semantic TNP healing thresholds (#3576). */
+/** Calibrated TopoKey v2 semantic TNP healing thresholds (#3576, #3600). */
 export const TOPOKEY_V2_HEAL_DEFAULTS = Object.freeze({
   autoAcceptConfidence: 0.72,
   reviewConfidence: 0.50,
   minMargin: 0.04,
+  minAutoAcceptProximity: 0.40,
   maxTiltDeg: 15,
   coaxialSeamEquivalence: true,
 });
@@ -690,19 +693,21 @@ export function healSemanticSignatureAgainstCandidates(
   const autoAcceptConfidence = options.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
   const reviewConfidence = options.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
   const minMargin = options.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
+  const minAutoAcceptProximity = options.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
   const maxCandidates = options.maxCandidates ?? 3;
   const maxTiltDeg = options.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
   const coaxialEquiv = options.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
   const scaleMM = options.scaleMM ?? 10.0;
   const originalRef = signature.entityName ?? signature.entityId;
 
-  // 1. Check exact ID/name match first
+  // 1. Check exact ID/name match first, guarded by both auto-accept score and positional proximity (#3600)
+  // so a reused ID/name on a distant sibling face/edge cannot silently pass as an exact match.
   for (let i = 0; i < candidateSignatures.length; i++) {
     const candSig = candidateSignatures[i];
     if (candSig.kind !== signature.kind) continue;
     if (candSig.entityId === signature.entityId || (signature.entityName && candSig.entityName === signature.entityName)) {
       const scored = scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg);
-      if (scored.score >= reviewConfidence) {
+      if (scored.score >= autoAcceptConfidence && scored.breakdown.centroidProximity >= minAutoAcceptProximity) {
         const diagnostic = buildHealingDiagnostic(
           originalRef,
           signature.kind,
@@ -767,10 +772,13 @@ export function healSemanticSignatureAgainstCandidates(
   }
 
   const confidence = best ? best.score : 0;
-  const margin = best ? (competitor ? best.score - competitor.score : best.score) : 0;
+  // Never fabricate a positive margin from `best.score` when only a single non-coaxial candidate exists (#3600):
+  // without a competing candidate to separate against, geometric fallback defaults to `needs-review`.
+  const margin = best && competitor ? best.score - competitor.score : 0;
+  const hasPositionalSupport = best !== null && best.breakdown.centroidProximity >= minAutoAcceptProximity;
 
   let status: SemanticTnpHealStatus = 'unrecoverable';
-  if (best && confidence >= autoAcceptConfidence && margin >= minMargin) {
+  if (best && competitor && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
     status = 'auto-healed';
   } else if (best && confidence >= reviewConfidence) {
     status = 'needs-review';
