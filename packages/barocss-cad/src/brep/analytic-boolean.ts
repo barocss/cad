@@ -559,7 +559,7 @@ function cached(g: (x: number) => XY): CurveEval2 {
   return fn;
 }
 /** A 2D segment of a face's domain as a 3D curve. */
-function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
+function curve3Of(f: { surf: Surf }, g: CurveSegment2, tol = 1e-6): Curve3 {
   const s = f.surf;
   if (g.kind === 'curve') { const src = g.src as ((t: number) => P3) | undefined, curve = (g as { srcCurve?: Curve }).srcCurve; return { kind: 'param', at: src ?? (x => to3(f, g.f(x))), t0: g.t0, t1: g.t1, ...(src && (g as { exact?: boolean }).exact ? { exact: true } : {}), ...(src && curve ? { src: curve } : {}) }; }
   if (s.kind === 'nurbs') { const seg = g; return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 }; }
@@ -572,9 +572,11 @@ function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
     return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 };
   }
   const du = Math.abs(g.b[0] - g.a[0]), dv = Math.abs(g.b[1] - g.a[1]);
-  const minor = Math.min(du, dv), major = Math.max(du, dv);
-  // A genuinely oblique/helical line segment in cylinder (U, V) stays an exact parametric helix on the wall.
-  if (minor > Math.max(1e-3, 1e-4 * s.r) && minor > 1e-3 * major) {
+  const minor = Math.min(du, dv);
+  // Any oblique/helical cylinder (U, V) line segment whose minor delta exceeds modeling tolerance stays
+  // an exact parametric helix on the cylinder wall instead of collapsing to a constant-Z arc or constant-U line.
+  const collapseTol = Math.max(tol, 1e-9 * s.r);
+  if (minor > collapseTol) {
     const seg = g;
     return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 };
   }
@@ -1182,7 +1184,7 @@ const contactCuts = new WeakMap<GFace, Set<unknown>>();
 /** Whether one of f's boundary edges lies on g's surface. */
 function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
   for (const ring of regionRings(f.region)) for (const seg of ring) {
-    const k = curve3Of(f, seg);
+    const k = curve3Of(f, seg, tol);
     if (AT_QUARTERS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) return true;
   }
   return false;
@@ -1232,7 +1234,7 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     // (As the edges are: made exact arcs, neighbouring pieces' ends would move apart by their fit. An edge shared by
     // two contact faces — the fillet and its wall — is one cut: two copies of a curve would cross all along it.)
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const k = curve3Of(f, seg), key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
+      const k = curve3Of(f, seg, tol), key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
       if (key && seen.has(key)) continue;
       const finite = k.kind === 'param' && k.src ? g.finiteContacts?.get(k.src) : undefined;
       if (finite && k.kind === 'param') {
@@ -1297,7 +1299,7 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         addCut(march && (A.kind === 'plane' || B.kind === 'plane') ? snapEnds(fa, fb, at, a, b, tols) : { kind: 'param', at, t0: a, t1: b });
       }
   };
-  const same = (g: GFace, into: GFace) => { for (const ring of regionRings(g.region)) for (const seg of ring) into.cuts.push(curve2(into, curve3Of(g, seg), tol)); };
+  const same = (g: GFace, into: GFace) => { for (const ring of regionRings(g.region)) for (const seg of ring) into.cuts.push(curve2(into, curve3Of(g, seg, tol), tol)); };
   const A = fa.surf, B = fb.surf;
   // General surfaces (and degenerate cylinder pairs): march the intersection over both faces' domain
   // boxes, then clip as any curve.
@@ -1351,7 +1353,7 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       if (coincident) {
         for (const [g, into] of [[fb, fa], [fa, fb]] as const) for (const ring of regionRings(g.region)) for (const seg of ring) {
           // (A boundary only partly on it, or along that face's own boundary, adds nothing.)
-          const k = curve3Of(g, seg);
+          const k = curve3Of(g, seg, tol);
           if (!AT_TENTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
           if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
           into.cuts.push(curve2(into, k, tol));
@@ -1363,7 +1365,7 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     // intersection as it is: a cut of the other face; the march then skips seeds on it.
     const along: Curve3[] = [];
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) if (f.surf.kind === 'nurbs') for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const k = exactly(curve3Of(f, seg), tol);
+      const k = exactly(curve3Of(f, seg, tol), tol);
       if (AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) { g.cuts.push(curve2(g, k, tol)); along.push(k); }
     }
     const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || len(sub(x, startOf(k))) <= r || len(sub(x, endOf(k))) <= r);
@@ -1551,7 +1553,7 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
       const revList = rev?.patch ? [rev] : null;
       for (const ring of regionRings(g.region)) for (const seg of ring) {
-        const k = exactly(curve3Of(g, seg), tol);
+        const k = exactly(curve3Of(g, seg, tol), tol);
         if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
           if (into.surf.kind === 'cylinder') {
             const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
@@ -1954,7 +1956,7 @@ function snapEnds(fa: GFace, fb: GFace, at: (t: number) => P3, t0: number, t1: n
   for (const t of [t0, t1]) {
     const x = at(t); let best: P3 | null = null, bd = reach;
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const c = edgeCrossing(curve3Of(f, seg), g, x, reach, tol), d = c ? len(sub(c, x)) : Infinity;
+      const c = edgeCrossing(curve3Of(f, seg, tol), g, x, reach, tol), d = c ? len(sub(c, x)) : Infinity;
       if (c && d <= bd) { best = c; bd = d; }
     }
     moves.push(best ? sub(best, x) : ZERO3);
@@ -3301,7 +3303,7 @@ function checkPolylineSelfCrossings(f: GFace, polys: readonly (readonly XY[])[],
 function checkCuts(f: GFace, cuts: readonly SourcedCut[], tols: BooleanTolerances, what: string): void {
   const region = f.region, rings = [region.outer, ...region.holes], tol = tols.baseTol, eps = tols.curveSnapTol;
   for (const c of cuts) {
-    const k = curve3Of(f, c.seg);
+    const k = curve3Of(f, c.seg, tol);
     if (len(sub(startOf(k), endOf(k))) > eps) for (const u of [0, 1]) {
       const p = segAtAny(c.seg, u);
       if (locateInRegion(p, region, eps) === 'boundary') {
@@ -3351,7 +3353,7 @@ function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols
     for (let pi = 0; pi < pieces.length; pi++) {
       const p = pieces[pi];
       for (const ring of regionRings(p.region)) for (const g of ring) {
-        const k = curve3Of(p.face, g);
+        const k = curve3Of(p.face, g, tols.baseTol);
         for (let si = 0; si < seams.length; si++) {
           const sk = seams[si];
           if (!NEAR_ENDS_3.every(u => nearestOn(sk, pointOf(k, u)).d <= tols.curveSnapTol)) continue;
@@ -3586,7 +3588,7 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
   }
   // Rings in the host domain, made counter-clockwise (material left) for the union.
   const flipped = first.out < 0, orient = (r: CurveSegment2[]) => flipped ? [...r].reverse().map(segReverse) : r;
-  const ringsOf = group.map(p => regionRings(p.region).map(r => orient(r.map(g => curve2(host, curve3Of(p.face, g), tol)))));
+  const ringsOf = group.map(p => regionRings(p.region).map(r => orient(r.map(g => curve2(host, curve3Of(p.face, g, tol), tol)))));
   // (The pieces' rings as `curveFaceRegions` made them: where it joined a cut's loose end, a few tolerances short of a
   // segment, a ring is closed to within that. The union closes them so, or drops the piece: L4 fuzz 20261026 #112, D252,
   // a wall's piece inside the other copy's cavity, its ring 6.7e-6 open. A piece alone goes through it too.)
@@ -4209,7 +4211,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const point = (k: Curve3) => [0.25, 0.5, 0.75, 1].every(u => len(sub(pointOf(k, u), startOf(k))) <= tol);
   // (A piece of an input edge's own curve stays that curve: no fit, D90.)
   const fitTol = edgeFitTolerance ?? edgeFitTol;
-  const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
+  const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
   // (A frozen face's input records, its loops outer first.)
   const recordsOf = new Map<Brep, { edges: Map<string, Brep['edges'][number]>; vertices: Map<string, Brep['vertices'][number]>; loops: Map<string, Brep['loops'][number]>; coedges: Map<string, Brep['coedges'][number]> }>();
   const records = (b: Brep) => { let r = recordsOf.get(b); if (!r) { r = { edges: new Map(b.edges.map(e => [e.id, e])), vertices: new Map(b.vertices.map(v => [v.id, v])), loops: new Map(b.loops.map(l => [l.id, l])), coedges: new Map(b.coedges.map(c => [c.id, c])) }; recordsOf.set(b, r); } return r; };
