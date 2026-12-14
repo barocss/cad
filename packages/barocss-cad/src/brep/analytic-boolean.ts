@@ -2082,6 +2082,18 @@ function buildFaceBvh(faces: readonly GFace[]): Bvh3 {
  */
 function selfTouch(result: Brep, x: P3, n: P3, tols: BooleanTolerances): boolean {
   const tol = tols.baseTol, faces = facesOf(result, 0, tol), body = new Map(result.shells.map(s => [s.id, s.body])), step = tols.broadPhasePadTol;
+  // An input touch point eliminated by the Boolean (strictly inside or strictly outside the result,
+  // e.g. a hollow pipe inner bore engulfed by a solid sweep in union, or a tangent rim removed by
+  // difference) is not on the result's boundary and cannot be a boundary self-touch (#3878).
+  const touchTol = tols.marchEndSnapTol;
+  const onResultBoundary = faces.some(f => {
+    if (x[0] < f.min[0] - touchTol || x[0] > f.max[0] + touchTol
+      || x[1] < f.min[1] - touchTol || x[1] > f.max[1] + touchTol
+      || x[2] < f.min[2] - touchTol || x[2] > f.max[2] + touchTol) return false;
+    if (offSurface(f, x, touchTol) > touchTol) return false;
+    return locateInRegion(to2(f, x), f.region, touchTol) !== 'out';
+  });
+  if (!onResultBoundary) return false;
   const of = result.faces.map(f => body.get(f.shell)), bodies = [...new Set(of)];
   const bodyEntries = bodies.map(bd => { const fs = faces.filter((_, k) => of[k] === bd); return { bd, fs, bvh: buildFaceBvh(fs) }; });
   const touchAt = (x: P3, shifted = false): boolean | null => {
@@ -3077,7 +3089,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
     }
   }
-  if (!checkBrep(result, { strict: true }).valid || openByBody(result)) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
+  if (!checkBrep(result, { strict: true }).valid || openByBody(result)) {
+    const microRetry = tryTightenedMicroGapRetry();
+    if (microRetry) return microRetry;
+    return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
+  }
   return touchChecked(result, touchedAt);
 }
 /**
