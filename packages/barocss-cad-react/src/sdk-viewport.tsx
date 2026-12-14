@@ -339,6 +339,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
 
   const handleRetry = React.useCallback(() => {
     setInitError(null);
+    setHlrFallbackFailed(false);
     hasFittedRef.current = false;
     setRetryCount(c => c + 1);
   }, []);
@@ -533,8 +534,40 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
     }
   }, []);
 
-  const show2DHlrFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
-  const show2DSvgMeshFallback = Boolean(initError && fallbackTo2D && !snapshot && resolvedMeshes && !errorFallback);
+  const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
+  const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
+
+  const [hlrFallbackFailed, setHlrFallbackFailed] = React.useState(false);
+  React.useEffect(() => {
+    setHlrFallbackFailed(false);
+  }, [snapshot, fallbackView, fallbackW, fallbackH]);
+
+  const handleHlrFallbackError = React.useCallback(() => {
+    setHlrFallbackFailed(true);
+  }, []);
+
+  const canTry2DHlrFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
+  const show2DHlrFallback = Boolean(canTry2DHlrFallback && !hlrFallbackFailed);
+  const canTry2DSvgMeshFallback = Boolean(
+    initError && fallbackTo2D && !show2DHlrFallback && resolvedMeshes && !errorFallback,
+  );
+
+  const fallbackMeshSvg = React.useMemo<string | null>(() => {
+    if (!canTry2DSvgMeshFallback || !resolvedMeshes) return null;
+    try {
+      const svg = renderDisplayMeshesSvg(resolvedMeshes, {
+        width: fallbackW,
+        height: fallbackH,
+        mmToSceneUnit,
+        background: [bg0, bg1, bg2],
+      });
+      return typeof svg === 'string' && svg.trim().length > 0 ? svg : null;
+    } catch {
+      return null;
+    }
+  }, [canTry2DSvgMeshFallback, resolvedMeshes, fallbackW, fallbackH, mmToSceneUnit, bg0, bg1, bg2]);
+
+  const show2DSvgMeshFallback = Boolean(canTry2DSvgMeshFallback && fallbackMeshSvg);
   const show2DFallback = show2DHlrFallback || show2DSvgMeshFallback;
   const status: CadViewportStatus = initError
     ? (show2DFallback ? 'fallback-2d' : 'error')
@@ -557,23 +590,6 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
     backgroundColor: rgbToCss([bg0, bg1, bg2]),
     ...style,
   };
-
-  const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
-  const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
-
-  const fallbackMeshSvg = React.useMemo<string | null>(() => {
-    if (!show2DSvgMeshFallback || !resolvedMeshes) return null;
-    try {
-      return renderDisplayMeshesSvg(resolvedMeshes, {
-        width: fallbackW,
-        height: fallbackH,
-        mmToSceneUnit,
-        background: [bg0, bg1, bg2],
-      });
-    } catch {
-      return null;
-    }
-  }, [show2DSvgMeshFallback, resolvedMeshes, fallbackW, fallbackH, mmToSceneUnit, bg0, bg1, bg2]);
 
   let errorNode: React.ReactNode = null;
   if (initError && !show2DFallback) {
@@ -617,6 +633,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
             hiddenLines
             width={fallbackW}
             height={fallbackH}
+            onError={handleHlrFallbackError}
           />
           <div style={FALLBACK_BADGE_STYLE}>
             <span>2D preview · WebGPU unavailable</span>

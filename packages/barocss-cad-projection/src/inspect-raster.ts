@@ -255,6 +255,16 @@ export function rasterShadedDepthTriangle(
   }
 }
 
+const CLIP_PLANE_EPS = 1e-9;
+
+function clipPlaneParam(da: number, db: number): number {
+  const denom = da - db;
+  if (!Number.isFinite(denom) || Math.abs(denom) <= 1e-30) return 0;
+  const t = da / denom;
+  if (!Number.isFinite(t)) return 0;
+  return t <= 0 ? 0 : t >= 1 ? 1 : t;
+}
+
 export function clipTriangleByPlane(
   p0: readonly [number, number, number],
   p1: readonly [number, number, number],
@@ -262,8 +272,17 @@ export function clipTriangleByPlane(
   nx: number, ny: number, nz: number, offset: number,
 ): [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]][] {
   const pts = [p0, p1, p2];
-  const d = pts.map(p => p[0] * nx + p[1] * ny + p[2] * nz - offset);
-  const inside = d.map(v => v <= 1e-9);
+  const d = [
+    p0[0] * nx + p0[1] * ny + p0[2] * nz - offset,
+    p1[0] * nx + p1[1] * ny + p1[2] * nz - offset,
+    p2[0] * nx + p2[1] * ny + p2[2] * nz - offset,
+  ];
+  if (!Number.isFinite(d[0]) || !Number.isFinite(d[1]) || !Number.isFinite(d[2])) return [];
+  // Keep triangles lying entirely inside or coplanar within CLIP_PLANE_EPS.
+  if (d[0] <= CLIP_PLANE_EPS && d[1] <= CLIP_PLANE_EPS && d[2] <= CLIP_PLANE_EPS) return [[p0, p1, p2]];
+  // For triangles that leave the kept half-space, classify strictly against d <= 0 so every
+  // crossing edge satisfies da <= 0 < db (or vice versa) and t = da / (da - db) stays in [0, 1].
+  const inside = [d[0] <= 0, d[1] <= 0, d[2] <= 0];
   const count = (inside[0] ? 1 : 0) + (inside[1] ? 1 : 0) + (inside[2] ? 1 : 0);
   if (count === 0) return [];
   if (count === 3) return [[p0, p1, p2]];
@@ -274,7 +293,7 @@ export function clipTriangleByPlane(
     const inA = inside[i], inB = inside[j];
     if (inA) poly.push([a[0], a[1], a[2]]);
     if (inA !== inB) {
-      const t = da / (da - db);
+      const t = clipPlaneParam(da, db);
       poly.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
     }
   }
@@ -283,7 +302,7 @@ export function clipTriangleByPlane(
   return [];
 }
 
-/** Return the 3D intersection segment where a triangle strictly crosses the clip plane, or null. */
+/** Return the 3D intersection segment where a triangle crosses the clip plane, or null. */
 export function clipTriangleCutSegment(
   p0: readonly [number, number, number],
   p1: readonly [number, number, number],
@@ -296,7 +315,8 @@ export function clipTriangleCutSegment(
     p1[0] * nx + p1[1] * ny + p1[2] * nz - offset,
     p2[0] * nx + p2[1] * ny + p2[2] * nz - offset,
   ];
-  const inside = [d[0] <= 1e-9, d[1] <= 1e-9, d[2] <= 1e-9];
+  if (!Number.isFinite(d[0]) || !Number.isFinite(d[1]) || !Number.isFinite(d[2])) return null;
+  const inside = [d[0] <= 0, d[1] <= 0, d[2] <= 0];
   const count = (inside[0] ? 1 : 0) + (inside[1] ? 1 : 0) + (inside[2] ? 1 : 0);
   if (count === 0 || count === 3) return null;
   const cuts: [number, number, number][] = [];
@@ -304,7 +324,7 @@ export function clipTriangleCutSegment(
     const j = (i + 1) % 3;
     if (inside[i] !== inside[j]) {
       const a = pts[i], b = pts[j];
-      const t = d[i] / (d[i] - d[j]);
+      const t = clipPlaneParam(d[i], d[j]);
       cuts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]);
     }
   }
@@ -321,11 +341,12 @@ export function clipSegmentByPlane(
 ): [[number, number, number], [number, number, number]] | null {
   const da = a[0] * nx + a[1] * ny + a[2] * nz - offset;
   const db = b[0] * nx + b[1] * ny + b[2] * nz - offset;
-  const inA = da <= 1e-9;
-  const inB = db <= 1e-9;
+  if (!Number.isFinite(da) || !Number.isFinite(db)) return null;
+  if (da <= CLIP_PLANE_EPS && db <= CLIP_PLANE_EPS) return [[a[0], a[1], a[2]], [b[0], b[1], b[2]]];
+  const inA = da <= 0;
+  const inB = db <= 0;
   if (!inA && !inB) return null;
-  if (inA && inB) return [[a[0], a[1], a[2]], [b[0], b[1], b[2]]];
-  const t = da / (da - db);
+  const t = clipPlaneParam(da, db);
   const hit: [number, number, number] = [
     a[0] + (b[0] - a[0]) * t,
     a[1] + (b[1] - a[1]) * t,
