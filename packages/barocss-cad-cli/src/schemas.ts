@@ -495,7 +495,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       views: { type: 'object' },
       notes: { type: 'array', items: { type: 'string' } },
     }, ['imageSha256', 'views']),
-    annotations: { title: 'Render Headless PNG Preview', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { title: 'Render Headless PNG Preview', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'export_script',
@@ -521,7 +521,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       script: { type: 'object' },
       text: { type: 'string' },
     }, ['format', 'sha256', 'metadata', 'script', 'text']),
-    annotations: { title: 'Export Timeline Script', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { title: 'Export Timeline Script', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'replay_script',
@@ -739,7 +739,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       diffOut: { type: 'string' },
       diffImage: { type: 'string' },
     }, ['view', 'alignMode', 'silhouetteFraming', 'segmentation', 'rendered', 'reference', 'metrics']),
-    annotations: { title: 'Compare Picture Silhouette Diff', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    annotations: { title: 'Compare Picture Silhouette Diff', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'workspace_list',

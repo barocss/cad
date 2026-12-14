@@ -193,6 +193,7 @@ export {
   CadPluginHostV3,
   PLUGIN_SPI_V3_VERSION,
   defineCadPluginV3,
+  strictestPluginChannel,
   type CadPluginChannel,
   type CadPluginHostV3Options,
   type CadPluginV3,

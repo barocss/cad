@@ -4562,6 +4562,7 @@
             "segStart",
             "sketchToWorldCurves",
             "splitBodies",
+            "strictestPluginChannel",
             "sub",
             "surfaceDomain",
             "surfaceNormalAtCentre",
