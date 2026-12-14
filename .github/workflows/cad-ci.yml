@@ -129,15 +129,22 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @barocss/cad-projection check:coverage
+      - name: Build @barocss/cad, @barocss/cad-cae, and @barocss/gpu dists for headless contract tests
+        run: |
+          pnpm --filter @barocss/cad build:library
+          pnpm --filter @barocss/cad-cae build:library
+          pnpm --filter @barocss/gpu build:library
       - name: Run SDK unit and integration test suites in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
-            "cad-api-and-step::pnpm --filter @barocss/cad test:api-smoke && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
+            "cad-api-and-step::pnpm --filter @barocss/cad exec node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs && pnpm --filter @barocss/cad exec node --test test/api-primitives.test.mjs test/step-presentation-loss.test.mjs test/error-codes.test.mjs test/barocss-error.test.mjs test/worker-rpc.test.mjs test/plugin-spi.test.mjs test/public-capabilities-and-subpaths.test.mjs test/v030-diagnostics-sanitizer-solidcraft.test.mjs" \
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
             "cad-model-smoke::pnpm --filter @barocss/cad-model exec node scripts/test.mjs api-core-lookup.test.ts container.test.ts true-type-font.test.ts direct-manipulation-instant3d.test.ts selective-edge-extrude.test.ts p0-command-matrix-and-overflow.test.ts thin-wall-edge-defaults.test.ts" \
             "physics::pnpm --filter @barocss/physics test" \
+            "viewer::pnpm --filter @barocss/viewer test" \
+            "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
             "starters::pnpm test:starters" \
             "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs"
 
