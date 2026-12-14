@@ -72,6 +72,8 @@ export interface VectorNetworkEdge {
   readonly cp2?: P2;
   /** Construction edges participate in snapping/constraints but do not bound enclosed regions. */
   readonly construction?: boolean;
+  /** Optional construction role: marks this segment as a revolve axis for crossing checks (#3555). */
+  readonly revolveAxis?: boolean;
 }
 
 export type VectorNetworkConstraint =
@@ -560,6 +562,7 @@ export function addNetworkEdge(
     readonly cp1?: P2;
     readonly cp2?: P2;
     readonly construction?: boolean;
+    readonly revolveAxis?: boolean;
   },
 ): { readonly network: VectorNetwork; readonly edgeId: string } {
   const edgeId = options?.id ?? vn_nextId('e', net.edges);
@@ -573,6 +576,7 @@ export function addNetworkEdge(
     ...(kind === 'bezier' && options?.cp1 ? { cp1: options.cp1 } : {}),
     ...(kind === 'bezier' && options?.cp2 ? { cp2: options.cp2 } : {}),
     ...(options?.construction ? { construction: true } : {}),
+    ...(options?.revolveAxis ? { revolveAxis: true } : {}),
   };
   return {
     network: { ...net, edges: [...net.edges, edge] },
