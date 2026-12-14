@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
@@ -480,6 +480,26 @@ function toOutcomeRefusal(
     details.detail = parsed.detail;
   }
   return Object.keys(details).length > 0 ? { ...base, details } : base;
+}
+
+const LOOPBACK_BRIDGE_HOSTNAMES: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+function isAllowedLoopbackBridgeUrl(rawUrl: string): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:') return false;
+    if (parsed.username !== '' || parsed.password !== '') return false;
+    if (parsed.search !== '' || parsed.hash !== '') return false;
+    return LOOPBACK_BRIDGE_HOSTNAMES.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isInsideRootDir(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function scopePath(session: McpSession, rawPath: string): string {
@@ -1215,12 +1235,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const targetDir = rawTargetDir ? scopePath(session, rawTargetDir) : null;
         const files: Array<{ name: string; path: string; sizeBytes: number; mtimeMs: number; active: boolean }> = [];
         if (targetDir && existsSync(targetDir)) {
+          const targetDirReal = realpathSync(targetDir);
           for (const entry of readdirSync(targetDir)) {
             if (isHiddenEntryName(entry)) continue;
             if (!entry.toLowerCase().endsWith('.bcad')) continue;
             const full = join(targetDir, entry);
             try {
-              const st = statSync(full);
+              const fullReal = realpathSync(full);
+              if (!isInsideRootDir(targetDirReal, fullReal)) continue;
+              const st = statSync(fullReal);
               if (!st.isFile()) continue;
               files.push({
                 name: entry,
@@ -1230,7 +1253,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
                 active: session.docPath === full,
               });
             } catch {
-              // Ignore unreadable entries.
+              // Ignore unreadable or broken entries.
             }
           }
           files.sort((a, b) => a.name.localeCompare(b.name));
@@ -1250,6 +1273,13 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           process.env.BAROCSS_STUDIO_BRIDGE_URL ??
           null;
         if (bridgeBase) {
+          if (!isAllowedLoopbackBridgeUrl(bridgeBase)) {
+            return toolRefusal({
+              code: 'BRIDGE_URL_DENIED',
+              message: `Refusing non-loopback or malformed Studio bridgeUrl "${bridgeBase}". Only local loopback http://127.0.0.1, http://localhost, or http://[::1] URLs are allowed.`,
+              details: { bridgeUrl: bridgeBase },
+            });
+          }
           try {
             const url = `${bridgeBase.replace(/\/+$/, '')}/api/mcp-live-selection`;
             const res = await fetch(url, { cache: 'no-store' });
@@ -1261,7 +1291,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               return toolOk({ ok: true, source: 'bridge-http', selection });
             }
           } catch {
-            // Fall back to sidecar file if HTTP bridge is offline.
+            // Fall back to sidecar file if local loopback HTTP bridge is offline.
           }
         }
         const sidecarPath = defaultSelectionSidecarPath(session.docPath, session.workspaceDir);
@@ -2219,11 +2249,24 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
 
   const appendStepLog = (entry: McpStepLogEntry): void => {
     if (!stepLogPath) return;
+    try {
+      const st = lstatSync(stepLogPath);
+      if (st.isSymbolicLink()) {
+        throw new CliRefusalError({
+          code: 'SYMLINK_WRITE_DENIED',
+          message: `Refusing to append step log to symbolic link target: ${stepLogPath}`,
+          details: { path: stepLogPath },
+        });
+      }
+    } catch (err) {
+      if (err instanceof CliRefusalError) throw err;
+      if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    }
     if (!stepLogDirReady) {
       mkdirSync(dirname(stepLogPath), { recursive: true });
       stepLogDirReady = true;
     }
-    appendFileSync(stepLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+    appendFileSync(stepLogPath, `${JSON.stringify(entry)}\n`, { encoding: 'utf8', mode: 0o600 });
   };
 
   const toolExposure: McpToolExposureTier = options.toolExposure ?? 'core';

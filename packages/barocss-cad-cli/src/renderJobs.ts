@@ -8,9 +8,9 @@
  * GPU-free CI/server environments.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { renderViews } from '@barocss/cad-model/chat/views';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
@@ -106,14 +106,60 @@ const JOB_ID_RE = /^rj_[a-f0-9]{16}$/;
 const activePromises = new Map<string, Promise<RenderJobRecord>>();
 const cancelledIds = new Set<string>();
 
+function isInsideDir(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function assertContainedRegularFile(dirReal: string, filePath: string, label: string): string {
+  let st;
+  try {
+    st = lstatSync(filePath);
+  } catch {
+    throw new RangeError(`JOB_PATH_OUT_OF_BOUNDS: ${label} "${filePath}" does not exist.`);
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new RangeError(`JOB_PATH_OUT_OF_BOUNDS: ${label} "${filePath}" must be a regular non-symlink file.`);
+  }
+  const fileReal = realpathSync(filePath);
+  if (!isInsideDir(dirReal, fileReal)) {
+    throw new RangeError(`JOB_PATH_OUT_OF_BOUNDS: ${label} "${filePath}" resolves outside render job directory.`);
+  }
+  return fileReal;
+}
+
 export function defaultRenderJobDir(): string {
-  return join(tmpdir(), 'barocss-cad-render-jobs');
+  const xdg = process.env.XDG_RUNTIME_DIR?.trim();
+  if (xdg) {
+    return join(resolve(xdg), 'barocss-cad', 'render-jobs');
+  }
+  const uidPart =
+    typeof process.getuid === 'function'
+      ? `uid-${process.getuid()}`
+      : `user-${(userInfo().username || 'local').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  return join(tmpdir(), `barocss-cad-render-jobs-${uidPart}`);
 }
 
 function resolveJobDir(jobDir?: string): string {
+  const isDefaultDir = jobDir === undefined;
   const dir = resolve(jobDir ?? defaultRenderJobDir());
-  mkdirSync(dir, { recursive: true });
-  return dir;
+  try {
+    const st = lstatSync(dir);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      throw new RangeError(`Render job directory "${dir}" must be a real directory, not a symlink.`);
+    }
+    if (isDefaultDir) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX chmod */ }
+    }
+  } catch (err) {
+    if (err instanceof RangeError) throw err;
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (isDefaultDir) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX chmod */ }
+    }
+  }
+  return realpathSync(dir);
 }
 
 function assertValidJobId(jobId: string): void {
@@ -140,8 +186,13 @@ function saveJobRecord(dir: string, record: RenderJobRecord): RenderJobRecord {
 function loadJobRecord(dir: string, jobId: string): RenderJobRecord | null {
   assertValidJobId(jobId);
   const p = jobMetaPath(dir, jobId);
-  if (!existsSync(p)) return null;
-  return JSON.parse(readFileSync(p, 'utf8')) as RenderJobRecord;
+  try {
+    lstatSync(p);
+  } catch {
+    return null;
+  }
+  const safePath = assertContainedRegularFile(dir, p, 'Render job metadata');
+  return JSON.parse(readFileSync(safePath, 'utf8')) as RenderJobRecord;
 }
 
 /**
@@ -421,14 +472,31 @@ export function exportRenderJobPng(
   if (!record) {
     return { ok: false, code: 'JOB_NOT_FOUND', message: `Render job "${jobId}" not found.` };
   }
-  if (record.status !== 'completed' || !record.pngPath || !existsSync(record.pngPath)) {
+  if (record.status !== 'completed' || !record.pngPath) {
     return {
       ok: false,
       code: 'JOB_NOT_READY',
       message: `Render job "${jobId}" is not completed (current status: ${record.status}).`,
     };
   }
-  const pngBytes = readFileSync(record.pngPath);
+  let safePngPath: string;
+  try {
+    safePngPath = assertContainedRegularFile(dir, resolve(record.pngPath), 'Render job PNG');
+  } catch (err) {
+    if (!existsSync(resolve(record.pngPath))) {
+      return {
+        ok: false,
+        code: 'JOB_NOT_READY',
+        message: `Render job "${jobId}" is not completed (current status: ${record.status}).`,
+      };
+    }
+    return {
+      ok: false,
+      code: 'JOB_PATH_OUT_OF_BOUNDS',
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const pngBytes = readFileSync(safePngPath);
   const sha256 = record.sha256 ?? createHash('sha256').update(pngBytes).digest('hex');
 
   let savedOut: string | null = null;

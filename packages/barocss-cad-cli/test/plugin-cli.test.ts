@@ -168,16 +168,24 @@ test('plugin dev serves /plugin.mjs and /manifest.json with CORS + PNA headers o
       `https://cad.barocss.com/?devPlugin=http://127.0.0.1:${handle.port}/plugin.mjs`,
     );
 
-    // CORS preflight
-    const preflight = await fetch(handle.pluginUrl, { method: 'OPTIONS' });
+    // CORS preflight from official Studio origin
+    const studioOrigin = 'https://cad.barocss.com';
+    const preflight = await fetch(handle.pluginUrl, {
+      method: 'OPTIONS',
+      headers: { Origin: studioOrigin },
+    });
     assert.equal(preflight.status, 204);
-    assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
+    assert.equal(preflight.headers.get('access-control-allow-origin'), studioOrigin);
+    assert.equal(preflight.headers.get('vary'), 'Origin');
     assert.equal(preflight.headers.get('access-control-allow-private-network'), 'true');
 
-    // Live /plugin.mjs
-    const jsRes = await fetch(handle.pluginUrl);
+    // Live /plugin.mjs from official Studio origin
+    const jsRes = await fetch(handle.pluginUrl, {
+      headers: { Origin: studioOrigin },
+    });
     assert.equal(jsRes.status, 200);
-    assert.equal(jsRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(jsRes.headers.get('access-control-allow-origin'), studioOrigin);
+    assert.equal(jsRes.headers.get('vary'), 'Origin');
     assert.ok(jsRes.headers.get('content-type')?.includes('javascript'));
     const jsSha = jsRes.headers.get('x-barocss-plugin-sha384');
     assert.ok(jsSha?.startsWith('sha384-'));

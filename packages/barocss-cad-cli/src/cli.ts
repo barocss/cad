@@ -607,13 +607,24 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
     }
 
-    const handle = await startStudioBridgeServer({
-      host,
-      port,
-      ...(docPath ? { docPath } : {}),
-      ...(workspaceDir ? { workspaceDir } : {}),
-      ...(staticDir ? { staticDir } : {}),
-    });
+    let handle;
+    try {
+      handle = await startStudioBridgeServer({
+        host,
+        port,
+        ...(docPath ? { docPath } : {}),
+        ...(workspaceDir ? { workspaceDir } : {}),
+        ...(staticDir ? { staticDir } : {}),
+      });
+    } catch (error) {
+      writeOut({
+        schema: 'barocss-cad-studio-bridge',
+        version: 1,
+        ok: false,
+        refusal: toCliRefusal(error, 'STUDIO_BRIDGE_FAILED'),
+      });
+      return 1;
+    }
     writeOut({
       schema: 'barocss-cad-studio-bridge',
       version: 1,

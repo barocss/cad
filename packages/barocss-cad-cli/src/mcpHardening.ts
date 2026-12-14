@@ -14,7 +14,7 @@
  *    Enforces allowlisted directories, rejects hidden paths (`.env`, `.git`, etc.), blocks `..`
  *    traversal, and resolves ancestor symlinks via `realpathSync` to prevent symlink escapes.
  */
-import { existsSync, lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { CliRefusalError } from './refusal.ts';
 
@@ -363,13 +363,37 @@ export function isHiddenEntryName(segment: string): boolean {
   return segment.length > 1 && segment.startsWith('.') && segment !== '..';
 }
 
-function canonicalizeExistingPath(targetPath: string): string {
+const MAX_SYMLINK_FOLLOW_DEPTH = 16;
+
+function isSymbolicLinkEntry(absPath: string): boolean {
+  try {
+    return lstatSync(absPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function canonicalizeExistingPath(targetPath: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_FOLLOW_DEPTH) {
+    throw new CliRefusalError({
+      code: 'SYMLINK_ESCAPE_DENIED',
+      message: `Excessive symbolic link indirection while resolving "${targetPath}".`,
+      details: { path: targetPath },
+    });
+  }
   const abs = resolve(targetPath);
   if (existsSync(abs)) {
     return realpathSync(abs);
   }
-  // Walk upward to the deepest existing ancestor so symlinks on parent directories
-  // are still resolved even when creating a brand-new output file.
+  // Handle dangling leaf symlink before walking upward so a symlink pointing to a non-existent
+  // outside target cannot masquerade as an in-root path.
+  if (isSymbolicLinkEntry(abs)) {
+    const linkTarget = readlinkSync(abs);
+    const resolvedTarget = isAbsolute(linkTarget) ? resolve(linkTarget) : resolve(dirname(abs), linkTarget);
+    return canonicalizeExistingPath(resolvedTarget, depth + 1);
+  }
+  // Walk upward to the deepest existing ancestor (or dangling symlink ancestor) so symlinks on
+  // parent directories are still resolved even when creating a brand-new output file.
   const trailingSegments: string[] = [];
   let cursor = abs;
   while (true) {
@@ -382,6 +406,11 @@ function canonicalizeExistingPath(targetPath: string): string {
     cursor = parent;
     if (existsSync(cursor)) {
       return resolve(realpathSync(cursor), ...trailingSegments);
+    }
+    if (isSymbolicLinkEntry(cursor)) {
+      const linkTarget = readlinkSync(cursor);
+      const resolvedAncestor = isAbsolute(linkTarget) ? resolve(linkTarget) : resolve(dirname(cursor), linkTarget);
+      return canonicalizeExistingPath(resolve(resolvedAncestor, ...trailingSegments), depth + 1);
     }
   }
 }
