@@ -156,6 +156,16 @@ const BUILTIN_SPECS: readonly FeatureNodeSpec[] = [
     isBodyRoot: false,
     namedRefSpec: n => (n.version === 2 ? OPEN_REF : null),
   },
+  // Open-surface modification nodes
+  ...(
+    [
+      'trim-surface',
+      'extend-surface',
+      'reverse-surface',
+      'unstitch-surface',
+      'untrim-surface',
+    ] as const
+  ).map((kind): FeatureNodeSpec => ({ kind, category: 'surface', isBodyRoot: false })),
   // Face-referencing modifiers
   ...(
     [
@@ -174,12 +184,162 @@ const BUILTIN_SPECS: readonly FeatureNodeSpec[] = [
   ).map((kind): FeatureNodeSpec => ({ kind, category: 'modify', isBodyRoot: false, namedRefSpec: FACE_REF })),
 ];
 
+/** Open-surface node kinds excluded from solid STEP exports as sheet bodies (#3598). */
+const STEP_SHEET_OUTPUT_KINDS: ReadonlySet<string> = new Set([
+  'band-surface',
+  'blend-surface',
+  'network-surface',
+  'surface-patch',
+  'surface-extrude',
+  'surface-revolve',
+  'surface-loft',
+  'surface-sweep',
+  'offset-surface',
+  'ruled-surface',
+  'trim-surface',
+  'extend-surface',
+  'reverse-surface',
+  'unstitch-surface',
+  'untrim-surface',
+]);
+
+/** Non-history root kinds (`import`, `mesh`, `base-feature`) ignored when checking parametric history presence (#3598). */
+const NON_HISTORY_IMPORT_KINDS: ReadonlySet<string> = new Set([
+  'import',
+  'mesh',
+  'base-feature',
+]);
+
+/** Note or warning attached to a `BodyResult` by a node's evaluation slot. */
+export interface FeatureNodeEvalNote {
+  readonly text: string;
+  readonly warning?: boolean;
+}
+
+/**
+ * Declarative evaluation-dispatch slot registered per feature node `kind` (#3598).
+ * Both built-in `ModelNode` kinds and `CadPluginV3` custom plugin nodes execute through
+ * this single registry slot during model evaluation, eliminating giant `node.kind === ...`
+ * chains inside `engine/evaluate.ts`.
+ */
+export interface FeatureNodeEvaluateSlot<
+  TBodyCtx = Readonly<Record<string, unknown>>,
+  TBodyPatch = Readonly<Record<string, unknown>>,
+  TSingleMeshCtx = Readonly<Record<string, unknown>>,
+  TMultiMeshCtx = Readonly<Record<string, unknown>>,
+  TMesh = unknown,
+  TErrorCtx = Readonly<Record<string, unknown>>,
+  TError = unknown,
+  TPlacement = unknown,
+  TPreviewCtx = Readonly<Record<string, unknown>>,
+> {
+  /** Collects node-kind-specific body notes / diagnostics appended to `BodyResult.notes`. */
+  readonly collectBodyNotes?: (ctx: TBodyCtx) => readonly FeatureNodeEvalNote[];
+  /** Enriches `BodyResult` with node-kind-specific metadata fields (e.g. native fillet descriptors, imported look). */
+  readonly enrichBody?: (ctx: TBodyCtx) => TBodyPatch | undefined;
+  /** Refines a single-body display mesh during `finalizeDocResult` (quality 8). */
+  readonly refineSingleBodyMesh?: (ctx: TSingleMeshCtx) => TMesh | undefined;
+  /** Refines a body's display mesh during multi-body display refinement passes (e.g. loft/smooth-turn). */
+  readonly refineBodyMesh?: (ctx: TMultiMeshCtx) => TMesh | undefined;
+  /** Enriches a failed evaluation's `FriendlyError` with node-kind-specific title/hint diagnostics. */
+  readonly formatEvalError?: (ctx: TErrorCtx) => TError | undefined;
+  /** Returns the display label for a projected curve emitted by this node kind. */
+  readonly projectedCurveLabel?: (node: Readonly<Record<string, unknown>>, featureId: string) => string | undefined;
+  /** Extracts a pure rigid placement step (`parent` + forward matrix/translation composer) for placed-instance fast paths. */
+  readonly rigidPlacementStep?: (node: Readonly<Record<string, unknown>>) => TPlacement | null;
+  /** Computes preview section caps for this node kind when evaluating a `'section'` preview slot. */
+  readonly previewSectionCaps?: (ctx: TPreviewCtx) => readonly unknown[] | undefined;
+  /** Mutates optional preview-only advisory metadata on a preview `BodyResult` (e.g. sheet-flange flat check). */
+  readonly applyPreviewAdvisory?: (ctx: TPreviewCtx) => void;
+  /** Whether outputs of this node kind are open-surface sheet bodies excluded from solid STEP exports. */
+  readonly isStepSheetOutput?: boolean;
+  /** Whether this node kind is a non-history root (`import`, `mesh`, `base-feature`). */
+  readonly isNonHistoryImport?: boolean;
+}
+
 const builtinMap = new Map<string, FeatureNodeSpec>();
 for (let i = 0; i < BUILTIN_SPECS.length; i++) {
   builtinMap.set(BUILTIN_SPECS[i].kind, Object.freeze(BUILTIN_SPECS[i]));
 }
 
 const customMap = new Map<string, FeatureNodeSpec>();
+const builtinEvalMap = new Map<string, FeatureNodeEvaluateSlot>();
+const customEvalMap = new Map<string, FeatureNodeEvaluateSlot>();
+
+/** Registers a built-in evaluation dispatch slot for `kind` (overridable by custom plugin registrations). */
+export function registerBuiltinFeatureNodeEvaluate(kind: string, slot: FeatureNodeEvaluateSlot): void {
+  const normalized = kind.trim();
+  if (!normalized) throw new RangeError('registerBuiltinFeatureNodeEvaluate: kind must be a non-empty string');
+  builtinEvalMap.set(normalized, Object.freeze({ ...slot }));
+}
+
+/**
+ * Registers a custom/plugin evaluation dispatch slot for `kind` (#3598), returning an idempotent disposer.
+ * Custom slots share the exact same evaluation dispatch path as built-in nodes and take priority over built-ins.
+ */
+export function registerFeatureNodeEvaluate(kind: string, slot: FeatureNodeEvaluateSlot): () => void {
+  const normalized = kind.trim();
+  if (!normalized) throw new RangeError('registerFeatureNodeEvaluate: kind must be a non-empty string');
+  const frozen = Object.freeze({ ...slot });
+  customEvalMap.set(normalized, frozen);
+  let disposed = false;
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (customEvalMap.get(normalized) === frozen) {
+      customEvalMap.delete(normalized);
+    }
+  };
+}
+
+/** Unregisters a dynamically registered custom evaluation dispatch slot for `kind`. */
+export function unregisterFeatureNodeEvaluate(kind: string): boolean {
+  return customEvalMap.delete(kind);
+}
+
+/** Looks up the active evaluation dispatch slot for `kind` (custom plugin registrations take priority over built-ins). */
+export function getFeatureNodeEvaluate(kind: string | undefined): FeatureNodeEvaluateSlot | undefined {
+  if (!kind) return undefined;
+  return customEvalMap.get(kind) ?? builtinEvalMap.get(kind);
+}
+
+/** Lists all node kinds that currently have a built-in or custom evaluation dispatch slot registered. */
+export function listFeatureNodeEvaluateKinds(): readonly string[] {
+  const kinds = new Set<string>(builtinEvalMap.keys());
+  for (const k of customEvalMap.keys()) kinds.add(k);
+  return Array.from(kinds);
+}
+
+function kindOfNodeOrString(nodeOrKind: ModelNode | Readonly<Record<string, unknown>> | string | undefined): string {
+  if (typeof nodeOrKind === 'string') return nodeOrKind;
+  if (nodeOrKind && typeof nodeOrKind === 'object') {
+    const k = (nodeOrKind as Readonly<Record<string, unknown>>).kind;
+    return typeof k === 'string' ? k : '';
+  }
+  return '';
+}
+
+/** Returns true if `nodeOrKind` emits an open-surface sheet body excluded from solid STEP exports. */
+export function isStepSheetOutputNode(
+  nodeOrKind: ModelNode | Readonly<Record<string, unknown>> | string | undefined,
+): boolean {
+  const kind = kindOfNodeOrString(nodeOrKind);
+  if (!kind) return false;
+  const slot = getFeatureNodeEvaluate(kind);
+  if (slot?.isStepSheetOutput !== undefined) return slot.isStepSheetOutput;
+  return STEP_SHEET_OUTPUT_KINDS.has(kind);
+}
+
+/** Returns true if `nodeOrKind` is a non-history root (`import`, `mesh`, `base-feature`). */
+export function isNonHistoryImportNode(
+  nodeOrKind: ModelNode | Readonly<Record<string, unknown>> | string | undefined,
+): boolean {
+  const kind = kindOfNodeOrString(nodeOrKind);
+  if (!kind) return false;
+  const slot = getFeatureNodeEvaluate(kind);
+  if (slot?.isNonHistoryImport !== undefined) return slot.isNonHistoryImport;
+  return NON_HISTORY_IMPORT_KINDS.has(kind);
+}
 
 /** Registers a custom `FeatureNodeSpec` (e.g. from a `CadPluginV3`), returning an idempotent disposer. */
 export function registerFeatureNode(spec: FeatureNodeSpec): () => void {
@@ -279,4 +439,11 @@ export const FeatureNodeRegistry = Object.freeze({
   namedRefSpec: getNamedRefSpec,
   remapRefs: remapRegisteredNodeRefs,
   attachPlugin: attachCadPluginV3ToModelRegistry,
+  registerBuiltinEvaluate: registerBuiltinFeatureNodeEvaluate,
+  registerEvaluate: registerFeatureNodeEvaluate,
+  unregisterEvaluate: unregisterFeatureNodeEvaluate,
+  getEvaluate: getFeatureNodeEvaluate,
+  listEvaluateKinds: listFeatureNodeEvaluateKinds,
+  isStepSheetOutput: isStepSheetOutputNode,
+  isNonHistoryImport: isNonHistoryImportNode,
 });
