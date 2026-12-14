@@ -5,7 +5,7 @@
 // solving, and computes adaptive homotopy continuation schedules for large single-dimension edits
 // (e.g., 80 mm -> 5 mm) so closed sketch loops never turn inside-out.
 
-import type { GcsConstraint2, GcsPoint2, GcsSketch2 } from './gcs-2d.js';
+import type { GcsConstraint2, GcsSketch2 } from './gcs-2d.js';
 
 export type GcsOrientationBarrier2 =
   | {
@@ -232,10 +232,19 @@ function buildEffectiveInitialXY(
   return { getXY, fixedIds };
 }
 
+function canonicalTriangleKey(a: string, b: string, c: string): string {
+  const sorted = [a, b, c].sort();
+  return `${sorted[0]}|${sorted[1]}|${sorted[2]}`;
+}
+
+export function isSoftCornerBarrier(barrier: GcsOrientationBarrier2): boolean {
+  return barrier.kind === 'triangle-orientation' && barrier.id.startsWith('auto_corner_');
+}
+
 /**
- * Extracts automatic orientation barriers (closed loop signed area, corner triangle orientation,
- * horizontal/vertical axis-order, and rigid distance-triangle orientation) from initial geometry,
- * merged with any caller-supplied explicit barriers.
+ * Extracts automatic orientation barriers (closed loop signed area, rigid distance-triangle
+ * orientation, soft corner triangle orientation, and horizontal/vertical axis-order) from initial
+ * geometry, merged with any caller-supplied explicit barriers.
  */
 export function extractOrientationBarriers(
   sketch: GcsSketch2,
@@ -246,7 +255,55 @@ export function extractOrientationBarriers(
   const lineMap = new Map(sketch.lines?.map(l => [l.id, l]) ?? []);
   const seenTri = new Set<string>();
 
-  // 1. Closed loop signed-area & corner triangle-orientation barriers.
+  // 1. Rigid distance-constrained triangles (3 mutually distance/length-linked points) — hard barriers,
+  // registered before soft loop corners so canonical dedup preserves hard rigid-triangle protection.
+  const distAdj = new Map<string, Set<string>>();
+  for (const c of sketch.constraints) {
+    if (c.kind === 'distance') addUndirectedEdge(distAdj, c.pointA, c.pointB);
+    else if (c.kind === 'length') {
+      const l = lineMap.get(c.lineId);
+      if (l) addUndirectedEdge(distAdj, l.startPointId, l.endPointId);
+    }
+  }
+  const distNodes = [...distAdj.keys()].sort();
+  let dtIdx = 0;
+  for (let i = 0; i < distNodes.length; i++) {
+    const a = distNodes[i];
+    const na = distAdj.get(a)!;
+    for (let j = i + 1; j < distNodes.length; j++) {
+      const b = distNodes[j];
+      if (!na.has(b)) continue;
+      const nb = distAdj.get(b)!;
+      for (let k = j + 1; k < distNodes.length; k++) {
+        const c = distNodes[k];
+        if (!na.has(c) || !nb.has(c)) continue;
+        if (fixedIds.has(a) && fixedIds.has(b) && fixedIds.has(c)) continue;
+        const [ax, ay] = getXY(a);
+        const [bx, by] = getXY(b);
+        const [cx, cy] = getXY(c);
+        const l1 = Math.hypot(bx - ax, by - ay);
+        const l2 = Math.hypot(cx - ax, cy - ay);
+        const cross = signedCross2(ax, ay, bx, by, cx, cy);
+        if (l1 > 1e-6 && l2 > 1e-6 && Math.abs(cross) > 1e-3 * l1 * l2) {
+          const triKey = canonicalTriangleKey(a, b, c);
+          if (!seenTri.has(triKey)) {
+            seenTri.add(triKey);
+            barriers.push({
+              id: `auto_dist_tri_${dtIdx++}`,
+              kind: 'triangle-orientation',
+              pointA: a,
+              pointB: b,
+              pointC: c,
+              sign: cross > 0 ? 1 : -1,
+              scale: Math.abs(cross),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Closed loop signed-area (hard) & corner triangle-orientation (soft guiding) barriers.
   const loops = extractClosedPointLoops(sketch);
   for (let li = 0; li < loops.length; li++) {
     const loop = loops[li];
@@ -275,7 +332,7 @@ export function extractOrientationBarriers(
       const l2 = Math.hypot(cx - bx, cy - by);
       const cross = signedCross2(ax, ay, bx, by, cx, cy);
       if (l1 > 1e-6 && l2 > 1e-6 && Math.abs(cross) > 1e-3 * l1 * l2) {
-        const triKey = `${a}|${b}|${c}`;
+        const triKey = canonicalTriangleKey(a, b, c);
         if (!seenTri.has(triKey)) {
           seenTri.add(triKey);
           barriers.push({
@@ -292,7 +349,7 @@ export function extractOrientationBarriers(
     }
   }
 
-  // 2. Horizontal / Vertical line axis-order barriers (prevent 180-degree line inversion).
+  // 3. Horizontal / Vertical line axis-order barriers (prevent 180-degree line inversion).
   for (const c of sketch.constraints) {
     if (c.kind === 'horizontal') {
       const l = lineMap.get(c.lineId);
@@ -329,53 +386,6 @@ export function extractOrientationBarriers(
           sign: dy > 0 ? 1 : -1,
           scale: Math.abs(dy),
         });
-      }
-    }
-  }
-
-  // 3. Distance-constrained triangles (3 mutually distance/length-linked points).
-  const distAdj = new Map<string, Set<string>>();
-  for (const c of sketch.constraints) {
-    if (c.kind === 'distance') addUndirectedEdge(distAdj, c.pointA, c.pointB);
-    else if (c.kind === 'length') {
-      const l = lineMap.get(c.lineId);
-      if (l) addUndirectedEdge(distAdj, l.startPointId, l.endPointId);
-    }
-  }
-  const distNodes = [...distAdj.keys()].sort();
-  let dtIdx = 0;
-  for (let i = 0; i < distNodes.length; i++) {
-    const a = distNodes[i];
-    const na = distAdj.get(a)!;
-    for (let j = i + 1; j < distNodes.length; j++) {
-      const b = distNodes[j];
-      if (!na.has(b)) continue;
-      const nb = distAdj.get(b)!;
-      for (let k = j + 1; k < distNodes.length; k++) {
-        const c = distNodes[k];
-        if (!na.has(c) || !nb.has(c)) continue;
-        if (fixedIds.has(a) && fixedIds.has(b) && fixedIds.has(c)) continue;
-        const [ax, ay] = getXY(a);
-        const [bx, by] = getXY(b);
-        const [cx, cy] = getXY(c);
-        const l1 = Math.hypot(bx - ax, by - ay);
-        const l2 = Math.hypot(cx - ax, cy - ay);
-        const cross = signedCross2(ax, ay, bx, by, cx, cy);
-        if (l1 > 1e-6 && l2 > 1e-6 && Math.abs(cross) > 1e-3 * l1 * l2) {
-          const triKey = `${a}|${b}|${c}`;
-          if (!seenTri.has(triKey)) {
-            seenTri.add(triKey);
-            barriers.push({
-              id: `auto_dist_tri_${dtIdx++}`,
-              kind: 'triangle-orientation',
-              pointA: a,
-              pointB: b,
-              pointC: c,
-              sign: cross > 0 ? 1 : -1,
-              scale: Math.abs(cross),
-            });
-          }
-        }
       }
     }
   }
@@ -495,8 +505,9 @@ export function planDimensionHomotopy(
   sketch: GcsSketch2,
   constraints: readonly GcsConstraint2[],
 ): { readonly entries: readonly HomotopyDimensionEntry[]; readonly steps: number } {
-  const ptMap = new Map<string, GcsPoint2>();
-  for (const p of sketch.points) ptMap.set(p.id, p);
+  const { getXY } = buildEffectiveInitialXY(sketch);
+  const ptIds = new Set<string>();
+  for (const p of sketch.points) ptIds.add(p.id);
   const lineMap = new Map(sketch.lines?.map(l => [l.id, l]) ?? []);
   const circMap = new Map(sketch.circles?.map(c => [c.id, c]) ?? []);
   const arcMap = new Map(sketch.arcs?.map(a => [a.id, a]) ?? []);
@@ -508,21 +519,19 @@ export function planDimensionHomotopy(
     let initVal: number | null = null;
     let targetVal: number | null = null;
     if (c.kind === 'distance') {
-      const a = ptMap.get(c.pointA);
-      const b = ptMap.get(c.pointB);
-      if (a && b && c.value > 1e-6) {
-        initVal = Math.hypot(b.x - a.x, b.y - a.y);
+      if (ptIds.has(c.pointA) && ptIds.has(c.pointB) && c.value > 1e-6) {
+        const [ax, ay] = getXY(c.pointA);
+        const [bx, by] = getXY(c.pointB);
+        initVal = Math.hypot(bx - ax, by - ay);
         targetVal = c.value;
       }
     } else if (c.kind === 'length') {
       const l = lineMap.get(c.lineId);
-      if (l && c.value > 1e-6) {
-        const a = ptMap.get(l.startPointId);
-        const b = ptMap.get(l.endPointId);
-        if (a && b) {
-          initVal = Math.hypot(b.x - a.x, b.y - a.y);
-          targetVal = c.value;
-        }
+      if (l && c.value > 1e-6 && ptIds.has(l.startPointId) && ptIds.has(l.endPointId)) {
+        const [ax, ay] = getXY(l.startPointId);
+        const [bx, by] = getXY(l.endPointId);
+        initVal = Math.hypot(bx - ax, by - ay);
+        targetVal = c.value;
       }
     } else if (c.kind === 'radius') {
       const ci = circMap.get(c.circleId);
@@ -564,15 +573,20 @@ export function interpolateHomotopyValue(entry: HomotopyDimensionEntry, t: numbe
 
 /**
  * Evaluates a one-sided smooth quadratic barrier residual when `signedValue < margin`.
- * Returns `null` when strictly inside the safe region (zero bias on converged solutions).
+ * Returns `null` when strictly inside the safe region or when `weight <= 0` (zero bias on converged solutions).
+ * `lengthScaleRatio` dynamically scales area/linear reference margins during shrink edits.
  */
 export function evaluateBarrierPenaltyRow(
   barrier: GcsOrientationBarrier2,
   ev: BarrierEvaluation,
   weight: number,
+  lengthScaleRatio = 1,
 ): { readonly residual: number; readonly scaleFactor: number } | null {
-  const refScale = Math.max(1e-4, barrier.scale ?? 1);
-  const margin = Math.min(1e-1 * refScale, Math.max(1e-5, 0.015 * refScale));
+  if (!(weight > 0)) return null;
+  const clampedRatio = Math.min(1, Math.max(1e-6, Number.isFinite(lengthScaleRatio) ? lengthScaleRatio : 1));
+  const scaleMult = barrier.kind === 'axis-order' ? clampedRatio : clampedRatio * clampedRatio;
+  const refScale = Math.max(1e-6, (barrier.scale ?? 1) * scaleMult);
+  const margin = Math.min(1e-1 * refScale, Math.max(1e-7, 0.015 * refScale));
   if (ev.signedValue >= margin) return null;
   const deficit = margin - ev.signedValue;
   const sqrtW = Math.sqrt(weight);
