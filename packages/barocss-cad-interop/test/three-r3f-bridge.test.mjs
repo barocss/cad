@@ -438,3 +438,83 @@ test('createR3fCadBinding provides zero-boilerplate R3F descriptors, geometry ap
   solidGeo.dispose();
   edgeGeo.dispose();
 });
+
+test('#3788: updateThreeCadGroup tracks lazily created edgeMaterial on showEdges false -> true, applies edgeColor, and disposes with zero GPU leak', () => {
+  const { stats, THREE: MockTHREE } = createTrackedMockThree();
+  const block = makeMountingBlock(50, 12, 3);
+
+  const group = buildThreeCadGroup(MockTHREE, block, { showEdges: false });
+  const data = group.userData.barocssCad;
+  assert.equal(data.edgeLines, null);
+  assert.equal(data.edgeMaterial, null);
+  assert.equal(stats.materialsCreated, 2);
+
+  // Lazy-create edgeLines & edgeMaterial
+  updateThreeCadGroup(MockTHREE, group, block, { showEdges: true, edgeColor: 0x000000 });
+  assert.ok(data.edgeLines !== null, 'edgeLines must be created');
+  assert.ok(data.edgeMaterial !== null, 'lazily created edgeMaterial must be tracked on data.edgeMaterial');
+  assert.equal(data.edgeLines.material, data.edgeMaterial);
+  assert.equal(data.edgeMaterial.color.value, 0x000000);
+  assert.equal(stats.materialsCreated, 3);
+
+  // Subsequent edgeColor update must mutate the tracked edgeMaterial in place without allocating duplicates
+  updateThreeCadGroup(MockTHREE, group, makeMountingBlock(60, 12, 3), { edgeColor: 0xff0000 });
+  assert.equal(data.edgeMaterial.color.value, 0xff0000);
+  assert.equal(stats.materialsCreated, 3);
+
+  // Dispose must free ALL created geometries and materials including lazily created edgeMaterial
+  disposeThreeCadGroup(group);
+  assert.equal(data.edgeMaterial.disposed, true);
+  assert.equal(stats.materialsDisposed, stats.materialsCreated, 'zero material leak');
+  assert.equal(stats.geometriesDisposed, stats.geometriesCreated, 'zero geometry leak');
+});
+
+test('#3788: updateThreeCadGroup applies edgeColor when reusing edgeMaterial across showEdges true -> false -> true toggles (direct and deferred)', () => {
+  const { stats, THREE: MockTHREE } = createTrackedMockThree();
+  const block = makeMountingBlock(45, 10, 2);
+
+  const group = buildThreeCadGroup(MockTHREE, block, { showEdges: true, edgeColor: 0x111111 });
+  const data = group.userData.barocssCad;
+  const originalEdgeMat = data.edgeMaterial;
+  assert.ok(originalEdgeMat !== null);
+  assert.equal(originalEdgeMat.color.value, 0x111111);
+
+  // Toggle off
+  updateThreeCadGroup(MockTHREE, group, block, { showEdges: false });
+  assert.equal(data.edgeLines, null);
+  assert.equal(data.edgeMaterial, originalEdgeMat);
+
+  // Toggle back on with new edgeColor
+  updateThreeCadGroup(MockTHREE, group, block, { showEdges: true, edgeColor: 0x00ff00 });
+  assert.equal(data.edgeMaterial, originalEdgeMat);
+  assert.equal(data.edgeLines.material, originalEdgeMat);
+  assert.equal(originalEdgeMat.color.value, 0x00ff00, 'reused edgeMaterial must receive new edgeColor');
+  assert.equal(stats.materialsCreated, 3);
+
+  // Change edgeColor while hidden, then re-enable without repeating edgeColor
+  updateThreeCadGroup(MockTHREE, group, block, { showEdges: false, edgeColor: 0x123456 });
+  updateThreeCadGroup(MockTHREE, group, block, { showEdges: true });
+  assert.equal(originalEdgeMat.color.value, 0x123456, 'deferred edgeColor saved while hidden must apply when re-enabled');
+
+  disposeThreeCadGroup(group);
+  assert.equal(stats.materialsDisposed, stats.materialsCreated);
+  assert.equal(stats.geometriesDisposed, stats.geometriesCreated);
+});
+
+test('#3788: real Three.js LineBasicMaterial color updates cleanly across showEdges toggles', () => {
+  const block = makeMountingBlock(40, 10, 2);
+  const group = buildThreeCadGroup(THREE, block, { showEdges: false });
+  const data = group.userData.barocssCad;
+  assert.equal(data.edgeMaterial, null);
+
+  updateThreeCadGroup(THREE, group, block, { showEdges: true, edgeColor: 0x224466 });
+  assert.ok(data.edgeMaterial !== null);
+  assert.equal(data.edgeMaterial.color.getHex(), 0x224466);
+
+  updateThreeCadGroup(THREE, group, block, { showEdges: false });
+  updateThreeCadGroup(THREE, group, block, { showEdges: true, edgeColor: 0xff3300 });
+  assert.equal(data.edgeMaterial.color.getHex(), 0xff3300);
+
+  disposeThreeCadGroup(group);
+  assert.equal(data.disposed, true);
+});

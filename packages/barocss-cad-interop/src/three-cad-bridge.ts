@@ -318,7 +318,7 @@ export interface ThreeCadGroupUserData {
   edgeLines: ThreeLineSegmentsLike | null;
   readonly baseMaterial: ThreeMaterialLike;
   readonly highlightMaterial: ThreeMaterialLike;
-  readonly edgeMaterial: ThreeMaterialLike | null;
+  edgeMaterial: ThreeMaterialLike | null;
   highlightedFaceName: string | null;
   version: number;
   disposed: boolean;
@@ -1131,7 +1131,13 @@ export function updateThreeCadGroup(
         applyMaterialColor(data.edgeMaterial, options.edgeColor);
       }
     } else {
-      const edgeMaterial = data.edgeMaterial ?? new THREE.LineBasicMaterial({ color: style.edgeColor });
+      let edgeMaterial = data.edgeMaterial;
+      if (!edgeMaterial) {
+        edgeMaterial = new THREE.LineBasicMaterial({ color: style.edgeColor });
+        data.edgeMaterial = edgeMaterial;
+      } else {
+        applyMaterialColor(edgeMaterial, style.edgeColor);
+      }
       const edgeLines = new THREE.LineSegments(nextEdgeGeometry, edgeMaterial);
       edgeLines.name = `${style.name}:edges`;
       edgeLines.userData = { barocssCadRole: 'edges', partName: style.name };

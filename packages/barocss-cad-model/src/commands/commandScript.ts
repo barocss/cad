@@ -354,14 +354,63 @@ export function exportDocumentToCommandScript(
     label: 'Initialize document',
   });
 
-  // Track original node index -> replayed node index so indices stay aligned even if suppressed/unsupported nodes exist.
+  // Track original node index & feature ID -> replayed node index & feature ID so both
+  // numeric refs and `<featureId>.<face>` / `<featureId>.<face>|<featureId>.<face>` topology refs
+  // stay aligned even when preceding suppressed/unsupported nodes are skipped.
   const indexMap = new Map<number, number>();
+  const featureIdMap = new Map<string, string>();
+  const skippedFeatureIds = new Set<string>();
   let nextNodeIndex = 0;
+
+  const recordMapping = (origIdx: number, origId: string): number => {
+    const mapped = nextNodeIndex++;
+    indexMap.set(origIdx, mapped);
+    const mappedId = `n${mapped}`;
+    featureIdMap.set(origId, mappedId);
+    const positionalId = `n${origIdx}`;
+    if (origId !== positionalId && !featureIdMap.has(positionalId)) {
+      featureIdMap.set(positionalId, mappedId);
+    }
+    return mapped;
+  };
+
+  const recordSkipped = (origIdx: number, origId: string): void => {
+    skippedFeatureIds.add(origId);
+    const positionalId = `n${origIdx}`;
+    if (origId !== positionalId) skippedFeatureIds.add(positionalId);
+  };
+
+  const remapFaceToken = (token: string, ownerId: string, refKind: string): string => {
+    const dot = token.indexOf('.');
+    if (dot <= 0) return token;
+    const origPrefix = token.slice(0, dot);
+    const mappedPrefix = featureIdMap.get(origPrefix);
+    if (mappedPrefix !== undefined) {
+      return `${mappedPrefix}${token.slice(dot)}`;
+    }
+    const reason = skippedFeatureIds.has(origPrefix) ? 'skipped' : 'unmapped';
+    warnings.push(
+      `Node ${ownerId} (${refKind}) references "${token}" targeting ${reason} feature "${origPrefix}".`,
+    );
+    return token;
+  };
+
+  const remapTopologyRef = (ref: string, ownerId: string, refKind: string): string =>
+    ref
+      .split('|')
+      .map(part =>
+        part
+          .split('+')
+          .map(tok => remapFaceToken(tok, ownerId, refKind))
+          .join('+'),
+      )
+      .join('|');
 
   for (let i = 0; i < doc.nodes.length; i++) {
     const node = doc.nodes[i];
     const id = featureId(doc.nodes, i);
     if (node.suppressed) {
+      recordSkipped(i, id);
       warnings.push(`Skipped suppressed node ${id} (${node.kind}).`);
       continue;
     }
@@ -381,7 +430,7 @@ export function exportDocumentToCommandScript(
               ...(plane ? { plane } : {}),
             },
           });
-          indexMap.set(i, nextNodeIndex++);
+          recordMapping(i, id);
         } else if (node.profile === 'circle') {
           commands.push({
             id: 'sketch.circle',
@@ -392,7 +441,7 @@ export function exportDocumentToCommandScript(
               ...(plane ? { plane } : {}),
             },
           });
-          indexMap.set(i, nextNodeIndex++);
+          recordMapping(i, id);
         } else if (node.profile === 'polygon') {
           commands.push({
             id: 'sketch.polygon',
@@ -402,8 +451,9 @@ export function exportDocumentToCommandScript(
               ...(plane ? { plane } : {}),
             },
           });
-          indexMap.set(i, nextNodeIndex++);
+          recordMapping(i, id);
         } else {
+          recordSkipped(i, id);
           unsupportedNodes.push({ index: i, id, kind: `sketch:${node.profile}` });
           warnings.push(`Node ${id} (sketch:${node.profile}) is not yet representable in command-script v1.`);
         }
@@ -427,7 +477,7 @@ export function exportDocumentToCommandScript(
             ...(ext.draft !== undefined ? { draft: resolveDim(ext.draft, doc.parameters) } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -444,7 +494,7 @@ export function exportDocumentToCommandScript(
               : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -459,7 +509,7 @@ export function exportDocumentToCommandScript(
             ...(node.mode ? { mode: node.mode } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -478,12 +528,13 @@ export function exportDocumentToCommandScript(
               : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
       case 'fillet': {
         if (node.radius === undefined) {
+          recordSkipped(i, id);
           unsupportedNodes.push({ index: i, id, kind: 'fillet:variable' });
           warnings.push(`Node ${id} (variable-radius fillet) is not yet mapped to command-script v1.`);
           break;
@@ -492,13 +543,13 @@ export function exportDocumentToCommandScript(
           id: 'fillet',
           label: id,
           params: {
-            edges: [...node.edges],
+            edges: node.edges.map(e => remapTopologyRef(e, id, 'fillet')),
             radius: resolveDim(node.radius, doc.parameters),
             targetNode: mapIdx(node.parent.node),
             ...(node.overflow ? { overflow: node.overflow } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -507,7 +558,7 @@ export function exportDocumentToCommandScript(
           id: 'chamfer',
           label: id,
           params: {
-            edges: [...node.edges],
+            edges: node.edges.map(e => remapTopologyRef(e, id, 'chamfer')),
             distance: resolveDim(node.distance, doc.parameters),
             targetNode: mapIdx(node.parent.node),
             ...(node.distance2 !== undefined ? { distance2: resolveDim(node.distance2, doc.parameters) } : {}),
@@ -515,7 +566,7 @@ export function exportDocumentToCommandScript(
             ...(node.overflow ? { overflow: node.overflow } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -532,7 +583,7 @@ export function exportDocumentToCommandScript(
             ...(node.side ? { side: node.side } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -546,7 +597,7 @@ export function exportDocumentToCommandScript(
             toolNode: mapIdx(node.right.node),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -561,7 +612,7 @@ export function exportDocumentToCommandScript(
             ...(node.keepTool ? { keepTool: true } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -576,7 +627,7 @@ export function exportDocumentToCommandScript(
             ...(node.keepTool ? { keepTool: true } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
@@ -585,15 +636,16 @@ export function exportDocumentToCommandScript(
           id: 'delete_face_heal',
           label: id,
           params: {
-            faces: [...node.faces],
+            faces: node.faces.map(f => remapTopologyRef(f, id, 'delete-face')),
             ...(node.expandCoaxial !== undefined ? { expandCoaxial: node.expandCoaxial } : {}),
           },
         });
-        indexMap.set(i, nextNodeIndex++);
+        recordMapping(i, id);
         break;
       }
 
       default: {
+        recordSkipped(i, id);
         unsupportedNodes.push({ index: i, id, kind: node.kind });
         warnings.push(`Node ${id} (${node.kind}) is not yet mapped to a command-script v1 command.`);
         break;
