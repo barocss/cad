@@ -4,6 +4,7 @@
 // Frames (Bishop parallel transport) or constant-orientation Parallel translation, with optional
 // linear twist (-720°..+720°) and linear end scale (0.05..20×).
 import { KernelError } from '../core/barocss-error.js';
+import { curveD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 
@@ -73,16 +74,49 @@ interface PathSampler {
   tangentAt(sNorm: number, window?: number): Point;
 }
 
+function safeCurveUnitTangent(
+  c: Curve,
+  d1Eval: (u: number) => { point: Point; derivative: Point },
+  u: number,
+  t0: number,
+  t1: number,
+): Point | null {
+  const clamped = Math.max(t0, Math.min(t1, u));
+  try {
+    const d = d1Eval(clamped).derivative;
+    if (len(d) > 1e-12) return normalize(d);
+  } catch {
+    // Exact interior C0 knot: fall back to symmetric/one-sided offset
+  }
+  const span = t1 - t0;
+  const eps = Math.max(span * 1e-6, 1e-9);
+  const uLeft = Math.max(t0, clamped - eps);
+  const uRight = Math.min(t1, clamped + eps);
+  if (uRight > uLeft) {
+    const d = sub(evaluateCurve(c, uRight), evaluateCurve(c, uLeft));
+    if (len(d) > 1e-12) return normalize(d);
+  }
+  return null;
+}
+
 function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
   if (!curves.length) throw new SurfaceSweepError('INPUT', 'path has no curves');
   const samplesPerCurve = 48;
   const pts: Point[] = [];
   const cumLen: number[] = [0];
+  const sampleSeg: number[] = [];
+  const sampleU: number[] = [];
+  const domains: Array<readonly [number, number]> = [];
+  const d1Evals: Array<(u: number) => { point: Point; derivative: Point }> = [];
+  const junctionIndices: number[] = [];
   let total = 0;
 
   for (let ci = 0; ci < curves.length; ci++) {
     const c = curves[ci];
-    const [t0, t1] = curveDomain(c);
+    const dom = curveDomain(c);
+    domains.push(dom);
+    d1Evals.push(curveD1Evaluator(c));
+    const [t0, t1] = dom;
     const startIdx = ci === 0 ? 0 : 1;
     if (ci > 0) {
       const prevEnd = pts[pts.length - 1];
@@ -90,6 +124,7 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
       if (len(sub(prevEnd, nextStart)) > Math.max(tol * 20, 1e-3)) {
         throw new SurfaceSweepError('GEOMETRY', `path curves are disconnected between segment ${ci - 1} and ${ci}`);
       }
+      junctionIndices.push(pts.length - 1);
     }
     for (let k = startIdx; k <= samplesPerCurve; k++) {
       const u = t0 + ((t1 - t0) * k) / samplesPerCurve;
@@ -99,6 +134,8 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
         cumLen.push(total);
       }
       pts.push(p);
+      sampleSeg.push(ci);
+      sampleU.push(u);
     }
   }
   if (!(total > tol * 10)) {
@@ -106,12 +143,61 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
   }
   const closed = len(sub(pts[0], pts[pts.length - 1])) <= Math.max(tol * 20, 1e-3);
 
-  const evalAt = (sNorm: number): Point => {
+  // Detect C0 corners (segment junctions with tangent discontinuity > 2 deg, or interior C0 knots)
+  // so smooth curves keep exact 0-deg analytic tangents while sharp elbows retain local smoothing (#3684).
+  const cornerCosThreshold = Math.cos((2 * Math.PI) / 180);
+  const cornerFracs: number[] = [];
+  for (let ji = 0; ji < junctionIndices.length; ji++) {
+    const prevCi = ji;
+    const nextCi = ji + 1;
+    const tOut = safeCurveUnitTangent(curves[prevCi], d1Evals[prevCi], domains[prevCi][1], domains[prevCi][0], domains[prevCi][1]);
+    const tIn = safeCurveUnitTangent(curves[nextCi], d1Evals[nextCi], domains[nextCi][0], domains[nextCi][0], domains[nextCi][1]);
+    if (tOut && tIn && dot(tOut, tIn) < cornerCosThreshold) {
+      cornerFracs.push(cumLen[junctionIndices[ji]] / total);
+    }
+  }
+  if (closed) {
+    const lastCi = curves.length - 1;
+    const tOut = safeCurveUnitTangent(curves[lastCi], d1Evals[lastCi], domains[lastCi][1], domains[lastCi][0], domains[lastCi][1]);
+    const tIn = safeCurveUnitTangent(curves[0], d1Evals[0], domains[0][0], domains[0][0], domains[0][1]);
+    if (tOut && tIn && dot(tOut, tIn) < cornerCosThreshold) {
+      cornerFracs.push(0);
+    }
+  }
+  // Also detect interior C0 knots inside individual curves (e.g. degree-1 polyline NURBS)
+  for (let ci = 0; ci < curves.length; ci++) {
+    const c = curves[ci];
+    const [t0, t1] = domains[ci];
+    const span = t1 - t0;
+    const eps = Math.max(span * 1e-5, 1e-8);
+    let idx = c.degree + 1;
+    while (idx < c.controlPoints.length) {
+      const uk = c.knots[idx];
+      let mult = 1;
+      while (idx + mult < c.controlPoints.length && c.knots[idx + mult] === uk) mult++;
+      if (mult >= c.degree && uk > t0 + eps && uk < t1 - eps) {
+        const tLeft = safeCurveUnitTangent(c, d1Evals[ci], uk - eps, t0, t1);
+        const tRight = safeCurveUnitTangent(c, d1Evals[ci], uk + eps, t0, t1);
+        if (tLeft && tRight && dot(tLeft, tRight) < cornerCosThreshold) {
+          // Approximate arc-length fraction for this interior knot
+          const segStartIdx = ci * samplesPerCurve;
+          const segEndIdx = segStartIdx + samplesPerCurve;
+          const fracInSeg = (uk - t0) / span;
+          const approxS = cumLen[segStartIdx] + fracInSeg * (cumLen[segEndIdx] - cumLen[segStartIdx]);
+          cornerFracs.push(approxS / total);
+        }
+      }
+      idx += mult;
+    }
+  }
+
+  const locateOnCurve = (sNorm: number): { ci: number; u: number; lo: number; hi: number; f: number } => {
     const clamped = closed
       ? ((sNorm % 1) + 1) % 1
       : Math.max(0, Math.min(1, sNorm));
     const target = clamped * total;
-    let lo = 0, hi = cumLen.length - 1;
+    let lo = 0;
+    let hi = cumLen.length - 1;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >> 1;
       if (cumLen[mid] <= target) lo = mid;
@@ -119,11 +205,19 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
     }
     const segLen = cumLen[hi] - cumLen[lo];
     const f = segLen > 1e-12 ? (target - cumLen[lo]) / segLen : 0;
-    return add(scale(pts[lo], 1 - f), scale(pts[hi], f));
+    const ci = sampleSeg[hi];
+    const uLo = sampleSeg[lo] === ci ? sampleU[lo] : domains[ci][0];
+    const uHi = sampleU[hi];
+    const u = uLo + (uHi - uLo) * f;
+    return { ci, u, lo, hi, f };
   };
 
-  const tangentAt = (sNorm: number, window = 1e-3): Point => {
-    const h = window;
+  const evalAt = (sNorm: number): Point => {
+    const { ci, u } = locateOnCurve(sNorm);
+    return evaluateCurve(curves[ci], u);
+  };
+
+  const secantTangentAt = (sNorm: number, h: number): Point => {
     let p0: Point;
     let p1: Point;
     if (closed) {
@@ -144,6 +238,38 @@ function buildPathSampler(curves: readonly Curve[], tol: number): PathSampler {
       throw new SurfaceSweepError('GEOMETRY', 'path has a degenerate zero-length tangent');
     }
     return normalize(d);
+  };
+
+  const tangentAt = (sNorm: number, cornerWindow = 0): Point => {
+    const sWrapped = closed
+      ? ((sNorm % 1) + 1) % 1
+      : Math.max(0, Math.min(1, sNorm));
+    // Apply local corner smoothing ONLY near actual C0 segment junctions / sharp elbows (#3684).
+    if (cornerWindow > 0 && cornerFracs.length > 0) {
+      let nearCorner = false;
+      for (let i = 0; i < cornerFracs.length; i++) {
+        const diff = Math.abs(sWrapped - cornerFracs[i]);
+        const d = closed ? Math.min(diff, 1 - diff) : diff;
+        if (d < cornerWindow) {
+          nearCorner = true;
+          break;
+        }
+      }
+      if (nearCorner) {
+        const effectiveH = closed
+          ? cornerWindow
+          : Math.min(cornerWindow, sWrapped, 1 - sWrapped);
+        if (effectiveH > 1e-4) {
+          return secantTangentAt(sWrapped, effectiveH);
+        }
+      }
+    }
+
+    // Smooth curve segment or exact open endpoint: use exact analytic derivative (0-deg error!).
+    const { ci, u } = locateOnCurve(sWrapped);
+    const analytic = safeCurveUnitTangent(curves[ci], d1Evals[ci], u, domains[ci][0], domains[ci][1]);
+    if (analytic) return analytic;
+    return secantTangentAt(sWrapped, 1e-3);
   };
 
   return { closed, totalLength: total, evalAt, tangentAt };
@@ -200,20 +326,17 @@ function inferProfileFrame(profile: readonly Curve[], tol: number): {
   const uAxis = normalize(farVec);
 
   // Find a second independent direction in the profile plane
-  let normal: Point | null = null;
-  let bestArea = 0;
+  let bestCr: Point | null = null;
+  let bestArea = maxR * 1e-5;
   for (const p of samples) {
     const cr = cross(uAxis, sub(p, centroid));
     const a = len(cr);
     if (a > bestArea) {
       bestArea = a;
-      normal = normalize(cr);
+      bestCr = cr;
     }
   }
-  if (!normal || bestArea < maxR * 1e-5) {
-    // Straight line profile: pick a canonical normal perpendicular to uAxis
-    normal = anyPerp(uAxis);
-  }
+  const normal: Point = bestCr ? normalize(bestCr) : anyPerp(uAxis);
   const vAxis = normalize(cross(normal, uAxis));
 
   return {
@@ -260,6 +383,12 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
   const pathSampler = buildPathSampler(options.path, tol);
+  if (pathSampler.closed && Math.abs(endScale - 1) > 1e-6) {
+    throw new SurfaceSweepError(
+      'PARAMETER',
+      `closed sweep path requires endScale = 1 (got ${endScale}) so start and end sections join without a step`,
+    );
+  }
   const inferred = inferProfileFrame(options.profile, tol);
   const profFrame: SurfaceSweepProfileFrame = options.profileFrame
     ? {
@@ -309,24 +438,11 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
   const p0 = positions[0];
   const distToProfPlane = Math.abs(dot(sub(p0, inferred.centroid), profFrame.normal));
   const distToCentroid = len(sub(p0, inferred.centroid));
-  const anchor: Point = distToProfPlane <= Math.max(tol * 50, 0.5) && distToCentroid <= Math.max(inferred.radius * 3, 10)
-    ? p0
-    : inferred.centroid;
+  const anchoredAtP0 = distToProfPlane <= Math.max(tol * 50, 0.5) && distToCentroid <= Math.max(inferred.radius * 3, 10);
+  const anchor: Point = anchoredAtP0 ? p0 : inferred.centroid;
 
-  // Express profile control points in 2D profile plane coordinates (u, v) + out-of-plane offset w
-  const profileLocal = options.profile.map(c => ({
-    curve: c,
-    coords: c.controlPoints.map(pt => {
-      const rel = sub(pt, anchor);
-      return [
-        dot(rel, profFrame.uAxis),
-        dot(rel, profFrame.vAxis),
-        dot(rel, profFrame.normal),
-      ] as [number, number, number];
-    }),
-  }));
-
-  // Compute (X_i, Y_i, N_i) frames at every station
+  // Compute (X_i, Y_i, N_i) frames at every station FIRST so profile projection can bind directly
+  // to the start frame (preventing mirror flips on -N / -Z paths or uAxis || tangents[0], #3684).
   const frameX: Point[] = [];
   const frameY: Point[] = [];
   const frameN: Point[] = [];
@@ -361,6 +477,39 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
       frameY.push(yNext);
       frameN.push(tangents[i + 1]);
     }
+
+    // Closed 3D path RMF holonomy closure (#3684): compute the closing double-reflection step
+    // (stationCount - 1 -> 0) and distribute -Δθ smoothly around the loop so start/end join G1/G2 cleanly.
+    if (pathSampler.closed && stationCount >= 3) {
+      const last = stationCount - 1;
+      const v1 = sub(positions[0], positions[last]);
+      const c1 = dot(v1, v1);
+      let xClosed: Point;
+      if (c1 < 1e-18) {
+        xClosed = frameX[last];
+      } else {
+        const rL = sub(frameX[last], scale(v1, (2 / c1) * dot(v1, frameX[last])));
+        const tL = sub(tangents[last], scale(v1, (2 / c1) * dot(v1, tangents[last])));
+        const v2 = sub(tangents[0], tL);
+        const c2 = dot(v2, v2);
+        const rNext = c2 > 1e-18
+          ? sub(rL, scale(v2, (2 / c2) * dot(v2, rL)))
+          : rL;
+        xClosed = normalize(sub(rNext, scale(tangents[0], dot(rNext, tangents[0]))));
+      }
+      const holonomyRad = Math.atan2(dot(xClosed, frameY[0]), dot(xClosed, frameX[0]));
+      if (Math.abs(holonomyRad) > 1e-9) {
+        for (let i = 1; i < stationCount; i++) {
+          const corr = -holonomyRad * (i / stationCount);
+          const cosC = Math.cos(corr);
+          const sinC = Math.sin(corr);
+          const xi = frameX[i];
+          const yi = frameY[i];
+          frameX[i] = add(scale(xi, cosC), scale(yi, sinC));
+          frameY[i] = add(scale(xi, -sinC), scale(yi, cosC));
+        }
+      }
+    }
   } else {
     // Parallel orientation: keep profile plane orientation fixed across all stations
     const maxNormalComp = tangents.reduce((m, t) => Math.max(m, Math.abs(dot(t, profFrame.normal))), 0);
@@ -376,6 +525,28 @@ export function sweepSurfaceSheet(options: SweepSurfaceSheetOptions): SweepSurfa
       frameN.push(profFrame.normal);
     }
   }
+
+  // Express profile control points in local (u, v, w) coordinates.
+  // When perpendicular and either anchored at P0 or aligned with ±normal, project directly onto
+  // the exact start orthonormal triad (frameX[0], frameY[0], frameN[0]) so s = 0 matches the input
+  // profile to machine precision with ZERO mirror flip on -N / -Z paths (#3684).
+  const useExactStartFrame =
+    orientation === 'perpendicular'
+    && (anchoredAtP0 || Math.abs(dot(profFrame.normal, tangents[0])) > 0.7);
+  const projU = useExactStartFrame ? frameX[0] : profFrame.uAxis;
+  const projV = useExactStartFrame ? frameY[0] : profFrame.vAxis;
+  const projN = useExactStartFrame ? frameN[0] : profFrame.normal;
+  const profileLocal = options.profile.map(c => ({
+    curve: c,
+    coords: c.controlPoints.map(pt => {
+      const rel = sub(pt, anchor);
+      return [
+        dot(rel, projU),
+        dot(rel, projV),
+        dot(rel, projN),
+      ] as [number, number, number];
+    }),
+  }));
 
   // Transform profile curves to every station (applying linear twist and linear end scale)
   const twistRadTotal = (twistAngle * Math.PI) / 180;
