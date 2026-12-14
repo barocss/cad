@@ -1112,23 +1112,20 @@ function buildAnnularSnapHookBrep(
       recoveryHint: 'Keep entryAngleDeg around 25–45° and retentionAngleDeg around 45–80°.',
     });
   }
-  if (!Number.isInteger(reliefSlotCount) || reliefSlotCount < 0) {
-    plasticFail('PARAMETER', `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be a non-negative integer`, {
-      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
-      measured: reliefSlotCount,
-      recoveryHint: 'Pass a non-negative integer for reliefSlotCount (0 for continuous ring).',
-    });
-  }
-  if (reliefSlotCount > 0) {
-    if (reliefSlotCount < 2 || reliefSlotCount > 12) {
-      plasticFail('PARAMETER', `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be an integer between 2 and 12`, {
+  if (!(Number.isInteger(reliefSlotCount) && (reliefSlotCount === 0 || (reliefSlotCount >= 2 && reliefSlotCount <= 12)))) {
+    plasticFail(
+      'PARAMETER',
+      `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be 0 or an integer between 2 and 12`,
+      {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
         measured: reliefSlotCount,
         limit: 12,
         unit: 'count',
-        recoveryHint: 'Use 0 (continuous ring) or 2–12 axial relief slots.',
-      });
-    }
+        recoveryHint: 'Use 0 (continuous ring) or an integer between 2 and 12 axial relief slots.',
+      },
+    );
+  }
+  if (reliefSlotCount > 0) {
     if (!(Number.isFinite(reliefSlotWidth) && reliefSlotWidth > 0.2)) {
       plasticFail('PARAMETER', `annular snap-fit reliefSlotWidth (${reliefSlotWidth} mm) must be finite and greater than 0.2 mm`, {
         diagnosticCode: 'PLASTIC_INVALID_PARAMETER',

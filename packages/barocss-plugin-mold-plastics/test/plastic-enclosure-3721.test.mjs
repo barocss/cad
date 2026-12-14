@@ -313,9 +313,14 @@ describe('#3721 plastic-enclosure-suite curved upToNext rib, boss depth & annula
       { innerRadius: 6.0, reliefSlotCount: 4, reliefSlotWidth: -1.0 },
       { innerRadius: 6.0, reliefSlotCount: 4, reliefSlotWidth: Number.NaN },
       { innerRadius: 6.0, reliefSlotCount: 4, reliefSlotWidth: Number.POSITIVE_INFINITY },
-      // Invalid slot counts
+      // Invalid slot counts (out of range, non-integer, negative, non-finite — #3891)
       { innerRadius: 6.0, reliefSlotCount: 1, reliefSlotWidth: 1.0 },
       { innerRadius: 6.0, reliefSlotCount: 13, reliefSlotWidth: 1.0 },
+      { innerRadius: 6.0, reliefSlotCount: 2.5, reliefSlotWidth: 1.5 },
+      { innerRadius: 6.0, reliefSlotCount: -1, reliefSlotWidth: 1.0 },
+      { innerRadius: 6.0, reliefSlotCount: -2, reliefSlotWidth: 1.0 },
+      { innerRadius: 6.0, reliefSlotCount: Number.NaN, reliefSlotWidth: 1.0 },
+      { innerRadius: 6.0, reliefSlotCount: Number.POSITIVE_INFINITY, reliefSlotWidth: 1.0 },
     ];
     for (const c of badAnnularCases) {
       let caught = null;
