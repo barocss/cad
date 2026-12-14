@@ -11,6 +11,10 @@ import {
   normalizeBrepEdgeNames,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
+import {
+  assertNoCrossingGuideRails,
+  assertNoSelfIntersectingCurve,
+} from '../brep/rail-validation-internal.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface LoftSurfaceSheetOptions {
@@ -59,7 +63,7 @@ interface ChainSampler {
 
 function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler {
   if (!curves.length) throw new SurfaceLoftError('INPUT', 'section has no curves');
-  const samplesPerCurve = 32;
+  const samplesPerCurve = 64;
   const pts: Point[] = [];
   const cumLen: number[] = [0];
   let total = 0;
@@ -75,9 +79,23 @@ function buildChainSampler(curves: readonly Curve[], tol: number): ChainSampler 
         throw new SurfaceLoftError('GEOMETRY', `section curves are disconnected between segment ${ci - 1} and ${ci}`);
       }
     }
-    for (let k = startIdx; k <= samplesPerCurve; k++) {
-      const u = t0 + ((t1 - t0) * k) / samplesPerCurve;
-      const p = evaluateCurve(c, u);
+    const sampleParams: number[] = [];
+    for (let k = 0; k <= samplesPerCurve; k++) {
+      sampleParams.push(t0 + ((t1 - t0) * k) / samplesPerCurve);
+    }
+    for (let ki = 0; ki < c.knots.length; ki++) {
+      const kv = c.knots[ki];
+      if (kv > t0 + 1e-12 && kv < t1 - 1e-12) sampleParams.push(kv);
+    }
+    sampleParams.sort((a, b) => a - b);
+    const dedupParams: number[] = [];
+    for (let k = 0; k < sampleParams.length; k++) {
+      if (dedupParams.length === 0 || sampleParams[k] - dedupParams[dedupParams.length - 1] > 1e-12) {
+        dedupParams.push(sampleParams[k]);
+      }
+    }
+    for (let k = startIdx; k < dedupParams.length; k++) {
+      const p = evaluateCurve(c, dedupParams[k]);
       if (pts.length > 0) {
         total += len(sub(p, pts[pts.length - 1]));
         cumLen.push(total);
@@ -218,36 +236,52 @@ function isoCurveFromGrid(
 
 // ---- Section alignment (zero-twist orientation & seam phase matching) -----------------------------------
 
+interface AlignedSectionsResult {
+  readonly samples: Point[][];
+  evalAligned(sectionIndex: number, uNorm: number): Point;
+}
+
 function alignSectionSamples(
   samplers: readonly ChainSampler[],
   closed: boolean,
   sampleCount: number,
   preserveAlignment = false,
-): Point[][] {
+): AlignedSectionsResult {
   const result: Point[][] = [];
+  const shiftsUsed: number[] = [];
+  const reversedUsed: boolean[] = [];
+  const evalOneAt = (s: ChainSampler, shift: number, reverse: boolean, f: number): Point => {
+    const t = closed ? (reverse ? shift - f : shift + f) : (reverse ? 1 - f : f);
+    return s.evalAt(t);
+  };
   const sampleOne = (s: ChainSampler, shift: number, reverse: boolean): Point[] => {
     const out: Point[] = [];
     for (let i = 0; i < sampleCount; i++) {
-      const f = i / (sampleCount - 1);
-      const t = closed ? (reverse ? shift - f : shift + f) : (reverse ? 1 - f : f);
-      out.push(s.evalAt(t));
+      out.push(evalOneAt(s, shift, reverse, i / (sampleCount - 1)));
     }
     return out;
   };
 
   result.push(sampleOne(samplers[0], 0, false));
+  shiftsUsed.push(0);
+  reversedUsed.push(false);
   for (let k = 1; k < samplers.length; k++) {
     if (preserveAlignment) {
       result.push(sampleOne(samplers[k], 0, false));
+      shiftsUsed.push(0);
+      reversedUsed.push(false);
       continue;
     }
     const prev = result[k - 1];
     let bestPts: Point[] = [];
     let bestCost = Infinity;
+    let bestShift = 0;
+    let bestRev = false;
     const shifts = closed ? 64 : 1;
     for (const rev of [false, true]) {
       for (let si = 0; si < shifts; si++) {
-        const cand = sampleOne(samplers[k], si / shifts, rev);
+        const shift = si / shifts;
+        const cand = sampleOne(samplers[k], shift, rev);
         let cost = 0;
         for (let i = 0; i < sampleCount; i++) {
           const d = sub(cand[i], prev[i]);
@@ -256,12 +290,306 @@ function alignSectionSamples(
         if (cost < bestCost) {
           bestCost = cost;
           bestPts = cand;
+          bestShift = shift;
+          bestRev = rev;
         }
       }
     }
     result.push(bestPts);
+    shiftsUsed.push(bestShift);
+    reversedUsed.push(bestRev);
   }
-  return result;
+  return {
+    samples: result,
+    evalAligned: (sectionIndex: number, uNorm: number): Point =>
+      evalOneAt(samplers[sectionIndex], shiftsUsed[sectionIndex], reversedUsed[sectionIndex], uNorm),
+  };
+}
+
+// ---- Guide rail contact, monotone parameter alignment & per-section phase matching (#3677) ---------------
+
+const GOLDEN_RATIO_CONJ = 0.6180339887498949;
+
+function wrapUnit01(u: number): number {
+  const w = ((u % 1) + 1) % 1;
+  return w >= 1 - 1e-12 ? 0 : w;
+}
+
+function closestOnCurvesExact(curves: readonly Curve[], target: Point): number {
+  let bestD = Infinity;
+  const coarseN = 64;
+  for (let ci = 0; ci < curves.length; ci++) {
+    const c = curves[ci];
+    const [t0, t1] = curveDomain(c);
+    let bestT = t0;
+    let localBest = Infinity;
+    for (let k = 0; k <= coarseN; k++) {
+      const t = t0 + ((t1 - t0) * k) / coarseN;
+      const d = len(sub(evaluateCurve(c, t), target));
+      if (d < localBest) { localBest = d; bestT = t; }
+    }
+    const step = (t1 - t0) / coarseN;
+    let lo = Math.max(t0, bestT - step);
+    let hi = Math.min(t1, bestT + step);
+    for (let it = 0; it < 20; it++) {
+      const m1 = hi - GOLDEN_RATIO_CONJ * (hi - lo);
+      const m2 = lo + GOLDEN_RATIO_CONJ * (hi - lo);
+      if (len(sub(evaluateCurve(c, m1), target)) < len(sub(evaluateCurve(c, m2), target))) {
+        hi = m2;
+      } else {
+        lo = m1;
+      }
+    }
+    const refined = len(sub(evaluateCurve(c, 0.5 * (lo + hi)), target));
+    if (refined < bestD) bestD = refined;
+  }
+  return bestD;
+}
+
+function closestOnAlignedSection(
+  evalSec: (u: number) => Point,
+  secCurves: readonly Curve[],
+  target: Point,
+  closed: boolean,
+): { readonly u: number; readonly point: Point; readonly dist: number } {
+  const coarseN = 128;
+  const limit = closed ? coarseN : coarseN + 1;
+  let bestU = 0;
+  let bestD = Infinity;
+  for (let k = 0; k < limit; k++) {
+    const u = k / coarseN;
+    const d = len(sub(evalSec(u), target));
+    if (d < bestD) { bestD = d; bestU = u; }
+  }
+  const step = 1 / coarseN;
+  let lo = closed ? bestU - step : Math.max(0, bestU - step);
+  let hi = closed ? bestU + step : Math.min(1, bestU + step);
+  for (let it = 0; it < 20; it++) {
+    const m1 = hi - GOLDEN_RATIO_CONJ * (hi - lo);
+    const m2 = lo + GOLDEN_RATIO_CONJ * (hi - lo);
+    const d1 = len(sub(evalSec(closed ? wrapUnit01(m1) : m1), target));
+    const d2 = len(sub(evalSec(closed ? wrapUnit01(m2) : m2), target));
+    if (d1 < d2) hi = m2;
+    else lo = m1;
+  }
+  const uFinal = closed ? wrapUnit01(0.5 * (lo + hi)) : Math.max(0, Math.min(1, 0.5 * (lo + hi)));
+  const pt = evalSec(uFinal);
+  const dSampler = len(sub(pt, target));
+  const dExact = dSampler > 1e-4 ? Math.min(dSampler, closestOnCurvesExact(secCurves, target)) : dSampler;
+  return { u: uFinal, point: pt, dist: dExact };
+}
+
+function closestGuideToSection(
+  evalGuide: (s: number) => Point,
+  evalSec: (u: number) => Point,
+  secCurves: readonly Curve[],
+  closed: boolean,
+  sMin: number,
+  sMax: number,
+): { readonly s: number; readonly u: number; readonly dist: number } {
+  const nS = 128;
+  const nU = 96;
+  const secPts: Point[] = [];
+  const secUs: number[] = [];
+  const uLimit = closed ? nU : nU + 1;
+  for (let j = 0; j < uLimit; j++) {
+    const u = j / nU;
+    secUs.push(u);
+    secPts.push(evalSec(u));
+  }
+  let bestS = 0.5 * (sMin + sMax);
+  let bestU = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i <= nS; i++) {
+    const s = sMin + ((sMax - sMin) * i) / nS;
+    const gp = evalGuide(s);
+    for (let j = 0; j < secPts.length; j++) {
+      const sp = secPts[j];
+      const dx = gp[0] - sp[0], dy = gp[1] - sp[1], dz = gp[2] - sp[2];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestS = s;
+        bestU = secUs[j];
+      }
+    }
+  }
+  let sCur = bestS;
+  let uCur = bestU;
+  let sRadius = (sMax - sMin) / nS;
+  let uRadius = 1 / nU;
+  for (let pass = 0; pass < 6; pass++) {
+    const secPt = evalSec(uCur);
+    let slo = Math.max(sMin, sCur - sRadius);
+    let shi = Math.min(sMax, sCur + sRadius);
+    for (let it = 0; it < 16; it++) {
+      const m1 = shi - GOLDEN_RATIO_CONJ * (shi - slo);
+      const m2 = slo + GOLDEN_RATIO_CONJ * (shi - slo);
+      if (len(sub(evalGuide(m1), secPt)) < len(sub(evalGuide(m2), secPt))) shi = m2;
+      else slo = m1;
+    }
+    sCur = 0.5 * (slo + shi);
+
+    const gPt = evalGuide(sCur);
+    let ulo = closed ? uCur - uRadius : Math.max(0, uCur - uRadius);
+    let uhi = closed ? uCur + uRadius : Math.min(1, uCur + uRadius);
+    for (let it = 0; it < 16; it++) {
+      const m1 = uhi - GOLDEN_RATIO_CONJ * (uhi - ulo);
+      const m2 = ulo + GOLDEN_RATIO_CONJ * (uhi - ulo);
+      const d1 = len(sub(evalSec(closed ? wrapUnit01(m1) : m1), gPt));
+      const d2 = len(sub(evalSec(closed ? wrapUnit01(m2) : m2), gPt));
+      if (d1 < d2) uhi = m2;
+      else ulo = m1;
+    }
+    uCur = closed ? wrapUnit01(0.5 * (ulo + uhi)) : Math.max(0, Math.min(1, 0.5 * (ulo + uhi)));
+    sRadius *= 0.25;
+    uRadius *= 0.25;
+  }
+  const gp = evalGuide(sCur);
+  const dSampler = len(sub(gp, evalSec(uCur)));
+  const dExact = dSampler > 1e-4 ? Math.min(dSampler, closestOnCurvesExact(secCurves, gp)) : dSampler;
+  return { s: sCur, u: uCur, dist: dExact };
+}
+
+/** Fritsch-Carlson C1 monotone cubic interpolation: exact at every xs[m] and strictly monotone everywhere. */
+function buildMonotonePchip(xs: readonly number[], ys: readonly number[]): (x: number) => number {
+  const n = xs.length;
+  if (n <= 2) {
+    const x0 = xs[0], x1 = xs[n - 1], y0 = ys[0], y1 = ys[n - 1];
+    const span = x1 - x0;
+    return (x: number) => (span > 1e-14 ? y0 + ((x - x0) / span) * (y1 - y0) : y0);
+  }
+  const h: number[] = [];
+  const d: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const hi = xs[i + 1] - xs[i];
+    h.push(hi);
+    d.push(hi > 1e-14 ? (ys[i + 1] - ys[i]) / hi : 0);
+  }
+  const m = new Array<number>(n).fill(0);
+  for (let i = 1; i < n - 1; i++) {
+    if (d[i - 1] > 0 && d[i] > 0) {
+      const w1 = 2 * h[i] + h[i - 1];
+      const w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+    } else {
+      m[i] = 0;
+    }
+  }
+  const clampEnd = (slope: number, d0: number) => {
+    if (d0 <= 0) return 0;
+    if (slope <= 0) return 0;
+    if (slope > 3 * d0) return 3 * d0;
+    return slope;
+  };
+  m[0] = clampEnd(((2 * h[0] + h[1]) * d[0] - h[0] * d[1]) / (h[0] + h[1]), d[0]);
+  m[n - 1] = clampEnd(((2 * h[n - 2] + h[n - 3]) * d[n - 2] - h[n - 2] * d[n - 3]) / (h[n - 2] + h[n - 3]), d[n - 2]);
+
+  return (x: number): number => {
+    if (x <= xs[0]) return ys[0];
+    if (x >= xs[n - 1]) return ys[n - 1];
+    let lo = 0, hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid] <= x) lo = mid;
+      else hi = mid;
+    }
+    if (Math.abs(x - xs[lo]) <= 1e-14) return ys[lo];
+    if (Math.abs(x - xs[hi]) <= 1e-14) return ys[hi];
+    const span = h[lo];
+    const t = (x - xs[lo]) / span;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+    return h00 * ys[lo] + h10 * span * m[lo] + h01 * ys[hi] + h11 * span * m[hi];
+  };
+}
+
+function buildSectionPhaseMap(
+  u0List: readonly number[],
+  umList: readonly number[],
+  closed: boolean,
+  sectionIndex: number,
+): (u: number) => number {
+  const K = u0List.length;
+  if (K === 0) return (u: number) => u;
+  const order = Array.from({ length: K }, (_, r) => r).sort((a, b) => u0List[a] - u0List[b]);
+
+  if (!closed) {
+    // Verify guide rails preserve strict monotonic U order on section m (detects rail crossings).
+    for (let k = 1; k < K; k++) {
+      if (umList[order[k]] <= umList[order[k - 1]] + 1e-5) {
+        throw new SurfaceLoftError(
+          'GEOMETRY',
+          `guide rails cross or coalesce in U order at section ${sectionIndex}`,
+        );
+      }
+    }
+    // Keep open section endpoints 0 -> 0 and 1 -> 1 fixed so boundary edges are never clipped.
+    const src: number[] = [0];
+    const dst: number[] = [0];
+    for (let k = 0; k < K; k++) {
+      const s = u0List[order[k]];
+      const d = umList[order[k]];
+      if (s > 1e-4 && s < 1 - 1e-4 && d > 1e-4 && d < 1 - 1e-4) {
+        src.push(s);
+        dst.push(d);
+      }
+    }
+    src.push(1);
+    dst.push(1);
+    return (u: number): number => {
+      if (u <= 0) return 0;
+      if (u >= 1) return 1;
+      for (let k = 0; k < src.length - 1; k++) {
+        if (u <= src[k + 1] || k === src.length - 2) {
+          const span = src[k + 1] - src[k];
+          const f = span > 1e-14 ? (u - src[k]) / span : 0;
+          return dst[k] + f * (dst[k + 1] - dst[k]);
+        }
+      }
+      return u;
+    };
+  }
+
+  // Closed section: periodic piecewise-linear map preserving cyclic orientation & full-loop continuity.
+  if (K === 1) {
+    const shift = umList[0] - u0List[0];
+    return (u: number) => wrapUnit01(u + shift);
+  }
+  const src: number[] = order.map(r => wrapUnit01(u0List[r]));
+  const dstRaw: number[] = order.map(r => wrapUnit01(umList[r]));
+  const dst: number[] = [dstRaw[0]];
+  for (let k = 1; k < K; k++) {
+    let val = dstRaw[k];
+    while (val <= dst[0]) val += 1;
+    dst.push(val);
+  }
+  for (let k = 1; k < K; k++) {
+    if (dst[k] <= dst[k - 1] + 1e-5 || dst[k] >= dst[0] + 1 - 1e-5) {
+      throw new SurfaceLoftError(
+        'GEOMETRY',
+        `guide rails cross or invert cyclic order at section ${sectionIndex}`,
+      );
+    }
+  }
+  src.push(src[0] + 1);
+  dst.push(dst[0] + 1);
+  return (u: number): number => {
+    let uw = wrapUnit01(u);
+    if (uw < src[0]) uw += 1;
+    for (let k = 0; k < K; k++) {
+      if (uw <= src[k + 1] || k === K - 1) {
+        const span = src[k + 1] - src[k];
+        const f = span > 1e-14 ? (uw - src[k]) / span : 0;
+        return wrapUnit01(dst[k] + f * (dst[k + 1] - dst[k]));
+      }
+    }
+    return wrapUnit01(u);
+  };
 }
 
 /**
@@ -292,9 +620,10 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const uStripCount = closedSections ? 4 : 1;
   const ptsPerStrip = closedSections ? 7 : 13;
   const totalUSamples = uStripCount * (ptsPerStrip - 1) + 1;
-  const alignedSections = alignSectionSamples(samplers, closedSections, totalUSamples, options.preserveAlignment === true);
+  const alignment = alignSectionSamples(samplers, closedSections, totalUSamples, options.preserveAlignment === true);
+  const alignedSections = alignment.samples;
 
-  // Optional multi-rail Gordon guide blending (supports 1..N guide curves, including 3–4+ guide rails, #27846).
+  // Optional multi-rail Gordon guide blending (supports 1..N guide curves, including 3–4+ guide rails, #27846, #3677).
   let effectiveSections = alignedSections;
   let effectiveSmooth = smooth;
   if (options.guides && options.guides.length > 0) {
@@ -302,25 +631,141 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       throw new SurfaceLoftError('PARAMETER', 'guide rails are not supported on closed-loop surface lofts');
     }
     const guides = options.guides;
-    for (const g of guides) {
-      try { validateCurve(g); } catch (e) { throw new SurfaceLoftError('INPUT', `invalid guide curve: ${(e as Error).message}`); }
-    }
-    const K = guides.length;
-    const sec0 = alignedSections[0];
-    const railIndices: number[] = [];
-    const railU: number[] = [];
-    for (let r = 0; r < K; r++) {
-      const [gt0] = curveDomain(guides[r]);
-      const pStart = evaluateCurve(guides[r], gt0);
-      let bestI = 0, bestD = Infinity;
-      const limitI = closedSections ? totalUSamples - 1 : totalUSamples;
-      for (let i = 0; i < limitI; i++) {
-        const d = len(sub(sec0[i], pStart));
-        if (d < bestD) { bestD = d; bestI = i; }
+    for (let r = 0; r < guides.length; r++) {
+      try {
+        validateCurve(guides[r]);
+      } catch (e) {
+        throw new SurfaceLoftError('INPUT', `invalid guide curve: ${(e as Error).message}`);
       }
-      railIndices.push(bestI);
-      railU.push(bestI / (totalUSamples - 1));
+      try {
+        assertNoSelfIntersectingCurve(guides[r], `surface loft guide rail #${r + 1}`);
+      } catch (e) {
+        throw new SurfaceLoftError('GEOMETRY', (e as Error).message);
+      }
     }
+
+    const K = guides.length;
+    const nOrig = alignedSections.length;
+    const contactTol = Math.max(tol * 200, 1e-2);
+    const normalizedGuideSamplers: ChainSampler[] = [];
+    // Per-guide section contact guide-parameters s_r[m] and section parameters u_r[m].
+    const guideSectionS: number[][] = [];
+    const guideSectionU: number[][] = [];
+
+    for (let r = 0; r < K; r++) {
+      const rawSampler = buildChainSampler([guides[r]], tol);
+      const p0 = rawSampler.evalAt(0);
+      const p1 = rawSampler.evalAt(1);
+
+      const fwdStart = closestOnAlignedSection(u => alignment.evalAligned(0, u), options.sections[0], p0, closedSections);
+      const fwdEnd = closestOnAlignedSection(u => alignment.evalAligned(nOrig - 1, u), options.sections[nOrig - 1], p1, closedSections);
+      const revStart = closestOnAlignedSection(u => alignment.evalAligned(0, u), options.sections[0], p1, closedSections);
+      const revEnd = closestOnAlignedSection(u => alignment.evalAligned(nOrig - 1, u), options.sections[nOrig - 1], p0, closedSections);
+
+      const fwdMax = Math.max(fwdStart.dist, fwdEnd.dist);
+      const revMax = Math.max(revStart.dist, revEnd.dist);
+      const isReversed = revMax < fwdMax - 1e-9 || (Math.abs(revMax - fwdMax) <= 1e-9 && revStart.dist + revEnd.dist < fwdStart.dist + fwdEnd.dist - 1e-9);
+
+      const guideSampler: ChainSampler = isReversed
+        ? {
+          closed: rawSampler.closed,
+          totalLength: rawSampler.totalLength,
+          evalAt: (sNorm: number) => rawSampler.evalAt(1 - sNorm),
+        }
+        : rawSampler;
+      const startHit = isReversed ? revStart : fwdStart;
+      const endHit = isReversed ? revEnd : fwdEnd;
+
+      if (startHit.dist > contactTol) {
+        throw new SurfaceLoftError(
+          'GEOMETRY',
+          `guide rail #${r + 1} does not contact section 0 (gap ${startHit.dist.toFixed(4)} mm > ${contactTol.toFixed(4)} mm)`,
+        );
+      }
+      if (endHit.dist > contactTol) {
+        throw new SurfaceLoftError(
+          'GEOMETRY',
+          `guide rail #${r + 1} does not contact section ${nOrig - 1} (gap ${endHit.dist.toFixed(4)} mm > ${contactTol.toFixed(4)} mm)`,
+        );
+      }
+
+      const sArr: number[] = new Array<number>(nOrig);
+      const uArr: number[] = new Array<number>(nOrig);
+      sArr[0] = 0;
+      uArr[0] = startHit.u;
+      sArr[nOrig - 1] = 1;
+      uArr[nOrig - 1] = endHit.u;
+
+      let prevS = 0;
+      for (let m = 1; m < nOrig - 1; m++) {
+        const hitMid = closestGuideToSection(
+          s => guideSampler.evalAt(s),
+          u => alignment.evalAligned(m, u),
+          options.sections[m],
+          closedSections,
+          prevS + 1e-5,
+          1 - 1e-5,
+        );
+        if (hitMid.dist > contactTol) {
+          throw new SurfaceLoftError(
+            'GEOMETRY',
+            `guide rail #${r + 1} does not contact intermediate section ${m} (gap ${hitMid.dist.toFixed(4)} mm > ${contactTol.toFixed(4)} mm)`,
+          );
+        }
+        if (!(hitMid.s > prevS + 1e-5 && hitMid.s < 1 - 1e-5)) {
+          throw new SurfaceLoftError(
+            'GEOMETRY',
+            `guide rail #${r + 1} contacts intermediate section ${m} out of monotonic order`,
+          );
+        }
+        sArr[m] = hitMid.s;
+        uArr[m] = hitMid.u;
+        prevS = hitMid.s;
+      }
+
+      normalizedGuideSamplers.push(guideSampler);
+      guideSectionS.push(sArr);
+      guideSectionU.push(uArr);
+    }
+
+    // Refuse crossing guide rails in 3D before blending.
+    if (K >= 2) {
+      const sampledGuides: Point[][] = normalizedGuideSamplers.map(gs =>
+        Array.from({ length: 65 }, (_, k) => gs.evalAt(k / 64)),
+      );
+      try {
+        assertNoCrossingGuideRails(sampledGuides, 'surface loft guide rails');
+      } catch (e) {
+        throw new SurfaceLoftError('GEOMETRY', (e as Error).message);
+      }
+    }
+
+    const railU: number[] = guideSectionU.map(uArr => uArr[0]);
+    for (let rA = 0; rA < K; rA++) {
+      for (let rB = rA + 1; rB < K; rB++) {
+        const diff = Math.abs(railU[rA] - railU[rB]);
+        const minSep = closedSections ? Math.min(diff, 1 - diff) : diff;
+        if (minSep < 1e-4) {
+          throw new SurfaceLoftError('GEOMETRY', 'coincident guide rail stations on surface loft section 0');
+        }
+      }
+    }
+
+    // Reparameterize each section m via piecewise-monotone phi_m(u_r(0)) = u_r(m) so phase drift
+    // across twisted or dissimilar sections tracks the rails smoothly with zero boundary distortion (#3677).
+    const phaseAlignedSections: Point[][] = [];
+    for (let m = 0; m < nOrig; m++) {
+      const umList = guideSectionU.map(uArr => uArr[m]);
+      const phiM = m === 0 ? ((u: number) => u) : buildSectionPhaseMap(railU, umList, closedSections, m);
+      const secPts: Point[] = [];
+      for (let i = 0; i < totalUSamples; i++) {
+        const u = i / (totalUSamples - 1);
+        secPts.push(alignment.evalAligned(m, phiM(u)));
+      }
+      if (closedSections) secPts[totalUSamples - 1] = [secPts[0][0], secPts[0][1], secPts[0][2]];
+      phaseAlignedSections.push(secPts);
+    }
+
     // Positive-definite cardinal kernel (periodic on closed sections, Gaussian on open sections).
     const alpha = Math.max(2.0, 0.5 * K);
     const kernel = (du: number): number => {
@@ -365,33 +810,52 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       return w;
     };
 
-    // Build baseline chord-length V curve for each U sample, then add smooth Gordon rail residuals.
-    const nOrig = alignedSections.length;
+    // Build baseline chord-length V curve for each U sample AND exact per-rail base curve passing through
+    // each rail's exact contact points (guaranteeing Delta_r(baseNormV[m]) === 0 at every section, #3677).
     const baseV: number[] = [0];
     let totV = 0;
     for (let k = 1; k < nOrig; k++) {
       let avg = 0;
-      for (let i = 0; i < totalUSamples; i++) avg += len(sub(alignedSections[k][i], alignedSections[k - 1][i]));
+      for (let i = 0; i < totalUSamples; i++) avg += len(sub(phaseAlignedSections[k][i], phaseAlignedSections[k - 1][i]));
       totV += avg / totalUSamples;
       baseV.push(totV);
     }
     const baseNormV = baseV.map(x => (totV > 1e-12 ? x / totV : 0));
     const baseCols: Curve[] = Array.from({ length: totalUSamples }, (_, i) => {
-      const colPts = alignedSections.map(row => row[i]);
+      const colPts = phaseAlignedSections.map(row => row[i]);
       const fitted = fitSplinePoles(colPts, baseNormV, smooth ? 3 : 1);
       return { kind: 'curve', id: `bc_${i}`, degree: fitted.degree, knots: fitted.knots, controlPoints: fitted.poles, weights: fitted.poles.map(() => 1) };
     });
+    const baseRailCurves: Curve[] = Array.from({ length: K }, (_, r) => {
+      const railPts = Array.from({ length: nOrig }, (_, m) => alignment.evalAligned(m, guideSectionU[r][m]));
+      const fitted = fitSplinePoles(railPts, baseNormV, smooth ? 3 : 1);
+      return { kind: 'curve', id: `br_${r}`, degree: fitted.degree, knots: fitted.knots, controlPoints: fitted.poles, weights: fitted.poles.map(() => 1) };
+    });
 
-    const guideSamplers = guides.map(g => buildChainSampler([g], tol));
-    const nBlendedV = Math.max(9, 4 * nOrig + 1);
+    // Piecewise-monotone mapping baseNormV[m] -> s_r[m] per guide AND interval-aware vGrid
+    // that explicitly includes EVERY baseNormV[0..nOrig-1] (#3677).
+    const guideParamMaps = Array.from({ length: K }, (_, r) => buildMonotonePchip(baseNormV, guideSectionS[r]));
+    const vGrid: number[] = [];
+    const targetSamples = Math.max(9, 4 * nOrig + 1);
+    for (let m = 0; m < nOrig - 1; m++) {
+      const v0 = baseNormV[m];
+      const v1 = baseNormV[m + 1];
+      const subSteps = Math.max(4, Math.min(16, Math.ceil((v1 - v0) * targetSamples)));
+      const startK = m === 0 ? 0 : 1;
+      for (let k = startK; k <= subSteps; k++) {
+        vGrid.push(k === subSteps ? v1 : v0 + ((v1 - v0) * k) / subSteps);
+      }
+    }
+
     const uWeightRows = Array.from({ length: totalUSamples }, (_, i) => weightsAtU(i / (totalUSamples - 1)));
     const blended: Point[][] = [];
-    for (let j = 0; j < nBlendedV; j++) {
-      const v = j / (nBlendedV - 1);
+    for (let j = 0; j < vGrid.length; j++) {
+      const v = vGrid[j];
       const deltas: Point[] = [];
       for (let r = 0; r < K; r++) {
-        const pGuide = guideSamplers[r].evalAt(v);
-        const pBase = evaluateCurve(baseCols[railIndices[r]], v);
+        const sMapped = guideParamMaps[r](v);
+        const pGuide = normalizedGuideSamplers[r].evalAt(sMapped);
+        const pBase = evaluateCurve(baseRailCurves[r], v);
         deltas.push(sub(pGuide, pBase));
       }
       const row: Point[] = [];
