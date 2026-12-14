@@ -188,22 +188,47 @@ export function evaluateEcoReleaseGate(checks: EcoGateChecks): EcoGateVerdict {
   };
 }
 
+function escapeCsvField(value: string): string {
+  if (/[",\r\n]/.test(value)) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function escapeCsvQuoted(value: string): string {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
 /**
- * Formats a rolled-up MBOM into standard CSV ready for ERP import.
+ * Formats a rolled-up MBOM into standard CSV ready for ERP import (RFC 4180 compliant).
  */
 export function exportBomToCsv(report: RollupBomReport): string {
   const header = 'PartId,Revision,Name,Process,TotalQty,UnitMassG,TotalMassG,UnitCostUSD,TotalCostUSD';
   const rows = report.flattenedMbom.map(
     (l) =>
-      `${l.partId},${l.revision},"${l.name}",${l.processCategory},${l.totalQty},${l.unitMassG.toFixed(2)},${l.totalMassG.toFixed(2)},${l.unitCostUsd.toFixed(2)},${l.totalCostUsd.toFixed(2)}`,
+      `${escapeCsvField(l.partId)},${escapeCsvField(l.revision)},${escapeCsvQuoted(l.name)},${escapeCsvField(l.processCategory)},${l.totalQty},${l.unitMassG.toFixed(2)},${l.totalMassG.toFixed(2)},${l.unitCostUsd.toFixed(2)},${l.totalCostUsd.toFixed(2)}`,
   );
   return [header, ...rows].join('\n');
 }
 
 /**
  * Formats a rolled-up BOM into structured ERP JSON (`barocss.plm.bom.v1`).
+ * Serializes all `flattenedMbom` items by default; pass `{ maxItems }` to explicitly cap output
+ * with `truncated` and `totalItemCount` metadata.
  */
-export function exportBomToErpJson(report: RollupBomReport): string {
+export function exportBomToErpJson(
+  report: RollupBomReport,
+  options?: { readonly maxItems?: number },
+): string {
+  const totalItemCount = report.flattenedMbom.length;
+  let items = report.flattenedMbom;
+  if (options?.maxItems !== undefined) {
+    if (!Number.isFinite(options.maxItems) || options.maxItems < 0) {
+      throw new RangeError('exportBomToErpJson: maxItems must be a non-negative finite number');
+    }
+    items = report.flattenedMbom.slice(0, Math.floor(options.maxItems));
+  }
+  const truncated = items.length < totalItemCount;
   return JSON.stringify(
     {
       schema: 'barocss.plm.bom.v1',
@@ -215,7 +240,9 @@ export function exportBomToErpJson(report: RollupBomReport): string {
         totalCostUsd: report.totalCostUsd,
         costByProcessUsd: report.costByProcessUsd,
       },
-      items: report.flattenedMbom.slice(0, 25),
+      totalItemCount,
+      truncated,
+      items,
     },
     null,
     2,
@@ -228,9 +255,21 @@ export function exportBomToErpJson(report: RollupBomReport): string {
  */
 export class PlmVault {
   private readonly revisions = new Map<string, PlmPartRevision>();
+  private readonly revisionsByPart = new Map<string, Map<string, PlmPartRevision>>();
   private readonly latestByPart = new Map<string, PlmPartRevision>();
   // Incremental O(1) reverse adjacency index: childPartId -> Set<parentPartId>
   private readonly reverseParentIndex = new Map<string, Set<string>>();
+
+  private storeRevision(entry: PlmPartRevision): void {
+    const key = revKey(entry.partId, entry.revision);
+    this.revisions.set(key, entry);
+    let byRev = this.revisionsByPart.get(entry.partId);
+    if (!byRev) {
+      byRev = new Map<string, PlmPartRevision>();
+      this.revisionsByPart.set(entry.partId, byRev);
+    }
+    byRev.set(entry.revision, entry);
+  }
 
   addRevision(
     rev: Omit<PlmPartRevision, 'state' | 'approvers' | 'contentHash'> & {
@@ -258,17 +297,46 @@ export class PlmVault {
       ...base,
       contentHash: computeRevisionContentHash(base),
     };
-    this.revisions.set(key, entry);
+    this.storeRevision(entry);
     this.latestByPart.set(entry.partId, entry);
 
     // Update O(1) reverse Where-Used index
+    const newChildIds = new Set<string>();
     for (const child of entry.children) {
+      newChildIds.add(child.partId);
       let parents = this.reverseParentIndex.get(child.partId);
       if (!parents) {
         parents = new Set<string>();
         this.reverseParentIndex.set(child.partId, parents);
       }
       parents.add(entry.partId);
+    }
+
+    // Prune stale reverseParentIndex edges when overwriting a non-RELEASED revision (#3806)
+    if (existing && existing.children.length > 0) {
+      const partRevs = this.revisionsByPart.get(entry.partId);
+      for (const oldChild of existing.children) {
+        if (newChildIds.has(oldChild.partId)) continue;
+        let stillReferenced = false;
+        if (partRevs) {
+          for (const otherRev of partRevs.values()) {
+            if (otherRev.revision === entry.revision) continue;
+            if (otherRev.children.some((c) => c.partId === oldChild.partId)) {
+              stillReferenced = true;
+              break;
+            }
+          }
+        }
+        if (!stillReferenced) {
+          const parents = this.reverseParentIndex.get(oldChild.partId);
+          if (parents) {
+            parents.delete(entry.partId);
+            if (parents.size === 0) {
+              this.reverseParentIndex.delete(oldChild.partId);
+            }
+          }
+        }
+      }
     }
 
     return entry;
@@ -291,7 +359,7 @@ export class PlmVault {
     if (!cur) throw new Error(`Unknown revision ${partId}@${revision}`);
     if (cur.state !== 'WIP') throw new Error(`Cannot submit ${partId}@${revision} from state ${cur.state}`);
     const next: PlmPartRevision = { ...cur, state: 'IN_REVIEW' };
-    this.revisions.set(revKey(partId, revision), next);
+    this.storeRevision(next);
     this.latestByPart.set(partId, next);
     return next;
   }
@@ -303,7 +371,7 @@ export class PlmVault {
     const approvers = cur.approvers.includes(approver) ? cur.approvers : [...cur.approvers, approver];
     const nextState: PlmLifecycleState = approvers.length >= cur.requiredApprovals ? 'RELEASED' : 'IN_REVIEW';
     const next: PlmPartRevision = { ...cur, approvers, state: nextState };
-    this.revisions.set(revKey(partId, revision), next);
+    this.storeRevision(next);
     this.latestByPart.set(partId, next);
     return next;
   }
@@ -356,7 +424,8 @@ export class PlmVault {
       partId: string,
       revision: string,
       level: number,
-      parentQty: number,
+      directQty: number,
+      extendedQty: number,
       path: Set<string>,
     ): { readonly massG: number; readonly costUsd: number } => {
       const key = revKey(partId, revision);
@@ -365,27 +434,27 @@ export class PlmVault {
       if (!rev) throw new Error(`Missing BOM component ${key}`);
       path.add(key);
       if (level > maxDepth) maxDepth = level;
-      totalInstances += parentQty;
+      totalInstances += extendedQty;
 
       const cat: PlmProcessCategory = rev.processCategory ?? (rev.children.length > 0 ? 'assembly' : 'cnc');
       const unitCost = rev.unitCostUsd ?? 0;
-      let subtreeMass = rev.unitMassG * parentQty;
-      let subtreeCost = unitCost * parentQty;
+      let subtreeMass = rev.unitMassG * extendedQty;
+      let subtreeCost = unitCost * extendedQty;
 
-      costByProcess[cat] += unitCost * parentQty;
-      totalSheetAreaMM2 += (rev.sheetCutAreaMM2 ?? 0) * parentQty;
-      totalHarnessLengthMM += (rev.harnessLengthMM ?? 0) * parentQty;
+      costByProcess[cat] += unitCost * extendedQty;
+      totalSheetAreaMM2 += (rev.sheetCutAreaMM2 ?? 0) * extendedQty;
+      totalHarnessLengthMM += (rev.harnessLengthMM ?? 0) * extendedQty;
 
       const curM = mbomMap.get(key);
       if (curM) {
-        curM.totalQty += parentQty;
+        curM.totalQty += extendedQty;
       } else {
         mbomMap.set(key, {
           partId: rev.partId,
           revision: rev.revision,
           name: rev.name,
           processCategory: cat,
-          totalQty: parentQty,
+          totalQty: extendedQty,
           unitMassG: rev.unitMassG,
           unitCostUsd: unitCost,
         });
@@ -398,14 +467,14 @@ export class PlmVault {
         revision: rev.revision,
         name: rev.name,
         processCategory: cat,
-        qty: level === 0 ? 1 : parentQty,
-        extendedQty: parentQty,
+        qty: level === 0 ? 1 : directQty,
+        extendedQty,
         extendedMassG: subtreeMass,
         extendedCostUsd: subtreeCost,
       });
 
       for (const child of rev.children) {
-        const sub = walk(child.partId, child.revision, level + 1, parentQty * child.qty, path);
+        const sub = walk(child.partId, child.revision, level + 1, child.qty, extendedQty * child.qty, path);
         subtreeMass += sub.massG;
         subtreeCost += sub.costUsd;
       }
@@ -418,7 +487,7 @@ export class PlmVault {
       return { massG: subtreeMass, costUsd: subtreeCost };
     };
 
-    const totals = walk(rootPartId, rootRevision, 0, 1, new Set());
+    const totals = walk(rootPartId, rootRevision, 0, 1, 1, new Set());
     const flattenedMbom: FlattenedMbomLine[] = Array.from(mbomMap.values())
       .map((m) => ({
         partId: m.partId,
@@ -478,8 +547,9 @@ export class PlmVault {
     };
     collectLinks(targetPartId);
 
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
       if (visited.has(cur.id)) continue;
       visited.set(cur.id, cur.depth);
       collectLinks(cur.id);
@@ -534,11 +604,14 @@ export class PlmVault {
 
     const whereUsed = this.whereUsedImpact(targetPartId);
     const topBom = this.computeRollupBom(topAssemblyId, topAssemblyRevision);
-    const usageLine = topBom.flattenedMbom.find((l) => l.partId === targetPartId);
-    const totalUsageQty = usageLine?.totalQty ?? 1;
+    const totalUsageQty = topBom.flattenedMbom
+      .filter((l) => l.partId === targetPartId && l.revision === fromRevision)
+      .reduce((sum, l) => sum + l.totalQty, 0);
 
     const deltaUnitMassG = round3(newRev.unitMassG - oldRev.unitMassG);
     const deltaUnitCostUsd = round2((newRev.unitCostUsd ?? 0) - (oldRev.unitCostUsd ?? 0));
+    const deltaAssemblyMassG = totalUsageQty === 0 ? 0 : round3(deltaUnitMassG * totalUsageQty);
+    const deltaAssemblyCostUsd = totalUsageQty === 0 ? 0 : round2(deltaUnitCostUsd * totalUsageQty);
 
     const viewportHighlights: { readonly partId: string; readonly tier: 'modified' | 'direct-parent' | 'transitive-top'; readonly colorHex: string }[] = [
       { partId: targetPartId, tier: 'modified', colorHex: '#fb7185' },
@@ -560,8 +633,8 @@ export class PlmVault {
       deltaUnitMassG,
       deltaUnitCostUsd,
       totalUsageInTopQty: totalUsageQty,
-      deltaAssemblyMassG: round3(deltaUnitMassG * totalUsageQty),
-      deltaAssemblyCostUsd: round2(deltaUnitCostUsd * totalUsageQty),
+      deltaAssemblyMassG,
+      deltaAssemblyCostUsd,
       viewportHighlights,
     };
   }
@@ -591,8 +664,8 @@ export class PlmVault {
       state: 'RELEASED',
       approvers: [...gateChecks.approversSigned],
     };
-    this.revisions.set(oldKey, obsoleted);
-    this.revisions.set(newKey, released);
+    this.storeRevision(obsoleted);
+    this.storeRevision(released);
     this.latestByPart.set(released.partId, released);
 
     const bom = this.computeRollupBom(impact.topAssemblyId, impact.topAssemblyRevision);

@@ -1280,7 +1280,21 @@ export class OpfsOutOfCoreChunkStore implements OutOfCoreChunkStore {
   }
 
   private static sanitizeKey(key: string): string {
-    return key.replace(/[^a-zA-Z0-9._-]/g, '_') + '.bin';
+    const encoded = encodeURIComponent(key).replace(
+      /[!'()*]/g,
+      c => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+    );
+    return `${encoded}.bin`;
+  }
+
+  private static unsanitizeKey(fileName: string): string | null {
+    if (!fileName.endsWith('.bin')) return null;
+    const stem = fileName.slice(0, -4);
+    try {
+      return decodeURIComponent(stem);
+    } catch {
+      return stem;
+    }
   }
 
   private async getDir(): Promise<{
@@ -1335,7 +1349,10 @@ export class OpfsOutOfCoreChunkStore implements OutOfCoreChunkStore {
   async listKeys(): Promise<readonly string[]> {
     const dir = await this.getDir();
     const out: string[] = [];
-    for await (const k of dir.keys()) out.push(k.replace(/\.bin$/, ''));
+    for await (const k of dir.keys()) {
+      const decoded = OpfsOutOfCoreChunkStore.unsanitizeKey(k);
+      if (decoded !== null) out.push(decoded);
+    }
     return out;
   }
 }
@@ -1378,9 +1395,18 @@ export class LazyExactBrepLoader<T> {
     const key = AssemblyStreamingCache.chunkKey(definitionId, 0, 'definition');
     const bytes = await this.store.getChunk(key);
     if (!bytes) return null;
+    const raced = this.residentExact.get(definitionId);
+    if (raced) {
+      return { definitionId, byteSize: raced.byteSize, data: raced.data, loadMs: performance.now() - t0, fromCache: true };
+    }
     const data = this.decode(bytes, definitionId);
-    this.cache.pinDefinition(definitionId);
+    // Commit BEFORE pinning so existing coarse LOD1-3 chunks of `definitionId` remain evictable
+    // to make room for LOD0, and verify cache admission via `hasChunk` before pinning or storing (#3807).
     this.cache.commitLoadedChunk(definitionId, 0, bytes.byteLength, 0);
+    if (!this.cache.hasChunk(definitionId, 0, 'definition')) {
+      return null;
+    }
+    this.cache.pinDefinition(definitionId);
     this.residentExact.set(definitionId, { data, byteSize: bytes.byteLength });
     return { definitionId, byteSize: bytes.byteLength, data, loadMs: performance.now() - t0, fromCache: false };
   }
