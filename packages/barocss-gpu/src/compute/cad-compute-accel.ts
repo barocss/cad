@@ -68,6 +68,7 @@ export const FRUSTUM_PLANE_COUNT = 6;
 
 const FRUSTUM_WORKGROUP_SIZE = 64;
 const MAX_TESSELLATION_SEGMENTS = 256;
+const MAX_BENCHMARK_INSTANCES = 1_000_000;
 
 /**
  * WGSL compute shader performing 6-plane AABB frustum culling via exact positive-vertex (p-vertex)
@@ -104,8 +105,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
   let box = aabbs[idx];
-  let bmin = box.minPad.xyz;
-  let bmax = box.maxId.xyz;
+  let bmin = min(box.minPad.xyz, box.maxId.xyz);
+  let bmax = max(box.minPad.xyz, box.maxId.xyz);
 
   var visible: u32 = 1u;
   for (var p: u32 = 0u; p < 6u; p = p + 1u) {
@@ -113,7 +114,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = select(bmin.x, bmax.x, pl.x >= 0.0);
     let py = select(bmin.y, bmax.y, pl.y >= 0.0);
     let pz = select(bmin.z, bmax.z, pl.z >= 0.0);
-    if (pl.x * px + pl.y * py + pl.z * pz + pl.w < 0.0) {
+    if (!(pl.x * px + pl.y * py + pl.z * pz + pl.w >= 0.0)) {
       visible = 0u;
       break;
     }
@@ -193,7 +194,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  let nRaw = cross(du, dv);
+  let duLen = length(du);
+  let dvLen = length(dv);
+  let uDir = select(vec3<f32>(0.0, 0.0, 0.0), du / duLen, duLen > 1e-12);
+  let vDir = select(vec3<f32>(0.0, 0.0, 0.0), dv / dvLen, dvLen > 1e-12);
+  let nRaw = cross(uDir, vDir);
   let nLen = length(nRaw);
   let nrm = select(vec3<f32>(0.0, 0.0, 1.0), nRaw / nLen, nLen > 1e-8);
   vertices[idx] = TessVertex(vec4<f32>(pos, u), vec4<f32>(nrm, v));
@@ -203,19 +208,89 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 // ── Internal Math Helpers (Module-Scope, Hygiene-Clean) ──
 
 function normalizePlaneInto(out: Float32Array, offset: number, a: number, b: number, c: number, d: number): void {
-  const len = Math.hypot(a, b, c);
-  if (len > 1e-12) {
-    const inv = 1 / len;
-    out[offset] = a * inv;
-    out[offset + 1] = b * inv;
-    out[offset + 2] = c * inv;
-    out[offset + 3] = d * inv;
-  } else {
-    out[offset] = 0;
-    out[offset + 1] = 0;
-    out[offset + 2] = 0;
-    out[offset + 3] = 0;
+  if (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(c) && Number.isFinite(d)) {
+    const len = Math.hypot(a, b, c);
+    if (Number.isFinite(len) && len > 1e-12) {
+      const inv = 1 / len;
+      const nx = a * inv;
+      const ny = b * inv;
+      const nz = c * inv;
+      const nd = d * inv;
+      if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz) && Number.isFinite(nd)) {
+        out[offset] = nx;
+        out[offset + 1] = ny;
+        out[offset + 2] = nz;
+        out[offset + 3] = nd;
+        return;
+      }
+    }
   }
+  out[offset] = 0;
+  out[offset + 1] = 0;
+  out[offset + 2] = 0;
+  out[offset + 3] = 0;
+}
+
+function validateControlPoints16(controlPoints16: Float32Array): void {
+  if (controlPoints16.length !== 64) {
+    throw new RangeError(`Expected 64 floats (16 x vec4f) for bicubic patch control points, got ${controlPoints16.length}.`);
+  }
+  for (let i = 0; i < 16; i++) {
+    const base = i * 4;
+    if (
+      !Number.isFinite(controlPoints16[base])
+      || !Number.isFinite(controlPoints16[base + 1])
+      || !Number.isFinite(controlPoints16[base + 2])
+    ) {
+      throw new RangeError(`Control point ${i} contains non-finite coordinates.`);
+    }
+  }
+}
+
+function stripWgslComments(source: string): { readonly stripped: string; readonly unclosedBlockCommentAt: number } {
+  const chars: string[] = new Array(source.length);
+  let blockDepth = 0;
+  let blockStart = -1;
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = i + 1 < source.length ? source[i + 1] : '';
+    if (blockDepth === 0) {
+      if (ch === '/' && next === '/') {
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i += 2;
+        while (i < source.length && source[i] !== '\n') {
+          chars[i] = ' ';
+          i++;
+        }
+        if (i < source.length) chars[i] = '\n';
+      } else if (ch === '/' && next === '*') {
+        blockDepth = 1;
+        blockStart = i;
+        chars[i] = ' ';
+        chars[i + 1] = ' ';
+        i++;
+      } else {
+        chars[i] = ch;
+      }
+    } else if (ch === '/' && next === '*') {
+      blockDepth++;
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+    } else if (ch === '*' && next === '/') {
+      blockDepth--;
+      chars[i] = ' ';
+      chars[i + 1] = ' ';
+      i++;
+    } else {
+      chars[i] = ch === '\n' ? '\n' : ' ';
+    }
+  }
+  return {
+    stripped: chars.join(''),
+    unclosedBlockCommentAt: blockDepth > 0 ? blockStart : -1,
+  };
 }
 
 function bernstein3Array(t: number): readonly [number, number, number, number] {
@@ -301,15 +376,30 @@ export function packInstanceAabbs(instances: readonly FrustumInstanceAabb[]): Fl
   const out = new Float32Array(instances.length * FRUSTUM_AABB_STRIDE_FLOATS);
   for (let i = 0; i < instances.length; i++) {
     const inst = instances[i];
+    if (!inst || !inst.min || !inst.max) {
+      throw new RangeError(`Instance AABB ${i} must provide min and max coordinates.`);
+    }
+    const minX = inst.min[0], minY = inst.min[1], minZ = inst.min[2];
+    const maxX = inst.max[0], maxY = inst.max[1], maxZ = inst.max[2];
+    if (
+      !Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(minZ)
+      || !Number.isFinite(maxX) || !Number.isFinite(maxY) || !Number.isFinite(maxZ)
+    ) {
+      throw new RangeError(`Instance AABB ${i} contains non-finite coordinates.`);
+    }
+    const id = inst.instanceId ?? i;
+    if (!Number.isFinite(id)) {
+      throw new RangeError(`Instance AABB ${i} has non-finite instanceId.`);
+    }
     const base = i * FRUSTUM_AABB_STRIDE_FLOATS;
-    out[base] = inst.min[0];
-    out[base + 1] = inst.min[1];
-    out[base + 2] = inst.min[2];
+    out[base] = minX <= maxX ? minX : maxX;
+    out[base + 1] = minY <= maxY ? minY : maxY;
+    out[base + 2] = minZ <= maxZ ? minZ : maxZ;
     out[base + 3] = 0;
-    out[base + 4] = inst.max[0];
-    out[base + 5] = inst.max[1];
-    out[base + 6] = inst.max[2];
-    out[base + 7] = inst.instanceId ?? i;
+    out[base + 4] = minX <= maxX ? maxX : minX;
+    out[base + 5] = minY <= maxY ? maxY : minY;
+    out[base + 6] = minZ <= maxZ ? maxZ : minZ;
+    out[base + 7] = id;
   }
   return out;
 }
@@ -328,6 +418,24 @@ export function cullInstanceAabbsCpu(
   const instanceCount = packedAabbs.length / FRUSTUM_AABB_STRIDE_FLOATS;
   const visibilityMask = new Uint32Array(instanceCount);
 
+  let planesFinite = true;
+  for (let k = 0; k < FRUSTUM_PLANE_COUNT * 4; k++) {
+    if (!Number.isFinite(frustumPlanes[k])) {
+      planesFinite = false;
+      break;
+    }
+  }
+  if (!planesFinite) {
+    return {
+      backend: 'cpu',
+      instanceCount,
+      visibleCount: 0,
+      culledCount: instanceCount,
+      visibilityMask,
+      visibleIndices: new Uint32Array(0),
+    };
+  }
+
   const p0x = frustumPlanes[0], p0y = frustumPlanes[1], p0z = frustumPlanes[2], p0w = frustumPlanes[3];
   const p1x = frustumPlanes[4], p1y = frustumPlanes[5], p1z = frustumPlanes[6], p1w = frustumPlanes[7];
   const p2x = frustumPlanes[8], p2y = frustumPlanes[9], p2z = frustumPlanes[10], p2w = frustumPlanes[11];
@@ -337,16 +445,29 @@ export function cullInstanceAabbsCpu(
 
   for (let i = 0; i < instanceCount; i++) {
     const b = i * FRUSTUM_AABB_STRIDE_FLOATS;
-    const minX = packedAabbs[b], minY = packedAabbs[b + 1], minZ = packedAabbs[b + 2];
-    const maxX = packedAabbs[b + 4], maxY = packedAabbs[b + 5], maxZ = packedAabbs[b + 6];
+    const rawMinX = packedAabbs[b], rawMinY = packedAabbs[b + 1], rawMinZ = packedAabbs[b + 2];
+    const rawMaxX = packedAabbs[b + 4], rawMaxY = packedAabbs[b + 5], rawMaxZ = packedAabbs[b + 6];
+    if (
+      !Number.isFinite(rawMinX) || !Number.isFinite(rawMinY) || !Number.isFinite(rawMinZ)
+      || !Number.isFinite(rawMaxX) || !Number.isFinite(rawMaxY) || !Number.isFinite(rawMaxZ)
+    ) {
+      visibilityMask[i] = 0;
+      continue;
+    }
+    const minX = rawMinX <= rawMaxX ? rawMinX : rawMaxX;
+    const maxX = rawMinX <= rawMaxX ? rawMaxX : rawMinX;
+    const minY = rawMinY <= rawMaxY ? rawMinY : rawMaxY;
+    const maxY = rawMinY <= rawMaxY ? rawMaxY : rawMinY;
+    const minZ = rawMinZ <= rawMaxZ ? rawMinZ : rawMaxZ;
+    const maxZ = rawMinZ <= rawMaxZ ? rawMaxZ : rawMinZ;
 
     if (
-      p0x * (p0x >= 0 ? maxX : minX) + p0y * (p0y >= 0 ? maxY : minY) + p0z * (p0z >= 0 ? maxZ : minZ) + p0w < 0 ||
-      p1x * (p1x >= 0 ? maxX : minX) + p1y * (p1y >= 0 ? maxY : minY) + p1z * (p1z >= 0 ? maxZ : minZ) + p1w < 0 ||
-      p2x * (p2x >= 0 ? maxX : minX) + p2y * (p2y >= 0 ? maxY : minY) + p2z * (p2z >= 0 ? maxZ : minZ) + p2w < 0 ||
-      p3x * (p3x >= 0 ? maxX : minX) + p3y * (p3y >= 0 ? maxY : minY) + p3z * (p3z >= 0 ? maxZ : minZ) + p3w < 0 ||
-      p4x * (p4x >= 0 ? maxX : minX) + p4y * (p4y >= 0 ? maxY : minY) + p4z * (p4z >= 0 ? maxZ : minZ) + p4w < 0 ||
-      p5x * (p5x >= 0 ? maxX : minX) + p5y * (p5y >= 0 ? maxY : minY) + p5z * (p5z >= 0 ? maxZ : minZ) + p5w < 0
+      !(p0x * (p0x >= 0 ? maxX : minX) + p0y * (p0y >= 0 ? maxY : minY) + p0z * (p0z >= 0 ? maxZ : minZ) + p0w >= 0) ||
+      !(p1x * (p1x >= 0 ? maxX : minX) + p1y * (p1y >= 0 ? maxY : minY) + p1z * (p1z >= 0 ? maxZ : minZ) + p1w >= 0) ||
+      !(p2x * (p2x >= 0 ? maxX : minX) + p2y * (p2y >= 0 ? maxY : minY) + p2z * (p2z >= 0 ? maxZ : minZ) + p2w >= 0) ||
+      !(p3x * (p3x >= 0 ? maxX : minX) + p3y * (p3y >= 0 ? maxY : minY) + p3z * (p3z >= 0 ? maxZ : minZ) + p3w >= 0) ||
+      !(p4x * (p4x >= 0 ? maxX : minX) + p4y * (p4y >= 0 ? maxY : minY) + p4z * (p4z >= 0 ? maxZ : minZ) + p4w >= 0) ||
+      !(p5x * (p5x >= 0 ? maxX : minX) + p5y * (p5y >= 0 ? maxY : minY) + p5z * (p5z >= 0 ? maxZ : minZ) + p5w >= 0)
     ) {
       visibilityMask[i] = 0;
     } else {
@@ -446,6 +567,9 @@ export function packBicubicControlPoints(points: readonly (readonly [number, num
   const out = new Float32Array(64);
   for (let i = 0; i < 16; i++) {
     const p = points[i];
+    if (!p || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new RangeError(`Control point ${i} contains non-finite coordinates.`);
+    }
     out[i * 4] = p[0];
     out[i * 4 + 1] = p[1];
     out[i * 4 + 2] = p[2];
@@ -460,9 +584,7 @@ export function tessellateBicubicPatchCpu(
   segU: number,
   segV: number,
 ): ParametricPatchMesh {
-  if (controlPoints16.length !== 64) {
-    throw new RangeError(`Expected 64 floats (16 x vec4f) for bicubic patch control points, got ${controlPoints16.length}.`);
-  }
+  validateControlPoints16(controlPoints16);
   const indices = buildGridPatchIndices(segU, segV);
   const cols = segU + 1;
   const rows = segV + 1;
@@ -501,20 +623,41 @@ export function tessellateBicubicPatchCpu(
         }
       }
 
-      const nx = duy * dvz - duz * dvy;
-      const ny = duz * dvx - dux * dvz;
-      const nz = dux * dvy - duy * dvx;
-      const nLen = Math.hypot(nx, ny, nz);
+      // Scale tangent vectors before cross product so large finite coordinates never overflow nLen to Infinity.
+      const duLen = Math.hypot(dux, duy, duz);
+      const dvLen = Math.hypot(dvx, dvy, dvz);
+      let nx = 0;
+      let ny = 0;
+      let nz = 0;
+      let nLen = 0;
+      if (Number.isFinite(duLen) && duLen > 1e-12 && Number.isFinite(dvLen) && dvLen > 1e-12) {
+        const ux = dux / duLen, uy = duy / duLen, uz = duz / duLen;
+        const vx = dvx / dvLen, vy = dvy / dvLen, vz = dvz / dvLen;
+        nx = uy * vz - uz * vy;
+        ny = uz * vx - ux * vz;
+        nz = ux * vy - uy * vx;
+        nLen = Math.hypot(nx, ny, nz);
+      }
       const idx = iv * cols + iu;
       const pOff = idx * 3;
       const uvOff = idx * 2;
       positions[pOff] = px;
       positions[pOff + 1] = py;
       positions[pOff + 2] = pz;
-      if (nLen > 1e-8) {
-        normals[pOff] = nx / nLen;
-        normals[pOff + 1] = ny / nLen;
-        normals[pOff + 2] = nz / nLen;
+      if (Number.isFinite(nLen) && nLen > 1e-8) {
+        const invN = 1 / nLen;
+        const fx = nx * invN;
+        const fy = ny * invN;
+        const fz = nz * invN;
+        if (Number.isFinite(fx) && Number.isFinite(fy) && Number.isFinite(fz)) {
+          normals[pOff] = fx;
+          normals[pOff + 1] = fy;
+          normals[pOff + 2] = fz;
+        } else {
+          normals[pOff] = 0;
+          normals[pOff + 1] = 0;
+          normals[pOff + 2] = 1;
+        }
       } else {
         normals[pOff] = 0;
         normals[pOff + 1] = 0;
@@ -551,9 +694,7 @@ export async function tessellateBicubicPatchWebGpu(
   if (!device) {
     return tessellateBicubicPatchCpu(controlPoints16, segU, segV);
   }
-  if (controlPoints16.length !== 64) {
-    throw new RangeError(`Expected 64 floats (16 x vec4f) for bicubic patch control points, got ${controlPoints16.length}.`);
-  }
+  validateControlPoints16(controlPoints16);
   const indices = buildGridPatchIndices(segU, segV);
   const vertexCount = (segU + 1) * (segV + 1);
   const params = new ArrayBuffer(16);
@@ -593,10 +734,14 @@ export function validateComputeWgslSource(source: string): WgslValidationReport 
   if (typeof source !== 'string' || !source.trim()) {
     return { ok: false, entryPoints: [], workgroupSizes: [], issues: ['WGSL source is empty'] };
   }
+  const { stripped, unclosedBlockCommentAt } = stripWgslComments(source);
+  if (unclosedBlockCommentAt >= 0) {
+    issues.push(`Unclosed block comment starting at char ${unclosedBlockCommentAt}`);
+  }
   let braceDepth = 0;
   let parenDepth = 0;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i];
     if (ch === '{') braceDepth++;
     else if (ch === '}') braceDepth--;
     else if (ch === '(') parenDepth++;
@@ -606,14 +751,14 @@ export function validateComputeWgslSource(source: string): WgslValidationReport 
   }
   if (braceDepth !== 0) issues.push(`Unclosed '{' (depth=${braceDepth})`);
   if (parenDepth !== 0) issues.push(`Unclosed '(' (depth=${parenDepth})`);
-  if (!/@compute\b/.test(source)) issues.push('Missing @compute stage attribute');
-  if (!/@group\(\d+\)\s*@binding\(\d+\)/.test(source)) issues.push('Missing @group/@binding declarations');
+  if (!/@compute\b/.test(stripped)) issues.push('Missing @compute stage attribute');
+  if (!/@group\(\d+\)\s*@binding\(\d+\)/.test(stripped)) issues.push('Missing @group/@binding declarations');
 
-  const workgroupSizes = Array.from(source.matchAll(/@workgroup_size\(([^)]+)\)/g), (m) => m[1].trim());
+  const workgroupSizes = Array.from(stripped.matchAll(/@workgroup_size\(([^)]+)\)/g), (m) => m[1].trim());
   if (!workgroupSizes.length) issues.push('Missing @workgroup_size(...) attribute');
 
   const entryPoints = Array.from(
-    source.matchAll(/@compute[\s\S]*?@workgroup_size\([^)]+\)\s*fn\s+([A-Za-z_][A-Za-z0-9_]*)/g),
+    stripped.matchAll(/@compute[\s\S]*?@workgroup_size\([^)]+\)\s*fn\s+([A-Za-z_][A-Za-z0-9_]*)/g),
     (m) => m[1],
   );
   if (!entryPoints.length) issues.push('Missing @compute entry point function');
@@ -628,6 +773,16 @@ export function validateComputeWgslSource(source: string): WgslValidationReport 
 
 /** Deterministic 10,000-instance frustum culling benchmark (default `10_000` instances). */
 export function benchmarkFrustumCulling10k(instanceCount = 10_000): FrustumCullBenchmarkResult {
+  if (
+    typeof instanceCount !== 'number'
+    || !Number.isInteger(instanceCount)
+    || instanceCount < 1
+    || instanceCount > MAX_BENCHMARK_INSTANCES
+  ) {
+    throw new RangeError(
+      `instanceCount must be a finite integer in [1, ${MAX_BENCHMARK_INSTANCES}] (got ${instanceCount}).`,
+    );
+  }
   const instances: FrustumInstanceAabb[] = new Array(instanceCount);
   const gridSide = Math.ceil(Math.cbrt(instanceCount));
   for (let i = 0; i < instanceCount; i++) {
