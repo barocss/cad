@@ -203,18 +203,52 @@ function readPlyBinaryScalar(view: DataView, offset: number, kind: PlyScalarKind
   }
 }
 
+const PLY_END_HEADER_BYTES = new Uint8Array([
+  0x65, 0x6e, 0x64, 0x5f, 0x68, 0x65, 0x61, 0x64, 0x65, 0x72, // "end_header"
+]);
+
 function findPlyEndHeaderByteOffset(bytes: Uint8Array): { headerEndByte: number; headerText: string } {
+  // Scan raw Uint8Array bytes directly so non-UTF8 bytes (e.g. Latin-1 comments) never shift the binary payload offset (#3809)
   const probeLimit = Math.min(bytes.byteLength, 256 * 1024);
-  const probe = utf8Decoder.decode(bytes.subarray(0, probeLimit));
-  const match = /(?:^|\r?\n)end_header(?:\r?\n|$)/.exec(probe);
-  if (!match) {
-    throw new PointCloudImportError('INVALID_HEADER', 'PLY: missing end_header marker.', 'ply');
+  let lineStart = 0;
+  while (lineStart < probeLimit) {
+    let lineEnd = lineStart;
+    while (lineEnd < probeLimit && bytes[lineEnd] !== 0x0a && bytes[lineEnd] !== 0x0d) {
+      lineEnd++;
+    }
+    let nextLineStart = lineEnd;
+    let hasLineEnding = false;
+    if (lineEnd < probeLimit) {
+      if (bytes[lineEnd] === 0x0d) {
+        hasLineEnding = true;
+        nextLineStart = lineEnd + 1 < probeLimit && bytes[lineEnd + 1] === 0x0a ? lineEnd + 2 : lineEnd + 1;
+      } else if (bytes[lineEnd] === 0x0a) {
+        hasLineEnding = true;
+        nextLineStart = lineEnd + 1;
+      }
+    } else if (lineEnd === bytes.byteLength) {
+      hasLineEnding = true;
+    }
+
+    if (hasLineEnding && lineEnd - lineStart === PLY_END_HEADER_BYTES.length) {
+      let matched = true;
+      for (let i = 0; i < PLY_END_HEADER_BYTES.length; i++) {
+        if (bytes[lineStart + i] !== PLY_END_HEADER_BYTES[i]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return {
+          headerEndByte: nextLineStart,
+          headerText: utf8Decoder.decode(bytes.subarray(0, nextLineStart)),
+        };
+      }
+    }
+    if (nextLineStart <= lineStart) break;
+    lineStart = nextLineStart;
   }
-  const headerSlice = probe.slice(0, match.index + match[0].length);
-  return {
-    headerEndByte: utf8Encoder.encode(headerSlice).byteLength,
-    headerText: headerSlice,
-  };
+  throw new PointCloudImportError('INVALID_HEADER', 'PLY: missing end_header marker.', 'ply');
 }
 
 function plyColorByte(v: number, isFloat: boolean): number {
@@ -467,7 +501,7 @@ export function parseXyzPointCloud(input: string | ArrayBuffer | Uint8Array, opt
     const nums = tokens.map(Number);
     if (nums.some(v => !Number.isFinite(v))) {
       if (rows.length === 0 && !headerNames && tokens.length >= 3) {
-        headerNames = tokens.map(t => t.toLowerCase());
+        headerNames = tokens.map(t => t.replace(/^\uFEFF/, '').toLowerCase());
         continue;
       }
       throw new PointCloudImportError('INVALID_FORMAT', `XYZ: invalid numeric values at line ${i + 1}.`, 'xyz');
@@ -484,9 +518,13 @@ export function parseXyzPointCloud(input: string | ArrayBuffer | Uint8Array, opt
 
   const names = headerNames ?? [];
   const findCol = (...candidates: string[]) => names.findIndex(name => candidates.includes(name));
-  const ix = Math.max(0, findCol('x'));
-  const iy = Math.max(1, findCol('y'));
-  const iz = Math.max(2, findCol('z'));
+  // Only fall back to positional 0/1/2 when a column header is absent (-1); preserve 0/1 indices when reordered (#3808)
+  const rawX = findCol('x');
+  const rawY = findCol('y');
+  const rawZ = findCol('z');
+  const ix = rawX >= 0 ? rawX : 0;
+  const iy = rawY >= 0 ? rawY : 1;
+  const iz = rawZ >= 0 ? rawZ : 2;
 
   let rCol = findCol('r', 'red', 'diffuse_red');
   let gCol = findCol('g', 'green', 'diffuse_green');
@@ -664,6 +702,13 @@ function e57PhysicalToLogicalOffset(physicalOffset: number, pageSize: number): n
 function e57ReadLogicalBytes(bytes: Uint8Array, physicalStart: number, logicalLength: number, pageSize: number): Uint8Array {
   const payloadSize = pageSize - 4;
   if (payloadSize <= 0) throw new PointCloudImportError('INVALID_HEADER', 'E57: invalid page size.', 'e57');
+  if (
+    !Number.isSafeInteger(physicalStart) || physicalStart < 0
+    || !Number.isSafeInteger(logicalLength) || logicalLength < 0
+    || logicalLength > bytes.byteLength
+  ) {
+    throw new PointCloudImportError('TRUNCATED_DATA', 'E57: logical stream bounds exceed file length.', 'e57');
+  }
   const out = new Uint8Array(logicalLength);
   let written = 0;
   let phys = physicalStart;
@@ -853,14 +898,29 @@ function decodeE57BytestreamValues(
 ): Float64Array {
   const out = new Float64Array(recordsInPacket);
   if (field.kind === 'Float') {
-    const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
     const step = field.precision === 'double' ? 8 : 4;
+    if (recordsInPacket * step > stream.byteLength) {
+      throw new PointCloudImportError(
+        'TRUNCATED_DATA',
+        `E57: truncated Float bytestream for "${field.name}" (${stream.byteLength} bytes < ${recordsInPacket * step} required).`,
+        'e57',
+      );
+    }
+    const view = new DataView(stream.buffer, stream.byteOffset, stream.byteLength);
     for (let r = 0; r < recordsInPacket; r++) {
       out[r] = field.precision === 'double' ? view.getFloat64(r * step, true) : view.getFloat32(r * step, true);
     }
     return out;
   }
   const bits = field.bitsPerRecord;
+  const requiredBytes = Math.ceil((recordsInPacket * bits) / 8);
+  if (requiredBytes > stream.byteLength) {
+    throw new PointCloudImportError(
+      'TRUNCATED_DATA',
+      `E57: truncated bit-packed bytestream for "${field.name}" (${stream.byteLength} bytes < ${requiredBytes} required).`,
+      'e57',
+    );
+  }
   for (let r = 0; r < recordsInPacket; r++) {
     const stored = readBitPackedUnsigned(stream, r * bits, bits);
     const rawInt = field.minimum + stored;
@@ -970,6 +1030,9 @@ export function parseE57PointCloud(
     if (packetFlags !== 0) {
       throw new PointCloudImportError('E57_UNSUPPORTED_VARIANT', `E57: compressed packet flags (0x${packetFlags.toString(16)}) are not supported.`, 'e57');
     }
+    if (packetLogicalLength < 6) {
+      throw new PointCloudImportError('TRUNCATED_DATA', 'E57: DataPacket shorter than 6-byte header.', 'e57');
+    }
     const streamCount = packetView.getUint16(cursor + 4, true);
     if (streamCount !== scan.fields.length) {
       throw new PointCloudImportError('INVALID_FORMAT', `E57: packet stream count ${streamCount} != prototype fields ${scan.fields.length}.`, 'e57');
@@ -977,25 +1040,43 @@ export function parseE57PointCloud(
     const tableOffset = cursor + 6;
     const lengths: number[] = [];
     let dataCursor = tableOffset + streamCount * 2;
+    if (dataCursor > cursor + packetLogicalLength) {
+      throw new PointCloudImportError('TRUNCATED_DATA', 'E57: DataPacket bytestream length table exceeds packet bounds.', 'e57');
+    }
+    let totalStreamBytes = 0;
     for (let s = 0; s < streamCount; s++) {
       const sz = packetView.getUint16(tableOffset + s * 2, true);
       lengths.push(sz);
+      totalStreamBytes += sz;
+    }
+    if (dataCursor + totalStreamBytes > cursor + packetLogicalLength) {
+      throw new PointCloudImportError('TRUNCATED_DATA', 'E57: bytestream exceeds DataPacket bounds.', 'e57');
     }
 
-    let recordsInPacket = n - written;
-    const exactFloatStream = scan.fields.findIndex(f => f.kind === 'Float');
-    if (exactFloatStream >= 0) {
-      const f = scan.fields[exactFloatStream];
-      const step = f.precision === 'double' ? 8 : 4;
-      recordsInPacket = Math.min(recordsInPacket, Math.floor(lengths[exactFloatStream] / step));
-    } else {
-      for (let s = 0; s < streamCount; s++) {
-        const f = scan.fields[s];
-        if (f.bitsPerRecord > 0) {
-          const cap = Math.floor((lengths[s] * 8) / f.bitsPerRecord);
-          if (cap < recordsInPacket) recordsInPacket = cap;
-        }
+    // Validate capacity across ALL coordinate & attribute streams (Float + bit-packed Integer/ScaledInteger) (#3809)
+    const remaining = n - written;
+    let recordsInPacket = remaining;
+    let minFloatCap = Number.POSITIVE_INFINITY;
+    let maxFloatCap = -1;
+    for (let s = 0; s < streamCount; s++) {
+      const f = scan.fields[s];
+      if (f.kind === 'Float') {
+        const step = f.precision === 'double' ? 8 : 4;
+        const cap = Math.floor(lengths[s] / step);
+        if (cap < minFloatCap) minFloatCap = cap;
+        if (cap > maxFloatCap) maxFloatCap = cap;
+        if (cap < recordsInPacket) recordsInPacket = cap;
+      } else if (f.bitsPerRecord > 0) {
+        const cap = Math.floor((lengths[s] * 8) / f.bitsPerRecord);
+        if (cap < recordsInPacket) recordsInPacket = cap;
       }
+    }
+    if (maxFloatCap >= 0 && (minFloatCap < maxFloatCap || recordsInPacket < Math.min(remaining, maxFloatCap))) {
+      throw new PointCloudImportError(
+        'TRUNCATED_DATA',
+        'E57: truncated coordinate or attribute bytestream within DataPacket.',
+        'e57',
+      );
     }
     if (recordsInPacket <= 0) break;
 
