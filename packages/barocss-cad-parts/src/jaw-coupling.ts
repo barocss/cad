@@ -1,3 +1,4 @@
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric Lovejoy / Rotex Curved-Jaw Spider Coupling Hub (#2925).
 //
 // Builds an exact watertight analytical B-rep jaw coupling hub seated on Z = 0:
@@ -105,6 +106,22 @@ export function buildJawCoupling(
     setScrewDiameter,
   } = spec;
 
+  assertFinitePartFields(
+    'jaw-coupling',
+    {
+      outerDiameter,
+      hubLength,
+      jawHeight,
+      jawCount,
+      jawInnerDiameter,
+      jawFillRatio,
+      boreDiameter,
+      keywayWidth,
+      keywayDepth,
+      setScrewDiameter,
+    },
+    fail,
+  );
   if (!(outerDiameter >= 18)) fail('PARAMETER', 'jaw-coupling outerDiameter must be at least 18 mm');
   if (!(hubLength >= 6)) fail('PARAMETER', 'jaw-coupling hubLength must be at least 6 mm');
   if (!(jawHeight >= 4)) fail('PARAMETER', 'jaw-coupling jawHeight must be at least 4 mm');

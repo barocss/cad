@@ -1,5 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
-import { arcPointAt as arcAt } from './curves.js';
+import { arcPointAt as arcAt, validateCurve } from './curves.js';
 import type { ProjectionView } from './project.js';
 import { projectionDiagnosticError } from './projection-error.js';
 
@@ -100,6 +100,18 @@ export function formatDetailScaleLabel(scale: number): string {
 
 /** Clip segment [a, b] against a closed disk, returning parameter range [t0, t1] in [0, 1] or null. */
 export function clipSegmentToDisk(a: XY2, b: XY2, center: XY2, radius: number): [number, number] | null {
+  if (
+    !Number.isFinite(a[0]) || !Number.isFinite(a[1]) ||
+    !Number.isFinite(b[0]) || !Number.isFinite(b[1]) ||
+    !Number.isFinite(center[0]) || !Number.isFinite(center[1]) ||
+    !Number.isFinite(radius) || radius <= 0
+  ) {
+    throw projectionDiagnosticError(
+      'DETAIL_REGION_INVALID',
+      'clipSegmentToDisk requires finite 2D coordinates and a positive finite radius.',
+      'Provide finite [x, y] points and radius > 0.',
+    );
+  }
   const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
   if (len <= SPAN_EPS) return null;
   const fx = a[0] - center[0], fy = a[1] - center[1];
@@ -116,6 +128,19 @@ export function clipSegmentToDisk(a: XY2, b: XY2, center: XY2, radius: number): 
 
 /** Exact Liang-Barsky clip of segment [a, b] against axis-aligned rect centered at `center`. */
 export function clipSegmentToRect(a: XY2, b: XY2, center: XY2, width: number, height: number): [number, number] | null {
+  if (
+    !Number.isFinite(a[0]) || !Number.isFinite(a[1]) ||
+    !Number.isFinite(b[0]) || !Number.isFinite(b[1]) ||
+    !Number.isFinite(center[0]) || !Number.isFinite(center[1]) ||
+    !Number.isFinite(width) || width <= 0 ||
+    !Number.isFinite(height) || height <= 0
+  ) {
+    throw projectionDiagnosticError(
+      'DETAIL_REGION_INVALID',
+      'clipSegmentToRect requires finite 2D coordinates and positive finite width and height.',
+      'Provide finite [x, y] points and positive width/height.',
+    );
+  }
   const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
   if (len <= SPAN_EPS) return null;
   const minX = center[0] - width / 2, maxX = center[0] + width / 2;
@@ -280,6 +305,7 @@ function clipPolylineToRegion(points: readonly XY2[], region: DetailRegion): [nu
 /** Clip any projected curve to a circular or rectangular detail region. */
 export function clipCurveToRegion(curve: ProjectedCurve, region: DetailRegion): ProjectedCurve[] {
   validateDetailRegion(region);
+  validateCurve(curve);
   if (curve.kind === 'line') {
     const hit = isRectDetailRegion(region)
       ? clipSegmentToRect(curve.a, curve.b, region.center, region.width, region.height)

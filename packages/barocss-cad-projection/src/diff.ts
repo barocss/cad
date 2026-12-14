@@ -140,6 +140,12 @@ export async function renderVisualDiff(
   if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= cellSize) {
     throw new Error('padding must leave a positive drawing area inside each cell.');
   }
+  if (!Number.isInteger(segmentsPerQuarter) || segmentsPerQuarter < 1 || segmentsPerQuarter > 256) {
+    throw new Error('segmentsPerQuarter must be an integer between 1 and 256.');
+  }
+  if (!Number.isFinite(depthTolerance) || depthTolerance < 0) {
+    throw new Error('depthTolerance must be a non-negative finite number.');
+  }
 
   let viewSpecs: readonly { id: string; view: HiddenLineView }[];
   if (options.views?.length) {

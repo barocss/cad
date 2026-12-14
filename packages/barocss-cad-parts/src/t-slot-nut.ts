@@ -1,4 +1,5 @@
 import { circleOriginProfile as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric DIN 508 & Aluminum Extrusion Profile T-Slot Nut (#2868).
 //
 // Builds an exact watertight analytical B-rep T-slot nut with:
@@ -113,6 +114,20 @@ export function buildTSlotNut(
   if (style !== 'din-508' && style !== 'extrusion') {
     fail('PARAMETER', `t-slot-nut style must be din-508 or extrusion (got ${String(style)})`);
   }
+  assertFinitePartFields(
+    't-slot-nut',
+    {
+      flangeWidth,
+      flangeThickness,
+      neckWidth,
+      neckHeight,
+      length,
+      boreDiameter,
+      boreDepth,
+      neckBevel,
+    },
+    fail,
+  );
   if (!(flangeWidth >= 8)) fail('PARAMETER', 't-slot-nut flangeWidth must be at least 8 mm');
   if (!(flangeThickness >= 2)) fail('PARAMETER', 't-slot-nut flangeThickness must be at least 2 mm');
   if (!(neckWidth >= 4)) fail('PARAMETER', 't-slot-nut neckWidth must be at least 4 mm');

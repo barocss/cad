@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric DIN 950 Spoked Machine Handwheel with optional revolving crank handle (#2838).
 //
 // Builds an exact watertight analytical B-rep handwheel combining a chamfered circular rim,
@@ -80,6 +81,24 @@ export function buildHandwheel(
     handleDiameter,
   } = spec;
 
+  assertFinitePartFields(
+    'handwheel',
+    {
+      outerDiameter,
+      rimDiameter,
+      spokeCount,
+      spokeWidth,
+      spokeThickness,
+      hubDiameter,
+      hubHeight,
+      boreDiameter,
+      keywayWidth,
+      keywayDepth,
+      handleHeight,
+      handleDiameter,
+    },
+    fail,
+  );
   if (!(outerDiameter >= 40)) fail('PARAMETER', 'handwheel outerDiameter must be at least 40 mm');
   if (!(rimDiameter >= 6)) fail('PARAMETER', 'handwheel rimDiameter must be at least 6 mm');
   if (!Number.isInteger(spokeCount) || spokeCount < 2 || spokeCount > 6) {

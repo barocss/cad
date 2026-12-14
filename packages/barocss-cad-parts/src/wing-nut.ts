@@ -1,4 +1,5 @@
 import { circleOriginProfile as circleSegments } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric Butterfly Wing Nut builder (#2946).
 //
 // Exact analytical watertight B-rep featuring:
@@ -87,6 +88,22 @@ export function buildWingNut(
     wingTipRadius,
   } = params;
 
+  assertFinitePartFields(
+    'wing-nut',
+    {
+      boreDiameter,
+      boreDepth,
+      hubDiameter,
+      hubHeight,
+      flangeDiameter,
+      flangeHeight,
+      wingSpan,
+      wingHeight,
+      wingThickness,
+      wingTipRadius,
+    },
+    fail,
+  );
   if (!(hubDiameter >= 6)) fail('PARAMETER', 'wing-nut hubDiameter must be at least 6 mm');
   if (!(hubHeight >= 4)) fail('PARAMETER', 'wing-nut hubHeight must be at least 4 mm');
   if (!(boreDiameter >= 0)) fail('PARAMETER', 'wing-nut boreDiameter must be non-negative');

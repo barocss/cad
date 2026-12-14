@@ -1,4 +1,5 @@
 import { circleOriginProfile as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric Open-Body & Hex-Body Turnbuckle Tensioner Sleeve (#2922).
 //
 // Builds an exact watertight analytical B-rep turnbuckle body seated flat on Z = 0:
@@ -103,6 +104,20 @@ export function buildTurnbuckle(
   if (style !== 'open-body' && style !== 'hex-body') {
     fail('PARAMETER', `turnbuckle style must be open-body or hex-body (got ${String(style)})`);
   }
+  assertFinitePartFields(
+    'turnbuckle',
+    {
+      bodyLength,
+      bodyWidth,
+      bodyHeight,
+      windowLength,
+      windowWidth,
+      bossDiameter,
+      bossLength,
+      boreDiameter,
+    },
+    fail,
+  );
   if (!(bodyLength >= 32)) fail('PARAMETER', 'turnbuckle bodyLength must be at least 32 mm');
   if (!(bodyWidth >= 10)) fail('PARAMETER', 'turnbuckle bodyWidth must be at least 10 mm');
   if (boreDiameter < 0) fail('PARAMETER', 'turnbuckle boreDiameter must be non-negative');

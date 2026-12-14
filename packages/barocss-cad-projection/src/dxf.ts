@@ -1,6 +1,7 @@
 import { writeDxf } from '@barocss/cad/io';
 import type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfUnits, DxfVersion, DxfWriteReport, DxfXY, ProjectedCurve } from '@barocss/cad';
 import { validateCurve } from './curves.js';
+import { projectionDiagnosticError } from './projection-error.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
 import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
@@ -1005,11 +1006,39 @@ function emitViewEntities(
   // Section hatches on SECTION_HATCH layer (ISO 128 material presets + inner holes)
   for (const hatch of hatches) {
     const allModelLoops = [...hatch.loops, ...(hatch.holes ?? [])];
+    for (const loop of allModelLoops) {
+      for (const p of loop) {
+        if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+          throw projectionDiagnosticError(
+            'DXF_INVALID_HATCH',
+            'DXF section hatch loop contains non-finite coordinates.',
+            'Ensure every hatch loop point has finite [x, y] coordinates.',
+          );
+        }
+      }
+    }
     const loops = allModelLoops
       .filter(loop => loop.length >= 3)
       .map(loop => ({ points: loop.map(p => [ox + p[0] * s, oy + p[1] * s] as DxfXY) }));
     if (!loops.length) continue;
-    const preset = ISO_128_HATCH_PRESETS[hatch.material ?? 'steel'] ?? ISO_128_HATCH_PRESETS.steel;
+    const matKey = hatch.material ?? 'steel';
+    const preset = Object.prototype.hasOwnProperty.call(ISO_128_HATCH_PRESETS, matKey)
+      ? ISO_128_HATCH_PRESETS[matKey]
+      : ISO_128_HATCH_PRESETS.steel;
+    if (hatch.angleDeg !== undefined && !Number.isFinite(hatch.angleDeg)) {
+      throw projectionDiagnosticError(
+        'DXF_INVALID_HATCH',
+        `DXF section hatch angleDeg must be finite (got ${hatch.angleDeg}).`,
+        'Provide a finite hatch angle in degrees.',
+      );
+    }
+    if (hatch.spacingMm !== undefined && (!Number.isFinite(hatch.spacingMm) || hatch.spacingMm <= 0)) {
+      throw projectionDiagnosticError(
+        'DXF_INVALID_HATCH',
+        `DXF section hatch spacingMm must be a positive finite number (got ${hatch.spacingMm}).`,
+        'Provide a positive finite hatch spacing in millimeters.',
+      );
+    }
     const angle = hatch.angleDeg ?? preset.angleDeg;
     const spacing = hatch.spacingMm ?? preset.spacingMm;
     entities.push({

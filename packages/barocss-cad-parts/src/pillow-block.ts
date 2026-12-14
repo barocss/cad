@@ -1,3 +1,4 @@
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric UCP-style Bolted Pillow Block Bearing Housing (#2930).
 //
 // Builds an exact watertight analytical B-rep pedestal pillow-block housing seated on Z = 0:
@@ -150,6 +151,23 @@ export function buildPillowBlock(
     greaseBossHeight,
   } = spec;
 
+  assertFinitePartFields(
+    'pillow-block',
+    {
+      boreDiameter,
+      housingOuterDiameter,
+      centerHeight,
+      housingWidth,
+      baseLength,
+      baseWidth,
+      baseThickness,
+      boltSpacing,
+      boltHoleDiameter,
+      boltSlotLength,
+      greaseBossHeight,
+    },
+    fail,
+  );
   if (!(boreDiameter >= 6)) fail('PARAMETER', 'pillow-block boreDiameter must be at least 6 mm');
   if (!(housingOuterDiameter >= boreDiameter + 8)) {
     fail('PARAMETER', `pillow-block housingOuterDiameter (${housingOuterDiameter} mm) must exceed boreDiameter + 8 mm (${(boreDiameter + 8).toFixed(1)} mm)`);

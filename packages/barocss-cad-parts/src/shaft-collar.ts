@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric DIN 705 Set-Screw & Single-Split Clamping Shaft Collar (#2850).
 //
 // Builds an exact watertight analytical B-rep cylindrical shaft collar with chamfered ends:
@@ -62,6 +63,19 @@ export function buildShaftCollar(
   if (style !== 'set-screw' && style !== 'split-clamp') {
     fail('PARAMETER', `shaft-collar style must be set-screw or split-clamp (got ${String(style)})`);
   }
+  assertFinitePartFields(
+    'shaft-collar',
+    {
+      boreDiameter,
+      outerDiameter,
+      width,
+      chamfer,
+      screwDiameter,
+      screwCount,
+      slitWidth,
+    },
+    fail,
+  );
   if (!(boreDiameter >= 3)) fail('PARAMETER', 'shaft-collar boreDiameter must be at least 3 mm');
   if (!(outerDiameter >= 8)) fail('PARAMETER', 'shaft-collar outerDiameter must be at least 8 mm');
   if (!(width >= 4)) fail('PARAMETER', 'shaft-collar width must be at least 4 mm');
