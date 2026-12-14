@@ -70,18 +70,27 @@ const LASER_MATERIALS: Readonly<Record<LaserCuttingMaterial, LaserMatSpec>> = {
 export function evaluateLaserCuttingOptics(
   input: LaserCuttingOpticsInput,
 ): LaserCuttingOpticsResult {
-  const mat = LASER_MATERIALS[input.material];
-  if (!mat) throw new Error(`Unsupported laser material: ${String(input.material)}`);
-  if (
-    input.laserPowerW <= 0 ||
-    input.wavelengthNm <= 0 ||
-    input.collimatedBeamDiameterMM <= 0 ||
-    input.focalLengthMM <= 0 ||
-    input.plateThicknessMM <= 0
-  ) {
-    throw new Error('laserPowerW, wavelengthNm, beam diameter, focal length, and thickness must be positive');
+  if (typeof input.material !== 'string' || !Object.prototype.hasOwnProperty.call(LASER_MATERIALS, input.material)) {
+    throw new RangeError(`Unsupported laser material: ${String(input.material)}`);
   }
-  if (input.beamQualityM2 < 1) throw new Error('beamQualityM2 must be >= 1.0');
+  const mat = LASER_MATERIALS[input.material];
+  if (
+    !Number.isFinite(input.laserPowerW) ||
+    !Number.isFinite(input.wavelengthNm) ||
+    !Number.isFinite(input.collimatedBeamDiameterMM) ||
+    !Number.isFinite(input.focalLengthMM) ||
+    !Number.isFinite(input.plateThicknessMM) ||
+    !(input.laserPowerW > 0) ||
+    !(input.wavelengthNm > 0) ||
+    !(input.collimatedBeamDiameterMM > 0) ||
+    !(input.focalLengthMM > 0) ||
+    !(input.plateThicknessMM > 0)
+  ) {
+    throw new RangeError('laserPowerW, wavelengthNm, beam diameter, focal length, and thickness must be finite positive numbers');
+  }
+  if (!Number.isFinite(input.beamQualityM2) || !(input.beamQualityM2 >= 1)) {
+    throw new RangeError('beamQualityM2 must be finite and >= 1.0');
+  }
 
   const lambdaMM = input.wavelengthNm * 1e-6;
   const fNumber = input.focalLengthMM / input.collimatedBeamDiameterMM;
@@ -103,12 +112,14 @@ export function evaluateLaserCuttingOptics(
   const peakIrradianceWPerCm2 = 2 * averageIrradianceWPerCm2;
 
   const effectiveKerfWidthMM = input.kerfWidthMM ?? Math.max(0.05, 1.2 * d0MM);
-  if (effectiveKerfWidthMM <= 0) throw new Error('kerfWidthMM must be positive');
+  if (!Number.isFinite(effectiveKerfWidthMM) || !(effectiveKerfWidthMM > 0)) {
+    throw new RangeError('kerfWidthMM must be a finite positive number');
+  }
 
   const usedAbsorptivity =
     input.absorptivity ?? (input.wavelengthNm < 3000 ? mat.absFiber : mat.absCo2);
-  if (usedAbsorptivity <= 0 || usedAbsorptivity > 1) {
-    throw new Error('absorptivity must be in (0, 1]');
+  if (!Number.isFinite(usedAbsorptivity) || !(usedAbsorptivity > 0 && usedAbsorptivity <= 1)) {
+    throw new RangeError('absorptivity must be finite and in (0, 1]');
   }
 
   // Steen kerf energy balance: P_abs = E_v * w_kerf * t * v_cut

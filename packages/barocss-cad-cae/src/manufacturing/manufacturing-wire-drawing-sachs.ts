@@ -101,18 +101,25 @@ export function analyzeWireDrawingSachs(
   } = input;
 
   if (
-    d0 <= 0 ||
-    df <= 0 ||
-    df >= d0 ||
-    alphaDeg <= 0.5 ||
-    alphaDeg >= 45 ||
-    mu < 0 ||
-    yBar <= 0 ||
-    yExit <= 0 ||
-    sigmaBack < 0 ||
-    vf <= 0
+    !Number.isFinite(d0) ||
+    !Number.isFinite(df) ||
+    !Number.isFinite(alphaDeg) ||
+    !Number.isFinite(mu) ||
+    !Number.isFinite(yBar) ||
+    !Number.isFinite(yExit) ||
+    !Number.isFinite(sigmaBack) ||
+    !Number.isFinite(vf) ||
+    !(d0 > 0) ||
+    !(df > 0) ||
+    !(df < d0) ||
+    !(alphaDeg > 0.5 && alphaDeg < 45) ||
+    !(mu >= 0) ||
+    !(yBar > 0) ||
+    !(yExit > 0) ||
+    !(sigmaBack >= 0) ||
+    !(vf > 0)
   ) {
-    throw new Error('Diameters (0 < d_f < d_0), die semi-angle (0.5..45 deg), friction, flow stress, and speed must be valid');
+    throw new RangeError('Diameters (0 < d_f < d_0), die semi-angle (0.5..45 deg), friction, flow stress, and speed must be finite and valid');
   }
 
   const areaRatio = (df * df) / (d0 * d0);

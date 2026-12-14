@@ -125,22 +125,48 @@ export interface CastingGatingFillResult {
  * top or side riser satisfying both directional modulus (M_r >= k_m * M_c) and
  * volumetric liquid-shrinkage feeding requirements.
  */
+function resolveAlloyPreset(alloy: CastingAlloyPreset): AlloyFoundryProps {
+  if (typeof alloy !== 'string' || !Object.prototype.hasOwnProperty.call(ALLOY_PRESETS, alloy)) {
+    throw new RangeError(`Unsupported casting alloy preset: ${String(alloy)}`);
+  }
+  return ALLOY_PRESETS[alloy];
+}
+
 export function analyzeCastingSolidificationAndRiser(
   input: CastingSolidificationRiserInput,
 ): CastingSolidificationRiserResult {
-  if (input.castingVolumeCm3 <= 0 || input.castingSurfaceAreaCm2 <= 0) {
-    throw new Error('castingVolumeCm3 and castingSurfaceAreaCm2 must be positive.');
+  if (
+    !Number.isFinite(input.castingVolumeCm3) ||
+    !Number.isFinite(input.castingSurfaceAreaCm2) ||
+    !(input.castingVolumeCm3 > 0) ||
+    !(input.castingSurfaceAreaCm2 > 0)
+  ) {
+    throw new RangeError('castingVolumeCm3 and castingSurfaceAreaCm2 must be finite positive numbers.');
   }
-  const preset = ALLOY_PRESETS[input.alloy];
+  const preset = resolveAlloyPreset(input.alloy);
   const B = input.chvorinovConstantSCm2 ?? preset.chvorinovConstantSCm2;
   const n = input.chvorinovExponent ?? 2.0;
   const km = input.modulusSafetyFactor ?? 1.2;
   const config: RiserConfiguration = input.riserConfiguration ?? 'top-open';
+  if (config !== 'top-open' && config !== 'side-blind' && config !== 'top-insulated') {
+    throw new RangeError(`Unsupported riserConfiguration: ${String(config)}`);
+  }
   const hd = input.riserHeightToDiameter ?? 1.0;
   const feedEff = input.riserFeedEfficiency ?? (config === 'top-insulated' ? 0.45 : 0.14);
 
-  if (B <= 0 || n <= 0 || km <= 1.0 || hd <= 0 || feedEff <= 0 || feedEff >= 1) {
-    throw new Error('Invalid Chvorinov parameters, modulusSafetyFactor, riser H/D, or feed efficiency.');
+  if (
+    !Number.isFinite(B) ||
+    !Number.isFinite(n) ||
+    !Number.isFinite(km) ||
+    !Number.isFinite(hd) ||
+    !Number.isFinite(feedEff) ||
+    !(B > 0) ||
+    !(n > 0) ||
+    !(km > 1.0) ||
+    !(hd > 0) ||
+    !(feedEff > 0 && feedEff < 1)
+  ) {
+    throw new RangeError('Invalid Chvorinov parameters, modulusSafetyFactor, riser H/D, or feed efficiency.');
   }
 
   const castingModulusCm = input.castingVolumeCm3 / input.castingSurfaceAreaCm2;
@@ -204,13 +230,28 @@ export function analyzeCastingSolidificationAndRiser(
 export function analyzeCastingGatingFill(
   input: CastingGatingFillInput,
 ): CastingGatingFillResult {
-  if (input.castingVolumeCm3 <= 0 || input.sprueHeadHeightMm <= 0 || input.ingateAreaMm2 <= 0) {
-    throw new Error('castingVolumeCm3, sprueHeadHeightMm, and ingateAreaMm2 must be positive.');
+  if (
+    !Number.isFinite(input.castingVolumeCm3) ||
+    !Number.isFinite(input.sprueHeadHeightMm) ||
+    !Number.isFinite(input.ingateAreaMm2) ||
+    !(input.castingVolumeCm3 > 0) ||
+    !(input.sprueHeadHeightMm > 0) ||
+    !(input.ingateAreaMm2 > 0)
+  ) {
+    throw new RangeError('castingVolumeCm3, sprueHeadHeightMm, and ingateAreaMm2 must be finite positive numbers.');
   }
-  const preset = ALLOY_PRESETS[input.alloy];
+  if (input.gatingMode !== 'top-gated' && input.gatingMode !== 'bottom-gated') {
+    throw new RangeError(`Unsupported gatingMode: ${String(input.gatingMode)}`);
+  }
+  const preset = resolveAlloyPreset(input.alloy);
   const cd = input.dischargeCoeff ?? 0.75;
   const vCrit = input.criticalIngateVelocityMs ?? preset.criticalIngateVelocityMs;
-  if (cd <= 0 || cd > 1) throw new Error('dischargeCoeff must be in (0, 1].');
+  if (!Number.isFinite(cd) || !(cd > 0 && cd <= 1)) {
+    throw new RangeError('dischargeCoeff must be finite and in (0, 1].');
+  }
+  if (!Number.isFinite(vCrit) || !(vCrit > 0)) {
+    throw new RangeError('criticalIngateVelocityMs must be a finite positive number.');
+  }
 
   const vM3 = input.castingVolumeCm3 * 1e-6;
   const htM = input.sprueHeadHeightMm * 1e-3;
@@ -222,9 +263,10 @@ export function analyzeCastingGatingFill(
   if (input.gatingMode === 'top-gated') {
     fillTimeS = vM3 / (agM2 * initialIngateVelocityMs);
   } else {
-    const hcM = (input.cavityHeightAboveGateMm ?? 0) * 1e-3;
-    if (hcM <= 0 || hcM >= htM) {
-      throw new Error('For bottom-gated fill, require 0 < cavityHeightAboveGateMm < sprueHeadHeightMm.');
+    const hcMm = input.cavityHeightAboveGateMm ?? 0;
+    const hcM = hcMm * 1e-3;
+    if (!Number.isFinite(hcMm) || !(hcM > 0 && hcM < htM)) {
+      throw new RangeError('For bottom-gated fill, require finite 0 < cavityHeightAboveGateMm < sprueHeadHeightMm.');
     }
     const meanMoldAreaM2 = vM3 / hcM;
     fillTimeS =

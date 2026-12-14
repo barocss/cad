@@ -162,7 +162,29 @@ export interface SheetBendSpringbackResult {
 }
 
 function resolveMaterial(mat: SheetFormingMaterialId | SheetFormingMaterial): SheetFormingMaterial {
-  return typeof mat === 'string' ? SHEET_FORMING_MATERIALS[mat] : mat;
+  if (typeof mat === 'string') {
+    if (!Object.prototype.hasOwnProperty.call(SHEET_FORMING_MATERIALS, mat)) {
+      throw new RangeError(`Unsupported sheet forming material ID: ${mat}`);
+    }
+    return SHEET_FORMING_MATERIALS[mat];
+  }
+  if (!mat || typeof mat !== 'object') {
+    throw new RangeError('SheetFormingMaterial must be a known material ID or valid material specification object.');
+  }
+  if (
+    !Number.isFinite(mat.elasticModulusMPa) || !(mat.elasticModulusMPa > 0) ||
+    !Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio >= 0 && mat.poissonsRatio < 1) ||
+    !Number.isFinite(mat.yieldStrengthMPa) || !(mat.yieldStrengthMPa > 0) ||
+    !Number.isFinite(mat.ultimateTensileMPa) || !(mat.ultimateTensileMPa > 0) ||
+    !Number.isFinite(mat.reductionOfArea) || !(mat.reductionOfArea >= 0 && mat.reductionOfArea <= 1) ||
+    !Number.isFinite(mat.strainHardeningN) || !(mat.strainHardeningN >= 0) ||
+    !Number.isFinite(mat.maxFirstDrawLdr) || !(mat.maxFirstDrawLdr > 1) ||
+    !Number.isFinite(mat.maxRedrawRatio) || !(mat.maxRedrawRatio > 1) ||
+    !Number.isFinite(mat.blankHolderYieldFraction) || !(mat.blankHolderYieldFraction >= 0)
+  ) {
+    throw new RangeError('Custom SheetFormingMaterial contains invalid or non-finite mechanical/forming properties.');
+  }
+  return mat;
 }
 
 /**
@@ -177,8 +199,13 @@ export function analyzeSheetBendSpringback(
   const ri = spec.insideRadiusMM;
   const thetaFinal = spec.targetBendAngleDeg;
   const L = spec.bendLengthMM;
-  if (!(t > 0) || !(ri >= 0) || !(thetaFinal > 0 && thetaFinal <= 180) || !(L > 0)) {
-    throw new Error('SheetBendSpringbackSpec requires positive thicknessMM, bendLengthMM, insideRadiusMM >= 0, and 0 < targetBendAngleDeg <= 180.');
+  if (
+    !Number.isFinite(t) || !(t > 0) ||
+    !Number.isFinite(ri) || !(ri >= 0) ||
+    !Number.isFinite(thetaFinal) || !(thetaFinal > 0 && thetaFinal <= 180) ||
+    !Number.isFinite(L) || !(L > 0)
+  ) {
+    throw new RangeError('SheetBendSpringbackSpec requires finite positive thicknessMM, bendLengthMM, insideRadiusMM >= 0, and 0 < targetBendAngleDeg <= 180.');
   }
 
   const ePrime = mat.elasticModulusMPa / (1 - mat.poissonsRatio * mat.poissonsRatio);
@@ -204,8 +231,9 @@ export function analyzeSheetBendSpringback(
 
   // Air V-die bending force F = Kbf * Su * L * t^2 / W
   const W = spec.vDieOpeningMM ?? 8 * t;
-  if (!(W > 0)) throw new Error('vDieOpeningMM must be positive.');
+  if (!Number.isFinite(W) || !(W > 0)) throw new RangeError('vDieOpeningMM must be a finite positive number.');
   const kbf = spec.dieFactorKbf ?? 1.33;
+  if (!Number.isFinite(kbf) || !(kbf > 0)) throw new RangeError('dieFactorKbf must be a finite positive number.');
   const bendingForceN = (kbf * mat.ultimateTensileMPa * L * t * t) / W;
 
   return {
@@ -293,18 +321,25 @@ export function analyzeDeepDrawingCup(spec: DeepDrawingCupSpec): DeepDrawingCupR
   const d = spec.cupDiameterMM;
   const h = spec.cupHeightMM;
   const t = spec.thicknessMM;
-  if (!(d > 0) || !(h > 0) || !(t > 0)) {
-    throw new Error('DeepDrawingCupSpec requires positive cupDiameterMM, cupHeightMM, and thicknessMM.');
+  if (
+    !Number.isFinite(d) || !(d > 0) ||
+    !Number.isFinite(h) || !(h > 0) ||
+    !Number.isFinite(t) || !(t > 0)
+  ) {
+    throw new RangeError('DeepDrawingCupSpec requires finite positive cupDiameterMM, cupHeightMM, and thicknessMM.');
   }
-  const rc = Math.max(0, spec.bottomCornerRadiusMM ?? Math.min(4 * t, 0.25 * d, h));
-  if (rc > 0.5 * d || rc > h) {
-    throw new Error('bottomCornerRadiusMM cannot exceed cupDiameterMM / 2 or cupHeightMM.');
+  const rc = spec.bottomCornerRadiusMM ?? Math.min(4 * t, 0.25 * d, h);
+  if (!Number.isFinite(rc) || !(rc >= 0) || rc > 0.5 * d || rc > h) {
+    throw new RangeError('bottomCornerRadiusMM must be finite, non-negative, and not exceed cupDiameterMM / 2 or cupHeightMM.');
   }
   const df = spec.flangeDiameterMM ?? d;
-  if (df < d) {
-    throw new Error('flangeDiameterMM cannot be smaller than cupDiameterMM.');
+  if (!Number.isFinite(df) || df < d) {
+    throw new RangeError('flangeDiameterMM must be finite and cannot be smaller than cupDiameterMM.');
   }
-  const rDie = Math.max(0, spec.dieEntryRadiusMM ?? 6 * t);
+  const rDie = spec.dieEntryRadiusMM ?? 6 * t;
+  if (!Number.isFinite(rDie) || !(rDie >= 0)) {
+    throw new RangeError('dieEntryRadiusMM must be finite and non-negative.');
+  }
 
   // Exact Pappus surface area: flat bottom + quarter-torus corner + cylindrical wall + optional flat flange
   const dBot = d - 2 * rc;
@@ -351,6 +386,22 @@ export function analyzeDeepDrawingCup(spec: DeepDrawingCupSpec): DeepDrawingCupR
 
     currentD = nextD;
     stageNum++;
+  }
+
+  // Shallow/sizing cup where blankDiameterMM <= d + 1e-9: emit one clean sizing stage (#3905).
+  if (stages.length === 0) {
+    const ratio = Math.max(1, blankDiameterMM / d);
+    const redPct = Math.max(0, (1 - d / Math.max(d, blankDiameterMM)) * 100);
+    const stageDrawForceN = Math.PI * d * t * mat.ultimateTensileMPa * Math.max(0.1, ratio - 0.7);
+    stages.push({
+      stage: 1,
+      inputDiameterMM: blankDiameterMM,
+      outputDiameterMM: d,
+      drawRatio: ratio,
+      reductionPercent: redPct,
+      stageDrawForceN,
+      annealRecommendedBeforeStage: false,
+    });
   }
 
   const stage1 = stages[0];
