@@ -29,6 +29,12 @@ import {
 } from './export.ts';
 import { installCadSkillAndMcp, parseInitClients, type InitScope } from './init.ts';
 import { serveStructuredMcp } from './mcp.ts';
+import {
+  defaultSessionDescriptorPath,
+  probeWarmSessionDaemon,
+  startWarmMcpHttpSession,
+  stopWarmSessionDaemon,
+} from './mcpHttpSession.ts';
 import { loadBcadDocument, saveBcadDocumentSafe, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 import { buildCommandsSchemas } from './schemas.ts';
 import { buildMcpPrintConfig, type McpConfigClient } from './skills.ts';
@@ -89,6 +95,15 @@ Usage:
 
   barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]
       Start a CORS local ESM dev server serving /plugin.mjs & /manifest.json for live Studio testing.
+
+  barocss-cad session serve [--doc <file.bcad>] [--workspace <dir>] [--port 4380] [--host 127.0.0.1] [--state <file>] [--tools core|full] [--param-check warn|strict|off]
+      Start a shared warm loopback Streamable HTTP MCP session daemon (Bearer token + DNS rebinding guard + FIFO + revision conflict detection).
+
+  barocss-cad session status [--state <file>]
+      Query status and current document.revision of a running warm session daemon.
+
+  barocss-cad session stop [--state <file>]
+      Gracefully stop a running warm session daemon and clean its 0o600 descriptor.
 `;
 
 function writeOut(data: unknown, pretty = true): void {
@@ -885,6 +900,90 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
   });
   return 0;
 }
+
+  if (sub === 'session') {
+    const action = rest[0];
+    const subRest = rest.slice(1);
+    const statePath = getFlagValue(subRest, ['--state']) ?? defaultSessionDescriptorPath();
+
+    if (action === 'status') {
+      const probed = await probeWarmSessionDaemon(statePath);
+      if (!probed.running) {
+        writeOut({ ok: false, running: false, statePath: resolve(statePath), reason: probed.reason });
+        return 1;
+      }
+      writeOut({
+        ok: true,
+        running: true,
+        statePath: resolve(statePath),
+        url: probed.descriptor.url,
+        mcpUrl: probed.descriptor.mcpUrl,
+        sessionId: probed.descriptor.sessionId,
+        pid: probed.descriptor.pid,
+        health: probed.health,
+      });
+      return 0;
+    }
+
+    if (action === 'stop') {
+      const stopped = await stopWarmSessionDaemon(statePath);
+      writeOut({ ...stopped, statePath: resolve(statePath) });
+      return stopped.ok ? 0 : 1;
+    }
+
+    if (action === 'serve') {
+      const host = getFlagValue(subRest, ['--host']) ?? '127.0.0.1';
+      const portRaw = getFlagValue(subRest, ['--port']);
+      const port = portRaw !== undefined ? Number(portRaw) : 4380;
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        writeErr(`Invalid --port "${String(portRaw)}". Expected 0..65535.`);
+        return 2;
+      }
+      const docPath = getFlagValue(subRest, ['--doc']);
+      const workspaceDir = getFlagValue(subRest, ['--workspace']);
+      const toolsRaw = getFlagValue(subRest, ['--tools']);
+      const toolExposure = toolsRaw === 'full' ? 'full' : 'core';
+      const paramCheckRaw = getFlagValue(subRest, ['--param-check']);
+      const paramCheck = paramCheckRaw === 'strict' || paramCheckRaw === 'off' ? paramCheckRaw : 'warn';
+      const idleTtlRaw = getFlagValue(subRest, ['--idle-ttl-ms']);
+      const idleTtlMs = idleTtlRaw !== undefined ? Number(idleTtlRaw) : undefined;
+      try {
+        const handle = await startWarmMcpHttpSession({
+          host,
+          port,
+          descriptorPath: statePath,
+          ...(docPath ? { docPath } : {}),
+          ...(workspaceDir ? { workspaceDir } : {}),
+          toolExposure,
+          paramCheck,
+          ...(idleTtlMs !== undefined && Number.isFinite(idleTtlMs) && idleTtlMs > 0 ? { idleTtlMs } : {}),
+        });
+        writeOut({
+          ok: true,
+          running: true,
+          pid: process.pid,
+          url: handle.url,
+          mcpUrl: handle.mcpUrl,
+          sessionId: handle.sessionId,
+          descriptorPath: handle.descriptorPath,
+        });
+        await new Promise<void>(resolveStop => {
+          const onSig = () => {
+            void handle.close().finally(() => resolveStop());
+          };
+          process.once('SIGINT', onSig);
+          process.once('SIGTERM', onSig);
+        });
+        return 0;
+      } catch (err) {
+        writeOut({ ok: false, refusal: toCliRefusal(err, 'SESSION_SERVE_FAILED') });
+        return 1;
+      }
+    }
+
+    writeErr(`Unknown session subcommand "${String(action ?? '')}". Expected serve, status, or stop.`);
+    return 2;
+  }
 
   if (sub === 'run-script') {
     return handleCommandScriptRun(rest);
