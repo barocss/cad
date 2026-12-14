@@ -50,6 +50,15 @@ function getParam(graph: CopilotFeatureGraph, name: string, fallback: number): n
   return graph.parameters.find(p => p.name === name)?.valueMM ?? fallback;
 }
 
+function readNonNegativeFiniteParam(value: unknown, label: string): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'number') return null;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`Copilot B-Rep compiler requires non-negative finite ${label} (got ${value})`);
+  }
+  return value;
+}
+
 /**
  * Compiles a synthesized `CopilotFeatureGraph` into a real, watertight 3D B-Rep solid
  * (circular flanges, bearing seats, gear blanks, O-ring glands, shelled enclosures, and
@@ -60,8 +69,8 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
   const W = getParam(graph, 'W', 60);
   const D = getParam(graph, 'D', 40);
   const H = getParam(graph, 'H', 18);
-  if (!(W > 0 && D > 0 && H > 0)) {
-    throw new RangeError(`Copilot B-Rep compiler requires positive dimensions (got ${W}x${D}x${H})`);
+  if (!(Number.isFinite(W) && W > 0 && Number.isFinite(D) && D > 0 && Number.isFinite(H) && H > 0)) {
+    throw new RangeError(`Copilot B-Rep compiler requires positive finite dimensions (got ${W}x${D}x${H})`);
   }
 
   const recoveryNotes: string[] = [];
@@ -71,32 +80,44 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
   const shellNode = graph.features.find(f => f.kind === 'shell');
   const holeNode = graph.features.find(f => f.kind === 'hole-pattern');
 
+  const rawBoreDia = readNonNegativeFiniteParam(boreNode?.params.diameterMM, 'bore.diameterMM');
+  const rawShellWall = readNonNegativeFiniteParam(shellNode?.params.thicknessMM, 'shell.thicknessMM');
+  const rawHoleCount = readNonNegativeFiniteParam(holeNode?.params.count, 'hole-pattern.count');
+  const rawHoleDia = readNonNegativeFiniteParam(holeNode?.params.diameterMM, 'hole-pattern.diameterMM');
+
   const holes: ProfileSegmentInput[][] = [];
   const outerR = 0.5 * W;
 
   if (isCircular) {
-    let boreR = typeof boreNode?.params.diameterMM === 'number' ? 0.5 * boreNode.params.diameterMM : 0;
-    if (boreR >= outerR - 4) {
-      boreR = Math.max(2, outerR * 0.45);
-      recoveryNotes.push(`Clamped center bore radius to ${boreR.toFixed(1)} mm to preserve outer wall`);
-    }
-    if (boreR > 0.5) {
-      holes.push(circleLoop(0, 0, boreR, true));
+    let boreR = rawBoreDia !== null ? 0.5 * rawBoreDia : 0;
+    if (boreR > 0) {
+      const minOuterWall = Math.min(4, outerR * 0.35);
+      const maxBoreR = Math.max(0, outerR - minOuterWall);
+      if (boreR > maxBoreR) {
+        boreR = Math.min(maxBoreR, outerR * 0.45);
+        recoveryNotes.push(`Clamped center bore radius to ${boreR.toFixed(2)} mm to preserve outer wall`);
+      }
+      if (boreR > 0.5 && boreR < outerR - 0.5) {
+        holes.push(circleLoop(0, 0, boreR, true));
+      } else {
+        boreR = 0;
+        recoveryNotes.push('Omitted center bore because outer radius is too small to preserve wall thickness');
+      }
     }
 
-    if (holeNode && typeof holeNode.params.count === 'number' && typeof holeNode.params.diameterMM === 'number') {
-      const count = Math.min(12, Math.max(1, Math.round(holeNode.params.count)));
-      let holeR = 0.5 * holeNode.params.diameterMM;
+    if (holeNode && rawHoleCount !== null && rawHoleCount > 0 && rawHoleDia !== null && rawHoleDia > 0) {
+      const count = Math.min(12, Math.max(1, Math.round(rawHoleCount)));
+      let holeR = 0.5 * rawHoleDia;
       const radialBand = outerR - boreR;
       const bcdR = boreR + 0.5 * radialBand;
-      const maxRadialHoleR = Math.max(0.6, 0.38 * radialBand);
-      const maxChordHoleR = count > 1 ? Math.max(0.6, 0.35 * bcdR * Math.sin(Math.PI / count)) : maxRadialHoleR;
+      const maxRadialHoleR = Math.max(0.4, 0.38 * radialBand);
+      const maxChordHoleR = count > 1 ? Math.max(0.4, 0.35 * bcdR * Math.sin(Math.PI / count)) : maxRadialHoleR;
       const safeHoleR = Math.min(holeR, maxRadialHoleR, maxChordHoleR);
       if (safeHoleR < holeR - 1e-6) {
         recoveryNotes.push(`Adjusted bolt-circle hole radius ${holeR.toFixed(2)} -> ${safeHoleR.toFixed(2)} mm for non-overlapping B-Rep`);
         holeR = safeHoleR;
       }
-      if (bcdR - holeR > boreR + 0.8 && bcdR + holeR < outerR - 0.8) {
+      if (holeR >= 0.4 && bcdR - holeR > boreR + 0.8 && bcdR + holeR < outerR - 0.8) {
         for (let k = 0; k < count; k++) {
           const ang = (2 * Math.PI * k) / count;
           holes.push(circleLoop(bcdR * Math.cos(ang), bcdR * Math.sin(ang), holeR, true));
@@ -125,7 +146,11 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
   // Rectangular family (enclosure, bracket, CNC plate)
   const hw = 0.5 * W;
   const hd = 0.5 * D;
-  const wallT = typeof shellNode?.params.thicknessMM === 'number' ? shellNode.params.thicknessMM : 0;
+  const wallT = rawShellWall ?? 0;
+  const hasHolePattern = Boolean(holeNode && rawHoleCount !== null && rawHoleCount > 0 && rawHoleDia !== null && rawHoleDia > 0);
+  let builtCavityHw = 0;
+  let builtCavityHd = 0;
+  let builtCenterBoreR = 0;
 
   if (wallT > 0) {
     let effWall = wallT;
@@ -134,31 +159,37 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
       effWall = Math.max(1.2, maxWall * 0.7);
       recoveryNotes.push(`Clamped shell wall ${wallT.toFixed(2)} -> ${effWall.toFixed(2)} mm to keep cavity non-degenerate`);
     }
-    const iw = hw - effWall - (holeNode ? 5.5 : 0);
-    const id = hd - effWall - (holeNode ? 5.5 : 0);
+    const iw = hw - effWall - (hasHolePattern ? 5.5 : 0);
+    const id = hd - effWall - (hasHolePattern ? 5.5 : 0);
     if (iw > 3 && id > 3) {
+      builtCavityHw = iw;
+      builtCavityHd = id;
       holes.push(rectLoop(-iw, -id, iw, id, true));
     }
-  } else if (boreNode && typeof boreNode.params.diameterMM === 'number') {
-    const boreR = Math.min(0.5 * boreNode.params.diameterMM, Math.min(hw, hd) * 0.45);
-    if (boreR > 0.5) holes.push(circleLoop(0, 0, boreR, true));
+  } else if (boreNode && rawBoreDia !== null && rawBoreDia > 0) {
+    const boreR = Math.min(0.5 * rawBoreDia, Math.min(hw, hd) * 0.45);
+    if (boreR > 0.5 && boreR < Math.min(hw, hd) - 0.5) {
+      builtCenterBoreR = boreR;
+      holes.push(circleLoop(0, 0, boreR, true));
+    }
   }
 
-  if (holeNode && typeof holeNode.params.count === 'number' && typeof holeNode.params.diameterMM === 'number') {
-    const count = Math.min(8, Math.max(1, Math.round(holeNode.params.count)));
-    let holeR = Math.min(0.5 * holeNode.params.diameterMM, Math.min(hw, hd) * 0.12);
+  if (hasHolePattern && rawHoleCount !== null && rawHoleDia !== null) {
+    const count = Math.min(8, Math.max(1, Math.round(rawHoleCount)));
+    let holeR = Math.min(0.5 * rawHoleDia, Math.min(hw, hd) * 0.12);
     const inset = Math.max(holeR + 2.2, Math.min(hw, hd) * 0.16);
     const candPts: [number, number][] = count <= 4
       ? [[-hw + inset, -hd + inset], [hw - inset, -hd + inset], [hw - inset, hd - inset], [-hw + inset, hd - inset]]
       : [
           [-hw + inset, -hd + inset], [0, -hd + inset], [hw - inset, -hd + inset],
           [hw - inset, hd - inset], [0, hd - inset], [-hw + inset, hd - inset],
+          [-hw + inset, 0], [hw - inset, 0],
         ];
-    // Ensure mounting holes stay strictly outside inner cavity if shelled
-    const cavityHw = wallT > 0 ? hw - Math.min(wallT, Math.min(hw, hd) * 0.35) - 5.5 : 0;
-    const cavityHd = wallT > 0 ? hd - Math.min(wallT, Math.min(hw, hd) * 0.35) - 5.5 : 0;
+    // Reuse the exact built inner cavity dimensions so interference checks match the extruded cavity (#3874).
+    const cavityHw = builtCavityHw;
+    const cavityHd = builtCavityHd;
     const usedPts = candPts.slice(0, count);
-    if (wallT > 0 && cavityHw > 3 && cavityHd > 3) {
+    if (cavityHw > 0 && cavityHd > 0) {
       // Shrink holeR slightly if close to cavity wall
       const marginX = hw - inset - cavityHw;
       const marginY = hd - inset - cavityHd;
@@ -168,10 +199,14 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
         recoveryNotes.push(`Clamped corner mounting hole radius to ${holeR.toFixed(2)} mm to clear inner cavity`);
       }
     }
+    const placedHoles: [number, number][] = [];
     for (const [hx, hy] of usedPts) {
-      const clearOfCavity = !(wallT > 0 && Math.abs(hx) - holeR < cavityHw + 0.4 && Math.abs(hy) - holeR < cavityHd + 0.4);
+      const clearOfCavity = !(cavityHw > 0 && cavityHd > 0 && Math.abs(hx) - holeR < cavityHw + 0.4 && Math.abs(hy) - holeR < cavityHd + 0.4);
+      const clearOfBore = !(builtCenterBoreR > 0 && Math.hypot(hx, hy) < builtCenterBoreR + holeR + 0.5);
+      const clearOfPeers = placedHoles.every(([ox, oy]) => Math.hypot(hx - ox, hy - oy) > 2 * holeR + 0.5);
       const insideOuter = Math.abs(hx) + holeR < hw - 0.5 && Math.abs(hy) + holeR < hd - 0.5;
-      if (clearOfCavity && insideOuter && holeR >= 0.4) {
+      if (clearOfCavity && clearOfBore && clearOfPeers && insideOuter && holeR >= 0.4) {
+        placedHoles.push([hx, hy]);
         holes.push(circleLoop(hx, hy, holeR, true));
       }
     }
