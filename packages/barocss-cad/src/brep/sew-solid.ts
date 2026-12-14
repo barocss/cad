@@ -5,6 +5,7 @@
 // edge's curve is the first of its two faces' boundary curves (the other lies on it within the
 // tolerance). Surfaces trimmed inside their domain, and gaps wider than the tolerance, do not sew.
 import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput } from './brep-core.js';
+import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -166,9 +167,12 @@ export function sewSolid(req: SewSolidRequest): Brep {
       if (j <= i) continue;
       const b = sides[j];
       const fit = along(a, b); if (farther(fit, tol) || farther(along(b, a), tol)) continue;
-      if (mate[i] >= 0) throw sewError(`more than two surfaces meet along one edge (surfaces ${a.face + 1}, ${sides[mate[i]].face + 1} and ${b.face + 1})`);
-      if (mate[j] >= 0) throw sewError(`more than two surfaces meet along one edge (surfaces ${sides[mate[j]].face + 1}, ${b.face + 1} and ${a.face + 1})`);
-      mate[i] = j; mate[j] = i; same[i] = same[j] = fit[0][0] < fit[3][0] ? 1 : 0;
+      bindSymmetricMate(mate, i, j, (slot, existing, attempted) => {
+        throw sewError(
+          `more than two surfaces meet along one edge (surfaces ${sides[slot].face + 1}, ${sides[existing].face + 1} and ${sides[attempted].face + 1})`,
+        );
+      });
+      same[i] = same[j] = fit[0][0] < fit[3][0] ? 1 : 0;
     }
   }
   const openFaces = new Set<number>(); let open = 0;

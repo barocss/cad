@@ -5,6 +5,7 @@
 // solving, and computes adaptive homotopy continuation schedules for large single-dimension edits
 // (e.g., 80 mm -> 5 mm) so closed sketch loops never turn inside-out.
 
+import { resolveDynamicBarrierMargin } from '../core/kernel-ssot-utils.js';
 import type { GcsConstraint2, GcsSketch2 } from './gcs-2d.js';
 
 export type GcsOrientationBarrier2 =
@@ -583,10 +584,11 @@ export function evaluateBarrierPenaltyRow(
   lengthScaleRatio = 1,
 ): { readonly residual: number; readonly scaleFactor: number } | null {
   if (!(weight > 0)) return null;
-  const clampedRatio = Math.min(1, Math.max(1e-6, Number.isFinite(lengthScaleRatio) ? lengthScaleRatio : 1));
-  const scaleMult = barrier.kind === 'axis-order' ? clampedRatio : clampedRatio * clampedRatio;
-  const refScale = Math.max(1e-6, (barrier.scale ?? 1) * scaleMult);
-  const margin = Math.min(1e-1 * refScale, Math.max(1e-7, 0.015 * refScale));
+  const margin = resolveDynamicBarrierMargin(
+    barrier.scale ?? 1,
+    lengthScaleRatio,
+    barrier.kind === 'axis-order' ? 1 : 2,
+  );
   if (ev.signedValue >= margin) return null;
   const deficit = margin - ev.signedValue;
   const sqrtW = Math.sqrt(weight);
