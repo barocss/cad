@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
+import { evaluateCadPart, tessellateBrep } from '@barocss/cad';
 import { part } from '@barocss/cad/api';
 import {
   THREE_CAD_DEFAULTS,
@@ -517,4 +518,285 @@ test('#3788: real Three.js LineBasicMaterial color updates cleanly across showEd
 
   disposeThreeCadGroup(group);
   assert.equal(data.disposed, true);
+});
+
+test('#3919 (1): mapNormal3 guards NaN/Infinity/zero normals and uses upAxis-consistent fallback ([0,1,0] for y-up, [0,0,1] for z-up)', () => {
+  const baseBrep = evaluateCadPart(part('NormalGuardBox').box({ w: 20, d: 20, h: 10 }).doc).outputs[0].brep;
+  const corrupted = structuredClone(baseBrep);
+  assert.ok(corrupted.faces.length >= 6);
+  // Feed real facet patches + analytic plane normals so BOTH mesh.normals AND groups[*].normal receive:
+  // - face 0: NaN normals (overflowed facet cross product + analytic [NaN, 0, 1])
+  // - face 1: Infinity/NaN normals (Infinity facet vertex + analytic [Infinity, 0, 0])
+  // - face 2: exact [0, 0, 0] normals (collinear facet + no analytic -> selectBody emits [0, 0, 0])
+  corrupted.faces[0].surface = {
+    kind: 'facets',
+    positions: new Float64Array([0, 0, 0, 1e200, 0, 0, 0, 1e200, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  corrupted.faces[0].analytic = { ...corrupted.faces[0].analytic, kind: 'plane', normal: [Number.NaN, 0, 1] };
+
+  corrupted.faces[1].surface = {
+    kind: 'facets',
+    positions: new Float64Array([Number.POSITIVE_INFINITY, 0, 0, 10, 0, 0, 0, 10, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  corrupted.faces[1].analytic = { ...corrupted.faces[1].analytic, kind: 'plane', normal: [Number.POSITIVE_INFINITY, 0, 0] };
+
+  corrupted.faces[2].surface = {
+    kind: 'facets',
+    positions: new Float64Array([0, 0, 0, 10, 0, 0, 20, 0, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  delete corrupted.faces[2].analytic;
+
+  // Confirm raw tessellation actually carries non-finite (faces 0, 1) and zero (face 2) vertex normals into the bridge
+  const rawMesh = tessellateBrep(corrupted);
+  const rawFaceById = new Map(rawMesh.faces.map((mf) => [mf.faceId, mf]));
+  for (const idx of [0, 1]) {
+    const mf = rawFaceById.get(corrupted.faces[idx].id);
+    assert.ok(mf);
+    const vOff = rawMesh.indices[mf.indexOffset] * 3;
+    assert.ok(
+      !Number.isFinite(rawMesh.normals[vOff]) ||
+        !Number.isFinite(rawMesh.normals[vOff + 1]) ||
+        !Number.isFinite(rawMesh.normals[vOff + 2]),
+      `face ${idx} raw tessellation must contain non-finite normal`,
+    );
+  }
+  {
+    const mf2 = rawFaceById.get(corrupted.faces[2].id);
+    assert.ok(mf2);
+    const vOff = rawMesh.indices[mf2.indexOffset] * 3;
+    assert.equal(
+      Math.hypot(rawMesh.normals[vOff], rawMesh.normals[vOff + 1], rawMesh.normals[vOff + 2]),
+      0,
+      'face 2 raw tessellation must contain exact zero-length normal',
+    );
+  }
+
+  const yUp = createThreeCadMeshData(corrupted, { upAxis: 'y' });
+  const zUp = createThreeCadMeshData(corrupted, { upAxis: 'z' });
+
+  // Every single vertex normal float in both Float32Arrays must be finite and unit-length
+  for (const [label, data] of [['y-up', yUp], ['z-up', zUp]]) {
+    for (let i = 0; i < data.normals.length; i += 3) {
+      const nx = data.normals[i];
+      const ny = data.normals[i + 1];
+      const nz = data.normals[i + 2];
+      assert.ok(
+        Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz),
+        `${label}: vertex normal at ${i / 3} must be finite, got [${nx}, ${ny}, ${nz}]`,
+      );
+      const len = Math.hypot(nx, ny, nz);
+      assert.ok(Math.abs(len - 1) < 1e-4, `${label}: vertex normal must be unit length, got ${len}`);
+    }
+    for (const g of data.groups) {
+      assert.ok(
+        g.normal.every(Number.isFinite),
+        `${label}: group "${g.faceName}" normal must be finite, got ${JSON.stringify(g.normal)}`,
+      );
+      const len = Math.hypot(g.normal[0], g.normal[1], g.normal[2]);
+      assert.ok(Math.abs(len - 1) < 1e-4, `${label}: group "${g.faceName}" normal must be unit length`);
+    }
+  }
+
+  // Corrupted faces 0 (overflow NaN), 1 (Infinity -> NaN), 2 (zero normal) must fall back to [0, 1, 0] in Y-up and [0, 0, 1] in Z-up
+  const corruptedNames = new Set(corrupted.faces.slice(0, 3).map((f) => f.name ?? f.id));
+  let checkedY = 0;
+  for (const g of yUp.groups) {
+    if (!corruptedNames.has(g.faceName)) continue;
+    checkedY += 1;
+    assert.deepEqual(g.normal, [0, 1, 0], `y-up fallback group normal for ${g.faceName} must be [0, 1, 0]`);
+    const vIdx = yUp.indices[g.start] * 3;
+    assert.deepEqual(
+      [yUp.normals[vIdx], yUp.normals[vIdx + 1], yUp.normals[vIdx + 2]],
+      [0, 1, 0],
+      `y-up fallback vertex normal for ${g.faceName} must be [0, 1, 0]`,
+    );
+  }
+  assert.equal(checkedY, 3);
+
+  let checkedZ = 0;
+  for (const g of zUp.groups) {
+    if (!corruptedNames.has(g.faceName)) continue;
+    checkedZ += 1;
+    assert.deepEqual(g.normal, [0, 0, 1], `z-up fallback group normal for ${g.faceName} must be [0, 0, 1]`);
+    const vIdx = zUp.indices[g.start] * 3;
+    assert.deepEqual(
+      [zUp.normals[vIdx], zUp.normals[vIdx + 1], zUp.normals[vIdx + 2]],
+      [0, 0, 1],
+      `z-up fallback vertex normal for ${g.faceName} must be [0, 0, 1]`,
+    );
+  }
+  assert.equal(checkedZ, 3);
+});
+
+test('#3919 (2): updateThreeCadGroup syncs metalness, roughness, highlightOpacity, polygonOffset, castShadow, receiveShadow & name', () => {
+  const block = makeMountingBlock(50, 12, 3);
+  const group = buildThreeCadGroup(THREE, block, {
+    metalness: 0.2,
+    roughness: 0.6,
+    highlightOpacity: 0.9,
+    polygonOffset: true,
+    castShadow: false,
+    receiveShadow: false,
+    name: 'PartA',
+  });
+  const data = group.userData.barocssCad;
+
+  assert.equal(group.name, 'PartA');
+  assert.equal(data.solidMesh.name, 'PartA:solid');
+  assert.equal(data.solidMesh.userData.partName, 'PartA');
+  assert.equal(data.edgeLines.name, 'PartA:edges');
+  assert.equal(data.edgeLines.userData.partName, 'PartA');
+  assert.equal(data.solidMesh.castShadow, false);
+  assert.equal(data.solidMesh.receiveShadow, false);
+  assert.equal(data.baseMaterial.metalness, 0.2);
+  assert.equal(data.baseMaterial.roughness, 0.6);
+  assert.equal(data.highlightMaterial.opacity, 0.9);
+  assert.equal(data.highlightMaterial.transparent, true);
+  assert.equal(data.baseMaterial.polygonOffset, true);
+
+  // Update ALL style, shadow, opacity, polygonOffset & naming options in place
+  updateThreeCadGroup(THREE, group, makeMountingBlock(60, 12, 3), {
+    metalness: 0.8,
+    roughness: 0.2,
+    highlightOpacity: 0.5,
+    polygonOffset: false,
+    castShadow: true,
+    receiveShadow: true,
+    name: 'PartB',
+  });
+
+  assert.equal(data.baseMaterial.metalness, 0.8);
+  assert.equal(data.baseMaterial.roughness, 0.2);
+  assert.equal(data.baseMaterial.polygonOffset, false);
+  assert.ok(Math.abs(data.highlightMaterial.metalness - Math.max(0.1, 0.8 * 0.6)) < 1e-9);
+  assert.equal(data.highlightMaterial.roughness, Math.min(0.65, 0.2));
+  assert.equal(data.highlightMaterial.opacity, 0.5);
+  assert.equal(data.highlightMaterial.transparent, true);
+  assert.equal(data.highlightMaterial.polygonOffset, false);
+  assert.equal(data.solidMesh.castShadow, true);
+  assert.equal(data.solidMesh.receiveShadow, true);
+  assert.equal(group.name, 'PartB');
+  assert.equal(data.solidMesh.name, 'PartB:solid');
+  assert.equal(data.solidMesh.userData.partName, 'PartB');
+  assert.equal(data.edgeLines.name, 'PartB:edges');
+  assert.equal(data.edgeLines.userData.partName, 'PartB');
+
+  // Edge values: metalness = 0 (falsy numeric), highlightOpacity = 1 -> transparent = false, polygonOffset = true
+  updateThreeCadGroup(THREE, group, block, {
+    metalness: 0,
+    roughness: 0.9,
+    highlightOpacity: 1,
+    polygonOffset: true,
+    showEdges: false,
+    name: 'PartC',
+  });
+  assert.equal(data.baseMaterial.metalness, 0);
+  assert.equal(data.highlightMaterial.metalness, 0.1);
+  assert.equal(data.baseMaterial.roughness, 0.9);
+  assert.equal(data.highlightMaterial.roughness, 0.65);
+  assert.equal(data.highlightMaterial.opacity, 1);
+  assert.equal(data.highlightMaterial.transparent, false);
+  assert.equal(data.baseMaterial.polygonOffset, true);
+  assert.equal(data.highlightMaterial.polygonOffset, true);
+  assert.equal(group.name, 'PartC');
+  assert.equal(data.solidMesh.name, 'PartC:solid');
+  assert.equal(data.edgeLines, null);
+
+  // Re-enabling edges picks up latest synced name 'PartC'
+  updateThreeCadGroup(THREE, group, block, { showEdges: true });
+  assert.equal(data.edgeLines.name, 'PartC:edges');
+  assert.equal(data.edgeLines.userData.partName, 'PartC');
+
+  disposeThreeCadGroup(group);
+
+  // MockTHREE check for material.needsUpdate flags
+  const { THREE: MockTHREE } = createTrackedMockThree();
+  const mockGroup = buildThreeCadGroup(MockTHREE, block, { name: 'MockA' });
+  const mockData = mockGroup.userData.barocssCad;
+  mockData.baseMaterial.needsUpdate = false;
+  mockData.highlightMaterial.needsUpdate = false;
+  updateThreeCadGroup(MockTHREE, mockGroup, block, {
+    metalness: 0.7,
+    roughness: 0.3,
+    highlightOpacity: 0.4,
+    castShadow: false,
+    receiveShadow: false,
+    name: 'MockB',
+  });
+  assert.equal(mockData.baseMaterial.needsUpdate, true);
+  assert.equal(mockData.highlightMaterial.needsUpdate, true);
+  assert.equal(mockData.highlightMaterial.opacity, 0.4);
+  assert.equal(mockData.highlightMaterial.transparent, true);
+  assert.equal(mockData.solidMesh.castShadow, false);
+  assert.equal(mockData.solidMesh.receiveShadow, false);
+  assert.equal(mockGroup.name, 'MockB');
+  disposeThreeCadGroup(mockGroup);
+});
+
+test('#3919 (3): disposeThreeCadGroup & updateThreeCadGroup isolate throwing dispose() calls with zero sibling GPU leak and idempotent 2nd dispose', () => {
+  const { THREE: MockTHREE, stats } = createTrackedMockThree();
+  const block = makeMountingBlock(50, 12, 3);
+  const parent = new MockTHREE.Group();
+  const group = buildThreeCadGroup(MockTHREE, block, { name: 'FaultyDisposePart', showEdges: true });
+  parent.add(group);
+  const data = group.userData.barocssCad;
+
+  // 1. Throwing prevSolidGeometry.dispose() during updateThreeCadGroup must not abort update or leak edge geometry
+  const oldSolidGeo = data.solidMesh.geometry;
+  const oldEdgeGeo = data.edgeLines.geometry;
+  oldSolidGeo.dispose = () => {
+    oldSolidGeo.disposeCount += 1;
+    stats.geometriesDisposed += 1;
+    throw new Error('simulated WebGL context lost on old solid geometry');
+  };
+  updateThreeCadGroup(MockTHREE, group, makeMountingBlock(60, 12, 3), { name: 'UpdatedAfterThrow' });
+  assert.equal(oldSolidGeo.disposeCount, 1);
+  assert.equal(oldEdgeGeo.disposeCount, 1, 'old edge geometry must still be disposed');
+  assert.equal(data.version, 2);
+  assert.equal(group.name, 'UpdatedAfterThrow');
+
+  // 2. Throwing solidMesh.geometry.dispose() and baseMaterial.dispose() during disposeThreeCadGroup
+  // must STILL dispose edgeLines.geometry, highlightMaterial, edgeMaterial, and detach from scene graph
+  const solidGeo = data.solidMesh.geometry;
+  const edgeGeo = data.edgeLines.geometry;
+  const baseMat = data.baseMaterial;
+  const highlightMat = data.highlightMaterial;
+  const edgeMat = data.edgeMaterial;
+
+  solidGeo.dispose = () => {
+    solidGeo.disposeCount += 1;
+    stats.geometriesDisposed += 1;
+    throw new Error('simulated solid geometry dispose failure');
+  };
+  baseMat.dispose = () => {
+    baseMat.disposeCount += 1;
+    stats.materialsDisposed += 1;
+    throw new Error('simulated base material dispose failure');
+  };
+
+  assert.doesNotThrow(() => disposeThreeCadGroup(group));
+  assert.equal(data.disposed, true);
+  assert.equal(solidGeo.disposeCount, 1);
+  assert.equal(edgeGeo.disposeCount, 1, 'edge geometry must still be disposed after solidGeo throws');
+  assert.equal(edgeGeo.disposed, true);
+  assert.equal(baseMat.disposeCount, 1);
+  assert.equal(highlightMat.disposeCount, 1, 'highlightMaterial must still be disposed after baseMaterial throws');
+  assert.equal(highlightMat.disposed, true);
+  assert.equal(edgeMat.disposeCount, 1, 'edgeMaterial must still be disposed after baseMaterial throws');
+  assert.equal(edgeMat.disposed, true);
+  assert.equal(group.children.length, 0, 'group.clear() must still run');
+  assert.equal(parent.children.length, 0, 'group.removeFromParent() must still run');
+  assert.equal(stats.geometriesDisposed, stats.geometriesCreated);
+  assert.equal(stats.materialsDisposed, stats.materialsCreated);
+
+  // 3. Second disposeThreeCadGroup call must remain strictly idempotent
+  assert.doesNotThrow(() => disposeThreeCadGroup(group));
+  assert.equal(solidGeo.disposeCount, 1);
+  assert.equal(edgeGeo.disposeCount, 1);
+  assert.equal(baseMat.disposeCount, 1);
+  assert.equal(highlightMat.disposeCount, 1);
+  assert.equal(edgeMat.disposeCount, 1);
 });

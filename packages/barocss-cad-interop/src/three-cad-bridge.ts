@@ -69,8 +69,13 @@ export interface ThreeBufferGeometryLike {
 export interface ThreeMaterialLike {
   color?: ThreeColorLike;
   emissive?: ThreeColorLike;
+  metalness?: number;
+  roughness?: number;
   opacity?: number;
   transparent?: boolean;
+  polygonOffset?: boolean;
+  polygonOffsetFactor?: number;
+  polygonOffsetUnits?: number;
   needsUpdate?: boolean;
   dispose(): void;
 }
@@ -464,6 +469,7 @@ export const THREE_CAD_DEFAULTS = Object.freeze({
 });
 
 const DEFAULT_NORMAL: readonly [number, number, number] = Object.freeze([0, 0, 1]);
+const DEFAULT_NORMAL_Y_UP: readonly [number, number, number] = Object.freeze([0, 1, 0]);
 const DEFAULT_ORIGIN: readonly [number, number, number] = Object.freeze([0, 0, 0]);
 const DEFAULT_EDGE_FACES: readonly [string, string] = Object.freeze(['', '']);
 
@@ -538,17 +544,29 @@ function mapVec3(
   return [x * scale, y * scale, z * scale];
 }
 
+function defaultNormalForAxis(upAxis: ThreeCadUpAxis): readonly [number, number, number] {
+  return upAxis === 'y' ? DEFAULT_NORMAL_Y_UP : DEFAULT_NORMAL;
+}
+
 function mapNormal3(
   nx: number,
   ny: number,
   nz: number,
   upAxis: ThreeCadUpAxis,
 ): readonly [number, number, number] {
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
+    return defaultNormalForAxis(upAxis);
+  }
   const len = Math.hypot(nx, ny, nz);
-  if (len <= 1e-12) return DEFAULT_NORMAL;
+  if (!Number.isFinite(len) || len <= 1e-12) {
+    return defaultNormalForAxis(upAxis);
+  }
   const ix = nx / len;
   const iy = ny / len;
   const iz = nz / len;
+  if (!Number.isFinite(ix) || !Number.isFinite(iy) || !Number.isFinite(iz)) {
+    return defaultNormalForAxis(upAxis);
+  }
   if (upAxis === 'y') {
     return [ix, iz, -iy];
   }
@@ -615,14 +633,14 @@ function computeFaceAreaFromTriangles(
     const cry = abz * acx - abx * acz;
     const crz = abx * acy - aby * acx;
     const triArea = 0.5 * Math.hypot(crx, cry, crz);
-    if (triArea > 0) {
+    if (Number.isFinite(triArea) && triArea > 0) {
       areaSum += triArea;
       cx += ((ax + bx + dx) / 3) * triArea;
       cy += ((ay + by + dy) / 3) * triArea;
       cz += ((az + bz + dz) / 3) * triArea;
     }
   }
-  if (areaSum <= 1e-12) return { area: 0, centroid: DEFAULT_ORIGIN };
+  if (!Number.isFinite(areaSum) || areaSum <= 1e-12) return { area: 0, centroid: DEFAULT_ORIGIN };
   return { area: areaSum, centroid: [cx / areaSum, cy / areaSum, cz / areaSum] };
 }
 
@@ -747,6 +765,24 @@ function applyMaterialEmissive(
 ): void {
   if (emissive !== undefined && material.emissive && typeof material.emissive.set === 'function') {
     material.emissive.set(emissive);
+  }
+}
+
+function applyMaterialPolygonOffset(material: ThreeMaterialLike, enabled: boolean): void {
+  material.polygonOffset = enabled;
+  if (enabled) {
+    material.polygonOffsetFactor = THREE_CAD_DEFAULTS.polygonOffsetFactor;
+    material.polygonOffsetUnits = THREE_CAD_DEFAULTS.polygonOffsetUnits;
+  }
+  material.needsUpdate = true;
+}
+
+function safeDispose(resource: { dispose(): void } | null | undefined): void {
+  if (!resource || typeof resource.dispose !== 'function') return;
+  try {
+    resource.dispose();
+  } catch {
+    // Best-effort cleanup so a throwing dispose cannot leak sibling GPU resources.
   }
 }
 
@@ -959,7 +995,13 @@ export function createThreeCadMeshData(
   }
 
   const bounds: ThreeCadBounds =
-    vertexCount > 0
+    vertexCount > 0 &&
+    Number.isFinite(minX) &&
+    Number.isFinite(minY) &&
+    Number.isFinite(minZ) &&
+    Number.isFinite(maxX) &&
+    Number.isFinite(maxY) &&
+    Number.isFinite(maxZ)
       ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] }
       : { min: DEFAULT_ORIGIN, max: DEFAULT_ORIGIN };
 
@@ -1110,14 +1152,41 @@ export function updateThreeCadGroup(
   const nextSolidGeometry = new THREE.BufferGeometry();
   populateSolidBufferGeometry(nextSolidGeometry, nextMeshData, THREE, activeHighlight);
   data.solidMesh.geometry = nextSolidGeometry;
-  prevSolidGeometry.dispose();
+  safeDispose(prevSolidGeometry);
 
-  if (options?.color !== undefined) applyMaterialColor(data.baseMaterial, options.color);
+  if (options?.color !== undefined) applyMaterialColor(data.baseMaterial, style.color);
+  if (options?.metalness !== undefined) {
+    data.baseMaterial.metalness = style.metalness;
+    data.baseMaterial.needsUpdate = true;
+    data.highlightMaterial.metalness = Math.max(0.1, style.metalness * 0.6);
+    data.highlightMaterial.needsUpdate = true;
+  }
+  if (options?.roughness !== undefined) {
+    data.baseMaterial.roughness = style.roughness;
+    data.baseMaterial.needsUpdate = true;
+    data.highlightMaterial.roughness = Math.min(0.65, style.roughness);
+    data.highlightMaterial.needsUpdate = true;
+  }
   if (options?.highlightColor !== undefined) {
-    applyMaterialColor(data.highlightMaterial, options.highlightColor);
+    applyMaterialColor(data.highlightMaterial, style.highlightColor);
   }
   if (options?.highlightEmissive !== undefined) {
-    applyMaterialEmissive(data.highlightMaterial, options.highlightEmissive);
+    applyMaterialEmissive(data.highlightMaterial, style.highlightEmissive);
+  }
+  if (options?.highlightOpacity !== undefined) {
+    data.highlightMaterial.opacity = style.highlightOpacity;
+    data.highlightMaterial.transparent = style.highlightOpacity < 1;
+    data.highlightMaterial.needsUpdate = true;
+  }
+  if (options?.polygonOffset !== undefined) {
+    applyMaterialPolygonOffset(data.baseMaterial, style.polygonOffset);
+    applyMaterialPolygonOffset(data.highlightMaterial, style.polygonOffset);
+  }
+  if (options?.castShadow !== undefined) {
+    data.solidMesh.castShadow = style.castShadow;
+  }
+  if (options?.receiveShadow !== undefined) {
+    data.solidMesh.receiveShadow = style.receiveShadow;
   }
 
   if (style.showEdges) {
@@ -1126,9 +1195,9 @@ export function updateThreeCadGroup(
     if (data.edgeLines) {
       const prevEdgeGeometry = data.edgeLines.geometry;
       data.edgeLines.geometry = nextEdgeGeometry;
-      prevEdgeGeometry.dispose();
+      safeDispose(prevEdgeGeometry);
       if (options?.edgeColor !== undefined && data.edgeMaterial) {
-        applyMaterialColor(data.edgeMaterial, options.edgeColor);
+        applyMaterialColor(data.edgeMaterial, style.edgeColor);
       }
     } else {
       let edgeMaterial = data.edgeMaterial;
@@ -1145,13 +1214,31 @@ export function updateThreeCadGroup(
       data.edgeLines = edgeLines;
     }
   } else if (data.edgeLines) {
-    data.edgeLines.geometry.dispose();
+    safeDispose(data.edgeLines.geometry);
     if (typeof group.remove === 'function') {
       group.remove(data.edgeLines);
     } else if (typeof data.edgeLines.removeFromParent === 'function') {
       data.edgeLines.removeFromParent();
     }
     data.edgeLines = null;
+  }
+
+  if (options?.name !== undefined) {
+    group.name = style.name;
+    data.solidMesh.name = `${style.name}:solid`;
+    data.solidMesh.userData = {
+      ...data.solidMesh.userData,
+      barocssCadRole: 'solid',
+      partName: style.name,
+    };
+    if (data.edgeLines) {
+      data.edgeLines.name = `${style.name}:edges`;
+      data.edgeLines.userData = {
+        ...data.edgeLines.userData,
+        barocssCadRole: 'edges',
+        partName: style.name,
+      };
+    }
   }
 
   data.meshData = nextMeshData;
@@ -1170,20 +1257,24 @@ export function disposeThreeCadGroup(group: ThreeGroupLike): void {
   if (!data || data.disposed) return;
   data.disposed = true;
 
-  data.solidMesh.geometry.dispose();
-  if (data.edgeLines) {
-    data.edgeLines.geometry.dispose();
-  }
-  data.baseMaterial.dispose();
-  data.highlightMaterial.dispose();
-  if (data.edgeMaterial) {
-    data.edgeMaterial.dispose();
-  }
+  safeDispose(data.solidMesh?.geometry);
+  safeDispose(data.edgeLines?.geometry);
+  safeDispose(data.baseMaterial);
+  safeDispose(data.highlightMaterial);
+  safeDispose(data.edgeMaterial);
   if (typeof group.clear === 'function') {
-    group.clear();
+    try {
+      group.clear();
+    } catch {
+      // Best-effort scene-graph cleanup.
+    }
   }
   if (typeof group.removeFromParent === 'function') {
-    group.removeFromParent();
+    try {
+      group.removeFromParent();
+    } catch {
+      // Best-effort parent detach.
+    }
   }
 }
 
