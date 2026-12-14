@@ -251,3 +251,214 @@ test('Issue #3448: shop-annotations.ts contains zero node:* imports (browser/Wor
   const content = readFileSync(resolve(process.cwd(), 'src', 'shop-annotations.ts'), 'utf8');
   assert.equal(/(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/.test(content), false);
 });
+
+test('Issue #3945: boltCircles guards OOM/non-integer holeCount and non-finite/non-positive dimensions', () => {
+  const breps = makePlateBreps();
+  const four = projectFourViews(breps);
+  const layout = computeSheetLayout(four, { sheet: 'A3', orientation: 'landscape' });
+
+  for (const badCount of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, 1e7, 1025, 2.5, 0, -1]) {
+    assert.throws(
+      () =>
+        compileShopAnnotations(
+          {
+            boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: 40, holeCount: badCount }],
+          },
+          layout,
+        ),
+      /PROJECTION_INVALID_SHOP_ANNOTATION|holeCount/,
+      `holeCount=${badCount} must throw`,
+    );
+  }
+
+  for (const badPcd of [Number.POSITIVE_INFINITY, Number.NaN, 0, -20]) {
+    assert.throws(
+      () =>
+        compileShopAnnotations(
+          { boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: badPcd, holeCount: 4 }] },
+          layout,
+        ),
+      /pcdDiameterMm/,
+    );
+  }
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { boltCircles: [{ view: 'top', centerX: Number.NaN, centerY: 40, pcdDiameterMm: 40, holeCount: 4 }] },
+        layout,
+      ),
+    /centerX/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: 40, holeCount: 4, startAngleDeg: Number.POSITIVE_INFINITY }] },
+        layout,
+      ),
+    /startAngleDeg/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: 40, holeCount: 4, holeDiameterMm: -2 }] },
+        layout,
+      ),
+    /holeDiameterMm/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: 40, holes: [[10, Number.NaN]] }] },
+        layout,
+      ),
+    /holes\[0\]/,
+  );
+
+  // Boundary valid holeCount = 1024 compiles cleanly with finite primitives
+  const maxBc = compileShopAnnotations(
+    { boltCircles: [{ view: 'top', centerX: 60, centerY: 40, pcdDiameterMm: 40, holeCount: 1024 }] },
+    layout,
+  );
+  assert.ok(maxBc.lines.length > 6000);
+  assert.ok(maxBc.lines.every(l => Number.isFinite(l.x1) && Number.isFinite(l.y1) && Number.isFinite(l.x2) && Number.isFinite(l.y2)));
+});
+
+test('Issue #3945: revisionClouds rejects Infinity/invalid rects and NaN arcChordMm, and caps scallops on 1e9 coords without OOM', () => {
+  const breps = makePlateBreps();
+  const four = projectFourViews(breps);
+  const layout = computeSheetLayout(four, { sheet: 'A3', orientation: 'landscape' });
+
+  for (const badRect of [
+    { x: 0, y: 0, width: Number.POSITIVE_INFINITY, height: 20 },
+    { x: 0, y: 0, width: 20, height: Number.NaN },
+    { x: 0, y: 0, width: 0, height: 20 },
+    { x: 0, y: 0, width: 20, height: -5 },
+    { x: Number.NaN, y: 0, width: 20, height: 20 },
+  ]) {
+    assert.throws(
+      () => compileShopAnnotations({ revisionClouds: [{ view: 'top', rect: badRect }] }, layout),
+      /rect/,
+    );
+  }
+  for (const badChord of [Number.NaN, Number.POSITIVE_INFINITY, 0, -4]) {
+    assert.throws(
+      () =>
+        compileShopAnnotations(
+          { revisionClouds: [{ view: 'top', rect: { x: 10, y: 10, width: 30, height: 20 }, arcChordMm: badChord }] },
+          layout,
+        ),
+      /arcChordMm/,
+    );
+  }
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { revisionClouds: [{ view: 'top', points: [[0, 0], [Number.POSITIVE_INFINITY, 0], [10, 10]] }] },
+        layout,
+      ),
+    /points\[1\]/,
+  );
+
+  // Huge 1e9 mm finite cloud MUST finish rapidly with capped scallops <= 4096 and strictly finite arcs
+  const huge = compileShopAnnotations(
+    { revisionClouds: [{ view: 'top', rect: { x: 0, y: 0, width: 1e9, height: 1e9 }, arcChordMm: 5 }] },
+    layout,
+  );
+  assert.ok(huge.arcs.length >= 4 && huge.arcs.length <= 4096, `expected capped arcs in [4, 4096], got ${huge.arcs.length}`);
+  assert.ok(huge.arcs.every(a => Number.isFinite(a.cx) && Number.isFinite(a.cy) && Number.isFinite(a.r) && a.r > 0));
+});
+
+test('Issue #3945: buildHoleTable, buildBendTable, centermarks, ordinateDimensions, and table rects reject non-finite and out-of-domain inputs', () => {
+  const breps = makePlateBreps();
+  const four = projectFourViews(breps);
+  const layout = computeSheetLayout(four, { sheet: 'A3', orientation: 'landscape' });
+
+  // Hole table guards
+  for (const badDia of [-5, 0, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => buildHoleTable({ holes: [{ x: 10, y: 10, diameterMm: badDia }] }), /diameterMm/);
+  }
+  for (const badDepth of [-2, 0, Number.NaN, Number.POSITIVE_INFINITY, undefined]) {
+    assert.throws(
+      () => buildHoleTable({ holes: [{ x: 10, y: 10, diameterMm: 6, through: false, depthMm: badDepth }] }),
+      /depthMm/,
+    );
+  }
+  assert.throws(() => buildHoleTable({ datumOrigin: [Number.NaN, 0], holes: [{ x: 10, y: 10, diameterMm: 6 }] }), /datumOrigin/);
+  assert.throws(() => buildHoleTable({ holes: [{ x: Number.POSITIVE_INFINITY, y: 10, diameterMm: 6 }] }), /\.x/);
+  assert.throws(
+    () => buildHoleTable({ rect: { x: 0, y: 0, width: -10, height: 20 }, holes: [{ x: 10, y: 10, diameterMm: 6 }] }),
+    /holeTable\.rect/,
+  );
+
+  // Bend table guards
+  for (const badAngle of [0, -90, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildBendTable({ bends: [{ direction: 'UP', angleDeg: badAngle, innerRadiusMm: 1.5 }] }),
+      /angleDeg/,
+    );
+  }
+  for (const badR of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => buildBendTable({ bends: [{ direction: 'UP', angleDeg: 90, innerRadiusMm: badR }] }),
+      /innerRadiusMm/,
+    );
+  }
+  assert.throws(
+    () => buildBendTable({ bends: [{ direction: 'UP', angleDeg: 90, innerRadiusMm: 1.5, kFactor: 1.5 }] }),
+    /kFactor/,
+  );
+  assert.throws(
+    () => buildBendTable({ bends: [{ direction: 'UP', angleDeg: 90, innerRadiusMm: 1.5, bendDeductionMm: Number.NaN }] }),
+    /bendDeductionMm/,
+  );
+  assert.throws(
+    () => buildBendTable({ bends: [{ direction: 'UP', angleDeg: 90, innerRadiusMm: 1.5, lineStart: [Number.NaN, 0] }] }),
+    /lineStart/,
+  );
+  assert.throws(
+    () => buildBendTable({ rect: { x: 0, y: 0, width: 100, height: 0 }, bends: [{ direction: 'UP', angleDeg: 90, innerRadiusMm: 1.5 }] }),
+    /bendTable\.rect/,
+  );
+
+  // Centermarks & ordinate dimensions guards
+  for (const badRad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => compileShopAnnotations({ centermarks: [{ view: 'top', x: 10, y: 10, radiusMm: badRad }] }, layout),
+      /radiusMm/,
+    );
+  }
+  assert.throws(
+    () => compileShopAnnotations({ centermarks: [{ view: 'top', x: 10, y: 10, radiusMm: 4, extensionMm: -1 }] }, layout),
+    /extensionMm/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { ordinateDimensions: [{ view: 'top', axis: 'x', baselineCoord: Number.NaN, entries: [{ coord: 0, featureCoord: 0 }] }] },
+        layout,
+      ),
+    /baselineCoord/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        { ordinateDimensions: [{ view: 'top', axis: 'x', baselineCoord: 0, entries: [{ coord: 0, featureCoord: Number.POSITIVE_INFINITY }] }] },
+        layout,
+      ),
+    /featureCoord/,
+  );
+  assert.throws(
+    () =>
+      compileShopAnnotations(
+        {
+          holeTable: {
+            view: 'top',
+            rect: { x: 0, y: 0, width: Number.NaN, height: 20 },
+            holes: [{ x: 20, y: 20, diameterMm: 6 }],
+          },
+        },
+        layout,
+      ),
+    /holeTable\.rect/,
+  );
+});
