@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildBrep,
+  checkBrep,
+  exportStep,
+} from '@barocss/cad';
+import {
   classifyMoldFaces,
   extractPartingLine,
   buildMoldPartingAndShutOffs,
   buildMoldToolingSplit,
-  buildBrep,
-  checkBrep,
-  exportStep,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function makeLine(id, a, b) {
   return { kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [a, b], weights: [1, 1] };

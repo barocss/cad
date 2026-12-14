@@ -7,16 +7,18 @@ import {
   checkBrep,
   exportStep,
   faceGeometry,
-  HEAT_SET_INSERT_PRESETS,
   importStep,
   kernelDiagnosticOf,
+  prismaticFromProfile,
+} from '@barocss/cad';
+import {
+  HEAT_SET_INSERT_PRESETS,
   plasticLipGroove,
   plasticMountingBoss,
   plasticRibNetwork,
   plasticSnapCatch,
   plasticSnapFit,
-  prismaticFromProfile,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 const vol = (b) => brepMassProperties(b, 1).volume;
 

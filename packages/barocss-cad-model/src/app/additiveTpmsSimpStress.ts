@@ -1,15 +1,17 @@
 import { makeStressBoxBrep as makeBox, makeStressCylBrep as makeCyl } from './stress-brep-helpers-internal.js';
 import {
-  analyzeAmManifoldAndSupports,
   booleanAnalytic,
+  type Brep,
+} from '@barocss/cad';
+import {
+  analyzeAmManifoldAndSupports,
   build3mfPackageFiles,
   generateTpmsLatticeMesh,
   runSimpTopologyOptimization2D,
   type AmManifoldDfmReport,
-  type Brep,
   type SimpTopoOptResult,
   type TpmsKind,
-} from '@barocss/cad';
+} from '@barocss/plugin-lattice-3mf';
 import type { StudioDoc } from '../doc/types';
 
 export interface AdditiveLatticePreset {

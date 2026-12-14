@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { checkBrep } from '@barocss/cad';
 import {
   buildEquationSurface3D,
   buildMedialAxisVCarve,
-  checkBrep,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 test('buildEquationSurface3D fits explicit optical paraboloid & acoustic saddle within tolerance with strict B-Rep (#3474)', () => {
   const res = buildEquationSurface3D({

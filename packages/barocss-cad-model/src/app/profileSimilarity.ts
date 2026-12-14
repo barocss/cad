@@ -20,7 +20,7 @@ import {
   type ProfileSimilarityQueryOptions,
   type ProfileSimilarityQueryResult,
   type ProfileSimilaritySegment,
-} from '@barocss/cad';
+} from '@barocss/plugin-ai-diff';
 import type { LoopSegment } from '../sketch/profile';
 import type { PartInstance, SketchNode, StudioDoc } from '../doc/types';
 import { revisionOf } from '../util/revision';

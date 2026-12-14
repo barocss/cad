@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Deterministic Public API Surface & `.d.ts` Diff Guard for all 13 publishable MIT SDKs (#3361).
+ * Deterministic Public API Surface & `.d.ts` Diff Guard for all 19 publishable MIT SDK & plugin packages (#3361).
  *
  * Audits:
  *   1. Exact subpath parity between `exports` and `publishConfig.exports` in every SDK `package.json`.
@@ -129,7 +129,7 @@ function hasMatchingWildcardFile(pkgDir, relPattern) {
 }
 
 /**
- * Collect the canonical public API surface snapshot across all 13 publishable MIT SDKs.
+ * Collect the canonical public API surface snapshot across all 19 publishable MIT SDK & plugin packages.
  */
 export function collectApiSurface(rootDir = ROOT, targets = PUBLIC_SDKS) {
   const packages = {};

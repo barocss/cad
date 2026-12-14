@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  applyConvergentMeshFeature as legacyApplyConvergentMeshFeature,
-  meshToBrep as legacyMeshToBrep,
-  readPointCloud as legacyReadPointCloud,
-} from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
 import {
   CONVERGENT_MESH_ACTION_IDS,
@@ -76,15 +72,17 @@ test('convergentMeshPlugin registers cleanly into CadPluginHostV3 and exposes ac
   assert.equal(host.listViews().length, 0);
 });
 
-test('meshToBrep & applyConvergentMeshFeature match legacy @barocss/cad behavior', () => {
+test('meshToBrep & applyConvergentMeshFeature live exclusively in @barocss/plugin-convergent-mesh', () => {
+  assert.equal('meshToBrep' in coreCad, false);
+  assert.equal('applyConvergentMeshFeature' in coreCad, false);
+  assert.equal('readPointCloud' in coreCad, false);
+
   const mesh = makeBoxScanMesh(20, 12, 8);
   const pluginRes = meshToBrep(mesh, { id: 'box_re' });
-  const legacyRes = legacyMeshToBrep(mesh, { id: 'box_re' });
 
   assert.equal(pluginRes.strictCheck.valid, true);
-  assert.equal(pluginRes.regions.length, legacyRes.regions.length);
   assert.ok(pluginRes.regions.length >= 6);
-  assert.ok(Math.abs(pluginRes.overallRmsDeviationMM - legacyRes.overallRmsDeviationMM) < 1e-9);
+  assert.ok(pluginRes.overallRmsDeviationMM < 1e-6);
 
   const cutOp = {
     kind: 'datum-plane-cut',
@@ -93,14 +91,12 @@ test('meshToBrep & applyConvergentMeshFeature match legacy @barocss/cad behavior
     normal: [0, 0, 1],
   };
   const pluginCut = applyConvergentMeshFeature(mesh, cutOp);
-  const legacyCut = legacyApplyConvergentMeshFeature(mesh, cutOp);
   assert.equal(pluginCut.watertight, true);
-  assert.equal(pluginCut.watertight, legacyCut.watertight);
   assert.equal(pluginCut.openBoundaryEdgeCount, 0);
-  assert.equal(pluginCut.mesh.indices.length, legacyCut.mesh.indices.length);
+  assert.ok(pluginCut.mesh.indices.length >= 36);
 });
 
-test('point-cloud IO parses XYZ and builds spatial octree with legacy parity', () => {
+test('point-cloud IO parses XYZ and builds spatial octree', () => {
   const xyz = [
     '0 0 0 255 0 0',
     '10 0 0 0 255 0',
@@ -110,12 +106,10 @@ test('point-cloud IO parses XYZ and builds spatial octree with legacy parity', (
 
   assert.equal(detectPointCloudFormat(xyz, 'sample.xyz'), 'xyz');
   const parsed = readPointCloud(xyz, { filename: 'sample.xyz', unit: 'mm' });
-  const legacy = legacyReadPointCloud(xyz, { filename: 'sample.xyz', unit: 'mm' });
 
   assert.equal(parsed.format, 'xyz');
   assert.equal(parsed.pointCount, 4);
-  assert.equal(parsed.pointCount, legacy.pointCount);
-  assert.deepEqual(Array.from(parsed.positions), Array.from(legacy.positions));
+  assert.deepEqual(Array.from(parsed.positions), [0, 0, 0, 10, 0, 0, 10, 10, 0, 0, 10, 5]);
 
   const octree = indexPointCloud(parsed);
   assert.equal(octree.pointCount, 4);

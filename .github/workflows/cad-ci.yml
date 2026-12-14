@@ -61,7 +61,7 @@ jobs:
       - run: pnpm check:deps
       - run: pnpm check:microkernel
       - run: pnpm check:antipatterns
-      - name: Type-check all 13 MIT SDKs
+      - name: Type-check all 19 MIT SDK & plugin packages
         run: pnpm type-check
 
   build:
@@ -107,7 +107,7 @@ jobs:
           restore-keys: |
             libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-sdk-${{ runner.os }}-
-      - name: Build all 13 MIT SDK libraries
+      - name: Build all 19 MIT SDK & plugin libraries
         run: pnpm build:library
       - name: Audit public API surface, release manifests, bundle size & analytic oracle
         run: |

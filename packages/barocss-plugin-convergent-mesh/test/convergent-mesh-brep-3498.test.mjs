@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { exportStep } from '@barocss/cad';
 import {
   meshToBrep,
   applyConvergentMeshFeature,
-  exportStep,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function makeBoxScanMesh(sx = 30, sy = 20, sz = 16, noiseAmp = 0.01) {
   const hx = sx / 2;

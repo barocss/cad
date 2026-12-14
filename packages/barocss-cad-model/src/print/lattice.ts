@@ -2,7 +2,8 @@
 // min(k − G, k + G)), cut to the cavity (φ_c = depth − t) and kept off the drains, meshed by marching tetrahedra into a
 // separate facet body named `lattice` — the shell's B-rep unchanged (option B: a lattice mesh is far past the kernel's
 // mesh Boolean). Its loose fragments dropped; each empty region it leaves (a sheet gyroid's two labyrinths) drained.
-import { evaluateTpmsField, marchingTetrahedra, meshVolume, type TpmsKind, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
+import { marchingTetrahedra, meshVolume, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
+import { evaluateTpmsField, type TpmsKind } from '@barocss/plugin-lattice-3mf';
 import { withNode } from '../doc/graph';
 import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';

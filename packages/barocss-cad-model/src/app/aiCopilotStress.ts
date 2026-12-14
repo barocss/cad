@@ -2,17 +2,19 @@ import {
   autoRepairGraphDfm,
   brepMassProperties,
   checkCopilotGraphDfm,
-  compileCopilotGraphToBrep,
   computeParameterImpact,
   renderCopilotFeatureDagSvg,
-  runCopilot30PromptBenchmark,
   synthesizeParametricGraph,
-  type Copilot30PromptBenchmarkReport,
-  type CopilotBrepCompilationResult,
   type CopilotDfmViolation,
   type CopilotFeatureGraph,
   type CopilotRepairReport,
 } from '@barocss/cad';
+import {
+  compileCopilotGraphToBrep,
+  runCopilot30PromptBenchmark,
+  type Copilot30PromptBenchmarkReport,
+  type CopilotBrepCompilationResult,
+} from '@barocss/plugin-ai-diff';
 import { emptyDoc, prefixDoc } from '../engine/doc';
 import { evaluateDoc } from '../engine/evaluate';
 import type { ModelNode, StudioDoc } from '../doc/types';

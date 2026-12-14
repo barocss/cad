@@ -1,12 +1,14 @@
 import { BarocssError } from '@barocss/cad/api';
 import {
   CadNumericPolicy,
-  explodeTextContours,
   type Curve,
   type ExplodeTextCurveMode,
   type ExplodedProfilePrimitive,
-  type ExplodedTextComponent,
 } from '@barocss/cad';
+import {
+  explodeTextContours,
+  type ExplodedTextComponent,
+} from '@barocss/plugin-vcarve-text';
 import { resolveDim } from '../../doc/dim';
 import type { LoopSegment, SketchTextItem } from '../../doc/types';
 import { nextHangulLayoutScalar } from './layoutText';

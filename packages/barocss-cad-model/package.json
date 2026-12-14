@@ -112,6 +112,10 @@
     "@barocss/cad-parts": "workspace:*",
     "@barocss/cad-sheet": "workspace:*",
     "@barocss/physics": "workspace:*",
+    "@barocss/plugin-ai-diff": "workspace:*",
+    "@barocss/plugin-convergent-mesh": "workspace:*",
+    "@barocss/plugin-lattice-3mf": "workspace:*",
+    "@barocss/plugin-vcarve-text": "workspace:*",
     "zod": "4.6.5"
   },
   "devDependencies": {

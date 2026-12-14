@@ -35,16 +35,34 @@ test('diffApiSurface detects removed/added symbols, subpaths, and packages deter
   assert.ok(diffs.some(d => d.includes('REMOVED subpath "./worker"')));
 });
 
-test('checked-in scripts/api-surface-snapshot.json covers all 13 MIT SDKs including @barocss/cad/worker, @barocss/cad-projection/{pdf,dxf}, @barocss/cad-model, and @barocss/cad-cli', () => {
+test('checked-in scripts/api-surface-snapshot.json covers all 19 MIT SDK & plugin packages and confirms Stage 2B microkernel removal', () => {
   const snap = JSON.parse(readFileSync(join(ROOT, 'scripts/api-surface-snapshot.json'), 'utf8'));
   assert.equal(snap.version, API_SURFACE_SNAPSHOT_VERSION);
   const pkgNames = Object.keys(snap.packages);
-  assert.equal(pkgNames.length, 13);
+  assert.equal(pkgNames.length, 19);
   assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerClient'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerHandler'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('definePartOperation'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('PartOperationRegistry'));
   assert.ok(snap.packages['@barocss/cad'].subpaths['./io'].values.includes('sanitizeExportFileStem'));
+  assert.equal(snap.packages['@barocss/cad'].subpaths['./io'].values.includes('readPointCloud'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('PlmVault'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('buildMoldToolingSplit'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('generateTpmsLatticeMesh'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('evaluateWithGradients'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('meshToBrep'), false);
+  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('buildMedialAxisVCarve'), false);
+  // Shared Layer 0 / core draft primitives remain in @barocss/cad (Option A1)
+  assert.ok(snap.packages['@barocss/cad'].subpaths['./mesh'].values.includes('meshClearance'));
+  assert.ok(snap.packages['@barocss/cad'].subpaths['./mesh'].values.includes('marchingTetrahedra'));
+  assert.ok(snap.packages['@barocss/cad'].subpaths['.'].values.includes('draftFromPartingLine'));
+  // All 6 @barocss/plugin-* packages are tracked in the public API surface
+  assert.ok(snap.packages['@barocss/plugin-plm-streaming'].subpaths['.'].values.includes('PlmVault'));
+  assert.ok(snap.packages['@barocss/plugin-ai-diff'].subpaths['.'].values.includes('evaluateWithGradients'));
+  assert.ok(snap.packages['@barocss/plugin-mold-plastics'].subpaths['.'].values.includes('buildMoldToolingSplit'));
+  assert.ok(snap.packages['@barocss/plugin-convergent-mesh'].subpaths['.'].values.includes('meshToBrep'));
+  assert.ok(snap.packages['@barocss/plugin-lattice-3mf'].subpaths['.'].values.includes('generateTpmsLatticeMesh'));
+  assert.ok(snap.packages['@barocss/plugin-vcarve-text'].subpaths['.'].values.includes('buildMedialAxisVCarve'));
   assert.equal('./internal/part-kernel' in snap.packages['@barocss/cad'].subpaths, false);
   const interopSubpaths = Object.keys(snap.packages['@barocss/cad-interop'].subpaths);
   assert.ok(interopSubpaths.length <= 10, `expected <= 10 @barocss/cad-interop subpaths, got ${interopSubpaths.length}`);

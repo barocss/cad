@@ -6,7 +6,7 @@ import {
   exportBomToCsv,
   exportBomToErpJson,
   runPlm500PartEcoBenchmark,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 test('#1588 PlmVault enforces immutable RELEASED revisions, content hashes & cyclic BOM protection', () => {
   const vault = new PlmVault();
@@ -93,4 +93,29 @@ test('#1588 500+ Part 4-Level EV Powertrain PLM benchmark executes Where-Used in
   const erp = JSON.parse(exportBomToErpJson(bench.ebomsBefore));
   assert.equal(erp.schema, 'barocss.plm.bom.v1');
   assert.equal(erp.root.partId, 'EV_EDU_TOP_ASSY');
+});
+
+test('#1588 PlmVault computes multi-level BOM rollups, Where-Used ECO impact, and approval workflow', () => {
+  const vault = new PlmVault();
+  vault.addRevision({ partId: 'M3_BOLT', revision: 'A', name: 'M3x10 Screw', unitMassG: 1.5, children: [], requiredApprovals: 1 });
+  vault.addRevision({
+    partId: 'BRACKET_SUB', revision: 'A', name: 'Bracket Subassembly', unitMassG: 20,
+    children: [{ partId: 'M3_BOLT', revision: 'A', qty: 4 }], requiredApprovals: 1,
+  });
+  vault.addRevision({
+    partId: 'ROBOT_ARM', revision: 'A', name: 'Robot Arm Top', unitMassG: 100,
+    children: [{ partId: 'BRACKET_SUB', revision: 'A', qty: 2 }], requiredApprovals: 2,
+  });
+
+  const bom = vault.computeIndentedBom('ROBOT_ARM', 'A');
+  assert.equal(bom.totalMassG, 152);
+  assert.equal(bom.lines.find(l => l.partId === 'M3_BOLT')?.extendedQty, 8);
+
+  const impact = vault.whereUsedImpact('M3_BOLT');
+  assert.deepEqual(impact.directParents, ['BRACKET_SUB']);
+  assert.deepEqual(impact.affectedTopAssemblies, ['ROBOT_ARM']);
+
+  vault.submitForReview('ROBOT_ARM', 'A');
+  assert.equal(vault.approve('ROBOT_ARM', 'A', 'lead-eng').state, 'IN_REVIEW');
+  assert.equal(vault.approve('ROBOT_ARM', 'A', 'qa-mgr').state, 'RELEASED');
 });

@@ -1,16 +1,16 @@
 // #1564: Additive Manufacturing TPMS Implicit Lattice, Overhang/Support Analyzer & 3MF Export tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { BarocssError, diagnoseMesh, kernelDiagnosticOf } from '@barocss/cad';
 import {
   evaluateTpmsField,
   generateTpmsLatticeMesh,
-  diagnoseMesh,
   analyzeAmPrintability,
   analyzeAmManifoldAndSupports,
   runSimpTopologyOptimization2D,
   build3mfModelXml,
   build3mfPackageFiles,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function makeBoxMesh(x0, y0, z0, x1, y1, z1) {
   const positions = new Float32Array([
@@ -229,4 +229,28 @@ test('#1564 SIMP topology optimization (>=45% mass reduction), manifold+tree-sup
   assert.ok(pkg.modelXml.includes('<basematerials id="1000">'));
   assert.ok(pkg.modelXml.includes('<b:beamlattice'));
   assert.ok(pkg.modelXml.includes('<b:beam v1="0" v2="6"'));
+});
+
+test('#30836: 3MF enforces configurable maxTriangles & maxBytes safety budgets with KernelDiagnostic', () => {
+  const mesh = makeBoxMesh(0, 0, 0, 20, 15, 10);
+  assert.throws(
+    () => build3mfModelXml([{ name: 'box', mesh }], { maxTriangles: 4 }),
+    (err) => {
+      const diag = kernelDiagnosticOf(err);
+      assert.ok(err instanceof BarocssError && err.code === 'BUDGET');
+      assert.equal(diag?.diagnosticCode, 'THREEMF_BUDGET_EXCEEDED');
+      assert.ok(diag && diag.measured >= 12 && diag.limit === 4);
+      assert.ok(typeof diag?.context?.howToRaise === 'string');
+      return true;
+    },
+  );
+  assert.throws(
+    () => build3mfModelXml([{ name: 'box', mesh }], { maxBytes: 120 }),
+    (err) => {
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'THREEMF_BUDGET_EXCEEDED');
+      assert.equal(diag?.limit, 120);
+      return true;
+    },
+  );
 });

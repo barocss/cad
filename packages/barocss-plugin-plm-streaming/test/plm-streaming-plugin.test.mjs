@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
-import * as legacyCad from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import {
   AssemblyStreamingCache,
   PLM_STREAMING_ACTION_IDS,
@@ -60,47 +60,43 @@ test('CadPluginV3 manifest registers, exposes actions & lazy views, and disposes
   assert.equal(host.listViews().length, 0);
 });
 
-test('PLM revision DAG, EBOM/MBOM roll-up, ECO gate & 500-part benchmark match legacy @barocss/cad exports', () => {
-  const buildSampleVault = (VaultCtor) => {
-    const vault = new VaultCtor();
-    vault.addRevision({
-      partId: 'BOLT-M6',
-      revision: 'A',
-      name: 'M6 Hex Bolt',
-      unitMassG: 12,
-      unitCostUsd: 0.25,
-      processCategory: 'cots',
-      state: 'RELEASED',
-      children: [],
-      approvers: ['lead-eng'],
-      requiredApprovals: 1,
-    });
-    vault.addRevision({
-      partId: 'BRACKET-01',
-      revision: 'A',
-      name: 'Main Bracket',
-      unitMassG: 180,
-      unitCostUsd: 4.5,
-      processCategory: 'cnc',
-      state: 'RELEASED',
-      children: [{ partId: 'BOLT-M6', revision: 'A', qty: 4 }],
-      approvers: ['lead-eng'],
-      requiredApprovals: 1,
-    });
-    return vault;
-  };
+test('PLM revision DAG, EBOM/MBOM roll-up, ECO gate & 500-part benchmark live exclusively in @barocss/plugin-plm-streaming', () => {
+  assert.equal('PlmVault' in coreCad, false);
+  assert.equal('evaluateEcoReleaseGate' in coreCad, false);
+  assert.equal('buildAssemblyHlodTree' in coreCad, false);
 
-  const pluginVault = buildSampleVault(PlmVault);
-  const legacyVault = buildSampleVault(legacyCad.PlmVault);
+  const pluginVault = new PlmVault();
+  pluginVault.addRevision({
+    partId: 'BOLT-M6',
+    revision: 'A',
+    name: 'M6 Hex Bolt',
+    unitMassG: 12,
+    unitCostUsd: 0.25,
+    processCategory: 'cots',
+    state: 'RELEASED',
+    children: [],
+    approvers: ['lead-eng'],
+    requiredApprovals: 1,
+  });
+  pluginVault.addRevision({
+    partId: 'BRACKET-01',
+    revision: 'A',
+    name: 'Main Bracket',
+    unitMassG: 180,
+    unitCostUsd: 4.5,
+    processCategory: 'cnc',
+    state: 'RELEASED',
+    children: [{ partId: 'BOLT-M6', revision: 'A', qty: 4 }],
+    approvers: ['lead-eng'],
+    requiredApprovals: 1,
+  });
 
   const pluginRollup = pluginVault.computeRollupBom('BRACKET-01', 'A');
-  const legacyRollup = legacyVault.computeRollupBom('BRACKET-01', 'A');
-  assert.equal(pluginRollup.totalMassG, legacyRollup.totalMassG);
   assert.equal(pluginRollup.totalMassG, 180 + 4 * 12);
-  assert.deepEqual(pluginRollup.flattenedMbom, legacyRollup.flattenedMbom);
+  assert.equal(pluginRollup.flattenedMbom.length, 2);
 
-  assert.equal(exportBomToCsv(pluginRollup), legacyCad.exportBomToCsv(legacyRollup));
-  assert.equal(exportBomToErpJson(pluginRollup), legacyCad.exportBomToErpJson(legacyRollup));
+  assert.ok(exportBomToCsv(pluginRollup).includes('BRACKET-01'));
+  assert.ok(exportBomToErpJson(pluginRollup).includes('BOLT-M6'));
 
   const gateChecks = {
     brepValid: true,
@@ -109,19 +105,14 @@ test('PLM revision DAG, EBOM/MBOM roll-up, ECO gate & 500-part benchmark match l
     approversSigned: ['lead-eng'],
     requiredApprovals: 1,
   };
-  assert.deepEqual(
-    evaluateEcoReleaseGate(gateChecks),
-    legacyCad.evaluateEcoReleaseGate(gateChecks),
-  );
+  assert.equal(evaluateEcoReleaseGate(gateChecks).passed, true);
 
   const pluginBench = runPlm500PartEcoBenchmark();
-  const legacyBench = legacyCad.runPlm500PartEcoBenchmark();
-  assert.equal(pluginBench.totalUniqueParts, legacyBench.totalUniqueParts);
+  assert.ok(pluginBench.totalUniqueParts >= 500);
   assert.equal(pluginBench.meetsAllCriteria, true);
-  assert.equal(pluginBench.meetsAllCriteria, legacyBench.meetsAllCriteria);
 });
 
-test('SAH-BVH HLOD streaming tree, frustum/SSE evaluation, LRU cache & raycast match legacy @barocss/cad exports', async () => {
+test('SAH-BVH HLOD streaming tree, frustum/SSE evaluation, LRU cache & raycast', async () => {
   const definitions = [
     {
       definitionId: 'plate',
@@ -141,9 +132,8 @@ test('SAH-BVH HLOD streaming tree, frustum/SSE evaluation, LRU cache & raycast m
   }
 
   const pluginTree = buildAssemblyHlodTree(definitions, instances);
-  const legacyTree = legacyCad.buildAssemblyHlodTree(definitions, instances);
-  assert.equal(pluginTree.nodes.length, legacyTree.nodes.length);
-  assert.deepEqual(pluginTree.totalBounds, legacyTree.totalBounds);
+  assert.ok(pluginTree.nodes.length >= 1);
+  assert.deepEqual(pluginTree.totalBounds, [0, 0, 0, 230, 110, 10]);
 
   const camera = {
     eye: [100, -180, 120],
@@ -157,22 +147,17 @@ test('SAH-BVH HLOD streaming tree, frustum/SSE evaluation, LRU cache & raycast m
   };
 
   const pluginFrame = evaluateAssemblyStreamingFrame(pluginTree, camera);
-  const legacyFrame = legacyCad.evaluateAssemblyStreamingFrame(legacyTree, camera);
-  assert.equal(pluginFrame.visibleInstances.length, legacyFrame.visibleInstances.length);
-  assert.equal(pluginFrame.drawBatches.length, legacyFrame.drawBatches.length);
+  assert.ok(pluginFrame.visibleInstances.length > 0);
+  assert.ok(pluginFrame.drawBatches.length > 0);
 
   const cache = new AssemblyStreamingCache({ memoryBudgetBytes: 256 * 1024 });
   const plan = cache.planStreamingStep(pluginFrame);
   assert.ok(plan.requestsToLoad.length >= 0);
 
   const hitPlugin = raycastAssemblyHlod(pluginTree, [10, 10, 50], [0, 0, -1]);
-  const hitLegacy = legacyCad.raycastAssemblyHlod(legacyTree, [10, 10, 50], [0, 0, -1]);
-  assert.deepEqual(hitPlugin, hitLegacy);
   assert.equal(hitPlugin[0]?.instanceId, 'inst_0');
 
   const boxPlugin = queryAssemblyBox(pluginTree, [0, 0, 0, 55, 25, 15]);
-  const boxLegacy = legacyCad.queryAssemblyBox(legacyTree, [0, 0, 0, 55, 25, 15]);
-  assert.deepEqual(boxPlugin, boxLegacy);
   assert.ok(boxPlugin.includes(0));
 
   const bench = await benchmarkOutOfCoreAssembly10k(120, 8);

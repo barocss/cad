@@ -4,18 +4,20 @@ import {
   buildPointCloudDisplayBuffers,
   buildPointCloudOctree,
   downsamplePointCloudIndices,
+  queryNearestToPoint,
+  queryPointsWithinRadius,
+  queryRayPointCloud,
+  queryScreenPointCloud,
+} from '@barocss/cad';
+import {
   encodeBinaryE57,
   parseE57PointCloud,
   parsePlyPointCloud,
   parsePtsPointCloud,
   parseXyzPointCloud,
   PointCloudImportError,
-  queryNearestToPoint,
-  queryPointsWithinRadius,
-  queryRayPointCloud,
-  queryScreenPointCloud,
   readPointCloud,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function buildBinaryPly(littleEndian) {
   const header = [

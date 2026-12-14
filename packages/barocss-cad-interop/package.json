@@ -126,7 +126,8 @@
     "test:world:result": "node examples/paired-surface-material-body-world-points-result-verify.mjs"
   },
   "dependencies": {
-    "@barocss/cad": "workspace:*"
+    "@barocss/cad": "workspace:*",
+    "@barocss/plugin-convergent-mesh": "workspace:*"
   },
   "peerDependencies": {
     "@babylonjs/core": "9.29.0",

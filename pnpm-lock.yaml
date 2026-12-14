@@ -92,6 +92,9 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+      '@barocss/plugin-convergent-mesh':
+        specifier: workspace:*
+        version: link:../barocss-plugin-convergent-mesh
     devDependencies:
       '@babylonjs/core':
         specifier: 9.29.0
@@ -135,6 +138,18 @@ importers:
       '@barocss/physics':
         specifier: workspace:*
         version: link:../barocss-physics
+      '@barocss/plugin-ai-diff':
+        specifier: workspace:*
+        version: link:../barocss-plugin-ai-diff
+      '@barocss/plugin-convergent-mesh':
+        specifier: workspace:*
+        version: link:../barocss-plugin-convergent-mesh
+      '@barocss/plugin-lattice-3mf':
+        specifier: workspace:*
+        version: link:../barocss-plugin-lattice-3mf
+      '@barocss/plugin-vcarve-text':
+        specifier: workspace:*
+        version: link:../barocss-plugin-vcarve-text
       zod:
         specifier: 4.6.5
         version: 4.6.5
@@ -164,6 +179,9 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+      '@barocss/plugin-vcarve-text':
+        specifier: workspace:*
+        version: link:../barocss-plugin-vcarve-text
     devDependencies:
       '@barocss/cad-frames':
         specifier: workspace:*

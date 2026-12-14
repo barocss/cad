@@ -34,6 +34,12 @@ const PACKAGE_DIST_MAP = new Map([
   ['@barocss/physics', join(PACKAGES_DIR, 'barocss-physics/dist')],
   ['@barocss/gpu', join(PACKAGES_DIR, 'barocss-gpu/dist')],
   ['@barocss/viewer', join(PACKAGES_DIR, 'barocss-viewer/dist')],
+  ['@barocss/plugin-plm-streaming', join(PACKAGES_DIR, 'barocss-plugin-plm-streaming/dist')],
+  ['@barocss/plugin-ai-diff', join(PACKAGES_DIR, 'barocss-plugin-ai-diff/dist')],
+  ['@barocss/plugin-mold-plastics', join(PACKAGES_DIR, 'barocss-plugin-mold-plastics/dist')],
+  ['@barocss/plugin-convergent-mesh', join(PACKAGES_DIR, 'barocss-plugin-convergent-mesh/dist')],
+  ['@barocss/plugin-lattice-3mf', join(PACKAGES_DIR, 'barocss-plugin-lattice-3mf/dist')],
+  ['@barocss/plugin-vcarve-text', join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist')],
 ]);
 
 registerHooks({

@@ -6,11 +6,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { evaluateSurface } from '@barocss/cad';
 import {
   meshToBrep,
   applyConvergentMeshFeature,
-  evaluateSurface,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function signedMeshVolume(positions, indices) {
   let vol6 = 0;

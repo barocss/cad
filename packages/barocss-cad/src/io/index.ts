@@ -1,4 +1,4 @@
-// Public file-exchange subpath (`@barocss/cad/io`): STEP, IGES, STL, DXF, and point-cloud readers and writers.
+// Public file-exchange subpath (`@barocss/cad/io`): STEP, IGES, STL, and DXF readers and writers.
 export {
   exportStep,
   importStep,
@@ -159,23 +159,6 @@ export {
   DEFAULT_MAX_EXPORT_STEM_BYTES,
   sanitizeExportFileStem,
 } from './filename-sanitize.js';
-export {
-  PointCloudImportError,
-  unitScaleToMM,
-  detectPointCloudFormat,
-  parsePlyPointCloud,
-  parseXyzPointCloud,
-  parsePtsPointCloud,
-  parseE57PointCloud,
-  encodeBinaryE57,
-  readPointCloud,
-  indexPointCloud,
-  type PointCloudFormat,
-  type PointCloudUnit,
-  type PointCloudImportErrorCode,
-  type PointCloudParsed,
-  type ParsePointCloudOptions,
-} from './point-cloud.js';
 export {
   indexStepPart21Bytes,
   indexStepPart21Stream,
