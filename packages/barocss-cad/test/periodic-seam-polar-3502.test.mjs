@@ -6,6 +6,7 @@ import {
   analyticOfFace,
   booleanAnalytic,
   brepFromPrismatic,
+  checkBrep,
   detectSeamCrossings,
   evaluateCadPart,
   evaluateFaceSingularitySafe,
@@ -245,6 +246,69 @@ function makeFull360CylinderSurface(radius = 10, height = 25) {
     knotsV: [0, 0, 1, 1],
     controlPoints: r0.map((p, i) => [p, r1[i]]),
     weights: uW.map((wu) => [wu, wu]),
+  };
+}
+
+function makePeriodic360CylinderSheet(id = 'periodic_cyl_sheet', radius = 12, height = 24) {
+  const surf = makeFull360CylinderSurface(radius, height);
+  const v0 = `${id}_v0`;
+  const v1 = `${id}_v1`;
+  const eBot = `${id}_ebot`;
+  const eTop = `${id}_etop`;
+  const eSeam = `${id}_eseam`;
+  const c0 = `${id}_c0`;
+  const c1 = `${id}_c1`;
+  const c2 = `${id}_c2`;
+  const c3 = `${id}_c3`;
+  const loopId = `${id}_l0`;
+  const faceId = `${id}_f0`;
+  const shellId = `${id}_s0`;
+  const bodyId = `${id}_b0`;
+  const line = (cid, p0, p1) => ({
+    kind: 'curve',
+    id: cid,
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [p0, p1],
+    weights: [1, 1],
+  });
+  return {
+    format: 'barocss-brep',
+    version: 0,
+    lengthUnit: 'mm',
+    source: { family: 'test', id },
+    bodies: [{ id: bodyId, kind: 'sheet', shells: [shellId] }],
+    shells: [{ id: shellId, body: bodyId, faces: [faceId], closed: false }],
+    faces: [{
+      id: faceId,
+      shell: shellId,
+      surface: surf,
+      sense: 'forward',
+      loops: [loopId],
+      analytic: {
+        kind: 'cylinder',
+        origin: [0, 0, 0],
+        axis: [0, 0, 1],
+        radius,
+        outward: 1,
+      },
+    }],
+    loops: [{ id: loopId, face: faceId, kind: 'outer', coedges: [c0, c1, c2, c3] }],
+    coedges: [
+      { id: c0, edge: eBot, sense: 'forward', loop: loopId, next: c1, prev: c3, twin: null, pcurve: line(`${c0}_pc`, [0, 0, 0], [1, 0, 0]) },
+      { id: c1, edge: eSeam, sense: 'forward', loop: loopId, next: c2, prev: c0, twin: c3, pcurve: line(`${c1}_pc`, [1, 0, 0], [1, 1, 0]) },
+      { id: c2, edge: eTop, sense: 'reversed', loop: loopId, next: c3, prev: c1, twin: null, pcurve: line(`${c2}_pc`, [0, 1, 0], [1, 1, 0]) },
+      { id: c3, edge: eSeam, sense: 'reversed', loop: loopId, next: c0, prev: c2, twin: c1, pcurve: line(`${c3}_pc`, [0, 0, 0], [0, 1, 0]) },
+    ],
+    edges: [
+      { id: eBot, curve: makeCircleCurve([0, 0, 0], radius, `${eBot}_crv`), vertices: [v0, v0], tolerance: 1e-4 },
+      { id: eSeam, curve: line(`${eSeam}_crv`, [radius, 0, 0], [radius, 0, height]), vertices: [v0, v1], tolerance: 1e-4 },
+      { id: eTop, curve: makeCircleCurve([0, 0, height], radius, `${eTop}_crv`), vertices: [v1, v1], tolerance: 1e-4 },
+    ],
+    vertices: [
+      { id: v0, point: [radius, 0, 0], tolerance: 1e-4 },
+      { id: v1, point: [radius, 0, height], tolerance: 1e-4 },
+    ],
   };
 }
 
@@ -488,7 +552,13 @@ test('#3502 [17]: Sphere north pole evaluates finite unit normal and exact analy
   assert.ok(ev.normal.every(Number.isFinite), 'north pole normal must be finite');
   assert.ok(Math.abs(Math.hypot(...ev.normal) - 1) < 1e-6);
   assert.ok(Math.abs(ev.gaussianCurvature - 1 / 100) < 1e-4, `K=${ev.gaussianCurvature}`);
-  assert.ok(Math.abs(Math.abs(ev.meanCurvature) - 1 / 10) < 1e-4, `H=${ev.meanCurvature}`);
+  // Exact signed curvature agreement between analytic pole limit and interior second fundamental form (H = -outward / R = -1/10, #3668).
+  const evInterior = evaluateFaceSingularitySafe(sFace, 0.5 * (info.uRange[0] + info.uRange[1]), 0.5 * (info.vRange[0] + info.vRange[1]));
+  assert.equal(evInterior.strategy, 'regular');
+  assert.ok(Math.abs(ev.meanCurvature - evInterior.meanCurvature) < 1e-3, `pole H=${ev.meanCurvature} vs interior H=${evInterior.meanCurvature}`);
+  assert.ok(Math.abs(ev.meanCurvature - (-1 / 10)) < 1e-4, `signed H=${ev.meanCurvature}`);
+  assert.ok(Math.abs(ev.principalCurvatures[0] - (-1 / 10)) < 1e-4);
+  assert.ok(Math.abs(ev.principalCurvatures[1] - (-1 / 10)) < 1e-4);
 });
 
 test('#3502 [18]: Sphere south pole evaluates finite unit normal opposite to north pole', () => {
@@ -631,49 +701,44 @@ test('#3502 [26]: Seam-crossing Cylinder fillet, Polar-apex Cone/Dome normalizat
   assert.ok(domeNorm.singularFaceCount >= 1);
   assert.ok(domeNorm.faces.every((f) => f.poleNormalsFinite));
 
-  // 26c: Synthetic seam-jumping pcurve repair via normalizeBrepPeriodicSeams on periodic revolved cylinder
-  const pCyl = makePeriodicCylinder('rep_cyl', 12, 24);
-  const wall = pCyl.faces.find((f) => analyticOfFace(f)?.kind === 'cylinder');
-  assert.ok(wall);
-  const wallLoopIds = new Set(wall.loops);
-  const wallCoedgeIdx = pCyl.coedges.findIndex((c) => wallLoopIds.has(c.loop) && c.pcurve);
-  if (wallCoedgeIdx >= 0) {
-    const dom = surfaceDomain(wall.surface);
-    const info = inspectSurfacePeriodicity(wall.surface, analyticOfFace(wall) ?? undefined);
-    const u0 = dom.u[0];
-    const u1 = dom.u[1];
-    const v0 = dom.v[0];
-    const v1 = dom.v[1];
-    const ctrlPts = info.periodicU
-      ? [
-          [u0 + 0.95 * (u1 - u0), 0.5 * (v0 + v1), 0],
-          [u0 + 0.05 * (u1 - u0), 0.5 * (v0 + v1), 0],
-        ]
-      : [
-          [0.5 * (u0 + u1), v0 + 0.95 * (v1 - v0), 0],
-          [0.5 * (u0 + u1), v0 + 0.05 * (v1 - v0), 0],
-        ];
-    const injected = {
-      ...pCyl,
-      coedges: pCyl.coedges.map((c, idx) =>
-        idx === wallCoedgeIdx
-          ? {
-              ...c,
-              pcurve: {
-                kind: 'curve',
-                id: 'seam_jump_pcurve',
-                degree: 1,
-                knots: [0, 0, 1, 1],
-                controlPoints: ctrlPts,
-                weights: [1, 1],
-              },
-            }
-          : c,
-      ),
-    };
-    const repaired = normalizeBrepPeriodicSeams(injected, { strictCheck: false });
-    assert.ok(repaired.seamCrossingCount >= 1, 'must detect injected seam jump');
-    assert.ok(repaired.normalizedPcurveCount >= 1, 'must normalize injected seam-jumping pcurve');
+  // 26c: Synthetic seam-jumping pcurve repair via normalizeBrepPeriodicSeams on a periodic 360-deg cylinder sheet with strictCheck: true (#3668)
+  const pCyl = makePeriodic360CylinderSheet('rep_cyl', 12, 24);
+  assert.equal(checkBrep(pCyl, { strict: true }).valid, true, 'baseline periodic 360 cylinder sheet must pass strict checkBrep');
+  const wall = pCyl.faces[0];
+  const dom = surfaceDomain(wall.surface);
+  const info = inspectSurfacePeriodicity(wall.surface, analyticOfFace(wall) ?? undefined);
+  assert.equal(info.periodicU, true);
+  const u0 = dom.u[0];
+  const u1 = dom.u[1];
+  const v0 = dom.v[0];
+  const v1 = dom.v[1];
+  // Corrupt the u=0 seam coedge (c3: [0,0]->[0,1]) so its second endpoint wraps to u=1 ([0,0]->[1,1]),
+  // injecting a full-period U seam jump while keeping the 3D seam edge geometry identical!
+  const wallCoedgeIdx = pCyl.coedges.findIndex((c) => c.id === 'rep_cyl_c3');
+  assert.ok(wallCoedgeIdx >= 0, 'expected seam coedge on periodic 360 cylinder');
+  const origPcurve = pCyl.coedges[wallCoedgeIdx].pcurve;
+  const injectedPts = [
+    [u0, v0, 0],
+    [u1, v1, 0],
+  ];
+  const injected = {
+    ...pCyl,
+    coedges: pCyl.coedges.map((c, idx) =>
+      idx === wallCoedgeIdx
+        ? { ...c, pcurve: { ...origPcurve, controlPoints: injectedPts } }
+        : c,
+    ),
+  };
+  assert.equal(checkBrep(injected, { strict: true }).valid, false, 'injected seam jump must fail strict checkBrep before repair');
+  const repaired = normalizeBrepPeriodicSeams(injected, { strictCheck: true });
+  assert.ok(repaired.seamCrossingCount >= 1, 'must detect injected seam jump');
+  assert.ok(repaired.normalizedPcurveCount >= 1, 'must normalize injected seam-jumping pcurve');
+  assert.equal(repaired.strictCheck.valid, true, `strictCheck failed: ${JSON.stringify(repaired.strictCheck.issues)}`);
+  // Also verify every control point of the normalized pcurve stays strictly inside [u0, u1] x [v0, v1].
+  const normPcurve = repaired.brep.coedges[wallCoedgeIdx].pcurve;
+  for (const pt of normPcurve.controlPoints) {
+    assert.ok(pt[0] >= u0 - 1e-9 && pt[0] <= u1 + 1e-9, `pcurve U=${pt[0]} escaped [${u0}, ${u1}]`);
+    assert.ok(pt[1] >= v0 - 1e-9 && pt[1] <= v1 + 1e-9, `pcurve V=${pt[1]} escaped [${v0}, ${v1}]`);
   }
 
   // 26d: Structured [INVALID_INPUT] refusals
@@ -689,4 +754,106 @@ test('#3502 [26]: Seam-crossing Cylinder fillet, Polar-apex Cone/Dome normalizat
     () => normalizeBrepPeriodicSeams(null),
     (err) => err instanceof BrepError && err.message.includes('[INVALID_INPUT]'),
   );
+});
+
+test('#3668-1: dual U+V torus seam crossing yields strictly in-domain exitUV/entryUV and jump-free branches', () => {
+  const torusPeriodicity = {
+    periodicU: true,
+    periodicV: true,
+    uRange: [0, 1],
+    vRange: [0, 1],
+    periodU: 1,
+    periodV: 1,
+    singularU0: false,
+    singularU1: false,
+    singularV0: false,
+    singularV1: false,
+    singularities: [],
+  };
+  // Segment crosses U seam at t=0.40 (u=1, v=0.93) and V seam at t=0.75 (u=0.035, v=1)
+  const pts = [[0.96, 0.85], [0.06, 0.05]];
+  const crossings = detectSeamCrossings(pts, torusPeriodicity);
+  assert.equal(crossings.length, 2);
+  assert.equal(crossings[0].axis, 'u');
+  assert.ok(Math.abs(crossings[0].fraction - 0.4) < 1e-9);
+  assert.ok(Math.abs(crossings[0].exitUV[0] - 1) < 1e-9 && Math.abs(crossings[0].exitUV[1] - 0.93) < 1e-9);
+  assert.ok(Math.abs(crossings[0].entryUV[0] - 0) < 1e-9 && Math.abs(crossings[0].entryUV[1] - 0.93) < 1e-9);
+  assert.equal(crossings[1].axis, 'v');
+  assert.ok(Math.abs(crossings[1].fraction - 0.75) < 1e-9);
+  assert.ok(Math.abs(crossings[1].exitUV[0] - 0.035) < 1e-9 && Math.abs(crossings[1].exitUV[1] - 1) < 1e-9);
+  assert.ok(Math.abs(crossings[1].entryUV[0] - 0.035) < 1e-9 && Math.abs(crossings[1].entryUV[1] - 0) < 1e-9);
+
+  const split = splitAndNormalizePeriodicPcurve(pts, torusPeriodicity);
+  assert.equal(split.hadSeamJump, true);
+  assert.equal(split.branches.length, 3);
+  let totalDu = 0;
+  let totalDv = 0;
+  for (const br of split.branches) {
+    assert.equal(detectSeamCrossings(br, torusPeriodicity).length, 0);
+    for (const [u, v] of br) {
+      assert.ok(u >= -1e-9 && u <= 1 + 1e-9 && v >= -1e-9 && v <= 1 + 1e-9, `branch point (${u}, ${v}) outside [0,1]^2`);
+    }
+    totalDu += br[br.length - 1][0] - br[0][0];
+    totalDv += br[br.length - 1][1] - br[0][1];
+  }
+  assert.ok(Math.abs(totalDu - 0.1) < 1e-9, `expected total unwrapped dU=0.1, got ${totalDu}`);
+  assert.ok(Math.abs(totalDv - 0.2) < 1e-9, `expected total unwrapped dV=0.2, got ${totalDv}`);
+});
+
+test('#3668-2: corner pole (u0, v0) ring normal avoids diagonal sampling and L-Hopital covers 1e-9..1e-6 derivatives', () => {
+  // Polar dome where v=v1 is the collapsed apex (du = 0 along entire v=v1, including corner (u0, v1)!).
+  const dome = makePolarNurbsDomeSurface();
+  const dom = surfaceDomain(dome);
+  const cornerEv = evaluateSurfaceSingularitySafe(dome, dom.u[0], dom.v[1]);
+  assert.equal(cornerEv.isSingular, true);
+  assert.equal(cornerEv.strategy, 'lhopital-limit');
+  assert.ok(Math.abs(cornerEv.normal[2] - 1) < 1e-3, `corner apex normal should point +Z, got ${JSON.stringify(cornerEv.normal)}`);
+
+  // Near-singular dome with tiny 1e-7 apex radius (duLen in (1e-9, 1e-6)) must STILL hit lhopital-limit (no dead-zone)!
+  const tinyApexDome = {
+    ...dome,
+    controlPoints: dome.controlPoints.map((row, ui) => {
+      const angle = (Math.PI * 2 * ui) / Math.max(1, dome.controlPoints.length - 1);
+      return row.map((pt, vi) => (
+        vi === row.length - 1
+          ? [pt[0] + 1e-7 * Math.cos(angle), pt[1] + 1e-7 * Math.sin(angle), pt[2]]
+          : pt
+      ));
+    }),
+  };
+  const nearSingEv = evaluateSurfaceSingularitySafe(tinyApexDome, dom.u[0], dom.v[1]);
+  assert.equal(nearSingEv.isSingular, true);
+  assert.equal(nearSingEv.strategy, 'lhopital-limit', '1e-7 apex derivative must trigger lhopital-limit without dead-zone');
+  assert.ok(Math.abs(nearSingEv.normal[2] - 1) < 1e-3, `near-singular apex normal should point +Z, got ${JSON.stringify(nearSingEv.normal)}`);
+});
+
+test('#3668-3: normalizing an interior seam-crossing pcurve never leaves control points outside clamped [u0, u1] domain', () => {
+  const pCyl = makePeriodic360CylinderSheet('rep_cyl_domain', 12, 24);
+  const wall = pCyl.faces[0];
+  const dom = surfaceDomain(wall.surface);
+  const info = inspectSurfacePeriodicity(wall.surface, analyticOfFace(wall) ?? undefined);
+  assert.equal(info.periodicU, true);
+  const wallCoedgeIdx = 0;
+  const origPcurve = pCyl.coedges[wallCoedgeIdx].pcurve;
+  const t0 = origPcurve.knots[origPcurve.degree];
+  const t1 = origPcurve.knots[origPcurve.controlPoints.length];
+  const ctrlPts = [
+    [dom.u[0] + 0.95 * (dom.u[1] - dom.u[0]), 0.5 * (dom.v[0] + dom.v[1]), 0],
+    [dom.u[0] + 0.05 * (dom.u[1] - dom.u[0]), 0.5 * (dom.v[0] + dom.v[1]), 0],
+  ];
+  const injected = {
+    ...pCyl,
+    coedges: pCyl.coedges.map((c, idx) =>
+      idx === wallCoedgeIdx
+        ? { ...c, pcurve: { kind: 'curve', id: 'crossing_pc', degree: 1, knots: [t0, t0, t1, t1], controlPoints: ctrlPts, weights: [1, 1] } }
+        : c,
+    ),
+  };
+  const repaired = normalizeBrepPeriodicSeams(injected, { strictCheck: false });
+  assert.equal(repaired.normalizedPcurveCount, 1);
+  const normPc = repaired.brep.coedges[wallCoedgeIdx].pcurve;
+  for (const pt of normPc.controlPoints) {
+    assert.ok(pt[0] >= dom.u[0] - 1e-9 && pt[0] <= dom.u[1] + 1e-9, `U=${pt[0]} escaped [${dom.u[0]}, ${dom.u[1]}]`);
+    assert.ok(pt[1] >= dom.v[0] - 1e-9 && pt[1] <= dom.v[1] + 1e-9, `V=${pt[1]} escaped [${dom.v[0]}, ${dom.v[1]}]`);
+  }
 });
