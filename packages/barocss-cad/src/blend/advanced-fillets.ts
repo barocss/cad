@@ -347,6 +347,14 @@ function measureBlendBoundaryContinuity(
   return { reports, worstAngleDeg };
 }
 
+interface ResolvedConeGeometry {
+  readonly apex: Point;
+  readonly axis: Point;
+  readonly sinAlpha: number;
+  readonly cosAlpha: number;
+  readonly tanAlpha: number;
+}
+
 interface ResolvedPlanarFullRound {
   readonly faceA: BrepFace;
   readonly faceC: BrepFace;
@@ -364,6 +372,7 @@ interface ResolvedPlanarFullRound {
   readonly uAxis: Point;
   readonly vAxis: Point;
   readonly scaleMM: number;
+  readonly cone?: ResolvedConeGeometry;
   readonly analysis: FullRoundFilletAnalysis;
 }
 
@@ -491,6 +500,37 @@ function resolvePlanarFullRound(
   const nB2: XY = [nB2Raw[0] / nB2Len, nB2Raw[1] / nB2Len];
   const isParallelSides = len(cross(geoA.n, geoB.n)) < 1e-6 && dot(geoA.n, geoB.n) < -1 + 1e-6;
 
+  // When the 3 planes meet at a finite 3D apex (non-parallel tapered rib), solve the exact 3D
+  // 3-plane angle-bisector cone directly (dot(n_k, axis) = -sinAlpha for all 3 planes) instead of
+  // projecting & re-normalizing nA/nB into a 2D cross-section plane.
+  let cone: ResolvedConeGeometry | undefined;
+  const det3 = dot(geoA.n, cross(geoC.n, geoB.n));
+  if (Math.abs(det3) >= 1e-9) {
+    const apex = solve3Planes(
+      geoA.n, dot(geoA.n, geoA.o),
+      geoC.n, dot(geoC.n, geoC.o),
+      geoB.n, dot(geoB.n, geoB.o),
+    );
+    const bisector = solve3Planes(geoA.n, -1, geoC.n, -1, geoB.n, -1);
+    if (apex && bisector) {
+      const bLen = len(bisector);
+      if (bLen > 1 + 1e-7 && Number.isFinite(bLen)) {
+        const axis = scale(bisector, 1 / bLen);
+        const sinAlpha = 1 / bLen;
+        const cosAlpha = Math.sqrt(Math.max(0, 1 - sinAlpha * sinAlpha));
+        if (sinAlpha > 1e-5 && cosAlpha > 1e-5) {
+          cone = {
+            apex,
+            axis,
+            sinAlpha,
+            cosAlpha,
+            tanAlpha: sinAlpha / cosAlpha,
+          };
+        }
+      }
+    }
+  }
+
   const intoA = unit(sub(scale(vAxis, -1), scale(geoA.n, dot(scale(vAxis, -1), geoA.n))));
   const intoB = unit(sub(scale(vAxis, -1), scale(geoB.n, dot(scale(vAxis, -1), geoB.n))));
   const reachA = planeFaceReachAlong(body, faceA, midA, intoA);
@@ -499,6 +539,9 @@ function resolvePlanarFullRound(
   const sections: FullRoundCrossSection[] = [];
   let minRadiusMM = Infinity;
   let maxRadiusMM = 0;
+
+  // Tangent ray on centerFace for exact 3D cone stations: contact_C(h) = apex + h * rayC
+  const rayC = cone ? add(cone.axis, scale(geoC.n, cone.sinAlpha)) : null;
 
   for (let i = 0; i < samples; i++) {
     const s = samples === 1 ? 0.5 : i / (samples - 1);
@@ -514,18 +557,41 @@ function resolvePlanarFullRound(
         edgeB: edgeB.name ?? edgeB.id,
       });
     }
-    const solved = solve2DIncircle(uA, nA2[0], nA2[1], uB, nB2[0], nB2[1]);
-    if (!solved) {
-      return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, `No valid tangent incircle exists at station s=${s.toFixed(3)}.`, {
-        edgeA: edgeA.name ?? edgeA.id,
-        edgeB: edgeB.name ?? edgeB.id,
-      });
+
+    let r: number;
+    let center: Point;
+    let contactCenter: Point;
+    let contactA: Point;
+    let contactB: Point;
+
+    if (cone && rayC) {
+      const h = dot(sub(originS, cone.apex), rayC) / (cone.cosAlpha * cone.cosAlpha);
+      if (!(Number.isFinite(h) && h > 1e-6 * scaleMM)) {
+        return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, `No valid 3D tangent cone station exists at s=${s.toFixed(3)}.`, {
+          edgeA: edgeA.name ?? edgeA.id,
+          edgeB: edgeB.name ?? edgeB.id,
+        });
+      }
+      r = h * cone.sinAlpha;
+      center = add(cone.apex, scale(cone.axis, h));
+      contactCenter = add(center, scale(geoC.n, r));
+      contactA = add(center, scale(geoA.n, r));
+      contactB = add(center, scale(geoB.n, r));
+    } else {
+      const solved = solve2DIncircle(uA, nA2[0], nA2[1], uB, nB2[0], nB2[1]);
+      if (!solved) {
+        return failFullRoundAnalysis(sideFaceA, centerFace, sideFaceB, `No valid tangent incircle exists at station s=${s.toFixed(3)}.`, {
+          edgeA: edgeA.name ?? edgeA.id,
+          edgeB: edgeB.name ?? edgeB.id,
+        });
+      }
+      const { cu, cv, r: r2d } = solved;
+      r = r2d;
+      center = add(originS, add(scale(uAxis, cu), scale(vAxis, cv)));
+      contactCenter = add(originS, scale(uAxis, cu));
+      contactA = add(center, add(scale(uAxis, r * nA2[0]), scale(vAxis, r * nA2[1])));
+      contactB = add(center, add(scale(uAxis, r * nB2[0]), scale(vAxis, r * nB2[1])));
     }
-    const { cu, cv, r } = solved;
-    const center = add(originS, add(scale(uAxis, cu), scale(vAxis, cv)));
-    const contactCenter = add(originS, scale(uAxis, cu));
-    const contactA = add(center, add(scale(uAxis, r * nA2[0]), scale(vAxis, r * nA2[1])));
-    const contactB = add(center, add(scale(uAxis, r * nB2[0]), scale(vAxis, r * nB2[1])));
 
     const needA = dot(sub(contactA, pA), intoA);
     const needB = dot(sub(contactB, pB), intoB);
@@ -558,7 +624,7 @@ function resolvePlanarFullRound(
     });
   }
 
-  const isConstantRadius = Math.abs(maxRadiusMM - minRadiusMM) <= 1e-5 * Math.max(1, maxRadiusMM);
+  const isConstantRadius = !cone && Math.abs(maxRadiusMM - minRadiusMM) <= 1e-5 * Math.max(1, maxRadiusMM);
   const analysis: FullRoundFilletAnalysis = {
     feasible: true,
     sideFaceA: faceA.name ?? faceA.id,
@@ -591,6 +657,7 @@ function resolvePlanarFullRound(
       uAxis,
       vAxis,
       scaleMM,
+      ...(cone ? { cone } : {}),
       analysis,
     },
     analysis,
@@ -677,42 +744,54 @@ function buildConstantFullRoundCutter(resolved: ResolvedPlanarFullRound, id: str
 }
 
 function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: string): Brep | null {
-  const { planeA, planeC, planeB, pA0, pA1, pB0, pB1, analysis, scaleMM } = resolved;
-  const apex = solve3Planes(
-    planeA.n, dot(planeA.n, planeA.o),
-    planeC.n, dot(planeC.n, planeC.o),
-    planeB.n, dot(planeB.n, planeB.o),
-  );
-  if (!apex) return null;
+  const { planeA, planeC, planeB, pA0, pA1, pB0, pB1, analysis, scaleMM, cone } = resolved;
+  if (!cone) return null;
 
+  const { apex, axis, sinAlpha, cosAlpha, tanAlpha } = cone;
   const s0 = analysis.sections[0];
   const s1 = analysis.sections[analysis.sections.length - 1];
-  const d0 = len(sub(s0.center, apex));
-  const d1 = len(sub(s1.center, apex));
-  if (d0 <= 1e-6 * scaleMM && d1 <= 1e-6 * scaleMM) return null;
+  const far = s1.radiusMM >= s0.radiusMM ? s1 : s0;
+  const near = s1.radiusMM >= s0.radiusMM ? s0 : s1;
 
-  const far = d1 >= d0 ? s1 : s0;
-  const near = d1 >= d0 ? s0 : s1;
-  const axis = unit(sub(far.center, apex));
-  const sinAlpha = far.radiusMM / len(sub(far.center, apex));
-  if (!(sinAlpha > 1e-4 && sinAlpha < 0.999)) return null;
-  const cosAlpha = Math.sqrt(Math.max(0, 1 - sinAlpha * sinAlpha));
-  const tanAlpha = sinAlpha / cosAlpha;
-
-  const pts = [pA0, pA1, pB0, pB1, near.contactA, near.contactB, far.contactA, far.contactB];
+  // Axial extent along cone axis must cover all corner & tangency points strictly without sliver clipping
+  const extentPts: Point[] = [
+    pA0, pA1, pB0, pB1,
+    near.contactA, near.contactCenter, near.contactB,
+    far.contactA, far.contactCenter, far.contactB,
+  ];
   let hMin = Infinity;
   let hMax = -Infinity;
-  for (const p of pts) {
+  for (const p of extentPts) {
     const h = dot(sub(p, apex), axis);
     if (h < hMin) hMin = h;
     if (h > hMax) hMax = h;
   }
+  if (!(hMin > 1e-6 * scaleMM && hMax > hMin)) return null;
+
   const margin = Math.max(0.5 * far.radiusMM, 0.5);
-  const hStart = Math.max(1e-3 * scaleMM, hMin - margin);
+  // Guarantee 0 < hStart < hCapStart < hMin <= hMax < hCapEnd < hEnd so the wedge strictly covers
+  // [hMin, hMax] even when hMin is close to the apex, and the cone strictly extends past the wedge.
+  const lowPad = Math.min(0.4 * hMin, margin);
+  const hCapStart = Math.max(2e-4 * scaleMM, hMin - 0.5 * lowPad);
+  const hStart = Math.max(1e-4 * scaleMM, hCapStart - 0.4 * lowPad);
+  const hCapEnd = hMax + 0.5 * margin;
   const hEnd = hMax + margin;
   const rStart = hStart * tanAlpha;
   const rEnd = hEnd * tanAlpha;
-  const rOuter = Math.max(rEnd, far.radiusMM) + 4 * margin;
+
+  // Unit radial vectors in the cone cross-section plane (perp to axis) toward the 3 tangent seams:
+  // r_k = (n_k + sinAlpha * axis) / cosAlpha.
+  const rA = scale(add(planeA.n, scale(axis, sinAlpha)), 1 / cosAlpha);
+  const rC = scale(add(planeC.n, scale(axis, sinAlpha)), 1 / cosAlpha);
+  const rB = scale(add(planeB.n, scale(axis, sinAlpha)), 1 / cosAlpha);
+
+  // Right-handed cone cross-section frame (uCap, vCap, axis) with vCap = rC pointing toward centerFace
+  const vCap = unit(rC);
+  const uCap = unit(cross(vCap, axis));
+
+  // Place the revolveProfile seam at -vCap (opposite centerFace) so the fillet cone face is seam-free!
+  const e1 = scale(vCap, -1);
+  const e3 = cross(e1, axis);
 
   const rawCone = revolveProfile({
     id: `${id}_cone`,
@@ -726,9 +805,6 @@ function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: stri
     angle: 360,
     sideTags: ['b0', 'f', 't1', 'ax'],
   });
-
-  const e1 = unit(sub(planeC.n, scale(axis, dot(planeC.n, axis))));
-  const e3 = cross(e1, axis);
   const conePlaced = transformBrep(rawCone, {
     matrix: [
       e1[0], axis[0], e3[0],
@@ -745,49 +821,68 @@ function buildConicalFullRoundCutter(resolved: ResolvedPlanarFullRound, id: stri
     })),
   };
 
-  const nTop = unit(planeC.n);
-  const uCap = unit(cross(nTop, axis));
-  const vCap = unit(cross(axis, uCap));
-  const capOrigin = add(apex, scale(axis, 0.5 * (hStart + hEnd)));
-  const allContacts = [near.contactA, near.contactB, far.contactA, far.contactB, pA0, pA1, pB0, pB1];
-  let uLo = Infinity;
-  let uHi = -Infinity;
-  let vLo = Infinity;
-  let vHi = -Infinity;
-  for (const p of allContacts) {
-    const d = sub(p, capOrigin);
+  // Build an exact tangent-bounded angular wedge prism in (uCap, vCap, axis) spanning CCW from
+  // the right tangent meridian to the left tangent meridian through vCap (angle pi/2).
+  // Because its side planes pass through (apex, axis, rA) and (apex, axis, rB) — perpendicular to
+  // planeA and planeB along the tangent seams — it NEVER undercuts side walls below the tangent
+  // seams, even for outward-drafted tapered ribs where arc > 180° (v < 0).
+  let maxRadial = Math.max(rEnd, far.radiusMM);
+  for (const p of extentPts) {
+    const d = sub(p, apex);
     const u = dot(d, uCap);
     const v = dot(d, vCap);
-    if (u < uLo) uLo = u;
-    if (u > uHi) uHi = u;
-    if (v < vLo) vLo = v;
-    if (v > vHi) vHi = v;
+    const r = Math.hypot(u, v);
+    if (r > maxRadial) maxRadial = r;
   }
-  const pad = Math.max(far.radiusMM, 1.0);
+  const rOuter = maxRadial + Math.max(2 * far.radiusMM, 4 * margin);
+
+  const angleOf = (dir: Point): number => Math.atan2(dot(dir, vCap), dot(dir, uCap));
+  // Normalize angles into (-pi/2, 3*pi/2] so vCap sits at +pi/2 in the middle of the interval
+  const normAngle = (a: number): number => {
+    let x = a;
+    while (x <= -Math.PI / 2) x += 2 * Math.PI;
+    while (x > 1.5 * Math.PI) x -= 2 * Math.PI;
+    return x;
+  };
+  const angA = normAngle(angleOf(rA));
+  const angB = normAngle(angleOf(rB));
+  const angStart = Math.min(angA, angB);
+  const angEnd = Math.max(angA, angB);
+  const sweep = angEnd - angStart;
+  if (!(angStart < Math.PI / 2 && angEnd > Math.PI / 2 && sweep > 1e-4 && sweep < 2 * Math.PI - 1e-3)) return null;
+
+  // Build clean CCW wedge polygon: origin (omitted if sweep ≈ pi to avoid collinear vertices),
+  // ray at angStart to rPoly, polygonal outer cap whose chords stay >= rOuter, ray back at angEnd.
+  const outerSteps = Math.max(2, Math.ceil(sweep / (Math.PI / 3)));
+  const rPoly = rOuter / Math.cos(sweep / (2 * outerSteps));
+  const wedgeLoop: ProfileSegmentInput[] = [];
+  if (Math.abs(sweep - Math.PI) > 1e-4) {
+    wedgeLoop.push({ kind: 'line', start: [0, 0] });
+  }
+  for (let k = 0; k <= outerSteps; k++) {
+    const theta = angStart + (sweep * k) / outerSteps;
+    wedgeLoop.push({ kind: 'line', start: [rPoly * Math.cos(theta), rPoly * Math.sin(theta)] });
+  }
+
   const capPrism = brepFromPrismatic(
     prismaticFromProfile({
-      outer: [
-        { kind: 'line', start: [uLo - pad, vLo] },
-        { kind: 'line', start: [uHi + pad, vLo] },
-        { kind: 'line', start: [uHi + pad, vHi + rOuter] },
-        { kind: 'line', start: [uLo - pad, vHi + rOuter] },
-      ],
-      from: -0.5 * (hEnd - hStart) + 0.1 * margin,
-      height: (hEnd - hStart) - 0.2 * margin,
+      outer: wedgeLoop,
+      from: hCapStart,
+      height: hCapEnd - hCapStart,
       tag: `${id}_cap`,
     }),
     { id: `${id}_cap` },
   );
-  const capBox = transformBrep(capPrism, {
+  const capWedge = transformBrep(capPrism, {
     matrix: [
       uCap[0], vCap[0], axis[0],
       uCap[1], vCap[1], axis[1],
       uCap[2], vCap[2], axis[2],
     ],
-    offset: [capOrigin[0], capOrigin[1], capOrigin[2]],
+    offset: [apex[0], apex[1], apex[2]],
   });
 
-  return booleanAnalytic(capBox, coneNamed, 'difference', { id: `${id}_cutter` });
+  return booleanAnalytic(capWedge, coneNamed, 'difference', { id: `${id}_cutter` });
 }
 
 /**
@@ -803,6 +898,15 @@ export function analyzeFullRoundFillet(body: Brep, options: FullRoundFilletOptio
  * completely consuming `centerFace` with a single smooth blend surface tangent to all three faces.
  */
 export function fullRoundFillet(body: Brep, options: FullRoundFilletOptions): FullRoundFilletResult {
+  if (
+    options.continuityThresholdDeg !== undefined &&
+    (!Number.isFinite(options.continuityThresholdDeg) || options.continuityThresholdDeg < 0)
+  ) {
+    throw new BrepError(
+      'INPUT',
+      `PARAMETER: continuityThresholdDeg must be finite and >= 0 (got ${options.continuityThresholdDeg})`,
+    );
+  }
   const id = options.id ?? 'full_round';
   const { resolved, analysis } = resolvePlanarFullRound(body, options);
   if (!resolved || !analysis.feasible) {
@@ -857,9 +961,29 @@ export function fullRoundFillet(body: Brep, options: FullRoundFilletOptions): Fu
     );
   }
 
-  const centerFaceConsumed = !brep.faces.some(f => f.name === resolved.faceC.name || f.id === resolved.faceC.id);
+  const centerFaceConsumed = !brep.faces.some(
+    f => (resolved.faceC.name !== undefined && f.name === resolved.faceC.name) || f.id === resolved.faceC.id,
+  );
   const supportNames = new Set([resolved.faceA.name ?? resolved.faceA.id, resolved.faceB.name ?? resolved.faceB.id]);
   const { reports: continuityReports, worstAngleDeg } = measureBlendBoundaryContinuity(brep, id, supportNames);
+
+  if (options.continuityThresholdDeg !== undefined && worstAngleDeg > options.continuityThresholdDeg) {
+    const diag: KernelDiagnostic = {
+      diagnosticCode: 'FULL_ROUND_CONTINUITY_EXCEEDED',
+      entityIds: [options.sideFaceA, options.centerFace, options.sideFaceB],
+      measured: worstAngleDeg,
+      limit: options.continuityThresholdDeg,
+      unit: 'deg',
+      recoveryHint: `Measured worst G1 boundary angle ${worstAngleDeg.toFixed(4)}° exceeds continuityThresholdDeg=${options.continuityThresholdDeg}°.`,
+    };
+    throw new BrepError(
+      'GEOMETRY',
+      `FULL_ROUND_CONTINUITY_EXCEEDED: worst G1 boundary angle ${worstAngleDeg.toFixed(4)}° exceeds threshold ${options.continuityThresholdDeg}°`,
+      undefined,
+      undefined,
+      diag,
+    );
+  }
 
   return {
     brep,
