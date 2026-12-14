@@ -610,6 +610,11 @@ export function exportDocumentToCommandScript(
             targetNode: mapIdx(node.parent.node),
             toolNode: mapIdx(node.tool.node),
             ...(node.keepTool ? { keepTool: true } : {}),
+            ...(typeof node.offset === 'number' ? { offset: node.offset } : {}),
+            ...(node.offsetFaces ? { offsetFaces: node.offsetFaces } : {}),
+            ...(node.facesToOffset?.length ? { facesToOffset: [...node.facesToOffset] } : {}),
+            ...(node.offsetEdges ? { offsetEdges: node.offsetEdges } : {}),
+            ...(typeof node.roundRadius === 'number' ? { roundRadius: node.roundRadius } : {}),
           },
         });
         recordMapping(i, id);

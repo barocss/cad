@@ -262,7 +262,18 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     }
     case 'union': return { ...at, kind: 'union', target: ref(node.left), tool: ref(node.right) };
     case 'intersect': return { ...at, kind: 'intersect', target: ref(node.left), tool: ref(node.right), ...(node.keepTool ? { keepTool: true } : {}) };
-    case 'difference': return { ...at, kind: 'difference', target: ref(node.parent), tool: ref(node.tool), ...(node.keepTool ? { keepTool: true } : {}) };
+    case 'difference': return {
+      ...at,
+      kind: 'difference',
+      target: ref(node.parent),
+      tool: ref(node.tool),
+      ...(node.keepTool ? { keepTool: true } : {}),
+      ...(node.offset !== undefined ? { offset: structuredClone(node.offset) } : {}),
+      ...(node.offsetFaces !== undefined ? { offsetFaces: node.offsetFaces } : {}),
+      ...(node.facesToOffset !== undefined ? { facesToOffset: [...node.facesToOffset] } : {}),
+      ...(node.offsetEdges !== undefined ? { offsetEdges: node.offsetEdges } : {}),
+      ...(node.roundRadius !== undefined ? { roundRadius: structuredClone(node.roundRadius) } : {}),
+    };
     case 'rib': return { ...at, kind: 'rib', target: ref(node.parent), min: structuredClone(node.min), max: structuredClone(node.max) };
     case 'cylindrical-wrap': {
       const name = node.faces[0], signature = node.sigs?.[name];

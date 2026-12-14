@@ -47,6 +47,13 @@ import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendi
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
 import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
+import {
+  offsetToolBodyForCut,
+  validateCombineCutClearanceOptions,
+  type CombineCutClearanceOptions,
+  type CombineCutOffsetEdges,
+  type CombineCutOffsetFaces,
+} from '../features/combine-cut-offset.js';
 import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
 import { evaluatePlaneAlongPath, PlaneAlongPathError } from '../nurbs/curves/plane-along-path.js';
 import { fitCurvesToMeshSection, type MeshSectionPlaneInput } from '../mesh/mesh-section-fit.js';
@@ -1550,6 +1557,29 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       // (An operand may be empty — an intersection that met nothing, as agents' trees do: the Booleans' algebra holds,
       // A ∪ ∅ = A, A − ∅ = A, ∅ − B = A ∩ ∅ = ∅, where it was refused. L4 fuzz, D190.)
       if (f.keepTool !== undefined && typeof f.keepTool !== 'boolean') fail('INPUT', 'keepTool must be true or false');
+      const hasClearanceFields = f.offset !== undefined || f.offsetFaces !== undefined || f.facesToOffset !== undefined || f.offsetEdges !== undefined || f.roundRadius !== undefined;
+      if (hasClearanceFields && f.kind !== 'difference') {
+        fail('INPUT', 'Combine Cut clearance offset options apply only to difference operations');
+      }
+      let clearanceOpts: CombineCutClearanceOptions | undefined;
+      if (f.kind === 'difference' && hasClearanceFields) {
+        const rawOffset = f.offset !== undefined ? dim(f.offset as CadPartDim, 'offset', false) : 0;
+        const rawRoundRadius = f.roundRadius !== undefined ? dim(f.roundRadius as CadPartDim, 'roundRadius', true) : undefined;
+        try {
+          clearanceOpts = validateCombineCutClearanceOptions({
+            offset: rawOffset,
+            offsetFaces: f.offsetFaces as CombineCutOffsetFaces | undefined,
+            facesToOffset: f.facesToOffset as readonly string[] | undefined,
+            offsetEdges: f.offsetEdges as CombineCutOffsetEdges | undefined,
+            roundRadius: rawRoundRadius,
+          });
+        } catch (cause) {
+          if (cause instanceof BrepError) {
+            return fail(cause.code === 'INPUT' ? 'INPUT' : 'PARAMETER', cause.message.replace(/^B-rep:\s*/, ''), kernelDiagnosticOf(cause));
+          }
+          throw cause;
+        }
+      }
       const keepTool = f.keepTool === true && (f.kind === 'difference' || f.kind === 'intersect');
       const target = solids(f.target, 'target', true);
       let tool: readonly Part[];
@@ -1563,7 +1593,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       }
       const op = f.kind === 'intersect' ? 'intersection' : f.kind;
       const source = op === 'difference' && target.length === 1 && tool.length === 1 ? ref(f.target, 'circular join source') : undefined;
-      const retainCircular = source?.author?.kind === 'sweep-curve' && source.author.mode === 'exact'
+      const retainCircular = !clearanceOpts?.offset && source?.author?.kind === 'sweep-curve' && source.author.mode === 'exact'
         && source.result.kind === 'solid' && source.result.parts.length === 1 && source.result.parts[0] === target[0]
         && target[0].solid.kind === 'brep' && target[0].solid.brep.source.family === 'sweep-curve'
         && target[0].solid.brep.source.id === source.author.id && originalRectangularPrism(f.tool, tool[0], t, 'circular join cutter');
@@ -1573,6 +1603,29 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           if (op === 'intersection' || !left.length || (op === 'difference' && !target.length)) return many([]);
           if (op === 'union') return one(left.slice(1).reduce<Solid>((acc, p) => boolean(acc, p.solid, 'union', at), left[0].solid));
           return { kind: 'solid', parts: target };
+        }
+        if (op === 'difference' && clearanceOpts?.offset) {
+          const offsetToolSolids: Solid[] = tool.map((tp, idx) => {
+            const toolBrep = brepOf(tp, at);
+            try {
+              const prepared = offsetToolBodyForCut(toolBrep, clearanceOpts!, tool.length === 1 ? `${at}_offset` : `${at}_offset_${idx}`);
+              return { kind: 'brep', brep: prepared.brep };
+            } catch (cause) {
+              if (cause instanceof BrepError) {
+                const msg = cause.message.replace(/^B-rep:\s*/, '');
+                const code = cause.code === 'INPUT' ? 'INPUT'
+                  : msg.startsWith('PARAMETER:') ? 'PARAMETER'
+                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                  : 'GEOMETRY';
+                return fail(code, msg.replace(/^(PARAMETER|CAPABILITY|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+              }
+              throw cause;
+            }
+          });
+          const out = many(target.map((p): Solid =>
+            offsetToolSolids.reduce<Solid>((acc, cutter) => boolean(acc, cutter, 'difference', at), p.solid),
+          ));
+          return carrySheet(out, target);
         }
         // (The tool's parts joined from the first over the rest: over all of them, every such feature began with
         // tool[0] ∪ tool[0], a Boolean of a body with itself, D260/D268.)

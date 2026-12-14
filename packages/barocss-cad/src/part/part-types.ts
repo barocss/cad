@@ -7,6 +7,7 @@ import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { CylindricalWrapReport } from '../features/cylindrical-wrap-feature.js';
 import type { FillFeaturePatternRegion } from '../features/fill-cut-pattern.js';
+import type { CombineCutOffsetEdges, CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
 import type { ClosedSweepFrameLaw } from '../brep/closed-rmf-fit.js';
 import type { ClosedSweepSectionLaw } from '../brep/closed-sweep-section-law.js';
 import type { RawNurbsPath } from '../features/curve-cut-pattern.js';
@@ -258,7 +259,23 @@ export type CadPartFeature = Base & (
     }
   /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360) and optional startAngle (degrees). */
   | { readonly kind: 'revolve'; readonly sketch: string; readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly startAngle?: number }
-  | { readonly kind: 'union' | 'difference' | 'intersect'; readonly target: string; readonly tool: string; readonly keepTool?: boolean }
+  | { readonly kind: 'union' | 'intersect'; readonly target: string; readonly tool: string; readonly keepTool?: boolean }
+  | {
+      readonly kind: 'difference';
+      readonly target: string;
+      readonly tool: string;
+      readonly keepTool?: boolean;
+      /** Signed normal clearance offset in mm (> 0 expands tool outward for clearance, < 0 shrinks tool for press-fit, #3867). */
+      readonly offset?: CadPartDim;
+      /** Faces to offset on each tool body: `'all'` (default) or `'selected'` (#3867). */
+      readonly offsetFaces?: CombineCutOffsetFaces;
+      /** Target face names when `offsetFaces === 'selected'` (#3867). */
+      readonly facesToOffset?: readonly string[];
+      /** Edge treatment between two offset faces: `'sharp'` (default) or `'round'` (#3867). */
+      readonly offsetEdges?: CombineCutOffsetEdges;
+      /** Rounding radius in mm when `offsetEdges === 'round'` (defaults to `Math.abs(offset)`, #3867). */
+      readonly roundRadius?: CadPartDim;
+    }
   /** Add a world-axis-aligned rectangular rib to one straight-sided upright solid; actual overlap and added material must both have positive volume. */
   | { readonly kind: 'rib'; readonly target: string; readonly min: CadPartPoint3; readonly max: CadPartPoint3 }
   /** Injection-molded stand-off mounting boss on a planar face with pilot hole, optional draft (degrees), and radial stiffening ribs (#1195). */

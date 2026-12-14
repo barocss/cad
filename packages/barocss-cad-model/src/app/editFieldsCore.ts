@@ -1364,6 +1364,36 @@ export function editFieldsCore(
       }, circularPatternCountRange(node.axis));
       break;
     case 'difference':
+      out.push({
+        kind: 'choice',
+        key: 'keepTool',
+        label: 'Tool body',
+        options: KEEP_TOOL_OPTIONS,
+        get: n => {
+          const cur = self<typeof node>(n);
+          return cur.keepTool ? 'keep' : 'consume';
+        },
+        set: (n, v) => {
+          const cur = { ...self<typeof node>(n) };
+          if (v === 'keep') cur.keepTool = true;
+          else delete cur.keepTool;
+          return replace(n, i, cur);
+        },
+      });
+      number('offset', 'Clearance offset', 'mm', (n, ctx) => (n as typeof node).offset !== undefined ? ctx.num((n as typeof node).offset!) : 0, (n, v) => {
+        if (!Number.isFinite(v)) return n;
+        const cur = { ...(n as typeof node) };
+        if (v !== 0) cur.offset = v;
+        else {
+          delete cur.offset;
+          delete cur.offsetFaces;
+          delete cur.facesToOffset;
+          delete cur.offsetEdges;
+          delete cur.roundRadius;
+        }
+        return cur;
+      });
+      break;
     case 'intersect':
       out.push({
         kind: 'choice',

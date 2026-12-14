@@ -324,6 +324,12 @@ export const DifferenceNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('difference'),
   parent: BodyRefSchema,
   tool: BodyRefSchema,
+  keepTool: z.boolean().optional(),
+  offset: DimSchema.optional(),
+  offsetFaces: z.enum(['all', 'selected']).optional(),
+  facesToOffset: z.array(z.string().min(1)).optional(),
+  offsetEdges: z.enum(['sharp', 'round']).optional(),
+  roundRadius: DimSchema.optional(),
   made: MadeSchema.optional(),
 });
 

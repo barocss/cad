@@ -1426,6 +1426,11 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         targetNode: { type: 'integer', minimum: 0, description: 'Target/left solid node index.' },
         toolNode: { type: 'integer', minimum: 0, description: 'Tool/right solid node index.' },
         keepTool: { type: 'boolean', description: 'Preserve tool body after difference/intersect.' },
+        offset: { type: 'number', description: 'Signed clearance offset in mm for difference (> 0 expands tool outward, < 0 shrinks for press-fit).' },
+        offsetFaces: { type: 'string', enum: ['all', 'selected'], description: 'Faces on tool body to offset when offset is set.' },
+        facesToOffset: { type: 'array', items: { type: 'string' }, description: 'Tool face names to offset when offsetFaces is "selected".' },
+        offsetEdges: { type: 'string', enum: ['sharp', 'round'], description: 'Edge treatment between two offset faces.' },
+        roundRadius: { type: 'number', exclusiveMinimum: 0, description: 'Fillet radius in mm when offsetEdges is "round" (defaults to |offset|).' },
       },
       required: ['operation', 'targetNode', 'toolNode'],
       additionalProperties: false,
@@ -1438,7 +1443,17 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         ? withNode(ctx.doc, { kind: 'union', left, right })
         : op === 'intersect'
           ? withNode(ctx.doc, { kind: 'intersect', left, right, ...(params.keepTool === true ? { keepTool: true } : {}) })
-          : withNode(ctx.doc, { kind: 'difference', parent: left, tool: right, ...(params.keepTool === true ? { keepTool: true } : {}) });
+          : withNode(ctx.doc, {
+              kind: 'difference',
+              parent: left,
+              tool: right,
+              ...(params.keepTool === true ? { keepTool: true } : {}),
+              ...(typeof params.offset === 'number' ? { offset: params.offset } : {}),
+              ...(params.offsetFaces === 'all' || params.offsetFaces === 'selected' ? { offsetFaces: params.offsetFaces } : {}),
+              ...(Array.isArray(params.facesToOffset) ? { facesToOffset: params.facesToOffset as string[] } : {}),
+              ...(params.offsetEdges === 'sharp' || params.offsetEdges === 'round' ? { offsetEdges: params.offsetEdges } : {}),
+              ...(typeof params.roundRadius === 'number' ? { roundRadius: params.roundRadius } : {}),
+            });
       return finalizeDocMutation('boolean', ctx.doc, nextDoc);
     },
   });

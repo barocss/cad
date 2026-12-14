@@ -48,6 +48,11 @@ Combine two solid bodies via union, difference, or intersect.
 | `targetNode` | `integer` | Yes | >= 0 | Target/left solid node index. |
 | `toolNode` | `integer` | Yes | >= 0 | Tool/right solid node index. |
 | `keepTool` | `boolean` | No | — | Preserve tool body after difference/intersect. |
+| `offset` | `number` | No | — | Signed clearance offset in mm for difference (> 0 expands tool outward, < 0 shrinks for press-fit). |
+| `offsetFaces` | string (`all`, `selected`) | No | — | Faces on tool body to offset when offset is set. |
+| `facesToOffset` | `array` | No | — | Tool face names to offset when offsetFaces is "selected". |
+| `offsetEdges` | string (`sharp`, `round`) | No | — | Edge treatment between two offset faces. |
+| `roundRadius` | `number` | No | > 0 | Fillet radius in mm when offsetEdges is "round" (defaults to \|offset\|). |
 
 ### `carve`
 
