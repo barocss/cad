@@ -2238,12 +2238,22 @@ function applySingleOpStage1(
       }
       if (isDimensionConstraint(fullConstraint)) {
         const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+        if (fullConstraint.expression !== undefined) {
+          const trimmed = fullConstraint.expression.trim();
+          if (trimmed.length === 0) {
+            const copy: Record<string, unknown> = { ...fullConstraint };
+            delete copy.expression;
+            fullConstraint = copy as unknown as SketchGraphDimensionConstraint;
+          } else {
+            fullConstraint = { ...fullConstraint, expression: trimmed };
+          }
+        }
         if (fullConstraint.driven) {
           const measured = measureSketchGraphDimensionValue(state, fullConstraint);
           if (measured !== null && Number.isFinite(measured)) {
             fullConstraint = { ...fullConstraint, value: measured };
           }
-        } else if (fullConstraint.expression !== undefined && fullConstraint.expression.trim().length > 0) {
+        } else if (fullConstraint.expression !== undefined && fullConstraint.expression.length > 0) {
           const ev = evaluateSketchDimensionExpression(fullConstraint.expression, mergedVars);
           if (ev.ok) fullConstraint = { ...fullConstraint, value: ev.value };
         }
@@ -2286,7 +2296,13 @@ function applySingleOpStage1(
       }
       const wasDriven = Boolean(existing.driven);
       const nextDriven = op.driven !== undefined ? op.driven : wasDriven;
-      const exprChanged = op.expression !== undefined && op.expression !== existing.expression;
+      const existingExpr = existing.expression !== undefined && existing.expression.trim().length > 0
+        ? existing.expression.trim()
+        : undefined;
+      const normalizedOpExpr = op.expression !== undefined
+        ? (op.expression.trim().length > 0 ? op.expression.trim() : undefined)
+        : undefined;
+      const exprChanged = op.expression !== undefined && normalizedOpExpr !== existingExpr;
       if (wasDriven && nextDriven && (Math.abs(op.value - existing.value) > 1e-12 || exprChanged)) {
         return {
           ok: false,
@@ -2297,14 +2313,29 @@ function applySingleOpStage1(
         };
       }
       const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+      const resolvedExistingValue = resolveConstraintNumericValue(existing, mergedVars);
       let resolvedValue = op.value;
-      const nextExpr = op.expression !== undefined ? op.expression : existing.expression;
-      if (op.expression !== undefined && op.expression.trim().length > 0) {
-        const ev = evaluateSketchDimensionExpression(op.expression, mergedVars);
-        if (!ev.ok) {
-          return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_EXPRESSION', message: `Invalid dimension expression '${op.expression}': ${ev.error}` };
+      let nextExpr: string | undefined;
+      if (op.expression !== undefined) {
+        nextExpr = normalizedOpExpr;
+        if (nextExpr !== undefined) {
+          const ev = evaluateSketchDimensionExpression(nextExpr, mergedVars);
+          if (!ev.ok) {
+            return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_EXPRESSION', message: `Invalid dimension expression '${op.expression}': ${ev.error}` };
+          }
+          resolvedValue = ev.value;
         }
-        resolvedValue = ev.value;
+      } else if (existingExpr !== undefined) {
+        const isDrivingPromotion = wasDriven && !nextDriven;
+        const isDrivenToggleOnly = !wasDriven && nextDriven && Math.abs(op.value - resolvedExistingValue) <= 1e-12;
+        const numericOverridesExpr =
+          !isDrivenToggleOnly
+          && (
+            isDrivingPromotion
+            || Math.abs(op.value - resolvedExistingValue) > 1e-12
+            || Math.abs(op.value - existing.value) > 1e-12
+          );
+        nextExpr = numericOverridesExpr ? undefined : existingExpr;
       }
       const invalidVal =
         !isFiniteNum(resolvedValue)
@@ -2317,13 +2348,17 @@ function applySingleOpStage1(
       }
       const nextConstraints = state.constraints.map(c => {
         if (c.id !== op.constraintId) return c;
-        const updated: SketchGraphDimensionConstraint = {
+        const copy: Record<string, unknown> = {
           ...(c as SketchGraphDimensionConstraint),
           value: resolvedValue,
-          ...(nextDriven ? { driven: true } : { driven: false }),
-          ...(nextExpr !== undefined ? { expression: nextExpr } : {}),
+          driven: nextDriven,
         };
-        return updated;
+        if (nextExpr !== undefined) {
+          copy.expression = nextExpr;
+        } else {
+          delete copy.expression;
+        }
+        return copy as unknown as SketchGraphDimensionConstraint;
       });
       return {
         ok: true,
