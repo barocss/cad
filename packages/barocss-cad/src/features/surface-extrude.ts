@@ -3,9 +3,16 @@
 // curves) along the sketch normal into a strict zero-thickness open sheet B-rep (no end caps),
 // supporting One-sided, Symmetric, and Two-sided depths plus optional draft taper.
 import { KernelError } from '../core/barocss-error.js';
-import { validateCurve } from '../core/math.js';
-import { add, len, scale, unit } from '../core/vec3.js';
-import { lineCurve, type Brep } from '../brep/brep-core.js';
+import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
+import { add, dist, len, scale, unit } from '../core/vec3.js';
+import {
+  buildBrep, checkBrep, lineCurve,
+  type Brep, type BrepFaceInput,
+} from '../brep/brep-core.js';
+import {
+  normalizeBrepEdgeNames,
+  type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
+} from '../brep/freeform-surface-utils.js';
 import { ruledSurface, RuledSurfaceError } from './ruled-surface.js';
 import type { ProfileSegmentInput } from './extruded-profile-solid.js';
 import type { ThinChainSegmentInput } from './thin-extrude.js';
@@ -241,6 +248,200 @@ function translateCurve(curve: Curve, delta: Point): Curve {
 }
 
 /**
+ * Stitch two draft-extruded ruled-surface halves (`pos` along +axis and `neg` along -axis)
+ * cleanly along their shared sketch boundary curves on Z=0 into one strict manifold open sheet.
+ */
+function stitchBiDirectionalDraftSheet(
+  id: string,
+  posBrep: Brep,
+  negBrep: Brep,
+  tol: number,
+): Brep {
+  const weldTol = Math.max(tol * 20, 1e-4);
+  const vertices: BrepVertexInput[] = posBrep.vertices.map(v => ({
+    id: v.id,
+    point: [v.point[0], v.point[1], v.point[2]] as Point,
+    tolerance: v.tolerance,
+  }));
+  const edges: BrepEdgeInput[] = posBrep.edges.map(e => ({
+    id: e.id,
+    ...(e.name ? { name: e.name } : {}),
+    curve: e.curve,
+    vertices: [e.vertices[0], e.vertices[1]],
+    tolerance: e.tolerance,
+  }));
+
+  // Map neg vertices onto existing pos vertices when coincident (shared sketch boundary), else add new vertices.
+  const negVertMap = new Map<string, string>();
+  for (const nv of negBrep.vertices) {
+    let matchedId: string | null = null;
+    for (const pv of posBrep.vertices) {
+      if (dist(nv.point, pv.point) <= weldTol) {
+        matchedId = pv.id;
+        break;
+      }
+    }
+    if (matchedId) {
+      negVertMap.set(nv.id, matchedId);
+    } else {
+      const nid = `${id}_neg_${nv.id}`;
+      negVertMap.set(nv.id, nid);
+      vertices.push({
+        id: nid,
+        point: [nv.point[0], nv.point[1], nv.point[2]] as Point,
+        tolerance: nv.tolerance,
+      });
+    }
+  }
+
+  // Index pos edges by unordered vertex pair + curve midpoint to weld shared sketch base edges cleanly.
+  const edgeMidpoint = (c: Curve): Point => {
+    const [t0, t1] = curveDomain(c);
+    return evaluateCurve(c, (t0 + t1) * 0.5);
+  };
+  const posEdgeEntries = posBrep.edges.map(e => ({
+    id: e.id,
+    v0: e.vertices[0],
+    v1: e.vertices[1],
+    mid: edgeMidpoint(e.curve),
+  }));
+
+  const negEdgeMap = new Map<string, { edgeId: string; flipSense: boolean }>();
+  for (const ne of negBrep.edges) {
+    const mv0 = negVertMap.get(ne.vertices[0])!;
+    const mv1 = negVertMap.get(ne.vertices[1])!;
+    const nMid = edgeMidpoint(ne.curve);
+    let matched: { edgeId: string; flipSense: boolean } | null = null;
+    for (const pe of posEdgeEntries) {
+      if (pe.v0 === mv0 && pe.v1 === mv1 && dist(pe.mid, nMid) <= weldTol * 2) {
+        matched = { edgeId: pe.id, flipSense: false };
+        break;
+      }
+      if (pe.v0 === mv1 && pe.v1 === mv0 && dist(pe.mid, nMid) <= weldTol * 2) {
+        matched = { edgeId: pe.id, flipSense: true };
+        break;
+      }
+    }
+    if (matched) {
+      negEdgeMap.set(ne.id, matched);
+    } else {
+      const eid = `${id}_neg_${ne.id}`;
+      negEdgeMap.set(ne.id, { edgeId: eid, flipSense: false });
+      edges.push({
+        id: eid,
+        curve: { ...ne.curve, id: eid },
+        vertices: [mv0, mv1],
+        tolerance: ne.tolerance,
+      });
+    }
+  }
+
+  const posLoopById = new Map(posBrep.loops.map(l => [l.id, l]));
+  const posCeById = new Map(posBrep.coedges.map(c => [c.id, c]));
+  const faces: BrepFaceInput[] = posBrep.faces.map((f, idx) => ({
+    id: `${id}_f${idx}`,
+    name: `${id}.face${idx}`,
+    surface: f.surface,
+    sense: f.sense,
+    loops: f.loops.map(lid => {
+      const lp = posLoopById.get(lid)!;
+      return {
+        kind: lp.kind,
+        uses: lp.coedges.map(cid => {
+          const ce = posCeById.get(cid)!;
+          return { edge: ce.edge, sense: ce.sense };
+        }),
+      };
+    }),
+  }));
+
+  // Flip neg faces' orientation so outward normals match pos across the shared sketch crease
+  // and shared Z=0 base edges receive strictly opposite twin coedge senses.
+  const negLoopById = new Map(negBrep.loops.map(l => [l.id, l]));
+  const negCeById = new Map(negBrep.coedges.map(c => [c.id, c]));
+  for (let fi = 0; fi < negBrep.faces.length; fi++) {
+    const f = negBrep.faces[fi];
+    const faceIdx = faces.length;
+    faces.push({
+      id: `${id}_f${faceIdx}`,
+      name: `${id}.face${faceIdx}`,
+      surface: f.surface,
+      sense: f.sense === 'forward' ? 'reversed' : 'forward',
+      loops: f.loops.map(lid => {
+        const lp = negLoopById.get(lid)!;
+        return {
+          kind: lp.kind,
+          uses: [...lp.coedges].reverse().map(cid => {
+            const ce = negCeById.get(cid)!;
+            const mapped = negEdgeMap.get(ce.edge)!;
+            const flipped: 'forward' | 'reversed' = ce.sense === 'forward' ? 'reversed' : 'forward';
+            const finalSense: 'forward' | 'reversed' = mapped.flipSense
+              ? (flipped === 'forward' ? 'reversed' : 'forward')
+              : flipped;
+            return { edge: mapped.edgeId, sense: finalSense };
+          }),
+        };
+      }),
+    });
+  }
+
+  // Partition into edge-connected open shells (normally 1 single connected shell stitched along Z=0).
+  const edgeToFaces = new Map<string, number[]>();
+  faces.forEach((f, idx) => {
+    for (const lp of f.loops) {
+      for (const u of lp.uses) {
+        const list = edgeToFaces.get(u.edge);
+        if (list) list.push(idx);
+        else edgeToFaces.set(u.edge, [idx]);
+      }
+    }
+  });
+  const visited = new Uint8Array(faces.length);
+  const shells: BrepBodyInput['shells'][number][] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visited[start]) continue;
+    const comp: BrepFaceInput[] = [];
+    const queue = [start];
+    visited[start] = 1;
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      comp.push(faces[cur]);
+      for (const lp of faces[cur].loops) {
+        for (const u of lp.uses) {
+          for (const nb of edgeToFaces.get(u.edge) ?? []) {
+            if (!visited[nb]) {
+              visited[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+    shells.push({
+      id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`,
+      closed: false,
+      faces: comp,
+    });
+  }
+
+  const brep = buildBrep({
+    source: { family: 'surface-extrude', id },
+    vertices,
+    edges,
+    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells }],
+    tolerance: tol,
+  });
+  normalizeBrepEdgeNames(brep);
+
+  const strict = checkBrep(brep, { strict: true });
+  if (!strict.valid) {
+    throw new SurfaceExtrudeError('GEOMETRY', `bi-directional drafted surface extrude failed strict B-rep validation: ${strict.issues[0]}`);
+  }
+  return brep;
+}
+
+/**
  * Extrudes an open or closed chain of 3D curves along `axis` into a strict zero-thickness open sheet B-rep.
  */
 export function extrudeSurfaceSheet(options: ExtrudeSurfaceSheetOptions): ExtrudeSurfaceSheetResult {
@@ -270,6 +471,60 @@ export function extrudeSurfaceSheet(options: ExtrudeSurfaceSheetOptions): Extrud
 
   const baseAxis = unit(options.axis);
   const flip = options.flip === true;
+  const cosDraft = Math.cos((draftAngle * Math.PI) / 180);
+
+  // For symmetric or two-sided extrusions WITH draft, extrude outward/inward from the anchored
+  // sketch plane in BOTH +baseAxis and -baseAxis directions and stitch along the shared sketch (#3749).
+  if (Math.abs(draftAngle) > 1e-9 && (direction === 'symmetric' || direction === 'two')) {
+    const posDist = direction === 'symmetric' ? distance / 2 : distance;
+    const negDist = direction === 'symmetric' ? distance / 2 : distance2;
+    try {
+      const posOut = ruledSurface({
+        id: `${id}_pos`,
+        curves: options.curves,
+        referenceNormal: baseAxis,
+        directionMode: 'direction',
+        direction: baseAxis,
+        length: posDist / cosDraft,
+        draftAngle,
+        cornerMode: 'miter',
+        tolerance: options.tolerance,
+      });
+      const negOut = ruledSurface({
+        id: `${id}_neg`,
+        curves: options.curves,
+        referenceNormal: baseAxis,
+        directionMode: 'direction',
+        direction: scale(baseAxis, -1),
+        length: negDist / cosDraft,
+        // Negating draftAngle compensates for cross(T, -baseAxis) = -cross(T, baseAxis) so both halves taper identically!
+        draftAngle: -draftAngle,
+        cornerMode: 'miter',
+        tolerance: options.tolerance,
+      });
+      const tol = options.tolerance ?? Math.max(posOut.brep.vertices[0]?.tolerance ?? 1e-5, negOut.brep.vertices[0]?.tolerance ?? 1e-5);
+      const stitched = stitchBiDirectionalDraftSheet(id, posOut.brep, negOut.brep, tol);
+      return {
+        brep: stitched,
+        report: {
+          faceCount: stitched.faces.length,
+          edgeCount: stitched.edges.length,
+          closedLoop: posOut.report.closedLoop,
+          direction,
+          distance,
+          distance2: direction === 'two' ? distance2 : 0,
+          draftAngle,
+          maxBoundaryGap: Math.max(posOut.report.maxBoundaryGap, negOut.report.maxBoundaryGap),
+        },
+      };
+    } catch (cause) {
+      if (cause instanceof RuledSurfaceError) {
+        throw new SurfaceExtrudeError(cause.refusal, cause.message.replace(/^ruled surface:\s*/, ''));
+      }
+      throw cause;
+    }
+  }
+
   let sweepDir: Point;
   let startShift: Point;
   let totalLength: number;
@@ -277,7 +532,7 @@ export function extrudeSurfaceSheet(options: ExtrudeSurfaceSheetOptions): Extrud
   if (direction === 'one') {
     sweepDir = flip ? scale(baseAxis, -1) : baseAxis;
     startShift = [0, 0, 0];
-    totalLength = distance;
+    totalLength = Math.abs(draftAngle) > 1e-9 ? distance / cosDraft : distance;
   } else if (direction === 'symmetric') {
     sweepDir = baseAxis;
     startShift = scale(baseAxis, -distance / 2);
