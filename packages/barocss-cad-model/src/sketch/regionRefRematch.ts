@@ -38,6 +38,10 @@ export interface RegionRef {
   readonly seedPoint: P2;
   /** Sorted unique segment IDs bounding the selected region when picked or last matched. */
   readonly boundarySignature: readonly string[];
+  /** Sorted unique segment IDs of the outer boundary loop only (excluding interior hole loops, #3650). */
+  readonly outerBoundarySignature?: readonly string[];
+  /** Optional per-hole sorted segment ID lists captured alongside `outerBoundarySignature` (#3650). */
+  readonly holeBoundarySignatures?: readonly (readonly string[])[];
   /** Whether this region contributes solid material (`include`) or cuts a void/hole (`exclude`). */
   readonly intent: RegionIntent;
   /** Optional human-readable label (e.g. `'outer-plate'`, `'mount-hole-1'`). */
@@ -67,6 +71,10 @@ export interface SketchIdLineageTracker {
 export interface RegionRematchCandidateInput {
   readonly id: string;
   readonly sourceEntityIds: readonly string[];
+  /** Optional outer-loop source tags (`DetectedSketchRegion.outerSideTags` satisfies this directly). */
+  readonly outerSideTags?: readonly string[];
+  /** Optional per-hole source tags (`DetectedSketchRegion.holeSideTags` satisfies this directly). */
+  readonly holeSideTags?: readonly (readonly string[])[];
   readonly area: number;
   readonly centroid: P2;
   readonly interiorPoint: P2;
@@ -316,6 +324,48 @@ function rr_setsEqual(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function rr_candidateOuterSignature(candidate: RegionRematchCandidateInput): readonly string[] {
+  if (candidate.outerSideTags && candidate.outerSideTags.length > 0) {
+    const outerSig = normalizeBoundarySignature(candidate.outerSideTags);
+    if (outerSig.length > 0) return outerSig;
+  }
+  if (candidate.curveRegion?.outer && candidate.curveRegion.outer.length > 0) {
+    const tags: string[] = [];
+    for (let i = 0; i < candidate.curveRegion.outer.length; i++) {
+      const t = candidate.curveRegion.outer[i].tag;
+      if (typeof t === 'string' && t.trim()) tags.push(t);
+    }
+    if (tags.length > 0) return normalizeBoundarySignature(tags);
+  }
+  return normalizeBoundarySignature(candidate.sourceEntityIds);
+}
+
+function rr_candidateHoleSignatures(candidate: RegionRematchCandidateInput): readonly (readonly string[])[] {
+  if (candidate.holeSideTags && candidate.holeSideTags.length > 0) {
+    const holes: (readonly string[])[] = [];
+    for (let i = 0; i < candidate.holeSideTags.length; i++) {
+      const sig = normalizeBoundarySignature(candidate.holeSideTags[i]);
+      if (sig.length > 0) holes.push(sig);
+    }
+    return holes;
+  }
+  if (candidate.curveRegion?.holes && candidate.curveRegion.holes.length > 0) {
+    const holes: (readonly string[])[] = [];
+    for (let h = 0; h < candidate.curveRegion.holes.length; h++) {
+      const loop = candidate.curveRegion.holes[h];
+      const tags: string[] = [];
+      for (let i = 0; i < loop.length; i++) {
+        const t = loop[i].tag;
+        if (typeof t === 'string' && t.trim()) tags.push(t);
+      }
+      const sig = normalizeBoundarySignature(tags);
+      if (sig.length > 0) holes.push(sig);
+    }
+    return holes;
+  }
+  return [];
+}
+
 function rr_scoreCandidate(
   ref: RegionRef,
   refSignature: readonly string[],
@@ -326,7 +376,7 @@ function rr_scoreCandidate(
   tolMm: number,
   allowBoundarySeed: boolean,
 ): RegionRematchCandidateScore {
-  const candSignature = normalizeBoundarySignature(candidate.sourceEntityIds);
+  const candSignature = rr_candidateOuterSignature(candidate);
   const exactBoundaryMatch = refSignature.length > 0 && rr_setsEqual(refSignature, candSignature);
 
   const matchedRefTokens = new Set<string>();
@@ -565,11 +615,15 @@ export function createRegionRefFromRegion(
   },
 ): RegionRef {
   const seed = options?.seedPoint ?? region.interiorPoint;
+  const outerBoundarySignature = rr_candidateOuterSignature(region);
+  const holeBoundarySignatures = rr_candidateHoleSignatures(region);
   return {
     sketchId,
     regionId: region.id,
     seedPoint: [seed[0], seed[1]],
     boundarySignature: normalizeBoundarySignature(region.sourceEntityIds),
+    outerBoundarySignature,
+    ...(holeBoundarySignatures.length > 0 ? { holeBoundarySignatures } : {}),
     intent: options?.intent ?? 'include',
     ...(options?.label !== undefined ? { label: options.label } : {}),
   };
@@ -607,7 +661,11 @@ export function rematchRegionRef(
 ): RegionRematchResult {
   const thresholds = rr_resolveThresholds(options);
   const allowBoundarySeed = options?.allowBoundarySeed === true;
-  const refSignature = normalizeBoundarySignature(ref.boundarySignature);
+  const refSignature = normalizeBoundarySignature(
+    ref.outerBoundarySignature && ref.outerBoundarySignature.length > 0
+      ? ref.outerBoundarySignature
+      : ref.boundarySignature,
+  );
 
   if (candidates.length === 0) {
     return {
@@ -720,8 +778,8 @@ export function rematchRegionRef(
   }
 
   // ---- Tier 1b: Lineage-Exact Boundary Signature Match (split edges via derivedFrom) ------------------
+  const lineageMatches = exactMatches.length === 0 ? scored.filter(c => c.lineageExactMatch) : [];
   if (!tier1Winner && exactMatches.length === 0) {
-    const lineageMatches = scored.filter(c => c.lineageExactMatch);
     if (lineageMatches.length === 1) {
       tier1Winner = lineageMatches[0];
       tier1Strategy = 'lineage-exact';
@@ -738,10 +796,14 @@ export function rematchRegionRef(
     const matched = candidateById.get(tier1Winner.regionId)!;
     const runnerUpOverlap = scored.length > 1 ? scored[1].overlapRatio : 0;
     const margin = Math.max(0, tier1Winner.overlapRatio - runnerUpOverlap);
+    const matchedOuter = rr_candidateOuterSignature(matched);
+    const matchedHoles = rr_candidateHoleSignatures(matched);
     const updatedRef: RegionRef = {
       ...ref,
       regionId: matched.id,
       boundarySignature: normalizeBoundarySignature(matched.sourceEntityIds),
+      outerBoundarySignature: matchedOuter,
+      ...(matchedHoles.length > 0 ? { holeBoundarySignatures: matchedHoles } : {}),
       seedPoint: tier1Winner.seedContained ? ref.seedPoint : [matched.interiorPoint[0], matched.interiorPoint[1]],
     };
     return {
@@ -795,10 +857,14 @@ export function rematchRegionRef(
 
     if (passesOverlap && passesMargin) {
       const matched = candidateById.get(best.regionId)!;
+      const matchedOuter = rr_candidateOuterSignature(matched);
+      const matchedHoles = rr_candidateHoleSignatures(matched);
       const updatedRef: RegionRef = {
         ...ref,
         regionId: matched.id,
         boundarySignature: normalizeBoundarySignature(matched.sourceEntityIds),
+        outerBoundarySignature: matchedOuter,
+        ...(matchedHoles.length > 0 ? { holeBoundarySignatures: matchedHoles } : {}),
       };
       return {
         status: 'matched',
@@ -892,9 +958,12 @@ export function rematchRegionRef(
       areaDeltaRatio: null,
     },
     diagnostic: {
-      code: exactMatches.length > 1 ? 'AMBIGUOUS_CANDIDATES' : 'SEED_OUTSIDE_ALL_REGIONS',
+      code: exactMatches.length > 1 || lineageMatches.length > 1 ? 'AMBIGUOUS_CANDIDATES' : 'SEED_OUTSIDE_ALL_REGIONS',
       severity: 'warning',
-      message: `Original ${ref.intent} region on sketch "${ref.sketchId}" no longer matches (seedPoint outside all ${candidates.length} extracted regions); degraded to needs-reselection with ${highlightIds.length} highlighted candidate(s) and zero silent substitution.`,
+      message:
+        exactMatches.length > 1 || lineageMatches.length > 1
+          ? `Ambiguous ${ref.intent} region rematch on sketch "${ref.sketchId}": multiple candidates tie on boundary signature and none uniquely contains seedPoint; explicit re-selection required.`
+          : `Original ${ref.intent} region on sketch "${ref.sketchId}" no longer matches (seedPoint outside all ${candidates.length} extracted regions); degraded to needs-reselection with ${highlightIds.length} highlighted candidate(s) and zero silent substitution.`,
       intent: ref.intent,
       sketchId: ref.sketchId,
       highlightCandidateRegionIds: highlightIds,
