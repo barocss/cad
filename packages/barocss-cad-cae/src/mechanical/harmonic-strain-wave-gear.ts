@@ -1,4 +1,10 @@
 // #2405 Wave 25 Item 2: Harmonic / Strain-Wave Gear (Flexspline) Mechanics & Torsional Stiffness
+import {
+  assertAllFiniteFields,
+  assertFiniteRange,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
 
 export interface HarmonicGearInput {
   /** Number of flexspline teeth z_f (must be even and >= 60 for standard strain-wave gears). */
@@ -59,20 +65,17 @@ export interface HarmonicGearResult {
 export function analyzeHarmonicStrainWaveGear(
   input: HarmonicGearInput,
 ): HarmonicGearResult {
+  assertAllFiniteFields(input, 'analyzeHarmonicStrainWaveGear');
   const zf = Math.round(input.flexsplineToothCount);
   const dz = Math.round(input.toothDifference ?? 2);
-  if (zf < 40 || dz < 2 || dz % 2 !== 0) {
-    throw new Error('Require flexsplineToothCount >= 40 and even toothDifference >= 2.');
+  if (!Number.isInteger(input.flexsplineToothCount) || zf < 40 || !Number.isInteger(input.toothDifference ?? 2) || dz < 2 || dz % 2 !== 0) {
+    throw new RangeError('Require integer flexsplineToothCount >= 40 and even integer toothDifference >= 2.');
   }
-  if (
-    input.moduleMm <= 0 ||
-    input.flexsplineWallThicknessMm <= 0 ||
-    input.faceWidthMm <= 0 ||
-    input.outputTorqueNm < 0 ||
-    input.inputSpeedRpm < 0
-  ) {
-    throw new Error('Geometry, torque, and speed inputs must be valid positive/non-negative values.');
-  }
+  assertPositive(input.moduleMm, 'moduleMm');
+  assertPositive(input.flexsplineWallThicknessMm, 'flexsplineWallThicknessMm');
+  assertPositive(input.faceWidthMm, 'faceWidthMm');
+  assertNonNegative(input.outputTorqueNm, 'outputTorqueNm');
+  assertNonNegative(input.inputSpeedRpm, 'inputSpeedRpm');
 
   const zc = zf + dz;
   const signedReductionRatio = -zf / dz;
@@ -88,6 +91,13 @@ export function analyzeHarmonicStrainWaveGear(
   const nu = input.poissonRatio ?? 0.3;
   const se = input.fatigueEnduranceLimitMpa ?? 550;
   const engagedFrac = input.engagedToothFraction ?? 0.3;
+  assertPositive(E, 'elasticModulusMpa');
+  assertFiniteRange(nu, 'poissonRatio', -1, 0.5, { minExclusive: true, maxExclusive: true });
+  assertPositive(se, 'fatigueEnduranceLimitMpa');
+  assertFiniteRange(engagedFrac, 'engagedToothFraction', 0, 1, { minExclusive: true });
+  if (input.ratchetingTorqueNm !== undefined) {
+    assertPositive(input.ratchetingTorqueNm, 'ratchetingTorqueNm');
+  }
 
   // Thin-ring elliptical bending curvature change: delta_kappa = 3 * w_0 / R_f^2
   // Alternating hoop bending stress: sigma_b = (E / (1 - nu^2)) * (t_f / 2) * (3 * w_0 / R_f^2)
@@ -122,10 +132,18 @@ export function analyzeHarmonicStrainWaveGear(
     0.8 * baseStiffnessNmPerRad,
     1.0 * baseStiffnessNmPerRad,
   ];
+  assertPositive(k1, 'torsionalStiffnessStagesNmPerRad[0]');
+  assertPositive(k2, 'torsionalStiffnessStagesNmPerRad[1]');
+  assertPositive(k3, 'torsionalStiffnessStagesNmPerRad[2]');
   const [t1, t2] = input.torsionalBreakpointsNm ?? [
     Math.max(1, input.outputTorqueNm * 0.2),
     Math.max(2, input.outputTorqueNm * 0.6),
   ];
+  assertNonNegative(t1, 'torsionalBreakpointsNm[0]');
+  assertNonNegative(t2, 'torsionalBreakpointsNm[1]');
+  if (t2 < t1) {
+    throw new RangeError(`torsionalBreakpointsNm must satisfy 0 <= T1 <= T2 (got [${t1}, ${t2}])`);
+  }
 
   const T = input.outputTorqueNm;
   let torsionalWindupRad: number;

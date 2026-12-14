@@ -3,6 +3,8 @@
 //
 // Benchmarks KISSsoft and Autodesk Inventor Design Accelerator Drivetrain Calculators.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type AgmaGearMaterialId =
   | 'through-hardened-steel-250hb'
   | 'through-hardened-steel-350hb'
@@ -207,7 +209,7 @@ export interface AgmaGearPairResult {
 
 function resolveGearMaterial(m?: AgmaGearMaterialId | AgmaGearMaterialSpec): AgmaGearMaterialSpec {
   if (!m) return AGMA_GEAR_MATERIALS['through-hardened-steel-350hb'];
-  return typeof m === 'string' ? AGMA_GEAR_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(AGMA_GEAR_MATERIALS, m, 'material') : m;
 }
 
 /**
@@ -281,6 +283,7 @@ function computeAgmaZN(cycles: number): number {
  * on a spur or helical external gear pair.
  */
 export function analyzeGearPairAgma(spec: AgmaGearPairSpec): AgmaGearPairResult {
+  assertAllFiniteFields(spec, 'analyzeGearPairAgma');
   if (!(spec.normalModuleMM > 0) || !(spec.pinionTeeth >= 6) || !(spec.gearTeeth >= 6) || !(spec.faceWidthMM > 0)) {
     throw new Error('Gear pair requires positive normalModuleMM, faceWidthMM, and tooth counts >= 6.');
   }
@@ -650,6 +653,7 @@ function computeEquivalentBearingLoad(
  * static safety factor S0, and Palmgren-Miner variable-duty equivalent load & life.
  */
 export function analyzeBearingLifeIso281(spec: Iso281BearingLifeSpec): Iso281BearingLifeResult {
+  assertAllFiniteFields(spec, 'analyzeBearingLifeIso281');
   if (!(spec.dynamicLoadRatingC_N > 0) || !(spec.staticLoadRatingC0_N > 0)) {
     throw new Error('Bearing requires positive dynamicLoadRatingC_N and staticLoadRatingC0_N.');
   }

@@ -1,4 +1,4 @@
-import { assertPositive } from '../internal/validation.js';
+import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
 /**
  * Structural Adhesive Bonded Lap Joints — Volkersen, Goland-Reissner & Hart-Smith Mechanics
  *
@@ -105,6 +105,7 @@ export interface AdhesiveLapJointResult {
 export function analyzeAdhesiveLapJoint(
   input: AdhesiveLapJointInput,
 ): AdhesiveLapJointResult {
+  assertAllFiniteFields(input, 'analyzeAdhesiveLapJoint');
   const a1 = input.adherend1;
   const a2 = input.adherend2 ?? input.adherend1;
   const adh = input.adhesive;

@@ -1,5 +1,7 @@
 // #2394 Wave 23 Item 1: Hydraulic Nitrogen Accumulator Sizing & Joukowsky Water-Hammer Surge Analyzer
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 export interface HydraulicAccumulatorInput {
   /** Minimum operating system pressure P1 in bar absolute. */
   readonly minPressureBarAbs: number;
@@ -79,6 +81,7 @@ export interface WaterHammerSurgeResult {
 export function analyzeHydraulicAccumulator(
   input: HydraulicAccumulatorInput,
 ): HydraulicAccumulatorResult {
+  assertAllFiniteFields(input, 'analyzeHydraulicAccumulator');
   const p1 = input.minPressureBarAbs;
   const p2 = input.maxPressureBarAbs;
   if (p1 <= 1 || p2 <= p1) {
@@ -146,6 +149,7 @@ export function analyzeHydraulicAccumulator(
 export function analyzeWaterHammerSurge(
   input: WaterHammerSurgeInput,
 ): WaterHammerSurgeResult {
+  assertAllFiniteFields(input, 'analyzeWaterHammerSurge');
   if (
     input.pipeInnerDiameterM <= 0 ||
     input.pipeWallThicknessM <= 0 ||

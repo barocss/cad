@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertFinite, assertPositive } from '../internal/validation.js';
+
 /**
  * Wave 32 Item 2 (#2449): Mechanical Shock Response Spectrum (SRS) & Pulse Isolation.
  *
@@ -95,6 +97,9 @@ export function evaluateShockSrsPoint(
   naturalFreqHz: number,
   dampingRatio = 0.05,
 ): ShockSrsPointResult {
+  assertAllFiniteFields(pulse, 'evaluateShockSrsPoint.pulse');
+  assertPositive(naturalFreqHz, 'naturalFreqHz');
+  assertFinite(dampingRatio, 'dampingRatio');
   if (pulse.peakAccelG <= 0 || pulse.durationMs <= 0) {
     throw new Error('pulse.peakAccelG and pulse.durationMs must be positive');
   }
@@ -175,6 +180,7 @@ export function computeShockResponseSpectrum(
 }
 
 export function sizeShockIsolator(input: ShockIsolatorInput): ShockIsolatorResult {
+  assertAllFiniteFields(input, 'sizeShockIsolator');
   if (input.payloadMassKg <= 0) throw new Error('payloadMassKg must be positive');
   if (input.maxTransmittedAccelG <= 0 || input.availableSwaySpaceMM <= 0) {
     throw new Error('maxTransmittedAccelG and availableSwaySpaceMM must be positive');

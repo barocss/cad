@@ -3,6 +3,8 @@
 //
 // Benchmarks Siemens NX / SolidWorks / PV Elite / ASME BPVC Sec. VIII Div. 1 App. 2 & ASME PCC-1.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type AsmeGasketMaterialId =
   | 'epdm-elastomer'
   | 'ptfe-solid'
@@ -137,7 +139,11 @@ export interface AsmeBoltedFlangeResult {
 export function analyzeAsmeBoltedFlange(
   spec: AsmeBoltedFlangeSpec,
 ): AsmeBoltedFlangeResult {
-  const gasket = typeof spec.gasket === 'string' ? ASME_GASKET_MATERIALS[spec.gasket] : spec.gasket;
+  assertAllFiniteFields(spec, 'analyzeAsmeBoltedFlange');
+  const gasket =
+    typeof spec.gasket === 'string'
+      ? assertOwnKey(ASME_GASKET_MATERIALS, spec.gasket, 'gasket')
+      : spec.gasket;
   const dgi = spec.gasketInnerDiameterMM;
   const dgo = spec.gasketOuterDiameterMM;
   const C = spec.boltCircleDiameterMM;

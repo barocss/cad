@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Wave 35 Item 2 (#2467): 3-Phase Induction Motor Steinmetz Equivalent Circuit Solver.
  *
@@ -87,6 +89,7 @@ function cPar(a: Complex, b: Complex): Complex {
 export function evaluateInductionMotorSteinmetz(
   input: InductionMotorInput,
 ): InductionMotorResult {
+  assertAllFiniteFields(input, 'evaluateInductionMotorSteinmetz');
   if (input.lineVoltageV <= 0 || input.frequencyHz <= 0) {
     throw new Error('lineVoltageV and frequencyHz must be positive');
   }

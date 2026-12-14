@@ -8,6 +8,7 @@
 import { brepMassProperties, tessellateBrep } from '@barocss/cad/brep';
 import { evaluateCadPart, type Brep, type BrepMesh, type CadPartDocument, type CadPartOutput } from '@barocss/cad';
 import { selectBody, type BodyQuery, type EdgeInfo, type FaceInfo } from '@barocss/cad/api';
+import { assertOwnKey } from '../internal/validation.js';
 import {
   DFM_MATERIALS,
   estimateAdditiveCost,
@@ -647,12 +648,10 @@ function buildQuote(
     overhangFraction: number;
   },
 ): DfmQuote {
-  const mat = typeof materialInput === 'string' ? DFM_MATERIALS[materialInput] : materialInput;
-  if (!mat) {
-    throw new RangeError(
-      `Unknown DFM material "${String(materialInput)}"; expected one of: ${Object.keys(DFM_MATERIALS).join(', ')}`,
-    );
-  }
+  const mat =
+    typeof materialInput === 'string'
+      ? assertOwnKey(DFM_MATERIALS, materialInput, 'DFM material')
+      : materialInput;
   const qty = Math.max(1, Math.floor(quantity));
   const [sx, sy, sz] = bbox;
   const allowance = process === 'cnc-3axis' || process === 'cnc-5axis' ? 6 : 0;
@@ -744,10 +743,7 @@ function buildQuote(
  */
 export function analyzeDfm(brepOrPart: DfmInput, options: DfmAnalyzeOptions): DfmAnalysisReport {
   const process = options.process;
-  const defs = DFM_PROCESS_DEFAULTS[process];
-  if (!defs) {
-    throw new Error(`analyzeDfm: unsupported manufacturing process "${String(process)}".`);
-  }
+  const defs = assertOwnKey(DFM_PROCESS_DEFAULTS, process, 'process');
 
   const brep = resolveDfmBrep(brepOrPart);
   const mesh = tessellateBrep(brep);

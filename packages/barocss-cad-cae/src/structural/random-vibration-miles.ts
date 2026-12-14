@@ -1,5 +1,7 @@
 // #2423 Wave 28 Item 1: Random-Vibration PSD Response (Miles' Equation) & Steinberg 3-Band Fatigue
 
+import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
+
 const GRAVITY = 9.80665;
 
 export interface PsdBreakpoint {
@@ -60,6 +62,7 @@ export interface RandomVibrationMilesResult {
 export function integratePsdProfileGrms(
   profile: readonly PsdBreakpoint[],
 ): PsdProfileSummary {
+  assertAllFiniteFields(profile, 'integratePsdProfileGrms.profile');
   if (profile.length < 2) {
     throw new Error('PSD profile requires at least 2 frequency breakpoints.');
   }
@@ -94,6 +97,8 @@ export function interpolatePsdLogLog(
   profile: readonly PsdBreakpoint[],
   frequencyHz: number,
 ): number {
+  assertAllFiniteFields(profile, 'interpolatePsdLogLog.profile');
+  assertPositive(frequencyHz, 'frequencyHz');
   if (profile.length === 0 || frequencyHz <= 0) {
     throw new Error('PSD profile must be non-empty and frequencyHz must be positive.');
   }
@@ -121,6 +126,7 @@ export function interpolatePsdLogLog(
 export function analyzeRandomVibrationMiles(
   input: RandomVibrationMilesInput,
 ): RandomVibrationMilesResult {
+  assertAllFiniteFields(input, 'analyzeRandomVibrationMiles');
   if (input.naturalFrequencyHz <= 0) {
     throw new Error('naturalFrequencyHz must be positive.');
   }

@@ -1,7 +1,11 @@
 // Wave 19 Item 1 (#2368): Rotating Annular & Solid Flywheel / Turbine Disk
 // Centrifugal Stress (Lamé-Kirsch), Radial Growth, Kinetic Energy & Elastic Yield Speed Analyzer.
 //
-// Benchmarks ANSYS / SolidWorks / Timoshenko & Goodier "Theory of Elasticity" / Shigley Ch. 3.
+// Benchmarks analytical Timoshenko & Goodier "Theory of Elasticity" / Shigley Ch. 3 solutions.
+
+import { assertAllFiniteFields, assertIntegerRange } from '../internal/validation.js';
+
+const MAX_DISK_PROFILE_SAMPLES = 5_000;
 
 export interface RotatingDiskSpec {
   /** Inner bore radius ri in mm (0 for solid disk without central bore). */
@@ -114,6 +118,7 @@ function evalDiskAtRadius(
  * via exact Lamé-Kirsch elasticity (centrifugal + bore shrink-fit + rim blade pull).
  */
 export function analyzeRotatingAnnularDisk(spec: RotatingDiskSpec): RotatingDiskResult {
+  assertAllFiniteFields(spec, 'analyzeRotatingAnnularDisk');
   const ri = spec.innerRadiusMM;
   const ro = spec.outerRadiusMM;
   const t = spec.thicknessMM;
@@ -144,6 +149,7 @@ export function analyzeRotatingAnnularDisk(spec: RotatingDiskSpec): RotatingDisk
   const specificEnergyWhPerKg = massKg > 1e-12 ? kineticEnergyWh / massKg : 0;
 
   const nSamples = Math.max(5, Math.floor(spec.profileSampleCount ?? 11));
+  assertIntegerRange(nSamples, 'profileSampleCount', 5, MAX_DISK_PROFILE_SAMPLES);
   const radialProfile: RotatingDiskRadialSample[] = [];
   let maxSr = -Infinity;
   let maxSt = -Infinity;

@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 /**
  * Aluminum Association ADM Structural Aluminum Compression Column & Weld HAZ Solver
  *
@@ -109,6 +111,7 @@ function computeAdmBucklingConstants(
 export function analyzeAluminumColumnAdm(
   input: AluminumColumnAdmInput
 ): AluminumColumnAdmResult {
+  assertAllFiniteFields(input, 'analyzeAluminumColumnAdm');
   const {
     alloy,
     grossAreaMm2: ag,
@@ -124,7 +127,7 @@ export function analyzeAluminumColumnAdm(
     throw new Error('Column area, radius of gyration, length, K-factor, load, and phi must be valid');
   }
 
-  const props = ALLOY_PROPS[alloy];
+  const props = assertOwnKey(ALLOY_PROPS, alloy, 'alloy');
   const slendernessRatio = (K * L * 1000) / r;
 
   const useHazForBuckling = weldCondition === 'welded_interior_or_full';

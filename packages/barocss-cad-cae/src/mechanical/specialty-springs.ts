@@ -3,6 +3,8 @@
 //
 // Benchmarks Autodesk Inventor Spring Design Accelerator, DIN 2092, Schnorr Disc Spring Handbook & Shigley Ch. 10.
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 export type BellevilleRegimeKind =
   | 'degressive-positive-rate'
   | 'constant-force-zero-rate'
@@ -80,6 +82,7 @@ export interface BellevilleDiscSpringResult {
 export function analyzeBellevilleDiscSpring(
   spec: BellevilleDiscSpringSpec,
 ): BellevilleDiscSpringResult {
+  assertAllFiniteFields(spec, 'analyzeBellevilleDiscSpring');
   const De = spec.outerDiameterMM;
   const Di = spec.innerDiameterMM;
   const t = spec.thicknessMM;
@@ -236,6 +239,7 @@ export interface HelicalTorsionSpringResult {
 export function analyzeHelicalTorsionSpring(
   spec: HelicalTorsionSpringSpec,
 ): HelicalTorsionSpringResult {
+  assertAllFiniteFields(spec, 'analyzeHelicalTorsionSpring');
   const d = spec.wireDiameterMM;
   const D = spec.meanCoilDiameterMM;
   const Nb = spec.activeCoilsNb;

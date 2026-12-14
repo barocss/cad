@@ -1,7 +1,7 @@
 // Wave 10 Item 3 (#2304): ASME Y14.5-2018 / ISO 1101 GD&T Virtual Condition, MMC/LMC Bonus
 // Tolerance, True-Position Pattern & Composite FRTZF (2D Kabsch + Minimax) Evaluator.
-//
-// Benchmarks CATIA Functional Tolerancing & Annotation (FT&A), SolidWorks DimXpert & PC-DMIS.
+
+import { assertAllFiniteFields } from '../internal/validation.js';
 
 export type GdtFeatureKind = 'internal' | 'external';
 
@@ -47,6 +47,7 @@ export interface GdtVirtualConditionResult {
 export function computeFeatureVirtualCondition(
   spec: GdtFeatureSizeSpec,
 ): GdtVirtualConditionResult {
+  assertAllFiniteFields(spec, 'computeFeatureVirtualCondition');
   const minSizeMM = spec.nominalSizeMM + spec.lowerDevMM;
   const maxSizeMM = spec.nominalSizeMM + spec.upperDevMM;
   if (!(minSizeMM > 0) || maxSizeMM < minSizeMM - 1e-12) {
@@ -303,6 +304,7 @@ function alignFrtzf2D(
 export function evaluateTruePositionPattern(
   spec: TruePositionPatternSpec,
 ): TruePositionPatternResult {
+  assertAllFiniteFields(spec, 'evaluateTruePositionPattern');
   if (spec.features.length === 0) {
     throw new Error('TruePositionPatternSpec requires at least one measured feature.');
   }
@@ -471,6 +473,7 @@ export interface FastenerToleranceAllocationResult {
 export function allocateFastenerPositionTolerance(
   spec: FastenerToleranceAllocationSpec,
 ): FastenerToleranceAllocationResult {
+  assertAllFiniteFields(spec, 'allocateFastenerPositionTolerance');
   const clearance = spec.clearanceHoleMmcMM - spec.fastenerMmcMM;
   if (clearance <= 0) {
     return {

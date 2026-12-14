@@ -1,5 +1,7 @@
 // #2381 Wave 21 Item 2: Electromagnetic Solenoid & Voice-Coil Lorentz Actuator Sizing
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 const MU_0 = 4 * Math.PI * 1e-7; // Vacuum permeability H/m
 const CU_RESISTIVITY_20C = 1.68e-8; // Ohm*m
 const CU_TEMP_COEFF = 0.00393; // 1/K
@@ -103,6 +105,7 @@ export interface VoiceCoilActuatorResult {
 export function analyzeSolenoidActuator(
   input: SolenoidActuatorInput,
 ): SolenoidActuatorResult {
+  assertAllFiniteFields(input, 'analyzeSolenoidActuator');
   if (input.airGapM <= 0 || input.poleAreaM2 <= 0) {
     throw new Error('airGapM and poleAreaM2 must be positive.');
   }
@@ -204,6 +207,7 @@ export function analyzeSolenoidActuator(
 export function analyzeVoiceCoilActuator(
   input: VoiceCoilActuatorInput,
 ): VoiceCoilActuatorResult {
+  assertAllFiniteFields(input, 'analyzeVoiceCoilActuator');
   if (
     input.airGapFluxDensityT <= 0 ||
     input.activeWireLengthM <= 0 ||

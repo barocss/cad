@@ -8,6 +8,7 @@ import { extrudeProfileWithHoles } from '@barocss/cad/brep';
 import { transformBrep } from '@barocss/cad/brep';
 import type { ProfileSegmentInput } from '@barocss/cad';
 import { norm3 as normalize3, dot3, cross3, sub3, dist3 } from '../internal/vec3.js';
+import { assertOwnKey } from '../internal/validation.js';
 import type { Vec3 } from '@barocss/cad';
 
 export type MoldVec3 = Vec3;
@@ -837,7 +838,10 @@ export function findOptimalPullDirection(
  * and Darcy-Weisbach pressure drop.
  */
 export function designMoldCoolingChannels(input: MoldCoolingInput): MoldCoolingDesignResult {
-  const resin = typeof input.resin === 'string' ? MOLD_RESINS[input.resin] : input.resin;
+  const resin =
+    typeof input.resin === 'string'
+      ? assertOwnKey(MOLD_RESINS, input.resin, 'resin')
+      : input.resin;
   const [bMin, bMax] = input.partBoundsMM;
   const wallT = Math.max(0.5, input.wallThicknessMM);
   const d = Math.max(3, input.channelDiameterMM ?? 8);
@@ -1010,8 +1014,7 @@ function circleLoop(cx: number, cy: number, r: number, cw = false): ProfileSegme
 export function buildWatertightMoldToolingAssembly(
   spec: WatertightMoldAssemblySpec,
 ): WatertightMoldToolingAssembly {
-  const resin = MOLD_RESINS[spec.resin];
-  if (!resin) throw new RangeError(`Unknown mold resin '${spec.resin}'`);
+  const resin = assertOwnKey(MOLD_RESINS, spec.resin, 'resin');
   if (!(spec.partWidthMM > 20 && spec.partDepthMM > 20 && spec.partHeightMM > 6)) {
     throw new RangeError('Part dimensions must exceed 20x20x6 mm for mold tooling split');
   }

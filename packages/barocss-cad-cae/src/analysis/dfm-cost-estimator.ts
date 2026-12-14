@@ -2,6 +2,8 @@
 // Supports CNC Milling, Sheet Metal Laser+Bending, Injection Molding, and Additive Manufacturing (FDM/SLA/SLS/DMLS)
 // with itemized DFM cost drivers and batch-quantity breakeven crossover analysis.
 
+import { assertOwnKey } from '../internal/validation.js';
+
 export type ManufacturingProcessKind =
   | 'cnc-milling'
   | 'sheet-metal'
@@ -223,13 +225,7 @@ const CROSSOVER_MAX_QUANTITY = 100_000;
 
 function resolveMaterial(mat: DfmMaterialId | DfmMaterialSpec): DfmMaterialSpec {
   if (typeof mat !== 'string') return mat;
-  const resolved = DFM_MATERIALS[mat];
-  if (!resolved) {
-    throw new RangeError(
-      `Unknown DFM material "${mat}"; expected one of: ${Object.keys(DFM_MATERIALS).join(', ')}`,
-    );
-  }
-  return resolved;
+  return assertOwnKey(DFM_MATERIALS, mat, 'DFM material');
 }
 
 function partMassKg(volumeMM3: number, mat: DfmMaterialSpec): number {

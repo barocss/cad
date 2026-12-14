@@ -1,5 +1,7 @@
 // #2405 Wave 25 Item 3: Thermal Radiation View Factors (Hottel/Howell) & Gray Diffuse Enclosure Radiosity Solver
 
+import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
+
 const STEFAN_BOLTZMANN = 5.670374419e-8; // W/(m^2 * K^4)
 
 export interface GrayEnclosureSurfaceInput {
@@ -41,6 +43,9 @@ export function viewFactorParallelRectangles(
   widthY: number,
   distanceL: number,
 ): number {
+  assertPositive(widthX, 'widthX');
+  assertPositive(widthY, 'widthY');
+  assertPositive(distanceL, 'distanceL');
   if (widthX <= 0 || widthY <= 0 || distanceL <= 0) {
     throw new Error('widthX, widthY, and distanceL must be positive.');
   }
@@ -68,6 +73,9 @@ export function viewFactorPerpendicularRectangles(
   side1LengthY: number,
   side2LengthZ: number,
 ): number {
+  assertPositive(commonEdgeW, 'commonEdgeW');
+  assertPositive(side1LengthY, 'side1LengthY');
+  assertPositive(side2LengthZ, 'side2LengthZ');
   if (commonEdgeW <= 0 || side1LengthY <= 0 || side2LengthZ <= 0) {
     throw new Error('commonEdgeW, side1LengthY, and side2LengthZ must be positive.');
   }
@@ -95,6 +103,9 @@ export function viewFactorCoaxialDisks(
   radius2: number,
   distanceL: number,
 ): number {
+  assertPositive(radius1, 'radius1');
+  assertPositive(radius2, 'radius2');
+  assertPositive(distanceL, 'distanceL');
   if (radius1 <= 0 || radius2 <= 0 || distanceL <= 0) {
     throw new Error('radius1, radius2, and distanceL must be positive.');
   }
@@ -147,6 +158,8 @@ export function solveGrayEnclosureRadiosity(
   surfaces: readonly GrayEnclosureSurfaceInput[],
   viewFactorMatrix: readonly (readonly number[])[],
 ): GrayEnclosureRadiosityResult {
+  assertAllFiniteFields(surfaces, 'solveGrayEnclosureRadiosity.surfaces');
+  assertAllFiniteFields(viewFactorMatrix, 'solveGrayEnclosureRadiosity.viewFactorMatrix');
   const n = surfaces.length;
   if (n < 2) throw new Error('Enclosure requires at least 2 surfaces.');
   if (viewFactorMatrix.length !== n || viewFactorMatrix.some((row) => row.length !== n)) {

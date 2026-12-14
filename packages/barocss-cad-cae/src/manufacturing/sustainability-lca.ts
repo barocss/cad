@@ -1,9 +1,9 @@
-// Wave 8 Item 2 (#2289): SolidWorks Sustainability / ISO 14040 Cradle-to-Grave Lifecycle
+// Wave 8 Item 2 (#2289): ISO 14040 Cradle-to-Grave Lifecycle
 // Environmental Impact (LCA) & Integrated B-rep Cost/Carbon Eco-Design Trade-Off Engine.
 //
 // Extracts exact geometric metrics (volume, surface area, bounding box, Buy-to-Fly stock ratio)
 // directly from a live Brep solid, bridges into `dfm-cost-estimator.ts` for unit cost, and
-// computes the four standard SolidWorks Sustainability / CML-IA lifecycle impact indicators:
+// computes the four standard CML-IA lifecycle impact indicators:
 //   1. Carbon Footprint (kg CO2e)
 //   2. Total Energy Consumed (MJ)
 //   3. Air Acidification (kg SO2e)
@@ -14,6 +14,7 @@
 import type { Brep } from '@barocss/cad';
 import { brepMassProperties, brepSurfaceArea } from '@barocss/cad/brep';
 import { tessellateBrep } from '@barocss/cad/brep';
+import { assertOwnKey } from '../internal/validation.js';
 import {
   DFM_MATERIALS,
   estimateAdditiveCost,
@@ -487,7 +488,7 @@ function scaleImpact(v: LcaImpactVector, factor: number): LcaImpactVector {
 }
 
 function resolveLcaMaterial(m: LcaMaterialId | LcaMaterialProfile): LcaMaterialProfile {
-  return typeof m === 'string' ? LCA_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(LCA_MATERIALS, m, 'LCA material') : m;
 }
 
 /**
@@ -557,7 +558,10 @@ function estimateProcessElectricityKwhAndFeedstock(
     const removedMassKg = Math.max(0, stockMassKg - partMassKg);
     const removedCm3 = profile.removedVolumeMM3 * 1e-3;
     // Specific cutting + spindle/auxiliary machine energy: ~0.008 kWh/cm^3 scaled inversely by machinability
-    const dfmMat = typeof mat.dfmMaterial === 'string' ? DFM_MATERIALS[mat.dfmMaterial] : mat.dfmMaterial;
+    const dfmMat =
+    typeof mat.dfmMaterial === 'string'
+      ? assertOwnKey(DFM_MATERIALS, mat.dfmMaterial, 'DFM material')
+      : mat.dfmMaterial;
     const mach = Math.max(0.15, dfmMat.machinability);
     const setupFactor = 1 + 0.12 * Math.max(0, (options.cnc?.setupCount ?? 1) - 1);
     const electricityKwh = ((removedCm3 * 0.0085) / mach + 0.35) * setupFactor;
@@ -647,7 +651,7 @@ export function analyzeBrepSustainabilityLca(
 ): BrepSustainabilityLcaResult {
   const mat = resolveLcaMaterial(options.material);
   const region: LcaManufacturingRegion = options.region ?? 'global-avg';
-  const grid = LCA_GRID_INTENSITY[region];
+  const grid = assertOwnKey(LCA_GRID_INTENSITY, region, 'region');
   const quantity = Math.max(1, Math.round(options.quantity));
 
   const geometry = extractBrepManufacturingProfile(brep, options.stockAllowanceMM ?? 2.0);
@@ -658,7 +662,10 @@ export function analyzeBrepSustainabilityLca(
     estimateProcessElectricityKwhAndFeedstock(geometry, partMassKg, mat, options);
 
   // 1. Material Phase (feedstock extraction + refining, less closed-loop scrap recovery credit)
-  const dfmMat = typeof mat.dfmMaterial === 'string' ? DFM_MATERIALS[mat.dfmMaterial] : mat.dfmMaterial;
+  const dfmMat =
+    typeof mat.dfmMaterial === 'string'
+      ? assertOwnKey(DFM_MATERIALS, mat.dfmMaterial, 'DFM material')
+      : mat.dfmMaterial;
   const defaultScrapRecovery = dfmMat.isMetal ? 0.85 : 0.25;
   const scrapRecovery = Math.min(1, Math.max(0, options.endOfLife?.scrapRecoveryFraction ?? defaultScrapRecovery));
   const netMaterialMassEquivalent = Math.max(
@@ -685,7 +692,7 @@ export function analyzeBrepSustainabilityLca(
   const partTonnes = partMassKg / 1000;
   let transCo2 = 0, transMJ = 0, transAcid = 0, transEut = 0;
   for (const leg of legs) {
-    const tf = LCA_TRANSPORT_FACTORS[leg.mode];
+    const tf = assertOwnKey(LCA_TRANSPORT_FACTORS, leg.mode, 'transport mode');
     const tkm = partTonnes * Math.max(0, leg.distanceKm);
     transCo2 += tkm * tf.co2ePerTonneKm;
     transMJ += tkm * tf.energyMJPerTonneKm;
@@ -702,7 +709,7 @@ export function analyzeBrepSustainabilityLca(
   // 4. Use Phase (active electrical load + mobile vehicle lightweighting fuel/energy penalty)
   let usePhase = zeroImpact();
   if (options.usePhase) {
-    const useGrid = LCA_GRID_INTENSITY[options.usePhase.useRegion ?? region];
+    const useGrid = assertOwnKey(LCA_GRID_INTENSITY, options.usePhase.useRegion ?? region, 'useRegion');
     const lifeYrs = Math.max(0, options.usePhase.serviceLifeYears ?? 5);
     const elecKwh =
       ((options.usePhase.powerWatts ?? 0) * (options.usePhase.hoursPerYear ?? 0) * lifeYrs) / 1000;

@@ -3,6 +3,8 @@
 //
 // Benchmarks Autodesk Inventor Shaft Component Generator and KISSsoft Shaft Calculation.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type ShaftMaterialId =
   | 'aisi-1020-cd'
   | 'aisi-1045-cd'
@@ -220,7 +222,7 @@ export interface SteppedShaftAnalysisResult {
 
 function resolveShaftMaterial(m?: ShaftMaterialId | ShaftMaterialSpec): ShaftMaterialSpec {
   if (!m) return SHAFT_MATERIALS['aisi-1045-cd'];
-  return typeof m === 'string' ? SHAFT_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(SHAFT_MATERIALS, m, 'material') : m;
 }
 
 /**
@@ -432,6 +434,7 @@ function computeShoulderFatigueFactors(
  * DE-Goodman fatigue & Langer static yield safety factors, and Rayleigh-Ritz first critical speed.
  */
 export function analyzeSteppedShaft(spec: SteppedShaftAnalysisSpec): SteppedShaftAnalysisResult {
+  assertAllFiniteFields(spec, 'analyzeSteppedShaft');
   if (spec.segments.length === 0) {
     throw new Error('SteppedShaftAnalysisSpec requires at least one cylindrical segment.');
   }

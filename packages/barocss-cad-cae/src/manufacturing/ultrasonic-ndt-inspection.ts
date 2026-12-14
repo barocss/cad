@@ -1,3 +1,5 @@
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 /**
  * Wave 35 Item 3 (#2467): Ultrasonic NDT Weld Inspection & Snell Wedge Acoustics.
  *
@@ -81,6 +83,7 @@ export interface UltrasonicNdtResult {
 }
 
 export function evaluateUltrasonicNdtProbe(input: UltrasonicNdtInput): UltrasonicNdtResult {
+  assertAllFiniteFields(input, 'evaluateUltrasonicNdtProbe');
   if (input.frequencyMHz <= 0 || input.elementDiameterMM <= 0 || input.plateThicknessMM <= 0) {
     throw new Error('frequencyMHz, elementDiameterMM, and plateThicknessMM must be positive');
   }
@@ -88,9 +91,8 @@ export function evaluateUltrasonicNdtProbe(input: UltrasonicNdtInput): Ultrasoni
     throw new Error('wedgeIncidentAngleDeg must be in [0, 85]');
   }
 
-  const wedge = NDT_ACOUSTIC_MATERIALS[input.wedgeMaterial ?? 'acrylic-wedge'];
-  const part = NDT_ACOUSTIC_MATERIALS[input.testMaterial];
-  if (!wedge || !part) throw new Error('Unsupported NDT acoustic material');
+  const wedge = assertOwnKey(NDT_ACOUSTIC_MATERIALS, input.wedgeMaterial ?? 'acrylic-wedge', 'wedgeMaterial');
+  const part = assertOwnKey(NDT_ACOUSTIC_MATERIALS, input.testMaterial, 'testMaterial');
 
   const cW = wedge.longitudinalSpeedMPerS;
   const cL = part.longitudinalSpeedMPerS;

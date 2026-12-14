@@ -1,5 +1,15 @@
 // #1561: 2.5D / 3-Axis CAM Toolpath Generator, Stock Z-Map Cut Simulation & ISO/GRBL G-Code Post-Processor.
 
+import {
+  assertFinite,
+  assertIntegerRange,
+  assertPositive,
+} from '../internal/validation.js';
+
+const MAX_CAM_Z_LEVELS = 10_000;
+const MAX_ZMAP_AXIS = 2_048;
+const MAX_ZMAP_CELLS = 1_000_000;
+
 export type CamXY2D = readonly [number, number];
 export type CamVec3 = readonly [number, number, number];
 
@@ -320,11 +330,18 @@ function offsetPolygonCCW(polyCCW: readonly CamXY2D[], delta: number): CamXY2D[]
 }
 
 function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[] {
+  assertFinite(topZ, 'topZ');
+  assertFinite(bottomZ, 'bottomZ');
+  assertPositive(stepdown, 'stepdown');
   const sd = Math.max(0.05, stepdown);
   if (bottomZ >= topZ - 1e-9) return [bottomZ];
+  const estimatedLevels = Math.ceil((topZ - bottomZ) / sd);
+  if (estimatedLevels > MAX_CAM_Z_LEVELS) {
+    throw new RangeError(`Z-level count (${estimatedLevels}) exceeds safe limit (${MAX_CAM_Z_LEVELS})`);
+  }
   const levels: number[] = [];
   let z = topZ;
-  while (z > bottomZ + 1e-9) {
+  while (z > bottomZ + 1e-9 && levels.length < MAX_CAM_Z_LEVELS) {
     z = Math.max(bottomZ, z - sd);
     levels.push(z);
   }
@@ -541,7 +558,13 @@ export function generateDrillToolpath(
   const safeZ = params.safeZMM;
   const retractZ = params.retractZMM ?? Math.min(safeZ, options.topZMM + 2);
   const plunge = params.plungeRateMMPerMin ?? params.feedRateMMPerMin * 0.4;
+  assertFinite(options.topZMM, 'options.topZMM');
+  assertFinite(options.bottomZMM, 'options.bottomZMM');
+  if (options.peckDepthMM !== undefined) assertFinite(options.peckDepthMM, 'options.peckDepthMM');
   const peck = options.peckDepthMM && options.peckDepthMM > 0 ? options.peckDepthMM : null;
+  if (peck && Math.ceil((options.topZMM - options.bottomZMM) / peck) > MAX_CAM_Z_LEVELS) {
+    throw new RangeError(`Peck drill cycle count exceeds safe limit (${MAX_CAM_Z_LEVELS})`);
+  }
   const moves: CamMove[] = [];
 
   for (const [hx, hy] of ordered) {
@@ -797,8 +820,22 @@ export function simulateCutZMap(
   toolpath: CamToolpath,
   stock: CamZMapSpec,
 ): CamCutSimulationResult {
-  const nx = Math.max(4, Math.floor(stock.nx ?? 80));
-  const ny = Math.max(4, Math.floor(stock.ny ?? 80));
+  assertFinite(stock.minX, 'stock.minX');
+  assertFinite(stock.maxX, 'stock.maxX');
+  assertFinite(stock.minY, 'stock.minY');
+  assertFinite(stock.maxY, 'stock.maxY');
+  assertFinite(stock.stockTopZMM, 'stock.stockTopZMM');
+  assertFinite(stock.stockBottomZMM, 'stock.stockBottomZMM');
+  if (stock.maxX <= stock.minX || stock.maxY <= stock.minY) {
+    throw new RangeError('stock X/Y extents must be strictly positive');
+  }
+  const nx = stock.nx ?? 80;
+  const ny = stock.ny ?? 80;
+  assertIntegerRange(nx, 'stock.nx', 4, MAX_ZMAP_AXIS);
+  assertIntegerRange(ny, 'stock.ny', 4, MAX_ZMAP_AXIS);
+  if (nx * ny > MAX_ZMAP_CELLS) {
+    throw new RangeError(`Z-map grid exceeds maximum cell count (${nx * ny} > ${MAX_ZMAP_CELLS})`);
+  }
   const dx = (stock.maxX - stock.minX) / nx;
   const dy = (stock.maxY - stock.minY) / ny;
   const cellArea = dx * dy;

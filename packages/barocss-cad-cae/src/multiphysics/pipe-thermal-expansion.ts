@@ -1,7 +1,9 @@
 // Wave 18 Item 2 (#2362): ASME B31.3 Thermal Pipe Expansion Loop, Guided-Cantilever
 // Flexibility Sizing, Anchor Thrust, & Elbow Stress Intensification Factor (SIF) Analyzer.
 //
-// Benchmarks CAESAR II / SolidWorks Routing / ASME B31.3 Process Piping / Kellogg Guided Cantilever.
+// Benchmarks ASME B31.3 Process Piping & Kellogg Guided Cantilever flexibility methods.
+
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
 
 export type PipeAlloyId = 'a106-grb-carbon-steel' | 'ss304-stainless' | 'ss316l-stainless' | 'copper-type-l' | 'p11-chrome-moly';
 
@@ -114,7 +116,11 @@ export interface ThermalPipeExpansionResult {
 export function analyzeThermalPipeExpansion(
   spec: ThermalPipeExpansionSpec,
 ): ThermalPipeExpansionResult {
-  const mat = typeof spec.material === 'string' ? PIPE_ALLOY_MATERIALS[spec.material] : spec.material;
+  assertAllFiniteFields(spec, 'analyzeThermalPipeExpansion');
+  const mat =
+    typeof spec.material === 'string'
+      ? assertOwnKey(PIPE_ALLOY_MATERIALS, spec.material, 'material')
+      : spec.material;
   const Do = spec.pipeOuterDiameterMM;
   const t = spec.wallThicknessMM;
   const LrunM = spec.straightRunLengthM;

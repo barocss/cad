@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Multilayer Piezoelectric Ceramic Stack Actuator Analyzer.
  *
@@ -91,6 +93,7 @@ export function computePiezoStackProperties(params: {
   blockedForceN: number;
   capacitanceUf: number;
 } {
+  assertAllFiniteFields(params, 'computePiezoStackProperties');
   const {
     layerCount,
     layerThicknessUm,
@@ -147,6 +150,7 @@ export function computePiezoStackProperties(params: {
 export function analyzePiezoelectricStackActuator(
   input: PiezoStackInput,
 ): PiezoStackResult {
+  assertAllFiniteFields(input, 'analyzePiezoelectricStackActuator');
   const youngsModulusGPa = input.youngsModulusGPa ?? 48;
   const tanDelta = input.dielectricLossTangent ?? 0.02;
   const rho = input.ceramicDensityKgM3 ?? 7800;

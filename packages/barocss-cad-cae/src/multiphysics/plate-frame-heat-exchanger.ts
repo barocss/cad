@@ -1,4 +1,4 @@
-import { assertPositive } from '../internal/validation.js';
+import { assertAllFiniteFields, assertOwnKey, assertPositive } from '../internal/validation.js';
 /**
  * Gasketed Chevron Plate-and-Frame Heat Exchanger (PHE) Thermal & Hydraulic Sizing
  *
@@ -109,7 +109,7 @@ function evaluatePheSide(
   portDiaM: number,
   chevron: ChevronAngleDeg,
 ): PheSideHydraulics {
-  const coeff = KUMAR_CHEVRON_COEFFS[chevron];
+  const coeff = assertOwnKey(KUMAR_CHEVRON_COEFFS, chevron, 'chevronAngleDeg');
   const channelCrossArea = plateWidthM * channelSpacingM;
   const massFluxChannel = stream.massFlowKgPerS / (channelsPerPass * channelCrossArea);
   const channelVelocityMPerS = massFluxChannel / stream.densityKgPerM3;
@@ -158,6 +158,7 @@ function evaluatePheSide(
 export function analyzePlateHeatExchanger(
   input: PlateHeatExchangerInput,
 ): PlateHeatExchangerResult {
+  assertAllFiniteFields(input, 'analyzePlateHeatExchanger');
   assertPositive(input.plateWidthM, 'plateWidthM');
   assertPositive(input.plateLengthM, 'plateLengthM');
   assertPositive(input.channelSpacingMM, 'channelSpacingMM');

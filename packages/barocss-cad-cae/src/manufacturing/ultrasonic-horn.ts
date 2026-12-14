@@ -1,5 +1,7 @@
 // #2410 Wave 26 Item 2: Ultrasonic Welding Horn (Sonotrode) 1D Webster Acoustic Waveguide Designer
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type UltrasonicHornProfile = 'stepped' | 'exponential' | 'catenoidal';
 export type UltrasonicHornAlloy = 'ti-6al-4v' | 'al-7075' | 'steel-d2';
 
@@ -55,6 +57,7 @@ export interface UltrasonicHornResult {
 export function analyzeUltrasonicHorn(
   input: UltrasonicHornInput,
 ): UltrasonicHornResult {
+  assertAllFiniteFields(input, 'analyzeUltrasonicHorn');
   if (input.frequencyHz <= 0 || input.inputDiameterMm <= 0 || input.outputDiameterMm <= 0) {
     throw new Error('frequencyHz, inputDiameterMm, and outputDiameterMm must be positive.');
   }
@@ -62,7 +65,7 @@ export function analyzeUltrasonicHorn(
     throw new Error('inputDiameterMm must exceed outputDiameterMm for an amplifying horn.');
   }
 
-  const alloy = HORN_ALLOYS[input.alloy ?? 'ti-6al-4v'];
+  const alloy = assertOwnKey(HORN_ALLOYS, input.alloy ?? 'ti-6al-4v', 'alloy');
   const c = Math.sqrt(alloy.youngsModulusPa / alloy.densityKgM3);
   const k = (2 * Math.PI * input.frequencyHz) / c; // rad/m
   const halfWavelengthM = c / (2 * input.frequencyHz);

@@ -3,6 +3,8 @@
 //
 // Benchmarks Mastercam / Siemens NX / Sandvik Coromant / Kalpakjian & Schmid Ch. 21 & Ch. 24.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type TurningWorkpieceMaterialId =
   | 'aisi-1045-steel'
   | 'aisi-4140-alloy-steel'
@@ -146,7 +148,11 @@ export interface TurningOperationResult {
 export function analyzeTurningOperation(
   spec: TurningOperationSpec,
 ): TurningOperationResult {
-  const mat = typeof spec.material === 'string' ? TURNING_WORKPIECE_MATERIALS[spec.material] : spec.material;
+  assertAllFiniteFields(spec, 'analyzeTurningOperation');
+  const mat =
+    typeof spec.material === 'string'
+      ? assertOwnKey(TURNING_WORKPIECE_MATERIALS, spec.material, 'material')
+      : spec.material;
   const D = spec.workpieceDiameterMM;
   const L = spec.cutLengthMM;
   const Vc = spec.cuttingSpeedMPerMin;

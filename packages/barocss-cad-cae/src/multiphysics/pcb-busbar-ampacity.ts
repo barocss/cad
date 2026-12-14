@@ -1,7 +1,9 @@
 // Wave 19 Item 4 (#2368): IPC-2221 / IPC-2152 PCB Copper Trace Ampacity &
 // Solid Copper/Aluminum AC/DC Busbar Thermal + Short-Circuit Lorentz Force Analyzer.
 //
-// Benchmarks Altium Designer / SolidWorks Electrical / IPC-2221A / Copper Development Association.
+// Benchmarks IPC-2221A / IPC-2152 & Copper Development Association busbar calculations.
+
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
 
 export interface PcbTraceAmpacitySpec {
   readonly layer: 'external' | 'internal';
@@ -49,6 +51,7 @@ const MM_PER_OZ_COPPER = 0.034798; // 1.37 mil standard 1 oz/ft^2 copper foil
 export function analyzePcbTraceAmpacity(
   spec: PcbTraceAmpacitySpec,
 ): PcbTraceAmpacityResult {
+  assertAllFiniteFields(spec, 'analyzePcbTraceAmpacity');
   const tMM = spec.copperThicknessMM ?? (spec.copperWeightOz ?? 1.0) * MM_PER_OZ_COPPER;
   const I = spec.currentA;
   const L = spec.traceLengthMM ?? 50;
@@ -156,7 +159,8 @@ const STEFAN_BOLTZMANN = 5.670374419e-8;
  * coupled convective + radiative steady-state temperature rise, and short-circuit Lorentz forces.
  */
 export function analyzeBusbarAmpacity(spec: BusbarAmpacitySpec): BusbarAmpacityResult {
-  const { rho20, alpha } = CONDUCTOR_PROPS[spec.conductor];
+  assertAllFiniteFields(spec, 'analyzeBusbarAmpacity');
+  const { rho20, alpha } = assertOwnKey(CONDUCTOR_PROPS, spec.conductor, 'conductor');
   const w = spec.widthMM;
   const t = spec.thicknessMM;
   const L = spec.lengthM ?? 1.0;

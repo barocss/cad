@@ -1,8 +1,9 @@
-// SolidWorks Simulation Beam Studies / Autodesk Inventor Frame Analysis / ANSYS Beam188 (#2289 Item 1):
+// 3D Direct Stiffness Method (DSM) Structural Frame & Truss Solver (#2289 Item 1):
 // Exact 3D Direct Stiffness Method (DSM) solver for 6-DOF/node Euler-Bernoulli Space Frames & 3-DOF Space Trusses.
 // Consistent MM-N-MPa unit system: coords (mm), forces (N), moments (N*mm), E/G/stress (MPa = N/mm^2).
 import type { Point } from '@barocss/cad/plugin';
 import { cross, dot, len, scale, sub } from '@barocss/cad/plugin';
+import { assertAllFiniteFields, assertPositive } from '../internal/validation.js';
 
 export interface BeamSectionProperties {
   /** Cross-sectional area A (mm^2). */
@@ -126,6 +127,8 @@ export interface SpaceFrameSolution {
 // =====================================================================================================================
 
 export function beamSectionRectangle(widthZ: number, heightY: number): BeamSectionProperties {
+  assertPositive(widthZ, 'widthZ');
+  assertPositive(heightY, 'heightY');
   const areaMM2 = widthZ * heightY;
   const izMM4 = (widthZ * heightY ** 3) / 12;
   const iyMM4 = (heightY * widthZ ** 3) / 12;
@@ -146,6 +149,8 @@ export function beamSectionRectangle(widthZ: number, heightY: number): BeamSecti
 }
 
 export function beamSectionHollowTube(outerDiameterMM: number, wallThicknessMM: number): BeamSectionProperties {
+  assertPositive(outerDiameterMM, 'outerDiameterMM');
+  assertPositive(wallThicknessMM, 'wallThicknessMM');
   const ro = outerDiameterMM * 0.5;
   const ri = ro - wallThicknessMM;
   if (!(ri >= 0 && wallThicknessMM > 0)) throw new Error('invalid hollow tube dimensions');
@@ -163,6 +168,9 @@ export function beamSectionHollowTube(outerDiameterMM: number, wallThicknessMM: 
 }
 
 export function beamSectionHollowBox(widthZ: number, heightY: number, wallThicknessMM: number): BeamSectionProperties {
+  assertPositive(widthZ, 'widthZ');
+  assertPositive(heightY, 'heightY');
+  assertPositive(wallThicknessMM, 'wallThicknessMM');
   const wi = widthZ - 2 * wallThicknessMM;
   const hi = heightY - 2 * wallThicknessMM;
   if (!(wi > 0 && hi > 0)) throw new Error('invalid hollow box section dimensions');
@@ -356,6 +364,7 @@ function solveLinearSystem(A: Float64Array, b: Float64Array, n: number): Float64
  * per-member internal forces/moments, von Mises stresses, yield safety factors, and Euler buckling margins.
  */
 export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
+  assertAllFiniteFields(input, 'solveSpaceFrame3D');
   if (input.nodes.length < 2) throw new Error('solveSpaceFrame3D requires at least 2 nodes');
   if (input.members.length < 1) throw new Error('solveSpaceFrame3D requires at least 1 member');
 

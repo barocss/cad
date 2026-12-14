@@ -1,5 +1,10 @@
 // #2398 Wave 24 Item 2: Cycloidal Pin-Wheel Speed Reducer (Epitrochoid Profile & Multi-Roller Contact)
 
+import { assertAllFiniteFields, assertIntegerRange, assertPositive } from '../internal/validation.js';
+
+const MAX_CYCLOIDAL_LOBES = 1_000;
+const MAX_CYCLOIDAL_SAMPLES = 10_000;
+
 export interface CycloidalDriveInput {
   /** Number of cycloidal disc lobes z1 (equals reduction ratio i = z1; ring pin count z2 = z1 + 1). */
   readonly lobeCount: number;
@@ -45,21 +50,27 @@ export interface CycloidalDriveResult {
 export function analyzeCycloidalDrive(
   input: CycloidalDriveInput,
 ): CycloidalDriveResult {
+  assertAllFiniteFields(input, 'analyzeCycloidalDrive');
   const z1 = Math.round(input.lobeCount);
   const Rp = input.pinCircleRadiusMm;
   const e = input.eccentricityMm;
   const rr = input.pinRollerRadiusMm;
   const b = input.discThicknessMm;
 
-  if (z1 < 3) throw new Error('lobeCount z1 must be >= 3.');
+  assertIntegerRange(z1, 'lobeCount', 3, MAX_CYCLOIDAL_LOBES);
   if (Rp <= 0 || e <= 0 || rr <= 0 || b <= 0 || input.outputTorqueNm < 0) {
     throw new Error('Pin circle radius, eccentricity, roller radius, and thickness must be positive.');
   }
   const z2 = z1 + 1;
   const K1 = (e * z2) / Rp;
   const samples = Math.max(72, Math.round(input.profileSampleCount ?? 360));
+  assertIntegerRange(samples, 'profileSampleCount', 72, MAX_CYCLOIDAL_SAMPLES);
   const E = input.elasticModulusMpa ?? 207_000;
   const nu = input.poissonRatio ?? 0.3;
+  assertPositive(E, 'elasticModulusMpa');
+  if (nu <= -1 || nu >= 0.5) {
+    throw new RangeError(`poissonRatio must be in (-1, 0.5) (got ${nu}).`);
+  }
 
   const profilePointsMm: [number, number][] = [];
   let minConvexRadius = Infinity;

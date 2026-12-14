@@ -3,6 +3,8 @@
 //
 // Benchmarks CATIA / ANSYS / MIL-HDBK-23 / HexWeb Honeycomb Sandwich Design Technology / Zenkert.
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type SandwichCoreMaterialId =
   | 'nomex-honeycomb-48'
   | 'al5052-honeycomb-72'
@@ -149,7 +151,11 @@ export interface SandwichPanelBendingResult {
 export function analyzeSandwichPanelBending(
   spec: SandwichPanelBendingSpec,
 ): SandwichPanelBendingResult {
-  const core = typeof spec.core === 'string' ? SANDWICH_CORE_MATERIALS[spec.core] : spec.core;
+  assertAllFiniteFields(spec, 'analyzeSandwichPanelBending');
+  const core =
+    typeof spec.core === 'string'
+      ? assertOwnKey(SANDWICH_CORE_MATERIALS, spec.core, 'core')
+      : spec.core;
   const L = spec.spanMM;
   const b = spec.widthMM;
   const tf = spec.faceThicknessMM;

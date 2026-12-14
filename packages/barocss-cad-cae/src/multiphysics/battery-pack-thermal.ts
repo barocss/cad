@@ -1,5 +1,7 @@
 // #2381 Wave 21 Item 1: EV Battery Pack Electro-Thermal & Cold-Plate Cooling Analyzer
 
+import { assertAllFiniteFields, assertOwnKey } from '../internal/validation.js';
+
 export type BatteryCellChemistry = 'nmc811' | 'lfp' | 'nca' | 'lto';
 
 interface CellChemistryDefaults {
@@ -117,6 +119,7 @@ export interface BatteryPackThermalResult {
 export function analyzeBatteryPackThermal(
   input: BatteryPackThermalInput,
 ): BatteryPackThermalResult {
+  assertAllFiniteFields(input, 'analyzeBatteryPackThermal');
   if (input.seriesCount < 1 || input.parallelCount < 1) {
     throw new Error('seriesCount and parallelCount must be >= 1.');
   }
@@ -127,7 +130,7 @@ export function analyzeBatteryPackThermal(
     throw new Error('packThermalResistanceKW must be positive.');
   }
 
-  const chem = CHEMISTRY_DEFAULTS[input.chemistry];
+  const chem = assertOwnKey(CHEMISTRY_DEFAULTS, input.chemistry, 'chemistry');
   const ns = Math.round(input.seriesCount);
   const np = Math.round(input.parallelCount);
   const totalCellCount = ns * np;

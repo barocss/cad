@@ -3,6 +3,8 @@
 //
 // Benchmarks ANSYS Thermal / HTRI / Incropera & DeWitt Ch. 11 / Bowman-Mueller-Nagle (1940).
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 export type HeatExchangerArrangement =
   | 'counter-flow'
   | 'parallel-flow'
@@ -60,6 +62,7 @@ function computeLmtd(dt1: number, dt2: number): number {
 export function analyzeHeatExchangerLmtd(
   spec: HeatExchangerLmtdSpec,
 ): HeatExchangerLmtdResult {
+  assertAllFiniteFields(spec, 'analyzeHeatExchangerLmtd');
   const {
     arrangement,
     hotInletTempC: thi,
@@ -172,6 +175,7 @@ export interface HeatExchangerNtuResult {
 export function analyzeHeatExchangerNtu(
   spec: HeatExchangerNtuSpec,
 ): HeatExchangerNtuResult {
+  assertAllFiniteFields(spec, 'analyzeHeatExchangerNtu');
   const {
     arrangement,
     hotInletTempC: thi,

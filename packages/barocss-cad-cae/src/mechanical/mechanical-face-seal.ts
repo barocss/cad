@@ -1,4 +1,11 @@
 // #2423 Wave 28 Item 2: Mechanical Face Seal Balance Ratio, PV Wear Limit & Radial Leakage (API 682 / Lebeck)
+import {
+  assertAllFiniteFields,
+  assertFinite,
+  assertFiniteRange,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
 
 export interface MechanicalFaceSealInput {
   /** Seal sliding face outer diameter D_o in mm. */
@@ -56,28 +63,39 @@ export interface MechanicalFaceSealResult {
 export function analyzeMechanicalFaceSeal(
   input: MechanicalFaceSealInput,
 ): MechanicalFaceSealResult {
+  assertAllFiniteFields(input, 'analyzeMechanicalFaceSeal');
   const Do = input.faceOuterDiameterMm;
   const Di = input.faceInnerDiameterMm;
   const Db = input.balanceDiameterMm;
-  if (Do <= Di || Di <= 0 || Db <= 0 || Db >= Do) {
-    throw new Error('Require faceOuterDiameterMm > balanceDiameterMm > 0 and faceOuterDiameterMm > faceInnerDiameterMm > 0.');
+  assertPositive(Do, 'faceOuterDiameterMm');
+  assertPositive(Di, 'faceInnerDiameterMm');
+  assertPositive(Db, 'balanceDiameterMm');
+  if (Do <= Di || Db >= Do) {
+    throw new RangeError('Require faceOuterDiameterMm > balanceDiameterMm > 0 and faceOuterDiameterMm > faceInnerDiameterMm > 0.');
   }
-  if (input.speedRpm < 0) throw new Error('speedRpm must be non-negative.');
+  assertNonNegative(input.speedRpm, 'speedRpm');
+  assertFinite(input.sealedPressureMpa, 'sealedPressureMpa');
+  const pDown = assertFinite(input.downstreamPressureMpa ?? 0, 'downstreamPressureMpa');
 
-  const dP = Math.max(0, input.sealedPressureMpa - (input.downstreamPressureMpa ?? 0));
-  const pSp = input.springPressureMpa ?? 0.18;
-  const k = input.pressureDropFactorK ?? 0.5;
+  const dP = Math.max(0, input.sealedPressureMpa - pDown);
+  const pSp = assertNonNegative(input.springPressureMpa ?? 0.18, 'springPressureMpa');
+  const k = assertFiniteRange(input.pressureDropFactorK ?? 0.5, 'pressureDropFactorK', 0, 1);
   const mu = input.frictionCoeff ?? 0.06;
   const allowPv = input.allowablePvMpaMs ?? 17.5;
   const muFluid = input.fluidViscosityPaS ?? 1e-3;
-  const hM = (input.filmThicknessUm ?? 0.5) * 1e-6;
+  const filmThicknessUm = input.filmThicknessUm ?? 0.5;
   const rho = input.fluidDensityKgM3 ?? 998;
   const cp = input.fluidSpecificHeatJKgK ?? 4184;
   const maxFlushDt = input.maxFlushDeltaTC ?? 10;
 
-  if (pSp < 0 || k < 0 || k > 1 || mu <= 0 || allowPv <= 0 || muFluid <= 0 || hM <= 0) {
-    throw new Error('Invalid seal spring pressure, k factor, friction, PV limit, viscosity, or film thickness.');
-  }
+  assertPositive(mu, 'frictionCoeff');
+  assertPositive(allowPv, 'allowablePvMpaMs');
+  assertPositive(muFluid, 'fluidViscosityPaS');
+  assertPositive(filmThicknessUm, 'filmThicknessUm');
+  assertPositive(rho, 'fluidDensityKgM3');
+  assertPositive(cp, 'fluidSpecificHeatJKgK');
+  assertPositive(maxFlushDt, 'maxFlushDeltaTC');
+  const hM = filmThicknessUm * 1e-6;
 
   const faceAreaMm2 = (Math.PI / 4) * (Do * Do - Di * Di);
   const balanceRatioB = (Do * Do - Db * Db) / (Do * Do - Di * Di);

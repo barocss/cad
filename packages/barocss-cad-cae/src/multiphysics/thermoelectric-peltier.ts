@@ -1,3 +1,5 @@
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 /**
  * Wave 29 Item 3 (#2431): Thermoelectric Cooler (Peltier TEC) & Coupled Heatsink Solver.
  *
@@ -89,6 +91,7 @@ export interface CoupledTecHeatsinkResult {
 }
 
 export function extractTecParameters(spec: TecDatasheetSpec): TecModuleParameters {
+  assertAllFiniteFields(spec, 'extractTecParameters');
   if (spec.iMaxA <= 0 || spec.vMaxV <= 0 || spec.deltaTMaxK <= 0) {
     throw new Error('iMaxA, vMaxV, and deltaTMaxK must be positive');
   }
@@ -117,6 +120,7 @@ export function extractTecParameters(spec: TecDatasheetSpec): TecModuleParameter
 }
 
 export function evaluateTecOperatingPoint(input: TecOperatingInput): TecOperatingResult {
+  assertAllFiniteFields(input, 'evaluateTecOperatingPoint');
   const { params, currentA } = input;
   if (currentA < 0) throw new Error('currentA must be >= 0');
 
@@ -166,6 +170,7 @@ export function evaluateTecOperatingPoint(input: TecOperatingInput): TecOperatin
 }
 
 export function solveCoupledTecHeatsink(input: CoupledTecHeatsinkInput): CoupledTecHeatsinkResult {
+  assertAllFiniteFields(input, 'solveCoupledTecHeatsink');
   const { params, currentA, coldSideLoadW, ambientTempC, heatsinkResistanceKPerW } = input;
   if (currentA < 0) throw new Error('currentA must be >= 0');
   if (coldSideLoadW < 0) throw new Error('coldSideLoadW must be >= 0');

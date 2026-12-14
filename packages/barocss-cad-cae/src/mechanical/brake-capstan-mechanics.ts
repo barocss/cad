@@ -1,5 +1,7 @@
 // #2376 Wave 20 Item 3: Euler-Eytelwein Band Brake / Capstan & Shigley Ch. 16 Internal Drum Brake
 
+import { assertAllFiniteFields } from '../internal/validation.js';
+
 const DEG_TO_RAD = Math.PI / 180;
 
 export interface BandBrakeCapstanInput {
@@ -82,6 +84,7 @@ export interface InternalDrumBrakeResult {
 export function analyzeBandBrakeCapstan(
   input: BandBrakeCapstanInput,
 ): BandBrakeCapstanResult {
+  assertAllFiniteFields(input, 'analyzeBandBrakeCapstan');
   if (input.drumRadiusM <= 0 || input.bandWidthM <= 0) {
     throw new Error('drumRadiusM and bandWidthM must be positive.');
   }
@@ -154,6 +157,7 @@ export function analyzeBandBrakeCapstan(
 export function analyzeInternalDrumBrake(
   input: InternalDrumBrakeInput,
 ): InternalDrumBrakeResult {
+  assertAllFiniteFields(input, 'analyzeInternalDrumBrake');
   const {
     drumRadiusM: r,
     shoeWidthM: b,

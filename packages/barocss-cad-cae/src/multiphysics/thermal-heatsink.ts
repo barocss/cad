@@ -1,7 +1,11 @@
 // Wave 10 Item 4 (#2304): Steady-State Thermal Resistance Network Solver &
 // Extruded Plate-Fin / Pin-Fin Heat-Sink Convection & Fin-Count Optimizer.
 //
-// Benchmarks ANSYS Icepak, SolidWorks Flow Simulation & Incropera/DeWitt Heat Transfer
+// Benchmarks Incropera/DeWitt Heat Transfer & Bar-Cohen/Rohsenow fin-array correlations.
+
+import { assertAllFiniteFields, assertIntegerRange, assertOwnKey } from '../internal/validation.js';
+
+const MAX_HEATSINK_FINS = 2_000;
 // (Elenbaas / Bar-Cohen-Rohsenow natural convection, Teertstra forced convection, Zukauskas pin-fin).
 
 export interface ThermalNetworkNodeSpec {
@@ -107,6 +111,7 @@ function solveDenseLinear(A: Float64Array, b: Float64Array, n: number): Float64A
  * Solves an arbitrary steady-state multi-node thermal resistance network (G * T = Q).
  */
 export function solveThermalResistanceNetwork(spec: ThermalNetworkSpec): ThermalNetworkResult {
+  assertAllFiniteFields(spec, 'solveThermalResistanceNetwork');
   const n = spec.nodes.length;
   if (n === 0) throw new Error('ThermalNetworkSpec requires at least one node.');
 
@@ -336,7 +341,7 @@ export interface HeatSinkFinOptimizationResult {
 
 function resolveHeatSinkMaterial(m?: HeatSinkMaterialId | HeatSinkMaterialSpec): HeatSinkMaterialSpec {
   if (!m) return HEATSINK_MATERIALS['aluminum-6063'];
-  return typeof m === 'string' ? HEATSINK_MATERIALS[m] : m;
+  return typeof m === 'string' ? assertOwnKey(HEATSINK_MATERIALS, m, 'material') : m;
 }
 
 /**
@@ -365,6 +370,7 @@ function airPropertiesAt(tempC: number): {
  * air convection, computing Nusselt number, fin efficiency, R_theta_SA, temperatures, and mass.
  */
 export function analyzeHeatSinkFinArray(spec: HeatSinkFinArraySpec): HeatSinkFinArrayResult {
+  assertAllFiniteFields(spec, 'analyzeHeatSinkFinArray');
   const W = spec.baseWidthMM * 1e-3;
   const L = spec.baseLengthMM * 1e-3;
   const tb = spec.baseThicknessMM * 1e-3;
@@ -505,11 +511,14 @@ export function optimizeHeatSinkFinCount(
     readonly minFinGapMM?: number;
   } = {},
 ): HeatSinkFinOptimizationResult {
+  assertAllFiniteFields(spec, 'optimizeHeatSinkFinCount.spec');
+  assertAllFiniteFields(options, 'optimizeHeatSinkFinCount.options');
   const tf = spec.finThicknessMM ?? 1.5;
   const minGap = Math.max(0.5, options.minFinGapMM ?? 1.5);
   const maxGeomFins = Math.floor((spec.baseWidthMM + minGap) / (tf + minGap));
-  const lo = Math.max(2, options.minFins ?? 3);
-  const hi = Math.max(lo, Math.min(options.maxFins ?? maxGeomFins, maxGeomFins));
+  const lo = Math.max(2, Math.round(options.minFins ?? 3));
+  const hi = Math.max(lo, Math.min(Math.round(options.maxFins ?? maxGeomFins), maxGeomFins));
+  assertIntegerRange(hi, 'maxFins', 2, MAX_HEATSINK_FINS);
 
   const sweep: Array<{
     readonly finCount: number;

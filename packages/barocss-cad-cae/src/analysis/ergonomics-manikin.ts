@@ -18,6 +18,7 @@ import {
   type Vec3,
   type Aabb3,
 } from '@barocss/cad';
+import { assertOwnKey } from '../internal/validation.js';
 
 export type ErgoVec3 = Vec3;
 
@@ -270,7 +271,7 @@ export const MANIKIN_JOINT_ROM_LIMITS: ManikinJointRomLimits = {
 };
 
 export function getManikinAnthropometry(percentile: ManikinPercentile): ManikinAnthropometry {
-  return ANTHROPOMETRY[percentile];
+  return assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
 }
 
 // 3D vector, AABB, segment, ray & basis helpers imported from ../core/vec3.js
@@ -289,7 +290,7 @@ export function evaluateManikinServiceability(
   gazeForwardDir: ErgoVec3,
   target: { readonly id: string; readonly positionMM: ErgoVec3; readonly accessApertureMM: number },
 ): ServiceabilityCheckResult {
-  const anth = ANTHROPOMETRY[percentile];
+  const anth = assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
   const shoulder: ErgoVec3 = [manikinOriginMM[0], manikinOriginMM[1], manikinOriginMM[2] + anth.shoulderHeightMM];
   const eye: ErgoVec3 = [manikinOriginMM[0], manikinOriginMM[1], manikinOriginMM[2] + anth.eyeHeightMM];
 
@@ -347,7 +348,7 @@ export function solveManikinArmIk(
   } = {},
 ): ManikinArmIkResult {
   const t0 = performance.now();
-  const anth = ANTHROPOMETRY[percentile];
+  const anth = assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
   const arm = options.arm ?? 'right';
   const allowTrunkLean = options.allowTrunkLean ?? true;
   const maxTrunkDeg = clamp(options.maxTrunkFlexionDeg ?? 35, 0, MANIKIN_JOINT_ROM_LIMITS.trunkFlexionDeg[1]);
@@ -812,7 +813,7 @@ export function computeManikinReachEnvelope(
   azimuthSteps = 12,
   elevationSteps = 7,
 ): ReachEnvelopeShell {
-  const anth = ANTHROPOMETRY[percentile];
+  const anth = assertOwnKey(ANTHROPOMETRY, percentile, 'percentile');
   const shoulderOriginMM: ErgoVec3 = [
     manikinOriginMM[0] + anth.acromionHalfWidthMM,
     manikinOriginMM[1],
