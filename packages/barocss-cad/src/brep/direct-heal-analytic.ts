@@ -1,7 +1,12 @@
 // Generalized Analytic-Extension Delete-Face & Heal Engine (#3597).
 // Pure Layer 0 (`brep/`) module: zero upward imports into `features/`, `blend/`, `part/`, or `io/`.
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from './analytic-boolean.js';
-import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
+import {
+  planeDescriptorFromBilinear,
+  pointOnAnalyticSurfaceDist,
+  sameAnalyticCarrier,
+} from './analytic-descriptor.js';
+import { countFullyDeletedShells } from './solid-shell-classify.js';
 import {
   BrepError,
   buildBrep,
@@ -496,44 +501,13 @@ export function faceSampleMatchesOnCandidate(
   for (const cf of candidate.faces) {
     const cfg = faceGeometry(cf);
     if (cfg?.kind === 'plane') continue;
-    if (origAna && cf.analytic && origAna.kind !== cf.analytic.kind) continue;
-    if (origAna?.kind === 'sphere' && cf.analytic?.kind === 'sphere') {
-      if (Math.abs(origAna.radius - cf.analytic.radius) > surfTol) continue;
-      if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
-      if (Math.abs(len(sub(sample, cf.analytic.center)) - cf.analytic.radius) > surfTol) continue;
-      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
-      continue;
-    }
-    if (origAna?.kind === 'torus' && cf.analytic?.kind === 'torus') {
-      if (Math.abs(dot(unit(origAna.axis), unit(cf.analytic.axis))) < 1 - 1e-4) continue;
-      if (Math.abs(origAna.majorRadius - cf.analytic.majorRadius) > surfTol) continue;
-      if (Math.abs(origAna.minorRadius - cf.analytic.minorRadius) > surfTol) continue;
-      if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
-      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
-      continue;
-    }
-    if (origAna?.kind === 'cone' && cf.analytic?.kind === 'cone') {
-      const origAxis = unit(origAna.axis);
-      const candAxis = unit(cf.analytic.axis);
-      if (dot(origAxis, candAxis) < 1 - 1e-4) continue;
-      if (Math.abs(origAna.halfAngle - cf.analytic.halfAngle) > 1e-3) continue;
-      // Verify coaxiality: perpendicular offset between cone axes must be within surfTol (#3774).
-      const originDiff = sub(cf.analytic.origin, origAna.origin);
-      const axisPerp = sub(originDiff, scale(origAxis, dot(originDiff, origAxis)));
-      if (len(axisPerp) > surfTol) continue;
-      // Verify identical cone carrier (normal distance between coaxial cones at origAna.origin <= surfTol).
-      const hAtOrig = dot(sub(origAna.origin, cf.analytic.origin), candAxis);
-      const candRadAtOrig = cf.analytic.radius + hAtOrig * Math.tan(cf.analytic.halfAngle);
-      const coneShiftNormal = Math.abs(candRadAtOrig - origAna.radius) * Math.cos(origAna.halfAngle);
-      if (coneShiftNormal > surfTol) continue;
-      // Verify sample lies on the valid cone nappe within surfTol and within face control bounds.
-      const sRel = sub(sample, cf.analytic.origin);
-      const sAxial = dot(sRel, candAxis);
-      const sRad = len(sub(sRel, scale(candAxis, sAxial)));
-      const expectedRad = cf.analytic.radius + sAxial * Math.tan(cf.analytic.halfAngle);
-      if (expectedRad < -surfTol) continue;
-      const sampleNormalDist = Math.abs(sRad - expectedRad) * Math.cos(cf.analytic.halfAngle);
-      if (sampleNormalDist <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
+    if (origAna && cf.analytic) {
+      if (origAna.kind !== cf.analytic.kind) continue;
+      if (
+        sameAnalyticCarrier(origAna, cf.analytic, surfTol)
+        && pointOnAnalyticSurfaceDist(cf.analytic, sample) <= surfTol
+        && pointWithinFaceControlBounds(sample, cf, pad)
+      ) {
         return true;
       }
       continue;
@@ -573,17 +547,12 @@ export function validateHealedCandidate(
   if (!chk.valid) {
     return { ok: false, reason: `healed candidate failed strict B-rep check: ${chk.issues[0] ?? 'invalid'}` };
   }
-  let fullyDeletedShellCount = 0;
-  for (const sh of original.shells) {
-    if (sh.faces.length > 0 && sh.faces.every(fid => deleteIds.has(fid))) {
-      fullyDeletedShellCount++;
-    }
-  }
-  const expectedShellCount = original.shells.length - fullyDeletedShellCount;
+  const shellDel = countFullyDeletedShells(original, deleteIds, { allowOuterDeletion: false });
   if (
     candidate.bodies.length !== 1
-    || expectedShellCount < 1
-    || candidate.shells.length !== expectedShellCount
+    || shellDel.deletesOuterShell
+    || shellDel.expectedShellCount < 1
+    || candidate.shells.length !== shellDel.expectedShellCount
     || !candidate.shells.every(s => s.closed)
   ) {
     return { ok: false, reason: 'healed candidate did not preserve closed solid body shell structure' };
@@ -668,20 +637,15 @@ export function tryHealByAnalyticExtension(
     };
   }
 
-  // ---- Strategy 3v: Full inner void-shell removal on multi-shell hollow solids (#3774) ----
+  // ---- Strategy 3v: Full inner void-shell removal on multi-shell hollow solids (#3774, #3775) ----
   if (brep.bodies.length === 1 && brep.shells.length >= 2) {
-    const deletedShellIds = new Set<string>();
-    let facesInDeletedShells = 0;
-    for (const sh of brep.shells) {
-      if (sh.faces.length > 0 && sh.faces.every(fid => deleteIds.has(fid))) {
-        deletedShellIds.add(sh.id);
-        facesInDeletedShells += sh.faces.length;
-      }
-    }
+    const shellDel = countFullyDeletedShells(brep, deleteIds, { allowOuterDeletion: false });
+    const deletedShellIds = new Set(shellDel.fullyDeletedVoidShellIds);
     if (
-      deletedShellIds.size > 0
+      !shellDel.deletesOuterShell
+      && deletedShellIds.size > 0
       && deletedShellIds.size < brep.shells.length
-      && facesInDeletedShells === deleteIds.size
+      && shellDel.facesInDeletedShells === deleteIds.size
     ) {
       attemptedStrategies.push('void-shell-removal');
       const survivingShells = brep.shells.filter(sh => !deletedShellIds.has(sh.id));

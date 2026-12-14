@@ -340,32 +340,79 @@ function sampleMaxCurvature(surface: Surface, offsetSign: 1 | -1 | 0): number {
   return maxK;
 }
 
-function classifyZeroOffsetSurface(
+export type SurfaceCurvatureClassification =
+  | {
+      readonly surfaceKind: 'plane';
+      readonly plane: { readonly normal: Point };
+      readonly minCurvatureRadiusMM: number;
+    }
+  | {
+      readonly surfaceKind: 'cylinder';
+      readonly cylinder: { readonly origin: Point; readonly axis: Point; readonly radius: number; readonly sense: 1 | -1 };
+      readonly minCurvatureRadiusMM: number;
+    }
+  | {
+      readonly surfaceKind: 'sphere';
+      readonly sphere: { readonly center: Point; readonly radius: number; readonly sense: 1 | -1 };
+      readonly minCurvatureRadiusMM: number;
+    }
+  | {
+      readonly surfaceKind: 'torus';
+      readonly torus: {
+        readonly center: Point;
+        readonly axis: Point;
+        readonly majorRadius: number;
+        readonly minorRadius: number;
+        readonly sense: 1 | -1;
+      };
+      readonly minCurvatureRadiusMM: number;
+    }
+  | {
+      readonly surfaceKind: 'nurbs';
+      readonly maxCurvature: number;
+      readonly minCurvatureRadiusMM: number;
+    };
+
+/**
+ * Single-Source-of-Truth surface kind & minimum curvature radius classifier shared by both
+ * the zero-offset identity path (`offsetSign = 0`, unsigned `|κ|_max`) and directional offset paths
+ * (`offsetSign = ±1`, folding curvature toward the offset direction) (#3770, #3775).
+ */
+export function classifySurfaceAndCurvature(
   surface: Surface,
-  samples: readonly { u: number; v: number; p: Point; n: Point }[],
-): { readonly surfaceKind: OffsetSurfaceKind; readonly minCurvatureRadiusMM: number } {
-  if (detectPlane(surface, samples)) {
-    return { surfaceKind: 'plane', minCurvatureRadiusMM: Infinity };
+  offsetSign: 1 | -1 | 0 = 0,
+  precomputedSamples?: readonly { u: number; v: number; p: Point; n: Point }[],
+): SurfaceCurvatureClassification {
+  const samples = precomputedSamples ?? sampleInteriorUV(surface, 9);
+  const pl = detectPlane(surface, samples);
+  if (pl) {
+    return { surfaceKind: 'plane', plane: pl, minCurvatureRadiusMM: Infinity };
   }
   const cyl = detectCylinder(samples);
   if (cyl) {
-    return { surfaceKind: 'cylinder', minCurvatureRadiusMM: cyl.radius };
+    const minCurvatureRadiusMM =
+      offsetSign === 0 ? cyl.radius : (cyl.sense * offsetSign < 0 ? cyl.radius : Infinity);
+    return { surfaceKind: 'cylinder', cylinder: cyl, minCurvatureRadiusMM };
   }
   const sph = detectSphere(samples);
   if (sph) {
-    return { surfaceKind: 'sphere', minCurvatureRadiusMM: sph.radius };
+    const minCurvatureRadiusMM =
+      offsetSign === 0 ? sph.radius : (sph.sense * offsetSign < 0 ? sph.radius : Infinity);
+    return { surfaceKind: 'sphere', sphere: sph, minCurvatureRadiusMM };
   }
   const tor = detectTorus(surface, samples);
   if (tor) {
-    return {
-      surfaceKind: 'torus',
-      minCurvatureRadiusMM: Math.min(tor.minorRadius, tor.majorRadius - tor.minorRadius),
-    };
+    const minCurvatureRadiusMM =
+      offsetSign === 0
+        ? Math.min(tor.minorRadius, tor.majorRadius - tor.minorRadius)
+        : (tor.sense * offsetSign < 0 ? tor.minorRadius : tor.majorRadius - tor.minorRadius);
+    return { surfaceKind: 'torus', torus: tor, minCurvatureRadiusMM };
   }
-  const maxAbsK = sampleMaxCurvature(surface, 0);
+  const maxCurvature = sampleMaxCurvature(surface, offsetSign);
   return {
     surfaceKind: 'nurbs',
-    minCurvatureRadiusMM: maxAbsK > 1e-12 ? 1 / maxAbsK : Infinity,
+    maxCurvature,
+    minCurvatureRadiusMM: maxCurvature > 1e-12 ? 1 / maxCurvature : Infinity,
   };
 }
 
@@ -389,9 +436,10 @@ export function offsetSurface(
   }
   const id = options.id ?? `${surface.id}_offset`;
   const samples = sampleInteriorUV(surface, 9);
+  const offsetSign: 1 | -1 | 0 = Math.abs(offsetMM) === 0 ? 0 : (offsetMM > 0 ? 1 : -1);
+  const classified = classifySurfaceAndCurvature(surface, offsetSign, samples);
 
-  if (Math.abs(offsetMM) === 0) {
-    const { surfaceKind, minCurvatureRadiusMM } = classifyZeroOffsetSurface(surface, samples);
+  if (offsetSign === 0) {
     return {
       surface: {
         ...surface,
@@ -404,14 +452,14 @@ export function offsetSurface(
       offsetMM: 0,
       deviationMM: 0,
       exact: true,
-      surfaceKind,
-      minCurvatureRadiusMM,
+      surfaceKind: classified.surfaceKind,
+      minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
     };
   }
 
   // 1. Exact Plane
-  const pl = detectPlane(surface, samples);
-  if (pl) {
+  if (classified.surfaceKind === 'plane') {
+    const pl = classified.plane;
     const shift = scale(pl.normal, offsetMM);
     const controlPoints = surface.controlPoints.map(row => row.map(p => add(p, shift)));
     return {
@@ -427,15 +475,14 @@ export function offsetSurface(
       deviationMM: 0,
       exact: true,
       surfaceKind: 'plane',
-      minCurvatureRadiusMM: Infinity,
+      minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
     };
   }
 
   // 2. Exact Cylinder
-  const cyl = detectCylinder(surface ? samples : []);
-  if (cyl) {
+  if (classified.surfaceKind === 'cylinder') {
+    const cyl = classified.cylinder;
     const newRadius = cyl.radius + cyl.sense * offsetMM;
-    const minCurvatureRadiusMM = cyl.sense * offsetMM < 0 ? cyl.radius : Infinity;
     if (newRadius <= 1e-9) {
       failOffset(
         'OFFSET_FOLDS',
@@ -463,15 +510,14 @@ export function offsetSurface(
       deviationMM: 0,
       exact: true,
       surfaceKind: 'cylinder',
-      minCurvatureRadiusMM,
+      minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
     };
   }
 
   // 3. Exact Sphere
-  const sph = detectSphere(samples);
-  if (sph) {
+  if (classified.surfaceKind === 'sphere') {
+    const sph = classified.sphere;
     const newRadius = sph.radius + sph.sense * offsetMM;
-    const minCurvatureRadiusMM = sph.sense * offsetMM < 0 ? sph.radius : Infinity;
     if (newRadius <= 1e-9) {
       failOffset(
         'OFFSET_FOLDS',
@@ -495,15 +541,14 @@ export function offsetSurface(
       deviationMM: 0,
       exact: true,
       surfaceKind: 'sphere',
-      minCurvatureRadiusMM,
+      minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
     };
   }
 
   // 4. Exact Torus
-  const tor = detectTorus(surface, samples);
-  if (tor) {
+  if (classified.surfaceKind === 'torus') {
+    const tor = classified.torus;
     const newMinor = tor.minorRadius + tor.sense * offsetMM;
-    const minCurvatureRadiusMM = tor.sense * offsetMM < 0 ? tor.minorRadius : tor.majorRadius - tor.minorRadius;
     if (newMinor <= 1e-9 || newMinor >= tor.majorRadius - 1e-9) {
       failOffset(
         'OFFSET_FOLDS',
@@ -550,15 +595,17 @@ export function offsetSurface(
         deviationMM: 0,
         exact: true,
         surfaceKind: 'torus',
-        minCurvatureRadiusMM,
+        minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
       };
     }
   }
 
-  // 5. General Freeform NURBS patch: strict curvature fold check + certified fitted approximation
+  // 5. General Freeform NURBS patch (or torus fallback): strict curvature fold check + certified fitted approximation
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  const offsetSign: 1 | -1 = offsetMM > 0 ? 1 : -1;
-  const maxDirectionalK = sampleMaxCurvature(surface, offsetSign);
+  const maxDirectionalK =
+    classified.surfaceKind === 'nurbs'
+      ? classified.maxCurvature
+      : sampleMaxCurvature(surface, offsetSign);
   const minCurvatureRadiusMM = maxDirectionalK > 1e-12 ? 1 / maxDirectionalK : Infinity;
   const foldLimit = minCurvatureRadiusMM - (options.foldMarginMM ?? 0);
   if (Math.abs(offsetMM) >= foldLimit) {

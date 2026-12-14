@@ -20,6 +20,7 @@
 // operation's rule, split at shared vertices and stitched into shells; negative shells are cavities.
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
 import { revolutionOf, profileCrossings, patchMargin, patchMarginXYZ, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
+import { resolveCollapseTolerance } from '../core/kernel-ssot-utils.js';
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, mergeBreps, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
@@ -575,7 +576,7 @@ function curve3Of(f: { surf: Surf }, g: CurveSegment2, tol = 1e-6): Curve3 {
   const minor = Math.min(du, dv);
   // Any oblique/helical cylinder (U, V) line segment whose minor delta exceeds modeling tolerance stays
   // an exact parametric helix on the cylinder wall instead of collapsing to a constant-Z arc or constant-U line.
-  const collapseTol = Math.max(tol, 1e-9 * s.r);
+  const collapseTol = resolveCollapseTolerance(tol, s.r, 1e-9);
   if (minor > collapseTol) {
     const seg = g;
     return { kind: 'param', at: x => to3(f, segAtAny(seg, x)), t0: 0, t1: 1 };

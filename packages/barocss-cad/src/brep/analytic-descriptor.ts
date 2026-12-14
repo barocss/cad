@@ -320,3 +320,141 @@ export function analyticOfFace(
 ): AnalyticSurfaceDescriptor | null {
   return face.analytic ?? null;
 }
+
+/**
+ * Exact non-negative Euclidean distance (mm) from 3D point `pt` to an analytic surface carrier
+ * across all 5 analytic surface families (`plane | cylinder | cone | sphere | torus`).
+ *
+ * For a single-nappe cone (`radius >= 0` at `origin`, increasing along `+axis`), projects `(r, zFromApex)`
+ * onto the positive generator ray `(sin α, cos α)`: points with generator parameter `s <= 0` return
+ * exact Euclidean distance to the apex, while `s > 0` returns perpendicular distance to the generator —
+ * yielding a C¹-continuous exact distance field to the positive nappe everywhere in R³ while staying
+ * strictly positive on the opposite nappe.
+ */
+export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: Point): number {
+  if (!finitePoint(pt)) return Infinity;
+  switch (desc.kind) {
+    case 'plane': {
+      const n = safeUnit(desc.normal);
+      if (!n) return Infinity;
+      return Math.abs(dot(sub(pt, desc.origin), n));
+    }
+    case 'cylinder': {
+      const a = safeUnit(desc.axis);
+      if (!a || !(desc.radius > 0)) return Infinity;
+      const rel = sub(pt, desc.origin);
+      const perp = sub(rel, scale(a, dot(rel, a)));
+      return Math.abs(len(perp) - desc.radius);
+    }
+    case 'cone': {
+      const a = safeUnit(desc.axis);
+      if (!a || !(desc.radius >= 0) || !(desc.halfAngle > 0 && desc.halfAngle < Math.PI / 2)) return Infinity;
+      const tanA = Math.tan(desc.halfAngle);
+      const cosA = Math.cos(desc.halfAngle);
+      const sinA = Math.sin(desc.halfAngle);
+      const rel = sub(pt, desc.origin);
+      const axial = dot(rel, a);
+      const radial = len(sub(rel, scale(a, axial)));
+      const zFromApex = axial + desc.radius / tanA;
+      const s = zFromApex * cosA + radial * sinA;
+      return s <= 0 ? Math.hypot(zFromApex, radial) : Math.abs(radial * cosA - zFromApex * sinA);
+    }
+    case 'sphere': {
+      if (!(desc.radius > 0)) return Infinity;
+      return Math.abs(len(sub(pt, desc.center)) - desc.radius);
+    }
+    case 'torus': {
+      const a = safeUnit(desc.axis);
+      if (!a || !(desc.majorRadius > 0) || !(desc.minorRadius > 0)) return Infinity;
+      const rel = sub(pt, desc.center);
+      const axial = dot(rel, a);
+      const radial = len(sub(rel, scale(a, axial)));
+      return Math.abs(Math.hypot(radial - desc.majorRadius, axial) - desc.minorRadius);
+    }
+  }
+}
+
+export interface SameAnalyticCarrierOptions {
+  /** Angular cosine tolerance `1 - |dot|` for plane normals and quadric/torus axes (default `1e-4`). */
+  readonly angleTol?: number;
+  /** Cone half-angle tolerance in radians (default `1e-3`). */
+  readonly halfAngleTol?: number;
+  /** Require same normal/outward orientation sense (default `false` for unsigned carrier equivalence). */
+  readonly checkOrientation?: boolean;
+}
+
+/**
+ * Single-Source-of-Truth analytic surface carrier equivalence across all 5 analytic families
+ * (`plane | cylinder | cone | sphere | torus`), verifying coaxiality, radius/half-angle parity,
+ * and normal carrier shift within `tol` mm.
+ */
+export function sameAnalyticCarrier(
+  a: AnalyticSurfaceDescriptor,
+  b: AnalyticSurfaceDescriptor,
+  tol: number,
+  options: SameAnalyticCarrierOptions = {},
+): boolean {
+  if (a.kind !== b.kind) return false;
+  if (!(Number.isFinite(tol) && tol >= 0)) return false;
+  const angleTol = options.angleTol ?? 1e-4;
+  const halfAngleTol = options.halfAngleTol ?? 1e-3;
+  const checkOrientation = options.checkOrientation === true;
+
+  switch (a.kind) {
+    case 'plane': {
+      const pb = b as AnalyticPlaneDescriptor;
+      const nA = safeUnit(a.normal);
+      const nB = safeUnit(pb.normal);
+      if (!nA || !nB) return false;
+      const d = dot(nA, nB);
+      if (checkOrientation ? d < 1 - angleTol : Math.abs(d) < 1 - angleTol) return false;
+      return Math.abs(dot(sub(pb.origin, a.origin), nA)) <= tol;
+    }
+    case 'cylinder': {
+      const cb = b as AnalyticCylinderDescriptor;
+      if (checkOrientation && a.outward !== cb.outward) return false;
+      const axA = safeUnit(a.axis);
+      const axB = safeUnit(cb.axis);
+      if (!axA || !axB) return false;
+      if (Math.abs(dot(axA, axB)) < 1 - angleTol) return false;
+      if (Math.abs(a.radius - cb.radius) > tol) return false;
+      const diff = sub(cb.origin, a.origin);
+      const perp = sub(diff, scale(axA, dot(diff, axA)));
+      return len(perp) <= tol;
+    }
+    case 'cone': {
+      const kb = b as AnalyticConeDescriptor;
+      if (checkOrientation && a.outward !== kb.outward) return false;
+      const axA = safeUnit(a.axis);
+      const axB = safeUnit(kb.axis);
+      if (!axA || !axB) return false;
+      // Cone descriptor axis always points in the direction of increasing radius.
+      if (dot(axA, axB) < 1 - angleTol) return false;
+      if (Math.abs(a.halfAngle - kb.halfAngle) > halfAngleTol) return false;
+      const originDiff = sub(kb.origin, a.origin);
+      const axisPerp = sub(originDiff, scale(axA, dot(originDiff, axA)));
+      if (len(axisPerp) > tol) return false;
+      const hAtA = dot(sub(a.origin, kb.origin), axB);
+      const candRadAtA = kb.radius + hAtA * Math.tan(kb.halfAngle);
+      const normalShift = Math.abs(candRadAtA - a.radius) * Math.cos(a.halfAngle);
+      return normalShift <= tol;
+    }
+    case 'sphere': {
+      const sb = b as AnalyticSphereDescriptor;
+      if (checkOrientation && a.outward !== sb.outward) return false;
+      if (Math.abs(a.radius - sb.radius) > tol) return false;
+      return len(sub(a.center, sb.center)) <= tol;
+    }
+    case 'torus': {
+      const tb = b as AnalyticTorusDescriptor;
+      if (checkOrientation && a.outward !== tb.outward) return false;
+      const axA = safeUnit(a.axis);
+      const axB = safeUnit(tb.axis);
+      if (!axA || !axB) return false;
+      if (Math.abs(dot(axA, axB)) < 1 - angleTol) return false;
+      if (Math.abs(a.majorRadius - tb.majorRadius) > tol) return false;
+      if (Math.abs(a.minorRadius - tb.minorRadius) > tol) return false;
+      return len(sub(a.center, tb.center)) <= tol;
+    }
+  }
+}

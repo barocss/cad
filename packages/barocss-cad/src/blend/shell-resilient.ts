@@ -10,6 +10,7 @@ import { brepMassProperties } from '../brep/solid-mass.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
+import { classifyUvLoopOrientation } from '../core/kernel-ssot-utils.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
@@ -304,24 +305,7 @@ export function detectLoopInversion(
   loopKind: 'outer' | 'inner' = 'outer',
   faceSense: 'forward' | 'reversed' = 'forward',
 ): boolean {
-  if (uvPts.length < 3) return true;
-  const u0 = uvPts[0][0];
-  const v0 = uvPts[0][1];
-  if (!Number.isFinite(u0) || !Number.isFinite(v0)) return true;
-  let twiceArea = 0;
-  for (let i = 0; i < uvPts.length; i++) {
-    const a = uvPts[i];
-    const b = uvPts[(i + 1) % uvPts.length];
-    if (
-      !Number.isFinite(a[0]) || !Number.isFinite(a[1])
-      || !Number.isFinite(b[0]) || !Number.isFinite(b[1])
-    ) {
-      return true;
-    }
-    twiceArea += (a[0] - u0) * (b[1] - v0) - (b[0] - u0) * (a[1] - v0);
-  }
-  const expectedSign = (loopKind === 'inner' ? -1 : 1) * (faceSense === 'reversed' ? -1 : 1);
-  return twiceArea * expectedSign < 1e-12;
+  return classifyUvLoopOrientation(uvPts, loopKind, faceSense, 1e-12).orientation !== 'valid';
 }
 
 export interface BrepTrimLoopInversion {
