@@ -391,6 +391,7 @@ export class PathTraceSession {
       const wgX = Math.ceil(this.width / 8), wgY = Math.ceil(this.height / 8);
       const row = Math.ceil(this.width * 4 / 256) * 256;
       const read = this.device.createBuffer({ size: row * this.height, usage: BufferUsage.COPY_DST | BufferUsage.MAP_READ, label: 'trace PNG readback' });
+      let mapped = false;
       try {
         const enc = this.device.createCommandEncoder();
         if (denoise) {
@@ -403,11 +404,18 @@ export class PathTraceSession {
         const pass = enc.beginComputePass({ label: 'trace denoise and output' });
         pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, denoise ? this.displayDenoisedGroup : this.displayGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
         enc.copyTextureToBuffer({ texture: this.target }, { buffer: read, bytesPerRow: row }, [this.width, this.height]); this.device.queue.submit([enc.finish()]);
-        await read.mapAsync(MapMode.READ); this.alive();
+        await read.mapAsync(MapMode.READ);
+        mapped = true;
+        this.alive();
         const src = new Uint8Array(read.getMappedRange()), data = new Uint8Array(this.width * this.height * 4);
         for (let y = 0; y < this.height; y++) data.set(src.subarray(y * row, y * row + this.width * 4), y * this.width * 4);
-        read.unmap(); return { width: this.width, height: this.height, samples, data };
-      } finally { read.destroy(); }
+        return { width: this.width, height: this.height, samples, data };
+      } finally {
+        if (mapped) {
+          try { read.unmap(); } catch { /* Best-effort unmap so original error is never masked. */ }
+        }
+        try { read.destroy(); } catch { /* Best-effort destroy so original error is never masked. */ }
+      }
     });
   }
   /** Direct GPU canvas blit pipelining: runs denoise/display compute passes and blits directly to a swapchain/texture view without CPU readback (#1547). */
@@ -468,9 +476,19 @@ export class PathTraceSession {
     });
   }
   dispose(): void {
-    if (this.dead) return; this.dead = true; this.stop();
-    for (const b of this.buffers) b.destroy(); this.buffers.length = 0;
-    this.blitPipelines.clear(); this.blitGroup = null;
-    this.atlas?.destroy(); this.dataAtlas?.destroy(); this.target?.destroy(); this.removed(this);
+    if (this.dead) return;
+    this.dead = true;
+    try { this.stop(); } catch { /* Best-effort stop. */ }
+    const buffers = this.buffers.splice(0);
+    for (const b of buffers) {
+      try { b.destroy(); } catch { /* Best-effort cleanup so sibling GPU resources are still released. */ }
+    }
+    this.blitPipelines.clear();
+    this.blitGroup = null;
+    for (const tex of [this.atlas, this.dataAtlas, this.target]) {
+      if (!tex) continue;
+      try { tex.destroy(); } catch { /* Best-effort cleanup. */ }
+    }
+    try { this.removed(this); } catch { /* Best-effort removal callback. */ }
   }
 }
