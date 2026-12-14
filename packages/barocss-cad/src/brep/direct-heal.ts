@@ -17,6 +17,7 @@ import {
   type BrepVertex,
 } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
+import { buildHealRefusalError, tryHealByAnalyticExtension } from './direct-heal-analytic.js';
 import { brepMassProperties } from './solid-mass.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -1297,7 +1298,16 @@ export function deleteFacesAndHeal(
   options: DeleteFaceHealOptions = {},
 ): DirectModelingResult {
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.shells.length !== 1 || !brep.shells[0].closed) {
-    throw new BrepError('GEOMETRY', 'CAPABILITY: deleteFacesAndHeal requires a single closed solid body');
+    throw buildHealRefusalError({
+      diagnosticCode: 'HEAL_NON_SOLID_BODY',
+      reasonCategory: 'non-solid-body',
+      reason: 'deleteFacesAndHeal requires a single closed solid body',
+      recoveryHint: 'Stitch or solidify open surface bodies before applying Delete Face & Heal.',
+      removedFaceNames: [...faceNames],
+      neighborFaceNames: [],
+      survivingFaceCount: brep.faces.length,
+      attemptedStrategies: [],
+    });
   }
   if (faceNames.length === 0) {
     throw new BrepError('INPUT', 'SELECTION: select at least one face to delete');
@@ -1309,8 +1319,10 @@ export function deleteFacesAndHeal(
   const opId = options.id ?? 'direct_heal';
   const volBefore = safeVolume(brep);
   const removedNames = [...deleteIds].map(id => idx.faceById.get(id)!.name ?? id);
+  const attemptedStrategies: string[] = [];
 
-  // Strategy 1: Inner-loop removal (through-hole, blind-hole, pocket, boss)
+  // Strategy 1 (fast path): Inner-loop removal (through-hole, blind-hole, pocket, boss)
+  attemptedStrategies.push('inner-loop-removal');
   const healedInner = tryHealByInnerLoopRemoval(brep, deleteIds, idx, opId);
   if (healedInner) {
     const volAfter = safeVolume(healedInner);
@@ -1326,7 +1338,8 @@ export function deleteFacesAndHeal(
     };
   }
 
-  // Strategy 2: Edge unblend / unchamfer (single-face G1/chamfer, multi-patch G2 NURBS strip, or multiple independent blend strips)
+  // Strategy 2 (fast path): Edge unblend / unchamfer (single-face G1/chamfer, multi-patch G2 NURBS strip, or multiple independent blend strips)
+  attemptedStrategies.push('planar-blend-strip-unblend');
   const unblendedSingleStrip = tryUnblendBlendStrip(brep, deleteIds, idx, opId);
   if (unblendedSingleStrip) {
     const volAfter = safeVolume(unblendedSingleStrip);
@@ -1365,6 +1378,7 @@ export function deleteFacesAndHeal(
     }
 
     if (componentNameSets.length > 1) {
+      attemptedStrategies.push('multi-component-strip-unblend');
       let current = brep;
       let allSucceeded = true;
       for (let i = 0; i < componentNameSets.length; i++) {
@@ -1399,8 +1413,54 @@ export function deleteFacesAndHeal(
     }
   }
 
-  throw new BrepError(
-    'GEOMETRY',
-    `CAPABILITY: cannot heal deletion of [${removedNames.join(', ')}] (supported: inner-loop holes/pockets/bosses and planar-bounded edge fillets/chamfers)`,
-  );
+  // Strategy 3 (generalized analytic extension): local half-space plane extension & Boolean healing (#3597)
+  // Covers arbitrary bounded local removals beyond case-gated patterns: corner bevels/truncations,
+  // L-bracket notches, open-side U-slots, protruding side tabs/lugs, curved side grooves, and multi-edge corner blends.
+  const analyticAttempt = tryHealByAnalyticExtension(brep, deleteIds, idx, opId, volBefore, {
+    rebuildBilinearPlaneSurface,
+    affinePcurveOnBilinearPlane,
+    stableFaceName,
+  });
+  attemptedStrategies.push(...analyticAttempt.attemptedStrategies);
+  if (analyticAttempt.brep) {
+    const volAfter = safeVolume(analyticAttempt.brep);
+    return {
+      brep: analyticAttempt.brep,
+      operation: 'delete-face-heal',
+      removedFaceNames: removedNames,
+      modifiedFaceNames: [],
+      volumeBeforeMM3: volBefore,
+      volumeAfterMM3: volAfter,
+      volumeDeltaMM3: volAfter - volBefore,
+      check: checkBrep(analyticAttempt.brep, { strict: true }),
+    };
+  }
+
+  const neighborFaceNames = new Set<string>();
+  for (const fid of deleteIds) {
+    for (const nbId of idx.faceNeighbors.get(fid) ?? []) {
+      if (!deleteIds.has(nbId)) {
+        const nb = idx.faceById.get(nbId);
+        if (nb) neighborFaceNames.add(stableFaceName(nb));
+      }
+    }
+  }
+
+  const hint = analyticAttempt.diagnosticHint ?? {
+    code: 'HEAL_EXTENSION_INVALID_SOLID' as const,
+    category: 'extension-invalid-solid',
+    reason: 'adjacent faces could not be analytically extended to close the deleted opening into a valid manifold solid',
+    recoveryHint: 'Select a bounded local feature (hole, blend, corner bevel, notch, slot, or tab) rather than an unbounded outer wall.',
+  };
+
+  throw buildHealRefusalError({
+    diagnosticCode: hint.code,
+    reasonCategory: hint.category,
+    reason: hint.reason,
+    recoveryHint: hint.recoveryHint,
+    removedFaceNames: removedNames,
+    neighborFaceNames: [...neighborFaceNames].sort(),
+    survivingFaceCount: brep.faces.length - deleteIds.size,
+    attemptedStrategies,
+  });
 }
