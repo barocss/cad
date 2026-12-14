@@ -151,6 +151,13 @@ const CATEGORY_COLORS: Readonly<Record<MoldFaceCategory, string>> = Object.freez
   undercut: '#ef4444',
 });
 
+const WORLD_FRAME: OrthoFrame = Object.freeze({
+  origin: Object.freeze([0, 0, 0] as Point) as Point,
+  e1: Object.freeze([1, 0, 0] as Point) as Point,
+  e2: Object.freeze([0, 1, 0] as Point) as Point,
+  e3: Object.freeze([0, 0, 1] as Point) as Point,
+});
+
 function failInvalid(detail: string): never {
   throw new Error(`[INVALID_INPUT] ${detail}`);
 }
@@ -1408,27 +1415,45 @@ function safeVolume(brep: Brep): number {
   }
 }
 
+function conservativeWorldBounds(brep: Brep): LocalBounds | null {
+  if (brep.vertices.length === 0 && brep.edges.length === 0 && brep.faces.length === 0) {
+    return null;
+  }
+  const base = computeLocalBounds(brep, WORLD_FRAME);
+  let { minU, maxU, minV, maxV, minW, maxW } = base;
+  const expand = (pt: Point): void => {
+    if (pt[0] < minU) minU = pt[0];
+    if (pt[0] > maxU) maxU = pt[0];
+    if (pt[1] < minV) minV = pt[1];
+    if (pt[1] > maxV) maxV = pt[1];
+    if (pt[2] < minW) minW = pt[2];
+    if (pt[2] > maxW) maxW = pt[2];
+  };
+  // Include rational NURBS control points (convex-hull property guarantees zero false negatives on curved B-Reps)
+  for (const edge of brep.edges) {
+    if (edge.curve.degree > 1 || edge.curve.controlPoints.length > 2) {
+      for (const cp of edge.curve.controlPoints) expand(cp);
+    }
+  }
+  for (const face of brep.faces) {
+    const surf = nurbsOf(face, 'mold aabb');
+    if (surf.degreeU > 1 || surf.degreeV > 1) {
+      for (const row of surf.controlPoints) {
+        for (const cp of row) expand(cp);
+      }
+    }
+  }
+  return { minU, maxU, minV, maxV, minW, maxW };
+}
+
 function brepsAabbOverlap(a: Brep, b: Brep): boolean {
-  let aMinX = Infinity, aMinY = Infinity, aMinZ = Infinity;
-  let aMaxX = -Infinity, aMaxY = -Infinity, aMaxZ = -Infinity;
-  for (const v of a.vertices) {
-    const [x, y, z] = v.point;
-    if (x < aMinX) aMinX = x; if (x > aMaxX) aMaxX = x;
-    if (y < aMinY) aMinY = y; if (y > aMaxY) aMaxY = y;
-    if (z < aMinZ) aMinZ = z; if (z > aMaxZ) aMaxZ = z;
-  }
-  let bMinX = Infinity, bMinY = Infinity, bMinZ = Infinity;
-  let bMaxX = -Infinity, bMaxY = -Infinity, bMaxZ = -Infinity;
-  for (const v of b.vertices) {
-    const [x, y, z] = v.point;
-    if (x < bMinX) bMinX = x; if (x > bMaxX) bMaxX = x;
-    if (y < bMinY) bMinY = y; if (y > bMaxY) bMaxY = y;
-    if (z < bMinZ) bMinZ = z; if (z > bMaxZ) bMaxZ = z;
-  }
+  const ba = conservativeWorldBounds(a);
+  const bb = conservativeWorldBounds(b);
+  if (!ba || !bb) return false;
   return !(
-    aMaxX <= bMinX + 1e-6 || bMaxX <= aMinX + 1e-6 ||
-    aMaxY <= bMinY + 1e-6 || bMaxY <= aMinY + 1e-6 ||
-    aMaxZ <= bMinZ + 1e-6 || bMaxZ <= aMinZ + 1e-6
+    ba.maxU <= bb.minU + 1e-6 || bb.maxU <= ba.minU + 1e-6 ||
+    ba.maxV <= bb.minV + 1e-6 || bb.maxV <= ba.minV + 1e-6 ||
+    ba.maxW <= bb.minW + 1e-6 || bb.maxW <= ba.minW + 1e-6
   );
 }
 

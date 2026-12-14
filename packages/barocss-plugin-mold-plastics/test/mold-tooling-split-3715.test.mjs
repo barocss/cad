@@ -372,3 +372,54 @@ test('#3715 [5]: non-planar stepped parting line preserves 3D nonPlanarAmplitude
     );
   }
 });
+
+test('#3715 [6]: curved cylinder (seam vertices on y=0) with +Y side-core slider detects curved AABB overlap cleanly with zero part/mold interference', () => {
+  const R = 15;
+  const H = 20;
+  const cyl = makeCylinder('cyl_plus_y', R, H);
+  // Confirm seam vertices truly lie on y === 0 (reproduces the vertex-only AABB trap)
+  assert.ok(cyl.vertices.every((v) => Math.abs(v.point[1]) < 1e-9), 'cylinder seam vertices lie on y=0');
+
+  // Case A: Plain cylinder with +Y slider
+  const splitPlain = buildMoldToolingSplit({
+    id: 'cyl_plus_y_plain',
+    part: cyl,
+    pullDirection: [0, 0, 1],
+    moldBlockPaddingMM: 15,
+    moldBlockMarginZMM: 10,
+    sideCoreDirections: [[0, 1, 0]],
+  });
+  assert.equal(splitPlain.strictValid.cavity, true);
+  assert.equal(splitPlain.strictValid.core, true);
+  assert.equal(splitPlain.strictValid.sideCores, true);
+  const scPlain = splitPlain.sideCoreSolids[0].solid;
+  assert.ok(intersectionVolume(scPlain, cyl) < 1e-3, '+Y slider on plain cylinder must not interfere with part');
+  assert.ok(intersectionVolume(scPlain, splitPlain.cavitySolid) < 1e-3, '+Y slider must not interfere with cavitySolid');
+  assert.ok(intersectionVolume(scPlain, splitPlain.coreSolid) < 1e-3, '+Y slider must not interfere with coreSolid');
+
+  // Case B: Cylinder with a +Y lateral undercut pocket + +Y slider (slider spans curved cylinder wall at y > 0)
+  const yPocket = makeBox('cyl_y_pocket', -5, 5, 6, 17, 6, 14);
+  const cylWithPocket = booleanAnalytic(cyl, yPocket, 'difference', { id: 'cyl_with_y_pocket' });
+  const splitPocket = buildMoldToolingSplit({
+    id: 'cyl_plus_y_pocket',
+    part: cylWithPocket,
+    pullDirection: [0, 0, 1],
+    moldBlockPaddingMM: 15,
+    moldBlockMarginZMM: 10,
+    sideCoreDirections: [[0, 1, 0]],
+  });
+  assert.equal(splitPocket.strictValid.cavity, true);
+  assert.equal(splitPocket.strictValid.core, true);
+  assert.equal(splitPocket.strictValid.sideCores, true);
+  assert.ok(splitPocket.sideCoreSolids[0].undercutFaceIds.length >= 2, '+Y slider must claim cylinder pocket undercut faces');
+  const scPocket = splitPocket.sideCoreSolids[0].solid;
+  assert.ok(intersectionVolume(scPocket, cylWithPocket) < 1e-3, '+Y slider must not interfere with cylinder-with-pocket part');
+  assert.ok(intersectionVolume(scPocket, splitPocket.cavitySolid) < 1e-3, '+Y slider must not interfere with cavitySolid');
+  assert.ok(intersectionVolume(scPocket, splitPocket.coreSolid) < 1e-3, '+Y slider must not interfere with coreSolid');
+
+  const partVol = brepMassProperties(cylWithPocket, 1).volume;
+  const v = splitPocket.volumesMM3;
+  assert.ok(Math.abs((v.cavityPocket + v.corePocket) - partVol) < 1e-2);
+  const conserved = v.cavitySolid + v.coreSolid + splitPocket.sideCoreSolids[0].volumeMM3 + v.cavityPocket + v.corePocket;
+  assert.ok(Math.abs(conserved - v.moldBlockTotal) < 1e-2, `conservation: ${conserved} vs ${v.moldBlockTotal}`);
+});
