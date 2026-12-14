@@ -100,6 +100,28 @@ function sampleFromRow(row: Uint8Array, rowOffset: number, col: number, bitDepth
   return bitDepth === 1 ? val * 255 : Math.round((val * 255) / mask);
 }
 
+const PNG_VALID_BIT_DEPTHS: Readonly<Record<number, readonly number[]>> = {
+  0: [1, 2, 4, 8, 16],
+  2: [8, 16],
+  3: [1, 2, 4, 8],
+  4: [8, 16],
+  6: [8, 16],
+};
+
+function computeExpectedPngInflatedBytes(width: number, height: number, bppBits: number, interlace: number): number {
+  if (interlace === 0) {
+    return height * (1 + Math.ceil((width * bppBits) / 8));
+  }
+  let total = 0;
+  for (const pass of ADAM7_PASSES) {
+    const pw = Math.ceil(Math.max(0, width - pass.x0) / pass.dx);
+    const ph = Math.ceil(Math.max(0, height - pass.y0) / pass.dy);
+    if (pw <= 0 || ph <= 0) continue;
+    total += ph * (1 + Math.ceil((pw * bppBits) / 8));
+  }
+  return total;
+}
+
 export function decodePng(bytes: Uint8Array): DecodedRgbaImage {
   if (detectImageFormat(bytes) !== 'png') decodeFail('Invalid PNG signature.');
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -151,19 +173,29 @@ export function decodePng(bytes: Uint8Array): DecodedRgbaImage {
 
   const channelsMap: Record<number, number> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
   const channels = channelsMap[colorType];
-  if (!channels) decodeFail(`Unsupported PNG color type ${colorType}.`);
-  if (![1, 2, 4, 8, 16].includes(bitDepth)) decodeFail(`Unsupported PNG bit depth ${bitDepth}.`);
-  if (colorType === 3 && !palette) decodeFail('Indexed PNG is missing PLTE palette chunk.');
+  const allowedDepths = PNG_VALID_BIT_DEPTHS[colorType];
+  if (!channels || !allowedDepths) decodeFail(`Unsupported PNG color type ${colorType}.`);
+  if (!allowedDepths.includes(bitDepth)) {
+    decodeFail(`Unsupported PNG bit depth ${bitDepth} for color type ${colorType}.`);
+  }
+  if (colorType === 3 && (!palette || palette.length < 3)) {
+    decodeFail('Indexed PNG is missing a valid PLTE palette chunk.');
+  }
+
+  const bppBits = channels * bitDepth;
+  const expectedInflatedBytes = computeExpectedPngInflatedBytes(width, height, bppBits, interlace);
+  if (!Number.isSafeInteger(expectedInflatedBytes) || expectedInflatedBytes <= 0) {
+    decodeFail(`Invalid PNG scanline byte budget (${expectedInflatedBytes}).`);
+  }
 
   let raw: Uint8Array;
   try {
-    raw = new Uint8Array(inflateSync(Buffer.concat(idats)));
+    raw = new Uint8Array(inflateSync(Buffer.concat(idats), { maxOutputLength: expectedInflatedBytes }));
   } catch (error) {
     decodeFail(`PNG zlib decompression failed: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   const rgba = new Uint8ClampedArray(width * height * 4);
-  const bppBits = channels * bitDepth;
   const writePixel = (x: number, y: number, row: Uint8Array, rowOffset: number, col: number) => {
     const outIdx = (y * width + x) * 4;
     if (colorType === 3) {
@@ -269,10 +301,12 @@ function buildHuffmanTable(bits: Uint8Array, vals: Uint8Array): HuffmanTable {
       minCode[len] = code;
       k += count;
       code += count;
+      if (code > (1 << len)) decodeFail('Invalid JPEG Huffman table: code space exceeded.');
       maxCode[len] = code - 1;
     }
     code <<= 1;
   }
+  if (k !== vals.length) decodeFail('Invalid JPEG Huffman table symbol count.');
   return { minCode, maxCode, valPtr, huffVal: vals };
 }
 
@@ -288,6 +322,9 @@ interface JpegComponent {
 }
 
 function receiveExtend(bits: JpegBitReader, length: number): number {
+  if (!Number.isInteger(length) || length < 0 || length > 16) {
+    decodeFail(`Invalid JPEG Huffman magnitude length ${length}.`);
+  }
   if (length === 0) return 0;
   const v = bits.readBits(length);
   const half = 1 << (length - 1);
@@ -320,12 +357,18 @@ class JpegBitReader {
   }
 
   readBits(n: number): number {
+    if (!Number.isInteger(n) || n < 0 || n > 16) {
+      decodeFail(`Invalid JPEG bit read count ${n}.`);
+    }
+    if (n === 0) return 0;
     while (this.bitCount < n) {
       this.bitBuf = (this.bitBuf << 8) | this.nextEntropyByte();
       this.bitCount += 8;
     }
     this.bitCount -= n;
-    return (this.bitBuf >> this.bitCount) & ((1 << n) - 1);
+    const out = (this.bitBuf >> this.bitCount) & ((1 << n) - 1);
+    this.bitBuf = this.bitCount > 0 ? (this.bitBuf & ((1 << this.bitCount) - 1)) : 0;
+    return out;
   }
 
   readBit(): number {
@@ -334,7 +377,9 @@ class JpegBitReader {
       this.bitCount = 8;
     }
     this.bitCount--;
-    return (this.bitBuf >> this.bitCount) & 1;
+    const out = (this.bitBuf >> this.bitCount) & 1;
+    this.bitBuf = this.bitCount > 0 ? (this.bitBuf & ((1 << this.bitCount) - 1)) : 0;
+    return out;
   }
 
   decodeHuffman(table: HuffmanTable): number {
@@ -343,6 +388,9 @@ class JpegBitReader {
       code = (code << 1) | this.readBit();
       if (table.maxCode[len] >= 0 && code <= table.maxCode[len]) {
         const idx = table.valPtr[len] + (code - table.minCode[len]);
+        if (idx < 0 || idx >= table.huffVal.length) {
+          decodeFail('Corrupted Huffman symbol index inside JPEG entropy stream.');
+        }
         return table.huffVal[idx];
       }
     }
@@ -351,7 +399,7 @@ class JpegBitReader {
 
   consumeRestart(expectedRstIdx: number): void {
     this.alignByte();
-    while (this.pos < this.bytes.length && this.bytes[this.pos] === 0xff && this.bytes[this.pos + 1] === 0xff) {
+    while (this.pos + 1 < this.bytes.length && this.bytes[this.pos] === 0xff && this.bytes[this.pos + 1] === 0xff) {
       this.pos++;
     }
     if (
@@ -405,6 +453,7 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
   let maxV = 1;
   let restartInterval = 0;
   let isProgressive = false;
+  let hasSos = false;
   let components: JpegComponent[] = [];
 
   while (pos < bytes.length) {
@@ -430,9 +479,18 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
         const info = bytes[p++];
         const precision = (info >> 4) & 0x0f;
         const id = info & 0x0f;
+        if (precision > 1) decodeFail(`Unsupported JPEG DQT precision ${precision}.`);
+        if (id > 3) decodeFail(`Invalid JPEG DQT table id ${id}.`);
+        const tableBytes = precision === 0 ? 64 : 128;
+        if (p + tableBytes > segEnd) decodeFail('Truncated JPEG DQT quantization table.');
         const tbl = new Int32Array(64);
         for (let i = 0; i < 64; i++) {
-          tbl[ZIGZAG[i]] = precision === 0 ? bytes[p++] : view.getUint16((p += 2) - 2, false);
+          if (precision === 0) {
+            tbl[ZIGZAG[i]] = bytes[p++];
+          } else {
+            tbl[ZIGZAG[i]] = view.getUint16(p, false);
+            p += 2;
+          }
         }
         qTables.set(id, tbl);
       }
@@ -442,11 +500,16 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
         const info = bytes[p++];
         const cls = (info >> 4) & 0x0f;
         const id = info & 0x0f;
+        if (cls > 1 || id > 3) decodeFail(`Invalid JPEG DHT class/id (${cls}/${id}).`);
+        if (p + 16 > segEnd) decodeFail('Truncated JPEG DHT code-length table.');
         const bits = new Uint8Array(17);
         let total = 0;
         for (let i = 1; i <= 16; i++) {
           bits[i] = bytes[p++];
           total += bits[i];
+        }
+        if (total > 256 || p + total > segEnd) {
+          decodeFail('Truncated or oversized JPEG DHT symbol table.');
         }
         const vals = bytes.subarray(p, p + total);
         p += total;
@@ -455,9 +518,11 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
         else acTables.set(id, table);
       }
     } else if (marker === 0xdd) {
+      if (segLen !== 4 || p + 2 > segEnd) decodeFail(`Invalid JPEG DRI segment length ${segLen}.`);
       restartInterval = view.getUint16(p, false);
     } else if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
       isProgressive = marker === 0xc2;
+      if (p + 6 > segEnd) decodeFail('Truncated JPEG SOF frame header.');
       const sampleBits = bytes[p++];
       if (sampleBits !== 8) decodeFail(`Unsupported JPEG sample precision ${sampleBits}.`);
       height = view.getUint16(p, false);
@@ -468,16 +533,21 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
         decodeFail(`Invalid or oversized JPEG dimensions (${width}x${height}).`);
       }
       if (nComp !== 1 && nComp !== 3) decodeFail(`Unsupported JPEG component count ${nComp}.`);
+      if (p + nComp * 3 > segEnd) decodeFail('Truncated JPEG SOF component descriptors.');
       components = [];
       maxH = 1;
       maxV = 1;
+      const seenCompIds = new Set<number>();
       for (let i = 0; i < nComp; i++) {
         const id = bytes[p++];
         const hv = bytes[p++];
         const h = (hv >> 4) & 0x0f;
         const v = hv & 0x0f;
         const tq = bytes[p++];
-        if (h < 1 || v < 1) decodeFail('Invalid JPEG sampling factors.');
+        if (h < 1 || h > 4 || v < 1 || v > 4) decodeFail('Invalid JPEG sampling factors.');
+        if (tq > 3) decodeFail(`Invalid JPEG component quantization table id ${tq}.`);
+        if (seenCompIds.has(id)) decodeFail(`Duplicate JPEG component id ${id} in SOF.`);
+        seenCompIds.add(id);
         maxH = Math.max(maxH, h);
         maxV = Math.max(maxV, v);
         components.push({ id, h, v, tq, blocksPerLine: 0, blocksPerCol: 0, blocks: new Int16Array(0), pred: 0 });
@@ -494,23 +564,45 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
     } else if (marker === 0xda) {
       // SOS
       if (!components.length) decodeFail('JPEG SOS encountered before SOF frame header.');
+      if (p + 1 > segEnd) decodeFail('Truncated JPEG SOS header.');
       const nScanComp = bytes[p++];
+      if (nScanComp < 1 || nScanComp > components.length) {
+        decodeFail(`Invalid JPEG SOS component count ${nScanComp}.`);
+      }
+      if (p + nScanComp * 2 + 3 > segEnd) decodeFail('Truncated JPEG SOS scan descriptor.');
       const scanComps: { comp: JpegComponent; td: number; ta: number }[] = [];
+      const seenScanIds = new Set<number>();
       for (let i = 0; i < nScanComp; i++) {
         const cid = bytes[p++];
         const tdta = bytes[p++];
         const comp = components.find(c => c.id === cid);
         if (!comp) decodeFail(`JPEG SOS references unknown component id ${cid}.`);
-        scanComps.push({ comp, td: (tdta >> 4) & 0x0f, ta: tdta & 0x0f });
+        if (seenScanIds.has(cid)) decodeFail(`Duplicate JPEG component id ${cid} in SOS.`);
+        seenScanIds.add(cid);
+        const td = (tdta >> 4) & 0x0f;
+        const ta = tdta & 0x0f;
+        if (td > 3 || ta > 3) decodeFail(`Invalid JPEG SOS Huffman table selector (${td}/${ta}).`);
+        scanComps.push({ comp, td, ta });
       }
       const ss = bytes[p++];
       const se = bytes[p++];
       const ahal = bytes[p++];
       const ah = (ahal >> 4) & 0x0f;
       const al = ahal & 0x0f;
+      if (ss > 63 || se > 63 || ss > se) {
+        decodeFail(`Invalid JPEG SOS spectral selection (${ss}..${se}).`);
+      }
+      if (ah > 13 || al > 13) {
+        decodeFail(`Invalid JPEG SOS successive approximation (${ah}/${al}).`);
+      }
+      if (isProgressive) {
+        if (ss === 0 && se !== 0) decodeFail('Invalid JPEG progressive scan mixing DC and AC.');
+        if (ss > 0 && nScanComp !== 1) decodeFail('Invalid JPEG progressive AC scan with multiple components.');
+      }
+      hasSos = true;
 
       for (const c of components) c.pred = 0;
-      const reader = new JpegBitReader(bytes, p);
+      const reader = new JpegBitReader(bytes, segEnd);
       let eobRun = 0;
       let mcuCounter = 0;
       let rstIdx = 0;
@@ -597,6 +689,7 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
                 break;
               }
             } else {
+              if (s > 1) decodeFail(`Invalid JPEG progressive AC refinement magnitude ${s}.`);
               newCoeff = reader.readBit() === 1 ? bitVal : -bitVal;
             }
             while (k <= se) {
@@ -680,7 +773,7 @@ export function decodeJpeg(bytes: Uint8Array): DecodedRgbaImage {
     pos = segEnd;
   }
 
-  if (!width || !height || !components.length) decodeFail('JPEG image contains no valid frame.');
+  if (!width || !height || !components.length || !hasSos) decodeFail('JPEG image contains no valid frame.');
 
   // Inverse DCT per component into dense plane buffers
   const planes = components.map(comp => {
