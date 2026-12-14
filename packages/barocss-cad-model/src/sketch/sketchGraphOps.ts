@@ -15,7 +15,6 @@
  * - 5-Stage Validation Ladder response `{ solved, dof, conflicts, regions, warnings, stages, diff, opResults }`.
  */
 import {
-  analyzeGcsDofNullspace,
   brepFromPrismatic,
   brepMassProperties,
   checkBrep,
@@ -33,6 +32,11 @@ import {
 } from '@barocss/cad';
 import type { LoopSegment as DocLoopSegment } from '../doc/nodeTypes';
 import { arcOf, type P2 } from './profile';
+import {
+  detectRevolveAxisCrossings,
+  evaluateSketchDimensionExpression,
+  reflectPointAcrossLine,
+} from './sketchGraphSolverExtras';
 import {
   MIN_BOOLEAN_SLIVER_AREA_MM2,
   addNetworkEdge,
@@ -55,45 +59,78 @@ import {
 
 // ---- Data Model ---------------------------------------------------------------------------------------
 
+export type SketchGraphDimensionKind =
+  | 'distance'
+  | 'dx'
+  | 'dy'
+  | 'point_line_distance'
+  | 'length'
+  | 'angle'
+  | 'radius'
+  | 'diameter'
+  | 'arc_angle';
+
 export type SketchGraphConstraint =
   | { readonly id: string; readonly kind: 'fixed'; readonly vertexId: string; readonly x?: number; readonly y?: number }
   | { readonly id: string; readonly kind: 'coincident'; readonly aVertexId: string; readonly bVertexId: string }
   | { readonly id: string; readonly kind: 'horizontal'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
   | { readonly id: string; readonly kind: 'vertical'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
-  | { readonly id: string; readonly kind: 'distance'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number }
-  | { readonly id: string; readonly kind: 'length'; readonly segmentId: string; readonly value: number }
+  | { readonly id: string; readonly kind: 'distance'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'dx'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'dy'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'point_line_distance'; readonly vertexId: string; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'length'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
   | { readonly id: string; readonly kind: 'equal_length'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id: string; readonly kind: 'equal_radius'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id: string; readonly kind: 'concentric'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id: string; readonly kind: 'collinear'; readonly segmentAId: string; readonly segmentBId: string }
   | { readonly id: string; readonly kind: 'parallel'; readonly segmentAId: string; readonly segmentBId: string }
   | { readonly id: string; readonly kind: 'perpendicular'; readonly segmentAId: string; readonly segmentBId: string }
-  | { readonly id: string; readonly kind: 'angle'; readonly segmentAId: string; readonly segmentBId: string; readonly value: number }
-  | { readonly id: string; readonly kind: 'radius'; readonly segmentId: string; readonly value: number }
-  | { readonly id: string; readonly kind: 'tangent'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id: string; readonly kind: 'angle'; readonly segmentAId: string; readonly segmentBId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'radius'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'diameter'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'arc_angle'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id: string; readonly kind: 'tangent'; readonly segmentAId: string; readonly segmentBId: string; readonly mode?: 'external' | 'internal'; readonly sharedVertexId?: string }
+  | { readonly id: string; readonly kind: 'curvature'; readonly segmentAId: string; readonly segmentBId: string; readonly sharedVertexId?: string; readonly sign?: 1 | -1 }
   | { readonly id: string; readonly kind: 'midpoint'; readonly vertexId: string; readonly segmentId: string }
   | { readonly id: string; readonly kind: 'point_on_line'; readonly vertexId: string; readonly segmentId: string }
-  | { readonly id: string; readonly kind: 'symmetric'; readonly aVertexId: string; readonly bVertexId: string; readonly axisSegmentId: string };
+  | { readonly id: string; readonly kind: 'symmetric'; readonly aVertexId?: string; readonly bVertexId?: string; readonly segmentAId?: string; readonly segmentBId?: string; readonly axisSegmentId: string };
+
+export type SketchGraphDimensionConstraint = Extract<SketchGraphConstraint, { readonly kind: SketchGraphDimensionKind }>;
 
 export type SketchGraphConstraintInput =
   | { readonly id?: string; readonly kind: 'fixed'; readonly vertexId: string; readonly x?: number; readonly y?: number }
   | { readonly id?: string; readonly kind: 'coincident'; readonly aVertexId: string; readonly bVertexId: string }
   | { readonly id?: string; readonly kind: 'horizontal'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
   | { readonly id?: string; readonly kind: 'vertical'; readonly segmentId?: string; readonly aVertexId?: string; readonly bVertexId?: string }
-  | { readonly id?: string; readonly kind: 'distance'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number }
-  | { readonly id?: string; readonly kind: 'length'; readonly segmentId: string; readonly value: number }
+  | { readonly id?: string; readonly kind: 'distance'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'dx'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'dy'; readonly aVertexId: string; readonly bVertexId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'point_line_distance'; readonly vertexId: string; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'length'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
   | { readonly id?: string; readonly kind: 'equal_length'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id?: string; readonly kind: 'equal_radius'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id?: string; readonly kind: 'concentric'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id?: string; readonly kind: 'collinear'; readonly segmentAId: string; readonly segmentBId: string }
   | { readonly id?: string; readonly kind: 'parallel'; readonly segmentAId: string; readonly segmentBId: string }
   | { readonly id?: string; readonly kind: 'perpendicular'; readonly segmentAId: string; readonly segmentBId: string }
-  | { readonly id?: string; readonly kind: 'angle'; readonly segmentAId: string; readonly segmentBId: string; readonly value: number }
-  | { readonly id?: string; readonly kind: 'radius'; readonly segmentId: string; readonly value: number }
-  | { readonly id?: string; readonly kind: 'tangent'; readonly segmentAId: string; readonly segmentBId: string }
+  | { readonly id?: string; readonly kind: 'angle'; readonly segmentAId: string; readonly segmentBId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'radius'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'diameter'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'arc_angle'; readonly segmentId: string; readonly value: number; readonly driven?: boolean; readonly expression?: string }
+  | { readonly id?: string; readonly kind: 'tangent'; readonly segmentAId: string; readonly segmentBId: string; readonly mode?: 'external' | 'internal'; readonly sharedVertexId?: string }
+  | { readonly id?: string; readonly kind: 'curvature'; readonly segmentAId: string; readonly segmentBId: string; readonly sharedVertexId?: string; readonly sign?: 1 | -1 }
   | { readonly id?: string; readonly kind: 'midpoint'; readonly vertexId: string; readonly segmentId: string }
   | { readonly id?: string; readonly kind: 'point_on_line'; readonly vertexId: string; readonly segmentId: string }
-  | { readonly id?: string; readonly kind: 'symmetric'; readonly aVertexId: string; readonly bVertexId: string; readonly axisSegmentId: string };
+  | { readonly id?: string; readonly kind: 'symmetric'; readonly aVertexId?: string; readonly bVertexId?: string; readonly segmentAId?: string; readonly segmentBId?: string; readonly axisSegmentId: string };
 
 export interface SketchGraphState {
   readonly vertices: readonly VectorNetworkVertex[];
   readonly edges: readonly VectorNetworkEdge[];
   readonly constraints: readonly SketchGraphConstraint[];
   readonly regionBindings: readonly VectorNetworkRegionBinding[];
+  /** Optional sketch/document variables referenced by dimension expressions (#3555). */
+  readonly variables?: Readonly<Record<string, number>>;
 }
 
 export type SketchGraphOp =
@@ -122,6 +159,7 @@ export type SketchGraphOp =
       readonly cp1?: P2;
       readonly cp2?: P2;
       readonly construction?: boolean;
+      readonly revolveAxis?: boolean;
     }
   | {
       readonly type: 'split_segment';
@@ -148,6 +186,8 @@ export type SketchGraphOp =
       readonly type: 'set_dimension';
       readonly constraintId: string;
       readonly value: number;
+      readonly expression?: string;
+      readonly driven?: boolean;
     }
   | {
       readonly type: 'toggle_region';
@@ -165,12 +205,47 @@ export type SketchGraphOpErrorCode =
   | 'ENTITY_NOT_FOUND'
   | 'INVALID_COORDINATE'
   | 'INVALID_PARAMETER'
+  | 'INVALID_EXPRESSION'
   | 'ZERO_LENGTH_SEGMENT'
   | 'FIXED_VERTEX'
   | 'UNSUPPORTED_CONSTRAINT_TARGET'
   | 'NOT_A_DIMENSION'
+  | 'DRIVEN_DIMENSION_READONLY'
   | 'REGION_NOT_FOUND'
+  | 'OVER_DEFINED_SUGGESTED_DRIVEN'
   | 'SOLVER_CONFLICT';
+
+export interface SketchGraphOverDefineProposal {
+  readonly opIndex?: number;
+  readonly constraintId: string;
+  readonly overDefined: true;
+  readonly suggestedDriven: true;
+  readonly proposedDrivenConstraint: SketchGraphDimensionConstraint;
+  readonly conflicts: readonly string[];
+  readonly removableCandidates: readonly string[];
+  readonly message: string;
+}
+
+export interface SketchGraphMigratedDimension {
+  readonly opIndex?: number;
+  readonly constraintId: string;
+  readonly fromSegmentId: string;
+  readonly fromKind: SketchGraphDimensionKind;
+  readonly toKind: SketchGraphDimensionKind;
+  readonly targetEntityIds: readonly string[];
+  readonly value: number;
+  readonly driven: boolean;
+  readonly message: string;
+}
+
+export interface SketchGraphMeasuredDimension {
+  readonly id: string;
+  readonly kind: SketchGraphDimensionKind;
+  readonly value: number;
+  readonly driven: boolean;
+  readonly expression?: string;
+  readonly unit: 'mm' | 'deg';
+}
 
 export interface SketchGraphOpResult {
   readonly opIndex: number;
@@ -180,6 +255,10 @@ export interface SketchGraphOpResult {
   readonly code?: SketchGraphOpErrorCode;
   readonly entityIds: readonly string[];
   readonly createdIds?: readonly string[];
+  readonly overDefined?: boolean;
+  readonly suggestedDriven?: boolean;
+  readonly proposedDrivenConstraint?: SketchGraphDimensionConstraint;
+  readonly removableCandidates?: readonly string[];
   readonly message: string;
 }
 
@@ -200,11 +279,15 @@ export type SketchGraphWarningCode =
   | 'MICRO_GAP'
   | 'SELF_INTERSECTION'
   | 'REGION_LOST'
+  | 'REVOLVE_AXIS_CROSSING'
   | 'EXTRUDE_INVALID'
   | 'ZERO_LENGTH_SEGMENT'
   | 'DUPLICATE_SEGMENT'
   | 'REDUNDANT_CONSTRAINT'
   | 'OVERCONSTRAINED'
+  | 'OVER_DEFINED_SUGGESTED_DRIVEN'
+  | 'DIMENSION_CONVERTED_TO_DRIVEN'
+  | 'DIMENSION_MIGRATED_ON_SPLIT'
   | 'SLIVER_REGION'
   | 'NO_CLOSED_REGION';
 
@@ -283,6 +366,12 @@ export interface ApplySketchGraphOpsOptions {
   readonly regionToleranceMm?: number;
   /** Optional Stage 4 strict B-Rep extrusion validation on active regions. */
   readonly validateExtrude?: { readonly depthMm: number };
+  /** Optional variable map for resolving dimension expressions (merged over `sketch.variables`). */
+  readonly variables?: Readonly<Record<string, number>>;
+  /** Optional construction segment ID to treat as the revolve axis for `REVOLVE_AXIS_CROSSING` warnings. */
+  readonly revolveAxisSegmentId?: string;
+  /** When `true`, automatically converts over-defining driving dimensions to `driven: true` instead of refusing (default: `false`). */
+  readonly autoConvertOverDefinedToDriven?: boolean;
 }
 
 export interface SketchGraphOpsResponse {
@@ -299,6 +388,12 @@ export interface SketchGraphOpsResponse {
   readonly opResults: readonly SketchGraphOpResult[];
   readonly appliedCount: number;
   readonly rolledBackCount: number;
+  /** Live measured readouts for all dimension constraints (driving and driven). */
+  readonly measuredDimensions: readonly SketchGraphMeasuredDimension[];
+  /** Dimensions automatically migrated when `split_segment` split their parent segment. */
+  readonly migratedDimensions: readonly SketchGraphMigratedDimension[];
+  /** Over-define auto-driven proposals returned when adding a driving dimension would over-constrain the sketch. */
+  readonly overDefineProposals: readonly SketchGraphOverDefineProposal[];
 }
 
 // ---- Constants & Helpers ------------------------------------------------------------------------------
@@ -336,11 +431,13 @@ function asVectorNetwork(state: SketchGraphState): VectorNetwork {
 
 function toSketchGraphState(input: SketchGraphState | VectorNetwork): SketchGraphState {
   const rawConstraints = (input.constraints ?? []) as readonly SketchGraphConstraint[];
+  const vars = 'variables' in input ? input.variables : undefined;
   return {
     vertices: [...input.vertices],
     edges: [...input.edges],
     constraints: [...rawConstraints],
     regionBindings: [...(input.regionBindings ?? [])],
+    ...(vars ? { variables: { ...vars } } : {}),
   };
 }
 
@@ -356,7 +453,119 @@ export function createSketchGraph(initial?: Partial<SketchGraphState>): SketchGr
     edges: base.edges,
     constraints: initial?.constraints ? [...initial.constraints] : [],
     regionBindings: base.regionBindings ?? [],
+    ...(initial?.variables ? { variables: { ...initial.variables } } : {}),
   };
+}
+
+export function isDimensionConstraint(c: SketchGraphConstraint): c is SketchGraphDimensionConstraint {
+  return (
+    c.kind === 'distance'
+    || c.kind === 'dx'
+    || c.kind === 'dy'
+    || c.kind === 'point_line_distance'
+    || c.kind === 'length'
+    || c.kind === 'angle'
+    || c.kind === 'radius'
+    || c.kind === 'diameter'
+    || c.kind === 'arc_angle'
+  );
+}
+
+/** Computes the exact analytic live measurement of a dimension constraint on `state`. */
+export function measureSketchGraphDimensionValue(
+  state: SketchGraphState,
+  c: SketchGraphDimensionConstraint,
+): number | null {
+  const vMap = new Map(state.vertices.map(v => [v.id, v]));
+  const eMap = new Map(state.edges.map(e => [e.id, e]));
+  switch (c.kind) {
+    case 'distance': {
+      const a = vMap.get(c.aVertexId), b = vMap.get(c.bVertexId);
+      return a && b ? dist2([a.x, a.y], [b.x, b.y]) : null;
+    }
+    case 'dx': {
+      const a = vMap.get(c.aVertexId), b = vMap.get(c.bVertexId);
+      return a && b ? Math.abs(b.x - a.x) : null;
+    }
+    case 'dy': {
+      const a = vMap.get(c.aVertexId), b = vMap.get(c.bVertexId);
+      return a && b ? Math.abs(b.y - a.y) : null;
+    }
+    case 'point_line_distance': {
+      const p = vMap.get(c.vertexId);
+      const e = eMap.get(c.segmentId);
+      if (!p || !e) return null;
+      const a = vMap.get(e.startVertexId), b = vMap.get(e.endVertexId);
+      if (!a || !b) return null;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len <= 1e-12) return null;
+      return Math.abs(dx * (p.y - a.y) - dy * (p.x - a.x)) / len;
+    }
+    case 'length': {
+      const e = eMap.get(c.segmentId);
+      if (!e) return null;
+      const a = vMap.get(e.startVertexId), b = vMap.get(e.endVertexId);
+      return a && b ? dist2([a.x, a.y], [b.x, b.y]) : null;
+    }
+    case 'angle': {
+      const ea = eMap.get(c.segmentAId), eb = eMap.get(c.segmentBId);
+      if (!ea || !eb) return null;
+      const a0 = vMap.get(ea.startVertexId), a1 = vMap.get(ea.endVertexId);
+      const b0 = vMap.get(eb.startVertexId), b1 = vMap.get(eb.endVertexId);
+      if (!a0 || !a1 || !b0 || !b1) return null;
+      const dax = a1.x - a0.x, day = a1.y - a0.y;
+      const dbx = b1.x - b0.x, dby = b1.y - b0.y;
+      if (Math.hypot(dax, day) <= 1e-12 || Math.hypot(dbx, dby) <= 1e-12) return null;
+      const deg = (Math.atan2(dax * dby - day * dbx, dax * dbx + day * dby) * 180) / Math.PI;
+      return deg;
+    }
+    case 'radius':
+    case 'diameter':
+    case 'arc_angle': {
+      const e = eMap.get(c.segmentId);
+      if (!e || e.kind !== 'arc' || Math.abs(e.bulge ?? 0) <= 1e-9) return null;
+      const a = vMap.get(e.startVertexId), b = vMap.get(e.endVertexId);
+      if (!a || !b) return null;
+      const arc = arcOf([a.x, a.y], [b.x, b.y], e.bulge!);
+      if (!Number.isFinite(arc.radius)) return null;
+      if (c.kind === 'radius') return arc.radius;
+      if (c.kind === 'diameter') return 2 * arc.radius;
+      return (Math.abs(arc.sweep) * 180) / Math.PI;
+    }
+  }
+}
+
+/** Measures all driving & driven dimension constraints currently attached to `state`. */
+export function measureSketchGraphDimensions(
+  state: SketchGraphState,
+): readonly SketchGraphMeasuredDimension[] {
+  const out: SketchGraphMeasuredDimension[] = [];
+  for (const c of state.constraints) {
+    if (!isDimensionConstraint(c)) continue;
+    const measured = measureSketchGraphDimensionValue(state, c);
+    out.push({
+      id: c.id,
+      kind: c.kind,
+      value: measured ?? c.value,
+      driven: Boolean(c.driven),
+      ...(c.expression ? { expression: c.expression } : {}),
+      unit: c.kind === 'angle' || c.kind === 'arc_angle' ? 'deg' : 'mm',
+    });
+  }
+  return out;
+}
+
+function syncDrivenDimensionValues(state: SketchGraphState): SketchGraphState {
+  let changed = false;
+  const nextConstraints = state.constraints.map(c => {
+    if (!isDimensionConstraint(c) || !c.driven) return c;
+    const measured = measureSketchGraphDimensionValue(state, c);
+    if (measured === null || !Number.isFinite(measured) || Math.abs(measured - c.value) <= 1e-12) return c;
+    changed = true;
+    return { ...c, value: measured };
+  });
+  return changed ? { ...state, constraints: nextConstraints } : state;
 }
 
 function constraintEntityIds(c: SketchGraphConstraint): string[] {
@@ -367,6 +576,8 @@ function constraintEntityIds(c: SketchGraphConstraint): string[] {
       break;
     case 'coincident':
     case 'distance':
+    case 'dx':
+    case 'dy':
       ids.push(c.aVertexId, c.bVertexId);
       break;
     case 'horizontal':
@@ -377,21 +588,32 @@ function constraintEntityIds(c: SketchGraphConstraint): string[] {
       break;
     case 'length':
     case 'radius':
+    case 'diameter':
+    case 'arc_angle':
       ids.push(c.segmentId);
       break;
     case 'equal_length':
+    case 'equal_radius':
+    case 'concentric':
+    case 'collinear':
     case 'parallel':
     case 'perpendicular':
     case 'angle':
     case 'tangent':
+    case 'curvature':
       ids.push(c.segmentAId, c.segmentBId);
       break;
     case 'midpoint':
     case 'point_on_line':
+    case 'point_line_distance':
       ids.push(c.vertexId, c.segmentId);
       break;
     case 'symmetric':
-      ids.push(c.aVertexId, c.bVertexId, c.axisSegmentId);
+      if (c.aVertexId) ids.push(c.aVertexId);
+      if (c.bVertexId) ids.push(c.bVertexId);
+      if (c.segmentAId) ids.push(c.segmentAId);
+      if (c.segmentBId) ids.push(c.segmentBId);
+      ids.push(c.axisSegmentId);
       break;
   }
   return ids;
@@ -404,17 +626,24 @@ function constraintReferencesSegment(c: SketchGraphConstraint, segmentId: string
       return c.segmentId === segmentId;
     case 'length':
     case 'radius':
+    case 'diameter':
+    case 'arc_angle':
     case 'midpoint':
     case 'point_on_line':
+    case 'point_line_distance':
       return c.segmentId === segmentId;
     case 'equal_length':
+    case 'equal_radius':
+    case 'concentric':
+    case 'collinear':
     case 'parallel':
     case 'perpendicular':
     case 'angle':
     case 'tangent':
+    case 'curvature':
       return c.segmentAId === segmentId || c.segmentBId === segmentId;
     case 'symmetric':
-      return c.axisSegmentId === segmentId;
+      return c.axisSegmentId === segmentId || c.segmentAId === segmentId || c.segmentBId === segmentId;
     default:
       return false;
   }
@@ -426,6 +655,9 @@ function constraintReferencesVertex(c: SketchGraphConstraint, vertexId: string):
       return c.vertexId === vertexId;
     case 'coincident':
     case 'distance':
+    case 'dx':
+    case 'dy':
+      return c.aVertexId === vertexId || c.bVertexId === vertexId;
     case 'symmetric':
       return c.aVertexId === vertexId || c.bVertexId === vertexId;
     case 'horizontal':
@@ -433,6 +665,7 @@ function constraintReferencesVertex(c: SketchGraphConstraint, vertexId: string):
       return c.aVertexId === vertexId || c.bVertexId === vertexId;
     case 'midpoint':
     case 'point_on_line':
+    case 'point_line_distance':
       return c.vertexId === vertexId;
     default:
       return false;
@@ -467,8 +700,20 @@ function arcBulgeFromSolvedCenter(a: P2, b: P2, center: P2, prevSign: number): n
   return Math.tan(sweep / 4);
 }
 
+function resolveConstraintNumericValue(
+  c: SketchGraphDimensionConstraint,
+  variables?: Readonly<Record<string, number>>,
+): number {
+  if (c.expression !== undefined && c.expression.trim().length > 0) {
+    const evalRes = evaluateSketchDimensionExpression(c.expression, variables);
+    if (evalRes.ok) return evalRes.value;
+  }
+  return c.value;
+}
+
 function buildGcsFromSketchGraph(
   state: SketchGraphState,
+  variables?: Readonly<Record<string, number>>,
 ): {
   readonly gcsSketch: GcsSketch2;
   readonly arcCenterByEdge: ReadonlyMap<string, { readonly centerPointId: string; readonly prevSign: number }>;
@@ -477,6 +722,7 @@ function buildGcsFromSketchGraph(
 } {
   const vMap = new Map(state.vertices.map(v => [v.id, v]));
   const eMap = new Map(state.edges.map(e => [e.id, e]));
+  const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
 
   const points: GcsPoint2[] = state.vertices.map(v => ({
     id: v.id,
@@ -489,6 +735,7 @@ function buildGcsFromSketchGraph(
   const lineByEdgeId = new Map<string, string>();
   const arcs: GcsArc2[] = [];
   const arcCenterByEdge = new Map<string, { readonly centerPointId: string; readonly prevSign: number }>();
+  const arcInfoByEdge = new Map<string, { readonly center: P2; readonly radius: number }>();
   const splines: GcsSpline2[] = [];
   const bezierControlIdsByEdge = new Map<string, readonly [string, string]>();
 
@@ -507,6 +754,7 @@ function buildGcsFromSketchGraph(
         points.push({ id: centerPointId, x: arc.center[0], y: arc.center[1] });
         arcs.push({ id: e.id, centerPointId, startPointId: e.startVertexId, endPointId: e.endVertexId, radius: arc.radius });
         arcCenterByEdge.set(e.id, { centerPointId, prevSign: bulge >= 0 ? 1 : -1 });
+        arcInfoByEdge.set(e.id, { center: arc.center, radius: arc.radius });
       } else {
         lines.push({ id: e.id, startPointId: e.startVertexId, endPointId: e.endVertexId });
         lineByEdgeId.set(e.id, e.id);
@@ -523,7 +771,7 @@ function buildGcsFromSketchGraph(
     }
   }
 
-  // Helper to ensure a virtual line exists for vertex-pair horizontal/vertical constraints.
+  // Helper to ensure a virtual line exists for vertex-pair constraints and auxiliary constructions.
   const virtualLines = new Map<string, string>();
   const ensureVirtualLine = (aId: string, bId: string): string => {
     const key = `${aId}__${bId}`;
@@ -535,6 +783,13 @@ function buildGcsFromSketchGraph(
     return lid;
   };
 
+  let auxPointCounter = 0;
+  const addAuxPoint = (x: number, y: number): string => {
+    const pid = `__aux_p_${auxPointCounter++}`;
+    points.push({ id: pid, x, y });
+    return pid;
+  };
+
   const gcsConstraints: GcsConstraint2[] = [];
   const gcsConstraintToUserId = new Map<string, string>();
   const pushConstraint = (c: GcsConstraint2, userId: string): void => {
@@ -543,6 +798,9 @@ function buildGcsFromSketchGraph(
   };
 
   for (const c of state.constraints) {
+    // Driven/reference dimensions are live measurement outputs and NEVER enter solver equations.
+    if (isDimensionConstraint(c) && c.driven) continue;
+
     switch (c.kind) {
       case 'fixed': {
         const v = vMap.get(c.vertexId);
@@ -567,12 +825,72 @@ function buildGcsFromSketchGraph(
         if (lid) pushConstraint({ id: c.id, kind: 'vertical', lineId: lid }, c.id);
         break;
       }
-      case 'distance':
-        pushConstraint({ id: c.id, kind: 'distance', pointA: c.aVertexId, pointB: c.bVertexId, value: c.value }, c.id);
+      case 'distance': {
+        const val = resolveConstraintNumericValue(c, mergedVars);
+        pushConstraint({ id: c.id, kind: 'distance', pointA: c.aVertexId, pointB: c.bVertexId, value: val }, c.id);
         break;
+      }
+      case 'dx': {
+        const va = vMap.get(c.aVertexId);
+        const vb = vMap.get(c.bVertexId);
+        if (!va || !vb) break;
+        const val = Math.abs(resolveConstraintNumericValue(c, mergedVars));
+        if (val <= 1e-9) {
+          pushConstraint({ id: c.id, kind: 'vertical', lineId: ensureVirtualLine(c.aVertexId, c.bVertexId) }, c.id);
+        } else {
+          const sign = vb.x - va.x < -1e-9 ? -1 : 1;
+          const initX = Math.abs(vb.x - va.x) > 1e-6 ? vb.x : va.x + sign * val;
+          const pAux = addAuxPoint(initX, va.y);
+          pushConstraint({ id: `${c.id}__h`, kind: 'horizontal', lineId: ensureVirtualLine(c.aVertexId, pAux) }, c.id);
+          pushConstraint({ id: `${c.id}__v`, kind: 'vertical', lineId: ensureVirtualLine(pAux, c.bVertexId) }, c.id);
+          pushConstraint({ id: c.id, kind: 'distance', pointA: c.aVertexId, pointB: pAux, value: val }, c.id);
+        }
+        break;
+      }
+      case 'dy': {
+        const va = vMap.get(c.aVertexId);
+        const vb = vMap.get(c.bVertexId);
+        if (!va || !vb) break;
+        const val = Math.abs(resolveConstraintNumericValue(c, mergedVars));
+        if (val <= 1e-9) {
+          pushConstraint({ id: c.id, kind: 'horizontal', lineId: ensureVirtualLine(c.aVertexId, c.bVertexId) }, c.id);
+        } else {
+          const sign = vb.y - va.y < -1e-9 ? -1 : 1;
+          const initY = Math.abs(vb.y - va.y) > 1e-6 ? vb.y : va.y + sign * val;
+          const pAux = addAuxPoint(va.x, initY);
+          pushConstraint({ id: `${c.id}__v`, kind: 'vertical', lineId: ensureVirtualLine(c.aVertexId, pAux) }, c.id);
+          pushConstraint({ id: `${c.id}__h`, kind: 'horizontal', lineId: ensureVirtualLine(pAux, c.bVertexId) }, c.id);
+          pushConstraint({ id: c.id, kind: 'distance', pointA: c.aVertexId, pointB: pAux, value: val }, c.id);
+        }
+        break;
+      }
+      case 'point_line_distance': {
+        const vp = vMap.get(c.vertexId);
+        const seg = eMap.get(c.segmentId);
+        if (!vp || !seg || !lineByEdgeId.has(seg.id)) break;
+        const va = vMap.get(seg.startVertexId);
+        const vb = vMap.get(seg.endVertexId);
+        if (!va || !vb) break;
+        const val = Math.abs(resolveConstraintNumericValue(c, mergedVars));
+        if (val <= 1e-9) {
+          pushConstraint({ id: c.id, kind: 'point-on-line', pointId: c.vertexId, lineId: seg.id }, c.id);
+        } else {
+          const dx = vb.x - va.x, dy = vb.y - va.y;
+          const lenSq = Math.max(dx * dx + dy * dy, 1e-12);
+          const t = ((vp.x - va.x) * dx + (vp.y - va.y) * dy) / lenSq;
+          const fx = va.x + t * dx, fy = va.y + t * dy;
+          const pFoot = addAuxPoint(fx, fy);
+          const lPerp = ensureVirtualLine(c.vertexId, pFoot);
+          pushConstraint({ id: `${c.id}__on`, kind: 'point-on-line', pointId: pFoot, lineId: seg.id }, c.id);
+          pushConstraint({ id: `${c.id}__perp`, kind: 'perpendicular', lineA: lPerp, lineB: seg.id }, c.id);
+          pushConstraint({ id: c.id, kind: 'distance', pointA: c.vertexId, pointB: pFoot, value: val }, c.id);
+        }
+        break;
+      }
       case 'length':
         if (lineByEdgeId.has(c.segmentId)) {
-          pushConstraint({ id: c.id, kind: 'length', lineId: c.segmentId, value: c.value }, c.id);
+          const val = resolveConstraintNumericValue(c, mergedVars);
+          pushConstraint({ id: c.id, kind: 'length', lineId: c.segmentId, value: val }, c.id);
         }
         break;
       case 'equal_length':
@@ -580,6 +898,35 @@ function buildGcsFromSketchGraph(
           pushConstraint({ id: c.id, kind: 'equal-length', lineA: c.segmentAId, lineB: c.segmentBId }, c.id);
         }
         break;
+      case 'equal_radius': {
+        const aMeta = arcCenterByEdge.get(c.segmentAId);
+        const bMeta = arcCenterByEdge.get(c.segmentBId);
+        const ea = eMap.get(c.segmentAId);
+        const eb = eMap.get(c.segmentBId);
+        if (aMeta && bMeta && ea && eb) {
+          const rLineA = ensureVirtualLine(aMeta.centerPointId, ea.startVertexId);
+          const rLineB = ensureVirtualLine(bMeta.centerPointId, eb.startVertexId);
+          pushConstraint({ id: c.id, kind: 'equal-length', lineA: rLineA, lineB: rLineB }, c.id);
+        }
+        break;
+      }
+      case 'concentric': {
+        const aMeta = arcCenterByEdge.get(c.segmentAId);
+        const bMeta = arcCenterByEdge.get(c.segmentBId);
+        if (aMeta && bMeta) {
+          pushConstraint({ id: c.id, kind: 'coincident', pointA: aMeta.centerPointId, pointB: bMeta.centerPointId }, c.id);
+        }
+        break;
+      }
+      case 'collinear': {
+        const ea = eMap.get(c.segmentAId);
+        const eb = eMap.get(c.segmentBId);
+        if (ea && eb && lineByEdgeId.has(ea.id) && lineByEdgeId.has(eb.id)) {
+          pushConstraint({ id: `${c.id}__0`, kind: 'point-on-line', pointId: eb.startVertexId, lineId: ea.id }, c.id);
+          pushConstraint({ id: `${c.id}__1`, kind: 'point-on-line', pointId: eb.endVertexId, lineId: ea.id }, c.id);
+        }
+        break;
+      }
       case 'parallel':
         if (lineByEdgeId.has(c.segmentAId) && lineByEdgeId.has(c.segmentBId)) {
           pushConstraint({ id: c.id, kind: 'parallel', lineA: c.segmentAId, lineB: c.segmentBId }, c.id);
@@ -592,17 +939,37 @@ function buildGcsFromSketchGraph(
         break;
       case 'angle':
         if (lineByEdgeId.has(c.segmentAId) && lineByEdgeId.has(c.segmentBId)) {
+          const val = resolveConstraintNumericValue(c, mergedVars);
           pushConstraint(
-            { id: c.id, kind: 'angle', lineA: c.segmentAId, lineB: c.segmentBId, value: (c.value * Math.PI) / 180 },
+            { id: c.id, kind: 'angle', lineA: c.segmentAId, lineB: c.segmentBId, value: (val * Math.PI) / 180 },
             c.id,
           );
         }
         break;
       case 'radius':
         if (arcCenterByEdge.has(c.segmentId)) {
-          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: c.segmentId, value: c.value }, c.id);
+          const val = resolveConstraintNumericValue(c, mergedVars);
+          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: c.segmentId, value: val }, c.id);
         }
         break;
+      case 'diameter':
+        if (arcCenterByEdge.has(c.segmentId)) {
+          const val = resolveConstraintNumericValue(c, mergedVars);
+          pushConstraint({ id: c.id, kind: 'arc-radius', arcId: c.segmentId, value: val * 0.5 }, c.id);
+        }
+        break;
+      case 'arc_angle': {
+        const aMeta = arcCenterByEdge.get(c.segmentId);
+        const ea = eMap.get(c.segmentId);
+        if (aMeta && ea) {
+          const val = resolveConstraintNumericValue(c, mergedVars);
+          const lStart = ensureVirtualLine(aMeta.centerPointId, ea.startVertexId);
+          const lEnd = ensureVirtualLine(aMeta.centerPointId, ea.endVertexId);
+          const signedRad = ((aMeta.prevSign >= 0 ? 1 : -1) * Math.abs(val) * Math.PI) / 180;
+          pushConstraint({ id: c.id, kind: 'angle', lineA: lStart, lineB: lEnd, value: signedRad }, c.id);
+        }
+        break;
+      }
       case 'tangent': {
         const ea = eMap.get(c.segmentAId);
         const eb = eMap.get(c.segmentBId);
@@ -613,22 +980,123 @@ function buildGcsFromSketchGraph(
         const bIsArc = arcCenterByEdge.has(eb.id);
         const aIsSpline = bezierControlIdsByEdge.has(ea.id);
         const bIsSpline = bezierControlIdsByEdge.has(eb.id);
-        if (aIsLine && bIsArc) {
-          pushConstraint({ id: c.id, kind: 'tangent-line-arc', lineId: ea.id, arcId: eb.id }, c.id);
-        } else if (bIsLine && aIsArc) {
-          pushConstraint({ id: c.id, kind: 'tangent-line-arc', lineId: eb.id, arcId: ea.id }, c.id);
+        const detectedShared = c.sharedVertexId ?? (
+          ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId
+            ? ea.startVertexId
+            : (ea.endVertexId === eb.startVertexId || ea.endVertexId === eb.endVertexId
+              ? ea.endVertexId
+              : undefined)
+        );
+        if ((aIsLine && bIsArc) || (bIsLine && aIsArc)) {
+          const lineEdge = aIsLine ? ea : eb;
+          const arcEdge = aIsLine ? eb : ea;
+          if (detectedShared && (arcEdge.startVertexId === detectedShared || arcEdge.endVertexId === detectedShared)) {
+            // Shared-vertex Line–Arc G1 tangency: radial vector (center -> shared) ⊥ line (full first-order Jacobian rank).
+            const arcMeta = arcCenterByEdge.get(arcEdge.id)!;
+            const radialLine = ensureVirtualLine(arcMeta.centerPointId, detectedShared);
+            pushConstraint({ id: c.id, kind: 'perpendicular', lineA: lineEdge.id, lineB: radialLine }, c.id);
+          } else {
+            // Separated-entity Line–Arc tangency: |dist(center, line)| = radius.
+            pushConstraint({ id: c.id, kind: 'tangent-line-arc', lineId: lineEdge.id, arcId: arcEdge.id }, c.id);
+          }
         } else if (aIsArc && bIsArc) {
-          pushConstraint({ id: c.id, kind: 'tangent-arc-arc', arcA: ea.id, arcB: eb.id }, c.id);
+          if (detectedShared) {
+            // Shared-vertex Arc–Arc G1 tangency: centerA, sharedVertex, centerB are collinear (full first-order Jacobian rank).
+            const aMeta = arcCenterByEdge.get(ea.id)!;
+            const bMeta = arcCenterByEdge.get(eb.id)!;
+            const radA = ensureVirtualLine(aMeta.centerPointId, detectedShared);
+            const radB = ensureVirtualLine(detectedShared, bMeta.centerPointId);
+            pushConstraint({ id: c.id, kind: 'parallel', lineA: radA, lineB: radB }, c.id);
+          } else {
+            let mode = c.mode;
+            if (!mode) {
+              const infoA = arcInfoByEdge.get(ea.id);
+              const infoB = arcInfoByEdge.get(eb.id);
+              if (infoA && infoB) {
+                const d = dist2(infoA.center, infoB.center);
+                mode = Math.abs(d - Math.abs(infoA.radius - infoB.radius)) < Math.abs(d - (infoA.radius + infoB.radius))
+                  ? 'internal'
+                  : 'external';
+              }
+            }
+            pushConstraint({ id: c.id, kind: 'tangent-arc-arc', arcA: ea.id, arcB: eb.id, ...(mode ? { mode } : {}) }, c.id);
+          }
         } else if (aIsLine && bIsSpline) {
-          const sharedStart = eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId;
+          const sharedStart = detectedShared
+            ? eb.startVertexId === detectedShared
+            : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId);
           pushConstraint({ id: c.id, kind: 'tangent-line-spline', lineId: ea.id, splineId: eb.id, end: sharedStart ? 'start' : 'end' }, c.id);
         } else if (bIsLine && aIsSpline) {
-          const sharedStart = ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId;
+          const sharedStart = detectedShared
+            ? ea.startVertexId === detectedShared
+            : (ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId);
           pushConstraint({ id: c.id, kind: 'tangent-line-spline', lineId: eb.id, splineId: ea.id, end: sharedStart ? 'start' : 'end' }, c.id);
         } else if (aIsSpline && bIsSpline) {
-          const endA = ea.endVertexId === eb.startVertexId || ea.endVertexId === eb.endVertexId ? 'end' : 'start';
-          const endB = eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId ? 'start' : 'end';
+          const endA = detectedShared
+            ? (ea.endVertexId === detectedShared ? 'end' : 'start')
+            : (ea.endVertexId === eb.startVertexId || ea.endVertexId === eb.endVertexId ? 'end' : 'start');
+          const endB = detectedShared
+            ? (eb.startVertexId === detectedShared ? 'start' : 'end')
+            : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId ? 'start' : 'end');
           pushConstraint({ id: c.id, kind: 'tangent-spline-spline', splineA: ea.id, endA, splineB: eb.id, endB }, c.id);
+        } else if ((aIsArc && bIsSpline) || (bIsArc && aIsSpline)) {
+          const arcEdge = aIsArc ? ea : eb;
+          const spEdge = aIsArc ? eb : ea;
+          const arcMeta = arcCenterByEdge.get(arcEdge.id)!;
+          const [cp1Id, cp2Id] = bezierControlIdsByEdge.get(spEdge.id)!;
+          const sharedVid = detectedShared ?? spEdge.startVertexId;
+          const isStart = sharedVid === spEdge.startVertexId;
+          const handleCpId = isStart ? cp1Id : cp2Id;
+          const radialLine = ensureVirtualLine(arcMeta.centerPointId, sharedVid);
+          const handleLine = ensureVirtualLine(sharedVid, handleCpId);
+          pushConstraint({ id: c.id, kind: 'perpendicular', lineA: radialLine, lineB: handleLine }, c.id);
+        }
+        break;
+      }
+      case 'curvature': {
+        const ea = eMap.get(c.segmentAId);
+        const eb = eMap.get(c.segmentBId);
+        if (!ea || !eb) break;
+        const aIsLine = lineByEdgeId.has(ea.id);
+        const bIsLine = lineByEdgeId.has(eb.id);
+        const aIsArc = arcCenterByEdge.has(ea.id);
+        const bIsArc = arcCenterByEdge.has(eb.id);
+        const aIsSpline = bezierControlIdsByEdge.has(ea.id);
+        const bIsSpline = bezierControlIdsByEdge.has(eb.id);
+        if (aIsLine && bIsSpline) {
+          const isStart = c.sharedVertexId
+            ? eb.startVertexId === c.sharedVertexId
+            : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId);
+          pushConstraint({ id: c.id, kind: 'curvature-line-spline', lineId: ea.id, splineId: eb.id, end: isStart ? 'start' : 'end' }, c.id);
+        } else if (bIsLine && aIsSpline) {
+          const isStart = c.sharedVertexId
+            ? ea.startVertexId === c.sharedVertexId
+            : (ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId);
+          pushConstraint({ id: c.id, kind: 'curvature-line-spline', lineId: eb.id, splineId: ea.id, end: isStart ? 'start' : 'end' }, c.id);
+        } else if (aIsArc && bIsSpline) {
+          const isStart = c.sharedVertexId
+            ? eb.startVertexId === c.sharedVertexId
+            : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId);
+          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: ea.id, splineId: eb.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
+        } else if (bIsArc && aIsSpline) {
+          const isStart = c.sharedVertexId
+            ? ea.startVertexId === c.sharedVertexId
+            : (ea.startVertexId === eb.startVertexId || ea.startVertexId === eb.endVertexId);
+          pushConstraint({ id: c.id, kind: 'curvature-arc-spline', arcId: eb.id, splineId: ea.id, end: isStart ? 'start' : 'end', ...(c.sign ? { sign: c.sign } : {}) }, c.id);
+        } else if (aIsSpline && bIsSpline) {
+          const endA = c.sharedVertexId
+            ? (ea.endVertexId === c.sharedVertexId ? 'end' : 'start')
+            : (ea.endVertexId === eb.startVertexId || ea.endVertexId === eb.endVertexId ? 'end' : 'start');
+          const endB = c.sharedVertexId
+            ? (eb.startVertexId === c.sharedVertexId ? 'start' : 'end')
+            : (eb.startVertexId === ea.startVertexId || eb.startVertexId === ea.endVertexId ? 'start' : 'end');
+          pushConstraint({ id: c.id, kind: 'curvature-spline-spline', splineA: ea.id, endA, splineB: eb.id, endB }, c.id);
+        } else if (aIsArc && bIsArc) {
+          const aMeta = arcCenterByEdge.get(ea.id)!;
+          const bMeta = arcCenterByEdge.get(eb.id)!;
+          const rLineA = ensureVirtualLine(aMeta.centerPointId, ea.startVertexId);
+          const rLineB = ensureVirtualLine(bMeta.centerPointId, eb.startVertexId);
+          pushConstraint({ id: `${c.id}__eqr`, kind: 'equal-length', lineA: rLineA, lineB: rLineB }, c.id);
         }
         break;
       }
@@ -642,11 +1110,43 @@ function buildGcsFromSketchGraph(
           pushConstraint({ id: c.id, kind: 'point-on-line', pointId: c.vertexId, lineId: c.segmentId }, c.id);
         }
         break;
-      case 'symmetric':
-        if (lineByEdgeId.has(c.axisSegmentId)) {
+      case 'symmetric': {
+        if (!lineByEdgeId.has(c.axisSegmentId)) break;
+        if (c.aVertexId && c.bVertexId) {
           pushConstraint({ id: c.id, kind: 'symmetric', pointA: c.aVertexId, pointB: c.bVertexId, axisLineId: c.axisSegmentId }, c.id);
+        } else if (c.segmentAId && c.segmentBId) {
+          const ea = eMap.get(c.segmentAId);
+          const eb = eMap.get(c.segmentBId);
+          const axisEdge = eMap.get(c.axisSegmentId);
+          if (!ea || !eb || !axisEdge) break;
+          const ax0 = vMap.get(axisEdge.startVertexId);
+          const ax1 = vMap.get(axisEdge.endVertexId);
+          const a0 = vMap.get(ea.startVertexId), a1 = vMap.get(ea.endVertexId);
+          const b0 = vMap.get(eb.startVertexId), b1 = vMap.get(eb.endVertexId);
+          let pairDirect = true;
+          if (ax0 && ax1 && a0 && a1 && b0 && b1) {
+            const ra0 = reflectPointAcrossLine([a0.x, a0.y], [ax0.x, ax0.y], [ax1.x, ax1.y]);
+            const ra1 = reflectPointAcrossLine([a1.x, a1.y], [ax0.x, ax0.y], [ax1.x, ax1.y]);
+            const errDirect = dist2(ra0, [b0.x, b0.y]) + dist2(ra1, [b1.x, b1.y]);
+            const errSwap = dist2(ra0, [b1.x, b1.y]) + dist2(ra1, [b0.x, b0.y]);
+            pairDirect = errDirect <= errSwap;
+          }
+          const pA0 = ea.startVertexId, pB0 = pairDirect ? eb.startVertexId : eb.endVertexId;
+          const pA1 = ea.endVertexId, pB1 = pairDirect ? eb.endVertexId : eb.startVertexId;
+          if (pA0 !== pB0) {
+            pushConstraint({ id: `${c.id}__0`, kind: 'symmetric', pointA: pA0, pointB: pB0, axisLineId: c.axisSegmentId }, c.id);
+          }
+          if (pA1 !== pB1) {
+            pushConstraint({ id: `${c.id}__1`, kind: 'symmetric', pointA: pA1, pointB: pB1, axisLineId: c.axisSegmentId }, c.id);
+          }
+          const aArc = arcCenterByEdge.get(ea.id);
+          const bArc = arcCenterByEdge.get(eb.id);
+          if (aArc && bArc) {
+            pushConstraint({ id: `${c.id}__c`, kind: 'symmetric', pointA: aArc.centerPointId, pointB: bArc.centerPointId, axisLineId: c.axisSegmentId }, c.id);
+          }
         }
         break;
+      }
     }
   }
 
@@ -667,6 +1167,7 @@ function buildGcsFromSketchGraph(
 function solveSketchGraphWithGcs(
   state: SketchGraphState,
   drag?: readonly GcsDragTarget2[],
+  variables?: Readonly<Record<string, number>>,
 ): InternalGcsSolveOutcome {
   if (state.vertices.length === 0) {
     return {
@@ -682,12 +1183,18 @@ function solveSketchGraphWithGcs(
     };
   }
 
-  // If no constraints are present, every non-fixed vertex contributes 2 DOF and state is trivially solved.
-  if (state.constraints.length === 0) {
+  const hasDrivingConstraints = state.constraints.some(c => !(isDimensionConstraint(c) && c.driven));
+  // If no driving constraints are present, every non-fixed vertex contributes 2 DOF (+1 per arc, +4 per bezier) and state is trivially solved.
+  if (!hasDrivingConstraints) {
     let freeDof = 0;
     for (const v of state.vertices) if (!v.fixed) freeDof += 2;
+    for (const e of state.edges) {
+      if (e.kind === 'arc' && Math.abs(e.bulge ?? 0) > 1e-9) freeDof += 1;
+      else if (e.kind === 'bezier') freeDof += 4;
+    }
+    const synced = syncDrivenDimensionValues(state);
     return {
-      sketch: state,
+      sketch: synced,
       solved: true,
       dof: freeDof,
       maxResidual: 0,
@@ -699,7 +1206,7 @@ function solveSketchGraphWithGcs(
     };
   }
 
-  const { gcsSketch, arcCenterByEdge, bezierControlIdsByEdge, gcsConstraintToUserId } = buildGcsFromSketchGraph(state);
+  const { gcsSketch, arcCenterByEdge, bezierControlIdsByEdge, gcsConstraintToUserId } = buildGcsFromSketchGraph(state, variables);
   const gcs = solveGcs2D(gcsSketch, {
     tolerance: 1e-7,
     maxIterations: 80,
@@ -737,14 +1244,8 @@ function solveSketchGraphWithGcs(
     }
   }
 
-  // Compute accurate DOF on user vertices.
-  let dof = gcs.dof;
-  try {
-    const nullspace = analyzeGcsDofNullspace(gcsSketch);
-    dof = Math.max(0, nullspace.dof);
-  } catch {
-    dof = Math.max(0, gcs.dof);
-  }
+  // Compute accurate DOF directly from `solveGcs2D` (which includes implicit `__arc-endpoint` rows).
+  const dof = Math.max(0, gcs.dof);
 
   if (hasConflict) {
     return {
@@ -793,8 +1294,9 @@ function solveSketchGraphWithGcs(
     return e;
   });
 
+  const solvedState = syncDrivenDimensionValues({ ...state, vertices: nextVertices, edges: nextEdges });
   return {
-    sketch: { ...state, vertices: nextVertices, edges: nextEdges },
+    sketch: solvedState,
     solved: true,
     dof,
     maxResidual: gcs.maxResidual,
@@ -1160,6 +1662,8 @@ interface SingleOpApplyOutcome {
   readonly entityIds: readonly string[];
   readonly createdIds?: readonly string[];
   readonly dragTarget?: GcsDragTarget2;
+  readonly addedConstraint?: SketchGraphConstraint;
+  readonly migratedDimensions?: readonly SketchGraphMigratedDimension[];
   readonly code?: SketchGraphOpErrorCode;
   readonly message: string;
 }
@@ -1167,11 +1671,28 @@ interface SingleOpApplyOutcome {
 function validateConstraintPreconditions(
   state: SketchGraphState,
   c: SketchGraphConstraint,
+  variables?: Readonly<Record<string, number>>,
 ): { readonly ok: true } | { readonly ok: false; readonly code: SketchGraphOpErrorCode; readonly entityIds: readonly string[]; readonly message: string } {
   const vMap = new Map(state.vertices.map(v => [v.id, v]));
   const eMap = new Map(state.edges.map(e => [e.id, e]));
   const requireVertex = (id: string | undefined): string | null => (id && vMap.has(id) ? null : (id ?? 'missing'));
   const requireEdge = (id: string | undefined): string | null => (id && eMap.has(id) ? null : (id ?? 'missing'));
+  const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+
+  // Validate optional dimension expression before checking numeric bounds.
+  let effectiveDimVal: number | undefined;
+  const isDrivenDim = isDimensionConstraint(c) && Boolean(c.driven);
+  if (isDimensionConstraint(c)) {
+    if (!isDrivenDim && c.expression !== undefined && c.expression.trim().length > 0) {
+      const exprRes = evaluateSketchDimensionExpression(c.expression, mergedVars);
+      if (!exprRes.ok) {
+        return { ok: false, code: 'INVALID_EXPRESSION', entityIds: [c.id], message: `Invalid dimension expression '${c.expression}': ${exprRes.error}` };
+      }
+      effectiveDimVal = exprRes.value;
+    } else {
+      effectiveDimVal = c.value;
+    }
+  }
 
   switch (c.kind) {
     case 'fixed': {
@@ -1215,16 +1736,31 @@ function validateConstraintPreconditions(
       }
       return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `${c.kind} constraint requires either segmentId or (aVertexId, bVertexId).` };
     }
-    case 'distance': {
+    case 'distance':
+    case 'dx':
+    case 'dy': {
       for (const vid of [c.aVertexId, c.bVertexId]) {
         const m = requireVertex(vid);
-        if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown vertex '${m}' for distance constraint.` };
+        if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown vertex '${m}' for ${c.kind} constraint.` };
       }
       if (c.aVertexId === c.bVertexId) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.aVertexId], message: 'Distance constraint requires two distinct vertices.' };
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.aVertexId], message: `${c.kind} constraint requires two distinct vertices.` };
       }
-      if (!isFiniteNum(c.value) || c.value <= 0) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Distance value must be > 0 (got ${c.value}).` };
+      if (!isDrivenDim && (!isFiniteNum(effectiveDimVal) || (c.kind === 'distance' ? effectiveDimVal <= 0 : effectiveDimVal < 0))) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `${c.kind} value must be ${c.kind === 'distance' ? '> 0' : '>= 0'} (got ${effectiveDimVal}).` };
+      }
+      return { ok: true };
+    }
+    case 'point_line_distance': {
+      const mv = requireVertex(c.vertexId);
+      if (mv) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [mv], message: `Unknown vertex '${mv}' for point_line_distance constraint.` };
+      const me = requireEdge(c.segmentId);
+      if (me) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [me], message: `Unknown segment '${me}' for point_line_distance constraint.` };
+      if (eMap.get(c.segmentId)!.kind !== 'line') {
+        return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [c.segmentId], message: 'point_line_distance constraint requires a line segment.' };
+      }
+      if (!isDrivenDim && (!isFiniteNum(effectiveDimVal) || effectiveDimVal < 0)) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `point_line_distance value must be >= 0 (got ${effectiveDimVal}).` };
       }
       return { ok: true };
     }
@@ -1234,24 +1770,42 @@ function validateConstraintPreconditions(
       if (eMap.get(c.segmentId)!.kind !== 'line') {
         return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [c.segmentId], message: 'Length constraint requires a line segment.' };
       }
-      if (!isFiniteNum(c.value) || c.value <= 0) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Length value must be > 0 (got ${c.value}).` };
+      if (!isDrivenDim && (!isFiniteNum(effectiveDimVal) || effectiveDimVal <= 0)) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Length value must be > 0 (got ${effectiveDimVal}).` };
       }
       return { ok: true };
     }
-    case 'radius': {
+    case 'radius':
+    case 'diameter':
+    case 'arc_angle': {
       const m = requireEdge(c.segmentId);
-      if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown segment '${m}' for radius constraint.` };
+      if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown segment '${m}' for ${c.kind} constraint.` };
       const e = eMap.get(c.segmentId)!;
       if (e.kind !== 'arc' || Math.abs(e.bulge ?? 0) <= 1e-9) {
-        return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [c.segmentId], message: 'Radius constraint requires a curved arc segment.' };
+        return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [c.segmentId], message: `${c.kind} constraint requires a curved arc segment.` };
       }
-      if (!isFiniteNum(c.value) || c.value <= 0) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Radius value must be > 0 (got ${c.value}).` };
+      if (!isDrivenDim && (!isFiniteNum(effectiveDimVal) || effectiveDimVal <= 0 || (c.kind === 'arc_angle' && effectiveDimVal >= 360))) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Invalid ${c.kind} value (got ${effectiveDimVal}).` };
+      }
+      return { ok: true };
+    }
+    case 'equal_radius':
+    case 'concentric': {
+      for (const sid of [c.segmentAId, c.segmentBId]) {
+        const m = requireEdge(sid);
+        if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown segment '${m}' for ${c.kind} constraint.` };
+        const e = eMap.get(sid)!;
+        if (e.kind !== 'arc' || Math.abs(e.bulge ?? 0) <= 1e-9) {
+          return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [sid], message: `${c.kind} constraint requires curved arc segments.` };
+        }
+      }
+      if (c.segmentAId === c.segmentBId) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.segmentAId], message: `${c.kind} constraint requires two distinct arc segments.` };
       }
       return { ok: true };
     }
     case 'equal_length':
+    case 'collinear':
     case 'parallel':
     case 'perpendicular':
     case 'angle': {
@@ -1265,23 +1819,24 @@ function validateConstraintPreconditions(
       if (c.segmentAId === c.segmentBId) {
         return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.segmentAId], message: `${c.kind} constraint requires two distinct segments.` };
       }
-      if (c.kind === 'angle' && (!isFiniteNum(c.value) || Math.abs(c.value) >= 360)) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Angle value must be finite in (-360, 360) deg (got ${c.value}).` };
+      if (c.kind === 'angle' && !isDrivenDim && (!isFiniteNum(effectiveDimVal) || Math.abs(effectiveDimVal) >= 360)) {
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: `Angle value must be finite in (-360, 360) deg (got ${effectiveDimVal}).` };
       }
       return { ok: true };
     }
-    case 'tangent': {
+    case 'tangent':
+    case 'curvature': {
       for (const sid of [c.segmentAId, c.segmentBId]) {
         const m = requireEdge(sid);
-        if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown segment '${m}' for tangent constraint.` };
+        if (m) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [m], message: `Unknown segment '${m}' for ${c.kind} constraint.` };
       }
       if (c.segmentAId === c.segmentBId) {
-        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.segmentAId], message: 'Tangent constraint requires two distinct segments.' };
+        return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.segmentAId], message: `${c.kind} constraint requires two distinct segments.` };
       }
       const ea = eMap.get(c.segmentAId)!;
       const eb = eMap.get(c.segmentBId)!;
       if (ea.kind === 'line' && eb.kind === 'line') {
-        return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [ea.id, eb.id], message: 'Tangent constraint requires at least one arc or bezier segment.' };
+        return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [ea.id, eb.id], message: `${c.kind} constraint requires at least one arc or bezier segment.` };
       }
       return { ok: true };
     }
@@ -1297,16 +1852,26 @@ function validateConstraintPreconditions(
       return { ok: true };
     }
     case 'symmetric': {
-      for (const vid of [c.aVertexId, c.bVertexId]) {
-        const mv = requireVertex(vid);
-        if (mv) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [mv], message: `Unknown vertex '${mv}' for symmetric constraint.` };
-      }
       const me = requireEdge(c.axisSegmentId);
       if (me) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [me], message: `Unknown axis segment '${me}' for symmetric constraint.` };
       if (eMap.get(c.axisSegmentId)!.kind !== 'line') {
         return { ok: false, code: 'UNSUPPORTED_CONSTRAINT_TARGET', entityIds: [c.axisSegmentId], message: 'Symmetric axis must be a line segment.' };
       }
-      return { ok: true };
+      if (c.aVertexId && c.bVertexId) {
+        for (const vid of [c.aVertexId, c.bVertexId]) {
+          const mv = requireVertex(vid);
+          if (mv) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [mv], message: `Unknown vertex '${mv}' for symmetric constraint.` };
+        }
+        return { ok: true };
+      }
+      if (c.segmentAId && c.segmentBId) {
+        for (const sid of [c.segmentAId, c.segmentBId]) {
+          const ms = requireEdge(sid);
+          if (ms) return { ok: false, code: 'ENTITY_NOT_FOUND', entityIds: [ms], message: `Unknown segment '${ms}' for symmetric constraint.` };
+        }
+        return { ok: true };
+      }
+      return { ok: false, code: 'INVALID_PARAMETER', entityIds: [c.id], message: 'Symmetric constraint requires either (aVertexId, bVertexId) or (segmentAId, segmentBId).' };
     }
   }
 }
@@ -1315,6 +1880,7 @@ function applySingleOpStage1(
   state: SketchGraphState,
   op: SketchGraphOp,
   regionToleranceMm?: number,
+  variables?: Readonly<Record<string, number>>,
 ): SingleOpApplyOutcome {
   const vIds = new Set(state.vertices.map(v => v.id));
   const eIds = new Set(state.edges.map(e => e.id));
@@ -1435,6 +2001,7 @@ function applySingleOpStage1(
         ...(kind === 'bezier' && op.cp1 ? { cp1: op.cp1 } : {}),
         ...(kind === 'bezier' && op.cp2 ? { cp2: op.cp2 } : {}),
         ...(op.construction ? { construction: true } : {}),
+        ...(op.revolveAxis ? { revolveAxis: true } : {}),
       });
       return {
         ok: true,
@@ -1468,12 +2035,70 @@ function applySingleOpStage1(
         return { ok: false, state, entityIds: [firstId, secondId], code: 'DUPLICATE_ID', message: `Split segment IDs '${firstId}', '${secondId}' conflict with existing edges.` };
       }
       const renamedEdges = splitRes.network.edges.map(e => {
-        if (e.id === splitRes.firstEdgeId) return { ...e, id: firstId };
-        if (e.id === splitRes.secondEdgeId) return { ...e, id: secondId };
+        if (e.id === splitRes.firstEdgeId) return { ...e, id: firstId, ...(existing.revolveAxis ? { revolveAxis: true } : {}) };
+        if (e.id === splitRes.secondEdgeId) return { ...e, id: secondId, ...(existing.revolveAxis ? { revolveAxis: true } : {}) };
         return e;
       });
-      // Drop constraints that directly referenced the replaced parent segment (their IDs appear in diff.removedConstraints).
-      const nextConstraints = state.constraints.filter(c => !constraintReferencesSegment(c, op.segmentId));
+      // #3555: Never silently drop attached length / radius / diameter / H / V constraints on split!
+      // Migrate `length` onto endpoint-to-endpoint `distance(startVertexId, endVertexId)`,
+      // preserve `horizontal`/`vertical` across both child segments, and migrate arc `radius`/`diameter`.
+      const nextConstraints: SketchGraphConstraint[] = [];
+      const migratedDimensions: SketchGraphMigratedDimension[] = [];
+      const usedCIds = new Set(cIds);
+      for (const c of state.constraints) {
+        if (!constraintReferencesSegment(c, op.segmentId)) {
+          nextConstraints.push(c);
+          continue;
+        }
+        if (c.kind === 'length' && c.segmentId === op.segmentId) {
+          const migrated: SketchGraphConstraint = {
+            id: c.id,
+            kind: 'distance',
+            aVertexId: existing.startVertexId,
+            bVertexId: existing.endVertexId,
+            value: c.value,
+            ...(c.driven ? { driven: true } : {}),
+            ...(c.expression ? { expression: c.expression } : {}),
+          };
+          nextConstraints.push(migrated);
+          migratedDimensions.push({
+            constraintId: c.id,
+            fromSegmentId: op.segmentId,
+            fromKind: 'length',
+            toKind: 'distance',
+            targetEntityIds: [existing.startVertexId, existing.endVertexId],
+            value: c.value,
+            driven: Boolean(c.driven),
+            message: `Migrated length dimension '${c.id}' from split segment '${op.segmentId}' to endpoint distance (${existing.startVertexId}, ${existing.endVertexId}) = ${c.value}.`,
+          });
+          continue;
+        }
+        if ((c.kind === 'horizontal' || c.kind === 'vertical') && c.segmentId === op.segmentId) {
+          nextConstraints.push({ ...c, segmentId: firstId });
+          const part2Id = nextUniqueId(`${c.id}_s`, usedCIds);
+          usedCIds.add(part2Id);
+          nextConstraints.push({ ...c, id: part2Id, segmentId: secondId });
+          continue;
+        }
+        if ((c.kind === 'radius' || c.kind === 'diameter') && c.segmentId === op.segmentId) {
+          nextConstraints.push({ ...c, segmentId: firstId });
+          const eqId = nextUniqueId(`${c.id}_eqr`, usedCIds);
+          usedCIds.add(eqId);
+          nextConstraints.push({ id: eqId, kind: 'equal_radius', segmentAId: firstId, segmentBId: secondId });
+          migratedDimensions.push({
+            constraintId: c.id,
+            fromSegmentId: op.segmentId,
+            fromKind: c.kind,
+            toKind: c.kind,
+            targetEntityIds: [firstId, secondId],
+            value: c.value,
+            driven: Boolean(c.driven),
+            message: `Migrated ${c.kind} dimension '${c.id}' from split arc '${op.segmentId}' onto '${firstId}' + equal_radius('${firstId}', '${secondId}').`,
+          });
+          continue;
+        }
+        // Remaining segment-specific constraints (e.g. midpoint on split edge) drop cleanly & appear in diff.removedConstraints.
+      }
       return {
         ok: true,
         state: {
@@ -1484,6 +2109,7 @@ function applySingleOpStage1(
         },
         entityIds: [op.segmentId, junctionId, firstId, secondId],
         createdIds: [junctionId, firstId, secondId],
+        ...(migratedDimensions.length > 0 ? { migratedDimensions } : {}),
         message: `Split segment ${op.segmentId} analytically at t=${splitRes.splitParameter.toFixed(4)} into ${firstId} + ${secondId} via ${junctionId}.`,
       };
     }
@@ -1520,16 +2146,29 @@ function applySingleOpStage1(
         return { ok: false, state, entityIds: [raw.id], code: 'DUPLICATE_ID', message: `Constraint ID '${raw.id}' already exists.` };
       }
       const cid = raw.id ?? nextUniqueId('c', cIds);
-      const fullConstraint = { ...raw, id: cid } as SketchGraphConstraint;
-      const check = validateConstraintPreconditions(state, fullConstraint);
+      let fullConstraint = { ...raw, id: cid } as SketchGraphConstraint;
+      const check = validateConstraintPreconditions(state, fullConstraint, variables);
       if (!check.ok) {
         return { ok: false, state, entityIds: check.entityIds, code: check.code, message: check.message };
+      }
+      if (isDimensionConstraint(fullConstraint)) {
+        const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+        if (fullConstraint.driven) {
+          const measured = measureSketchGraphDimensionValue(state, fullConstraint);
+          if (measured !== null && Number.isFinite(measured)) {
+            fullConstraint = { ...fullConstraint, value: measured };
+          }
+        } else if (fullConstraint.expression !== undefined && fullConstraint.expression.trim().length > 0) {
+          const ev = evaluateSketchDimensionExpression(fullConstraint.expression, mergedVars);
+          if (ev.ok) fullConstraint = { ...fullConstraint, value: ev.value };
+        }
       }
       return {
         ok: true,
         state: { ...state, constraints: [...state.constraints, fullConstraint] },
         entityIds: constraintEntityIds(fullConstraint),
         createdIds: [cid],
+        addedConstraint: fullConstraint,
         message: `Added ${fullConstraint.kind} constraint ${cid}.`,
       };
     }
@@ -1551,24 +2190,59 @@ function applySingleOpStage1(
       if (!existing) {
         return { ok: false, state, entityIds: [op.constraintId], code: 'ENTITY_NOT_FOUND', message: `Unknown constraint '${op.constraintId}'.` };
       }
-      if (existing.kind !== 'distance' && existing.kind !== 'length' && existing.kind !== 'radius' && existing.kind !== 'angle') {
+      if (!isDimensionConstraint(existing)) {
         return {
           ok: false,
           state,
           entityIds: [op.constraintId],
           code: 'NOT_A_DIMENSION',
-          message: `Constraint '${op.constraintId}' (${existing.kind}) is not a driving dimension.`,
+          message: `Constraint '${op.constraintId}' (${existing.kind}) is not a dimension.`,
         };
       }
-      if (!isFiniteNum(op.value) || (existing.kind !== 'angle' && op.value <= 0) || (existing.kind === 'angle' && Math.abs(op.value) >= 360)) {
-        return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_PARAMETER', message: `Invalid dimension value ${op.value} for ${existing.kind} constraint '${op.constraintId}'.` };
+      const nextDriven = op.driven !== undefined ? op.driven : Boolean(existing.driven);
+      if (nextDriven && op.driven === undefined && Math.abs(op.value - existing.value) > 1e-12) {
+        return {
+          ok: false,
+          state,
+          entityIds: [op.constraintId],
+          code: 'DRIVEN_DIMENSION_READONLY',
+          message: `Dimension '${op.constraintId}' is driven (reference-only); convert it to driving before setting its value.`,
+        };
       }
-      const nextConstraints = state.constraints.map(c => (c.id === op.constraintId ? { ...c, value: op.value } : c));
+      const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
+      let resolvedValue = op.value;
+      const nextExpr = op.expression !== undefined ? op.expression : existing.expression;
+      if (op.expression !== undefined && op.expression.trim().length > 0) {
+        const ev = evaluateSketchDimensionExpression(op.expression, mergedVars);
+        if (!ev.ok) {
+          return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_EXPRESSION', message: `Invalid dimension expression '${op.expression}': ${ev.error}` };
+        }
+        resolvedValue = ev.value;
+      }
+      const invalidVal =
+        !isFiniteNum(resolvedValue)
+        || (existing.kind === 'angle' && Math.abs(resolvedValue) >= 360)
+        || (existing.kind === 'arc_angle' && (resolvedValue <= 0 || resolvedValue >= 360))
+        || ((existing.kind === 'dx' || existing.kind === 'dy' || existing.kind === 'point_line_distance') && resolvedValue < 0)
+        || ((existing.kind === 'distance' || existing.kind === 'length' || existing.kind === 'radius' || existing.kind === 'diameter') && resolvedValue <= 0);
+      if (invalidVal) {
+        return { ok: false, state, entityIds: [op.constraintId], code: 'INVALID_PARAMETER', message: `Invalid dimension value ${resolvedValue} for ${existing.kind} constraint '${op.constraintId}'.` };
+      }
+      const nextConstraints = state.constraints.map(c => {
+        if (c.id !== op.constraintId) return c;
+        const updated: SketchGraphDimensionConstraint = {
+          ...(c as SketchGraphDimensionConstraint),
+          value: resolvedValue,
+          ...(nextDriven ? { driven: true } : { driven: false }),
+          ...(nextExpr !== undefined ? { expression: nextExpr } : {}),
+        };
+        return updated;
+      });
       return {
         ok: true,
         state: { ...state, constraints: nextConstraints },
         entityIds: constraintEntityIds(existing),
-        message: `Updated ${existing.kind} dimension ${op.constraintId} from ${existing.value} to ${op.value}.`,
+        message: `Updated ${existing.kind} dimension ${op.constraintId} from ${existing.value} to ${resolvedValue}.`,
       };
     }
 
@@ -1649,8 +2323,7 @@ function buildSketchGraphDiff(
   for (const c of after.constraints) {
     const prev = bcMap.get(c.id);
     if (!prev || prev.kind !== c.kind) continue;
-    if ((c.kind === 'distance' || c.kind === 'length' || c.kind === 'radius' || c.kind === 'angle')
-      && (prev.kind === 'distance' || prev.kind === 'length' || prev.kind === 'radius' || prev.kind === 'angle')) {
+    if (isDimensionConstraint(c) && isDimensionConstraint(prev)) {
       if (Math.abs(c.value - prev.value) > 1e-9) {
         updatedDimensions.push({ constraintId: c.id, previousValue: prev.value, nextValue: c.value });
       }
@@ -1705,8 +2378,15 @@ export function applySketchGraphOps(
   const rollbackOnConflict = options.rollbackOnConflict ?? partialRollback;
   const microGapThresholdMm = options.microGapThresholdMm ?? DEFAULT_MICRO_GAP_MM;
   const regionToleranceMm = options.regionToleranceMm;
+  const autoConvertOverDefinedToDriven = options.autoConvertOverDefinedToDriven ?? false;
 
-  const initialState = toSketchGraphState(inputSketch);
+  const baseInitialState = toSketchGraphState(inputSketch);
+  const mergedVariables = baseInitialState.variables || options.variables
+    ? { ...(baseInitialState.variables ?? {}), ...(options.variables ?? {}) }
+    : undefined;
+  const initialState: SketchGraphState = mergedVariables
+    ? { ...baseInitialState, variables: mergedVariables }
+    : baseInitialState;
   const initialDetected = detectVectorNetworkRegions(asVectorNetwork(initialState), regionToleranceMm);
   const initialRegionIds = initialDetected.map(r => r.id);
   const initialRegionCentroidById = new Map(initialDetected.map(r => [r.id, r.centroid]));
@@ -1714,13 +2394,16 @@ export function applySketchGraphOps(
   let current = initialState;
   const opResults: SketchGraphOpResult[] = [];
   const conflicts: SketchGraphConflict[] = [];
+  const migratedDimensions: SketchGraphMigratedDimension[] = [];
+  const overDefineProposals: SketchGraphOverDefineProposal[] = [];
+  const extraWarnings: SketchGraphWarning[] = [];
   let appliedCount = 0;
   let rolledBackCount = 0;
 
   for (let i = 0; i < ops.length; i++) {
     const op = ops[i];
     const snapshot = current;
-    const step = applySingleOpStage1(current, op, regionToleranceMm);
+    const step = applySingleOpStage1(current, op, regionToleranceMm, mergedVariables);
 
     if (!step.ok) {
       rolledBackCount++;
@@ -1741,15 +2424,173 @@ export function applySketchGraphOps(
       continue;
     }
 
-    // Solve immediately after constraint/dimension/move ops to detect Stage 2 conflicts per-op!
+    if (step.migratedDimensions && step.migratedDimensions.length > 0) {
+      for (const md of step.migratedDimensions) {
+        migratedDimensions.push({ ...md, opIndex: i });
+        extraWarnings.push({
+          stage: 5,
+          code: 'DIMENSION_MIGRATED_ON_SPLIT',
+          severity: 'info',
+          entityIds: [md.constraintId, md.fromSegmentId, ...md.targetEntityIds],
+          measuredMm: +md.value.toFixed(6),
+          message: md.message,
+        });
+      }
+    }
+
+    // Solve immediately after constraint/dimension/move ops to detect Stage 2 conflicts & over-defines per-op!
     const needsSolveCheck =
       op.type === 'add_constraint'
       || op.type === 'remove_constraint'
       || op.type === 'set_dimension'
       || op.type === 'move_point';
 
+    const addedDrivingDimension =
+      op.type === 'add_constraint'
+      && step.addedConstraint !== undefined
+      && isDimensionConstraint(step.addedConstraint)
+      && !step.addedConstraint.driven
+        ? step.addedConstraint
+        : null;
+
     if (needsSolveCheck && step.state.constraints.length > 0) {
-      const solveCheck = solveSketchGraphWithGcs(step.state, step.dragTarget ? [step.dragTarget] : undefined);
+      const beforeSolveDof = addedDrivingDimension
+        ? solveSketchGraphWithGcs(snapshot, undefined, mergedVariables).dof
+        : undefined;
+      const solveCheck = solveSketchGraphWithGcs(
+        step.state,
+        step.dragTarget ? [step.dragTarget] : undefined,
+        mergedVariables,
+      );
+
+      const isOverDefinedDimension =
+        addedDrivingDimension !== null
+        && (
+          !solveCheck.solved
+          || solveCheck.status === 'over-constrained'
+          || solveCheck.redundantConstraintIds.includes(addedDrivingDimension.id)
+          || (beforeSolveDof === 0 && solveCheck.dof === 0)
+        );
+
+      if (isOverDefinedDimension && addedDrivingDimension) {
+        const measured = measureSketchGraphDimensionValue(snapshot, addedDrivingDimension) ?? addedDrivingDimension.value;
+        const proposedDriven: SketchGraphDimensionConstraint = {
+          ...addedDrivingDimension,
+          value: measured,
+          driven: true,
+        };
+        const conflictIds = solveCheck.conflictingConstraintIds.length > 0
+          ? solveCheck.conflictingConstraintIds
+          : (solveCheck.redundantConstraintIds.length > 0
+            ? solveCheck.redundantConstraintIds
+            : [addedDrivingDimension.id]);
+        const removableSet = new Set<string>();
+        for (const id of solveCheck.singleRemovalFixes) {
+          if (id !== addedDrivingDimension.id) removableSet.add(id);
+        }
+        for (const id of solveCheck.redundantConstraintIds) {
+          if (id !== addedDrivingDimension.id) removableSet.add(id);
+        }
+        if (removableSet.size === 0) {
+          for (const existingC of snapshot.constraints) {
+            if (isDimensionConstraint(existingC) && !existingC.driven) {
+              removableSet.add(existingC.id);
+            }
+          }
+        }
+        const removableCandidates = [...removableSet];
+
+        if (autoConvertOverDefinedToDriven) {
+          const withDriven: SketchGraphState = {
+            ...snapshot,
+            constraints: [...snapshot.constraints, proposedDriven],
+          };
+          const syncedDriven = syncDrivenDimensionValues(withDriven);
+          current = syncedDriven;
+          appliedCount++;
+          extraWarnings.push({
+            stage: 2,
+            code: 'DIMENSION_CONVERTED_TO_DRIVEN',
+            severity: 'info',
+            entityIds: constraintEntityIds(proposedDriven),
+            measuredMm: +measured.toFixed(6),
+            message: `Dimension '${addedDrivingDimension.id}' would over-define the sketch and was converted to a driven reference dimension (${measured.toFixed(4)}).`,
+          });
+          opResults.push({
+            opIndex: i,
+            opType: op.type,
+            ok: true,
+            stage: 2,
+            entityIds: step.entityIds,
+            createdIds: [addedDrivingDimension.id],
+            overDefined: true,
+            suggestedDriven: true,
+            proposedDrivenConstraint: proposedDriven,
+            removableCandidates,
+            message: `Auto-converted over-defining dimension '${addedDrivingDimension.id}' to driven reference (${measured.toFixed(4)}).`,
+          });
+          continue;
+        }
+
+        const cMap = new Map(step.state.constraints.map(c => [c.id, c]));
+        const involvedEntities = new Set<string>(step.entityIds);
+        for (const cid of conflictIds) {
+          const cObj = cMap.get(cid);
+          if (cObj) for (const eid of constraintEntityIds(cObj)) involvedEntities.add(eid);
+        }
+        const proposalMsg = `Dimension '${addedDrivingDimension.id}' (${addedDrivingDimension.kind}) over-defines the sketch; convert to a driven reference dimension (${measured.toFixed(4)}) or remove one of [${removableCandidates.join(', ')}].`;
+        const proposal: SketchGraphOverDefineProposal = {
+          opIndex: i,
+          constraintId: addedDrivingDimension.id,
+          overDefined: true,
+          suggestedDriven: true,
+          proposedDrivenConstraint: proposedDriven,
+          conflicts: conflictIds,
+          removableCandidates,
+          message: proposalMsg,
+        };
+        overDefineProposals.push(proposal);
+        conflicts.push({
+          stage: 2,
+          code: 'SOLVER_CONFLICT',
+          constraintIds: conflictIds,
+          entityIds: [...involvedEntities],
+          minimalConflictingIds: solveCheck.minimalConflictingIds.length > 0 ? solveCheck.minimalConflictingIds : conflictIds,
+          singleRemovalFixes: solveCheck.singleRemovalFixes.length > 0 ? solveCheck.singleRemovalFixes : [addedDrivingDimension.id, ...removableCandidates],
+          opIndex: i,
+          rolledBack: true,
+          message: proposalMsg,
+        });
+        extraWarnings.push({
+          stage: 2,
+          code: 'OVER_DEFINED_SUGGESTED_DRIVEN',
+          severity: 'warning',
+          entityIds: [...involvedEntities],
+          measuredMm: +measured.toFixed(6),
+          message: proposalMsg,
+        });
+        rolledBackCount++;
+        opResults.push({
+          opIndex: i,
+          opType: op.type,
+          ok: false,
+          stage: 2,
+          code: 'OVER_DEFINED_SUGGESTED_DRIVEN',
+          entityIds: [...involvedEntities],
+          overDefined: true,
+          suggestedDriven: true,
+          proposedDrivenConstraint: proposedDriven,
+          removableCandidates,
+          message: proposalMsg,
+        });
+        current = snapshot;
+        if (!partialRollback) {
+          current = initialState;
+          break;
+        }
+        continue;
+      }
+
       if (!solveCheck.solved) {
         const conflictConstraintIds = solveCheck.conflictingConstraintIds.length > 0
           ? solveCheck.conflictingConstraintIds
@@ -1781,6 +2622,7 @@ export function applySketchGraphOps(
             stage: 2,
             code: 'SOLVER_CONFLICT',
             entityIds: [...involvedEntities],
+            removableCandidates: solveCheck.singleRemovalFixes,
             message: conflictMsg,
           });
           current = snapshot;
@@ -1822,7 +2664,7 @@ export function applySketchGraphOps(
   }
 
   // Final Stage 2 solve on the resulting sketch graph.
-  const finalSolve = solveSketchGraphWithGcs(current);
+  const finalSolve = solveSketchGraphWithGcs(current, undefined, mergedVariables);
   const finalSketch = finalSolve.sketch;
   if (!finalSolve.solved && conflicts.every(c => c.rolledBack)) {
     const cMap = new Map(finalSketch.constraints.map(c => [c.id, c]));
@@ -1843,7 +2685,7 @@ export function applySketchGraphOps(
     });
   }
 
-  // Stage 3: Region extraction & topology diagnostics.
+  // Stage 3: Region extraction & topology diagnostics (including construction revolve-axis crossings).
   const bindingByRegion = new Map(finalSketch.regionBindings.map(b => [b.regionId, b]));
   const finalDetected = detectVectorNetworkRegions(asVectorNetwork(finalSketch), regionToleranceMm);
   const regions: SketchGraphRegionSummary[] = finalDetected
@@ -1865,7 +2707,20 @@ export function applySketchGraphOps(
     regions.map(r => r.id),
   );
 
-  const warnings: SketchGraphWarning[] = detectStage3TopologyWarnings(finalSketch, microGapThresholdMm);
+  const warnings: SketchGraphWarning[] = [
+    ...extraWarnings,
+    ...detectStage3TopologyWarnings(finalSketch, microGapThresholdMm),
+  ];
+  for (const crossing of detectRevolveAxisCrossings(finalDetected, finalSketch.vertices, finalSketch.edges, options.revolveAxisSegmentId)) {
+    warnings.push({
+      stage: 3,
+      code: 'REVOLVE_AXIS_CROSSING',
+      severity: 'warning',
+      entityIds: [crossing.regionId, crossing.axisSegmentId],
+      location: crossing.location,
+      message: crossing.message,
+    });
+  }
   for (const lostId of diff.lostRegions) {
     warnings.push({
       stage: 3,
@@ -1895,11 +2750,13 @@ export function applySketchGraphOps(
   // Stage 5: Dimension & design-intent sanity warnings.
   warnings.push(...detectStage5IntentWarnings(finalSketch, regions, finalSolve.redundantConstraintIds, finalSolve.status));
 
+  const measuredDimensions = measureSketchGraphDimensions(finalSketch);
+
   const stage1SyntaxOk = opResults.every(r => r.ok || r.stage !== 1);
   const stage2SolverOk = finalSolve.solved && conflicts.every(c => c.rolledBack);
   const stage3RegionsOk =
     regions.every(r => r.area > 0)
-    && !warnings.some(w => w.stage === 3 && (w.code === 'SELF_INTERSECTION' || w.code === 'OPEN_ENDPOINT' || w.code === 'MICRO_GAP'));
+    && !warnings.some(w => w.stage === 3 && (w.code === 'SELF_INTERSECTION' || w.code === 'OPEN_ENDPOINT' || w.code === 'MICRO_GAP' || w.code === 'REVOLVE_AXIS_CROSSING'));
   const stage4ExtrudeOk = extrudeValidation ? extrudeValidation.valid : null;
   const stage5IntentOk = !warnings.some(w => w.stage === 5 && (w.code === 'ZERO_LENGTH_SEGMENT' || w.code === 'DUPLICATE_SEGMENT' || w.code === 'OVERCONSTRAINED'));
 
@@ -1923,6 +2780,304 @@ export function applySketchGraphOps(
     opResults,
     appliedCount,
     rolledBackCount,
+    measuredDimensions,
+    migratedDimensions,
+    overDefineProposals,
+  };
+}
+
+// ---- #3555 Ergonomic Helpers: Driven Conversion, Over-Define Safe Add & Mirror-with-Symmetry ----------
+
+export interface TryAddDimensionResult {
+  readonly ok: boolean;
+  readonly sketch: SketchGraphState;
+  readonly overDefined: boolean;
+  readonly suggestedDriven: boolean;
+  readonly proposedDrivenConstraint: SketchGraphDimensionConstraint | null;
+  readonly conflicts: readonly string[];
+  readonly removableCandidates: readonly string[];
+  readonly response: SketchGraphOpsResponse;
+}
+
+/**
+ * Attempts to add a driving dimension constraint to `sketch`.
+ * If adding it would over-define or conflict with existing constraints, refuses cleanly
+ * (without corrupting solver state) and returns `{ overDefined: true, suggestedDriven: true, proposedDrivenConstraint, conflicts, removableCandidates }`.
+ */
+export function tryAddDimensionConstraint(
+  sketch: SketchGraphState | VectorNetwork,
+  constraint: Extract<SketchGraphConstraintInput, { readonly kind: SketchGraphDimensionKind }>,
+  options: ApplySketchGraphOpsOptions = {},
+): TryAddDimensionResult {
+  const response = applySketchGraphOps(sketch, [{ type: 'add_constraint', constraint }], options);
+  const opRes = response.opResults[0];
+  const proposal = response.overDefineProposals[0];
+  if (proposal) {
+    return {
+      ok: false,
+      sketch: response.sketch,
+      overDefined: true,
+      suggestedDriven: true,
+      proposedDrivenConstraint: proposal.proposedDrivenConstraint,
+      conflicts: proposal.conflicts,
+      removableCandidates: proposal.removableCandidates,
+      response,
+    };
+  }
+  return {
+    ok: Boolean(opRes?.ok),
+    sketch: response.sketch,
+    overDefined: Boolean(opRes?.overDefined),
+    suggestedDriven: Boolean(opRes?.suggestedDriven),
+    proposedDrivenConstraint: opRes?.proposedDrivenConstraint ?? null,
+    conflicts: response.conflicts.flatMap(c => c.constraintIds),
+    removableCandidates: opRes?.removableCandidates ?? [],
+    response,
+  };
+}
+
+/**
+ * Converts a driving dimension constraint into a driven/reference dimension (`driven: true`),
+ * freeing its DOF while keeping its live measured value updated on every subsequent solve (#3555).
+ */
+export function convertConstraintToDriven(
+  sketch: SketchGraphState | VectorNetwork,
+  constraintId: string,
+  options: ApplySketchGraphOpsOptions = {},
+): SketchGraphOpsResponse {
+  const state = toSketchGraphState(sketch);
+  const existing = state.constraints.find(c => c.id === constraintId);
+  if (!existing || !isDimensionConstraint(existing)) {
+    return applySketchGraphOps(state, [{ type: 'set_dimension', constraintId, value: 1 }], options);
+  }
+  const measured = measureSketchGraphDimensionValue(state, existing) ?? existing.value;
+  return applySketchGraphOps(
+    state,
+    [{ type: 'set_dimension', constraintId, value: measured, driven: true }],
+    options,
+  );
+}
+
+/**
+ * Converts a driven/reference dimension back into a driving constraint (`driven: false`),
+ * enforcing full over-define & solver conflict protection (#3555).
+ */
+export function convertConstraintToDriving(
+  sketch: SketchGraphState | VectorNetwork,
+  constraintId: string,
+  options: ApplySketchGraphOpsOptions = {},
+): SketchGraphOpsResponse {
+  const state = toSketchGraphState(sketch);
+  const existing = state.constraints.find(c => c.id === constraintId);
+  if (!existing || !isDimensionConstraint(existing)) {
+    return applySketchGraphOps(state, [{ type: 'set_dimension', constraintId, value: 1 }], options);
+  }
+  const measured = measureSketchGraphDimensionValue(state, existing) ?? existing.value;
+  return applySketchGraphOps(
+    state,
+    [{ type: 'set_dimension', constraintId, value: measured, driven: false }],
+    options,
+  );
+}
+
+export interface MirrorWithSymmetryResult {
+  readonly ok: boolean;
+  readonly sketch: SketchGraphState;
+  readonly mirroredVertexMap: Readonly<Record<string, string>>;
+  readonly mirroredSegmentMap: Readonly<Record<string, string>>;
+  readonly addedConstraintIds: readonly string[];
+  readonly response: SketchGraphOpsResponse;
+  readonly error?: string;
+}
+
+/**
+ * Single-call Mirror + Symmetry helper (#3555):
+ * Analytically reflects the requested vertices and/or segments (lines, arcs with negated bulge,
+ * cubic Béziers with reflected control handles) across `axisSegmentId`, inserts the mirrored
+ * entities into the sketch graph, attaches `symmetric` constraints pairing every original vertex
+ * with its mirror across `axisSegmentId`, and solves cleanly with GCS.
+ */
+export function mirrorWithSymmetry(
+  inputSketch: SketchGraphState | VectorNetwork,
+  entityIds: readonly string[],
+  axisSegmentId: string,
+  options: ApplySketchGraphOpsOptions = {},
+): MirrorWithSymmetryResult {
+  const state = toSketchGraphState(inputSketch);
+  const vMap = new Map(state.vertices.map(v => [v.id, v]));
+  const eMap = new Map(state.edges.map(e => [e.id, e]));
+  const axisEdge = eMap.get(axisSegmentId);
+  if (!axisEdge || axisEdge.kind !== 'line') {
+    const resp = applySketchGraphOps(state, [], options);
+    return {
+      ok: false,
+      sketch: state,
+      mirroredVertexMap: {},
+      mirroredSegmentMap: {},
+      addedConstraintIds: [],
+      response: resp,
+      error: `Mirror axis '${axisSegmentId}' must be an existing line segment.`,
+    };
+  }
+  const axA = vMap.get(axisEdge.startVertexId);
+  const axB = vMap.get(axisEdge.endVertexId);
+  if (!axA || !axB || dist2([axA.x, axA.y], [axB.x, axB.y]) <= GEOM_EPS) {
+    const resp = applySketchGraphOps(state, [], options);
+    return {
+      ok: false,
+      sketch: state,
+      mirroredVertexMap: {},
+      mirroredSegmentMap: {},
+      addedConstraintIds: [],
+      response: resp,
+      error: `Mirror axis '${axisSegmentId}' has degenerate endpoints.`,
+    };
+  }
+
+  const axisP0: P2 = [axA.x, axA.y];
+  const axisP1: P2 = [axB.x, axB.y];
+
+  // Collect all unique vertices and segments to mirror (excluding the axis itself).
+  const targetSegmentIds: string[] = [];
+  const targetVertexSet = new Set<string>();
+  const targetSegmentSet = new Set<string>();
+  for (const id of entityIds) {
+    if (id === axisSegmentId) continue;
+    const edge = eMap.get(id);
+    if (edge) {
+      if (!targetSegmentSet.has(id)) {
+        targetSegmentSet.add(id);
+        targetSegmentIds.push(id);
+        targetVertexSet.add(edge.startVertexId);
+        targetVertexSet.add(edge.endVertexId);
+      }
+      continue;
+    }
+    if (vMap.has(id)) {
+      targetVertexSet.add(id);
+    }
+  }
+
+  if (targetVertexSet.size === 0 && targetSegmentIds.length === 0) {
+    const resp = applySketchGraphOps(state, [], options);
+    return {
+      ok: false,
+      sketch: state,
+      mirroredVertexMap: {},
+      mirroredSegmentMap: {},
+      addedConstraintIds: [],
+      response: resp,
+      error: 'No valid vertices or segments found to mirror.',
+    };
+  }
+
+  const usedVIds = new Set(state.vertices.map(v => v.id));
+  const usedEIds = new Set(state.edges.map(e => e.id));
+  const usedCIds = new Set(state.constraints.map(c => c.id));
+  const ops: SketchGraphOp[] = [];
+  const mirroredVertexMap: Record<string, string> = {};
+  const mirroredSegmentMap: Record<string, string> = {};
+  const addedConstraintIds: string[] = [];
+
+  // 1. Mirror vertices (reusing vertices that lie directly on the mirror axis!).
+  for (const vid of targetVertexSet) {
+    const v = vMap.get(vid)!;
+    const refPt = reflectPointAcrossLine([v.x, v.y], axisP0, axisP1);
+    if (dist2([v.x, v.y], refPt) <= 1e-6) {
+      mirroredVertexMap[vid] = vid;
+      continue;
+    }
+    const mid = nextUniqueId(`${vid}_m`, usedVIds);
+    usedVIds.add(mid);
+    mirroredVertexMap[vid] = mid;
+    ops.push({
+      type: 'add_point',
+      id: mid,
+      x: refPt[0],
+      y: refPt[1],
+      ...(v.cornerRadius ? { cornerRadius: v.cornerRadius } : {}),
+    });
+  }
+
+  // 2. Mirror segments analytically (negating arc bulge; reflecting cubic Bézier handles).
+  for (const sid of targetSegmentIds) {
+    const e = eMap.get(sid)!;
+    const mStart = mirroredVertexMap[e.startVertexId] ?? e.startVertexId;
+    const mEnd = mirroredVertexMap[e.endVertexId] ?? e.endVertexId;
+    if (mStart === mEnd) continue;
+    const mid = nextUniqueId(`${sid}_m`, usedEIds);
+    usedEIds.add(mid);
+    mirroredSegmentMap[sid] = mid;
+    if (e.kind === 'arc') {
+      ops.push({
+        type: 'add_segment',
+        id: mid,
+        startVertexId: mStart,
+        endVertexId: mEnd,
+        kind: 'arc',
+        bulge: -(e.bulge ?? 0),
+        ...(e.construction ? { construction: true } : {}),
+      });
+    } else if (e.kind === 'bezier') {
+      const va = vMap.get(e.startVertexId)!;
+      const vb = vMap.get(e.endVertexId)!;
+      const cp1: P2 = e.cp1 ?? [va.x + (vb.x - va.x) / 3, va.y + (vb.y - va.y) / 3];
+      const cp2: P2 = e.cp2 ?? [va.x + (2 * (vb.x - va.x)) / 3, va.y + (2 * (vb.y - va.y)) / 3];
+      ops.push({
+        type: 'add_segment',
+        id: mid,
+        startVertexId: mStart,
+        endVertexId: mEnd,
+        kind: 'bezier',
+        cp1: reflectPointAcrossLine(cp1, axisP0, axisP1),
+        cp2: reflectPointAcrossLine(cp2, axisP0, axisP1),
+        ...(e.construction ? { construction: true } : {}),
+      });
+    } else {
+      ops.push({
+        type: 'add_segment',
+        id: mid,
+        startVertexId: mStart,
+        endVertexId: mEnd,
+        kind: 'line',
+        ...(e.construction ? { construction: true } : {}),
+      });
+    }
+  }
+
+  // 3. Attach `symmetric` constraints pairing each mirrored vertex with its original across `axisSegmentId`.
+  for (const [origId, mirId] of Object.entries(mirroredVertexMap)) {
+    if (origId === mirId) continue;
+    const cid = nextUniqueId(`sym_${origId}_`, usedCIds);
+    usedCIds.add(cid);
+    addedConstraintIds.push(cid);
+    ops.push({
+      type: 'add_constraint',
+      constraint: { id: cid, kind: 'symmetric', aVertexId: origId, bVertexId: mirId, axisSegmentId },
+    });
+  }
+  // For mirrored arcs, tie equal_radius so curvature tracks dimension edits on either side.
+  for (const [origSid, mirSid] of Object.entries(mirroredSegmentMap)) {
+    const origEdge = eMap.get(origSid);
+    if (origEdge?.kind === 'arc' && Math.abs(origEdge.bulge ?? 0) > 1e-9) {
+      const cid = nextUniqueId(`symr_${origSid}_`, usedCIds);
+      usedCIds.add(cid);
+      addedConstraintIds.push(cid);
+      ops.push({
+        type: 'add_constraint',
+        constraint: { id: cid, kind: 'equal_radius', segmentAId: origSid, segmentBId: mirSid },
+      });
+    }
+  }
+
+  const response = applySketchGraphOps(state, ops, options);
+  return {
+    ok: response.solved && response.rolledBackCount === 0,
+    sketch: response.sketch,
+    mirroredVertexMap,
+    mirroredSegmentMap,
+    addedConstraintIds,
+    response,
   };
 }
 

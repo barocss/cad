@@ -62,6 +62,7 @@ export * from './sketch/cornerSmoothingG2';
 export * from './sketch/outlineStroke';
 export * from './sketch/shapeBounds2d';
 export * from './sketch/vectorNetworkOps';
+export * from './sketch/sketchGraphSolverExtras';
 export * from './sketch/sketchGraphOps';
 export * from './sketch/sketchGraphMigration';
 export * from './sketch/regionRefRematch';
