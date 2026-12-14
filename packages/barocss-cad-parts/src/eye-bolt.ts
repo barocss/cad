@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric DIN 580 Forged Shoulder Lifting Eye Bolt & DIN 582 Lifting Eye Nut (#2846).
 //
 // Builds an exact watertight analytical B-rep lifting eye combining an upright forged ring
@@ -66,6 +67,20 @@ export function buildEyeBolt(
   if (style !== 'bolt' && style !== 'nut') {
     fail('PARAMETER', `eye-bolt style must be bolt or nut (got ${String(style)})`);
   }
+  assertFinitePartFields(
+    'eye-bolt',
+    {
+      eyeInnerDiameter,
+      ringDiameter,
+      shoulderDiameter,
+      shoulderHeight,
+      shankDiameter,
+      shankLength,
+      boreDiameter,
+      boreDepth,
+    },
+    fail,
+  );
   if (!(eyeInnerDiameter >= 8)) fail('PARAMETER', 'eye-bolt eyeInnerDiameter must be at least 8 mm');
   if (!(ringDiameter >= 4)) fail('PARAMETER', 'eye-bolt ringDiameter must be at least 4 mm');
   if (!(shoulderDiameter >= 10)) fail('PARAMETER', 'eye-bolt shoulderDiameter must be at least 10 mm');

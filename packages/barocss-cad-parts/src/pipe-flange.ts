@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields, assertOptionalFinitePartFields } from './part-validation.js';
 // ANSI/DIN bolted pipe flange builder (slip-on, weld-neck, and blind flange, #2806).
 //
 // Builds an exact analytical revolved flange body (main disc, optional raised sealing face,
@@ -58,6 +59,26 @@ export function buildPipeFlange(
     hubHeight,
   } = spec;
 
+  if (style !== 'slip-on' && style !== 'weld-neck' && style !== 'blind') {
+    fail('PARAMETER', `pipe-flange style must be slip-on, weld-neck, or blind (got ${String(style)})`);
+  }
+  assertFinitePartFields(
+    'pipe-flange',
+    {
+      outerDiameter,
+      flangeThickness,
+      boreDiameter,
+      boltCircleDiameter,
+      boltCount,
+      boltHoleDiameter,
+      raisedFaceDiameter,
+      raisedFaceHeight,
+      hubDiameter,
+      hubHeight,
+    },
+    fail,
+  );
+  assertOptionalFinitePartFields('pipe-flange', { neckDiameter: spec.neckDiameter }, fail);
   if (!(outerDiameter >= 20)) fail('PARAMETER', 'pipe-flange outerDiameter must be at least 20 mm');
   if (!(flangeThickness >= 2)) fail('PARAMETER', 'pipe-flange flangeThickness must be at least 2 mm');
   if (!Number.isInteger(boltCount) || boltCount < 3 || boltCount > 16) {

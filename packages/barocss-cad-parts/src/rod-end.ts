@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric ISO 12240-4 Spherical Rod End Bearing / Heim Joint (#2975).
 //
 // Builds an exact watertight analytical B-rep rod end combining a G1-tangent forged eye & neck,
@@ -91,6 +92,21 @@ export function buildRodEnd(
   if (shankStyle !== 'male' && shankStyle !== 'female') {
     fail('PARAMETER', `rod-end shankStyle must be male or female (got ${String(shankStyle)})`);
   }
+  assertFinitePartFields(
+    'rod-end',
+    {
+      boreDiameter,
+      ballWidth,
+      headDiameter,
+      headThickness,
+      centerToEnd,
+      shankDiameter,
+      shankBoreDiameter,
+      shankBoreDepth,
+      wrenchFlat,
+    },
+    fail,
+  );
   if (!(boreDiameter >= 3)) fail('PARAMETER', 'rod-end boreDiameter must be at least 3 mm');
   if (!(headThickness >= 4)) fail('PARAMETER', 'rod-end headThickness must be at least 4 mm');
   if (!(ballWidth >= headThickness)) {

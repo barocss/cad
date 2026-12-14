@@ -618,11 +618,26 @@ export function sampleClosedSpline2D(
       { measured: controlPoints.length, limit: 3, unit: 'count' },
     );
   }
+  if (controlPoints.length > 4096) {
+    throw projectionDiagnosticError(
+      'BROKEN_OUT_DEGENERATE_BOUNDARY',
+      `Broken-out section boundary exceeds maximum control points (4096, got ${controlPoints.length}).`,
+      'Reduce boundaryPoints to at most 4096 control points.',
+      { measured: controlPoints.length, limit: 4096, unit: 'count' },
+    );
+  }
   if (!controlPoints.every(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))) {
     throw projectionDiagnosticError(
       'BROKEN_OUT_DEGENERATE_BOUNDARY',
       'Broken-out section boundary contains non-finite coordinates.',
       'Ensure every 2D control point in boundaryPoints has finite numeric coordinates.',
+    );
+  }
+  if (!Number.isFinite(samplesPerSegment) || samplesPerSegment < 1) {
+    throw projectionDiagnosticError(
+      'BROKEN_OUT_DEGENERATE_BOUNDARY',
+      `Broken-out spline samplesPerSegment must be a finite number >= 1 (got ${samplesPerSegment}).`,
+      'Pass a positive finite samplesPerSegment (default 6).',
     );
   }
   const n = controlPoints.length;
@@ -682,15 +697,33 @@ export function createAuxiliaryView(
   let chosenFaceName: string | null = null;
 
   if (options.planeNormal) {
-    if (!(sv_norm3(options.planeNormal) > 1e-9)) {
+    const nLen = sv_norm3(options.planeNormal);
+    if (
+      !Number.isFinite(options.planeNormal[0]) ||
+      !Number.isFinite(options.planeNormal[1]) ||
+      !Number.isFinite(options.planeNormal[2]) ||
+      !Number.isFinite(nLen) ||
+      !(nLen > 1e-9)
+    ) {
       throw projectionDiagnosticError(
         'AUXILIARY_PLANE_NORMAL_INVALID',
-        'Auxiliary view planeNormal must be a non-zero 3D vector.',
+        'Auxiliary view planeNormal must be a non-zero finite 3D vector.',
         'Provide a non-zero finite [nx, ny, nz] vector for planeNormal.',
       );
     }
     chosenNormal = sv_normalize3(options.planeNormal);
     if (options.planeOrigin) {
+      if (
+        !Number.isFinite(options.planeOrigin[0]) ||
+        !Number.isFinite(options.planeOrigin[1]) ||
+        !Number.isFinite(options.planeOrigin[2])
+      ) {
+        throw projectionDiagnosticError(
+          'AUXILIARY_PLANE_ORIGIN_INVALID',
+          'Auxiliary view planeOrigin must be a finite 3D point.',
+          'Provide finite [x, y, z] coordinates for planeOrigin.',
+        );
+      }
       chosenOrigin = [options.planeOrigin[0], options.planeOrigin[1], options.planeOrigin[2]];
     } else {
       const b = sv_brepBounds3D(breps);
@@ -996,13 +1029,24 @@ export function createAlignedSectionView(
   const parentViewId = options.parentViewId ?? 'top';
   const parentMat = viewProjectionMatrix(options.parentView ?? SV_DEFAULT_TOP_VIEW);
 
+  if (
+    !Number.isFinite(options.pivot[0]) || !Number.isFinite(options.pivot[1]) ||
+    !Number.isFinite(options.armA[0]) || !Number.isFinite(options.armA[1]) ||
+    !Number.isFinite(options.armB[0]) || !Number.isFinite(options.armB[1])
+  ) {
+    throw projectionDiagnosticError(
+      'ALIGNED_SECTION_DEGENERATE_ARM',
+      'Aligned section pivot, armA, and armB must have finite 2D coordinates.',
+      'Provide finite [x, y] coordinates for pivot, armA, and armB.',
+    );
+  }
   const dxA = options.armA[0] - options.pivot[0];
   const dyA = options.armA[1] - options.pivot[1];
   const lenA = Math.hypot(dxA, dyA);
   const dxB = options.armB[0] - options.pivot[0];
   const dyB = options.armB[1] - options.pivot[1];
   const lenB = Math.hypot(dxB, dyB);
-  if (!(lenA > 1e-5 && lenB > 1e-5)) {
+  if (!Number.isFinite(lenA) || !Number.isFinite(lenB) || !(lenA > 1e-5 && lenB > 1e-5)) {
     throw projectionDiagnosticError(
       'ALIGNED_SECTION_DEGENERATE_ARM',
       'Aligned section cutting arms must have positive length from pivot.',

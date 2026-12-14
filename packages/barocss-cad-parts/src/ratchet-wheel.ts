@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric asymmetric Ratchet Wheel (escapement / pawl gear) builder (#2828).
 //
 // Builds an exact watertight analytical B-rep ratchet wheel with configurable tooth count,
@@ -89,6 +90,26 @@ export function buildRatchetWheel(
     keywayDepth,
   } = spec;
 
+  if (hand !== 'cw' && hand !== 'ccw') {
+    fail('PARAMETER', `ratchet-wheel hand must be cw or ccw (got ${String(hand)})`);
+  }
+  assertFinitePartFields(
+    'ratchet-wheel',
+    {
+      outerDiameter,
+      toothCount,
+      toothDepth,
+      thickness,
+      tipLand,
+      rakeAngle,
+      hubDiameter,
+      hubHeight,
+      boreDiameter,
+      keywayWidth,
+      keywayDepth,
+    },
+    fail,
+  );
   if (!(outerDiameter >= 16)) fail('PARAMETER', 'ratchet-wheel outerDiameter must be at least 16 mm');
   if (!Number.isInteger(toothCount) || toothCount < 6 || toothCount > 60) {
     fail('PARAMETER', 'ratchet-wheel toothCount must be an integer between 6 and 60');

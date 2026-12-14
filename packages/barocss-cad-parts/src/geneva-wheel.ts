@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields, assertOptionalFinitePartFields } from './part-validation.js';
 // Parametric External Geneva Wheel (Maltese-cross intermittent indexing wheel) builder (#2830).
 //
 // Builds an exact watertight analytical B-rep Geneva wheel using radial straight-flanked drive slots
@@ -59,6 +60,26 @@ export function buildGenevaWheel(
     keywayDepth,
   } = spec;
 
+  assertFinitePartFields(
+    'geneva-wheel',
+    {
+      slotCount,
+      centerDistance,
+      pinDiameter,
+      slotClearance,
+      thickness,
+      hubDiameter,
+      hubHeight,
+      boreDiameter,
+      keywayWidth,
+      keywayDepth,
+    },
+    fail,
+  );
+  assertOptionalFinitePartFields('geneva-wheel', { lockingRadius: lockingRadiusInput }, fail);
+  if (lockingRadiusInput !== undefined && lockingRadiusInput < 0) {
+    fail('PARAMETER', 'geneva-wheel lockingRadius must be non-negative');
+  }
   if (!Number.isInteger(slotCount) || slotCount < 3 || slotCount > 12) {
     fail('PARAMETER', 'geneva-wheel slotCount must be an integer between 3 and 12');
   }

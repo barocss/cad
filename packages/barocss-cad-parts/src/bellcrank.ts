@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric Bellcrank / Rocker Lever Arm builder (#2858).
 //
 // Builds an exact watertight analytical B-rep 2-arm bellcrank or straight rocker lever (60°–180°)
@@ -119,6 +120,25 @@ export function buildBellcrank(
     keywayDepth,
   } = spec;
 
+  assertFinitePartFields(
+    'bellcrank',
+    {
+      armAngle,
+      arm1Length,
+      arm2Length,
+      thickness,
+      pivotOuterDiameter,
+      pivotBoreDiameter,
+      endOuterDiameter,
+      endBoreDiameter,
+      hubHeight,
+      slotLength,
+      slotWidth,
+      keywayWidth,
+      keywayDepth,
+    },
+    fail,
+  );
   if (!Number.isFinite(armAngle) || armAngle < 60 || armAngle > 180) {
     fail('PARAMETER', 'bellcrank armAngle must be between 60° and 180°');
   }

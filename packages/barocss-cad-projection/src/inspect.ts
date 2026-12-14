@@ -156,6 +156,15 @@ export async function renderInspectionSheet(
   if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= cellSize) {
     throw new Error('padding must leave a positive drawing area inside each cell.');
   }
+  if (!Number.isInteger(segmentsPerQuarter) || segmentsPerQuarter < 1 || segmentsPerQuarter > 256) {
+    throw new Error('segmentsPerQuarter must be an integer between 1 and 256.');
+  }
+  if (!Number.isFinite(labelMinPixels) || labelMinPixels < 0) {
+    throw new Error('labelMinPixels must be a non-negative finite number.');
+  }
+  if (!Number.isFinite(edgeLabelMinPixels) || edgeLabelMinPixels < 0) {
+    throw new Error('edgeLabelMinPixels must be a non-negative finite number.');
+  }
 
   let viewSpecs: readonly InspectionViewInput[];
   if (options.views?.length) {

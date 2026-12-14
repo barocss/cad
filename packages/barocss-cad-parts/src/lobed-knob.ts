@@ -1,4 +1,5 @@
 import { circleProfileAt as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // DIN 6336 ergonomic star / lobed clamping knob builder (#2820).
 //
 // Builds an exact watertight analytical B-rep knob from a revolved grip + hub body,
@@ -72,6 +73,27 @@ export function buildLobedKnob(
     topChamfer,
   } = spec;
 
+  if (pocketSide !== 'none' && pocketSide !== 'top' && pocketSide !== 'bottom') {
+    fail('PARAMETER', `lobed-knob pocketSide must be none, top, or bottom (got ${String(pocketSide)})`);
+  }
+  assertFinitePartFields(
+    'lobed-knob',
+    {
+      outerDiameter,
+      gripHeight,
+      lobeCount,
+      scallopRadius,
+      scallopDepth,
+      hubDiameter,
+      hubHeight,
+      boreDiameter,
+      boreDepth,
+      hexAcrossFlats,
+      hexDepth,
+      topChamfer,
+    },
+    fail,
+  );
   if (!(outerDiameter >= 16)) fail('PARAMETER', 'lobed-knob outerDiameter must be at least 16 mm');
   if (!(gripHeight >= 4)) fail('PARAMETER', 'lobed-knob gripHeight must be at least 4 mm');
   if (!Number.isInteger(lobeCount) || lobeCount < 3 || lobeCount > 8) {

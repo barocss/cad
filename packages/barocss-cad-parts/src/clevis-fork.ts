@@ -1,4 +1,5 @@
 import { circleOriginProfile as circleProfile } from './profile-helpers.js';
+import { assertFinitePartFields } from './part-validation.js';
 // Parametric DIN 71752 / ISO 8140 Clevis Fork (U-yoke rod end) (#2911).
 //
 // Builds an exact watertight analytical B-rep clevis fork seated cleanly on Z = 0:
@@ -116,6 +117,22 @@ export function buildClevisFork(
     rodBoreDepth,
   } = spec;
 
+  assertFinitePartFields(
+    'clevis-fork',
+    {
+      forkLength,
+      forkWidth,
+      forkHeight,
+      slotWidth,
+      slotDepth,
+      pinBoreDiameter,
+      shankDiameter,
+      shankLength,
+      rodBoreDiameter,
+      rodBoreDepth,
+    },
+    fail,
+  );
   if (!(forkLength >= 16)) fail('PARAMETER', 'clevis-fork forkLength must be at least 16 mm');
   if (!(forkWidth >= 8)) fail('PARAMETER', 'clevis-fork forkWidth must be at least 8 mm');
   if (!(forkHeight >= 8)) fail('PARAMETER', 'clevis-fork forkHeight must be at least 8 mm');

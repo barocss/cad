@@ -21,6 +21,7 @@ import {
 import { bearingEnvelope, type BearingRow } from './bearing.js';
 import { spurGear, type SpurGearReport, type SpurGearSpec } from './gear.js';
 import { buildHexStandoff, type HexStandoffResult, type HexStandoffSpec } from './hex-standoff.js';
+import { hasOwnKey } from './part-validation.js';
 import { buildShaftCollar, type ShaftCollarSpec } from './shaft-collar.js';
 import { shaftSolid, type ShaftReport, type ShaftSpec } from './shaft.js';
 import { compressionSpring, type SpringReport, type SpringSpec } from './spring.js';
@@ -83,7 +84,7 @@ function resolveFastenerDims(nominalDiameter: number, acrossFlats?: number, head
     throw new RangeError(`nominalDiameter must be a positive finite number (got ${nominalDiameter})`);
   }
   const key = `M${nominalDiameter}`;
-  const row = ISO_METRIC_HEX_FASTENERS[key];
+  const row = hasOwnKey(ISO_METRIC_HEX_FASTENERS, key) ? ISO_METRIC_HEX_FASTENERS[key] : undefined;
   const s = acrossFlats ?? row?.acrossFlats ?? Number((nominalDiameter * 1.65).toFixed(2));
   const k = headHeight ?? row?.headHeight ?? Number((nominalDiameter * 0.65).toFixed(2));
   const m = nutHeight ?? row?.nutHeight ?? Number((nominalDiameter * 0.85).toFixed(2));
@@ -232,7 +233,9 @@ export function createAnchoredBearing(
   options: { readonly id?: string } = {},
 ): AnchoredBearingPart {
   const row = typeof rowOrDesignation === 'string'
-    ? STANDARD_RADIAL_BALL_BEARINGS[rowOrDesignation]
+    ? (hasOwnKey(STANDARD_RADIAL_BALL_BEARINGS, rowOrDesignation)
+      ? STANDARD_RADIAL_BALL_BEARINGS[rowOrDesignation]
+      : undefined)
     : rowOrDesignation;
   if (!row) {
     throw new RangeError(`Unknown standard bearing designation "${String(rowOrDesignation)}" (available: ${Object.keys(STANDARD_RADIAL_BALL_BEARINGS).join(', ')})`);

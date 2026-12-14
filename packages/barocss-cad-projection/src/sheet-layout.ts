@@ -1,4 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
+import { validateCurve } from './curves.js';
 import {
   createDetailView,
   detailRegionBounds,
@@ -768,7 +769,37 @@ export function generateSectionHatchSegments(
     readonly spacingMm?: number;
   } = {},
 ): readonly HatchStrokeSegment[] {
-  const preset = ISO_128_HATCH_PRESETS[options.material ?? 'steel'] ?? ISO_128_HATCH_PRESETS.steel;
+  const matKey = options.material ?? 'steel';
+  const preset = Object.prototype.hasOwnProperty.call(ISO_128_HATCH_PRESETS, matKey)
+    ? ISO_128_HATCH_PRESETS[matKey]
+    : ISO_128_HATCH_PRESETS.steel;
+  if (options.angleDeg !== undefined && !Number.isFinite(options.angleDeg)) {
+    throw projectionDiagnosticError(
+      'SECTION_HATCH_INVALID',
+      `Section hatch angleDeg must be finite (got ${options.angleDeg}).`,
+      'Provide a finite hatch angle in degrees.',
+    );
+  }
+  if (options.spacingMm !== undefined && (!Number.isFinite(options.spacingMm) || options.spacingMm <= 0)) {
+    throw projectionDiagnosticError(
+      'SECTION_HATCH_INVALID',
+      `Section hatch spacingMm must be a positive finite number (got ${options.spacingMm}).`,
+      'Provide a positive finite hatch spacing in millimeters.',
+    );
+  }
+  for (let li = 0; li < loops.length; li++) {
+    const loop = loops[li];
+    for (let pi = 0; pi < loop.length; pi++) {
+      const p = loop[pi];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+        throw projectionDiagnosticError(
+          'SECTION_HATCH_INVALID',
+          `Section hatch loop[${li}][${pi}] contains non-finite coordinates.`,
+          'Ensure every hatch boundary vertex has finite [x, y] coordinates.',
+        );
+      }
+    }
+  }
   const angleDeg = options.angleDeg ?? preset.angleDeg;
   const spacing = Math.max(0.25, options.spacingMm ?? preset.spacingMm);
 
@@ -1201,7 +1232,9 @@ export function resolveSheetSizeMm(
   let w: number;
   let h: number;
   if (typeof sheet === 'string') {
-    const preset = SHEET_SIZES_MM[sheet];
+    const preset = Object.prototype.hasOwnProperty.call(SHEET_SIZES_MM, sheet)
+      ? SHEET_SIZES_MM[sheet]
+      : undefined;
     if (!preset) {
       throw projectionDiagnosticError(
         'SHEET_SIZE_UNKNOWN',
@@ -2004,6 +2037,7 @@ export function detectSilhouetteExtrema(projection: BrepProjection): SilhouetteE
         consider(curve.a, edge.name, edge.kind, false);
         consider(curve.b, edge.name, edge.kind, false);
       } else if (curve.kind === 'arc') {
+        validateCurve(curve);
         const { center, u, v, t0, t1 } = curve;
         const evalArc = (t: number): [number, number] => [
           center[0] + u[0] * Math.cos(t) + v[0] * Math.sin(t),
@@ -2013,14 +2047,15 @@ export function detectSilhouetteExtrema(projection: BrepProjection): SilhouetteE
         consider(evalArc(t1), edge.name, edge.kind, true);
         const lo = Math.min(t0, t1);
         const hi = Math.max(t0, t1);
+        const effHi = Math.min(hi, lo + 2 * Math.PI + 1e-6);
         for (const axis of [0, 1] as const) {
           const theta = Math.atan2(v[axis], u[axis]);
           const k0 = Math.floor((lo - theta) / Math.PI) - 1;
-          const k1 = Math.ceil((hi - theta) / Math.PI) + 1;
+          const k1 = Math.ceil((effHi - theta) / Math.PI) + 1;
           for (let k = k0; k <= k1; k++) {
             const t = theta + k * Math.PI;
-            if (t >= lo - 1e-9 && t <= hi + 1e-9) {
-              const pt = evalArc(Math.max(lo, Math.min(hi, t)));
+            if (t >= lo - 1e-9 && t <= effHi + 1e-9) {
+              const pt = evalArc(Math.max(lo, Math.min(effHi, t)));
               consider(pt, edge.name, edge.kind, true);
               recordApex({ point: pt, edgeName: edge.name, kind: edge.kind, isCurved: true });
             }

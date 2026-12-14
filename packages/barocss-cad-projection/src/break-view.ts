@@ -1,5 +1,5 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge, ProjectedPiece } from '@barocss/cad';
-import { arcPointAt as arcAt } from './curves.js';
+import { arcPointAt as arcAt, validateCurve } from './curves.js';
 import type { ProjectedFill } from './fill-visibility.js';
 import type { ProjectionDocument, ProjectionView } from './project.js';
 import { projectionDiagnosticError } from './projection-error.js';
@@ -319,6 +319,14 @@ export function clipCurveToAxisSlab(
   hi: number,
   shift: number,
 ): ProjectedCurve[] {
+  validateCurve(curve);
+  if (Number.isNaN(lo) || Number.isNaN(hi) || !Number.isFinite(shift)) {
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_INVALID_SLAB',
+      'clipCurveToAxisSlab requires non-NaN slab bounds and a finite shift.',
+      'Provide valid numeric [lo, hi] slab bounds and a finite shift.',
+    );
+  }
   if (curve.kind === 'line') {
     const hit = clipSegmentToAxisInterval(curve.a, curve.b, axis, lo, hi);
     if (!hit) return [];
