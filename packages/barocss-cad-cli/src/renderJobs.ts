@@ -427,10 +427,18 @@ export async function getRenderJobStatus(
     : 0;
   const inflight = activePromises.get(jobId);
   if (waitMs > 0 && inflight) {
-    await Promise.race([
-      inflight,
-      new Promise<void>(r => setTimeout(r, waitMs)),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        inflight,
+        new Promise<void>(resolveTimeout => {
+          timer = setTimeout(resolveTimeout, waitMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
     return loadJobRecord(dir, jobId);
   }
   return existing;
@@ -447,7 +455,9 @@ export function cancelRenderJob(
   if (existing.status === 'completed' || existing.status === 'failed' || existing.status === 'cancelled') {
     return existing;
   }
-  cancelledIds.add(jobId);
+  if (activePromises.has(jobId)) {
+    cancelledIds.add(jobId);
+  }
   if (existing.status === 'queued') {
     activePromises.delete(jobId);
   }
