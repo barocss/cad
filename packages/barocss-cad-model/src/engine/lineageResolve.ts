@@ -143,13 +143,17 @@ export interface LineageRematchContext {
   readonly afterBody?: BodyResult;
 }
 
+const bodyFaceAdjacencyCache = new WeakMap<BodyResult, Map<string, Set<string>>>();
+
 /**
  * Extracts per-face adjacent-face neighborhoods from a `BodyResult`'s display edge names (`<faceA>|<faceB>(#k)`),
- * canonicalizing absorbed face aliases through the body's merge alias table when present.
+ * canonicalizing absorbed face aliases through the body's merge alias table when present (WeakMap-cached per `BodyResult`, #3673).
  */
 export function extractFaceAdjacencyFromBody(body: BodyResult | undefined): Map<string, Set<string>> {
+  if (!body?.mesh?.edges?.length) return new Map<string, Set<string>>();
+  const cached = bodyFaceAdjacencyCache.get(body);
+  if (cached) return cached;
   const adj = new Map<string, Set<string>>();
-  if (!body?.mesh?.edges?.length) return adj;
   const aliases = buildMergeAliasTable(body.lineage);
   const addLink = (a: string, b: string) => {
     const canonB = resolveFaceAlias(aliases, b);
@@ -160,15 +164,18 @@ export function extractFaceAdjacencyFromBody(body: BodyResult | undefined): Map<
   };
   for (const edge of body.mesh.edges) {
     for (const rawName of edge.names) {
-      const stripped = rawName.replace(/#\d+$/, '');
-      const sep = stripped.indexOf('|');
-      if (sep <= 0 || sep >= stripped.length - 1 || stripped.indexOf('|', sep + 1) !== -1) continue;
-      const fA = stripped.slice(0, sep);
-      const fB = stripped.slice(sep + 1);
+      const sep = rawName.indexOf('|');
+      if (sep <= 0 || sep >= rawName.length - 1 || rawName.indexOf('|', sep + 1) !== -1) continue;
+      const fA = rawName.slice(0, sep);
+      const rawFB = rawName.slice(sep + 1);
+      const fB = aliases.faceAliases.has(rawFB) || aliases.canonicalGroups.has(rawFB)
+        ? rawFB
+        : rawFB.replace(/#\d+$/, '');
       addLink(fA, fB);
       addLink(fB, fA);
     }
   }
+  bodyFaceAdjacencyCache.set(body, adj);
   return adj;
 }
 
