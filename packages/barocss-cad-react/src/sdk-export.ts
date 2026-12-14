@@ -354,6 +354,8 @@ export function buildCadExportArtifact(
   };
 }
 
+const REVOKE_OBJECT_URL_DELAY_MS = 1000;
+
 /**
  * Triggers a client-side file download for a `CadExportArtifact`.
  * Safe to invoke in SSR / Node.js environments (returns `false` without throwing).
@@ -372,19 +374,32 @@ export function triggerCadExportDownload(artifact: CadExportArtifact): boolean {
     : new Uint8Array(artifact.data);
   const blob = new Blob([part], { type: artifact.mimeType });
   const href = URL.createObjectURL(blob);
+  let anchor: HTMLAnchorElement | null = null;
+  let downloadTriggered = false;
   try {
-    const anchor = document.createElement('a');
+    anchor = document.createElement('a');
     anchor.href = href;
     anchor.download = artifact.filename;
     anchor.rel = 'noopener';
     anchor.style.display = 'none';
     document.body?.appendChild(anchor);
     anchor.click();
-    anchor.remove();
+    downloadTriggered = true;
     return true;
   } finally {
+    anchor?.remove();
     if (typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(href);
+      if (downloadTriggered && typeof setTimeout === 'function') {
+        // Defer object URL revocation asynchronously so browsers begin reading the Blob before invalidation (#3796).
+        const timer = setTimeout(() => {
+          URL.revokeObjectURL(href);
+        }, REVOKE_OBJECT_URL_DELAY_MS);
+        if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+          timer.unref();
+        }
+      } else {
+        URL.revokeObjectURL(href);
+      }
     }
   }
 }

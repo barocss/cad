@@ -48,6 +48,7 @@ interface FallbackCameraState {
   target: Vec3;
   up: Vec3;
   fovY: number;
+  halfHeight: number;
   near: number;
   far: number;
   autoClip: boolean;
@@ -215,6 +216,34 @@ function lookAtMatrix(eye: ReadVec3, target: ReadVec3, up: ReadVec3): Float32Arr
   ]);
 }
 
+function createFallbackCameraState(): FallbackCameraState {
+  let explicitHalfHeight: number | undefined;
+  return {
+    projection: 'perspective',
+    position: [0, 0, 6],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovY: 45,
+    get halfHeight(): number {
+      if (explicitHalfHeight !== undefined && Number.isFinite(explicitHalfHeight) && explicitHalfHeight > 0) {
+        return explicitHalfHeight;
+      }
+      const dx = this.position[0] - this.target[0];
+      const dy = this.position[1] - this.target[1];
+      const dz = this.position[2] - this.target[2];
+      const dist = Math.max(1e-4, Math.hypot(dx, dy, dz));
+      const fov = Math.max(1, Math.min(175, Number.isFinite(this.fovY) ? this.fovY : 45));
+      return Math.max(1e-4, dist * Math.tan((fov * Math.PI) / 360));
+    },
+    set halfHeight(value: number) {
+      explicitHalfHeight = Number.isFinite(value) && value > 0 ? value : undefined;
+    },
+    near: 0.01,
+    far: 100,
+    autoClip: false,
+  };
+}
+
 function perspectiveMatrix(fovYDeg: number, aspect: number, near: number, far: number): Float32Array {
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
   const safeNear = Math.max(1e-4, near);
@@ -227,6 +256,28 @@ function perspectiveMatrix(fovYDeg: number, aspect: number, near: number, far: n
     0, 0, (safeFar + safeNear) * nf, -1,
     0, 0, 2 * safeFar * safeNear * nf, 0,
   ]);
+}
+
+function orthographicMatrix(halfHeight: number, aspect: number, near: number, far: number): Float32Array {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+  const safeHalfH = Number.isFinite(halfHeight) && halfHeight > 1e-6 ? halfHeight : 1;
+  const safeHalfW = safeHalfH * safeAspect;
+  const safeNear = Number.isFinite(near) ? near : -1000;
+  const safeFar = Number.isFinite(far) && far > safeNear + 1e-4 ? far : safeNear + 2000;
+  const invDepth = 1 / (safeFar - safeNear);
+  return new Float32Array([
+    1 / safeHalfW, 0, 0, 0,
+    0, 1 / safeHalfH, 0, 0,
+    0, 0, -2 * invDepth, 0,
+    0, 0, -(safeFar + safeNear) * invDepth, 1,
+  ]);
+}
+
+function projectionMatrixForCamera(camera: FallbackCameraState, aspect: number): Float32Array {
+  if (camera.projection === 'orthographic') {
+    return orthographicMatrix(camera.halfHeight, aspect, camera.near, camera.far);
+  }
+  return perspectiveMatrix(camera.fovY, aspect, camera.near, camera.far);
 }
 
 function transformPoint(m: Float32Array, x: number, y: number, z: number): [number, number, number] {
@@ -429,8 +480,55 @@ interface WebGL2Buffers {
   readonly count: number;
 }
 
+function probeWebGL2ShaderCompilation(): boolean {
+  let probeCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
+  try {
+    if (typeof OffscreenCanvas === 'function') {
+      probeCanvas = new OffscreenCanvas(1, 1);
+    } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const el = document.createElement('canvas');
+      el.width = 1;
+      el.height = 1;
+      probeCanvas = el;
+    }
+  } catch {
+    probeCanvas = null;
+  }
+  if (!probeCanvas || typeof probeCanvas.getContext !== 'function') {
+    // No offscreen/DOM canvas available (e.g. headless mock canvas): defer to target canvas.
+    return true;
+  }
+  let probeGl: WebGL2RenderingContext | null = null;
+  try {
+    probeGl = probeCanvas.getContext('webgl2', {
+      antialias: false,
+      preserveDrawingBuffer: false,
+      alpha: true,
+    }) as WebGL2RenderingContext | null;
+  } catch {
+    return true;
+  }
+  if (!probeGl) {
+    // Temporary canvas could not obtain WebGL2; defer to target canvas (which may be a mock or also return null without locking 2D).
+    return true;
+  }
+  const program = compileWebGL2Program(probeGl);
+  const ok = program !== null;
+  if (program) probeGl.deleteProgram(program);
+  try {
+    probeGl.getExtension?.('WEBGL_lose_context')?.loseContext();
+  } catch {
+    /* ignore optional context-loss cleanup failure */
+  }
+  return ok;
+}
+
 function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackground: ReadVec3): Core | null {
   if (typeof canvas.getContext !== 'function') return null;
+  // Pre-validate shader compilation on a temporary offscreen/detached canvas so a shader
+  // failure never permanently locks the target <canvas> against getContext('2d') (#3793).
+  if (!probeWebGL2ShaderCompilation()) return null;
+
   let gl: WebGL2RenderingContext | null = null;
   try {
     gl = canvas.getContext('webgl2', {
@@ -468,16 +566,7 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
   const meshes: FallbackMeshEntry[] = [];
   const bufferCache = new Map<FallbackGeometryData, WebGL2Buffers>();
 
-  const camera: FallbackCameraState = {
-    projection: 'perspective',
-    position: [0, 0, 6],
-    target: [0, 0, 0],
-    up: [0, 1, 0],
-    fovY: 45,
-    near: 0.01,
-    far: 100,
-    autoClip: false,
-  };
+  const camera: FallbackCameraState = createFallbackCameraState();
 
   const releaseGeometryBuffers = (geom: FallbackGeometryData): void => {
     const cached = bufferCache.get(geom);
@@ -527,7 +616,7 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
 
     gl.useProgram(program);
     const view = lookAtMatrix(camera.position, camera.target, camera.up);
-    const proj = perspectiveMatrix(camera.fovY, width / Math.max(1, height), camera.near, camera.far);
+    const proj = projectionMatrixForCamera(camera, width / Math.max(1, height));
     const viewProj = mat4Multiply(proj, view);
     gl.uniformMatrix4fv(uViewProj, false, viewProj);
 
@@ -537,7 +626,8 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
     gl.uniform1f(uDirectional, directional);
     if (clipPlane) {
       gl.uniform1i(uClipEnabled, 1);
-      gl.uniform4f(uClipPlane, clipPlane.normal[0], clipPlane.normal[1], clipPlane.normal[2], clipPlane.offset);
+      // Standard section-plane contract: keep dot(normal, pos) - offset >= 0, discard < 0 (#3792).
+      gl.uniform4f(uClipPlane, clipPlane.normal[0], clipPlane.normal[1], clipPlane.normal[2], -clipPlane.offset);
     } else {
       gl.uniform1i(uClipEnabled, 0);
       gl.uniform4f(uClipPlane, 0, 0, 1, 0);
@@ -718,6 +808,14 @@ function projectMeshTriangles(
           if (ia + 2 >= positions.length || ib + 2 >= positions.length) continue;
           const wa = transformPoint(model, positions[ia], positions[ia + 1], positions[ia + 2]);
           const wb = transformPoint(model, positions[ib], positions[ib + 1], positions[ib + 2]);
+          if (clipPlane) {
+            const mx = 0.5 * (wa[0] + wb[0]);
+            const my = 0.5 * (wa[1] + wb[1]);
+            const mz = 0.5 * (wa[2] + wb[2]);
+            if (mx * clipPlane.normal[0] + my * clipPlane.normal[1] + mz * clipPlane.normal[2] - clipPlane.offset < 0) {
+              continue;
+            }
+          }
           const pa = projectPoint(vp, wa[0], wa[1], wa[2], width, height);
           const pb = projectPoint(vp, wb[0], wb[1], wb[2], width, height);
           if (pa.clipW <= 0 || pb.clipW <= 0) continue;
@@ -739,7 +837,8 @@ function projectMeshTriangles(
           const cx = (wa[0] + wb[0] + wc[0]) / 3;
           const cy = (wa[1] + wb[1] + wc[1]) / 3;
           const cz = (wa[2] + wb[2] + wc[2]) / 3;
-          if (cx * clipPlane.normal[0] + cy * clipPlane.normal[1] + cz * clipPlane.normal[2] + clipPlane.offset < 0) {
+          // Standard section-plane contract: keep dot(normal, pos) - offset >= 0, discard < 0 (#3792).
+          if (cx * clipPlane.normal[0] + cy * clipPlane.normal[1] + cz * clipPlane.normal[2] - clipPlane.offset < 0) {
             continue;
           }
         }
@@ -798,6 +897,9 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
       ctx = null;
     }
   }
+  if (!ctx) {
+    throw new Error('2D Canvas fallback requested, but canvas.getContext("2d") returned null');
+  }
 
   let disposed = false;
   let width = Math.max(1, canvas.width || 300);
@@ -810,16 +912,7 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
   let rafId: number | null = null;
   const meshes: FallbackMeshEntry[] = [];
 
-  const camera: FallbackCameraState = {
-    projection: 'perspective',
-    position: [0, 0, 6],
-    target: [0, 0, 0],
-    up: [0, 1, 0],
-    fovY: 45,
-    near: 0.01,
-    far: 100,
-    autoClip: false,
-  };
+  const camera: FallbackCameraState = createFallbackCameraState();
 
   const render = (): void => {
     if (disposed || !ctx) return;
@@ -827,7 +920,7 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
     ctx.fillRect(0, 0, width, height);
 
     const view = lookAtMatrix(camera.position, camera.target, camera.up);
-    const proj = perspectiveMatrix(camera.fovY, width / Math.max(1, height), camera.near, camera.far);
+    const proj = projectionMatrixForCamera(camera, width / Math.max(1, height));
     const vp = mat4Multiply(proj, view);
     const { lightDir, ambient, directional } = resolveLightParameters(lights, environment);
     const { triangles, lines } = projectMeshTriangles(

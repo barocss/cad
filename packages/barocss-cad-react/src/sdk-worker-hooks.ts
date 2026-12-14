@@ -345,15 +345,18 @@ export function useCadSelection(options: UseCadSelectionOptions = {}): UseCadSel
   );
   const [hovered, setHovered] = React.useState<CadSelectionItem | null>(null);
 
+  // Fire onChange strictly post-commit (and skip initial mount, including StrictMode double-invoke)
+  // while keeping setSelection updaters 100% pure (#3795).
+  const prevSelectionRef = React.useRef(selection);
+  React.useEffect(() => {
+    if (prevSelectionRef.current === selection) return;
+    prevSelectionRef.current = selection;
+    onChangeRef.current?.(selection);
+  }, [selection]);
+
   const updateSelection = React.useCallback(
     (updater: (prev: readonly CadSelectionItem[]) => readonly CadSelectionItem[]) => {
-      setSelection(prev => {
-        const next = updater(prev);
-        if (next !== prev) {
-          onChangeRef.current?.(next);
-        }
-        return next;
-      });
+      setSelection(prev => updater(prev));
     },
     [],
   );
