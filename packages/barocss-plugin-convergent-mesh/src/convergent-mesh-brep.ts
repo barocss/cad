@@ -1367,15 +1367,27 @@ export function meshToBrep(
 ): MeshToBrepResult {
   convValidateMesh(mesh);
   const id = (options?.id ?? mesh.id ?? 'scan_brep').replace(/[^A-Za-z0-9_-]/g, '_');
-  const distTol =
-    typeof options?.distanceToleranceMM === 'number' && options.distanceToleranceMM > 0
-      ? options.distanceToleranceMM
-      : 0.05;
-  const normalAngleDeg =
-    typeof options?.normalAngleDeg === 'number' && options.normalAngleDeg > 0
-      ? options.normalAngleDeg
-      : 18;
-  const minRegionTris = Math.max(1, options?.minRegionTriangles ?? 2);
+  if (
+    options?.distanceToleranceMM !== undefined
+    && (!Number.isFinite(options.distanceToleranceMM) || options.distanceToleranceMM <= 0)
+  ) {
+    throw convInputError(`distanceToleranceMM must be a positive finite number (got ${options.distanceToleranceMM})`);
+  }
+  if (
+    options?.normalAngleDeg !== undefined
+    && (!Number.isFinite(options.normalAngleDeg) || options.normalAngleDeg <= 0 || options.normalAngleDeg >= 180)
+  ) {
+    throw convInputError(`normalAngleDeg must be a finite angle in (0, 180) (got ${options.normalAngleDeg})`);
+  }
+  if (
+    options?.minRegionTriangles !== undefined
+    && (!Number.isInteger(options.minRegionTriangles) || options.minRegionTriangles < 1)
+  ) {
+    throw convInputError(`minRegionTriangles must be a positive integer (got ${options.minRegionTriangles})`);
+  }
+  const distTol = options?.distanceToleranceMM ?? 0.05;
+  const normalAngleDeg = options?.normalAngleDeg ?? 18;
+  const minRegionTris = options?.minRegionTriangles ?? 2;
   const synthesizeTree = options?.synthesizeFeatureTree ?? true;
 
   const { tris, adj } = convBuildTriangleInfos(mesh);
@@ -1698,10 +1710,32 @@ function convTriangleArea(p0: Point, p1: Point, p2: Point): number {
   return 0.5 * len(cross(sub(p1, p0), sub(p2, p0)));
 }
 
+function convAssertFiniteVec3(v: readonly number[] | undefined, label: string): void {
+  if (
+    !Array.isArray(v)
+    || v.length !== 3
+    || !Number.isFinite(v[0])
+    || !Number.isFinite(v[1])
+    || !Number.isFinite(v[2])
+  ) {
+    throw convInputError(`${label} must be a finite 3D vector [x, y, z]`);
+  }
+}
+
+function convAssertNonZeroFiniteVec3(v: readonly number[] | undefined, label: string): void {
+  convAssertFiniteVec3(v, label);
+  const len = Math.hypot(v![0], v![1], v![2]);
+  if (!Number.isFinite(len) || len <= 1e-12) {
+    throw convInputError(`${label} must be a non-zero finite 3D vector`);
+  }
+}
+
 function convApplyDatumPlaneCut(
   mesh: ScanTriangleMesh,
   op: ConvergentDatumPlaneCutOp,
 ): ConvergentMeshFeatureResult {
+  convAssertFiniteVec3(op.origin, 'datum-plane-cut origin');
+  convAssertNonZeroFiniteVec3(op.normal, 'datum-plane-cut normal');
   const n = convUnitSafe(op.normal);
   const planeD = dot(n, op.origin);
   const origTriCount = mesh.indices.length / 3;
@@ -2030,14 +2064,22 @@ function convApplyMountingBossOrHole(
   mesh: ScanTriangleMesh,
   op: ConvergentMountingBossOp | ConvergentCylindricalHoleOp,
 ): ConvergentMeshFeatureResult {
-  if (!(op.radius > 0)) {
-    throw convInputError(`${op.kind} radius must be > 0, got ${op.radius}`);
+  convAssertFiniteVec3(op.origin, `${op.kind} origin`);
+  convAssertNonZeroFiniteVec3(op.axis, `${op.kind} axis`);
+  if (!Number.isFinite(op.radius) || !(op.radius > 0)) {
+    throw convInputError(`${op.kind} radius must be a positive finite number, got ${op.radius}`);
   }
   const height = op.kind === 'mounting-boss' ? op.height : (op.depth ?? 20);
-  if (!(height > 0)) {
-    throw convInputError(`${op.kind} height/depth must be > 0, got ${height}`);
+  if (!Number.isFinite(height) || !(height > 0)) {
+    throw convInputError(`${op.kind} height/depth must be a positive finite number, got ${height}`);
   }
-  const segs = Math.max(12, Math.min(128, Math.floor(op.radialSegments ?? 24)));
+  if (
+    op.radialSegments !== undefined
+    && (!Number.isInteger(op.radialSegments) || op.radialSegments < 3 || op.radialSegments > 512)
+  ) {
+    throw convInputError(`${op.kind} radialSegments must be an integer in [3, 512], got ${op.radialSegments}`);
+  }
+  const segs = Math.max(12, Math.min(128, op.radialSegments ?? 24));
   const segsPerQuarter = Math.max(3, Math.round(segs / 4));
   const axis = convUnitSafe(op.axis);
   const topCenter: Point = add(op.origin, scale(axis, height));
@@ -2227,5 +2269,8 @@ export function applyConvergentMeshFeature(
   if (op.kind === 'datum-plane-cut') {
     return convApplyDatumPlaneCut(mesh, op);
   }
-  return convApplyMountingBossOrHole(mesh, op);
+  if (op.kind === 'mounting-boss' || op.kind === 'cylindrical-hole') {
+    return convApplyMountingBossOrHole(mesh, op);
+  }
+  throw convInputError(`Unsupported convergent mesh feature kind "${String((op as { kind?: unknown }).kind)}"`);
 }

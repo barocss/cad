@@ -117,6 +117,45 @@ export interface ThreeMfPackageFiles {
 
 // ---- TPMS Implicit Evaluators ----
 
+const VALID_TPMS_KINDS: ReadonlySet<TpmsKind> = new Set([
+  'gyroid',
+  'schwarz-p',
+  'schwarz-d',
+  'lidinoid',
+]);
+const VALID_TPMS_MODES: ReadonlySet<TpmsSolidMode> = new Set(['sheet', 'network']);
+const VALID_SIMP_LOAD_CASES: ReadonlySet<'cantilever' | 'mbb-bracket'> = new Set([
+  'cantilever',
+  'mbb-bracket',
+]);
+const MAX_TPMS_NODES = 2_000_000;
+const MAX_SIMP_GRID_AXIS = 200;
+const MAX_SIMP_ELEMENTS = 20_000;
+const MAX_SIMP_ITERATIONS = 200;
+const MAX_SIMP_PENALIZATION = 20;
+const MAX_SIMP_FILTER_RADIUS = 50;
+
+function resolveValidatedCellSize(
+  cellSizeMM: number | readonly [number, number, number],
+): readonly [number, number, number] {
+  if (typeof cellSizeMM === 'number') {
+    if (!Number.isFinite(cellSizeMM) || cellSizeMM <= 0) {
+      throw new RangeError(`cellSizeMM must be a positive finite number (got ${cellSizeMM})`);
+    }
+    return [cellSizeMM, cellSizeMM, cellSizeMM];
+  }
+  if (
+    !Array.isArray(cellSizeMM)
+    || cellSizeMM.length !== 3
+    || !Number.isFinite(cellSizeMM[0]) || cellSizeMM[0] <= 0
+    || !Number.isFinite(cellSizeMM[1]) || cellSizeMM[1] <= 0
+    || !Number.isFinite(cellSizeMM[2]) || cellSizeMM[2] <= 0
+  ) {
+    throw new RangeError('cellSizeMM must be a positive finite number or 3-tuple [cx, cy, cz]');
+  }
+  return [cellSizeMM[0], cellSizeMM[1], cellSizeMM[2]];
+}
+
 /**
  * Evaluates a canonical Triply Periodic Minimal Surface (TPMS) implicit function f(x, y, z)
  * with periodic cell dimensions `(cx, cy, cz)` in mm. Zero-level set f = 0 is the minimal surface.
@@ -128,12 +167,16 @@ export function evaluateTpmsField(
   z: number,
   cellSizeMM: number | readonly [number, number, number],
 ): number {
-  const cx = typeof cellSizeMM === 'number' ? cellSizeMM : cellSizeMM[0];
-  const cy = typeof cellSizeMM === 'number' ? cellSizeMM : cellSizeMM[1];
-  const cz = typeof cellSizeMM === 'number' ? cellSizeMM : cellSizeMM[2];
-  const X = (2 * Math.PI * x) / Math.max(1e-6, cx);
-  const Y = (2 * Math.PI * y) / Math.max(1e-6, cy);
-  const Z = (2 * Math.PI * z) / Math.max(1e-6, cz);
+  if (!VALID_TPMS_KINDS.has(kind)) {
+    throw new RangeError(`Unknown TPMS kind "${String(kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    throw new RangeError(`TPMS evaluation coordinates (x, y, z) must be finite (got ${x}, ${y}, ${z})`);
+  }
+  const [cx, cy, cz] = resolveValidatedCellSize(cellSizeMM);
+  const X = (2 * Math.PI * x) / cx;
+  const Y = (2 * Math.PI * y) / cy;
+  const Z = (2 * Math.PI * z) / cz;
 
   switch (kind) {
     case 'gyroid':
@@ -177,13 +220,46 @@ const CUBE_TETS: readonly (readonly [number, number, number, number])[] = [
  * (optionally clipped by `spec.domainSdf <= 0`) using ambiguity-free Marching Tetrahedra.
  */
 export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResult {
+  if (!VALID_TPMS_KINDS.has(spec.kind)) {
+    throw new RangeError(`Unknown TPMS kind "${String(spec.kind)}" (expected gyroid, schwarz-p, schwarz-d, or lidinoid)`);
+  }
   const mode: TpmsSolidMode = spec.mode ?? 'sheet';
+  if (!VALID_TPMS_MODES.has(mode)) {
+    throw new RangeError(`Unknown TPMS solid mode "${String(mode)}" (expected sheet or network)`);
+  }
+  if (
+    !Array.isArray(spec.bounds)
+    || spec.bounds.length !== 6
+    || !spec.bounds.every(Number.isFinite)
+  ) {
+    throw new RangeError('spec.bounds must be a finite 6-element [minX, minY, minZ, maxX, maxY, maxZ] tuple');
+  }
   const [minX, minY, minZ, maxX, maxY, maxZ] = spec.bounds;
-  const [nx, ny, nz] = spec.resolution ?? [20, 20, 20];
-  const gx = Math.max(2, Math.floor(nx));
-  const gy = Math.max(2, Math.floor(ny));
-  const gz = Math.max(2, Math.floor(nz));
+  if (!(maxX > minX && maxY > minY && maxZ > minZ)) {
+    throw new RangeError('spec.bounds must satisfy maxX > minX, maxY > minY, and maxZ > minZ');
+  }
+  const cellSize = resolveValidatedCellSize(spec.cellSizeMM);
+  const res = spec.resolution ?? [20, 20, 20];
+  if (
+    !Array.isArray(res)
+    || res.length !== 3
+    || !Number.isInteger(res[0]) || res[0] < 2
+    || !Number.isInteger(res[1]) || res[1] < 2
+    || !Number.isInteger(res[2]) || res[2] < 2
+  ) {
+    throw new RangeError(`spec.resolution must be 3 finite integers >= 2 (got [${String(res)}])`);
+  }
+  const [gx, gy, gz] = res;
+  const totalNodes = (gx + 1) * (gy + 1) * (gz + 1);
+  if (!Number.isSafeInteger(totalNodes) || totalNodes > MAX_TPMS_NODES) {
+    throw new RangeError(
+      `spec.resolution [${gx}, ${gy}, ${gz}] requires ${totalNodes} grid nodes, exceeding the ${MAX_TPMS_NODES} node budget`,
+    );
+  }
   const defaultThresh = spec.isoThreshold ?? (mode === 'sheet' ? 0.35 : 0.0);
+  if (!Number.isFinite(defaultThresh)) {
+    throw new RangeError(`spec.isoThreshold must be finite (got ${defaultThresh})`);
+  }
 
   const sx = (maxX - minX) / gx;
   const sy = (maxY - minY) / gy;
@@ -191,7 +267,6 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
 
   const strideY = gx + 1;
   const strideZ = (gx + 1) * (gy + 1);
-  const totalNodes = (gx + 1) * (gy + 1) * (gz + 1);
   const field = new Float64Array(totalNodes);
 
   let interiorInside = 0;
@@ -203,7 +278,7 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
       const rowOff = iz * strideZ + iy * strideY;
       for (let ix = 0; ix <= gx; ix++) {
         const x = minX + ix * sx;
-        const f = evaluateTpmsField(spec.kind, x, y, z, spec.cellSizeMM);
+        const f = evaluateTpmsField(spec.kind, x, y, z, cellSize);
         const thresh = spec.thresholdFn ? spec.thresholdFn(x, y, z) : defaultThresh;
         let val = mode === 'sheet' ? Math.abs(f) - thresh : f - thresh;
         if (spec.domainSdf) {
@@ -975,18 +1050,45 @@ function unitQuadPlaneStressK0(nu = 0.3): Float64Array {
  * optimization with sensitivity filtering and Optimality Criteria (OC) updates.
  */
 export function runSimpTopologyOptimization2D(spec: SimpTopoOptSpec): SimpTopoOptResult {
-  const nx = Math.max(4, Math.floor(spec.nx));
-  const ny = Math.max(4, Math.floor(spec.ny));
+  if (!Number.isInteger(spec.nx) || spec.nx < 4 || spec.nx > MAX_SIMP_GRID_AXIS) {
+    throw new RangeError(`nx must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${spec.nx})`);
+  }
+  if (!Number.isInteger(spec.ny) || spec.ny < 4 || spec.ny > MAX_SIMP_GRID_AXIS) {
+    throw new RangeError(`ny must be an integer in [4, ${MAX_SIMP_GRID_AXIS}] (got ${spec.ny})`);
+  }
+  const nx = spec.nx;
+  const ny = spec.ny;
+  const nElem = nx * ny;
+  if (nElem > MAX_SIMP_ELEMENTS) {
+    throw new RangeError(
+      `SIMP grid ${nx}x${ny} (${nElem} elements) exceeds maximum budget of ${MAX_SIMP_ELEMENTS} elements`,
+    );
+  }
   const volFrac = spec.targetVolumeFraction;
   if (!(Number.isFinite(volFrac) && volFrac >= 0.15 && volFrac <= 0.9)) {
     throw new RangeError(`targetVolumeFraction must lie in [0.15, 0.90] (got ${volFrac})`);
   }
   const penal = spec.penalization ?? 3.0;
-  const rmin = Math.max(1.05, spec.filterRadius ?? 1.5);
-  const maxIter = Math.max(5, Math.min(60, Math.floor(spec.maxIterations ?? 22)));
+  if (!Number.isFinite(penal) || penal <= 0 || penal > MAX_SIMP_PENALIZATION) {
+    throw new RangeError(`penalization must be a finite number in (0, ${MAX_SIMP_PENALIZATION}] (got ${penal})`);
+  }
+  const rawFilterRadius = spec.filterRadius ?? 1.5;
+  if (!Number.isFinite(rawFilterRadius) || rawFilterRadius <= 0 || rawFilterRadius > MAX_SIMP_FILTER_RADIUS) {
+    throw new RangeError(
+      `filterRadius must be a finite number in (0, ${MAX_SIMP_FILTER_RADIUS}] (got ${rawFilterRadius})`,
+    );
+  }
+  const rmin = Math.max(1.05, rawFilterRadius);
+  const rawMaxIter = spec.maxIterations ?? 22;
+  if (!Number.isInteger(rawMaxIter) || rawMaxIter < 1 || rawMaxIter > MAX_SIMP_ITERATIONS) {
+    throw new RangeError(`maxIterations must be an integer in [1, ${MAX_SIMP_ITERATIONS}] (got ${rawMaxIter})`);
+  }
+  const maxIter = Math.max(5, Math.min(60, rawMaxIter));
   const loadCase = spec.loadCase ?? 'cantilever';
+  if (!VALID_SIMP_LOAD_CASES.has(loadCase)) {
+    throw new RangeError(`Unknown SIMP loadCase "${String(loadCase)}" (expected cantilever or mbb-bracket)`);
+  }
 
-  const nElem = nx * ny;
   const nNodes = (nx + 1) * (ny + 1);
   const nDof = nNodes * 2;
   const Ke0 = unitQuadPlaneStressK0(0.3);
@@ -1179,7 +1281,7 @@ export function runSimpTopologyOptimization2D(spec: SimpTopoOptSpec): SimpTopoOp
     : 0;
 
   // Render crisp SVG density field + load-path visualization
-  const cellPx = Math.min(18, Math.floor(460 / nx));
+  const cellPx = Math.max(1, Math.min(18, Math.floor(460 / nx)));
   const svgW = nx * cellPx + 32;
   const svgH = ny * cellPx + 50;
   const rects: string[] = [];
