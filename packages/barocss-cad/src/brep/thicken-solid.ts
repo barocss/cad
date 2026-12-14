@@ -9,6 +9,7 @@ import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { BrepError, type Brep } from './brep-core.js';
 import { thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Point, Surface } from '../types.js';
+import { weldPositions27 } from '../core/spatial-vertex-welder.js';
 import { cross, dot, sub } from '../core/vec3.js';
 
 export interface ThickenSolidRequest {
@@ -216,45 +217,7 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   const weldTol = Number.isFinite(minEdgeLenSq)
     ? Math.max(1e-7, Math.min(1e-4, Math.sqrt(minEdgeLenSq) * 0.1))
     : 1e-4;
-  const weldTolSq = weldTol * weldTol;
-  const invCell = 1 / weldTol;
-  const spatialBuckets = new Map<string, number[]>();
-  const verts: Point[] = [];
-  const remap = new Int32Array(rawPos.length / 3);
-  for (let i = 0; i < remap.length; i++) {
-    const x = rawPos[i * 3], y = rawPos[i * 3 + 1], z = rawPos[i * 3 + 2];
-    const cx = Math.floor(x * invCell);
-    const cy = Math.floor(y * invCell);
-    const cz = Math.floor(z * invCell);
-    let bestIdx = -1;
-    let bestD2 = weldTolSq;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const bucket = spatialBuckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
-          if (!bucket) continue;
-          for (let b = 0; b < bucket.length; b++) {
-            const candIdx = bucket[b];
-            const vp = verts[candIdx];
-            const d2 = (x - vp[0]) ** 2 + (y - vp[1]) ** 2 + (z - vp[2]) ** 2;
-            if (d2 <= bestD2) {
-              bestD2 = d2;
-              bestIdx = candIdx;
-            }
-          }
-        }
-      }
-    }
-    if (bestIdx < 0) {
-      bestIdx = verts.length;
-      verts.push([x, y, z]);
-      const homeKey = `${cx},${cy},${cz}`;
-      const homeBucket = spatialBuckets.get(homeKey);
-      if (homeBucket) homeBucket.push(bestIdx);
-      else spatialBuckets.set(homeKey, [bestIdx]);
-    }
-    remap[i] = bestIdx;
-  }
+  const { points: verts, remap } = weldPositions27(rawPos, weldTol);
 
   const tris: [number, number, number][] = [];
   const triOrigCross: Point[] = [];

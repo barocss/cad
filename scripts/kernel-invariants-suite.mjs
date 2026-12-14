@@ -63,20 +63,28 @@ const {
   BrepError,
   booleanAnalytic,
   brepFromPrismatic,
+  brepFromTriangles,
   brepMassProperties,
   brepSurfaceArea,
+  buildBrep,
   checkBrep,
+  coTessellateBrepWatertight,
   evaluateCadPart,
   finishBrepEdges,
+  lineCurve,
+  mergeBreps,
   meshConvert,
+  nurbsSurfaceToSubdCage,
   outputOf,
   prismaticFromProfile,
   revolveProfile,
+  revolveSurfaceSheet,
   tessellateBrep,
   transformBrep,
 } = await import(pathToFileURL(join(CAD_DIST, 'index.js')).href);
 
 const { booleanAnalyticBatch } = await import(pathToFileURL(join(CAD_DIST, 'brep/analytic-boolean.js')).href);
+const { thickenSheetBrep } = await import(pathToFileURL(join(CAD_DIST, 'brep/thicken-solid.js')).href);
 
 const {
   createBoxBrep,
@@ -910,6 +918,223 @@ function runPillar4(options = {}) {
   };
 }
 
+// ---- Pillar 5: Spatial Seam Welding, Closed Spline Revolve, SubD Pole & Fold Invariants ---------------
+
+function runPillar5() {
+  const cases = [];
+
+  const checkCase = (name, fn) => {
+    const t0 = performance.now();
+    try {
+      const detail = fn();
+      cases.push({ name, ok: true, ...detail, ms: +(performance.now() - t0).toFixed(2) });
+    } catch (err) {
+      cases.push({
+        name,
+        ok: false,
+        detail: err instanceof Error ? err.message : String(err),
+        ms: +(performance.now() - t0).toFixed(2),
+      });
+    }
+  };
+
+  // 5A. Half-cell quantization boundary coordinate shift (+(k + 0.5)*tol +- 1e-9 mm) across meshBrep, thickenSheetBrep, and cotess
+  checkCase('fuzz-half-cell-boundary-welding-mesh-thicken-cotess', () => {
+    // 1) brepFromTriangles: closed 10x10x10 box with unshared triangle corners split across (k + 0.5)*1e-4 +- 1e-9 mm
+    const tol = 1e-4;
+    const x0 = 100.5 * tol; // exact half-integer quantization boundary
+    const dx = 10;
+    const rawPos = [];
+    const pushQuad = (a, b, c, d) => {
+      rawPos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    };
+    const p = (ix, iy, iz, eps = 0) => [
+      x0 + ix * dx + eps,
+      x0 + iy * dx + eps,
+      x0 + iz * dx + eps,
+    ];
+    // Opposite faces straddle x0 by -1e-9 vs +1e-9 mm
+    pushQuad(p(0, 0, 0, -1e-9), p(0, 1, 0, -1e-9), p(1, 1, 0, -1e-9), p(1, 0, 0, -1e-9)); // bottom
+    pushQuad(p(0, 0, 1, +1e-9), p(1, 0, 1, +1e-9), p(1, 1, 1, +1e-9), p(0, 1, 1, +1e-9)); // top
+    pushQuad(p(0, 0, 0, +1e-9), p(1, 0, 0, +1e-9), p(1, 0, 1, -1e-9), p(0, 0, 1, -1e-9)); // front
+    pushQuad(p(1, 0, 0, -1e-9), p(1, 1, 0, -1e-9), p(1, 1, 1, +1e-9), p(1, 0, 1, +1e-9)); // right
+    pushQuad(p(1, 1, 0, +1e-9), p(0, 1, 0, +1e-9), p(0, 1, 1, -1e-9), p(1, 1, 1, -1e-9)); // back
+    pushQuad(p(0, 1, 0, -1e-9), p(0, 0, 0, -1e-9), p(0, 0, 1, +1e-9), p(0, 1, 1, +1e-9)); // left
+    const meshBox = brepFromTriangles(rawPos, null, { id: 'fuzz_halfcell_mesh', weldDistance: tol });
+    const meshChk = measureValidBrep(meshBox);
+    if (!meshChk.valid) throw new Error(`brepFromTriangles half-cell invalid: ${meshChk.issue}`);
+    if (meshBox.vertices.length !== 8 || meshBox.faces.length !== 6) {
+      throw new Error(`brepFromTriangles half-cell topology mismatch: V=${meshBox.vertices.length}, F=${meshBox.faces.length}`);
+    }
+    if (relErr(meshChk.volume, 1000) > 1e-6) throw new Error(`brepFromTriangles half-cell volume=${meshChk.volume}`);
+
+    // 2) thickenSheetBrep: 2-quad coplanar sheet straddling x = 10.00005 +- 1e-9 mm
+    const makeQuad = (qid, q00, q10, q11, q01) => buildBrep({
+      source: { family: 'inv-sheet', id: qid },
+      vertices: [
+        { id: `${qid}_v0`, point: q00, tolerance: 1e-4 },
+        { id: `${qid}_v1`, point: q10, tolerance: 1e-4 },
+        { id: `${qid}_v2`, point: q11, tolerance: 1e-4 },
+        { id: `${qid}_v3`, point: q01, tolerance: 1e-4 },
+      ],
+      edges: [
+        { id: `${qid}_e0`, curve: lineCurve(`${qid}_c0`, q00, q10), vertices: [`${qid}_v0`, `${qid}_v1`], tolerance: 1e-4 },
+        { id: `${qid}_e1`, curve: lineCurve(`${qid}_c1`, q10, q11), vertices: [`${qid}_v1`, `${qid}_v2`], tolerance: 1e-4 },
+        { id: `${qid}_e2`, curve: lineCurve(`${qid}_c2`, q11, q01), vertices: [`${qid}_v2`, `${qid}_v3`], tolerance: 1e-4 },
+        { id: `${qid}_e3`, curve: lineCurve(`${qid}_c3`, q01, q00), vertices: [`${qid}_v3`, `${qid}_v0`], tolerance: 1e-4 },
+      ],
+      bodies: [{
+        id: `${qid}_b`,
+        kind: 'sheet',
+        shells: [{
+          id: `${qid}_sh`,
+          closed: false,
+          faces: [{
+            id: `${qid}_f`,
+            surface: { kind: 'surface', id: `${qid}_s`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[q00, q01], [q10, q11]], weights: [[1, 1], [1, 1]] },
+            sense: 'forward',
+            loops: [{
+              kind: 'outer',
+              uses: [
+                { edge: `${qid}_e0`, sense: 'forward' },
+                { edge: `${qid}_e1`, sense: 'forward' },
+                { edge: `${qid}_e2`, sense: 'forward' },
+                { edge: `${qid}_e3`, sense: 'forward' },
+              ],
+            }],
+          }],
+        }],
+      }],
+      tolerance: 1e-4,
+    });
+    const seamL = 10.00005 - 1e-9;
+    const seamR = 10.00005 + 1e-9;
+    const sheet = mergeBreps([
+      makeQuad('inv_sl', [0, 0, 0], [seamL, 0, 0], [seamL, 20, 0], [0, 20, 0]),
+      makeQuad('inv_sr', [seamR, 0, 0], [40, 0, 0], [40, 20, 0], [seamR, 20, 0]),
+    ], { family: 'inv-sheet', id: 'inv_seam' });
+    const thick = thickenSheetBrep({ id: 'inv_thick', brep: sheet, thickness: 2, side: 'normal' });
+    const thickChk = measureValidBrep(thick);
+    if (!thickChk.valid) throw new Error(`thickenSheetBrep half-cell invalid: ${thickChk.issue}`);
+    if (thick.shells.length !== 1 || relErr(thickChk.volume, 1600) > 1e-4) {
+      throw new Error(`thickenSheetBrep half-cell mismatch: shells=${thick.shells.length}, vol=${thickChk.volume}`);
+    }
+
+    // 3) coTessellateBrepWatertight on half-cell translated box
+    const shiftedBox = transformBrep(boxAt(0, 0, 0, 10, 10, 10, 'inv_cot'), {
+      matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      offset: [0.5e-6, 0.5e-6, 0.5e-6],
+    });
+    const cot = coTessellateBrepWatertight(shiftedBox);
+    if (!cot.verification.isWatertight || cot.verification.openBoundaryEdgeCount !== 0 || cot.verification.tJunctionCount !== 0) {
+      throw new Error(`coTessellateBrepWatertight half-cell failed: ${JSON.stringify(cot.verification)}`);
+    }
+    return { meshV: meshBox.vertices.length, thickVol: +thickChk.volume.toFixed(2), cotOpen: cot.verification.openBoundaryEdgeCount };
+  });
+
+  // 5B. Single closed smooth C2 spline 360-degree revolve -> watertight torus
+  checkCase('fuzz-single-closed-c2-spline-360-revolve', () => {
+    const nSegs = 12;
+    const pts = [];
+    for (let i = 0; i <= nSegs; i++) {
+      const th = (2 * Math.PI * i) / nSegs;
+      pts.push([20 + 5 * Math.cos(th), 0, 3 * Math.sin(th)]);
+    }
+    pts[nSegs] = [...pts[0]];
+    const p = 3;
+    const numInt = pts.length - p - 1;
+    const knots = [0, 0, 0, 0];
+    for (let i = 1; i <= numInt; i++) knots.push(i / (numInt + 1));
+    knots.push(1, 1, 1, 1);
+    const closedSpline = { kind: 'curve', id: 'inv_c2_ring', degree: p, knots, controlPoints: pts, weights: new Array(pts.length).fill(1) };
+    const rev = revolveSurfaceSheet({
+      id: 'inv_torus_c2',
+      curves: [closedSpline],
+      axisOrigin: [0, 0, 0],
+      axisDirection: [0, 0, 1],
+      angle: 360,
+    });
+    const chk = checkBrep(rev.brep, { strict: true });
+    if (!rev.report.closedProfile || !rev.brep.shells[0].closed || !chk.valid) {
+      throw new Error(`closed C2 revolve invalid: closedProfile=${rev.report.closedProfile}, valid=${chk.valid}, issues=${chk.issues.join(';')}`);
+    }
+    return { faces: rev.brep.faces.length, closedProfile: rev.report.closedProfile };
+  });
+
+  // 5C. Sphere NURBS -> SubD pole welding (valid manifold, 0 boundary edges)
+  checkCase('fuzz-sphere-nurbs-to-subd-pole-welding', () => {
+    const w = Math.SQRT1_2;
+    const uW = [1, w, 1, w, 1, w, 1, w, 1];
+    const vW = [1, w, 1, w, 1];
+    const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [1, 0]];
+    const r = 10;
+    const south = [0, 0, -r];
+    const north = [0, 0, r];
+    const controlPoints = [];
+    const weights = [];
+    for (let i = 0; i < 9; i++) {
+      const [dx, dy] = dirs[i];
+      controlPoints.push([
+        south,
+        [dx * r, dy * r, -r],
+        [dx * r, dy * r, 0],
+        [dx * r, dy * r, r],
+        north,
+      ]);
+      weights.push(vW.map(wv => uW[i] * wv));
+    }
+    const sphereSurf = {
+      kind: 'surface',
+      id: 'inv_full_sphere',
+      degreeU: 2,
+      degreeV: 2,
+      knotsU: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+      knotsV: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+      controlPoints,
+      weights,
+    };
+    const res = nurbsSurfaceToSubdCage(sphereSurf, { spansU: 8, spansV: 6 });
+    if (!res.validation.valid || res.validation.boundaryEdges.length !== 0 || res.validation.nonManifoldEdges.length !== 0) {
+      throw new Error(`sphere NURBS->SubD pole welding failed: ${JSON.stringify(res.validation)}`);
+    }
+    return { vertices: res.cage.positions.length, faces: res.cage.faces.length, boundaryEdges: res.validation.boundaryEdges.length };
+  });
+
+  // 5D. Curvature-exceeding inward thickenSheetBrep must throw explicit OFFSET_FOLDS (never silent inversion)
+  checkCase('fuzz-inward-thicken-offset-folds-refusal', () => {
+    const cyl = revolveSurfaceSheet({
+      id: 'inv_cyl_r5',
+      curves: [lineCurve('cm0', [5, 0, 0], [5, 0, 20])],
+      axisOrigin: [0, 0, 0],
+      axisDirection: [0, 0, 1],
+      angle: 360,
+    }).brep;
+    const probe = thickenSheetBrep({ id: 'inv_probe', brep: cyl, thickness: 1, side: 'normal' });
+    const inwardSide = Math.max(...probe.vertices.map(v => Math.hypot(v.point[0], v.point[1]))) > 5.5 ? 'reverse' : 'normal';
+    let caught = false;
+    try {
+      thickenSheetBrep({ id: 'inv_fold', brep: cyl, thickness: 10, side: inwardSide });
+    } catch (err) {
+      if (err instanceof BrepError && err.code === 'GEOMETRY' && err.message.includes('OFFSET_FOLDS')) {
+        caught = true;
+      } else {
+        throw err;
+      }
+    }
+    if (!caught) throw new Error('Expected explicit BrepError(GEOMETRY, OFFSET_FOLDS) on inward t=10 mm for R=5 mm cylinder');
+    return { refused: 'OFFSET_FOLDS' };
+  });
+
+  const failed = cases.filter(c => !c.ok);
+  return {
+    pillar: 'Pillar 5: Spatial Seam Welding, Closed Spline Revolve, SubD Pole & Fold Invariants',
+    ok: failed.length === 0,
+    passed: cases.length - failed.length,
+    total: cases.length,
+    cases,
+  };
+}
+
 // ---- Suite Runner & Formatter -------------------------------------------------------------------------
 
 export function runKernelInvariantsSuite(options = {}) {
@@ -919,6 +1144,7 @@ export function runKernelInvariantsSuite(options = {}) {
     runPillar2(),
     runPillar3(),
     runPillar4(options),
+    runPillar5(),
   ];
   const passed = pillars.reduce((acc, p) => acc + p.passed, 0);
   const total = pillars.reduce((acc, p) => acc + p.total, 0);

@@ -7,6 +7,7 @@ import { registerImmutableMeshPlaneExclusion } from '../brep/brep-boundary-bindi
 import { assertValidBrep, buildBrep, lineCurve, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import type { Point, Surface } from '../types.js';
 import { binary64Dyadic } from '../core/dyadic.js';
+import { weldPositions27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dot, sub } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 
@@ -37,13 +38,9 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   if (count > (options.maximumTriangles ?? 200_000)) throw meshBrepError(`the mesh has ${count} triangles, more than the ${options.maximumTriangles ?? 200_000} read`);
   let size = 0;
   for (let i = 0; i < positions.length; i++) { if (!Number.isFinite(positions[i])) throw meshBrepError('the mesh has a coordinate that is not a finite number'); size = Math.max(size, Math.abs(positions[i])); }
-  // Weld: corners on one grid cell of the weld size are one vertex.
-  const weld = options.weldDistance ?? Math.max(1e-9, size * 1e-6), cell = new Map<string, number>(), points: Point[] = [], remap = new Int32Array(n);
-  for (let v = 0; v < n; v++) {
-    const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2], key = `${Math.round(x / weld)},${Math.round(y / weld)},${Math.round(z / weld)}`;
-    let k = cell.get(key); if (k === undefined) { k = points.length; points.push([x, y, z]); cell.set(key, k); }
-    remap[v] = k;
-  }
+  // Weld: 27-neighbor spatial hash + exact Euclidean <= weld so vertices straddling (k + 0.5)*weld never split.
+  const weld = options.weldDistance ?? Math.max(1e-9, size * 1e-6);
+  const { points, remap } = weldPositions27(positions, weld);
   // Triangles, without the degenerate ones (a repeated corner or no area).
   const tris: [number, number, number][] = [], normals: Point[] = [], group: number[] = [];
   for (let t = 0; t < count; t++) {
