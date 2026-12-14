@@ -102,12 +102,14 @@ jobs:
             libbuild-sdk-${{ runner.os }}-
       - name: Build all 13 MIT SDK libraries
         run: pnpm build:library
-      - name: Audit public API surface, release manifests & bundle size budgets
+      - name: Audit public API surface, release manifests, bundle size & analytic oracle
         run: |
           pnpm check:api
           pnpm check:release
           pnpm check:bundle-size -- --check
           node --test scripts/check-bundle-size.test.mjs
+          pnpm check:oracle
+          node --test scripts/check-oracle.test.mjs
 
   test:
     needs: changes
