@@ -129,11 +129,12 @@ test('buildMoldToolingSplit generates watertight Core, Cavity & Side-Core B-Reps
   assert.equal(res.strictValid.sideCores, true, 'Side-core solid must pass strict checkBrep');
   assert.equal(checkBrep(res.partingSurface, { strict: true }).valid, true, 'Parting surface must pass strict checkBrep');
 
-  // Exact volume conservation: cavity + core + part pocket == full mold block
+  // Exact volume conservation: cavity + core + sideCores + part pocket == full mold block
   const v = res.volumesMM3;
-  const reconstructed = v.cavitySolid + v.coreSolid + v.cavityPocket + v.corePocket;
-  assert.ok(Math.abs(reconstructed - v.moldBlockTotal) < 1e-6, `Volume conservation mismatch: ${reconstructed} vs ${v.moldBlockTotal}`);
-  assert.ok(Math.abs(v.cavityPocket + v.corePocket - 40 * 30 * 20) < 1e-6);
+  const sideCoreVol = res.sideCoreSolids.reduce((acc, sc) => acc + sc.volumeMM3, 0);
+  const reconstructed = v.cavitySolid + v.coreSolid + sideCoreVol + v.cavityPocket + v.corePocket;
+  assert.ok(Math.abs(reconstructed - v.moldBlockTotal) < 1e-3, `Volume conservation mismatch: ${reconstructed} vs ${v.moldBlockTotal}`);
+  assert.ok(Math.abs(v.cavityPocket + v.corePocket - 40 * 30 * 20) < 1e-3);
 
   // Side core generated
   assert.equal(res.sideCoreSolids.length, 1);

@@ -1,5 +1,7 @@
 import {
   averagedKnots,
+  booleanAnalytic,
+  brepMassProperties,
   buildBrep,
   checkBrep,
   evaluateCurve,
@@ -7,6 +9,7 @@ import {
   evaluateSurfaceD1,
   interpolateCurvePlain,
   nurbsOf,
+  tessellateBrep,
   type Brep,
   type BrepBuildInput,
   type Curve,
@@ -119,13 +122,41 @@ interface LocalBounds {
   readonly maxW: number;
 }
 
-const CATEGORY_COLORS: Record<MoldFaceCategory, string> = {
+interface FaceRayGroup {
+  readonly faceId: string;
+  readonly minX: number;
+  readonly minY: number;
+  readonly minZ: number;
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly maxZ: number;
+  readonly indexOffset: number;
+  readonly indexCount: number;
+}
+
+interface RayMeshAccelerator {
+  readonly positions: ArrayLike<number>;
+  readonly normals: ArrayLike<number>;
+  readonly indices: ArrayLike<number>;
+  readonly faceGroups: readonly FaceRayGroup[];
+  readonly byFaceId: ReadonlyMap<string, FaceRayGroup>;
+  readonly diag: number;
+}
+
+const CATEGORY_COLORS: Readonly<Record<MoldFaceCategory, string>> = Object.freeze({
   cavity: '#22c55e',
   core: '#3b82f6',
   vertical: '#f59e0b',
   straddle: '#a855f7',
   undercut: '#ef4444',
-};
+});
+
+const WORLD_FRAME: OrthoFrame = Object.freeze({
+  origin: Object.freeze([0, 0, 0] as Point) as Point,
+  e1: Object.freeze([1, 0, 0] as Point) as Point,
+  e2: Object.freeze([0, 1, 0] as Point) as Point,
+  e3: Object.freeze([0, 0, 1] as Point) as Point,
+});
 
 function failInvalid(detail: string): never {
   throw new Error(`[INVALID_INPUT] ${detail}`);
@@ -205,6 +236,13 @@ function surfaceDomain(surface: Surface): { u0: number; u1: number; v0: number; 
   return { u0, u1, v0, v1 };
 }
 
+function curveDomain(curve: Curve): { u0: number; u1: number } {
+  return {
+    u0: curve.knots[curve.degree],
+    u1: curve.knots[curve.controlPoints.length],
+  };
+}
+
 function makeLineCurve(id: string, p0: Point, p1: Point): Curve {
   return {
     kind: 'curve',
@@ -236,6 +274,30 @@ function makePlanarQuadSurface(id: string, p00: Point, p10: Point, p11: Point, p
   };
 }
 
+function cloneCurveWithId(curve: Curve, id: string): Curve {
+  return {
+    kind: 'curve',
+    id,
+    degree: curve.degree,
+    knots: [...curve.knots],
+    controlPoints: curve.controlPoints.map((p) => [p[0], p[1], p[2]] as Point),
+    weights: [...curve.weights],
+  };
+}
+
+function sampleEdgeCurve(curve: Curve, forward: boolean, minCurvedSegments = 16): Point[] {
+  const { u0, u1 } = curveDomain(curve);
+  const isStraight = curve.degree === 1 && curve.controlPoints.length === 2;
+  const segments = isStraight ? 1 : Math.max(minCurvedSegments, curve.controlPoints.length * 4);
+  const pts: Point[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const frac = i / segments;
+    const t = forward ? u0 + (u1 - u0) * frac : u1 - (u1 - u0) * frac;
+    pts.push(evaluateCurve(curve, t));
+  }
+  return pts;
+}
+
 function computeLocalBounds(part: Brep, frame: OrthoFrame): LocalBounds {
   let minU = Infinity;
   let maxU = -Infinity;
@@ -244,28 +306,35 @@ function computeLocalBounds(part: Brep, frame: OrthoFrame): LocalBounds {
   let minW = Infinity;
   let maxW = -Infinity;
 
-  for (const v of part.vertices) {
-    const lp = toLocal(v.point, frame);
+  const include = (pt: Point): void => {
+    const lp = toLocal(pt, frame);
     if (lp[0] < minU) minU = lp[0];
     if (lp[0] > maxU) maxU = lp[0];
     if (lp[1] < minV) minV = lp[1];
     if (lp[1] > maxV) maxV = lp[1];
     if (lp[2] < minW) minW = lp[2];
     if (lp[2] > maxW) maxW = lp[2];
+  };
+
+  for (const v of part.vertices) {
+    include(v.point);
+  }
+  for (const edge of part.edges) {
+    if (edge.curve.degree > 1 || edge.curve.controlPoints.length > 2) {
+      const { u0, u1 } = curveDomain(edge.curve);
+      for (let i = 1; i <= 7; i++) {
+        include(evaluateCurve(edge.curve, u0 + ((u1 - u0) * i) / 8));
+      }
+    }
   }
   for (const face of part.faces) {
     const surf = nurbsOf(face, 'mold bounds');
     const { u0, u1, v0, v1 } = surfaceDomain(surf);
-    for (let i = 0; i <= 2; i++) {
-      for (let j = 0; j <= 2; j++) {
-        const pt = evaluateSurface(surf, u0 + ((u1 - u0) * i) / 2, v0 + ((v1 - v0) * j) / 2);
-        const lp = toLocal(pt, frame);
-        if (lp[0] < minU) minU = lp[0];
-        if (lp[0] > maxU) maxU = lp[0];
-        if (lp[1] < minV) minV = lp[1];
-        if (lp[1] > maxV) maxV = lp[1];
-        if (lp[2] < minW) minW = lp[2];
-        if (lp[2] > maxW) maxW = lp[2];
+    const stepsU = surf.degreeU > 1 ? 4 : 2;
+    const stepsV = surf.degreeV > 1 ? 4 : 2;
+    for (let i = 0; i <= stepsU; i++) {
+      for (let j = 0; j <= stepsV; j++) {
+        include(evaluateSurface(surf, u0 + ((u1 - u0) * i) / stepsU, v0 + ((v1 - v0) * j) / stepsV));
       }
     }
   }
@@ -275,9 +344,201 @@ function computeLocalBounds(part: Brep, frame: OrthoFrame): LocalBounds {
   return { minU, maxU, minV, maxV, minW, maxW };
 }
 
+function buildRayMeshAccelerator(part: Brep): RayMeshAccelerator | null {
+  try {
+    const tess = tessellateBrep(part);
+    const { positions, normals, indices, faces } = tess;
+    if (!indices || indices.length < 3) return null;
+
+    let gMinX = Infinity, gMinY = Infinity, gMinZ = Infinity;
+    let gMaxX = -Infinity, gMaxY = -Infinity, gMaxZ = -Infinity;
+    const faceGroups: FaceRayGroup[] = [];
+    const byFaceId = new Map<string, FaceRayGroup>();
+
+    for (const f of faces) {
+      if (f.indexCount < 3) continue;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      const end = f.indexOffset + f.indexCount;
+      for (let k = f.indexOffset; k < end; k++) {
+        const vi = indices[k] * 3;
+        const x = positions[vi], y = positions[vi + 1], z = positions[vi + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      if (!Number.isFinite(minX)) continue;
+      if (minX < gMinX) gMinX = minX; if (maxX > gMaxX) gMaxX = maxX;
+      if (minY < gMinY) gMinY = minY; if (maxY > gMaxY) gMaxY = maxY;
+      if (minZ < gMinZ) gMinZ = minZ; if (maxZ > gMaxZ) gMaxZ = maxZ;
+      const group: FaceRayGroup = {
+        faceId: f.faceId,
+        minX, minY, minZ, maxX, maxY, maxZ,
+        indexOffset: f.indexOffset,
+        indexCount: f.indexCount,
+      };
+      faceGroups.push(group);
+      byFaceId.set(f.faceId, group);
+    }
+
+    const diag = Number.isFinite(gMinX)
+      ? Math.max(1e-3, Math.hypot(gMaxX - gMinX, gMaxY - gMinY, gMaxZ - gMinZ))
+      : 1;
+
+    return { positions, normals, indices, faceGroups, byFaceId, diag };
+  } catch {
+    return null;
+  }
+}
+
+function rayHitsAabb(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  minX: number, minY: number, minZ: number,
+  maxX: number, maxY: number, maxZ: number,
+  tMinStart: number,
+): boolean {
+  let tMin = tMinStart;
+  let tMax = Infinity;
+  const axes: readonly [number, number, number, number][] = [
+    [ox, dx, minX, maxX],
+    [oy, dy, minY, maxY],
+    [oz, dz, minZ, maxZ],
+  ];
+  for (const [o, d, lo, hi] of axes) {
+    if (Math.abs(d) <= 1e-15) {
+      if (o < lo - 1e-7 || o > hi + 1e-7) return false;
+    } else {
+      const inv = 1 / d;
+      let t0 = (lo - o) * inv;
+      let t1 = (hi - o) * inv;
+      if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+      if (t0 > tMin) tMin = t0;
+      if (t1 < tMax) tMax = t1;
+      if (tMax < tMin - 1e-7) return false;
+    }
+  }
+  return tMax >= tMinStart;
+}
+
+function rayHitsTriangle(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  tMin: number,
+): boolean {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  const px = dy * e2z - dz * e2y;
+  const py = dz * e2x - dx * e2z;
+  const pz = dx * e2y - dy * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) <= 1e-14) return false;
+  const invDet = 1 / det;
+  const tx = ox - ax, ty = oy - ay, tz = oz - az;
+  const u = (tx * px + ty * py + tz * pz) * invDet;
+  if (u < -1e-6 || u > 1 + 1e-6) return false;
+  const qx = ty * e1z - tz * e1y;
+  const qy = tz * e1x - tx * e1z;
+  const qz = tx * e1y - ty * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) * invDet;
+  if (v < -1e-6 || u + v > 1 + 1e-6) return false;
+  const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+  return t > tMin;
+}
+
+function isRayOccludedByPart(
+  mesh: RayMeshAccelerator,
+  origin: Point,
+  dir: Point,
+  sourceFaceId: string,
+  tMin: number,
+): boolean {
+  const [ox, oy, oz] = origin;
+  const [dx, dy, dz] = dir;
+  const { positions, indices, faceGroups } = mesh;
+  for (let g = 0; g < faceGroups.length; g++) {
+    const fg = faceGroups[g];
+    if (fg.faceId === sourceFaceId) continue;
+    if (!rayHitsAabb(ox, oy, oz, dx, dy, dz, fg.minX, fg.minY, fg.minZ, fg.maxX, fg.maxY, fg.maxZ, tMin)) {
+      continue;
+    }
+    const end = fg.indexOffset + fg.indexCount;
+    for (let k = fg.indexOffset; k + 2 < end; k += 3) {
+      const i0 = indices[k] * 3;
+      const i1 = indices[k + 1] * 3;
+      const i2 = indices[k + 2] * 3;
+      if (
+        rayHitsTriangle(
+          ox, oy, oz, dx, dy, dz,
+          positions[i0], positions[i0 + 1], positions[i0 + 2],
+          positions[i1], positions[i1 + 1], positions[i1 + 2],
+          positions[i2], positions[i2 + 1], positions[i2 + 2],
+          tMin,
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface FaceSample {
+  readonly point: Point;
+  readonly normal: Point;
+}
+
+function collectFaceSamples(face: Brep['faces'][number], mesh: RayMeshAccelerator | null): FaceSample[] {
+  const samples: FaceSample[] = [];
+  const fg = mesh?.byFaceId.get(face.id);
+  if (mesh && fg && fg.indexCount >= 3) {
+    const { positions, normals, indices } = mesh;
+    const triCount = Math.floor(fg.indexCount / 3);
+    const maxSamples = 16;
+    const step = Math.max(1, Math.floor(triCount / maxSamples));
+    for (let t = 0; t < triCount && samples.length < maxSamples; t += step) {
+      const base = fg.indexOffset + t * 3;
+      const i0 = indices[base] * 3;
+      const i1 = indices[base + 1] * 3;
+      const i2 = indices[base + 2] * 3;
+      const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
+      const bx = positions[i1], by = positions[i1 + 1], bz = positions[i1 + 2];
+      const cx = positions[i2], cy = positions[i2 + 1], cz = positions[i2 + 2];
+      const areaVec = vCross([bx - ax, by - ay, bz - az], [cx - ax, cy - ay, cz - az]);
+      if (vLen(areaVec) <= 1e-12) continue;
+      const centroid: Point = [(ax + bx + cx) / 3, (ay + by + cy) / 3, (az + bz + cz) / 3];
+      let n = vNorm([
+        normals[i0] + normals[i1] + normals[i2],
+        normals[i0 + 1] + normals[i1 + 1] + normals[i2 + 1],
+        normals[i0 + 2] + normals[i1 + 2] + normals[i2 + 2],
+      ]);
+      if (vLen(n) < 0.5) n = vNorm(areaVec);
+      if (vLen(n) >= 0.5) samples.push({ point: centroid, normal: n });
+    }
+  }
+  if (samples.length > 0) return samples;
+
+  const surf = nurbsOf(face, 'classifyMoldFaces');
+  const { u0, u1, v0, v1 } = surfaceDomain(surf);
+  const sign = face.sense === 'reversed' ? -1 : 1;
+  for (let i = 1; i <= 3; i++) {
+    const u = u0 + ((u1 - u0) * i) / 4;
+    for (let j = 1; j <= 3; j++) {
+      const v = v0 + ((v1 - v0) * j) / 4;
+      const d1 = evaluateSurfaceD1(surf, u, v);
+      const n = vNorm(vScale(vCross(d1.du, d1.dv), sign));
+      if (vLen(n) >= 0.5) samples.push({ point: d1.point, normal: n });
+    }
+  }
+  return samples;
+}
+
 /**
  * Classifies every B-Rep face of `part` along `pullDirection` into cavity, core, vertical,
- * straddle, or undercut categories with a 3D Draft/Undercut color-map.
+ * straddle, or undercut categories using true ray-visibility occlusion along `±pullDirection`.
  */
 export function classifyMoldFaces(
   part: Brep,
@@ -292,38 +553,49 @@ export function classifyMoldFaces(
   }
   const frame = buildPullFrame(pullDirection);
   const sinMinDraft = Math.sin((minDraftAngleDeg * Math.PI) / 180);
-  const bounds = computeLocalBounds(part, frame);
-  const midW = 0.5 * (bounds.minW + bounds.maxW);
+  const rayMesh = buildRayMeshAccelerator(part);
+  const rayEps = rayMesh ? Math.max(1e-3, rayMesh.diag * 1e-4) : 1e-3;
+  const negPull: Point = [-frame.e3[0], -frame.e3[1], -frame.e3[2]];
 
   const results: MoldFaceClassification[] = [];
   for (const face of part.faces) {
-    const surf = nurbsOf(face, 'classifyMoldFaces');
-    const { u0, u1, v0, v1 } = surfaceDomain(surf);
-    const sign = face.sense === 'reversed' ? -1 : 1;
+    const samples = collectFaceSamples(face, rayMesh);
 
     let minDot = Infinity;
     let maxDot = -Infinity;
     let sumDot = 0;
-    let sumW = 0;
     let count = 0;
     let hasPos = false;
     let hasNeg = false;
+    let posTested = 0;
+    let posOccluded = 0;
+    let negTested = 0;
+    let negOccluded = 0;
 
-    for (let i = 1; i <= 3; i++) {
-      const u = u0 + ((u1 - u0) * i) / 4;
-      for (let j = 1; j <= 3; j++) {
-        const v = v0 + ((v1 - v0) * j) / 4;
-        const d1 = evaluateSurfaceD1(surf, u, v);
-        const n = vNorm(vScale(vCross(d1.du, d1.dv), sign));
-        if (vLen(n) < 0.5) continue;
-        const dot = Math.max(-1, Math.min(1, vDot(n, frame.e3)));
-        if (dot < minDot) minDot = dot;
-        if (dot > maxDot) maxDot = dot;
-        sumDot += dot;
-        sumW += toLocal(d1.point, frame)[2];
-        count++;
-        if (dot > sinMinDraft) hasPos = true;
-        else if (dot < -sinMinDraft) hasNeg = true;
+    for (const s of samples) {
+      const dot = Math.max(-1, Math.min(1, vDot(s.normal, frame.e3)));
+      if (dot < minDot) minDot = dot;
+      if (dot > maxDot) maxDot = dot;
+      sumDot += dot;
+      count++;
+      if (dot > sinMinDraft) {
+        hasPos = true;
+        if (rayMesh) {
+          posTested++;
+          const rayStart = vAdd(s.point, vScale(frame.e3, rayEps));
+          if (isRayOccludedByPart(rayMesh, rayStart, frame.e3, face.id, rayEps)) {
+            posOccluded++;
+          }
+        }
+      } else if (dot < -sinMinDraft) {
+        hasNeg = true;
+        if (rayMesh) {
+          negTested++;
+          const rayStart = vAdd(s.point, vScale(negPull, rayEps));
+          if (isRayOccludedByPart(rayMesh, rayStart, negPull, face.id, rayEps)) {
+            negOccluded++;
+          }
+        }
       }
     }
 
@@ -332,21 +604,16 @@ export function classifyMoldFaces(
       maxDot = 0;
     }
     const avgDot = count > 0 ? sumDot / count : 0;
-    const avgW = count > 0 ? sumW / count : midW;
 
     let category: MoldFaceCategory;
     if (hasPos && hasNeg) {
       category = 'straddle';
     } else if (avgDot > sinMinDraft) {
-      // Faces pointing +pull well below the parting midline indicate trapped/undercut overhangs
-      // only if there is an interior ledge; detect inward-facing undercuts conservatively
-      category = avgW < bounds.minW + 0.15 * (bounds.maxW - bounds.minW) && avgDot > 0.5 && avgW < midW - 1e-3
-        ? 'undercut'
-        : 'cavity';
+      const occluded = posTested > 0 && posOccluded >= Math.ceil(posTested * 0.5);
+      category = occluded ? 'undercut' : 'cavity';
     } else if (avgDot < -sinMinDraft) {
-      category = avgW > bounds.maxW - 0.15 * (bounds.maxW - bounds.minW) && avgDot < -0.5 && avgW > midW + 1e-3
-        ? 'undercut'
-        : 'core';
+      const occluded = negTested > 0 && negOccluded >= Math.ceil(negTested * 0.5);
+      category = occluded ? 'undercut' : 'core';
     } else {
       category = 'vertical';
     }
@@ -366,8 +633,40 @@ export function classifyMoldFaces(
   return results;
 }
 
+function signedArea2D(pts: readonly [number, number][]): number {
+  const n = pts.length;
+  if (n < 3) return 0;
+  const x0 = pts[0][0];
+  const y0 = pts[0][1];
+  let sum = 0;
+  for (let i = 1; i + 1 < n; i++) {
+    sum += (pts[i][0] - x0) * (pts[i + 1][1] - y0) - (pts[i + 1][0] - x0) * (pts[i][1] - y0);
+  }
+  return 0.5 * sum;
+}
+
+function projectedLoopAreaUV(pts: readonly Point[], frame: OrthoFrame): number {
+  const open = pts.length > 1 && vDist(pts[0], pts[pts.length - 1]) < 1e-4 ? pts.slice(0, -1) : pts;
+  if (open.length < 3) return 0;
+  const uv: [number, number][] = open.map((p) => {
+    const lp = toLocal(p, frame);
+    return [lp[0], lp[1]];
+  });
+  return Math.abs(signedArea2D(uv));
+}
+
+function appendSampledPoints(target: Point[], pts: readonly Point[]): void {
+  for (const pt of pts) {
+    if (target.length === 0 || vDist(target[target.length - 1], pt) > 1e-6) {
+      target.push(pt);
+    }
+  }
+}
+
 /**
- * Extracts the continuous 3D parting-line silhouette chain from `part` along `pullDirection`.
+ * Extracts the continuous 3D parting-line silhouette chain from `part` along `pullDirection`,
+ * sampling curved edges accurately (including 1–2 edge cylindrical rims) and selecting an
+ * interior mid-height parting plane on vertical-walled undrafted prisms/cylinders.
  */
 export function extractPartingLine(
   part: Brep,
@@ -383,7 +682,6 @@ export function extractPartingLine(
   const classByFace = new Map<string, MoldFaceCategory>();
   for (const c of classes) classByFace.set(c.faceId, c.category);
 
-  // Map edgeId -> adjacent face IDs
   const edgeFaces = new Map<string, string[]>();
   const loopById = new Map(part.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(part.coedges.map((ce) => [ce.id, ce]));
@@ -404,104 +702,191 @@ export function extractPartingLine(
     }
   }
 
-  const silhouetteEdgeIds: string[] = [];
+  interface SilhouetteEdgeInfo {
+    readonly eid: string;
+    readonly directCavityCore: boolean;
+  }
+  const silhouetteEdges: SilhouetteEdgeInfo[] = [];
   for (const [eid, fids] of edgeFaces.entries()) {
     if (fids.length < 2) continue;
     const c0 = classByFace.get(fids[0]);
     const c1 = classByFace.get(fids[1]);
     if (!c0 || !c1 || c0 === c1) continue;
+    const directCavityCore =
+      (c0 === 'cavity' && c1 === 'core') ||
+      (c1 === 'cavity' && c0 === 'core');
     const isTransition =
-      (c0 === 'cavity' && (c1 === 'core' || c1 === 'vertical')) ||
-      (c1 === 'cavity' && (c0 === 'core' || c0 === 'vertical')) ||
+      directCavityCore ||
+      (c0 === 'cavity' && c1 === 'vertical') ||
+      (c1 === 'cavity' && c0 === 'vertical') ||
       (c0 === 'core' && c1 === 'vertical') ||
       (c1 === 'core' && c0 === 'vertical');
-    if (isTransition) silhouetteEdgeIds.push(eid);
+    if (isTransition) silhouetteEdges.push({ eid, directCavityCore });
   }
 
   const bounds = computeLocalBounds(part, frame);
-  const defaultPartingW = partingZOverride ?? 0.5 * (bounds.minW + bounds.maxW);
+  const midW = 0.5 * (bounds.minW + bounds.maxW);
+  const defaultPartingW = partingZOverride ?? midW;
 
-  // Order silhouette edges into a continuous chain if available; otherwise synthesize perimeter silhouette at partingW
-  const polyline: Point[] = [];
-  const usedEdgeIds: string[] = [];
-  let closed = false;
+  // Build all connected silhouette chains (supporting 1-edge circles, 2-edge circles, and N-edge polygons)
+  interface CandidateChain {
+    readonly edgeIds: string[];
+    readonly polyline: Point[];
+    readonly closed: boolean;
+    readonly directCavityCore: boolean;
+    readonly areaUV: number;
+    readonly avgW: number;
+    readonly minW: number;
+    readonly maxW: number;
+  }
 
-  if (silhouetteEdgeIds.length >= 3) {
-    // Prefer silhouette edges closest to partingW (e.g. cavity-vertical boundary)
-    const scored = silhouetteEdgeIds.map((eid) => {
-      const e = edgeById.get(eid)!;
-      const p0 = vertexById.get(e.vertices[0])!.point;
-      const p1 = vertexById.get(e.vertices[1])!.point;
-      const midW = 0.5 * (toLocal(p0, frame)[2] + toLocal(p1, frame)[2]);
-      return { eid, p0, p1, distW: Math.abs(midW - defaultPartingW) };
-    });
-    // Pick the loop at the minimum distW tier
-    scored.sort((a, b) => a.distW - b.distW);
-    const seed = scored[0];
-    const remaining = new Set(silhouetteEdgeIds);
-    remaining.delete(seed.eid);
-    usedEdgeIds.push(seed.eid);
-    polyline.push(seed.p0, seed.p1);
+  const remaining = new Map(silhouetteEdges.map((s) => [s.eid, s]));
+  const chains: CandidateChain[] = [];
 
-    let extended = true;
-    while (extended && remaining.size > 0) {
-      extended = false;
-      const tail = polyline[polyline.length - 1];
-      for (const eid of remaining) {
-        const e = edgeById.get(eid)!;
-        const p0 = vertexById.get(e.vertices[0])!.point;
-        const p1 = vertexById.get(e.vertices[1])!.point;
-        if (vDist(tail, p0) < 1e-4) {
-          polyline.push(p1);
-          usedEdgeIds.push(eid);
-          remaining.delete(eid);
-          extended = true;
-          break;
-        }
-        if (vDist(tail, p1) < 1e-4) {
-          polyline.push(p0);
-          usedEdgeIds.push(eid);
-          remaining.delete(eid);
-          extended = true;
-          break;
+  while (remaining.size > 0) {
+    const first = remaining.values().next().value as SilhouetteEdgeInfo;
+    remaining.delete(first.eid);
+    const seedEdge = edgeById.get(first.eid);
+    if (!seedEdge) continue;
+
+    const usedEdgeIds = [first.eid];
+    let hasDirect = first.directCavityCore;
+    const pts: Point[] = [];
+    appendSampledPoints(pts, sampleEdgeCurve(seedEdge.curve, true, 16));
+
+    const isSelfLoop = seedEdge.vertices[0] === seedEdge.vertices[1];
+    if (!isSelfLoop) {
+      let extended = true;
+      while (extended && remaining.size > 0) {
+        extended = false;
+        const tail = pts[pts.length - 1];
+        for (const [eid, info] of remaining.entries()) {
+          const e = edgeById.get(eid);
+          if (!e) continue;
+          const p0 = vertexById.get(e.vertices[0])?.point;
+          const p1 = vertexById.get(e.vertices[1])?.point;
+          if (!p0 || !p1) continue;
+          if (vDist(tail, p0) < 1e-3) {
+            appendSampledPoints(pts, sampleEdgeCurve(e.curve, true, 16));
+            usedEdgeIds.push(eid);
+            hasDirect = hasDirect || info.directCavityCore;
+            remaining.delete(eid);
+            extended = true;
+            break;
+          }
+          if (vDist(tail, p1) < 1e-3) {
+            appendSampledPoints(pts, sampleEdgeCurve(e.curve, false, 16));
+            usedEdgeIds.push(eid);
+            hasDirect = hasDirect || info.directCavityCore;
+            remaining.delete(eid);
+            extended = true;
+            break;
+          }
         }
       }
     }
-    closed = polyline.length >= 4 && vDist(polyline[0], polyline[polyline.length - 1]) < 1e-4;
+
+    const closed = pts.length >= 4 && vDist(pts[0], pts[pts.length - 1]) < 1e-3;
+    if (closed) {
+      pts[pts.length - 1] = [pts[0][0], pts[0][1], pts[0][2]];
+    }
+    let cMinW = Infinity, cMaxW = -Infinity, cSumW = 0;
+    for (const pt of pts) {
+      const w = toLocal(pt, frame)[2];
+      if (w < cMinW) cMinW = w;
+      if (w > cMaxW) cMaxW = w;
+      cSumW += w;
+    }
+    if (pts.length >= 3) {
+      chains.push({
+        edgeIds: usedEdgeIds,
+        polyline: pts,
+        closed,
+        directCavityCore: hasDirect,
+        areaUV: projectedLoopAreaUV(pts, frame),
+        avgW: cSumW / pts.length,
+        minW: cMinW,
+        maxW: cMaxW,
+      });
+    }
   }
 
-  if (polyline.length < 3) {
+  let chosenPolyline: Point[] = [];
+  let chosenEdgeIds: string[] = [];
+  let closed = false;
+
+  const spanW = bounds.maxW - bounds.minW;
+  const capTol = Math.max(1e-3, spanW * 1e-4);
+
+  const closedChains = chains.filter((c) => c.closed && c.areaUV > 1e-6);
+  const directChains = closedChains.filter((c) => c.directCavityCore || (c.maxW - c.minW) > 1e-3);
+
+  if (directChains.length > 0 && partingZOverride === undefined) {
+    // Prefer largest outer non-planar / cavity-core transition chain
+    directChains.sort((a, b) => b.areaUV - a.areaUV);
+    const best = directChains[0];
+    chosenPolyline = best.polyline.map((p) => [p[0], p[1], p[2]] as Point);
+    chosenEdgeIds = best.edgeIds;
+    closed = true;
+  } else if (closedChains.length > 0) {
+    // Pick largest outer perimeter loop (never an inner hole loop)
+    closedChains.sort((a, b) => {
+      const areaRatio = Math.max(a.areaUV, b.areaUV) / Math.max(1e-9, Math.min(a.areaUV, b.areaUV));
+      if (areaRatio > 1.05) return b.areaUV - a.areaUV;
+      return Math.abs(a.avgW - defaultPartingW) - Math.abs(b.avgW - defaultPartingW);
+    });
+    const best = closedChains[0];
+    const sitsOnExtremeCap =
+      spanW > 1e-3 &&
+      (Math.abs(best.avgW - bounds.maxW) <= capTol || Math.abs(best.avgW - bounds.minW) <= capTol) &&
+      (best.maxW - best.minW) <= capTol;
+
+    if (partingZOverride !== undefined || (!best.directCavityCore && sitsOnExtremeCap)) {
+      // Project the true outer perimeter silhouette (exact circular/polygonal shape) to target partingW
+      const targetW = defaultPartingW;
+      chosenPolyline = best.polyline.map((p) => {
+        const lp = toLocal(p, frame);
+        return toWorld(lp[0], lp[1], targetW, frame);
+      });
+      chosenEdgeIds = best.edgeIds;
+      closed = true;
+    } else {
+      chosenPolyline = best.polyline.map((p) => [p[0], p[1], p[2]] as Point);
+      chosenEdgeIds = best.edgeIds;
+      closed = true;
+    }
+  }
+
+  if (chosenPolyline.length < 3) {
     const p0 = toWorld(bounds.minU, bounds.minV, defaultPartingW, frame);
     const p1 = toWorld(bounds.maxU, bounds.minV, defaultPartingW, frame);
     const p2 = toWorld(bounds.maxU, bounds.maxV, defaultPartingW, frame);
     const p3 = toWorld(bounds.minU, bounds.maxV, defaultPartingW, frame);
-    polyline.length = 0;
-    polyline.push(p0, p1, p2, p3, p0);
+    chosenPolyline = [p0, p1, p2, p3, p0];
     closed = true;
   }
 
   let minW = Infinity;
   let maxW = -Infinity;
   let sumW = 0;
-  for (const pt of polyline) {
+  for (const pt of chosenPolyline) {
     const w = toLocal(pt, frame)[2];
     if (w < minW) minW = w;
     if (w > maxW) maxW = w;
     sumW += w;
   }
-  const partingZ = partingZOverride ?? sumW / polyline.length;
+  const partingZ = partingZOverride ?? sumW / chosenPolyline.length;
   const nonPlanarAmplitudeMM = maxW - minW;
 
-  // Build degree-1 polyline NURBS curve for exact parting chain
   const params: number[] = [0];
   let totalLen = 0;
-  for (let i = 1; i < polyline.length; i++) {
-    totalLen += Math.max(vDist(polyline[i - 1], polyline[i]), 1e-6);
+  for (let i = 1; i < chosenPolyline.length; i++) {
+    totalLen += Math.max(vDist(chosenPolyline[i - 1], chosenPolyline[i]), 1e-6);
     params.push(totalLen);
   }
   for (let i = 0; i < params.length; i++) params[i] /= Math.max(totalLen, 1e-6);
   const knots = averagedKnots(params, 1);
-  const fit = interpolateCurvePlain(polyline, 1, params, knots);
+  const fit = interpolateCurvePlain(chosenPolyline, 1, params, knots);
   const curve: Curve = {
     kind: 'curve',
     id: 'mold_parting_line_curve',
@@ -512,8 +897,8 @@ export function extractPartingLine(
   };
 
   return {
-    edgeIds: usedEdgeIds,
-    polyline,
+    edgeIds: chosenEdgeIds,
+    polyline: chosenPolyline,
     curve,
     closed,
     partingZ,
@@ -521,65 +906,325 @@ export function extractPartingLine(
   };
 }
 
-function buildQuadSheetBrep(
-  id: string,
-  p00: Point,
-  p10: Point,
-  p11: Point,
-  p01: Point,
-): { surface: Surface; sheet: Brep } {
-  const surface = makePlanarQuadSurface(`${id}_surf`, p00, p10, p11, p01);
-  const input: BrepBuildInput = {
-    source: { family: 'mold-sheet', id },
-    vertices: [
-      { id: `${id}_v0`, point: p00 },
-      { id: `${id}_v1`, point: p10 },
-      { id: `${id}_v2`, point: p11 },
-      { id: `${id}_v3`, point: p01 },
-    ],
-    edges: [
-      { id: `${id}_e0`, vertices: [`${id}_v0`, `${id}_v1`], curve: makeLineCurve(`${id}_c0`, p00, p10) },
-      { id: `${id}_e1`, vertices: [`${id}_v1`, `${id}_v2`], curve: makeLineCurve(`${id}_c1`, p10, p11) },
-      { id: `${id}_e2`, vertices: [`${id}_v2`, `${id}_v3`], curve: makeLineCurve(`${id}_c2`, p11, p01) },
-      { id: `${id}_e3`, vertices: [`${id}_v3`, `${id}_v0`], curve: makeLineCurve(`${id}_c3`, p01, p00) },
-    ],
+function buildTrimmedInnerLoopShutOff(
+  sid: string,
+  face: Brep['faces'][number],
+  loop: Brep['loops'][number],
+  coedgeById: ReadonlyMap<string, Brep['coedges'][number]>,
+  edgeById: ReadonlyMap<string, Brep['edges'][number]>,
+  vertexById: ReadonlyMap<string, Brep['vertices'][number]>,
+  pullFrame: OrthoFrame,
+): MoldShutOffPatch | null {
+  interface LoopEdgeItem {
+    readonly edge: Brep['edges'][number];
+    readonly sense: 'forward' | 'reversed';
+  }
+  const items: LoopEdgeItem[] = [];
+  for (const cid of loop.coedges) {
+    const ce = coedgeById.get(cid);
+    if (!ce) continue;
+    const edge = edgeById.get(ce.edge);
+    if (!edge) continue;
+    items.push({ edge, sense: ce.sense });
+  }
+  if (items.length === 0) return null;
+
+  // Dense boundary sampling along exact curves for accurate area & plane normal
+  const sampledWorld: Point[] = [];
+  for (const item of items) {
+    appendSampledPoints(sampledWorld, sampleEdgeCurve(item.edge.curve, item.sense === 'forward', 64));
+  }
+  if (sampledWorld.length > 1 && vDist(sampledWorld[0], sampledWorld[sampledWorld.length - 1]) < 1e-5) {
+    sampledWorld.pop();
+  }
+  if (sampledWorld.length < 3) return null;
+
+  // Compute Newell normal & centroid of the inner loop
+  let cx = 0, cy = 0, cz = 0;
+  for (const p of sampledWorld) { cx += p[0]; cy += p[1]; cz += p[2]; }
+  const centroid: Point = [cx / sampledWorld.length, cy / sampledWorld.length, cz / sampledWorld.length];
+
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < sampledWorld.length; i++) {
+    const a = vSub(sampledWorld[i], centroid);
+    const b = vSub(sampledWorld[(i + 1) % sampledWorld.length], centroid);
+    nx += a[1] * b[2] - a[2] * b[1];
+    ny += a[2] * b[0] - a[0] * b[2];
+    nz += a[0] * b[1] - a[1] * b[0];
+  }
+  const newellLen = Math.hypot(nx, ny, nz);
+  if (newellLen <= 1e-10) return null;
+  let planeNormal: Point = [nx / newellLen, ny / newellLen, nz / newellLen];
+  let reverseForOuter = false;
+  // Orient shut-off plane normal toward +pullDirection (if perpendicular, keep outward Newell)
+  if (vDot(planeNormal, pullFrame.e3) < -1e-6) {
+    planeNormal = vScale(planeNormal, -1);
+    reverseForOuter = true;
+  }
+
+  // Build local orthonormal frame on shut-off plane
+  const ref: Point = Math.abs(planeNormal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const pe1 = vNorm(vCross(ref, planeNormal));
+  const pe2 = vCross(planeNormal, pe1);
+
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  const uvPts: [number, number][] = [];
+  for (const p of sampledWorld) {
+    const d = vSub(p, centroid);
+    const u = vDot(d, pe1);
+    const v = vDot(d, pe2);
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+    uvPts.push([u, v]);
+  }
+  const areaMM2 = Math.abs(signedArea2D(uvPts));
+  if (areaMM2 <= 1e-8) return null;
+
+  // Check if sampled loop is CW in (pe1, pe2) — if so, reverse uses so outer loop is strictly CCW!
+  const rawSigned = signedArea2D(uvPts);
+  const needReverse = rawSigned < 0;
+  // Note: reverseForOuter was just plane flip; actual CCW check in (pe1, pe2) is exact:
+  void reverseForOuter;
+
+  const pad = Math.max(0.5, 0.05 * Math.max(maxU - minU, maxV - minV));
+  const p00 = vAdd(centroid, vAdd(vScale(pe1, minU - pad), vScale(pe2, minV - pad)));
+  const p10 = vAdd(centroid, vAdd(vScale(pe1, maxU + pad), vScale(pe2, minV - pad)));
+  const p11 = vAdd(centroid, vAdd(vScale(pe1, maxU + pad), vScale(pe2, maxV + pad)));
+  const p01 = vAdd(centroid, vAdd(vScale(pe1, minU - pad), vScale(pe2, maxV + pad)));
+  const surface = makePlanarQuadSurface(`${sid}_surf`, p00, p10, p11, p01);
+
+  const orderedItems = needReverse
+    ? [...items].reverse().map((it) => ({
+        edge: it.edge,
+        sense: (it.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+      }))
+    : items;
+
+  const vertMap = new Map<string, string>();
+  const vertices: Array<BrepBuildInput['vertices'][number]> = [];
+  const registerVertex = (origVid: string): string => {
+    const existing = vertMap.get(origVid);
+    if (existing) return existing;
+    const orig = vertexById.get(origVid);
+    if (!orig) failInvalid(`Missing vertex ${origVid} on inner loop`);
+    const newId = `${sid}_v${vertices.length}`;
+    vertMap.set(origVid, newId);
+    vertices.push({ id: newId, point: [orig.point[0], orig.point[1], orig.point[2]] });
+    return newId;
+  };
+
+  const edges: Array<BrepBuildInput['edges'][number]> = [];
+  const uses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
+  for (let i = 0; i < orderedItems.length; i++) {
+    const it = orderedItems[i];
+    const v0 = registerVertex(it.edge.vertices[0]);
+    const v1 = registerVertex(it.edge.vertices[1]);
+    const eid = `${sid}_e${i}`;
+    edges.push({
+      id: eid,
+      vertices: [v0, v1],
+      curve: cloneCurveWithId(it.edge.curve, `${sid}_c${i}`),
+    });
+    uses.push({ edge: eid, sense: it.sense });
+  }
+
+  const sheet = buildBrep({
+    source: { family: 'mold-sheet', id: sid },
+    vertices,
+    edges,
     bodies: [
       {
-        id: `${id}_body`,
+        id: `${sid}_body`,
         kind: 'sheet',
         shells: [
           {
-            id: `${id}_shell`,
+            id: `${sid}_shell`,
             closed: false,
             faces: [
               {
-                id: `${id}_face`,
+                id: `${sid}_face`,
                 surface,
                 sense: 'forward',
-                loops: [
-                  {
-                    kind: 'outer',
-                    uses: [
-                      { edge: `${id}_e0`, sense: 'forward' },
-                      { edge: `${id}_e1`, sense: 'forward' },
-                      { edge: `${id}_e2`, sense: 'forward' },
-                      { edge: `${id}_e3`, sense: 'forward' },
-                    ],
-                  },
-                ],
+                loops: [{ kind: 'outer', uses }],
               },
             ],
           },
         ],
       },
     ],
+  });
+
+  return {
+    id: sid,
+    sourceFaceId: face.id,
+    surface,
+    sheet,
+    areaMM2,
   };
-  return { surface, sheet: buildBrep(input) };
+}
+
+function intersectRayWithBox2D(
+  cx: number, cy: number,
+  dx: number, dy: number,
+  minU: number, maxU: number,
+  minV: number, maxV: number,
+): [number, number] {
+  let tBest = Infinity;
+  if (dx > 1e-12) {
+    const t = (maxU - cx) / dx;
+    if (t > 0 && t < tBest) tBest = t;
+  } else if (dx < -1e-12) {
+    const t = (minU - cx) / dx;
+    if (t > 0 && t < tBest) tBest = t;
+  }
+  if (dy > 1e-12) {
+    const t = (maxV - cy) / dy;
+    if (t > 0 && t < tBest) tBest = t;
+  } else if (dy < -1e-12) {
+    const t = (minV - cy) / dy;
+    if (t > 0 && t < tBest) tBest = t;
+  }
+  if (!Number.isFinite(tBest)) return [maxU, cy];
+  return [
+    Math.max(minU, Math.min(maxU, cx + dx * tBest)),
+    Math.max(minV, Math.min(maxV, cy + dy * tBest)),
+  ];
+}
+
+function buildPartingSkirtFromPolyline(
+  polyline: readonly Point[],
+  frame: OrthoFrame,
+  bounds: LocalBounds,
+  pad: number,
+  partingMode: 'radiated' | 'ruled',
+): Brep {
+  // Deduplicate closing copy & tiny consecutive duplicates
+  const openRaw: Point[] = [];
+  for (const pt of polyline) {
+    if (openRaw.length === 0 || vDist(openRaw[openRaw.length - 1], pt) > 1e-4) {
+      openRaw.push(pt);
+    }
+  }
+  if (openRaw.length > 1 && vDist(openRaw[0], openRaw[openRaw.length - 1]) <= 1e-4) {
+    openRaw.pop();
+  }
+  if (openRaw.length < 3) {
+    const wP = 0.5 * (bounds.minW + bounds.maxW);
+    openRaw.length = 0;
+    openRaw.push(
+      toWorld(bounds.minU, bounds.minV, wP, frame),
+      toWorld(bounds.maxU, bounds.minV, wP, frame),
+      toWorld(bounds.maxU, bounds.maxV, wP, frame),
+      toWorld(bounds.minU, bounds.maxV, wP, frame),
+    );
+  }
+
+  // Ensure CCW orientation in local (u, v) so parting sheet normals point +e3
+  let localRing = openRaw.map((p) => toLocal(p, frame));
+  const area = signedArea2D(localRing.map((lp) => [lp[0], lp[1]]));
+  const innerPts = area < 0 ? [...openRaw].reverse() : [...openRaw];
+  if (area < 0) localRing = innerPts.map((p) => toLocal(p, frame));
+
+  const m = innerPts.length;
+  let cU = 0, cV = 0;
+  for (const lp of localRing) { cU += lp[0]; cV += lp[1]; }
+  cU /= m;
+  cV /= m;
+
+  const outMinU = bounds.minU - pad;
+  const outMaxU = bounds.maxU + pad;
+  const outMinV = bounds.minV - pad;
+  const outMaxV = bounds.maxV + pad;
+
+  const outerPts: Point[] = [];
+  for (let k = 0; k < m; k++) {
+    const prev = localRing[(k - 1 + m) % m];
+    const curr = localRing[k];
+    const next = localRing[(k + 1) % m];
+
+    if (partingMode === 'radiated') {
+      // Constant-distance outward radiation along local curve outward normal (smoothly offset perimeter)
+      const e0u = curr[0] - prev[0], e0v = curr[1] - prev[1];
+      const e1u = next[0] - curr[0], e1v = next[1] - curr[1];
+      const l0 = Math.hypot(e0u, e0v);
+      const l1 = Math.hypot(e1u, e1v);
+      // Outward normal of CCW segment (du, dv) is (+dv, -du)
+      let nu = 0, nv = 0;
+      if (l0 > 1e-12) { nu += e0v / l0; nv += -e0u / l0; }
+      if (l1 > 1e-12) { nu += e1v / l1; nv += -e1u / l1; }
+      const nLen = Math.hypot(nu, nv);
+      if (nLen > 1e-9) {
+        nu /= nLen;
+        nv /= nLen;
+      } else {
+        const ru = curr[0] - cU, rv = curr[1] - cV;
+        const rLen = Math.hypot(ru, rv);
+        nu = rLen > 1e-9 ? ru / rLen : 1;
+        nv = rLen > 1e-9 ? rv / rLen : 0;
+      }
+      outerPts.push(toWorld(curr[0] + pad * nu, curr[1] + pad * nv, curr[2], frame));
+    } else {
+      // 'ruled': straight ruled extension onto the rectangular mold block outer perimeter [outMinU..outMaxU] x [outMinV..outMaxV]
+      const du = curr[0] - cU;
+      const dv = curr[1] - cV;
+      const [ou, ov] = intersectRayWithBox2D(cU, cV, du, dv, outMinU, outMaxU, outMinV, outMaxV);
+      outerPts.push(toWorld(ou, ov, curr[2], frame));
+    }
+  }
+
+  const vertices: Array<BrepBuildInput['vertices'][number]> = [];
+  const edges: Array<BrepBuildInput['edges'][number]> = [];
+  const faces: Array<BrepBuildInput['bodies'][number]['shells'][number]['faces'][number]> = [];
+
+  for (let k = 0; k < m; k++) {
+    vertices.push({ id: `pi${k}`, point: innerPts[k] });
+  }
+  for (let k = 0; k < m; k++) {
+    vertices.push({ id: `po${k}`, point: outerPts[k] });
+  }
+  for (let k = 0; k < m; k++) {
+    const kn = (k + 1) % m;
+    edges.push({ id: `ei${k}`, vertices: [`pi${k}`, `pi${kn}`], curve: makeLineCurve(`ci${k}`, innerPts[k], innerPts[kn]) });
+    edges.push({ id: `eo${k}`, vertices: [`po${k}`, `po${kn}`], curve: makeLineCurve(`co${k}`, outerPts[k], outerPts[kn]) });
+    edges.push({ id: `er${k}`, vertices: [`pi${k}`, `po${k}`], curve: makeLineCurve(`cr${k}`, innerPts[k], outerPts[k]) });
+  }
+  for (let k = 0; k < m; k++) {
+    const kn = (k + 1) % m;
+    faces.push({
+      id: `pf_${k}`,
+      surface: makePlanarQuadSurface(`ps_${k}`, outerPts[k], outerPts[kn], innerPts[kn], innerPts[k]),
+      sense: 'forward',
+      loops: [{
+        kind: 'outer',
+        uses: [
+          { edge: `eo${k}`, sense: 'forward' },
+          { edge: `er${kn}`, sense: 'reversed' },
+          { edge: `ei${k}`, sense: 'reversed' },
+          { edge: `er${k}`, sense: 'forward' },
+        ],
+      }],
+    });
+  }
+
+  return buildBrep({
+    source: { family: 'mold-parting-surface', id: `parting_${partingMode}` },
+    vertices,
+    edges,
+    bodies: [
+      {
+        id: 'parting_body',
+        kind: 'sheet',
+        shells: [{ id: 'parting_shell', closed: false, faces }],
+      },
+    ],
+  });
 }
 
 /**
- * Synthesizes planar/ruled shut-off surfaces for through-holes (inner loops) and
- * a radiated/ruled parting surface extending from the parting line to the mold block boundary.
+ * Synthesizes exact-boundary planar shut-off surfaces for through-holes (inner loops) and
+ * a radiated or ruled parting surface following the actual 3D parting-line chain.
  */
 export function buildMoldPartingAndShutOffs(
   part: Brep,
@@ -601,163 +1246,39 @@ export function buildMoldPartingAndShutOffs(
   const loopById = new Map(part.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(part.coedges.map((ce) => [ce.id, ce]));
   const edgeById = new Map(part.edges.map((e) => [e.id, e]));
+  const vertexById = new Map(part.vertices.map((v) => [v.id, v]));
 
-  // 1. Detect inner loops (through-holes / openings) and cap with planar shut-off sheets
+  // 1. Detect inner loops (through-holes / openings) and cap with exact-boundary shut-off sheets
   const shutOffs: MoldShutOffPatch[] = [];
   let shutIdx = 0;
   for (const face of part.faces) {
     for (const lid of face.loops) {
       const loop = loopById.get(lid);
       if (!loop || loop.kind !== 'inner') continue;
-      let hMinU = Infinity;
-      let hMaxU = -Infinity;
-      let hMinV = Infinity;
-      let hMaxV = -Infinity;
-      let sumW = 0;
-      let wCount = 0;
-
-      for (const cid of loop.coedges) {
-        const ce = coedgeById.get(cid);
-        if (!ce) continue;
-        const edge = edgeById.get(ce.edge);
-        if (!edge) continue;
-        const u0 = edge.curve.knots[edge.curve.degree];
-        const u1 = edge.curve.knots[edge.curve.controlPoints.length];
-        for (let s = 0; s <= 4; s++) {
-          const p = evaluateCurve(edge.curve, u0 + ((u1 - u0) * s) / 4);
-          const lp = toLocal(p, frame);
-          if (lp[0] < hMinU) hMinU = lp[0];
-          if (lp[0] > hMaxU) hMaxU = lp[0];
-          if (lp[1] < hMinV) hMinV = lp[1];
-          if (lp[1] > hMaxV) hMaxV = lp[1];
-          sumW += lp[2];
-          wCount++;
-        }
+      const patch = buildTrimmedInnerLoopShutOff(
+        `shutoff_${shutIdx}`,
+        face,
+        loop,
+        coedgeById,
+        edgeById,
+        vertexById,
+        frame,
+      );
+      if (patch) {
+        shutIdx++;
+        shutOffs.push(patch);
       }
-      if (wCount === 0 || hMaxU - hMinU <= 1e-6 || hMaxV - hMinV <= 1e-6) continue;
-      const wPlane = sumW / wCount;
-      const p00 = toWorld(hMinU, hMinV, wPlane, frame);
-      const p10 = toWorld(hMaxU, hMinV, wPlane, frame);
-      const p11 = toWorld(hMaxU, hMaxV, wPlane, frame);
-      const p01 = toWorld(hMinU, hMaxV, wPlane, frame);
-      const sid = `shutoff_${shutIdx++}`;
-      const { surface, sheet } = buildQuadSheetBrep(sid, p00, p10, p11, p01);
-      shutOffs.push({
-        id: sid,
-        sourceFaceId: face.id,
-        surface,
-        sheet,
-        areaMM2: (hMaxU - hMinU) * (hMaxV - hMinV),
-      });
     }
   }
 
-  // 2. Build radiated/ruled parting surface spanning from part silhouette to mold block outer perimeter
+  // 2. Build radiated vs ruled parting skirt following the real 3D partingLine.polyline
   const pad = Math.max(2, moldBlockPaddingMM);
-  const wP = partingLine.partingZ;
-  const inMinU = bounds.minU;
-  const inMaxU = bounds.maxU;
-  const inMinV = bounds.minV;
-  const inMaxV = bounds.maxV;
-  const outMinU = inMinU - pad;
-  const outMaxU = inMaxU + pad;
-  const outMinV = inMinV - pad;
-  const outMaxV = inMaxV + pad;
-
-  const i0 = toWorld(inMinU, inMinV, wP, frame);
-  const i1 = toWorld(inMaxU, inMinV, wP, frame);
-  const i2 = toWorld(inMaxU, inMaxV, wP, frame);
-  const i3 = toWorld(inMinU, inMaxV, wP, frame);
-  const o0 = toWorld(outMinU, outMinV, wP, frame);
-  const o1 = toWorld(outMaxU, outMinV, wP, frame);
-  const o2 = toWorld(outMaxU, outMaxV, wP, frame);
-  const o3 = toWorld(outMinU, outMaxV, wP, frame);
-
-  // Build 4 watertight quad patches forming the planar/ruled parting skirt around the part
-  const partingInput: BrepBuildInput = {
-    source: { family: 'mold-parting-surface', id: `parting_${partingMode}` },
-    vertices: [
-      { id: 'pi0', point: i0 }, { id: 'pi1', point: i1 }, { id: 'pi2', point: i2 }, { id: 'pi3', point: i3 },
-      { id: 'po0', point: o0 }, { id: 'po1', point: o1 }, { id: 'po2', point: o2 }, { id: 'po3', point: o3 },
-    ],
-    edges: [
-      { id: 'ei0', vertices: ['pi0', 'pi1'], curve: makeLineCurve('ci0', i0, i1) },
-      { id: 'ei1', vertices: ['pi1', 'pi2'], curve: makeLineCurve('ci1', i1, i2) },
-      { id: 'ei2', vertices: ['pi2', 'pi3'], curve: makeLineCurve('ci2', i2, i3) },
-      { id: 'ei3', vertices: ['pi3', 'pi0'], curve: makeLineCurve('ci3', i3, i0) },
-      { id: 'eo0', vertices: ['po0', 'po1'], curve: makeLineCurve('co0', o0, o1) },
-      { id: 'eo1', vertices: ['po1', 'po2'], curve: makeLineCurve('co1', o1, o2) },
-      { id: 'eo2', vertices: ['po2', 'po3'], curve: makeLineCurve('co2', o2, o3) },
-      { id: 'eo3', vertices: ['po3', 'po0'], curve: makeLineCurve('co3', o3, o0) },
-      { id: 'er0', vertices: ['pi0', 'po0'], curve: makeLineCurve('cr0', i0, o0) },
-      { id: 'er1', vertices: ['pi1', 'po1'], curve: makeLineCurve('cr1', i1, o1) },
-      { id: 'er2', vertices: ['pi2', 'po2'], curve: makeLineCurve('cr2', i2, o2) },
-      { id: 'er3', vertices: ['pi3', 'po3'], curve: makeLineCurve('cr3', i3, o3) },
-    ],
-    bodies: [
-      {
-        id: 'parting_body',
-        kind: 'sheet',
-        shells: [
-          {
-            id: 'parting_shell',
-            closed: false,
-            faces: [
-              {
-                id: 'pf_south',
-                surface: makePlanarQuadSurface('ps_south', o0, o1, i1, i0),
-                sense: 'forward',
-                loops: [{ kind: 'outer', uses: [
-                  { edge: 'eo0', sense: 'forward' },
-                  { edge: 'er1', sense: 'reversed' },
-                  { edge: 'ei0', sense: 'reversed' },
-                  { edge: 'er0', sense: 'forward' },
-                ] }],
-              },
-              {
-                id: 'pf_east',
-                surface: makePlanarQuadSurface('ps_east', o1, o2, i2, i1),
-                sense: 'forward',
-                loops: [{ kind: 'outer', uses: [
-                  { edge: 'eo1', sense: 'forward' },
-                  { edge: 'er2', sense: 'reversed' },
-                  { edge: 'ei1', sense: 'reversed' },
-                  { edge: 'er1', sense: 'forward' },
-                ] }],
-              },
-              {
-                id: 'pf_north',
-                surface: makePlanarQuadSurface('ps_north', o2, o3, i3, i2),
-                sense: 'forward',
-                loops: [{ kind: 'outer', uses: [
-                  { edge: 'eo2', sense: 'forward' },
-                  { edge: 'er3', sense: 'reversed' },
-                  { edge: 'ei2', sense: 'reversed' },
-                  { edge: 'er2', sense: 'forward' },
-                ] }],
-              },
-              {
-                id: 'pf_west',
-                surface: makePlanarQuadSurface('ps_west', o3, o0, i0, i3),
-                sense: 'forward',
-                loops: [{ kind: 'outer', uses: [
-                  { edge: 'eo3', sense: 'forward' },
-                  { edge: 'er0', sense: 'reversed' },
-                  { edge: 'ei3', sense: 'reversed' },
-                  { edge: 'er3', sense: 'forward' },
-                ] }],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  };
+  const partingSheet = buildPartingSkirtFromPolyline(partingLine.polyline, frame, bounds, pad, partingMode);
 
   return {
     partingLine,
     shutOffs,
-    partingSheet: buildBrep(partingInput),
+    partingSheet,
     partingMode,
   };
 }
@@ -810,7 +1331,6 @@ function buildBoxBrepInFrame(
             id: `${id}_shell`,
             closed: true,
             faces: [
-              // Bottom (-e3): b0 -> b3 -> b2 -> b1
               {
                 id: 'f_bot',
                 surface: makePlanarQuadSurface('s_bot', b0, b3, b2, b1),
@@ -822,7 +1342,6 @@ function buildBoxBrepInFrame(
                   { edge: 'eb0', sense: 'reversed' },
                 ] }],
               },
-              // Top (+e3): t0 -> t1 -> t2 -> t3
               {
                 id: 'f_top',
                 surface: makePlanarQuadSurface('s_top', t0, t1, t2, t3),
@@ -834,7 +1353,6 @@ function buildBoxBrepInFrame(
                   { edge: 'et3', sense: 'forward' },
                 ] }],
               },
-              // South (-e2): b0 -> b1 -> t1 -> t0
               {
                 id: 'f_south',
                 surface: makePlanarQuadSurface('s_south', b0, b1, t1, t0),
@@ -846,7 +1364,6 @@ function buildBoxBrepInFrame(
                   { edge: 'ev0', sense: 'reversed' },
                 ] }],
               },
-              // East (+e1): b1 -> b2 -> t2 -> t1
               {
                 id: 'f_east',
                 surface: makePlanarQuadSurface('s_east', b1, b2, t2, t1),
@@ -858,7 +1375,6 @@ function buildBoxBrepInFrame(
                   { edge: 'ev1', sense: 'reversed' },
                 ] }],
               },
-              // North (+e2): b2 -> b3 -> t3 -> t2
               {
                 id: 'f_north',
                 surface: makePlanarQuadSurface('s_north', b2, b3, t3, t2),
@@ -870,7 +1386,6 @@ function buildBoxBrepInFrame(
                   { edge: 'ev2', sense: 'reversed' },
                 ] }],
               },
-              // West (-e1): b3 -> b0 -> t0 -> t3
               {
                 id: 'f_west',
                 surface: makePlanarQuadSurface('s_west', b3, b0, t0, t3),
@@ -891,343 +1406,131 @@ function buildBoxBrepInFrame(
   return buildBrep(input);
 }
 
-/**
- * Builds a watertight 11-face mold half solid (box with an exact recessed pocket on either
- * the bottom face for Cavity or top face for Core), passing strict checkBrep({ strict: true }).
- */
-function buildMoldHalfWithPocket(
-  id: string,
-  frame: OrthoFrame,
-  outer: { minU: number; maxU: number; minV: number; maxV: number; minW: number; maxW: number },
-  pocket: { minU: number; maxU: number; minV: number; maxV: number; wMouth: number; wFloor: number },
-  pocketOnBottom: boolean,
-): Brep {
-  const pocketDepth = Math.abs(pocket.wFloor - pocket.wMouth);
-  if (pocketDepth <= 1e-6) {
-    return buildBoxBrepInFrame(id, frame, outer.minU, outer.maxU, outer.minV, outer.maxV, outer.minW, outer.maxW);
+function safeVolume(brep: Brep): number {
+  try {
+    const v = brepMassProperties(brep, 1).volume;
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  } catch {
+    return 0;
   }
+}
 
-  // Outer 8 corners
-  const b0 = toWorld(outer.minU, outer.minV, outer.minW, frame);
-  const b1 = toWorld(outer.maxU, outer.minV, outer.minW, frame);
-  const b2 = toWorld(outer.maxU, outer.maxV, outer.minW, frame);
-  const b3 = toWorld(outer.minU, outer.maxV, outer.minW, frame);
-  const t0 = toWorld(outer.minU, outer.minV, outer.maxW, frame);
-  const t1 = toWorld(outer.maxU, outer.minV, outer.maxW, frame);
-  const t2 = toWorld(outer.maxU, outer.maxV, outer.maxW, frame);
-  const t3 = toWorld(outer.minU, outer.maxV, outer.maxW, frame);
+function conservativeWorldBounds(brep: Brep): LocalBounds | null {
+  if (brep.vertices.length === 0 && brep.edges.length === 0 && brep.faces.length === 0) {
+    return null;
+  }
+  const base = computeLocalBounds(brep, WORLD_FRAME);
+  let { minU, maxU, minV, maxV, minW, maxW } = base;
+  const expand = (pt: Point): void => {
+    if (pt[0] < minU) minU = pt[0];
+    if (pt[0] > maxU) maxU = pt[0];
+    if (pt[1] < minV) minV = pt[1];
+    if (pt[1] > maxV) maxV = pt[1];
+    if (pt[2] < minW) minW = pt[2];
+    if (pt[2] > maxW) maxW = pt[2];
+  };
+  // Include rational NURBS control points (convex-hull property guarantees zero false negatives on curved B-Reps)
+  for (const edge of brep.edges) {
+    if (edge.curve.degree > 1 || edge.curve.controlPoints.length > 2) {
+      for (const cp of edge.curve.controlPoints) expand(cp);
+    }
+  }
+  for (const face of brep.faces) {
+    const surf = nurbsOf(face, 'mold aabb');
+    if (surf.degreeU > 1 || surf.degreeV > 1) {
+      for (const row of surf.controlPoints) {
+        for (const cp of row) expand(cp);
+      }
+    }
+  }
+  return { minU, maxU, minV, maxV, minW, maxW };
+}
 
-  // Pocket 8 corners (m0..m3 on mouth plane, r0..r3 on recessed floor/ceiling plane)
-  const m0 = toWorld(pocket.minU, pocket.minV, pocket.wMouth, frame);
-  const m1 = toWorld(pocket.maxU, pocket.minV, pocket.wMouth, frame);
-  const m2 = toWorld(pocket.maxU, pocket.maxV, pocket.wMouth, frame);
-  const m3 = toWorld(pocket.minU, pocket.maxV, pocket.wMouth, frame);
-  const r0 = toWorld(pocket.minU, pocket.minV, pocket.wFloor, frame);
-  const r1 = toWorld(pocket.maxU, pocket.minV, pocket.wFloor, frame);
-  const r2 = toWorld(pocket.maxU, pocket.maxV, pocket.wFloor, frame);
-  const r3 = toWorld(pocket.minU, pocket.maxV, pocket.wFloor, frame);
+function brepsAabbOverlap(a: Brep, b: Brep): boolean {
+  const ba = conservativeWorldBounds(a);
+  const bb = conservativeWorldBounds(b);
+  if (!ba || !bb) return false;
+  return !(
+    ba.maxU <= bb.minU + 1e-6 || bb.maxU <= ba.minU + 1e-6 ||
+    ba.maxV <= bb.minV + 1e-6 || bb.maxV <= ba.minV + 1e-6 ||
+    ba.maxW <= bb.minW + 1e-6 || bb.maxW <= ba.minW + 1e-6
+  );
+}
 
-  const vertices: BrepBuildInput['vertices'] = [
-    { id: 'b0', point: b0 }, { id: 'b1', point: b1 }, { id: 'b2', point: b2 }, { id: 'b3', point: b3 },
-    { id: 't0', point: t0 }, { id: 't1', point: t1 }, { id: 't2', point: t2 }, { id: 't3', point: t3 },
-    { id: 'm0', point: m0 }, { id: 'm1', point: m1 }, { id: 'm2', point: m2 }, { id: 'm3', point: m3 },
-    { id: 'r0', point: r0 }, { id: 'r1', point: r1 }, { id: 'r2', point: r2 }, { id: 'r3', point: r3 },
-  ];
+function subtractSolidIfOverlapping(target: Brep, tool: Brep, id: string): Brep {
+  if (!brepsAabbOverlap(target, tool)) return target;
+  const diff = booleanAnalytic(target, tool, 'difference', { id });
+  if (diff.faces.length > 0 && checkBrep(diff, { strict: true }).valid) {
+    return diff;
+  }
+  return target;
+}
 
-  const edges: BrepBuildInput['edges'] = [
-    { id: 'eb0', vertices: ['b0', 'b1'], curve: makeLineCurve('cb0', b0, b1) },
-    { id: 'eb1', vertices: ['b1', 'b2'], curve: makeLineCurve('cb1', b1, b2) },
-    { id: 'eb2', vertices: ['b2', 'b3'], curve: makeLineCurve('cb2', b2, b3) },
-    { id: 'eb3', vertices: ['b3', 'b0'], curve: makeLineCurve('cb3', b3, b0) },
-    { id: 'et0', vertices: ['t0', 't1'], curve: makeLineCurve('ct0', t0, t1) },
-    { id: 'et1', vertices: ['t1', 't2'], curve: makeLineCurve('ct1', t1, t2) },
-    { id: 'et2', vertices: ['t2', 't3'], curve: makeLineCurve('ct2', t2, t3) },
-    { id: 'et3', vertices: ['t3', 't0'], curve: makeLineCurve('ct3', t3, t0) },
-    { id: 'ev0', vertices: ['b0', 't0'], curve: makeLineCurve('cv0', b0, t0) },
-    { id: 'ev1', vertices: ['b1', 't1'], curve: makeLineCurve('cv1', b1, t1) },
-    { id: 'ev2', vertices: ['b2', 't2'], curve: makeLineCurve('cv2', b2, t2) },
-    { id: 'ev3', vertices: ['b3', 't3'], curve: makeLineCurve('cv3', b3, t3) },
-    // Pocket mouth loop (CCW in +e3: m0->m1->m2->m3)
-    { id: 'em0', vertices: ['m0', 'm1'], curve: makeLineCurve('cm0', m0, m1) },
-    { id: 'em1', vertices: ['m1', 'm2'], curve: makeLineCurve('cm1', m1, m2) },
-    { id: 'em2', vertices: ['m2', 'm3'], curve: makeLineCurve('cm2', m2, m3) },
-    { id: 'em3', vertices: ['m3', 'm0'], curve: makeLineCurve('cm3', m3, m0) },
-    // Pocket floor/ceiling loop (CCW in +e3: r0->r1->r2->r3)
-    { id: 'er0', vertices: ['r0', 'r1'], curve: makeLineCurve('cr0', r0, r1) },
-    { id: 'er1', vertices: ['r1', 'r2'], curve: makeLineCurve('cr1', r1, r2) },
-    { id: 'er2', vertices: ['r2', 'r3'], curve: makeLineCurve('cr2', r2, r3) },
-    { id: 'er3', vertices: ['r3', 'r0'], curve: makeLineCurve('cr3', r3, r0) },
-    // Pocket vertical edges (m -> r)
-    { id: 'ep0', vertices: ['m0', 'r0'], curve: makeLineCurve('cp0', m0, r0) },
-    { id: 'ep1', vertices: ['m1', 'r1'], curve: makeLineCurve('cp1', m1, r1) },
-    { id: 'ep2', vertices: ['m2', 'r2'], curve: makeLineCurve('cp2', m2, r2) },
-    { id: 'ep3', vertices: ['m3', 'r3'], curve: makeLineCurve('cp3', m3, r3) },
-  ];
+function intersectSolidWithBlock(target: Brep, block: Brep, id: string): Brep {
+  if (!brepsAabbOverlap(target, block)) return target;
+  try {
+    const inter = booleanAnalytic(target, block, 'intersection', { id });
+    if (inter.faces.length > 0 && safeVolume(inter) > 1e-6 && checkBrep(inter, { strict: true }).valid) {
+      return inter;
+    }
+  } catch {
+    // Keep target if intersection fails on degenerate inputs
+  }
+  return target;
+}
 
-  // Outer side walls (same for both cavity and core)
-  const outerSideFaces = [
-    {
-      id: 'f_south',
-      surface: makePlanarQuadSurface('s_south', b0, b1, t1, t0),
-      sense: 'forward' as const,
-      loops: [{ kind: 'outer' as const, uses: [
-        { edge: 'eb0', sense: 'forward' as const },
-        { edge: 'ev1', sense: 'forward' as const },
-        { edge: 'et0', sense: 'reversed' as const },
-        { edge: 'ev0', sense: 'reversed' as const },
-      ] }],
-    },
-    {
-      id: 'f_east',
-      surface: makePlanarQuadSurface('s_east', b1, b2, t2, t1),
-      sense: 'forward' as const,
-      loops: [{ kind: 'outer' as const, uses: [
-        { edge: 'eb1', sense: 'forward' as const },
-        { edge: 'ev2', sense: 'forward' as const },
-        { edge: 'et1', sense: 'reversed' as const },
-        { edge: 'ev1', sense: 'reversed' as const },
-      ] }],
-    },
-    {
-      id: 'f_north',
-      surface: makePlanarQuadSurface('s_north', b2, b3, t3, t2),
-      sense: 'forward' as const,
-      loops: [{ kind: 'outer' as const, uses: [
-        { edge: 'eb2', sense: 'forward' as const },
-        { edge: 'ev3', sense: 'forward' as const },
-        { edge: 'et2', sense: 'reversed' as const },
-        { edge: 'ev2', sense: 'reversed' as const },
-      ] }],
-    },
-    {
-      id: 'f_west',
-      surface: makePlanarQuadSurface('s_west', b3, b0, t0, t3),
-      sense: 'forward' as const,
-      loops: [{ kind: 'outer' as const, uses: [
-        { edge: 'eb3', sense: 'forward' as const },
-        { edge: 'ev0', sense: 'forward' as const },
-        { edge: 'et3', sense: 'reversed' as const },
-        { edge: 'ev3', sense: 'reversed' as const },
-      ] }],
-    },
-  ];
+function computeFaceSetBoundsInFrame(
+  part: Brep,
+  faceIdSet: ReadonlySet<string>,
+  frame: OrthoFrame,
+): LocalBounds | null {
+  let minU = Infinity, maxU = -Infinity;
+  let minV = Infinity, maxV = -Infinity;
+  let minW = Infinity, maxW = -Infinity;
+  const loopById = new Map(part.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(part.coedges.map((ce) => [ce.id, ce]));
+  const edgeById = new Map(part.edges.map((e) => [e.id, e]));
+  const vertexById = new Map(part.vertices.map((v) => [v.id, v]));
 
-  const faces = pocketOnBottom
-    ? [
-        // Cavity: bottom face has inner pocket opening (mouth at wMin, floor at wFloor > wMin)
-        // Bottom normal is -e3. Outer loop CCW from -e3: b0->b3->b2->b1. Inner loop CW from -e3 (= CCW from +e3): m0->m1->m2->m3.
-        {
-          id: 'f_bot',
-          surface: makePlanarQuadSurface('s_bot', b0, b3, b2, b1),
-          sense: 'forward' as const,
-          loops: [
-            { kind: 'outer' as const, uses: [
-              { edge: 'eb3', sense: 'reversed' as const },
-              { edge: 'eb2', sense: 'reversed' as const },
-              { edge: 'eb1', sense: 'reversed' as const },
-              { edge: 'eb0', sense: 'reversed' as const },
-            ] },
-            { kind: 'inner' as const, uses: [
-              { edge: 'em0', sense: 'forward' as const },
-              { edge: 'em1', sense: 'forward' as const },
-              { edge: 'em2', sense: 'forward' as const },
-              { edge: 'em3', sense: 'forward' as const },
-            ] },
-          ],
-        },
-        // Solid top face (+e3)
-        {
-          id: 'f_top',
-          surface: makePlanarQuadSurface('s_top', t0, t1, t2, t3),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'et0', sense: 'forward' as const },
-            { edge: 'et1', sense: 'forward' as const },
-            { edge: 'et2', sense: 'forward' as const },
-            { edge: 'et3', sense: 'forward' as const },
-          ] }],
-        },
-        ...outerSideFaces,
-        // Pocket ceiling at wFloor (normal points -e3, into cavity void): r0->r3->r2->r1
-        {
-          id: 'f_pocket_cap',
-          surface: makePlanarQuadSurface('s_pcap', r0, r3, r2, r1),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'er3', sense: 'reversed' as const },
-            { edge: 'er2', sense: 'reversed' as const },
-            { edge: 'er1', sense: 'reversed' as const },
-            { edge: 'er0', sense: 'reversed' as const },
-          ] }],
-        },
-        // Pocket walls (normals point INWARD into pocket void, i.e., away from solid material):
-        // South pocket wall (normal +e2): m1->m0->r0->r1
-        {
-          id: 'f_psouth',
-          surface: makePlanarQuadSurface('s_psouth', m1, m0, r0, r1),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em0', sense: 'reversed' as const },
-            { edge: 'ep0', sense: 'forward' as const },
-            { edge: 'er0', sense: 'forward' as const },
-            { edge: 'ep1', sense: 'reversed' as const },
-          ] }],
-        },
-        // East pocket wall (normal -e1): m2->m1->r1->r2
-        {
-          id: 'f_peast',
-          surface: makePlanarQuadSurface('s_peast', m2, m1, r1, r2),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em1', sense: 'reversed' as const },
-            { edge: 'ep1', sense: 'forward' as const },
-            { edge: 'er1', sense: 'forward' as const },
-            { edge: 'ep2', sense: 'reversed' as const },
-          ] }],
-        },
-        // North pocket wall (normal -e2): m3->m2->r2->r3
-        {
-          id: 'f_pnorth',
-          surface: makePlanarQuadSurface('s_pnorth', m3, m2, r2, r3),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em2', sense: 'reversed' as const },
-            { edge: 'ep2', sense: 'forward' as const },
-            { edge: 'er2', sense: 'forward' as const },
-            { edge: 'ep3', sense: 'reversed' as const },
-          ] }],
-        },
-        // West pocket wall (normal +e1): m0->m3->r3->r0
-        {
-          id: 'f_pwest',
-          surface: makePlanarQuadSurface('s_pwest', m0, m3, r3, r0),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em3', sense: 'reversed' as const },
-            { edge: 'ep3', sense: 'forward' as const },
-            { edge: 'er3', sense: 'forward' as const },
-            { edge: 'ep0', sense: 'reversed' as const },
-          ] }],
-        },
-      ]
-    : [
-        // Core: solid bottom face (-e3)
-        {
-          id: 'f_bot',
-          surface: makePlanarQuadSurface('s_bot', b0, b3, b2, b1),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'eb3', sense: 'reversed' as const },
-            { edge: 'eb2', sense: 'reversed' as const },
-            { edge: 'eb1', sense: 'reversed' as const },
-            { edge: 'eb0', sense: 'reversed' as const },
-          ] }],
-        },
-        // Top face (+e3) has inner pocket opening (mouth at wMax, floor at wFloor < wMax)
-        // Outer loop CCW from +e3: t0->t1->t2->t3. Inner loop CW from +e3: m0->m3->m2->m1.
-        {
-          id: 'f_top',
-          surface: makePlanarQuadSurface('s_top', t0, t1, t2, t3),
-          sense: 'forward' as const,
-          loops: [
-            { kind: 'outer' as const, uses: [
-              { edge: 'et0', sense: 'forward' as const },
-              { edge: 'et1', sense: 'forward' as const },
-              { edge: 'et2', sense: 'forward' as const },
-              { edge: 'et3', sense: 'forward' as const },
-            ] },
-            { kind: 'inner' as const, uses: [
-              { edge: 'em3', sense: 'reversed' as const },
-              { edge: 'em2', sense: 'reversed' as const },
-              { edge: 'em1', sense: 'reversed' as const },
-              { edge: 'em0', sense: 'reversed' as const },
-            ] },
-          ],
-        },
-        ...outerSideFaces,
-        // Pocket floor at wFloor (normal +e3, into cavity void): r0->r1->r2->r3
-        {
-          id: 'f_pocket_cap',
-          surface: makePlanarQuadSurface('s_pcap', r0, r1, r2, r3),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'er0', sense: 'forward' as const },
-            { edge: 'er1', sense: 'forward' as const },
-            { edge: 'er2', sense: 'forward' as const },
-            { edge: 'er3', sense: 'forward' as const },
-          ] }],
-        },
-        // Pocket walls (m is above r, so m->r is -e3; inward normal +e2 on south wall is m0->m1->r1->r0):
-        {
-          id: 'f_psouth',
-          surface: makePlanarQuadSurface('s_psouth', m0, m1, r1, r0),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em0', sense: 'forward' as const },
-            { edge: 'ep1', sense: 'forward' as const },
-            { edge: 'er0', sense: 'reversed' as const },
-            { edge: 'ep0', sense: 'reversed' as const },
-          ] }],
-        },
-        // East pocket wall (normal -e1): m1->m2->r2->r1
-        {
-          id: 'f_peast',
-          surface: makePlanarQuadSurface('s_peast', m1, m2, r2, r1),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em1', sense: 'forward' as const },
-            { edge: 'ep2', sense: 'forward' as const },
-            { edge: 'er1', sense: 'reversed' as const },
-            { edge: 'ep1', sense: 'reversed' as const },
-          ] }],
-        },
-        // North pocket wall (normal -e2): m2->m3->r3->r2
-        {
-          id: 'f_pnorth',
-          surface: makePlanarQuadSurface('s_pnorth', m2, m3, r3, r2),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em2', sense: 'forward' as const },
-            { edge: 'ep3', sense: 'forward' as const },
-            { edge: 'er2', sense: 'reversed' as const },
-            { edge: 'ep2', sense: 'reversed' as const },
-          ] }],
-        },
-        // West pocket wall (normal +e1): m3->m0->r0->r3
-        {
-          id: 'f_pwest',
-          surface: makePlanarQuadSurface('s_pwest', m3, m0, r0, r3),
-          sense: 'forward' as const,
-          loops: [{ kind: 'outer' as const, uses: [
-            { edge: 'em3', sense: 'forward' as const },
-            { edge: 'ep0', sense: 'forward' as const },
-            { edge: 'er3', sense: 'reversed' as const },
-            { edge: 'ep3', sense: 'reversed' as const },
-          ] }],
-        },
-      ];
+  const include = (pt: Point): void => {
+    const lp = toLocal(pt, frame);
+    if (lp[0] < minU) minU = lp[0]; if (lp[0] > maxU) maxU = lp[0];
+    if (lp[1] < minV) minV = lp[1]; if (lp[1] > maxV) maxV = lp[1];
+    if (lp[2] < minW) minW = lp[2]; if (lp[2] > maxW) maxW = lp[2];
+  };
 
-  return buildBrep({
-    source: { family: 'mold-solid', id },
-    vertices,
-    edges,
-    bodies: [
-      {
-        id: `${id}_body`,
-        kind: 'solid',
-        shells: [{ id: `${id}_shell`, closed: true, faces }],
-      },
-    ],
-  });
+  for (const face of part.faces) {
+    if (!faceIdSet.has(face.id)) continue;
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const ce = coedgeById.get(cid);
+        if (!ce) continue;
+        const edge = edgeById.get(ce.edge);
+        if (!edge) continue;
+        const v0 = vertexById.get(edge.vertices[0]);
+        const v1 = vertexById.get(edge.vertices[1]);
+        if (v0) include(v0.point);
+        if (v1) include(v1.point);
+        if (edge.curve.degree > 1) {
+          for (const pt of sampleEdgeCurve(edge.curve, true, 8)) include(pt);
+        }
+      }
+    }
+  }
+  if (!Number.isFinite(minU)) return null;
+  return { minU, maxU, minV, maxV, minW, maxW };
 }
 
 /**
  * Executes an exact B-Rep Mold Core / Cavity / Side-Core tooling split:
- * 1. Classifies faces with a 3D Draft/Undercut color-map.
- * 2. Extracts the 3D parting-line silhouette chain.
- * 3. Synthesizes hole shut-off surfaces and a radiated/ruled parting surface.
- * 4. Produces watertight Core, Cavity, and optional Side-Core B-Rep solids passing
- *    strict `checkBrep({ strict: true })` and STEP AP242 export.
+ * 1. Classifies faces via ray-visibility occlusion along `±pullDirection`.
+ * 2. Extracts the 3D parting-line silhouette chain (with curved edge sampling).
+ * 3. Synthesizes exact-boundary hole shut-off surfaces and a radiated/ruled parting surface.
+ * 4. Subtracts the real `options.part` B-Rep and non-interfering `sideCoreSolids` via exact
+ *    analytic Boolean differences, returning strict-valid Core, Cavity & Side-Core B-Reps and
+ *    exact measured B-Rep volumes.
  */
 export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToolingSplitResult {
   if (!options || !options.part || !Array.isArray(options.part.faces)) {
@@ -1265,95 +1568,142 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   const outMinW = bounds.minW - padZ;
   const outMaxW = bounds.maxW + padZ;
 
-  // Build watertight Cavity (w in [partingW, outMaxW]) with recessed pocket [partingW, bounds.maxW]
-  const cavitySolid = buildMoldHalfWithPocket(
-    `${id}_cavity`,
+  const partIsSolid = options.part.bodies.some((b) => b.kind === 'solid') && safeVolume(options.part) > 1e-6;
+
+  // Build full solid mold block and upper/lower blanks
+  const fullBlockSolid = buildBoxBrepInFrame(
+    `${id}_mold_block`,
     frame,
-    { minU: outMinU, maxU: outMaxU, minV: outMinV, maxV: outMaxV, minW: partingW, maxW: outMaxW },
-    { minU: bounds.minU, maxU: bounds.maxU, minV: bounds.minV, maxV: bounds.maxV, wMouth: partingW, wFloor: bounds.maxW },
-    true,
+    outMinU, outMaxU, outMinV, outMaxV, outMinW, outMaxW,
+  );
+  const cavityBlank = buildBoxBrepInFrame(
+    `${id}_cavity_blank`,
+    frame,
+    outMinU, outMaxU, outMinV, outMaxV, partingW, outMaxW,
+  );
+  const coreBlank = buildBoxBrepInFrame(
+    `${id}_core_blank`,
+    frame,
+    outMinU, outMaxU, outMinV, outMaxV, outMinW, partingW,
   );
 
-  // Build watertight Core (w in [outMinW, partingW]) with recessed pocket [bounds.minW, partingW]
-  const coreSolid = buildMoldHalfWithPocket(
-    `${id}_core`,
-    frame,
-    { minU: outMinU, maxU: outMaxU, minV: outMinV, maxV: outMaxV, minW: outMinW, maxW: partingW },
-    { minU: bounds.minU, maxU: bounds.maxU, minV: bounds.minV, maxV: bounds.maxV, wMouth: partingW, wFloor: bounds.minW },
-    false,
-  );
+  // Compute exact part pocket volume in each half BEFORE slider subtraction so cavityPocket + corePocket === V(part)
+  const blockArea = (outMaxU - outMinU) * (outMaxV - outMinV);
+  const moldBlockTotal = blockArea * (outMaxW - outMinW);
+  const cavityBlankVol = blockArea * (outMaxW - partingW);
+  const coreBlankVol = blockArea * (partingW - outMinW);
 
-  // Build optional side-core slider solids for requested sideCoreDirections, attributing only
-  // undercut faces releasable along each slider's pull direction and guarding zero-span axes (#3840).
+  let cavityAfterPart = cavityBlank;
+  let coreAfterPart = coreBlank;
+  let cavityPocket = 0;
+  let corePocket = 0;
+
+  if (partIsSolid) {
+    cavityAfterPart = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part`);
+    coreAfterPart = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part`);
+    cavityPocket = Math.max(0, cavityBlankVol - safeVolume(cavityAfterPart));
+    corePocket = Math.max(0, coreBlankVol - safeVolume(coreAfterPart));
+  }
+
+  // Build optional side-core slider solids strictly inside the mold block, subtracting `options.part`
+  // AND subtracting each slider from cavitySolid & coreSolid so interference is strictly 0.
   const undercutFaceIdSet = new Set(
     faceClassifications
       .filter((fc) => fc.category === 'undercut')
       .map((fc) => fc.faceId),
   );
+  const rayMesh = buildRayMeshAccelerator(options.part);
   const undercutFaceStats: Array<{ readonly faceId: string; readonly normal: Point; readonly centroid: Point }> = [];
   for (const face of options.part.faces) {
     if (!undercutFaceIdSet.has(face.id)) continue;
-    const surf = nurbsOf(face, 'buildMoldToolingSplit');
-    const { u0, u1, v0, v1 } = surfaceDomain(surf);
-    const sign = face.sense === 'reversed' ? -1 : 1;
+    const samples = collectFaceSamples(face, rayMesh);
+    if (samples.length === 0) continue;
     let nx = 0, ny = 0, nz = 0;
     let cx = 0, cy = 0, cz = 0;
-    let cnt = 0;
-    for (let iu = 1; iu <= 3; iu++) {
-      const u = u0 + ((u1 - u0) * iu) / 4;
-      for (let iv = 1; iv <= 3; iv++) {
-        const v = v0 + ((v1 - v0) * iv) / 4;
-        const d1 = evaluateSurfaceD1(surf, u, v);
-        const n = vNorm(vScale(vCross(d1.du, d1.dv), sign));
-        if (vLen(n) < 0.5) continue;
-        nx += n[0]; ny += n[1]; nz += n[2];
-        cx += d1.point[0]; cy += d1.point[1]; cz += d1.point[2];
-        cnt++;
-      }
+    for (const s of samples) {
+      nx += s.normal[0]; ny += s.normal[1]; nz += s.normal[2];
+      cx += s.point[0]; cy += s.point[1]; cz += s.point[2];
     }
-    if (cnt > 0) {
-      undercutFaceStats.push({
-        faceId: face.id,
-        normal: vNorm([nx / cnt, ny / cnt, nz / cnt]),
-        centroid: [cx / cnt, cy / cnt, cz / cnt],
-      });
-    }
+    undercutFaceStats.push({
+      faceId: face.id,
+      normal: vNorm([nx / samples.length, ny / samples.length, nz / samples.length]),
+      centroid: [cx / samples.length, cy / samples.length, cz / samples.length],
+    });
   }
+
   const sinMinDraft = Math.sin((minDraftAngleDeg * Math.PI) / 180);
   const sideCoreSolids: MoldSideCoreSolid[] = [];
   const sideDirs = options.sideCoreDirections ?? [];
   const minSliderSpan = Math.max(0.5, Math.min(2, padXY * 0.25));
+
+  let cavitySolid = cavityAfterPart;
+  let coreSolid = coreAfterPart;
+
   for (let i = 0; i < sideDirs.length; i++) {
     const dir = sideDirs[i];
     const sideFrame = buildPullFrame(dir);
     const sBounds = computeLocalBounds(options.part, sideFrame);
+    const blockInSide = computeLocalBounds(fullBlockSolid, sideFrame);
     const midSideW = 0.5 * (sBounds.minW + sBounds.maxW);
+
     const sliderUndercutFaceIds = undercutFaceStats
       .filter((st) => {
         const dotSide = vDot(st.normal, sideFrame.e3);
         if (dotSide < -sinMinDraft) return false;
         if (dotSide > sinMinDraft) return true;
-        // Orthogonal overhang shelf/ledge (normal perpendicular to slider pull): assign to slider on its side
         const faceW = toLocal(st.centroid, sideFrame)[2];
         return faceW > midSideW + 1e-6 || (sideDirs.length === 1 && faceW >= midSideW - 1e-6);
       })
       .map((st) => st.faceId);
 
-    const spanU = sBounds.maxU - sBounds.minU;
-    const spanV = sBounds.maxV - sBounds.minV;
-    const midU = 0.5 * (sBounds.minU + sBounds.maxU);
-    const midV = 0.5 * (sBounds.minV + sBounds.maxV);
-    const halfU = spanU > 1e-3 ? 0.3 * spanU : 0.5 * minSliderSpan;
-    const halfV = spanV > 1e-3 ? 0.3 * spanV : 0.5 * minSliderSpan;
-    const scMinU = midU - halfU;
-    const scMaxU = midU + halfU;
-    const scMinV = midV - halfV;
-    const scMaxV = midV + halfV;
-    const scMinW = sBounds.maxW;
-    const scMaxW = sBounds.maxW + padXY;
+    const ucBounds = sliderUndercutFaceIds.length > 0
+      ? computeFaceSetBoundsInFrame(options.part, new Set(sliderUndercutFaceIds), sideFrame)
+      : null;
+
+    let scMinU: number, scMaxU: number, scMinV: number, scMaxV: number, scMinW: number, scMaxW: number;
+    if (ucBounds && (ucBounds.maxU - ucBounds.minU) > 1e-3 && (ucBounds.maxV - ucBounds.minV) > 1e-3) {
+      scMinU = Math.max(blockInSide.minU + 1e-3, ucBounds.minU);
+      scMaxU = Math.min(blockInSide.maxU - 1e-3, ucBounds.maxU);
+      scMinV = Math.max(blockInSide.minV + 1e-3, ucBounds.minV);
+      scMaxV = Math.min(blockInSide.maxV - 1e-3, ucBounds.maxV);
+      scMinW = ucBounds.minW;
+      scMaxW = Math.max(ucBounds.maxW + minSliderSpan, blockInSide.maxW);
+    } else {
+      const spanU = sBounds.maxU - sBounds.minU;
+      const spanV = sBounds.maxV - sBounds.minV;
+      const midU = 0.5 * (sBounds.minU + sBounds.maxU);
+      const midV = 0.5 * (sBounds.minV + sBounds.maxV);
+      const halfU = spanU > 1e-3 ? 0.3 * spanU : 0.5 * minSliderSpan;
+      const halfV = spanV > 1e-3 ? 0.3 * spanV : 0.5 * minSliderSpan;
+      scMinU = Math.max(blockInSide.minU + 1e-3, midU - halfU);
+      scMaxU = Math.min(blockInSide.maxU - 1e-3, midU + halfU);
+      scMinV = Math.max(blockInSide.minV + 1e-3, midV - halfV);
+      scMaxV = Math.min(blockInSide.maxV - 1e-3, midV + halfV);
+      const land = Math.min(1.0, Math.max(0.25, padXY * 0.1));
+      scMinW = sBounds.maxW + (blockInSide.maxW - sBounds.maxW > land + minSliderSpan ? land : 0);
+      scMaxW = Math.min(sBounds.maxW + padXY, blockInSide.maxW);
+      if (scMaxW - scMinW <= 1e-3) {
+        scMinW = sBounds.maxW;
+        scMaxW = scMinW + minSliderSpan;
+      }
+    }
+
     const scId = `${id}_side_core_${i}`;
-    const solid = buildBoxBrepInFrame(scId, sideFrame, scMinU, scMaxU, scMinV, scMaxV, scMinW, scMaxW);
-    const volumeMM3 = (scMaxU - scMinU) * (scMaxV - scMinV) * (scMaxW - scMinW);
+    let solid = buildBoxBrepInFrame(scId, sideFrame, scMinU, scMaxU, scMinV, scMaxV, scMinW, scMaxW);
+
+    if (partIsSolid) {
+      // Clip strictly inside mold block, subtract actual part B-Rep, and avoid overlapping earlier sliders
+      solid = intersectSolidWithBlock(solid, fullBlockSolid, `${scId}_clipped`);
+      solid = subtractSolidIfOverlapping(solid, options.part, `${scId}_trimmed`);
+      for (const prev of sideCoreSolids) {
+        solid = subtractSolidIfOverlapping(solid, prev.solid, `${scId}_disjoint`);
+      }
+      // Subtract this slider cleanly from cavity & core mold halves so interference is strictly 0
+      cavitySolid = subtractSolidIfOverlapping(cavitySolid, solid, `${id}_cavity_sc${i}`);
+      coreSolid = subtractSolidIfOverlapping(coreSolid, solid, `${id}_core_sc${i}`);
+    }
+
+    const volumeMM3 = safeVolume(solid);
     sideCoreSolids.push({
       id: scId,
       direction: sideFrame.e3,
@@ -1363,13 +1713,8 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     });
   }
 
-  const blockArea = (outMaxU - outMinU) * (outMaxV - outMinV);
-  const partArea = (bounds.maxU - bounds.minU) * (bounds.maxV - bounds.minV);
-  const moldBlockTotal = blockArea * (outMaxW - outMinW);
-  const cavityPocket = partArea * Math.max(0, bounds.maxW - partingW);
-  const corePocket = partArea * Math.max(0, partingW - bounds.minW);
-  const cavityVol = blockArea * (outMaxW - partingW) - cavityPocket;
-  const coreVol = blockArea * (partingW - outMinW) - corePocket;
+  const cavityVol = safeVolume(cavitySolid);
+  const coreVol = safeVolume(coreSolid);
 
   const cavityCheck = checkBrep(cavitySolid, { strict: true });
   const coreCheck = checkBrep(coreSolid, { strict: true });
