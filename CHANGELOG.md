@@ -4,6 +4,21 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.8] - 2026-12-14
+
+### Highlights — Delete Face & Heal Generalization, MCP Hardening (`-75.9%` Tokens), P0 TNP 2/3-Hole & `100%` Inverse Validity, Rollover-Fillet & Plugin/CLI Security Hardening
+- **Delete Face & Heal Generalization (`@barocss/cad`, #3597, PR #3619)**:
+  - Extracts pure Layer 0 `brep/direct-heal-analytic.ts` generalizing out-of-pattern face deletion & healing (coplanar / tilted adjacent plane extension, transverse inward-padded curved grooves, stepped ledges, and chamfer/fillet removals) with structured `KernelDiagnostic` refusal receipts for unsupported topologies while preserving existing fast paths and strict `checkBrep({ strict: true })` manifold validity.
+- **MCP Server Hardening & Token Optimization (`@barocss/cad-cli`, #3606, PR #3620)**:
+  - Introduces 2-tier `core`/`full` MCP tool discovery (`-75.9%` baseline token footprint), compact structured outputs, upfront parameter checking, strict workspace file-scope confinement, and atomic batch execution.
+- **P0 TNP 2/3-Hole Sibling Misbinding Guard, Single-Face Sphere Auto-Heal & `100%` Inverse Validity (`@barocss/cad` & `@barocss/cad-model`, #3621, PR #3622)**:
+  - Enforces `maxSingleDistanceMM` for all `near.length >= 1` and adds `isOwnedByOtherSibling` relative-BBox ownership checking in `rematch.ts` to block silent sibling stealing on both 3-hole and 2-hole (`d <= 0.25 * diag`) deletions while preserving whole-body translation healing and 10/10 Face + 10/10 Edge TNP survival; adds `isExactLoneMatch` (`0.0 mm`, `>= 0.99`) in `semantic-tnp-heal.ts` for lone single-face entities (e.g., Sphere).
+  - Eliminates `{ value }` / `NaN` vertex corruption in `inverseEditResolver.ts`, gates `revolve.angle` strictly to angular end-caps, falls back cleanly on compound `+` merged faces, adds 2D non-adjacent polygon self-intersection rejection, and brings the 15-model Inverse Coverage Corpus (`#3595`) to **281/281 (100.0%)** post-edit evaluation validity (`minPostEditValidRate: 1.0`).
+- **Rollover-Fillet Chained-Wave & Narrow-Face Consumption Hardening (`@barocss/cad`, PR #3623)**:
+  - Emits structured `BrepError` (`diagnosticCode: 'CHAIN_WAVE_UNRESOLVED'`) instead of silently skipping lost subsequent waves (`waveTargets.length === 0`) in `chained-wave`, filters healed edges in `tryConsumeNarrowFacesAndRefillet` by support face-pair membership + selected-edge anchor + tight transverse proximity, respects `allowOverflow: false` (defaulting `allowFaceConsumption` to `allowOverflow`), and attaches exact applied edges to operation lineage.
+- **Plugin Channel/Replace Gating, ShadowHarness Null-B-Rep Guard, MCP Atomic Writes & SHA-384/SVG Security (`@barocss/cad` & `@barocss/cad-cli`, PR #3624)**:
+  - Enforces `strictestPluginChannel(owner.channel, spec.channel)` and `enabledChannels` gating for `PartOperationRegistry` / `onNodeRegistered` with `replace: false` default and atomic conflict rollback in `CadPluginHostV3`; blocks null/non-B-Rep candidates in `KernelOpShadowHarness`; fixes `readOnlyHint: false` on writing MCP tools and adds symlink-safe `writeAtomicBytes()`; upgrades `packagePluginForMarketplace()` to zero-`node:*` FIPS 180-4 SHA-384 SRI, adds `escapeXml()` in `renderNodeGraphSvg()`, and expands heuristic sandbox global shadows.
+
 ## [0.5.7] - 2026-12-14
 
 ### Highlights — P0 TNP Safety, Plugin Isolation, Hard-Zero Micro-Kernel Boundary & 48/48 Closed-Form Analytic Oracle
