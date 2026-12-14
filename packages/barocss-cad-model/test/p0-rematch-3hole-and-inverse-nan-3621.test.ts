@@ -211,4 +211,90 @@ describe('P0 Regression Guard (#3621): 3-Hole Sibling Misbinding & InverseEditRe
       err => err instanceof Error,
     );
   });
+
+  it('5. 2-hole sibling d=25 mm <= 0.25*diag deletion still demotes to needs-review (never steals sibling)', async () => {
+    const build2HolePlate = (includeA: boolean): StudioDoc => {
+      let d = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 40] });
+      d = withNode(d, { kind: 'extrude', sketch: 0, height: 10 });
+      let parentNode = 1;
+      if (includeA) {
+        d = withNode(d, { kind: 'hole', parent: { node: parentNode, side: 'solid' }, center: [20, 20], radius: 4, face: 'n1.top' });
+        parentNode = d.nodes.length - 1;
+      }
+      d = withNode(d, { kind: 'hole', parent: { node: parentNode, side: 'solid' }, center: [45, 20], radius: 4, face: 'n1.top' });
+      return d;
+    };
+
+    const prevBase = build2HolePlate(true);
+    const prevEv = evaluateDoc(prevBase, 0);
+    assert.equal(prevEv.ok, true);
+    const holeAFace = prevEv.bodies[0].mesh.faces.find(f => f.kind === 'curved' && Math.abs(f.centroid[0] - 20) < 5);
+    assert.ok(holeAFace);
+    const holeAName = holeAFace.name.split('+')[0];
+
+    const prevDoc = withNode(prevBase, { kind: 'shell', parent: { node: 3, side: 'solid' }, open: [holeAName], thickness: 1 });
+    const shellId = prevDoc.nodes[prevDoc.nodes.length - 1].id;
+    const nextBase = build2HolePlate(false);
+    const rawNext = withNode(nextBase, { kind: 'shell', parent: { node: 2, side: 'solid' }, open: [holeAName], thickness: 1 });
+    const nextDoc: StudioDoc = {
+      ...rawNext,
+      nodes: rawNext.nodes.map((n, i) => (i === rawNext.nodes.length - 1 ? { ...n, id: shellId } : n)),
+    };
+
+    const evalNoLineage = async (d: StudioDoc) => {
+      const ev = await evaluatePart(d, 1);
+      if (!ev.ok) return ev;
+      return { ...ev, bodies: ev.bodies.map(b => ({ ...b, lineage: undefined })) };
+    };
+
+    const res = await rematchNames(prevDoc, nextDoc, evalNoLineage);
+    assert.ok('error' in res, `2-hole d=25mm deletion MUST NOT silently misbind to sibling B: ${JSON.stringify(res)}`);
+  });
+
+  it('6. Revolve radial side-wall never twists revolve.angle, compound face (+) falls back cleanly, and self-intersecting polygon shifts are rejected', () => {
+    // 6a. Revolve radial side wall must NOT map to revolve.angle (only start/end caps do)
+    let revDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [20, 12] });
+    revDoc = withNode(revDoc, { kind: 'revolve', sketch: 0, axis: 'y', angle: 120 });
+    const capRes = resolveDirectEditInverse(revDoc, { face: 'n1.end' }, { delta: 15, unit: 'deg' });
+    assert.equal(capRes.classification, 'EXACT_PARAMETRIC_INVERSE');
+    assert.equal(capRes.primary.parameterKey, 'angle');
+    assert.equal(capRes.primary.nextValue, 135);
+
+    // Dragging radial outer cylinder wall `n1.side1` must NOT mutate revolve.angle!
+    let radialMutatedAngle = false;
+    try {
+      const sideRes = resolveDirectEditInverse(revDoc, { face: 'n1.side1' }, { delta: 2 });
+      radialMutatedAngle = sideRes.primary.parameterKey === 'angle';
+    } catch {
+      radialMutatedAngle = false;
+    }
+    assert.equal(radialMutatedAngle, false, 'dragging revolve radial side wall must never twist revolve.angle');
+
+    // 6b. Compound merged face (`n1.top+n2.top`) does not misparse as single feature tag;
+    // it cleanly bypasses Class 1 parametric inverse and falls back to Class 3 direct delta
+    // without mutating `n1.height`.
+    const boxDoc = rectanglePart(40, 20, 10);
+    const compoundRes = resolveDirectEditInverse(boxDoc, { face: 'n1.top+n2.top' }, { delta: 2 });
+    assert.equal(compoundRes.classification, 'DIRECT_DELTA_FALLBACK');
+    assert.equal(compoundRes.nodeCountDelta, 1);
+    assert.match(compoundRes.reason, /compound merged face/i);
+    const boxExtrudeAfter = compoundRes.primary.doc.nodes[1] as { height?: number };
+    assert.equal(boxExtrudeAfter.height, 10, 'compound face must not mutate n1.height via bogus Class 1 parse');
+
+    // 6c. Non-adjacent polygon self-intersection guard (pushing inner L-step edge past outer opposite wall)
+    let lDoc = withNode(emptyDoc(), {
+      kind: 'sketch',
+      profile: 'polygon',
+      points: [[0, 0], [40, 0], [40, 10], [10, 10], [10, 30], [0, 30]],
+    });
+    lDoc = withNode(lDoc, { kind: 'extrude', sketch: 0, height: 10 });
+    // Edge 2 is (40,10) -> (10,10) with outward normal (0, +1). Shifting it by -15 pushes it to y=-5, crossing bottom edge y=0!
+    // Must reject the self-intersecting parametric shift (not produce a crossed bow-tie polygon!).
+    const badRes = resolveDirectEditInverse(lDoc, { face: 'n1.side2' }, { delta: -15 });
+    assert.notEqual(
+      badRes.classification,
+      'EXACT_PARAMETRIC_INVERSE',
+      'self-intersecting polygon shift must not be accepted as Class 1 parametric inverse',
+    );
+  });
 });

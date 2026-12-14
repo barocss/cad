@@ -773,12 +773,19 @@ export function healSemanticSignatureAgainstCandidates(
 
   const confidence = best ? best.score : 0;
   // Never fabricate a positive margin from `best.score` when only a single non-coaxial candidate exists (#3600):
-  // without a competing candidate to separate against, geometric fallback defaults to `needs-review`.
-  const margin = best && competitor ? best.score - competitor.score : 0;
+  // without a competing candidate to separate against, geometric fallback defaults to `needs-review`,
+  // except when a single-entity solid (e.g. a full 360-deg sphere) matches identically at 0.0 mm / >= 0.99 (#3621).
+  const isExactLoneMatch =
+    best !== null
+    && competitor === null
+    && confidence >= 0.99
+    && best.breakdown.centroidProximity >= 0.99
+    && best.centroidDistanceMM <= Math.max(1e-3, scaleMM * 1e-4);
+  const margin = best && competitor ? best.score - competitor.score : isExactLoneMatch ? 1.0 : 0;
   const hasPositionalSupport = best !== null && best.breakdown.centroidProximity >= minAutoAcceptProximity;
 
   let status: SemanticTnpHealStatus = 'unrecoverable';
-  if (best && competitor && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
+  if (best && (competitor || isExactLoneMatch) && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
     status = 'auto-healed';
   } else if (best && confidence >= reviewConfidence) {
     status = 'needs-review';

@@ -25,7 +25,7 @@ import {
   resolveEntityProvenance,
   type Instant3dParameter,
 } from './directManipulation';
-import type { BodyResult } from './evaluate';
+import { evaluateDoc, type BodyResult } from './evaluate';
 import { refusal } from './refusal';
 
 export type InverseEditClass =
@@ -162,6 +162,8 @@ function parseFaceSource(doc: StudioDoc, rawFace: string): {
   readonly tag: string;
 } | null {
   const clean = baseFaceName(rawFace);
+  // Compound/merged display faces (e.g. "n1.top+n2.top") span multiple source faces and cannot be parsed as a single tag (#3621).
+  if (clean.includes('+')) return null;
   const dot = clean.indexOf('.');
   if (dot <= 0) return null;
   const id = clean.slice(0, dot);
@@ -169,6 +171,55 @@ function parseFaceSource(doc: StudioDoc, rawFace: string): {
   const nodeIndex = nodeIndexOf(doc.nodes, id);
   if (nodeIndex < 0) return null;
   return { face: clean, featureId: id, nodeIndex, tag };
+}
+
+function orient2D(a: readonly [number, number], b: readonly [number, number], c: readonly [number, number]): number {
+  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+}
+
+function onSegment2D(a: readonly [number, number], b: readonly [number, number], p: readonly [number, number]): boolean {
+  return (
+    p[0] >= Math.min(a[0], b[0]) - 1e-9
+    && p[0] <= Math.max(a[0], b[0]) + 1e-9
+    && p[1] >= Math.min(a[1], b[1]) - 1e-9
+    && p[1] <= Math.max(a[1], b[1]) + 1e-9
+  );
+}
+
+function segmentsIntersect2D(
+  a0: readonly [number, number],
+  a1: readonly [number, number],
+  b0: readonly [number, number],
+  b1: readonly [number, number],
+): boolean {
+  const o1 = orient2D(a0, a1, b0);
+  const o2 = orient2D(a0, a1, b1);
+  const o3 = orient2D(b0, b1, a0);
+  const o4 = orient2D(b0, b1, a1);
+  if (((o1 > 1e-9 && o2 < -1e-9) || (o1 < -1e-9 && o2 > 1e-9))
+    && ((o3 > 1e-9 && o4 < -1e-9) || (o3 < -1e-9 && o4 > 1e-9))) {
+    return true;
+  }
+  if (Math.abs(o1) <= 1e-9 && onSegment2D(a0, a1, b0)) return true;
+  if (Math.abs(o2) <= 1e-9 && onSegment2D(a0, a1, b1)) return true;
+  if (Math.abs(o3) <= 1e-9 && onSegment2D(b0, b1, a0)) return true;
+  if (Math.abs(o4) <= 1e-9 && onSegment2D(b0, b1, a1)) return true;
+  return false;
+}
+
+function hasPolygonSelfIntersection(pts: readonly (readonly [number, number])[]): boolean {
+  const m = pts.length;
+  for (let i = 0; i < m; i++) {
+    const a0 = pts[i];
+    const a1 = pts[(i + 1) % m];
+    for (let j = i + 2; j < m; j++) {
+      if (i === 0 && j === m - 1) continue; // adjacent wrap-around pair shares vertex 0
+      const b0 = pts[j];
+      const b1 = pts[(j + 1) % m];
+      if (segmentsIntersect2D(a0, a1, b0, b1)) return true;
+    }
+  }
+  return false;
 }
 
 function solvePolygonSideShift(
@@ -238,6 +289,8 @@ function solvePolygonSideShift(
     nextTwiceArea += a[0] * b[1] - b[0] * a[1];
   }
   if ((ccw && nextTwiceArea <= 1e-6) || (!ccw && nextTwiceArea >= -1e-6)) return null;
+  // Reject non-adjacent edge crossings (self-intersecting hourglass/bow-tie polygon) (#3621).
+  if (hasPolygonSelfIntersection(nextPts)) return null;
 
   const updatedSketch = {
     ...sketch,
@@ -448,6 +501,15 @@ function buildDirectOffsetCandidate(
       bodies: options.bodies,
       snapshot: options.snapshot,
     });
+    // Guard fallback candidates on sweep-curve caps (or other non-offsettable faces): never emit a Class 3 doc that fails evaluation (#3621).
+    if (isFallback) {
+      const parsedFace = parseFaceSource(doc, target.face);
+      const ownerKind = parsedFace ? doc.nodes[parsedFace.nodeIndex]?.kind : undefined;
+      if (ownerKind === 'sweep-curve') {
+        const verify = evaluateDoc(moved.doc, 0, 8, false);
+        if (!verify.ok || verify.bodies.length === 0) return null;
+      }
+    }
     const fid = featureId(moved.doc.nodes, moved.nodeIndex);
     return {
       id: `direct-offset:${target.face}`,
@@ -531,8 +593,31 @@ export function resolveDirectEditInverse(
   // 2. Otherwise consult Instant3D entity provenance (extrude height/bottom, rect min/max, circle radius,
   //    hole radius/depth, fillet radius, chamfer distance, revolve angle, shell thickness, bound parameters).
   if (!primary) {
-    const prov = resolveEntityProvenance(doc, target.edge ? { edge: target.edge } : { face: target.face });
-    const editableParams = prov.parameters.filter(p => p.editable);
+    const isCompoundFace = Boolean(target.face && baseFaceName(target.face).includes('+'));
+    const prov = isCompoundFace
+      ? { parameters: [] as Instant3dParameter[], reason: `Compound merged face "${target.face}" spans multiple source faces; use direct offset.` }
+      : resolveEntityProvenance(doc, target.edge ? { edge: target.edge } : { face: target.face });
+    const isRevolveAngleCapTag = (tag: string): boolean =>
+      tag === 'start' || tag === 'end' || tag === 'cap0' || tag === 'cap1';
+    const isValidParamForTarget = (p: Instant3dParameter): boolean => {
+      if (!p.editable) return false;
+      // Only angular end-caps (start/end) of a revolve map to `revolve.angle`; radial side walls must never twist revolve angle (#3621).
+      if (p.role === 'revolve-angle') {
+        if (target.face) {
+          const parsed = parseFaceSource(doc, target.face);
+          return parsed !== null && isRevolveAngleCapTag(parsed.tag);
+        }
+        if (target.edge) {
+          return edgeFaceNames(target.edge).some(fn => {
+            const parsed = parseFaceSource(doc, fn);
+            return parsed !== null && parsed.nodeIndex === p.nodeIndex && isRevolveAngleCapTag(parsed.tag);
+          });
+        }
+        return false;
+      }
+      return true;
+    };
+    const editableParams = prov.parameters.filter(isValidParamForTarget);
     if (target.edge && editableParams.length >= 2) {
       const distinctNodes = new Set(editableParams.map(p => p.nodeIndex));
       multiFeatureEdge = distinctNodes.size >= 2;
@@ -545,6 +630,9 @@ export function resolveDirectEditInverse(
       if (parsed?.tag === 'bottom') {
         chosen = editableParams.find(p => p.role === 'hole-depth') ?? chosen;
       }
+    }
+    if (!chosen && !parametricFailureReason && prov.parameters.some(p => p.role === 'revolve-angle')) {
+      parametricFailureReason = `Revolve radial/non-cap entity "${target.face ?? target.edge}" does not map to revolve.angle.`;
     }
 
     if (chosen) {
