@@ -66,6 +66,16 @@ export function buildSingleCrushRibBrep(opts: CrushRibBrepOptions): Brep {
   if (profile !== 'pointed' && profile !== 'flat') {
     throw new CrushRibError('PARAMETER', 'profile must be "pointed" or "flat"');
   }
+  if (end !== '+' && end !== '-') {
+    throw new CrushRibError('PARAMETER', 'crush rib end must be "+" or "-"');
+  }
+  if (
+    !Number.isFinite(R) || !Number.isFinite(h) || !Number.isFinite(w) ||
+    !Number.isFinite(embed) || !Number.isFinite(z0) || !Number.isFinite(z1) ||
+    !Number.isFinite(leadIn) || !Number.isFinite(theta)
+  ) {
+    throw new CrushRibError('PARAMETER', 'crush rib dimensions and orientation must be finite numbers');
+  }
   if (!(R > 0.5)) throw new CrushRibError('PARAMETER', 'bore radius must exceed 0.5 mm');
   if (!(h >= 0.1 && h <= R * 0.45)) {
     throw new CrushRibError('PARAMETER', `crush rib height (${h} mm) must be between 0.1 and ${(R * 0.45).toFixed(2)} mm`);
@@ -74,42 +84,54 @@ export function buildSingleCrushRibBrep(opts: CrushRibBrepOptions): Brep {
     throw new CrushRibError('PARAMETER', `crush rib base width (${w} mm) must be between 0.3 and ${(R * 1.2).toFixed(2)} mm`);
   }
   const L = z1 - z0;
-  if (!(L >= 1.0)) throw new CrushRibError('PARAMETER', 'crush rib length must be at least 1.0 mm');
-  if (!(leadIn >= 0 && leadIn <= L * 0.5)) {
+  if (!(L >= 1.0 - 1e-9)) throw new CrushRibError('PARAMETER', 'crush rib length must be at least 1.0 mm');
+  if (!(leadIn >= 0 && leadIn <= L * 0.5 + 1e-9)) {
     throw new CrushRibError('PARAMETER', `lead-in length (${leadIn} mm) must be between 0 and ${(L * 0.5).toFixed(2)} mm`);
   }
 
   const tol = linearToleranceMM(Math.max(R * 2, L, 10));
+  const useRamp = leadIn > 0.05;
+  const minEmbed = useRamp ? 0.05 : 1e-3;
+  if (!(embed >= minEmbed)) {
+    throw new CrushRibError(
+      'PARAMETER',
+      useRamp
+        ? `crush rib embed (${embed} mm) must be at least ${minEmbed} mm when lead-in ramp is enabled`
+        : `crush rib embed (${embed} mm) must be positive (>= ${minEmbed} mm)`,
+    );
+  }
   const er: Point = [Math.cos(theta), Math.sin(theta), 0];
   const et: Point = [-Math.sin(theta), Math.cos(theta), 0];
   const ptRTZ = (r: number, t: number, z: number): Point =>
     add(scale(er, r), add(scale(et, t), [0, 0, z]));
 
   const rBack = R + embed;
-  const useRamp = leadIn > 0.05;
 
-  // Compute cross-section vertices at radius offset `protrusion` (h for full body, 0.02 for entry nose).
-  // Ordering is CCW when viewed from +Z in (er, et) plane (note: er x et = +Z):
-  // For pointed (3 verts): (rBack, -wB/2) -> (rBack, +wB/2) -> (rTip, 0)
-  // Check cross((rBack, +wB/2)-(rBack, -wB/2), (rTip, 0)-(rBack, -wB/2)):
-  //   (0, wB) x (rTip - rBack, wB/2) = -wB * (rTip - rBack) > 0 since rTip < rBack! CCW from +Z!
+  // Compute strictly convex cross-section vertices with constant embedded root width `w` behind the
+  // bore wall (no `(h + embed) / h` linear flare that pierces thin boss walls or collides with
+  // neighboring ribs, #3739). Ordering is CCW when viewed from +Z in (er, et) plane (er x et = +Z).
   const sectionPoints = (z: number, protrusion: number): Point[] => {
     const rTip = R - protrusion;
+    // Full-body shoulder sits on bore wall R; entry nose (rTip = R + 0.02) places shoulder strictly
+    // between rTip and rBack so every cross-section ring remains convex and non-degenerate.
+    const rShoulder = protrusion > 0 ? R : (rTip + rBack) * 0.5;
     if (profile === 'pointed') {
-      const wBack = w * ((h + embed) / h);
       return [
-        ptRTZ(rBack, -wBack / 2, z),
-        ptRTZ(rBack, wBack / 2, z),
+        ptRTZ(rBack, -w / 2, z),
+        ptRTZ(rBack, w / 2, z),
+        ptRTZ(rShoulder, w / 2, z),
         ptRTZ(rTip, 0, z),
+        ptRTZ(rShoulder, -w / 2, z),
       ];
     }
-    const wTop = Math.max(0.15, w * 0.35);
-    const wBack = wTop + (w - wTop) * ((h + embed) / h);
+    const wTop = Math.min(w * 0.85, Math.max(0.15, w * 0.35));
     return [
-      ptRTZ(rBack, -wBack / 2, z),
-      ptRTZ(rBack, wBack / 2, z),
+      ptRTZ(rBack, -w / 2, z),
+      ptRTZ(rBack, w / 2, z),
+      ptRTZ(rShoulder, w / 2, z),
       ptRTZ(rTip, wTop / 2, z),
       ptRTZ(rTip, -wTop / 2, z),
+      ptRTZ(rShoulder, -w / 2, z),
     ];
   };
 
