@@ -142,6 +142,9 @@
        "frame_sections",
        "welds",
        "casting",
+       "promote",
+       "inverse_edit",
+       "delete_face_heal",
        "batch"
       ],
       "type": "string"

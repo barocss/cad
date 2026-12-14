@@ -134,7 +134,13 @@ export interface OffsetPlaneRef {
 export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [string] } &
   ({ distance: number; target?: never } | { target: OffsetPlaneRef; distance?: never });
 export type ReplaceFaceNode = { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef };
-export type DeleteFaceNode = { kind: 'delete-face'; parent: BodyRef; faces: [string] };
+export type DeleteFaceNode = {
+  kind: 'delete-face';
+  parent: BodyRef;
+  faces: [string, ...string[]];
+  generalized?: boolean;
+  expandCoaxial?: boolean;
+};
 export interface DefeatureNode {
   kind: 'defeature';
   parent: BodyRef;

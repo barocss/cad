@@ -35,6 +35,7 @@ import { PHYSICS_HANDLERS } from './part/physics';
 import { NATIVE_CONTINUITY_HANDLERS } from './part/nativeContinuity';
 import { IMAGE_HANDLERS } from './part/image';
 import { FEATURE_HANDLERS } from './part/features';
+import { VEFB_ACTION_HANDLERS } from './part/vefbActions';
 import { REQUIREMENT_HANDLERS } from './part/requirements';
 import { VIEW_HANDLERS } from './part/views';
 import { HISTORY_HANDLERS, moveOpsWith } from './part/history';
@@ -59,7 +60,7 @@ export { BATCHABLE_TOOLS, isMutator, featureKinds, takesArgument, unknownArgumen
 export { agentMayNotAccept, autonomy, leaveOutClosure, partialDoc, proposalParts, toggledLeaveOut, type Decider, type ProposalPart } from './part/proposals';
 export { isRuledThickenOperation } from './directThickenProposal';
 /** Every moved handler, by v1 tool name (R3): built once, at load. */
-const PART_HANDLERS: Readonly<Record<string, PartHandler>> = { ...QUERY_HANDLERS, ...PHYSICS_HANDLERS, ...NATIVE_CONTINUITY_HANDLERS, ...IMAGE_HANDLERS, ...FEATURE_HANDLERS, ...REQUIREMENT_HANDLERS, ...VIEW_HANDLERS, ...HISTORY_HANDLERS, ...VERSION_HANDLERS, ...PROPOSAL_HANDLERS };
+const PART_HANDLERS: Readonly<Record<string, PartHandler>> = { ...QUERY_HANDLERS, ...PHYSICS_HANDLERS, ...NATIVE_CONTINUITY_HANDLERS, ...IMAGE_HANDLERS, ...FEATURE_HANDLERS, ...VEFB_ACTION_HANDLERS, ...REQUIREMENT_HANDLERS, ...VIEW_HANDLERS, ...HISTORY_HANDLERS, ...VERSION_HANDLERS, ...PROPOSAL_HANDLERS };
 const runProposalTool = (state: ChatState, name: string, input: unknown, evaluate: Evaluate) => runToolCounted(state, name, input, evaluate, false, true);
 
 // (R3e: the proposal functions the studio and the team code call, with their signatures as they were; the work is in

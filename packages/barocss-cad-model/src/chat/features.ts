@@ -800,7 +800,7 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
       walls: Object.fromEntries(Object.entries(node.walls).map(([name, thickness]) => [r(name), thickness])),
     });
   }
-  if (node.kind === 'delete-face') return withExtras({ ...node, faces: [r(node.faces[0])] });
+  if (node.kind === 'delete-face') return withExtras({ ...node, faces: node.faces.map(r) as [string, ...string[]] });
   if (node.kind === 'transform-face') return withExtras({ ...node, faces: node.faces.map(r) });
   if (node.kind === 'replace-face') return withExtras({
     ...node, faces: [r(node.faces[0])],

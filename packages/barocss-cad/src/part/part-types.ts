@@ -567,8 +567,16 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'offset-face'; readonly target: string; readonly face: string; readonly distance: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Replace a supported planar face with a tilted plane and keep the remaining supports. */
   | { readonly kind: 'replace-face'; readonly target: string; readonly face: string; readonly plane: { readonly origin: Point; readonly normal: Point }; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
-  /** Heal a sole circular through bore in a rectangular plate or a full-height concave fillet in a straight L prism or two-plate L bracket. Select one exact native face name. */
-  | { readonly kind: 'delete-face'; readonly target: string; readonly face: string; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  /** Heal a sole circular through bore, fillet, chamfer, or (with `generalized: true`) general face set via `deleteFacesAndHeal` (#3619). */
+  | {
+      readonly kind: 'delete-face';
+      readonly target: string;
+      readonly face: string;
+      readonly faces?: readonly string[];
+      readonly generalized?: boolean;
+      readonly expandCoaxial?: boolean;
+      readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
+    }
   /** Translate, rotate, normal-offset, or directly resize cylindrical solid faces, re-intersecting adjacent faces cleanly. */
   | {
     readonly kind: 'transform-face';

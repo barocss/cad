@@ -437,6 +437,20 @@ export function planarDeleteFaceDirection(dir: readonly number[], role: PlanarHe
 
 export function deleteFaceRecipeProblem(node: Record<string, unknown>, nodes: readonly unknown[], index: number,
   parameters: Readonly<Record<string, number>> = {}): string | null {
+  if (node.generalized === true) {
+    const allowedGen = new Set(['kind', 'parent', 'faces', 'generalized', 'expandCoaxial', ...NODE_EXTRA_FIELDS]);
+    for (const key of Object.keys(node)) if (!allowedGen.has(key)) return `Delete face: unknown field ${key}.`;
+    const parent = node.parent;
+    if (!textRecord(parent) || Object.keys(parent).sort().join(',') !== 'node,side' || parent.side !== 'solid' ||
+        typeof parent.node !== 'number' || !Number.isSafeInteger(parent.node) || parent.node < 0 || parent.node >= index)
+      return 'Delete face: a preceding solid is required.';
+    if (!Array.isArray(node.faces) || node.faces.length === 0 ||
+        node.faces.some(f => typeof f !== 'string' || !f.trim() || /\0/.test(f)))
+      return 'Delete face: at least one non-empty face name is required.';
+    if (node.expandCoaxial !== undefined && typeof node.expandCoaxial !== 'boolean')
+      return 'Delete face: expandCoaxial must be a boolean.';
+    return null;
+  }
   const allowed = new Set(['kind', 'parent', 'faces', ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(node)) if (!allowed.has(key)) return `Delete face: unknown field ${key}.`;
   const parent = node.parent;

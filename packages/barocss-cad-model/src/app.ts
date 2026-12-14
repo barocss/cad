@@ -39,6 +39,27 @@ export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type Made
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
 export {
+  executePromoteAction,
+  executeInverseEditAction,
+  executeDeleteFaceHealAction,
+  executeVefbAgentAction,
+  type VefbActionRefusal,
+  type VefbActionDiffNode,
+  type VefbActionDiff,
+  type PromoteMode,
+  type PromoteNamedViewPlane,
+  type PromoteSilhouetteViewSpec,
+  type PromoteActionInput,
+  type PromoteActionReceipt,
+  type InverseEditActionInput,
+  type InverseEditCandidateSummary,
+  type InverseEditActionReceipt,
+  type DeleteFaceHealActionInput,
+  type DeleteFaceHealActionReceipt,
+  type VefbAgentActionRequest,
+  type VefbAgentActionReceipt,
+} from './app/vefbAgentActions';
+export {
   analyzeRemoveHistory,
   applyRemoveHistory,
   findBodyForFeatureNode,

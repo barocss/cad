@@ -269,7 +269,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (!signature || (signature.n ?? 1) !== 1) throw refusal('BAD_REFERENCE', 'Cylindrical wrap: the selected face needs its stored individual signature.');
       return { ...at, kind: 'cylindrical-wrap', target: ref(node.parent), faces: [name], rectangle: structuredClone(node.rectangle), height: structuredClone(node.height), ...expectOf(node, node.faces) };
     }
-    case 'delete-face': return { ...at, kind: 'delete-face', target: ref(node.parent), face: node.faces[0], ...expectOf(node, node.faces) };
+    case 'delete-face': return {
+      ...at,
+      kind: 'delete-face',
+      target: ref(node.parent),
+      face: node.faces[0],
+      ...(node.generalized
+        ? {
+            generalized: true,
+            faces: [...node.faces],
+            ...(node.expandCoaxial !== undefined ? { expandCoaxial: node.expandCoaxial } : {}),
+          }
+        : {}),
+      ...expectOf(node, node.faces),
+    };
     case 'defeature': return {
       ...at,
       kind: 'defeature',
