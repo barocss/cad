@@ -49,6 +49,46 @@ import {
 import { computeViewerResourceStats, type ViewerPipelineStats, type ViewerResourceStats } from './viewer-resources.js';
 export type { ViewerPipelineStats, ViewerResourceStats };
 
+interface ViewerOitTargets {
+  width: number;
+  height: number;
+  accumMs: Texture | null;
+  revealMs: Texture | null;
+  accum: Texture;
+  reveal: Texture;
+  group: BindGroup;
+  views: { accumMs: View | null; revealMs: View | null; accum: View; reveal: View };
+}
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Best-effort cleanup so one throwing destroy cannot leak sibling GPU resources or mask the original error.
+  }
+}
+
+function destroyTargets(targets: ViewerTargets): void {
+  for (const tex of [
+    targets.msaa,
+    targets.scene,
+    targets.depth,
+    targets.mask,
+    targets.maskDepth,
+    targets.capFront,
+    targets.capFrontSamples,
+  ]) {
+    safeDestroy(tex);
+  }
+}
+
+function destroyOit(oit: ViewerOitTargets): void {
+  for (const tex of [oit.accumMs, oit.revealMs, oit.accum, oit.reveal]) {
+    safeDestroy(tex);
+  }
+}
+
 export class Viewer {
   readonly camera: Camera;
   readonly controls: OrbitControls | null = null;
@@ -867,31 +907,40 @@ export class Viewer {
     const t = this.targets;
     if (t && t.width === w && t.height === h) return t;
     this.targets = null;
-    t?.msaa?.destroy(); t?.scene.destroy(); t?.depth.destroy(); t?.mask.destroy(); t?.maskDepth.destroy(); t?.capFront.destroy(); t?.capFrontSamples?.destroy();
-    if (t) {
-      this.releaseBloom();
-      this.releaseFocus();
-      if (this.oit && (this.oit.width !== w || this.oit.height !== h)) {
-        const o = this.oit;
-        this.oit = null;
-        o.accumMs?.destroy(); o.revealMs?.destroy(); o.accum.destroy(); o.reveal.destroy();
-      }
+    if (t) destroyTargets(t);
+    this.releaseBloom();
+    this.releaseFocus();
+    if (this.oit && (this.oit.width !== w || this.oit.height !== h)) {
+      const o = this.oit;
+      this.oit = null;
+      destroyOit(o);
     }
     const samples = this.options.antialias === false ? 1 : SAMPLES;
-    const msaa = samples > 1 ? this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer msaa' }) : null;
-    const scene = this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer scene' });
-    const depth = this.device.createTexture({ size: [w, h], format: 'depth32float', sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer depth' });
-    const mask = this.device.createTexture({ size: [w, h], format: 'r32uint', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer outline mask' });
-    const maskDepth = this.device.createTexture({ size: [w, h], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer outline depth' });
-    const capFront = this.device.createTexture({ size: [w, h], format: 'rg32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe' });
-    // The full MSAA probe is allocated only for a capped scene, not for ordinary unsectioned frames.
-    const capFrontSamples = null;
-    const views = { msaa: msaa ? msaa.createView() : null, scene: scene.createView(), depth: depth.createView(), mask: mask.createView(), maskDepth: maskDepth.createView(), capFront: capFront.createView(), capFrontSamples: null as View | null };
-    const output = this.outputGroup(scene, mask, depth, this.black);
-    this.targets = { width: w, height: h, msaa, scene, depth, mask, maskDepth, capFront, capFrontSamples, output, views };
-    // (The frame bind group holds the new prepass target.)
-    this.bindFrames();
-    return this.targets;
+    const created: Texture[] = [];
+    const track = (tex: Texture): Texture => {
+      created.push(tex);
+      return tex;
+    };
+    try {
+      const msaa = samples > 1 ? track(this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer msaa' })) : null;
+      const scene = track(this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer scene' }));
+      const depth = track(this.device.createTexture({ size: [w, h], format: 'depth32float', sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer depth' }));
+      const mask = track(this.device.createTexture({ size: [w, h], format: 'r32uint', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer outline mask' }));
+      const maskDepth = track(this.device.createTexture({ size: [w, h], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer outline depth' }));
+      const capFront = track(this.device.createTexture({ size: [w, h], format: 'rg32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe' }));
+      // The full MSAA probe is allocated only for a capped scene, not for ordinary unsectioned frames.
+      const capFrontSamples = null;
+      const views = { msaa: msaa ? msaa.createView() : null, scene: scene.createView(), depth: depth.createView(), mask: mask.createView(), maskDepth: maskDepth.createView(), capFront: capFront.createView(), capFrontSamples: null as View | null };
+      const output = this.outputGroup(scene, mask, depth, this.black);
+      this.targets = { width: w, height: h, msaa, scene, depth, mask, maskDepth, capFront, capFrontSamples, output, views };
+      // (The frame bind group holds the new prepass target.)
+      this.bindFrames();
+      return this.targets;
+    } catch (error) {
+      this.targets = null;
+      for (const tex of created) safeDestroy(tex);
+      throw error;
+    }
   }
 
   /** The output pass's bind group: the scene, its block, the outline mask, the depth and the bloom's top level. */
@@ -905,11 +954,16 @@ export class Viewer {
   }
 
   private releaseFocus(): void {
-    this.focusPass?.color.destroy(); this.focusPass?.params.destroy(); this.focusPass = null;
+    const pass = this.focusPass;
+    this.focusPass = null;
+    if (!pass) return;
+    safeDestroy(pass.color);
+    safeDestroy(pass.params);
   }
 
   /** One half-resolution gather from the resolved scene, before the existing tone map, grade and outlines. */
   private drawFocus(enc: ReturnType<Device['createCommandEncoder']>, t: ViewerTargets, bloom: Texture, aspect: number): BindGroup {
+    if (this.focusPass && this.focusPass.targets !== t) this.releaseFocus();
     const res = drawFocusPass(
       this.device, this.focusPipeline, this.focusPass, this.focusParams, enc, t, bloom, aspect,
       this.camera, this.environment, this.pixelRatio, this.options.antialias !== false,
@@ -921,14 +975,18 @@ export class Viewer {
   }
 
   private ensureBloom(t: ViewerTargets): ViewerBloomChain {
+    if (this.bloomChain && this.bloomChain.targets === t) return this.bloomChain;
+    this.releaseBloom();
     this.bloomChain = ensureBloomChain(
-      this.device, this.bloomPipelines, this.rampSampler, t, this.bloomChain,
+      this.device, this.bloomPipelines, this.rampSampler, t, null,
       (scene, mask, depth, bloom, focus) => this.outputGroup(scene, mask, depth, bloom, focus),
     );
     return this.bloomChain;
   }
   private releaseBloom(): void {
-    this.bloomChain = releaseBloomChain(this.bloomChain);
+    const chain = this.bloomChain;
+    this.bloomChain = null;
+    releaseBloomChain(chain);
   }
   /** G15d.2: the bloom chain drawn from the scene — the prefilter, down the levels, back up adding into each. */
   private drawBloom(enc: { beginRenderPass(d: object): RenderPass }, t: ViewerTargets): BindGroup {
@@ -938,9 +996,18 @@ export class Viewer {
 
   private ensureCapSamples(t: NonNullable<Viewer['targets']>): void {
     if (this.options.antialias === false || t.capFrontSamples) return;
-    t.capFrontSamples = this.device.createTexture({ size: [t.width, t.height], format: CAP_SAMPLES_FORMAT, sampleCount: SAMPLES, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe samples' });
-    t.views.capFrontSamples = t.capFrontSamples.createView();
-    this.bindFrames();
+    const tex = this.device.createTexture({ size: [t.width, t.height], format: CAP_SAMPLES_FORMAT, sampleCount: SAMPLES, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe samples' });
+    try {
+      const view = tex.createView();
+      t.capFrontSamples = tex;
+      t.views.capFrontSamples = view;
+      this.bindFrames();
+    } catch (error) {
+      t.capFrontSamples = null;
+      t.views.capFrontSamples = null;
+      safeDestroy(tex);
+      throw error;
+    }
   }
 
   /**
@@ -951,19 +1018,33 @@ export class Viewer {
   /** @internal While the order-independent pass draws: transparent surfaces take their 'O' pipelines. */
   private oitDrawing = false;
   /** G11's targets: the accumulation and revealage (multisampled when the scene is) and their resolved copies, and the composite's bind group. */
-  private oit: { width: number; height: number; accumMs: Texture | null; revealMs: Texture | null; accum: Texture; reveal: Texture; group: BindGroup; views: { accumMs: View | null; revealMs: View | null; accum: View; reveal: View } } | null = null;
+  private oit: ViewerOitTargets | null = null;
   private ensureOit(w = this.canvas.width, h = this.canvas.height): NonNullable<Viewer['oit']> {
     const o = this.oit;
     if (o && o.width === w && o.height === h) return o;
     this.oit = null;
-    o?.accumMs?.destroy(); o?.revealMs?.destroy(); o?.accum.destroy(); o?.reveal.destroy();
+    if (o) destroyOit(o);
     const samples = this.options.antialias === false ? 1 : SAMPLES, ms = samples > 1;
-    const tex = (format: string, count: number, label: string) => this.device.createTexture({ size: [w, h], format, sampleCount: count, usage: TextureUsage.RENDER_ATTACHMENT | (count === 1 ? TextureUsage.TEXTURE_BINDING : 0), label });
-    const accumMs = ms ? tex(OIT_ACCUM, samples, 'viewer oit accum msaa') : null, revealMs = ms ? tex(OIT_REVEAL, samples, 'viewer oit reveal msaa') : null;
-    const accum = tex(OIT_ACCUM, 1, 'viewer oit accum'), reveal = tex(OIT_REVEAL, 1, 'viewer oit reveal');
-    const group = this.device.createBindGroup({ layout: this.pipelines.get('oitComposite')!.getBindGroupLayout(0), entries: [{ binding: 0, resource: accum.createView() }, { binding: 1, resource: reveal.createView() }] });
-    this.oit = { width: w, height: h, accumMs, revealMs, accum, reveal, group, views: { accumMs: accumMs?.createView() ?? null, revealMs: revealMs?.createView() ?? null, accum: accum.createView(), reveal: reveal.createView() } };
-    return this.oit;
+    const created: Texture[] = [];
+    const tex = (format: string, count: number, label: string): Texture => {
+      const texture = this.device.createTexture({ size: [w, h], format, sampleCount: count, usage: TextureUsage.RENDER_ATTACHMENT | (count === 1 ? TextureUsage.TEXTURE_BINDING : 0), label });
+      created.push(texture);
+      return texture;
+    };
+    try {
+      const accumMs = ms ? tex(OIT_ACCUM, samples, 'viewer oit accum msaa') : null;
+      const revealMs = ms ? tex(OIT_REVEAL, samples, 'viewer oit reveal msaa') : null;
+      const accum = tex(OIT_ACCUM, 1, 'viewer oit accum');
+      const reveal = tex(OIT_REVEAL, 1, 'viewer oit reveal');
+      const views = { accumMs: accumMs?.createView() ?? null, revealMs: revealMs?.createView() ?? null, accum: accum.createView(), reveal: reveal.createView() };
+      const group = this.device.createBindGroup({ layout: this.pipelines.get('oitComposite')!.getBindGroupLayout(0), entries: [{ binding: 0, resource: views.accum }, { binding: 1, resource: views.reveal }] });
+      this.oit = { width: w, height: h, accumMs, revealMs, accum, reveal, group, views };
+      return this.oit;
+    } catch (error) {
+      this.oit = null;
+      for (const texture of created) safeDestroy(texture);
+      throw error;
+    }
   }
 
   /** A label geometry laid out against the glyph atlas (again when the atlas changes font, or the device is new). */
@@ -1015,10 +1096,16 @@ export class Viewer {
   get labelFont(): string { return this.atlas.font; }
   set labelFont(font: string) {
     if (font === this.atlas.font) return;
-    this.atlas = new GlyphAtlas(font); this.atlasVersion++; this.atlasGpu?.texture.destroy(); this.atlasGpu = null; this.requestRender();
+    this.atlas = new GlyphAtlas(font); this.atlasVersion++;
+    const prev = this.atlasGpu; this.atlasGpu = null; safeDestroy(prev?.texture);
+    this.requestRender();
   }
   /** Draw every glyph again in the same font (a web font that has loaded since the first were drawn in its fallback). */
-  redrawGlyphs(): void { this.atlas = new GlyphAtlas(this.atlas.font); this.atlasVersion++; this.atlasGpu?.texture.destroy(); this.atlasGpu = null; this.requestRender(); }
+  redrawGlyphs(): void {
+    this.atlas = new GlyphAtlas(this.atlas.font); this.atlasVersion++;
+    const prev = this.atlasGpu; this.atlasGpu = null; safeDestroy(prev?.texture);
+    this.requestRender();
+  }
   private atlas = new GlyphAtlas("500 ui-monospace, 'SF Mono', Menlo, monospace");
   private atlasVersion = 1;
   private atlasLayout!: object;
@@ -1028,12 +1115,19 @@ export class Viewer {
   private atlasGroup(): BindGroup {
     let a = this.atlasGpu;
     if (!a || a.device !== this.device || a.atlas !== this.atlas) {
-      a?.texture.destroy();
+      this.atlasGpu = null;
+      safeDestroy(a?.texture);
       const texture = this.device.createTexture({ size: [ATLAS_SIZE, ATLAS_SIZE], format: 'r8unorm', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST, label: 'viewer glyph atlas' });
-      const group = this.device.createBindGroup({ layout: this.atlasLayout, entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: this.atlasSampler }] });
-      a = this.atlasGpu = { device: this.device, texture, group, atlas: this.atlas };
-      // (Every glyph drawn so far, into the new texture.)
-      this.atlas.added = this.atlas.fields.map((_, i) => i);
+      try {
+        const group = this.device.createBindGroup({ layout: this.atlasLayout, entries: [{ binding: 0, resource: texture.createView() }, { binding: 1, resource: this.atlasSampler }] });
+        a = this.atlasGpu = { device: this.device, texture, group, atlas: this.atlas };
+        // (Every glyph drawn so far, into the new texture.)
+        this.atlas.added = this.atlas.fields.map((_, i) => i);
+      } catch (error) {
+        this.atlasGpu = null;
+        safeDestroy(texture);
+        throw error;
+      }
     }
     for (const cell of this.atlas.added) this.device.queue.writeTexture({ texture: a.texture, origin: [(cell % ATLAS_CELLS) * GLYPH_CELL, Math.floor(cell / ATLAS_CELLS) * GLYPH_CELL] }, this.atlas.fields[cell], { bytesPerRow: GLYPH_CELL }, [GLYPH_CELL, GLYPH_CELL]);
     this.atlas.added.length = 0;
@@ -1360,9 +1454,18 @@ export class Viewer {
   private drawLightProbe(enc: ReturnType<Device['createCommandEncoder']>, casters: readonly Mesh[], slot: number, layer: number): void {
     const size = this.shadowMapSize;
     if (!this.lightProbe || this.lightProbe.width !== size) {
-      this.lightProbe?.destroy();
-      this.lightProbe = this.device.createTexture({ size: [size, size], format: 'rg32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe from the light' });
-      this.bindFrames();
+      const prev = this.lightProbe;
+      this.lightProbe = null;
+      safeDestroy(prev);
+      const probe = this.device.createTexture({ size: [size, size], format: 'rg32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer caps probe from the light' });
+      try {
+        this.lightProbe = probe;
+        this.bindFrames();
+      } catch (error) {
+        this.lightProbe = null;
+        safeDestroy(probe);
+        throw error;
+      }
     }
     const pass = enc.beginRenderPass({ label: 'viewer light probe',
       colorAttachments: [{ view: this.lightProbe.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: 'store' }],
@@ -1481,11 +1584,23 @@ export class Viewer {
     // Changing that order can reuse a layer formerly drawn by another light, so invalidate all slots.
     if (mask !== this.shadowMask) { for (const cache of this.shadowCache) cache.length = -1; this.shadowMask = mask; }
     if (layers && (!this.shadowMap || this.shadowMap.width !== this.shadowMapSize || this.shadowLayers < layers)) {
-      this.shadowMap?.destroy();
-      this.shadowLayers = Math.max(layers, this.shadowLayers);
-      this.shadowMap = this.device.createTexture({ size: [this.shadowMapSize, this.shadowMapSize, this.shadowLayers], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer shadow maps' });
-      this.bindFrames();
-      for (const cache of this.shadowCache) cache.length = -1;
+      const prev = this.shadowMap;
+      const nextLayers = Math.max(layers, this.shadowLayers);
+      this.shadowMap = null;
+      this.shadowLayers = 0;
+      safeDestroy(prev);
+      const map = this.device.createTexture({ size: [this.shadowMapSize, this.shadowMapSize, nextLayers], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer shadow maps' });
+      try {
+        this.shadowMap = map;
+        this.bindFrames();
+        this.shadowLayers = nextLayers;
+        for (const cache of this.shadowCache) cache.length = -1;
+      } catch (error) {
+        this.shadowMap = null;
+        this.shadowLayers = 0;
+        safeDestroy(map);
+        throw error;
+      }
     }
     const env = this.environment.map instanceof ImageTexture && !this.environment.map.disposed ? this.environment.map : null;
     if (env !== this.boundEnv || (env && !env.gpu)) this.bindFrames();
@@ -1942,7 +2057,8 @@ export class Viewer {
     this.scene = null;
     for (const cache of this.shadowCache) cache.length = -1;
     this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
-    this.bloomChain = null; this.focusPipeline = null;
+    this.bloomChain = null; this.focusPass = null; this.focusPipeline = null;
+    this.shadowMap = null; this.shadowLayers = 0; this.lightProbe = null;
   }
 
   private watchCanvasContextLoss(): void {
@@ -2043,29 +2159,48 @@ export class Viewer {
       this.onCanvasContextRestored = null;
     }
     this.cancelScheduled();
-    for (const g of this.geometries) g.release();
-    for (const m of this.meshes) { m.instances?.buffer?.destroy(); m.materialState?.params.destroy(); m.materialState?.pbrParams.destroy(); m.mapState?.params.destroy(); m.mapState?.texture.destroy(); }
+    for (const g of this.geometries) { try { g.release(); } catch { /* Best-effort cleanup. */ } }
+    for (const m of this.meshes) {
+      safeDestroy(m.instances?.buffer);
+      safeDestroy(m.materialState?.params);
+      safeDestroy(m.materialState?.pbrParams);
+      safeDestroy(m.mapState?.params);
+      safeDestroy(m.mapState?.texture);
+    }
     this.geometries.clear(); this.meshes = [];
-    this.targets?.msaa?.destroy(); this.targets?.scene.destroy(); this.targets?.depth.destroy();
-    this.targets?.mask.destroy(); this.targets?.maskDepth.destroy(); this.targets?.capFront.destroy(); this.targets?.capFrontSamples?.destroy();
+    const targets = this.targets;
     this.targets = null;
+    if (targets) destroyTargets(targets);
     const pickTargets = this.pickTargets;
     this.pickTargets = null;
     if (pickTargets) destroyPickTargets(pickTargets);
-    if (this.oit) { this.oit.accumMs?.destroy(); this.oit.revealMs?.destroy(); this.oit.accum.destroy(); this.oit.reveal.destroy(); this.oit = null; }
-    this.atlasGpu?.texture.destroy(); this.atlasGpu = null;
+    const oit = this.oit;
+    this.oit = null;
+    if (oit) destroyOit(oit);
+    const atlasGpu = this.atlasGpu;
+    this.atlasGpu = null;
+    safeDestroy(atlasGpu?.texture);
     if (this.zeroUVBuffers) {
-      for (const buffer of this.zeroUVBuffers) buffer.destroy();
+      const buffers = this.zeroUVBuffers;
       this.zeroUVBuffers = [];
-    } else this.zeroUV?.buffer.destroy();
+      for (const buffer of buffers) safeDestroy(buffer);
+    } else safeDestroy(this.zeroUV?.buffer);
     this.zeroUV = null;
-    this.frameBuffer?.destroy(); this.objectBuffer?.destroy(); this.outputBuffer?.destroy();
-    for (const buffer of this.shadowFrameBuffers) buffer.destroy();
+    safeDestroy(this.frameBuffer); safeDestroy(this.objectBuffer); safeDestroy(this.outputBuffer);
+    const shadowFrameBuffers = this.shadowFrameBuffers;
     this.shadowFrameBuffers = []; this.shadowFrameGroups = []; this.shadowCapGroups = [];
-    this.emptyFront?.destroy(); this.emptyFrontSamples?.destroy(); this.lightProbe?.destroy(); this.lightProbe = null;
-    this.shadowMap?.destroy(); this.shadowMap = null; this.emptyShadow?.destroy(); this.identityInstance?.destroy(); this.white?.texture.destroy(); this.zeroParams?.destroy(); this.brdfLut?.destroy();
-    this.releaseBloom(); this.releaseFocus(); this.black?.destroy();
-    for (const t of this.textures) t.dispose();
+    for (const buffer of shadowFrameBuffers) safeDestroy(buffer);
+    safeDestroy(this.emptyFront); safeDestroy(this.emptyFrontSamples);
+    const lightProbe = this.lightProbe;
+    this.lightProbe = null;
+    safeDestroy(lightProbe);
+    const shadowMap = this.shadowMap;
+    this.shadowMap = null;
+    this.shadowLayers = 0;
+    safeDestroy(shadowMap);
+    safeDestroy(this.emptyShadow); safeDestroy(this.identityInstance); safeDestroy(this.white?.texture); safeDestroy(this.zeroParams); safeDestroy(this.brdfLut);
+    this.releaseBloom(); this.releaseFocus(); safeDestroy(this.black);
+    for (const t of this.textures) { try { t.dispose(); } catch { /* Best-effort cleanup. */ } }
     this.textures.clear();
     let cleanupError: unknown, cleanupFailed = false;
     if (this.device) try { this.device.onuncapturederror = null; } catch { /* Best-effort handler cleanup. */ }

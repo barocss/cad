@@ -44,10 +44,19 @@ function makeBloomGroup(
   });
 }
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Best-effort cleanup so one throwing destroy cannot leak sibling GPU resources or mask the original error.
+  }
+}
+
 export function releaseBloomChain(chain: ViewerBloomChain | null): null {
   if (!chain) return null;
-  for (const l of chain.levels) l.destroy();
-  for (const p of chain.params) p.destroy();
+  for (const l of chain.levels) safeDestroy(l);
+  for (const p of chain.params) safeDestroy(p);
   return null;
 }
 
@@ -62,18 +71,26 @@ export function ensureBloomChain(
   makeOutputGroup: MakeOutputGroupFn,
 ): ViewerBloomChain {
   if (existing && existing.targets === t) return existing;
-  releaseBloomChain(existing);
   const levels: Texture[] = [], views: View[] = [], params: Buffer[] = [];
-  for (let i = 0, w = Math.max(2, t.width >> 1), h = Math.max(2, t.height >> 1); i < BLOOM_LEVELS && w >= 2 && h >= 2; i++, w >>= 1, h >>= 1) {
-    const level = device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: `viewer bloom ${i}` });
-    levels.push(level); views.push(level.createView());
+  let next: ViewerBloomChain;
+  try {
+    for (let i = 0, w = Math.max(2, t.width >> 1), h = Math.max(2, t.height >> 1); i < BLOOM_LEVELS && w >= 2 && h >= 2; i++, w >>= 1, h >>= 1) {
+      const level = device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: `viewer bloom ${i}` });
+      levels.push(level); views.push(level.createView());
+    }
+    // (Each pass's parameters: its source's texel, then the threshold and knee, written each frame.)
+    const prefilter = makeBloomGroup(device, bloomPipelines, rampSampler, 'fsPrefilter', t.views.scene, params, t.width, t.height);
+    const down: BindGroup[] = [], up: BindGroup[] = [];
+    for (let i = 0; i + 1 < levels.length; i++) down.push(makeBloomGroup(device, bloomPipelines, rampSampler, 'fsDown', views[i], params, levels[i].width, levels[i].height));
+    for (let i = 1; i < levels.length; i++) up.push(makeBloomGroup(device, bloomPipelines, rampSampler, 'fsUp', views[i], params, levels[i].width, levels[i].height));
+    next = { targets: t, levels, views, prefilter, down, up, params, output: makeOutputGroup(t.scene, t.mask, t.depth, levels[0]) };
+  } catch (error) {
+    for (const l of levels) safeDestroy(l);
+    for (const p of params) safeDestroy(p);
+    throw error;
   }
-  // (Each pass's parameters: its source's texel, then the threshold and knee, written each frame.)
-  const prefilter = makeBloomGroup(device, bloomPipelines, rampSampler, 'fsPrefilter', t.views.scene, params, t.width, t.height);
-  const down: BindGroup[] = [], up: BindGroup[] = [];
-  for (let i = 0; i + 1 < levels.length; i++) down.push(makeBloomGroup(device, bloomPipelines, rampSampler, 'fsDown', views[i], params, levels[i].width, levels[i].height));
-  for (let i = 1; i < levels.length; i++) up.push(makeBloomGroup(device, bloomPipelines, rampSampler, 'fsUp', views[i], params, levels[i].width, levels[i].height));
-  return { targets: t, levels, views, prefilter, down, up, params, output: makeOutputGroup(t.scene, t.mask, t.depth, levels[0]) };
+  if (existing) releaseBloomChain(existing);
+  return next;
 }
 
 function runBloomPass(
@@ -132,11 +149,24 @@ export function drawFocusPass(
   }
   let f = focusPass;
   if (!f || f.targets !== t) {
-    f?.color.destroy(); f?.params.destroy();
-    const color = device.createTexture({ size: [Math.max(1, Math.ceil(t.width / 2)), Math.max(1, Math.ceil(t.height / 2))], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer focus half' });
-    const params = device.createBuffer({ size: 80, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, label: 'viewer focus params' });
-    const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.scene.createView() }, { binding: 1, resource: t.depth.createView() }, { binding: 2, resource: { buffer: params } }] });
-    f = { targets: t, color, params, group, bloom, output: makeOutputGroup(t.scene, t.mask, t.depth, bloom, color) };
+    let color: Texture | null = null;
+    let params: Buffer | null = null;
+    let next: ViewerFocusPass;
+    try {
+      color = device.createTexture({ size: [Math.max(1, Math.ceil(t.width / 2)), Math.max(1, Math.ceil(t.height / 2))], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer focus half' });
+      params = device.createBuffer({ size: 80, usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST, label: 'viewer focus params' });
+      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.scene.createView() }, { binding: 1, resource: t.depth.createView() }, { binding: 2, resource: { buffer: params } }] });
+      next = { targets: t, color, params, group, bloom, output: makeOutputGroup(t.scene, t.mask, t.depth, bloom, color) };
+    } catch (error) {
+      safeDestroy(color);
+      safeDestroy(params);
+      throw error;
+    }
+    if (f) {
+      safeDestroy(f.color);
+      safeDestroy(f.params);
+    }
+    f = next;
   }
   if (f.bloom !== bloom) { f.bloom = bloom; f.output = makeOutputGroup(t.scene, t.mask, t.depth, bloom, f.color); }
   const cfg = environment.depthOfField;
