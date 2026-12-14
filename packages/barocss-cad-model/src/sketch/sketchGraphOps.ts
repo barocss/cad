@@ -2087,18 +2087,22 @@ function applySingleOpStage1(
         }
         if ((c.kind === 'radius' || c.kind === 'diameter') && c.segmentId === op.segmentId) {
           nextConstraints.push({ ...c, segmentId: firstId });
-          const eqId = nextUniqueId(`${c.id}_eqr`, usedCIds);
-          usedCIds.add(eqId);
-          nextConstraints.push({ id: eqId, kind: 'equal_radius', segmentAId: firstId, segmentBId: secondId });
+          if (!c.driven) {
+            const eqId = nextUniqueId(`${c.id}_eqr`, usedCIds);
+            usedCIds.add(eqId);
+            nextConstraints.push({ id: eqId, kind: 'equal_radius', segmentAId: firstId, segmentBId: secondId });
+          }
           migratedDimensions.push({
             constraintId: c.id,
             fromSegmentId: op.segmentId,
             fromKind: c.kind,
             toKind: c.kind,
-            targetEntityIds: [firstId, secondId],
+            targetEntityIds: c.driven ? [firstId] : [firstId, secondId],
             value: c.value,
             driven: Boolean(c.driven),
-            message: `Migrated ${c.kind} dimension '${c.id}' from split arc '${op.segmentId}' onto '${firstId}' + equal_radius('${firstId}', '${secondId}').`,
+            message: c.driven
+              ? `Migrated driven ${c.kind} dimension '${c.id}' from split arc '${op.segmentId}' onto '${firstId}' without injecting driving constraints.`
+              : `Migrated ${c.kind} dimension '${c.id}' from split arc '${op.segmentId}' onto '${firstId}' + equal_radius('${firstId}', '${secondId}').`,
           });
           continue;
         }
@@ -2204,14 +2208,16 @@ function applySingleOpStage1(
           message: `Constraint '${op.constraintId}' (${existing.kind}) is not a dimension.`,
         };
       }
-      const nextDriven = op.driven !== undefined ? op.driven : Boolean(existing.driven);
-      if (nextDriven && op.driven === undefined && Math.abs(op.value - existing.value) > 1e-12) {
+      const wasDriven = Boolean(existing.driven);
+      const nextDriven = op.driven !== undefined ? op.driven : wasDriven;
+      const exprChanged = op.expression !== undefined && op.expression !== existing.expression;
+      if (wasDriven && nextDriven && (Math.abs(op.value - existing.value) > 1e-12 || exprChanged)) {
         return {
           ok: false,
           state,
           entityIds: [op.constraintId],
           code: 'DRIVEN_DIMENSION_READONLY',
-          message: `Dimension '${op.constraintId}' is driven (reference-only); convert it to driving before setting its value.`,
+          message: `Dimension '${op.constraintId}' is driven (reference-only); convert it to driving before setting its value or expression.`,
         };
       }
       const mergedVars = state.variables || variables ? { ...(state.variables ?? {}), ...(variables ?? {}) } : undefined;
@@ -2481,8 +2487,28 @@ export function applySketchGraphOps(
         ? step.addedConstraint
         : null;
 
+    const prevSetDimConstraint =
+      op.type === 'set_dimension'
+        ? snapshot.constraints.find(c => c.id === op.constraintId)
+        : undefined;
+    const nextSetDimConstraint =
+      op.type === 'set_dimension'
+        ? step.state.constraints.find(c => c.id === op.constraintId)
+        : undefined;
+    const promotedDrivingDimension =
+      prevSetDimConstraint !== undefined
+      && nextSetDimConstraint !== undefined
+      && isDimensionConstraint(prevSetDimConstraint)
+      && isDimensionConstraint(nextSetDimConstraint)
+      && Boolean(prevSetDimConstraint.driven)
+      && !nextSetDimConstraint.driven
+        ? nextSetDimConstraint
+        : null;
+
+    const newlyDrivingDimension = addedDrivingDimension ?? promotedDrivingDimension;
+
     if (needsSolveCheck && step.state.constraints.length > 0) {
-      const beforeSolveDof = addedDrivingDimension
+      const beforeSolveDof = newlyDrivingDimension
         ? solveSketchGraphWithGcs(snapshot, undefined, mergedVariables).dof
         : undefined;
       const solveCheck = solveSketchGraphWithGcs(
@@ -2492,18 +2518,18 @@ export function applySketchGraphOps(
       );
 
       const isOverDefinedDimension =
-        addedDrivingDimension !== null
+        newlyDrivingDimension !== null
         && (
           !solveCheck.solved
           || solveCheck.status === 'over-constrained'
-          || solveCheck.redundantConstraintIds.includes(addedDrivingDimension.id)
+          || solveCheck.redundantConstraintIds.includes(newlyDrivingDimension.id)
           || (beforeSolveDof === 0 && solveCheck.dof === 0)
         );
 
-      if (isOverDefinedDimension && addedDrivingDimension) {
-        const measured = measureSketchGraphDimensionValue(snapshot, addedDrivingDimension) ?? addedDrivingDimension.value;
+      if (isOverDefinedDimension && newlyDrivingDimension) {
+        const measured = measureSketchGraphDimensionValue(snapshot, newlyDrivingDimension) ?? newlyDrivingDimension.value;
         const proposedDriven: SketchGraphDimensionConstraint = {
-          ...addedDrivingDimension,
+          ...newlyDrivingDimension,
           value: measured,
           driven: true,
         };
@@ -2511,17 +2537,17 @@ export function applySketchGraphOps(
           ? solveCheck.conflictingConstraintIds
           : (solveCheck.redundantConstraintIds.length > 0
             ? solveCheck.redundantConstraintIds
-            : [addedDrivingDimension.id]);
+            : [newlyDrivingDimension.id]);
         const removableSet = new Set<string>();
         for (const id of solveCheck.singleRemovalFixes) {
-          if (id !== addedDrivingDimension.id) removableSet.add(id);
+          if (id !== newlyDrivingDimension.id) removableSet.add(id);
         }
         for (const id of solveCheck.redundantConstraintIds) {
-          if (id !== addedDrivingDimension.id) removableSet.add(id);
+          if (id !== newlyDrivingDimension.id) removableSet.add(id);
         }
         if (removableSet.size === 0) {
           for (const existingC of snapshot.constraints) {
-            if (isDimensionConstraint(existingC) && !existingC.driven) {
+            if (isDimensionConstraint(existingC) && !existingC.driven && existingC.id !== newlyDrivingDimension.id) {
               removableSet.add(existingC.id);
             }
           }
@@ -2529,9 +2555,12 @@ export function applySketchGraphOps(
         const removableCandidates = [...removableSet];
 
         if (autoConvertOverDefinedToDriven) {
+          const withDrivenConstraints = promotedDrivingDimension
+            ? snapshot.constraints.map(c => (c.id === newlyDrivingDimension.id ? proposedDriven : c))
+            : [...snapshot.constraints, proposedDriven];
           const withDriven: SketchGraphState = {
             ...snapshot,
-            constraints: [...snapshot.constraints, proposedDriven],
+            constraints: withDrivenConstraints,
           };
           const syncedDriven = syncDrivenDimensionValues(withDriven);
           current = syncedDriven;
@@ -2542,7 +2571,7 @@ export function applySketchGraphOps(
             severity: 'info',
             entityIds: constraintEntityIds(proposedDriven),
             measuredMm: +measured.toFixed(6),
-            message: `Dimension '${addedDrivingDimension.id}' would over-define the sketch and was converted to a driven reference dimension (${measured.toFixed(4)}).`,
+            message: `Dimension '${newlyDrivingDimension.id}' would over-define the sketch and was converted to a driven reference dimension (${measured.toFixed(4)}).`,
           });
           opResults.push({
             opIndex: i,
@@ -2550,12 +2579,12 @@ export function applySketchGraphOps(
             ok: true,
             stage: 2,
             entityIds: step.entityIds,
-            createdIds: [addedDrivingDimension.id],
+            ...(promotedDrivingDimension ? {} : { createdIds: [newlyDrivingDimension.id] }),
             overDefined: true,
             suggestedDriven: true,
             proposedDrivenConstraint: proposedDriven,
             removableCandidates,
-            message: `Auto-converted over-defining dimension '${addedDrivingDimension.id}' to driven reference (${measured.toFixed(4)}).`,
+            message: `Auto-converted over-defining dimension '${newlyDrivingDimension.id}' to driven reference (${measured.toFixed(4)}).`,
           });
           continue;
         }
@@ -2566,10 +2595,10 @@ export function applySketchGraphOps(
           const cObj = cMap.get(cid);
           if (cObj) for (const eid of constraintEntityIds(cObj)) involvedEntities.add(eid);
         }
-        const proposalMsg = `Dimension '${addedDrivingDimension.id}' (${addedDrivingDimension.kind}) over-defines the sketch; convert to a driven reference dimension (${measured.toFixed(4)}) or remove one of [${removableCandidates.join(', ')}].`;
+        const proposalMsg = `Dimension '${newlyDrivingDimension.id}' (${newlyDrivingDimension.kind}) over-defines the sketch; convert to a driven reference dimension (${measured.toFixed(4)}) or remove one of [${removableCandidates.join(', ')}].`;
         const proposal: SketchGraphOverDefineProposal = {
           opIndex: i,
-          constraintId: addedDrivingDimension.id,
+          constraintId: newlyDrivingDimension.id,
           overDefined: true,
           suggestedDriven: true,
           proposedDrivenConstraint: proposedDriven,
@@ -2584,7 +2613,7 @@ export function applySketchGraphOps(
           constraintIds: conflictIds,
           entityIds: [...involvedEntities],
           minimalConflictingIds: solveCheck.minimalConflictingIds.length > 0 ? solveCheck.minimalConflictingIds : conflictIds,
-          singleRemovalFixes: solveCheck.singleRemovalFixes.length > 0 ? solveCheck.singleRemovalFixes : [addedDrivingDimension.id, ...removableCandidates],
+          singleRemovalFixes: solveCheck.singleRemovalFixes.length > 0 ? solveCheck.singleRemovalFixes : [newlyDrivingDimension.id, ...removableCandidates],
           opIndex: i,
           rolledBack: true,
           message: proposalMsg,
