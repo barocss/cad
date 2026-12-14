@@ -95,6 +95,20 @@ test('1. #3775 classifyClosedSolidShells & countFullyDeletedShells classify mult
   assert.equal(delOuter.fullyDeletedVoidShellIds.length, 0);
   assert.equal(delOuter.expectedShellCount, 2);
 
+  // Disconnected multi-lump B-Rep (2 outer shells): deleting the second (non-largest) outer shell must still set deletesOuterShell=true!
+  const lumpA = makeBox(0, 0, 0, 20, 20, 20, 'lump_a');
+  const lumpB = makeBox(50, 0, 0, 60, 10, 10, 'lump_b');
+  const multiLump = booleanAnalytic(lumpA, lumpB, 'union', { id: 'multi_lump' });
+  const multiCls = classifyClosedSolidShells(multiLump);
+  assert.equal(multiCls.outerCount, 2);
+  const smallestOuter = multiCls.shells
+    .filter(e => e.role === 'outer')
+    .sort((a, b) => a.signedVolume - b.signedVolume)[0].shell;
+  const delSecondOuter = countFullyDeletedShells(multiLump, new Set(smallestOuter.faces), { allowOuterDeletion: false });
+  assert.equal(delSecondOuter.deletesOuterShell, true);
+  assert.equal(delSecondOuter.fullyDeletedVoidShellIds.length, 0);
+  assert.equal(delSecondOuter.expectedShellCount, 2);
+
   // Open sheet body is classified as invalid / open
   const sheet = surfacePatch({
     id: 'open_sheet',
@@ -153,6 +167,26 @@ test('3. #3775 pointOnAnalyticSurfaceDist & sameAnalyticCarrier cover all 5 anal
   assert.ok(pointOnAnalyticSurfaceDist(k1, [7, 0, 6]) < 1e-12);
   // Point on invalid opposite nappe: apex at z=-8, opposite nappe point at z=-18, r=5 -> distance > 10 mm!
   assert.ok(pointOnAnalyticSurfaceDist(k1, [5, 0, -18]) > 10);
+  // C¹ continuity across zFromApex = 0 (positive-nappe generator projection s = z*cosA + r*sinA):
+  // 45° and 80° pointed cones at origin must have zero jump across z = ±1e-9 and exact distance at s = 0!
+  const k45 = analyticCone([0, 0, 0], [0, 0, 1], 0, 45 * DEG, 1);
+  const d45Pos = pointOnAnalyticSurfaceDist(k45, [10, 0, 1e-9]);
+  const d45Neg = pointOnAnalyticSurfaceDist(k45, [10, 0, -1e-9]);
+  assert.ok(Math.abs(d45Pos - 10 * Math.cos(45 * DEG)) < 1e-6, `d45Pos=${d45Pos}`);
+  assert.ok(Math.abs(d45Neg - d45Pos) < 1e-6, `jump at z=0 for 45° cone: ${Math.abs(d45Neg - d45Pos)}`);
+  // At s = 0 boundary (r = 10, z = -10*tan(45°) = -10): both branches give sqrt(200) = 10/cos(45°)
+  const d45BoundaryPos = pointOnAnalyticSurfaceDist(k45, [10, 0, -10 + 1e-9]);
+  const d45BoundaryNeg = pointOnAnalyticSurfaceDist(k45, [10, 0, -10 - 1e-9]);
+  assert.ok(Math.abs(d45BoundaryPos - Math.hypot(10, 10)) < 1e-6);
+  assert.ok(Math.abs(d45BoundaryNeg - d45BoundaryPos) < 1e-6);
+  const k80 = analyticCone([0, 0, 0], [0, 0, 1], 0, 80 * DEG, 1);
+  const d80Pos = pointOnAnalyticSurfaceDist(k80, [10, 0, 1e-9]);
+  const d80Neg = pointOnAnalyticSurfaceDist(k80, [10, 0, -1e-9]);
+  assert.ok(Math.abs(d80Pos - 10 * Math.cos(80 * DEG)) < 1e-6, `d80Pos=${d80Pos}`);
+  assert.ok(Math.abs(d80Neg - d80Pos) < 1e-6, `jump at z=0 for 80° cone: ${Math.abs(d80Neg - d80Pos)}`);
+  // Opposite nappe for 80° cone (z = -1, r = tan(80°)): strictly positive 2*|z|*sin(80°)
+  const d80Opp = pointOnAnalyticSurfaceDist(k80, [Math.tan(80 * DEG), 0, -1]);
+  assert.ok(Math.abs(d80Opp - 2 * Math.sin(80 * DEG)) < 1e-9, `d80Opp=${d80Opp}`);
 
   // 3d. Sphere
   const s1 = analyticSphere([5, -3, 2], 12, 1);

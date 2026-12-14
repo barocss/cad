@@ -325,9 +325,11 @@ export function analyticOfFace(
  * Exact non-negative Euclidean distance (mm) from 3D point `pt` to an analytic surface carrier
  * across all 5 analytic surface families (`plane | cylinder | cone | sphere | torus`).
  *
- * For a single-nappe cone (`radius >= 0` at `origin`, increasing along `+axis`), points strictly
- * behind the apex (`expectedRad < 0`) return Euclidean distance to the cone apex so opposite-nappe
- * points are never falsely treated as lying on the carrier.
+ * For a single-nappe cone (`radius >= 0` at `origin`, increasing along `+axis`), projects `(r, zFromApex)`
+ * onto the positive generator ray `(sin α, cos α)`: points with generator parameter `s <= 0` return
+ * exact Euclidean distance to the apex, while `s > 0` returns perpendicular distance to the generator —
+ * yielding a C¹-continuous exact distance field to the positive nappe everywhere in R³ while staying
+ * strictly positive on the opposite nappe.
  */
 export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: Point): number {
   if (!finitePoint(pt)) return Infinity;
@@ -349,15 +351,13 @@ export function pointOnAnalyticSurfaceDist(desc: AnalyticSurfaceDescriptor, pt: 
       if (!a || !(desc.radius >= 0) || !(desc.halfAngle > 0 && desc.halfAngle < Math.PI / 2)) return Infinity;
       const tanA = Math.tan(desc.halfAngle);
       const cosA = Math.cos(desc.halfAngle);
+      const sinA = Math.sin(desc.halfAngle);
       const rel = sub(pt, desc.origin);
       const axial = dot(rel, a);
       const radial = len(sub(rel, scale(a, axial)));
-      const expectedRad = desc.radius + axial * tanA;
-      if (expectedRad < 0) {
-        const zFromApex = axial + desc.radius / tanA;
-        return Math.hypot(zFromApex, radial);
-      }
-      return Math.abs(radial - expectedRad) * cosA;
+      const zFromApex = axial + desc.radius / tanA;
+      const s = zFromApex * cosA + radial * sinA;
+      return s <= 0 ? Math.hypot(zFromApex, radial) : Math.abs(radial * cosA - zFromApex * sinA);
     }
     case 'sphere': {
       if (!(desc.radius > 0)) return Infinity;

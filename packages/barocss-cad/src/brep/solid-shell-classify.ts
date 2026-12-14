@@ -305,11 +305,11 @@ export function countFullyDeletedShells(
   }
   const classified = classifyClosedSolidShells(original, options.volTol);
   const voidIds = new Set(classified.voidShells.map(sh => sh.id));
-  const outerId = classified.outerShell?.id ?? null;
+  const outerIds = new Set(classified.shells.filter(e => e.role === 'outer').map(e => e.shell.id));
   const fullyDeletedVoidShellIds: string[] = [];
   let deletesOuterShell = false;
   for (const sid of fullyDeletedShellIds) {
-    if (sid === outerId) deletesOuterShell = true;
+    if (outerIds.has(sid)) deletesOuterShell = true;
     if (voidIds.has(sid)) fullyDeletedVoidShellIds.push(sid);
   }
   const allowedDeleted = options.allowOuterDeletion
