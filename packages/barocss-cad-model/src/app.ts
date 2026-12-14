@@ -94,6 +94,14 @@ export {
   type ExportCommandScriptResult,
 } from './commands/commandScript';
 export {
+  pickViewRay,
+  type ViewPickPreset,
+  type ViewPickCustomCamera,
+  type ViewPickInput,
+  type ViewPickRay,
+  type ViewPickResult,
+} from './app/viewPick';
+export {
   analyzeRemoveHistory,
   applyRemoveHistory,
   findBodyForFeatureNode,

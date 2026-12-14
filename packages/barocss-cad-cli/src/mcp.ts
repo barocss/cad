@@ -34,6 +34,11 @@ import {
   type PromoteActionInput,
 } from '@barocss/cad-model/app/vefbAgentActions';
 import {
+  pickViewRay,
+  type ViewPickCustomCamera,
+  type ViewPickPreset,
+} from '@barocss/cad-model/app/viewPick';
+import {
   cadCommandRegistry,
   type CadCommandCategory,
 } from '@barocss/cad-model/commands/commandRegistry';
@@ -108,6 +113,12 @@ import {
   type McpParamCheckMode,
   type McpToolExposureTier,
 } from './mcpHardening.ts';
+import {
+  cancelRenderJob,
+  exportRenderJobPng,
+  getRenderJobStatus,
+  startRenderJob,
+} from './renderJobs.ts';
 
 export interface McpOptions {
   structured?: boolean;
@@ -132,6 +143,8 @@ export interface McpOptions {
   allowedDirs?: readonly string[];
   /** Reject hidden path segments (`.env`, `.git`, etc., default `true`, `#3606`). */
   denyHidden?: boolean;
+  /** Optional directory for persistent async render job records and PNG artifacts (`#3605`). */
+  renderJobDir?: string;
 }
 
 export interface McpStepLogEntry {
@@ -170,6 +183,7 @@ interface McpSession {
   compact: boolean;
   paramCheck: McpParamCheckMode;
   fileScope: McpFileScopePolicy;
+  renderJobDir: string | undefined;
   inBatch: boolean;
 }
 
@@ -1829,6 +1843,129 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         });
       }
 
+      case 'render_job_start': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const labels =
+          typeof args.labels === 'string' && ['none', 'faces', 'edges', 'both'].includes(args.labels)
+            ? (args.labels as 'none' | 'faces' | 'edges' | 'both')
+            : 'faces';
+        const highlight = Array.isArray(args.highlight)
+          ? args.highlight.filter((x): x is string => typeof x === 'string')
+          : undefined;
+        const job = startRenderJob(scope.doc, {
+          ...(session.renderJobDir ? { jobDir: session.renderJobDir } : {}),
+          labels,
+          ...(highlight ? { highlight } : {}),
+        });
+        return toolOk({
+          ok: true,
+          jobId: job.jobId,
+          status: job.status,
+          progress: job.progress,
+          backend: job.backend,
+          fallbackActive: job.fallbackActive,
+          rendererCapability: job.rendererCapability,
+          docRevision: job.docRevision,
+          createdAt: job.createdAt,
+        });
+      }
+
+      case 'render_job_status': {
+        const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+        if (!jobId) return toolRefusal({ code: 'VALUE', message: 'render_job_status requires a non-empty "jobId".' });
+        const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? args.waitMs : 0;
+        let job;
+        try {
+          job = await getRenderJobStatus(jobId, {
+            ...(session.renderJobDir ? { jobDir: session.renderJobDir } : {}),
+            waitMs,
+          });
+        } catch (err) {
+          return toolRefusal(toCliRefusal(err, 'INVALID_JOB_ID'));
+        }
+        if (!job) {
+          return toolRefusal({ code: 'JOB_NOT_FOUND', message: `Render job "${jobId}" not found.` });
+        }
+        return toolOk({
+          ok: true,
+          jobId: job.jobId,
+          status: job.status,
+          progress: job.progress,
+          backend: job.backend,
+          fallbackActive: job.fallbackActive,
+          rendererCapability: job.rendererCapability,
+          docRevision: job.docRevision,
+          elapsedMs: job.elapsedMs,
+          bytes: job.bytes,
+          sha256: job.sha256,
+          error: job.error,
+        });
+      }
+
+      case 'render_job_cancel': {
+        const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+        if (!jobId) return toolRefusal({ code: 'VALUE', message: 'render_job_cancel requires a non-empty "jobId".' });
+        let job;
+        try {
+          job = cancelRenderJob(jobId, {
+            ...(session.renderJobDir ? { jobDir: session.renderJobDir } : {}),
+          });
+        } catch (err) {
+          return toolRefusal(toCliRefusal(err, 'INVALID_JOB_ID'));
+        }
+        if (!job) {
+          return toolRefusal({ code: 'JOB_NOT_FOUND', message: `Render job "${jobId}" not found.` });
+        }
+        return toolOk({
+          ok: true,
+          jobId: job.jobId,
+          status: job.status,
+          backend: job.backend,
+          fallbackActive: job.fallbackActive,
+        });
+      }
+
+      case 'render_job_export': {
+        const jobId = typeof args.jobId === 'string' ? args.jobId.trim() : '';
+        if (!jobId) return toolRefusal({ code: 'VALUE', message: 'render_job_export requires a non-empty "jobId".' });
+        const safeOut = typeof args.out === 'string' && args.out.trim() ? scopePath(session, args.out) : undefined;
+        let exported;
+        try {
+          exported = exportRenderJobPng(jobId, {
+            ...(session.renderJobDir ? { jobDir: session.renderJobDir } : {}),
+            ...(safeOut ? { out: safeOut } : {}),
+            ...(args.includeInline === true ? { includeInline: true } : {}),
+          });
+        } catch (err) {
+          return toolRefusal(toCliRefusal(err, 'INVALID_JOB_ID'));
+        }
+        if (!exported.ok) {
+          return toolRefusal({ code: exported.code, message: exported.message });
+        }
+        return toolOk({ ...exported });
+      }
+
+      case 'view_pick': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const origin = readOptionalVec3(args.origin, 'origin');
+        const direction = readOptionalVec3(args.direction, 'direction');
+        const pickRes = pickViewRay(scope.doc, {
+          ...(origin ? { origin } : {}),
+          ...(direction ? { direction } : {}),
+          ...(typeof args.view === 'string' ? { view: args.view as ViewPickPreset } : {}),
+          ...(isRecord(args.camera) ? { camera: args.camera as unknown as ViewPickCustomCamera } : {}),
+          ...(typeof args.u === 'number' ? { u: args.u } : {}),
+          ...(typeof args.v === 'number' ? { v: args.v } : {}),
+          ...(typeof args.bodyIndex === 'number' ? { bodyIndex: args.bodyIndex } : {}),
+        });
+        if (!pickRes.ok) {
+          return toolRefusal(pickRes.refusal);
+        }
+        return toolOk({ ...pickRes });
+      }
+
       case 'skill_reference': {
         const topicRaw = typeof args.topic === 'string' ? args.topic.trim() : '';
         if (!topicRaw || topicRaw.toLowerCase() === 'index') {
@@ -2130,6 +2267,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     compact,
     paramCheck,
     fileScope,
+    renderJobDir: options.renderJobDir,
     inBatch: false,
   };
 
