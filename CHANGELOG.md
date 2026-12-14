@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.20] - 2026-12-15
+
+### Highlights — PLM ECO Gate & HLOD/OPFS Recovery, BIM/IFC/BCF Hardening & WebXR Spatial Guards (4 Issues Closed Across 3 PRs, incl. 2 P1s)
+- **PLM ECO Release Gate, Revision Immutability & HLOD/OPFS Streaming Recovery (`@barocss/plugin-plm-streaming`, P1 `#3935`, `#3936`, PR #3937)**:
+  - Hardened ECO release-gate quorum, revision immutability, atomic BOM updates, HLOD bounds validation, and OPFS retry/recovery paths.
+- **BIM Clash Grid OOM Cap, IFC 4.3 SPF String Masking, BCF XML Escaping & RTE Finite Guards (`@barocss/gpu`, P1 `#3939`, PR #3940)**:
+  - Bounded `detectBimDisciplineClashes` with finite `cellSizeM`/`softClearanceM`/`maxReportedClashes`/`boundsM` checks and per-element (`512`) / total (`2M`) spatial-hash cell caps with oversized fallback routing.
+  - Masked quoted STEP strings and `#id` entity refs in `parseIfc43Spf` while preserving ISO 10303-21 trailing-decimal and `+`-signed reals, escaped all 5 XML special characters in `exportClashesToBcf`, and guarded Float32-representable finite 3D coordinates across RTE helpers.
+- **WebXR Two-Hand Section Plane, `±π` Yaw Wrap & Stereo/Snap/CRDT Guards (`@barocss/gpu`, `#3938`, PR #3941)**:
+  - Hardened `evaluateTwoHandSectionPlane` with non-parallel auxiliary axis selection for strictly orthonormal bases, wrapped `evaluatePinchManipulation` yaw deltas into `(-π, π]`, normalized stereo quaternions, enforced finite snap probes, and validated `WebXrCollabSession.mergeRemoteState` Lamport clocks and coordinates.
+
 ## [0.5.19] - 2026-12-15
 
 ### Highlights — Multiphysics OOM Hardening, GPU Teardown Isolation, Sketch Expression Parity & 3MF Validation (4 Issues Closed Across 4 PRs)
