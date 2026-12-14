@@ -15,6 +15,8 @@ import {
   type BrepCoedge,
   type BrepEdge,
   type BrepFace,
+  type BrepLoop,
+  type BrepVertex,
 } from './brep-core.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
@@ -896,26 +898,356 @@ function seamNormPcurveMatchesEdgeInDomain(
   return true;
 }
 
-function seamNormNormalizePcurveCurve(
+function seamNormMakeUniqueId(base: string, used: Set<string>): string {
+  if (!used.has(base)) {
+    used.add(base);
+    return base;
+  }
+  let suffix = 1;
+  while (used.has(`${base}_${suffix}`)) suffix++;
+  const unique = `${base}_${suffix}`;
+  used.add(unique);
+  return unique;
+}
+
+/**
+ * Exact 4D homogeneous Boehm single knot insertion (Piegl & Tiller Algorithm A5.1)
+ * preserving exact NURBS curve geometry, degree, and rational weights.
+ */
+function seamNormInsertRationalKnotOnce(
+  curve: Curve,
+  uInsert: number,
+  isPcurve: boolean,
+): Curve {
+  const p = curve.degree;
+  const knots = curve.knots;
+  const poles = curve.controlPoints;
+  const weights = curve.weights;
+  const n = poles.length;
+
+  let k = p;
+  for (let i = p; i < n; i++) {
+    if (uInsert >= knots[i] && uInsert < knots[i + 1]) {
+      k = i;
+      break;
+    }
+    if (i === n - 1 && uInsert >= knots[n]) {
+      k = n - 1;
+    }
+  }
+
+  const newKnots = new Array<number>(knots.length + 1);
+  for (let i = 0; i <= k; i++) newKnots[i] = knots[i];
+  newKnots[k + 1] = uInsert;
+  for (let i = k + 1; i < knots.length; i++) newKnots[i + 1] = knots[i];
+
+  const newPoles = new Array<Point>(n + 1);
+  const newWeights = new Array<number>(n + 1);
+  for (let i = 0; i <= k - p; i++) {
+    newPoles[i] = [poles[i][0], poles[i][1], isPcurve ? 0 : poles[i][2]];
+    newWeights[i] = weights[i];
+  }
+  for (let i = k - p + 1; i <= k; i++) {
+    const denom = knots[i + p] - knots[i];
+    const alpha = denom > 0 ? (uInsert - knots[i]) / denom : 0;
+    const oneMinus = 1 - alpha;
+    const wPrev = weights[i - 1];
+    const wCur = weights[i];
+    const pPrev = poles[i - 1];
+    const pCur = poles[i];
+    const w = oneMinus * wPrev + alpha * wCur;
+    const invW = w > 0 ? 1 / w : 1;
+    newWeights[i] = w;
+    newPoles[i] = [
+      (oneMinus * wPrev * pPrev[0] + alpha * wCur * pCur[0]) * invW,
+      (oneMinus * wPrev * pPrev[1] + alpha * wCur * pCur[1]) * invW,
+      isPcurve ? 0 : (oneMinus * wPrev * pPrev[2] + alpha * wCur * pCur[2]) * invW,
+    ];
+  }
+  for (let i = k; i < n; i++) {
+    newPoles[i + 1] = [poles[i][0], poles[i][1], isPcurve ? 0 : poles[i][2]];
+    newWeights[i + 1] = weights[i];
+  }
+
+  return {
+    ...curve,
+    knots: newKnots,
+    controlPoints: newPoles,
+    weights: newWeights,
+  };
+}
+
+/**
+ * Splits a clamped rational NURBS curve at a single interior parameter `tSplit` via exact Boehm
+ * knot insertion, preserving degree, rational weights, and exact `[t0, tSplit]` / `[tSplit, t1]` domains.
+ */
+function seamNormSplitRationalCurveOnce(
+  curve: Curve,
+  tSplit: number,
+  leftId: string,
+  rightId: string,
+  isPcurve: boolean,
+): readonly [Curve, Curve] {
+  const p = curve.degree;
+  const t0 = curve.knots[p];
+  const t1 = curve.knots[curve.controlPoints.length];
+  const span = t1 - t0;
+  const knotEps = 1e-13 * Math.max(1, span);
+
+  // Align up to `p` nearly-coincident interior knots to the exact float `tSplit` so shared edge/pcurve
+  // split boundaries match bit-for-bit (`p0 === t0 && p1 === t1` in `checkBrep`) without exceeding multiplicity `p`.
+  let alignedCount = 0;
+  const alignedKnots = curve.knots.map((kv, idx) => {
+    if (idx <= p) return t0;
+    if (idx >= curve.controlPoints.length) return t1;
+    if (Math.abs(kv - tSplit) <= knotEps && alignedCount < p) {
+      alignedCount++;
+      return tSplit;
+    }
+    return kv;
+  });
+  let working: Curve = { ...curve, knots: alignedKnots };
+
+  let existingMult = 0;
+  for (let i = p + 1; i < working.controlPoints.length; i++) {
+    if (working.knots[i] === tSplit) existingMult++;
+  }
+  const insertions = Math.max(0, p - existingMult);
+  for (let r = 0; r < insertions; r++) {
+    working = seamNormInsertRationalKnotOnce(working, tSplit, isPcurve);
+  }
+
+  const firstSplit = working.knots.indexOf(tSplit);
+  if (firstSplit <= p || firstSplit >= working.controlPoints.length) {
+    throw seamNormInputError(`failed to split rational curve ${curve.id} at parameter ${tSplit}`);
+  }
+  const shared = firstSplit - 1;
+  const leftPoles = working.controlPoints.slice(0, shared + 1).map((pt): Point => [pt[0], pt[1], isPcurve ? 0 : pt[2]]);
+  const leftWeights = working.weights.slice(0, shared + 1);
+  const leftKnots = [...working.knots.slice(0, firstSplit + p), tSplit];
+  for (let i = 0; i <= p; i++) leftKnots[i] = t0;
+  for (let i = leftKnots.length - p - 1; i < leftKnots.length; i++) leftKnots[i] = tSplit;
+
+  const rightPoles = working.controlPoints.slice(shared).map((pt): Point => [pt[0], pt[1], isPcurve ? 0 : pt[2]]);
+  const rightWeights = working.weights.slice(shared);
+  const rightKnots = [tSplit, ...working.knots.slice(firstSplit)];
+  for (let i = 0; i <= p; i++) rightKnots[i] = tSplit;
+  for (let i = rightKnots.length - p - 1; i < rightKnots.length; i++) rightKnots[i] = t1;
+
+  return [
+    {
+      ...working,
+      id: leftId,
+      knots: leftKnots,
+      controlPoints: leftPoles,
+      weights: leftWeights,
+    },
+    {
+      ...working,
+      id: rightId,
+      knots: rightKnots,
+      controlPoints: rightPoles,
+      weights: rightWeights,
+    },
+  ];
+}
+
+function seamNormSplitRationalCurveAtParams(
+  curve: Curve,
+  tSplits: readonly number[],
+  idPrefix: string,
+  usedIds: Set<string>,
+  isPcurve: boolean,
+): Curve[] {
+  if (tSplits.length === 0) return [curve];
+  const pieces: Curve[] = [];
+  let remaining = curve;
+  for (let i = 0; i < tSplits.length; i++) {
+    const leftId = seamNormMakeUniqueId(`${idPrefix}_s${i}`, usedIds);
+    const rightId =
+      i === tSplits.length - 1
+        ? seamNormMakeUniqueId(`${idPrefix}_s${i + 1}`, usedIds)
+        : `${idPrefix}_rem_${i}`;
+    const [left, right] = seamNormSplitRationalCurveOnce(remaining, tSplits[i], leftId, rightId, isPcurve);
+    pieces.push(left);
+    remaining = right;
+  }
+  pieces.push(remaining);
+  return pieces;
+}
+
+function seamNormRefineBranchPolesIntoDomain(
+  branch: Curve,
+  periodicity: SurfacePeriodicityInfo,
+): Curve {
+  const [u0, u1] = periodicity.uRange;
+  const [v0, v1] = periodicity.vRange;
+  const domEps = 1e-9;
+
+  const polesInDomain = (c: Curve): boolean => {
+    for (let i = 0; i < c.controlPoints.length; i++) {
+      const pt = c.controlPoints[i];
+      if (periodicity.periodicU && (pt[0] < u0 - domEps || pt[0] > u1 + domEps)) return false;
+      if (periodicity.periodicV && (pt[1] < v0 - domEps || pt[1] > v1 + domEps)) return false;
+    }
+    return true;
+  };
+
+  let cur = branch;
+  // Variation-diminishing Boehm knot refinement shrinks any higher-degree Bezier convex-hull
+  // overshoot toward the curve without altering degree, weights, or curve geometry.
+  for (let round = 0; round < 6 && !polesInDomain(cur); round++) {
+    const p = cur.degree;
+    const midpoints: number[] = [];
+    for (let i = p; i < cur.controlPoints.length; i++) {
+      const a = cur.knots[i];
+      const b = cur.knots[i + 1];
+      if (b - a > 1e-12) midpoints.push(0.5 * (a + b));
+    }
+    if (midpoints.length === 0 || cur.controlPoints.length + midpoints.length > 256) break;
+    for (let mi = 0; mi < midpoints.length; mi++) {
+      cur = seamNormInsertRationalKnotOnce(cur, midpoints[mi], true);
+    }
+  }
+
+  // Snap exact seam boundary poles within numerical epsilon to [u0, u1] x [v0, v1] with z === 0.
+  const snapU = 1e-9 * Math.max(1, periodicity.periodU);
+  const snapV = 1e-9 * Math.max(1, periodicity.periodV);
+  const snappedPoles: Point[] = cur.controlPoints.map((pt) => [
+    periodicity.periodicU && Math.abs(pt[0] - u0) <= snapU
+      ? u0
+      : periodicity.periodicU && Math.abs(pt[0] - u1) <= snapU
+        ? u1
+        : pt[0],
+    periodicity.periodicV && Math.abs(pt[1] - v0) <= snapV
+      ? v0
+      : periodicity.periodicV && Math.abs(pt[1] - v1) <= snapV
+        ? v1
+        : pt[1],
+    0,
+  ]);
+  return { ...cur, controlPoints: snappedPoles };
+}
+
+function seamNormFindAxisSeamCrossings(
+  curve: Curve,
+  axisIdx: 0 | 1,
+  a0: number,
+  period: number,
+): number[] {
+  const [t0, t1] = curveDomain(curve);
+  const tSpan = t1 - t0;
+  if (!(tSpan > 0) || !(period > 0)) return [];
+
+  // Build dense monotonic sample stations including all distinct interior knots.
+  const rawStations: number[] = [t0, t1];
+  for (let i = curve.degree + 1; i < curve.controlPoints.length; i++) {
+    const kv = curve.knots[i];
+    if (kv > t0 && kv < t1) rawStations.push(kv);
+  }
+  rawStations.sort((a, b) => a - b);
+  const knotBreaks: number[] = [rawStations[0]];
+  for (let i = 1; i < rawStations.length; i++) {
+    if (rawStations[i] - knotBreaks[knotBreaks.length - 1] > 1e-12 * tSpan) {
+      knotBreaks.push(rawStations[i]);
+    }
+  }
+
+  const subPerSpan = Math.max(16, 4 * (curve.degree + 1));
+  const ts: number[] = [];
+  const vals: number[] = [];
+  for (let si = 0; si < knotBreaks.length - 1; si++) {
+    const sa = knotBreaks[si];
+    const sb = knotBreaks[si + 1];
+    const kStart = si === 0 ? 0 : 1;
+    for (let k = kStart; k <= subPerSpan; k++) {
+      const t = sa + ((sb - sa) * k) / subPerSpan;
+      ts.push(t);
+      vals.push(evaluateCurve(curve, t)[axisIdx]);
+    }
+  }
+
+  const rootTolT = 1e-13 * tSpan;
+  const rootTolVal = 1e-12 * period;
+  const endGuardT = 1e-9 * tSpan;
+  const roots: number[] = [];
+
+  const refineCrossing = (loInit: number, hiInit: number, target: number): number => {
+    let lo = loInit;
+    let hi = hiInit;
+    let fLo = evaluateCurve(curve, lo)[axisIdx] - target;
+    let fHi = evaluateCurve(curve, hi)[axisIdx] - target;
+    for (let iter = 0; iter < 60 && hi - lo > rootTolT; iter++) {
+      const mid = 0.5 * (lo + hi);
+      const fMid = evaluateCurve(curve, mid)[axisIdx] - target;
+      if (Math.abs(fMid) <= rootTolVal) return mid;
+      if ((fLo <= 0 && fMid <= 0) || (fLo >= 0 && fMid >= 0)) {
+        lo = mid;
+        fLo = fMid;
+      } else {
+        hi = mid;
+        fHi = fMid;
+      }
+      if (Math.abs(fHi) <= rootTolVal) return hi;
+    }
+    return 0.5 * (lo + hi);
+  };
+
+  for (let i = 0; i < ts.length - 1; i++) {
+    const va = vals[i];
+    const vb = vals[i + 1];
+    const ia = (va - a0) / period;
+    const ib = (vb - a0) / period;
+    const mMin = Math.floor(Math.min(ia, ib));
+    const mMax = Math.ceil(Math.max(ia, ib));
+    for (let m = mMin; m <= mMax; m++) {
+      const target = a0 + m * period;
+      const fa = va - target;
+      const fb = vb - target;
+      if ((fa < -rootTolVal && fb > rootTolVal) || (fa > rootTolVal && fb < -rootTolVal)) {
+        const root = refineCrossing(ts[i], ts[i + 1], target);
+        if (root > t0 + endGuardT && root < t1 - endGuardT) roots.push(root);
+      } else if (Math.abs(fb) <= rootTolVal && Math.abs(fa) > rootTolVal) {
+        // Sample lands directly on seam line (or runs briefly along it): scan past any on-seam
+        // plateau and split only when the curve genuinely exits onto the opposite side.
+        let j = i + 2;
+        while (j < ts.length && Math.abs(vals[j] - target) <= rootTolVal) j++;
+        if (j < ts.length) {
+          const fNext = vals[j] - target;
+          if ((fa < -rootTolVal && fNext > rootTolVal) || (fa > rootTolVal && fNext < -rootTolVal)) {
+            const root = j === i + 2 ? refineCrossing(ts[i], ts[j], target) : 0.5 * (ts[i + 1] + ts[j - 1]);
+            if (root > t0 + endGuardT && root < t1 - endGuardT) roots.push(root);
+          }
+        }
+      }
+    }
+  }
+
+  return roots;
+}
+
+interface PcurveNormalizationPlan {
+  readonly kind: 'unchanged' | 'shift' | 'split';
+  readonly curve: Curve;
+  readonly splitParams: readonly number[];
+  readonly crossingCount: number;
+}
+
+function seamNormPlanPcurveNormalization(
   pcurve: Curve,
   periodicity: SurfacePeriodicityInfo,
   surface?: Surface,
   edge?: BrepEdge,
-): { readonly curve: Curve; readonly crossingCount: number; readonly changed: boolean } {
+): PcurveNormalizationPlan {
   // Preserve valid full-period / >180-deg in-domain pcurves (such as a 360-deg circle [0,0]->[1,0]
   // on a periodic cylinder) whose 3D image already matches their edge curve within tolerance (#3668).
   if (surface && edge && seamNormPcurveMatchesEdgeInDomain(surface, pcurve, edge, periodicity)) {
-    return { curve: pcurve, crossingCount: 0, changed: false };
-  }
-  const uvPts: XY[] = pcurve.controlPoints.map((p) => [p[0], p[1]]);
-  const unwrapped = unwrapPeriodicUVPath(uvPts, periodicity);
-  if (unwrapped.crossings.length === 0) {
-    return { curve: pcurve, crossingCount: 0, changed: false };
+    return { kind: 'unchanged', curve: pcurve, splitParams: [], crossingCount: 0 };
   }
 
-  // Only accept an integer-period shift when ALL unwrapped control points stay strictly inside
-  // the clamped NURBS surface domain [u0, u1] x [v0, v1]; otherwise split at the seam boundary
-  // so no control point ever escapes the surface domain (#3668).
+  const uvPts: XY[] = pcurve.controlPoints.map((p) => [p[0], p[1]]);
+  const unwrapped = unwrapPeriodicUVPath(uvPts, periodicity);
+
   const [u0, u1] = periodicity.uRange;
   const [v0, v1] = periodicity.vRange;
   const domEps = 1e-9;
@@ -930,6 +1262,14 @@ function seamNormNormalizePcurveCurve(
     if (pu > maxU) maxU = pu;
     if (pv < minV) minV = pv;
     if (pv > maxV) maxV = pv;
+  }
+
+  const hasOutOfDomain =
+    (periodicity.periodicU && (minU < u0 - domEps || maxU > u1 + domEps)) ||
+    (periodicity.periodicV && (minV < v0 - domEps || maxV > v1 + domEps));
+
+  if (unwrapped.crossings.length === 0 && !hasOutOfDomain) {
+    return { kind: 'unchanged', curve: pcurve, splitParams: [], crossingCount: 0 };
   }
 
   let offsetU = 0;
@@ -954,6 +1294,7 @@ function seamNormNormalizePcurveCurve(
     }
   }
 
+  // Preserves original NURBS degree, knots, and rational weights identically via integer-period shift.
   if (fitsU && fitsV) {
     const normalizedPts: Point[] = unwrapped.points.map((pt) => [
       periodicity.periodicU ? seamNormClamp(pt[0] + offsetU, u0, u1) : pt[0] + offsetU,
@@ -961,63 +1302,109 @@ function seamNormNormalizePcurveCurve(
       0,
     ]);
     return {
+      kind: 'shift',
       curve: {
         ...pcurve,
         controlPoints: normalizedPts,
       },
-      crossingCount: unwrapped.crossings.length,
-      changed: true,
+      splitParams: [],
+      crossingCount: Math.max(unwrapped.crossings.length, hasOutOfDomain ? 1 : 0),
     };
   }
 
-  // Genuine seam-crossing span: split into strictly in-domain canonical branches and emit the
-  // longest in-domain branch over the pcurve's original [t0, t1] domain so no pole escapes [u0, u1] x [v0, v1].
-  const split = splitAndNormalizePeriodicPcurve(uvPts, periodicity);
-  let bestBranch: readonly XY[] = split.branches[0] ?? uvPts;
-  let bestLen = -1;
-  for (let bi = 0; bi < split.branches.length; bi++) {
-    const br = split.branches[bi];
-    if (br.length < 2) continue;
-    let brLen = 0;
-    for (let k = 0; k < br.length - 1; k++) {
-      brLen += Math.hypot(br[k + 1][0] - br[k][0], br[k + 1][1] - br[k][1]);
-    }
-    if (brLen > bestLen) {
-      bestLen = brLen;
-      bestBranch = br;
-    }
-  }
-  const t0 = pcurve.knots[pcurve.degree];
-  const t1 = pcurve.knots[pcurve.controlPoints.length];
-  const nPts = bestBranch.length;
-  const knots: number[] = [t0, t0];
-  for (let i = 1; i < nPts - 1; i++) {
-    knots.push(t0 + ((t1 - t0) * i) / (nPts - 1));
-  }
-  knots.push(t1, t1);
-  const clampedPts: Point[] = bestBranch.map((pt) => [
-    periodicity.periodicU ? seamNormClamp(pt[0], u0, u1) : pt[0],
-    periodicity.periodicV ? seamNormClamp(pt[1], v0, v1) : pt[1],
-    0,
-  ]);
-  const updated: Curve = {
+  // Genuine seam-crossing NURBS pcurve: build the continuous unwrapped rational NURBS curve
+  // (preserving original degree, knots, and weights) and find ALL exact seam-crossing parameters.
+  const unwrappedCurve: Curve = {
     ...pcurve,
-    degree: 1,
-    knots,
-    controlPoints: clampedPts,
-    weights: new Array<number>(nPts).fill(1),
+    controlPoints: unwrapped.points.map((pt): Point => [pt[0], pt[1], 0]),
   };
+
+  const rawRoots: number[] = [];
+  if (periodicity.periodicU && periodicity.periodU > 0) {
+    const uRoots = seamNormFindAxisSeamCrossings(unwrappedCurve, 0, u0, periodicity.periodU);
+    for (let i = 0; i < uRoots.length; i++) rawRoots.push(uRoots[i]);
+  }
+  if (periodicity.periodicV && periodicity.periodV > 0) {
+    const vRoots = seamNormFindAxisSeamCrossings(unwrappedCurve, 1, v0, periodicity.periodV);
+    for (let i = 0; i < vRoots.length; i++) rawRoots.push(vRoots[i]);
+  }
+  rawRoots.sort((a, b) => a - b);
+
+  const [t0, t1] = curveDomain(unwrappedCurve);
+  const dedupTol = 1e-9 * Math.max(1, t1 - t0);
+  const splitParams: number[] = [];
+  for (let i = 0; i < rawRoots.length; i++) {
+    const r = rawRoots[i];
+    if (r <= t0 + dedupTol || r >= t1 - dedupTol) continue;
+    if (splitParams.length === 0 || r - splitParams[splitParams.length - 1] > dedupTol) {
+      splitParams.push(r);
+    }
+  }
+
+  // If the curve itself never actually crossed a seam line (e.g., only an interior Bezier pole
+  // overshot slightly outside [u0, u1]), refine in-place without splitting topology.
+  if (splitParams.length === 0) {
+    const midPt = evaluateCurve(unwrappedCurve, 0.5 * (t0 + t1));
+    const shiftU =
+      periodicity.periodicU && periodicity.periodU > 0
+        ? -Math.floor((midPt[0] - u0) / periodicity.periodU) * periodicity.periodU
+        : 0;
+    const shiftV =
+      periodicity.periodicV && periodicity.periodV > 0
+        ? -Math.floor((midPt[1] - v0) / periodicity.periodV) * periodicity.periodV
+        : 0;
+    const shifted: Curve = {
+      ...unwrappedCurve,
+      controlPoints: unwrappedCurve.controlPoints.map((pt): Point => [pt[0] + shiftU, pt[1] + shiftV, 0]),
+    };
+    return {
+      kind: 'shift',
+      curve: seamNormRefineBranchPolesIntoDomain(shifted, periodicity),
+      splitParams: [],
+      crossingCount: Math.max(unwrapped.crossings.length, 1),
+    };
+  }
+
   return {
-    curve: updated,
-    crossingCount: unwrapped.crossings.length,
-    changed: true,
+    kind: 'split',
+    curve: unwrappedCurve,
+    splitParams,
+    crossingCount: Math.max(unwrapped.crossings.length, splitParams.length),
   };
+}
+
+function seamNormShiftSubBranchIntoDomain(
+  subBranch: Curve,
+  periodicity: SurfacePeriodicityInfo,
+): Curve {
+  const [u0] = periodicity.uRange;
+  const [v0] = periodicity.vRange;
+  const [bt0, bt1] = curveDomain(subBranch);
+  const midPt = evaluateCurve(subBranch, 0.5 * (bt0 + bt1));
+
+  const shiftU =
+    periodicity.periodicU && periodicity.periodU > 0
+      ? -Math.floor((midPt[0] - u0) / periodicity.periodU) * periodicity.periodU
+      : 0;
+  const shiftV =
+    periodicity.periodicV && periodicity.periodV > 0
+      ? -Math.floor((midPt[1] - v0) / periodicity.periodV) * periodicity.periodV
+      : 0;
+
+  const shifted: Curve = {
+    ...subBranch,
+    controlPoints: subBranch.controlPoints.map((pt): Point => [pt[0] + shiftU, pt[1] + shiftV, 0]),
+  };
+  return seamNormRefineBranchPolesIntoDomain(shifted, periodicity);
 }
 
 /**
  * Audits and normalizes periodic seams and polar singularities across all faces of a B-Rep:
  * - Detects periodic U/V faces and polar singularities.
  * - Unwraps and canonicalizes any seam-jumping coedge pcurves without breaking topology.
+ * - For genuine seam-crossing pcurves, preserves ALL branches by splitting both the 3D edge
+ *   curve and synchronized coedge/loop chains at the exact seam-crossing parameter(s) via exact
+ *   rational Boehm knot insertion (preserving NURBS degree and rational weights).
  * - Verifies finite, unit-length singularity-safe normals at all detected poles.
  * - Runs `checkBrep({ strict: true })` to certify manifold validity.
  */
@@ -1029,15 +1416,26 @@ export function normalizeBrepPeriodicSeams(
     throw seamNormInputError('brep must be a valid barocss-brep');
   }
 
-  const loopById = new Map<string, (typeof brep.loops)[number]>();
+  const loopById = new Map<string, BrepLoop>();
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
+  const coedgeById = new Map<string, BrepCoedge>();
   const coedgeIndexById = new Map<string, number>();
-  for (let i = 0; i < brep.coedges.length; i++) coedgeIndexById.set(brep.coedges[i].id, i);
+  for (let i = 0; i < brep.coedges.length; i++) {
+    coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
+    coedgeIndexById.set(brep.coedges[i].id, i);
+  }
   const edgeById = new Map<string, BrepEdge>();
   for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
 
   const updatedCoedges: BrepCoedge[] = [...brep.coedges];
   const faceReports: PeriodicFaceReport[] = [];
+
+  // Pass 1: Plan per-coedge normalizations and collect unified split parameters per 3D edge.
+  const splitCoedgeInfo = new Map<
+    string,
+    { readonly unwrappedCurve: Curve; readonly periodicity: SurfacePeriodicityInfo }
+  >();
+  const edgeRawSplits = new Map<string, number[]>();
 
   let periodicFaceCount = 0;
   let singularFaceCount = 0;
@@ -1066,11 +1464,25 @@ export function normalizeBrepPeriodicSeams(
           if (idx === undefined) continue;
           const co = updatedCoedges[idx];
           if (!co.pcurve) continue;
-          const norm = seamNormNormalizePcurveCurve(co.pcurve, info, surf, edgeById.get(co.edge));
-          faceCrossings += norm.crossingCount;
-          if (norm.changed) {
-            updatedCoedges[idx] = { ...co, pcurve: norm.curve };
+          const edge = edgeById.get(co.edge);
+          const plan = seamNormPlanPcurveNormalization(co.pcurve, info, surf, edge);
+          faceCrossings += plan.crossingCount;
+          if (plan.kind === 'shift') {
+            updatedCoedges[idx] = { ...co, pcurve: plan.curve };
             faceNormalized++;
+          } else if (plan.kind === 'split' && edge) {
+            const [pt0, pt1] = curveDomain(plan.curve);
+            const [et0, et1] = curveDomain(edge.curve);
+            if (Math.abs(pt0 - et0) <= 1e-9 && Math.abs(pt1 - et1) <= 1e-9) {
+              splitCoedgeInfo.set(co.id, { unwrappedCurve: plan.curve, periodicity: info });
+              const list = edgeRawSplits.get(co.edge);
+              if (list) {
+                for (let si = 0; si < plan.splitParams.length; si++) list.push(plan.splitParams[si]);
+              } else {
+                edgeRawSplits.set(co.edge, [...plan.splitParams]);
+              }
+              faceNormalized++;
+            }
           }
         }
       }
@@ -1119,8 +1531,211 @@ export function normalizeBrepPeriodicSeams(
     });
   }
 
-  const outBrep: Brep =
-    totalNormalizedPcurves > 0 ? { ...brep, coedges: updatedCoedges } : brep;
+  // Pass 2: Apply unified synchronized 3D edge + coedge + loop splits when any seam-crossing
+  // pcurve spans multiple periodic tiles, preserving ALL branches and exact NURBS degree/weights.
+  let outBrep: Brep;
+  if (edgeRawSplits.size === 0) {
+    outBrep = totalNormalizedPcurves > 0 ? { ...brep, coedges: updatedCoedges } : brep;
+  } else {
+    const usedVertexIds = new Set<string>(brep.vertices.map((v) => v.id));
+    const usedEdgeIds = new Set<string>(brep.edges.map((e) => e.id));
+    const usedCoedgeIds = new Set<string>(brep.coedges.map((c) => c.id));
+    const usedCurveIds = new Set<string>();
+    for (let i = 0; i < brep.edges.length; i++) usedCurveIds.add(brep.edges[i].curve.id);
+    for (let i = 0; i < brep.coedges.length; i++) {
+      const pc = brep.coedges[i].pcurve;
+      if (pc) usedCurveIds.add(pc.id);
+    }
+
+    const newVertices: BrepVertex[] = [...brep.vertices];
+    const newEdges: BrepEdge[] = [];
+    const splitEdgeSubs = new Map<
+      string,
+      { readonly tSplits: readonly number[]; readonly subEdgeIds: readonly string[] }
+    >();
+
+    for (let ei = 0; ei < brep.edges.length; ei++) {
+      const edge = brep.edges[ei];
+      const raw = edgeRawSplits.get(edge.id);
+      if (!raw || raw.length === 0) {
+        newEdges.push(edge);
+        continue;
+      }
+      const [et0, et1] = curveDomain(edge.curve);
+      const dedupTol = 1e-9 * Math.max(1, et1 - et0);
+      raw.sort((a, b) => a - b);
+      const tSplits: number[] = [];
+      for (let i = 0; i < raw.length; i++) {
+        const ts = raw[i];
+        if (ts <= et0 + dedupTol || ts >= et1 - dedupTol) continue;
+        if (tSplits.length === 0 || ts - tSplits[tSplits.length - 1] > dedupTol) {
+          tSplits.push(ts);
+        }
+      }
+      if (tSplits.length === 0) {
+        newEdges.push(edge);
+        continue;
+      }
+
+      const subCurves = seamNormSplitRationalCurveAtParams(
+        edge.curve,
+        tSplits,
+        `${edge.curve.id}__seam`,
+        usedCurveIds,
+        false,
+      );
+
+      // Create exact interior seam vertices along the 3D edge curve.
+      const chainVerts: string[] = [edge.vertices[0]];
+      for (let si = 0; si < tSplits.length; si++) {
+        const pt = evaluateCurve(edge.curve, tSplits[si]);
+        const vid = seamNormMakeUniqueId(`${edge.id}__seam_v${si}`, usedVertexIds);
+        newVertices.push({ id: vid, point: pt, tolerance: edge.tolerance });
+        chainVerts.push(vid);
+      }
+      chainVerts.push(edge.vertices[1]);
+
+      const subEdgeIds: string[] = [];
+      for (let k = 0; k < subCurves.length; k++) {
+        const subEdgeId = seamNormMakeUniqueId(`${edge.id}__seam_e${k}`, usedEdgeIds);
+        subEdgeIds.push(subEdgeId);
+        newEdges.push({
+          ...edge,
+          id: subEdgeId,
+          curve: subCurves[k],
+          vertices: [chainVerts[k], chainVerts[k + 1]],
+        });
+      }
+      splitEdgeSubs.set(edge.id, { tSplits, subEdgeIds });
+    }
+
+    // Split every coedge (including twins on adjacent faces) that references a split edge.
+    // Sub-coedges are indexed by `k = 0..subEdgeIds.length-1` matching ascending `t` order.
+    const coedgeSplitAscIds = new Map<string, readonly string[]>();
+    const coedgeSplitLoopOrderIds = new Map<string, readonly string[]>();
+    const mutableCoedgeById = new Map<
+      string,
+      {
+        id: string;
+        edge: string;
+        sense: 'forward' | 'reversed';
+        loop: string;
+        next: string;
+        prev: string;
+        twin: string | null;
+        pcurve: Curve | null;
+      }
+    >();
+    const orderedCoedgeIds: string[] = [];
+
+    for (let ci = 0; ci < updatedCoedges.length; ci++) {
+      const co = updatedCoedges[ci];
+      const splitInfo = splitEdgeSubs.get(co.edge);
+      if (!splitInfo) {
+        mutableCoedgeById.set(co.id, { ...co });
+        orderedCoedgeIds.push(co.id);
+        continue;
+      }
+
+      const { tSplits, subEdgeIds } = splitInfo;
+      const periodicInfo = splitCoedgeInfo.get(co.id);
+      let subPcurves: (Curve | null)[] = new Array<Curve | null>(subEdgeIds.length).fill(null);
+
+      if (periodicInfo) {
+        const rawPieces = seamNormSplitRationalCurveAtParams(
+          periodicInfo.unwrappedCurve,
+          tSplits,
+          `${periodicInfo.unwrappedCurve.id}__seam`,
+          usedCurveIds,
+          true,
+        );
+        subPcurves = rawPieces.map((piece) => seamNormShiftSubBranchIntoDomain(piece, periodicInfo.periodicity));
+      } else if (co.pcurve) {
+        const [pt0, pt1] = curveDomain(co.pcurve);
+        const validSplits = tSplits.filter((ts) => ts > pt0 + 1e-12 && ts < pt1 - 1e-12);
+        if (validSplits.length === tSplits.length) {
+          subPcurves = seamNormSplitRationalCurveAtParams(
+            co.pcurve,
+            tSplits,
+            `${co.pcurve.id}__seam`,
+            usedCurveIds,
+            true,
+          );
+        }
+      }
+
+      const ascIds: string[] = [];
+      for (let k = 0; k < subEdgeIds.length; k++) {
+        const subCoId = seamNormMakeUniqueId(`${co.id}__seam_c${k}`, usedCoedgeIds);
+        ascIds.push(subCoId);
+        mutableCoedgeById.set(subCoId, {
+          id: subCoId,
+          edge: subEdgeIds[k],
+          sense: co.sense,
+          loop: co.loop,
+          next: subCoId,
+          prev: subCoId,
+          twin: null,
+          pcurve: subPcurves[k],
+        });
+      }
+      coedgeSplitAscIds.set(co.id, ascIds);
+      const loopOrder = co.sense === 'forward' ? ascIds : [...ascIds].reverse();
+      coedgeSplitLoopOrderIds.set(co.id, loopOrder);
+      for (let k = 0; k < loopOrder.length; k++) orderedCoedgeIds.push(loopOrder[k]);
+    }
+
+    // Wire synchronized twin pointers between matching sub-edge indices `k`.
+    for (const [origCoId, ascIds] of coedgeSplitAscIds) {
+      const origCo = coedgeById.get(origCoId);
+      if (!origCo?.twin) continue;
+      const twinAscIds = coedgeSplitAscIds.get(origCo.twin);
+      if (!twinAscIds || twinAscIds.length !== ascIds.length) continue;
+      for (let k = 0; k < ascIds.length; k++) {
+        const subA = mutableCoedgeById.get(ascIds[k]);
+        const subB = mutableCoedgeById.get(twinAscIds[k]);
+        if (subA && subB) {
+          subA.twin = subB.id;
+          subB.twin = subA.id;
+        }
+      }
+    }
+
+    // Expand split coedges in every affected loop and rebuild exact `next`/`prev` pointers.
+    const newLoops: BrepLoop[] = brep.loops.map((loop) => {
+      let loopChanged = false;
+      const expanded: string[] = [];
+      for (let i = 0; i < loop.coedges.length; i++) {
+        const cid = loop.coedges[i];
+        const rep = coedgeSplitLoopOrderIds.get(cid);
+        if (rep) {
+          loopChanged = true;
+          for (let k = 0; k < rep.length; k++) expanded.push(rep[k]);
+        } else {
+          expanded.push(cid);
+        }
+      }
+      if (!loopChanged) return loop;
+      const n = expanded.length;
+      for (let i = 0; i < n; i++) {
+        const rec = mutableCoedgeById.get(expanded[i]);
+        if (rec) {
+          rec.next = expanded[(i + 1) % n];
+          rec.prev = expanded[(i - 1 + n) % n];
+        }
+      }
+      return { ...loop, coedges: expanded };
+    });
+
+    const finalCoedges: BrepCoedge[] = orderedCoedgeIds.map((cid) => mutableCoedgeById.get(cid)!);
+    outBrep = {
+      ...brep,
+      vertices: newVertices,
+      edges: newEdges,
+      coedges: finalCoedges,
+      loops: newLoops,
+    };
+  }
 
   const strictCheck = checkBrep(outBrep, { strict: options.strictCheck ?? true });
 
