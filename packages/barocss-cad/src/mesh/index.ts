@@ -13,8 +13,11 @@ export { voxelInsideFlags, voxelDepth, marchingTetrahedra, voxelNode, VOXEL_CORN
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh-repair.js';
 export {
   convertMeshToCad,
+  meshConvert,
+  mesh,
   type MeshToCadInput, type ConvertMeshToCadOptions, type RecognizedPrimitiveKind,
-  type RecognizedFaceReport, type MeshToCadReport, type MeshToCadResult,
+  type RecognizedFaceReport, type UnrecognizedMeshCluster, type MeshToCadReport, type MeshToCadResult,
+  type MeshConvertReport,
 } from './mesh-to-cad.js';
 export {
   fitCurvesToMeshSection,

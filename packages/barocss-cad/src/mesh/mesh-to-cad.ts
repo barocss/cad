@@ -4,6 +4,7 @@
 // stitches periodic-split watertight NURBS topology passing `checkBrep(..., { strict: true })`.
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateCurve, curveDomain } from '../core/math.js';
+import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import {
   analyticCone, analyticCylinder, analyticPlane, analyticSphere,
@@ -14,9 +15,12 @@ import {
   BrepError, buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre,
   type Brep, type BrepFaceInput, type BrepLoopInput,
 } from '../brep/brep-core.js';
+import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { brepSignedVolumeFast, brepSurfaceArea } from '../brep/solid-mass.js';
 import { facetVectorArea, boundsOf } from './facet-patch.js';
 import { meshBrepError } from './mesh-brep.js';
 import { extractMeshTriangles } from './mesh-input-internal.js';
+import { selfIntersections } from './mesh-repair.js';
 
 export type MeshToCadInput =
   | Uint8Array
@@ -39,6 +43,8 @@ export interface ConvertMeshToCadOptions {
   readonly keepUnrecognizedFacets?: boolean;
   /** Minimum triangle count required to promote a curved patch to cylinder/cone/sphere. Default: `6`. */
   readonly minCurvedTriangles?: number;
+  /** Run triangle-triangle self-intersection preflight validation before conversion. Default: `true`. */
+  readonly checkSelfIntersections?: boolean;
 }
 
 export type RecognizedPrimitiveKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'facets';
@@ -51,6 +57,16 @@ export interface RecognizedFaceReport {
   readonly maxVertexErrorMM: number;
   readonly rmsVertexErrorMM: number;
   readonly analytic?: AnalyticSurfaceDescriptor;
+}
+
+/** Explicit report entry for a triangle cluster that could not be fitted to an analytic surface. */
+export interface UnrecognizedMeshCluster {
+  readonly clusterId: number;
+  readonly faceId: string;
+  readonly faceName: string;
+  readonly triangleCount: number;
+  readonly areaMm2: number;
+  readonly reason: string;
 }
 
 export interface MeshToCadReport {
@@ -68,6 +84,17 @@ export interface MeshToCadReport {
     readonly facets: number;
   };
   readonly maxVertexErrorMM: number;
+  readonly maxFitResidualMm: number;
+  readonly rmsFitResidualMm: number;
+  readonly volumeMeshMm3: number;
+  readonly volumeBrepMm3: number;
+  readonly volumeRelError: number;
+  readonly areaMeshMm2: number;
+  readonly areaBrepMm2: number;
+  readonly areaRelError: number;
+  readonly unrecognizedClusters: readonly UnrecognizedMeshCluster[];
+  readonly unrecognizedTriangleCount: number;
+  readonly warnings: readonly string[];
   readonly watertight: boolean;
   readonly strictValid: boolean;
   readonly stepReady: boolean;
@@ -77,6 +104,32 @@ export interface MeshToCadReport {
 export interface MeshToCadResult {
   readonly brep: Brep;
   readonly report: MeshToCadReport;
+}
+
+/** Structured non-throwing result returned by `meshConvert` / `mesh.convert` (#3608). */
+export interface MeshConvertReport {
+  readonly ok: boolean;
+  readonly body: Brep | null;
+  readonly brep: Brep | null;
+  readonly report: MeshToCadReport | null;
+  readonly recognizedFaces: {
+    readonly plane: number;
+    readonly cylinder: number;
+    readonly sphere: number;
+    readonly cone: number;
+  };
+  readonly unrecognizedClusters: readonly UnrecognizedMeshCluster[];
+  readonly unrecognizedTriangleCount: number;
+  readonly volumeMeshMm3: number;
+  readonly volumeBrepMm3: number;
+  readonly volumeRelError: number;
+  readonly areaMeshMm2: number;
+  readonly areaBrepMm2: number;
+  readonly areaRelError: number;
+  readonly maxFitResidualMm: number;
+  readonly rmsFitResidualMm: number;
+  readonly warnings: readonly string[];
+  readonly diagnostic: KernelDiagnostic | null;
 }
 
 interface PlaneModel {
@@ -125,6 +178,8 @@ interface TriMesh {
   readonly triCount: number;
   readonly scaleMM: number;
   readonly extentMM: number;
+  readonly volumeMM3: number;
+  readonly areaMM2: number;
 }
 
 interface RegionInfo {
@@ -148,28 +203,57 @@ function extractInputSoup(input: MeshToCadInput): { positions: Float64Array; ind
   return extractMeshTriangles(input, 'convertMeshToCad', { tessellateAnalytic: false });
 }
 
-/** Weld coincident vertices, remove degenerate triangles, and orient closed shells consistently outward. */
+/** Weld coincident vertices, remove degenerate triangles, validate watertightness & self-intersections, and orient closed shells consistently outward. */
 function preprocessMesh(
   rawPos: Float64Array,
   rawIdx: Uint32Array | null,
   weldOpt?: number,
+  checkSelfIntersections = true,
 ): TriMesh[] {
   const nRawVerts = rawPos.length / 3;
-  if (!Number.isInteger(nRawVerts) || nRawVerts < 3) throw meshBrepError('convertMeshToCad: mesh requires at least 3 vertices');
+  if (!Number.isInteger(nRawVerts) || nRawVerts < 3) {
+    throw meshBrepError('convertMeshToCad: mesh requires at least 3 vertices', {
+      diagnosticCode: 'DEGENERATE_MESH',
+      measured: Number.isInteger(nRawVerts) ? nRawVerts : 0,
+      limit: 3,
+      unit: 'count',
+      recoveryHint: 'Provide a closed triangle mesh with at least 4 non-degenerate triangles.',
+    });
+  }
   const triSource = rawIdx ?? Uint32Array.from({ length: nRawVerts }, (_, i) => i);
-  if (triSource.length % 3 !== 0 || triSource.length < 12) throw meshBrepError('convertMeshToCad: closed mesh requires at least 4 triangles');
+  if (triSource.length % 3 !== 0 || triSource.length < 12) {
+    throw meshBrepError('convertMeshToCad: closed mesh requires at least 4 triangles', {
+      diagnosticCode: 'DEGENERATE_MESH',
+      measured: Math.floor(triSource.length / 3),
+      limit: 4,
+      unit: 'count',
+      recoveryHint: 'Provide a closed manifold triangle mesh with at least 4 triangles.',
+    });
+  }
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < rawPos.length; i += 3) {
     const x = rawPos[i], y = rawPos[i + 1], z = rawPos[i + 2];
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) throw meshBrepError('convertMeshToCad: mesh contains non-finite coordinates');
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw meshBrepError('convertMeshToCad: mesh contains non-finite coordinates', {
+        diagnosticCode: 'DEGENERATE_MESH',
+        recoveryHint: 'Remove NaN or Infinity vertex coordinates before converting the mesh.',
+      });
+    }
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
   }
   const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-  if (!(diag > 1e-9)) throw meshBrepError('convertMeshToCad: degenerate zero-size mesh');
+  if (!(diag > 1e-9)) {
+    throw meshBrepError('convertMeshToCad: degenerate zero-size mesh', {
+      diagnosticCode: 'DEGENERATE_MESH',
+      measured: diag,
+      unit: 'mm',
+      recoveryHint: 'Provide a non-degenerate mesh with positive bounding volume.',
+    });
+  }
 
   // Spatial-hash welding using Float32-safe tolerance (auto ~ 1e-6 * diag)
   const weldTol = weldOpt ?? Math.min(1e-4, Math.max(1e-7, 2e-6 * diag));
@@ -224,27 +308,91 @@ function preprocessMesh(
     cleanTris.push(a, b, c);
   }
   const nTris = cleanTris.length / 3;
-  if (nTris < 4) throw meshBrepError('convertMeshToCad: mesh has fewer than 4 non-degenerate triangles');
+  if (nTris < 4) {
+    throw meshBrepError('convertMeshToCad: mesh has fewer than 4 non-degenerate triangles', {
+      diagnosticCode: 'DEGENERATE_MESH',
+      measured: nTris,
+      limit: 4,
+      unit: 'count',
+      recoveryHint: 'Provide a closed mesh with at least 4 non-degenerate triangles.',
+    });
+  }
 
   // Build undirected edge adjacency to split connected manifold shell components & enforce consistent winding
   const triEdgeOpp = new Map<string, number[]>();
+  const triEdgeVerts = new Map<string, readonly [number, number]>();
   const uKey = (u: number, v: number) => u < v ? `${u}:${v}` : `${v}:${u}`;
   for (let t = 0; t < nTris; t++) {
     const a = cleanTris[3 * t], b = cleanTris[3 * t + 1], c = cleanTris[3 * t + 2];
     for (const [u, v] of [[a, b], [b, c], [c, a]]) {
       const k = uKey(u, v);
       const arr = triEdgeOpp.get(k);
-      if (arr) arr.push(t); else triEdgeOpp.set(k, [t]);
+      if (arr) {
+        arr.push(t);
+      } else {
+        triEdgeOpp.set(k, [t]);
+        triEdgeVerts.set(k, u < v ? [u, v] : [v, u]);
+      }
     }
   }
-  for (const [, ts] of triEdgeOpp) {
-    if (ts.length !== 2) {
-      throw meshBrepError(
-        ts.length < 2
-          ? 'convertMeshToCad: open boundary edge found (closed watertight triangle mesh required)'
-          : 'convertMeshToCad: non-manifold edge shared by more than two triangles',
-      );
+  let openEdgeCount = 0;
+  let nonManifoldEdgeCount = 0;
+  const openEdgeLocations: Point[] = [];
+  const nonManifoldLocations: Point[] = [];
+  const edgeMid = (u: number, v: number): Point => [
+    0.5 * (uniqPos[3 * u] + uniqPos[3 * v]),
+    0.5 * (uniqPos[3 * u + 1] + uniqPos[3 * v + 1]),
+    0.5 * (uniqPos[3 * u + 2] + uniqPos[3 * v + 2]),
+  ];
+  for (const [k, ts] of triEdgeOpp) {
+    if (ts.length < 2) {
+      openEdgeCount++;
+      if (openEdgeLocations.length < 16) {
+        const [u, v] = triEdgeVerts.get(k)!;
+        openEdgeLocations.push(edgeMid(u, v));
+      }
+    } else if (ts.length > 2) {
+      nonManifoldEdgeCount++;
+      if (nonManifoldLocations.length < 16) {
+        const [u, v] = triEdgeVerts.get(k)!;
+        nonManifoldLocations.push(edgeMid(u, v));
+      }
     }
+  }
+  if (openEdgeCount > 0) {
+    throw meshBrepError(
+      `convertMeshToCad: open boundary edge found (${openEdgeCount} open boundary edge(s); closed watertight triangle mesh required)`,
+      {
+        diagnosticCode: 'OPEN_MESH_BOUNDARY',
+        measured: openEdgeCount,
+        limit: 0,
+        unit: 'count',
+        location: openEdgeLocations[0],
+        recoveryHint: 'Close or repair all open boundary holes with repairMesh() before converting to an analytic B-Rep solid.',
+        context: {
+          openEdgeCount,
+          nonManifoldEdgeCount,
+          sampleLocations: openEdgeLocations,
+        },
+      },
+    );
+  }
+  if (nonManifoldEdgeCount > 0) {
+    throw meshBrepError(
+      `convertMeshToCad: non-manifold edge shared by more than two triangles (${nonManifoldEdgeCount} non-manifold edge(s))`,
+      {
+        diagnosticCode: 'NON_MANIFOLD_MESH',
+        measured: nonManifoldEdgeCount,
+        limit: 0,
+        unit: 'count',
+        location: nonManifoldLocations[0],
+        recoveryHint: 'Remove internal fins or non-manifold shared edges with repairMesh() before converting to an analytic B-Rep solid.',
+        context: {
+          nonManifoldEdgeCount,
+          sampleLocations: nonManifoldLocations,
+        },
+      },
+    );
   }
 
   // BFS connected components + winding orientation unification
@@ -270,7 +418,11 @@ function preprocessMesh(
         const nb = pair[0] === t ? pair[1] : pair[0];
         if (compOf[nb] >= 0) {
           if (halfDir(nb, u, v) === halfDir(t, u, v)) {
-            throw meshBrepError('convertMeshToCad: non-orientable mesh winding (Möbius / inverted adjacent edges)');
+            throw meshBrepError('convertMeshToCad: non-orientable mesh winding (inverted adjacent half-edges)', {
+              diagnosticCode: 'NON_ORIENTABLE_MESH',
+              location: edgeMid(u, v),
+              recoveryHint: 'Fix non-orientable or inverted triangle winding with repairMesh() before conversion.',
+            });
           }
           continue;
         }
@@ -288,7 +440,7 @@ function preprocessMesh(
     compList.push(members);
   }
 
-  // Build compacted TriMesh per component with outward signed volume
+  // Build compacted TriMesh per component with outward signed volume, surface area, and self-intersection preflight
   return compList.map(members => {
     const used = new Map<number, number>();
     const pos: number[] = [];
@@ -309,6 +461,7 @@ function preprocessMesh(
       tris[3 * i + 2] = vIdx(cleanTris[3 * t + 2]);
     }
     let vol6 = 0;
+    let areaSum = 0;
     let cMinX = Infinity, cMinY = Infinity, cMinZ = Infinity, cMaxX = -Infinity, cMaxY = -Infinity, cMaxZ = -Infinity;
     for (let i = 0; i < pos.length; i += 3) {
       if (pos[i] < cMinX) cMinX = pos[i]; if (pos[i] > cMaxX) cMaxX = pos[i];
@@ -321,6 +474,20 @@ function preprocessMesh(
       const bx = pos[b], by = pos[b + 1], bz = pos[b + 2];
       const cx = pos[c], cy = pos[c + 1], cz = pos[c + 2];
       vol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = cx - ax, vy = cy - ay, vz = cz - az;
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      areaSum += 0.5 * Math.hypot(nx, ny, nz);
+    }
+    const cDiag = Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+    const absVol = Math.abs(vol6) / 6;
+    if (!(absVol > 1e-12 * Math.max(1, cDiag * cDiag * cDiag))) {
+      throw meshBrepError('convertMeshToCad: closed shell encloses zero volume', {
+        diagnosticCode: 'DEGENERATE_MESH',
+        measured: absVol,
+        unit: 'mm',
+        recoveryHint: 'Provide a watertight shell with non-zero enclosed volume.',
+      });
     }
     if (vol6 < 0) {
       for (let i = 0; i < tris.length; i += 3) {
@@ -329,15 +496,37 @@ function preprocessMesh(
         tris[i + 2] = tmp;
       }
     }
-    const cDiag = Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+    const posArr = Float64Array.from(pos);
+    if (checkSelfIntersections) {
+      const si = selfIntersections(posArr, tris);
+      if (si.count > 0) {
+        throw meshBrepError(
+          `convertMeshToCad: self-intersecting triangle mesh detected (${si.count} intersecting triangle pair(s))`,
+          {
+            diagnosticCode: 'SELF_INTERSECTING_MESH',
+            measured: si.count,
+            limit: 0,
+            unit: 'count',
+            ...(si.at[0] ? { location: si.at[0] } : {}),
+            recoveryHint: 'Resolve or remesh self-intersecting triangles before converting to an analytic B-Rep solid.',
+            context: {
+              intersectionPairCount: si.count,
+              sampleLocations: si.at.slice(0, 16),
+            },
+          },
+        );
+      }
+    }
     const cExtent = Math.max(1e-3, cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
     return {
-      positions: Float64Array.from(pos),
+      positions: posArr,
       vertexCount: pos.length / 3,
       tris,
       triCount: members.length,
       scaleMM: Math.max(1e-3, cDiag),
       extentMM: cExtent,
+      volumeMM3: absVol,
+      areaMM2: areaSum,
     };
   });
 }
@@ -2574,21 +2763,30 @@ export function convertMeshToCad(
   const smoothAngleDeg = options.smoothAngleDeg ?? 42;
   const minCurvedTriangles = options.minCurvedTriangles ?? 6;
   const keepUnrecognizedFacets = options.keepUnrecognizedFacets ?? true;
+  const checkSelfIntersections = options.checkSelfIntersections ?? true;
 
   const { positions: rawPos, indices: rawIdx } = extractInputSoup(input);
-  const components = preprocessMesh(rawPos, rawIdx, options.weldToleranceMM);
+  const components = preprocessMesh(rawPos, rawIdx, options.weldToleranceMM, checkSelfIntersections);
 
   const builtBreps: Brep[] = [];
   const allFaceReports: RecognizedFaceReport[] = [];
+  const unrecognizedClusters: UnrecognizedMeshCluster[] = [];
+  const warnings: string[] = [];
   let totalWeldedVerts = 0;
+  let volumeMeshMm3 = 0;
+  let areaMeshMm2 = 0;
 
   for (let c = 0; c < components.length; c++) {
     const mesh = components[c];
     totalWeldedVerts += mesh.vertexCount;
+    volumeMeshMm3 += mesh.volumeMM3;
+    areaMeshMm2 += mesh.areaMM2;
     const geom = buildTriGeom(mesh);
     const residualTol = options.residualToleranceMM ?? Math.max(0.008, 3e-4 * mesh.extentMM);
     const regions = segmentAndFitMesh(mesh, geom, planarAngleDeg, smoothAngleDeg, residualTol, minCurvedTriangles);
     const compId = components.length > 1 ? `${id}_p${c}` : id;
+    let activeRegions: readonly RegionInfo[] = regions;
+    let usedExplodedFallback = false;
 
     let built: { brep: Brep; faceReports: RecognizedFaceReport[] };
     try {
@@ -2624,7 +2822,9 @@ export function convertMeshToCad(
             const rChk = checkBrep(retried.brep, { strict: true });
             if (rChk.valid) {
               built = retried;
+              activeRegions = demoted;
               chk = rChk;
+              warnings.push(`Demoted ${badRegionIds.size} thin/ill-conditioned curved region(s) to FacetPatch to maintain strict B-Rep validity.`);
             }
           } catch {
             // Fall through to exploded-facet fallback below.
@@ -2637,10 +2837,17 @@ export function convertMeshToCad(
         ));
         try {
           const fallback = buildComponentBrep(compId, mesh, geom, explodedRegions, residualTol, true);
-          if (checkBrep(fallback.brep, { strict: true }).valid) built = fallback;
-          else built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+          if (checkBrep(fallback.brep, { strict: true }).valid) {
+            built = fallback;
+            activeRegions = explodedRegions;
+            usedExplodedFallback = true;
+          } else {
+            built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+            usedExplodedFallback = true;
+          }
         } catch {
           built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
+          usedExplodedFallback = true;
         }
       }
     } catch {
@@ -2650,28 +2857,84 @@ export function convertMeshToCad(
         built = buildComponentBrep(compId, mesh, geom, regions, residualTol, true);
         if (!checkBrep(built.brep, { strict: true }).valid) {
           built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+          activeRegions = allFacets;
         }
       } catch {
         built = buildComponentBrep(compId, mesh, geom, allFacets, residualTol, true);
+        activeRegions = allFacets;
       }
+      usedExplodedFallback = true;
+    }
+
+    // Explicitly record every unrecognized cluster (never silently pretend freeform facets are analytic).
+    const faceReportByName = new Map(built.faceReports.map(fr => [fr.name, fr]));
+    for (const r of activeRegions) {
+      if (r.model.kind !== 'facets') continue;
+      let regArea = 0;
+      for (const t of r.tris) regArea += geom.areas[t];
+      const fname = `facets${r.id}`;
+      const matched = faceReportByName.get(fname);
+      unrecognizedClusters.push({
+        clusterId: r.id,
+        faceId: matched?.faceId ?? `${compId}_unrecognized_${r.id}`,
+        faceName: matched?.name ?? fname,
+        triangleCount: r.tris.length,
+        areaMm2: +regArea.toFixed(6),
+        reason: usedExplodedFallback
+          ? 'Unrecognized non-analytic cluster fell back to triangulated planar faces for strict manifold closure.'
+          : 'Surface cluster did not match plane, cylinder, cone, or sphere within residual tolerance; preserved as FacetPatch.',
+      });
+    }
+    if (usedExplodedFallback) {
+      warnings.push(`Component ${compId}: unrecognized non-analytic region(s) required triangulated fallback to preserve strict manifold validity.`);
     }
 
     builtBreps.push(built.brep);
     allFaceReports.push(...built.faceReports);
   }
 
-  const brep = combineBreps(id, builtBreps);
+  const combinedBrep = combineBreps(id, builtBreps);
+  const brep = attachOperationLineage(combinedBrep, [], id, 'convert-mesh-to-cad');
   const reportCheck = checkBrep(brep, { strict: true });
   if (!reportCheck.valid) {
-    throw new BrepError('GEOMETRY', `convertMeshToCad: reconstructed B-rep failed strict validation: ${reportCheck.issues[0]}`);
+    throw new BrepError(
+      'GEOMETRY',
+      `convertMeshToCad: reconstructed B-rep failed strict validation: ${reportCheck.issues[0]}`,
+      undefined,
+      undefined,
+      {
+        diagnosticCode: 'RECONSTRUCTION_INVALID',
+        recoveryHint: 'Inspect input mesh quality or relax residualToleranceMM before re-running mesh conversion.',
+        context: { issues: reportCheck.issues.slice(0, 8) },
+      },
+    );
   }
 
   const counts = { plane: 0, cylinder: 0, cone: 0, sphere: 0, facets: 0 };
   let maxErr = 0;
+  let weightedSqErrSum = 0;
+  let analyticTriWeightSum = 0;
   for (const fr of allFaceReports) {
     counts[fr.kind]++;
-    if (fr.maxVertexErrorMM > maxErr) maxErr = fr.maxVertexErrorMM;
+    if (fr.kind !== 'facets') {
+      if (fr.maxVertexErrorMM > maxErr) maxErr = fr.maxVertexErrorMM;
+      const w = Math.max(1, fr.triangleCount);
+      weightedSqErrSum += fr.rmsVertexErrorMM * fr.rmsVertexErrorMM * w;
+      analyticTriWeightSum += w;
+    }
   }
+  const rmsFitResidualMm = analyticTriWeightSum > 0 ? Math.sqrt(weightedSqErrSum / analyticTriWeightSum) : 0;
+  const unrecognizedTriangleCount = unrecognizedClusters.reduce((s, cl) => s + cl.triangleCount, 0);
+  if (unrecognizedTriangleCount > 0) {
+    warnings.push(
+      `Recognized ${allFaceReports.length - counts.facets} analytic face(s), but ${unrecognizedClusters.length} cluster(s) (${unrecognizedTriangleCount} triangle(s)) did not fit plane/cylinder/cone/sphere.`,
+    );
+  }
+
+  const volumeBrepMm3 = brepSignedVolumeFast(brep);
+  const areaBrepMm2 = brepSurfaceArea(brep);
+  const volumeRelError = Math.abs(volumeBrepMm3 - volumeMeshMm3) / Math.max(Math.abs(volumeMeshMm3), 1e-12);
+  const areaRelError = Math.abs(areaBrepMm2 - areaMeshMm2) / Math.max(Math.abs(areaMeshMm2), 1e-12);
 
   const analyticFaces = allFaceReports.length - counts.facets;
   return {
@@ -2685,6 +2948,17 @@ export function convertMeshToCad(
       facetFaces: counts.facets,
       primitives: counts,
       maxVertexErrorMM: maxErr,
+      maxFitResidualMm: maxErr,
+      rmsFitResidualMm,
+      volumeMeshMm3,
+      volumeBrepMm3,
+      volumeRelError,
+      areaMeshMm2,
+      areaBrepMm2,
+      areaRelError,
+      unrecognizedClusters,
+      unrecognizedTriangleCount,
+      warnings,
       watertight: brep.shells.every(s => s.closed),
       strictValid: reportCheck.valid,
       stepReady: reportCheck.valid,
@@ -2692,3 +2966,72 @@ export function convertMeshToCad(
     },
   };
 }
+
+/**
+ * Non-throwing structured `mesh.convert` entry point (#3608):
+ * Validates watertightness/self-intersections, fits analytic surfaces (plane, cylinder, sphere, cone),
+ * explicitly reports any unrecognized regions and mesh-vs-B-Rep volume/area accuracy, and returns a
+ * structured `KernelDiagnostic` on refusal without throwing.
+ */
+export function meshConvert(
+  input: MeshToCadInput,
+  options: ConvertMeshToCadOptions = {},
+): MeshConvertReport {
+  try {
+    const res = convertMeshToCad(input, options);
+    const rep = res.report;
+    return {
+      ok: true,
+      body: res.brep,
+      brep: res.brep,
+      report: rep,
+      recognizedFaces: {
+        plane: rep.primitives.plane,
+        cylinder: rep.primitives.cylinder,
+        sphere: rep.primitives.sphere,
+        cone: rep.primitives.cone,
+      },
+      unrecognizedClusters: rep.unrecognizedClusters,
+      unrecognizedTriangleCount: rep.unrecognizedTriangleCount,
+      volumeMeshMm3: rep.volumeMeshMm3,
+      volumeBrepMm3: rep.volumeBrepMm3,
+      volumeRelError: rep.volumeRelError,
+      areaMeshMm2: rep.areaMeshMm2,
+      areaBrepMm2: rep.areaBrepMm2,
+      areaRelError: rep.areaRelError,
+      maxFitResidualMm: rep.maxFitResidualMm,
+      rmsFitResidualMm: rep.rmsFitResidualMm,
+      warnings: rep.warnings,
+      diagnostic: null,
+    };
+  } catch (err) {
+    const diag: KernelDiagnostic = kernelDiagnosticOf(err) ?? {
+      diagnosticCode: 'MESH_CONVERT_FAILED',
+      recoveryHint: err instanceof Error ? err.message : String(err),
+    };
+    return {
+      ok: false,
+      body: null,
+      brep: null,
+      report: null,
+      recognizedFaces: { plane: 0, cylinder: 0, sphere: 0, cone: 0 },
+      unrecognizedClusters: [],
+      unrecognizedTriangleCount: 0,
+      volumeMeshMm3: 0,
+      volumeBrepMm3: 0,
+      volumeRelError: 0,
+      areaMeshMm2: 0,
+      areaBrepMm2: 0,
+      areaRelError: 0,
+      maxFitResidualMm: 0,
+      rmsFitResidualMm: 0,
+      warnings: [],
+      diagnostic: diag,
+    };
+  }
+}
+
+/** Namespace entrypoint `mesh.convert(...)` for watertight triangle-mesh → analytic B-Rep conversion (#3608). */
+export const mesh = Object.freeze({
+  convert: meshConvert,
+});

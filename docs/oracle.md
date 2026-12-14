@@ -1,6 +1,6 @@
 # BaroCSS CAD Analytic Oracle Verification
 
-> **Match Rate: 48 / 48 (100.0%)** — 13 operation categories, 0 external binary dependencies, strict B-Rep manifold verified.
+> **Match Rate: 53 / 53 (100.0%)** — 14 operation categories, 0 external binary dependencies, strict B-Rep manifold verified.
 
 Every reference part in this suite is replayed deterministically from source using `@barocss/cad` (and `@barocss/cad-sheet` for sheet-metal parts) and checked against exact closed-form analytical derivations for **volume**, **surface area**, **centroid (COM)**, **axis-aligned bounding box**, and **strict B-Rep topology (`checkBrep({ strict: true })`)**.
 
@@ -40,12 +40,13 @@ pnpm check:oracle -- --json
 | `pattern` | 3 | 3 | 100.0% |
 | `sheet-metal` | 2 | 2 | 100.0% |
 | `carve` | 3 | 3 | 100.0% |
+| `mesh-convert` | 5 | 5 | 100.0% |
 
 ## Tracked Discrepancies
 
-None (48/48 exact closed-form matches). Any future discrepancy must be listed here with an active GitHub issue link — silent exclusions are prohibited by CI.
+None (53/53 exact closed-form matches). Any future discrepancy must be listed here with an active GitHub issue link — silent exclusions are prohibited by CI.
 
-## Full Closed-Form Reference Catalog (48 Parts)
+## Full Closed-Form Reference Catalog (53 Parts)
 
 | # | Part ID | Category | Status | Vol Rel Err | Area Rel Err | COM Err (mm) | Formula / Derivation Source |
 | ---: | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -97,6 +98,11 @@ None (48/48 exact closed-form matches). Any future discrepancy must be listed he
 | 46 | `carve-2view-steinmetz` | `carve` | PASS | `4.43e-15` | `8.25e-9` | `8.27e-15` | V = (16/3)*r^3; A = 16*r^2; C = [0,0,0] _(Closed-form Steinmetz solid via 2-view silhouette intersection)_ |
 | 47 | `carve-3view-rect-block` | `carve` | PASS | `0` | `0` | `9.42e-16` | V = 40*30*20 = 24000; A = 2*(1200+800+600) = 5200; C = [0,0,0] _(Exact orthographic 3-view intersection box)_ |
 | 48 | `carve-2view-wedge` | `carve` | PASS | `0` | `0` | `0` | V = (1/2)*30*20*20 = 6000; A = 600 + (50 + sqrt(1300))*20; C = [-5,0,-10/3] _(Exact orthographic triangular wedge intersection)_ |
+| 49 | `mesh-convert-box` | `mesh-convert` | PASS | `0` | `0` | `0` | V = 30*20*10 = 6000; A = 2*(600+300+200) = 2200; C = [15,10,5] _(Watertight triangle mesh reconstructed to exact analytic planes (#3608))_ |
+| 50 | `mesh-convert-cylinder` | `mesh-convert` | PASS | `2.36e-11` | `1.47e-11` | `1.85e-11` | V = pi*10^2*25; A = 2*pi*10^2 + 2*pi*10*25; C = [0,0,12.5] _(Watertight cylinder mesh reconstructed to exact 2-plane + 2-cylinder B-Rep (#3608))_ |
+| 51 | `mesh-convert-sphere` | `mesh-convert` | PASS | `5.65e-15` | `1.26e-15` | `1.10e-15` | V = (4/3)*pi*12^3; A = 4*pi*12^2; C = [0,0,0] _(Watertight sphere mesh reconstructed to exact spherical B-Rep (#3608))_ |
+| 52 | `mesh-convert-box-with-hole` | `mesh-convert` | PASS | `2.49e-12` | `1.99e-12` | `6.63e-13` | V = 40*30*12 - pi*6^2*12; A = 2*(1200+480+360) - 2*pi*36 + 2*pi*6*12; C = [0,0,6] _(Watertight holed-plate mesh reconstructed to exact 6-plane + 2-cylinder B-Rep (#3608))_ |
+| 53 | `mesh-convert-box-plus-cylinder-boss` | `mesh-convert` | PASS | `5.77e-12` | `4.02e-12` | `1.72e-11` | V = 40*30*10 + pi*8^2*15; A = 2*(1200+400+300) + 2*pi*8*15; C = [0,0,cz] _(Watertight box+cylinder union mesh reconstructed to exact 7-plane + 2-cylinder B-Rep (#3608))_ |
 
 ---
 _Generated deterministically by `pnpm check:oracle -- --write-doc` (`scripts/oracle-suite.mjs`)._

@@ -819,14 +819,16 @@ export type {
   ProjectCurveReport,
   ProjectCurveResult,
 } from './features/project-curve.js';
-export { convertMeshToCad } from './mesh/mesh-to-cad.js';
+export { convertMeshToCad, meshConvert, mesh } from './mesh/mesh-to-cad.js';
 export type {
   MeshToCadInput,
   ConvertMeshToCadOptions,
   RecognizedPrimitiveKind,
   RecognizedFaceReport,
+  UnrecognizedMeshCluster,
   MeshToCadReport,
   MeshToCadResult,
+  MeshConvertReport,
 } from './mesh/mesh-to-cad.js';
 export { fitCurvesToMeshSection } from './mesh/mesh-section-fit.js';
 export type {
