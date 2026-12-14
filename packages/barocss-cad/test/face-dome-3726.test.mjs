@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  FaceDomeError,
+  booleanAnalytic,
+  brepFromPrismatic,
+  brepMassProperties,
+  buildFaceDomeSolid,
+  checkBrep,
+  evaluateCadPart,
+  extractPlanarFaceLoop2D,
+  prismaticFromProfile,
+} from '../dist/index.js';
+
+function isInsideLShape2D(x, y, eps = 1e-4) {
+  const inBottomLeg = x >= -eps && x <= 40 + eps && y >= -eps && y <= 10 + eps;
+  const inLeftLeg = x >= -eps && x <= 10 + eps && y >= -eps && y <= 40 + eps;
+  return inBottomLeg || inLeftLeg;
+}
+
+test('face-dome (#3726): non-convex L-shape places apex inside star-kernel with zero escaped vertices, and non-star U-shape refuses with GEOMETRY', () => {
+  // L-shape whose area centroid (13.57, 13.57) lies OUTSIDE the polygon in empty space (x > 10, y > 10)
+  const lBoundary = [
+    [0, 0],
+    [40, 0],
+    [40, 10],
+    [10, 10],
+    [10, 40],
+    [0, 40],
+  ];
+
+  const { brep, faceArea } = buildFaceDomeSolid({
+    id: 'l_dome',
+    boundary2D: lBoundary,
+    height: 5,
+    shape: 'elliptical',
+    direction: 'convex',
+    inset: 1,
+  });
+
+  assert.ok(Math.abs(faceArea - 700) < 1e-6, `expected L-shape area 700, got ${faceArea}`);
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+
+  const vol = brepMassProperties(brep, 1).volume;
+  assert.ok(vol > 0, `expected positive dome volume, got ${vol}`);
+
+  // Apex must sit strictly inside the L-shape star-kernel (0, 10) x (0, 10), never at outside centroid (13.57, 13.57)
+  const apex = brep.vertices.reduce((best, v) => (v.point[2] > best.point[2] ? v : best), brep.vertices[0]);
+  assert.ok(Math.abs(apex.point[2] - 5) < 1e-4, `expected apex z=5, got ${apex.point[2]}`);
+  assert.ok(
+    apex.point[0] > 1 && apex.point[0] < 9 && apex.point[1] > 1 && apex.point[1] < 9,
+    `expected apex strictly inside L-shape star-kernel (1..9, 1..9), got (${apex.point[0]}, ${apex.point[1]})`,
+  );
+
+  // Every single vertex of the dome must stay strictly inside the L-shape footprint (zero self-intersection escape)
+  for (const v of brep.vertices) {
+    assert.ok(
+      isInsideLShape2D(v.point[0], v.point[1]),
+      `vertex (${v.point[0].toFixed(3)}, ${v.point[1].toFixed(3)}, ${v.point[2].toFixed(3)}) escaped outside L-shape`,
+    );
+  }
+
+  // End-to-end evaluateCadPart on an extruded L-prism top face must also succeed strict with interior apex
+  const lPart = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'skL',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: lBoundary.map(p => ({ kind: 'line', start: p })),
+      },
+      { id: 'lprism', kind: 'extrude', sketch: 'skL', height: 20 },
+      {
+        id: 'dmL',
+        kind: 'face-dome',
+        target: 'lprism',
+        face: 'lprism.top',
+        height: 5,
+        shape: 'elliptical',
+        direction: 'convex',
+        inset: 1,
+      },
+    ],
+  });
+  const lOut = lPart.outputs.find(o => o.id === 'dmL');
+  assert.ok(lOut, 'expected dmL output');
+  assert.equal(checkBrep(lOut.brep, { strict: true }).valid, true);
+  const lApex = lOut.brep.vertices.reduce((best, v) => (v.point[2] > best.point[2] ? v : best), lOut.brep.vertices[0]);
+  assert.ok(Math.abs(lApex.point[2] - 25) < 0.05, `expected L-prism dome apex at z=25, got ${lApex.point[2]}`);
+  assert.ok(
+    lApex.point[0] > 1 && lApex.point[0] < 9 && lApex.point[1] > 1 && lApex.point[1] < 9,
+    `expected L-prism dome apex strictly inside star-kernel (1..9, 1..9), got (${lApex.point[0]}, ${lApex.point[1]})`,
+  );
+
+  // Non-star-shaped U-shape (empty star-kernel) must throw structured FaceDomeError('GEOMETRY')
+  const uBoundary = [
+    [0, 0],
+    [40, 0],
+    [40, 30],
+    [30, 30],
+    [30, 10],
+    [10, 10],
+    [10, 30],
+    [0, 30],
+  ];
+  assert.throws(
+    () => buildFaceDomeSolid({
+      id: 'u_dome',
+      boundary2D: uBoundary,
+      height: 5,
+      shape: 'elliptical',
+      direction: 'convex',
+    }),
+    err => err instanceof FaceDomeError && err.refusal === 'GEOMETRY',
+  );
+});
+
+test('face-dome (#3726): 100x10 rectangle uniform inward edge-offset produces 98x8 rim (inset=1), supports inset=3.5 via extractPlanarFaceLoop2D, and rejects inset=6', () => {
+  const rect4 = [
+    [-50, -5],
+    [50, -5],
+    [50, 5],
+    [-50, 5],
+  ];
+
+  // Case A: direct 4-corner 100x10 with inset=1 -> exact 98x8 rim (x in [-49, 49], y in [-4, 4])
+  const { brep } = buildFaceDomeSolid({
+    id: 'rect_100x10',
+    boundary2D: rect4,
+    height: 4,
+    shape: 'elliptical',
+    direction: 'convex',
+    inset: 1,
+  });
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(brep, 1).volume > 0);
+
+  const rimVerts = brep.vertices.filter(v => Math.abs(v.point[2]) < 1e-4);
+  const minX = Math.min(...rimVerts.map(v => v.point[0]));
+  const maxX = Math.max(...rimVerts.map(v => v.point[0]));
+  const minY = Math.min(...rimVerts.map(v => v.point[1]));
+  const maxY = Math.max(...rimVerts.map(v => v.point[1]));
+  assert.ok(Math.abs(minX - -49) < 1e-4 && Math.abs(maxX - 49) < 1e-4, `expected X in [-49, 49] (98 mm), got [${minX}, ${maxX}]`);
+  assert.ok(Math.abs(minY - -4) < 1e-4 && Math.abs(maxY - 4) < 1e-4, `expected Y in [-4, 4] (8 mm), got [${minY}, ${maxY}]`);
+
+  // Case B: direct 4-corner 100x10 with inset=6 (> 5 mm half-width) must be rejected with PARAMETER
+  assert.throws(
+    () => buildFaceDomeSolid({
+      id: 'rect_oversize_inset',
+      boundary2D: rect4,
+      height: 4,
+      shape: 'elliptical',
+      direction: 'convex',
+      inset: 6,
+    }),
+    err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+  );
+
+  // Case C: end-to-end via evaluateCadPart (subdivided 16-pt loop from extractPlanarFaceLoop2D) with inset=1 and inset=3.5
+  for (const inset of [1, 3.5]) {
+    const part = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [-50, -5], max: [50, 5] },
+        { id: 'bar', kind: 'extrude', sketch: 'sk', height: 20 },
+        { id: 'dm', kind: 'face-dome', target: 'bar', face: 'bar.top', height: 4, shape: 'elliptical', direction: 'convex', inset },
+      ],
+    });
+    const out = part.outputs.find(o => o.id === 'dm');
+    assert.ok(out, `expected dm output for inset=${inset}`);
+    assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+    const domeVerts = out.brep.vertices.filter(v => v.point[2] > 20.01);
+    assert.ok(domeVerts.length > 0, `expected raised dome vertices for inset=${inset}`);
+    const maxDomeX = Math.max(...domeVerts.map(v => Math.abs(v.point[0])));
+    assert.ok(
+      maxDomeX <= 50 - inset + 1e-3 && maxDomeX > 50 - inset - 8,
+      `expected uniform X inset ${inset} mm (near ${50 - inset}), got maxDomeX=${maxDomeX.toFixed(3)}`,
+    );
+  }
+});
+
+test('face-dome (#3726): CW boundary2D is normalized to CCW with positive volume and strict B-rep parity', () => {
+  const ccw = [
+    [-15, -10],
+    [15, -10],
+    [15, 10],
+    [-15, 10],
+  ];
+  const cw = [...ccw].reverse();
+
+  for (const direction of ['convex', 'concave']) {
+    const resCcw = buildFaceDomeSolid({
+      id: `ccw_${direction}`,
+      boundary2D: ccw,
+      height: 5,
+      shape: 'elliptical',
+      direction,
+      inset: 1,
+    });
+    const resCw = buildFaceDomeSolid({
+      id: `cw_${direction}`,
+      boundary2D: cw,
+      height: 5,
+      shape: 'elliptical',
+      direction,
+      inset: 1,
+    });
+    assert.equal(checkBrep(resCw.brep, { strict: true }).valid, true);
+    const volCcw = brepMassProperties(resCcw.brep, 1).volume;
+    const volCw = brepMassProperties(resCw.brep, 1).volume;
+    assert.ok(volCw > 0, `CW ${direction} dome must have positive volume, got ${volCw}`);
+    assert.ok(Math.abs(volCw - volCcw) < 1e-4, `CW volume ${volCw} must match CCW volume ${volCcw}`);
+  }
+});
+
+test('face-dome (#3726): embed <= 0 or non-finite throws FaceDomeError(PARAMETER)', () => {
+  const rect = [
+    [-15, -10],
+    [15, -10],
+    [15, 10],
+    [-15, 10],
+  ];
+
+  for (const badEmbed of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => buildFaceDomeSolid({
+        id: 'bad_embed',
+        boundary2D: rect,
+        height: 5,
+        shape: 'elliptical',
+        direction: 'convex',
+        embed: badEmbed,
+      }),
+      err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+      `expected PARAMETER refusal for embed=${badEmbed}`,
+    );
+  }
+});
+
+test('face-dome (#3726): planar face with inner through-hole loop refuses with CAPABILITY instead of silently paving over hole', () => {
+  // Build a 40x40x16 plate with a central R=6 through-hole
+  const plate = brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'line', start: [-20, -20] },
+        { kind: 'line', start: [20, -20] },
+        { kind: 'line', start: [20, 20] },
+        { kind: 'line', start: [-20, 20] },
+      ],
+      from: 0,
+      height: 16,
+      tag: 'plate',
+    }),
+    { id: 'plate' },
+  );
+  const hole = brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'arc', start: [6, 0], center: [0, 0], direction: 'ccw' },
+        { kind: 'arc', start: [-6, 0], center: [0, 0], direction: 'ccw' },
+      ],
+      from: -2,
+      height: 20,
+      tag: 'hole',
+    }),
+    { id: 'hole' },
+  );
+  const holedPlate = booleanAnalytic(plate, hole, 'difference', { id: 'holed' });
+  const topFace = holedPlate.faces.find(f => f.name === 'plate.top');
+  assert.ok(topFace, 'expected plate.top face on holed plate');
+
+  // Direct extractPlanarFaceLoop2D must refuse with CAPABILITY
+  assert.throws(
+    () => extractPlanarFaceLoop2D(holedPlate, topFace.id, [0, 0, 16], [1, 0, 0], [0, 1, 0]),
+    err => err instanceof FaceDomeError && err.refusal === 'CAPABILITY',
+  );
+
+  // End-to-end evaluateCadPart face-dome on holed face must refuse with CAPABILITY (never silently cover the hole)
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'skP', kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] },
+        { id: 'p', kind: 'extrude', sketch: 'skP', height: 16 },
+        { id: 'skH', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6 },
+        { id: 'h', kind: 'extrude', sketch: 'skH', height: 20, from: -2 },
+        { id: 'cut', kind: 'difference', target: 'p', tool: 'h' },
+        { id: 'dm', kind: 'face-dome', target: 'cut', face: 'p.top', height: 5, shape: 'elliptical', direction: 'convex' },
+      ],
+    }),
+    err => err?.code === 'CAPABILITY' && /inner hole loop/i.test(String(err)),
+  );
+});
