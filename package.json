@@ -15,6 +15,7 @@
     "check:deps": "node scripts/check-deps.mjs --check",
     "check:microkernel": "node scripts/check-microkernel-boundary.mjs --check",
     "check:oracle": "node scripts/check-oracle.mjs",
+    "check:kernel-invariants": "node --expose-gc scripts/check-kernel-invariants.mjs",
     "check:api": "node scripts/check-api-surface.mjs --check",
     "check:api:write": "node scripts/check-api-surface.mjs --write",
     "generate:commands": "node scripts/generate-command-reference.mjs --write",
