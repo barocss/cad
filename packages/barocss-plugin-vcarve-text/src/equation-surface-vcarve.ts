@@ -585,8 +585,16 @@ export function buildEquationSurface3D(req: EquationSurface3DRequest): EquationS
     eqSurfFail('vRange must be finite with vMax > vMin');
   }
 
+  if (req.angleUnit !== undefined && req.angleUnit !== 'rad' && req.angleUnit !== 'deg') {
+    eqSurfFail(`Unsupported angleUnit '${String(req.angleUnit)}'`);
+  }
   const angleScale = req.angleUnit === 'deg' ? Math.PI / 180 : 1;
   const baseParams = req.parameters ?? {};
+  for (const [k, val] of Object.entries(baseParams)) {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      eqSurfFail(`Parameter '${k}' must be a finite number`);
+    }
+  }
 
   let compiled: CompiledEquationSurface;
   if (req.coordSystem === 'explicit') {
@@ -625,13 +633,25 @@ export function buildEquationSurface3D(req: EquationSurface3DRequest): EquationS
   }
 
   const tolMM = req.toleranceMM ?? 0.05;
-  if (!Number.isFinite(tolMM) || tolMM <= 0) {
+  if (typeof tolMM !== 'number' || !Number.isFinite(tolMM) || tolMM <= 0) {
     eqSurfFail('toleranceMM must be positive');
   }
-  const maxSamples = Math.min(65, Math.max(5, req.maxSamples ?? 33));
-  const maxRefinements = Math.min(4, Math.max(0, req.maxRefinements ?? 3));
-  let nu = Math.min(maxSamples, Math.max(4, req.initialSamplesU ?? 9));
-  let nv = Math.min(maxSamples, Math.max(4, req.initialSamplesV ?? 9));
+  if (req.maxSamples !== undefined && (typeof req.maxSamples !== 'number' || !Number.isFinite(req.maxSamples) || req.maxSamples < 5)) {
+    eqSurfFail('maxSamples must be a finite number >= 5');
+  }
+  if (req.maxRefinements !== undefined && (typeof req.maxRefinements !== 'number' || !Number.isFinite(req.maxRefinements) || req.maxRefinements < 0)) {
+    eqSurfFail('maxRefinements must be a finite number >= 0');
+  }
+  if (req.initialSamplesU !== undefined && (typeof req.initialSamplesU !== 'number' || !Number.isFinite(req.initialSamplesU) || req.initialSamplesU < 2)) {
+    eqSurfFail('initialSamplesU must be a finite number >= 2');
+  }
+  if (req.initialSamplesV !== undefined && (typeof req.initialSamplesV !== 'number' || !Number.isFinite(req.initialSamplesV) || req.initialSamplesV < 2)) {
+    eqSurfFail('initialSamplesV must be a finite number >= 2');
+  }
+  const maxSamples = Math.min(65, Math.max(5, Math.floor(req.maxSamples ?? 33)));
+  const maxRefinements = Math.min(4, Math.max(0, Math.floor(req.maxRefinements ?? 3)));
+  let nu = Math.min(maxSamples, Math.max(4, Math.floor(req.initialSamplesU ?? 9)));
+  let nv = Math.min(maxSamples, Math.max(4, Math.floor(req.initialSamplesV ?? 9)));
 
   let fitted: PlainFitSurface | null = null;
   let maxDev = Infinity;
@@ -770,6 +790,63 @@ function vcarveMinDistToEdges(px: number, py: number, edges: readonly VCarveEdge
   return best;
 }
 
+function vcarveValidateUvBounds(
+  bounds: readonly [number, number],
+  label: string,
+): readonly [number, number] {
+  if (
+    !Array.isArray(bounds)
+    || bounds.length !== 2
+    || typeof bounds[0] !== 'number'
+    || typeof bounds[1] !== 'number'
+    || !Number.isFinite(bounds[0])
+    || !Number.isFinite(bounds[1])
+    || bounds[1] <= bounds[0]
+  ) {
+    eqSurfFail(`${label} must be finite [min, max] with max > min`);
+  }
+  return bounds;
+}
+
+function vcarveValidateTargetSurface(target: VCarveSurfaceTarget): void {
+  if (!target || typeof target !== 'object') {
+    eqSurfFail('targetSurface must be a valid planar or nurbs target');
+  }
+  if (target.kind === 'planar') {
+    if (
+      target.zOffsetMM !== undefined
+      && (typeof target.zOffsetMM !== 'number' || !Number.isFinite(target.zOffsetMM))
+    ) {
+      eqSurfFail('targetSurface.zOffsetMM must be a finite number');
+    }
+    return;
+  }
+  if (target.kind === 'nurbs') {
+    const surf = target.surface;
+    if (
+      !surf
+      || !Array.isArray(surf.knotsU)
+      || surf.knotsU.length < 2
+      || !Array.isArray(surf.knotsV)
+      || surf.knotsV.length < 2
+      || !Array.isArray(surf.controlPoints)
+      || surf.controlPoints.length < 2
+      || !Array.isArray(surf.controlPoints[0])
+      || surf.controlPoints[0].length < 2
+    ) {
+      eqSurfFail('targetSurface.surface must be a valid NURBS surface');
+    }
+    const uBounds: readonly [number, number] = target.uBounds
+      ?? [surf.knotsU[0], surf.knotsU[surf.knotsU.length - 1]];
+    const vBounds: readonly [number, number] = target.vBounds
+      ?? [surf.knotsV[0], surf.knotsV[surf.knotsV.length - 1]];
+    vcarveValidateUvBounds(uBounds, 'targetSurface.uBounds');
+    vcarveValidateUvBounds(vBounds, 'targetSurface.vBounds');
+    return;
+  }
+  eqSurfFail(`Unsupported targetSurface.kind '${String((target as { kind?: unknown }).kind)}'`);
+}
+
 function vcarveSampleSurfaceNormal(
   surface: Surface,
   u: number,
@@ -777,6 +854,11 @@ function vcarveSampleSurfaceNormal(
   uBounds: readonly [number, number],
   vBounds: readonly [number, number],
 ): PlainPoint | null {
+  vcarveValidateUvBounds(uBounds, 'uBounds');
+  vcarveValidateUvBounds(vBounds, 'vBounds');
+  if (!Number.isFinite(u) || !Number.isFinite(v)) {
+    eqSurfFail('Surface normal sample coordinates (u, v) must be finite');
+  }
   const du = (uBounds[1] - uBounds[0]) * 1e-4;
   const dv = (vBounds[1] - vBounds[0]) * 1e-4;
   const u1 = Math.min(uBounds[1], u + du);
@@ -815,8 +897,14 @@ function vcarveMapTo3D(
     const z0 = target.zOffsetMM ?? 0;
     return [x, y, z0 - depthMM];
   }
-  const uBounds = target.uBounds ?? [target.surface.knotsU[0], target.surface.knotsU[target.surface.knotsU.length - 1]];
-  const vBounds = target.vBounds ?? [target.surface.knotsV[0], target.surface.knotsV[target.surface.knotsV.length - 1]];
+  const uBounds = vcarveValidateUvBounds(
+    target.uBounds ?? [target.surface.knotsU[0], target.surface.knotsU[target.surface.knotsU.length - 1]],
+    'targetSurface.uBounds',
+  );
+  const vBounds = vcarveValidateUvBounds(
+    target.vBounds ?? [target.surface.knotsV[0], target.surface.knotsV[target.surface.knotsV.length - 1]],
+    'targetSurface.vBounds',
+  );
   const sx = Math.max(1e-9, maxX - minX);
   const sy = Math.max(1e-9, maxY - minY);
   const tu = Math.min(1, Math.max(0, (x - minX) / sx));
@@ -1468,14 +1556,24 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
   if (!req || !Array.isArray(req.contours) || req.contours.length === 0) {
     eqSurfFail('MedialAxisVCarveRequest requires at least one closed 2D contour');
   }
-  if (!Number.isFinite(req.vBitAngleDeg) || req.vBitAngleDeg <= 5 || req.vBitAngleDeg >= 175) {
+  if (typeof req.vBitAngleDeg !== 'number' || !Number.isFinite(req.vBitAngleDeg) || req.vBitAngleDeg <= 5 || req.vBitAngleDeg >= 175) {
     eqSurfFail('vBitAngleDeg must be in (5, 175) degrees');
   }
-  if (req.maxDepthMM !== undefined && (!Number.isFinite(req.maxDepthMM) || req.maxDepthMM <= 0)) {
-    eqSurfFail('maxDepthMM must be positive');
+  if (req.maxDepthMM !== undefined && (typeof req.maxDepthMM !== 'number' || !Number.isFinite(req.maxDepthMM) || req.maxDepthMM <= 0)) {
+    eqSurfFail('maxDepthMM must be a positive finite number');
+  }
+  if (req.medialStepMM !== undefined && (typeof req.medialStepMM !== 'number' || !Number.isFinite(req.medialStepMM) || req.medialStepMM <= 0)) {
+    eqSurfFail('medialStepMM must be a positive finite number');
+  }
+  if (
+    req.sharpCornerAngleDeg !== undefined
+    && (typeof req.sharpCornerAngleDeg !== 'number' || !Number.isFinite(req.sharpCornerAngleDeg) || req.sharpCornerAngleDeg <= 0 || req.sharpCornerAngleDeg >= 180)
+  ) {
+    eqSurfFail('sharpCornerAngleDeg must be finite and in (0, 180) degrees');
   }
 
   const target: VCarveSurfaceTarget = req.targetSurface ?? { kind: 'planar', zOffsetMM: 0 };
+  vcarveValidateTargetSurface(target);
   const halfAngleRad = (req.vBitAngleDeg * 0.5 * Math.PI) / 180;
   const tanHalf = Math.tan(halfAngleRad);
   const maxDepthCap = req.maxDepthMM ?? Infinity;
