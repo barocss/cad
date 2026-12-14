@@ -43,7 +43,7 @@ import { createViewerPipelines } from './viewer-pipelines.js';
 import { ensureEnvLighting, generateTextureMips, runEnvPass } from './viewer-env.js';
 import { drawBloomChain, drawFocusPass, ensureBloomChain, isFocusEnabled, releaseBloomChain } from './viewer-post.js';
 import {
-  allocatePickTargets, capRayHit, instanceTransformOf, meshRayHit, pickLineInScene, pickPointInScene, pointIsHidden, raycastScene, scalarHitOf,
+  allocatePickTargets, capRayHit, destroyPickTargets, instanceTransformOf, meshRayHit, pickLineInScene, pickPointInScene, pointIsHidden, raycastScene, scalarHitOf,
   type PickingContext, type ViewerPickTargets,
 } from './viewer-picking.js';
 import { computeViewerResourceStats, type ViewerPipelineStats, type ViewerResourceStats } from './viewer-resources.js';
@@ -2049,7 +2049,9 @@ export class Viewer {
     this.targets?.msaa?.destroy(); this.targets?.scene.destroy(); this.targets?.depth.destroy();
     this.targets?.mask.destroy(); this.targets?.maskDepth.destroy(); this.targets?.capFront.destroy(); this.targets?.capFrontSamples?.destroy();
     this.targets = null;
-    if (this.pickTargets) { this.pickTargets.id.destroy(); this.pickTargets.z.destroy(); this.pickTargets.instance.destroy(); this.pickTargets.depth.destroy(); this.pickTargets.read.destroy(); this.pickTargets = null; }
+    const pickTargets = this.pickTargets;
+    this.pickTargets = null;
+    if (pickTargets) destroyPickTargets(pickTargets);
     if (this.oit) { this.oit.accumMs?.destroy(); this.oit.revealMs?.destroy(); this.oit.accum.destroy(); this.oit.reveal.destroy(); this.oit = null; }
     this.atlasGpu?.texture.destroy(); this.atlasGpu = null;
     if (this.zeroUVBuffers) {

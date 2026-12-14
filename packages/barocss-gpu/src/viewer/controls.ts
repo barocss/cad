@@ -51,6 +51,7 @@ export interface OrbitOptions {
  */
 export class OrbitControls {
   enabled = true;
+  private disposed = false;
   private drag: { id: number; mode: 'orbit' | 'pan'; x: number; y: number } | null = null;
   private readonly off: (() => void)[] = [];
 
@@ -61,13 +62,20 @@ export class OrbitControls {
     };
     try {
       on('pointerdown', e => {
-        if (!this.enabled || this.drag) return;
+        if (this.disposed || !this.enabled || this.drag) return;
         const mode = e.button === 0 && !e.shiftKey ? 'orbit' : e.button <= 2 ? 'pan' : null;
         if (!mode) return;
         this.drag = { id: e.pointerId, mode, x: e.clientX, y: e.clientY };
         element.setPointerCapture?.(e.pointerId);
       });
       on('pointermove', e => {
+        if (this.disposed || !this.enabled) {
+          if (this.drag) {
+            try { element.releasePointerCapture?.(this.drag.id); } catch { /* Ignore capture release errors. */ }
+            this.drag = null;
+          }
+          return;
+        }
         const d = this.drag;
         if (!d || d.id !== e.pointerId) return;
         const dx = e.clientX - d.x, dy = e.clientY - d.y;
@@ -76,15 +84,24 @@ export class OrbitControls {
         else pan(this.camera(), dx, dy, element.clientHeight);
         this.onChange();
       });
-      const end = (e: PointerEvent) => { if (this.drag?.id === e.pointerId) { this.drag = null; element.releasePointerCapture?.(e.pointerId); } };
+      const end = (e: PointerEvent) => {
+        if (this.drag?.id === e.pointerId) {
+          this.drag = null;
+          try { element.releasePointerCapture?.(e.pointerId); } catch { /* Ignore capture release errors. */ }
+        }
+      };
       on('pointerup', end); on('pointercancel', end);
       on('contextmenu', e => e.preventDefault());
       on('wheel', e => {
-        if (!this.enabled) return;
+        if (this.disposed || !this.enabled) return;
         e.preventDefault();
         const notch = e.deltaMode === 1 ? e.deltaY / 3 : e.deltaMode === 2 ? e.deltaY * 10 : e.deltaY / 100;
         const factor = Math.pow(this.options.zoomSpeed ?? 1.2, notch), r = element.getBoundingClientRect();
-        const apply = (p: Vec3 | null) => { zoom(this.camera(), factor, p ?? undefined); this.onChange(); };
+        const apply = (p: Vec3 | null) => {
+          if (this.disposed || !this.enabled) return;
+          zoom(this.camera(), factor, p ?? undefined);
+          this.onChange();
+        };
         const p = this.options.pointAt?.(e.clientX - r.left, e.clientY - r.top);
         if (p instanceof Promise) p.then(apply, () => apply(null)); else apply(p ?? null);
       }, { passive: false });
@@ -94,5 +111,13 @@ export class OrbitControls {
     }
   }
 
-  dispose(): void { for (const f of this.off.splice(0)) f(); this.drag = null; }
+  dispose(): void {
+    this.disposed = true;
+    const activeDrag = this.drag;
+    this.drag = null;
+    if (activeDrag) {
+      try { this.element.releasePointerCapture?.(activeDrag.id); } catch { /* Ignore capture release errors. */ }
+    }
+    for (const f of this.off.splice(0)) f();
+  }
 }
