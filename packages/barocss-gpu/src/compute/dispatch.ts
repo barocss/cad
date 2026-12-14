@@ -29,14 +29,29 @@ const pipelines = new WeakMap<object, Map<string, Promise<{ getBindGroupLayout(i
 const padded = (bytes: number) => Math.max(16, Math.ceil(bytes / 4) * 4);
 
 export async function runCompute(device: ComputeDevice, job: ComputeJob): Promise<ArrayBuffer[]> {
+  if (!Number.isFinite(job.invocations) || !Number.isInteger(job.invocations) || job.invocations < 0) {
+    throw new RangeError('runCompute: job.invocations must be a finite integer >= 0');
+  }
+  for (let i = 0; i < job.outputs.length; i++) {
+    const bytes = job.outputs[i];
+    if (!Number.isFinite(bytes) || !Number.isInteger(bytes) || bytes < 0) {
+      throw new RangeError(`runCompute: job.outputs[${i}] must be a finite integer >= 0`);
+    }
+  }
   let byCode = pipelines.get(device);
   if (!byCode) { byCode = new Map(); pipelines.set(device, byCode); }
   let pipeline = byCode.get(job.code);
   if (!pipeline) {
-    pipeline = device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code: job.code, label: job.label }), entryPoint: 'main' } });
-    byCode.set(job.code, pipeline);
+    const code = job.code;
+    const created = device.createComputePipelineAsync({ layout: 'auto', compute: { module: device.createShaderModule({ code, label: job.label }), entryPoint: 'main' } });
+    byCode.set(code, created);
+    created.catch(() => {
+      if (byCode!.get(code) === created) byCode!.delete(code);
+    });
+    pipeline = created;
   }
   const p = await pipeline, owned: ComputeBuffer[] = [];
+  const mapped: ComputeBuffer[] = [];
   try {
     const bound: ComputeBuffer[] = [];
     for (const data of job.inputs) {
@@ -55,9 +70,26 @@ export async function runCompute(device: ComputeDevice, job: ComputeJob): Promis
     pass.setPipeline(p); pass.setBindGroup(0, group); pass.dispatchWorkgroups(Math.max(1, Math.ceil(job.invocations / 64))); pass.end();
     for (let i = 0; i < outs.length; i++) enc.copyBufferToBuffer(outs[i], 0, reads[i], 0, padded(job.outputs[i]));
     device.queue.submit([enc.finish()]);
-    await Promise.all(reads.map(r => r.mapAsync(MAP_READ)));
+    await Promise.all(reads.map(async r => {
+      await r.mapAsync(MAP_READ);
+      mapped.push(r);
+    }));
     const result = reads.map((r, i) => r.getMappedRange().slice(0, job.outputs[i]));
-    for (const r of reads) r.unmap();
     return result;
-  } finally { for (const b of owned) b.destroy(); }
+  } finally {
+    for (const r of mapped) {
+      try {
+        r.unmap();
+      } catch {
+        // Best-effort unmap so one throwing unmap cannot leak sibling buffers or mask readback errors.
+      }
+    }
+    for (const b of owned) {
+      try {
+        b.destroy();
+      } catch {
+        // Best-effort destroy so one throwing destroy cannot leak sibling GPU buffers.
+      }
+    }
+  }
 }

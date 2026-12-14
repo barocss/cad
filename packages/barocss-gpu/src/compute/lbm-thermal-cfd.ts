@@ -260,6 +260,12 @@ function sampleBilinear(field: Float32Array, nx: number, ny: number, gx: number,
   );
 }
 
+const MAX_LBM_GRID_DIM = 1024;
+const MAX_LBM_STEPS = 20_000;
+const MAX_LBM_FIN_COUNT = 256;
+const MAX_LBM_STREAMLINE_SEEDS = 1000;
+const MAX_LBM_STREAMLINE_STEPS = 10_000;
+
 /** Traces 4th-order Runge-Kutta (RK4) velocity/temperature streamlines across the LBM flow field. */
 export function traceLbmStreamlinesRk4(
   uxMPerS: Float32Array,
@@ -271,6 +277,22 @@ export function traceLbmStreamlinesRk4(
   seedCount = 14,
   maxSteps = 160,
 ): readonly LbmStreamline[] {
+  if (!Number.isFinite(nx) || !Number.isInteger(nx) || nx < 2 || nx > MAX_LBM_GRID_DIM) {
+    throw new RangeError(`traceLbmStreamlinesRk4: nx must be a finite integer in [2, ${MAX_LBM_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(ny) || !Number.isInteger(ny) || ny < 2 || ny > MAX_LBM_GRID_DIM) {
+    throw new RangeError(`traceLbmStreamlinesRk4: ny must be a finite integer in [2, ${MAX_LBM_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(seedCount) || !Number.isInteger(seedCount) || seedCount < 1 || seedCount > MAX_LBM_STREAMLINE_SEEDS) {
+    throw new RangeError(`traceLbmStreamlinesRk4: seedCount must be a finite integer in [1, ${MAX_LBM_STREAMLINE_SEEDS}]`);
+  }
+  if (!Number.isFinite(maxSteps) || !Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > MAX_LBM_STREAMLINE_STEPS) {
+    throw new RangeError(`traceLbmStreamlinesRk4: maxSteps must be a finite integer in [1, ${MAX_LBM_STREAMLINE_STEPS}]`);
+  }
+  const nCells = nx * ny;
+  if (uxMPerS.length < nCells || uyMPerS.length < nCells || tempC.length < nCells || solidMask.length < nCells) {
+    throw new RangeError(`traceLbmStreamlinesRk4: field arrays must have length >= ${nCells}`);
+  }
   const streamlines: LbmStreamline[] = [];
   const dt = 0.35;
 
@@ -324,17 +346,55 @@ export function traceLbmStreamlinesRk4(
  * analytical engineering correlations (< 10% target).
  */
 export function runLbmThermalCfdSimulation(input: LbmHeatsinkDuctInput = {}): LbmThermalCfdResult {
-  const nx = Math.max(32, Math.floor(input.nx ?? 96));
-  const ny = Math.max(20, Math.floor(input.ny ?? 48));
+  const rawNx = input.nx ?? 96;
+  const rawNy = input.ny ?? 48;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > MAX_LBM_GRID_DIM) {
+    throw new RangeError(`runLbmThermalCfdSimulation: nx must be finite in [1, ${MAX_LBM_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > MAX_LBM_GRID_DIM) {
+    throw new RangeError(`runLbmThermalCfdSimulation: ny must be finite in [1, ${MAX_LBM_GRID_DIM}]`);
+  }
+  const nx = Math.max(32, Math.floor(rawNx));
+  const ny = Math.max(20, Math.floor(rawNy));
   const ductLengthMM = input.ductLengthMM ?? 120;
   const ductHeightMM = input.ductHeightMM ?? 40;
   const ductWidthMM = input.ductWidthMM ?? 60;
-  const finCount = Math.max(2, Math.floor(input.finCount ?? 6));
-  const finHeightFrac = Math.max(0.2, Math.min(0.7, input.finHeightFraction ?? 0.50));
-  const inletUPhys = Math.max(0.5, Math.min(12, input.inletVelocityMPerS ?? 2.8));
-  const heatLoadW = Math.max(5, Math.min(250, input.heatLoadW ?? 35));
+  if (
+    !Number.isFinite(ductLengthMM) || ductLengthMM <= 0 ||
+    !Number.isFinite(ductHeightMM) || ductHeightMM <= 0 ||
+    !Number.isFinite(ductWidthMM) || ductWidthMM <= 0
+  ) {
+    throw new RangeError('runLbmThermalCfdSimulation: duct dimensions must be finite and > 0');
+  }
+  const rawFinCount = input.finCount ?? 6;
+  if (!Number.isFinite(rawFinCount) || rawFinCount < 1 || rawFinCount > MAX_LBM_FIN_COUNT) {
+    throw new RangeError(`runLbmThermalCfdSimulation: finCount must be finite in [1, ${MAX_LBM_FIN_COUNT}]`);
+  }
+  const finCount = Math.max(2, Math.floor(rawFinCount));
+  const rawFinHeight = input.finHeightFraction ?? 0.50;
+  if (!Number.isFinite(rawFinHeight) || rawFinHeight <= 0 || rawFinHeight >= 1) {
+    throw new RangeError('runLbmThermalCfdSimulation: finHeightFraction must be finite in (0, 1)');
+  }
+  const finHeightFrac = Math.max(0.2, Math.min(0.7, rawFinHeight));
+  const rawInletU = input.inletVelocityMPerS ?? 2.8;
+  if (!Number.isFinite(rawInletU) || rawInletU <= 0) {
+    throw new RangeError('runLbmThermalCfdSimulation: inletVelocityMPerS must be finite and > 0');
+  }
+  const inletUPhys = Math.max(0.5, Math.min(12, rawInletU));
+  const rawHeatLoad = input.heatLoadW ?? 35;
+  if (!Number.isFinite(rawHeatLoad) || rawHeatLoad < 0) {
+    throw new RangeError('runLbmThermalCfdSimulation: heatLoadW must be finite and >= 0');
+  }
+  const heatLoadW = Math.max(5, Math.min(250, rawHeatLoad));
   const ambientTempC = input.ambientTempC ?? 25;
-  const steps = Math.max(80, Math.floor(input.steps ?? 280));
+  if (!Number.isFinite(ambientTempC)) {
+    throw new RangeError('runLbmThermalCfdSimulation: ambientTempC must be finite');
+  }
+  const rawSteps = input.steps ?? 280;
+  if (!Number.isFinite(rawSteps) || rawSteps < 1 || rawSteps > MAX_LBM_STEPS) {
+    throw new RangeError(`runLbmThermalCfdSimulation: steps must be finite in [1, ${MAX_LBM_STEPS}]`);
+  }
+  const steps = Math.max(80, Math.floor(rawSteps));
 
   const nCells = nx * ny;
   const solidMask = new Uint8Array(nCells);

@@ -118,7 +118,9 @@ export function wallThicknessColorRgb(
   minThresholdMM: number,
   maxThresholdMM: number,
 ): readonly [number, number, number] {
-  if (!Number.isFinite(thicknessMM)) return [0.55, 0.62, 0.72];
+  if (!Number.isFinite(thicknessMM) || !Number.isFinite(minThresholdMM) || !Number.isFinite(maxThresholdMM)) {
+    return [0.55, 0.62, 0.72];
+  }
   if (thicknessMM < minThresholdMM) return [0.95, 0.24, 0.36];
   const warnCap = minThresholdMM * 1.5;
   if (thicknessMM < warnCap) {
@@ -140,11 +142,26 @@ export async function runDfmAnalysisPipeline(
   const tStart = nowMs();
   const minThresholdMM = options.minWallThicknessMM ?? 1.5;
   const maxThresholdMM = options.maxWallThicknessMM ?? 8.0;
+  if (!Number.isFinite(minThresholdMM) || minThresholdMM <= 0) {
+    throw new RangeError('runDfmAnalysisPipeline: minWallThicknessMM must be finite and > 0');
+  }
+  if (!Number.isFinite(maxThresholdMM) || maxThresholdMM <= 0 || maxThresholdMM < minThresholdMM) {
+    throw new RangeError('runDfmAnalysisPipeline: maxWallThicknessMM must be finite and >= minWallThicknessMM');
+  }
   const pullDirection = normalizeVec3(options.pullDirection ?? [0, 0, 1]);
   const minDraftDeg = options.minDraftDeg ?? 2;
+  if (!Number.isFinite(minDraftDeg) || minDraftDeg < 0 || minDraftDeg >= 90) {
+    throw new RangeError('runDfmAnalysisPipeline: minDraftDeg must be finite in [0, 90)');
+  }
   const partingLineMode = options.partingLineMode ?? 'auto';
   const maxUndercutPins = options.maxUndercutPins ?? 16;
+  if (!Number.isFinite(maxUndercutPins) || !Number.isInteger(maxUndercutPins) || maxUndercutPins < 0 || maxUndercutPins > 10_000) {
+    throw new RangeError('runDfmAnalysisPipeline: maxUndercutPins must be a finite integer in [0, 10000]');
+  }
   const minRayT = options.minRayT ?? 1e-6;
+  if (!Number.isFinite(minRayT) || minRayT < 0) {
+    throw new RangeError('runDfmAnalysisPipeline: minRayT must be finite and >= 0');
+  }
   const backend: 'gpu' | 'cpu' = options.device ? 'gpu' : 'cpu';
 
   const tBvh0 = nowMs();

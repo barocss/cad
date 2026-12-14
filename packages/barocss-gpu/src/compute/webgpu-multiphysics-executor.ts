@@ -478,12 +478,34 @@ export async function runFdtdEmiWebGpu(
     return { ...cpu, backend: 'cpu', computeTimeMs: Number((nowMs() - t0).toFixed(2)), shaderValidated: false };
   }
 
-  const nx = Math.max(32, Math.floor(input.nx ?? 128));
-  const ny = Math.max(32, Math.floor(input.ny ?? 128));
+  const rawNx = input.nx ?? 128;
+  const rawNy = input.ny ?? 128;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > 1024) {
+    throw new RangeError('runFdtdEmiWebGpu: nx must be finite in [1, 1024]');
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > 1024) {
+    throw new RangeError('runFdtdEmiWebGpu: ny must be finite in [1, 1024]');
+  }
+  const nx = Math.max(32, Math.floor(rawNx));
+  const ny = Math.max(32, Math.floor(rawNy));
   const cellSizeMM = input.cellSizeMM ?? 2.0;
-  const pmlCells = Math.max(4, Math.min(Math.floor(Math.min(nx, ny) / 4), Math.floor(input.pmlCells ?? 12)));
+  if (!Number.isFinite(cellSizeMM) || cellSizeMM <= 0) {
+    throw new RangeError('runFdtdEmiWebGpu: cellSizeMM must be finite and > 0');
+  }
+  const rawPml = input.pmlCells ?? 12;
+  if (!Number.isFinite(rawPml) || rawPml < 1 || rawPml > 1024) {
+    throw new RangeError('runFdtdEmiWebGpu: pmlCells must be finite and >= 1');
+  }
+  const pmlCells = Math.max(4, Math.min(Math.floor(Math.min(nx, ny) / 4), Math.floor(rawPml)));
   const frequencyGHz = input.frequencyGHz ?? 2.45;
-  const steps = Math.max(40, Math.floor(input.steps ?? 320));
+  if (!Number.isFinite(frequencyGHz) || frequencyGHz <= 0) {
+    throw new RangeError('runFdtdEmiWebGpu: frequencyGHz must be finite and > 0');
+  }
+  const rawSteps = input.steps ?? 320;
+  if (!Number.isFinite(rawSteps) || rawSteps < 1 || rawSteps > 20_000) {
+    throw new RangeError('runFdtdEmiWebGpu: steps must be finite in [1, 20000]');
+  }
+  const steps = Math.max(40, Math.floor(rawSteps));
 
   const dxM = cellSizeMM * 1e-3;
   const freqHz = frequencyGHz * 1e9;
@@ -768,17 +790,55 @@ export async function runLbmThermalCfdWebGpu(
     return { ...cpu, backend: 'cpu', computeTimeMs: Number((nowMs() - t0).toFixed(2)), shaderValidated: false };
   }
 
-  const nx = Math.max(32, Math.floor(input.nx ?? 96));
-  const ny = Math.max(20, Math.floor(input.ny ?? 48));
+  const rawNx = input.nx ?? 96;
+  const rawNy = input.ny ?? 48;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > 1024) {
+    throw new RangeError('runLbmThermalCfdWebGpu: nx must be finite in [1, 1024]');
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > 1024) {
+    throw new RangeError('runLbmThermalCfdWebGpu: ny must be finite in [1, 1024]');
+  }
+  const nx = Math.max(32, Math.floor(rawNx));
+  const ny = Math.max(20, Math.floor(rawNy));
   const ductLengthMM = input.ductLengthMM ?? 120;
   const ductHeightMM = input.ductHeightMM ?? 40;
   const ductWidthMM = input.ductWidthMM ?? 60;
-  const finCount = Math.max(2, Math.floor(input.finCount ?? 6));
-  const finHeightFrac = Math.max(0.2, Math.min(0.7, input.finHeightFraction ?? 0.50));
-  const inletUPhys = Math.max(0.5, Math.min(12, input.inletVelocityMPerS ?? 2.8));
-  const heatLoadW = Math.max(5, Math.min(250, input.heatLoadW ?? 35));
+  if (
+    !Number.isFinite(ductLengthMM) || ductLengthMM <= 0 ||
+    !Number.isFinite(ductHeightMM) || ductHeightMM <= 0 ||
+    !Number.isFinite(ductWidthMM) || ductWidthMM <= 0
+  ) {
+    throw new RangeError('runLbmThermalCfdWebGpu: duct dimensions must be finite and > 0');
+  }
+  const rawFinCount = input.finCount ?? 6;
+  if (!Number.isFinite(rawFinCount) || rawFinCount < 1 || rawFinCount > 256) {
+    throw new RangeError('runLbmThermalCfdWebGpu: finCount must be finite in [1, 256]');
+  }
+  const finCount = Math.max(2, Math.floor(rawFinCount));
+  const rawFinHeight = input.finHeightFraction ?? 0.50;
+  if (!Number.isFinite(rawFinHeight) || rawFinHeight <= 0 || rawFinHeight >= 1) {
+    throw new RangeError('runLbmThermalCfdWebGpu: finHeightFraction must be finite in (0, 1)');
+  }
+  const finHeightFrac = Math.max(0.2, Math.min(0.7, rawFinHeight));
+  const rawInletU = input.inletVelocityMPerS ?? 2.8;
+  if (!Number.isFinite(rawInletU) || rawInletU <= 0) {
+    throw new RangeError('runLbmThermalCfdWebGpu: inletVelocityMPerS must be finite and > 0');
+  }
+  const inletUPhys = Math.max(0.5, Math.min(12, rawInletU));
+  const rawHeatLoad = input.heatLoadW ?? 35;
+  if (!Number.isFinite(rawHeatLoad) || rawHeatLoad < 0) {
+    throw new RangeError('runLbmThermalCfdWebGpu: heatLoadW must be finite and >= 0');
+  }
+  const heatLoadW = Math.max(5, Math.min(250, rawHeatLoad));
   const ambientTempC = input.ambientTempC ?? 25;
-  const steps = Math.max(80, Math.floor(input.steps ?? 280));
+  if (!Number.isFinite(ambientTempC)) {
+    throw new RangeError('runLbmThermalCfdWebGpu: ambientTempC must be finite');
+  }
+  const rawSteps = input.steps ?? 280;
+  if (!Number.isFinite(rawSteps) || rawSteps < 1 || rawSteps > 20_000) {
+    throw new RangeError('runLbmThermalCfdWebGpu: steps must be finite in [1, 20000]');
+  }
+  const steps = Math.max(80, Math.floor(rawSteps));
 
   const nCells = nx * ny;
   const solidMask = new Uint8Array(nCells);
@@ -1115,12 +1175,35 @@ export async function evaluateRayleighAcousticFieldWebGpu(
     return { ...cpu, backend: 'cpu', computeTimeMs: Number((nowMs() - t0).toFixed(2)), shaderValidated: false };
   }
 
-  const mode = modal.modes[Math.max(0, Math.min(modal.modes.length - 1, modeIndex1Based - 1))];
-  const nx = Math.max(24, Math.floor(options.nx ?? 84));
-  const ny = Math.max(24, Math.floor(options.ny ?? 84));
+  if (!modal || !Array.isArray(modal.modes) || modal.modes.length === 0) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: modal.modes must be non-empty');
+  }
+  if (!Number.isFinite(modeIndex1Based)) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: modeIndex1Based must be finite');
+  }
+  const rawNx = options.nx ?? 84;
+  const rawNy = options.ny ?? 84;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > 1024) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: nx must be finite in [1, 1024]');
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > 1024) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: ny must be finite in [1, 1024]');
+  }
   const fieldExtentMM = options.fieldExtentMM ?? 1200;
   const vPeak = options.surfacePeakVelMPerS ?? 0.018;
   const phaseRad = options.phaseRad ?? 0;
+  if (!Number.isFinite(fieldExtentMM) || fieldExtentMM <= 0) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: fieldExtentMM must be finite and > 0');
+  }
+  if (!Number.isFinite(vPeak) || vPeak < 0) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: surfacePeakVelMPerS must be finite and >= 0');
+  }
+  if (!Number.isFinite(phaseRad)) {
+    throw new RangeError('evaluateRayleighAcousticFieldWebGpu: phaseRad must be finite');
+  }
+  const mode = modal.modes[Math.max(0, Math.min(modal.modes.length - 1, Math.floor(modeIndex1Based) - 1))];
+  const nx = Math.max(24, Math.floor(rawNx));
+  const ny = Math.max(24, Math.floor(rawNy));
 
   const cAir = 343.0;
   const rhoAir = 1.21;
@@ -1433,6 +1516,9 @@ function buildNodeElementCsr(
 }
 
 function defaultFeaMatvecWgsl(elementKind: StructuralFeaElementKind, workgroupSize = 64): string {
+  if (!Number.isFinite(workgroupSize) || workgroupSize < 1) {
+    throw new RangeError('defaultFeaMatvecWgsl: workgroupSize must be finite and >= 1');
+  }
   const nodesPerElem = elementKind === 'hex8' ? 8 : 4;
   const elemDof = nodesPerElem * 3;
   const wg = Math.max(1, Math.min(256, Math.floor(workgroupSize)));

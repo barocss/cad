@@ -232,7 +232,20 @@ fn updateE(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Yee-Cell FDTD CPU Mirror & EMI Slot Leakage Diagnostics
 // ---------------------------------------------------------------------------
 
+const MAX_FDTD_GRID_DIM = 1024;
+const MAX_FDTD_STEPS = 20_000;
+const MAX_FDTD_GASKET_SPLITS = 1000;
+
 export function buildPmlDamping(nx: number, ny: number, pmlCells: number): Float32Array {
+  if (!Number.isFinite(nx) || !Number.isInteger(nx) || nx < 1 || nx > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`buildPmlDamping: nx must be a finite integer in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(ny) || !Number.isInteger(ny) || ny < 1 || ny > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`buildPmlDamping: ny must be a finite integer in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(pmlCells) || !Number.isInteger(pmlCells) || pmlCells < 1 || pmlCells > Math.max(nx, ny)) {
+    throw new RangeError('buildPmlDamping: pmlCells must be a finite integer >= 1');
+  }
   const sigma = new Float32Array(nx * ny);
   const maxDamp = 0.28;
   for (let y = 0; y < ny; y++) {
@@ -254,8 +267,29 @@ export function rasterizeEnclosurePec(
   cellSizeMM: number,
   enclosure: FdtdEnclosureSpec | undefined,
 ): Uint8Array {
+  if (!Number.isFinite(nx) || !Number.isInteger(nx) || nx < 1 || nx > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`rasterizeEnclosurePec: nx must be a finite integer in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(ny) || !Number.isInteger(ny) || ny < 1 || ny > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`rasterizeEnclosurePec: ny must be a finite integer in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(cellSizeMM) || cellSizeMM <= 0) {
+    throw new RangeError('rasterizeEnclosurePec: cellSizeMM must be a finite number > 0');
+  }
   const mask = new Uint8Array(nx * ny);
   if (!enclosure) return mask;
+  if (
+    !Number.isFinite(enclosure.centerXMM) ||
+    !Number.isFinite(enclosure.centerYMM) ||
+    !Number.isFinite(enclosure.widthMM) ||
+    enclosure.widthMM <= 0 ||
+    !Number.isFinite(enclosure.heightMM) ||
+    enclosure.heightMM <= 0 ||
+    !Number.isFinite(enclosure.wallThicknessMM) ||
+    enclosure.wallThicknessMM < 0
+  ) {
+    throw new RangeError('rasterizeEnclosurePec: enclosure dimensions must be finite and positive');
+  }
 
   const halfW = enclosure.widthMM * 0.5;
   const halfH = enclosure.heightMM * 0.5;
@@ -280,7 +314,14 @@ export function rasterizeEnclosurePec(
 
   // Carve ventilation/seam slots (leaving conductive gasket posts when gasketSplits > 0)
   for (const slot of enclosure.slots) {
-    const splits = Math.max(0, Math.floor(slot.gasketSplits ?? 0));
+    const rawSplits = slot.gasketSplits ?? 0;
+    if (!Number.isFinite(rawSplits) || rawSplits < 0 || rawSplits > MAX_FDTD_GASKET_SPLITS) {
+      throw new RangeError(`rasterizeEnclosurePec: slot.gasketSplits must be finite in [0, ${MAX_FDTD_GASKET_SPLITS}]`);
+    }
+    if (!Number.isFinite(slot.lengthMM) || slot.lengthMM < 0 || !Number.isFinite(slot.centerOffsetMM)) {
+      throw new RangeError('rasterizeEnclosurePec: slot lengthMM and centerOffsetMM must be finite');
+    }
+    const splits = Math.floor(rawSplits);
     const postWidthMM = Math.max(cellSizeMM * 1.1, 2.5);
     const totalLen = Math.max(0, slot.lengthMM);
     const halfLen = totalLen * 0.5;
@@ -415,12 +456,40 @@ function runCoreFdtd2D(
  * far-field radiation gain.
  */
 export function runFdtdEmiSimulation(input: FdtdEmiInput = {}): FdtdEmiResult {
-  const nx = Math.max(32, Math.floor(input.nx ?? 128));
-  const ny = Math.max(32, Math.floor(input.ny ?? 128));
+  const rawNx = input.nx ?? 128;
+  const rawNy = input.ny ?? 128;
+  if (!Number.isFinite(rawNx) || rawNx < 1 || rawNx > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`runFdtdEmiSimulation: nx must be finite in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  if (!Number.isFinite(rawNy) || rawNy < 1 || rawNy > MAX_FDTD_GRID_DIM) {
+    throw new RangeError(`runFdtdEmiSimulation: ny must be finite in [1, ${MAX_FDTD_GRID_DIM}]`);
+  }
+  const nx = Math.max(32, Math.floor(rawNx));
+  const ny = Math.max(32, Math.floor(rawNy));
   const cellSizeMM = input.cellSizeMM ?? 2.0;
-  const pmlCells = Math.max(4, Math.min(Math.floor(Math.min(nx, ny) / 4), Math.floor(input.pmlCells ?? 12)));
+  if (!Number.isFinite(cellSizeMM) || cellSizeMM <= 0) {
+    throw new RangeError('runFdtdEmiSimulation: cellSizeMM must be a finite number > 0');
+  }
+  const rawPml = input.pmlCells ?? 12;
+  if (!Number.isFinite(rawPml) || rawPml < 1 || rawPml > MAX_FDTD_GRID_DIM) {
+    throw new RangeError('runFdtdEmiSimulation: pmlCells must be finite and >= 1');
+  }
+  const pmlCells = Math.max(4, Math.min(Math.floor(Math.min(nx, ny) / 4), Math.floor(rawPml)));
   const frequencyGHz = input.frequencyGHz ?? 2.45;
-  const steps = Math.max(40, Math.floor(input.steps ?? 320));
+  if (!Number.isFinite(frequencyGHz) || frequencyGHz <= 0) {
+    throw new RangeError('runFdtdEmiSimulation: frequencyGHz must be a finite number > 0');
+  }
+  const rawSteps = input.steps ?? 320;
+  if (!Number.isFinite(rawSteps) || rawSteps < 1 || rawSteps > MAX_FDTD_STEPS) {
+    throw new RangeError(`runFdtdEmiSimulation: steps must be finite in [1, ${MAX_FDTD_STEPS}]`);
+  }
+  const steps = Math.max(40, Math.floor(rawSteps));
+  if (input.sourceMM && (!Number.isFinite(input.sourceMM[0]) || !Number.isFinite(input.sourceMM[1]))) {
+    throw new RangeError('runFdtdEmiSimulation: sourceMM must be a finite 2-tuple');
+  }
+  if (input.probeMM && (!Number.isFinite(input.probeMM[0]) || !Number.isFinite(input.probeMM[1]))) {
+    throw new RangeError('runFdtdEmiSimulation: probeMM must be a finite 2-tuple');
+  }
 
   const dxM = cellSizeMM * 1e-3;
   const freqHz = frequencyGHz * 1e9;
@@ -669,8 +738,21 @@ export function estimatePatchAntennaResonance(spec: PatchAntennaSpec): PatchAnte
   const targetGHz = spec.targetFrequencyGHz ?? 2.45;
   const z0 = spec.z0Ohm ?? 50;
 
-  if (!(L > 0) || !(W > 0) || !(h > 0) || !(er >= 1)) {
-    throw new RangeError('Patch antenna dimensions must be positive and permittivityEr >= 1');
+  if (
+    !Number.isFinite(L) ||
+    !Number.isFinite(W) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(er) ||
+    !Number.isFinite(targetGHz) ||
+    !Number.isFinite(z0) ||
+    !(L > 0) ||
+    !(W > 0) ||
+    !(h > 0) ||
+    !(er >= 1) ||
+    !(targetGHz > 0) ||
+    !(z0 > 0)
+  ) {
+    throw new RangeError('Patch antenna dimensions, targetFrequencyGHz, and z0Ohm must be finite positive numbers and permittivityEr >= 1');
   }
 
   const epsEff = (er + 1) * 0.5 + ((er - 1) * 0.5) / Math.sqrt(1 + (12 * h) / W);
@@ -741,6 +823,12 @@ export function computeAntennaRadiationPattern(
   thetaSteps = 19,
   phiSteps = 36,
 ): AntennaRadiation3DResult {
+  if (!Number.isFinite(thetaSteps) || !Number.isInteger(thetaSteps) || thetaSteps < 2 || thetaSteps > 360) {
+    throw new RangeError('computeAntennaRadiationPattern: thetaSteps must be a finite integer in [2, 360]');
+  }
+  if (!Number.isFinite(phiSteps) || !Number.isInteger(phiSteps) || phiSteps < 4 || phiSteps > 720) {
+    throw new RangeError('computeAntennaRadiationPattern: phiSteps must be a finite integer in [4, 720]');
+  }
   const res = estimatePatchAntennaResonance(spec);
   const k0 = (2 * Math.PI * res.resonantFrequencyGHz * 1e9) / SPEED_OF_LIGHT_M_PER_S;
   const W = spec.widthMM * 1e-3;

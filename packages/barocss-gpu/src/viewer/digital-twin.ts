@@ -200,6 +200,21 @@ fn fs_digital_twin_overlay(in: TwinFragInput) -> @location(0) vec4<f32> {
 // Thermal Color Ramp & TNP v3 Revision-Resilient Anchor Resolution
 // ---------------------------------------------------------------------------
 
+const MAX_TWIN_HISTORY_CAPACITY = 1_000_000;
+const MAX_TWIN_ANOMALY_LOG = 4096;
+const MAX_TWIN_BENCHMARK_DURATION_SEC = 60;
+
+function isFiniteVec3(v: TwinVec3 | null | undefined): v is TwinVec3 {
+  return (
+    Boolean(v) &&
+    typeof v!.length === 'number' &&
+    v!.length === 3 &&
+    Number.isFinite(v![0]) &&
+    Number.isFinite(v![1]) &&
+    Number.isFinite(v![2])
+  );
+}
+
 /** Evaluates an engineering thermal/sensor heatmap RGB `[0..1]³` matching `DIGITAL_TWIN_OVERLAY_WGSL`. */
 export function evaluateTwinThermalRgb(
   normalizedHeat: number,
@@ -207,7 +222,7 @@ export function evaluateTwinThermalRgb(
 ): readonly [number, number, number] {
   if (severity === 'critical') return [0.97, 0.21, 0.28];
   if (severity === 'warning') return [0.96, 0.65, 0.14];
-  const t = Math.max(0, Math.min(1, normalizedHeat));
+  const t = Number.isFinite(normalizedHeat) ? Math.max(0, Math.min(1, normalizedHeat)) : 0;
   // Deep steel blue -> cyan -> emerald -> amber -> crimson
   if (t < 0.35) {
     const k = t / 0.35;
@@ -243,9 +258,16 @@ export function resolveTwinAnchor(
   revisionCandidates: readonly TwinRevisionFaceCandidate[],
   maxDistanceMM = 25,
 ): TwinAnchorResolution {
+  if (!anchor || !isFiniteVec3(anchor.fallbackCentroid) || !isFiniteVec3(anchor.fallbackNormal)) {
+    throw new RangeError('resolveTwinAnchor: anchor fallbackCentroid and fallbackNormal must be finite 3-tuples');
+  }
+  if (!Number.isFinite(maxDistanceMM) || maxDistanceMM <= 0) {
+    throw new RangeError('resolveTwinAnchor: maxDistanceMM must be a finite number > 0');
+  }
+
   // 1. Exact TNP entityId match
   for (const c of revisionCandidates) {
-    if (c.entityId === anchor.entityId) {
+    if (c.entityId === anchor.entityId && isFiniteVec3(c.centroid) && isFiniteVec3(c.normal)) {
       return {
         matched: true,
         strategy: 'exact-id',
@@ -260,7 +282,13 @@ export function resolveTwinAnchor(
 
   // 2. Semantic TNP v3 key match (survives B-rep re-indexing across revisions)
   for (const c of revisionCandidates) {
-    if (c.semanticKey && c.semanticKey === anchor.semanticKey && c.partId === anchor.partId) {
+    if (
+      c.semanticKey &&
+      c.semanticKey === anchor.semanticKey &&
+      c.partId === anchor.partId &&
+      isFiniteVec3(c.centroid) &&
+      isFiniteVec3(c.normal)
+    ) {
       return {
         matched: true,
         strategy: 'semantic-key',
@@ -280,14 +308,22 @@ export function resolveTwinAnchor(
 
   for (const c of revisionCandidates) {
     if (c.partId !== anchor.partId) continue;
+    if (!isFiniteVec3(c.centroid) || !isFiniteVec3(c.normal)) continue;
     const d = dist3(anchor.fallbackCentroid, c.centroid);
-    if (d > maxDistanceMM) continue;
+    if (!Number.isFinite(d) || d > maxDistanceMM) continue;
     const nDot = Math.max(0, dot3(targetN, norm3(c.normal)));
     if (nDot < 0.7) continue;
 
     const posScore = Math.max(0, 1 - d / Math.max(1e-6, maxDistanceMM));
     let areaScore = 1;
-    if (anchor.fallbackAreaMM2 && c.areaMM2 && anchor.fallbackAreaMM2 > 0) {
+    if (
+      anchor.fallbackAreaMM2 !== undefined &&
+      c.areaMM2 !== undefined &&
+      Number.isFinite(anchor.fallbackAreaMM2) &&
+      anchor.fallbackAreaMM2 > 0 &&
+      Number.isFinite(c.areaMM2) &&
+      c.areaMM2 > 0
+    ) {
       const ratio = Math.min(anchor.fallbackAreaMM2, c.areaMM2) / Math.max(anchor.fallbackAreaMM2, c.areaMM2);
       areaScore = ratio;
     }
@@ -331,6 +367,12 @@ export function packTwinOverlayUniforms(
   anomalyPulseHz = 2.2,
   targetBuffer?: Float32Array,
 ): TwinPackedUniforms {
+  if (!Number.isFinite(timestampMs)) {
+    throw new RangeError('packTwinOverlayUniforms: timestampMs must be finite');
+  }
+  if (!Number.isFinite(anomalyPulseHz) || anomalyPulseHz < 0) {
+    throw new RangeError('packTwinOverlayUniforms: anomalyPulseHz must be a finite number >= 0');
+  }
   const needed = channels.length * TWIN_OVERLAY_FLOATS_PER_CHANNEL;
   const data = targetBuffer && targetBuffer.length >= needed ? targetBuffer : new Float32Array(needed);
   const pulse = 0.5 + 0.5 * Math.sin((timestampMs / 1000) * Math.PI * 2 * anomalyPulseHz);
@@ -338,17 +380,18 @@ export function packTwinOverlayUniforms(
   for (let i = 0; i < channels.length; i++) {
     const ch = channels[i];
     const base = i * TWIN_OVERLAY_FLOATS_PER_CHANNEL;
+    const normalized = Number.isFinite(ch.normalized) ? Math.max(0, Math.min(1, ch.normalized)) : 0;
     const sevCode = ch.severity === 'critical' ? 2 : ch.severity === 'warning' ? 1 : 0;
-    const [r, g, b] = evaluateTwinThermalRgb(ch.normalized, ch.severity);
+    const [r, g, b] = evaluateTwinThermalRgb(normalized, ch.severity);
     const gain = ch.severity === 'critical' ? 0.95 : ch.severity === 'warning' ? 0.65 : 0.25;
     const alpha =
       ch.targetKind === 'thermal' || ch.targetKind === 'emissive'
-        ? Math.max(0.18, ch.normalized * 0.85)
+        ? Math.max(0.18, normalized * 0.85)
         : ch.severity !== 'normal'
           ? 0.72
           : 0.0;
 
-    data[base + 0] = ch.normalized;
+    data[base + 0] = normalized;
     data[base + 1] = sevCode;
     data[base + 2] = pulse;
     data[base + 3] = gain;
@@ -409,10 +452,41 @@ export class DigitalTwinRuntime {
   private totalPacketsIngested = 0;
 
   constructor(bindings: readonly TwinTelemetryBinding[], options: TwinRuntimeOptions = {}) {
-    this.historyCapacity = Math.max(16, Math.floor(options.historyCapacity ?? 2048));
-    this.anomalyPulseHz = options.anomalyPulseHz ?? 2.2;
+    const rawCap = options.historyCapacity ?? 2048;
+    if (
+      !Number.isFinite(rawCap) ||
+      !Number.isInteger(rawCap) ||
+      rawCap < 16 ||
+      rawCap > MAX_TWIN_HISTORY_CAPACITY
+    ) {
+      throw new RangeError(`DigitalTwinRuntime: historyCapacity must be a finite integer in [16, ${MAX_TWIN_HISTORY_CAPACITY}]`);
+    }
+    const rawPulse = options.anomalyPulseHz ?? 2.2;
+    if (!Number.isFinite(rawPulse) || rawPulse < 0) {
+      throw new RangeError('DigitalTwinRuntime: anomalyPulseHz must be a finite number >= 0');
+    }
+    this.historyCapacity = rawCap;
+    this.anomalyPulseHz = rawPulse;
 
     for (const binding of bindings) {
+      if (this.channelsById.has(binding.channelId)) {
+        throw new RangeError(`DigitalTwinRuntime: duplicate binding channelId "${binding.channelId}"`);
+      }
+      if (!Number.isFinite(binding.minValue) || !Number.isFinite(binding.maxValue)) {
+        throw new RangeError(`DigitalTwinRuntime: binding "${binding.channelId}" minValue and maxValue must be finite`);
+      }
+      if (binding.scale !== undefined && !Number.isFinite(binding.scale)) {
+        throw new RangeError(`DigitalTwinRuntime: binding "${binding.channelId}" scale must be finite`);
+      }
+      if (binding.offset !== undefined && !Number.isFinite(binding.offset)) {
+        throw new RangeError(`DigitalTwinRuntime: binding "${binding.channelId}" offset must be finite`);
+      }
+      if (binding.warningThreshold !== undefined && !Number.isFinite(binding.warningThreshold)) {
+        throw new RangeError(`DigitalTwinRuntime: binding "${binding.channelId}" warningThreshold must be finite`);
+      }
+      if (binding.criticalThreshold !== undefined && !Number.isFinite(binding.criticalThreshold)) {
+        throw new RangeError(`DigitalTwinRuntime: binding "${binding.channelId}" criticalThreshold must be finite`);
+      }
       const buf: ChannelRingBuffer = {
         binding,
         timestamps: new Float64Array(this.historyCapacity),
@@ -434,16 +508,28 @@ export class DigitalTwinRuntime {
 
   /** Ingests a single live IoT telemetry packet (MQTT / WebSocket / OPC-UA). */
   ingest(packet: TwinTelemetryPacket): number {
-    if (packet.quality === 'bad' || !Number.isFinite(packet.value)) return 0;
+    if (
+      !packet ||
+      packet.quality === 'bad' ||
+      !Number.isFinite(packet.value) ||
+      !Number.isFinite(packet.timestampMs)
+    ) {
+      return 0;
+    }
     const targets = this.channelsByTopic.get(packet.topic);
     if (!targets || targets.length === 0) return 0;
 
     let updated = 0;
     for (let i = 0; i < targets.length; i++) {
       const ch = targets[i];
+      if (ch.count > 0 && packet.timestampMs < ch.latestTimestampMs) {
+        // Reject out-of-order stale samples to preserve monotonic ring order for binary search replay.
+        continue;
+      }
       const scale = ch.binding.scale ?? 1;
       const offset = ch.binding.offset ?? 0;
       const val = packet.value * scale + offset;
+      if (!Number.isFinite(val)) continue;
 
       const idx = ch.head;
       ch.timestamps[idx] = packet.timestampMs;
@@ -462,6 +548,9 @@ export class DigitalTwinRuntime {
           sev === 'critical'
             ? (ch.binding.criticalThreshold ?? ch.binding.maxValue)
             : (ch.binding.warningThreshold ?? ch.binding.maxValue);
+        if (this.anomalyLog.length >= MAX_TWIN_ANOMALY_LOG) {
+          this.anomalyLog.shift();
+        }
         this.anomalyLog.push({
           channelId: ch.binding.channelId,
           label: ch.binding.label,
@@ -476,9 +565,11 @@ export class DigitalTwinRuntime {
       updated++;
     }
 
-    if (packet.timestampMs > this.latestTimestampMs) this.latestTimestampMs = packet.timestampMs;
-    if (packet.timestampMs < this.earliestTimestampMs) this.earliestTimestampMs = packet.timestampMs;
-    this.totalPacketsIngested++;
+    if (updated > 0) {
+      if (packet.timestampMs > this.latestTimestampMs) this.latestTimestampMs = packet.timestampMs;
+      if (packet.timestampMs < this.earliestTimestampMs) this.earliestTimestampMs = packet.timestampMs;
+      this.totalPacketsIngested++;
+    }
     return updated;
   }
 
@@ -501,6 +592,9 @@ export class DigitalTwinRuntime {
    * at any historical timestamp `timestampMs`, reconstructing exact 3D pose + anomaly highlights.
    */
   sampleAtTimestamp(timestampMs: number): TwinReplayFrame {
+    if (!Number.isFinite(timestampMs)) {
+      throw new RangeError('DigitalTwinRuntime.sampleAtTimestamp: timestampMs must be finite');
+    }
     const jointValues: Record<string, number> = {};
     const channels: TwinChannelSnapshot[] = [];
     const activeAnomalies: TwinAnomalyEvent[] = [];
@@ -562,6 +656,12 @@ export class DigitalTwinRuntime {
 
   /** Returns chronological sparkline samples for a bound channel within `[endMs - windowMs, endMs]`. */
   getSparkline(channelId: string, windowMs = 5000, endMs = this.latestTimestampMs): readonly TwinSparklineSample[] {
+    if (!Number.isFinite(windowMs) || windowMs <= 0) {
+      throw new RangeError('DigitalTwinRuntime.getSparkline: windowMs must be a finite number > 0');
+    }
+    if (!Number.isFinite(endMs)) {
+      throw new RangeError('DigitalTwinRuntime.getSparkline: endMs must be finite');
+    }
     const ch = this.channelsById.get(channelId);
     if (!ch || ch.count === 0) return [];
 
@@ -640,6 +740,9 @@ export class DigitalTwinRuntime {
  * for `durationSec` seconds while packing 60fps WebGPU overlay uniforms and measuring latency.
  */
 export function benchmarkDigitalTwinThroughput(durationSec = 2.0): TwinThroughputBenchmarkResult {
+  if (!Number.isFinite(durationSec) || durationSec <= 0 || durationSec > MAX_TWIN_BENCHMARK_DURATION_SEC) {
+    throw new RangeError(`benchmarkDigitalTwinThroughput: durationSec must be finite in (0, ${MAX_TWIN_BENCHMARK_DURATION_SEC}]`);
+  }
   const bindings: TwinTelemetryBinding[] = [];
   for (let j = 0; j < 6; j++) {
     bindings.push({

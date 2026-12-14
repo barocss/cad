@@ -248,14 +248,23 @@ export function packIndirectDrawTemplates(
  * - Standard-Z (`reverseZ = false`): each mip stores the conservative **maximum** (farthest) depth of its 2x2 footprint.
  * - Reverse-Z (`reverseZ = true`): each mip stores the conservative **minimum** (farthest) depth of its 2x2 footprint.
  */
+const MAX_HIZ_DIM = 16_384;
+const MAX_BENCHMARK_INSTANCES = 200_000;
+
 export function buildHiZPyramid(
   depthLevel0: Float32Array,
   width: number,
   height: number,
   reverseZ = false,
 ): HiZPyramid {
-  const w0 = Math.max(1, Math.floor(width));
-  const h0 = Math.max(1, Math.floor(height));
+  if (!Number.isFinite(width) || !Number.isInteger(width) || width < 1 || width > MAX_HIZ_DIM) {
+    throw new RangeError(`buildHiZPyramid: width must be a finite integer in [1, ${MAX_HIZ_DIM}]`);
+  }
+  if (!Number.isFinite(height) || !Number.isInteger(height) || height < 1 || height > MAX_HIZ_DIM) {
+    throw new RangeError(`buildHiZPyramid: height must be a finite integer in [1, ${MAX_HIZ_DIM}]`);
+  }
+  const w0 = width;
+  const h0 = height;
   if (depthLevel0.length < w0 * h0) {
     throw new Error(`Hi-Z level 0 buffer too small: expected >= ${w0 * h0}, got ${depthLevel0.length}`);
   }
@@ -635,9 +644,21 @@ export function computeAdaptivePatchTessellation(
     throw new Error(`BicubicBezierPatch requires 16 control points, got ${patch.controlPoints.length}`);
   }
   const cp = patch.controlPoints;
-  const targetErr = Math.max(0.05, options.targetPixelError ?? 0.75);
-  const minL = Math.max(1, Math.floor(options.minTessLevel ?? 2));
-  const maxL = Math.max(minL, Math.min(64, Math.floor(options.maxTessLevel ?? 32)));
+  const rawErr = options.targetPixelError ?? 0.75;
+  if (!Number.isFinite(rawErr) || rawErr <= 0) {
+    throw new RangeError('computeAdaptivePatchTessellation: targetPixelError must be finite and > 0');
+  }
+  const rawMinL = options.minTessLevel ?? 2;
+  const rawMaxL = options.maxTessLevel ?? 32;
+  if (!Number.isFinite(rawMinL) || rawMinL < 1 || rawMinL > 64) {
+    throw new RangeError('computeAdaptivePatchTessellation: minTessLevel must be finite in [1, 64]');
+  }
+  if (!Number.isFinite(rawMaxL) || rawMaxL < 1 || rawMaxL > 64) {
+    throw new RangeError('computeAdaptivePatchTessellation: maxTessLevel must be finite in [1, 64]');
+  }
+  const targetErr = Math.max(0.05, rawErr);
+  const minL = Math.max(1, Math.floor(rawMinL));
+  const maxL = Math.max(minL, Math.min(64, Math.floor(rawMaxL)));
 
   const bottom = computeCubicEdgeTessFactor(cp[0], cp[1], cp[2], cp[3], camera, targetErr, minL, maxL);
   const top = computeCubicEdgeTessFactor(cp[12], cp[13], cp[14], cp[15], camera, targetErr, minL, maxL);
@@ -921,8 +942,16 @@ export function tessellateBicubicPatchAdaptive(
  * The final footprint absorbs any trailing odd row or column.
  */
 export function buildHiZDownsampleWgsl(options: HiZDownsampleWgslOptions = {}): string {
-  const wgX = Math.max(1, Math.min(16, Math.floor(options.workgroupSizeX ?? 8)));
-  const wgY = Math.max(1, Math.min(16, Math.floor(options.workgroupSizeY ?? 8)));
+  const rawWgX = options.workgroupSizeX ?? 8;
+  const rawWgY = options.workgroupSizeY ?? 8;
+  if (!Number.isFinite(rawWgX) || rawWgX < 1 || rawWgX > 16) {
+    throw new RangeError('buildHiZDownsampleWgsl: workgroupSizeX must be finite in [1, 16]');
+  }
+  if (!Number.isFinite(rawWgY) || rawWgY < 1 || rawWgY > 16) {
+    throw new RangeError('buildHiZDownsampleWgsl: workgroupSizeY must be finite in [1, 16]');
+  }
+  const wgX = Math.max(1, Math.min(16, Math.floor(rawWgX)));
+  const wgY = Math.max(1, Math.min(16, Math.floor(rawWgY)));
   const reduceOp = options.reverseZ ? 'min' : 'max';
 
   return `// Auto-generated Hi-Z Depth Pyramid Downsample Compute Shader (#1549)
@@ -963,7 +992,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
  * at most 8×8 covered base texels; larger footprints conservatively remain visible.
  */
 export function buildGpuDrivenCullWgsl(options: GpuDrivenWgslOptions = {}): string {
-  const wg = Math.max(32, Math.min(256, Math.floor(options.workgroupSize ?? 64)));
+  const rawWg = options.workgroupSize ?? 64;
+  if (!Number.isFinite(rawWg) || rawWg < 1 || rawWg > 256) {
+    throw new RangeError('buildGpuDrivenCullWgsl: workgroupSize must be finite in [1, 256]');
+  }
+  const wg = Math.max(32, Math.min(256, Math.floor(rawWg)));
   const enableHiZ = options.enableHiZ ?? true;
   const reverseZ = options.reverseZ ?? false;
   const hizCompare = reverseZ
@@ -1099,8 +1132,16 @@ ${enableHiZ ? `    // Bound per-instance work. Larger or unavailable footprints 
  * tessellation factor evaluation using Wang's screen-space curvature bound.
  */
 export function buildAdaptiveTessellationWgsl(options: AdaptiveTessWgslOptions = {}): string {
-  const wg = Math.max(32, Math.min(256, Math.floor(options.workgroupSize ?? 64)));
-  const maxL = Math.max(2, Math.min(64, Math.floor(options.maxTessLevel ?? 32)));
+  const rawWg = options.workgroupSize ?? 64;
+  const rawMaxL = options.maxTessLevel ?? 32;
+  if (!Number.isFinite(rawWg) || rawWg < 1 || rawWg > 256) {
+    throw new RangeError('buildAdaptiveTessellationWgsl: workgroupSize must be finite in [1, 256]');
+  }
+  if (!Number.isFinite(rawMaxL) || rawMaxL < 2 || rawMaxL > 64) {
+    throw new RangeError('buildAdaptiveTessellationWgsl: maxTessLevel must be finite in [2, 64]');
+  }
+  const wg = Math.max(32, Math.min(256, Math.floor(rawWg)));
+  const maxL = Math.max(2, Math.min(64, Math.floor(rawMaxL)));
 
   return `// Auto-generated View-Dependent Adaptive Bicubic Patch Tessellation Compute Shader (#1549)
 struct TessUniforms {
@@ -1229,6 +1270,9 @@ export function benchmarkLargeAssemblyGpuDrivenLod(
   readonly totalMeshletTriangles: number;
   readonly elapsedMs: number;
 } {
+  if (!Number.isFinite(instanceCount) || !Number.isInteger(instanceCount) || instanceCount < 1 || instanceCount > MAX_BENCHMARK_INSTANCES) {
+    throw new RangeError(`benchmarkLargeAssemblyGpuDrivenLod: instanceCount must be a finite integer in [1, ${MAX_BENCHMARK_INSTANCES}]`);
+  }
   const batchCount = 25;
   const batches: GpuIndirectDrawTemplate[] = Array.from({ length: batchCount }, (_, b) => ({
     batchId: `batch_${b}`,

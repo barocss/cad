@@ -567,17 +567,52 @@ export function refractOpticalRay(
 // Sequential Multi-Element Spectral Lens Tracer & Sensor Irradiance Analyzer
 // ---------------------------------------------------------------------------
 
+const MAX_OPTICAL_SENSOR_RES = 2048;
+const MAX_OPTICAL_RAYS = 10_000;
+
 export function traceOpticalSystem(
   surfaces: readonly OpticalSurfaceSpec[],
   options: OpticalTraceOptions,
 ): OpticalSystemTraceResult {
+  if (!options || !Number.isFinite(options.sensorZMM)) {
+    throw new RangeError('traceOpticalSystem: options.sensorZMM must be finite');
+  }
   const sensorSizeMM = options.sensorSizeMM ?? 12;
-  const sensorResolution = Math.max(8, Math.floor(options.sensorResolution ?? 64));
+  if (!Number.isFinite(sensorSizeMM) || sensorSizeMM <= 0) {
+    throw new RangeError('traceOpticalSystem: sensorSizeMM must be finite and > 0');
+  }
+  const rawSensorRes = options.sensorResolution ?? 64;
+  if (!Number.isFinite(rawSensorRes) || rawSensorRes < 1 || rawSensorRes > MAX_OPTICAL_SENSOR_RES) {
+    throw new RangeError(`traceOpticalSystem: sensorResolution must be finite in [1, ${MAX_OPTICAL_SENSOR_RES}]`);
+  }
+  const sensorResolution = Math.max(8, Math.floor(rawSensorRes));
   const pupilR = options.entrancePupilRadiusMM ?? 10;
-  const fieldRad = ((options.fieldAngleDeg ?? 0) * Math.PI) / 180;
+  if (!Number.isFinite(pupilR) || pupilR <= 0) {
+    throw new RangeError('traceOpticalSystem: entrancePupilRadiusMM must be finite and > 0');
+  }
+  const fieldDeg = options.fieldAngleDeg ?? 0;
+  if (!Number.isFinite(fieldDeg) || Math.abs(fieldDeg) >= 90) {
+    throw new RangeError('traceOpticalSystem: fieldAngleDeg must be finite in (-90, 90)');
+  }
+  const fieldRad = (fieldDeg * Math.PI) / 180;
   const wavelengths = options.wavelengthsNm ?? [486.1, 587.6, 656.3];
-  const raysPerW = Math.max(9, Math.floor(options.raysPerWavelength ?? 169));
+  if (!Array.isArray(wavelengths) || wavelengths.length === 0) {
+    throw new RangeError('traceOpticalSystem: wavelengthsNm must be non-empty');
+  }
+  for (const w of wavelengths) {
+    if (!Number.isFinite(w) || w <= 0) {
+      throw new RangeError('traceOpticalSystem: every wavelength in wavelengthsNm must be finite and > 0');
+    }
+  }
+  const rawRaysPerW = options.raysPerWavelength ?? 169;
+  if (!Number.isFinite(rawRaysPerW) || rawRaysPerW < 1 || rawRaysPerW > MAX_OPTICAL_RAYS) {
+    throw new RangeError(`traceOpticalSystem: raysPerWavelength must be finite in [1, ${MAX_OPTICAL_RAYS}]`);
+  }
+  const raysPerW = Math.max(9, Math.floor(rawRaysPerW));
   const sourceFluxW = options.sourceFluxW ?? 1.0;
+  if (!Number.isFinite(sourceFluxW) || sourceFluxW < 0) {
+    throw new RangeError('traceOpticalSystem: sourceFluxW must be finite and >= 0');
+  }
   const initialMat: OpticalMaterialName = options.initialMaterial ?? 'Air';
 
   const gridN = Math.max(3, Math.round(Math.sqrt(raysPerW)));
@@ -776,8 +811,23 @@ export function traceAcrylicLightGuide(spec: AcrylicLightGuideSpec = {}): Acryli
   const lengthMM = spec.lengthMM ?? 80;
   const heightMM = spec.heightMM ?? 12;
   const exitHeightMM = spec.exitHeightMM ?? 12;
-  const halfAngleRad = ((spec.ledHalfAngleDeg ?? 32) * Math.PI) / 180;
-  const rayCount = Math.max(12, Math.floor(spec.rayCount ?? 120));
+  const ledHalfAngleDeg = spec.ledHalfAngleDeg ?? 32;
+  const rawRayCount = spec.rayCount ?? 120;
+  if (
+    !Number.isFinite(lengthMM) || lengthMM <= 0 ||
+    !Number.isFinite(heightMM) || heightMM <= 0 ||
+    !Number.isFinite(exitHeightMM) || exitHeightMM <= 0
+  ) {
+    throw new RangeError('traceAcrylicLightGuide: lengthMM, heightMM, and exitHeightMM must be finite and > 0');
+  }
+  if (!Number.isFinite(ledHalfAngleDeg) || ledHalfAngleDeg <= 0 || ledHalfAngleDeg >= 90) {
+    throw new RangeError('traceAcrylicLightGuide: ledHalfAngleDeg must be finite in (0, 90)');
+  }
+  if (!Number.isFinite(rawRayCount) || rawRayCount < 1 || rawRayCount > MAX_OPTICAL_RAYS) {
+    throw new RangeError(`traceAcrylicLightGuide: rayCount must be finite in [1, ${MAX_OPTICAL_RAYS}]`);
+  }
+  const halfAngleRad = (ledHalfAngleDeg * Math.PI) / 180;
+  const rayCount = Math.max(12, Math.floor(rawRayCount));
   const mat: OpticalMaterialName = spec.material ?? 'PMMA';
   const nAir = evaluateSellmeierIor('Air', 550);
 
