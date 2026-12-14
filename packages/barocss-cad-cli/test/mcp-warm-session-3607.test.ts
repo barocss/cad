@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
+  MAX_FIFO_QUEUE_DEPTH,
+  MAX_SESSIONS,
+  SESSION_DESCRIPTOR_SCHEMA,
   connectOrStartWarmSession,
   createMcpDispatcher,
+  defaultSessionDescriptorPath,
+  defaultSessionRuntimeDir,
+  isAllowedLoopbackSessionUrl,
   probeWarmSessionDaemon,
+  readSessionDescriptor,
   runCli,
   startWarmMcpHttpSession,
   stopWarmSessionDaemon,
@@ -363,6 +370,212 @@ test('#3607 session lifecycle: DELETE /mcp detaches client session, idle TTL exp
     assert.equal(afterTtlJson.refusal.code, 'SESSION_EXPIRED');
   } finally {
     await handle.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('#3656 hardening: loopback descriptor URL validation, 0o700 runtime dir, symlink refusal, and 503 session/queue caps', async () => {
+  assert.equal(MAX_SESSIONS, 64);
+  assert.equal(MAX_FIFO_QUEUE_DEPTH, 64);
+
+  // 1. Loopback URL validation rejects external hosts, non-http schemes, and userinfo
+  assert.equal(isAllowedLoopbackSessionUrl('http://127.0.0.1:4380'), true);
+  assert.equal(isAllowedLoopbackSessionUrl('http://localhost:4380'), true);
+  assert.equal(isAllowedLoopbackSessionUrl('http://[::1]:4380'), true);
+  assert.equal(isAllowedLoopbackSessionUrl('http://169.254.169.254:80'), false);
+  assert.equal(isAllowedLoopbackSessionUrl('http://evil.example.com:4380'), false);
+  assert.equal(isAllowedLoopbackSessionUrl('https://127.0.0.1:4380'), false);
+  assert.equal(isAllowedLoopbackSessionUrl('http://user:pass@127.0.0.1:4380'), false);
+
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-warm-3656-'));
+  try {
+    // 2. Non-loopback URL in descriptor file is rejected by readSessionDescriptor/probe/stop (never sends auth)
+    const evilDescPath = join(dir, 'evil-desc.json');
+    writeFileSync(
+      evilDescPath,
+      JSON.stringify({
+        schema: SESSION_DESCRIPTOR_SCHEMA,
+        schemaVersion: 1,
+        pid: process.pid,
+        url: 'http://evil.example.com:4380',
+        mcpUrl: 'http://evil.example.com:4380/mcp',
+        host: 'evil.example.com',
+        port: 4380,
+        token: 'secret-token',
+        sessionId: 'ms_1234567890abcdef',
+        docPath: null,
+        workspaceDir: null,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+    assert.equal(readSessionDescriptor(evilDescPath), null);
+    const probedEvil = await probeWarmSessionDaemon(evilDescPath);
+    assert.equal(probedEvil.running, false);
+    const stoppedEvil = await stopWarmSessionDaemon(evilDescPath);
+    assert.equal(stoppedEvil.stopped, false);
+
+    // 3. Symlink descriptor is refused by readSessionDescriptor AND never unlinked by shutdownServer!
+    const realTarget = join(dir, 'real-target.json');
+    writeFileSync(
+      realTarget,
+      JSON.stringify({
+        schema: SESSION_DESCRIPTOR_SCHEMA,
+        schemaVersion: 1,
+        pid: process.pid,
+        url: 'http://127.0.0.1:4380',
+        mcpUrl: 'http://127.0.0.1:4380/mcp',
+        host: '127.0.0.1',
+        port: 4380,
+        token: 'secret-token',
+        sessionId: 'ms_symlinktest12345',
+        docPath: null,
+        workspaceDir: null,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+    const linkDesc = join(dir, 'link-desc.json');
+    symlinkSync(realTarget, linkDesc);
+    assert.equal(readSessionDescriptor(linkDesc), null);
+    assert.equal(existsSync(realTarget), true);
+
+    // Verify shutdownServer does not unlink if descriptorPath was swapped with a symlink before shutdown
+    const swapDescPath = join(dir, 'swap-desc.json');
+    const swapHandle = await startWarmMcpHttpSession({
+      host: '127.0.0.1',
+      port: 0,
+      workspaceDir: dir,
+      descriptorPath: swapDescPath,
+    });
+    const decoyTarget = join(dir, 'decoy.json');
+    writeFileSync(decoyTarget, JSON.stringify({ sessionId: swapHandle.sessionId }));
+    unlinkSync(swapDescPath);
+    symlinkSync(decoyTarget, swapDescPath);
+    await swapHandle.close();
+    assert.equal(existsSync(decoyTarget), true, 'shutdownServer must never follow or unlink symlink descriptors');
+
+    // 4. Default descriptor path lives under user-private 0o700 runtime directory
+    const prevXdg = process.env.XDG_RUNTIME_DIR;
+    const fakeXdg = join(dir, 'xdg-rt');
+    process.env.XDG_RUNTIME_DIR = fakeXdg;
+    try {
+      const defDir = defaultSessionRuntimeDir();
+      const defPath = defaultSessionDescriptorPath();
+      assert.equal(dirname(defPath), defDir);
+      const privHandle = await startWarmMcpHttpSession({
+        host: '127.0.0.1',
+        port: 0,
+        workspaceDir: dir,
+        descriptorPath: defPath,
+      });
+      try {
+        if (process.platform !== 'win32') {
+          assert.equal(statSync(defDir).mode & 0o777, 0o700);
+        }
+      } finally {
+        await privHandle.close();
+      }
+    } finally {
+      if (prevXdg === undefined) delete process.env.XDG_RUNTIME_DIR;
+      else process.env.XDG_RUNTIME_DIR = prevXdg;
+    }
+
+    // 5. MAX_SESSIONS cap returns 503 SESSION_LIMIT_EXCEEDED, and detaching frees a slot;
+    //    MAX_FIFO_QUEUE_DEPTH = 1 deterministically returns 503 FIFO_QUEUE_OVERLOADED while request #1 holds the FIFO gate!
+    const baseDispatcher = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full' });
+    let holdNextCall = false;
+    let enteredGate!: () => void;
+    let releaseGate!: () => void;
+    const gateEntered = new Promise<void>(r => { enteredGate = r; });
+    const gateRelease = new Promise<void>(r => { releaseGate = r; });
+    const gatedDispatcher = {
+      ...baseDispatcher,
+      handleMessage: async (msg: Parameters<typeof baseDispatcher.handleMessage>[0]) => {
+        if (holdNextCall && msg.method === 'tools/call') {
+          holdNextCall = false;
+          enteredGate();
+          await gateRelease;
+        }
+        return baseDispatcher.handleMessage(msg);
+      },
+    };
+    const capHandle = await startWarmMcpHttpSession({
+      host: '127.0.0.1',
+      port: 0,
+      workspaceDir: dir,
+      dispatcher: gatedDispatcher,
+      maxSessions: 2, // rootSessionId + 1 client session
+      maxFifoQueueDepth: 1,
+    });
+    try {
+      const auth = (sid?: string): Record<string, string> => ({
+        Authorization: `Bearer ${capHandle.token}`,
+        'Content-Type': 'application/json',
+        ...(sid ? { 'Mcp-Session-Id': sid } : {}),
+      });
+      const init1 = await fetch(capHandle.mcpUrl, {
+        method: 'POST',
+        headers: auth(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      });
+      assert.equal(init1.status, 200);
+      const sid1 = init1.headers.get('mcp-session-id')!;
+
+      const init2 = await fetch(capHandle.mcpUrl, {
+        method: 'POST',
+        headers: auth(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'initialize', params: {} }),
+      });
+      assert.equal(init2.status, 503);
+      const init2Json = (await init2.json()) as { refusal: { code: string } };
+      assert.equal(init2Json.refusal.code, 'SESSION_LIMIT_EXCEEDED');
+
+      // Detach sid1 -> slot opens -> new initialize succeeds
+      const detach1 = await fetch(capHandle.mcpUrl, { method: 'DELETE', headers: auth(sid1) });
+      assert.equal(detach1.status, 200);
+      const init3 = await fetch(capHandle.mcpUrl, {
+        method: 'POST',
+        headers: auth(),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'initialize', params: {} }),
+      });
+      assert.equal(init3.status, 200);
+      const sid3 = init3.headers.get('mcp-session-id')!;
+
+      // 6. MAX_FIFO_QUEUE_DEPTH = 1 deterministically returns 503 FIFO_QUEUE_OVERLOADED while req #1 holds the queue
+      holdNextCall = true;
+      const inFlightReq = rawHttpRequest(capHandle.port, {
+        method: 'POST',
+        path: '/mcp',
+        headers: { ...auth(sid3), Host: `127.0.0.1:${capHandle.port}`, Connection: 'close' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 10,
+          method: 'tools/call',
+          params: { name: 'doc_new', arguments: {} },
+        }),
+      });
+      await gateEntered;
+      const overloadedRes = await rawHttpRequest(capHandle.port, {
+        method: 'POST',
+        path: '/mcp',
+        headers: { ...auth(sid3), Host: `127.0.0.1:${capHandle.port}`, Connection: 'close' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 11,
+          method: 'tools/call',
+          params: { name: 'doc_new', arguments: {} },
+        }),
+      });
+      assert.equal(overloadedRes.status, 503);
+      const overloadedJson = JSON.parse(overloadedRes.body) as { refusal: { code: string } };
+      assert.equal(overloadedJson.refusal.code, 'FIFO_QUEUE_OVERLOADED');
+      releaseGate();
+      const firstRes = await inFlightReq;
+      assert.equal(firstRes.status, 200);
+    } finally {
+      releaseGate();
+      await capHandle.close();
+    }
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
