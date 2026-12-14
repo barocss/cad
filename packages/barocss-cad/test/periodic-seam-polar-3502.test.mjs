@@ -7,9 +7,12 @@ import {
   booleanAnalytic,
   brepFromPrismatic,
   checkBrep,
+  curveDomain,
   detectSeamCrossings,
   evaluateCadPart,
+  evaluateCurve,
   evaluateFaceSingularitySafe,
+  evaluateSurface,
   evaluateSurfaceSingularitySafe,
   filletEdgesResilient,
   inspectSurfacePeriodicity,
@@ -827,33 +830,170 @@ test('#3668-2: corner pole (u0, v0) ring normal avoids diagonal sampling and L-H
   assert.ok(Math.abs(nearSingEv.normal[2] - 1) < 1e-3, `near-singular apex normal should point +Z, got ${JSON.stringify(nearSingEv.normal)}`);
 });
 
-test('#3668-3: normalizing an interior seam-crossing pcurve never leaves control points outside clamped [u0, u1] domain', () => {
-  const pCyl = makePeriodic360CylinderSheet('rep_cyl_domain', 12, 24);
-  const wall = pCyl.faces[0];
-  const dom = surfaceDomain(wall.surface);
-  const info = inspectSurfacePeriodicity(wall.surface, analyticOfFace(wall) ?? undefined);
+test('#3668-3: normalizing an interior seam-crossing pcurve preserves ALL branches, syncs 3D-UV, and passes strictCheck: true (#3780)', () => {
+  // Build a valid periodic 360-deg cylinder patch spanning u in [0.95 -> 1.0 -> 0.05] x v in [0.2, 0.5]
+  // where the top boundary pcurve jumps across the U seam ([0.95, 0.5] -> [0.05, 0.5]) while its 3D edge
+  // smoothly follows the cylinder along u = 0.95 -> 1.0 / 0.0 -> 0.05 at v = 0.5.
+  const radius = 12;
+  const height = 24;
+  const surf = makeFull360CylinderSurface(radius, height);
+  const dom = surfaceDomain(surf);
+  const info = inspectSurfacePeriodicity(surf);
   assert.equal(info.periodicU, true);
-  const wallCoedgeIdx = 0;
-  const origPcurve = pCyl.coedges[wallCoedgeIdx].pcurve;
-  const t0 = origPcurve.knots[origPcurve.degree];
-  const t1 = origPcurve.knots[origPcurve.controlPoints.length];
-  const ctrlPts = [
-    [dom.u[0] + 0.95 * (dom.u[1] - dom.u[0]), 0.5 * (dom.v[0] + dom.v[1]), 0],
-    [dom.u[0] + 0.05 * (dom.u[1] - dom.u[0]), 0.5 * (dom.v[0] + dom.v[1]), 0],
-  ];
-  const injected = {
-    ...pCyl,
-    coedges: pCyl.coedges.map((c, idx) =>
-      idx === wallCoedgeIdx
-        ? { ...c, pcurve: { kind: 'curve', id: 'crossing_pc', degree: 1, knots: [t0, t0, t1, t1], controlPoints: ctrlPts, weights: [1, 1] } }
-        : c,
-    ),
+
+  const line = (cid, p0, p1) => ({
+    kind: 'curve',
+    id: cid,
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [p0, p1],
+    weights: [1, 1],
+  });
+  const fitArcOnCyl = (cid, uStart, uEnd, vConst, segs = 16) => {
+    // Fit exact piecewise-linear-free degree-3 B-spline curve through S(wrap(u), vConst) over t in [0, 1].
+    const n = segs + 1;
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const f = i / segs;
+      const uRaw = uStart + (uEnd - uStart) * f;
+      const uWrap = ((uRaw % 1) + 1) % 1;
+      pts.push(evaluateSurface(surf, uWrap, vConst));
+    }
+    // Use exact Catmull-Rom-free global cubic interpolation via chord-free uniform knots on [0, 1].
+    // Solve N_{j,3}(t_i) * P_j = pts[i] via Gaussian elimination.
+    const p = 3;
+    const params = Array.from({ length: n }, (_, i) => i / (n - 1));
+    const knots = [0, 0, 0, 0];
+    for (let j = 1; j <= n - p - 1; j++) {
+      let sum = 0;
+      for (let i = j; i < j + p; i++) sum += params[i];
+      knots.push(sum / p);
+    }
+    knots.push(1, 1, 1, 1);
+    const evalBasis = (t) => {
+      const N = new Array(n).fill(0);
+      if (t <= 0) { N[0] = 1; return N; }
+      if (t >= 1) { N[n - 1] = 1; return N; }
+      let span = p;
+      for (let i = p; i < n; i++) {
+        if (t >= knots[i] && t < knots[i + 1]) { span = i; break; }
+      }
+      const B = new Array(p + 1).fill(0);
+      B[0] = 1;
+      for (let d = 1; d <= p; d++) {
+        const next = new Array(d + 1).fill(0);
+        for (let r = 0; r < d; r++) {
+          const left = knots[span - d + 1 + r];
+          const right = knots[span + 1 + r];
+          const saved = right > left ? B[r] / (right - left) : 0;
+          next[r] += (right - t) * saved;
+          next[r + 1] += (t - left) * saved;
+        }
+        for (let r = 0; r <= d; r++) B[r] = next[r];
+      }
+      for (let r = 0; r <= p; r++) N[span - p + r] = B[r];
+      return N;
+    };
+    const A = params.map((t) => evalBasis(t));
+    const rhs = pts.map((q) => [q[0], q[1], q[2]]);
+    for (let col = 0; col < n; col++) {
+      let piv = col;
+      for (let r = col + 1; r < n; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+      [A[col], A[piv]] = [A[piv], A[col]];
+      [rhs[col], rhs[piv]] = [rhs[piv], rhs[col]];
+      const d = A[col][col];
+      for (let c = col; c < n; c++) A[col][c] /= d;
+      for (let k = 0; k < 3; k++) rhs[col][k] /= d;
+      for (let r = 0; r < n; r++) {
+        if (r === col) continue;
+        const f = A[r][col];
+        if (f === 0) continue;
+        for (let c = col; c < n; c++) A[r][c] -= f * A[col][c];
+        for (let k = 0; k < 3; k++) rhs[r][k] -= f * rhs[col][k];
+      }
+    }
+    return { kind: 'curve', id: cid, degree: 3, knots, controlPoints: rhs, weights: new Array(n).fill(1) };
   };
-  const repaired = normalizeBrepPeriodicSeams(injected, { strictCheck: false });
-  assert.equal(repaired.normalizedPcurveCount, 1);
-  const normPc = repaired.brep.coedges[wallCoedgeIdx].pcurve;
-  for (const pt of normPc.controlPoints) {
-    assert.ok(pt[0] >= dom.u[0] - 1e-9 && pt[0] <= dom.u[1] + 1e-9, `U=${pt[0]} escaped [${dom.u[0]}, ${dom.u[1]}]`);
-    assert.ok(pt[1] >= dom.v[0] - 1e-9 && pt[1] <= dom.v[1] + 1e-9, `V=${pt[1]} escaped [${dom.v[0]}, ${dom.v[1]}]`);
+
+  const p00 = evaluateSurface(surf, 0.95, 0.2);
+  const p10 = evaluateSurface(surf, 0.05, 0.2);
+  const p11 = evaluateSurface(surf, 0.05, 0.5);
+  const p01 = evaluateSurface(surf, 0.95, 0.5);
+
+  const injected = {
+    format: 'barocss-brep',
+    version: 0,
+    lengthUnit: 'mm',
+    source: { family: 'test', id: 'rep_cyl_domain' },
+    bodies: [{ id: 'b0', kind: 'sheet', shells: ['s0'] }],
+    shells: [{ id: 's0', body: 'b0', faces: ['f0'], closed: false }],
+    faces: [{
+      id: 'f0',
+      shell: 's0',
+      surface: surf,
+      sense: 'forward',
+      loops: ['l0'],
+      analytic: { kind: 'cylinder', origin: [0, 0, 0], axis: [0, 0, 1], radius, outward: 1 },
+    }],
+    loops: [{ id: 'l0', face: 'f0', kind: 'outer', coedges: ['c_top', 'c_right', 'c_bot', 'c_left'] }],
+    coedges: [
+      { id: 'c_top', edge: 'e_top', sense: 'forward', loop: 'l0', next: 'c_right', prev: 'c_left', twin: null, pcurve: line('pc_top', [0.95, 0.5, 0], [0.05, 0.5, 0]) },
+      { id: 'c_right', edge: 'e_right', sense: 'forward', loop: 'l0', next: 'c_bot', prev: 'c_top', twin: null, pcurve: line('pc_right', [0.05, 0.5, 0], [0.05, 0.2, 0]) },
+      { id: 'c_bot', edge: 'e_bot', sense: 'forward', loop: 'l0', next: 'c_left', prev: 'c_right', twin: null, pcurve: line('pc_bot', [0.05, 0.2, 0], [0.95, 0.2, 0]) },
+      { id: 'c_left', edge: 'e_left', sense: 'forward', loop: 'l0', next: 'c_top', prev: 'c_bot', twin: null, pcurve: line('pc_left', [0.95, 0.2, 0], [0.95, 0.5, 0]) },
+    ],
+    edges: [
+      { id: 'e_top', curve: fitArcOnCyl('crv_top', 0.95, 1.05, 0.5), vertices: ['v01', 'v11'], tolerance: 1e-3 },
+      { id: 'e_right', curve: line('crv_right', p11, p10), vertices: ['v11', 'v10'], tolerance: 1e-3 },
+      { id: 'e_bot', curve: fitArcOnCyl('crv_bot', 1.05, 0.95, 0.2), vertices: ['v10', 'v00'], tolerance: 1e-3 },
+      { id: 'e_left', curve: line('crv_left', p00, p01), vertices: ['v00', 'v01'], tolerance: 1e-3 },
+    ],
+    vertices: [
+      { id: 'v00', point: p00, tolerance: 1e-3 },
+      { id: 'v10', point: p10, tolerance: 1e-3 },
+      { id: 'v11', point: p11, tolerance: 1e-3 },
+      { id: 'v01', point: p01, tolerance: 1e-3 },
+    ],
+  };
+
+  // Before repair, seam-jumping pcurves fail strict checkBrep (pcurve midpoint is on opposite side of cylinder).
+  assert.equal(checkBrep(injected, { strict: true }).valid, false);
+
+  const repaired = normalizeBrepPeriodicSeams(injected, { strictCheck: true });
+  assert.equal(repaired.normalizedPcurveCount, 2, 'both top & bottom seam-crossing pcurves normalized');
+  assert.equal(repaired.strictCheck.valid, true, `strictCheck failed: ${JSON.stringify(repaired.strictCheck.issues)}`);
+  // Both e_top and e_bot split into 2 branches each (4 -> 6 coedges & edges total, 4 -> 6 vertices).
+  assert.equal(repaired.brep.coedges.length, 6);
+  assert.equal(repaired.brep.edges.length, 6);
+  assert.equal(repaired.brep.vertices.length, 6);
+
+  // Verify BOTH branches of c_top ([0.95->1.0] and [0.0->0.05]) are preserved and match 3D edges within 1e-4 mm.
+  const topSubs = repaired.brep.coedges.filter((c) => c.id.startsWith('c_top__seam'));
+  assert.equal(topSubs.length, 2, 'must preserve BOTH seam-crossing branches of c_top');
+  const edgeMap = new Map(repaired.brep.edges.map((e) => [e.id, e]));
+  for (const co of topSubs) {
+    const pc = co.pcurve;
+    const e = edgeMap.get(co.edge);
+    assert.ok(pc && e);
+    for (const pt of pc.controlPoints) {
+      assert.ok(pt[0] >= dom.u[0] - 1e-9 && pt[0] <= dom.u[1] + 1e-9, `U=${pt[0]} escaped [${dom.u[0]}, ${dom.u[1]}]`);
+      assert.ok(pt[1] >= dom.v[0] - 1e-9 && pt[1] <= dom.v[1] + 1e-9, `V=${pt[1]} escaped [${dom.v[0]}, ${dom.v[1]}]`);
+      assert.equal(pt[2], 0);
+    }
+    const [t0, t1] = curveDomain(pc);
+    for (let k = 0; k <= 8; k++) {
+      const t = t0 + ((t1 - t0) * k) / 8;
+      const uv = evaluateCurve(pc, t);
+      const sp = evaluateSurface(surf, uv[0], uv[1]);
+      const ep = evaluateCurve(e.curve, t);
+      const gap = Math.hypot(sp[0] - ep[0], sp[1] - ep[1], sp[2] - ep[2]);
+      assert.ok(gap < 1e-4, `3D-UV sync gap ${gap} mm at t=${t}`);
+    }
   }
+  const uStart0 = topSubs[0].pcurve.controlPoints[0][0];
+  const uEnd0 = topSubs[0].pcurve.controlPoints[topSubs[0].pcurve.controlPoints.length - 1][0];
+  const uStart1 = topSubs[1].pcurve.controlPoints[0][0];
+  const uEnd1 = topSubs[1].pcurve.controlPoints[topSubs[1].pcurve.controlPoints.length - 1][0];
+  assert.ok(Math.abs(uStart0 - 0.95) < 1e-9 && Math.abs(uEnd0 - 1.0) < 1e-9, `branch 0 expected [0.95, 1.0], got [${uStart0}, ${uEnd0}]`);
+  assert.ok(Math.abs(uStart1 - 0.0) < 1e-9 && Math.abs(uEnd1 - 0.05) < 1e-9, `branch 1 expected [0.0, 0.05], got [${uStart1}, ${uEnd1}]`);
 });
