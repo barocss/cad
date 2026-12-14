@@ -236,8 +236,8 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
   const theta = (draftAngle * Math.PI) / 180;
   const cosT = Math.cos(theta), sinT = Math.sin(theta);
 
-  // Determine exact unit ruling vector D(u) along segment `si` at normalized u in [0, 1].
-  const dirAlong = (si: number, uNorm: number): Point => {
+  // Helper returning both the unit ruling direction D(u) and the local reference normal Nref(u) at uNorm in [0, 1].
+  const dirFrameAlong = (si: number, uNorm: number): { dir: Point; tangent: Point; refNormal: Point } => {
     const seg = segs[si];
     const [t0, t1] = curveDomain(seg.curve);
     const t = t0 + (t1 - t0) * uNorm;
@@ -263,43 +263,104 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
       const P = unit(flip ? scale(options.direction!, -1) : options.direction!);
       const lat = cross(T, P);
       const Bperp = len(lat) > 1e-10 ? unit(lat) : unit(cross(Nref, P));
-      return unit(add(scale(P, cosT), scale(Bperp, sinT)));
+      return { dir: unit(add(scale(P, cosT), scale(Bperp, sinT))), tangent: T, refNormal: P };
     }
     if (directionMode === 'tangent') {
       const Bdir = flip ? scale(Bout, -1) : Bout;
-      return unit(add(scale(Bdir, cosT), scale(Nref, sinT)));
+      return { dir: unit(add(scale(Bdir, cosT), scale(Nref, sinT))), tangent: T, refNormal: Nref };
     }
     // 'normal' mode
     const Ndir = flip ? scale(Nref, -1) : Nref;
-    return unit(add(scale(Ndir, cosT), scale(Bout, sinT)));
+    return { dir: unit(add(scale(Ndir, cosT), scale(Bout, sinT))), tangent: T, refNormal: Ndir };
   };
+  const dirAlong = (si: number, uNorm: number): Point => dirFrameAlong(si, uNorm).dir;
 
-  // Compute start & end corner ruling vectors for every segment, applying clean mitering at shared corners.
-  const startRulings = segs.map((_, i) => scale(dirAlong(i, 0), length));
-  const endRulings = segs.map((_, i) => scale(dirAlong(i, 1), length));
+  // Compute start & end corner ruling vectors for every segment, applying exact 3-plane 3D mitering
+  // at shared corners in 'miter' mode and true vertex/edge separation in 'split' mode (#3749).
+  const startFrames = segs.map((_, i) => dirFrameAlong(i, 0));
+  const endFrames = segs.map((_, i) => dirFrameAlong(i, 1));
+  const startRulings = startFrames.map(f => scale(f.dir, length));
+  const endRulings = endFrames.map(f => scale(f.dir, length));
+  const n = segs.length;
+  const cornerJoined = new Array<boolean>(n).fill(false);
   let miteredCorners = 0;
+  const maxMiterLen = length * 4.0;
 
-  if (cornerMode === 'miter' && segs.length >= 2) {
-    const joinCount = closed ? segs.length : segs.length - 1;
+  if (n >= 2) {
+    const joinCount = closed ? n : n - 1;
     for (let i = 0; i < joinCount; i++) {
-      const j = (i + 1) % segs.length;
+      const j = (i + 1) % n;
       const rPrev = endRulings[i];
       const rNext = startRulings[j];
-      const d0 = unit(rPrev), d1 = unit(rNext);
-      if (len(sub(d0, d1)) <= 1e-6) continue;
-      if (dot(d0, d1) > -0.75) {
-        const bisector = unit(add(d0, d1));
-        const miterLen = length / Math.max(0.35, dot(bisector, d0));
-        const shared = scale(bisector, miterLen);
+      if (len(sub(rPrev, rNext)) <= Math.max(tol * 10, 1e-6 * length)) {
+        cornerJoined[j] = true;
+        continue;
+      }
+      if (cornerMode !== 'miter') {
+        cornerJoined[j] = false;
+        continue;
+      }
+
+      const d0 = endFrames[i].dir;
+      const d1 = startFrames[j].dir;
+      const tEnd = endFrames[i].tangent;
+      const tStart = startFrames[j].tangent;
+      const n0Raw = cross(tEnd, d0);
+      const n1Raw = cross(tStart, d1);
+      const n0Len = len(n0Raw);
+      const n1Len = len(n1Raw);
+
+      let shared: Point | null = null;
+      if (n0Len > 1e-10 && n1Len > 1e-10) {
+        const n0 = scale(n0Raw, 1 / n0Len);
+        const n1 = scale(n1Raw, 1 / n1Len);
+        const mRaw = cross(n0, n1);
+        const mLen = len(mRaw);
+        if (mLen > 1e-6) {
+          // Exact 3D 3-plane intersection of draft plane P_i, draft plane P_j, and top elevation plane.
+          let mDir = scale(mRaw, 1 / mLen);
+          const avgDir = add(d0, d1);
+          if (len(avgDir) > 1e-10 && dot(mDir, avgDir) < 0) {
+            mDir = scale(mDir, -1);
+          }
+          const elevRaw = add(endFrames[i].refNormal, startFrames[j].refNormal);
+          if (len(elevRaw) > 1e-10) {
+            const elevN = unit(elevRaw);
+            const hAvg = 0.5 * (dot(rPrev, elevN) + dot(rNext, elevN));
+            const denom = dot(mDir, elevN);
+            if (Math.abs(hAvg) > 1e-6 * length && Math.abs(denom) > 1e-6) {
+              const s = hAvg / denom;
+              if (s > 0 && s <= maxMiterLen) {
+                shared = scale(mDir, s);
+              }
+            }
+          }
+        } else if (dot(d0, d1) > -0.75) {
+          // Coplanar 2D flange miter (e.g., tangent mode with draftAngle === 0).
+          const bisector = unit(add(d0, d1));
+          const cosHalf = dot(bisector, d0);
+          if (cosHalf > 0.25) {
+            const s = length / cosHalf;
+            if (s <= maxMiterLen) {
+              shared = scale(bisector, s);
+            }
+          }
+        }
+      }
+
+      if (shared) {
         endRulings[i] = shared;
         startRulings[j] = shared;
+        cornerJoined[j] = true;
         miteredCorners++;
+      } else {
+        // Degenerate/acute corner exceeds miter limit -> cleanly split instead of distorting.
+        cornerJoined[j] = false;
       }
     }
   }
 
-  // Construct exact shared bottom/top vertices & ruled NURBS surfaces.
-  const n = segs.length;
+  // Construct exact bottom vertices, top vertices (shared at joined corners, distinct at split corners), and side edges.
   const botVerts: BrepVertexInput[] = [];
   const topVerts: BrepVertexInput[] = [];
   const botEdges: BrepEdgeInput[] = [];
@@ -308,23 +369,72 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
 
   for (let i = 0; i < n; i++) {
     botVerts.push({ id: `${id}_vb${i}`, point: segs[i].pStart, tolerance: tol });
-    topVerts.push({ id: `${id}_vt${i}`, point: add(segs[i].pStart, startRulings[i]), tolerance: tol });
   }
   if (!closed) {
     botVerts.push({ id: `${id}_vb${n}`, point: segs[n - 1].pEnd, tolerance: tol });
-    topVerts.push({ id: `${id}_vt${n}`, point: add(segs[n - 1].pEnd, endRulings[n - 1]), tolerance: tol });
   }
 
   const endVertIdx = (i: number) => (closed ? (i + 1) % n : i + 1);
-  const sideCount = closed ? n : n + 1;
-  for (let i = 0; i < sideCount; i++) {
-    const vb = botVerts[i], vt = topVerts[i];
-    sideEdges.push({
-      id: `${id}_es${i}`,
-      curve: lineCurve(`${id}_es${i}`, vb.point, vt.point),
-      vertices: [vb.id, vt.id],
+  const startTopVert: BrepVertexInput[] = new Array(n);
+  const endTopVert: BrepVertexInput[] = new Array(n);
+  const startSideEdge: BrepEdgeInput[] = new Array(n);
+  const endSideEdge: BrepEdgeInput[] = new Array(n);
+
+  const makeTopVertAndSide = (
+    vId: string,
+    eId: string,
+    botV: BrepVertexInput,
+    ruling: Point,
+  ): { tv: BrepVertexInput; se: BrepEdgeInput } => {
+    const tv: BrepVertexInput = { id: vId, point: add(botV.point, ruling), tolerance: tol };
+    topVerts.push(tv);
+    const se: BrepEdgeInput = {
+      id: eId,
+      curve: lineCurve(eId, botV.point, tv.point),
+      vertices: [botV.id, tv.id],
       tolerance: tol,
-    });
+    };
+    sideEdges.push(se);
+    return { tv, se };
+  };
+
+  // Create shared top vertices & side edges for joined corners and open endpoints.
+  if (!closed) {
+    const first = makeTopVertAndSide(`${id}_vt0`, `${id}_es0`, botVerts[0], startRulings[0]);
+    startTopVert[0] = first.tv;
+    startSideEdge[0] = first.se;
+
+    const last = makeTopVertAndSide(`${id}_vt${n}`, `${id}_es${n}`, botVerts[n], endRulings[n - 1]);
+    endTopVert[n - 1] = last.tv;
+    endSideEdge[n - 1] = last.se;
+  }
+
+  const joinCount = closed ? n : n - 1;
+  for (let i = 0; i < joinCount; i++) {
+    const j = (i + 1) % n;
+    const vb = botVerts[j];
+    if (cornerJoined[j]) {
+      const joined = makeTopVertAndSide(`${id}_vt${j}`, `${id}_es${j}`, vb, startRulings[j]);
+      endTopVert[i] = joined.tv;
+      endSideEdge[i] = joined.se;
+      startTopVert[j] = joined.tv;
+      startSideEdge[j] = joined.se;
+    } else {
+      const endSplit = makeTopVertAndSide(`${id}_vt_e${i}`, `${id}_es_e${i}`, vb, endRulings[i]);
+      endTopVert[i] = endSplit.tv;
+      endSideEdge[i] = endSplit.se;
+      const startSplit = makeTopVertAndSide(`${id}_vt_s${j}`, `${id}_es_s${j}`, vb, startRulings[j]);
+      startTopVert[j] = startSplit.tv;
+      startSideEdge[j] = startSplit.se;
+    }
+  }
+  if (closed && n === 1) {
+    // Single closed curve (e.g. periodic closed loop): start and end meet at botVerts[0].
+    const single = makeTopVertAndSide(`${id}_vt0`, `${id}_es0`, botVerts[0], startRulings[0]);
+    startTopVert[0] = single.tv;
+    startSideEdge[0] = single.se;
+    endTopVert[0] = single.tv;
+    endSideEdge[0] = single.se;
   }
 
   const faces: BrepFaceInput[] = [];
@@ -334,7 +444,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     const seg = segs[i];
     const j = endVertIdx(i);
     const botA = botVerts[i].point, botB = botVerts[j].point;
-    const topA = topVerts[i].point, topB = topVerts[j].point;
+    const topA = startTopVert[i].point, topB = endTopVert[i].point;
     const baseC = seg.curve;
     const r0 = startRulings[i], r1 = endRulings[i];
     const constantRuling = len(sub(r1, r0)) <= tol * 10 &&
@@ -407,7 +517,7 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
     }
 
     botEdges.push({ id: botCurve.id, curve: botCurve, vertices: [botVerts[i].id, botVerts[j].id], tolerance: tol });
-    topEdges.push({ id: topCurve.id, curve: topCurve, vertices: [topVerts[i].id, topVerts[j].id], tolerance: tol });
+    topEdges.push({ id: topCurve.id, curve: topCurve, vertices: [startTopVert[i].id, endTopVert[i].id], tolerance: tol });
 
     // Coedge order CCW in (u, v): bottom (u: 0->1, forward) -> right (v: 0->1, forward) -> top (u: 1->0, reversed) -> left (v: 1->0, reversed).
     faces.push({
@@ -419,18 +529,58 @@ export function ruledSurface(options: RuledSurfaceOptions): RuledSurfaceResult {
         kind: 'outer',
         uses: [
           { edge: botCurve.id, sense: 'forward' },
-          { edge: sideEdges[j].id, sense: 'forward' },
+          { edge: endSideEdge[i].id, sense: 'forward' },
           { edge: topCurve.id, sense: 'reversed' },
-          { edge: sideEdges[i].id, sense: 'reversed' },
+          { edge: startSideEdge[i].id, sense: 'reversed' },
         ],
       }],
+    });
+  }
+
+  // Partition faces into edge-connected open shells so cornerMode='split' produces valid connected shells (#3749).
+  const edgeToFaces = new Map<string, number[]>();
+  faces.forEach((f, idx) => {
+    for (const lp of f.loops) {
+      for (const u of lp.uses) {
+        const list = edgeToFaces.get(u.edge);
+        if (list) list.push(idx);
+        else edgeToFaces.set(u.edge, [idx]);
+      }
+    }
+  });
+  const visitedFace = new Uint8Array(faces.length);
+  const shells: BrepBodyInput['shells'][number][] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visitedFace[start]) continue;
+    const comp: BrepFaceInput[] = [];
+    const queue = [start];
+    visitedFace[start] = 1;
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      comp.push(faces[cur]);
+      for (const lp of faces[cur].loops) {
+        for (const u of lp.uses) {
+          for (const nb of edgeToFaces.get(u.edge) ?? []) {
+            if (!visitedFace[nb]) {
+              visitedFace[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+    shells.push({
+      id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`,
+      closed: false,
+      faces: comp,
     });
   }
 
   const body: BrepBodyInput = {
     id: `${id}_sheet`,
     kind: 'sheet',
-    shells: [{ id: `${id}_shell`, closed: false, faces }],
+    shells,
   };
   const brep = buildBrep({
     source: { family: 'ruled-surface', id },
