@@ -86,8 +86,8 @@ test('buildMedialAxisVCarve generates sharp-cornered V-trough B-Rep on planar an
   assert.equal(checkBrep(planar.brep, { strict: true }).valid, true);
   assert.equal(planar.sharpCornerCount, 4);
   assert.ok(Math.abs(planar.maxCarveDepthMM - 5) < 0.25, `Expected depth ~5 mm, got ${planar.maxCarveDepthMM}`);
-  assert.ok(planar.removedVolumeEstimateMM3 > 0);
-  assert.equal(planar.troughMesh.triangleCount, 4);
+  assert.ok(planar.removedVolumeEstimateMM3 > 800 && planar.removedVolumeEstimateMM3 < 1000, `Expected exact 40x10 90° V-groove volume ~916.7 mm³, got ${planar.removedVolumeEstimateMM3}`);
+  assert.ok(planar.troughMesh.triangleCount >= 6, `Expected medial-axis trough triangulation (>= 6 tris), got ${planar.troughMesh.triangleCount}`);
 
   // Now engrave the same glyph onto a curved NURBS equation surface!
   const dome = buildEquationSurface3D({

@@ -76,11 +76,16 @@ function primitiveToCurveSegment2(seg: ExplodedProfilePrimitive): CurveSegment2 
 function splitArcSegment(c: XY, r: number, t0: number, sweep: number, maxSweep: number): ExplodedProfilePrimitive[] {
   const count = Math.max(1, Math.ceil(Math.abs(sweep) / maxSweep));
   const step = sweep / count;
+  const isFullCircle = Math.abs(Math.abs(sweep) - TAU) <= 1e-9;
   const out: ExplodedProfilePrimitive[] = [];
-  let prev: [number, number] = [c[0] + r * Math.cos(t0), c[1] + r * Math.sin(t0)];
+  const firstStart: [number, number] = [c[0] + r * Math.cos(t0), c[1] + r * Math.sin(t0)];
+  let prev: [number, number] = firstStart;
   for (let i = 0; i < count; i++) {
     const endAngle = t0 + step * (i + 1);
-    const end: [number, number] = [c[0] + r * Math.cos(endAngle), c[1] + r * Math.sin(endAngle)];
+    const end: [number, number] =
+      isFullCircle && i === count - 1
+        ? [firstStart[0], firstStart[1]]
+        : [c[0] + r * Math.cos(endAngle), c[1] + r * Math.sin(endAngle)];
     const bulge = Math.tan(step * 0.25);
     out.push({
       kind: 'arc',
@@ -96,7 +101,45 @@ function splitArcSegment(c: XY, r: number, t0: number, sweep: number, maxSweep: 
   return out;
 }
 
-function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimitive[] {
+function snapArcPrimitive(
+  arc: Extract<ExplodedProfilePrimitive, { readonly kind: 'arc' }>,
+  start: readonly [number, number],
+  end: readonly [number, number],
+): ExplodedProfilePrimitive {
+  const r0 = Math.hypot(start[0] - arc.center[0], start[1] - arc.center[1]);
+  const r1 = Math.hypot(end[0] - arc.center[0], end[1] - arc.center[1]);
+  const tol = Math.max(1e-6, r0 * 1e-6);
+  if (r0 < 0.01 || Math.abs(r0 - r1) > tol) {
+    return { kind: 'line', start: [start[0], start[1]], end: [end[0], end[1]] };
+  }
+  const a0 = Math.atan2(start[1] - arc.center[1], start[0] - arc.center[0]);
+  const a1 = Math.atan2(end[1] - arc.center[1], end[0] - arc.center[0]);
+  let sweep = a1 - a0;
+  if (arc.direction === 'ccw') {
+    while (sweep <= 0) sweep += TAU;
+    while (sweep > TAU) sweep -= TAU;
+  } else {
+    while (sweep >= 0) sweep -= TAU;
+    while (sweep < -TAU) sweep += TAU;
+  }
+  const origSweep = 4 * Math.atan(arc.bulge);
+  if (Math.abs(sweep - origSweep) > Math.PI && Math.abs(origSweep) < Math.PI) {
+    return { kind: 'line', start: [start[0], start[1]], end: [end[0], end[1]] };
+  }
+  const radius = 0.5 * (r0 + r1);
+  const bulge = Math.tan(sweep * 0.25);
+  return {
+    kind: 'arc',
+    start: [start[0], start[1]],
+    end: [end[0], end[1]],
+    center: [arc.center[0], arc.center[1]],
+    direction: arc.direction,
+    radius,
+    bulge,
+  };
+}
+
+export function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimitive[] {
   if (!ring.length) fail('EXPLODE_TEXT_TOPOLOGY', 'Arranged region ring is empty.');
   const raw: ExplodedProfilePrimitive[] = [];
   for (let i = 0; i < ring.length; i++) {
@@ -105,7 +148,15 @@ function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimit
       raw.push({ kind: 'line', start: [s.a[0], s.a[1]], end: [s.b[0], s.b[1]] });
     } else if (s.kind === 'arc') {
       let sweep = s.sweep;
-      if (Math.abs(sweep) > TAU) sweep = sweep % TAU;
+      // Preserve full circles even with floating-point overshoot (e.g. 2*PI + 1e-12) (#3813)
+      if (Math.abs(Math.abs(sweep) - TAU) <= 1e-6) {
+        sweep = (sweep >= 0 ? 1 : -1) * TAU;
+      } else if (Math.abs(sweep) > TAU) {
+        sweep = sweep % TAU;
+        if (Math.abs(sweep) <= 1e-6) {
+          sweep = (s.sweep >= 0 ? 1 : -1) * TAU;
+        }
+      }
       if (Math.abs(sweep) <= 1e-6) continue;
       if (s.r < 0.01) {
         const start = segStart(s), end = segEnd(s);
@@ -142,14 +193,7 @@ function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimit
       }
     }
     if (s.kind === 'arc') {
-      const r0 = Math.hypot(start[0] - s.center[0], start[1] - s.center[1]);
-      const r1 = Math.hypot(s.end[0] - s.center[0], s.end[1] - s.center[1]);
-      const tol = Math.max(1e-7, r0 * 1e-9);
-      if (r0 < 0.01 || Math.abs(r0 - r1) > tol) {
-        out.push({ kind: 'line', start, end: s.end });
-      } else {
-        out.push({ ...s, start, radius: r0 });
-      }
+      out.push(snapArcPrimitive(s, start, s.end));
     } else {
       out.push({ kind: 'line', start, end: s.end });
     }
@@ -164,17 +208,12 @@ function ringToPrimitives(ring: readonly CurveSegment2[]): ExplodedProfilePrimit
     const prevLast = out[out.length - 1];
     out[out.length - 1] = prevLast.kind === 'line'
       ? { kind: 'line', start: prevLast.start, end: firstStart }
-      : { ...prevLast, end: firstStart };
+      : snapArcPrimitive(prevLast, prevLast.start, firstStart);
   } else if (gap > 0) {
     if (last.kind === 'line') {
       out[out.length - 1] = { kind: 'line', start: last.start, end: firstStart };
     } else {
-      const r1 = Math.hypot(firstStart[0] - last.center[0], firstStart[1] - last.center[1]);
-      if (Math.abs(last.radius - r1) <= Math.max(1e-7, last.radius * 1e-9)) {
-        out[out.length - 1] = { ...last, end: firstStart };
-      } else {
-        out[out.length - 1] = { kind: 'line', start: last.start, end: firstStart };
-      }
+      out[out.length - 1] = snapArcPrimitive(last, last.start, firstStart);
     }
   }
   return out;

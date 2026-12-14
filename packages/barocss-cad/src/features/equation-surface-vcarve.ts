@@ -69,6 +69,8 @@ export type VCarveSurfaceTarget =
       readonly surface: Surface;
       readonly uBounds?: readonly [number, number];
       readonly vBounds?: readonly [number, number];
+      /** Optional normal flip flag (`true` reverses the coherent `du × dv` engraving normal). */
+      readonly flipNormal?: boolean;
     };
 
 export interface MedialAxisVCarveRequest {
@@ -340,33 +342,201 @@ function eqSurfExtractColCurve(surf: Surface, colIdx: number, reverse: boolean, 
   return { kind: 'curve', id, degree: surf.degreeU, knots: revKnots, controlPoints: cp, weights: w };
 }
 
+function eqSurfPointDist(a: readonly number[], b: readonly number[]): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function eqSurfCurveSpanFromStart(curve: Curve): number {
+  const pts = curve.controlPoints;
+  if (pts.length <= 1) return 0;
+  const p0 = pts[0];
+  let maxD = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = eqSurfPointDist(p0, pts[i]);
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
+function eqSurfSnapCurveEndpoints(curve: Curve, startPt: PlainPoint, endPt: PlainPoint): Curve {
+  const cp = curve.controlPoints.map((p) => [p[0], p[1], p[2]] as PlainPoint);
+  cp[0] = [startPt[0], startPt[1], startPt[2]];
+  cp[cp.length - 1] = [endPt[0], endPt[1], endPt[2]];
+  return {
+    ...curve,
+    controlPoints: cp,
+  };
+}
+
 function eqSurfBuildSingleFaceBrep(surf: Surface, bodyId: string): Brep {
   const nu = surf.controlPoints.length;
   const nv = surf.controlPoints[0].length;
-  const p00 = surf.controlPoints[0][0];
-  const p10 = surf.controlPoints[nu - 1][0];
-  const p11 = surf.controlPoints[nu - 1][nv - 1];
-  const p01 = surf.controlPoints[0][nv - 1];
+  const corners: readonly PlainPoint[] = [
+    [surf.controlPoints[0][0][0], surf.controlPoints[0][0][1], surf.controlPoints[0][0][2]],
+    [surf.controlPoints[nu - 1][0][0], surf.controlPoints[nu - 1][0][1], surf.controlPoints[nu - 1][0][2]],
+    [surf.controlPoints[nu - 1][nv - 1][0], surf.controlPoints[nu - 1][nv - 1][1], surf.controlPoints[nu - 1][nv - 1][2]],
+    [surf.controlPoints[0][nv - 1][0], surf.controlPoints[0][nv - 1][1], surf.controlPoints[0][nv - 1][2]],
+  ];
+
+  // Estimate surface scale for geometric seam & polar degeneracy tolerance
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < nu; i++) {
+    for (let j = 0; j < nv; j++) {
+      const p = surf.controlPoints[i][j];
+      if (p[0] < minX) minX = p[0];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[1] > maxY) maxY = p[1];
+      if (p[2] < minZ) minZ = p[2];
+      if (p[2] > maxZ) maxZ = p[2];
+    }
+  }
+  const bboxDiag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  const tol = Math.max(1e-5, bboxDiag * 1e-6);
 
   const cBottom = eqSurfExtractColCurve(surf, 0, false, `${bodyId}_c_bot`);
   const cRight = eqSurfExtractRowCurve(surf, nu - 1, false, `${bodyId}_c_right`);
   const cTop = eqSurfExtractColCurve(surf, nv - 1, true, `${bodyId}_c_top`);
   const cLeft = eqSurfExtractRowCurve(surf, 0, true, `${bodyId}_c_left`);
 
+  const bottomDegenerate = eqSurfCurveSpanFromStart(cBottom) <= tol;
+  const topDegenerate = eqSurfCurveSpanFromStart(cTop) <= tol;
+  const rightDegenerate = eqSurfCurveSpanFromStart(cRight) <= tol;
+  const leftDegenerate = eqSurfCurveSpanFromStart(cLeft) <= tol;
+
+  let uPeriodic = !leftDegenerate && !rightDegenerate;
+  for (let j = 0; j < nv && uPeriodic; j++) {
+    if (eqSurfPointDist(surf.controlPoints[0][j], surf.controlPoints[nu - 1][j]) > tol) {
+      uPeriodic = false;
+    }
+  }
+  let vPeriodic = !bottomDegenerate && !topDegenerate;
+  for (let i = 0; i < nu && vPeriodic; i++) {
+    if (eqSurfPointDist(surf.controlPoints[i][0], surf.controlPoints[i][nv - 1]) > tol) {
+      vPeriodic = false;
+    }
+  }
+
+  // Merge coincident seam/pole corner vertices via 4-element union-find (#3700)
+  const parent = [0, 1, 2, 3];
+  const findRoot = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    return r;
+  };
+  const unite = (a: number, b: number): void => {
+    const ra = findRoot(a);
+    const rb = findRoot(b);
+    if (ra !== rb) {
+      if (ra < rb) parent[rb] = ra;
+      else parent[ra] = rb;
+    }
+  };
+  if (uPeriodic || bottomDegenerate) unite(0, 1);
+  if (uPeriodic || topDegenerate) unite(3, 2);
+  if (vPeriodic || leftDegenerate) unite(0, 3);
+  if (vPeriodic || rightDegenerate) unite(1, 2);
+
+  const rootToVid = new Map<number, string>();
+  const vidToPoint = new Map<string, PlainPoint>();
+  const vertices: { id: string; point: PlainPoint }[] = [];
+  for (let c = 0; c < 4; c++) {
+    const r = findRoot(c);
+    if (rootToVid.has(r)) continue;
+    let sx = 0, sy = 0, sz = 0, cnt = 0;
+    for (let k = 0; k < 4; k++) {
+      if (findRoot(k) === r) {
+        sx += corners[k][0];
+        sy += corners[k][1];
+        sz += corners[k][2];
+        cnt++;
+      }
+    }
+    const vid = `v${vertices.length}`;
+    const pt: PlainPoint = [sx / cnt, sy / cnt, sz / cnt];
+    rootToVid.set(r, vid);
+    vidToPoint.set(vid, pt);
+    vertices.push({ id: vid, point: pt });
+  }
+  const vOf = (cornerIdx: number): string => rootToVid.get(findRoot(cornerIdx))!;
+
+  const edges: { id: string; vertices: readonly [string, string]; curve: Curve }[] = [];
+  const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+  const edgeUseCount = new Map<string, number>();
+  const addUse = (edgeId: string, sense: 'forward' | 'reversed'): void => {
+    uses.push({ edge: edgeId, sense });
+    edgeUseCount.set(edgeId, (edgeUseCount.get(edgeId) ?? 0) + 1);
+  };
+
+  let botEdgeId: string | null = null;
+  if (!bottomDegenerate) {
+    const v0 = vOf(0);
+    const v1 = vOf(1);
+    botEdgeId = 'e_bot';
+    edges.push({
+      id: botEdgeId,
+      vertices: [v0, v1],
+      curve: eqSurfSnapCurveEndpoints(cBottom, vidToPoint.get(v0)!, vidToPoint.get(v1)!),
+    });
+    addUse(botEdgeId, 'forward');
+  }
+
+  let rightEdgeId: string | null = null;
+  if (!rightDegenerate) {
+    const v1 = vOf(1);
+    const v2 = vOf(2);
+    rightEdgeId = uPeriodic ? 'e_seam_u' : 'e_right';
+    edges.push({
+      id: rightEdgeId,
+      vertices: [v1, v2],
+      curve: eqSurfSnapCurveEndpoints(cRight, vidToPoint.get(v1)!, vidToPoint.get(v2)!),
+    });
+    addUse(rightEdgeId, 'forward');
+  }
+
+  if (!topDegenerate) {
+    if (vPeriodic && botEdgeId !== null) {
+      addUse(botEdgeId, 'reversed');
+    } else {
+      const v2 = vOf(2);
+      const v3 = vOf(3);
+      const topId = 'e_top';
+      edges.push({
+        id: topId,
+        vertices: [v2, v3],
+        curve: eqSurfSnapCurveEndpoints(cTop, vidToPoint.get(v2)!, vidToPoint.get(v3)!),
+      });
+      addUse(topId, 'forward');
+    }
+  }
+
+  if (!leftDegenerate) {
+    if (uPeriodic && rightEdgeId !== null) {
+      addUse(rightEdgeId, 'reversed');
+    } else {
+      const v3 = vOf(3);
+      const v0 = vOf(0);
+      const leftId = 'e_left';
+      edges.push({
+        id: leftId,
+        vertices: [v3, v0],
+        curve: eqSurfSnapCurveEndpoints(cLeft, vidToPoint.get(v3)!, vidToPoint.get(v0)!),
+      });
+      addUse(leftId, 'forward');
+    }
+  }
+
+  if (uses.length === 0) {
+    eqSurfFail('Equation surface collapsed completely to a single degenerate point');
+  }
+
+  const allEdgesPaired = edges.length > 0 && edges.every((e) => edgeUseCount.get(e.id) === 2);
+
   return buildBrep({
     source: { family: 'equation-surface-3d', id: bodyId },
-    vertices: [
-      { id: 'v00', point: [p00[0], p00[1], p00[2]] },
-      { id: 'v10', point: [p10[0], p10[1], p10[2]] },
-      { id: 'v11', point: [p11[0], p11[1], p11[2]] },
-      { id: 'v01', point: [p01[0], p01[1], p01[2]] },
-    ],
-    edges: [
-      { id: 'e_bot', vertices: ['v00', 'v10'], curve: cBottom },
-      { id: 'e_right', vertices: ['v10', 'v11'], curve: cRight },
-      { id: 'e_top', vertices: ['v11', 'v01'], curve: cTop },
-      { id: 'e_left', vertices: ['v01', 'v00'], curve: cLeft },
-    ],
+    vertices,
+    edges,
     bodies: [
       {
         id: bodyId,
@@ -374,7 +544,7 @@ function eqSurfBuildSingleFaceBrep(surf: Surface, bodyId: string): Brep {
         shells: [
           {
             id: 'sheet',
-            closed: false,
+            closed: allEdgesPaired,
             faces: [
               {
                 id: 'eq_face',
@@ -383,12 +553,7 @@ function eqSurfBuildSingleFaceBrep(surf: Surface, bodyId: string): Brep {
                 loops: [
                   {
                     kind: 'outer',
-                    uses: [
-                      { edge: 'e_bot', sense: 'forward' },
-                      { edge: 'e_right', sense: 'forward' },
-                      { edge: 'e_top', sense: 'forward' },
-                      { edge: 'e_left', sense: 'forward' },
-                    ],
+                    uses,
                   },
                 ],
               },
@@ -604,6 +769,37 @@ function vcarveMinDistToEdges(px: number, py: number, edges: readonly VCarveEdge
   return best;
 }
 
+function vcarveSampleSurfaceNormal(
+  surface: Surface,
+  u: number,
+  v: number,
+  uBounds: readonly [number, number],
+  vBounds: readonly [number, number],
+): PlainPoint | null {
+  const du = (uBounds[1] - uBounds[0]) * 1e-4;
+  const dv = (vBounds[1] - vBounds[0]) * 1e-4;
+  const u1 = Math.min(uBounds[1], u + du);
+  const u0 = Math.max(uBounds[0], u - du);
+  const v1 = Math.min(vBounds[1], v + dv);
+  const v0 = Math.max(vBounds[0], v - dv);
+  const pu1 = eqSurfEvaluateKernelSurface(surface, u1, v);
+  const pu0 = eqSurfEvaluateKernelSurface(surface, u0, v);
+  const pv1 = eqSurfEvaluateKernelSurface(surface, u, v1);
+  const pv0 = eqSurfEvaluateKernelSurface(surface, u, v0);
+  const tx = pu1[0] - pu0[0];
+  const ty = pu1[1] - pu0[1];
+  const tz = pu1[2] - pu0[2];
+  const bx = pv1[0] - pv0[0];
+  const by = pv1[1] - pv0[1];
+  const bz = pv1[2] - pv0[2];
+  const nx = ty * bz - tz * by;
+  const ny = tz * bx - tx * bz;
+  const nz = tx * by - ty * bx;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (nLen < 1e-12) return null;
+  return [nx / nLen, ny / nLen, nz / nLen];
+}
+
 function vcarveMapTo3D(
   x: number,
   y: number,
@@ -628,32 +824,26 @@ function vcarveMapTo3D(
   const v = vBounds[0] + (vBounds[1] - vBounds[0]) * tv;
   const p = eqSurfEvaluateKernelSurface(target.surface, u, v);
 
-  const du = (uBounds[1] - uBounds[0]) * 1e-4;
-  const dv = (vBounds[1] - vBounds[0]) * 1e-4;
-  const u1 = Math.min(uBounds[1], u + du);
-  const u0 = Math.max(uBounds[0], u - du);
-  const v1 = Math.min(vBounds[1], v + dv);
-  const v0 = Math.max(vBounds[0], v - dv);
-  const pu1 = eqSurfEvaluateKernelSurface(target.surface, u1, v);
-  const pu0 = eqSurfEvaluateKernelSurface(target.surface, u0, v);
-  const pv1 = eqSurfEvaluateKernelSurface(target.surface, u, v1);
-  const pv0 = eqSurfEvaluateKernelSurface(target.surface, u, v0);
-  const tx = pu1[0] - pu0[0];
-  const ty = pu1[1] - pu0[1];
-  const tz = pu1[2] - pu0[2];
-  const bx = pv1[0] - pv0[0];
-  const by = pv1[1] - pv0[1];
-  const bz = pv1[2] - pv0[2];
-  const nx = ty * bz - tz * by;
-  const ny = tz * bx - tx * bz;
-  const nz = tx * by - ty * bx;
-  const nLen = Math.hypot(nx, ny, nz);
-  if (nLen < 1e-12) return [p[0], p[1], p[2] - depthMM];
-  const sign = nz >= 0 ? 1 : -1;
+  // Use the coherent parametric surface normal `du × dv` without any discontinuous `nz >= 0` sign flip (#3700).
+  let unitN = vcarveSampleSurfaceNormal(target.surface, u, v, uBounds, vBounds);
+  if (!unitN) {
+    // At a degenerate pole/boundary, nudge slightly inward toward domain center for coherent limiting normal.
+    const uMid = 0.5 * (uBounds[0] + uBounds[1]);
+    const vMid = 0.5 * (vBounds[0] + vBounds[1]);
+    unitN = vcarveSampleSurfaceNormal(
+      target.surface,
+      u + (uMid - u) * 1e-3,
+      v + (vMid - v) * 1e-3,
+      uBounds,
+      vBounds,
+    );
+  }
+  if (!unitN) return [p[0], p[1], p[2] - depthMM];
+  const normalSign = target.flipNormal ? -1 : 1;
   return [
-    p[0] - (depthMM * nx * sign) / nLen,
-    p[1] - (depthMM * ny * sign) / nLen,
-    p[2] - (depthMM * nz * sign) / nLen,
+    p[0] - depthMM * unitN[0] * normalSign,
+    p[1] - depthMM * unitN[1] * normalSign,
+    p[2] - depthMM * unitN[2] * normalSign,
   ];
 }
 
@@ -780,11 +970,498 @@ function vcarveBuildFacetedBrep(
   });
 }
 
+interface VCarveVert2D {
+  readonly x: number;
+  readonly y: number;
+  readonly nx: number;
+  readonly ny: number;
+  readonly isBoundary: boolean;
+}
+
+function vcarveOrient2(ax: number, ay: number, bx: number, by: number, cx: number, cy: number): number {
+  return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+function vcarveInCircleCCW(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  px: number,
+  py: number,
+): boolean {
+  const dxA = ax - px;
+  const dyA = ay - py;
+  const dxB = bx - px;
+  const dyB = by - py;
+  const dxC = cx - px;
+  const dyC = cy - py;
+  const dA = dxA * dxA + dyA * dyA;
+  const dB = dxB * dxB + dyB * dyB;
+  const dC = dxC * dxC + dyC * dyC;
+  const det =
+    dxA * (dyB * dC - dyC * dB) -
+    dyA * (dxB * dC - dxC * dB) +
+    dA * (dxB * dyC - dxC * dyB);
+  return det > 1e-12;
+}
+
+function vcarveCircumcenter2D(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+): readonly [number, number] | null {
+  const bx1 = bx - ax;
+  const by1 = by - ay;
+  const cx1 = cx - ax;
+  const cy1 = cy - ay;
+  const d = 2 * (bx1 * cy1 - by1 * cx1);
+  if (Math.abs(d) < 1e-12) return null;
+  const b2 = bx1 * bx1 + by1 * by1;
+  const c2 = cx1 * cx1 + cy1 * cy1;
+  const ux = (cy1 * b2 - by1 * c2) / d;
+  const uy = (bx1 * c2 - cx1 * b2) / d;
+  return [ax + ux, ay + uy];
+}
+
+function vcarveEdgeKey(a: number, b: number): string {
+  return a < b ? `${a}_${b}` : `${b}_${a}`;
+}
+
+function vcarveSegsStrictlyIntersect(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number,
+): boolean {
+  const o1 = vcarveOrient2(ax, ay, bx, by, cx, cy);
+  const o2 = vcarveOrient2(ax, ay, bx, by, dx, dy);
+  if ((o1 >= -1e-12 && o2 >= -1e-12) || (o1 <= 1e-12 && o2 <= 1e-12)) return false;
+  const o3 = vcarveOrient2(cx, cy, dx, dy, ax, ay);
+  const o4 = vcarveOrient2(cx, cy, dx, dy, bx, by);
+  if ((o3 >= -1e-12 && o4 >= -1e-12) || (o3 <= 1e-12 && o4 <= 1e-12)) return false;
+  return true;
+}
+
+function vcarvePointInTriNorm(
+  px: number,
+  py: number,
+  a: VCarveVert2D,
+  b: VCarveVert2D,
+  c: VCarveVert2D,
+  eps = 1e-11,
+): boolean {
+  return (
+    vcarveOrient2(a.nx, a.ny, b.nx, b.ny, px, py) >= -eps &&
+    vcarveOrient2(b.nx, b.ny, c.nx, c.ny, px, py) >= -eps &&
+    vcarveOrient2(c.nx, c.ny, a.nx, a.ny, px, py) >= -eps
+  );
+}
+
+function vcarveEarClipChain(
+  chain: readonly number[],
+  verts: readonly VCarveVert2D[],
+): [number, number, number][] {
+  const poly = chain.slice();
+  const out: [number, number, number][] = [];
+  let guard = poly.length * poly.length + 16;
+  while (poly.length > 3 && guard-- > 0) {
+    let clipped = false;
+    const m = poly.length;
+    for (let i = 0; i < m; i++) {
+      const iPrev = poly[(i - 1 + m) % m];
+      const iCurr = poly[i];
+      const iNext = poly[(i + 1) % m];
+      const a = verts[iPrev];
+      const b = verts[iCurr];
+      const c = verts[iNext];
+      if (vcarveOrient2(a.nx, a.ny, b.nx, b.ny, c.nx, c.ny) <= 1e-12) continue;
+      let containsOther = false;
+      for (let k = 0; k < m; k++) {
+        const vk = poly[k];
+        if (vk === iPrev || vk === iCurr || vk === iNext) continue;
+        if (vcarvePointInTriNorm(verts[vk].nx, verts[vk].ny, a, b, c, 1e-12)) {
+          containsOther = true;
+          break;
+        }
+      }
+      if (!containsOther) {
+        out.push([iPrev, iCurr, iNext]);
+        poly.splice(i, 1);
+        clipped = true;
+        break;
+      }
+    }
+    if (!clipped) break;
+  }
+  if (poly.length === 3) {
+    const a = verts[poly[0]];
+    const b = verts[poly[1]];
+    const c = verts[poly[2]];
+    const o = vcarveOrient2(a.nx, a.ny, b.nx, b.ny, c.nx, c.ny);
+    if (o > 1e-12) out.push([poly[0], poly[1], poly[2]]);
+    else if (o < -1e-12) out.push([poly[0], poly[2], poly[1]]);
+  }
+  return out;
+}
+
+function vcarveRecoverConstraintEdge(
+  tris: [number, number, number][],
+  verts: readonly VCarveVert2D[],
+  u: number,
+  v: number,
+): void {
+  const targetKey = vcarveEdgeKey(u, v);
+  for (let i = 0; i < tris.length; i++) {
+    const [a, b, c] = tris[i];
+    if (
+      vcarveEdgeKey(a, b) === targetKey ||
+      vcarveEdgeKey(b, c) === targetKey ||
+      vcarveEdgeKey(c, a) === targetKey
+    ) {
+      return;
+    }
+  }
+
+  const vu = verts[u];
+  const vv = verts[v];
+  const crossingIdx: number[] = [];
+  for (let i = 0; i < tris.length; i++) {
+    const [a, b, c] = tris[i];
+    const pairs: readonly [number, number][] = [
+      [a, b],
+      [b, c],
+      [c, a],
+    ];
+    let crosses = false;
+    for (let k = 0; k < 3; k++) {
+      const p = pairs[k][0];
+      const q = pairs[k][1];
+      if (p === u || p === v || q === u || q === v) continue;
+      if (vcarveSegsStrictlyIntersect(vu.nx, vu.ny, vv.nx, vv.ny, verts[p].nx, verts[p].ny, verts[q].nx, verts[q].ny)) {
+        crosses = true;
+        break;
+      }
+    }
+    if (crosses) crossingIdx.push(i);
+  }
+  if (crossingIdx.length === 0) return;
+
+  const removeSet = new Set(crossingIdx);
+  const directedCounts = new Map<string, { readonly a: number; readonly b: number; count: number }>();
+  for (let i = 0; i < crossingIdx.length; i++) {
+    const [a, b, c] = tris[crossingIdx[i]];
+    const pairs: readonly [number, number][] = [
+      [a, b],
+      [b, c],
+      [c, a],
+    ];
+    for (let k = 0; k < 3; k++) {
+      const ea = pairs[k][0];
+      const eb = pairs[k][1];
+      const key = vcarveEdgeKey(ea, eb);
+      const prev = directedCounts.get(key);
+      if (prev) prev.count += 1;
+      else directedCounts.set(key, { a: ea, b: eb, count: 1 });
+    }
+  }
+
+  // Build next-vertex map along the CCW cavity boundary
+  const nextByVert = new Map<number, number[]>();
+  for (const e of directedCounts.values()) {
+    if (e.count !== 1) continue;
+    let list = nextByVert.get(e.a);
+    if (!list) {
+      list = [];
+      nextByVert.set(e.a, list);
+    }
+    list.push(e.b);
+  }
+
+  const tracePath = (start: number, stop: number): number[] | null => {
+    const path = [start];
+    const visited = new Set<number>([start]);
+    let cur = start;
+    let guard = directedCounts.size + 4;
+    while (cur !== stop && guard-- > 0) {
+      const nexts = nextByVert.get(cur);
+      if (!nexts || nexts.length === 0) return null;
+      let picked = -1;
+      for (let i = 0; i < nexts.length; i++) {
+        const cand = nexts[i];
+        if (cand === stop || !visited.has(cand)) {
+          picked = cand;
+          break;
+        }
+      }
+      if (picked < 0) return null;
+      path.push(picked);
+      visited.add(picked);
+      cur = picked;
+    }
+    return cur === stop ? path : null;
+  };
+
+  const upper = tracePath(u, v);
+  const lower = tracePath(v, u);
+  if (!upper || !lower) return;
+
+  const kept: [number, number, number][] = [];
+  for (let i = 0; i < tris.length; i++) {
+    if (!removeSet.has(i)) kept.push(tris[i]);
+  }
+  tris.length = 0;
+  for (let i = 0; i < kept.length; i++) tris.push(kept[i]);
+
+  const upperTris = vcarveEarClipChain(upper, verts);
+  const lowerTris = vcarveEarClipChain(lower, verts);
+  for (let i = 0; i < upperTris.length; i++) tris.push(upperTris[i]);
+  for (let i = 0; i < lowerTris.length; i++) tris.push(lowerTris[i]);
+}
+
+function vcarveLawsonFlipPass(
+  tris: [number, number, number][],
+  verts: readonly VCarveVert2D[],
+  constrainedEdges: ReadonlySet<string>,
+): void {
+  const maxPasses = 12;
+  for (let pass = 0; pass < maxPasses; pass++) {
+    const edgeToTris = new Map<string, { readonly tIdx: number; readonly opp: number; readonly a: number; readonly b: number }[]>();
+    for (let ti = 0; ti < tris.length; ti++) {
+      const [i0, i1, i2] = tris[ti];
+      const edges: readonly [number, number, number][] = [
+        [i0, i1, i2],
+        [i1, i2, i0],
+        [i2, i0, i1],
+      ];
+      for (let k = 0; k < 3; k++) {
+        const [a, b, opp] = edges[k];
+        const key = vcarveEdgeKey(a, b);
+        if (constrainedEdges.has(key)) continue;
+        let list = edgeToTris.get(key);
+        if (!list) {
+          list = [];
+          edgeToTris.set(key, list);
+        }
+        list.push({ tIdx: ti, opp, a, b });
+      }
+    }
+
+    let flippedAny = false;
+    const touched = new Set<number>();
+    for (const pair of edgeToTris.values()) {
+      if (pair.length !== 2) continue;
+      const e1 = pair[0];
+      const e2 = pair[1];
+      if (touched.has(e1.tIdx) || touched.has(e2.tIdx)) continue;
+      // e1 has CCW triangle (a, b, c) and e2 has CCW triangle (b, a, d)
+      const a = e1.a;
+      const b = e1.b;
+      const c = e1.opp;
+      const d = e2.opp;
+      if (c === d) continue;
+      const va = verts[a];
+      const vb = verts[b];
+      const vc = verts[c];
+      const vd = verts[d];
+      // Verify strict quad convexity before flipping (a, b) -> (c, d)
+      const o1 = vcarveOrient2(vc.nx, vc.ny, vd.nx, vd.ny, vb.nx, vb.ny);
+      const o2 = vcarveOrient2(vd.nx, vd.ny, vc.nx, vc.ny, va.nx, va.ny);
+      if (o1 <= 1e-12 || o2 <= 1e-12) continue;
+      if (vcarveInCircleCCW(va.nx, va.ny, vb.nx, vb.ny, vc.nx, vc.ny, vd.nx, vd.ny)) {
+        tris[e1.tIdx] = [c, d, b];
+        tris[e2.tIdx] = [d, c, a];
+        touched.add(e1.tIdx);
+        touched.add(e2.tIdx);
+        flippedAny = true;
+      }
+    }
+    if (!flippedAny) break;
+  }
+}
+
+function vcarveBuildConstrainedDelaunay2D(
+  verts: VCarveVert2D[],
+  constraints: readonly (readonly [number, number])[],
+  contours: readonly (readonly (readonly [number, number])[])[],
+): [number, number, number][] {
+  const nB = verts.length;
+  // Append 3 super-triangle vertices in normalized [0, 1]^2 coordinates
+  const super0 = nB;
+  const super1 = nB + 1;
+  const super2 = nB + 2;
+  verts.push(
+    { x: 0, y: 0, nx: -5, ny: -5, isBoundary: false },
+    { x: 0, y: 0, nx: 15, ny: -5, isBoundary: false },
+    { x: 0, y: 0, nx: 5, ny: 15, isBoundary: false },
+  );
+
+  const tris: [number, number, number][] = [[super0, super1, super2]];
+
+  for (let pi = 0; pi < nB; pi++) {
+    const p = verts[pi];
+    const bad: number[] = [];
+    for (let ti = 0; ti < tris.length; ti++) {
+      const [i0, i1, i2] = tris[ti];
+      if (vcarveInCircleCCW(verts[i0].nx, verts[i0].ny, verts[i1].nx, verts[i1].ny, verts[i2].nx, verts[i2].ny, p.nx, p.ny)) {
+        bad.push(ti);
+      }
+    }
+    if (bad.length === 0) {
+      for (let ti = 0; ti < tris.length; ti++) {
+        const [i0, i1, i2] = tris[ti];
+        if (vcarvePointInTriNorm(p.nx, p.ny, verts[i0], verts[i1], verts[i2])) {
+          bad.push(ti);
+          break;
+        }
+      }
+    }
+    if (bad.length === 0) continue;
+
+    const badSet = new Set(bad);
+    const edgeCounts = new Map<string, { readonly a: number; readonly b: number; count: number }>();
+    for (let bi = 0; bi < bad.length; bi++) {
+      const [i0, i1, i2] = tris[bad[bi]];
+      const pairs: readonly [number, number][] = [
+        [i0, i1],
+        [i1, i2],
+        [i2, i0],
+      ];
+      for (let k = 0; k < 3; k++) {
+        const ea = pairs[k][0];
+        const eb = pairs[k][1];
+        const key = vcarveEdgeKey(ea, eb);
+        const prev = edgeCounts.get(key);
+        if (prev) prev.count += 1;
+        else edgeCounts.set(key, { a: ea, b: eb, count: 1 });
+      }
+    }
+
+    const nextTris: [number, number, number][] = [];
+    for (let ti = 0; ti < tris.length; ti++) {
+      if (!badSet.has(ti)) nextTris.push(tris[ti]);
+    }
+    for (const e of edgeCounts.values()) {
+      if (e.count !== 1) continue;
+      const o = vcarveOrient2(verts[e.a].nx, verts[e.a].ny, verts[e.b].nx, verts[e.b].ny, p.nx, p.ny);
+      if (o > 1e-13) {
+        nextTris.push([e.a, e.b, pi]);
+      }
+    }
+    tris.length = 0;
+    for (let ti = 0; ti < nextTris.length; ti++) tris.push(nextTris[ti]);
+  }
+
+  // Recover every boundary constraint segment (outer + all inner holes)
+  const constrainedSet = new Set<string>();
+  for (let ci = 0; ci < constraints.length; ci++) {
+    const [u, v] = constraints[ci];
+    constrainedSet.add(vcarveEdgeKey(u, v));
+    vcarveRecoverConstraintEdge(tris, verts, u, v);
+  }
+
+  // Remove super-triangle vertices and filter strictly to triangles inside `contours`
+  verts.length = nB;
+  const interior: [number, number, number][] = [];
+  for (let ti = 0; ti < tris.length; ti++) {
+    const [i0, i1, i2] = tris[ti];
+    if (i0 >= nB || i1 >= nB || i2 >= nB) continue;
+    const v0 = verts[i0];
+    const v1 = verts[i1];
+    const v2 = verts[i2];
+    const area2 = vcarveOrient2(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+    if (Math.abs(area2) <= 1e-10) continue;
+    const cx = (v0.x + v1.x + v2.x) / 3;
+    const cy = (v0.y + v1.y + v2.y) / 3;
+    if (!vcarvePointInContours(cx, cy, contours)) continue;
+    interior.push(area2 > 0 ? [i0, i1, i2] : [i0, i2, i1]);
+  }
+
+  vcarveLawsonFlipPass(interior, verts, constrainedSet);
+  return interior;
+}
+
+function vcarveInsertInteriorPoint(
+  tris: [number, number, number][],
+  verts: VCarveVert2D[],
+  constrainedEdges: ReadonlySet<string>,
+  pt: VCarveVert2D,
+): number {
+  let hostIdx = -1;
+  for (let ti = 0; ti < tris.length; ti++) {
+    const [i0, i1, i2] = tris[ti];
+    if (vcarvePointInTriNorm(pt.nx, pt.ny, verts[i0], verts[i1], verts[i2], 1e-10)) {
+      hostIdx = ti;
+      break;
+    }
+  }
+  if (hostIdx < 0) return -1;
+
+  const [i0, i1, i2] = tris[hostIdx];
+  const triVerts: readonly [number, number, number] = [i0, i1, i2];
+  // Check whether `pt` lies on one of the triangle's 3 edges
+  for (let k = 0; k < 3; k++) {
+    const a = triVerts[k];
+    const b = triVerts[(k + 1) % 3];
+    const c = triVerts[(k + 2) % 3];
+    const va = verts[a];
+    const vb = verts[b];
+    const eLen = Math.hypot(vb.nx - va.nx, vb.ny - va.ny);
+    if (eLen < 1e-12) continue;
+    const o = Math.abs(vcarveOrient2(va.nx, va.ny, vb.nx, vb.ny, pt.nx, pt.ny));
+    if (o / eLen < 1e-6) {
+      const key = vcarveEdgeKey(a, b);
+      if (constrainedEdges.has(key)) return -1;
+      // Find adjacent interior triangle sharing edge (b, a)
+      let oppIdx = -1;
+      let oppVert = -1;
+      for (let ti = 0; ti < tris.length; ti++) {
+        if (ti === hostIdx) continue;
+        const t = tris[ti];
+        for (let m = 0; m < 3; m++) {
+          if (t[m] === b && t[(m + 1) % 3] === a) {
+            oppIdx = ti;
+            oppVert = t[(m + 2) % 3];
+            break;
+          }
+        }
+        if (oppIdx >= 0) break;
+      }
+      if (oppIdx < 0) return -1;
+      const pIdx = verts.length;
+      verts.push(pt);
+      tris[hostIdx] = [a, pIdx, c];
+      tris.push([pIdx, b, c]);
+      tris[oppIdx] = [b, pIdx, oppVert];
+      tris.push([pIdx, a, oppVert]);
+      return pIdx;
+    }
+  }
+
+  // Strictly interior to `hostIdx`: split into 3 CCW triangles
+  const pIdx = verts.length;
+  verts.push(pt);
+  tris[hostIdx] = [i0, i1, pIdx];
+  tris.push([i1, i2, pIdx]);
+  tris.push([i2, i0, pIdx]);
+  return pIdx;
+}
+
 // ─── Public API 2: True 3D Medial-Axis V-Carve Engraving ─────────────────────
 
 /**
  * Generates a true 3D Medial-Axis V-Bit engraving trough B-Rep with sharp-cornered chiseled
- * ramps from closed 2D glyph contours, mapped onto either a planar or curved NURBS face.
+ * ramps from closed 2D glyph contours (outer + optional inner hole contours), mapped onto
+ * either a planar or curved NURBS face.
  */
 export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisVCarveResult {
   if (!req || !Array.isArray(req.contours) || req.contours.length === 0) {
@@ -803,18 +1480,38 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
   const maxDepthCap = req.maxDepthMM ?? Infinity;
   const sharpLimitDeg = req.sharpCornerAngleDeg ?? 155;
 
-  // Validate contours & collect edges + bounding box
+  // Validate contours & collect edges + bounding box + perimeter metrics
+  const cleanedContours: (readonly (readonly [number, number])[])[] = [];
   const edges: VCarveEdge2D[] = [];
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
+  let totalPerimeter = 0;
+  let minEdgeLen = Infinity;
 
   for (let c = 0; c < req.contours.length; c++) {
-    const ring = req.contours[c];
-    if (!Array.isArray(ring) || ring.length < 3) {
+    const rawRing = req.contours[c];
+    if (!Array.isArray(rawRing) || rawRing.length < 3) {
       eqSurfFail(`Contour ${c} must have at least 3 vertices`);
     }
+    const ring: [number, number][] = [];
+    for (let i = 0; i < rawRing.length; i++) {
+      const p = rawRing[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+        eqSurfFail(`Contour ${c} vertex ${i} contains non-finite coordinate`);
+      }
+      const prev = ring.length > 0 ? ring[ring.length - 1] : null;
+      if (prev && Math.hypot(p[0] - prev[0], p[1] - prev[1]) <= 1e-9) continue;
+      ring.push([p[0], p[1]]);
+    }
+    if (ring.length >= 2 && Math.hypot(ring[0][0] - ring[ring.length - 1][0], ring[0][1] - ring[ring.length - 1][1]) <= 1e-9) {
+      ring.pop();
+    }
+    if (ring.length < 3) {
+      eqSurfFail(`Contour ${c} must have at least 3 distinct vertices`);
+    }
+    cleanedContours.push(ring);
     for (let i = 0; i < ring.length; i++) {
       const p0 = ring[i];
       const p1 = ring[(i + 1) % ring.length];
@@ -822,6 +1519,9 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
       if (p0[0] > maxX) maxX = p0[0];
       if (p0[1] < minY) minY = p0[1];
       if (p0[1] > maxY) maxY = p0[1];
+      const eLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      totalPerimeter += eLen;
+      if (eLen > 1e-9 && eLen < minEdgeLen) minEdgeLen = eLen;
       edges.push({
         x0: p0[0],
         y0: p0[1],
@@ -836,19 +1536,61 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
   const diag = Math.hypot(maxX - minX, maxY - minY);
   if (diag < 1e-6) eqSurfFail('Contours have degenerate bounding box');
 
-  const outerRing = req.contours[0];
+  const outerRing = cleanedContours[0];
   const outerArea = vcarveSignedArea(outerRing);
   if (Math.abs(outerArea) < 1e-8) eqSurfFail('Outer contour has zero area');
   const outerIsCCW = outerArea > 0;
 
-  // Step 1: Extract medial-axis spine nodes via maximal inscribed disk marching along
-  // corner bisectors + interior grid ridge detection
+  const span = Math.max(maxX - minX, maxY - minY, 1e-6);
+  const toNorm = (x: number, y: number): readonly [number, number] => [(x - minX) / span, (y - minY) / span];
+
+  // Step 1: Subdivide boundary contours (outer + all inner holes) adaptively while keeping all original corners exact (#3700)
+  const rawSampleStep = req.medialStepMM ?? Math.max(0.5, Math.min(minEdgeLen * 0.5, diag / 24));
+  const sampleStep = Math.max(rawSampleStep, totalPerimeter / 240);
+
+  const verts: VCarveVert2D[] = [];
+  const constraints: [number, number][] = [];
+  const constrainedEdges = new Set<string>();
+
+  for (let c = 0; c < cleanedContours.length; c++) {
+    const ring = cleanedContours[c];
+    const ringVertIndices: number[] = [];
+    for (let i = 0; i < ring.length; i++) {
+      const p0 = ring[i];
+      const p1 = ring[(i + 1) % ring.length];
+      const eLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      const segCount = Math.max(1, Math.min(48, Math.ceil(eLen / sampleStep)));
+      for (let s = 0; s < segCount; s++) {
+        const t = s / segCount;
+        const x = p0[0] + (p1[0] - p0[0]) * t;
+        const y = p0[1] + (p1[1] - p0[1]) * t;
+        const [nx, ny] = toNorm(x, y);
+        ringVertIndices.push(verts.length);
+        verts.push({ x, y, nx, ny, isBoundary: true });
+      }
+    }
+    for (let i = 0; i < ringVertIndices.length; i++) {
+      const a = ringVertIndices[i];
+      const b = ringVertIndices[(i + 1) % ringVertIndices.length];
+      constraints.push([a, b]);
+      constrainedEdges.add(vcarveEdgeKey(a, b));
+    }
+  }
+  const nBoundary = verts.length;
+
+  // Step 2: Build hole-aware 2D Constrained Delaunay Triangulation strictly inside `cleanedContours`
+  const interiorTris = vcarveBuildConstrainedDelaunay2D(verts, constraints, cleanedContours);
+  if (interiorTris.length === 0) {
+    eqSurfFail('Contours produced no valid interior V-carve triangulation');
+  }
+
+  // Step 3: Extract sharp convex corner tips + medial-axis spine candidates
+  // (corner bisector ridge peaks + Voronoi-Delaunay interior triangle circumcenters)
   const medialNodes: VCarveMedialNode[] = [];
+  const spineCandidates: { readonly x: number; readonly y: number; readonly r: number }[] = [];
   let sharpCornerCount = 0;
   let maxCarveDepth = 0;
 
-  // 1a. Detect sharp convex corner tips (depth = 0 at tip, bisector marches inward to medial spine)
-  const cornerBisectorTargets: { readonly x: number; readonly y: number; readonly r: number; readonly depth: number }[] = [];
   for (let i = 0; i < outerRing.length; i++) {
     const prev = outerRing[(i - 1 + outerRing.length) % outerRing.length];
     const curr = outerRing[i];
@@ -867,11 +1609,10 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
     const d2x = u2x / l2;
     const d2y = u2y / l2;
 
-    // Cross product tells convexity relative to CCW outer contour
     const cross = d2x * d1y - d2y * d1x;
     const isConvex = outerIsCCW ? cross > 1e-6 : cross < -1e-6;
-    const dot = Math.max(-1, Math.min(1, d1x * d2x + d1y * d2y));
-    const angleDeg = (Math.acos(dot) * 180) / Math.PI;
+    const dotVal = Math.max(-1, Math.min(1, d1x * d2x + d1y * d2y));
+    const angleDeg = (Math.acos(dotVal) * 180) / Math.PI;
     const isSharp = isConvex && angleDeg <= sharpLimitDeg;
 
     if (isSharp) {
@@ -885,113 +1626,172 @@ export function buildMedialAxisVCarve(req: MedialAxisVCarveRequest): MedialAxisV
       });
     }
 
-    // March inward along angle bisector to find the local maximal inscribed disk center
+    // March inward along angle bisector and refine exact local maximal inscribed disk peak
     let bx = d1x + d2x;
     let by = d1y + d2y;
     const bLen = Math.hypot(bx, by);
     if (bLen > 1e-6 && isConvex) {
       bx /= bLen;
       by /= bLen;
-      const step = req.medialStepMM ?? Math.max(0.1, diag / 80);
+      const marchStep = Math.max(0.1, Math.min(sampleStep * 0.5, diag / 100));
+      let bestS = 0;
       let bestR = 0;
-      let bestX = curr[0];
-      let bestY = curr[1];
-      for (let s = 1; s <= 120; s++) {
-        const px = curr[0] + bx * (s * step);
-        const py = curr[1] + by * (s * step);
-        if (!vcarvePointInContours(px, py, req.contours)) break;
+      let peakBracketHi = marchStep;
+      for (let s = 1; s <= 160; s++) {
+        const distAlong = s * marchStep;
+        const px = curr[0] + bx * distAlong;
+        const py = curr[1] + by * distAlong;
+        if (!vcarvePointInContours(px, py, cleanedContours)) {
+          peakBracketHi = distAlong;
+          break;
+        }
         const r = vcarveMinDistToEdges(px, py, edges);
         if (r >= bestR - 1e-9) {
           bestR = r;
-          bestX = px;
-          bestY = py;
+          bestS = distAlong;
+          peakBracketHi = distAlong + marchStep;
         } else {
-          // Passed the medial ridge peak -> stop
+          peakBracketHi = distAlong;
           break;
         }
       }
       if (bestR > 1e-4) {
-        const depth = Math.min(maxDepthCap, bestR / tanHalf);
-        if (depth > maxCarveDepth) maxCarveDepth = depth;
-        cornerBisectorTargets.push({ x: bestX, y: bestY, r: bestR, depth });
-        medialNodes.push({
-          point2D: [bestX, bestY],
-          inscribedRadiusMM: bestR,
-          carveDepthMM: depth,
-          point3D: vcarveMapTo3D(bestX, bestY, depth, target, minX, maxX, minY, maxY),
-          isSharpCornerTip: false,
-        });
+        // 1D golden-section polish around bestS to capture exact medial ridge radius
+        let lo = Math.max(0, bestS - marchStep);
+        let hi = peakBracketHi;
+        const phi = 0.6180339887498949;
+        for (let iter = 0; iter < 16; iter++) {
+          const m1 = hi - phi * (hi - lo);
+          const m2 = lo + phi * (hi - lo);
+          const p1x = curr[0] + bx * m1;
+          const p1y = curr[1] + by * m1;
+          const p2x = curr[0] + bx * m2;
+          const p2y = curr[1] + by * m2;
+          const r1 = vcarvePointInContours(p1x, p1y, cleanedContours) ? vcarveMinDistToEdges(p1x, p1y, edges) : -1;
+          const r2 = vcarvePointInContours(p2x, p2y, cleanedContours) ? vcarveMinDistToEdges(p2x, p2y, edges) : -1;
+          if (r1 > r2) hi = m2;
+          else lo = m1;
+        }
+        const midS = 0.5 * (lo + hi);
+        const mx = curr[0] + bx * midS;
+        const my = curr[1] + by * midS;
+        const mr = vcarvePointInContours(mx, my, cleanedContours) ? vcarveMinDistToEdges(mx, my, edges) : bestR;
+        const finalX = mr >= bestR ? mx : curr[0] + bx * bestS;
+        const finalY = mr >= bestR ? my : curr[1] + by * bestS;
+        const finalR = Math.max(bestR, mr);
+        spineCandidates.push({ x: finalX, y: finalY, r: finalR });
       }
     }
   }
 
-  // Fallback center spine point if contour had no convex bisector hits
-  if (cornerBisectorTargets.length === 0) {
-    let cx = 0;
-    let cy = 0;
-    for (let i = 0; i < outerRing.length; i++) {
-      cx += outerRing[i][0];
-      cy += outerRing[i][1];
+  // Extract Voronoi-Delaunay medial-axis vertices from interior CDT triangle circumcenters
+  const minClearance = Math.max(1e-3, sampleStep * 0.08);
+  for (let ti = 0; ti < interiorTris.length; ti++) {
+    const [i0, i1, i2] = interiorTris[ti];
+    const v0 = verts[i0];
+    const v1 = verts[i1];
+    const v2 = verts[i2];
+    const cc = vcarveCircumcenter2D(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+    if (cc && vcarvePointInContours(cc[0], cc[1], cleanedContours)) {
+      const r = vcarveMinDistToEdges(cc[0], cc[1], edges);
+      if (r >= minClearance) {
+        spineCandidates.push({ x: cc[0], y: cc[1], r });
+        continue;
+      }
     }
-    cx /= outerRing.length;
-    cy /= outerRing.length;
-    const r = Math.max(0.05, vcarveMinDistToEdges(cx, cy, edges));
-    const depth = Math.min(maxDepthCap, r / tanHalf);
-    if (depth > maxCarveDepth) maxCarveDepth = depth;
-    cornerBisectorTargets.push({ x: cx, y: cy, r, depth });
-    medialNodes.push({
-      point2D: [cx, cy],
-      inscribedRadiusMM: r,
-      carveDepthMM: depth,
-      point3D: vcarveMapTo3D(cx, cy, depth, target, minX, maxX, minY, maxY),
-      isSharpCornerTip: false,
-    });
+    const cx = (v0.x + v1.x + v2.x) / 3;
+    const cy = (v0.y + v1.y + v2.y) / 3;
+    const rc = vcarveMinDistToEdges(cx, cy, edges);
+    if (rc >= minClearance) {
+      spineCandidates.push({ x: cx, y: cy, r: rc });
+    }
   }
 
-  // Step 2: Build clean watertight V-trough triangles connecting each outer boundary edge
-  // to the medial spine (with sharp-corner chamfer ramps at depth=0 -> spine depth!)
+  // Fallback if all interior triangles were ultra-narrow
+  if (spineCandidates.length === 0) {
+    const [i0, i1, i2] = interiorTris[0];
+    const cx = (verts[i0].x + verts[i1].x + verts[i2].x) / 3;
+    const cy = (verts[i0].y + verts[i1].y + verts[i2].y) / 3;
+    const rc = Math.max(1e-4, vcarveMinDistToEdges(cx, cy, edges));
+    spineCandidates.push({ x: cx, y: cy, r: rc });
+  }
+
+  // Sort by inscribed radius descending so true ridge peaks win deduplication
+  spineCandidates.sort((a, b) => b.r - a.r);
+  const dedupTol = Math.max(sampleStep * 0.28, 1e-3);
+  const acceptedSpine: { readonly x: number; readonly y: number; readonly r: number }[] = [];
+  for (let i = 0; i < spineCandidates.length; i++) {
+    const cand = spineCandidates[i];
+    let tooClose = false;
+    for (let j = 0; j < acceptedSpine.length; j++) {
+      if (Math.hypot(cand.x - acceptedSpine[j].x, cand.y - acceptedSpine[j].y) < dedupTol) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose) acceptedSpine.push(cand);
+  }
+
+  // Step 4: Insert accepted medial-axis spine vertices into the interior triangulation + Lawson constrained flips
+  for (let i = 0; i < acceptedSpine.length; i++) {
+    const sp = acceptedSpine[i];
+    const [nx, ny] = toNorm(sp.x, sp.y);
+    const insertedIdx = vcarveInsertInteriorPoint(
+      interiorTris,
+      verts,
+      constrainedEdges,
+      { x: sp.x, y: sp.y, nx, ny, isBoundary: false },
+    );
+    const depth = Math.min(maxDepthCap, sp.r / tanHalf);
+    if (depth > maxCarveDepth) maxCarveDepth = depth;
+    if (insertedIdx >= 0) {
+      medialNodes.push({
+        point2D: [sp.x, sp.y],
+        inscribedRadiusMM: sp.r,
+        carveDepthMM: depth,
+        point3D: vcarveMapTo3D(sp.x, sp.y, depth, target, minX, maxX, minY, maxY),
+        isSharpCornerTip: false,
+      });
+    }
+  }
+  vcarveLawsonFlipPass(interiorTris, verts, constrainedEdges);
+
+  // Step 5: Evaluate exact per-vertex depths, compact referenced vertices, integrate exact prism volume & map to 3D
+  const vertDepths = new Float64Array(verts.length);
+  for (let i = nBoundary; i < verts.length; i++) {
+    const r = vcarveMinDistToEdges(verts[i].x, verts[i].y, edges);
+    const d = Math.min(maxDepthCap, r / tanHalf);
+    vertDepths[i] = d;
+    if (d > maxCarveDepth) maxCarveDepth = d;
+  }
+
+  const compactMap = new Int32Array(verts.length).fill(-1);
   const posList: number[] = [];
   const idxList: number[] = [];
   let removedVol = 0;
 
-  // Vertex 0..N-1: outer contour vertices at surface (depth = 0)
-  const nOuter = outerRing.length;
-  for (let i = 0; i < nOuter; i++) {
-    const p3 = vcarveMapTo3D(outerRing[i][0], outerRing[i][1], 0, target, minX, maxX, minY, maxY);
+  const ensureCompactVertex = (origIdx: number): number => {
+    let cid = compactMap[origIdx];
+    if (cid >= 0) return cid;
+    cid = posList.length / 3;
+    compactMap[origIdx] = cid;
+    const v = verts[origIdx];
+    const p3 = vcarveMapTo3D(v.x, v.y, vertDepths[origIdx], target, minX, maxX, minY, maxY);
     posList.push(p3[0], p3[1], p3[2]);
-  }
+    return cid;
+  };
 
-  // Compute centroid of medial spine nodes as central medial junction (for star/fan closure)
-  let mxSum = 0;
-  let mySum = 0;
-  for (let i = 0; i < cornerBisectorTargets.length; i++) {
-    mxSum += cornerBisectorTargets[i].x;
-    mySum += cornerBisectorTargets[i].y;
-  }
-  const midX = mxSum / cornerBisectorTargets.length;
-  const midY = mySum / cornerBisectorTargets.length;
-  const midR = vcarveMinDistToEdges(midX, midY, edges);
-  const midDepth = Math.min(maxDepthCap, midR / tanHalf);
-  if (midDepth > maxCarveDepth) maxCarveDepth = midDepth;
-
-  const spineCenterIdx = nOuter;
-  const pMid3 = vcarveMapTo3D(midX, midY, midDepth, target, minX, maxX, minY, maxY);
-  posList.push(pMid3[0], pMid3[1], pMid3[2]);
-
-  // Connect each outer edge (i -> j) to spineCenterIdx as a V-bevel facet
-  // (Each sharp corner vertex i has depth=0, ramping linearly along edge (i -> spineCenterIdx) to midDepth!)
-  for (let i = 0; i < nOuter; i++) {
-    const j = (i + 1) % nOuter;
-    const p0 = outerRing[i];
-    const p1 = outerRing[j];
-    const triArea2D = 0.5 * Math.abs((p1[0] - p0[0]) * (midY - p0[1]) - (midX - p0[0]) * (p1[1] - p0[1]));
-    // Volume of pyramid under triangle with 2 vertices at depth=0 and 1 vertex at depth=midDepth is (1/3) * Area2D * midDepth
-    removedVol += (triArea2D * midDepth) / 3;
-    if (outerIsCCW) {
-      idxList.push(i, j, spineCenterIdx);
-    } else {
-      idxList.push(j, i, spineCenterIdx);
-    }
+  for (let ti = 0; ti < interiorTris.length; ti++) {
+    const [i0, i1, i2] = interiorTris[ti];
+    const v0 = verts[i0];
+    const v1 = verts[i1];
+    const v2 = verts[i2];
+    const area2 = vcarveOrient2(v0.x, v0.y, v1.x, v1.y, v2.x, v2.y);
+    if (area2 <= 1e-10) continue;
+    const triArea2D = 0.5 * area2;
+    const avgDepth = (vertDepths[i0] + vertDepths[i1] + vertDepths[i2]) / 3;
+    removedVol += triArea2D * avgDepth;
+    idxList.push(ensureCompactVertex(i0), ensureCompactVertex(i1), ensureCompactVertex(i2));
   }
 
   const positions = new Float64Array(posList);
