@@ -128,19 +128,19 @@ test('#3852 [2]: buildSheetConvert and recognizeSheetBends validate kFactor in [
     // 1. recognizeSheetBends without fail callback throws RangeError
     assert.throws(
       () => recognizeSheetBends(bent.brep, 2, { kFactor: badK }),
-      err => err instanceof RangeError && /INVALID_K_FACTOR/.test(err.message),
+      err => err instanceof RangeError && /kFactor.*must be finite and in \[0, 1\]/.test(err.message),
       `recognizeSheetBends(bent, kFactor=${String(badK)}) must throw RangeError`,
     );
     assert.throws(
       () => recognizeSheetBends(flat.brep, 2, { kFactor: badK }),
-      err => err instanceof RangeError && /INVALID_K_FACTOR/.test(err.message),
+      err => err instanceof RangeError && /kFactor.*must be finite and in \[0, 1\]/.test(err.message),
       `recognizeSheetBends(flat, kFactor=${String(badK)}) must throw RangeError`,
     );
 
     // 2. recognizeSheetBends with fail callback invokes fail('PARAMETER', ...)
     assert.throws(
       () => recognizeSheetBends(bent.brep, 2, { kFactor: badK }, failThrow),
-      /\[PARAMETER\].*INVALID_K_FACTOR/,
+      /\[PARAMETER\].*kFactor.*must be finite and in \[0, 1\]/,
     );
 
     // 3. buildSheetConvert rejects invalid kFactor on both bent solids AND 0-bend flat plates
@@ -153,7 +153,7 @@ test('#3852 [2]: buildSheetConvert and recognizeSheetBends validate kFactor in [
         rules: { kFactor: badK },
         fail: failThrow,
       }),
-      /\[PARAMETER\].*INVALID_K_FACTOR/,
+      /\[PARAMETER\].*kFactor.*must be finite and in \[0, 1\]/,
     );
     assert.throws(
       () => buildSheetConvert({
@@ -164,7 +164,7 @@ test('#3852 [2]: buildSheetConvert and recognizeSheetBends validate kFactor in [
         rules: { kFactor: badK },
         fail: failThrow,
       }),
-      /\[PARAMETER\].*INVALID_K_FACTOR/,
+      /\[PARAMETER\].*kFactor.*must be finite and in \[0, 1\]/,
     );
   }
 

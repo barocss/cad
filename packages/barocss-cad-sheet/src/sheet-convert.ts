@@ -114,7 +114,7 @@ function validateBendRules(
 ): void {
   if ('kFactor' in rules) {
     if (!Number.isFinite(rules.kFactor) || rules.kFactor < 0 || rules.kFactor > 1) {
-      const msg = `[INVALID_K_FACTOR] kFactor (${rules.kFactor}) must be finite and in [0, 1]`;
+      const msg = `kFactor (${rules.kFactor}) must be finite and in [0, 1]`;
       if (fail) fail('PARAMETER', msg);
       throw new RangeError(msg);
     }
