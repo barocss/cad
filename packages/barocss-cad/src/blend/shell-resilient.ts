@@ -1020,7 +1020,7 @@ export function shellSolidResilient(
   const openSet = normalizeOpenSet(options.openFaces);
 
   // Pre-flight trim-loop inversion audit: if the input B-Rep carries inverted/degenerate trim loops,
-  // genuinely prune & heal recoverable local faces before shelling, or refuse with OFFSET_SELF_INTERSECTION.
+  // genuinely prune & heal recoverable local faces before shelling, or refuse with OFFSET_FOLDS.
   let workBody = body;
   const prePrunedFaceNames: string[] = [];
   const inputInversions = auditBrepTrimLoopInversions(body);
@@ -1049,11 +1049,11 @@ export function shellSolidResilient(
     if (!preHealedBrep) {
       throw new BrepError(
         'GEOMETRY',
-        `[OFFSET_SELF_INTERSECTION] unrecoverable inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')} at t=${t} mm`,
+        `[OFFSET_FOLDS] unrecoverable inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')} at t=${t} mm`,
         undefined,
         undefined,
         {
-          diagnosticCode: 'OFFSET_SELF_INTERSECTION',
+          diagnosticCode: 'OFFSET_FOLDS',
           entityIds: invNames,
           measured: t,
           unit: 'mm',
@@ -1275,11 +1275,11 @@ export function shellSolidResilient(
       } else {
         throw new BrepError(
           'GEOMETRY',
-          `[OFFSET_SELF_INTERSECTION] unrecoverable inverted or degenerate offset trim loop(s) on face(s): ${unrepaired.join(', ')} at t=${t} mm`,
+          `[OFFSET_FOLDS] unrecoverable inverted or degenerate offset trim loop(s) on face(s): ${unrepaired.join(', ')} at t=${t} mm`,
           undefined,
           undefined,
           {
-            diagnosticCode: 'OFFSET_SELF_INTERSECTION',
+            diagnosticCode: 'OFFSET_FOLDS',
             entityIds: unrepaired,
             measured: t,
             unit: 'mm',
@@ -1305,11 +1305,11 @@ export function shellSolidResilient(
       const invNames = [...new Set(brepInversions.map(x => x.faceName))];
       throw new BrepError(
         'GEOMETRY',
-        `[OFFSET_SELF_INTERSECTION] resulting shell contains inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')}`,
+        `[OFFSET_FOLDS] resulting shell contains inverted or degenerate trim loop(s) on face(s): ${invNames.join(', ')}`,
         undefined,
         undefined,
         {
-          diagnosticCode: 'OFFSET_SELF_INTERSECTION',
+          diagnosticCode: 'OFFSET_FOLDS',
           entityIds: invNames,
           measured: t,
           unit: 'mm',

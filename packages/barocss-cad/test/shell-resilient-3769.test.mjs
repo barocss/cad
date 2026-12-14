@@ -178,7 +178,7 @@ test('3. #3769: shellSolidResilient heals recoverable inverted blend face and pr
   );
 });
 
-test('4. #3769: unrecoverable inverted trim loop refuses explicitly with structured OFFSET_SELF_INTERSECTION diagnostic', () => {
+test('4. #3769: unrecoverable inverted trim loop refuses explicitly with structured OFFSET_FOLDS diagnostic', () => {
   const box = makeBox(40, 30, 20);
   // Corrupt a primary wall face (`e.side0`) whose removal cannot heal a closed box
   const { brep: corruptedBox, face: badWall } = invertFaceTrimLoopOrientation(
@@ -198,7 +198,7 @@ test('4. #3769: unrecoverable inverted trim loop refuses explicitly with structu
     () => shellSolidResilient(corruptedBox, { thicknessMM: 2 }),
     err =>
       err instanceof BrepError
-      && kernelDiagnosticOf(err)?.diagnosticCode === 'OFFSET_SELF_INTERSECTION',
+      && kernelDiagnosticOf(err)?.diagnosticCode === 'OFFSET_FOLDS',
   );
 
   // Even with runSsiTrimDiagnostics: false, shellSolidResilient must still audit and refuse inverted trim loops
@@ -206,7 +206,7 @@ test('4. #3769: unrecoverable inverted trim loop refuses explicitly with structu
     () => shellSolidResilient(corruptedBox, { thicknessMM: 2, runSsiTrimDiagnostics: false }),
     err =>
       err instanceof BrepError
-      && kernelDiagnosticOf(err)?.diagnosticCode === 'OFFSET_SELF_INTERSECTION',
+      && kernelDiagnosticOf(err)?.diagnosticCode === 'OFFSET_FOLDS',
   );
 });
 
