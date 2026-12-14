@@ -64,4 +64,5 @@ export * from './sketch/shapeBounds2d';
 export * from './sketch/vectorNetworkOps';
 export * from './sketch/sketchGraphOps';
 export * from './sketch/sketchGraphMigration';
+export * from './sketch/regionRefRematch';
 export * from './frames/sketch3dCurves';
