@@ -549,11 +549,18 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
 
 interface PreparedSurface {
   du: number; dv: number; nu: number; nv: number;
-  leftU: number; rightU: number; scaleU: number;
-  leftV: number; rightV: number; scaleV: number;
+  leftU: number; rightU: number; scaleU: number; invSpanU: number; bezierU: boolean;
+  leftV: number; rightV: number; scaleV: number; invSpanV: number; bezierV: boolean;
   knotsU: Float64Array; knotsV: Float64Array; pw: Float64Array;
   c0: boolean; c1: boolean; c2: boolean; k0: number; k1: number; k2: number;
   rational: boolean;
+}
+
+function isClampedSingleSpanBezier(knots: Float64Array, deg: number, count: number, left: number, right: number): boolean {
+  if (count !== deg + 1 || deg < 1 || deg > 3) return false;
+  const span = right - left;
+  if (!(span > 0 && Number.isFinite(span) && Number.isFinite(1 / span))) return false;
+  return knots[0] === left && knots[deg] === left && knots[count] === right && knots[count + deg] === right;
 }
 
 function prepareSurface(surface: Surface): PreparedSurface {
@@ -562,6 +569,10 @@ function prepareSurface(surface: Surface): PreparedSurface {
   const knotsU = Float64Array.from(surface.knotsU), knotsV = Float64Array.from(surface.knotsV);
   const leftU = knotsU[du], rightU = knotsU[nu], scaleU = Math.max(1, Math.abs(leftU), Math.abs(rightU));
   const leftV = knotsV[dv], rightV = knotsV[nv], scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
+  const bezierU = isClampedSingleSpanBezier(knotsU, du, nu, leftU, rightU);
+  const bezierV = isClampedSingleSpanBezier(knotsV, dv, nv, leftV, rightV);
+  const invSpanU = bezierU ? 1 / (rightU - leftU) : 0;
+  const invSpanV = bezierV ? 1 / (rightV - leftV) : 0;
   const pw = new Float64Array(nu * nv * 4);
   let rational = false;
   for (let i = 0; i < nu; i++) {
@@ -576,21 +587,66 @@ function prepareSurface(surface: Surface): PreparedSurface {
   const c0 = P.every(row => row.every(pole => Object.is(pole[0], k0)));
   const c1 = P.every(row => row.every(pole => Object.is(pole[1], k1)));
   const c2 = P.every(row => row.every(pole => Object.is(pole[2], k2)));
-  return { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational };
+  return { du, dv, nu, nv, leftU, rightU, scaleU, invSpanU, bezierU, leftV, rightV, scaleV, invSpanV, bezierV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational };
+}
+
+function bezierBasisInto(deg: number, u: number, left: number, right: number, invSpan: number, b: Float64Array): void {
+  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new Error('Parameter is outside the knot domain');
+  const t = (u - left) * invSpan, s = 1 - t;
+  if (deg === 1) { b[0] = s; b[1] = t; return; }
+  if (deg === 2) { b[0] = s * s; b[1] = 2 * s * t; b[2] = t * t; return; }
+  const s2 = s * s, t2 = t * t;
+  b[0] = s2 * s; b[1] = 3 * s2 * t; b[2] = 3 * s * t2; b[3] = t2 * t;
+}
+
+function bezierBasisD1Into(deg: number, u: number, left: number, right: number, invSpan: number, b: Float64Array, db: Float64Array): void {
+  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new Error('Parameter is outside the knot domain');
+  const t = (u - left) * invSpan, s = 1 - t;
+  if (deg === 1) {
+    b[0] = s; b[1] = t;
+    db[0] = -invSpan; db[1] = invSpan;
+    return;
+  }
+  if (deg === 2) {
+    b[0] = s * s; b[1] = 2 * s * t; b[2] = t * t;
+    db[0] = -2 * s * invSpan; db[1] = 2 * (s - t) * invSpan; db[2] = 2 * t * invSpan;
+    return;
+  }
+  const s2 = s * s, t2 = t * t;
+  b[0] = s2 * s; b[1] = 3 * s2 * t; b[2] = 3 * s * t2; b[3] = t2 * t;
+  db[0] = -3 * s2 * invSpan; db[1] = 3 * s * (s - 2 * t) * invSpan; db[2] = 3 * t * (2 * s - t) * invSpan; db[3] = 3 * t2 * invSpan;
 }
 
 /** An evaluator for one surface, validated once, writing [x, y, z] into caller-owned `out` (zero allocations). */
 export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => void {
-  const { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
+  const { du, dv, nu, nv, leftU, rightU, scaleU, invSpanU, bezierU, leftV, rightV, scaleV, invSpanV, bezierV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
   const bu = new Float64Array(du + 1), lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
   const bv = new Float64Array(dv + 1), lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
   const rowStride = nv * 4;
   let keptU = false, lastU = 0, startU = 0, hintU = du;
   let keptV = false, lastV = 0, startV = 0, hintV = dv;
+  let hasOut = false, lastX = 0, lastY = 0, lastZ = 0;
   // Single monomorphic closure keeps V8 call sites inlineable while unrolling common dv = 1, 2, 3 paths.
   return (u, v, out) => {
-    if (!keptU || u !== lastU || (u === 0 && !Object.is(u, lastU))) { keptU = false; startU = basisInto(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, lu, ru); hintU = startU + du; lastU = u; keptU = true; }
-    if (!keptV || v !== lastV || (v === 0 && !Object.is(v, lastV))) { keptV = false; startV = basisInto(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, lv, rv); hintV = startV + dv; lastV = v; keptV = true; }
+    const sameU = keptU && u === lastU && (u !== 0 || Object.is(u, lastU));
+    const sameV = keptV && v === lastV && (v !== 0 || Object.is(v, lastV));
+    if (hasOut && sameU && sameV) {
+      out[0] = lastX; out[1] = lastY; out[2] = lastZ;
+      return;
+    }
+    hasOut = false;
+    if (!sameU) {
+      keptU = false;
+      if (bezierU) { bezierBasisInto(du, u, leftU, rightU, invSpanU, bu); startU = 0; }
+      else { startU = basisInto(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, lu, ru); hintU = startU + du; }
+      lastU = u; keptU = true;
+    }
+    if (!sameV) {
+      keptV = false;
+      if (bezierV) { bezierBasisInto(dv, v, leftV, rightV, invSpanV, bv); startV = 0; }
+      else { startV = basisInto(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, lv, rv); hintV = startV + dv; }
+      lastV = v; keptV = true;
+    }
     let weight = 0, x = 0, y = 0, z = 0;
     const base = (startU * nv + startV) * 4;
     if (!rational) {
@@ -665,7 +721,8 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
     if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
     const rx = x / weight, ry = y / weight, rz = z / weight;
     if (!(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz))) throw new Error('Evaluated coordinates must be finite');
-    out[0] = c0 ? k0 : rx; out[1] = c1 ? k1 : ry; out[2] = c2 ? k2 : rz;
+    lastX = c0 ? k0 : rx; lastY = c1 ? k1 : ry; lastZ = c2 ? k2 : rz; hasOut = true;
+    out[0] = lastX; out[1] = lastY; out[2] = lastZ;
   };
 }
 
@@ -675,28 +732,49 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
  * non-finite derivative arithmetic so callers can fall back safely to finite differences.
  */
 export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Float64Array | number[]) => boolean {
-  const { du, dv, nu, nv, leftU, rightU, scaleU, leftV, rightV, scaleV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
+  const { du, dv, nu, nv, leftU, rightU, scaleU, invSpanU, bezierU, leftV, rightV, scaleV, invSpanV, bezierV, knotsU, knotsV, pw, c0, c1, c2, k0, k1, k2, rational } = prepareSurface(surface);
   const bu = new Float64Array(du + 1), dbu = new Float64Array(du + 1), lowU = new Float64Array(du);
   const lu = new Float64Array(du + 1), ru = new Float64Array(du + 1);
   const bv = new Float64Array(dv + 1), dbv = new Float64Array(dv + 1), lowV = new Float64Array(dv);
   const lv = new Float64Array(dv + 1), rv = new Float64Array(dv + 1);
   let keptU = false, lastU = 0, startU = 0, hintU = du;
   let keptV = false, lastV = 0, startV = 0, hintV = dv;
+  const cachedD1 = new Float64Array(9);
+  let hasD1 = false;
   return (u, v, out) => {
-    if (!keptU || !Object.is(u, lastU)) {
-      keptU = false;
-      const su = basisD1Into(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, dbu, lowU, lu, ru);
-      if (su < 0) {
-        if (!(Number.isFinite(v) && v >= leftV && v <= rightV)) throw new Error('Parameter is outside the knot domain');
-        return false;
-      }
-      startU = su; hintU = su + du; lastU = u; keptU = true;
+    const sameU = keptU && Object.is(u, lastU);
+    const sameV = keptV && Object.is(v, lastV);
+    if (hasD1 && sameU && sameV) {
+      out[0] = cachedD1[0]; out[1] = cachedD1[1]; out[2] = cachedD1[2];
+      out[3] = cachedD1[3]; out[4] = cachedD1[4]; out[5] = cachedD1[5];
+      out[6] = cachedD1[6]; out[7] = cachedD1[7]; out[8] = cachedD1[8];
+      return true;
     }
-    if (!keptV || !Object.is(v, lastV)) {
+    hasD1 = false;
+    if (!sameU) {
+      keptU = false;
+      if (bezierU) {
+        bezierBasisD1Into(du, u, leftU, rightU, invSpanU, bu, dbu);
+        startU = 0; lastU = u; keptU = true;
+      } else {
+        const su = basisD1Into(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, dbu, lowU, lu, ru);
+        if (su < 0) {
+          if (!(Number.isFinite(v) && v >= leftV && v <= rightV)) throw new Error('Parameter is outside the knot domain');
+          return false;
+        }
+        startU = su; hintU = su + du; lastU = u; keptU = true;
+      }
+    }
+    if (!sameV) {
       keptV = false;
-      const sv = basisD1Into(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, dbv, lowV, lv, rv);
-      if (sv < 0) return false;
-      startV = sv; hintV = sv + dv; lastV = v; keptV = true;
+      if (bezierV) {
+        bezierBasisD1Into(dv, v, leftV, rightV, invSpanV, bv, dbv);
+        startV = 0; lastV = v; keptV = true;
+      } else {
+        const sv = basisD1Into(knotsV, dv, nv, v, leftV, rightV, scaleV, hintV, bv, dbv, lowV, lv, rv);
+        if (sv < 0) return false;
+        startV = sv; hintV = sv + dv; lastV = v; keptV = true;
+      }
     }
     const su = startU, sv = startV;
     const rowStride = nv * 4, base = (su * nv + sv) * 4;
@@ -749,9 +827,10 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
       }
       if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) throw new Error('Evaluated coordinates must be finite');
       if (!(Number.isFinite(ux) && Number.isFinite(uy) && Number.isFinite(uz) && Number.isFinite(vx) && Number.isFinite(vy) && Number.isFinite(vz))) return false;
-      out[0] = c0 ? k0 : x; out[1] = c1 ? k1 : y; out[2] = c2 ? k2 : z;
-      out[3] = c0 ? 0 : ux; out[4] = c1 ? 0 : uy; out[5] = c2 ? 0 : uz;
-      out[6] = c0 ? 0 : vx; out[7] = c1 ? 0 : vy; out[8] = c2 ? 0 : vz;
+      cachedD1[0] = out[0] = c0 ? k0 : x; cachedD1[1] = out[1] = c1 ? k1 : y; cachedD1[2] = out[2] = c2 ? k2 : z;
+      cachedD1[3] = out[3] = c0 ? 0 : ux; cachedD1[4] = out[4] = c1 ? 0 : uy; cachedD1[5] = out[5] = c2 ? 0 : uz;
+      cachedD1[6] = out[6] = c0 ? 0 : vx; cachedD1[7] = out[7] = c1 ? 0 : vy; cachedD1[8] = out[8] = c2 ? 0 : vz;
+      hasD1 = true;
       return true;
     }
     let weight = 0, x = 0, y = 0, z = 0;
@@ -814,9 +893,10 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
     const dux = (ux - wu * px) / weight, duy = (uy - wu * py) / weight, duz = (uz - wu * pz) / weight;
     const dvx = (vx - wv * px) / weight, dvy = (vy - wv * py) / weight, dvz = (vz - wv * pz) / weight;
     if (!(Number.isFinite(dux) && Number.isFinite(duy) && Number.isFinite(duz) && Number.isFinite(dvx) && Number.isFinite(dvy) && Number.isFinite(dvz))) return false;
-    out[0] = c0 ? k0 : px; out[1] = c1 ? k1 : py; out[2] = c2 ? k2 : pz;
-    out[3] = c0 ? 0 : dux; out[4] = c1 ? 0 : duy; out[5] = c2 ? 0 : duz;
-    out[6] = c0 ? 0 : dvx; out[7] = c1 ? 0 : dvy; out[8] = c2 ? 0 : dvz;
+    cachedD1[0] = out[0] = c0 ? k0 : px; cachedD1[1] = out[1] = c1 ? k1 : py; cachedD1[2] = out[2] = c2 ? k2 : pz;
+    cachedD1[3] = out[3] = c0 ? 0 : dux; cachedD1[4] = out[4] = c1 ? 0 : duy; cachedD1[5] = out[5] = c2 ? 0 : duz;
+    cachedD1[6] = out[6] = c0 ? 0 : dvx; cachedD1[7] = out[7] = c1 ? 0 : dvy; cachedD1[8] = out[8] = c2 ? 0 : dvz;
+    hasD1 = true;
     return true;
   };
 }

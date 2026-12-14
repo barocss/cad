@@ -58,6 +58,20 @@ export const segStart = (s: CurveSegment2): XY => s.kind === 'line' ? s.a : s.ki
 export const segEnd = (s: CurveSegment2): XY => s.kind === 'line' ? s.b : s.kind === 'curve' ? s.f(s.t1) : [s.c[0] + s.r * Math.cos(s.t0 + s.sweep), s.c[1] + s.r * Math.sin(s.t0 + s.sweep)];
 export const segAt = (s: CurveSegment2, u: number): XY => s.kind === 'line' ? [s.a[0] + (s.b[0] - s.a[0]) * u, s.a[1] + (s.b[1] - s.a[1]) * u]
   : s.kind === 'curve' ? s.f(curveT(s, u)) : [s.c[0] + s.r * Math.cos(s.t0 + s.sweep * u), s.c[1] + s.r * Math.sin(s.t0 + s.sweep * u)];
+function segAtInto(s: CurveSegment2, u: number, out: [number, number]): void {
+  if (s.kind === 'line') { out[0] = s.a[0] + (s.b[0] - s.a[0]) * u; out[1] = s.a[1] + (s.b[1] - s.a[1]) * u; return; }
+  if (s.kind === 'curve') {
+    const t = s.t0 + (s.t1 - s.t0) * u;
+    if (s.f.into) { s.f.into(t, out); return; }
+    const q = s.f(t); out[0] = q[0]; out[1] = q[1]; return;
+  }
+  const a = s.t0 + s.sweep * u;
+  out[0] = s.c[0] + s.r * Math.cos(a); out[1] = s.c[1] + s.r * Math.sin(a);
+}
+const _isP: [number, number] = [0, 0], _isPu: [number, number] = [0, 0];
+const _isQ: [number, number] = [0, 0], _isQv: [number, number] = [0, 0];
+let _bMinX = new Float64Array(128), _bMaxX = new Float64Array(128);
+let _bMinY = new Float64Array(128), _bMaxY = new Float64Array(128);
 /** The same piece traversed the other way. */
 export const segReverse = (s: CurveSegment2): CurveSegment2 => s.kind === 'line' ? { ...s, a: s.b, b: s.a } : s.kind === 'curve' ? { ...s, t0: s.t1, t1: s.t0 } : { ...s, t0: s.t0 + s.sweep, sweep: -s.sweep };
 /** The sub-piece between parameters u0 < u1. */
@@ -69,22 +83,29 @@ const GL8 = (() => {
   const x = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363], w = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
   return [...x.map((v, i) => [(1 - v) / 2, w[i] / 2]), ...x.map((v, i) => [(1 + v) / 2, w[i] / 2])] as [number, number][];
 })();
-/** ∫ g(point, derivative) du over [0, 1] of a segment (16 pieces × 8 points). */
+const _intP: [number, number] = [0, 0], _intA: [number, number] = [0, 0], _intB: [number, number] = [0, 0], _intD: [number, number] = [0, 0];
+/** ∫ g(point, derivative) du over [0, 1] of a segment (zero-alloc evaluation via segAtInto). */
 export function segIntegral(s: CurveSegment2, g: (p: XY, d: XY) => number): number { return integrate(s, g); }
 function integrate(s: CurveSegment2, g: (p: XY, d: XY) => number): number {
   let acc = 0; const pieces = 16, h = 1e-6;
   if (s.kind === 'curve' && s.nurbs) {
     const dt = s.t1 - s.t0;
-    for (let k = 0; k < pieces; k++) for (const [x, w] of GL8) {
+    for (let k = 0; k < pieces; k++) for (let gi = 0; gi < GL8.length; gi++) {
+      const x = GL8[gi][0], w = GL8[gi][1];
       const u = (k + x) / pieces;
       const { point, derivative } = evaluateNurbs2D1(s.nurbs, s.t0 + dt * u);
-      acc += g(point, [derivative[0] * dt, derivative[1] * dt]) * w / pieces;
+      _intD[0] = derivative[0] * dt; _intD[1] = derivative[1] * dt;
+      acc += g(point, _intD) * w / pieces;
     }
     return acc;
   }
-  for (let k = 0; k < pieces; k++) for (const [x, w] of GL8) {
-    const u = (k + x) / pieces, p = segAt(s, u), a = segAt(s, Math.max(0, u - h)), b = segAt(s, Math.min(1, u + h)), du = Math.min(1, u + h) - Math.max(0, u - h);
-    acc += g(p, [(b[0] - a[0]) / du, (b[1] - a[1]) / du]) * w / pieces;
+  for (let k = 0; k < pieces; k++) for (let gi = 0; gi < GL8.length; gi++) {
+    const x = GL8[gi][0], w = GL8[gi][1];
+    const u = (k + x) / pieces;
+    const ua = u > h ? u - h : 0, ub = u + h < 1 ? u + h : 1, invDu = 1 / (ub - ua);
+    segAtInto(s, u, _intP); segAtInto(s, ua, _intA); segAtInto(s, ub, _intB);
+    _intD[0] = (_intB[0] - _intA[0]) * invDu; _intD[1] = (_intB[1] - _intA[1]) * invDu;
+    acc += g(_intP, _intD) * w / pieces;
   }
   return acc;
 }
@@ -580,19 +601,20 @@ export function segDistance(s: CurveSegment2, p: XY): number {
 }
 /** Intersection points of two segments (crossings, tangencies, endpoints touching, overlap ends). */
 /** Whether s, walked from its end e (at ue), leaves t (by eps) past `from` of its parameter, and not at an end of t (other than e). */
+const _lvPrev: [number, number] = [0, 0], _lvCur: [number, number] = [0, 0];
 function leavesAwayFromEnds(s: CurveSegment2, t: CurveSegment2, e: XY, ue: number, from: number, eps: number, t0: XY, t1: XY): boolean {
   const dir = ue === 0 ? 1 : -1;
-  let prev = segAt(s, ue + dir * from);
+  segAtInto(s, ue + dir * from, _lvPrev);
   for (let k = 1; k <= 64; k++) {
-    const x = from + (1 - from) * k / 64, q = segAt(s, ue + dir * x);
-    if (!pointWithinSeg(t, q, eps)) {
-      const step = Math.hypot(q[0] - prev[0], q[1] - prev[1]) + eps;
-      const last = prev;
-      if (Math.hypot(t0[0] - e[0], t0[1] - e[1]) > eps && hypotWithin(t0[0] - last[0], t0[1] - last[1], step)) return false;
-      if (Math.hypot(t1[0] - e[0], t1[1] - e[1]) > eps && hypotWithin(t1[0] - last[0], t1[1] - last[1], step)) return false;
+    const x = from + (1 - from) * k / 64;
+    segAtInto(s, ue + dir * x, _lvCur);
+    if (!pointWithinSegXY(t, _lvCur[0], _lvCur[1], eps)) {
+      const step = Math.hypot(_lvCur[0] - _lvPrev[0], _lvCur[1] - _lvPrev[1]) + eps;
+      if (Math.hypot(t0[0] - e[0], t0[1] - e[1]) > eps && hypotWithin(t0[0] - _lvPrev[0], t0[1] - _lvPrev[1], step)) return false;
+      if (Math.hypot(t1[0] - e[0], t1[1] - e[1]) > eps && hypotWithin(t1[0] - _lvPrev[0], t1[1] - _lvPrev[1], step)) return false;
       return true;
     }
-    prev = q;
+    _lvPrev[0] = _lvCur[0]; _lvPrev[1] = _lvCur[1];
   }
   return false;
 }
@@ -641,7 +663,9 @@ function grazeCrossings(curve: CurveSegment2, line: Extract<CurveSegment2, { kin
     else if (lastD !== 0 && (d > 0) !== (lastD > 0)) {
       let lo = lastU, hi = u, dl = lastD;
       for (let it = 0; it < 60; it++) {
-        const m = (lo + hi) / 2, q = segAt(curve, m), dm = (dx * (q[1] - line.a[1]) - dy * (q[0] - line.a[0])) / l;
+        const m = (lo + hi) / 2;
+        segAtInto(curve, m, _lvCur);
+        const dm = (dx * (_lvCur[1] - line.a[1]) - dy * (_lvCur[0] - line.a[0])) / l;
         if (dm === 0) { lo = hi = m; break; }
         if ((dm > 0) === (dl > 0)) { lo = m; dl = dm; } else hi = m;
       }
@@ -697,15 +721,24 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
       pushIntersectionEnds(s, t, eps, out); return overlapEnds(s, t, out, eps);
     }
     const A = A0, B = B0;
-    // Precompute 0.26-padded chord AABBs of B to reject >98% of non-overlapping chord pairs with zero allocations.
-    const bMinX = new Float64Array(nt), bMaxX = new Float64Array(nt);
-    const bMinY = new Float64Array(nt), bMaxY = new Float64Array(nt);
+    // Precompute 0.26-padded chord AABBs of B into reusable scratch buffers to reject >98% of non-overlapping chord pairs with zero allocations.
+    if (nt > _bMinX.length) {
+      _bMinX = new Float64Array(nt); _bMaxX = new Float64Array(nt);
+      _bMinY = new Float64Array(nt); _bMaxY = new Float64Array(nt);
+    }
+    const bMinX = _bMinX, bMaxX = _bMaxX, bMinY = _bMinY, bMaxY = _bMaxY;
     for (let j = 0; j < nt; j++) {
       const rx = B[j][0], ry = B[j][1], wx = B[j + 1][0], wy = B[j + 1][1];
       const padX = Math.abs(wx - rx) * 0.26, padY = Math.abs(wy - ry) * 0.26;
       bMinX[j] = (rx < wx ? rx : wx) - padX; bMaxX[j] = (rx > wx ? rx : wx) + padX;
       bMinY[j] = (ry < wy ? ry : wy) - padY; bMaxY[j] = (ry > wy ? ry : wy) + padY;
     }
+    const sNurbs = s.kind === 'curve' && s.nurbs ? s.nurbs : null;
+    const tNurbs = t.kind === 'curve' && t.nurbs ? t.nurbs : null;
+    const dtS = sNurbs ? (s as ParamCurve).t1 - (s as ParamCurve).t0 : 0;
+    const dtT = tNurbs ? (t as ParamCurve).t1 - (t as ParamCurve).t0 : 0;
+    const sT0 = sNurbs ? (s as ParamCurve).t0 : 0;
+    const tT0 = tNurbs ? (t as ParamCurve).t0 : 0;
     // Precompute endpoints and lazy end-on-other flags once per intersectSegments(s, t) call.
     const s0 = segStart(s), s1 = segEnd(s), t0 = segStart(t), t1 = segEnd(t);
     let s0OnT: boolean | undefined, s1OnT: boolean | undefined, t0OnS: boolean | undefined, t1OnS: boolean | undefined;
@@ -771,28 +804,28 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
         let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
         const fromEnd = u === 1 || v === 1;
         for (let it = 0; it < 30; it++) {
-          let P: XY, Q: XY, j00: number, j10: number, j01: number, j11: number;
-          const sNurbs = s.kind === 'curve' && s.nurbs ? s.nurbs : null;
-          const tNurbs = t.kind === 'curve' && t.nurbs ? t.nurbs : null;
+          let px0: number, py0: number, qx0: number, qy0: number, j00: number, j10: number, j01: number, j11: number;
           if (sNurbs) {
-            const dtS = (s as ParamCurve).t1 - (s as ParamCurve).t0;
-            const dS = evaluateNurbs2D1(sNurbs, (s as ParamCurve).t0 + dtS * u);
-            P = dS.point; j00 = dS.derivative[0] * dtS; j10 = dS.derivative[1] * dtS;
+            const dS = evaluateNurbs2D1(sNurbs, sT0 + dtS * u);
+            px0 = dS.point[0]; py0 = dS.point[1]; j00 = dS.derivative[0] * dtS; j10 = dS.derivative[1] * dtS;
           } else {
-            P = segAt(s, u);
-            const h = 1e-7, hu = Math.min(1, u + h) - u || -h, Pu = segAt(s, u + hu);
-            j00 = (Pu[0] - P[0]) / hu; j10 = (Pu[1] - P[1]) / hu;
+            segAtInto(s, u, _isP);
+            px0 = _isP[0]; py0 = _isP[1];
+            const h = 1e-7, hu = Math.min(1, u + h) - u || -h;
+            segAtInto(s, u + hu, _isPu);
+            j00 = (_isPu[0] - px0) / hu; j10 = (_isPu[1] - py0) / hu;
           }
           if (tNurbs) {
-            const dtT = (t as ParamCurve).t1 - (t as ParamCurve).t0;
-            const dT = evaluateNurbs2D1(tNurbs, (t as ParamCurve).t0 + dtT * v);
-            Q = dT.point; j01 = -dT.derivative[0] * dtT; j11 = -dT.derivative[1] * dtT;
+            const dT = evaluateNurbs2D1(tNurbs, tT0 + dtT * v);
+            qx0 = dT.point[0]; qy0 = dT.point[1]; j01 = -dT.derivative[0] * dtT; j11 = -dT.derivative[1] * dtT;
           } else {
-            Q = segAt(t, v);
-            const h = 1e-7, hv = Math.min(1, v + h) - v || -h, Qv = segAt(t, v + hv);
-            j01 = -(Qv[0] - Q[0]) / hv; j11 = -(Qv[1] - Q[1]) / hv;
+            segAtInto(t, v, _isQ);
+            qx0 = _isQ[0]; qy0 = _isQ[1];
+            const h = 1e-7, hv = Math.min(1, v + h) - v || -h;
+            segAtInto(t, v + hv, _isQv);
+            j01 = -(_isQv[0] - qx0) / hv; j11 = -(_isQv[1] - qy0) / hv;
           }
-          const fx = P[0] - Q[0], fy = P[1] - Q[1];
+          const fx = px0 - qx0, fy = py0 - qy0;
           // (Started at an end that already meets the other segment, it stays there: the end is the point.)
           if (it === 0 && (u === 1 || v === 1) && hypotWithin(fx, fy, eps)) break;
           const det = j00 * j11 - j01 * j10;
@@ -803,12 +836,12 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
           u = nu; v = nv;
           if (held || (Math.abs(du) < 1e-15 && Math.abs(dv) < 1e-15)) break;
         }
-        const P = segAt(s, u), Q = segAt(t, v);
+        segAtInto(s, u, _isP); segAtInto(t, v, _isQ);
         // (Found from an end — searched on from it since D259 — a point counts only where the two cross: a near-tangent
         // touch beside an end, as a fillet's section along its wall, was a point the search from there never reached.)
         if (fromEnd && u !== 1 && v !== 1 && !crossesAt(s, t, u, v, eps)) continue;
-        if (hypotWithin(P[0] - Q[0], P[1] - Q[1], eps)) {
-          const m: XY = [(P[0] + Q[0]) / 2, (P[1] + Q[1]) / 2];
+        if (hypotWithin(_isP[0] - _isQ[0], _isP[1] - _isQ[1], eps)) {
+          const m: XY = [(_isP[0] + _isQ[0]) / 2, (_isP[1] + _isQ[1]) / 2];
           let dup = false;
           for (let oi = 0; oi < out.length; oi++) { if (hypotWithin(out[oi][0] - m[0], out[oi][1] - m[1], eps)) { dup = true; break; } }
           if (!dup) for (let ri = 0; ri < rejected.length; ri++) { if (hypotWithin(rejected[ri][0] - m[0], rejected[ri][1] - m[1], eps)) { dup = true; break; } }
