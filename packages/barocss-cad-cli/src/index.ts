@@ -50,6 +50,21 @@ export {
 } from './export.ts';
 export { encodeBodiesGlb } from './glb.ts';
 export {
+  HEADLESS_RENDER_CAPABILITY,
+  defaultRenderJobDir,
+  startRenderJob,
+  getRenderJobStatus,
+  cancelRenderJob,
+  exportRenderJobPng,
+  type RenderJobStatus,
+  type HeadlessRendererCapability,
+  type RenderJobRecord,
+  type StartRenderJobOptions,
+  type RenderJobStoreOptions,
+  type ExportRenderJobOptions,
+  type ExportRenderJobResult,
+} from './renderJobs.ts';
+export {
   createMcpDispatcher,
   serveStructuredMcp,
   type JsonRpcRequest,
