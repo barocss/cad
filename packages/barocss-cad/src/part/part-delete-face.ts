@@ -1,4 +1,5 @@
-import type { Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
+import { deleteFacesAndHeal } from '../brep/direct-heal.js';
 import { healBoredPlateIfAdmitted, healCylindricalBossIfAdmitted } from '../features/bored-cap-offset.js';
 import { healAnalyticLFilletIfAdmitted } from '../features/heal-analytic-l-fillet.js';
 import { healExactCylinderBoreIfAdmitted } from '../features/heal-exact-cylinder-bore.js';
@@ -40,6 +41,30 @@ export function deleteFaceOperation(f: Extract<CadPartFeature, { kind: 'delete-f
   const { namedFaceTargetBrep, one } = helpers;
   const target = solids(f.target, 'target'), face = f.face;
   if (target.length !== 1) return fail('REFERENCE', 'Delete face needs one closed solid.');
+  if (f.generalized) {
+    const faceList = (f.faces && f.faces.length > 0 ? f.faces : [face])
+      .filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+      .map(name => name.trim());
+    if (faceList.length === 0) {
+      return fail('INPUT', 'Delete face heal requires at least one non-empty face name.');
+    }
+    const [part] = target;
+    return () => {
+      const brep = namedFaceTargetBrep(t, f.target, part);
+      try {
+        const res = deleteFacesAndHeal(brep, faceList, {
+          id: f.id,
+          expandCoaxial: f.expandCoaxial ?? true,
+        });
+        return one({ kind: 'brep', brep: res.brep });
+      } catch (err) {
+        if (err instanceof BrepError) {
+          throw err;
+        }
+        return fail('CAPABILITY', err instanceof Error ? err.message : String(err));
+      }
+    };
+  }
   if (typeof face !== 'string' || !face.trim() || face.includes('+'))
     return fail('INPUT', 'Delete face needs one exact native face name.');
   const [part] = target;

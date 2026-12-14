@@ -27,6 +27,12 @@ import {
   type TimelineScriptFormat,
 } from '@barocss/cad-model/chat/timelineScript';
 import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
+import {
+  executeDeleteFaceHealAction,
+  executeInverseEditAction,
+  executePromoteAction,
+  type PromoteActionInput,
+} from '@barocss/cad-model/app/vefbAgentActions';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import {
@@ -1543,6 +1549,140 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           next: edited.next,
           bodyCount: candidateEv.bodies.length,
           volume: firstBodyVolume(candidateEv.bodies),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'promote_entity': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const body = readOptionalBodyRef(args.body);
+        const dryRun = args.dryRun === true;
+        const receipt = executePromoteAction(scope.doc, {
+          mode: args.mode as PromoteActionInput['mode'],
+          ...(typeof args.edge === 'string' ? { edge: args.edge } : {}),
+          ...(typeof args.face === 'string' ? { face: args.face } : {}),
+          ...(typeof args.radius === 'number' ? { radius: args.radius } : {}),
+          ...(typeof args.distance === 'number' ? { distance: args.distance } : {}),
+          ...(typeof args.symmetric === 'boolean' ? { symmetric: args.symmetric } : {}),
+          ...(typeof args.angle === 'number' ? { angle: args.angle } : {}),
+          ...(args.axis === 'x' || args.axis === 'y' ? { axis: args.axis } : {}),
+          ...(Array.isArray(args.axisOrigin) && args.axisOrigin.length === 2
+            ? { axisOrigin: [Number(args.axisOrigin[0]), Number(args.axisOrigin[1])] as const }
+            : {}),
+          ...(typeof args.axisOffsetMm === 'number' ? { axisOffsetMm: args.axisOffsetMm } : {}),
+          ...(body ? { body } : {}),
+          ...(args.booleanOp === 'new' || args.booleanOp === 'union' || args.booleanOp === 'difference'
+            ? { booleanOp: args.booleanOp }
+            : {}),
+          ...(Array.isArray(args.viewSketches) ? { viewSketches: args.viewSketches.map(Number) } : {}),
+          ...(Array.isArray(args.views) ? { views: args.views as PromoteActionInput['views'] } : {}),
+          ...(typeof args.autoAlignCenters === 'boolean' ? { autoAlignCenters: args.autoAlignCenters } : {}),
+          ...(typeof args.extrusionMarginMM === 'number' ? { extrusionMarginMM: args.extrusionMarginMM } : {}),
+          ...(typeof args.softFilletRadius === 'number' ? { softFilletRadius: args.softFilletRadius } : {}),
+          dryRun,
+        });
+        if (!receipt.ok) {
+          return toolRefusal(receipt.refusal ?? { code: 'PROMOTE_FAILED', message: 'Promote action refused.' });
+        }
+        const { doc: nextPartDoc, ...publicReceipt } = receipt;
+        if (dryRun) {
+          return toolOk({
+            ...publicReceipt,
+            revision: revisionOf(session.doc),
+            digest: digestOf(session.doc),
+            savedPath: session.docPath,
+          });
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, nextPartDoc);
+        const finalized = commitSessionDoc(session, nextRoot);
+        return toolOk({
+          ...publicReceipt,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'inverse_edit': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'EDIT', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const body = readOptionalBodyRef(args.body);
+        const dryRun = args.dryRun === true;
+        const receipt = executeInverseEditAction(scope.doc, {
+          ...(typeof args.face === 'string' ? { face: args.face } : {}),
+          ...(typeof args.edge === 'string' ? { edge: args.edge } : {}),
+          ...(typeof args.delta === 'number' ? { delta: args.delta } : {}),
+          ...(typeof args.value === 'number' ? { value: args.value } : {}),
+          ...(args.unit === 'mm' || args.unit === 'deg' ? { unit: args.unit } : {}),
+          ...(body ? { body } : {}),
+          ...(args.includeDirectAlternative === true ? { includeDirectAlternative: true } : {}),
+          ...(typeof args.candidateId === 'string' ? { candidateId: args.candidateId } : {}),
+          dryRun,
+        });
+        if (!receipt.ok) {
+          return toolRefusal(receipt.refusal ?? { code: 'INVERSE_EDIT_FAILED', message: 'Inverse edit refused.' });
+        }
+        const { doc: nextPartDoc, ...publicReceipt } = receipt;
+        if (dryRun) {
+          return toolOk({
+            ...publicReceipt,
+            revision: revisionOf(session.doc),
+            digest: digestOf(session.doc),
+            savedPath: session.docPath,
+          });
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, nextPartDoc);
+        const finalized = commitSessionDoc(session, nextRoot);
+        return toolOk({
+          ...publicReceipt,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'delete_face_heal': {
+        const scope = resolvePartScope(session.doc, args.part);
+        if ('refusal' in scope) return toolRefusal(scope.refusal);
+        const revRefusal = checkExpectedRevision(scope.doc, args.expectedRevision, 'COMMAND', scope.part);
+        if (revRefusal) return toolRefusal(revRefusal);
+
+        const faces = Array.isArray(args.faces)
+          ? args.faces.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+          : [];
+        const body = readOptionalBodyRef(args.body);
+        const dryRun = args.dryRun === true;
+        const receipt = executeDeleteFaceHealAction(scope.doc, {
+          faces,
+          ...(body ? { body } : {}),
+          ...(typeof args.expandCoaxial === 'boolean' ? { expandCoaxial: args.expandCoaxial } : {}),
+          dryRun,
+        });
+        if (!receipt.ok) {
+          return toolRefusal(receipt.refusal ?? { code: 'DELETE_FACE_HEAL_FAILED', message: 'Delete face heal refused.' });
+        }
+        const { doc: nextPartDoc, ...publicReceipt } = receipt;
+        if (dryRun) {
+          return toolOk({
+            ...publicReceipt,
+            revision: revisionOf(session.doc),
+            digest: digestOf(session.doc),
+            savedPath: session.docPath,
+          });
+        }
+        const nextRoot = applyScopedPartDoc(session.doc, scope.part, nextPartDoc);
+        const finalized = commitSessionDoc(session, nextRoot);
+        return toolOk({
+          ...publicReceipt,
+          revision: finalized.revision,
+          digest: finalized.digest,
           savedPath: finalized.path,
         });
       }

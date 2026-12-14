@@ -26,10 +26,10 @@ export const FEATURE_COMMANDS = [...CHAT_COMMANDS, ...directCommands.map(command
 
 /** The tools a batch may hold (those changing the base part, one at a time). */
 // (The drawing tools that change it ride in ops: an agent proposes a drawing change, R14.5.)
-export const BATCHABLE = new Set(['add_assembly_step', ...DRAWING_CHANGES, 'load_rows', 'set_parameters', 'set_joints', 'set_frames', 'set_waypoint', 'lock_part', 'pattern_part', 'edit_pattern', 'delete_pattern', 'cut_parts', 'set_inputs', 'set_variants', 'set_brief', 'set_material', 'set_stock', 'set_casting', 'set_frame_stock', 'set_frame_sections', 'set_welds', 'import_drawing', 'add_keepout', 'add_datum', 'set_requirements', 'run_script', 'run_command', 'add_features', 'edit_feature', 'delete_feature', 'add_part', 'place_part', 'delete_part', 'add_mate', 'edit_mate', 'delete_mate', 'insert_part', 'snap_part', 'add_library_part', ...CAGE_MUTATORS]);
+export const BATCHABLE = new Set(['add_assembly_step', ...DRAWING_CHANGES, 'load_rows', 'set_parameters', 'set_joints', 'set_frames', 'set_waypoint', 'lock_part', 'pattern_part', 'edit_pattern', 'delete_pattern', 'cut_parts', 'set_inputs', 'set_variants', 'set_brief', 'set_material', 'set_stock', 'set_casting', 'set_frame_stock', 'set_frame_sections', 'set_welds', 'import_drawing', 'add_keepout', 'add_datum', 'set_requirements', 'run_script', 'run_command', 'add_features', 'edit_feature', 'delete_feature', 'promote_entity', 'inverse_edit', 'delete_face_heal', 'add_part', 'place_part', 'delete_part', 'add_mate', 'edit_mate', 'delete_mate', 'insert_part', 'snap_part', 'add_library_part', ...CAGE_MUTATORS]);
 /** The tools a batch (apply_ops, a patch) may hold (A7.5: a candidate's unsupported op is refused by name before it runs). */
 export const BATCHABLE_TOOLS: ReadonlySet<string> = BATCHABLE;
-export const MUTATORS = new Set(['load_rows', 'set_stock', 'set_frame_stock', 'set_parameters', 'set_frame_sections', 'apply_ops', 'run_script', 'restore', 'set_requirements', 'import_drawing', 'restore_best', 'run_command', 'add_features', 'edit_feature', 'delete_feature', 'extrude_image_layer', 'inflate_image_layer', 'add_library_part', ...CAGE_MUTATORS]);
+export const MUTATORS = new Set(['load_rows', 'set_stock', 'set_frame_stock', 'set_parameters', 'set_frame_sections', 'apply_ops', 'run_script', 'restore', 'set_requirements', 'import_drawing', 'restore_best', 'run_command', 'add_features', 'edit_feature', 'delete_feature', 'promote_entity', 'inverse_edit', 'delete_face_heal', 'extrude_image_layer', 'inflate_image_layer', 'add_library_part', ...CAGE_MUTATORS]);
 
 export const isMutator = (name: string) => MUTATORS.has(name);
 
@@ -181,6 +181,72 @@ Ref = {"node": index of the feature that made a visible body, "side": "solid"} (
     name: 'delete_feature',
     description: 'Deletes the feature at index and any sketches only it used. Refused while a later feature uses it. Deletion shifts later indices and keeps their feature IDs. Send expectedRevision from query.render or query.rebuild in the same part scope. A stale pin refuses before resolving the index. After a refusal, read the current feature tree before selecting an index again.',
     input_schema: { type: 'object', properties: { index: { type: 'integer' }, expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$' } }, required: ['index'], additionalProperties: false },
+  },
+  {
+    name: 'promote_entity',
+    description: 'Promote V-E-F-B entity: edge-to-pipe, face-to-extrude, face-to-revolve, or silhouettes-to-carve. Supports dryRun diff preview.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['edge-to-pipe', 'face-to-extrude', 'face-to-revolve', 'silhouettes-to-carve'] },
+        edge: { type: 'string' },
+        face: { type: 'string' },
+        radius: { type: 'number' },
+        distance: { type: 'number' },
+        symmetric: { type: 'boolean' },
+        angle: { type: 'number' },
+        axis: { type: 'string', enum: ['x', 'y'] },
+        axisOrigin: { type: 'array', items: { type: 'number' } },
+        axisOffsetMm: { type: 'number' },
+        body: { type: 'object' },
+        booleanOp: { type: 'string', enum: ['new', 'union', 'difference'] },
+        viewSketches: { type: 'array', items: { type: 'integer' } },
+        views: { type: 'array', items: { type: 'object' } },
+        autoAlignCenters: { type: 'boolean' },
+        extrusionMarginMM: { type: 'number' },
+        softFilletRadius: { type: 'number' },
+        dryRun: { type: 'boolean' },
+        expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$' },
+      },
+      required: ['mode'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'inverse_edit',
+    description: 'Direct-to-parametric inverse/reverse edit via InverseEditResolver (Class 1/2/3) with receipt and optional dryRun preview.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        face: { type: 'string' },
+        edge: { type: 'string' },
+        delta: { type: 'number' },
+        value: { type: 'number' },
+        unit: { type: 'string', enum: ['mm', 'deg'] },
+        body: { type: 'object' },
+        includeDirectAlternative: { type: 'boolean' },
+        candidateId: { type: 'string' },
+        dryRun: { type: 'boolean' },
+        expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'delete_face_heal',
+    description: 'Remove one or more faces and analytically heal via deleteFacesAndHeal with receipt and optional dryRun preview.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        faces: nameList,
+        body: { type: 'object' },
+        expandCoaxial: { type: 'boolean' },
+        dryRun: { type: 'boolean' },
+        expectedRevision: { type: 'string', pattern: '^[a-f0-9]{16}$' },
+      },
+      required: ['faces'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'get_image_layers',
