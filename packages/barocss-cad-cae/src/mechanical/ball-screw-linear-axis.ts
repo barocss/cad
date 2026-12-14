@@ -112,11 +112,40 @@ export function analyzeBallScrewAxis(spec: BallScrewAxisSpec): BallScrewAxisResu
   const E = spec.screwElasticModulusMPa ?? 206000;
   const rho = spec.screwDensityKgPerM3 ?? 7850;
 
-  if (!(d0 > 0) || !(dr > 0 && dr <= d0) || !(Ph > 0) || !(L > 0) || !(Ca > 0) || !(m > 0) || !(vMax > 0) || !(ta > 0)) {
-    throw new Error('BallScrewAxisSpec requires strictly positive geometry, ratings, mass, speed, and accelTimeSec.');
+  if (
+    !Number.isFinite(d0) || !(d0 > 0)
+    || !Number.isFinite(dr) || !(dr > 0 && dr <= d0)
+    || !Number.isFinite(Ph) || !(Ph > 0)
+    || !Number.isFinite(L) || !(L > 0)
+    || !Number.isFinite(Ca) || !(Ca > 0)
+    || !Number.isFinite(m) || !(m > 0)
+    || !Number.isFinite(vMax) || !(vMax > 0)
+    || !Number.isFinite(ta) || !(ta > 0)
+    || !Number.isFinite(fw) || !(fw > 0)
+    || !Number.isFinite(E) || !(E > 0)
+    || !Number.isFinite(rho) || !(rho > 0)
+  ) {
+    throw new Error(
+      'BallScrewAxisSpec requires finite positive geometry, ratings, mass, speed, accelTimeSec, loadFactorFw, screwElasticModulusMPa, screwDensityKgPerM3, and 0 < screwRootDiameterMM <= screwNominalDiameterMM.',
+    );
   }
-  if (!(eta > 0 && eta <= 1) || mu < 0 || fExt < 0 || !(fw > 0)) {
-    throw new Error('BallScrewAxisSpec has invalid efficiency, friction, force, or load factor.');
+  if (!Number.isFinite(eta) || !(eta > 0 && eta <= 1)) {
+    throw new Error(`BallScrewAxisSpec screwEfficiency must be finite in (0, 1] (got ${eta}).`);
+  }
+  if (
+    !Number.isFinite(mu) || mu < 0
+    || !Number.isFinite(fExt) || fExt < 0
+    || !Number.isFinite(tp) || tp < 0
+  ) {
+    throw new Error(
+      'BallScrewAxisSpec requires finite non-negative guideFrictionCoeff, externalAxialForceN, and preloadTorqueNm.',
+    );
+  }
+  if (typeof support !== 'string' || !Object.prototype.hasOwnProperty.call(SUPPORT_CONSTANTS, support)) {
+    throw new Error(`BallScrewAxisSpec has invalid endSupport "${String(support)}".`);
+  }
+  if (orientation !== 'horizontal' && orientation !== 'vertical') {
+    throw new Error(`BallScrewAxisSpec has invalid axisOrientation "${String(orientation)}".`);
   }
 
   const g = 9.80665;
@@ -149,7 +178,9 @@ export function analyzeBallScrewAxis(spec: BallScrewAxisSpec): BallScrewAxisResu
 
   let inertiaMismatchRatio: number | undefined;
   if (spec.motorRotorInertiaKgM2 !== undefined) {
-    if (!(spec.motorRotorInertiaKgM2 > 0)) throw new Error('motorRotorInertiaKgM2 must be positive.');
+    if (!Number.isFinite(spec.motorRotorInertiaKgM2) || !(spec.motorRotorInertiaKgM2 > 0)) {
+      throw new Error('motorRotorInertiaKgM2 must be a positive finite number.');
+    }
     inertiaMismatchRatio = totalLoadInertiaKgM2 / spec.motorRotorInertiaKgM2;
   }
 
