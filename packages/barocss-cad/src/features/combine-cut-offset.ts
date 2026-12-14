@@ -181,15 +181,24 @@ function dedupeCylinders(list: readonly CylEq[], tol: number): CylEq[] {
   return out;
 }
 
+function sameConeSupport(
+  a: Pick<ConeEq, 'apex' | 'a' | 'slope' | 'out'>,
+  b: Pick<ConeEq, 'apex' | 'a' | 'slope' | 'out'>,
+  tol: number,
+): boolean {
+  return (
+    a.out === b.out
+    && len(cross(a.a, b.a)) < 1e-9
+    && dot(a.a, b.a) > 0
+    && Math.abs(a.slope - b.slope) < 1e-7
+    && len(sub(a.apex, b.apex)) <= 10 * tol
+  );
+}
+
 function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
   const out: ConeEq[] = [];
   for (const cn of list) {
-    const dup = out.some(q =>
-      len(cross(q.a, cn.a)) < 1e-9
-      && dot(q.a, cn.a) > 0
-      && Math.abs(q.slope - cn.slope) < 1e-7
-      && len(sub(q.apex, cn.apex)) <= 10 * tol,
-    );
+    const dup = out.some(q => sameConeSupport(q, cn, tol));
     if (!dup) out.push(cn);
   }
   return out;
@@ -687,7 +696,7 @@ function checkPlanarLoops(
       if (e.tolerance > loopEdgeTol) loopEdgeTol = e.tolerance;
       if (e.tolerance > maxFaceEdgeTol) maxFaceEdgeTol = e.tolerance;
       const [t0, t1] = curveDomain(e.curve);
-      const steps = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 8;
+      const steps = e.curve.degree === 1 && e.curve.controlPoints.length === 2 ? 1 : 16;
       for (let s = 0; s < steps; s++) {
         const u = c.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
         rawPts.push(evaluateCurve(e.curve, u));
@@ -761,6 +770,28 @@ function checkPlanarLoops(
           const d = outerPoly[(j + 1) % outerPoly.length];
           if (segmentsIntersect2D(a, b, c, d, crossEps)) {
             refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `inner loop intersected outer boundary on face ${face.name ?? face.id} after offset`);
+          }
+        }
+      }
+    }
+    if (innerPolys.length >= 2) {
+      for (let a = 0; a < innerPolys.length; a++) {
+        const polyA = innerPolys[a];
+        for (let b = a + 1; b < innerPolys.length; b++) {
+          const polyB = innerPolys[b];
+          if (pointInPolygon2D(polyA[0], polyB) || pointInPolygon2D(polyB[0], polyA)) {
+            refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `inner loops overlapped on face ${face.name ?? face.id} after offset`);
+          }
+          for (let i = 0; i < polyA.length; i++) {
+            const p1 = polyA[i];
+            const p2 = polyA[(i + 1) % polyA.length];
+            for (let j = 0; j < polyB.length; j++) {
+              const q1 = polyB[j];
+              const q2 = polyB[(j + 1) % polyB.length];
+              if (segmentsIntersect2D(p1, p2, q1, q2, crossEps)) {
+                refuse('GEOMETRY', 'GEOMETRY', 'COMBINE_OFFSET_TOOL_COLLAPSED', `inner loops intersected on face ${face.name ?? face.id} after offset`);
+              }
+            }
           }
         }
       }
@@ -884,17 +915,29 @@ export function offsetToolBodyForCut(
         selectedIds.add(f.id);
       }
     }
-    // Expand coaxial cylindrical half-face twins so selecting one patch of a full cylinder
-    // cleanly offsets the complete cylindrical carrier without introducing a seam step.
+    // Expand coaxial cylindrical and conical half-face twins so selecting one patch of a full
+    // cylinder or cone cleanly offsets the complete revolved carrier without introducing a seam step.
     for (const f of tool.faces) {
       if (!selectedIds.has(f.id)) continue;
       const g = origGeo.get(f.id);
-      if (g?.kind !== 'cylinder') continue;
-      for (const other of tool.faces) {
-        if (selectedIds.has(other.id)) continue;
-        const og = origGeo.get(other.id);
-        if (og?.kind === 'cylinder' && sameCylinderSupport(g, og, inputTol)) {
-          selectedIds.add(other.id);
+      if (g?.kind === 'cylinder') {
+        for (const other of tool.faces) {
+          if (selectedIds.has(other.id)) continue;
+          const og = origGeo.get(other.id);
+          if (og?.kind === 'cylinder' && sameCylinderSupport(g, og, inputTol)) {
+            selectedIds.add(other.id);
+          }
+        }
+        continue;
+      }
+      const cn = origCone.get(f.id);
+      if (cn) {
+        for (const other of tool.faces) {
+          if (selectedIds.has(other.id)) continue;
+          const ocn = origCone.get(other.id);
+          if (ocn && sameConeSupport(cn, ocn, inputTol)) {
+            selectedIds.add(other.id);
+          }
         }
       }
     }
@@ -919,11 +962,12 @@ export function offsetToolBodyForCut(
     } else if (g.kind === 'cylinder') {
       const nextR = selected ? g.r + g.out * offset : g.r;
       if (!(nextR > Math.max(1e-6, 10 * inputTol))) {
+        const dirLabel = offset < 0 ? 'negative' : 'positive';
         refuse(
           'GEOMETRY',
           'GEOMETRY',
           'COMBINE_OFFSET_TOOL_COLLAPSED',
-          `negative offset (${offset} mm) collapsed cylindrical face ${f.name ?? f.id} (radius ${g.r} mm -> ${nextR} mm)`,
+          `${dirLabel} offset (${offset} mm) collapsed cylindrical face ${f.name ?? f.id} (radius ${g.r} mm -> ${nextR} mm)`,
         );
       }
       updatedCyl.set(f.id, { c: g.c, a: g.a, r: nextR, origR: g.r, out: g.out, selected });

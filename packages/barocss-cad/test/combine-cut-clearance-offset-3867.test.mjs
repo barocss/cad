@@ -357,3 +357,86 @@ test('#3867 excessive negative offset collapse, L-shape self-intersection, and i
     err => kernelDiagnosticOf(err)?.diagnosticCode === 'COMBINE_OFFSET_ROUND_FAILED',
   );
 });
+
+test('#3961 multi-hole plate rejects colliding inner loops on negative offset and reports positive sign on hole collapse', () => {
+  // 30 x 20 x 10 mm plate with two R=2 mm through-holes centered at (-3, 0) and (+3, 0) (2 mm bridge wall between holes).
+  const { brep: plate } = evalSingleBrep([
+    { id: 's_plate', kind: 'sketch', profile: 'rectangle', min: [-15, -10], max: [15, 10] },
+    { id: 'plate_raw', kind: 'extrude', sketch: 's_plate', height: 10 },
+    { id: 's_h1', kind: 'sketch', profile: 'circle', center: [-3, 0], radius: 2 },
+    { id: 'h1', kind: 'extrude', sketch: 's_h1', from: -2, height: 14 },
+    { id: 's_h2', kind: 'sketch', profile: 'circle', center: [3, 0], radius: 2 },
+    { id: 'h2', kind: 'extrude', sketch: 's_h2', from: -2, height: 14 },
+    { id: 'cut1', kind: 'difference', target: 'plate_raw', tool: 'h1' },
+    { id: 'plate', kind: 'difference', target: 'cut1', tool: 'h2' },
+  ]);
+  assert.equal(checkBrep(plate, { strict: true }).valid, true);
+
+  // Safe negative offset -0.5 mm: hole radii grow to 2.5 mm (1.0 mm wall remains between holes) -> succeeds cleanly.
+  const safeNeg = offsetToolBodyForCut(plate, { offset: -0.5, id: 'plate_safe_neg' });
+  assert.equal(safeNeg.modified, true);
+  assert.equal(checkBrep(safeNeg.brep, { strict: true }).valid, true);
+
+  // Excessive negative offset -1.5 mm: hole radii grow to 3.5 mm and overlap across X in [-0.5, +0.5] -> COMBINE_OFFSET_TOOL_COLLAPSED.
+  assert.throws(
+    () => offsetToolBodyForCut(plate, { offset: -1.5, id: 'plate_hole_overlap' }),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'COMBINE_OFFSET_TOOL_COLLAPSED');
+      return true;
+    },
+  );
+
+  // Positive offset +2.1 mm collapses internal cylindrical holes (out === -1) -> COMBINE_OFFSET_TOOL_COLLAPSED with "positive offset" wording.
+  assert.throws(
+    () => offsetToolBodyForCut(plate, { offset: 2.1, id: 'plate_hole_pos_collapse' }),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'COMBINE_OFFSET_TOOL_COLLAPSED');
+      assert.match(String(err?.message ?? ''), /positive offset/i);
+      return true;
+    },
+  );
+});
+
+test('#3961 offsetFaces: "selected" on single conical half-face expands coaxial cone twin cleanly', () => {
+  // Conical frustum (tapered pin): bottom R=6 mm at z=0, top R=3 mm at z=12 mm -> two half-cone faces (#1 and #2).
+  const { brep: frustum } = evalSingleBrep([
+    {
+      id: 's_frustum',
+      kind: 'sketch',
+      profile: 'polygon',
+      points: [[0, 0], [6, 0], [3, 12], [0, 12]],
+    },
+    { id: 'taperPin', kind: 'revolve', sketch: 's_frustum', axis: { origin: [0, 0], direction: 'y' } },
+  ]);
+  assert.equal(checkBrep(frustum, { strict: true }).valid, true);
+
+  const coneFaces = frustum.faces.filter(f => f.analytic?.kind === 'cone' || faceGeometry(f).kind === 'other');
+  assert.equal(coneFaces.length, 2, `expected 2 conical half-faces on frustum, got ${coneFaces.map(f => f.name).join(', ')}`);
+  const firstHalfName = coneFaces[0].name;
+  assert.ok(firstHalfName && firstHalfName.includes('#'), `expected split half-face name with '#', got ${firstHalfName}`);
+
+  const offset = 0.2;
+  const res = offsetToolBodyForCut(frustum, {
+    offset,
+    offsetFaces: 'selected',
+    facesToOffset: [firstHalfName],
+    id: 'frustum_sel_half',
+  });
+  assert.equal(res.modified, true);
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  assert.equal(res.offsetFaceNames.length, 2, 'coaxial cone twin half-face must be auto-expanded into selectedIds');
+
+  // Exact analytic volume check: caps stay flush at z=0 and z=12 while lateral cone shifts outward by offset / cos(alpha).
+  const alpha = Math.atan((6 - 3) / 12);
+  const dr = offset / Math.cos(alpha);
+  const r0 = 6 + dr;
+  const r1 = 3 + dr;
+  const expectedVol = (Math.PI * 12 / 3) * (r0 * r0 + r0 * r1 + r1 * r1);
+  const actualVol = brepMassProperties(res.brep, 1).volume;
+  assert.ok(
+    Math.abs(actualVol - expectedVol) < 1e-2,
+    `expected offset frustum volume ${expectedVol}, got ${actualVol}`,
+  );
+});
