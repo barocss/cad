@@ -230,7 +230,7 @@ export function validateToolArguments(
 
   // 2. Missing required parameters
   for (const reqKey of required) {
-    if (!(reqKey in args) || args[reqKey] === undefined) {
+    if (!Object.hasOwn(args, reqKey) || args[reqKey] === undefined) {
       issues.push({
         kind: 'missing-required',
         key: reqKey,
@@ -243,7 +243,7 @@ export function validateToolArguments(
   if (properties) {
     for (const [key, val] of Object.entries(args)) {
       if (val === undefined) continue;
-      const propSchema = properties[key];
+      const propSchema = Object.hasOwn(properties, key) ? properties[key] : undefined;
       if (!propSchema || typeof propSchema !== 'object') continue;
 
       const schemaType = propSchema.type;

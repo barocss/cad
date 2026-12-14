@@ -74,13 +74,60 @@ function pickSolidBody(doc: StudioDoc, bodyKey?: string): { readonly bodyKey: st
 }
 
 function resolveAxisFace(face: string | undefined, fallback: AxisFaceId): AxisFaceId {
-  if (!face) return fallback;
-  const norm = face.trim().toLowerCase() as AxisFaceId;
-  if (norm in AXIS_FACE_SPEC) return norm;
+  if (face === undefined) return fallback;
+  if (typeof face !== 'string') {
+    throw new CliRefusalError({
+      code: 'INVALID_FACE_SIDE',
+      message: `Invalid axis face "${String(face)}". Expected one of: -x, +x, -y, +y, -z, +z.`,
+    });
+  }
+  const norm = face.trim().toLowerCase();
+  if (Object.hasOwn(AXIS_FACE_SPEC, norm)) return norm as AxisFaceId;
   throw new CliRefusalError({
     code: 'INVALID_FACE_SIDE',
     message: `Invalid axis face "${face}". Expected one of: -x, +x, -y, +y, -z, +z.`,
   });
+}
+
+function resolveFeaMaterial(material: unknown): FeaMaterialId {
+  if (material === undefined) return 'aluminum-6061';
+  if (typeof material === 'string' && Object.hasOwn(FEA_MATERIALS, material)) {
+    return material as FeaMaterialId;
+  }
+  throw new CliRefusalError({
+    code: 'INVALID_MATERIAL',
+    message: `Unknown FEA material "${String(material)}". Valid presets: ${Object.keys(FEA_MATERIALS).join(', ')}.`,
+  });
+}
+
+function resolveThermalMaterial(material: unknown): ThermalMaterialId {
+  if (material === undefined) return 'aluminum-6061';
+  if (typeof material === 'string' && Object.hasOwn(THERMAL_MATERIALS, material)) {
+    return material as ThermalMaterialId;
+  }
+  throw new CliRefusalError({
+    code: 'INVALID_MATERIAL',
+    message: `Unknown thermal material "${String(material)}". Valid presets: ${Object.keys(THERMAL_MATERIALS).join(', ')}.`,
+  });
+}
+
+function validateFiniteVec3(vec: unknown, fieldName: string, code: string): readonly [number, number, number] {
+  if (
+    !Array.isArray(vec)
+    || vec.length !== 3
+    || typeof vec[0] !== 'number'
+    || typeof vec[1] !== 'number'
+    || typeof vec[2] !== 'number'
+    || !Number.isFinite(vec[0])
+    || !Number.isFinite(vec[1])
+    || !Number.isFinite(vec[2])
+  ) {
+    throw new CliRefusalError({
+      code,
+      message: `Invalid ${fieldName}. Expected a 3-element array of finite numbers [x, y, z].`,
+    });
+  }
+  return [vec[0], vec[1], vec[2]];
 }
 
 function planeOriginForBounds(
@@ -139,10 +186,36 @@ export interface AnalyzeFeaReport {
 }
 
 export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): AnalyzeFeaReport {
+  const materialId = resolveFeaMaterial(input.material);
+  const fixedFace = resolveAxisFace(input.fixedFace, '-x');
+  const loadFace = resolveAxisFace(input.loadFace, '+x');
+  const forceVec: readonly [number, number, number] = input.loadForceN !== undefined
+    ? validateFiniteVec3(input.loadForceN, 'loadForceN', 'INVALID_FEA_INPUT')
+    : [0, 0, -100];
+  const gravityVec: readonly [number, number, number] | undefined = input.gravityMPerS2 !== undefined
+    ? validateFiniteVec3(input.gravityMPerS2, 'gravityMPerS2', 'INVALID_FEA_INPUT')
+    : undefined;
+  if (
+    input.voxelSizeMM !== undefined
+    && (typeof input.voxelSizeMM !== 'number' || !Number.isFinite(input.voxelSizeMM) || !(input.voxelSizeMM > 0.1))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_VOXEL_SIZE',
+      message: `Invalid voxelSizeMM "${String(input.voxelSizeMM)}". Expected a finite number > 0.1 mm.`,
+    });
+  }
+  if (
+    input.targetSafetyFactor !== undefined
+    && (typeof input.targetSafetyFactor !== 'number' || !Number.isFinite(input.targetSafetyFactor) || !(input.targetSafetyFactor > 0))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_TARGET_SAFETY_FACTOR',
+      message: `Invalid targetSafetyFactor "${String(input.targetSafetyFactor)}". Expected a finite number > 0.`,
+    });
+  }
+  const targetSafetyFactor = input.targetSafetyFactor ?? 1.5;
+
   const { bodyKey, label, brep } = pickSolidBody(doc, input.body);
-  const materialId: FeaMaterialId = input.material && input.material in FEA_MATERIALS
-    ? input.material
-    : 'aluminum-6061';
   const matSpec = FEA_MATERIALS[materialId];
   const bounds = brepEnclosingBounds(brep);
   const spanX = bounds.max[0] - bounds.min[0];
@@ -151,14 +224,10 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
   const maxSpan = Math.max(spanX, spanY, spanZ, 1);
   const minSpan = Math.max(Math.min(spanX, spanY, spanZ), 0.5);
   const autoVoxel = Math.max(minSpan / 3, maxSpan / 8, 0.5);
-  const voxelSizeMM = input.voxelSizeMM !== undefined && Number.isFinite(input.voxelSizeMM) && input.voxelSizeMM > 0.1
-    ? input.voxelSizeMM
-    : roundNum(autoVoxel, 3);
+  const voxelSizeMM = input.voxelSizeMM !== undefined ? input.voxelSizeMM : roundNum(autoVoxel, 3);
 
   const voxelized = voxelizeBrepToHexFeaMesh(brep, voxelSizeMM);
   const mesh = voxelized.mesh;
-  const fixedFace = resolveAxisFace(input.fixedFace, '-x');
-  const loadFace = resolveAxisFace(input.loadFace, '+x');
   const tolMM = Math.max(voxelSizeMM * 0.65, 0.25);
 
   const fixedSpec = AXIS_FACE_SPEC[fixedFace];
@@ -181,7 +250,14 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     loadSpec.normal,
     tolMM,
   );
-  const forceVec: readonly [number, number, number] = input.loadForceN ?? [0, 0, -100];
+  const hasNonZeroForce = forceVec[0] !== 0 || forceVec[1] !== 0 || forceVec[2] !== 0;
+  const hasGravity = gravityVec !== undefined && (gravityVec[0] !== 0 || gravityVec[1] !== 0 || gravityVec[2] !== 0);
+  if (loadNodes.length === 0 && (hasNonZeroForce || !hasGravity)) {
+    throw new CliRefusalError({
+      code: 'FEA_NO_LOAD_NODES',
+      message: `No FEA mesh nodes found on loadFace "${loadFace}". Try a finer voxelSizeMM or check the load face side.`,
+    });
+  }
   const perNode: FeaVec3 = loadNodes.length > 0
     ? [forceVec[0] / loadNodes.length, forceVec[1] / loadNodes.length, forceVec[2] / loadNodes.length]
     : [0, 0, 0];
@@ -191,13 +267,10 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     material: materialId,
     constraints: fixedNodes.map(nodeIndex => ({ nodeIndex })),
     loads: loadNodes.map(nodeIndex => ({ nodeIndex, forceN: perNode })),
-    ...(input.gravityMPerS2 ? { gravityMPerS2: input.gravityMPerS2 } : {}),
+    ...(gravityVec ? { gravityMPerS2: gravityVec } : {}),
     formulation: 'sri',
   });
 
-  const targetSafetyFactor = input.targetSafetyFactor !== undefined && Number.isFinite(input.targetSafetyFactor) && input.targetSafetyFactor > 0
-    ? input.targetSafetyFactor
-    : 1.5;
   const passed = solved.converged && solved.minSafetyFactor >= targetSafetyFactor;
 
   return {
@@ -290,42 +363,145 @@ const DEFAULT_THERMAL_BOUNDARIES: Readonly<Partial<Record<ThermalBoundaryFace, T
 function normalizeThermalBoundaries(
   raw?: Readonly<Record<string, unknown>>,
 ): Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>> {
-  if (!raw || Object.keys(raw).length === 0) return DEFAULT_THERMAL_BOUNDARIES;
+  if (raw === undefined) return DEFAULT_THERMAL_BOUNDARIES;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_BOUNDARIES',
+      message: 'Thermal boundaries must be an object mapping face names to boundary conditions.',
+    });
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_BOUNDARIES',
+      message: 'Thermal boundaries object must contain at least one valid face boundary condition (or omit boundaries to use defaults).',
+    });
+  }
   const out: Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>> = {};
-  for (const [key, val] of Object.entries(raw)) {
+  for (const [key, val] of entries) {
+    if (!Object.hasOwn(THERMAL_FACE_ALIASES, key)) {
+      throw new CliRefusalError({
+        code: 'INVALID_THERMAL_BOUNDARIES',
+        message: `Unknown thermal boundary face "${key}". Expected one of: -x, +x, -y, +y, -z, +z, minX, maxX, minY, maxY, minZ, maxZ.`,
+      });
+    }
     const face = THERMAL_FACE_ALIASES[key];
-    if (!face || !val || typeof val !== 'object') continue;
+    if (!val || typeof val !== 'object' || Array.isArray(val)) {
+      throw new CliRefusalError({
+        code: 'INVALID_THERMAL_BOUNDARIES',
+        message: `Thermal boundary condition for face "${key}" must be an object.`,
+      });
+    }
     const bc = val as Record<string, unknown>;
-    if ((bc.kind === 'fixed' || bc.kind === 'fixed-temp') && typeof bc.tempC === 'number') {
+    if (bc.kind === 'fixed' || bc.kind === 'fixed-temp') {
+      if (typeof bc.tempC !== 'number' || !Number.isFinite(bc.tempC)) {
+        throw new CliRefusalError({
+          code: 'INVALID_THERMAL_BOUNDARIES',
+          message: `Thermal boundary "${key}" (${bc.kind}) requires a finite numeric tempC.`,
+        });
+      }
       out[face] = { kind: 'fixed-temp', tempC: bc.tempC };
-    } else if (bc.kind === 'heat-flux' && typeof bc.fluxWPerM2 === 'number') {
+    } else if (bc.kind === 'heat-flux') {
+      if (typeof bc.fluxWPerM2 !== 'number' || !Number.isFinite(bc.fluxWPerM2)) {
+        throw new CliRefusalError({
+          code: 'INVALID_THERMAL_BOUNDARIES',
+          message: `Thermal boundary "${key}" (heat-flux) requires a finite numeric fluxWPerM2.`,
+        });
+      }
       out[face] = { kind: 'heat-flux', fluxWPerM2: bc.fluxWPerM2 };
-    } else if (bc.kind === 'convection' && typeof bc.hWPerM2K === 'number' && typeof bc.ambientTempC === 'number') {
+    } else if (bc.kind === 'convection') {
+      if (
+        typeof bc.hWPerM2K !== 'number'
+        || !Number.isFinite(bc.hWPerM2K)
+        || bc.hWPerM2K < 0
+        || typeof bc.ambientTempC !== 'number'
+        || !Number.isFinite(bc.ambientTempC)
+      ) {
+        throw new CliRefusalError({
+          code: 'INVALID_THERMAL_BOUNDARIES',
+          message: `Thermal boundary "${key}" (convection) requires finite numeric hWPerM2K (>= 0) and ambientTempC.`,
+        });
+      }
       out[face] = { kind: 'convection', hWPerM2K: bc.hWPerM2K, ambientTempC: bc.ambientTempC };
     } else if (bc.kind === 'insulated') {
       out[face] = { kind: 'insulated' };
+    } else {
+      throw new CliRefusalError({
+        code: 'INVALID_THERMAL_BOUNDARIES',
+        message: `Unknown thermal boundary kind "${String(bc.kind)}" on face "${key}". Expected one of: fixed, fixed-temp, heat-flux, convection, insulated.`,
+      });
     }
   }
-  return Object.keys(out).length > 0 ? out : DEFAULT_THERMAL_BOUNDARIES;
+  return out;
 }
 
 export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput = {}): AnalyzeThermalReport {
+  const materialId = resolveThermalMaterial(input.material);
+  if (input.mode !== undefined && input.mode !== 'steady' && input.mode !== 'transient') {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid thermal mode "${String(input.mode)}". Expected "steady" or "transient".`,
+    });
+  }
+  let resolution: readonly [number, number, number] = [10, 8, 8];
+  if (input.resolution !== undefined) {
+    const res = input.resolution;
+    if (
+      !Array.isArray(res)
+      || res.length !== 3
+      || !res.every(v => typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 2 && v <= 32)
+    ) {
+      throw new CliRefusalError({
+        code: 'INVALID_THERMAL_RESOLUTION',
+        message: `Invalid thermal resolution. Expected a 3-element array of finite integers in [2, 32].`,
+      });
+    }
+    resolution = [res[0], res[1], res[2]];
+  }
+  if (
+    input.volumetricHeatWPerM3 !== undefined
+    && (typeof input.volumetricHeatWPerM3 !== 'number' || !Number.isFinite(input.volumetricHeatWPerM3))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid volumetricHeatWPerM3 "${String(input.volumetricHeatWPerM3)}". Expected a finite number.`,
+    });
+  }
+  if (
+    input.initialTempC !== undefined
+    && (typeof input.initialTempC !== 'number' || !Number.isFinite(input.initialTempC))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid initialTempC "${String(input.initialTempC)}". Expected a finite number.`,
+    });
+  }
+  if (
+    input.durationSec !== undefined
+    && (typeof input.durationSec !== 'number' || !Number.isFinite(input.durationSec) || !(input.durationSec > 0))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid durationSec "${String(input.durationSec)}". Expected a finite number > 0.`,
+    });
+  }
+  if (
+    input.maxAllowedTempC !== undefined
+    && (typeof input.maxAllowedTempC !== 'number' || !Number.isFinite(input.maxAllowedTempC))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid maxAllowedTempC "${String(input.maxAllowedTempC)}". Expected a finite number.`,
+    });
+  }
+  const boundaries = normalizeThermalBoundaries(input.boundaries as Readonly<Record<string, unknown>> | undefined);
+
   const { bodyKey, brep } = pickSolidBody(doc, input.body);
-  const materialId: ThermalMaterialId = input.material && input.material in THERMAL_MATERIALS
-    ? input.material
-    : 'aluminum-6061';
   const bounds = brepEnclosingBounds(brep);
   const boundsMM: readonly [ThermalVec3, ThermalVec3] = [
     [bounds.min[0], bounds.min[1], bounds.min[2]],
     [bounds.max[0], bounds.max[1], bounds.max[2]],
   ];
-  const res = input.resolution ?? [10, 8, 8];
-  const resolution: readonly [number, number, number] = [
-    Math.max(2, Math.min(32, Math.floor(res[0]))),
-    Math.max(2, Math.min(32, Math.floor(res[1]))),
-    Math.max(2, Math.min(32, Math.floor(res[2]))),
-  ];
-  const boundaries = normalizeThermalBoundaries(input.boundaries as Readonly<Record<string, unknown>> | undefined);
 
   const solved = solveThermalConduction3D({
     boundsMM,
@@ -338,9 +514,7 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
     ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
   });
 
-  const maxAllowedTempC = input.maxAllowedTempC !== undefined && Number.isFinite(input.maxAllowedTempC)
-    ? input.maxAllowedTempC
-    : null;
+  const maxAllowedTempC = input.maxAllowedTempC !== undefined ? input.maxAllowedTempC : null;
   const passed = solved.converged && (maxAllowedTempC === null || solved.maxTempC <= maxAllowedTempC);
 
   return {
@@ -554,14 +728,21 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
       message: 'analyze_tolerance requires a non-empty contributors array.',
     });
   }
+  if (
+    input.targetCpk !== undefined
+    && (typeof input.targetCpk !== 'number' || !Number.isFinite(input.targetCpk) || !(input.targetCpk > 0))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_TARGET_CPK',
+      message: `Invalid targetCpk "${String(input.targetCpk)}". Expected a finite number > 0.`,
+    });
+  }
+  const targetCpk = input.targetCpk ?? 1.33;
   const result = analyzeToleranceStackUp1D(input.contributors, {
     ...(input.spec ? { spec: input.spec } : {}),
     ...(input.monteCarloSamples !== undefined ? { monteCarloSamples: input.monteCarloSamples } : {}),
     ...(input.seed !== undefined ? { seed: input.seed } : {}),
   });
-  const targetCpk = input.targetCpk !== undefined && Number.isFinite(input.targetCpk) && input.targetCpk > 0
-    ? input.targetCpk
-    : 1.33;
   const cap = result.rss.capability;
   const cpk = cap.cpk;
   const passed = cpk !== null
