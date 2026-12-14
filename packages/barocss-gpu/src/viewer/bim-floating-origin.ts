@@ -327,7 +327,7 @@ export function parseIfc43Spf(spfText: string): Ifc43ParsedModel {
     const strings = [...args.matchAll(/'((?:''|[^'])*)'/g)].map((m) => m[1].replace(/''/g, "'"));
     const argsWithoutStrings = args.replace(/'(?:''|[^'])*'/g, "''");
     const nums = [
-      ...argsWithoutStrings.matchAll(/(?:^|[\s,(])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?=$|[\s,)])/g),
+      ...argsWithoutStrings.matchAll(/(?:^|[\s,(])([+-]?\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)(?=$|[\s,)])/g),
     ]
       .map((m) => Number(m[1]))
       .filter(Number.isFinite);

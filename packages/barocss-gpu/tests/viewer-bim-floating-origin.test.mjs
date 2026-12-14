@@ -187,8 +187,25 @@ END-ISO-10303-21;
   assert.deepEqual(parsed.elements[1].boundsM.min, [10, 20, 4]);
   assert.deepEqual(parsed.elements[1].boundsM.max, [15, 21, 5]);
 
+  // DUCT_OVF had 1e400 filtered out (leaving only 5 finite nums < 6) -> clean fallback bounds
   assert.deepEqual(parsed.elements[2].boundsM.min, [0, 0, 0]);
   assert.deepEqual(parsed.elements[2].boundsM.max, [1, 1, 1]);
+
+  // ISO 10303-21 STEP trailing-decimal & +-signed REALs (0., 350000., 4.e0, +18.5)
+  const stepRealSpf = `
+ISO-10303-21;
+DATA;
+#10=IFCSITE('SITE01','Site 2026-01',(350000.,4150200.,+18.5));
+#30=IFCBUILDINGSTOREY('ST01','Level 1',4.e0);
+#100=IFCBEAM('BEAM_STEP','Beam 1','Level 1',(0.,0.,0.,10.,+5.,3.e0));
+ENDSEC;
+END-ISO-10303-21;
+`;
+  const stepParsed = parseIfc43Spf(stepRealSpf);
+  assert.deepEqual(stepParsed.siteOriginM, [350000, 4150200, 18.5]);
+  assert.equal(stepParsed.storeys[0].elevationM, 4);
+  assert.deepEqual(stepParsed.elements[0].boundsM.min, [0, 0, 0]);
+  assert.deepEqual(stepParsed.elements[0].boundsM.max, [10, 5, 3]);
 });
 
 test('#3939: exportClashesToBcf escapes XML attributes & text and validates maxTopics', () => {
