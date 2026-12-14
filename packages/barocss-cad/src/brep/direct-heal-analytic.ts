@@ -452,7 +452,7 @@ function pointWithinFaceControlBounds(pt: Point, face: BrepFace, pad: number): b
  * Verifies whether a surviving or deleted face (planar OR non-planar: cylinder, cone, sphere,
  * torus, NURBS) still matches a corresponding face at `sample` on `candidate` (#3647).
  */
-function faceSampleMatchesOnCandidate(
+export function faceSampleMatchesOnCandidate(
   origFace: BrepFace,
   origGeo: ReturnType<typeof faceGeometry> | undefined,
   sample: Point,
@@ -500,10 +500,12 @@ function faceSampleMatchesOnCandidate(
     if (origAna?.kind === 'sphere' && cf.analytic?.kind === 'sphere') {
       if (Math.abs(origAna.radius - cf.analytic.radius) > surfTol) continue;
       if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
+      if (Math.abs(len(sub(sample, cf.analytic.center)) - cf.analytic.radius) > surfTol) continue;
       if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
       continue;
     }
     if (origAna?.kind === 'torus' && cf.analytic?.kind === 'torus') {
+      if (Math.abs(dot(unit(origAna.axis), unit(cf.analytic.axis))) < 1 - 1e-4) continue;
       if (Math.abs(origAna.majorRadius - cf.analytic.majorRadius) > surfTol) continue;
       if (Math.abs(origAna.minorRadius - cf.analytic.minorRadius) > surfTol) continue;
       if (len(sub(origAna.center, cf.analytic.center)) > surfTol) continue;
@@ -511,9 +513,29 @@ function faceSampleMatchesOnCandidate(
       continue;
     }
     if (origAna?.kind === 'cone' && cf.analytic?.kind === 'cone') {
-      if (Math.abs(dot(origAna.axis, cf.analytic.axis)) < 1 - 1e-4) continue;
+      const origAxis = unit(origAna.axis);
+      const candAxis = unit(cf.analytic.axis);
+      if (dot(origAxis, candAxis) < 1 - 1e-4) continue;
       if (Math.abs(origAna.halfAngle - cf.analytic.halfAngle) > 1e-3) continue;
-      if (pointWithinFaceControlBounds(sample, cf, pad)) return true;
+      // Verify coaxiality: perpendicular offset between cone axes must be within surfTol (#3774).
+      const originDiff = sub(cf.analytic.origin, origAna.origin);
+      const axisPerp = sub(originDiff, scale(origAxis, dot(originDiff, origAxis)));
+      if (len(axisPerp) > surfTol) continue;
+      // Verify identical cone carrier (normal distance between coaxial cones at origAna.origin <= surfTol).
+      const hAtOrig = dot(sub(origAna.origin, cf.analytic.origin), candAxis);
+      const candRadAtOrig = cf.analytic.radius + hAtOrig * Math.tan(cf.analytic.halfAngle);
+      const coneShiftNormal = Math.abs(candRadAtOrig - origAna.radius) * Math.cos(origAna.halfAngle);
+      if (coneShiftNormal > surfTol) continue;
+      // Verify sample lies on the valid cone nappe within surfTol and within face control bounds.
+      const sRel = sub(sample, cf.analytic.origin);
+      const sAxial = dot(sRel, candAxis);
+      const sRad = len(sub(sRel, scale(candAxis, sAxial)));
+      const expectedRad = cf.analytic.radius + sAxial * Math.tan(cf.analytic.halfAngle);
+      if (expectedRad < -surfTol) continue;
+      const sampleNormalDist = Math.abs(sRad - expectedRad) * Math.cos(cf.analytic.halfAngle);
+      if (sampleNormalDist <= surfTol && pointWithinFaceControlBounds(sample, cf, pad)) {
+        return true;
+      }
       continue;
     }
     // Freeform NURBS: sample a 3x3 surface grid to check proximity to `sample`.
@@ -538,7 +560,7 @@ function faceSampleMatchesOnCandidate(
   return false;
 }
 
-function validateHealedCandidate(
+export function validateHealedCandidate(
   original: Brep,
   candidate: Brep,
   deleteIds: ReadonlySet<string>,
@@ -551,10 +573,17 @@ function validateHealedCandidate(
   if (!chk.valid) {
     return { ok: false, reason: `healed candidate failed strict B-rep check: ${chk.issues[0] ?? 'invalid'}` };
   }
+  let fullyDeletedShellCount = 0;
+  for (const sh of original.shells) {
+    if (sh.faces.length > 0 && sh.faces.every(fid => deleteIds.has(fid))) {
+      fullyDeletedShellCount++;
+    }
+  }
+  const expectedShellCount = original.shells.length - fullyDeletedShellCount;
   if (
     candidate.bodies.length !== 1
-    || candidate.shells.length === 0
-    || candidate.shells.length !== original.shells.length
+    || expectedShellCount < 1
+    || candidate.shells.length !== expectedShellCount
     || !candidate.shells.every(s => s.closed)
   ) {
     return { ok: false, reason: 'healed candidate did not preserve closed solid body shell structure' };
@@ -637,6 +666,67 @@ export function tryHealByAnalyticExtension(
         recoveryHint: 'Select fewer faces so at least 4 bounding faces remain to close the solid.',
       },
     };
+  }
+
+  // ---- Strategy 3v: Full inner void-shell removal on multi-shell hollow solids (#3774) ----
+  if (brep.bodies.length === 1 && brep.shells.length >= 2) {
+    const deletedShellIds = new Set<string>();
+    let facesInDeletedShells = 0;
+    for (const sh of brep.shells) {
+      if (sh.faces.length > 0 && sh.faces.every(fid => deleteIds.has(fid))) {
+        deletedShellIds.add(sh.id);
+        facesInDeletedShells += sh.faces.length;
+      }
+    }
+    if (
+      deletedShellIds.size > 0
+      && deletedShellIds.size < brep.shells.length
+      && facesInDeletedShells === deleteIds.size
+    ) {
+      attemptedStrategies.push('void-shell-removal');
+      const survivingShells = brep.shells.filter(sh => !deletedShellIds.has(sh.id));
+      const survivingShellIdSet = new Set(survivingShells.map(sh => sh.id));
+      const survivingFaces = brep.faces.filter(f => survivingShellIdSet.has(f.shell));
+      const survivingLoopIds = new Set<string>();
+      for (const f of survivingFaces) {
+        for (const lid of f.loops) survivingLoopIds.add(lid);
+      }
+      const survivingLoops = brep.loops.filter(lp => survivingLoopIds.has(lp.id));
+      const survivingCoedgeIds = new Set<string>();
+      for (const lp of survivingLoops) {
+        for (const cid of lp.coedges) survivingCoedgeIds.add(cid);
+      }
+      const survivingCoedges = brep.coedges.filter(co => survivingCoedgeIds.has(co.id));
+      const survivingEdgeIds = new Set<string>();
+      for (const co of survivingCoedges) survivingEdgeIds.add(co.edge);
+      const survivingEdges = brep.edges.filter(ed => survivingEdgeIds.has(ed.id));
+      const survivingVertexIds = new Set<string>();
+      for (const ed of survivingEdges) {
+        survivingVertexIds.add(ed.vertices[0]);
+        survivingVertexIds.add(ed.vertices[1]);
+      }
+      const survivingVertices = brep.vertices.filter(v => survivingVertexIds.has(v.id));
+      const prunedCandidate: Brep = {
+        ...brep,
+        source: { family: 'direct-modeling', id: opId },
+        bodies: [{ ...brep.bodies[0], shells: survivingShells.map(sh => sh.id) }],
+        shells: survivingShells,
+        faces: survivingFaces,
+        loops: survivingLoops,
+        coedges: survivingCoedges,
+        edges: survivingEdges,
+        vertices: survivingVertices,
+      };
+      const emptyNeighbors = new Set<string>();
+      const v = validateHealedCandidate(brep, prunedCandidate, deleteIds, emptyNeighbors, idx, volBefore, 'grow');
+      if (v.ok) {
+        return {
+          brep: attachOperationLineage(prunedCandidate, [brep], opId, 'delete-face-heal'),
+          strategy: 'void-shell-removal',
+          attemptedStrategies,
+        };
+      }
+    }
   }
 
   // Collect surviving neighbor faces touching the deleted set.

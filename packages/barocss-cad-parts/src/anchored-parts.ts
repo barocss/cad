@@ -131,12 +131,29 @@ export function createAnchoredShaft(spec: ShaftSpec, options: AnchoredShaftOptio
 
   if (options.axialEndBore) {
     const { end, diameter, depth } = options.axialEndBore;
+    if (end !== 'start' && end !== 'end') {
+      throw new RangeError(`axialEndBore.end must be 'start' or 'end' (got ${String(end)})`);
+    }
     if (!Number.isFinite(diameter) || diameter <= 0 || !Number.isFinite(depth) || depth <= 0) {
       throw new RangeError('axialEndBore diameter and depth must be positive finite numbers');
     }
-    const targetStep = end === 'start' ? report.steps[0] : report.steps[report.steps.length - 1];
-    if (diameter >= targetStep.diameter - 0.5) {
-      throw new RangeError(`axialEndBore diameter (${diameter} mm) exceeds safe wall of shaft end Ø${targetStep.diameter} mm`);
+    if (depth >= report.length) {
+      throw new RangeError(
+        `axialEndBore depth (${depth} mm) must be strictly less than total shaft length (${report.length} mm)`,
+      );
+    }
+    const boreStart = end === 'start' ? 0 : report.length - depth;
+    const boreEnd = end === 'start' ? depth : report.length;
+    const eps = 1e-9;
+    for (const step of report.steps) {
+      // Check every step penetrated or reached at the shoulder by the bore interval [boreStart, boreEnd] (#3802).
+      if (step.to > boreStart - eps && step.from < boreEnd + eps) {
+        if (diameter >= step.diameter - 0.5) {
+          throw new RangeError(
+            `axialEndBore diameter (${diameter} mm) at depth ${depth} mm exceeds safe wall of shaft step #${step.index} (Ø${step.diameter} mm, [${step.from}, ${step.to}] mm)`,
+          );
+        }
+      }
     }
     const overshoot = 2;
     const from = end === 'start' ? -overshoot : report.length - depth;
