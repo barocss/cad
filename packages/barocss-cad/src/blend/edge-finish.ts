@@ -55,6 +55,11 @@ import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner
 export { halfRingFilletReferenceRims } from '../brep/exact-ring-intersect.js';
 export { faceReach, type ChamferProfile, type EdgeFinishKind };
 
+/** Fillet cross-section continuity mode (#3865): `'tangent'`/`'g1'` (circular rolling-ball) or `'curvature'`/`'g2'` (G2 curvature-continuous). */
+export type FilletContinuity = 'tangent' | 'g1' | 'curvature' | 'g2';
+/** 3+ edge corner treatment (#3865): `'ball'` (rolling-ball spherical corner) or `'g2'` (setback G2 smooth patch). */
+export type FilletCornerMode = 'ball' | 'g2';
+
 const TAU = 2 * Math.PI;
 const TANGENT_SAMPLE_FRACTIONS = [0.5, 0.25, 0.75] as const;
 
@@ -148,11 +153,87 @@ export function finishBrepEdges(body: Brep, names: readonly string[], size: numb
   // (Where a closed-form tool cut at a cylinder its end runs across — R10.3c — leaves the analytic Boolean a result it
   // cannot close, the finish is made again with those ends stopped at their vertices, as before R10.3c, D94.)
   // (An edge whose closed form would run past a smooth edge onto another surface is the rolling ball's, R10.4a, D95.)
+  if (options.continuity !== undefined) {
+    if (kind !== 'fillet') refuse('PARAMETER', 'continuity applies only to fillets.');
+    if (options.continuity !== 'tangent' && options.continuity !== 'g1' && options.continuity !== 'curvature' && options.continuity !== 'g2') {
+      refuse('PARAMETER', `continuity must be "tangent", "g1", "curvature", or "g2" (got ${String(options.continuity)}).`);
+    }
+    if (options.continuity === 'curvature' || options.continuity === 'g2') {
+      if (options.shape && options.shape.kind !== 'g2') {
+        refuse('PARAMETER', 'continuity "curvature"/"g2" cannot be combined with a non-G2 section shape.');
+      }
+      options = {
+        ...options,
+        shape: options.shape?.kind === 'g2' ? options.shape : { kind: 'g2', tension: 0.5 },
+        strictG2Planar: true,
+      };
+    }
+  }
+  if (options.corner !== undefined) {
+    if (kind !== 'fillet') refuse('PARAMETER', 'corner mode applies only to fillets.');
+    if (options.corner !== 'ball' && options.corner !== 'g2') {
+      refuse('PARAMETER', `corner must be "ball" or "g2" (got ${String(options.corner)}).`);
+    }
+  }
+  if (options.setback !== undefined) {
+    if (kind !== 'fillet') refuse('PARAMETER', 'setback applies only to fillets.');
+    if (typeof options.setback !== 'number' || !Number.isFinite(options.setback) || !(options.setback > 0)) {
+      refuse('PARAMETER', 'setback must be a finite positive distance in mm.');
+    }
+  }
+  if (Array.isArray(options.edgeRadii)) {
+    const arr = options.edgeRadii as readonly number[];
+    if (kind !== 'fillet' || options.radii) {
+      refuseFillet('EDGE_RADII_INVALID', 'edgeRadii applies only to constant/miter fillets without a radii station schedule.', {
+        diagnosticCode: 'EDGE_RADII_INVALID',
+      });
+    }
+    if (arr.length !== names.length) {
+      refuseFillet('EDGE_RADII_LENGTH_MISMATCH', `edgeRadii length (${arr.length}) must match edges length (${names.length}).`, {
+        diagnosticCode: 'EDGE_RADII_LENGTH_MISMATCH',
+        measured: arr.length,
+        limit: names.length,
+        unit: 'count',
+      });
+    }
+    const mapped: Record<string, number> = {};
+    let maxR = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const r = arr[i];
+      if (typeof r !== 'number' || !Number.isFinite(r) || !(r > 0)) {
+        refuseFillet('EDGE_RADII_INVALID', `edgeRadii[${i}] for edge ${names[i]} must be a finite positive number.`, {
+          diagnosticCode: 'EDGE_RADII_INVALID',
+          entityIds: [names[i]],
+          ...(typeof r === 'number' && Number.isFinite(r) ? { measured: r, unit: 'mm' as const } : {}),
+        });
+      }
+      if (Object.prototype.hasOwnProperty.call(mapped, names[i]) && Math.abs(mapped[names[i]] - r) > 1e-12) {
+        refuseFillet('EDGE_RADII_INVALID', `duplicate edge ${names[i]} has conflicting radii in edgeRadii.`, {
+          diagnosticCode: 'EDGE_RADII_INVALID',
+          entityIds: [names[i]],
+        });
+      }
+      mapped[names[i]] = r;
+      if (r > maxR) maxR = r;
+    }
+    size = maxR;
+    options = { ...options, edgeRadii: mapped };
+  }
   if (options.cornerBoundDeg !== undefined && !(Number.isFinite(options.cornerBoundDeg) && options.cornerBoundDeg >= 0 && options.cornerBoundDeg <= 180)) {
     refuse('PARAMETER', 'The setback angle bound must be finite and between 0 and 180 degrees.');
   }
-  const hasCustomSetback = options.setbackFactor !== undefined || !!Object.keys(options.edgeSetbacks ?? {}).length;
+  const hasCustomSetback =
+    options.corner === 'g2'
+    || options.setback !== undefined
+    || options.setbackFactor !== undefined
+    || !!Object.keys(options.edgeSetbacks ?? {}).length;
   if (hasCustomSetback && (kind !== 'fillet' || (options.shape && options.shape.kind !== 'circular'))) {
+    if (options.strictG2Planar) {
+      refuseFillet('G2_FILLET_UNSUPPORTED_TOPOLOGY', 'G2 cross-section strips cannot be combined directly with setback corners; use corner: "g2" on circular strips or apply G2 continuity to non-intersecting planar edges.', {
+        diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+        entityIds: [...names],
+      });
+    }
     refuse('PARAMETER', 'Custom setbacks require a circular fillet.');
   }
   if (options.setbackFactor !== undefined && !(Number.isFinite(options.setbackFactor) && options.setbackFactor > 0)) {
@@ -219,7 +300,7 @@ function finishGuarded(body: Brep, names: readonly string[], size: number, kind:
     return finishEdges(body, names, size, kind, id, { ...options, squareAtCylinders: true });
   }
 }
-interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii keyed by edge name or id for setback corners. */ readonly edgeRadii?: Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean; /** Smooth face-consumption overflow past narrow adjacent planar strips or prior bevels (`'auto'` enables, `'none'` default). */ readonly overflow?: 'auto' | 'none' }
+interface FinishOptions { readonly reports?: FilletReport[]; readonly tangentTargets?: Set<string>; readonly general?: boolean; readonly phased?: boolean; readonly squareAtCylinders?: boolean; readonly generalEdges?: readonly string[]; readonly singleConvexEdge?: boolean; /** Fillet cross-section continuity (#3865): `'tangent'`/`'g1'` or `'curvature'`/`'g2'`. */ readonly continuity?: FilletContinuity; /** Internal strict G2 planar-planar gate (no silent G1 fallback). */ readonly strictG2Planar?: boolean; /** 3+ edge corner treatment (#3865): `'ball'` or `'g2'` smooth setback patch. */ readonly corner?: FilletCornerMode; /** Uniform setback distance in mm along incident edges at 3+ edge corners (default `1.5 * radius` when `corner: 'g2'`). */ readonly setback?: number; /** A variable radius (R10.5, D100): the radius at points of the edges, `size` their largest; the rolling ball's. */ readonly radii?: readonly RadiusAt[]; /** Explicit per-edge fillet radii (1:1 array matching `names`, or keyed record by edge name/id). */ readonly edgeRadii?: readonly number[] | Readonly<Record<string, number>>; /** Maximum allowed G1 angular deviation (degrees) on fitted setback corner patch boundaries (default 2.0°). */ readonly cornerBoundDeg?: number; /** Positive factor applied to the corner clearance margin. */ readonly setbackFactor?: number; /** Per-edge minimum setback in millimetres, keyed by selected edge name or id. */ readonly edgeSetbacks?: Readonly<Record<string, number>>; /** The section's shape (R10.5b, D103); not circular: the rolling ball's. */ readonly shape?: SectionShape; /** Optional asymmetric solid chamfer profile (two-distance or distance-angle). */ readonly chamfer?: ChamferProfile; /** Preserve opposite sharp top/cliff edge on a low wall or narrow face instead of failing or trimming over it. */ readonly keepTopEdge?: boolean; /** Roll a fillet larger than a single step/wall face smoothly onto its sharp cliff edge. */ readonly rollOver?: boolean; /** Smooth face-consumption overflow past narrow adjacent planar strips or prior bevels (`'auto'` enables, `'none'` default). */ readonly overflow?: 'auto' | 'none' }
 /** Read the native topology used to expand and classify a finish chain. */
 function finishTopology(body: Brep) {
   const scaleMM = bodyScaleMM(body);
@@ -320,12 +401,72 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     if (uses.length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
     refuseIfTangentEdge(e, uses);
   }
+  // #3865 Strict G2 planar-planar gate: when continuity === 'curvature' | 'g2', refuse curved edges/faces,
+  // multi-face blocking terminations, and 3+ edge corner blends explicitly without ever falling back to G1.
+  if (options.strictG2Planar) {
+    for (const e of chain.values()) {
+      const uses = usesOf.get(e.id) ?? [];
+      if (!isStraightCurve(e.curve) || uses.some(u => u.geometry.kind !== 'plane')) {
+        refuseFillet(
+          'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+          `edge ${e.name ?? e.id}: G2 curvature continuity requires a straight edge between two planar faces (never falls back to G1).`,
+          {
+            diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+            entityIds: [e.name ?? e.id],
+            recoveryHint: 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.',
+          },
+        );
+      }
+      const edgeFaceIds = new Set(uses.map(u => u.face.id));
+      for (const vId of new Set(e.vertices)) {
+        const inc = atVertex.get(vId) ?? [];
+        const chainHere = [...new Set(inc.filter(x => chain.has(x.id)))];
+        if (chainHere.length >= 3) {
+          refuseFillet(
+            'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+            `vertex ${vId} has ${chainHere.length} G2 fillet edges meeting; use corner: "g2" for 3+ edge smooth corner patches.`,
+            {
+              diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+              entityIds: chainHere.map(x => x.name ?? x.id),
+              measured: chainHere.length,
+              limit: 2,
+              unit: 'count',
+              recoveryHint: 'Use corner: "g2" on 3+ edge corners, or apply G2 continuity to non-intersecting planar edges.',
+            },
+          );
+        }
+        const otherFaces = new Set<string>();
+        for (const oe of inc) {
+          for (const u of usesOf.get(oe.id) ?? []) {
+            if (!edgeFaceIds.has(u.face.id)) otherFaces.add(u.face.id);
+          }
+        }
+        if (chainHere.length === 1 && otherFaces.size > 1) {
+          refuseFillet(
+            'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+            `edge ${e.name ?? e.id}: multi-face termination (${otherFaces.size} end faces at vertex ${vId}) is not supported for G2 continuity.`,
+            {
+              diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+              entityIds: [e.name ?? e.id],
+              measured: otherFaces.size,
+              limit: 1,
+              unit: 'count',
+              recoveryHint: 'Use tangent/G1 continuity for multi-face edge terminations.',
+            },
+          );
+        }
+      }
+    }
+  }
   // (A variable radius: each of its points on one of the edges finished, D100.)
   for (const p of options.radii ?? []) if (![...chain.values()].some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM))) refuse('SELECTION', `the radius point (${p.at.map(q => +q.toFixed(6)).join(', ')}) lies on none of the edges filleted`);
-  const perEdgeRadii = kind === 'fillet' ? resolvePerEdgeRadii(body, chain, size, options) : null;
-  if (options.edgeRadii) {
+  const edgeRadiiMap = options.edgeRadii && !Array.isArray(options.edgeRadii)
+    ? (options.edgeRadii as Readonly<Record<string, number>>)
+    : undefined;
+  const perEdgeRadii = kind === 'fillet' ? resolvePerEdgeRadii(body, chain, size, { ...options, edgeRadii: edgeRadiiMap }) : null;
+  if (edgeRadiiMap) {
     const keys = new Set([...chain.values()].flatMap(edge => [edge.name, edge.id]));
-    if (kind !== 'fillet' || options.radii || !perEdgeRadii || Object.keys(options.edgeRadii).some(key => !keys.has(key))) {
+    if (kind !== 'fillet' || options.radii || !perEdgeRadii || Object.keys(edgeRadiiMap).some(key => !keys.has(key))) {
       refuse('PARAMETER', 'Specify per-edge radii only for selected fillet edges, without a radius schedule.');
     }
     const values = new Set(perEdgeRadii!.values());
@@ -546,7 +687,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       refuse('PARAMETER', 'Specify per-edge setbacks only for selected fillet edges.');
     }
   }
-  // Local-trim shared topology for unequal-radius, explicit-setback, or same-convexity N>=4 planar corners.
+  // Local-trim shared topology for unequal-radius, explicit-setback, corner: 'g2', or same-convexity N>=4 planar corners.
+  const activeEdgeRadiiMap = options.edgeRadii && !Array.isArray(options.edgeRadii)
+    ? (options.edgeRadii as Readonly<Record<string, number>>)
+    : undefined;
   if (kind === 'fillet' && (!options.shape || options.shape.kind === 'circular')) {
     const setback = tryBuildLocalSetbackSolid(
       body,
@@ -555,18 +699,63 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       id,
       { usesOf, atVertex, ends, facesOf, geom, convexAt: sides => convexAt([...sides]) },
       {
-        ...(options.edgeRadii ? { edgeRadii: options.edgeRadii } : {}),
+        ...(activeEdgeRadiiMap ? { edgeRadii: activeEdgeRadiiMap } : {}),
         ...(options.radii ? { radii: options.radii } : {}),
         ...(options.cornerBoundDeg !== undefined ? { cornerBoundDeg: options.cornerBoundDeg } : {}),
         ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
         ...(options.edgeSetbacks ? { edgeSetbacks: options.edgeSetbacks } : {}),
+        ...(options.corner ? { corner: options.corner } : {}),
+        ...(options.setback !== undefined ? { setback: options.setback } : {}),
         ...(options.reports ? { reports: options.reports } : {}),
       },
     );
     if (setback) return setback;
   }
 
-  if (options.edgeRadii || options.setbackFactor !== undefined || Object.keys(options.edgeSetbacks ?? {}).length) {
+  // #3865 Per-edge unequal radii without a >=3-valence setback star (e.g. 2-edge unequal shared corner [3, 6],
+  // open multi-edge unequal chains [3, 6, 4], or disjoint edges [2, 5]): resolve in descending radius phases so
+  // smaller fillets roll smoothly around already-placed larger fillets in one feature.
+  const hasExplicitSetback =
+    options.corner === 'g2'
+    || options.setback !== undefined
+    || options.setbackFactor !== undefined
+    || Object.keys(options.edgeSetbacks ?? {}).length > 0;
+  if (kind === 'fillet' && activeEdgeRadiiMap && perEdgeRadii && !hasExplicitSetback) {
+    const byRadius = new Map<number, string[]>();
+    for (const e of chain.values()) {
+      const r = perEdgeRadii.get(e.id) ?? size;
+      const eName = e.name ?? e.id;
+      let grp = byRadius.get(r);
+      if (!grp) { grp = []; byRadius.set(r, grp); }
+      grp.push(eName);
+    }
+    const sortedRadii = [...byRadius.keys()].sort((a, b) => b - a);
+    let cur = body;
+    for (let stepIdx = 0; stepIdx < sortedRadii.length; stepIdx++) {
+      const rGroup = sortedRadii[stepIdx];
+      const rawGroup = byRadius.get(rGroup)!;
+      const resolvedGroup: string[] = [];
+      for (const nm of rawGroup) {
+        if (cur.edges.some(e => e.name === nm)) {
+          resolvedGroup.push(nm);
+        } else {
+          const base = nm.split('#')[0];
+          const matches = cur.edges.filter(e => (e.name ?? '').split('#')[0] === base).map(e => e.name!);
+          resolvedGroup.push(...matches);
+        }
+      }
+      if (!resolvedGroup.length) continue;
+      cur = finishBrepEdges(cur, resolvedGroup, rGroup, 'fillet', `${id}_r${stepIdx}`, {
+        ...options,
+        edgeRadii: undefined,
+        phased: true,
+        tangentTargets: undefined,
+      });
+    }
+    return cur;
+  }
+
+  if (activeEdgeRadiiMap || hasExplicitSetback) {
     refuse('CAPABILITY', 'The selected edges do not support a per-edge setback fillet.', vertexBlendDiagnostic(names[0]));
   }
 

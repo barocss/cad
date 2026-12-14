@@ -1297,11 +1297,15 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
       type: 'object',
       properties: {
         edges: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Target edge names (e.g. ["n1.side0|n1.top"]).' },
-        radius: { type: 'number', exclusiveMinimum: 0, description: 'Fillet radius in mm.' },
+        radius: { type: 'number', exclusiveMinimum: 0, description: 'Fillet radius in mm (required unless edgeRadii is given).' },
+        edgeRadii: { type: 'array', items: { type: 'number', exclusiveMinimum: 0 }, minItems: 1, description: 'Optional 1:1 per-edge radii in mm matching edges.' },
+        continuity: { type: 'string', enum: ['tangent', 'g1', 'curvature', 'g2'], description: 'Cross-section continuity mode.' },
+        corner: { type: 'string', enum: ['ball', 'g2'], description: 'Corner treatment at 3+ edge vertices.' },
+        setback: { type: 'number', exclusiveMinimum: 0, description: 'Uniform corner setback distance in mm (defaults to 1.5 * radius for corner: "g2").' },
         targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
         overflow: { type: 'string', enum: ['auto', 'none'], description: 'Overflow rollover behavior.' },
       },
-      required: ['edges', 'radius'],
+      required: ['edges'],
       additionalProperties: false,
     },
     execute: (ctx, params) => {
@@ -1315,11 +1319,34 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
+      const edges = [...(params.edges as string[])];
+      const edgeRadii = Array.isArray(params.edgeRadii) ? [...(params.edgeRadii as number[])] : undefined;
+      if (params.radius === undefined && !edgeRadii) {
+        return {
+          ok: false,
+          commandId: 'fillet',
+          doc: ctx.doc,
+          refusal: { code: 'INVALID_PARAMS', message: 'fillet requires either radius or edgeRadii.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      if (edgeRadii && edgeRadii.length !== edges.length) {
+        return {
+          ok: false,
+          commandId: 'fillet',
+          doc: ctx.doc,
+          refusal: { code: 'EDGE_RADII_LENGTH_MISMATCH', message: `edgeRadii length (${edgeRadii.length}) must match edges length (${edges.length}).` },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
       const nextDoc = withNode(ctx.doc, {
         kind: 'fillet',
         parent,
-        edges: [...(params.edges as string[])],
-        radius: params.radius as number,
+        edges,
+        ...(edgeRadii ? { edgeRadii } : { radius: params.radius as number }),
+        ...(params.continuity === 'tangent' || params.continuity === 'g1' || params.continuity === 'curvature' || params.continuity === 'g2' ? { continuity: params.continuity } : {}),
+        ...(params.corner === 'ball' || params.corner === 'g2' ? { corner: params.corner } : {}),
+        ...(typeof params.setback === 'number' ? { setback: params.setback } : {}),
         ...(params.overflow === 'auto' || params.overflow === 'none' ? { overflow: params.overflow } : {}),
       });
       return finalizeDocMutation('fillet', ctx.doc, nextDoc);

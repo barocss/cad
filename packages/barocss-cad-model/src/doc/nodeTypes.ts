@@ -1546,9 +1546,22 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'face-knurl'; parent: BodyRef; face: string; pattern?: 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left'; mode?: 'raised' | 'cut'; count?: number; depth?: Dim; helixAngle?: number; length?: Dim; startOffset?: Dim; end?: '+' | '-' }
   | { kind: 'transform-face'; parent: BodyRef; faces: string[]; mode: 'translate' | 'rotate' | 'normal-offset' | 'resize-cylinder'; distance?: Dim; offset?: [Dim, Dim, Dim]; pivot?: [Dim, Dim, Dim]; axis?: [Dim, Dim, Dim] | Axis; angle?: Dim; radius?: Dim }
   | { kind: 'split-face'; parent: BodyRef; face: string; pull?: [number, number, number]; curveNode?: number; curves?: SweepCurvePath[]; names?: string[] }
-  | ({ kind: 'fillet'; parent: BodyRef; edges: string[]; section?: FilletSection; keepTopEdge?: boolean; rollOver?: boolean; overflow?: 'auto' | 'none' } & (
+  | ({
+      kind: 'fillet';
+      parent: BodyRef;
+      edges: string[];
+      section?: FilletSection;
+      continuity?: 'tangent' | 'g1' | 'curvature' | 'g2';
+      corner?: 'ball' | 'g2';
+      setback?: Dim;
+      edgeRadii?: Dim[];
+      keepTopEdge?: boolean;
+      rollOver?: boolean;
+      overflow?: 'auto' | 'none';
+    } & (
       | { radius: Dim; radii?: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
       | { radius?: Dim; radii: { at: [number, number, number]; radius: Dim; atEnd?: true; fraction?: number }[] }
+      | { radius?: Dim; edgeRadii: Dim[]; radii?: undefined }
     ))
   | { kind: 'separate'; parent: BodyRef }
   | { kind: 'decimate'; parent: BodyRef; ratio?: number; triangles?: number; maxError?: number; featureAngle?: number }

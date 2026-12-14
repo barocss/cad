@@ -7,7 +7,7 @@ import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocs
 import { brepFromPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { booleanCurveRegions, curveTolerance, segEnd, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
-import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile } from '../blend/edge-finish.js';
+import { faceReach, finishBrepEdges, guardTangentEdges, type ChamferProfile, type FilletContinuity, type FilletCornerMode } from '../blend/edge-finish.js';
 import { chamferLegs, geoOf, isStraightCurve } from '../blend/edge-finish-reach.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, lerp, scale, sub, unit } from '../core/vec3.js';
@@ -23,7 +23,30 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
   switch (f.kind) {
     case 'chamfer': case 'fillet': {
       const target = solids(f.target, 'target'), varying = f.kind === 'fillet' && f.radii !== undefined;
+      const hasEdgeRadii = f.kind === 'fillet' && f.edgeRadii !== undefined;
       if (varying && f.radius !== undefined) fail('INPUT', 'give radius or radii, not both');
+      if (hasEdgeRadii && varying) fail('INPUT', 'give edgeRadii or radii, not both');
+      if (hasEdgeRadii && (!Array.isArray(f.edgeRadii) || f.edgeRadii.length === 0)) fail('INPUT', 'edgeRadii must be a non-empty array of positive radii matching edges');
+      const resolvedEdgeRadii = hasEdgeRadii
+        ? (f.edgeRadii as readonly CadPartDim[]).map((r, k) => dim(r, `edgeRadii[${k}]`, true))
+        : undefined;
+      if (resolvedEdgeRadii && Array.isArray(f.edges) && resolvedEdgeRadii.length !== f.edges.length) {
+        fail('INPUT', `[EDGE_RADII_LENGTH_MISMATCH] edgeRadii length (${resolvedEdgeRadii.length}) must match edges length (${f.edges.length})`, {
+          diagnosticCode: 'EDGE_RADII_LENGTH_MISMATCH',
+          measured: resolvedEdgeRadii.length,
+          limit: f.edges.length,
+          unit: 'count',
+        });
+      }
+      const continuity = f.kind === 'fillet' ? (f.continuity as FilletContinuity | undefined) : undefined;
+      if (continuity !== undefined && continuity !== 'tangent' && continuity !== 'g1' && continuity !== 'curvature' && continuity !== 'g2') {
+        fail('INPUT', `continuity must be "tangent", "g1", "curvature", or "g2" (got ${String(continuity)})`);
+      }
+      const corner = f.kind === 'fillet' ? (f.corner as FilletCornerMode | undefined) : undefined;
+      if (corner !== undefined && corner !== 'ball' && corner !== 'g2') {
+        fail('INPUT', `corner must be "ball" or "g2" (got ${String(corner)})`);
+      }
+      const setback = f.kind === 'fillet' && f.setback !== undefined ? dim(f.setback as CadPartDim, 'setback', true) : undefined;
       if (varying && (!Array.isArray(f.radii) || f.radii.length < 2 || f.radii.length > 16)) fail('INPUT', 'radii must list 2 to 16 points, each { at: [x, y, z], radius }');
       const authored = varying ? (f.radii as { at: CadPartPoint3; radius: CadPartDim; atEnd?: unknown; fraction?: unknown }[]).map((p, k) => {
         if (p?.atEnd !== undefined && p.atEnd !== true) fail('INPUT', `radii[${k}].atEnd is true or left out`);
@@ -39,7 +62,11 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (sec?.kind === 'conic' && !(typeof sec.rho === 'number' && sec.rho > 0 && sec.rho < 1)) fail('INPUT', 'a conic section needs rho between 0 and 1');
       if (sec?.kind === 'g2' && sec.tension !== undefined && !(typeof sec.tension === 'number' && sec.tension > 0 && sec.tension < 1)) fail('INPUT', 'a G2 section\'s tension lies between 0 and 1');
       const shape = sec?.kind === 'conic' ? { kind: 'conic' as const, rho: sec.rho } : sec?.kind === 'g2' ? { kind: 'g2' as const, tension: sec.tension ?? 0.5 } : undefined;
-      const size = authored ? Math.max(...authored.map(p => p.radius)) : dim((f.kind === 'chamfer' ? f.distance : f.radius) as CadPartDim, f.kind === 'chamfer' ? 'distance' : 'radius', true);
+      const size = authored
+        ? Math.max(...authored.map(p => p.radius))
+        : resolvedEdgeRadii
+          ? Math.max(...resolvedEdgeRadii)
+          : dim((f.kind === 'chamfer' ? f.distance : f.radius) as CadPartDim, f.kind === 'chamfer' ? 'distance' : 'radius', true);
       let chamferProfile: ChamferProfile | undefined;
       if (f.kind === 'chamfer') {
         if (f.distance2 !== undefined && f.angle !== undefined) fail('INPUT', 'give distance2 or angle, not both');
@@ -75,20 +102,28 @@ export function finishOperation(f: CadPartFeature & Record<string, unknown>, t: 
       if (rollOver !== undefined && typeof rollOver !== 'boolean') fail('INPUT', 'rollOver must be a boolean');
       if (overflow !== undefined && overflow !== 'auto' && overflow !== 'none') fail('INPUT', 'overflow must be "auto" or "none"');
       if (f.kind === 'chamfer' && (f.keepTopEdge !== undefined || f.rollOver !== undefined)) fail('INPUT', 'keepTopEdge and rollOver apply only to fillets');
-      const cliffOptions = (keepTopEdge || rollOver || overflow === 'auto')
-        ? { ...(keepTopEdge ? { keepTopEdge } : {}), ...(rollOver ? { rollOver } : {}), ...(overflow === 'auto' ? { overflow: 'auto' as const } : {}) }
+      const cliffOptions = (keepTopEdge || rollOver || overflow === 'auto' || continuity !== undefined || resolvedEdgeRadii !== undefined || corner !== undefined || setback !== undefined)
+        ? {
+            ...(keepTopEdge ? { keepTopEdge } : {}),
+            ...(rollOver ? { rollOver } : {}),
+            ...(overflow === 'auto' ? { overflow: 'auto' as const } : {}),
+            ...(continuity !== undefined ? { continuity } : {}),
+            ...(resolvedEdgeRadii !== undefined ? { edgeRadii: resolvedEdgeRadii } : {}),
+            ...(corner !== undefined ? { corner } : {}),
+            ...(setback !== undefined ? { setback } : {}),
+          }
         : undefined;
       return () => {
         const t = target[0], kind = f.kind as 'chamfer' | 'fillet', reports: FilletReport[] = [];
         const radii = authored && atChainEnds(authored, k.brepOf(t, 'target'), f.edges as string[], fail);
-        const targets = !shape ? new Set<string>() : undefined;
+        const targets = !shape && !continuity && !resolvedEdgeRadii && !corner ? new Set<string>() : undefined;
         const singleConvexEdge = authored?.length === 4 && authored.some(point => point.fraction !== undefined);
         const solid = finishEdges(t, f.edges as string[], size, kind, at, fail, reports, radii, shape, targets, singleConvexEdge, chamferProfile, cliffOptions);
         // A body that left the upright family keeps how it was made, so that it can still be shelled — past a
         // variable-radius fillet too (its hollow's radius is the outer one less the wall, D108), not past a conic or G2 one
         // or an asymmetric chamfer.
         const base = t.solid.kind === 'upright' ? t.solid.solid : t.history?.base, before = t.solid.kind === 'upright' ? [] : t.history?.finishes ?? [];
-        const history = solid.kind === 'brep' && base && !shape && !chamferProfile && !keepTopEdge && !rollOver && overflow !== 'auto'
+        const history = solid.kind === 'brep' && base && !shape && !chamferProfile && !keepTopEdge && !rollOver && overflow !== 'auto' && !continuity && !resolvedEdgeRadii && !corner && setback === undefined
           ? { base, finishes: [...before, { kind, edges: f.edges as string[], size, id: at, ...(radii ? { radii } : {}) }] } : undefined;
         const scope = targets?.size
           ? kind === 'chamfer' ? { chamferTargets: [...targets] } : { filletTargets: [...targets] }
@@ -172,7 +207,7 @@ function atStraightEdgeStations(
 }
 // Edge-finishing helpers moved from part-model.ts (3b, D361).
 // ---- chamfers and fillets ------------------------------------------------------------------------------
-export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none' }): Solid {
+export function finishEdges(part: Part, names: string[], size: number, kind: 'chamfer' | 'fillet', at: string, fail: Tools['fail'], reports?: FilletReport[], radii?: readonly { at: Point; radius: number }[], shape?: { kind: 'conic'; rho: number } | { kind: 'g2'; tension: number }, targets?: Set<string>, singleConvexEdge = false, chamfer?: ChamferProfile, cliffOptions?: { readonly keepTopEdge?: boolean; readonly rollOver?: boolean; readonly overflow?: 'auto' | 'none'; readonly continuity?: FilletContinuity; readonly edgeRadii?: readonly number[]; readonly corner?: FilletCornerMode; readonly setback?: number }): Solid {
   if (profiling) profiling.finishes++;
   // Vertical corners of an upright body keep it upright (its section is finished exactly); straight
   // chamfers elsewhere cut a wedge; every other edge (sloping or curved, on any body) gets a rolling-ball
@@ -192,8 +227,8 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
     if (!e) fail('SELECTION', `no edge named ${name}; edges: ${brep.edges.slice(0, 12).map(x => x.name).join(', ')}${brep.edges.length > 12 ? ', …' : ''}`);
     const p = e!.curve.controlPoints, a = p[0], b = p[p.length - 1], straight = isStraightCurve(e!.curve);
     const tol = 1e-9 * Math.max(1, ...a.map(Math.abs), ...b.map(Math.abs));
-    // (A variable radius, cliff/rollover, or smooth overflow option routes directly through finishBrepEdges.)
-    if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver || cliffOptions?.overflow === 'auto') { general.push(name); continue; }
+    // (A variable radius, cliff/rollover, smooth overflow, G2 continuity, per-edge radii, or G2 corner routes directly through finishBrepEdges.)
+    if (radii || shape || cliffOptions?.keepTopEdge || cliffOptions?.rollOver || cliffOptions?.overflow === 'auto' || cliffOptions?.continuity === 'curvature' || cliffOptions?.continuity === 'g2' || cliffOptions?.edgeRadii || cliffOptions?.corner === 'g2' || cliffOptions?.setback !== undefined) { general.push(name); continue; }
     if (straight && part.solid.kind === 'upright' && Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && uprightCorner(part.solid.solid, a[0], a[1], tol)) vertical.push({ x: a[0], y: a[1], z0: Math.min(a[2], b[2]), z1: Math.max(a[2], b[2]), name: name });
     else if (straight && kind === 'chamfer' && bothFacesPlanar(e!)) wedges.push(e!);
     else general.push(name);

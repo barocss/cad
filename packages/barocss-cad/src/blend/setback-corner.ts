@@ -127,7 +127,11 @@ export function tryBuildLocalSetbackSolid(
     }
     const rs = here.map(e => radiusOf(e.id));
     const minR = Math.min(...rs), maxR = Math.max(...rs);
-    const hasCustomSetback = options.setbackFactor !== undefined || (options.edgeSetbacks !== undefined && Object.keys(options.edgeSetbacks).length > 0);
+    const hasCustomSetback =
+      options.corner === 'g2'
+      || options.setback !== undefined
+      || options.setbackFactor !== undefined
+      || (options.edgeSetbacks !== undefined && Object.keys(options.edgeSetbacks).length > 0);
     if (here.length >= 4 || maxR - minR > 1e-6 || hasCustomSetback) anyQualifies = true;
     vertexStarsInput.push({ vertexId: vId, edges: here, convex: cs[0] });
   }
@@ -175,6 +179,8 @@ export function tryBuildLocalSetbackSolid(
     const star = buildCornerStar(body, si.vertexId, si.edges.map(e => stripsByEdgeId.get(e.id)!), ctx, {
       ...(options.setbackFactor !== undefined ? { setbackFactor: options.setbackFactor } : {}),
       ...(options.edgeSetbacks ? { edgeSetbacks: options.edgeSetbacks } : {}),
+      ...(options.corner ? { corner: options.corner } : {}),
+      ...(options.setback !== undefined ? { setback: options.setback } : {}),
     });
     if (!star) {
       const pt = body.vertices.find(v => v.id === si.vertexId)!.point;
@@ -346,7 +352,11 @@ export function tryBuildLocalSetbackSolid(
         return scale(unit(radial), sgn);
       };
 
-      segInfos.push({ curve: arc.curve, adjFaceNormal: cylinderNormal });
+      segInfos.push({
+        curve: arc.curve,
+        adjFaceNormal: cylinderNormal,
+        adjCylinder: { c0, axis: arm.strip.u, radius: arm.strip.radius, sgn },
+      });
       boundaryCurves.push(arc.curve);
       boundaryNames.push(`${id}.arc_${idx}_${k}`);
 
@@ -367,11 +377,16 @@ export function tryBuildLocalSetbackSolid(
     // with bounded file accuracy. Keep the existing right-angle three-arm fit unchanged.
     // Stronger second-difference smoothing also limits interior oscillation: a
     // boundary-only accuracy improvement can otherwise raise a spike at the apex.
-    const graphFit = multiArmGraph ? { positionWeight: 4096, fairnessWeight: 0.005 } : undefined;
+    const useG2Corner = options.corner === 'g2';
+    const graphFit = multiArmGraph
+      ? { positionWeight: 4096, fairnessWeight: 0.005, g2Curvature: useG2Corner }
+      : useG2Corner
+        ? { g2Curvature: true }
+        : undefined;
     const graph = orthogonal || multiArmGraph
       ? fitCornerHeightGraph(gid(patchId), segInfos, star.avgNormal, SETBACK_MAX_POLE_GRID, graphFit)
       : undefined;
-    const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal);
+    const patchSurface = graph?.surface ?? fitSetbackG1Patch(gid(patchId), segInfos, star.avgNormal, useG2Corner);
     const project = (p: Point) => projectPointToSurface(patchSurface, p, graph?.parametersOf(p));
 
     // Measure gap & G1 normal deviation independently at non-fit midpoint samples before constructing B-rep edges.

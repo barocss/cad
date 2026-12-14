@@ -25,9 +25,28 @@ export interface FilletSection {
   /** The growth used (reduced from the one asked for where a face's circle would shrink past half its radius). */
   readonly g: number;
 }
-/** Why a fillet has no closed-form section here (R10.1's typed refusals). */
-export type FilletRefusal = 'TANGENT_FACES' | 'RADIUS_EXCEEDS_FACE' | 'RADIUS_EXCEEDS_CURVATURE' | 'NOT_ANALYTIC_PAIR' | 'CONTACT_LEAVES_FACE' | 'APPROX_TOLERANCE_NOT_MET';
-const KIND: Record<FilletRefusal, 'SELECTION' | 'CAPABILITY' | 'PARAMETER'> = { TANGENT_FACES: 'SELECTION', RADIUS_EXCEEDS_FACE: 'PARAMETER', RADIUS_EXCEEDS_CURVATURE: 'PARAMETER', NOT_ANALYTIC_PAIR: 'CAPABILITY', CONTACT_LEAVES_FACE: 'PARAMETER', APPROX_TOLERANCE_NOT_MET: 'CAPABILITY' };
+/** Why a fillet has no closed-form section here (R10.1's typed refusals + #3865 G2 / edgeRadii refusals). */
+export type FilletRefusal =
+  | 'TANGENT_FACES'
+  | 'RADIUS_EXCEEDS_FACE'
+  | 'RADIUS_EXCEEDS_CURVATURE'
+  | 'NOT_ANALYTIC_PAIR'
+  | 'CONTACT_LEAVES_FACE'
+  | 'APPROX_TOLERANCE_NOT_MET'
+  | 'G2_FILLET_UNSUPPORTED_TOPOLOGY'
+  | 'EDGE_RADII_INVALID'
+  | 'EDGE_RADII_LENGTH_MISMATCH';
+const KIND: Record<FilletRefusal, 'SELECTION' | 'CAPABILITY' | 'PARAMETER'> = {
+  TANGENT_FACES: 'SELECTION',
+  RADIUS_EXCEEDS_FACE: 'PARAMETER',
+  RADIUS_EXCEEDS_CURVATURE: 'PARAMETER',
+  NOT_ANALYTIC_PAIR: 'CAPABILITY',
+  CONTACT_LEAVES_FACE: 'PARAMETER',
+  APPROX_TOLERANCE_NOT_MET: 'CAPABILITY',
+  G2_FILLET_UNSUPPORTED_TOPOLOGY: 'CAPABILITY',
+  EDGE_RADII_INVALID: 'PARAMETER',
+  EDGE_RADII_LENGTH_MISMATCH: 'PARAMETER',
+};
 /** A typed refusal: `B-rep: <SELECTION|CAPABILITY|PARAMETER>: [<code>] <detail>` (finishEdges maps it to the part error). */
 export const refuseFillet = (code: FilletRefusal, detail: string, diagnostic?: KernelDiagnostic): never => {
   throw new BrepError(KIND[code] === 'PARAMETER' ? 'INPUT' : 'GEOMETRY', `${KIND[code]}: [${code}] ${detail}`, undefined, undefined, diagnostic);
@@ -206,6 +225,55 @@ export function filletSection(X: XY, s1: SectionSide, s2: SectionSide, r: number
     { kind: 'arc', start: T2, center: C!, direction: mid < sweep ? 'ccw' : 'cw' },
   ];
   return { profile, tags: [...SECTION_TAGS], centre: C!, contacts: [T1, T2], convex, g };
+}
+
+/**
+ * Exact analytic G2 curvature-continuous cross-section between two planar (line) section sides meeting at X (#3865).
+ * Uses a degree-4 Bézier `[T2, P3, X, P1, T1]` with `P3 = T2 + tension*(X - T2)` and `P1 = T1 + tension*(X - T1)`,
+ * which shares the exact equivalent-radius rolling-ball contacts `(T1, T2)` and has analytically zero boundary
+ * curvature `κ(0) = κ(1) = 0` at both rails (since `T2, P3, X` and `X, P1, T1` are collinear along the planes).
+ * Explicitly refuses curved section sides with `G2_FILLET_UNSUPPORTED_TOPOLOGY` (never falls back to G1).
+ */
+export function g2PlanarFilletSection(
+  X: XY,
+  s1: SectionSide,
+  s2: SectionSide,
+  r: number,
+  g: number,
+  name: string,
+  scale: number,
+  tension = 0.5,
+): FilletSection {
+  if (s1.curve.kind !== 'line' || s2.curve.kind !== 'line') {
+    refuseFillet(
+      'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+      `edge ${name}: G2 curvature-continuous fillet section requires planar-planar straight edges`,
+      {
+        diagnosticCode: 'G2_FILLET_UNSUPPORTED_TOPOLOGY',
+        entityIds: [name],
+        recoveryHint: 'Use tangent/G1 continuity for curved edges or non-planar adjacent faces.',
+      },
+    );
+  }
+  if (!Number.isFinite(tension) || !(tension > 0 && tension < 1)) {
+    throw new BrepError('INPUT', `PARAMETER: a G2 section's tension must lie between 0 and 1 (not ${tension})`);
+  }
+  const base = filletSection(X, s1, s2, r, g, name, scale);
+  const [T1, T2] = base.contacts;
+  const P1: XY = [T1[0] + (X[0] - T1[0]) * tension, T1[1] + (X[1] - T1[1]) * tension];
+  const P3: XY = [T2[0] + (X[0] - T2[0]) * tension, T2[1] + (X[1] - T2[1]) * tension];
+  const profile: ProfileSegmentInput[] = [
+    ...base.profile.slice(0, 4),
+    {
+      kind: 'nurbs',
+      start: T2,
+      degree: 4,
+      knots: [0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+      controlPoints: [T2, P3, X, P1, T1],
+      weights: [1, 1, 1, 1, 1],
+    },
+  ];
+  return { ...base, profile };
 }
 
 /** How far a point lies into a side from X, along its curve: a line's distance along w, a circle's angle towards w (0 to 2π). */
