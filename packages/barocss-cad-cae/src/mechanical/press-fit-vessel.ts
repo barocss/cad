@@ -73,6 +73,24 @@ function vonMises3D(s1: number, s2: number, s3: number): number {
   return Math.sqrt(0.5 * (d12 * d12 + d23 * d23 + d31 * d31));
 }
 
+function validatePressFitMaterial(mat: PressFitMaterialSpec, label: string): void {
+  if (!Number.isFinite(mat.elasticModulusMPa) || !(mat.elasticModulusMPa > 0)) {
+    throw new Error(`${label}.elasticModulusMPa must be a positive finite number (got ${mat.elasticModulusMPa}).`);
+  }
+  if (!Number.isFinite(mat.yieldStrengthMPa) || !(mat.yieldStrengthMPa > 0)) {
+    throw new Error(`${label}.yieldStrengthMPa must be a positive finite number (got ${mat.yieldStrengthMPa}).`);
+  }
+  if (!Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio >= 0 && mat.poissonsRatio < 0.5)) {
+    throw new Error(`${label}.poissonsRatio must be finite in [0, 0.5) (got ${mat.poissonsRatio}).`);
+  }
+  if (
+    mat.thermalExpansionPerC !== undefined
+    && (!Number.isFinite(mat.thermalExpansionPerC) || !(mat.thermalExpansionPerC > 0))
+  ) {
+    throw new Error(`${label}.thermalExpansionPerC must be a positive finite number (got ${mat.thermalExpansionPerC}).`);
+  }
+}
+
 /**
  * Computes exact Lamé interference shrink-fit pressure, hub & shaft triaxial/von Mises stresses,
  * press-fit assembly force, slip torque capacity, and thermal shrink-fit heating temperature.
@@ -80,14 +98,49 @@ function vonMises3D(s1: number, s2: number, s3: number): number {
 export function analyzeInterferenceShrinkFit(
   spec: InterferenceShrinkFitSpec,
 ): InterferenceShrinkFitResult {
+  const rawShaftInnerDia = spec.shaftInnerDiameterMM ?? 0;
+  if (!Number.isFinite(rawShaftInnerDia) || rawShaftInnerDia < 0) {
+    throw new Error(`shaftInnerDiameterMM must be a non-negative finite number (got ${rawShaftInnerDia}).`);
+  }
+  if (
+    !Number.isFinite(spec.nominalDiameterMM) || !(spec.nominalDiameterMM > 0)
+    || !Number.isFinite(spec.hubOuterDiameterMM) || !(spec.hubOuterDiameterMM > 0)
+    || !Number.isFinite(spec.engagementLengthMM) || !(spec.engagementLengthMM > 0)
+    || !Number.isFinite(spec.diametralInterferenceMM) || !(spec.diametralInterferenceMM > 0)
+  ) {
+    throw new Error(
+      'Invalid shrink-fit geometry: nominalDiameterMM, hubOuterDiameterMM, engagementLengthMM, and diametralInterferenceMM must be positive finite numbers.',
+    );
+  }
+
   const R = spec.nominalDiameterMM * 0.5;
   const ro = spec.hubOuterDiameterMM * 0.5;
-  const ri = Math.max(0, (spec.shaftInnerDiameterMM ?? 0) * 0.5);
+  const ri = rawShaftInnerDia * 0.5;
   const L = spec.engagementLengthMM;
   const deltaR = spec.diametralInterferenceMM * 0.5;
 
-  if (!(R > 0) || !(ro > R) || !(ri < R) || !(L > 0) || !(deltaR > 0)) {
-    throw new Error('Invalid shrink-fit geometry: require 0 <= ri < R < ro, L > 0, and diametralInterferenceMM > 0.');
+  if (!(ri >= 0 && ri < R && R < ro)) {
+    throw new Error('Invalid shrink-fit geometry: require 0 <= ri < R < ro.');
+  }
+
+  validatePressFitMaterial(spec.shaftMaterial, 'shaftMaterial');
+  validatePressFitMaterial(spec.hubMaterial, 'hubMaterial');
+
+  const muSlip = spec.slipFrictionMu ?? 0.15;
+  const muPress = spec.pressFrictionMu ?? 0.12;
+  const clearance = spec.shrinkAssemblyClearanceMM ?? 0.05;
+  const ambient = spec.ambientTempC ?? 20;
+  if (!Number.isFinite(muSlip) || muSlip < 0) {
+    throw new Error(`slipFrictionMu must be a non-negative finite number (got ${muSlip}).`);
+  }
+  if (!Number.isFinite(muPress) || muPress < 0) {
+    throw new Error(`pressFrictionMu must be a non-negative finite number (got ${muPress}).`);
+  }
+  if (!Number.isFinite(clearance) || clearance < 0) {
+    throw new Error(`shrinkAssemblyClearanceMM must be a non-negative finite number (got ${clearance}).`);
+  }
+  if (!Number.isFinite(ambient)) {
+    throw new Error(`ambientTempC must be a finite number (got ${ambient}).`);
   }
 
   const Eo = spec.hubMaterial.elasticModulusMPa;
@@ -124,8 +177,6 @@ export function analyzeInterferenceShrinkFit(
   const shaftYieldSafetyFactor = spec.shaftMaterial.yieldStrengthMPa / shaftMaxVonMises;
 
   // Friction capacity & assembly press force
-  const muSlip = spec.slipFrictionMu ?? 0.15;
-  const muPress = spec.pressFrictionMu ?? 0.12;
   const contactAreaMM2 = 2 * Math.PI * R * L;
   const normalForceN = p * contactAreaMM2;
   const axialHoldingForceN = muSlip * normalForceN;
@@ -134,8 +185,6 @@ export function analyzeInterferenceShrinkFit(
 
   // Thermal shrink-fit oven heating delta-T for hub
   const alphaHub = spec.hubMaterial.thermalExpansionPerC ?? 11.7e-6;
-  const clearance = Math.max(0, spec.shrinkAssemblyClearanceMM ?? 0.05);
-  const ambient = spec.ambientTempC ?? 20;
   const shrinkFitDeltaTC = (spec.diametralInterferenceMM + clearance) / (alphaHub * spec.nominalDiameterMM);
   const shrinkFitTargetTempC = ambient + shrinkFitDeltaTC;
 
