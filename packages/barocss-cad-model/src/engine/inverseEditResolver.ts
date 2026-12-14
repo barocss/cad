@@ -212,11 +212,22 @@ function solvePolygonSideShift(
   // Outward unit normal in 2D sketch plane: for CCW edge (dx, dy), right-hand normal is (dy, -dx)/L.
   const nx = (ccw ? dy : -dy) / edgeLen;
   const ny = (ccw ? -dx : dx) / edgeLen;
+  // Polygon edge normal shift requires a finite signed `delta` (absolute `value` has no unique coordinate target) (#3621).
+  if (deltaSpec.value !== undefined || typeof deltaSpec.delta !== 'number' || !Number.isFinite(deltaSpec.delta)) {
+    return null;
+  }
   const shift = deltaSpec.delta;
 
   const nextPts = pts.map(([x, y]): [number, number] => [x, y]);
-  nextPts[i0] = [round9(nextPts[i0][0] + nx * shift), round9(nextPts[i0][1] + ny * shift)];
-  nextPts[i1] = [round9(nextPts[i1][0] + nx * shift), round9(nextPts[i1][1] + ny * shift)];
+  const p0x = round9(nextPts[i0][0] + nx * shift);
+  const p0y = round9(nextPts[i0][1] + ny * shift);
+  const p1x = round9(nextPts[i1][0] + nx * shift);
+  const p1y = round9(nextPts[i1][1] + ny * shift);
+  if (!Number.isFinite(p0x) || !Number.isFinite(p0y) || !Number.isFinite(p1x) || !Number.isFinite(p1y)) {
+    return null;
+  }
+  nextPts[i0] = [p0x, p0y];
+  nextPts[i1] = [p1x, p1y];
 
   // Validate post-shift polygon keeps same winding and positive non-degenerate area & edge lengths.
   let nextTwiceArea = 0;
@@ -273,8 +284,10 @@ function solveSweepCurveWall(
 
   if (sketch.profile === 'circle') {
     const edit = deltaSpec.value !== undefined ? { value: deltaSpec.value } : { delta: deltaSpec.delta };
+    if ('delta' in edit && (typeof edit.delta !== 'number' || !Number.isFinite(edit.delta))) return null;
+    if ('value' in edit && (typeof edit.value !== 'number' || !Number.isFinite(edit.value))) return null;
     const edited = applyInstant3dEdit(doc, { nodeIndex: sketchIndex, path: ['radius'] }, edit);
-    if (!(edited.next > 1e-6)) return null;
+    if (!Number.isFinite(edited.next) || !(edited.next > 1e-6)) return null;
     return {
       id: `parametric:sweep-curve-radius:${fid}`,
       kind: 'parametric',
@@ -307,7 +320,10 @@ function solveSweepCurveWall(
         const edit = deltaSpec.value !== undefined
           ? { value: deltaSpec.value }
           : { delta: s.sign * deltaSpec.delta };
+        if ('delta' in edit && (typeof edit.delta !== 'number' || !Number.isFinite(edit.delta))) return null;
+        if ('value' in edit && (typeof edit.value !== 'number' || !Number.isFinite(edit.value))) return null;
         const edited = applyInstant3dEdit(doc, { nodeIndex: sketchIndex, path: s.path }, edit);
+        if (!Number.isFinite(edited.next)) return null;
         const updatedSketch = edited.doc.nodes[sketchIndex] as Extract<SketchNode, { profile: 'rectangle' }>;
         const minX = dimNumber(updatedSketch.min[0], edited.doc.parameters ?? {});
         const maxX = dimNumber(updatedSketch.max[0], edited.doc.parameters ?? {});
@@ -332,19 +348,28 @@ function solveSweepCurveWall(
       }
     }
 
-    // Symmetric duct width/height expansion around its section bounds when wall tag is generic.
+    // Symmetric duct width/height expansion around its section bounds when wall tag is generic (#3621 finite guard).
     const params = doc.parameters ?? {};
     const minX = numericCoord(sketch.min[0], params);
     const minY = numericCoord(sketch.min[1], params);
     const maxX = numericCoord(sketch.max[0], params);
     const maxY = numericCoord(sketch.max[1], params);
     if (minX === null || minY === null || maxX === null || maxY === null) return null;
-    const d = deltaSpec.delta;
+    const d = deltaSpec.value !== undefined
+      ? 0.5 * (deltaSpec.value - (maxX - minX))
+      : deltaSpec.delta;
+    if (typeof d !== 'number' || !Number.isFinite(d)) return null;
     const nMinX = round9(minX - d);
     const nMinY = round9(minY - d);
     const nMaxX = round9(maxX + d);
     const nMaxY = round9(maxY + d);
-    if (!(nMaxX > nMinX + 1e-6 && nMaxY > nMinY + 1e-6)) return null;
+    if (
+      !Number.isFinite(nMinX) || !Number.isFinite(nMinY)
+      || !Number.isFinite(nMaxX) || !Number.isFinite(nMaxY)
+      || !(nMaxX > nMinX + 1e-6 && nMaxY > nMinY + 1e-6)
+    ) {
+      return null;
+    }
     const updatedSketch = { ...sketch, min: [nMinX, nMinY] as [Dim, Dim], max: [nMaxX, nMaxY] as [Dim, Dim] } as ModelNode;
     const nextDoc: StudioDoc = {
       ...doc,
@@ -414,7 +439,7 @@ function buildDirectOffsetCandidate(
 ): InverseEditCandidate | null {
   if (!target.face) return null;
   const dist = deltaSpec.delta;
-  if (Math.abs(dist) <= 1e-12) return null;
+  if (typeof dist !== 'number' || !Number.isFinite(dist) || Math.abs(dist) <= 1e-12) return null;
   try {
     const moved = directMoveFace(doc, {
       faces: [target.face],
@@ -485,7 +510,9 @@ export function resolveDirectEditInverse(
               primary = solved;
               sharedSketchDetected = countSketchConsumers(doc, node.sketch) > 1;
             } else {
-              parametricFailureReason = `Polygon sketch ${featureId(doc.nodes, node.sketch)} side ${sideMatch[1]} could not be shifted without degeneracy or expression conflict.`;
+              parametricFailureReason = deltaSpec.value !== undefined
+                ? `Polygon sketch ${featureId(doc.nodes, node.sketch)} side ${sideMatch[1]} normal shift requires a finite signed delta (absolute value is not supported).`
+                : `Polygon sketch ${featureId(doc.nodes, node.sketch)} side ${sideMatch[1]} could not be shifted without degeneracy or expression conflict.`;
             }
           }
         }
@@ -535,8 +562,8 @@ export function resolveDirectEditInverse(
 
         const edited = applyInstant3dEdit(doc, chosen, editPayload);
 
-        // Domain validity guards: rectangle min < max, revolve 0 < angle <= 360.
-        let valid = true;
+        // Domain validity guards: finite output, rectangle min < max, revolve 0 < angle <= 360.
+        let valid = Number.isFinite(edited.next);
         if (chosen.role === 'sketch-rectangle-edge') {
           const sk = edited.doc.nodes[chosen.nodeIndex] as Extract<SketchNode, { profile: 'rectangle' }>;
           const minX = dimNumber(sk.min[0], edited.doc.parameters ?? {});
