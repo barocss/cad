@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.16] - 2026-12-15
+
+### Highlights — Exact Degree-3 Sweep Unions, Real B-Rep Mold Tooling Split & Full 19-Package Hardening (11 Issues Closed Across 7 PRs)
+- **Exact Degree-3 Rational Circular/Slot Sweeps & Boolean `selfTouch` Surviving-Boundary Guard (`@barocss/cad`, `#3878`, PR #3893)**:
+  - Extended `parseClosedPlanarLineArcPath` via `extractPlanarQuadraticSpan()` to certify degree-3 clamped rational circular arcs and collinear straight spans (matching 3D skeleton exports), emitting exact analytic planes/cylinders/cones/tori for closed circular/slot sweeps with exact Pappus volumes and eliminating mixed deg-2/deg-3 non-manifold and seam phase-offset failures.
+  - Guarded `selfTouch()` in `analytic-boolean.ts` to verify the candidate point lies on a surviving face of the boolean result before probing (eliminating false-positive refusals on engulfed interior/removed exterior touches while preserving genuine boundary-pinch refusals) and wired `tryTightenedMicroGapRetry()` on the post-`selfTouch` fallback path.
+- **Real Analytic B-Rep Mold Tooling Split & Plastic Enclosure Hardening (`@barocss/plugin-mold-plastics`, `#3715`, `#3721`, `#3891`, PRs #3882, #3888, #3898)**:
+  - Replaced AABB mold cavity/core/side-core pocket proxies with exact `booleanAnalytic` subtraction & mold-block clipping, exact `brepMassProperties` volumes, conservative curved NURBS broad-phase AABB overlap (`conservativeWorldBounds`), Möller–Trumbore ray-visibility undercut classification, curved parting-line silhouette chaining (`'radiated'` vs `'ruled'`), and exact inner-loop NURBS shut-off patches (`#3715`).
+  - Added analytic curved-shell `upToNext` rib trimming (cylindrical & spherical shells), heat-set boss insert depth enforcement, cantilever catch clearance/style wiring, and unified upfront integer/range validation on annular snap-fit `reliefSlotCount` (`#3721`, `#3891`).
+- **Mesh Clearance, AI Copilot B-Rep & Tier-1 Core SDK Hardening (`#3874`, `#3875`, `#3883`–`#3887`, PRs #3881, #3892, #3896)**:
+  - Hardened `meshClearance` / `voxelInsideFlags` against degenerate/non-finite meshes and fixed `@barocss/plugin-ai-diff` copilot B-Rep bore/cavity/hole generation (`#3874`, `#3875`).
+  - `@barocss/cad-interop` & `@barocss/cad-cli`: Exact `Float32Array` GLB accessor `min`/`max`, valid glTF 2.0 empty point-cloud GLB (`displayedCount === 0`), non-finite/overflow position refusals, glTF 2.0 §3.7.2.1 unit normal fallback, and 40-write same-ms atomic write stress coverage (`#3885`, `#3886`).
+  - `@barocss/cad-parts`, `@barocss/cad-cae` & `@barocss/cad-projection`: Fixed `male-female` hex-standoff default `boreDepth` for `bodyHeight ∈ [2.0, 2.5)` + finite `center`/`from` guards (`#3883`); added `Number.isFinite` & non-negative coefficient guards across all 4 structural CAE solvers (`#3884`); enforced upfront `validateExplodeOptions` for `explodeFactor`/`coincidentStep`/`center`/`offsets` across `explodeBreps` & `explodeProjectionItems` (`#3887`).
+
 ## [0.5.15] - 2026-12-15
 
 ### Highlights — Stage 2B Microkernel Extraction (19/19 MIT Tarballs, Zero Duplication) + Full Plugin & Core Hardening (22 Issues Closed Across 14 PRs)
