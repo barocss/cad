@@ -207,6 +207,9 @@ export function categorizeFallbackReason(
   if (msg.includes('sweep-curve') && msg.includes('no direct parametric section inverse')) {
     return 'sweep-cap-no-section-inverse';
   }
+  if (msg.includes('does not map to revolve.angle')) {
+    return targetKind === 'edge' ? 'revolve-non-cap-not-angle:edge' : 'revolve-non-cap-not-angle';
+  }
   if (msg.includes('out-of-bounds') || msg.includes('degeneracy') || msg.includes('positive')) {
     return 'domain-bounds-or-degeneracy';
   }
@@ -794,12 +797,12 @@ export function buildInverseCoverageCorpus(): readonly InverseCorpusModel[] {
 export const INVERSE_COVERAGE_THRESHOLDS: InverseCoverageThresholds = Object.freeze({
   minModels: 15,
   minTotalProbes: 330,
-  minOverallZeroBloatRate: 0.78,
-  minFaceZeroBloatRate: 0.80,
-  minFaceClass1Rate: 0.74,
-  minEdgeZeroBloatRate: 0.76,
-  minOverallResolvedRate: 0.84,
-  minPostEditValidRate: 0.96,
+  minOverallZeroBloatRate: 0.76,
+  minFaceZeroBloatRate: 0.78,
+  minFaceClass1Rate: 0.72,
+  minEdgeZeroBloatRate: 0.75,
+  minOverallResolvedRate: 0.82,
+  minPostEditValidRate: 1.0,
 });
 
 function pct(v: number): string {

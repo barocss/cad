@@ -132,10 +132,10 @@ export function matchSignature(
     .filter(([, s]) => { const k = key(s); if (seen.has(k)) return false; seen.add(k); return true; })
     .map(([name, s]) => ({ name, d: Math.hypot(s.at[0] - old.at[0], s.at[1] - old.at[1], s.at[2] - old.at[2]) })).sort((x, y) => x.d - y.d);
   if (!near.length) return [];
-  if (near.length === 1) {
-    if (maxSingleDistanceMM !== undefined && near[0].d > maxSingleDistanceMM) return [near[0].name];
-    return near[0].name;
+  if (maxSingleDistanceMM !== undefined && near[0].d > maxSingleDistanceMM) {
+    return near.filter(x => x.d <= CLEARLY_NEARER * near[0].d).map(x => x.name);
   }
+  if (near.length === 1) return near[0].name;
   if (near[1].d >= CLEARLY_NEARER * near[0].d && near[1].d > 0) return near[0].name;
   return near.filter(x => x.d <= CLEARLY_NEARER * near[0].d).map(x => x.name);
 }
@@ -574,7 +574,37 @@ export async function rematchNames(
           }
         }
       }
-      if (typeof legacyMatch !== 'string' || legacyEdgeFaceMismatch) {
+      // Sibling-ownership guard (#3621): if a candidate already matches a DIFFERENT unmoved sibling
+      // in `old` (relative-BBox distance <= 0.02 while our deleted entity is far away > 0.08 & > 1 mm),
+      // never silently steal that surviving sibling (e.g. deleting Hole A in a 3-hole plate must NOT
+      // silently rebind to surviving Hole B, even when Hole C is > 2x farther away!).
+      const isOwnedByOtherSibling = (candName: string): boolean => {
+        const candSig = now.get(candName);
+        if (!candSig) return false;
+        const selfRel = normToBox(sig.at, before.mesh.bounds.min, before.mesh.bounds.max);
+        const candRel = normToBox(candSig.at, after.mesh.bounds.min, after.mesh.bounds.max);
+        const selfRelDist = Math.hypot(selfRel[0] - candRel[0], selfRel[1] - candRel[1], selfRel[2] - candRel[2]);
+        const selfMetricDist = Math.hypot(sig.at[0] - candSig.at[0], sig.at[1] - candSig.at[1], sig.at[2] - candSig.at[2]);
+        if (selfRelDist <= 0.08 || selfMetricDist <= 1.0) return false;
+        for (const [otherName, otherSig] of old) {
+          if (otherName === name) continue;
+          if (!alike(otherSig, candSig, what.edge)) continue;
+          const sameAsSelf = Math.hypot(otherSig.at[0] - sig.at[0], otherSig.at[1] - sig.at[1], otherSig.at[2] - sig.at[2]) <= 1e-3;
+          if (sameAsSelf) continue;
+          const otherRel = normToBox(otherSig.at, before.mesh.bounds.min, before.mesh.bounds.max);
+          const otherRelDist = Math.hypot(otherRel[0] - candRel[0], otherRel[1] - candRel[1], otherRel[2] - candRel[2]);
+          if (otherRelDist <= 0.02 && otherRelDist < 0.25 * selfRelDist) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const legacySiblingStolen = typeof legacyMatch === 'string' && isOwnedByOtherSibling(legacyMatch);
+      if (legacySiblingStolen) {
+        m = [legacyMatch];
+      }
+      if (typeof legacyMatch !== 'string' || legacyEdgeFaceMismatch || legacySiblingStolen) {
         // When legacy matching already found 2+ equally-near alike candidates right on top of the
         // original location (not shifted by a large resize/translation and not coaxial seam-split
         // cylinders/arcs), preserve the genuine ambiguity refusal and emit a `needs-review` receipt.
@@ -583,7 +613,11 @@ export async function rematchNames(
           after.mesh.bounds.max[1] - after.mesh.bounds.min[1],
           after.mesh.bounds.max[2] - after.mesh.bounds.min[2],
         );
-        const legacyList = Array.isArray(legacyMatch) ? legacyMatch : [];
+        const legacyList = Array.isArray(legacyMatch)
+          ? legacyMatch
+          : legacySiblingStolen
+            ? [legacyMatch]
+            : [];
         const minLegacyDist = legacyList.length
           ? Math.min(...legacyList.map(cname => {
             const cs = now.get(cname);
@@ -592,8 +626,12 @@ export async function rematchNames(
           : Infinity;
         const tightLocalAmbiguity = legacyList.length >= 2 && (sig.kind === 'plane' || sig.kind === 'line') && minLegacyDist <= Math.max(0.05, diag * 1e-2);
         topoReceipt = resolveTopoKeyV2OnBodies(before, after, name, what.edge, nativeFaces);
+        const topoTargetStolen = Boolean(
+          topoReceipt?.reboundEntityName && isOwnedByOtherSibling(topoReceipt.reboundEntityName),
+        );
         if (
           !tightLocalAmbiguity
+          && !topoTargetStolen
           && topoReceipt
           && (topoReceipt.status === 'auto-healed' || topoReceipt.status === 'exact-match')
           && topoReceipt.reboundEntityName
@@ -617,17 +655,20 @@ export async function rematchNames(
           const candNames = legacyList.length
             ? legacyList
             : topoReceipt.topCandidates.map(c => c.entityName ?? c.entityId);
+          const forceReview = tightLocalAmbiguity || topoTargetStolen || topoReceipt.status === 'needs-review';
           tnpReviewQueue.push({
             node: k,
             kind: what.edge ? 'edge' : 'face',
             originalRef: name,
-            status: tightLocalAmbiguity || topoReceipt.status === 'needs-review' ? 'needs-review' : 'unrecoverable',
+            status: forceReview ? 'needs-review' : 'unrecoverable',
             resolvedRef: topoReceipt.reboundEntityName,
             layer: 'L3-topokey-v2',
             confidence: topoReceipt.confidence,
-            margin: tightLocalAmbiguity ? 0 : topoReceipt.margin,
+            margin: tightLocalAmbiguity || topoTargetStolen ? 0 : topoReceipt.margin,
             candidates: candNames,
-            reason: topoReceipt.diagnostic.recoveryHint ?? `Needs review for ${name}`,
+            reason: topoTargetStolen
+              ? `Candidate "${topoReceipt.reboundEntityName}" belongs to an existing unmoved sibling; confirm or re-pick "${name}" manually.`
+              : (topoReceipt.diagnostic.recoveryHint ?? `Needs review for ${name}`),
             diagnostic: topoReceipt.diagnostic,
           });
         }

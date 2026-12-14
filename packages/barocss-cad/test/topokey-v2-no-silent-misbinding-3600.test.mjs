@@ -100,3 +100,29 @@ test('#3600 (3): reused exact ID/name on a distant sibling face does NOT bypass 
   assert.notEqual(res.status, 'auto-healed', 'reused name on distant sibling hole must NOT silently auto-heal');
   assert.equal(res.status, 'needs-review');
 });
+
+test('#3621 (4): single-face sphere (competitor === null) at exact 0.0 mm / >= 0.99 auto-heals while shifted lone sphere stays needs-review', () => {
+  const sphereSig = {
+    kind: 'face',
+    entityId: 'sph_old',
+    entityName: 'n1.sphere',
+    centroid: [0, 0, 0],
+    relativeCentroid: [0.5, 0.5, 0.5],
+    normalOrAxis: [0, 0, 1],
+    surfaceKind: 'sphere',
+    areaOrLengthMM: 4 * Math.PI * 100,
+    radiusMM: 10,
+    neighborKinds: [],
+    neighborNormals: [],
+    adjacentEntityIds: [],
+  };
+  const renamedExact = { ...sphereSig, entityId: 'sph_new', entityName: 'n2.sphere' };
+  const exactReceipt = healSemanticSignatureAgainstCandidates(sphereSig, [renamedExact], { scaleMM: 10 });
+  assert.equal(exactReceipt.status, 'auto-healed', `exact 0.0 mm lone sphere rename should auto-heal: ${JSON.stringify(exactReceipt)}`);
+  assert.equal(exactReceipt.reboundEntityName, 'n2.sphere');
+
+  const shiftedLone = { ...renamedExact, centroid: [30, 0, 0], relativeCentroid: [0.9, 0.5, 0.5] };
+  const shiftedReceipt = healSemanticSignatureAgainstCandidates(sphereSig, [shiftedLone], { scaleMM: 10 });
+  assert.notEqual(shiftedReceipt.status, 'auto-healed', `shifted lone sphere must NOT auto-heal: ${JSON.stringify(shiftedReceipt)}`);
+  assert.equal(shiftedReceipt.status, 'needs-review');
+});
