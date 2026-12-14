@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   analyzeAmManifoldAndSupports,
+  analyzeAmPrintability,
   build3mfModelXml,
   generateTpmsLatticeMesh,
 } from '../src/index.ts';
@@ -129,4 +130,142 @@ test('#3810 [4]: build3mfModelXml avoids materialResourceId collision with obj.i
     () => build3mfModelXml([{ id: 1, mesh: { ...box, positions: infPos } }]),
     /non-finite/i,
   );
+});
+
+test('#3926 [1]: build3mfModelXml enforces unique valid ST_ResourceIDs, auto-ID collision avoidance, decimals, and materialIndex bounds', () => {
+  const boxA = makeBoxMesh(0, 0, 0, 10, 10, 10);
+  const boxB = makeBoxMesh(20, 0, 0, 10, 10, 10);
+
+  // Auto-ID collision avoidance when explicit id=2 precedes omitted id
+  const xmlA = build3mfModelXml([{ id: 2, name: 'A', mesh: boxA }, { name: 'B', mesh: boxB }]);
+  assert.ok(xmlA.includes('<object id="2" type="model" name="A">'));
+  assert.ok(xmlA.includes('<object id="1" type="model" name="B">'));
+  assert.equal((xmlA.match(/<object id="2"/g) ?? []).length, 1, 'id="2" must appear exactly once');
+  assert.ok(xmlA.includes('<item objectid="2" />'));
+  assert.ok(xmlA.includes('<item objectid="1" />'));
+
+  // Auto-ID skips reserved explicit id=1 that appears later
+  const xmlB = build3mfModelXml([{ name: 'A', mesh: boxA }, { id: 1, name: 'B', mesh: boxB }]);
+  assert.ok(xmlB.includes('<object id="2" type="model" name="A">'));
+  assert.ok(xmlB.includes('<object id="1" type="model" name="B">'));
+
+  // MAX_SAFE_INTEGER object id does not overflow basematerials id
+  const xmlMax = build3mfModelXml(
+    [{ id: Number.MAX_SAFE_INTEGER, name: 'MaxPart', mesh: boxA, materialIndex: 0 }],
+    { materials: [{ name: 'PA12', displayColor: '#CCCCCCFF' }] },
+  );
+  assert.ok(xmlMax.includes('<basematerials id="1000">'));
+  assert.ok(xmlMax.includes(`pid="1000" pindex="0"`));
+
+  // Explicit duplicate object id -> refusal
+  assert.throws(
+    () => build3mfModelXml([{ id: 3, mesh: boxA }, { id: 3, mesh: boxB }]),
+    /duplicate resource id 3/i,
+  );
+
+  // Non-positive, non-integer, NaN, Infinity object ids -> refusal
+  for (const badId of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => build3mfModelXml([{ id: badId, mesh: boxA }]),
+      /positive safe integer/i,
+      `expected refusal for obj.id=${String(badId)}`,
+    );
+  }
+
+  // Invalid options.decimals (NaN, Infinity, out-of-range, non-integer) -> refusal
+  for (const badDecimals of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -2, 9, 2.5]) {
+    assert.throws(
+      () => build3mfModelXml([{ id: 1, mesh: boxA }], { decimals: badDecimals }),
+      /decimals/i,
+      `expected refusal for decimals=${String(badDecimals)}`,
+    );
+  }
+
+  // Valid decimals=6 preserves fractional vertex precision
+  const fracBox = makeBoxMesh(0.123456, 0, 0, 10, 10, 10);
+  const xmlFrac = build3mfModelXml([{ id: 1, mesh: fracBox }], { decimals: 6 });
+  assert.ok(xmlFrac.includes('x="0.123456"'));
+
+  // Out-of-range / non-integer / NaN materialIndex when materials exist -> refusal
+  const materials = [{ name: 'PA12', displayColor: '#CCCCCCFF' }, { name: 'TPU', displayColor: '#222222FF' }];
+  for (const badIdx of [-1, 2, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => build3mfModelXml([{ id: 1, mesh: boxA, materialIndex: badIdx }], { materials }),
+      /materialIndex/i,
+      `expected refusal for materialIndex=${String(badIdx)}`,
+    );
+  }
+  const xmlMatOk = build3mfModelXml([{ id: 1, mesh: boxA, materialIndex: 1 }], { materials });
+  assert.ok(xmlMatOk.includes('pindex="1"'));
+});
+
+test('#3926 [2]: analyzeAmManifoldAndSupports and analyzeAmPrintability reject NaN/Infinity/invalid options and synthesize valid overhang supports', () => {
+  // Base plate at z=[0..2] + elevated overhang slab at z=[12..20], x=[0..20], y=[0..20]
+  const b1 = makeBoxMesh(0, 0, 0, 20, 20, 2);
+  const b2 = makeBoxMesh(0, 0, 12, 20, 20, 8);
+  const positions = new Float32Array(b1.positions.length + b2.positions.length);
+  positions.set(b1.positions, 0);
+  positions.set(b2.positions, b1.positions.length);
+  const indices = new Uint32Array(b1.indices.length + b2.indices.length);
+  indices.set(b1.indices, 0);
+  for (let i = 0; i < b2.indices.length; i++) {
+    indices[b1.indices.length + i] = b2.indices[i] + 8;
+  }
+  const mesh = { positions, indices, vertexCount: 16, triangleCount: 24 };
+
+  // Invalid supportSpacingMM
+  for (const badSpacing of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4]) {
+    assert.throws(
+      () => analyzeAmManifoldAndSupports(mesh, { supportSpacingMM: badSpacing }),
+      RangeError,
+      `expected RangeError for supportSpacingMM=${String(badSpacing)}`,
+    );
+  }
+
+  // Invalid maxOverhangDeg
+  for (const badDeg of [Number.NaN, Number.POSITIVE_INFINITY, -1, 91]) {
+    assert.throws(() => analyzeAmManifoldAndSupports(mesh, { maxOverhangDeg: badDeg }), RangeError);
+    assert.throws(() => analyzeAmPrintability(mesh, { maxOverhangDeg: badDeg }), RangeError);
+  }
+
+  // Invalid bedToleranceMM
+  for (const badTol of [Number.NaN, Number.POSITIVE_INFINITY, -0.1]) {
+    assert.throws(() => analyzeAmManifoldAndSupports(mesh, { bedToleranceMM: badTol }), RangeError);
+    assert.throws(() => analyzeAmPrintability(mesh, { bedToleranceMM: badTol }), RangeError);
+  }
+
+  // Invalid buildDirection (Infinity, -Infinity, NaN, zero/near-zero vector, wrong arity, finite hypot overflow)
+  for (const badDir of [
+    [0, 0, Number.POSITIVE_INFINITY],
+    [Number.NEGATIVE_INFINITY, 0, 0],
+    [Number.NaN, 0, 1],
+    [0, 0, 0],
+    [1e-20, 0, 0],
+    [1, 0],
+    [1.5e308, 1.5e308, 1.5e308],
+  ]) {
+    assert.throws(
+      () => analyzeAmManifoldAndSupports(mesh, { buildDirection: badDir }),
+      RangeError,
+      `expected RangeError for buildDirection=${JSON.stringify(badDir)}`,
+    );
+    assert.throws(
+      () => analyzeAmPrintability(mesh, { buildDirection: badDir }),
+      RangeError,
+      `expected RangeError in analyzeAmPrintability for buildDirection=${JSON.stringify(badDir)}`,
+    );
+  }
+
+  // Valid overhang support synthesis still works cleanly
+  const ok = analyzeAmManifoldAndSupports(mesh, {
+    buildDirection: [0, 0, 1],
+    supportSpacingMM: 4,
+    maxOverhangDeg: 45,
+    bedToleranceMM: 0.2,
+  });
+  assert.ok(ok.treeSupports.length > 0, 'valid overhang must generate tree supports');
+  for (const sup of ok.treeSupports) {
+    assert.ok(sup.base.every(Number.isFinite) && sup.tip.every(Number.isFinite));
+    assert.ok(Math.abs(sup.heightMM - 12) < 0.05);
+  }
 });

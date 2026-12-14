@@ -395,6 +395,60 @@ function countIndexedComponents(indices: Uint32Array, vertexCount: number): numb
   return count;
 }
 
+function resolveAmPrintabilityOptions(options: AmPrintabilityOptions): {
+  readonly bx: number;
+  readonly by: number;
+  readonly bz: number;
+  readonly maxOverhangDeg: number;
+  readonly cosOverhang: number;
+  readonly bedTol: number;
+} {
+  const bRaw = options.buildDirection ?? [0, 0, 1];
+  if (
+    !Array.isArray(bRaw)
+    || bRaw.length !== 3
+    || !Number.isFinite(bRaw[0])
+    || !Number.isFinite(bRaw[1])
+    || !Number.isFinite(bRaw[2])
+  ) {
+    throw new RangeError(`AM analysis buildDirection must be a finite 3-element vector (got ${String(bRaw)}).`);
+  }
+  const bLen = Math.hypot(bRaw[0], bRaw[1], bRaw[2]);
+  if (!Number.isFinite(bLen) || bLen <= 1e-12) {
+    throw new RangeError(`AM analysis buildDirection must be a finite non-zero vector (got [${bRaw.join(', ')}]).`);
+  }
+  const bx = bRaw[0] / bLen;
+  const by = bRaw[1] / bLen;
+  const bz = bRaw[2] / bLen;
+  if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bz)) {
+    throw new RangeError('AM analysis buildDirection normalization produced non-finite components.');
+  }
+
+  const maxOverhangDeg = options.maxOverhangDeg ?? 45;
+  if (
+    typeof maxOverhangDeg !== 'number'
+    || !Number.isFinite(maxOverhangDeg)
+    || maxOverhangDeg < 0
+    || maxOverhangDeg > 90
+  ) {
+    throw new RangeError(`AM analysis maxOverhangDeg must be a finite number in [0, 90] (got ${String(maxOverhangDeg)}).`);
+  }
+
+  const bedTol = options.bedToleranceMM ?? 0.2;
+  if (typeof bedTol !== 'number' || !Number.isFinite(bedTol) || bedTol < 0) {
+    throw new RangeError(`AM analysis bedToleranceMM must be a finite non-negative number (got ${String(bedTol)}).`);
+  }
+
+  return {
+    bx,
+    by,
+    bz,
+    maxOverhangDeg,
+    cosOverhang: Math.cos((maxOverhangDeg * Math.PI) / 180),
+    bedTol,
+  };
+}
+
 /**
  * Analyzes an indexed triangle mesh for additive manufacturing printability along `buildDirection`,
  * computing surface area, signed volume, overhang faces/area, estimated support column volume, and score.
@@ -403,13 +457,7 @@ export function analyzeAmPrintability(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions = {},
 ): AmPrintabilityReport {
-  const bRaw = options.buildDirection ?? [0, 0, 1];
-  const bLen = Math.hypot(bRaw[0], bRaw[1], bRaw[2]) || 1;
-  const bx = bRaw[0] / bLen, by = bRaw[1] / bLen, bz = bRaw[2] / bLen;
-
-  const maxOverhangDeg = Math.max(0, Math.min(90, options.maxOverhangDeg ?? 45));
-  const cosOverhang = Math.cos((maxOverhangDeg * Math.PI) / 180);
-  const bedTol = Math.max(0, options.bedToleranceMM ?? 0.2);
+  const { bx, by, bz, cosOverhang, bedTol } = resolveAmPrintabilityOptions(options);
 
   const pos = mesh.positions;
   const idx = mesh.indices;
@@ -511,7 +559,13 @@ export function build3mfModelXml(
   options: ThreeMfBuildOptions = {},
 ): string {
   const maxTriangles = options.maxTriangles ?? 2_000_000;
+  if (typeof maxTriangles !== 'number' || !Number.isFinite(maxTriangles) || maxTriangles < 0) {
+    throw kernelRefusal('3mf', 'INPUT', `3MF maxTriangles must be a finite non-negative number (got ${String(maxTriangles)}).`);
+  }
   const maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
+  if (typeof maxBytes !== 'number' || !Number.isFinite(maxBytes) || maxBytes < 0) {
+    throw kernelRefusal('3mf', 'INPUT', `3MF maxBytes must be a finite non-negative number (got ${String(maxBytes)}).`);
+  }
   let totalTris = 0;
   for (const obj of objects) {
     totalTris += Math.floor(obj.mesh.indices.length / 3);
@@ -527,7 +581,11 @@ export function build3mfModelXml(
     });
   }
   const unit = options.unit ?? 'millimeter';
-  const decimals = Math.max(1, Math.min(8, Math.floor(options.decimals ?? 4)));
+  const rawDecimals = options.decimals ?? 4;
+  if (typeof rawDecimals !== 'number' || !Number.isInteger(rawDecimals) || rawDecimals < 1 || rawDecimals > 8) {
+    throw kernelRefusal('3mf', 'INPUT', `3MF decimals must be an integer in [1, 8] (got ${String(rawDecimals)}).`);
+  }
+  const decimals = rawDecimals;
   const fmt = (v: number): string => {
     if (!Number.isFinite(v)) {
       throw kernelRefusal('3mf', 'INPUT', `3MF serialization encountered non-finite coordinate/numeric value (${v}).`);
@@ -539,6 +597,56 @@ export function build3mfModelXml(
   const hasMaterials = Boolean(options.materials && options.materials.length > 0);
   const beamNs = hasBeamLattice ? ' xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02"' : '';
 
+  const usedIds = new Set<number>();
+  for (let oi = 0; oi < objects.length; oi++) {
+    const explicitId = objects[oi].id;
+    if (explicitId === undefined) continue;
+    if (typeof explicitId !== 'number' || !Number.isSafeInteger(explicitId) || explicitId < 1) {
+      throw kernelRefusal('3mf', 'INPUT', `3MF object[${oi}] id must be a positive safe integer >= 1 (got ${String(explicitId)}).`);
+    }
+    if (usedIds.has(explicitId)) {
+      throw kernelRefusal('3mf', 'INPUT', `3MF duplicate resource id ${explicitId} on object[${oi}]; 3MF ST_ResourceID values must be unique.`);
+    }
+    usedIds.add(explicitId);
+  }
+  if (hasMaterials && options.materials) {
+    for (let oi = 0; oi < objects.length; oi++) {
+      const mIdx = objects[oi].materialIndex;
+      if (mIdx === undefined) continue;
+      if (typeof mIdx !== 'number' || !Number.isInteger(mIdx) || mIdx < 0 || mIdx >= options.materials.length) {
+        throw kernelRefusal(
+          '3mf',
+          'INPUT',
+          `3MF object[${oi}] materialIndex (${String(mIdx)}) must be an integer in [0, ${options.materials.length - 1}].`,
+        );
+      }
+    }
+  }
+
+  const objectIds: number[] = [];
+  let nextAutoId = 1;
+  let maxObjectId = 0;
+  for (let oi = 0; oi < objects.length; oi++) {
+    const explicitId = objects[oi].id;
+    let id: number;
+    if (explicitId !== undefined) {
+      id = explicitId;
+    } else {
+      while (usedIds.has(nextAutoId)) nextAutoId++;
+      id = nextAutoId;
+      usedIds.add(id);
+      nextAutoId++;
+    }
+    objectIds.push(id);
+    if (id > maxObjectId) maxObjectId = id;
+  }
+  let materialResourceId =
+    maxObjectId >= 999 && maxObjectId < Number.MAX_SAFE_INTEGER ? maxObjectId + 1 : 1000;
+  if (usedIds.has(materialResourceId)) {
+    materialResourceId = 1;
+    while (usedIds.has(materialResourceId)) materialResourceId++;
+  }
+
   const lines: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<model unit="${unit}" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"${beamNs}>`,
@@ -547,13 +655,6 @@ export function build3mfModelXml(
   if (options.title) lines.push(`  <metadata name="Title">${escapeXml(options.title)}</metadata>`);
   if (options.designer) lines.push(`  <metadata name="Designer">${escapeXml(options.designer)}</metadata>`);
   lines.push(`  <metadata name="Application">${escapeXml(options.application ?? 'BaroCSS CAD')}</metadata>`);
-
-  const objectIds = objects.map((obj, oi) => obj.id ?? oi + 1);
-  let maxObjectId = 0;
-  for (const oid of objectIds) {
-    if (oid > maxObjectId) maxObjectId = oid;
-  }
-  const materialResourceId = Math.max(1000, maxObjectId + 1);
 
   lines.push('  <resources>');
   if (hasMaterials && options.materials) {
@@ -686,6 +787,12 @@ export function analyzeAmManifoldAndSupports(
   mesh: IndexedTriangleMesh3D,
   options: AmPrintabilityOptions & { readonly supportSpacingMM?: number } = {},
 ): AmManifoldDfmReport {
+  const rawSpacing = options.supportSpacingMM ?? 8;
+  if (typeof rawSpacing !== 'number' || !Number.isFinite(rawSpacing) || rawSpacing <= 0) {
+    throw new RangeError(`AM support analysis supportSpacingMM must be a positive finite number (got ${String(rawSpacing)}).`);
+  }
+  const { bx, by, bz, cosOverhang: cosOver, bedTol } = resolveAmPrintabilityOptions(options);
+  const spacing = Math.max(2, rawSpacing);
   const printability = analyzeAmPrintability(mesh, options);
   const edgeDirs = new Map<string, { fwd: number; rev: number }>();
   const idx = mesh.indices;
@@ -726,13 +833,6 @@ export function analyzeAmManifoldAndSupports(
     && nonManifoldEdgeCount === 0
     && nonOrientableEdgeCount === 0;
 
-  // Synthesize minimal-contact tree supports clustered on grid cells in the plane orthogonal to buildDirection (#3810)
-  const bRaw = options.buildDirection ?? [0, 0, 1];
-  const bLenRaw = Math.hypot(bRaw[0], bRaw[1], bRaw[2]);
-  const bx = bLenRaw > 1e-12 ? bRaw[0] / bLenRaw : 0;
-  const by = bLenRaw > 1e-12 ? bRaw[1] / bLenRaw : 0;
-  const bz = bLenRaw > 1e-12 ? bRaw[2] / bLenRaw : 1;
-
   // Orthonormal tangent basis (u, v) on the build plate (identical to X/Y when buildDirection === +Z)
   let ux = 1, uy = 0, uz = 0;
   let vx = 0, vy = 1, vz = 0;
@@ -759,10 +859,6 @@ export function analyzeAmManifoldAndSupports(
   }
   if (!Number.isFinite(minProj)) minProj = 0;
 
-  const spacing = Math.max(2, options.supportSpacingMM ?? 8);
-  const maxOverhangDeg = Math.max(0, Math.min(90, options.maxOverhangDeg ?? 45));
-  const cosOver = Math.cos((maxOverhangDeg * Math.PI) / 180);
-  const bedTol = Math.max(0, options.bedToleranceMM ?? 0.2);
   const clusters = new Map<string, { x: number; y: number; z: number; proj: number }>();
 
   for (let t = 0; t < idx.length; t += 3) {
