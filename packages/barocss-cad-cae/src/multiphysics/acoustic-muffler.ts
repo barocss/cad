@@ -89,13 +89,53 @@ export interface ExpansionChamberResult {
   readonly spectrum: readonly FrequencyTlPoint[];
 }
 
+const MAX_HARMONIC_COUNT = 1000;
+const VALID_END_CONDITIONS: ReadonlySet<'both-flanged' | 'one-flanged' | 'unflanged'> = new Set([
+  'both-flanged',
+  'one-flanged',
+  'unflanged',
+]);
+
+function assertPositiveFinite(value: number, name: string): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive finite number (got ${value}).`);
+  }
+}
+
+function assertNonNegativeFinite(value: number, name: string): void {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative finite number (got ${value}).`);
+  }
+}
+
+function validateEvalFrequencies(freqs: readonly number[] | undefined): void {
+  if (freqs === undefined) return;
+  if (!Array.isArray(freqs)) {
+    throw new RangeError('evalFrequenciesHz must be an array of positive finite frequencies.');
+  }
+  for (let i = 0; i < freqs.length; i++) {
+    const f = freqs[i];
+    if (!Number.isFinite(f) || f <= 0) {
+      throw new RangeError(
+        `evalFrequenciesHz[${i}] must be a positive finite frequency (got ${f}).`,
+      );
+    }
+  }
+}
+
 function resolveSpeedOfSound(speedOfSoundMs?: number, gasTempC?: number): number {
   if (speedOfSoundMs !== undefined) {
-    if (speedOfSoundMs <= 0) throw new Error('speedOfSoundMs must be positive.');
+    assertPositiveFinite(speedOfSoundMs, 'speedOfSoundMs');
     return speedOfSoundMs;
   }
-  const tK = (gasTempC ?? 20) + 273.15;
-  if (tK <= 0) throw new Error('gasTempC must exceed absolute zero.');
+  const tempC = gasTempC ?? 20;
+  if (!Number.isFinite(tempC)) {
+    throw new RangeError(`gasTempC must be a finite number (got ${tempC}).`);
+  }
+  const tK = tempC + 273.15;
+  if (!Number.isFinite(tK) || tK <= 0) {
+    throw new RangeError(`gasTempC must exceed absolute zero (-273.15 C, got ${tempC}).`);
+  }
   return Math.sqrt(1.4 * 287.058 * tK);
 }
 
@@ -114,20 +154,30 @@ function sideBranchTlDb(z0: number, rBranch: number, xBranch: number): number {
 export function analyzeHelmholtzResonator(
   input: HelmholtzResonatorInput,
 ): HelmholtzResonatorResult {
-  if (input.cavityVolumeM3 <= 0 || input.neckDiameterM <= 0 || input.neckLengthM < 0) {
-    throw new Error('cavityVolumeM3 and neckDiameterM must be positive; neckLengthM non-negative.');
-  }
+  assertPositiveFinite(input.cavityVolumeM3, 'cavityVolumeM3');
+  assertPositiveFinite(input.neckDiameterM, 'neckDiameterM');
+  assertNonNegativeFinite(input.neckLengthM, 'neckLengthM');
   const ductD = input.mainDuctDiameterM ?? 0.05;
-  if (ductD <= 0) throw new Error('mainDuctDiameterM must be positive.');
+  assertPositiveFinite(ductD, 'mainDuctDiameterM');
   const c = resolveSpeedOfSound(input.speedOfSoundMs, input.gasTempC);
   const rho = input.gasDensityKgM3 ?? 1.204;
-  const damping = Math.max(1e-4, input.neckDampingRatio ?? 0.02);
+  assertPositiveFinite(rho, 'gasDensityKgM3');
+  const rawDamping = input.neckDampingRatio ?? 0.02;
+  assertPositiveFinite(rawDamping, 'neckDampingRatio');
+  const damping = Math.max(1e-4, rawDamping);
+
+  const endCond = input.endCondition ?? 'both-flanged';
+  if (!VALID_END_CONDITIONS.has(endCond)) {
+    throw new RangeError(
+      `endCondition must be 'both-flanged', 'one-flanged', or 'unflanged' (got ${String(endCond)}).`,
+    );
+  }
+  validateEvalFrequencies(input.evalFrequenciesHz);
 
   const a = input.neckDiameterM / 2;
   const neckAreaM2 = Math.PI * a * a;
   const ductAreaM2 = (Math.PI * ductD * ductD) / 4;
 
-  const endCond = input.endCondition ?? 'both-flanged';
   const endFactor =
     endCond === 'both-flanged' ? 1.7 : endCond === 'one-flanged' ? 1.45 : 1.2;
   const endCorrectionM = endFactor * a;
@@ -177,11 +227,17 @@ export function analyzeHelmholtzResonator(
 export function analyzeQuarterWaveStub(
   input: QuarterWaveStubInput,
 ): QuarterWaveStubResult {
-  if (input.stubLengthM <= 0 || input.stubDiameterM <= 0 || input.mainDuctDiameterM <= 0) {
-    throw new Error('stubLengthM, stubDiameterM, and mainDuctDiameterM must be positive.');
-  }
+  assertPositiveFinite(input.stubLengthM, 'stubLengthM');
+  assertPositiveFinite(input.stubDiameterM, 'stubDiameterM');
+  assertPositiveFinite(input.mainDuctDiameterM, 'mainDuctDiameterM');
   const c = resolveSpeedOfSound(input.speedOfSoundMs, input.gasTempC);
-  const count = Math.max(1, Math.round(input.harmonicCount ?? 3));
+  const count = input.harmonicCount ?? 3;
+  if (!Number.isInteger(count) || count < 1 || count > MAX_HARMONIC_COUNT) {
+    throw new RangeError(
+      `harmonicCount must be a finite integer in [1, ${MAX_HARMONIC_COUNT}] (got ${count}).`,
+    );
+  }
+  validateEvalFrequencies(input.evalFrequenciesHz);
 
   const aStub = input.stubDiameterM / 2;
   const effectiveLengthM = input.stubLengthM + 0.85 * aStub;
@@ -190,7 +246,8 @@ export function analyzeQuarterWaveStub(
     harmonicFrequenciesHz.push(((2 * n - 1) * c) / (4 * effectiveLengthM));
   }
 
-  const areaRatio = (input.stubDiameterM * input.stubDiameterM) / (input.mainDuctDiameterM * input.mainDuctDiameterM);
+  const diameterRatio = input.stubDiameterM / input.mainDuctDiameterM;
+  const areaRatio = diameterRatio * diameterRatio;
   const freqs = input.evalFrequenciesHz ?? harmonicFrequenciesHz;
   const spectrum = freqs.map((frequencyHz) => {
     const kL = (2 * Math.PI * frequencyHz * effectiveLengthM) / c;
@@ -218,11 +275,19 @@ export function analyzeQuarterWaveStub(
 export function analyzeExpansionChamberMuffler(
   input: ExpansionChamberInput,
 ): ExpansionChamberResult {
-  if (input.pipeDiameterM <= 0 || input.chamberDiameterM <= input.pipeDiameterM || input.chamberLengthM <= 0) {
-    throw new Error('Require chamberDiameterM > pipeDiameterM > 0 and chamberLengthM > 0.');
+  assertPositiveFinite(input.pipeDiameterM, 'pipeDiameterM');
+  assertPositiveFinite(input.chamberDiameterM, 'chamberDiameterM');
+  if (input.chamberDiameterM <= input.pipeDiameterM) {
+    throw new RangeError(
+      `chamberDiameterM (${input.chamberDiameterM}) must exceed pipeDiameterM (${input.pipeDiameterM}).`,
+    );
   }
+  assertPositiveFinite(input.chamberLengthM, 'chamberLengthM');
   const c = resolveSpeedOfSound(input.speedOfSoundMs, input.gasTempC);
-  const m = (input.chamberDiameterM * input.chamberDiameterM) / (input.pipeDiameterM * input.pipeDiameterM);
+  validateEvalFrequencies(input.evalFrequenciesHz);
+
+  const diameterRatio = input.chamberDiameterM / input.pipeDiameterM;
+  const m = diameterRatio * diameterRatio;
   const mTerm = m - 1 / m;
   const maxTransmissionLossDb = 10 * Math.log10(1 + 0.25 * mTerm * mTerm);
   const firstPeakFrequencyHz = c / (4 * input.chamberLengthM);
