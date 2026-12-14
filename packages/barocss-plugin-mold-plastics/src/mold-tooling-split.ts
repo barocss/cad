@@ -285,6 +285,43 @@ function cloneCurveWithId(curve: Curve, id: string): Curve {
   };
 }
 
+function cloneSurfaceWithId(surface: Surface, id: string): Surface {
+  return {
+    kind: 'surface',
+    id,
+    degreeU: surface.degreeU,
+    degreeV: surface.degreeV,
+    knotsU: [...surface.knotsU],
+    knotsV: [...surface.knotsV],
+    controlPoints: surface.controlPoints.map((row) =>
+      row.map((p) => [p[0], p[1], p[2]] as Point),
+    ),
+    weights: surface.weights.map((row) => [...row]),
+  };
+}
+
+function measureSheetAreaMM2(sheet: Brep, fallbackAreaMM2: number): number {
+  try {
+    const tess = tessellateBrep(sheet);
+    const { positions, indices } = tess;
+    if (!indices || indices.length < 3) return fallbackAreaMM2;
+    let total = 0;
+    for (let k = 0; k + 2 < indices.length; k += 3) {
+      const i0 = indices[k] * 3;
+      const i1 = indices[k + 1] * 3;
+      const i2 = indices[k + 2] * 3;
+      const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
+      const bx = positions[i1], by = positions[i1 + 1], bz = positions[i1 + 2];
+      const cx = positions[i2], cy = positions[i2 + 1], cz = positions[i2 + 2];
+      const area2 = vLen(vCross([bx - ax, by - ay, bz - az], [cx - ax, cy - ay, cz - az]));
+      if (Number.isFinite(area2)) total += 0.5 * area2;
+    }
+    return total > 1e-8 ? total : fallbackAreaMM2;
+  } catch {
+    return fallbackAreaMM2;
+  }
+}
+
 function sampleEdgeCurve(curve: Curve, forward: boolean, minCurvedSegments = 16): Point[] {
   const { u0, u1 } = curveDomain(curve);
   const isStraight = curve.degree === 1 && curve.controlPoints.length === 2;
@@ -918,6 +955,7 @@ function buildTrimmedInnerLoopShutOff(
   interface LoopEdgeItem {
     readonly edge: Brep['edges'][number];
     readonly sense: 'forward' | 'reversed';
+    readonly pcurve: Curve | null;
   }
   const items: LoopEdgeItem[] = [];
   for (const cid of loop.coedges) {
@@ -925,11 +963,11 @@ function buildTrimmedInnerLoopShutOff(
     if (!ce) continue;
     const edge = edgeById.get(ce.edge);
     if (!edge) continue;
-    items.push({ edge, sense: ce.sense });
+    items.push({ edge, sense: ce.sense, pcurve: ce.pcurve ?? null });
   }
   if (items.length === 0) return null;
 
-  // Dense boundary sampling along exact curves for accurate area & plane normal
+  // Dense boundary sampling along exact curves for accurate area, plane normal & planarity check
   const sampledWorld: Point[] = [];
   for (const item of items) {
     appendSampledPoints(sampledWorld, sampleEdgeCurve(item.edge.curve, item.sense === 'forward', 64));
@@ -955,38 +993,142 @@ function buildTrimmedInnerLoopShutOff(
   const newellLen = Math.hypot(nx, ny, nz);
   if (newellLen <= 1e-10) return null;
   let planeNormal: Point = [nx / newellLen, ny / newellLen, nz / newellLen];
-  let reverseForOuter = false;
   // Orient shut-off plane normal toward +pullDirection (if perpendicular, keep outward Newell)
   if (vDot(planeNormal, pullFrame.e3) < -1e-6) {
     planeNormal = vScale(planeNormal, -1);
-    reverseForOuter = true;
   }
 
-  // Build local orthonormal frame on shut-off plane
+  // Build local orthonormal frame on fitted plane and measure planarity deviation
   const ref: Point = Math.abs(planeNormal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   const pe1 = vNorm(vCross(ref, planeNormal));
   const pe2 = vCross(planeNormal, pe1);
 
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  let maxPlaneDev = 0;
   const uvPts: [number, number][] = [];
   for (const p of sampledWorld) {
     const d = vSub(p, centroid);
     const u = vDot(d, pe1);
     const v = vDot(d, pe2);
+    const dev = Math.abs(vDot(d, planeNormal));
+    if (dev > maxPlaneDev) maxPlaneDev = dev;
     if (u < minU) minU = u;
     if (u > maxU) maxU = u;
     if (v < minV) minV = v;
     if (v > maxV) maxV = v;
     uvPts.push([u, v]);
   }
-  const areaMM2 = Math.abs(signedArea2D(uvPts));
-  if (areaMM2 <= 1e-8) return null;
+  const projectedAreaMM2 = Math.abs(signedArea2D(uvPts));
+  if (projectedAreaMM2 <= 1e-8) return null;
 
-  // Check if sampled loop is CW in (pe1, pe2) — if so, reverse uses so outer loop is strictly CCW!
+  const loopSpan = Math.max(1, maxU - minU, maxV - minV);
+  const planarTol = Math.max(1e-3, loopSpan * 1e-4);
+  const isNonPlanarOnCurvedHost = maxPlaneDev > planarTol && face.surface.kind === 'surface';
+
+  const buildSheetFromItems = (
+    surface: Surface,
+    faceSense: 'forward' | 'reversed',
+    orderedItems: readonly LoopEdgeItem[],
+    includePcurves: boolean,
+    analytic?: Brep['faces'][number]['analytic'],
+  ): Brep => {
+    const vertMap = new Map<string, string>();
+    const vertices: Array<BrepBuildInput['vertices'][number]> = [];
+    const registerVertex = (origVid: string): string => {
+      const existing = vertMap.get(origVid);
+      if (existing) return existing;
+      const orig = vertexById.get(origVid);
+      if (!orig) failInvalid(`Missing vertex ${origVid} on inner loop`);
+      const newId = `${sid}_v${vertices.length}`;
+      vertMap.set(origVid, newId);
+      vertices.push({
+        id: newId,
+        point: [orig.point[0], orig.point[1], orig.point[2]],
+        ...(orig.tolerance !== undefined ? { tolerance: orig.tolerance } : {}),
+      });
+      return newId;
+    };
+
+    const edges: Array<BrepBuildInput['edges'][number]> = [];
+    const uses: Array<{ edge: string; sense: 'forward' | 'reversed'; pcurve?: Curve | null }> = [];
+    for (let i = 0; i < orderedItems.length; i++) {
+      const it = orderedItems[i];
+      const v0 = registerVertex(it.edge.vertices[0]);
+      const v1 = registerVertex(it.edge.vertices[1]);
+      const eid = `${sid}_e${i}`;
+      edges.push({
+        id: eid,
+        vertices: [v0, v1],
+        curve: cloneCurveWithId(it.edge.curve, `${sid}_c${i}`),
+        ...(it.edge.tolerance !== undefined ? { tolerance: it.edge.tolerance } : {}),
+      });
+      uses.push({
+        edge: eid,
+        sense: it.sense,
+        ...(includePcurves && it.pcurve
+          ? { pcurve: cloneCurveWithId(it.pcurve, `${sid}_pc${i}`) }
+          : {}),
+      });
+    }
+
+    return buildBrep({
+      source: { family: 'mold-sheet', id: sid },
+      vertices,
+      edges,
+      bodies: [
+        {
+          id: `${sid}_body`,
+          kind: 'sheet',
+          shells: [
+            {
+              id: `${sid}_shell`,
+              closed: false,
+              faces: [
+                {
+                  id: `${sid}_face`,
+                  surface,
+                  sense: faceSense,
+                  ...(analytic !== undefined ? { analytic } : {}),
+                  loops: [{ kind: 'outer', uses }],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  };
+
+  if (isNonPlanarOnCurvedHost) {
+    // Non-planar inner loop on curved host (e.g. radial hole in cylinder/NURBS wall):
+    // reuse host surface directly and reverse inner loop into an outer trim loop so edges lie exactly on surface.
+    const surface = cloneSurfaceWithId(face.surface as Surface, `${sid}_surf`);
+    const reversedItems: LoopEdgeItem[] = [...items].reverse().map((it) => ({
+      edge: it.edge,
+      sense: (it.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+      pcurve: it.pcurve,
+    }));
+    let sheet = buildSheetFromItems(surface, face.sense, reversedItems, true, face.analytic);
+    if (!checkBrep(sheet, { strict: true }).valid) {
+      const flippedSense: 'forward' | 'reversed' = face.sense === 'forward' ? 'reversed' : 'forward';
+      const alt = buildSheetFromItems(surface, flippedSense, reversedItems, true, face.analytic);
+      if (checkBrep(alt, { strict: true }).valid) {
+        sheet = alt;
+      }
+    }
+    const areaMM2 = measureSheetAreaMM2(sheet, projectedAreaMM2);
+    return {
+      id: sid,
+      sourceFaceId: face.id,
+      surface,
+      sheet,
+      areaMM2,
+    };
+  }
+
+  // Planar inner loop: construct exact planar quad surface + CCW outer trim loop
   const rawSigned = signedArea2D(uvPts);
   const needReverse = rawSigned < 0;
-  // Note: reverseForOuter was just plane flip; actual CCW check in (pe1, pe2) is exact:
-  void reverseForOuter;
 
   const pad = Math.max(0.5, 0.05 * Math.max(maxU - minU, maxV - minV));
   const p00 = vAdd(centroid, vAdd(vScale(pe1, minU - pad), vScale(pe2, minV - pad)));
@@ -995,73 +1137,22 @@ function buildTrimmedInnerLoopShutOff(
   const p01 = vAdd(centroid, vAdd(vScale(pe1, minU - pad), vScale(pe2, maxV + pad)));
   const surface = makePlanarQuadSurface(`${sid}_surf`, p00, p10, p11, p01);
 
-  const orderedItems = needReverse
+  const orderedItems: LoopEdgeItem[] = needReverse
     ? [...items].reverse().map((it) => ({
         edge: it.edge,
         sense: (it.sense === 'forward' ? 'reversed' : 'forward') as 'forward' | 'reversed',
+        pcurve: null,
       }))
-    : items;
+    : items.map((it) => ({ edge: it.edge, sense: it.sense, pcurve: null }));
 
-  const vertMap = new Map<string, string>();
-  const vertices: Array<BrepBuildInput['vertices'][number]> = [];
-  const registerVertex = (origVid: string): string => {
-    const existing = vertMap.get(origVid);
-    if (existing) return existing;
-    const orig = vertexById.get(origVid);
-    if (!orig) failInvalid(`Missing vertex ${origVid} on inner loop`);
-    const newId = `${sid}_v${vertices.length}`;
-    vertMap.set(origVid, newId);
-    vertices.push({ id: newId, point: [orig.point[0], orig.point[1], orig.point[2]] });
-    return newId;
-  };
-
-  const edges: Array<BrepBuildInput['edges'][number]> = [];
-  const uses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
-  for (let i = 0; i < orderedItems.length; i++) {
-    const it = orderedItems[i];
-    const v0 = registerVertex(it.edge.vertices[0]);
-    const v1 = registerVertex(it.edge.vertices[1]);
-    const eid = `${sid}_e${i}`;
-    edges.push({
-      id: eid,
-      vertices: [v0, v1],
-      curve: cloneCurveWithId(it.edge.curve, `${sid}_c${i}`),
-    });
-    uses.push({ edge: eid, sense: it.sense });
-  }
-
-  const sheet = buildBrep({
-    source: { family: 'mold-sheet', id: sid },
-    vertices,
-    edges,
-    bodies: [
-      {
-        id: `${sid}_body`,
-        kind: 'sheet',
-        shells: [
-          {
-            id: `${sid}_shell`,
-            closed: false,
-            faces: [
-              {
-                id: `${sid}_face`,
-                surface,
-                sense: 'forward',
-                loops: [{ kind: 'outer', uses }],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  });
+  const sheet = buildSheetFromItems(surface, 'forward', orderedItems, false);
 
   return {
     id: sid,
     sourceFaceId: face.id,
     surface,
     sheet,
-    areaMM2,
+    areaMM2: projectedAreaMM2,
   };
 }
 
@@ -1144,32 +1235,36 @@ function buildPartingSkirtFromPolyline(
     const curr = localRing[k];
     const next = localRing[(k + 1) % m];
 
+    // Outward normal bisector of CCW adjacent segments (e_u, e_v) -> (+e_v, -e_u)
+    const e0u = curr[0] - prev[0], e0v = curr[1] - prev[1];
+    const e1u = next[0] - curr[0], e1v = next[1] - curr[1];
+    const l0 = Math.hypot(e0u, e0v);
+    const l1 = Math.hypot(e1u, e1v);
+    let nu = 0, nv = 0;
+    if (l0 > 1e-12) { nu += e0v / l0; nv += -e0u / l0; }
+    if (l1 > 1e-12) { nu += e1v / l1; nv += -e1u / l1; }
+    const nLen = Math.hypot(nu, nv);
+    if (nLen > 1e-9) {
+      nu /= nLen;
+      nv /= nLen;
+    } else {
+      const ru = curr[0] - cU, rv = curr[1] - cV;
+      const rLen = Math.hypot(ru, rv);
+      nu = rLen > 1e-9 ? ru / rLen : 1;
+      nv = rLen > 1e-9 ? rv / rLen : 0;
+    }
+
     if (partingMode === 'radiated') {
       // Constant-distance outward radiation along local curve outward normal (smoothly offset perimeter)
-      const e0u = curr[0] - prev[0], e0v = curr[1] - prev[1];
-      const e1u = next[0] - curr[0], e1v = next[1] - curr[1];
-      const l0 = Math.hypot(e0u, e0v);
-      const l1 = Math.hypot(e1u, e1v);
-      // Outward normal of CCW segment (du, dv) is (+dv, -du)
-      let nu = 0, nv = 0;
-      if (l0 > 1e-12) { nu += e0v / l0; nv += -e0u / l0; }
-      if (l1 > 1e-12) { nu += e1v / l1; nv += -e1u / l1; }
-      const nLen = Math.hypot(nu, nv);
-      if (nLen > 1e-9) {
-        nu /= nLen;
-        nv /= nLen;
-      } else {
-        const ru = curr[0] - cU, rv = curr[1] - cV;
-        const rLen = Math.hypot(ru, rv);
-        nu = rLen > 1e-9 ? ru / rLen : 1;
-        nv = rLen > 1e-9 ? rv / rLen : 0;
-      }
       outerPts.push(toWorld(curr[0] + pad * nu, curr[1] + pad * nv, curr[2], frame));
     } else {
       // 'ruled': straight ruled extension onto the rectangular mold block outer perimeter [outMinU..outMaxU] x [outMinV..outMaxV]
       const du = curr[0] - cU;
       const dv = curr[1] - cV;
-      const [ou, ov] = intersectRayWithBox2D(cU, cV, du, dv, outMinU, outMaxU, outMinV, outMaxV);
+      const [ou, ov] =
+        Math.hypot(du, dv) > 1e-9
+          ? intersectRayWithBox2D(cU, cV, du, dv, outMinU, outMaxU, outMinV, outMaxV)
+          : intersectRayWithBox2D(curr[0], curr[1], nu, nv, outMinU, outMaxU, outMinV, outMaxV);
       outerPts.push(toWorld(ou, ov, curr[2], frame));
     }
   }
@@ -1293,6 +1388,13 @@ function buildBoxBrepInFrame(
   minW: number,
   maxW: number,
 ): Brep {
+  if (
+    !Number.isFinite(minU) || !Number.isFinite(maxU) || maxU <= minU
+    || !Number.isFinite(minV) || !Number.isFinite(maxV) || maxV <= minV
+    || !Number.isFinite(minW) || !Number.isFinite(maxW) || maxW <= minW
+  ) {
+    failInvalid(`Degenerate or inverted box bounds for ${id}`);
+  }
   const b0 = toWorld(minU, minV, minW, frame);
   const b1 = toWorld(maxU, minV, minW, frame);
   const b2 = toWorld(maxU, maxV, minW, frame);
@@ -1457,26 +1559,89 @@ function brepsAabbOverlap(a: Brep, b: Brep): boolean {
   );
 }
 
-function subtractSolidIfOverlapping(target: Brep, tool: Brep, id: string): Brep {
-  if (!brepsAabbOverlap(target, tool)) return target;
-  const diff = booleanAnalytic(target, tool, 'difference', { id });
-  if (diff.faces.length > 0 && checkBrep(diff, { strict: true }).valid) {
-    return diff;
+type SubtractSolidResult =
+  | { readonly kind: 'subtracted'; readonly brep: Brep }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'disjoint'; readonly brep: Brep };
+
+function safeIntersectionVolume(a: Brep, b: Brep, id: string): number | null {
+  try {
+    const inter = booleanAnalytic(a, b, 'intersection', { id });
+    if (!inter || inter.faces.length === 0) return 0;
+    return safeVolume(inter);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/empty|disjoint|do not overlap|no intersection/i.test(msg)) return 0;
+    return null;
   }
-  return target;
 }
 
-function intersectSolidWithBlock(target: Brep, block: Brep, id: string): Brep {
-  if (!brepsAabbOverlap(target, block)) return target;
+function subtractSolidIfOverlapping(target: Brep, tool: Brep, id: string): SubtractSolidResult {
+  if (!brepsAabbOverlap(target, tool)) return { kind: 'disjoint', brep: target };
+  const targetVol = safeVolume(target);
+  try {
+    const diff = booleanAnalytic(target, tool, 'difference', { id });
+    if (diff.faces.length === 0 || safeVolume(diff) <= 1e-6) {
+      return { kind: 'empty' };
+    }
+    if (checkBrep(diff, { strict: true }).valid) {
+      return { kind: 'subtracted', brep: diff };
+    }
+    const interVol = safeIntersectionVolume(target, tool, `${id}_inter_check`);
+    if (interVol !== null && interVol <= 1e-6) {
+      return { kind: 'disjoint', brep: target };
+    }
+    if (interVol !== null && targetVol > 0 && interVol >= targetVol - 1e-4) {
+      return { kind: 'empty' };
+    }
+    throw new Error(`[MOLD_BOOLEAN_FAILED] difference "${id}" produced an invalid B-Rep on overlapping solids`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith('[MOLD_BOOLEAN_FAILED]')) throw err;
+    const interVol = safeIntersectionVolume(target, tool, `${id}_inter_fallback`);
+    if (interVol !== null && interVol <= 1e-6) {
+      return { kind: 'disjoint', brep: target };
+    }
+    if (interVol !== null && targetVol > 0 && interVol >= targetVol - 1e-4) {
+      return { kind: 'empty' };
+    }
+    if (/empty\s+difference|completely\s+inside|subsumed/i.test(msg)) {
+      return { kind: 'empty' };
+    }
+    if (/disjoint|do\s+not\s+overlap|no\s+intersection/i.test(msg)) {
+      return { kind: 'disjoint', brep: target };
+    }
+    throw new Error(`[MOLD_BOOLEAN_FAILED] difference "${id}" failed on overlapping solids: ${msg}`);
+  }
+}
+
+function boundsContainedIn(inner: LocalBounds, outer: LocalBounds, tol = 1e-5): boolean {
+  return (
+    inner.minU >= outer.minU - tol && inner.maxU <= outer.maxU + tol
+    && inner.minV >= outer.minV - tol && inner.maxV <= outer.maxV + tol
+    && inner.minW >= outer.minW - tol && inner.maxW <= outer.maxW + tol
+  );
+}
+
+function intersectSolidWithBlock(target: Brep, block: Brep, id: string): Brep | null {
+  if (!brepsAabbOverlap(target, block)) return null;
   try {
     const inter = booleanAnalytic(target, block, 'intersection', { id });
-    if (inter.faces.length > 0 && safeVolume(inter) > 1e-6 && checkBrep(inter, { strict: true }).valid) {
+    if (inter.faces.length === 0 || safeVolume(inter) <= 1e-6) {
+      return null;
+    }
+    if (checkBrep(inter, { strict: true }).valid) {
       return inter;
     }
   } catch {
-    // Keep target if intersection fails on degenerate inputs
+    // Fall through to containment check below
   }
-  return target;
+  const bTarget = conservativeWorldBounds(target);
+  const bBlock = conservativeWorldBounds(block);
+  if (bTarget && bBlock && boundsContainedIn(bTarget, bBlock)) {
+    return target;
+  }
+  return null;
 }
 
 function computeFaceSetBoundsInFrame(
@@ -1599,8 +1764,18 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   let corePocket = 0;
 
   if (partIsSolid) {
-    cavityAfterPart = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part`);
-    coreAfterPart = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part`);
+    const cavSub = subtractSolidIfOverlapping(cavityBlank, options.part, `${id}_cavity_part`);
+    if (cavSub.kind === 'empty') {
+      throw new Error(`[MOLD_BOOLEAN_FAILED] cavity blank "${id}_cavity_part" was completely consumed by part`);
+    }
+    cavityAfterPart = cavSub.brep;
+
+    const coreSub = subtractSolidIfOverlapping(coreBlank, options.part, `${id}_core_part`);
+    if (coreSub.kind === 'empty') {
+      throw new Error(`[MOLD_BOOLEAN_FAILED] core blank "${id}_core_part" was completely consumed by part`);
+    }
+    coreAfterPart = coreSub.brep;
+
     cavityPocket = Math.max(0, cavityBlankVol - safeVolume(cavityAfterPart));
     corePocket = Math.max(0, coreBlankVol - safeVolume(coreAfterPart));
   }
@@ -1660,12 +1835,14 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       ? computeFaceSetBoundsInFrame(options.part, new Set(sliderUndercutFaceIds), sideFrame)
       : null;
 
+    const marginU = Math.min(1e-3, Math.max(0, (blockInSide.maxU - blockInSide.minU) * 0.05));
+    const marginV = Math.min(1e-3, Math.max(0, (blockInSide.maxV - blockInSide.minV) * 0.05));
     let scMinU: number, scMaxU: number, scMinV: number, scMaxV: number, scMinW: number, scMaxW: number;
     if (ucBounds && (ucBounds.maxU - ucBounds.minU) > 1e-3 && (ucBounds.maxV - ucBounds.minV) > 1e-3) {
-      scMinU = Math.max(blockInSide.minU + 1e-3, ucBounds.minU);
-      scMaxU = Math.min(blockInSide.maxU - 1e-3, ucBounds.maxU);
-      scMinV = Math.max(blockInSide.minV + 1e-3, ucBounds.minV);
-      scMaxV = Math.min(blockInSide.maxV - 1e-3, ucBounds.maxV);
+      scMinU = Math.max(blockInSide.minU + marginU, ucBounds.minU);
+      scMaxU = Math.min(blockInSide.maxU - marginU, ucBounds.maxU);
+      scMinV = Math.max(blockInSide.minV + marginV, ucBounds.minV);
+      scMaxV = Math.min(blockInSide.maxV - marginV, ucBounds.maxV);
       scMinW = ucBounds.minW;
       scMaxW = Math.max(ucBounds.maxW + minSliderSpan, blockInSide.maxW);
     } else {
@@ -1675,35 +1852,64 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       const midV = 0.5 * (sBounds.minV + sBounds.maxV);
       const halfU = spanU > 1e-3 ? 0.3 * spanU : 0.5 * minSliderSpan;
       const halfV = spanV > 1e-3 ? 0.3 * spanV : 0.5 * minSliderSpan;
-      scMinU = Math.max(blockInSide.minU + 1e-3, midU - halfU);
-      scMaxU = Math.min(blockInSide.maxU - 1e-3, midU + halfU);
-      scMinV = Math.max(blockInSide.minV + 1e-3, midV - halfV);
-      scMaxV = Math.min(blockInSide.maxV - 1e-3, midV + halfV);
+      scMinU = Math.max(blockInSide.minU + marginU, midU - halfU);
+      scMaxU = Math.min(blockInSide.maxU - marginU, midU + halfU);
+      scMinV = Math.max(blockInSide.minV + marginV, midV - halfV);
+      scMaxV = Math.min(blockInSide.maxV - marginV, midV + halfV);
       const land = Math.min(1.0, Math.max(0.25, padXY * 0.1));
       scMinW = sBounds.maxW + (blockInSide.maxW - sBounds.maxW > land + minSliderSpan ? land : 0);
       scMaxW = Math.min(sBounds.maxW + padXY, blockInSide.maxW);
       if (scMaxW - scMinW <= 1e-3) {
         scMinW = sBounds.maxW;
-        scMaxW = scMinW + minSliderSpan;
+        scMaxW = Math.min(blockInSide.maxW, scMinW + minSliderSpan);
       }
+    }
+
+    const minSliderExtent = 1e-4;
+    if (
+      !Number.isFinite(scMinU) || !Number.isFinite(scMaxU) || scMaxU - scMinU <= minSliderExtent
+      || !Number.isFinite(scMinV) || !Number.isFinite(scMaxV) || scMaxV - scMinV <= minSliderExtent
+      || !Number.isFinite(scMinW) || !Number.isFinite(scMaxW) || scMaxW - scMinW <= minSliderExtent
+    ) {
+      continue;
     }
 
     const scId = `${id}_side_core_${i}`;
-    let solid = buildBoxBrepInFrame(scId, sideFrame, scMinU, scMaxU, scMinV, scMaxV, scMinW, scMaxW);
+    let solid: Brep = buildBoxBrepInFrame(scId, sideFrame, scMinU, scMaxU, scMinV, scMaxV, scMinW, scMaxW);
 
+    // Clip strictly inside mold block, subtract actual part B-Rep, and remove overlap with earlier sliders
     if (partIsSolid) {
-      // Clip strictly inside mold block, subtract actual part B-Rep, and avoid overlapping earlier sliders
-      solid = intersectSolidWithBlock(solid, fullBlockSolid, `${scId}_clipped`);
-      solid = subtractSolidIfOverlapping(solid, options.part, `${scId}_trimmed`);
-      for (const prev of sideCoreSolids) {
-        solid = subtractSolidIfOverlapping(solid, prev.solid, `${scId}_disjoint`);
-      }
-      // Subtract this slider cleanly from cavity & core mold halves so interference is strictly 0
-      cavitySolid = subtractSolidIfOverlapping(cavitySolid, solid, `${id}_cavity_sc${i}`);
-      coreSolid = subtractSolidIfOverlapping(coreSolid, solid, `${id}_core_sc${i}`);
+      const clipped = intersectSolidWithBlock(solid, fullBlockSolid, `${scId}_clipped`);
+      if (!clipped) continue;
+      solid = clipped;
+
+      const trimmed = subtractSolidIfOverlapping(solid, options.part, `${scId}_trimmed`);
+      if (trimmed.kind === 'empty') continue;
+      solid = trimmed.brep;
     }
 
+    let subsumedByPrev = false;
+    for (const prev of sideCoreSolids) {
+      const disj = subtractSolidIfOverlapping(solid, prev.solid, `${scId}_disjoint`);
+      if (disj.kind === 'empty') {
+        subsumedByPrev = true;
+        break;
+      }
+      solid = disj.brep;
+    }
+    if (subsumedByPrev) continue;
+
     const volumeMM3 = safeVolume(solid);
+    if (volumeMM3 <= 1e-6) continue;
+
+    if (partIsSolid) {
+      // Subtract this slider cleanly from cavity & core mold halves so interference is strictly 0
+      const nextCav = subtractSolidIfOverlapping(cavitySolid, solid, `${id}_cavity_sc${i}`);
+      if (nextCav.kind !== 'empty') cavitySolid = nextCav.brep;
+      const nextCore = subtractSolidIfOverlapping(coreSolid, solid, `${id}_core_sc${i}`);
+      if (nextCore.kind !== 'empty') coreSolid = nextCore.brep;
+    }
+
     sideCoreSolids.push({
       id: scId,
       direction: sideFrame.e3,
