@@ -168,34 +168,19 @@ function pieceTriangles3D(
   return { verts3, tris, flip };
 }
 
-/** Triangulate a single subdivided piece in UV and return its triangles in 3D for exact cell volume/area/centroid. */
+/** Compute exact cell volume/area/centroid moments using the local-normal-aligned cached piece tri-mesh. */
 function pieceMeshMoments(piece: SubdividedPiece): { signedVol: number; area: number; volMoment: P3; min: P3; max: P3 } {
-  const { verts3, tris, flip } = pieceTriangles3D(piece, 12, 2);
-  let signedVol = 0, area = 0;
+  const mesh = getCachedPieceTriMesh(piece);
+  const { verts3, tris, area, min, max } = mesh;
+  let signedVol = 0;
   let vx = 0, vy = 0, vz = 0;
-  let normDot = 0;
-  const min: P3 = [Infinity, Infinity, Infinity];
-  const max: P3 = [-Infinity, -Infinity, -Infinity];
-  for (const p of verts3) {
-    min[0] = Math.min(min[0], p[0]); min[1] = Math.min(min[1], p[1]); min[2] = Math.min(min[2], p[2]);
-    max[0] = Math.max(max[0], p[0]); max[1] = Math.max(max[1], p[1]); max[2] = Math.max(max[2], p[2]);
-  }
   for (const [i0, i1, i2] of tris) {
     const a = verts3[i0], b = verts3[i1], c = verts3[i2];
-    const cr = cross(sub(b, a), sub(c, a));
-    area += 0.5 * len(cr);
-    normDot += dot(cr, piece.normal3);
-    const tet6 = dot(a, cross(b, c));
-    const signed = flip ? -tet6 / 6 : tet6 / 6;
+    const signed = dot(a, cross(b, c)) / 6;
     signedVol += signed;
     vx += signed * (a[0] + b[0] + c[0]) * 0.25;
     vy += signed * (a[1] + b[1] + c[1]) * 0.25;
     vz += signed * (a[2] + b[2] + c[2]) * 0.25;
-  }
-  // Ensure winding matches piece normal3 across the triangulated region.
-  if (tris.length > 0 && Math.abs(signedVol) > 0 && (flip ? -1 : 1) * normDot < 0) {
-    signedVol = -signedVol;
-    vx = -vx; vy = -vy; vz = -vz;
   }
   return { signedVol, area, volMoment: [vx, vy, vz], min, max };
 }
@@ -890,7 +875,23 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
   }
 
   const pieceMoments = pieces.map((p, pi) => (activePiece[pi] ? pieceMeshMoments(p) : null));
-  const rawCells: HalfFaceCell[] = [];
+  const volEps = Math.max(tol * tol * tol, 1e-6);
+
+  interface ClosedComponent {
+    readonly members: readonly number[];
+    readonly pieceSet: ReadonlySet<number>;
+    readonly vol: number;
+    readonly area: number;
+    readonly vx: number;
+    readonly vy: number;
+    readonly vz: number;
+    readonly bounds: { readonly min: P3; readonly max: P3 };
+    readonly meshes: readonly PieceTriMesh[];
+    readonly cavities: ClosedComponent[];
+  }
+
+  const negComps: ClosedComponent[] = [];
+  const posComps: ClosedComponent[] = [];
 
   for (const members of comps.values()) {
     // Reject degenerate self-connected baffle components where the same piece appears on BOTH +1 and -1 sides.
@@ -933,14 +934,74 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
       min[0] = Math.min(min[0], m.min[0]); min[1] = Math.min(min[1], m.min[1]); min[2] = Math.min(min[2], m.min[2]);
       max[0] = Math.max(max[0], m.max[0]); max[1] = Math.max(max[1], m.max[1]); max[2] = Math.max(max[2], m.max[2]);
     }
+    if (Math.abs(vol) <= volEps) continue;
+    const comp: ClosedComponent = {
+      members,
+      pieceSet: pieceUseSet,
+      vol,
+      area,
+      vx,
+      vy,
+      vz,
+      bounds: { min, max },
+      meshes: members.map(hf => getCachedPieceTriMesh(pieces[hf >> 1])).filter(m => m.tris.length > 0),
+      cavities: [],
+    };
     // Dihedral cycle pairs half-faces pointing INWARD into each bounded wedge;
-    // therefore bounded interior cells have `vol < 0` (whereas the unbounded exterior void shell has `vol > 0`).
-    // Flip each bounded cell's half-face sides so stored shells carry outward-pointing solid normals!
-    if (vol >= -Math.max(tol * tol * tol, 1e-6)) continue;
-    const cellVol = -vol;
-    const centroid: Point = [-vx / cellVol, -vy / cellVol, -vz / cellVol];
-    const cellBounds = { min, max };
-    const outwardHalfFaces = members.map(hf => hf ^ 1);
+    // therefore bounded interior cells have `vol < 0`, while outer void / nested cavity shells have `vol > 0`.
+    if (vol < -volEps) negComps.push(comp);
+    else posComps.push(comp);
+  }
+
+  // Attach finite closed `vol > 0` components strictly inside a `vol < 0` parent cell as inner cavity shells
+  // (selecting the smallest enclosing parent cell so multi-level nested hollow cells compose cleanly).
+  for (const pos of posComps) {
+    const probePi = pos.members[0] >> 1;
+    const probe = pieces[probePi].point3;
+    let bestParent: ClosedComponent | null = null;
+    let bestParentVol = Infinity;
+    for (const parent of negComps) {
+      const parentAbsVol = -parent.vol;
+      if (parentAbsVol <= pos.vol + volEps) continue;
+      if (parentAbsVol >= bestParentVol) continue;
+      if (parent.pieceSet.has(probePi)) continue;
+      if (
+        pos.bounds.min[0] < parent.bounds.min[0] - tol || pos.bounds.max[0] > parent.bounds.max[0] + tol ||
+        pos.bounds.min[1] < parent.bounds.min[1] - tol || pos.bounds.max[1] > parent.bounds.max[1] + tol ||
+        pos.bounds.min[2] < parent.bounds.min[2] - tol || pos.bounds.max[2] > parent.bounds.max[2] + tol
+      ) {
+        continue;
+      }
+      if (isPointInsideTriMeshes(probe, parent.meshes, parent.bounds, tol)) {
+        bestParent = parent;
+        bestParentVol = parentAbsVol;
+      }
+    }
+    if (bestParent) {
+      bestParent.cavities.push(pos);
+    }
+  }
+
+  const rawCells: HalfFaceCell[] = [];
+  for (const cell of negComps) {
+    // Flip each bounded cell's half-face sides (outer + cavities) so stored shells carry outward solid normals!
+    let cellVol = -cell.vol;
+    let outVx = -cell.vx;
+    let outVy = -cell.vy;
+    let outVz = -cell.vz;
+    let totalArea = cell.area;
+    const outwardHalfFaces: number[] = cell.members.map(hf => hf ^ 1);
+    for (const cav of cell.cavities) {
+      cellVol -= cav.vol;
+      outVx -= cav.vx;
+      outVy -= cav.vy;
+      outVz -= cav.vz;
+      totalArea += cav.area;
+      for (const hf of cav.members) outwardHalfFaces.push(hf ^ 1);
+    }
+    if (!(cellVol > volEps)) continue;
+    const centroid: Point = [outVx / cellVol, outVy / cellVol, outVz / cellVol];
+    const cellBounds = cell.bounds;
     const verifiedInteriorPoint = findVerifiedCellInteriorPoint(outwardHalfFaces, pieces, centroid, cellBounds, tol);
     if (!verifiedInteriorPoint) {
       throw new BoundaryFillError('GEOMETRY', `cannot prove a strictly interior point for enclosed boundary-fill cell (volume=${cellVol.toFixed(6)})`);
@@ -952,7 +1013,7 @@ function computeArrangement(inputs: readonly BoundaryFillInput[], options: Bound
     rawCells.push({
       halfFaces: outwardHalfFaces,
       volume: cellVol,
-      surfaceArea: area,
+      surfaceArea: totalArea,
       centroid,
       bounds: cellBounds,
       faceCount: outwardHalfFaces.length,
