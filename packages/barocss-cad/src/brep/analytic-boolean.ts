@@ -19,7 +19,7 @@
 // of the other solid, or inside / outside by ray parity, retried on a degenerate ray), kept by the
 // operation's rule, split at shared vertices and stitched into shells; negative shells are cavities.
 // Works in binary64 with the numeric policy's tolerance at the inputs' scale.
-import { revolutionOf, profileCrossings, onPatch, patchMargin, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
+import { revolutionOf, profileCrossings, patchMargin, patchMarginXYZ, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, mergeBreps, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
@@ -45,7 +45,7 @@ import { Bvh2, Bvh3, hashCell3, SpatialHash3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { maxAt, maxOf, minAt, minOf } from '../core/extent.js';
 import {
-  arcAt, normalOut, nurbsNormal, nurbsParam, paramAt, readFaceGeometry, surfaceOf, to2, to3, to3Extended, TWO_PI, wrap,
+  arcAt, normalOut, nurbsNormal, nurbsParam, paramAt, readFaceGeometry, surfaceOf, to2, to2XYZInto, to3, to3Extended, TWO_PI, wrap,
   type Curve3, type Cylinder, type FaceGeometry, type GFace, type Nurbs, type P3, type Plane, type Surf,
 } from './analytic-surface.js';
 
@@ -58,6 +58,13 @@ const AT_QUARTERS: readonly number[] = [0, 0.25, 0.5, 0.75, 1], AT_FIFTHS: reado
 const INNER_QUARTERS: readonly number[] = [0.25, 0.5, 0.75], INNER_3: readonly number[] = [0.2, 0.5, 0.8], INNER_TENTHS: readonly number[] = [0.1, 0.3, 0.5, 0.7, 0.9], NEAR_ENDS_3: readonly number[] = [0.1, 0.5, 0.9];
 const ZERO3: P3 = [0, 0, 0];
 const _rateD1 = new Float64Array(9);
+const _to2P3 = new Float64Array(3);
+const _volP: [number, number] = [0, 0], _volA: [number, number] = [0, 0], _volB: [number, number] = [0, 0];
+const VOL_GL8: readonly (readonly [number, number])[] = (() => {
+  const x = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363];
+  const w = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
+  return [...x.map((v, i) => [(1 - v) / 2, w[i] / 2] as const), ...x.map((v, i) => [(1 + v) / 2, w[i] / 2] as const)];
+})();
 
 function appendAll<T>(dst: T[], src: readonly T[]): void {
   for (let i = 0; i < src.length; i++) dst.push(src[i]);
@@ -90,22 +97,70 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
   // On a general surface every boundary is a curve in the domain; at a pole it takes the free
   // coordinate it arrives with (the pole is a whole side of the domain).
   if (s.kind === 'nurbs') {
-    const at3 = k.kind === 'param' ? k.at : k.kind === 'line' ? (x: number) => add(k.p, scale(sub(k.q, k.p), x)) : (x: number) => arcAt(k, x);
+    let at3: (x: number) => P3;
+    let d3: ((x: number, out: Float64Array) => void) | undefined;
+    if (k.kind === 'param') {
+      at3 = k.at;
+    } else if (k.kind === 'line') {
+      const px = k.p[0], py = k.p[1], pz = k.p[2];
+      const dx = k.q[0] - px, dy = k.q[1] - py, dz = k.q[2] - pz;
+      at3 = (x: number): P3 => [px + dx * x, py + dy * x, pz + dz * x];
+      d3 = (_x: number, out: Float64Array): void => { out[0] = dx; out[1] = dy; out[2] = dz; };
+    } else {
+      const cx = k.c[0], cy = k.c[1], cz = k.c[2], r = k.r;
+      const ux = k.u[0] * r, uy = k.u[1] * r, uz = k.u[2] * r;
+      const nx = k.n[0], ny = k.n[1], nz = k.n[2];
+      const vx = (ny * k.u[2] - nz * k.u[1]) * r, vy = (nz * k.u[0] - nx * k.u[2]) * r, vz = (nx * k.u[1] - ny * k.u[0]) * r;
+      at3 = (x: number): P3 => {
+        const c = Math.cos(x), si = Math.sin(x);
+        return [cx + ux * c + vx * si, cy + uy * c + vy * si, cz + uz * c + vz * si];
+      };
+      d3 = (x: number, out: Float64Array): void => {
+        const c = Math.cos(x), si = Math.sin(x);
+        out[0] = -ux * si + vx * c; out[1] = -uy * si + vy * c; out[2] = -uz * si + vz * c;
+      };
+    }
     const t0 = k.kind === 'param' ? k.t0 : 0, t1 = k.kind === 'param' ? k.t1 : k.kind === 'line' ? 1 : k.sweep, span = t1 - t0;
-    // Projections warm-start from this curve's last one (nearby: searches along a curve are local).
+    // Projections warm-start from the curve's interior midpoint (stays safely away from endpoint poles).
     const hint = { p: nurbsParam(s, at3((t0 + t1) / 2)) };
-    const g = (x: number): XY => {
-      const P = at3(x), q = s.poles.find(o => len(sub(P, o.point)) <= 1e-9 * (s.size + 1));
-      if (!q) return to2(f, P, hint);
-      // The limit along the curve: extrapolated from two points a little inside it.
-      const toward = Math.abs(x - t0) < Math.abs(x - t1) ? 1 : -1, n1 = to2(f, at3(x + toward * 1e-3 * span), hint), n2 = to2(f, at3(x + toward * 2e-3 * span), hint);
-      return q.along === 0 ? [2 * n1[0] - n2[0], q.at] : [q.at, 2 * n1[1] - n2[1]];
+    const poleTol = 1e-9 * (s.size + 1);
+    const poleTol2 = poleTol * poleTol;
+    const gAt = (x: number, P: P3): XY => {
+      if (s.poles.length) {
+        const px = P[0], py = P[1], pz = P[2];
+        for (let pi = 0; pi < s.poles.length; pi++) {
+          const o = s.poles[pi];
+          const dx = px - o.point[0], dy = py - o.point[1], dz = pz - o.point[2];
+          if (dx * dx + dy * dy + dz * dz <= poleTol2) {
+            // The limit along the curve: extrapolated from two points a little inside it.
+            const toward = Math.abs(x - t0) < Math.abs(x - t1) ? 1 : -1;
+            const n1 = to2(f, at3(x + toward * 1e-3 * span), hint), n2 = to2(f, at3(x + toward * 2e-3 * span), hint);
+            return o.along === 0 ? [2 * n1[0] - n2[0], o.at] : [o.at, 2 * n1[1] - n2[1]];
+          }
+        }
+      }
+      return to2(f, P, hint);
     };
+    const g = (x: number): XY => gAt(x, at3(x));
     // (The source curve's interior knots as fractions of the range: its pieces' joins, D150.)
     const breaks = k.kind === 'param' && k.src ? [...new Set(k.src.knots)].map(x => (x - t0) / (t1 - t0)).filter(u => u > 0 && u < 1) : [];
-    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, at3, t0, t1, breaks), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    return { kind: 'curve', f: s.exactDomainMap ? memo(g) : tabulated(s, g, gAt, at3, t0, t1, breaks, 128, hint, d3), t0, t1, src: at3, ...t, ...(k.kind !== 'param' || k.exact ? { exact: true } : {}), ...(k.kind === 'param' && k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
   }
-  if (k.kind === 'param') return { kind: 'curve', f: cached(x => to2(f, k.at(x))), t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+  if (k.kind === 'param') {
+    const at = k.at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array) => void };
+    if (at.into) {
+      const atInto = at.into;
+      const fn = ((x: number): XY => {
+        atInto(x, _to2P3);
+        const out: [number, number] = [0, 0];
+        to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out);
+        return out;
+      }) as CurveEval2 & { into?: (t: number, out: [number, number]) => void };
+      fn.into = (x, out) => { atInto(x, _to2P3); to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out); };
+      return { kind: 'curve', f: fn, t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+    }
+    return { kind: 'curve', f: cached(x => to2(f, k.at(x))), t0: k.t0, t1: k.t1, src: k.at, ...t, ...(k.src ? { srcCurve: k.src } : {}) } as CurveSegment2;
+  }
   if (k.kind === 'line') {
     const a = to2(f, k.p), b = to2(f, k.q);
     if (s.kind === 'cylinder' && Math.abs(a[0] - b[0]) > Math.max(tol, 1e-9 * s.r)) {
@@ -161,9 +216,9 @@ function arcNearPlane(k: Extract<Curve3, { kind: 'arc' }>, P: Plane, reach: numb
  * interpolated piece by piece; one sample's tangent averaged across such a knot put both intervals beside
  * it up to 4e-4 mm off (a bevel pair's toe edges, D150).
  */
-function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = []): CurveEval2 {
-  const exact = memo(g), N = 128, span = t1 - t0;
-  // Sample fractions: the uniform 128 with the breaks among them (a uniform one within 1e-9 of a break gives way).
+function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY, at3: (x: number) => P3, t0: number, t1: number, breaks: readonly number[] = [], N = 128, hint?: { p: XY }, d3?: (x: number, out: Float64Array) => void): CurveEval2 {
+  const exact = memo(g), span = t1 - t0;
+  // Sample fractions: the uniform 32 with the breaks among them (adaptive subdivision refines any steep span).
   const inner = breaks.filter(b => b > 1e-9 && b < 1 - 1e-9).sort((a, b) => a - b);
   const F: number[] = [], isBreak: boolean[] = [];
   for (let i = 0, k = 0; i <= N; i++) {
@@ -175,36 +230,42 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
   let table: { p: XY[]; data: Float64Array; Farr: Float64Array; uniform: boolean; exactMask: Uint8Array | null } | null | false = null, n = F.length - 1, lastA = 0;
   const build = () => {
     // (Beside a pole the map turns fast — much of a turn of u where a curve passes a ball's pole 0.02 mm off, between two
-    // of the 128 samples — and the Hermite pieces overshoot there, a loop in the domain. Samples are added where the curve
-    // passes nearer a pole than twice their spacing. L4 fuzz 20261024 #138, D250.)
+    // samples — and the Hermite pieces overshoot there, a loop in the domain. Samples are added where the curve passes
+    // nearer a pole than twice their spacing. L4 fuzz 20261024 #138, D250.)
     if (s.poles.length) { nearPoles(F, isBreak, s.poles, at3, t0, span, s.size); n = F.length - 1; }
     const p: XY[] = [], P3s: P3[] = [], dl: (XY | null)[] = [], dr: (XY | null)[] = [];
     const lo = Math.min(t0, t1), hi = Math.max(t0, t1);
-    const fit3dTol = 10 * linearToleranceMM(s.size);
+    const fit3dTol = 10 * linearToleranceMM(s.size), fit3dTol2 = fit3dTol * fit3dTol;
     const uMin = Math.min(s.U[0] * s.ku, s.U[1] * s.ku), uMax = Math.max(s.U[0] * s.ku, s.U[1] * s.ku);
     const vMin = Math.min(s.V[0] * s.kv, s.V[1] * s.kv), vMax = Math.max(s.V[0] * s.kv, s.V[1] * s.kv);
     const domainPad = 1e-12 * (s.size + 1);
     const inDomain = (ux: number, vx: number): boolean => ux >= uMin - domainPad && ux <= uMax + domainPad && vx >= vMin - domainPad && vx <= vMax + domainPad;
-    const poleReach = 1e-3 * (s.size + 1);
-    const eval3 = (ux: number, vx: number): P3 => s.ev(Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), Math.min(s.V[1], Math.max(s.V[0], vx / s.kv)));
-    /**
-     * The domain rate of the curve for its tangent dP at the domain point q (null where the Jacobian is singular). `toward`:
-     * the side of the domain the curve leaves q into, the surface's derivatives taken on that side (across a C0 knot line of
-     * the surface — a flank of two spans — the two sides' Jacobians differ).
-     */
-    const rate = (q: XY, dP: P3, toward?: XY): XY | null => {
+    const poleReach = 1e-3 * (s.size + 1), poleReach2 = poleReach * poleReach;
+    const samplePoleTol = 1e-6 * (s.size + 1), samplePoleTol2 = samplePoleTol * samplePoleTol;
+    const evInto = s.evInto;
+    const eval3Err2 = (ux: number, vx: number, pm: P3): number => {
+      const uu = Math.min(s.U[1], Math.max(s.U[0], ux / s.ku)), vv = Math.min(s.V[1], Math.max(s.V[0], vx / s.kv));
+      if (evInto) {
+        evInto(uu, vv, _abP0);
+        const dx = _abP0[0] - pm[0], dy = _abP0[1] - pm[1], dz = _abP0[2] - pm[2];
+        return dx * dx + dy * dy + dz * dz;
+      }
+      const q = s.ev(uu, vv);
+      const dx = q[0] - pm[0], dy = q[1] - pm[1], dz = q[2] - pm[2];
+      return dx * dx + dy * dy + dz * dz;
+    };
+    const rateXYZ = (q: XY, dPx: number, dPy: number, dPz: number, towardX?: number, towardY?: number): XY | null => {
       const u = Math.min(s.U[1], Math.max(s.U[0], q[0] / s.ku)), v = Math.min(s.V[1], Math.max(s.V[0], q[1] / s.kv));
       let su0: number, su1: number, su2: number, sv0: number, sv1: number, sv2: number;
-      if (!toward && s.d1Into && s.d1Into(u, v, _rateD1)) {
+      if (towardX === undefined && s.d1Into && s.d1Into(u, v, _rateD1)) {
         su0 = _rateD1[3]; su1 = _rateD1[4]; su2 = _rateD1[5];
         sv0 = _rateD1[6]; sv1 = _rateD1[7]; sv2 = _rateD1[8];
       } else {
         const hu = 1e-7 * (s.U[1] - s.U[0]), hv = 1e-7 * (s.V[1] - s.V[0]);
-        const su = toward && toward[0] * s.ku < 0 ? -1 : 1, sv = toward && toward[1] * s.kv < 0 ? -1 : 1;
+        const su = towardX !== undefined && towardX * s.ku < 0 ? -1 : 1, sv = towardY !== undefined && towardY * s.kv < 0 ? -1 : 1;
         const ua = u + su * hu <= s.U[1] && u + su * hu >= s.U[0] ? u + su * hu : u - su * hu;
         const va = v + sv * hv <= s.V[1] && v + sv * hv >= s.V[0] ? v + sv * hv : v - sv * hv;
         const invDu = 1 / (ua - u), invDv = 1 / (va - v);
-        const evInto = s.evInto;
         if (evInto) {
           evInto(ua, v, _abP1); evInto(u, v, _abP0); evInto(u, va, _abP2);
           su0 = (_abP1[0] - _abP0[0]) * invDu; su1 = (_abP1[1] - _abP0[1]) * invDu; su2 = (_abP1[2] - _abP0[2]) * invDu;
@@ -218,23 +279,45 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       const g11 = su0 * su0 + su1 * su1 + su2 * su2, g12 = su0 * sv0 + su1 * sv1 + su2 * sv2, g22 = sv0 * sv0 + sv1 * sv1 + sv2 * sv2;
       const det = g11 * g22 - g12 * g12;
       if (!(g11 > 0 && g22 > 0 && det > 1e-12 * g11 * g22)) return null;
-      const r1 = su0 * dP[0] + su1 * dP[1] + su2 * dP[2], r2 = sv0 * dP[0] + sv1 * dP[1] + sv2 * dP[2];
+      const r1 = su0 * dPx + su1 * dPy + su2 * dPz, r2 = sv0 * dPx + sv1 * dPy + sv2 * dPz;
       return [(r1 * g22 - r2 * g12) / det * s.ku, (g11 * r2 - g12 * r1) / det * s.kv];
     };
+    const poles = s.poles, hasPoles = poles.length > 0;
     const sampleInto = (frac: number, brk: boolean, idx: number): void => {
-      const x = t0 + span * frac, q = exact(x), P = at3(x);
+      const x = t0 + span * frac, P = at3(x), q = gAt(x, P);
       let l: XY | null = null, r: XY | null = null;
-      if (!s.poles.some(o => len(sub(P, o.point)) <= 1e-6 * (s.size + 1))) {
+      let atPole = false;
+      if (hasPoles) {
+        const px = P[0], py = P[1], pz = P[2];
+        for (let pi = 0; pi < poles.length; pi++) {
+          const op = poles[pi].point;
+          const dx = px - op[0], dy = py - op[1], dz = pz - op[2];
+          if (dx * dx + dy * dy + dz * dz <= samplePoleTol2) { atPole = true; break; }
+        }
+      }
+      if (!atPole) {
         const h = 1e-6 * span;
         if (brk) {
           const side = (sg: 1 | -1): XY | null => {
-            const a = at3(x + sg * h), b = at3(x + sg * 2 * h), qa = exact(x + sg * 2 * h);
-            return rate(q, scale(add(scale(P, -3), sub(scale(a, 4), b)), 1 / (2 * sg * h)), [qa[0] - q[0], qa[1] - q[1]]);
+            const a = at3(x + sg * h), b = at3(x + sg * 2 * h), qa = gAt(x + sg * 2 * h, b);
+            const inv = 1 / (2 * sg * h);
+            return rateXYZ(
+              q,
+              (-3 * P[0] + 4 * a[0] - b[0]) * inv,
+              (-3 * P[1] + 4 * a[1] - b[1]) * inv,
+              (-3 * P[2] + 4 * a[2] - b[2]) * inv,
+              qa[0] - q[0], qa[1] - q[1],
+            );
           };
           l = side(-1); r = side(1);
+        } else if (d3) {
+          d3(x, _to2P3);
+          const d = rateXYZ(q, _to2P3[0], _to2P3[1], _to2P3[2]);
+          l = d; r = d;
         } else {
           const xa = Math.max(lo, Math.min(hi, x - h)), xb = Math.max(lo, Math.min(hi, x + h));
-          const d = rate(q, scale(sub(at3(xb), at3(xa)), 1 / (xb - xa)));
+          const pa = at3(xa), pb = at3(xb), inv = 1 / (xb - xa);
+          const d = rateXYZ(q, (pb[0] - pa[0]) * inv, (pb[1] - pa[1]) * inv, (pb[2] - pa[2]) * inv);
           l = d; r = d;
         }
       }
@@ -245,13 +328,39 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
         p.splice(idx, 0, q); P3s.splice(idx, 0, P); dl.splice(idx, 0, l); dr.splice(idx, 0, r);
       }
     };
-    for (let i = 0; i <= n; i++) sampleInto(F[i], isBreak[i], i);
+    const invKu = 1 / s.ku, invKv = 1 / s.kv;
+    const uLo = s.U[0], uHi = s.U[1], vLo = s.V[0], vHi = s.V[1];
+    for (let i = 0; i <= n; i++) {
+      // Linearly extrapolate Newton seed from the two prior samples so Newton converges in 1–2 steps.
+      if (hint && i >= 2 && idxStepOk(F, i)) {
+        const q1 = p[i - 1], q0 = p[i - 2];
+        const ratio = (F[i] - F[i - 1]) / (F[i - 1] - F[i - 2]);
+        const pu = (q1[0] + (q1[0] - q0[0]) * ratio) * invKu;
+        const pv = (q1[1] + (q1[1] - q0[1]) * ratio) * invKv;
+        if (pu >= uLo && pu <= uHi && pv >= vLo && pv <= vHi) {
+          hint.p = [pu, pv];
+        }
+      }
+      sampleInto(F[i], isBreak[i], i);
+    }
+    const tolUConst = 1e-3 * (Math.abs(uMax - uMin) + 1);
+    const tolVConst = 1e-3 * (Math.abs(vMax - vMin) + 1);
     const intervalOvershoots = (p0: XY, r0: XY, p1: XY, l1: XY, H: number, P0: P3, P1: P3, xm: number): boolean => {
       if (!inDomain(p0[0], p0[1]) || !inDomain(p1[0], p1[1])) return false;
-      if (s.poles.length) {
-        const Pm = at3(xm);
-        for (const o of s.poles) {
-          if (len(sub(P0, o.point)) <= poleReach || len(sub(P1, o.point)) <= poleReach || len(sub(Pm, o.point)) <= poleReach) return false;
+      let pmCached: P3 | null = null;
+      if (hasPoles) {
+        for (let pi = 0; pi < poles.length; pi++) {
+          const op = poles[pi].point;
+          let dx = P0[0] - op[0], dy = P0[1] - op[1], dz = P0[2] - op[2];
+          if (dx * dx + dy * dy + dz * dz <= poleReach2) return false;
+          dx = P1[0] - op[0]; dy = P1[1] - op[1]; dz = P1[2] - op[2];
+          if (dx * dx + dy * dy + dz * dz <= poleReach2) return false;
+        }
+        pmCached = at3(xm);
+        for (let pi = 0; pi < poles.length; pi++) {
+          const op = poles[pi].point;
+          const dx = pmCached[0] - op[0], dy = pmCached[1] - op[1], dz = pmCached[2] - op[2];
+          if (dx * dx + dy * dy + dz * dz <= poleReach2) return false;
         }
       }
       const qm0 = 0.5 * (p0[0] + p1[0]) + 0.125 * (r0[0] - l1[0]) * H;
@@ -259,20 +368,30 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       if (!inDomain(qm0, qm1)) return true;
       if (!inDomain(p0[0] + r0[0] * H / 3, p0[1] + r0[1] * H / 3) || !inDomain(p1[0] - l1[0] * H / 3, p1[1] - l1[1] * H / 3)) return true;
       const dp0 = p1[0] - p0[0], dp1 = p1[1] - p0[1];
-      const tolU = 0.5 * Math.abs(dp0) + 1e-3 * (Math.abs(uMax - uMin) + 1);
-      const tolV = 0.5 * Math.abs(dp1) + 1e-3 * (Math.abs(vMax - vMin) + 1);
+      const tolU = 0.5 * Math.abs(dp0) + tolUConst;
+      const tolV = 0.5 * Math.abs(dp1) + tolVConst;
       const skewed = Math.abs(r0[0] * H - dp0) > tolU || Math.abs(l1[0] * H - dp0) > tolU
         || Math.abs(r0[1] * H - dp1) > tolV || Math.abs(l1[1] * H - dp1) > tolV;
-      return skewed && len(sub(eval3(qm0, qm1), at3(xm))) > fit3dTol;
+      if (!skewed) return false;
+      const pm = pmCached ?? at3(xm);
+      return eval3Err2(qm0, qm1, pm) > fit3dTol2;
     };
     // Adaptively subdivide non-pole interior intervals where steep inverse Jacobians cause Hermite overshoot or 3D error.
+    let hadNullRate = false;
+    for (let i = 0; i <= n; i++) if (!dl[i] || !dr[i]) { hadNullRate = true; break; }
+    let hitCap = false;
     for (let i = 0; i + 1 < F.length;) {
       const hFrac = F[i + 1] - F[i], H = hFrac * span, r0 = dr[i], l1 = dl[i + 1];
-      if (hFrac > 1 / 32768 && F.length < 2048 && r0 && l1) {
-        const fm = 0.5 * (F[i] + F[i + 1]);
-        if (intervalOvershoots(p[i], r0, p[i + 1], l1, H, P3s[i], P3s[i + 1], t0 + span * fm)) {
-          sampleInto(fm, false, i + 1);
-          continue;
+      if (r0 && l1) {
+        if (hFrac > 1 / 32768 && F.length < 2048) {
+          const fm = 0.5 * (F[i] + F[i + 1]);
+          if (intervalOvershoots(p[i], r0, p[i + 1], l1, H, P3s[i], P3s[i + 1], t0 + span * fm)) {
+            sampleInto(fm, false, i + 1);
+            if (!dl[i + 1] || !dr[i + 1]) hadNullRate = true;
+            continue;
+          }
+        } else {
+          hitCap = true;
         }
       }
       i++;
@@ -290,14 +409,19 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
       }
       return out;
     };
-    const L = fill(dl), R = fill(dr);
+    const L = hadNullRate ? fill(dl) : (dl as XY[]);
+    const R = hadNullRate ? fill(dr) : (dr as XY[]);
     if (!L || !R) return false;
+    // Only re-check intervals whose rates were filled via one-sided differences or where subdivision hit the cap.
     let exactMask: Uint8Array | null = null;
-    for (let i = 0; i < n; i++) {
-      const H = (F[i + 1] - F[i]) * span;
-      if (intervalOvershoots(p[i], R[i], p[i + 1], L[i + 1], H, P3s[i], P3s[i + 1], t0 + span * 0.5 * (F[i] + F[i + 1]))) {
-        exactMask ??= new Uint8Array(n);
-        exactMask[i] = 1;
+    if (hadNullRate || hitCap) {
+      for (let i = 0; i < n; i++) {
+        if (!hitCap && dr[i] && dl[i + 1]) continue;
+        const H = (F[i + 1] - F[i]) * span;
+        if (intervalOvershoots(p[i], R[i], p[i + 1], L[i + 1], H, P3s[i], P3s[i + 1], t0 + span * 0.5 * (F[i] + F[i + 1]))) {
+          exactMask ??= new Uint8Array(n);
+          exactMask[i] = 1;
+        }
       }
     }
     const data = new Float64Array((n + 1) * 6);
@@ -352,6 +476,11 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
   fn.into = evalInto;
   return fn;
 }
+/** Whether F[i - 2] < F[i - 1] < F[i] with a bounded step ratio safe for linear Newton warm-start. */
+function idxStepOk(F: readonly number[], i: number): boolean {
+  const prev = F[i - 1] - F[i - 2], cur = F[i] - F[i - 1];
+  return prev > 1e-12 && cur > 0 && cur <= 4 * prev;
+}
 /**
  * The sample fractions F (with `isBreak` alongside), each interval where the curve passes nearer a pole than twice its
  * length cut in up to 64, so the pieces there are a quarter of the way to the pole at most. Not where it reaches the pole
@@ -360,15 +489,40 @@ function tabulated(s: Nurbs, g: (x: number) => XY, at3: (x: number) => P3, t0: n
  */
 function nearPoles(F: number[], isBreak: boolean[], poles: readonly { point: P3 }[], at3: (x: number) => P3, t0: number, span: number, size: number): void {
   const out: number[] = [], brk: boolean[] = [];
+  const minPole = 1e-6 * (size + 1), minPole2 = minPole * minPole;
   let P0 = at3(t0 + span * F[0]);
+  let anySubdiv = false;
   for (let i = 0; i + 1 < F.length; i++) {
     out.push(F[i]); brk.push(isBreak[i]);
-    const P1 = at3(t0 + span * F[i + 1]), Pm = at3(t0 + span * (F[i] + F[i + 1]) / 2), seg = len(sub(P1, P0));
-    let d = Infinity;
-    for (const o of poles) d = Math.min(d, len(sub(P0, o.point)), len(sub(P1, o.point)), len(sub(Pm, o.point)));
-    if (d < 2 * seg && d > 1e-6 * (size + 1)) { const m = Math.min(64, Math.ceil(4 * seg / d)); for (let j = 1; j < m; j++) { out.push(F[i] + (F[i + 1] - F[i]) * j / m); brk.push(false); } }
+    const P1 = at3(t0 + span * F[i + 1]);
+    const sdx = P1[0] - P0[0], sdy = P1[1] - P0[1], sdz = P1[2] - P0[2];
+    const seg2 = sdx * sdx + sdy * sdy + sdz * sdz;
+    const thresh2 = 4 * seg2;
+    let d2 = Infinity;
+    for (let pi = 0; pi < poles.length; pi++) {
+      const op = poles[pi].point;
+      let dx = P0[0] - op[0], dy = P0[1] - op[1], dz = P0[2] - op[2];
+      let v = dx * dx + dy * dy + dz * dz; if (v < d2) d2 = v;
+      dx = P1[0] - op[0]; dy = P1[1] - op[1]; dz = P1[2] - op[2];
+      v = dx * dx + dy * dy + dz * dz; if (v < d2) d2 = v;
+    }
+    // Only evaluate midpoint if endpoints are within 3*seg of a pole (conservative triangle inequality bound).
+    if (d2 < 9 * seg2) {
+      const Pm = at3(t0 + span * (F[i] + F[i + 1]) * 0.5);
+      for (let pi = 0; pi < poles.length; pi++) {
+        const op = poles[pi].point;
+        const dx = Pm[0] - op[0], dy = Pm[1] - op[1], dz = Pm[2] - op[2];
+        const v = dx * dx + dy * dy + dz * dz; if (v < d2) d2 = v;
+      }
+    }
+    if (d2 < thresh2 && d2 > minPole2) {
+      const m = Math.min(64, Math.ceil(4 * Math.sqrt(seg2 / d2)));
+      for (let j = 1; j < m; j++) { out.push(F[i] + (F[i + 1] - F[i]) * j / m); brk.push(false); }
+      anySubdiv = true;
+    }
     P0 = P1;
   }
+  if (!anySubdiv) return;
   out.push(F[F.length - 1]); brk.push(isBreak[isBreak.length - 1]);
   F.length = 0; appendAll(F, out); isBreak.length = 0; appendAll(isBreak, brk);
 }
@@ -383,16 +537,25 @@ function memo(g: (x: number) => XY): (x: number) => XY {
 const CACHE_BITS = 18, cacheX = new Float64Array(1 << CACHE_BITS), cacheId = new Int32Array(1 << CACHE_BITS), cacheP: (XY | undefined)[] = new Array(1 << CACHE_BITS);
 const bitsF = new Float64Array(1), bitsU = new Uint32Array(bitsF.buffer);
 let cacheNext = 0;
-/** g remembered in the shared cache (g pure: a recomputation gives the same point). */
-function cached(g: (x: number) => XY): (x: number) => XY {
+/** g remembered in the shared cache (g pure: a recomputation gives the same point), with zero-alloc `.into`. */
+function cached(g: (x: number) => XY): CurveEval2 {
   const id = cacheNext = cacheNext === 0x7fffffff ? 1 : cacheNext + 1;
   const idMix = Math.imul(id, 0xc2b2ae35);
-  return x => {
+  const fn = ((x: number): XY => {
     bitsF[0] = x;
     const i = Math.imul(bitsU[0] ^ Math.imul(bitsU[1], 0x85ebca6b) ^ idMix, 0x9e3779b1) >>> (32 - CACHE_BITS);
     if (cacheId[i] === id && cacheX[i] === x) return cacheP[i]!;
     const r = g(x); cacheId[i] = id; cacheX[i] = x; cacheP[i] = r; return r;
+  }) as CurveEval2 & { into?: (t: number, out: [number, number]) => void };
+  fn.into = (x, out) => {
+    bitsF[0] = x;
+    const i = Math.imul(bitsU[0] ^ Math.imul(bitsU[1], 0x85ebca6b) ^ idMix, 0x9e3779b1) >>> (32 - CACHE_BITS);
+    let r: XY;
+    if (cacheId[i] === id && cacheX[i] === x) { r = cacheP[i]!; }
+    else { r = g(x); cacheId[i] = id; cacheX[i] = x; cacheP[i] = r; }
+    out[0] = r[0]; out[1] = r[1];
   };
+  return fn;
 }
 /** A 2D segment of a face's domain as a 3D curve. */
 function curve3Of(f: { surf: Surf }, g: CurveSegment2): Curve3 {
@@ -577,15 +740,6 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
       }
       return g2;
     };
-    const buildRegion = (): CurveRegion2 => {
-      let rings = ordered.map(lid => loops.get(lid)!.coedges.map(cid => { const c = coedges.get(cid)!; return map(edgeCurve3(c.edge, c.sense === 'forward'), c.edge); }));
-      // A loop through a pole jumps along that side of the domain: the side joins the two ends.
-      if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
-        const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
-        return Math.hypot(a[0] - b[0], a[1] - b[1]) > tol ? [seg, { kind: 'line' as const, a, b }] : [seg];
-      }));
-      return { outer: rings[0], holes: rings.slice(1) };
-    };
     let min: P3, max: P3;
     if (cacheHit) {
       min = cacheHit.min;
@@ -599,6 +753,15 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
       if (surf.kind === 'nurbs') for (const row of surfaceOfFace(face).controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
       frozenFaceCache.set(face, { tol, exactDomainMap, surf, ...(initRef === undefined ? {} : { initRef }), min, max });
     }
+    const buildRegion = (): CurveRegion2 => {
+      let rings = ordered.map(lid => loops.get(lid)!.coedges.map(cid => { const c = coedges.get(cid)!; return map(edgeCurve3(c.edge, c.sense === 'forward'), c.edge); }));
+      // A loop through a pole jumps along that side of the domain: the side joins the two ends.
+      if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
+        const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
+        return Math.hypot(a[0] - b[0], a[1] - b[1]) > tol ? [seg, { kind: 'line' as const, a, b }] : [seg];
+      }));
+      return { outer: rings[0], holes: rings.slice(1) };
+    };
     const nativeRulings = owners && (surf.kind === 'cylinder' || surf.kind === 'plane') && face.surface.kind === 'surface'
       ? ordered.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => {
         const use = coedges.get(cid)!, edge = edges.get(use.edge)!, twin = use.twin ? coedges.get(use.twin) : undefined;
@@ -617,19 +780,56 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
  * inside no interval of `found`: at each sample outside where the margin peaks among its neighbours (one, at an end), its
  * maximum between them (golden section) and, when that is inside, the two crossings (bisection).
  */
-function betweenSamples(margin: (t: number) => number, lo: number, hi: number, N: number, found: readonly [number, number][]): [number, number][] {
-  const out: [number, number][] = [], at = (i: number) => lo + (hi - lo) * i / N, m = Array.from({ length: N + 1 }, (_, i) => margin(at(i)));
+const _patchMargins = new Float64Array(257);
+function betweenSamples(margin: (t: number) => number, lo: number, hi: number, N: number, found: readonly [number, number][], precomputed?: Float64Array): [number, number][] {
+  const out: [number, number][] = [];
+  const step = (hi - lo) / N;
+  let m: Float64Array;
+  if (precomputed && precomputed.length >= N + 1) {
+    m = precomputed;
+  } else {
+    m = N <= 256 ? _patchMargins : new Float64Array(N + 1);
+    for (let i = 0; i <= N; i++) m[i] = margin(lo + step * i);
+  }
+  const stopTol = 1e-13 * Math.max(1, hi - lo);
+  const biTol = 1e-14 * Math.max(1, hi - lo);
   for (let i = 0; i <= N; i++) {
     // (At an end the bracket is the one chord beside it.)
-    const p = Math.max(0, i - 1), q = Math.min(N, i + 1);
-    if (!(m[i] < 0 && m[p] < 0 && m[q] < 0 && m[i] >= m[p] && m[i] >= m[q])) continue;
-    let a = at(p), b = at(q);
-    if (found.some(([x, y]) => x < b && y > a)) continue;
-    for (let k = 0; k < 80; k++) { const c = b - (b - a) * 0.6180339887, d = a + (b - a) * 0.6180339887; if (margin(c) > margin(d)) b = d; else a = c; }
-    const top = (a + b) / 2; if (!(margin(top) > 0)) continue;
-    let l0 = at(p), l1 = top, r0 = top, r1 = at(q);
-    for (let k = 0; k < 60; k++) { const x = (l0 + l1) / 2; if (margin(x) > 0) l1 = x; else l0 = x; const y = (r0 + r1) / 2; if (margin(y) > 0) r0 = y; else r1 = y; }
-    out.push([(l0 + l1) / 2, (r0 + r1) / 2]);
+    const p = i > 0 ? i - 1 : 0, q = i < N ? i + 1 : N;
+    const mi = m[i];
+    if (!(mi < 0 && m[p] < 0 && m[q] < 0 && mi >= m[p] && mi >= m[q])) continue;
+    let a = lo + step * p, b = lo + step * q;
+    let overlap = false;
+    for (let fi = 0; fi < found.length; fi++) { if (found[fi][0] < b && found[fi][1] > a) { overlap = true; break; } }
+    if (overlap) continue;
+    let c = b - (b - a) * 0.6180339887498949, d = a + (b - a) * 0.6180339887498949;
+    let mc = margin(c), md = margin(d);
+    let top = 0, topM = -1;
+    if (mc > 0) { top = c; topM = mc; }
+    else if (md > 0) { top = d; topM = md; }
+    else {
+      for (let k = 0; k < 64 && b - a > stopTol; k++) {
+        if (mc > md) {
+          b = d; d = c; md = mc;
+          c = b - (b - a) * 0.6180339887498949;
+          mc = margin(c);
+          if (mc > 0) { top = c; topM = mc; break; }
+        } else {
+          a = c; c = d; mc = md;
+          d = a + (b - a) * 0.6180339887498949;
+          md = margin(d);
+          if (md > 0) { top = d; topM = md; break; }
+        }
+      }
+      if (!(topM > 0)) { top = (a + b) * 0.5; topM = margin(top); }
+    }
+    if (!(topM > 0)) continue;
+    let l0 = lo + step * p, l1 = top, r0 = top, r1 = lo + step * q;
+    for (let k = 0; k < 60 && (l1 - l0 > biTol || r1 - r0 > biTol); k++) {
+      if (l1 - l0 > biTol) { const x = (l0 + l1) * 0.5; if (margin(x) > 0) l1 = x; else l0 = x; }
+      if (r1 - r0 > biTol) { const y = (r0 + r1) * 0.5; if (margin(y) > 0) r0 = y; else r1 = y; }
+    }
+    out.push([(l0 + l1) * 0.5, (r0 + r1) * 0.5]);
   }
   return out;
 }
@@ -648,7 +848,25 @@ function intervals(f: GFace, k: Probe, tol: number, strict = false): [number, nu
     // piece maps continuously.
     const ranges = seamRanges(f, at, k.lo, k.hi);
     // (On a general face the probe's domain map is tabulated like any curve's.)
-    const pieces = ranges.map(([a, b]) => f.surf.kind === 'nurbs' ? { ...(curve2(f, { kind: 'param', at, t0: a, t1: b }, tol) as Extract<CurveSegment2, { kind: 'curve' }>), t0: a, t1: b } : { kind: 'curve' as const, f: (x: number) => to2(f, at(x)), t0: a, t1: b });
+    const atWithInto = at as ((t: number) => P3) & { readonly into?: (t: number, out: Float64Array) => void };
+    const makeDomEval = (): CurveEval2 => {
+      if (atWithInto.into) {
+        const atInto = atWithInto.into;
+        const fn = ((x: number): XY => {
+          atInto(x, _to2P3);
+          const out: [number, number] = [0, 0];
+          to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out);
+          return out;
+        }) as CurveEval2 & { into?: (t: number, out: [number, number]) => void };
+        fn.into = (x, out) => { atInto(x, _to2P3); to2XYZInto(f, _to2P3[0], _to2P3[1], _to2P3[2], out); };
+        return fn;
+      }
+      const fn = ((x: number): XY => to2(f, at(x))) as CurveEval2 & { into?: (t: number, out: [number, number]) => void };
+      fn.into = (x, out) => { const p = at(x); to2XYZInto(f, p[0], p[1], p[2], out); };
+      return fn;
+    };
+    const domEval = f.surf.kind === 'nurbs' ? null : makeDomEval();
+    const pieces = ranges.map(([a, b]) => f.surf.kind === 'nurbs' ? { ...(curve2(f, { kind: 'param', at, t0: a, t1: b }, tol) as Extract<CurveSegment2, { kind: 'curve' }>), t0: a, t1: b } : { kind: 'curve' as const, f: domEval!, t0: a, t1: b });
     for (const [a, b] of ranges) params.push(a, b);
     const rings = regionRings(f.region);
     // (Against a plane face's straight edges a shallow graze inside a chord is looked for too, by bisection: RB K9, D187.
@@ -1189,26 +1407,56 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
     // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
     // jumps); the faces' own intervals are found within them.
-    const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
-      if (!revs.length) return [[lo, hi]];
-      const inside = (t: number) => revs.every(R => onPatch(R, at(t), 1e-12));
-      const N = 256, out: [number, number][] = []; let start: number | null = inside(lo) ? lo : null, prev = start !== null;
+    const patchIntervalsMargin = (marginOf: (t: number) => number, lo: number, hi: number): [number, number][] => {
+      const N = 256, out: [number, number][] = [];
+      const step = (hi - lo) / N;
+      const biTol = 1e-14 * Math.max(1, hi - lo);
+      const m0 = marginOf(lo);
+      _patchMargins[0] = m0;
+      let start: number | null = m0 >= -1e-12 ? lo : null, prev = start !== null;
       for (let i = 1; i <= N; i++) {
-        const t = lo + (hi - lo) * i / N, now = inside(t);
-        if (now !== prev) { let a = lo + (hi - lo) * (i - 1) / N, b = t; for (let k = 0; k < 60; k++) { const m = (a + b) / 2; if (inside(m) === prev) a = m; else b = m; } const x = (a + b) / 2; if (now) start = x; else { out.push([start!, x]); start = null; } }
+        const t = lo + step * i, mv = marginOf(t);
+        _patchMargins[i] = mv;
+        const now = mv >= -1e-12;
+        if (now !== prev) {
+          let a = lo + step * (i - 1), b = t;
+          for (let k = 0; k < 60 && b - a > biTol; k++) {
+            const mid = (a + b) * 0.5;
+            if ((marginOf(mid) >= -1e-12) === prev) a = mid; else b = mid;
+          }
+          const x = (a + b) * 0.5;
+          if (now) start = x; else { out.push([start!, x]); start = null; }
+        }
         prev = now;
       }
       if (start !== null) out.push([start, hi]);
       // (A curve that dips onto a patch between two samples — a plane's conic across a patch's corner, 0.035 mm of it, under
       // a 256th of the turn: L4 fuzz 2, D203 — is found where the patch's margin peaks between samples outside it.)
-      appendAll(out, betweenSamples(t => { let m = Infinity; for (const R of revs) m = Math.min(m, patchMargin(R, at(t))); return m; }, lo, hi, N, out));
+      appendAll(out, betweenSamples(marginOf, lo, hi, N, out, _patchMargins));
       out.sort((x, y) => x[0] - y[0]);
       return out.filter(([a, b]) => b - a > 1e-9 * Math.max(1, hi - lo));
     };
-    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
-      const revs = [A, B].map(S => S.kind === 'nurbs' ? S.rev : null).filter((x): x is Revolution => !!x && !!x.patch);
-      return patchIntervals(revs, at, lo, hi);
+    const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+      if (!revs.length) return [[lo, hi]];
+      if (revs.length === 1) {
+        const R0 = revs[0];
+        return patchIntervalsMargin(t => patchMargin(R0, at(t)), lo, hi);
+      }
+      return patchIntervalsMargin(t => {
+        const p = at(t);
+        let m = Infinity;
+        for (let ri = 0; ri < revs.length; ri++) { const v = patchMargin(revs[ri], p); if (v < m) m = v; }
+        return m;
+      }, lo, hi);
     };
+    const activePatchRevs = (): Revolution[] => {
+      const revs: Revolution[] = [];
+      if (A.kind === 'nurbs' && A.rev?.patch) revs.push(A.rev);
+      if (B.kind === 'nurbs' && B.rev?.patch) revs.push(B.rev);
+      return revs;
+    };
+    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] =>
+      patchIntervals(activePatchRevs(), at, lo, hi);
     const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
       // Probe the cheaper face (plane before cylinder before nurbs) first; overlaps(ia, ib) is commutative.
       const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
@@ -1220,7 +1468,42 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     };
     const arcAround = (centre: P3, n: P3, e1: P3, r: number) => {
       if (r <= tol) return;
-      const e2 = cross(n, e1), at = (t: number) => add(centre, add(scale(e1, r * Math.cos(t)), scale(e2, r * Math.sin(t))));
+      // Tight 3D circle AABB early rejection against both faces before any interval/patch sampling.
+      const c0 = centre[0], c1 = centre[1], c2 = centre[2];
+      const n0 = n[0], n1 = n[1], n2 = n[2];
+      const ex = r * Math.sqrt(Math.max(0, 1 - n0 * n0));
+      const ey = r * Math.sqrt(Math.max(0, 1 - n1 * n1));
+      const ez = r * Math.sqrt(Math.max(0, 1 - n2 * n2));
+      if (c0 + ex < fa.min[0] - tol || c0 - ex > fa.max[0] + tol || c1 + ey < fa.min[1] - tol || c1 - ey > fa.max[1] + tol || c2 + ez < fa.min[2] - tol || c2 - ez > fa.max[2] + tol) return;
+      if (c0 + ex < fb.min[0] - tol || c0 - ex > fb.max[0] + tol || c1 + ey < fb.min[1] - tol || c1 - ey > fb.max[1] + tol || c2 + ez < fb.min[2] - tol || c2 - ez > fb.max[2] + tol) return;
+      const e2 = cross(n, e1);
+      const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
+      const at = ((t: number): P3 => {
+        const ct = r * Math.cos(t), st = r * Math.sin(t);
+        return [c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st];
+      }) as ((t: number) => P3) & { into?: (t: number, out: Float64Array) => void };
+      at.into = (t, out) => {
+        const ct = r * Math.cos(t), st = r * Math.sin(t);
+        out[0] = c0 + e1x * ct + e2x * st; out[1] = c1 + e1y * ct + e2y * st; out[2] = c2 + e1z * ct + e2z * st;
+      };
+      const revs = activePatchRevs();
+      const onCirclePatches = (lo: number, hi: number): [number, number][] => {
+        if (!revs.length) return [[lo, hi]];
+        if (revs.length === 1) {
+          const R0 = revs[0];
+          return patchIntervalsMargin(t => {
+            const ct = r * Math.cos(t), st = r * Math.sin(t);
+            return patchMarginXYZ(R0, c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st);
+          }, lo, hi);
+        }
+        return patchIntervalsMargin(t => {
+          const ct = r * Math.cos(t), st = r * Math.sin(t);
+          const px = c0 + e1x * ct + e2x * st, py = c1 + e1y * ct + e2y * st, pz = c2 + e1z * ct + e2z * st;
+          let m = Infinity;
+          for (let ri = 0; ri < revs.length; ri++) { const v = patchMarginXYZ(revs[ri], px, py, pz); if (v < m) m = v; }
+          return m;
+        }, lo, hi);
+      };
       // When one face is a plane containing the circle (or a coaxial cylinder), probe it once with exact
       // circle/line segments and restrict the other face's probe to only the overlapping parameter ranges.
       const isAnalyticCircleHost = (S: Surf) =>
@@ -1232,14 +1515,20 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         const ip = intervals(fastFace, { kind: 'circle', c: centre, n, e1, r, lo: 0 }, tol, true);
         if (!ip.length) return;
         for (const [p0, p1] of ip) {
-          for (const [l, h] of onPatches(at, p0, p1)) {
+          for (const [l, h] of onCirclePatches(p0, p1)) {
             for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
               if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
           }
         }
         return;
       }
-      piece(at, 0, TWO_PI, (a, b) => ({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a }));
+      const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
+      const first = swap ? fb : fa, second = swap ? fa : fb;
+      for (const [l, h] of onCirclePatches(0, TWO_PI)) {
+        const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
+        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true)))
+          if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
+      }
     };
     const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
     // A face's own edges lying on the other surface are cuts of the other (as the general path has it).
@@ -1511,9 +1800,31 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         // Equal radii, axes meeting at O (two fillets meeting in a mitre): the points equally far from both
         // axes lie on the planes through O normal to a₁ − a₂ and a₁ + a₂ — two ellipses, on either cylinder.
         const d = sub(B.c, A.c), k = dot(A.a, B.a), sa = (dot(d, A.a) - k * dot(d, B.a)) / (1 - k * k), O = add(A.c, scale(A.a, sa));
+        const ac0 = A.c[0], ac1 = A.c[1], ac2 = A.c[2];
+        const ae1x = A.e1[0], ae1y = A.e1[1], ae1z = A.e1[2];
+        const ae2x = A.e2[0], ae2y = A.e2[1], ae2z = A.e2[2];
+        const aax = A.a[0], aay = A.a[1], aaz = A.a[2], ar = A.r;
         for (const n of [unit(sub(A.a, B.a)), unit(add(A.a, B.a))]) {
-          const along = dot(n, A.a), dP = dot(n, O);
-          paramCuts(th => { const base = add(A.c, scale(add(scale(A.e1, Math.cos(th)), scale(A.e2, Math.sin(th))), A.r)); return add(base, scale(A.a, (dP - dot(n, base)) / along)); }, A.ref - Math.PI, A.ref + Math.PI);
+          const nx = n[0], ny = n[1], nz = n[2];
+          const invAlong = 1 / (nx * aax + ny * aay + nz * aaz);
+          const nDotC = (nx * O[0] + ny * O[1] + nz * O[2]) - (nx * ac0 + ny * ac1 + nz * ac2);
+          const nDotE1 = (nx * ae1x + ny * ae1y + nz * ae1z) * ar;
+          const nDotE2 = (nx * ae2x + ny * ae2y + nz * ae2z) * ar;
+          const ellipseAt = ((th: number): P3 => {
+            const ct = Math.cos(th), st = Math.sin(th);
+            const h = (nDotC - nDotE1 * ct - nDotE2 * st) * invAlong;
+            const rc = ar * ct, rs = ar * st;
+            return [ac0 + ae1x * rc + ae2x * rs + aax * h, ac1 + ae1y * rc + ae2y * rs + aay * h, ac2 + ae1z * rc + ae2z * rs + aaz * h];
+          }) as ((th: number) => P3) & { into?: (th: number, out: Float64Array) => void };
+          ellipseAt.into = (th, out) => {
+            const ct = Math.cos(th), st = Math.sin(th);
+            const h = (nDotC - nDotE1 * ct - nDotE2 * st) * invAlong;
+            const rc = ar * ct, rs = ar * st;
+            out[0] = ac0 + ae1x * rc + ae2x * rs + aax * h;
+            out[1] = ac1 + ae1y * rc + ae2y * rs + aay * h;
+            out[2] = ac2 + ae1z * rc + ae2z * rs + aaz * h;
+          };
+          paramCuts(ellipseAt, A.ref - Math.PI, A.ref + Math.PI);
         }
         return;
       }
@@ -4124,6 +4435,20 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         else if (Math.abs(du) >= 1e-3 * s.r) acc += (dv / du) * (G(g.b[0]) - G(g.a[0]));
         else {
           for (let qi = 0; qi < 3; qi++) acc += F(g.a[0] + du * GL3_U[qi]) * dv * GL3_W[qi];
+        }
+      } else if (g.kind === 'curve' && g.f.into) {
+        // Fast 4-piece × 8-point Gauss divergence integral for shell sign/volume (exact to <1e-12 on smooth curves).
+        const fInto = g.f.into, gt0 = g.t0, gdt = g.t1 - gt0;
+        const piecesN = 4, h = 1e-6;
+        for (let k = 0; k < piecesN; k++) {
+          for (let gi = 0; gi < VOL_GL8.length; gi++) {
+            const u = (k + VOL_GL8[gi][0]) / piecesN;
+            const ua = u > h ? u - h : 0, ub = u + h < 1 ? u + h : 1;
+            fInto(gt0 + gdt * u, _volP);
+            fInto(gt0 + gdt * ua, _volA);
+            fInto(gt0 + gdt * ub, _volB);
+            acc += F(_volP[0]) * ((_volB[1] - _volA[1]) / (ub - ua)) * VOL_GL8[gi][1] / piecesN;
+          }
         }
       } else {
         acc += segIntegral(g, (x, dx) => F(x[0]) * dx[1]);

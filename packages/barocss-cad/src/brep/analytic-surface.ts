@@ -52,7 +52,13 @@ export type Curve3 = { kind: 'line'; p: P3; q: P3 } | { kind: 'arc'; c: P3; n: P
   /** A smooth curve on the parameter range t0 → t1 (either order). */
   | { kind: 'param'; at: (t: number) => P3; t0: number; t1: number; /** `at` is an exact curve (a line or arc's map onto a general face), not a fit. */ exact?: boolean; /** `at` is this input edge's curve (t its own parameter): its pieces stay it, exactly (D90). */ src?: Curve };
 export const paramAt = (k: Extract<Curve3, { kind: 'param' }>, u: number) => k.at(k.t0 + (k.t1 - k.t0) * u);
-export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => add(k.c, add(scale(k.u, k.r * Math.cos(phi)), scale(cross(k.n, k.u), k.r * Math.sin(phi))));
+export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => {
+  const r = k.r, cp = r * Math.cos(phi), sp = r * Math.sin(phi);
+  const ux = k.u[0], uy = k.u[1], uz = k.u[2];
+  const nx = k.n[0], ny = k.n[1], nz = k.n[2];
+  const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+  return [k.c[0] + ux * cp + vx * sp, k.c[1] + uy * cp + vy * sp, k.c[2] + uz * cp + vz * sp];
+};
 
 const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 = new Float64Array(3), _paramP2 = new Float64Array(3);
 const _normD1 = new Float64Array(9), _normP0 = new Float64Array(3), _normP1 = new Float64Array(3), _normP2 = new Float64Array(3);
@@ -332,7 +338,30 @@ export function canonicalFrame(axis: P3): { a: P3; e1: P3; e2: P3 } {
   e1 = unit(e1); return { a, e1, e2: cross(a, e1) };
 }
 /** x in [−π, π). */
-export const wrap = (x: number) => ((x + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
+export const wrap = (x: number): number => {
+  if (x >= -Math.PI && x < Math.PI) return x;
+  if (x >= Math.PI && x < 3 * Math.PI) return x - TWO_PI;
+  if (x < -Math.PI && x >= -3 * Math.PI) return x + TWO_PI;
+  return ((x + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
+};
+export function to2XYZInto(f: { surf: Surf }, x0: number, x1: number, x2: number, out: [number, number]): void {
+  const s = f.surf;
+  if (s.kind === 'plane') {
+    const dx = x0 - s.o[0], dy = x1 - s.o[1], dz = x2 - s.o[2];
+    out[0] = dx * s.e1[0] + dy * s.e1[1] + dz * s.e1[2];
+    out[1] = dx * s.e2[0] + dy * s.e2[1] + dz * s.e2[2];
+    return;
+  }
+  if (s.kind === 'cylinder') {
+    const dx = x0 - s.c[0], dy = x1 - s.c[1], dz = x2 - s.c[2];
+    const th = Math.atan2(dx * s.e2[0] + dy * s.e2[1] + dz * s.e2[2], dx * s.e1[0] + dy * s.e1[1] + dz * s.e1[2]);
+    out[0] = s.s * s.r * (s.ref + wrap(th - s.ref));
+    out[1] = dx * s.a[0] + dy * s.a[1] + dz * s.a[2];
+    return;
+  }
+  const p = nurbsParam(s, [x0, x1, x2]);
+  out[0] = p[0] * s.ku; out[1] = p[1] * s.kv;
+}
 export function to2(f: { surf: Surf }, x: P3, hint?: { p: XY }): XY {
   const s = f.surf;
   if (s.kind === 'plane') {

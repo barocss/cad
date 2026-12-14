@@ -15,7 +15,7 @@ import {
 } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
+import { brepSignedVolumeFast } from '../brep/solid-mass.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
@@ -169,8 +169,8 @@ function rolloverBodyScaleMM(body: Brep): number {
 
 function rolloverSafeVolume(body: Brep): number {
   try {
-    const props = brepMassProperties(body, 1);
-    return Number.isFinite(props.volume) ? props.volume : 0;
+    const vol = brepSignedVolumeFast(body);
+    return Number.isFinite(vol) ? vol : 0;
   } catch {
     return 0;
   }

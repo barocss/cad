@@ -14,7 +14,7 @@ import {
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
+import { brepSignedVolumeFast } from '../brep/solid-mass.js';
 import { filletEdgesResilient, healPostBooleanFilletChains } from '../blend/rollover-fillet.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -526,8 +526,8 @@ function trySoftCarveEdgeSet(
       allowFaceConsumption: true,
       allowChainedWaves: true,
     });
-    const chk = checkBrep(res.brep, { strict: true });
-    const nextVol = chk.valid && res.brep.bodies.length >= 1 ? brepMassProperties(res.brep, 1).volume : origVol;
+    const chk = res.check;
+    const nextVol = chk.valid && res.brep.bodies.length >= 1 ? brepSignedVolumeFast(res.brep) : origVol;
     if (chk.valid && res.brep.bodies.length >= 1 && (res.brep.faces.length > origFaces || nextVol < origVol - 1e-6)) {
       return {
         brep: res.brep,
@@ -612,7 +612,7 @@ function trySoftCarveEdgeSet(
     }
   }
 
-  const finalVol = brepMassProperties(cur, 1).volume;
+  const finalVol = brepSignedVolumeFast(cur);
   const changed = appliedEdgeCount > 0 && (cur.faces.length > origFaces || finalVol < origVol - 1e-6);
   if (changed) {
     if (skippedChains > 0) {
@@ -660,7 +660,7 @@ function trySoftCarveFillet(
       },
     };
   }
-  const origVol = brepMassProperties(brep, 1).volume;
+  const origVol = brepSignedVolumeFast(brep);
   const origFaces = brep.faces.length;
   const first = trySoftCarveEdgeSet(brep, primary, radius, opId, origVol, origFaces);
   if (first.report.applied || primary === allNamedEdges || allNamedEdges.length <= primary.length) {
@@ -861,8 +861,8 @@ export function carveSolidFromViews(
       },
     );
   }
-  const mass = brepMassProperties(carved, 1);
-  if (!(Number.isFinite(mass.volume) && mass.volume > 0)) {
+  const vol = brepSignedVolumeFast(carved);
+  if (!(Number.isFinite(vol) && vol > 0)) {
     throw new BrepError('GEOMETRY', 'carveSolidFromViews: carved solid has non-positive volume', undefined, undefined, {
       diagnosticCode: 'SILHOUETTE_EMPTY_INTERSECTION',
       entityIds: alignedViews.map(v => v.id),
@@ -873,7 +873,7 @@ export function carveSolidFromViews(
   return {
     brep: carved,
     viewCount: alignedViews.length,
-    volume: mass.volume,
+    volume: vol,
     bounds,
     check,
     alignedCenters: autoAlign,

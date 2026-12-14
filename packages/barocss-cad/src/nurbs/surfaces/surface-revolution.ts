@@ -15,18 +15,46 @@ export interface Revolution {
 const TAU = 2 * Math.PI, wrap = (x: number) => ((x % TAU) + TAU) % TAU;
 /** A point's place on a surface of revolution: its angle about the axis and its profile coordinate. */
 export function revolutionCoords(R: Revolution, x: Point): [number, number] {
-  const d = sub(x, R.c), h = dot(d, R.a), rho = len(sub(d, scale(R.a, h))), th = Math.atan2(dot(d, R.e2), dot(d, R.e1)), pr = R.profile;
-  if (pr.kind === 'line') { const dx = pr.q[0] - pr.p[0], dy = pr.q[1] - pr.p[1]; return [th, ((rho - pr.p[0]) * dx + (h - pr.p[1]) * dy) / (dx * dx + dy * dy)]; }
+  const dx = x[0] - R.c[0], dy = x[1] - R.c[1], dz = x[2] - R.c[2];
+  const ax = R.a[0], ay = R.a[1], az = R.a[2];
+  const h = dx * ax + dy * ay + dz * az;
+  const rx = dx - ax * h, ry = dy - ay * h, rz = dz - az * h;
+  const rho = Math.hypot(rx, ry, rz);
+  const th = Math.atan2(dx * R.e2[0] + dy * R.e2[1] + dz * R.e2[2], dx * R.e1[0] + dy * R.e1[1] + dz * R.e1[2]);
+  const pr = R.profile;
+  if (pr.kind === 'line') {
+    const px = pr.q[0] - pr.p[0], py = pr.q[1] - pr.p[1];
+    return [th, ((rho - pr.p[0]) * px + (h - pr.p[1]) * py) / (px * px + py * py)];
+  }
   return [th, Math.atan2(h - pr.c[1], rho - pr.c[0])];
+}
+/** Zero-allocation patch margin at world coordinates (x, y, z). */
+export function patchMarginXYZ(R: Revolution, x0: number, x1: number, x2: number): number {
+  const P = R.patch;
+  if (!P) return Infinity;
+  const dx = x0 - R.c[0], dy = x1 - R.c[1], dz = x2 - R.c[2];
+  const ax = R.a[0], ay = R.a[1], az = R.a[2];
+  const h = dx * ax + dy * ay + dz * az;
+  const rx = dx - ax * h, ry = dy - ay * h, rz = dz - az * h;
+  const rho = Math.hypot(rx, ry, rz);
+  const th = Math.atan2(dx * R.e2[0] + dy * R.e2[1] + dz * R.e2[2], dx * R.e1[0] + dy * R.e1[1] + dz * R.e1[2]);
+  const a = wrap(th - P.th0);
+  const angle = a <= P.span ? Math.min(a, P.span - a) : -Math.min(a - P.span, TAU - a);
+  const pr = R.profile;
+  if (pr.kind === 'line') {
+    const px = pr.q[0] - pr.p[0], py = pr.q[1] - pr.p[1];
+    const s = ((rho - pr.p[0]) * px + (h - pr.p[1]) * py) / (px * px + py * py);
+    return Math.min(angle, Math.min(s - P.s0, P.s1 - s));
+  }
+  const s = Math.atan2(h - pr.c[1], rho - pr.c[0]);
+  const lo = P.s0 < P.s1 ? P.s0 : P.s1, hi = P.s0 < P.s1 ? P.s1 : P.s0, w = wrap(s - lo);
+  const span = hi - lo;
+  return Math.min(angle, w <= span ? Math.min(w, span - w) : -Math.min(w - span, TAU - w));
 }
 /** Whether a point's coordinates lie on the patch (with a margin in angle and profile). */
 export function onPatch(R: Revolution, x: Point, margin = 1e-9): boolean {
   if (!R.patch) return true;
-  const [th, s] = revolutionCoords(R, x), P = R.patch;
-  if (wrap(th - P.th0 + margin) > P.span + 2 * margin) return false;
-  if (R.profile.kind === 'line') return s >= P.s0 - margin && s <= P.s1 + margin;
-  const lo = Math.min(P.s0, P.s1), hi = Math.max(P.s0, P.s1);
-  return wrap(s - lo + margin) <= hi - lo + 2 * margin;
+  return patchMarginXYZ(R, x[0], x[1], x[2]) >= -margin;
 }
 
 /**
@@ -34,12 +62,7 @@ export function onPatch(R: Revolution, x: Point, margin = 1e-9): boolean {
  * ends and its profile coordinate's (each in its own units; the sign is what counts, and it is continuous across them).
  */
 export function patchMargin(R: Revolution, x: Point): number {
-  if (!R.patch) return Infinity;
-  const [th, s] = revolutionCoords(R, x), P = R.patch, a = wrap(th - P.th0);
-  const angle = a <= P.span ? Math.min(a, P.span - a) : -Math.min(a - P.span, TAU - a);
-  if (R.profile.kind === 'line') return Math.min(angle, Math.min(s - P.s0, P.s1 - s));
-  const lo = Math.min(P.s0, P.s1), hi = Math.max(P.s0, P.s1), w = wrap(s - lo);
-  return Math.min(angle, w <= hi - lo ? Math.min(w, hi - lo - w) : -Math.min(w - (hi - lo), TAU - w));
+  return patchMarginXYZ(R, x[0], x[1], x[2]);
 }
 
 export function revolutionOf(S: Surface, size: number): Revolution | null {
