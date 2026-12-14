@@ -10,6 +10,7 @@ import {
   evaluateOrientationBarrier,
   extractOrientationBarriers,
   interpolateHomotopyValue,
+  isSoftCornerBarrier,
   planDimensionHomotopy,
   signedCross2,
   type GcsInversionReport2,
@@ -846,8 +847,10 @@ function hasOrientationFlip(
   barriers: readonly GcsOrientationBarrier2[],
   curSigns: readonly number[],
   getCandXY: (id: string) => readonly [number, number],
+  includeSoftCorners = true,
 ): boolean {
   for (let i = 0; i < barriers.length; i++) {
+    if (!includeSoftCorners && isSoftCornerBarrier(barriers[i])) continue;
     if (curSigns[i] <= 0) continue;
     const nextVal = evaluateOrientationBarrier(barriers[i], getCandXY).signedValue;
     if (nextVal <= 0) return true;
@@ -1100,7 +1103,26 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     }
 
     const barrierWeight = 16;
-    const solvePass = (activeConstraints: readonly EffectiveConstraint[], passMaxIter: number) => {
+    const homotopyScaleRatioAt = (t: number): number => {
+      if (homotopy.entries.length === 0) return 1;
+      let minRatio = 1;
+      for (const e of homotopy.entries) {
+        const curVal = interpolateHomotopyValue(e, t);
+        if (e.initialValue > 1e-6) {
+          const r = curVal / e.initialValue;
+          if (r < minRatio) minRatio = r;
+        }
+      }
+      return Math.max(1e-6, minRatio);
+    };
+
+    const solvePass = (
+      activeConstraints: readonly EffectiveConstraint[],
+      passMaxIter: number,
+      passBarrierWeight = barrierWeight,
+      passScaleRatio = 1,
+      includeSoftCorners = true,
+    ) => {
       const evalComp = (vec: Float64Array) => {
         const rows = evalConstraints(activeConstraints, layout, vec);
         let hardObj = 0, maxR = 0;
@@ -1124,7 +1146,8 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
             const b = compBarriers[bi];
             const ev = evaluateOrientationBarrier(b, getXY);
             barrierSigns.push(ev.signedValue);
-            const pen = evaluateBarrierPenaltyRow(b, ev, barrierWeight);
+            const effWeight = !includeSoftCorners && isSoftCornerBarrier(b) ? 0 : passBarrierWeight;
+            const pen = evaluateBarrierPenaltyRow(b, ev, effWeight, passScaleRatio);
             if (pen) {
               barrierObj += pen.residual * pen.residual;
               const bTerms: [number, number][] = [];
@@ -1202,7 +1225,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
             // Keep circle and arc radii strictly positive.
             for (const [, ir] of layout.circR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
             for (const [, ir] of layout.arcR) if (cand[ir] < 1e-4) cand[ir] = 1e-4;
-            if (compBarriers.length > 0 && hasOrientationFlip(compBarriers, cur.barrierSigns, makeGetXY(cand))) {
+            if (compBarriers.length > 0 && hasOrientationFlip(compBarriers, cur.barrierSigns, makeGetXY(cand), includeSoftCorners)) {
               preventedFlips++;
               alpha *= 0.5;
               continue;
@@ -1225,24 +1248,43 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       return cur;
     };
 
+    const finalScaleRatio = homotopyScaleRatioAt(1);
+    const presolvedBarriersPositive = presolvedCleanly && compBarriers.every(
+      b => evaluateOrientationBarrier(b, makeGetXY(x)).signedValue > 0,
+    );
+
     let cur;
-    if (presolvedCleanly) {
-      cur = solvePass(comp.constraints, maxIter);
+    if (presolvedBarriersPositive) {
+      // Exact constructive solution satisfies all constraints and preserves every barrier sign: zero barrier bias.
+      cur = undefined;
+    } else if (presolvedCleanly) {
+      cur = solvePass(comp.constraints, maxIter, barrierWeight, finalScaleRatio, true);
     } else if (homotopy.steps > 1) {
       const stepIter = Math.max(25, Math.ceil(maxIter / 2));
       for (let s = 1; s <= homotopy.steps; s++) {
         const t = s / homotopy.steps;
         const stepConstraints = applyHomotopyConstraints(comp.constraints, homotopyMap, t);
-        cur = solvePass(stepConstraints, s === homotopy.steps ? maxIter : stepIter);
+        const stepScale = homotopyScaleRatioAt(t);
+        cur = solvePass(stepConstraints, s === homotopy.steps ? maxIter : stepIter, barrierWeight, stepScale, true);
       }
     } else {
-      cur = solvePass(comp.constraints, maxIter);
+      cur = solvePass(comp.constraints, maxIter, barrierWeight, finalScaleRatio, true);
+    }
+
+    // Zero-barrier final hard polish: remove any residual barrier penalty bias while preserving sign guards.
+    if (!presolvedBarriersPositive && compBarriers.length > 0 && compDrags.length === 0 && cur && (cur.maxR > tol || cur.barrierObj > 0)) {
+      cur = solvePass(comp.constraints, maxIter, 0, finalScaleRatio, true);
+      // If constraints genuinely require a concave<->convex corner transition inside a valid positive-area loop,
+      // allow soft loop-corner signs to cross while keeping hard barriers (loop-area, axis-order, half-plane, dist-tri, explicit) locked.
+      if (cur.maxR > tol && compBarriers.some(isSoftCornerBarrier)) {
+        cur = solvePass(comp.constraints, maxIter, 0, finalScaleRatio, false);
+      }
     }
 
     // Phase B (Hard projection polish): project back strictly onto hard constraints after soft drag.
     if (compDrags.length > 0 && comp.constraints.length > 0 && cur && cur.maxR > tol) {
       compDrags.length = 0;
-      solvePass(comp.constraints, 20);
+      solvePass(comp.constraints, 20, 0, finalScaleRatio, true);
     }
   }
 
@@ -1314,6 +1356,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     const violatedBarrierIds: string[] = [];
     let invertedLoopCount = 0;
     for (const b of barriers) {
+      if (isSoftCornerBarrier(b)) continue;
       const ev = evaluateOrientationBarrier(b, finalGetXY);
       if (ev.signedValue <= 0) {
         violatedBarrierIds.push(b.id);
