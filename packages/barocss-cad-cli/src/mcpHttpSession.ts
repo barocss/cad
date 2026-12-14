@@ -160,6 +160,12 @@ export function isLoopbackBindHost(host: string): boolean {
   return LOOPBACK_BIND_HOSTS.has(host.trim().toLowerCase());
 }
 
+function isValidPortString(rawPort: string): boolean {
+  if (!/^[1-9]\d{0,4}$/.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 /** Validates HTTP `Host` header strictly against loopback hosts (DNS rebinding guard). */
 export function isAllowedLoopbackHostHeader(hostHeader: string | undefined): boolean {
   if (!hostHeader || typeof hostHeader !== 'string') return false;
@@ -172,13 +178,13 @@ export function isAllowedLoopbackHostHeader(hostHeader: string | undefined): boo
     const hostPart = trimmed.slice(0, close + 1);
     const rest = trimmed.slice(close + 1);
     if (hostPart !== '[::1]') return false;
-    return rest === '' || /^:\d{1,5}$/.test(rest);
+    return rest === '' || (rest.startsWith(':') && isValidPortString(rest.slice(1)));
   }
   const colon = trimmed.indexOf(':');
   const hostPart = colon >= 0 ? trimmed.slice(0, colon) : trimmed;
-  const portPart = colon >= 0 ? trimmed.slice(colon + 1) : '';
   if (hostPart !== '127.0.0.1' && hostPart !== 'localhost') return false;
-  return portPart === '' || /^\d{1,5}$/.test(portPart);
+  if (colon < 0) return true;
+  return isValidPortString(trimmed.slice(colon + 1));
 }
 
 /** Validates optional HTTP `Origin` header strictly against loopback origins. */
@@ -285,6 +291,14 @@ function revisionMatches(
   return false;
 }
 
+function resolvePositiveFiniteOption(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`Warm MCP session option "${name}" must be a positive finite number (got ${String(value)}).`);
+  }
+  return value;
+}
+
 /**
  * Start a hardened loopback Streamable HTTP warm MCP session server.
  */
@@ -298,15 +312,22 @@ export async function startWarmMcpHttpSession(
     );
   }
   const port = options.port ?? 0;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new RangeError(`Warm MCP session option "port" must be an integer in 0..65535 (got ${String(port)}).`);
+  }
   const token = options.token && options.token.trim().length > 0
     ? options.token.trim()
     : randomBytes(32).toString('hex');
-  const idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? MAX_SESSIONS));
-  const maxFifoQueueDepth = Math.max(1, Math.floor(options.maxFifoQueueDepth ?? MAX_FIFO_QUEUE_DEPTH));
+  const idleTtlMs = resolvePositiveFiniteOption(options.idleTtlMs, DEFAULT_IDLE_TTL_MS, 'idleTtlMs');
+  const maxBodyBytes = Math.max(1, Math.floor(resolvePositiveFiniteOption(options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES, 'maxBodyBytes')));
+  const maxSessions = Math.max(1, Math.floor(resolvePositiveFiniteOption(options.maxSessions, MAX_SESSIONS, 'maxSessions')));
+  const maxFifoQueueDepth = Math.max(
+    1,
+    Math.floor(resolvePositiveFiniteOption(options.maxFifoQueueDepth, MAX_FIFO_QUEUE_DEPTH, 'maxFifoQueueDepth')),
+  );
   const descriptorPath = options.descriptorPath ? resolve(options.descriptorPath) : null;
 
+  const ownsDispatcher = !options.dispatcher;
   const dispatcher: McpDispatcher = options.dispatcher ?? await createMcpDispatcher(options);
   const rootSessionId = `ms_${randomBytes(8).toString('hex')}`;
   const startedAt = new Date().toISOString();
@@ -447,15 +468,66 @@ export async function startWarmMcpHttpSession(
           return;
         }
 
-        let rpc: JsonRpcRequest;
+        let parsedRpc: unknown;
         try {
-          rpc = JSON.parse(rawBody) as JsonRpcRequest;
+          parsedRpc = JSON.parse(rawBody);
         } catch {
           sendJsonResponse(res, 400, {
             jsonrpc: '2.0',
             id: null,
             error: { code: -32700, message: 'Parse error' },
           });
+          return;
+        }
+        if (
+          !parsedRpc
+          || typeof parsedRpc !== 'object'
+          || Array.isArray(parsedRpc)
+          || typeof (parsedRpc as { method?: unknown }).method !== 'string'
+        ) {
+          const rawId =
+            parsedRpc && typeof parsedRpc === 'object' && !Array.isArray(parsedRpc) && 'id' in parsedRpc
+              ? (parsedRpc as { id?: unknown }).id
+              : null;
+          sendJsonResponse(res, 400, {
+            jsonrpc: '2.0',
+            id: typeof rawId === 'string' || typeof rawId === 'number' ? rawId : null,
+            error: { code: -32600, message: 'Invalid Request' },
+          });
+          return;
+        }
+        const rpc = parsedRpc as JsonRpcRequest;
+
+        if (closed) {
+          sendJsonResponse(
+            res,
+            503,
+            {
+              ok: false,
+              refusal: {
+                code: 'SESSION_CLOSED',
+                message: 'Warm session server is shutting down.',
+              },
+            },
+            { 'Retry-After': '1' },
+          );
+          return;
+        }
+
+        // Enforce FIFO backpressure BEFORE registering any new session slot on `initialize` (#3847).
+        if (queueDepth >= maxFifoQueueDepth) {
+          sendJsonResponse(
+            res,
+            503,
+            {
+              ok: false,
+              refusal: {
+                code: 'FIFO_QUEUE_OVERLOADED',
+                message: `Warm session FIFO queue depth limit reached (${queueDepth}/${maxFifoQueueDepth}). Retry shortly.`,
+              },
+            },
+            { 'Retry-After': '1' },
+          );
           return;
         }
 
@@ -506,22 +578,6 @@ export async function startWarmMcpHttpSession(
         } else {
           activeSessionId = rootSessionId;
           sessions.get(rootSessionId)!.lastAccessAt = Date.now();
-        }
-
-        if (queueDepth >= maxFifoQueueDepth) {
-          sendJsonResponse(
-            res,
-            503,
-            {
-              ok: false,
-              refusal: {
-                code: 'FIFO_QUEUE_OVERLOADED',
-                message: `Warm session FIFO queue depth limit reached (${queueDepth}/${maxFifoQueueDepth}). Retry shortly.`,
-              },
-            },
-            { 'Retry-After': '1' },
-          );
-          return;
         }
 
         // Strict FIFO serialization of all operations on the shared in-RAM document
@@ -657,38 +713,61 @@ export async function startWarmMcpHttpSession(
     }
   }
 
-  await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(port, host, () => {
-      server.removeListener('error', rejectListen);
-      resolveListen();
+  let actualPort = port;
+  let url = '';
+  let mcpUrl = '';
+  let listening = false;
+  try {
+    await new Promise<void>((resolveListen, rejectListen) => {
+      server.once('error', rejectListen);
+      server.listen(port, host, () => {
+        server.removeListener('error', rejectListen);
+        listening = true;
+        resolveListen();
+      });
     });
-  });
 
-  const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-  const hostLiteral = host.includes(':') ? `[${host}]` : host;
-  const url = `http://${hostLiteral}:${actualPort}`;
-  const mcpUrl = `${url}/mcp`;
+    const addr = server.address();
+    actualPort = typeof addr === 'object' && addr ? addr.port : port;
+    const hostLiteral = host.includes(':') ? `[${host}]` : host;
+    url = `http://${hostLiteral}:${actualPort}`;
+    mcpUrl = `${url}/mcp`;
 
-  if (descriptorPath) {
-    ensurePrivateSessionParentDir(descriptorPath);
-    const state = dispatcher.getSessionState();
-    const descriptor: SessionDescriptor = {
-      schema: SESSION_DESCRIPTOR_SCHEMA,
-      schemaVersion: 1,
-      pid: process.pid,
-      url,
-      mcpUrl,
-      host,
-      port: actualPort,
-      token,
-      sessionId: rootSessionId,
-      docPath: state.docPath,
-      workspaceDir: state.workspaceDir,
-      startedAt,
-    };
-    writeAtomicBytes(descriptorPath, `${JSON.stringify(descriptor, null, 2)}\n`);
+    if (descriptorPath) {
+      ensurePrivateSessionParentDir(descriptorPath);
+      const state = dispatcher.getSessionState();
+      const descriptor: SessionDescriptor = {
+        schema: SESSION_DESCRIPTOR_SCHEMA,
+        schemaVersion: 1,
+        pid: process.pid,
+        url,
+        mcpUrl,
+        host,
+        port: actualPort,
+        token,
+        sessionId: rootSessionId,
+        docPath: state.docPath,
+        workspaceDir: state.workspaceDir,
+        startedAt,
+      };
+      writeAtomicBytes(descriptorPath, `${JSON.stringify(descriptor, null, 2)}\n`);
+    }
+  } catch (err) {
+    closed = true;
+    if (listening || server.listening) {
+      server.closeIdleConnections?.();
+      await new Promise<void>(resolveClose => {
+        server.close(() => resolveClose());
+      });
+    }
+    if (ownsDispatcher) {
+      try {
+        dispatcher.dispose();
+      } catch {
+        // Best-effort cleanup on startup failure.
+      }
+    }
+    throw err;
   }
 
   return {

@@ -99,6 +99,60 @@ const CURVED_BREAK_SAMPLES = 32;
 const shiftXY = (p: XY2, axis: 0 | 1, shift: number): [number, number] =>
   axis === 0 ? [p[0] + shift, p[1]] : [p[0], p[1] + shift];
 
+const shiftPoint3D = (
+  p: readonly [number, number, number],
+  axisVec: readonly [number, number, number],
+  shift: number,
+): [number, number, number] => [
+  p[0] + axisVec[0] * shift,
+  p[1] + axisVec[1] * shift,
+  p[2] + axisVec[2] * shift,
+];
+
+function curveAxisSpan(curve: ProjectedCurve, axis: 0 | 1): [number, number] | null {
+  if (curve.kind === 'line') {
+    const a = curve.a[axis];
+    const b = curve.b[axis];
+    return a <= b ? [a, b] : [b, a];
+  }
+  if (curve.kind === 'polyline') {
+    if (curve.points.length < 2) return null;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const p of curve.points) {
+      const v = p[axis];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    return [lo, hi];
+  }
+  const { t0, t1, u, v } = curve;
+  const tLo = Math.min(t0, t1);
+  const tHi = Math.max(t0, t1);
+  const ts = [t0, t1];
+  const theta = Math.atan2(v[axis], u[axis]);
+  const k0 = Math.floor((tLo - theta) / Math.PI) - 1;
+  const k1 = Math.ceil((tHi - theta) / Math.PI) + 1;
+  for (let k = k0; k <= k1; k++) {
+    const t = theta + k * Math.PI;
+    if (t > tLo + EPS && t < tHi - EPS) ts.push(t);
+  }
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const t of ts) {
+    const val = arcAt(curve, t)[axis];
+    if (val < lo) lo = val;
+    if (val > hi) hi = val;
+  }
+  return [lo, hi];
+}
+
+function curveFitsIntactInSlab(curve: ProjectedCurve, axis: 0 | 1, lo: number, hi: number): boolean {
+  const span = curveAxisSpan(curve, axis);
+  if (!span) return false;
+  return (!Number.isFinite(lo) || span[0] >= lo - EPS) && (!Number.isFinite(hi) || span[1] <= hi + EPS);
+}
+
 function arcCrossingsHarmonic(a: number, b: number, c: number, lo: number, hi: number): number[] {
   const r = Math.hypot(a, b);
   if (r <= 1e-12 || Math.abs(c) > r + EPS) return [];
@@ -365,6 +419,20 @@ function normalizeBreakOptions(projection: BrepProjection, options: BreakViewOpt
       'Pass style: "zigzag", "curved", or "straight" to applyBreakView().',
     );
   }
+  if (options.overhang !== undefined && (!Number.isFinite(options.overhang) || options.overhang < 0)) {
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_OPTION_INVALID',
+      `Break view overhang (${String(options.overhang)}) must be a finite non-negative number.`,
+      'Pass a finite non-negative overhang value or omit overhang for auto-sizing.',
+    );
+  }
+  if (options.amplitude !== undefined && (!Number.isFinite(options.amplitude) || options.amplitude < 0)) {
+    throw projectionDiagnosticError(
+      'BREAK_VIEW_OPTION_INVALID',
+      `Break view amplitude (${String(options.amplitude)}) must be a finite non-negative number.`,
+      'Pass a finite non-negative amplitude value or omit amplitude for auto-sizing.',
+    );
+  }
 
   const axis: 0 | 1 = orientation === 'vertical' ? 0 : 1;
   const sourceSpan = Math.max(0, projection.max[axis] - projection.min[axis]);
@@ -584,18 +652,65 @@ function buildBreakProjection(
   const { orientation, axis, style, bands } = normalizeBreakOptions(projection, options);
   const { slabs, applied, totalCollapsedLength } = buildSlabsAndBands(bands);
 
+  const shiftAxis3D = axis === 0 ? projection.right : projection.up;
   const outEdges: ProjectedEdge[] = [];
   for (const edge of projection.edges) {
     const pieces: ProjectedPiece[] = [];
+    let singleSlabIndex = -1;
+    let clippedOrMultiSlab = false;
     for (const piece of edge.pieces) {
-      for (const slab of slabs) {
+      let pieceSurvived = false;
+      for (let si = 0; si < slabs.length; si++) {
+        const slab = slabs[si];
         const clipped = clipCurveToAxisSlab(piece.curve, axis, slab.lo, slab.hi, slab.shift);
+        if (!clipped.length) continue;
+        pieceSurvived = true;
+        if (singleSlabIndex === -1) {
+          singleSlabIndex = si;
+        } else if (singleSlabIndex !== si) {
+          clippedOrMultiSlab = true;
+        }
+        if (!curveFitsIntactInSlab(piece.curve, axis, slab.lo, slab.hi)) {
+          clippedOrMultiSlab = true;
+        }
         for (const curve of clipped) {
           pieces.push({ ...piece, curve });
         }
       }
+      if (!pieceSurvived) clippedOrMultiSlab = true;
     }
-    if (pieces.length) outEdges.push({ ...edge, pieces });
+    if (!pieces.length) continue;
+
+    // Preserve and translate circle/ends/cylinder metadata ONLY when the entire edge sits intact
+    // in a single slab; otherwise clear to null/undefined so downstream consumers never read stale coords (#3846).
+    if (!clippedOrMultiSlab && singleSlabIndex >= 0) {
+      const shift = slabs[singleSlabIndex].shift;
+      const nextCircle = edge.circle
+        ? { ...edge.circle, center: shiftPoint3D(edge.circle.center, shiftAxis3D, shift) }
+        : null;
+      const nextEnds: readonly [[number, number, number], [number, number, number]] | null = edge.ends
+        ? [shiftPoint3D(edge.ends[0], shiftAxis3D, shift), shiftPoint3D(edge.ends[1], shiftAxis3D, shift)]
+        : null;
+      const nextCylinder = edge.cylinder
+        ? { ...edge.cylinder, origin: shiftPoint3D(edge.cylinder.origin, shiftAxis3D, shift) }
+        : undefined;
+      outEdges.push({
+        ...edge,
+        circle: nextCircle,
+        ends: nextEnds,
+        ...(nextCylinder !== undefined ? { cylinder: nextCylinder } : {}),
+        pieces,
+      });
+    } else {
+      const nextEdge: ProjectedEdge = {
+        ...edge,
+        circle: null,
+        ends: null,
+        pieces,
+      };
+      delete (nextEdge as { cylinder?: ProjectedEdge['cylinder'] }).cylinder;
+      outEdges.push(nextEdge);
+    }
   }
 
   const showBreakLines = options.showBreakLines !== false;
