@@ -14,8 +14,12 @@ import {
   type Brep,
   type BrepCheckReport,
 } from '../brep/brep-core.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { weldPoints27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dist, dot, len, scale, sub } from '../core/vec3.js';
+import { facetBoolean } from '../mesh/facet-boolean.js';
+import { facetBrepFromTriangles } from '../mesh/facet-brep.js';
+import { splitSoup } from '../mesh/facet-split.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface ScanTriangleMesh {
@@ -601,75 +605,428 @@ function convFitCylinder(
   };
 }
 
+const CONV_CIRCLE_W = Math.SQRT1_2;
+const CONV_CIRCLE_KNOTS_9: readonly number[] = Object.freeze([
+  0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1,
+]);
+const CONV_CIRCLE_WEIGHTS_9: readonly number[] = Object.freeze([
+  1, CONV_CIRCLE_W, 1, CONV_CIRCLE_W, 1, CONV_CIRCLE_W, 1, CONV_CIRCLE_W, 1,
+]);
+const CONV_CIRCLE_XY_9: readonly (readonly [number, number])[] = Object.freeze([
+  Object.freeze([1, 0] as const),
+  Object.freeze([1, 1] as const),
+  Object.freeze([0, 1] as const),
+  Object.freeze([-1, 1] as const),
+  Object.freeze([-1, 0] as const),
+  Object.freeze([-1, -1] as const),
+  Object.freeze([0, -1] as const),
+  Object.freeze([1, -1] as const),
+  Object.freeze([1, 0] as const),
+]);
+const CONV_HALF_ARC_KNOTS_5: readonly number[] = Object.freeze([
+  0, 0, 0, 0.5, 0.5, 1, 1, 1,
+]);
+const CONV_HALF_ARC_WEIGHTS_5: readonly number[] = Object.freeze([
+  1, CONV_CIRCLE_W, 1, CONV_CIRCLE_W, 1,
+]);
+
+/** Symmetric 3x3 Jacobi eigensolver returning eigenvalues & unit eigenvectors sorted ascending. */
+function convSymmetricEigen3(M: readonly (readonly number[])[]): {
+  readonly eigenvalues: readonly [number, number, number];
+  readonly eigenvectors: readonly [Point, Point, Point];
+} {
+  const A = [
+    [M[0][0], M[0][1], M[0][2]],
+    [M[1][0], M[1][1], M[1][2]],
+    [M[2][0], M[2][1], M[2][2]],
+  ];
+  const V = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let sweep = 0; sweep < 24; sweep++) {
+    let p = 0;
+    let q = 1;
+    let maxOff = Math.abs(A[0][1]);
+    if (Math.abs(A[0][2]) > maxOff) {
+      p = 0;
+      q = 2;
+      maxOff = Math.abs(A[0][2]);
+    }
+    if (Math.abs(A[1][2]) > maxOff) {
+      p = 1;
+      q = 2;
+      maxOff = Math.abs(A[1][2]);
+    }
+    if (maxOff < 1e-15) break;
+    const app = A[p][p];
+    const aqq = A[q][q];
+    const apq = A[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
+    const c = 1 / Math.hypot(1, t);
+    const s = t * c;
+    A[p][p] = app - t * apq;
+    A[q][q] = aqq + t * apq;
+    A[p][q] = 0;
+    A[q][p] = 0;
+    for (let r = 0; r < 3; r++) {
+      if (r === p || r === q) continue;
+      const arp = A[r][p];
+      const arq = A[r][q];
+      A[r][p] = c * arp - s * arq;
+      A[p][r] = A[r][p];
+      A[r][q] = s * arp + c * arq;
+      A[q][r] = A[r][q];
+    }
+    for (let r = 0; r < 3; r++) {
+      const vrp = V[r][p];
+      const vrq = V[r][q];
+      V[r][p] = c * vrp - s * vrq;
+      V[r][q] = s * vrp + c * vrq;
+    }
+  }
+  const order = [0, 1, 2].sort((i, j) => A[i][i] - A[j][j]);
+  const eigs = order.map((k) => A[k][k]) as [number, number, number];
+  const vecs = order.map((k) => convUnitSafe([V[0][k], V[1][k], V[2][k]])) as [Point, Point, Point];
+  return { eigenvalues: eigs, eigenvectors: vecs };
+}
+
+function convFitCircle2D(
+  xs: readonly number[],
+  ys: readonly number[],
+): { readonly cx: number; readonly cy: number; readonly r: number } | null {
+  const n = xs.length;
+  if (n < 3) return null;
+  let mu = 0;
+  let mv = 0;
+  for (let i = 0; i < n; i++) {
+    mu += xs[i];
+    mv += ys[i];
+  }
+  mu /= n;
+  mv /= n;
+  let suu = 0;
+  let suv = 0;
+  let svv = 0;
+  let suuu = 0;
+  let svvv = 0;
+  let suvv = 0;
+  let svuu = 0;
+  for (let i = 0; i < n; i++) {
+    const x = xs[i] - mu;
+    const y = ys[i] - mv;
+    suu += x * x;
+    suv += x * y;
+    svv += y * y;
+    suuu += x * x * x;
+    svvv += y * y * y;
+    suvv += x * y * y;
+    svuu += y * x * x;
+  }
+  const det = suu * svv - suv * suv;
+  if (Math.abs(det) < 1e-10) return null;
+  const rhs1 = 0.5 * (suuu + suvv);
+  const rhs2 = 0.5 * (svvv + svuu);
+  const cx = (rhs1 * svv - rhs2 * suv) / det + mu;
+  const cy = (suu * rhs2 - suv * rhs1) / det + mv;
+  let rSum = 0;
+  for (let i = 0; i < n; i++) rSum += Math.hypot(xs[i] - cx, ys[i] - cy);
+  const r = rSum / n;
+  if (!Number.isFinite(r) || r <= 1e-5) return null;
+  return { cx, cy, r };
+}
+
 function convFitCone(
   pts: readonly Point[],
   tris: readonly ConvTriInfo[],
   triIndices: readonly number[],
 ): { readonly params: FittedConeParams; readonly rms: number; readonly maxDev: number } | null {
   if (triIndices.length < 6 || pts.length < 6) return null;
-  // Cone normals all make a constant angle (pi/2 - alpha) with the cone axis
-  // Estimate axis as average of triangle normals (works for full/partial cones around axis)
-  let nx = 0;
-  let ny = 0;
-  let nz = 0;
+  // Cone unit normals satisfy n_i · axis = const => (n_i - meanN) ⊥ axis for BOTH full 360°
+  // and partial (< 360°) cones, external or concave internal countersinks.
+  let mnx = 0;
+  let mny = 0;
+  let mnz = 0;
+  let wSum = 0;
   for (let i = 0; i < triIndices.length; i++) {
     const tr = tris[triIndices[i]];
-    nx += tr.normal[0];
-    ny += tr.normal[1];
-    nz += tr.normal[2];
+    const w = Math.max(tr.area, 1e-6);
+    mnx += tr.normal[0] * w;
+    mny += tr.normal[1] * w;
+    mnz += tr.normal[2] * w;
+    wSum += w;
   }
-  if (len([nx, ny, nz]) < 1e-5) return null;
-  const axis = convUnitSafe([nx, ny, nz]);
+  if (wSum <= 0) return null;
+  mnx /= wSum;
+  mny /= wSum;
+  mnz /= wSum;
 
-  let sinSum = 0;
+  const cov = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
   for (let i = 0; i < triIndices.length; i++) {
-    sinSum += Math.abs(dot(tris[triIndices[i]].normal, axis));
+    const tr = tris[triIndices[i]];
+    const w = Math.max(tr.area, 1e-6);
+    const dx = tr.normal[0] - mnx;
+    const dy = tr.normal[1] - mny;
+    const dz = tr.normal[2] - mnz;
+    cov[0][0] += w * dx * dx;
+    cov[0][1] += w * dx * dy;
+    cov[0][2] += w * dx * dz;
+    cov[1][1] += w * dy * dy;
+    cov[1][2] += w * dy * dz;
+    cov[2][2] += w * dz * dz;
   }
-  const sinAlpha = Math.max(0.02, Math.min(0.95, sinSum / triIndices.length));
-  const halfAngleRad = Math.asin(sinAlpha);
-  if (halfAngleRad < 0.04 || halfAngleRad > 1.45) return null;
+  cov[1][0] = cov[0][1];
+  cov[2][0] = cov[0][2];
+  cov[2][1] = cov[1][2];
 
-  const { u: uAxis, v: vAxis } = convOrthoBasis(axis);
-  let cu = 0;
-  let cv = 0;
-  for (let i = 0; i < pts.length; i++) {
-    cu += dot(pts[i], uAxis);
-    cv += dot(pts[i], vAxis);
+  const trace = cov[0][0] + cov[1][1] + cov[2][2];
+  if (trace < 1e-4 * wSum) return null; // Planar region
+
+  const eig = convSymmetricEigen3(cov);
+  // Smallest eigenvalue must be much smaller than the largest (normals lie in a plane ⊥ axis)
+  if (eig.eigenvalues[2] <= 1e-9 || eig.eigenvalues[0] / eig.eigenvalues[2] > 0.08) return null;
+  let axis = eig.eigenvectors[0];
+
+  // Verify normals maintain a consistent non-zero axial tilt sin(alpha) = |n · axis|
+  let dotMean = 0;
+  for (let i = 0; i < triIndices.length; i++) {
+    dotMean += dot(tris[triIndices[i]].normal, axis);
   }
-  cu /= pts.length;
-  cv /= pts.length;
+  dotMean /= triIndices.length;
+  const sinFromNormals = Math.abs(dotMean);
+  if (sinFromNormals < 0.03 || sinFromNormals > 0.99) return null;
 
-  // Linear fit of r(h) = tan(alpha) * (h_apex - h)
-  const tanA = Math.tan(halfAngleRad);
-  let hApexSum = 0;
-  let minH = Infinity;
-  let maxH = -Infinity;
+  let maxDotSpread = 0;
+  for (let i = 0; i < triIndices.length; i++) {
+    const s = Math.abs(dot(tris[triIndices[i]].normal, axis) - dotMean);
+    if (s > maxDotSpread) maxDotSpread = s;
+  }
+  if (maxDotSpread > 0.25) return null;
+
+  // Recover exact 3D apex by intersecting all triangle tangent planes: (n_i · A) = (n_i · p_i).
+  // Works accurately on both full 360° cones and partial (< 360°) concave/convex cone patches!
+  const A = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  const rhs = [0, 0, 0];
+  for (let i = 0; i < triIndices.length; i++) {
+    const tr = tris[triIndices[i]];
+    const w = Math.max(tr.area, 1e-6);
+    const n = tr.normal;
+    const d = dot(n, tr.centroid);
+    A[0][0] += w * n[0] * n[0];
+    A[0][1] += w * n[0] * n[1];
+    A[0][2] += w * n[0] * n[2];
+    A[1][1] += w * n[1] * n[1];
+    A[1][2] += w * n[1] * n[2];
+    A[2][2] += w * n[2] * n[2];
+    rhs[0] += w * d * n[0];
+    rhs[1] += w * d * n[1];
+    rhs[2] += w * d * n[2];
+  }
+  A[1][0] = A[0][1];
+  A[2][0] = A[0][2];
+  A[2][1] = A[1][2];
+
+  const solvedApex = convSolveLinear3(A, rhs);
+  const basis0 = convOrthoBasis(axis);
+  let cu: number;
+  let cv: number;
+  if (solvedApex) {
+    cu = dot(solvedApex, basis0.u);
+    cv = dot(solvedApex, basis0.v);
+  } else {
+    cu = 0;
+    cv = 0;
+    for (let i = 0; i < pts.length; i++) {
+      cu += dot(pts[i], basis0.u);
+      cv += dot(pts[i], basis0.v);
+    }
+    cu /= pts.length;
+    cv /= pts.length;
+  }
+  const axisPoint = add(scale(basis0.u, cu), scale(basis0.v, cv));
+
+  // Ordinary linear regression r(h) = slope * h + intercept to determine sign (±tan alpha) & hApex
+  const hs: number[] = new Array(pts.length);
+  const rs: number[] = new Array(pts.length);
+  let hMean = 0;
+  let rMean = 0;
   for (let i = 0; i < pts.length; i++) {
     const h = dot(pts[i], axis);
-    const r = Math.hypot(dot(pts[i], uAxis) - cu, dot(pts[i], vAxis) - cv);
-    hApexSum += h + r / tanA;
-    if (h < minH) minH = h;
-    if (h > maxH) maxH = h;
+    const proj = sub(pts[i], add(axisPoint, scale(axis, h)));
+    const r = len(proj);
+    hs[i] = h;
+    rs[i] = r;
+    hMean += h;
+    rMean += r;
   }
-  const hApex = hApexSum / pts.length;
-  const apex = add(add(scale(uAxis, cu), scale(vAxis, cv)), scale(axis, hApex));
+  hMean /= pts.length;
+  rMean /= pts.length;
 
+  let shh = 0;
+  let shr = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const dh = hs[i] - hMean;
+    shh += dh * dh;
+    shr += dh * (rs[i] - rMean);
+  }
+  if (shh <= 1e-10) return null;
+  let slope = shr / shh;
+  const intercept = rMean - slope * hMean;
+  if (!Number.isFinite(slope) || Math.abs(slope) < 0.03) return null;
+
+  const halfAngleRad = Math.atan(Math.abs(slope));
+  if (halfAngleRad < 0.04 || halfAngleRad > 1.45) return null;
+  // Cross-check geometry slope angle against surface normal tilt angle
+  if (Math.abs(Math.sin(halfAngleRad) - sinFromNormals) > 0.15) return null;
+
+  // Canonicalize axis so radius decreases along +axis (i.e. +axis points from wide end toward apex)
+  if (slope > 0) {
+    axis = scale(axis, -1);
+    for (let i = 0; i < hs.length; i++) hs[i] = -hs[i];
+    slope = -slope;
+  }
+
+  const tanA = Math.tan(halfAngleRad);
+  const hApex = -intercept / slope;
+  if (!Number.isFinite(hApex)) return null;
+
+  let minH = Infinity;
+  let maxH = -Infinity;
   let sqSum = 0;
   let maxDev = 0;
   for (let i = 0; i < pts.length; i++) {
-    const h = dot(pts[i], axis);
-    const r = Math.hypot(dot(pts[i], uAxis) - cu, dot(pts[i], vAxis) - cv);
+    const h = hs[i];
+    if (h < minH) minH = h;
+    if (h > maxH) maxH = h;
     const expectedR = Math.max(0, (hApex - h) * tanA);
-    const dev = Math.abs(r - expectedR) * Math.cos(halfAngleRad);
+    const dev = Math.abs(rs[i] - expectedR) * Math.cos(halfAngleRad);
     sqSum += dev * dev;
     if (dev > maxDev) maxDev = dev;
   }
+  if (!(maxH - minH > 1e-4)) return null;
 
+  const apex = add(axisPoint, scale(axis, hApex));
   return {
     params: { kind: 'cone', apex, axis, halfAngleRad, minHeight: minH, maxHeight: maxH },
     rms: Math.sqrt(sqSum / pts.length),
     maxDev,
   };
+}
+
+function convFitTorus(
+  pts: readonly Point[],
+  tris: readonly ConvTriInfo[],
+  triIndices: readonly number[],
+): { readonly params: FittedTorusParams; readonly rms: number; readonly maxDev: number } | null {
+  if (triIndices.length < 12 || pts.length < 12) return null;
+  const n = pts.length;
+  let mx = 0;
+  let my = 0;
+  let mz = 0;
+  for (let i = 0; i < n; i++) {
+    mx += pts[i][0];
+    my += pts[i][1];
+    mz += pts[i][2];
+  }
+  mx /= n;
+  my /= n;
+  mz /= n;
+
+  const mp = [
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+  ];
+  for (let i = 0; i < n; i++) {
+    const dx = pts[i][0] - mx;
+    const dy = pts[i][1] - my;
+    const dz = pts[i][2] - mz;
+    mp[0][0] += dx * dx;
+    mp[0][1] += dx * dy;
+    mp[0][2] += dx * dz;
+    mp[1][1] += dy * dy;
+    mp[1][2] += dy * dz;
+    mp[2][2] += dz * dz;
+  }
+  mp[1][0] = mp[0][1];
+  mp[2][0] = mp[0][2];
+  mp[2][1] = mp[1][2];
+
+  const eig = convSymmetricEigen3(mp);
+  let best: { readonly params: FittedTorusParams; readonly rms: number; readonly maxDev: number } | null = null;
+
+  for (const axis of eig.eigenvectors) {
+    const { u: uAxis, v: vAxis } = convOrthoBasis(axis);
+    const us: number[] = new Array(n);
+    const vs: number[] = new Array(n);
+    const zs: number[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      us[i] = dot(pts[i], uAxis);
+      vs[i] = dot(pts[i], vAxis);
+      zs[i] = dot(pts[i], axis);
+    }
+
+    const majorCircle = convFitCircle2D(us, vs);
+    const cu = majorCircle ? majorCircle.cx : dot([mx, my, mz], uAxis);
+    const cv = majorCircle ? majorCircle.cy : dot([mx, my, mz], vAxis);
+
+    const rhos: number[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      rhos[i] = Math.hypot(us[i] - cu, vs[i] - cv);
+    }
+    const minorFit = convFitCircle2D(rhos, zs);
+    if (!minorFit) continue;
+    const majorRadius = minorFit.cx;
+    const minorRadius = minorFit.r;
+    const cz = minorFit.cy;
+    if (!(majorRadius > 1e-4) || !(minorRadius > 1e-4) || !(majorRadius > minorRadius * 1.05)) continue;
+
+    const center = add(add(scale(uAxis, cu), scale(vAxis, cv)), scale(axis, cz));
+
+    let sqSum = 0;
+    let maxDev = 0;
+    for (let i = 0; i < n; i++) {
+      const dev = Math.abs(Math.hypot(rhos[i] - majorRadius, zs[i] - cz) - minorRadius);
+      sqSum += dev * dev;
+      if (dev > maxDev) maxDev = dev;
+    }
+    const rms = Math.sqrt(sqSum / n);
+
+    // Verify triangle normals match analytic torus tube normals
+    let alignSum = 0;
+    for (let i = 0; i < triIndices.length; i++) {
+      const tr = tris[triIndices[i]];
+      const rel = sub(tr.centroid, center);
+      const z = dot(rel, axis);
+      const radial = sub(rel, scale(axis, z));
+      const rLen = len(radial);
+      if (rLen <= 1e-9) continue;
+      const tubeCenter = add(center, scale(radial, majorRadius / rLen));
+      const tubeNormal = convUnitSafe(sub(tr.centroid, tubeCenter));
+      alignSum += Math.abs(dot(tubeNormal, tr.normal));
+    }
+    if (alignSum / triIndices.length < 0.96) continue;
+
+    if (!best || rms < best.rms) {
+      best = {
+        params: { kind: 'torus', center, axis, majorRadius, minorRadius },
+        rms,
+        maxDev,
+      };
+    }
+  }
+
+  return best;
 }
 
 function convBuildSurfaceForPrimitive(id: string, prim: FittedAnalyticPrimitive): Surface {
@@ -702,76 +1059,131 @@ function convBuildSurfaceForPrimitive(id: string, prim: FittedAnalyticPrimitive)
   }
 
   if (prim.kind === 'cylinder') {
+    // Exact degree-2x1 rational NURBS cylinder (9-CP full circle with cos(pi/4) weights)
     const { u: uAxis, v: vAxis } = convOrthoBasis(prim.axis);
-    const segs = 8;
+    const botCenter = add(prim.origin, scale(prim.axis, prim.minHeight));
+    const topCenter = add(prim.origin, scale(prim.axis, prim.maxHeight));
     const controlPoints: Point[][] = [];
     const weights: number[][] = [];
-    for (let i = 0; i <= segs; i++) {
-      const ang = (2 * Math.PI * i) / segs;
-      const radial = add(scale(uAxis, Math.cos(ang) * prim.radius), scale(vAxis, Math.sin(ang) * prim.radius));
-      const pBot = add(prim.origin, radial);
-      const pTop = add(add(prim.origin, scale(prim.axis, prim.maxHeight)), radial);
-      controlPoints.push([pBot, pTop]);
-      weights.push([1, 1]);
+    for (let i = 0; i < CONV_CIRCLE_XY_9.length; i++) {
+      const [cx, cy] = CONV_CIRCLE_XY_9[i];
+      const w = CONV_CIRCLE_WEIGHTS_9[i];
+      const radial = add(scale(uAxis, cx * prim.radius), scale(vAxis, cy * prim.radius));
+      controlPoints.push([add(botCenter, radial), add(topCenter, radial)]);
+      weights.push([w, w]);
     }
-    const knotsU: number[] = [0, 0];
-    for (let i = 1; i < segs; i++) knotsU.push(i / segs);
-    knotsU.push(1, 1);
     return {
       kind: 'surface',
       id,
-      degreeU: 1,
+      degreeU: 2,
       degreeV: 1,
-      knotsU,
+      knotsU: [...CONV_CIRCLE_KNOTS_9],
       knotsV: [0, 0, 1, 1],
       controlPoints,
       weights,
     };
   }
 
-  // Sphere / Cone / Torus parametric grid surface (degree 1x1 NURBS approximation for B-Rep face)
-  const center =
-    prim.kind === 'sphere'
-      ? prim.center
-      : prim.kind === 'torus'
-        ? prim.center
-        : prim.apex;
-  const r =
-    prim.kind === 'sphere'
-      ? prim.radius
-      : prim.kind === 'torus'
-        ? prim.majorRadius + prim.minorRadius
-        : Math.max(1, (prim.maxHeight - prim.minHeight) * Math.tan(prim.halfAngleRad));
-  const nu = 8;
-  const nv = 6;
+  if (prim.kind === 'cone') {
+    // Exact degree-2x1 rational NURBS cone surface matching (apex, axis, halfAngleRad, minHeight, maxHeight)
+    const { u: uAxis, v: vAxis } = convOrthoBasis(prim.axis);
+    const hApex = dot(prim.apex, prim.axis);
+    const h0 = prim.minHeight;
+    const h1 = prim.maxHeight;
+    const tanA = Math.tan(prim.halfAngleRad);
+    const r0 = Math.max(0, Math.abs(hApex - h0) * tanA);
+    const r1 = Math.max(0, Math.abs(hApex - h1) * tanA);
+    const c0 = add(prim.apex, scale(prim.axis, h0 - hApex));
+    const c1 = add(prim.apex, scale(prim.axis, h1 - hApex));
+    const controlPoints: Point[][] = [];
+    const weights: number[][] = [];
+    for (let i = 0; i < CONV_CIRCLE_XY_9.length; i++) {
+      const [cx, cy] = CONV_CIRCLE_XY_9[i];
+      const w = CONV_CIRCLE_WEIGHTS_9[i];
+      const unitRad = add(scale(uAxis, cx), scale(vAxis, cy));
+      controlPoints.push([add(c0, scale(unitRad, r0)), add(c1, scale(unitRad, r1))]);
+      weights.push([w, w]);
+    }
+    return {
+      kind: 'surface',
+      id,
+      degreeU: 2,
+      degreeV: 1,
+      knotsU: [...CONV_CIRCLE_KNOTS_9],
+      knotsV: [0, 0, 1, 1],
+      controlPoints,
+      weights,
+    };
+  }
+
+  if (prim.kind === 'torus') {
+    // Exact degree-2x2 rational NURBS torus (9-CP major circle x 9-CP minor circle)
+    const { u: uAxis, v: vAxis } = convOrthoBasis(prim.axis);
+    const R = prim.majorRadius;
+    const r = prim.minorRadius;
+    const controlPoints: Point[][] = [];
+    const weights: number[][] = [];
+    for (let i = 0; i < CONV_CIRCLE_XY_9.length; i++) {
+      const [ux, uy] = CONV_CIRCLE_XY_9[i];
+      const wu = CONV_CIRCLE_WEIGHTS_9[i];
+      const radialDir = add(scale(uAxis, ux), scale(vAxis, uy));
+      const row: Point[] = [];
+      const wRow: number[] = [];
+      for (let j = 0; j < CONV_CIRCLE_XY_9.length; j++) {
+        const [vx, vy] = CONV_CIRCLE_XY_9[j];
+        const wv = CONV_CIRCLE_WEIGHTS_9[j];
+        const rho = R + r * vx;
+        const z = r * vy;
+        row.push(add(add(prim.center, scale(radialDir, rho)), scale(prim.axis, z)));
+        wRow.push(wu * wv);
+      }
+      controlPoints.push(row);
+      weights.push(wRow);
+    }
+    return {
+      kind: 'surface',
+      id,
+      degreeU: 2,
+      degreeV: 2,
+      knotsU: [...CONV_CIRCLE_KNOTS_9],
+      knotsV: [...CONV_CIRCLE_KNOTS_9],
+      controlPoints,
+      weights,
+    };
+  }
+
+  // Exact degree-2x2 rational NURBS sphere (9-CP equator x 5-CP meridian arc [-pi/2, +pi/2])
+  const r = prim.radius;
+  const meridianRZ: readonly (readonly [number, number])[] = [
+    [0, -r],
+    [r, -r],
+    [r, 0],
+    [r, r],
+    [0, r],
+  ];
   const controlPoints: Point[][] = [];
   const weights: number[][] = [];
-  for (let i = 0; i <= nu; i++) {
-    const theta = (2 * Math.PI * i) / nu;
+  for (let i = 0; i < CONV_CIRCLE_XY_9.length; i++) {
+    const [ux, uy] = CONV_CIRCLE_XY_9[i];
+    const wu = CONV_CIRCLE_WEIGHTS_9[i];
     const row: Point[] = [];
     const wRow: number[] = [];
-    for (let j = 0; j <= nv; j++) {
-      const phi = -0.45 * Math.PI + (0.9 * Math.PI * j) / nv;
-      const pt: Point = [
-        center[0] + r * Math.cos(phi) * Math.cos(theta),
-        center[1] + r * Math.cos(phi) * Math.sin(theta),
-        center[2] + r * Math.sin(phi),
-      ];
-      row.push(pt);
-      wRow.push(1);
+    for (let j = 0; j < meridianRZ.length; j++) {
+      const [rho, z] = meridianRZ[j];
+      const wv = CONV_HALF_ARC_WEIGHTS_5[j];
+      row.push([prim.center[0] + rho * ux, prim.center[1] + rho * uy, prim.center[2] + z]);
+      wRow.push(wu * wv);
     }
     controlPoints.push(row);
     weights.push(wRow);
   }
-  const knotsU = [0, 0, ...Array.from({ length: nu - 1 }, (_, k) => (k + 1) / nu), 1, 1];
-  const knotsV = [0, 0, ...Array.from({ length: nv - 1 }, (_, k) => (k + 1) / nv), 1, 1];
   return {
     kind: 'surface',
     id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU,
-    knotsV,
+    degreeU: 2,
+    degreeV: 2,
+    knotsU: [...CONV_CIRCLE_KNOTS_9],
+    knotsV: [...CONV_HALF_ARC_KNOTS_5],
     controlPoints,
     weights,
   };
@@ -802,6 +1214,23 @@ function convBoundaryIsoCurve(s: Surface, side: 'v0' | 'v1' | 'u0' | 'u1', id: s
   };
 }
 
+function convCurveIsCollapsed(c: Curve, tol = 1e-6): boolean {
+  const p0 = c.controlPoints[0];
+  for (let i = 1; i < c.controlPoints.length; i++) {
+    if (dist(p0, c.controlPoints[i]) > tol) return false;
+  }
+  return true;
+}
+
+function convCurvesCoincide(a: Curve, b: Curve, tol = 1e-5): boolean {
+  if (a.controlPoints.length !== b.controlPoints.length || a.degree !== b.degree) return false;
+  for (let i = 0; i < a.controlPoints.length; i++) {
+    if (dist(a.controlPoints[i], b.controlPoints[i]) > tol) return false;
+    if (Math.abs(a.weights[i] - b.weights[i]) > 1e-5) return false;
+  }
+  return true;
+}
+
 function convBuildBrepFromRegions(id: string, regions: readonly SegmentedMeshPrimitiveRegion[]): Brep {
   const vertices: Array<{ id: string; point: Point }> = [];
   const edges: Array<{ id: string; curve: Curve; vertices: readonly [string, string] }> = [];
@@ -823,31 +1252,76 @@ function convBuildBrepFromRegions(id: string, regions: readonly SegmentedMeshPri
     const s = regions[ri].surface;
     const nu = s.controlPoints.length;
     const nv = s.controlPoints[0].length;
-    const v0 = `${id}_v_${ri}_0`;
-    const v1 = `${id}_v_${ri}_1`;
-    const v2 = `${id}_v_${ri}_2`;
-    const v3 = `${id}_v_${ri}_3`;
-    vertices.push(
-      { id: v0, point: s.controlPoints[0][0] },
-      { id: v1, point: s.controlPoints[nu - 1][0] },
-      { id: v2, point: s.controlPoints[nu - 1][nv - 1] },
-      { id: v3, point: s.controlPoints[0][nv - 1] },
-    );
+    const localVerts: Array<{ id: string; point: Point }> = [];
+    const getOrAddCornerVertex = (pt: Point): string => {
+      for (const existing of localVerts) {
+        if (dist(existing.point, pt) <= 1e-5) return existing.id;
+      }
+      const vid = `${id}_v_${ri}_${localVerts.length}`;
+      const entry = { id: vid, point: pt };
+      localVerts.push(entry);
+      vertices.push(entry);
+      return vid;
+    };
 
-    const e0 = `${id}_e_${ri}_0`;
-    const e1 = `${id}_e_${ri}_1`;
-    const e2 = `${id}_e_${ri}_2`;
-    const e3 = `${id}_e_${ri}_3`;
-    edges.push(
-      { id: e0, curve: convBoundaryIsoCurve(s, 'v0', e0), vertices: [v0, v1] },
-      { id: e1, curve: convBoundaryIsoCurve(s, 'u1', e1), vertices: [v1, v2] },
-      { id: e2, curve: convBoundaryIsoCurve(s, 'v1', e2), vertices: [v3, v2] },
-      { id: e3, curve: convBoundaryIsoCurve(s, 'u0', e3), vertices: [v0, v3] },
-    );
+    // Deduplicate periodic seam corner vertices (u=0/u=1 and/or v=0/v=1)
+    const v0 = getOrAddCornerVertex(s.controlPoints[0][0]);
+    const v1 = getOrAddCornerVertex(s.controlPoints[nu - 1][0]);
+    const v2 = getOrAddCornerVertex(s.controlPoints[nu - 1][nv - 1]);
+    const v3 = getOrAddCornerVertex(s.controlPoints[0][nv - 1]);
+
+    const cV0 = convBoundaryIsoCurve(s, 'v0', `${id}_e_${ri}_0`);
+    const cU1 = convBoundaryIsoCurve(s, 'u1', `${id}_e_${ri}_1`);
+    const cV1 = convBoundaryIsoCurve(s, 'v1', `${id}_e_${ri}_2`);
+    const cU0 = convBoundaryIsoCurve(s, 'u0', `${id}_e_${ri}_3`);
+
+    const v0Collapsed = convCurveIsCollapsed(cV0);
+    const v1Collapsed = convCurveIsCollapsed(cV1);
+    const u0Collapsed = convCurveIsCollapsed(cU0);
+    const u1Collapsed = convCurveIsCollapsed(cU1);
+
+    const periodicU = !u0Collapsed && !u1Collapsed && convCurvesCoincide(cU0, cU1);
+    const periodicV = !v0Collapsed && !v1Collapsed && convCurvesCoincide(cV0, cV1);
+
+    const uses: Array<{ edge: string; sense: 'forward' | 'reversed' }> = [];
+    let eV0Id: string | null = null;
+    if (!v0Collapsed) {
+      eV0Id = cV0.id;
+      edges.push({ id: eV0Id, curve: cV0, vertices: [v0, v1] });
+      uses.push({ edge: eV0Id, sense: 'forward' });
+    }
+
+    let eUSeamId: string | null = null;
+    if (!u1Collapsed) {
+      eUSeamId = cU1.id;
+      edges.push({ id: eUSeamId, curve: cU1, vertices: [v1, v2] });
+      uses.push({ edge: eUSeamId, sense: 'forward' });
+    }
+
+    if (!v1Collapsed) {
+      if (periodicV && eV0Id) {
+        uses.push({ edge: eV0Id, sense: 'reversed' });
+      } else {
+        edges.push({ id: cV1.id, curve: cV1, vertices: [v3, v2] });
+        uses.push({ edge: cV1.id, sense: 'reversed' });
+      }
+    }
+
+    if (!u0Collapsed) {
+      if (periodicU && eUSeamId) {
+        uses.push({ edge: eUSeamId, sense: 'reversed' });
+      } else {
+        edges.push({ id: cU0.id, curve: cU0, vertices: [v0, v3] });
+        uses.push({ edge: cU0.id, sense: 'reversed' });
+      }
+    }
+
+    const isClosedSurface =
+      (periodicU && v0Collapsed && v1Collapsed) || (periodicU && periodicV);
 
     shells.push({
       id: `${id}_shell_${ri}`,
-      closed: false,
+      closed: isClosedSurface,
       faces: [
         {
           id: regions[ri].regionId,
@@ -856,12 +1330,7 @@ function convBuildBrepFromRegions(id: string, regions: readonly SegmentedMeshPri
           loops: [
             {
               kind: 'outer',
-              uses: [
-                { edge: e0, sense: 'forward' },
-                { edge: e1, sense: 'forward' },
-                { edge: e2, sense: 'reversed' },
-                { edge: e3, sense: 'reversed' },
-              ],
+              uses,
             },
           ],
         },
@@ -939,7 +1408,7 @@ export function meshToBrep(
           const nb = nbs[k];
           if (clusterSet.has(nb)) continue;
           const d = dot(tris[cur].normal, tris[nb].normal);
-          if (d > Math.cos((35 * Math.PI) / 180) && d < cosPlaneThresh) {
+          if (d > Math.cos((35 * Math.PI) / 180) && d < Math.cos((0.5 * Math.PI) / 180)) {
             hasSmoothCurvedNeighbor = true;
             break;
           }
@@ -1019,6 +1488,12 @@ export function meshToBrep(
         bestRms = coneFit.rms;
         bestMax = coneFit.maxDev;
       }
+      const torusFit = convFitTorus(pts, tris, cl.triIndices);
+      if (torusFit && torusFit.rms < bestRms * 0.85) {
+        bestPrim = torusFit.params;
+        bestRms = torusFit.rms;
+        bestMax = torusFit.maxDev;
+      }
     }
 
     const regionId = `${id}_reg_${ci}_${bestPrim.kind}`;
@@ -1048,6 +1523,7 @@ export function meshToBrep(
     const cylRegs = regions.filter((r) => r.primitive.kind === 'cylinder');
     const sphRegs = regions.filter((r) => r.primitive.kind === 'sphere');
     const coneRegs = regions.filter((r) => r.primitive.kind === 'cone');
+    const torusRegs = regions.filter((r) => r.primitive.kind === 'torus');
 
     if (planeRegs.length >= 6) {
       synthesizedFeatures.push({
@@ -1091,6 +1567,19 @@ export function meshToBrep(
         },
       });
     }
+    for (let i = 0; i < torusRegs.length; i++) {
+      const p = torusRegs[i].primitive as FittedTorusParams;
+      synthesizedFeatures.push({
+        featureId: `${id}_feat_revolve_torus_${i}`,
+        kind: 'revolve',
+        sourceRegionIds: [torusRegs[i].regionId],
+        parameters: {
+          majorRadiusMM: Number(p.majorRadius.toFixed(4)),
+          minorRadiusMM: Number(p.minorRadius.toFixed(4)),
+          sweepDeg: 360,
+        },
+      });
+    }
   }
 
   return {
@@ -1131,15 +1620,8 @@ function convCountOpenBoundaryEdges(positions: readonly Point[], indices: readon
   return open;
 }
 
-function convPushTri(outPos: Point[], outIdx: number[], p0: Point, p1: Point, p2: Point): void {
-  const base = outPos.length;
-  outPos.push(p0, p1, p2);
-  outIdx.push(base, base + 1, base + 2);
-}
-
-function convInterpPlaneEdge(a: Point, b: Point, da: number, db: number): Point {
-  const f = da / (da - db);
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+function convTriangleArea(p0: Point, p1: Point, p2: Point): number {
+  return 0.5 * len(cross(sub(p1, p0), sub(p2, p0)));
 }
 
 function convApplyDatumPlaneCut(
@@ -1148,87 +1630,99 @@ function convApplyDatumPlaneCut(
 ): ConvergentMeshFeatureResult {
   const n = convUnitSafe(op.normal);
   const planeD = dot(n, op.origin);
+  const origTriCount = mesh.indices.length / 3;
+
+  let maxCoord = 1;
+  for (let i = 0; i < mesh.positions.length; i++) {
+    const p = mesh.positions[i];
+    maxCoord = Math.max(maxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+  }
+  const weldTol = Math.max(1e-6, maxCoord * 1e-6);
+  const { points: weldedPts, remap } = weldPoints27(mesh.positions, weldTol);
+
+  // Build welded soup and count triangles strictly above the cutting plane
+  const flatP = new Float64Array(weldedPts.length * 3);
+  for (let i = 0; i < weldedPts.length; i++) {
+    flatP[3 * i] = weldedPts[i][0];
+    flatP[3 * i + 1] = weldedPts[i][1];
+    flatP[3 * i + 2] = weldedPts[i][2];
+  }
+  const flatI: number[] = [];
+  const flatG: number[] = [];
+  const tie = 2 * weldTol;
+  let removed = 0;
+  for (let t = 0; t < origTriCount; t++) {
+    const a = remap[mesh.indices[t * 3]];
+    const b = remap[mesh.indices[t * 3 + 1]];
+    const c = remap[mesh.indices[t * 3 + 2]];
+    const d0 = dot(n, weldedPts[a]) - planeD;
+    const d1 = dot(n, weldedPts[b]) - planeD;
+    const d2 = dot(n, weldedPts[c]) - planeD;
+    if (d0 > tie && d1 > tie && d2 > tie) {
+      removed++;
+    }
+    if (a === b || b === c || c === a) continue;
+    if (convTriangleArea(weldedPts[a], weldedPts[b], weldedPts[c]) <= 1e-12) continue;
+    flatI.push(a, b, c);
+    flatG.push(0);
+  }
+
+  const inputOpen = convCountOpenBoundaryEdges(mesh.positions, mesh.indices);
+  let split;
+  try {
+    split = splitSoup(
+      { P: flatP, I: flatI, G: flatG },
+      n,
+      planeD,
+      { weld: weldTol, cap: inputOpen === 0 ? 'below' : 'none', capGroup: 1 },
+    );
+  } catch {
+    split = splitSoup(
+      { P: flatP, I: flatI, G: flatG },
+      n,
+      planeD,
+      { weld: weldTol, cap: 'none', capGroup: 1 },
+    );
+  }
+
+  // Re-pack kept scan triangles (group 0) followed by cap triangles (group 1), dropping any <= 1e-12 degenerates
+  const belowTris = split.tris[0];
+  const belowGroups = split.groups[0];
+  const splitP = split.P;
+  const pointOf = (vi: number): Point => [splitP[3 * vi], splitP[3 * vi + 1], splitP[3 * vi + 2]];
+
+  const scanTris: Array<readonly [number, number, number]> = [];
+  const capTris: Array<readonly [number, number, number]> = [];
+  for (let t = 0; t < belowGroups.length; t++) {
+    const a = belowTris[3 * t];
+    const b = belowTris[3 * t + 1];
+    const c = belowTris[3 * t + 2];
+    if (a === b || b === c || c === a) continue;
+    if (convTriangleArea(pointOf(a), pointOf(b), pointOf(c)) <= 1e-12) continue;
+    if (belowGroups[t] === 1) capTris.push([a, b, c]);
+    else scanTris.push([a, b, c]);
+  }
+
   const outPos: Point[] = [];
   const outIdx: number[] = [];
-  const capSegments: Array<readonly [Point, Point]> = [];
-  const origTriCount = mesh.indices.length / 3;
-  let removed = 0;
-
-
-
-  for (let t = 0; t < origTriCount; t++) {
-    const p0 = mesh.positions[mesh.indices[t * 3]];
-    const p1 = mesh.positions[mesh.indices[t * 3 + 1]];
-    const p2 = mesh.positions[mesh.indices[t * 3 + 2]];
-    const d0 = dot(n, p0) - planeD;
-    const d1 = dot(n, p1) - planeD;
-    const d2 = dot(n, p2) - planeD;
-    const k0 = d0 <= 1e-7;
-    const k1 = d1 <= 1e-7;
-    const k2 = d2 <= 1e-7;
-    const keptCount = (k0 ? 1 : 0) + (k1 ? 1 : 0) + (k2 ? 1 : 0);
-
-    if (keptCount === 0) {
-      removed++;
-      continue;
+  const vertRemap = new Int32Array(splitP.length / 3).fill(-1);
+  const emitTri = (tri: readonly [number, number, number]): void => {
+    for (let k = 0; k < 3; k++) {
+      const vi = tri[k];
+      let mapped = vertRemap[vi];
+      if (mapped < 0) {
+        mapped = outPos.length;
+        vertRemap[vi] = mapped;
+        outPos.push(pointOf(vi));
+      }
+      outIdx.push(mapped);
     }
-    if (keptCount === 3) {
-      convPushTri(outPos, outIdx, p0, p1, p2);
-      continue;
-    }
+  };
+  for (const tri of scanTris) emitTri(tri);
+  for (const tri of capTris) emitTri(tri);
 
-    const pts = [p0, p1, p2];
-    const ds = [d0, d1, d2];
-    const ks = [k0, k1, k2];
-
-
-    if (keptCount === 1) {
-      const i0 = ks.indexOf(true);
-      const i1 = (i0 + 1) % 3;
-      const i2 = (i0 + 2) % 3;
-      const q1 = convInterpPlaneEdge(pts[i0], pts[i1], ds[i0], ds[i1]);
-      const q2 = convInterpPlaneEdge(pts[i0], pts[i2], ds[i0], ds[i2]);
-      convPushTri(outPos, outIdx, pts[i0], q1, q2);
-      capSegments.push([q2, q1]);
-    } else {
-      const o0 = ks.indexOf(false);
-      const i1 = (o0 + 1) % 3;
-      const i2 = (o0 + 2) % 3;
-      const q1 = convInterpPlaneEdge(pts[i1], pts[o0], ds[i1], ds[o0]);
-      const q2 = convInterpPlaneEdge(pts[i2], pts[o0], ds[i2], ds[o0]);
-      convPushTri(outPos, outIdx, pts[i1], pts[i2], q2);
-      convPushTri(outPos, outIdx, pts[i1], q2, q1);
-      capSegments.push([q1, q2]);
-    }
-  }
-
-  const scanTriCount = outIdx.length / 3;
-
-  // Cap the planar cut section with analytic plane triangles oriented along +n
-  let capTriCount = 0;
-  if (capSegments.length >= 3) {
-    let cx = 0;
-    let cy = 0;
-    let cz = 0;
-    for (let i = 0; i < capSegments.length; i++) {
-      cx += capSegments[i][0][0] + capSegments[i][1][0];
-      cy += capSegments[i][0][1] + capSegments[i][1][1];
-      cz += capSegments[i][0][2] + capSegments[i][1][2];
-    }
-    const center: Point = [
-      cx / (2 * capSegments.length),
-      cy / (2 * capSegments.length),
-      cz / (2 * capSegments.length),
-    ];
-    for (let i = 0; i < capSegments.length; i++) {
-      const [a, b] = capSegments[i];
-      const cr = cross(sub(b, a), sub(center, a));
-      if (dot(cr, n) >= 0) convPushTri(outPos, outIdx, a, b, center);
-      else convPushTri(outPos, outIdx, b, a, center);
-      capTriCount++;
-    }
-  }
-
+  const scanTriCount = scanTris.length;
+  const capTriCount = capTris.length;
   const openEdges = convCountOpenBoundaryEdges(outPos, outIdx);
   const groupId = op.id ?? 'datum_cut_plane';
   const faceGroups: ConvergentAnalyticFaceGroup[] = [
@@ -1264,6 +1758,195 @@ function convApplyDatumPlaneCut(
   };
 }
 
+/** Builds an exact watertight 2-half-cylinder analytic solid B-Rep along an arbitrary 3D axis. */
+function convBuildAnalyticCylinderBrep(
+  id: string,
+  origin: Point,
+  axis: Point,
+  radius: number,
+  height: number,
+): Brep {
+  const w = convUnitSafe(axis);
+  const { u: uAxis, v: vAxis } = convOrthoBasis(w);
+  const botCenter: Point = [origin[0], origin[1], origin[2]];
+  const topCenter: Point = add(botCenter, scale(w, height));
+
+  const halfXY0: readonly (readonly [number, number])[] = [
+    [1, 0],
+    [1, 1],
+    [0, 1],
+    [-1, 1],
+    [-1, 0],
+  ];
+  const halfXY1: readonly (readonly [number, number])[] = [
+    [-1, 0],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [1, 0],
+  ];
+
+  const makeHalfArc = (arcId: string, center: Point, xy: readonly (readonly [number, number])[]): Curve => ({
+    kind: 'curve',
+    id: arcId,
+    degree: 2,
+    knots: [...CONV_HALF_ARC_KNOTS_5],
+    controlPoints: xy.map(([cx, cy]) =>
+      add(center, add(scale(uAxis, cx * radius), scale(vAxis, cy * radius))),
+    ),
+    weights: [...CONV_HALF_ARC_WEIGHTS_5],
+  });
+
+  const makeLine = (lineId: string, a: Point, b: Point): Curve => ({
+    kind: 'curve',
+    id: lineId,
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [a, b],
+    weights: [1, 1],
+  });
+
+  const makeHalfCylSurface = (surfId: string, xy: readonly (readonly [number, number])[]): Surface => ({
+    kind: 'surface',
+    id: surfId,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [...CONV_HALF_ARC_KNOTS_5],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: xy.map(([cx, cy]) => {
+      const radial = add(scale(uAxis, cx * radius), scale(vAxis, cy * radius));
+      return [add(botCenter, radial), add(topCenter, radial)];
+    }),
+    weights: CONV_HALF_ARC_WEIGHTS_5.map((wt) => [wt, wt]),
+  });
+
+  const pad = radius * 1.1;
+  const makeCapPlane = (surfId: string, center: Point, flipV: boolean): Surface => {
+    const vDir = flipV ? scale(vAxis, -1) : vAxis;
+    const p00 = add(center, add(scale(uAxis, -pad), scale(vDir, -pad)));
+    const p01 = add(center, add(scale(uAxis, -pad), scale(vDir, pad)));
+    const p10 = add(center, add(scale(uAxis, pad), scale(vDir, -pad)));
+    const p11 = add(center, add(scale(uAxis, pad), scale(vDir, pad)));
+    return {
+      kind: 'surface',
+      id: surfId,
+      degreeU: 1,
+      degreeV: 1,
+      knotsU: [0, 0, 1, 1],
+      knotsV: [0, 0, 1, 1],
+      controlPoints: [
+        [p00, p01],
+        [p10, p11],
+      ],
+      weights: [
+        [1, 1],
+        [1, 1],
+      ],
+    };
+  };
+
+  const pB0 = add(botCenter, scale(uAxis, radius));
+  const pB1 = add(botCenter, scale(uAxis, -radius));
+  const pT0 = add(topCenter, scale(uAxis, radius));
+  const pT1 = add(topCenter, scale(uAxis, -radius));
+
+  return buildBrep({
+    source: { family: 'convergent-tool', id },
+    vertices: [
+      { id: `${id}_vb0`, point: pB0 },
+      { id: `${id}_vb1`, point: pB1 },
+      { id: `${id}_vt0`, point: pT0 },
+      { id: `${id}_vt1`, point: pT1 },
+    ],
+    edges: [
+      { id: `${id}_eb0`, curve: makeHalfArc(`${id}_eb0`, botCenter, halfXY0), vertices: [`${id}_vb0`, `${id}_vb1`] },
+      { id: `${id}_eb1`, curve: makeHalfArc(`${id}_eb1`, botCenter, halfXY1), vertices: [`${id}_vb1`, `${id}_vb0`] },
+      { id: `${id}_et0`, curve: makeHalfArc(`${id}_et0`, topCenter, halfXY0), vertices: [`${id}_vt0`, `${id}_vt1`] },
+      { id: `${id}_et1`, curve: makeHalfArc(`${id}_et1`, topCenter, halfXY1), vertices: [`${id}_vt1`, `${id}_vt0`] },
+      { id: `${id}_es0`, curve: makeLine(`${id}_es0`, pB0, pT0), vertices: [`${id}_vb0`, `${id}_vt0`] },
+      { id: `${id}_es1`, curve: makeLine(`${id}_es1`, pB1, pT1), vertices: [`${id}_vb1`, `${id}_vt1`] },
+    ],
+    bodies: [
+      {
+        id: `${id}_body`,
+        kind: 'solid',
+        shells: [
+          {
+            id: `${id}_shell`,
+            closed: true,
+            faces: [
+              {
+                id: `${id}_cyl_0`,
+                name: 'tool_cylinder_0',
+                surface: makeHalfCylSurface(`${id}_cyl_0`, halfXY0),
+                sense: 'forward',
+                loops: [
+                  {
+                    kind: 'outer',
+                    uses: [
+                      { edge: `${id}_eb0`, sense: 'forward' },
+                      { edge: `${id}_es1`, sense: 'forward' },
+                      { edge: `${id}_et0`, sense: 'reversed' },
+                      { edge: `${id}_es0`, sense: 'reversed' },
+                    ],
+                  },
+                ],
+              },
+              {
+                id: `${id}_cyl_1`,
+                name: 'tool_cylinder_1',
+                surface: makeHalfCylSurface(`${id}_cyl_1`, halfXY1),
+                sense: 'forward',
+                loops: [
+                  {
+                    kind: 'outer',
+                    uses: [
+                      { edge: `${id}_eb1`, sense: 'forward' },
+                      { edge: `${id}_es0`, sense: 'forward' },
+                      { edge: `${id}_et1`, sense: 'reversed' },
+                      { edge: `${id}_es1`, sense: 'reversed' },
+                    ],
+                  },
+                ],
+              },
+              {
+                id: `${id}_cap_bot`,
+                name: 'tool_cap_bot',
+                surface: makeCapPlane(`${id}_cap_bot`, botCenter, true),
+                sense: 'forward',
+                loops: [
+                  {
+                    kind: 'outer',
+                    uses: [
+                      { edge: `${id}_eb1`, sense: 'reversed' },
+                      { edge: `${id}_eb0`, sense: 'reversed' },
+                    ],
+                  },
+                ],
+              },
+              {
+                id: `${id}_cap_top`,
+                name: 'tool_cap_top',
+                surface: makeCapPlane(`${id}_cap_top`, topCenter, false),
+                sense: 'forward',
+                loops: [
+                  {
+                    kind: 'outer',
+                    uses: [
+                      { edge: `${id}_et0`, sense: 'forward' },
+                      { edge: `${id}_et1`, sense: 'forward' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+}
+
 function convApplyMountingBossOrHole(
   mesh: ScanTriangleMesh,
   op: ConvergentMountingBossOp | ConvergentCylindricalHoleOp,
@@ -1276,71 +1959,140 @@ function convApplyMountingBossOrHole(
     throw convInputError(`${op.kind} height/depth must be > 0, got ${height}`);
   }
   const segs = Math.max(12, Math.min(128, Math.floor(op.radialSegments ?? 24)));
+  const segsPerQuarter = Math.max(3, Math.round(segs / 4));
   const axis = convUnitSafe(op.axis);
-  const { u: uAxis, v: vAxis } = convOrthoBasis(axis);
-
-  const outPos: Point[] = mesh.positions.map((p) => [p[0], p[1], p[2]] as Point);
-  const outIdx: number[] = [...mesh.indices];
-  const origTriCount = outIdx.length / 3;
-
-  // Build watertight closed analytic cylinder (boss) or bore wall + end caps (hole)
-  const baseIdx = outPos.length;
   const topCenter: Point = add(op.origin, scale(axis, height));
-  const botCenter: Point = [op.origin[0], op.origin[1], op.origin[2]];
-  outPos.push(botCenter, topCenter);
-  const botCenterIdx = baseIdx;
-  const topCenterIdx = baseIdx + 1;
+  const groupId = op.id ?? op.kind;
+  const origTriCount = mesh.indices.length / 3;
 
-  for (let i = 0; i < segs; i++) {
-    const a = (2 * Math.PI * i) / segs;
-    const rad = add(scale(uAxis, Math.cos(a) * op.radius), scale(vAxis, Math.sin(a) * op.radius));
-    outPos.push(add(botCenter, rad));
-    outPos.push(add(topCenter, rad));
+  // Build watertight facet B-Rep from input scan mesh
+  let maxCoord = 1;
+  for (let i = 0; i < mesh.positions.length; i++) {
+    const p = mesh.positions[i];
+    maxCoord = Math.max(maxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
   }
+  const weldTol = Math.max(1e-6, maxCoord * 1e-6);
+  const flatPos = new Float64Array(mesh.positions.length * 3);
+  for (let i = 0; i < mesh.positions.length; i++) {
+    flatPos[3 * i] = mesh.positions[i][0];
+    flatPos[3 * i + 1] = mesh.positions[i][1];
+    flatPos[3 * i + 2] = mesh.positions[i][2];
+  }
+  const scanBrep = facetBrepFromTriangles(flatPos, mesh.indices, {
+    id: `${mesh.id ?? 'scan'}_src`,
+    maximumTriangles: Infinity,
+    weldDistance: weldTol,
+    groupName: () => 'scan_original',
+  });
 
-  const cylStart = outIdx.length / 3;
-  const flip = op.kind === 'cylindrical-hole';
-  for (let i = 0; i < segs; i++) {
-    const next = (i + 1) % segs;
-    const b0 = baseIdx + 2 + i * 2;
-    const t0 = b0 + 1;
-    const b1 = baseIdx + 2 + next * 2;
-    const t1 = b1 + 1;
-    if (!flip) {
-      outIdx.push(b0, b1, t1, b0, t1, t0);
-    } else {
-      outIdx.push(b0, t1, b1, b0, t0, t1);
+  // Build exact analytic cylinder tool and run real mesh-analytic Boolean (union or difference)
+  const toolBrep = convBuildAnalyticCylinderBrep(`${groupId}_tool`, op.origin, axis, op.radius, height);
+  const boolOp = op.kind === 'mounting-boss' ? 'union' : 'difference';
+  const resultBrep = facetBoolean(scanBrep, toolBrep, boolOp, {
+    id: `${mesh.id ?? 'scan'}_${groupId}`,
+    segmentsPerQuarter: segsPerQuarter,
+  });
+
+  // Extract unified watertight triangle soup preserving scan vs analytic cylinder/cap face groups
+  const rawPos: Point[] = [];
+  const scanTris: Array<readonly [number, number, number]> = [];
+  const cylTris: Array<readonly [number, number, number]> = [];
+  const capTris: Array<readonly [number, number, number]> = [];
+
+  const appendFaceSoup = (
+    positions: ArrayLike<number>,
+    indices: ArrayLike<number>,
+    reversed: boolean,
+    target: Array<readonly [number, number, number]>,
+  ): void => {
+    const base = rawPos.length;
+    for (let i = 0; i < positions.length; i += 3) {
+      rawPos.push([positions[i], positions[i + 1], positions[i + 2]]);
+    }
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = base + indices[i];
+      const b = base + indices[reversed ? i + 2 : i + 1];
+      const c = base + indices[reversed ? i + 1 : i + 2];
+      if (convTriangleArea(rawPos[a], rawPos[b], rawPos[c]) <= 1e-12) continue;
+      target.push([a, b, c]);
+    }
+  };
+
+  // Tessellate any exact analytic faces in resultBrep in one pass
+  const analyticFaces = resultBrep.faces.filter((f) => f.surface.kind !== 'facets');
+  const analyticTessByFace = new Map<string, { positions: Float64Array; indices: Uint32Array }>();
+  if (analyticFaces.length > 0) {
+    const tess = tessellateBrep(resultBrep, { segmentsPerQuarter: segsPerQuarter });
+    for (const mf of tess.faces) {
+      analyticTessByFace.set(mf.faceId, {
+        positions: tess.positions,
+        indices: tess.indices.subarray(mf.indexOffset, mf.indexOffset + mf.indexCount),
+      });
     }
   }
-  const cylTriCount = outIdx.length / 3 - cylStart;
 
-  const capStart = outIdx.length / 3;
-  for (let i = 0; i < segs; i++) {
-    const next = (i + 1) % segs;
-    const b0 = baseIdx + 2 + i * 2;
-    const t0 = b0 + 1;
-    const b1 = baseIdx + 2 + next * 2;
-    const t1 = b1 + 1;
-    if (!flip) {
-      outIdx.push(botCenterIdx, b1, b0);
-      outIdx.push(topCenterIdx, t0, t1);
+  for (const face of resultBrep.faces) {
+    const fname = face.name ?? face.id;
+    const isCyl = fname.includes('tool_cylinder');
+    const isCap = fname.includes('tool_cap');
+    const target = isCyl ? cylTris : isCap ? capTris : scanTris;
+    if (face.surface.kind === 'facets') {
+      const fp = face.surface;
+      appendFaceSoup(fp.positions, fp.indices, face.sense === 'reversed', target);
     } else {
-      outIdx.push(botCenterIdx, b0, b1);
-      outIdx.push(topCenterIdx, t1, t0);
+      const td = analyticTessByFace.get(face.id);
+      if (td) {
+        appendFaceSoup(td.positions, td.indices, false, target);
+      }
     }
   }
-  const capTriCount = outIdx.length / 3 - capStart;
+
+  // Weld coincident boundary vertices across scan/analytic seams via shared 27-neighbor welder
+  const { points: weldedPts, remap } = weldPoints27(rawPos, Math.max(1e-5, weldTol));
+  const outPos: Point[] = [];
+  const outIdx: number[] = [];
+  const compactMap = new Int32Array(weldedPts.length).fill(-1);
+  const emitGroup = (tris: readonly (readonly [number, number, number])[]): number => {
+    let count = 0;
+    for (const tri of tris) {
+      const a = remap[tri[0]];
+      const b = remap[tri[1]];
+      const c = remap[tri[2]];
+      if (a === b || b === c || c === a) continue;
+      if (convTriangleArea(weldedPts[a], weldedPts[b], weldedPts[c]) <= 1e-12) continue;
+      const vs = [a, b, c];
+      for (let k = 0; k < 3; k++) {
+        let m = compactMap[vs[k]];
+        if (m < 0) {
+          m = outPos.length;
+          compactMap[vs[k]] = m;
+          outPos.push(weldedPts[vs[k]]);
+        }
+        outIdx.push(m);
+      }
+      count++;
+    }
+    return count;
+  };
+
+  const keptScanTriCount = emitGroup(scanTris);
+  const cylStart = keptScanTriCount;
+  const cylTriCount = emitGroup(cylTris);
+  const capStart = cylStart + cylTriCount;
+  const capTriCount = emitGroup(capTris);
 
   const openEdges = convCountOpenBoundaryEdges(outPos, outIdx);
-  const groupId = op.id ?? op.kind;
   const faceGroups: ConvergentAnalyticFaceGroup[] = [
     {
       groupId: `${mesh.id ?? 'scan'}_original_facets`,
       source: 'scan-mesh',
       triangleStart: 0,
-      triangleCount: origTriCount,
+      triangleCount: keptScanTriCount,
     },
-    {
+  ];
+  let analyticFaceGroupCount = 0;
+  if (cylTriCount > 0) {
+    faceGroups.push({
       groupId: `${groupId}_cylinder`,
       source: 'analytic-feature',
       analyticKind: 'cylinder',
@@ -1349,8 +2101,11 @@ function convApplyMountingBossOrHole(
       radius: op.radius,
       triangleStart: cylStart,
       triangleCount: cylTriCount,
-    },
-    {
+    });
+    analyticFaceGroupCount++;
+  }
+  if (capTriCount > 0) {
+    faceGroups.push({
       groupId: `${groupId}_caps`,
       source: 'analytic-feature',
       analyticKind: 'plane',
@@ -1358,8 +2113,9 @@ function convApplyMountingBossOrHole(
       axisOrNormal: axis,
       triangleStart: capStart,
       triangleCount: capTriCount,
-    },
-  ];
+    });
+    analyticFaceGroupCount++;
+  }
 
   return {
     mesh: {
@@ -1370,8 +2126,8 @@ function convApplyMountingBossOrHole(
     },
     watertight: openEdges === 0,
     openBoundaryEdgeCount: openEdges,
-    analyticFaceGroupCount: 2,
-    removedTriangleCount: 0,
+    analyticFaceGroupCount,
+    removedTriangleCount: Math.max(0, origTriCount - keptScanTriCount),
     addedTriangleCount: cylTriCount + capTriCount,
   };
 }
