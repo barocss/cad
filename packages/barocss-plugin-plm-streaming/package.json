@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-plm-streaming",
-  "version": "0.5.15",
+  "version": "0.5.16",
   "private": false,
   "type": "module",
   "sideEffects": false,
