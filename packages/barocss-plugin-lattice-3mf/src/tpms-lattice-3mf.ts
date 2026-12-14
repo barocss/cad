@@ -243,7 +243,9 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
 
     const va = field[lo], vb = field[hi];
     const denom = vb - va;
-    const t = Math.abs(denom) > 1e-12 ? Math.max(0, Math.min(1, -va / denom)) : 0.5;
+    // Clamp strictly inside (0, 1) above Float32 ULP so grid-vertex zero hits do not collapse distinct
+    // edge intersections onto a shared Float32 node (#3810).
+    const t = Math.abs(denom) > 1e-12 ? Math.max(1e-5, Math.min(1 - 1e-5, -va / denom)) : 0.5;
     const pa = nodeCoords(lo);
     const pb = nodeCoords(hi);
     const idx = positionsArr.length / 3;
@@ -257,14 +259,27 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
   };
 
   const emitOrientedTri = (v0: number, v1: number, v2: number, outNode: number) => {
+    if (v0 === v1 || v1 === v2 || v0 === v2) return;
     const x0 = positionsArr[v0 * 3], y0 = positionsArr[v0 * 3 + 1], z0 = positionsArr[v0 * 3 + 2];
     const x1 = positionsArr[v1 * 3], y1 = positionsArr[v1 * 3 + 1], z1 = positionsArr[v1 * 3 + 2];
     const x2 = positionsArr[v2 * 3], y2 = positionsArr[v2 * 3 + 1], z2 = positionsArr[v2 * 3 + 2];
+    // Verify non-degenerate area in Float32 storage precision (matching the output Float32Array positions).
+    const fx0 = Math.fround(x0), fy0 = Math.fround(y0), fz0 = Math.fround(z0);
+    const fx1 = Math.fround(x1), fy1 = Math.fround(y1), fz1 = Math.fround(z1);
+    const fx2 = Math.fround(x2), fy2 = Math.fround(y2), fz2 = Math.fround(z2);
+    const fe1x = fx1 - fx0, fe1y = fy1 - fy0, fe1z = fz1 - fz0;
+    const fe2x = fx2 - fx0, fe2y = fy2 - fy0, fe2z = fz2 - fz0;
+    const fnx = fe1y * fe2z - fe1z * fe2y;
+    const fny = fe1z * fe2x - fe1x * fe2z;
+    const fnz = fe1x * fe2y - fe1y * fe2x;
+    if (Math.hypot(fnx, fny, fnz) <= 1e-10) return;
+
     const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
     const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
     const nxv = e1y * e2z - e1z * e2y;
     const nyv = e1z * e2x - e1x * e2z;
     const nzv = e1x * e2y - e1y * e2x;
+    if (Math.hypot(nxv, nyv, nzv) <= 1e-12) return;
     const po = nodeCoords(outNode);
     const dot = nxv * (po[0] - x0) + nyv * (po[1] - y0) + nzv * (po[2] - z0);
     if (dot >= 0) {
@@ -513,7 +528,13 @@ export function build3mfModelXml(
   }
   const unit = options.unit ?? 'millimeter';
   const decimals = Math.max(1, Math.min(8, Math.floor(options.decimals ?? 4)));
-  const fmt = (v: number) => Number(v.toFixed(decimals)).toString();
+  const fmt = (v: number): string => {
+    if (!Number.isFinite(v)) {
+      throw kernelRefusal('3mf', 'INPUT', `3MF serialization encountered non-finite coordinate/numeric value (${v}).`);
+    }
+    const rounded = Number(v.toFixed(decimals));
+    return (Object.is(rounded, -0) ? 0 : rounded).toString();
+  };
   const hasBeamLattice = objects.some(o => Boolean(o.beamLattice && o.beamLattice.beams.length > 0));
   const hasMaterials = Boolean(options.materials && options.materials.length > 0);
   const beamNs = hasBeamLattice ? ' xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02"' : '';
@@ -527,8 +548,14 @@ export function build3mfModelXml(
   if (options.designer) lines.push(`  <metadata name="Designer">${escapeXml(options.designer)}</metadata>`);
   lines.push(`  <metadata name="Application">${escapeXml(options.application ?? 'BaroCSS CAD')}</metadata>`);
 
+  const objectIds = objects.map((obj, oi) => obj.id ?? oi + 1);
+  let maxObjectId = 0;
+  for (const oid of objectIds) {
+    if (oid > maxObjectId) maxObjectId = oid;
+  }
+  const materialResourceId = Math.max(1000, maxObjectId + 1);
+
   lines.push('  <resources>');
-  const materialResourceId = 1000;
   if (hasMaterials && options.materials) {
     lines.push(`    <basematerials id="${materialResourceId}">`);
     for (const mat of options.materials) {
@@ -537,11 +564,9 @@ export function build3mfModelXml(
     lines.push('    </basematerials>');
   }
 
-  const objectIds: number[] = [];
   for (let oi = 0; oi < objects.length; oi++) {
     const obj = objects[oi];
-    const id = obj.id ?? oi + 1;
-    objectIds.push(id);
+    const id = objectIds[oi];
     const nameAttr = obj.name ? ` name="${escapeXml(obj.name)}"` : '';
     const matAttr = hasMaterials && obj.materialIndex !== undefined
       ? ` pid="${materialResourceId}" pindex="${obj.materialIndex}"`
@@ -662,32 +687,83 @@ export function analyzeAmManifoldAndSupports(
   options: AmPrintabilityOptions & { readonly supportSpacingMM?: number } = {},
 ): AmManifoldDfmReport {
   const printability = analyzeAmPrintability(mesh, options);
-  const edgeUse = new Map<string, number>();
+  const edgeDirs = new Map<string, { fwd: number; rev: number }>();
   const idx = mesh.indices;
   const pos = mesh.positions;
+  let degenerateTriCount = 0;
   for (let t = 0; t < idx.length; t += 3) {
-    const tri = [idx[t], idx[t + 1], idx[t + 2]];
+    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+    if (a === b || b === c || a === c) {
+      degenerateTriCount++;
+      continue;
+    }
+    const tri = [a, b, c];
     for (let k = 0; k < 3; k++) {
-      const a = tri[k], b = tri[(k + 1) % 3];
-      const key = a < b ? `${a}:${b}` : `${b}:${a}`;
-      edgeUse.set(key, (edgeUse.get(key) ?? 0) + 1);
+      const u = tri[k], v = tri[(k + 1) % 3];
+      const key = u < v ? `${u}:${v}` : `${v}:${u}`;
+      let entry = edgeDirs.get(key);
+      if (!entry) {
+        entry = { fwd: 0, rev: 0 };
+        edgeDirs.set(key, entry);
+      }
+      if (u < v) entry.fwd++;
+      else entry.rev++;
     }
   }
   let boundaryEdgeCount = 0;
   let nonManifoldEdgeCount = 0;
-  for (const count of edgeUse.values()) {
-    if (count === 1) boundaryEdgeCount++;
-    else if (count > 2) nonManifoldEdgeCount++;
+  let nonOrientableEdgeCount = 0;
+  for (const { fwd, rev } of edgeDirs.values()) {
+    const total = fwd + rev;
+    if (total === 1) boundaryEdgeCount++;
+    else if (total > 2) nonManifoldEdgeCount++;
+    else if (fwd !== 1 || rev !== 1) nonOrientableEdgeCount++;
   }
-  const watertight = mesh.triangleCount > 0 && boundaryEdgeCount === 0 && nonManifoldEdgeCount === 0;
+  const watertight =
+    mesh.triangleCount > 0
+    && degenerateTriCount === 0
+    && boundaryEdgeCount === 0
+    && nonManifoldEdgeCount === 0
+    && nonOrientableEdgeCount === 0;
 
-  // Synthesize minimal-contact tree supports clustered on grid cells under overhanging triangles
+  // Synthesize minimal-contact tree supports clustered on grid cells in the plane orthogonal to buildDirection (#3810)
+  const bRaw = options.buildDirection ?? [0, 0, 1];
+  const bLenRaw = Math.hypot(bRaw[0], bRaw[1], bRaw[2]);
+  const bx = bLenRaw > 1e-12 ? bRaw[0] / bLenRaw : 0;
+  const by = bLenRaw > 1e-12 ? bRaw[1] / bLenRaw : 0;
+  const bz = bLenRaw > 1e-12 ? bRaw[2] / bLenRaw : 1;
+
+  // Orthonormal tangent basis (u, v) on the build plate (identical to X/Y when buildDirection === +Z)
+  let ux = 1, uy = 0, uz = 0;
+  let vx = 0, vy = 1, vz = 0;
+  if (!(Math.abs(bx) < 1e-12 && Math.abs(by) < 1e-12 && bz > 0)) {
+    const rx = Math.abs(bz) < 0.9 ? 0 : 1;
+    const ry = 0;
+    const rz = Math.abs(bz) < 0.9 ? 1 : 0;
+    const cxu = ry * bz - rz * by;
+    const cyu = rz * bx - rx * bz;
+    const czu = rx * by - ry * bx;
+    const uLen = Math.hypot(cxu, cyu, czu) || 1;
+    ux = cxu / uLen;
+    uy = cyu / uLen;
+    uz = czu / uLen;
+    vx = by * uz - bz * uy;
+    vy = bz * ux - bx * uz;
+    vz = bx * uy - by * ux;
+  }
+
+  let minProj = Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const p = pos[i] * bx + pos[i + 1] * by + pos[i + 2] * bz;
+    if (p < minProj) minProj = p;
+  }
+  if (!Number.isFinite(minProj)) minProj = 0;
+
   const spacing = Math.max(2, options.supportSpacingMM ?? 8);
   const maxOverhangDeg = Math.max(0, Math.min(90, options.maxOverhangDeg ?? 45));
   const cosOver = Math.cos((maxOverhangDeg * Math.PI) / 180);
-  const minZ = printability.bounds[2];
-  const bedTol = options.bedToleranceMM ?? 0.2;
-  const clusters = new Map<string, { x: number; y: number; z: number }>();
+  const bedTol = Math.max(0, options.bedToleranceMM ?? 0.2);
+  const clusters = new Map<string, { x: number; y: number; z: number; proj: number }>();
 
   for (let t = 0; t < idx.length; t += 3) {
     const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
@@ -699,22 +775,32 @@ export function analyzeAmManifoldAndSupports(
     const cz = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
     const cl = Math.hypot(cx, cy, cz);
     if (cl < 1e-12) continue;
-    const nz = cz / cl;
+    const nDotB = (cx * bx + cy * by + cz * bz) / cl;
+    const mx = (x0 + x1 + x2) / 3;
+    const my = (y0 + y1 + y2) / 3;
     const mz = (z0 + z1 + z2) / 3;
-    if (mz - minZ > bedTol && nz < -cosOver) {
-      const mx = (x0 + x1 + x2) / 3;
-      const my = (y0 + y1 + y2) / 3;
-      const key = `${Math.floor(mx / spacing)}:${Math.floor(my / spacing)}`;
+    const proj = mx * bx + my * by + mz * bz;
+    if (proj - minProj > bedTol && nDotB < -cosOver) {
+      const cu = mx * ux + my * uy + mz * uz;
+      const cv = mx * vx + my * vy + mz * vz;
+      const key = `${Math.floor(cu / spacing)}:${Math.floor(cv / spacing)}`;
       const prev = clusters.get(key);
-      if (!prev || mz < prev.z) clusters.set(key, { x: mx, y: my, z: mz });
+      if (!prev || proj < prev.proj) clusters.set(key, { x: mx, y: my, z: mz, proj });
     }
   }
-  const treeSupports: AmTreeSupportNode[] = [...clusters.values()].map(c => ({
-    base: [+c.x.toFixed(2), +c.y.toFixed(2), +minZ.toFixed(2)],
-    tip: [+c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2)],
-    heightMM: +(c.z - minZ).toFixed(2),
-    radiusMM: 0.8,
-  }));
+  const treeSupports: AmTreeSupportNode[] = [...clusters.values()].map(c => {
+    const height = c.proj - minProj;
+    return {
+      base: [
+        +(c.x - height * bx).toFixed(2),
+        +(c.y - height * by).toFixed(2),
+        +(c.z - height * bz).toFixed(2),
+      ],
+      tip: [+c.x.toFixed(2), +c.y.toFixed(2), +c.z.toFixed(2)],
+      heightMM: +height.toFixed(2),
+      radiusMM: 0.8,
+    };
+  });
 
   return {
     printability,

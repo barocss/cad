@@ -355,9 +355,14 @@ function diffBrepPow(a: InternalDual, b: InternalDual): InternalDual {
   const n = a.g.length;
   const g = new Float64Array(n);
   const v = Math.pow(a.v, b.v);
-  const dA = b.v * Math.pow(a.v, b.v - 1);
+  // When b.v === 0, a^0 = 1 identically wrt a -> dA = 0 (avoids 0 * Math.pow(0, -1) = 0 * Infinity = NaN) (#3812).
+  const dA = b.v === 0 ? 0 : b.v * Math.pow(a.v, b.v - 1);
   const dB = a.v > 0 ? v * Math.log(a.v) : 0;
-  for (let i = 0; i < n; i++) g[i] = dA * a.g[i] + dB * b.g[i];
+  for (let i = 0; i < n; i++) {
+    const termA = a.g[i] !== 0 ? dA * a.g[i] : 0;
+    const termB = b.g[i] !== 0 ? dB * b.g[i] : 0;
+    g[i] = termA + termB;
+  }
   return { v, g };
 }
 
@@ -737,45 +742,159 @@ function diffBrepEvalExtrude(
       },
     );
   } else {
-    // General 2D polygon extrusion (exact shoelace area + centroid in dual numbers)
+    // General 2D polygon extrusion with exact miter-offset draft prismatoid volume,
+    // exact 3D centroid (analytical z + exact 2-pt Gauss-Legendre xy for degree-3 cross-section moment),
+    // and exact lateral slanted surface area in dual numbers (#3812).
     const verts = feat.profile.vertices;
-    if (verts.length < 3) diffBrepFail(`Extrude '${feat.id}' polygon requires at least 3 vertices`);
+    const m = verts.length;
+    if (m < 3) diffBrepFail(`Extrude '${feat.id}' polygon requires at least 3 vertices`);
     const px: InternalDual[] = [];
     const py: InternalDual[] = [];
-    for (let i = 0; i < verts.length; i++) {
+    for (let i = 0; i < m; i++) {
       px.push(diffBrepEvalExpr(verts[i][0], env, n));
       py.push(diffBrepEvalExpr(verts[i][1], env, n));
     }
-    let twiceArea = zero;
-    let cxSum = zero;
-    let cySum = zero;
-    let perim = zero;
-    for (let i = 0; i < verts.length; i++) {
-      const j = (i + 1) % verts.length;
+    let twiceArea0 = zero;
+    let perim0 = zero;
+    const edgeDx0: InternalDual[] = [];
+    const edgeDy0: InternalDual[] = [];
+    const edgeLen0: InternalDual[] = [];
+    for (let i = 0; i < m; i++) {
+      const j = (i + 1) % m;
       const cross = diffBrepSub(diffBrepMul(px[i], py[j]), diffBrepMul(px[j], py[i]));
-      twiceArea = diffBrepAdd(twiceArea, cross);
-      cxSum = diffBrepAdd(cxSum, diffBrepMul(diffBrepAdd(px[i], px[j]), cross));
-      cySum = diffBrepAdd(cySum, diffBrepMul(diffBrepAdd(py[i], py[j]), cross));
+      twiceArea0 = diffBrepAdd(twiceArea0, cross);
       const dx = diffBrepSub(px[j], px[i]);
       const dy = diffBrepSub(py[j], py[i]);
-      perim = diffBrepAdd(perim, diffBrepSqrt(diffBrepAdd(diffBrepMul(dx, dx), diffBrepMul(dy, dy))));
+      const eLen = diffBrepSqrt(diffBrepAdd(diffBrepMul(dx, dx), diffBrepMul(dy, dy)));
+      if (eLen.v < 1e-12) diffBrepFail(`Extrude '${feat.id}' polygon has degenerate zero-length edge`);
+      edgeDx0.push(dx);
+      edgeDy0.push(dy);
+      edgeLen0.push(eLen);
+      perim0 = diffBrepAdd(perim0, eLen);
     }
-    if (Math.abs(twiceArea.v) < 1e-12) diffBrepFail(`Extrude '${feat.id}' polygon has zero area`);
-    const polyArea = diffBrepAbs(diffBrepScale(twiceArea, 0.5));
-    const cxLocal = diffBrepDiv(cxSum, diffBrepScale(twiceArea, 3));
-    const cyLocal = diffBrepDiv(cySum, diffBrepScale(twiceArea, 3));
-    vol = diffBrepMul(polyArea, height);
-    area = diffBrepAdd(diffBrepScale(polyArea, 2), diffBrepMul(perim, height));
+    if (Math.abs(twiceArea0.v) < 1e-12) diffBrepFail(`Extrude '${feat.id}' polygon has zero area`);
+    const orient = twiceArea0.v >= 0 ? 1 : -1;
+    const polyArea0 = diffBrepScale(twiceArea0, 0.5 * orient);
+
+    // Exact inward unit normals per edge: n_i = orient * (-dy / L, dx / L)
+    const nxIn: InternalDual[] = [];
+    const nyIn: InternalDual[] = [];
+    for (let i = 0; i < m; i++) {
+      nxIn.push(diffBrepScale(diffBrepDiv(edgeDy0[i], edgeLen0[i]), -orient));
+      nyIn.push(diffBrepScale(diffBrepDiv(edgeDx0[i], edgeLen0[i]), orient));
+    }
+
+    // Exact miter vertex offsets at top (s = 1): delta_i = taper * (n_{i-1} + n_i) / (1 + n_{i-1} · n_i)
+    const dVx: InternalDual[] = [];
+    const dVy: InternalDual[] = [];
+    const px1: InternalDual[] = [];
+    const py1: InternalDual[] = [];
+    for (let i = 0; i < m; i++) {
+      const prev = (i - 1 + m) % m;
+      const dotN = diffBrepAdd(diffBrepMul(nxIn[prev], nxIn[i]), diffBrepMul(nyIn[prev], nyIn[i]));
+      const denom = diffBrepAdd(one, dotN);
+      if (denom.v < 1e-9) {
+        diffBrepFail(`Extrude '${feat.id}' polygon contains 180-degree spike incompatible with draft offset`);
+      }
+      const scaleMiter = diffBrepDiv(taper, denom);
+      const dvx = diffBrepMul(scaleMiter, diffBrepAdd(nxIn[prev], nxIn[i]));
+      const dvy = diffBrepMul(scaleMiter, diffBrepAdd(nyIn[prev], nyIn[i]));
+      dVx.push(dvx);
+      dVy.push(dvy);
+      px1.push(diffBrepAdd(px[i], dvx));
+      py1.push(diffBrepAdd(py[i], dvy));
+    }
+
+    // Verify top polygon has not collapsed and compute top perimeter + exact quadratic cross-section area polynomial:
+    // 2 * A(s) = orient * (c0 + c1*s + c2*s^2)
+    let c0 = zero;
+    let c1 = zero;
+    let c2 = zero;
+    let perim1 = zero;
+    for (let i = 0; i < m; i++) {
+      const j = (i + 1) % m;
+      const dx1 = diffBrepSub(px1[j], px1[i]);
+      const dy1 = diffBrepSub(py1[j], py1[i]);
+      const dotDir = dx1.v * edgeDx0[i].v + dy1.v * edgeDy0[i].v;
+      if (dotDir <= 0) {
+        diffBrepFail(`Extrude '${feat.id}' draft angle collapses polygon top face`);
+      }
+      perim1 = diffBrepAdd(perim1, diffBrepSqrt(diffBrepAdd(diffBrepMul(dx1, dx1), diffBrepMul(dy1, dy1))));
+
+      c0 = diffBrepAdd(c0, diffBrepSub(diffBrepMul(px[i], py[j]), diffBrepMul(px[j], py[i])));
+      const t1 = diffBrepSub(
+        diffBrepAdd(diffBrepMul(px[i], dVy[j]), diffBrepMul(dVx[i], py[j])),
+        diffBrepAdd(diffBrepMul(px[j], dVy[i]), diffBrepMul(dVx[j], py[i])),
+      );
+      c1 = diffBrepAdd(c1, t1);
+      c2 = diffBrepAdd(c2, diffBrepSub(diffBrepMul(dVx[i], dVy[j]), diffBrepMul(dVx[j], dVy[i])));
+    }
+    const twiceArea1 = diffBrepAdd(diffBrepAdd(c0, c1), c2);
+    if (twiceArea1.v * orient <= 1e-12) {
+      diffBrepFail(`Extrude '${feat.id}' draft angle collapses polygon top face`);
+    }
+    const polyArea1 = diffBrepScale(twiceArea1, 0.5 * orient);
+
+    // Exact integral V = H * integral_0^1 A(s) ds = (H / 2) * orient * (c0 + c1/2 + c2/3)
+    const intTwiceA = diffBrepAdd(diffBrepAdd(c0, diffBrepScale(c1, 0.5)), diffBrepScale(c2, 1 / 3));
+    vol = diffBrepMul(height, diffBrepScale(intTwiceA, 0.5 * orient));
+
+    // Exact z-centroid: zLocal = H * (c0/2 + c1/3 + c2/4) / (c0 + c1/2 + c2/3)
+    const intSTwiceA = diffBrepAdd(
+      diffBrepAdd(diffBrepScale(c0, 0.5), diffBrepScale(c1, 1 / 3)),
+      diffBrepScale(c2, 0.25),
+    );
+    const zLocal = diffBrepMul(height, diffBrepDiv(intSTwiceA, intTwiceA));
+
+    // Exact x/y-centroid via 2-point Gauss-Legendre quadrature (exact for degree-3 cross-section first moments!)
+    const gOffset = 1 / (2 * Math.sqrt(3));
+    const gaussS = [0.5 - gOffset, 0.5 + gOffset];
+    let int6Mx = zero;
+    let int6My = zero;
+    for (const sVal of gaussS) {
+      let mxS = zero;
+      let myS = zero;
+      for (let i = 0; i < m; i++) {
+        const j = (i + 1) % m;
+        const xi = diffBrepAdd(px[i], diffBrepScale(dVx[i], sVal));
+        const yi = diffBrepAdd(py[i], diffBrepScale(dVy[i], sVal));
+        const xj = diffBrepAdd(px[j], diffBrepScale(dVx[j], sVal));
+        const yj = diffBrepAdd(py[j], diffBrepScale(dVy[j], sVal));
+        const cross = diffBrepSub(diffBrepMul(xi, yj), diffBrepMul(xj, yi));
+        mxS = diffBrepAdd(mxS, diffBrepMul(diffBrepAdd(xi, xj), cross));
+        myS = diffBrepAdd(myS, diffBrepMul(diffBrepAdd(yi, yj), cross));
+      }
+      int6Mx = diffBrepAdd(int6Mx, diffBrepScale(mxS, 0.5));
+      int6My = diffBrepAdd(int6My, diffBrepScale(myS, 0.5));
+    }
+    const cxLocal = diffBrepDiv(int6Mx, diffBrepScale(intTwiceA, 3));
+    const cyLocal = diffBrepDiv(int6My, diffBrepScale(intTwiceA, 3));
+
+    const slant = diffBrepDiv(height, cosD);
+    const sideArea = diffBrepMul(diffBrepScale(diffBrepAdd(perim0, perim1), 0.5), slant);
+    area = diffBrepAdd(diffBrepAdd(polyArea0, polyArea1), sideArea);
     com = diffBrepVec3(
       diffBrepAdd(origin.x, cxLocal),
       diffBrepAdd(origin.y, cyLocal),
-      diffBrepAdd(origin.z, diffBrepMul(height, half)),
+      diffBrepAdd(origin.z, zLocal),
     );
+
+    // Top-face centroid at s = 1
+    let cx1Sum = zero;
+    let cy1Sum = zero;
+    for (let i = 0; i < m; i++) {
+      const j = (i + 1) % m;
+      const cross1 = diffBrepSub(diffBrepMul(px1[i], py1[j]), diffBrepMul(px1[j], py1[i]));
+      cx1Sum = diffBrepAdd(cx1Sum, diffBrepMul(diffBrepAdd(px1[i], px1[j]), cross1));
+      cy1Sum = diffBrepAdd(cy1Sum, diffBrepMul(diffBrepAdd(py1[i], py1[j]), cross1));
+    }
+    const cxTop = diffBrepDiv(cx1Sum, diffBrepScale(twiceArea1, 3));
+    const cyTop = diffBrepDiv(cy1Sum, diffBrepScale(twiceArea1, 3));
     faces.push({
       faceId: `${feat.id}:top`,
       featureId: feat.id,
       featureKind: 'extrude',
-      point: diffBrepVec3(diffBrepAdd(origin.x, cxLocal), diffBrepAdd(origin.y, cyLocal), diffBrepAdd(origin.z, height)),
+      point: diffBrepVec3(diffBrepAdd(origin.x, cxTop), diffBrepAdd(origin.y, cyTop), diffBrepAdd(origin.z, height)),
       normal: diffBrepVec3(zero, zero, one),
     });
   }
@@ -882,7 +1001,11 @@ function diffBrepEvalRevolve(
     vol = diffBrepScale(diffBrepMul(diffBrepMul(theta, h), rPoly), 1 / 6);
     const zTopPoly = diffBrepAdd(diffBrepAdd(r0Sq, diffBrepScale(r0r1, 2)), diffBrepScale(r1Sq, 3));
     zCentroid = diffBrepDiv(diffBrepScale(diffBrepMul(h, zTopPoly), 0.25), rPoly);
-    rCentroid = diffBrepMul(diffBrepScale(diffBrepAdd(r0, r1), 0.25), radialFactor);
+    // Exact revolved frustum sector radial centroid:
+    // r_c = 0.5 * (r0^3 + r0^2*r1 + r0*r1^2 + r1^3) / (r0^2 + r0*r1 + r1^2) * radialFactor
+    //     = 0.5 * (r0 + r1) * (r0^2 + r1^2) / (r0^2 + r0*r1 + r1^2) * radialFactor (#3812)
+    const rCubeSum = diffBrepMul(diffBrepAdd(r0, r1), diffBrepAdd(r0Sq, r1Sq));
+    rCentroid = diffBrepMul(diffBrepScale(diffBrepDiv(rCubeSum, rPoly), 0.5), radialFactor);
 
     const dr = diffBrepSub(r0, r1);
     const slant = diffBrepSqrt(diffBrepAdd(diffBrepMul(dr, dr), diffBrepMul(h, h)));
