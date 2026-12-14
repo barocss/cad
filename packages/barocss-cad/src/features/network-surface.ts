@@ -200,6 +200,209 @@ function evalNorm(curve: Curve, s: number): Point {
   return evaluateCurve(curve, t0 + clamp(s, 0, 1) * (t1 - t0));
 }
 
+/**
+ * Evaluate a normalized-domain [0, 1] NURBS curve position and exact 1st derivative dC/ds
+ * using rational B-spline basis derivatives (falling back to finite differences only on
+ * degenerate zero-span knot configurations).
+ */
+function evalNormWithDeriv(curve: Curve, s: number): { point: Point; deriv: Point } {
+  const sc = clamp(s, 0, 1);
+  const [t0, t1] = curveDomain(curve);
+  const dt = t1 - t0;
+  const t = t0 + sc * dt;
+  const n = curve.controlPoints.length;
+  const p = curve.degree;
+  const weights = curve.weights;
+
+  if (dt > 0 && n > 0 && p >= 1) {
+    const { span, ders } = bsplineBasisDers(curve.knots, p, n, t, 1);
+    let ax = 0; let ay = 0; let az = 0; let wSum = 0;
+    let dax = 0; let day = 0; let daz = 0; let dwSum = 0;
+    for (let k = 0; k <= p; k++) {
+      const idx = span - p + k;
+      if (idx < 0 || idx >= n) continue;
+      const w = weights?.[idx] ?? 1;
+      const b0 = ders[0][k] * w;
+      const b1 = ders[1][k] * w;
+      const cp = curve.controlPoints[idx];
+      ax += b0 * cp[0]; ay += b0 * cp[1]; az += b0 * cp[2]; wSum += b0;
+      dax += b1 * cp[0]; day += b1 * cp[1]; daz += b1 * cp[2]; dwSum += b1;
+    }
+    if (Number.isFinite(wSum) && Math.abs(wSum) > 1e-15) {
+      const px = ax / wSum;
+      const py = ay / wSum;
+      const pz = az / wSum;
+      const dx = (dt * (dax - dwSum * px)) / wSum;
+      const dy = (dt * (day - dwSum * py)) / wSum;
+      const dz = (dt * (daz - dwSum * pz)) / wSum;
+      if (
+        Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)
+        && Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz)
+      ) {
+        return { point: [px, py, pz], deriv: [dx, dy, dz] };
+      }
+    }
+  }
+
+  // Safe finite-difference fallback for degenerate knot spans or degree-0 curves.
+  const point = evalNorm(curve, sc);
+  const h = 1e-6;
+  const sLo = Math.max(0, sc - h);
+  const sHi = Math.min(1, sc + h);
+  const span = Math.max(1e-12, sHi - sLo);
+  const pLo = evalNorm(curve, sLo);
+  const pHi = evalNorm(curve, sHi);
+  return {
+    point,
+    deriv: [
+      (pHi[0] - pLo[0]) / span,
+      (pHi[1] - pLo[1]) / span,
+      (pHi[2] - pLo[2]) / span,
+    ],
+  };
+}
+
+const PATTERN_DIRS: readonly (readonly [number, number])[] = Object.freeze([
+  [-1, 0], [1, 0], [0, -1], [0, 1],
+  [-1, -1], [-1, 1], [1, -1], [1, 1],
+]);
+
+/** Refine a candidate closest-approach seed (s1, s2) using damped 2x2 Gauss-Newton + decoupled pattern polish. */
+function refineClosestApproachSeed(
+  c1: Curve,
+  c2: Curve,
+  startS1: number,
+  startS2: number,
+  initialStep: number,
+): { s1: number; s2: number; d2: number } {
+  let s1 = clamp(startS1, 0, 1);
+  let s2 = clamp(startS2, 0, 1);
+  const r0 = sub(evalNorm(c1, s1), evalNorm(c2, s2));
+  let bestD2 = dot(r0, r0);
+  if (bestD2 < 1e-24) return { s1, s2, d2: bestD2 };
+
+  // Stage 1: Damped 2x2 Gauss-Newton (Levenberg-Marquardt) with box-constrained backtracking line search.
+  let lambda = 0;
+  for (let iter = 0; iter < 16; iter++) {
+    if (bestD2 < 1e-24) break;
+    const e1 = evalNormWithDeriv(c1, s1);
+    const e2 = evalNormWithDeriv(c2, s2);
+    const r = sub(e1.point, e2.point);
+    const curD2 = dot(r, r);
+    if (curD2 < bestD2) bestD2 = curD2;
+    if (bestD2 < 1e-24) break;
+
+    const t1 = e1.deriv;
+    const t2 = e2.deriv;
+    const h11 = dot(t1, t1);
+    const h22 = dot(t2, t2);
+    const h12 = -dot(t1, t2);
+    const g1 = dot(r, t1);
+    const g2 = -dot(r, t2);
+    const scaleDiag = Math.max(h11, h22, 1e-18);
+
+    // Determine active box constraints (coordinate pinned at 0 or 1 with outward negative gradient).
+    const pin1 = (s1 <= 0 && g1 >= 0) || (s1 >= 1 && g1 <= 0);
+    const pin2 = (s2 <= 0 && g2 >= 0) || (s2 >= 1 && g2 <= 0);
+    if (pin1 && pin2) break;
+
+    let ds1 = 0;
+    let ds2 = 0;
+    if (pin1) {
+      const denom = h22 + lambda * scaleDiag;
+      if (denom <= 1e-24) break;
+      ds2 = -g2 / denom;
+    } else if (pin2) {
+      const denom = h11 + lambda * scaleDiag;
+      if (denom <= 1e-24) break;
+      ds1 = -g1 / denom;
+    } else {
+      const damp = lambda > 0 ? lambda * scaleDiag : 0;
+      let a11 = h11 + damp;
+      let a22 = h22 + damp;
+      let det = a11 * a22 - h12 * h12;
+      if (!Number.isFinite(det) || det <= 1e-18 * scaleDiag * scaleDiag) {
+        const reg = Math.max(damp, 1e-12 * scaleDiag);
+        a11 = h11 + reg;
+        a22 = h22 + reg;
+        det = a11 * a22 - h12 * h12;
+      }
+      if (!Number.isFinite(det) || det <= 1e-30) break;
+      ds1 = (-a22 * g1 + h12 * g2) / det;
+      ds2 = (h12 * g1 - a11 * g2) / det;
+    }
+
+    if (!Number.isFinite(ds1) || !Number.isFinite(ds2)) break;
+    const stepMag = Math.hypot(ds1, ds2);
+    if (stepMag < 1e-13) break;
+
+    // Cap overly aggressive single-step jump to prevent leaping across distant curve branches.
+    const maxStep = 0.5;
+    if (stepMag > maxStep) {
+      const k = maxStep / stepMag;
+      ds1 *= k;
+      ds2 *= k;
+    }
+
+    let accepted = false;
+    let alpha = 1.0;
+    for (let ls = 0; ls < 12; ls++) {
+      const ns1 = clamp(s1 + alpha * ds1, 0, 1);
+      const ns2 = clamp(s2 + alpha * ds2, 0, 1);
+      if (ns1 === s1 && ns2 === s2) break;
+      const nr = sub(evalNorm(c1, ns1), evalNorm(c2, ns2));
+      const nd2 = dot(nr, nr);
+      if (nd2 < bestD2) {
+        const moved = Math.hypot(ns1 - s1, ns2 - s2);
+        s1 = ns1;
+        s2 = ns2;
+        bestD2 = nd2;
+        accepted = true;
+        lambda = lambda > 0 ? Math.max(0, lambda * 0.25) : 0;
+        if (moved < 1e-13) iter = 16;
+        break;
+      }
+      alpha *= 0.5;
+    }
+
+    if (!accepted) {
+      lambda = lambda === 0 ? 1e-6 : lambda * 10;
+      if (lambda > 1e6) break;
+    }
+  }
+
+  // Stage 2: Decoupled pattern-search polish for C0 kinked curves or non-zero-residual skew valleys.
+  if (bestD2 > 1e-24) {
+    let step = initialStep;
+    let halvings = 0;
+    let totalSteps = 0;
+    const maxHalvings = 36;
+    const maxSteps = 256;
+    while (halvings < maxHalvings && totalSteps < maxSteps && step >= 1e-12 && bestD2 > 1e-24) {
+      totalSteps++;
+      let improved = false;
+      for (const [d1, d2Dir] of PATTERN_DIRS) {
+        const ns1 = clamp(s1 + d1 * step, 0, 1);
+        const ns2 = clamp(s2 + d2Dir * step, 0, 1);
+        const d = sub(evalNorm(c1, ns1), evalNorm(c2, ns2));
+        const d2 = dot(d, d);
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          s1 = ns1;
+          s2 = ns2;
+          improved = true;
+        }
+      }
+      if (!improved) {
+        step *= 0.5;
+        halvings++;
+      }
+    }
+  }
+
+  return { s1, s2, d2: bestD2 };
+}
+
 /** Find closest approach between two curves on normalized domains s1, s2 in [0, 1]. */
 function closestApproach(c1: Curve, c2: Curve): { s1: number; s2: number; point: Point; dist: number } {
   const N = 24;
@@ -211,51 +414,72 @@ function closestApproach(c1: Curve, c2: Curve): { s1: number; s2: number; point:
     pts2[i] = evalNorm(c2, s);
   }
 
-  let bestS1 = 0;
-  let bestS2 = 0;
-  let bestD2 = Infinity;
+  const dist2Grid: number[][] = Array.from({ length: N + 1 }, () => new Array<number>(N + 1));
+  let globalI = 0;
+  let globalJ = 0;
+  let globalD2 = Infinity;
   for (let i = 0; i <= N; i++) {
     for (let j = 0; j <= N; j++) {
       const d = sub(pts1[i], pts2[j]);
       const d2 = dot(d, d);
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestS1 = i / N;
-        bestS2 = j / N;
+      dist2Grid[i][j] = d2;
+      if (d2 < globalD2) {
+        globalD2 = d2;
+        globalI = i;
+        globalJ = j;
       }
     }
   }
 
-  // Coordinate-wise golden/pattern refinement for sub-micrometer convergence.
-  let step = 1 / N;
-  for (let iter = 0; iter < 24; iter++) {
-    let improved = false;
-    for (const [ds1, ds2] of [
-      [-step, 0], [step, 0], [0, -step], [0, step],
-      [-step, -step], [-step, step], [step, -step], [step, step],
-    ] as const) {
-      const ns1 = clamp(bestS1 + ds1, 0, 1);
-      const ns2 = clamp(bestS2 + ds2, 0, 1);
-      const d = sub(evalNorm(c1, ns1), evalNorm(c2, ns2));
-      const d2 = dot(d, d);
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        bestS1 = ns1;
-        bestS2 = ns2;
-        improved = true;
+  // Collect global grid minimum plus up to 2 distinct local minima to avoid false valleys on curved/S-shaped pairs.
+  const seeds: Array<{ s1: number; s2: number; d2: number }> = [
+    { s1: globalI / N, s2: globalJ / N, d2: globalD2 },
+  ];
+  const localMins: Array<{ s1: number; s2: number; d2: number }> = [];
+  for (let i = 0; i <= N; i++) {
+    for (let j = 0; j <= N; j++) {
+      if (i === globalI && j === globalJ) continue;
+      const cur = dist2Grid[i][j];
+      let isLocalMin = true;
+      for (let di = -1; di <= 1 && isLocalMin; di++) {
+        const ni = i + di;
+        if (ni < 0 || ni > N) continue;
+        for (let dj = -1; dj <= 1; dj++) {
+          const nj = j + dj;
+          if ((di === 0 && dj === 0) || nj < 0 || nj > N) continue;
+          if (dist2Grid[ni][nj] < cur) {
+            isLocalMin = false;
+            break;
+          }
+        }
+      }
+      if (isLocalMin) {
+        localMins.push({ s1: i / N, s2: j / N, d2: cur });
       }
     }
-    if (!improved) step *= 0.5;
-    if (step < 1e-8) break;
+  }
+  localMins.sort((a, b) => a.d2 - b.d2);
+  for (const cand of localMins) {
+    if (seeds.length >= 3) break;
+    if (seeds.every(s => Math.hypot(s.s1 - cand.s1, s.s2 - cand.s2) > 1.5 / N)) {
+      seeds.push(cand);
+    }
   }
 
-  const p1 = evalNorm(c1, bestS1);
-  const p2 = evalNorm(c2, bestS2);
+  let best = refineClosestApproachSeed(c1, c2, seeds[0].s1, seeds[0].s2, 1 / N);
+  for (let k = 1; k < seeds.length; k++) {
+    if (best.d2 < 1e-24) break;
+    const refined = refineClosestApproachSeed(c1, c2, seeds[k].s1, seeds[k].s2, 1 / N);
+    if (refined.d2 < best.d2) best = refined;
+  }
+
+  const p1 = evalNorm(c1, best.s1);
+  const p2 = evalNorm(c2, best.s2);
   return {
-    s1: bestS1,
-    s2: bestS2,
+    s1: best.s1,
+    s2: best.s2,
     point: scale(add(p1, p2), 0.5),
-    dist: Math.sqrt(bestD2),
+    dist: Math.sqrt(best.d2),
   };
 }
 
@@ -399,22 +623,46 @@ export function buildParametricGordonCurves(opts: NetworkSurfaceOptions): { uCur
   return { uCurves, vCurves };
 }
 
-/** Build a merged sorted sample grid on [0, 1] that includes all exact curve-intersection stations. */
+/** Build a merged sorted sample grid on [0, 1] that strictly locks all exact curve-intersection stations first. */
 function buildSampleGrid(stations: readonly number[], targetCount: number): number[] {
-  const pts = new Set<number>([0, 1]);
-  for (const s of stations) pts.add(clamp(s, 0, 1));
-  const uniformCount = Math.max(2, targetCount);
-  for (let i = 0; i < uniformCount; i++) pts.add(i / (uniformCount - 1));
-  const sorted = [...pts].sort((a, b) => a - b);
-  const deduped: number[] = [sorted[0]];
-  for (let i = 1; i < sorted.length; i++) {
-    if (sorted[i] - deduped[deduped.length - 1] > 1e-4) {
-      deduped.push(sorted[i]);
+  const STATION_DEDUP_EPS = 1e-12;
+  const AUX_CLEARANCE = 1e-4;
+
+  // 1. Lock endpoints [0, 1] and every exact intersection station first (deduplicating only true numerical duplicates).
+  const rawLocked: number[] = [0, 1];
+  for (const s of stations) {
+    if (Number.isFinite(s)) rawLocked.push(clamp(s, 0, 1));
+  }
+  rawLocked.sort((a, b) => a - b);
+  const locked: number[] = [0];
+  for (let i = 1; i < rawLocked.length; i++) {
+    const val = rawLocked[i];
+    if (val - locked[locked.length - 1] > STATION_DEDUP_EPS) {
+      locked.push(val);
     }
   }
-  deduped[0] = 0;
-  deduped[deduped.length - 1] = 1;
-  return deduped;
+  if (locked[locked.length - 1] < 1 - STATION_DEDUP_EPS) {
+    locked.push(1);
+  } else {
+    locked[locked.length - 1] = 1;
+  }
+
+  // 2. Insert auxiliary uniform samples only when strictly > 1e-4 away from every locked station.
+  const merged: number[] = [...locked];
+  const uniformCount = Math.max(2, targetCount);
+  for (let i = 1; i < uniformCount - 1; i++) {
+    const u = i / (uniformCount - 1);
+    let tooClose = false;
+    for (let j = 0; j < locked.length; j++) {
+      if (Math.abs(u - locked[j]) <= AUX_CLEARANCE) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (!tooClose) merged.push(u);
+  }
+  merged.sort((a, b) => a - b);
+  return merged;
 }
 
 /** Fit an exact interpolating tensor-product B-spline surface to grid `P[iu][iv]` at parameters `uParams`, `vParams`. */
