@@ -4,6 +4,30 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.10] - 2026-12-14
+
+### Highlights — Kernel Invariants CI Gate (`75/75`), B-Rep Healing & Cellular Stabilization, Mesh Void Preservation, Sketch Graph Solver & `RegionRef` Lineage, Warm MCP Session Security
+- **B-Rep Healing 1-Edge Circular Loops, Transitive Corner Tolerances, Opposing-Face Orientation & $O(E)$ Spatial Bucketing (`@barocss/cad`, #3662, PR #3665)**:
+  - Preserves 1-edge closed circular disk caps and inner-loop-first faces in `removeMicroSliverFacesPass` / `estimateFaceSliverMetrics`, aggregates transitive vertex gaps onto final union-find roots, links stitched coedge twins, coherently flips opposing-orientation independent face components, buckets open edges in $O(E_{\text{open}})$, and eliminates duplicate `checkBrep` calls in `healBrep`.
+- **Radial-Edge Cellular B-Rep Baffle Classification, Exact Solid-Angle Containment & Multi-Body Void Detection (`@barocss/cad`, #3661, PR #3664)**:
+  - Keeps closed cells containing internal partial baffles as `kind: 'interior'` with accurate `baffleFaceIds`, replaces centroid containment heuristics with exact Van Oosterom–Strackee signed triangle solid-angle summation in `rePointInsideCell`, and restricts `'void'` classification to true nested cavities.
+- **Sketch Graph Migration 4-Level Concentric Area, Center-Anchored Circles & Arc `equal` Rules (`@barocss/cad-model`, #3657, PR #3663)**:
+  - Eliminates depth ≥ 3 concentric bore double-subtraction in `afterAreaMm2`, adds arc-center `fixed` anchoring so editing migrated `circle:radius` keeps `(cx, cy)` invariant, and maps polygon arc `equal` rules to `equal_radius`.
+- **V-E-F-B Agent Actions 180° Semicircle Pipe Disambiguation, Split-Face Preservation & Carve `booleanOp` (`@barocss/cad-model`, #3653, PR #3659)**:
+  - Disambiguates 180° semicircle `edge-to-pipe` sweeps via actual display edge samples, preserves explicit `nativeFaces` split-face selections under `expandCoaxial: false` in `executeDeleteFaceHealAction`, and wires `booleanOp` (`union`/`difference`) consistently in `silhouettes-to-carve`.
+- **Warm MCP Session Security & Backpressure Hardening (`@barocss/cad-cli`, #3607, #3656, PR #3635, PR #3658)**:
+  - Adds shared warm-session Streamable HTTP daemon with FIFO/revision concurrency guards (`#3635`), strict loopback descriptor URL validation, user-private `0o700` runtime directory + `lstatSync` symlink guards, and `503 Service Unavailable` session/queue backpressure caps (`MAX_SESSIONS`, `MAX_FIFO_QUEUE_DEPTH`).
+- **Sketch Graph Driven→Driving Over-Define Guard, Driven Arc Splits & Outer/Hole `RegionRef` Separation (`@barocss/cad-model`, #3649, #3650, PR #3655)**:
+  - Guards `convertConstraintToDriving` against over-defining `dof === 0` sketches, preserves DOF when splitting driven arc dimensions, separates outer-loop vs interior-hole signatures in `RegionRef` rematching, and classifies multi-match ambiguity as `AMBIGUOUS_CANDIDATES`.
+- **Mesh-to-CAD Hollow Void Preservation, Acute Cliff-Fillet Root Selection & Coaxial Direct-Heal Isolation (`@barocss/cad`, #3644, #3646, #3647, PR #3654)**:
+  - Preserves nested hollow void shells via 3-ray Möller–Trumbore containment parity with exact net hollow volume and honest unrecognized-facet reporting (`#3644`), fixes acute-corner root selection and solid-side marker checks in `cliff-fillet.ts` (`#3646`), and restricts coaxial direct-heal feature expansion to topologically connected face components with non-planar collateral-damage validation and multi-shell hollow support (`#3647`).
+- **Sketch Graph Rollback Metadata, Sliced Holes, Point Drag & Security/Stability Hardening (`@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cli`, `@barocss/viewer`, #3638, #3639, #3642, #3645, PR #3648, PR #3652)**:
+  - Enforces `ownerId` + frozen kernel-hook immutability in `part-registry.ts`, caps concurrent render jobs (`MAX_CONCURRENT_RENDER_JOBS = 4`), upgrades `SketchHistory` to structural undo/redo with `canRedo`, adds Safari/WebKit IME `keyCode === 229` guard, unlocks point drag on polygons with circles/free arcs, and syncs batch rollback / hole-preserving 2D slice / corner-radius Vector Network export.
+- **4-Pillar `check:kernel-invariants` CI Gate (`75/75`), Coplanar Micro-Gap Fix & `#3643` Batch Bounds (`@barocss/cad`, #3643, PR #3651)**:
+  - Introduces automated 4-pillar torture & invariant CI gating (`75/75` PASS), eliminates the `1e-6..1e-5 mm` coplanar Boolean micro-gap dead-zone, and switches `booleanAnalyticBatch` to exact `brepEnclosingBounds`.
+- **First-Class `RegionRef` Lineage & Sketch Graph Constraint Solver Enhancements (`@barocss/cad-model`, #3554, #3555, PR #3636, PR #3637)**:
+  - Delivers driving/driven dimensions, expression variables, over-define auto-driven proposals, G1/G2 tangency, `mirrorWithSymmetry`, revolve-axis crossing detection, `split_segment` dimension migration, and 3-tier `RegionRef` rematching with zero silent substitution.
+
 ## [0.5.9] - 2026-12-14
 
 ### Highlights — Sketch Graph Ops & Lossless Migration, Unified `CadCommandRegistry`, Mesh-to-B-Rep `53/53` Oracle, V-E-F-B Agent Actions, Async Render Jobs & `view_pick` `TopoKey v2` Ray Picking
