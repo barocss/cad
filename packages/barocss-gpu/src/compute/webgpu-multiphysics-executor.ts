@@ -172,6 +172,27 @@ function nowMs(): number {
   return typeof performance !== 'undefined' ? performance.now() : Date.now();
 }
 
+function safeDestroyBuffer(buf: MultiphysicsGpuBuffer | null | undefined): void {
+  if (!buf) return;
+  try {
+    buf.destroy();
+  } catch {
+    // Best-effort cleanup so one throwing destroy cannot leak sibling GPU buffers or discard CPU fallback results.
+  }
+}
+
+function destroyBuffers(buffers: readonly MultiphysicsGpuBuffer[]): void {
+  for (const b of buffers) safeDestroyBuffer(b);
+}
+
+function safeUnmapBuffer(buf: MultiphysicsGpuBuffer): void {
+  try {
+    buf.unmap();
+  } catch {
+    // Best-effort unmap so a throwing unmap cannot mask a readback error.
+  }
+}
+
 async function readbackFloat32(device: MultiphysicsGpuDevice, src: MultiphysicsGpuBuffer, byteLength: number): Promise<Float32Array> {
   const staging = device.createBuffer({
     size: byteLength,
@@ -182,11 +203,13 @@ async function readbackFloat32(device: MultiphysicsGpuDevice, src: MultiphysicsG
     enc.copyBufferToBuffer(src, 0, staging, 0, byteLength);
     device.queue.submit([enc.finish()]);
     await staging.mapAsync(MAP_READ_MODE);
-    const copy = new Float32Array(staging.getMappedRange().slice(0));
-    staging.unmap();
-    return copy;
+    try {
+      return new Float32Array(staging.getMappedRange().slice(0));
+    } finally {
+      safeUnmapBuffer(staging);
+    }
   } finally {
-    staging.destroy();
+    safeDestroyBuffer(staging);
   }
 }
 
@@ -196,7 +219,12 @@ function createStorageBuffer(device: MultiphysicsGpuDevice, data: Float32Array |
     size: byteLength,
     usage: BUF_STORAGE | BUF_COPY_DST | extraUsage,
   });
-  device.queue.writeBuffer(buf, 0, data);
+  try {
+    device.queue.writeBuffer(buf, 0, data);
+  } catch (error) {
+    safeDestroyBuffer(buf);
+    throw error;
+  }
   return buf;
 }
 
@@ -432,7 +460,7 @@ async function runCoreFdtd2DWebGpu(
       validationError: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    for (const b of buffers) b.destroy();
+    destroyBuffers(buffers);
   }
 }
 
@@ -1061,7 +1089,7 @@ export async function runLbmThermalCfdWebGpu(
       validationError: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    for (const b of buffers) b.destroy();
+    destroyBuffers(buffers);
   }
 }
 
@@ -1229,7 +1257,7 @@ export async function evaluateRayleighAcousticFieldWebGpu(
       validationError: err instanceof Error ? err.message : String(err),
     };
   } finally {
-    for (const b of buffers) b.destroy();
+    destroyBuffers(buffers);
   }
 }
 
@@ -1281,6 +1309,78 @@ fn fea_gather_nodal(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+const MAX_FEA_PCG_ITERATIONS = 1_000_000;
+
+function validateStructuralFeaSystem(system: StructuralFeaGpuSystemInput): {
+  readonly nodesPerElem: number;
+  readonly elemDof: number;
+  readonly dofCount: number;
+  readonly tol: number;
+  readonly maxIter: number;
+} {
+  if (!system || typeof system !== 'object') {
+    throw new RangeError('StructuralFeaGpuSystemInput must be an object');
+  }
+  if (system.elementKind !== 'hex8' && system.elementKind !== 'tet4') {
+    throw new RangeError(`Unsupported elementKind: ${String(system.elementKind)}`);
+  }
+  const nNodes = system.nodeCount;
+  const nElem = system.elementCount;
+  if (typeof nNodes !== 'number' || !Number.isInteger(nNodes) || nNodes <= 0) {
+    throw new RangeError('nodeCount must be a finite integer > 0');
+  }
+  if (typeof nElem !== 'number' || !Number.isInteger(nElem) || nElem <= 0) {
+    throw new RangeError('elementCount must be a finite integer > 0');
+  }
+  const nodesPerElem = system.elementKind === 'hex8' ? 8 : 4;
+  const elemDof = nodesPerElem * 3;
+  const dofCount = nNodes * 3;
+  const expectedElemIndices = nElem * nodesPerElem;
+  if (!system.elements || system.elements.length < expectedElemIndices) {
+    throw new RangeError(`elements length (${system.elements?.length ?? 0}) must be >= ${expectedElemIndices}`);
+  }
+  const kBlockLen = elemDof * elemDof;
+  if (!system.elemK || system.elemK.length < nElem) {
+    throw new RangeError(`elemK length (${system.elemK?.length ?? 0}) must be >= ${nElem}`);
+  }
+  for (let e = 0; e < nElem; e++) {
+    const Ke = system.elemK[e];
+    if (!Ke || Ke.length < kBlockLen) {
+      throw new RangeError(`elemK[${e}] length (${Ke?.length ?? 0}) must be >= ${kBlockLen}`);
+    }
+  }
+  if (!system.fixedMask || system.fixedMask.length < dofCount) {
+    throw new RangeError(`fixedMask length (${system.fixedMask?.length ?? 0}) must be >= ${dofCount}`);
+  }
+  if (!system.diag || system.diag.length < dofCount) {
+    throw new RangeError(`diag length (${system.diag?.length ?? 0}) must be >= ${dofCount}`);
+  }
+  if (!system.fExt || system.fExt.length < dofCount) {
+    throw new RangeError(`fExt length (${system.fExt?.length ?? 0}) must be >= ${dofCount}`);
+  }
+  for (let i = 0; i < expectedElemIndices; i++) {
+    const n = system.elements[i];
+    if (!Number.isInteger(n) || n < 0 || n >= nNodes) {
+      throw new RangeError(`elements[${i}] node index ${n} is out of range [0, ${nNodes - 1}]`);
+    }
+  }
+  const rawTol = system.tolerance ?? 1e-8;
+  if (typeof rawTol !== 'number' || !Number.isFinite(rawTol) || rawTol <= 0) {
+    throw new RangeError('tolerance must be finite and > 0');
+  }
+  const rawMaxIter = system.maxIterations ?? 4000;
+  if (typeof rawMaxIter !== 'number' || !Number.isFinite(rawMaxIter) || rawMaxIter <= 0 || rawMaxIter > MAX_FEA_PCG_ITERATIONS) {
+    throw new RangeError(`maxIterations must be finite and in (0, ${MAX_FEA_PCG_ITERATIONS}]`);
+  }
+  return {
+    nodesPerElem,
+    elemDof,
+    dofCount,
+    tol: Math.max(1e-13, rawTol),
+    maxIter: Math.max(10, Math.floor(rawMaxIter)),
+  };
+}
+
 function buildNodeElementCsr(
   elements: Uint32Array,
   nNodes: number,
@@ -1291,11 +1391,27 @@ function buildNodeElementCsr(
   readonly elemIndices: Uint32Array;
   readonly localIndices: Uint32Array;
 } {
+  if (!Number.isInteger(nNodes) || nNodes <= 0) {
+    throw new RangeError('buildNodeElementCsr: nNodes must be a finite integer > 0');
+  }
+  if (!Number.isInteger(nElem) || nElem <= 0) {
+    throw new RangeError('buildNodeElementCsr: nElem must be a finite integer > 0');
+  }
+  if (!Number.isInteger(nodesPerElem) || nodesPerElem <= 0) {
+    throw new RangeError('buildNodeElementCsr: nodesPerElem must be a finite integer > 0');
+  }
+  if (elements.length < nElem * nodesPerElem) {
+    throw new RangeError(`buildNodeElementCsr: elements length (${elements.length}) < ${nElem * nodesPerElem}`);
+  }
   const counts = new Uint32Array(nNodes);
   for (let e = 0; e < nElem; e++) {
     const base = e * nodesPerElem;
     for (let l = 0; l < nodesPerElem; l++) {
-      counts[elements[base + l]]++;
+      const n = elements[base + l];
+      if (!Number.isInteger(n) || n < 0 || n >= nNodes) {
+        throw new RangeError(`buildNodeElementCsr: node index ${n} at element ${e} local ${l} is out of range [0, ${nNodes - 1}]`);
+      }
+      counts[n]++;
     }
   }
   const offsets = new Uint32Array(nNodes + 1);
@@ -1367,12 +1483,8 @@ function solveStructuralFeaPcgCpu(system: StructuralFeaGpuSystemInput): {
   readonly displacementsMM: Float64Array;
   readonly maxDisplacementMM: number;
 } {
-  const nodesPerElem = system.elementKind === 'hex8' ? 8 : 4;
-  const elemDof = nodesPerElem * 3;
-  const dofCount = system.nodeCount * 3;
+  const { nodesPerElem, elemDof, dofCount, tol, maxIter } = validateStructuralFeaSystem(system);
   const { elements, elemK, fixedMask, diag, fExt, elementCount } = system;
-  const tol = Math.max(1e-13, system.tolerance ?? 1e-8);
-  const maxIter = Math.max(10, Math.floor(system.maxIterations ?? 4000));
 
   const elemU = new Float64Array(elemDof);
   const u = new Float64Array(dofCount);
@@ -1472,11 +1584,9 @@ export async function executeStructuralFeaGpu(
   system: StructuralFeaGpuSystemInput,
 ): Promise<StructuralFeaGpuSolveResult> {
   const t0 = nowMs();
+  const { nodesPerElem, elemDof, dofCount, tol, maxIter } = validateStructuralFeaSystem(system);
   const nNodes = system.nodeCount;
   const nElem = system.elementCount;
-  const nodesPerElem = system.elementKind === 'hex8' ? 8 : 4;
-  const elemDof = nodesPerElem * 3;
-  const dofCount = nNodes * 3;
 
   if (!device) {
     const cpu = solveStructuralFeaPcgCpu(system);
@@ -1491,8 +1601,6 @@ export async function executeStructuralFeaGpu(
   }
 
   const { elements, elemK, fixedMask, diag, fExt } = system;
-  const tol = Math.max(1e-13, system.tolerance ?? 1e-8);
-  const maxIter = Math.max(10, Math.floor(system.maxIterations ?? 4000));
 
   // Normalize element stiffness blocks by max diagonal so f32 storage stays O(1)
   let maxDiag = 0;
@@ -1518,8 +1626,10 @@ export async function executeStructuralFeaGpu(
   const buffers: MultiphysicsGpuBuffer[] = [];
   const track = (b: MultiphysicsGpuBuffer): MultiphysicsGpuBuffer => { buffers.push(b); return b; };
 
-  device.pushErrorScope('validation');
+  let scopePushed = false;
   try {
+    device.pushErrorScope('validation');
+    scopePushed = true;
     const matvecWgsl = system.matvecWgsl ?? defaultFeaMatvecWgsl(system.elementKind, 64);
 
     const matvecParamsBuf = track(device.createBuffer({ size: 16, usage: BUF_UNIFORM | BUF_COPY_DST }));
@@ -1633,10 +1743,13 @@ export async function executeStructuralFeaGpu(
         device.queue.submit([enc.finish()]);
 
         await stagingBuf.mapAsync(MAP_READ_MODE);
-        const mapped = new Float32Array(stagingBuf.getMappedRange(), 0, dofCount);
-        const unscale = pMax * invKScale;
-        for (let i = 0; i < dofCount; i++) Ap[i] = mapped[i] * unscale;
-        stagingBuf.unmap();
+        try {
+          const mapped = new Float32Array(stagingBuf.getMappedRange(), 0, dofCount);
+          const unscale = pMax * invKScale;
+          for (let i = 0; i < dofCount; i++) Ap[i] = mapped[i] * unscale;
+        } finally {
+          safeUnmapBuffer(stagingBuf);
+        }
 
         let pAp = 0;
         for (let i = 0; i < dofCount; i++) pAp += p[i] * Ap[i];
@@ -1665,6 +1778,7 @@ export async function executeStructuralFeaGpu(
     }
 
     const validationErr = await device.popErrorScope();
+    scopePushed = false;
     if (validationErr) {
       const cpu = solveStructuralFeaPcgCpu(system);
       return {
@@ -1697,7 +1811,7 @@ export async function executeStructuralFeaGpu(
       gpuMatvecDispatches: iterations,
     };
   } catch (err) {
-    await device.popErrorScope().catch(() => null);
+    if (scopePushed) await device.popErrorScope().catch(() => null);
     const cpu = solveStructuralFeaPcgCpu(system);
     return {
       ...cpu,
@@ -1709,7 +1823,7 @@ export async function executeStructuralFeaGpu(
       gpuMatvecDispatches: 0,
     };
   } finally {
-    for (const b of buffers) b.destroy();
+    destroyBuffers(buffers);
   }
 }
 
