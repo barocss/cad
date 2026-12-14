@@ -653,8 +653,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       } else {
         const status = report.ok ? 'PASS' : 'FAIL';
         process.stdout.write(
-          `[plugin verify] ${status} | id=${report.pluginId ?? 'unknown'} | bytes=${report.bundleBytes} | sha384=${report.sha384 ?? 'n/a'}\n`,
+          `[plugin verify] ${status} | id=${report.pluginId ?? 'unknown'} | bytes=${report.bundleBytes} | sha384=${report.sha384 ?? 'n/a'} | staticScan=${report.staticScanMode}\n`,
         );
+        process.stdout.write(`  note: ${report.staticScanNotice}\n`);
         if (report.manifestOutPath) {
           process.stdout.write(`  manifest written: ${report.manifestOutPath}\n`);
         }

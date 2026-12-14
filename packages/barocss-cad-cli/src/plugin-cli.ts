@@ -18,6 +18,12 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  PLUGIN_STATIC_SCAN_DISCLAIMER,
+  PLUGIN_STATIC_SCAN_MODE,
+  createWorkerRealmHardeningPrelude,
+  extractAllowedFetchOrigins,
+} from '@barocss/cad/plugin';
 
 // ── Frozen Policy Constants ──
 
@@ -53,51 +59,99 @@ interface ForbiddenRule {
   readonly message: string;
 }
 
+/**
+ * Heuristic static lint rules for CAD plugin JS/TS/ESM bundles (#3601).
+ *
+ * IMPORTANT: Regex static scanning is **heuristic lint only** and MUST NOT be treated as a
+ * security guarantee (computed property access, dynamic indirection, and prototype chains can
+ * evade regex checks). Actual isolation is enforced at runtime inside the hardened isolated
+ * child process / dedicated Web Worker realm + capability bridge.
+ */
 const STATIC_FORBIDDEN_RULES: readonly ForbiddenRule[] = Object.freeze([
   {
     code: 'FORBIDDEN_WINDOW',
     pattern: /\bwindow\b/,
-    message: 'Access to global `window` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Access to global `window` is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_DOCUMENT',
     pattern: /\bdocument\b/,
-    message: 'Access to global `document` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Access to global `document` is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_GLOBAL_THIS',
+    pattern: /\bglobalThis\b/,
+    message: '[heuristic lint] Direct `globalThis` access is disallowed in CAD plugins (enforced at runtime via isolated realm)',
+  },
+  {
+    code: 'FORBIDDEN_SELF',
+    pattern: /\bself\b/,
+    message: '[heuristic lint] Direct global `self` access is disallowed in CAD plugins (enforced at runtime via isolated realm)',
   },
   {
     code: 'FORBIDDEN_LOCAL_STORAGE',
     pattern: /\blocalStorage\b/,
-    message: 'Access to `localStorage` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Access to `localStorage` is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_SESSION_STORAGE',
     pattern: /\bsessionStorage\b/,
-    message: 'Access to `sessionStorage` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Access to `sessionStorage` is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_INDEXED_DB',
+    pattern: /\bindexedDB\b/,
+    message: '[heuristic lint] Access to `indexedDB` is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_XML_HTTP_REQUEST',
+    pattern: /\bXMLHttpRequest\b/,
+    message: '[heuristic lint] Access to `XMLHttpRequest` is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_WEB_SOCKET',
+    pattern: /\bWebSocket\b/,
+    message: '[heuristic lint] Access to `WebSocket` is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_IMPORT_SCRIPTS',
+    pattern: /\bimportScripts\b/,
+    message: '[heuristic lint] Dynamic `importScripts` is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_PROCESS',
     pattern: /\bprocess\b/,
-    message: 'Access to Node `process` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Access to Node `process` is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_EVAL',
     pattern: /\beval\s*\(/,
-    message: 'Dynamic `eval()` execution is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Dynamic `eval()` execution is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_NEW_FUNCTION',
     pattern: /\bnew\s+Function\s*\(/,
-    message: 'Dynamic `new Function()` execution is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Dynamic `new Function()` execution is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_CONSTRUCTOR_CHAIN',
+    pattern: /\.constructor\s*(?:\.\s*constructor|\[\s*['"]constructor['"]\s*\])/,
+    message: '[heuristic lint] Prototype `.constructor.constructor` code-generation chain is disallowed in CAD plugins',
+  },
+  {
+    code: 'FORBIDDEN_DYNAMIC_GLOBAL_BRACKET',
+    pattern: /\b(?:globalThis|self|window)\s*\[/,
+    message: '[heuristic lint] Computed bracket lookup on global object is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_NODE_BUILTIN',
     pattern: /['"]node:[a-z0-9_/-]+['"]/i,
-    message: 'Importing Node built-in `node:*` modules is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Importing Node built-in `node:*` modules is disallowed in CAD plugins',
   },
   {
     code: 'FORBIDDEN_CHILD_PROCESS',
     pattern: /['"]child_process['"]/,
-    message: 'Importing `child_process` is forbidden in sandboxed CAD plugins',
+    message: '[heuristic lint] Importing `child_process` is disallowed in CAD plugins',
   },
 ]);
 
@@ -196,6 +250,10 @@ export interface PluginVerifyReport {
   readonly entryPath: string | null;
   readonly bundleBytes: number;
   readonly sha384: string | null;
+  /** Explicitly marks static scanning as heuristic lint (never a trust boundary). */
+  readonly staticScanMode: typeof PLUGIN_STATIC_SCAN_MODE;
+  /** Human-readable honesty notice clarifying runtime isolation is the real security boundary. */
+  readonly staticScanNotice: string;
   readonly securityIssues: readonly PluginSecurityIssue[];
   readonly runtimeChecks: PluginRuntimeCheckReport | null;
   readonly errors: readonly string[];
@@ -342,7 +400,13 @@ export function validatePluginPermissions(permissions: readonly string[]): reado
   return errors;
 }
 
-/** Static security scanner for CAD plugin JS/TS/ESM bundles. */
+/**
+ * Heuristic static lint scanner for CAD plugin JS/TS/ESM bundles (#3601).
+ *
+ * NOTE: Regex matching is an early heuristic lint signal only — it is NOT a security boundary.
+ * Runtime isolation (dedicated Web Worker / hardened child process + capability bridge) enforces
+ * actual permission boundaries.
+ */
 export function scanPluginSourceSecurity(
   source: string,
   permissions: readonly string[] = [],
@@ -357,11 +421,11 @@ export function scanPluginSourceSecurity(
   }
 
   const hasDeclaredFetch = permissions.some((p) => p.startsWith('catalog:fetch:'));
-  if (!hasDeclaredFetch && /\bfetch\s*\(/.test(cleaned)) {
+  if (!hasDeclaredFetch && (/\bfetch\s*\(/.test(cleaned) || /\.\s*fetch\s*\(/.test(cleaned))) {
     issues.push({
       code: 'UNDECLARED_FETCH',
       message:
-        'Network `fetch()` requires an explicit exact-domain `catalog:fetch:https://<domain>` permission in barocss-plugin.json',
+        '[heuristic lint] Network `fetch()` requires an explicit exact-domain `catalog:fetch:https://<domain>` permission in barocss-plugin.json',
     });
   }
 
@@ -604,12 +668,19 @@ function executePluginInIsolatedChild(
   expectedManifestId: string,
   pluginDir: string,
   timeoutMs: number,
+  permissions: readonly string[] = [],
 ): PluginRuntimeCheckReport {
   const tempDir = mkdtempSync(join(tmpdir(), 'barocss-plugin-verify-'));
   try {
     const { cadMainUrl, cadPluginUrl } = resolveCadPackagePaths(pluginDir);
     const sandboxPluginPath = join(tempDir, 'plugin.mjs');
     const runnerPath = join(tempDir, 'runner.mjs');
+    const allowedFetchOrigins = extractAllowedFetchOrigins(permissions);
+    const hardeningPrelude = createWorkerRealmHardeningPrelude({
+      pluginId: expectedManifestId,
+      allowedFetchOrigins,
+      shadowNodeProcess: true,
+    });
 
     writeFileSync(
       sandboxPluginPath,
@@ -620,7 +691,12 @@ function executePluginInIsolatedChild(
     const runnerSource = `
 import { checkBrep, evaluateCadPart, outputOf } from ${JSON.stringify(cadMainUrl)};
 import { CadPluginRegistry, PartOperationRegistry } from ${JSON.stringify(cadPluginUrl)};
-import * as pluginMod from ${JSON.stringify(pathToFileURL(sandboxPluginPath).href)};
+
+const __writeOut = process.stdout.write.bind(process.stdout);
+
+// Runtime realm hardening runs BEFORE dynamically importing untrusted plugin code (#3601),
+// blocking network/storage/host globals even if static regex lint was bypassed.
+${hardeningPrelude}
 
 const report = {
   ok: false,
@@ -640,6 +716,7 @@ const report = {
 };
 
 try {
+  const pluginMod = await import(${JSON.stringify(pathToFileURL(sandboxPluginPath).href)});
   const plugin = pluginMod.default ?? pluginMod.plugin;
   if (!plugin || typeof plugin !== 'object' || typeof plugin.register !== 'function') {
     throw new Error('Plugin module must export a DefinedCadPlugin as default or named \`plugin\`');
@@ -747,7 +824,7 @@ try {
   report.ok = false;
 }
 
-process.stdout.write(JSON.stringify(report));
+__writeOut(JSON.stringify(report));
 `;
 
     writeFileSync(runnerPath, runnerSource, 'utf8');
@@ -1068,6 +1145,8 @@ export async function verifyCadPlugin(options: PluginVerifyOptions = {}): Promis
       entryPath,
       bundleBytes: 0,
       sha384: null,
+      staticScanMode: PLUGIN_STATIC_SCAN_MODE,
+      staticScanNotice: PLUGIN_STATIC_SCAN_DISCLAIMER,
       securityIssues: [],
       runtimeChecks: null,
       errors,
@@ -1091,7 +1170,13 @@ export async function verifyCadPlugin(options: PluginVerifyOptions = {}): Promis
 
   let runtimeChecks: PluginRuntimeCheckReport | null = null;
   if (securityIssues.length === 0) {
-    runtimeChecks = executePluginInIsolatedChild(code, manifest.id, dir, timeoutMs);
+    runtimeChecks = executePluginInIsolatedChild(
+      code,
+      manifest.id,
+      dir,
+      timeoutMs,
+      manifest.permissions ?? [],
+    );
     if (!runtimeChecks.ok) {
       errors.push(...runtimeChecks.errors);
     }
@@ -1138,6 +1223,8 @@ export async function verifyCadPlugin(options: PluginVerifyOptions = {}): Promis
     entryPath,
     bundleBytes,
     sha384,
+    staticScanMode: PLUGIN_STATIC_SCAN_MODE,
+    staticScanNotice: PLUGIN_STATIC_SCAN_DISCLAIMER,
     securityIssues,
     runtimeChecks,
     errors,
