@@ -51,15 +51,28 @@ export interface PrandtlMeyerExpansionResult {
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const MAX_PRANDTL_MEYER_MACH_CAP = 1e6;
+const MAX_PRANDTL_MEYER_BRACKET_STEPS = 40;
 
 /**
  * Evaluates the NACA 1135 theta-beta-M deflection angle theta (rad) for shock angle beta (rad).
  */
 export function evaluateThetaBetaM(mach1: number, betaRad: number, gamma = 1.4): number {
+  if (
+    !Number.isFinite(mach1) || mach1 <= 1.0
+    || !Number.isFinite(betaRad) || betaRad <= 0 || betaRad > Math.PI / 2
+    || !Number.isFinite(gamma) || gamma <= 1.0
+  ) {
+    throw new RangeError(
+      'evaluateThetaBetaM requires finite mach1 > 1.0, betaRad in (0, pi/2], and finite gamma > 1.0',
+    );
+  }
+  if (betaRad === Math.PI / 2) return 0;
   const sinB = Math.sin(betaRad);
-  const m1Sq = mach1 * mach1;
-  const num = 2 * (1 / Math.tan(betaRad)) * (m1Sq * sinB * sinB - 1);
-  const den = m1Sq * (gamma + Math.cos(2 * betaRad)) + 2;
+  const invM1 = 1 / mach1;
+  const invM1Sq = invM1 * invM1;
+  const num = 2 * (1 / Math.tan(betaRad)) * (sinB * sinB - invM1Sq);
+  const den = gamma + Math.cos(2 * betaRad) + 2 * invM1Sq;
   return Math.atan(num / den);
 }
 
@@ -68,7 +81,7 @@ export function evaluateThetaBetaM(mach1: number, betaRad: number, gamma = 1.4):
  */
 export function computePrandtlMeyerAngleDeg(mach: number, gamma = 1.4): number {
   if (!Number.isFinite(mach) || mach < 1.0 || !Number.isFinite(gamma) || gamma <= 1.0) {
-    throw new Error('Prandtl-Meyer function requires finite Mach >= 1.0 and finite gamma > 1.0');
+    throw new RangeError('Prandtl-Meyer function requires finite Mach >= 1.0 and finite gamma > 1.0');
   }
   const rootM2m1 = mach > 1e8
     ? mach * Math.sqrt(1 - (1 / mach) * (1 / mach))
@@ -91,7 +104,7 @@ export function solvePrandtlMeyerExpansion(
     || !Number.isFinite(turnAngleDeg) || turnAngleDeg < 0
     || !Number.isFinite(gamma) || gamma <= 1.0
   ) {
-    throw new Error('Requires finite upstreamMach >= 1.0, turnAngleDeg >= 0, and gamma > 1.0');
+    throw new RangeError('Requires finite upstreamMach >= 1.0, turnAngleDeg >= 0, and gamma > 1.0');
   }
   const nu1Deg = computePrandtlMeyerAngleDeg(upstreamMach, gamma);
   if (turnAngleDeg === 0) {
@@ -109,23 +122,26 @@ export function solvePrandtlMeyerExpansion(
   const nuMaxDeg = (Math.sqrt((gamma + 1) / (gamma - 1)) - 1) * 90;
   const nu2Deg = nu1Deg + turnAngleDeg;
   if (!Number.isFinite(nu2Deg) || nu2Deg >= nuMaxDeg) {
-    throw new Error('Expansion turn exceeds maximum theoretical Prandtl-Meyer vacuum turning angle');
+    throw new RangeError('Expansion turn exceeds maximum theoretical Prandtl-Meyer vacuum turning angle');
   }
 
-  // Invert nu(M2) = nu2Deg via bounded bracket expansion + monotonic bisection (#3821)
-  const MAX_MACH_CAP = 1e9;
-  const MAX_BRACKET_STEPS = 64;
+  // Invert nu(M2) = nu2Deg via bounded bracket expansion + monotonic bisection (#3821, #3932)
+  const nuCapDeg = computePrandtlMeyerAngleDeg(MAX_PRANDTL_MEYER_MACH_CAP, gamma);
+  if (upstreamMach >= MAX_PRANDTL_MEYER_MACH_CAP || nu2Deg > nuCapDeg) {
+    throw new RangeError(
+      'Expansion turn reaches or is numerically indistinguishable from the Prandtl-Meyer vacuum limit',
+    );
+  }
   let lo = upstreamMach;
-  let hi = Math.max(20, upstreamMach * 2);
-  if (hi > MAX_MACH_CAP) hi = Math.max(lo, MAX_MACH_CAP);
+  let hi = Math.min(MAX_PRANDTL_MEYER_MACH_CAP, Math.max(20, upstreamMach * 2));
   let bracketSteps = 0;
   while (computePrandtlMeyerAngleDeg(hi, gamma) < nu2Deg) {
-    if (hi >= MAX_MACH_CAP || bracketSteps >= MAX_BRACKET_STEPS) {
-      throw new Error(
+    if (hi >= MAX_PRANDTL_MEYER_MACH_CAP || bracketSteps >= MAX_PRANDTL_MEYER_BRACKET_STEPS) {
+      throw new RangeError(
         'Expansion turn reaches or is numerically indistinguishable from the Prandtl-Meyer vacuum limit',
       );
     }
-    hi = Math.min(MAX_MACH_CAP, hi * 2);
+    hi = Math.min(MAX_PRANDTL_MEYER_MACH_CAP, hi * 2);
     bracketSteps += 1;
   }
   for (let i = 0; i < 80; i++) {
@@ -138,7 +154,7 @@ export function solvePrandtlMeyerExpansion(
   }
   const m2 = 0.5 * (lo + hi);
   if (!Number.isFinite(m2)) {
-    throw new Error('Prandtl-Meyer expansion failed to converge to a finite downstream Mach number');
+    throw new RangeError('Prandtl-Meyer expansion failed to converge to a finite downstream Mach number');
   }
   const tRatio = (1 + 0.5 * (gamma - 1) * upstreamMach * upstreamMach) / (1 + 0.5 * (gamma - 1) * m2 * m2);
   const pRatio = Math.pow(tRatio, gamma / (gamma - 1));
@@ -167,27 +183,36 @@ export function analyzeSupersonicObliqueShock(
     || !Number.isFinite(thetaDeg) || thetaDeg <= 0 || thetaDeg >= 90
     || !Number.isFinite(gamma) || gamma <= 1.0
   ) {
-    throw new Error('Requires finite supersonic Mach M_1 > 1.0, deflection angle in (0, 90) deg, and gamma > 1.0');
+    throw new RangeError('Requires finite supersonic Mach M_1 > 1.0, deflection angle in (0, 90) deg, and gamma > 1.0');
   }
 
   const muRad = Math.asin(1 / m1);
   const machWaveAngleDeg = muRad * RAD2DEG;
+  const halfPiMinusMu = Math.PI / 2 - muRad;
 
-  // Golden-section search for beta* maximizing theta(beta) on (muRad, pi/2)
-  let lo = muRad + 1e-7;
-  let hi = Math.PI / 2 - 1e-7;
-  const invPhi = (Math.sqrt(5) - 1) / 2;
-  for (let i = 0; i < 70; i++) {
-    const b1 = hi - invPhi * (hi - lo);
-    const b2 = lo + invPhi * (hi - lo);
-    if (evaluateThetaBetaM(m1, b1, gamma) < evaluateThetaBetaM(m1, b2, gamma)) {
-      lo = b1;
-    } else {
-      hi = b2;
+  let betaStarRad: number;
+  let thetaMaxRad: number;
+  if (halfPiMinusMu <= 0) {
+    betaStarRad = Math.PI / 2;
+    thetaMaxRad = 0;
+  } else {
+    // Golden-section search for beta* maximizing theta(beta) on (muRad, pi/2)
+    const eps = Math.min(1e-7, 0.25 * halfPiMinusMu);
+    let lo = muRad + eps;
+    let hi = Math.PI / 2 - eps;
+    const invPhi = (Math.sqrt(5) - 1) / 2;
+    for (let i = 0; i < 70; i++) {
+      const b1 = hi - invPhi * (hi - lo);
+      const b2 = lo + invPhi * (hi - lo);
+      if (evaluateThetaBetaM(m1, b1, gamma) < evaluateThetaBetaM(m1, b2, gamma)) {
+        lo = b1;
+      } else {
+        hi = b2;
+      }
     }
+    betaStarRad = 0.5 * (lo + hi);
+    thetaMaxRad = evaluateThetaBetaM(m1, betaStarRad, gamma);
   }
-  const betaStarRad = 0.5 * (lo + hi);
-  const thetaMaxRad = evaluateThetaBetaM(m1, betaStarRad, gamma);
   const maxDeflectionAngleDeg = thetaMaxRad * RAD2DEG;
   const waveAngleAtMaxDeflectionDeg = betaStarRad * RAD2DEG;
 
@@ -238,7 +263,7 @@ export function analyzeSupersonicObliqueShock(
   const betaStrongRad = 0.5 * (loS + hiS);
 
   // Rankine-Hugoniot normal component across weak oblique shock
-  const mn1 = m1 * Math.sin(betaWeakRad);
+  const mn1 = Math.max(1, m1 * Math.sin(betaWeakRad));
   const mn1Sq = mn1 * mn1;
   const gp1 = gamma + 1;
   const gm1 = gamma - 1;

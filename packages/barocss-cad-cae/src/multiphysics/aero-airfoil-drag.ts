@@ -43,6 +43,13 @@ export interface Naca4AirfoilResult {
   readonly pitchingMomentCmAc: number;
 }
 
+const MIN_PANELS_PER_SIDE = 10;
+const MAX_PANELS_PER_SIDE = 2000;
+const VALID_BOUNDARY_LAYER_REGIMES: ReadonlySet<'laminar' | 'turbulent'> = new Set([
+  'laminar',
+  'turbulent',
+]);
+
 function parseNaca4Params(spec: {
   readonly code?: string;
   readonly maxCamberFraction?: number;
@@ -57,7 +64,7 @@ function parseNaca4Params(spec: {
   if (spec.code !== undefined) {
     const clean = spec.code.trim();
     if (!/^\d{4}$/.test(clean)) {
-      throw new Error(`Invalid NACA 4-digit airfoil code "${spec.code}". Expected 4 digits like "2412" or "0012".`);
+      throw new RangeError(`Invalid NACA 4-digit airfoil code "${spec.code}". Expected 4 digits like "2412" or "0012".`);
     }
     code = clean;
     m = Number(clean[0]) / 100;
@@ -81,7 +88,7 @@ function parseNaca4Params(spec: {
     || (m > 0 && !(p > 0 && p < 1))
     || !Number.isFinite(t) || !(t > 0 && t <= 0.4)
   ) {
-    throw new Error(
+    throw new RangeError(
       `Invalid NACA 4-digit parameters (code="${code}", m=${m}, p=${p}, t=${t}): requires finite m in [0, 0.1], t in (0, 0.4], and m === 0 or p in (0, 1).`,
     );
   }
@@ -128,10 +135,20 @@ export function generateNaca4Airfoil(spec: Naca4AirfoilSpec): Naca4AirfoilResult
   const { code, m, p, t } = parseNaca4Params(spec);
   const chord = spec.chordMM ?? 100;
   const rawPanels = spec.panelCountPerSide ?? 40;
-  if (!Number.isFinite(rawPanels)) throw new Error('panelCountPerSide must be a finite number.');
-  const nPanels = Math.max(10, Math.floor(rawPanels));
+  if (
+    !Number.isInteger(rawPanels)
+    || rawPanels < MIN_PANELS_PER_SIDE
+    || rawPanels > MAX_PANELS_PER_SIDE
+  ) {
+    throw new RangeError(
+      `panelCountPerSide must be a finite integer in [${MIN_PANELS_PER_SIDE}, ${MAX_PANELS_PER_SIDE}] (got ${rawPanels}).`,
+    );
+  }
+  const nPanels = rawPanels;
   const closedTE = spec.closedTrailingEdge ?? true;
-  if (!Number.isFinite(chord) || !(chord > 0)) throw new Error('chordMM must be a positive finite number.');
+  if (!Number.isFinite(chord) || !(chord > 0)) {
+    throw new RangeError('chordMM must be a positive finite number.');
+  }
 
   const a4 = closedTE ? -0.1036 : -0.1015;
   const upperSurface: [number, number][] = [];
@@ -280,6 +297,12 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
   const e = spec.oswaldEfficiencyE ?? 0.85;
   const bl = spec.boundaryLayerRegime ?? 'turbulent';
 
+  if (!VALID_BOUNDARY_LAYER_REGIMES.has(bl)) {
+    throw new RangeError(
+      `boundaryLayerRegime must be 'laminar' or 'turbulent' (got ${String(bl)}).`,
+    );
+  }
+
   if (
     !Number.isFinite(b) || !(b > 0)
     || !Number.isFinite(c) || !(c > 0)
@@ -289,7 +312,7 @@ export function analyzeFiniteWingAero(spec: FiniteWingAeroSpec): FiniteWingAeroR
     || !Number.isFinite(e) || !(e > 0.3 && e <= 1.0)
     || !Number.isFinite(spec.angleOfAttackDeg)
   ) {
-    throw new Error('FiniteWingAeroSpec requires positive finite span, chord, airspeed, fluid properties, finite angleOfAttackDeg, and e in (0.3, 1].');
+    throw new RangeError('FiniteWingAeroSpec requires positive finite span, chord, airspeed, fluid properties, finite angleOfAttackDeg, and e in (0.3, 1].');
   }
 
   const S = b * c;

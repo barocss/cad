@@ -4,6 +4,10 @@ const ANR_TEMP_K = 293.15; // ISO 8778 reference 20 C
 const ANR_PRESSURE_PA = 100_000; // 1 bar
 const ANR_DENSITY_KG_M3 = 1.185; // Standard air density at ANR
 const ATM_PRESSURE_PA = 101_325;
+const MIN_INTEGRATION_STEPS = 40;
+const MAX_INTEGRATION_STEPS = 10_000;
+const MIN_SAMPLE_INTERVALS = 2;
+const MAX_SAMPLE_INTERVALS = 5_000;
 
 export type PneumaticFlowRegime = 'choked' | 'subsonic' | 'zero';
 
@@ -106,17 +110,27 @@ export interface GasSpringResult {
 export function analyzeIso6358PneumaticFlow(
   input: Iso6358FlowInput,
 ): Iso6358FlowResult {
-  if (input.upstreamPressurePa <= 0 || input.downstreamPressurePa < 0) {
-    throw new Error('upstreamPressurePa must be positive and downstreamPressurePa non-negative.');
+  if (
+    !Number.isFinite(input.upstreamPressurePa) || input.upstreamPressurePa <= 0
+    || !Number.isFinite(input.downstreamPressurePa) || input.downstreamPressurePa < 0
+  ) {
+    throw new RangeError('upstreamPressurePa must be positive finite and downstreamPressurePa non-negative finite.');
   }
-  if (input.sonicConductanceM3sPa <= 0) {
-    throw new Error('sonicConductanceM3sPa must be positive.');
+  if (!Number.isFinite(input.sonicConductanceM3sPa) || input.sonicConductanceM3sPa <= 0) {
+    throw new RangeError('sonicConductanceM3sPa must be positive finite.');
   }
-  if (input.criticalPressureRatio <= 0 || input.criticalPressureRatio >= 1) {
-    throw new Error('criticalPressureRatio b must lie in (0, 1).');
+  if (
+    !Number.isFinite(input.criticalPressureRatio)
+    || input.criticalPressureRatio <= 0
+    || input.criticalPressureRatio >= 1
+  ) {
+    throw new RangeError('criticalPressureRatio b must be finite and lie in (0, 1).');
   }
-  const t1 = (input.upstreamTempC ?? 20) + 273.15;
-  if (t1 <= 0) throw new Error('upstreamTempC must exceed absolute zero.');
+  const upstreamTempC = input.upstreamTempC ?? 20;
+  const t1 = upstreamTempC + 273.15;
+  if (!Number.isFinite(upstreamTempC) || !Number.isFinite(t1) || t1 <= 0) {
+    throw new RangeError('upstreamTempC must be finite and exceed absolute zero (-273.15 C).');
+  }
 
   if (input.downstreamPressurePa >= input.upstreamPressurePa) {
     return {
@@ -164,14 +178,45 @@ export function analyzePneumaticTankBlowdown(
   input: PneumaticTankBlowdownInput,
 ): PneumaticTankBlowdownResult {
   const pAtm = input.ambientPressurePa ?? ATM_PRESSURE_PA;
-  if (input.tankVolumeM3 <= 0) throw new Error('tankVolumeM3 must be positive.');
-  if (input.initialPressurePa <= input.finalPressurePa || input.finalPressurePa <= pAtm) {
-    throw new Error('Require initialPressurePa > finalPressurePa > ambientPressurePa.');
+  if (!Number.isFinite(pAtm) || pAtm <= 0) {
+    throw new RangeError('ambientPressurePa must be positive finite.');
+  }
+  if (!Number.isFinite(input.tankVolumeM3) || input.tankVolumeM3 <= 0) {
+    throw new RangeError('tankVolumeM3 must be positive finite.');
+  }
+  if (
+    !Number.isFinite(input.initialPressurePa)
+    || !Number.isFinite(input.finalPressurePa)
+    || input.initialPressurePa <= input.finalPressurePa
+    || input.finalPressurePa <= pAtm
+  ) {
+    throw new RangeError('Require finite initialPressurePa > finalPressurePa > ambientPressurePa.');
+  }
+  if (!Number.isFinite(input.sonicConductanceM3sPa) || input.sonicConductanceM3sPa <= 0) {
+    throw new RangeError('sonicConductanceM3sPa must be positive finite.');
+  }
+  if (
+    !Number.isFinite(input.criticalPressureRatio)
+    || input.criticalPressureRatio <= 0
+    || input.criticalPressureRatio >= 1
+  ) {
+    throw new RangeError('criticalPressureRatio b must be finite and lie in (0, 1).');
   }
   const n = input.polytropicIndex ?? 1.0;
-  if (n < 1.0 || n > 1.67) throw new Error('polytropicIndex must be in [1.0, 1.67].');
-  const tInitK = (input.initialTempC ?? 20) + 273.15;
-  const steps = Math.max(40, Math.round(input.integrationSteps ?? 200));
+  if (!Number.isFinite(n) || n < 1.0 || n > 1.67) {
+    throw new RangeError('polytropicIndex must be finite and in [1.0, 1.67].');
+  }
+  const initialTempC = input.initialTempC ?? 20;
+  const tInitK = initialTempC + 273.15;
+  if (!Number.isFinite(initialTempC) || !Number.isFinite(tInitK) || tInitK <= 0) {
+    throw new RangeError('initialTempC must be finite and exceed absolute zero (-273.15 C).');
+  }
+  const steps = input.integrationSteps ?? 200;
+  if (!Number.isInteger(steps) || steps < MIN_INTEGRATION_STEPS || steps > MAX_INTEGRATION_STEPS) {
+    throw new RangeError(
+      `integrationSteps must be a finite integer in [${MIN_INTEGRATION_STEPS}, ${MAX_INTEGRATION_STEPS}] (got ${steps}).`,
+    );
+  }
 
   // Integrate dt/dP = -1 / (dP/dt) from P_init down to P_final using Simpson/RK4 quadrature
   // For polytropic blowdown: T(P) = T_init * (P / P_init)^((n-1)/n)
@@ -233,25 +278,52 @@ export function analyzePneumaticTankBlowdown(
  * temperature drift, dynamic seal friction hysteresis, and stored energy).
  */
 export function analyzeGasSpringCurve(input: GasSpringInput): GasSpringResult {
-  if (input.rodDiameterMm <= 0 || input.strokeMm <= 0 || input.deadGasVolumeCm3 <= 0) {
-    throw new Error('rodDiameterMm, strokeMm, and deadGasVolumeCm3 must be positive.');
+  if (
+    !Number.isFinite(input.rodDiameterMm) || input.rodDiameterMm <= 0
+    || !Number.isFinite(input.strokeMm) || input.strokeMm <= 0
+    || !Number.isFinite(input.deadGasVolumeCm3) || input.deadGasVolumeCm3 <= 0
+  ) {
+    throw new RangeError('rodDiameterMm, strokeMm, and deadGasVolumeCm3 must be positive finite.');
   }
-  if (input.chargePressureBarAbs <= 1.01325) {
-    throw new Error('chargePressureBarAbs must exceed atmospheric pressure (1.01325 bar).');
+  if (!Number.isFinite(input.chargePressureBarAbs) || input.chargePressureBarAbs <= 1.01325) {
+    throw new RangeError('chargePressureBarAbs must be finite and exceed atmospheric pressure (1.01325 bar).');
   }
 
   const rodAreaMm2 = (Math.PI * input.rodDiameterMm * input.rodDiameterMm) / 4;
   const rodAreaM2 = rodAreaMm2 * 1e-6;
   const rodSweptVolumeCm3 = (rodAreaMm2 * input.strokeMm) / 1000;
-  if (rodSweptVolumeCm3 >= input.deadGasVolumeCm3 * 0.98) {
-    throw new Error('deadGasVolumeCm3 must be larger than the rod swept volume.');
+  if (!Number.isFinite(rodSweptVolumeCm3) || rodSweptVolumeCm3 >= input.deadGasVolumeCm3 * 0.98) {
+    throw new RangeError('deadGasVolumeCm3 must be larger than the rod swept volume.');
   }
 
-  const tRefK = (input.referenceTempC ?? 20) + 273.15;
-  const tOpK = (input.operatingTempC ?? 20) + 273.15;
+  const referenceTempC = input.referenceTempC ?? 20;
+  const operatingTempC = input.operatingTempC ?? 20;
+  const tRefK = referenceTempC + 273.15;
+  const tOpK = operatingTempC + 273.15;
+  if (
+    !Number.isFinite(referenceTempC) || !Number.isFinite(tRefK) || tRefK <= 0
+    || !Number.isFinite(operatingTempC) || !Number.isFinite(tOpK) || tOpK <= 0
+  ) {
+    throw new RangeError('referenceTempC and operatingTempC must be finite and exceed absolute zero (-273.15 C).');
+  }
   const n = input.polytropicIndex ?? 1.0;
+  if (!Number.isFinite(n) || n < 1.0 || n > 1.67) {
+    throw new RangeError('polytropicIndex must be finite and in [1.0, 1.67].');
+  }
   const fFric = input.sealFrictionN ?? 15;
-  const intervals = Math.max(2, Math.round(input.sampleIntervals ?? 10));
+  if (!Number.isFinite(fFric) || fFric < 0) {
+    throw new RangeError('sealFrictionN must be non-negative finite.');
+  }
+  const intervals = input.sampleIntervals ?? 10;
+  if (
+    !Number.isInteger(intervals)
+    || intervals < MIN_SAMPLE_INTERVALS
+    || intervals > MAX_SAMPLE_INTERVALS
+  ) {
+    throw new RangeError(
+      `sampleIntervals must be a finite integer in [${MIN_SAMPLE_INTERVALS}, ${MAX_SAMPLE_INTERVALS}] (got ${intervals}).`,
+    );
+  }
 
   const p1AtOpBar = input.chargePressureBarAbs * (tOpK / tRefK);
   const pAtmBar = ATM_PRESSURE_PA / 1e5;
