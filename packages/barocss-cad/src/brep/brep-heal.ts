@@ -922,9 +922,8 @@ export function simplifyAnalyticFaces(
   };
 }
 
-function estimateEdgeArcLength(edge: BrepEdge): number {
+function estimateEdgeArcLength(edge: BrepEdge, samples = 8): number {
   const [t0, t1] = curveDomain(edge.curve);
-  const samples = 8;
   let total = 0;
   let prev = evaluateCurve(edge.curve, t0);
   for (let i = 1; i <= samples; i++) {
@@ -936,9 +935,42 @@ function estimateEdgeArcLength(edge: BrepEdge): number {
   return total;
 }
 
+function findOuterLoop(
+  face: BrepFace,
+  loopById: ReadonlyMap<string, BrepLoop>,
+): BrepLoop | undefined {
+  let fallback: BrepLoop | undefined;
+  for (let li = 0; li < face.loops.length; li++) {
+    const loop = loopById.get(face.loops[li]);
+    if (!loop) continue;
+    if (loop.kind === 'outer') return loop;
+    if (!fallback) fallback = loop;
+  }
+  return fallback;
+}
+
+function isValidClosedSingleEdgeLoop(
+  loop: BrepLoop,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+  zeroEdgeToleranceMM: number,
+): boolean {
+  if (loop.coedges.length !== 1) return false;
+  const coedge = coedgeById.get(loop.coedges[0]);
+  if (!coedge) return false;
+  const edge = edgeById.get(coedge.edge);
+  if (!edge) return false;
+  const [t0, t1] = curveDomain(edge.curve);
+  const p0 = evaluateCurve(edge.curve, t0);
+  const p1 = evaluateCurve(edge.curve, t1);
+  const closeTol = Math.max(1e-4, edge.tolerance * 2, zeroEdgeToleranceMM * 2);
+  if (dist(p0, p1) > closeTol) return false;
+  return estimateEdgeArcLength(edge, 16) > zeroEdgeToleranceMM;
+}
+
 function estimateFaceSliverMetrics(
   face: BrepFace,
-  brep: Brep,
+  _brep: Brep,
   loopById: ReadonlyMap<string, BrepLoop>,
   coedgeById: ReadonlyMap<string, BrepCoedge>,
   edgeById: ReadonlyMap<string, BrepEdge>,
@@ -948,18 +980,25 @@ function estimateFaceSliverMetrics(
   for (let li = 0; li < face.loops.length; li++) {
     const loop = loopById.get(face.loops[li]);
     if (!loop) continue;
+    // Subdivide 1-edge and 2-edge curved outer loops (e.g. closed 360-deg circular disk caps)
+    // with >= 8 samples so their polygon area & width are accurately measured (#3662).
+    const samplesPerEdge = loop.kind === 'outer'
+      ? (loop.coedges.length === 1 ? 16 : loop.coedges.length === 2 ? 8 : 2)
+      : 0;
     for (let ci = 0; ci < loop.coedges.length; ci++) {
       const coedge = coedgeById.get(loop.coedges[ci]);
       if (!coedge) continue;
       const edge = edgeById.get(coedge.edge);
       if (!edge) continue;
-      perimeterMM += estimateEdgeArcLength(edge);
+      perimeterMM += estimateEdgeArcLength(edge, Math.max(8, samplesPerEdge));
       if (loop.kind === 'outer') {
         const [t0, t1] = curveDomain(edge.curve);
-        const startT = coedge.sense === 'forward' ? t0 : t1;
-        const midT = 0.5 * (t0 + t1);
-        polygon.push(evaluateCurve(edge.curve, startT));
-        polygon.push(evaluateCurve(edge.curve, midT));
+        const span = t1 - t0;
+        for (let s = 0; s < samplesPerEdge; s++) {
+          const frac = s / samplesPerEdge;
+          const t = coedge.sense === 'forward' ? t0 + span * frac : t1 - span * frac;
+          polygon.push(evaluateCurve(edge.curve, t));
+        }
       }
     }
   }
@@ -977,14 +1016,13 @@ function estimateFaceSliverMetrics(
   return { perimeterMM, estimatedAreaMM2: areaSum, widthMM };
 }
 
-/**
- * Inspects topological and geometric health of a B-Rep (open boundaries, zero-length edges,
- * micro-sliver faces, analytic coverage, and tolerance envelope).
- */
-export function inspectBrepHealth(brep: Brep, options: HealBrepOptions = {}): BrepHealthSummary {
+function inspectBrepHealthWithReport(
+  brep: Brep,
+  options: HealBrepOptions,
+  report: BrepCheckReport,
+): BrepHealthSummary {
   const sliverThresholdMM = options.sliverThresholdMM ?? 0.01;
   const zeroEdgeToleranceMM = options.zeroEdgeToleranceMM ?? 1e-5;
-  const report = checkBrep(brep);
 
   const loopById = new Map<string, BrepLoop>();
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
@@ -1059,6 +1097,14 @@ export function inspectBrepHealth(brep: Brep, options: HealBrepOptions = {}): Br
   };
 }
 
+/**
+ * Inspects topological and geometric health of a B-Rep (open boundaries, zero-length edges,
+ * micro-sliver faces, analytic coverage, and tolerance envelope).
+ */
+export function inspectBrepHealth(brep: Brep, options: HealBrepOptions = {}): BrepHealthSummary {
+  return inspectBrepHealthWithReport(brep, options, checkBrep(brep));
+}
+
 function findDisjointRoot(parent: Map<string, string>, id: string): string {
   let curr = id;
   while (parent.has(curr) && parent.get(curr) !== curr) {
@@ -1094,6 +1140,7 @@ function measureEdgePairGap(
   edgeA: BrepEdge,
   edgeB: BrepEdge,
   vertexById: ReadonlyMap<string, BrepVertex>,
+  maxGapMM?: number,
 ): { readonly gapMM: number; readonly reversed: boolean } | null {
   const va0 = vertexById.get(edgeA.vertices[0]);
   const va1 = vertexById.get(edgeA.vertices[1]);
@@ -1101,14 +1148,21 @@ function measureEdgePairGap(
   const vb1 = vertexById.get(edgeB.vertices[1]);
   if (!va0 || !va1 || !vb0 || !vb1) return null;
 
+  // Fast-reject by endpoint distances BEFORE evaluating NURBS midpoints (#3662).
+  const fwdVertGap = Math.max(dist(va0.point, vb0.point), dist(va1.point, vb1.point));
+  const revVertGap = Math.max(dist(va0.point, vb1.point), dist(va1.point, vb0.point));
+  if (maxGapMM !== undefined && Math.min(fwdVertGap, revVertGap) > maxGapMM) {
+    return null;
+  }
+
   const [ta0, ta1] = curveDomain(edgeA.curve);
   const [tb0, tb1] = curveDomain(edgeB.curve);
   const aMid = evaluateCurve(edgeA.curve, 0.5 * (ta0 + ta1));
   const bMid = evaluateCurve(edgeB.curve, 0.5 * (tb0 + tb1));
   const midGap = dist(aMid, bMid);
 
-  const forwardGap = Math.max(dist(va0.point, vb0.point), dist(va1.point, vb1.point), midGap);
-  const reversedGap = Math.max(dist(va0.point, vb1.point), dist(va1.point, vb0.point), midGap);
+  const forwardGap = Math.max(fwdVertGap, midGap);
+  const reversedGap = Math.max(revVertGap, midGap);
   if (forwardGap <= reversedGap) {
     return { gapMM: forwardGap, reversed: false };
   }
@@ -1190,6 +1244,7 @@ function collapseZeroLengthEdgesPass(
 function removeMicroSliverFacesPass(
   brep: Brep,
   sliverThresholdMM: number,
+  zeroEdgeToleranceMM: number,
 ): { readonly brep: Brep; readonly removedFaceIds: readonly string[] } {
   const loopById = new Map<string, BrepLoop>();
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
@@ -1202,8 +1257,10 @@ function removeMicroSliverFacesPass(
   const removedFaceIds: string[] = [];
   for (let i = 0; i < brep.faces.length; i++) {
     const face = brep.faces[i];
-    const outerLoop = face.loops.length > 0 ? loopById.get(face.loops[0]) : undefined;
-    const degenerateLoop = !outerLoop || outerLoop.coedges.length < 2;
+    const outerLoop = findOuterLoop(face, loopById);
+    const degenerateLoop = !outerLoop
+      || outerLoop.coedges.length === 0
+      || (outerLoop.coedges.length === 1 && !isValidClosedSingleEdgeLoop(outerLoop, coedgeById, edgeById, zeroEdgeToleranceMM));
     const metrics = estimateFaceSliverMetrics(face, brep, loopById, coedgeById, edgeById);
     if (degenerateLoop || metrics.widthMM < sliverThresholdMM) {
       removedFaceSet.add(face.id);
@@ -1294,8 +1351,79 @@ function stitchOpenBoundaryGapsPass(
   const edgeById = new Map<string, BrepEdge>();
   for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
 
+  const flipSenseVal = (s: 'forward' | 'reversed'): 'forward' | 'reversed' =>
+    (s === 'forward' ? 'reversed' : 'forward');
+
+  const invertAnalytic = (desc: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined => {
+    if (!desc) return undefined;
+    if (desc.kind === 'plane') {
+      return analyticPlane(desc.origin, scale(desc.normal, -1), desc.xAxis, desc.yAxis ? scale(desc.yAxis, -1) : undefined);
+    }
+    if (desc.kind === 'cylinder') return analyticCylinder(desc.origin, desc.axis, desc.radius, desc.outward === 1 ? -1 : 1);
+    if (desc.kind === 'cone') return analyticCone(desc.origin, desc.axis, desc.radius, desc.halfAngle, desc.outward === 1 ? -1 : 1);
+    if (desc.kind === 'sphere') return analyticSphere(desc.center, desc.radius, desc.outward === 1 ? -1 : 1);
+    if (desc.kind === 'torus') return analyticTorus(desc.center, desc.axis, desc.majorRadius, desc.minorRadius, desc.outward === 1 ? -1 : 1);
+    return desc;
+  };
+
+  // Track face-to-face adjacency across internal and stitched edges so opposing-orientation stitches
+  // can coherently flip an independent face component (or safely skip non-orientable conflicts) (#3662).
+  const faceAdj = new Map<string, Set<string>>();
+  const addFaceLink = (fa: string, fb: string) => {
+    if (fa === fb) return;
+    let sa = faceAdj.get(fa);
+    if (!sa) { sa = new Set(); faceAdj.set(fa, sa); }
+    sa.add(fb);
+    let sb = faceAdj.get(fb);
+    if (!sb) { sb = new Set(); faceAdj.set(fb, sb); }
+    sb.add(fa);
+  };
+  for (const list of edgeCoedges.values()) {
+    if (list.length >= 2) {
+      const f0 = loopToFace.get(list[0].loop);
+      for (let k = 1; k < list.length; k++) {
+        const fk = loopToFace.get(list[k].loop);
+        if (f0 && fk) addFaceLink(f0, fk);
+      }
+    }
+  }
+  const collectFaceComponent = (startFace: string): Set<string> => {
+    const visited = new Set<string>([startFace]);
+    const queue = [startFace];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const nbs = faceAdj.get(queue[qi]);
+      if (!nbs) continue;
+      for (const nb of nbs) {
+        if (!visited.has(nb)) {
+          visited.add(nb);
+          queue.push(nb);
+        }
+      }
+    }
+    return visited;
+  };
+
+  // Spatial-hash open edge endpoints so candidate lookup is O(E_open) instead of O(E_open^2) (#3662).
+  const cellSize = Math.max(stitchToleranceMM * 1.05, 1e-4);
+  const cellKey = (ix: number, iy: number, iz: number) => `${ix},${iy},${iz}`;
+  const endpointBuckets = new Map<string, number[]>();
+  const addToBucket = (pt: Point, edgeIdx: number) => {
+    const k = cellKey(Math.floor(pt[0] / cellSize), Math.floor(pt[1] / cellSize), Math.floor(pt[2] / cellSize));
+    let bucket = endpointBuckets.get(k);
+    if (!bucket) { bucket = []; endpointBuckets.set(k, bucket); }
+    bucket.push(edgeIdx);
+  };
+  for (let i = 0; i < openEdges.length; i++) {
+    const v0 = vertexById.get(openEdges[i].vertices[0]);
+    const v1 = vertexById.get(openEdges[i].vertices[1]);
+    if (v0) addToBucket(v0.point, i);
+    if (v1 && v1 !== v0) addToBucket(v1.point, i);
+  }
+
   const stitchedEdgeIds = new Set<string>();
-  const mergedEdgeRedirect = new Map<string, { readonly keptEdgeId: string; readonly flipSense: boolean }>();
+  const stitchedTwins = new Map<string, string>();
+  const flippedFaces = new Set<string>();
+  const mergedEdgeRedirect = new Map<string, { readonly keptEdgeId: string; readonly reverseEdgeCurve: boolean }>();
   const updatedEdgeMap = new Map<string, BrepEdge>();
   const updatedVertexGap = new Map<string, number>();
   const stitchedEdgePairs: StitchedEdgePair[] = [];
@@ -1306,12 +1434,37 @@ function stitchOpenBoundaryGapsPass(
     const coedgeA = edgeCoedges.get(edgeA.id)?.[0];
     if (!coedgeA) continue;
     const faceA = loopToFace.get(coedgeA.loop);
+    const va0 = vertexById.get(edgeA.vertices[0]);
+    if (!va0) continue;
+
+    // Query 3x3x3 neighborhood of va0's spatial cell to find all edges within stitchToleranceMM.
+    const gx = Math.floor(va0.point[0] / cellSize);
+    const gy = Math.floor(va0.point[1] / cellSize);
+    const gz = Math.floor(va0.point[2] / cellSize);
+    const candIndices: number[] = [];
+    const seenCand = new Set<number>();
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = endpointBuckets.get(cellKey(gx + dx, gy + dy, gz + dz));
+          if (!list) continue;
+          for (let li = 0; li < list.length; li++) {
+            const j = list[li];
+            if (j <= i || seenCand.has(j)) continue;
+            seenCand.add(j);
+            candIndices.push(j);
+          }
+        }
+      }
+    }
+    candIndices.sort((a, b) => a - b);
 
     let bestIndex = -1;
     let bestGap = stitchToleranceMM + 1;
     let bestReversed = false;
 
-    for (let j = i + 1; j < openEdges.length; j++) {
+    for (let ci = 0; ci < candIndices.length; ci++) {
+      const j = candIndices[ci];
       const edgeB = openEdges[j];
       if (stitchedEdgeIds.has(edgeB.id)) continue;
       const coedgeB = edgeCoedges.get(edgeB.id)?.[0];
@@ -1319,7 +1472,7 @@ function stitchOpenBoundaryGapsPass(
       const faceB = loopToFace.get(coedgeB.loop);
       if (faceA && faceB && faceA === faceB) continue;
 
-      const measured = measureEdgePairGap(edgeA, edgeB, vertexById);
+      const measured = measureEdgePairGap(edgeA, edgeB, vertexById, stitchToleranceMM);
       if (measured && measured.gapMM <= stitchToleranceMM && measured.gapMM < bestGap) {
         bestGap = measured.gapMM;
         bestIndex = j;
@@ -1330,8 +1483,34 @@ function stitchOpenBoundaryGapsPass(
     if (bestIndex < 0) continue;
     const edgeB = openEdges[bestIndex];
     const coedgeB = edgeCoedges.get(edgeB.id)![0];
+    const faceB = loopToFace.get(coedgeB.loop);
+
+    // Check manifold orientation consistency while preserving faceB's loop connectivity (#3662):
+    // Redirecting edgeB -> edgeA preserves loop vertex connectivity iff coedgeB's sense is flipped
+    // precisely when bestReversed is true. If that preserved sense matches coedgeA's sense, faceA & faceB
+    // have opposing orientations: flip faceB's independent component or skip non-orientable conflicts.
+    const effSenseA = faceA && flippedFaces.has(faceA) ? flipSenseVal(coedgeA.sense) : coedgeA.sense;
+    const effSenseB = faceB && flippedFaces.has(faceB) ? flipSenseVal(coedgeB.sense) : coedgeB.sense;
+    const preservedSenseForB = bestReversed ? flipSenseVal(effSenseB) : effSenseB;
+    const desiredManifoldSense = flipSenseVal(effSenseA);
+    if (preservedSenseForB !== desiredManifoldSense) {
+      if (!faceA || !faceB) continue;
+      const compB = collectFaceComponent(faceB);
+      if (compB.has(faceA)) {
+        // Non-orientable conflict within an already-connected component: skip rather than breaking loop connectivity.
+        continue;
+      }
+      for (const fid of compB) {
+        if (flippedFaces.has(fid)) flippedFaces.delete(fid);
+        else flippedFaces.add(fid);
+      }
+    }
+
     stitchedEdgeIds.add(edgeA.id);
     stitchedEdgeIds.add(edgeB.id);
+    stitchedTwins.set(coedgeA.id, coedgeB.id);
+    stitchedTwins.set(coedgeB.id, coedgeA.id);
+    if (faceA && faceB) addFaceLink(faceA, faceB);
 
     const targetB0 = bestReversed ? edgeB.vertices[1] : edgeB.vertices[0];
     const targetB1 = bestReversed ? edgeB.vertices[0] : edgeB.vertices[1];
@@ -1353,10 +1532,7 @@ function stitchOpenBoundaryGapsPass(
       : edgeA;
     updatedEdgeMap.set(edgeA.id, grownEdge);
 
-    // Ensure the stitched edge has opposite coedge senses across its two faces when possible.
-    const desiredSenseForB: 'forward' | 'reversed' = coedgeA.sense === 'forward' ? 'reversed' : 'forward';
-    const flipSense = coedgeB.sense !== desiredSenseForB;
-    mergedEdgeRedirect.set(edgeB.id, { keptEdgeId: edgeA.id, flipSense });
+    mergedEdgeRedirect.set(edgeB.id, { keptEdgeId: edgeA.id, reverseEdgeCurve: bestReversed });
 
     stitchedEdgePairs.push({
       keptEdgeId: edgeA.id,
@@ -1370,13 +1546,41 @@ function stitchOpenBoundaryGapsPass(
     return { brep, stitchedEdgePairs };
   }
 
+  const nextFaces: BrepFace[] = flippedFaces.size === 0
+    ? [...brep.faces]
+    : brep.faces.map(f => {
+        if (!flippedFaces.has(f.id)) return f;
+        const nextAnalytic = invertAnalytic(f.analytic);
+        return {
+          ...f,
+          sense: flipSenseVal(f.sense),
+          ...(nextAnalytic ? { analytic: nextAnalytic } : {}),
+        };
+      });
+
+  const nextLoops: BrepLoop[] = flippedFaces.size === 0
+    ? [...brep.loops]
+    : brep.loops.map(l => (
+        flippedFaces.has(l.face) ? { ...l, coedges: [...l.coedges].reverse() } : l
+      ));
+
   const nextCoedges: BrepCoedge[] = brep.coedges.map(coedge => {
+    const ownerFace = loopToFace.get(coedge.loop);
+    const isFlippedFace = Boolean(ownerFace && flippedFaces.has(ownerFace));
+    let nextSense = isFlippedFace ? flipSenseVal(coedge.sense) : coedge.sense;
+    const nextPtr = isFlippedFace ? coedge.prev : coedge.next;
+    const prevPtr = isFlippedFace ? coedge.next : coedge.prev;
+    const nextTwin = stitchedTwins.get(coedge.id) ?? coedge.twin;
     const redirect = mergedEdgeRedirect.get(coedge.edge);
-    if (!redirect) return coedge;
-    const nextSense: 'forward' | 'reversed' = redirect.flipSense
-      ? (coedge.sense === 'forward' ? 'reversed' : 'forward')
-      : coedge.sense;
-    return { ...coedge, edge: redirect.keptEdgeId, sense: nextSense };
+    if (!redirect) {
+      return isFlippedFace || nextTwin !== coedge.twin
+        ? { ...coedge, sense: nextSense, next: nextPtr, prev: prevPtr, twin: nextTwin }
+        : coedge;
+    }
+    if (redirect.reverseEdgeCurve) {
+      nextSense = flipSenseVal(nextSense);
+    }
+    return { ...coedge, edge: redirect.keptEdgeId, sense: nextSense, next: nextPtr, prev: prevPtr, twin: nextTwin };
   });
 
   const nextEdges: BrepEdge[] = [];
@@ -1389,6 +1593,23 @@ function stitchOpenBoundaryGapsPass(
     nextEdges.push({ ...base, vertices: [v0, v1] });
   }
 
+  // Re-aggregate all recorded vertex stitch gaps and transitive vertex-to-root distances onto
+  // final union-find roots before growing vertex tolerances (#3662).
+  const finalVertexGap = new Map<string, number>();
+  for (const [vid, gap] of updatedVertexGap) {
+    const finalRoot = findDisjointRoot(vertexParent, vid);
+    finalVertexGap.set(finalRoot, Math.max(finalVertexGap.get(finalRoot) ?? 0, gap));
+  }
+  for (let i = 0; i < brep.vertices.length; i++) {
+    const orig = brep.vertices[i];
+    const finalRoot = findDisjointRoot(vertexParent, orig.id);
+    if (finalRoot === orig.id) continue;
+    const rootV = vertexById.get(finalRoot);
+    if (rootV) {
+      finalVertexGap.set(finalRoot, Math.max(finalVertexGap.get(finalRoot) ?? 0, dist(orig.point, rootV.point)));
+    }
+  }
+
   const usedVertices = new Set<string>();
   for (let i = 0; i < nextEdges.length; i++) {
     usedVertices.add(nextEdges[i].vertices[0]);
@@ -1399,7 +1620,7 @@ function stitchOpenBoundaryGapsPass(
   for (let i = 0; i < brep.vertices.length; i++) {
     const v = brep.vertices[i];
     if (!usedVertices.has(v.id)) continue;
-    const gap = updatedVertexGap.get(v.id) ?? 0;
+    const gap = finalVertexGap.get(v.id) ?? 0;
     const reqTol = Math.max(v.tolerance, gap * 1.15);
     if (reqTol > v.tolerance) {
       nextVertices.push(
@@ -1420,9 +1641,9 @@ function stitchOpenBoundaryGapsPass(
     finalEdgeUse.set(nextCoedges[i].edge, (finalEdgeUse.get(nextCoedges[i].edge) ?? 0) + 1);
   }
   const faceById = new Map<string, BrepFace>();
-  for (let i = 0; i < brep.faces.length; i++) faceById.set(brep.faces[i].id, brep.faces[i]);
+  for (let i = 0; i < nextFaces.length; i++) faceById.set(nextFaces[i].id, nextFaces[i]);
   const loopById = new Map<string, BrepLoop>();
-  for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
+  for (let i = 0; i < nextLoops.length; i++) loopById.set(nextLoops[i].id, nextLoops[i]);
   const coedgeById = new Map<string, BrepCoedge>();
   for (let i = 0; i < nextCoedges.length; i++) coedgeById.set(nextCoedges[i].id, nextCoedges[i]);
 
@@ -1460,6 +1681,8 @@ function stitchOpenBoundaryGapsPass(
       ...brep,
       bodies: nextBodies,
       shells: nextShells,
+      faces: nextFaces,
+      loops: nextLoops,
       coedges: nextCoedges,
       edges: nextEdges,
       vertices: nextVertices,
@@ -1495,7 +1718,7 @@ export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepRes
 
   let removedSliverFaces: readonly string[] = [];
   if (options.removeSlivers !== false) {
-    const res = removeMicroSliverFacesPass(current, sliverThresholdMM);
+    const res = removeMicroSliverFacesPass(current, sliverThresholdMM, zeroEdgeToleranceMM);
     current = res.brep;
     removedSliverFaces = res.removedFaceIds;
   }
@@ -1517,7 +1740,7 @@ export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepRes
   }
 
   const checkReport = checkBrep(current);
-  const after = inspectBrepHealth(current, options);
+  const after = inspectBrepHealthWithReport(current, options, checkReport);
 
   return {
     brep: current,
