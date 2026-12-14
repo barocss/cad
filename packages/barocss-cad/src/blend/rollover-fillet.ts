@@ -1044,10 +1044,22 @@ function resolveWaveEdgesOnBody(current: Brep, wantedNames: readonly string[]): 
   return matched;
 }
 
+function baseFaceNameOf(name: string): string {
+  const hash = name.indexOf('#');
+  return hash >= 0 ? name.slice(0, hash) : name;
+}
+
+function edgeMidpointOf(e: BrepEdge): Point {
+  const [t0, t1] = curveDomain(e.curve);
+  return evaluateCurve(e.curve, 0.5 * (t0 + t1));
+}
+
 function tryConsumeNarrowFacesAndRefillet(
   body: Brep,
   consumedFaceNames: readonly string[],
+  selectedEdgeNames: readonly string[],
   radiusMM: number,
+  allowOverflow: boolean,
   opId: string,
 ): { readonly brep: Brep; readonly appliedEdges: readonly string[]; readonly check: BrepCheckReport; readonly volume: number } | null {
   if (consumedFaceNames.length === 0) return null;
@@ -1055,6 +1067,87 @@ function tryConsumeNarrowFacesAndRefillet(
   for (let i = 0; i < body.edges.length; i++) {
     beforeEdgeNames.add(body.edges[i].name ?? body.edges[i].id);
   }
+
+  // Record support face base names adjacent to consumed faces and the 3D bounding box of consumed faces / selected edges
+  // so we never blindly fillet unrelated newly-named edges after deleteFacesAndHeal (#492).
+  const consumedSet = new Set(consumedFaceNames);
+  const consumedBaseSet = new Set(consumedFaceNames.map(baseFaceNameOf));
+  const faceById = new Map(body.faces.map(f => [f.id, f]));
+  const loopById = new Map(body.loops.map(l => [l.id, l]));
+  const coById = new Map(body.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(body.edges.map(e => [e.id, e]));
+  const edgeFacesMap = new Map<string, BrepFace[]>();
+  for (const co of body.coedges) {
+    const lp = loopById.get(co.loop);
+    const f = lp ? faceById.get(lp.face) : undefined;
+    if (!f) continue;
+    let list = edgeFacesMap.get(co.edge);
+    if (!list) { list = []; edgeFacesMap.set(co.edge, list); }
+    if (!list.includes(f)) list.push(f);
+  }
+
+  const supportFaceBases = new Set<string>();
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const includePt = (p: Point): void => {
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[2] < minZ) minZ = p[2];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
+    if (p[2] > maxZ) maxZ = p[2];
+  };
+
+  for (const f of body.faces) {
+    const fname = f.name ?? f.id;
+    if (!consumedSet.has(fname) && !consumedBaseSet.has(baseFaceNameOf(fname))) continue;
+    for (const lid of f.loops) {
+      const lp = loopById.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const co = coById.get(cid);
+        if (!co) continue;
+        const ed = edgeById.get(co.edge);
+        if (ed) {
+          const [t0, t1] = curveDomain(ed.curve);
+          includePt(evaluateCurve(ed.curve, t0));
+          includePt(evaluateCurve(ed.curve, 0.5 * (t0 + t1)));
+          includePt(evaluateCurve(ed.curve, t1));
+        }
+        const adjFaces = edgeFacesMap.get(co.edge) ?? [];
+        for (const af of adjFaces) {
+          const aname = af.name ?? af.id;
+          if (!consumedSet.has(aname) && !consumedBaseSet.has(baseFaceNameOf(aname))) {
+            supportFaceBases.add(baseFaceNameOf(aname));
+          }
+        }
+      }
+    }
+  }
+  const selectedSet = new Set(selectedEdgeNames);
+  const selectedSupportBases = new Set<string>();
+  for (const e of body.edges) {
+    const ename = e.name ?? e.id;
+    if (!selectedSet.has(ename)) continue;
+    const [t0, t1] = curveDomain(e.curve);
+    includePt(evaluateCurve(e.curve, t0));
+    includePt(evaluateCurve(e.curve, 0.5 * (t0 + t1)));
+    includePt(evaluateCurve(e.curve, t1));
+    const adjFaces = edgeFacesMap.get(e.id) ?? [];
+    for (const af of adjFaces) {
+      const aname = af.name ?? af.id;
+      if (!consumedSet.has(aname) && !consumedBaseSet.has(baseFaceNameOf(aname))) {
+        selectedSupportBases.add(baseFaceNameOf(aname));
+      }
+    }
+  }
+
+  // Use the transverse cross-section extent (not the long edge length) for tight proximity bounding.
+  const dims = Number.isFinite(minX)
+    ? [maxX - minX, maxY - minY, maxZ - minZ].sort((a, b) => a - b)
+    : [2, 2, 10];
+  const proxMargin = Math.max(dims[1] * 2, radiusMM * 1.5, 2.0);
+
   let healedBrep: Brep;
   try {
     const res = deleteFacesAndHeal(body, consumedFaceNames, { id: `${opId}_consume`, expandCoaxial: false });
@@ -1062,20 +1155,60 @@ function tryConsumeNarrowFacesAndRefillet(
   } catch {
     return null;
   }
+
+  // Map each edge of `healedBrep` to its incident face base names for support face-pair verification.
+  const hFaceById = new Map(healedBrep.faces.map(f => [f.id, f]));
+  const hLoopById = new Map(healedBrep.loops.map(l => [l.id, l]));
+  const hEdgeFaces = new Map<string, Set<string>>();
+  for (const co of healedBrep.coedges) {
+    const lp = hLoopById.get(co.loop);
+    const f = lp ? hFaceById.get(lp.face) : undefined;
+    if (!f) continue;
+    let set = hEdgeFaces.get(co.edge);
+    if (!set) { set = new Set<string>(); hEdgeFaces.set(co.edge, set); }
+    set.add(baseFaceNameOf(f.name ?? f.id));
+  }
+
   const newEdges: string[] = [];
   for (let i = 0; i < healedBrep.edges.length; i++) {
     const e = healedBrep.edges[i];
     const name = e.name ?? e.id;
-    if (!beforeEdgeNames.has(name)) {
-      newEdges.push(name);
+    if (beforeEdgeNames.has(name)) continue;
+
+    // Require support face-pair membership, selected-edge support anchor, AND tight geometric proximity.
+    const incBases = hEdgeFaces.get(e.id);
+    if (supportFaceBases.size >= 2 && incBases && incBases.size >= 2) {
+      let allInSupport = true;
+      for (const b of incBases) {
+        if (!supportFaceBases.has(b)) { allInSupport = false; break; }
+      }
+      if (!allInSupport) continue;
+      if (selectedSupportBases.size > 0) {
+        let touchesSelectedSupport = false;
+        for (const b of incBases) {
+          if (selectedSupportBases.has(b)) { touchesSelectedSupport = true; break; }
+        }
+        if (!touchesSelectedSupport) continue;
+      }
     }
+    if (Number.isFinite(minX)) {
+      const mid = edgeMidpointOf(e);
+      if (
+        mid[0] < minX - proxMargin || mid[0] > maxX + proxMargin
+        || mid[1] < minY - proxMargin || mid[1] > maxY + proxMargin
+        || mid[2] < minZ - proxMargin || mid[2] > maxZ + proxMargin
+      ) {
+        continue;
+      }
+    }
+    newEdges.push(name);
   }
   if (newEdges.length === 0) return null;
   try {
     const refilleted = finishBrepEdges(healedBrep, newEdges, radiusMM, 'fillet', opId, {
-      overflow: 'auto',
-      rollOver: true,
-      keepTopEdge: true,
+      overflow: allowOverflow ? 'auto' : 'none',
+      rollOver: allowOverflow,
+      keepTopEdge: allowOverflow,
     });
     const val = validateFilletSolid(refilleted, body.bodies.length);
     if (!val.ok) return null;
@@ -1121,7 +1254,7 @@ export function filletEdgesResilient(
 
   const opId = options.id ?? 'resilient_fillet';
   const allowOverflow = options.allowOverflow ?? true;
-  const allowFaceConsumption = options.allowFaceConsumption ?? true;
+  const allowFaceConsumption = options.allowFaceConsumption ?? allowOverflow;
   const allowChainedWaves = options.allowChainedWaves ?? true;
   const volBefore = rolloverSafeVolume(body);
   const warnings: string[] = [];
@@ -1233,10 +1366,17 @@ export function filletEdgesResilient(
 
   // Strategy 3: Consume overtaken narrow prior bevel / fillet face(s) via deleteFacesAndHeal, then re-fillet
   if (allowFaceConsumption && analysis.consumedFaceNames.length > 0) {
-    const consumed = tryConsumeNarrowFacesAndRefillet(body, analysis.consumedFaceNames, radiusMM, opId);
+    const consumed = tryConsumeNarrowFacesAndRefillet(
+      body,
+      analysis.consumedFaceNames,
+      targetNames,
+      radiusMM,
+      allowOverflow,
+      opId,
+    );
     if (consumed) {
       warnings.push(`Consumed narrow overtaken face(s): ${analysis.consumedFaceNames.join(', ')}`);
-      const finalBrep = attachOperationLineage(consumed.brep, [body], opId, 'fillet', { generatedSourceEdges: targetNames });
+      const finalBrep = attachOperationLineage(consumed.brep, [body], opId, 'fillet', { generatedSourceEdges: consumed.appliedEdges });
       return {
         brep: finalBrep,
         strategy: 'consume-narrow-face',
@@ -1264,7 +1404,24 @@ export function filletEdgesResilient(
     for (let wi = 0; wi < heal.chains.length; wi++) {
       const chain = heal.chains[wi];
       const waveTargets = wi === 0 ? [...chain.edgeNames] : resolveWaveEdgesOnBody(cur, chain.edgeNames);
-      if (waveTargets.length === 0) continue;
+      if (waveTargets.length === 0) {
+        lastError = new BrepError(
+          'GEOMETRY',
+          `CHAIN_WAVE_UNRESOLVED: chained fillet wave ${wi + 1}/${heal.chains.length} lost all target edges (${chain.edgeNames.join(', ')}) after earlier waves`,
+          undefined,
+          undefined,
+          {
+            diagnosticCode: 'CHAIN_WAVE_UNRESOLVED',
+            entityIds: [...chain.edgeNames],
+            measured: wi + 1,
+            limit: heal.chains.length,
+            unit: 'count',
+            recoveryHint: 'Reduce fillet radius or apply the interacting edge chains in separate sequential fillet features.',
+          },
+        );
+        wavesOk = false;
+        break;
+      }
       try {
         cur = finishBrepEdges(cur, waveTargets, radiusMM, 'fillet', `${opId}_w${wi}`, {
           overflow: allowOverflow ? 'auto' : 'none',
@@ -1281,7 +1438,7 @@ export function filletEdgesResilient(
     if (wavesOk && appliedWaveEdges.length > 0) {
       const val = validateFilletSolid(cur, body.bodies.length);
       if (val.ok) {
-        const finalBrep = attachOperationLineage(cur, [body], opId, 'fillet', { generatedSourceEdges: targetNames });
+        const finalBrep = attachOperationLineage(cur, [body], opId, 'fillet', { generatedSourceEdges: appliedWaveEdges });
         return {
           brep: finalBrep,
           strategy: 'chained-wave',
