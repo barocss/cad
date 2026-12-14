@@ -7,11 +7,11 @@
  * - Programmatic registration via `McpOptions.plugins`, `dispatcher.registerPlugin()`, or
  *   global `CadPluginRegistry`
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   brepMassProperties,
   brepSurfaceArea,
@@ -109,7 +109,7 @@ function resolveCadPackageUrls(baseDir: string): {
 } | null {
   const roots = [
     ...(process.env.BAROCSS_CAD_CLI_ROOT ? [process.env.BAROCSS_CAD_CLI_ROOT] : []),
-    dirname(new URL(import.meta.url).pathname),
+    dirname(fileURLToPath(import.meta.url)),
     process.cwd(),
     baseDir,
   ];
@@ -140,28 +140,78 @@ function resolveCadPackageUrls(baseDir: string): {
   return null;
 }
 
+function isInsideRoot(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
 function resolveEntryInDirectory(dir: string): string | null {
-  const manifestPath = join(dir, 'barocss-plugin.json');
+  const dirReal = realpathSync(dir);
+  const manifestPath = join(dirReal, 'barocss-plugin.json');
   const candidates: string[] = [];
+
   if (existsSync(manifestPath)) {
+    let manifestReal: string;
     try {
-      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as { entry?: unknown };
-      if (typeof parsed.entry === 'string' && parsed.entry.trim()) {
-        candidates.push(resolve(dir, parsed.entry.trim()));
-      }
+      manifestReal = realpathSync(manifestPath);
+    } catch {
+      throw new RangeError(`PLUGIN_ENTRY_OUT_OF_BOUNDS: Manifest "${manifestPath}" could not be resolved safely.`);
+    }
+    if (!isInsideRoot(dirReal, manifestReal) || !statSync(manifestReal).isFile()) {
+      throw new RangeError(`PLUGIN_ENTRY_OUT_OF_BOUNDS: Manifest "${manifestPath}" escapes plugin directory "${dirReal}".`);
+    }
+    let parsed: { entry?: unknown } | null = null;
+    try {
+      parsed = JSON.parse(readFileSync(manifestReal, 'utf8')) as { entry?: unknown };
     } catch {
       // ignore invalid manifest JSON here
     }
+    if (parsed && typeof parsed.entry === 'string' && parsed.entry.trim()) {
+      const rawEntry = parsed.entry.trim();
+      const entryCandidate = resolve(dirReal, rawEntry);
+      if (!isInsideRoot(dirReal, entryCandidate)) {
+        throw new RangeError(
+          `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin manifest entry "${rawEntry}" escapes plugin directory "${dirReal}".`,
+        );
+      }
+      candidates.push(entryCandidate);
+    }
   }
+
   candidates.push(
-    join(dir, 'dist', 'plugin.mjs'),
-    join(dir, 'src', 'index.mjs'),
-    join(dir, 'src', 'index.ts'),
-    join(dir, 'index.mjs'),
-    join(dir, 'index.js'),
+    join(dirReal, 'dist', 'plugin.mjs'),
+    join(dirReal, 'src', 'index.mjs'),
+    join(dirReal, 'src', 'index.ts'),
+    join(dirReal, 'index.mjs'),
+    join(dirReal, 'index.js'),
   );
+
   for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+    let entryPresent = false;
+    try {
+      lstatSync(candidate);
+      entryPresent = true;
+    } catch {
+      entryPresent = false;
+    }
+    if (!entryPresent) continue;
+
+    let candidateReal: string;
+    try {
+      candidateReal = realpathSync(candidate);
+    } catch {
+      throw new RangeError(
+        `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin entry "${candidate}" could not be resolved inside "${dirReal}".`,
+      );
+    }
+    if (!isInsideRoot(dirReal, candidateReal)) {
+      throw new RangeError(
+        `PLUGIN_ENTRY_OUT_OF_BOUNDS: Plugin entry "${candidate}" resolves outside plugin directory "${dirReal}".`,
+      );
+    }
+    if (statSync(candidateReal).isFile()) {
+      return candidateReal;
+    }
   }
   return null;
 }
@@ -221,7 +271,7 @@ async function importLocalPluginFile(filePath: string): Promise<Record<string, u
   const tempDir = mkdtempSync(join(tmpdir(), 'barocss-mcp-plugin-'));
   try {
     const tempFile = join(tempDir, 'plugin.mjs');
-    writeFileSync(tempFile, code, 'utf8');
+    writeFileSync(tempFile, code, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     return (await import(`${pathToFileURL(tempFile).href}?t=${Date.now()}`)) as Record<string, unknown>;
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
@@ -243,7 +293,7 @@ export async function loadCadPluginFromSpecifier(
 
   let mod: Record<string, unknown>;
   if (trimmed.startsWith('file://')) {
-    const absPath = new URL(trimmed).pathname;
+    const absPath = fileURLToPath(trimmed);
     mod = await importLocalPluginFile(absPath);
   } else {
     const candidatePath = isAbsolute(trimmed) ? trimmed : resolve(baseDir, trimmed);
@@ -424,9 +474,9 @@ export function executePluginMcpTool(
   let snap: ReturnType<typeof evaluateCadPart>;
   try {
     const feature = {
+      ...validated.values,
       id: 'plugin_op',
       kind: matchedOpKind,
-      ...validated.values,
     } as unknown as CadPartDocument['features'][number];
     snap = evaluateCadPart({
       format: 'barocss-cad-part',
