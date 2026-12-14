@@ -18,7 +18,6 @@ import {
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
-import { sewSolid } from '../brep/sew-solid.js';
 import {
   analyzeSurfaceCurvature, checkEdgeContinuity,
   type EdgeContinuityCheckResult, type SurfaceCurvatureAnalysisResult,
@@ -139,19 +138,28 @@ interface SrmSurfaceDerivs {
   readonly dv: Point;
 }
 
+const SRM_U_COUNT = 12;
+const SRM_STATIONS_U_12: readonly number[] = Object.freeze(
+  Array.from({ length: SRM_U_COUNT }, (_, i) => i / (SRM_U_COUNT - 1)),
+);
+const SRM_CUBIC_KNOTS_U_12: readonly number[] = Object.freeze([
+  0, 0, 0, 0,
+  1 / 9, 2 / 9, 3 / 9, 4 / 9, 5 / 9, 6 / 9, 7 / 9, 8 / 9,
+  1, 1, 1, 1,
+]);
 const SRM_CUBIC_KNOTS_6: readonly number[] = Object.freeze([
   0, 0, 0, 0, 1 / 3, 2 / 3, 1, 1, 1, 1,
 ]);
 const SRM_GREVILLE_6: readonly number[] = Object.freeze([0, 1 / 9, 1 / 3, 2 / 3, 8 / 9, 1]);
-const SRM_UNIT_WEIGHTS_6X6: readonly (readonly number[])[] = Object.freeze(
-  Array.from({ length: 6 }, () => Object.freeze([1, 1, 1, 1, 1, 1])),
+const SRM_UNIT_WEIGHTS_12X6: readonly (readonly number[])[] = Object.freeze(
+  Array.from({ length: SRM_U_COUNT }, () => Object.freeze([1, 1, 1, 1, 1, 1])),
 );
 
 const SRM_CUBIC_KNOTS_7: readonly number[] = Object.freeze([
   0, 0, 0, 0, 0.25, 0.5, 0.75, 1, 1, 1, 1,
 ]);
-const SRM_UNIT_WEIGHTS_6X7: readonly (readonly number[])[] = Object.freeze(
-  Array.from({ length: 6 }, () => Object.freeze([1, 1, 1, 1, 1, 1, 1])),
+const SRM_UNIT_WEIGHTS_12X7: readonly (readonly number[])[] = Object.freeze(
+  Array.from({ length: SRM_U_COUNT }, () => Object.freeze([1, 1, 1, 1, 1, 1, 1])),
 );
 
 function srmInputError(detail: string): BrepError {
@@ -348,10 +356,23 @@ function srmEvaluateBoundaryFrame(
         const z3 = dot(sub(p3, p0), normal);
         const z3Pred = a * s3 * s3 + b * s3 * s3 * s3;
         if (Math.abs(z3 - z3Pred) > 0.05 * (Math.abs(z3) + 1e-4)) {
-          const kA = (2 * z1) / (s1 * s1);
-          const kB = (2 * z2) / (s2 * s2);
-          kappa0 = kA;
-          dKappaOut = -((kB - kA) / (s2 - s1));
+          const y1 = z1 / (s1 * s1);
+          const y2 = z2 / (s2 * s2);
+          const y3 = z3 / (s3 * s3);
+          const d12 = (y2 - y1) / (s2 - s1);
+          const d23 = (y3 - y2) / (s3 - s2);
+          if (Math.abs(s3 - s1) > 1e-12) {
+            const c4 = (d23 - d12) / (s3 - s1);
+            const aFit = y1 - d12 * s1 + c4 * s1 * s2;
+            const bFit = d12 - c4 * (s1 + s2);
+            kappa0 = 2 * aFit;
+            dKappaOut = -6 * bFit;
+          } else {
+            const kA = 2 * y1;
+            const kB = 2 * y2;
+            kappa0 = kA;
+            dKappaOut = -3 * ((kB - kA) / (s2 - s1));
+          }
         }
       }
     }
@@ -579,16 +600,33 @@ function srmBuildFullDomainFaceBrep(
     if (dist(pStart, pEnd) <= tolerance && dist(pStart, pMid) <= tolerance) {
       continue;
     }
-    const startV = getOrAddVertex(pStart);
-    const endV = getOrAddVertex(pEnd);
-    const eid = `${id}_outer_e${edges.length}`;
-    edges.push({
-      id: eid,
-      curve: iso,
-      vertices: [startV, endV],
-      tolerance,
-    });
-    outerUses.push({ edge: eid, sense: spec.rev ? 'reversed' : 'forward' });
+
+    let matchedEdgeId: string | null = null;
+    let matchedSense: 'forward' | 'reversed' = spec.rev ? 'reversed' : 'forward';
+    for (let ei = 0; ei < edges.length; ei++) {
+      const rel = srmCurvesMatch(iso, edges[ei].curve, tolerance * 4);
+      if (rel) {
+        matchedEdgeId = edges[ei].id;
+        const sameDir = rel === 'forward';
+        matchedSense = (spec.rev ? !sameDir : sameDir) ? 'forward' : 'reversed';
+        break;
+      }
+    }
+
+    if (matchedEdgeId) {
+      outerUses.push({ edge: matchedEdgeId, sense: matchedSense });
+    } else {
+      const startV = getOrAddVertex(pStart);
+      const endV = getOrAddVertex(pEnd);
+      const eid = `${id}_outer_e${edges.length}`;
+      edges.push({
+        id: eid,
+        curve: iso,
+        vertices: [startV, endV],
+        tolerance,
+      });
+      outerUses.push({ edge: eid, sense: spec.rev ? 'reversed' : 'forward' });
+    }
   }
 
   const loops: BrepLoopInput[] = [{ kind: 'outer', uses: outerUses }];
@@ -839,7 +877,7 @@ export function extendSurfaceG2OrLawAngle(
   const id = options.id ?? `extend_${options.mode}`;
   const tolerance = options.tolerance ?? 1e-3;
   const L = options.distance;
-  const stationsU = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  const stationsU = SRM_STATIONS_U_12;
 
   const frames: SrmBoundaryFrame[] = stationsU.map((s) =>
     srmEvaluateBoundaryFrame(options.surface, options.edge, s, false),
@@ -847,10 +885,10 @@ export function extendSurfaceG2OrLawAngle(
   const boundaryCtrl = srmFitPointsToCubic(
     frames.map((f) => f.point),
     stationsU,
-    SRM_CUBIC_KNOTS_6,
+    SRM_CUBIC_KNOTS_U_12,
   );
 
-  const Q: Point[][] = Array.from({ length: 6 }, () => new Array<Point>(6));
+  const Q: Point[][] = Array.from({ length: SRM_U_COUNT }, () => new Array<Point>(6));
   if (options.mode === 'law-angle') {
     const dirSamples: Point[] = stationsU.map((s, i) => {
       const f = frames[i];
@@ -858,8 +896,8 @@ export function extendSurfaceG2OrLawAngle(
       const rad = (angleDeg * Math.PI) / 180;
       return add(scale(f.outwardTangent, Math.cos(rad)), scale(f.normal, Math.sin(rad)));
     });
-    const dirCtrl = srmFitPointsToCubic(dirSamples, stationsU, SRM_CUBIC_KNOTS_6);
-    for (let i = 0; i < 6; i++) {
+    const dirCtrl = srmFitPointsToCubic(dirSamples, stationsU, SRM_CUBIC_KNOTS_U_12);
+    for (let i = 0; i < SRM_U_COUNT; i++) {
       const p0 = boundaryCtrl[i];
       Q[i][0] = [p0[0], p0[1], p0[2]];
       for (let j = 1; j < 6; j++) {
@@ -867,19 +905,20 @@ export function extendSurfaceG2OrLawAngle(
       }
     }
   } else {
-    for (let i = 0; i < 6; i++) {
+    const rowSamples: Point[][] = Array.from({ length: 6 }, () => new Array<Point>(SRM_U_COUNT));
+    const grevTail = [2 / 3, 8 / 9, 1];
+    for (let i = 0; i < SRM_U_COUNT; i++) {
       const f = frames[i];
-      const p0 = boundaryCtrl[i];
-      Q[i][0] = [p0[0], p0[1], p0[2]];
+      const p0 = f.point;
+      rowSamples[0][i] = [p0[0], p0[1], p0[2]];
       const kappa = f.transverseCurvature;
-      Q[i][1] = add(p0, scale(f.outwardTangent, L / 9));
-      Q[i][2] = add(
+      rowSamples[1][i] = add(p0, scale(f.outwardTangent, L / 9));
+      rowSamples[2][i] = add(
         add(p0, scale(f.outwardTangent, L / 3)),
         scale(f.normal, (kappa * L * L) / 27),
       );
       const absK = Math.abs(kappa);
       const useArc = absK > 1e-6 && absK * L < 1.2;
-      const grevTail = [2 / 3, 8 / 9, 1];
       for (let tIdx = 0; tIdx < 3; tIdx++) {
         const sLen = grevTail[tIdx] * L;
         if (useArc) {
@@ -888,11 +927,21 @@ export function extendSurfaceG2OrLawAngle(
           const ang = sLen / R;
           const tComp = R * Math.sin(ang);
           const nComp = sign * R * (1 - Math.cos(ang));
-          Q[i][3 + tIdx] = add(add(p0, scale(f.outwardTangent, tComp)), scale(f.normal, nComp));
+          rowSamples[3 + tIdx][i] = add(add(p0, scale(f.outwardTangent, tComp)), scale(f.normal, nComp));
         } else {
           const nComp = 0.5 * kappa * sLen * sLen;
-          Q[i][3 + tIdx] = add(add(p0, scale(f.outwardTangent, sLen)), scale(f.normal, nComp));
+          rowSamples[3 + tIdx][i] = add(add(p0, scale(f.outwardTangent, sLen)), scale(f.normal, nComp));
         }
+      }
+    }
+    for (let i = 0; i < SRM_U_COUNT; i++) {
+      const p0 = boundaryCtrl[i];
+      Q[i][0] = [p0[0], p0[1], p0[2]];
+    }
+    for (let j = 1; j < 6; j++) {
+      const rowCtrl = srmFitPointsToCubic(rowSamples[j], stationsU, SRM_CUBIC_KNOTS_U_12);
+      for (let i = 0; i < SRM_U_COUNT; i++) {
+        Q[i][j] = rowCtrl[i];
       }
     }
   }
@@ -902,14 +951,26 @@ export function extendSurfaceG2OrLawAngle(
     id: `${id}_ext`,
     degreeU: 3,
     degreeV: 3,
-    knotsU: [...SRM_CUBIC_KNOTS_6],
+    knotsU: [...SRM_CUBIC_KNOTS_U_12],
     knotsV: [...SRM_CUBIC_KNOTS_6],
     controlPoints: Q,
-    weights: SRM_UNIT_WEIGHTS_6X6.map((r) => [...r]),
+    weights: SRM_UNIT_WEIGHTS_12X6.map((r) => [...r]),
   };
+  const midFrame = srmEvaluateBoundaryFrame(options.surface, options.edge, 0.5, false);
+  let expectedN = midFrame.normal;
+  if (options.mode === 'law-angle') {
+    const midAngleRad = (srmEvaluateAngleLawDeg(options.angleLaw, 0.5) * Math.PI) / 180;
+    expectedN = srmUnitSafe(
+      add(
+        scale(midFrame.normal, Math.cos(midAngleRad)),
+        scale(midFrame.outwardTangent, -Math.sin(midAngleRad)),
+      ),
+      midFrame.normal,
+    );
+  }
   const testDeriv = srmEvalSurfaceDerivs(probeSurf, 0.5, 0.05);
-  const extN = srmUnitSafe(cross(testDeriv.du, testDeriv.dv), frames[2].normal);
-  const flippedU = dot(extN, frames[2].normal) < 0;
+  const extN = srmUnitSafe(cross(testDeriv.du, testDeriv.dv), expectedN);
+  const flippedU = dot(extN, expectedN) < 0;
   const finalQ = flippedU ? [...Q].reverse() : Q;
 
   const extensionSurface: Surface = {
@@ -917,10 +978,10 @@ export function extendSurfaceG2OrLawAngle(
     id: `${id}_ext`,
     degreeU: 3,
     degreeV: 3,
-    knotsU: [...SRM_CUBIC_KNOTS_6],
+    knotsU: [...SRM_CUBIC_KNOTS_U_12],
     knotsV: [...SRM_CUBIC_KNOTS_6],
     controlPoints: finalQ,
-    weights: SRM_UNIT_WEIGHTS_6X6.map((r) => [...r]),
+    weights: SRM_UNIT_WEIGHTS_12X6.map((r) => [...r]),
   };
 
   const sewWithSource = options.sewWithSource !== false;
@@ -970,15 +1031,15 @@ export function extendSurfaceG2OrLawAngle(
   };
 }
 
-function srmResampleSurfaceToCanonical6x7(
+function srmResampleSurfaceToCanonical12x7(
   surface: Surface,
   edge: SurfaceRepairBoundaryEdge,
 ): Point[][] {
-  const stationsU = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  const stationsU = SRM_STATIONS_U_12;
   const stationsV = [0, 1 / 6, 2 / 6, 3 / 6, 4 / 6, 5 / 6, 1];
-  const gridPts: Point[][] = Array.from({ length: 6 }, () => new Array<Point>(7));
+  const gridPts: Point[][] = Array.from({ length: SRM_U_COUNT }, () => new Array<Point>(7));
 
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < SRM_U_COUNT; i++) {
     for (let j = 0; j < 7; j++) {
       const [u, v] = srmEdgeToUV(surface, edge, stationsU[i], stationsV[j]);
       gridPts[i][j] = evaluateSurface(surface, u, v);
@@ -986,15 +1047,15 @@ function srmResampleSurfaceToCanonical6x7(
   }
 
   const midCols: Point[][] = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < SRM_U_COUNT; i++) {
     midCols.push(srmFitPointsToCubic(gridPts[i], stationsV, SRM_CUBIC_KNOTS_7));
   }
 
-  const Q: Point[][] = Array.from({ length: 6 }, () => new Array<Point>(7));
+  const Q: Point[][] = Array.from({ length: SRM_U_COUNT }, () => new Array<Point>(7));
   for (let j = 0; j < 7; j++) {
     const rowSamples = midCols.map((col) => col[j]);
-    const rowCtrl = srmFitPointsToCubic(rowSamples, stationsU, SRM_CUBIC_KNOTS_6);
-    for (let i = 0; i < 6; i++) Q[i][j] = rowCtrl[i];
+    const rowCtrl = srmFitPointsToCubic(rowSamples, stationsU, SRM_CUBIC_KNOTS_U_12);
+    for (let i = 0; i < SRM_U_COUNT; i++) Q[i][j] = rowCtrl[i];
   }
   return Q;
 }
@@ -1033,8 +1094,8 @@ export function matchSurfaceContinuity(
   const revDist = dist(sP0, tP1) + dist(sP1, tP0);
   const reverseTarget = autoOrient && revDist < directDist;
 
-  const Q = srmResampleSurfaceToCanonical6x7(options.sourceSurface, options.sourceEdge);
-  const stationsU = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  const Q = srmResampleSurfaceToCanonical12x7(options.sourceSurface, options.sourceEdge);
+  const stationsU = SRM_STATIONS_U_12;
   const targetFrames = stationsU.map((s) =>
     srmEvaluateBoundaryFrame(options.targetSurface, options.targetEdge, s, reverseTarget),
   );
@@ -1042,40 +1103,69 @@ export function matchSurfaceContinuity(
   const targetBoundaryCtrl = srmFitPointsToCubic(
     targetFrames.map((f) => f.point),
     stationsU,
-    SRM_CUBIC_KNOTS_6,
+    SRM_CUBIC_KNOTS_U_12,
   );
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < SRM_U_COUNT; i++) {
     Q[i][0] = [targetBoundaryCtrl[i][0], targetBoundaryCtrl[i][1], targetBoundaryCtrl[i][2]];
   }
 
-  for (let i = 0; i < 6; i++) {
-    const tf = targetFrames[i];
-    const p0 = Q[i][0];
-    const chordVec = sub(Q[i][6], p0);
+  const row1Samples: Point[] = new Array<Point>(SRM_U_COUNT);
+  const row2Samples: Point[] = new Array<Point>(SRM_U_COUNT);
+  const row3Samples: Point[] = new Array<Point>(SRM_U_COUNT);
+  const wantG2 = options.continuity === 'G2' || options.continuity === 'G3';
+  const wantG3 = options.continuity === 'G3';
+
+  for (let k = 0; k < SRM_U_COUNT; k++) {
+    const s = stationsU[k];
+    const tf = targetFrames[k];
+    const p0 = tf.point;
+    let oppX = 0;
+    let oppY = 0;
+    let oppZ = 0;
+    for (let i = 0; i < SRM_U_COUNT; i++) {
+      const b = srmCubicBasis(SRM_CUBIC_KNOTS_U_12, SRM_U_COUNT, i, s);
+      oppX += b * Q[i][6][0];
+      oppY += b * Q[i][6][1];
+      oppZ += b * Q[i][6][2];
+    }
+    const chordVec = sub([oppX, oppY, oppZ], p0);
     const L = Math.max(len(chordVec), 1e-6);
 
     const dir = dot(tf.outwardTangent, chordVec) >= 0 ? tf.outwardTangent : scale(tf.outwardTangent, -1);
     const signDir = dot(dir, tf.outwardTangent) >= 0 ? 1 : -1;
     const N = tf.normal;
 
-    Q[i][1] = add(p0, scale(dir, L / 12));
+    row1Samples[k] = add(p0, scale(dir, L / 12));
 
-    if (options.continuity === 'G2' || options.continuity === 'G3') {
+    if (wantG2) {
       const kappa = tf.transverseCurvature;
       const base2 = add(p0, scale(dir, L / 4));
       const tangDelta = sub(base2, p0);
       const tangProj = sub(tangDelta, scale(N, dot(tangDelta, N)));
       const normalLift2 = (kappa * L * L) / 48;
-      Q[i][2] = add(add(p0, tangProj), scale(N, normalLift2));
+      row2Samples[k] = add(add(p0, tangProj), scale(N, normalLift2));
 
-      if (options.continuity === 'G3') {
+      if (wantG3) {
         const dKappa = signDir * tf.transverseCurvatureRate;
         const base3 = add(p0, scale(dir, L * 0.5));
         const tangDelta3 = sub(base3, p0);
         const tangProj3 = sub(tangDelta3, scale(N, dot(tangDelta3, N)));
         const normalLift3 = 5.5 * normalLift2 + (dKappa * L * L * L) / 64;
-        Q[i][3] = add(add(p0, tangProj3), scale(N, normalLift3));
-      } else if (!preserveOpposite) {
+        row3Samples[k] = add(add(p0, tangProj3), scale(N, normalLift3));
+      }
+    }
+  }
+
+  const row1Ctrl = srmFitPointsToCubic(row1Samples, stationsU, SRM_CUBIC_KNOTS_U_12);
+  for (let i = 0; i < SRM_U_COUNT; i++) Q[i][1] = row1Ctrl[i];
+  if (wantG2) {
+    const row2Ctrl = srmFitPointsToCubic(row2Samples, stationsU, SRM_CUBIC_KNOTS_U_12);
+    for (let i = 0; i < SRM_U_COUNT; i++) Q[i][2] = row2Ctrl[i];
+    if (wantG3) {
+      const row3Ctrl = srmFitPointsToCubic(row3Samples, stationsU, SRM_CUBIC_KNOTS_U_12);
+      for (let i = 0; i < SRM_U_COUNT; i++) Q[i][3] = row3Ctrl[i];
+    } else if (!preserveOpposite) {
+      for (let i = 0; i < SRM_U_COUNT; i++) {
         Q[i][3] = scale(add(Q[i][2], Q[i][4]), 0.5);
       }
     }
@@ -1086,14 +1176,15 @@ export function matchSurfaceContinuity(
     id: `${id}_matched`,
     degreeU: 3,
     degreeV: 3,
-    knotsU: [...SRM_CUBIC_KNOTS_6],
+    knotsU: [...SRM_CUBIC_KNOTS_U_12],
     knotsV: [...SRM_CUBIC_KNOTS_7],
     controlPoints: Q,
-    weights: SRM_UNIT_WEIGHTS_6X7.map((r) => [...r]),
+    weights: SRM_UNIT_WEIGHTS_12X7.map((r) => [...r]),
   };
+  const midTargetFrame = srmEvaluateBoundaryFrame(options.targetSurface, options.targetEdge, 0.5, reverseTarget);
   const dProbe = srmEvalSurfaceDerivs(probeSurf, 0.5, 0.05);
-  const nProbe = srmUnitSafe(cross(dProbe.du, dProbe.dv), targetFrames[2].normal);
-  const flippedU = dot(nProbe, targetFrames[2].normal) < 0;
+  const nProbe = srmUnitSafe(cross(dProbe.du, dProbe.dv), midTargetFrame.normal);
+  const flippedU = dot(nProbe, midTargetFrame.normal) < 0;
   const finalQ = flippedU ? [...Q].reverse() : Q;
 
   const matchedSurface: Surface = {
@@ -1101,10 +1192,10 @@ export function matchSurfaceContinuity(
     id: `${id}_matched`,
     degreeU: 3,
     degreeV: 3,
-    knotsU: [...SRM_CUBIC_KNOTS_6],
+    knotsU: [...SRM_CUBIC_KNOTS_U_12],
     knotsV: [...SRM_CUBIC_KNOTS_7],
     controlPoints: finalQ,
-    weights: SRM_UNIT_WEIGHTS_6X7.map((r) => [...r]),
+    weights: SRM_UNIT_WEIGHTS_12X7.map((r) => [...r]),
   };
 
   const sewResult = options.sewResult !== false;
@@ -1134,7 +1225,9 @@ export function matchSurfaceContinuity(
     const tf = srmEvaluateBoundaryFrame(options.targetSurface, options.targetEdge, s, reverseTarget);
     const sMatched = flippedU ? 1 - s : s;
     const mf = srmEvaluateBoundaryFrame(matchedSurface, 'vMin', sMatched, false);
-    const matchedRateInSameDir = -mf.transverseCurvatureRate;
+    const signDir = dot(mf.outwardTangent, tf.outwardTangent) >= 0 ? -1 : 1;
+    const normalSign = dot(mf.normal, tf.normal) >= 0 ? 1 : -1;
+    const matchedRateInSameDir = -signDir * normalSign * mf.transverseCurvatureRate;
     const jump = Math.abs(tf.transverseCurvatureRate - matchedRateInSameDir);
     if (Number.isFinite(jump) && jump > maxCurvatureRateJumpPerMM2) {
       maxCurvatureRateJumpPerMM2 = jump;
