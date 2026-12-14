@@ -133,6 +133,16 @@ export function capRayHit(
     : null;
 }
 
+export function destroyPickTargets(targets: ViewerPickTargets): void {
+  for (const resource of [targets.id, targets.z, targets.instance, targets.depth, targets.read]) {
+    try {
+      resource.destroy();
+    } catch {
+      // Best-effort cleanup so one throwing destroy cannot skip releasing sibling GPU resources.
+    }
+  }
+}
+
 export function allocatePickTargets(
   device: Device,
   width: number,
@@ -140,29 +150,43 @@ export function allocatePickTargets(
   existing: ViewerPickTargets | null,
 ): ViewerPickTargets {
   if (existing && existing.width === width && existing.height === height) return existing;
-  if (existing) {
-    existing.id.destroy();
-    existing.depth.destroy();
-    existing.z.destroy();
-    existing.instance.destroy();
-    existing.read.destroy();
-  }
   const tex = (format: string, label: string) =>
     device.createTexture({ size: [width, height], format, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.COPY_SRC, label });
-  const id = tex('r32uint', 'pick id');
-  const z = tex('r32float', 'pick depth');
-  const instance = tex('r32uint', 'pick instance');
-  const depth = device.createTexture({ size: [width, height], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'pick z-buffer' });
-  return {
-    width,
-    height,
-    id,
-    z,
-    instance,
-    depth,
-    read: device.createBuffer({ size: 768, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST, label: 'pick read' }),
-    views: { id: id.createView(), z: z.createView(), instance: instance.createView(), depth: depth.createView() },
-  };
+  let id: Texture | null = null;
+  let z: Texture | null = null;
+  let instance: Texture | null = null;
+  let depth: Texture | null = null;
+  let read: Buffer | null = null;
+  let next: ViewerPickTargets;
+  try {
+    id = tex('r32uint', 'pick id');
+    z = tex('r32float', 'pick depth');
+    instance = tex('r32uint', 'pick instance');
+    depth = device.createTexture({ size: [width, height], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'pick z-buffer' });
+    read = device.createBuffer({ size: 768, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST, label: 'pick read' });
+    next = {
+      width,
+      height,
+      id,
+      z,
+      instance,
+      depth,
+      read,
+      views: { id: id.createView(), z: z.createView(), instance: instance.createView(), depth: depth.createView() },
+    };
+  } catch (error) {
+    for (const resource of [id, z, instance, depth, read]) {
+      if (!resource) continue;
+      try {
+        resource.destroy();
+      } catch {
+        // Best-effort cleanup so the original allocation error is never masked.
+      }
+    }
+    throw error;
+  }
+  if (existing) destroyPickTargets(existing);
+  return next;
 }
 
 function markCandidates(
