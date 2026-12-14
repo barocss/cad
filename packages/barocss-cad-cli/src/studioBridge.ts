@@ -1,14 +1,17 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   watch,
   type FSWatcher,
 } from 'node:fs';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { isAllowedLoopbackHostHeader, isAllowedLoopbackOriginHeader } from './mcpHttpSession.ts';
 import { writeAtomicBytes } from './refusal.ts';
 
 export interface StudioSelectionSnapshot {
@@ -48,6 +51,8 @@ export interface StudioBridgeOptions {
   staticDir?: string;
   /** Optional selection sidecar file path (defaults to `<docDir>/.barocss-selection.json`). */
   selectionFilePath?: string;
+  /** Maximum concurrent SSE client connections before returning `503` (default `MAX_STUDIO_BRIDGE_SSE_CLIENTS = 32`). */
+  maxSseClients?: number;
 }
 
 export interface StudioBridgeHandle {
@@ -77,6 +82,21 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
+export const MAX_STUDIO_BRIDGE_SSE_CLIENTS = 32;
+
+function isInsideRoot(rootReal: string, candidateReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export function defaultSelectionSidecarPath(docPath: string | null, workspaceDir: string | null): string | null {
   if (docPath) return join(dirname(resolve(docPath)), '.barocss-selection.json');
@@ -175,6 +195,10 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
       ? dirname(docPath)
       : null;
   const staticDir = options.staticDir ? resolve(options.staticDir) : null;
+  const maxSseClients =
+    typeof options.maxSseClients === 'number' && Number.isInteger(options.maxSseClients) && options.maxSseClients > 0
+      ? options.maxSseClients
+      : MAX_STUDIO_BRIDGE_SSE_CLIENTS;
   const selectionFilePath = options.selectionFilePath
     ? resolve(options.selectionFilePath)
     : defaultSelectionSidecarPath(docPath, workspaceDir);
@@ -249,13 +273,36 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
   heartbeat.unref?.();
 
   const server = createServer(async (req, res) => {
+    // Enforce loopback Host & Origin guard (DNS rebinding & cross-origin isolation, #3671)
+    if (!isAllowedLoopbackHostHeader(req.headers.host)) {
+      writeJson(res, 403, {
+        ok: false,
+        code: 'FORBIDDEN_HOST',
+        error: 'Studio bridge accepts loopback Host headers only.',
+      });
+      return;
+    }
+
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : undefined;
+    if (rawOrigin !== undefined && !isAllowedLoopbackOriginHeader(rawOrigin)) {
+      writeJson(res, 403, {
+        ok: false,
+        code: 'FORBIDDEN_ORIGIN',
+        error: 'Studio bridge accepts loopback Origin headers only.',
+      });
+      return;
+    }
+
+    res.setHeader('vary', 'Origin');
+    if (rawOrigin) {
+      res.setHeader('access-control-allow-origin', rawOrigin);
+    }
+    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+    res.setHeader('access-control-allow-headers', 'content-type, x-mcp-filename, x-mcp-stamp');
+
     const urlObj = new URL(req.url ?? '/', `http://${req.headers.host ?? `${host}:${requestedPort}`}`);
     const pathname = urlObj.pathname;
     const method = (req.method ?? 'GET').toUpperCase();
-
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
-    res.setHeader('access-control-allow-headers', 'content-type, x-mcp-filename, x-mcp-stamp');
 
     if (method === 'OPTIONS') {
       res.statusCode = 204;
@@ -269,6 +316,19 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
     }
 
     if (pathname === '/api/mcp-live-doc/stream' && method === 'GET') {
+      for (const client of sseClients) {
+        if (client.destroyed || client.writableEnded) {
+          sseClients.delete(client);
+        }
+      }
+      if (sseClients.size >= maxSseClients) {
+        writeJson(res, 503, {
+          ok: false,
+          code: 'SSE_CAPACITY_EXCEEDED',
+          error: `Studio bridge SSE client limit (${maxSseClients}) reached.`,
+        });
+        return;
+      }
       res.statusCode = 200;
       res.setHeader('content-type', 'text/event-stream; charset=utf-8');
       res.setHeader('cache-control', 'no-cache, no-store, must-revalidate');
@@ -387,14 +447,67 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
 
     // Optional static CAD Studio bundle serving (standalone `barocss-cad studio` without Vite)
     if (staticDir && existsSync(staticDir) && method === 'GET') {
-      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      const candidate = resolve(staticDir, rel);
-      const safeInside = candidate === staticDir || candidate.startsWith(`${staticDir}/`);
-      const fileToServe =
-        safeInside && existsSync(candidate) && statSync(candidate).isFile()
-          ? candidate
-          : join(staticDir, 'index.html');
-      if (existsSync(fileToServe)) {
+      const staticRootReal = realpathSync(staticDir);
+      const rawUrlPath = (req.url ?? '/').split(/[?#]/, 1)[0] || '/';
+      let decodedPath: string;
+      try {
+        decodedPath = decodeURIComponent(rawUrlPath);
+      } catch {
+        writeJson(res, 400, { ok: false, code: 'BAD_PATH', error: 'Malformed URL path encoding.' });
+        return;
+      }
+      if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+        writeJson(res, 403, { ok: false, code: 'FORBIDDEN_PATH', error: 'Requested path escapes static root.' });
+        return;
+      }
+      const rel = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+      const candidate = resolve(staticRootReal, rel);
+      if (!isInsideRoot(staticRootReal, candidate)) {
+        writeJson(res, 403, { ok: false, code: 'FORBIDDEN_PATH', error: 'Requested path escapes static root.' });
+        return;
+      }
+
+      let candidateEntryExists = false;
+      try {
+        lstatSync(candidate);
+        candidateEntryExists = true;
+      } catch {
+        candidateEntryExists = false;
+      }
+
+      let fileToServe: string | null = null;
+      if (candidateEntryExists) {
+        let candidateReal: string;
+        try {
+          candidateReal = realpathSync(candidate);
+        } catch {
+          writeJson(res, 403, { ok: false, code: 'FORBIDDEN_PATH', error: 'Requested path escapes static root.' });
+          return;
+        }
+        if (!isInsideRoot(staticRootReal, candidateReal)) {
+          writeJson(res, 403, { ok: false, code: 'FORBIDDEN_PATH', error: 'Requested path escapes static root.' });
+          return;
+        }
+        if (statSync(candidateReal).isFile()) {
+          fileToServe = candidateReal;
+        }
+      }
+
+      if (!fileToServe) {
+        const indexPath = join(staticRootReal, 'index.html');
+        if (existsSync(indexPath)) {
+          try {
+            const indexReal = realpathSync(indexPath);
+            if (isInsideRoot(staticRootReal, indexReal) && statSync(indexReal).isFile()) {
+              fileToServe = indexReal;
+            }
+          } catch {
+            fileToServe = null;
+          }
+        }
+      }
+
+      if (fileToServe) {
         const ext = extname(fileToServe).toLowerCase();
         res.statusCode = 200;
         res.setHeader('content-type', MIME_BY_EXT[ext] ?? 'application/octet-stream');
@@ -404,13 +517,14 @@ export async function startStudioBridgeServer(options: StudioBridgeOptions = {})
     }
 
     if (pathname === '/' && method === 'GET') {
+      const displayTarget = escapeHtml(docPath ? basename(docPath) : workspaceDir ?? '(none)');
       res.statusCode = 200;
       res.setHeader('content-type', 'text/html; charset=utf-8');
       res.end(
         `<!doctype html><html><head><meta charset="utf-8"><title>BaroCSS CAD Live Studio Bridge</title></head>` +
           `<body style="font-family:system-ui,sans-serif;padding:24px;max-width:640px">` +
           `<h1>BaroCSS CAD Live Studio Bridge</h1>` +
-          `<p>Bridge active for <code>${docPath ? basename(docPath) : workspaceDir ?? '(none)'}</code>.</p>` +
+          `<p>Bridge active for <code>${displayTarget}</code>.</p>` +
           `<p>SSE stream: <code>/api/mcp-live-doc/stream</code> · Selection sync: <code>/api/mcp-live-selection</code></p>` +
           `</body></html>`,
       );
