@@ -42,12 +42,48 @@ export interface UseCadParametersResult {
   readonly resetAll: () => void;
 }
 
+function finiteOrUndefined(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) ? value : undefined;
+}
+
+function normalizeBounds(def?: CadParameterDefinition): { readonly min?: number; readonly max?: number } {
+  const rawMin = finiteOrUndefined(def?.min);
+  const rawMax = finiteOrUndefined(def?.max);
+  if (rawMin !== undefined && rawMax !== undefined && rawMin > rawMax) {
+    return { min: rawMax, max: rawMin };
+  }
+  return {
+    ...(rawMin !== undefined ? { min: rawMin } : {}),
+    ...(rawMax !== undefined ? { max: rawMax } : {}),
+  };
+}
+
 function clampParameterValue(value: number, def?: CadParameterDefinition): number | null {
   if (!Number.isFinite(value)) return null;
+  const { min, max } = normalizeBounds(def);
   let clamped = value;
-  if (def?.min !== undefined && Number.isFinite(def.min)) clamped = Math.max(def.min, clamped);
-  if (def?.max !== undefined && Number.isFinite(def.max)) clamped = Math.min(def.max, clamped);
+  if (min !== undefined) clamped = Math.max(min, clamped);
+  if (max !== undefined) clamped = Math.min(max, clamped);
   return clamped;
+}
+
+function extractFeatureIds(document: UseCadDocumentResult['document']): readonly string[] {
+  const features = (document as { readonly features?: readonly { readonly id?: unknown }[] } | undefined)?.features;
+  if (!Array.isArray(features) || features.length === 0) return [];
+  const ids: string[] = [];
+  for (const f of features) {
+    if (f && typeof f.id === 'string' && f.id.length > 0) ids.push(f.id);
+  }
+  return ids;
+}
+
+function hasDisjointNonEmptyIds(prev: readonly string[], next: readonly string[]): boolean {
+  if (prev.length === 0 || next.length === 0) return false;
+  const prevSet = new Set(prev);
+  for (const id of next) {
+    if (prevSet.has(id)) return false;
+  }
+  return true;
 }
 
 /**
@@ -58,22 +94,6 @@ export function useCadParameters(
   doc: Pick<UseCadDocumentResult, 'document' | 'setParameter' | 'setParameters'>,
   definitions?: readonly CadParameterDefinition[],
 ): UseCadParametersResult {
-  const defaultsRef = React.useRef<Record<string, number> | null>(null);
-  if (defaultsRef.current === null) {
-    const initial: Record<string, number> = {};
-    for (const [k, v] of Object.entries(doc.document.parameters ?? {})) {
-      if (typeof v === 'number' && Number.isFinite(v)) initial[k] = v;
-    }
-    if (definitions) {
-      for (const def of definitions) {
-        if (def.defaultValue !== undefined && Number.isFinite(def.defaultValue)) {
-          initial[def.name] = def.defaultValue;
-        }
-      }
-    }
-    defaultsRef.current = initial;
-  }
-
   const defMap = React.useMemo(() => {
     const map = new Map<string, CadParameterDefinition>();
     if (definitions) {
@@ -91,6 +111,69 @@ export function useCadParameters(
     return out;
   }, [rawParams]);
 
+  const defaultsRef = React.useRef<Record<string, number> | null>(null);
+  const prevRawParamsRef = React.useRef<Readonly<Record<string, number>> | undefined>(rawParams);
+  const prevFeatureIdsRef = React.useRef<readonly string[]>(extractFeatureIds(doc.document));
+
+  const currentFeatureIds = extractFeatureIds(doc.document);
+  if (defaultsRef.current === null) {
+    const initial: Record<string, number> = Object.create(null) as Record<string, number>;
+    for (const [k, v] of Object.entries(values)) {
+      initial[k] = v;
+    }
+    if (definitions) {
+      for (const def of definitions) {
+        const defDefault = finiteOrUndefined(def.defaultValue);
+        if (defDefault !== undefined) initial[def.name] = defDefault;
+      }
+    }
+    defaultsRef.current = initial;
+  } else {
+    const rawParamsChanged = prevRawParamsRef.current !== rawParams;
+    const swappedDistinctDocument =
+      rawParamsChanged && hasDisjointNonEmptyIds(prevFeatureIdsRef.current, currentFeatureIds);
+
+    if (swappedDistinctDocument) {
+      const resetDefaults: Record<string, number> = Object.create(null) as Record<string, number>;
+      for (const [k, v] of Object.entries(values)) {
+        resetDefaults[k] = v;
+      }
+      if (definitions) {
+        for (const def of definitions) {
+          const defDefault = finiteOrUndefined(def.defaultValue);
+          if (defDefault !== undefined) resetDefaults[def.name] = defDefault;
+        }
+      }
+      defaultsRef.current = resetDefaults;
+    } else {
+      const defaults = defaultsRef.current;
+      // Prune stale parameter keys that no longer belong to the current document or definitions
+      for (const k of Object.keys(defaults)) {
+        if (!Object.prototype.hasOwnProperty.call(values, k) && !defMap.has(k)) {
+          delete defaults[k];
+        }
+      }
+      // Seed first-seen defaults for newly appearing document parameter keys without overwriting existing edits
+      for (const [k, v] of Object.entries(values)) {
+        if (defaults[k] === undefined) {
+          defaults[k] = v;
+        }
+      }
+      // Synchronize explicit finite definition defaults
+      if (definitions) {
+        for (const def of definitions) {
+          const defDefault = finiteOrUndefined(def.defaultValue);
+          if (defDefault !== undefined) defaults[def.name] = defDefault;
+        }
+      }
+    }
+  }
+  prevRawParamsRef.current = rawParams;
+  prevFeatureIdsRef.current = currentFeatureIds;
+
+  const valuesRef = React.useRef<Readonly<Record<string, number>>>(values);
+  valuesRef.current = values;
+
   const entries = React.useMemo<readonly CadParameterEntry[]>(() => {
     const defaults = defaultsRef.current!;
     const names = definitions && definitions.length > 0
@@ -98,7 +181,8 @@ export function useCadParameters(
       : Object.keys(values).sort();
     return names.map(name => {
       const def = defMap.get(name);
-      const defaultValue = def?.defaultValue ?? defaults[name] ?? values[name] ?? 0;
+      const bounds = normalizeBounds(def);
+      const defaultValue = finiteOrUndefined(def?.defaultValue) ?? defaults[name] ?? values[name] ?? 0;
       const value = values[name] ?? defaultValue;
       return {
         name,
@@ -106,8 +190,8 @@ export function useCadParameters(
         value,
         defaultValue,
         dirty: !Object.is(value, defaultValue),
-        ...(def?.min !== undefined ? { min: def.min } : {}),
-        ...(def?.max !== undefined ? { max: def.max } : {}),
+        ...(bounds.min !== undefined ? { min: bounds.min } : {}),
+        ...(bounds.max !== undefined ? { max: bounds.max } : {}),
         ...(def?.step !== undefined ? { step: def.step } : {}),
         ...(def?.unit !== undefined ? { unit: def.unit } : {}),
       };
@@ -142,7 +226,8 @@ export function useCadParameters(
 
   const reset = React.useCallback((name: string) => {
     const def = defMap.get(name);
-    const defaultValue = def?.defaultValue ?? defaultsRef.current?.[name];
+    if (!def && !Object.prototype.hasOwnProperty.call(valuesRef.current, name)) return;
+    const defaultValue = finiteOrUndefined(def?.defaultValue) ?? defaultsRef.current?.[name];
     if (defaultValue !== undefined && Number.isFinite(defaultValue)) {
       setParameterRef.current(name, defaultValue);
     }
@@ -152,12 +237,13 @@ export function useCadParameters(
     const patch: Record<string, number> = {};
     let count = 0;
     const defaults = defaultsRef.current!;
+    const currentValues = valuesRef.current;
     const names = definitions && definitions.length > 0
       ? definitions.map(d => d.name)
-      : Object.keys(defaults);
+      : Object.keys(currentValues);
     for (const name of names) {
       const def = defMap.get(name);
-      const defaultValue = def?.defaultValue ?? defaults[name];
+      const defaultValue = finiteOrUndefined(def?.defaultValue) ?? defaults[name];
       if (defaultValue !== undefined && Number.isFinite(defaultValue)) {
         patch[name] = defaultValue;
         count++;
@@ -367,12 +453,17 @@ function isFinitePoint(p: CadMeasurementPoint): boolean {
   return p.pointMM.length === 3 && p.pointMM.every(Number.isFinite);
 }
 
+function normalizeMeasurePrecision(precision?: number): number {
+  if (precision === undefined || !Number.isFinite(precision)) return 3;
+  return Math.min(20, Math.max(0, Math.trunc(precision)));
+}
+
 /**
  * Headless two-point 3D CAD distance measurement hook.
  * Calling `pickPoint` alternates A → B → start-new-A, computing exact distance, axis deltas, and midpoint.
  */
 export function useCadMeasure(options: UseCadMeasureOptions = {}): UseCadMeasureResult {
-  const precision = options.precision ?? 3;
+  const precision = normalizeMeasurePrecision(options.precision);
   const [active, setActive] = React.useState(options.active ?? false);
   const [unit, setUnit] = React.useState<CadMeasureUnit>(options.unit ?? 'mm');
   const [pair, setPair] = React.useState<{
