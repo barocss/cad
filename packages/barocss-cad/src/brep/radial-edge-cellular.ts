@@ -403,8 +403,121 @@ function reExtractRawFacesFromBrep(brep: Brep, bodyIndex: number): ReRawFaceSpec
  * face-use (front/back) across every incident edge to the angularly adjacent face-use
  * facing into the same volumetric sector.
  */
+/**
+ * Extracts an ordered 3D boundary polygon for `face` (respecting `outerEdgeUses` sense and sampling
+ * curved edges when present) for exact Van Oosterom–Strackee solid-angle containment testing (#3661).
+ */
+function reFaceLoopPoints(
+  face: RadialFace,
+  edgeById: ReadonlyMap<string, RadialEdge>,
+  vertexById: ReadonlyMap<string, RadialVertex>,
+): Point[] {
+  const pts: Point[] = [];
+  for (let ei = 0; ei < face.outerEdgeUses.length; ei++) {
+    const use = face.outerEdgeUses[ei];
+    const edge = edgeById.get(use.edgeId);
+    if (!edge) continue;
+    const isLinear = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2;
+    if (isLinear) {
+      const startVid = use.sense === 'forward' ? edge.vertices[0] : edge.vertices[1];
+      const v = vertexById.get(startVid);
+      if (v) {
+        const p = v.point;
+        if (pts.length === 0 || dist(pts[pts.length - 1], p) > 1e-12) {
+          pts.push(p);
+        }
+      }
+    } else {
+      const [t0, t1] = curveDomain(edge.curve);
+      const segs = 12;
+      for (let s = 0; s < segs; s++) {
+        const frac = s / segs;
+        const t = use.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+        const p = evaluateCurve(edge.curve, t);
+        if (pts.length === 0 || dist(pts[pts.length - 1], p) > 1e-12) {
+          pts.push(p);
+        }
+      }
+    }
+  }
+  if (pts.length > 1 && dist(pts[0], pts[pts.length - 1]) <= 1e-12) {
+    pts.pop();
+  }
+  return pts;
+}
+
+/**
+ * Exact Van Oosterom–Strackee signed solid angle of triangle `(p0, p1, p2)` as seen from `pt`.
+ * Positive when `(p1 - p0) x (p2 - p0)` points away from `pt` (outward cell normal).
+ */
+function reTriangleSolidAngle(pt: Point, p0: Point, p1: Point, p2: Point): number {
+  const a = sub(p0, pt);
+  const b = sub(p1, pt);
+  const c = sub(p2, pt);
+  const la = len(a);
+  const lb = len(b);
+  const lc = len(c);
+  if (la < 1e-12 || lb < 1e-12 || lc < 1e-12) return 0;
+  const num = dot(a, cross(b, c));
+  // Guard exact coplanar branch cut (atan2(±0, negative) = ±π) for concave face fan triangles
+  if (Math.abs(num) <= 1e-15 * la * lb * lc) return 0;
+  const den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+  return 2 * Math.atan2(num, den);
+}
+
+/**
+ * Exact 3D point-in-cell test via Gauss–Van Oosterom–Strackee solid-angle summation over all
+ * oriented face triangles of `cell` (#3661). Exact for high-aspect-ratio thin plates and arbitrary
+ * concave polyhedra (interior sums to ~4π, exterior sums to ~0, internal baffles cancel to 0).
+ */
+function rePointInsideCell(
+  pt: Point,
+  cell: CellularRegion,
+  faceById: ReadonlyMap<string, RadialFace>,
+  edgeById: ReadonlyMap<string, RadialEdge>,
+  vertexById: ReadonlyMap<string, RadialVertex>,
+): boolean {
+  if (cell.kind !== 'interior') return false;
+  let totalSolidAngle = 0;
+  for (let i = 0; i < cell.faceUseIds.length; i++) {
+    const key = cell.faceUseIds[i];
+    const sep = key.lastIndexOf('::');
+    if (sep < 0) continue;
+    const faceId = key.slice(0, sep);
+    const side = key.slice(sep + 2) as RadialFaceSide;
+    const face = faceById.get(faceId);
+    if (!face) continue;
+
+    const loopPts = reFaceLoopPoints(face, edgeById, vertexById);
+    if (loopPts.length < 3) continue;
+
+    const sideSign = side === 'front' ? 1 : -1;
+    const outN = scale(face.normalAtCentroid, -sideSign);
+
+    // Determine loop winding relative to `outN` via signed area normal so triangle orientation matches `outN`.
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    const v0 = loopPts[0];
+    for (let k = 1; k + 1 < loopPts.length; k++) {
+      const cr = cross(sub(loopPts[k], v0), sub(loopPts[k + 1], v0));
+      nx += cr[0];
+      ny += cr[1];
+      nz += cr[2];
+    }
+    const orientSign = dot([nx, ny, nz], outN) >= 0 ? 1 : -1;
+
+    for (let k = 1; k + 1 < loopPts.length; k++) {
+      totalSolidAngle += orientSign * reTriangleSolidAngle(pt, v0, loopPts[k], loopPts[k + 1]);
+    }
+  }
+  // Gauss solid angle theorem: strict interior point sums to +4π (~12.566), exterior sums to ~0.
+  return totalSolidAngle > 2 * Math.PI;
+}
+
 function reClassifyCellularRegions(
   id: string,
+  vertices: readonly RadialVertex[],
   edges: readonly RadialEdge[],
   edgeUses: readonly RadialEdgeUse[],
   faces: readonly RadialFace[],
@@ -414,6 +527,7 @@ function reClassifyCellularRegions(
   readonly cells: readonly CellularRegion[];
   readonly updatedFaces: readonly RadialFace[];
 } {
+  const vertexById = new Map(vertices.map((v) => [v.id, v]));
   const edgeById = new Map(edges.map((e) => [e.id, e]));
   const edgeUseById = new Map(edgeUses.map((u) => [u.id, u]));
   const faceById = new Map(faces.map((f) => [f.id, f]));
@@ -497,8 +611,19 @@ function reClassifyCellularRegions(
       }
     }
 
-    // Check whether this component is closed (every edge of its faces has >= 2 uses)
+    // Check whether this component is closed:
+    // A degree-1 edge belonging strictly to a slit/baffle face whose BOTH sides (`front` and `back`)
+    // belong to this same component cancels its net boundary flux and does NOT open the cell (#3661).
     const compFaceIds = new Set<string>();
+    const compFaceUseCounts = new Map<string, number>();
+    for (let ci = 0; ci < comp.length; ci++) {
+      const key = comp[ci];
+      const sep = key.lastIndexOf('::');
+      const faceId = key.slice(0, sep);
+      compFaceIds.add(faceId);
+      compFaceUseCounts.set(faceId, (compFaceUseCounts.get(faceId) ?? 0) + 1);
+    }
+
     let hasOpenBoundaryEdge = false;
     let signedVol6 = 0;
     let totalArea = 0;
@@ -512,12 +637,14 @@ function reClassifyCellularRegions(
       const faceId = key.slice(0, sep);
       const side = key.slice(sep + 2) as RadialFaceSide;
       const face = faceById.get(faceId)!;
-      compFaceIds.add(faceId);
+      const isDoubleSidedBaffleInComp = (compFaceUseCounts.get(faceId) ?? 0) >= 2;
 
-      for (let ei = 0; ei < face.outerEdgeUses.length; ei++) {
-        const edge = edgeById.get(face.outerEdgeUses[ei].edgeId);
-        if (edge && edge.radialUseIds.length < 2) {
-          hasOpenBoundaryEdge = true;
+      if (!isDoubleSidedBaffleInComp) {
+        for (let ei = 0; ei < face.outerEdgeUses.length; ei++) {
+          const edge = edgeById.get(face.outerEdgeUses[ei].edgeId);
+          if (edge && edge.radialUseIds.length < 2) {
+            hasOpenBoundaryEdge = true;
+          }
         }
       }
 
@@ -562,19 +689,32 @@ function reClassifyCellularRegions(
     });
   }
 
-  // Classify interior voids vs unbounded exterior: among negative-volume shells, the one with
-  // largest |signedVolumeMM3| is 'exterior'; any smaller negative-volume shell is an internal 'void'.
-  let largestNegIdx = -1;
-  let largestNegMag = 0;
-  for (let i = 0; i < cells.length; i++) {
-    if (cells[i].kind === 'exterior' && Math.abs(cells[i].signedVolumeMM3) > largestNegMag) {
-      largestNegMag = Math.abs(cells[i].signedVolumeMM3);
-      largestNegIdx = i;
-    }
-  }
+  // Classify interior voids vs unbounded exterior by exact 3D containment (#3661):
+  // A negative-volume shell is an internal 'void' ONLY when a representative point on its boundary
+  // lies strictly inside another disjoint 'interior' cell; disconnected multi-body exterior shells
+  // remain 'exterior'.
+  const interiorCells = cells.filter((c) => c.kind === 'interior');
+  const interiorFaceSets = new Map<string, ReadonlySet<string>>(
+    interiorCells.map((c) => [c.id, new Set(c.boundingFaceIds)]),
+  );
   const finalizedCells: CellularRegion[] = cells.map((c, idx) => {
-    if (c.kind === 'exterior' && idx !== largestNegIdx) {
-      return { ...c, kind: 'void', domainId: `void_${idx}` };
+    if (c.kind !== 'exterior') return c;
+    const repFace = c.boundingFaceIds.length > 0 ? faceById.get(c.boundingFaceIds[0]) : undefined;
+    const samplePt: Point = repFace ? repFace.centroid : c.centroid;
+    for (let j = 0; j < interiorCells.length; j++) {
+      const other = interiorCells[j];
+      const otherFaces = interiorFaceSets.get(other.id)!;
+      let sharesFace = false;
+      for (let k = 0; k < c.boundingFaceIds.length; k++) {
+        if (otherFaces.has(c.boundingFaceIds[k])) {
+          sharesFace = true;
+          break;
+        }
+      }
+      if (sharesFace) continue;
+      if (rePointInsideCell(samplePt, other, faceById, edgeById, vertexById)) {
+        return { ...c, kind: 'void', domainId: `void_${idx}` };
+      }
     }
     return c;
   });
@@ -876,6 +1016,7 @@ export function buildRadialEdgeComplex(options: BuildRadialEdgeComplexOptions): 
 
   const { faceUses, cells, updatedFaces } = reClassifyCellularRegions(
     id,
+    vertices,
     edges,
     edgeUses,
     prelimFaces,
@@ -946,27 +1087,9 @@ export function assignCellMaterials(
   complex: RadialEdgeComplex,
   assignments: readonly CellMaterialAssignment[],
 ): RadialEdgeComplex {
+  const vertexById = new Map(complex.vertices.map((v) => [v.id, v]));
+  const edgeById = new Map(complex.edges.map((e) => [e.id, e]));
   const faceById = new Map(complex.faces.map((f) => [f.id, f]));
-  const fuById = new Map(complex.faceUses.map((fu) => [fu.id, fu]));
-
-  const pointInsideCell = (pt: Point, cell: CellularRegion): boolean => {
-    if (cell.kind !== 'interior') return false;
-    let totalSolidAngle = 0;
-    for (let i = 0; i < cell.faceUseIds.length; i++) {
-      const fu = fuById.get(cell.faceUseIds[i]);
-      if (!fu) continue;
-      const face = faceById.get(fu.faceId);
-      if (!face) continue;
-      // Outward normal of the cell is -fu.sampleNormal
-      const outN = scale(fu.sampleNormal, -1);
-      const rVec = sub(face.centroid, pt);
-      const rLen = len(rVec);
-      if (rLen < 1e-9) return true;
-      totalSolidAngle += (dot(rVec, outN) * face.areaMM2) / (rLen * rLen * rLen);
-    }
-    // Gauss solid angle theorem: interior point has total solid angle ~ 4*pi (~12.566), exterior ~ 0
-    return totalSolidAngle > 2 * Math.PI;
-  };
 
   const updatedCells = complex.cells.map((cell) => {
     let matched: CellMaterialAssignment | undefined;
@@ -976,7 +1099,7 @@ export function assignCellMaterials(
         matched = a;
         break;
       }
-      if (a.probePoint && pointInsideCell(a.probePoint, cell)) {
+      if (a.probePoint && rePointInsideCell(a.probePoint, cell, faceById, edgeById, vertexById)) {
         matched = a;
         break;
       }

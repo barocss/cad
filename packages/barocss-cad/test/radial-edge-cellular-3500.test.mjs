@@ -164,3 +164,103 @@ test('radial-edge-cellular: refuses invalid inputs with [INVALID_INPUT]', () => 
     /\[INVALID_INPUT\]/,
   );
 });
+
+test('#3661 (1): internal partial baffle inside closed 10x10x10 box keeps interior cell (1000 mm^3) and tags baffleFaceIds, while open 5-sided box stays sheet', () => {
+  // Closed [0,10]^3 box whose -Y, -Z, and +Z walls are split cleanly along x=5 to meet the partial baffle
+  // [5,0,0] -> [5,5,0] -> [5,5,10] -> [5,0,10] (free degree-1 edge at x=5, y=5, z in [0,10]).
+  const boxWithPartialBaffle = [
+    // -X, +X, +Y walls (with conformal vertices at y=5 on z=0 and z=10 to weld with split z0/z1 faces)
+    { id: 'x0', vertices: [[0, 0, 0], [0, 0, 10], [0, 5, 10], [0, 10, 10], [0, 10, 0], [0, 5, 0]] },
+    { id: 'x1', vertices: [[10, 0, 0], [10, 5, 0], [10, 10, 0], [10, 10, 10], [10, 5, 10], [10, 0, 10]] },
+    { id: 'y1', vertices: [[0, 10, 0], [0, 10, 10], [10, 10, 10], [10, 10, 0]] },
+    // -Y wall split at x=5 into left & right halves
+    { id: 'y0_l', vertices: [[0, 0, 0], [5, 0, 0], [5, 0, 10], [0, 0, 10]] },
+    { id: 'y0_r', vertices: [[5, 0, 0], [10, 0, 0], [10, 0, 10], [5, 0, 10]] },
+    // -Z wall split into front-left [0..5]x[0..5], front-right [5..10]x[0..5], and back [0..10]x[5..10]
+    { id: 'z0_fl', vertices: [[0, 0, 0], [0, 5, 0], [5, 5, 0], [5, 0, 0]] },
+    { id: 'z0_fr', vertices: [[5, 0, 0], [5, 5, 0], [10, 5, 0], [10, 0, 0]] },
+    { id: 'z0_b', vertices: [[0, 5, 0], [0, 10, 0], [10, 10, 0], [10, 5, 0], [5, 5, 0]] },
+    // +Z wall split identically
+    { id: 'z1_fl', vertices: [[0, 0, 10], [5, 0, 10], [5, 5, 10], [0, 5, 10]] },
+    { id: 'z1_fr', vertices: [[5, 0, 10], [10, 0, 10], [10, 5, 10], [5, 5, 10]] },
+    { id: 'z1_b', vertices: [[0, 5, 10], [5, 5, 10], [10, 5, 10], [10, 10, 10], [0, 10, 10]] },
+    // Internal partial baffle sharing 3 edges with the box and 1 free boundary edge at (5,5,0)->(5,5,10)
+    { id: 'baffle', vertices: [[5, 0, 0], [5, 5, 0], [5, 5, 10], [5, 0, 10]] },
+  ];
+
+  const complex = buildRadialEdgeComplex({
+    id: 'hx_partial_baffle',
+    polygonFaces: boxWithPartialBaffle,
+    tolerance: 1e-4,
+  });
+
+  assert.equal(verifyRadialEdgeComplex(complex).valid, true);
+  assert.equal(complex.boundaryEdgeIds.length, 1, 'exact 1 free baffle edge');
+  const interiors = complex.cells.filter((c) => c.kind === 'interior');
+  assert.equal(interiors.length, 1, 'closed box with partial baffle must remain 1 interior cell');
+  assert.ok(
+    Math.abs(interiors[0].signedVolumeMM3 - 1000) < 1e-3,
+    `expected 1000 mm^3 interior volume, got ${interiors[0].signedVolumeMM3}`,
+  );
+  assert.deepEqual(complex.baffleFaceIds, ['baffle']);
+  const baffleFace = complex.faces.find((f) => f.id === 'baffle');
+  assert.equal(baffleFace?.isBaffle, true);
+
+  // Material probe inside the baffled interior cell must also match accurately (front/back baffle solid angles cancel)
+  const baffledLabeled = assignCellMaterials(complex, [
+    { probePoint: [2.5, 2.5, 5], domainId: 'fluid_chamber', materialId: 'water' },
+  ]);
+  const baffledInterior = baffledLabeled.cells.find((c) => c.kind === 'interior');
+  assert.equal(baffledInterior?.materialId, 'water');
+  assert.equal(baffledInterior?.domainId, 'fluid_chamber');
+
+  // Open 5-sided box (missing +Z lid) MUST remain classified as 'sheet' (not falsely promoted to 'interior')
+  const openCupFaces = makeBoxPolygonFaces('cup', 0, 10, 0, 10, 0, 10).filter((f) => f.id !== 'cup_z1');
+  const openCup = buildRadialEdgeComplex({ id: 'open_cup', polygonFaces: openCupFaces });
+  assert.equal(openCup.cells.filter((c) => c.kind === 'interior').length, 0);
+  assert.ok(openCup.cells.every((c) => c.kind === 'sheet'));
+});
+
+test('#3661 (2): exact Van Oosterom-Strackee solid angle matches off-center probe [5, 5, 5] in 100x100x10 thin plate', () => {
+  const plateFaces = makeBoxPolygonFaces('plate', 0, 100, 0, 100, 0, 10);
+  const complex = buildRadialEdgeComplex({ id: 'thin_plate', polygonFaces: plateFaces });
+  assert.equal(verifyRadialEdgeComplex(complex).valid, true);
+
+  const labeled = assignCellMaterials(complex, [
+    { probePoint: [5, 5, 5], domainId: 'plate_dom', materialId: 'aluminum_6061' },
+  ]);
+  const interior = labeled.cells.find((c) => c.kind === 'interior');
+  assert.ok(interior);
+  assert.equal(interior.materialId, 'aluminum_6061');
+  assert.equal(interior.domainId, 'plate_dom');
+
+  // Exterior probe right outside wall must NOT assign material
+  const outsideLabeled = assignCellMaterials(complex, [
+    { probePoint: [-1, 5, 5], domainId: 'outside', materialId: 'air' },
+  ]);
+  assert.equal(outsideLabeled.cells.find((c) => c.kind === 'interior')?.materialId, 'default');
+});
+
+test('#3661 (3): disconnected multi-body shells both stay exterior, while truly nested cavity shell becomes void', () => {
+  const boxA = makeBoxPolygonFaces('a', 0, 10, 0, 10, 0, 10); // 1000 mm^3
+  const boxB = makeBoxPolygonFaces('b', 30, 35, 0, 5, 0, 5); // 125 mm^3, disjoint
+  const disjoint = buildRadialEdgeComplex({
+    id: 'two_disjoint_boxes',
+    polygonFaces: [...boxA, ...boxB],
+  });
+  assert.equal(verifyRadialEdgeComplex(disjoint).valid, true);
+  assert.equal(disjoint.cells.filter((c) => c.kind === 'interior').length, 2);
+  assert.equal(disjoint.cells.filter((c) => c.kind === 'exterior').length, 2, 'both disconnected outer shells must remain exterior');
+  assert.equal(disjoint.cells.filter((c) => c.kind === 'void').length, 0);
+
+  // Truly nested inner cavity [2,8]^3 inside [0,10]^3 -> inner negative shell classified as 'void'
+  const outer = makeBoxPolygonFaces('outer', 0, 10, 0, 10, 0, 10);
+  const cavity = makeBoxPolygonFaces('cavity', 2, 8, 2, 8, 2, 8);
+  const nested = buildRadialEdgeComplex({
+    id: 'nested_cavity',
+    polygonFaces: [...outer, ...cavity],
+  });
+  assert.equal(verifyRadialEdgeComplex(nested).valid, true);
+  assert.equal(nested.cells.filter((c) => c.kind === 'exterior').length, 1);
+  assert.equal(nested.cells.filter((c) => c.kind === 'void').length, 1);
+});
