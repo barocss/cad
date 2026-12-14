@@ -1,11 +1,11 @@
+import type { ExplodeTextPoint } from '@barocss/cad';
 import {
   explodeTextContours,
   extrudeExplodedText,
   type ExplodeTextContoursOptions,
-  type ExplodeTextPoint,
   type ExplodedTextContoursResult,
   type ExtrudedExplodedTextResult,
-} from '@barocss/cad';
+} from '@barocss/plugin-vcarve-text';
 import { projectGeometry } from './scene.js';
 import type { GeometryProjectionDocument, ProjectionItem, SceneProjectionOptions } from './scene-types.js';
 

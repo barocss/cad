@@ -16,8 +16,6 @@ import {
   autoRepairGraphDfm,
   computeParameterImpact,
   renderCopilotFeatureDagSvg,
-  compileCopilotGraphToBrep,
-  runCopilot30PromptBenchmark,
   CadNodeGraphEngine,
   compileNodeGraphToTypeScript,
   parseTypeScriptToNodeGraph,
@@ -26,7 +24,6 @@ import {
   packagePluginForMarketplace,
   buildAcousticDiffuserNodeGraph,
   renderNodeGraphSvg,
-  PlmVault,
 } from '../dist/index.js';
 
 test('#1563 FeatureGraphCrdt converges deterministically across peers, computes 3D geometry diff & re-anchors review pins', () => {
@@ -179,17 +176,6 @@ test('#1567 synthesizeParametricGraph & autoRepairGraphDfm generate and auto-fix
   assert.ok(impact.includes('sketch_base') && impact.includes('extrude_main'));
   const dagSvg = renderCopilotFeatureDagSvg(flange, { highlightedParam: 'W' });
   assert.ok(dagSvg.startsWith('<svg') && dagSvg.includes('FEATURE DAG'));
-
-  const compiled = compileCopilotGraphToBrep(flange);
-  assert.equal(compiled.check.valid, true);
-  assert.ok(compiled.holeCountBuilt >= 5, 'expected center bearing bore + 4 M6 bolt-circle holes');
-
-  // Full 30-prompt benchmark: >=90% first-pass valid B-Rep & >=95% DFM resolution
-  const bench = runCopilot30PromptBenchmark();
-  assert.equal(bench.qualified, true);
-  assert.equal(bench.totalPrompts, 30);
-  assert.ok(bench.firstPassBrepValidRatePct >= 90);
-  assert.ok(bench.dfmResolutionRatePct >= 95);
 });
 
 test('#1579 CadNodeGraphEngine evaluates DAG visual scripts and enforces plugin sandbox capabilities', () => {
@@ -315,30 +301,4 @@ test('#1579 61-node acoustic diffuser incremental dirty-propagation (<50ms), Gra
 
   const svg = renderNodeGraphSvg(ampDragged, incAmp);
   assert.ok(svg.startsWith('<svg') && svg.includes('NODE GRAPH'));
-});
-
-test('#1588 PlmVault computes multi-level BOM rollups, Where-Used ECO impact, and approval workflow', () => {
-  const vault = new PlmVault();
-  vault.addRevision({ partId: 'M3_BOLT', revision: 'A', name: 'M3x10 Screw', unitMassG: 1.5, children: [], requiredApprovals: 1 });
-  vault.addRevision({
-    partId: 'BRACKET_SUB', revision: 'A', name: 'Bracket Subassembly', unitMassG: 20,
-    children: [{ partId: 'M3_BOLT', revision: 'A', qty: 4 }], requiredApprovals: 1,
-  });
-  vault.addRevision({
-    partId: 'ROBOT_ARM', revision: 'A', name: 'Robot Arm Top', unitMassG: 100,
-    children: [{ partId: 'BRACKET_SUB', revision: 'A', qty: 2 }], requiredApprovals: 2,
-  });
-
-  const bom = vault.computeIndentedBom('ROBOT_ARM', 'A');
-  // 100 + 2 * (20 + 4 * 1.5) = 100 + 52 = 152 g
-  assert.equal(bom.totalMassG, 152);
-  assert.equal(bom.lines.find(l => l.partId === 'M3_BOLT')?.extendedQty, 8);
-
-  const impact = vault.whereUsedImpact('M3_BOLT');
-  assert.deepEqual(impact.directParents, ['BRACKET_SUB']);
-  assert.deepEqual(impact.affectedTopAssemblies, ['ROBOT_ARM']);
-
-  vault.submitForReview('ROBOT_ARM', 'A');
-  assert.equal(vault.approve('ROBOT_ARM', 'A', 'lead-eng').state, 'IN_REVIEW');
-  assert.equal(vault.approve('ROBOT_ARM', 'A', 'qa-mgr').state, 'RELEASED');
 });

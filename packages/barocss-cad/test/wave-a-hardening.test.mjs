@@ -7,7 +7,6 @@ import assert from 'node:assert/strict';
 import {
   BarocssError,
   BrepError,
-  build3mfModelXml,
   checkBrep,
   evaluateCadPart,
   exportStep,
@@ -18,7 +17,6 @@ import {
   parseDxf,
   writeDxf,
 } from '../dist/index.js';
-import { buildProfileSimilarityIndex } from '../dist/analysis/profile-similarity.js';
 import { sweepSolid } from '../dist/brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../dist/features/smooth-sweep-solid.js';
 import { loftSolid } from '../dist/features/loft.js';
@@ -49,53 +47,7 @@ function makeBoxBrep(dx = 20, dy = 15, dz = 10) {
 }
 
 test('#29898: p0-anchored 2D area & centroid retain full precision at 1e6–1e7 mm off-origin', () => {
-  // 1. profile-similarity.ts: 10 x 6 rectangle shifted by (1e6, 1e6) mm
-  const ox = 1e6;
-  const oy = 1e6;
-  const sx = 1e7;
-  const sy = -1e7;
-  const index = buildProfileSimilarityIndex([
-    {
-      docId: 'd1',
-      profileId: 'rect_far',
-      name: 'Far Rect',
-      sourceRevision: 'r1',
-      units: 'mm',
-      outer: [
-        { kind: 'line', start: [ox, oy], end: [ox + 10, oy] },
-        { kind: 'line', start: [ox + 10, oy], end: [ox + 10, oy + 6] },
-        { kind: 'line', start: [ox + 10, oy + 6], end: [ox, oy + 6] },
-        { kind: 'line', start: [ox, oy + 6], end: [ox, oy] },
-      ],
-    },
-    {
-      docId: 'd2',
-      profileId: 'slot_far',
-      name: 'Far Slot',
-      sourceRevision: 'r1',
-      units: 'mm',
-      outer: [
-        { kind: 'line', start: [sx, sy], end: [sx + 10, sy] },
-        { kind: 'arc', start: [sx + 10, sy], end: [sx + 10, sy + 6], center: [sx + 10, sy + 3], direction: 'ccw' },
-        { kind: 'line', start: [sx + 10, sy + 6], end: [sx, sy + 6] },
-        { kind: 'arc', start: [sx, sy + 6], end: [sx, sy], center: [sx, sy + 3], direction: 'ccw' },
-      ],
-    },
-  ]);
-  assert.equal(index.entries.length, 2, `excluded: ${JSON.stringify(index.excluded)}`);
-  const rectEntry = index.entries.find((e) => e.profileId === 'rect_far');
-  const slotEntry = index.entries.find((e) => e.profileId === 'slot_far');
-  assert.ok(rectEntry && slotEntry);
-  approx(rectEntry.areaMM2, 60.0, 1e-9, 'far-origin rect area');
-  approx(rectEntry._outer.centroid[0], ox + 5.0, 1e-8, 'far-origin rect centroid X');
-  approx(rectEntry._outer.centroid[1], oy + 3.0, 1e-8, 'far-origin rect centroid Y');
-
-  const expectedSlotArea = 60 + Math.PI * 9;
-  approx(slotEntry.areaMM2, expectedSlotArea, 1e-7, 'far-origin slot area');
-  approx(slotEntry._outer.centroid[0], sx + 5.0, 1e-7, 'far-origin slot centroid X');
-  approx(slotEntry._outer.centroid[1], sy + 3.0, 1e-7, 'far-origin slot centroid Y');
-
-  // 3. cad-model geom2.ts: signedArea at 1e7 mm off-origin
+  // cad-model geom2.ts: signedArea at 1e7 mm off-origin (profile-similarity far-origin test lives in @barocss/plugin-ai-diff)
   const farRing = [
     [1e7, 1e7],
     [1e7 + 10, 1e7],
@@ -106,7 +58,7 @@ test('#29898: p0-anchored 2D area & centroid retain full precision at 1e6–1e7 
   approx(signedArea([...farRing].reverse()), -60.0, 1e-9, 'geom2 reversed signedArea at 1e7 mm');
 });
 
-test('#30836: STEP, IGES, DXF, STL, and 3MF enforce configurable unpack & entity-count safety limits with KernelDiagnostic', () => {
+test('#30836: STEP, IGES, DXF, and STL enforce configurable unpack & entity-count safety limits with KernelDiagnostic', () => {
   const box = makeBoxBrep();
 
   // 1. STEP maxBytes & maxEntities
@@ -239,28 +191,6 @@ test('#30836: STEP, IGES, DXF, STL, and 3MF enforce configurable unpack & entity
     },
   );
   assert.ok(readStl(binStl, { maxBytes: binStl.byteLength, maxTriangles: 100 }).length >= 12 * 9);
-
-  // 5. 3MF maxTriangles & maxBytes
-  assert.throws(
-    () => build3mfModelXml([{ name: 'box', mesh }], { maxTriangles: 4 }),
-    (err) => {
-      const diag = kernelDiagnosticOf(err);
-      assert.ok(err instanceof BarocssError && err.code === 'BUDGET');
-      assert.equal(diag?.diagnosticCode, 'THREEMF_BUDGET_EXCEEDED');
-      assert.ok(diag && diag.measured >= 12 && diag.limit === 4);
-      assert.ok(typeof diag?.context?.howToRaise === 'string');
-      return true;
-    },
-  );
-  assert.throws(
-    () => build3mfModelXml([{ name: 'box', mesh }], { maxBytes: 120 }),
-    (err) => {
-      const diag = kernelDiagnosticOf(err);
-      assert.equal(diag?.diagnosticCode, 'THREEMF_BUDGET_EXCEEDED');
-      assert.equal(diag?.limit, 120);
-      return true;
-    },
-  );
 });
 
 test('#30698: Self-intersecting Sweep paths & crossing Loft guide rails are refused with actionable KernelDiagnostic', () => {

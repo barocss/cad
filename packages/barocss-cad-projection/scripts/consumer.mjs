@@ -11,7 +11,7 @@ const require = createRequire(join(process.env.REPO_DEPS_ROOT ?? root, 'package.
 const temp = mkdtempSync(join(tmpdir(), 'cad-projection-consumer-'));
 
 try {
-  for (const name of ['cad', 'cad-projection']) {
+  for (const name of ['cad', 'plugin-vcarve-text', 'cad-projection']) {
     const source = join(root, `packages/barocss-${name}`);
     const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
     execFileSync('pnpm', ['pack', '--pack-destination', temp], { cwd: source, stdio: 'pipe', encoding: 'utf8' });

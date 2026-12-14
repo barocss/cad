@@ -5,12 +5,9 @@ import {
   buildPointCloudOctree,
   computePointCloudBounds,
   computePointCloudFilterMask,
-  PointCloudImportError,
   queryNearestToPoint,
   queryRayPointCloud,
   queryScreenPointCloud,
-  readPointCloud,
-  type ParsePointCloudOptions,
   type PointCloudAxis,
   type PointCloudBounds,
   type PointCloudColorMode,
@@ -21,8 +18,12 @@ import {
   type PointCloudRayHit,
   type PointCloudScalarChannel,
   type PointCloudScreenHit,
-  type PointCloudUnit,
 } from '@barocss/cad';
+import {
+  PointCloudImportError,
+  readPointCloud,
+  type ParsePointCloudOptions,
+} from '@barocss/plugin-convergent-mesh';
 import { featureId, serialOf } from '../doc/ids';
 import type {
   ModelNode,

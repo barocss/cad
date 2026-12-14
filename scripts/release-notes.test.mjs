@@ -11,6 +11,12 @@ import {
 
 const EXPECTED_PUBLIC_SDK_NAMES = Object.freeze([
   '@barocss/cad',
+  '@barocss/plugin-plm-streaming',
+  '@barocss/plugin-ai-diff',
+  '@barocss/plugin-mold-plastics',
+  '@barocss/plugin-convergent-mesh',
+  '@barocss/plugin-lattice-3mf',
+  '@barocss/plugin-vcarve-text',
   '@barocss/cad-frames',
   '@barocss/cad-sheet',
   '@barocss/cad-parts',
@@ -33,9 +39,9 @@ test('#1535 parseSemver and bumpSemver validate and increment semantic versions'
   assert.equal(bumpSemver('0.4.2', 'major'), '1.0.0');
 });
 
-test('#1535 #3229 readPublishableManifests and validateReleaseManifests enforce lockstep non-0.0.0 SemVer across all 13 MIT SDKs', () => {
+test('#1535 #3229 readPublishableManifests and validateReleaseManifests enforce lockstep non-0.0.0 SemVer across all 19 MIT SDK & plugin packages', () => {
   const manifests = readPublishableManifests();
-  assert.equal(manifests.length, 13);
+  assert.equal(manifests.length, 19);
   for (const name of EXPECTED_PUBLIC_SDK_NAMES) {
     assert.ok(manifests.some(m => m.name === name), `expected ${name} in PUBLISHABLE_PACKAGES`);
   }

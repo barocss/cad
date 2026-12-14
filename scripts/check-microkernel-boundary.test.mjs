@@ -97,3 +97,39 @@ test('check-microkernel-boundary blocks @barocss/plugin-* imports from both Laye
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('check-microkernel-boundary forbids re-introducing any Stage 2B extracted plugin module under packages/barocss-cad/src/', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mk-extracted-plugin-guard-'));
+  try {
+    for (const sub of ['core', 'brep', 'nurbs', 'intersect', 'blend', 'mesh', 'document', 'features', 'analysis', 'io']) {
+      mkdirSync(join(dir, 'packages/barocss-cad/src', sub), { recursive: true });
+    }
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(dir, 'scripts/microkernel-boundary-baseline.json'),
+      JSON.stringify({ version: 1, legacyFeatureEdges: [] }),
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/document/plm-revision-graph.ts'),
+      'export class PlmVault {}\n',
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/features/mold-tooling-split.ts'),
+      'export function buildMoldToolingSplit() { return null; }\n',
+    );
+    writeFileSync(
+      join(dir, 'packages/barocss-cad/src/mesh/tpms-lattice-3mf.ts'),
+      'export function evaluateTpmsField() { return 0; }\n',
+    );
+
+    const report = checkMicrokernelBoundary(dir);
+    assert.equal(report.ok, false);
+    assert.equal(report.hardViolations.length, 3);
+    assert.deepEqual(
+      report.hardViolations.map((v) => v.file).sort(),
+      ['document/plm-revision-graph.ts', 'features/mold-tooling-split.ts', 'mesh/tpms-lattice-3mf.ts'],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

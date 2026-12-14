@@ -1,11 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  buildEquationSurface3D as legacyBuildEquationSurface3D,
-  buildMedialAxisVCarve as legacyBuildMedialAxisVCarve,
-  explodeTextContours as legacyExplodeTextContours,
-  extrudeExplodedText as legacyExtrudeExplodedText,
-} from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
 import {
   VCARVE_TEXT_ACTION_IDS,
@@ -60,7 +55,12 @@ test('vcarveTextPlugin registers cleanly into CadPluginHostV3 and exposes action
   assert.equal(host.listViews().length, 0);
 });
 
-test('buildEquationSurface3D & buildMedialAxisVCarve match legacy @barocss/cad', () => {
+test('buildEquationSurface3D & buildMedialAxisVCarve live exclusively in @barocss/plugin-vcarve-text', () => {
+  assert.equal('buildEquationSurface3D' in coreCad, false);
+  assert.equal('buildMedialAxisVCarve' in coreCad, false);
+  assert.equal('explodeTextContours' in coreCad, false);
+  assert.equal('extrudeExplodedText' in coreCad, false);
+
   const eqReq = {
     id: 'saddle_eq',
     coordSystem: 'explicit',
@@ -72,11 +72,9 @@ test('buildEquationSurface3D & buildMedialAxisVCarve match legacy @barocss/cad',
     toleranceMM: 0.05,
   };
   const eq = buildEquationSurface3D(eqReq);
-  const legacyEq = legacyBuildEquationSurface3D(eqReq);
   assert.equal(eq.valid, true);
-  assert.equal(eq.valid, legacyEq.valid);
-  assert.equal(eq.samplesU, legacyEq.samplesU);
-  assert.ok(Math.abs(eq.maxDeviationMM - legacyEq.maxDeviationMM) < 1e-12);
+  assert.ok(eq.samplesU >= 8);
+  assert.ok(eq.maxDeviationMM <= 0.05);
 
   const vcarveReq = {
     id: 'bar_engraving',
@@ -91,14 +89,12 @@ test('buildEquationSurface3D & buildMedialAxisVCarve match legacy @barocss/cad',
     medialStepMM: 1.5,
   };
   const vc = buildMedialAxisVCarve(vcarveReq);
-  const legacyVc = legacyBuildMedialAxisVCarve(vcarveReq);
   assert.equal(vc.valid, true);
-  assert.equal(vc.medialSpine.length, legacyVc.medialSpine.length);
+  assert.ok(vc.medialSpine.length > 0);
   assert.ok(vc.maxCarveDepthMM > 0);
-  assert.ok(Math.abs(vc.maxCarveDepthMM - legacyVc.maxCarveDepthMM) < 1e-12);
 });
 
-test('explodeTextContours & extrudeExplodedText produce strict B-Rep with legacy parity', () => {
+test('explodeTextContours & extrudeExplodedText produce strict B-Rep', () => {
   // Simple uppercase 'O'-like contour: outer square + inner hole square.
   const outer = [
     { x: 0, y: 0, onCurve: true },
@@ -114,14 +110,10 @@ test('explodeTextContours & extrudeExplodedText produce strict B-Rep with legacy
   ];
 
   const exploded = explodeTextContours([outer, inner], { scale: 1, curveMode: 'arcs-and-lines' });
-  const legacyExploded = legacyExplodeTextContours([outer, inner], { scale: 1, curveMode: 'arcs-and-lines' });
   assert.equal(exploded.components.length, 1);
-  assert.equal(exploded.components.length, legacyExploded.components.length);
   assert.equal(exploded.components[0].holes.length, 1);
 
   const extruded = extrudeExplodedText(exploded.components, { height: 4, id: 'glyph_o' });
-  const legacyExtruded = legacyExtrudeExplodedText(legacyExploded.components, { height: 4, id: 'glyph_o' });
   assert.equal(extruded.check.valid, true);
-  assert.equal(extruded.check.valid, legacyExtruded.check.valid);
-  assert.equal(extruded.brep.faces.length, legacyExtruded.brep.faces.length);
+  assert.ok(extruded.brep.faces.length >= 10);
 });

@@ -57,6 +57,27 @@ export const FORBIDDEN_DOMAIN_PACKAGE_PREFIXES = Object.freeze([
   '@barocss/plugin-',
 ]);
 
+/**
+ * Extracted Stage 2B plugin domain modules that must NEVER be re-introduced under
+ * `packages/barocss-cad/src/` (canonical implementations live exclusively in `@barocss/plugin-*`).
+ */
+export const FORBIDDEN_EXTRACTED_PLUGIN_FILES = Object.freeze([
+  'analysis/ai-copilot-brep.ts',
+  'analysis/differentiable-brep.ts',
+  'analysis/profile-similarity.ts',
+  'document/assembly-streaming-hlod.ts',
+  'document/plm-revision-graph.ts',
+  'features/convergent-mesh-brep.ts',
+  'features/equation-surface-vcarve.ts',
+  'features/explode-text.ts',
+  'features/mold-tooling-split.ts',
+  'features/plastic-enclosure-suite.ts',
+  'io/point-cloud.ts',
+  'mesh/tpms-lattice-3mf.ts',
+]);
+
+const FORBIDDEN_EXTRACTED_PLUGIN_FILE_SET = new Set(FORBIDDEN_EXTRACTED_PLUGIN_FILES);
+
 function toPosix(p) {
   return p.split(sep).join('/');
 }
@@ -175,8 +196,16 @@ export function scanMicrokernelBoundary(rootDir = ROOT) {
   }
 
   // Enforce strict one-way `plugin -> @barocss/cad` across ALL non-Layer-0 files in `@barocss/cad/src/`
+  // AND forbid re-introducing any Stage 2B extracted plugin domain module under `packages/barocss-cad/src/`.
   for (const file of walkSourceFiles(cadSrc)) {
     const relFile = toPosix(relative(cadSrc, file));
+    if (FORBIDDEN_EXTRACTED_PLUGIN_FILE_SET.has(relFile)) {
+      hardViolations.push({
+        file: relFile,
+        specifier: relFile,
+        reason: `Extracted plugin module "${relFile}" must not exist under packages/barocss-cad/src/ (canonical source lives in @barocss/plugin-*)`,
+      });
+    }
     const topDir = relFile.includes('/') ? relFile.split('/')[0] : '';
     if (layer0DirSet.has(topDir)) continue;
     for (const { specifier } of collectSpecifiers(file)) {

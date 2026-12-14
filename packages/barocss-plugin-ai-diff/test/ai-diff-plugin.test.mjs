@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
-import * as legacyCad from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import {
   AI_DIFF_ACTION_IDS,
   AI_DIFF_PLUGIN_ID,
@@ -16,6 +16,7 @@ import {
   dualMul,
   evaluateWithGradients,
   queryProfileSimilarity,
+  runCopilot30PromptBenchmark,
 } from '../src/index.ts';
 
 test('CadPluginV3 manifest registers, exposes actions & lazy views, and disposes atomically on CadPluginHostV3', async () => {
@@ -61,7 +62,12 @@ test('CadPluginV3 manifest registers, exposes actions & lazy views, and disposes
   assert.equal(host.listViews().length, 0);
 });
 
-test('differentiable-brep, ai-copilot-brep & profile-similarity match legacy @barocss/cad exports', () => {
+test('differentiable-brep, ai-copilot-brep & profile-similarity live exclusively in @barocss/plugin-ai-diff', () => {
+  // Microkernel Stage 2B boundary: removed from @barocss/cad core
+  assert.equal('evaluateWithGradients' in coreCad, false);
+  assert.equal('compileCopilotGraphToBrep' in coreCad, false);
+  assert.equal('buildProfileSimilarityIndex' in coreCad, false);
+
   // 1) Differentiable B-Rep dual numbers & gradient evaluation
   const x = createDualScalar(3, { x: 1 });
   const y = createDualScalar(4, { y: 1 });
@@ -87,23 +93,31 @@ test('differentiable-brep, ai-copilot-brep & profile-similarity match legacy @ba
     ],
   };
   const evalPlugin = evaluateWithGradients(model);
-  const evalLegacy = legacyCad.evaluateWithGradients(model);
-  assert.equal(evalPlugin.volumeMM3, evalLegacy.volumeMM3);
-  assert.deepEqual(evalPlugin.dVolumeDp, evalLegacy.dVolumeDp);
   assert.equal(evalPlugin.volumeMM3, 40 * 25 * 15);
   assert.equal(evalPlugin.dVolumeDp.w, 25 * 15);
+  assert.equal(evalPlugin.dVolumeDp.d, 40 * 15);
+  assert.equal(evalPlugin.dVolumeDp.h, 40 * 25);
 
-  // 2) AI Copilot B-Rep compilation
-  assert.equal(STANDARD_MECHANICAL_30_PROMPTS.length, legacyCad.STANDARD_MECHANICAL_30_PROMPTS.length);
-  const graph = legacyCad.synthesizeParametricGraph(STANDARD_MECHANICAL_30_PROMPTS[0]);
+  // 2) AI Copilot B-Rep compilation & 30-prompt benchmark (#1567)
+  assert.equal(STANDARD_MECHANICAL_30_PROMPTS.length, 30);
+  const graph = coreCad.synthesizeParametricGraph(STANDARD_MECHANICAL_30_PROMPTS[0]);
   const compPlugin = compileCopilotGraphToBrep(graph);
-  const compLegacy = legacyCad.compileCopilotGraphToBrep(graph);
   assert.equal(compPlugin.check.valid, true);
-  assert.equal(compPlugin.faceCount, compLegacy.faceCount);
-  assert.equal(compPlugin.holeCountBuilt, compLegacy.holeCountBuilt);
+  assert.ok(compPlugin.faceCount >= 6);
+
+  const flange = coreCad.synthesizeParametricGraph('M6 볼트 4개 플랜지, 608 베어링 시트 Ø22 mm CNC 알루미늄');
+  const compiledFlange = compileCopilotGraphToBrep(flange);
+  assert.equal(compiledFlange.check.valid, true);
+  assert.ok(compiledFlange.holeCountBuilt >= 5, 'expected center bearing bore + 4 M6 bolt-circle holes');
+
+  const bench = runCopilot30PromptBenchmark();
+  assert.equal(bench.qualified, true);
+  assert.equal(bench.totalPrompts, 30);
+  assert.ok(bench.firstPassBrepValidRatePct >= 90);
+  assert.ok(bench.dfmResolutionRatePct >= 95);
 
   // 3) Profile similarity index & query
-  assert.equal(PROFILE_SIMILARITY_DESCRIPTOR_VERSION, legacyCad.PROFILE_SIMILARITY_DESCRIPTOR_VERSION);
+  assert.equal(typeof PROFILE_SIMILARITY_DESCRIPTOR_VERSION, 'string');
   const rectA = [
     { kind: 'line', start: [0, 0] },
     { kind: 'line', start: [20, 0] },
@@ -122,11 +136,8 @@ test('differentiable-brep, ai-copilot-brep & profile-similarity match legacy @ba
   ];
   const queryItem = { docId: 'doc_q', profileId: 'q', name: 'Query', sourceRevision: 'r1', units: 'mm', outer: rectA };
   const idxPlugin = buildProfileSimilarityIndex(items);
-  const idxLegacy = legacyCad.buildProfileSimilarityIndex(items);
   const qPlugin = queryProfileSimilarity(idxPlugin, queryItem);
-  const qLegacy = legacyCad.queryProfileSimilarity(idxLegacy, queryItem);
   assert.equal(qPlugin.status, 'ok');
-  assert.equal(qPlugin.matches.length, qLegacy.matches.length);
   assert.ok(qPlugin.matches.length >= 2);
-  assert.equal(qPlugin.matches[0].profileId, qLegacy.matches[0].profileId);
+  assert.equal(qPlugin.matches[0].profileId, 'part_a');
 });

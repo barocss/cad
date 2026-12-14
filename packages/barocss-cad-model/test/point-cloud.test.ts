@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBinaryE57 } from '@barocss/cad';
+import { encodeBinaryE57 } from '@barocss/plugin-convergent-mesh';
 import {
   emptyDoc,
   encodeStudioFile,

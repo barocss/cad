@@ -10,7 +10,7 @@ import {
   MemoryOutOfCoreChunkStore,
   LazyExactBrepLoader,
   benchmarkOutOfCoreAssembly10k,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 /** Generates a synthetic 12,000-part 3D factory/machine assembly with 24 shared part prototypes. */
 function makeLargeAssembly(nx = 30, ny = 20, nz = 20) {

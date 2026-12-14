@@ -21,8 +21,8 @@ import type {
   PointCloudAxis,
   PointCloudColorMode,
   PointCloudColormap,
-  PointCloudFormat,
 } from '@barocss/cad';
+import type { PointCloudFormat } from '@barocss/plugin-convergent-mesh';
 import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';

@@ -11,7 +11,7 @@ import {
   dualCos,
   evaluateWithGradients,
   optimizeParametricCadWithGradients,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function assertRelClose(actual, expected, tol = 1e-5, label = '') {
   const scale = Math.max(1, Math.abs(expected));

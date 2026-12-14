@@ -967,16 +967,6 @@ export {
   type ExplodedTextContourOptions,
   type ExplodedTextContourResult,
 } from './sketch/explode-text.js';
-/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export {
-  explodeTextContours,
-  extrudeExplodedText,
-  type ExplodeTextContoursOptions,
-  type ExplodedTextComponent,
-  type ExplodedTextContoursResult,
-  type ExtrudeExplodedTextOptions,
-  type ExtrudedExplodedTextResult,
-} from './features/explode-text.js';
 export {
   buildPointCloudOctree,
   computePointCloudBounds,
@@ -1004,24 +994,6 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './mesh/point-cloud-spatial.js';
-/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export {
-  PointCloudImportError,
-  unitScaleToMM,
-  detectPointCloudFormat,
-  parsePlyPointCloud,
-  parseXyzPointCloud,
-  parsePtsPointCloud,
-  parseE57PointCloud,
-  encodeBinaryE57,
-  readPointCloud,
-  indexPointCloud,
-  type PointCloudFormat,
-  type PointCloudUnit,
-  type PointCloudImportErrorCode,
-  type PointCloudParsed,
-  type ParsePointCloudOptions,
-} from './io/point-cloud.js';
 export {
   chordWidthRadiusForAngle,
   analyzeEdgeCurvatureLimits,
@@ -1125,34 +1097,6 @@ export {
   type ClearanceOptions,
 } from './analysis/assembly-anchors.js';
 
-/** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export {
-  evaluateTpmsField,
-  generateTpmsLatticeMesh,
-  analyzeAmPrintability,
-  analyzeAmManifoldAndSupports,
-  runSimpTopologyOptimization2D,
-  build3mfModelXml,
-  build3mfPackageFiles,
-  type TpmsKind,
-  type TpmsSolidMode,
-  type TpmsLatticeSpec,
-  type IndexedTriangleMesh3D,
-  type TpmsLatticeResult,
-  type AmPrintabilityOptions,
-  type AmPrintabilityReport,
-  type AmTreeSupportNode,
-  type AmManifoldDfmReport,
-  type SimpTopoOptSpec,
-  type SimpTopoOptResult,
-  type ThreeMfBeamSpec,
-  type ThreeMfBeamLatticeInput,
-  type ThreeMfBaseMaterial,
-  type ThreeMfObjectInput,
-  type ThreeMfBuildOptions,
-  type ThreeMfPackageFiles,
-} from './mesh/tpms-lattice-3mf.js';
-
 export {
   recognizeDirectFeatures,
   deleteFacesAndHeal,
@@ -1237,45 +1181,6 @@ export {
   type SurfaceFairingOptions,
   type SurfaceFairingResult,
 } from './nurbs/surfaces/class-a-surfacing.js';
-/**
- * @deprecated Stage 2A migration: import large-assembly SAH-BVH HLOD streaming APIs from
- * `@barocss/plugin-plm-streaming` (`@barocss/plugin-plm-streaming/streaming`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  buildAssemblyHlodTree,
-  evaluateAssemblyStreamingFrame,
-  AssemblyStreamingCache,
-  raycastAssemblyHlod,
-  queryAssemblyBox,
-  type StreamVec3,
-  type StreamAabb3,
-  type LodLevel,
-  type StreamingPartDefinition,
-  type StreamingInstanceSpec,
-  type HlodBuildOptions,
-  type HlodClusterProxy,
-  type AssemblyHlodNode,
-  type AssemblyHlodTree,
-  type ResolvedPartDefinition,
-  type StreamingCameraState,
-  type StreamingFrameOptions,
-  type VisibleInstanceEntry,
-  type VisibleHlodClusterEntry,
-  type InstancedDrawBatch,
-  type StreamingFrameResult,
-  type StreamingChunkRequest,
-  type StreamingCacheOptions,
-  type StreamingStepPlan,
-  type StreamingCacheStats,
-  type AssemblyRaycastHit,
-  MemoryOutOfCoreChunkStore,
-  OpfsOutOfCoreChunkStore,
-  LazyExactBrepLoader,
-  benchmarkOutOfCoreAssembly10k,
-  type OutOfCoreChunkStore,
-  type LazyExactBrepEntry,
-} from './document/assembly-streaming-hlod.js';
 
 export {
   subdivideSemiSharpCage,
@@ -1385,18 +1290,6 @@ export {
   type CopilotDfmViolation,
   type CopilotRepairReport,
 } from './document/ai-copilot-graph.js';
-/**
- * @deprecated Stage 2A migration: import AI copilot B-Rep compiler APIs from
- * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/copilot`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  compileCopilotGraphToBrep,
-  STANDARD_MECHANICAL_30_PROMPTS,
-  runCopilot30PromptBenchmark,
-  type CopilotBrepCompilationResult,
-  type Copilot30PromptBenchmarkReport,
-} from './analysis/ai-copilot-brep.js';
 
 export {
   CadNodeGraphEngine,
@@ -1430,32 +1323,6 @@ export {
   type AcousticDiffuserGraphParams,
   type AcousticDiffuserAssemblyOutput,
 } from './document/node-scripting-sdk.js';
-
-/**
- * @deprecated Stage 2A migration: import CAD-native PLM revision DAG / EBOM-MBOM / ECO APIs from
- * `@barocss/plugin-plm-streaming` (`@barocss/plugin-plm-streaming/plm`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  PlmVault,
-  evaluateEcoReleaseGate,
-  exportBomToCsv,
-  exportBomToErpJson,
-  runPlm500PartEcoBenchmark,
-  type PlmLifecycleState,
-  type PlmProcessCategory,
-  type PlmBomChildRef,
-  type PlmPartRevision,
-  type IndentedBomLine,
-  type FlattenedMbomLine,
-  type RollupBomReport,
-  type WhereUsedImpactReport,
-  type EcoGateChecks,
-  type EcoGateVerdict,
-  type EcoImpactAnalysis,
-  type EcoReleasePackage,
-  type Plm500PartBenchmarkResult,
-} from './document/plm-revision-graph.js';
 
 export {
   serializeSelectionSets,
@@ -1579,32 +1446,6 @@ export {
   type SmoothScrewAcceptanceGroupStatus,
   type SmoothScrewQualificationReport,
 } from './features/smooth-screw.js';
-
-/**
- * @deprecated Stage 2A migration: import 2D profile similarity search APIs from
- * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/similarity`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  PROFILE_SIMILARITY_DESCRIPTOR_VERSION,
-  PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
-  buildProfileSimilarityIndex,
-  queryProfileSimilarity,
-  type ProfileSimilarityPoint2,
-  type ProfileSimilaritySegment,
-  type ProfileSimilarityMode,
-  type ProfileSimilarityRejectionCode,
-  type ProfileSimilarityCandidateReason,
-  type ProfileSimilarityInput,
-  type ProfileSimilarityExclusion,
-  type ProfileSimilarityIndexedEntry,
-  type ProfileSimilarityIndex,
-  type ProfileSimilarityStaleEntry,
-  type ProfileSimilarityAlignment,
-  type ProfileSimilarityCandidate,
-  type ProfileSimilarityQueryOptions,
-  type ProfileSimilarityQueryResult,
-} from './analysis/profile-similarity.js';
 
 export {
   VERIFIED_FOUR_SEED_LEDGER,
@@ -1790,33 +1631,6 @@ export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
-/**
- * @deprecated Stage 2A migration: import plastic enclosure DFM feature APIs from
- * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/plastics`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  plasticRibNetwork,
-  plasticMountingBoss,
-  plasticSnapFit,
-  plasticSnapCatch,
-  plasticLipGroove,
-  HEAT_SET_INSERT_PRESETS,
-  type PlasticPlacementPlane,
-  type PlasticRibNetworkOptions,
-  type PlasticRibNetworkResult,
-  type HeatSetInsertSize,
-  type HeatSetInsertSpec,
-  type PlasticMountingBossOptions,
-  type PlasticMountingBossResult,
-  type PlasticCantileverSnapFitOptions,
-  type PlasticAnnularSnapFitOptions,
-  type PlasticSnapFitOptions,
-  type PlasticSnapFitResult,
-  type PlasticSnapCatchOptions,
-  type PlasticLipGrooveOptions,
-  type PlasticLipGrooveResult,
-} from './features/plastic-enclosure-suite.js';
 
 export {
   applyTopologyDirectFaceEdit,
@@ -2149,78 +1963,6 @@ export type {
   CowMemoryProfile,
 } from './brep/cow-brep-rollmark.js';
 
-/**
- * @deprecated Stage 2A migration: import differentiable B-Rep Jacobian & optimization APIs from
- * `@barocss/plugin-ai-diff` (`@barocss/plugin-ai-diff/differentiable`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  createDualScalar,
-  dualAdd,
-  dualSub,
-  dualMul,
-  dualDiv,
-  dualSqrt,
-  dualSin,
-  dualCos,
-  evaluateWithGradients,
-  optimizeParametricCadWithGradients,
-} from './analysis/differentiable-brep.js';
-export type {
-  DualScalar,
-  DualVec3,
-  DifferentiableExpr,
-  DifferentiableParameterSpec,
-  DifferentiableSketchConstraint,
-  DifferentiableExtrudeProfile,
-  DifferentiableExtrudeFeature,
-  DifferentiableRevolveProfile,
-  DifferentiableRevolveFeature,
-  DifferentiableFilletFeature,
-  DifferentiableShellFeature,
-  DifferentiableHoleFeature,
-  DifferentiableBrepFeature,
-  DifferentiableClearanceProbe,
-  DifferentiableCadModel,
-  DifferentiableFaceSample,
-  DifferentiableClearanceResult,
-  DifferentiableFeatureContribution,
-  DifferentiableBrepEvaluation,
-  DifferentiableOptimizationObjective,
-  DifferentiableOptimizationOptions,
-  DifferentiableOptimizationStep,
-  DifferentiableOptimizationResult,
-} from './analysis/differentiable-brep.js';
-
-/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export {
-  meshToBrep,
-  applyConvergentMeshFeature,
-} from './features/convergent-mesh-brep.js';
-
-/** @deprecated Moved to `@barocss/plugin-convergent-mesh` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export type {
-  ScanTriangleMesh,
-  ReverseEngineeredPrimitiveKind,
-  FittedPlaneParams,
-  FittedCylinderParams,
-  FittedSphereParams,
-  FittedConeParams,
-  FittedTorusParams,
-  FittedAnalyticPrimitive,
-  SegmentedMeshPrimitiveRegion,
-  SynthesizedEditableFeature,
-  MeshToBrepOptions,
-  MeshToBrepResult,
-  ConvergentDatumPlaneCutOp,
-  ConvergentCylindricalHoleOp,
-  ConvergentMountingBossOp,
-  ConvergentFeatureOp,
-  ConvergentAnalyticFaceGroup,
-  ConvergentTaggedMesh,
-  ConvergentMeshFeatureResult,
-} from './features/convergent-mesh-brep.js';
-
 export {
   subdivideCatmullClarkWithCreases,
   evaluateCatmullClarkLimitPoint,
@@ -2235,24 +1977,6 @@ export type {
   SubdNurbsPatchDescriptor,
   SubdToMinimalNurbsResult,
 } from './features/subd-minimal-nurbs.js';
-
-/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export {
-  buildEquationSurface3D,
-  buildMedialAxisVCarve,
-} from './features/equation-surface-vcarve.js';
-/** @deprecated Moved to `@barocss/plugin-vcarve-text` (scheduled for removal from `@barocss/cad` in v0.6.0). */
-export type {
-  EquationSurfaceCoordSystem,
-  EquationSurfaceAngleUnit,
-  EquationSurface3DRequest,
-  EquationSurface3DResult,
-  VCarveSurfaceTarget,
-  MedialAxisVCarveRequest,
-  VCarveMedialNode,
-  VCarveTroughMesh,
-  MedialAxisVCarveResult,
-} from './features/equation-surface-vcarve.js';
 
 export {
   buildSketch3DArcCurve,
@@ -2343,29 +2067,6 @@ export type {
   StepParallelImportOptions,
   StepParallelImportResult,
 } from './io/step-streaming-indexer.js';
-
-/**
- * @deprecated Stage 2A migration: import injection-mold tooling split APIs from
- * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/mold`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  classifyMoldFaces,
-  extractPartingLine,
-  buildMoldPartingAndShutOffs,
-  buildMoldToolingSplit,
-} from './features/mold-tooling-split.js';
-
-export type {
-  MoldFaceCategory,
-  MoldFaceClassification,
-  MoldPartingLineChain,
-  MoldShutOffPatch,
-  MoldPartingSurfaceResult,
-  MoldSideCoreSolid,
-  MoldToolingSplitOptions,
-  MoldToolingSplitResult,
-} from './features/mold-tooling-split.js';
 
 export {
   carveSolidFromViews,

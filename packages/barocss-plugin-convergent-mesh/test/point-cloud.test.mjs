@@ -1,21 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BarocssError,
+  CAD_ERROR_CODES,
   buildPointCloudDisplayBuffers,
   buildPointCloudOctree,
   downsamplePointCloudIndices,
+  queryNearestToPoint,
+  queryPointsWithinRadius,
+  queryRayPointCloud,
+  queryScreenPointCloud,
+} from '@barocss/cad';
+import {
   encodeBinaryE57,
   parseE57PointCloud,
   parsePlyPointCloud,
   parsePtsPointCloud,
   parseXyzPointCloud,
   PointCloudImportError,
-  queryNearestToPoint,
-  queryPointsWithinRadius,
-  queryRayPointCloud,
-  queryScreenPointCloud,
   readPointCloud,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function buildBinaryPly(littleEndian) {
   const header = [
@@ -340,4 +344,18 @@ test('#1411 preserves double-precision offset scan distances across PLY, XYZ, PT
   assert.ok(e57Parsed.positions instanceof Float64Array);
   assert.equal(e57Parsed.positions[3], 100_000_002);
   assert.equal(e57Parsed.positions[6], 100_000_020);
+});
+
+test('point cloud imports expose the shared BarocssError refusal without rewriting format, name or message', () => {
+  assert.throws(() => parsePlyPointCloud(''), error => {
+    assert.ok(error instanceof PointCloudImportError && error instanceof BarocssError);
+    assert.equal(error.name, 'PointCloudImportError');
+    assert.equal(error.code, 'EMPTY_INPUT');
+    assert.equal(error.format, 'ply');
+    assert.equal(error.message, 'PLY: input is empty.');
+    assert.equal(Object.hasOwn(error, 'where'), false);
+    assert.equal(Object.hasOwn(error, 'details'), false);
+    assert.ok(CAD_ERROR_CODES.includes(error.code));
+    return true;
+  });
 });

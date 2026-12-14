@@ -4,11 +4,13 @@ import {
   checkBrep,
   evaluateCurve,
   explodeTextContour,
-  explodeTextContours,
-  extrudeExplodedText,
   quadraticToCubicBezierCurve,
   validateCurve,
-} from '../dist/index.js';
+} from '@barocss/cad';
+import {
+  explodeTextContours,
+  extrudeExplodedText,
+} from '../src/index.ts';
 
 function evalQuad(a, c, b, t) {
   const u = 1 - t;

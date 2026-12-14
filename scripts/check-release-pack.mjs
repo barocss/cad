@@ -14,9 +14,15 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** All 13 publishable MIT SDK packages in topological publish order. */
+/** All 19 publishable MIT SDK & plugin packages in topological publish order. */
 export const PUBLIC_SDKS = Object.freeze([
   'packages/barocss-cad',
+  'packages/barocss-plugin-plm-streaming',
+  'packages/barocss-plugin-ai-diff',
+  'packages/barocss-plugin-mold-plastics',
+  'packages/barocss-plugin-convergent-mesh',
+  'packages/barocss-plugin-lattice-3mf',
+  'packages/barocss-plugin-vcarve-text',
   'packages/barocss-cad-frames',
   'packages/barocss-cad-sheet',
   'packages/barocss-cad-parts',

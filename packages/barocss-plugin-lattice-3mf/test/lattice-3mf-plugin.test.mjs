@@ -1,13 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  build3mfModelXml as legacyBuild3mfModelXml,
-  evaluateTpmsField as legacyEvaluateTpmsField,
-  generateTpmsLatticeMesh as legacyGenerateTpmsLatticeMesh,
-  marchingTetrahedra as legacyMarchingTetrahedra,
-  meshClearance as legacyMeshClearance,
-  voxelInsideFlags as legacyVoxelInsideFlags,
-} from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
 import {
   LATTICE_3MF_ACTION_IDS,
@@ -84,10 +77,13 @@ test('lattice3mfPlugin registers cleanly into CadPluginHostV3 and exposes action
   assert.equal(host.listViews().length, 0);
 });
 
-test('TPMS lattice generation, AM printability & 3MF XML match legacy @barocss/cad', () => {
+test('TPMS lattice generation, AM printability & 3MF XML live exclusively in @barocss/plugin-lattice-3mf', () => {
+  assert.equal('evaluateTpmsField' in coreCad, false);
+  assert.equal('generateTpmsLatticeMesh' in coreCad, false);
+  assert.equal('build3mfModelXml' in coreCad, false);
+
   const fPlugin = evaluateTpmsField('gyroid', 1.25, 2.5, 3.75, 10);
-  const fLegacy = legacyEvaluateTpmsField('gyroid', 1.25, 2.5, 3.75, 10);
-  assert.equal(fPlugin, fLegacy);
+  assert.ok(Number.isFinite(fPlugin));
 
   const spec = {
     kind: 'gyroid',
@@ -98,18 +94,14 @@ test('TPMS lattice generation, AM printability & 3MF XML match legacy @barocss/c
     resolution: [8, 8, 8],
   };
   const lattice = generateTpmsLatticeMesh(spec);
-  const legacyLattice = legacyGenerateTpmsLatticeMesh(spec);
   assert.ok(lattice.triangleCount > 0);
-  assert.equal(lattice.triangleCount, legacyLattice.triangleCount);
-  assert.equal(lattice.vertexCount, legacyLattice.vertexCount);
+  assert.ok(lattice.vertexCount > 0);
 
   const report = analyzeAmPrintability(lattice);
   assert.equal(report.triangleCount, lattice.triangleCount);
   assert.ok(report.surfaceAreaMM2 > 0);
 
   const xml = build3mfModelXml([{ id: 1, name: 'gyroid', mesh: lattice }], { title: 'Test' });
-  const legacyXml = legacyBuild3mfModelXml([{ id: 1, name: 'gyroid', mesh: legacyLattice }], { title: 'Test' });
-  assert.equal(xml, legacyXml);
   assert.ok(xml.includes('<model '));
 
   const pkg = build3mfPackageFiles([{ id: 1, name: 'gyroid', mesh: lattice }], { title: 'Test' });
@@ -117,21 +109,22 @@ test('TPMS lattice generation, AM printability & 3MF XML match legacy @barocss/c
   assert.ok(pkg.files['3D/3dmodel.model']);
 });
 
-test('voxel field, marching tetrahedra, and exact meshClearance match legacy @barocss/cad', () => {
+test('voxel field, marching tetrahedra, and exact meshClearance re-export @barocss/cad Layer 0 primitives without duplication', () => {
+  assert.equal(meshClearance, coreCad.meshClearance);
+  assert.equal(voxelInsideFlags, coreCad.voxelInsideFlags);
+  assert.equal(marchingTetrahedra, coreCad.marchingTetrahedra);
+
   const boxA = makeBoxBuffers(0, 0, 0, 10, 10, 10);
   const boxB = makeBoxBuffers(14, 0, 0, 10, 10, 10);
 
   const clr = meshClearance(boxA.positions, boxA.indices, boxB.positions, boxB.indices);
-  const legacyClr = legacyMeshClearance(boxA.positions, boxA.indices, boxB.positions, boxB.indices);
   assert.ok(Math.abs(clr.distance - 4) < 1e-9);
-  assert.equal(clr.distance, legacyClr.distance);
 
   const o = [-1.13, -1.17, -1.19];
   const h = 2;
   const n = [7, 7, 7];
   const inside = voxelInsideFlags(boxA.positions, boxA.indices, o, h, n);
-  const legacyInside = legacyVoxelInsideFlags(boxA.positions, boxA.indices, o, h, n);
-  assert.deepEqual(Array.from(inside), Array.from(legacyInside));
+  assert.equal(inside.length, 7 * 7 * 7);
 
   const depth = voxelDepth(boxA.positions, boxA.indices, o, h, n, 4, inside);
   assert.equal(depth.length, 7 * 7 * 7);
@@ -149,8 +142,6 @@ test('voxel field, marching tetrahedra, and exact meshClearance match legacy @ba
   }
   const field = { o: [0, 0, 0], h: 1, n: [5, 5, 5], phi };
   const mt = marchingTetrahedra(field);
-  const legacyMt = legacyMarchingTetrahedra(field);
   assert.ok(mt.indices.length > 0);
-  assert.equal(mt.indices.length, legacyMt.indices.length);
-  assert.equal(mt.positions.length, legacyMt.positions.length);
+  assert.ok(mt.positions.length > 0);
 });

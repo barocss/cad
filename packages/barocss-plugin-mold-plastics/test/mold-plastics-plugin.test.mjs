@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
-import * as legacyCad from '@barocss/cad';
+import * as coreCad from '@barocss/cad';
 import {
   HEAT_SET_INSERT_PRESETS,
   MOLD_PLASTICS_ACTION_IDS,
@@ -19,7 +19,7 @@ import {
 function makeBoxBrep(id, w = 40, d = 30, h = 20) {
   const hw = w / 2;
   const hd = d / 2;
-  const raw = legacyCad.extrudeProfileWithHoles({
+  const raw = coreCad.extrudeProfileWithHoles({
     id,
     height: h,
     outer: [
@@ -37,8 +37,8 @@ function makeBoxBrep(id, w = 40, d = 30, h = 20) {
 }
 
 function makeShelledBoxEnclosure(w = 80, d = 50, h = 20, wall = 2.5) {
-  const outer = legacyCad.brepFromPrismatic(
-    legacyCad.prismaticFromProfile({
+  const outer = coreCad.brepFromPrismatic(
+    coreCad.prismaticFromProfile({
       outer: [
         { kind: 'line', start: [-w / 2, -d / 2] },
         { kind: 'line', start: [w / 2, -d / 2] },
@@ -51,8 +51,8 @@ function makeShelledBoxEnclosure(w = 80, d = 50, h = 20, wall = 2.5) {
     }),
     { id: 'box_outer' },
   );
-  const cavity = legacyCad.brepFromPrismatic(
-    legacyCad.prismaticFromProfile({
+  const cavity = coreCad.brepFromPrismatic(
+    coreCad.prismaticFromProfile({
       outer: [
         { kind: 'line', start: [-w / 2 + wall, -d / 2 + wall] },
         { kind: 'line', start: [w / 2 - wall, -d / 2 + wall] },
@@ -65,7 +65,7 @@ function makeShelledBoxEnclosure(w = 80, d = 50, h = 20, wall = 2.5) {
     }),
     { id: 'box_cavity' },
   );
-  return legacyCad.booleanAnalytic(outer, cavity, 'difference');
+  return coreCad.booleanAnalytic(outer, cavity, 'difference');
 }
 
 test('CadPluginV3 manifest registers, exposes actions & lazy views, and disposes atomically on CadPluginHostV3', async () => {
@@ -114,12 +114,19 @@ test('CadPluginV3 manifest registers, exposes actions & lazy views, and disposes
   assert.equal(host.listViews().length, 0);
 });
 
-test('mold-tooling-split, plastic-enclosure-suite & general-draft-engine match legacy @barocss/cad exports', () => {
+test('mold-tooling-split & plastic-enclosure-suite live exclusively in @barocss/plugin-mold-plastics while general-draft-engine re-exports @barocss/cad core', () => {
+  // Microkernel Stage 2B boundary checks
+  assert.equal('classifyMoldFaces' in coreCad, false);
+  assert.equal('buildMoldToolingSplit' in coreCad, false);
+  assert.equal('plasticMountingBoss' in coreCad, false);
+  assert.equal('HEAT_SET_INSERT_PRESETS' in coreCad, false);
+  assert.equal(analyzeDraftTangentChain, coreCad.analyzeDraftTangentChain);
+  assert.equal(draftWallsNeutralPlane, coreCad.draftWallsNeutralPlane);
+
   // 1) Mold face classification & tooling split
   const box = makeBoxBrep('mold_box', 40, 30, 20);
   const clsPlugin = classifyMoldFaces(box, [0, 0, 1]);
-  const clsLegacy = legacyCad.classifyMoldFaces(box, [0, 0, 1]);
-  assert.deepEqual(clsPlugin, clsLegacy);
+  assert.equal(clsPlugin.length, box.faces.length);
 
   const splitPlugin = buildMoldToolingSplit({
     id: 'split_p',
@@ -127,22 +134,16 @@ test('mold-tooling-split, plastic-enclosure-suite & general-draft-engine match l
     pullDirection: [0, 0, 1],
     partingZ: 10,
   });
-  const splitLegacy = legacyCad.buildMoldToolingSplit({
-    id: 'split_p',
-    part: box,
-    pullDirection: [0, 0, 1],
-    partingZ: 10,
-  });
-  assert.equal(splitPlugin.cavitySolid.faces.length, splitLegacy.cavitySolid.faces.length);
-  assert.equal(splitPlugin.coreSolid.faces.length, splitLegacy.coreSolid.faces.length);
-  assert.equal(legacyCad.checkBrep(splitPlugin.cavitySolid, { strict: true }).valid, true);
-  assert.equal(legacyCad.checkBrep(splitPlugin.coreSolid, { strict: true }).valid, true);
+  assert.ok(splitPlugin.cavitySolid.faces.length >= 6);
+  assert.ok(splitPlugin.coreSolid.faces.length >= 6);
+  assert.equal(coreCad.checkBrep(splitPlugin.cavitySolid, { strict: true }).valid, true);
+  assert.equal(coreCad.checkBrep(splitPlugin.coreSolid, { strict: true }).valid, true);
 
   // 2) Plastic enclosure mounting boss with heat-set insert preset
-  assert.deepEqual(HEAT_SET_INSERT_PRESETS, legacyCad.HEAT_SET_INSERT_PRESETS);
+  assert.equal(HEAT_SET_INSERT_PRESETS.M3.recommendedOuterDiameter, 9.0);
   const shell = makeShelledBoxEnclosure();
   const floorFace = shell.faces.find((f) => {
-    const g = legacyCad.faceGeometry(f);
+    const g = coreCad.faceGeometry(f);
     return g?.kind === 'plane' && g.n[2] > 0.9 && Math.abs(g.o[2] - 2.5) < 0.2;
   });
   assert.ok(floorFace, 'expected interior floor face on shelled box');
@@ -159,16 +160,12 @@ test('mold-tooling-split, plastic-enclosure-suite & general-draft-engine match l
     id: 'm3_boss',
   };
   const bossPlugin = plasticMountingBoss(shell, bossOpts);
-  const bossLegacy = legacyCad.plasticMountingBoss(shell, bossOpts);
-  assert.equal(legacyCad.checkBrep(bossPlugin.brep, { strict: true }).valid, true);
-  assert.equal(
-    Math.round(legacyCad.brepMassProperties(bossPlugin.brep, 1).volume * 100),
-    Math.round(legacyCad.brepMassProperties(bossLegacy.brep, 1).volume * 100),
-  );
+  assert.equal(coreCad.checkBrep(bossPlugin.brep, { strict: true }).valid, true);
+  assert.ok(coreCad.brepMassProperties(bossPlugin.brep, 1).volume > coreCad.brepMassProperties(shell, 1).volume);
 
   // 3) General draft engine: tangent chain + neutral-plane draft
   const sideFaces = box.faces.filter((f) => {
-    const g = legacyCad.faceGeometry(f);
+    const g = coreCad.faceGeometry(f);
     return g?.kind === 'plane' && Math.abs(g.n[2]) < 0.1;
   });
   assert.equal(sideFaces.length, 4);
@@ -177,11 +174,7 @@ test('mold-tooling-split, plastic-enclosure-suite & general-draft-engine match l
     seedFaces: [sideFaces[0].id],
     pullDirection: [0, 0, 1],
   });
-  const chainLegacy = legacyCad.analyzeDraftTangentChain(box, {
-    seedFaces: [sideFaces[0].id],
-    pullDirection: [0, 0, 1],
-  });
-  assert.deepEqual(chainPlugin, chainLegacy);
+  assert.ok(chainPlugin.propagatedFaceNames.includes(sideFaces[0].name ?? sideFaces[0].id));
 
   const draftOpts = {
     neutralPlane: { origin: [0, 0, 0], normal: [0, 0, 1] },
@@ -190,10 +183,6 @@ test('mold-tooling-split, plastic-enclosure-suite & general-draft-engine match l
     angleDeg: 3,
   };
   const draftPlugin = draftWallsNeutralPlane(box, draftOpts);
-  const draftLegacy = legacyCad.draftWallsNeutralPlane(box, draftOpts);
   assert.equal(draftPlugin.check.valid, true);
-  assert.equal(
-    Math.round(legacyCad.brepMassProperties(draftPlugin.brep, 1).volume * 100),
-    Math.round(legacyCad.brepMassProperties(draftLegacy.brep, 1).volume * 100),
-  );
+  assert.ok(coreCad.brepMassProperties(draftPlugin.brep, 1).volume > 0);
 });

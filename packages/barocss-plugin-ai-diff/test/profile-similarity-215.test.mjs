@@ -5,7 +5,7 @@ import {
   PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
   buildProfileSimilarityIndex,
   queryProfileSimilarity,
-} from '../dist/index.js';
+} from '../src/index.ts';
 
 function transformPt([x, y], { dx = 0, dy = 0, deg = 0, scale = 1, mirrorX = false } = {}) {
   const rad = (deg * Math.PI) / 180;
@@ -511,4 +511,51 @@ test('small-arc / close-line precision & bounded 40-profile corpus timing + repe
   assert.ok(cold.matches.some(m => m.docId === 'corpus-0'));
   assert.ok(warm.matches.some(m => m.docId === 'corpus-0'));
   assert.ok(warm.metrics.totalMs < 2000, `expected fast bounded query, got ${warm.metrics.totalMs} ms`);
+});
+
+test('#29898: p0-anchored 2D area & centroid retain full precision at 1e6–1e7 mm off-origin', () => {
+  const ox = 1e6;
+  const oy = 1e6;
+  const sx = 1e7;
+  const sy = -1e7;
+  const index = buildProfileSimilarityIndex([
+    {
+      docId: 'd1',
+      profileId: 'rect_far',
+      name: 'Far Rect',
+      sourceRevision: 'r1',
+      units: 'mm',
+      outer: [
+        { kind: 'line', start: [ox, oy], end: [ox + 10, oy] },
+        { kind: 'line', start: [ox + 10, oy], end: [ox + 10, oy + 6] },
+        { kind: 'line', start: [ox + 10, oy + 6], end: [ox, oy + 6] },
+        { kind: 'line', start: [ox, oy + 6], end: [ox, oy] },
+      ],
+    },
+    {
+      docId: 'd2',
+      profileId: 'slot_far',
+      name: 'Far Slot',
+      sourceRevision: 'r1',
+      units: 'mm',
+      outer: [
+        { kind: 'line', start: [sx, sy], end: [sx + 10, sy] },
+        { kind: 'arc', start: [sx + 10, sy], end: [sx + 10, sy + 6], center: [sx + 10, sy + 3], direction: 'ccw' },
+        { kind: 'line', start: [sx + 10, sy + 6], end: [sx, sy + 6] },
+        { kind: 'arc', start: [sx, sy + 6], end: [sx, sy], center: [sx, sy + 3], direction: 'ccw' },
+      ],
+    },
+  ]);
+  assert.equal(index.entries.length, 2, `excluded: ${JSON.stringify(index.excluded)}`);
+  const rectEntry = index.entries.find((e) => e.profileId === 'rect_far');
+  const slotEntry = index.entries.find((e) => e.profileId === 'slot_far');
+  assert.ok(rectEntry && slotEntry);
+  assert.ok(Math.abs(rectEntry.areaMM2 - 60.0) <= 1e-9);
+  assert.ok(Math.abs(rectEntry._outer.centroid[0] - (ox + 5.0)) <= 1e-8);
+  assert.ok(Math.abs(rectEntry._outer.centroid[1] - (oy + 3.0)) <= 1e-8);
+
+  const expectedSlotArea = 60 + Math.PI * 9;
+  assert.ok(Math.abs(slotEntry.areaMM2 - expectedSlotArea) <= 1e-7);
+  assert.ok(Math.abs(slotEntry._outer.centroid[0] - (sx + 5.0)) <= 1e-7);
+  assert.ok(Math.abs(slotEntry._outer.centroid[1] - (sy + 3.0)) <= 1e-7);
 });

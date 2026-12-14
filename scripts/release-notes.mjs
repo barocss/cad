@@ -9,6 +9,12 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 export const PUBLISHABLE_PACKAGES = Object.freeze([
   'packages/barocss-cad',
+  'packages/barocss-plugin-plm-streaming',
+  'packages/barocss-plugin-ai-diff',
+  'packages/barocss-plugin-mold-plastics',
+  'packages/barocss-plugin-convergent-mesh',
+  'packages/barocss-plugin-lattice-3mf',
+  'packages/barocss-plugin-vcarve-text',
   'packages/barocss-cad-frames',
   'packages/barocss-cad-sheet',
   'packages/barocss-cad-parts',
