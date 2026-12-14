@@ -288,7 +288,14 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     }
     case 'union': return node.bossPattern ? 'Joined boss pattern' : 'Union';
     case 'intersect': return node.keepTool ? 'Intersect (keep tool)' : 'Intersect';
-    case 'difference': return node.keepTool ? 'Subtract (keep tool)' : 'Subtract';
+    case 'difference': {
+      const base = node.keepTool ? 'Subtract (keep tool)' : 'Subtract';
+      if (node.offset === undefined) return base;
+      const offNum = typeof node.offset === 'number' ? node.offset : undefined;
+      const offText = offNum !== undefined ? `${offNum > 0 ? '+' : ''}${fmt(offNum)} mm` : n(node.offset);
+      const edgeTag = node.offsetEdges === 'round' ? ' · round' : '';
+      return `${base} (${offText}${edgeTag})`;
+    }
     case 'rib': {
       const faces = Object.entries(node.sigs ?? {});
       if (faces.length !== 1) return 'Rib';

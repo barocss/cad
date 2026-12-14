@@ -674,6 +674,16 @@ export {
   type UnregisterPartOperationOptions,
 } from './part/part-registry.js';
 export { transformFaceBrep, type TransformFaceSpec } from './features/transform-face.js';
+export {
+  offsetToolBodyForCut,
+  booleanCutWithClearance,
+  validateCombineCutClearanceOptions,
+  type CombineCutClearanceOptions,
+  type CombineCutOffsetFaces,
+  type CombineCutOffsetEdges,
+  type CombineOffsetRefusalCode,
+  type OffsetToolBodyResult,
+} from './features/combine-cut-offset.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
 export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';

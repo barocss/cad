@@ -1205,7 +1205,18 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'circular-pattern'; parent: BodyRef; axis: Axis; angle: number; count: number; pivot?: [Dim, Dim, Dim]; span?: number }
   | { kind: 'union'; left: BodyRef; right: BodyRef; made?: Made; bossPattern?: true }
   | { kind: 'intersect'; left: BodyRef; right: BodyRef; keepTool?: boolean }
-  | { kind: 'difference'; parent: BodyRef; tool: BodyRef; keepTool?: boolean; made?: Made }
+  | {
+      kind: 'difference';
+      parent: BodyRef;
+      tool: BodyRef;
+      keepTool?: boolean;
+      offset?: Dim;
+      offsetFaces?: 'all' | 'selected';
+      facesToOffset?: string[];
+      offsetEdges?: 'sharp' | 'round';
+      roundRadius?: Dim;
+      made?: Made;
+    }
   | { kind: 'rib'; parent: BodyRef; min: [Dim, Dim, Dim]; max: [Dim, Dim, Dim] }
   | { kind: 'rectangular-relief'; parent: BodyRef; min: [Dim, Dim]; max: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave' }
   | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; outputSide?: 'negative' | 'positive' }
