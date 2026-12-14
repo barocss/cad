@@ -287,3 +287,88 @@ test('#3588: 10-scenario Edge-Level TopoKey v2 TNP Survival CI regression (10/10
   assert.equal(realPassed, 10);
   assert.equal(renumberedPassed, 10);
 });
+
+test('#3670: legacyEdgeFaceMismatch + TopoKey v2 needs-review/unrecoverable refuses instead of silently rebinding to opposite parallel edge', async () => {
+  const basePrev = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] }),
+    { kind: 'extrude', sketch: 0, height: 10 },
+  );
+  const b0 = await firstBodyOf(basePrev);
+  const picked = findEdgeName(b0, e => isTopPlusXEdge(b0, e));
+
+  const filletNode: ModelNode = { kind: 'fillet', parent: { node: 1, side: 'solid' }, edges: [picked], radius: 1 };
+  const prev = withNode(basePrev, filletNode);
+  const baseNext = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [19.5, 0], max: [39.5, 20] }),
+    { kind: 'extrude', sketch: 0, height: 10 },
+  );
+  const nextRaw = withNode(baseNext, { ...filletNode, id: prev.nodes[2].id });
+  const next: StudioDoc = {
+    ...nextRaw,
+    nodes: nextRaw.nodes.map((n, i) => (prev.nodes[i]?.id ? { ...n, id: prev.nodes[i].id } : n)),
+  };
+
+  // Custom evaluator: prev returns real box; next strips lineage & keeps ONLY the nearby opposite-facing
+  // parallel edge (-X/-Z normals, 180° opposite to +X/+Z) so legacy matchSignature returns a single
+  // string `'opp_parallel_edge'` while incident face normals mismatch (legacyEdgeFaceMismatch === true)
+  // and TopoKey v2 returns needs-review / unrecoverable.
+  const prevPrefixJson = JSON.stringify(prev.nodes.slice(0, 2));
+  const mismatchEval = async (doc: StudioDoc): Promise<EvalResult | null> => {
+    const res = await realEval(doc);
+    if (!res.ok) return res;
+    if (JSON.stringify(doc.nodes) === prevPrefixJson) return res;
+    const origBody = res.bodies[0];
+    const minusXFaceIdx = origBody.mesh.faces.findIndex(
+      f => (f.exact?.kind === 'plane' ? f.exact.n[0] : f.normal[0]) < -0.9,
+    );
+    const minusZFaceIdx = origBody.mesh.faces.findIndex(
+      f => (f.exact?.kind === 'plane' ? f.exact.n[2] : f.normal[2]) < -0.9,
+    );
+    assert.ok(minusXFaceIdx >= 0 && minusZFaceIdx >= 0);
+
+    const oppFaceNames = origBody.mesh.faces.map((_, fi) => `renum_f${fi}`);
+    const faces = origBody.mesh.faces.map((f, fi) => ({
+      ...f,
+      id: oppFaceNames[fi],
+      name: oppFaceNames[fi],
+      nativeFaces: undefined,
+      nativePlaneName: f.nativePlaneName ? oppFaceNames[fi] : undefined,
+    }));
+    // Keep only one Y-parallel edge at x=19.5, z=10 (0.5mm from picked +X/+Z edge) whose incident
+    // faces are -X and -Z (180° opposite normals) so matchSignature returns 'opp_parallel_edge'.
+    const oppEdgeTemplate = origBody.mesh.edges.find(
+      e => e.straight && Math.abs(e.a[1] - e.b[1]) > 10,
+    );
+    assert.ok(oppEdgeTemplate);
+    const fakeOppEdge = {
+      ...oppEdgeTemplate,
+      a: [19.5, 0, 10] as [number, number, number],
+      b: [19.5, 20, 10] as [number, number, number],
+      faces: [minusXFaceIdx, minusZFaceIdx] as [number, number],
+      names: ['opp_parallel_edge'],
+    };
+
+    const mutatedBody: BodyResult = {
+      ...origBody,
+      lineage: undefined,
+      mesh: {
+        ...origBody.mesh,
+        faces,
+        edges: [fakeOppEdge],
+      },
+    };
+    return { ...res, bodies: [mutatedBody] };
+  };
+
+  const result = await rematchNames(prev, next, mismatchEval);
+  assert.ok(
+    'error' in result,
+    `rematchNames must refuse when legacyEdgeFaceMismatch=true and TopoKey v2 rejects (got silent rebind: ${'changes' in result ? JSON.stringify(result.changes) : ''})`,
+  );
+  assert.ok(result.tnpReviewQueue && result.tnpReviewQueue.length >= 1, 'must emit tnpReviewQueue entry on refusal');
+  assert.equal(result.tnpReviewQueue[0].originalRef, picked);
+  assert.ok(
+    result.tnpReviewQueue[0].status === 'needs-review' || result.tnpReviewQueue[0].status === 'unrecoverable',
+    `expected needs-review or unrecoverable status, got ${result.tnpReviewQueue[0].status}`,
+  );
+});

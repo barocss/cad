@@ -358,22 +358,16 @@ export function buildTopoKeyV2Signatures(
   return { byName, all, scaleMM };
 }
 
-/**
- * Runs TopoKey v2 semantic matching (L2 Calibrated Semantic-TNP + L3 Relative BBox + Coaxial Seam Equivalence
- * + 15° tilt window) directly on `BodyResult` display meshes without name-collision bias (#3576).
- */
-export function resolveTopoKeyV2OnBodies(
-  before: BodyResult,
-  after: BodyResult,
+type TopoKeyV2Table = ReturnType<typeof buildTopoKeyV2Signatures>;
+
+function resolveTopoKeyV2WithTables(
+  beforeTable: TopoKeyV2Table,
+  afterTable: TopoKeyV2Table,
   name: string,
-  edge: boolean,
-  nativeFaces: boolean | 'plane' | 'individual' = false,
   options: SemanticTnpHealOptions = {},
 ): SemanticTnpHealReceipt | null {
-  const beforeTable = buildTopoKeyV2Signatures(before, edge, nativeFaces);
   const expected = beforeTable.byName.get(name);
   if (!expected) return null;
-  const afterTable = buildTopoKeyV2Signatures(after, edge, nativeFaces);
   // Strip entityId/entityName so positional name collisions (e.g. renumbered side0..sideN) never bypass geometric scoring.
   const querySig: SemanticEntityInvariantSignature = {
     ...expected,
@@ -389,6 +383,24 @@ export function resolveTopoKeyV2OnBodies(
     scaleMM: afterTable.scaleMM,
     ...options,
   });
+}
+
+/**
+ * Runs TopoKey v2 semantic matching (L2 Calibrated Semantic-TNP + L3 Relative BBox + Coaxial Seam Equivalence
+ * + 15° tilt window) directly on `BodyResult` display meshes without name-collision bias (#3576).
+ */
+export function resolveTopoKeyV2OnBodies(
+  before: BodyResult,
+  after: BodyResult,
+  name: string,
+  edge: boolean,
+  nativeFaces: boolean | 'plane' | 'individual' = false,
+  options: SemanticTnpHealOptions = {},
+): SemanticTnpHealReceipt | null {
+  const beforeTable = buildTopoKeyV2Signatures(before, edge, nativeFaces);
+  if (!beforeTable.byName.has(name)) return null;
+  const afterTable = buildTopoKeyV2Signatures(after, edge, nativeFaces);
+  return resolveTopoKeyV2WithTables(beforeTable, afterTable, name, options);
 }
 
 /**
@@ -465,6 +477,14 @@ export async function rematchNames(
     let listChanged = false;
     let sigsChanged = false;
     let rematchedChanged = false;
+    // Lazily cache TopoKey v2 signature tables once per node `k` (#3670) instead of rebuilding 2-4x per edge.
+    let cachedBeforeTopoTable: TopoKeyV2Table | null = null;
+    let cachedAfterTopoTable: TopoKeyV2Table | null = null;
+    const getTopoTables = (): { readonly beforeTable: TopoKeyV2Table; readonly afterTable: TopoKeyV2Table } => {
+      if (!cachedBeforeTopoTable) cachedBeforeTopoTable = buildTopoKeyV2Signatures(before, what.edge, nativeFaces);
+      if (!cachedAfterTopoTable) cachedAfterTopoTable = buildTopoKeyV2Signatures(after, what.edge, nativeFaces);
+      return { beforeTable: cachedBeforeTopoTable, afterTable: cachedAfterTopoTable };
+    };
     const resolveOneName = (name: string): { resolved: string } | { error: string; tnpReviewQueue?: TnpRematchReviewItem[] } => {
       const authored = rematched[name] ?? name;
       const splitOpening = checkSplitShellFace(next, node, authored);
@@ -556,8 +576,7 @@ export async function rematchNames(
       // (a large translation/stretch can otherwise make an opposite parallel edge closer in raw Euclidean mm!) (#3588).
       let legacyEdgeFaceMismatch = false;
       if (what.edge && typeof legacyMatch === 'string') {
-        const bTable = buildTopoKeyV2Signatures(before, true, nativeFaces);
-        const aTable = buildTopoKeyV2Signatures(after, true, nativeFaces);
+        const { beforeTable: bTable, afterTable: aTable } = getTopoTables();
         const expEdge = bTable.byName.get(name);
         const candEdge = aTable.byName.get(legacyMatch);
         if (expEdge && candEdge && expEdge.neighborNormals.length === 2 && candEdge.neighborNormals.length === 2) {
@@ -625,7 +644,8 @@ export async function rematchNames(
           }))
           : Infinity;
         const tightLocalAmbiguity = legacyList.length >= 2 && (sig.kind === 'plane' || sig.kind === 'line') && minLegacyDist <= Math.max(0.05, diag * 1e-2);
-        topoReceipt = resolveTopoKeyV2OnBodies(before, after, name, what.edge, nativeFaces);
+        const { beforeTable, afterTable } = getTopoTables();
+        topoReceipt = resolveTopoKeyV2WithTables(beforeTable, afterTable, name);
         const topoTargetStolen = Boolean(
           topoReceipt?.reboundEntityName && isOwnedByOtherSibling(topoReceipt.reboundEntityName),
         );
@@ -656,6 +676,10 @@ export async function rematchNames(
             ? legacyList
             : topoReceipt.topCandidates.map(c => c.entityName ?? c.entityId);
           const forceReview = tightLocalAmbiguity || topoTargetStolen || topoReceipt.status === 'needs-review';
+          // Never allow a rejected legacy string match (e.g. legacyEdgeFaceMismatch) to survive silently (#3670).
+          if (typeof m === 'string') {
+            m = forceReview ? candNames : [];
+          }
           tnpReviewQueue.push({
             node: k,
             kind: what.edge ? 'edge' : 'face',
@@ -671,6 +695,9 @@ export async function rematchNames(
               : (topoReceipt.diagnostic.recoveryHint ?? `Needs review for ${name}`),
             diagnostic: topoReceipt.diagnostic,
           });
+        } else if (legacyEdgeFaceMismatch || legacySiblingStolen) {
+          // TopoKey v2 returned null after legacy match was already rejected — refuse silently rebinding (#3670).
+          m = [];
         }
       }
       if (node.kind === 'cylindrical-wrap' && m !== name) return { error: `[BAD_REFERENCE] Cylindrical wrap: the original selected wall ${name} is no longer available. Select it again.` };
