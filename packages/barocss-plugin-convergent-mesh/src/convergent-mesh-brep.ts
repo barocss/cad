@@ -1384,7 +1384,11 @@ export function meshToBrep(
 
   // Step 1: First extract planar clusters via tight normal-guided region growing
   const assigned = new Uint8Array(tris.length);
-  const rawClusters: Array<{ readonly triIndices: number[]; readonly preferPlane: boolean }> = [];
+  const rawClusters: Array<{
+    readonly triIndices: number[];
+    readonly preferPlane: boolean;
+    readonly isResidual: boolean;
+  }> = [];
 
   for (let seed = 0; seed < tris.length; seed++) {
     if (assigned[seed]) continue;
@@ -1425,7 +1429,7 @@ export function meshToBrep(
         }
       }
       if (planeFit.rms <= distTol * 2 && !hasSmoothCurvedNeighbor) {
-        rawClusters.push({ triIndices: cluster, preferPlane: true });
+        rawClusters.push({ triIndices: cluster, preferPlane: true, isResidual: false });
         continue;
       }
     }
@@ -1433,7 +1437,9 @@ export function meshToBrep(
     for (let i = 0; i < cluster.length; i++) assigned[cluster[i]] = 0;
   }
 
-  // Step 2: Group remaining curved triangles with looser dihedral threshold
+  // Step 2: Group remaining curved triangles with looser dihedral threshold;
+  // preserve below-minRegionTriangles clusters as residual mesh patches instead of silently dropping them (#3814)
+  const residualClusters: number[][] = [];
   for (let seed = 0; seed < tris.length; seed++) {
     if (assigned[seed]) continue;
     const queue = [seed];
@@ -1453,19 +1459,27 @@ export function meshToBrep(
       }
     }
     if (cluster.length >= minRegionTris) {
-      rawClusters.push({ triIndices: cluster, preferPlane: false });
+      rawClusters.push({ triIndices: cluster, preferPlane: false, isResidual: false });
+    } else {
+      residualClusters.push(cluster);
     }
+  }
+
+  for (let ri = 0; ri < residualClusters.length; ri++) {
+    rawClusters.push({ triIndices: residualClusters[ri], preferPlane: false, isResidual: true });
   }
 
   if (rawClusters.length === 0) {
     rawClusters.push({
       triIndices: Array.from({ length: tris.length }, (_, i) => i),
       preferPlane: false,
+      isResidual: false,
     });
   }
 
   // Step 3: Fit analytic primitives (Plane, Cylinder, Sphere, Cone) and pick minimum RMS model
   const regions: SegmentedMeshPrimitiveRegion[] = [];
+  const residualRegionIds = new Set<string>();
   let weightedSqSum = 0;
   let totalPts = 0;
   let globalMaxDev = 0;
@@ -1506,7 +1520,10 @@ export function meshToBrep(
       }
     }
 
-    const regionId = `${id}_reg_${ci}_${bestPrim.kind}`;
+    const regionId = cl.isResidual
+      ? `${id}_reg_${ci}_residual_patch`
+      : `${id}_reg_${ci}_${bestPrim.kind}`;
+    if (cl.isResidual) residualRegionIds.add(regionId);
     const surface = convBuildSurfaceForPrimitive(regionId, bestPrim);
     regions.push({
       regionId,
@@ -1529,11 +1546,13 @@ export function meshToBrep(
   // Step 4: Synthesize editable parametric feature tree
   const synthesizedFeatures: SynthesizedEditableFeature[] = [];
   if (synthesizeTree) {
-    const planeRegs = regions.filter((r) => r.primitive.kind === 'plane');
-    const cylRegs = regions.filter((r) => r.primitive.kind === 'cylinder');
-    const sphRegs = regions.filter((r) => r.primitive.kind === 'sphere');
-    const coneRegs = regions.filter((r) => r.primitive.kind === 'cone');
-    const torusRegs = regions.filter((r) => r.primitive.kind === 'torus');
+    const analyticRegions = regions.filter((r) => !residualRegionIds.has(r.regionId));
+    const residualRegions = regions.filter((r) => residualRegionIds.has(r.regionId));
+    const planeRegs = analyticRegions.filter((r) => r.primitive.kind === 'plane');
+    const cylRegs = analyticRegions.filter((r) => r.primitive.kind === 'cylinder');
+    const sphRegs = analyticRegions.filter((r) => r.primitive.kind === 'sphere');
+    const coneRegs = analyticRegions.filter((r) => r.primitive.kind === 'cone');
+    const torusRegs = analyticRegions.filter((r) => r.primitive.kind === 'torus');
 
     if (planeRegs.length >= 6) {
       synthesizedFeatures.push({
@@ -1590,6 +1609,17 @@ export function meshToBrep(
         },
       });
     }
+    if (residualRegions.length > 0) {
+      synthesizedFeatures.push({
+        featureId: `${id}_feat_residual_shell_patch`,
+        kind: 'shell-patch',
+        sourceRegionIds: residualRegions.map((r) => r.regionId),
+        parameters: {
+          patchCount: residualRegions.length,
+          triangleCount: residualRegions.reduce((sum, r) => sum + r.triangleIndices.length, 0),
+        },
+      });
+    }
   }
 
   return {
@@ -1602,14 +1632,28 @@ export function meshToBrep(
   };
 }
 
-function convCountOpenBoundaryEdges(positions: readonly Point[], indices: readonly number[]): number {
+interface ConvMeshEdgeTopology {
+  readonly openBoundaryEdgeCount: number;
+  readonly nonManifoldEdgeCount: number;
+  readonly reversedEdgeCount: number;
+  readonly watertight: boolean;
+}
+
+/**
+ * Analyze welded mesh edge topology: requires strictly 2 opposite-sense half-edges on every
+ * shared edge (rejecting open cnt === 1, non-manifold cnt > 2, and reversed orientation) (#3814).
+ */
+function convAnalyzeMeshTopology(positions: readonly Point[], indices: readonly number[]): ConvMeshEdgeTopology {
   // Weld vertices within 1e-4 mm via 27-neighbor spatial hash so clipped/capped shared edges match accurately
   const { remap } = weldPoints27(positions, 1e-4);
-  const edgeCounts = new Map<string, number>();
+  const edgeHalfCounts = new Map<string, [number, number]>();
+  let validTriangles = 0;
   for (let i = 0; i < indices.length; i += 3) {
     const a = remap[indices[i]];
     const b = remap[indices[i + 1]];
     const c = remap[indices[i + 2]];
+    if (a === b || b === c || c === a) continue;
+    validTriangles++;
     const pairs: readonly (readonly [number, number])[] = [
       [a, b],
       [b, c],
@@ -1618,16 +1662,36 @@ function convCountOpenBoundaryEdges(positions: readonly Point[], indices: readon
     for (let k = 0; k < 3; k++) {
       const u = pairs[k][0];
       const v = pairs[k][1];
-      if (u === v) continue;
-      const ek = u < v ? `${u}|${v}` : `${v}|${u}`;
-      edgeCounts.set(ek, (edgeCounts.get(ek) ?? 0) + 1);
+      const forward = u < v;
+      const ek = forward ? `${u}|${v}` : `${v}|${u}`;
+      let counts = edgeHalfCounts.get(ek);
+      if (!counts) {
+        counts = [0, 0];
+        edgeHalfCounts.set(ek, counts);
+      }
+      if (forward) counts[0]++;
+      else counts[1]++;
     }
   }
-  let open = 0;
-  for (const cnt of edgeCounts.values()) {
-    if (cnt === 1) open++;
+  let openBoundaryEdgeCount = 0;
+  let nonManifoldEdgeCount = 0;
+  let reversedEdgeCount = 0;
+  for (const [fwd, rev] of edgeHalfCounts.values()) {
+    const total = fwd + rev;
+    if (total === 1) {
+      openBoundaryEdgeCount++;
+    } else if (total > 2) {
+      nonManifoldEdgeCount++;
+    } else if (fwd !== 1 || rev !== 1) {
+      reversedEdgeCount++;
+    }
   }
-  return open;
+  const watertight =
+    validTriangles > 0
+    && openBoundaryEdgeCount === 0
+    && nonManifoldEdgeCount === 0
+    && reversedEdgeCount === 0;
+  return { openBoundaryEdgeCount, nonManifoldEdgeCount, reversedEdgeCount, watertight };
 }
 
 function convTriangleArea(p0: Point, p1: Point, p2: Point): number {
@@ -1677,14 +1741,14 @@ function convApplyDatumPlaneCut(
     flatG.push(0);
   }
 
-  const inputOpen = convCountOpenBoundaryEdges(mesh.positions, mesh.indices);
+  const inputTopo = convAnalyzeMeshTopology(mesh.positions, mesh.indices);
   let split;
   try {
     split = splitSoup(
       { P: flatP, I: flatI, G: flatG },
       n,
       planeD,
-      { weld: weldTol, cap: inputOpen === 0 ? 'below' : 'none', capGroup: 1 },
+      { weld: weldTol, cap: inputTopo.watertight ? 'below' : 'none', capGroup: 1 },
     );
   } catch {
     split = splitSoup(
@@ -1733,16 +1797,20 @@ function convApplyDatumPlaneCut(
 
   const scanTriCount = scanTris.length;
   const capTriCount = capTris.length;
-  const openEdges = convCountOpenBoundaryEdges(outPos, outIdx);
+  const outTopo = convAnalyzeMeshTopology(outPos, outIdx);
   const groupId = op.id ?? 'datum_cut_plane';
-  const faceGroups: ConvergentAnalyticFaceGroup[] = [
-    {
+  const faceGroups: ConvergentAnalyticFaceGroup[] = [];
+  if (scanTriCount > 0) {
+    faceGroups.push({
       groupId: `${mesh.id ?? 'scan'}_original_facets`,
       source: 'scan-mesh',
       triangleStart: 0,
       triangleCount: scanTriCount,
-    },
-    {
+    });
+  }
+  let analyticFaceGroupCount = 0;
+  if (capTriCount > 0) {
+    faceGroups.push({
       groupId,
       source: 'analytic-feature',
       analyticKind: 'plane',
@@ -1750,8 +1818,9 @@ function convApplyDatumPlaneCut(
       axisOrNormal: n,
       triangleStart: scanTriCount,
       triangleCount: capTriCount,
-    },
-  ];
+    });
+    analyticFaceGroupCount = 1;
+  }
 
   return {
     mesh: {
@@ -1760,9 +1829,9 @@ function convApplyDatumPlaneCut(
       indices: outIdx,
       faceGroups,
     },
-    watertight: openEdges === 0,
-    openBoundaryEdgeCount: openEdges,
-    analyticFaceGroupCount: 1,
+    watertight: outTopo.watertight,
+    openBoundaryEdgeCount: outTopo.openBoundaryEdgeCount,
+    analyticFaceGroupCount,
     removedTriangleCount: removed,
     addedTriangleCount: capTriCount,
   };
@@ -2091,7 +2160,7 @@ function convApplyMountingBossOrHole(
   const capStart = cylStart + cylTriCount;
   const capTriCount = emitGroup(capTris);
 
-  const openEdges = convCountOpenBoundaryEdges(outPos, outIdx);
+  const outTopo = convAnalyzeMeshTopology(outPos, outIdx);
   const faceGroups: ConvergentAnalyticFaceGroup[] = [
     {
       groupId: `${mesh.id ?? 'scan'}_original_facets`,
@@ -2134,8 +2203,8 @@ function convApplyMountingBossOrHole(
       indices: outIdx,
       faceGroups,
     },
-    watertight: openEdges === 0,
-    openBoundaryEdgeCount: openEdges,
+    watertight: outTopo.watertight,
+    openBoundaryEdgeCount: outTopo.openBoundaryEdgeCount,
     analyticFaceGroupCount,
     removedTriangleCount: Math.max(0, origTriCount - keptScanTriCount),
     addedTriangleCount: cylTriCount + capTriCount,
