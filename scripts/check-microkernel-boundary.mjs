@@ -1,20 +1,18 @@
 #!/usr/bin/env node
 /**
- * Permanent Layer 0 Micro-Kernel Boundary Enforcement Gate (#3585 Wave 4 K5).
+ * Permanent Layer 0 Micro-Kernel Boundary Enforcement Gate (#3585, #3599 HARD ZERO).
  *
  * Enforces that the Layer 0 pure geometry/topology core:
  *   `packages/barocss-cad/src/{core,brep,nurbs,intersect,blend,mesh}`
  * NEVER introduces upward dependencies into:
  *   - `packages/barocss-cad/src/part/` (hard-forbidden: 0 allowed)
  *   - `packages/barocss-cad/src/io/` (hard-forbidden: 0 allowed)
+ *   - `packages/barocss-cad/src/features/` from ANY Layer 0 directory (hard-forbidden: 0 allowed, no baseline exemptions)
  *   - Domain/higher-layer packages `@barocss/cad-{parts,sheet,frames,cae,model,interop,projection,react}` or `@barocss/viewer` (hard-forbidden: 0 allowed)
- *   - `packages/barocss-cad/src/features/` from `core/`, `brep/`, `intersect/`, or `mesh/` (hard-forbidden: 0 allowed)
- *   - Any new `packages/barocss-cad/src/features/` import from `blend/` or `nurbs/`
- *     beyond the checked-in monotonic ratchet baseline (`scripts/microkernel-boundary-baseline.json`).
  *
  * Usage:
- *   node scripts/check-microkernel-boundary.mjs --check   # fail on any violation or new upward edge
- *   node scripts/check-microkernel-boundary.mjs --write   # update ratchet baseline after removing legacy edges
+ *   node scripts/check-microkernel-boundary.mjs --check   # fail on any Layer 0 upward import (hard 0)
+ *   node scripts/check-microkernel-boundary.mjs --write   # verify hard 0 and write empty baseline file
  */
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -35,7 +33,7 @@ export const LAYER0_DIRS = Object.freeze([
   'mesh',
 ]);
 
-export const STRICT_ZERO_LAYER0_DIRS = new Set(['core', 'brep', 'intersect', 'mesh']);
+export const STRICT_ZERO_LAYER0_DIRS = new Set(LAYER0_DIRS);
 
 export const HARD_FORBIDDEN_INTERNAL_DIRS = new Set(['part', 'io']);
 
@@ -195,26 +193,26 @@ if (isMain) {
     }
     const payload = {
       version: 1,
-      note: 'Monotonic ratchet of remaining legacy Layer 0 -> features/ imports (#3585). New edges are forbidden; removing edges shrinks this list toward zero.',
-      legacyFeatureEdges: scan.legacyFeatureEdges,
+      note: 'Hard-zero Layer 0 micro-kernel boundary (#3599): all legacy Layer 0 -> features/ edges have been eliminated. All Layer 0 directories enforce permanent hard-zero upward imports.',
+      legacyFeatureEdges: [],
     };
     writeFileSync(BASELINE_FILE, JSON.stringify(payload, null, 2) + '\n');
-    console.log(`Wrote micro-kernel boundary baseline (${scan.legacyFeatureEdges.length} legacy edges, 0 hard violations).`);
+    console.log('Wrote micro-kernel boundary baseline (0 legacy edges, 0 hard violations — hard zero).');
     process.exit(0);
   }
 
   const report = checkMicrokernelBoundary(ROOT, BASELINE_FILE);
   if (!report.ok) {
-    console.error('Layer 0 Micro-Kernel Boundary Violation (#3585):');
+    console.error('Layer 0 Micro-Kernel Boundary Violation (#3585, #3599 hard zero):');
     for (const v of report.hardViolations) {
       console.error(`  [HARD] ${v.file}: ${v.reason}`);
     }
     for (const e of report.newFeatureEdges) {
-      console.error(`  [NEW UPWARD EDGE] ${e} (not in scripts/microkernel-boundary-baseline.json)`);
+      console.error(`  [NEW UPWARD EDGE] ${e}`);
     }
     process.exit(1);
   }
   console.log(
-    `check-microkernel-boundary: OK (hard-violations=0, legacy-feature-edges=${report.legacyFeatureEdges.length}, retired=${report.retiredFeatureEdges.length})`,
+    `check-microkernel-boundary: OK (hard-zero enforced: hard-violations=0, legacy-feature-edges=${report.legacyFeatureEdges.length})`,
   );
 }

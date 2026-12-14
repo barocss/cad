@@ -4,8 +4,8 @@ import type { CadAstDeclaration, CadAstValue } from '../../language/source-ast.j
 import { validateCurve, curveDomain } from '../../core/math.js';
 import { insertSourceCurveKnot } from './source-curve-knot-insertion.js';
 import type { SourceCurveKnotInsertionResult } from './source-curve-knot-insertion.js';
-import { buildPiecewiseRationalLoftSurface } from '../../features/piecewise-rational-loft.js';
-import type { PiecewiseRationalLoftResult, PiecewiseRationalLoftReport } from '../../features/piecewise-rational-loft.js';
+import { buildPiecewiseRationalLoftSurface } from '../surfaces/piecewise-rational-loft.js';
+import type { PiecewiseRationalLoftResult, PiecewiseRationalLoftReport } from '../surfaces/piecewise-rational-loft.js';
 import type { Curve, Model } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
