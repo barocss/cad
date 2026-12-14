@@ -213,7 +213,8 @@ export type SketchGraphOpErrorCode =
   | 'DRIVEN_DIMENSION_READONLY'
   | 'REGION_NOT_FOUND'
   | 'OVER_DEFINED_SUGGESTED_DRIVEN'
-  | 'SOLVER_CONFLICT';
+  | 'SOLVER_CONFLICT'
+  | 'BATCH_ROLLED_BACK';
 
 export interface SketchGraphOverDefineProposal {
   readonly opIndex?: number;
@@ -686,6 +687,8 @@ interface InternalGcsSolveOutcome {
   readonly status: string;
 }
 
+const MAX_ARC_SWEEP_RAD = 2 * Math.PI - 1e-3;
+
 function arcBulgeFromSolvedCenter(a: P2, b: P2, center: P2, prevSign: number): number {
   const a0 = Math.atan2(a[1] - center[1], a[0] - center[0]);
   const a1 = Math.atan2(b[1] - center[1], b[0] - center[0]);
@@ -693,9 +696,11 @@ function arcBulgeFromSolvedCenter(a: P2, b: P2, center: P2, prevSign: number): n
   if (prevSign >= 0) {
     while (sweep < 0) sweep += 2 * Math.PI;
     while (sweep > 2 * Math.PI) sweep -= 2 * Math.PI;
+    if (sweep > MAX_ARC_SWEEP_RAD) sweep = MAX_ARC_SWEEP_RAD;
   } else {
     while (sweep > 0) sweep -= 2 * Math.PI;
     while (sweep < -2 * Math.PI) sweep += 2 * Math.PI;
+    if (sweep < -MAX_ARC_SWEEP_RAD) sweep = -MAX_ARC_SWEEP_RAD;
   }
   return Math.tan(sweep / 4);
 }
@@ -2418,6 +2423,29 @@ export function applySketchGraphOps(
       });
       if (!partialRollback) {
         current = initialState;
+        for (let k = 0; k < opResults.length; k++) {
+          if (opResults[k].ok) {
+            opResults[k] = {
+              ...opResults[k],
+              ok: false,
+              code: 'BATCH_ROLLED_BACK',
+              message: `Rolled back because batch operation #${i} failed (partialRollback: false).`,
+            };
+          }
+        }
+        for (let k = i + 1; k < ops.length; k++) {
+          opResults.push({
+            opIndex: k,
+            opType: ops[k].type,
+            ok: false,
+            stage: 1,
+            code: 'BATCH_ROLLED_BACK',
+            entityIds: [],
+            message: `Skipped and rolled back because batch operation #${i} failed (partialRollback: false).`,
+          });
+        }
+        appliedCount = 0;
+        rolledBackCount = ops.length;
         break;
       }
       current = snapshot;
@@ -2586,6 +2614,29 @@ export function applySketchGraphOps(
         current = snapshot;
         if (!partialRollback) {
           current = initialState;
+          for (let k = 0; k < opResults.length; k++) {
+            if (opResults[k].ok) {
+              opResults[k] = {
+                ...opResults[k],
+                ok: false,
+                code: 'BATCH_ROLLED_BACK',
+                message: `Rolled back because batch operation #${i} failed (partialRollback: false).`,
+              };
+            }
+          }
+          for (let k = i + 1; k < ops.length; k++) {
+            opResults.push({
+              opIndex: k,
+              opType: ops[k].type,
+              ok: false,
+              stage: 2,
+              code: 'BATCH_ROLLED_BACK',
+              entityIds: [],
+              message: `Skipped and rolled back because batch operation #${i} failed (partialRollback: false).`,
+            });
+          }
+          appliedCount = 0;
+          rolledBackCount = ops.length;
           break;
         }
         continue;
@@ -2628,6 +2679,29 @@ export function applySketchGraphOps(
           current = snapshot;
           if (!partialRollback) {
             current = initialState;
+            for (let k = 0; k < opResults.length; k++) {
+              if (opResults[k].ok) {
+                opResults[k] = {
+                  ...opResults[k],
+                  ok: false,
+                  code: 'BATCH_ROLLED_BACK',
+                  message: `Rolled back because batch operation #${i} failed (partialRollback: false).`,
+                };
+              }
+            }
+            for (let k = i + 1; k < ops.length; k++) {
+              opResults.push({
+                opIndex: k,
+                opType: ops[k].type,
+                ok: false,
+                stage: 2,
+                code: 'BATCH_ROLLED_BACK',
+                entityIds: [],
+                message: `Skipped and rolled back because batch operation #${i} failed (partialRollback: false).`,
+              });
+            }
+            appliedCount = 0;
+            rolledBackCount = ops.length;
             break;
           }
           continue;

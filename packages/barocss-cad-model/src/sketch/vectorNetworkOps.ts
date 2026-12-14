@@ -976,7 +976,14 @@ export function sliceSketchShapes(
     return { ok: false, reason: 'No slice split found — ensure the cutting curve crosses completely through a closed profile or shapes overlap.' };
   }
 
+  const canonicalLoopKey = (poly: SketchPolygon): string => {
+    const pts = poly.points.map(p => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)}`).sort();
+    const absBulges = (poly.bulges ?? []).map(b => `${Math.round(Math.abs(b) * 1e4)}`).sort();
+    return `${pts.join('|')}#${absBulges.join(',')}`;
+  };
+
   const polygons: SketchPolygon[] = [];
+  const emittedKeys = new Set<string>();
   let totalAreaMm2 = 0;
   for (let i = 0; i < validRegions.length; i++) {
     const poly = loopSegmentsToClosedPolygon(validRegions[i].outer, {
@@ -985,7 +992,25 @@ export function sliceSketchShapes(
     });
     if (!poly) continue;
     polygons.push(poly);
+    emittedKeys.add(canonicalLoopKey(poly));
     totalAreaMm2 += Math.abs(validRegions[i].area);
+  }
+
+  // Preserve inner hole loops on any sliced region (avoiding duplicates when a hole interior
+  // was already emitted as its own elementary region above).
+  for (let i = 0; i < validRegions.length; i++) {
+    const holes = validRegions[i].holes;
+    for (let h = 0; h < holes.length; h++) {
+      const holePoly = loopSegmentsToClosedPolygon(holes[h], {
+        bezierMode: opts.bezierMode,
+        bezierToleranceMm: opts.bezierToleranceMm,
+      });
+      if (!holePoly) continue;
+      const key = canonicalLoopKey(holePoly);
+      if (emittedKeys.has(key)) continue;
+      emittedKeys.add(key);
+      polygons.push(holePoly);
+    }
   }
 
   if (polygons.length < 2) {
