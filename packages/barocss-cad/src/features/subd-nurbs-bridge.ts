@@ -491,12 +491,13 @@ export function subdivideSemiSharpCage(cage: SemiSharpSubdCage): SemiSharpRefine
           (p1[1] + 6 * pv[1] + p2[1]) / 8,
           (p1[2] + 6 * pv[2] + p2[2]) / 8,
         ];
-        const sAvg = 0.5 * (
-          Math.min(1, sharpEdges[0].sharpness) + Math.min(1, sharpEdges[1].sharpness)
-        );
+        const sAvg = Math.min(1, 0.5 * (sharpEdges[0].sharpness + sharpEdges[1].sharpness));
         vp = lerpPt(vSmooth, vCrease, sAvg);
       } else if (sharpEdges.length >= 3) {
-        const sAvg = sharpEdges.reduce((acc, e) => acc + Math.min(1, e.sharpness), 0) / sharpEdges.length;
+        const sAvg = Math.min(
+          1,
+          sharpEdges.reduce((acc, e) => acc + e.sharpness, 0) / sharpEdges.length,
+        );
         vp = lerpPt(vSmooth, pv, sAvg);
       } else {
         vp = vSmooth;
@@ -586,11 +587,12 @@ export function subdToNurbsBridge(
     semiSharpSteps++;
   }
 
-  // Promote any remaining creases >= INFINITE_SHARPNESS into binary creases for exact buildSubd
+  // Promote any remaining creases with sharpness >= 1 (including infinite creases and
+  // high-sharpness semi-sharp creases capped by maxSemiSharpSteps) into binary creases for buildSubd.
   const finalCreases: [number, number][] = [...(current.creases ?? []).map(([a, b]) => [a, b] as [number, number])];
   const seenCrease = new Set(finalCreases.map(([a, b]) => edgeKey(a, b)));
   for (const wc of current.weightedCreases ?? []) {
-    if (wc.sharpness >= INFINITE_SHARPNESS) {
+    if (wc.sharpness >= 1) {
       const k = edgeKey(wc.edge[0], wc.edge[1]);
       if (!seenCrease.has(k)) {
         seenCrease.add(k);
@@ -735,19 +737,89 @@ export function nurbsSurfaceToSubdCage(
   }
   const rmsFitErrorMM = count > 0 ? Math.sqrt(sumSq / count) : 0;
 
-  // Pack positions & quad faces
-  const positions: number[] = [];
-  for (let i = 0; i < nU; i++) {
-    for (let j = 0; j < nV; j++) {
-      const p = controlGrid[i][j];
-      positions.push(p[0], p[1], p[2]);
+  // Snap collapsed boundary pole rows/columns (e.g. sphere poles, cone apex) to their exact centroid
+  // before spatial welding so all pole vertices collapse into a single manifold vertex.
+  const weldTol = Math.max(1e-9, seamTol);
+  const snapCollapsedBoundary = (pts: readonly Point[]): Point | null => {
+    if (pts.length < 2) return null;
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    for (const p of pts) {
+      cx += p[0];
+      cy += p[1];
+      cz += p[2];
+    }
+    const inv = 1 / pts.length;
+    const centroid: Point = [cx * inv, cy * inv, cz * inv];
+    for (const p of pts) {
+      if (len(sub(p, centroid)) > seamTol) return null;
+    }
+    return centroid;
+  };
+
+  const weldedGrid: Point[][] = controlGrid.map(row => row.map(p => [p[0], p[1], p[2]] as Point));
+  if (!closedV && nU >= 2) {
+    for (const j of [0, nV - 1]) {
+      const pole = snapCollapsedBoundary(weldedGrid.map(row => row[j]));
+      if (pole) {
+        for (let i = 0; i < nU; i++) weldedGrid[i][j] = pole;
+      }
     }
   }
-  const vid = (i: number, j: number) => (i % nU) * nV + (j % nV);
+  if (!closedU && nV >= 2) {
+    for (const i of [0, nU - 1]) {
+      const pole = snapCollapsedBoundary(weldedGrid[i]);
+      if (pole) {
+        for (let j = 0; j < nV; j++) weldedGrid[i][j] = pole;
+      }
+    }
+  }
+
+  // Pack positions with 27-neighbor spatial welding so collapsed poles share one vertex
+  const positions: number[] = [];
+  const spatialMap = new Map<string, number[]>();
+  const addOrWeldVertex = (p: Point): number => {
+    const gx = Math.round(p[0] / weldTol);
+    const gy = Math.round(p[1] / weldTol);
+    const gz = Math.round(p[2] / weldTol);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = spatialMap.get(`${gx + dx},${gy + dy},${gz + dz}`);
+          if (!bucket) continue;
+          for (const idx of bucket) {
+            const q = getPt(positions, idx);
+            if (len(sub(p, q)) <= weldTol) return idx;
+          }
+        }
+      }
+    }
+    const idx = positions.length / 3;
+    positions.push(p[0], p[1], p[2]);
+    const key = `${gx},${gy},${gz}`;
+    const bucket = spatialMap.get(key);
+    if (bucket) bucket.push(idx);
+    else spatialMap.set(key, [idx]);
+    return idx;
+  };
+
+  const vIdx: number[][] = Array.from({ length: nU }, (_, i) =>
+    Array.from({ length: nV }, (_, j) => addOrWeldVertex(weldedGrid[i][j])),
+  );
   const faces: number[][] = [];
   for (let i = 0; i < spansU; i++) {
+    const i0 = i % nU;
+    const i1 = (i + 1) % nU;
     for (let j = 0; j < spansV; j++) {
-      faces.push([vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)]);
+      const j0 = j % nV;
+      const j1 = (j + 1) % nV;
+      const quad = [vIdx[i0][j0], vIdx[i1][j0], vIdx[i1][j1], vIdx[i0][j1]];
+      // Deduplicate consecutive collapsed vertices (emits triangle fans at poles, quads elsewhere)
+      const dedup = quad.filter((v, idx, arr) => v !== arr[(idx + arr.length - 1) % arr.length]);
+      if (dedup.length >= 3 && new Set(dedup).size === dedup.length) {
+        faces.push(dedup);
+      }
     }
   }
 
@@ -1129,27 +1201,68 @@ export function enforceSubdCageSymmetry(
     }
   }
 
+  // Build 27-neighbor spatial hash over negative half-space vertices for O(V) 1:1 matching.
+  const cellSize = Math.max(1e-7, mirrorTol);
+  const negBuckets = new Map<string, number[]>();
+  for (let j = 0; j < vCount; j++) {
+    if (side[j] !== -1) continue;
+    const q = getPt(nextPos, j);
+    const gx = Math.floor(q[0] / cellSize);
+    const gy = Math.floor(q[1] / cellSize);
+    const gz = Math.floor(q[2] / cellSize);
+    const key = `${gx},${gy},${gz}`;
+    const bucket = negBuckets.get(key);
+    if (bucket) bucket.push(j);
+    else negBuckets.set(key, [j]);
+  }
+
+  interface MirrorCandidate {
+    readonly posIdx: number;
+    readonly negIdx: number;
+    readonly distSq: number;
+    readonly mirrored: Point;
+  }
+  const mirrorTolSq = mirrorTol * mirrorTol;
+  const candidates: MirrorCandidate[] = [];
   for (let i = 0; i < vCount; i++) {
     if (side[i] !== 1) continue;
     const p = getPt(nextPos, i);
     const mirrored = reflectPointAcrossPlane(p, origin, normal);
-    let bestJ = -1;
-    let bestD = mirrorTol;
-    for (let j = 0; j < vCount; j++) {
-      if (side[j] !== -1) continue;
-      const q = getPt(nextPos, j);
-      const d = Math.hypot(q[0] - mirrored[0], q[1] - mirrored[1], q[2] - mirrored[2]);
-      if (d <= bestD) {
-        bestD = d;
-        bestJ = j;
+    const gx = Math.floor(mirrored[0] / cellSize);
+    const gy = Math.floor(mirrored[1] / cellSize);
+    const gz = Math.floor(mirrored[2] / cellSize);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = negBuckets.get(`${gx + dx},${gy + dy},${gz + dz}`);
+          if (!bucket) continue;
+          for (const j of bucket) {
+            const q = getPt(nextPos, j);
+            const ex = q[0] - mirrored[0];
+            const ey = q[1] - mirrored[1];
+            const ez = q[2] - mirrored[2];
+            const distSq = ex * ex + ey * ey + ez * ez;
+            if (distSq <= mirrorTolSq) {
+              candidates.push({ posIdx: i, negIdx: j, distSq, mirrored });
+            }
+          }
+        }
       }
     }
-    if (bestJ >= 0) {
-      nextPos[3 * bestJ] = mirrored[0];
-      nextPos[3 * bestJ + 1] = mirrored[1];
-      nextPos[3 * bestJ + 2] = mirrored[2];
-      pairedVertices++;
-    }
+  }
+
+  // Deterministic closest-first greedy 1:1 matching so two + vertices never overwrite the same - vertex.
+  candidates.sort((a, b) => a.distSq - b.distSq || a.posIdx - b.posIdx || a.negIdx - b.negIdx);
+  const matchedPos = new Uint8Array(vCount);
+  const matchedNeg = new Uint8Array(vCount);
+  for (const c of candidates) {
+    if (matchedPos[c.posIdx] || matchedNeg[c.negIdx]) continue;
+    matchedPos[c.posIdx] = 1;
+    matchedNeg[c.negIdx] = 1;
+    nextPos[3 * c.negIdx] = c.mirrored[0];
+    nextPos[3 * c.negIdx + 1] = c.mirrored[1];
+    nextPos[3 * c.negIdx + 2] = c.mirrored[2];
+    pairedVertices++;
   }
 
   return {
@@ -1171,8 +1284,8 @@ export function applySubdSculptBrush(
   const strength = Math.max(0, Math.min(1, brush.strength ?? 0.5));
   const vCount = Math.floor(cage.positions.length / 3);
   const nextPos = new Float64Array(cage.positions);
-  const affected: number[] = [];
-  const mirrored: number[] = [];
+  const affectedSet = new Set<number>();
+  const mirroredSet = new Set<number>();
 
   // Compute vertex normals and 1-ring neighbors for inflate / smooth brushes.
   const vNorm = new Float64Array(vCount * 3);
@@ -1196,115 +1309,161 @@ export function applySubdSculptBrush(
     vNorm[3 * i + 2] /= l;
   }
 
-  const nextWeightedCreases = cage.weightedCreases ? [...cage.weightedCreases] : [];
+  const creaseMap = new Map<string, SemiSharpCrease>();
+  for (const wc of cage.weightedCreases ?? []) {
+    creaseMap.set(edgeKey(wc.edge[0], wc.edge[1]), wc);
+  }
   let maxDisp = 0;
 
-  const applyStrokeAt = (center: Point, deltaVec: Point | undefined, targetList: number[]) => {
-    if (brush.mode === 'crease') {
-      const sharp = Math.max(0, Math.min(INFINITE_SHARPNESS, brush.creaseSharpness ?? 2));
-      const seen = new Set<string>();
-      for (const face of cage.faces) {
-        for (let k = 0; k < face.length; k++) {
-          const a = face[k];
-          const b = face[(k + 1) % face.length];
-          const key = edgeKey(a, b);
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const pa = getPt(cage.positions, a);
-          const pb = getPt(cage.positions, b);
-          const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
-          const d = Math.hypot(mid[0] - center[0], mid[1] - center[1], mid[2] - center[2]);
-          if (d <= radius) {
-            const w = (1 - (d / radius) ** 2) ** 2 * strength;
-            const existingIdx = nextWeightedCreases.findIndex(c => edgeKey(c.edge[0], c.edge[1]) === key);
-            const nextSharp = Math.min(INFINITE_SHARPNESS, sharp * w + (existingIdx >= 0 ? nextWeightedCreases[existingIdx].sharpness : 0));
-            if (existingIdx >= 0) nextWeightedCreases[existingIdx] = { edge: [a, b], sharpness: nextSharp };
-            else nextWeightedCreases.push({ edge: [a, b], sharpness: nextSharp });
-            if (!targetList.includes(a)) targetList.push(a);
-            if (!targetList.includes(b)) targetList.push(b);
+  const symPlane = brush.symmetry ? resolveSymmetryPlane(brush.symmetry) : null;
+  const centerSigned = symPlane
+    ? (brush.center[0] - symPlane.origin[0]) * symPlane.normal[0]
+      + (brush.center[1] - symPlane.origin[1]) * symPlane.normal[1]
+      + (brush.center[2] - symPlane.origin[2]) * symPlane.normal[2]
+    : 0;
+  const hasMirrorStroke = symPlane !== null && Math.abs(centerSigned) > symPlane.seamSnap;
+  const primarySide = centerSigned >= 0 ? 1 : -1;
+
+  const mCenter: Point | undefined = hasMirrorStroke && symPlane
+    ? reflectPointAcrossPlane(brush.center, symPlane.origin, symPlane.normal)
+    : undefined;
+  const mDeltaVec: Point | undefined = hasMirrorStroke && symPlane && brush.delta
+    ? (() => {
+        const dn = brush.delta[0] * symPlane.normal[0]
+          + brush.delta[1] * symPlane.normal[1]
+          + brush.delta[2] * symPlane.normal[2];
+        return [
+          brush.delta[0] - 2 * dn * symPlane.normal[0],
+          brush.delta[1] - 2 * dn * symPlane.normal[1],
+          brush.delta[2] - 2 * dn * symPlane.normal[2],
+        ] as Point;
+      })()
+    : undefined;
+
+  const normalizeFlatDir = (vec: Point | undefined): Point => {
+    if (!vec) return [0, 0, 1];
+    const l = Math.hypot(vec[0], vec[1], vec[2]) || 1;
+    return [vec[0] / l, vec[1] / l, vec[2] / l];
+  };
+
+  if (brush.mode === 'crease') {
+    const sharp = Math.max(0, Math.min(INFINITE_SHARPNESS, brush.creaseSharpness ?? 2));
+    const seen = new Set<string>();
+    for (const face of cage.faces) {
+      for (let k = 0; k < face.length; k++) {
+        const a = face[k];
+        const b = face[(k + 1) % face.length];
+        const key = edgeKey(a, b);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const pa = getPt(cage.positions, a);
+        const pb = getPt(cage.positions, b);
+        const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
+
+        // Partition strictly by half-space when mirrored so seam/overlap edges never accumulate 2x sharpness.
+        let useMirror = false;
+        if (hasMirrorStroke && symPlane) {
+          const sMid = (mid[0] - symPlane.origin[0]) * symPlane.normal[0]
+            + (mid[1] - symPlane.origin[1]) * symPlane.normal[1]
+            + (mid[2] - symPlane.origin[2]) * symPlane.normal[2];
+          if (Math.abs(sMid) > symPlane.seamSnap && sMid * primarySide < 0) {
+            useMirror = true;
           }
         }
+        const strokeCenter = useMirror && mCenter ? mCenter : brush.center;
+        const d = Math.hypot(mid[0] - strokeCenter[0], mid[1] - strokeCenter[1], mid[2] - strokeCenter[2]);
+        if (d <= radius) {
+          const w = (1 - (d / radius) ** 2) ** 2 * strength;
+          if (w <= 1e-9) continue;
+          const existing = creaseMap.get(key);
+          const nextSharp = Math.min(INFINITE_SHARPNESS, sharp * w + (existing ? existing.sharpness : 0));
+          creaseMap.set(key, { edge: [a, b], sharpness: nextSharp });
+          const targetSet = useMirror ? mirroredSet : affectedSet;
+          targetSet.add(a);
+          targetSet.add(b);
+        }
       }
-      return;
     }
-
-    const flatN = deltaVec
-      ? (() => {
-          const l = Math.hypot(deltaVec[0], deltaVec[1], deltaVec[2]) || 1;
-          return [deltaVec[0] / l, deltaVec[1] / l, deltaVec[2] / l] as Point;
-        })()
-      : ([0, 0, 1] as Point);
+  } else {
+    const primaryFlatN = normalizeFlatDir(brush.delta);
+    const mirrorFlatN = normalizeFlatDir(mDeltaVec);
 
     for (let i = 0; i < vCount; i++) {
       const p = getPt(cage.positions, i);
-      const d = Math.hypot(p[0] - center[0], p[1] - center[1], p[2] - center[2]);
-      if (d > radius) continue;
-      const t = d / radius;
-      const w = (1 - t * t) ** 2 * strength;
-      if (w <= 1e-9) continue;
-
-      let dx = 0;
-      let dy = 0;
-      let dz = 0;
-      if (brush.mode === 'grab' && deltaVec) {
-        dx = deltaVec[0] * w;
-        dy = deltaVec[1] * w;
-        dz = deltaVec[2] * w;
-      } else if (brush.mode === 'inflate') {
-        const mag = radius * 0.25 * w;
-        dx = vNorm[3 * i] * mag;
-        dy = vNorm[3 * i + 1] * mag;
-        dz = vNorm[3 * i + 2] * mag;
-      } else if (brush.mode === 'smooth' && neighbors[i].size > 0) {
-        let ax = 0, ay = 0, az = 0;
-        for (const nb of neighbors[i]) {
-          const q = getPt(cage.positions, nb);
-          ax += q[0]; ay += q[1]; az += q[2];
+      let isSeam = false;
+      let useMirror = false;
+      if (symPlane) {
+        const s0 = (p[0] - symPlane.origin[0]) * symPlane.normal[0]
+          + (p[1] - symPlane.origin[1]) * symPlane.normal[1]
+          + (p[2] - symPlane.origin[2]) * symPlane.normal[2];
+        if (Math.abs(s0) <= symPlane.seamSnap) {
+          isSeam = true;
+        } else if (hasMirrorStroke && s0 * primarySide < 0) {
+          useMirror = true;
         }
-        const inv = 1 / neighbors[i].size;
-        dx = (ax * inv - p[0]) * w;
-        dy = (ay * inv - p[1]) * w;
-        dz = (az * inv - p[2]) * w;
-      } else if (brush.mode === 'flatten') {
-        const signed = (p[0] - center[0]) * flatN[0] + (p[1] - center[1]) * flatN[1] + (p[2] - center[2]) * flatN[2];
-        dx = -signed * flatN[0] * w;
-        dy = -signed * flatN[1] * w;
-        dz = -signed * flatN[2] * w;
       }
 
-      nextPos[3 * i] += dx;
-      nextPos[3 * i + 1] += dy;
-      nextPos[3 * i + 2] += dz;
-      maxDisp = Math.max(maxDisp, Math.hypot(dx, dy, dz));
-      if (!targetList.includes(i)) targetList.push(i);
-    }
-  };
+      const strokeCenter = useMirror && mCenter ? mCenter : brush.center;
+      const strokeDelta = useMirror ? mDeltaVec : brush.delta;
+      const flatN = useMirror ? mirrorFlatN : primaryFlatN;
 
-  applyStrokeAt(brush.center, brush.delta, affected);
+      const d = Math.hypot(p[0] - strokeCenter[0], p[1] - strokeCenter[1], p[2] - strokeCenter[2]);
+      if (d <= radius) {
+        const t = d / radius;
+        const w = (1 - t * t) ** 2 * strength;
+        if (w > 1e-9) {
+          let dx = 0;
+          let dy = 0;
+          let dz = 0;
+          if (brush.mode === 'grab' && strokeDelta) {
+            dx = strokeDelta[0] * w;
+            dy = strokeDelta[1] * w;
+            dz = strokeDelta[2] * w;
+          } else if (brush.mode === 'inflate') {
+            const mag = radius * 0.25 * w;
+            dx = vNorm[3 * i] * mag;
+            dy = vNorm[3 * i + 1] * mag;
+            dz = vNorm[3 * i + 2] * mag;
+          } else if (brush.mode === 'smooth' && neighbors[i].size > 0) {
+            let ax = 0, ay = 0, az = 0;
+            for (const nb of neighbors[i]) {
+              const q = getPt(cage.positions, nb);
+              ax += q[0]; ay += q[1]; az += q[2];
+            }
+            const inv = 1 / neighbors[i].size;
+            dx = (ax * inv - p[0]) * w;
+            dy = (ay * inv - p[1]) * w;
+            dz = (az * inv - p[2]) * w;
+          } else if (brush.mode === 'flatten') {
+            const signed = (p[0] - strokeCenter[0]) * flatN[0]
+              + (p[1] - strokeCenter[1]) * flatN[1]
+              + (p[2] - strokeCenter[2]) * flatN[2];
+            dx = -signed * flatN[0] * w;
+            dy = -signed * flatN[1] * w;
+            dz = -signed * flatN[2] * w;
+          }
 
-  if (brush.symmetry) {
-    const { origin, normal, seamSnap } = resolveSymmetryPlane(brush.symmetry);
-    const centerDist = Math.abs(
-      (brush.center[0] - origin[0]) * normal[0]
-      + (brush.center[1] - origin[1]) * normal[1]
-      + (brush.center[2] - origin[2]) * normal[2],
-    );
-    if (centerDist > seamSnap) {
-      const mCenter = reflectPointAcrossPlane(brush.center, origin, normal);
-      const mDelta = brush.delta
-        ? reflectPointAcrossPlane([origin[0] + brush.delta[0], origin[1] + brush.delta[1], origin[2] + brush.delta[2]], origin, normal)
-        : undefined;
-      const mDeltaVec: Point | undefined = mDelta
-        ? [mDelta[0] - origin[0], mDelta[1] - origin[1], mDelta[2] - origin[2]]
-        : undefined;
-      applyStrokeAt(mCenter, mDeltaVec, mirrored);
-    }
-    // Keep seam vertices pinned on the symmetry plane after displacement.
-    for (let i = 0; i < vCount; i++) {
-      const p0 = getPt(cage.positions, i);
-      const s0 = (p0[0] - origin[0]) * normal[0] + (p0[1] - origin[1]) * normal[1] + (p0[2] - origin[2]) * normal[2];
-      if (Math.abs(s0) <= seamSnap) {
-        const snapped = projectPointOntoPlane(getPt(nextPos, i), origin, normal);
+          let nx = p[0] + dx;
+          let ny = p[1] + dy;
+          let nz = p[2] + dz;
+          if (isSeam && symPlane) {
+            const snapped = projectPointOntoPlane([nx, ny, nz], symPlane.origin, symPlane.normal);
+            nx = snapped[0];
+            ny = snapped[1];
+            nz = snapped[2];
+          }
+          nextPos[3 * i] = nx;
+          nextPos[3 * i + 1] = ny;
+          nextPos[3 * i + 2] = nz;
+          maxDisp = Math.max(maxDisp, Math.hypot(nx - p[0], ny - p[1], nz - p[2]));
+          (useMirror ? mirroredSet : affectedSet).add(i);
+          continue;
+        }
+      }
+
+      // Keep untouched seam vertices pinned on the symmetry plane.
+      if (isSeam && symPlane) {
+        const snapped = projectPointOntoPlane(p, symPlane.origin, symPlane.normal);
         nextPos[3 * i] = snapped[0];
         nextPos[3 * i + 1] = snapped[1];
         nextPos[3 * i + 2] = snapped[2];
@@ -1312,14 +1471,32 @@ export function applySubdSculptBrush(
     }
   }
 
+  // Also pin seam vertices in crease mode when symmetry is active.
+  if (brush.mode === 'crease' && symPlane) {
+    for (let i = 0; i < vCount; i++) {
+      const p0 = getPt(cage.positions, i);
+      const s0 = (p0[0] - symPlane.origin[0]) * symPlane.normal[0]
+        + (p0[1] - symPlane.origin[1]) * symPlane.normal[1]
+        + (p0[2] - symPlane.origin[2]) * symPlane.normal[2];
+      if (Math.abs(s0) <= symPlane.seamSnap) {
+        const snapped = projectPointOntoPlane(p0, symPlane.origin, symPlane.normal);
+        nextPos[3 * i] = snapped[0];
+        nextPos[3 * i + 1] = snapped[1];
+        nextPos[3 * i + 2] = snapped[2];
+      }
+    }
+  }
+
+  const nextWeightedCreases = Array.from(creaseMap.values());
+
   return {
     cage: {
       ...cage,
       positions: Array.from(nextPos),
       ...(nextWeightedCreases.length ? { weightedCreases: nextWeightedCreases } : {}),
     },
-    affectedVertexIndices: affected,
-    mirroredVertexIndices: mirrored,
+    affectedVertexIndices: Array.from(affectedSet),
+    mirroredVertexIndices: Array.from(mirroredSet),
     maxDisplacementMM: maxDisp,
   };
 }
