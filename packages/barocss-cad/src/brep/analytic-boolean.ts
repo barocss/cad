@@ -25,6 +25,7 @@ import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, mergeBreps, nurbsOf as surfaceOfFace, type Brep, type BrepFace } from './brep-core.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
+import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
 import { coincidentShellVertexIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
@@ -2597,17 +2598,10 @@ export function booleanAnalyticBatch(
   const n = tools.length;
   const boxes = new Float64Array(6 * n);
   for (let i = 0; i < n; i++) {
-    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
-    const verts = tools[i].vertices;
-    for (let k = 0; k < verts.length; k++) {
-      const p = verts[k].point;
-      if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-      if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-      if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
-    }
+    const eb = brepEnclosingBounds(tools[i]);
     const b = i * 6;
-    boxes[b] = x0 - pad; boxes[b + 1] = y0 - pad; boxes[b + 2] = z0 - pad;
-    boxes[b + 3] = x1 + pad; boxes[b + 4] = y1 + pad; boxes[b + 5] = z1 + pad;
+    boxes[b] = eb.min[0] - pad; boxes[b + 1] = eb.min[1] - pad; boxes[b + 2] = eb.min[2] - pad;
+    boxes[b + 3] = eb.max[0] + pad; boxes[b + 4] = eb.max[1] + pad; boxes[b + 5] = eb.max[2] + pad;
   }
   // Greedy coloring over 3D AABB overlap graph -> minimal conflict-free disjoint tool batches.
   const batches: number[][] = [];
@@ -2738,14 +2732,40 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
   return candidate;
 }
 
-function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false): Brep {
+/**
+ * Detects the smallest positive parallel-plane offset lying inside the Boolean tolerance dead-zone
+ * `(minFloor, maxCeil]` between overlapping faces of `A` and `B`. When a near-coplanar offset sits
+ * between `baseTol` and `vertexMergeTol`, tightening `baseTol` below `gap / 50` keeps `cutPair`,
+ * `cleanCuts`, `stitch`, and `selfTouch` mutually consistent.
+ */
+function minParallelPlanarMicroGap(A: readonly GFace[], B: readonly GFace[], minFloor: number, maxCeil: number): number | null {
+  let best = Infinity;
+  for (let ia = 0; ia < A.length; ia++) {
+    const fa = A[ia];
+    if (fa.surf.kind !== 'plane') continue;
+    const na = fa.surf.n, oa = fa.surf.o;
+    for (let ib = 0; ib < B.length; ib++) {
+      const fb = B[ib];
+      if (fb.surf.kind !== 'plane') continue;
+      if (fa.max[0] + maxCeil < fb.min[0] || fb.max[0] + maxCeil < fa.min[0]
+        || fa.max[1] + maxCeil < fb.min[1] || fb.max[1] + maxCeil < fa.min[1]
+        || fa.max[2] + maxCeil < fb.min[2] || fb.max[2] + maxCeil < fa.min[2]) continue;
+      if (Math.abs(dot(na, fb.surf.n)) < 1 - 1e-10) continue;
+      const gap = Math.abs(dot(na, sub(fb.surf.o, oa)));
+      if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+    }
+  }
+  return best < Infinity ? best : null;
+}
+
+function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions, rejudge: boolean, trace?: BooleanFaceSourceTrace, exactDomainMap = false, baseTolOverride?: number): Brep {
   throwIfCancelled();
   // (An operation not named exactly is refused: it would otherwise fall through to another one's selection.)
   if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') throw new BrepError('INPUT', `analytic Boolean: operation must be union, intersection or difference, not ${String(operation)}`);
   const id = options.id ?? `analytic-${operation}`;
   for (const br of [a, b]) if (br.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   let scale = 1; for (const br of [a, b]) for (const v of br.vertices) for (const x of v.point) scale = Math.max(scale, Math.abs(x));
-  const tols = booleanTolerancesMM(scale), tol = tols.baseTol, span = 4 * scale + 1;
+  const tols = baseTolOverride !== undefined ? booleanTolerancesFromBase(baseTolOverride) : booleanTolerancesMM(scale), tol = tols.baseTol, span = 4 * scale + 1;
   const exactEdges = options.exactEdges !== false;
   // Qualified rebinds need the actual stitched face sources, including merged planar owners.
   // Reuse a caller's trace and carry it through the existing retry paths.
@@ -2988,9 +3008,27 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
   const nonManifold: NonManifoldMode = options.nonManifold ?? 'refuse';
   const inputTol = maxInputTolerance(a, b);
+  const tryTightenedMicroGapRetry = (): Brep | null => {
+    if (baseTolOverride !== undefined) return null;
+    const microGap = minParallelPlanarMicroGap(A, B, 1e-9, tols.vertexMergeTol * 2);
+    if (microGap === null) return null;
+    const tightenedBaseTol = Math.max(1e-9, microGap / 50);
+    if (!(tightenedBaseTol < tol)) return null;
+    try {
+      const retry = analyticBoolean(a, b, operation, options, rejudge, trace, exactDomainMap, tightenedBaseTol);
+      if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
+    } catch (retryFailure) {
+      if (!(retryFailure instanceof BrepError)) throw retryFailure;
+    }
+    return null;
+  };
   let stitched: Brep;
   try { stitched = stitch(mergePieces(kept, tols, trace), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace, nonManifold); }
   catch (failure) {
+    if (failure instanceof StitchIncidenceError) {
+      const microRetry = tryTightenedMicroGapRetry();
+      if (microRetry) return microRetry;
+    }
     if (operation !== 'intersection' || !(failure instanceof StitchIncidenceError) || exactDomainMap
       || !A.some(f => f.tracedGeneralPair) || !B.some(f => f.tracedGeneralPair)) throw failure;
     // A sampled inverse chart can overshoot near a singular flank. Rebuild with the original
@@ -3030,7 +3068,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // watertight body by body is not trusted: the Boolean as it was without the re-judging decides. L4 fuzz 56, D205.)
   for (const t of touches) {
     const self = selfTouch(result, t.x, t.n, tols);
-    if (self) throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
+    if (self) {
+      const microRetry = tryTightenedMicroGapRetry();
+      if (microRetry) return microRetry;
+      throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
+    }
   }
   if (!checkBrep(result, { strict: true }).valid || openByBody(result)) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
   return touchChecked(result, touchedAt);
