@@ -137,11 +137,51 @@ export interface HarmonicOscillatorResult {
 
 const TWO_PI = 2 * Math.PI;
 const MOD_TRAP_A = (8 * Math.PI) / (Math.PI + 2);
+const MAX_RK4_STEPS = 10_000_000;
+const MAX_CAM_TOTAL_SUBSTEPS = 10_000_000;
+const VALID_CAM_LAWS: ReadonlySet<MbdCamLaw> = new Set<MbdCamLaw>([
+  'harmonic',
+  'cycloidal',
+  'polynomial-345',
+  'modified-trapezoid',
+]);
+
+function assertFinite(value: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new RangeError(`${name} must be a finite number`);
+  }
+  return value;
+}
+
+function assertPositiveFinite(value: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new RangeError(`${name} must be finite and > 0`);
+  }
+  return value;
+}
+
+function assertNonNegativeFinite(value: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be finite and >= 0`);
+  }
+  return value;
+}
+
+function assertPositiveInteger(value: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 1) {
+    throw new RangeError(`${name} must be a finite integer >= 1`);
+  }
+  return value;
+}
 
 /**
  * Evaluates normalized cam motion law `[f(u), f'(u), f''(u)]` for `u ∈ [0, 1]`.
  */
 export function evaluateCamMotionLaw(uRaw: number, law: MbdCamLaw = 'polynomial-345'): readonly [number, number, number] {
+  assertFinite(uRaw, 'uRaw');
+  if (!VALID_CAM_LAWS.has(law)) {
+    throw new RangeError(`Unsupported cam motion law: ${String(law)}`);
+  }
   const u = Math.max(0, Math.min(1, uRaw));
   if (law === 'harmonic') {
     const p = Math.PI * u;
@@ -223,17 +263,27 @@ interface CompiledSegment {
 }
 
 function compileCamSegments(segments: readonly MbdCamSegment[]): CompiledSegment[] {
-  if (!segments.length) {
+  if (!Array.isArray(segments) || !segments.length) {
     throw new RangeError('MbdCamFollowerInput.segments must contain at least one segment');
   }
   const out: CompiledSegment[] = [];
   let cursorDeg = 0;
   let prevLiftMM = 0;
-  for (const seg of segments) {
-    if (!Number.isFinite(seg.angleDeg) || seg.angleDeg <= 0) {
-      throw new RangeError('Each cam segment angleDeg must be finite and > 0');
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (!seg || typeof seg !== 'object') {
+      throw new RangeError(`segments[${i}] must be a valid segment object`);
     }
-    const nextLiftMM = seg.toLiftMM !== undefined ? seg.toLiftMM : prevLiftMM;
+    if (typeof seg.angleDeg !== 'number' || !Number.isFinite(seg.angleDeg) || seg.angleDeg <= 0) {
+      throw new RangeError(`segments[${i}].angleDeg must be finite and > 0`);
+    }
+    const nextLiftMM = seg.toLiftMM !== undefined
+      ? assertFinite(seg.toLiftMM, `segments[${i}].toLiftMM`)
+      : prevLiftMM;
+    const law = seg.law ?? 'polynomial-345';
+    if (!VALID_CAM_LAWS.has(law)) {
+      throw new RangeError(`segments[${i}].law is unsupported: ${String(law)}`);
+    }
     const startRad = (cursorDeg * Math.PI) / 180;
     cursorDeg += seg.angleDeg;
     const endRad = (cursorDeg * Math.PI) / 180;
@@ -243,7 +293,7 @@ function compileCamSegments(segments: readonly MbdCamSegment[]): CompiledSegment
       spanRad: endRad - startRad,
       fromM: prevLiftMM * 1e-3,
       toM: nextLiftMM * 1e-3,
-      law: seg.law ?? 'polynomial-345',
+      law,
     });
     prevLiftMM = nextLiftMM;
   }
@@ -258,6 +308,10 @@ export function sampleCamProfileMeters(
   segments: readonly CompiledSegment[],
   thetaRad: number,
 ): readonly [number, number, number] {
+  if (!Array.isArray(segments) || !segments.length) {
+    throw new RangeError('segments must contain at least one compiled cam segment');
+  }
+  assertFinite(thetaRad, 'thetaRad');
   const wrapped = ((thetaRad % TWO_PI) + TWO_PI) % TWO_PI;
   let seg = segments[segments.length - 1];
   for (let i = 0; i < segments.length; i++) {
@@ -265,6 +319,17 @@ export function sampleCamProfileMeters(
       seg = segments[i];
       break;
     }
+  }
+  if (
+    !seg
+    || !Number.isFinite(seg.startRad)
+    || !Number.isFinite(seg.endRad)
+    || !Number.isFinite(seg.spanRad)
+    || seg.spanRad <= 0
+    || !Number.isFinite(seg.fromM)
+    || !Number.isFinite(seg.toM)
+  ) {
+    throw new RangeError('Compiled cam segment contains non-finite bounds or non-positive spanRad');
   }
   const delta = seg.toM - seg.fromM;
   if (Math.abs(delta) < 1e-12) {
@@ -284,18 +349,24 @@ export function sampleCamProfileMeters(
  * (RK4) to verify symplectic-grade energy conservation (`maxEnergyDriftPct < 0.01%`).
  */
 export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): HarmonicOscillatorResult {
-  const m = input.massKg;
-  const k = input.stiffnessNPerM;
-  const c = input.dampingNsPerM ?? 0;
-  if (!(m > 0) || !(k > 0) || !(input.durationS > 0)) {
-    throw new RangeError('massKg, stiffnessNPerM, and durationS must be positive');
+  if (!input || typeof input !== 'object') {
+    throw new RangeError('HarmonicOscillatorInput must be an object');
   }
-  const dt = input.dtS ?? 1e-4;
-  const steps = Math.max(1, Math.ceil(input.durationS / dt));
-  const h = input.durationS / steps;
+  const m = assertPositiveFinite(input.massKg, 'massKg');
+  const k = assertPositiveFinite(input.stiffnessNPerM, 'stiffnessNPerM');
+  const c = assertNonNegativeFinite(input.dampingNsPerM ?? 0, 'dampingNsPerM');
+  const durationS = assertPositiveFinite(input.durationS, 'durationS');
+  const dt = assertPositiveFinite(input.dtS ?? 1e-4, 'dtS');
+  let y = assertFinite(input.initialDisplacementM, 'initialDisplacementM');
+  let v = assertFinite(input.initialVelocityMPerS ?? 0, 'initialVelocityMPerS');
 
-  let y = input.initialDisplacementM;
-  let v = input.initialVelocityMPerS ?? 0;
+  const rawSteps = durationS / dt;
+  if (!Number.isFinite(rawSteps) || rawSteps > MAX_RK4_STEPS) {
+    throw new RangeError(`Simulation step count (${rawSteps}) exceeds maximum allowed (${MAX_RK4_STEPS})`);
+  }
+  const steps = Math.max(1, Math.ceil(rawSteps));
+  const h = durationS / steps;
+
   const energy = (pos: number, vel: number) => 0.5 * m * vel * vel + 0.5 * k * pos * pos;
   const initialEnergyJ = energy(y, v);
   let maxDrift = 0;
@@ -322,7 +393,7 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   }
 
   return {
-    finalTimeS: input.durationS,
+    finalTimeS: durationS,
     finalDisplacementM: y,
     finalVelocityMPerS: v,
     initialEnergyJ,
@@ -338,40 +409,60 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
  * Peak-Load Timestep → FEA boundary-load extraction (#1593).
  */
 export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollowerResult {
-  if (!(input.baseRadiusMM > 0) || !(input.rpm > 0) || !(input.followerMassKg > 0)) {
-    throw new RangeError('baseRadiusMM, rpm, and followerMassKg must be > 0');
+  if (!input || typeof input !== 'object') {
+    throw new RangeError('MbdCamFollowerInput must be an object');
   }
-  if (!(input.springStiffnessNPerM >= 0) || !(input.springPreloadN >= 0)) {
-    throw new RangeError('springStiffnessNPerM and springPreloadN must be >= 0');
+  const baseRadiusMM = assertPositiveFinite(input.baseRadiusMM, 'baseRadiusMM');
+  const rpm = assertPositiveFinite(input.rpm, 'rpm');
+  const m = assertPositiveFinite(input.followerMassKg, 'followerMassKg');
+  const kSpring = assertNonNegativeFinite(input.springStiffnessNPerM, 'springStiffnessNPerM');
+  const fPreload = assertNonNegativeFinite(input.springPreloadN, 'springPreloadN');
+  const rollerRadiusMM = assertNonNegativeFinite(input.rollerRadiusMM ?? 8, 'rollerRadiusMM');
+  const offsetMM = assertFinite(input.offsetMM ?? 0, 'offsetMM');
+  if (Math.abs(offsetMM) >= baseRadiusMM + rollerRadiusMM) {
+    throw new RangeError('Math.abs(offsetMM) must be < baseRadiusMM + rollerRadiusMM');
+  }
+  const cGuide = assertNonNegativeFinite(input.dampingNsPerM ?? 2.0, 'dampingNsPerM');
+  const kHertz = assertPositiveFinite(input.hertzStiffnessNPerM15 ?? 8e8, 'hertzStiffnessNPerM15');
+  const cContact = assertNonNegativeFinite(input.contactDampingNsPerM ?? 45, 'contactDampingNsPerM');
+  const mu = assertNonNegativeFinite(input.frictionCoeff ?? 0.04, 'frictionCoeff');
+  const g = assertFinite(input.gravityMPerS2 ?? 9.81, 'gravityMPerS2');
+
+  const rawOutputSamples = assertPositiveInteger(input.outputSamples ?? 180, 'outputSamples');
+  const rawSubsteps = assertPositiveInteger(input.substepsPerSample ?? 32, 'substepsPerSample');
+  const revolutions = assertPositiveInteger(input.revolutions ?? 2, 'revolutions');
+
+  const outputSamples = Math.max(36, rawOutputSamples);
+  const substeps = Math.max(8, rawSubsteps);
+  const totalSteps = revolutions * outputSamples;
+  const totalSubsteps = totalSteps * substeps;
+  if (!Number.isFinite(totalSubsteps) || totalSubsteps > MAX_CAM_TOTAL_SUBSTEPS) {
+    throw new RangeError(
+      `Total cam integration substeps (${totalSubsteps}) exceeds maximum allowed (${MAX_CAM_TOTAL_SUBSTEPS})`,
+    );
   }
 
   const compiled = compileCamSegments(input.segments);
-  const rollerRadiusM = Math.max(0, input.rollerRadiusMM ?? 8) * 1e-3;
-  const baseRadiusM = input.baseRadiusMM * 1e-3;
+  const rollerRadiusM = rollerRadiusMM * 1e-3;
+  const baseRadiusM = baseRadiusMM * 1e-3;
   const primeRadiusM = baseRadiusM + rollerRadiusM;
-  const offsetM = (input.offsetMM ?? 0) * 1e-3;
+  const offsetM = offsetMM * 1e-3;
   const dPrimeM = Math.sqrt(Math.max(1e-8, primeRadiusM * primeRadiusM - offsetM * offsetM));
 
-  const omega = (input.rpm * TWO_PI) / 60;
+  const omega = (rpm * TWO_PI) / 60;
   const cycleDurationS = TWO_PI / omega;
-  const m = input.followerMassKg;
-  const kSpring = input.springStiffnessNPerM;
-  const fPreload = input.springPreloadN;
-  const cGuide = input.dampingNsPerM ?? 2.0;
-  const kHertz = input.hertzStiffnessNPerM15 ?? 8e8;
-  const cContact = input.contactDampingNsPerM ?? 45;
-  const mu = Math.max(0, input.frictionCoeff ?? 0.04);
-  const g = input.gravityMPerS2 ?? 9.81;
-
-  const outputSamples = Math.max(36, Math.floor(input.outputSamples ?? 180));
-  const substeps = Math.max(8, Math.floor(input.substepsPerSample ?? 32));
-  const revolutions = Math.max(1, Math.floor(input.revolutions ?? 2));
   const dtOut = cycleDurationS / outputSamples;
   const dt = dtOut / substeps;
+  if (!Number.isFinite(omega) || omega <= 0 || !Number.isFinite(cycleDurationS) || cycleDurationS <= 0 || !Number.isFinite(dt) || dt <= 0) {
+    throw new RangeError('Derived cam angular velocity and integration time step must be finite and > 0');
+  }
 
   // Initial static equilibrium at theta = 0 (s = 0) under preload + gravity
   const initStaticForce = fPreload + m * g;
   const initIndent = initStaticForce > 0 ? Math.pow(initStaticForce / kHertz, 2 / 3) : 0;
+  if (!Number.isFinite(initIndent)) {
+    throw new RangeError('Initial static contact indentation overflowed finite range');
+  }
   let y = -initIndent;
   let v = 0;
 
@@ -442,7 +533,6 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   let guideDissipatedJ = 0;
   let contactDissipatedJ = 0;
 
-  const totalSteps = revolutions * outputSamples;
   const recordStart = (revolutions - 1) * outputSamples;
   let t = 0;
 
@@ -569,10 +659,10 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   const peak = peakContactSample ?? samples[0];
   const peakTq = peakTorqueSample ?? peak;
   const phiRad = (peak.pressureAngleDeg * Math.PI) / 180;
-  const contactPointYMM = input.baseRadiusMM + (input.rollerRadiusMM ?? 8) + peak.followerLiftMM;
+  const contactPointYMM = baseRadiusMM + rollerRadiusMM + peak.followerLiftMM;
 
   const peakFeaLoadCase: MbdPeakFeaLoadCase = {
-    loadCaseId: `mbd-peak-${Math.round(input.rpm)}rpm`,
+    loadCaseId: `mbd-peak-${Math.round(rpm)}rpm`,
     peakContactTimeS: peak.timeS,
     peakContactAngleDeg: peak.angleDeg,
     peakContactForceN: peak.contactForceN,
@@ -592,7 +682,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.contactForceN,
         unit: 'N',
         direction: [-Math.sin(phiRad), Math.cos(phiRad), 0],
-        applicationPointMM: [input.offsetMM ?? 0, Number(contactPointYMM.toFixed(3)), 0],
+        applicationPointMM: [offsetMM, Number(contactPointYMM.toFixed(3)), 0],
       },
       {
         loadId: 'cam-follower-friction',
@@ -601,7 +691,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.frictionForceN,
         unit: 'N',
         direction: [-Math.cos(phiRad), -Math.sin(phiRad), 0],
-        applicationPointMM: [input.offsetMM ?? 0, Number(contactPointYMM.toFixed(3)), 0],
+        applicationPointMM: [offsetMM, Number(contactPointYMM.toFixed(3)), 0],
       },
       {
         loadId: 'return-spring-seat',
@@ -610,7 +700,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
         magnitude: peak.springForceN,
         unit: 'N',
         direction: [0, -1, 0],
-        applicationPointMM: [input.offsetMM ?? 0, Number((contactPointYMM + 24).toFixed(3)), 0],
+        applicationPointMM: [offsetMM, Number((contactPointYMM + 24).toFixed(3)), 0],
       },
       {
         loadId: 'cam-drive-torque',
