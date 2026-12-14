@@ -92,12 +92,45 @@ export interface PlasticPlacementPlane {
   readonly uAxis?: Point;
 }
 
+function isFinitePoint3(pt: Point | undefined): pt is Point {
+  return (
+    Array.isArray(pt)
+    && pt.length === 3
+    && Number.isFinite(pt[0])
+    && Number.isFinite(pt[1])
+    && Number.isFinite(pt[2])
+  );
+}
+
 function frameFromPlane(plane: PlasticPlacementPlane): EnclosureFaceFrame {
+  if (!isFinitePoint3(plane.origin)) {
+    plasticFail('PARAMETER', 'placement plane origin must be a finite 3D point', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide finite [x, y, z] coordinates for plane.origin.',
+    });
+  }
+  if (!isFinitePoint3(plane.normal) || Math.hypot(plane.normal[0], plane.normal[1], plane.normal[2]) <= 1e-9) {
+    plasticFail('PARAMETER', 'placement plane normal must be a finite non-zero 3D vector', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide a non-zero finite [nx, ny, nz] vector for plane.normal.',
+    });
+  }
   const n = unit(plane.normal);
   let u: Point;
-  if (plane.uAxis) {
+  if (plane.uAxis !== undefined) {
+    if (!isFinitePoint3(plane.uAxis)) {
+      plasticFail('PARAMETER', 'placement plane uAxis must be a finite 3D vector', {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        recoveryHint: 'Provide finite [ux, uy, uz] coordinates for plane.uAxis or omit it.',
+      });
+    }
     const proj = sub(plane.uAxis, scale(n, dot(plane.uAxis, n)));
-    u = unit(proj);
+    if (Math.hypot(proj[0], proj[1], proj[2]) > 1e-9) {
+      u = unit(proj);
+    } else {
+      const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      u = unit(cross(ref, n));
+    }
   } else {
     const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     u = unit(cross(ref, n));
@@ -364,6 +397,37 @@ export function plasticRibNetwork(
       recoveryHint: 'Set rootFilletRadius to 0 or a positive value <= 0.5 * ribHeight.',
     });
   }
+  if (!(Number.isFinite(maxWallRatio) && maxWallRatio > 0)) {
+    plasticFail('PARAMETER', `rib-network maxWallRatio (${maxWallRatio}) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: maxWallRatio,
+      recoveryHint: 'Set maxWallRatio to a positive value such as 0.5–0.75.',
+    });
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const seg = lines[i];
+    if (
+      !Array.isArray(seg) || seg.length !== 2
+      || !Array.isArray(seg[0]) || !Array.isArray(seg[1])
+      || !Number.isFinite(seg[0][0]) || !Number.isFinite(seg[0][1])
+      || !Number.isFinite(seg[1][0]) || !Number.isFinite(seg[1][1])
+    ) {
+      plasticFail('PARAMETER', `rib-network line #${i} must have finite 2D start and end coordinates`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        recoveryHint: 'Ensure every rib sketch line has finite [[u0, v0], [u1, v1]] coordinates.',
+      });
+    }
+    const segLen = Math.hypot(seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]);
+    if (!(segLen >= 0.5)) {
+      plasticFail('PARAMETER', `rib-network line #${i} length (${segLen.toFixed(3)} mm) must be at least 0.5 mm`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        measured: segLen,
+        limit: 0.5,
+        unit: 'mm',
+        recoveryHint: 'Remove degenerate or sub-0.5 mm rib sketch segments.',
+      });
+    }
+  }
 
   const frame = resolvePlasticFrame(target, options.face, options.plane, 'rib-network');
   const firstMid: XY = [
@@ -559,6 +623,81 @@ export function plasticMountingBoss(
   const enforceDfm = options.enforceDfm ?? true;
   const maxWallRatio = options.maxWallRatio ?? 0.75;
 
+  if (!Array.isArray(options.center) || !Number.isFinite(options.center[0]) || !Number.isFinite(options.center[1])) {
+    plasticFail('PARAMETER', 'mounting-boss center must be a finite 2D point', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide finite [u, v] coordinates for center.',
+    });
+  }
+  if (!(Number.isFinite(height) && height > 0)) {
+    plasticFail('PARAMETER', `mounting-boss height (${height} mm) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: height,
+      unit: 'mm',
+      recoveryHint: 'Specify a positive boss height.',
+    });
+  }
+  if (!(Number.isFinite(outerDiameter) && outerDiameter > 0)) {
+    plasticFail('PARAMETER', `mounting-boss outerDiameter (${outerDiameter} mm) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: outerDiameter,
+      unit: 'mm',
+      recoveryHint: 'Specify a positive boss outerDiameter.',
+    });
+  }
+  if (!(Number.isFinite(holeDiameter) && holeDiameter > 0)) {
+    plasticFail('PARAMETER', `mounting-boss holeDiameter (${holeDiameter} mm) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: holeDiameter,
+      unit: 'mm',
+      recoveryHint: 'Specify a positive boss holeDiameter.',
+    });
+  }
+  if (!(Number.isFinite(holeDepth) && holeDepth > 0)) {
+    plasticFail('PARAMETER', `mounting-boss holeDepth (${holeDepth} mm) must be positive (increase boss height or specify positive holeDepth)`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: holeDepth,
+      unit: 'mm',
+      recoveryHint: 'Increase boss height above insert clearance or pass a positive holeDepth.',
+    });
+  }
+  if (!(Number.isFinite(draftDeg) && draftDeg >= 0 && draftDeg <= 15)) {
+    plasticFail('PARAMETER', `mounting-boss draftDeg (${draftDeg}°) must be finite and in [0, 15]`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: draftDeg,
+      limit: 15,
+      unit: 'deg',
+      recoveryHint: 'Use a non-negative injection-molding boss draft angle between 0° and 15°.',
+    });
+  }
+  if (!Number.isInteger(gussetCount) || gussetCount < 0) {
+    plasticFail('PARAMETER', `mounting-boss gussetCount (${gussetCount}) must be a non-negative integer`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Pass a non-negative integer for gussetCount.',
+    });
+  }
+  if (!(Number.isFinite(gussetThickness) && gussetThickness > 0)) {
+    plasticFail('PARAMETER', `mounting-boss gussetThickness (${gussetThickness} mm) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: gussetThickness,
+      unit: 'mm',
+      recoveryHint: 'Specify a positive gussetThickness.',
+    });
+  }
+  if (!(Number.isFinite(gussetHeight) && gussetHeight > 0) || !(Number.isFinite(gussetLength) && gussetLength > 0) || !Number.isFinite(gussetAngleDeg)) {
+    plasticFail('PARAMETER', 'mounting-boss gusset dimensions and angle must be valid finite numbers', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Specify positive finite gussetHeight/gussetLength and finite gussetAngleDeg.',
+    });
+  }
+  if (!(Number.isFinite(maxWallRatio) && maxWallRatio > 0)) {
+    plasticFail('PARAMETER', `mounting-boss maxWallRatio (${maxWallRatio}) must be a positive finite number`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: maxWallRatio,
+      recoveryHint: 'Set maxWallRatio to a positive value such as 0.5–0.75.',
+    });
+  }
+
   const frame = resolvePlasticFrame(target, options.face, options.plane, 'mounting-boss');
   const center3D = frameToWorld(frame, options.center[0], options.center[1], 0);
   const rawWallT = measureWallThickness(target, center3D, frame.normal);
@@ -733,8 +872,8 @@ function buildAnnularSnapHookBrep(
   const reliefSlotCount = options.reliefSlotCount ?? 0;
   const reliefSlotWidth = options.reliefSlotWidth ?? Math.max(1.0, wallThickness * 0.8);
 
-  if (!(innerRadius >= 1.5)) {
-    plasticFail('PARAMETER', `annular snap-fit innerRadius (${innerRadius} mm) must be at least 1.5 mm`, {
+  if (!(Number.isFinite(innerRadius) && innerRadius >= 1.5)) {
+    plasticFail('PARAMETER', `annular snap-fit innerRadius (${innerRadius} mm) must be finite and at least 1.5 mm`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       measured: innerRadius,
       limit: 1.5,
@@ -742,8 +881,8 @@ function buildAnnularSnapHookBrep(
       recoveryHint: 'Increase innerRadius to at least 1.5 mm.',
     });
   }
-  if (!(wallThickness >= 0.4)) {
-    plasticFail('PARAMETER', `annular snap-fit wallThickness (${wallThickness} mm) must be at least 0.4 mm`, {
+  if (!(Number.isFinite(wallThickness) && wallThickness >= 0.4)) {
+    plasticFail('PARAMETER', `annular snap-fit wallThickness (${wallThickness} mm) must be finite and at least 0.4 mm`, {
       diagnosticCode: 'PLASTIC_WALL_THICKNESS_VIOLATION',
       measured: wallThickness,
       limit: 0.4,
@@ -751,17 +890,51 @@ function buildAnnularSnapHookBrep(
       recoveryHint: 'Increase annular snap wallThickness to at least 0.4 mm.',
     });
   }
-  if (!(beamLength >= 1.0 && hookUndercut >= 0.15)) {
-    plasticFail('PARAMETER', 'annular snap-fit requires beamLength >= 1.0 mm and hookUndercut >= 0.15 mm', {
+  if (!(Number.isFinite(beamLength) && beamLength >= 1.0 && Number.isFinite(hookUndercut) && hookUndercut >= 0.15)) {
+    plasticFail('PARAMETER', 'annular snap-fit requires finite beamLength >= 1.0 mm and hookUndercut >= 0.15 mm', {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: 'Use beamLength >= 1.0 mm and hookUndercut >= 0.15 mm.',
     });
   }
-  if (!(entryAngleDeg >= 10 && entryAngleDeg <= 75) || !(retentionAngleDeg >= 20 && retentionAngleDeg <= 89)) {
+  if (
+    !(Number.isFinite(entryAngleDeg) && entryAngleDeg >= 10 && entryAngleDeg <= 75)
+    || !(Number.isFinite(retentionAngleDeg) && retentionAngleDeg >= 20 && retentionAngleDeg <= 89)
+  ) {
     plasticFail('PARAMETER', 'annular snap-fit angles must satisfy entryAngleDeg in [10, 75] and retentionAngleDeg in [20, 89]', {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: 'Keep entryAngleDeg around 25–45° and retentionAngleDeg around 45–80°.',
     });
+  }
+  if (!Number.isInteger(reliefSlotCount) || reliefSlotCount < 0) {
+    plasticFail('PARAMETER', `annular snap-fit reliefSlotCount (${reliefSlotCount}) must be a non-negative integer`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      measured: reliefSlotCount,
+      recoveryHint: 'Pass a non-negative integer for reliefSlotCount (0 for continuous ring).',
+    });
+  }
+  if (reliefSlotCount > 0) {
+    if (!(Number.isFinite(reliefSlotWidth) && reliefSlotWidth > 0)) {
+      plasticFail('PARAMETER', `annular snap-fit reliefSlotWidth (${reliefSlotWidth} mm) must be a positive finite number`, {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        measured: reliefSlotWidth,
+        unit: 'mm',
+        recoveryHint: 'Specify a positive reliefSlotWidth.',
+      });
+    }
+    const innerCircumference = 2 * Math.PI * innerRadius;
+    if (!(reliefSlotCount * reliefSlotWidth < innerCircumference)) {
+      plasticFail(
+        'PARAMETER',
+        `annular snap-fit total slot width (${(reliefSlotCount * reliefSlotWidth).toFixed(2)} mm) must be strictly less than inner circumference (${innerCircumference.toFixed(2)} mm)`,
+        {
+          diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+          measured: reliefSlotCount * reliefSlotWidth,
+          limit: innerCircumference,
+          unit: 'mm',
+          recoveryHint: 'Reduce reliefSlotCount or reliefSlotWidth so ring segments remain intact.',
+        },
+      );
+    }
   }
 
   const center3D = frameToWorld(frame, options.center[0], options.center[1], 0);

@@ -375,6 +375,9 @@ export function extractPartingLine(
   minDraftAngleDeg = 1.5,
   partingZOverride?: number,
 ): MoldPartingLineChain {
+  if (partingZOverride !== undefined && !Number.isFinite(partingZOverride)) {
+    failInvalid(`partingZOverride must be a finite number (got ${partingZOverride})`);
+  }
   const frame = buildPullFrame(pullDirection);
   const classes = classifyMoldFaces(part, pullDirection, minDraftAngleDeg);
   const classByFace = new Map<string, MoldFaceCategory>();
@@ -584,9 +587,16 @@ export function buildMoldPartingAndShutOffs(
   moldBlockPaddingMM = 20,
   partingMode: 'radiated' | 'ruled' = 'radiated',
   partingZOverride?: number,
+  minDraftAngleDeg = 1.5,
 ): MoldPartingSurfaceResult {
+  if (!Number.isFinite(moldBlockPaddingMM) || moldBlockPaddingMM < 0) {
+    failInvalid(`moldBlockPaddingMM must be a non-negative finite number (got ${moldBlockPaddingMM})`);
+  }
+  if (partingZOverride !== undefined && !Number.isFinite(partingZOverride)) {
+    failInvalid(`partingZOverride must be a finite number (got ${partingZOverride})`);
+  }
   const frame = buildPullFrame(pullDirection);
-  const partingLine = extractPartingLine(part, pullDirection, 1.5, partingZOverride);
+  const partingLine = extractPartingLine(part, pullDirection, minDraftAngleDeg, partingZOverride);
   const bounds = computeLocalBounds(part, frame);
   const loopById = new Map(part.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(part.coedges.map((ce) => [ce.id, ce]));
@@ -1231,6 +1241,9 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   const partingMode = options.partingMode ?? 'radiated';
   if (!Number.isFinite(padXY) || padXY <= 0) failInvalid('moldBlockPaddingMM must be positive');
   if (!Number.isFinite(padZ) || padZ <= 0) failInvalid('moldBlockMarginZMM must be positive');
+  if (options.partingZOverride !== undefined && !Number.isFinite(options.partingZOverride)) {
+    failInvalid(`partingZOverride must be a finite number (got ${options.partingZOverride})`);
+  }
 
   const frame = buildPullFrame(pullDirection);
   const faceClassifications = classifyMoldFaces(options.part, pullDirection, minDraftAngleDeg);
@@ -1240,6 +1253,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     padXY,
     partingMode,
     options.partingZOverride,
+    minDraftAngleDeg,
   );
   const bounds = computeLocalBounds(options.part, frame);
   const partingW = Math.max(bounds.minW, Math.min(bounds.maxW, psRes.partingLine.partingZ));
@@ -1269,20 +1283,72 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     false,
   );
 
-  // Build optional side-core slider solids for requested sideCoreDirections
-  const undercutFaceIds = faceClassifications
-    .filter((fc) => fc.category === 'undercut')
-    .map((fc) => fc.faceId);
+  // Build optional side-core slider solids for requested sideCoreDirections, attributing only
+  // undercut faces releasable along each slider's pull direction and guarding zero-span axes (#3840).
+  const undercutFaceIdSet = new Set(
+    faceClassifications
+      .filter((fc) => fc.category === 'undercut')
+      .map((fc) => fc.faceId),
+  );
+  const undercutFaceStats: Array<{ readonly faceId: string; readonly normal: Point; readonly centroid: Point }> = [];
+  for (const face of options.part.faces) {
+    if (!undercutFaceIdSet.has(face.id)) continue;
+    const surf = nurbsOf(face, 'buildMoldToolingSplit');
+    const { u0, u1, v0, v1 } = surfaceDomain(surf);
+    const sign = face.sense === 'reversed' ? -1 : 1;
+    let nx = 0, ny = 0, nz = 0;
+    let cx = 0, cy = 0, cz = 0;
+    let cnt = 0;
+    for (let iu = 1; iu <= 3; iu++) {
+      const u = u0 + ((u1 - u0) * iu) / 4;
+      for (let iv = 1; iv <= 3; iv++) {
+        const v = v0 + ((v1 - v0) * iv) / 4;
+        const d1 = evaluateSurfaceD1(surf, u, v);
+        const n = vNorm(vScale(vCross(d1.du, d1.dv), sign));
+        if (vLen(n) < 0.5) continue;
+        nx += n[0]; ny += n[1]; nz += n[2];
+        cx += d1.point[0]; cy += d1.point[1]; cz += d1.point[2];
+        cnt++;
+      }
+    }
+    if (cnt > 0) {
+      undercutFaceStats.push({
+        faceId: face.id,
+        normal: vNorm([nx / cnt, ny / cnt, nz / cnt]),
+        centroid: [cx / cnt, cy / cnt, cz / cnt],
+      });
+    }
+  }
+  const sinMinDraft = Math.sin((minDraftAngleDeg * Math.PI) / 180);
   const sideCoreSolids: MoldSideCoreSolid[] = [];
   const sideDirs = options.sideCoreDirections ?? [];
+  const minSliderSpan = Math.max(0.5, Math.min(2, padXY * 0.25));
   for (let i = 0; i < sideDirs.length; i++) {
     const dir = sideDirs[i];
     const sideFrame = buildPullFrame(dir);
     const sBounds = computeLocalBounds(options.part, sideFrame);
-    const scMinU = sBounds.minU + 0.2 * (sBounds.maxU - sBounds.minU);
-    const scMaxU = sBounds.maxU - 0.2 * (sBounds.maxU - sBounds.minU);
-    const scMinV = sBounds.minV + 0.2 * (sBounds.maxV - sBounds.minV);
-    const scMaxV = sBounds.maxV - 0.2 * (sBounds.maxV - sBounds.minV);
+    const midSideW = 0.5 * (sBounds.minW + sBounds.maxW);
+    const sliderUndercutFaceIds = undercutFaceStats
+      .filter((st) => {
+        const dotSide = vDot(st.normal, sideFrame.e3);
+        if (dotSide < -sinMinDraft) return false;
+        if (dotSide > sinMinDraft) return true;
+        // Orthogonal overhang shelf/ledge (normal perpendicular to slider pull): assign to slider on its side
+        const faceW = toLocal(st.centroid, sideFrame)[2];
+        return faceW > midSideW + 1e-6 || (sideDirs.length === 1 && faceW >= midSideW - 1e-6);
+      })
+      .map((st) => st.faceId);
+
+    const spanU = sBounds.maxU - sBounds.minU;
+    const spanV = sBounds.maxV - sBounds.minV;
+    const midU = 0.5 * (sBounds.minU + sBounds.maxU);
+    const midV = 0.5 * (sBounds.minV + sBounds.maxV);
+    const halfU = spanU > 1e-3 ? 0.3 * spanU : 0.5 * minSliderSpan;
+    const halfV = spanV > 1e-3 ? 0.3 * spanV : 0.5 * minSliderSpan;
+    const scMinU = midU - halfU;
+    const scMaxU = midU + halfU;
+    const scMinV = midV - halfV;
+    const scMaxV = midV + halfV;
     const scMinW = sBounds.maxW;
     const scMaxW = sBounds.maxW + padXY;
     const scId = `${id}_side_core_${i}`;
@@ -1293,7 +1359,7 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       direction: sideFrame.e3,
       solid,
       volumeMM3,
-      undercutFaceIds,
+      undercutFaceIds: sliderUndercutFaceIds,
     });
   }
 
