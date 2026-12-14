@@ -211,6 +211,9 @@ interface MutableEntityState {
   points: Point[];
   startTangent?: Point;
   endTangent?: Point;
+  startCurvatureTarget?: Point;
+  endCurvatureTarget?: Point;
+  arcIsFullCircle?: boolean;
   curve: Curve;
   pcurve?: Curve;
   pcurveB?: Curve;
@@ -594,6 +597,118 @@ function chordLengthParams(points: readonly Point[]): number[] {
   return params;
 }
 
+function elevateBezierToCubic(curve: Curve): Curve {
+  if (curve.degree === 3) return curve;
+  const pts = curve.controlPoints;
+  const [u0, u1] = curveDomain(curve);
+  if (curve.degree === 2 && pts.length === 3) {
+    const [q0, q1, q2] = pts;
+    return {
+      ...curve,
+      degree: 3,
+      knots: [u0, u0, u0, u0, u1, u1, u1, u1],
+      controlPoints: [
+        [q0[0], q0[1], q0[2]],
+        [(q0[0] + 2 * q1[0]) / 3, (q0[1] + 2 * q1[1]) / 3, (q0[2] + 2 * q1[2]) / 3],
+        [(2 * q1[0] + q2[0]) / 3, (2 * q1[1] + q2[1]) / 3, (2 * q1[2] + q2[2]) / 3],
+        [q2[0], q2[1], q2[2]],
+      ],
+      weights: [1, 1, 1, 1],
+    };
+  }
+  if (curve.degree === 1 && pts.length === 2) {
+    const [q0, q1] = pts;
+    return {
+      ...curve,
+      degree: 3,
+      knots: [u0, u0, u0, u0, u1, u1, u1, u1],
+      controlPoints: [
+        [q0[0], q0[1], q0[2]],
+        [(2 * q0[0] + q1[0]) / 3, (2 * q0[1] + q1[1]) / 3, (2 * q0[2] + q1[2]) / 3],
+        [(q0[0] + 2 * q1[0]) / 3, (q0[1] + 2 * q1[1]) / 3, (q0[2] + 2 * q1[2]) / 3],
+        [q1[0], q1[1], q1[2]],
+      ],
+      weights: [1, 1, 1, 1],
+    };
+  }
+  return curve;
+}
+
+function insertKnotNonRational(curve: Curve, uBar: number): Curve {
+  const p = curve.degree;
+  const knots = curve.knots;
+  const cps = curve.controlPoints;
+  const n = cps.length;
+  let k = -1;
+  for (let i = p; i < n; i++) {
+    if (uBar >= knots[i] && uBar < knots[i + 1]) {
+      k = i;
+      break;
+    }
+  }
+  if (k < 0) return curve;
+
+  const newKnots: number[] = new Array(knots.length + 1);
+  for (let i = 0; i <= k; i++) newKnots[i] = knots[i];
+  newKnots[k + 1] = uBar;
+  for (let i = k + 1; i < knots.length; i++) newKnots[i + 1] = knots[i];
+
+  const newCps: Point[] = new Array(n + 1);
+  for (let i = 0; i <= k - p; i++) {
+    const pt = cps[i];
+    newCps[i] = [pt[0], pt[1], pt[2]];
+  }
+  for (let i = k - p + 1; i <= k; i++) {
+    const denom = knots[i + p] - knots[i];
+    const alpha = denom > 1e-15 ? (uBar - knots[i]) / denom : 0;
+    const prev = cps[i - 1];
+    const curr = cps[i];
+    newCps[i] = [
+      (1 - alpha) * prev[0] + alpha * curr[0],
+      (1 - alpha) * prev[1] + alpha * curr[1],
+      (1 - alpha) * prev[2] + alpha * curr[2],
+    ];
+  }
+  for (let i = k + 1; i <= n; i++) {
+    const pt = cps[i - 1];
+    newCps[i] = [pt[0], pt[1], pt[2]];
+  }
+
+  return {
+    ...curve,
+    knots: newKnots,
+    controlPoints: newCps,
+    weights: new Array(newCps.length).fill(1),
+  };
+}
+
+function ensureMinCubicSplineControlPoints(curve: Curve, minCtrl = 6): Curve {
+  let cur = elevateBezierToCubic(curve);
+  if (cur.degree !== 3) return cur;
+  if (cur.controlPoints.length === 4 && minCtrl >= 6) {
+    const [u0, u1] = curveDomain(cur);
+    cur = insertKnotNonRational(cur, u0 + (u1 - u0) / 3);
+    cur = insertKnotNonRational(cur, u0 + (2 * (u1 - u0)) / 3);
+  }
+  while (cur.controlPoints.length < minCtrl) {
+    const p = cur.degree;
+    const n = cur.controlPoints.length;
+    let bestIdx = p;
+    let bestSpan = -1;
+    for (let i = p; i < n; i++) {
+      const span = cur.knots[i + 1] - cur.knots[i];
+      if (span > bestSpan) {
+        bestSpan = span;
+        bestIdx = i;
+      }
+    }
+    if (bestSpan <= 1e-12) break;
+    const uMid = 0.5 * (cur.knots[bestIdx] + cur.knots[bestIdx + 1]);
+    cur = insertKnotNonRational(cur, uMid);
+  }
+  return cur;
+}
+
 /**
  * Builds a C²/G² 3D cubic NURBS spline interpolating `points` with optional
  * clamped start/end tangent handles.
@@ -629,9 +744,10 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
   const totalChord = pts.reduce((acc, p, i) => (i === 0 ? 0 : acc + vDist(pts[i - 1], p)), 0);
   const extra = (hasT0 ? 1 : 0) + (hasT1 ? 1 : 0);
   const nCtrl = m + extra;
-  const deg = 3;
+  const deg = Math.min(3, nCtrl - 1);
 
-  const knots: number[] = [0, 0, 0, 0];
+  const knots: number[] = [];
+  for (let i = 0; i <= deg; i++) knots.push(0);
   const interiorCount = nCtrl - deg - 1;
   if (interiorCount > 0) {
     const sampleKnots: number[] = [];
@@ -648,7 +764,7 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
     }
     for (const k of sampleKnots) knots.push(k);
   }
-  knots.push(1, 1, 1, 1);
+  for (let i = 0; i <= deg; i++) knots.push(1);
 
   const A: Float64Array[] = Array.from({ length: nCtrl }, () => new Float64Array(nCtrl));
   const B: Float64Array[] = Array.from({ length: nCtrl }, () => new Float64Array(3));
@@ -694,7 +810,7 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
   const sol = solveLinearSystem(A, B);
   const controlPoints: Point[] = sol.map((r) => [r[0], r[1], r[2]]);
 
-  return {
+  const solved: Curve = {
     kind: 'curve',
     id: spec.id,
     degree: deg,
@@ -702,6 +818,11 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
     controlPoints,
     weights: new Array(controlPoints.length).fill(1),
   };
+
+  // For m = 2 with a single clamped tangent (nCtrl = 3, deg = 2), exact degree
+  // elevation to cubic Bézier preserves C(u) and C'(u) identically while maintaining
+  // a valid cubic spline (nCtrl = 4, knots.length = 8 = nCtrl + deg + 1).
+  return deg === 2 && controlPoints.length === 3 ? elevateBezierToCubic(solved) : solved;
 }
 
 function geodesicAccelerationUv(
@@ -777,8 +898,35 @@ function traceGeodesicUv(
     const dv4 = dv + ds * a3v;
     const [a4u, a4v] = geodesicAccelerationUv(surface, u4, v4, du4, dv4);
 
-    u = clampVal(u + (ds / 6) * (k1u + 2 * du2 + 2 * du3 + du4), u0, u1);
-    v = clampVal(v + (ds / 6) * (k1v + 2 * dv2 + 2 * dv3 + dv4), v0, v1);
+    const uNext = u + (ds / 6) * (k1u + 2 * du2 + 2 * du3 + du4);
+    const vNext = v + (ds / 6) * (k1v + 2 * dv2 + 2 * dv3 + dv4);
+    const domainEps = 1e-12;
+    const outOfBounds =
+      uNext < u0 - domainEps || uNext > u1 + domainEps || vNext < v0 - domainEps || vNext > v1 + domainEps;
+
+    if (outOfBounds) {
+      let tExit = 1;
+      const stepU = uNext - u;
+      const stepV = vNext - v;
+      if (uNext < u0 && stepU < -1e-15) tExit = Math.min(tExit, (u0 - u) / stepU);
+      if (uNext > u1 && stepU > 1e-15) tExit = Math.min(tExit, (u1 - u) / stepU);
+      if (vNext < v0 && stepV < -1e-15) tExit = Math.min(tExit, (v0 - v) / stepV);
+      if (vNext > v1 && stepV > 1e-15) tExit = Math.min(tExit, (v1 - v) / stepV);
+      tExit = clampVal(tExit, 0, 1);
+      const uExit = clampVal(u + tExit * stepU, u0, u1);
+      const vExit = clampVal(v + tExit * stepV, v0, v1);
+      if (Math.hypot(uExit - u, vExit - v) > 1e-9) {
+        const prev3 = evaluateSurface(surface, u, v);
+        const exit3 = evaluateSurface(surface, uExit, vExit);
+        if (vDist(prev3, exit3) > 1e-9) {
+          uvPts.push([uExit, vExit, 0]);
+        }
+      }
+      break;
+    }
+
+    u = clampVal(uNext, u0, u1);
+    v = clampVal(vNext, v0, v1);
     du += (ds / 6) * (a1u + 2 * a2u + 2 * a3u + a4u);
     dv += (ds / 6) * (a1v + 2 * a2v + 2 * a3v + a4v);
 
@@ -789,7 +937,13 @@ function traceGeodesicUv(
       du /= spd;
       dv /= spd;
     }
-    uvPts.push([u, v, 0]);
+    const prevUv = uvPts[uvPts.length - 1];
+    if (Math.hypot(u - prevUv[0], v - prevUv[1]) > 1e-9) {
+      uvPts.push([u, v, 0]);
+    }
+  }
+  if (uvPts.length < 2) {
+    failInvalid('Geodesic starts on surface boundary pointing outside the surface domain');
   }
   return uvPts;
 }
@@ -1011,14 +1165,31 @@ function buildInitialEntityState(spec: Sketch3DEntitySpec): MutableEntityState {
       const curve = buildSketch3DArcCurve(spec);
       const [u0, u1] = curveDomain(curve);
       const p0 = evaluateCurve(curve, u0);
+      const pEnd = evaluateCurve(curve, u1);
+      const isFullCircle =
+        (spec.sweepAngleDeg !== undefined && Math.abs(spec.sweepAngleDeg) >= 360 - 1e-6) ||
+        vDist(p0, pEnd) <= 1e-7;
+      if (isFullCircle) {
+        const p120 = evaluateCurve(curve, u0 + (u1 - u0) / 3);
+        const p240 = evaluateCurve(curve, u0 + (2 * (u1 - u0)) / 3);
+        return {
+          id: spec.id,
+          kind: 'arc',
+          spec,
+          fixed: false,
+          points: [p0, p120, p240],
+          arcIsFullCircle: true,
+          curve,
+        };
+      }
       const pMid = evaluateCurve(curve, 0.5 * (u0 + u1));
-      const p1 = evaluateCurve(curve, u1);
       return {
         id: spec.id,
         kind: 'arc',
         spec,
         fixed: false,
-        points: [p0, pMid, p1],
+        points: [p0, pMid, pEnd],
+        arcIsFullCircle: false,
         curve,
       };
     }
@@ -1086,13 +1257,25 @@ function rebuildEntityCurve(st: MutableEntityState): void {
   if (st.kind === 'line') {
     st.curve = buildLineCurve3D(st.id, st.points[0], st.points[1]);
   } else if (st.kind === 'arc') {
-    st.curve = buildSketch3DArcCurve({
-      id: st.id,
-      kind: 'arc',
-      startPoint: st.points[0],
-      midPoint: st.points[1],
-      endPoint: st.points[2],
-    });
+    if (st.arcIsFullCircle) {
+      const circle = circumcircleFrom3Points(st.points[0], st.points[1], st.points[2]);
+      st.curve = buildSketch3DArcCurve({
+        id: st.id,
+        kind: 'arc',
+        center: circle.center,
+        normal: circle.normal,
+        startPoint: st.points[0],
+        sweepAngleDeg: 360,
+      });
+    } else {
+      st.curve = buildSketch3DArcCurve({
+        id: st.id,
+        kind: 'arc',
+        startPoint: st.points[0],
+        midPoint: st.points[1],
+        endPoint: st.points[2],
+      });
+    }
   } else if (st.kind === 'conic') {
     const cSpec = st.spec as Sketch3DConicSpec;
     st.curve = buildSketch3DConicCurve({
@@ -1113,11 +1296,30 @@ function rebuildEntityCurve(st: MutableEntityState): void {
       endTangent: st.endTangent,
       closed: sSpec.closed,
     });
+    if (st.startCurvatureTarget !== undefined) {
+      adjustCubicSplineCurvatureAtEnd(st, 'start', st.startCurvatureTarget);
+    }
+    if (st.endCurvatureTarget !== undefined) {
+      adjustCubicSplineCurvatureAtEnd(st, 'end', st.endCurvatureTarget);
+    }
   }
 }
 
 function getEndpointIndex(st: MutableEntityState, end: Sketch3DEndpoint): number {
+  if (st.kind === 'arc' && st.arcIsFullCircle) return 0;
   return end === 'start' ? 0 : st.points.length - 1;
+}
+
+function moveEntityEndpoint(st: MutableEntityState, end: Sketch3DEndpoint, target: Point): void {
+  const idx = getEndpointIndex(st, end);
+  if (st.kind === 'arc' && st.arcIsFullCircle) {
+    const delta = vSub(target, st.points[0]);
+    for (let i = 0; i < st.points.length; i++) {
+      st.points[i] = vAdd(st.points[i], delta);
+    }
+  } else {
+    st.points[idx] = [target[0], target[1], target[2]];
+  }
 }
 
 function adjustCubicSplineCurvatureAtEnd(
@@ -1125,7 +1327,10 @@ function adjustCubicSplineCurvatureAtEnd(
   end: Sketch3DEndpoint,
   targetCurvVec: Point,
 ): void {
-  if (st.kind !== 'spline' || st.curve.degree !== 3 || st.curve.controlPoints.length < 4) return;
+  if (st.kind !== 'spline') return;
+  const elevated = ensureMinCubicSplineControlPoints(st.curve, 6);
+  if (elevated.degree !== 3 || elevated.controlPoints.length < 6) return;
+  st.curve = elevated;
   const cps = st.curve.controlPoints.map((p) => [p[0], p[1], p[2]] as Point);
   const knots = st.curve.knots;
   const n = cps.length;
@@ -1159,6 +1364,17 @@ function adjustCubicSplineCurvatureAtEnd(
   };
 }
 
+function setSplineCurvatureTarget(
+  st: MutableEntityState,
+  end: Sketch3DEndpoint,
+  targetCurvVec: Point,
+): void {
+  const copy: Point = [targetCurvVec[0], targetCurvVec[1], targetCurvVec[2]];
+  if (end === 'start') st.startCurvatureTarget = copy;
+  else st.endCurvatureTarget = copy;
+  adjustCubicSplineCurvatureAtEnd(st, end, copy);
+}
+
 function applyConstraintStep(
   c: Sketch3DConstraintSpec,
   byId: Map<string, MutableEntityState>,
@@ -1175,15 +1391,15 @@ function applyConstraintStep(
     const pb = b.points[ib];
     if (a.fixed && b.fixed) return;
     if (a.fixed) {
-      b.points[ib] = [pa[0], pa[1], pa[2]];
+      moveEntityEndpoint(b, c.endB, pa);
       rebuildEntityCurve(b);
     } else if (b.fixed) {
-      a.points[ia] = [pb[0], pb[1], pb[2]];
+      moveEntityEndpoint(a, c.endA, pb);
       rebuildEntityCurve(a);
     } else {
       const mid: Point = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
-      a.points[ia] = mid;
-      b.points[ib] = [mid[0], mid[1], mid[2]];
+      moveEntityEndpoint(a, c.endA, mid);
+      moveEntityEndpoint(b, c.endB, mid);
       rebuildEntityCurve(a);
       rebuildEntityCurve(b);
     }
@@ -1196,12 +1412,13 @@ function applyConstraintStep(
     if (st.fixed) return;
     const target = c.target ?? 'all-points';
     if (target === 'start') {
-      const cp = closestPointOnSurface(c.surface, st.points[0]);
-      st.points[0] = [cp.point[0], cp.point[1], cp.point[2]];
+      const idx = getEndpointIndex(st, 'start');
+      const cp = closestPointOnSurface(c.surface, st.points[idx]);
+      moveEntityEndpoint(st, 'start', cp.point);
     } else if (target === 'end') {
-      const last = st.points.length - 1;
-      const cp = closestPointOnSurface(c.surface, st.points[last]);
-      st.points[last] = [cp.point[0], cp.point[1], cp.point[2]];
+      const idx = getEndpointIndex(st, 'end');
+      const cp = closestPointOnSurface(c.surface, st.points[idx]);
+      moveEntityEndpoint(st, 'end', cp.point);
     } else {
       for (let i = 0; i < st.points.length; i++) {
         const cp = closestPointOnSurface(c.surface, st.points[i]);
@@ -1288,13 +1505,13 @@ function applyConstraintStep(
     const kinA = curveEndpointKinematics(a.curve, c.endA);
     const kinB = curveEndpointKinematics(b.curve, c.endB);
     if (a.fixed && !b.fixed && b.kind === 'spline') {
-      adjustCubicSplineCurvatureAtEnd(b, c.endB, kinA.curvatureVec);
+      setSplineCurvatureTarget(b, c.endB, kinA.curvatureVec);
     } else if (b.fixed && !a.fixed && a.kind === 'spline') {
-      adjustCubicSplineCurvatureAtEnd(a, c.endA, kinB.curvatureVec);
+      setSplineCurvatureTarget(a, c.endA, kinB.curvatureVec);
     } else if (!b.fixed && b.kind === 'spline') {
-      adjustCubicSplineCurvatureAtEnd(b, c.endB, kinA.curvatureVec);
+      setSplineCurvatureTarget(b, c.endB, kinA.curvatureVec);
     } else if (!a.fixed && a.kind === 'spline') {
-      adjustCubicSplineCurvatureAtEnd(a, c.endA, kinB.curvatureVec);
+      setSplineCurvatureTarget(a, c.endA, kinB.curvatureVec);
     }
   }
 }
@@ -1323,7 +1540,12 @@ function evaluateConstraintDiagnostic(
     const st = byId.get(c.entityId)!;
     const target = c.target ?? 'all-points';
     let maxDist = 0;
-    const checkPts = target === 'start' ? [st.points[0]] : target === 'end' ? [st.points[st.points.length - 1]] : st.points;
+    const checkPts =
+      target === 'start'
+        ? [st.points[getEndpointIndex(st, 'start')]]
+        : target === 'end'
+          ? [st.points[getEndpointIndex(st, 'end')]]
+          : st.points;
     for (const p of checkPts) {
       const cp = closestPointOnSurface(c.surface, p);
       const d = vDist(p, cp.point);
@@ -1352,7 +1574,7 @@ function evaluateConstraintDiagnostic(
   const b = byId.get(c.entityB)!;
   const kinA = curveEndpointKinematics(a.curve, c.endA);
   const kinB = curveEndpointKinematics(b.curve, c.endB);
-  const curvatureError = Math.abs(kinA.curvature - kinB.curvature);
+  const curvatureError = vDist(kinA.curvatureVec, kinB.curvatureVec);
   return {
     id: cid,
     kind: 'equal-curvature',
