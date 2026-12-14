@@ -1,0 +1,87 @@
+{
+  "name": "@barocss/plugin-ai-diff",
+  "version": "0.5.11",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Official BaroCSS CAD SPI v3 plugin for differentiable B-Rep Jacobians, AI copilot B-Rep compilation/benchmarking, and 2D profile similarity search",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-plugin-ai-diff"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-plugin-ai-diff#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./differentiable": {
+      "types": "./src/differentiable-brep.ts",
+      "import": "./src/differentiable-brep.ts"
+    },
+    "./copilot": {
+      "types": "./src/ai-copilot-brep.ts",
+      "import": "./src/ai-copilot-brep.ts"
+    },
+    "./similarity": {
+      "types": "./src/profile-similarity.ts",
+      "import": "./src/profile-similarity.ts"
+    },
+    "./plugin": {
+      "types": "./src/plugin.ts",
+      "import": "./src/plugin.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./differentiable": {
+        "types": "./dist/differentiable-brep.d.ts",
+        "import": "./dist/differentiable-brep.js"
+      },
+      "./copilot": {
+        "types": "./dist/ai-copilot-brep.d.ts",
+        "import": "./dist/ai-copilot-brep.js"
+      },
+      "./similarity": {
+        "types": "./dist/profile-similarity.d.ts",
+        "import": "./dist/profile-similarity.js"
+      },
+      "./plugin": {
+        "types": "./dist/plugin.d.ts",
+        "import": "./dist/plugin.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-plugin-ai-diff.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

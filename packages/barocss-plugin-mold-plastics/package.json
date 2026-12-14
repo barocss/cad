@@ -1,0 +1,87 @@
+{
+  "name": "@barocss/plugin-mold-plastics",
+  "version": "0.5.11",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Official BaroCSS CAD SPI v3 plugin for injection-mold tooling split, plastic enclosure DFM features, and general neutral-plane / parting-line / pre-filleted draft",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-plugin-mold-plastics"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-plugin-mold-plastics#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./mold": {
+      "types": "./src/mold-tooling-split.ts",
+      "import": "./src/mold-tooling-split.ts"
+    },
+    "./plastics": {
+      "types": "./src/plastic-enclosure-suite.ts",
+      "import": "./src/plastic-enclosure-suite.ts"
+    },
+    "./draft": {
+      "types": "./src/general-draft-engine.ts",
+      "import": "./src/general-draft-engine.ts"
+    },
+    "./plugin": {
+      "types": "./src/plugin.ts",
+      "import": "./src/plugin.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./mold": {
+        "types": "./dist/mold-tooling-split.d.ts",
+        "import": "./dist/mold-tooling-split.js"
+      },
+      "./plastics": {
+        "types": "./dist/plastic-enclosure-suite.d.ts",
+        "import": "./dist/plastic-enclosure-suite.js"
+      },
+      "./draft": {
+        "types": "./dist/general-draft-engine.d.ts",
+        "import": "./dist/general-draft-engine.js"
+      },
+      "./plugin": {
+        "types": "./dist/plugin.d.ts",
+        "import": "./dist/plugin.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-plugin-mold-plastics.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}
