@@ -359,3 +359,157 @@ test('#3594 chat v2 features tool dispatches promote, inverse_edit, and delete_f
   assert.ok(healBody.healedFaceCount >= 1);
   assert.ok(healBody.volumeDeltaMm3 > 1000);
 });
+
+test('#3653-1 promote(edge-to-pipe) sweeps the exact selected 180-degree semicircle side on both +Y and -Y halves', () => {
+  // Build two D-profile semicircular extrusions sharing the exact same circle centre (0,0,15), radius 20,
+  // and endpoints (20,0,15) <-> (-20,0,15), occupying opposite +Y and -Y 180-degree halves.
+  const makeHalfCylDoc = (side: 'posY' | 'negY'): StudioDoc => {
+    let doc = emptyDoc();
+    doc = withNode(doc, {
+      kind: 'sketch',
+      profile: 'loop',
+      segments:
+        side === 'posY'
+          ? [
+              { kind: 'arc', start: [20, 0], center: [0, 0], direction: 'ccw' },
+              { kind: 'line', start: [-20, 0] },
+            ]
+          : [
+              { kind: 'arc', start: [-20, 0], center: [0, 0], direction: 'ccw' },
+              { kind: 'line', start: [20, 0] },
+            ],
+    });
+    doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 15 });
+    return doc;
+  };
+
+  for (const side of ['posY', 'negY'] as const) {
+    const doc = makeHalfCylDoc(side);
+    const ev = evaluateDoc(doc, 0, 8, false);
+    assert.ok(ev.ok, `failed to evaluate ${side} half-cylinder`);
+    const topArcEdge = ev.bodies[0].mesh.edges.find(
+      e => Boolean(e.nativeCircle) && e.names.length > 0 && Math.abs(e.a[2] - 15) < 1e-3 && Math.abs(e.b[2] - 15) < 1e-3,
+    );
+    assert.ok(topArcEdge, `expected 180-deg top arc edge on ${side} half-cylinder`);
+
+    const pipeRes = executePromoteAction(doc, {
+      mode: 'edge-to-pipe',
+      edge: topArcEdge.names[0],
+      radius: 2,
+    });
+    assert.equal(pipeRes.ok, true, `${side}: ${JSON.stringify(pipeRes.refusal)}`);
+    assert.equal(pipeRes.details?.curveKind, 'circle');
+
+    // Evaluate resulting doc and verify the swept pipe body occupies the exact chosen semicircle half-space!
+    const afterEv = evaluateDoc(pipeRes.doc, 0, 8, false);
+    assert.ok(afterEv.ok);
+    assert.equal(afterEv.bodies.length, 2);
+    const pipeBody = afterEv.bodies[1];
+    if (side === 'posY') {
+      assert.ok(pipeBody.mesh.bounds.max[1] > 18, `posY pipe maxY should be > 18, got ${pipeBody.mesh.bounds.max[1]}`);
+      assert.ok(pipeBody.mesh.bounds.min[1] >= -3.5, `posY pipe minY should stay >= -3.5, got ${pipeBody.mesh.bounds.min[1]}`);
+    } else {
+      assert.ok(pipeBody.mesh.bounds.min[1] < -18, `negY pipe minY should be < -18, got ${pipeBody.mesh.bounds.min[1]}`);
+      assert.ok(pipeBody.mesh.bounds.max[1] <= 3.5, `negY pipe maxY should stay <= 3.5, got ${pipeBody.mesh.bounds.max[1]}`);
+    }
+    // Half-torus volume = pi^2 * R * r^2 = pi^2 * 20 * 4 ≈ 789.57 mm^3
+    const expectedHalfTorusVol = Math.PI * Math.PI * 20 * 4;
+    assert.ok(
+      Math.abs((pipeRes.volumeDeltaMm3 ?? 0) - expectedHalfTorusVol) < 5.0,
+      `${side}: expected half-torus volume ~${expectedHalfTorusVol.toFixed(2)}, got ${pipeRes.volumeDeltaMm3}`,
+    );
+  }
+});
+
+test('#3653-2 delete_face_heal preserves explicit native split-face names under expandCoaxial: false', () => {
+  const holeDoc = makePlateWithThroughHoleDoc();
+  const holeEv = evaluateDoc(holeDoc, 0, 8, false);
+  assert.ok(holeEv.ok);
+  const boreFace = holeEv.bodies[0].mesh.faces.find(f => f.kind === 'curved');
+  assert.ok(boreFace && boreFace.nativeFaces && boreFace.nativeFaces.length >= 2, 'expected split cylindrical bore nativeFaces');
+  const [half1, half2] = boreFace.nativeFaces.map(nf => nf.name);
+  assert.notEqual(half1, half2);
+
+  // 1) Passing BOTH explicit split halves with expandCoaxial: false must preserve both names (not deduplicate to [half1])
+  //    and heal the through-hole back to exact full plate volume 28,800 mm^3!
+  const bothHeal = executeDeleteFaceHealAction(holeDoc, {
+    faces: [half1, half2],
+    expandCoaxial: false,
+  });
+  assert.equal(bothHeal.ok, true, JSON.stringify(bothHeal.refusal));
+  assert.deepEqual(bothHeal.removedFaceNames, [half1, half2]);
+  assert.ok(Math.abs((bothHeal.volumeAfterMm3 ?? 0) - 28800) < 2.0, `expected 28800, got ${bothHeal.volumeAfterMm3}`);
+
+  // 2) Passing ONLY the second half (half2) with expandCoaxial: false must NOT silently rewrite it to half1;
+  //    deleting only one half of a full bore without coaxial expansion cannot close into a healed solid.
+  const onlySecond = executeDeleteFaceHealAction(holeDoc, {
+    faces: [half2],
+    expandCoaxial: false,
+  });
+  assert.equal(onlySecond.ok, false, 'deleting only half2 with expandCoaxial: false must refuse cleanly');
+
+  // 3) Passing ONLY the second half (half2) with expandCoaxial: true preserves half2 in removedFaceNames and heals via coaxial expansion.
+  const secondExpanded = executeDeleteFaceHealAction(holeDoc, {
+    faces: [half2],
+    expandCoaxial: true,
+  });
+  assert.equal(secondExpanded.ok, true, JSON.stringify(secondExpanded.refusal));
+  assert.deepEqual(secondExpanded.removedFaceNames, [half2]);
+  assert.ok(Math.abs((secondExpanded.volumeAfterMm3 ?? 0) - 28800) < 2.0);
+});
+
+test('#3653-3 promote(silhouettes-to-carve) honors booleanOp union/difference and falls back to new when no target body exists', () => {
+  // Base box spanning [0..40] x [0..30] x [0..20] (V = 24,000 mm^3)
+  const boxDoc = makeBoxDoc(40, 30, 20);
+  // Carve a 10x10x10 cube overlapping [15..25] x [10..20] x [10..20] inside the box:
+  //   xz (normal [0,-1,0], xAxis [1,0,0], yAxis [0,0,1]): x in [15..25], z in [10..20]
+  //   yz (normal [1,0,0], xAxis [0,1,0], yAxis [0,0,1]): y in [10..20], z in [10..20]
+  const diffRes = executePromoteAction(boxDoc, {
+    mode: 'silhouettes-to-carve',
+    views: [
+      { plane: 'xz', profile: 'rectangle', min: [15, 10], max: [25, 20] },
+      { plane: 'yz', profile: 'rectangle', min: [10, 10], max: [20, 20] },
+    ],
+    booleanOp: 'difference',
+  });
+  assert.equal(diffRes.ok, true, JSON.stringify(diffRes.refusal));
+  assert.equal(diffRes.bodyCount, 1, 'difference must merge into 1 body instead of leaving a separate solid');
+  assert.equal(diffRes.details?.booleanOp, 'difference');
+  assert.equal(diffRes.doc.nodes[diffRes.doc.nodes.length - 1].kind, 'difference');
+  assert.ok(
+    Math.abs((diffRes.volumeAfterMm3 ?? 0) - (24000 - 1000)) < 2.0,
+    `expected 23000 mm^3 after carve difference, got ${diffRes.volumeAfterMm3}`,
+  );
+
+  // Union a carved protrusion extending above the box: [15..25] x [10..20] x [15..30] (adds 10*10*10 = +1000 mm^3)
+  const unionRes = executePromoteAction(boxDoc, {
+    mode: 'silhouettes-to-carve',
+    views: [
+      { plane: 'xz', profile: 'rectangle', min: [15, 15], max: [25, 30] },
+      { plane: 'yz', profile: 'rectangle', min: [10, 15], max: [20, 30] },
+    ],
+    booleanOp: 'union',
+  });
+  assert.equal(unionRes.ok, true, JSON.stringify(unionRes.refusal));
+  assert.equal(unionRes.bodyCount, 1, 'union must merge into 1 body');
+  assert.equal(unionRes.details?.booleanOp, 'union');
+  assert.equal(unionRes.doc.nodes[unionRes.doc.nodes.length - 1].kind, 'union');
+  assert.ok(
+    Math.abs((unionRes.volumeAfterMm3 ?? 0) - (24000 + 1000)) < 2.0,
+    `expected 25000 mm^3 after carve union, got ${unionRes.volumeAfterMm3}`,
+  );
+
+  // Fallback to new body with explicit warning when doc has no target solid body
+  const fallbackRes = executePromoteAction(emptyDoc(), {
+    mode: 'silhouettes-to-carve',
+    views: [
+      { plane: 'xz', profile: 'rectangle', min: [-10, -10], max: [10, 10] },
+      { plane: 'yz', profile: 'rectangle', min: [-10, -10], max: [10, 10] },
+    ],
+    booleanOp: 'difference',
+  });
+  assert.equal(fallbackRes.ok, true, JSON.stringify(fallbackRes.refusal));
+  assert.equal(fallbackRes.bodyCount, 1);
+  assert.equal(fallbackRes.details?.booleanOp, 'new');
+  assert.ok(fallbackRes.warnings.length >= 1, 'expected fallback warning when no target body exists');
+});
