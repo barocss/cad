@@ -84,18 +84,36 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
     const min: [number, number, number] = [Infinity, Infinity, Infinity];
     const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < vertexCount; i++) {
-      const x = Number(srcPos[i * 3]) * MM_TO_M;
-      const y = Number(srcPos[i * 3 + 1]) * MM_TO_M;
-      const z = Number(srcPos[i * 3 + 2]) * MM_TO_M;
-      posArr[i * 3] = x;
-      posArr[i * 3 + 1] = y;
-      posArr[i * 3 + 2] = z;
-      if (x < min[0]) min[0] = x;
-      if (y < min[1]) min[1] = y;
-      if (z < min[2]) min[2] = z;
-      if (x > max[0]) max[0] = x;
-      if (y > max[1]) max[1] = y;
-      if (z > max[2]) max[2] = z;
+      const rawX = Number(srcPos[i * 3]);
+      const rawY = Number(srcPos[i * 3 + 1]);
+      const rawZ = Number(srcPos[i * 3 + 2]);
+      if (!Number.isFinite(rawX) || !Number.isFinite(rawY) || !Number.isFinite(rawZ)) {
+        throw new CliRefusalError({
+          code: 'INVALID_MESH',
+          message: `Body "${body.key}" contains non-finite vertex position at index ${i}.`,
+          details: { bodyKey: body.key, vertexIndex: i },
+        });
+      }
+      posArr[i * 3] = rawX * MM_TO_M;
+      posArr[i * 3 + 1] = rawY * MM_TO_M;
+      posArr[i * 3 + 2] = rawZ * MM_TO_M;
+      // Read back exact stored Float32 values so glTF 2.0 POSITION accessor min/max never drift from buffer bytes (#3886).
+      const fx = posArr[i * 3] === 0 ? 0 : posArr[i * 3];
+      const fy = posArr[i * 3 + 1] === 0 ? 0 : posArr[i * 3 + 1];
+      const fz = posArr[i * 3 + 2] === 0 ? 0 : posArr[i * 3 + 2];
+      if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) {
+        throw new CliRefusalError({
+          code: 'INVALID_MESH',
+          message: `Body "${body.key}" vertex position overflows Float32 at index ${i}.`,
+          details: { bodyKey: body.key, vertexIndex: i },
+        });
+      }
+      if (fx < min[0]) min[0] = fx;
+      if (fy < min[1]) min[1] = fy;
+      if (fz < min[2]) min[2] = fz;
+      if (fx > max[0]) max[0] = fx;
+      if (fy > max[1]) max[1] = fy;
+      if (fz > max[2]) max[2] = fz;
     }
 
     const normArr = new Float32Array(vertexCount * 3);
@@ -103,10 +121,17 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
       const nx = Number(srcNorm[i * 3] ?? 0);
       const ny = Number(srcNorm[i * 3 + 1] ?? 0);
       const nz = Number(srcNorm[i * 3 + 2] ?? 1);
-      const len = Math.hypot(nx, ny, nz) || 1;
-      normArr[i * 3] = nx / len;
-      normArr[i * 3 + 1] = ny / len;
-      normArr[i * 3 + 2] = nz / len;
+      const len = Math.hypot(nx, ny, nz);
+      // glTF 2.0 §3.7.2.1 requires all NORMAL vectors to be unit-length; fall back to [0, 0, 1] on zero/non-finite normals (#3886).
+      if (!Number.isFinite(len) || len <= 1e-12) {
+        normArr[i * 3] = 0;
+        normArr[i * 3 + 1] = 0;
+        normArr[i * 3 + 2] = 1;
+      } else {
+        normArr[i * 3] = nx / len;
+        normArr[i * 3 + 1] = ny / len;
+        normArr[i * 3 + 2] = nz / len;
+      }
     }
 
     const useUint32 = vertexCount > 65535;

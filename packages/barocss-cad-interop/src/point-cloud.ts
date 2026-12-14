@@ -123,6 +123,55 @@ export function preparePointCloudInterchangePacket(
  */
 export function encodePointCloudGlb(packet: CadPointCloudInterchangePacket): ArrayBuffer {
   const n = packet.displayedCount;
+  if (!Number.isInteger(n) || n < 0) {
+    throw new RangeError(`encodePointCloudGlb: displayedCount must be a non-negative integer (got ${n})`);
+  }
+  if (packet.positions.length < n * 3) {
+    throw new RangeError(
+      `encodePointCloudGlb: positions length (${packet.positions.length}) is smaller than displayedCount * 3 (${n * 3})`,
+    );
+  }
+  if (packet.colors.length < n * 3) {
+    throw new RangeError(
+      `encodePointCloudGlb: colors length (${packet.colors.length}) is smaller than displayedCount * 3 (${n * 3})`,
+    );
+  }
+
+  const extrasMeta = {
+    barocssPointCloud: {
+      format: packet.format,
+      pointCount: packet.pointCount,
+      displayedCount: n,
+      colorMode: packet.colorMode,
+      scalarNames: packet.scalarNames,
+    },
+  };
+
+  // glTF 2.0 forbids zero-length buffers, bufferViews, accessors, and empty BIN chunks (#3885).
+  if (n === 0) {
+    const emptyJsonObj = {
+      asset: { version: '2.0', generator: '@barocss/cad-interop' },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: packet.id, extras: extrasMeta }],
+    };
+    const enc = new TextEncoder();
+    const rawJson = enc.encode(JSON.stringify(emptyJsonObj));
+    const paddedJsonLen = (rawJson.byteLength + 3) & ~3;
+    const totalLen = 12 + 8 + paddedJsonLen;
+    const out = new ArrayBuffer(totalLen);
+    const view = new DataView(out);
+    const bytes = new Uint8Array(out);
+    view.setUint32(0, 0x46546c67, true); // glTF
+    view.setUint32(4, 2, true);
+    view.setUint32(8, totalLen, true);
+    view.setUint32(12, paddedJsonLen, true);
+    view.setUint32(16, 0x4e4f534a, true); // JSON
+    bytes.set(rawJson, 20);
+    bytes.fill(0x20, 20 + rawJson.byteLength, 20 + paddedJsonLen);
+    return out;
+  }
+
   const posBytes = n * 12;
   const colBytes = n * 12;
   const binLength = ((posBytes + colBytes + 3) & ~3);
@@ -133,15 +182,34 @@ export function encodePointCloudGlb(packet: CadPointCloudInterchangePacket): Arr
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   for (let i = 0; i < n; i++) {
     const k = 3 * i;
-    const x = packet.positions[k] * 0.001;
-    const y = packet.positions[k + 1] * 0.001;
-    const z = packet.positions[k + 2] * 0.001;
-    posM[k] = x; posM[k + 1] = y; posM[k + 2] = z;
-    if (x < minX) minX = x; if (y < minY) minY = y; if (z < minZ) minZ = z;
-    if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
-    colF[k] = packet.colors[k];
-    colF[k + 1] = packet.colors[k + 1];
-    colF[k + 2] = packet.colors[k + 2];
+    const rx = packet.positions[k];
+    const ry = packet.positions[k + 1];
+    const rz = packet.positions[k + 2];
+    if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) {
+      throw new RangeError(`encodePointCloudGlb: non-finite position at point ${i} ([${rx}, ${ry}, ${rz}])`);
+    }
+    posM[k] = rx * 0.001;
+    posM[k + 1] = ry * 0.001;
+    posM[k + 2] = rz * 0.001;
+    // Read back exact Float32 values stored in the binary buffer so accessor min/max match glTF 2.0 strictly (#3885).
+    const fx = posM[k] === 0 ? 0 : posM[k];
+    const fy = posM[k + 1] === 0 ? 0 : posM[k + 1];
+    const fz = posM[k + 2] === 0 ? 0 : posM[k + 2];
+    if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) {
+      throw new RangeError(`encodePointCloudGlb: position overflows Float32 at point ${i}`);
+    }
+    if (fx < minX) minX = fx; if (fy < minY) minY = fy; if (fz < minZ) minZ = fz;
+    if (fx > maxX) maxX = fx; if (fy > maxY) maxY = fy; if (fz > maxZ) maxZ = fz;
+
+    const cr = packet.colors[k];
+    const cg = packet.colors[k + 1];
+    const cb = packet.colors[k + 2];
+    if (!Number.isFinite(cr) || !Number.isFinite(cg) || !Number.isFinite(cb)) {
+      throw new RangeError(`encodePointCloudGlb: non-finite color at point ${i} ([${cr}, ${cg}, ${cb}])`);
+    }
+    colF[k] = cr;
+    colF[k + 1] = cg;
+    colF[k + 2] = cb;
   }
 
   const jsonObj = {
@@ -154,15 +222,7 @@ export function encodePointCloudGlb(packet: CadPointCloudInterchangePacket): Arr
       primitives: [{
         mode: 0, // POINTS
         attributes: { POSITION: 0, COLOR_0: 1 },
-        extras: {
-          barocssPointCloud: {
-            format: packet.format,
-            pointCount: packet.pointCount,
-            displayedCount: packet.displayedCount,
-            colorMode: packet.colorMode,
-            scalarNames: packet.scalarNames,
-          },
-        },
+        extras: extrasMeta,
       }],
     }],
     buffers: [{ byteLength: binLength }],
@@ -176,8 +236,8 @@ export function encodePointCloudGlb(packet: CadPointCloudInterchangePacket): Arr
         componentType: 5126,
         count: n,
         type: 'VEC3',
-        min: n > 0 ? [minX, minY, minZ] : [0, 0, 0],
-        max: n > 0 ? [maxX, maxY, maxZ] : [0, 0, 0],
+        min: [minX, minY, minZ],
+        max: [maxX, maxY, maxZ],
       },
       {
         bufferView: 1,
