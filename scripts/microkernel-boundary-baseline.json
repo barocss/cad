@@ -1,9 +1,5 @@
 {
   "version": 1,
-  "note": "Monotonic ratchet of remaining legacy Layer 0 -> features/ imports (#3585). New edges are forbidden; removing edges shrinks this list toward zero.",
-  "legacyFeatureEdges": [
-    "blend/rollover-fillet.ts -> features/direct-modeling.js",
-    "blend/shell-resilient.ts -> features/direct-modeling.js",
-    "nurbs/source-wide/source-knot-aligned-loft.ts -> features/piecewise-rational-loft.js"
-  ]
+  "note": "Hard-zero Layer 0 micro-kernel boundary (#3599): all legacy Layer 0 -> features/ edges have been eliminated. All Layer 0 directories enforce permanent hard-zero upward imports.",
+  "legacyFeatureEdges": []
 }

@@ -1,35 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { checkMicrokernelBoundary } from './check-microkernel-boundary.mjs';
 
-test('check-microkernel-boundary passes on the live workspace (0 hard violations, 0 new upward edges)', () => {
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('check-microkernel-boundary passes on the live workspace at hard zero (0 hard violations, 0 legacy edges)', () => {
   const report = checkMicrokernelBoundary();
   assert.equal(report.ok, true, JSON.stringify({ hard: report.hardViolations, added: report.newFeatureEdges }));
   assert.equal(report.hardViolations.length, 0);
+  assert.equal(report.legacyFeatureEdges.length, 0);
   assert.equal(report.newFeatureEdges.length, 0);
+
+  const baseline = JSON.parse(readFileSync(join(REPO_ROOT, 'scripts/microkernel-boundary-baseline.json'), 'utf8'));
+  assert.deepEqual(baseline.legacyFeatureEdges, []);
 });
 
-test('check-microkernel-boundary catches hard-forbidden part/, io/, domain packages, nurbs->features, and new brep->features edges', () => {
+test('check-microkernel-boundary enforces hard zero across all Layer 0 dirs with no baseline exemptions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mk-boundary-'));
   try {
     for (const sub of ['core', 'brep', 'nurbs', 'intersect', 'blend', 'mesh', 'features', 'part', 'io']) {
       mkdirSync(join(dir, 'packages/barocss-cad/src', sub), { recursive: true });
     }
     mkdirSync(join(dir, 'scripts'), { recursive: true });
+    // Even if a stale baseline lists blend -> features, hard-zero enforcement must still reject it.
     writeFileSync(
       join(dir, 'scripts/microkernel-boundary-baseline.json'),
-      JSON.stringify({ version: 1, legacyFeatureEdges: ['blend/allowed.ts -> features/direct-modeling.js'] }),
+      JSON.stringify({ version: 1, legacyFeatureEdges: ['blend/stale-legacy.ts -> features/direct-modeling.js'] }),
     );
     writeFileSync(
-      join(dir, 'packages/barocss-cad/src/blend/allowed.ts'),
+      join(dir, 'packages/barocss-cad/src/blend/stale-legacy.ts'),
       "import { x } from '../features/direct-modeling.js'; export const a = x;\n",
     );
     writeFileSync(
-      join(dir, 'packages/barocss-cad/src/blend/bad-new.ts'),
-      "import { y } from '../features/new-generator.js'; export const b = y;\n",
+      join(dir, 'packages/barocss-cad/src/nurbs/bad-nurbs.ts'),
+      "import { y } from '../features/piecewise-rational-loft.js'; export const b = y;\n",
     );
     writeFileSync(
       join(dir, 'packages/barocss-cad/src/core/bad-part.ts'),
@@ -50,8 +58,8 @@ test('check-microkernel-boundary catches hard-forbidden part/, io/, domain packa
 
     const report = checkMicrokernelBoundary(dir);
     assert.equal(report.ok, false);
-    assert.equal(report.hardViolations.length, 4);
-    assert.deepEqual(report.newFeatureEdges, ['blend/bad-new.ts -> features/new-generator.js']);
+    assert.equal(report.hardViolations.length, 6);
+    assert.deepEqual(report.legacyFeatureEdges, []);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

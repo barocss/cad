@@ -37,7 +37,7 @@ import {
   type Use,
 } from './edge-finish-reach.js';
 import { finishBrepEdges } from './edge-finish.js';
-import { deleteFacesAndHeal, recognizeDirectFeatures } from '../features/direct-modeling.js';
+import { deleteFacesAndHeal, recognizeDirectFeatures } from '../brep/direct-heal.js';
 
 export type FilletSeamKind = 'planar-planar' | 'curved-planar' | 'curved-curved';
 
