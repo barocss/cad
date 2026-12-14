@@ -1,11 +1,12 @@
 // Siemens NX Synchronous Technology-style Live Rules (#2192).
 // Scans a B-rep in real time relative to selected seed face(s) to discover implicit geometric design intent:
 // coplanar, parallel-offset (wall thickness), coaxial, equal-radius, symmetry-plane pairs, and G1 tangent chains.
-import type { Point } from '../types.js';
+import type { Point, Surface } from '../types.js';
 import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepEdge, BrepFace } from '../brep/brep-core.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
-import { cross, dot, len, scale, sub } from '../core/vec3.js';
+import { surfaceD1Evaluator } from '../core/derivatives.js';
+import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
+import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 
 export type LiveRuleKind =
   | 'coplanar'
@@ -78,6 +79,104 @@ function faceCentroid(brep: Brep, face: BrepFace, edgeMap: ReadonlyMap<string, B
   ];
 }
 
+const SYMMETRY_AXES = ['x', 'y', 'z'] as const;
+
+function projOnAxis(p: Point, origin: Point, axis: Point): Point {
+  return add(origin, scale(axis, dot(sub(p, origin), axis)));
+}
+
+function normalAtNurbsSurface(surface: Surface, sense: 'forward' | 'reversed', p: Point): Point | null {
+  const dom = surfaceDomain(surface);
+  const [u0, u1] = dom.u;
+  const [v0, v1] = dom.v;
+  const uSpan = u1 - u0;
+  const vSpan = v1 - v0;
+  if (!(uSpan > 0 && vSpan > 0)) return null;
+
+  const evalD1 = surfaceD1Evaluator(surface);
+  const gridN = 6;
+  let bestU = 0.5 * (u0 + u1);
+  let bestV = 0.5 * (v0 + v1);
+  let bestDistSq = Infinity;
+  for (let i = 0; i <= gridN; i++) {
+    const u = u0 + (uSpan * i) / gridN;
+    for (let j = 0; j <= gridN; j++) {
+      const v = v0 + (vSpan * j) / gridN;
+      const pt = evalD1(u, v).point;
+      const dx = pt[0] - p[0];
+      const dy = pt[1] - p[1];
+      const dz = pt[2] - p[2];
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestU = u;
+        bestV = v;
+      }
+    }
+  }
+
+  // Damped Gauss-Newton closest-point (u, v) projection clamped to surface domain
+  let u = bestU;
+  let v = bestV;
+  for (let iter = 0; iter < 10; iter++) {
+    const { point, du, dv } = evalD1(u, v);
+    const r = sub(point, p);
+    const dSq = dot(r, r);
+    if (dSq <= 1e-18) break;
+    const g11 = dot(du, du);
+    const g12 = dot(du, dv);
+    const g22 = dot(dv, dv);
+    const b1 = -dot(r, du);
+    const b2 = -dot(r, dv);
+    const det = g11 * g22 - g12 * g12;
+    let stepU = 0;
+    let stepV = 0;
+    if (Math.abs(det) > 1e-16) {
+      stepU = (g22 * b1 - g12 * b2) / det;
+      stepV = (g11 * b2 - g12 * b1) / det;
+    } else if (g11 > 1e-16 || g22 > 1e-16) {
+      stepU = g11 > 1e-16 ? b1 / g11 : 0;
+      stepV = g22 > 1e-16 ? b2 / g22 : 0;
+    } else {
+      break;
+    }
+
+    let improved = false;
+    let alpha = 1;
+    for (let ls = 0; ls < 6; ls++) {
+      const nu = Math.max(u0, Math.min(u1, u + alpha * stepU));
+      const nv = Math.max(v0, Math.min(v1, v + alpha * stepV));
+      const np = evalD1(nu, nv).point;
+      const nr = sub(np, p);
+      if (dot(nr, nr) < dSq) {
+        u = nu;
+        v = nv;
+        improved = true;
+        break;
+      }
+      alpha *= 0.5;
+    }
+    if (!improved) break;
+  }
+
+  let { du, dv } = evalD1(u, v);
+  let nRaw = cross(du, dv);
+  let nLen = len(nRaw);
+  if (nLen <= 1e-10) {
+    // Degenerate pole / collapsed boundary edge (e.g. triangular 3-edge corner patch): nudge inward
+    const uMid = 0.5 * (u0 + u1);
+    const vMid = 0.5 * (v0 + v1);
+    const uNudged = u + (uMid - u) * 1e-3;
+    const vNudged = v + (vMid - v) * 1e-3;
+    ({ du, dv } = evalD1(uNudged, vNudged));
+    nRaw = cross(du, dv);
+    nLen = len(nRaw);
+    if (nLen <= 1e-10) return null;
+  }
+  const n = scale(nRaw, 1 / nLen);
+  return sense === 'reversed' ? scale(n, -1) : n;
+}
+
 function normalAtGeo(face: BrepFace, g: FaceGeometry, p: Point): Point | null {
   if (g.kind === 'plane') return g.n;
   if (g.kind === 'cylinder') {
@@ -86,11 +185,34 @@ function normalAtGeo(face: BrepFace, g: FaceGeometry, p: Point): Point | null {
     const l = len(rad);
     return l > 1e-12 ? scale(rad, g.out / l) : null;
   }
-  if (face.analytic?.kind === 'sphere') {
-    const d = sub(p, face.analytic.center);
+  const analytic = face.analytic;
+  if (analytic?.kind === 'sphere') {
+    const d = sub(p, analytic.center);
     const l = len(d);
-    const sign = face.analytic.outward ? 1 : -1;
-    return l > 1e-12 ? scale(d, sign / l) : null;
+    return l > 1e-12 ? scale(d, analytic.outward / l) : null;
+  }
+  if (analytic?.kind === 'cone') {
+    const d = sub(p, analytic.origin);
+    const rad = sub(d, scale(analytic.axis, dot(d, analytic.axis)));
+    const rLen = len(rad);
+    if (rLen <= 1e-12) return null;
+    const rHat = scale(rad, 1 / rLen);
+    const nAway = sub(scale(rHat, Math.cos(analytic.halfAngle)), scale(analytic.axis, Math.sin(analytic.halfAngle)));
+    const nLen = len(nAway);
+    return nLen > 1e-12 ? scale(nAway, analytic.outward / nLen) : null;
+  }
+  if (analytic?.kind === 'torus') {
+    const d = sub(p, analytic.center);
+    const rad = sub(d, scale(analytic.axis, dot(d, analytic.axis)));
+    const rLen = len(rad);
+    if (rLen <= 1e-12) return null;
+    const tubeCenter = add(analytic.center, scale(rad, analytic.majorRadius / rLen));
+    const v = sub(p, tubeCenter);
+    const vLen = len(v);
+    return vLen > 1e-12 ? scale(v, analytic.outward / vLen) : null;
+  }
+  if (face.surface.kind === 'surface') {
+    return normalAtNurbsSurface(face.surface, face.sense, p);
   }
   return null;
 }
@@ -186,7 +308,9 @@ export function recognizeLiveRules(
         visited.add(nbId);
         queue.push(nbId);
         if (!seedIdSet.has(nbId)) {
-          const nbName = faceName(brep.faces.find(f => f.id === nbId)!);
+          const nbFace = faceById.get(nbId);
+          if (!nbFace) continue;
+          const nbName = faceName(nbFace);
           tangentChain.add(nbName);
           relations.push({ kind: 'tangent-chain', seedFace: sName, relatedFace: nbName });
         }
@@ -206,16 +330,15 @@ export function recognizeLiveRules(
         if (nd >= 1 - angTol && Math.abs(signedDist) <= tol) {
           coplanar.add(cName);
           relations.push({ kind: 'coplanar', seedFace: sName, relatedFace: cName });
-        } else if (nd <= -1 + angTol) {
-          // Opposite parallel faces: check positive thickness separation
-          const thick = Math.abs(signedDist);
-          if (thick > tol && thick <= maxThick) {
+        } else if (nd <= -1 + angTol && signedDist < -tol) {
+          // Opposite parallel faces separated through solid material (behind sGeo.n, not across an open air gap)
+          const thick = -signedDist;
+          if (thick <= maxThick) {
             parallelOffset.add(cName);
             relations.push({ kind: 'parallel-offset', seedFace: sName, relatedFace: cName, thicknessMM: thick });
           }
         }
         // Symmetry across body midplanes X=mid[0], Y=mid[1], Z=mid[2]
-        const axes = ['x', 'y', 'z'] as const;
         for (let ax = 0; ax < 3; ax++) {
           const mirrorN: Point = [sGeo.n[0], sGeo.n[1], sGeo.n[2]];
           mirrorN[ax] = -mirrorN[ax];
@@ -227,7 +350,7 @@ export function recognizeLiveRules(
               kind: 'symmetric',
               seedFace: sName,
               relatedFace: cName,
-              symmetryAxis: axes[ax],
+              symmetryAxis: SYMMETRY_AXES[ax],
               symmetryPlaneOffset: mid[ax],
             });
           }
@@ -245,20 +368,30 @@ export function recognizeLiveRules(
           equalRadius.add(cName);
           relations.push({ kind: 'equal-radius', seedFace: sName, relatedFace: cName, radiusMM: cGeo.r });
         }
-        // Cylindrical hole/boss symmetry across body midplanes
-        const axes = ['x', 'y', 'z'] as const;
-        for (let ax = 0; ax < 3; ax++) {
-          const mirrorC: Point = [sC[0], sC[1], sC[2]];
-          mirrorC[ax] = 2 * mid[ax] - mirrorC[ax];
-          if (Math.abs(sC[ax] - mid[ax]) > tol && Math.abs(sGeo.r - cGeo.r) <= tol && len(sub(mirrorC, cC)) <= tol * 10) {
-            symmetric.add(cName);
-            relations.push({
-              kind: 'symmetric',
-              seedFace: sName,
-              relatedFace: cName,
-              symmetryAxis: axes[ax],
-              symmetryPlaneOffset: mid[ax],
-            });
+        // Cylindrical hole/boss symmetry across body midplanes:
+        // require matching out sign (hole vs boss), reflected axis alignment, and seam-independent axis projection
+        if (Math.abs(sGeo.r - cGeo.r) <= tol && sGeo.out === cGeo.out) {
+          const sAxisC = projOnAxis(sC, sGeo.c, sGeo.a);
+          const cAxisC = projOnAxis(cC, cGeo.c, cGeo.a);
+          for (let ax = 0; ax < 3; ax++) {
+            const mirrorA: Point = [sGeo.a[0], sGeo.a[1], sGeo.a[2]];
+            mirrorA[ax] = -mirrorA[ax];
+            const mirrorC: Point = [sAxisC[0], sAxisC[1], sAxisC[2]];
+            mirrorC[ax] = 2 * mid[ax] - mirrorC[ax];
+            if (
+              Math.abs(sAxisC[ax] - mid[ax]) > tol
+              && Math.abs(dot(mirrorA, cGeo.a)) >= 1 - angTol
+              && len(sub(mirrorC, cAxisC)) <= tol * 10
+            ) {
+              symmetric.add(cName);
+              relations.push({
+                kind: 'symmetric',
+                seedFace: sName,
+                relatedFace: cName,
+                symmetryAxis: SYMMETRY_AXES[ax],
+                symmetryPlaneOffset: mid[ax],
+              });
+            }
           }
         }
       }
