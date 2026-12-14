@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.15] - 2026-12-15
+
+### Highlights — Stage 2B Microkernel Extraction (19/19 MIT Tarballs, Zero Duplication) + Full Plugin & Core Hardening (22 Issues Closed Across 14 PRs)
+- **Stage 2B Microkernel Removal & 19/19 Publishable MIT Packages (`@barocss/cad`, `@barocss/plugin-*`, PR #3871)**:
+  - Removed all 12 external plugin domain source modules (`-18,448` net lines, 216 re-exported symbols) from `packages/barocss-cad/src/`, migrating internal higher-layer consumers (`@barocss/cad-interop`, `@barocss/cad-projection`, `@barocss/cad-model`) and 12+ dedicated plugin test suites into their owning `@barocss/plugin-*` packages.
+  - Kept shared Layer 0 / core draft primitives solely in `@barocss/cad` (`general-draft-engine`, `mesh-clearance`, `voxel-field`, `point-cloud-spatial`, `sketch/explode-text`) and deduplicated plugin copies via thin re-exports (zero duplicated code across the workspace; strict one-way `plugin -> core` boundary).
+  - Hardened `scripts/check-microkernel-boundary.mjs` (`FORBIDDEN_EXTRACTED_PLUGIN_FILES`) and upgraded `PUBLIC_SDKS`, `PUBLISHABLE_PACKAGES`, `api-surface-snapshot.json`, and `.github/workflows/release.yml` to verify and release all **19/19** MIT SDK & plugin tarballs (`13` core SDKs + `6` `@barocss/plugin-*`).
+- **All 6 `@barocss/plugin-*` Domains Hardened (`#3700`, `#3805`–`#3814`, `#3840`, `#3841`, PRs #3843, #3844, #3845, #3849, #3853)**:
+  - `@barocss/plugin-plm-streaming`: Unbounded ERP JSON export (`maxItems` + truncation metadata), exact unused-part ECO delta / `fromRevision` filtering / WIP reverse-index pruning / RFC 4180 CSV escaping, cache-admitted `LazyExactBrepLoader`, and collision-free reversible OPFS key encoding (`#3805`–`#3807`).
+  - `@barocss/plugin-convergent-mesh`: XYZ column reordering, PLY/E57 binary bounds, and watertight/residual mesh handling (`#3808`, `#3809`, `#3814`).
+  - `@barocss/plugin-lattice-3mf` & `@barocss/plugin-ai-diff`: Build-direction/watertight/3MF XML fixes (`#3810`), SO(2) rotation invariance & nested-hole rejection (`#3811`), and frustum revolve / drafted polygon extrude / `0^0` differentiable B-Rep Jacobians (`#3812`).
+  - `@barocss/plugin-mold-plastics`: Custom `minDraftAngleDeg`, NaN/Infinity guards, per-slider undercut assignment (`#3840`), and plastic enclosure plane/rib/boss/annular-snap validation (`#3841`).
+  - `@barocss/plugin-vcarve-text`: Full-circle `2π±ε` arc/bulge preservation (`#3813`), hole-aware medial-axis V-carve triangulation, coherent 3D NURBS surface normals across `nz = 0`, and strict-valid periodic cylinder/sphere/torus equation B-Reps (`#3700`).
+- **Core Kernel, Draft, Parts, Sheet Metal, Projection, Model, CAE, React & CLI Fixes (`#3723`, `#3775`, `#3831`–`#3833`, `#3837`, `#3838`, `#3846`, `#3847`, `#3851`, `#3852`, PRs #3835, #3836, #3839, #3848, #3850, #3856, #3857)**:
+  - Monotonic miter-corner reparameterization, partial `mode: 'step'` topology, and through-hole inner-loop preservation in `draftFromPartingLine` (`#3723`).
+  - Extracted 7 shared Layer 0/2 geometry & topology SSOT utilities (`#3775`); periodic UV torus seam chaining in `projectedCurveFromViews` (`#3837`); cleared stale expressions on `set_dimension` numeric override (`#3838`).
+  - Finite fastener dimension guards (`#3851`), sheet-convert stale table cleanup / `kFactor` validation / tangent bend-angle filtering (`#3852`), break-view edge metadata translation (`#3846`), warm MCP HTTP session hardening (`#3847`), ball-screw & interference shrink-fit CAE guards (`#3831`, `#3832`), and React measure/parameter sync fixes (`#3833`).
+
 ## [0.5.14] - 2026-12-14
 
 ### Highlights — Full Workspace QA Sweep (29 Core Issues Closed Across 9 PRs; 0 Open Core Kernel / Model / CLI / CAE QA Issues)
