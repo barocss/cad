@@ -4,7 +4,7 @@ import { createMcpDispatcher } from '../src/mcp.ts';
 import { STRUCTURED_MCP_TOOLS } from '../src/schemas.ts';
 
 test('#3371 MCP exposes analyze_fea, analyze_thermal, analyze_dfm, and analyze_tolerance and executes full CAD -> CAE loop', async () => {
-  const dispatcher = await createMcpDispatcher();
+  const dispatcher = await createMcpDispatcher({ toolExposure: 'full' });
 
   const init = await dispatcher.handleMessage({
     jsonrpc: '2.0',

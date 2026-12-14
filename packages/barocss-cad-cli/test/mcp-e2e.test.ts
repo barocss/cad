@@ -122,8 +122,8 @@ test('Structured MCP E2E: initialize -> tools/list -> create -> modify -> check 
     const pingResp = await client.request('ping');
     assert.deepEqual(pingResp.result, {});
 
-    // 2. tools/list schema introspection
-    const listResp = await client.request('tools/list');
+    // 2. tools/list schema introspection (full tier)
+    const listResp = await client.request('tools/list', { tier: 'full' });
     const tools = (listResp.result?.tools ?? []) as Array<{
       name: string;
       inputSchema: Record<string, unknown>;
@@ -924,7 +924,7 @@ test('Structured MCP E2E (#1373): compare_picture handles all 5 silhouette fixtu
     });
     client.notify('notifications/initialized');
 
-    const listed = await client.request('tools/list');
+    const listed = await client.request('tools/list', { tier: 'full' });
     const tools = (listed.result as { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown> }; outputSchema: { properties: Record<string, unknown> } }> }).tools;
     const cmpSpec = tools.find(t => t.name === 'compare_picture');
     assert.ok(cmpSpec);

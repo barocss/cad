@@ -59,6 +59,26 @@ export {
   type McpStepLogEntry,
 } from './mcp.ts';
 export {
+  CORE_MCP_TOOL_NAMES,
+  CORE_MCP_TOOL_SELECTION_RATIONALE,
+  compactMcpPayload,
+  estimateToolCatalogTokens,
+  filterToolsForExposure,
+  isHiddenEntryName,
+  levenshteinDistance,
+  measureToolExposureSavings,
+  resolveScopedFilePath,
+  suggestClosestKey,
+  validateToolArguments,
+  type McpFileScopePolicy,
+  type McpParamCheckMode,
+  type McpToolExposureTier,
+  type ParamCheckIssue,
+  type ParamCheckResult,
+  type ToolCatalogTokenMetrics,
+  type ToolExposureTokenReport,
+} from './mcpHardening.ts';
+export {
   discoverPluginMcpTools,
   executePluginMcpTool,
   loadCadPluginFromSpecifier,

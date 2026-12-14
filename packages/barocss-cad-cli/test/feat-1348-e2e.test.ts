@@ -179,7 +179,7 @@ test('MCP stdio E2E covers compare_picture, export_script, replay_script, and Sa
     const init = await client.request('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1.0' } });
     assert.ok(init.result);
 
-    const listed = await client.request('tools/list');
+    const listed = await client.request('tools/list', { tier: 'full' });
     const tools = (listed.result as { tools: { name: string }[] }).tools;
     const names = new Set(tools.map(t => t.name));
     assert.ok(names.has('compare_picture'));

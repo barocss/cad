@@ -1223,6 +1223,50 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['mode']),
     annotations: { title: 'Load Domain CAD Skill Reference', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'batch',
+    title: 'Atomic Multi-Step Batch',
+    description: 'Execute an ordered list of MCP tool steps atomically inside one transaction. If any step fails, the document and disk state are rolled back completely to their exact pre-batch state.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 64,
+          description: 'Ordered sequence of tool invocations to apply atomically.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Optional caller-supplied step label.' },
+              tool: { type: 'string', description: 'Target MCP tool name (nested batch calls are refused).' },
+              arguments: { type: 'object', description: 'Tool arguments object.' },
+            },
+            required: ['tool'],
+            additionalProperties: false,
+          },
+        },
+        expectedRevision: {
+          type: 'string',
+          description: 'Optional optimistic-concurrency 16-hex document revision required before starting the batch.',
+        },
+      },
+      required: ['steps'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      committed: { type: 'boolean' },
+      rolledBack: { type: 'boolean' },
+      totalSteps: { type: 'integer' },
+      completedCount: { type: 'integer' },
+      failedStepIndex: { type: ['integer', 'null'] },
+      failedTool: { type: ['string', 'null'] },
+      revisionBefore: { type: 'string' },
+      revisionAfter: { type: 'string' },
+      steps: { type: 'array', items: { type: 'object' } },
+    }, ['committed', 'totalSteps', 'completedCount', 'revisionBefore', 'revisionAfter', 'steps']),
+    annotations: { title: 'Atomic Multi-Step Batch', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {

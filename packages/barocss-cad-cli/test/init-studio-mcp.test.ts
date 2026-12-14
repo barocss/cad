@@ -191,6 +191,7 @@ test('Bi-directional Studio bridge SSE + selection sync + MCP workspace_list & s
       docPath: partA,
       workspaceDir: tmp,
       bridgeUrl: bridge.url,
+      toolExposure: 'full',
     });
 
     // Verify tools/list exposes workspace_list and studio_selection
