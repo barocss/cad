@@ -297,6 +297,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
   const [retryCount, setRetryCount] = React.useState(0);
   const [initError, setInitError] = React.useState<Error | null>(null);
   const [viewerBackend, setViewerBackend] = React.useState<CadViewportBackend>('none');
+  const lastReportedBackendRef = React.useRef<CadViewportBackend>('none');
 
   const onReadyRef = React.useRef(onReady);
   onReadyRef.current = onReady;
@@ -399,7 +400,6 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
         ? viewer.getBackend()
         : 'webgpu';
       setViewerBackend(resolvedBackend);
-      onBackendChangeRef.current?.(resolvedBackend);
 
       if (typeof ResizeObserver !== 'undefined') {
         observer = new ResizeObserver(entries => {
@@ -542,6 +542,12 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
   const activeBackend: CadViewportBackend = initError
     ? (show2DHlrFallback ? '2d-hlr' : show2DSvgMeshFallback ? '2d-svg' : 'none')
     : (status === 'ready' ? viewerBackend : 'none');
+
+  React.useEffect(() => {
+    if (lastReportedBackendRef.current === activeBackend) return;
+    lastReportedBackendRef.current = activeBackend;
+    onBackendChangeRef.current?.(activeBackend);
+  }, [activeBackend]);
 
   const containerStyle: React.CSSProperties = {
     position: 'relative',
