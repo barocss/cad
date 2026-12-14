@@ -7,6 +7,7 @@ import type { Curve, Point, Surface, XY } from '../types.js';
 import type { ToleranceGrowthRecord } from '../exact-proof/certified-predicates.js';
 import { evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
+import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import {
   SurfaceIntersectionError,
   fitSynchronizedIntersectionCurve,
@@ -22,8 +23,10 @@ import {
   growVertexTolerance,
   type Brep,
   type BrepCheckReport,
+  type BrepCoedge,
   type BrepEdge,
   type BrepFace,
+  type BrepLoop,
   type BrepVertex,
 } from './brep-core.js';
 import { analyticOfFace } from './analytic-descriptor.js';
@@ -580,8 +583,146 @@ interface ContactSample {
   readonly uvA: XY;
   readonly uvB: XY;
   readonly normalCrossNorm: number;
+  readonly distance: number;
   readonly iu: number;
   readonly iv: number;
+}
+
+function solve3x3(
+  a00: number, a01: number, a02: number,
+  a10: number, a11: number, a12: number,
+  a20: number, a21: number, a22: number,
+  b0: number, b1: number, b2: number,
+): [number, number, number] | null {
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = -(a10 * a22 - a12 * a20);
+  const c02 = a10 * a21 - a11 * a20;
+  const det = a00 * c00 + a01 * c01 + a02 * c02;
+  if (!Number.isFinite(det) || Math.abs(det) <= 1e-30) return null;
+  const inv = 1 / det;
+  const c10 = -(a01 * a22 - a02 * a21);
+  const c11 = a00 * a22 - a02 * a20;
+  const c12 = -(a00 * a21 - a01 * a20);
+  const c20 = a01 * a12 - a02 * a11;
+  const c21 = -(a00 * a12 - a02 * a10);
+  const c22 = a00 * a11 - a01 * a10;
+  return [
+    (c00 * b0 + c10 * b1 + c20 * b2) * inv,
+    (c01 * b0 + c11 * b1 + c21 * b2) * inv,
+    (c02 * b0 + c12 * b1 + c22 * b2) * inv,
+  ];
+}
+
+/**
+ * Coupled 4-variable minimum-norm damped Newton refinement on r(u,v,s,t) = A(u,v) - B(s,t) = 0.
+ * Solves (J J^T + lambda I) y = -r, dx = J^T y, which avoids the O(delta^3) stalling of
+ * alternating projection near grazing tangent curves and 0D tangent points.
+ */
+function refineCoupledContact(
+  surfaceA: Surface,
+  surfaceB: Surface,
+  seedA: XY,
+  seedB: XY,
+  boxA: readonly [XY, XY],
+  boxB: readonly [XY, XY],
+  maxIters: number,
+): { readonly uvA: XY; readonly uvB: XY; readonly pointA: Point; readonly pointB: Point; readonly distance: number } {
+  const clamp = (val: number, a: number, b: number): number => (val < a ? a : val > b ? b : val);
+  let u = clamp(seedA[0], boxA[0][0], boxA[1][0]);
+  let v = clamp(seedA[1], boxA[0][1], boxA[1][1]);
+  let s = clamp(seedB[0], boxB[0][0], boxB[1][0]);
+  let t = clamp(seedB[1], boxB[0][1], boxB[1][1]);
+  const spanU = Math.max(boxA[1][0] - boxA[0][0], 1e-9);
+  const spanV = Math.max(boxA[1][1] - boxA[0][1], 1e-9);
+  const spanS = Math.max(boxB[1][0] - boxB[0][0], 1e-9);
+  const spanT = Math.max(boxB[1][1] - boxB[0][1], 1e-9);
+
+  for (let iter = 0; iter < maxIters; iter++) {
+    const dA = safeSurfaceD1(surfaceA, u, v);
+    const dB = safeSurfaceD1(surfaceB, s, t);
+    const rx = dA.point[0] - dB.point[0];
+    const ry = dA.point[1] - dB.point[1];
+    const rz = dA.point[2] - dB.point[2];
+    const curD2 = rx * rx + ry * ry + rz * rz;
+    if (curD2 <= 1e-22) break;
+
+    // Normalize columns by domain spans for scale-invariant step conditioning.
+    const j00 = dA.du[0] * spanU; const j01 = dA.dv[0] * spanV; const j02 = -dB.du[0] * spanS; const j03 = -dB.dv[0] * spanT;
+    const j10 = dA.du[1] * spanU; const j11 = dA.dv[1] * spanV; const j12 = -dB.du[1] * spanS; const j13 = -dB.dv[1] * spanT;
+    const j20 = dA.du[2] * spanU; const j21 = dA.dv[2] * spanV; const j22 = -dB.du[2] * spanS; const j23 = -dB.dv[2] * spanT;
+
+    const m00 = j00 * j00 + j01 * j01 + j02 * j02 + j03 * j03;
+    const m01 = j00 * j10 + j01 * j11 + j02 * j12 + j03 * j13;
+    const m02 = j00 * j20 + j01 * j21 + j02 * j22 + j03 * j23;
+    const m11 = j10 * j10 + j11 * j11 + j12 * j12 + j13 * j13;
+    const m12 = j10 * j20 + j11 * j21 + j12 * j22 + j13 * j23;
+    const m22 = j20 * j20 + j21 * j21 + j22 * j22 + j23 * j23;
+    const damp = Math.max(1e-12, 1e-9 * (m00 + m11 + m22));
+
+    const y = solve3x3(
+      m00 + damp, m01, m02,
+      m01, m11 + damp, m12,
+      m02, m12, m22 + damp,
+      -rx, -ry, -rz,
+    );
+    if (y === null) break;
+
+    const du = (j00 * y[0] + j10 * y[1] + j20 * y[2]) * spanU;
+    const dv = (j01 * y[0] + j11 * y[1] + j21 * y[2]) * spanV;
+    const ds = (j02 * y[0] + j12 * y[1] + j22 * y[2]) * spanS;
+    const dt = (j03 * y[0] + j13 * y[1] + j23 * y[2]) * spanT;
+
+    // Limit single normalized step to 0.25 of domain span so line search stays in local basin.
+    const maxRel = Math.max(Math.abs(du) / spanU, Math.abs(dv) / spanV, Math.abs(ds) / spanS, Math.abs(dt) / spanT);
+    let alpha = maxRel > 0.25 ? 0.25 / maxRel : 1;
+    let accepted = false;
+    for (let ls = 0; ls < 8; ls++) {
+      const nu = clamp(u + alpha * du, boxA[0][0], boxA[1][0]);
+      const nv = clamp(v + alpha * dv, boxA[0][1], boxA[1][1]);
+      const ns = clamp(s + alpha * ds, boxB[0][0], boxB[1][0]);
+      const nt = clamp(t + alpha * dt, boxB[0][1], boxB[1][1]);
+      const candA = evaluateSurface(surfaceA, nu, nv);
+      const candB = evaluateSurface(surfaceB, ns, nt);
+      const nd2 = (candA[0] - candB[0]) ** 2 + (candA[1] - candB[1]) ** 2 + (candA[2] - candB[2]) ** 2;
+      if (nd2 < curD2) {
+        const moved = Math.hypot((nu - u) / spanU, (nv - v) / spanV, (ns - s) / spanS, (nt - t) / spanT);
+        u = nu;
+        v = nv;
+        s = ns;
+        t = nt;
+        accepted = true;
+        if (moved < 1e-10) iter = maxIters;
+        break;
+      }
+      alpha *= 0.5;
+    }
+    if (!accepted) break;
+  }
+
+  const pA = evaluateSurface(surfaceA, u, v);
+  const pB = evaluateSurface(surfaceB, s, t);
+  return { uvA: [u, v], uvB: [s, t], pointA: pA, pointB: pB, distance: dist3(pA, pB) };
+}
+
+function estimateGridStep(pts: readonly Point[], n: number): number {
+  const stride = n + 1;
+  const steps: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    for (let j = 0; j <= n; j++) {
+      const p = pts[i * stride + j];
+      if (i < n) {
+        const d = dist3(p, pts[(i + 1) * stride + j]);
+        if (d > 1e-9) steps.push(d);
+      }
+      if (j < n) {
+        const d = dist3(p, pts[i * stride + (j + 1)]);
+        if (d > 1e-9) steps.push(d);
+      }
+    }
+  }
+  if (steps.length === 0) return 1e-2;
+  steps.sort((a, b) => a - b);
+  return steps[Math.floor(steps.length / 2)];
 }
 
 function detectTangentAndOverlapContacts(
@@ -589,37 +730,62 @@ function detectTangentAndOverlapContacts(
   surfaceB: Surface,
   tol: number,
   grid: number,
+  tangentSinTol: number,
 ): {
   readonly samples: ContactSample[];
-  readonly distinctU: number;
-  readonly distinctV: number;
+  readonly overlapQuadCount: number;
+  readonly characteristicStep: number;
 } {
   const [loA, hiA] = surfaceDomain(surfaceA);
   const [loB, hiB] = surfaceDomain(surfaceB);
-  const nB = Math.max(8, Math.min(20, grid));
+  const nA = Math.max(10, Math.min(24, grid));
+  const nB = Math.max(10, Math.min(24, grid));
+  const strideA = nA + 1;
+  const strideB = nB + 1;
+
+  const gridA: { readonly uv: XY; readonly pt: Point }[] = [];
+  const ptsA: Point[] = [];
+  for (let i = 0; i <= nA; i++) {
+    const u = loA[0] + ((hiA[0] - loA[0]) * i) / nA;
+    for (let j = 0; j <= nA; j++) {
+      const v = loA[1] + ((hiA[1] - loA[1]) * j) / nA;
+      const pt = evaluateSurface(surfaceA, u, v);
+      gridA.push({ uv: [u, v], pt });
+      ptsA.push(pt);
+    }
+  }
+
   const gridB: { readonly uv: XY; readonly pt: Point }[] = [];
+  const ptsB: Point[] = [];
   for (let i = 0; i <= nB; i++) {
     const u = loB[0] + ((hiB[0] - loB[0]) * i) / nB;
     for (let j = 0; j <= nB; j++) {
       const v = loB[1] + ((hiB[1] - loB[1]) * j) / nB;
-      gridB.push({ uv: [u, v], pt: evaluateSurface(surfaceB, u, v) });
+      const pt = evaluateSurface(surfaceB, u, v);
+      gridB.push({ uv: [u, v], pt });
+      ptsB.push(pt);
     }
   }
 
-  const nA = Math.max(10, Math.min(24, grid));
-  const contacts: ContactSample[] = [];
-  const uSet = new Set<number>();
-  const vSet = new Set<number>();
-  const hitTol = Math.max(tol * 20, 1e-4);
+  const stepA = estimateGridStep(ptsA, nA);
+  const stepB = estimateGridStep(ptsB, nB);
+  const characteristicStep = Math.max(1e-4, Math.min(stepA, stepB));
+  const hitTol = Math.max(tol * 2, 1e-4);
+  const overlapTol = hitTol;
+
+  const rawContacts: ContactSample[] = [];
+  const distA = new Float64Array(strideA * strideA);
+  const seedBForA: XY[] = new Array(strideA * strideA);
+  const tangentHitA = new Uint8Array(strideA * strideA);
 
   for (let iu = 0; iu <= nA; iu++) {
-    const u = loA[0] + ((hiA[0] - loA[0]) * iu) / nA;
     for (let iv = 0; iv <= nA; iv++) {
-      const v = loA[1] + ((hiA[1] - loA[1]) * iv) / nA;
-      const pA = evaluateSurface(surfaceA, u, v);
+      const idx = iu * strideA + iv;
+      const { uv, pt: pA } = gridA[idx];
       let bestSeed: XY = gridB[0].uv;
       let bestD2 = Infinity;
-      for (const s of gridB) {
+      for (let k = 0; k < gridB.length; k++) {
+        const s = gridB[k];
         const dx = pA[0] - s.pt[0];
         const dy = pA[1] - s.pt[1];
         const dz = pA[2] - s.pt[2];
@@ -630,121 +796,409 @@ function detectTangentAndOverlapContacts(
         }
       }
       const proj = projectPointToSurfacePatch(surfaceB, pA, bestSeed, [loB, hiB]);
+      distA[idx] = proj.distance;
+      seedBForA[idx] = proj.uv;
       if (proj.distance <= hitTol) {
-        const n1 = unitNormalAt(surfaceA, [u, v]);
+        const n1 = unitNormalAt(surfaceA, uv);
         const n2 = unitNormalAt(surfaceB, proj.uv);
         const crossNorm = norm3(cross3(n1, n2));
-        contacts.push({
+        if (proj.distance <= overlapTol && crossNorm <= tangentSinTol) {
+          tangentHitA[idx] = 1;
+        }
+        rawContacts.push({
           point: [
             0.5 * (pA[0] + proj.point[0]),
             0.5 * (pA[1] + proj.point[1]),
             0.5 * (pA[2] + proj.point[2]),
           ],
-          uvA: [u, v],
+          uvA: uv,
           uvB: proj.uv,
           normalCrossNorm: crossNorm,
+          distance: proj.distance,
           iu,
           iv,
         });
-        uSet.add(iu);
-        vSet.add(iv);
       }
     }
   }
 
-  // Refine global closest pair via alternating projection to catch isolated off-grid 0D tangent points.
-  if (contacts.length === 0) {
-    let bestPair: { uvA: XY; uvB: XY; d2: number } | null = null;
-    for (let iu = 0; iu <= nA; iu++) {
-      const u = loA[0] + ((hiA[0] - loA[0]) * iu) / nA;
-      for (let iv = 0; iv <= nA; iv++) {
-        const v = loA[1] + ((hiA[1] - loA[1]) * iv) / nA;
-        const pA = evaluateSurface(surfaceA, u, v);
-        for (const s of gridB) {
-          const d2 = (pA[0] - s.pt[0]) ** 2 + (pA[1] - s.pt[1]) ** 2 + (pA[2] - s.pt[2]) ** 2;
-          if (bestPair === null || d2 < bestPair.d2) bestPair = { uvA: [u, v], uvB: s.uv, d2 };
+  // True 2D patch overlap requires at least one 2x2 adjacent grid cell where all 4 corners
+  // AND the interior cell midpoint are coincident with parallel normals.
+  let overlapQuadCount = 0;
+  for (let iu = 0; iu < nA; iu++) {
+    for (let iv = 0; iv < nA; iv++) {
+      const i00 = iu * strideA + iv;
+      const i10 = (iu + 1) * strideA + iv;
+      const i01 = iu * strideA + (iv + 1);
+      const i11 = (iu + 1) * strideA + (iv + 1);
+      if (tangentHitA[i00] && tangentHitA[i10] && tangentHitA[i01] && tangentHitA[i11]) {
+        const uMid = loA[0] + ((hiA[0] - loA[0]) * (iu + 0.5)) / nA;
+        const vMid = loA[1] + ((hiA[1] - loA[1]) * (iv + 0.5)) / nA;
+        const pMid = evaluateSurface(surfaceA, uMid, vMid);
+        const seedMid: XY = [
+          0.25 * (seedBForA[i00][0] + seedBForA[i10][0] + seedBForA[i01][0] + seedBForA[i11][0]),
+          0.25 * (seedBForA[i00][1] + seedBForA[i10][1] + seedBForA[i01][1] + seedBForA[i11][1]),
+        ];
+        const projMid = projectPointToSurfacePatch(surfaceB, pMid, seedMid, [loB, hiB]);
+        if (projMid.distance <= overlapTol) {
+          const cnMid = norm3(cross3(unitNormalAt(surfaceA, [uMid, vMid]), unitNormalAt(surfaceB, projMid.uv)));
+          if (cnMid <= tangentSinTol) {
+            overlapQuadCount++;
+          }
         }
       }
     }
-    if (bestPair !== null) {
-      let uvA: XY = bestPair.uvA;
-      let uvB: XY = bestPair.uvB;
-      let pA = evaluateSurface(surfaceA, uvA[0], uvA[1]);
-      let pB = evaluateSurface(surfaceB, uvB[0], uvB[1]);
-      for (let k = 0; k < 20; k++) {
-        const prB = projectPointToSurfacePatch(surfaceB, pA, uvB, [loB, hiB]);
-        uvB = prB.uv;
-        pB = prB.point;
-        const prA = projectPointToSurfacePatch(surfaceA, pB, uvA, [loA, hiA]);
-        uvA = prA.uv;
-        pA = prA.point;
+  }
+
+  // Symmetric B -> A grid scan catches sub-patch 2D overlap (small B on large A) and
+  // curves aligned with B's UV parameterization (e.g., plane vs torus).
+  const distB = new Float64Array(strideB * strideB);
+  const seedAForB: XY[] = new Array(strideB * strideB);
+  const tangentHitB = new Uint8Array(strideB * strideB);
+
+  if (overlapQuadCount === 0) {
+    for (let iu = 0; iu <= nB; iu++) {
+      for (let iv = 0; iv <= nB; iv++) {
+        const idx = iu * strideB + iv;
+        const { uv, pt: pB } = gridB[idx];
+        let bestSeed: XY = gridA[0].uv;
+        let bestD2 = Infinity;
+        for (let k = 0; k < gridA.length; k++) {
+          const s = gridA[k];
+          const dx = pB[0] - s.pt[0];
+          const dy = pB[1] - s.pt[1];
+          const dz = pB[2] - s.pt[2];
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestSeed = s.uv;
+          }
+        }
+        const proj = projectPointToSurfacePatch(surfaceA, pB, bestSeed, [loA, hiA]);
+        distB[idx] = proj.distance;
+        seedAForB[idx] = proj.uv;
+        if (proj.distance <= hitTol) {
+          const n1 = unitNormalAt(surfaceA, proj.uv);
+          const n2 = unitNormalAt(surfaceB, uv);
+          const crossNorm = norm3(cross3(n1, n2));
+          if (proj.distance <= overlapTol && crossNorm <= tangentSinTol) {
+            tangentHitB[idx] = 1;
+          }
+          rawContacts.push({
+            point: [
+              0.5 * (proj.point[0] + pB[0]),
+              0.5 * (proj.point[1] + pB[1]),
+              0.5 * (proj.point[2] + pB[2]),
+            ],
+            uvA: proj.uv,
+            uvB: uv,
+            normalCrossNorm: crossNorm,
+            distance: proj.distance,
+            iu,
+            iv,
+          });
+        }
       }
-      if (dist3(pA, pB) <= hitTol) {
-        const n1 = unitNormalAt(surfaceA, uvA);
-        const n2 = unitNormalAt(surfaceB, uvB);
-        contacts.push({
-          point: [0.5 * (pA[0] + pB[0]), 0.5 * (pA[1] + pB[1]), 0.5 * (pA[2] + pB[2])],
-          uvA,
-          uvB,
-          normalCrossNorm: norm3(cross3(n1, n2)),
-          iu: 0,
-          iv: 0,
-        });
-        uSet.add(0);
-        vSet.add(0);
+    }
+
+    for (let iu = 0; iu < nB; iu++) {
+      for (let iv = 0; iv < nB; iv++) {
+        const i00 = iu * strideB + iv;
+        const i10 = (iu + 1) * strideB + iv;
+        const i01 = iu * strideB + (iv + 1);
+        const i11 = (iu + 1) * strideB + (iv + 1);
+        if (tangentHitB[i00] && tangentHitB[i10] && tangentHitB[i01] && tangentHitB[i11]) {
+          const uMid = loB[0] + ((hiB[0] - loB[0]) * (iu + 0.5)) / nB;
+          const vMid = loB[1] + ((hiB[1] - loB[1]) * (iv + 0.5)) / nB;
+          const pMid = evaluateSurface(surfaceB, uMid, vMid);
+          const seedMid: XY = [
+            0.25 * (seedAForB[i00][0] + seedAForB[i10][0] + seedAForB[i01][0] + seedAForB[i11][0]),
+            0.25 * (seedAForB[i00][1] + seedAForB[i10][1] + seedAForB[i01][1] + seedAForB[i11][1]),
+          ];
+          const projMid = projectPointToSurfacePatch(surfaceA, pMid, seedMid, [loA, hiA]);
+          if (projMid.distance <= overlapTol) {
+            const cnMid = norm3(cross3(unitNormalAt(surfaceA, projMid.uv), unitNormalAt(surfaceB, [uMid, vMid])));
+            if (cnMid <= tangentSinTol) {
+              overlapQuadCount++;
+            }
+          }
+        }
       }
     }
   }
-  return { samples: contacts, distinctU: uSet.size, distinctV: vSet.size };
+
+  if (overlapQuadCount >= 1) {
+    return { samples: rawContacts, overlapQuadCount, characteristicStep };
+  }
+
+  // Refine 1D row/column local distance minima via alternating projection to capture
+  // off-grid curves (e.g., circular/elliptical or skewed tangent curves) and off-grid points.
+  const localCandLimit = Math.max(characteristicStep * 2.5, 1.0);
+  const localCands: { readonly uvA: XY; readonly uvB: XY; readonly d: number }[] = [];
+  for (let iu = 0; iu <= nA; iu++) {
+    for (let iv = 0; iv <= nA; iv++) {
+      const idx = iu * strideA + iv;
+      const d = distA[idx];
+      if (d <= hitTol || d > localCandLimit) continue;
+      const minU = (iu === 0 || d <= distA[(iu - 1) * strideA + iv])
+        && (iu === nA || d <= distA[(iu + 1) * strideA + iv]);
+      const minV = (iv === 0 || d <= distA[iu * strideA + (iv - 1)])
+        && (iv === nA || d <= distA[iu * strideA + (iv + 1)]);
+      if (minU || minV) {
+        localCands.push({ uvA: gridA[idx].uv, uvB: seedBForA[idx], d });
+      }
+    }
+  }
+  for (let iu = 0; iu <= nB; iu++) {
+    for (let iv = 0; iv <= nB; iv++) {
+      const idx = iu * strideB + iv;
+      const d = distB[idx];
+      if (d <= hitTol || d > localCandLimit) continue;
+      const minU = (iu === 0 || d <= distB[(iu - 1) * strideB + iv])
+        && (iu === nB || d <= distB[(iu + 1) * strideB + iv]);
+      const minV = (iv === 0 || d <= distB[iu * strideB + (iv - 1)])
+        && (iv === nB || d <= distB[iu * strideB + (iv + 1)]);
+      if (minU || minV) {
+        localCands.push({ uvA: seedAForB[idx], uvB: gridB[idx].uv, d });
+      }
+    }
+  }
+  localCands.sort((a, b) => a.d - b.d);
+  const maxLocalRefinements = Math.min(localCands.length, 256);
+  for (let k = 0; k < maxLocalRefinements; k++) {
+    const c = localCands[k];
+    const ref = refineCoupledContact(surfaceA, surfaceB, c.uvA, c.uvB, [loA, hiA], [loB, hiB], 20);
+    if (ref.distance <= hitTol) {
+      const n1 = unitNormalAt(surfaceA, ref.uvA);
+      const n2 = unitNormalAt(surfaceB, ref.uvB);
+      rawContacts.push({
+        point: [
+          0.5 * (ref.pointA[0] + ref.pointB[0]),
+          0.5 * (ref.pointA[1] + ref.pointB[1]),
+          0.5 * (ref.pointA[2] + ref.pointB[2]),
+        ],
+        uvA: ref.uvA,
+        uvB: ref.uvB,
+        normalCrossNorm: norm3(cross3(n1, n2)),
+        distance: ref.distance,
+        iu: 0,
+        iv: 0,
+      });
+    }
+  }
+
+  // Fallback global closest-pair alternating projection for isolated off-grid 0D tangent points.
+  if (rawContacts.length === 0) {
+    let bestIdx = 0;
+    let bestD = Infinity;
+    for (let idx = 0; idx < distA.length; idx++) {
+      if (distA[idx] < bestD) {
+        bestD = distA[idx];
+        bestIdx = idx;
+      }
+    }
+    const ref = refineCoupledContact(
+      surfaceA,
+      surfaceB,
+      gridA[bestIdx].uv,
+      seedBForA[bestIdx],
+      [loA, hiA],
+      [loB, hiB],
+      24,
+    );
+    if (ref.distance <= hitTol) {
+      const n1 = unitNormalAt(surfaceA, ref.uvA);
+      const n2 = unitNormalAt(surfaceB, ref.uvB);
+      rawContacts.push({
+        point: [
+          0.5 * (ref.pointA[0] + ref.pointB[0]),
+          0.5 * (ref.pointA[1] + ref.pointB[1]),
+          0.5 * (ref.pointA[2] + ref.pointB[2]),
+        ],
+        uvA: ref.uvA,
+        uvB: ref.uvB,
+        normalCrossNorm: norm3(cross3(n1, n2)),
+        distance: ref.distance,
+        iu: 0,
+        iv: 0,
+      });
+    }
+  }
+
+  // 27-neighbor spatial welding: sort by ascending residual so exact contact points win each cluster.
+  rawContacts.sort((a, b) => a.distance - b.distance);
+  const weldTol = Math.max(hitTol, Math.min(characteristicStep * 0.25, 0.5));
+  const spatial = new SpatialVertexIndex27(weldTol);
+  const welded: ContactSample[] = [];
+  for (const s of rawContacts) {
+    const prevSize = spatial.size;
+    spatial.getOrInsertPoint(s.point);
+    if (spatial.size > prevSize) {
+      welded.push(s);
+    }
+  }
+
+  return { samples: welded, overlapQuadCount: 0, characteristicStep };
 }
 
-function orderContactSamplesIntoChain(samples: readonly ContactSample[]): IntersectionChain {
-  const remaining = [...samples];
-  // Start from an extremal endpoint to avoid splitting an open curve in the middle.
-  let startIdx = 0;
-  let bestDist = -1;
-  const centroid: Point = [
-    remaining.reduce((s, c) => s + c.point[0], 0) / remaining.length,
-    remaining.reduce((s, c) => s + c.point[1], 0) / remaining.length,
-    remaining.reduce((s, c) => s + c.point[2], 0) / remaining.length,
-  ];
-  for (let i = 0; i < remaining.length; i++) {
-    const d = dist3(remaining[i].point, centroid);
-    if (d > bestDist) {
-      bestDist = d;
-      startIdx = i;
-    }
-  }
-
-  const ordered: ContactSample[] = [remaining.splice(startIdx, 1)[0]];
-  while (remaining.length > 0) {
-    const tail = ordered[ordered.length - 1];
-    let nearIdx = 0;
-    let nearD = Infinity;
-    for (let i = 0; i < remaining.length; i++) {
-      const d = dist3(tail.point, remaining[i].point);
-      if (d < nearD) {
-        nearD = d;
-        nearIdx = i;
-      }
-    }
-    ordered.push(remaining.splice(nearIdx, 1)[0]);
-  }
-
+function buildChainFromOrderedSamples(ordered: readonly ContactSample[], splitThreshold: number): IntersectionChain {
   const points = ordered.map(o => o.point);
   const uvA = ordered.map(o => o.uvA);
   const uvB = ordered.map(o => o.uvB);
-  const tangents: Point[] = points.map((pt, i) => {
-    const prev = points[Math.max(0, i - 1)];
-    const next = points[Math.min(points.length - 1, i + 1)];
+  const n = points.length;
+  let arcLength = 0;
+  for (let i = 1; i < n; i++) arcLength += dist3(points[i - 1], points[i]);
+  const closeDist = dist3(points[0], points[n - 1]);
+  const closed = n >= 4 && closeDist <= splitThreshold && arcLength >= closeDist * 2.5;
+  const tangents: Point[] = points.map((_pt, i) => {
+    const prev = i === 0 ? (closed ? points[n - 1] : points[0]) : points[i - 1];
+    const next = i === n - 1 ? (closed ? points[0] : points[n - 1]) : points[i + 1];
     const dx = next[0] - prev[0];
     const dy = next[1] - prev[1];
     const dz = next[2] - prev[2];
     const len = Math.hypot(dx, dy, dz);
     return len > 1e-12 ? [dx / len, dy / len, dz / len] : [1, 0, 0];
   });
-  const closed = points.length >= 4 && dist3(points[0], points[points.length - 1]) < 2 * dist3(points[0], points[1]);
   return { points, tangents, closed, uvA, uvB };
+}
+
+function orderContactSamplesIntoChains(
+  samples: readonly ContactSample[],
+  characteristicStep: number,
+): {
+  readonly chains: readonly { readonly chain: IntersectionChain; readonly samples: readonly ContactSample[] }[];
+  readonly singletons: readonly ContactSample[];
+} {
+  if (samples.length === 0) return { chains: [], singletons: [] };
+  if (samples.length === 1) return { chains: [], singletons: [samples[0]] };
+
+  const nnDist: number[] = new Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    let best = Infinity;
+    for (let j = 0; j < samples.length; j++) {
+      if (i === j) continue;
+      const d = dist3(samples[i].point, samples[j].point);
+      if (d < best) best = d;
+    }
+    nnDist[i] = best;
+  }
+
+  let splitThreshold: number;
+  if (samples.length >= 3) {
+    const sortedNN = [...nnDist].sort((a, b) => a - b);
+    const medianStep = sortedNN[Math.floor(sortedNN.length / 2)];
+    splitThreshold = Math.min(
+      Math.max(medianStep * 2.5, characteristicStep * 2.0, 1e-4),
+      Math.max(characteristicStep * 4.0, 1e-3),
+    );
+  } else {
+    splitThreshold = Math.max(characteristicStep * 2.5, 1e-3);
+  }
+
+  // Partition into connected components under `dist <= splitThreshold`.
+  const visited = new Uint8Array(samples.length);
+  const components: ContactSample[][] = [];
+  for (let i = 0; i < samples.length; i++) {
+    if (visited[i]) continue;
+    visited[i] = 1;
+    const queue = [i];
+    const comp: ContactSample[] = [];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      comp.push(samples[cur]);
+      for (let j = 0; j < samples.length; j++) {
+        if (visited[j]) continue;
+        if (dist3(samples[cur].point, samples[j].point) <= splitThreshold) {
+          visited[j] = 1;
+          queue.push(j);
+        }
+      }
+    }
+    components.push(comp);
+  }
+
+  const chains: { readonly chain: IntersectionChain; readonly samples: readonly ContactSample[] }[] = [];
+  const singletons: ContactSample[] = [];
+
+  for (const comp of components) {
+    if (comp.length === 1) {
+      singletons.push(comp[0]);
+      continue;
+    }
+    const remaining = [...comp];
+    while (remaining.length > 0) {
+      if (remaining.length === 1) {
+        singletons.push(remaining.pop()!);
+        break;
+      }
+      // Prefer a true topological endpoint (lowest neighbor degree within splitThreshold; tie-break farthest from centroid).
+      const centroid: Point = [
+        remaining.reduce((s, c) => s + c.point[0], 0) / remaining.length,
+        remaining.reduce((s, c) => s + c.point[1], 0) / remaining.length,
+        remaining.reduce((s, c) => s + c.point[2], 0) / remaining.length,
+      ];
+      let startIdx = 0;
+      let bestDeg = Infinity;
+      let bestCentDist = -1;
+      for (let i = 0; i < remaining.length; i++) {
+        let deg = 0;
+        for (let j = 0; j < remaining.length; j++) {
+          if (i !== j && dist3(remaining[i].point, remaining[j].point) <= splitThreshold) deg++;
+        }
+        const cd = dist3(remaining[i].point, centroid);
+        if (deg < bestDeg || (deg === bestDeg && cd > bestCentDist)) {
+          bestDeg = deg;
+          bestCentDist = cd;
+          startIdx = i;
+        }
+      }
+
+      const ordered: ContactSample[] = [remaining.splice(startIdx, 1)[0]];
+      while (remaining.length > 0) {
+        const tail = ordered[ordered.length - 1];
+        let nearTailIdx = -1;
+        let nearTailD = Infinity;
+        for (let i = 0; i < remaining.length; i++) {
+          const d = dist3(tail.point, remaining[i].point);
+          if (d <= splitThreshold && d < nearTailD) {
+            nearTailD = d;
+            nearTailIdx = i;
+          }
+        }
+        if (nearTailIdx >= 0) {
+          ordered.push(remaining.splice(nearTailIdx, 1)[0]);
+          continue;
+        }
+        const head = ordered[0];
+        let nearHeadIdx = -1;
+        let nearHeadD = Infinity;
+        for (let i = 0; i < remaining.length; i++) {
+          const d = dist3(head.point, remaining[i].point);
+          if (d <= splitThreshold && d < nearHeadD) {
+            nearHeadD = d;
+            nearHeadIdx = i;
+          }
+        }
+        if (nearHeadIdx >= 0) {
+          ordered.unshift(remaining.splice(nearHeadIdx, 1)[0]);
+          continue;
+        }
+        break;
+      }
+
+      if (ordered.length === 1) {
+        singletons.push(ordered[0]);
+      } else {
+        chains.push({
+          chain: buildChainFromOrderedSamples(ordered, splitThreshold),
+          samples: ordered,
+        });
+      }
+    }
+  }
+
+  return { chains, singletons };
 }
 
 /**
@@ -765,9 +1219,21 @@ export function solveUnifiedSSI(
   const tolerance = options.tolerance ?? 1e-5;
   const grid = options.grid ?? 20;
   const tangentSinTol = options.tangentSinTolerance ?? 1e-2;
+  if (!Number.isFinite(step) || step <= 0) {
+    throw new BrepError('INPUT', `solveUnifiedSSI: [INVALID_INPUT] step must be positive finite (got ${step})`);
+  }
+  if (!Number.isFinite(tolerance) || tolerance <= 0) {
+    throw new BrepError('INPUT', `solveUnifiedSSI: [INVALID_INPUT] tolerance must be positive finite (got ${tolerance})`);
+  }
+  if (!Number.isFinite(grid) || grid < 2) {
+    throw new BrepError('INPUT', `solveUnifiedSSI: [INVALID_INPUT] grid must be finite >= 2 (got ${grid})`);
+  }
+  if (!Number.isFinite(tangentSinTol) || tangentSinTol <= 0) {
+    throw new BrepError('INPUT', `solveUnifiedSSI: [INVALID_INPUT] tangentSinTolerance must be positive finite (got ${tangentSinTol})`);
+  }
 
   let chains: IntersectionChain[] = [];
-  let overlapDetectedByMarch = false;
+  let marchFallbackTriggered = false;
   try {
     chains = intersectPatches(patchA, patchB, {
       step,
@@ -780,8 +1246,8 @@ export function solveUnifiedSSI(
       detectOverlap: true,
     });
   } catch (err) {
-    if (err instanceof SurfaceIntersectionError && /overlap|coincident/i.test(err.message)) {
-      overlapDetectedByMarch = true;
+    if (err instanceof SurfaceIntersectionError && /overlap|coincident|could not be traced/i.test(err.message)) {
+      marchFallbackTriggered = true;
     } else {
       throw err;
     }
@@ -865,7 +1331,7 @@ export function solveUnifiedSSI(
     }
   }
 
-  if (branches.length > 0 && !overlapDetectedByMarch) {
+  if (branches.length > 0 && !marchFallbackTriggered) {
     const allTangent = branches.every(b => b.isTangent);
     const contactType: SSIContactType = allTangent
       ? 'tangent-curve'
@@ -883,57 +1349,111 @@ export function solveUnifiedSSI(
   }
 
   // Fallback / grazing-tangent / coincident-overlap stage.
-  const contact = detectTangentAndOverlapContacts(surfaceA, surfaceB, tolerance, grid);
-  if (overlapDetectedByMarch || (contact.distinctU >= 3 && contact.distinctV >= 3 && contact.samples.length >= 9)) {
+  // Always verify genuine 2D patch support (2x2 adjacent contact grid cells + verified cell center)
+  // rather than trusting distinctU/distinctV counts or 3-point collinearity heuristics (which misclassify
+  // 45-degree diagonal and circular 1D tangent curves as 2D coincident-overlap).
+  const contact = detectTangentAndOverlapContacts(surfaceA, surfaceB, tolerance, grid, tangentSinTol);
+  if (contact.overlapQuadCount >= 1) {
     return {
       pairKind,
       contactType: 'coincident-overlap',
       branches,
       singularities,
-      overlapSampleCount: Math.max(contact.samples.length, overlapDetectedByMarch ? 1 : 0),
+      overlapSampleCount: Math.max(contact.samples.length, contact.overlapQuadCount * 4),
       certified: true,
     };
   }
 
-  if (contact.samples.length >= 2) {
-    const chain = orderContactSamplesIntoChain(contact.samples);
-    const sync = fitSynchronizedIntersectionCurve(chain, patchA, patchB, { tolerance: Math.max(tolerance * 10, 1e-3) });
-    const branch: UnifiedSSIBranch = {
-      chain,
-      synchronizedCurve: sync,
-      isTangent: true,
-      closed: chain.closed,
-      maxDeviationMM: sync.certification.maxDeviation,
-    };
+  const { chains: fallbackChains, singletons } = orderContactSamplesIntoChains(
+    contact.samples,
+    contact.characteristicStep,
+  );
+
+  if (fallbackChains.length > 0) {
+    const fallbackBranches: UnifiedSSIBranch[] = [];
+    const fallbackSingularities: UnifiedSSISingularity[] = [];
+    for (const item of fallbackChains) {
+      const sync = fitSynchronizedIntersectionCurve(item.chain, patchA, patchB, {
+        tolerance: Math.max(tolerance * 10, 1e-3),
+      });
+      let tangentCount = 0;
+      for (const s of item.samples) {
+        if (s.normalCrossNorm <= tangentSinTol) {
+          tangentCount++;
+          const dup = fallbackSingularities.some(ex => dist3(ex.point, s.point) < step * 1.5);
+          if (!dup) {
+            fallbackSingularities.push({
+              point: s.point,
+              uvA: s.uvA,
+              uvB: s.uvB,
+              normalCrossNorm: s.normalCrossNorm,
+              kind: 'tangent-touch',
+            });
+          }
+        }
+      }
+      const isTangent = tangentCount >= Math.max(2, Math.floor(item.samples.length * 0.6));
+      fallbackBranches.push({
+        chain: item.chain,
+        synchronizedCurve: sync,
+        isTangent,
+        closed: item.chain.closed,
+        maxDeviationMM: sync.certification.maxDeviation,
+      });
+    }
+    for (const s of singletons) {
+      if (s.normalCrossNorm <= tangentSinTol) {
+        const dup = fallbackSingularities.some(ex => dist3(ex.point, s.point) < step * 1.5);
+        if (!dup) {
+          fallbackSingularities.push({
+            point: s.point,
+            uvA: s.uvA,
+            uvB: s.uvB,
+            normalCrossNorm: s.normalCrossNorm,
+            kind: 'tangent-touch',
+          });
+        }
+      }
+    }
+    const allTangent = fallbackBranches.every(b => b.isTangent);
+    const contactType: SSIContactType = allTangent
+      ? 'tangent-curve'
+      : fallbackSingularities.length > 0
+        ? 'transverse-with-singularities'
+        : 'transverse';
     return {
       pairKind,
-      contactType: 'tangent-curve',
-      branches: [branch],
-      singularities: contact.samples.slice(0, 2).map(s => ({
-        point: s.point,
-        uvA: s.uvA,
-        uvB: s.uvB,
-        normalCrossNorm: s.normalCrossNorm,
-        kind: 'tangent-touch' as const,
-      })),
+      contactType,
+      branches: fallbackBranches,
+      singularities: fallbackSingularities,
       overlapSampleCount: 0,
-      certified: sync.certification.certified,
+      certified: fallbackBranches.every(b => b.synchronizedCurve.certification.certified),
     };
   }
 
-  if (contact.samples.length === 1) {
-    const s = contact.samples[0];
+  if (singletons.length > 0) {
+    const tangentSingletons = singletons.filter(s => s.normalCrossNorm <= tangentSinTol);
+    if (tangentSingletons.length > 0) {
+      return {
+        pairKind,
+        contactType: 'tangent-point',
+        branches: [],
+        singularities: tangentSingletons.map(s => ({
+          point: s.point,
+          uvA: s.uvA,
+          uvB: s.uvB,
+          normalCrossNorm: s.normalCrossNorm,
+          kind: 'tangent-touch' as const,
+        })),
+        overlapSampleCount: 0,
+        certified: true,
+      };
+    }
     return {
       pairKind,
-      contactType: 'tangent-point',
+      contactType: 'transverse',
       branches: [],
-      singularities: [{
-        point: s.point,
-        uvA: s.uvA,
-        uvB: s.uvB,
-        normalCrossNorm: s.normalCrossNorm,
-        kind: 'tangent-touch',
-      }],
+      singularities: [],
       overlapSampleCount: 0,
       certified: true,
     };
@@ -963,29 +1483,103 @@ export function solveFacePairSSI(
   return solveUnifiedSSI(faceA.surface, faceB.surface, options, { faceA, faceB });
 }
 
-function detectNearCoplanarShift(a: Brep, b: Brep, snapTolMM: number): [number, number, number] | null {
-  const planesA: { readonly n: [number, number, number]; readonly d: number }[] = [];
-  const planesB: { readonly n: [number, number, number]; readonly d: number }[] = [];
+interface BBox3 {
+  readonly min: [number, number, number];
+  readonly max: [number, number, number];
+}
+
+function buildFaceBboxMap(brep: Brep): Map<string, BBox3> {
+  const loopById = new Map<string, BrepLoop>();
+  for (const l of brep.loops) loopById.set(l.id, l);
+  const coedgeById = new Map<string, BrepCoedge>();
+  for (const c of brep.coedges) coedgeById.set(c.id, c);
+  const edgeById = new Map<string, BrepEdge>();
+  for (const e of brep.edges) edgeById.set(e.id, e);
+  const vertexById = new Map<string, BrepVertex>();
+  for (const v of brep.vertices) vertexById.set(v.id, v);
+
+  const out = new Map<string, BBox3>();
+  for (const face of brep.faces) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    const include = (p: Point) => {
+      if (p[0] < minX) minX = p[0];
+      if (p[1] < minY) minY = p[1];
+      if (p[2] < minZ) minZ = p[2];
+      if (p[0] > maxX) maxX = p[0];
+      if (p[1] > maxY) maxY = p[1];
+      if (p[2] > maxZ) maxZ = p[2];
+    };
+    for (const lid of face.loops) {
+      const loop = loopById.get(lid);
+      if (!loop) continue;
+      for (const cid of loop.coedges) {
+        const co = coedgeById.get(cid);
+        if (!co) continue;
+        const edge = edgeById.get(co.edge);
+        if (!edge) continue;
+        const v0 = vertexById.get(edge.vertices[0]);
+        const v1 = vertexById.get(edge.vertices[1]);
+        if (v0) include(v0.point);
+        if (v1) include(v1.point);
+        for (const cp of edge.curve.controlPoints) include(cp);
+      }
+    }
+    if (Number.isFinite(minX)) {
+      out.set(face.id, { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] });
+    }
+  }
+  return out;
+}
+
+function bboxOverlaps3(a: BBox3, b: BBox3, tol: number): boolean {
+  return (
+    a.min[0] <= b.max[0] + tol && a.max[0] + tol >= b.min[0]
+    && a.min[1] <= b.max[1] + tol && a.max[1] + tol >= b.min[1]
+    && a.min[2] <= b.max[2] + tol && a.max[2] + tol >= b.min[2]
+  );
+}
+
+function detectNearCoplanarShift(
+  a: Brep,
+  b: Brep,
+  snapTolMM: number,
+  bboxA: ReadonlyMap<string, BBox3>,
+  bboxB: ReadonlyMap<string, BBox3>,
+  exactFlushNormals: readonly [number, number, number][],
+): [number, number, number] | null {
+  if (snapTolMM <= 0) return null;
+  const planesA: { readonly n: [number, number, number]; readonly d: number; readonly bbox: BBox3 }[] = [];
+  const planesB: { readonly n: [number, number, number]; readonly d: number; readonly bbox: BBox3 }[] = [];
   for (const f of a.faces) {
     const desc = analyticOfFace(f);
-    if (desc?.kind === 'plane') {
+    const box = bboxA.get(f.id);
+    if (desc?.kind === 'plane' && box !== undefined) {
       const n = desc.normal;
-      planesA.push({ n, d: dot3(n, desc.origin) });
+      planesA.push({ n, d: dot3(n, desc.origin), bbox: box });
     }
   }
   for (const f of b.faces) {
     const desc = analyticOfFace(f);
-    if (desc?.kind === 'plane') {
+    const box = bboxB.get(f.id);
+    if (desc?.kind === 'plane' && box !== undefined) {
       const n = desc.normal;
-      planesB.push({ n, d: dot3(n, desc.origin) });
+      planesB.push({ n, d: dot3(n, desc.origin), bbox: box });
     }
   }
   let bestShift: [number, number, number] | null = null;
   let bestMag = Infinity;
   for (const pa of planesA) {
+    // Do not shift along a normal direction that already has an exact overlapping flush contact.
+    if (exactFlushNormals.some(fn => Math.abs(Math.abs(dot3(fn, pa.n)) - 1) <= 1e-6)) continue;
     for (const pb of planesB) {
       const alignment = dot3(pa.n, pb.n);
       if (Math.abs(Math.abs(alignment) - 1) > 1e-6) continue;
+      if (!bboxOverlaps3(pa.bbox, pb.bbox, snapTolMM)) continue;
       const dB = alignment > 0 ? pb.d : -pb.d;
       const gap = pa.d - dB;
       const mag = Math.abs(gap);
@@ -998,16 +1592,135 @@ function detectNearCoplanarShift(a: Brep, b: Brep, snapTolMM: number): [number, 
   return bestShift;
 }
 
-function detectEqualRadiusCylinderPair(a: Brep, b: Brep, epsMM: number): boolean {
+function collectFlushPlanarNormals(
+  a: Brep,
+  b: Brep,
+  flushTolMM: number,
+  bboxA: ReadonlyMap<string, BBox3>,
+  bboxB: ReadonlyMap<string, BBox3>,
+): readonly [number, number, number][] {
+  const normals: [number, number, number][] = [];
+  const planesA: { readonly n: [number, number, number]; readonly d: number; readonly bbox: BBox3 }[] = [];
+  for (const f of a.faces) {
+    const desc = analyticOfFace(f);
+    const box = bboxA.get(f.id);
+    if (desc?.kind === 'plane' && box !== undefined) {
+      planesA.push({ n: desc.normal, d: dot3(desc.normal, desc.origin), bbox: box });
+    }
+  }
+  for (const f of b.faces) {
+    const desc = analyticOfFace(f);
+    const box = bboxB.get(f.id);
+    if (desc?.kind !== 'plane' || box === undefined) continue;
+    const dB0 = dot3(desc.normal, desc.origin);
+    for (const pa of planesA) {
+      const alignment = dot3(pa.n, desc.normal);
+      if (Math.abs(Math.abs(alignment) - 1) > 1e-6) continue;
+      if (!bboxOverlaps3(pa.bbox, box, Math.max(flushTolMM, 1e-4))) continue;
+      const dB = alignment > 0 ? dB0 : -dB0;
+      if (Math.abs(pa.d - dB) <= flushTolMM) {
+        if (!normals.some(ex => Math.abs(Math.abs(dot3(ex, pa.n)) - 1) <= 1e-6)) {
+          normals.push(pa.n);
+        }
+      }
+    }
+  }
+  return normals;
+}
+
+function detectEqualRadiusCylinderPair(
+  a: Brep,
+  b: Brep,
+  epsMM: number,
+  bboxA: ReadonlyMap<string, BBox3>,
+  bboxB: ReadonlyMap<string, BBox3>,
+): boolean {
+  const overlapTol = Math.max(epsMM, 1e-3);
   for (const fa of a.faces) {
     const da = analyticOfFace(fa);
-    if (da?.kind !== 'cylinder') continue;
+    const ba = bboxA.get(fa.id);
+    if (da?.kind !== 'cylinder' || ba === undefined) continue;
     for (const fb of b.faces) {
       const db = analyticOfFace(fb);
-      if (db?.kind !== 'cylinder') continue;
-      if (Math.abs(da.radius - db.radius) <= epsMM) {
+      const bb = bboxB.get(fb.id);
+      if (db?.kind !== 'cylinder' || bb === undefined) continue;
+      if (Math.abs(da.radius - db.radius) <= epsMM && bboxOverlaps3(ba, bb, overlapTol)) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+function detectCurvedTangentDegeneracy(
+  a: Brep,
+  b: Brep,
+  epsMM: number,
+  bboxA: ReadonlyMap<string, BBox3>,
+  bboxB: ReadonlyMap<string, BBox3>,
+): boolean {
+  const overlapTol = Math.max(epsMM, 1e-3);
+  const isTangentPair = (
+    da: NonNullable<ReturnType<typeof analyticOfFace>>,
+    db: NonNullable<ReturnType<typeof analyticOfFace>>,
+  ): boolean => {
+    if (da.kind === 'cylinder' && db.kind === 'plane') {
+      if (Math.abs(dot3(da.axis, db.normal)) <= 1e-4) {
+        const diff: [number, number, number] = [
+          da.origin[0] - db.origin[0],
+          da.origin[1] - db.origin[1],
+          da.origin[2] - db.origin[2],
+        ];
+        if (Math.abs(Math.abs(dot3(diff, db.normal)) - da.radius) <= epsMM) return true;
+      }
+    }
+    if (da.kind === 'sphere' && db.kind === 'plane') {
+      const diff: [number, number, number] = [
+        da.center[0] - db.origin[0],
+        da.center[1] - db.origin[1],
+        da.center[2] - db.origin[2],
+      ];
+      if (Math.abs(Math.abs(dot3(diff, db.normal)) - da.radius) <= epsMM) return true;
+    }
+    if (da.kind === 'sphere' && db.kind === 'sphere') {
+      const d = dist3(da.center, db.center);
+      if (Math.abs(d - (da.radius + db.radius)) <= epsMM || Math.abs(d - Math.abs(da.radius - db.radius)) <= epsMM) {
+        return true;
+      }
+    }
+    if (da.kind === 'cylinder' && db.kind === 'cylinder') {
+      const align = Math.abs(dot3(da.axis, db.axis));
+      if (align >= 1 - 1e-4) {
+        const diff: [number, number, number] = [
+          db.origin[0] - da.origin[0],
+          db.origin[1] - da.origin[1],
+          db.origin[2] - da.origin[2],
+        ];
+        const proj = dot3(diff, da.axis);
+        const perp = Math.hypot(
+          diff[0] - proj * da.axis[0],
+          diff[1] - proj * da.axis[1],
+          diff[2] - proj * da.axis[2],
+        );
+        if (Math.abs(perp - (da.radius + db.radius)) <= epsMM || Math.abs(perp - Math.abs(da.radius - db.radius)) <= epsMM) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const fa of a.faces) {
+    const da = analyticOfFace(fa);
+    const ba = bboxA.get(fa.id);
+    if (da == null || ba === undefined) continue;
+    for (const fb of b.faces) {
+      const db = analyticOfFace(fb);
+      const bb = bboxB.get(fb.id);
+      if (db == null || bb === undefined) continue;
+      if (da.kind === 'plane' && db.kind === 'plane') continue;
+      if (!bboxOverlaps3(ba, bb, overlapTol)) continue;
+      if (isTangentPair(da, db) || isTangentPair(db, da)) return true;
     }
   }
   return false;
@@ -1030,6 +1743,16 @@ export function booleanTolerant(
   const equalDiameterEpsilonMM = options.equalDiameterEpsilonMM ?? 1e-3;
   const nearCoplanarSnapMM = options.nearCoplanarSnapMM ?? 5e-5;
 
+  if (!Number.isFinite(maxToleranceMM) || maxToleranceMM <= 0) {
+    throw new BrepError('INPUT', `booleanTolerant: [INVALID_INPUT] maxToleranceMM must be positive finite (got ${maxToleranceMM})`);
+  }
+  if (!Number.isFinite(equalDiameterEpsilonMM) || equalDiameterEpsilonMM < 0) {
+    throw new BrepError('INPUT', `booleanTolerant: [INVALID_INPUT] equalDiameterEpsilonMM must be non-negative finite (got ${equalDiameterEpsilonMM})`);
+  }
+  if (!Number.isFinite(nearCoplanarSnapMM) || nearCoplanarSnapMM < 0) {
+    throw new BrepError('INPUT', `booleanTolerant: [INVALID_INPUT] nearCoplanarSnapMM must be non-negative finite (got ${nearCoplanarSnapMM})`);
+  }
+
   const degeneraciesDetected: string[] = [];
   let workA = a;
   let workB = b;
@@ -1049,10 +1772,17 @@ export function booleanTolerant(
     }
   }
 
-  const coplanarShift = detectNearCoplanarShift(workA, workB, nearCoplanarSnapMM);
+  const bboxA = buildFaceBboxMap(workA);
+  const bboxB = buildFaceBboxMap(workB);
+
+  const exactFlushNormals = collectFlushPlanarNormals(workA, workB, 1e-10, bboxA, bboxB);
+  const coplanarShift = detectNearCoplanarShift(workA, workB, nearCoplanarSnapMM, bboxA, bboxB, exactFlushNormals);
   if (coplanarShift !== null) degeneraciesDetected.push('near-coplanar-drift');
-  const equalCyl = detectEqualRadiusCylinderPair(workA, workB, equalDiameterEpsilonMM);
+  const equalCyl = detectEqualRadiusCylinderPair(workA, workB, equalDiameterEpsilonMM, bboxA, bboxB);
   if (equalCyl) degeneraciesDetected.push('equal-diameter-cylinder-pair');
+  const curvedTangent = detectCurvedTangentDegeneracy(workA, workB, equalDiameterEpsilonMM, bboxA, bboxB);
+  if (curvedTangent && !equalCyl) degeneraciesDetected.push('curved-tangent-degeneracy');
+  const hasTangentDegeneracy = equalCyl || curvedTangent;
 
   const analyticOpts = {
     id: options.id,
@@ -1100,6 +1830,11 @@ export function booleanTolerant(
     primaryError = err;
   }
 
+  // Never swallow INPUT errors into geometric stabilization fallbacks.
+  if (primaryError instanceof BrepError && primaryError.code === 'INPUT') {
+    throw primaryError;
+  }
+
   // Fallback 1: snap tiny near-coplanar drift (e.g., 1e-5 mm imported STEP drift) into exact plane alignment.
   if (coplanarShift !== null) {
     try {
@@ -1108,25 +1843,46 @@ export function booleanTolerant(
       const finalized = finalize(res, 'coplanar-snapped');
       if (finalized.checkReport.valid) return finalized;
     } catch {
-      // Continue to tangent stabilization fallback.
+      // Continue to tangent stabilization fallback if applicable.
     }
   }
 
-  // Fallback 2: micro-stabilization for equal-diameter / grazing-tangent degeneracies.
-  const microEps = Math.min(maxToleranceMM * 0.02, 1e-4);
-  const microShifts: readonly [number, number, number][] = [
-    [microEps, 0, 0],
-    [0, microEps, 0],
-    [0, 0, microEps],
-  ];
-  for (const shift of microShifts) {
-    try {
-      const nudgedB = transformBrep(workB, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: shift });
-      const res = booleanAnalytic(workA, nudgedB, operation, analyticOpts);
-      const finalized = finalize(res, 'tangent-stabilized');
-      if (finalized.checkReport.valid) return finalized;
-    } catch {
-      // Try next orthogonal stabilization axis.
+  // Fallback 2: micro-stabilization strictly gated on detected tangent / equal-diameter degeneracy,
+  // preserving existing flush planar contacts and verifying post-shift validity & volume bounds.
+  if (hasTangentDegeneracy) {
+    const flushNormals = collectFlushPlanarNormals(workA, workB, 1e-6, bboxA, bboxB);
+    let volA = 0;
+    let volB = 0;
+    try { volA = brepMassProperties(workA, 1).volume; } catch { volA = 0; }
+    try { volB = brepMassProperties(workB, 1).volume; } catch { volB = 0; }
+    const volTol = Math.max(1e-2, (Math.abs(volA) + Math.abs(volB)) * 1e-3);
+
+    const microEps = Math.min(maxToleranceMM * 0.02, 1e-4);
+    const microShifts: readonly [number, number, number][] = [
+      [microEps, 0, 0],
+      [0, microEps, 0],
+      [0, 0, microEps],
+    ];
+    for (const shift of microShifts) {
+      // Never shift normal to an exact overlapping flush planar contact (prevents turning a flush through-cut into a membrane pocket).
+      if (flushNormals.some(fn => Math.abs(dot3(shift, fn)) > 1e-12)) continue;
+      try {
+        const nudgedB = transformBrep(workB, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: shift });
+        const res = booleanAnalytic(workA, nudgedB, operation, analyticOpts);
+        const finalized = finalize(res, 'tangent-stabilized');
+        if (!finalized.checkReport.valid) continue;
+        if (!Number.isFinite(finalized.volumeMM3) || finalized.volumeMM3 <= 0) continue;
+        if (operation === 'union' && volA > 0 && volB > 0) {
+          if (finalized.volumeMM3 < Math.max(volA, volB) - volTol || finalized.volumeMM3 > volA + volB + volTol) continue;
+        } else if (operation === 'difference' && volA > 0) {
+          if (finalized.volumeMM3 > volA + volTol) continue;
+        } else if (operation === 'intersection' && volA > 0 && volB > 0) {
+          if (finalized.volumeMM3 > Math.min(volA, volB) + volTol) continue;
+        }
+        return finalized;
+      } catch {
+        // Try next orthogonal stabilization axis.
+      }
     }
   }
 

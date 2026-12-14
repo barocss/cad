@@ -1,6 +1,7 @@
 // A persistent solver recipe. The authored numeric seed is never replaced by a
 // previous solution: free coordinates therefore do not depend on edit history.
 import { NODE_EXTRA_FIELDS, type DrivenSketchNode, type ModelNode, type NodeExtras, type NumericDrivenSketchSeed, type SketchNode } from '../doc/types';
+import { registerDrivenSketchResolver } from '../engine/drivenSketchResolver';
 import { isRefusal, refusal } from '../engine/refusal';
 import { profileOf } from './loops';
 import { arcOf, outlineSegments } from './profile';
@@ -363,3 +364,5 @@ export function bindSketchLengthNode(node: ModelNode, entity: string, name: stri
 export function unbindSketchLengthNode(node: DrivenSketchNode, parameters: Params): SketchNode & NodeExtras {
   return resolveDrivenSketch(node, parameters);
 }
+
+registerDrivenSketchResolver(resolveDrivenSketch);
