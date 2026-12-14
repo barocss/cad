@@ -268,6 +268,109 @@ function matchesSchemaType(value: unknown, expected: string): boolean {
   }
 }
 
+function validateArrayItems(
+  commandId: string,
+  parentKey: string,
+  arr: readonly unknown[],
+  itemSchema: Readonly<Record<string, unknown>>,
+  issues: CadCommandValidationIssue[],
+): void {
+  const rawType = itemSchema.type;
+  const itemTypes = typeof rawType === 'string'
+    ? [rawType]
+    : Array.isArray(rawType)
+      ? rawType.filter((t): t is string => typeof t === 'string')
+      : [];
+  const itemEnum = Array.isArray(itemSchema.enum) ? itemSchema.enum : null;
+  const nestedItems =
+    itemSchema.items && typeof itemSchema.items === 'object' && !Array.isArray(itemSchema.items)
+      ? (itemSchema.items as Readonly<Record<string, unknown>>)
+      : null;
+
+  for (let i = 0; i < arr.length; i++) {
+    const elem = arr[i];
+    const elemKey = `${parentKey}[${i}]`;
+    if (itemTypes.length > 0 && !itemTypes.some(t => matchesSchemaType(elem, t))) {
+      issues.push({
+        kind: 'type-mismatch',
+        key: elemKey,
+        message: `Parameter "${elemKey}" for command "${commandId}" must be of type ${itemTypes.join(' | ')}.`,
+      });
+      continue;
+    }
+    if (itemEnum && !itemEnum.includes(elem)) {
+      const strEnums = itemEnum.filter((v): v is string => typeof v === 'string');
+      const suggestion = typeof elem === 'string' ? suggestClosestIdentifier(elem, strEnums) : null;
+      issues.push({
+        kind: 'enum-mismatch',
+        key: elemKey,
+        ...(suggestion ? { suggestion } : {}),
+        message: suggestion
+          ? `Invalid value "${String(elem)}" for "${elemKey}" in command "${commandId}". Did you mean "${suggestion}"?`
+          : `Invalid value "${String(elem)}" for "${elemKey}" in command "${commandId}". Allowed: ${itemEnum.map(String).join(', ')}.`,
+      });
+    }
+    if (typeof elem === 'number') {
+      if (typeof itemSchema.minimum === 'number' && elem < itemSchema.minimum) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" must be >= ${itemSchema.minimum} (got ${elem}).`,
+        });
+      }
+      if (typeof itemSchema.exclusiveMinimum === 'number' && elem <= itemSchema.exclusiveMinimum) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" must be > ${itemSchema.exclusiveMinimum} (got ${elem}).`,
+        });
+      }
+      if (typeof itemSchema.maximum === 'number' && elem > itemSchema.maximum) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" must be <= ${itemSchema.maximum} (got ${elem}).`,
+        });
+      }
+    }
+    if (typeof elem === 'string') {
+      if (typeof itemSchema.minLength === 'number' && elem.length < itemSchema.minLength) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" length must be >= ${itemSchema.minLength}.`,
+        });
+      }
+      if (typeof itemSchema.maxLength === 'number' && elem.length > itemSchema.maxLength) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" length must be <= ${itemSchema.maxLength}.`,
+        });
+      }
+    }
+    if (Array.isArray(elem)) {
+      if (typeof itemSchema.minItems === 'number' && elem.length < itemSchema.minItems) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" must contain at least ${itemSchema.minItems} item(s).`,
+        });
+      }
+      if (typeof itemSchema.maxItems === 'number' && elem.length > itemSchema.maxItems) {
+        issues.push({
+          kind: 'range-error',
+          key: elemKey,
+          message: `Parameter "${elemKey}" must contain at most ${itemSchema.maxItems} item(s).`,
+        });
+      }
+      if (nestedItems) {
+        validateArrayItems(commandId, elemKey, elem, nestedItems, issues);
+      }
+    }
+  }
+}
+
 /** Validate command parameters strictly against a command's JSON Schema, emitting typo suggestions. */
 export function validateCommandParams(
   commandId: string,
@@ -401,6 +504,9 @@ export function validateCommandParams(
           key,
           message: `Parameter "${key}" must contain at most ${prop.maxItems} item(s).`,
         });
+      }
+      if (prop.items && typeof prop.items === 'object' && !Array.isArray(prop.items)) {
+        validateArrayItems(commandId, key, val, prop.items, issues);
       }
     }
   }
@@ -540,39 +646,119 @@ export class CadCommandRegistry {
 // Internal Execution Helpers for Built-In Core Commands
 // ---------------------------------------------------------------------------
 
-function resolvePlaneParam(raw: unknown): DocPlane | undefined {
-  if (raw === undefined) return undefined;
+const NAMED_PLANES = ['xy', 'top', 'xz', 'front', 'yz', 'side', 'right'] as const;
+const REVERSED_PLANE_SUGGESTIONS: Readonly<Record<string, string>> = {
+  yx: 'xy',
+  zx: 'xz',
+  zy: 'yz',
+};
+
+function parseFinitePlaneVec3(
+  raw: unknown,
+  field: 'origin' | 'normal' | 'xAxis',
+): [number, number, number] | CadCommandRefusal {
+  if (!Array.isArray(raw) || raw.length !== 3) {
+    return {
+      code: 'INVALID_PARAMS',
+      message: `Invalid plane.${field}: expected a 3-element numeric vector [x, y, z].`,
+      details: { param: `plane.${field}` },
+    };
+  }
+  const [x, y, z] = raw;
+  if (
+    typeof x !== 'number' || !Number.isFinite(x)
+    || typeof y !== 'number' || !Number.isFinite(y)
+    || typeof z !== 'number' || !Number.isFinite(z)
+  ) {
+    return {
+      code: 'INVALID_PARAMS',
+      message: `Invalid plane.${field}: all coordinates must be finite numbers.`,
+      details: { param: `plane.${field}` },
+    };
+  }
+  return [x, y, z];
+}
+
+function resolvePlaneParam(
+  raw: unknown,
+):
+  | { readonly ok: true; readonly plane: DocPlane | undefined }
+  | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (raw === undefined) return { ok: true, plane: undefined };
   if (typeof raw === 'string') {
-    switch (raw.toLowerCase()) {
+    const normalized = raw.trim().toLowerCase();
+    switch (normalized) {
       case 'xy':
       case 'top':
-        return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+        return { ok: true, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } };
       case 'xz':
       case 'front':
-        return { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+        return { ok: true, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } };
       case 'yz':
       case 'side':
       case 'right':
-        return { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] };
-      default:
-        return undefined;
+        return { ok: true, plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] } };
+      default: {
+        const suggestion =
+          REVERSED_PLANE_SUGGESTIONS[normalized]
+          ?? suggestClosestIdentifier(normalized, NAMED_PLANES);
+        return {
+          ok: false,
+          refusal: {
+            code: 'INVALID_PARAMS',
+            message: suggestion
+              ? `Invalid plane "${raw}". Did you mean "${suggestion}"? Valid named planes: ${NAMED_PLANES.join(', ')}.`
+              : `Invalid plane "${raw}". Valid named planes: ${NAMED_PLANES.join(', ')}, or an explicit { origin, normal, xAxis } object.`,
+            details: { param: 'plane', value: raw, ...(suggestion ? { suggestion } : {}) },
+          },
+        };
+      }
     }
   }
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
     const p = raw as { origin?: unknown; normal?: unknown; xAxis?: unknown };
-    if (
-      Array.isArray(p.origin) && p.origin.length === 3 &&
-      Array.isArray(p.normal) && p.normal.length === 3 &&
-      Array.isArray(p.xAxis) && p.xAxis.length === 3
-    ) {
+    const origin = parseFinitePlaneVec3(p.origin, 'origin');
+    if (!Array.isArray(origin)) return { ok: false, refusal: origin };
+    const normal = parseFinitePlaneVec3(p.normal, 'normal');
+    if (!Array.isArray(normal)) return { ok: false, refusal: normal };
+    const xAxis = parseFinitePlaneVec3(p.xAxis, 'xAxis');
+    if (!Array.isArray(xAxis)) return { ok: false, refusal: xAxis };
+
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+    const xLen = Math.hypot(xAxis[0], xAxis[1], xAxis[2]);
+    if (nLen <= 1e-12 || xLen <= 1e-12) {
       return {
-        origin: [Number(p.origin[0]), Number(p.origin[1]), Number(p.origin[2])],
-        normal: [Number(p.normal[0]), Number(p.normal[1]), Number(p.normal[2])],
-        xAxis: [Number(p.xAxis[0]), Number(p.xAxis[1]), Number(p.xAxis[2])],
+        ok: false,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: 'Invalid plane: normal and xAxis must be non-zero vectors.',
+          details: { param: 'plane' },
+        },
       };
     }
+    const cx = normal[1] * xAxis[2] - normal[2] * xAxis[1];
+    const cy = normal[2] * xAxis[0] - normal[0] * xAxis[2];
+    const cz = normal[0] * xAxis[1] - normal[1] * xAxis[0];
+    if (Math.hypot(cx, cy, cz) <= 1e-9 * nLen * xLen) {
+      return {
+        ok: false,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: 'Invalid plane: normal and xAxis must not be collinear.',
+          details: { param: 'plane' },
+        },
+      };
+    }
+    return { ok: true, plane: { origin, normal, xAxis } };
   }
-  return undefined;
+  return {
+    ok: false,
+    refusal: {
+      code: 'INVALID_PARAMS',
+      message: `Invalid plane parameter: expected a named plane (${NAMED_PLANES.join(', ')}) or { origin, normal, xAxis }.`,
+      details: { param: 'plane' },
+    },
+  };
 }
 
 function lastSolidBodyRef(doc: StudioDoc, targetNode?: unknown): BodyRef | null {
@@ -796,7 +982,17 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
-      const plane = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane);
+      if (!planeRes.ok) {
+        return {
+          ok: false,
+          commandId: 'sketch.rectangle',
+          doc: ctx.doc,
+          refusal: planeRes.refusal,
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const plane = planeRes.plane;
       const node: SketchNode = {
         kind: 'sketch',
         profile: 'rectangle',
@@ -828,7 +1024,17 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
     execute: (ctx, params) => {
       const center = params.center as [number, number];
       const radius = params.radius as number;
-      const plane = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane);
+      if (!planeRes.ok) {
+        return {
+          ok: false,
+          commandId: 'sketch.circle',
+          doc: ctx.doc,
+          refusal: planeRes.refusal,
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const plane = planeRes.plane;
       const node: SketchNode = {
         kind: 'sketch',
         profile: 'circle',
@@ -871,7 +1077,17 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         }
         points.push([pt[0], pt[1]]);
       }
-      const plane = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane);
+      if (!planeRes.ok) {
+        return {
+          ok: false,
+          commandId: 'sketch.polygon',
+          doc: ctx.doc,
+          refusal: planeRes.refusal,
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const plane = planeRes.plane;
       const node: SketchNode = {
         kind: 'sketch',
         profile: 'polygon',
