@@ -23,6 +23,7 @@ import { checkDocumentDesignForms } from './designFormsValidate';
 import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { checkDocumentPhysicalOverrides } from './physicalOverridesCheck';
 import { validateDocumentContactSets } from '../doc/contactSets';
+import { checkDocumentLinkedDesignsAndMirrors } from './linkedDesignCheck';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentCanvases } from './canvases';
 import { regionExtrudeProblem } from './regionExtrude';
@@ -415,6 +416,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (physicalProblem) throw refusal(physicalProblem.code, physicalProblem.message);
   const [contactSetFinding] = validateDocumentContactSets(doc);
   if (contactSetFinding) throw refusal(contactSetFinding.code, contactSetFinding.reason);
+  const linkedProblem = checkDocumentLinkedDesignsAndMirrors(doc as unknown as Record<string, unknown>);
+  if (linkedProblem) throw refusal(linkedProblem.code, linkedProblem.message);
   const [sectionProblem] = checkDocumentSectionViews(doc);
   if (sectionProblem) throw refused(sectionProblem);
   const [canvasProblem] = checkDocumentCanvases(doc);

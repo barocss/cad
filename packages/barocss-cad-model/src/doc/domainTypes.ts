@@ -294,6 +294,14 @@ export interface BomLine {
   row?: string | null;
   estimate?: boolean;
   override?: boolean;
+  /** Linked/shared component identifier when grouped per (componentId, configurationId) (#3870). */
+  componentId?: string;
+  /** Bound configuration ID for this BOM line (#3870). */
+  configurationId?: string;
+  /** Bound immutable configuration rowId for this BOM line (#3870). */
+  configurationRowId?: string;
+  /** Resolved configuration or occurrence part number (#3870). */
+  partNumber?: string;
   /** Physical mass/inertia provenance (`calculated`, `measured`, `vendor_datasheet`, or `mixed`, #3877). */
   physicalProvenance?: 'calculated' | 'measured' | 'vendor_datasheet' | 'mixed';
   /** Optional COTS vendor datasheet / measurement source note when mass is overridden (#3877). */

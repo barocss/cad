@@ -132,3 +132,4 @@ export {
 } from './engine/derivedSketch';
 export * from './assembly/contactSets';
 export * from './assembly/contactSolver';
+export * from './assembly/linkedDesign';

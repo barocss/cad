@@ -7,20 +7,53 @@ import { bearingHousingRef } from '../engine/bearingContext';
 import type { Evaluate } from '../engine/evalMemo';
 import { refusal } from '../engine/refusal';
 import { cutDocOf } from './cuts';
+import { linkedDesignDigest, linkedOccurrenceCacheKey } from './linkedDesign';
 
-/** Each document of the tree with its evaluation. */
+/** Each document of the tree with its evaluation, sharing cached results across identical `(sourceDocumentDigest, configurationId)` occurrences (#3870). */
 export async function evaluateTree(doc: StudioDoc, evaluate: Evaluate): Promise<Map<StudioDoc, EvalResult | null>> {
   const results = new Map<StudioDoc, EvalResult | null>();
-  await take(doc, evaluate, results);
+  const byLinkedKey = new Map<string, EvalResult | null>();
+  await take(doc, evaluate, results, byLinkedKey);
   // (Roadmap 10 ⑤: a part the assembly cuts is read as its cut document — evaluated here, so the BOM finds it as it finds the rest.)
   await takeCuts(doc, evaluate, results);
   return results;
 }
-async function take(d: StudioDoc, evaluate: Evaluate, results: Map<StudioDoc, EvalResult | null>): Promise<void> {
+async function take(
+  d: StudioDoc,
+  evaluate: Evaluate,
+  results: Map<StudioDoc, EvalResult | null>,
+  byLinkedKey: Map<string, EvalResult | null>,
+  linkedKey?: string,
+): Promise<void> {
   if (results.has(d)) return;
+  if (linkedKey !== undefined && byLinkedKey.has(linkedKey)) {
+    results.set(d, byLinkedKey.get(linkedKey)!);
+    for (const i of d.instances ?? []) await takeChild(d, i, evaluate, results, byLinkedKey);
+    return;
+  }
   const result = await evaluate(d);
   if (!result?.ok && d.nodes.some(n => !n.suppressed && bearingHousingRef(n))) throw refusal('BEARING_HOUSING_EVALUATION', `${result ? JSON.stringify(result.error) : 'no evaluation result'}`);
-  results.set(d, result); for (const i of d.instances ?? []) await take(i.doc, evaluate, results);
+  results.set(d, result);
+  if (linkedKey !== undefined) byLinkedKey.set(linkedKey, result);
+  for (const i of d.instances ?? []) await takeChild(d, i, evaluate, results, byLinkedKey);
+}
+async function takeChild(
+  parentDoc: StudioDoc,
+  inst: NonNullable<StudioDoc['instances']>[number],
+  evaluate: Evaluate,
+  results: Map<StudioDoc, EvalResult | null>,
+  byLinkedKey: Map<string, EvalResult | null>,
+): Promise<void> {
+  const binding = inst.linkedDesign;
+  const handedMirror = Boolean(inst.mirror && parentDoc.instanceMirrors?.some(m => m.id === inst.mirror!.id && m.handed));
+  const key = binding
+    ? linkedOccurrenceCacheKey(
+        handedMirror ? linkedDesignDigest(inst.doc) : (binding.sourceDigest || linkedDesignDigest(inst.doc)),
+        binding.configurationRowId ?? binding.configurationId ?? inst.configurationRowId ?? inst.configuration ?? null,
+        binding.parameterOverrides ?? inst.parameterOverrides,
+      )
+    : undefined;
+  await take(inst.doc, evaluate, results, byLinkedKey, key);
 }
 
 /** The cut documents of a document's placed parts, and of each sub-assembly's own (the BOM reads each level's cuts). */
