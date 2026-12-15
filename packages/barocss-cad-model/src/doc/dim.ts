@@ -272,17 +272,43 @@ export function resolveDimTree(
 const DIM_PARAM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/;
 const RESERVED_FN_NAMES = new Set<string>(SAFE_EXPR_FUNCTIONS);
 const RESERVED_UNIT_NAMES = new Set<string>([
-  'mm', 'cm', 'm', 'in', 'inch', 'inches', '"', 'ft',
+  'mm', 'cm', 'm', 'km', 'um', 'in', 'inch', 'inches', '"', 'ft', 'yd', 'mil',
   'deg', '°', 'rad',
 ]);
+const RESERVED_KEYWORDS = new Set<string>([
+  'true', 'false', 'null', 'undefined', 'nan', 'infinity',
+  'if', 'else', 'and', 'or', 'not',
+]);
+const INLINE_ASSIGN_SPLIT_RE = /^([^=<>!]+)=(?!=)(.*)$/;
 
-/** Whether `name` is a built-in constant, safe math function, or unit keyword that cannot be shadowed. */
+/** Whether `name` is a built-in constant, safe math function, unit keyword, or reserved keyword that cannot be shadowed. */
 export function isReservedParameterIdentifier(name: string): boolean {
+  const lower = name.toLowerCase();
   return (
     Object.hasOwn(SAFE_EXPR_CONSTANTS, name)
     || RESERVED_FN_NAMES.has(name)
+    || RESERVED_FN_NAMES.has(lower)
     || RESERVED_UNIT_NAMES.has(name)
+    || RESERVED_UNIT_NAMES.has(lower)
+    || RESERVED_KEYWORDS.has(lower)
   );
+}
+
+/**
+ * Split raw inline dimension/formula input (`name = expression` or `=name = expression`) into its
+ * candidate parameter name and right-hand-side expression string, or `null` if the input is not an assignment.
+ */
+export function splitInlineParamAssignment(raw: string): { readonly name: string; readonly expr: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const body = trimmed.startsWith('=') ? trimmed.slice(1).trim() : trimmed;
+  if (!body) return null;
+  const match = INLINE_ASSIGN_SPLIT_RE.exec(body);
+  if (!match) return null;
+  return {
+    name: match[1].trim(),
+    expr: match[2].trim(),
+  };
 }
 
 /** Extract bare identifier if `dim` is bound directly to a single parameter with unit scale & zero offset. */

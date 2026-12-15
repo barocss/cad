@@ -8,11 +8,13 @@ import {
   dimFromExpression,
   isReservedParameterIdentifier,
   singleParameterOfDim,
+  splitInlineParamAssignment,
 } from '../doc/dim';
 import { collectDrivenEntries } from './drivenDimensions';
 import {
   addParameters,
   PARAMETER_NAME,
+  renameParameter,
   setParameterExpression,
   withParameters,
 } from './parameters';
@@ -24,6 +26,7 @@ export type DimensionUnitKind = 'linear' | 'angle' | 'unitless';
 export type InlineInputErrorCode =
   | 'SYNTAX'
   | 'PARAMETER_NAME'
+  | 'PARAMETER_EXISTS'
   | 'RESERVED_NAME'
   | 'DRIVEN_COLLISION'
   | 'UNKNOWN_IDENTIFIER'
@@ -31,6 +34,8 @@ export type InlineInputErrorCode =
   | 'PARAMETER_CYCLE'
   | 'VALUE'
   | 'EVALUATION';
+
+export type InlineParamDefinitionAction = 'create' | 'rename' | 'update-self' | 'update';
 
 export interface InlineParameterAssignment {
   name: string;
@@ -41,6 +46,15 @@ export interface InlineParameterAssignment {
   references: string[];
 }
 
+export interface InlineParamDefinitionAssignment extends InlineParameterAssignment {
+  action: InlineParamDefinitionAction;
+  /** Set when `action === 'rename'` (existing owned parameter renamed in place). */
+  renameFrom?: string;
+  inferredUnit: DimensionUnitKind;
+  /** Canonical expression bound to the target input (the assigned parameter name). */
+  targetBindingExpr: string;
+}
+
 export type InlineInputParseResult =
   | { kind: 'empty'; error: string }
   | { kind: 'error'; code: InlineInputErrorCode; error: string }
@@ -48,11 +62,35 @@ export type InlineInputParseResult =
   | { kind: 'expr'; value: number; expr: string; references: string[] }
   | ({ kind: 'assign' } & InlineParameterAssignment);
 
+export type InlineParamDefinitionResult =
+  | { kind: 'empty'; error: string }
+  | { kind: 'error'; code: InlineInputErrorCode; error: string }
+  | { kind: 'number'; value: number; inferredUnit: DimensionUnitKind }
+  | { kind: 'expr'; value: number; expr: string; references: string[]; inferredUnit: DimensionUnitKind }
+  | ({ kind: 'assign' } & InlineParamDefinitionAssignment);
+
 export interface InlineParameterContext {
   doc: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
   unitKind: DimensionUnitKind;
   /** Parameter already bound directly to the edited field (used for cycle & self-reference detection). */
   targetParameterName?: string | null;
+  extraParameters?: Readonly<Record<string, number>>;
+  extraExpressions?: Readonly<Record<string, string>>;
+  refUnits?: Readonly<Record<string, DimensionUnitKind>>;
+  allowZero?: boolean;
+  allowNegative?: boolean;
+}
+
+export interface InlineParamDefinitionContext {
+  doc: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>;
+  /** Target dimensional unit or `'auto'` to infer from expression literals (default `'auto'`). */
+  unitKind?: DimensionUnitKind | 'auto';
+  /** Existing parameter owned by the edited dimension/field (e.g. `d7`); assigning a new name renames it cleanly. */
+  ownedParameterName?: string | null;
+  /** Alias for `ownedParameterName` for compatibility with `InlineParameterContext`. */
+  targetParameterName?: string | null;
+  /** When `false` (default), assigning to an already-existing unrelated user parameter refuses with `PARAMETER_EXISTS`. */
+  allowExistingUserParam?: boolean;
   extraParameters?: Readonly<Record<string, number>>;
   extraExpressions?: Readonly<Record<string, string>>;
   refUnits?: Readonly<Record<string, DimensionUnitKind>>;
@@ -99,7 +137,7 @@ const ERR_DIV_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Incomp
 const ERR_EXP_UNIT_MISMATCH = { ok: false, code: 'UNIT_MISMATCH', error: 'Exponent must be unitless.' } as const;
 const ERR_OUT_OF_RANGE = { ok: false, code: 'EVALUATION', error: 'Result is out of range.' } as const;
 const ERR_UNSUPPORTED_OP = { ok: false, code: 'SYNTAX', error: 'Unsupported operator.' } as const;
-const ERR_EMPTY_INPUT: InlineInputParseResult = { kind: 'empty', error: 'Enter a numeric value or expression.' };
+const ERR_EMPTY_INPUT = { kind: 'empty', error: 'Enter a numeric value or expression.' } as const;
 
 type EvalUnit = DimensionUnitKind | 'neutral';
 
@@ -114,6 +152,7 @@ export {
   dimFromExpression,
   isReservedParameterIdentifier,
   singleParameterOfDim,
+  splitInlineParamAssignment,
 };
 
 /** Validate a user parameter identifier for inline `name = expr` creation/update. */
@@ -151,8 +190,8 @@ export function validateInlineParameterName(
   if (options?.allowExistingUserParam === false && Object.hasOwn(doc.parameters, name)) {
     return {
       ok: false,
-      code: 'PARAMETER_NAME',
-      error: `Parameter "${name}" already exists.`,
+      code: 'PARAMETER_EXISTS',
+      error: `Parameter "${name}" already exists. Reference it by entering "${name}" alone or choose a different name.`,
     };
   }
   return { ok: true, name };
@@ -247,7 +286,8 @@ function combineAdditiveUnit(a: EvalUnit, b: EvalUnit): EvalUnit | null {
   return a;
 }
 
-function checkUnitCompatibility(resultUnit: EvalUnit, target: DimensionUnitKind): string | null {
+function checkUnitCompatibility(resultUnit: EvalUnit, target: DimensionUnitKind | 'auto'): string | null {
+  if (target === 'auto') return null;
   if (target === 'linear' && resultUnit === 'angle') {
     return 'Incompatible unit: angle cannot be used for a linear (mm) dimension.';
   }
@@ -260,9 +300,15 @@ function checkUnitCompatibility(resultUnit: EvalUnit, target: DimensionUnitKind)
   return null;
 }
 
+function inferDimensionUnit(resultUnit: EvalUnit, target: DimensionUnitKind | 'auto'): DimensionUnitKind {
+  if (resultUnit === 'linear' || resultUnit === 'angle') return resultUnit;
+  if (resultUnit === 'unitless') return 'unitless';
+  return target === 'auto' ? 'unitless' : target;
+}
+
 function validateDomainValue(
   value: number,
-  options: { unitKind: DimensionUnitKind; allowZero?: boolean; allowNegative?: boolean },
+  options: { unitKind: DimensionUnitKind | 'auto'; allowZero?: boolean; allowNegative?: boolean },
 ): string | null {
   if (!Number.isFinite(value)) return 'Result must be a finite number.';
   if (options.unitKind === 'angle' || options.allowNegative) {
@@ -282,7 +328,7 @@ export function evaluateInlineExpression(
   raw: string,
   scope: Readonly<Record<string, number>>,
   options: {
-    unitKind: DimensionUnitKind;
+    unitKind: DimensionUnitKind | 'auto';
     refUnits?: Readonly<Record<string, DimensionUnitKind>>;
     allowZero?: boolean;
     allowNegative?: boolean;
@@ -536,6 +582,18 @@ export function evaluateInlineExpression(
   };
 }
 
+function extractRhsIdentifiers(rawRhs: string): string[] {
+  const trimmed = rawRhs.trim();
+  if (!trimmed) return [];
+  const unitLitScan = new RegExp(UNIT_LITERAL_RE.source, 'i');
+  const outer = !trimmed.startsWith('__cad_unit_') && !unitLitScan.test(trimmed) ? TRAILING_OUTER_UNIT_RE.exec(trimmed) : null;
+  const candidate = outer && (outer[2] ?? outer[3]) ? outer[1].trim() : trimmed;
+  const { rewritten, literals } = preprocessUnitLiterals(candidate);
+  const parsed = parseSafeExpression(rewritten, PARSE_EXPR_OPTIONS);
+  if (!parsed) return [];
+  return parsed.params.filter(id => !literals.has(id));
+}
+
 function detectAssignmentCycle(
   doc: Pick<StudioDoc, 'parameters' | 'parameterExpressions' | 'drivenDimensions' | 'nodes'>,
   assignedName: string,
@@ -544,9 +602,13 @@ function detectAssignmentCycle(
   extraParameters?: Readonly<Record<string, number>>,
   extraExpressions?: Readonly<Record<string, string>>,
   targetParameterName?: string | null,
+  renameFrom?: string | null,
 ): string | null {
   if (rhsRefs.includes(assignedName)) {
     return `Circular dependency: "${assignedName}" cannot reference itself.`;
+  }
+  if (renameFrom && rhsRefs.includes(renameFrom)) {
+    return `Circular dependency: "${assignedName}" (renaming "${renameFrom}") cannot reference "${renameFrom}".`;
   }
   const mergedParams: Record<string, number> = {
     ...doc.parameters,
@@ -557,6 +619,16 @@ function detectAssignmentCycle(
     ...(doc.parameterExpressions ?? {}),
     ...(extraExpressions ?? {}),
   };
+  if (renameFrom && renameFrom !== assignedName) {
+    // Simulate rewriting existing expressions from `renameFrom` -> `assignedName` for cycle detection.
+    delete mergedExprs[renameFrom];
+    for (const [k, expr] of Object.entries({ ...mergedExprs })) {
+      const deps = expressionParameterNames(expr);
+      if (deps.includes(renameFrom)) {
+        mergedExprs[k] = expr.replace(new RegExp(`\\b${renameFrom}\\b`, 'g'), assignedName);
+      }
+    }
+  }
   if (rhsExpr !== null) mergedExprs[assignedName] = rhsExpr;
   else delete mergedExprs[assignedName];
 
@@ -638,6 +710,15 @@ export function parseInlineParameterInput(
     if (!rhsTrimmed) {
       return { kind: 'error', code: 'SYNTAX', error: `Enter a value after "${nameCheck.name} =".` };
     }
+    // Check direct self-reference BEFORE evaluating identifiers so `a = a + 1` reports PARAMETER_CYCLE even when `a` is new.
+    const rawRhsIds = extractRhsIdentifiers(rhsTrimmed);
+    if (rawRhsIds.includes(nameCheck.name)) {
+      return {
+        kind: 'error',
+        code: 'PARAMETER_CYCLE',
+        error: `Circular dependency: "${nameCheck.name}" cannot reference itself.`,
+      };
+    }
     const evaluated = evaluateInlineExpression(rhsTrimmed, scope, {
       unitKind: context.unitKind,
       refUnits: context.refUnits,
@@ -704,6 +785,192 @@ export function parseInlineParameterInput(
   }
 
   return { kind: 'number', value: evaluated.value };
+}
+
+/**
+ * Shared inline parameter definition parser (`name = expr`, `=expr`, `expr`, or numeric literal)
+ * for sketch dimensions, feature parameters, drag handles, and CLI/MCP inputs (#3889).
+ *
+ * Semantics for `<name> = <expr>`:
+ * - Unused `<name>` with no owned parameter: `action: 'create'` with inferred unit and binding `<name>`.
+ * - Input already owns a parameter (e.g. `d7`) and `<name>` is unused: `action: 'rename'`, `renameFrom: 'd7'`
+ *   so all existing downstream references update automatically without duplicating parameters.
+ * - Input already owns `<name>`: `action: 'update-self'`.
+ * - `<name>` already exists as an unrelated user parameter (unless `allowExistingUserParam: true`):
+ *   refuses cleanly with `PARAMETER_EXISTS` instead of silently overwriting.
+ * - Reserved words, unit names (`mm`, `deg`, ...), built-in functions (`sin`, ...), and direct/indirect
+ *   cycles (`a = a + 1`, `a = b; b = a`): refused cleanly with structured error codes.
+ */
+export function parseInlineParamDefinition(
+  raw: string,
+  context: InlineParamDefinitionContext,
+): InlineParamDefinitionResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return ERR_EMPTY_INPUT;
+  }
+
+  const strippedLeadingEq = trimmed.startsWith('=') ? trimmed.slice(1).trim() : trimmed;
+  if (!strippedLeadingEq) {
+    return ERR_EMPTY_INPUT;
+  }
+
+  const unitKind = context.unitKind ?? 'auto';
+  const ownedParamRaw = context.ownedParameterName ?? context.targetParameterName ?? null;
+  const ownedParam = ownedParamRaw && Object.hasOwn(context.doc.parameters, ownedParamRaw) ? ownedParamRaw : null;
+  const scope: Record<string, number> = {
+    ...context.doc.parameters,
+    ...(context.extraParameters ?? {}),
+  };
+
+  const split = splitInlineParamAssignment(trimmed);
+  if (split) {
+    const isUpdatingSelf = ownedParam !== null && split.name === ownedParam;
+    const allowExisting = context.allowExistingUserParam === true || isUpdatingSelf;
+    const nameCheck = validateInlineParameterName(context.doc, split.name, {
+      allowExistingUserParam: allowExisting,
+    });
+    if (!nameCheck.ok) {
+      return { kind: 'error', code: nameCheck.code, error: nameCheck.error };
+    }
+    if (!split.expr) {
+      return { kind: 'error', code: 'SYNTAX', error: `Enter a value after "${nameCheck.name} =".` };
+    }
+    const rawRhsIds = extractRhsIdentifiers(split.expr);
+    if (rawRhsIds.includes(nameCheck.name)) {
+      return {
+        kind: 'error',
+        code: 'PARAMETER_CYCLE',
+        error: `Circular dependency: "${nameCheck.name}" cannot reference itself.`,
+      };
+    }
+    const isRename =
+      ownedParam !== null
+      && nameCheck.name !== ownedParam
+      && !Object.hasOwn(context.doc.parameters, nameCheck.name);
+    if (isRename && rawRhsIds.includes(ownedParam)) {
+      return {
+        kind: 'error',
+        code: 'PARAMETER_CYCLE',
+        error: `Circular dependency: "${nameCheck.name}" (renaming "${ownedParam}") cannot reference "${ownedParam}".`,
+      };
+    }
+
+    const evaluated = evaluateInlineExpression(split.expr, scope, {
+      unitKind,
+      refUnits: context.refUnits,
+      allowZero: context.allowZero,
+      allowNegative: context.allowNegative,
+    });
+    if (!evaluated.ok) {
+      return { kind: 'error', code: evaluated.code, error: evaluated.error };
+    }
+    const storedExpr = evaluated.isSymbolic ? evaluated.normalizedExpr : null;
+    const cycleErr = detectAssignmentCycle(
+      context.doc,
+      nameCheck.name,
+      storedExpr,
+      evaluated.references,
+      context.extraParameters,
+      context.extraExpressions,
+      ownedParam,
+      isRename ? ownedParam : null,
+    );
+    if (cycleErr) {
+      return { kind: 'error', code: 'PARAMETER_CYCLE', error: cycleErr };
+    }
+
+    const inferredUnit = inferDimensionUnit(evaluated.unit, unitKind);
+    const existsInScope = Object.hasOwn(scope, nameCheck.name);
+    const action: InlineParamDefinitionAction = isRename
+      ? 'rename'
+      : isUpdatingSelf
+        ? 'update-self'
+        : existsInScope
+          ? 'update'
+          : 'create';
+
+    return {
+      kind: 'assign',
+      action,
+      ...(isRename ? { renameFrom: ownedParam } : {}),
+      name: nameCheck.name,
+      value: evaluated.value,
+      expr: storedExpr,
+      isUpdate: action === 'update-self' || action === 'update' || action === 'rename',
+      references: evaluated.references,
+      inferredUnit,
+      targetBindingExpr: nameCheck.name,
+    };
+  }
+
+  const evaluated = evaluateInlineExpression(strippedLeadingEq, scope, {
+    unitKind,
+    refUnits: context.refUnits,
+    allowZero: context.allowZero,
+    allowNegative: context.allowNegative,
+  });
+  if (!evaluated.ok) {
+    return { kind: 'error', code: evaluated.code, error: evaluated.error };
+  }
+
+  const inferredUnit = inferDimensionUnit(evaluated.unit, unitKind);
+  if (evaluated.isSymbolic || !PURE_NUMBER_RE.test(strippedLeadingEq)) {
+    if (!evaluated.isSymbolic) {
+      return { kind: 'number', value: evaluated.value, inferredUnit };
+    }
+    const cycleErr = detectFormulaCycle(
+      context.doc,
+      ownedParam,
+      evaluated.references,
+      context.extraExpressions,
+    );
+    if (cycleErr) {
+      return { kind: 'error', code: 'PARAMETER_CYCLE', error: cycleErr };
+    }
+    return {
+      kind: 'expr',
+      value: evaluated.value,
+      expr: evaluated.normalizedExpr,
+      references: evaluated.references,
+      inferredUnit,
+    };
+  }
+
+  return { kind: 'number', value: evaluated.value, inferredUnit };
+}
+
+/**
+ * Apply a parsed `InlineParamDefinitionAssignment` atomically to `doc`:
+ * - `action === 'rename'`: renames `renameFrom -> name` across the entire document (updating all
+ *   downstream feature/sketch/formula/configuration/form references) and applies the new value/formula.
+ * - `action === 'create'`: refuses duplicate names with `PARAMETER_EXISTS`, then creates & evaluates.
+ * - `action === 'update-self' | 'update'`: updates the parameter's value/formula and cascades formulas.
+ */
+export function applyInlineParamDefinition(
+  doc: StudioDoc,
+  assignment: Pick<InlineParamDefinitionAssignment, 'action' | 'renameFrom' | 'name' | 'value' | 'expr'>,
+  options?: { drivenValues?: Readonly<Record<string, number>> },
+): StudioDoc {
+  if (assignment.action === 'rename' && assignment.renameFrom) {
+    const renamed = renameParameter(doc, assignment.renameFrom, assignment.name);
+    return applyInlineParameterAssignment(
+      renamed,
+      { name: assignment.name, value: assignment.value, expr: assignment.expr },
+      options,
+    );
+  }
+  if (assignment.action === 'create' && Object.hasOwn(doc.parameters, assignment.name)) {
+    throw refusal(
+      'PARAMETER_EXISTS',
+      `Parameter "${assignment.name}" already exists. Reference it by entering "${assignment.name}" alone or choose a different name.`,
+    );
+  }
+  return applyInlineParameterAssignment(
+    doc,
+    { name: assignment.name, value: assignment.value, expr: assignment.expr },
+    options,
+  );
 }
 
 /**

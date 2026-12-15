@@ -198,6 +198,11 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       properties: {
         name: { type: 'string', description: 'Shorthand parameter name when setting a single variable.' },
         value: { type: 'number', description: 'Shorthand numeric value for `name` (added if missing, updated if present).' },
+        inline: {
+          oneOf: [{ type: 'string', minLength: 1 }, { type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1 }],
+          description: 'Inline parameter definition(s) of the form "name = expression" (e.g. "wall = 2.5 mm", "inner_w = width - wall * 2").',
+        },
+        ownedParameterName: { type: 'string', description: 'Optional owned parameter name to rename in place when using `inline` (e.g. "d7").' },
         add: { type: 'object', additionalProperties: { type: 'number' } },
         set: { type: 'object', additionalProperties: { type: 'number' } },
         rename: { type: 'object', additionalProperties: { type: 'string' } },
@@ -1697,6 +1702,56 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       ray: { type: 'object' },
     }, ['hit', 'bodyIndex', 'faceName', 'topoKey', 'pointMm', 'normal', 'depthMm', 'surfaceType']),
     annotations: { title: 'Ray-Pick 3D Solid Face (TopoKey)', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'inspect_design_forms',
+    title: 'Inspect Declarative Design Forms',
+    description: 'Return all embedded declarative JSON design forms (`designForms`) in the active document (or given .bcad path) along with prefilled values, constraints, and `visibleWhen` visibility.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional .bcad file path (defaults to current active session document).' },
+        formId: { type: 'string', description: 'Optional single design form ID filter.' },
+        feature: { oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }], description: 'Optional target feature index or id for plugin-feature prefill.' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      count: { type: 'integer' },
+      forms: { type: 'array', items: { type: 'object' } },
+    }, ['revision', 'digest', 'count', 'forms']),
+    annotations: { title: 'Inspect Declarative Design Forms', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'apply_design_form',
+    title: 'Validate and Apply Declarative Design Form',
+    description: 'Validate candidate field values against an embedded design form (`min`/`max`/`step`/`enum`/`selection`/`visibleWhen`) and batch-apply them atomically with full B-Rep rebuild verification.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        formId: { type: 'string', minLength: 1, description: 'Target design form ID in `doc.designForms`.' },
+        values: { type: 'object', description: 'Field values keyed by design form field ID (partial edits preserve untouched prefilled values & TopoKey selections).' },
+        feature: { oneOf: [{ type: 'integer', minimum: 0 }, { type: 'string' }], description: 'Optional target feature index or stable ID for plugin-feature re-edit.' },
+        validateTopology: { type: 'boolean', description: 'Validate TopoKey selection fields against evaluated document topology (default true).' },
+      },
+      required: ['formId', 'values'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      formId: { type: 'string' },
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      appliedFields: { type: 'array', items: { type: 'string' } },
+      changedParameters: { type: 'object' },
+      parameters: { type: 'object' },
+      values: { type: 'object' },
+      visibility: { type: 'object' },
+      bodyCount: { type: 'integer' },
+      savedPath: { type: ['string', 'null'] },
+    }, ['formId', 'revision', 'digest', 'appliedFields', 'parameters']),
+    annotations: { title: 'Validate and Apply Declarative Design Form', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
 ];
 
