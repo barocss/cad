@@ -4,7 +4,7 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
-## [0.5.28] - 2026-12-15
+## [0.5.29] - 2026-12-15
 
 ### Fixed
 - **Freeform Surface Trim (`@barocss/cad`)**: Increased trimmed intersection curve NURBS fit sampling (`nFit: 25 → 33`) and surface-deviation edge tolerance sampling (`nCheck: 16 → 32..64`) so extended rectangular `Surface Loft → Extend → Trim` operations pass strict tessellation across sharp loft corners (#4182, #4183).
