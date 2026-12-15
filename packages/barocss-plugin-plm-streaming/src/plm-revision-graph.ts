@@ -178,6 +178,15 @@ const VALID_LIFECYCLE_STATES: ReadonlySet<PlmLifecycleState> = new Set([
   'OBSOLETE',
 ]);
 
+const VALID_PROCESS_CATEGORIES: ReadonlySet<PlmProcessCategory> = new Set([
+  'assembly',
+  'cnc',
+  'sheet-metal',
+  'harness',
+  'injection',
+  'cots',
+]);
+
 function normalizeApprovers(approvers: readonly string[] | undefined): string[] {
   if (!Array.isArray(approvers)) return [];
   const seen = new Set<string>();
@@ -357,6 +366,11 @@ export class PlmVault {
     if (!VALID_LIFECYCLE_STATES.has(state)) {
       throw new RangeError(`Invalid PLM lifecycle state "${String(state)}" for ${key}`);
     }
+    if (rev.processCategory !== undefined && !VALID_PROCESS_CATEGORIES.has(rev.processCategory)) {
+      throw new RangeError(
+        `Invalid PLM processCategory "${String(rev.processCategory)}" for ${key}; expected one of assembly, cnc, sheet-metal, harness, injection, cots`,
+      );
+    }
     for (let i = 0; i < rev.children.length; i++) {
       const child = rev.children[i];
       if (!Number.isFinite(child.qty) || child.qty <= 0) {
@@ -527,6 +541,9 @@ export class PlmVault {
       totalInstances += extendedQty;
 
       const cat: PlmProcessCategory = rev.processCategory ?? (rev.children.length > 0 ? 'assembly' : 'cnc');
+      if (!VALID_PROCESS_CATEGORIES.has(cat) || !Object.hasOwn(costByProcess, cat)) {
+        throw new RangeError(`Invalid PLM processCategory "${String(cat)}" on ${key}`);
+      }
       const unitCost = rev.unitCostUsd ?? 0;
       let subtreeMass = rev.unitMassG * extendedQty;
       let subtreeCost = unitCost * extendedQty;

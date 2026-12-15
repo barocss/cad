@@ -280,9 +280,16 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
         const x = minX + ix * sx;
         const f = evaluateTpmsField(spec.kind, x, y, z, cellSize);
         const thresh = spec.thresholdFn ? spec.thresholdFn(x, y, z) : defaultThresh;
+        if (typeof thresh !== 'number' || !Number.isFinite(thresh)) {
+          throw new RangeError(`TPMS thresholdFn must return a finite number (got ${String(thresh)} at [${x}, ${y}, ${z}]).`);
+        }
         let val = mode === 'sheet' ? Math.abs(f) - thresh : f - thresh;
         if (spec.domainSdf) {
-          val = Math.max(val, spec.domainSdf(x, y, z));
+          const sdfVal = spec.domainSdf(x, y, z);
+          if (typeof sdfVal !== 'number' || Number.isNaN(sdfVal)) {
+            throw new RangeError(`TPMS domainSdf must not return NaN (got ${String(sdfVal)} at [${x}, ${y}, ${z}]).`);
+          }
+          val = Math.max(val, sdfVal);
         }
         const isBoundary = ix === 0 || ix === gx || iy === 0 || iy === gy || iz === 0 || iz === gz;
         if (isBoundary) {
@@ -625,6 +632,21 @@ function escapeXml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const VALID_3MF_UNITS: ReadonlySet<string> = new Set([
+  'millimeter',
+  'micron',
+  'centimeter',
+  'inch',
+  'foot',
+  'meter',
+]);
+
+const VALID_BEAM_CAP_MODES: ReadonlySet<string> = new Set([
+  'sphere',
+  'hemisphere',
+  'butt',
+]);
+
 /**
  * Generates a 3MF Core Specification v1.2.3 `3D/3dmodel.model` XML document
  * for one or more indexed triangle meshes.
@@ -642,8 +664,16 @@ export function build3mfModelXml(
     throw kernelRefusal('3mf', 'INPUT', `3MF maxBytes must be a finite non-negative number (got ${String(maxBytes)}).`);
   }
   let totalTris = 0;
-  for (const obj of objects) {
-    totalTris += Math.floor(obj.mesh.indices.length / 3);
+  for (let oi = 0; oi < objects.length; oi++) {
+    const pos = objects[oi].mesh.positions;
+    const idx = objects[oi].mesh.indices;
+    if (pos.length % 3 !== 0) {
+      throw new RangeError(`3MF object[${oi}] mesh.positions length (${pos.length}) must be a multiple of 3.`);
+    }
+    if (idx.length % 3 !== 0) {
+      throw new RangeError(`3MF object[${oi}] mesh.indices length (${idx.length}) must be a multiple of 3.`);
+    }
+    totalTris += idx.length / 3;
   }
   if (totalTris > maxTriangles) {
     throw kernelRefusal('3mf', 'BUDGET', `3MF triangle count ${totalTris} exceeds limit ${maxTriangles}.`, undefined, {
@@ -656,6 +686,11 @@ export function build3mfModelXml(
     });
   }
   const unit = options.unit ?? 'millimeter';
+  if (typeof unit !== 'string' || !VALID_3MF_UNITS.has(unit)) {
+    throw new RangeError(
+      `3MF unit must be one of millimeter, micron, centimeter, inch, foot, meter (got ${String(unit)}).`,
+    );
+  }
   const rawDecimals = options.decimals ?? 4;
   if (typeof rawDecimals !== 'number' || !Number.isInteger(rawDecimals) || rawDecimals < 1 || rawDecimals > 8) {
     throw kernelRefusal('3mf', 'INPUT', `3MF decimals must be an integer in [1, 8] (got ${String(rawDecimals)}).`);
@@ -751,6 +786,7 @@ export function build3mfModelXml(
     lines.push('      <mesh>');
     lines.push('        <vertices>');
     const pos = obj.mesh.positions;
+    const vertexCount = pos.length / 3;
     for (let i = 0; i < pos.length; i += 3) {
       lines.push(`          <vertex x="${fmt(pos[i])}" y="${fmt(pos[i + 1])}" z="${fmt(pos[i + 2])}" />`);
     }
@@ -758,22 +794,77 @@ export function build3mfModelXml(
     lines.push('        <triangles>');
     const idx = obj.mesh.indices;
     for (let i = 0; i < idx.length; i += 3) {
-      lines.push(`          <triangle v1="${idx[i]}" v2="${idx[i + 1]}" v3="${idx[i + 2]}" />`);
+      const v1 = idx[i];
+      const v2 = idx[i + 1];
+      const v3 = idx[i + 2];
+      if (
+        !Number.isInteger(v1) || v1 < 0 || v1 >= vertexCount
+        || !Number.isInteger(v2) || v2 < 0 || v2 >= vertexCount
+        || !Number.isInteger(v3) || v3 < 0 || v3 >= vertexCount
+      ) {
+        throw new RangeError(
+          `3MF object[${oi}] triangle[${i / 3}] has out-of-range vertex index (${v1}, ${v2}, ${v3}) for vertexCount=${vertexCount}.`,
+        );
+      }
+      lines.push(`          <triangle v1="${v1}" v2="${v2}" v3="${v3}" />`);
     }
     lines.push('        </triangles>');
-    if (obj.beamLattice && obj.beamLattice.beams.length > 0) {
+    if (obj.beamLattice) {
       const bl = obj.beamLattice;
       const cap = bl.capMode ?? 'sphere';
-      const minLen = bl.minLengthMM ?? 0.0001;
-      lines.push(`        <b:beamlattice minlength="${fmt(minLen)}" radius="${fmt(bl.radiusMM)}" cap="${cap}">`);
-      lines.push('          <b:beams>');
-      for (const bm of bl.beams) {
-        const r1Attr = bm.r1 !== undefined ? ` r1="${fmt(bm.r1)}"` : '';
-        const r2Attr = bm.r2 !== undefined ? ` r2="${fmt(bm.r2)}"` : '';
-        lines.push(`            <b:beam v1="${bm.v1}" v2="${bm.v2}"${r1Attr}${r2Attr} />`);
+      if (typeof cap !== 'string' || !VALID_BEAM_CAP_MODES.has(cap)) {
+        throw new RangeError(
+          `3MF object[${oi}] beamLattice.capMode must be "sphere", "hemisphere", or "butt" (got ${String(cap)}).`,
+        );
       }
-      lines.push('          </b:beams>');
-      lines.push('        </b:beamlattice>');
+      if (typeof bl.radiusMM !== 'number' || !Number.isFinite(bl.radiusMM) || !(bl.radiusMM > 0)) {
+        throw new RangeError(
+          `3MF object[${oi}] beamLattice.radiusMM must be a finite positive number (got ${String(bl.radiusMM)}).`,
+        );
+      }
+      const minLen = bl.minLengthMM ?? 0.0001;
+      if (typeof minLen !== 'number' || !Number.isFinite(minLen) || minLen < 0) {
+        throw new RangeError(
+          `3MF object[${oi}] beamLattice.minLengthMM must be a finite non-negative number (got ${String(minLen)}).`,
+        );
+      }
+      for (let bi = 0; bi < bl.beams.length; bi++) {
+        const bm = bl.beams[bi];
+        if (
+          !Number.isInteger(bm.v1) || bm.v1 < 0 || bm.v1 >= vertexCount
+          || !Number.isInteger(bm.v2) || bm.v2 < 0 || bm.v2 >= vertexCount
+        ) {
+          throw new RangeError(
+            `3MF object[${oi}] beam[${bi}] vertex index (${bm.v1}, ${bm.v2}) out of range for vertexCount=${vertexCount}.`,
+          );
+        }
+        if (bm.v1 === bm.v2) {
+          throw new RangeError(
+            `3MF object[${oi}] beam[${bi}] is degenerate (v1 === v2 === ${bm.v1}).`,
+          );
+        }
+        if (bm.r1 !== undefined && (typeof bm.r1 !== 'number' || !Number.isFinite(bm.r1) || !(bm.r1 > 0))) {
+          throw new RangeError(
+            `3MF object[${oi}] beam[${bi}].r1 must be a finite positive number (got ${String(bm.r1)}).`,
+          );
+        }
+        if (bm.r2 !== undefined && (typeof bm.r2 !== 'number' || !Number.isFinite(bm.r2) || !(bm.r2 > 0))) {
+          throw new RangeError(
+            `3MF object[${oi}] beam[${bi}].r2 must be a finite positive number (got ${String(bm.r2)}).`,
+          );
+        }
+      }
+      if (bl.beams.length > 0) {
+        lines.push(`        <b:beamlattice minlength="${fmt(minLen)}" radius="${fmt(bl.radiusMM)}" cap="${cap}">`);
+        lines.push('          <b:beams>');
+        for (const bm of bl.beams) {
+          const r1Attr = bm.r1 !== undefined ? ` r1="${fmt(bm.r1)}"` : '';
+          const r2Attr = bm.r2 !== undefined ? ` r2="${fmt(bm.r2)}"` : '';
+          lines.push(`            <b:beam v1="${bm.v1}" v2="${bm.v2}"${r1Attr}${r2Attr} />`);
+        }
+        lines.push('          </b:beams>');
+        lines.push('        </b:beamlattice>');
+      }
     }
     lines.push('      </mesh>');
     lines.push('    </object>');
@@ -787,14 +878,15 @@ export function build3mfModelXml(
   lines.push('  </build>');
   lines.push('</model>');
   const xml = lines.join('\n') + '\n';
-  if (xml.length > maxBytes) {
-    throw kernelRefusal('3mf', 'BUDGET', `3MF XML size ${xml.length} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
+  const xmlBytes = new TextEncoder().encode(xml).byteLength;
+  if (xmlBytes > maxBytes) {
+    throw kernelRefusal('3mf', 'BUDGET', `3MF XML size ${xmlBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
       diagnosticCode: 'THREEMF_BUDGET_EXCEEDED',
-      measured: xml.length,
+      measured: xmlBytes,
       limit: maxBytes,
       unit: 'count',
-      recoveryHint: `Reduce 3MF object complexity or raise maxBytes above ${xml.length}.`,
-      context: { howToRaise: `Pass { maxBytes: ${xml.length} } in ThreeMfBuildOptions.` },
+      recoveryHint: `Reduce 3MF object complexity or raise maxBytes above ${xmlBytes}.`,
+      context: { howToRaise: `Pass { maxBytes: ${xmlBytes} } in ThreeMfBuildOptions.` },
     });
   }
   return xml;

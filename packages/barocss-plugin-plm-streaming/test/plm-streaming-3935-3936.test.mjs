@@ -8,6 +8,7 @@ import {
   buildAssemblyHlodTree,
   evaluateAssemblyStreamingFrame,
   evaluateEcoReleaseGate,
+  queryAssemblyBox,
 } from '../src/index.ts';
 
 const NON_FINITE = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
@@ -593,5 +594,64 @@ test('#3997: buildCameraFrustum builds valid orthonormal 6-plane frustum when fo
         `forward=[0,${signY},0], up=[0,${upSignY},0] must frustum-cull all 4 lateral instances`,
       );
     }
+  }
+});
+
+test('#4033: PlmVault.addRevision validates processCategory whitelist and queryAssemblyBox rejects non-finite/inverted/malformed AABBs', () => {
+  const vault = new PlmVault();
+  for (const badCat of ['3d-print', 'toString', 'constructor', '__proto__', '']) {
+    assert.throws(
+      () =>
+        vault.addRevision({
+          partId: 'P_BAD',
+          revision: 'A',
+          name: 'Invalid Category',
+          unitMassG: 10,
+          unitCostUsd: 10,
+          processCategory: badCat,
+          children: [],
+          requiredApprovals: 1,
+        }),
+      RangeError,
+      `addRevision must reject invalid processCategory=${JSON.stringify(badCat)}`,
+    );
+  }
+
+  // Valid categories remain accepted and computeRollupBom stays NaN-free
+  for (const goodCat of ['assembly', 'cnc', 'sheet-metal', 'harness', 'injection', 'cots']) {
+    const r = vault.addRevision({
+      partId: `P_${goodCat}`,
+      revision: 'A',
+      name: goodCat,
+      unitMassG: 5,
+      unitCostUsd: 12.5,
+      processCategory: goodCat,
+      children: [],
+      requiredApprovals: 1,
+    });
+    assert.equal(r.processCategory, goodCat);
+    const bom = vault.computeRollupBom(`P_${goodCat}`, 'A');
+    assert.equal(bom.costByProcessUsd[goodCat], 12.5);
+    assert.ok(Object.values(bom.costByProcessUsd).every(Number.isFinite));
+  }
+
+  // queryAssemblyBox must reject NaN, Infinity, inverted min > max, and wrong-length queryBox
+  const tree = buildAssemblyHlodTree(
+    [{ definitionId: 'd1', lod0Triangles: 100, lod0Bytes: 1000, localBounds: [0, 0, 0, 10, 10, 10] }],
+    [{ instanceId: 'i1', definitionId: 'd1', bounds: [0, 0, 0, 10, 10, 10] }],
+  );
+  assert.deepEqual(queryAssemblyBox(tree, [0, 0, 0, 5, 5, 5]), [0]);
+  for (const badBox of [
+    [Number.NaN, 0, 0, 10, 10, 10],
+    [0, 0, 0, Number.POSITIVE_INFINITY, 10, 10],
+    [10, 0, 0, 0, 10, 10],
+    [0, 5, 0, 10, 2, 10],
+    [0, 0, 0, 10, 10],
+  ]) {
+    assert.throws(
+      () => queryAssemblyBox(tree, badBox),
+      RangeError,
+      `queryAssemblyBox must reject invalid queryBox=${JSON.stringify(badBox)}`,
+    );
   }
 });

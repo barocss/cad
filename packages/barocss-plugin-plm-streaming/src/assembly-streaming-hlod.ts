@@ -1347,6 +1347,7 @@ export function queryAssemblyBox(
   tree: AssemblyHlodTree,
   queryBox: StreamAabb3,
 ): readonly number[] {
+  assertFiniteAabb(queryBox, 'queryBox');
   if (tree.nodes.length === 0) return [];
   const out: number[] = [];
   const stack: number[] = [0];
