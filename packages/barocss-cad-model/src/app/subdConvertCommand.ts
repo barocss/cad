@@ -20,7 +20,7 @@ function pickedSingleBodyIndex(ctx: Ctx): number | null {
 }
 
 /**
- * Rhino 8 ToSubD / Fusion 360 Convert parity: converts a selected B-Rep solid or sheet body
+ * Parametric B-Rep → SubD conversion: converts a selected B-Rep solid or sheet body
  * into an editable Catmull-Clark SubD control cage with welded seams and dihedral creases.
  */
 export const convertToSubdCommand: Command = {
@@ -70,6 +70,17 @@ export const convertToSubdCommand: Command = {
         ...(creases ? { creases } : {}),
       },
     };
-    return withNode(ctx.doc, node);
+    const nextDoc = withNode(ctx.doc, node);
+    // Hide the source B-Rep non-destructively so the new SubD body does not Z-fight with it (#4185).
+    return {
+      ...nextDoc,
+      bodies: {
+        ...(nextDoc.bodies ?? {}),
+        [body.key]: {
+          ...(nextDoc.bodies?.[body.key] ?? {}),
+          hidden: true,
+        },
+      },
+    };
   },
 };

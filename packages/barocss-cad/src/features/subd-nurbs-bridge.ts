@@ -5,10 +5,11 @@
 // - Bidirectional sampled nearest-surface deviation diagnostics for whole NURBS patches
 import { KernelError } from '../core/barocss-error.js';
 import { evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
-import { dot, len, sub } from '../core/vec3.js';
+import { cross, dot, len, sub } from '../core/vec3.js';
 import { closestPointOnSurface, surfaceSeedGrid } from '../nurbs/surfaces/surface-closest.js';
 import type { Brep } from '../brep/brep-core.js';
 import { wholePatchTest } from '../brep/brep-mass-quadrature.js';
+import { coTessellateBrepWatertight } from '../brep/watertight-cotessellation.js';
 import type { Point, Surface } from '../types.js';
 import { validateCage, type Cage, type CageValidation } from './subd-cage.js';
 import { buildSubd, subdSummary, type SubdBuild, type SubdCage, type SubdOptions, type SubdSummary } from './subd.js';
@@ -840,10 +841,196 @@ export function nurbsSurfaceToSubdCage(
 
 // ---- 3. Multi-Face B-Rep → SubD Cage ----
 
+function detectCreases(
+  positions: readonly number[],
+  cageFaces: readonly (readonly number[])[],
+  creaseAngleDeg: number,
+): [number, number][] {
+  const faceNormals = cageFaces.map(f => faceNewellNormal(positions, f));
+  const edgeToFaces = new Map<string, { a: number; b: number; faces: number[] }>();
+  cageFaces.forEach((f, fIdx) => {
+    for (let i = 0; i < f.length; i++) {
+      const a = f[i];
+      const b = f[(i + 1) % f.length];
+      const k = edgeKey(a, b);
+      let rec = edgeToFaces.get(k);
+      if (!rec) {
+        rec = { a: Math.min(a, b), b: Math.max(a, b), faces: [] };
+        edgeToFaces.set(k, rec);
+      }
+      rec.faces.push(fIdx);
+    }
+  });
+
+  const creases: [number, number][] = [];
+  const creaseSet = new Set<string>();
+  const incidentCreases = new Map<number, number>();
+  const cosThresh = Math.cos((creaseAngleDeg * Math.PI) / 180);
+  for (const [k, rec] of edgeToFaces.entries()) {
+    if (rec.faces.length === 2) {
+      const n0 = faceNormals[rec.faces[0]];
+      const n1 = faceNormals[rec.faces[1]];
+      if (dot(n0, n1) < cosThresh) {
+        creases.push([rec.a, rec.b]);
+        creaseSet.add(k);
+        incidentCreases.set(rec.a, (incidentCreases.get(rec.a) ?? 0) + 1);
+        incidentCreases.set(rec.b, (incidentCreases.get(rec.b) ?? 0) + 1);
+      }
+    }
+  }
+  // A coplanar interior diagonal directly connecting two sharp corners (>= 3 incident creases,
+  // e.g. outer corner to reflex corner of an L-prism) must also be creased so G1 corner caps stay flat.
+  for (const [k, rec] of edgeToFaces.entries()) {
+    if (creaseSet.has(k) || rec.faces.length !== 2) continue;
+    if ((incidentCreases.get(rec.a) ?? 0) >= 3 && (incidentCreases.get(rec.b) ?? 0) >= 3) {
+      const n0 = faceNormals[rec.faces[0]];
+      const n1 = faceNormals[rec.faces[1]];
+      if (dot(n0, n1) > 0.999) {
+        creases.push([rec.a, rec.b]);
+        creaseSet.add(k);
+      }
+    }
+  }
+  return creases;
+}
+
+function quadConvexScore(positions: readonly number[], quad: readonly [number, number, number, number], nAvg: Point): number {
+  let minSin = Infinity;
+  for (let k = 0; k < 4; k++) {
+    const prev = getPt(positions, quad[(k + 3) % 4]);
+    const curr = getPt(positions, quad[k]);
+    const next = getPt(positions, quad[(k + 1) % 4]);
+    const e1 = sub(curr, prev);
+    const e2 = sub(next, curr);
+    const l1 = len(e1);
+    const l2 = len(e2);
+    if (l1 <= 1e-8 || l2 <= 1e-8) return -1;
+    const s = dot(cross(e1, e2), nAvg) / (l1 * l2);
+    if (s < 0.1736) return -1; // Require strictly convex corners (< 170 deg)
+    if (s < minSin) minSin = s;
+  }
+  return minSin;
+}
+
+function buildWatertightTrimmedSubdCage(
+  brep: Brep,
+  spans: number,
+  creaseAngleDeg: number,
+): BrepToSubdResult {
+  const wt = coTessellateBrepWatertight(brep, {
+    maxChordErrorMM: Math.max(0.25, 2.0 / spans),
+    maxAngleRad: Math.PI / Math.max(2, spans * 2),
+    minCurvedSegments: Math.max(4, spans * 2),
+    segmentsPerQuarter: Math.max(2, spans),
+    verifyWatertight: false,
+  });
+
+  const positions = Array.from(wt.mesh.positions);
+  const indices = wt.mesh.indices;
+  const triCount = Math.floor(indices.length / 3);
+  const triFaceIds = wt.mesh.triangleFaceIds;
+
+  interface TriRec {
+    verts: [number, number, number];
+    faceId: string;
+    normal: Point;
+  }
+  const tris: TriRec[] = [];
+  for (let t = 0; t < triCount; t++) {
+    const a = indices[3 * t];
+    const b = indices[3 * t + 1];
+    const c = indices[3 * t + 2];
+    if (a === b || b === c || c === a) continue;
+    const verts: [number, number, number] = [a, b, c];
+    tris.push({
+      verts,
+      faceId: triFaceIds[t] ?? '',
+      normal: faceNewellNormal(positions, verts),
+    });
+  }
+
+  // Group interior half-edges within the same B-Rep face so coplanar/smooth convex pairs merge into quads
+  // while preserving Euler characteristic (V, E-1, F-1) and exact watertight topology.
+  const halfEdgeMap = new Map<string, { tri: number; opp: number; u: number; v: number }>();
+  const candidates: { tA: number; tB: number; quad: [number, number, number, number]; score: number }[] = [];
+
+  for (let t = 0; t < tris.length; t++) {
+    const { verts, faceId, normal } = tris[t];
+    for (let i = 0; i < 3; i++) {
+      const u = verts[i];
+      const v = verts[(i + 1) % 3];
+      const w = verts[(i + 2) % 3];
+      const rev = halfEdgeMap.get(`${v}_${u}`);
+      if (rev && tris[rev.tri].faceId === faceId) {
+        const nB = tris[rev.tri].normal;
+        const align = dot(normal, nB);
+        if (align > 0.995) {
+          const sumN: Point = [normal[0] + nB[0], normal[1] + nB[1], normal[2] + nB[2]];
+          const sumLen = len(sumN);
+          if (sumLen > 1e-12) {
+            const nAvg: Point = [sumN[0] / sumLen, sumN[1] / sumLen, sumN[2] / sumLen];
+            // tri t = (u, v, w), rev.tri = (v, u, rev.opp) -> merged CCW quad = [u, rev.opp, v, w]
+            const quad: [number, number, number, number] = [u, rev.opp, v, w];
+            if (new Set(quad).size === 4) {
+              const s = quadConvexScore(positions, quad, nAvg);
+              if (s > 0) candidates.push({ tA: t, tB: rev.tri, quad, score: align * s });
+            }
+          }
+        }
+      } else {
+        halfEdgeMap.set(`${u}_${v}`, { tri: t, opp: w, u, v });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const used = new Uint8Array(tris.length);
+  const cageFaces: number[][] = [];
+  const faceMap: Record<string, number[]> = {};
+  for (const face of brep.faces) faceMap[face.id] = [];
+
+  const pushCageFace = (faceId: string, poly: number[]) => {
+    const idx = cageFaces.length;
+    cageFaces.push(poly);
+    (faceMap[faceId] ?? (faceMap[faceId] = [])).push(idx);
+  };
+
+  for (const c of candidates) {
+    if (used[c.tA] || used[c.tB]) continue;
+    used[c.tA] = 1;
+    used[c.tB] = 1;
+    pushCageFace(tris[c.tA].faceId, c.quad);
+  }
+  for (let t = 0; t < tris.length; t++) {
+    if (used[t]) continue;
+    pushCageFace(tris[t].faceId, [...tris[t].verts]);
+  }
+
+  const creases = detectCreases(positions, cageFaces, creaseAngleDeg);
+  const cage: SubdCage = {
+    positions,
+    faces: cageFaces,
+    ...(creases.length ? { creases } : {}),
+  };
+  const validation = validateCage(cage as Cage);
+  const weldedVertexCount = Math.max(0, triCount * 3 - positions.length / 3);
+
+  return {
+    cage,
+    faceMap,
+    detectedCreaseCount: creases.length,
+    originalFaceCount: brep.faces.length,
+    weldedVertexCount,
+    validation,
+  };
+}
+
 /**
  * Converts a multi-face NURBS B-Rep solid or sheet into a unified manifold quad SubD control cage.
  * Welds coincident seam vertices across neighboring B-Rep faces and automatically tags sharp
  * dihedral seams exceeding `creaseAngleDeg` as SubD creases.
+ * Trimmed faces (holes, non-4-sided loops, fillets, or unmatched seams) use edge-first watertight
+ * co-tessellation with same-face convex quad pairing so closed solids remain strictly watertight.
  */
 export function brepToSubdCage(
   brep: Brep,
@@ -857,6 +1044,12 @@ export function brepToSubdCage(
   const allFaces = brep.faces;
   if (allFaces.length === 0) {
     throw new KernelError('brepToSubdCage requires a B-Rep with at least one face');
+  }
+
+  const whole = wholePatchTest(brep);
+  const allWholeNurbs = allFaces.every(face => face.surface.kind === 'surface' && whole(face));
+  if (!allWholeNurbs) {
+    return buildWatertightTrimmedSubdCage(brep, spans, creaseAngleDeg);
   }
 
   const positions: number[] = [];
@@ -939,34 +1132,7 @@ export function brepToSubdCage(
     faceMap[face.id] = created;
   }
 
-  // Detect sharp dihedral edges between adjacent cage faces
-  const faceNormals = cageFaces.map(f => faceNewellNormal(positions, f));
-  const edgeToFaces = new Map<string, { a: number; b: number; faces: number[] }>();
-  cageFaces.forEach((f, fIdx) => {
-    for (let i = 0; i < f.length; i++) {
-      const a = f[i];
-      const b = f[(i + 1) % f.length];
-      const k = edgeKey(a, b);
-      let rec = edgeToFaces.get(k);
-      if (!rec) {
-        rec = { a: Math.min(a, b), b: Math.max(a, b), faces: [] };
-        edgeToFaces.set(k, rec);
-      }
-      rec.faces.push(fIdx);
-    }
-  });
-
-  const creases: [number, number][] = [];
-  const cosThresh = Math.cos((creaseAngleDeg * Math.PI) / 180);
-  for (const rec of edgeToFaces.values()) {
-    if (rec.faces.length === 2) {
-      const n0 = faceNormals[rec.faces[0]];
-      const n1 = faceNormals[rec.faces[1]];
-      if (dot(n0, n1) < cosThresh) {
-        creases.push([rec.a, rec.b]);
-      }
-    }
-  }
+  const creases = detectCreases(positions, cageFaces, creaseAngleDeg);
 
   const cage: SubdCage = {
     positions,
@@ -974,6 +1140,17 @@ export function brepToSubdCage(
     ...(creases.length ? { creases } : {}),
   };
   const validation = validateCage(cage as Cage);
+
+  // If the input B-Rep is a closed solid (zero open edges) but whole-patch UV sampling failed to
+  // weld cleanly (e.g. mismatched adjacent parameterizations), fall back to watertight co-tessellation.
+  const coedgeCount = new Map<string, number>();
+  for (const ce of brep.coedges) {
+    coedgeCount.set(ce.edge, (coedgeCount.get(ce.edge) ?? 0) + 1);
+  }
+  const inputClosed = brep.edges.length > 0 && brep.edges.every(e => (coedgeCount.get(e.id) ?? 0) >= 2);
+  if (inputClosed && (!validation.valid || validation.boundaryEdges.length > 0 || validation.nonManifoldEdges.length > 0)) {
+    return buildWatertightTrimmedSubdCage(brep, spans, creaseAngleDeg);
+  }
 
   return {
     cage,
