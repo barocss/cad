@@ -227,3 +227,71 @@ test('#3943 [3]: ruled parting skirt handles concave L-shape vertex at exact cen
   const conservedTiny = vTiny.cavitySolid + vTiny.coreSolid + vTiny.cavityPocket + vTiny.corePocket;
   assert.ok(Math.abs(conservedTiny - vTiny.moldBlockTotal) < 1e-2);
 });
+
+test('#4054 [1]: side-core slider that completely consumes cavitySolid throws [MOLD_BOOLEAN_FAILED] instead of leaving unsubtracted interfering cavity', () => {
+  // H-block with undercut waist (top flange [-10,10]^2 x [16,20], bottom flange [0,4], central post [-4,4]^2 x [4,16])
+  const outer = makeBox('h_outer', -10, 10, -10, 10, 0, 20);
+  const waistGrooveOuter = makeBox('h_groove_out', -11, 11, -11, 11, 4, 16);
+  const waistPost = makeBox('h_post', -4, 4, -4, 4, 3, 17);
+  const groove = booleanAnalytic(waistGrooveOuter, waistPost, 'difference', { id: 'h_groove' });
+  const hPart = booleanAnalytic(outer, groove, 'difference', { id: 'h_part_4054' });
+  assert.equal(checkBrep(hPart, { strict: true }).valid, true);
+
+  // With tiny moldBlockPaddingMM & moldBlockMarginZMM and partingZOverride near top, cavityAfterPart is valid (~4e-3 mm^3),
+  // while the +Z side-core slider consumes >99.9% of cavityAfterPart (leaving <= 1e-6 mm^3 -> subtract returns 'empty').
+  // buildMoldToolingSplit MUST throw [MOLD_BOOLEAN_FAILED] rather than retaining unsubtracted cavitySolid!
+  assert.throws(
+    () => buildMoldToolingSplit({
+      id: 'consumed_cavity_4054',
+      part: hPart,
+      pullDirection: [0, 0, 1],
+      partingZOverride: 20,
+      moldBlockPaddingMM: 1e-4,
+      moldBlockMarginZMM: 1e-5,
+      sideCoreDirections: [[0, 0, 1]],
+    }),
+    /\[MOLD_BOOLEAN_FAILED\].*completely consumed cavity half/,
+  );
+});
+
+test('#4054 [2]: curved host inner-loop shut-off whose strict B-Rep check fails for both senses returns null (never leaks invalid shut-off B-Rep)', () => {
+  const mainCyl = makeCylinder('main_cyl_4054', 15, 30, 0);
+  const zPin = makeCylinder('z_pin_4054', 4, 40, -20);
+  const yPin = transformBrep(zPin, {
+    matrix: [
+      1, 0, 0,
+      0, 0, 1,
+      0, -1, 0,
+    ],
+    offset: [0, 0, 15],
+  });
+  const cylWithRadialHole = booleanAnalytic(mainCyl, yPin, 'difference', { id: 'cyl_radial_hole_4054' });
+  assert.equal(checkBrep(cylWithRadialHole, { strict: true }).valid, true);
+
+  // Baseline succeeds with >= 2 strict-valid curved shut-offs
+  const baseline = buildMoldPartingAndShutOffs(cylWithRadialHole, [0, 0, 1], 15, 'radiated');
+  assert.ok(baseline.shutOffs.length >= 2);
+
+  // Corrupt one inner-loop edge curve so its control points sit 5 mm off the host cylinder surface;
+  // both face.sense and flippedSense will fail strict checkBrep -> buildTrimmedInnerLoopShutOff MUST return null!
+  const corrupted = structuredClone(cylWithRadialHole);
+  const firstInnerLoop = corrupted.loops.find((l) => l.kind === 'inner');
+  assert.ok(firstInnerLoop && firstInnerLoop.coedges.length > 0);
+  const coedgeById = new Map(corrupted.coedges.map((c) => [c.id, c]));
+  const edgeById = new Map(corrupted.edges.map((e) => [e.id, e]));
+  const targetCoedge = coedgeById.get(firstInnerLoop.coedges[0]);
+  const targetEdge = targetCoedge ? edgeById.get(targetCoedge.edge) : undefined;
+  assert.ok(targetEdge && Array.isArray(targetEdge.curve.controlPoints));
+  targetEdge.curve.controlPoints = targetEdge.curve.controlPoints.map((pt) => [pt[0] + 5, pt[1] + 5, pt[2]]);
+
+  const afterCorrupt = buildMoldPartingAndShutOffs(corrupted, [0, 0, 1], 15, 'radiated');
+  assert.equal(
+    afterCorrupt.shutOffs.length,
+    baseline.shutOffs.length - 1,
+    'corrupted curved inner loop must be dropped (return null) rather than emitting an invalid shut-off B-Rep',
+  );
+  for (const so of afterCorrupt.shutOffs) {
+    const chk = checkBrep(so.sheet, { strict: true });
+    assert.equal(chk.valid, true, `every returned shut-off must pass strict checkBrep: ${JSON.stringify(chk.issues)}`);
+  }
+});

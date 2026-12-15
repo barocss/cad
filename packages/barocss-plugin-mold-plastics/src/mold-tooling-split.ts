@@ -1112,9 +1112,10 @@ function buildTrimmedInnerLoopShutOff(
     if (!checkBrep(sheet, { strict: true }).valid) {
       const flippedSense: 'forward' | 'reversed' = face.sense === 'forward' ? 'reversed' : 'forward';
       const alt = buildSheetFromItems(surface, flippedSense, reversedItems, true, face.analytic);
-      if (checkBrep(alt, { strict: true }).valid) {
-        sheet = alt;
+      if (!checkBrep(alt, { strict: true }).valid) {
+        return null;
       }
+      sheet = alt;
     }
     const areaMM2 = measureSheetAreaMM2(sheet, projectedAreaMM2);
     return {
@@ -1146,6 +1147,9 @@ function buildTrimmedInnerLoopShutOff(
     : items.map((it) => ({ edge: it.edge, sense: it.sense, pcurve: null }));
 
   const sheet = buildSheetFromItems(surface, 'forward', orderedItems, false);
+  if (!checkBrep(sheet, { strict: true }).valid) {
+    return null;
+  }
 
   return {
     id: sid,
@@ -1903,11 +1907,18 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
     if (volumeMM3 <= 1e-6) continue;
 
     if (partIsSolid) {
-      // Subtract this slider cleanly from cavity & core mold halves so interference is strictly 0
+      // Subtract this slider cleanly from cavity & core mold halves so interference is strictly 0.
+      // Rejecting `empty` prevents keeping an unsubtracted mold half overlapping the slider (#4054).
       const nextCav = subtractSolidIfOverlapping(cavitySolid, solid, `${id}_cavity_sc${i}`);
-      if (nextCav.kind !== 'empty') cavitySolid = nextCav.brep;
+      if (nextCav.kind === 'empty') {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${scId}" completely consumed cavity half "${id}_cavity_sc${i}"`);
+      }
       const nextCore = subtractSolidIfOverlapping(coreSolid, solid, `${id}_core_sc${i}`);
-      if (nextCore.kind !== 'empty') coreSolid = nextCore.brep;
+      if (nextCore.kind === 'empty') {
+        throw new Error(`[MOLD_BOOLEAN_FAILED] side-core slider "${scId}" completely consumed core half "${id}_core_sc${i}"`);
+      }
+      cavitySolid = nextCav.brep;
+      coreSolid = nextCore.brep;
     }
 
     sideCoreSolids.push({
