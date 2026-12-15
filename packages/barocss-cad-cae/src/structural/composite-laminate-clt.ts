@@ -1,4 +1,4 @@
-import { assertPositive } from '../internal/validation.js';
+import { assertFinite, assertFiniteRange, assertPositive } from '../internal/validation.js';
 /**
  * Classical Laminate Theory (CLT) — ABD Stiffness Matrix & First-Ply Failure (FPF)
  *
@@ -116,10 +116,11 @@ export function computeLaminaReducedQ(mat: OrthotropicLaminaMaterial): Matrix3x3
   assertPositive(mat.e1MPa, 'e1MPa');
   assertPositive(mat.e2MPa, 'e2MPa');
   assertPositive(mat.g12MPa, 'g12MPa');
+  assertFinite(mat.nu12, 'nu12');
   const nu21 = (mat.nu12 * mat.e2MPa) / mat.e1MPa;
   const denom = 1 - mat.nu12 * nu21;
-  if (denom <= 0) {
-    throw new Error('Invalid Poisson ratio: 1 - nu12 * nu21 must be positive');
+  if (!Number.isFinite(denom) || !(denom > 0)) {
+    throw new RangeError('Invalid Poisson ratio: 1 - nu12 * nu21 must be finite and positive');
   }
   const q11 = mat.e1MPa / denom;
   const q22 = mat.e2MPa / denom;
@@ -140,6 +141,7 @@ export function computeTransformedQbar(
   mat: OrthotropicLaminaMaterial,
   angleDeg: number,
 ): Matrix3x3 {
+  assertFinite(angleDeg, 'angleDeg');
   const q = computeLaminaReducedQ(mat);
   const q11 = q[0][0];
   const q12 = q[0][1];
@@ -172,6 +174,13 @@ export function computeTransformedQbar(
 
 function solveLinearSystem(aIn: number[][], bIn: number[]): number[] {
   const n = bIn.length;
+  for (let i = 0; i < n; i += 1) {
+    assertFinite(bIn[i]!, `rhs[${i}]`);
+    const row = aIn[i]!;
+    for (let j = 0; j < n; j += 1) {
+      assertFinite(row[j]!, `abd[${i}][${j}]`);
+    }
+  }
   const a = aIn.map((row) => [...row]);
   const b = [...bIn];
 
@@ -180,13 +189,16 @@ function solveLinearSystem(aIn: number[][], bIn: number[]): number[] {
     let maxVal = Math.abs(a[col]![col]!);
     for (let r = col + 1; r < n; r += 1) {
       const v = Math.abs(a[r]![col]!);
-      if (v > maxVal) {
+      if (!Number.isFinite(v)) {
+        throw new RangeError('Non-finite entry encountered in laminate ABD stiffness matrix');
+      }
+      if (!Number.isFinite(maxVal) || v > maxVal) {
         maxVal = v;
         pivotRow = r;
       }
     }
-    if (maxVal < 1e-12) {
-      throw new Error('Singular laminate ABD stiffness matrix');
+    if (!Number.isFinite(maxVal) || maxVal < 1e-12) {
+      throw new RangeError('Singular laminate ABD stiffness matrix');
     }
     if (pivotRow !== col) {
       const tmpRow = a[col]!;
@@ -213,7 +225,11 @@ function solveLinearSystem(aIn: number[][], bIn: number[]): number[] {
     for (let c = r + 1; c < n; c += 1) {
       sum -= a[r]![c]! * x[c]!;
     }
-    x[r] = sum / a[r]![r]!;
+    const xr = sum / a[r]![r]!;
+    if (!Number.isFinite(xr)) {
+      throw new RangeError('Non-finite solution encountered while solving laminate ABD system');
+    }
+    x[r] = xr;
   }
   return x;
 }
@@ -250,13 +266,25 @@ function evaluateFailureAtStress(
   assertPositive(mat.ycMPa, 'ycMPa');
   assertPositive(mat.s12MPa, 's12MPa');
 
+  const f12Star = mat.tsaiWuInteractionStar ?? -0.5;
+  assertFiniteRange(f12Star, 'tsaiWuInteractionStar', -1, 1, {
+    minExclusive: true,
+    maxExclusive: true,
+  });
+
   const [s1, s2, t12] = stress;
+  assertFinite(s1, 'sigma1');
+  assertFinite(s2, 'sigma2');
+  assertFinite(t12, 'tau12');
 
   // Max-Stress criterion
   const r1 = s1 >= 0 ? s1 / mat.xtMPa : -s1 / mat.xcMPa;
   const r2 = s2 >= 0 ? s2 / mat.ytMPa : -s2 / mat.ycMPa;
   const r12 = Math.abs(t12) / mat.s12MPa;
   const maxStressIndex = Math.max(r1, r2, r12);
+  if (!Number.isFinite(maxStressIndex)) {
+    throw new RangeError('Non-finite Max-Stress failure index computed');
+  }
   const maxStressReserveFactor = maxStressIndex > 1e-12 ? 1 / maxStressIndex : Number.POSITIVE_INFINITY;
 
   // Tsai-Hill criterion (using sign-appropriate X, Y)
@@ -265,6 +293,9 @@ function evaluateFailureAtStress(
   const S = mat.s12MPa;
   const tsaiHillIndex =
     (s1 * s1) / (X * X) - (s1 * s2) / (X * X) + (s2 * s2) / (Y * Y) + (t12 * t12) / (S * S);
+  if (!Number.isFinite(tsaiHillIndex)) {
+    throw new RangeError('Non-finite Tsai-Hill failure index computed');
+  }
   const tsaiHillReserveFactor =
     tsaiHillIndex > 1e-12 ? 1 / Math.sqrt(tsaiHillIndex) : Number.POSITIVE_INFINITY;
 
@@ -275,20 +306,28 @@ function evaluateFailureAtStress(
   const F11 = 1 / (mat.xtMPa * mat.xcMPa);
   const F22 = 1 / (mat.ytMPa * mat.ycMPa);
   const F66 = 1 / (mat.s12MPa * mat.s12MPa);
-  const f12Star = mat.tsaiWuInteractionStar ?? -0.5;
   const F12 = f12Star * Math.sqrt(F11 * F22);
 
   const quadA = F11 * s1 * s1 + F22 * s2 * s2 + F66 * t12 * t12 + 2 * F12 * s1 * s2;
   const linB = F1 * s1 + F2 * s2;
   const tsaiWuIndex = quadA + linB;
+  if (!Number.isFinite(quadA) || !Number.isFinite(linB) || !Number.isFinite(tsaiWuIndex)) {
+    throw new RangeError('Non-finite Tsai-Wu failure index computed');
+  }
 
   let tsaiWuReserveFactor = Number.POSITIVE_INFINITY;
   if (quadA > 1e-15) {
     // Solve quadA * R^2 + linB * R - 1 = 0 for positive root R
     const disc = linB * linB + 4 * quadA;
+    if (!Number.isFinite(disc)) {
+      throw new RangeError('Non-finite Tsai-Wu discriminant computed');
+    }
     tsaiWuReserveFactor = (-linB + Math.sqrt(Math.max(0, disc))) / (2 * quadA);
   } else if (linB > 1e-15) {
     tsaiWuReserveFactor = 1 / linB;
+  }
+  if (Number.isNaN(tsaiWuReserveFactor)) {
+    throw new RangeError('Non-finite Tsai-Wu reserve factor computed');
   }
 
   return {
@@ -310,12 +349,27 @@ export function analyzeCompositeLaminateClt(
   load: LaminateLoadSpec,
 ): LaminateCltResult {
   if (!plies || plies.length === 0) {
-    throw new Error('plies must contain at least one laminate ply');
+    throw new RangeError('plies must contain at least one laminate ply');
+  }
+  if (!load || !Array.isArray(load.nNPerMM) || load.nNPerMM.length !== 3) {
+    throw new RangeError('load.nNPerMM must be a 3-element numeric tuple [Nx, Ny, Nxy]');
+  }
+  assertFinite(load.nNPerMM[0], 'load.nNPerMM[0]');
+  assertFinite(load.nNPerMM[1], 'load.nNPerMM[1]');
+  assertFinite(load.nNPerMM[2], 'load.nNPerMM[2]');
+  if (load.mNMMPerMM !== undefined) {
+    if (!Array.isArray(load.mNMMPerMM) || load.mNMMPerMM.length !== 3) {
+      throw new RangeError('load.mNMMPerMM must be a 3-element numeric tuple [Mx, My, Mxy]');
+    }
+    assertFinite(load.mNMMPerMM[0], 'load.mNMMPerMM[0]');
+    assertFinite(load.mNMMPerMM[1], 'load.mNMMPerMM[1]');
+    assertFinite(load.mNMMPerMM[2], 'load.mNMMPerMM[2]');
   }
 
   let totalThicknessMM = 0;
   for (const ply of plies) {
     assertPositive(ply.thicknessMM, 'ply.thicknessMM');
+    assertFinite(ply.angleDeg, 'ply.angleDeg');
     totalThicknessMM += ply.thicknessMM;
   }
 

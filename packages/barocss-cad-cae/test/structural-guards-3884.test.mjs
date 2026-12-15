@@ -6,6 +6,14 @@ import {
   analyzeSteelWebCripplingAisc,
   analyzeVortexSheddingViv,
 } from '../src/index.ts';
+import {
+  analyzeCompositeLaminateClt,
+  analyzePlateGirderShear,
+  computeLaminaReducedQ,
+  computePlateGirderCv2,
+  computePlateGirderKv,
+  computeTransformedQbar,
+} from '../src/structural.ts';
 
 const NON_FINITE = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
 
@@ -149,4 +157,171 @@ test('analyzeCopvFilamentWinding rejects non-finite inputs across all 9 numeric 
   const ok = analyzeCopvFilamentWinding(base);
   assert.ok(Number.isFinite(ok.totalWallThicknessMm) && ok.totalWallThicknessMm > 0);
   assert.ok(Number.isFinite(ok.overallPerformanceFactorKm) && ok.overallPerformanceFactorKm > 0);
+});
+
+test('composite-laminate-clt rejects non-finite nu12, angleDeg, loads, and unstable Tsai-Wu F12* instead of fail-open safe (#4127)', () => {
+  const mat = {
+    e1MPa: 140000,
+    e2MPa: 10000,
+    g12MPa: 5000,
+    nu12: 0.3,
+    xtMPa: 1500,
+    xcMPa: 1200,
+    ytMPa: 50,
+    ycMPa: 200,
+    s12MPa: 70,
+  };
+
+  // Non-finite nu12 and thermodynamic instability 1 - nu12*nu21 <= 0
+  for (const badNu of [...NON_FINITE, 5.0, -5.0]) {
+    assert.throws(
+      () => computeLaminaReducedQ({ ...mat, nu12: badNu }),
+      RangeError,
+      `expected RangeError for nu12=${String(badNu)}`,
+    );
+  }
+
+  // Non-finite ply orientation angleDeg
+  for (const badAngle of NON_FINITE) {
+    assert.throws(
+      () => computeTransformedQbar(mat, badAngle),
+      RangeError,
+      `expected RangeError for angleDeg=${String(badAngle)}`,
+    );
+    assert.throws(
+      () => analyzeCompositeLaminateClt([{ material: mat, angleDeg: badAngle, thicknessMM: 0.25 }], { nNPerMM: [100, 0, 0] }),
+      RangeError,
+    );
+  }
+
+  // Non-finite in-plane N or moment M load vectors must NEVER produce firstPlyFailureSafe: true
+  for (const bad of NON_FINITE) {
+    assert.throws(
+      () => analyzeCompositeLaminateClt([{ material: mat, angleDeg: 0, thicknessMM: 0.25 }], { nNPerMM: [bad, 0, 0] }),
+      RangeError,
+      `expected RangeError for nNPerMM[0]=${String(bad)}`,
+    );
+    assert.throws(
+      () => analyzeCompositeLaminateClt(
+        [{ material: mat, angleDeg: 0, thicknessMM: 0.25 }],
+        { nNPerMM: [0, 0, 0], mNMMPerMM: [0, bad, 0] },
+      ),
+      RangeError,
+      `expected RangeError for mNMMPerMM[1]=${String(bad)}`,
+    );
+  }
+
+  // Non-finite or open-envelope Tsai-Wu interaction |F12*| >= 1 must throw (even under extreme or zero load)
+  for (const badF12 of [...NON_FINITE, -1.5, -1, 1, 1.5]) {
+    assert.throws(
+      () => analyzeCompositeLaminateClt(
+        [{ material: { ...mat, tsaiWuInteractionStar: badF12 }, angleDeg: 0, thicknessMM: 0.25 }],
+        { nNPerMM: [10000, 0, 0] },
+      ),
+      RangeError,
+      `expected RangeError for tsaiWuInteractionStar=${String(badF12)}`,
+    );
+  }
+
+  // Valid quasi-isotropic [0/45/-45/90]s laminate remains intact and finite
+  const plies = [0, 45, -45, 90, 90, -45, 45, 0].map(angleDeg => ({ material: mat, angleDeg, thicknessMM: 0.125 }));
+  const safeRes = analyzeCompositeLaminateClt(plies, { nNPerMM: [50, 0, 0] });
+  assert.equal(safeRes.isSymmetric, true);
+  assert.equal(safeRes.isBalanced, true);
+  assert.equal(safeRes.firstPlyFailureSafe, true);
+  assert.ok(Number.isFinite(safeRes.minTsaiWuReserveFactor) && safeRes.minTsaiWuReserveFactor > 1);
+
+  const failRes = analyzeCompositeLaminateClt(plies, { nNPerMM: [2000, 0, 0] });
+  assert.equal(failRes.firstPlyFailureSafe, false);
+  assert.ok(Number.isFinite(failRes.minTsaiWuReserveFactor) && failRes.minTsaiWuReserveFactor < 1);
+});
+
+test('steel-plate-girder-shear rejects NaN and invalid geometry/material/load parameters instead of fail-open passesAllChecks (#4128)', () => {
+  // computePlateGirderKv: +Infinity -> 5.34 (unstiffened), NaN / -Infinity / <= 0 -> throws RangeError
+  assert.equal(computePlateGirderKv(Number.POSITIVE_INFINITY), 5.34);
+  assert.equal(computePlateGirderKv(3.5), 5.34);
+  assert.ok(Math.abs(computePlateGirderKv(1.0) - 9.34) < 1e-12);
+  for (const badAspect of [Number.NaN, Number.NEGATIVE_INFINITY, 0, -1.5]) {
+    assert.throws(
+      () => computePlateGirderKv(badAspect),
+      RangeError,
+      `expected RangeError for computePlateGirderKv(${String(badAspect)})`,
+    );
+  }
+
+  // computePlateGirderCv2 rejects NaN / non-positive parameters
+  for (const bad of [...NON_FINITE, 0, -10]) {
+    assert.throws(() => computePlateGirderCv2(bad, 5.34, 345, 200000), RangeError);
+    assert.throws(() => computePlateGirderCv2(100, bad, 345, 200000), RangeError);
+    assert.throws(() => computePlateGirderCv2(100, 5.34, bad, 200000), RangeError);
+    assert.throws(() => computePlateGirderCv2(100, 5.34, 345, bad), RangeError);
+  }
+
+  const base = {
+    webDepthMm: 1200,
+    webThicknessMm: 10,
+    stiffenerSpacingMm: 1800,
+    compFlangeWidthMm: 300,
+    compFlangeThicknessMm: 20,
+    tensFlangeWidthMm: 300,
+    tensFlangeThicknessMm: 20,
+    yieldStressMpa: 345,
+    elasticModulusMpa: 200000,
+    phiShear: 0.9,
+    appliedShearVuKn: 900,
+    providedStiffenerInertiaMm4: 5e6,
+  };
+
+  // All strictly-positive finite fields must reject NaN, ±Infinity, 0, and negative values
+  for (const key of [
+    'webDepthMm',
+    'webThicknessMm',
+    'compFlangeWidthMm',
+    'compFlangeThicknessMm',
+    'tensFlangeWidthMm',
+    'tensFlangeThicknessMm',
+    'yieldStressMpa',
+    'elasticModulusMpa',
+    'phiShear',
+  ]) {
+    for (const bad of [...NON_FINITE, 0, -10]) {
+      assert.throws(
+        () => analyzePlateGirderShear({ ...base, [key]: bad }),
+        RangeError,
+        `expected RangeError for plate girder ${key}=${String(bad)}`,
+      );
+    }
+  }
+
+  // stiffenerSpacingMm permits +Infinity (unstiffened) but rejects NaN, -Infinity, <= 0
+  for (const badSpacing of [Number.NaN, Number.NEGATIVE_INFINITY, 0, -500]) {
+    assert.throws(
+      () => analyzePlateGirderShear({ ...base, stiffenerSpacingMm: badSpacing }),
+      RangeError,
+      `expected RangeError for stiffenerSpacingMm=${String(badSpacing)}`,
+    );
+  }
+  const unstiffened = analyzePlateGirderShear({ ...base, stiffenerSpacingMm: Number.POSITIVE_INFINITY, appliedShearVuKn: 500 });
+  assert.equal(unstiffened.plateBucklingCoeffKv, 5.34);
+  assert.equal(unstiffened.tensionFieldEligible, false);
+  assert.equal(unstiffened.requiredStiffenerInertiaIstMinMm4, 0);
+  assert.ok(Number.isFinite(unstiffened.designShearPhiVnKn) && unstiffened.designShearPhiVnKn > 0);
+
+  // appliedShearVuKn and providedStiffenerInertiaMm4 must reject NaN, ±Infinity, and negative values (never fail-open!)
+  for (const key of ['appliedShearVuKn', 'providedStiffenerInertiaMm4']) {
+    for (const bad of [...NON_FINITE, -1]) {
+      assert.throws(
+        () => analyzePlateGirderShear({ ...base, [key]: bad }),
+        RangeError,
+        `expected RangeError for plate girder ${key}=${String(bad)}`,
+      );
+    }
+  }
+
+  // Valid stiffened baseline succeeds cleanly
+  const ok = analyzePlateGirderShear(base);
+  assert.equal(ok.tensionFieldEligible, true);
+  assert.ok(Number.isFinite(ok.designShearPhiVnKn) && ok.designShearPhiVnKn > 0);
+  assert.ok(Number.isFinite(ok.shearUtilization) && ok.shearUtilization > 0);
+  assert.equal(ok.passesAllChecks, true);
 });
