@@ -51,12 +51,19 @@ export function buildSheetBridgeLance(input: SheetBridgeLanceInput): SheetBridge
   } = input;
 
   const T = targetSheet.thickness;
-  if (!(T > 0)) fail('PARAMETER', 'sheet thickness must be positive');
-  if (!(W >= 1.5)) fail('PARAMETER', 'bridge lance width must be at least 1.5 mm');
-  if (!(H > T + 0.2)) {
-    fail('PARAMETER', `bridge lance height (${H} mm) must exceed sheet thickness + 0.2 mm (minimum ${(T + 0.2).toFixed(1)} mm) for a through tunnel`);
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'bridge lance center must be finite [u, v] coordinates');
   }
-  if (!(legAngleDeg >= 30 && legAngleDeg <= 85)) {
+  if (direction !== 'up' && direction !== 'down') {
+    fail('PARAMETER', `bridge lance direction must be up or down (got "${String(direction)}")`);
+  }
+  if (!Number.isFinite(L) || !(L > 0)) fail('PARAMETER', 'bridge lance length must be finite and positive');
+  if (!Number.isFinite(W) || !(W >= 1.5)) fail('PARAMETER', 'bridge lance width must be a finite number at least 1.5 mm');
+  if (!Number.isFinite(H) || !(H > T + 0.2)) {
+    fail('PARAMETER', `bridge lance height (${H} mm) must be finite and exceed sheet thickness + 0.2 mm (minimum ${(T + 0.2).toFixed(1)} mm) for a through tunnel`);
+  }
+  if (!Number.isFinite(legAngleDeg) || !(legAngleDeg >= 30 && legAngleDeg <= 85)) {
     fail('PARAMETER', 'bridge lance leg angle must be between 30° and 85°');
   }
   const theta = (legAngleDeg * Math.PI) / 180;
@@ -71,8 +78,8 @@ export function buildSheetBridgeLance(input: SheetBridgeLanceInput): SheetBridge
   }
   const slit = Math.max(0.25, Math.min(0.8, T * 0.25));
   const totalWidth = W + 2 * slit;
-  if (count > 1 && !(spacing >= totalWidth + 0.8)) {
-    fail('PARAMETER', `bridge lance spacing (${spacing} mm) must be at least ${(totalWidth + 0.8).toFixed(1)} mm so cutouts do not overlap`);
+  if (count > 1 && (!Number.isFinite(spacing) || !(spacing >= totalWidth + 0.8))) {
+    fail('PARAMETER', `bridge lance spacing (${spacing} mm) must be finite and at least ${(totalWidth + 0.8).toFixed(1)} mm so cutouts do not overlap`);
   }
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'bridge lance angle must be finite');
 
@@ -109,7 +116,7 @@ export function buildSheetBridgeLance(input: SheetBridgeLanceInput): SheetBridge
   // Validate every bridge footprint lies cleanly inside the selected sheet skin face.
   const outerSamples: XY[] = [];
   for (let idx = 0; idx < count; idx++) {
-    const shiftY = (idx - (count - 1) / 2) * spacing;
+    const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
     const c2: XY = [centerWork[0] + ly[0] * shiftY, centerWork[1] + ly[1] * shiftY];
     const ptsLocal: XY[] = [
       [-halfL, -cutHalfW], [halfL, -cutHalfW], [halfL, cutHalfW], [-halfL, cutHalfW],
@@ -189,7 +196,7 @@ export function buildSheetBridgeLance(input: SheetBridgeLanceInput): SheetBridge
   const rightKerfOut = unit(add(scale(x3, -T), scale(z3, k)));
 
   for (let idx = 0; idx < count; idx++) {
-    const shiftY = (idx - (count - 1) / 2) * spacing;
+    const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
     const c2: XY = [centerWork[0] + ly[0] * shiftY, centerWork[1] + ly[1] * shiftY];
     const pt = (lu: number, lv: number, lz: number): string => {
       const pWork: XY = [c2[0] + lx[0] * lu + ly[0] * lv, c2[1] + lx[1] * lu + ly[1] * lv];

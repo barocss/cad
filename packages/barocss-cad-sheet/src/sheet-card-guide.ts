@@ -54,19 +54,28 @@ export function buildSheetCardGuideTools(
 ): SheetCardGuideBuildResult {
   const { center, style, length, slotWidth, railHeight, railWidth, leadIn, angleDeg, sheetThickness } = params;
 
-  if (!(length >= 10)) fail('PARAMETER', 'sheet-card-guide length must be at least 10 mm');
-  if (!(slotWidth >= 0.8)) fail('PARAMETER', 'sheet-card-guide slotWidth must be at least 0.8 mm');
-  if (!(railWidth >= 1.0)) fail('PARAMETER', 'sheet-card-guide railWidth must be at least 1.0 mm');
-  if (!(leadIn >= 0)) fail('PARAMETER', 'sheet-card-guide leadIn must be non-negative');
+  if (style !== 'lanced' && style !== 'embossed') {
+    fail('PARAMETER', `sheet-card-guide style must be lanced or embossed (got "${String(style)}")`);
+  }
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'sheet-card-guide center must be finite [u, v] coordinates');
+  }
+  if (!Number.isFinite(sheetThickness) || !(sheetThickness > 0)) {
+    fail('PARAMETER', 'sheet-card-guide sheetThickness must be finite and positive');
+  }
+  if (!Number.isFinite(length) || !(length >= 10)) fail('PARAMETER', 'sheet-card-guide length must be a finite number at least 10 mm');
+  if (!Number.isFinite(slotWidth) || !(slotWidth >= 0.8)) fail('PARAMETER', 'sheet-card-guide slotWidth must be a finite number at least 0.8 mm');
+  if (!Number.isFinite(railWidth) || !(railWidth >= 1.0)) fail('PARAMETER', 'sheet-card-guide railWidth must be a finite number at least 1.0 mm');
+  if (!Number.isFinite(leadIn) || !(leadIn >= 0)) fail('PARAMETER', 'sheet-card-guide leadIn must be a finite non-negative number');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-card-guide angle must be a finite number');
 
   const t = Math.max(0.3, sheetThickness);
   if (style === 'lanced') {
-    if (!(railHeight >= t + 0.8)) {
-      fail('PARAMETER', `sheet-card-guide railHeight (${railHeight} mm) must exceed sheet thickness + 0.8 mm (${(t + 0.8).toFixed(1)} mm) in lanced style`);
+    if (!Number.isFinite(railHeight) || !(railHeight >= t + 0.8)) {
+      fail('PARAMETER', `sheet-card-guide railHeight (${railHeight} mm) must be finite and exceed sheet thickness + 0.8 mm (${(t + 0.8).toFixed(1)} mm) in lanced style`);
     }
-  } else if (!(railHeight >= 1.0)) {
-    fail('PARAMETER', 'sheet-card-guide railHeight must be at least 1.0 mm');
+  } else if (!Number.isFinite(railHeight) || !(railHeight >= 1.0)) {
+    fail('PARAMETER', 'sheet-card-guide railHeight must be a finite number at least 1.0 mm');
   }
 
   const halfL = length / 2;

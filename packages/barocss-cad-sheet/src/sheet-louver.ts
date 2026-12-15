@@ -50,19 +50,25 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
   } = input;
 
   const T = targetSheet.thickness;
-  if (!(T > 0)) fail('PARAMETER', 'sheet thickness must be positive');
-  if (!(L > 2 * T + 0.5)) {
-    fail('PARAMETER', `louver length (${L} mm) must exceed 2 × sheet thickness + 0.5 mm (minimum ${(2 * T + 0.5).toFixed(1)} mm)`);
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'louver center must be finite [u, v] coordinates');
   }
-  if (!(W >= 1)) fail('PARAMETER', 'louver width must be at least 1 mm');
-  if (!(H > T + 0.1)) {
-    fail('PARAMETER', `louver height (${H} mm) must exceed sheet thickness + 0.1 mm (minimum ${(T + 0.1).toFixed(1)} mm) for an open mouth`);
+  if (direction !== 'up' && direction !== 'down') {
+    fail('PARAMETER', `louver direction must be up or down (got "${String(direction)}")`);
+  }
+  if (!Number.isFinite(L) || !(L > 2 * T + 0.5)) {
+    fail('PARAMETER', `louver length (${L} mm) must be finite and exceed 2 × sheet thickness + 0.5 mm (minimum ${(2 * T + 0.5).toFixed(1)} mm)`);
+  }
+  if (!Number.isFinite(W) || !(W >= 1)) fail('PARAMETER', 'louver width must be a finite number at least 1 mm');
+  if (!Number.isFinite(H) || !(H > T + 0.1)) {
+    fail('PARAMETER', `louver height (${H} mm) must be finite and exceed sheet thickness + 0.1 mm (minimum ${(T + 0.1).toFixed(1)} mm) for an open mouth`);
   }
   if (!Number.isInteger(count) || count < 1 || count > 12) {
     fail('PARAMETER', 'louver count must be an integer between 1 and 12');
   }
-  if (count > 1 && !(spacing >= W + 0.5)) {
-    fail('PARAMETER', `louver spacing (${spacing} mm) must be at least width + 0.5 mm (${(W + 0.5).toFixed(1)} mm) so hoods do not overlap`);
+  if (count > 1 && (!Number.isFinite(spacing) || !(spacing >= W + 0.5))) {
+    fail('PARAMETER', `louver spacing (${spacing} mm) must be finite and at least width + 0.5 mm (${(W + 0.5).toFixed(1)} mm) so hoods do not overlap`);
   }
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'louver angle must be finite');
 
@@ -102,7 +108,7 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
   const outerSamples: XY[] = [];
   const innerSamples: XY[] = [];
   for (let idx = 0; idx < count; idx++) {
-    const shiftY = (idx - (count - 1) / 2) * spacing;
+    const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
     const c2: XY = [centerWork[0] + ly[0] * shiftY, centerWork[1] + ly[1] * shiftY];
     const ptsLocal: XY[] = [
       [-halfL, -halfW], [halfL, -halfW], [halfL, halfW], [-halfL, halfW],
@@ -182,7 +188,7 @@ export function buildSheetLouver(input: SheetLouverInput): SheetLouverResult {
   const ceilingOutNormal = scale(roofOutNormal, -1);
 
   for (let idx = 0; idx < count; idx++) {
-    const shiftY = (idx - (count - 1) / 2) * spacing;
+    const shiftY = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
     const c2: XY = [centerWork[0] + ly[0] * shiftY, centerWork[1] + ly[1] * shiftY];
     const pt = (lu: number, lv: number, lz: number): string => {
       const pWork: XY = [c2[0] + lx[0] * lu + ly[0] * lv, c2[1] + lx[1] * lu + ly[1] * lv];

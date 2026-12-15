@@ -110,7 +110,7 @@ export function computeFrameSpliceBoltCenters(
 
   const hl = length / 2;
   const hw = width / 2;
-  const maxU = seamSpan / 2 + (boltsPerSide - 1) * boltPitch;
+  const maxU = seamSpan / 2 + (boltsPerSide > 1 ? (boltsPerSide - 1) * boltPitch : 0);
   if (maxU + r + minEdge > hl) {
     fail('PARAMETER', `frame-splice bolt array exceeds plate length (${length} mm); reduce boltsPerSide, seamSpan, or boltPitch`);
   }
@@ -132,7 +132,7 @@ export function computeFrameSpliceBoltCenters(
   const centers: XY[] = [];
   for (let side = -1; side <= 1; side += 2) {
     for (let col = 0; col < boltsPerSide; col++) {
-      const u = side * (seamSpan / 2 + col * boltPitch);
+      const u = side * (seamSpan / 2 + (col > 0 ? col * boltPitch : 0));
       for (const v of vCoords) {
         centers.push([u, v]);
       }

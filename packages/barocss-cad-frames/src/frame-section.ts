@@ -56,8 +56,8 @@ function roundedRect(hx: number, hy: number, r: number, prefix: string): LoopBui
   return b;
 }
 
-function positive(x: number, what: string): void { if (!(x > 0)) refuse(`${what} must be positive (${x})`); }
-function nonNegative(x: number, what: string): void { if (!(x >= 0)) refuse(`${what} must be 0 or more (${x})`); }
+function positive(x: number, what: string): void { if (!Number.isFinite(x) || !(x > 0)) refuse(`${what} must be positive (${x})`); }
+function nonNegative(x: number, what: string): void { if (!Number.isFinite(x) || !(x >= 0)) refuse(`${what} must be 0 or more (${x})`); }
 
 /**
  * A rectangular tube `width` (x) × `height` (y), wall t, outer corners `outerRadius` ro (0: sharp) and the bore's
@@ -276,6 +276,7 @@ function tslot(s: Extract<FrameSectionSpec, { kind: 'tslot' }>): FrameSection {
 
 /** A section kind built from its numbers; refused `[SECTION_DIMENSIONS]` where they do not make one. */
 export function frameSection(spec: FrameSectionSpec): FrameSection {
+  if (!spec || typeof spec !== 'object') return refuse('section spec must be an object');
   switch (spec.kind) {
     case 'rect-tube': return rectTube(spec);
     case 'round-tube': return roundTube(spec);
@@ -283,6 +284,7 @@ export function frameSection(spec: FrameSectionSpec): FrameSection {
     case 'channel': return channel(spec);
     case 'i-beam': return flanged(spec);
     case 'tslot': return tslot(spec);
+    default: return refuse(`unsupported section kind (${String((spec as { kind?: unknown }).kind)})`);
   }
 }
 

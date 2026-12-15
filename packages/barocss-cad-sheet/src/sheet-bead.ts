@@ -75,9 +75,12 @@ function buildBeadProfile(params: {
   readonly fail: (code: 'PARAMETER' | 'GEOMETRY', msg: string) => never;
 }): BeadProfileSpec {
   const { width, depth, thickness: T, draftDeg, filletRadius: rf, embossSign, fail } = params;
-  if (!(width > 0 && depth > 0)) fail('PARAMETER', 'bead width and depth must be positive');
-  if (!(draftDeg >= 0 && draftDeg < 75)) fail('PARAMETER', 'bead draftAngle must be in [0, 75)');
-  if (!(rf >= 0)) fail('PARAMETER', 'bead filletRadius must be non-negative');
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (!Number.isFinite(width) || !Number.isFinite(depth) || !(width > 0 && depth > 0)) {
+    fail('PARAMETER', 'bead width and depth must be finite and positive');
+  }
+  if (!Number.isFinite(draftDeg) || !(draftDeg >= 0 && draftDeg < 75)) fail('PARAMETER', 'bead draftAngle must be finite and in [0, 75)');
+  if (!Number.isFinite(rf) || !(rf >= 0)) fail('PARAMETER', 'bead filletRadius must be finite and non-negative');
 
   const w = width / 2;
   const alpha = (draftDeg * Math.PI) / 180;
@@ -426,7 +429,14 @@ export interface SheetBeadInput {
 
 export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; readonly sheet: SheetReport } {
   const { id, targetBrep, targetSheet, faceName, width, depth, draftDeg, filletRadius, endCondition, direction, fail } = input;
+  if (direction !== 'up' && direction !== 'down') {
+    fail('PARAMETER', `bead direction must be up or down (got "${String(direction)}")`);
+  }
+  if (endCondition !== 'rounded' && endCondition !== 'lance' && endCondition !== 'flat') {
+    fail('PARAMETER', `bead endCondition must be rounded, lance, or flat (got "${String(endCondition)}")`);
+  }
   const T = targetSheet.thickness;
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
   const { face: fTop, opposite: fBot, frame: fTopFrame } = resolveSheetSkinPair(targetBrep, faceName, T, fail);
 
   // If sketch had its own 3D plane, project all path points/centers onto fTopFrame 2D!

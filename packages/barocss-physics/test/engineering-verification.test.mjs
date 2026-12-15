@@ -401,3 +401,78 @@ test('simulateDropSettle supports real @barocss/cad B-Rep solids and CadSurfaceP
     hasCode('INVALID_CONFIG'),
   );
 });
+
+test('#3969 checkMotionClearance handles prototype-key part IDs, non-object poses, and malicious mesh face ranges safely', () => {
+  // 1. Prototype-key part IDs ('toString', 'constructor', 'valueOf') must NOT collide with Object.prototype when poses={}
+  const protoResult = checkMotionClearance({
+    parts: [
+      { id: 'toString', geometry: { kind: 'sphere', radiusMM: 10 }, initialPose: { positionMM: [0, 0, 0] } },
+      { id: 'constructor', geometry: { kind: 'sphere', radiusMM: 10 }, initialPose: { positionMM: [50, 0, 0] } },
+      { id: 'valueOf', geometry: { kind: 'sphere', radiusMM: 10 }, initialPose: { positionMM: [120, 0, 0] } },
+    ],
+    steps: [{ t: 0, poses: {} }],
+  });
+  assert.equal(protoResult.collides, false, 'prototype-key parts must preserve initialPose instead of teleporting to origin');
+  near(protoResult.minClearanceMM, 30, 1e-6);
+
+  // 2. Non-object step.poses or non-object per-part pose must throw PhysicsError('INVALID_CONFIG')
+  for (const badPoses of [null, [], 'bad', 42]) {
+    assert.throws(
+      () => checkMotionClearance({
+        parts: [
+          { id: 'a', geometry: { kind: 'sphere', radiusMM: 5 } },
+          { id: 'b', geometry: { kind: 'sphere', radiusMM: 5 }, initialPose: { positionMM: [30, 0, 0] } },
+        ],
+        steps: [{ t: 0, poses: badPoses }],
+      }),
+      hasCode('INVALID_CONFIG'),
+    );
+  }
+  for (const badPose of [null, [], 'bad', 42, () => ({})]) {
+    assert.throws(
+      () => checkMotionClearance({
+        parts: [
+          { id: 'a', geometry: { kind: 'sphere', radiusMM: 5 } },
+          { id: 'b', geometry: { kind: 'sphere', radiusMM: 5 }, initialPose: { positionMM: [30, 0, 0] } },
+        ],
+        steps: [{ t: 0, poses: { a: badPose } }],
+      }),
+      hasCode('INVALID_CONFIG'),
+    );
+  }
+
+  // 3. Malicious negative / non-finite / fractional face ranges must reject immediately (zero DoS)
+  const triPositions = [0, 0, 0, 10, 0, 0, 0, 10, 0];
+  const triIndices = [0, 1, 2];
+  for (const badFace of [
+    { faceId: 'f0', indexOffset: -1e9, indexCount: 1e9 },
+    { faceId: 'f0', indexOffset: 0, indexCount: -3 },
+    { faceId: 'f0', indexOffset: Number.NaN, indexCount: 3 },
+    { faceId: 'f0', indexOffset: 0, indexCount: Infinity },
+    { faceId: 'f0', indexOffset: 1.5, indexCount: 3 },
+  ]) {
+    assert.throws(
+      () => checkMotionClearance({
+        parts: [
+          { id: 'm', geometry: { kind: 'mesh', positionsMM: triPositions, indices: triIndices, faces: [badFace] } },
+          { id: 's', geometry: { kind: 'sphere', radiusMM: 2 }, initialPose: { positionMM: [50, 0, 0] } },
+        ],
+        steps: [{ t: 0, poses: {} }],
+      }),
+      hasCode('INVALID_CONFIG'),
+    );
+  }
+
+  // 4. Oversized valid finite non-negative integer indexCount clamps in O(triCount)
+  const t0 = performance.now();
+  const clampedRes = checkMotionClearance({
+    parts: [
+      { id: 'm', geometry: { kind: 'mesh', positionsMM: triPositions, indices: triIndices, faces: [{ faceId: 'top', indexOffset: 0, indexCount: 1_000_000_000 }] } },
+      { id: 's', geometry: { kind: 'sphere', radiusMM: 2 }, initialPose: { positionMM: [50, 0, 0] } },
+    ],
+    steps: [{ t: 0, poses: {} }],
+  });
+  assert.ok(performance.now() - t0 < 200, 'oversized face range must clamp in O(triCount)');
+  assert.equal(clampedRes.collides, false);
+  assert.equal(clampedRes.minClearanceFaces?.[0], 'top');
+});

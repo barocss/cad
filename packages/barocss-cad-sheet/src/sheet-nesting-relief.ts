@@ -146,18 +146,48 @@ function polylineLength(pts: readonly XY2D[]): number {
  * from sheet thickness `thicknessMM` and inside bend radius `bendRadiusMM`.
  */
 export function recommendedCornerReliefSize(thicknessMM: number, bendRadiusMM: number): number {
+  if (!Number.isFinite(thicknessMM) || !Number.isFinite(bendRadiusMM)) {
+    throw new RangeError('thicknessMM and bendRadiusMM must be finite numbers');
+  }
   const t = Math.max(0.1, thicknessMM);
   const r = Math.max(0, bendRadiusMM);
   return Math.max(t, 0.5 * (r + t));
 }
 
+const VALID_CORNER_RELIEF_STYLES: ReadonlySet<CornerReliefStyle> = new Set<CornerReliefStyle>([
+  'round',
+  'square',
+  'obround',
+  'tear',
+  'v-notch',
+]);
+
 /**
  * Generates a 2D sheet-metal corner relief cutout polyline around a bend intersection vertex.
  */
 export function generateCornerRelief(spec: CornerReliefSpec): CornerReliefGeometry {
+  if (!VALID_CORNER_RELIEF_STYLES.has(spec.style)) {
+    throw new RangeError(`Unsupported corner relief style: ${String(spec.style)}`);
+  }
+  if (
+    !Array.isArray(spec.corner) || !Number.isFinite(spec.corner[0]) || !Number.isFinite(spec.corner[1])
+    || !Array.isArray(spec.dirIn) || !Number.isFinite(spec.dirIn[0]) || !Number.isFinite(spec.dirIn[1])
+    || !Array.isArray(spec.dirOut) || !Number.isFinite(spec.dirOut[0]) || !Number.isFinite(spec.dirOut[1])
+  ) {
+    throw new RangeError('corner, dirIn, and dirOut must be finite 2D vectors');
+  }
+  if (spec.sizeMM !== undefined && !Number.isFinite(spec.sizeMM)) {
+    throw new RangeError(`sizeMM must be finite (got ${spec.sizeMM})`);
+  }
+  if (spec.depthMM !== undefined && !Number.isFinite(spec.depthMM)) {
+    throw new RangeError(`depthMM must be finite (got ${spec.depthMM})`);
+  }
+  if (spec.arcSegments !== undefined && !Number.isFinite(spec.arcSegments)) {
+    throw new RangeError(`arcSegments must be finite (got ${spec.arcSegments})`);
+  }
   const size = Math.max(0.1, spec.sizeMM ?? recommendedCornerReliefSize(spec.thicknessMM, spec.bendRadiusMM));
   const depth = Math.max(size, spec.depthMM ?? size * 1.6);
-  const segs = Math.max(4, Math.floor(spec.arcSegments ?? 12));
+  const segs = Math.max(4, Math.min(256, Math.floor(spec.arcSegments ?? 12)));
 
   // Edge unit vectors pointing AWAY from the corner along the two flanges.
   const uIn = norm2([-spec.dirIn[0], -spec.dirIn[1]]);
@@ -447,11 +477,29 @@ export function nestSheetParts2D(
 ): NestResult2D {
   const sheetW = sheet.widthMM;
   const sheetH = sheet.heightMM;
+  if (!Number.isFinite(sheetW) || !(sheetW > 0) || !Number.isFinite(sheetH) || !(sheetH > 0)) {
+    throw new RangeError(`sheet widthMM and heightMM must be finite and positive (got ${sheetW} × ${sheetH})`);
+  }
+  if (sheet.marginMM !== undefined && !Number.isFinite(sheet.marginMM)) {
+    throw new RangeError(`sheet marginMM must be finite (got ${sheet.marginMM})`);
+  }
+  if (sheet.partGapMM !== undefined && !Number.isFinite(sheet.partGapMM)) {
+    throw new RangeError(`sheet partGapMM must be finite (got ${sheet.partGapMM})`);
+  }
+  if (sheet.kerfMM !== undefined && !Number.isFinite(sheet.kerfMM)) {
+    throw new RangeError(`sheet kerfMM must be finite (got ${sheet.kerfMM})`);
+  }
+  if (sheet.maxSheets !== undefined && (!Number.isFinite(sheet.maxSheets) || sheet.maxSheets < 1)) {
+    throw new RangeError(`sheet maxSheets must be finite and >= 1 (got ${sheet.maxSheets})`);
+  }
+  if (sheet.gridStepMM !== undefined && (!Number.isFinite(sheet.gridStepMM) || sheet.gridStepMM <= 0)) {
+    throw new RangeError(`sheet gridStepMM must be finite and > 0 (got ${sheet.gridStepMM})`);
+  }
   const margin = Math.max(0, sheet.marginMM ?? 5);
   const gap = Math.max(0, sheet.partGapMM ?? 3);
   const kerf = Math.max(0, sheet.kerfMM ?? 0.2);
   const clearance = gap + kerf;
-  const maxSheets = Math.max(1, Math.floor(sheet.maxSheets ?? 16));
+  const maxSheets = Math.max(1, Math.min(256, Math.floor(sheet.maxSheets ?? 16)));
   const usableMinX = margin, usableMinY = margin;
   const usableMaxX = sheetW - margin, usableMaxY = sheetH - margin;
   const usableW = Math.max(0, usableMaxX - usableMinX);
@@ -469,7 +517,13 @@ export function nestSheetParts2D(
 
   const instances: WorkInstance[] = [];
   for (const p of parts) {
-    const qty = Math.max(0, Math.floor(p.quantity ?? 1));
+    if (p.quantity !== undefined && (!Number.isFinite(p.quantity) || p.quantity < 0)) {
+      throw new RangeError(`part '${p.id}' quantity must be finite and >= 0 (got ${p.quantity})`);
+    }
+    if (!Array.isArray(p.outer) || p.outer.length < 3 || p.outer.some(pt => !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))) {
+      throw new RangeError(`part '${p.id}' outer polygon must have at least 3 finite vertices`);
+    }
+    const qty = Math.max(0, Math.min(10000, Math.floor(p.quantity ?? 1)));
     const holes = p.holes ?? [];
     const outerArea = Math.abs(polygonSignedArea(p.outer));
     const holesArea = holes.reduce((s, h) => s + Math.abs(polygonSignedArea(h)), 0);
@@ -691,6 +745,12 @@ export function lookupMaterialKFactor(
   if (!(Number.isFinite(bendAngleDeg) && bendAngleDeg > 0 && bendAngleDeg < 180)) {
     throw new Error(`bendAngleDeg must lie in (0, 180) (got ${bendAngleDeg})`);
   }
+  if (typeof material !== 'string' || !Object.hasOwn(MATERIAL_K_CURVES, material)) {
+    throw new Error(`Unsupported sheet material grade: ${String(material)}`);
+  }
+  if (typeof process !== 'string' || !Object.hasOwn(PROCESS_K_OFFSET, process)) {
+    throw new Error(`Unsupported bend process kind: ${String(process)}`);
+  }
   const curve = MATERIAL_K_CURVES[material];
   const rOverT = bendRadiusMM / thicknessMM;
   let k = curve[curve.length - 1][1];
@@ -779,6 +839,28 @@ export function simulateBendSequence(
   order: readonly string[],
   tooling: PressBrakeToolingSpec,
 ): BendSequenceSimulationResult {
+  if (!Number.isFinite(enclosure.baseWidthMM) || !(enclosure.baseWidthMM > 0) || !Number.isFinite(enclosure.baseDepthMM) || !(enclosure.baseDepthMM > 0)) {
+    throw new RangeError('enclosure baseWidthMM and baseDepthMM must be finite and positive');
+  }
+  if (
+    !Number.isFinite(tooling.punchHeightMM) || !(tooling.punchHeightMM > 0)
+    || !Number.isFinite(tooling.punchBodyWidthMM) || !(tooling.punchBodyWidthMM >= 0)
+    || !Number.isFinite(tooling.gooseneckReliefMM) || !(tooling.gooseneckReliefMM >= 0)
+    || !Number.isFinite(tooling.dieOpeningMM) || !(tooling.dieOpeningMM > 0)
+  ) {
+    throw new RangeError('press-brake tooling dimensions must be finite and valid');
+  }
+  for (const fl of enclosure.flanges) {
+    if (fl.side !== 'front' && fl.side !== 'back' && fl.side !== 'left' && fl.side !== 'right') {
+      throw new RangeError(`flange '${fl.id}' side must be front, back, left, or right (got "${String(fl.side)}")`);
+    }
+    if (!Number.isFinite(fl.heightMM) || !(fl.heightMM >= 0)) {
+      throw new RangeError(`flange '${fl.id}' heightMM must be finite and non-negative`);
+    }
+    if (fl.returnLipMM !== undefined && (!Number.isFinite(fl.returnLipMM) || !(fl.returnLipMM >= 0))) {
+      throw new RangeError(`flange '${fl.id}' returnLipMM must be finite and non-negative`);
+    }
+  }
   const flangeById = new Map(enclosure.flanges.map(f => [f.id, f]));
   const evalOrder = (seq: readonly string[]): {
     readonly collisionFree: boolean;

@@ -197,6 +197,7 @@ export interface StandardSectionLookupHit {
  * e.g. `'IPE120'`, `'HEA160'`, `'SHS 50x50x4'`, `'RHS 80x40x4'`, `'CHS 48.3x3.2'`, `'W8x18'`, `'HSS4x2x1/4'`).
  */
 export function lookupStandardSection(code: string): StandardSectionLookupHit | null {
+  if (typeof code !== 'string') return null;
   const norm = code.trim().replace(/\s+/g, ' ').toUpperCase();
   if (!norm) return null;
   for (const table of ALL_STANDARD_TABLES) {
@@ -219,6 +220,11 @@ export function lookupStandardSection(code: string): StandardSectionLookupHit | 
 
 /** Lists all available standard EN/ISO/AISC profile codes, optionally filtered by catalog ID. */
 export function listStandardSectionCodes(catalog?: StandardSectionCatalogId): readonly string[] {
-  const tables = catalog ? [STANDARD_SECTION_TABLES[catalog]] : ALL_STANDARD_TABLES;
-  return tables.flatMap(t => t.rows.map(r => r.size));
+  if (catalog !== undefined) {
+    if (typeof catalog !== 'string' || !Object.hasOwn(STANDARD_SECTION_TABLES, catalog)) {
+      return [];
+    }
+    return STANDARD_SECTION_TABLES[catalog].rows.map(r => r.size);
+  }
+  return ALL_STANDARD_TABLES.flatMap(t => t.rows.map(r => r.size));
 }
