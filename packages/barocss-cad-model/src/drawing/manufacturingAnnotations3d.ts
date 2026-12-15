@@ -364,12 +364,19 @@ export function resolveManufacturingCallouts(
   let resolvedCount = 0;
   let unresolvedCount = 0;
 
+  const isVec3 = (v: unknown): v is Vec3 =>
+    Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
+
   for (const callout of setup.callouts ?? []) {
+    if (!callout || typeof callout !== 'object' || !callout.anchor || typeof callout.anchor !== 'object') continue;
     const text = formatManufacturingCalloutLabel(callout);
     const anchor = callout.anchor;
-    const hit = anchor.kind === 'edge'
-      ? resolveEdgeAnchor(bodies, brepByKey, anchor.topoKey, anchor.bodyKey)
-      : resolveFaceOrHoleAnchor(bodies, brepByKey, anchor.topoKey, anchor.bodyKey);
+    const topoKeyValid = typeof anchor.topoKey === 'string' && anchor.topoKey.trim().length > 0;
+    const hit = !topoKeyValid
+      ? null
+      : anchor.kind === 'edge'
+        ? resolveEdgeAnchor(bodies, brepByKey, anchor.topoKey, anchor.bodyKey)
+        : resolveFaceOrHoleAnchor(bodies, brepByKey, anchor.topoKey, anchor.bodyKey);
 
     if (!hit) {
       unresolvedCount++;
@@ -393,7 +400,7 @@ export function resolveManufacturingCallouts(
     }
 
     resolvedCount++;
-    const offset: Vec3 = anchor.offsetMM && anchor.offsetMM.every(Number.isFinite)
+    const offset: Vec3 = isVec3(anchor.offsetMM)
       ? [anchor.offsetMM[0], anchor.offsetMM[1], anchor.offsetMM[2]]
       : scale(hit.anchorNormal, leaderLen);
     const leaderPointMM = add(hit.anchorPointMM, offset);
