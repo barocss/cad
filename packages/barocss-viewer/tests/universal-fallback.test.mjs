@@ -725,3 +725,99 @@ test('CpuSoftwareRenderer: deterministic Z-buffer, section clip, selection/opaci
   assert.equal(pixels.length, 160 * 120 * 4);
   cpuViewer.dispose();
 });
+
+test('CpuSoftwareRenderer & SVG fallback: open sheet surfaces render and raycast-pick from BOTH front and back views (double-sided parity)', async t => {
+  const mod = await loadViewerWithWebGpuFailure(t);
+
+  const renderer = mod.createCpuSoftwareRenderer({
+    width: 120,
+    height: 120,
+    background: [0, 0, 0],
+    displayMode: 'shaded',
+  });
+
+  // Single open-sheet quad on z = 0 with +Z outward normal (CCW from +Z)
+  const openSheet = {
+    id: 'open-sheet',
+    positions: new Float32Array([
+      -1, -1, 0,
+      1, -1, 0,
+      1, 1, 0,
+      -1, 1, 0,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    faceOfVertex: new Uint32Array([7, 7, 7, 7]),
+    color: [0.2, 0.85, 0.5],
+    unlit: true,
+    doubleSided: true,
+  };
+
+  renderer.setMeshes([openSheet]);
+
+  const centerIdx = (60 * 120 + 60) * 4;
+  for (const projection of ['perspective', 'orthographic']) {
+    for (const [label, eye] of [['front (+Z)', [0, 0, 6]], ['back (-Z, 180deg rotated)', [0, 0, -6]]]) {
+      renderer.setCamera({
+        projection,
+        eye,
+        target: [0, 0, 0],
+        up: [0, 1, 0],
+        fovY: 45,
+        orthoHeight: 4,
+        near: 0.1,
+        far: 50,
+      });
+
+      const buf = renderer.renderToBuffer();
+      assert.ok(buf.triangleCount >= 2, `${projection} ${label}: open sheet must rasterize`);
+      assert.ok(buf.rgba[centerIdx + 1] > 180, `${projection} ${label}: center pixel must show open sheet`);
+
+      const faceHit = renderer.pickFace(60, 60);
+      assert.equal(faceHit?.bodyId, 'open-sheet', `${projection} ${label}: pickFace must hit open sheet`);
+      assert.equal(faceHit?.faceIndex, 7, `${projection} ${label}: pickFace must return faceIndex 7`);
+      assert.ok(Math.abs(faceHit.point[2]) < 1e-4, `${projection} ${label}: hit point must lie on z=0`);
+
+      const ptHit = renderer.pickSurfacePoint(60, 60);
+      assert.equal(ptHit?.bodyId, 'open-sheet', `${projection} ${label}: pickSurfacePoint must hit open sheet`);
+      assert.equal(ptHit?.faceIndex, 7);
+    }
+  }
+
+  // Explicit single-sided mesh (doubleSided: false) culls back faces consistently across rasterization and pickFace
+  renderer.setMeshes([{ ...openSheet, id: 'single-sided', doubleSided: false }]);
+  renderer.setCamera({ projection: 'perspective', eye: [0, 0, 6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.1, far: 50 });
+  assert.equal(renderer.pickFace(60, 60)?.bodyId, 'single-sided');
+  renderer.setCamera({ projection: 'perspective', eye: [0, 0, -6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.1, far: 50 });
+  const culledBuf = renderer.renderToBuffer();
+  assert.equal(culledBuf.triangleCount, 0, 'single-sided mesh back face must be culled');
+  assert.equal(renderer.pickFace(60, 60), null, 'single-sided mesh back face must not be picked');
+  renderer.dispose();
+
+  // SVG fallback (renderDisplayMeshesSvg sets doubleSided: true) must also render open sheet from back view (-Z)
+  const openSheetDisplayMesh = {
+    version: 0,
+    sourceFrame: 'right-handed-z-up',
+    sourceUnit: 'mm',
+    revision: 1,
+    bodies: [
+      {
+        bodyId: 'sheet-0',
+        positions: new Float32Array([-100, -100, 0, 100, -100, 0, 100, 100, 0, -100, 100, 0]),
+        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+  };
+  const svgFront = mod.renderDisplayMeshesSvg(openSheetDisplayMesh, {
+    width: 120,
+    height: 120,
+    camera: { eye: [0, 0, 6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.1, far: 50 },
+  });
+  const svgBack = mod.renderDisplayMeshesSvg(openSheetDisplayMesh, {
+    width: 120,
+    height: 120,
+    camera: { eye: [0, 0, -6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.1, far: 50 },
+  });
+  assert.match(svgFront, /<polygon /, 'SVG fallback must render open sheet from front (+Z)');
+  assert.match(svgBack, /<polygon /, 'SVG fallback must render open sheet from back (-Z)');
+});

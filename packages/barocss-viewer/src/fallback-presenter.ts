@@ -963,7 +963,7 @@ function projectMeshTriangles(
           || !Number.isFinite(pb.sx) || !Number.isFinite(pb.sy) || !Number.isFinite(pb.ndcZ)
           || !Number.isFinite(pc.sx) || !Number.isFinite(pc.sy) || !Number.isFinite(pc.ndcZ)) continue;
 
-        if (cullBackfaces) {
+        if (cullBackfaces && !mesh.doubleSided) {
           // Screen space has Y-down; outward CCW 3D triangles project to negative 2D signed area.
           const signedArea2 = (pb.sx - pa.sx) * (pc.sy - pa.sy) - (pb.sy - pa.sy) * (pc.sx - pa.sx);
           if (signedArea2 >= 0) continue;

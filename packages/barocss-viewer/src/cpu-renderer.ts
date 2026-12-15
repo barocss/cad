@@ -600,6 +600,7 @@ function intersectRayTriangle(
   a: ReadVec3,
   b: ReadVec3,
   c: ReadVec3,
+  cullBackfaces = false,
 ): number | null {
   const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
   const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
@@ -607,7 +608,7 @@ function intersectRayTriangle(
   const py = dir[2] * e2x - dir[0] * e2z;
   const pz = dir[0] * e2y - dir[1] * e2x;
   const det = e1x * px + e1y * py + e1z * pz;
-  if (Math.abs(det) < 1e-10) return null;
+  if (cullBackfaces ? det < 1e-10 : Math.abs(det) < 1e-10) return null;
   const invDet = 1 / det;
   const tx = orig[0] - a[0], ty = orig[1] - a[1], tz = orig[2] - a[2];
   const u = (tx * px + ty * py + tz * pz) * invDet;
@@ -1260,6 +1261,7 @@ export class CpuSoftwareRenderer {
       if (item.ghost && !options.includeGhost) continue;
       const { positions, indices, model, mesh } = item;
       const faceOf = mesh.faceOfVertex;
+      const cullBackfaces = mesh.doubleSided === false;
 
       for (let i = 0; i + 2 < indices.length; i += 3) {
         const i0 = indices[i];
@@ -1270,7 +1272,7 @@ export class CpuSoftwareRenderer {
         const wa = transformPoint(model, positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2]);
         const wb = transformPoint(model, positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2]);
         const wc = transformPoint(model, positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2]);
-        const t = intersectRayTriangle(origin, dir, wa, wb, wc);
+        const t = intersectRayTriangle(origin, dir, wa, wb, wc, cullBackfaces);
         if (t === null || (best !== null && t >= best.distance)) continue;
 
         const hitPt: Vec3 = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
