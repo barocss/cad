@@ -28,6 +28,11 @@ import {
   type ExportBreakViewOptions,
   type ExportFormat,
 } from './export.ts';
+import {
+  DEFAULT_VARIANT_FILENAME_TEMPLATE,
+  exportVariants,
+  parseVariantExportFormats,
+} from './exportVariants.ts';
 import { installCadSkillAndMcp, parseInitClients, type InitScope } from './init.ts';
 import { serveStructuredMcp } from './mcp.ts';
 import {
@@ -54,6 +59,10 @@ Usage:
                      [--view front|top|right|left|back|bottom|iso] [--four-views] [--sheet-size A4|A3|ANSI-B|...] [--orientation landscape|portrait] [--no-hidden-lines]
                      [--break-start <mm> --break-end <mm> [--break-gap <mm>] [--break-orientation vertical|horizontal] [--break-style zigzag|curved|straight] [--break-view <id>]] [--break <json>]
       Export evaluated part/assembly/drawing (with optional curved-edge ISO Break View) to a deterministic artifact.
+
+  barocss-cad export-variants <file.bcad> --out-dir <dir> [--format step|stl|3mf|dxf|pdf|glb|svg] [--formats <csv>] [--rows <csv>] [--filter <text>]
+                              [--template '{design}_{configName}_{rowId}.{ext}'] [--design <name>] [--fail-fast] [--no-verify] [--verify-mode refuse|warn]
+      Batch-export all or filtered configuration rows across formats and emit deterministic manifest.json & variants.csv reports.
 
   barocss-cad export-snapshot <file.bcad> [--out <path>]
       Emit deterministic typed JSON geometry snapshot per body (volume, area, bbox, topology, hashes, refusals).
@@ -1111,6 +1120,78 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       ...(applied.bodyCount !== undefined ? { bodyCount: applied.bodyCount } : {}),
     });
     return 0;
+  }
+
+  if (sub === 'export-variants') {
+    const valueFlags = new Set([
+      '--out-dir',
+      '-o',
+      '--format',
+      '--formats',
+      '--rows',
+      '--filter',
+      '--template',
+      '--design',
+      '--verify-mode',
+      '--quality',
+    ]);
+    const file = firstPositional(rest, valueFlags);
+    const outDir = getFlagValue(rest, ['--out-dir', '-o']);
+    const formatFlags = getFlagValues(rest, ['--format', '--formats']);
+    const rowFlags = getFlagValues(rest, ['--rows']);
+    const filter = getFlagValue(rest, ['--filter']);
+    const template = getFlagValue(rest, ['--template']) ?? DEFAULT_VARIANT_FILENAME_TEMPLATE;
+    const design = getFlagValue(rest, ['--design']);
+    const verifyModeRaw = getFlagValue(rest, ['--verify-mode']);
+    const qualityRaw = getFlagValue(rest, ['--quality']);
+    const failFast = rest.includes('--fail-fast');
+    const noVerify = rest.includes('--no-verify');
+
+    if (!file || !outDir) {
+      writeErr('Usage: barocss-cad export-variants <file.bcad> --out-dir <dir> [--format step|stl|3mf|dxf|pdf] [--formats <csv>] [--rows <csv>] [--filter <text>] [--template <tpl>]');
+      return 2;
+    }
+    if (verifyModeRaw !== undefined && verifyModeRaw !== 'refuse' && verifyModeRaw !== 'warn') {
+      writeOut({ ok: false, refusal: { code: 'VALUE', message: `--verify-mode must be "refuse" or "warn" (got "${verifyModeRaw}").` } });
+      return 1;
+    }
+    let quality: number | undefined;
+    if (qualityRaw !== undefined) {
+      quality = Number(qualityRaw);
+      if (!Number.isInteger(quality) || quality < 1 || quality > 64) {
+        writeOut({ ok: false, refusal: { code: 'VALUE', message: `--quality must be an integer in [1, 64] (got "${qualityRaw}").` } });
+        return 1;
+      }
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    try {
+      const formats = parseVariantExportFormats(formatFlags.length > 0 ? formatFlags : undefined);
+      const rowIds = rowFlags
+        .flatMap(entry => entry.split(','))
+        .map(s => s.trim())
+        .filter(Boolean);
+      const manifest = await exportVariants(loaded.doc, {
+        outDir,
+        formats,
+        ...(rowIds.length > 0 ? { rowIds } : {}),
+        ...(filter ? { filter } : {}),
+        template,
+        ...(design ? { design } : {}),
+        failFast,
+        ...(noVerify ? { verify: false } : {}),
+        ...(verifyModeRaw ? { verifyMode: verifyModeRaw } : {}),
+        ...(quality !== undefined ? { quality } : {}),
+      });
+      writeOut({ ok: manifest.allPassed, ...manifest });
+      return manifest.allPassed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'EXPORT_VARIANTS_FAILED') });
+      return 1;
+    }
   }
 
   if (sub === 'export-command-script') {

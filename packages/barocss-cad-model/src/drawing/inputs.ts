@@ -87,7 +87,7 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
       source,
       threads: threadsOf(doc.nodes, fastenerSizesOf(doc)),
       tableContent: (tb, context) => tableContent(tb, {
-        doc: tb.from === 'fits' ? sourceDoc : doc,
+        doc: tb.from === 'fits' || tb.from === 'family' ? sourceDoc : doc,
         ...(bom ? { bom } : {}),
         ...(context ? { drawing: { ...context, wholeSettings: readDrawing(sourceDoc.drawing) } } : {}),
       }),

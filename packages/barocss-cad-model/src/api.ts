@@ -90,3 +90,22 @@ export {
   type PcbFitValidityStatus,
   type PcbTargetResolution,
 } from './io/pcbRevision';
+export {
+  VARIANT_MANIFEST_SCHEMA,
+  DEFAULT_VARIANT_FILENAME_TEMPLATE,
+  VARIANT_EXPORT_FORMATS,
+  selectVariantRows,
+  sanitizeVariantToken,
+  formatVariantFilename,
+  evaluateVariantRow,
+  formatVariantsCsv,
+  type VariantExportFormat,
+  type VariantBboxSummary,
+  type VariantFailedFeature,
+  type VariantArtifactEntry,
+  type VariantReportEntry,
+  type VariantBatchManifest,
+  type SelectVariantRowsOptions,
+  type VariantFilenameVars,
+  type EvaluatedVariantRow,
+} from './api/batchVariants';

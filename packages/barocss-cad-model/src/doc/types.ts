@@ -336,6 +336,8 @@ export interface PartInstance {
   /** Optional parameter-driven formulas for instance placement (`position[i]`, `rotation[i]`). */
   expressions?: Record<string, string>;
   looks?: Record<string, InstanceLook>;
+  /** Immutable active configuration rowId selected for this assembly occurrence (survives renames, #3872). */
+  configurationRowId?: string;
   /** Active configuration ID selected for this assembly occurrence (#3445). */
   configuration?: string;
   /** Resolved or explicit BOM part number for this assembly occurrence (#3445). */

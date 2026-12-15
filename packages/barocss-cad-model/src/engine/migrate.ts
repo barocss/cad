@@ -31,7 +31,7 @@ import { profileReliefAndWeldBeadDocumentProblem, rectangularPatternDocumentProb
 import { prefixDoc } from '../doc/graph';
 import { NODE_EXTRA_FIELDS, frameSegmentEnds, type ModelFrameSegment, type StudioDoc } from '../doc/types';
 import { isPluginNodeKind } from '../doc/pluginNodeResolve';
-import { withIds } from '../doc/ids';
+import { withConfigurationRowIdsOnDoc, withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
@@ -252,7 +252,9 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (exprProblem) return { error: exprProblem };
   const sketchExprProblem = sketchExpressionsDocumentProblem(o, parameters);
   if (sketchExprProblem) return { error: sketchExprProblem };
-  const doc: StudioDoc = withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters });
+  const doc: StudioDoc = withConfigurationRowIdsOnDoc(
+    withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters }),
+  );
   const upgradedDoc = upgradeLegacyShellCorners(doc, notes);
   try {
     assertRouteBundleDocument(upgradedDoc);

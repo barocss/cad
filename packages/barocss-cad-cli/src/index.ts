@@ -52,6 +52,19 @@ export {
   type ExportVerificationSummary,
   type ExportVerifyMode,
 } from './export.ts';
+export {
+  DEFAULT_VARIANT_FILENAME_TEMPLATE,
+  VARIANT_EXPORT_FORMATS,
+  VARIANT_MANIFEST_SCHEMA,
+  exportVariants,
+  parseVariantExportFormats,
+  type ExportVariantsOptions,
+  type VariantArtifactEntry,
+  type VariantBatchManifest,
+  type VariantExportFormat,
+  type VariantFailedFeature,
+  type VariantReportEntry,
+} from './exportVariants.ts';
 export { encodeBodiesGlb } from './glb.ts';
 export {
   HEADLESS_RENDER_CAPABILITY,

@@ -3,7 +3,7 @@
 // feature that made it lives: deleting, moving or inserting other features renames nothing. A document built
 // by appending numbers its features as they come (node i is `n<i>`), so its names read as they always did; a
 // node without an id (an older file, a hand-built document) is given one by `withIds`.
-import type { ModelNode, StudioDoc } from './types';
+import type { ConfigurationDesignTable, ConfigurationRow, ModelNode, StudioDoc } from './types';
 
 /** A node's feature id (its `id`; one without reads as its index, `n<i>`). */
 export const featureId = (nodes: readonly ModelNode[], index: number): string => nodes[index]?.id ?? `n${index}`;
@@ -117,3 +117,108 @@ export function bodyNodeOf(nodes: readonly ModelNode[], key: string): { node: nu
 }
 /** A difference an assembly cut made (engine/assemblyCut.ts): it stands for the body it cuts. */
 export const isAssemblyCut = (n: ModelNode | undefined): n is Extract<ModelNode, { kind: 'difference' }> => n?.kind === 'difference' && n.made?.command === 'assembly-cut';
+
+// Persistent, never-reused configuration row IDs (#3872): every configuration row carries an immutable `rowId`
+// (`cfg_<k>`) handed out monotonically from `ConfigurationDesignTable.nextRowId` and never recycled after deletion
+// (`retiredRowIds`). Drawing views, family tables, and assembly occurrence bindings reference `rowId` so renaming
+// a configuration row never breaks downstream links.
+const CFG_ROW_ID_RE = /^cfg_([1-9]\d*)$/;
+
+/** Extracts the numeric serial of a canonical configuration `rowId` (`cfg_<k>`), or `0` for custom IDs. */
+export function configurationRowSerialOf(rowId: string | undefined): number {
+  const m = CFG_ROW_ID_RE.exec(rowId ?? '');
+  return m ? Number(m[1]) : 0;
+}
+
+/** Next monotonic configuration row serial past every existing and retired `rowId` in the table. */
+export function nextConfigurationRowSerial(table: Pick<ConfigurationDesignTable, 'rows' | 'nextRowId' | 'retiredRowIds'>): number {
+  let next = Number.isInteger(table.nextRowId) && (table.nextRowId ?? 0) >= 1 ? table.nextRowId! : 1;
+  for (const row of table.rows) {
+    next = Math.max(next, configurationRowSerialOf(row.rowId) + 1);
+  }
+  if (table.retiredRowIds) {
+    for (const rid of table.retiredRowIds) {
+      next = Math.max(next, configurationRowSerialOf(rid) + 1);
+    }
+  }
+  return next;
+}
+
+/** Allocates one fresh, never-reused immutable `rowId` (`cfg_<k>`) and its successor `nextRowId`. */
+export function allocateConfigurationRowId(
+  table: Pick<ConfigurationDesignTable, 'rows' | 'nextRowId' | 'retiredRowIds'>,
+): { readonly rowId: string; readonly nextRowId: number } {
+  const used = new Set<string>();
+  for (const r of table.rows) if (r.rowId) used.add(r.rowId);
+  if (table.retiredRowIds) for (const rid of table.retiredRowIds) used.add(rid);
+  let seq = nextConfigurationRowSerial(table);
+  while (used.has(`cfg_${seq}`)) seq++;
+  return { rowId: `cfg_${seq}`, nextRowId: seq + 1 };
+}
+
+/**
+ * Deterministically assigns immutable `rowId` values (`cfg_<k>`) to any rows lacking one, while advancing
+ * `nextRowId` past all existing and retired IDs. Returns the identical table object when already normalized.
+ */
+export function withConfigurationRowIds(table: ConfigurationDesignTable): ConfigurationDesignTable {
+  let missing = false;
+  for (const row of table.rows) {
+    if (typeof row.rowId !== 'string' || !row.rowId.trim()) {
+      missing = true;
+      break;
+    }
+  }
+  const next0 = nextConfigurationRowSerial(table);
+  if (!missing) {
+    return table.nextRowId === next0 ? table : { ...table, nextRowId: next0 };
+  }
+  const used = new Set<string>();
+  for (const r of table.rows) if (typeof r.rowId === 'string' && r.rowId.trim()) used.add(r.rowId.trim());
+  if (table.retiredRowIds) for (const rid of table.retiredRowIds) if (typeof rid === 'string' && rid.trim()) used.add(rid.trim());
+  let seq = next0;
+  const rows: ConfigurationRow[] = table.rows.map((row) => {
+    if (typeof row.rowId === 'string' && row.rowId.trim()) return row;
+    while (used.has(`cfg_${seq}`)) seq++;
+    const rowId = `cfg_${seq++}`;
+    used.add(rowId);
+    return { ...row, rowId };
+  });
+  const finalNext = Math.max(seq, nextConfigurationRowSerial({ rows, nextRowId: seq, retiredRowIds: table.retiredRowIds }));
+  return { ...table, nextRowId: finalNext, rows };
+}
+
+/**
+ * Applies `withConfigurationRowIds` across `doc.designTable` and recursively across `doc.instances[].doc`.
+ * Returns the identical document reference when nothing changed.
+ */
+export function withConfigurationRowIdsOnDoc<T extends Pick<StudioDoc, 'designTable' | 'instances'>>(doc: T): T {
+  let changed = false;
+  let nextDesignTable = doc.designTable;
+  if (doc.designTable) {
+    const normalized = withConfigurationRowIds(doc.designTable);
+    if (normalized !== doc.designTable) {
+      nextDesignTable = normalized;
+      changed = true;
+    }
+  }
+  let nextInstances = doc.instances;
+  if (doc.instances && doc.instances.length > 0) {
+    let instChanged = false;
+    const mapped = doc.instances.map((inst) => {
+      const nextChild = withConfigurationRowIdsOnDoc(inst.doc);
+      if (nextChild === inst.doc) return inst;
+      instChanged = true;
+      return { ...inst, doc: nextChild };
+    });
+    if (instChanged) {
+      nextInstances = mapped;
+      changed = true;
+    }
+  }
+  if (!changed) return doc;
+  return {
+    ...doc,
+    ...(nextDesignTable ? { designTable: nextDesignTable } : {}),
+    ...(nextInstances ? { instances: nextInstances } : {}),
+  };
+}
