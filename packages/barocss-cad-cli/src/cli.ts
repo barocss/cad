@@ -878,12 +878,25 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       const dryRun = subRest.includes('--dry-run');
       const approvalHash = getFlagValue(subRest, ['--approval-hash']);
       const archiveHash = getFlagValue(subRest, ['--archive-hash']);
+      const hasAnyApproval = approvalHash !== undefined || archiveHash !== undefined;
+      if (hasAnyApproval && (!approvalHash?.trim() || !archiveHash?.trim())) {
+        writeOut({
+          schema: 'barocss-cad-wasm-plugin-install',
+          version: 1,
+          ok: false,
+          refusal: {
+            code: 'VALUE',
+            message: 'plugin install requires BOTH non-empty --approval-hash and --archive-hash to approve a plugin.',
+          },
+        });
+        return 1;
+      }
       try {
         const loaded = loadWasmPluginArchiveFromPath(target);
         const store = new WasmPluginApprovalStore();
         const res = await store.install(loaded.archiveBytes, {
           dryRun,
-          ...(approvalHash && archiveHash ? { approve: { approvalHash, archiveHash } } : {}),
+          ...(hasAnyApproval ? { approve: { approvalHash: approvalHash!.trim(), archiveHash: archiveHash!.trim() } } : {}),
         });
         writeOut({
           schema: 'barocss-cad-wasm-plugin-install',

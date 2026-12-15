@@ -86,9 +86,18 @@ function asFiniteNumber(v: unknown, fallback?: number): number | null {
 
 const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function hasForbiddenKeys(obj: Readonly<Record<string, unknown>>): boolean {
+function hasForbiddenKeys(value: unknown, depth = 0): boolean {
+  if (depth > 32 || value === null || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (hasForbiddenKeys(item, depth + 1)) return true;
+    }
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
     if (FORBIDDEN_PROP_KEYS.has(key)) return true;
+    if (hasForbiddenKeys(obj[key], depth + 1)) return true;
   }
   return false;
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -426,6 +426,59 @@ test('sandboxed WASM plugin CLI (plugin check|test|inspect|install|run) and MCP 
     const tamperedRun = await callTool(7, 'plugin_run', { pluginId: 'cli.flange-wasm', entryId: 'build' });
     assert.equal(tamperedRun.isError, true);
     assert.equal((tamperedRun.structuredContent.refusal as { code: string }).code, 'hash_mismatch');
+
+    // 4. Symlink escape out of approvedDirs (`presets/leak.txt -> ../other-dir/secret.txt`) blocked with path_denied in both test harness & MCP
+    const symPluginDir = join(scratch, 'sym-probe');
+    mkdirSync(join(symPluginDir, 'presets'), { recursive: true });
+    mkdirSync(join(symPluginDir, 'other-dir'), { recursive: true });
+    writeFileSync(join(symPluginDir, 'other-dir', 'secret.txt'), 'TOP_SECRET', 'utf8');
+    symlinkSync(join(symPluginDir, 'other-dir', 'secret.txt'), join(symPluginDir, 'presets', 'leak.txt'));
+    const symWasm = buildCommandRunnerWasmModule({
+      exportName: 'probe',
+      commands: [{ command: 'read_file', args: { path: 'presets/leak.txt' } }],
+      swallowErrors: true,
+    });
+    const symManifest = {
+      schema: WASM_PLUGIN_MANIFEST_SCHEMA,
+      version: WASM_PLUGIN_MANIFEST_VERSION,
+      id: 'cli.sym-probe',
+      pluginVersion: '1.0.0',
+      name: 'Symlink Probe',
+      entry: 'plugin.wasm',
+      permissions: { commandGroups: ['file:read'], allowedDirs: ['presets'], net: false },
+      budget: { fuel: 20_000, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 },
+      entries: [
+        {
+          id: 'probe',
+          title: 'Probe Symlink',
+          exportName: 'probe',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      tests: [{ name: 'blocks symlink escape', entryId: 'probe', expectError: 'path_denied' }],
+    };
+    writeFileSync(join(symPluginDir, 'plugin.json'), JSON.stringify(symManifest, null, 2), 'utf8');
+    writeFileSync(join(symPluginDir, 'plugin.wasm'), symWasm);
+
+    const symTestRep = await testWasmPluginPackage(symPluginDir);
+    assert.equal(symTestRep.ok, true, `expected symlink escape test to pass with path_denied, got: ${JSON.stringify(symTestRep.cases)}`);
+    assert.equal(symTestRep.cases[0].actualError, 'path_denied');
+
+    const symInsp = await callTool(8, 'plugin_inspect', { path: 'sym-probe' });
+    assert.notEqual(symInsp.isError, true);
+    const symInstall = await callTool(9, 'plugin_install', {
+      path: 'sym-probe',
+      approvalHash: String(symInsp.structuredContent.approvalHash),
+      archiveHash: String(symInsp.structuredContent.archiveHash),
+    });
+    assert.notEqual(symInstall.isError, true);
+    const symRun = await callTool(10, 'plugin_run', { pluginId: 'cli.sym-probe', entryId: 'probe' });
+    assert.equal(symRun.isError, true);
+    assert.equal((symRun.structuredContent.refusal as { code: string }).code, 'path_denied');
+
+    // 5. Partial approval hash on CLI `plugin install` fails with exit 1 instead of silently falling back
+    assert.equal(await runCli(['plugin', 'install', pluginDir, '--approval-hash', approvalHash]), 1);
+
     dispatcher.dispose();
   } finally {
     rmSync(scratch, { recursive: true, force: true });

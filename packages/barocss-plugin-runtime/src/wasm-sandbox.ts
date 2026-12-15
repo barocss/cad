@@ -26,6 +26,7 @@ import {
   encodeU32,
   inspectWasmModuleStatic,
   instrumentWasmModule,
+  type WasmPluginErrorCode,
   type WasmStaticSummary,
 } from './wasm-bytecode.js';
 
@@ -570,6 +571,16 @@ export async function readBoundedWasmPluginZip(
       }
       data = new Uint8Array(rawSlice);
     } else if (method === 8) {
+      if (compSize === 0 && uncompSize > 0) {
+        throw new WasmPluginError('invalid_archive', `Corrupt deflated ZIP entry "${normName}" (zero compressed bytes)`);
+      }
+      if (uncompSize > 65_536 && compSize > 0 && uncompSize / compSize > 100) {
+        throw new WasmPluginError(
+          'budget_exceeded',
+          `Archive entry "${normName}" exceeds maximum decompression ratio (potential ZIP bomb)`,
+          { entry: normName, compSize, uncompSize, maxRatio: 100 },
+        );
+      }
       data = await inflateRawBounded(rawSlice, maxEntryBytes);
       if (data.byteLength !== uncompSize) {
         throw new WasmPluginError('invalid_archive', `Deflated ZIP entry "${normName}" length mismatch`);
@@ -1567,8 +1578,12 @@ export async function executeWasmPlugin(
 
         const result = request.runCommand(command, args);
         if (!result.ok) {
+          const errCode: WasmPluginErrorCode =
+            result.refusal?.code === 'PATH_DENIED' || result.refusal?.code === 'path_denied'
+              ? 'path_denied'
+              : 'transaction_poisoned';
           const err = new WasmPluginError(
-            'transaction_poisoned',
+            errCode,
             `Host command "${command}" refused: ${result.refusal?.message ?? 'command failed'}`,
             { command, refusal: result.refusal },
           );
@@ -1866,13 +1881,24 @@ export function buildCommandRunnerWasmModule(spec: CommandRunnerWasmModuleSpec):
  * - `'start-section'`: defines a WASM start section -> triggers `invalid_wasm`
  */
 export function buildAdversarialWasmModule(
-  kind: 'infinite-loop' | 'memory-grow' | 'stack-overflow' | 'wasi-import' | 'start-section',
-  options: { readonly exportName?: string; readonly growPages?: number; readonly initialPages?: number } = {},
+  kind: 'infinite-loop' | 'memory-grow' | 'stack-overflow' | 'wasi-import' | 'start-section' | 'huge-table',
+  options: { readonly exportName?: string; readonly growPages?: number; readonly initialPages?: number; readonly tableElements?: number } = {},
 ): Uint8Array {
   const exportName = options.exportName ?? 'run';
   const header = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
   const typeVoidToI32 = new Uint8Array([0x60, 0x00, 0x01, 0x7f]);
   const typeVoid = new Uint8Array([0x60, 0x00, 0x00]);
+
+  if (kind === 'huge-table') {
+    const tableSize = options.tableElements ?? 100_000_000;
+    const typeSec = encodeSection(1, concatBytes([encodeU32(1), typeVoidToI32]));
+    const funcSec = encodeSection(3, concatBytes([encodeU32(1), encodeU32(0)]));
+    const tableSec = encodeSection(4, concatBytes([encodeU32(1), new Uint8Array([0x70, 0x00]), encodeU32(tableSize)]));
+    const expSec = encodeSection(7, concatBytes([encodeU32(1), encodeName(exportName), new Uint8Array([0x00]), encodeU32(0)]));
+    const body = concatBytes([encodeU32(0), new Uint8Array([0x41, 0x00, 0x0b])]);
+    const codeSec = encodeSection(10, concatBytes([encodeU32(1), encodeU32(body.byteLength), body]));
+    return concatBytes([header, typeSec, funcSec, tableSec, expSec, codeSec]);
+  }
 
   if (kind === 'wasi-import') {
     const typeSec = encodeSection(1, concatBytes([encodeU32(2), new Uint8Array([0x60, 0x04, 0x7f, 0x7f, 0x7f, 0x7f, 0x01, 0x7f]), typeVoidToI32]));

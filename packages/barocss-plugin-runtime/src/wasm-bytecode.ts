@@ -12,6 +12,7 @@
  */
 
 export const WASM_PAGE_BYTES = 65_536;
+export const MAX_WASM_TABLE_ELEMENTS = 4096;
 
 export const ALLOWED_HOST_IMPORT_MODULE = 'barocss_host';
 export const INTERNAL_METER_IMPORT_MODULE = '__barocss_meter';
@@ -98,6 +99,7 @@ export interface WasmStaticSummary {
 export interface WasmStaticInspectionOptions {
   readonly maxMemoryPages: number;
   readonly maxModuleBytes?: number;
+  readonly maxTableElements?: number;
 }
 
 // ── Binary Reader & LEB128 Helpers ──
@@ -390,6 +392,38 @@ function parseMemorySection(payload: Uint8Array): Array<{ initial: number; max: 
   return memories;
 }
 
+function validateAndClampTableSection(
+  payload: Uint8Array,
+  maxTableElements: number,
+): Uint8Array {
+  const r = new WasmReader(payload);
+  const count = r.readU32();
+  if (count > 8) {
+    throw new WasmPluginError('budget_exceeded', `WASM table count (${count}) exceeds safety cap (8)`);
+  }
+  const out: Uint8Array[] = [encodeU32(count)];
+  for (let i = 0; i < count; i++) {
+    const refType = r.readByte();
+    if (refType !== 0x70 && refType !== 0x6f) {
+      throw new WasmPluginError('invalid_wasm', `Unsupported WASM table reference type 0x${refType.toString(16)}`);
+    }
+    const lim = readLimits(r);
+    if (lim.initial > maxTableElements) {
+      throw new WasmPluginError(
+        'memory_exceeded',
+        `WASM table initial size (${lim.initial}) exceeds safety cap (${maxTableElements} elements)`,
+        { tableIndex: i, initialElements: lim.initial, maxTableElements },
+      );
+    }
+    const cappedMax = lim.max === null ? maxTableElements : Math.min(lim.max, maxTableElements);
+    out.push(new Uint8Array([refType, 0x01]), encodeU32(lim.initial), encodeU32(cappedMax));
+  }
+  if (r.remaining() !== 0) {
+    throw new WasmPluginError('invalid_wasm', 'Trailing bytes in WebAssembly table section');
+  }
+  return concatBytes(out);
+}
+
 /**
  * Statically inspect and policy-check a raw `.wasm` binary WITHOUT compiling or executing it.
  */
@@ -418,12 +452,15 @@ export function inspectWasmModuleStatic(
   let memories: Array<{ initial: number; max: number | null }> = [];
   let hasStartSection = false;
 
+  const maxTableElements = options.maxTableElements ?? MAX_WASM_TABLE_ELEMENTS;
   for (const sec of sections) {
     if (sec.id === 2) {
       imports = parseImportSection(sec.payload);
     } else if (sec.id === 3) {
       const r = new WasmReader(sec.payload);
       definedFunctionCount = r.readU32();
+    } else if (sec.id === 4) {
+      validateAndClampTableSection(sec.payload, maxTableElements);
     } else if (sec.id === 5) {
       memories = parseMemorySection(sec.payload);
     } else if (sec.id === 7) {
@@ -861,7 +898,7 @@ function instrumentCodeSection(
  */
 export function instrumentWasmModule(
   wasmBytes: Uint8Array,
-  options: { readonly maxMemoryPages: number; readonly maxModuleBytes?: number },
+  options: { readonly maxMemoryPages: number; readonly maxModuleBytes?: number; readonly maxTableElements?: number },
 ): Uint8Array {
   // Always enforce static policy first.
   const summary = inspectWasmModuleStatic(wasmBytes, options);
@@ -933,7 +970,9 @@ export function instrumentWasmModule(
   if (funcSec) outSections.push(encodeSection(3, funcSec));
 
   const tableSec = byId.get(4);
-  if (tableSec) outSections.push(encodeSection(4, tableSec));
+  if (tableSec) {
+    outSections.push(encodeSection(4, validateAndClampTableSection(tableSec, options.maxTableElements ?? MAX_WASM_TABLE_ELEMENTS)));
+  }
 
   const memSec = byId.get(5);
   if (memSec) outSections.push(encodeSection(5, rewriteMemorySection(memSec, options.maxMemoryPages)));

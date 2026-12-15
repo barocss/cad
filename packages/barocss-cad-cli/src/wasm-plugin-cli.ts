@@ -281,6 +281,13 @@ export async function testWasmPluginPackage(targetPath: string): Promise<WasmPlu
         if (!real.startsWith(loaded.baseDir! + sep)) {
           throw new WasmPluginError('path_denied', `Allowed file "${relPath}" escapes plugin directory via symlink`);
         }
+        const resolvedRel = relative(loaded.baseDir!, real).replace(/\\/g, '/');
+        if (!isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)) {
+          throw new WasmPluginError(
+            'path_denied',
+            `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
+          );
+        }
         const st = statSync(real);
         if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
           throw new WasmPluginError('path_denied', `Allowed file "${relPath}" is not a readable regular file within limit`);

@@ -3441,12 +3441,29 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               if (!isRelativePathWithinAllowedDirs(relPath, approvedDirs)) {
                 throw new WasmPluginError('path_denied', `Path "${relPath}" is outside approved plugin allowedDirs`);
               }
-              const safeReadPath = scopePath(session, resolve(fileBaseDir, relPath));
-              const st = statSync(safeReadPath);
+              const baseReal = realpathSync(fileBaseDir);
+              const safeReadPath = scopePath(session, resolve(baseReal, relPath));
+              if (!existsSync(safeReadPath)) {
+                throw new WasmPluginError('path_denied', `Allowed file not found: ${relPath}`);
+              }
+              const realTarget = realpathSync(safeReadPath);
+              const resolvedRel = relative(baseReal, realTarget).replace(/\\/g, '/');
+              if (
+                resolvedRel === '' ||
+                resolvedRel.startsWith('..') ||
+                isAbsolute(resolvedRel) ||
+                !isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)
+              ) {
+                throw new WasmPluginError(
+                  'path_denied',
+                  `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
+                );
+              }
+              const st = statSync(realTarget);
               if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
                 throw new WasmPluginError('path_denied', `File "${relPath}" is not a readable regular file within size limit`);
               }
-              return readFileSync(safeReadPath, 'utf8');
+              return readFileSync(realTarget, 'utf8');
             }
           : undefined;
 

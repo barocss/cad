@@ -143,6 +143,13 @@ test('AC1: blocks net permissions, WASI/start sections, unauthorized file reads,
     (err: unknown) => err instanceof WasmPluginError && err.code === 'invalid_wasm',
   );
 
+  // 1e2. Oversized table section (e.g. 100M funcref DoS) rejected statically with memory_exceeded
+  const hugeTableZip = packWasmPluginArchive(makeManifest(), buildAdversarialWasmModule('huge-table'));
+  await assert.rejects(
+    () => inspectWasmPluginArchive(hugeTableZip),
+    (err: unknown) => err instanceof WasmPluginError && err.code === 'memory_exceeded',
+  );
+
   // 1f. Infinite loop terminated by deterministic fuel metering without hanging or mutating doc
   const loopZip = packWasmPluginArchive(
     makeManifest({ id: 'evil.loop', budget: { fuel: 500, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 } }),
