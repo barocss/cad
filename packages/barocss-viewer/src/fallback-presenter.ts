@@ -17,6 +17,7 @@ import type {
 } from '@barocss/gpu/viewer';
 import { validateMeshCamera, type MeshCamera } from '@barocss/gpu';
 import { prepareViewerDisplayMeshes, type ViewerDisplayMeshInputV0 } from './display-mesh.js';
+import { resolveOrthoHalfHeight } from './camera-projection.js';
 import { cameraForBounds, check } from './viewer-math.js';
 import { PALETTE } from './viewer-parse.js';
 
@@ -257,7 +258,7 @@ function createFallbackCameraState(): FallbackCameraState {
       const dz = this.position[2] - this.target[2];
       const dist = Math.max(1e-4, Math.hypot(dx, dy, dz));
       const fov = Math.max(1, Math.min(175, Number.isFinite(this.fovY) ? this.fovY : 45));
-      return Math.max(1e-4, dist * Math.tan((fov * Math.PI) / 360));
+      return Math.max(1e-4, resolveOrthoHalfHeight(fov, dist));
     },
     set halfHeight(value: number) {
       explicitHalfHeight = Number.isFinite(value) && value > 0 ? value : undefined;

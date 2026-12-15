@@ -12,6 +12,8 @@ const built = await build({
 export { computeOrbitCamera, computePanCamera, computeZoomCamera } from './packages/barocss-viewer/src/viewer-camera.ts';
 export { attachViewerKeyboardControls } from './packages/barocss-viewer/src/viewer-controls.ts';
 export { projectNativePointToScreen } from './packages/barocss-viewer/src/viewer-native-measurement.ts';
+export { pickViewerSurface, pickViewerGeometry } from './packages/barocss-viewer/src/viewer-picking.ts';
+export { projectWorldPointToScreen } from './packages/barocss-viewer/src/review-plugin.ts';
 export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
 `,
     resolveDir: root.pathname,
@@ -43,7 +45,17 @@ try {
   await rm(temp, { recursive: true });
 }
 
-const { computeOrbitCamera, computePanCamera, computeZoomCamera, attachViewerKeyboardControls, projectNativePointToScreen, prepareViewerReviewCandidate } = api;
+const {
+  computeOrbitCamera,
+  computePanCamera,
+  computeZoomCamera,
+  attachViewerKeyboardControls,
+  projectNativePointToScreen,
+  pickViewerSurface,
+  pickViewerGeometry,
+  projectWorldPointToScreen,
+  prepareViewerReviewCandidate,
+} = api;
 
 const BASE_CAMERA = {
   eye: [0, 0, 10],
@@ -235,4 +247,146 @@ test('#3963 projectNativePointToScreen rejects zero-sized backing canvas instead
       `expected RangeError for backing canvas ${w}x${h}`,
     );
   }
+});
+
+test('#4042 computeZoomCamera expands far clipping plane past distance when zooming out beyond 10000', () => {
+  // Large-scene camera at distance = 5000 zoomed out by factor = 0.25 -> distance = 20000
+  const largeCam = { ...BASE_CAMERA, eye: [0, 0, 5000], target: [0, 0, 0], near: 5, far: 10000 };
+  const z20k = computeZoomCamera(largeCam, 0.25);
+  const d20k = Math.hypot(z20k.eye[0] - z20k.target[0], z20k.eye[1] - z20k.target[1], z20k.eye[2] - z20k.target[2]);
+  assert.ok(Math.abs(d20k - 20000) < 1e-6);
+  assert.ok(z20k.near < d20k && d20k < z20k.far, `expected near (${z20k.near}) < distance (${d20k}) < far (${z20k.far})`);
+
+  // Repeated zoom-out all the way to MAX_ZOOM_DISTANCE (1e6) must always keep near < distance < far
+  let cam = largeCam;
+  for (let i = 0; i < 10; i++) {
+    cam = computeZoomCamera(cam, 0.1);
+    const dist = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
+    assert.ok(cam.near > 0 && cam.near < dist && dist < cam.far, `step ${i}: expected near (${cam.near}) < dist (${dist}) < far (${cam.far})`);
+  }
+  const maxDist = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
+  assert.ok(Math.abs(maxDist - 1e6) < 1e-3);
+  assert.ok(cam.far > maxDist, `far (${cam.far}) must exceed MAX_ZOOM_DISTANCE (${maxDist})`);
+});
+
+test('#4043 orthographic surface/curve picking and native measurement projection match orthographic viewport math', () => {
+  const canvas = {
+    width: 800,
+    height: 400, // aspect = 2
+    getBoundingClientRect: () => ({ width: 800, height: 400 }),
+  };
+  // Orthographic camera looking down -Z from z=20 with orthoHeight = 10 -> halfH = 5, halfW = 10
+  // Viewport maps world X in [-10, +10] to xCss in [0, 800] and world Y in [-5, +5] to yCss in [400, 0]
+  // REGARDLESS of depth Z!
+  const orthoCam = {
+    eye: [0, 0, 20],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovY: 45,
+    near: 0.1,
+    far: 100,
+    projection: 'orthographic',
+    orthoHeight: 10,
+  };
+
+  // 1. projectNativePointToScreen matches review-plugin projectWorldPointToScreen in orthographic mode,
+  //    and projects two points at the SAME (x=5, y=2.5) with DIFFERENT depths (z=12 vs z=-8) to the EXACT same pixel!
+  const nearPt = { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [5, 2.5, 12] };
+  const farPt = { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [5, 2.5, -8] };
+  const pNear = projectNativePointToScreen(nearPt, undefined, 1, orthoCam, canvas, null);
+  const pFar = projectNativePointToScreen(farPt, undefined, 1, orthoCam, canvas, null);
+  const pReview = projectWorldPointToScreen([5, 2.5, 12], orthoCam, 800, 400, 1);
+
+  assert.ok(pNear && pFar);
+  // ndcX = 5 / 10 = 0.5 -> xCss = 800 * 0.75 = 600; ndcY = 2.5 / 5 = 0.5 -> yCss = 400 * 0.25 = 100
+  assert.ok(Math.abs(pNear.xCss - 600) < 1e-6 && Math.abs(pNear.yCss - 100) < 1e-6);
+  assert.ok(Math.abs(pFar.xCss - 600) < 1e-6 && Math.abs(pFar.yCss - 100) < 1e-6);
+  assert.ok(Math.abs(pNear.xCss - pReview.xCss) < 1e-6 && Math.abs(pNear.yCss - pReview.yCss) < 1e-6);
+  assert.ok(Math.abs(pNear.depthScene - 8) < 1e-6);
+  assert.ok(Math.abs(pFar.depthScene - 28) < 1e-6);
+
+  // Perspective camera would project nearPt and farPt to very different pixels
+  const perspCam = { ...orthoCam, projection: 'perspective' };
+  const pNearPersp = projectNativePointToScreen(nearPt, undefined, 1, perspCam, canvas, null);
+  const pFarPersp = projectNativePointToScreen(farPt, undefined, 1, perspCam, canvas, null);
+  assert.ok(pNearPersp && pFarPersp);
+  assert.ok(Math.abs(pNearPersp.xCss - pFarPersp.xCss) > 50, 'perspective projection must diverge across depth');
+
+  // 2. Orthographic surface picking casts a parallel ray along forward (-Z) from (x=5, y=2.5, z=20).
+  //    Place a small 2x2 quad centered at (5, 2.5, 12) (depth = 8):
+  //    - In ortho mode, pixel (600, 100) hits (5, 2.5, 12) dead-center!
+  //    - Under a perspective ray from (0,0,20), pixel (600, 100) has slope dx/dz = 0.5*tan(22.5°)*2 ≈ 0.414 -> at depth=8, x ≈ 3.31 (MISSES [4..6]!)
+  const quadPositions = new Float64Array([
+    4, 1.5, 12,
+    6, 1.5, 12,
+    6, 3.5, 12,
+    4, 3.5, 12,
+  ]);
+  const quadIndices = new Uint32Array([0, 1, 2, 0, 2, 3]);
+  const quadParams = new Float64Array([0, 0, 1, 0, 1, 1, 0, 1]);
+  const pickCtx = {
+    canvas,
+    camera: orthoCam,
+    mmToSceneUnit: 1,
+    packets: [{
+      modelId: 'm1',
+      packet: { surfaceId: 's_quad', positions: quadPositions, indices: quadIndices, parameters: quadParams },
+    }],
+    curves: [],
+    motion: null,
+    geometryMotion: null,
+    visible: () => true,
+    nativeModel: () => null,
+  };
+
+  const orthoHit = pickViewerSurface(pickCtx, 600, 100);
+  assert.ok(orthoHit, 'orthographic parallel ray at (600, 100) must hit quad centered at (5, 2.5, 12)');
+  assert.equal(orthoHit.ref.surfaceId, 's_quad');
+  assert.ok(Math.abs(orthoHit.positionScene[0] - 5) < 1e-6);
+  assert.ok(Math.abs(orthoHit.positionScene[1] - 2.5) < 1e-6);
+  assert.ok(Math.abs(orthoHit.positionScene[2] - 12) < 1e-6);
+  assert.ok(Math.abs(orthoHit.distanceScene - 8) < 1e-6);
+
+  // Confirm perspective mode misses at the same pixel (proving the pick genuinely switched to orthographic!)
+  const perspMiss = pickViewerSurface({ ...pickCtx, camera: perspCam }, 600, 100);
+  assert.equal(perspMiss, null);
+
+  // 3. Orthographic curve picking on a sloped 3D line segment from (-5, 0, 15) to (+5, 0, -5):
+  //    At screen center (400, 200) -> world X = 0, Y = 0 -> midpoint parameter t = 0.5, Z = 5 (linear affine interpolation, NOT perspective-warped!).
+  const lineCurve = {
+    kind: 'curve',
+    id: 'c1',
+    degree: 1,
+    knots: [0, 0, 1, 1],
+    controlPoints: [[-5, 0, 15], [5, 0, -5]],
+    weights: [1, 1],
+  };
+  const curvePick = pickViewerGeometry(
+    {
+      ...pickCtx,
+      packets: [],
+      curves: [{
+        modelId: 'm1',
+        sampleVersion: 3,
+        sample: {
+          curveId: 'c1',
+          pointsMM: [[-5, 0, 15], [5, 0, -5]],
+          parameters: [0, 1],
+        },
+      }],
+      nativeModel: () => ({ objects: [lineCurve] }),
+    },
+    { xCss: 400, yCss: 200 },
+    { kinds: ['curve'], curveTolerancePx: 4 },
+  );
+  assert.ok(curvePick && curvePick.kind === 'curve', 'orthographic curve pick must hit sloped line at viewport center');
+  assert.ok(Math.abs(curvePick.parameterApprox - 0.5) < 1e-5, `expected affine midpoint t=0.5, got ${curvePick.parameterApprox}`);
+  assert.ok(Math.abs(curvePick.displayPositionScene[2] - 5) < 1e-4, `expected linear midpoint z=5, got ${curvePick.displayPositionScene[2]}`);
+
+  // 4. Orthographic without explicit orthoHeight falls back cleanly to 2 * focusDistance * tan(fovY / 2)
+  const orthoDefaultCam = { ...orthoCam, orthoHeight: undefined };
+  const pDefault = projectNativePointToScreen(nearPt, undefined, 1, orthoDefaultCam, canvas, null);
+  const pDefaultReview = projectWorldPointToScreen([5, 2.5, 12], orthoDefaultCam, 800, 400, 1);
+  assert.ok(pDefault);
+  assert.ok(Math.abs(pDefault.xCss - pDefaultReview.xCss) < 1e-6 && Math.abs(pDefault.yCss - pDefaultReview.yCss) < 1e-6);
 });
