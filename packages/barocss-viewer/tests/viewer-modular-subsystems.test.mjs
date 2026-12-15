@@ -13,7 +13,7 @@ export { computeOrbitCamera, computePanCamera, computeZoomCamera } from './packa
 export { attachViewerKeyboardControls } from './packages/barocss-viewer/src/viewer-controls.ts';
 export { projectNativePointToScreen } from './packages/barocss-viewer/src/viewer-native-measurement.ts';
 export { pickViewerSurface, pickViewerGeometry } from './packages/barocss-viewer/src/viewer-picking.ts';
-export { Presenter } from './packages/barocss-viewer/src/presenter.ts';
+export { Presenter, itemsOf } from './packages/barocss-viewer/src/presenter.ts';
 export { projectWorldPointToScreen } from './packages/barocss-viewer/src/review-plugin.ts';
 export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
 export { Camera as GpuCamera, zoom as gpuZoom } from './packages/barocss-gpu/src/viewer/index.ts';
@@ -56,6 +56,7 @@ const {
   pickViewerSurface,
   pickViewerGeometry,
   Presenter,
+  itemsOf,
   projectWorldPointToScreen,
   prepareViewerReviewCandidate,
   GpuCamera,
@@ -601,4 +602,70 @@ test('#4103 Presenter.show syncs explicit orthoHeight onto a real @barocss/gpu C
   assert.equal(realCamera.projection, 'perspective');
   assert.equal(realCamera.orthoHalfHeight, undefined);
   assert.ok(Math.abs(realCamera.halfHeight - expectedFallback) < 1e-6);
+});
+
+test('#4147 itemsOf and Presenter.show forward SurfaceMaterialBinding metallic, roughness, and opacity instead of dropping them', () => {
+  const entries = [
+    {
+      kind: 'surface',
+      ref: { modelId: 'm1', geometryId: 's_pbr' },
+      color: [0.2, 0.3, 0.4],
+      packet: {
+        positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+        indices: new Uint32Array([0, 1, 2]),
+      },
+    },
+    {
+      kind: 'surface',
+      ref: { modelId: 'm1', geometryId: 's_default' },
+      color: [0.5, 0.5, 0.5],
+      packet: {
+        positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+        normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+        indices: new Uint32Array([0, 1, 2]),
+      },
+    },
+  ];
+  const materials = [
+    {
+      ref: { modelId: 'm1', geometryId: 's_pbr' },
+      binding: { color: [0.8, 0.85, 0.9], metallic: 0.9, roughness: 0.15, opacity: 0.5 },
+    },
+  ];
+  const drawn = itemsOf(entries, materials);
+  assert.equal(drawn.length, 2);
+  assert.deepEqual(drawn[0].color, [0.8, 0.85, 0.9]);
+  assert.equal(drawn[0].metallic, 0.9);
+  assert.equal(drawn[0].roughness, 0.15);
+  assert.equal(drawn[0].opacity, 0.5);
+  assert.deepEqual(drawn[1].color, [0.5, 0.5, 0.5]);
+  assert.equal(drawn[1].metallic, undefined);
+  assert.equal(drawn[1].roughness, undefined);
+  assert.equal(drawn[1].opacity, undefined);
+
+  const addedMaterials = [];
+  const fakeCore = {
+    canvas: { width: 400, height: 300 },
+    camera: new GpuCamera(),
+    lights: [],
+    environment: {},
+    setBackground() {},
+    createGeometry() { return { dispose() {} }; },
+    add(_geom, opts) {
+      addedMaterials.push(opts.material);
+      return { remove() {}, geometry: { dispose() {} } };
+    },
+    requestRender() {},
+  };
+  const presenter = new Presenter(fakeCore);
+  presenter.show({ items: drawn, camera: BASE_CAMERA, lighting: null, background: [0, 0, 0], mmToScene: 0.01 });
+  assert.equal(addedMaterials.length, 2);
+  assert.deepEqual(addedMaterials[0].color, [0.8, 0.85, 0.9]);
+  assert.equal(addedMaterials[0].metallic, 0.9);
+  assert.equal(addedMaterials[0].roughness, 0.15);
+  assert.equal(addedMaterials[0].opacity, 0.5);
+  assert.equal(addedMaterials[1].metallic, 0);
+  assert.equal(addedMaterials[1].roughness, 1);
+  assert.equal(Object.hasOwn(addedMaterials[1], 'opacity'), false);
 });

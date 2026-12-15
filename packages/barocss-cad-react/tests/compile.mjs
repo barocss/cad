@@ -31,6 +31,7 @@ const STUB_VIEWER_LOAD_RESULT = Object.freeze({
     'export function renderDisplayMeshesSvg(input, opts = {}){const w = opts.width ?? 480; const h = opts.height ?? 360; const id = input?.bodies?.[0]?.bodyId ?? "body"; return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" data-viewer-fallback="svg"><g data-body-id="${id}"></g></svg>`;}',
     'export { createDefaultSixDofConfig, mergeSixDofConfig, resetSixDofAxes, restoreDefaultSixDofConfig } from "./viewer-navigation.ts";',
     'export { createSixDofNavigationController } from "./six-dof-input.ts";',
+    'export { resolvePreferredRendererBackend } from "./cpu-renderer.ts";',
   ].join('\n'),
   loader: 'js',
   resolveDir: resolve(root, '../barocss-viewer/src'),

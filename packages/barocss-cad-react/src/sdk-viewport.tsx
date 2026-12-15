@@ -11,8 +11,10 @@ import type { ViewId } from '@barocss/cad-projection';
 import {
   createViewer as defaultCreateViewer,
   renderDisplayMeshesSvg,
+  resolvePreferredRendererBackend,
   type DisplayMeshBudgetProfile,
   type Viewer,
+  type ViewerBackendPreference,
   type ViewerDisplayMeshInputV0,
   type ViewerFallbackMode,
   type ViewerOptions,
@@ -20,11 +22,14 @@ import {
 } from '@barocss/viewer';
 import { CadDrawing } from './sdk-drawing.js';
 
+export { resolvePreferredRendererBackend };
+export type { ViewerBackendPreference };
+
 export type ViewerFactory = (canvas: HTMLCanvasElement, options: ViewerOptions) => Promise<Viewer>;
 
 export type CadViewportStatus = 'initializing' | 'ready' | 'fallback-2d' | 'error';
 
-export type CadViewportBackend = 'webgpu' | 'webgl2' | '2d-canvas' | '2d-hlr' | '2d-svg' | 'none';
+export type CadViewportBackend = 'webgpu' | 'webgl2' | 'cpu' | '2d-canvas' | '2d-hlr' | '2d-svg' | 'none';
 
 export interface CadViewportProps {
   /** Evaluated `@barocss/cad` snapshot; tessellated and loaded into the viewer automatically. */
@@ -48,6 +53,10 @@ export interface CadViewportProps {
   readonly autoFit?: boolean;
   /** Automatically fall back to `<CadDrawing />` 2D HLR (or SVG mesh) projection if 3D init fails. Default: true. */
   readonly fallbackTo2D?: boolean;
+  /** Preferred 3D render backend (`'auto'` degrades WebGPU -> WebGL2 -> CPU; `'cpu'` forces deterministic software rasterization for GPU-less environments). */
+  readonly renderer?: ViewerBackendPreference;
+  /** When true, also inspects `?renderer=cpu|webgl2|webgpu|auto` in `window.location.search` if `renderer` is omitted or `'auto'`. */
+  readonly allowUrlRendererParam?: boolean;
   /** Render backend fallback strategy passed to `@barocss/viewer` (`'auto'` degrades WebGPU -> WebGL2 -> 2D Canvas). Default: `'auto'`. */
   readonly fallbackBackend?: ViewerFallbackMode;
   /** View used for automatic 2D HLR fallback. Default: 'iso'. */
@@ -273,6 +282,8 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
   interactive = true,
   autoFit = true,
   fallbackTo2D = true,
+  renderer,
+  allowUrlRendererParam = false,
   fallbackBackend = 'auto',
   fallbackView = 'iso',
   loadingFallback,
@@ -385,10 +396,18 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
 
     const [r, g, b] = bgRef.current;
     const isDefaultFactory = createViewer === defaultCreateViewer;
+    const resolvedRenderer: ViewerBackendPreference | undefined =
+      renderer !== undefined || allowUrlRendererParam
+        ? resolvePreferredRendererBackend({
+            explicit: renderer,
+            ...(allowUrlRendererParam ? {} : { search: null }),
+          })
+        : undefined;
     const viewerOptions: ViewerOptions = {
       mmToSceneUnit,
       background: [r, g, b],
-      ...(isDefaultFactory && fallbackBackend !== 'none' ? { fallback: fallbackBackend } : {}),
+      ...(resolvedRenderer !== undefined ? { backend: resolvedRenderer } : {}),
+      ...(isDefaultFactory && resolvedRenderer === undefined && fallbackBackend !== 'none' ? { fallback: fallbackBackend } : {}),
     };
     void createViewer(canvas, viewerOptions).then(viewer => {
       if (cancelled) {
@@ -437,7 +456,7 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
       cancelled = true;
       disposeResources();
     };
-  }, [createViewer, fallbackBackend, mmToSceneUnit, retryCount]);
+  }, [allowUrlRendererParam, createViewer, fallbackBackend, mmToSceneUnit, renderer, retryCount]);
 
   // Attach/detach interactive controls cleanly without recreating the WebGPU device.
   React.useEffect(() => {

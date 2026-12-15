@@ -206,3 +206,89 @@ test('CadEmbed renders JSX DSL in 2D HLR fallback mode, switches views, and upda
   assert.equal(container.querySelector('[data-cad-parameter-value="bossHeight"]').textContent, '28 mm');
   assert.equal(container.querySelector('[data-testid="cad-param-reset-all"]'), null);
 });
+
+test('CadEmbed with renderer="auto" or allowUrlRendererParam mounts 3D CadViewport even when WebGPU is absent', async t => {
+  const prevCanvasCtor = globalThis.HTMLCanvasElement;
+  const prevGetContext = dom.window.HTMLCanvasElement.prototype.getContext;
+  globalThis.HTMLCanvasElement = dom.window.HTMLCanvasElement;
+  dom.window.HTMLCanvasElement.prototype.getContext = function getContextStub(type) {
+    if (type !== '2d') return null;
+    const canvas = this;
+    return {
+      canvas,
+      imageSmoothingEnabled: true,
+      fillStyle: '#000',
+      strokeStyle: '#000',
+      lineWidth: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      font: '12px sans-serif',
+      textAlign: 'left',
+      textBaseline: 'alphabetic',
+      globalAlpha: 1,
+      save() {},
+      restore() {},
+      setTransform() {},
+      scale() {},
+      clearRect() {},
+      fillRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      arc() {},
+      closePath() {},
+      stroke() {},
+      fill() {},
+      fillText() {},
+      strokeText() {},
+      measureText(text) { return { width: String(text).length * 7 }; },
+      createImageData(w, h) { return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; },
+      putImageData() {},
+      drawImage() {},
+    };
+  };
+  t.after(() => {
+    dom.window.HTMLCanvasElement.prototype.getContext = prevGetContext;
+    if (prevCanvasCtor === undefined) delete globalThis.HTMLCanvasElement;
+    else globalThis.HTMLCanvasElement = prevCanvasCtor;
+  });
+
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const { CadEmbed } = sdk;
+  const element = buildParametricBracket(dsl);
+
+  for (const props of [{ renderer: 'auto' }, { allowUrlRendererParam: true }]) {
+    const { container, render } = mount(t);
+    await render(
+      h(CadEmbed, {
+        element,
+        mode: 'auto',
+        ...props,
+      }),
+    );
+    await React.act(async () => {
+      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+
+    const rootEl = container.querySelector('[data-testid="cad-embed"]');
+    assert.ok(rootEl, 'renders cad-embed root');
+    assert.equal(
+      rootEl.getAttribute('data-cad-embed-mode'),
+      '3d',
+      `expected 3d mode for ${JSON.stringify(props)} when WebGPU is unavailable`,
+    );
+    assert.ok(
+      container.querySelector('[data-testid="cad-embed-3d"]'),
+      `expected cad-embed-3d container for ${JSON.stringify(props)}`,
+    );
+    const viewportHost = container.querySelector('[data-cad-viewport="host"]');
+    assert.ok(viewportHost, 'mounts CadViewport host inside cad-embed-3d');
+    assert.equal(
+      viewportHost.getAttribute('data-cad-viewport-backend'),
+      'cpu',
+      `expected WebGPU-less auto degradation to reach cpu backend for ${JSON.stringify(props)}`,
+    );
+  }
+});

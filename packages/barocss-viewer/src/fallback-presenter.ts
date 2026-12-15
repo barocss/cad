@@ -18,17 +18,18 @@ import type {
 import { validateMeshCamera, type MeshCamera } from '@barocss/gpu';
 import { prepareViewerDisplayMeshes, type ViewerDisplayMeshInputV0 } from './display-mesh.js';
 import { resolveOrthoHalfHeight } from './camera-projection.js';
+import { createCpuFallbackCore } from './cpu-renderer.js';
 import { cameraForBounds, check } from './viewer-math.js';
 import { PALETTE } from './viewer-parse.js';
 
 type Vec3 = [number, number, number];
 type ReadVec3 = readonly [number, number, number];
 
-export type ViewerRenderBackend = 'webgpu' | 'webgl2' | '2d-canvas';
-export type ViewerFallbackMode = 'none' | 'auto' | 'webgl2' | '2d-canvas';
+export type ViewerRenderBackend = 'webgpu' | 'webgl2' | 'cpu' | '2d-canvas';
+export type ViewerFallbackMode = 'none' | 'auto' | 'webgl2' | 'cpu' | '2d-canvas';
 
 export interface FallbackCoreResult {
-  readonly backend: 'webgl2' | '2d-canvas';
+  readonly backend: 'webgl2' | 'cpu' | '2d-canvas';
   readonly core: Core;
   readonly reason: string;
 }
@@ -551,6 +552,36 @@ function probeWebGL2ShaderCompilation(): boolean {
   return ok;
 }
 
+interface WebGL2ProgramState {
+  readonly program: WebGLProgram;
+  readonly uViewProj: WebGLUniformLocation | null;
+  readonly uModel: WebGLUniformLocation | null;
+  readonly uColor: WebGLUniformLocation | null;
+  readonly uLightDir: WebGLUniformLocation | null;
+  readonly uAmbient: WebGLUniformLocation | null;
+  readonly uDirectional: WebGLUniformLocation | null;
+  readonly uUnlit: WebGLUniformLocation | null;
+  readonly uClipEnabled: WebGLUniformLocation | null;
+  readonly uClipPlane: WebGLUniformLocation | null;
+}
+
+function resolveWebGL2ProgramState(gl: WebGL2RenderingContext): WebGL2ProgramState | null {
+  const program = compileWebGL2Program(gl);
+  if (!program) return null;
+  return {
+    program,
+    uViewProj: gl.getUniformLocation(program, 'u_viewProj'),
+    uModel: gl.getUniformLocation(program, 'u_model'),
+    uColor: gl.getUniformLocation(program, 'u_color'),
+    uLightDir: gl.getUniformLocation(program, 'u_lightDir'),
+    uAmbient: gl.getUniformLocation(program, 'u_ambient'),
+    uDirectional: gl.getUniformLocation(program, 'u_directional'),
+    uUnlit: gl.getUniformLocation(program, 'u_unlit'),
+    uClipEnabled: gl.getUniformLocation(program, 'u_clipEnabled'),
+    uClipPlane: gl.getUniformLocation(program, 'u_clipPlane'),
+  };
+}
+
 function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackground: ReadVec3): Core | null {
   if (typeof canvas.getContext !== 'function') return null;
   // Pre-validate shader compilation on a temporary offscreen/detached canvas so a shader
@@ -569,20 +600,11 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
   }
   if (!gl) return null;
 
-  const program = compileWebGL2Program(gl);
-  if (!program) return null;
-
-  const uViewProj = gl.getUniformLocation(program, 'u_viewProj');
-  const uModel = gl.getUniformLocation(program, 'u_model');
-  const uColor = gl.getUniformLocation(program, 'u_color');
-  const uLightDir = gl.getUniformLocation(program, 'u_lightDir');
-  const uAmbient = gl.getUniformLocation(program, 'u_ambient');
-  const uDirectional = gl.getUniformLocation(program, 'u_directional');
-  const uUnlit = gl.getUniformLocation(program, 'u_unlit');
-  const uClipEnabled = gl.getUniformLocation(program, 'u_clipEnabled');
-  const uClipPlane = gl.getUniformLocation(program, 'u_clipPlane');
+  let programState: WebGL2ProgramState | null = resolveWebGL2ProgramState(gl);
+  if (!programState) return null;
 
   let disposed = false;
+  let contextLost = Boolean(gl.isContextLost?.());
   let width = clampCanvasDim(canvas.width || 300, 300);
   let height = clampCanvasDim(canvas.height || 150, 150);
   let background: Vec3 = [clamp01(initialBackground[0]), clamp01(initialBackground[1]), clamp01(initialBackground[2])];
@@ -596,10 +618,13 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
 
   const camera: FallbackCameraState = createFallbackCameraState();
 
+  const isLost = (): boolean => contextLost || Boolean(gl?.isContextLost?.());
+
   const releaseGeometryBuffers = (geom: FallbackGeometryData): void => {
     const cached = bufferCache.get(geom);
     if (!cached) return;
     bufferCache.delete(geom);
+    if (isLost()) return;
     if (cached.vao) gl.deleteVertexArray(cached.vao);
     if (cached.posBuf) gl.deleteBuffer(cached.posBuf);
     if (cached.normBuf) gl.deleteBuffer(cached.normBuf);
@@ -636,37 +661,38 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
   };
 
   const render = (): void => {
-    if (disposed) return;
+    if (disposed || isLost() || !programState) return;
+    const ps = programState;
     gl.viewport(0, 0, width, height);
     gl.clearColor(background[0], background[1], background[2], 1);
     gl.enable(gl.DEPTH_TEST);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    gl.useProgram(program);
+    gl.useProgram(ps.program);
     const view = lookAtMatrix(camera.position, camera.target, camera.up);
     const proj = projectionMatrixForCamera(camera, width / Math.max(1, height));
     const viewProj = mat4Multiply(proj, view);
-    gl.uniformMatrix4fv(uViewProj, false, viewProj);
+    gl.uniformMatrix4fv(ps.uViewProj, false, viewProj);
 
     const { lightDir, ambient, directional } = resolveLightParameters(lights, environment);
-    gl.uniform3f(uLightDir, lightDir[0], lightDir[1], lightDir[2]);
-    gl.uniform1f(uAmbient, ambient);
-    gl.uniform1f(uDirectional, directional);
+    gl.uniform3f(ps.uLightDir, lightDir[0], lightDir[1], lightDir[2]);
+    gl.uniform1f(ps.uAmbient, ambient);
+    gl.uniform1f(ps.uDirectional, directional);
     if (clipPlane) {
-      gl.uniform1i(uClipEnabled, 1);
+      gl.uniform1i(ps.uClipEnabled, 1);
       // Standard section-plane contract: keep dot(normal, pos) - offset >= 0, discard < 0 (#3792).
-      gl.uniform4f(uClipPlane, clipPlane.normal[0], clipPlane.normal[1], clipPlane.normal[2], -clipPlane.offset);
+      gl.uniform4f(ps.uClipPlane, clipPlane.normal[0], clipPlane.normal[1], clipPlane.normal[2], -clipPlane.offset);
     } else {
-      gl.uniform1i(uClipEnabled, 0);
-      gl.uniform4f(uClipPlane, 0, 0, 1, 0);
+      gl.uniform1i(ps.uClipEnabled, 0);
+      gl.uniform4f(ps.uClipPlane, 0, 0, 1, 0);
     }
 
     for (const mesh of meshes) {
       if (mesh.removed || mesh.geometry.disposed || mesh.geometry.indices.length === 0) continue;
       const buffers = ensureBuffers(mesh.geometry);
       gl.bindVertexArray(buffers.vao);
-      gl.uniform3f(uColor, mesh.color[0], mesh.color[1], mesh.color[2]);
-      gl.uniform1i(uUnlit, mesh.unlit || mesh.geometry.topology === 'lines' ? 1 : 0);
+      gl.uniform3f(ps.uColor, mesh.color[0], mesh.color[1], mesh.color[2]);
+      gl.uniform1i(ps.uUnlit, mesh.unlit || mesh.geometry.topology === 'lines' ? 1 : 0);
       if (mesh.doubleSided) gl.disable(gl.CULL_FACE);
       else gl.enable(gl.CULL_FACE);
 
@@ -676,11 +702,11 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
         for (let i = 0; i < count; i++) {
           const instMat = mesh.instances.subarray(i * 16, i * 16 + 16);
           const combined = mat4Multiply(mesh.transform, instMat);
-          gl.uniformMatrix4fv(uModel, false, combined);
+          gl.uniformMatrix4fv(ps.uModel, false, combined);
           gl.drawElements(mode, buffers.count, gl.UNSIGNED_INT, 0);
         }
       } else {
-        gl.uniformMatrix4fv(uModel, false, mesh.transform);
+        gl.uniformMatrix4fv(ps.uModel, false, mesh.transform);
         gl.drawElements(mode, buffers.count, gl.UNSIGNED_INT, 0);
       }
       mesh.dirty = false;
@@ -689,7 +715,7 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
   };
 
   const requestRender = (): void => {
-    if (disposed) return;
+    if (disposed || isLost()) return;
     if (typeof requestAnimationFrame === 'function') {
       if (rafId !== null) return;
       rafId = requestAnimationFrame(() => {
@@ -700,6 +726,45 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
       render();
     }
   };
+
+  const onContextLost = (event: Event): void => {
+    event.preventDefault?.();
+    if (disposed) return;
+    contextLost = true;
+    core.stats.deviceLosses += 1;
+    programState = null;
+    bufferCache.clear();
+    for (const mesh of meshes) {
+      mesh.geometry.gpu = null;
+      mesh.geometry.scalarGpu = null;
+      mesh.dirty = true;
+    }
+  };
+
+  const onContextRestored = (): void => {
+    if (disposed) return;
+    contextLost = false;
+    bufferCache.clear();
+    for (const mesh of meshes) {
+      mesh.geometry.gpu = null;
+      mesh.geometry.scalarGpu = null;
+      mesh.dirty = true;
+    }
+    const nextState = resolveWebGL2ProgramState(gl);
+    if (!nextState) {
+      programState = null;
+      core.onRecoverError?.(new Error('WebGL2 fallback shader program failed to recompile after context restore.'));
+      return;
+    }
+    programState = nextState;
+    render();
+    core.onRecover?.();
+  };
+
+  if (typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
+  }
 
   const core = {
     canvas,
@@ -714,7 +779,7 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
     set surfaceAnalysis(value: SurfaceAnalysisOptions | null) {
       surfaceAnalysis = value ? { ...DEFAULT_SURFACE_ANALYSIS, ...value } : { ...DEFAULT_SURFACE_ANALYSIS };
     },
-    get ready(): boolean { return !disposed; },
+    get ready(): boolean { return !disposed && !isLost() && programState !== null; },
     recovery: null,
     stats: { deviceLosses: 0 },
     computeDevice: null,
@@ -749,6 +814,16 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
       return null;
     },
     async capture(): Promise<{ width: number; height: number; data: Uint8Array }> {
+      if (disposed || isLost() || !programState) {
+        const blank = new Uint8Array(width * height * 4);
+        const r = Math.round(clamp01(background[0]) * 255);
+        const g = Math.round(clamp01(background[1]) * 255);
+        const b = Math.round(clamp01(background[2]) * 255);
+        for (let i = 0; i < blank.length; i += 4) {
+          blank[i] = r; blank[i + 1] = g; blank[i + 2] = b; blank[i + 3] = 255;
+        }
+        return { width, height, data: blank };
+      }
       render();
       const raw = new Uint8Array(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, raw);
@@ -763,13 +838,20 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      if (typeof canvas.removeEventListener === 'function') {
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
+      }
       if (rafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafId);
         rafId = null;
       }
       for (const geom of [...bufferCache.keys()]) releaseGeometryBuffers(geom);
       meshes.length = 0;
-      gl.deleteProgram(program);
+      if (programState && !isLost()) {
+        gl.deleteProgram(programState.program);
+      }
+      programState = null;
     },
   };
 
@@ -1086,14 +1168,22 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
 /**
  * Create a fallback `@barocss/gpu/viewer`-compatible Core for environments where WebGPU is unavailable.
  * Prefers WebGL2 hardware acceleration when `mode` is `'auto'` or `'webgl2'`, degrading cleanly to
- * the software 2D Canvas painter's-algorithm renderer when WebGL2 cannot be acquired.
+ * the Z-buffered CPU software renderer (`'cpu'`) or 2D Canvas painter's-algorithm renderer (`'2d-canvas'`).
  */
 export function createFallbackCore(
   canvas: HTMLCanvasElement,
   background: ReadVec3,
   mode: Exclude<ViewerFallbackMode, 'none'> = 'auto',
   webgpuReason?: string,
+  options?: { readonly preferCpu?: boolean },
 ): FallbackCoreResult {
+  if (mode === 'cpu') {
+    return {
+      backend: 'cpu',
+      core: createCpuFallbackCore(canvas, background),
+      reason: webgpuReason ?? 'Explicit CPU software renderer requested.',
+    };
+  }
   if (mode === 'auto' || mode === 'webgl2') {
     const webgl2Core = tryCreateWebGL2FallbackCore(canvas, background);
     if (webgl2Core) {
@@ -1106,6 +1196,13 @@ export function createFallbackCore(
     if (mode === 'webgl2') {
       throw new Error('WebGL2 fallback requested, but canvas.getContext("webgl2") returned null');
     }
+  }
+  if (mode === 'auto' && options?.preferCpu) {
+    return {
+      backend: 'cpu',
+      core: createCpuFallbackCore(canvas, background),
+      reason: webgpuReason ?? 'WebGPU and WebGL2 unavailable; using CPU software fallback renderer.',
+    };
   }
   return {
     backend: '2d-canvas',

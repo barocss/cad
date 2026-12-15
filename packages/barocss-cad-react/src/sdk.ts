@@ -64,10 +64,12 @@ export type {
 export type { BreakViewOptions } from '@barocss/cad-projection/break-view';
 export {
   CadViewport,
+  resolvePreferredRendererBackend,
   snapshotToDisplayMeshes,
 } from './sdk-viewport.js';
 export type {
   ViewerFactory,
+  ViewerBackendPreference,
   CadViewportStatus,
   CadViewportBackend,
   CadViewportProps,
