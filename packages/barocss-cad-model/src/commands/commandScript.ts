@@ -417,6 +417,61 @@ export function exportDocumentToCommandScript(
 
     const mapIdx = (orig: number): number => indexMap.get(orig) ?? orig;
 
+    const serializeTerminationBoundary = (
+      boundary:
+        | { plane: 'xy' | 'xz' | 'yz' | DocPlane }
+        | { planeRef: number }
+        | { constructPoint: number | { node: number; point?: number } | [Dim, Dim, Dim] },
+      fieldName: string,
+    ): { readonly ok: true; readonly value: Record<string, unknown> } | { readonly ok: false; readonly reason: string } => {
+      if ('plane' in boundary) {
+        if (typeof boundary.plane === 'string') {
+          return { ok: true, value: { plane: boundary.plane } };
+        }
+        const serialized = serializePlane(boundary.plane);
+        if (!serialized) {
+          return { ok: false, reason: `${fieldName}.plane is invalid` };
+        }
+        return { ok: true, value: { plane: serialized } };
+      }
+      if ('planeRef' in boundary) {
+        if (!indexMap.has(boundary.planeRef)) {
+          return { ok: false, reason: `${fieldName}.planeRef (${boundary.planeRef}) references a skipped/unmapped node` };
+        }
+        return { ok: true, value: { planeRef: mapIdx(boundary.planeRef) } };
+      }
+      const cp = boundary.constructPoint;
+      if (Array.isArray(cp)) {
+        const resolved = [
+          resolveDim(cp[0], doc.parameters),
+          resolveDim(cp[1], doc.parameters),
+          resolveDim(cp[2], doc.parameters),
+        ];
+        if (!resolved.every(Number.isFinite)) {
+          return { ok: false, reason: `${fieldName}.constructPoint resolved to non-finite coordinates` };
+        }
+        return { ok: true, value: { constructPoint: resolved } };
+      }
+      if (typeof cp === 'number') {
+        if (!indexMap.has(cp)) {
+          return { ok: false, reason: `${fieldName}.constructPoint (${cp}) references a skipped/unmapped node` };
+        }
+        return { ok: true, value: { constructPoint: mapIdx(cp) } };
+      }
+      if (!indexMap.has(cp.node)) {
+        return { ok: false, reason: `${fieldName}.constructPoint.node (${cp.node}) references a skipped/unmapped node` };
+      }
+      return {
+        ok: true,
+        value: {
+          constructPoint: {
+            node: mapIdx(cp.node),
+            ...(cp.point !== undefined ? { point: cp.point } : {}),
+          },
+        },
+      };
+    };
+
     switch (node.kind) {
       case 'sketch': {
         const plane = serializePlane(node.plane);
@@ -466,15 +521,84 @@ export function exportDocumentToCommandScript(
           flip?: boolean;
           draft?: Dim;
         };
+        if (ext.thin !== undefined || ext.cutDepth !== undefined) {
+          const tag = ext.thin !== undefined ? 'extrude:thin' : 'extrude:cutDepth';
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: tag });
+          warnings.push(`Node ${id} (${tag}) is not yet representable in command-script v1.`);
+          break;
+        }
+        if (ext.height === undefined && ext.to === undefined) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'extrude:incomplete' });
+          warnings.push(`Node ${id} (extrude) has neither height nor termination boundary.`);
+          break;
+        }
+        let fromObjectParam: Record<string, unknown> | undefined;
+        if (ext.fromObject !== undefined) {
+          const ser = serializeTerminationBoundary(ext.fromObject, 'fromObject');
+          if (!ser.ok) {
+            recordSkipped(i, id);
+            unsupportedNodes.push({ index: i, id, kind: 'extrude:fromObject' });
+            warnings.push(`Node ${id} (extrude) skipped: ${ser.reason}.`);
+            break;
+          }
+          fromObjectParam = ser.value;
+        }
+        let toParam: 'next' | Record<string, unknown> | undefined;
+        let toSkipped = false;
+        if (ext.to !== undefined) {
+          if (ext.to === 'next') {
+            toParam = 'next';
+          } else if ('target' in ext.to) {
+            if (!indexMap.has(ext.to.target.node)) {
+              recordSkipped(i, id);
+              unsupportedNodes.push({ index: i, id, kind: 'extrude:to' });
+              warnings.push(`Node ${id} (extrude) skipped: to.target (${ext.to.target.node}) references a skipped/unmapped node.`);
+              toSkipped = true;
+            } else {
+              toParam = {
+                targetNode: mapIdx(ext.to.target.node),
+                ...(ext.to.faces?.length ? { faces: ext.to.faces.map(f => remapTopologyRef(f, id, 'extrude')) } : {}),
+              };
+            }
+          } else {
+            const ser = serializeTerminationBoundary(ext.to, 'to');
+            if (!ser.ok) {
+              recordSkipped(i, id);
+              unsupportedNodes.push({ index: i, id, kind: 'extrude:to' });
+              warnings.push(`Node ${id} (extrude) skipped: ${ser.reason}.`);
+              toSkipped = true;
+            } else {
+              toParam = ser.value;
+            }
+          }
+        }
+        if (toSkipped) break;
+        if (ext.target !== undefined && !indexMap.has(ext.target.node)) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'extrude:target' });
+          warnings.push(`Node ${id} (extrude) skipped: target (${ext.target.node}) references a skipped/unmapped node.`);
+          break;
+        }
+        const resolvedHeight = ext.height !== undefined ? resolveDim(ext.height, doc.parameters) : undefined;
+        const resolvedFrom = ext.from !== undefined ? resolveDim(ext.from, doc.parameters) : undefined;
+        const resolvedDraft = ext.draft !== undefined ? resolveDim(ext.draft, doc.parameters) : undefined;
         commands.push({
           id: 'extrude',
           label: id,
           params: {
             sketch: mapIdx(ext.sketch),
-            ...(ext.height !== undefined ? { height: resolveDim(ext.height, doc.parameters) } : {}),
+            ...(resolvedHeight !== undefined && Number.isFinite(resolvedHeight) ? { height: resolvedHeight } : {}),
+            ...(resolvedFrom !== undefined && Number.isFinite(resolvedFrom) ? { from: resolvedFrom } : {}),
+            ...(fromObjectParam !== undefined ? { fromObject: fromObjectParam } : {}),
+            ...(toParam !== undefined ? { to: toParam } : {}),
+            ...(ext.direction !== undefined ? { direction: ext.direction } : {}),
+            ...(ext.op !== undefined ? { op: ext.op } : {}),
+            ...(ext.target !== undefined ? { targetNode: mapIdx(ext.target.node) } : {}),
             ...(ext.symmetric ? { symmetric: true } : {}),
             ...(ext.flip ? { flip: true } : {}),
-            ...(ext.draft !== undefined ? { draft: resolveDim(ext.draft, doc.parameters) } : {}),
+            ...(resolvedDraft !== undefined && Number.isFinite(resolvedDraft) ? { draft: resolvedDraft } : {}),
           },
         });
         recordMapping(i, id);
@@ -482,6 +606,40 @@ export function exportDocumentToCommandScript(
       }
 
       case 'revolve': {
+        if (node.dir !== undefined || node.axisRef !== undefined) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'revolve:custom-axis' });
+          warnings.push(`Node ${id} (revolve with custom axis dir/axisRef) is not yet representable in command-script v1.`);
+          break;
+        }
+        if (node.angle === undefined && node.to === undefined) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'revolve:incomplete' });
+          warnings.push(`Node ${id} (revolve) has neither angle nor termination boundary.`);
+          break;
+        }
+        let fromObjectParam: Record<string, unknown> | undefined;
+        if (node.fromObject !== undefined) {
+          const ser = serializeTerminationBoundary(node.fromObject, 'fromObject');
+          if (!ser.ok) {
+            recordSkipped(i, id);
+            unsupportedNodes.push({ index: i, id, kind: 'revolve:fromObject' });
+            warnings.push(`Node ${id} (revolve) skipped: ${ser.reason}.`);
+            break;
+          }
+          fromObjectParam = ser.value;
+        }
+        let toParam: Record<string, unknown> | undefined;
+        if (node.to !== undefined) {
+          const ser = serializeTerminationBoundary(node.to, 'to');
+          if (!ser.ok) {
+            recordSkipped(i, id);
+            unsupportedNodes.push({ index: i, id, kind: 'revolve:to' });
+            warnings.push(`Node ${id} (revolve) skipped: ${ser.reason}.`);
+            break;
+          }
+          toParam = ser.value;
+        }
         commands.push({
           id: 'revolve',
           label: id,
@@ -489,9 +647,13 @@ export function exportDocumentToCommandScript(
             sketch: mapIdx(node.sketch),
             axis: node.axis,
             ...(node.angle !== undefined ? { angle: node.angle } : {}),
+            ...(node.angle2 !== undefined ? { angle2: node.angle2 } : {}),
+            ...(node.direction !== undefined ? { direction: node.direction } : {}),
             ...(node.origin
               ? { origin: [resolveDim(node.origin[0], doc.parameters), resolveDim(node.origin[1], doc.parameters)] }
               : {}),
+            ...(fromObjectParam !== undefined ? { fromObject: fromObjectParam } : {}),
+            ...(toParam !== undefined ? { to: toParam } : {}),
           },
         });
         recordMapping(i, id);
@@ -612,6 +774,68 @@ export function exportDocumentToCommandScript(
       }
 
       case 'hole': {
+        if (
+          node.thread !== undefined
+          || node.face !== undefined
+          || node.plane !== undefined
+          || node.planeRef !== undefined
+          || node.csk !== undefined
+        ) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'hole:advanced' });
+          warnings.push(`Node ${id} (hole with thread/face/plane/csk) is not yet representable in command-script v1.`);
+          break;
+        }
+        let fromObjectParam: Record<string, unknown> | undefined;
+        if (node.fromObject !== undefined) {
+          const ser = serializeTerminationBoundary(node.fromObject, 'fromObject');
+          if (!ser.ok) {
+            recordSkipped(i, id);
+            unsupportedNodes.push({ index: i, id, kind: 'hole:fromObject' });
+            warnings.push(`Node ${id} (hole) skipped: ${ser.reason}.`);
+            break;
+          }
+          fromObjectParam = ser.value;
+        }
+        let toParam: 'through' | Record<string, unknown> | undefined;
+        let holeToSkipped = false;
+        if (node.to !== undefined) {
+          if (node.to === 'through') {
+            toParam = 'through';
+          } else {
+            const ser = serializeTerminationBoundary(node.to, 'to');
+            if (!ser.ok) {
+              recordSkipped(i, id);
+              unsupportedNodes.push({ index: i, id, kind: 'hole:to' });
+              warnings.push(`Node ${id} (hole) skipped: ${ser.reason}.`);
+              holeToSkipped = true;
+            } else {
+              toParam = ser.value;
+            }
+          }
+        }
+        if (holeToSkipped) break;
+        const counterboreParam = node.counterbore !== undefined
+          ? {
+              diameter: resolveDim(node.counterbore.diameter, doc.parameters),
+              depth: resolveDim(node.counterbore.depth, doc.parameters),
+            }
+          : undefined;
+        const farParam = node.far === undefined
+          ? undefined
+          : node.far === 'same'
+            ? 'same'
+            : node.far.type === 'counterbore'
+              ? {
+                  type: 'counterbore' as const,
+                  diameter: resolveDim(node.far.diameter, doc.parameters),
+                  depth: resolveDim(node.far.depth, doc.parameters),
+                }
+              : {
+                  type: 'countersink' as const,
+                  diameter: resolveDim(node.far.diameter, doc.parameters),
+                  ...(node.far.angle !== undefined ? { angle: resolveDim(node.far.angle, doc.parameters) } : {}),
+                };
         commands.push({
           id: 'hole',
           label: id,
@@ -622,6 +846,13 @@ export function exportDocumentToCommandScript(
             ...(node.depth !== undefined ? { depth: resolveDim(node.depth, doc.parameters) } : {}),
             ...(node.axis ? { axis: node.axis } : {}),
             ...(node.side ? { side: node.side } : {}),
+            ...(counterboreParam !== undefined ? { counterbore: counterboreParam } : {}),
+            ...(node.countersink !== undefined ? { countersink: node.countersink } : {}),
+            ...(node.countersinkAngle !== undefined ? { countersinkAngle: node.countersinkAngle } : {}),
+            ...(node.pattern !== undefined ? { pattern: structuredClone(node.pattern) } : {}),
+            ...(fromObjectParam !== undefined ? { fromObject: fromObjectParam } : {}),
+            ...(toParam !== undefined ? { to: toParam } : {}),
+            ...(farParam !== undefined ? { far: farParam } : {}),
           },
         });
         recordMapping(i, id);

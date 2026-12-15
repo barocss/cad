@@ -761,6 +761,226 @@ function resolvePlaneParam(
   };
 }
 
+type TerminationBoundaryParam =
+  | { plane: 'xy' | 'xz' | 'yz' | DocPlane }
+  | { planeRef: number }
+  | { constructPoint: number | { node: number; point?: number } | [number, number, number] };
+
+type HoleFarSeatParam =
+  | 'same'
+  | { type: 'counterbore'; diameter: number; depth: number }
+  | { type: 'countersink'; diameter: number; angle?: number };
+
+type HolePatternParam =
+  | { count: number; step: [number, number] }
+  | { count: number; about: [number, number] };
+
+function parseTerminationBoundaryParam(
+  raw: unknown,
+  paramName: string,
+  nodeCount: number,
+): { readonly ok: true; readonly boundary: TerminationBoundaryParam } | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}\` must be a boundary object ({ plane, planeRef, or constructPoint }).` },
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  if ('plane' in obj && obj.plane !== undefined) {
+    if (typeof obj.plane === 'string') {
+      const lower = obj.plane.trim().toLowerCase();
+      if (lower === 'xy' || lower === 'xz' || lower === 'yz') {
+        return { ok: true, boundary: { plane: lower } };
+      }
+    }
+    const resolved = resolvePlaneParam(obj.plane);
+    if (!resolved.ok || !resolved.plane) {
+      return {
+        ok: false,
+        refusal: resolved.ok
+          ? { code: 'INVALID_PARAMS', message: `\`${paramName}.plane\` must be "xy", "xz", "yz", or { origin, normal, xAxis }.` }
+          : resolved.refusal,
+      };
+    }
+    return { ok: true, boundary: { plane: resolved.plane } };
+  }
+  if ('planeRef' in obj && obj.planeRef !== undefined) {
+    if (typeof obj.planeRef !== 'number' || !Number.isInteger(obj.planeRef) || obj.planeRef < 0 || obj.planeRef >= nodeCount) {
+      return {
+        ok: false,
+        refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}.planeRef\` must be a valid node index in [0, ${Math.max(0, nodeCount - 1)}].` },
+      };
+    }
+    return { ok: true, boundary: { planeRef: obj.planeRef } };
+  }
+  if ('constructPoint' in obj && obj.constructPoint !== undefined) {
+    const cp = obj.constructPoint;
+    if (typeof cp === 'number') {
+      if (!Number.isInteger(cp) || cp < 0 || cp >= nodeCount) {
+        return {
+          ok: false,
+          refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}.constructPoint\` node index out of range.` },
+        };
+      }
+      return { ok: true, boundary: { constructPoint: cp } };
+    }
+    if (Array.isArray(cp)) {
+      if (cp.length !== 3 || !cp.every(v => typeof v === 'number' && Number.isFinite(v))) {
+        return {
+          ok: false,
+          refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}.constructPoint\` must be a finite [x, y, z] triple.` },
+        };
+      }
+      return { ok: true, boundary: { constructPoint: [cp[0], cp[1], cp[2]] } };
+    }
+    if (cp && typeof cp === 'object' && !Array.isArray(cp)) {
+      const rec = cp as { node?: unknown; point?: unknown };
+      if (typeof rec.node !== 'number' || !Number.isInteger(rec.node) || rec.node < 0 || rec.node >= nodeCount) {
+        return {
+          ok: false,
+          refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}.constructPoint.node\` must be a valid node index.` },
+        };
+      }
+      if (rec.point !== undefined && (typeof rec.point !== 'number' || !Number.isInteger(rec.point) || rec.point < 0)) {
+        return {
+          ok: false,
+          refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}.constructPoint.point\` must be a non-negative integer.` },
+        };
+      }
+      return {
+        ok: true,
+        boundary: {
+          constructPoint: {
+            node: rec.node,
+            ...(rec.point !== undefined ? { point: rec.point as number } : {}),
+          },
+        },
+      };
+    }
+  }
+  return {
+    ok: false,
+    refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}\` must specify one of \`plane\`, \`planeRef\`, or \`constructPoint\`.` },
+  };
+}
+
+function parseExtrudeToParam(
+  raw: unknown,
+  nodeCount: number,
+):
+  | { readonly ok: true; readonly to: 'next' | TerminationBoundaryParam | { target: BodyRef; faces?: string[] } }
+  | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (raw === 'next') return { ok: true, to: 'next' };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if ('targetNode' in obj || 'target' in obj) {
+      const rawNode = typeof obj.targetNode === 'number'
+        ? obj.targetNode
+        : (obj.target && typeof obj.target === 'object' && !Array.isArray(obj.target)
+          ? (obj.target as { node?: unknown }).node
+          : undefined);
+      if (typeof rawNode !== 'number' || !Number.isInteger(rawNode) || rawNode < 0 || rawNode >= nodeCount) {
+        return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`to.targetNode` must be a valid solid node index.' } };
+      }
+      let faces: string[] | undefined;
+      if (obj.faces !== undefined) {
+        if (!Array.isArray(obj.faces) || !obj.faces.every(f => typeof f === 'string' && f.trim().length > 0)) {
+          return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`to.faces` must be an array of non-empty face names.' } };
+        }
+        faces = [...obj.faces];
+      }
+      return {
+        ok: true,
+        to: {
+          target: { node: rawNode, side: 'solid' },
+          ...(faces ? { faces } : {}),
+        },
+      };
+    }
+  }
+  const parsed = parseTerminationBoundaryParam(raw, 'to', nodeCount);
+  if (!parsed.ok) return parsed;
+  return { ok: true, to: parsed.boundary };
+}
+
+function parseHoleCounterboreParam(
+  raw: unknown,
+  paramName: string,
+): { readonly ok: true; readonly value: { diameter: number; depth: number } } | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}\` must be { diameter, depth }.` } };
+  }
+  const obj = raw as { diameter?: unknown; depth?: unknown };
+  if (
+    typeof obj.diameter !== 'number' || !Number.isFinite(obj.diameter) || obj.diameter <= 0
+    || typeof obj.depth !== 'number' || !Number.isFinite(obj.depth) || obj.depth <= 0
+  ) {
+    return {
+      ok: false,
+      refusal: { code: 'INVALID_PARAMS', message: `\`${paramName}\` requires positive finite \`diameter\` and \`depth\`.` },
+    };
+  }
+  return { ok: true, value: { diameter: obj.diameter, depth: obj.depth } };
+}
+
+function parseHoleFarSeatParam(
+  raw: unknown,
+): { readonly ok: true; readonly value: HoleFarSeatParam } | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (raw === 'same') return { ok: true, value: 'same' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      refusal: { code: 'INVALID_PARAMS', message: '`far` must be "same", { type: "counterbore", diameter, depth }, or { type: "countersink", diameter, angle? }.' },
+    };
+  }
+  const obj = raw as { type?: unknown; diameter?: unknown; depth?: unknown; angle?: unknown };
+  if (obj.type === 'counterbore') {
+    const cb = parseHoleCounterboreParam(obj, 'far');
+    if (!cb.ok) return cb;
+    return { ok: true, value: { type: 'counterbore', diameter: cb.value.diameter, depth: cb.value.depth } };
+  }
+  if (obj.type === 'countersink') {
+    if (typeof obj.diameter !== 'number' || !Number.isFinite(obj.diameter) || obj.diameter <= 0) {
+      return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`far.diameter` must be a positive finite number.' } };
+    }
+    if (obj.angle !== undefined && (typeof obj.angle !== 'number' || !Number.isFinite(obj.angle) || obj.angle <= 0 || obj.angle >= 180)) {
+      return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`far.angle` must be a finite angle in (0, 180) degrees.' } };
+    }
+    return {
+      ok: true,
+      value: {
+        type: 'countersink',
+        diameter: obj.diameter,
+        ...(obj.angle !== undefined ? { angle: obj.angle as number } : {}),
+      },
+    };
+  }
+  return {
+    ok: false,
+    refusal: { code: 'INVALID_PARAMS', message: '`far.type` must be "counterbore" or "countersink".' },
+  };
+}
+
+function parseHolePatternParam(
+  raw: unknown,
+): { readonly ok: true; readonly value: HolePatternParam } | { readonly ok: false; readonly refusal: CadCommandRefusal } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`pattern` must be { count, step } or { count, about }.' } };
+  }
+  const obj = raw as { count?: unknown; step?: unknown; about?: unknown };
+  if (typeof obj.count !== 'number' || !Number.isInteger(obj.count) || obj.count < 1) {
+    return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`pattern.count` must be an integer >= 1.' } };
+  }
+  if (Array.isArray(obj.step) && obj.step.length === 2 && obj.step.every(v => typeof v === 'number' && Number.isFinite(v))) {
+    return { ok: true, value: { count: obj.count, step: [obj.step[0], obj.step[1]] } };
+  }
+  if (Array.isArray(obj.about) && obj.about.length === 2 && obj.about.every(v => typeof v === 'number' && Number.isFinite(v))) {
+    return { ok: true, value: { count: obj.count, about: [obj.about[0], obj.about[1]] } };
+  }
+  return { ok: false, refusal: { code: 'INVALID_PARAMS', message: '`pattern` requires finite 2D `step` or `about` vector.' } };
+}
+
 function lastSolidBodyRef(doc: StudioDoc, targetNode?: unknown): BodyRef | null {
   if (typeof targetNode === 'number' && Number.isInteger(targetNode) && targetNode >= 0 && targetNode < doc.nodes.length) {
     return { node: targetNode, side: 'solid' };
@@ -1103,20 +1323,24 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
   registry.register({
     id: 'extrude',
     category: 'solid',
-    description: 'Extrude a closed 2D sketch into a solid body with optional boolean operation.',
+    description: 'Extrude a closed 2D sketch into a solid body with optional termination boundaries and boolean operation.',
     sideEffects: 'doc',
     inputSchema: {
       type: 'object',
       properties: {
         sketch: { type: 'integer', minimum: 0, description: 'Sketch node index (defaults to latest sketch).' },
-        height: { type: 'number', exclusiveMinimum: 0, description: 'Extrusion distance in mm.' },
+        height: { type: 'number', exclusiveMinimum: 0, description: 'Extrusion distance in mm (required unless `to` is provided).' },
+        from: { type: 'number', description: 'Optional start offset distance along sketch normal in mm.' },
+        fromObject: { type: 'object', description: 'Optional start termination boundary ({ plane, planeRef, or constructPoint }).' },
+        to: { type: ['string', 'object'], description: 'Optional end termination ("next", { plane }, { planeRef }, { constructPoint }, or { targetNode, faces? }).' },
+        direction: { type: 'integer', enum: [1, -1], description: 'Explicit extrusion direction sign along sketch normal (1 or -1).' },
+        op: { type: 'string', enum: ['new', 'join', 'cut', 'intersect'], description: 'Native extrude boolean mode ("new", "join", "cut", or "intersect").' },
         operation: { type: 'string', enum: ['new', 'union', 'difference', 'intersect'], description: 'Boolean operation with target body (default "new").' },
-        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index for boolean operations.' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index for boolean or termination operations.' },
         symmetric: { type: 'boolean', description: 'Extrude symmetrically on both sides of the sketch plane.' },
         flip: { type: 'boolean', description: 'Flip extrusion direction along -normal.' },
         draft: { type: 'number', description: 'Optional draft angle in degrees.' },
       },
-      required: ['height'],
       additionalProperties: false,
     },
     execute: (ctx, params) => {
@@ -1130,17 +1354,88 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
+      if (params.height === undefined && params.to === undefined) {
+        return {
+          ok: false,
+          commandId: 'extrude',
+          doc: ctx.doc,
+          refusal: { code: 'INVALID_PARAMS', message: 'extrude requires either `height` or `to` termination.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      if (params.op !== undefined && params.operation !== undefined) {
+        return {
+          ok: false,
+          commandId: 'extrude',
+          doc: ctx.doc,
+          refusal: { code: 'INVALID_PARAMS', message: 'extrude accepts either `op` or `operation`, not both.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      let fromObject: TerminationBoundaryParam | undefined;
+      if (params.fromObject !== undefined) {
+        const parsedFrom = parseTerminationBoundaryParam(params.fromObject, 'fromObject', ctx.doc.nodes.length);
+        if (!parsedFrom.ok) {
+          return { ok: false, commandId: 'extrude', doc: ctx.doc, refusal: parsedFrom.refusal, warnings: EMPTY_WARNINGS };
+        }
+        fromObject = parsedFrom.boundary;
+      }
+      let to: 'next' | TerminationBoundaryParam | { target: BodyRef; faces?: string[] } | undefined;
+      if (params.to !== undefined) {
+        const parsedTo = parseExtrudeToParam(params.to, ctx.doc.nodes.length);
+        if (!parsedTo.ok) {
+          return { ok: false, commandId: 'extrude', doc: ctx.doc, refusal: parsedTo.refusal, warnings: EMPTY_WARNINGS };
+        }
+        to = parsedTo.to;
+      }
+      const nativeOp = params.op as 'new' | 'join' | 'cut' | 'intersect' | undefined;
+      let nativeTarget: BodyRef | undefined;
+      if (nativeOp !== undefined || (to !== undefined && params.operation === undefined && params.targetNode !== undefined)) {
+        if (params.targetNode !== undefined) {
+          const ref = lastSolidBodyRef(ctx.doc, params.targetNode);
+          if (!ref) {
+            return {
+              ok: false,
+              commandId: 'extrude',
+              doc: ctx.doc,
+              refusal: { code: 'NO_BODY', message: 'extrude `targetNode` must reference an existing solid body.' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          nativeTarget = ref;
+        } else if (nativeOp && nativeOp !== 'new') {
+          const ref = lastSolidBodyRef(ctx.doc);
+          if (!ref) {
+            return {
+              ok: false,
+              commandId: 'extrude',
+              doc: ctx.doc,
+              refusal: { code: 'NO_BODY', message: `extrude op "${nativeOp}" requires an existing solid target body.` },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          nativeTarget = ref;
+        }
+      }
       const toolIndex = ctx.doc.nodes.length;
       const extNode = {
         kind: 'extrude',
         sketch: sketchIndex,
-        height: params.height as number,
+        ...(typeof params.height === 'number' ? { height: params.height } : {}),
+        ...(typeof params.from === 'number' ? { from: params.from } : {}),
+        ...(fromObject !== undefined ? { fromObject } : {}),
+        ...(to !== undefined ? { to } : {}),
+        ...(params.direction === 1 || params.direction === -1 ? { direction: params.direction } : {}),
+        ...(nativeOp !== undefined ? { op: nativeOp } : {}),
+        ...(nativeTarget !== undefined ? { target: nativeTarget } : {}),
         ...(params.symmetric === true ? { symmetric: true } : {}),
         ...(params.flip === true ? { flip: true } : {}),
         ...(typeof params.draft === 'number' ? { draft: params.draft } : {}),
       } as Extract<ModelNode, { kind: 'extrude' }>;
       const withExt = withNode(ctx.doc, extNode);
-      const combined = applyBooleanOperation(ctx.doc, withExt, toolIndex, params.operation, params.targetNode);
+      const combined = nativeOp !== undefined
+        ? withExt
+        : applyBooleanOperation(ctx.doc, withExt, toolIndex, params.operation, params.targetNode);
       if ('code' in combined) {
         return { ok: false, commandId: 'extrude', doc: ctx.doc, refusal: combined, warnings: EMPTY_WARNINGS };
       }
@@ -1152,15 +1447,19 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
   registry.register({
     id: 'revolve',
     category: 'solid',
-    description: 'Revolve a closed 2D sketch around an axis in sketch space.',
+    description: 'Revolve a closed 2D sketch around an axis in sketch space with optional termination boundaries.',
     sideEffects: 'doc',
     inputSchema: {
       type: 'object',
       properties: {
         sketch: { type: 'integer', minimum: 0, description: 'Sketch node index (defaults to latest sketch).' },
         axis: { type: 'string', enum: ['x', 'y'], description: 'Sketch axis ("x" | "y", default "y").' },
-        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, description: 'Revolve sweep angle in degrees (default 360).' },
+        angle: { type: 'number', exclusiveMinimum: 0, maximum: 360, description: 'Revolve sweep angle in degrees (defaults to 360 when `to` is omitted).' },
+        angle2: { type: 'number', exclusiveMinimum: 0, maximum: 360, description: 'Optional second-side sweep angle in degrees when direction is "two-sided".' },
+        direction: { type: ['string', 'integer'], enum: ['one-side', 'symmetric', 'two-sided', 1, -1], description: 'Optional sweep direction mode or sign (1 | -1).' },
         origin: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 2, description: 'Optional 2D axis origin [u, v] in mm.' },
+        fromObject: { type: 'object', description: 'Optional start termination boundary ({ plane, planeRef, or constructPoint }).' },
+        to: { type: 'object', description: 'Optional end termination boundary ({ plane, planeRef, or constructPoint }).' },
         operation: { type: 'string', enum: ['new', 'union', 'difference', 'intersect'], description: 'Boolean operation with target body (default "new").' },
         targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
       },
@@ -1177,15 +1476,36 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
+      let fromObject: TerminationBoundaryParam | undefined;
+      if (params.fromObject !== undefined) {
+        const parsedFrom = parseTerminationBoundaryParam(params.fromObject, 'fromObject', ctx.doc.nodes.length);
+        if (!parsedFrom.ok) {
+          return { ok: false, commandId: 'revolve', doc: ctx.doc, refusal: parsedFrom.refusal, warnings: EMPTY_WARNINGS };
+        }
+        fromObject = parsedFrom.boundary;
+      }
+      let to: TerminationBoundaryParam | undefined;
+      if (params.to !== undefined) {
+        const parsedTo = parseTerminationBoundaryParam(params.to, 'to', ctx.doc.nodes.length);
+        if (!parsedTo.ok) {
+          return { ok: false, commandId: 'revolve', doc: ctx.doc, refusal: parsedTo.refusal, warnings: EMPTY_WARNINGS };
+        }
+        to = parsedTo.boundary;
+      }
       const toolIndex = ctx.doc.nodes.length;
+      const angle = typeof params.angle === 'number' ? params.angle : (to !== undefined ? undefined : 360);
       const revNode: Extract<ModelNode, { kind: 'revolve' }> = {
         kind: 'revolve',
         sketch: sketchIndex,
         axis: (params.axis === 'x' ? 'x' : 'y'),
-        angle: typeof params.angle === 'number' ? params.angle : 360,
+        ...(angle !== undefined ? { angle } : {}),
+        ...(typeof params.angle2 === 'number' ? { angle2: params.angle2 } : {}),
+        ...(params.direction !== undefined ? { direction: params.direction as 'one-side' | 'symmetric' | 'two-sided' | 1 | -1 } : {}),
         ...(Array.isArray(params.origin)
           ? { origin: [Number(params.origin[0]), Number(params.origin[1])] as [number, number] }
           : {}),
+        ...(fromObject !== undefined ? { fromObject } : {}),
+        ...(to !== undefined ? { to } : {}),
       };
       const withRev = withNode(ctx.doc, revNode);
       const combined = applyBooleanOperation(ctx.doc, withRev, toolIndex, params.operation, params.targetNode);
@@ -1514,7 +1834,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
   registry.register({
     id: 'hole',
     category: 'modify',
-    description: 'Cut a through or blind circular hole into an existing solid body.',
+    description: 'Cut a through or blind circular hole (with optional counterbore, countersink, pattern, termination, and far-side seat) into an existing solid body.',
     sideEffects: 'doc',
     inputSchema: {
       type: 'object',
@@ -1524,6 +1844,13 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         depth: { type: 'number', exclusiveMinimum: 0, description: 'Optional blind depth in mm (omit for through hole).' },
         axis: { type: 'string', enum: ['x', 'y', 'z'], description: 'Hole axis (default "z").' },
         side: { type: 'string', enum: ['min', 'max'], description: 'Entry side along axis (default "max").' },
+        counterbore: { type: 'object', description: 'Optional near-side counterbore { diameter, depth } in mm.' },
+        countersink: { type: 'number', exclusiveMinimum: 0, description: 'Optional near-side countersink diameter in mm.' },
+        countersinkAngle: { type: 'number', exclusiveMinimum: 0, maximum: 179.9, description: 'Optional near-side countersink angle in degrees.' },
+        pattern: { type: 'object', description: 'Optional linear ({ count, step: [dx, dy] }) or circular ({ count, about: [cx, cy] }) hole pattern.' },
+        fromObject: { type: 'object', description: 'Optional start termination boundary ({ plane, planeRef, or constructPoint }).' },
+        to: { type: ['string', 'object'], description: 'Optional end termination ("through", { plane }, { planeRef }, or { constructPoint }).' },
+        far: { type: ['string', 'object'], description: 'Optional far-side exit seat for through holes ("same", { type: "counterbore", diameter, depth }, or { type: "countersink", diameter, angle? }).' },
         targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
       },
       required: ['center', 'radius'],
@@ -1540,6 +1867,50 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
+      let counterbore: { diameter: number; depth: number } | undefined;
+      if (params.counterbore !== undefined) {
+        const parsed = parseHoleCounterboreParam(params.counterbore, 'counterbore');
+        if (!parsed.ok) {
+          return { ok: false, commandId: 'hole', doc: ctx.doc, refusal: parsed.refusal, warnings: EMPTY_WARNINGS };
+        }
+        counterbore = parsed.value;
+      }
+      let pattern: HolePatternParam | undefined;
+      if (params.pattern !== undefined) {
+        const parsed = parseHolePatternParam(params.pattern);
+        if (!parsed.ok) {
+          return { ok: false, commandId: 'hole', doc: ctx.doc, refusal: parsed.refusal, warnings: EMPTY_WARNINGS };
+        }
+        pattern = parsed.value;
+      }
+      let fromObject: TerminationBoundaryParam | undefined;
+      if (params.fromObject !== undefined) {
+        const parsed = parseTerminationBoundaryParam(params.fromObject, 'fromObject', ctx.doc.nodes.length);
+        if (!parsed.ok) {
+          return { ok: false, commandId: 'hole', doc: ctx.doc, refusal: parsed.refusal, warnings: EMPTY_WARNINGS };
+        }
+        fromObject = parsed.boundary;
+      }
+      let to: 'through' | TerminationBoundaryParam | undefined;
+      if (params.to !== undefined) {
+        if (params.to === 'through') {
+          to = 'through';
+        } else {
+          const parsed = parseTerminationBoundaryParam(params.to, 'to', ctx.doc.nodes.length);
+          if (!parsed.ok) {
+            return { ok: false, commandId: 'hole', doc: ctx.doc, refusal: parsed.refusal, warnings: EMPTY_WARNINGS };
+          }
+          to = parsed.boundary;
+        }
+      }
+      let far: HoleFarSeatParam | undefined;
+      if (params.far !== undefined) {
+        const parsed = parseHoleFarSeatParam(params.far);
+        if (!parsed.ok) {
+          return { ok: false, commandId: 'hole', doc: ctx.doc, refusal: parsed.refusal, warnings: EMPTY_WARNINGS };
+        }
+        far = parsed.value;
+      }
       const center = params.center as [number, number];
       const nextDoc = withNode(ctx.doc, {
         kind: 'hole',
@@ -1549,6 +1920,13 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         ...(typeof params.depth === 'number' ? { depth: params.depth } : {}),
         ...(params.axis === 'x' || params.axis === 'y' || params.axis === 'z' ? { axis: params.axis } : {}),
         ...(params.side === 'min' || params.side === 'max' ? { side: params.side } : {}),
+        ...(counterbore !== undefined ? { counterbore } : {}),
+        ...(typeof params.countersink === 'number' ? { countersink: params.countersink } : {}),
+        ...(typeof params.countersinkAngle === 'number' ? { countersinkAngle: params.countersinkAngle } : {}),
+        ...(pattern !== undefined ? { pattern } : {}),
+        ...(fromObject !== undefined ? { fromObject } : {}),
+        ...(to !== undefined ? { to } : {}),
+        ...(far !== undefined ? { far } : {}),
       });
       return finalizeDocMutation('hole', ctx.doc, nextDoc);
     },
