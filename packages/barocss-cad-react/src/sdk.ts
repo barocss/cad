@@ -39,6 +39,13 @@ export type {
   UseCadMeasureResult,
 } from './sdk-controls.js';
 export {
+  useSixDofNavigation,
+} from './sdk-six-dof.js';
+export type {
+  UseSixDofNavigationOptions,
+  UseSixDofNavigationResult,
+} from './sdk-six-dof.js';
+export {
   CadDrawing,
   renderCadDrawingSvg,
   extractDrawingHit,

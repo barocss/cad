@@ -51,7 +51,28 @@ export interface ViewerLightingCapabilities {
   defaultLighting: MeshLighting;
   unsupported: { environmentMap: string; shadows: string; postProcessing: string };
 }
-export interface ViewerPointerControlOptions { onError?: (error: unknown) => void }
+export interface ViewerPointerControlOptions {
+  onError?: (error: unknown) => void;
+  /** Trace visible model surface under cursor/center as rotation pivot (#3876). */
+  tracedPivot?: boolean;
+  /** Stop wheel and drag zoom before penetrating model surfaces (#3876). */
+  stopZoomAtModel?: boolean;
+  /** Minimum scene-unit clearance from picked surface when `stopZoomAtModel` is enabled. */
+  minSurfaceClearanceScene?: number;
+  /** Lock horizon to `worldUp` during traced-pivot orbit (#3876). */
+  keepHorizonLevel?: boolean;
+  /** Unit world-up vector when `keepHorizonLevel` is enabled (default `[0, 1, 0]`). */
+  worldUp?: ReadVec3;
+  /** Enable Ctrl/Alt + primary drag vertical zoom using the same `stopZoomAtModel` boundary (#3876). */
+  enableDragZoom?: boolean;
+  /** Emitted when the traced pivot indicator visibility or 3D position changes during rotation. */
+  onPivotIndicatorChange?: (state: {
+    readonly visible: boolean;
+    readonly positionScene: ReadVec3 | null;
+    readonly source: 'surface' | 'visible-bounds-center' | 'camera-target' | null;
+    readonly opacity: number;
+  }) => void;
+}
 export interface ViewerPointerControls { dispose(): void }
 export interface ViewerKeyboardControlOptions { onError?: (error: unknown) => void }
 export interface ViewerKeyboardControls { dispose(): void }

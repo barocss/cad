@@ -29,8 +29,11 @@ const STUB_VIEWER_LOAD_RESULT = Object.freeze({
     'export function createViewer(){throw new Error("No GPU calls in this controlled sink test");}',
     'export function createUniversalViewer(){throw new Error("No GPU calls in this controlled sink test");}',
     'export function renderDisplayMeshesSvg(input, opts = {}){const w = opts.width ?? 480; const h = opts.height ?? 360; const id = input?.bodies?.[0]?.bodyId ?? "body"; return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" data-viewer-fallback="svg"><g data-body-id="${id}"></g></svg>`;}',
+    'export { createDefaultSixDofConfig, mergeSixDofConfig, resetSixDofAxes, restoreDefaultSixDofConfig } from "./viewer-navigation.ts";',
+    'export { createSixDofNavigationController } from "./six-dof-input.ts";',
   ].join('\n'),
   loader: 'js',
+  resolveDir: resolve(root, '../barocss-viewer/src'),
 });
 const EXAMPLE_RETRY_VIEWER_LOAD_RESULT = Object.freeze({
   contents: 'export const ExistingViewerHost={create:canvas=>globalThis.__cadExampleRetrySink.create(canvas)};',
