@@ -3,6 +3,25 @@ import type { BodyRef, GearMesh, ModelNode } from './nodeTypes';
 import { isObj } from '../util/guards';
 import { remapRegisteredNodeRefs } from './featureNodeRegistry';
 
+function remapBoundarySpec(
+  spec: unknown,
+  map: (i: number) => number,
+  ref: (r: BodyRef) => BodyRef,
+): unknown {
+  if (!isObj(spec)) return spec;
+  const s = { ...spec } as Record<string, unknown>;
+  if (typeof s.planeRef === 'number') s.planeRef = map(s.planeRef);
+  if (typeof s.constructPoint === 'number') {
+    s.constructPoint = map(s.constructPoint);
+  } else if (isObj(s.constructPoint) && !Array.isArray(s.constructPoint) && typeof s.constructPoint.node === 'number') {
+    s.constructPoint = { ...s.constructPoint, node: map(s.constructPoint.node) };
+  }
+  if (isObj(s.target) && typeof s.target.node === 'number' && typeof s.target.side === 'string') {
+    s.target = ref(s.target as unknown as BodyRef);
+  }
+  return s;
+}
+
 /**
  * Rewrites all node-index references inside `node` through `map`.
  * (String feature IDs `n<k>` remain stable across index shifts.)
@@ -76,6 +95,26 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     }
   }
   if (n.kind === 'sketch' && n.planeRef !== undefined) n.planeRef = map(n.planeRef);
+  if (n.kind === 'sketch' && isObj(n.derivedLink) && typeof n.derivedLink.targetPlaneRef === 'number') {
+    n.derivedLink = { ...n.derivedLink, targetPlaneRef: map(n.derivedLink.targetPlaneRef) };
+  }
+  if (n.kind === 'extrude' || n.kind === 'revolve' || n.kind === 'hole') {
+    if (n.fromObject !== undefined) (n as { fromObject: unknown }).fromObject = remapBoundarySpec(n.fromObject, map, ref);
+    if (n.to !== undefined) (n as { to: unknown }).to = remapBoundarySpec(n.to, map, ref);
+    if (n.kind === 'extrude' && n.target !== undefined) (n as { target: BodyRef }).target = ref(n.target);
+  }
+  if (n.kind === 'sweep') {
+    if (Array.isArray(n.path)) {
+      n.path = n.path.map(st =>
+        st.kind === 'straight' && st.branch?.childSweepNode !== undefined
+          ? { ...st, branch: { ...st.branch, childSweepNode: map(st.branch.childSweepNode) } }
+          : st,
+      );
+    }
+    if (n.parentBranch !== undefined) {
+      n.parentBranch = { ...n.parentBranch, sweepNode: map(n.parentBranch.sweepNode) };
+    }
+  }
   if (n.kind === 'thin-extrude') {
     if (n.sketch !== undefined) (n as { sketch: number }).sketch = map(n.sketch);
     if (n.planeRef !== undefined) (n as { planeRef: number }).planeRef = map(n.planeRef);

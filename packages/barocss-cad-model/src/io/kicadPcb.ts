@@ -550,8 +550,11 @@ function remapNodeReferences(
     }
     for (const k of Object.keys(obj)) {
       const val = obj[k];
-      if ((k === 'sketch' || k === 'skeleton' || k === 'planeRef' || k === 'frame' || k === 'cellSketch' || k === 'boundarySketch') && typeof val === 'number') {
+      if ((k === 'sketch' || k === 'skeleton' || k === 'planeRef' || k === 'targetPlaneRef' || k === 'constructPoint' || k === 'childSweepNode' || k === 'sweepNode' || k === 'frame' || k === 'cellSketch' || k === 'boundarySketch') && typeof val === 'number') {
         obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
+      } else if (k === 'constructPoint' && val && typeof val === 'object' && !Array.isArray(val) && typeof (val as { node?: unknown }).node === 'number') {
+        const cp = val as Record<string, unknown>;
+        cp.node = shiftNodeIndex(cp.node as number, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
       } else if (obj.kind === 'rail-revolve' && (k === 'profile' || k === 'rail') && typeof val === 'number') {
         obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
       } else if (obj.kind === 'surface-sweep' && (k === 'profile' || k === 'path') && typeof val === 'number') {

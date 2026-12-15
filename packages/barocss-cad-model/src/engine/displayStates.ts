@@ -763,6 +763,8 @@ export function resolveEffectiveDisplayState(
     let activeVisibleBodies = new Set<string>(Object.keys(bodies).filter(bid => !bodies[bid].hidden));
     let activeVisibleOccs = new Set<string>(Object.keys(occurrences).filter(oid => !occurrences[oid].hidden));
     let hasScopedLayer = false;
+    const manuallyHiddenBodies = new Set<string>();
+    const manuallyHiddenOccs = new Set<string>();
 
     for (const layer of layers) {
       const hasExplicitScope = layer.isolatedBodyIds !== undefined || layer.isolatedOccurrenceIds !== undefined;
@@ -778,7 +780,7 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          if (!hasScopedLayer || activeVisibleBodies.has(bid)) nextBodies.add(bid);
+          if ((!hasScopedLayer && !manuallyHiddenBodies.has(bid)) || activeVisibleBodies.has(bid)) nextBodies.add(bid);
         }
         const nextOccs = new Set<string>();
         for (const oid of layer.isolatedOccurrenceIds ?? []) {
@@ -791,7 +793,7 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          if (!hasScopedLayer || activeVisibleOccs.has(oid)) nextOccs.add(oid);
+          if ((!hasScopedLayer && !manuallyHiddenOccs.has(oid)) || activeVisibleOccs.has(oid)) nextOccs.add(oid);
         }
         activeVisibleBodies = nextBodies;
         activeVisibleOccs = nextOccs;
@@ -808,6 +810,7 @@ export function resolveEffectiveDisplayState(
           continue;
         }
         activeVisibleBodies.delete(hid);
+        manuallyHiddenBodies.add(hid);
       }
       for (const hid of layer.manuallyHiddenOccurrenceIds ?? []) {
         if (!Object.hasOwn(occurrences, hid)) {
@@ -820,6 +823,7 @@ export function resolveEffectiveDisplayState(
           continue;
         }
         activeVisibleOccs.delete(hid);
+        manuallyHiddenOccs.add(hid);
       }
     }
 

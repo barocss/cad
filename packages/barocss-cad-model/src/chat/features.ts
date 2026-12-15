@@ -925,7 +925,25 @@ export function deleteFeature(doc: StudioDoc, index: number): { doc: StudioDoc; 
     const by = r.part === BASE ? gone(r.face) : undefined;
     if (by !== undefined) return { error: `${mateLabel(mate, k)} uses the face "${r.face}" made by feature ${by}; delete that mate first.` };
   }
-  const next = kept.map(i => renumber(nodes[i], map));
+  const next = kept.map(i => {
+    const renumbered = renumber(nodes[i], map);
+    if (renumbered.kind === 'sweep' && Array.isArray(renumbered.path)) {
+      const orig = nodes[i] as Extract<ModelNode, { kind: 'sweep' }>;
+      let changed = false;
+      const cleanedPath = renumbered.path.map((st, si) => {
+        const origSt = orig.path[si];
+        if (origSt?.kind === 'straight' && origSt.branch?.childSweepNode !== undefined && removed.has(origSt.branch.childSweepNode)) {
+          changed = true;
+          const restBranch = { ...(st.kind === 'straight' && st.branch ? st.branch : origSt.branch) };
+          delete (restBranch as { childSweepNode?: number }).childSweepNode;
+          return { ...st, branch: restBranch };
+        }
+        return st;
+      });
+      if (changed) return { ...renumbered, path: cleanedPath };
+    }
+    return renumbered;
+  });
   const remappedCanvases = remapDocCanvasPlaneRefs(doc, {
     beforeNodes: nodes,
     afterNodes: next,

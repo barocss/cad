@@ -742,3 +742,91 @@ test('#4056 & #4057 regression: nested sub-assembly phantom overlay excludes sta
   assert.equal(eff.bodies.b1.ghost, true);
   assert.equal(eff.bodies.b1.opacity, 0.35);
 });
+
+test('#4149 & #4150 regression: manual-hide isolation layer stays hidden behind subsequent scoped isolation layer (bodies & occurrences) and phantom overlay evaluation guards projection errors', () => {
+  // 1. (#4149) Two visible bodies + two visible occurrences
+  let doc = hingeAssemblyDoc();
+  doc = withIds({
+    ...doc,
+    nodes: [
+      ...doc.nodes,
+      { kind: 'sketch', profile: 'rectangle', min: [80, 0], max: [100, 20] },
+      { kind: 'extrude', sketch: 2, height: 10 },
+    ],
+    outputs: {
+      ...(doc.outputs ?? {}),
+      b2: { node: 3 },
+    },
+  });
+
+  // Layer 1: manual-hide-only (no explicit isolatedBodyIds/isolatedOccurrenceIds) hides b1 and leaf
+  let stack = createIsolationStack();
+  stack = pushIsolationLayer(stack, { id: 'l1_manual' });
+  stack = hideInIsolationLayer(stack, {
+    bodyIds: ['b1'],
+    occurrenceIds: ['leaf'],
+  });
+  // Layer 2: scoped isolation lists BOTH b1 & b2 and BOTH leaf & cover
+  stack = pushIsolationLayer(stack, {
+    id: 'l2_scoped',
+    isolatedBodyIds: ['b1', 'b2'],
+    isolatedOccurrenceIds: ['leaf', 'cover'],
+  });
+
+  const resolved = resolveEffectiveDisplayState(doc, { isolationStack: stack });
+  assert.equal(resolved.bodies.b1.hidden, true, 'b1 manually hidden in layer 1 must NOT be re-shown by layer 2 scoped isolation');
+  assert.equal(resolved.bodies.b2.hidden, false, 'b2 listed in layer 2 scoped isolation must remain visible');
+  assert.equal(resolved.occurrences.leaf.hidden, true, 'leaf manually hidden in layer 1 must NOT be re-shown by layer 2 scoped isolation');
+  assert.equal(resolved.occurrences.cover.hidden, false, 'cover listed in layer 2 scoped isolation must remain visible');
+
+  // Popping layer 2 keeps layer 1's manual hides intact; popping layer 1 restores full visibility
+  const afterPop1 = resolveEffectiveDisplayState(doc, { isolationStack: popIsolationLayer(stack) });
+  assert.equal(afterPop1.bodies.b1.hidden, true);
+  assert.equal(afterPop1.occurrences.leaf.hidden, true);
+  const afterExit = resolveEffectiveDisplayState(doc, { isolationStack: exitAllIsolation(stack) });
+  assert.equal(afterExit.bodies.b1.hidden, false);
+  assert.equal(afterExit.occurrences.leaf.hidden, false);
+
+  // Sanity: isolating a body hidden ONLY by base Display State (no prior manual-hide isolation layer) still shows it
+  const dsDoc = upsertDisplayState(doc, {
+    id: 'ds_hide_b1',
+    name: 'Hide b1',
+    bodies: { b1: { hidden: true } },
+  });
+  const firstScopeStack = pushIsolationLayer(createIsolationStack('ds_hide_b1'), {
+    id: 'l1_iso_b1',
+    isolatedBodyIds: ['b1'],
+  });
+  const isoFromDs = resolveEffectiveDisplayState(dsDoc, { isolationStack: firstScopeStack });
+  assert.equal(isoFromDs.bodies.b1.hidden, false, 'explicitly isolating a Display-State-hidden body on first scoped layer should show it');
+  assert.equal(isoFromDs.bodies.b2.hidden, true);
+
+  // 2. (#4150) Overlay projection/evaluation failures return structured { ok: false, error, diagnostics } instead of throwing
+  const badOverlayDoc = upsertAssemblyPosition(hingeAssemblyDoc(), {
+    id: 'pos_bad_scale',
+    name: 'Degenerate',
+    occurrences: {
+      leaf: { position: [1e18, 1e18, 1e18], rotation: [0, 0, 0] },
+    },
+  });
+  // Inject a malformed moved instance doc whose evaluation fails during overlay extraction/projection
+  const brokenLeafDoc: StudioDoc = withIds({
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [-10, -10] },
+      { kind: 'extrude', sketch: 0, height: -5 },
+    ],
+  });
+  const brokenOverlayAsm: StudioDoc = {
+    ...badOverlayDoc,
+    instances: [
+      { ...badOverlayDoc.instances![0], doc: brokenLeafDoc },
+      badOverlayDoc.instances![1],
+    ],
+  };
+  const overlayRes = evaluateDrawingViewWithState(brokenOverlayAsm, 'top', {
+    overlayPositions: [{ assemblyPositionId: 'pos_90deg', lineStyle: 'phantom' }],
+  });
+  assert.equal(overlayRes.ok, false, 'broken overlay must return structured { ok: false } without throwing');
+  assert.ok(typeof overlayRes.error === 'string' && overlayRes.error.length > 0);
+});

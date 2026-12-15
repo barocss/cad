@@ -40,9 +40,9 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
   // (A frame refers to the bodies its members are trimmed to, FR3b: not built on them.)
   : node.kind === 'frame' && node.trims?.some(t => 'body' in t) ? [...parentsOf(node), ...node.trims.flatMap(t => 'body' in t ? [t.body.node] : [])]
   : node.kind === 'revolve' && node.axisRef
-    ? [node.sketch, ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])]
+    ? [...new Set([...parentsOf(node), ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])])]
   : node.kind === 'align' ? [node.parent.node, 'plane' in node.target ? node.target.plane : node.target.body.node]
-  : node.kind === 'hole' && node.planeRef !== undefined ? [node.parent.node, node.planeRef]
+  : node.kind === 'hole' ? parentsOf(node)
   : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
     ? [node.parent.node, node.source.node]
   : node.kind === 'curve-body-pattern'
@@ -57,7 +57,8 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
 
 function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?: readonly ModelNode[]): number[] {
   const sketch = nodes?.[node.sketch];
-  return sketch?.kind === 'sketch' && sketch.on ? [node.sketch, sketch.on.node] : [node.sketch];
+  const base = parentsOf(node);
+  return sketch?.kind === 'sketch' && sketch.on && !base.includes(sketch.on.node) ? [...base, sketch.on.node] : base;
 }
 
 function boundaryDeps(spec: unknown): number[] {
@@ -107,6 +108,9 @@ export function parentsOf(node: ModelNode): number[] {
     case 'rounded-rectangle-inset': return [node.sourceSketch];
     case 'sketch': {
       const planeDeps = node.planeRef !== undefined ? [node.planeRef] : [];
+      if (node.derivedLink?.targetPlaneRef !== undefined && !planeDeps.includes(node.derivedLink.targetPlaneRef)) {
+        planeDeps.push(node.derivedLink.targetPlaneRef);
+      }
       if (node.association === undefined) return node.pocketFloor && node.on ? [...planeDeps, node.on.node] : planeDeps;
       const a = node.association;
       if (!a || a.kind !== 'planar-face-outline-inset' || a.version !== 1 || !a.source || !Number.isInteger(a.source.node) || a.source.node < 0 || a.source.side !== 'solid' || Object.keys(a.source).some(k => k !== 'node' && k !== 'side') || typeof a.sourceFeature !== 'string' || !a.sourceFeature || typeof a.face !== 'string' || !a.face || a.face.includes('+') || !Number.isFinite(a.insetMM) || a.insetMM <= 0) throw docRefusal('BAD_REFERENCE', 'Associative sketch: the stored recipe is malformed.');
@@ -123,7 +127,8 @@ export function parentsOf(node: ModelNode): number[] {
       ...boundaryDeps(node.fromObject),
       ...boundaryDeps(node.to),
     ];
-    case 'region-extrude': case 'face-end-extrude': case 'sweep': case 'sheet-base': return [node.sketch];
+    case 'region-extrude': case 'face-end-extrude': case 'sheet-base': return [node.sketch];
+    case 'sweep': return node.parentBranch !== undefined ? [node.sketch, node.parentBranch.sweepNode] : [node.sketch];
     case 'thin-extrude': return [
       ...(node.sketch !== undefined ? [node.sketch] : []),
       ...(node.planeRef !== undefined ? [node.planeRef] : []),

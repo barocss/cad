@@ -449,3 +449,118 @@ test('#4142 fail-closed RangeError guards reject non-finite/out-of-range options
     RangeError,
   );
 });
+
+test('#4151 public convergence report builders enforce strict monotonic refinement and fail-closed on NaN/Infinity metrics', () => {
+  // 1. computeRelativeDeltaPct never treats (Infinity, Infinity) as 0% delta
+  assert.equal(computeRelativeDeltaPct(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY), 100);
+  assert.equal(computeRelativeDeltaPct(Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY), 100);
+  assert.equal(computeRelativeDeltaPct(Number.NaN, 10), 100);
+
+  const baseFeaLevel = {
+    level: 0, voxelSizeMM: 4, elementCount: 16, nodeCount: 36, dofCount: 108,
+    converged: true, iterations: 12, relativeResidual: 1e-8,
+    maxVonMisesMPa: 50, minSafetyFactor: 5.5, maxDisplacementMM: 0.1, strainEnergyNMM: 1,
+  };
+  const fineFeaLevel = {
+    level: 1, voxelSizeMM: 2.8, elementCount: 48, nodeCount: 96, dofCount: 288,
+    converged: true, iterations: 18, relativeResidual: 1e-8,
+    maxVonMisesMPa: 50.5, minSafetyFactor: 5.45, maxDisplacementMM: 0.101, strainEnergyNMM: 1.01,
+  };
+
+  // 2. Non-monotone FEA voxel sizes (equal [4, 4] or reversed [2.8, 4]) must throw RangeError
+  assert.throws(
+    () => buildFeaMeshConvergenceReport([baseFeaLevel, { ...fineFeaLevel, voxelSizeMM: 4 }]),
+    RangeError,
+    'equal voxelSizeMM [4, 4] must throw RangeError',
+  );
+  assert.throws(
+    () => buildFeaMeshConvergenceReport([fineFeaLevel, baseFeaLevel]),
+    RangeError,
+    'reversed voxelSizeMM [2.8, 4] must throw RangeError',
+  );
+
+  // 3. Non-monotone or mismatched thermal cellCount must throw RangeError
+  const baseTh = {
+    level: 0, resolution: [6, 6, 6], cellCount: 216, converged: true, iterations: 20, maxResidualC: 1e-6,
+    minTempC: 25, maxTempC: 60, meanTempC: 42, deltaTempC: 35, maxHeatFluxWPerM2: 5000,
+  };
+  const fineTh = {
+    level: 1, resolution: [9, 9, 9], cellCount: 729, converged: true, iterations: 30, maxResidualC: 1e-6,
+    minTempC: 25, maxTempC: 60.5, meanTempC: 42.2, deltaTempC: 35.5, maxHeatFluxWPerM2: 5020,
+  };
+  assert.throws(
+    () => buildThermalMeshConvergenceReport([baseTh, { ...baseTh, level: 1 }]),
+    RangeError,
+    'identical thermal grid [6,6,6] -> [6,6,6] must throw RangeError',
+  );
+  assert.throws(
+    () => buildThermalMeshConvergenceReport([fineTh, baseTh]),
+    RangeError,
+    'coarsening thermal grid [9,9,9] -> [6,6,6] must throw RangeError',
+  );
+  assert.throws(
+    () => buildThermalMeshConvergenceReport([{ ...baseTh, cellCount: 0 }, fineTh]),
+    RangeError,
+    'zero/mismatched cellCount must throw RangeError',
+  );
+
+  // 4. Diverged (Infinity, Infinity) or NaN metrics MUST fail-closed (solver_unconverged, meshConverged: false) even at thresholdPct: 100!
+  const infFea = buildFeaMeshConvergenceReport(
+    [
+      { ...baseFeaLevel, maxVonMisesMPa: Number.POSITIVE_INFINITY },
+      { ...fineFeaLevel, maxVonMisesMPa: Number.POSITIVE_INFINITY },
+    ],
+    { thresholdPct: 5 },
+  );
+  assert.equal(infFea.status, 'solver_unconverged');
+  assert.equal(infFea.meshConverged, false);
+
+  const nanFeaAt100 = buildFeaMeshConvergenceReport(
+    [
+      { ...baseFeaLevel, maxDisplacementMM: Number.NaN },
+      fineFeaLevel,
+    ],
+    { thresholdPct: 100 },
+  );
+  assert.equal(nanFeaAt100.status, 'solver_unconverged');
+  assert.equal(nanFeaAt100.meshConverged, false);
+
+  const nanSfFea = buildFeaMeshConvergenceReport(
+    [
+      { ...baseFeaLevel, minSafetyFactor: Number.NaN },
+      fineFeaLevel,
+    ],
+    { thresholdPct: 100 },
+  );
+  assert.equal(nanSfFea.status, 'solver_unconverged');
+  assert.equal(nanSfFea.meshConverged, false);
+
+  // Sanity: legitimate zero-stress FEA (maxVonMisesMPa === 0, minSafetyFactor === Infinity on both levels) still converges!
+  const zeroStressFea = buildFeaMeshConvergenceReport([
+    { ...baseFeaLevel, maxVonMisesMPa: 0, minSafetyFactor: Number.POSITIVE_INFINITY, maxDisplacementMM: 0 },
+    { ...fineFeaLevel, maxVonMisesMPa: 0, minSafetyFactor: Number.POSITIVE_INFINITY, maxDisplacementMM: 0 },
+  ]);
+  assert.equal(zeroStressFea.status, 'converged');
+  assert.equal(zeroStressFea.meshConverged, true);
+
+  // Thermal Infinity / NaN fail-closed even at thresholdPct: 100
+  const infThermal = buildThermalMeshConvergenceReport(
+    [
+      { ...baseTh, maxTempC: Number.POSITIVE_INFINITY },
+      { ...fineTh, maxTempC: Number.POSITIVE_INFINITY },
+    ],
+    { thresholdPct: 5 },
+  );
+  assert.equal(infThermal.status, 'solver_unconverged');
+  assert.equal(infThermal.meshConverged, false);
+
+  const nanThermalAt100 = buildThermalMeshConvergenceReport(
+    [
+      { ...baseTh, deltaTempC: Number.NaN },
+      fineTh,
+    ],
+    { thresholdPct: 100 },
+  );
+  assert.equal(nanThermalAt100.status, 'solver_unconverged');
+  assert.equal(nanThermalAt100.meshConverged, false);
+});
