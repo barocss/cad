@@ -236,3 +236,67 @@ test('#1566 self-collision clearance, gravity joint torque, and workspace manipu
   const svg = renderWorkspaceManipulabilitySvg(arm, 'tcp', clearPose, ws, [0.55, 0.2, 0.45]);
   assert.ok(svg.includes('<svg') && svg.includes('WORKSPACE &amp; MANIPULABILITY'));
 });
+
+test('#4038 [P2]: parseUrdfXml round-trips mesh scale & guards non-finite cylinder/sphere dims; computeUrdfInertialFromBrep validates provenance & rejects zero-mass B-Rep mass-only override', () => {
+  // 1. exportUrdfXml <-> parseUrdfXml preserves mesh scale on both visual and collision
+  const meshRobot = {
+    name: 'scale_bot',
+    links: [{
+      name: 'l1',
+      visual: { geometry: { kind: 'mesh', filename: 'vis.stl', scale: [0.001, 0.001, 0.001] } },
+      collision: { geometry: { kind: 'mesh', filename: 'col.stl', scale: [0.002, 0.003, 0.004] } },
+    }],
+    joints: [],
+  };
+  const parsedMesh = parseUrdfXml(exportUrdfXml(meshRobot));
+  assert.deepEqual(parsedMesh.links[0].visual?.geometry, {
+    kind: 'mesh',
+    filename: 'vis.stl',
+    scale: [0.001, 0.001, 0.001],
+  });
+  assert.deepEqual(parsedMesh.links[0].collision?.geometry, {
+    kind: 'mesh',
+    filename: 'col.stl',
+    scale: [0.002, 0.003, 0.004],
+  });
+
+  // 2. Non-finite / non-positive sphere & cylinder dimensions never propagate NaN
+  const badDimXml = [
+    '<robot name="r">',
+    '  <link name="l1">',
+    '    <visual><geometry><cylinder radius="bad" length="-5"/></geometry></visual>',
+    '    <collision><geometry><sphere radius="bad"/></geometry></collision>',
+    '  </link>',
+    '</robot>',
+  ].join('\n');
+  const parsedBad = parseUrdfXml(badDimXml);
+  assert.equal(parsedBad.links[0].visual?.geometry.kind, 'cylinder');
+  assert.ok(Number.isFinite(parsedBad.links[0].visual.geometry.radius) && parsedBad.links[0].visual.geometry.radius > 0);
+  assert.ok(Number.isFinite(parsedBad.links[0].visual.geometry.length) && parsedBad.links[0].visual.geometry.length > 0);
+  assert.equal(parsedBad.links[0].collision?.geometry.kind, 'sphere');
+  assert.ok(Number.isFinite(parsedBad.links[0].collision.geometry.radius) && parsedBad.links[0].collision.geometry.radius > 0);
+
+  // 3. computeUrdfInertialFromBrep rejects invalid provenance and zero-mass/degenerate B-Rep mass-only override
+  const validBox = extrudeProfileWithHoles({
+    id: 'valid_box_4038',
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [20, 0] },
+      { kind: 'line', start: [20, 20] },
+      { kind: 'line', start: [0, 20] },
+    ],
+    from: 0,
+    height: 20,
+  });
+  assert.throws(
+    () => computeUrdfInertialFromBrep(validBox, 2.7, { massKg: 0.5, provenance: 'invalid' }),
+    /provenance/i,
+    'computeUrdfInertialFromBrep must reject unknown physicalOverride.provenance',
+  );
+  const emptyBrep = { ...validBox, id: 'empty_4038', faces: [], shells: [] };
+  assert.throws(
+    () => computeUrdfInertialFromBrep(emptyBrep, 2.7, { massKg: 0.5, provenance: 'vendor_datasheet' }),
+    /inertia|mass|volume/i,
+    'computeUrdfInertialFromBrep must reject zero-mass/empty B-Rep in mass-only physicalOverride',
+  );
+});

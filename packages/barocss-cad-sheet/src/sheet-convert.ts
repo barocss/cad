@@ -463,6 +463,13 @@ export function recognizeSheetBends(
  */
 export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult {
   const { targetBrep, existingSheet, faceName, thickness, bendRadius, rules, fail } = input;
+  if (thickness !== undefined && (typeof thickness !== 'number' || !Number.isFinite(thickness) || !(thickness > 0))) {
+    return fail('PARAMETER', `thickness must be a finite positive number (got ${String(thickness)})`);
+  }
+  const rollThreshold = input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (typeof rollThreshold !== 'number' || !Number.isFinite(rollThreshold) || !(rollThreshold > 0)) {
+    return fail('PARAMETER', `rollRatioThreshold (${String(rollThreshold)}) must be finite and positive`);
+  }
   validateBendRules(rules, fail);
   const faceMatches = targetBrep.faces.filter(f => f.name === faceName || baseName(f.name ?? f.id) === faceName);
   if (!faceMatches.length) fail('REFERENCE', `no face named ${faceName}`);
@@ -520,7 +527,6 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
   const detectedThickness = Math.round(chosen.sep * 1e6) / 1e6;
   const resolvedFixedFace = face.name ?? faceName;
 
-  const rollThreshold = input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
   const applyDinRoll = input.din6935RollCorrection === true;
 
   // Preserve distinct per-bend inner radii when re-converting an existing sheet-metal body,
@@ -1127,12 +1133,27 @@ export function measureSheetBody(
  */
 export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeResult {
   const { targetBrep, existingSheet, faceName, thickness, fail } = input;
+  if (thickness !== undefined && (typeof thickness !== 'number' || !Number.isFinite(thickness) || !(thickness > 0))) {
+    return fail('PARAMETER', `thickness must be a finite positive number (got ${String(thickness)})`);
+  }
   const newRuleObj = typeof input.newRule === 'object' && input.newRule !== null ? input.newRule : undefined;
   const generateRule = input.newRule === true || newRuleObj !== undefined;
   if ((input.rules !== undefined || input.pressBrake !== undefined) && generateRule) {
     return fail('PARAMETER', 'give sheet-recognize either top-level unfold rules (rules/pressBrake) OR newRule (not both)');
   }
   const newRuleRefAlias = newRuleObj as (SheetRecognizeNewRuleSpec & { readonly referenceAngle?: number }) | undefined;
+  if (
+    newRuleRefAlias?.referenceAngle !== undefined
+    && (typeof newRuleRefAlias.referenceAngle !== 'number' || !Number.isFinite(newRuleRefAlias.referenceAngle))
+  ) {
+    return fail('PARAMETER', `newRule.referenceAngle must be a finite number (got ${String(newRuleRefAlias.referenceAngle)})`);
+  }
+  if (
+    newRuleRefAlias?.referenceAngleDeg !== undefined
+    && (typeof newRuleRefAlias.referenceAngleDeg !== 'number' || !Number.isFinite(newRuleRefAlias.referenceAngleDeg))
+  ) {
+    return fail('PARAMETER', `newRule.referenceAngleDeg must be a finite number (got ${String(newRuleRefAlias.referenceAngleDeg)})`);
+  }
   if (
     newRuleRefAlias?.referenceAngle !== undefined
     && newRuleRefAlias.referenceAngleDeg !== undefined
@@ -1149,6 +1170,9 @@ export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeR
       }
     : undefined;
   const rollThreshold = normalizedNewRuleObj?.rollRatioThreshold ?? input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (typeof rollThreshold !== 'number' || !Number.isFinite(rollThreshold) || !(rollThreshold > 0)) {
+    return fail('PARAMETER', `rollRatioThreshold (${String(rollThreshold)}) must be finite and positive`);
+  }
   const din6935RollCorrection = input.din6935RollCorrection ?? true;
 
   const measurement = measureSheetBody(targetBrep, {

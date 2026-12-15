@@ -33,6 +33,7 @@ import {
 } from './spline.js';
 
 export type ShaftDiagnosticCode = 'INVALID_INPUT' | 'SHAFT_STEPS' | 'KEYSEAT_DIMENSIONS' | 'GROOVE_DIMENSIONS' | 'HOLE_DIMENSIONS';
+const FORBIDDEN_SPLINE_ZONE_FIELDS = Object.freeze(['boreDiameter', 'endChamfers', 'runout'] as const);
 /** This module's refusal (R7.3a batch 2: the ShaftError class folded, D279): a BarocssError, `details.source` 'shaft'. */
 export const shaftError = (code: ShaftDiagnosticCode, detail: string) => kernelRefusal('shaft', code, `shaft: ${detail}`) as KernelError & { readonly code: ShaftDiagnosticCode };
 /** Whether something thrown is this module's refusal. */
@@ -240,71 +241,101 @@ export function shaftSolid(spec: ShaftSpec, options: { readonly id?: string } = 
   });
   // Spline zones on shaft steps (external involute or parallel spline unioned onto a root-sized step or machined from step OD).
   const splines: ShaftSplineReport[] = [];
-  spec.steps.forEach((s, k) => (s.splines ?? []).forEach((sp, j) => {
-    const label = `step ${k + 1}'s spline ${j + 1}`;
-    if (!sp || typeof sp !== 'object') {
-      fail('SHAFT_STEPS', `${label} must be an object with kind "involute" or "parallel"`);
-    }
-    if (sp.kind !== 'involute' && sp.kind !== 'parallel') {
-      fail('SHAFT_STEPS', `${label}: kind must be "involute" or "parallel" (got ${String((sp as { kind?: unknown }).kind)})`);
-    }
+  spec.steps.forEach((s, k) => {
+    const stepSplines = s.splines ?? [];
+    if (!stepSplines.length) return;
     const z0 = z[k];
-    const off = nonneg(sp.offset, `${label}'s offset`, 'SHAFT_STEPS');
-    const splLen = pos(sp.length, `${label}'s length`, 'SHAFT_STEPS');
-    const a = ang(sp.angle, `${label}'s angle`, 0);
-    if (off + splLen > s.length + EPS) {
-      fail('SHAFT_STEPS', `${label} (${off}..${off + splLen} mm) runs off step ${k + 1} (length ${s.length} mm)`);
-    }
-    const built = sp.kind === 'involute'
-      ? involuteSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` })
-      : parallelSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` });
-    const tipDia = sp.kind === 'involute'
-      ? (built.report.dimensions as { tipDiameter: number }).tipDiameter
-      : (built.report.dimensions as { majorDiameter: number }).majorDiameter;
-    const rootDia = sp.kind === 'involute'
-      ? (built.report.dimensions as { rootDiameter: number }).rootDiameter
-      : (built.report.dimensions as { minorDiameter: number }).minorDiameter;
-    if (s.diameter < rootDia - 1e-4) {
-      fail('SHAFT_STEPS', `${label}: step ${k + 1} diameter Ø${s.diameter} is below spline root Ø${rootDia.toFixed(4)}`);
-    }
-    if (s.diameter > rootDia + 1e-4 && s.diameter < tipDia - 1e-4) {
-      fail(
-        'SHAFT_STEPS',
-        `${label}: step ${k + 1} diameter Ø${s.diameter} lies between spline root Ø${rootDia.toFixed(4)} and tip Ø${tipDia.toFixed(4)}; use step diameter matching root Ø${rootDia.toFixed(4)} or >= tip Ø${tipDia.toFixed(4)}`,
-      );
-    }
-    const placed = transformBrep(turnZ(built.brep, a), {
-      matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-      offset: [0, 0, z0 + off],
+    const validated: {
+      readonly sp: ShaftSplineZone;
+      readonly label: string;
+      readonly off: number;
+      readonly splLen: number;
+      readonly a: number;
+    }[] = stepSplines.map((sp, j) => {
+      const label = `step ${k + 1}'s spline ${j + 1}`;
+      if (!sp || typeof sp !== 'object') {
+        fail('SHAFT_STEPS', `${label} must be an object with kind "involute" or "parallel"`);
+      }
+      if (sp.kind !== 'involute' && sp.kind !== 'parallel') {
+        fail('SHAFT_STEPS', `${label}: kind must be "involute" or "parallel" (got ${String((sp as { kind?: unknown }).kind)})`);
+      }
+      const rawRec = sp as unknown as Record<string, unknown>;
+      for (const forbidden of FORBIDDEN_SPLINE_ZONE_FIELDS) {
+        if (rawRec[forbidden] !== undefined) {
+          fail('SHAFT_STEPS', `${label}: ${forbidden} is not allowed on a shaft step spline zone`);
+        }
+      }
+      const off = nonneg(sp.offset, `${label}'s offset`, 'SHAFT_STEPS');
+      const splLen = pos(sp.length, `${label}'s length`, 'SHAFT_STEPS');
+      const a = ang(sp.angle, `${label}'s angle`, 0);
+      if (off + splLen > s.length + EPS) {
+        fail('SHAFT_STEPS', `${label} (${off}..${off + splLen} mm) runs off step ${k + 1} (length ${s.length} mm)`);
+      }
+      return { sp, label, off, splLen, a };
     });
-    if (s.diameter <= rootDia + 1e-4) {
-      brep = booleanAnalytic(brep, placed, 'union', { id: `${id}_spl_${splines.length + 1}` });
-    } else {
-      // Machine teeth into an oversized cylindrical step by intersecting the zone with the spline solid.
-      const sleeve = extrudeSketchBrep(
-        `${id}__spl_env${splines.length + 1}`,
-        {
-          profile: 'circle',
-          center: [0, 0],
-          radius: Math.max(s.diameter, tipDia) / 2 + 1,
-          plane: { origin: [0, 0, z0 + off], normal: [0, 0, 1], xAxis: [1, 0, 0] },
-        },
-        splLen,
-      );
-      const cutter = booleanAnalytic(sleeve, placed, 'difference', { id: `${id}__spl_cut${splines.length + 1}` });
-      brep = booleanAnalytic(brep, cutter, 'difference', { id: `${id}_spl_${splines.length + 1}` });
+    const intervals = validated
+      .map(v => ({ from: v.off, to: v.off + v.splLen }))
+      .sort((u, v) => u.from - v.from || u.to - v.to);
+    for (let i = 1; i < intervals.length; i++) {
+      if (intervals[i].from < intervals[i - 1].to - EPS) {
+        fail(
+          'SHAFT_STEPS',
+          `step ${k + 1}: spline zones overlap ([${intervals[i - 1].from}, ${intervals[i - 1].to}] mm and [${intervals[i].from}, ${intervals[i].to}] mm)`,
+        );
+      }
     }
-    splines.push({
-      index: splines.length + 1,
-      step: k + 1,
-      kind: sp.kind,
-      from: z0 + off,
-      length: splLen,
-      tipDiameter: tipDia,
-      rootDiameter: rootDia,
-      angle: a,
-    });
-  }));
+    for (const { sp, label, off, splLen, a } of validated) {
+      const built = sp.kind === 'involute'
+        ? involuteSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` })
+        : parallelSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` });
+      const tipDia = sp.kind === 'involute'
+        ? (built.report.dimensions as { tipDiameter: number }).tipDiameter
+        : (built.report.dimensions as { majorDiameter: number }).majorDiameter;
+      const rootDia = sp.kind === 'involute'
+        ? (built.report.dimensions as { rootDiameter: number }).rootDiameter
+        : (built.report.dimensions as { minorDiameter: number }).minorDiameter;
+      if (s.diameter < rootDia - 1e-4) {
+        fail('SHAFT_STEPS', `${label}: step ${k + 1} diameter Ø${s.diameter} is below spline root Ø${rootDia.toFixed(4)}`);
+      }
+      if (s.diameter > rootDia + 1e-4 && s.diameter < tipDia - 1e-4) {
+        fail(
+          'SHAFT_STEPS',
+          `${label}: step ${k + 1} diameter Ø${s.diameter} lies between spline root Ø${rootDia.toFixed(4)} and tip Ø${tipDia.toFixed(4)}; use step diameter matching root Ø${rootDia.toFixed(4)} or >= tip Ø${tipDia.toFixed(4)}`,
+        );
+      }
+      const placed = transformBrep(turnZ(built.brep, a), {
+        matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+        offset: [0, 0, z0 + off],
+      });
+      if (s.diameter <= rootDia + 1e-4) {
+        brep = booleanAnalytic(brep, placed, 'union', { id: `${id}_spl_${splines.length + 1}` });
+      } else {
+        // Machine teeth into an oversized cylindrical step by intersecting the zone with the spline solid.
+        const sleeve = extrudeSketchBrep(
+          `${id}__spl_env${splines.length + 1}`,
+          {
+            profile: 'circle',
+            center: [0, 0],
+            radius: Math.max(s.diameter, tipDia) / 2 + 1,
+            plane: { origin: [0, 0, z0 + off], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+          },
+          splLen,
+        );
+        const cutter = booleanAnalytic(sleeve, placed, 'difference', { id: `${id}__spl_cut${splines.length + 1}` });
+        brep = booleanAnalytic(brep, cutter, 'difference', { id: `${id}_spl_${splines.length + 1}` });
+      }
+      splines.push({
+        index: splines.length + 1,
+        step: k + 1,
+        kind: sp.kind,
+        from: z0 + off,
+        length: splLen,
+        tipDiameter: tipDia,
+        rootDiameter: rootDia,
+        angle: a,
+      });
+    }
+  });
   const steps = spec.steps.map((s, k) => ({ index: k + 1, diameter: s.diameter, from: z[k], to: z[k + 1] }));
   const shoulders = spec.steps.slice(0, -1).map((s, k) => ({ index: k + 1, at: z[k + 1], before: s.diameter, after: spec.steps[k + 1].diameter, fillet: s.fillet ?? 0, ...(s.undercut ? { undercut: { width: s.undercut.width, depth: s.undercut.depth } } : {}) }));
   return { brep, report: { generator: 'shaft@0', length: L, steps, keyseats, grooves, holes, ...(splines.length ? { splines } : {}), shoulders, manufacturingValidated: false } };
