@@ -144,6 +144,8 @@ function createMockWebSocketFactory() {
       },
       triggerOpen() { for (const fn of listeners.open) fn({}); },
       triggerMessage(data) { for (const fn of listeners.message) fn({ data }); },
+      triggerClose() { ws.closed = true; for (const fn of listeners.close) fn({}); },
+      triggerError(err = new Error('socket error')) { for (const fn of listeners.error) fn(err); },
     };
     created.push(ws);
     return ws;
@@ -732,4 +734,129 @@ test('7. #4093 WebHID async lifecycle: dispose during pending open() closes leak
   assert.equal(list2.length, 1);
   await adapter2.dispose();
   assert.equal(sharedDevice.opened, false);
+});
+
+test('8. #4131 createSixDofNavigationController syncs & clears activeDeviceId across OpenAxis motion, HID switching, disconnect/close/error, and dispose()', async () => {
+  const oaId = `openaxis:${validateOpenAxisUrl(OPEN_AXIS_DEFAULT_URL)}`;
+  const { factory, created } = createMockWebSocketFactory();
+  const hidDevice = createMockHidDevice({ vendorId: 0x256f, productId: 0xc635, productName: 'Wired 6-DoF Controller' });
+  const mockHid = {
+    async getDevices() { return [hidDevice]; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let camera = makeCamera({ eye: [0, 0, 10], target: [0, 0, 0] });
+  let focused = true;
+  const snapshots = [];
+  const errors = [];
+
+  const ctrl = createSixDofNavigationController({
+    host: {
+      getCamera: () => camera,
+      setCamera: next => { camera = next; },
+      isWindowFocused: () => focused,
+    },
+    hid: mockHid,
+    createWebSocket: factory,
+    onDevicesChange: (devices, activeDeviceId) => {
+      snapshots.push({
+        activeDeviceId,
+        devices: devices.map(d => ({ id: d.id, transport: d.transport, active: d.active })),
+      });
+    },
+    onError: err => errors.push(err),
+  });
+
+  // (A) OpenAxis connects and receives valid motion -> notifies onDevicesChange with activeDeviceId + active: true
+  ctrl.connectOpenAxis();
+  created[0].triggerOpen();
+  assert.equal(ctrl.getActiveDeviceId(), null);
+
+  // Unfocused window MUST ignore OpenAxis motion without hijacking activeDeviceId
+  focused = false;
+  const beforeUnfocusedCount = snapshots.length;
+  created[0].triggerMessage(JSON.stringify({ tx: 0.4, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), null, 'unfocused OpenAxis frame must not set activeDeviceId');
+  assert.equal(snapshots.length, beforeUnfocusedCount, 'unfocused frame must not fire onDevicesChange');
+
+  // Focused valid OpenAxis motion activates OpenAxis and notifies onDevicesChange
+  focused = true;
+  created[0].triggerMessage(JSON.stringify({ tx: 0.4, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), oaId);
+  const lastA = snapshots[snapshots.length - 1];
+  assert.equal(lastA.activeDeviceId, oaId);
+  assert.equal(lastA.devices.find(d => d.id === oaId)?.active, true);
+
+  // Subsequent frames from the same active device do NOT spam onDevicesChange
+  const countAfterActivate = snapshots.length;
+  created[0].triggerMessage(JSON.stringify({ tx: 0.2, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(snapshots.length, countAfterActivate);
+
+  // (B1) disconnectOpenAxis() with NO WebHID connected clears activeDeviceId to null
+  ctrl.disconnectOpenAxis();
+  assert.equal(ctrl.getActiveDeviceId(), null);
+  assert.deepEqual(snapshots[snapshots.length - 1], { activeDeviceId: null, devices: [] });
+
+  // (D) Alternating OpenAxis <-> already-active WebHID device notifies onDevicesChange on every active switch
+  await ctrl.connectWebHid();
+  hidDevice.emitReport(1, [200, 0, 0]);
+  const hidId = ctrl.getActiveDeviceId();
+  assert.ok(hidId && hidId.startsWith('hid-'), `expected active HID id, got ${String(hidId)}`);
+
+  ctrl.connectOpenAxis();
+  created[1].triggerOpen();
+  created[1].triggerMessage(JSON.stringify({ tx: 0.5, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), oaId);
+  const afterSwitchToOa = snapshots[snapshots.length - 1];
+  assert.equal(afterSwitchToOa.activeDeviceId, oaId);
+  assert.equal(afterSwitchToOa.devices.find(d => d.id === oaId)?.active, true);
+  assert.equal(afterSwitchToOa.devices.find(d => d.id === hidId)?.active, false);
+
+  // Move the SAME already-active WebHID device -> controller must switch back & emit onDevicesChange!
+  const beforeBackToHid = snapshots.length;
+  hidDevice.emitReport(1, [250, 0, 0]);
+  assert.equal(ctrl.getActiveDeviceId(), hidId);
+  assert.equal(snapshots.length, beforeBackToHid + 1, 'returning from OpenAxis to already-active HID must notify onDevicesChange');
+  const afterBackToHid = snapshots[snapshots.length - 1];
+  assert.equal(afterBackToHid.activeDeviceId, hidId);
+  assert.equal(afterBackToHid.devices.find(d => d.id === hidId)?.active, true);
+  assert.equal(afterBackToHid.devices.find(d => d.id === oaId)?.active, false);
+
+  // (B2) OpenAxis active -> socket close falls back to connected WebHID active device
+  created[1].triggerMessage(JSON.stringify({ tx: 0.3, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), oaId);
+  created[1].triggerClose();
+  assert.equal(ctrl.getActiveDeviceId(), hidId, 'OpenAxis socket close must fall back to active WebHID device');
+  const afterClose = snapshots[snapshots.length - 1];
+  assert.equal(afterClose.activeDeviceId, hidId);
+  assert.equal(afterClose.devices.some(d => d.id === oaId), false);
+  assert.equal(afterClose.devices.find(d => d.id === hidId)?.active, true);
+
+  // (B3) OpenAxis active -> socket error falls back to connected WebHID active device
+  ctrl.connectOpenAxis();
+  created[2].triggerOpen();
+  created[2].triggerMessage(JSON.stringify({ tx: 0.3, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), oaId);
+  created[2].triggerError(new Error('bridge lost'));
+  assert.equal(ctrl.getActiveDeviceId(), hidId, 'OpenAxis socket error must fall back to active WebHID device');
+  assert.equal(snapshots[snapshots.length - 1].activeDeviceId, hidId);
+  assert.equal(errors.length, 1);
+
+  // (C) dispose() when OpenAxis is the last active device MUST clear activeDeviceId to null and emit no orphan ID
+  ctrl.connectOpenAxis();
+  created[3].triggerOpen();
+  created[3].triggerMessage(JSON.stringify({ tx: 0.3, ty: 0, tz: 0, rx: 0, ry: 0, rz: 0 }));
+  assert.equal(ctrl.getActiveDeviceId(), oaId);
+
+  const countBeforeDispose = snapshots.length;
+  await ctrl.dispose();
+  assert.equal(ctrl.getActiveDeviceId(), null, 'getActiveDeviceId() must be null after dispose()');
+  assert.deepEqual(ctrl.getConnectedDevices(), []);
+  const postDisposeEvents = snapshots.slice(countBeforeDispose);
+  assert.ok(postDisposeEvents.length >= 1, 'dispose() must emit final cleared device snapshot');
+  for (const ev of postDisposeEvents) {
+    assert.equal(ev.activeDeviceId, null, `dispose() must never emit orphan activeDeviceId (got ${String(ev.activeDeviceId)})`);
+    assert.deepEqual(ev.devices, []);
+  }
 });
