@@ -10,6 +10,7 @@ import {
   evaluateVisibleWhen,
   listDesignForms,
   parseInlineParamDefinition,
+  partBreps,
   prefillDesignForm,
   validateDesignFormValues,
   withDesignForms,
@@ -17,6 +18,7 @@ import {
 import {
   applyInlineParamToFeatureField,
   applyInlineParamToFeatureWithStack,
+  applyInlineParamToSketchDimension,
   applyInlineParamToSketchWithStack,
   cadCommandRegistry,
 } from '../src/app';
@@ -32,6 +34,8 @@ import {
   validateSafeSaveSync,
   type DesignFormDefinition,
 } from '../src/doc';
+import { rewriteVisibleWhenIdentifier } from '../src/doc/designFormTypes';
+import { slotSegments } from '../src/sketch/profile';
 import { DesignFormsSchema } from '../src/schema';
 import type { SketchNode, StudioDoc } from '../src/doc/types';
 
@@ -765,4 +769,288 @@ test('#3889 adversarial hardening: allowExistingUserParam with owned param updat
   if (appliedHidden.ok) {
     assert.equal(appliedHidden.doc.parameters.width, 55);
   }
+});
+
+test('#4013 inlineParamApply: shared parameter inline def creates without global rename, and slot length / outline ang numeric edits update geometry', () => {
+  // 1. Shared parameter `width = 40` referenced by BOTH sketch 0 and extrude 1:
+  //    typing `h = 20 mm` on extrude 1.h MUST create `h = 20` and leave `width = 40` + sketch 0 untouched!
+  const sharedDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: { width: 40 },
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'width' }, 30], id: 'n0' },
+      { kind: 'extrude', sketch: 0, height: { parameter: 'width' }, id: 'n1' },
+    ],
+    outputs: { b1: { node: 1, side: 'solid' } },
+    nextId: 2,
+  };
+  const sharedRes = applyInlineParamToFeatureField(sharedDoc, { feature: 1, field: 'h' }, 'h = 20 mm');
+  assert.equal(sharedRes.ok, true, sharedRes.ok ? '' : sharedRes.error);
+  if (sharedRes.ok) {
+    assert.equal(sharedRes.action, 'create', 'shared param must trigger create, NOT global rename');
+    assert.equal(sharedRes.parameterName, 'h');
+    assert.equal(sharedRes.doc.parameters.width, 40, 'shared width parameter must remain 40');
+    assert.equal(sharedRes.doc.parameters.h, 20);
+    assert.deepEqual((sharedRes.doc.nodes[0] as Extract<SketchNode, { profile: 'rectangle' }>).max[0], { parameter: 'width' });
+    assert.deepEqual((sharedRes.doc.nodes[1] as { height: unknown }).height, { parameter: 'h' });
+  }
+
+  // Exclusive parameter `d7` bound ONLY to extrude 1.h STILL renames `d7` -> `flange_h` cleanly!
+  const exclusiveDoc: StudioDoc = {
+    ...sharedDoc,
+    parameters: { width: 40, d7: 12 },
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'width' }, 30], id: 'n0' },
+      { kind: 'extrude', sketch: 0, height: { parameter: 'd7' }, id: 'n1' },
+    ],
+  };
+  const exclRes = applyInlineParamToFeatureField(exclusiveDoc, { feature: 1, field: 'h' }, 'flange_h = 18 mm');
+  assert.equal(exclRes.ok, true, exclRes.ok ? '' : exclRes.error);
+  if (exclRes.ok) {
+    assert.equal(exclRes.action, 'rename');
+    assert.equal(exclRes.renamedFrom, 'd7');
+    assert.equal(Object.hasOwn(exclRes.doc.parameters, 'd7'), false);
+    assert.equal(exclRes.doc.parameters.flange_h, 18);
+  }
+
+  // 2a. Slot `length` numeric literal edit updates `slot.a` / `slot.b` distance AND solved loop segments to 40 mm
+  const a0: [number, number] = [10, 5];
+  const b0: [number, number] = [30, 5];
+  const slotDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: { slot_len: 20 },
+    nodes: [
+      {
+        kind: 'sketch',
+        profile: 'loop',
+        segments: slotSegments(a0, b0, 4),
+        slot: { a: a0, b: b0, r: 4, expressions: { length: 'slot_len' } },
+        id: 'n0',
+      },
+      { kind: 'extrude', sketch: 0, height: 10, id: 'n1' },
+    ],
+    outputs: { b1: { node: 1, side: 'solid' } },
+    nextId: 2,
+  };
+  const slotRes = applyInlineParamToSketchDimension(slotDoc, { sketch: 0, dimKey: 'length' }, '40 mm');
+  assert.equal(slotRes.ok, true, slotRes.ok ? '' : slotRes.error);
+  if (slotRes.ok) {
+    assert.equal(slotRes.action, 'number');
+    const nextSk = slotRes.doc.nodes[0] as Extract<SketchNode, { profile: 'loop' }>;
+    assert.ok(nextSk.slot);
+    const updatedLen = Math.hypot(nextSk.slot.b[0] - nextSk.slot.a[0], nextSk.slot.b[1] - nextSk.slot.a[1]);
+    assert.ok(Math.abs(updatedLen - 40) < 1e-6, `expected slot length 40 mm, got ${updatedLen}`);
+    assert.equal(nextSk.slot.expressions?.length, undefined);
+    // Verify loop geometry actually updated (x span is length + 2*r = 48 mm)
+    const segXs = nextSk.segments.map(s => Number(s.start[0]));
+    const lineSpan = Math.max(...segXs) - Math.min(...segXs);
+    assert.ok(Math.abs(lineSpan - 40) < 1e-3, `expected slot straight segment span 40 mm, got ${lineSpan}`);
+  }
+
+  // 2b. Outline `ang0_1` numeric literal edit solves the 45° angle constraint and updates geometry;
+  //     unsupported outline dimKey refuses with PARAMETER_UNBINDABLE (never silent ok:true!)
+  const triDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: { a0: 60 },
+    nodes: [
+      {
+        kind: 'sketch',
+        profile: 'polygon',
+        points: [[0, 0], [20, 0], [10, 17.320508075688775]],
+        outline: {
+          points: [[0, 0], [20, 0], [10, 17.320508075688775]],
+          bulges: [0, 0, 0],
+          lengths: { 0: 20, 1: 20 },
+          hv: { h: [0], v: [] },
+          rules: [{ kind: 'angle', a: 0, b: 1, value: 60 }],
+          expressions: { ang0_1: 'a0' },
+        },
+        id: 'n0',
+      },
+    ],
+    outputs: {},
+    nextId: 1,
+  };
+  const angRes = applyInlineParamToSketchDimension(triDoc, { sketch: 0, dimKey: 'ang0_1' }, '45 deg');
+  assert.equal(angRes.ok, true, angRes.ok ? '' : angRes.error);
+  if (angRes.ok) {
+    const nextSk = angRes.doc.nodes[0] as Extract<SketchNode, { profile: 'polygon' }>;
+    const angleRule = nextSk.outline?.rules?.find(r => r.kind === 'angle' && r.a === 0 && r.b === 1);
+    assert.ok(angleRule && angleRule.kind === 'angle' && Math.abs(angleRule.value - 45) < 1e-6);
+    assert.equal(nextSk.outline?.expressions?.ang0_1, undefined);
+  }
+  const badKeyRes = applyInlineParamToSketchDimension(triDoc, { sketch: 0, dimKey: 'nonexistent_dim' }, '25 mm');
+  assert.equal(badKeyRes.ok, false);
+  if (!badKeyRes.ok) assert.equal(badKeyRes.code, 'PARAMETER_UNBINDABLE');
+});
+
+test('#4010 designForms: rejects ReDoS text.pattern, enforces default 4096-char cap, and blocks params/selections pluginCommand args', () => {
+  const doc = makeSimpleRectBoxDoc({ width: 40 });
+
+  // 1. Catastrophic-backtracking ReDoS patterns & lookarounds/backrefs rejected by checkDesignForms, Zod, and validateDesignFormValues
+  const unsafePatterns = [
+    '^(a+)+$',
+    '^(a*)*$',
+    '^(a+)*b$',
+    '^([a-zA-Z]+)+$',
+    '^(a|aa)+$',
+    '^(a{1,5}){1,5}$',
+    '^(a?){30}a{30}$',
+    '^.*.*c$',
+    '^([a-z]+)\\1$',
+    '^(?=a+b)a+c$',
+    '^a{1,500}$',
+  ];
+  for (const pat of unsafePatterns) {
+    const form: DesignFormDefinition = {
+      id: 'redos-form',
+      title: 'ReDoS Form',
+      version: 1,
+      fields: [
+        {
+          id: 'code',
+          label: 'Code',
+          type: 'text',
+          pattern: pat,
+          binding: { kind: 'pluginCommand', arg: 'code' },
+        },
+      ],
+    };
+    assert.ok(checkDesignForms([form]).length > 0, `checkDesignForms must reject unsafe pattern ${pat}`);
+    assert.equal(DesignFormsSchema.safeParse([form]).success, false, `Zod must reject unsafe pattern ${pat}`);
+    const valRes = validateDesignFormValues(doc, form, { code: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaa!' });
+    assert.equal(valRes.ok, false, `validateDesignFormValues must reject unsafe pattern ${pat}`);
+    if (!valRes.ok) assert.equal(valRes.issues[0].code, 'DESIGN_FORM_TEXT');
+  }
+
+  // Safe real-world patterns still pass cleanly
+  const safeForm: DesignFormDefinition = {
+    id: 'safe-text',
+    title: 'Safe Text',
+    version: 1,
+    fields: [
+      {
+        id: 'code',
+        label: 'Part Code',
+        type: 'text',
+        pattern: '^[A-Z]{2,4}-[0-9]{1,8}(\\.[0-9]+)?$',
+        binding: { kind: 'pluginCommand', arg: 'code' },
+      },
+    ],
+  };
+  assert.deepEqual(checkDesignForms([safeForm]), []);
+  assert.equal(DesignFormsSchema.safeParse([safeForm]).success, true);
+  assert.equal(validateDesignFormValues(doc, safeForm, { code: 'BRK-1042.5' }).ok, true);
+
+  // 2. Oversized text input (> 4096 chars) is rejected even when field.maxLength is omitted!
+  const unboundedTextForm: DesignFormDefinition = {
+    id: 'unbounded-text',
+    title: 'Unbounded Text',
+    version: 1,
+    fields: [
+      {
+        id: 'note',
+        label: 'Note',
+        type: 'text',
+        pattern: '^[a-z]+$',
+        binding: { kind: 'pluginCommand', arg: 'note' },
+      },
+    ],
+  };
+  const hugeRes = validateDesignFormValues(doc, unboundedTextForm, { note: 'a'.repeat(5000) });
+  assert.equal(hugeRes.ok, false);
+  if (!hugeRes.ok) assert.equal(hugeRes.issues[0].code, 'DESIGN_FORM_TEXT');
+
+  // 3. Reserved container keys `params` and `selections` are rejected on pluginCommand binding
+  for (const forbiddenArg of ['params', 'selections']) {
+    const badArgForm: DesignFormDefinition = {
+      id: 'bad-arg',
+      title: 'Bad Arg',
+      version: 1,
+      fields: [
+        {
+          id: 'f1',
+          label: 'Field',
+          type: 'text',
+          binding: { kind: 'pluginCommand', arg: forbiddenArg },
+        },
+      ],
+    };
+    assert.ok(checkDesignForms([badArgForm]).length > 0, `checkDesignForms must reject arg="${forbiddenArg}"`);
+    assert.equal(DesignFormsSchema.safeParse([badArgForm]).success, false, `Zod must reject arg="${forbiddenArg}"`);
+  }
+});
+
+test('#4009 visibleWhen & selection validation: tight subtraction width-wall > 10 works and empty/vertex TopoKey bypasses are blocked', () => {
+  // 1. visibleWhen subtraction without spaces (`width-wall > 10`, `width-10 > 0`) & parameter rename rewriting
+  assert.equal(evaluateVisibleWhen('width-wall > 10', { width: 40, wall: 5 }), true);
+  assert.equal(evaluateVisibleWhen('width-wall > 10', { width: 12, wall: 5 }), false);
+  assert.equal(evaluateVisibleWhen('width-10 > 0', { width: 15 }), true);
+  assert.equal(evaluateVisibleWhen('width-10 > 0', { width: 8 }), false);
+  assert.equal(rewriteVisibleWhenIdentifier('width-wall > 10', 'width', 'outer_w'), 'outer_w-wall > 10');
+  assert.equal(rewriteVisibleWhenIdentifier('width-10 > 0', 'width', 'outer_w'), 'outer_w-10 > 0');
+
+  // 2. Empty document (0 bodies/faces/edges/vertices/sketches) rejects nonexistent TopoKeys under validateTopology: true
+  const emptyDoc: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: {},
+    nodes: [],
+    outputs: {},
+    nextId: 0,
+  };
+  for (const kind of ['body', 'face', 'edge', 'vertex', 'sketch'] as const) {
+    const selForm: DesignFormDefinition = {
+      id: `sel-${kind}`,
+      title: `Sel ${kind}`,
+      version: 1,
+      fields: [
+        {
+          id: 'pick',
+          label: 'Pick',
+          type: 'selection',
+          targetKind: kind,
+          required: true,
+          binding: { kind: 'pluginCommand', arg: 'pick' },
+        },
+      ],
+    };
+    const res = validateDesignFormValues(emptyDoc, selForm, { pick: 'n99.missing' }, { validateTopology: true });
+    assert.equal(res.ok, false, `empty doc must reject nonexistent ${kind} TopoKey`);
+    if (!res.ok) assert.equal(res.issues[0].code, 'DESIGN_FORM_SELECTION');
+  }
+
+  // 3. Document with evaluated solid rejects bogus vertex key AND accepts real B-Rep vertex key
+  const boxDoc = makeSimpleRectBoxDoc({ width: 40 });
+  const vertexForm: DesignFormDefinition = {
+    id: 'sel-vtx',
+    title: 'Vertex Selection',
+    version: 1,
+    fields: [
+      {
+        id: 'corner',
+        label: 'Corner Vertex',
+        type: 'selection',
+        targetKind: 'vertex',
+        required: true,
+        binding: { kind: 'pluginCommand', arg: 'corner' },
+      },
+    ],
+  };
+  const badVtx = validateDesignFormValues(boxDoc, vertexForm, { corner: 'bogus_vertex_key' }, { validateTopology: true });
+  assert.equal(badVtx.ok, false);
+  if (!badVtx.ok) assert.equal(badVtx.issues[0].code, 'DESIGN_FORM_SELECTION');
+
+  const realBreps = partBreps(boxDoc);
+  assert.ok(realBreps.length > 0 && realBreps[0].brep.vertices.length > 0);
+  const realVertexId = realBreps[0].brep.vertices[0].id;
+  const goodVtx = validateDesignFormValues(boxDoc, vertexForm, { corner: realVertexId }, { validateTopology: true });
+  assert.equal(goodVtx.ok, true, goodVtx.ok ? '' : JSON.stringify(goodVtx.issues));
 });
