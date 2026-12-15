@@ -4,6 +4,28 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.22] - 2026-12-15
+
+### Highlights — All 6/6 Tier-A Core Kernel Features, Tier-B Kernel Trust Proofs (#3730/#3731), Sweeps #5–#7, QA Hardening & Plugin READMEs (18 PRs, Zero Open Bug Issues)
+- **Combine Cut Clearance Offset (`@barocss/cad`, `@barocss/cad-model`, `#3867`, `#3960`, `#3961`, PRs #3959, #3964)**:
+  - Added exact clearance offset (`offset`, `offsetFaces`, `offsetEdges`) to Combine Cut booleans with hardened multi-hole and cone twin-edge handling, plus CLI CAE validation guards.
+- **G2 Curvature-Continuous Fillet, Per-Edge `edgeRadii` & G2 Smooth Corner Patch (`@barocss/cad`, `#3865`, PR #3965)**:
+  - Added G2 curvature-continuous rolling-ball fillets, per-edge variable `edgeRadii`, and smooth G2 corner patches.
+- **3D Sketch Geometric Constraint/Dimension Solver & 3D Planar Loop Extraction (`@barocss/cad`, `@barocss/cad-model`, `#3895`, `#3971`, `#3979`, `#3980`, PRs #3967, #3982)**:
+  - Added 3D GCS constraint/dimension solver and 3D planar loop extraction, plus drag/±90° plane angle fixes, antiparallel/5+pt planar loop handling, and `difference` command-script export.
+- **Extrude To Next, Construction Plane/Point Termination & Through-Hole Far-Side Seat (`@barocss/cad`, `@barocss/cad-model`, `#3866`, `#3983`, `#3984`, `#3987`, PRs #3966, #3989, #3991)**:
+  - Added `to: 'next'`, `fromObject`/construction plane & point termination boundaries, and through-hole far-side counterbore/countersink seats with full command-script serialization/replay and `docs/commands-reference.md` parity.
+- **Rail Revolve — Axis + Side Profile + Elliptical/Polygon/Freeform Rail (`@barocss/cad`, `@barocss/cad-model`, `#3946`, `#3990`, `#3995`, PRs #3985, #3993, #4001)**:
+  - Added exact `railRevolve` (`radial-proportional` and `rigid-offset` modes) with upfront `minOffsetR <= axisTol` pinch refusal (`RAIL_REVOLVE_SELF_INTERSECTION`), expanded axial inner bore wall construction, accurate `RAIL_REVOLVE_OPEN_SOLID` classification, strict finite/non-zero `axis` command validation, and unmapped profile/rail script skip guards.
+- **Tangent Face-Chain & Partial Cylinder/Cone Equidistant Emboss Wrap (`@barocss/cad`, `@barocss/cad-model`, `#3909`, `#3992`, PRs #3981, #3998)**:
+  - Added tangent face-chain traversal and partial cylinder/cone equidistant emboss wrap, removed reversed-sense planar double-inversion, fixed wide-angle (`halfAngle > 30°`) cone `|dPsi| >= π/2` wrapping, and added multi-sheet `±k·2π·sin(α)` opposite-seam boundary/hole collision checks.
+- **Tier-B Kernel Trust Proofs — Validator Meta-Verification Corpus CI Gate & `export_step` Self Cross-Validation (`@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cli`, `#3730`, `#3731`, `#3996`, PRs #3994, #4001)**:
+  - Added 18 known-bad validator meta-verification recipes across all 8 validator families (`check:validator-meta` + 6-probe neutralized-validator self-test + `docs/validator-meta.md`).
+  - Added default-ON `exportStepVerified` / `verifyStepRoundTrip` / `compareExportGeometryMetrics` re-import cross-validation across `@barocss/cad`, `exportStudioStep`, `cad-cli`, and MCP `export_step` with 8 registered `EXPORT_CROSS_VALIDATION_*` refusal codes and explicit `NaN`/non-finite failure guards.
+- **Package-Wide Sweeps #5–#7, PLM Frustum Hardening & External Plugin READMEs (`#3962`, `#3963`, `#3968`–`#3970`, `#3972`–`#3975`, `#3977`, `#3978`, `#3997`, PRs #3962, #3976, #3986, #3988, #4001)**:
+  - Hardened `@barocss/viewer` (finite/zero-canvas/clipping guards + `lookAtMatrix` `±X` rank-3 basis), `@barocss/cad-sheet`, `@barocss/cad-frames`, `@barocss/physics`, `@barocss/plugin-convergent-mesh` (PLY/E57 parser/encoder hardening), `@barocss/plugin-plm-streaming` (`buildCameraFrustum` `±Y` non-collinear basis), `@barocss/cad-react` (multi-body STL merge, slider normalization, history parity), and `@barocss/cad-cli` (`comparePicture` bounds).
+  - Authored comprehensive API/DFM READMEs for all 6 `@barocss/plugin-*` packages.
+
 ## [0.5.21] - 2026-12-15
 
 ### Highlights — All 4 Package-Wide Sweeps + 7 Automated Boundary Fuzz Suites (8 Issues Closed Across 6 PRs, incl. 5 P1s)
