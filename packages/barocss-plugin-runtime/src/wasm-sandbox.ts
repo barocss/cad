@@ -215,9 +215,14 @@ export interface WasmHostCommandResult {
   };
 }
 
+export interface WasmHostCommandContext {
+  readonly grantedCommandGroups: ReadonlySet<string>;
+}
+
 export type WasmHostCommandDispatcher = (
   command: string,
   args: Readonly<Record<string, unknown>>,
+  context?: WasmHostCommandContext,
 ) => WasmHostCommandResult;
 
 export interface WasmPluginAuditEntry {
@@ -619,17 +624,34 @@ function isForbiddenNetToken(token: string): boolean {
 }
 
 function normalizeAllowedDir(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new WasmPluginError('invalid_manifest', `Invalid allowedDirs entry "${String(raw)}"`);
+  }
   const trimmed = raw.trim().replace(/\\/g, '/');
   if (!trimmed || trimmed.includes('\0')) {
     throw new WasmPluginError('invalid_manifest', `Invalid allowedDirs entry "${raw}"`);
   }
-  const parts = trimmed.split('/').filter(Boolean);
-  for (const p of parts) {
+  if (trimmed.startsWith('/') || /^[A-Za-z]:/.test(trimmed)) {
+    throw new WasmPluginError('invalid_manifest', `Absolute path is forbidden in allowedDirs ("${raw}")`);
+  }
+  const parts: string[] = [];
+  let sawDot = false;
+  for (const p of trimmed.split('/')) {
+    if (!p) continue;
+    if (p === '.') {
+      sawDot = true;
+      continue;
+    }
     if (p === '..') {
       throw new WasmPluginError('invalid_manifest', `Path traversal is forbidden in allowedDirs ("${raw}")`);
     }
+    parts.push(p);
   }
-  return parts.join('/') || '.';
+  if (parts.length === 0) {
+    if (sawDot) return '.';
+    throw new WasmPluginError('invalid_manifest', `Invalid allowedDirs entry "${raw}"`);
+  }
+  return parts.join('/');
 }
 
 function validateInputSchema(raw: unknown, entryId: string): WasmPluginInputSchema {
@@ -1297,7 +1319,9 @@ export function isRelativePathWithinAllowedDirs(
   allowedDirs: readonly string[],
 ): boolean {
   if (!rawPath || typeof rawPath !== 'string' || rawPath.includes('\0')) return false;
-  const slashNorm = rawPath.replace(/\\/g, '/');
+  const trimmed = rawPath.trim();
+  if (!trimmed) return false;
+  const slashNorm = trimmed.replace(/\\/g, '/');
   if (slashNorm.startsWith('/') || /^[A-Za-z]:/.test(slashNorm)) return false;
   const segments = slashNorm.split('/');
   const clean: string[] = [];
@@ -1308,7 +1332,13 @@ export function isRelativePathWithinAllowedDirs(
   }
   if (clean.length === 0) return false;
   const canonical = clean.join('/');
-  for (const dir of allowedDirs) {
+  for (const rawDir of allowedDirs) {
+    let dir: string;
+    try {
+      dir = normalizeAllowedDir(rawDir);
+    } catch {
+      continue;
+    }
     if (dir === '.') return true;
     if (canonical === dir || canonical.startsWith(`${dir}/`)) return true;
   }
@@ -1393,6 +1423,9 @@ export async function executeWasmPlugin(
   });
 
   const grantedGroupSet = new Set(record.grantedCommandGroups);
+  const commandContext: WasmHostCommandContext = Object.freeze({
+    grantedCommandGroups: new Set(record.grantedCommandGroups),
+  });
   const commandGroupOf = request.commandGroupOf ?? defaultCommandGroupOf;
 
   let fuelUsed = 0;
@@ -1571,7 +1604,7 @@ export async function executeWasmPlugin(
         }
 
         if (group === 'file:read') {
-          const targetPath = typeof args.path === 'string' ? args.path : '';
+          const targetPath = typeof args.path === 'string' ? args.path.trim() : '';
           if (!isRelativePathWithinAllowedDirs(targetPath, record.grantedDirs)) {
             const err = new WasmPluginError(
               'path_denied',
@@ -1586,12 +1619,14 @@ export async function executeWasmPlugin(
           }
         }
 
-        const result = request.runCommand(command, args);
+        const result = request.runCommand(command, args, commandContext);
         if (!result.ok) {
           const errCode: WasmPluginErrorCode =
             result.refusal?.code === 'PATH_DENIED' || result.refusal?.code === 'path_denied'
               ? 'path_denied'
-              : 'transaction_poisoned';
+              : result.refusal?.code === 'MISSING_PERMISSION' || result.refusal?.code === 'missing_permission'
+                ? 'missing_permission'
+                : 'transaction_poisoned';
           const err = new WasmPluginError(
             errCode,
             `Host command "${command}" refused: ${result.refusal?.message ?? 'command failed'}`,

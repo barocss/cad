@@ -43,6 +43,7 @@ export {
   validateWasmPluginManifest,
   type CommandRunnerWasmModuleSpec,
   type ExecuteWasmPluginRequest,
+  type WasmHostCommandContext,
   type WasmHostCommandDispatcher,
   type WasmHostCommandResult,
   type WasmPluginApprovalRecord,

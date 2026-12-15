@@ -897,6 +897,11 @@ function instrumentCodeSection(
       } else if (ins.isBlockStart || ins.isElse) {
         bodyChunks.push(ins.bytes);
         bodyChunks.push(emitFuelCharge(meterTickIdx, blockCostAt(i + 1)));
+      } else if (ins.isEnd) {
+        bodyChunks.push(ins.bytes);
+        if (i + 1 < instrs.length && !instrs[i + 1].isEnd && !instrs[i + 1].isElse) {
+          bodyChunks.push(emitFuelCharge(meterTickIdx, blockCostAt(i + 1)));
+        }
       } else {
         bodyChunks.push(ins.bytes);
       }
