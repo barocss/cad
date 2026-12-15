@@ -2295,6 +2295,30 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           }
         }
       }
+      if (op === 'difference') {
+        const beforeEv = evaluateDoc(ctx.doc, 0, 8, false);
+        const targetBody = beforeEv.ok ? beforeEv.bodies.find(body => refOf(body).node === left.node) : undefined;
+        const targetVol = targetBody?.volume;
+        if (typeof targetVol === 'number' && targetVol > 1e-9) {
+          const evaluated = evaluateDoc(nextDoc, 0, 8, false);
+          if (evaluated.ok) {
+            const hit = evaluated.bodies.find(body => refOf(body).node === nextIndex);
+            if (hit && typeof hit.volume === 'number' && Math.abs(hit.volume - targetVol) <= 1e-6 * Math.max(1, targetVol)) {
+              return {
+                ok: false,
+                commandId: 'boolean',
+                doc: ctx.doc,
+                refusal: {
+                  code: 'VALUE',
+                  message: 'The tool body does not overlap the target body in 3D: Subtract would remove the tool body without cutting. Move them so their volumes overlap first.',
+                  details: { commandId: 'boolean', operation: 'difference', emptyCut: true },
+                },
+                warnings: EMPTY_WARNINGS,
+              };
+            }
+          }
+        }
+      }
       return finalizeDocMutation('boolean', ctx.doc, nextDoc);
     },
   });

@@ -222,3 +222,55 @@ test('#4169 disjoint profile Extrude Intersect refuses cleanly across profileCom
     assert.ok(Math.abs(okRes.volumeMm3 - 500) < 0.5, String(okRes.volumeMm3));
   }
 });
+
+test('#531 disjoint Subtract (difference) refuses cleanly across commands & commandRegistry without destroying the tool body', () => {
+  const diffCmd = commandById('difference')!;
+  const registry = createDefaultCadCommandRegistry();
+
+  // Target plate Z=[0..8] + disjoint Cylinder Z=[30..38] (22 mm Z gap, exact #531 repro)
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 8 });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [32, 16],
+    radius: 6,
+    plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 8, op: 'new' });
+  const bodies = bodiesOf(doc);
+  assert.equal(bodies.length, 2);
+
+  const ctx: Ctx = { doc, bodies, selection: { bodies: [0, 1], faces: [], edges: [] } };
+  assert.throws(() => diffCmd.build!(ctx, {}), /does not overlap|without cutting/i);
+
+  const reg = registry.execute({ doc }, 'boolean', { operation: 'difference', targetNode: 1, toolNode: 3 });
+  assert.equal(reg.ok, false);
+  assert.equal(reg.refusal?.code, 'VALUE');
+  assert.equal(bodiesOf(reg.doc).length, 2, 'disjoint Subtract refusal must preserve both bodies');
+
+  // Concave L-bracket + box in empty notch (overlapping AABBs, zero 3D volume overlap) also refused
+  let lDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'polygon',
+    points: [[0, 0], [30, 0], [30, 10], [10, 10], [10, 30], [0, 30]],
+  });
+  lDoc = withNode(lDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  lDoc = withNode(lDoc, { kind: 'sketch', profile: 'rectangle', min: [15, 15], max: [25, 25] });
+  lDoc = withNode(lDoc, { kind: 'extrude', sketch: 2, height: 10, op: 'new' });
+  const lBodies = bodiesOf(lDoc);
+  const lCtx: Ctx = { doc: lDoc, bodies: lBodies, selection: { bodies: [0, 1], faces: [], edges: [] } };
+  assert.throws(() => diffCmd.build!(lCtx, {}), /does not overlap|without cutting/i);
+
+  // Control: overlapping Subtract succeeds and reduces target volume
+  let cutDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] });
+  cutDoc = withNode(cutDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  cutDoc = withNode(cutDoc, { kind: 'sketch', profile: 'rectangle', min: [5, 5], max: [15, 15] });
+  cutDoc = withNode(cutDoc, { kind: 'extrude', sketch: 2, height: 10, op: 'new' });
+  const cutRes = registry.execute({ doc: cutDoc }, 'boolean', { operation: 'difference', targetNode: 1, toolNode: 3 });
+  assert.equal(cutRes.ok, true);
+  if (cutRes.ok) {
+    assert.equal(cutRes.bodyCount, 1);
+    assert.ok(Math.abs(cutRes.volumeMm3 - 3000) < 1, `expected 3000 mm³, got ${cutRes.volumeMm3}`);
+  }
+});

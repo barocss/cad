@@ -2431,6 +2431,20 @@ const allCommands: Command[] = [
           throw refusal('VALUE', 'The two bodies do not overlap in 3D: Intersect would delete both bodies. Move them so their volumes overlap first.');
         }
       }
+      if (kind === 'difference') {
+        const bodyA = ctx.bodies[picked[0]], bodyB = ctx.bodies[picked[1]];
+        const rawOff = v?.offset === undefined || v?.offset === '' ? 0 : Number(v.offset);
+        const pad = Number.isFinite(rawOff) && rawOff > 0 ? rawOff : 0;
+        const paddedTool = bodyB && pad > 0
+          ? {
+              min: [bodyB.mesh.bounds.min[0] - pad, bodyB.mesh.bounds.min[1] - pad, bodyB.mesh.bounds.min[2] - pad] as [number, number, number],
+              max: [bodyB.mesh.bounds.max[0] + pad, bodyB.mesh.bounds.max[1] + pad, bodyB.mesh.bounds.max[2] + pad] as [number, number, number],
+            }
+          : bodyB?.mesh.bounds;
+        if (bodyA && paddedTool && !boundsOverlap3D(bodyA.mesh.bounds, paddedTool)) {
+          throw refusal('VALUE', 'The tool body does not overlap the target body in 3D: Subtract would remove the tool body without cutting. Move them so their volumes overlap first.');
+        }
+      }
       const [a, b] = refs;
       const rawKeep: unknown = v?.keepTool;
       const keepTool = kind !== 'union' && (rawKeep === true || rawKeep === 'yes' || rawKeep === 'keep');
@@ -2456,6 +2470,18 @@ const allCommands: Command[] = [
         const hit = evaluated.bodies.find(body => refOf(body).node === nextIndex);
         if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
           throw refusal('VALUE', 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.');
+        }
+      }
+      if (kind === 'difference') {
+        const targetVol = ctx.bodies[picked[0]]?.volume;
+        if (typeof targetVol === 'number' && targetVol > 1e-9) {
+          const evaluated = evaluateDoc(nextDoc, 0);
+          if (evaluated.ok) {
+            const hit = evaluated.bodies.find(body => refOf(body).node === nextIndex);
+            if (hit && typeof hit.volume === 'number' && Math.abs(hit.volume - targetVol) <= 1e-6 * Math.max(1, targetVol)) {
+              throw refusal('VALUE', 'The tool body does not overlap the target body in 3D: Subtract would remove the tool body without cutting. Move them so their volumes overlap first.');
+            }
+          }
         }
       }
       return nextDoc;
