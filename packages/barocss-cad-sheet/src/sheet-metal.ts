@@ -51,6 +51,9 @@ export function din6935EffectiveKFactor(
   thickness: number,
   threshold: number = DIN_6935_ROLL_RATIO_THRESHOLD,
 ): { readonly kFactor: number; readonly classification: SheetBendClassification } {
+  if (typeof baseKFactor !== 'number' || !Number.isFinite(baseKFactor) || baseKFactor < 0 || baseKFactor > 1) {
+    throw sheetMetalError('PARAMETER', `din6935EffectiveKFactor requires finite baseKFactor in [0, 1] (got ${String(baseKFactor)})`);
+  }
   const classification = classifyBendDin6935(innerRadius, thickness, threshold);
   return classification === 'roll'
     ? { kFactor: 0.5, classification }
@@ -195,8 +198,17 @@ export function sheetBendTable(
       },
   options: { readonly din6935RollThreshold?: number } = {},
 ): readonly SheetBendTableEntry[] {
-  const threshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (!source || typeof source !== 'object' || !Array.isArray(source.bends)) {
+    throw sheetMetalError('PARAMETER', 'sheetBendTable requires a sheet or flat pattern object with a bends array');
+  }
   const T = source.thickness;
+  if (typeof T !== 'number' || !Number.isFinite(T) || !(T > 0)) {
+    throw sheetMetalError('PARAMETER', `sheetBendTable requires finite positive thickness (got ${String(T)})`);
+  }
+  const threshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (typeof threshold !== 'number' || !Number.isFinite(threshold) || !(threshold > 0)) {
+    throw sheetMetalError('PARAMETER', `sheetBendTable din6935RollThreshold must be finite and positive (got ${String(threshold)})`);
+  }
   return source.bends.map((b, idx) => {
     const angleDeg = b.angleDeg ?? b.angle;
     const includedAngleDeg = b.includedAngleDeg ?? b.includedAngle ?? (180 - angleDeg);

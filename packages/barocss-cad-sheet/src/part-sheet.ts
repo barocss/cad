@@ -297,6 +297,12 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
               return fail('PARAMETER', `newRule.${key} must be a finite number (got ${String(rawNewRule[key])})`);
             }
           }
+          if (typeof rawNewRule.rollRatioThreshold === 'number' && !(rawNewRule.rollRatioThreshold > 0)) {
+            return fail('PARAMETER', `newRule.rollRatioThreshold must be positive (got ${rawNewRule.rollRatioThreshold})`);
+          }
+          if (typeof rawNewRule.kFactor === 'number' && (rawNewRule.kFactor < 0 || rawNewRule.kFactor > 1)) {
+            return fail('PARAMETER', `newRule.kFactor must lie in [0, 1] (got ${rawNewRule.kFactor})`);
+          }
           if (rawNewRule.unfoldMethod !== undefined && rawNewRule.unfoldMethod !== 'k_factor' && rawNewRule.unfoldMethod !== 'deduction' && rawNewRule.unfoldMethod !== 'allowance') {
             return fail('PARAMETER', `newRule.unfoldMethod must be "k_factor", "deduction", or "allowance" (got ${String(rawNewRule.unfoldMethod)})`);
           }
@@ -318,6 +324,12 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const bendAllowanceVal = f.bendAllowance as number | undefined;
       const referenceAngleDeg = f.referenceAngleDeg as number | undefined;
       const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
+      if (table !== undefined && (K !== undefined || hasPressBrake)) {
+        return fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
+      }
+      if (K !== undefined && (unfoldMethod === 'deduction' || unfoldMethod === 'allowance' || bendDeductionVal !== undefined || bendAllowanceVal !== undefined)) {
+        return fail('PARAMETER', 'give kFactor OR bendDeduction/bendAllowance (not both)');
+      }
       const din6935RollCorrection = f.din6935RollCorrection === undefined ? true : Boolean(f.din6935RollCorrection);
       const rollRatioThreshold = f.rollRatioThreshold as number | undefined;
       if (rollRatioThreshold !== undefined && (typeof rollRatioThreshold !== 'number' || !Number.isFinite(rollRatioThreshold) || !(rollRatioThreshold > 0))) {
@@ -673,7 +685,10 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       // Interior sketch-line / face jog mode (`face` + `sketch` or `line`, #3868)
       const isLineMode = f.face !== undefined || f.sketch !== undefined || f.line !== undefined;
       if (isLineMode) {
-        const faceName = typeof f.face === 'string' && f.face ? f.face : sheet.fixedFace;
+        if (f.face !== undefined && (typeof f.face !== 'string' || !f.face)) {
+          return fail('INPUT', 'face must name a planar skin face');
+        }
+        const faceName = typeof f.face === 'string' ? f.face : sheet.fixedFace;
         const measure = (f.measure ?? 'outside') as SheetJogMeasure;
         if (measure !== 'outside' && measure !== 'inside' && measure !== 'faces') {
           fail('INPUT', 'measure must be outside, inside, or faces');

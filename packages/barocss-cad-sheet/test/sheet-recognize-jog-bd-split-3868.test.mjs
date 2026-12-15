@@ -14,11 +14,13 @@ import {
   bendDeduction,
   buildSheetRecognize,
   classifyBendDin6935,
+  din6935EffectiveKFactor,
   flatPattern,
   flatPatternDxf,
   flatPatternOf,
   measureSheetBody,
   registerCadSheetOperations,
+  resolveJogStepHeight,
   resolvePressBrakeUnfoldRule,
   sheetBendTable,
 } from '../src/index.ts';
@@ -514,4 +516,102 @@ test('#3868 [4]: segmented edge flange (`segments`) builds opposite-fold & multi
       `expected INVALID_SEGMENTS for ${JSON.stringify(badSegs)}`,
     );
   }
+});
+
+test('#3868 [5]: adversarial hardening — segmented plateDepth guards, sheet-recognize rule conflicts & bounds, sheet-jog explicit face guard, and helper domain guards', () => {
+  // 1a. Height-differing adjacent same-direction segments whose junction slit exceeds plateDepth refuse with [BEND_DOES_NOT_FIT]
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 10] },
+      { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+      {
+        id: 'shallowSlit',
+        kind: 'sheet-flange',
+        target: 'base',
+        edge: 'base.side0|base.top',
+        junctionSlitDepth: 8,
+        segments: [
+          { from: 0, to: 0.5, height: 20, angle: 90, flip: false },
+          { from: 0.5, to: 1.0, height: 30, angle: 90, flip: false },
+        ],
+      },
+    ])),
+    /BEND_DOES_NOT_FIT/,
+    'height-differing junction slit exceeding plateDepth must refuse with BEND_DOES_NOT_FIT',
+  );
+
+  // 1b. Partial interior segment with explicit relief exceeding plateDepth refuses upfront with [BEND_DOES_NOT_FIT]
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 30] },
+      { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+      {
+        id: 'deepRelief',
+        kind: 'sheet-flange',
+        target: 'base',
+        edge: 'base.side0|base.top',
+        relief: { kind: 'rectangular', width: 2, depth: 50 },
+        segments: [{ from: 0.2, to: 0.8, height: 20, angle: 90 }],
+      },
+    ])),
+    /BEND_DOES_NOT_FIT/,
+    'free-end relief exceeding plateDepth must refuse with BEND_DOES_NOT_FIT',
+  );
+
+  // 2a. sheet-recognize rejects non-positive newRule.rollRatioThreshold & out-of-range newRule.kFactor with CadPartError('PARAMETER')
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: 2 },
+      { id: 'badRec', kind: 'sheet-recognize', target: 'raw', newRule: { rollRatioThreshold: -2 } },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+    'negative newRule.rollRatioThreshold must throw CadPartError(PARAMETER), not RangeError',
+  );
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: 2 },
+      { id: 'badRecK', kind: 'sheet-recognize', target: 'raw', newRule: { kFactor: 1.5 } },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+  );
+
+  // 2b. sheet-recognize refuses conflicting bendTable + unfoldMethod/kFactor combinations upfront
+  const dummyTable = { id: 't1', rows: [{ thickness: 2, radius: 2, angle: 90, kFactor: 0.4, estimate: true }] };
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: 2 },
+      { id: 'conflict', kind: 'sheet-recognize', target: 'raw', bendTable: dummyTable, unfoldMethod: 'deduction', bendDeduction: 3.4 },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+    'sheet-recognize conflicting bendTable + press-brake must refuse',
+  );
+
+  // 2c. sheet-jog rejects explicit non-string / empty `face` instead of silently falling back to sheet.fixedFace
+  for (const badFace of [123, '', null]) {
+    assert.throws(
+      () => evaluateCadPart(part([
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 60] },
+        { id: 'plate', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+        { id: 'badJogFace', kind: 'sheet-jog', target: 'plate', face: badFace, line: [[45, 0], [45, 60]], offset: 12 },
+      ])),
+      err => err.name === 'CadPartError' && err.code === 'INPUT',
+      `sheet-jog explicit face=${String(badFace)} must throw CadPartError(INPUT)`,
+    );
+  }
+
+  // 3. Exported helpers enforce upfront finite/domain bounds
+  for (const badK of [Number.NaN, Number.POSITIVE_INFINITY, -0.2, 1.5]) {
+    assert.throws(() => din6935EffectiveKFactor(badK, 2, 2), /baseKFactor/);
+  }
+  assert.throws(() => resolveJogStepHeight(Number.NaN, 2, 2, Math.PI / 2, 'outside'), /offset/);
+  assert.throws(() => resolveJogStepHeight(10, -2, 2, Math.PI / 2, 'outside'), /thickness/);
+  assert.throws(() => resolveJogStepHeight(10, 2, -1, Math.PI / 2, 'outside'), /radius/);
+  assert.throws(() => resolveJogStepHeight(10, 2, 2, 0, 'outside'), /angleRad/);
+  assert.throws(() => resolveJogStepHeight(10, 2, 2, Math.PI / 2, 'bogus'), /measure/);
+  assert.throws(() => sheetBendTable({ thickness: 0, bends: [] }), /thickness/);
+  assert.throws(() => sheetBendTable({ thickness: Number.NaN, bends: [] }), /thickness/);
+  assert.throws(() => sheetBendTable({ thickness: 2, bends: [] }, { din6935RollThreshold: -1 }), /din6935RollThreshold/);
 });

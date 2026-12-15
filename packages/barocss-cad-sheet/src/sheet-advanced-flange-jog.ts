@@ -31,6 +31,7 @@ import {
   flangeSection,
   jogSection,
   outsideSetback,
+  sheetMetalError,
   type BendTableUse,
   type SheetBendReport,
   type SheetJogMeasure,
@@ -48,6 +49,21 @@ export function resolveJogStepHeight(
   angleRad: number,
   measure: SheetJogMeasure,
 ): { readonly stepHeight: number; readonly minStepHeight: number; readonly minFeasibleOffset: number } {
+  if (typeof offset !== 'number' || !Number.isFinite(offset) || offset < 0) {
+    throw sheetMetalError('PARAMETER', `resolveJogStepHeight requires finite non-negative offset (got ${String(offset)})`);
+  }
+  if (typeof thickness !== 'number' || !Number.isFinite(thickness) || !(thickness > 0)) {
+    throw sheetMetalError('PARAMETER', `resolveJogStepHeight requires finite positive thickness (got ${String(thickness)})`);
+  }
+  if (typeof radius !== 'number' || !Number.isFinite(radius) || !(radius >= 0)) {
+    throw sheetMetalError('PARAMETER', `resolveJogStepHeight requires finite non-negative radius (got ${String(radius)})`);
+  }
+  if (typeof angleRad !== 'number' || !Number.isFinite(angleRad) || !(angleRad > 1e-9 && angleRad < Math.PI - 1e-9)) {
+    throw sheetMetalError('PARAMETER', `resolveJogStepHeight requires finite angleRad strictly in (0, π) (got ${String(angleRad)})`);
+  }
+  if (measure !== 'outside' && measure !== 'inside' && measure !== 'faces') {
+    throw sheetMetalError('PARAMETER', `resolveJogStepHeight measure must be "outside", "inside", or "faces" (got "${String(measure)}")`);
+  }
   const minStepHeight = (2 * radius + thickness) * (1 - Math.cos(angleRad));
   const stepHeight =
     measure === 'outside' ? offset - thickness :
@@ -526,6 +542,9 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
         a.junctionAtEnd = true;
         b.junctionAtStart = true;
         const slitDepth = Math.max(a.trim, b.trim) + slitExtraDepth;
+        if (!(plateDepth > slitDepth + tol)) {
+          fail('PARAMETER', `[BEND_DOES_NOT_FIT] plate depth ${+plateDepth.toFixed(4)} mm behind ${e.name} cannot fit junction slit depth ${+slitDepth.toFixed(4)} mm`);
+        }
         cutIntervals.push({ za: a.z1, zb: b.z0, depth: slitDepth });
       }
     }
@@ -550,13 +569,17 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
       const insideEnd = !seg.junctionAtEnd && seg.z1 < zhi - 1e-5;
       const rW = relief ? relief.width : slitW;
       const rD = relief ? relief.depth : slitExtraDepth;
+      const reliefTotalDepth = seg.trim + rD;
+      if ((insideStart || insideEnd) && !(plateDepth > reliefTotalDepth + tol)) {
+        fail('PARAMETER', `[BEND_DOES_NOT_FIT] plate depth ${+plateDepth.toFixed(4)} mm behind ${e.name} cannot fit segment ${seg.index} relief depth ${+reliefTotalDepth.toFixed(4)} mm`);
+      }
       if (insideStart) {
         const za = Math.max(zlo - 1, seg.z0 - rW);
-        cutIntervals.push({ za, zb: seg.z0, depth: seg.trim + rD });
+        cutIntervals.push({ za, zb: seg.z0, depth: reliefTotalDepth });
       }
       if (insideEnd) {
         const zb = Math.min(zhi + 1, seg.z1 + rW);
-        cutIntervals.push({ za: seg.z1, zb, depth: seg.trim + rD });
+        cutIntervals.push({ za: seg.z1, zb, depth: reliefTotalDepth });
       }
     }
   }
