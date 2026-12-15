@@ -62,20 +62,20 @@ test('Surface Chain 1: Loft -> Extend -> Trim produces strict-valid trimmed open
   const loftArea = brepSurfaceArea(loftRes.breps[0].brep);
   assert.ok(loftArea > 1000, `expected loft area > 1000 mm^2, got ${loftArea}`);
 
-  // Pick a top boundary edge (z ≈ 30) and extend the lofted sheet by 10 mm
+  // Pick a top boundary edge (z ≈ 30) and extend the lofted sheet by 10 mm WITH TNP captureSignatures (expect)
   const topEdge = loftRes.bodies[0].mesh.edges.find(
     e => Math.abs((e.a[2] + e.b[2]) * 0.5 - 30) < 0.5 && e.names.length > 0,
   );
   assert.ok(topEdge, 'expected top boundary edge on lofted sheet');
 
-  doc = withNode(doc, {
+  doc = captureSignatures(withNode(doc, {
     kind: 'extend-surface',
     version: 1,
     parent: solid(2),
     edges: [topEdge.names[0]],
     distance: 10,
     mode: 'linear',
-  });
+  }), loftRes.bodies);
   const extRes = evalStrict(doc, 'Chain 1 extend');
   assert.equal(extRes.bodies[0].topology?.kind, 'sheet');
   const extArea = brepSurfaceArea(extRes.breps[0].brep);
@@ -515,4 +515,212 @@ test('Surface Chain 6: Network Surface & Ruled Surface -> Sew / Boundary Fill ->
   const netThick = evalStrict(netDoc, 'Chain 6B network->thicken');
   assert.equal(netThick.bodies[0].topology?.kind, 'solid');
   assert.ok((netThick.bodies[0].volume ?? 0) > 3000, `expected thickened network volume > 3000, got ${netThick.bodies[0].volume}`);
+});
+
+test('Surface Chain 7 (#4157 locks): Loft -> Offset (outward & inward), curved Loft -> Extend (edge-picked + expect) -> Trim, curved Sweep -> Trim -> Thicken, and open-sheet Split-Face', () => {
+  // 7A. Smooth 3-section curved NURBS Loft (quadratic Bezier arches, R > 30 mm) -> Offset Surface (+5, +1, -1, -4 mm) + edge-picked Extend -> Trim
+  let loftDoc = emptyDoc();
+  loftDoc = withNode(loftDoc, {
+    kind: 'sketch',
+    profile: 'curve',
+    curves: [{
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[-25, 0, 0], [0, 6, 0], [25, 0, 0]],
+      weights: [1, 1, 1],
+    }],
+  }); // 0
+  loftDoc = withNode(loftDoc, {
+    kind: 'sketch',
+    profile: 'curve',
+    curves: [{
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[-22, 2, 0], [0, 10, 0], [22, 2, 0]],
+      weights: [1, 1, 1],
+    }],
+    plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  }); // 1
+  loftDoc = withNode(loftDoc, {
+    kind: 'sketch',
+    profile: 'curve',
+    curves: [{
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[-18, 1, 0], [0, 7, 0], [18, 1, 0]],
+      weights: [1, 1, 1],
+    }],
+    plane: { origin: [0, 0, 40], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  }); // 2
+  loftDoc = withNode(loftDoc, { kind: 'surface-loft', version: 1, sections: [0, 1, 2], smooth: true }); // 3
+  const loftRes = evalStrict(loftDoc, 'Chain 7A smooth NURBS loft');
+  assert.equal(loftRes.bodies[0].topology?.kind, 'sheet');
+  const loftFaceNames = loftRes.bodies[0].mesh.faces.map(f => f.name);
+  assert.ok(loftFaceNames.length >= 1);
+
+  // Outward (+5, +1 mm) and inward (-1, -4 mm) offset on smooth curved lofted NURBS
+  for (const dist of [5, 1, -1, -4]) {
+    const offDoc = captureSignatures(withNode(loftDoc, {
+      kind: 'offset-surface',
+      version: 1,
+      parent: solid(3),
+      faces: loftFaceNames,
+      distance: dist,
+    }), loftRes.bodies);
+    const offRes = evalStrict(offDoc, `Chain 7A loft offset ${dist}mm`);
+    const offBody = offRes.bodies.find(b => b.ref?.node === 4);
+    assert.ok(offBody && offBody.topology?.kind === 'sheet', `loft offset ${dist}mm must yield strict open sheet`);
+    assert.ok(offBody.mesh.positions.length > 30, `loft offset ${dist}mm must tessellate cleanly`);
+  }
+
+  // Edge-picked Extend Surface (with captureSignatures -> expect) -> Trim by X=0 & Z=20 planes on curved loft
+  const topEdge = loftRes.bodies[0].mesh.edges.find(
+    e => Math.abs((e.a[2] + e.b[2]) * 0.5 - 40) < 1.5 && e.names.length > 0,
+  );
+  assert.ok(topEdge, 'expected top edge on smooth lofted NURBS');
+  const extLoftDoc = captureSignatures(withNode(loftDoc, {
+    kind: 'extend-surface',
+    version: 1,
+    parent: solid(3),
+    edges: [topEdge.names[0]],
+    distance: 8,
+    mode: 'natural',
+  }), loftRes.bodies); // 4
+  const extLoftRes = evalStrict(extLoftDoc, 'Chain 7A curved loft edge-picked extend');
+  const extLoftArea = brepSurfaceArea(extLoftRes.breps[0].brep);
+  assert.ok(extLoftArea > brepSurfaceArea(loftRes.breps[0].brep) + 100);
+
+  for (const [label, origin, normal] of [
+    ['X=0', [0, 0, 0] as [number, number, number], [1, 0, 0] as [number, number, number]],
+    ['Z=20', [0, 0, 20] as [number, number, number], [0, 0, 1] as [number, number, number]],
+  ]) {
+    const trimmedDoc = withNode(extLoftDoc, {
+      kind: 'trim-surface',
+      version: 1,
+      parent: solid(4),
+      tool: { kind: 'plane', origin, normal },
+      keep: 'positive',
+    });
+    const trimRes = evalStrict(trimmedDoc, `Chain 7A extended loft trim ${label}`);
+    assert.equal(trimRes.bodies[0].topology?.kind, 'sheet');
+    const trimmedArea = brepSurfaceArea(trimRes.breps[0].brep);
+    assert.ok(
+      trimmedArea > 100 && trimmedArea < extLoftArea * 0.85,
+      `expected ${label} trimmed area < 85% of ${extLoftArea}, got ${trimmedArea}`,
+    );
+  }
+
+  // 7B. Smooth curved-profile Surface Sweep -> Plane Trim (Z=15) -> Thicken -> strict watertight solid (#1437)
+  let swDoc = emptyDoc();
+  swDoc = withNode(swDoc, {
+    kind: 'sketch',
+    profile: 'curve',
+    curves: [{
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[-10, 0, 0], [0, 6, 0], [10, 0, 0]],
+      weights: [1, 1, 1],
+    }],
+  }); // 0
+  swDoc = withNode(swDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    points: [[0, 0], [0, 30]],
+  }); // 1
+  swDoc = withNode(swDoc, {
+    kind: 'surface-sweep',
+    version: 1,
+    profile: 0,
+    path: 1,
+    orientation: 'perpendicular',
+  }); // 2
+  const swSheet = evalStrict(swDoc, 'Chain 7B curved sweep sheet');
+  const swFullArea = brepSurfaceArea(swSheet.breps[0].brep);
+
+  swDoc = withNode(swDoc, {
+    kind: 'trim-surface',
+    version: 1,
+    parent: solid(2),
+    tool: { kind: 'plane', origin: [0, 0, 15], normal: [0, 0, 1] },
+    keep: 'positive',
+  }); // 3
+  const swTrim = evalStrict(swDoc, 'Chain 7B curved sweep trim Z=15');
+  assert.equal(swTrim.bodies[0].topology?.kind, 'sheet');
+  const swTrimArea = brepSurfaceArea(swTrim.breps[0].brep);
+  assert.ok(
+    swTrimArea > swFullArea * 0.35 && swTrimArea < swFullArea * 0.65,
+    `expected trimmed sweep area (~50% of ${swFullArea}), got ${swTrimArea}`,
+  );
+
+  swDoc = withNode(swDoc, { kind: 'thicken', parent: solid(3), thickness: 1.5 }); // 4
+  const swThick = evalStrict(swDoc, 'Chain 7B curved sweep trim->thicken');
+  assert.equal(swThick.bodies[0].topology?.kind, 'solid');
+  assert.ok((swThick.bodies[0].volume ?? 0) > 200);
+
+  // 7C. Open-sheet Split Face (projected curve split on open sheet + isocline split on open cylinder sheet -> Thicken)
+  let sheetSplitDoc = emptyDoc();
+  sheetSplitDoc = withNode(sheetSplitDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [1, 0, 0] },
+    points: [[-20, 0], [20, 0]],
+  }); // 0
+  sheetSplitDoc = withNode(sheetSplitDoc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 30 }); // 1 (planar XY sheet z=0, x in [-20,20], y in [0,30])
+  const sheetEv = evalStrict(sheetSplitDoc, 'Chain 7C base open sheet');
+  const sheetFaceName = sheetEv.bodies[0].mesh.faces[0].name;
+  assert.equal(sheetEv.breps[0].brep.faces.length, 1);
+
+  sheetSplitDoc = withNode(sheetSplitDoc, {
+    kind: 'project-curve',
+    version: 1,
+    parent: solid(1),
+    faces: [sheetFaceName],
+    curves: [{
+      kind: 'curve',
+      id: 'split_line',
+      degree: 1,
+      knots: [0, 0, 1, 1],
+      controlPoints: [[0, -5, 10], [0, 35, 10]],
+      weights: [1, 1],
+    }],
+    mode: 'along-direction',
+    direction: [0, 0, -1],
+  }); // 2
+  sheetSplitDoc = withNode(sheetSplitDoc, {
+    kind: 'split-face',
+    parent: solid(1),
+    face: sheetFaceName,
+    curveNode: 2,
+  }); // 3
+  const splitSheetRes = evalStrict(sheetSplitDoc, 'Chain 7C open-sheet split-face by curve');
+  assert.equal(splitSheetRes.bodies[0].topology?.kind, 'sheet');
+  assert.equal(splitSheetRes.breps[0].brep.faces.length, 2, 'open-sheet split-face must split 1 face into 2 strict sheet faces');
+
+  // Open cylindrical sheet split by isocline pull vector -> Thicken into watertight solid
+  let cylSheetDoc = emptyDoc();
+  cylSheetDoc = withNode(cylSheetDoc, { kind: 'sketch', profile: 'circle', center: [0, 0], radius: 12 }); // 0
+  cylSheetDoc = withNode(cylSheetDoc, { kind: 'surface-extrude', version: 1, sketch: 0, distance: 24 }); // 1 (open cylinder sheet)
+  const cylEv = evalStrict(cylSheetDoc, 'Chain 7C open cylinder sheet');
+  const cylFace = cylEv.bodies[0].mesh.faces[0].name;
+  cylSheetDoc = withNode(cylSheetDoc, {
+    kind: 'split-face',
+    parent: solid(1),
+    face: cylFace,
+    pull: [1, 0, 0],
+  }); // 2
+  const cylSplitRes = evalStrict(cylSheetDoc, 'Chain 7C open-cylinder split-face by pull');
+  assert.equal(cylSplitRes.bodies[0].topology?.kind, 'sheet');
+  assert.equal(
+    cylSplitRes.breps[0].brep.faces.length,
+    cylEv.breps[0].brep.faces.length + 1,
+    'open cylinder sheet split-face must increase face count by 1',
+  );
+
+  cylSheetDoc = withNode(cylSheetDoc, { kind: 'thicken', parent: solid(2), thickness: 1.5 }); // 3
+  const cylThick = evalStrict(cylSheetDoc, 'Chain 7C split open sheet -> thicken');
+  assert.equal(cylThick.bodies[0].topology?.kind, 'solid');
+  assert.ok((cylThick.bodies[0].volume ?? 0) > 2000);
 });
