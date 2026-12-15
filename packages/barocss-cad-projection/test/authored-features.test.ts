@@ -333,6 +333,36 @@ test('authored surface-revolve projects cleanly to SVG and PNG', async () => {
   ]), 1);
 });
 
+test('authored rail-revolve projects cleanly to SVG and PNG', async () => {
+  await assertProjected('rail-revolve', doc([
+    {
+      id: 'prof',
+      kind: 'sketch',
+      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      profile: 'polygon',
+      closed: false,
+      points: [[18, 0], [12, 28]],
+    },
+    {
+      id: 'rail',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-18, -18],
+      max: [18, 18],
+    },
+    {
+      id: 'body',
+      kind: 'rail-revolve',
+      profile: 'prof',
+      rail: 'rail',
+      axis: { origin: [0, 0], direction: 'y' },
+      scaleMode: 'radial-proportional',
+      capEnds: true,
+      solid: true,
+    },
+  ]), 1);
+});
+
 test('authored surface-loft projects cleanly to SVG and PNG', async () => {
   await assertProjected('surface-loft', doc([
     { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-15, -15], max: [15, 15] },

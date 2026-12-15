@@ -61,6 +61,7 @@
     "surface-patch": "test/authored-features.test.ts",
     "surface-extrude": "test/authored-features.test.ts",
     "surface-revolve": "test/authored-features.test.ts",
+    "rail-revolve": "test/authored-features.test.ts",
     "surface-loft": "test/authored-features.test.ts",
     "surface-sweep": "test/authored-features.test.ts",
     "cap-surface": "test/authored-features.test.ts",

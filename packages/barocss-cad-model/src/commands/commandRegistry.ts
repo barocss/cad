@@ -1254,14 +1254,37 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
             direction: [Number(rawAxis.direction[0]), Number(rawAxis.direction[1]), Number(rawAxis.direction[2])],
           };
         } else if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 2) {
-          const dir = rawAxis.direction === 'x' || rawAxis.direction === 'y'
-            ? rawAxis.direction
-            : Array.isArray(rawAxis.direction) && rawAxis.direction.length === 2
-              ? [Number(rawAxis.direction[0]), Number(rawAxis.direction[1])] as [number, number]
-              : 'y';
+          let dir: 'x' | 'y' | [number, number];
+          if (rawAxis.direction === 'x' || rawAxis.direction === 'y') {
+            dir = rawAxis.direction;
+          } else if (rawAxis.direction === undefined) {
+            dir = 'y';
+          } else if (
+            Array.isArray(rawAxis.direction)
+            && rawAxis.direction.length === 2
+            && rawAxis.direction.every(v => typeof v === 'number' && Number.isFinite(v))
+          ) {
+            dir = [rawAxis.direction[0] as number, rawAxis.direction[1] as number];
+          } else {
+            return {
+              ok: false,
+              commandId: 'rail_revolve',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: 'rail_revolve axis.direction must be "x", "y", or [dx, dy].' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
           parsedAxis = {
             origin: [Number(rawAxis.origin[0]), Number(rawAxis.origin[1])],
             direction: dir,
+          };
+        } else {
+          return {
+            ok: false,
+            commandId: 'rail_revolve',
+            doc: ctx.doc,
+            refusal: { code: 'VALUE', message: 'rail_revolve axis must have 2D { origin: [u, v], direction } or 3D { origin: [x, y, z], direction: [dx, dy, dz] }.' },
+            warnings: EMPTY_WARNINGS,
           };
         }
       }
