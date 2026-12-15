@@ -391,23 +391,51 @@ export function compareExportGeometryMetrics(
   const sheetCountDelta = reimported.sheetCount - source.sheetCount;
   const volumeAbsErrMm3 = Math.abs(reimported.volumeMm3 - source.volumeMm3);
   const volumeScale = Math.max(Math.abs(source.volumeMm3), 1e-12);
-  const volumeRelErr = source.volumeMm3 > 0 || reimported.volumeMm3 > 0 ? volumeAbsErrMm3 / volumeScale : 0;
+  const volumeRelErr = source.volumeMm3 !== 0 || reimported.volumeMm3 !== 0 ? volumeAbsErrMm3 / volumeScale : 0;
 
   const surfaceAreaAbsErrMm2 = Math.abs(reimported.surfaceAreaMm2 - source.surfaceAreaMm2);
   const areaScale = Math.max(Math.abs(source.surfaceAreaMm2), 1e-12);
-  const surfaceAreaRelErr = source.surfaceAreaMm2 > 0 || reimported.surfaceAreaMm2 > 0 ? surfaceAreaAbsErrMm2 / areaScale : 0;
+  const surfaceAreaRelErr = source.surfaceAreaMm2 !== 0 || reimported.surfaceAreaMm2 !== 0 ? surfaceAreaAbsErrMm2 / areaScale : 0;
 
-  const centroidAbsErrMm = Math.hypot(
-    reimported.centroidMm[0] - source.centroidMm[0],
-    reimported.centroidMm[1] - source.centroidMm[1],
-    reimported.centroidMm[2] - source.centroidMm[2],
-  );
+  const centroidFinite =
+    Number.isFinite(source.centroidMm[0])
+    && Number.isFinite(source.centroidMm[1])
+    && Number.isFinite(source.centroidMm[2])
+    && Number.isFinite(reimported.centroidMm[0])
+    && Number.isFinite(reimported.centroidMm[1])
+    && Number.isFinite(reimported.centroidMm[2]);
+  const centroidAbsErrMm = centroidFinite
+    ? Math.hypot(
+        reimported.centroidMm[0] - source.centroidMm[0],
+        reimported.centroidMm[1] - source.centroidMm[1],
+        reimported.centroidMm[2] - source.centroidMm[2],
+      )
+    : Number.NaN;
+
   let bboxMaxAbsErrMm = 0;
   for (let k = 0; k < 3; k++) {
-    const loErr = Math.abs(reimported.bboxMm.min[k] - source.bboxMm.min[k]);
-    const hiErr = Math.abs(reimported.bboxMm.max[k] - source.bboxMm.max[k]);
+    const sMin = source.bboxMm.min[k];
+    const rMin = reimported.bboxMm.min[k];
+    const sMax = source.bboxMm.max[k];
+    const rMax = reimported.bboxMm.max[k];
+    const loErr = Math.abs(rMin - sMin);
+    const hiErr = Math.abs(rMax - sMax);
+    if (
+      !Number.isFinite(sMin)
+      || !Number.isFinite(rMin)
+      || !Number.isFinite(sMax)
+      || !Number.isFinite(rMax)
+      || !Number.isFinite(loErr)
+      || !Number.isFinite(hiErr)
+    ) {
+      bboxMaxAbsErrMm = Number.NaN;
+      break;
+    }
     if (loErr > bboxMaxAbsErrMm) bboxMaxAbsErrMm = loErr;
     if (hiErr > bboxMaxAbsErrMm) bboxMaxAbsErrMm = hiErr;
+  }
+  if (!Number.isFinite(source.bboxMm.diagonal) || !Number.isFinite(reimported.bboxMm.diagonal)) {
+    bboxMaxAbsErrMm = Number.NaN;
   }
 
   const diffs: ExportCrossValidationDiffs = {
@@ -422,7 +450,32 @@ export function compareExportGeometryMetrics(
   };
 
   const issues: ExportCrossValidationIssue[] = [];
-  if (solidCountDelta !== 0) {
+  const sourceHasNonFinite =
+    !Number.isFinite(source.solidCount)
+    || !Number.isFinite(source.sheetCount)
+    || !Number.isFinite(source.bodyCount)
+    || !Number.isFinite(source.volumeMm3)
+    || !Number.isFinite(source.surfaceAreaMm2)
+    || !Number.isFinite(source.centroidMm[0])
+    || !Number.isFinite(source.centroidMm[1])
+    || !Number.isFinite(source.centroidMm[2])
+    || !Number.isFinite(source.bboxMm.min[0])
+    || !Number.isFinite(source.bboxMm.min[1])
+    || !Number.isFinite(source.bboxMm.min[2])
+    || !Number.isFinite(source.bboxMm.max[0])
+    || !Number.isFinite(source.bboxMm.max[1])
+    || !Number.isFinite(source.bboxMm.max[2])
+    || !Number.isFinite(source.bboxMm.diagonal);
+  if (sourceHasNonFinite) {
+    issues.push({
+      code: 'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+      severity,
+      metric: 'brep',
+      message: `${format.toUpperCase()} cross-validation received non-finite source geometry metrics.`,
+    });
+  }
+
+  if (!Number.isFinite(source.solidCount) || !Number.isFinite(reimported.solidCount) || solidCountDelta !== 0) {
     issues.push({
       code: 'EXPORT_CROSS_VALIDATION_SOLID_COUNT_MISMATCH',
       severity,
@@ -435,7 +488,12 @@ export function compareExportGeometryMetrics(
   }
 
   const volumeLimitMm3 = Math.max(tolerances.volumeAbsTolMm3, tolerances.volumeRelTol * Math.abs(source.volumeMm3));
-  if (volumeAbsErrMm3 > volumeLimitMm3) {
+  if (
+    !Number.isFinite(source.volumeMm3)
+    || !Number.isFinite(reimported.volumeMm3)
+    || !Number.isFinite(volumeAbsErrMm3)
+    || volumeAbsErrMm3 > volumeLimitMm3
+  ) {
     issues.push({
       code: 'EXPORT_CROSS_VALIDATION_VOLUME_MISMATCH',
       severity,
@@ -448,7 +506,12 @@ export function compareExportGeometryMetrics(
   }
 
   const areaLimitMm2 = Math.max(tolerances.surfaceAreaAbsTolMm2, tolerances.surfaceAreaRelTol * Math.abs(source.surfaceAreaMm2));
-  if (surfaceAreaAbsErrMm2 > areaLimitMm2) {
+  if (
+    !Number.isFinite(source.surfaceAreaMm2)
+    || !Number.isFinite(reimported.surfaceAreaMm2)
+    || !Number.isFinite(surfaceAreaAbsErrMm2)
+    || surfaceAreaAbsErrMm2 > areaLimitMm2
+  ) {
     issues.push({
       code: 'EXPORT_CROSS_VALIDATION_SURFACE_AREA_MISMATCH',
       severity,
@@ -460,7 +523,7 @@ export function compareExportGeometryMetrics(
     });
   }
 
-  if (centroidAbsErrMm > tolerances.centroidAbsTolMm) {
+  if (!Number.isFinite(centroidAbsErrMm) || centroidAbsErrMm > tolerances.centroidAbsTolMm) {
     issues.push({
       code: 'EXPORT_CROSS_VALIDATION_CENTROID_MISMATCH',
       severity,
@@ -472,7 +535,7 @@ export function compareExportGeometryMetrics(
     });
   }
 
-  if (bboxMaxAbsErrMm > tolerances.bboxAbsTolMm) {
+  if (!Number.isFinite(bboxMaxAbsErrMm) || bboxMaxAbsErrMm > tolerances.bboxAbsTolMm) {
     issues.push({
       code: 'EXPORT_CROSS_VALIDATION_BBOX_MISMATCH',
       severity,

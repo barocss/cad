@@ -1567,13 +1567,61 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
       const toolIndex = ctx.doc.nodes.length;
       const rawAxis = params.axis as { origin?: unknown; direction?: unknown } | undefined;
       let parsedAxis: Extract<ModelNode, { kind: 'rail-revolve' }>['axis'];
-      if (rawAxis && typeof rawAxis === 'object') {
+      if (rawAxis !== undefined) {
+        if (!rawAxis || typeof rawAxis !== 'object' || Array.isArray(rawAxis)) {
+          return {
+            ok: false,
+            commandId: 'rail_revolve',
+            doc: ctx.doc,
+            refusal: { code: 'VALUE', message: 'rail_revolve axis must be an object with 2D or 3D origin and direction.' },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+        const isFiniteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
         if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 3 && Array.isArray(rawAxis.direction) && rawAxis.direction.length === 3) {
+          if (!rawAxis.origin.every(isFiniteNum)) {
+            return {
+              ok: false,
+              commandId: 'rail_revolve',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: 'rail_revolve 3D axis.origin must be a finite [x, y, z] numeric tuple.' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          if (!rawAxis.direction.every(isFiniteNum)) {
+            return {
+              ok: false,
+              commandId: 'rail_revolve',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: 'rail_revolve 3D axis.direction must be a finite [dx, dy, dz] numeric tuple.' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          const [dx, dy, dz] = rawAxis.direction as [number, number, number];
+          if (Math.hypot(dx, dy, dz) <= 1e-12) {
+            return {
+              ok: false,
+              commandId: 'rail_revolve',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: 'rail_revolve 3D axis.direction must be a non-zero finite vector.' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+          const [ox, oy, oz] = rawAxis.origin as [number, number, number];
           parsedAxis = {
-            origin: [Number(rawAxis.origin[0]), Number(rawAxis.origin[1]), Number(rawAxis.origin[2])],
-            direction: [Number(rawAxis.direction[0]), Number(rawAxis.direction[1]), Number(rawAxis.direction[2])],
+            origin: [ox, oy, oz],
+            direction: [dx, dy, dz],
           };
         } else if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 2) {
+          if (!rawAxis.origin.every(isFiniteNum)) {
+            return {
+              ok: false,
+              commandId: 'rail_revolve',
+              doc: ctx.doc,
+              refusal: { code: 'VALUE', message: 'rail_revolve 2D axis.origin must be a finite [u, v] numeric tuple.' },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
           let dir: 'x' | 'y' | [number, number];
           if (rawAxis.direction === 'x' || rawAxis.direction === 'y') {
             dir = rawAxis.direction;
@@ -1582,20 +1630,22 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           } else if (
             Array.isArray(rawAxis.direction)
             && rawAxis.direction.length === 2
-            && rawAxis.direction.every(v => typeof v === 'number' && Number.isFinite(v))
+            && rawAxis.direction.every(isFiniteNum)
+            && Math.hypot(rawAxis.direction[0], rawAxis.direction[1]) > 1e-12
           ) {
-            dir = [rawAxis.direction[0] as number, rawAxis.direction[1] as number];
+            dir = [rawAxis.direction[0], rawAxis.direction[1]];
           } else {
             return {
               ok: false,
               commandId: 'rail_revolve',
               doc: ctx.doc,
-              refusal: { code: 'VALUE', message: 'rail_revolve axis.direction must be "x", "y", or [dx, dy].' },
+              refusal: { code: 'VALUE', message: 'rail_revolve axis.direction must be "x", "y", or a non-zero finite [dx, dy].' },
               warnings: EMPTY_WARNINGS,
             };
           }
+          const [ou, ov] = rawAxis.origin as [number, number];
           parsedAxis = {
-            origin: [Number(rawAxis.origin[0]), Number(rawAxis.origin[1])],
+            origin: [ou, ov],
             direction: dir,
           };
         } else {

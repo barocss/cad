@@ -548,3 +548,50 @@ test('#3935: OpfsOutOfCoreChunkStore.getDir clears cached promise on transient r
     }
   }
 });
+
+test('#3997: buildCameraFrustum builds valid orthonormal 6-plane frustum when forward and up are parallel to +/-Y', () => {
+  const defs = [
+    { definitionId: 'cube', lod0Triangles: 100, lod1Triangles: 40, lod2Triangles: 16, lod3Triangles: 8, lod0Bytes: 1024 },
+  ];
+
+  for (const signY of [1, -1]) {
+    const y = 50 * signY;
+    const instances = [
+      // Directly ahead along +/-Y (inside frustum)
+      { instanceId: 'center_visible', definitionId: 'cube', bounds: [-5, y - 5, -5, 5, y + 5, 5] },
+      // Far off-axis along +/-X and +/-Z (outside 45-deg frustum; would leak in if right/up collapsed!)
+      { instanceId: 'far_pos_x', definitionId: 'cube', bounds: [495, y - 5, -5, 505, y + 5, 5] },
+      { instanceId: 'far_neg_x', definitionId: 'cube', bounds: [-505, y - 5, -5, -495, y + 5, 5] },
+      { instanceId: 'far_pos_z', definitionId: 'cube', bounds: [-5, y - 5, 495, 5, y + 5, 505] },
+      { instanceId: 'far_neg_z', definitionId: 'cube', bounds: [-5, y - 5, -505, 5, y + 5, -495] },
+    ];
+    const tree = buildAssemblyHlodTree(defs, instances, { leafMaxInstances: 1 });
+
+    for (const upSignY of [1, -1]) {
+      const frame = evaluateAssemblyStreamingFrame(
+        tree,
+        {
+          eye: [0, 0, 0],
+          target: [0, 100 * signY, 0],
+          up: [0, upSignY, 0],
+          fovYDeg: 45,
+          aspect: 1.5,
+          near: 1,
+          far: 1000,
+          viewportHeightPx: 1080,
+        },
+        { enableHlod: false, minInstancePixels: 0 },
+      );
+      assert.deepEqual(
+        frame.visibleInstances.map(v => v.instanceId),
+        ['center_visible'],
+        `forward=[0,${signY},0], up=[0,${upSignY},0] must keep only center_visible`,
+      );
+      assert.equal(
+        frame.stats.frustumCulledInstances,
+        4,
+        `forward=[0,${signY},0], up=[0,${upSignY},0] must frustum-cull all 4 lateral instances`,
+      );
+    }
+  }
+});

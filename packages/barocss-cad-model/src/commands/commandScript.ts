@@ -661,24 +661,75 @@ export function exportDocumentToCommandScript(
       }
 
       case 'rail-revolve': {
-        const axisParam = node.axis
-          ? (node.axis.origin.length === 3
-            ? {
-                origin: [
-                  resolveDim(node.axis.origin[0], doc.parameters),
-                  resolveDim(node.axis.origin[1], doc.parameters),
-                  resolveDim(node.axis.origin[2], doc.parameters),
-                ],
-                direction: [...node.axis.direction],
-              }
-            : {
-                origin: [
-                  resolveDim(node.axis.origin[0], doc.parameters),
-                  resolveDim(node.axis.origin[1], doc.parameters),
-                ],
-                direction: Array.isArray(node.axis.direction) ? [...node.axis.direction] : node.axis.direction,
-              })
-          : undefined;
+        if (!indexMap.has(node.profile) || !indexMap.has(node.rail)) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'rail-revolve:unmapped-ref' });
+          warnings.push(`Node ${i} (${id}): rail-revolve references an unmapped or skipped profile/rail sketch and was skipped.`);
+          break;
+        }
+        let axisParam:
+          | { origin: [number, number, number]; direction: [number, number, number] }
+          | { origin: [number, number]; direction: 'x' | 'y' | [number, number] }
+          | undefined;
+        let axisInvalid = false;
+        if (node.axis) {
+          if (node.axis.origin.length === 3) {
+            const ox = resolveDim(node.axis.origin[0], doc.parameters);
+            const oy = resolveDim(node.axis.origin[1], doc.parameters);
+            const oz = resolveDim(node.axis.origin[2], doc.parameters);
+            const dir = node.axis.direction;
+            const validOrigin = Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz);
+            const validDir =
+              Array.isArray(dir)
+              && dir.length === 3
+              && dir.every(v => typeof v === 'number' && Number.isFinite(v))
+              && Math.hypot(dir[0], dir[1], dir[2]) > 1e-12;
+            if (!validOrigin || !validDir) {
+              axisInvalid = true;
+            } else {
+              axisParam = {
+                origin: [ox, oy, oz],
+                direction: [dir[0], dir[1], dir[2]],
+              };
+            }
+          } else {
+            const ou = resolveDim(node.axis.origin[0], doc.parameters);
+            const ov = resolveDim(node.axis.origin[1], doc.parameters);
+            const dir = node.axis.direction;
+            const validOrigin = Number.isFinite(ou) && Number.isFinite(ov);
+            const validDir =
+              dir === 'x'
+              || dir === 'y'
+              || (
+                Array.isArray(dir)
+                && dir.length === 2
+                && dir.every(v => typeof v === 'number' && Number.isFinite(v))
+                && Math.hypot(dir[0], dir[1]) > 1e-12
+              );
+            if (!validOrigin || !validDir) {
+              axisInvalid = true;
+            } else {
+              axisParam = {
+                origin: [ou, ov],
+                direction: Array.isArray(dir) ? [dir[0], dir[1]] : dir,
+              };
+            }
+          }
+        }
+        if (axisInvalid) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'rail-revolve:invalid-axis' });
+          warnings.push(`Node ${i} (${id}): rail-revolve axis resolved to non-finite or zero-length values and was skipped.`);
+          break;
+        }
+        const resolvedRefRadius =
+          node.referenceRadius !== undefined ? resolveDim(node.referenceRadius, doc.parameters) : undefined;
+        if (resolvedRefRadius !== undefined && !Number.isFinite(resolvedRefRadius)) {
+          recordSkipped(i, id);
+          unsupportedNodes.push({ index: i, id, kind: 'rail-revolve:invalid-reference-radius' });
+          warnings.push(`Node ${i} (${id}): rail-revolve referenceRadius resolved to a non-finite value and was skipped.`);
+          break;
+        }
         commands.push({
           id: 'rail_revolve',
           label: id,
@@ -687,7 +738,7 @@ export function exportDocumentToCommandScript(
             rail: mapIdx(node.rail),
             ...(axisParam ? { axis: axisParam } : {}),
             ...(node.scaleMode && node.scaleMode !== 'radial-proportional' ? { scaleMode: node.scaleMode } : {}),
-            ...(node.referenceRadius !== undefined ? { referenceRadius: resolveDim(node.referenceRadius, doc.parameters) } : {}),
+            ...(resolvedRefRadius !== undefined ? { referenceRadius: resolvedRefRadius } : {}),
             ...(node.capEnds === false ? { capEnds: false } : {}),
             ...(node.solid === false ? { solid: false } : {}),
           },
