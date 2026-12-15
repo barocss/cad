@@ -14,12 +14,23 @@ export { splitOutputNodesProblem } from './splitOutput';
 /** Current text-node admission only; no missing fields are filled and no source data is rewritten. */
 export function textNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
   if (!textRecord(input) || input.kind !== 'text') return 'Text solid: a text recipe object is required.';
-  const allowed = new Set(['kind', 'text', 'font', 'size', 'height', 'tolerance', 'tracking', 'plane', ...NODE_EXTRA_FIELDS]);
+  const allowed = new Set(['kind', 'text', 'font', 'style', 'size', 'height', 'strokeWidth', 'tolerance', 'tracking', 'plane', ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `Text solid: unknown field ${key}.`;
   const sourceProblem = textSourceProblem(input, 'Text solid');
   if (sourceProblem) return sourceProblem;
-  const size = textDimension(input.size, parameters), height = textDimension(input.height, parameters);
-  if (size === null || size <= 0 || height === null || height <= 0) return 'Text solid: size and height must resolve to positive native lengths.';
+  const style = input.style ?? 'outline';
+  const isCenterline = style === 'single-line' || style === 'skeleton';
+  const size = textDimension(input.size, parameters);
+  if (size === null || size <= 0) return 'Text solid: size and height must resolve to positive native lengths.';
+  if (isCenterline) {
+    if (input.height !== undefined) {
+      const height = textDimension(input.height, parameters);
+      if (height === null || height < 0) return 'Text solid: height for single-line/skeleton text must be non-negative.';
+    }
+  } else {
+    const height = textDimension(input.height, parameters);
+    if (height === null || height <= 0) return 'Text solid: size and height must resolve to positive native lengths.';
+  }
   const sizingProblem = textSizingProblem(input, parameters, size, 'Text solid');
   if (sizingProblem) return sizingProblem;
   if (input.id !== undefined && (typeof input.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(input.id))) return 'Text solid: the authored feature id is invalid.';
@@ -48,7 +59,7 @@ function reliefSignatureProblem(value: unknown): boolean {
 /** Structural admission only. An omitted selected-face signature is refused later at native expansion. */
 export function textReliefNodeProblem(input: unknown, parameters: Readonly<Record<string, number>>): string | null {
   if (!textRecord(input) || input.kind !== 'text-relief') return 'Text relief: a text recipe modifier is required.';
-  const allowed = new Set(['kind', 'parent', 'faces', 'text', 'font', 'size', 'at', 'depth', 'mode', 'tolerance', 'tracking', ...NODE_EXTRA_FIELDS]);
+  const allowed = new Set(['kind', 'parent', 'faces', 'text', 'font', 'style', 'size', 'at', 'depth', 'strokeWidth', 'mode', 'tolerance', 'tracking', ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `Text relief: unknown field ${key}.`;
   const sourceProblem = textSourceProblem(input, 'Text relief');
   if (sourceProblem) return sourceProblem;

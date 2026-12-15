@@ -9,6 +9,7 @@
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { camPreview, NOT_FOR_PRODUCTION, type DrillPoint, type PocketPass } from './cam';
+import { extractTextEngravingPaths, planFollowLineEngraving, type TextEngravingPath } from './engrave';
 import { chooseStock } from './stock';
 import { DIRECTION_NAMES, DIRECTIONS } from './access';
 import { madeBodies } from '../engine/elements';
@@ -19,8 +20,8 @@ export const CAM_PACKAGE_VERSION = 'cam-package-v1';
 export type MoveKind = 'rapid' | 'feed' | 'plunge' | 'ramp' | 'retract';
 /** A move of the tool's tip, in its setup's machine frame (mm). */
 export interface Move { kind: MoveKind; a: Vec3; b: Vec3 }
-/** A pass: a pocket's loop at a level, or a hole; its moves [from, to) of its setup's program. */
-export interface Pass { kind: 'pocket' | 'drill'; feature: string; level?: number; loop?: number; from: number; to: number }
+/** A pass: a pocket's loop at a level, a hole, or a follow-line text engraving pass; its moves [from, to) of its setup's program. */
+export interface Pass { kind: 'pocket' | 'drill' | 'engrave'; feature: string; level?: number; loop?: number; from: number; to: number }
 export interface ToolShape {
   kind: 'flat' | 'ball' | 'bull'; diameter: number; cornerRadius: number; fluteLength: number; shankDiameter: number;
   basis: { diameter: 'given' | 'estimate'; shape: 'given' | 'estimate' };
@@ -68,6 +69,10 @@ export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { tool
   if ('kind' in stock && stock.kind === 'box') for (let i = 0; i < 8; i++) corners.push([i & 1 ? stock.max[0] : stock.min[0], i & 2 ? stock.max[1] : stock.min[1], i & 4 ? stock.max[2] : stock.min[2]]);
   else if ('kind' in stock) { const r = stock.diameter / 2; for (const t of [0, stock.length]) for (let i = 0; i < 8; i++) corners.push([0, 1, 2].map(k => stock.start[k] + t * stock.axis[k] + (i & (1 << k) ? r : -r)) as Vec3); }
   else for (const b of bodies) for (let i = 0; i < 8; i++) corners.push([0, 1, 2].map(k => i & (1 << k) ? b.mesh.bounds.max[k] : b.mesh.bounds.min[k]) as Vec3);
+  const engravingPaths = extractTextEngravingPaths(doc);
+  if (!corners.length) {
+    for (const path of engravingPaths) for (const stroke of path.strokes) for (const pt of stroke.points) corners.push(pt);
+  }
   const setups = new Map<string, SetupProgram>();
   const programOf = (setup: string): SetupProgram => {
     const had = setups.get(setup); if (had) return had;
@@ -95,6 +100,11 @@ export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { tool
     if (madeIn.get(op.feature) !== op.setup) continue;
     if (op.kind === 'drill' && op.diameter < tool.diameter - 1e-9) { refusals.push({ feature: op.feature, setup: op.setup, code: 'CAM_TOOL_TOO_LARGE', message: `Ø${op.diameter} hole is narrower than the Ø${tool.diameter} tool: a plunge would overcut it` }); continue; }
     if (op.kind === 'pocket') pocketMoves(programOf(op.setup), op); else drillMoves(programOf(op.setup), op);
+  }
+  for (const path of engravingPaths) {
+    const dirIndex = DIRECTIONS.findIndex(d => dot(path.plane.normal, d) > 1 - 1e-6);
+    if (dirIndex < 0) continue;
+    engraveMoves(programOf(DIRECTION_NAMES[dirIndex]), path, p.stepdown);
   }
   for (const r of refusals) { const s = setups.get(r.setup); if (s) (s.notes ??= []).push(`${r.feature}: [${r.code}] ${r.message}`); }
   for (const [feature, from] of alsoFrom) {
@@ -166,4 +176,29 @@ function drillMoves(s: SetupProgram, op: DrillPoint): void {
   linkTo(s, entry);
   s.moves.push({ kind: 'plunge', a: [entry[0], entry[1], s.safeZ.value], b: bottom }, { kind: 'retract', a: bottom, b: [entry[0], entry[1], s.safeZ.value] });
   s.passes.push({ kind: 'drill', feature: op.feature, from, to: s.moves.length });
+}
+
+function engraveMoves(s: SetupProgram, path: TextEngravingPath, stepdown: number): void {
+  if (!path.strokes.length) return;
+  const plan = planFollowLineEngraving([path], { stepdown });
+  const safe = s.safeZ.value;
+  for (const pass of plan.passes) {
+    const from = s.moves.length;
+    for (let i = pass.from; i < pass.to; i++) {
+      const m = plan.moves[i];
+      const a = toMachine(s, m.a);
+      const b = toMachine(s, m.b);
+      if (m.kind === 'rapid') {
+        linkTo(s, [b[0], b[1], b[2]]);
+      } else if (m.kind === 'plunge') {
+        linkTo(s, [b[0], b[1], b[2]]);
+        s.moves.push({ kind: 'plunge', a: [b[0], b[1], safe], b });
+      } else if (m.kind === 'retract') {
+        s.moves.push({ kind: 'retract', a, b: [b[0], b[1], safe] });
+      } else {
+        s.moves.push({ kind: 'feed', a, b });
+      }
+    }
+    s.passes.push({ kind: 'engrave', feature: path.feature, level: pass.level, from, to: s.moves.length });
+  }
 }

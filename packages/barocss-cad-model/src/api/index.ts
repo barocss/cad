@@ -3,6 +3,42 @@
 // apps/cad-studio/handover/api-conventions.md §11–§12 and apps/cad-studio/handover/notes/api-facade-design.md.
 export { part, StudioPart, type DrawingSettingsInput, type StudioTextOptions, type StudioCylindricalWrapOptions, type StudioTextReliefOptions, type StudioLoftOptions, type StudioFaceLoftSection, type StudioLoftSection } from './part';
 export { fontFromBytes, type FontSource, type FontSourceMetadata } from '../engine/font/source';
+export {
+  BUILTIN_FONT_IDS,
+  TEXT_STYLES,
+  builtinFontSource,
+  isBuiltinFontSource,
+  type BuiltinFontId,
+  type BuiltinFontSource,
+  type TextFontSource,
+  type TextStyle,
+} from '../doc/fontSource';
+export {
+  BUILTIN_VECTOR_FONT_ID,
+  BUILTIN_VECTOR_FONTS,
+  buildVectorFontProfiles,
+  buildVectorTextStrokes,
+  getBuiltinVectorGlyph,
+  type BuiltinVectorFontInfo,
+  type BuiltinVectorGlyph,
+  type VectorStroke2D,
+  type VectorTextOutlineOptions,
+  type VectorTextStroke,
+  type VectorTextStrokeOptions,
+  type VectorTextStrokeRun,
+} from '../engine/font/vectorFont';
+export {
+  extractTextEngravingPaths,
+  planFollowLineEngraving,
+  type EngraveMove,
+  type EngraveMoveKind,
+  type FollowLineEngravingOptions,
+  type FollowLineEngravingPass,
+  type FollowLineEngravingProgram,
+  type TextEngravingPath,
+  type TextEngravingPlane,
+  type TextEngravingStroke3D,
+} from '../machining/engrave';
 export type { CastingOptions } from './outputs';
 export { studioBackend } from './studio';
 export type { MassResult, MeshData, StepReport } from './core';

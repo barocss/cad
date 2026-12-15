@@ -1,4 +1,5 @@
 import { withNode } from '../doc/graph';
+import { isBuiltinFontSource } from '../doc/fontSource';
 import type { Dim, DocPlane, ModelNode, StudioDoc, SurfaceEmbossNode } from '../doc/types';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import { captureSignatures } from '../engine/references';
@@ -322,6 +323,7 @@ export const surfaceEmbossCommand: Command = {
       const rawText = typeof values.text === 'string' ? values.text : '';
       if (!rawText.trim()) throw refusal('VALUE', 'Enter text to emboss on the selected face.');
       const font = readTextFontValue(values.font, true);
+      if (isBuiltinFontSource(font)) throw refusal('VALUE', 'Choose a prepared TrueType font file.');
       const size = parseNum(values.size ?? 8, 'Text size');
       const tracking = parseNum(values.tracking ?? 0, 'Tracking');
       const tolerance = parseNum(values.tolerance ?? 0.05, 'Curve tolerance');

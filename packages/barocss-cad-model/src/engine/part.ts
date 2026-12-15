@@ -44,7 +44,9 @@ registerCadFramesOperations();
 registerCadSheetOperations();
 registerCadPartsOperations();
 registerDirectMoveEdgeOperation();
+import { isBuiltinFontSource } from '../doc/fontSource';
 import { readFontSource } from './font/source';
+import { buildVectorFontProfiles, buildVectorTextStrokes } from './font/vectorFont';
 import { explodeSketchTextItemsToLoops } from './font/explode';
 import { buildFontProfiles, type FontProfileComponent, type FontProfileLine } from './font/profiles';
 import { cross, dot, scale, sub, unit } from './vec3';
@@ -1995,13 +1997,41 @@ function textInternalId(prefix: string, role: 'sketch' | 'extrude' | 'union', re
   return own;
 }
 function textProfiles(node: TextNode | TextReliefNode) {
+  const size = textValue(node.size);
+  const tracking = node.tracking === undefined ? undefined : textValue(node.tracking);
+  const strokeWidth = node.strokeWidth === undefined ? undefined : textValue(node.strokeWidth);
+  if (node.font === undefined || isBuiltinFontSource(node.font)) {
+    return buildVectorFontProfiles(node.text, {
+      fontId: node.font?.builtin,
+      size,
+      ...(tracking === undefined ? {} : { tracking }),
+      ...(strokeWidth === undefined ? {} : { strokeWidth }),
+      ...(node.tolerance === undefined ? {} : { tolerance: node.tolerance }),
+    });
+  }
   return buildFontProfiles(readFontSource(node.font), node.text,
-    { size: textValue(node.size), tolerance: node.tolerance, ...(node.tracking === undefined ? {} : { tracking: textValue(node.tracking) }) });
+    { size, tolerance: node.tolerance ?? 0.01, ...(tracking === undefined ? {} : { tracking }) });
 }
 function textFeatures(node: TextNode, index: number, available: number): CadPartFeature[] {
   const problem = textNodeProblem(node, params);
   if (problem) throw refusal('BAD_VALUE', problem, { source: 'text-solid' });
-  const height = textValue(node.height), run = textProfiles(node);
+  const style = node.style ?? 'outline';
+  if (style === 'single-line' || style === 'skeleton') {
+    const size = textValue(node.size);
+    const tracking = node.tracking === undefined ? undefined : textValue(node.tracking);
+    const strokeRun = buildVectorTextStrokes(node.text, {
+      fontId: node.font && isBuiltinFontSource(node.font) ? node.font.builtin : undefined,
+      style,
+      size,
+      ...(tracking === undefined ? {} : { tracking }),
+    });
+    if (strokeRun.strokes.length === 0) {
+      throw refusal('BAD_VALUE', 'Text solid: the scalar run has no centerline strokes.', { source: 'text-solid' });
+    }
+    // Single-line / skeleton text emits centerline engraving stroke paths (no double-walled solid extrusion).
+    return [];
+  }
+  const height = textValue(node.height!), run = textProfiles(node);
   let count = 0;
   for (let g = 0; g < run.glyphs.length; g++) count += run.glyphs[g].components.length;
   if (!count) throw refusal('BAD_VALUE', 'Text solid: the scalar run has no filled component.', { source: 'text-solid' });
@@ -2058,7 +2088,7 @@ function textReliefFeatures(node: TextReliefNode & Pick<ModelNode, 'sigs'>, inde
     features.push({ id: sketch, kind: 'sketch', profile: 'loop', segments: placed.outer, ...(holes.length ? { holes } : {}) });
   }
   features.push({ id: root, kind: 'profile-relief', target: ref(node.parent), faces: [name], sketches,
-    depth: structuredClone(node.depth), mode: node.mode, clearance: node.tolerance, ...expected });
+    depth: structuredClone(node.depth), mode: node.mode, clearance: node.tolerance ?? 0.01, ...expected });
   return features;
 }
 function checkTextExpansion(features: readonly CadPartFeature[]): void {
@@ -2574,6 +2604,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
+    if (node.kind === 'text' && (node.style === 'single-line' || node.style === 'skeleton')) {
+      if (!node.suppressed) textFeatures(node, i, CadPartLimits.features - features.length);
+      gone.add(i);
+      return;
+    }
     if (node.kind === 'surface-emboss') {
       if (node.suppressed) {
         if (gone.has(node.parent.node)) gone.add(i);
@@ -2601,7 +2636,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       }
       return false;
     };
-    const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'rail-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    const makes = (node.kind === 'text' && node.style !== 'single-line' && node.style !== 'skeleton') || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'rail-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'extrude' && (node.op && node.op !== 'new' || node.fromObject || node.to)) {
       const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
       if (node.suppressed || missingRef) {

@@ -1,4 +1,5 @@
 import { textReliefNodeProblem } from '../doc/validate';
+import { builtinFontSource } from '../doc/fontSource';
 import { withNode } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { captureSignatures } from '../engine/references';
@@ -79,7 +80,12 @@ function bound(node: Relief, key: string): boolean {
   return DIMENSIONS.includes(key as DimensionKey) && typeof valueOf(node, key as DimensionKey) === 'object';
 }
 function defaultsOf(node: Relief): Values {
-  const values: Values = { text: node.text, font: JSON.stringify(node.font), tolerance: node.tolerance, mode: node.mode };
+  const values: Values = {
+    text: node.text,
+    font: JSON.stringify(node.font ?? builtinFontSource()),
+    tolerance: node.tolerance ?? 0.01,
+    mode: node.mode,
+  };
   for (let i = 0; i < DIMENSIONS.length; i++) {
     const key = DIMENSIONS[i], value = valueOf(node, key);
     if (typeof value === 'number') values[key] = value;

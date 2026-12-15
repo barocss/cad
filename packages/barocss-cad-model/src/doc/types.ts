@@ -27,6 +27,7 @@ export * from './physicalOverride';
 export * from './displayStateTypes';
 export * from './manufacturingSetupTypes';
 export * from './nodeTypes';
+export * from './fontSource';
 export * from './dim';
 export * from './canvasTypes';
 export type {
@@ -478,7 +479,14 @@ export const isConstructionPlaneNode = (node: ModelNode): node is ConstructionPl
   || node.kind === 'three-point-plane'
   || node.kind === 'midplane'
   || node.kind === 'offset-plane';
-export const isSolidNode = (node: ModelNode) => !isSketchNode(node) && node.kind !== 'skeleton' && !isConstructionPlaneNode(node) && node.kind !== 'project-curve' && node.kind !== 'fit-mesh-section' && node.kind !== 'point-cloud';
+export const isSolidNode = (node: ModelNode) =>
+  !isSketchNode(node)
+  && node.kind !== 'skeleton'
+  && !isConstructionPlaneNode(node)
+  && node.kind !== 'project-curve'
+  && node.kind !== 'fit-mesh-section'
+  && node.kind !== 'point-cloud'
+  && !(node.kind === 'text' && (node.style === 'single-line' || node.style === 'skeleton'));
 export const isPointCloudNode = (node: ModelNode): node is Extract<ModelNode, { kind: 'point-cloud' }> => node.kind === 'point-cloud';
 
 /** The refusals of a frame's following geometry. */
