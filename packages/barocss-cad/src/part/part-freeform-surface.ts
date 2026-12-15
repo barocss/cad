@@ -318,13 +318,14 @@ export function trimSurfaceOperation(f: CadPartFeature & Record<string, unknown>
   };
 }
 
-const EXTEND_KEYS = new Set(['id', 'kind', 'target', 'edges', 'side', 'distance', 'mode', 'suppressed']);
+const EXTEND_KEYS = new Set(['id', 'kind', 'target', 'edges', 'side', 'distance', 'mode', 'expect', 'suppressed']);
 
 export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
   const { fail, at, dim } = t;
   for (const key of Object.keys(f)) {
     if (!EXTEND_KEYS.has(key)) fail('INPUT', `extend-surface has no field ${key}`);
   }
+  const expect = expectOf(f, fail);
   if (typeof f.target !== 'string') return fail('INPUT', 'extend-surface requires target sheet id');
   const distance = dim(f.distance as CadPartDim, 'distance', true);
   const mode = (f.mode ?? 'natural') as ExtendSurfaceMode;
@@ -334,6 +335,11 @@ export function extendSurfaceOperation(f: CadPartFeature & Record<string, unknow
   const targetBrep = singleBrepFromRef(t, f.target, 'extend-surface target', true);
 
   return () => {
+    if (expect && Array.isArray(f.edges)) {
+      const edgeNames = f.edges as readonly string[];
+      const subMap = new Map([...expect].filter(([n]) => edgeNames.includes(n)));
+      if (subMap.size) checkExpected(targetBrep, subMap, true, 'extend-surface', fail);
+    }
     try {
       const out = extendSurfaceSheet({
         id: at,

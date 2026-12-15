@@ -9,6 +9,8 @@ import {
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { booleanTolerancesFromBase, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
+import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
+import { traceSurfaceScalarZero } from '../nurbs/surfaces/surface-isocline.js';
 import { intersectPatches, type Patch } from '../intersect/surface-intersection.js';
 import type { Curve, Point, Surface } from '../types.js';
 import {
@@ -41,6 +43,60 @@ export type { P3, XY, GFace, Surf, Plane, Cylinder, Nurbs, Curve3 };
 const _d1 = new Float64Array(9);
 const QUARTER_SAMPLES: readonly number[] = [0, 0.25, 0.5, 0.75, 1];
 const FALLBACK_DIR_X: P3 = [1, 0, 0];
+/** Preserves exact original NURBS Curve identity across CurveSegment2 <-> Curve3 round-trips. */
+const curveSrcMap = new WeakMap<(t: number) => readonly [number, number, number], Curve>();
+
+function ternaryMin(f: (x: number) => number, lo: number, hi: number, iters = 16): number {
+  for (let it = 0; it < iters; it++) {
+    const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+    if (f(m1) < f(m2)) hi = m2; else lo = m1;
+  }
+  return 0.5 * (lo + hi);
+}
+
+/** Find closest parameter `t` and 3D distance from `pt` to `curve`. */
+export function closestPointOnCurve(curve: Curve, pt: P3, samples = 16): { t: number; point: P3; dist: number } {
+  const [t0, t1] = curveDomain(curve), at = curveEvaluator(curve);
+  const dAt = (t: number) => len(sub(at(t), pt));
+  let bestT = t0, bestD = Infinity;
+  for (let i = 0; i <= samples; i++) {
+    const t = t0 + ((t1 - t0) * i) / samples, d = dAt(t);
+    if (d < bestD) { bestD = d; bestT = t; }
+  }
+  const dt = (t1 - t0) / samples;
+  const t = ternaryMin(dAt, Math.max(t0, bestT - dt), Math.min(t1, bestT + dt), 16);
+  const point = at(t);
+  return { t, point, dist: len(sub(point, pt)) };
+}
+
+/** Partition sheet faces into edge-connected open shells for strict B-rep validity. */
+export function partitionSheetShells(faces: readonly BrepFaceInput[], id: string): BrepBodyInput['shells'][number][] {
+  const edgeToFaces = new Map<string, number[]>();
+  faces.forEach((f, idx) => {
+    for (const lp of f.loops) for (const u of lp.uses) {
+      const arr = edgeToFaces.get(u.edge);
+      if (arr) arr.push(idx); else edgeToFaces.set(u.edge, [idx]);
+    }
+  });
+  const visited = new Uint8Array(faces.length);
+  const shells: BrepBodyInput['shells'][number][] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visited[start]) continue;
+    const comp: BrepFaceInput[] = [], q = [start];
+    visited[start] = 1;
+    while (q.length) {
+      const cur = q.shift()!;
+      comp.push(faces[cur]);
+      for (const lp of faces[cur].loops) for (const u of lp.uses) {
+        for (const nb of edgeToFaces.get(u.edge) ?? []) {
+          if (!visited[nb]) { visited[nb] = 1; q.push(nb); }
+        }
+      }
+    }
+    shells.push({ id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`, closed: false, faces: comp });
+  }
+  return shells;
+}
 
 function buildFaceInput(
   id: string,
@@ -161,66 +217,19 @@ export function bsplineBasisDers(
   return { span, ders };
 }
 
-/** Solve symmetric positive-definite system `A * x = b` via Cholesky with partial-pivoting fallback. */
+/** Solve linear system `A * x = b` via partial-pivoted Gaussian elimination. */
 export function solveSpdSystem(A: Float64Array, b: Float64Array, n: number): Float64Array {
-  const L = new Float64Array(n * n);
-  let spdOk = true;
-  for (let i = 0; i < n; i++) {
-    const rowI = i * n;
-    for (let j = 0; j <= i; j++) {
-      const rowJ = j * n;
-      let sum = A[rowI + j];
-      for (let k = 0; k < j; k++) sum -= L[rowI + k] * L[rowJ + k];
-      if (i === j) {
-        if (!(sum > 1e-18)) {
-          spdOk = false;
-          break;
-        }
-        L[rowI + j] = Math.sqrt(sum);
-      } else {
-        L[rowI + j] = sum / L[rowJ + j];
-      }
-    }
-    if (!spdOk) break;
-  }
-  if (spdOk) {
-    const y = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const rowI = i * n;
-      let sum = b[i];
-      for (let k = 0; k < i; k++) sum -= L[rowI + k] * y[k];
-      y[i] = sum / L[rowI + i];
-    }
-    const x = new Float64Array(n);
-    for (let i = n - 1; i >= 0; i--) {
-      let sum = y[i];
-      for (let k = i + 1; k < n; k++) sum -= L[k * n + i] * x[k];
-      x[i] = sum / L[i * n + i];
-    }
-    return x;
-  }
-  // Partial-pivoted Gaussian fallback for near-semidefinite constraints.
   const M = new Float64Array(A);
   const rhs = new Float64Array(b);
   for (let k = 0; k < n; k++) {
-    let piv = k;
-    let best = Math.abs(M[k * n + k]);
+    let piv = k, best = Math.abs(M[k * n + k]);
     for (let i = k + 1; i < n; i++) {
       const v = Math.abs(M[i * n + k]);
-      if (v > best) {
-        best = v;
-        piv = i;
-      }
+      if (v > best) { best = v; piv = i; }
     }
     if (piv !== k) {
-      for (let j = k; j < n; j++) {
-        const tmp = M[k * n + j];
-        M[k * n + j] = M[piv * n + j];
-        M[piv * n + j] = tmp;
-      }
-      const tr = rhs[k];
-      rhs[k] = rhs[piv];
-      rhs[piv] = tr;
+      for (let j = k; j < n; j++) { const tmp = M[k * n + j]; M[k * n + j] = M[piv * n + j]; M[piv * n + j] = tmp; }
+      const tr = rhs[k]; rhs[k] = rhs[piv]; rhs[piv] = tr;
     }
     const diag = M[k * n + k];
     if (Math.abs(diag) <= 1e-16) continue;
@@ -251,53 +260,31 @@ export function surfaceFrameAt(
   const dom = surfaceDomain(surface);
   const uc = Math.min(dom.u[1], Math.max(dom.u[0], u));
   const vc = Math.min(dom.v[1], Math.max(dom.v[0], v));
-  const d1 = surfaceD1Into(surface);
-  let point: Point;
-  let su: Point;
-  let sv: Point;
-  if (d1(uc, vc, _d1)) {
-    point = [_d1[0], _d1[1], _d1[2]];
-    su = [_d1[3], _d1[4], _d1[5]];
-    sv = [_d1[6], _d1[7], _d1[8]];
-  } else {
-    point = evaluateSurface(surface, uc, vc);
-    const hu = 1e-5 * Math.max(1e-6, dom.u[1] - dom.u[0]);
-    const hv = 1e-5 * Math.max(1e-6, dom.v[1] - dom.v[0]);
-    const ua = uc + hu <= dom.u[1] ? uc + hu : uc - hu;
-    const va = vc + hv <= dom.v[1] ? vc + hv : vc - hv;
-    su = scale(sub(evaluateSurface(surface, ua, vc), point), 1 / (ua - uc));
-    sv = scale(sub(evaluateSurface(surface, uc, va), point), 1 / (va - vc));
-  }
   const duSpan = Math.max(1e-6, dom.u[1] - dom.u[0]);
   const dvSpan = Math.max(1e-6, dom.v[1] - dom.v[0]);
-  const hu = 2e-4 * duSpan;
-  const hv = 2e-4 * dvSpan;
-  const uLo = Math.max(dom.u[0], uc - hu);
-  const uHi = Math.min(dom.u[1], uc + hu);
-  const vLo = Math.max(dom.v[0], vc - hv);
-  const vHi = Math.min(dom.v[1], vc + hv);
-  const evalD1 = (uu: number, vv: number): { su: Point; sv: Point } => {
-    if (d1(uu, vv, _d1)) return { su: [_d1[3], _d1[4], _d1[5]], sv: [_d1[6], _d1[7], _d1[8]] };
-    const epsU = 1e-5 * duSpan;
-    const epsV = 1e-5 * dvSpan;
+  const d1 = surfaceD1Into(surface);
+  const evalD1 = (uu: number, vv: number): { point: Point; su: Point; sv: Point } => {
+    if (d1(uu, vv, _d1)) return { point: [_d1[0], _d1[1], _d1[2]], su: [_d1[3], _d1[4], _d1[5]], sv: [_d1[6], _d1[7], _d1[8]] };
+    const epsU = 1e-5 * duSpan, epsV = 1e-5 * dvSpan;
     const p = evaluateSurface(surface, uu, vv);
     const u2 = uu + epsU <= dom.u[1] ? uu + epsU : uu - epsU;
     const v2 = vv + epsV <= dom.v[1] ? vv + epsV : vv - epsV;
     return {
+      point: p,
       su: scale(sub(evaluateSurface(surface, u2, vv), p), 1 / (u2 - uu)),
       sv: scale(sub(evaluateSurface(surface, uu, v2), p), 1 / (v2 - vv)),
     };
   };
-  const dU0 = evalD1(uLo, vc);
-  const dU1 = evalD1(uHi, vc);
-  const dV0 = evalD1(uc, vLo);
-  const dV1 = evalD1(uc, vHi);
+  const { point, su, sv } = evalD1(uc, vc);
+  const hu = 2e-4 * duSpan, hv = 2e-4 * dvSpan;
+  const uLo = Math.max(dom.u[0], uc - hu), uHi = Math.min(dom.u[1], uc + hu);
+  const vLo = Math.max(dom.v[0], vc - hv), vHi = Math.min(dom.v[1], vc + hv);
+  const dU0 = evalD1(uLo, vc), dU1 = evalD1(uHi, vc), dV0 = evalD1(uc, vLo), dV1 = evalD1(uc, vHi);
   const suu = scale(sub(dU1.su, dU0.su), 1 / Math.max(1e-12, uHi - uLo));
   const svv = scale(sub(dV1.sv, dV0.sv), 1 / Math.max(1e-12, vHi - vLo));
   const suv = scale(sub(dV1.su, dV0.su), 1 / Math.max(1e-12, vHi - vLo));
   let cr = cross(su, sv);
   if (len(cr) <= 1e-14) {
-    // Near a singular edge/pole, probe infinitesimally toward interior.
     const uIn = uc + (uc < (dom.u[0] + dom.u[1]) * 0.5 ? 1e-3 * duSpan : -1e-3 * duSpan);
     const vIn = vc + (vc < (dom.v[0] + dom.v[1]) * 0.5 ? 1e-3 * dvSpan : -1e-3 * dvSpan);
     const dIn = evalD1(uIn, vIn);
@@ -332,6 +319,53 @@ export function curveLength(curve: Curve, samples = 32): number {
   return total;
 }
 
+function solvePinnedBasisLS(
+  count: number,
+  degree: number,
+  knots: readonly number[],
+  weights: readonly number[] | null,
+  params: readonly number[],
+  targets: readonly Point[],
+  p0: Point,
+  pEnd: Point,
+  reg: number,
+): Point[] {
+  const m = count - 2;
+  const AtA = new Float64Array(m * m);
+  const rhsX = new Float64Array(m), rhsY = new Float64Array(m), rhsZ = new Float64Array(m);
+  for (let s = 0; s < params.length; s++) {
+    const { span, ders } = bsplineBasisDers(knots, degree, count, params[s], 0);
+    const R = new Float64Array(count);
+    let wSum = 0;
+    for (let r = 0; r <= degree; r++) {
+      const idx = span - degree + r;
+      const val = weights ? ders[0][r] * weights[idx] : ders[0][r];
+      R[idx] = val;
+      wSum += val;
+    }
+    if (weights && wSum > 1e-14) {
+      const invW = 1 / wSum;
+      for (let r = 0; r <= degree; r++) R[span - degree + r] *= invW;
+    }
+    const tgt = targets[s];
+    const rx = tgt[0] - R[0] * p0[0] - R[count - 1] * pEnd[0];
+    const ry = tgt[1] - R[0] * p0[1] - R[count - 1] * pEnd[1];
+    const rz = tgt[2] - R[0] * p0[2] - R[count - 1] * pEnd[2];
+    for (let i = 0; i < m; i++) {
+      const wi = R[i + 1];
+      if (wi === 0) continue;
+      rhsX[i] += wi * rx; rhsY[i] += wi * ry; rhsZ[i] += wi * rz;
+      for (let j = 0; j < m; j++) AtA[i * m + j] += wi * R[j + 1];
+    }
+  }
+  for (let i = 0; i < m; i++) AtA[i * m + i] += reg;
+  const ix = solveSpdSystem(AtA, rhsX, m), iy = solveSpdSystem(AtA, rhsY, m), iz = solveSpdSystem(AtA, rhsZ, m);
+  const cps: Point[] = [p0];
+  for (let i = 0; i < m; i++) cps.push([ix[i], iy[i], iz[i]]);
+  cps.push(pEnd);
+  return cps;
+}
+
 /** Fit an open clamped cubic (or linear for degree 1 / 2 pts) NURBS curve matching endpoints. */
 export function fitClampedCurve(
   points: readonly Point[],
@@ -361,36 +395,9 @@ export function fitClampedCurve(
       const { span, ders } = bsplineBasisDers(interpKnots, degree, count, us[i], 0);
       for (let r = 0; r <= degree; r++) A[i * count + (span - degree + r)] = ders[0][r];
     }
-    const bx = new Float64Array(count);
-    const by = new Float64Array(count);
-    const bz = new Float64Array(count);
-    for (let i = 0; i < count; i++) {
-      bx[i] = points[i][0];
-      by[i] = points[i][1];
-      bz[i] = points[i][2];
-    }
-    const AtA = new Float64Array(count * count);
-    const Atx = new Float64Array(count);
-    const Aty = new Float64Array(count);
-    const Atz = new Float64Array(count);
-    for (let r = 0; r < count; r++) {
-      for (let c = 0; c < count; c++) {
-        let s = 0;
-        for (let k = 0; k < count; k++) s += A[k * count + r] * A[k * count + c];
-        AtA[r * count + c] = s + (r === c ? 1e-12 : 0);
-      }
-      let sx = 0, sy = 0, sz = 0;
-      for (let k = 0; k < count; k++) {
-        const w = A[k * count + r];
-        sx += w * bx[k];
-        sy += w * by[k];
-        sz += w * bz[k];
-      }
-      Atx[r] = sx; Aty[r] = sy; Atz[r] = sz;
-    }
-    const px = solveSpdSystem(AtA, Atx, count);
-    const py = solveSpdSystem(AtA, Aty, count);
-    const pz = solveSpdSystem(AtA, Atz, count);
+    const bx = new Float64Array(count), by = new Float64Array(count), bz = new Float64Array(count);
+    for (let i = 0; i < count; i++) { bx[i] = points[i][0]; by[i] = points[i][1]; bz[i] = points[i][2]; }
+    const px = solveSpdSystem(A, bx, count), py = solveSpdSystem(A, by, count), pz = solveSpdSystem(A, bz, count);
     const cps: Point[] = [];
     for (let i = 0; i < count; i++) cps.push([px[i], py[i], pz[i]]);
     cps[0] = points[0];
@@ -401,36 +408,7 @@ export function fitClampedCurve(
   }
 
   // Constrained least-squares keeping ends pinned at points[0] and points[last].
-  const m = count - 2;
-  const AtA = new Float64Array(m * m);
-  const rhsX = new Float64Array(m);
-  const rhsY = new Float64Array(m);
-  const rhsZ = new Float64Array(m);
-  const p0 = points[0];
-  const pEnd = points[points.length - 1];
-  for (let s = 1; s < points.length - 1; s++) {
-    const { span, ders } = bsplineBasisDers(knots, degree, count, us[s], 0);
-    const row = new Float64Array(count);
-    for (let r = 0; r <= degree; r++) row[span - degree + r] = ders[0][r];
-    const rx = points[s][0] - row[0] * p0[0] - row[count - 1] * pEnd[0];
-    const ry = points[s][1] - row[0] * p0[1] - row[count - 1] * pEnd[1];
-    const rz = points[s][2] - row[0] * p0[2] - row[count - 1] * pEnd[2];
-    for (let i = 0; i < m; i++) {
-      const wi = row[i + 1];
-      if (wi === 0) continue;
-      rhsX[i] += wi * rx;
-      rhsY[i] += wi * ry;
-      rhsZ[i] += wi * rz;
-      for (let j = 0; j < m; j++) AtA[i * m + j] += wi * row[j + 1];
-    }
-  }
-  for (let i = 0; i < m; i++) AtA[i * m + i] += 1e-9;
-  const ix = solveSpdSystem(AtA, rhsX, m);
-  const iy = solveSpdSystem(AtA, rhsY, m);
-  const iz = solveSpdSystem(AtA, rhsZ, m);
-  const cps: Point[] = [p0];
-  for (let i = 0; i < m; i++) cps.push([ix[i], iy[i], iz[i]]);
-  cps.push(pEnd);
+  const cps = solvePinnedBasisLS(count, degree, knots, null, us.slice(1, -1), points.slice(1, -1), points[0], points[points.length - 1], 1e-9);
   const out: Curve = { kind: 'curve', id, degree, knots, controlPoints: cps, weights: new Array(count).fill(1) };
   validateCurve(out);
   return out;
@@ -448,54 +426,15 @@ export function fitCompanionCurveInRationalBasis(
 ): Point[] {
   const count = template.controlPoints.length;
   if (count <= 2) return [pinnedStart, pinnedEnd];
-  const degree = template.degree;
-  const knots = template.knots;
-  const weights = template.weights;
   const [t0, t1] = curveDomain(template);
   const nSamples = Math.max(count * 3, 25);
-  const m = count - 2;
-  const AtA = new Float64Array(m * m);
-  const rhsX = new Float64Array(m);
-  const rhsY = new Float64Array(m);
-  const rhsZ = new Float64Array(m);
-
+  const params: number[] = [], targets: Point[] = [];
   for (let s = 1; s < nSamples - 1; s++) {
     const uNorm = s / (nSamples - 1);
-    const t = t0 + (t1 - t0) * uNorm;
-    const { span, ders } = bsplineBasisDers(knots, degree, count, t, 0);
-    const R = new Float64Array(count);
-    let wSum = 0;
-    for (let r = 0; r <= degree; r++) {
-      const idx = span - degree + r;
-      const val = ders[0][r] * weights[idx];
-      R[idx] = val;
-      wSum += val;
-    }
-    if (wSum > 1e-14) {
-      const invW = 1 / wSum;
-      for (let r = 0; r <= degree; r++) R[span - degree + r] *= invW;
-    }
-    const target = evaluateTarget(uNorm);
-    const rx = target[0] - R[0] * pinnedStart[0] - R[count - 1] * pinnedEnd[0];
-    const ry = target[1] - R[0] * pinnedStart[1] - R[count - 1] * pinnedEnd[1];
-    const rz = target[2] - R[0] * pinnedStart[2] - R[count - 1] * pinnedEnd[2];
-    for (let i = 0; i < m; i++) {
-      const wi = R[i + 1];
-      if (wi === 0) continue;
-      rhsX[i] += wi * rx;
-      rhsY[i] += wi * ry;
-      rhsZ[i] += wi * rz;
-      for (let j = 0; j < m; j++) AtA[i * m + j] += wi * R[j + 1];
-    }
+    params.push(t0 + (t1 - t0) * uNorm);
+    targets.push(evaluateTarget(uNorm));
   }
-  for (let i = 0; i < m; i++) AtA[i * m + i] += 1e-10;
-  const ix = solveSpdSystem(AtA, rhsX, m);
-  const iy = solveSpdSystem(AtA, rhsY, m);
-  const iz = solveSpdSystem(AtA, rhsZ, m);
-  const cps: Point[] = [pinnedStart];
-  for (let i = 0; i < m; i++) cps.push([ix[i], iy[i], iz[i]]);
-  cps.push(pinnedEnd);
-  return cps;
+  return solvePinnedBasisLS(count, template.degree, template.knots, template.weights, params, targets, pinnedStart, pinnedEnd, 1e-10);
 }
 
 /** Create an exact 3D plane CurveSegment / Surface bilinear descriptor covering [u0,u1] x [v0,v1]. */
@@ -622,6 +561,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
   const s = face.surf;
   if (s.kind === 'nurbs') {
     const at3 = k.kind === 'param' ? k.at : k.kind === 'line' ? (u: number) => add(k.p, scale(sub(k.q, k.p), u)) : (u: number) => arcAt(k, u);
+    if (k.kind === 'param' && k.src) curveSrcMap.set(at3, k.src);
     const t0 = k.kind === 'param' ? k.t0 : 0;
     const t1 = k.kind === 'param' ? k.t1 : k.kind === 'line' ? 1 : k.sweep;
     const span = t1 - t0 || 1;
@@ -646,6 +586,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
       const sweep = dot(k.n, s.n) > 0 ? k.sweep : -k.sweep;
       return { kind: 'arc', c, r: k.r, t0, sweep, ...tOpt };
     }
+    if (k.src) curveSrcMap.set(k.at, k.src);
     return { kind: 'curve', f: x => to2(face, k.at(x)), t0: k.t0, t1: k.t1, src: k.at, ...tOpt };
   }
   // Cylinder
@@ -658,6 +599,7 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
     const dTh = dot(k.n, s.a) * k.sweep;
     return { kind: 'line', a, b: [a[0] + s.s * s.r * dTh, a[1]], ...tOpt };
   }
+  if (k.src) curveSrcMap.set(k.at, k.src);
   const hint = { p: to2(face, k.at((k.t0 + k.t1) * 0.5)) };
   return { kind: 'curve', f: x => to2(face, k.at(x), hint), t0: k.t0, t1: k.t1, src: k.at, ...tOpt };
 }
@@ -666,7 +608,12 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
 export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3 {
   const s = face.surf;
   if (s.kind === 'nurbs') {
-    if (g.kind === 'curve' && g.src) return { kind: 'param', at: g.src as (t: number) => P3, t0: g.t0, t1: g.t1, exact: true };
+    if (g.kind === 'curve' && g.src) {
+      const src = curveSrcMap.get(g.src);
+      return src
+        ? { kind: 'param', at: g.src as (t: number) => P3, t0: g.t0, t1: g.t1, exact: true, src }
+        : { kind: 'param', at: g.src as (t: number) => P3, t0: g.t0, t1: g.t1, exact: true };
+    }
     const at = (u: number): P3 => to3Extended(face, segAtAny(g, u));
     return { kind: 'param', at, t0: 0, t1: 1, exact: true };
   }
@@ -677,7 +624,10 @@ export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3
       const u = unit(add(scale(s.e1, Math.cos(g.t0)), scale(s.e2, Math.sin(g.t0))));
       return { kind: 'arc', c, n: g.sweep > 0 ? s.n : scale(s.n, -1), r: g.r, u, sweep: Math.abs(g.sweep) };
     }
-    return { kind: 'param', at: x => to3(face, g.f(x)), t0: g.t0, t1: g.t1, exact: true };
+    const src = g.src ? curveSrcMap.get(g.src) : undefined;
+    return src
+      ? { kind: 'param', at: g.src as (t: number) => P3, t0: g.t0, t1: g.t1, exact: true, src }
+      : { kind: 'param', at: x => to3(face, g.f(x)), t0: g.t0, t1: g.t1, exact: true };
   }
   if (g.kind === 'line') {
     const ax = g.a[0], ay = g.a[1], bx = g.b[0], by = g.b[1];
@@ -830,22 +780,7 @@ type ParamCarrier =
 
 function gfacePatch(f: GFace, tol: number): Patch {
   const s = f.surf;
-  if (s.kind === 'plane') {
-    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-    for (const ring of regionRings(f.region)) for (const seg of ring) {
-      for (const u of QUARTER_SAMPLES) {
-        const p = segAtAny(seg, u);
-        if (p[0] < u0) u0 = p[0]; if (p[0] > u1) u1 = p[0];
-        if (p[1] < v0) v0 = p[1]; if (p[1] > v1) v1 = p[1];
-      }
-    }
-    const pad = Math.max(tol * 20, 1e-2);
-    return {
-      box: [[u0 - pad, v0 - pad], [u1 + pad, v1 + pad]],
-      at: p => to3(f, p),
-    };
-  }
-  if (s.kind === 'cylinder') {
+  if (s.kind !== 'nurbs') {
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
     for (const ring of regionRings(f.region)) for (const seg of ring) {
       for (const u of QUARTER_SAMPLES) {
@@ -855,17 +790,16 @@ function gfacePatch(f: GFace, tol: number): Patch {
       }
     }
     const padV = Math.max(tol * 20, 1e-2);
-    const padU = Math.min(Math.PI * s.r * 0.1, Math.max(tol * 20, 1e-2));
-    return {
-      box: [[u0 - padU, v0 - padV], [u1 + padU, v1 + padV]],
-      at: p => to3(f, p),
-    };
+    const padU = s.kind === 'cylinder' ? Math.min(Math.PI * s.r * 0.1, padV) : padV;
+    return { box: [[u0 - padU, v0 - padV], [u1 + padU, v1 + padV]], at: p => to3(f, p) };
   }
   const uA = s.U[0] * s.ku, uB = s.U[1] * s.ku;
   const vA = s.V[0] * s.kv, vB = s.V[1] * s.kv;
+  const loU = Math.min(uA, uB), hiU = Math.max(uA, uB);
+  const loV = Math.min(vA, vB), hiV = Math.max(vA, vB);
   return {
-    box: [[Math.min(uA, uB), Math.min(vA, vB)], [Math.max(uA, uB), Math.max(vA, vB)]],
-    at: p => to3(f, p),
+    box: [[loU, loV], [hiU, hiV]],
+    at: p => to3(f, [Math.max(loU, Math.min(hiU, p[0])), Math.max(loV, Math.min(hiV, p[1]))]),
   };
 }
 
@@ -981,12 +915,12 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
       }
     }
   };
-  const paramCuts = (at: (t: number) => P3, lo: number, hi: number) => {
+  const paramCuts = (at: (t: number) => P3, lo: number, hi: number, src?: Curve) => {
     const ia = intervalsOnGFace(fa, { kind: 'param', at, lo, hi }, tol);
     if (!ia.length) return;
     const ib = intervalsOnGFace(fb, { kind: 'param', at, lo, hi }, tol);
     for (const [a, b] of overlapIntervals(ia, ib)) {
-      if (len(sub(at(b), at(a))) > tol || b - a > 1e-5 * (hi - lo)) addCut({ kind: 'param', at, t0: a, t1: b });
+      if (len(sub(at(b), at(a))) > tol || b - a > 1e-5 * (hi - lo)) addCut(src ? { kind: 'param', at, t0: a, t1: b, src } : { kind: 'param', at, t0: a, t1: b });
     }
   };
 
@@ -1048,6 +982,35 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     return;
   }
 
+  if ((A.kind === 'plane' && B.kind === 'nurbs') || (A.kind === 'nurbs' && B.kind === 'plane')) {
+    const P = (A.kind === 'plane' ? A : B) as Plane;
+    const N = (A.kind === 'nurbs' ? A : B) as Nurbs;
+    const S = N.S;
+    const chainsUV = traceSurfaceScalarZero(S, (u, v) => dot(sub(N.ev(u, v), P.o), P.n), {
+      grid: 24,
+      tolerance: Math.max(tol * 0.5, 1e-5),
+      maxPoints: 2048,
+    });
+    const cleanA = fa.id.replace(/[^A-Za-z0-9_-]/g, '_');
+    const cleanB = fb.id.replace(/[^A-Za-z0-9_-]/g, '_');
+    let cIdx = 0;
+    for (const ch of chainsUV) {
+      const dedup: P3[] = [];
+      for (const [u, v] of ch.uv) {
+        const pt = N.ev(u, v);
+        if (!dedup.length || len(sub(pt, dedup[dedup.length - 1])) > 1e-6) dedup.push(pt);
+      }
+      if (ch.closed && dedup.length >= 3 && len(sub(dedup[0], dedup[dedup.length - 1])) > 1e-6) dedup.push(dedup[0]);
+      if (dedup.length < 2) continue;
+      const curve = fitClampedCurve(dedup, `${cleanA}_${cleanB}_pn_${cIdx++}`, Math.min(49, dedup.length));
+      const [t0, t1] = curveDomain(curve);
+      paramCuts(curveEvaluator(curve), t0, t1, curve);
+    }
+    transferBoundaryTouches(fa, fb, tol);
+    transferBoundaryTouches(fb, fa, tol);
+    return;
+  }
+
   // General NURBS / oblique cylinders: March with intersectPatches!
   const pA = gfacePatch(fa, tol);
   const pB = gfacePatch(fb, tol);
@@ -1082,43 +1045,13 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     for (const ring of regionRings(src.region)) {
       for (const bseg of ring) {
         const k3 = segment2ToCurve3(src, bseg);
-        if (dst.surf.kind === 'plane') {
-          const pn = dst.surf.n, po = dst.surf.o;
-          const signed = (u: number) => dot(sub(curve3Point(k3, u), po), pn);
-          let uPrev = 0, fPrev = signed(0);
-          if (Math.abs(fPrev) <= surfTol) pushHit(curve3Point(k3, 0));
-          for (let i = 1; i <= N; i++) {
-            const uCur = i / N, fCur = signed(uCur);
-            if (Math.abs(fCur) <= surfTol) {
-              pushHit(curve3Point(k3, uCur));
-            } else if ((fPrev < 0 && fCur > 0) || (fPrev > 0 && fCur < 0)) {
-              let lo = uPrev, hi = uCur, flo = fPrev;
-              for (let it = 0; it < 28; it++) {
-                const mid = 0.5 * (lo + hi);
-                const fm = signed(mid);
-                if ((flo < 0 && fm < 0) || (flo > 0 && fm > 0)) { lo = mid; flo = fm; }
-                else { hi = mid; }
-              }
-              pushHit(curve3Point(k3, 0.5 * (lo + hi)));
-            }
-            uPrev = uCur;
-            fPrev = fCur;
-          }
-        } else {
-          const ds = new Float64Array(N + 1);
-          for (let i = 0; i <= N; i++) ds[i] = dstDist(curve3Point(k3, i / N));
-          for (let i = 0; i <= N; i++) {
-            const isLocalMin = (i === 0 || ds[i] <= ds[i - 1]) && (i === N || ds[i] <= ds[i + 1]);
-            if (!isLocalMin || ds[i] > marchStep * 2) continue;
-            let lo = Math.max(0, (i - 1) / N), hi = Math.min(1, (i + 1) / N);
-            for (let it = 0; it < 20; it++) {
-              const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-              if (dstDist(curve3Point(k3, m1)) < dstDist(curve3Point(k3, m2))) hi = m2;
-              else lo = m1;
-            }
-            const pt = curve3Point(k3, 0.5 * (lo + hi));
-            if (dstDist(pt) <= surfTol) pushHit(pt);
-          }
+        const ds = new Float64Array(N + 1);
+        for (let i = 0; i <= N; i++) ds[i] = dstDist(curve3Point(k3, i / N));
+        for (let i = 0; i <= N; i++) {
+          const isLocalMin = (i === 0 || ds[i] <= ds[i - 1]) && (i === N || ds[i] <= ds[i + 1]);
+          if (!isLocalMin || ds[i] > marchStep * 2) continue;
+          const pt = curve3Point(k3, ternaryMin(u => dstDist(curve3Point(k3, u)), Math.max(0, (i - 1) / N), Math.min(1, (i + 1) / N), 20));
+          if (dstDist(pt) <= surfTol) pushHit(pt);
         }
       }
     }
@@ -1183,7 +1116,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
     if (len(sub(to3(fa, uA), mid)) > Math.max(tol * 25, 0.05)) continue;
     if (len(sub(to3(fb, uB), mid)) > Math.max(tol * 25, 0.05)) continue;
     // Clip param curve to overlapping inside regions of fa & fb.
-    paramCuts(k.at, t0, t1);
+    paramCuts(k.at, t0, t1, curve);
     void curveSnapTol;
   }
   transferBoundaryTouches(fa, fb, tol);
@@ -1286,6 +1219,23 @@ export interface CanonicalTopology {
   readonly pieceLoops: PieceLoopUse[][][];
 }
 
+function rationalArcCurve(id: string, c: P3, uDir: P3, vDir: P3, r: number, sweep: number, pA?: P3, pB?: P3): Curve {
+  const numArcs = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI * 0.5)));
+  const dTheta = sweep / numArcs, cosH = Math.cos(dTheta * 0.5);
+  const arcPt = (phi: number, rad: number): P3 => add(c, add(scale(uDir, rad * Math.cos(phi)), scale(vDir, rad * Math.sin(phi))));
+  const cps: P3[] = [pA ?? arcPt(0, r)], ws: number[] = [1], knots: number[] = [0, 0, 0];
+  for (let i = 0; i < numArcs; i++) {
+    const aMid = (i + 0.5) * dTheta, a1 = (i + 1) * dTheta;
+    cps.push(arcPt(aMid, r / cosH), i === numArcs - 1 && pB ? pB : arcPt(a1, r));
+    ws.push(cosH, 1);
+    if (i < numArcs - 1) knots.push((i + 1) / numArcs, (i + 1) / numArcs);
+  }
+  knots.push(1, 1, 1);
+  const out: Curve = { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
+  validateCurve(out);
+  return out;
+}
+
 /** Build deduplicated 3D vertices and split canonical 3D edges across all pieces (removes T-junctions). */
 export function buildCanonicalTopology(
   id: string,
@@ -1309,8 +1259,6 @@ export function buildCanonicalTopology(
     return idx;
   };
 
-  interface RawSeg { pieceIdx: number; ringIdx: number; seg: CurveSegment2; k3: Curve3 }
-  const allRawSegs: RawSeg[][] = pieces.map(() => []);
   for (let pi = 0; pi < pieces.length; pi++) {
     const p = pieces[pi];
     for (const ring of regionRings(p.region)) {
@@ -1326,7 +1274,6 @@ export function buildCanonicalTopology(
   const splitCurve3ByVertices = (k: Curve3): Curve3[] => {
     const pStart = curve3Start(k);
     const pEnd = curve3End(k);
-    const chord = len(sub(pEnd, pStart));
     const hits: { u: number; p: P3 }[] = [];
     // Bounding box of curve3 samples
     let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -1359,20 +1306,13 @@ export function buildCanonicalTopology(
         }
       } else {
         const N = 24;
+        const dAt = (u: number) => len(sub(vp, curve3Point(k, u)));
         for (let i = 0; i <= N; i++) {
-          const u = i / N;
-          const d = len(sub(vp, curve3Point(k, u)));
+          const u = i / N, d = dAt(u);
           if (d < bestD) { bestD = d; bestU = u; }
         }
-        // Golden section refine around bestU
-        let lo = Math.max(0, bestU - 1 / N), hi = Math.min(1, bestU + 1 / N);
-        for (let it = 0; it < 20; it++) {
-          const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
-          if (len(sub(vp, curve3Point(k, m1))) < len(sub(vp, curve3Point(k, m2)))) hi = m2;
-          else lo = m1;
-        }
-        bestU = (lo + hi) * 0.5;
-        bestD = len(sub(vp, curve3Point(k, bestU)));
+        bestU = ternaryMin(dAt, Math.max(0, bestU - 1 / N), Math.min(1, bestU + 1 / N), 20);
+        bestD = dAt(bestU);
       }
       if (bestU > 1e-4 && bestU < 1 - 1e-4 && bestD <= snapTol) {
         hits.push({ u: bestU, p: vp });
@@ -1386,7 +1326,6 @@ export function buildCanonicalTopology(
     }
     cuts.push(1);
     if (cuts.length <= 2) return [k];
-    void chord;
     const piecesOut: Curve3[] = [];
     for (let i = 0; i < cuts.length - 1; i++) {
       const uA = cuts[i], uB = cuts[i + 1];
@@ -1422,43 +1361,23 @@ export function buildCanonicalTopology(
         if (err <= snapTol * 4) {
           cps[0] = pA;
           cps[cps.length - 1] = pB;
-          const out = { ...sliced, id: edgeId, controlPoints: cps };
+          const [k0, k1] = curveDomain(sliced);
+          const kSpan = k1 - k0;
+          const normKnots = kSpan > 0
+            ? sliced.knots.map(kv => (kv <= k0 ? 0 : kv >= k1 ? 1 : (kv - k0) / kSpan))
+            : [...sliced.knots];
+          const out = { ...sliced, id: edgeId, knots: normKnots, controlPoints: cps };
           validateCurve(out);
           return { curve: out, tolerance: Math.max(mergeTol, err * 1.2) };
         }
       }
     }
     if (k.kind === 'arc') {
-      // Build rational quadratic NURBS arc split into spans <= 90 deg.
-      const total = Math.abs(k.sweep);
-      const numArcs = Math.max(1, Math.ceil(total / (Math.PI * 0.5)));
-      const dTheta = k.sweep / numArcs;
-      const cosH = Math.cos(dTheta * 0.5);
-      const cps: P3[] = [];
-      const ws: number[] = [];
-      const knots: number[] = [0, 0, 0];
-      const vOrtho = cross(k.n, k.u);
-      const arcPt = (phi: number): P3 => add(k.c, add(scale(k.u, k.r * Math.cos(phi)), scale(vOrtho, k.r * Math.sin(phi))));
-      cps.push(pA);
-      ws.push(1);
-      for (let i = 0; i < numArcs; i++) {
-        const a0 = i * dTheta;
-        const aMid = a0 + dTheta * 0.5;
-        const a1 = (i + 1) * dTheta;
-        const pm = add(k.c, add(scale(k.u, (k.r / cosH) * Math.cos(aMid)), scale(vOrtho, (k.r / cosH) * Math.sin(aMid))));
-        const pe = i === numArcs - 1 ? pB : arcPt(a1);
-        cps.push(pm, pe);
-        ws.push(cosH, 1);
-        const u = (i + 1) / numArcs;
-        if (i < numArcs - 1) knots.push(u, u);
-      }
-      knots.push(1, 1, 1);
-      const out: Curve = { kind: 'curve', id: edgeId, degree: 2, knots, controlPoints: cps, weights: ws };
-      validateCurve(out);
+      const out = rationalArcCurve(edgeId, k.c, k.u, cross(k.n, k.u), k.r, k.sweep, pA, pB);
       return { curve: out, tolerance: mergeTol };
     }
-    const pts = Array.from({ length: 17 }, (_, i) => i === 0 ? pA : i === 16 ? pB : curve3Point(k, i / 16));
-    const curve = fitClampedCurve(pts, edgeId, 17);
+    const pts = Array.from({ length: 25 }, (_, i) => i === 0 ? pA : i === 24 ? pB : curve3Point(k, i / 24));
+    const curve = fitClampedCurve(pts, edgeId, 25);
     return { curve, tolerance: snapTol };
   };
 
@@ -1474,7 +1393,9 @@ export function buildCanonicalTopology(
     if (cands) {
       for (const ei of cands) {
         const rec = edges[ei];
-        if (len(sub(rec.mid3, mid)) <= snapTol) {
+        const midMatch = len(sub(rec.mid3, mid)) <= snapTol
+          || (closestPointOnCurve(rec.curve, mid).dist <= snapTol && (v0 === v1 || closestPointOnCurve(rec.curve, curve3Point(k, 0.25)).dist <= snapTol));
+        if (midMatch) {
           let sameDir = rec.v0 === v0 && rec.v1 === v1;
           if (v0 === v1) {
             const [rt0, rt1] = curveDomain(rec.curve);
@@ -1536,8 +1457,6 @@ export function buildCanonicalTopology(
     pieceLoops[pi] = ringsOut;
   }
 
-  // Filter unused helper variable notice cleanly
-  void allRawSegs;
   return { vertices, edges, pieceLoops };
 }
 
@@ -1593,37 +1512,19 @@ export function fitSurfaceForPiece(
     const th0 = Math.min(u0, u1) / (surf.s * surf.r);
     const th1 = Math.max(u0, u1) / (surf.s * surf.r);
     const dTh = Math.max(1e-4, th1 - th0);
-    const numArcs = Math.max(1, Math.ceil(dTh / (Math.PI * 0.5)));
-    const step = dTh / numArcs;
-    const cosH = Math.cos(step * 0.5);
-    const cps: P3[][] = [];
-    const ws: number[][] = [];
-    const knotsU: number[] = [0, 0, 0];
     const vStart = add(surf.c, scale(surf.a, v0));
     const dv = scale(surf.a, Math.max(1e-4, v1 - v0));
-    const ptAt = (th: number): P3 => add(vStart, add(scale(surf.e1, surf.r * Math.cos(th)), scale(surf.e2, surf.r * Math.sin(th))));
-    const firstP = ptAt(th0);
-    cps.push([firstP, add(firstP, dv)]);
-    ws.push([1, 1]);
-    for (let i = 0; i < numArcs; i++) {
-      const aM = th0 + (i + 0.5) * step;
-      const aE = th0 + (i + 1) * step;
-      const pm = add(vStart, add(scale(surf.e1, (surf.r / cosH) * Math.cos(aM)), scale(surf.e2, (surf.r / cosH) * Math.sin(aM))));
-      const pe = ptAt(aE);
-      cps.push([pm, add(pm, dv)], [pe, add(pe, dv)]);
-      ws.push([cosH, cosH], [1, 1]);
-      if (i < numArcs - 1) knotsU.push((i + 1) / numArcs, (i + 1) / numArcs);
-    }
-    knotsU.push(1, 1, 1);
+    const uStart = unit(add(scale(surf.e1, Math.cos(th0)), scale(surf.e2, Math.sin(th0))));
+    const baseArc = rationalArcCurve(`${id}_arc`, vStart, uStart, cross(surf.a, uStart), surf.r, dTh);
     const surface: Surface = {
       kind: 'surface',
       id,
       degreeU: 2,
       degreeV: 1,
-      knotsU,
+      knotsU: baseArc.knots,
       knotsV: [0, 0, 1, 1],
-      controlPoints: cps,
-      weights: ws,
+      controlPoints: baseArc.controlPoints.map(p => [p, add(p, dv)]),
+      weights: baseArc.weights.map(w => [w, w]),
     };
     validateSurface(surface);
     const outward = surf.s * senseOut > 0 ? 1 : -1;
@@ -1654,6 +1555,7 @@ export function buildSheetBrepFromPieces(
     nameCounts.set(base, n);
     return n === 1 ? base : `${base}#${n}`;
   };
+  const edgeSurfGap = new Map<number, number>();
   const faces: BrepFaceInput[] = pieces.map((p, pi) => {
     const rings = topo.pieceLoops[pi];
     for (const r of rings) for (const u of r) {
@@ -1662,6 +1564,21 @@ export function buildSheetBrepFromPieces(
       usedVerts.add(topo.edges[u.edgeIdx].v1);
     }
     const fitted = fitSurfaceForPiece(`${id}_s${pi}`, p.face.surf, 1, rings, topo.edges, p.origFace);
+    if (p.face.surf.kind === 'nurbs') {
+      const checked = new Set<number>();
+      for (const r of rings) for (const u of r) {
+        if (checked.has(u.edgeIdx)) continue;
+        checked.add(u.edgeIdx);
+        const c = topo.edges[u.edgeIdx].curve;
+        const [ct0, ct1] = curveDomain(c);
+        let maxD = edgeSurfGap.get(u.edgeIdx) ?? 0;
+        for (let s = 1; s < 16; s++) {
+          const d = closestSurfacePointUV(fitted.surface, evaluateCurve(c, ct0 + ((ct1 - ct0) * s) / 16)).dist;
+          if (d > maxD) maxD = d;
+        }
+        if (maxD > 0) edgeSurfGap.set(u.edgeIdx, maxD);
+      }
+    }
     return buildFaceInput(
       `${id}_f${pi}`,
       uniqueFaceName(p.face.name ?? `${id}.face${pi}`),
@@ -1675,18 +1592,22 @@ export function buildSheetBrepFromPieces(
     );
   });
   const vertices: BrepVertexInput[] = [...usedVerts].map(vi => topo.vertices[vi]);
-  const edges: BrepEdgeInput[] = [...usedEdges].map(ei => ({
-    id: topo.edges[ei].id,
-    name: topo.edges[ei].id,
-    curve: topo.edges[ei].curve,
-    vertices: [topo.vertices[topo.edges[ei].v0].id, topo.vertices[topo.edges[ei].v1].id],
-    tolerance: topo.edges[ei].tolerance,
-  }));
+  const edges: BrepEdgeInput[] = [...usedEdges].map(ei => {
+    const gap = edgeSurfGap.get(ei) ?? 0;
+    const edgeTol = Math.max(topo.edges[ei].tolerance, gap * 1.5);
+    return {
+      id: topo.edges[ei].id,
+      name: topo.edges[ei].id,
+      curve: topo.edges[ei].curve,
+      vertices: [topo.vertices[topo.edges[ei].v0].id, topo.vertices[topo.edges[ei].v1].id],
+      tolerance: edgeTol,
+    };
+  });
   const brep = buildBrep({
     source: { family, id },
     vertices,
     edges,
-    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: [{ id: `${id}_shell`, closed: false, faces }] }],
+    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: partitionSheetShells(faces, id) }],
     tolerance: tol,
   });
   // Raise edge/vertex tolerance slightly if exact trimmed curves show minor numerical surface gap (< strict cap).
@@ -1718,74 +1639,29 @@ export function normalizeBrepEdgeNames(brep: Brep): void {
     }
   }
   const seen = new Map<string, number>();
+  for (const f of brep.faces) {
+    if (f.name) seen.set(f.name, 1);
+  }
   for (const e of brep.edges as unknown as { name?: string; id: string }[]) {
     const names = Array.from(new Set(edgeToFaces.get(e.id) ?? [])).sort();
     const base = names.length ? names.join('|') : e.id;
-    const count = (seen.get(base) ?? 0) + 1;
+    let count = (seen.get(base) ?? 0) + 1;
+    let candidate = count === 1 ? base : `${base}#${count}`;
+    while (seen.has(candidate)) {
+      count++;
+      candidate = `${base}#${count}`;
+    }
     seen.set(base, count);
-    e.name = count === 1 ? base : `${base}#${count}`;
+    seen.set(candidate, 1);
+    e.name = candidate;
   }
 }
 
 export { buildFaceInput };
 export { Bvh3, SpatialHash3 };
 
-/** Damped Levenberg–Marquardt closest surface UV & 3D distance over the domain. */
+/** Closest surface UV & 3D distance over the domain (delegates to cached analytic Gauss-Newton solver). */
 export function closestSurfacePointUV(surface: Surface, target: Point): { u: number; v: number; dist: number } {
-  const dom = surfaceDomain(surface);
-  const uSpan = Math.max(1e-9, dom.u[1] - dom.u[0]);
-  const vSpan = Math.max(1e-9, dom.v[1] - dom.v[0]);
-  const N = 16;
-  let bU = dom.u[0] + 0.5 * uSpan;
-  let bV = dom.v[0] + 0.5 * vSpan;
-  let bestD2 = Infinity;
-  const cands: { u: number; v: number; d2: number }[] = [];
-  for (let i = 0; i <= N; i++) {
-    const u = dom.u[0] + (uSpan * i) / N;
-    for (let j = 0; j <= N; j++) {
-      const v = dom.v[0] + (vSpan * j) / N;
-      const d = sub(evaluateSurface(surface, u, v), target);
-      const d2 = dot(d, d);
-      if (d2 < bestD2) { bestD2 = d2; bU = u; bV = v; }
-      if (cands.length < 4 || d2 < cands[3].d2) {
-        cands.push({ u, v, d2 });
-        cands.sort((x, y) => x.d2 - y.d2);
-        if (cands.length > 4) cands.pop();
-      }
-    }
-  }
-  for (const s of cands) {
-    let a = s.u, b = s.v, f = s.d2, lambda = 1e-6;
-    for (let it = 0; it < 40 && f > 0; it++) {
-      const ha = 1e-6 * uSpan, hb = 1e-6 * vSpan;
-      const ia = a + ha <= dom.u[1] ? ha : -ha;
-      const ib = b + hb <= dom.v[1] ? hb : -hb;
-      const q = evaluateSurface(surface, a, b);
-      const qa = evaluateSurface(surface, a + ia, b);
-      const qb = evaluateSurface(surface, a, b + ib);
-      const su = scale(sub(qa, q), 1 / ia);
-      const sv = scale(sub(qb, q), 1 / ib);
-      const r = sub(target, q);
-      const g11 = dot(su, su), g12 = dot(su, sv), g22 = dot(sv, sv);
-      const r1 = dot(r, su), r2 = dot(r, sv), sc = g11 + g22 || 1;
-      let moved = false;
-      for (let t = 0; t < 10 && !moved; t++) {
-        const d11 = g11 + lambda * sc, d22 = g22 + lambda * sc, det = d11 * d22 - g12 * g12;
-        if (!(Math.abs(det) > 1e-300)) { lambda *= 10; continue; }
-        const na = Math.min(dom.u[1], Math.max(dom.u[0], a + (r1 * d22 - r2 * g12) / det));
-        const nb = Math.min(dom.v[1], Math.max(dom.v[0], b + (d11 * r2 - g12 * r1) / det));
-        const nfVec = sub(evaluateSurface(surface, na, nb), target);
-        const nf = dot(nfVec, nfVec);
-        if (nf < f) {
-          a = na; b = nb; f = nf; lambda = Math.max(1e-12, lambda / 10);
-          moved = true;
-          if (f < bestD2) { bestD2 = f; bU = a; bV = b; }
-        } else {
-          lambda *= 10;
-        }
-      }
-      if (!moved) break;
-    }
-  }
-  return { u: bU, v: bV, dist: Math.sqrt(bestD2) };
+  const hit = closestPointOnSurface(surface, target);
+  return { u: hit.u, v: hit.v, dist: hit.distance };
 }

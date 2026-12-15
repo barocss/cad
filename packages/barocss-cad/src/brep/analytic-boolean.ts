@@ -3167,14 +3167,17 @@ export function splitFaceAlongIsocline(brep: Brep, face: string, pull: readonly 
 /** A curve's pieces on the face, as domain cuts (lines and arcs kept exact; a piece of the curve itself otherwise). */
 function curveCuts(f: GFace, c: Curve, source: number, tols: BooleanTolerances): SourcedCut[] {
   const tol = tols.baseTol, [t0, t1] = curveDomain(c), at = curveEvaluator(c);
+  const surfTol = f.surf.kind === 'nurbs' ? Math.max(tol, tols.marchTol) : tol;
   let worst = 0, where: P3 = at(t0);
   for (let k = 0; k <= 64; k++) { const x = at(t0 + (t1 - t0) * k / 64), e = offSurface(f, x, tols.broadPhasePadTol); if (e > worst) { worst = e; where = x; } }
-  if (worst > tol) throw splitError('GEOMETRY', 'OFF_SURFACE', `curve ${source} is ${worst.toPrecision(3)} mm off the face's surface at ${fmt3(where)} (the tolerance ${tol} mm)`);
-  const spans = intervals(f, { kind: 'param', at, lo: t0, hi: t1 }, tol, true);
+  if (worst > surfTol) throw splitError('GEOMETRY', 'OFF_SURFACE', `curve ${source} is ${worst.toPrecision(3)} mm off the face's surface at ${fmt3(where)} (the tolerance ${surfTol} mm)`);
+  const useProjected = f.surf.kind === 'nurbs' && worst > tol;
+  const evalAt = useProjected ? (t: number): P3 => to3(f, to2(f, at(t))) : at;
+  const spans = intervals(f, { kind: 'param', at: evalAt, lo: t0, hi: t1 }, tol, true);
   if (!spans.length) throw splitError('GEOMETRY', 'OFF_FACE', `curve ${source} lies on the face's surface but outside the face`);
   // (On a cylinder, pieces cut at its domain's seam, a piece of no length — a whole circle through the seam — left out.)
-  return spans.flatMap(([a, b]) => seamRanges(f, at, a, b)).filter(([a, b]) => Math.max(len(sub(at(b), at(a))), len(sub(at((a + b) / 2), at(a)))) > tol)
-    .map(([a, b]) => ({ source, seg: intoWindow(f, curve2(f, exactly({ kind: 'param', at, t0: a, t1: b, exact: true, src: c }, tols.solveTol), tol), tol) }));
+  return spans.flatMap(([a, b]) => seamRanges(f, evalAt, a, b)).filter(([a, b]) => Math.max(len(sub(evalAt(b), evalAt(a))), len(sub(evalAt((a + b) / 2), evalAt(a)))) > tol)
+    .map(([a, b]) => ({ source, seg: intoWindow(f, curve2(f, exactly(useProjected ? { kind: 'param', at: evalAt, t0: a, t1: b, exact: true } : { kind: 'param', at: evalAt, t0: a, t1: b, exact: true, src: c }, tols.solveTol), tol), tol) }));
 }
 /**
  * A cut on a cylinder face in its domain's window: an end on the seam maps to either side of it, so a line takes the side
@@ -3405,7 +3408,9 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   const what = pull ? 'isocline' : 'curve';
   if (typeof ref !== 'string' || !ref) throw splitError('INPUT', 'NO_FACE', 'name the face to split (its id or name)');
   if (brep.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'face split: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
-  if (brep.bodies.some(b => b.kind !== 'solid') || brep.shells.some(s => !s.closed)) throw splitError('INPUT', 'NOT_SOLID', 'the body must be a closed solid');
+  const isSheet = brep.bodies.length > 0 && brep.bodies.every(b => b.kind === 'sheet') && brep.shells.every(s => !s.closed);
+  const isSolid = brep.bodies.length > 0 && brep.bodies.every(b => b.kind === 'solid') && brep.shells.every(s => s.closed);
+  if (!isSolid && !isSheet) throw splitError('INPUT', 'NOT_SOLID', 'the body must be a closed solid or open sheet');
   const byBase = brep.faces.filter(x => x.name !== undefined && baseName(x.name) === ref);
   const target = brep.faces.find(x => x.id === ref) ?? brep.faces.find(x => x.name === ref) ?? (byBase.length === 1 ? byBase[0] : undefined);
   if (!target) throw splitError('INPUT', byBase.length ? 'AMBIGUOUS' : 'NO_FACE', byBase.length ? `${ref} names ${byBase.length} faces (${byBase.map(x => x.name).join(', ')}): name one` : `no face ${ref}`);
@@ -3437,7 +3442,7 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   const faceNames = [...brep.faces.filter((_, i) => i !== index).map(x => x.name), ...pieces.flatMap(p => p.faces)];
   const inputTol = maxInputTolerance(brep);
   const opId = options.id ?? 'split';
-  return { brep: attachOperationLineage(stitch(all, opId, tols, true, inputTol, faceNames), [brep], opId, 'split-face'), pieces };
+  return { brep: attachOperationLineage(stitch(all, opId, tols, true, inputTol, faceNames, undefined, undefined, undefined, isSheet ? 'sheet' : 'refuse'), [brep], opId, 'split-face'), pieces };
 }
 
 // ---- merging ----------------------------------------------------------------------------------------
@@ -4205,13 +4210,13 @@ function collapseThinLensEdges(
   return n;
 }
 
-export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode = 'refuse'): Brep {
+export function stitch(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode | 'sheet' = 'refuse'): Brep {
   // (Frozen faces — far from the other operand, kept whole — keep their input loops; their edges are put in first, and a
   // neighbour's boundary along one finds it as a copy of a curve is found. If that does not close up, the whole is rebuilt.)
   if (frozen?.size) { try { return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, frozen, trace, nonManifold); } catch (e) { if (!(e instanceof BrepError)) throw e; } }
   return stitchWith(pieces, id, tols, exactEdges, inputTol, names, edgeFitTolerance, undefined, trace, nonManifold);
 }
-function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode = 'refuse'): Brep {
+function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactEdges = false, inputTol = 0, names?: readonly (string | undefined)[], edgeFitTolerance?: number, frozen?: ReadonlyMap<Piece, FrozenFace>, trace?: BooleanFaceSourceTrace, nonManifold: NonManifoldMode | 'sheet' = 'refuse'): Brep {
   const tol = tols.baseTol, { solveTol, edgeFitTol, curveSnapTol, vertexMergeTol, marchTol, broadPhasePadTol } = tols;
   const frozenAt = pieces.map(p => frozen?.get(p) ?? null);
   // Vertices merge a little more loosely than curves are fitted: an edge meeting a surface it touches
@@ -4392,10 +4397,11 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     for (let k = ls.length - 1; k > 0; k--) if (!ls[k].length) ls.splice(k, 1);
   });
   const keepNonManifold = nonManifold === 'keep';
+  const sheetMode = nonManifold === 'sheet';
   // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
   // each way — and every further lump's pair gets an edge of its own, so each lump is a body on its own, as lumps apart
   // are. In `nonManifold: 'keep'` mode, keep shared 2k-use edges intact for general bodies (#9).)
-  if (!keepNonManifold) splitTouchingEdges(loops, edges, id, pieces.length);
+  if (!keepNonManifold && !sheetMode) splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
   const vSlots = edges.length * 2;
   const vparent = new Int32Array(vSlots);
@@ -4450,7 +4456,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // along — are collapsed into one edge used both ways, rather than refused as an open edge. The rollback guard: a pair
   // apart anywhere by more than that is left as it is (and refused below), and a collapsed result is checked strictly
   // before it is returned, as the merged slivers above are.)
-  if (!keepNonManifold) collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
+  if (!keepNonManifold && !sheetMode) collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
   let hasNonManifoldEdge = false;
   for (let e = 0; e < edgeLen; e++) {
     const cnt = useCount[e];
@@ -4460,6 +4466,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         throw new StitchIncidenceError(`analytic Boolean: the result has an open or unbalanced edge (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses: fwd ${fwdCount[e]}, rev ${revCount[e]})`);
       }
       if (cnt > 2) hasNonManifoldEdge = true;
+    } else if (sheetMode) {
+      if (cnt > 2 || (cnt === 2 && useSense0[e] === useSense1[e])) {
+        throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold sheet (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses)`);
+      }
     } else if (cnt !== 2 || useSense0[e] === useSense1[e]) {
       throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`);
     }
@@ -4530,7 +4540,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // triangulated volume is evaluated lazily only on a vote tie or multi-body cavity nesting tie-break.
   const reach = P.reduce((r, x) => Math.max(r, len(x)), 1);
   interface ShellGroup { readonly members: number[]; volume: number; unsure: boolean; readonly getVolume?: () => number }
-  const groups: ShellGroup[] = [...shells.values()].map(m => {
+  const groups: ShellGroup[] = sheetMode ? [] : [...shells.values()].map(m => {
     if (!m.some(i => pieces[i].face.surf.kind === 'nurbs')) {
       const v = m.reduce((acc, i) => acc + volume(i), 0);
       return { members: m, volume: v, unsure: Math.abs(v) <= tol * reach * m.reduce((acc, i) => acc + regionLength(pieces[i].region), 0) };
@@ -4707,8 +4717,14 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     usedVertices.add(e.vertices[0]);
     usedVertices.add(e.vertices[1]);
   }
-  let builtBodies: { id: string; kind: 'solid' | 'general'; shells: { id: string; closed: boolean; faces: ReturnType<typeof faceInput>[] }[] }[];
-  if (!keepNonManifold) {
+  let builtBodies: { id: string; kind: 'solid' | 'general' | 'sheet'; shells: { id: string; closed: boolean; faces: ReturnType<typeof faceInput>[] }[] }[];
+  if (sheetMode) {
+    builtBodies = [{
+      id: `${id}_body0`,
+      kind: 'sheet',
+      shells: [...shells.values()].map((members, si) => ({ id: 's' + si, closed: false, faces: members.map(faceInput) })),
+    }];
+  } else if (!keepNonManifold) {
     builtBodies = bodies.map((bd, k) => ({
       id: `${id}_body${k}`,
       kind: 'solid' as const,
@@ -4774,7 +4790,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
   }
-  propagateFrozenFaceCache(result, frozenAt, bodies, tol);
+  if (!sheetMode) propagateFrozenFaceCache(result, frozenAt, bodies, tol);
   if (trace) {
     const edgeSources = trace.edgeOwners ? new Map<string, BooleanEdgeSource>() : undefined;
     if (edgeSources) {

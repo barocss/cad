@@ -280,7 +280,9 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
         let last: Point | null = null, hint: XY | null = null;
         for (let k = 0; k < samples; k++) {
           const f = k / (n - 1);
-          const t = c.sense === 'forward' ? stations?.[k] ?? t0 + (t1 - t0) * f : stations?.[samples - 1 - k] ?? t1 - (t1 - t0) * f;
+          const t = c.sense === 'forward'
+            ? stations?.[k] ?? (k === n - 1 ? t1 : t0 + (t1 - t0) * f)
+            : stations?.[samples - 1 - k] ?? (k === n - 1 ? t0 : t1 - (t1 - t0) * f);
           const p = at(t), q = mapper.uv(p, hint), gap = mapper.gap(p, q);
           hint = q;
           if (gap > faceMaxGap) faceMaxGap = gap;

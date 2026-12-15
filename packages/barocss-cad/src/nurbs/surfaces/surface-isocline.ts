@@ -22,13 +22,14 @@ export interface SurfaceIsoclineOptions {
 }
 
 type UV = [number, number];
-interface Field { readonly S: Surface; readonly d: Point; readonly U: [number, number]; readonly V: [number, number]; readonly at: (u: number, v: number) => Point }
+interface Field { readonly S: Surface; readonly d: Point; readonly U: [number, number]; readonly V: [number, number]; readonly at: (u: number, v: number) => Point; readonly eval?: (u: number, v: number) => number }
 
 /**
  * n·d with n the unit normal at (u, v). At a pole (du × dv vanishing: one derivative zero along a collapsed side), just
  * inside the domain across that side only, so the isocline's end there keeps its free coordinate.
  */
 function fieldAt(F: Field, u: number, v: number): number {
+  if (F.eval) return F.eval(u, v);
   let r = surfaceD1Near(F.S, u, v, F.U, F.V), n = cross(r.du, r.dv), l = len(n);
   if (!(l > 1e-12 * (dot(r.du, r.du) + dot(r.dv, r.dv)))) {
     const acrossV = dot(r.du, r.du) < dot(r.dv, r.dv), h = 1e-6 * (acrossV ? F.V[1] - F.V[0] : F.U[1] - F.U[0]), [lo, hi] = acrossV ? F.V : F.U, x = acrossV ? v : u;
@@ -84,10 +85,28 @@ export function surfaceIsoclines(surface: Surface, pull: readonly number[], opti
   validateSurface(surface);
   const l = Math.hypot(pull[0], pull[1], pull[2]);
   if (!(l > 0) || !Number.isFinite(l)) throw new RangeError('surfaceIsoclines: the pull must be a finite, nonzero vector');
+  return traceFieldZero(surface, [pull[0] / l, pull[1] / l, pull[2] / l], undefined, options);
+}
+
+/** Trace zero contours `evalFn(u, v) = 0` on `surface`'s domain with exact bisection and adaptive refinement. */
+export function traceSurfaceScalarZero(
+  surface: Surface,
+  evalFn: (u: number, v: number) => number,
+  options: SurfaceIsoclineOptions = {},
+): SurfaceIsocline[] {
+  return traceFieldZero(surface, [0, 0, 1], evalFn, options);
+}
+
+function traceFieldZero(
+  surface: Surface,
+  d: Point,
+  evalFn: ((u: number, v: number) => number) | undefined,
+  options: SurfaceIsoclineOptions,
+): SurfaceIsocline[] {
   const N = options.grid ?? 32, tol = options.tolerance ?? 1e-7, maxPoints = options.maxPoints ?? 20000;
   if (!Number.isInteger(N) || N < 4 || N > 256) throw new RangeError('surfaceIsoclines: grid must be a whole number from 4 to 256');
   if (!(tol > 0)) throw new RangeError('surfaceIsoclines: tolerance must be above 0');
-  const D = surfaceDomain(surface), F: Field = { S: surface, d: [pull[0] / l, pull[1] / l, pull[2] / l], U: D.u, V: D.v, at: surfaceEvaluator(surface) };
+  const D = surfaceDomain(surface), F: Field = { S: surface, d, U: D.u, V: D.v, at: surfaceEvaluator(surface), ...(evalFn ? { eval: evalFn } : {}) };
   const us = gridLine(D.u[0], D.u[1], N), vs = gridLine(D.v[0], D.v[1], N);
   // A degenerate domain side — collapsed to a point (a pole), or along which n·d is 0 throughout (a flat edge square to the
   // pull) — takes its nodes' sides, and its edges' crossings, from the row just inside it: the field there says nothing (no

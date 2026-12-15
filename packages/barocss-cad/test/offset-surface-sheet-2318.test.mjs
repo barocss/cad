@@ -4,7 +4,10 @@ import {
   checkBrep,
   evaluateCadPart,
   emptyCadPart,
+  loftSurfaceSheet,
   offsetSurfaceSheet,
+  tessellateBrep,
+  trimSurfaceSheet,
 } from '../dist/index.js';
 
 function brepBounds(brep) {
@@ -128,4 +131,48 @@ test('offset-surface composes cleanly with thicken into a closed offset cover so
   assert.equal(coverOut.brep.bodies[0].kind, 'solid');
   const bounds = brepBounds(coverOut.brep);
   assert.ok(Math.abs(bounds.min[2] - 14) < 1e-4 && Math.abs(bounds.max[2] - 16) < 1e-4, `expected z in [14, 16], got [${bounds.min[2]}, ${bounds.max[2]}]`);
+});
+
+test('offset-surface offsets lofted NURBS sheets (open, multi-face rect-to-circle, and trimmed non-iso) at +5/+4/+1/-1/-4/-5 mm with strict B-rep & tessellation', () => {
+  const c1 = { kind: 'curve', id: 'c1', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-20, 0, 0], [-7, 14, 0], [7, 14, 0], [20, 0, 0]], weights: [1, 1, 1, 1] };
+  const c2 = { kind: 'curve', id: 'c2', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-25, 6, 30], [-8, -10, 30], [8, -10, 30], [25, 6, 30]], weights: [1, 1, 1, 1] };
+  const c3 = { kind: 'curve', id: 'c3', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-18, 2, 60], [-6, 12, 60], [6, 12, 60], [18, 2, 60]], weights: [1, 1, 1, 1] };
+  const smoothLoft = loftSurfaceSheet({ id: 'sloft', sections: [[c1], [c2], [c3]], smooth: true }).brep;
+
+  for (const d of [5, 4, 1, -1, -4, -5]) {
+    const res = offsetSurfaceSheet({ id: `off_s_${d}`, brep: smoothLoft, faces: [smoothLoft.faces[0].name], distance: d });
+    const chk = checkBrep(res.brep, { strict: true });
+    assert.equal(chk.valid, true, `smoothLoft offset d=${d} strict failed: ${chk.issues.join('; ')}`);
+    assert.ok(chk.maximumEdgeSurfaceGap < 1e-6, `expected exact iso boundary gap < 1e-6, got ${chk.maximumEdgeSurfaceGap}`);
+    const mesh = tessellateBrep(res.brep);
+    assert.ok(mesh.indices.length > 0, `smoothLoft offset d=${d} must tessellate`);
+  }
+
+  // Multi-face rect-to-circle-to-rect loft via CadPart (1, 4, 5 outward & -1 inward; -4/-5 correctly refuse OFFSET_FOLDS)
+  const partLoft = evaluateCadPart(part([
+    { id: 's1', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 's2', kind: 'sketch', plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 18 },
+    { id: 's3', kind: 'sketch', plane: { origin: [0, 0, 60], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-12, -12], max: [12, 12] },
+    { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2', 's3'], smooth: true },
+  ])).outputs[0].brep;
+  const partFaces = partLoft.faces.map(f => f.name);
+  for (const d of [5, 4, 1, -1]) {
+    const res = offsetSurfaceSheet({ id: `off_p_${d}`, brep: partLoft, faces: partFaces, distance: d });
+    const chk = checkBrep(res.brep, { strict: true });
+    assert.equal(chk.valid, true, `partLoft offset d=${d} strict failed: ${chk.issues.join('; ')}`);
+    assert.equal(res.brep.faces.length, 4);
+    assert.ok(tessellateBrep(res.brep).indices.length > 0);
+  }
+  assert.throws(() => offsetSurfaceSheet({ id: 'off_fold', brep: partLoft, faces: partFaces, distance: -5 }), /OFFSET_FOLDS/);
+
+  // Trimmed curved NURBS sheet (diagonal non-isoparametric trimmed edge -> higher-DOF refit path)
+  const trimmed = trimSurfaceSheet({
+    id: 'trim_diag',
+    target: smoothLoft,
+    tool: { kind: 'plane', origin: [0, 0, 25], normal: [0.6, 0, 0.8] },
+    keep: 'positive',
+  }).brep;
+  const offTrim = offsetSurfaceSheet({ id: 'off_trim', brep: trimmed, faces: [trimmed.faces[0].name], distance: 3 });
+  assert.equal(checkBrep(offTrim.brep, { strict: true }).valid, true);
+  assert.ok(tessellateBrep(offTrim.brep).indices.length > 0);
 });

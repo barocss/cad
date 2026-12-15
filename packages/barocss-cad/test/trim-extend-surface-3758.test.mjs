@@ -3,12 +3,16 @@ import test from 'node:test';
 import {
   buildBrep,
   checkBrep,
+  emptyCadPart,
+  evaluateCadPart,
   extendSurfaceSheet,
   extrudeSurfaceSheet,
   lineCurve,
+  loftSurfaceSheet,
   ruledSurface,
   sketchToWorldCurves,
   surfacePatch,
+  tessellateBrep,
   trimSurfaceSheet,
 } from '../dist/index.js';
 
@@ -307,4 +311,83 @@ test('(3) natural extend maintains rational weight parity on variable-curvature 
   const chkCorner = checkBrep(extCorner.brep, { strict: true });
   assert.equal(chkCorner.valid, true, `natural corner extend strict check failed: ${chkCorner.issues.join('; ')}`);
   assert.equal(extCorner.report.addedFaces, 2);
+});
+
+test('(4) plane trim on lofted, extended (linear & natural), patched (multi-island), and swept NURBS sheets passes strict B-rep & tessellation across X=0, Y=0, Z=20, Z=40 & tilted planes', () => {
+  const c1 = { kind: 'curve', id: 'c1', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-20, 0, 0], [-7, 14, 0], [7, 14, 0], [20, 0, 0]], weights: [1, 1, 1, 1] };
+  const c2 = { kind: 'curve', id: 'c2', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-25, 6, 30], [-8, -10, 30], [8, -10, 30], [25, 6, 30]], weights: [1, 1, 1, 1] };
+  const c3 = { kind: 'curve', id: 'c3', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-18, 2, 60], [-6, 12, 60], [6, 12, 60], [18, 2, 60]], weights: [1, 1, 1, 1] };
+  const smoothLoft = loftSurfaceSheet({ id: 'sloft', sections: [[c1], [c2], [c3]], smooth: true }).brep;
+  const extLin = extendSurfaceSheet({ id: 'extl', brep: smoothLoft, edges: [smoothLoft.edges[0].name], distance: 15, mode: 'linear' }).brep;
+  const extNat = extendSurfaceSheet({ id: 'extn', brep: smoothLoft, edges: [smoothLoft.edges[0].name], distance: 15, mode: 'natural' }).brep;
+
+  const circleAt = (z, rx, ry, id) => {
+    const s = Math.SQRT1_2;
+    return {
+      kind: 'curve', id, degree: 2,
+      knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1],
+      controlPoints: [[rx, 0, z], [rx, ry, z], [0, ry, z], [-rx, ry, z], [-rx, 0, z], [-rx, -ry, z], [0, -ry, z], [rx, -ry, z], [rx, 0, z]],
+      weights: [1, s, 1, s, 1, s, 1, s, 1],
+    };
+  };
+  const closedLoft = loftSurfaceSheet({ id: 'cloft', sections: [[circleAt(0, 20, 20, 'cc1')], [circleAt(30, 28, 16, 'cc2')], [circleAt(60, 15, 22, 'cc3')]], smooth: true }).brep;
+
+  const pA = { kind: 'curve', id: 'pA', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-20, -20, 0], [-7, -20, 10], [7, -20, 10], [20, -20, 0]], weights: [1, 1, 1, 1] };
+  const pB = { kind: 'curve', id: 'pB', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[20, -20, 0], [20, -7, 20], [20, 7, 35], [20, 20, 45]], weights: [1, 1, 1, 1] };
+  const pC = { kind: 'curve', id: 'pC', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[20, 20, 45], [7, 20, 30], [-7, 20, 30], [-20, 20, 45]], weights: [1, 1, 1, 1] };
+  const pD = { kind: 'curve', id: 'pD', degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[-20, 20, 45], [-20, 7, 35], [-20, -7, 20], [-20, -20, 0]], weights: [1, 1, 1, 1] };
+  const patch = surfacePatch({ id: 'pat', curves: [pA, pB, pC, pD] }).brep;
+
+  const planes = [
+    ['X=0', [0, 0, 0], [1, 0, 0]],
+    ['Y=0', [0, 0, 0], [0, 1, 0]],
+    ['Z=20', [0, 0, 20], [0, 0, 1]],
+    ['Z=40', [0, 0, 40], [0, 0, 1]],
+    ['tilted', [2, 1, 28], [0.5, 0.25, 0.82915619758885]],
+  ];
+  for (const [label, target] of [['smoothLoft', smoothLoft], ['closedLoft', closedLoft], ['extLin', extLin], ['extNat', extNat], ['patch', patch]]) {
+    for (const [pl, origin, normal] of planes) {
+      const res = trimSurfaceSheet({ id: `tr_${label}_${pl.replace('=', '')}`, target, tool: { kind: 'plane', origin, normal }, keep: 'positive' });
+      const chk = checkBrep(res.brep, { strict: true });
+      assert.equal(chk.valid, true, `${label} ${pl} strict check failed: ${chk.issues.join('; ')}`);
+      const mesh = tessellateBrep(res.brep);
+      assert.ok(mesh.indices.length > 0, `${label} ${pl} must tessellate cleanly`);
+      assert.ok(res.report.surfaceArea > 1, `${label} ${pl} expected positive trimmed area`);
+    }
+  }
+
+  // Verify surface-sweep -> trim-surface and edge-picked extend-surface with expect signatures via evaluateCadPart
+  const swTrim = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 'prof', kind: 'sketch', profile: 'polygon', closed: false, points: [[-10, 0], [0, 4], [10, 0]] },
+      { id: 'path', kind: 'sketch', profile: 'polygon', closed: false, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, points: [[0, 0], [0, 30]] },
+      { id: 'sw', kind: 'surface-sweep', profile: 'prof', path: 'path' },
+      { id: 'tr', kind: 'trim-surface', target: 'sw', tool: { kind: 'plane', origin: [0, 0, 15], normal: [0, 0, 1] }, keep: 'positive' },
+    ],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(swTrim, { strict: true }).valid, true);
+  assert.ok(tessellateBrep(swTrim).indices.length > 0);
+
+  const loftForExt = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'polygon', closed: false, points: [[-15, 0], [0, 8], [15, 0]] },
+      { id: 's2', kind: 'sketch', profile: 'polygon', closed: false, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] }, points: [[-15, 4], [0, -4], [15, 4]] },
+      { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2'], smooth: true },
+    ],
+  }).outputs[0].brep;
+  const pickedEdge = loftForExt.edges[0].name;
+  const extWithExpect = evaluateCadPart({
+    ...emptyCadPart(),
+    features: [
+      { id: 's1', kind: 'sketch', profile: 'polygon', closed: false, points: [[-15, 0], [0, 8], [15, 0]] },
+      { id: 's2', kind: 'sketch', profile: 'polygon', closed: false, plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] }, points: [[-15, 4], [0, -4], [15, 4]] },
+      { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2'], smooth: true },
+      { id: 'ext', kind: 'extend-surface', target: 'loft', edges: [pickedEdge], distance: 10, mode: 'natural', expect: {} },
+    ],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(extWithExpect, { strict: true }).valid, true);
+  assert.equal(extWithExpect.faces.length, 2);
+  assert.ok(tessellateBrep(extWithExpect).indices.length > 0);
 });

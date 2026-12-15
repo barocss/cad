@@ -210,3 +210,55 @@ test('D149: the part feature split-face — curves or a pull, the face by name, 
   assert.equal(partCode(D([...box, { id: 'p', kind: 'split-face', target: 'b', face: 'b.top', curves: [crv], names: ['x'] }])), 'INPUT');
   assert.equal(partCode(D([...box, { id: 'p', kind: 'split-face', target: 'b', face: 'b.side0', pull: [1, 0, 0] }])), 'GEOMETRY');
 });
+
+test('D149: split-face works on open sheet bodies (planar sheet curve, cylindrical sheet isocline, and curved loft project-curve)', () => {
+  const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+
+  // 1. Planar open sheet split along a straight line
+  const planarSheet = evaluateCadPart(D([
+    { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'sh', kind: 'surface-extrude', sketch: 's1', distance: 20 },
+  ])).outputs[0].brep;
+  const f0 = planarSheet.faces[0].name;
+  const origArea = faceIntegrals(planarSheet, f0).area;
+  const splitPlanar = splitFaceAlongCurve(planarSheet, f0, line([0, 0, 10], [40, 0, 10]));
+  assert.equal(splitPlanar.brep.bodies[0].kind, 'sheet');
+  assert.equal(splitPlanar.brep.shells[0].closed, false);
+  assert.equal(splitPlanar.brep.faces.length, planarSheet.faces.length + 1);
+  assert.equal(checkBrep(splitPlanar.brep, { strict: true }).valid, true);
+  const splitAreaSum = splitPlanar.pieces.reduce((s, p) => s + faceIntegrals(splitPlanar.brep, p.name).area, 0);
+  near(splitAreaSum, origArea, 1e-8, 'planar sheet split preserves face area');
+
+  // 2. Cylindrical open sheet split along isocline
+  const cylSheet = evaluateCadPart(D([
+    { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15 },
+    { id: 'sh', kind: 'surface-extrude', sketch: 's1', distance: 20 },
+  ])).outputs[0].brep;
+  const splitCyl = splitFaceAlongIsocline(cylSheet, cylSheet.faces[0].name, [1, 0, 0]);
+  assert.equal(splitCyl.brep.bodies[0].kind, 'sheet');
+  assert.equal(splitCyl.brep.shells[0].closed, false);
+  assert.equal(splitCyl.brep.faces.length, cylSheet.faces.length + 1);
+  assert.equal(checkBrep(splitCyl.brep, { strict: true }).valid, true);
+
+  // 3. Curved lofted NURBS sheet -> project-curve -> split-face via evaluateCadPart
+  const loftSplitOut = evaluateCadPart(D([
+    { id: 's1', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 's2', kind: 'sketch', plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 18 },
+    { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2'], smooth: true },
+    { id: 'cutSk', kind: 'sketch', plane: { origin: [0, -40, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'polygon', closed: false, points: [[-30, 15], [30, 15]] },
+    { id: 'pc', kind: 'project-curve', target: 'loft', faces: ['loft.face0_0'], sketch: 'cutSk', mode: 'along-direction', direction: [0, 1, 0] },
+    { id: 'sp', kind: 'split-face', target: 'loft', face: 'loft.face0_0', projectedCurve: 'pc' },
+  ])).outputs[0].brep;
+  assert.equal(loftSplitOut.bodies[0].kind, 'sheet');
+  assert.equal(loftSplitOut.shells[0].closed, false);
+  assert.equal(loftSplitOut.faces.length, 5);
+  assert.equal(checkBrep(loftSplitOut, { strict: true }).valid, true);
+
+  // 4. Truly off-surface curve (> 1 mm off) on curved loft sheet still refuses OFF_SURFACE
+  const loftBrep = evaluateCadPart(D([
+    { id: 's1', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 's2', kind: 'sketch', plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'circle', center: [0, 0], radius: 18 },
+    { id: 'loft', kind: 'surface-loft', sections: ['s1', 's2'], smooth: true },
+  ])).outputs[0].brep;
+  assert.equal(code(() => splitFaceAlongCurve(loftBrep, 'loft.face0_0', line([-20, -25, 15], [20, -25, 15]))), 'OFF_SURFACE');
+});
