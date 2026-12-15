@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.27] - 2026-12-15
+
+### Highlights — `sewBreps` Inward-First Shell & Strict Tolerance Hardening, Empty/Tangent Boolean `Intersect` Refusal & Extrude `Join/New/Cut` / Face-Pocket Default (Zero Open P1 Issues)
+- **`sewBreps` Inward-First Shell Orientation & Strict B-Rep Tolerance Cap (`@barocss/cad`, `@barocss/cad-model`, `#4176`, PR #4178)**:
+  - Wrapped `brepMassProperties` orientation evaluation in `posVol(candidate)` so inward-first shells (e.g. after `reverse-surface` or arbitrary pick order) flip cleanly outward instead of throwing `SOLID_MASS`, while still rejecting zero-volume shells.
+  - Separated search weld budget `tol` from resulting `brepTol = req.tolerance ?? Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2))` via `weldTrack` + `maxGap[i]` so strict `checkBrep({ strict: true })` and STEP export pass across arbitrary scales (`> 50 mm` thickened 8-face L-bends through `Unstitch → Reverse → Sew`).
+- **Empty & Tangent Boolean `Intersect` Refusal (`@barocss/cad-model`, `#4169`, PR #4175)**:
+  - Added live `steps` overlap feedback and post-eval refusal (`!evaluated.ok`, missing result body, or zero-volume slivers `!(hit.volume > 1e-9)`) across `commands.ts`, `profileCommands.ts` (`combine(..., 'intersect')`), and `commandRegistry.ts` (`boolean`, `applyBooleanOperation`, native `extrude`), preventing silent 0-body wipes on tangent/disjoint solids (e.g. tangent `R=8` cylinders at `X=±8`).
+- **Extrude `Join / New / Cut` on Overlapping Sketches & Face-Hosted Pocket Default (`@barocss/cad-model`, `#4171`, `#4172`, PR #4177)**:
+  - Added `overlappingSolidOf(ctx, node)` and `extrudeCutSign` (+ `throughDepth`/`handles` alignment) in `profileCommands.ts` so unanchored sketches overlapping an existing solid expose `Operation (Join to body / New body / Cut from body)` and cut directly into the target body.
+  - Added `isFacePocketSketch(ctx, p, base)` so user-drawn sketches strictly inside a coplanar planar host face default to `'cut'` while direct face pulls, overhangs, and full-face sketches retain `'join'`.
+
 ## [0.5.26] - 2026-12-15
 
 ### Highlights — Exact Trim/Hole-Preserving Sew (`sewBreps`), Disjoint Boolean Guards, First-Class `CpuSoftwareRenderer` + Double-Sided Open-Surface Parity, Lofted Surface Offset/Trim/Split-Face & WASM Plugin Sandbox Hardening (Zero Open Bug Issues)

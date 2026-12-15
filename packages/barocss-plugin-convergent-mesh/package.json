@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-convergent-mesh",
-  "version": "0.5.26",
+  "version": "0.5.27",
   "private": false,
   "type": "module",
   "sideEffects": false,
