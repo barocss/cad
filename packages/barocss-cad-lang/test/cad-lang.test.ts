@@ -14,6 +14,7 @@ import {
   CodeCadSyntaxError,
   FALLBACK_BOUNDARY_KINDS,
   FIRST_CLASS_BUILDERS,
+  MAX_LCS_DIFF_CELLS,
   SUPPORTED_CODECAD_UNITS,
   SUPPORTED_CODECAD_VERSIONS,
   codeCadToStudioDoc,
@@ -480,6 +481,44 @@ describe('@barocss/cad-lang exhaustive table-driven builder, body-ref, fallback 
     const doc2 = codeCadToStudioDoc(code1, { requireHeader: true });
     assert.equal(studioDocToCodeCad(doc2), code1);
     assert.equal(doc2.parameters.span, 90);
+  });
+
+  it('bounds memory and time on 10,000+-line diffs via prefix/suffix trimming and linear fallback (#4108)', () => {
+    assert.equal(MAX_LCS_DIFF_CELLS, 1_000_000);
+    const N = 10_000;
+    const base = emptyDoc();
+    const paramsA: Record<string, number> = {};
+    const paramsLocalEdit: Record<string, number> = {};
+    const paramsAllChanged: Record<string, number> = {};
+    for (let i = 0; i < N; i++) {
+      const k = `p${i}`;
+      paramsA[k] = i;
+      paramsLocalEdit[k] = i === 5000 ? 999_999 : i;
+      paramsAllChanged[k] = i + 1;
+    }
+    const docA: StudioDoc = { ...base, parameters: paramsA };
+    const docLocal: StudioDoc = { ...base, parameters: paramsLocalEdit };
+    const docAllDiff: StudioDoc = { ...base, parameters: paramsAllChanged };
+
+    // 1. Localized single-line edit in a 10,000-line doc -> prefix/suffix trimming produces exact 1-line diff rapidly
+    const t0 = performance.now();
+    const localDiff = diffCodeCadDocs(docA, docLocal);
+    const localMs = performance.now() - t0;
+    assert.equal(localDiff.identical, false);
+    assert.deepEqual(localDiff.changedParameters, [{ name: 'p5000', before: 5000, after: 999_999 }]);
+    assert.equal(localDiff.unifiedLines.filter(l => l.startsWith('- ')).length, 1);
+    assert.equal(localDiff.unifiedLines.filter(l => l.startsWith('+ ')).length, 1);
+    assert.ok(localMs < 2000, `localized 10k-line diff took ${localMs.toFixed(1)}ms (expected < 2000ms)`);
+
+    // 2. Worst-case 10,000 completely different lines (100M cells >> MAX_LCS_DIFF_CELLS) -> O(m+n) linear fallback, zero OOM
+    const t1 = performance.now();
+    const fullDiff = diffCodeCadDocs(docA, docAllDiff);
+    const fullMs = performance.now() - t1;
+    assert.equal(fullDiff.identical, false);
+    assert.equal(fullDiff.changedParameters.length, N);
+    assert.equal(fullDiff.unifiedLines.filter(l => l.startsWith('- ')).length, N);
+    assert.equal(fullDiff.unifiedLines.filter(l => l.startsWith('+ ')).length, N);
+    assert.ok(fullMs < 2000, `worst-case 10k-line diff took ${fullMs.toFixed(1)}ms (expected < 2000ms)`);
   });
 
   it('catches invalid inputs with precise line/column diagnostics (meta-validation)', () => {

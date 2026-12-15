@@ -97,6 +97,17 @@ describe('Zoo KCL-style Bidirectional Code-CAD <-> StudioDoc (#2192 Item 5)', ()
     assert.ok(diff.unifiedLines.some(l => l.startsWith('- param W = 60')));
     assert.ok(diff.unifiedLines.some(l => l.startsWith('+ param W = 95')));
     assert.ok(diff.unifiedLines.some(l => l.includes('hole(b')));
+
+    // #4108: 10,000-line completely changed diff must stay linear-time with bounded memory (zero OOM)
+    const bigA = codeCadToStudioDoc(Array.from({ length: 10_000 }, (_, i) => `param p${i} = ${i}`).join('\n'));
+    const bigB = codeCadToStudioDoc(Array.from({ length: 10_000 }, (_, i) => `param p${i} = ${i + 1}`).join('\n'));
+    const t0 = performance.now();
+    const bigDiff = diffCodeCadDocs(bigA, bigB);
+    assert.equal(bigDiff.identical, false);
+    assert.equal(bigDiff.changedParameters.length, 10_000);
+    assert.equal(bigDiff.unifiedLines.filter(l => l.startsWith('- ')).length, 10_000);
+    assert.equal(bigDiff.unifiedLines.filter(l => l.startsWith('+ ')).length, 10_000);
+    assert.ok(performance.now() - t0 < 2000);
   });
 
   it('reports precise line and column diagnostics via CodeCadSyntaxError on invalid code', () => {

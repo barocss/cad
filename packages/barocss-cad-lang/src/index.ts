@@ -29,4 +29,4 @@ export {
 export { tokenizeCodeCad } from './lexer.js';
 export { codeCadToStudioDoc, type CodeCadParseOptions } from './parser.js';
 export { studioDocToCodeCad, type CodeCadEmitOptions } from './emitter.js';
-export { diffCodeCadDocs, type CodeCadDiffReport } from './diff.js';
+export { MAX_LCS_DIFF_CELLS, diffCodeCadDocs, type CodeCadDiffReport } from './diff.js';
