@@ -49,6 +49,7 @@ import {
 
 const SOURCE = 'plastic-enclosure';
 const DEG2RAD = Math.PI / 180;
+const MAX_MOUNTING_BOSS_GUSSETS = 16;
 
 function plasticFail(
   code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY',
@@ -464,6 +465,12 @@ export function plasticRibNetwork(
   const rootFilletRadius = options.rootFilletRadius ?? 0;
   const maxWallRatio = options.maxWallRatio ?? 0.75;
   const enforceDfm = options.enforceDfm ?? true;
+  if (options.direction !== undefined && options.direction !== 'positive' && options.direction !== 'negative') {
+    plasticFail('PARAMETER', `rib-network direction ("${String(options.direction)}") must be 'positive' or 'negative'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use direction: 'positive' or 'negative'.",
+    });
+  }
   const dirSign: 1 | -1 = options.direction === 'negative' ? -1 : 1;
 
   if (!Array.isArray(lines) || lines.length === 0) {
@@ -774,6 +781,25 @@ export function plasticMountingBoss(
   options: PlasticMountingBossOptions,
 ): PlasticMountingBossResult {
   const id = options.id ?? 'mounting_boss';
+  if (
+    options.insertSize !== undefined
+    && (typeof options.insertSize !== 'string' || !Object.prototype.hasOwnProperty.call(HEAT_SET_INSERT_PRESETS, options.insertSize))
+  ) {
+    plasticFail(
+      'PARAMETER',
+      `mounting-boss insertSize ("${String(options.insertSize)}") is not a supported preset (${Object.keys(HEAT_SET_INSERT_PRESETS).join(', ')})`,
+      {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        recoveryHint: `Use one of ${Object.keys(HEAT_SET_INSERT_PRESETS).join(', ')}, or omit insertSize for a custom boss.`,
+      },
+    );
+  }
+  if (options.boreMode !== undefined && options.boreMode !== 'screw' && options.boreMode !== 'heat-set') {
+    plasticFail('PARAMETER', `mounting-boss boreMode ("${String(options.boreMode)}") must be 'screw' or 'heat-set'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use boreMode: 'screw' or 'heat-set'.",
+    });
+  }
   const boreMode = options.boreMode ?? (options.insertSize ? 'heat-set' : 'screw');
   const preset = options.insertSize ? HEAT_SET_INSERT_PRESETS[options.insertSize] : null;
   const outerDiameter = options.outerDiameter ?? preset?.recommendedOuterDiameter ?? 8.0;
@@ -788,7 +814,7 @@ export function plasticMountingBoss(
   const enforceDfm = options.enforceDfm ?? true;
   const maxWallRatio = options.maxWallRatio ?? 0.75;
 
-  if (!Array.isArray(options.center) || !Number.isFinite(options.center[0]) || !Number.isFinite(options.center[1])) {
+  if (!Array.isArray(options.center) || options.center.length !== 2 || !Number.isFinite(options.center[0]) || !Number.isFinite(options.center[1])) {
     plasticFail('PARAMETER', 'mounting-boss center must be a finite 2D point', {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
       recoveryHint: 'Provide finite [u, v] coordinates for center.',
@@ -865,10 +891,13 @@ export function plasticMountingBoss(
       recoveryHint: 'Use a non-negative injection-molding boss draft angle between 0° and 15°.',
     });
   }
-  if (!Number.isInteger(gussetCount) || gussetCount < 0) {
-    plasticFail('PARAMETER', `mounting-boss gussetCount (${gussetCount}) must be a non-negative integer`, {
+  if (!Number.isInteger(gussetCount) || gussetCount < 0 || gussetCount > MAX_MOUNTING_BOSS_GUSSETS) {
+    plasticFail('PARAMETER', `mounting-boss gussetCount (${gussetCount}) must be an integer between 0 and ${MAX_MOUNTING_BOSS_GUSSETS}`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
-      recoveryHint: 'Pass a non-negative integer for gussetCount.',
+      measured: gussetCount,
+      limit: MAX_MOUNTING_BOSS_GUSSETS,
+      unit: 'count',
+      recoveryHint: `Pass an integer between 0 and ${MAX_MOUNTING_BOSS_GUSSETS} for gussetCount.`,
     });
   }
   if (!(Number.isFinite(gussetThickness) && gussetThickness > 0)) {
@@ -1079,6 +1108,18 @@ function buildAnnularSnapHookBrep(
   const reliefSlotCount = options.reliefSlotCount ?? 0;
   const reliefSlotWidth = options.reliefSlotWidth ?? Math.max(1.0, wallThickness * 0.8);
 
+  if (
+    !Array.isArray(options.center)
+    || options.center.length !== 2
+    || !Number.isFinite(options.center[0])
+    || !Number.isFinite(options.center[1])
+  ) {
+    plasticFail('PARAMETER', 'annular snap-fit center must be a finite 2D point', {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: 'Provide finite [u, v] coordinates for center.',
+    });
+  }
+
   if (!(Number.isFinite(innerRadius) && innerRadius >= 1.5)) {
     plasticFail('PARAMETER', `annular snap-fit innerRadius (${innerRadius} mm) must be finite and at least 1.5 mm`, {
       diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
@@ -1227,11 +1268,28 @@ export function plasticSnapFit(
   options: PlasticSnapFitOptions,
 ): PlasticSnapFitResult {
   const id = options.id ?? 'snap_fit';
+  if (options.style !== 'cantilever' && options.style !== 'annular') {
+    plasticFail('PARAMETER', `snap-fit style ("${String((options as { style?: unknown }).style)}") must be 'cantilever' or 'annular'`, {
+      diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+      recoveryHint: "Use style: 'cantilever' or 'annular'.",
+    });
+  }
   const frame = resolvePlasticFrame(target, options.face, options.plane, 'snap-fit');
 
   let hookSolid: Brep;
   let matingCatch: PlasticSnapFitResult['matingCatch'];
   if (options.style === 'cantilever') {
+    if (
+      !Array.isArray(options.position)
+      || options.position.length !== 2
+      || !Number.isFinite(options.position[0])
+      || !Number.isFinite(options.position[1])
+    ) {
+      plasticFail('PARAMETER', 'cantilever snap-fit position must be a finite 2D point', {
+        diagnosticCode: 'PLASTIC_INVALID_PARAMETER',
+        recoveryHint: 'Provide finite [u, v] coordinates for position.',
+      });
+    }
     if (
       options.catchStyle !== undefined
       && options.catchStyle !== 'pocket'
