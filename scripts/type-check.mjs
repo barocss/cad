@@ -62,13 +62,14 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-plugin-convergent-mesh', dir: 'packages/barocss-plugin-convergent-mesh', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-lattice-3mf', dir: 'packages/barocss-plugin-lattice-3mf', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-vcarve-text', dir: 'packages/barocss-plugin-vcarve-text', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
+  { id: 'barocss-plugin-runtime', dir: 'packages/barocss-plugin-runtime', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model'] },
 ]);
 
 /**
  * Default leaf type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
 const CHECKS = Object.freeze([
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model', 'barocss-cad-lang'] },
+  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model', 'barocss-cad-lang', 'barocss-plugin-runtime'] },
 ]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));

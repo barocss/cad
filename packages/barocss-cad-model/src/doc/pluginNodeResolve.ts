@@ -79,6 +79,8 @@ export interface MissingPluginNodeRequirement {
   readonly namespace: string | null;
   readonly pluginId?: string;
   readonly hasFallbackSnapshot: boolean;
+  /** True when the node targets a sandboxed WASM plugin (never auto-executed on document open, #3873). */
+  readonly isWasmPlugin?: boolean;
 }
 
 export interface PluginNodeResolverRequest {
@@ -192,6 +194,19 @@ export function isPluginNodeRegistered(kind: string): boolean {
   return getFeatureNodeSpec(kind)?.evaluate !== undefined;
 }
 
+/**
+ * Returns true when `node` references a sandboxed WASM plugin (#3873).
+ * Design documents are strictly data — WASM plugin code MUST NEVER auto-execute on document open.
+ */
+export function isWasmPluginNode(node: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (!node) return false;
+  if (typeof node.kind === 'string' && node.kind.toLowerCase().startsWith('wasm:')) return true;
+  if (node.runtime === 'wasm') return true;
+  if (typeof node.wasmPluginId === 'string' && node.wasmPluginId.trim().length > 0) return true;
+  if (typeof node.wasmArchiveHash === 'string' && node.wasmArchiveHash.trim().length > 0) return true;
+  return false;
+}
+
 /** Scans `doc.nodes` and returns all unregistered plugin node requirements. */
 export function findMissingPluginNodes(
   doc: PluginDocLike,
@@ -205,6 +220,7 @@ export function findMissingPluginNodes(
     if (!options.includeSuppressed && node.suppressed) continue;
     if (isPluginNodeRegistered(node.kind)) continue;
     const snap = node.fallbackSnapshot as PluginNodeFallbackSnapshot | undefined;
+    const wasmPlugin = isWasmPluginNode(node);
     out.push({
       nodeIndex: i,
       featureId: featureId(nodes as readonly ModelNode[], i),
@@ -212,6 +228,7 @@ export function findMissingPluginNodes(
       namespace: extractPluginNamespace(node.kind, node),
       ...(explicitPluginIdOf(node) ? { pluginId: explicitPluginIdOf(node) } : {}),
       hasFallbackSnapshot: isValidFallbackBrep(snap?.brep),
+      ...(wasmPlugin ? { isWasmPlugin: true } : {}),
     });
   }
   return out;
@@ -288,6 +305,13 @@ export async function ensureNodePluginsLoaded(
 
     for (const [providerKey, reqs] of groups.entries()) {
       const first = reqs[0];
+      // "Design documents are data, not execution instructions" (#3873):
+      // Never auto-load or auto-execute sandboxed WASM plugins during document open.
+      if (reqs.some(r => r.isWasmPlugin)) {
+        errors[providerKey] =
+          `WASM_AUTO_EXEC_BLOCKED: Sandboxed WASM plugin "${providerKey}" cannot auto-execute on document open; explicit approval and invocation required.`;
+        continue;
+      }
       try {
         const res = await resolver({
           kind: first.kind,

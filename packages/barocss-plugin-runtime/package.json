@@ -1,0 +1,79 @@
+{
+  "name": "@barocss/plugin-runtime",
+  "version": "0.5.24",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Sandboxed WebAssembly plugin runtime with content-hash approval, fuel/memory/stack caps, and atomic scratch CAD transactions",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-plugin-runtime"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-plugin-runtime#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./bytecode": {
+      "types": "./src/wasm-bytecode.ts",
+      "import": "./src/wasm-bytecode.ts"
+    },
+    "./sandbox": {
+      "types": "./src/wasm-sandbox.ts",
+      "import": "./src/wasm-sandbox.ts"
+    },
+    "./transaction": {
+      "types": "./src/transaction.ts",
+      "import": "./src/transaction.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./bytecode": {
+        "types": "./dist/wasm-bytecode.d.ts",
+        "import": "./dist/wasm-bytecode.js"
+      },
+      "./sandbox": {
+        "types": "./dist/wasm-sandbox.d.ts",
+        "import": "./dist/wasm-sandbox.js"
+      },
+      "./transaction": {
+        "types": "./dist/transaction.d.ts",
+        "import": "./dist/transaction.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "lint": "eslint src test",
+    "type-check": "tsc --noEmit -p . --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-plugin-runtime.tsbuildinfo",
+    "build:library": "node scripts/build.mjs",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad-model": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "5.9.2",
+    "@types/node": "26.6.4"
+  }
+}

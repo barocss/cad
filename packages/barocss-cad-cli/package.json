@@ -55,7 +55,8 @@
     "@barocss/cad-cae": "workspace:*",
     "@barocss/cad-lang": "workspace:*",
     "@barocss/cad-model": "workspace:*",
-    "@barocss/cad-projection": "workspace:*"
+    "@barocss/cad-projection": "workspace:*",
+    "@barocss/plugin-runtime": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.4",
