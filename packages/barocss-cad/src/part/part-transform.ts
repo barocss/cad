@@ -254,7 +254,7 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
         p0 = xyz(plane.origin as CadPartPoint3, 'plane.origin');
         nRaw = xyz(plane.normal as CadPartPoint3, 'plane.normal');
       } else {
-        return fail('INPUT', 'plane must be xy, xz, yz or { origin, normal }');
+        return fail('INPUT', 'plane must be xy, xz or yz');
       }
       const nLen = Math.hypot(nRaw[0], nRaw[1], nRaw[2]);
       if (!(nLen > 1e-12)) fail('INPUT', 'mirror plane normal must be non-zero');
