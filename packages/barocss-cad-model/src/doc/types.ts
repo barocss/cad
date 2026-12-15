@@ -10,9 +10,11 @@ import type { DocCanvas } from './canvasTypes';
 import type { PcbFitBinding } from './pcbStepManifest';
 import type { KicadPcbDocState } from './kicadPcbTypes';
 import type { ConfigurationDesignTable } from './configurationTypes';
+import type { DesignFormDefinition } from './designFormTypes';
 
 export * from './kicadPcbTypes';
 export * from './configurationTypes';
+export * from './designFormTypes';
 export * from './nodeTypes';
 export * from './dim';
 export * from './canvasTypes';
@@ -271,6 +273,8 @@ export interface StudioDoc {
   configurations?: Record<string, Record<string, number>>;
   /** First-class Part & Assembly Configuration Matrix and Design Table (#3445). */
   designTable?: ConfigurationDesignTable;
+  /** Embedded declarative JSON Design Forms for safe parameter, configuration, and plugin re-editing (#3889). */
+  designForms?: DesignFormDefinition[];
   variability?: Variability;
   pendingParts?: Record<string, { doc: StudioDoc; rev: string; name: string }>;
   nodes: ModelNode[];
@@ -359,7 +363,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

@@ -18,6 +18,8 @@ import {
   type Instant3dParameter,
 } from '@barocss/cad-model/engine/directManipulation';
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
+import { applyInlineParamDefinition, parseInlineParamDefinition } from '@barocss/cad-model/engine/inlineParameter';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
 import {
@@ -758,6 +760,60 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       }
 
       case 'parameter_set': {
+        if (args.inline !== undefined) {
+          const inlineList = typeof args.inline === 'string'
+            ? [args.inline]
+            : Array.isArray(args.inline) && args.inline.every(s => typeof s === 'string')
+              ? (args.inline as string[])
+              : null;
+          if (!inlineList || inlineList.length === 0) {
+            return toolRefusal({ code: 'VALUE', message: 'parameter_set `inline` must be a non-empty string or array of strings.' });
+          }
+          let nextDoc = session.doc;
+          const applied: Record<string, unknown>[] = [];
+          const owned = typeof args.ownedParameterName === 'string' ? args.ownedParameterName : null;
+          for (let i = 0; i < inlineList.length; i++) {
+            const rawExpr = inlineList[i];
+            const parsed = parseInlineParamDefinition(rawExpr, {
+              doc: nextDoc,
+              unitKind: 'auto',
+              ownedParameterName: i === 0 ? owned : null,
+            });
+            if (parsed.kind === 'error') {
+              return toolRefusal({ code: parsed.code, message: parsed.error, details: { input: rawExpr, index: i } });
+            }
+            if (parsed.kind !== 'assign') {
+              return toolRefusal({
+                code: 'SYNTAX',
+                message: `Inline parameter input must be "<name> = <expression>" (got ${JSON.stringify(rawExpr)}).`,
+                details: { input: rawExpr, index: i },
+              });
+            }
+            nextDoc = applyInlineParamDefinition(nextDoc, parsed);
+            applied.push({
+              name: parsed.name,
+              action: parsed.action,
+              ...(parsed.renameFrom ? { renamedFrom: parsed.renameFrom } : {}),
+              value: nextDoc.parameters[parsed.name],
+              expr: parsed.expr,
+              inferredUnit: parsed.inferredUnit,
+            });
+          }
+          const ev = evaluateDoc(nextDoc, 0, 8, false);
+          if (!ev.ok) {
+            return toolRefusal(toCliRefusal(ev.error, 'EVALUATION_FAILED'));
+          }
+          const finalized = commitSessionDoc(session, nextDoc, { bodies: ev.bodies });
+          return toolOk({
+            ok: true,
+            revision: finalized.revision,
+            digest: finalized.digest,
+            parameters: { ...(nextDoc.parameters ?? {}) },
+            result: { applied, parameterExpressions: nextDoc.parameterExpressions ?? {} },
+            savedPath: finalized.path,
+          });
+        }
+
         const baseState = makeSessionBaseState(session);
 
         const toolInput: Record<string, unknown> = {};
@@ -2272,6 +2328,71 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           revisionAfter: finalCommitted.revision,
           ...(finalCommitted.saved ? { saved: finalCommitted.saved } : {}),
           steps: stepResults,
+        });
+      }
+
+      case 'inspect_design_forms': {
+        const target = await resolveTargetDoc(session, args.path);
+        const formId = typeof args.formId === 'string' && args.formId.trim() ? args.formId.trim() : undefined;
+        const feature = typeof args.feature === 'number' || typeof args.feature === 'string'
+          ? args.feature
+          : undefined;
+        const forms = listDesignForms(target.doc, {
+          ...(formId ? { formId } : {}),
+          ...(feature !== undefined ? { feature } : {}),
+        });
+        return toolOk({
+          ok: true,
+          revision: revisionOf(target.doc),
+          digest: digestOf(target.doc),
+          count: forms.length,
+          forms,
+        });
+      }
+
+      case 'apply_design_form': {
+        const formId = typeof args.formId === 'string' ? args.formId.trim() : '';
+        if (!formId) {
+          return toolRefusal({ code: 'VALUE', message: 'apply_design_form requires a non-empty `formId`.' });
+        }
+        if (!args.values || typeof args.values !== 'object' || Array.isArray(args.values)) {
+          return toolRefusal({ code: 'VALUE', message: 'apply_design_form requires a `values` object.' });
+        }
+        const feature = typeof args.feature === 'number' || typeof args.feature === 'string'
+          ? args.feature
+          : undefined;
+        const applied = applyDesignForm(
+          session.doc,
+          formId,
+          args.values as Readonly<Record<string, unknown>>,
+          {
+            ...(feature !== undefined ? { feature } : {}),
+            ...(typeof args.validateTopology === 'boolean' ? { validateTopology: args.validateTopology } : {}),
+            evaluate: true,
+          },
+        );
+        if (!applied.ok) {
+          return toolRefusal({
+            code: applied.code,
+            message: applied.message,
+            details: { formId, issues: applied.issues },
+          });
+        }
+        const finalized = commitSessionDoc(session, applied.doc);
+        return toolOk({
+          ok: true,
+          formId: applied.formId,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          appliedFields: applied.appliedFields,
+          changedParameters: applied.changedParameters,
+          parameters: { ...(applied.doc.parameters ?? {}) },
+          ...(applied.activeConfigurationId ? { activeConfigurationId: applied.activeConfigurationId } : {}),
+          ...(applied.updatedFeatureId ? { updatedFeatureId: applied.updatedFeatureId } : {}),
+          values: applied.values,
+          visibility: applied.visibility,
+          bodyCount: applied.bodyCount ?? finalized.bodies.length,
+          savedPath: finalized.path,
         });
       }
 

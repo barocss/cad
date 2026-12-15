@@ -13,6 +13,7 @@ import { featureId, nodeIndexOf } from '../doc/ids';
 import { refusal, type CadModelCode } from './refusal';
 import { editFields, type BindableField } from '../app/editFields';
 import { collectDrivenEntries, parameterUsages, type ParameterUsage } from './drivenDimensions';
+import { rewriteDesignFormsParameter } from './designFormsValidate';
 import {
   buildParameterUsedByIndex,
   evaluateParameterExpressions,
@@ -393,11 +394,27 @@ export function renameParameter(doc: StudioDoc, from: string, to: string): Studi
   const nextSections = sections ? renamedChecked(sections, from, to, 'frame sections') : undefined;
   const frames = doc.frames && nextSections && nextSections !== sections ? { ...doc.frames, sections: nextSections } : doc.frames;
   const exprPatch = rewriteExpressionsAcrossDoc(doc, from, to, 'rename');
+  const designFormsPatch = rewriteDesignFormsParameter(doc.designForms, from, to);
+  let designTable = doc.designTable;
+  if (doc.designTable?.rows?.length) {
+    let dtChanged = false;
+    const rows = doc.designTable.rows.map(row => {
+      if (!row.parameters || !Object.hasOwn(row.parameters, from)) return row;
+      dtChanged = true;
+      const nextParams = Object.fromEntries(
+        Object.entries(row.parameters).map(([k, v]) => [k === from ? to : k, v]),
+      );
+      return { ...row, parameters: nextParams };
+    });
+    if (dtChanged) designTable = { ...doc.designTable, rows };
+  }
   const nextDoc: StudioDoc = {
     ...doc,
     parameters,
     nodes,
     ...(configurations ? { configurations } : {}),
+    ...(designTable !== doc.designTable && designTable ? { designTable } : {}),
+    ...(designFormsPatch.changed && designFormsPatch.forms ? { designForms: designFormsPatch.forms } : {}),
     ...(frames !== undefined && frames !== doc.frames ? { frames } : {}),
     ...exprPatch,
   };

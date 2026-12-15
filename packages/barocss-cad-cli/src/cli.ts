@@ -15,6 +15,7 @@ import {
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
@@ -65,6 +66,12 @@ Usage:
 
   barocss-cad run-script <command-script.json|-> [-o <out.bcad>] [--doc <base.bcad>] [--dry-run]
       Execute a declarative JSON Command Script (schemaVersion: 1) through the unified CadCommandRegistry with atomic rollback.
+
+  barocss-cad design-forms <file.bcad> [--form <id>]
+      Inspect embedded declarative JSON design forms (designForms) with prefilled values and visibility.
+
+  barocss-cad apply-design-form <file.bcad> --form <id> --values <json|@file> [-o <out.bcad>] [--no-topology-check]
+      Validate and batch-apply values to an embedded design form with strict Safe Save persistence.
 
   barocss-cad export-command-script <file.bcad> [--out <path>] [--name <title>] [--step <out.step>]
       Reverse-export a parametric .bcad timeline into a reproducible JSON Command Script (schemaVersion: 1).
@@ -1007,6 +1014,103 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
 
   if (sub === 'run-script') {
     return handleCommandScriptRun(rest);
+  }
+
+  if (sub === 'design-forms') {
+    const file = firstPositional(rest, new Set(['--form']));
+    if (!file) {
+      writeErr('Usage: barocss-cad design-forms <file.bcad> [--form <id>]');
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    const formId = getFlagValue(rest, ['--form']);
+    const forms = listDesignForms(loaded.doc, formId ? { formId } : undefined);
+    writeOut({
+      ok: true,
+      file: loaded.path,
+      revision: revisionOf(loaded.doc),
+      digest: digestOf(loaded.doc),
+      count: forms.length,
+      forms,
+    });
+    return 0;
+  }
+
+  if (sub === 'apply-design-form') {
+    const file = firstPositional(rest, new Set(['--form', '--values', '-o', '--out']));
+    const formId = getFlagValue(rest, ['--form']);
+    const valuesArg = getFlagValue(rest, ['--values']);
+    const outPath = getFlagValue(rest, ['-o', '--out']);
+    const noTopoCheck = rest.includes('--no-topology-check');
+    if (!file || !formId || !valuesArg) {
+      writeErr('Usage: barocss-cad apply-design-form <file.bcad> --form <id> --values <json|@file> [-o <out.bcad>]');
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ ok: false, refusal: loaded.refusal });
+      return 1;
+    }
+    let parsedValues: unknown;
+    try {
+      const jsonText = valuesArg.startsWith('@')
+        ? readFileSync(resolve(valuesArg.slice(1)), 'utf8')
+        : valuesArg;
+      parsedValues = JSON.parse(jsonText);
+    } catch (err) {
+      writeOut({
+        ok: false,
+        refusal: {
+          code: 'VALUE',
+          message: `Failed to parse --values JSON: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      });
+      return 1;
+    }
+    if (!parsedValues || typeof parsedValues !== 'object' || Array.isArray(parsedValues)) {
+      writeOut({ ok: false, refusal: { code: 'VALUE', message: '--values must be a JSON object.' } });
+      return 1;
+    }
+    const applied = applyDesignForm(loaded.doc, formId, parsedValues as Readonly<Record<string, unknown>>, {
+      validateTopology: !noTopoCheck,
+      evaluate: true,
+    });
+    if (!applied.ok) {
+      writeOut({
+        ok: false,
+        formId,
+        refusal: { code: applied.code, message: applied.message, details: { issues: applied.issues } },
+      });
+      return 1;
+    }
+    const dest = outPath ? resolve(outPath) : loaded.path;
+    let saved: Awaited<ReturnType<typeof saveBcadDocumentSafe>>;
+    try {
+      saved = await saveBcadDocumentSafe(dest, applied.doc);
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'SAFE_SAVE_FAILED') });
+      return 1;
+    }
+    writeOut({
+      ok: true,
+      formId: applied.formId,
+      out: saved.path,
+      bytes: saved.bytes,
+      sha256: saved.sha256,
+      revision: revisionOf(applied.doc),
+      digest: digestOf(applied.doc),
+      appliedFields: applied.appliedFields,
+      changedParameters: applied.changedParameters,
+      parameters: applied.doc.parameters,
+      values: applied.values,
+      visibility: applied.visibility,
+      ...(applied.bodyCount !== undefined ? { bodyCount: applied.bodyCount } : {}),
+    });
+    return 0;
   }
 
   if (sub === 'export-command-script') {

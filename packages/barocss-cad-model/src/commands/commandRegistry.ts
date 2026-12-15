@@ -26,6 +26,8 @@ import type {
   SweepCurvePath,
 } from '../doc/types';
 import { emptyDoc } from '../engine/doc';
+import { applyDesignForm } from '../engine/designForms';
+import { applyInlineParamDefinition, parseInlineParamDefinition } from '../engine/inlineParameter';
 import {
   evaluateDoc,
   exportStudioStep,
@@ -1148,20 +1150,74 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
   registry.register({
     id: 'doc.set_parameter',
     category: 'document',
-    description: 'Create or update a named numeric parameter in the active document.',
+    description: 'Create or update a named numeric parameter, or evaluate an inline parameter definition (`name = expr`).',
     sideEffects: 'doc',
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', minLength: 1, description: 'Parameter identifier.' },
-        value: { type: 'number', description: 'Finite numeric parameter value.' },
+        name: { type: 'string', minLength: 1, description: 'Parameter identifier (required unless `input` is provided).' },
+        value: { type: 'number', description: 'Finite numeric parameter value (required unless `input` is provided).' },
+        input: { type: 'string', minLength: 1, description: 'Optional inline assignment expression (e.g. "wall = 2.5 mm" or "inner_w = width - wall * 2").' },
+        ownedParameterName: { type: 'string', description: 'Optional owned parameter name to rename in place when using `input` (e.g. "d7").' },
+        allowExistingUserParam: { type: 'boolean', description: 'Whether `input` may overwrite an existing unrelated user parameter (default false).' },
       },
-      required: ['name', 'value'],
       additionalProperties: false,
     },
     execute: (ctx, params) => {
-      const name = (params.name as string).trim();
-      const value = params.value as number;
+      if (typeof params.input === 'string' && params.input.trim().length > 0) {
+        const parsed = parseInlineParamDefinition(params.input, {
+          doc: ctx.doc,
+          unitKind: 'auto',
+          ownedParameterName: typeof params.ownedParameterName === 'string' ? params.ownedParameterName : null,
+          allowExistingUserParam: params.allowExistingUserParam === true,
+        });
+        if (parsed.kind === 'error') {
+          return {
+            ok: false,
+            commandId: 'doc.set_parameter',
+            doc: ctx.doc,
+            refusal: { code: parsed.code, message: parsed.error },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+        if (parsed.kind !== 'assign') {
+          return {
+            ok: false,
+            commandId: 'doc.set_parameter',
+            doc: ctx.doc,
+            refusal: {
+              code: 'SYNTAX',
+              message: `doc.set_parameter input must be an inline assignment of the form "<name> = <expression>" (got ${JSON.stringify(params.input)}).`,
+            },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+        const prevValue = ctx.doc.parameters[parsed.renameFrom ?? parsed.name] ?? null;
+        const nextDoc = applyInlineParamDefinition(ctx.doc, parsed);
+        return finalizeDocMutation('doc.set_parameter', ctx.doc, nextDoc, {
+          name: parsed.name,
+          action: parsed.action,
+          ...(parsed.renameFrom ? { renamedFrom: parsed.renameFrom } : {}),
+          previousValue: prevValue,
+          value: nextDoc.parameters[parsed.name],
+          expr: parsed.expr,
+          inferredUnit: parsed.inferredUnit,
+        });
+      }
+      if (typeof params.name !== 'string' || !params.name.trim() || typeof params.value !== 'number' || !Number.isFinite(params.value)) {
+        return {
+          ok: false,
+          commandId: 'doc.set_parameter',
+          doc: ctx.doc,
+          refusal: {
+            code: 'INVALID_PARAMS',
+            message: 'doc.set_parameter requires either `{ name, value }` or `{ input: "<name> = <expr>" }`.',
+          },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const name = params.name.trim();
+      const value = params.value;
       const nextDoc: StudioDoc = {
         ...ctx.doc,
         parameters: { ...ctx.doc.parameters, [name]: value },
@@ -1170,6 +1226,56 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         name,
         previousValue: ctx.doc.parameters[name] ?? null,
         value,
+      });
+    },
+  });
+
+  // 2b. doc.apply_design_form
+  registry.register({
+    id: 'doc.apply_design_form',
+    category: 'document',
+    description: 'Validate and batch-apply values to an embedded declarative JSON design form (parameters, configurations, or plugin feature fields).',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        formId: { type: 'string', minLength: 1, description: 'Embedded design form ID in `doc.designForms`.' },
+        values: { type: 'object', description: 'Field values map keyed by design form field ID.' },
+        feature: { type: ['integer', 'string'], description: 'Optional target feature index or stable ID for plugin-feature forms.' },
+        validateTopology: { type: 'boolean', description: 'Validate TopoKey selection fields against evaluated topology (default true).' },
+      },
+      required: ['formId', 'values'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const formId = (params.formId as string).trim();
+      const values = params.values as Readonly<Record<string, unknown>>;
+      const feature = typeof params.feature === 'number' || typeof params.feature === 'string'
+        ? params.feature
+        : undefined;
+      const applied = applyDesignForm(ctx.doc, formId, values, {
+        ...(feature !== undefined ? { feature } : {}),
+        ...(typeof params.validateTopology === 'boolean' ? { validateTopology: params.validateTopology } : {}),
+      });
+      if (!applied.ok) {
+        return {
+          ok: false,
+          commandId: 'doc.apply_design_form',
+          doc: ctx.doc,
+          refusal: {
+            code: applied.code,
+            message: applied.message,
+            details: { formId, issues: applied.issues },
+          },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      return finalizeDocMutation('doc.apply_design_form', ctx.doc, applied.doc, {
+        formId: applied.formId,
+        appliedFields: applied.appliedFields,
+        changedParameters: applied.changedParameters,
+        ...(applied.activeConfigurationId ? { activeConfigurationId: applied.activeConfigurationId } : {}),
+        ...(applied.updatedFeatureId ? { updatedFeatureId: applied.updatedFeatureId } : {}),
       });
     },
   });

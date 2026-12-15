@@ -5,7 +5,7 @@
 
 Single-source-of-truth command catalog generated directly from `CadCommandRegistry` (`packages/barocss-cad-model/src/commands/commandRegistry.ts`).
 
-- **Registered Commands**: `20`
+- **Registered Commands**: `21`
 - **Parameter Validation**: Strict JSON Schema (`additionalProperties: false`) with Levenshtein typo suggestions (e.g., `operaton` → `operation`, `raduis` → `radius`).
 - **Script Runner**: `runCommandScript({ schemaVersion: 1, commands: [...] })` / `barocss-cad run-script <script.json>` / MCP `run_command_script`.
 - **Timeline Reverse Export**: `exportDocumentToCommandScript(doc)` / `barocss-cad export-command-script <file.bcad>` / MCP `export_command_script`.
@@ -18,8 +18,9 @@ Single-source-of-truth command catalog generated directly from `CadCommandRegist
 | `carve` | `carve` | `doc` | Carve 2–3 directional silhouette sketches into one watertight B-Rep solid. |
 | `chamfer` | `modify` | `doc` | Apply an edge chamfer to one or more solid edges. |
 | `delete_face_heal` | `direct` | `doc` | Remove solid faces and analytically heal surrounding faces via deleteFacesAndHeal. |
+| `doc.apply_design_form` | `document` | `doc` | Validate and batch-apply values to an embedded declarative JSON design form (parameters, configurations, or plugin feature fields). |
 | `doc.new` | `document` | `doc` | Create or reset an empty parametric CAD document. |
-| `doc.set_parameter` | `document` | `doc` | Create or update a named numeric parameter in the active document. |
+| `doc.set_parameter` | `document` | `doc` | Create or update a named numeric parameter, or evaluate an inline parameter definition (`name = expr`). |
 | `export.step` | `export` | `io` | Export the active document solid(s) to deterministic ISO 10303-21 STEP. |
 | `export.stl` | `export` | `io` | Export the active solid body to STL mesh bytes. |
 | `extrude` | `solid` | `doc` | Extrude a closed 2D sketch into a solid body with optional termination boundaries and boolean operation. |
@@ -96,6 +97,19 @@ Remove solid faces and analytically heal surrounding faces via deleteFacesAndHea
 | `expandCoaxial` | `boolean` | No | — | Automatically expand cylindrical face selection to coaxial twins. |
 | `dryRun` | `boolean` | No | — | Preview receipt & diff without mutating document. |
 
+### `doc.apply_design_form`
+
+Validate and batch-apply values to an embedded declarative JSON design form (parameters, configurations, or plugin feature fields).
+
+- **Category**: `document` · **Side Effects**: `doc` · **Additional Properties**: `false`
+
+| Parameter | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `formId` | `string` | Yes | minLength: 1 | Embedded design form ID in `doc.designForms`. |
+| `values` | `object` | Yes | — | Field values map keyed by design form field ID. |
+| `feature` | `integer \| string` | No | — | Optional target feature index or stable ID for plugin-feature forms. |
+| `validateTopology` | `boolean` | No | — | Validate TopoKey selection fields against evaluated topology (default true). |
+
 ### `doc.new`
 
 Create or reset an empty parametric CAD document.
@@ -109,14 +123,17 @@ Create or reset an empty parametric CAD document.
 
 ### `doc.set_parameter`
 
-Create or update a named numeric parameter in the active document.
+Create or update a named numeric parameter, or evaluate an inline parameter definition (`name = expr`).
 
 - **Category**: `document` · **Side Effects**: `doc` · **Additional Properties**: `false`
 
 | Parameter | Type | Required | Constraints | Description |
 | --- | --- | --- | --- | --- |
-| `name` | `string` | Yes | minLength: 1 | Parameter identifier. |
-| `value` | `number` | Yes | — | Finite numeric parameter value. |
+| `name` | `string` | No | minLength: 1 | Parameter identifier (required unless `input` is provided). |
+| `value` | `number` | No | — | Finite numeric parameter value (required unless `input` is provided). |
+| `input` | `string` | No | minLength: 1 | Optional inline assignment expression (e.g. "wall = 2.5 mm" or "inner_w = width - wall * 2"). |
+| `ownedParameterName` | `string` | No | — | Optional owned parameter name to rename in place when using `input` (e.g. "d7"). |
+| `allowExistingUserParam` | `boolean` | No | — | Whether `input` may overwrite an existing unrelated user parameter (default false). |
 
 ### `export.step`
 

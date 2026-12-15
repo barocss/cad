@@ -36,6 +36,7 @@ import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentNamedSelections } from './namedSelections';
+import { checkDocumentDesignForms } from './designFormsValidate';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentSimulation } from './simulationStudy';
 import { parsePcbFitBinding } from '../doc/pcbStepManifest';
@@ -87,6 +88,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (inspectionProblem) return { error: inspectionProblem };
   const namedSelectionProblem = firstProblem(checkDocumentNamedSelections(o));
   if (namedSelectionProblem) return { error: namedSelectionProblem };
+  const designFormsProblem = firstProblem(checkDocumentDesignForms(o));
+  if (designFormsProblem) return { error: designFormsProblem };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
   const simulationProblem = firstProblem(checkDocumentSimulation(o));
