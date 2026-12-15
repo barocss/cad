@@ -242,6 +242,37 @@ test('analyzeThermalForDoc & MCP analyze_fea / analyze_thermal expose structured
   );
   dispatcher.dispose();
 
+  // #4143: Small precision part (5x2x2 mm, voxelSizeMM 0.3 -> 0.21 mm) must use strictly sub-voxel plane
+  // selection tolerance in BOTH analyzeFeaForDoc (Level 0) and runFeaMeshConvergenceSweep (Level 1).
+  let smallClipDoc = emptyDoc();
+  smallClipDoc = withNode(smallClipDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [5, 2],
+  });
+  smallClipDoc = withNode(smallClipDoc, {
+    kind: 'extrude',
+    sketch: 0,
+    height: 2,
+  });
+  const smallClipFea = analyzeFeaForDoc(smallClipDoc, {
+    material: 'aluminum-6061',
+    fixedFace: '-x',
+    loadFace: '+x',
+    loadForceN: [40, 0, 0],
+    voxelSizeMM: 0.3,
+    targetSafetyFactor: 1.5,
+    checkConvergence: true,
+    convergenceThresholdPct: 5,
+    refinementFactor: 0.7,
+    levels: 2,
+  });
+  assert.equal(smallClipFea.meshConverged, true, `expected 5x2x2 mm clip to converge across 0.3 -> 0.21 mm: ${JSON.stringify(smallClipFea.meshConvergence)}`);
+  assert.equal(smallClipFea.safetyStatus, 'pass');
+  assert.equal(smallClipFea.passed, true);
+  assert.ok((smallClipFea.meshConvergence?.maxDisplacementDeltaPct ?? 100) < 2);
+
   // Packaged fea-cae domain skill documents mesh convergence workflow
   const skillPath = resolve(import.meta.dirname, '..', 'skills', 'barocss-cad', 'domains', 'fea-cae.md');
   const skillMd = readFileSync(skillPath, 'utf8');

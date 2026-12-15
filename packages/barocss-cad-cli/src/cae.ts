@@ -287,15 +287,25 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
 
   const voxelized = voxelizeBrepToHexFeaMesh(brep, voxelSizeMM);
   const mesh = voxelized.mesh;
-  const tolMM = Math.max(voxelSizeMM * 0.65, 0.25);
 
   const fixedSpec = AXIS_FACE_SPEC[fixedFace];
   const loadSpec = AXIS_FACE_SPEC[loadFace];
+  const planeTolForNormal = (normal: readonly [number, number, number]): number => {
+    const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+    const normalSpacing = nLen > 1e-12
+      ? Math.hypot(
+          (normal[0] / nLen) * voxelized.voxelSizeMM[0],
+          (normal[1] / nLen) * voxelized.voxelSizeMM[1],
+          (normal[2] / nLen) * voxelized.voxelSizeMM[2],
+        )
+      : Math.min(voxelized.voxelSizeMM[0], voxelized.voxelSizeMM[1], voxelized.voxelSizeMM[2]);
+    return Math.max(1e-6, Math.min(voxelSizeMM, normalSpacing) * 0.45);
+  };
   const fixedNodes = selectFeaNodesOnPlane(
     mesh,
     planeOriginForBounds(voxelized.boundsMM[0], voxelized.boundsMM[1], fixedFace),
     fixedSpec.normal,
-    tolMM,
+    planeTolForNormal(fixedSpec.normal),
   );
   if (fixedNodes.length === 0) {
     throw new CliRefusalError({
@@ -307,7 +317,7 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     mesh,
     planeOriginForBounds(voxelized.boundsMM[0], voxelized.boundsMM[1], loadFace),
     loadSpec.normal,
-    tolMM,
+    planeTolForNormal(loadSpec.normal),
   );
   const hasNonZeroForce = forceVec[0] !== 0 || forceVec[1] !== 0 || forceVec[2] !== 0;
   const hasGravity = gravityVec !== undefined && (gravityVec[0] !== 0 || gravityVec[1] !== 0 || gravityVec[2] !== 0);

@@ -8,6 +8,8 @@ import {
   computeRichardsonExtrapolation,
   runFeaMeshConvergenceSweep,
   runThermalMeshConvergenceSweep,
+  selectFeaNodesOnPlane,
+  voxelizeBrepToHexFeaMesh,
 } from '../src/index.ts';
 
 test('computeRelativeDeltaPct & computeRichardsonExtrapolation recover exact order-p continuum limit and refuse non-monotone data', () => {
@@ -232,4 +234,218 @@ test('Thermal mesh convergence sweep supports 2-level, 3-level Richardson extrap
   assert.equal(baselineDrifted.status, 'unconverged');
   assert.equal(baselineDrifted.recommendedVoxelSizeMM, 2.67);
   assert.ok(baselineDrifted.warnings.length >= 1);
+});
+
+test('#4143 sub-voxel plane tolerance keeps single boundary node layer on small precision parts (voxelSizeMM <= 0.25 mm)', () => {
+  // 5 x 2 x 2 mm precision clip/bar under pure axial tension F = 40 N (A = 4 mm^2 -> exact sigma = 10 MPa).
+  // Refining 0.3 mm -> 0.21 mm crosses the old 0.25 mm fixed tolerance floor, which used to select 2 node layers at 0.21 mm!
+  const clipSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [5, 2] },
+      { id: 'clip', kind: 'extrude', sketch: 'sk', height: 2 },
+    ],
+  });
+  const clipBrep = outputOf(clipSnap, 'clip').brep;
+  assert.ok(clipBrep, 'expected evaluated 5x2x2 mm precision bar B-Rep');
+
+  // Direct sub-voxel check at 0.21 mm: single boundary plane has (ny+1)*(nz+1) nodes strictly at x === minX,
+  // whereas the old 0.25 mm floor would select 2 layers (2 * (ny+1)*(nz+1) nodes).
+  const voxFine = voxelizeBrepToHexFeaMesh(clipBrep, 0.21);
+  const expectedLayerNodes = (voxFine.gridDivisions[1] + 1) * (voxFine.gridDivisions[2] + 1);
+  const subVoxelTol = Math.min(0.21, voxFine.voxelSizeMM[0]) * 0.45;
+  const singleLayerNodes = selectFeaNodesOnPlane(voxFine.mesh, [voxFine.boundsMM[0][0], 1, 1], [-1, 0, 0], subVoxelTol);
+  const leakyOldFloorNodes = selectFeaNodesOnPlane(voxFine.mesh, [voxFine.boundsMM[0][0], 1, 1], [-1, 0, 0], 0.25);
+  assert.equal(singleLayerNodes.length, expectedLayerNodes, 'sub-voxel tolerance must select strictly 1 outer boundary node layer');
+  assert.ok(leakyOldFloorNodes.length >= expectedLayerNodes * 2, 'sanity: old 0.25 mm floor selected >= 2 node layers at 0.21 mm');
+
+  const sweep = runFeaMeshConvergenceSweep({
+    brep: clipBrep,
+    material: 'aluminum-6061',
+    baselineVoxelSizeMM: 0.3,
+    fixedFaceNormal: [-1, 0, 0],
+    fixedPlaneOriginOf: (b) => [b[0][0], 0.5 * (b[0][1] + b[1][1]), 0.5 * (b[0][2] + b[1][2])],
+    loadFaceNormal: [1, 0, 0],
+    loadPlaneOriginOf: (b) => [b[1][0], 0.5 * (b[0][1] + b[1][1]), 0.5 * (b[0][2] + b[1][2])],
+    loadForceN: [40, 0, 0],
+    convergenceThresholdPct: 5,
+    refinementFactor: 0.7,
+    levels: 2,
+  });
+
+  assert.equal(sweep.levels.length, 2);
+  assert.equal(sweep.levels[0].voxelSizeMM, 0.3);
+  assert.equal(sweep.levels[1].voxelSizeMM, 0.21);
+  assert.equal(sweep.meshConverged, true, `expected 5x2x2 mm axial bar to converge cleanly across 0.3 -> 0.21 mm, got: ${JSON.stringify(sweep)}`);
+  assert.equal(sweep.status, 'converged');
+  assert.ok(sweep.maxDisplacementDeltaPct < 2, `displacement jump must stay < 2% (no 2-layer span shortening), got ${sweep.maxDisplacementDeltaPct}%`);
+  assert.ok(sweep.maxVonMisesDeltaPct < 5, `von Mises jump must stay < 5% (no interior load bleed), got ${sweep.maxVonMisesDeltaPct}%`);
+});
+
+test('#4142 fail-closed RangeError guards reject non-finite/out-of-range options across all 4 convergence entrypoints', () => {
+  const unconvergedFeaLevels = [
+    {
+      level: 0, voxelSizeMM: 5, elementCount: 10, nodeCount: 24, dofCount: 72,
+      converged: true, iterations: 10, relativeResidual: 1e-8,
+      maxVonMisesMPa: 50, minSafetyFactor: 5.5, maxDisplacementMM: 0.1, strainEnergyNMM: 1,
+    },
+    {
+      level: 1, voxelSizeMM: 3.5, elementCount: 30, nodeCount: 64, dofCount: 192,
+      converged: true, iterations: 20, relativeResidual: 1e-8,
+      maxVonMisesMPa: 110, minSafetyFactor: 2.5, maxDisplacementMM: 0.22, strainEnergyNMM: 2.2,
+    },
+  ];
+  const unconvergedThermalLevels = [
+    {
+      level: 0, resolution: [4, 4, 4], cellCount: 64, converged: true, iterations: 20, maxResidualC: 1e-6,
+      minTempC: 25, maxTempC: 60, meanTempC: 42, deltaTempC: 35, maxHeatFluxWPerM2: 5000,
+    },
+    {
+      level: 1, resolution: [6, 6, 6], cellCount: 216, converged: true, iterations: 40, maxResidualC: 1e-6,
+      minTempC: 25, maxTempC: 120, meanTempC: 72, deltaTempC: 95, maxHeatFluxWPerM2: 8000,
+    },
+  ];
+
+  // 1. buildFeaMeshConvergenceReport
+  for (const badThreshold of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, 0, -5, 100.1]) {
+    assert.throws(
+      () => buildFeaMeshConvergenceReport(unconvergedFeaLevels, { thresholdPct: badThreshold }),
+      RangeError,
+      `buildFeaMeshConvergenceReport must reject thresholdPct=${badThreshold}`,
+    );
+  }
+  for (const badFactor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -0.7, 0.34, 0.96, 1.0]) {
+    assert.throws(
+      () => buildFeaMeshConvergenceReport(unconvergedFeaLevels, { refinementFactor: badFactor }),
+      RangeError,
+      `buildFeaMeshConvergenceReport must reject refinementFactor=${badFactor}`,
+    );
+  }
+  for (const badVoxel of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+    assert.throws(
+      () => buildFeaMeshConvergenceReport([
+        { ...unconvergedFeaLevels[0], voxelSizeMM: badVoxel },
+        unconvergedFeaLevels[1],
+      ]),
+      RangeError,
+      `buildFeaMeshConvergenceReport must reject level voxelSizeMM=${badVoxel}`,
+    );
+  }
+
+  // 2. buildThermalMeshConvergenceReport
+  for (const badThreshold of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, 0, -1, 101]) {
+    assert.throws(
+      () => buildThermalMeshConvergenceReport(unconvergedThermalLevels, { thresholdPct: badThreshold }),
+      RangeError,
+      `buildThermalMeshConvergenceReport must reject thresholdPct=${badThreshold}`,
+    );
+  }
+  for (const badFactor of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, 1.0, 1.09, 3.01, -1.5]) {
+    assert.throws(
+      () => buildThermalMeshConvergenceReport(unconvergedThermalLevels, { refinementFactor: badFactor }),
+      RangeError,
+      `buildThermalMeshConvergenceReport must reject refinementFactor=${badFactor}`,
+    );
+  }
+  for (const badRes of [[Number.NaN, 8, 8], [1, 8, 8], [33, 8, 8], [4.5, 8, 8]]) {
+    assert.throws(
+      () => buildThermalMeshConvergenceReport([
+        { ...unconvergedThermalLevels[0], resolution: badRes },
+        unconvergedThermalLevels[1],
+      ]),
+      RangeError,
+      `buildThermalMeshConvergenceReport must reject level resolution=${JSON.stringify(badRes)}`,
+    );
+  }
+
+  // 3. runFeaMeshConvergenceSweep (even when baselineSolve is supplied, invalid baselineVoxelSizeMM must throw immediately)
+  const boxSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 4] },
+      { id: 'box', kind: 'extrude', sketch: 'sk', height: 4 },
+    ],
+  });
+  const boxBrep = outputOf(boxSnap, 'box').brep;
+  const dummyBaselineSolve = {
+    elementCount: 10,
+    nodeCount: 24,
+    solved: {
+      dofCount: 72, converged: true, iterations: 5, relativeResidual: 1e-8,
+      maxVonMisesMPa: 10, minSafetyFactor: 20, maxDisplacementMM: 0.01, strainEnergyNMM: 0.1,
+    },
+  };
+  for (const badBaseVoxel of [-1, 0, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => runFeaMeshConvergenceSweep({
+        brep: boxBrep,
+        material: 'aluminum-6061',
+        baselineVoxelSizeMM: badBaseVoxel,
+        fixedFaceNormal: [-1, 0, 0],
+        fixedPlaneOriginOf: (b) => b[0],
+        loadFaceNormal: [1, 0, 0],
+        loadPlaneOriginOf: (b) => b[1],
+        loadForceN: [10, 0, 0],
+        baselineSolve: dummyBaselineSolve,
+      }),
+      RangeError,
+      `runFeaMeshConvergenceSweep must reject baselineVoxelSizeMM=${badBaseVoxel}`,
+    );
+  }
+  assert.throws(
+    () => runFeaMeshConvergenceSweep({
+      brep: boxBrep,
+      material: 'aluminum-6061',
+      baselineVoxelSizeMM: 2,
+      fixedFaceNormal: [-1, 0, 0],
+      fixedPlaneOriginOf: (b) => b[0],
+      loadFaceNormal: [1, 0, 0],
+      loadPlaneOriginOf: (b) => b[1],
+      loadForceN: [10, 0, 0],
+      levels: Number.NaN,
+    }),
+    RangeError,
+  );
+
+  // 4. runThermalMeshConvergenceSweep
+  const thermalBounds = [[0, 0, 0], [20, 10, 10]];
+  const thermalBoundsBC = { minX: { kind: 'fixed-temp', tempC: 25 }, maxX: { kind: 'heat-flux', fluxWPerM2: 1000 } };
+  for (const badRes of [[Number.NaN, 8, 8], [8, Number.POSITIVE_INFINITY, 8], [1, 8, 8], [33, 8, 8], [4.5, 8, 8], [8, 8]]) {
+    assert.throws(
+      () => runThermalMeshConvergenceSweep({
+        boundsMM: thermalBounds,
+        material: 'aluminum-6061',
+        baselineResolution: badRes,
+        boundaries: thermalBoundsBC,
+      }),
+      RangeError,
+      `runThermalMeshConvergenceSweep must reject baselineResolution=${JSON.stringify(badRes)}`,
+    );
+  }
+  assert.throws(
+    () => runThermalMeshConvergenceSweep({
+      boundsMM: thermalBounds,
+      material: 'aluminum-6061',
+      baselineResolution: [4, 4, 4],
+      boundaries: thermalBoundsBC,
+      convergenceThresholdPct: Number.POSITIVE_INFINITY,
+    }),
+    RangeError,
+  );
+  assert.throws(
+    () => runThermalMeshConvergenceSweep({
+      boundsMM: thermalBounds,
+      material: 'aluminum-6061',
+      baselineResolution: [4, 4, 4],
+      boundaries: thermalBoundsBC,
+      levels: Number.POSITIVE_INFINITY,
+    }),
+    RangeError,
+  );
 });
