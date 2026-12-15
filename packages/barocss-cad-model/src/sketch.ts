@@ -24,6 +24,13 @@ export * from './sketch/settle';
 export * from './sketch/osnap';
 export * from './sketch/trim';
 export * from './sketch/dxfRead';
+export {
+  importSvgToSketchNode,
+  importSvgToDoc,
+  type SvgSketchNodeOptions,
+  type SvgSketchNodeImportResult,
+  type SvgDocImportResult,
+} from './sketch/svgImport';
 export * from './sketch/equationCurve';
 export * from './sketch/explodeText';
 export * from './sketch/traceImage';
