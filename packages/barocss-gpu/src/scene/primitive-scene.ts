@@ -10,11 +10,43 @@ import type {UniformCurvePreview,SelectedUniformCurvePreview} from '../mesh/unif
 import {GPUError} from '../core/gpu-error.js';
 import {validateMeshOptions} from '../mesh/mesh-packet.js';
 import type {PreviewPacket,MeshOptions} from '../mesh/mesh-packet.js';
-import type {RGB,Vec3} from './scene.js';
+import type {RGB,Vec3} from '../core/geometry-types.js';
 import {prepareSceneMesh,prepareSceneTransform,sceneRotation,displayBounds} from '../mesh/mesh-scene-transform.js';
 import type {MeshSceneTransform,MeshSceneBounds} from '../mesh/mesh-scene-transform.js';
-import {validateMeshMaterialBinding} from '../material/mesh-material.js';
-import type {MeshMaterialBinding} from '../material/mesh-material.js';
+
+/** Plain-data surface material override (linear or sRGB 0..1 RGB, optional PBR scalars). */
+export interface SurfaceMaterialBinding {
+  readonly color: RGB;
+  readonly metallic?: number;
+  readonly roughness?: number;
+  readonly opacity?: number;
+}
+
+/** Validates and copies a plain-data surface material override. */
+export function validateSurfaceMaterialBinding(input: unknown): SurfaceMaterialBinding {
+  const data = record(input, ['color', 'metallic', 'roughness', 'opacity'], ['color']);
+  const c = data.color;
+  check(
+    Array.isArray(c) && Object.getPrototypeOf(c) === Array.prototype && c.length === 3 && Reflect.ownKeys(c).length === 4,
+    'Surface material color must be a dense [r, g, b] triple',
+  );
+  const rgb = [0, 1, 2].map(i => {
+    const d = Object.getOwnPropertyDescriptor(c, String(i));
+    check(d && 'value' in d && d.enumerable && typeof d.value === 'number' && Number.isFinite(d.value) && d.value >= 0 && d.value <= 1,
+      'Surface material color channel must be finite in [0, 1]');
+    return d.value as number;
+  }) as [number, number, number];
+  Object.freeze(rgb);
+  const out: { color: RGB; metallic?: number; roughness?: number; opacity?: number } = { color: rgb };
+  for (const key of ['metallic', 'roughness', 'opacity'] as const) {
+    if (Object.hasOwn(data, key) && data[key] !== undefined) {
+      const v = data[key];
+      check(typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1, `Surface material ${key} must be finite in [0, 1]`);
+      out[key] = v;
+    }
+  }
+  return Object.freeze(out);
+}
 
 /** Scene options: the mesh options without the per-entry colour. */
 export type MeshSceneOptions=Omit<MeshOptions,'color'>;
@@ -35,7 +67,7 @@ export interface PrimitiveSceneRef {modelId:string;geometryId:string}
 export type PrimitiveSceneEntryV2=PrimitiveSceneEntryV1&{ref:PrimitiveSceneRef};
 export interface PrimitiveSceneInputV2 {version:2;entries:PrimitiveSceneEntryV2[]}
 /** Copied derived appearance bound to one accepted qualified Surface. */
-export interface PrimitiveSceneMaterial {ref:PrimitiveSceneRef;binding:MeshMaterialBinding}
+export interface PrimitiveSceneMaterial {ref:PrimitiveSceneRef;binding:SurfaceMaterialBinding}
 /** Explicit complete appearance/frame replacement; no implicit binding carry. */
 export interface PrimitiveSceneFrameV0 {version:0;scene:PrimitiveSceneInputV2;options:PrimitiveSceneOptions;particles:ParticleLayerV0|null;materials:PrimitiveSceneMaterial[]}
 /** Additive complete native and derived frame. Version0 replacement explicitly clears cloth. */
@@ -43,7 +75,7 @@ export interface PrimitiveSceneFrameV1 {version:1;scene:PrimitiveSceneInputV2;op
 type AdaptiveNativeCurveSample=AdaptiveCurveSamplingResult|WideAdaptiveCurveSamplingResult;
 type NativeCurveSample=AdaptiveNativeCurveSample|UniformCurvePreview|SelectedUniformCurvePreview;
 interface Primitive {
- entry:PrimitiveSceneEntry|PrimitiveSceneEntryV1|PrimitiveSceneEntryV2;positions:Float32Array;normals?:Float32Array;indices?:Uint16Array;bounds:MeshSceneBounds;material?:MeshMaterialBinding;
+ entry:PrimitiveSceneEntry|PrimitiveSceneEntryV1|PrimitiveSceneEntryV2;positions:Float32Array;normals?:Float32Array;indices?:Uint16Array;bounds:MeshSceneBounds;material?:SurfaceMaterialBinding;
 }
 function check(v:unknown,message:string):asserts v {if(!v)throw new GPUError(message);}
 function record(input:unknown,allowed:string[],required=allowed):Record<string,unknown>{
@@ -172,7 +204,7 @@ export function prepareCompletePrimitiveFrameData(input:unknown,allowEmpty=false
     const key=JSON.stringify([ref.modelId,ref.geometryId]);check(!seen.has(key),'Duplicate complete-frame material ref');seen.add(key);
     const primitive=prepared.primitives.find(p=>{const r=(p.entry as PrimitiveSceneEntryV2).ref;return r.modelId===ref.modelId&&r.geometryId===ref.geometryId;});
     check(primitive&&primitive.entry.kind==='surface','Material must reference a candidate-scene Surface');
-    primitive.material=validateMeshMaterialBinding(item.binding);
+    primitive.material=validateSurfaceMaterialBinding(item.binding);
     materials.push({ref:{modelId:ref.modelId,geometryId:ref.geometryId},binding:primitive.material});
    }
    return{prepared,materials,particles:frame.particles};

@@ -2,7 +2,6 @@ import { createViewer } from '@barocss/viewer';
 import { loadBaroCadModelSet } from '@barocss/cad-interop/native';
 import { createPhysicsWorld } from '@barocss/physics';
 import { copyPhysicsModelPreset } from '../physics-model-data-2276/model-data.mjs';
-import { compileMeshMaterial } from '@barocss/gpu';
 
 const check = (condition, message) => { if (!condition) throw new Error(message); };
 const hash = bytes => bytes.reduce((value, byte) => Math.imul(value ^ byte, 16777619) >>> 0, 2166136261);
@@ -176,9 +175,7 @@ async function runProof() {
     viewer.resize(480, 360); viewer.resize(640, 480); viewer.setView(front);
     check(same(viewer.getState().clothFrame, frames[60]) && same(nativeSnapshot(), source),
       'Camera/pose/resize/selection changed cloth or original native authority');
-    const compiledMaterial = compileMeshMaterial('@shader #cloth_native_only { @fragment { color:#336699; } }');
-    check(compiledMaterial.ok, 'Native opaque material failed to compile');
-    viewer.setSurfaceMaterial({ modelId: ref.modelId, surfaceId: ref.surfaceId }, { material: compiledMaterial.material, uniforms: {} });
+    viewer.setSurfaceMaterial({ modelId: ref.modelId, surfaceId: ref.surfaceId }, { color: [0.2, 0.4, 0.6] });
     const fluidInput = copyPhysicsModelPreset('fluid-basin-visual-v1');
     fluidInput.model.revision = 'waterRev980';
     fluidWorld ??= createPhysicsWorld(fluidInput.model, fluidInput.options);

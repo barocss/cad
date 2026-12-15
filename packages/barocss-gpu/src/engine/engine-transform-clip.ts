@@ -2,7 +2,7 @@ import { BarocssError } from '../core/barocss-error.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareEngineScene } from './engine-scene.js';
 import type { EngineSceneV0, PreparedEngineScene } from './engine-scene.js';
-import type { Vec3 } from '../scene/scene-types.js';
+import type { Vec3 } from '../core/geometry-types.js';
 type Quat = [number, number, number, number];
 
 export const EngineTransformClipDiagnosticCode = Object.freeze({

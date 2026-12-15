@@ -5,7 +5,7 @@ import {freezeGpuData,ownRecord} from '../mesh/gpu-data.js';
 import {snapshotNativeMesh,nativeMeshBufferOptions,nativeBufferBounds} from '../mesh/native-mesh-buffers.js';
 import type {NativeBufferBounds} from '../mesh/native-mesh-buffers.js';
 import {convertMeshCoordinate,validateMeshGeometry} from '../mesh/mesh-packet.js';
-import type {Vec3} from '../scene/scene.js';
+import type {Vec3} from '../core/geometry-types.js';
 
 export type AxisBoxBooleanBufferDiagnosticCode='INPUT'|'BUDGET'|'NATIVE'|'BINDING'|'CONVERSION';
 export class AxisBoxBooleanBufferError extends BarocssError {

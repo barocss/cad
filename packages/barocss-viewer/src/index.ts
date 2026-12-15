@@ -26,11 +26,11 @@ import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptions
 import { loadBaroCadModelSet, prepareBaroCadModelSetPrimitiveNativeRefsV2 } from '@barocss/cad-interop/native';
 import type { BaroCadModelSetLoadOptions, BaroCadModelSetManifest,
   BaroCadModelSetResult } from '@barocss/cad-interop/native';
-import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateMeshMaterialBinding, prepareClothLayer,
-  validateUniformCurvePreview, validateSelectedUniformCurvePreview, prepareMixedDepthFrame, resolveMixedDepthFrame,
+import { prepareMesh, validateMeshCamera, validatePreviewPacket, validateSurfaceMaterialBinding, prepareClothLayer,
+  validateUniformCurvePreview, validateSelectedUniformCurvePreview,
   prepareQualifiedFaceScene, resolveQualifiedFaceScene, prepareBooleanShellBuffers } from '@barocss/gpu';
 import type { MeshCamera, MeshLighting,
-  PrimitiveSceneEntryV2, MeshMaterialBinding, ParticleLayerV0, ClothLayerV0,
+  PrimitiveSceneEntryV2, SurfaceMaterialBinding, ParticleLayerV0, ClothLayerV0,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0, BooleanShellSceneInputV0 } from '@barocss/gpu';
 import type { SurfaceAnalysisOptions } from '@barocss/gpu/viewer';
 export type {
@@ -65,9 +65,6 @@ export type { ViewerShellEntry, ViewerShellLoadOptions, ViewerShellState } from 
 import { pickViewerShell } from './shell-pick.js';
 import type { ViewerShellPick } from './shell-pick.js';
 export type { ViewerShellPick } from './shell-pick.js';
-import { prepareViewerMixedDepth } from './mixed-depth.js';
-import type { ViewerMixedDepthInputV0, ViewerMixedDepthState } from './mixed-depth.js';
-export type { ViewerMixedDepthInputV0, ViewerMixedDepthState } from './mixed-depth.js';
 import { prepareViewerQualifiedFaces } from './qualified-faces.js';
 import { qualifiedFaceAssetDisplayBounds, qualifiedFaceDisplayBounds } from './qualified-face-fit.js';
 import type { ViewerQualifiedFaceFitInput } from './qualified-face-fit.js';
@@ -130,7 +127,7 @@ import {
   check, sameRef, sameGeometryRef, geometryKey,
   subtract,
   displayVertex, surfacePose, curvePose, viewerCurveId,
-  isGpuCurveSample, isWideGpuCurveSample, cameraForBounds, fittedCamera, sphereItem,
+  isGpuCurveSample, isWideGpuCurveSample, cameraForBounds, fittedCamera,
 } from './viewer-math.js';
 import {
   PALETTE, SELECTED_COLOR, INITIAL_CAMERA, ID, MODEL_ID,
@@ -222,15 +219,14 @@ import { prepareViewerMeasuredReviewCandidate, prepareViewerReviewCandidate } fr
 
 /** One canvas and one BaroCSS GPU scene backend. The caller retains canvas ownership. */
 export class Viewer {
-  /** What is drawn: nothing yet, a scene of surfaces and curves (qualified: with materials and layers), a Shell, mixed depth or qualified Faces. */
-  private drawn: 'none' | 'mesh' | 'qualified' | 'shell' | 'mixed' | 'faces' | 'display' = 'none';
+  /** What is drawn: nothing yet, a scene of surfaces and curves (qualified: with materials and layers), a Shell or qualified Faces. */
+  private drawn: 'none' | 'mesh' | 'qualified' | 'shell' | 'faces' | 'display' = 'none';
   private displayMeshes: ViewerDisplayMeshStateV0 | null = null;
   private packets: ViewerPacket[] = [];
   private curves: ViewerCurveEntry[] = [];
   private native: BaroCadNativeResult | null = null;
   private uniformCurve: UniformCurvePreview | null = null;
   private selectedUniformCurve: SelectedUniformCurvePreview | null = null;
-  private mixedDepth: ViewerMixedDepthState | null = null;
   private qualifiedFaceScene: QualifiedFaceSceneV0 | null = null;
   private nativeReplacement = false;
   private appearanceDocument: CadDocumentResult | null = null;
@@ -276,7 +272,7 @@ export class Viewer {
     check(!this.qualifiedFaceScene, 'Unqualified native inspection is unavailable for independent qualified Face sources');
   }
   private primitiveScope(): void {
-    this.nativeScope(); check(!this.mixedDepth, 'This primitive operation is unavailable in mixed depth mode');
+    this.nativeScope();
   }
   private effectiveLighting(lighting: MeshLighting | null = this.acceptedLighting): MeshLighting | null {
     return lighting ?? this.options.lighting ?? null;
@@ -318,13 +314,6 @@ export class Viewer {
       return [{ kind: 'triangles', positions: b.positions, normals: b.normals, indices: b.indices, color: entry.color as Vec3 },
         ...(entry.edges ? [{ kind: 'lines' as const, positions: b.edgePositions, indices: b.edgeIndices, color: entry.edges.color as Vec3 }] : [])];
     }), camera, undefined, this.acceptedLighting, null);
-    this.displayMeshes = null;
-  }
-  /** Mixed depth: the native Surface and the authored Sphere (tessellated). */
-  private showMixed(frame: ReturnType<typeof prepareMixedDepthFrame>): void {
-    const { execution, mesh } = resolveMixedDepthFrame(frame), sphere = execution.scene.objects[0];
-    this.show([{ kind: 'triangles', positions: mesh.positions, normals: mesh.normals, indices: mesh.indices, color: frame.surface.color as Vec3 },
-      sphereItem(sphere.translate as Vec3, sphere.radius, sphere.color as Vec3)], frame.camera, undefined, null, null);
     this.displayMeshes = null;
   }
   /** Qualified Faces: one mesh each. */
@@ -463,7 +452,7 @@ export class Viewer {
       'Viewer requires 1..4 total display objects');
     const camera = fittedCamera(packets, curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
     this.present(packets, curves, camera, null, null, null, null, qualified, [], null, [], null, this.acceptedLighting, null);
-    this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null;
     this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.selected = null; this.selectedGeometry = null; this.native = native; this.modelSet = modelSet;
@@ -502,7 +491,7 @@ export class Viewer {
     this.packets = []; this.curves = []; this.native = null; this.modelSet = null;
     this.document = null; this.documentBodies = []; this.assembly = null; this.assemblyInstances = [];
     this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null;
-    this.mixedDepth = null; this.qualifiedFaceScene = null; this.nativeReplacement = false; this.appearanceDocument = null;
+    this.qualifiedFaceScene = null; this.nativeReplacement = false; this.appearanceDocument = null;
     this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = [];
     this.measurement = null; this.motion = null; this.geometryMotion = null; this.curveMeasurement = null;
     this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
@@ -524,24 +513,6 @@ export class Viewer {
     }
     this.displayMeshes = scene;
   }
-  loadMixedDepthScene(input: ViewerMixedDepthInputV0): void {
-    this.gpuLive();
-    const candidate = prepareViewerMixedDepth(input, this.options.mmToSceneUnit);
-    this.acceptedLighting = null;
-    this.showMixed(candidate.frame); this.drawn = 'mixed';
-    this.mixedDepth = candidate; this.camera = candidate.frame.camera; this.qualifiedFaceScene = null;
-    this.acceptedLighting = null;
-    this.packets = [{ modelId: candidate.frame.surface.ref.modelId, packet: candidate.frame.surface.packet }];
-    this.curves = []; this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
-    this.uniformCurve = null; this.selectedUniformCurve = null; this.nativeReplacement = false; this.appearanceDocument = null;
-    this.assembly = null; this.assemblyInstances = []; this.shell = null;
-    this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = [];
-    this.motion = null; this.geometryMotion = null; this.measurement = null; this.curveMeasurement = null;
-    this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
-    this.surfaceMaterials = []; this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
-    this.sectionPlane = null;
-    this.sceneRequest++;
-  }
   loadQualifiedFaceScene(input: ViewerQualifiedFaceInputV0): void {
     this.gpuLive();
     const candidate = prepareViewerQualifiedFaces(input, this.options.mmToSceneUnit, this.options.background);
@@ -551,7 +522,7 @@ export class Viewer {
     this.acceptedLighting = null;
     this.packets = []; this.curves = []; this.native = null; this.document = null; this.documentBodies = [];
     this.modelSet = null; this.assembly = null; this.assemblyInstances = []; this.shell = null;
-    this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.nativeReplacement = false; this.appearanceDocument = null;
+    this.uniformCurve = null; this.selectedUniformCurve = null; this.nativeReplacement = false; this.appearanceDocument = null;
     this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = []; this.motion = null; this.geometryMotion = null;
     this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.surfaceMaterials = []; this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
@@ -724,7 +695,7 @@ export class Viewer {
     this.packets = packets; this.curves = curves; this.camera = camera; this.native = native;
     this.document = document; this.documentBodies = documentBodies; this.hiddenGeometry = hidden;
     this.geometryMotion = geometryMotion; this.motion = null; this.selected = null; this.selectedGeometry = null;
-    this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null; this.modelSet = null; this.assembly = null; this.assemblyInstances = []; this.shell = null;
+    this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null; this.modelSet = null; this.assembly = null; this.assemblyInstances = []; this.shell = null;
     this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.surfaceMaterials = []; this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
     this.nativeReplacement = true;
@@ -777,7 +748,7 @@ export class Viewer {
     this.camera = candidate.prepared.display.camera; this.surfaceMaterials = candidate.surfaceMaterials;
     this.acceptedLighting = candidate.lighting; this.appearanceDocument = this.document;
     this.native = null; this.modelSet = null; this.assembly = null; this.assemblyInstances = []; this.shell = null;
-    this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null;
     this.motion = null; this.selected = null; this.selectedGeometry = null;
     this.measurement = null; this.curveMeasurement = null; this.surfaceCurveMeasurement = null; this.nativeMeasurement = null;
     this.fluidFrame = null; this.particleLayer = null; this.clothFrame = null; this.clothLayer = null;
@@ -799,7 +770,7 @@ export class Viewer {
     const curves: ViewerCurveEntry[] = [{ modelId, sampleVersion: 2, sample: uniformCurve }];
     const camera = fittedCamera([], curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
     this.present([], curves, camera, null, null, null, null, true, [], null, [], null, this.acceptedLighting, null);
-    this.packets = []; this.curves = curves; this.camera = camera; this.uniformCurve = uniformCurve; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.packets = []; this.curves = curves; this.camera = camera; this.uniformCurve = uniformCurve; this.selectedUniformCurve = null; this.qualifiedFaceScene = null;
     this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
@@ -828,7 +799,7 @@ export class Viewer {
     const curves: ViewerCurveEntry[] = [{ modelId, sampleVersion: 3, sample: selectedUniformCurve }];
     const camera = fittedCamera([], curves, this.options.mmToSceneUnit, this.canvas.width, this.canvas.height);
     this.present([], curves, camera, null, null, null, null, true, [], null, [], null, this.acceptedLighting, null);
-    this.packets = []; this.curves = curves; this.camera = camera; this.selectedUniformCurve = selectedUniformCurve; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.packets = []; this.curves = curves; this.camera = camera; this.selectedUniformCurve = selectedUniformCurve; this.qualifiedFaceScene = null;
     this.sectionPlane = null;
     this.uniformCurve = null; this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
@@ -846,7 +817,7 @@ export class Viewer {
     const bounds = candidate.boundsScene;
     const camera = bounds ? cameraForBounds(bounds.min, bounds.max, this.canvas.width, this.canvas.height) : this.camera;
     this.showShell(candidate.scene, camera); this.drawn = 'shell';
-    this.shell = candidate; this.camera = camera; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null; this.nativeReplacement = false; this.appearanceDocument = null;
+    this.shell = candidate; this.camera = camera; this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null; this.nativeReplacement = false; this.appearanceDocument = null;
     this.packets = []; this.curves = []; this.native = null; this.modelSet = null;
     this.document = null; this.documentBodies = []; this.assembly = null; this.assemblyInstances = [];
     this.selected = null; this.selectedGeometry = null; this.hiddenGeometry = [];
@@ -882,7 +853,7 @@ export class Viewer {
       this.canvas.width, this.canvas.height, null, candidate.geometryMotion);
     this.present(packets, curves, camera, null, null, null, candidate.geometryMotion,
       true, [], null, [], null, this.acceptedLighting, null);
-    this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.packets = packets; this.curves = curves; this.camera = camera; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null;
     this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.native = null; this.modelSet = null; this.document = null; this.documentBodies = [];
@@ -999,7 +970,7 @@ export class Viewer {
   clear(): void {
     this.gpuLive();
     this.present([], [], this.camera, null, null, null, null, false, [], null, [], null, this.acceptedLighting, null);
-    this.packets = []; this.curves = []; this.native = null; this.modelSet = null; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.mixedDepth = null; this.qualifiedFaceScene = null;
+    this.packets = []; this.curves = []; this.native = null; this.modelSet = null; this.shell = null; this.uniformCurve = null; this.selectedUniformCurve = null; this.qualifiedFaceScene = null;
     this.sectionPlane = null;
     this.nativeReplacement = false; this.appearanceDocument = null;
     this.document = null; this.documentBodies = [];
@@ -1016,7 +987,6 @@ export class Viewer {
   setClothFrame(input: ViewerClothFrameV0 | null): void {
     this.gpuLive();
     check(!this.qualifiedFaceScene, 'Qualified Faces do not support simulation layers');
-    check(!this.mixedDepth, 'Mixed depth does not support simulation layers');
     if (this.shell) {
       check(input === null, 'Native Shell mode does not support simulation layers'); return; }
    
@@ -1044,7 +1014,6 @@ export class Viewer {
   setFluidFrame(input: ViewerFluidFrameV0 | null): void {
     this.gpuLive();
     check(!this.qualifiedFaceScene, 'Qualified Faces do not support simulation layers');
-    check(!this.mixedDepth, 'Mixed depth does not support simulation layers');
     if (this.shell) {
       check(input === null, 'Native Shell mode does not support simulation layers'); return; }
    
@@ -1067,7 +1036,7 @@ export class Viewer {
     this.fluidFrame = prepared.frame;
     this.particleLayer = prepared.layer;
   }
-  setSurfaceMaterial(inputRef: ViewerRef, binding: MeshMaterialBinding | null): void {
+  setSurfaceMaterial(inputRef: ViewerRef, binding: SurfaceMaterialBinding | null): void {
     this.gpuLive(); this.primitiveScope();
    
     const ref = parseRef(inputRef);
@@ -1080,7 +1049,7 @@ export class Viewer {
     'Surface material requires a visible qualified native Surface in a scene of 1..4 objects');
     check(!sameRef(ref, this.selected), 'Clear Surface selection before binding material');
     check(this.drawn === 'qualified', 'Surface material requires a qualified GPU scene');
-    const accepted = binding === null ? null : validateMeshMaterialBinding(binding);
+    const accepted = binding === null ? null : validateSurfaceMaterialBinding(binding);
     const others = this.surfaceMaterials.filter(item => !sameRef(item.ref, ref));
     const materials = this.packets.flatMap(entry => {
       const surface = { modelId: entry.modelId, surfaceId: entry.packet.surfaceId };
@@ -1091,7 +1060,6 @@ export class Viewer {
     this.surfaceMaterials = materials;
   }
   private nativeModel(modelId: string): BaroCadNativeResult['model'] | null {
-    if (this.mixedDepth) return this.mixedDepth.native.model.name === modelId ? this.mixedDepth.native.model : null;
     if (this.selectedUniformCurve) return this.selectedUniformCurve.model.name === modelId
       ? this.selectedUniformCurve.model : null;
     if (this.uniformCurve) return this.uniformCurve.model.name === modelId ? this.uniformCurve.model : null;
@@ -1235,7 +1203,6 @@ export class Viewer {
       const bounds = qualifiedFaceDisplayBounds(this.qualifiedFaceScene);
       this.setView(cameraForBounds(bounds.min, bounds.max, this.canvas.width, this.canvas.height)); return;
     }
-    check(!this.mixedDepth, 'Combined Sphere/native fit is unavailable in mixed depth mode');
     if (this.shell) {
       const bounds = this.shell.boundsScene;
       check(bounds, 'Native Shell scene has no filled display geometry to fit');
@@ -1414,11 +1381,6 @@ export class Viewer {
       const scene = prepareQualifiedFaceScene({ ...this.qualifiedFaceScene, camera });
       this.showFaces(scene);
       this.qualifiedFaceScene = scene;
-    } else if (this.drawn === 'mixed') {
-      check(this.mixedDepth, 'Mixed depth authority is missing');
-      const frame = prepareMixedDepthFrame({ ...this.mixedDepth.frame, camera });
-      this.showMixed(frame);
-      this.mixedDepth = { native: this.mixedDepth.native, frame };
     } else if (this.drawn === 'shell') {
       check(this.shell, 'Shell authority is missing');
       this.showShell(this.shell.scene, camera);
@@ -1470,7 +1432,6 @@ export class Viewer {
   select(input: ViewerRef | null): void {
     this.gpuLive();
     check(!this.qualifiedFaceScene, 'Qualified Face selection is unavailable');
-    check(!this.mixedDepth, 'Mixed depth native selection is unavailable');
     if (this.shell) {
      
       check(input === null, 'Native Shell selection is unavailable'); return;
@@ -1491,7 +1452,6 @@ export class Viewer {
   selectGeometry(input: ViewerGeometryRef | null): void {
     this.gpuLive();
     check(!this.qualifiedFaceScene, 'Qualified Face selection is unavailable');
-    check(!this.mixedDepth, 'Mixed depth native selection is unavailable');
     if (this.shell) {
      
       check(input === null, 'Native Shell selection is unavailable'); return;
@@ -1521,10 +1481,9 @@ export class Viewer {
   getLightingCapabilities(): ViewerLightingCapabilities {
     this.gpuLive();
     const supported = (this.drawn === 'mesh' || this.drawn === 'qualified')
-      && this.packets.length > 0 && !this.shell && !this.mixedDepth && !this.qualifiedFaceScene;
+      && this.packets.length > 0 && !this.shell && !this.qualifiedFaceScene;
     const reason = supported ? null : this.shell
       ? 'Lighting controls are unavailable in this Viewer native Shell path'
-      : this.mixedDepth ? 'Lighting controls are unavailable in this Viewer mixed depth path'
       : this.qualifiedFaceScene ? 'Lighting controls are unavailable in this Viewer independent qualified Face path'
       : 'Lighting controls require a loaded Surface in this Viewer primitive scene path';
     return structuredClone({ supported, reason,
@@ -1558,7 +1517,7 @@ export class Viewer {
   setSectionPlane(input: ViewerSectionPlaneInputV0 | null): void {
     this.gpuLive();
     const supported = (this.drawn === 'mesh' || this.drawn === 'qualified' || this.drawn === 'display')
-      && !this.shell && !this.mixedDepth && !this.qualifiedFaceScene;
+      && !this.shell && !this.qualifiedFaceScene;
     check(supported, 'Section plane requires a loaded primitive or display mesh scene');
     const next = input === null ? null : parseSectionPlane(input, this.options.mmToSceneUnit);
     const clip = this.sectionClipScene(next);
@@ -1661,7 +1620,6 @@ export class Viewer {
       curveSampleVersion: this.curves.length ? this.curves[0].sampleVersion : null,
       uniformCurve: this.uniformCurve,
       selectedUniformCurve: this.selectedUniformCurve,
-      mixedDepth: this.mixedDepth,
       qualifiedFaceScene: this.qualifiedFaceScene,
       packets: this.packets,
       selected: this.selected, selectedGeometry: this.selectedGeometry,
@@ -1693,7 +1651,6 @@ export class Viewer {
       this.native = null;
       this.uniformCurve = null;
       this.selectedUniformCurve = null;
-      this.mixedDepth = null;
       this.qualifiedFaceScene = null;
       this.nativeReplacement = false;
       this.appearanceDocument = null;
@@ -1774,13 +1731,6 @@ export type { ViewerNativeDirectionalLightCode, ViewerNativeDirectionalLightOwne
   ViewerNativeDirectionalLightInput, ViewerNativeDirectionalLightAccepted,
   ViewerNativeDirectionalLightPick } from './native-directional-light-candidate.js';
 export type { ViewerNativeDirectionalLightWebGPU } from './native-directional-light-webgpu.js';
-
-// Native-document surfaces with UV01 materials.
-export { createNativeSurfaceUV01WebGPUViewer } from './native-surface-uv01-webgpu.js';
-export { ViewerNativeSurfaceUV01Error } from './native-surface-uv01-candidate.js';
-export type { ViewerNativeSurfaceUV01Code, ViewerNativeSurfaceUV01Owner, ViewerNativeSurfaceUV01Material,
-  ViewerNativeSurfaceUV01Input, ViewerNativeSurfaceUV01Accepted, ViewerNativeSurfaceUV01Pick } from './native-surface-uv01-candidate.js';
-export type { ViewerNativeSurfaceUV01WebGPU } from './native-surface-uv01-webgpu.js';
 
 /** Native-document authored point lights. */
 export { createNativePointLightWebGPUViewer } from './native-point-light-webgpu.js';

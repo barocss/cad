@@ -93,7 +93,6 @@ function assertFullyReleased(state, core) {
   assert.deepEqual(state.assemblyInstances, []);
   assert.equal(state.displayMeshes, null);
   assert.equal(state.qualifiedFaceScene, null);
-  assert.equal(state.mixedDepth, null);
   assert.equal(state.shell, null);
   assert.equal(state.uniformCurve, null);
   assert.equal(state.selectedUniformCurve, null);

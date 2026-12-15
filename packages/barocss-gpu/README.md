@@ -31,8 +31,8 @@ Dispose of the returned viewer when removing the canvas. Submit new meshes after
 | --- | --- |
 | `@barocss/gpu/viewer` | WebGPU canvas renderer, orbit camera, CAD display modes, picking, and GPU resource lifecycle. |
 | `@barocss/gpu/api` | Immutable scene composition and `show()`. |
-| `@barocss/gpu` | Core scene data, mesh/material contracts, compiler, GPU instancing batching (`prepareInstancedBatches`), and CPU BVH picking (`buildSceneBvh`, `raycastSceneBvh`). |
-| `@barocss/gpu/source` | Source API alias for the scene language. |
+| `@barocss/gpu` | Core mesh/scene contracts, technical shading WGSL, GPU instancing batching (`prepareInstancedBatches`), and CPU BVH picking (`buildSceneBvh`, `raycastSceneBvh`). |
+| `@barocss/gpu/source` | Root package export alias. |
 
 ### Experimental Layer
 

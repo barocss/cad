@@ -18,16 +18,10 @@ test('packed ESM and declarations work in an independent consumer without source
     await writeFile(path.join(scratch, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
     await writeFile(path.join(scratch, 'consumer.mjs'), `
 import assert from 'node:assert/strict';
-import { parseScene, compileScene, createViewer, showScene } from '@barocss/gpu';
-const source = '@scene consumer { version: 0; sphere #orb; } sphere { color: #ff0000; radius: 1; }';
-const scene = parseScene(source);
-const shader = compileScene(scene);
-assert.match(shader.vertex, /#version 300 es/);
-assert.match(shader.fragment, /#version 300 es/);
+import { createViewer, buildTechnicalShadingWGSL } from '@barocss/gpu';
 assert.equal(typeof createViewer, 'function');
-assert.equal(typeof showScene, 'function');
-assert.deepEqual(compileScene(parseScene(source)), shader);
-assert.throws(() => parseScene('@scene broken { version: 0; sphere #orb; } #orb { radius: -1; }'));
+const wgsl = buildTechnicalShadingWGSL({ mode: 'gooch' });
+assert.equal(typeof wgsl.wgsl, 'string');
 // (One copy of each class across the entries: a refusal from one is an instance of another's class.)
 const main = await import('@barocss/gpu'), viewerEntry = await import('@barocss/gpu/viewer'), apiEntry = await import('@barocss/gpu/api');
 assert.equal(viewerEntry.ViewerError, main.ViewerError);
@@ -39,23 +33,18 @@ console.log('Packed ESM consumer passed');
     const run = await exec(process.execPath, ['consumer.mjs'], { cwd: scratch, timeout: 30_000 });
     assert.match(run.stdout, /Packed ESM consumer passed/);
     await writeFile(path.join(scratch, 'consumer.ts'), `
-import { parseScene, compileScene, createViewer, showScene } from '@barocss/gpu';
-const scene = parseScene('@scene types { version: 0; }');
-const shader: { vertex: string; fragment: string } = compileScene(scene);
+import { createViewer } from '@barocss/gpu';
+import { scene, show } from '@barocss/gpu/api';
 declare const canvas: HTMLCanvasElement;
 const viewer = await createViewer(canvas, { background: '#102030' });
-const view = showScene(viewer, '@scene types { version: 0; }');
-const result = view.update('@scene updated { version: 0; }');
-if (!result.ok) { const diagnostics: unknown[] = result.diagnostics; void diagnostics; }
+show(viewer, scene());
 const shot: { width: number; height: number; data: Uint8Array } = await viewer.capture();
 const bytes: Uint8Array = shot.data;
 viewer.setSize(320, 240);
-// @ts-expect-error source is a string, not executable arbitrary input
-parseScene({ code: 'alert(1)' });
 // @ts-expect-error canvas is required
 createViewer('canvas');
-view.dispose(); viewer.dispose();
-void [shader, bytes];
+viewer.dispose();
+void bytes;
 `);
     await writeFile(path.join(scratch, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
       strict: true, noEmit: true, target: 'ES2022', module: 'NodeNext', moduleResolution: 'NodeNext',

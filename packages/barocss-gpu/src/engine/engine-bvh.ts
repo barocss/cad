@@ -2,7 +2,7 @@ import { BarocssError } from '../core/barocss-error.js';
 import { prepareEngineScene, EngineSceneError } from './engine-scene.js';
 import type { EngineSceneV0, PreparedEngineScene, PreparedEngineSceneDraw } from './engine-scene.js';
 import type { EngineRayHitV0, EngineRayV0 } from './engine-raycast.js';
-import type { Vec3 } from '../scene/scene-types.js';
+import type { Vec3 } from '../core/geometry-types.js';
 
 export const EngineBvhDiagnosticCode = Object.freeze({
   INPUT: 'INPUT',

@@ -3,7 +3,7 @@ import { ownRecord } from '../mesh/gpu-data.js';
 import { validateMeshCamera } from '../mesh/camera.js';
 import type { MeshCamera } from '../mesh/camera.js';
 import type { EngineRayV0 } from './engine-raycast.js';
-import type { Vec3 } from '../scene/scene-types.js';
+import type { Vec3 } from '../core/geometry-types.js';
 
 export const EngineCameraRayDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', CAMERA: 'CAMERA', RANGE: 'RANGE', NUMERICAL: 'NUMERICAL',

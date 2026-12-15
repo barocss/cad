@@ -1,5 +1,5 @@
 import {createViewer} from '@barocss/viewer';
-import {prepareQualifiedFaceScene,prepareMixedDepthFrame,compileGpu,prepareCamera,prepareMesh,
+import {prepareQualifiedFaceScene,prepareCamera,prepareMesh,
   prepareUniformCurvePreview,prepareSelectedUniformCurvePreview} from '@barocss/gpu';
 import {compileCadModel,validateFaceBundle,tessellateSurface,evaluateSurface,evaluateCurve,curveDomain,parseBooleanExtrusionFeatureGraph,
   createCadDocument,createCadGeometryReference,queryCadDocumentSurfaceArea,validateCadDocumentSurfaceArea,
@@ -1114,7 +1114,7 @@ try{manifest=await(await fetch('/fixture-manifest.json')).json();for(const item 
     tangentAnglePin,queryQualifiedFaceTangentAngle,measureTangentAngle,updateTangentAngleLabel,tangentAngleSnapshot,evaluateCurveD1,
     normalAnglePin,queryQualifiedFaceNormalAngle,measureNormalAngle,updateNormalAngleLabel,normalAngleSnapshot,evaluateSurfaceD1,
     originalRequests,originalSources,fixtures,manifest,colors,camera,translateScene,mmToSceneUnit,background,pixelInfo,retained,capture,runProof,
-    prepareQualifiedFaceScene,prepareMixedDepthFrame,compileGpu,prepareCamera,prepareMesh,prepareUniformCurvePreview,prepareSelectedUniformCurvePreview,
+    prepareQualifiedFaceScene,prepareCamera,prepareMesh,prepareUniformCurvePreview,prepareSelectedUniformCurvePreview,
     compileCadModel,validateFaceBundle,tessellateSurface,evaluateSurface,evaluateCurve,curveDomain,parseBooleanExtrusionFeatureGraph,parseBaroCadSource,
     createCadDocument,createCadGeometryReference,queryCadDocumentSurfaceArea,validateCadDocumentSurfaceArea,queryCadDocumentCurveArcLength,validateCadDocumentCurveArcLength,
     loadBaroCadModelSet,loadBaroCadDocument,parseBaroCadDocument,prepareBaroCadDocumentPrimitiveNativeRefsV2,parseBaroCadAssembly,loadBaroCadAssembly,

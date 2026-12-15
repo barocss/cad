@@ -1,6 +1,5 @@
-import {requireMeshExecution} from './gpu-compiler.js';
-import {convertMeshCoordinate,resolveMeshIntent,validateMeshGeometry} from './mesh-packet.js';
-import type {Vec3} from '../scene/scene.js';
+import {convertMeshCoordinate,prepareMesh,resolveMeshIntent,validateMeshGeometry} from './mesh-packet.js';
+import type {Vec3} from '../core/geometry-types.js';
 
 /** Display pose in the original packet's declared Y-up XYZ millimetres. */
 export interface MeshSceneTransform {
@@ -10,7 +9,7 @@ export interface MeshSceneTransform {
 }
 /** Extrema of the actual Float32 display positions, in scene units. */
 export interface MeshSceneBounds {min:Vec3;max:Vec3}
-export type SceneMesh=ReturnType<typeof requireMeshExecution>&{
+export type SceneMesh=ReturnType<typeof prepareMesh>&{
   transform?:MeshSceneTransform;
   displayBounds:MeshSceneBounds;
 };
@@ -56,7 +55,7 @@ export function sceneRotation(pose:MeshSceneTransform):(a:number,b:number,c:numb
 }
 export function prepareSceneMesh(packetInput:unknown,optionsInput:unknown,transformInput:unknown,hasTransform:boolean):SceneMesh {
   // Keep the complete old compiler/lowering path for omitted transforms.
-  if(!hasTransform){const mesh=requireMeshExecution(packetInput,optionsInput);return{...mesh,displayBounds:displayBounds(mesh.positions)};}
+  if(!hasTransform){const mesh=prepareMesh(packetInput,optionsInput);return{...mesh,displayBounds:displayBounds(mesh.positions)};}
   const pose=prepareSceneTransform(transformInput),{packet,options}=resolveMeshIntent(packetInput,optionsInput),rotate=sceneRotation(pose);
   const positions64:number[]=[],normals64:number[]=[];
   for(let i=0;i<packet.positions.length;i+=3){

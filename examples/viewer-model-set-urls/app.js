@@ -1,6 +1,5 @@
 import { createViewer } from '../../packages/barocss-viewer/dist/index.js';
 import { loadBaroCadModelSet } from '../../packages/barocss-cad-interop/dist/model-set.js';
-import { compileMeshMaterial } from '../../packages/barocss-gpu/dist/index.js';
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const same = (first, second) => JSON.stringify(first) === JSON.stringify(second);
@@ -79,9 +78,7 @@ try {
     { ...state.curves[1], t: 1 }); } catch { crossRefused = true; }
   assert(crossRefused, 'Cross-alias native distance was accepted');
 
-  const material = compileMeshMaterial('@shader #url { @fragment { color: #30C0A0; } }');
-  assert(material.ok, 'Host Surface material compilation failed');
-  viewer.setSurfaceMaterial(state.surfaces[0], { material: material.material, uniforms: {} });
+  viewer.setSurfaceMaterial(state.surfaces[0], { color: [0x30 / 255, 0xC0 / 255, 0xA0 / 255] });
   assert(viewer.getState().surfaceMaterials.length === 1, 'Accepted material missing before URL refusals');
   await retained(viewer, () => viewer.loadModelSetUrls(manifest(false), { baseURL,
     onProgress: () => false }), 'Progress cancellation');

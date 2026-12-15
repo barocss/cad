@@ -6,7 +6,7 @@ import { sceneRotation } from '../mesh/mesh-scene-transform.js';
 import { validateMeshCamera } from '../mesh/camera.js';
 import type { MeshCamera } from '../mesh/camera.js';
 import { validateMeshGeometry } from '../mesh/mesh-packet.js';
-import type { RGB, Vec3 } from '../scene/scene-types.js';
+import type { RGB, Vec3 } from '../core/geometry-types.js';
 
 export const EngineSceneDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', BUDGET: 'BUDGET', REFERENCE: 'REFERENCE',
