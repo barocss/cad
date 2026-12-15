@@ -16,6 +16,7 @@ import {
   type PromoteActionInput,
 } from '../app/vefbAgentActions';
 import { withNode } from '../doc/graph';
+import { isLocalOnlyPart, validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { featureId } from '../doc/ids';
 import type {
   BodyRef,
@@ -683,22 +684,44 @@ function parseFinitePlaneVec3(
 
 function resolvePlaneParam(
   raw: unknown,
+  doc?: StudioDoc,
 ):
   | { readonly ok: true; readonly plane: DocPlane | undefined }
   | { readonly ok: false; readonly refusal: CadCommandRefusal } {
   if (raw === undefined) return { ok: true, plane: undefined };
   if (typeof raw === 'string') {
     const normalized = raw.trim().toLowerCase();
+    if (/^(?:world|root|assembly):/.test(normalized)) {
+      if (isLocalOnlyPart(doc)) {
+        return {
+          ok: false,
+          refusal: {
+            code: 'PART_ISOLATED_EXTERNAL_REF',
+            message: `[PART_ISOLATED_EXTERNAL_REF] Isolated part (local-only): direct reference to world base plane "${raw}" is forbidden. Use local datum planes (local:xy, local:yz, local:zx), an assembly mate, or an explicit publishedElements input instead.`,
+            details: { param: 'plane', value: raw },
+          },
+        };
+      }
+      const suffix = normalized.slice(normalized.indexOf(':') + 1);
+      if (suffix === 'xy' || suffix === 'top') return { ok: true, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0], frame: 'world' } };
+      if (suffix === 'xz' || suffix === 'zx' || suffix === 'front') return { ok: true, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0], frame: 'world' } };
+      if (suffix === 'yz' || suffix === 'side' || suffix === 'right') return { ok: true, plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0], frame: 'world' } };
+    }
     switch (normalized) {
       case 'xy':
       case 'top':
+      case 'local:xy':
         return { ok: true, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } };
       case 'xz':
       case 'front':
+      case 'local:xz':
         return { ok: true, plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] } };
+      case 'local:zx':
+        return { ok: true, plane: { origin: [0, 0, 0], normal: [0, 1, 0], xAxis: [0, 0, 1] } };
       case 'yz':
       case 'side':
       case 'right':
+      case 'local:yz':
         return { ok: true, plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] } };
       default: {
         const suggestion =
@@ -718,7 +741,27 @@ function resolvePlaneParam(
     }
   }
   if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
-    const p = raw as { origin?: unknown; normal?: unknown; xAxis?: unknown };
+    const p = raw as { origin?: unknown; normal?: unknown; xAxis?: unknown; frame?: unknown };
+    if (p.frame !== undefined && p.frame !== 'local' && p.frame !== 'world') {
+      return {
+        ok: false,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: `Invalid plane.frame: expected "local" or "world", got ${JSON.stringify(p.frame)}.`,
+          details: { param: 'plane.frame', value: p.frame },
+        },
+      };
+    }
+    if (p.frame === 'world' && isLocalOnlyPart(doc)) {
+      return {
+        ok: false,
+        refusal: {
+          code: 'PART_ISOLATED_EXTERNAL_REF',
+          message: '[PART_ISOLATED_EXTERNAL_REF] Isolated part (local-only): direct reference to world coordinate frame is forbidden. Use local datum planes (local:xy, local:yz, local:zx), an assembly mate, or an explicit publishedElements input instead.',
+          details: { param: 'plane.frame', value: 'world' },
+        },
+      };
+    }
     const origin = parseFinitePlaneVec3(p.origin, 'origin');
     if (!Array.isArray(origin)) return { ok: false, refusal: origin };
     const normal = parseFinitePlaneVec3(p.normal, 'normal');
@@ -751,7 +794,7 @@ function resolvePlaneParam(
         },
       };
     }
-    return { ok: true, plane: { origin, normal, xAxis } };
+    return { ok: true, plane: { origin, normal, xAxis, ...(p.frame !== undefined ? { frame: p.frame } : {}) } };
   }
   return {
     ok: false,
@@ -1000,6 +1043,25 @@ function finalizeDocMutation(
   receipt?: Readonly<Record<string, unknown>>,
   warnings: readonly string[] = EMPTY_WARNINGS,
 ): CadCommandExecutionResult {
+  const [frameFinding] = validateDocumentFrameIsolation(nextDoc);
+  if (frameFinding) {
+    return {
+      ok: false,
+      commandId,
+      doc: prevDoc,
+      refusal: {
+        code: frameFinding.code,
+        message: frameFinding.message,
+        details: {
+          commandId,
+          ...(frameFinding.partId ? { partId: frameFinding.partId } : {}),
+          ...(frameFinding.featureId ? { featureId: frameFinding.featureId } : {}),
+          ...(frameFinding.reference ? { reference: frameFinding.reference } : {}),
+        },
+      },
+      warnings: EMPTY_WARNINGS,
+    };
+  }
   const ev = evaluateDoc(nextDoc, 0, 8, false);
   if (!ev.ok) {
     return {
@@ -1308,7 +1370,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           warnings: EMPTY_WARNINGS,
         };
       }
-      const planeRes = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane, ctx.doc);
       if (!planeRes.ok) {
         return {
           ok: false,
@@ -1350,7 +1412,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
     execute: (ctx, params) => {
       const center = params.center as [number, number];
       const radius = params.radius as number;
-      const planeRes = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane, ctx.doc);
       if (!planeRes.ok) {
         return {
           ok: false,
@@ -1403,7 +1465,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         }
         points.push([pt[0], pt[1]]);
       }
-      const planeRes = resolvePlaneParam(params.plane);
+      const planeRes = resolvePlaneParam(params.plane, ctx.doc);
       if (!planeRes.ok) {
         return {
           ok: false,

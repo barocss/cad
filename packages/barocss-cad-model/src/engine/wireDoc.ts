@@ -48,6 +48,8 @@ function projectEvaluationTree(doc: StudioDoc, includeAssemblyCuts: boolean, pro
   const previous = projected.get(doc);
   if (previous) return previous;
   const out: StudioDoc = { format: doc.format, schema: doc.schema, units: doc.units, parameters: doc.parameters, nodes: doc.nodes, outputs: doc.outputs };
+  if (doc.frameIsolation !== undefined) out.frameIsolation = doc.frameIsolation;
+  if (doc.publishedElements?.length) out.publishedElements = doc.publishedElements;
   if (doc.drivenDimensions) out.drivenDimensions = doc.drivenDimensions;
   // Ordinary evaluation strips direct geometry. Bundle admission instead needs its metadata
   // and direct sources: keep each field's own presence and value, including invalid values.

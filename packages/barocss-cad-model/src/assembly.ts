@@ -109,3 +109,4 @@ export * from './assembly/batchFasteners';
 export * from './io/stepNamedUcs';
 export * from './assembly/partMateConnectors';
 export * from './assembly/mechanismSolver';
+export * from './assembly/frameIsolation';
