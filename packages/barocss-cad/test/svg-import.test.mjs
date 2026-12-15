@@ -247,7 +247,11 @@ test('Unsupported elements, external/cyclic <use>, and strict mode are reported 
   );
   assert.throws(
     () => svgToSketchCurves('<html><body>nope</body></html>'),
-    err => isSvgImportError(err) && err.code === 'INVALID_SVG',
+    err => isSvgImportError(err) && err.code === 'INVALID_FORMAT',
+  );
+  assert.throws(
+    () => svgToSketchCurves(new Uint8Array(64), { maxBytes: 16 }),
+    err => isSvgImportError(err) && err.code === 'BUDGET',
   );
 });
 

@@ -11,7 +11,7 @@ export const SVG_IMPORTER_VERSION = 'barocss-svg-importer-v1';
 
 export type SvgImportErrorCode =
   | 'EMPTY_INPUT'
-  | 'INVALID_SVG'
+  | 'INVALID_FORMAT'
   | 'BUDGET'
   | 'UNSUPPORTED'
   | 'NOT_FINITE';
@@ -1527,11 +1527,14 @@ export function svgToSketchCurves(
   source: string | Uint8Array,
   options: SvgImportOptions = {},
 ): SvgSketchResult {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  if (source instanceof Uint8Array && source.byteLength > maxBytes) {
+    throw svgImportError('BUDGET', `SVG input size (${source.byteLength} bytes) exceeds maxBytes (${maxBytes}).`);
+  }
   const text = typeof source === 'string'
     ? source
     : new TextDecoder('utf-8').decode(source);
 
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   if (text.length > maxBytes) {
     throw svgImportError('BUDGET', `SVG input length (${text.length}) exceeds maxBytes (${maxBytes}).`);
   }
@@ -1552,7 +1555,7 @@ export function svgToSketchCurves(
   const warnings: SvgImportWarning[] = [];
   const { root, idMap } = parseSvgXml(text, maxElements, maxDepth, warnings);
   if (!root || root.tagName !== 'svg') {
-    throw svgImportError('INVALID_SVG', 'Missing root <svg> element.');
+    throw svgImportError('INVALID_FORMAT', 'Missing root <svg> element.');
   }
 
   // Resolve SVG units, viewBox, and root transform to CAD millimetres
