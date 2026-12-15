@@ -62,6 +62,16 @@ export interface Drawing {
 const CLOTH_COLOR: Vec3 = [0.76, 0.52, 0.22], PARTICLE_COLOR: Vec3 = [0.1, 0.7, 1.0];
 const refKey = (r: { modelId: string; geometryId: string }) => `${r.modelId}\0${r.geometryId}`;
 
+function hasWritableProperty(obj: object, prop: string): boolean {
+  let cur: object | null = obj;
+  while (cur) {
+    const desc = Object.getOwnPropertyDescriptor(cur, prop);
+    if (desc) return typeof desc.set === 'function' || ('writable' in desc && desc.writable === true);
+    cur = Object.getPrototypeOf(cur);
+  }
+  return false;
+}
+
 /** Scene entries (surfaces and curves, with colours and poses), materials by surface, particles and cloth. */
 export function itemsOf(entries: readonly (PrimitiveSceneEntryV1 | PrimitiveSceneEntryV2)[],
   materials: readonly PrimitiveSceneMaterial[] = [], particles: ParticleLayerV0 | null = null,
@@ -281,15 +291,18 @@ export class Presenter {
     const projection = cam.projection === 'orthographic' ? 'orthographic' : 'perspective';
     Object.assign(core.camera, { projection, position: [...cam.eye], target: [...cam.target], up: [...cam.up], fovY: cam.fovY,
       near: cam.near, far: cam.far, autoClip: false });
-    const halfHeightDesc = Object.getOwnPropertyDescriptor(core.camera, 'halfHeight');
-    if (halfHeightDesc?.set) {
-      (core.camera as unknown as { halfHeight: number }).halfHeight =
-        projection === 'orthographic'
-        && cam.orthoHeight !== undefined
-        && Number.isFinite(cam.orthoHeight)
-        && cam.orthoHeight > 0
-          ? cam.orthoHeight / 2
-          : Number.NaN;
+    const explicitOrthoHalfHeight =
+      projection === 'orthographic'
+      && cam.orthoHeight !== undefined
+      && Number.isFinite(cam.orthoHeight)
+      && cam.orthoHeight > 0
+        ? cam.orthoHeight / 2
+        : undefined;
+    if (hasWritableProperty(core.camera, 'orthoHalfHeight')) {
+      (core.camera as unknown as { orthoHalfHeight?: number }).orthoHalfHeight = explicitOrthoHalfHeight;
+    }
+    if (hasWritableProperty(core.camera, 'halfHeight')) {
+      (core.camera as unknown as { halfHeight: number }).halfHeight = explicitOrthoHalfHeight ?? Number.NaN;
     }
     const { lights, environment } = drawing.lights ?? lightsOf(drawing.lighting);
     core.lights = lights; core.environment = environment;

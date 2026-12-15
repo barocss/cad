@@ -1892,7 +1892,7 @@ export class Viewer {
     const raster = this.raster, generation = this.rasterGeneration, revision = this.rasterRevision;
     const rasterKey = raster ? rasterInputs(this.meshes, camera, this.grid, this.lights, this.environment, clip) : null;
     const cameraValues = [...camera.position, ...camera.target, ...camera.up,
-      camera.projection, camera.fovY, camera.near, camera.far, camera.autoClip];
+      camera.projection, camera.fovY, camera.orthoHalfHeight, camera.near, camera.far, camera.autoClip];
     const width = this.canvas.width, height = this.canvas.height;
     const clientWidth = this.canvas.clientWidth, clientHeight = this.canvas.clientHeight, aspect = this.aspect;
     const { opaque, transparent } = this.visibleMeshes(vp);
@@ -1928,7 +1928,7 @@ export class Viewer {
     read.unmap();
     // Unmap first, including stale results, so the next queued pick can use the buffer.
     const currentCameraValues = [...this.camera.position, ...this.camera.target, ...this.camera.up,
-      this.camera.projection, this.camera.fovY, this.camera.near, this.camera.far, this.camera.autoClip];
+      this.camera.projection, this.camera.fovY, this.camera.orthoHalfHeight, this.camera.near, this.camera.far, this.camera.autoClip];
     if (this.pickSceneRevision !== pickSceneRevision || this.clip !== clip || this.camera !== camera || this.canvas.width !== width || this.canvas.height !== height
       || this.canvas.clientWidth !== clientWidth || this.canvas.clientHeight !== clientHeight || this.aspect !== aspect
       || cameraValues.some((value, i) => !Object.is(value, currentCameraValues[i]))) return null;

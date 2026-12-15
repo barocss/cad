@@ -34,6 +34,14 @@ export function zoom(camera: Camera, factor: number, toward?: Vec3): void {
   // Scale camera and target about the anchor: a perspective point stays under the cursor.
   camera.position = add(anchor, scale(sub(camera.position, anchor), k));
   camera.target = add(anchor, scale(sub(camera.target, anchor), k));
+  if (
+    camera.projection === 'orthographic'
+    && camera.orthoHalfHeight !== undefined
+    && Number.isFinite(camera.orthoHalfHeight)
+    && camera.orthoHalfHeight > 0
+  ) {
+    camera.orthoHalfHeight = Math.max(1e-6, camera.orthoHalfHeight * k);
+  }
 }
 
 export interface OrbitOptions {

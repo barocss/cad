@@ -10,6 +10,8 @@ export interface CameraState {
   position: Vec3; target: Vec3; up: Vec3;
   /** Vertical field of view of the perspective projection (degrees). */
   fovY: number;
+  /** Optional explicit orthographic half-height override (scene units). */
+  orthoHalfHeight?: number;
 }
 export interface Ray { origin: Vec3; direction: Vec3 }
 
@@ -19,6 +21,8 @@ export class Camera implements CameraState {
   target: Vec3 = [0, 0, 0];
   up: Vec3 = [0, 0, 1];
   fovY = 40;
+  /** Optional explicit orthographic half-height override (scene units). Finite positive values override distance * tan(fovY / 2) in orthographic mode. */
+  orthoHalfHeight?: number;
   /** Raster clip planes: fitted to the scene each frame while autoClip is true (see clip()). */
   near = 0.01; far = 1000;
   /** Fit raster clip planes to the scene. False uses authored near/far for base raster and GPU picks;
@@ -28,8 +32,21 @@ export class Camera implements CameraState {
   constructor(state: Partial<CameraState> = {}) { Object.assign(this, state); }
 
   get distance(): number { return length(sub(this.position, this.target)); }
-  /** Half the view height at the target: what the orthographic projection shows, matched to the perspective view. */
-  get halfHeight(): number { return this.distance * Math.tan((this.fovY * Math.PI) / 360); }
+  /** Half the view height at the target: explicit `orthoHalfHeight` when positive & finite in orthographic mode, otherwise matched to the perspective view. */
+  get halfHeight(): number {
+    if (
+      this.projection === 'orthographic'
+      && this.orthoHalfHeight !== undefined
+      && Number.isFinite(this.orthoHalfHeight)
+      && this.orthoHalfHeight > 0
+    ) {
+      return this.orthoHalfHeight;
+    }
+    return this.distance * Math.tan((this.fovY * Math.PI) / 360);
+  }
+  set halfHeight(value: number) {
+    this.orthoHalfHeight = Number.isFinite(value) && value > 0 ? value : undefined;
+  }
 
   view(): Mat4 { return lookAt(this.position, this.target, this.up); }
   projectionMatrix(aspect: number): Mat4 {
@@ -80,6 +97,7 @@ export class Camera implements CameraState {
     }
     this.target = c;
     this.position = position;
+    this.orthoHalfHeight = undefined;
   }
 
   /** The ray through a point in normalised device coordinates (x, y in [−1, 1], y up). */
@@ -124,5 +142,9 @@ export class Camera implements CameraState {
     return { right, up: cross(right, forward), forward };
   }
 
-  state(): CameraState { return { projection: this.projection, position: this.position, target: this.target, up: this.up, fovY: this.fovY }; }
+  state(): CameraState {
+    const base: CameraState = { projection: this.projection, position: this.position, target: this.target, up: this.up, fovY: this.fovY };
+    if (this.orthoHalfHeight !== undefined) base.orthoHalfHeight = this.orthoHalfHeight;
+    return base;
+  }
 }

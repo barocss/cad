@@ -16,6 +16,7 @@ export { pickViewerSurface, pickViewerGeometry } from './packages/barocss-viewer
 export { Presenter } from './packages/barocss-viewer/src/presenter.ts';
 export { projectWorldPointToScreen } from './packages/barocss-viewer/src/review-plugin.ts';
 export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
+export { Camera as GpuCamera, zoom as gpuZoom } from './packages/barocss-gpu/src/viewer/index.ts';
 `,
     resolveDir: root.pathname,
   },
@@ -57,6 +58,8 @@ const {
   Presenter,
   projectWorldPointToScreen,
   prepareViewerReviewCandidate,
+  GpuCamera,
+  gpuZoom,
 } = api;
 
 const BASE_CAMERA = {
@@ -514,4 +517,88 @@ test('#4079 computeZoomCamera scales explicit orthographic orthoHeight and keeps
   // After 2x zoom: orthoHeight=50, height=400 -> pixel=0.125 -> r = (10/2)*0.125 = 0.625
   assert.ok(Math.abs(recordedPointRadii[0] - 1.25) < 1e-6, `expected r=1.25 before zoom, got ${recordedPointRadii[0]}`);
   assert.ok(Math.abs(recordedPointRadii[1] - 0.625) < 1e-6, `expected r=0.625 after 2x zoom, got ${recordedPointRadii[1]}`);
+});
+
+test('#4103 Presenter.show syncs explicit orthoHeight onto a real @barocss/gpu Camera so GPU projection, ray, unproject, and picking match 1:1', () => {
+  const realCamera = new GpuCamera();
+  const fakeCore = {
+    canvas: { width: 800, height: 400 },
+    camera: realCamera,
+    lights: [],
+    environment: {},
+    setBackground() {},
+    createGeometry() { return { dispose() {} }; },
+    add() { return { remove() {}, geometry: { dispose() {} } }; },
+    requestRender() {},
+  };
+  const presenter = new Presenter(fakeCore);
+  const orthoCam = {
+    eye: [0, 0, 100],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovY: 45,
+    near: 0.1,
+    far: 1000,
+    projection: 'orthographic',
+    orthoHeight: 100,
+  };
+
+  // 1. Explicit orthoHeight=100 overrides distance*tan(fovY/2) (~41.421) on real GpuCamera
+  presenter.show({ items: [], camera: orthoCam, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.projection, 'orthographic');
+  assert.equal(realCamera.orthoHalfHeight, 50);
+  assert.equal(realCamera.halfHeight, 50);
+  assert.equal(realCamera.state().orthoHalfHeight, 50);
+
+  // Projection matrix (aspect = 2 -> halfW = 100, halfH = 50 -> P[0] = 1/100, P[5] = 1/50)
+  const P = realCamera.projectionMatrix(2);
+  assert.ok(Math.abs(P[0] - 1 / 100) < 1e-6, `expected P[0]=0.01, got ${P[0]}`);
+  assert.ok(Math.abs(P[5] - 1 / 50) < 1e-6, `expected P[5]=0.02, got ${P[5]}`);
+
+  // GPU ray & unproject at NDC (0.5, 0.5) must match world (50, 25, z) and review-plugin projection 1:1
+  const ray = realCamera.ray(0.5, 0.5, 2);
+  assert.ok(Math.abs(ray.origin[0] - 50) < 1e-5, `expected ray.origin.x=50, got ${ray.origin[0]}`);
+  assert.ok(Math.abs(ray.origin[1] - 25) < 1e-5, `expected ray.origin.y=25, got ${ray.origin[1]}`);
+  assert.ok(Math.abs(ray.direction[2] + 1) < 1e-6, `expected ray along -Z, got ${ray.direction}`);
+  const unprojNear = realCamera.unproject(0.5, 0.5, 1, 2);
+  assert.ok(Math.abs(unprojNear[0] - 50) < 1e-4 && Math.abs(unprojNear[1] - 25) < 1e-4);
+
+  const screen = projectWorldPointToScreen([50, 25, 0], orthoCam, 800, 400, 1);
+  // NDC (0.5, 0.5) -> xCss = 600, yCss = 100
+  assert.ok(Math.abs(screen.xCss - 600) < 1e-5 && Math.abs(screen.yCss - 100) < 1e-5);
+
+  // 2. After computeZoomCamera(orthoCam, 2), Presenter.show updates real GpuCamera to halfHeight=25 (P[5] = 1/25)
+  const zoomedIn = computeZoomCamera(orthoCam, 2);
+  presenter.show({ items: [], camera: zoomedIn, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.orthoHalfHeight, 25);
+  assert.equal(realCamera.halfHeight, 25);
+  const PZoom = realCamera.projectionMatrix(2);
+  assert.ok(Math.abs(PZoom[0] - 1 / 50) < 1e-6, `expected zoomed P[0]=0.02, got ${PZoom[0]}`);
+  assert.ok(Math.abs(PZoom[5] - 1 / 25) < 1e-6, `expected zoomed P[5]=0.04, got ${PZoom[5]}`);
+
+  // GPU controls.zoom also scales explicit orthoHalfHeight consistently
+  gpuZoom(realCamera, 0.5);
+  assert.ok(Math.abs(realCamera.orthoHalfHeight - 12.5) < 1e-6, `expected gpuZoom orthoHalfHeight=12.5, got ${realCamera.orthoHalfHeight}`);
+  assert.ok(Math.abs(realCamera.halfHeight - 12.5) < 1e-6);
+
+  // 3. Camera.fit clears explicit orthoHalfHeight so fitted framing matches distance*tan(fovY/2)
+  realCamera.fit({ min: [-10, -10, -10], max: [10, 10, 10] }, 2);
+  assert.equal(realCamera.orthoHalfHeight, undefined);
+  assert.equal(Object.hasOwn(realCamera.state(), 'orthoHalfHeight'), false);
+
+  // 4. Switching back to perspective OR omitting orthoHeight clears orthoHalfHeight and restores distance*tan(fovY/2)
+  presenter.show({ items: [], camera: orthoCam, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.orthoHalfHeight, 50);
+
+  const expectedFallback = 100 * Math.tan((45 * Math.PI) / 360);
+  presenter.show({ items: [], camera: { ...orthoCam, orthoHeight: undefined }, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.orthoHalfHeight, undefined);
+  assert.ok(Math.abs(realCamera.halfHeight - expectedFallback) < 1e-6);
+
+  presenter.show({ items: [], camera: orthoCam, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.orthoHalfHeight, 50);
+  presenter.show({ items: [], camera: { ...orthoCam, projection: 'perspective' }, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(realCamera.projection, 'perspective');
+  assert.equal(realCamera.orthoHalfHeight, undefined);
+  assert.ok(Math.abs(realCamera.halfHeight - expectedFallback) < 1e-6);
 });
