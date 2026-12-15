@@ -389,4 +389,20 @@ test('#4008 [7]: Downstream translate/rotate/scale re-derives cosmetic thread ge
     ])),
     (e) => /FACE_THREAD_SIZE/.test(String(e)),
   );
+
+  // 4. Anisotropic scale deforming cylinder into elliptical non-cylinder MUST prune cosmeticThreads
+  const anisoOut = outputOf(evaluateCadPart(docOf([
+    ...baseFeats,
+    { id: 'aniso', kind: 'scale', target: 't1', factor: 1, scaleX: 2, scaleY: 1, scaleZ: 1 },
+  ])), 'aniso');
+  assert.equal(anisoOut.cosmeticThreads?.length ?? 0, 0, 'anisotropic elliptical deformation must prune cosmetic thread');
+  assert.equal(inspectStepSemanticPmi(exportStep(anisoOut, { timestamp: '2026-12-15T00:00:00' })).threads.length, 0);
+
+  // 5. Downstream scale shrinking effectiveDepthMM below 1 pitch (6 * 0.2 = 1.2 < 1.25) MUST prune cosmeticThreads
+  const shrunkOut = outputOf(evaluateCadPart(docOf([
+    ...baseFeats,
+    { id: 'shrunk', kind: 'scale', target: 't1', factor: 0.2 },
+  ])), 'shrunk');
+  assert.equal(shrunkOut.cosmeticThreads?.length ?? 0, 0, 'downstream scale shrinking span < pitch must prune cosmetic thread');
+  assert.equal(inspectStepSemanticPmi(exportStep(shrunkOut, { timestamp: '2026-12-15T00:00:00' })).threads.length, 0);
 });

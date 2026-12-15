@@ -347,4 +347,26 @@ test('#4008 [model-5]: Negative-axis cylinder partial cosmetic thread places ISO
     Math.abs(limitY - (vpFront.origin[1] + 0)),
   );
   assert.ok(Math.abs(distToZero - 9) < 1e-4, `limit line must be 9mm from z=0 (at z=-9), not 5mm (inverted z=-5); got dist=${distToZero}`);
+
+  // Also verify 3D viewport overlays & threadLines land on the exact physical end for BOTH unrotated (+Z) and rotated (-Z) bores!
+  const rotOverlays = cosmeticThreadOverlays(threads, ev.bodies[0].mesh);
+  assert.equal(rotOverlays.length, 1);
+  assert.ok(rotOverlays[0].axisDirection[2] < -0.999, `rotated overlay axisDirection must be [0,0,-1], got ${rotOverlays[0].axisDirection}`);
+  const rotZs: number[] = [];
+  for (let i = 2; i < rotOverlays[0].lineSegments.length; i += 3) rotZs.push(rotOverlays[0].lineSegments[i]);
+  assert.ok(rotZs.length > 0 && Math.min(...rotZs) >= -14 - 1e-4 && Math.max(...rotZs) <= -9 + 1e-4, `rotated rings must lie in z ∈ [-14, -9], got [${Math.min(...rotZs)}, ${Math.max(...rotZs)}]`);
+
+  const unrotDoc: StudioDoc = {
+    version: 1,
+    parameters: {},
+    nodes: doc.nodes.slice(0, 4),
+  };
+  const unrotEv = evalOk(unrotDoc);
+  const unrotThreads = threadsOf(unrotDoc.nodes, {}, unrotEv.bodies[0].cosmeticThreads);
+  const unrotOverlays = cosmeticThreadOverlays(unrotThreads, unrotEv.bodies[0].mesh);
+  assert.equal(unrotOverlays.length, 1);
+  assert.ok(unrotOverlays[0].axisDirection[2] > 0.999, `unrotated overlay axisDirection must be [0,0,1], got ${unrotOverlays[0].axisDirection}`);
+  const unrotZs: number[] = [];
+  for (let i = 2; i < unrotOverlays[0].lineSegments.length; i += 3) unrotZs.push(unrotOverlays[0].lineSegments[i]);
+  assert.ok(unrotZs.length > 0 && Math.min(...unrotZs) >= 9 - 1e-4 && Math.max(...unrotZs) <= 14 + 1e-4, `unrotated + end rings must lie in z ∈ [9, 14], got [${Math.min(...unrotZs)}, ${Math.max(...unrotZs)}]`);
 });

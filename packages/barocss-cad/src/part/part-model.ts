@@ -216,10 +216,13 @@ function rebindCosmeticThreadOnBrep(
       ? matched[0].name
       : baseFaceName(ct.face) || ct.face;
 
-  const g = faceGeometry(matched[0]);
-  if (g.kind !== 'cylinder') {
-    return nextFace === ct.face ? ct : Object.freeze({ ...ct, face: nextFace });
+  const matchedGeos = matched.map(face => faceGeometry(face));
+  if (matchedGeos.some(geo => geo.kind !== 'cylinder')) {
+    // Non-cylindrical deformation (e.g. anisotropic scale into elliptical face) invalidates cylindrical thread binding.
+    return null;
   }
+  const g = matchedGeos[0];
+  if (g.kind !== 'cylinder') return null;
 
   const expectedDir = transformAxisDirectionForFeature(ct.axisDirection, f);
   const gUnit = unit(g.a);
@@ -260,6 +263,10 @@ function rebindCosmeticThreadOnBrep(
   const startOff = Math.min(Math.max(0, ct.startOffsetMM * axialScale), L);
   const avail = Math.max(0, L - startOff);
   const eff = ct.fullLength ? avail : Math.min(ct.effectiveDepthMM * axialScale, avail);
+  if (eff < ct.pitchMM - 1e-6) {
+    // Downstream trim/scale shrunk thread span below one pitch; prune to stay consistent with viewport & kernel guards.
+    return null;
+  }
   const r0 = ct.end === '+' ? t1 - startOff - eff : t0 + startOff;
   const r1 = r0 + eff;
   const fullLength = Math.abs(eff - L) <= 1e-4 && startOff <= 1e-4;
