@@ -71,7 +71,19 @@ import {
   type ExportCommandScriptOptions,
 } from '@barocss/cad-model/commands/commandScript';
 import { digestOf } from '@barocss/cad-model/util/digest';
+import {
+  deletePluginNamespaceEntry,
+  getPluginNamespaceEntry,
+  isValidCacheSaveMode,
+  listPluginNamespaceEntries,
+  openDesignContainerWithTrustedCache,
+  saveDesignContainerZipWithTrustedCache,
+  saveStudioFileWithTrustedCache,
+  setPluginNamespaceEntry,
+  type CacheSaveMode,
+} from '@barocss/cad-model/doc';
 import { revisionOf } from '@barocss/cad-model/util/revision';
+import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import {
   analyzeDfmForDoc,
   analyzeFeaForDoc,
@@ -2753,6 +2765,156 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           problems: refreshed.problems,
           revision: finalized.revision,
           digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+      case 'save_with_cache': {
+        const rawMode = args.cache;
+        if (!isValidCacheSaveMode(rawMode)) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: `save_with_cache \`cache\` must be "embedded", "store", or "none" (got ${JSON.stringify(rawMode)}).`,
+          });
+        }
+        const rawOut = typeof args.out === 'string' && args.out.trim() ? args.out.trim() : session.docPath;
+        if (!rawOut) {
+          return toolRefusal({
+            code: 'INPUT_PATH',
+            message: 'save_with_cache requires `out` when the session has no active docPath.',
+          });
+        }
+        const safeOut = scopePath(session, rawOut);
+        const fmt = args.containerFormat === undefined ? 'bcadpack' : args.containerFormat;
+        if (fmt !== 'bcadpack' && fmt !== 'zip') {
+          return toolRefusal({ code: 'VALUE', message: `containerFormat must be "bcadpack" or "zip" (got ${JSON.stringify(fmt)}).` });
+        }
+        const cacheDir = typeof args.cacheDir === 'string' && args.cacheDir.trim()
+          ? scopePath(session, args.cacheDir.trim())
+          : defaultTrustedCacheStoreDir();
+        const store = rawMode === 'store' ? new FileSystemTrustedCacheStore(cacheDir) : undefined;
+        const trustIdentity = typeof args.buildCommitSha === 'string' && args.buildCommitSha.trim()
+          ? { buildCommitSha: args.buildCommitSha.trim() }
+          : undefined;
+        const saved = fmt === 'zip'
+          ? await saveDesignContainerZipWithTrustedCache(session.doc, { cache: rawMode as CacheSaveMode, cacheStore: store, trustIdentity })
+          : await saveStudioFileWithTrustedCache(session.doc, { cache: rawMode as CacheSaveMode, cacheStore: store, trustIdentity });
+        const written = writeAtomicBytes(safeOut, saved.bytes);
+        return toolOk({
+          ok: true,
+          out: written.path,
+          fileSha256: written.sha256,
+          bytes: written.bytes,
+          cacheMode: saved.cacheMode,
+          containerFormat: saved.containerFormat,
+          cachedBodyCount: saved.cachedBodyCount,
+          adoptable: saved.adoptable,
+          ...(saved.nonAdoptableReason ? { nonAdoptableReason: saved.nonAdoptableReason } : {}),
+          trustKey: saved.trustKey,
+          pluginEntries: saved.pluginEntries,
+        });
+      }
+
+      case 'inspect_trusted_cache': {
+        const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+        if (!rawPath) {
+          return toolRefusal({ code: 'INPUT_PATH', message: 'inspect_trusted_cache requires a non-empty `path`.' });
+        }
+        const safePath = scopePath(session, rawPath);
+        if (!existsSync(safePath)) {
+          return toolRefusal({ code: 'DOCUMENT_NOT_FOUND', message: `Document file does not exist: ${rawPath}` });
+        }
+        const buf = readFileSync(safePath);
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        const cacheDir = typeof args.cacheDir === 'string' && args.cacheDir.trim()
+          ? scopePath(session, args.cacheDir.trim())
+          : defaultTrustedCacheStoreDir();
+        const store = new FileSystemTrustedCacheStore(cacheDir);
+        const trustIdentity = typeof args.buildCommitSha === 'string' && args.buildCommitSha.trim()
+          ? { buildCommitSha: args.buildCommitSha.trim() }
+          : undefined;
+        const opened = await openDesignContainerWithTrustedCache(bytes, { cacheStore: store, trustIdentity });
+        if (!opened.ok) {
+          return toolRefusal({ code: 'INVALID_DOCUMENT', message: opened.error });
+        }
+        return toolOk({
+          ok: true,
+          path: safePath,
+          adopted: opened.state.adopted,
+          cacheSource: opened.state.cacheSource,
+          ...(opened.state.fallbackReason ? { fallbackReason: opened.state.fallbackReason } : {}),
+          evaluatedFeatures: opened.state.evaluatedFeatures,
+          reusedFeatures: opened.state.reusedFeatures,
+          stepReparsedCount: opened.state.stepReparsedCount,
+          outputCount: opened.state.outputs.length,
+          trustKey: opened.state.trustKey,
+          pluginEntries: opened.pluginEntries,
+        });
+      }
+
+      case 'plugin_namespace_data': {
+        const action = args.action;
+        if (action !== 'list' && action !== 'get' && action !== 'set' && action !== 'delete') {
+          return toolRefusal({ code: 'VALUE', message: 'plugin_namespace_data `action` must be list | get | set | delete.' });
+        }
+        if (action === 'list') {
+          const pid = typeof args.pluginId === 'string' && args.pluginId.trim() ? args.pluginId.trim() : undefined;
+          return toolOk({
+            ok: true,
+            action,
+            entries: listPluginNamespaceEntries(session.doc, pid),
+            revision: revisionOf(session.doc),
+          });
+        }
+        const pluginId = typeof args.pluginId === 'string' ? args.pluginId.trim() : '';
+        const relativePath = typeof args.relativePath === 'string' ? args.relativePath.trim() : '';
+        if (!pluginId || !relativePath) {
+          return toolRefusal({ code: 'VALUE', message: `plugin_namespace_data action "${action}" requires non-empty pluginId and relativePath.` });
+        }
+        if (action === 'get') {
+          const entry = getPluginNamespaceEntry(session.doc, pluginId, relativePath);
+          if (!entry) {
+            return toolRefusal({ code: 'NOT_FOUND', message: `Plugin namespace entry plugins/${pluginId}/${relativePath} not found.` });
+          }
+          return toolOk({
+            ok: true,
+            action,
+            entry: {
+              pluginId: entry.pluginId,
+              relativePath: entry.relativePath,
+              fullPath: entry.fullPath,
+              byteLength: entry.bytes.byteLength,
+              sha256: entry.sha256,
+              base64: Buffer.from(entry.bytes).toString('base64'),
+            },
+            revision: revisionOf(session.doc),
+          });
+        }
+        if (action === 'set') {
+          const hasText = typeof args.text === 'string';
+          const hasBase64 = typeof args.base64 === 'string';
+          if (hasText === hasBase64) {
+            return toolRefusal({ code: 'VALUE', message: 'plugin_namespace_data action "set" requires exactly one of `text` or `base64`.' });
+          }
+          const payload = hasText
+            ? (args.text as string)
+            : new Uint8Array(Buffer.from(args.base64 as string, 'base64'));
+          const nextDoc = setPluginNamespaceEntry(session.doc, pluginId, relativePath, payload);
+          const finalized = commitSessionDoc(session, nextDoc);
+          return toolOk({
+            ok: true,
+            action,
+            entries: listPluginNamespaceEntries(nextDoc, pluginId),
+            revision: finalized.revision,
+            savedPath: finalized.path,
+          });
+        }
+        const nextDoc = deletePluginNamespaceEntry(session.doc, pluginId, relativePath);
+        const finalized = commitSessionDoc(session, nextDoc);
+        return toolOk({
+          ok: true,
+          action,
+          entries: listPluginNamespaceEntries(nextDoc, pluginId),
+          revision: finalized.revision,
           savedPath: finalized.path,
         });
       }

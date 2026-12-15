@@ -329,6 +329,24 @@ export async function ensureNodePluginsLoaded(
   };
 }
 
+export {
+  PLUGIN_NAMESPACE_SYMBOL,
+  buildPluginNamespacePath,
+  createPluginNamespaceEntry,
+  deletePluginNamespaceEntry,
+  getPluginNamespaceEntries,
+  getPluginNamespaceEntry,
+  isValidPluginNamespaceId,
+  listPluginNamespaceEntries,
+  mergePluginNamespaceEntries,
+  normalizePluginRelativePath,
+  parsePluginNamespacePath,
+  setPluginNamespaceEntry,
+  withPluginNamespaceEntries,
+  type PluginNamespaceEntry,
+  type PluginNamespaceEntrySummary,
+} from './pluginNamespace';
+
 /**
  * Deterministic cache-key suffix capturing plugin registration state for any non-builtin nodes in `doc`.
  * Returns `''` for pure built-in documents (zero overhead).

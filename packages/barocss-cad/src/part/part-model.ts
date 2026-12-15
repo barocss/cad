@@ -671,8 +671,14 @@ function planBooleanBatchChains(features: readonly CadPartFeature[]): Map<string
 
 function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined, options: CadPartEvaluationOptions): Generator<void, CadPartSnapshot, void> {
   const doc = admit(input), cache: Cache = new Map(), results = new Map<string, Result>(), pendingMemos: PendingFeatureMemo[] = [];
+  const featureRecords = new Map<string, { readonly memoKey: string; readonly inputDeps: readonly string[]; readonly result: Result }>();
+  let currentMemoKey: string | null = null;
+  let currentInputDeps: readonly string[] = [];
   const lookup = (key: string, deps: readonly Result[]) => previous?.get(key)?.find(e => e.deps.length === deps.length && e.deps.every((d, i) => d === deps[i]))?.result;
-  const remember = (key: string, deps: readonly Result[], result: Result) => { const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]); };
+  const remember = (key: string, deps: readonly Result[], result: Result) => {
+    currentMemoKey = key;
+    const list = cache.get(key); if (list) list.push({ deps, result }); else cache.set(key, [{ deps, result }]);
+  };
   const featureKinds = new Map<string, CadPartFeature['kind']>(doc.features.map(feature => [feature.id, feature.kind]));
   const featureKind: Tools['featureKind'] = id => featureKinds.get(id);
   const consumed = new Map<string, Set<number> | 'all'>(), features: { id: string; kind: CadPartFeature['kind']; dependencies: string[] }[] = [];
@@ -700,6 +706,8 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
     yield;
     throwIfCancelled(options.signal);
     const at = feature.id, deps: string[] = [];
+    currentMemoKey = null;
+    currentInputDeps = deps;
     let started = 0;
     if (profile) { setProfiling({ booleans: 0, planarBooleans: 0, tessellations: 0, sweeps: 0, shells: 0, finishes: 0 }); started = performance.now(); }
     const fail = (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic): never => { throw new CadPartError(code, at, detail, undefined, diagnostic); };
@@ -1365,6 +1373,8 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
       throw new CadPartError('GEOMETRY', at, known ? (cause as Error).message : `unexpected kernel failure: ${cause instanceof Error ? cause.message : String(cause)}`, undefined, kernelDiagnosticOf(cause));
     }
     results.set(at, result); features.push({ id: at, kind: f.kind, dependencies: [...new Set(deps)] });
+    const recKey = currentMemoKey ?? featureMemoKey(at, f, doc, pendingMemos);
+    featureRecords.set(at, { memoKey: recKey, inputDeps: [...currentInputDeps], result });
     if (profile) { profile[at] = Object.freeze({ wallTime: (performance.now() - started) / 1000, calls: Object.freeze(profiling!) }); setProfiling(null); }
   }
   // Outputs: parts not consumed by a later feature, plus first-class 3D curve outputs.
@@ -1391,12 +1401,368 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
     features: deepFreeze(features), recomputation: deepFreeze({ evaluated, reused: reusedIds }),
     ...(profile ? { profile: Object.freeze(profile) } : undefined),
   };
-  snapshotState.set(snapshot, { cache, ...(options ? { options } : {}) });
+  snapshotState.set(snapshot, { cache, featureRecords, consumed, ...(options ? { options } : {}) });
   return Object.freeze(snapshot);
 }
 
+/** Result of checking whether a B-Rep is strictly exact and adoptable in the trusted geometry cache (#3869). */
+export interface ExactBrepCheckResult {
+  readonly exact: boolean;
+  readonly reason?: string;
+}
+
+/** Verify that a B-Rep holds exact analytic/NURBS geometry (zero FacetPatch approximations, strict-valid). */
+export function isExactAdoptableBrep(brep: unknown): ExactBrepCheckResult {
+  if (!brep || typeof brep !== 'object' || Array.isArray(brep)) {
+    return { exact: false, reason: 'not-a-brep-object' };
+  }
+  const b = brep as Brep;
+  if (b.format !== 'barocss-brep' || b.version !== 0 || b.lengthUnit !== 'mm') {
+    return { exact: false, reason: 'unsupported-brep-header' };
+  }
+  if (!Array.isArray(b.bodies) || !Array.isArray(b.shells) || !Array.isArray(b.faces) || !Array.isArray(b.vertices)) {
+    return { exact: false, reason: 'malformed-brep-arrays' };
+  }
+  const family = b.source?.family;
+  if (family === 'mesh' || family === 'facet' || family === 'cylindrical-wrap-assembly') {
+    return { exact: false, reason: `non-exact-family:${family}` };
+  }
+  for (let i = 0; i < b.faces.length; i++) {
+    if (isFacetFace(b.faces[i])) {
+      return { exact: false, reason: 'lossy-facet-surface' };
+    }
+  }
+  for (let i = 0; i < b.vertices.length; i++) {
+    const pt = b.vertices[i]?.point;
+    if (!Array.isArray(pt) || pt.length !== 3 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]) || !Number.isFinite(pt[2])) {
+      return { exact: false, reason: 'non-finite-vertex' };
+    }
+  }
+  try {
+    const report = checkBrep(b, { strict: true });
+    if (!report.valid) {
+      return { exact: false, reason: `invalid-brep:${report.issues[0] ?? 'check-failed'}` };
+    }
+  } catch (err) {
+    return { exact: false, reason: `invalid-brep:${err instanceof Error ? err.message : String(err)}` };
+  }
+  return { exact: true };
+}
+
+export interface PartTrustedCheckpointPart {
+  readonly brep: Brep;
+  readonly cosmeticThreads?: Part['cosmeticThreads'];
+}
+
+export interface PartTrustedCheckpoint {
+  readonly featureId: string;
+  readonly kind: CadPartFeature['kind'];
+  readonly dependencies: readonly string[];
+  readonly inputDeps: readonly string[];
+  readonly memoKey: string;
+  readonly resultKind: Result['kind'];
+  readonly adoptable: boolean;
+  readonly nonAdoptableReason?: string;
+  readonly parts?: readonly PartTrustedCheckpointPart[];
+  readonly sketch?: Extract<Result, { kind: 'sketch' }>;
+  readonly plane?: Extract<Result, { kind: 'plane' }>;
+  readonly curve?: Extract<Result, { kind: 'curve' }>;
+}
+
+export interface PartTrustedCheckpointExport {
+  readonly adoptable: boolean;
+  readonly nonAdoptableReason?: string;
+  readonly checkpoints: readonly PartTrustedCheckpoint[];
+  readonly consumed: Readonly<Record<string, 'all' | readonly number[]>>;
+}
+
+export type HydrateCadPartFromCheckpointsResult =
+  | { readonly ok: true; readonly snapshot: CadPartSnapshot }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Extract exact, deterministic per-feature checkpoints from an evaluated `CadPartSnapshot` for
+ * trusted warm geometry caching (#3869). Any lossy/facet/non-exact body marks its checkpoint
+ * `adoptable: false` so approximate shapes are never adopted.
+ */
+export function exportPartTrustedCheckpoints(snapshot: CadPartSnapshot): PartTrustedCheckpointExport {
+  const st = snapshotState.get(snapshot);
+  if (!st?.featureRecords) {
+    return { adoptable: false, nonAdoptableReason: 'snapshot-missing-records', checkpoints: [], consumed: {} };
+  }
+  const checkpoints: PartTrustedCheckpoint[] = [];
+  let allAdoptable = true;
+  let firstReason: string | undefined;
+
+  for (let i = 0; i < snapshot.features.length; i++) {
+    const feat = snapshot.features[i];
+    const rec = st.featureRecords.get(feat.id);
+    if (!rec) {
+      allAdoptable = false;
+      firstReason ??= `missing-feature-record:${feat.id}`;
+      checkpoints.push({
+        featureId: feat.id,
+        kind: feat.kind,
+        dependencies: [...feat.dependencies],
+        inputDeps: [],
+        memoKey: '',
+        resultKind: 'solid',
+        adoptable: false,
+        nonAdoptableReason: 'missing-feature-record',
+      });
+      continue;
+    }
+
+    const res = rec.result;
+    if (res.kind === 'sketch') {
+      checkpoints.push({
+        featureId: feat.id,
+        kind: feat.kind,
+        dependencies: [...feat.dependencies],
+        inputDeps: [...rec.inputDeps],
+        memoKey: rec.memoKey,
+        resultKind: 'sketch',
+        adoptable: true,
+        sketch: res,
+      });
+      continue;
+    }
+    if (res.kind === 'plane') {
+      checkpoints.push({
+        featureId: feat.id,
+        kind: feat.kind,
+        dependencies: [...feat.dependencies],
+        inputDeps: [...rec.inputDeps],
+        memoKey: rec.memoKey,
+        resultKind: 'plane',
+        adoptable: true,
+        plane: res,
+      });
+      continue;
+    }
+    if (res.kind === 'curve') {
+      checkpoints.push({
+        featureId: feat.id,
+        kind: feat.kind,
+        dependencies: [...feat.dependencies],
+        inputDeps: [...rec.inputDeps],
+        memoKey: rec.memoKey,
+        resultKind: 'curve',
+        adoptable: true,
+        curve: res,
+      });
+      continue;
+    }
+
+    // res.kind === 'solid'
+    let cpAdoptable = true;
+    let cpReason: string | undefined;
+    const partsOut: PartTrustedCheckpointPart[] = [];
+    for (let k = 0; k < res.parts.length; k++) {
+      const part = res.parts[k];
+      if (part.cylindricalWrap || part.sheet || part.gear || part.internalGear || part.bevelGear || part.worm || part.wormWheel || part.rack) {
+        cpAdoptable = false;
+        cpReason = 'non-serializable-domain-metadata';
+        break;
+      }
+      if (empty(part.solid)) {
+        cpAdoptable = false;
+        cpReason = 'empty-solid';
+        break;
+      }
+      let brep: Brep;
+      try {
+        brep = brepOf(part, `${feat.id}_${k}`);
+      } catch (err) {
+        cpAdoptable = false;
+        cpReason = `brep-conversion-failed:${err instanceof Error ? err.message : String(err)}`;
+        break;
+      }
+      const exact = isExactAdoptableBrep(brep);
+      if (!exact.exact) {
+        cpAdoptable = false;
+        cpReason = exact.reason ?? 'non-exact-brep';
+        break;
+      }
+      partsOut.push({
+        brep,
+        ...(part.cosmeticThreads?.length ? { cosmeticThreads: part.cosmeticThreads } : {}),
+      });
+    }
+
+    if (!cpAdoptable) {
+      allAdoptable = false;
+      firstReason ??= cpReason;
+    }
+    checkpoints.push({
+      featureId: feat.id,
+      kind: feat.kind,
+      dependencies: [...feat.dependencies],
+      inputDeps: [...rec.inputDeps],
+      memoKey: rec.memoKey,
+      resultKind: 'solid',
+      adoptable: cpAdoptable,
+      ...(cpReason ? { nonAdoptableReason: cpReason } : {}),
+      ...(cpAdoptable ? { parts: partsOut } : {}),
+    });
+  }
+
+  const consumedOut: Record<string, 'all' | number[]> = {};
+  if (st.consumed) {
+    for (const [fid, used] of st.consumed.entries()) {
+      consumedOut[fid] = used === 'all' ? 'all' : [...used].sort((a, b) => a - b);
+    }
+  }
+  return {
+    adoptable: allAdoptable,
+    ...(firstReason ? { nonAdoptableReason: firstReason } : {}),
+    checkpoints,
+    consumed: consumedOut,
+  };
+}
+
+function canonicalJsonString(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
+  if (Array.isArray(v)) return `[${v.map(canonicalJsonString).join(',')}]`;
+  const o = v as Record<string, unknown>;
+  return `{${Object.keys(o).filter(k => o[k] !== undefined).sort().map(k => `${JSON.stringify(k)}:${canonicalJsonString(o[k])}`).join(',')}}`;
+}
+
+/**
+ * Hydrate a warm, frozen `CadPartSnapshot` (with populated incremental `reevaluate` cache) directly
+ * from verified exact checkpoints — zero timeline re-evaluation and zero STEP re-parsing (#3869).
+ * Refuses adoption cleanly (`ok: false`) if any feature, memo key, or B-Rep exactness check mismatches.
+ */
+export function hydrateCadPartFromCheckpoints(
+  input: CadPartDocument,
+  exported: PartTrustedCheckpointExport,
+  options: CadPartEvaluationOptions = {},
+): HydrateCadPartFromCheckpointsResult {
+  if (!exported || !exported.adoptable || !Array.isArray(exported.checkpoints)) {
+    return { ok: false, reason: exported?.nonAdoptableReason ?? 'checkpoints-not-adoptable' };
+  }
+  let doc: CadPartDocument;
+  try {
+    doc = admit(input);
+  } catch (err) {
+    return { ok: false, reason: `document-admit-failed:${err instanceof Error ? err.message : String(err)}` };
+  }
+  if (exported.checkpoints.length !== doc.features.length) {
+    return { ok: false, reason: 'feature-count-mismatch' };
+  }
+
+  const cache: Cache = new Map();
+  const results = new Map<string, Result>();
+  const featureRecords = new Map<string, { readonly memoKey: string; readonly inputDeps: readonly string[]; readonly result: Result }>();
+  const pendingMemos: PendingFeatureMemo[] = [];
+  const features: { id: string; kind: CadPartFeature['kind']; dependencies: string[] }[] = [];
+  const reusedIds: string[] = [];
+
+  for (let i = 0; i < doc.features.length; i++) {
+    const f = doc.features[i] as CadPartFeature & Record<string, unknown>;
+    const cp = exported.checkpoints[i];
+    if (!cp || !cp.adoptable || cp.featureId !== f.id || cp.kind !== f.kind) {
+      return { ok: false, reason: `checkpoint-mismatch:${f.id}` };
+    }
+
+    // Verify exact feature memo key for non-sketch features so any 1-byte parameter/STEP mismatch is rejected.
+    if (f.kind !== 'sketch') {
+      const expectedKey = featureMemoKey(f.id, f, doc, pendingMemos);
+      if (cp.memoKey !== expectedKey) {
+        return { ok: false, reason: `feature-memo-key-mismatch:${f.id}` };
+      }
+    }
+
+    const depResults: Result[] = [];
+    for (let d = 0; d < cp.inputDeps.length; d++) {
+      const depRes = results.get(cp.inputDeps[d]);
+      if (!depRes) return { ok: false, reason: `missing-dependency-result:${f.id}->${cp.inputDeps[d]}` };
+      depResults.push(depRes);
+    }
+
+    let hydratedResult: Result;
+    if (cp.resultKind === 'sketch') {
+      if (!cp.sketch || cp.sketch.kind !== 'sketch') return { ok: false, reason: `missing-sketch-payload:${f.id}` };
+      if (!cp.memoKey.startsWith('sketch:')) return { ok: false, reason: `sketch-memo-key-mismatch:${f.id}` };
+      try {
+        const parsedMemo = JSON.parse(cp.memoKey.slice('sketch:'.length));
+        if (canonicalJsonString(parsedMemo) !== canonicalJsonString(cp.sketch)) {
+          return { ok: false, reason: `sketch-memo-key-mismatch:${f.id}` };
+        }
+      } catch {
+        return { ok: false, reason: `sketch-memo-key-mismatch:${f.id}` };
+      }
+      hydratedResult = cp.sketch;
+    } else if (cp.resultKind === 'plane') {
+      if (!cp.plane || cp.plane.kind !== 'plane') return { ok: false, reason: `missing-plane-payload:${f.id}` };
+      hydratedResult = cp.plane;
+    } else if (cp.resultKind === 'curve') {
+      if (!cp.curve || cp.curve.kind !== 'curve') return { ok: false, reason: `missing-curve-payload:${f.id}` };
+      hydratedResult = cp.curve;
+    } else {
+      if (!Array.isArray(cp.parts)) return { ok: false, reason: `missing-solid-parts:${f.id}` };
+      const hydratedParts: Part[] = [];
+      for (let k = 0; k < cp.parts.length; k++) {
+        const p = cp.parts[k];
+        const exact = isExactAdoptableBrep(p?.brep);
+        if (!exact.exact) return { ok: false, reason: `non-exact-hydrated-brep:${f.id}:${exact.reason ?? 'invalid'}` };
+        hydratedParts.push({
+          solid: { kind: 'brep', brep: p.brep },
+          brep: p.brep,
+          ...(p.cosmeticThreads?.length ? { cosmeticThreads: p.cosmeticThreads } : {}),
+        });
+      }
+      hydratedResult = { kind: 'solid', parts: hydratedParts };
+    }
+
+    results.set(f.id, hydratedResult);
+    features.push({ id: f.id, kind: f.kind, dependencies: [...cp.dependencies] });
+    if (f.kind !== 'sketch') reusedIds.push(f.id);
+    const list = cache.get(cp.memoKey);
+    if (list) list.push({ deps: depResults, result: hydratedResult });
+    else cache.set(cp.memoKey, [{ deps: depResults, result: hydratedResult }]);
+    featureRecords.set(f.id, { memoKey: cp.memoKey, inputDeps: [...cp.inputDeps], result: hydratedResult });
+  }
+
+  const consumed = new Map<string, Set<number> | 'all'>();
+  for (const [fid, used] of Object.entries(exported.consumed ?? {})) {
+    consumed.set(fid, used === 'all' ? 'all' : new Set(used));
+  }
+
+  const outputs: CadPartOutput[] = [];
+  const curveOutputs: CadPartCurveOutput[] = [];
+  for (const feature of doc.features) {
+    const result = results.get(feature.id)!;
+    const used = consumed.get(feature.id);
+    if (result.kind === 'curve') {
+      curveOutputs.push(Object.freeze({ id: feature.id, feature: feature.id, curves: Object.freeze([...result.curves]), report: result.report }));
+      continue;
+    }
+    if (result.kind !== 'solid' || used === 'all') continue;
+    result.parts.forEach((part, k) => {
+      if (used?.has(k) || empty(part.solid)) return;
+      outputs.push(makeOutput(partOutputId(feature, result.parts.length, part, k), feature, part));
+    });
+  }
+
+  const snapshot: CadPartSnapshot = {
+    document: commitFrozenDocument(doc, pendingMemos),
+    outputs: Object.freeze(outputs),
+    ...(curveOutputs.length ? { curves: Object.freeze(curveOutputs) } : {}),
+    features: deepFreeze(features),
+    recomputation: deepFreeze({ evaluated: [], reused: reusedIds }),
+  };
+  snapshotState.set(snapshot, { cache, featureRecords, consumed, ...(options ? { options } : {}) });
+  return { ok: true, snapshot: Object.freeze(snapshot) };
+}
+
 /** A snapshot's evaluation cache and options, so a re-evaluation reuses what it can (R7.3b). */
-const snapshotState = new WeakMap<CadPartSnapshot, { readonly cache: Cache | undefined; readonly options?: CadPartEvaluationOptions }>();
+const snapshotState = new WeakMap<CadPartSnapshot, {
+  readonly cache: Cache | undefined;
+  readonly featureRecords?: ReadonlyMap<string, { readonly memoKey: string; readonly inputDeps: readonly string[]; readonly result: Result }>;
+  readonly consumed?: ReadonlyMap<string, Set<number> | 'all'>;
+  readonly options?: CadPartEvaluationOptions;
+}>();
 /** Internal read receipts require an actual evaluated snapshot, including one opened from a saved document. */
 export function assertEvaluatedSnapshot(snapshot: CadPartSnapshot): void {
   if (!snapshotState.has(snapshot)) throw new CadPartError('INPUT', null, 'The read receipt needs a snapshot from evaluateCadPart, reevaluate or loadCadPart.');
