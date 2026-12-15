@@ -172,7 +172,6 @@ const SQRT2 = Math.SQRT2;
 const SQRT3 = Math.sqrt(3);
 const INV_SQRT3 = 1 / SQRT3;
 const TWO_PI = 2 * Math.PI;
-const ARC_HALF_WEIGHT = Math.SQRT1_2;
 
 type XY = readonly [number, number];
 
@@ -461,34 +460,15 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
 
     if (rawPitchX !== undefined || rawPitchY !== undefined || stagger !== 0 || cellAngleDeg !== 0 || flip) {
       const proto = makeBuiltinCellSegments(cellShape, cellSize * 0.5);
-      const P = cellSize + wallWidth;
-      const useNativeDiamond = cellShape === 'diamond' && rawPitchX === undefined && rawPitchY === undefined && stagger === 0;
-      const useNativeHex = cellShape === 'hex' && rawPitchX === undefined && rawPitchY === undefined && stagger === 0;
-      const defaultDx = cellShape === 'diamond' ? P * SQRT2 : cellShape === 'hex' ? (P * SQRT3) * 0.5 : P;
-      const defaultDy = cellShape === 'diamond' ? (P * SQRT2) * 0.5 : P;
-      const checkPitchX = rawPitchX ?? rawPitch ?? defaultDx;
-      const checkPitchY = rawPitchY ?? rawPitch ?? defaultDy;
-      const checkShiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col' = useNativeHex
-        ? 'y-on-odd-col'
-        : useNativeDiamond
-          ? 'x-on-odd-row'
-          : stagger > 0
-            ? 'x-on-odd-row'
-            : 'none';
-      const checkStagger = (useNativeHex || useNativeDiamond) ? 0.5 : stagger;
-      const maxR = cellShape === 'circle'
-        ? cellSize * 0.5
-        : cellShape === 'hex'
-          ? cellSize * INV_SQRT3
-          : (cellSize * 0.5) * SQRT2;
+      const spec = resolveLatticeSpec(cellShape, cellSize, wallWidth, rawPitchX, rawPitchY, stagger);
       minWebClearanceMM = validateLatticeMinWeb(
         proto,
-        maxR,
+        spec.cellOuterR,
         {
-          pitchX: checkPitchX,
-          pitchY: checkPitchY,
-          stagger: checkStagger,
-          shiftAxis: checkShiftAxis,
+          pitchX: rawPitchX ?? (spec.shiftAxis === 'none' ? (rawPitch ?? spec.dx) : spec.dx),
+          pitchY: rawPitchY ?? (spec.shiftAxis === 'none' ? (rawPitch ?? spec.dy) : spec.dy),
+          stagger: spec.staggerRatio,
+          shiftAxis: spec.shiftAxis,
           cellAngleRad: (cellAngleDeg * Math.PI) / 180,
           flip,
           requiredWeb: wallWidth,
@@ -605,16 +585,9 @@ function pointInRing2D(x: number, y: number, ring: readonly XY[]): boolean {
   return inside;
 }
 
-function distSqPointToSeg2D(px: number, py: number, s: Seg2): number {
-  if (s.len2 <= 1e-24) {
-    const vx = px - s.ax, vy = py - s.ay;
-    return vx * vx + vy * vy;
-  }
-  const t = Math.max(0, Math.min(1, ((px - s.ax) * s.dx + (py - s.ay) * s.dy) / s.len2));
-  const qx = s.ax + t * s.dx;
-  const qy = s.ay + t * s.dy;
-  const ex = px - qx;
-  const ey = py - qy;
+function distSqPtToSeg(px: number, py: number, ax: number, ay: number, dx: number, dy: number, len2: number): number {
+  const t = len2 <= 1e-24 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
+  const ex = px - (ax + t * dx), ey = py - (ay + t * dy);
   return ex * ex + ey * ey;
 }
 
@@ -632,14 +605,10 @@ function segsIntersectOrClose2D(
   }
   const abDx = bx - ax, abDy = by - ay, abLen2 = abDx * abDx + abDy * abDy;
   const cdDx = dx - cx, cdDy = dy - cy, cdLen2 = cdDx * cdDx + cdDy * cdDy;
-  const d1 = distSqPointToSeg2D(cx, cy, { ax, ay, bx, by, dx: abDx, dy: abDy, len2: abLen2, minX: 0, maxX: 0, minY: 0, maxY: 0 });
-  if (d1 < clearanceSq) return true;
-  const d2 = distSqPointToSeg2D(dx, dy, { ax, ay, bx, by, dx: abDx, dy: abDy, len2: abLen2, minX: 0, maxX: 0, minY: 0, maxY: 0 });
-  if (d2 < clearanceSq) return true;
-  const segCd: Seg2 = { ax: cx, ay: cy, bx: dx, by: dy, dx: cdDx, dy: cdDy, len2: cdLen2, minX: 0, maxX: 0, minY: 0, maxY: 0 };
-  if (distSqPointToSeg2D(ax, ay, segCd) < clearanceSq) return true;
-  if (distSqPointToSeg2D(bx, by, segCd) < clearanceSq) return true;
-  return false;
+  return distSqPtToSeg(cx, cy, ax, ay, abDx, abDy, abLen2) < clearanceSq
+    || distSqPtToSeg(dx, dy, ax, ay, abDx, abDy, abLen2) < clearanceSq
+    || distSqPtToSeg(ax, ay, cx, cy, cdDx, cdDy, cdLen2) < clearanceSq
+    || distSqPtToSeg(bx, by, cx, cy, cdDx, cdDy, cdLen2) < clearanceSq;
 }
 
 interface BoundaryLoopConstraint {
@@ -769,7 +738,8 @@ function buildBoundaryChecker2D(
       for (let i = 0; i < nearby.length; i++) {
         const item = allSegs[nearby[i]];
         const req = radius + (clearanceOverride >= 0 ? Math.min(clearanceOverride, item.clearance) : item.clearance);
-        if (distSqPointToSeg2D(cx, cy, item.seg) < req * req) return false;
+        const s = item.seg;
+        if (distSqPtToSeg(cx, cy, s.ax, s.ay, s.dx, s.dy, s.len2) < req * req) return false;
       }
       return true;
     },
@@ -806,40 +776,56 @@ function buildBoundaryChecker2D(
   };
 }
 
-function makeShapePolygon2D(shape: Exclude<CellGridShape, 'sketch'>, halfWidth: number, cx: number, cy: number, cosA: number, sinA: number): XY[] {
-  const rot = (lx: number, ly: number): XY => [cx + cosA * lx - sinA * ly, cy + sinA * lx + cosA * ly];
-  switch (shape) {
-    case 'square':
-      return [
-        rot(-halfWidth, -halfWidth),
-        rot(halfWidth, -halfWidth),
-        rot(halfWidth, halfWidth),
-        rot(-halfWidth, halfWidth),
+function wallCoedgesOf(eBaseK: string, eCapK: string, eVertK: string, eVertNext: string, isRaised: boolean): BrepCoedgeUse[] {
+  return isRaised
+    ? [
+        { edge: eBaseK, sense: 'forward' },
+        { edge: eVertNext, sense: 'forward' },
+        { edge: eCapK, sense: 'reversed' },
+        { edge: eVertK, sense: 'reversed' },
+      ]
+    : [
+        { edge: eCapK, sense: 'reversed' },
+        { edge: eVertK, sense: 'forward' },
+        { edge: eBaseK, sense: 'forward' },
+        { edge: eVertNext, sense: 'reversed' },
       ];
-    case 'diamond': {
-      const diag = halfWidth * SQRT2;
-      return [
-        rot(diag, 0),
-        rot(0, diag),
-        rot(-diag, 0),
-        rot(0, -diag),
-      ];
-    }
-    case 'hex': {
-      const rCirc = (halfWidth * 2) * INV_SQRT3;
-      const hx = rCirc * 0.5;
-      const pts: XY[] = [];
-      pts.push(rot(rCirc, 0));
-      pts.push(rot(hx, halfWidth));
-      pts.push(rot(-hx, halfWidth));
-      pts.push(rot(-rCirc, 0));
-      pts.push(rot(-hx, -halfWidth));
-      pts.push(rot(hx, -halfWidth));
-      return pts;
-    }
-    case 'circle':
-      return [];
+}
+
+function buildPlanarQuadWall(
+  ed: DirectBrepEditor,
+  prefix: string,
+  pB0: Point,
+  pB1: Point,
+  pC0: Point,
+  pC1: Point,
+  isRaised: boolean,
+  pad: number,
+): { surface: Surface; analytic: AnalyticSurfaceDescriptor } {
+  const origin = isRaised ? pB0 : pC1;
+  const uAxis = isRaised ? unit(sub(pB1, pB0)) : unit(sub(pC0, pC1));
+  const diag = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
+  const wallNormal = unit(cross(uAxis, diag));
+  const vAxis = unit(cross(wallNormal, uAxis));
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const q of [pB0, pB1, pC1, pC0]) {
+    const d = sub(q, origin);
+    const uu = dot(d, uAxis), vv = dot(d, vAxis);
+    if (uu < uMin) uMin = uu; if (uu > uMax) uMax = uu;
+    if (vv < vMin) vMin = vv; if (vv > vMax) vMax = vv;
   }
+  return {
+    surface: buildRectPlaneSurface(ed.nextGeomId(prefix), origin, uAxis, vAxis, uMin - pad, uMax + pad, vMin - pad, vMax + pad),
+    analytic: analyticPlane(origin, wallNormal, uAxis, vAxis),
+  };
+}
+
+function makeShapePolygon2D(shape: Exclude<CellGridShape, 'sketch'>, halfWidth: number, cx: number, cy: number, cosA: number, sinA: number): XY[] {
+  if (shape === 'circle') return [];
+  return makeBuiltinCellSegments(shape, halfWidth).map(s => {
+    const p = segStart(s);
+    return [cx + cosA * p[0] - sinA * p[1], cy + sinA * p[0] + cosA * p[1]];
+  });
 }
 
 interface PlacedCell2D {
@@ -870,18 +856,154 @@ function usesExtendedCellGridPath(cfg: ResolvedCellGridConfig): boolean {
   );
 }
 
-function makeReportExtraFields(cfg: ResolvedCellGridConfig, cells: readonly PlacedCell2D[]): Partial<CellGridReport> {
+interface LatticeSpec {
+  readonly dx: number;
+  readonly dy: number;
+  readonly shiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col';
+  readonly staggerRatio: number;
+  readonly cellOuterR: number;
+}
+
+function resolveLatticeSpec(
+  cellShape: CellGridShape,
+  cellSize: number,
+  wallWidth: number,
+  pitchX: number | undefined,
+  pitchY: number | undefined,
+  stagger: number,
+  customMaxRadius?: number,
+): LatticeSpec {
+  if (cellShape === 'sketch') {
+    return {
+      dx: pitchX!,
+      dy: pitchY!,
+      shiftAxis: stagger > 0 ? 'x-on-odd-row' : 'none',
+      staggerRatio: stagger,
+      cellOuterR: customMaxRadius!,
+    };
+  }
+  const P = cellSize + wallWidth;
+  const native = pitchX === undefined && pitchY === undefined && stagger === 0;
+  const defDx = cellShape === 'diamond' ? P * SQRT2 : cellShape === 'hex' ? P * SQRT3 * 0.5 : P;
+  const defDy = cellShape === 'diamond' ? P * SQRT2 * 0.5 : P;
+  const shiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col' =
+    native && cellShape === 'hex' ? 'y-on-odd-col'
+      : (native && cellShape === 'diamond') || stagger > 0 ? 'x-on-odd-row'
+        : 'none';
+  const cellOuterR = cellShape === 'circle' ? cellSize * 0.5 : cellShape === 'hex' ? cellSize * INV_SQRT3 : cellSize * 0.5 * SQRT2;
+  return {
+    dx: pitchX ?? defDx,
+    dy: pitchY ?? defDy,
+    shiftAxis,
+    staggerRatio: native && (cellShape === 'diamond' || cellShape === 'hex') ? 0.5 : stagger,
+    cellOuterR,
+  };
+}
+
+function finalizeCellGrid(
+  ed: DirectBrepEditor,
+  surfaceKind: CellGridReport['surfaceKind'],
+  cfg: ResolvedCellGridConfig,
+  cells: readonly PlacedCell2D[],
+  depthMM: number,
+  throughThicknessMM: number | null,
+): CellGridResult {
+  const { brep, addedFaceCount } = ed.build();
+  const chk = checkBrep(brep, { strict: true });
+  if (!chk.valid) {
+    failCellGrid('CELL_GRID_GEOMETRY', `strict B-rep check failed after ${surfaceKind} cell grid: ${chk.issues[0] ?? 'invalid B-rep'}`);
+  }
   const clippedCellCount = cells.reduce((acc, c) => acc + (c.clipped ? 1 : 0), 0);
   return {
-    ...(cfg.pitchX !== undefined ? { pitchXMM: cfg.pitchX } : {}),
-    ...(cfg.pitchY !== undefined ? { pitchYMM: cfg.pitchY } : {}),
-    stagger: cfg.stagger,
-    cellAngleDeg: cfg.cellAngleDeg,
-    flip: cfg.flip,
-    clip: cfg.clip,
-    clippedCellCount,
-    ...(cfg.minWebClearanceMM !== null ? { minWebClearanceMM: cfg.minWebClearanceMM } : {}),
+    brep,
+    report: {
+      surfaceKind,
+      mode: cfg.mode,
+      cellShape: cfg.cellShape,
+      cellCount: cells.length,
+      pitchMM: cfg.pitch,
+      cellSizeMM: cfg.cellSize,
+      wallWidthMM: cfg.wallWidth,
+      depthMM,
+      through: surfaceKind === 'curved' ? false : cfg.through,
+      draftDeg: cfg.draftDeg,
+      marginMM: cfg.margin,
+      angleDeg: cfg.angleDeg,
+      throughThicknessMM,
+      addedFaceCount,
+      ...(cfg.pitchX !== undefined ? { pitchXMM: cfg.pitchX } : {}),
+      ...(cfg.pitchY !== undefined ? { pitchYMM: cfg.pitchY } : {}),
+      stagger: cfg.stagger,
+      cellAngleDeg: cfg.cellAngleDeg,
+      flip: cfg.flip,
+      clip: cfg.clip,
+      clippedCellCount,
+      ...(cfg.minWebClearanceMM !== null ? { minWebClearanceMM: cfg.minWebClearanceMM } : {}),
+    },
   };
+}
+
+function ringMidpoint(ring: readonly XY[]): XY {
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of ring) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  return [0.5 * (minX + maxX), 0.5 * (minY + maxY)];
+}
+
+function cellFitsChecker(checker: BoundaryChecker2D, cell: PlacedCell2D, clearance: number): boolean {
+  if (cell.baseSegs && cell.baseSegs.length > 0) {
+    return checker.containsPolygon(sampleMixedLoop2D(cell.baseSegs, 6), clearance);
+  }
+  return cell.basePoly.length > 0
+    ? checker.containsPolygon(cell.basePoly, clearance)
+    : checker.containsCircle(cell.center[0], cell.center[1], cell.baseRadius, clearance);
+}
+
+function ruledWallSurface(ed: DirectBrepEditor, prefix: string, baseCurve: Curve, capCurve: Curve, isRaised: boolean): Surface {
+  return isRaised
+    ? buildRuledWallSurface(ed.nextGeomId(prefix), baseCurve, capCurve)
+    : buildRuledWallSurface(
+        ed.nextGeomId(prefix),
+        reverseCurveDirection(ed.nextGeomId('rc'), capCurve),
+        reverseCurveDirection(ed.nextGeomId('rb'), baseCurve),
+      );
+}
+
+function wireCellLoopEdges(
+  ed: DirectBrepEditor,
+  targetFaceId: string,
+  basePts3D: readonly Point[],
+  capPts3D: readonly Point[],
+  cBaseCurves: readonly Curve[],
+  cCapCurves: readonly Curve[],
+  isRaised: boolean,
+): { eBase: string[]; eCap: string[]; eVert: string[] } {
+  const m = basePts3D.length;
+  const vBase = basePts3D.map(p => ed.addVertex(p));
+  const vCap = capPts3D.map(p => ed.addVertex(p));
+  const eBase: string[] = [];
+  const eCap: string[] = [];
+  const eVert: string[] = [];
+  for (let k = 0; k < m; k++) {
+    const next = (k + 1) % m;
+    eBase.push(ed.addEdge(cBaseCurves[k], vBase[k], vBase[next]));
+    eCap.push(ed.addEdge(cCapCurves[k], vCap[k], vCap[next]));
+    eVert.push(
+      isRaised
+        ? ed.addEdge(lineCurve(ed.nextGeomId('ev'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
+        : ed.addEdge(lineCurve(ed.nextGeomId('ev'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
+    );
+  }
+  const hostHole: BrepCoedgeUse[] = [];
+  for (let k = m - 1; k >= 0; k--) hostHole.push({ edge: eBase[k], sense: 'reversed' });
+  ed.appendInnerLoop(targetFaceId, hostHole);
+  return { eBase, eCap, eVert };
+}
+
+function forwardLoopCoedges(edges: readonly string[]): BrepCoedgeUse[] {
+  return edges.map(edge => ({ edge, sense: 'forward' }));
 }
 
 function generateCellsInChecker(
@@ -894,68 +1016,10 @@ function generateCellsInChecker(
 ): PlacedCell2D[] {
   const { cellShape, cellSize, wallWidth, taperInset, margin, angleDeg, maxCells } = cfg;
   const effectiveMargin = margin + BASE_SAFETY_INSET_MM + extraClearance;
-  const P = cellSize + wallWidth;
   const extended = usesExtendedCellGridPath(cfg);
-
-  let dx: number;
-  let dy: number;
-  let shiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col';
-  let staggerRatio = 0.5;
-  let cellOuterR: number;
-
-  if (cellShape === 'sketch') {
-    const prof = cfg.customProfile!;
-    dx = cfg.pitchX!;
-    dy = cfg.pitchY!;
-    shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
-    staggerRatio = cfg.stagger;
-    cellOuterR = prof.maxRadius;
-  } else {
-    switch (cellShape) {
-      case 'square':
-        dx = cfg.pitchX ?? P;
-        dy = cfg.pitchY ?? P;
-        shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
-        staggerRatio = cfg.stagger;
-        cellOuterR = (cellSize * 0.5) * SQRT2;
-        break;
-      case 'circle':
-        dx = cfg.pitchX ?? P;
-        dy = cfg.pitchY ?? P;
-        shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
-        staggerRatio = cfg.stagger;
-        cellOuterR = cellSize * 0.5;
-        break;
-      case 'diamond':
-        if (cfg.pitchX === undefined && cfg.pitchY === undefined && cfg.stagger === 0) {
-          dx = P * SQRT2;
-          dy = dx * 0.5;
-          shiftAxis = 'x-on-odd-row';
-          staggerRatio = 0.5;
-        } else {
-          dx = cfg.pitchX ?? (P * SQRT2);
-          dy = cfg.pitchY ?? ((P * SQRT2) * 0.5);
-          shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
-          staggerRatio = cfg.stagger;
-        }
-        cellOuterR = (cellSize * 0.5) * SQRT2;
-        break;
-      case 'hex':
-        if (cfg.pitchX === undefined && cfg.pitchY === undefined && cfg.stagger === 0) {
-          dx = (P * SQRT3) * 0.5;
-          dy = P;
-          shiftAxis = 'y-on-odd-col';
-          staggerRatio = 0.5;
-        } else {
-          dx = cfg.pitchX ?? ((P * SQRT3) * 0.5);
-          dy = cfg.pitchY ?? P;
-          shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
-          staggerRatio = cfg.stagger;
-        }
-        cellOuterR = cellSize * INV_SQRT3;
-        break;
-    }
-  }
+  const { dx, dy, shiftAxis, staggerRatio, cellOuterR } = resolveLatticeSpec(
+    cellShape, cellSize, wallWidth, cfg.pitchX, cfg.pitchY, cfg.stagger, cfg.customProfile?.maxRadius,
+  );
 
   let originX = centerHint ? centerHint[0] : 0.5 * (checker.minX + checker.maxX);
   let originY = centerHint ? centerHint[1] : 0.5 * (checker.minY + checker.maxY);
@@ -1012,164 +1076,98 @@ function generateCellsInChecker(
   const halfCap = Math.max(MIN_CORE_RADIUS_MM, halfBase - taperInset);
 
   const cells: PlacedCell2D[] = [];
-
-  if (!extended) {
-    // Untouched legacy fast path for built-in 4 shapes with `clip: 'whole'` and standard lattice parameters.
-    const builtinShape = cellShape as Exclude<CellGridShape, 'sketch'>;
-    for (let j = jLo; j <= jHi; j++) {
-      for (let i = iLo; i <= iHi; i++) {
-        let lu = i * dx;
-        let lv = j * dy;
-        if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += 0.5 * dx;
-        if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += 0.5 * dy;
-
-        const cx = originX + cosA * lu - sinA * lv;
-        const cy = originY + sinA * lu + cosA * lv;
-
-        if (
-          cx < checker.minX - 1e-6 || cx > checker.maxX + 1e-6 ||
-          cy < checker.minY - 1e-6 || cy > checker.maxY + 1e-6
-        ) {
-          continue;
-        }
-
-        if (builtinShape === 'circle') {
-          if (!checker.containsCircle(cx, cy, halfBase, effectiveMargin)) continue;
-          cells.push({
-            center: [cx, cy],
-            baseRadius: halfBase,
-            capRadius: halfCap,
-            basePoly: [],
-            capPoly: [],
-            maxRadius: halfBase,
-          });
-        } else {
-          const basePoly = makeShapePolygon2D(builtinShape, halfBase, cx, cy, cosA, sinA);
-          if (!checker.containsPolygon(basePoly, effectiveMargin)) continue;
-          const capPoly = taperInset === 0
-            ? basePoly
-            : makeShapePolygon2D(builtinShape, halfCap, cx, cy, cosA, sinA);
-          cells.push({
-            center: [cx, cy],
-            baseRadius: halfBase,
-            capRadius: halfCap,
-            basePoly,
-            capPoly,
-            maxRadius: cellOuterR,
-          });
-        }
-
-        if (cells.length > maxCells) {
-          failCellGrid(
-            'CELL_GRID_CELL_LIMIT',
-            `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
-          );
-        }
-      }
+  const pushCell = (cell: PlacedCell2D) => {
+    cells.push(cell);
+    if (cells.length > maxCells) {
+      failCellGrid(
+        'CELL_GRID_CELL_LIMIT',
+        `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
+      );
     }
-  } else {
-    // Extended analytic Line+Arc path: custom sketch cells, stagger/flip/cellAngle/pitchX/pitchY, and `clip: 'free'` (#3861).
-    const protoSegs: readonly LineOrArcSeg2[] = cellShape === 'sketch'
-      ? cfg.customProfile!.segments
-      : makeBuiltinCellSegments(cellShape, halfBase);
-    const protoCapSegs: readonly LineOrArcSeg2[] = taperInset === 0
+  };
+
+  let protoSegs: readonly LineOrArcSeg2[] = [];
+  let protoCapSegs: readonly LineOrArcSeg2[] = [];
+  let fullCellArea = 0;
+  let totalCellAngleRad = theta;
+  const activeDomain = clipDomain ?? [];
+  let domMinX = checker.minX, domMaxX = checker.maxX, domMinY = checker.minY, domMaxY = checker.maxY;
+
+  if (extended) {
+    protoSegs = cellShape === 'sketch' ? cfg.customProfile!.segments : makeBuiltinCellSegments(cellShape, halfBase);
+    protoCapSegs = taperInset === 0
       ? protoSegs
       : cellShape === 'sketch'
         ? (offsetMixedLoopInward1to1(protoSegs, taperInset, MIN_CORE_RADIUS_MM) ?? protoSegs)
         : makeBuiltinCellSegments(cellShape, halfCap);
-    const fullCellArea = cellShape === 'sketch'
-      ? cfg.customProfile!.area
-      : Math.abs(ringArea(protoSegs));
-    const totalCellAngleRad = theta + (cfg.cellAngleDeg * Math.PI) / 180;
-    const activeDomain = clipDomain ?? [];
-
-    let domMinX = checker.minX, domMaxX = checker.maxX, domMinY = checker.minY, domMaxY = checker.maxY;
+    fullCellArea = cellShape === 'sketch' ? cfg.customProfile!.area : Math.abs(ringArea(protoSegs));
+    totalCellAngleRad = theta + (cfg.cellAngleDeg * Math.PI) / 180;
     if (activeDomain.length > 0) {
       domMinX = Infinity; domMaxX = -Infinity; domMinY = Infinity; domMaxY = -Infinity;
       for (const r of activeDomain) {
         const [x0, y0, x1, y1] = regionBox(r);
-        if (x0 < domMinX) domMinX = x0;
-        if (x1 > domMaxX) domMaxX = x1;
-        if (y0 < domMinY) domMinY = y0;
-        if (y1 > domMaxY) domMaxY = y1;
+        if (x0 < domMinX) domMinX = x0; if (x1 > domMaxX) domMaxX = x1;
+        if (y0 < domMinY) domMinY = y0; if (y1 > domMaxY) domMaxY = y1;
       }
     }
+  }
 
-    for (let j = jLo; j <= jHi; j++) {
-      for (let i = iLo; i <= iHi; i++) {
-        let lu = i * dx;
-        let lv = j * dy;
-        if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += staggerRatio * dx;
-        if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += staggerRatio * dy;
+  const padBox = extended ? cellOuterR : 0;
+  for (let j = jLo; j <= jHi; j++) {
+    for (let i = iLo; i <= iHi; i++) {
+      let lu = i * dx;
+      let lv = j * dy;
+      if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += staggerRatio * dx;
+      if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += staggerRatio * dy;
 
-        const cx = originX + cosA * lu - sinA * lv;
-        const cy = originY + sinA * lu + cosA * lv;
+      const cx = originX + cosA * lu - sinA * lv;
+      const cy = originY + sinA * lu + cosA * lv;
 
-        const padBox = cellOuterR;
-        if (
-          cx < domMinX - padBox - 1e-6 || cx > domMaxX + padBox + 1e-6 ||
-          cy < domMinY - padBox - 1e-6 || cy > domMaxY + padBox + 1e-6
-        ) {
-          continue;
+      if (
+        cx < domMinX - padBox - 1e-6 || cx > domMaxX + padBox + 1e-6 ||
+        cy < domMinY - padBox - 1e-6 || cy > domMaxY + padBox + 1e-6
+      ) {
+        continue;
+      }
+
+      if (!extended) {
+        const builtinShape = cellShape as Exclude<CellGridShape, 'sketch'>;
+        if (builtinShape === 'circle') {
+          if (!checker.containsCircle(cx, cy, halfBase, effectiveMargin)) continue;
+          pushCell({ center: [cx, cy], baseRadius: halfBase, capRadius: halfCap, basePoly: [], capPoly: [], maxRadius: halfBase });
+        } else {
+          const basePoly = makeShapePolygon2D(builtinShape, halfBase, cx, cy, cosA, sinA);
+          if (!checker.containsPolygon(basePoly, effectiveMargin)) continue;
+          const capPoly = taperInset === 0 ? basePoly : makeShapePolygon2D(builtinShape, halfCap, cx, cy, cosA, sinA);
+          pushCell({ center: [cx, cy], baseRadius: halfBase, capRadius: halfCap, basePoly, capPoly, maxRadius: cellOuterR });
         }
+        continue;
+      }
 
-        const mirrored = cfg.flip && (((i + j) & 1) !== 0);
-        const placedBase = transformCellSegments(protoSegs, cx, cy, totalCellAngleRad, mirrored);
-        const insideStrictly = activeDomain.length > 0
-          ? isCellStrictlyInsideClipDomain(placedBase, activeDomain, 1e-5)
-          : checker.containsPolygon(sampleMixedLoop2D(placedBase, 6), effectiveMargin);
+      const mirrored = cfg.flip && (((i + j) & 1) !== 0);
+      const placedBase = transformCellSegments(protoSegs, cx, cy, totalCellAngleRad, mirrored);
+      const insideStrictly = activeDomain.length > 0
+        ? isCellStrictlyInsideClipDomain(placedBase, activeDomain, 1e-5)
+        : checker.containsPolygon(sampleMixedLoop2D(placedBase, 6), effectiveMargin);
 
-        if (insideStrictly) {
-          const placedCap = taperInset === 0
-            ? placedBase
-            : transformCellSegments(protoCapSegs, cx, cy, totalCellAngleRad, mirrored);
-          cells.push({
-            center: [cx, cy],
-            baseRadius: halfBase,
-            capRadius: halfCap,
-            basePoly: [],
-            capPoly: [],
-            baseSegs: placedBase,
-            capSegs: placedCap,
-            clipped: false,
-            maxRadius: cellOuterR,
+      if (insideStrictly) {
+        const placedCap = taperInset === 0 ? placedBase : transformCellSegments(protoCapSegs, cx, cy, totalCellAngleRad, mirrored);
+        pushCell({
+          center: [cx, cy], baseRadius: halfBase, capRadius: halfCap, basePoly: [], capPoly: [],
+          baseSegs: placedBase, capSegs: placedCap, clipped: false, maxRadius: cellOuterR,
+        });
+      } else if (cfg.clip === 'free' && activeDomain.length > 0) {
+        for (const pieceBase of clipCellLoopToDomain(placedBase, activeDomain, fullCellArea, cfg.minClippedAreaRatio)) {
+          const pieceCap = taperInset === 0 ? pieceBase : offsetMixedLoopInward1to1(pieceBase, taperInset, MIN_CORE_RADIUS_MM);
+          if (!pieceCap) continue;
+          const b = loopBounds2D(pieceBase);
+          const pMaxR = 0.5 * Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
+          pushCell({
+            center: [0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY)],
+            baseRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR),
+            capRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR - taperInset),
+            basePoly: [], capPoly: [], baseSegs: pieceBase, capSegs: pieceCap, clipped: true, maxRadius: pMaxR,
           });
-        } else if (cfg.clip === 'free' && activeDomain.length > 0) {
-          const pieces = clipCellLoopToDomain(placedBase, activeDomain, fullCellArea, cfg.minClippedAreaRatio);
-          for (const pieceBase of pieces) {
-            const pieceCap = taperInset === 0
-              ? pieceBase
-              : offsetMixedLoopInward1to1(pieceBase, taperInset, MIN_CORE_RADIUS_MM);
-            if (!pieceCap) continue; // Clipped corner sliver collapses under draft; skip safely.
-            const b = loopBounds2D(pieceBase);
-            const pcx = 0.5 * (b.minX + b.maxX);
-            const pcy = 0.5 * (b.minY + b.maxY);
-            const pMaxR = 0.5 * Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
-            cells.push({
-              center: [pcx, pcy],
-              baseRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR),
-              capRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR - taperInset),
-              basePoly: [],
-              capPoly: [],
-              baseSegs: pieceBase,
-              capSegs: pieceCap,
-              clipped: true,
-              maxRadius: pMaxR,
-            });
-            if (cells.length > maxCells) {
-              failCellGrid(
-                'CELL_GRID_CELL_LIMIT',
-                `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
-              );
-            }
-          }
-        }
-
-        if (cells.length > maxCells) {
-          failCellGrid(
-            'CELL_GRID_CELL_LIMIT',
-            `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
-          );
         }
       }
     }
@@ -1215,25 +1213,59 @@ function buildRectPlaneSurface(
   };
 }
 
-function buildPlanarArcCurve(
+function placedCellLoops(
+  cell: PlacedCell2D,
+  cellShape: CellGridShape,
+): { readonly baseSegs: readonly LineOrArcSeg2[]; readonly capSegs: readonly LineOrArcSeg2[] } {
+  if (cell.baseSegs && cell.baseSegs.length > 0) {
+    return { baseSegs: cell.baseSegs, capSegs: cell.capSegs ?? cell.baseSegs };
+  }
+  if (cellShape === 'circle') {
+    const c: [number, number] = [cell.center[0], cell.center[1]];
+    const baseSegs: LineOrArcSeg2[] = [
+      { kind: 'arc', c, r: cell.baseRadius, t0: 0, sweep: Math.PI },
+      { kind: 'arc', c, r: cell.baseRadius, t0: Math.PI, sweep: Math.PI },
+    ];
+    const capSegs: LineOrArcSeg2[] = cell.capRadius === cell.baseRadius
+      ? baseSegs
+      : [
+          { kind: 'arc', c, r: cell.capRadius, t0: 0, sweep: Math.PI },
+          { kind: 'arc', c, r: cell.capRadius, t0: Math.PI, sweep: Math.PI },
+        ];
+    return { baseSegs, capSegs };
+  }
+  const polyToSegs = (poly: readonly XY[]): LineOrArcSeg2[] => {
+    const out: LineOrArcSeg2[] = [];
+    for (let k = 0; k < poly.length; k++) {
+      const a = poly[k];
+      const b = poly[(k + 1) % poly.length];
+      out.push({ kind: 'line', a: [a[0], a[1]], b: [b[0], b[1]] });
+    }
+    return out;
+  };
+  const baseSegs = polyToSegs(cell.basePoly);
+  const capSegs = cell.capPoly === cell.basePoly ? baseSegs : polyToSegs(cell.capPoly);
+  return { baseSegs, capSegs };
+}
+
+function buildArcCurve3D(
   id: string,
-  frame: PlanarFrame3D,
-  center2: XY,
+  center3: Point,
+  e1: Point,
+  e2: Point,
   radius: number,
   t0: number,
   sweep: number,
-  z: number,
   forcedSpans?: number,
   snapStart?: Point,
   snapEnd?: Point,
 ): Curve {
-  const center3 = frame3DToPoint(frame, center2[0], center2[1], z);
   const spans = forcedSpans ?? Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI * 0.5)));
   const step = sweep / spans;
   const halfStep = step * 0.5;
   const wMid = Math.cos(halfStep);
   const ptAt = (th: number, rScale = 1): Point =>
-    add(center3, add(scale(frame.e1, radius * rScale * Math.cos(th)), scale(frame.e2, radius * rScale * Math.sin(th))));
+    add(center3, add(scale(e1, radius * rScale * Math.cos(th)), scale(e2, radius * rScale * Math.sin(th))));
 
   const cps: Point[] = [ptAt(t0)];
   const ws: number[] = [1];
@@ -1256,77 +1288,10 @@ function buildPlanarArcCurve(
   return { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
 }
 
-function buildHalfCircleArcCurve(
-  id: string,
-  center: Point,
-  dir0: Point,
-  dir90: Point,
-  radius: number,
-): Curve {
-  const r = radius;
-  const w = ARC_HALF_WEIGHT;
-  const p0 = add(center, scale(dir0, r));
-  const p1 = add(center, add(scale(dir0, r), scale(dir90, r)));
-  const p2 = add(center, scale(dir90, r));
-  const p3 = add(center, add(scale(dir0, -r), scale(dir90, r)));
-  const p4 = add(center, scale(dir0, -r));
-  return {
-    kind: 'curve',
-    id,
-    degree: 2,
-    knots: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
-    controlPoints: [p0, p1, p2, p3, p4],
-    weights: [1, w, 1, w, 1],
-  };
-}
-
-function buildCylinderArcCurve(
-  id: string,
-  centerOnAxis: Point,
-  e1: Point,
-  e2: Point,
-  radius: number,
-  theta0: number,
-  theta1: number,
-): Curve {
-  const dTheta = theta1 - theta0;
-  const spans = Math.max(1, Math.ceil(Math.abs(dTheta) / (Math.PI * 0.5)));
-  const step = dTheta / spans;
-  const halfStep = step * 0.5;
-  const wMid = Math.cos(halfStep);
-  const ptAt = (th: number, rScale = 1): Point =>
-    add(centerOnAxis, add(scale(e1, radius * rScale * Math.cos(th)), scale(e2, radius * rScale * Math.sin(th))));
-
-  const cps: Point[] = [ptAt(theta0)];
-  const ws: number[] = [1];
-  const knots: number[] = [0, 0, 0];
-
-  for (let s = 0; s < spans; s++) {
-    const a = theta0 + s * step;
-    const mid = a + halfStep;
-    const b = a + step;
-    cps.push(ptAt(mid, 1 / wMid));
-    ws.push(wMid);
-    cps.push(ptAt(b));
-    ws.push(1);
-    const k = (s + 1) / spans;
-    if (s < spans - 1) {
-      knots.push(k, k);
-    } else {
-      knots.push(1, 1, 1);
-    }
-  }
-  return { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
-}
-
-function buildLinearCurve(id: string, p0: Point, p1: Point): Curve {
-  return lineCurve(id, p0, p1);
-}
-
 /** Smooth C2 clamped cubic B-spline through ordered points P[0..n-1] using shared parameter grid t[0..n-1]. */
 function interpolateClampedCubicCurve(id: string, points: readonly Point[], params?: readonly number[]): Curve {
   const n = points.length;
-  if (n <= 2) return buildLinearCurve(id, points[0], points[n - 1]);
+  if (n <= 2) return lineCurve(id, points[0], points[n - 1]);
   const t = params ? params.slice() : points.map((_, i) => i / (n - 1));
   // For n >= 4 (cubic B-spline with clamped averaging knots):
   // Total control points P_ctrl = n: endpoints exact (ctrl[0] = points[0], ctrl[n-1] = points[n-1]),
@@ -1408,7 +1373,7 @@ function interpolateClampedCubicCurve(id: string, points: readonly Point[], para
     }
     const diag = N[col][col];
     if (Math.abs(diag) < 1e-14) {
-      return buildLinearCurve(id, points[0], points[n - 1]);
+      return lineCurve(id, points[0], points[n - 1]);
     }
     for (let r = col + 1; r < n; r++) {
       const f = N[r][col] / diag;
@@ -1686,38 +1651,49 @@ export function pointToFrame2D(f: PlanarFrame3D, p: Point): XY {
   return [dot(d, f.e1), dot(d, f.e2)];
 }
 
-function sampleFaceLoopsInPlane(brep: Brep, face: BrepFace, frame: PlanarFrame3D): { outer: XY[]; holes: XY[][] } {
+function sampleFaceLoopSamples3D(
+  brep: Brep,
+  face: BrepFace,
+  curveSteps: number,
+  fixedSteps = false,
+): { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] {
   const loopsById = new Map(brep.loops.map(l => [l.id, l]));
   const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
   const edgesById = new Map(brep.edges.map(e => [e.id, e]));
-
-  let outer: XY[] = [];
-  const holes: XY[][] = [];
-
+  const faceByLoop = new Map<string, string>();
+  for (const f of brep.faces) for (const l of f.loops) faceByLoop.set(l, f.id);
+  const out: { kind: 'outer' | 'inner'; items: { p3: Point; isSeam: boolean }[] }[] = [];
   for (const lid of face.loops) {
     const lp = loopsById.get(lid);
     if (!lp) continue;
-    const raw: XY[] = [];
+    const items: { p3: Point; isSeam: boolean }[] = [];
     for (const cid of lp.coedges) {
       const ce = coedgesById.get(cid);
       const ed = ce ? edgesById.get(ce.edge) : undefined;
       if (!ce || !ed) continue;
-      const isLine = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
-      const count = isLine ? 1 : 24;
+      const twinCe = ce.twin ? coedgesById.get(ce.twin) : undefined;
+      const isSeam = twinCe ? faceByLoop.get(twinCe.loop) === face.id : false;
+      const isLine = !fixedSteps && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
+      const count = isLine ? 1 : curveSteps;
       const [t0, t1] = curveDomain(ed.curve);
       const ev = curveEvaluator(ed.curve);
       for (let k = 0; k < count; k++) {
         const s = ce.sense === 'forward' ? k / count : 1 - k / count;
-        const p3 = ev(t0 + (t1 - t0) * s);
-        raw.push(pointToFrame2D(frame, p3));
+        items.push({ p3: ev(t0 + (t1 - t0) * s), isSeam });
       }
     }
-    if (lp.kind === 'outer') {
-      outer = orientRing2D(raw, true);
-    } else {
-      const oriented = orientRing2D(raw, true);
-      if (oriented.length >= 3) holes.push(oriented);
-    }
+    out.push({ kind: lp.kind, items });
+  }
+  return out;
+}
+
+function sampleFaceLoopsInPlane(brep: Brep, face: BrepFace, frame: PlanarFrame3D): { outer: XY[]; holes: XY[][] } {
+  let outer: XY[] = [];
+  const holes: XY[][] = [];
+  for (const lp of sampleFaceLoopSamples3D(brep, face, 24)) {
+    const oriented = orientRing2D(lp.items.map(it => pointToFrame2D(frame, it.p3)), true);
+    if (lp.kind === 'outer') outer = oriented;
+    else if (oriented.length >= 3) holes.push(oriented);
   }
   return { outer, holes };
 }
@@ -1877,35 +1853,18 @@ function findPlanarThroughExit(
     let maxT = -Infinity;
     let minT = Infinity;
     for (const cell of cells) {
-      if (cell.baseSegs && cell.baseSegs.length > 0) {
-        const poly = sampleMixedLoop2D(cell.baseSegs, 6);
-        if (!cand.checker.containsPolygon(poly, BASE_SAFETY_INSET_MM)) { ok = false; break; }
-        for (const p of poly) {
-          const pw = frame3DToPoint(frame, p[0], p[1], 0);
-          const t = dot(sub(pw, cand.origin), cand.normal) / den;
-          if (!(t > 0.01)) { ok = false; break; }
-          if (t < minT) minT = t;
-          if (t > maxT) maxT = t;
-        }
-      } else if (cell.basePoly.length > 0) {
-        if (!cand.checker.containsPolygon(cell.basePoly, BASE_SAFETY_INSET_MM)) { ok = false; break; }
-        for (const p of cell.basePoly) {
-          const pw = frame3DToPoint(frame, p[0], p[1], 0);
-          const t = dot(sub(pw, cand.origin), cand.normal) / den;
-          if (!(t > 0.01)) { ok = false; break; }
-          if (t < minT) minT = t;
-          if (t > maxT) maxT = t;
-        }
-      } else {
-        const pw = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
+      if (!cellFitsChecker(cand.checker, cell, BASE_SAFETY_INSET_MM)) { ok = false; break; }
+      const pts: readonly XY[] = (cell.baseSegs && cell.baseSegs.length > 0)
+        ? sampleMixedLoop2D(cell.baseSegs, 6)
+        : cell.basePoly.length > 0
+          ? cell.basePoly
+          : [cell.center];
+      for (const p of pts) {
+        const pw = frame3DToPoint(frame, p[0], p[1], 0);
         const t = dot(sub(pw, cand.origin), cand.normal) / den;
         if (!(t > 0.01)) { ok = false; break; }
         if (t < minT) minT = t;
         if (t > maxT) maxT = t;
-        if (!cand.checker.containsCircle(cell.center[0], cell.center[1], cell.baseRadius, BASE_SAFETY_INSET_MM)) {
-          ok = false;
-          break;
-        }
       }
       if (!ok) break;
     }
@@ -1985,10 +1944,7 @@ function buildPlanarCellGrid(
     failCellGrid('CELL_GRID_GEOMETRY', `target planar face "${targetFace.id}" has degenerate boundary`);
   }
 
-  const faceMidX = 0.5 * (outer.reduce((m, p) => Math.min(m, p[0]), Infinity) + outer.reduce((m, p) => Math.max(m, p[0]), -Infinity));
-  const faceMidY = 0.5 * (outer.reduce((m, p) => Math.min(m, p[1]), Infinity) + outer.reduce((m, p) => Math.max(m, p[1]), -Infinity));
-
-  const reg = makeBoundaryRegionConstraints(boundary, [faceMidX, faceMidY], outer);
+  const reg = makeBoundaryRegionConstraints(boundary, ringMidpoint(outer), outer);
   const constraints: BoundaryLoopConstraint[] = [{ outer, holes }, ...reg.constraints];
   const maxR = Math.max(cfg.cellSize, cfg.pitch) * 2;
   const checker = buildBoundaryChecker2D(constraints, cfg.margin + BASE_SAFETY_INSET_MM, maxR);
@@ -2018,467 +1974,127 @@ function buildPlanarCellGrid(
     const cell = cells[ci];
     const dirSign = cfg.mode === 'raised' ? 1 : -1;
     const isRaised = cfg.mode === 'raised';
+    const { baseSegs, capSegs: defaultCapSegs } = placedCellLoops(cell, cfg.cellShape);
+    const m = baseSegs.length;
+    const hasArcs = baseSegs.some(s => s.kind === 'arc');
 
-    if (cell.baseSegs && cell.baseSegs.length > 0) {
-      // Exact analytic mixed Line + Circular Arc cell splice (custom sketch cells, `clip: 'free'`, extended modes; #3861).
-      const baseSegs = cell.baseSegs;
-      const m = baseSegs.length;
-      const hasArcs = baseSegs.some(s => s.kind === 'arc');
+    let capSegs: readonly LineOrArcSeg2[];
+    let zCap = dirSign * cfg.depth;
+    let obliqueBack = false;
+    const basePts3D: Point[] = [];
+    const capPts3D: Point[] = [];
 
-      let capSegs: readonly LineOrArcSeg2[];
-      let zCap = dirSign * cfg.depth;
-      let obliqueBack = false;
-      const basePts3D: Point[] = [];
-      const capPts3D: Point[] = [];
-
-      if (throughExit) {
-        const den = dot(frame.n, throughExit.backNormal);
-        const isParallelBack = Math.abs(den + 1) <= 1e-4;
-        if (hasArcs && !isParallelBack) {
-          failCellGrid(
-            'CELL_GRID_GEOMETRY',
-            'curved custom or clipped cell through cut on oblique back wall is unsupported; use parallel back face',
-          );
-        }
-        const pCenter = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
-        const tCenter = dot(sub(pCenter, throughExit.backOrigin), throughExit.backNormal) / den;
-        if (taperRad === 0) {
-          capSegs = baseSegs;
-        } else {
-          const off = offsetMixedLoopInward1to1(baseSegs, tCenter * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
-          if (!off) {
-            failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses through cell perforation before exit');
-          }
-          capSegs = off;
-        }
-        if (isParallelBack) {
-          zCap = -tCenter;
-          for (let k = 0; k < m; k++) {
-            const sb = segStart(baseSegs[k]);
-            const sc = segStart(capSegs[k]);
-            basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
-            capPts3D.push(frame3DToPoint(frame, sc[0], sc[1], zCap));
-          }
-        } else {
-          obliqueBack = true;
-          for (let k = 0; k < m; k++) {
-            const sb = segStart(baseSegs[k]);
-            const sc = segStart(capSegs[k]);
-            basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
-            const pcBase = frame3DToPoint(frame, sc[0], sc[1], 0);
-            const t = dot(sub(pcBase, throughExit.backOrigin), throughExit.backNormal) / den;
-            capPts3D.push(add(pcBase, scale(frame.n, -t)));
-          }
-        }
+    if (throughExit) {
+      const den = dot(frame.n, throughExit.backNormal);
+      const isParallelBack = Math.abs(den + 1) <= 1e-4;
+      if (hasArcs && !isParallelBack) {
+        failCellGrid(
+          'CELL_GRID_GEOMETRY',
+          'curved or circular through cut on oblique back wall is unsupported; use polygon cells or parallel back face',
+        );
+      }
+      const pCenter = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
+      const tCenter = dot(sub(pCenter, throughExit.backOrigin), throughExit.backNormal) / den;
+      if (taperRad === 0) {
+        capSegs = baseSegs;
       } else {
-        capSegs = cell.capSegs ?? baseSegs;
+        const off = offsetMixedLoopInward1to1(baseSegs, tCenter * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
+        if (!off) {
+          failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses through cell perforation before exit');
+        }
+        capSegs = off;
+      }
+      if (isParallelBack) {
+        zCap = -tCenter;
         for (let k = 0; k < m; k++) {
           const sb = segStart(baseSegs[k]);
           const sc = segStart(capSegs[k]);
           basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
           capPts3D.push(frame3DToPoint(frame, sc[0], sc[1], zCap));
         }
-      }
-
-      const vBase = basePts3D.map(p => ed.addVertex(p));
-      const vCap = capPts3D.map(p => ed.addVertex(p));
-      const eBase: string[] = [];
-      const eCap: string[] = [];
-      const eVert: string[] = [];
-      const cBaseCurves: Curve[] = [];
-      const cCapCurves: Curve[] = [];
-
-      for (let k = 0; k < m; k++) {
-        const next = (k + 1) % m;
-        const bSeg = baseSegs[k];
-        const cSeg = capSegs[k];
-        let cb: Curve;
-        let cc: Curve;
-        if (bSeg.kind === 'arc' && cSeg.kind === 'arc' && !obliqueBack) {
-          const spans = Math.max(1, Math.ceil(Math.max(Math.abs(bSeg.sweep), Math.abs(cSeg.sweep)) / (Math.PI * 0.5)));
-          cb = buildPlanarArcCurve(
-            ed.nextGeomId('mb'), frame, bSeg.c, bSeg.r, bSeg.t0, bSeg.sweep, 0, spans, basePts3D[k], basePts3D[next],
-          );
-          cc = buildPlanarArcCurve(
-            ed.nextGeomId('mc'), frame, cSeg.c, cSeg.r, cSeg.t0, cSeg.sweep, zCap, spans, capPts3D[k], capPts3D[next],
-          );
-        } else {
-          cb = buildLinearCurve(ed.nextGeomId('eb'), basePts3D[k], basePts3D[next]);
-          cc = buildLinearCurve(ed.nextGeomId('ec'), capPts3D[k], capPts3D[next]);
-        }
-        cBaseCurves.push(cb);
-        cCapCurves.push(cc);
-        eBase.push(ed.addEdge(cb, vBase[k], vBase[next]));
-        eCap.push(ed.addEdge(cc, vCap[k], vCap[next]));
-        eVert.push(
-          isRaised
-            ? ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
-            : ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
-        );
-      }
-
-      // Inner loop on hostFace (CW around frame.n = reversed base edges).
-      const hostHoleCoedges: BrepCoedgeUse[] = [];
-      for (let k = m - 1; k >= 0; k--) {
-        hostHoleCoedges.push({ edge: eBase[k], sense: 'reversed' });
-      }
-      ed.appendInnerLoop(targetFace.id, hostHoleCoedges);
-
-      for (let k = 0; k < m; k++) {
-        const next = (k + 1) % m;
-        const bSeg = baseSegs[k];
-        const coedges: BrepCoedgeUse[] = isRaised
-          ? [
-              { edge: eBase[k], sense: 'forward' },
-              { edge: eVert[next], sense: 'forward' },
-              { edge: eCap[k], sense: 'reversed' },
-              { edge: eVert[k], sense: 'reversed' },
-            ]
-          : [
-              { edge: eCap[k], sense: 'reversed' },
-              { edge: eVert[k], sense: 'forward' },
-              { edge: eBase[k], sense: 'forward' },
-              { edge: eVert[next], sense: 'reversed' },
-            ];
-
-        if (bSeg.kind === 'arc') {
-          const surf = isRaised
-            ? buildRuledWallSurface(ed.nextGeomId('ws'), cBaseCurves[k], cCapCurves[k])
-            : buildRuledWallSurface(
-                ed.nextGeomId('ws'),
-                reverseCurveDirection(ed.nextGeomId('cr'), cCapCurves[k]),
-                reverseCurveDirection(ed.nextGeomId('cb'), cBaseCurves[k]),
-              );
-          const convex = bSeg.sweep >= 0;
-          const wallOutward: 1 | -1 = (isRaised === convex) ? 1 : -1;
-          const coneAxis: Point = (isRaised === convex) ? scale(frame.n, -1) : frame.n;
-          const arcOrigin3 = frame3DToPoint(frame, bSeg.c[0], bSeg.c[1], 0);
-          const analyticWall: AnalyticSurfaceDescriptor = taperRad === 0
-            ? analyticCylinder(arcOrigin3, frame.n, bSeg.r, wallOutward)
-            : analyticCone(arcOrigin3, coneAxis, bSeg.r, taperRad, wallOutward);
-
-          ed.addFace(shell.id, {
-            id: ed.nextFaceId(),
-            surface: surf,
-            sense: 'forward',
-            name: ed.faceName('wall', ci, k),
-            analytic: analyticWall,
-            loops: [{ kind: 'outer', uses: coedges }],
-          });
-        } else {
-          const pB0 = basePts3D[k], pB1 = basePts3D[next];
-          const pC0 = capPts3D[k], pC1 = capPts3D[next];
-          const uAxis = isRaised ? unit(sub(pB1, pB0)) : unit(sub(pC0, pC1));
-          const diagEdge = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
-          const wallNormal = unit(cross(uAxis, diagEdge));
-          const vAxis = unit(cross(wallNormal, uAxis));
-          const origin = isRaised ? pB0 : pC1;
-          const corners = [pB0, pB1, pC1, pC0];
-          let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-          for (const q of corners) {
-            const d = sub(q, origin);
-            const uu = dot(d, uAxis);
-            const vv = dot(d, vAxis);
-            if (uu < uMin) uMin = uu; if (uu > uMax) uMax = uu;
-            if (vv < vMin) vMin = vv; if (vv > vMax) vMax = vv;
-          }
-          const wallSurf = buildRectPlaneSurface(
-            ed.nextGeomId('wp'), origin, uAxis, vAxis, uMin - 0.02, uMax + 0.02, vMin - 0.02, vMax + 0.02,
-          );
-          ed.addFace(shell.id, {
-            id: ed.nextFaceId(),
-            surface: wallSurf,
-            sense: 'forward',
-            name: ed.faceName('wall', ci, k),
-            analytic: analyticPlane(origin, wallNormal, uAxis, vAxis),
-            loops: [{ kind: 'outer', uses: coedges }],
-          });
-        }
-      }
-
-      if (throughExit) {
-        const backHoleCoedges: BrepCoedgeUse[] = [];
-        for (let k = 0; k < m; k++) backHoleCoedges.push({ edge: eCap[k], sense: 'forward' });
-        ed.appendInnerLoop(throughExit.backFace.id, backHoleCoedges);
       } else {
-        const bCap = loopBounds2D(capSegs);
-        const capMid2: XY = [0.5 * (bCap.minX + bCap.maxX), 0.5 * (bCap.minY + bCap.maxY)];
-        const halfW = 0.5 * (bCap.maxX - bCap.minX) + 0.05;
-        const halfH = 0.5 * (bCap.maxY - bCap.minY) + 0.05;
-        const pCapMid = frame3DToPoint(frame, capMid2[0], capMid2[1], zCap);
-        const capSurf = buildRectPlaneSurface(
-          ed.nextGeomId('cp'), pCapMid, frame.e1, frame.e2, -halfW, halfW, -halfH, halfH,
-        );
-        const capCoedges: BrepCoedgeUse[] = [];
-        for (let k = 0; k < m; k++) capCoedges.push({ edge: eCap[k], sense: 'forward' });
-        ed.addFace(shell.id, {
-          id: ed.nextFaceId(),
-          surface: capSurf,
-          sense: 'forward',
-          name: ed.faceName('cap', ci),
-          analytic: analyticPlane(pCapMid, frame.n, frame.e1, frame.e2),
-          loops: [{ kind: 'outer', uses: capCoedges }],
-        });
-      }
-      continue;
-    }
-
-    const isCircle = cfg.cellShape === 'circle';
-
-    if (isCircle) {
-      // Exact rational 2-half-circle cylinder (draft=0) or 2-half-cone (draft>0).
-      const [cx, cy] = cell.center;
-      const rBase = cell.baseRadius;
-      const pBaseC = frame3DToPoint(frame, cx, cy, 0);
-
-      let pCapC: Point;
-      let rCap: number;
-      if (throughExit) {
-        const den = dot(frame.n, throughExit.backNormal);
-        const tMid = dot(sub(pBaseC, throughExit.backOrigin), throughExit.backNormal) / den;
-        if (Math.abs(den + 1) > 1e-4) {
-          failCellGrid('CELL_GRID_GEOMETRY', 'circular through cut on oblique back wall is unsupported; use polygon cells or parallel back face');
+        obliqueBack = true;
+        for (let k = 0; k < m; k++) {
+          const sb = segStart(baseSegs[k]);
+          const sc = segStart(capSegs[k]);
+          basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
+          const pcBase = frame3DToPoint(frame, sc[0], sc[1], 0);
+          const t = dot(sub(pcBase, throughExit.backOrigin), throughExit.backNormal) / den;
+          capPts3D.push(add(pcBase, scale(frame.n, -t)));
         }
-        pCapC = add(pBaseC, scale(frame.n, -tMid));
-        rCap = rBase - tMid * Math.tan(taperRad);
-      } else {
-        pCapC = frame3DToPoint(frame, cx, cy, dirSign * cfg.depth);
-        rCap = cell.capRadius;
-      }
-
-      const vBase0 = ed.addVertex(add(pBaseC, scale(frame.e1, rBase)));
-      const vBase1 = ed.addVertex(add(pBaseC, scale(frame.e1, -rBase)));
-      const vCap0 = ed.addVertex(add(pCapC, scale(frame.e1, rCap)));
-      const vCap1 = ed.addVertex(add(pCapC, scale(frame.e1, -rCap)));
-
-      const baseArc0 = buildHalfCircleArcCurve(ed.nextGeomId('ca'), pBaseC, frame.e1, frame.e2, rBase);
-      const baseArc1 = buildHalfCircleArcCurve(ed.nextGeomId('ca'), pBaseC, scale(frame.e1, -1), scale(frame.e2, -1), rBase);
-      const capArc0 = buildHalfCircleArcCurve(ed.nextGeomId('ca'), pCapC, frame.e1, frame.e2, rCap);
-      const capArc1 = buildHalfCircleArcCurve(ed.nextGeomId('ca'), pCapC, scale(frame.e1, -1), scale(frame.e2, -1), rCap);
-
-      const eBase0 = ed.addEdge(baseArc0, vBase0, vBase1);
-      const eBase1 = ed.addEdge(baseArc1, vBase1, vBase0);
-      const eCap0 = ed.addEdge(capArc0, vCap0, vCap1);
-      const eCap1 = ed.addEdge(capArc1, vCap1, vCap0);
-
-      const pBaseP0 = ed.vertices[ed.vertices.length - 4].point;
-      const pBaseP1 = ed.vertices[ed.vertices.length - 3].point;
-      const pCapP0 = ed.vertices[ed.vertices.length - 2].point;
-      const pCapP1 = ed.vertices[ed.vertices.length - 1].point;
-
-      const isRaised = cfg.mode === 'raised';
-      const eVert0 = isRaised
-        ? ed.addEdge(buildLinearCurve(ed.nextGeomId('cv'), pBaseP0, pCapP0), vBase0, vCap0)
-        : ed.addEdge(buildLinearCurve(ed.nextGeomId('cv'), pCapP0, pBaseP0), vCap0, vBase0);
-      const eVert1 = isRaised
-        ? ed.addEdge(buildLinearCurve(ed.nextGeomId('cv'), pBaseP1, pCapP1), vBase1, vCap1)
-        : ed.addEdge(buildLinearCurve(ed.nextGeomId('cv'), pCapP1, pBaseP1), vCap1, vBase1);
-
-      // Inner loop on hostFace (CW around frame.n).
-      ed.appendInnerLoop(targetFace.id, [
-        { edge: eBase1, sense: 'reversed' },
-        { edge: eBase0, sense: 'reversed' },
-      ]);
-
-      // Two half-wall faces
-      const wallOrigin = pCapC;
-      const coneHalfAngle = taperRad;
-      const coneOutward: 1 | -1 = isRaised ? 1 : -1;
-      const coneAxis: Point = isRaised ? scale(frame.n, -1) : frame.n;
-      const coneOriginRadius = rBase;
-      const analyticWall: AnalyticSurfaceDescriptor = taperRad === 0
-        ? analyticCylinder(pBaseC, frame.n, rBase, coneOutward)
-        : analyticCone(pBaseC, coneAxis, coneOriginRadius, coneHalfAngle, coneOutward);
-
-      const baseArcs = [baseArc0, baseArc1];
-      const capArcs = [capArc0, capArc1];
-      const eBases = [eBase0, eBase1];
-      const eCaps = [eCap0, eCap1];
-      const eVs: readonly [string, string][] = [[eVert0, eVert1], [eVert1, eVert0]];
-
-      for (let h = 0; h < 2; h++) {
-        const bArc = baseArcs[h];
-        const cArc = capArcs[h];
-        const [evA, evB] = eVs[h];
-        let surf: Surface;
-        let coedges: BrepCoedgeUse[];
-        if (isRaised) {
-          surf = buildRuledWallSurface(ed.nextGeomId('ws'), bArc, cArc);
-          coedges = [
-            { edge: eBases[h], sense: 'forward' },
-            { edge: evB, sense: 'forward' },
-            { edge: eCaps[h], sense: 'reversed' },
-            { edge: evA, sense: 'reversed' },
-          ];
-        } else {
-          const revCap = reverseCurveDirection(ed.nextGeomId('cr'), cArc);
-          const revBase = reverseCurveDirection(ed.nextGeomId('cb'), bArc);
-          surf = buildRuledWallSurface(ed.nextGeomId('ws'), revCap, revBase);
-          coedges = [
-            { edge: eCaps[h], sense: 'reversed' },
-            { edge: evA, sense: 'forward' },
-            { edge: eBases[h], sense: 'forward' },
-            { edge: evB, sense: 'reversed' },
-          ];
-        }
-        ed.addFace(shell.id, {
-          id: ed.nextFaceId(),
-          surface: surf,
-          sense: 'forward',
-          name: ed.faceName('wall', ci, h),
-          analytic: analyticWall,
-          loops: [{ kind: 'outer', uses: coedges }],
-        });
-      }
-
-      if (throughExit) {
-        void wallOrigin;
-        ed.appendInnerLoop(throughExit.backFace.id, [
-          { edge: eCap0, sense: 'forward' },
-          { edge: eCap1, sense: 'forward' },
-        ]);
-      } else {
-        const pad = rCap + 0.05;
-        const capSurf = buildRectPlaneSurface(
-          ed.nextGeomId('cs'), pCapC, frame.e1, frame.e2, -pad, pad, -pad, pad,
-        );
-        ed.addFace(shell.id, {
-          id: ed.nextFaceId(),
-          surface: capSurf,
-          sense: 'forward',
-          name: ed.faceName('cap', ci),
-          analytic: analyticPlane(pCapC, frame.n, frame.e1, frame.e2),
-          loops: [{
-            kind: 'outer',
-            uses: [
-              { edge: eCap0, sense: 'forward' },
-              { edge: eCap1, sense: 'forward' },
-            ],
-          }],
-        });
-      }
-      continue;
-    }
-
-    // Polygon cell (square, diamond, hex).
-    const basePts2D = cell.basePoly;
-    const m = basePts2D.length;
-    const basePts3D: Point[] = [];
-    const capPts3D: Point[] = [];
-
-    if (throughExit) {
-      const den = dot(frame.n, throughExit.backNormal);
-      const cap2D = taperRad === 0 ? basePts2D : makeShapePolygon2D(
-        cfg.cellShape as Exclude<CellGridShape, 'sketch'>,
-        Math.max(MIN_CORE_RADIUS_MM, cell.baseRadius - throughExit.avgThicknessMM * Math.tan(taperRad)),
-        cell.center[0],
-        cell.center[1],
-        Math.cos((cfg.angleDeg * Math.PI) / 180),
-        Math.sin((cfg.angleDeg * Math.PI) / 180),
-      );
-      for (let k = 0; k < m; k++) {
-        const pb = frame3DToPoint(frame, basePts2D[k][0], basePts2D[k][1], 0);
-        basePts3D.push(pb);
-        const pcBase = frame3DToPoint(frame, cap2D[k][0], cap2D[k][1], 0);
-        const t = dot(sub(pcBase, throughExit.backOrigin), throughExit.backNormal) / den;
-        capPts3D.push(add(pcBase, scale(frame.n, -t)));
       }
     } else {
-      const cap2D = cell.capPoly;
-      const zCap = dirSign * cfg.depth;
+      capSegs = defaultCapSegs;
       for (let k = 0; k < m; k++) {
-        basePts3D.push(frame3DToPoint(frame, basePts2D[k][0], basePts2D[k][1], 0));
-        capPts3D.push(frame3DToPoint(frame, cap2D[k][0], cap2D[k][1], zCap));
+        const sb = segStart(baseSegs[k]);
+        const sc = segStart(capSegs[k]);
+        basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
+        capPts3D.push(frame3DToPoint(frame, sc[0], sc[1], zCap));
       }
     }
 
-    const vBase = basePts3D.map(p => ed.addVertex(p));
-    const vCap = capPts3D.map(p => ed.addVertex(p));
-
-    const eBase: string[] = [];
-    const eCap: string[] = [];
-    const eVert: string[] = [];
+    const cBaseCurves: Curve[] = [];
+    const cCapCurves: Curve[] = [];
     for (let k = 0; k < m; k++) {
       const next = (k + 1) % m;
-      eBase.push(ed.addEdge(buildLinearCurve(ed.nextGeomId('eb'), basePts3D[k], basePts3D[next]), vBase[k], vBase[next]));
-      eCap.push(ed.addEdge(buildLinearCurve(ed.nextGeomId('ec'), capPts3D[k], capPts3D[next]), vCap[k], vCap[next]));
-      eVert.push(
-        isRaised
-          ? ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
-          : ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
-      );
-    }
-
-    // Inner loop on hostFace (CW around frame.n = reversed base edges).
-    const hostHoleCoedges: BrepCoedgeUse[] = [];
-    for (let k = m - 1; k >= 0; k--) {
-      hostHoleCoedges.push({ edge: eBase[k], sense: 'reversed' });
-    }
-    ed.appendInnerLoop(targetFace.id, hostHoleCoedges);
-
-    // Side wall planar rectangular surfaces (exact planeMapper fast path!).
-    for (let k = 0; k < m; k++) {
-      const next = (k + 1) % m;
-      const pB0 = basePts3D[k], pB1 = basePts3D[next];
-      const pC0 = capPts3D[k], pC1 = capPts3D[next];
-
-      const uAxis = isRaised ? unit(sub(pB1, pB0)) : unit(sub(pC0, pC1));
-      const diagEdge = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
-      const wallNormal = unit(cross(uAxis, diagEdge));
-      const vAxis = unit(cross(wallNormal, uAxis));
-      const origin = isRaised ? pB0 : pC1;
-
-      const corners = [pB0, pB1, pC1, pC0];
-      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-      for (const q of corners) {
-        const d = sub(q, origin);
-        const uu = dot(d, uAxis);
-        const vv = dot(d, vAxis);
-        if (uu < uMin) uMin = uu; if (uu > uMax) uMax = uu;
-        if (vv < vMin) vMin = vv; if (vv > vMax) vMax = vv;
+      const bSeg = baseSegs[k];
+      const cSeg = capSegs[k];
+      if (bSeg.kind === 'arc' && cSeg.kind === 'arc' && !obliqueBack) {
+        const spans = Math.max(1, Math.ceil(Math.max(Math.abs(bSeg.sweep), Math.abs(cSeg.sweep)) / (Math.PI * 0.5)));
+        cBaseCurves.push(buildArcCurve3D(
+          ed.nextGeomId('mb'), frame3DToPoint(frame, bSeg.c[0], bSeg.c[1], 0), frame.e1, frame.e2, bSeg.r, bSeg.t0, bSeg.sweep, spans, basePts3D[k], basePts3D[next],
+        ));
+        cCapCurves.push(buildArcCurve3D(
+          ed.nextGeomId('mc'), frame3DToPoint(frame, cSeg.c[0], cSeg.c[1], zCap), frame.e1, frame.e2, cSeg.r, cSeg.t0, cSeg.sweep, spans, capPts3D[k], capPts3D[next],
+        ));
+      } else {
+        cBaseCurves.push(lineCurve(ed.nextGeomId('eb'), basePts3D[k], basePts3D[next]));
+        cCapCurves.push(lineCurve(ed.nextGeomId('ec'), capPts3D[k], capPts3D[next]));
       }
-      const wallSurf = buildRectPlaneSurface(
-        ed.nextGeomId('wp'), origin, uAxis, vAxis, uMin - 0.02, uMax + 0.02, vMin - 0.02, vMax + 0.02,
-      );
-      const coedges: BrepCoedgeUse[] = isRaised
-        ? [
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'forward' },
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'reversed' },
-          ]
-        : [
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'forward' },
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'reversed' },
-          ];
+    }
+    const { eBase, eCap, eVert } = wireCellLoopEdges(ed, targetFace.id, basePts3D, capPts3D, cBaseCurves, cCapCurves, isRaised);
 
+    for (let k = 0; k < m; k++) {
+      const next = (k + 1) % m;
+      const bSeg = baseSegs[k];
+      const coedges = wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[next], isRaised);
+      let surface: Surface;
+      let analytic: AnalyticSurfaceDescriptor;
+      if (bSeg.kind === 'arc') {
+        surface = ruledWallSurface(ed, 'ws', cBaseCurves[k], cCapCurves[k], isRaised);
+        const convex = bSeg.sweep >= 0;
+        const wallOutward: 1 | -1 = (isRaised === convex) ? 1 : -1;
+        const coneAxis: Point = (isRaised === convex) ? scale(frame.n, -1) : frame.n;
+        const arcOrigin3 = frame3DToPoint(frame, bSeg.c[0], bSeg.c[1], 0);
+        analytic = taperRad === 0
+          ? analyticCylinder(arcOrigin3, frame.n, bSeg.r, wallOutward)
+          : analyticCone(arcOrigin3, coneAxis, bSeg.r, taperRad, wallOutward);
+      } else {
+        const built = buildPlanarQuadWall(ed, 'wp', basePts3D[k], basePts3D[next], capPts3D[k], capPts3D[next], isRaised, 0.02);
+        surface = built.surface;
+        analytic = built.analytic;
+      }
       ed.addFace(shell.id, {
         id: ed.nextFaceId(),
-        surface: wallSurf,
+        surface,
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
-        analytic: analyticPlane(origin, wallNormal, uAxis, vAxis),
+        analytic,
         loops: [{ kind: 'outer', uses: coedges }],
       });
     }
 
+    const capCoedges = forwardLoopCoedges(eCap);
     if (throughExit) {
-      const backHoleCoedges: BrepCoedgeUse[] = [];
-      for (let k = 0; k < m; k++) backHoleCoedges.push({ edge: eCap[k], sense: 'forward' });
-      ed.appendInnerLoop(throughExit.backFace.id, backHoleCoedges);
+      ed.appendInnerLoop(throughExit.backFace.id, capCoedges);
     } else {
-      const pad = cell.maxRadius + 0.05;
-      const pCapMid = frame3DToPoint(frame, cell.center[0], cell.center[1], dirSign * cfg.depth);
-      const capSurf = buildRectPlaneSurface(
-        ed.nextGeomId('cp'), pCapMid, frame.e1, frame.e2, -pad, pad, -pad, pad,
-      );
-      const capCoedges: BrepCoedgeUse[] = [];
-      for (let k = 0; k < m; k++) capCoedges.push({ edge: eCap[k], sense: 'forward' });
+      const bCap = loopBounds2D(capSegs);
+      const pCapMid = frame3DToPoint(frame, 0.5 * (bCap.minX + bCap.maxX), 0.5 * (bCap.minY + bCap.maxY), zCap);
+      const halfW = 0.5 * (bCap.maxX - bCap.minX) + 0.05;
+      const halfH = 0.5 * (bCap.maxY - bCap.minY) + 0.05;
       ed.addFace(shell.id, {
         id: ed.nextFaceId(),
-        surface: capSurf,
+        surface: buildRectPlaneSurface(ed.nextGeomId('cp'), pCapMid, frame.e1, frame.e2, -halfW, halfW, -halfH, halfH),
         sense: 'forward',
         name: ed.faceName('cap', ci),
         analytic: analyticPlane(pCapMid, frame.n, frame.e1, frame.e2),
@@ -2487,32 +2103,7 @@ function buildPlanarCellGrid(
     }
   }
 
-  const { brep: resultBrep, addedFaceCount } = ed.build();
-  const chk = checkBrep(resultBrep, { strict: true });
-  if (!chk.valid) {
-    failCellGrid('CELL_GRID_GEOMETRY', `strict B-rep check failed after planar cell grid: ${chk.issues[0] ?? 'invalid B-rep'}`);
-  }
-
-  return {
-    brep: resultBrep,
-    report: {
-      surfaceKind: 'plane',
-      mode: cfg.mode,
-      cellShape: cfg.cellShape,
-      cellCount: cells.length,
-      pitchMM: cfg.pitch,
-      cellSizeMM: cfg.cellSize,
-      wallWidthMM: cfg.wallWidth,
-      depthMM: throughExit ? throughExit.avgThicknessMM : cfg.depth,
-      through: cfg.through,
-      draftDeg: cfg.draftDeg,
-      marginMM: cfg.margin,
-      angleDeg: cfg.angleDeg,
-      throughThicknessMM: throughExit ? throughExit.avgThicknessMM : null,
-      addedFaceCount,
-      ...makeReportExtraFields(cfg, cells),
-    },
-  };
+  return finalizeCellGrid(ed, 'plane', cfg, cells, throughExit ? throughExit.avgThicknessMM : cfg.depth, throughExit ? throughExit.avgThicknessMM : null);
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -2623,10 +2214,10 @@ function buildCylindricalEdgeCurve(
   const sameZ = Math.abs(z1 - z0) < 1e-10;
 
   if (sameTh) {
-    return buildLinearCurve(id, cylPoint(cf, r0, th0, z0), cylPoint(cf, r1, th1, z1));
+    return lineCurve(id, cylPoint(cf, r0, th0, z0), cylPoint(cf, r1, th1, z1));
   }
   if (sameR && sameZ) {
-    return buildCylinderArcCurve(id, add(cf.c, scale(cf.a, z0)), cf.e1, cf.e2, r0, th0, th1);
+    return buildArcCurve3D(id, add(cf.c, scale(cf.a, z0)), cf.e1, cf.e2, r0, th0, th1 - th0);
   }
   // Smooth helix / tilted edge interpolated with exact shared parameter count so ruled wall pairs match!
   const pts: Point[] = [];
@@ -2650,68 +2241,29 @@ function sampleCylinderLoops(
   zMax: number;
   thetaSeamOrMid: number;
 } {
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
-  const faceByLoop = new Map<string, string>();
-  for (const f of brep.faces) {
-    for (const l of f.loops) faceByLoop.set(l, f.id);
-  }
-
   let outerRaw: { x: number; y: number; th: number; isSeam: boolean }[] = [];
   const rawHolePts: { th: number; z: number }[][] = [];
   let hasSeam = false;
   let zMin = Infinity, zMax = -Infinity;
 
-  for (const lid of face.loops) {
-    const lp = loopsById.get(lid);
-    if (!lp) continue;
-    const seq: { p3: Point; isSeam: boolean }[] = [];
-    for (const cid of lp.coedges) {
-      const ce = coedgesById.get(cid);
-      const ed = ce ? edgesById.get(ce.edge) : undefined;
-      if (!ce || !ed) continue;
-      const twinCe = ce.twin ? coedgesById.get(ce.twin) : undefined;
-      const twinFaceId = twinCe ? faceByLoop.get(twinCe.loop) : undefined;
-      const edgeIsSeam = twinFaceId === face.id;
-      if (edgeIsSeam) hasSeam = true;
-
-      const isLine = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2;
-      const count = isLine ? 1 : 24;
-      const [t0, t1] = curveDomain(ed.curve);
-      const ev = curveEvaluator(ed.curve);
-      for (let k = 0; k < count; k++) {
-        const s = ce.sense === 'forward' ? k / count : 1 - k / count;
-        seq.push({ p3: ev(t0 + (t1 - t0) * s), isSeam: edgeIsSeam });
-      }
-    }
-
-    if (lp.kind === 'outer') {
-      let prevTh = 0;
-      outerRaw = seq.map((item, idx) => {
-        const d = sub(item.p3, cf.c);
-        const z = dot(d, cf.a);
+  for (const lp of sampleFaceLoopSamples3D(brep, face, 24)) {
+    let prevTh = 0;
+    const mapped = lp.items.map((item, idx) => {
+      if (item.isSeam) hasSeam = true;
+      const d = sub(item.p3, cf.c);
+      const z = dot(d, cf.a);
+      if (lp.kind === 'outer') {
         if (z < zMin) zMin = z;
         if (z > zMax) zMax = z;
-        const rad = sub(d, scale(cf.a, z));
-        const thRaw = Math.atan2(dot(rad, cf.e2), dot(rad, cf.e1));
-        const th = idx === 0 ? thRaw : prevTh + wrapDeltaAngle(thRaw - prevTh);
-        prevTh = th;
-        return { x: cf.out * cf.r * th, y: z, th, isSeam: item.isSeam };
-      });
-    } else {
-      let prevTh = 0;
-      const hSeq: { th: number; z: number }[] = seq.map((item, idx) => {
-        const d = sub(item.p3, cf.c);
-        const z = dot(d, cf.a);
-        const rad = sub(d, scale(cf.a, z));
-        const thRaw = Math.atan2(dot(rad, cf.e2), dot(rad, cf.e1));
-        const th = idx === 0 ? thRaw : prevTh + wrapDeltaAngle(thRaw - prevTh);
-        prevTh = th;
-        return { th, z };
-      });
-      if (hSeq.length >= 3) rawHolePts.push(hSeq);
-    }
+      }
+      const rad = sub(d, scale(cf.a, z));
+      const thRaw = Math.atan2(dot(rad, cf.e2), dot(rad, cf.e1));
+      const th = idx === 0 ? thRaw : prevTh + wrapDeltaAngle(thRaw - prevTh);
+      prevTh = th;
+      return { x: cf.out * cf.r * th, y: z, th, z, isSeam: item.isSeam };
+    });
+    if (lp.kind === 'outer') outerRaw = mapped;
+    else if (mapped.length >= 3) rawHolePts.push(mapped);
   }
 
   if (outerRaw.length < 3) {
@@ -2820,23 +2372,7 @@ function findCylinderThroughExit(
       0,
     );
 
-    let allInside = true;
-    for (const cell of cells) {
-      if (cell.baseSegs && cell.baseSegs.length > 0) {
-        if (!exitChecker.containsPolygon(sampleMixedLoop2D(cell.baseSegs, 6), BASE_SAFETY_INSET_MM)) {
-          allInside = false;
-          break;
-        }
-      } else if (cell.basePoly.length > 0) {
-        if (!exitChecker.containsPolygon(cell.basePoly, BASE_SAFETY_INSET_MM)) {
-          allInside = false;
-          break;
-        }
-      } else if (!exitChecker.containsCircle(cell.center[0], cell.center[1], cell.baseRadius, BASE_SAFETY_INSET_MM)) {
-        allInside = false;
-        break;
-      }
-    }
+    const allInside = cells.every(cell => cellFitsChecker(exitChecker, cell, BASE_SAFETY_INSET_MM));
     if (allInside) {
       chosen = cand;
       break;
@@ -2969,112 +2505,53 @@ function buildCylindricalCellGrid(
   for (let ci = 0; ci < cells.length; ci++) {
     const cell = cells[ci];
 
-    // Represent circle on cylinder as 2 smooth radial halves, polygon as exact segments in (theta, z).
     const baseSegsTZ: { th0: number; z0: number; th1: number; z1: number; arcPoints?: readonly XY[] }[] = [];
     const capSegsTZ: { th0: number; z0: number; th1: number; z1: number; arcPoints?: readonly XY[] }[] = [];
-
-    if (cell.baseSegs && cell.baseSegs.length > 0) {
-      const radialThickness = Math.abs(rCap - cf.r);
-      let capSegs: readonly LineOrArcSeg2[];
-      if (cylExit) {
-        if (taperRad === 0) {
-          capSegs = cell.baseSegs;
-        } else {
-          const off = offsetMixedLoopInward1to1(cell.baseSegs, radialThickness * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
-          if (!off) failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses cylindrical through perforation across sleeve wall');
-          capSegs = off;
-        }
+    const { baseSegs: cylBaseSegs, capSegs: cylDefaultCapSegs } = placedCellLoops(cell, cfg.cellShape);
+    const radialThickness = Math.abs(rCap - cf.r);
+    let cylCapSegs: readonly LineOrArcSeg2[];
+    if (cylExit) {
+      if (taperRad === 0) {
+        cylCapSegs = cylBaseSegs;
       } else {
-        capSegs = cell.capSegs ?? cell.baseSegs;
-      }
-
-      for (let k = 0; k < cell.baseSegs.length; k++) {
-        const bSeg = cell.baseSegs[k];
-        const cSeg = capSegs[k];
-        if (bSeg.kind === 'line' && cSeg.kind === 'line') {
-          const [thB0, zB0] = xyToThetaZ(bSeg.a);
-          const [thB1, zB1] = xyToThetaZ(bSeg.b);
-          const [thC0, zC0] = xyToThetaZ(cSeg.a);
-          const [thC1, zC1] = xyToThetaZ(cSeg.b);
-          baseSegsTZ.push({ th0: thB0, z0: zB0, th1: thB1, z1: zB1 });
-          capSegsTZ.push({ th0: thC0, z0: zC0, th1: thC1, z1: zC1 });
-        } else {
-          const sweepAbs = bSeg.kind === 'arc' ? Math.abs(bSeg.sweep) : Math.PI * 0.5;
-          const nSamples = Math.max(7, Math.min(13, 5 + Math.ceil(sweepAbs / (Math.PI / 6))));
-          const bPts: XY[] = [];
-          const cPts: XY[] = [];
-          for (let s = 0; s < nSamples; s++) {
-            const u = s / (nSamples - 1);
-            bPts.push(xyToThetaZ(segAt(bSeg, u)));
-            cPts.push(xyToThetaZ(segAt(cSeg, u)));
-          }
-          baseSegsTZ.push({
-            th0: bPts[0][0], z0: bPts[0][1],
-            th1: bPts[nSamples - 1][0], z1: bPts[nSamples - 1][1],
-            arcPoints: bPts,
-          });
-          capSegsTZ.push({
-            th0: cPts[0][0], z0: cPts[0][1],
-            th1: cPts[nSamples - 1][0], z1: cPts[nSamples - 1][1],
-            arcPoints: cPts,
-          });
-        }
-      }
-    } else if (cfg.cellShape === 'circle') {
-      const [cx, cy] = cell.center;
-      const rB = cell.baseRadius;
-      const radialThickness = Math.abs(rCap - cf.r);
-      const rC = cylExit ? Math.max(MIN_CORE_RADIUS_MM, rB - radialThickness * Math.tan(taperRad)) : cell.capRadius;
-      const [thC, zC] = xyToThetaZ([cx, cy]);
-      const dThB0 = (rB / (cf.out * cf.r));
-      const dThC0 = (rC / (cf.out * cf.r));
-
-      // Split into 2 half-circles [0..pi] and [pi..2pi] in CCW local frame (x, y).
-      const halfSamples = 9;
-      for (let h = 0; h < 2; h++) {
-        const aStart = h * Math.PI;
-        const baseSamples: XY[] = [];
-        const capSamples: XY[] = [];
-        for (let k = 0; k < halfSamples; k++) {
-          const ang = aStart + (Math.PI * k) / (halfSamples - 1);
-          baseSamples.push([thC + dThB0 * Math.cos(ang), zC + rB * Math.sin(ang)]);
-          capSamples.push([thC + dThC0 * Math.cos(ang), zC + rC * Math.sin(ang)]);
-        }
-        baseSegsTZ.push({
-          th0: baseSamples[0][0], z0: baseSamples[0][1],
-          th1: baseSamples[halfSamples - 1][0], z1: baseSamples[halfSamples - 1][1],
-          arcPoints: baseSamples,
-        });
-        capSegsTZ.push({
-          th0: capSamples[0][0], z0: capSamples[0][1],
-          th1: capSamples[halfSamples - 1][0], z1: capSamples[halfSamples - 1][1],
-          arcPoints: capSamples,
-        });
+        const off = offsetMixedLoopInward1to1(cylBaseSegs, radialThickness * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
+        if (!off) failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses cylindrical through perforation across sleeve wall');
+        cylCapSegs = off;
       }
     } else {
-      const m = cell.basePoly.length;
-      const radialThickness = Math.abs(rCap - cf.r);
-      const capPoly = cylExit
-        ? (taperRad === 0
-            ? cell.basePoly
-            : makeShapePolygon2D(
-                cfg.cellShape as Exclude<CellGridShape, 'sketch'>,
-                Math.max(MIN_CORE_RADIUS_MM, cell.baseRadius - radialThickness * Math.tan(taperRad)),
-                cell.center[0],
-                cell.center[1],
-                Math.cos((cfg.angleDeg * Math.PI) / 180),
-                Math.sin((cfg.angleDeg * Math.PI) / 180),
-              ))
-        : cell.capPoly;
+      cylCapSegs = cylDefaultCapSegs;
+    }
 
-      for (let k = 0; k < m; k++) {
-        const next = (k + 1) % m;
-        const [thB0, zB0] = xyToThetaZ(cell.basePoly[k]);
-        const [thB1, zB1] = xyToThetaZ(cell.basePoly[next]);
-        const [thC0, zC0] = xyToThetaZ(capPoly[k]);
-        const [thC1, zC1] = xyToThetaZ(capPoly[next]);
+    for (let k = 0; k < cylBaseSegs.length; k++) {
+      const bSeg = cylBaseSegs[k];
+      const cSeg = cylCapSegs[k];
+      if (bSeg.kind === 'line' && cSeg.kind === 'line') {
+        const [thB0, zB0] = xyToThetaZ(bSeg.a);
+        const [thB1, zB1] = xyToThetaZ(bSeg.b);
+        const [thC0, zC0] = xyToThetaZ(cSeg.a);
+        const [thC1, zC1] = xyToThetaZ(cSeg.b);
         baseSegsTZ.push({ th0: thB0, z0: zB0, th1: thB1, z1: zB1 });
         capSegsTZ.push({ th0: thC0, z0: zC0, th1: thC1, z1: zC1 });
+      } else {
+        const sweepAbs = bSeg.kind === 'arc' ? Math.abs(bSeg.sweep) : Math.PI * 0.5;
+        const nSamples = Math.max(7, Math.min(13, 5 + Math.ceil(sweepAbs / (Math.PI / 6))));
+        const bPts: XY[] = [];
+        const cPts: XY[] = [];
+        for (let s = 0; s < nSamples; s++) {
+          const u = s / (nSamples - 1);
+          bPts.push(xyToThetaZ(segAt(bSeg, u)));
+          cPts.push(xyToThetaZ(segAt(cSeg, u)));
+        }
+        baseSegsTZ.push({
+          th0: bPts[0][0], z0: bPts[0][1],
+          th1: bPts[nSamples - 1][0], z1: bPts[nSamples - 1][1],
+          arcPoints: bPts,
+        });
+        capSegsTZ.push({
+          th0: cPts[0][0], z0: cPts[0][1],
+          th1: cPts[nSamples - 1][0], z1: cPts[nSamples - 1][1],
+          arcPoints: cPts,
+        });
       }
     }
 
@@ -3098,45 +2575,21 @@ function buildCylindricalCellGrid(
       }
     }
 
-    const vBase = basePts3D.map(p => ed.addVertex(p));
-    const vCap = capPts3D.map(p => ed.addVertex(p));
-    const eBase: string[] = [];
-    const eCap: string[] = [];
-    const eVert: string[] = [];
     const cBaseCurves: Curve[] = [];
     const cCapCurves: Curve[] = [];
-
     for (let k = 0; k < m; k++) {
-      const next = (k + 1) % m;
       const bSeg = baseSegsTZ[k];
       const cSeg = capSegsTZ[k];
-
-      let cb: Curve;
-      let cc: Curve;
       if (bSeg.arcPoints && cSeg.arcPoints) {
-        cb = interpolateClampedCubicCurve(ed.nextGeomId('hb'), bSeg.arcPoints.map(([th, z]) => cylPoint(cf, cf.r, th, z)));
-        cc = interpolateClampedCubicCurve(ed.nextGeomId('hc'), cSeg.arcPoints.map(([th, z]) => cylPoint(cf, rCap, th, z)));
+        cBaseCurves.push(interpolateClampedCubicCurve(ed.nextGeomId('hb'), bSeg.arcPoints.map(([th, z]) => cylPoint(cf, cf.r, th, z))));
+        cCapCurves.push(interpolateClampedCubicCurve(ed.nextGeomId('hc'), cSeg.arcPoints.map(([th, z]) => cylPoint(cf, rCap, th, z))));
       } else {
         const spanCount = Math.max(4, Math.min(12, 4 + Math.ceil(Math.abs(bSeg.th1 - bSeg.th0) / 0.08)));
-        cb = buildCylindricalEdgeCurve(ed.nextGeomId('eb'), cf, cf.r, bSeg.th0, bSeg.z0, cf.r, bSeg.th1, bSeg.z1, spanCount);
-        cc = buildCylindricalEdgeCurve(ed.nextGeomId('ec'), cf, rCap, cSeg.th0, cSeg.z0, rCap, cSeg.th1, cSeg.z1, spanCount);
+        cBaseCurves.push(buildCylindricalEdgeCurve(ed.nextGeomId('eb'), cf, cf.r, bSeg.th0, bSeg.z0, cf.r, bSeg.th1, bSeg.z1, spanCount));
+        cCapCurves.push(buildCylindricalEdgeCurve(ed.nextGeomId('ec'), cf, rCap, cSeg.th0, cSeg.z0, rCap, cSeg.th1, cSeg.z1, spanCount));
       }
-
-      cBaseCurves.push(cb);
-      cCapCurves.push(cc);
-      eBase.push(ed.addEdge(cb, vBase[k], vBase[next]));
-      eCap.push(ed.addEdge(cc, vCap[k], vCap[next]));
-      eVert.push(
-        isRaised
-          ? ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
-          : ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
-      );
     }
-
-    // Inner loop on hostFace (CW in (x, y) around cf.out * e_r -> reversed base edges).
-    const hostHoleCoedges: BrepCoedgeUse[] = [];
-    for (let k = m - 1; k >= 0; k--) hostHoleCoedges.push({ edge: eBase[k], sense: 'reversed' });
-    ed.appendInnerLoop(targetFace.id, hostHoleCoedges);
+    const { eBase, eCap, eVert } = wireCellLoopEdges(ed, targetFace.id, basePts3D, capPts3D, cBaseCurves, cCapCurves, isRaised);
 
     for (let k = 0; k < m; k++) {
       const next = (k + 1) % m;
@@ -3147,59 +2600,18 @@ function buildCylindricalCellGrid(
 
       let surf: Surface;
       let analyticWall: AnalyticSurfaceDescriptor | undefined;
-
       if (flatAxial || flatZRing) {
-        const pB0 = basePts3D[k], pB1 = basePts3D[next], pC0 = capPts3D[k], pC1 = capPts3D[next];
-        const loopA = isRaised ? pB0 : pC1;
-        const loopB = isRaised ? pB1 : pC0;
-        const loopC = isRaised ? pC1 : pB0;
-        const uAxis = unit(sub(loopB, loopA));
-        const wNormal = unit(cross(uAxis, sub(loopC, loopB)));
-        const vAxis = unit(cross(wNormal, uAxis));
-        const orig = loopA;
-        const corners = [pB0, pB1, pC1, pC0];
-        let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
-        for (const q of corners) {
-          const d = sub(q, orig);
-          const uu = dot(d, uAxis), vv = dot(d, vAxis);
-          if (uu < u0) u0 = uu; if (uu > u1) u1 = uu;
-          if (vv < v0) v0 = vv; if (vv > v1) v1 = vv;
-        }
         const arcSagitta = flatZRing
           ? Math.max(cf.r, rCap) * (1 - Math.cos(Math.abs(bSeg.th1 - bSeg.th0) * 0.5)) + 0.1
           : 0.02;
-        surf = buildRectPlaneSurface(
-          ed.nextGeomId(flatAxial ? 'cwa' : 'cwz'),
-          orig,
-          uAxis,
-          vAxis,
-          u0 - arcSagitta,
-          u1 + arcSagitta,
-          v0 - arcSagitta,
-          v1 + arcSagitta,
+        const built = buildPlanarQuadWall(
+          ed, flatAxial ? 'cwa' : 'cwz', basePts3D[k], basePts3D[next], capPts3D[k], capPts3D[next], isRaised, arcSagitta,
         );
-        analyticWall = analyticPlane(orig, wNormal, uAxis, vAxis);
-      } else if (isRaised) {
-        surf = buildRuledWallSurface(ed.nextGeomId('cwr'), cBaseCurves[k], cCapCurves[k]);
+        surf = built.surface;
+        analyticWall = built.analytic;
       } else {
-        const revC = reverseCurveDirection(ed.nextGeomId('crc'), cCapCurves[k]);
-        const revB = reverseCurveDirection(ed.nextGeomId('crb'), cBaseCurves[k]);
-        surf = buildRuledWallSurface(ed.nextGeomId('cwr'), revC, revB);
+        surf = ruledWallSurface(ed, 'cwr', cBaseCurves[k], cCapCurves[k], isRaised);
       }
-
-      const coedges: BrepCoedgeUse[] = isRaised
-        ? [
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'forward' },
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'reversed' },
-          ]
-        : [
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'forward' },
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'reversed' },
-          ];
 
       ed.addFace(shell.id, {
         id: ed.nextFaceId(),
@@ -3207,67 +2619,30 @@ function buildCylindricalCellGrid(
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
         ...(analyticWall ? { analytic: analyticWall } : {}),
-        loops: [{ kind: 'outer', uses: coedges }],
+        loops: [{ kind: 'outer', uses: wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[next], isRaised) }],
       });
     }
 
+    const capCoedges = forwardLoopCoedges(eCap);
     if (cylExit) {
-      const exitCoedges: BrepCoedgeUse[] = [];
-      for (let k = 0; k < m; k++) exitCoedges.push({ edge: eCap[k], sense: 'forward' });
-      ed.appendInnerLoop(cylExit.backFace.id, exitCoedges);
+      ed.appendInnerLoop(cylExit.backFace.id, capCoedges);
     } else {
       const capPadTh = Math.max(0.02, 0.02 / rCap);
-      const capPadZ = 0.05;
-      const capOutward: 1 | -1 = cf.out; // Raised outer cap & recessed blind pocket floor BOTH face cf.out!
       const { surface: capSurf, sense: capSense } = buildCylinderPatchSurface(
-        ed.nextGeomId('ccs'),
-        cf,
-        rCap,
-        thMin - capPadTh,
-        thMax + capPadTh,
-        zCapMin - capPadZ,
-        zCapMax + capPadZ,
-        capOutward,
+        ed.nextGeomId('ccs'), cf, rCap, thMin - capPadTh, thMax + capPadTh, zCapMin - 0.05, zCapMax + 0.05, cf.out,
       );
-      const capCoedges: BrepCoedgeUse[] = [];
-      for (let k = 0; k < m; k++) capCoedges.push({ edge: eCap[k], sense: 'forward' });
       ed.addFace(shell.id, {
         id: ed.nextFaceId(),
         surface: capSurf,
         sense: capSense,
         name: ed.faceName('cap', ci),
-        analytic: analyticCylinder(cf.c, cf.a, rCap, capOutward),
+        analytic: analyticCylinder(cf.c, cf.a, rCap, cf.out),
         loops: [{ kind: 'outer', uses: capCoedges }],
       });
     }
   }
 
-  const { brep: resultBrep, addedFaceCount } = ed.build();
-  const chk = checkBrep(resultBrep, { strict: true });
-  if (!chk.valid) {
-    failCellGrid('CELL_GRID_GEOMETRY', `strict B-rep check failed after cylindrical cell grid: ${chk.issues[0] ?? 'invalid B-rep'}`);
-  }
-
-  return {
-    brep: resultBrep,
-    report: {
-      surfaceKind: 'cylinder',
-      mode: cfg.mode,
-      cellShape: cfg.cellShape,
-      cellCount: cells.length,
-      pitchMM: cfg.pitch,
-      cellSizeMM: cfg.cellSize,
-      wallWidthMM: cfg.wallWidth,
-      depthMM: cylExit ? Math.abs(cf.r - cylExit.rExit) : cfg.depth,
-      through: cfg.through,
-      draftDeg: cfg.draftDeg,
-      marginMM: cfg.margin,
-      angleDeg: cfg.angleDeg,
-      throughThicknessMM: cylExit ? Math.abs(cf.r - cylExit.rExit) : null,
-      addedFaceCount,
-      ...makeReportExtraFields(cfg, cells),
-    },
-  };
+  return finalizeCellGrid(ed, 'cylinder', cfg, cells, cylExit ? Math.abs(cf.r - cylExit.rExit) : cfg.depth, cylExit ? Math.abs(cf.r - cylExit.rExit) : null);
 }
 
 // ----------------------------------------------------------------------------------------------------
@@ -3361,32 +2736,23 @@ function buildCurvedNurbsCellGrid(
     }
   }
 
-  const uToMetric = (u: number): number => {
-    const frac = Math.max(0, Math.min(1, (u - u0) / dU)) * gridN;
+  const toMetric = (val: number, start: number, span: number, table: readonly number[]): number => {
+    const frac = Math.max(0, Math.min(1, (val - start) / span)) * gridN;
     const idx = Math.min(gridN - 1, Math.floor(frac));
-    return sU[idx] + (frac - idx) * (sU[idx + 1] - sU[idx]);
+    return table[idx] + (frac - idx) * (table[idx + 1] - table[idx]);
   };
-  const vToMetric = (v: number): number => {
-    const frac = Math.max(0, Math.min(1, (v - v0) / dV)) * gridN;
-    const idx = Math.min(gridN - 1, Math.floor(frac));
-    return sV[idx] + (frac - idx) * (sV[idx + 1] - sV[idx]);
-  };
-  const metricToU = (su: number): number => {
-    const clamped = Math.max(0, Math.min(totalU, su));
+  const fromMetric = (sv: number, start: number, span: number, table: readonly number[], total: number): number => {
+    const clamped = Math.max(0, Math.min(total, sv));
     let lo = 0;
-    while (lo < gridN - 1 && sU[lo + 1] < clamped) lo++;
-    const denom = sU[lo + 1] - sU[lo];
-    const t = denom > 1e-12 ? (clamped - sU[lo]) / denom : 0;
-    return u0 + dU * ((lo + t) / gridN);
+    while (lo < gridN - 1 && table[lo + 1] < clamped) lo++;
+    const denom = table[lo + 1] - table[lo];
+    const t = denom > 1e-12 ? (clamped - table[lo]) / denom : 0;
+    return start + span * ((lo + t) / gridN);
   };
-  const metricToV = (sv: number): number => {
-    const clamped = Math.max(0, Math.min(totalV, sv));
-    let lo = 0;
-    while (lo < gridN - 1 && sV[lo + 1] < clamped) lo++;
-    const denom = sV[lo + 1] - sV[lo];
-    const t = denom > 1e-12 ? (clamped - sV[lo]) / denom : 0;
-    return v0 + dV * ((lo + t) / gridN);
-  };
+  const uToMetric = (u: number) => toMetric(u, u0, dU, sU);
+  const vToMetric = (v: number) => toMetric(v, v0, dV, sV);
+  const metricToU = (su: number) => fromMetric(su, u0, dU, sU, totalU);
+  const metricToV = (sv: number) => fromMetric(sv, v0, dV, sV, totalV);
 
   // Sample outer/inner loops in (u, v) by projecting 3D curve samples onto S via LM descent!
   const projectPointUV = (p: Point, hintUV: XY | null): XY => {
@@ -3434,50 +2800,26 @@ function buildCurvedNurbsCellGrid(
     return [bestU, bestV];
   };
 
-  const loopsById = new Map(brep.loops.map(l => [l.id, l]));
-  const coedgesById = new Map(brep.coedges.map(c => [c.id, c]));
-  const edgesById = new Map(brep.edges.map(e => [e.id, e]));
-
   let outerMetric: XY[] = [];
   const holesMetric: XY[][] = [];
 
-  for (const lid of targetFace.loops) {
-    const lp = loopsById.get(lid);
-    if (!lp) continue;
-    const rawM: XY[] = [];
+  for (const lp of sampleFaceLoopSamples3D(brep, targetFace, 16, true)) {
     let hint: XY | null = null;
-    for (const cid of lp.coedges) {
-      const ce = coedgesById.get(cid);
-      const ed = ce ? edgesById.get(ce.edge) : undefined;
-      if (!ce || !ed) continue;
-      const evEdge = curveEvaluator(ed.curve);
-      const [et0, et1] = curveDomain(ed.curve);
-      const count = 16;
-      for (let k = 0; k < count; k++) {
-        const s = ce.sense === 'forward' ? k / count : 1 - k / count;
-        const p3 = evEdge(et0 + (et1 - et0) * s);
-        const uv = projectPointUV(p3, hint);
-        hint = uv;
-        // Map sense-adjusted coordinates so outer loop always lands CCW in our metric plane:
-        // Note: if targetFace.sense === 'reversed', (u, v) runs reversed relative to outward loop,
-        // wait — we orientRing2D(rawM, true) anyway! Just map (uToMetric(uv[0]), vToMetric(uv[1])).
-        rawM.push([uToMetric(uv[0]), vToMetric(uv[1])]);
-      }
-    }
-    if (lp.kind === 'outer') outerMetric = orientRing2D(rawM, true);
-    else {
-      const h = orientRing2D(rawM, true);
-      if (h.length >= 3) holesMetric.push(h);
-    }
+    const rawM = lp.items.map(it => {
+      const uv = projectPointUV(it.p3, hint);
+      hint = uv;
+      return [uToMetric(uv[0]), vToMetric(uv[1])] as XY;
+    });
+    const oriented = orientRing2D(rawM, true);
+    if (lp.kind === 'outer') outerMetric = oriented;
+    else if (oriented.length >= 3) holesMetric.push(oriented);
   }
 
   if (outerMetric.length < 3) {
     failCellGrid('CELL_GRID_GEOMETRY', `curved face "${targetFace.id}" has degenerate UV outer loop`);
   }
 
-  const faceMidX = 0.5 * (outerMetric.reduce((m, p) => Math.min(m, p[0]), Infinity) + outerMetric.reduce((m, p) => Math.max(m, p[0]), -Infinity));
-  const faceMidY = 0.5 * (outerMetric.reduce((m, p) => Math.min(m, p[1]), Infinity) + outerMetric.reduce((m, p) => Math.max(m, p[1]), -Infinity));
-  const reg = makeBoundaryRegionConstraints(boundary, [faceMidX, faceMidY], outerMetric);
+  const reg = makeBoundaryRegionConstraints(boundary, ringMidpoint(outerMetric), outerMetric);
   const constraints: BoundaryLoopConstraint[] = [{ outer: outerMetric, holes: holesMetric }, ...reg.constraints];
   const checker = buildBoundaryChecker2D(constraints, cfg.margin + BASE_SAFETY_INSET_MM, Math.max(cfg.cellSize, cfg.pitch) * 2);
   let clipDomain: CurveRegion2[] | null = null;
@@ -3530,78 +2872,34 @@ function buildCurvedNurbsCellGrid(
   const tol = linearToleranceMM(scaleMM);
   const ed = new DirectBrepEditor(brep, tol);
   const isRaised = cfg.mode === 'raised';
-  const metricStepSign = senseSign; // Wait: we will ensure outer boundary runs CCW in (su, sv) or flipped for reversed faces!
 
   for (let ci = 0; ci < cells.length; ci++) {
     const cell = cells[ci];
 
-    // Divide into m edges (mixed Line+Arc segments, 2 half-circles for 'circle', or m sides for polygons).
     const baseSegMetrics: XY[][] = [];
     const capSegMetrics: XY[][] = [];
-    if (cell.baseSegs && cell.baseSegs.length > 0) {
-      let bLoop: readonly LineOrArcSeg2[] = cell.baseSegs;
-      let cLoop: readonly LineOrArcSeg2[] = cell.capSegs ?? cell.baseSegs;
-      if (senseSign === -1) {
-        bLoop = bLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
-        cLoop = cLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+    const { baseSegs: rawCurvedBase, capSegs: rawCurvedCap } = placedCellLoops(cell, cfg.cellShape);
+    let bLoop: readonly LineOrArcSeg2[] = rawCurvedBase;
+    let cLoop: readonly LineOrArcSeg2[] = rawCurvedCap;
+    if (senseSign === -1) {
+      bLoop = bLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+      cLoop = cLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+    }
+    for (let k = 0; k < bLoop.length; k++) {
+      const bSeg = bLoop[k];
+      const cSeg = cLoop[k];
+      const nSamples = bSeg.kind === 'arc'
+        ? Math.max(7, Math.min(13, 5 + Math.ceil(Math.abs(bSeg.sweep) / (Math.PI / 6))))
+        : 6;
+      const bPts: XY[] = [];
+      const cPts: XY[] = [];
+      for (let s = 0; s < nSamples; s++) {
+        const u = s / (nSamples - 1);
+        bPts.push(segAt(bSeg, u));
+        cPts.push(segAt(cSeg, u));
       }
-      for (let k = 0; k < bLoop.length; k++) {
-        const bSeg = bLoop[k];
-        const cSeg = cLoop[k];
-        const nSamples = bSeg.kind === 'arc'
-          ? Math.max(7, Math.min(13, 5 + Math.ceil(Math.abs(bSeg.sweep) / (Math.PI / 6))))
-          : 6;
-        const bPts: XY[] = [];
-        const cPts: XY[] = [];
-        for (let s = 0; s < nSamples; s++) {
-          const u = s / (nSamples - 1);
-          bPts.push(segAt(bSeg, u));
-          cPts.push(segAt(cSeg, u));
-        }
-        baseSegMetrics.push(bPts);
-        capSegMetrics.push(cPts);
-      }
-    } else {
-      let baseRing: XY[];
-      let capRing: XY[];
-
-      if (cfg.cellShape === 'circle') {
-        const [cx, cy] = cell.center;
-        baseRing = [];
-        capRing = [];
-        for (let k = 0; k < 16; k++) {
-          const ang = (TWO_PI * k) / 16;
-          baseRing.push([cx + cell.baseRadius * Math.cos(ang), cy + cell.baseRadius * Math.sin(ang)]);
-          capRing.push([cx + cell.capRadius * Math.cos(ang), cy + cell.capRadius * Math.sin(ang)]);
-        }
-      } else {
-        baseRing = cell.basePoly.slice();
-        capRing = cell.capPoly.slice();
-      }
-
-      if (senseSign === -1) {
-        baseRing = baseRing.slice().reverse();
-        capRing = capRing.slice().reverse();
-      }
-
-      if (cfg.cellShape === 'circle') {
-        baseSegMetrics.push(baseRing.slice(0, 9), [...baseRing.slice(8), baseRing[0]]);
-        capSegMetrics.push(capRing.slice(0, 9), [...capRing.slice(8), capRing[0]]);
-      } else {
-        const mPoly = baseRing.length;
-        for (let k = 0; k < mPoly; k++) {
-          const next = (k + 1) % mPoly;
-          const bSeg: XY[] = [];
-          const cSeg: XY[] = [];
-          for (let s = 0; s < 6; s++) {
-            const t = s / 5;
-            bSeg.push([baseRing[k][0] + (baseRing[next][0] - baseRing[k][0]) * t, baseRing[k][1] + (baseRing[next][1] - baseRing[k][1]) * t]);
-            cSeg.push([capRing[k][0] + (capRing[next][0] - capRing[k][0]) * t, capRing[k][1] + (capRing[next][1] - capRing[k][1]) * t]);
-          }
-          baseSegMetrics.push(bSeg);
-          capSegMetrics.push(cSeg);
-        }
-      }
+      baseSegMetrics.push(bPts);
+      capSegMetrics.push(cPts);
     }
 
     const m = baseSegMetrics.length;
@@ -3642,108 +2940,34 @@ function buildCurvedNurbsCellGrid(
       evalOffsetPoint,
     );
 
-    const vBase = basePts3D.map(p => ed.addVertex(p));
-    const vCap = capPts3D.map(p => ed.addVertex(p));
-    const eBase: string[] = [];
-    const eCap: string[] = [];
-    const eVert: string[] = [];
-    const cBaseCurves: Curve[] = [];
-    const cCapCurves: Curve[] = [];
+    const cBaseCurves = baseSegMetrics.map(seg =>
+      interpolateClampedCubicCurve(ed.nextGeomId('nb'), seg.map(([sx, sy]) => ev(metricToU(sx), metricToV(sy)))),
+    );
+    const cCapCurves = capSegMetrics.map(seg =>
+      interpolateClampedCubicCurve(ed.nextGeomId('nc'), seg.map(([sx, sy]) => evalOffsetPoint(metricToU(sx), metricToV(sy)))),
+    );
+    const { eBase, eCap, eVert } = wireCellLoopEdges(ed, targetFace.id, basePts3D, capPts3D, cBaseCurves, cCapCurves, isRaised);
 
     for (let k = 0; k < m; k++) {
-      const next = (k + 1) % m;
-      const cb = interpolateClampedCubicCurve(
-        ed.nextGeomId('nb'),
-        baseSegMetrics[k].map(([sx, sy]) => ev(metricToU(sx), metricToV(sy))),
-      );
-      const cc = interpolateClampedCubicCurve(
-        ed.nextGeomId('nc'),
-        capSegMetrics[k].map(([sx, sy]) => evalOffsetPoint(metricToU(sx), metricToV(sy))),
-      );
-      cBaseCurves.push(cb);
-      cCapCurves.push(cc);
-      eBase.push(ed.addEdge(cb, vBase[k], vBase[next]));
-      eCap.push(ed.addEdge(cc, vCap[k], vCap[next]));
-      eVert.push(
-        isRaised
-          ? ed.addEdge(buildLinearCurve(ed.nextGeomId('nv'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
-          : ed.addEdge(buildLinearCurve(ed.nextGeomId('nv'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
-      );
-    }
-
-    const hostHoleCoedges: BrepCoedgeUse[] = [];
-    for (let k = m - 1; k >= 0; k--) hostHoleCoedges.push({ edge: eBase[k], sense: 'reversed' });
-    ed.appendInnerLoop(targetFace.id, hostHoleCoedges);
-
-    for (let k = 0; k < m; k++) {
-      const next = (k + 1) % m;
-      const wallSurf = isRaised
-        ? buildRuledWallSurface(ed.nextGeomId('nws'), cBaseCurves[k], cCapCurves[k])
-        : buildRuledWallSurface(
-            ed.nextGeomId('nws'),
-            reverseCurveDirection(ed.nextGeomId('nrc'), cCapCurves[k]),
-            reverseCurveDirection(ed.nextGeomId('nrb'), cBaseCurves[k]),
-          );
-      const coedges: BrepCoedgeUse[] = isRaised
-        ? [
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'forward' },
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'reversed' },
-          ]
-        : [
-            { edge: eCap[k], sense: 'reversed' },
-            { edge: eVert[k], sense: 'forward' },
-            { edge: eBase[k], sense: 'forward' },
-            { edge: eVert[next], sense: 'reversed' },
-          ];
       ed.addFace(shell.id, {
         id: ed.nextFaceId(),
-        surface: wallSurf,
+        surface: ruledWallSurface(ed, 'nws', cBaseCurves[k], cCapCurves[k], isRaised),
         sense: 'forward',
         name: ed.faceName('wall', ci, k),
-        loops: [{ kind: 'outer', uses: coedges }],
+        loops: [{ kind: 'outer', uses: wallCoedgesOf(eBase[k], eCap[k], eVert[k], eVert[(k + 1) % m], isRaised) }],
       });
     }
 
-    const capCoedges: BrepCoedgeUse[] = [];
-    for (let k = 0; k < m; k++) capCoedges.push({ edge: eCap[k], sense: 'forward' });
     ed.addFace(shell.id, {
       id: ed.nextFaceId(),
       surface: offSurf,
       sense: targetFace.sense,
       name: ed.faceName('cap', ci),
-      loops: [{ kind: 'outer', uses: capCoedges }],
+      loops: [{ kind: 'outer', uses: forwardLoopCoedges(eCap) }],
     });
   }
 
-  void metricStepSign;
-  const { brep: resultBrep, addedFaceCount } = ed.build();
-  const chk = checkBrep(resultBrep, { strict: true });
-  if (!chk.valid) {
-    failCellGrid('CELL_GRID_GEOMETRY', `strict B-rep check failed after curved cell grid: ${chk.issues[0] ?? 'invalid B-rep'}`);
-  }
-
-  return {
-    brep: resultBrep,
-    report: {
-      surfaceKind: 'curved',
-      mode: cfg.mode,
-      cellShape: cfg.cellShape,
-      cellCount: cells.length,
-      pitchMM: cfg.pitch,
-      cellSizeMM: cfg.cellSize,
-      wallWidthMM: cfg.wallWidth,
-      depthMM: cfg.depth,
-      through: false,
-      draftDeg: cfg.draftDeg,
-      marginMM: cfg.margin,
-      angleDeg: cfg.angleDeg,
-      throughThicknessMM: null,
-      addedFaceCount,
-      ...makeReportExtraFields(cfg, cells),
-    },
-  };
+  return finalizeCellGrid(ed, 'curved', cfg, cells, cfg.depth, null);
 }
 
 /**

@@ -11,7 +11,7 @@ import {
   regionBox,
   regionRings,
   ringArea,
-  segAt,
+  sampleRing,
   segDistance,
   segEnd,
   segReverse,
@@ -59,7 +59,7 @@ const normalizeAngle = (a: number): number => {
   return r;
 };
 
-export function angleInArcSweep(angle: number, t0: number, sweep: number, eps = 1e-9): boolean {
+function angleInArcSweep(angle: number, t0: number, sweep: number, eps = 1e-9): boolean {
   const absSweep = Math.abs(sweep);
   if (absSweep >= TWO_PI - eps) return true;
   const start = sweep >= 0 ? t0 : t0 + sweep;
@@ -67,7 +67,7 @@ export function angleInArcSweep(angle: number, t0: number, sweep: number, eps = 
   return rel <= absSweep + eps || rel >= TWO_PI - eps;
 }
 
-export function segmentLength2D(seg: LineOrArcSeg2): number {
+function segmentLength2D(seg: LineOrArcSeg2): number {
   return seg.kind === 'line'
     ? Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1])
     : Math.abs(seg.sweep) * seg.r;
@@ -97,47 +97,19 @@ export function splitLargeArcs2D(segs: readonly LineOrArcSeg2[]): LineOrArcSeg2[
 }
 
 export function loopBounds2D(segs: readonly LineOrArcSeg2[]): { minX: number; maxX: number; minY: number; maxY: number } {
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  const include = (p: XY) => {
-    if (p[0] < minX) minX = p[0];
-    if (p[0] > maxX) maxX = p[0];
-    if (p[1] < minY) minY = p[1];
-    if (p[1] > maxY) maxY = p[1];
-  };
-  for (const s of segs) {
-    include(segStart(s));
-    include(segEnd(s));
-    if (s.kind === 'arc') {
-      for (let k = 0; k < 4; k++) {
-        const card = k * (Math.PI * 0.5);
-        if (angleInArcSweep(card, s.t0, s.sweep)) {
-          include([s.c[0] + s.r * Math.cos(card), s.c[1] + s.r * Math.sin(card)]);
-        }
-      }
-    }
-  }
+  const [minX, minY, maxX, maxY] = regionBox({ outer: segs, holes: [] });
   return { minX, maxX, minY, maxY };
 }
 
-export function loopMaxRadiusFromOrigin(segs: readonly LineOrArcSeg2[]): number {
+function loopMaxRadiusFromOrigin(segs: readonly LineOrArcSeg2[]): number {
   let maxR = 0;
-  const include = (p: XY) => {
-    const r = Math.hypot(p[0], p[1]);
-    if (r > maxR) maxR = r;
-  };
   for (const s of segs) {
-    include(segStart(s));
-    include(segEnd(s));
+    const p0 = segStart(s), p1 = segEnd(s);
+    maxR = Math.max(maxR, Math.hypot(p0[0], p0[1]), Math.hypot(p1[0], p1[1]));
     if (s.kind === 'arc') {
       const cLen = Math.hypot(s.c[0], s.c[1]);
-      if (cLen <= 1e-12) {
-        if (s.r > maxR) maxR = s.r;
-      } else {
-        const outerAng = Math.atan2(s.c[1], s.c[0]);
-        if (angleInArcSweep(outerAng, s.t0, s.sweep)) {
-          const r = cLen + s.r;
-          if (r > maxR) maxR = r;
-        }
+      if (cLen <= 1e-12 || angleInArcSweep(Math.atan2(s.c[1], s.c[0]), s.t0, s.sweep)) {
+        maxR = Math.max(maxR, cLen + s.r);
       }
     }
   }
@@ -324,7 +296,7 @@ function closestPointOnLineSeg(p: XY, a: XY, b: XY): XY {
 }
 
 /** Exact closed-form Euclidean distance between two non-intersecting Line or Circular Arc segments. */
-export function exactMinDistanceBetweenPrimitives(a: LineOrArcSeg2, b: LineOrArcSeg2): number {
+function exactMinDistanceBetweenPrimitives(a: LineOrArcSeg2, b: LineOrArcSeg2): number {
   const a0 = segStart(a), a1 = segEnd(a);
   const b0 = segStart(b), b1 = segEnd(b);
   let best = Math.min(
@@ -398,7 +370,7 @@ export function exactMinDistanceBetweenPrimitives(a: LineOrArcSeg2, b: LineOrArc
 }
 
 /** Exact minimum Euclidean clearance between two closed Line+Arc loops (`0` if touching, intersecting, or nested). */
-export function exactMinDistanceBetweenLoops(
+function exactMinDistanceBetweenLoops(
   loopA: readonly LineOrArcSeg2[],
   loopB: readonly LineOrArcSeg2[],
   skipIfBoxGapAtLeast?: number,
@@ -685,7 +657,7 @@ export function extractPlanarFaceRegion2D(brep: Brep, face: BrepFace, frame: Pla
 }
 
 /** Converts a polygon ring (outer CCW or hole CW) into `LineOrArcSeg2[]`. */
-export function polygonRingToLineSegs(ring: readonly (readonly [number, number])[], ccw: boolean): LineOrArcSeg2[] {
+function polygonRingToLineSegs(ring: readonly (readonly [number, number])[], ccw: boolean): LineOrArcSeg2[] {
   if (ring.length < 3) return [];
   const segs: LineOrArcSeg2[] = [];
   for (let i = 0; i < ring.length; i++) {
@@ -750,6 +722,18 @@ export function buildInsetClipDomain(
   return current;
 }
 
+function tryMergeCollinearLines(a: LineOrArcSeg2, b: LineOrArcSeg2): LineOrArcSeg2 | null {
+  if (a.kind !== 'line' || b.kind !== 'line') return null;
+  const dx1 = a.b[0] - a.a[0], dy1 = a.b[1] - a.a[1];
+  const dx2 = b.b[0] - b.a[0], dy2 = b.b[1] - b.a[1];
+  const l1 = Math.hypot(dx1, dy1), l2 = Math.hypot(dx2, dy2);
+  if (l1 <= 1e-9 || l2 <= 1e-9) return null;
+  const inv = 1 / (l1 * l2);
+  return Math.abs((dx1 * dy2 - dy1 * dx2) * inv) < 1e-6 && (dx1 * dx2 + dy1 * dy2) * inv > 0.999999
+    ? { kind: 'line', a: a.a, b: b.b }
+    : null;
+}
+
 /** Cleans tiny degenerate segments & snaps contiguous endpoints on a clipped Line+Arc loop. */
 function cleanClippedLoop(ring: readonly CurveSegment2[]): LineOrArcSeg2[] | null {
   const raw: LineOrArcSeg2[] = [];
@@ -760,48 +744,22 @@ function cleanClippedLoop(ring: readonly CurveSegment2[]): LineOrArcSeg2[] | nul
   const split = splitLargeArcs2D(raw);
   if (split.length === 0) return null;
 
-  // Merge consecutive collinear lines or concentric adjacent arcs when possible and reject micro-edges
   const merged: LineOrArcSeg2[] = [];
   for (const s of split) {
     if (segmentLength2D(s) < MIN_CLIPPED_SEG_LEN_MM) return null;
-    if (merged.length > 0) {
-      const prev = merged[merged.length - 1];
-      if (prev.kind === 'line' && s.kind === 'line') {
-        const dx1 = prev.b[0] - prev.a[0], dy1 = prev.b[1] - prev.a[1];
-        const dx2 = s.b[0] - s.a[0], dy2 = s.b[1] - s.a[1];
-        const l1 = Math.hypot(dx1, dy1), l2 = Math.hypot(dx2, dy2);
-        if (l1 > 1e-9 && l2 > 1e-9) {
-          const crossVal = Math.abs((dx1 * dy2 - dy1 * dx2) / (l1 * l2));
-          const dotVal = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
-          if (crossVal < 1e-6 && dotVal > 0.999999) {
-            merged[merged.length - 1] = { kind: 'line', a: prev.a, b: s.b };
-            continue;
-          }
-        }
-      }
-    }
-    merged.push(s);
+    const joined = merged.length > 0 ? tryMergeCollinearLines(merged[merged.length - 1], s) : null;
+    if (joined) merged[merged.length - 1] = joined;
+    else merged.push(s);
   }
   if (merged.length >= 3) {
-    const first = merged[0];
-    const last = merged[merged.length - 1];
-    if (first.kind === 'line' && last.kind === 'line') {
-      const dx1 = last.b[0] - last.a[0], dy1 = last.b[1] - last.a[1];
-      const dx2 = first.b[0] - first.a[0], dy2 = first.b[1] - first.a[1];
-      const l1 = Math.hypot(dx1, dy1), l2 = Math.hypot(dx2, dy2);
-      if (l1 > 1e-9 && l2 > 1e-9) {
-        const crossVal = Math.abs((dx1 * dy2 - dy1 * dx2) / (l1 * l2));
-        const dotVal = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
-        if (crossVal < 1e-6 && dotVal > 0.999999) {
-          merged[0] = { kind: 'line', a: last.a, b: first.b };
-          merged.pop();
-        }
-      }
+    const wrap = tryMergeCollinearLines(merged[merged.length - 1], merged[0]);
+    if (wrap) {
+      merged[0] = wrap;
+      merged.pop();
     }
   }
   if (merged.length < 2) return null;
 
-  // Verify closure within 1e-3 mm
   for (let i = 0; i < merged.length; i++) {
     const endA = segEnd(merged[i]);
     const startB = segStart(merged[(i + 1) % merged.length]);
@@ -933,69 +891,41 @@ function segUnitNormalInward(s: LineOrArcSeg2, atEnd: boolean): XY {
 }
 
 function intersectOffsetPrimitives(prev: LineOrArcSeg2, next: LineOrArcSeg2, approxCorner: XY): XY | null {
-  const dx1 = prev.kind === 'line' ? prev.b[0] - prev.a[0] : 0;
-  const dy1 = prev.kind === 'line' ? prev.b[1] - prev.a[1] : 0;
-  const dx2 = next.kind === 'line' ? next.b[0] - next.a[0] : 0;
-  const dy2 = next.kind === 'line' ? next.b[1] - next.a[1] : 0;
-
   if (prev.kind === 'line' && next.kind === 'line') {
+    const dx1 = prev.b[0] - prev.a[0], dy1 = prev.b[1] - prev.a[1];
+    const dx2 = next.b[0] - next.a[0], dy2 = next.b[1] - next.a[1];
     const det = dx1 * dy2 - dy1 * dx2;
-    if (Math.abs(det) < 1e-10) {
-      return [0.5 * (prev.b[0] + next.a[0]), 0.5 * (prev.b[1] + next.a[1])];
-    }
-    const wx = next.a[0] - prev.a[0], wy = next.a[1] - prev.a[1];
-    const t = (wx * dy2 - wy * dx2) / det;
+    if (Math.abs(det) < 1e-10) return [0.5 * (prev.b[0] + next.a[0]), 0.5 * (prev.b[1] + next.a[1])];
+    const t = ((next.a[0] - prev.a[0]) * dy2 - (next.a[1] - prev.a[1]) * dx2) / det;
     return [prev.a[0] + t * dx1, prev.a[1] + t * dy1];
   }
-
-  // Line-Arc or Arc-Arc corner intersection: pick root closest to approxCorner
   const candidates: XY[] = [];
-  if (prev.kind === 'line' && next.kind === 'arc') {
-    const l2 = dx1 * dx1 + dy1 * dy1;
+  if (prev.kind === 'line' || next.kind === 'line') {
+    const ln = (prev.kind === 'line' ? prev : next) as Extract<LineOrArcSeg2, { kind: 'line' }>;
+    const ar = (prev.kind === 'arc' ? prev : next) as Extract<LineOrArcSeg2, { kind: 'arc' }>;
+    const dx = ln.b[0] - ln.a[0], dy = ln.b[1] - ln.a[1], l2 = dx * dx + dy * dy;
     if (l2 <= 1e-20) return null;
-    const fx = prev.a[0] - next.c[0], fy = prev.a[1] - next.c[1];
-    const B = 2 * (fx * dx1 + fy * dy1);
-    const C = fx * fx + fy * fy - next.r * next.r;
-    const disc = B * B - 4 * l2 * C;
+    const fx = ln.a[0] - ar.c[0], fy = ln.a[1] - ar.c[1];
+    const B = 2 * (fx * dx + fy * dy), C = fx * fx + fy * fy - ar.r * ar.r, disc = B * B - 4 * l2 * C;
     if (disc < -1e-7) return null;
     const sq = Math.sqrt(Math.max(0, disc));
     for (const sgn of [-1, 1]) {
       const u = (-B + sgn * sq) / (2 * l2);
-      candidates.push([prev.a[0] + u * dx1, prev.a[1] + u * dy1]);
+      candidates.push([ln.a[0] + u * dx, ln.a[1] + u * dy]);
     }
-  } else if (prev.kind === 'arc' && next.kind === 'line') {
-    const l2 = dx2 * dx2 + dy2 * dy2;
-    if (l2 <= 1e-20) return null;
-    const fx = next.a[0] - prev.c[0], fy = next.a[1] - prev.c[1];
-    const B = 2 * (fx * dx2 + fy * dy2);
-    const C = fx * fx + fy * fy - prev.r * prev.r;
-    const disc = B * B - 4 * l2 * C;
-    if (disc < -1e-7) return null;
-    const sq = Math.sqrt(Math.max(0, disc));
-    for (const sgn of [-1, 1]) {
-      const u = (-B + sgn * sq) / (2 * l2);
-      candidates.push([next.a[0] + u * dx2, next.a[1] + u * dy2]);
-    }
-  } else if (prev.kind === 'arc' && next.kind === 'arc') {
-    const ddx = next.c[0] - prev.c[0], ddy = next.c[1] - prev.c[1];
-    const d = Math.hypot(ddx, ddy);
+  } else {
+    const ddx = next.c[0] - prev.c[0], ddy = next.c[1] - prev.c[1], d = Math.hypot(ddx, ddy);
     if (d <= 1e-10) return [0.5 * (segEnd(prev)[0] + segStart(next)[0]), 0.5 * (segEnd(prev)[1] + segStart(next)[1])];
-    const ex = (prev.r * prev.r - next.r * next.r + d * d) / (2 * d);
-    const h2 = prev.r * prev.r - ex * ex;
+    const ex = (prev.r * prev.r - next.r * next.r + d * d) / (2 * d), h2 = prev.r * prev.r - ex * ex;
     if (h2 < -1e-7) return null;
-    const h = Math.sqrt(Math.max(0, h2));
-    const ux = ddx / d, uy = ddy / d;
+    const h = Math.sqrt(Math.max(0, h2)), ux = ddx / d, uy = ddy / d;
     const mx = prev.c[0] + ex * ux, my = prev.c[1] + ex * uy;
     candidates.push([mx - h * uy, my + h * ux], [mx + h * uy, my - h * ux]);
   }
   if (candidates.length === 0) return null;
-  let best = candidates[0];
-  let bestD = Math.hypot(best[0] - approxCorner[0], best[1] - approxCorner[1]);
-  for (let i = 1; i < candidates.length; i++) {
-    const dd = Math.hypot(candidates[i][0] - approxCorner[0], candidates[i][1] - approxCorner[1]);
-    if (dd < bestD) { bestD = dd; best = candidates[i]; }
-  }
-  return best;
+  return candidates.reduce((best, c) =>
+    Math.hypot(c[0] - approxCorner[0], c[1] - approxCorner[1]) < Math.hypot(best[0] - approxCorner[0], best[1] - approxCorner[1]) ? c : best,
+  );
 }
 
 /**
@@ -1092,16 +1022,5 @@ export function offsetMixedLoopInward1to1(
 
 /** Samples a `LineOrArcSeg2[]` loop into dense 2D points (for fast polygon/cylindrical/curved evaluation). */
 export function sampleMixedLoop2D(segs: readonly LineOrArcSeg2[], arcStepsPerHalfPi = 6): XY[] {
-  const pts: XY[] = [];
-  for (const s of segs) {
-    if (s.kind === 'line') {
-      pts.push(s.a);
-    } else {
-      const steps = Math.max(2, Math.ceil((Math.abs(s.sweep) / (Math.PI * 0.5)) * arcStepsPerHalfPi));
-      for (let k = 0; k < steps; k++) {
-        pts.push(segAt(s, k / steps));
-      }
-    }
-  }
-  return pts;
+  return sampleRing(segs, Math.PI / (2 * arcStepsPerHalfPi));
 }
