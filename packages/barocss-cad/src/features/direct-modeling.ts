@@ -8,6 +8,7 @@ import { revolveProfile } from './revolve.js';
 import {
   BrepError,
   checkBrep,
+  lineCurve,
   type Brep,
   type BrepCheckReport,
   type BrepCoedge,
@@ -1527,7 +1528,7 @@ export function classifyEdgeDrag(
       const slideAxis = scale(infoA.inward, sign);
       const target = infoB;
       const host = infoA;
-      const baseMax = sign > 0 ? reachA : outwardBound;
+      const baseMax = sign > 0 ? reachA : (infoB.geo.kind === 'plane' ? reachB : outwardBound);
       const maxSafe = Math.min(baseMax, coneApexPinchLimit(target.face.id, slideAxis, midpoint, idx));
       return {
         intent: 'slide-face',
@@ -1897,6 +1898,298 @@ function expandCoplanarAndCoaxialSiblings(brep: Brep, faceIds: ReadonlySet<strin
   return expanded;
 }
 
+function segTouch2D(a: XY, b: XY, c: XY, d: XY, eps: number): boolean {
+  if (Math.max(a[0], b[0]) < Math.min(c[0], d[0]) - eps || Math.max(c[0], d[0]) < Math.min(a[0], b[0]) - eps
+    || Math.max(a[1], b[1]) < Math.min(c[1], d[1]) - eps || Math.max(c[1], d[1]) < Math.min(a[1], b[1]) - eps) {
+    return false;
+  }
+  const cr = (p: XY, q: XY, r: XY) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const o1 = cr(a, b, c), o2 = cr(a, b, d), o3 = cr(c, d, a), o4 = cr(c, d, b);
+  return (o1 * o2 <= eps * eps) && (o3 * o4 <= eps * eps);
+}
+
+function rotatePointAroundAxis(p: Point, pivot: Point, axis: Point, angleDeg: number): Point {
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const v = sub(p, pivot);
+  const k = unit(axis);
+  return add(pivot, add(add(scale(v, c), scale(cross(k, v), s)), scale(k, dot(k, v) * (1 - c))));
+}
+
+function isCoplanarSplitEdge(
+  edge: BrepEdge,
+  infoA: IncidentEdgeFaceInfo,
+  infoB: IncidentEdgeFaceInfo,
+  tol: number,
+): boolean {
+  return edge.curve.degree === 1
+    && edge.curve.controlPoints.length === 2
+    && edge.vertices[0] !== edge.vertices[1]
+    && infoA.geo.kind === 'plane'
+    && infoB.geo.kind === 'plane'
+    && dot(infoA.geo.n, infoB.geo.n) > 1 - 1e-6
+    && Math.abs(dot(infoA.geo.n, sub(infoB.geo.o, infoA.geo.o))) <= Math.max(1e-4, 10 * tol);
+}
+
+function deformCoplanarSplitEdge(
+  origBrep: Brep,
+  working: Brep,
+  edge: BrepEdge,
+  infoA: IncidentEdgeFaceInfo,
+  infoB: IncidentEdgeFaceInfo,
+  rawP0: Point,
+  rawP1: Point,
+  resolvedEdgeNames: readonly string[],
+  idx: BrepAdjacencyIndex,
+  volBefore: number,
+  id: string,
+): DirectMoveEdgeResult {
+  const [v0, v1] = edge.vertices;
+  const newDirRaw = sub(rawP1, rawP0);
+  if (!(len(newDirRaw) > 1e-9)) {
+    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
+  }
+  const newDir = unit(newDirRaw);
+  const planeTol = Math.max(1e-5, 1e3 * idx.tol);
+  const vById = new Map(working.vertices.map(v => [v.id, v]));
+
+  // Map moved endpoints -> incident faces.
+  const endpointFaces = new Map<string, BrepFace[]>([[v0, []], [v1, []]]);
+  for (const f of working.faces) {
+    let h0 = false;
+    let h1 = false;
+    for (const ed of idx.faceEdges.get(f.id) ?? []) {
+      if (ed.vertices[0] === v0 || ed.vertices[1] === v0) h0 = true;
+      if (ed.vertices[0] === v1 || ed.vertices[1] === v1) h1 = true;
+    }
+    if (h0) endpointFaces.get(v0)!.push(f);
+    if (h1) endpointFaces.get(v1)!.push(f);
+  }
+
+  const movedPos = new Map<string, Point>();
+  for (const [vid, rawP] of [[v0, rawP0], [v1, rawP1]] as const) {
+    const sidePlanes: { o: Point; n: Point }[] = [];
+    for (const f of endpointFaces.get(vid) ?? []) {
+      if (f.id === infoA.face.id || f.id === infoB.face.id) continue;
+      const g = idx.faceGeo.get(f.id);
+      if (g?.kind !== 'plane') {
+        throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches non-planar face "${stableFaceName(f)}"`);
+      }
+      if (!sidePlanes.some(q => len(sub(q.n, g.n)) < 1e-6 && Math.abs(dot(q.n, sub(q.o, g.o))) <= planeTol)) {
+        sidePlanes.push({ o: g.o, n: g.n });
+      }
+    }
+    let pt = rawP;
+    if (sidePlanes.length === 1) {
+      const s = sidePlanes[0];
+      const d = dot(s.n, sub(rawP, s.o));
+      if (Math.abs(d) > 1e-9) {
+        const denom = dot(s.n, newDir);
+        if (Math.abs(denom) < 1e-8) {
+          throw new BrepError('GEOMETRY', 'PARAMETER: [DIRECT_EDGE_PARALLEL] split-edge move runs parallel to adjacent side wall');
+        }
+        pt = add(rawP, scale(newDir, -d / denom));
+      }
+    } else if (sidePlanes.length >= 2) {
+      for (const s of sidePlanes) {
+        if (Math.abs(dot(s.n, sub(rawP, s.o))) > planeTol) {
+          throw new BrepError('GEOMETRY', 'CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint is constrained by multiple side walls');
+        }
+      }
+    }
+    movedPos.set(vid, pt);
+  }
+
+  const p0 = movedPos.get(v0)!;
+  const p1 = movedPos.get(v1)!;
+  const minEdgeLen = Math.max(1e-6, 10 * idx.tol, edge.tolerance);
+  if (!(len(sub(p1, p0)) > minEdgeLen)) {
+    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split edge collapsed to zero length');
+  }
+
+  const newEdges: BrepEdge[] = [];
+  const newEdgeMap = new Map<string, BrepEdge>();
+  const changedEdgeIds = new Set<string>();
+  for (const e of working.edges) {
+    const m0 = movedPos.get(e.vertices[0]);
+    const m1 = movedPos.get(e.vertices[1]);
+    if (!m0 && !m1) {
+      newEdges.push(e);
+      newEdgeMap.set(e.id, e);
+      continue;
+    }
+    if (e.curve.degree !== 1 || e.curve.controlPoints.length !== 2) {
+      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] split-edge endpoint touches curved edge "${stableEdgeName(e)}"`);
+    }
+    const ep0 = m0 ?? vById.get(e.vertices[0])!.point;
+    const ep1 = m1 ?? vById.get(e.vertices[1])!.point;
+    if (!(len(sub(ep1, ep0)) > Math.max(1e-6, 10 * idx.tol, e.tolerance))) {
+      throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] edge "${stableEdgeName(e)}" collapsed to zero length`);
+    }
+    const updated: BrepEdge = { ...e, curve: lineCurve(e.curve.id, ep0, ep1) };
+    changedEdgeIds.add(e.id);
+    newEdges.push(updated);
+    newEdgeMap.set(e.id, updated);
+  }
+
+  const newVertices = working.vertices.map(v => {
+    const mp = movedPos.get(v.id);
+    return mp ? { ...v, point: mp } : v;
+  });
+
+  const newFaces: BrepFace[] = [];
+  const rebuiltSurf = new Map<string, Surface>();
+  for (const f of working.faces) {
+    const touched = (idx.faceEdges.get(f.id) ?? []).some(e => changedEdgeIds.has(e.id));
+    if (!touched) {
+      newFaces.push(f);
+      continue;
+    }
+    const g = idx.faceGeo.get(f.id);
+    if (g?.kind !== 'plane') {
+      throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] adjacent face "${stableFaceName(f)}" is not planar`);
+    }
+    const loopPts: Point[] = [];
+    for (const lid of f.loops) {
+      for (const cid of idx.loopById.get(lid)!.coedges) {
+        const ed = newEdgeMap.get(idx.coedgeById.get(cid)!.edge)!;
+        for (const cp of ed.curve.controlPoints) loopPts.push(cp);
+      }
+    }
+
+    let nPlane = g.n;
+    let oPlane = g.o;
+    const isSplitFace = f.id === infoA.face.id || f.id === infoB.face.id;
+    if (isSplitFace && (Math.abs(dot(g.n, sub(p0, g.o))) > idx.tol * 10 || Math.abs(dot(g.n, sub(p1, g.o))) > idx.tol * 10)) {
+      const eVec = sub(p1, p0);
+      let bestCross: Point = [0, 0, 0];
+      let bestLen = 0;
+      for (const pt of loopPts) {
+        const cr = cross(eVec, sub(pt, p0));
+        const cl = len(cr);
+        if (cl > bestLen) { bestLen = cl; bestCross = cr; }
+      }
+      if (!(bestLen > 1e-10)) {
+        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" collapsed after split-edge move`);
+      }
+      nPlane = dot(bestCross, g.n) >= 0 ? unit(bestCross) : scale(unit(bestCross), -1);
+      oPlane = p0;
+    }
+
+    for (const pt of loopPts) {
+      if (Math.abs(dot(nPlane, sub(pt, oPlane))) > planeTol) {
+        throw new BrepError('GEOMETRY', `CAPABILITY: [DIRECT_EDGE_UNSUPPORTED] moving split edge would warp face "${stableFaceName(f)}" out of a plane`);
+      }
+    }
+
+    // Validate 2D loop orientation, non-degeneracy, non-self-intersection, and hole containment.
+    const e1 = unit(Math.abs(nPlane[0]) < 0.9 ? cross([1, 0, 0], nPlane) : cross([0, 1, 0], nPlane));
+    const e2 = unit(cross(nPlane, e1));
+    const ref3D = loopPts[0];
+    let outer2D: XY[] | null = null;
+    const holes2D: XY[][] = [];
+    for (const lid of f.loops) {
+      const lp = idx.loopById.get(lid)!;
+      const pts: XY[] = [];
+      for (const cid of lp.coedges) {
+        const co = idx.coedgeById.get(cid)!;
+        const ed = newEdgeMap.get(co.edge)!;
+        const [t0, t1] = curveDomain(ed.curve);
+        const steps = ed.curve.degree === 1 && ed.curve.controlPoints.length === 2 ? 1 : 8;
+        for (let s = 0; s < steps; s++) {
+          const u = co.sense === 'forward' ? t0 + ((t1 - t0) * s) / steps : t1 - ((t1 - t0) * s) / steps;
+          const d = sub(evaluateCurve(ed.curve, u), ref3D);
+          pts.push([dot(d, e1), dot(d, e2)]);
+        }
+      }
+      if (pts.length < 3) {
+        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" loop became degenerate`);
+      }
+      let area2 = 0;
+      let perim = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        area2 += a[0] * b[1] - b[0] * a[1];
+        perim += Math.hypot(b[0] - a[0], b[1] - a[1]);
+      }
+      const orientedArea = lp.kind === 'outer' ? 0.5 * area2 : -0.5 * area2;
+      if (!(perim > 0) || !(orientedArea > Math.max(1e-10, 0.5 * perim * Math.max(1e-6, 2 * idx.tol)))) {
+        throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became inverted or degenerate`);
+      }
+      const segEps = Math.max(1e-7, idx.tol);
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        for (let j = i + 2; j < pts.length; j++) {
+          if (i === 0 && j === pts.length - 1) continue;
+          if (segTouch2D(a, b, pts[j], pts[(j + 1) % pts.length], segEps)) {
+            throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" became self-intersecting`);
+          }
+        }
+      }
+      if (lp.kind === 'outer') outer2D = pts;
+      else holes2D.push(pts);
+    }
+    if (outer2D && holes2D.length > 0) {
+      const segEps = Math.max(1e-7, idx.tol);
+      for (const h of holes2D) {
+        for (let i = 0; i < h.length; i++) {
+          if (!pointInPolygon(h[i], outer2D)) {
+            throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole crossed outer boundary`);
+          }
+          const a = h[i];
+          const b = h[(i + 1) % h.length];
+          for (let j = 0; j < outer2D.length; j++) {
+            if (segTouch2D(a, b, outer2D[j], outer2D[(j + 1) % outer2D.length], segEps)) {
+              throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] face "${stableFaceName(f)}" inner hole touched outer boundary`);
+            }
+          }
+        }
+      }
+    }
+
+    const rawSurf = f.surface as Surface;
+    const xHint = f.analytic?.kind === 'plane' ? f.analytic.xAxis : undefined;
+    const surface = rebuildBilinearPlaneSurface(rawSurf.id, loopPts, oPlane, nPlane, xHint);
+    const analytic = planeDescriptorFromBilinear(surface, 'forward');
+    rebuiltSurf.set(f.id, surface);
+    newFaces.push({ ...f, surface, sense: 'forward', analytic });
+  }
+
+  const newCoedges: BrepCoedge[] = working.coedges.map(co => {
+    const faceId = idx.loopById.get(co.loop)!.face;
+    const surf = rebuiltSurf.get(faceId);
+    if (!surf) return co;
+    const ed = newEdgeMap.get(co.edge)!;
+    if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
+      return { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`) };
+    }
+    return co.pcurve ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, co.pcurve.id) } : co;
+  });
+
+  const rebuilt: Brep = { ...working, faces: newFaces, coedges: newCoedges, edges: newEdges, vertices: newVertices };
+  const check = checkDirectPlanarTrim(rebuilt);
+  if (!check.valid) {
+    throw new BrepError('GEOMETRY', `GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move produced invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
+  }
+  const volAfter = safeVolume(rebuilt);
+  if (!(volAfter > 1e-12)) {
+    throw new BrepError('GEOMETRY', 'GEOMETRY: [DIRECT_EDGE_DEGENERATE] split-edge move resulted in non-positive volume');
+  }
+  return {
+    brep: attachOperationLineage(rebuilt, [origBrep], id, 'move-edge'),
+    operation: 'move-edge',
+    resolvedEdgeNames,
+    movedFaceNames: [infoA.name, infoB.name],
+    volumeBeforeMM3: volBefore,
+    volumeAfterMM3: volAfter,
+    volumeDeltaMM3: volAfter - volBefore,
+    check,
+  };
+}
+
 function executeFaceMoveForEdges(
   brep: Brep,
   faceSpec: DirectMoveFaceSpec,
@@ -2024,6 +2317,29 @@ export function directMoveEdges(
     const primary = resolvedEdges[0];
     const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
     const [infoA, infoB] = incidentFacesOnEdge(primary, mid, tang, idx);
+
+    if (resolvedEdges.length === 1 && isCoplanarSplitEdge(primary, infoA, infoB, idx.tol)) {
+      let slideAxis = infoA.inward;
+      if (spec.targetFace) {
+        const targetIds = resolveFaceSelection(working, [spec.targetFace], true, idx);
+        const hostFace = targetIds.has(infoA.face.id) && !targetIds.has(infoB.face.id)
+          ? infoB
+          : targetIds.has(infoB.face.id) && !targetIds.has(infoA.face.id)
+            ? infoA
+            : null;
+        if (!hostFace) {
+          throw new BrepError('INPUT', `SELECTION: [DIRECT_EDGE_INPUT] targetFace "${spec.targetFace}" is not uniquely incident to edge "${resolvedEdgeNames[0]}"`);
+        }
+        const sign = spec.along && len(spec.along) > 1e-12 && dot(spec.along, hostFace.inward) < 0 ? -1 : 1;
+        slideAxis = scale(hostFace.inward, sign);
+      } else if (spec.along && len(spec.along) > 1e-12) {
+        const sign = dot(spec.along, infoA.inward) >= 0 ? 1 : -1;
+        slideAxis = scale(infoA.inward, sign);
+      }
+      const delta = scale(slideAxis, spec.distanceMM);
+      const [p0, p1] = primary.curve.controlPoints;
+      return deformCoplanarSplitEdge(brep, working, primary, infoA, infoB, add(p0, delta), add(p1, delta), resolvedEdgeNames, idx, volBefore, id);
+    }
 
     let host: IncidentEdgeFaceInfo;
     let target: IncidentEdgeFaceInfo;
@@ -2166,6 +2482,27 @@ export function directMoveEdges(
       }
     }
 
+    if (resolvedEdges.length === 1 && isCoplanarSplitEdge(primary, infoA, infoB, idx.tol)) {
+      const [p0, p1] = primary.curve.controlPoints;
+      const eDir = unit(sub(p1, p0));
+      const pv = sub(p0, pivot);
+      const perpDist = len(sub(pv, scale(eDir, dot(pv, eDir))));
+      if (perpDist > Math.max(1e-4, 10 * idx.tol)) {
+        const r0 = rotatePointAroundAxis(p0, pivot, axis, spec.angleDeg);
+        const r1 = rotatePointAroundAxis(p1, pivot, axis, spec.angleDeg);
+        return deformCoplanarSplitEdge(brep, working, primary, infoA, infoB, r0, r1, resolvedEdgeNames, idx, volBefore, id);
+      }
+      // Explicit pivot on the split edge itself: hinge only `target` without expanding coplanar siblings.
+      return executeFaceMoveForEdges(
+        working,
+        { faces: [target.name], mode: 'rotate', pivot, axis, angleDeg: spec.angleDeg, expandCoaxial: false },
+        resolvedEdgeNames,
+        spec.autoReblend ?? false,
+        spec.autoReblendOptions,
+        id,
+      );
+    }
+
     const tiltExpanded = expandCoplanarAndCoaxialSiblings(working, new Set([target.face.id]), idx);
     const tiltFaceNames = [...tiltExpanded].map(fid => stableFaceName(idx.faceById.get(fid)!));
     return executeFaceMoveForEdges(
@@ -2193,6 +2530,16 @@ export function directMoveEdges(
   const offsetLen = len(offset);
   if (!(offsetLen > 1e-12)) {
     throw new BrepError('INPUT', 'PARAMETER: [DIRECT_EDGE_INPUT] translate offset must be nonzero');
+  }
+
+  if (resolvedEdges.length === 1) {
+    const primary = resolvedEdges[0];
+    const { point: mid, tangent: tang } = sampleEdgePointAndTangent(primary, 0.5);
+    const [infoA, infoB] = incidentFacesOnEdge(primary, mid, tang, idx);
+    if (isCoplanarSplitEdge(primary, infoA, infoB, idx.tol)) {
+      const [p0, p1] = primary.curve.controlPoints;
+      return deformCoplanarSplitEdge(brep, working, primary, infoA, infoB, add(p0, offset), add(p1, offset), resolvedEdgeNames, idx, volBefore, id);
+    }
   }
 
   let faceIdsToMove: Set<string>;

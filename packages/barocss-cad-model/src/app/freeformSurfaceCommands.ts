@@ -22,6 +22,7 @@ const NO_SURFACE_PATCH = no('Select a closed loop of 2 or more edges (or a face 
 const NO_SURFACE_EXTRUDE_MULTI = no('Select one open or closed sketch (or one planar face) for Extrude surface.');
 const NO_SURFACE_SKETCH_OR_FACE = no('Finish an open or closed sketch (or pick a planar face) first.');
 const NO_SURFACE_REVOLVE_MULTI = no('Select one open or closed sketch for Revolve surface.');
+const NO_RAIL_REVOLVE = no('Select two sketches (Shift-click: Profile, then Rail) for Rail revolve.');
 const NO_SURFACE_LOFT = no('Select two or more open or closed sketches (Shift-click) for Loft surface.');
 const NO_SURFACE_SWEEP = no('Select two sketches (Shift-click: Profile, then Path) for Sweep surface.');
 const NO_OFFSET_SURFACE_FACES = no('Select one or more faces on a body to copy or offset as a surface.');
@@ -44,6 +45,38 @@ const EMPTY_DEFAULTS: Values = {};
 const SURFACE_PATCH_DEFAULTS: Values = { continuity: 'G1', bulge: 0 };
 const SURFACE_EXTRUDE_DEFAULTS: Values = { distance: 20, direction: 'one', distance2: 10, draftAngle: 0, flip: 'normal', axis: 'auto' };
 const SURFACE_REVOLVE_DEFAULTS: Values = { axis: 'y', axisOffset: 0, direction: 'one', angle: 360, angle2: 90, flip: 'normal' };
+const RAIL_REVOLVE_DEFAULTS: Values = { order: 'ab', axis: 'y', axisOffset: 0, scaleMode: 'radial-proportional', capEnds: 'yes', solid: 'yes' };
+const RAIL_REVOLVE_TRAILING_FIELDS: readonly Field[] = [
+  { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'y', label: 'Sketch Y' }, { value: 'x', label: 'Sketch X' }] },
+  { key: 'axisOffset', label: 'Axis offset', kind: 'mm', step: 1 },
+  {
+    key: 'scaleMode',
+    label: 'Scale mode',
+    kind: 'choice',
+    options: [
+      { value: 'radial-proportional', label: 'Radial proportional' },
+      { value: 'rigid-offset', label: 'Rigid offset' },
+    ],
+  },
+  {
+    key: 'capEnds',
+    label: 'Cap ends',
+    kind: 'choice',
+    options: [
+      { value: 'yes', label: 'Yes' },
+      { value: 'no', label: 'No (open)' },
+    ],
+  },
+  {
+    key: 'solid',
+    label: 'Output',
+    kind: 'choice',
+    options: [
+      { value: 'yes', label: 'Solid body' },
+      { value: 'no', label: 'Sheet surface' },
+    ],
+  },
+];
 const SURFACE_LOFT_DEFAULTS: Values = { smooth: 'smooth', closed: 'open' };
 const SURFACE_SWEEP_DEFAULTS: Values = { order: 'ab', orientation: 'perpendicular', twistAngle: 0, endScale: 1 };
 const OFFSET_SURFACE_DEFAULTS: Values = { distance: 5, flip: 'normal' };
@@ -739,6 +772,66 @@ export const surfaceRevolveCommand: Command = {
     const problem = surfaceRevolveNodeProblem(node, docWithSketch.nodes, docWithSketch.parameters);
     if (problem) throw refusal('VALUE', problem);
     return withNode(docWithSketch, node);
+  },
+};
+
+export const railRevolveCommand: Command = {
+  id: 'rail-revolve',
+  label: 'Rail revolve',
+  icon: 'cad-surface-revolve',
+  group: 'create',
+  hint: 'Revolve a profile sketch around an axis while modulating its radius along a second rail sketch (elliptical domes, faceted/scalloped vases, custom bottles).',
+  keywords: 'rail revolve lathe turn profile guide curve elliptical dome vase bottle organic solid surface',
+  available: ctx => (surfaceLoftSectionIndices(ctx).length === 2 ? OK : NO_RAIL_REVOLVE),
+  steps(ctx) {
+    const sks = surfaceLoftSectionIndices(ctx);
+    return [
+      { label: 'Profile', text: sks.length >= 1 ? `Sketch ${sks[0] + 1}` : 'Select profile sketch', done: sks.length >= 1 },
+      { label: 'Rail', text: sks.length === 2 ? `Sketch ${sks[1] + 1}` : 'Shift-click rail sketch', done: sks.length === 2 },
+    ];
+  },
+  fields: ctx => {
+    const sks = surfaceLoftSectionIndices(ctx);
+    const a = sks[0] !== undefined ? `Sketch ${sks[0] + 1}` : 'First';
+    const b = sks[1] !== undefined ? `Sketch ${sks[1] + 1}` : 'Second';
+    return [
+      {
+        key: 'order',
+        label: 'Profile along rail',
+        kind: 'choice',
+        options: [
+          { value: 'ab', label: `${a} around ${b}` },
+          { value: 'ba', label: `${b} around ${a}` },
+        ],
+      },
+      ...RAIL_REVOLVE_TRAILING_FIELDS,
+    ];
+  },
+  defaults: () => RAIL_REVOLVE_DEFAULTS,
+  build(ctx, values: Values) {
+    const sks = surfaceLoftSectionIndices(ctx);
+    if (sks.length !== 2) throw refusal('VALUE', 'Rail revolve: select exactly two sketches (Profile and Rail).');
+    const swapped = values.order === 'ba';
+    const profile = swapped ? sks[1] : sks[0];
+    const rail = swapped ? sks[0] : sks[1];
+    const axisKey: 'x' | 'y' = values.axis === 'x' ? 'x' : 'y';
+    const offset = Number(values.axisOffset ?? 0);
+    if (!Number.isFinite(offset)) throw refusal('VALUE', 'Rail revolve axis offset must be a finite number.');
+    const origin: [number, number] = axisKey === 'y' ? [offset, 0] : [0, offset];
+    const scaleMode = values.scaleMode === 'rigid-offset' ? 'rigid-offset' as const : 'radial-proportional' as const;
+    const capEnds = values.capEnds !== 'no';
+    const solid = values.solid !== 'no';
+    const node: Extract<ModelNode, { kind: 'rail-revolve' }> = {
+      kind: 'rail-revolve',
+      version: 1,
+      profile,
+      rail,
+      axis: { origin, direction: axisKey },
+      ...(scaleMode === 'rigid-offset' ? { scaleMode } : {}),
+      ...(!capEnds ? { capEnds: false } : {}),
+      ...(!solid ? { solid: false } : {}),
+    };
+    return withNode(ctx.doc, node);
   },
 };
 

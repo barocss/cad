@@ -688,6 +688,11 @@ const WORM_PAIR_FIELDS: readonly Field[] = [
   { key: 'form', label: 'Worm form', kind: 'choice', options: [{ value: 'ZI', label: 'ZI (involute helicoid)' }, { value: 'ZA', label: 'ZA (straight axial sides)' }], when: v => v.wheel !== 'throated' },
   { key: 'z2', label: 'Wheel teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Wheel face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Wheel bore', kind: 'mm', min: 0 }, { key: 'wbore', label: 'Worm bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at,
 ];
+const WORM_WHEEL_FIELDS: readonly Field[] = [
+  { key: 'm', label: 'Axial module', kind: 'mm', min: 0.2 }, { key: 'starts', label: 'Mating worm starts', kind: 'count', min: 1, max: 4 }, { key: 'd1', label: 'Mating worm Ø', kind: 'mm', min: 1 },
+  { key: 'hand', label: 'Hand', kind: 'choice', options: HAND_RL_OPTIONS },
+  { key: 'z2', label: 'Teeth', kind: 'count', min: 10, max: 200 }, { key: 'b', label: 'Face width', kind: 'mm', min: 0.5 }, { key: 'bore', label: 'Bore', kind: 'mm', min: 0 }, { key: 'backlash', label: 'Backlash (thinner by)', kind: 'mm', min: 0, step: 0.02 }, ...at,
+];
 const SPRING_FIELDS: readonly Field[] = [
   { key: 'type', label: 'Type', kind: 'choice', options: [{ value: 'compression', label: 'Compression' }, { value: 'extension', label: 'Extension' }, { value: 'torsion', label: 'Torsion' }] },
   { key: 'd', label: 'Wire Ø', kind: 'mm', min: 0.1 }, { key: 'D', label: 'Mean coil Ø', kind: 'mm', min: 0.5 }, { key: 'n', label: 'Active coils', kind: 'number', min: 0.5, step: 0.25 },
@@ -873,6 +878,31 @@ export const primitives: Command[] = [
       const wheel = throated ? withNode(ctx.doc, { kind: 'worm-wheel', module: m, starts: Math.round(z1), diameter: d1, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'worm-wheel@0' })
         : withNode(ctx.doc, { kind: 'gear', module: g.mn, helixAngle: g.gamma * 180 / Math.PI, hand, teeth: Math.round(z2), faceWidth: b, ...(bore > 0 ? { bore } : {}), ...(backlash > 0 ? { thicknessReduction: backlash } : {}), center: [x, y], ...(zz ? { from: zz } : {}), generator: 'spur-gear@0' });
       return withNode(wheel, { kind: 'worm', starts: Math.round(z1), form, length: L, ...(wbore > 0 ? { bore: wbore } : {}), mesh: { gear: wheel.nodes.length - 1 }, generator: 'worm@0' });
+    },
+  },
+  {
+    id: 'worm-wheel', label: 'Worm wheel', icon: 'cad-gear', hint: 'A standalone throated enveloping worm wheel cut to conjugate a mating ZA cylindrical worm by axial module, worm starts, reference diameter, teeth and face width', group: 'create', keywords: 'worm wheel throated enveloping gear reducer screw bronze crown',
+    available: () => ok,
+    fields: () => WORM_WHEEL_FIELDS,
+    defaults: ctx => ({ m: 3, starts: 2, d1: 44, hand: 'right', z2: 30, b: 20, bore: 20, backlash: 0, ...beside(ctx, 60) }),
+    handles: (_, v) => { const [m, z2, x, y, zz] = n(v, 'm', 'z2', 'x', 'y', 'z'); return [puck([x, y, zz]), arrow('b', [x + m * z2 / 2, y, zz], X)]; },
+    build: (ctx, v) => {
+      const [m, z1, d1, z2, b, bore, backlash, x, y, zz] = n(v, 'm', 'starts', 'd1', 'z2', 'b', 'bore', 'backlash', 'x', 'y', 'z');
+      const hand = v.hand === 'left' ? 'left' as const : 'right' as const;
+      return withNode(ctx.doc, {
+        kind: 'worm-wheel',
+        module: m,
+        starts: Math.round(z1),
+        diameter: d1,
+        hand,
+        teeth: Math.round(z2),
+        faceWidth: b,
+        ...(bore > 0 ? { bore } : {}),
+        ...(backlash > 0 ? { thicknessReduction: backlash } : {}),
+        center: [x, y],
+        ...(zz ? { from: zz } : {}),
+        generator: 'worm-wheel@0',
+      });
     },
   },
   {
