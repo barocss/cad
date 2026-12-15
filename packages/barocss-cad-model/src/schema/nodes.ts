@@ -360,14 +360,18 @@ export const FilletNodeSchema = NodeExtrasSchema.extend({
   parent: BodyRefSchema,
   edges: z.array(z.string().min(1)).min(1),
   radius: DimSchema.optional(),
+  edgeRadii: z.array(DimSchema).min(1).optional(),
   radii: FilletRadiiSchema.optional(),
+  continuity: z.enum(['tangent', 'g1', 'curvature', 'g2']).optional(),
+  corner: z.enum(['ball', 'g2']).optional(),
+  setback: DimSchema.optional(),
   section: FilletSectionSchema.optional(),
   keepTopEdge: z.boolean().optional(),
   rollOver: z.boolean().optional(),
   overflow: z.enum(['auto', 'none']).optional(),
 }).refine(
-  node => node.radius !== undefined || node.radii !== undefined,
-  { message: 'Fillet requires either radius or radii.' },
+  node => node.radius !== undefined || node.radii !== undefined || node.edgeRadii !== undefined,
+  { message: 'Fillet requires radius, edgeRadii, or radii.' },
 );
 
 export const ChamferNodeSchema = NodeExtrasSchema.extend({

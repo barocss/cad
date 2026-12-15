@@ -24,6 +24,7 @@ import type { DecimateReport } from '../mesh/mesh-decimate.js';
 import type { MeshToCadReport } from '../mesh/mesh-to-cad.js';
 import type { OffsetCavityReport } from '../blend/offset-cavity.js';
 import type { FilletReport } from '../blend/rolling-ball.js';
+import type { FilletContinuity, FilletCornerMode } from '../blend/edge-finish.js';
 import type { SideTags } from '../document/side-names.js';
 import type {
   BearingFitClasses,
@@ -1049,7 +1050,11 @@ export type CadPartFeature = Base & (
     readonly target: string;
     readonly edges: readonly string[];
     readonly radius?: CadPartDim;
+    readonly edgeRadii?: readonly CadPartDim[];
     readonly radii?: readonly { readonly at: CadPartPoint3; readonly radius: CadPartDim; readonly atEnd?: true; readonly fraction?: number }[];
+    readonly continuity?: FilletContinuity;
+    readonly corner?: FilletCornerMode;
+    readonly setback?: CadPartDim;
     readonly section?: { readonly kind: 'circular' } | { readonly kind: 'conic'; readonly rho: number } | { readonly kind: 'g2'; readonly tension?: number };
     readonly keepTopEdge?: boolean;
     readonly rollOver?: boolean;

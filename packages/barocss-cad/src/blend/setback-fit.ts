@@ -7,6 +7,7 @@ import { SETBACK_MAX_POLE_GRID, unitSurfaceNormal } from '../brep/setback-audit.
 export interface BoundarySegmentInfo {
   readonly curve: Curve;
   readonly adjFaceNormal: (pt: Point) => Point;
+  readonly adjCylinder?: { readonly c0: Point; readonly axis: Point; readonly radius: number; readonly sgn: 1 | -1 };
 }
 
 /** Map perimeter progress `s in [0, 1)` onto `[0, 1]^2` boundary `(u, v)` + inward unit UV vector. */
@@ -24,6 +25,7 @@ export function fitSetbackG1Patch(
   id: string,
   segments: readonly BoundarySegmentInfo[],
   avgNormal: Point,
+  g2Curvature = false,
 ): Surface {
   const nU = SETBACK_MAX_POLE_GRID;
   const nV = SETBACK_MAX_POLE_GRID;
@@ -170,6 +172,24 @@ export function fitSetbackG1Patch(
       for (const e of rV) combined.set(e.idx, (combined.get(e.idx) ?? 0) + tc.inV * e.val);
       const entries = [...combined.entries()].filter(([, val]) => val !== 0).map(([idx, val]) => ({ idx, val }));
       addRow(entries, tc.w, tc.targetDeriv[0], tc.targetDeriv[1], tc.targetDeriv[2]);
+    }
+
+    // 4. Optional cross-boundary G2 second-derivative fairness (zero normal curvature into planar trims & cylinder rulings).
+    if (g2Curvature) {
+      const wG2 = 2.0;
+      for (const s of bSamples) {
+        if (s.isCorner) continue;
+        const rUU = evalRow(s.u, s.v, 2, 0);
+        const rVV = evalRow(s.u, s.v, 0, 2);
+        const rUV = evalRow(s.u, s.v, 1, 1);
+        const combined = new Map<number, number>();
+        const uu = s.inU * s.inU, uv = 2 * s.inU * s.inV, vv = s.inV * s.inV;
+        if (uu !== 0) for (const e of rUU) combined.set(e.idx, (combined.get(e.idx) ?? 0) + uu * e.val);
+        if (uv !== 0) for (const e of rUV) combined.set(e.idx, (combined.get(e.idx) ?? 0) + uv * e.val);
+        if (vv !== 0) for (const e of rVV) combined.set(e.idx, (combined.get(e.idx) ?? 0) + vv * e.val);
+        const entries = [...combined.entries()].filter(([, val]) => val !== 0).map(([idx, val]) => ({ idx, val }));
+        addRow(entries, wG2, 0, 0, 0);
+      }
     }
 
     // Solve SPD in centroid-local coordinates so refinement passes and normal checks are origin-invariant.

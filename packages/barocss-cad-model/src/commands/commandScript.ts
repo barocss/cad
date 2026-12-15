@@ -533,7 +533,7 @@ export function exportDocumentToCommandScript(
       }
 
       case 'fillet': {
-        if (node.radius === undefined) {
+        if (node.radius === undefined && !node.edgeRadii?.length) {
           recordSkipped(i, id);
           unsupportedNodes.push({ index: i, id, kind: 'fillet:variable' });
           warnings.push(`Node ${id} (variable-radius fillet) is not yet mapped to command-script v1.`);
@@ -544,8 +544,13 @@ export function exportDocumentToCommandScript(
           label: id,
           params: {
             edges: node.edges.map(e => remapTopologyRef(e, id, 'fillet')),
-            radius: resolveDim(node.radius, doc.parameters),
+            ...(node.edgeRadii?.length
+              ? { edgeRadii: node.edgeRadii.map(r => resolveDim(r, doc.parameters)) }
+              : { radius: resolveDim(node.radius!, doc.parameters) }),
             targetNode: mapIdx(node.parent.node),
+            ...(node.continuity ? { continuity: node.continuity } : {}),
+            ...(node.corner ? { corner: node.corner } : {}),
+            ...(node.setback !== undefined ? { setback: resolveDim(node.setback, doc.parameters) } : {}),
             ...(node.overflow ? { overflow: node.overflow } : {}),
           },
         });

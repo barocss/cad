@@ -1825,7 +1825,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'split-face': return { ...at, kind: 'split-face', target: ref(node.parent), face: node.face,
       ...(node.curveNode !== undefined ? { projectedCurve: id(node.curveNode) } : node.curves !== undefined ? { curves: structuredClone(node.curves) } : { pull: node.pull }),
       ...(node.names ? { names: node.names } : {}) } as CadPartFeature;
-    case 'fillet': return { ...at, kind: 'fillet', target: ref(node.parent), edges: node.edges, ...(node.radii ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) } : { radius: node.radius }), ...(node.section ? { section: node.section } : {}), ...(node.keepTopEdge ? { keepTopEdge: true } : {}), ...(node.rollOver ? { rollOver: true } : {}), ...(node.overflow ? { overflow: node.overflow } : {}), ...expectOf(node, node.edges) };
+    case 'fillet': return {
+      ...at,
+      kind: 'fillet',
+      target: ref(node.parent),
+      edges: node.edges,
+      ...(node.radii
+        ? { radii: node.radii.map(p => ({ at: p.at, radius: p.radius, ...(p.atEnd ? { atEnd: true as const } : {}), ...(p.fraction !== undefined ? { fraction: p.fraction } : {}) })) }
+        : node.edgeRadii
+          ? { edgeRadii: node.edgeRadii.map(r => structuredClone(r)), ...(node.radius !== undefined ? { radius: node.radius } : {}) }
+          : { radius: node.radius }),
+      ...(node.continuity ? { continuity: node.continuity } : {}),
+      ...(node.corner ? { corner: node.corner } : {}),
+      ...(node.setback !== undefined ? { setback: structuredClone(node.setback) } : {}),
+      ...(node.section ? { section: node.section } : {}),
+      ...(node.keepTopEdge ? { keepTopEdge: true } : {}),
+      ...(node.rollOver ? { rollOver: true } : {}),
+      ...(node.overflow ? { overflow: node.overflow } : {}),
+      ...expectOf(node, node.edges),
+    };
   }
 }
 

@@ -24,6 +24,10 @@ export interface SetbackFinishOptions {
   readonly setbackFactor?: number;
   /** Per-edge explicit setback distance in mm (keyed by edge name or id, floored to geometric minimum). */
   readonly edgeSetbacks?: Readonly<Record<string, number>>;
+  /** Corner blend mode: `'ball'` (rolling-ball default) or `'g2'` (G2 smooth setback patch, #3865). */
+  readonly corner?: 'ball' | 'g2';
+  /** Uniform minimum setback distance in mm along each incident corner edge (defaults to `1.5 * radius` for `corner: 'g2'`). */
+  readonly setback?: number;
   readonly cornerBoundDeg?: number;
   readonly reports?: FilletReport[];
 }
@@ -381,7 +385,7 @@ export function buildCornerStar(
   vertexId: string,
   incidentChainStrips: readonly EdgeStripData[],
   ctx: SetbackTopologyContext,
-  options: Pick<SetbackFinishOptions, 'setbackFactor' | 'edgeSetbacks'> = {},
+  options: Pick<SetbackFinishOptions, 'setbackFactor' | 'edgeSetbacks' | 'corner' | 'setback'> = {},
 ): CornerStar | null {
   const V = body.vertices.find(v => v.id === vertexId)!.point;
   const convex = incidentChainStrips[0].convex;
@@ -451,13 +455,20 @@ export function buildCornerStar(
 
   // Compute required local setback s_k on each arm so every sector contact ray intersection (Q_k) stays ahead of setback.
   const factor = options.setbackFactor !== undefined && Number.isFinite(options.setbackFactor) && options.setbackFactor > 0
-    ? options.setbackFactor : 0.45;
+    ? options.setbackFactor : (options.corner === 'g2' ? 0.5 : 0.45);
   const margin = factor * Math.max(...arms.map(a => a.strip.radius));
   const customSetback = (arm: StarArm): number => {
+    let minSet = 0;
+    if (options.corner === 'g2') minSet = Math.max(minSet, 1.5 * arm.strip.radius);
+    if (options.setback !== undefined && Number.isFinite(options.setback) && options.setback > 0) {
+      minSet = Math.max(minSet, options.setback);
+    }
     const map = options.edgeSetbacks;
-    if (!map) return 0;
-    const v = (arm.strip.edge.name ? map[arm.strip.edge.name] : undefined) ?? map[arm.strip.edge.id];
-    return v !== undefined && Number.isFinite(v) && v > 0 ? v : 0;
+    if (map) {
+      const v = (arm.strip.edge.name ? map[arm.strip.edge.name] : undefined) ?? map[arm.strip.edge.id];
+      if (v !== undefined && Number.isFinite(v) && v > 0) minSet = Math.max(minSet, v);
+    }
+    return minSet;
   };
   for (let k = 0; k < N; k++) {
     const aK = arms[k];

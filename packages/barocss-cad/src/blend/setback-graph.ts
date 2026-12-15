@@ -7,6 +7,8 @@ import type { Curve, Point, Surface } from '../types.js';
 interface Boundary {
   readonly curve: Curve;
   readonly adjFaceNormal: (p: Point) => Point;
+  /** When the boundary curve lies on an adjacent cylindrical fillet strip, its analytic carrier for exact G2 Hessian matching (#3865). */
+  readonly adjCylinder?: { readonly c0: Point; readonly axis: Point; readonly radius: number; readonly sgn: 1 | -1 };
 }
 
 type Term = readonly [pole: number, coefficient: number];
@@ -17,6 +19,11 @@ interface HeightGraphSample {
   readonly height: number;
   readonly slopeX: number;
   readonly slopeY: number;
+  readonly hessXX: number;
+  readonly hessXY: number;
+  readonly hessYY: number;
+  /** Smooth interior taper sin(π*t)^2 so G2 Hessian matches cleanly away from arc/plane junction corners. */
+  readonly interiorWeight: number;
 }
 
 function sampleInterval(samples: readonly HeightGraphSample[], key: 'x' | 'y'): [number, number] {
@@ -91,22 +98,44 @@ function basisDerivativeRow(
  */
 export function fitCornerHeightGraph(
   id: string, edges: readonly Boundary[], normal: Point, count: number,
-  { positionWeight = 1, fairnessWeight = 1e-5 }: { positionWeight?: number; fairnessWeight?: number } = {},
+  { positionWeight = 1, fairnessWeight = 1e-5, g2Curvature = false }: { positionWeight?: number; fairnessWeight?: number; g2Curvature?: boolean } = {},
 ): { surface: Surface; parametersOf: (point: Point) => readonly [number, number] } {
   const degree = 3;
   const origin = edges[0].curve.controlPoints[0];
   const chord = sub(edges[0].curve.controlPoints.at(-1)!, origin);
   const x = unit(sub(chord, scale(normal, dot(chord, normal))));
   const y = cross(normal, x);
-  const samples = edges.flatMap(({ curve, adjFaceNormal }) => {
+  const samples = edges.flatMap(({ curve, adjFaceNormal, adjCylinder }) => {
     const [start, end] = curveDomain(curve);
     return Array.from({ length: 61 }, (_, i) => {
       const point = evaluateCurve(curve, start + (end - start) * i / 60);
       const offset = sub(point, origin), adjacent = adjFaceNormal(point);
       const nz = dot(adjacent, normal);
+      const slopeX = -dot(adjacent, x) / nz;
+      const slopeY = -dot(adjacent, y) / nz;
+      let hessXX = 0, hessXY = 0, hessYY = 0;
+      if (adjCylinder && Math.abs(nz) > 1e-6) {
+        // Exact analytical second derivatives of cylinder height graph z(x, y):
+        // F(X) = |P_perp(X - c0)|^2 - R^2 = 0 -> z_ij = -(P_perp(t_i) · P_perp(t_j)) / (r_vec · normal).
+        const { axis, radius, sgn } = adjCylinder;
+        const perp = (v: Point): Point => sub(v, scale(axis, dot(v, axis)));
+        const rDotN = sgn * radius * nz;
+        if (Math.abs(rDotN) > 1e-9) {
+          const tX = add(x, scale(normal, slopeX));
+          const tY = add(y, scale(normal, slopeY));
+          const pX = perp(tX);
+          const pY = perp(tY);
+          hessXX = -dot(pX, pX) / rDotN;
+          hessXY = -dot(pX, pY) / rDotN;
+          hessYY = -dot(pY, pY) / rDotN;
+        }
+      }
+      const frac = i / 60;
+      const sTap = Math.sin(Math.PI * frac);
       return {
         x: dot(offset, x), y: dot(offset, y), height: dot(offset, normal),
-        slopeX: -dot(adjacent, x) / nz, slopeY: -dot(adjacent, y) / nz,
+        slopeX, slopeY, hessXX, hessXY, hessYY,
+        interiorWeight: sTap * sTap,
       };
     });
   });
@@ -121,13 +150,21 @@ export function fitCornerHeightGraph(
   const total = count * count;
   const matrix = new Float64Array(total * total), rhs = new Float64Array(total);
 
-  // Compare position and derivative errors in length units over one knot span.
+  // Compare position, slope, and optional G2 curvature errors scaled consistently over one knot span.
+  const effPosWeight = g2Curvature ? Math.max(positionWeight, 4) : positionWeight;
   const slopeWeight = 1 / (count - degree) ** 2;
+  const curvWeight = 0.004 / (count - degree) ** 4;
   for (const p of samples) {
     const u = (p.x - xMin) / width, v = (p.y - yMin) / height;
-    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), positionWeight, p.height);
+    addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 0), effPosWeight, p.height);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 0), slopeWeight, p.slopeX * width);
     addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 1), slopeWeight, p.slopeY * height);
+    if (g2Curvature && p.interiorWeight > 1e-3) {
+      const cw = curvWeight * p.interiorWeight;
+      addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 2, 0), cw, p.hessXX * width * width);
+      addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 1, 1), 2 * cw, p.hessXY * width * height);
+      addWeightedEquation(matrix, rhs, total, basisDerivativeRow(knotsU, knotsV, degree, count, u, v, 0, 2), cw, p.hessYY * height * height);
+    }
   }
   // Resolve the interior and carrier extension by minimizing second differences of the heights.
   for (let i = 0; i < count; i++) {
