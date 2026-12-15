@@ -8,6 +8,8 @@ import type { PartInstance, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import { massBoundOf, massProperties } from '../analysis/analysis';
 import { materialIdOf, partMaterial } from '../app/bodies';
+import { bodyLookOf as lookOf } from '../doc/lookKey';
+import { validatePhysicalOverride, type PhysicalProvenance } from '../doc/physicalOverride';
 import { elementLines, madeBodies } from '../engine/elements';
 import { partCutList } from '../app/cutList';
 import { MATERIALS } from '../doc/materials';
@@ -66,6 +68,8 @@ export interface BomView {
   beadAccounting?: BeadAccounting;
   /** `massBound` (O179): the part's mass is partly from the mesh — how far it may be off (g), an estimate. */
   parts: { id: string; name: string; material: string | null; mass: number; massBound?: number | null; /** O8: the solids it comes as, when a body is in several. */ lumps?: number; library: string | null; shape: string; fastener?: BomFastener;
+    /** COTS physical mass provenance (`calculated` | `measured` | `vendor_datasheet` | `mixed`, #3877). */ physicalProvenance?: PhysicalProvenance | 'mixed';
+    /** Optional vendor datasheet / measurement source note (#3877). */ physicalOverrideSource?: string;
     /** D387: a sub-assembly (a placed part with parts of its own): its mass, bound and material roll up its own bodies and its shown nested parts'. */ assembly?: true;
     /** D387: a nested part's occurrence path (`sub1/p2`, also its id) and the path of the sub-assembly it is in. Top-level parts have neither. */ path?: string; parent?: string }[];
   /** The bought machine elements (O142): in the base part (`part: 'base'`) and in each placed part, one a body. */
@@ -130,7 +134,34 @@ export function bomViewOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => EvalResu
     const scope = `base/${id}`;
     const bodies = bomBodies(read(part), scope, cut ? 'cut' : 'original');
     const uncut = cut ? bomBodies(read(inst.doc), scope) : undefined;
-    const looked = cut ? withCutNodes(looksDocOf(host, path), inst, container) : looksDocOf(host, path), own = r6(massOf(looked, bodies));
+    const looked = cut ? withCutNodes(looksDocOf(host, path), inst, container) : looksDocOf(host, path);
+    let own = r6(massOf(looked, bodies));
+    let physicalProvenance: PhysicalProvenance | 'mixed' | undefined;
+    let physicalOverrideSource: string | undefined;
+    if (inst.physicalOverride !== undefined) {
+      const ovIssues = validatePhysicalOverride(inst.physicalOverride, `instances.${id}.physicalOverride`);
+      if (ovIssues.length > 0) throw refusal(ovIssues[0].code, ovIssues[0].message, { issues: ovIssues });
+      own = r6(inst.physicalOverride.massKg * 1000);
+      physicalProvenance = inst.physicalOverride.provenance;
+      physicalOverrideSource = inst.physicalOverride.sourceNote ?? inst.physicalOverride.documentRef;
+    } else {
+      const provs = new Set<PhysicalProvenance>();
+      for (const b of bodies) {
+        const ov = lookOf(looked, b).physicalOverride;
+        if (ov) {
+          provs.add(ov.provenance);
+          if (!physicalOverrideSource) physicalOverrideSource = ov.sourceNote ?? ov.documentRef;
+        } else {
+          provs.add('calculated');
+        }
+      }
+      if (provs.size === 1) {
+        const only = [...provs][0];
+        if (only !== 'calculated') physicalProvenance = only;
+      } else if (provs.size > 1) {
+        physicalProvenance = 'mixed';
+      }
+    }
     const lib = inst.doc.nodes.find(n => n.kind === 'library') as { library?: { library?: string; version?: string; part?: string; variant?: string } } | undefined, o = lib?.library;
     // (F9: a fastener placed as its own part is bought, its row the person's.)
     // (D387: its rows are the containing sub-assembly's, as when that is opened alone.)
@@ -138,9 +169,26 @@ export function bomViewOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => EvalResu
     const nested = inst.doc.instances?.length ? inst.doc.instances.filter(i => !i.hidden) : null;
     // A multi-body part is identical only when the same bodies have the same effective
     // materials. Colour and visibility are display choices, not BOM identity.
-    const geometry = shapeOf(inst.doc) + (cut ? `|cut:${cutShapeOf(inst, container)}` : '');
+    const overrideSig = inst.physicalOverride
+      ? `|phys:${JSON.stringify(inst.physicalOverride)}`
+      : bodies.some(b => lookOf(looked, b).physicalOverride)
+        ? `|phys:${JSON.stringify(bodies.map(b => [b.key, lookOf(looked, b).physicalOverride ?? null]))}`
+        : '';
+    const geometry = shapeOf(inst.doc) + (cut ? `|cut:${cutShapeOf(inst, container)}` : '') + overrideSig;
     const shape = bodies.length > 1 ? JSON.stringify({ geometry, materials: bodies.map(b => [b.key, materialIdOf(looked, b) ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))) }) : geometry;
-    const entry: BomView['parts'][number] = { id, name: inst.name, material: partMaterial(looked, bodies).id, mass: own, ...massBoundField(looked, bodies), ...lumpsField(bodies), library: o ? `${o.library}@${o.version}/${o.part}${o.variant ? `:${o.variant}` : ''}` : null, shape, ...(fastener ? { fastener } : {}) };
+    const entry: BomView['parts'][number] = {
+      id,
+      name: inst.name,
+      material: partMaterial(looked, bodies).id,
+      mass: own,
+      ...massBoundField(looked, bodies),
+      ...lumpsField(bodies),
+      library: o ? `${o.library}@${o.version}/${o.part}${o.variant ? `:${o.variant}` : ''}` : null,
+      shape,
+      ...(fastener ? { fastener } : {}),
+      ...(physicalProvenance ? { physicalProvenance } : {}),
+      ...(physicalOverrideSource ? { physicalOverrideSource } : {}),
+    };
     all.push({ id, doc: part, looks: looked, bodies, uncut });
     if (!inst.doc.instances?.length) { if (parent !== undefined) { entry.path = id; entry.parent = parent; } return entry; }
     const kids = (nested ?? []).map(n => ({ n, part: place(n, `${id}/${n.id}`, id, inst.doc, host, [...path, n.id]) }));
@@ -206,8 +254,8 @@ export function deriveBom(view: BomView): Bom {
       const m = mine.find(x => x.occ[0].shape === p.shape && x.occ[0].material === p.material), l = m?.line;
       if (m && l) { m.occ.push(p); l.parts.push(p.id); l.qty++; l.mass = r6(l.mass + p.mass); if (p.massBound !== undefined) withBound(l, p.massBound); continue; }
       let line: BomLine;
-      if (p.fastener) { const f = p.fastener; line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: f.source, kind: 'fastener', size: f.size, row: f.row, estimate: f.estimate, ...(f.catalogue ? { catalogue: f.catalogue } : {}) }; }
-      else line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: p.library, ...(p.massBound !== undefined ? { massBound: p.massBound, estimate: true } : {}), ...(p.lumps ? { lumps: p.lumps } : {}) };
+      if (p.fastener) { const f = p.fastener; line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: f.source, kind: 'fastener', size: f.size, row: f.row, estimate: f.estimate, ...(f.catalogue ? { catalogue: f.catalogue } : {}), ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) }; }
+      else line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: p.library, ...(p.massBound !== undefined ? { massBound: p.massBound, estimate: true } : {}), ...(p.lumps ? { lumps: p.lumps } : {}), ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) };
       if (p.assembly) line.assembly = true;
       if (level > 0) { line.level = level; line.parent = p.parent; }
       mine.push({ line, occ: [p] });

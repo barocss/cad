@@ -11,10 +11,12 @@ import type { PcbFitBinding } from './pcbStepManifest';
 import type { KicadPcbDocState } from './kicadPcbTypes';
 import type { ConfigurationDesignTable } from './configurationTypes';
 import type { DesignFormDefinition } from './designFormTypes';
+import type { CollisionOverride, PhysicalOverride } from './physicalOverride';
 
 export * from './kicadPcbTypes';
 export * from './configurationTypes';
 export * from './designFormTypes';
+export * from './physicalOverride';
 export * from './nodeTypes';
 export * from './dim';
 export * from './canvasTypes';
@@ -377,6 +379,10 @@ export interface PartInstance {
   configuration?: string;
   /** Resolved or explicit BOM part number for this assembly occurrence (#3445). */
   partNumber?: string;
+  /** COTS component-level physical property override (mass, CoM, inertia tensor, provenance, #3877). */
+  physicalOverride?: PhysicalOverride;
+  /** Visual-separated component-level collision proxy override (#3877). */
+  collisionOverride?: CollisionOverride;
   pattern?: { id: string; k: number };
   savedPlacement?: { position: [number, number, number]; rotation: [number, number, number] };
   /** Part coordinate-frame isolation mode (`'shared'` default, or `'local-only'`, #3903). */

@@ -10,21 +10,30 @@ import { mulMat3 as mul, applyMat3 as ap, unitV3 as unit } from './mat3-internal
 //   - a gear follower: <mimic joint multiplier offset>; loops cannot be written (a tree format): left out, noted.
 // What URDF cannot hold is refused, typed: an unsupported motion, bad or missing limits (a revolute or prismatic joint
 // needs lower, upper, effort and velocity), a link whose inertia fails its checks, a part with no hull.
-import { convexHull, encodeBinaryStl, HullError } from '@barocss/cad';
+import { encodeBinaryStl } from '@barocss/cad';
+import type { CollisionOverride, PhysicalOverride } from '../doc/physicalOverride';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { rotationMatrix } from '../engine/placement';
 import { mimicInSI, type Joint, type JointTree } from './joints';
-import { linkFrames, type Frame, type LinkInertia, type Mat3, type V3 } from './inertia';
+import { linkFrames, type LinkInertia, type Mat3, type V3 } from './inertia';
 import { nativeLinkInertia, type NativeInertiaBasis } from './nativeInertia';
+import { buildLinkVisualAndCollision, type LinkCollisionGeometry } from './collisionProxy';
 import { namer, type FrameCode } from './frames';
 import { matTranspose as tr, cross as crossV } from '../engine/vec3';
 
 export const URDF_EXPORT_VERSION = 'barocss-urdf-v1';
 /** A dummy link's mass (kg) and inertia (kg·m²): small enough to change nothing, not zero (a static link in PyBullet). */
 export const DUMMY_MASS = 1e-9, DUMMY_INERTIA = 1e-15;
-export type UrdfRefusal = 'MOTION_UNSUPPORTED' | 'LIMITS_BAD' | 'LIMITS_MISSING' | 'INERTIA' | 'NO_HULL' | 'EMPTY' | 'CAM_UNSUPPORTED' | FrameCode;
-export interface UrdfPart { doc: StudioDoc; bodies: readonly BodyResult[]; position: readonly number[]; rotation: readonly number[] }
+export type UrdfRefusal = 'MOTION_UNSUPPORTED' | 'LIMITS_BAD' | 'LIMITS_MISSING' | 'INERTIA' | 'NO_HULL' | 'EMPTY' | 'CAM_UNSUPPORTED' | 'COLLISION_OVERRIDE_INVALID' | 'COLLISION_BODY_MISSING' | FrameCode;
+export interface UrdfPart {
+  doc: StudioDoc;
+  bodies: readonly BodyResult[];
+  position: readonly number[];
+  rotation: readonly number[];
+  physicalOverride?: PhysicalOverride;
+  collisionOverride?: CollisionOverride;
+}
 export interface UrdfFile { path: string; data: Uint8Array }
 export type UrdfResult =
   | { ok: true; urdf: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
@@ -52,7 +61,11 @@ function frameOnAxis(j: Joint): { R: Mat3; o: V3 } {
 /** What URDF and MJCF both write (RM4, RM5): each link's world frame at home, its inertia and its meshes; or the refusals. */
 export interface RobotParts {
   world: Map<string, { R: Mat3; o: V3 }>; inertias: Map<string, LinkInertia>;
-  meshes: Map<string, { visual: { positions: Float32Array; indices: Uint32Array }; hull: { positions: Float64Array; indices: Uint32Array } }>;
+  meshes: Map<string, {
+    visual: { positions: Float32Array; indices: Uint32Array };
+    hull?: { positions: Float64Array; indices: Uint32Array };
+    collision: LinkCollisionGeometry;
+  }>;
   notes: string[];
   /** Internal native-export provenance. A fallback keeps general export support; it is not byte-preservation proof. */
   nativeInertia: NativeInertiaBasis[];
@@ -91,16 +104,18 @@ export function robotParts(tree: JointTree, partOf: (part: string) => UrdfPart |
     const part = partOf(l.part), F = local.get(l.id)!, P = (part ? rotationMatrix(part.rotation) : [1, 0, 0, 0, 1, 0, 0, 0, 1]) as Mat3, t = (part?.position ?? [0, 0, 0]) as V3;
     const o = ap(P, F.origin);
     world.set(l.id, { R: mul(P, F.R), o: [o[0] + t[0], o[1] + t[1], o[2] + t[2]] });
-    const native = nativeLinkInertia(l.id, l.part, part?.doc ?? null, part?.bodies ?? [], F), li = native.inertia;
+    const native = nativeLinkInertia(l.id, l.part, part?.doc ?? null, part?.bodies ?? [], F, part?.physicalOverride), li = native.inertia;
     nativeInertia.push(...native.basis); notes.push(...native.notes);
     inertias.set(l.id, li);
-    for (const i of li.issues) if (i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'NO_BODY') refusals.push({ code: 'INERTIA', message: `${l.name}: ${i.message}` });
+    for (const i of li.issues) if (i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'NO_BODY' || i.code === 'INVALID_OVERRIDE') refusals.push({ code: 'INERTIA', message: `${l.name}: ${i.message}` });
       else if (i.code !== 'MATERIAL_ASSUMED') notes.push(`${l.name}: ${i.message}`);
     if (li.issues.some(i => i.code === 'MATERIAL_ASSUMED')) notes.push(`${l.name}: a body without a material, aluminium assumed for its mass.`);
-    // The part's bodies into the link frame, in metres: a visual mesh, and its convex hull for collision.
-    const visual = linkMesh(part?.bodies ?? [], F);
-    if (visual.indices.length) {
-      try { meshes.set(l.id, { visual, hull: convexHull(visual.positions) }); } catch (e) { if (e instanceof HullError) refusals.push({ code: 'NO_HULL', message: `${l.name}: ${e.message}` }); else throw e; }
+    // The part's bodies into the link frame, in metres: visual mesh and visual-separated collision proxy (#3877).
+    const builtMesh = buildLinkVisualAndCollision(l.name, part?.doc ?? null, part?.bodies ?? [], F, part?.collisionOverride);
+    if (!builtMesh.ok) {
+      refusals.push({ code: builtMesh.code, message: builtMesh.message });
+    } else if (builtMesh.data) {
+      meshes.set(l.id, builtMesh.data);
     }
   }
   const frames: RobotParts['frames'] = [];
@@ -133,9 +148,21 @@ export function exportUrdf(tree: JointTree, partOf: (part: string) => UrdfPart |
     } else out.push(`    <inertial>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <mass value="${num(DUMMY_MASS)}"/>`, `      <inertia ixx="${num(DUMMY_INERTIA)}" ixy="0" ixz="0" iyy="${num(DUMMY_INERTIA)}" iyz="0" izz="${num(DUMMY_INERTIA)}"/>`, `    </inertial>`);
     const mesh = meshes.get(l.id);
     if (mesh) {
-      files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(mesh.visual.positions, mesh.visual.indices, `barocss ${n} visual (m)`) }, { path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(mesh.hull.positions, mesh.hull.indices, `barocss ${n} convex hull (m)`) });
-      out.push(`    <visual>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="meshes/${n}.stl"/></geometry>`, `    </visual>`,
-        `    <collision>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="meshes/${n}_collision.stl"/></geometry>`, `    </collision>`);
+      files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(mesh.visual.positions, mesh.visual.indices, `barocss ${n} visual (m)`) });
+      out.push(`    <visual>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="meshes/${n}.stl"/></geometry>`, `    </visual>`);
+      const col = mesh.collision;
+      if (col.kind === 'mesh') {
+        const label = col.mode === 'convex_hull' ? 'convex hull' : col.mode;
+        files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(col.positions, col.indices, `barocss ${n} ${label} (m)`) });
+        out.push(`    <collision>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="meshes/${n}_collision.stl"/></geometry>`, `    </collision>`);
+      } else if (col.kind === 'box') {
+        out.push(`    <collision>`, `      <origin xyz="${nums(col.centerM)}" rpy="0 0 0"/>`, `      <geometry><box size="${nums(col.sizeM)}"/></geometry>`, `    </collision>`);
+      } else if (col.kind === 'cylinder') {
+        out.push(`    <collision>`, `      <origin xyz="${nums(col.centerM)}" rpy="${nums(col.rpy)}"/>`, `      <geometry><cylinder radius="${num(col.radiusM)}" length="${num(col.lengthM)}"/></geometry>`, `    </collision>`);
+      } else if (col.kind === 'sphere') {
+        out.push(`    <collision>`, `      <origin xyz="${nums(col.centerM)}" rpy="0 0 0"/>`, `      <geometry><sphere radius="${num(col.radiusM)}"/></geometry>`, `    </collision>`);
+      }
+      // col.kind === 'disabled' -> visual & inertial kept, <collision> omitted (#3877)
     }
     out.push(`  </link>`);
   }
@@ -174,20 +201,4 @@ export function frameExportNames(frames: RobotParts['frames'], linkName: (raw: s
     out.set(f.name, { link, joint });
   }
   return out;
-}
-/** A part's bodies merged into one mesh in a link frame, metres. */
-function linkMesh(bodies: readonly BodyResult[], F: Frame): { positions: Float32Array; indices: Uint32Array } {
-  let nv = 0, ni = 0;
-  for (const b of bodies) { nv += b.mesh.positions.length; ni += b.mesh.indices.length; }
-  const positions = new Float32Array(nv), indices = new Uint32Array(ni), Rt = tr(F.R);
-  let vo = 0, io = 0;
-  for (const b of bodies) {
-    const p = b.mesh.positions, base = vo / 3;
-    for (let i = 0; i < p.length; i += 3) {
-      const x = p[i] - F.origin[0], y = p[i + 1] - F.origin[1], z = p[i + 2] - F.origin[2];
-      positions[vo++] = (Rt[0] * x + Rt[1] * y + Rt[2] * z) / 1000; positions[vo++] = (Rt[3] * x + Rt[4] * y + Rt[5] * z) / 1000; positions[vo++] = (Rt[6] * x + Rt[7] * y + Rt[8] * z) / 1000;
-    }
-    for (const k of b.mesh.indices) indices[io++] = k + base;
-  }
-  return { positions, indices };
 }

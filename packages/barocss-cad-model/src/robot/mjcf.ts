@@ -46,8 +46,13 @@ export function exportMjcf(tree: JointTree, partOf: (part: string) => UrdfPart |
   for (const l of tree.links) {
     const m = meshes.get(l.id); if (!m) continue;
     const n = names.links[l.id];
-    files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(m.visual.positions, m.visual.indices, `barocss ${n} visual (m)`) }, { path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(m.hull.positions, m.hull.indices, `barocss ${n} convex hull (m)`) });
-    assets.push(`    <mesh name="${n}" file="${n}.stl"/>`, `    <mesh name="${n}_collision" file="${n}_collision.stl"/>`);
+    files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(m.visual.positions, m.visual.indices, `barocss ${n} visual (m)`) });
+    assets.push(`    <mesh name="${n}" file="${n}.stl"/>`);
+    if (m.collision.kind === 'mesh') {
+      const label = m.collision.mode === 'convex_hull' ? 'convex hull' : m.collision.mode;
+      files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(m.collision.positions, m.collision.indices, `barocss ${n} ${label} (m)`) });
+      assets.push(`    <mesh name="${n}_collision" file="${n}_collision.stl"/>`);
+    }
   }
   const children = new Map<string, typeof tree.joints>();
   for (const j of tree.joints) (children.get(j.parent) ?? children.set(j.parent, []).get(j.parent)!).push(j);
@@ -62,7 +67,20 @@ export function exportMjcf(tree: JointTree, partOf: (part: string) => UrdfPart |
       const range = l?.lower !== undefined && l.upper !== undefined && joint.type !== 'continuous' ? ` range="${num(l.lower * k)} ${num(l.upper * k)}"` : '';
       body.push(`${pad}  <joint name="${names.joints[joint.key]}" type="${joint.type === 'prismatic' ? 'slide' : 'hinge'}" pos="0 0 0" axis="${nums(axis)}"${range}/>`);
     }
-    if (m) body.push(`${pad}  <geom name="${n}_visual" type="mesh" mesh="${n}" contype="0" conaffinity="0" group="1"/>`, `${pad}  <geom name="${n}_collision" type="mesh" mesh="${n}_collision" group="3"/>`);
+    if (m) {
+      body.push(`${pad}  <geom name="${n}_visual" type="mesh" mesh="${n}" contype="0" conaffinity="0" group="1"/>`);
+      const col = m.collision;
+      if (col.kind === 'mesh') {
+        body.push(`${pad}  <geom name="${n}_collision" type="mesh" mesh="${n}_collision" group="3"/>`);
+      } else if (col.kind === 'box') {
+        body.push(`${pad}  <geom name="${n}_collision" type="box" pos="${nums(col.centerM)}" size="${nums([col.sizeM[0] * 0.5, col.sizeM[1] * 0.5, col.sizeM[2] * 0.5])}" group="3"/>`);
+      } else if (col.kind === 'cylinder') {
+        body.push(`${pad}  <geom name="${n}_collision" type="cylinder" pos="${nums(col.centerM)}" quat="${nums(col.quatWxyz)}" size="${num(col.radiusM)} ${num(col.lengthM * 0.5)}" group="3"/>`);
+      } else if (col.kind === 'sphere') {
+        body.push(`${pad}  <geom name="${n}_collision" type="sphere" pos="${nums(col.centerM)}" size="${num(col.radiusM)}" group="3"/>`);
+      }
+      // col.kind === 'disabled' -> visual & inertial kept, collision geom omitted (#3877)
+    }
     // (O12: a frame a body welded to its link — no joint, no mass — with a site of its name at its origin.)
     for (const f of parts.frames) if (f.link === link) {
       const fn = frameNames.get(f.name)!.link;

@@ -249,3 +249,24 @@ export function briefMaterial(doc: { readonly brief?: { readonly material?: { re
   const f = doc.brief?.material;
   return f && f.basis === 'stated' && isLibraryMaterial(f.value) ? f.value : undefined;
 }
+
+export {
+  COLLISION_PROXY_MODES,
+  PHYSICAL_PROVENANCES,
+  cloneCollisionOverride,
+  clonePhysicalOverride,
+  normalizeInertiaTensorLocal,
+  validateCollisionOverride,
+  validatePhysicalOverride,
+  type CollisionOverride,
+  type CollisionProxyMode,
+  type InertiaTensor6,
+  type InertiaTensorInput,
+  type Mat3Tuple,
+  type NormalizedInertiaTensor,
+  type PhysicalOverride,
+  type PhysicalProvenance,
+  type PhysicalValidationIssue,
+  type PhysicalValidationIssueCode,
+  type PrincipalInertiaSpec,
+} from './physicalOverride';

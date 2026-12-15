@@ -1801,6 +1801,89 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['schema', 'version', 'design', 'formats', 'totalCount', 'passedCount', 'failedCount', 'allPassed', 'variants']),
     annotations: { title: 'Batch Export Configuration Variants', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'get_physical_overrides',
+    title: 'Inspect Physical & Collision Overrides and Assembly Mass Report',
+    description: 'Lists COTS body/instance physicalOverride and collisionOverride records on the document, and optionally computes the Steiner parallel-axis assembly mass/CoM/inertia report with calculated-vs-overridden provenance ratios (#3877).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional .bcad file path (defaults to current session document).' },
+        includeReport: { type: 'boolean', description: 'Compute evaluated Steiner parallel-axis assembly physical report (default true).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      overrides: { type: 'array', items: { type: 'object' } },
+      report: { type: 'object' },
+    }, ['overrides']),
+    annotations: { title: 'Inspect Physical & Collision Overrides', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'set_physical_override',
+    title: 'Set or Clear Body/Instance Physical or Collision Override',
+    description: 'Sets or clears a validated COTS physicalOverride (massKg, centerOfMassLocal, SPD/triangle-inequality-checked inertiaTensorLocal, provenance) and/or visual-separated collisionOverride (enabled, mode, customBodyKey, marginMm) on a body or assembly instance (#3877).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        targetKind: { type: 'string', enum: ['body', 'instance'], description: 'Whether the target is a body key in doc.bodies or an assembly PartInstance ID.' },
+        targetId: { type: 'string', minLength: 1, description: 'Body look key (e.g. "b0") or assembly instance ID.' },
+        physicalOverride: {
+          type: 'object',
+          description: 'COTS physical property override; pass null (or clearPhysical: true) to clear.',
+          properties: {
+            massKg: { type: 'number', exclusiveMinimum: 0 },
+            centerOfMassLocal: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+            inertiaTensorLocal: {
+              oneOf: [
+                { type: 'array', items: { type: 'number' }, minItems: 6, maxItems: 6 },
+                {
+                  type: 'object',
+                  properties: {
+                    moments: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+                    axes: { type: 'array', items: { type: 'number' }, minItems: 9, maxItems: 9 },
+                  },
+                  required: ['moments'],
+                  additionalProperties: false,
+                },
+              ],
+            },
+            provenance: { type: 'string', enum: ['calculated', 'measured', 'vendor_datasheet'] },
+            sourceNote: { type: 'string', maxLength: 240 },
+            documentRef: { type: 'string', maxLength: 240 },
+          },
+          required: ['massKg', 'provenance'],
+          additionalProperties: false,
+        },
+        collisionOverride: {
+          type: 'object',
+          description: 'Visual-separated collision proxy override; pass null (or clearCollision: true) to clear.',
+          properties: {
+            enabled: { type: 'boolean' },
+            mode: { type: 'string', enum: ['exact_mesh', 'convex_hull', 'box', 'cylinder', 'sphere', 'custom_body'] },
+            customBodyKey: { type: 'string', minLength: 1 },
+            marginMm: { type: 'number', minimum: 0 },
+            note: { type: 'string', maxLength: 240 },
+          },
+          required: ['enabled'],
+          additionalProperties: false,
+        },
+        clearPhysical: { type: 'boolean', description: 'When true, removes physicalOverride from target.' },
+        clearCollision: { type: 'boolean', description: 'When true, removes collisionOverride from target.' },
+      },
+      required: ['targetKind', 'targetId'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      targetKind: { type: 'string' },
+      targetId: { type: 'string' },
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      overrides: { type: 'array', items: { type: 'object' } },
+      savedPath: { type: ['string', 'null'] },
+    }, ['targetKind', 'targetId', 'revision', 'digest', 'overrides']),
+    annotations: { title: 'Set or Clear Physical/Collision Override', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {

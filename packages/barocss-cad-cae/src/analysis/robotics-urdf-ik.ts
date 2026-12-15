@@ -1,10 +1,8 @@
 // #1566: Robotics URDF/MJCF Parser/Exporter, B-Rep SI Inertia Bridge, Forward Kinematics,
 // Geometric Jacobian, Damped Least-Squares 6-DOF IK, Self-Collision, Gravity Torque & Workspace Analysis.
-import type { Brep } from '@barocss/cad';
-import { brepMassProperties } from '@barocss/cad/brep';
-import { readNativeSIInertia } from '@barocss/cad/brep';
+import { symmetricEigen3, type Brep, type Vec3 } from '@barocss/cad';
+import { brepMassProperties, readNativeSIInertia } from '@barocss/cad/brep';
 import { norm3 as normalize3, cross3 } from '../internal/vec3.js';
-import type { Vec3 } from '@barocss/cad';
 
 export type RobotVec3 = Vec3;
 /** Row-major 4x4 homogeneous transformation matrix. */
@@ -38,6 +36,11 @@ export interface UrdfLinkSpec {
   readonly name: string;
   readonly inertial?: UrdfInertial;
   readonly visual?: {
+    readonly origin?: UrdfPoseOrigin;
+    readonly geometry: UrdfGeometrySpec;
+  };
+  /** Visual-separated collision geometry (`undefined` = omitted/disabled in URDF, #3877). */
+  readonly collision?: {
     readonly origin?: UrdfPoseOrigin;
     readonly geometry: UrdfGeometrySpec;
   };
@@ -676,6 +679,20 @@ export function exportUrdfXml(robot: UrdfRobotModel): string {
       lines.push('      </geometry>');
       lines.push('    </visual>');
     }
+    if (link.collision) {
+      lines.push('    <collision>');
+      if (link.collision.origin) {
+        lines.push(`      <origin xyz="${fmtVec3(link.collision.origin.xyz)}" rpy="${fmtVec3(link.collision.origin.rpy ?? [0, 0, 0])}" />`);
+      }
+      lines.push('      <geometry>');
+      const cg = link.collision.geometry;
+      if (cg.kind === 'box') lines.push(`        <box size="${fmtVec3(cg.size)}" />`);
+      else if (cg.kind === 'cylinder') lines.push(`        <cylinder radius="${cg.radius}" length="${cg.length}" />`);
+      else if (cg.kind === 'sphere') lines.push(`        <sphere radius="${cg.radius}" />`);
+      else lines.push(`        <mesh filename="${escapeXmlAttr(cg.filename)}"${cg.scale ? ` scale="${fmtVec3(cg.scale)}"` : ''} />`);
+      lines.push('      </geometry>');
+      lines.push('    </collision>');
+    }
     lines.push('  </link>');
   }
 
@@ -743,28 +760,28 @@ export function parseUrdfXml(xml: string): UrdfRobotModel {
         iyz: Number(parseAttr(inertiaTag, 'iyz') ?? '0'),
       };
     }
-    let visual: UrdfLinkSpec['visual'];
-    const visMatch = body.match(/<visual\b[^>]*>([\s\S]*?)<\/visual>/);
-    if (visMatch) {
-      const vb = visMatch[1];
-      const orgTag = vb.match(/<origin\b[^>]*>/)?.[0];
-      const boxTag = vb.match(/<box\b[^>]*>/)?.[0];
-      const cylTag = vb.match(/<cylinder\b[^>]*>/)?.[0];
-      const sphTag = vb.match(/<sphere\b[^>]*>/)?.[0];
-      const meshTag = vb.match(/<mesh\b[^>]*>/)?.[0];
+    const parseGeomBlock = (block: string): UrdfLinkSpec['visual'] | undefined => {
+      const orgTag = block.match(/<origin\b[^>]*>/)?.[0];
+      const boxTag = block.match(/<box\b[^>]*>/)?.[0];
+      const cylTag = block.match(/<cylinder\b[^>]*>/)?.[0];
+      const sphTag = block.match(/<sphere\b[^>]*>/)?.[0];
+      const meshTag = block.match(/<mesh\b[^>]*>/)?.[0];
       let geometry: UrdfGeometrySpec | undefined;
       if (boxTag) geometry = { kind: 'box', size: parseVec3Attr(parseAttr(boxTag, 'size'), [1, 1, 1]) };
       else if (cylTag) geometry = { kind: 'cylinder', radius: Number(parseAttr(cylTag, 'radius') ?? '0.1'), length: Number(parseAttr(cylTag, 'length') ?? '1') };
       else if (sphTag) geometry = { kind: 'sphere', radius: Number(parseAttr(sphTag, 'radius') ?? '0.1') };
       else if (meshTag) geometry = { kind: 'mesh', filename: parseAttr(meshTag, 'filename') ?? '' };
-      if (geometry) {
-        visual = {
-          ...(orgTag ? { origin: { xyz: parseVec3Attr(parseAttr(orgTag, 'xyz')), rpy: parseVec3Attr(parseAttr(orgTag, 'rpy')) } } : {}),
-          geometry,
-        };
-      }
-    }
-    links.push({ name: lname, ...(inertial ? { inertial } : {}), ...(visual ? { visual } : {}) });
+      if (!geometry) return undefined;
+      return {
+        ...(orgTag ? { origin: { xyz: parseVec3Attr(parseAttr(orgTag, 'xyz')), rpy: parseVec3Attr(parseAttr(orgTag, 'rpy')) } } : {}),
+        geometry,
+      };
+    };
+    const visMatch = body.match(/<visual\b[^>]*>([\s\S]*?)<\/visual>/);
+    const visual = visMatch ? parseGeomBlock(visMatch[1]) : undefined;
+    const colMatch = body.match(/<collision\b[^>]*>([\s\S]*?)<\/collision>/);
+    const collision = colMatch ? parseGeomBlock(colMatch[1]) : undefined;
+    links.push({ name: lname, ...(inertial ? { inertial } : {}), ...(visual ? { visual } : {}), ...(collision ? { collision } : {}) });
   }
 
   const joints: UrdfJointSpec[] = [];
@@ -805,17 +822,121 @@ export function parseUrdfXml(xml: string): UrdfRobotModel {
 
 // ---- B-Rep Native SI Inertia Bridge, MuJoCo MJCF Exporter, Self-Collision & Gravity Torque ----
 
+export interface BrepPhysicalOverrideInput {
+  readonly massKg: number;
+  readonly centerOfMassLocal?: readonly [number, number, number];
+  readonly inertiaTensorLocal?:
+    | readonly [number, number, number, number, number, number]
+    | { readonly moments: readonly [number, number, number]; readonly axes?: readonly number[] };
+  readonly provenance?: 'calculated' | 'measured' | 'vendor_datasheet';
+}
+
 export interface BrepUrdfInertial extends UrdfInertial {
-  readonly siProvenance: 'native-si' | 'mmgs-fallback';
+  readonly siProvenance: 'native-si' | 'mmgs-fallback' | 'physical-override';
+  readonly physicalProvenance?: 'calculated' | 'measured' | 'vendor_datasheet';
   readonly volumeMM3: number;
 }
 
 /**
  * Computes exact SI mass (kg), center of mass (m), and 3x3 inertia tensor (kg·m²) directly
- * from a B-Rep solid using `brepMassProperties` + `readNativeSIInertia`.
+ * from a B-Rep solid using `brepMassProperties` + `readNativeSIInertia`, or honors a validated
+ * COTS `physicalOverride` (`#3877`) as single source of truth.
  */
-export function computeUrdfInertialFromBrep(brep: Brep, densityGPerCm3 = 2.7): BrepUrdfInertial {
+export function computeUrdfInertialFromBrep(
+  brep: Brep,
+  densityGPerCm3 = 2.7,
+  physicalOverride?: BrepPhysicalOverrideInput,
+): BrepUrdfInertial {
   const props = brepMassProperties(brep, densityGPerCm3);
+  if (physicalOverride !== undefined) {
+    if (typeof physicalOverride.massKg !== 'number' || !Number.isFinite(physicalOverride.massKg) || !(physicalOverride.massKg > 0)) {
+      throw new Error(`physicalOverride.massKg must be a strictly positive finite number (got ${String(physicalOverride.massKg)}).`);
+    }
+    const comMm = physicalOverride.centerOfMassLocal ?? props.centroid;
+    if (!Array.isArray(comMm) || comMm.length !== 3 || !comMm.every(v => typeof v === 'number' && Number.isFinite(v))) {
+      throw new Error('physicalOverride.centerOfMassLocal must be a 3-element finite tuple [x, y, z] in mm.');
+    }
+    const comM: RobotVec3 = [comMm[0] / 1000, comMm[1] / 1000, comMm[2] / 1000];
+    let M: [number, number, number, number, number, number, number, number, number];
+    if (physicalOverride.inertiaTensorLocal !== undefined) {
+      const t = physicalOverride.inertiaTensorLocal;
+      if (Array.isArray(t)) {
+        if (t.length !== 6 || !t.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error('physicalOverride.inertiaTensorLocal tuple must contain 6 finite numbers [Ixx, Iyy, Izz, Ixy, Ixz, Iyz].');
+        }
+        M = [t[0], t[3], t[4], t[3], t[1], t[5], t[4], t[5], t[2]];
+      } else if (t && typeof t === 'object' && 'moments' in t) {
+        const moments = t.moments;
+        if (!Array.isArray(moments) || moments.length !== 3 || !moments.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error('physicalOverride.inertiaTensorLocal.moments must contain 3 finite numbers.');
+        }
+        const A = t.axes ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+        if (!Array.isArray(A) || A.length !== 9 || !A.every(v => typeof v === 'number' && Number.isFinite(v))) {
+          throw new Error('physicalOverride.inertiaTensorLocal.axes must be a 9-element orthonormal 3x3 matrix.');
+        }
+        // Check orthonormality (A^T A == I) and right-handedness (det(A) == +1)
+        let maxErr = 0;
+        for (let i = 0; i < 3; i++) {
+          for (let j = 0; j < 3; j++) {
+            const d = A[i] * A[j] + A[3 + i] * A[3 + j] + A[6 + i] * A[6 + j];
+            const err = Math.abs(d - (i === j ? 1 : 0));
+            if (err > maxErr) maxErr = err;
+          }
+        }
+        const det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
+        if (maxErr > 1e-6 || Math.abs(det - 1) > 1e-6) {
+          throw new Error('physicalOverride.inertiaTensorLocal.axes must be a right-handed orthonormal 3x3 matrix.');
+        }
+        const raw = new Array<number>(9);
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 3; c++) {
+            raw[r * 3 + c] =
+              A[r * 3] * moments[0] * A[c * 3] +
+              A[r * 3 + 1] * moments[1] * A[c * 3 + 1] +
+              A[r * 3 + 2] * moments[2] * A[c * 3 + 2];
+          }
+        }
+        M = [
+          raw[0], 0.5 * (raw[1] + raw[3]), 0.5 * (raw[2] + raw[6]),
+          0.5 * (raw[1] + raw[3]), raw[4], 0.5 * (raw[5] + raw[7]),
+          0.5 * (raw[2] + raw[6]), 0.5 * (raw[5] + raw[7]), raw[8],
+        ];
+      } else {
+        throw new Error('physicalOverride.inertiaTensorLocal must be a 6-tuple or { moments, axes? }.');
+      }
+      const eig = symmetricEigen3(M);
+      const [l1, l2, l3] = eig.values;
+      const tol = 1e-9 * Math.max(Math.abs(l3), 1e-300);
+      if (!(l1 > tol)) {
+        throw new Error(`physicalOverride.inertiaTensorLocal is not strictly positive definite (min eigenvalue ${l1.toExponential(4)}).`);
+      }
+      if (l3 > l1 + l2 + tol) {
+        throw new Error(`physicalOverride.inertiaTensorLocal violates triangle inequality (${l1.toExponential(4)} + ${l2.toExponential(4)} < ${l3.toExponential(4)}).`);
+      }
+    } else {
+      const calcMassKg = props.mass / 1000;
+      const scale = calcMassKg > 0 ? (physicalOverride.massKg / calcMassKg) * 1e-9 : 0;
+      M = [
+        props.inertia[0][0] * scale, props.inertia[0][1] * scale, props.inertia[0][2] * scale,
+        props.inertia[1][0] * scale, props.inertia[1][1] * scale, props.inertia[1][2] * scale,
+        props.inertia[2][0] * scale, props.inertia[2][1] * scale, props.inertia[2][2] * scale,
+      ];
+    }
+    return {
+      massKg: physicalOverride.massKg,
+      origin: { xyz: comM, rpy: [0, 0, 0] },
+      ixx: M[0],
+      ixy: M[1],
+      ixz: M[2],
+      iyy: M[4],
+      iyz: M[5],
+      izz: M[8],
+      siProvenance: 'physical-override',
+      ...(physicalOverride.provenance ? { physicalProvenance: physicalOverride.provenance } : {}),
+      volumeMM3: props.volume,
+    };
+  }
+
   const nativeSi = readNativeSIInertia(props);
   const massKg = props.mass / 1000;
   const comM: RobotVec3 = [props.centroid[0] / 1000, props.centroid[1] / 1000, props.centroid[2] / 1000];
@@ -831,6 +952,7 @@ export function computeUrdfInertialFromBrep(brep: Brep, densityGPerCm3 = 2.7): B
       iyz: I[1][2],
       izz: I[2][2],
       siProvenance: 'native-si',
+      physicalProvenance: 'calculated',
       volumeMM3: props.volume,
     };
   }
@@ -845,6 +967,7 @@ export function computeUrdfInertialFromBrep(brep: Brep, densityGPerCm3 = 2.7): B
     iyz: props.inertia[1][2] * scale,
     izz: props.inertia[2][2] * scale,
     siProvenance: 'mmgs-fallback',
+    physicalProvenance: 'calculated',
     volumeMM3: props.volume,
   };
 }

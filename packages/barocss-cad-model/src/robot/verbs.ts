@@ -55,7 +55,20 @@ export function treeOf(view: RobotView): JointTree {
 /** Each part: its document, its bodies in its own coordinates, and where the mates place it. */
 export function partsOf(view: RobotView) {
   const solved = solveDoc(view.doc).doc;
-  return (p: string) => { if (p === BASE) return { doc: view.doc, bodies: view.bodies, position: [0, 0, 0], rotation: [0, 0, 0] }; const i = solved.instances?.find(x => x.id === p); return i ? { doc: withCutNodes(looksDocOf(i), i, solved), bodies: view.parts.get(p) ?? [], position: i.position, rotation: i.rotation } : null; };
+  return (p: string) => {
+    if (p === BASE) return { doc: view.doc, bodies: view.bodies, position: [0, 0, 0], rotation: [0, 0, 0] };
+    const i = solved.instances?.find(x => x.id === p);
+    return i
+      ? {
+          doc: withCutNodes(looksDocOf(i), i, solved),
+          bodies: view.parts.get(p) ?? [],
+          position: i.position,
+          rotation: i.rotation,
+          ...(i.physicalOverride ? { physicalOverride: i.physicalOverride } : {}),
+          ...(i.collisionOverride ? { collisionOverride: i.collisionOverride } : {}),
+        }
+      : null;
+  };
 }
 /** The robot's links for RM6's sweep: each part's bodies where the mates put them, with their convex hulls. */
 export function sweepLinksOf(view: RobotView, t: JointTree): SweepLink[] {

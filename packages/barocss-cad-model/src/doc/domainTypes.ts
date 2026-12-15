@@ -294,6 +294,10 @@ export interface BomLine {
   row?: string | null;
   estimate?: boolean;
   override?: boolean;
+  /** Physical mass/inertia provenance (`calculated`, `measured`, `vendor_datasheet`, or `mixed`, #3877). */
+  physicalProvenance?: 'calculated' | 'measured' | 'vendor_datasheet' | 'mixed';
+  /** Optional COTS vendor datasheet / measurement source note when mass is overridden (#3877). */
+  physicalOverrideSource?: string;
   plate?: { kind: 'gusset' | 'end-cap'; thickness: number; area: number; volume: number };
   catalogue?: string;
   member?: { section: string; length: number };

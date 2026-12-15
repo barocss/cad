@@ -1,8 +1,9 @@
 // Pure document-level body look-key and root-feature ancestry helpers.
 import { refOf, type KeyedBody } from './bodyRef';
 import { bodyKey, parentsOf } from './graph';
-import type { BodyRef, ModelNode } from './nodeTypes';
-import { isSketchNode, isSolidNode } from './types';
+import { briefMaterial } from './materials';
+import type { BodyLook, BodyRef, ModelNode } from './nodeTypes';
+import { isSketchNode, isSolidNode, type StudioDoc } from './types';
 
 /** The feature a body was first made by: back through each feature to the solid it was built on (a Boolean's first body). */
 export function rootOf(nodes: readonly ModelNode[], index: number): number {
@@ -110,4 +111,20 @@ export function lookKeyChain(nodes: readonly ModelNode[], body: KeyedBody): stri
  */
 export function ownLookKey(nodes: readonly ModelNode[], body: KeyedBody): string {
   return lookKeyChain(nodes, body)[0];
+}
+
+/** Pure Layer-0 body look lookup along `lookKeyChain` (matching `app/bodyLook.ts`'s `lookOf`). */
+export function bodyLookOf(doc: StudioDoc, body: KeyedBody): BodyLook {
+  const map = doc.bodies;
+  if (!map) return {};
+  for (const key of lookKeyChain(doc.nodes, body)) {
+    if (Object.prototype.hasOwnProperty.call(map, key)) return map[key];
+  }
+  return {};
+}
+
+/** Pure Layer-0 body material id lookup: own material, else brief's stated library material. */
+export function bodyMaterialIdOf(doc: StudioDoc, body: KeyedBody): string | undefined {
+  const id = bodyLookOf(doc, body).material;
+  return (id === '' ? undefined : id) ?? briefMaterial(doc);
 }

@@ -27,6 +27,7 @@ import type { FontSource } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
 import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchReferenceDimension, SketchRule } from './sketchTypes';
+import type { CollisionOverride, PhysicalOverride } from './physicalOverride';
 export type { SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec };
 
 import type { Dim } from './dim';
@@ -752,8 +753,8 @@ export interface SketchOutline {
   ellipse?: { center: [number, number]; rx: number; ry: number; angle: number };
 }
 export interface PrintFaceRef { readonly face: string; readonly normal: readonly [number, number, number] }
-export interface BodyLook { name?: string; group?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef }
-export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden' | 'ghost' | 'opacity'>;
+export interface BodyLook { name?: string; group?: string; color?: string; hidden?: boolean; ghost?: boolean; opacity?: number; material?: string; faces?: Record<string, string>; faceSigs?: Record<string, Sig>; facesWas?: Record<string, string>; printFace?: PrintFaceRef; /** COTS physical property override (mass, CoM, inertia tensor, provenance, #3877). */ physicalOverride?: PhysicalOverride; /** Visual-separated collision proxy override (#3877). */ collisionOverride?: CollisionOverride }
+export type InstanceLook = Pick<BodyLook, 'color' | 'faces' | 'material' | 'hidden' | 'ghost' | 'opacity' | 'physicalOverride' | 'collisionOverride'>;
 export interface Made { command: string; values: Record<string, number | string>; nodes?: number }
 /** One explicit same-document planar face outline and its inward offset. */
 export interface PlanarFaceOutlineInsetAssociation {
