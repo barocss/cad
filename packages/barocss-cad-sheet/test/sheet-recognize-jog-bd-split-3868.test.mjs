@@ -787,3 +787,121 @@ test('#4015 [P1]: segmented flange flush-identical merge, narrow-gap relief clam
   });
   assertNear(directRec.sheet.bendDeduction90, expectedBd90, 1e-6, 'buildSheetRecognize bendDeduction90 must store 90° equivalent');
 });
+
+test('#4022 [7]: sheetBendTable honors explicit din6935RollThreshold & validates bend domains; sheet-recognize refuses rules/newRule conflicts & accepts newRule.referenceAngleDeg', () => {
+  const T = 2;
+  const R = 2;
+
+  // 1A. sheetBendTable MUST recompute DIN 6935 classification when din6935RollThreshold is explicitly provided
+  const preclassified = {
+    thickness: T,
+    bends: [
+      { name: 'b0', angle: 90, radius: 2, kFactor: 0.35, allowance: 4.24, classification: 'bend' },  // R/T = 1.0
+      { name: 'b1', angle: 90, radius: 12, kFactor: 0.5, allowance: 20.42, classification: 'roll' }, // R/T = 6.0
+    ],
+  };
+  const defaultTbl = sheetBendTable(preclassified);
+  assert.equal(defaultTbl[0].classification, 'bend');
+  assert.equal(defaultTbl[1].classification, 'roll');
+
+  const lowThreshTbl = sheetBendTable(preclassified, { din6935RollThreshold: 0.5 });
+  assert.equal(lowThreshTbl[0].classification, 'roll', 'explicit threshold=0.5 must classify R/T=1 as roll despite precomputed bend');
+  assert.equal(lowThreshTbl[1].classification, 'roll');
+
+  const highThreshTbl = sheetBendTable(preclassified, { din6935RollThreshold: 10 });
+  assert.equal(highThreshTbl[0].classification, 'bend');
+  assert.equal(highThreshTbl[1].classification, 'bend', 'explicit threshold=10 must classify R/T=6 as bend despite precomputed roll');
+
+  // 1B. sheetBendTable MUST reject non-finite / out-of-domain bend entries with PARAMETER error
+  const invalidBends = [
+    { name: 'hem180', angle: 180, radius: 2, kFactor: 0.4, allowance: 3 },
+    { name: 'zeroAng', angle: 0, radius: 2, kFactor: 0.4, allowance: 3 },
+    { name: 'nanAng', angle: Number.NaN, radius: 2, kFactor: 0.4, allowance: 3 },
+    { name: 'negRad', angle: 90, radius: -1, kFactor: 0.4, allowance: 3 },
+    { name: 'infRad', angle: 90, radius: Number.POSITIVE_INFINITY, kFactor: 0.4, allowance: 3 },
+    { name: 'badK', angle: 90, radius: 2, kFactor: 1.2, allowance: 3 },
+    { name: 'negAllow', angle: 90, radius: 2, kFactor: 0.4, allowance: -0.5 },
+  ];
+  for (const bad of invalidBends) {
+    assert.throws(
+      () => sheetBendTable({ thickness: T, bends: [bad] }),
+      err => err.code === 'PARAMETER',
+      `sheetBendTable must refuse invalid bend entry ${bad.name}`,
+    );
+  }
+
+  // 2A. sheet-recognize & buildSheetRecognize MUST refuse conflicting top-level rules + newRule
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+      { id: 'rec', kind: 'sheet-recognize', target: 'raw', kFactor: 0.38, newRule: { kFactor: 0.45 } },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+    'sheet-recognize must refuse top-level kFactor combined with newRule',
+  );
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+      { id: 'rec', kind: 'sheet-recognize', target: 'raw', unfoldMethod: 'deduction', bendDeduction: 3.4, newRule: true },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+    'sheet-recognize must refuse top-level press-brake combined with newRule: true',
+  );
+
+  const rawOut = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+    { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+  ])).outputs[0];
+  assert.throws(
+    () => buildSheetRecognize({
+      targetBrep: rawOut.brep,
+      rules: { kFactor: 0.4 },
+      newRule: { unfoldMethod: 'deduction', bendDeduction: 3.4 },
+      fail: (code, msg) => { throw Object.assign(new Error(msg), { code }); },
+    }),
+    err => err.code === 'PARAMETER',
+    'buildSheetRecognize must refuse conflicting rules + newRule',
+  );
+
+  // 2B. sheet-recognize newRule accepts referenceAngle (R7.7b CadPartFeature) and direct buildSheetRecognize accepts both referenceAngleDeg & referenceAngle (refusing conflicts)
+  const targetK = 0.42;
+  const theta60 = (60 * Math.PI) / 180;
+  const bd60 = bendDeduction(theta60, R, T, targetK);
+  const expectedBd90 = bendDeduction(Math.PI / 2, R, T, targetK);
+
+  const recNewRuleFeat = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+    { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+    { id: 'rec', kind: 'sheet-recognize', target: 'raw', newRule: { bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngle: 60 } },
+  ])).outputs[0];
+  assertNear(recNewRuleFeat.sheet.kFactor, targetK, 1e-6, 'sheet-recognize newRule.referenceAngle=60 -> kFactor');
+  assertNear(recNewRuleFeat.sheet.bendDeduction90, expectedBd90, 1e-6, 'sheet-recognize newRule.referenceAngle=60 -> bendDeduction90');
+
+  const directNewRuleDeg = buildSheetRecognize({
+    targetBrep: rawOut.brep,
+    newRule: { bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngleDeg: 60 },
+    fail: (code, msg) => { throw Object.assign(new Error(msg), { code }); },
+  });
+  assertNear(directNewRuleDeg.sheet.kFactor, targetK, 1e-6, 'buildSheetRecognize newRule.referenceAngleDeg=60 -> kFactor');
+  assertNear(directNewRuleDeg.sheet.bendDeduction90, expectedBd90, 1e-6, 'buildSheetRecognize newRule.referenceAngleDeg=60 -> bendDeduction90');
+
+  const directNewRuleAlias = buildSheetRecognize({
+    targetBrep: rawOut.brep,
+    newRule: { bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngle: 60 },
+    fail: (code, msg) => { throw Object.assign(new Error(msg), { code }); },
+  });
+  assertNear(directNewRuleAlias.sheet.kFactor, targetK, 1e-6, 'buildSheetRecognize newRule.referenceAngle=60 -> kFactor');
+  assertNear(directNewRuleAlias.sheet.bendDeduction90, expectedBd90, 1e-6, 'buildSheetRecognize newRule.referenceAngle=60 -> bendDeduction90');
+
+  assert.throws(
+    () => buildSheetRecognize({
+      targetBrep: rawOut.brep,
+      newRule: { bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngle: 60, referenceAngleDeg: 90 },
+      fail: (code, msg) => { throw Object.assign(new Error(msg), { code }); },
+    }),
+    err => err.code === 'PARAMETER',
+    'buildSheetRecognize newRule must refuse conflicting referenceAngle vs referenceAngleDeg',
+  );
+});

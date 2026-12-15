@@ -72,23 +72,48 @@ export function makeIndependent(doc: StudioDoc, instance: string): StudioDoc {
 }
 
 /**
+ * Resolves effective isolation for a revision or in-place definition edit: placed `'local-only'`
+ * isolation always takes precedence so incoming `'shared'` revisions cannot bypass or silently
+ * downgrade a `'local-only'` part boundary (explicit relaxation requires `setPartFrameIsolation`).
+ */
+function resolveRevisionIsolation(
+  incoming: StudioDoc,
+  placedInstances: readonly PartInstance[],
+): PartFrameIsolation | undefined {
+  if (placedInstances.some(i => partFrameIsolationOf(i) === 'local-only')) {
+    return 'local-only';
+  }
+  if (incoming.frameIsolation === 'local-only') {
+    return 'local-only';
+  }
+  if (placedInstances.some(i => i.frameIsolation === 'shared')) {
+    return 'shared';
+  }
+  return incoming.frameIsolation ?? placedInstances[0]?.doc.frameIsolation;
+}
+
+/**
  * A newer file of a placed part, waiting: its revision is the file's when it says one newer than the
  * placed one, else the next after it. Refused when the file is the part as placed.
  */
 export function offerRevision(doc: StudioDoc, id: string, part: StudioDoc, name: string): { doc: StudioDoc; held: HeldLook[] } | { error: string } {
   const pathProblem = fillPatternDocumentProblem(part) ?? curvePatternDocumentProblem({ instances: [{ doc: part }] });
   if (pathProblem) return { error: pathProblem };
-  const placed = sharing(doc, id)[0]; if (!placed?.part) return { error: 'That part is not placed any more.' };
+  const placedList = sharing(doc, id);
+  const placed = placedList[0]; if (!placed?.part) return { error: 'That part is not placed any more.' };
   const routeProblem = definitionRouteProblem(part); if (routeProblem) return { error: routeProblem };
-  const isolation = part.frameIsolation ?? placed.frameIsolation ?? placed.doc.frameIsolation;
-  const [isoFinding] = validatePartFrameIsolation(part, {
-    partId: placed.id,
-    siblingPartIds: siblingPartIdsOf(doc, placed.id),
-    publishedElements: doc.publishedElements,
-    isolation,
-  });
-  if (isoFinding) return { error: isoFinding.message };
-  const blocked = cutBlockedBy(doc, sharing(doc, id).map(i => i.id), part); if (blocked) return { error: cutBlockedWords(blocked, 'This file') };
+  const isolation = resolveRevisionIsolation(part, placedList);
+  for (const targetInst of placedList) {
+    const instIso = partFrameIsolationOf(targetInst) === 'local-only' ? 'local-only' : isolation;
+    const [isoFinding] = validatePartFrameIsolation(part, {
+      partId: targetInst.id,
+      siblingPartIds: siblingPartIdsOf(doc, targetInst.id),
+      publishedElements: doc.publishedElements,
+      isolation: instIso,
+    });
+    if (isoFinding) return { error: isoFinding.message };
+  }
+  const blocked = cutBlockedBy(doc, placedList.map(i => i.id), part); if (blocked) return { error: cutBlockedWords(blocked, 'This file') };
   const strip = (d: StudioDoc) => JSON.stringify({ ...d, render: undefined, direct: undefined, drawing: undefined });
   if (strip(part) === strip(placed.doc)) return { error: `This file is ${placed.name} as it is placed (Rev ${placed.part.rev}): nothing to update.` };
   const latest = newerRevision(placed.part.rev, revisionOf(part)), rev = latest !== placed.part.rev ? latest : nextRevision(placed.part.rev);
@@ -101,17 +126,18 @@ export function offerRevision(doc: StudioDoc, id: string, part: StudioDoc, name:
 export function acceptRevision(doc: StudioDoc, id: string): StudioDoc {
   const p = doc.pendingParts?.[id]; if (!p) return doc;
   const routeProblem = definitionRouteProblem(p.doc); if (routeProblem) throw refusal('BAD_REFERENCE', routeProblem);
-  const placedForRev = sharing(doc, id)[0];
-  const revIsolation = p.doc.frameIsolation ?? placedForRev?.frameIsolation ?? placedForRev?.doc.frameIsolation;
-  if (placedForRev) {
+  const placedList = sharing(doc, id);
+  const revIsolation = resolveRevisionIsolation(p.doc, placedList);
+  for (const targetInst of placedList) {
+    const instIso = partFrameIsolationOf(targetInst) === 'local-only' ? 'local-only' : revIsolation;
     assertPartFrameIsolation(p.doc, {
-      partId: placedForRev.id,
-      siblingPartIds: siblingPartIdsOf(doc, placedForRev.id),
+      partId: targetInst.id,
+      siblingPartIds: siblingPartIdsOf(doc, targetInst.id),
       publishedElements: doc.publishedElements,
-      isolation: revIsolation,
+      isolation: instIso,
     });
   }
-  const blocked = cutBlockedBy(doc, sharing(doc, id).map(i => i.id), p.doc); if (blocked) throw refusal('VALUE', cutBlockedWords(blocked, 'Accepting this revision'));
+  const blocked = cutBlockedBy(doc, placedList.map(i => i.id), p.doc); if (blocked) throw refusal('VALUE', cutBlockedWords(blocked, 'Accepting this revision'));
   const rest = Object.fromEntries(Object.entries(doc.pendingParts ?? {}).filter(([k]) => k !== id));
   const instances = (doc.instances ?? []).map((i): PartInstance => i.part?.id === id ? { ...i, doc: p.doc, part: { ...i.part, rev: p.rev, source: p.name } } : i);
   const next = expandPatterns({ ...doc, instances, pendingParts: Object.keys(rest).length ? rest : undefined });
@@ -135,17 +161,21 @@ export function editDefinition(doc: StudioDoc, owner: string, part: StudioDoc): 
   const routeProblem = definitionRouteProblem(part); if (routeProblem) return { error: routeProblem };
   const pathProblem = fillPatternDocumentProblem(part) ?? curvePatternDocumentProblem({ instances: [{ doc: part }] });
   if (pathProblem) return { error: pathProblem };
-  const effectiveIsolation = part.frameIsolation ?? seed.frameIsolation ?? seed.doc.frameIsolation;
+  const affectedInstances = seed.part ? sharing(doc, seed.part.id) : [seed];
+  const effectiveIsolation = resolveRevisionIsolation(part, affectedInstances);
   const normalizedPart: StudioDoc = effectiveIsolation !== undefined
     ? { ...part, frameIsolation: effectiveIsolation }
     : part;
-  const [isoFinding] = validatePartFrameIsolation(normalizedPart, {
-    partId: seed.id,
-    siblingPartIds: siblingPartIdsOf(doc, seed.id),
-    publishedElements: doc.publishedElements,
-    isolation: effectiveIsolation,
-  });
-  if (isoFinding) return { error: isoFinding.message };
+  for (const targetInst of affectedInstances) {
+    const instIso = partFrameIsolationOf(targetInst) === 'local-only' ? 'local-only' : effectiveIsolation;
+    const [isoFinding] = validatePartFrameIsolation(normalizedPart, {
+      partId: targetInst.id,
+      siblingPartIds: siblingPartIdsOf(doc, targetInst.id),
+      publishedElements: doc.publishedElements,
+      isolation: instIso,
+    });
+    if (isoFinding) return { error: isoFinding.message };
+  }
   // (A definition that is the assembly itself, or places the very part it replaces, would contain itself: refused, never taken.)
   const id = seed.part?.id, holds = (d: StudioDoc, depth = 0): boolean => depth < 8 && !!d.instances?.some(i => i.doc === seed.doc || holds(i.doc, depth + 1));
   if (normalizedPart.instances === doc.instances && normalizedPart.instances !== undefined || holds(normalizedPart)) return { error: `That document contains ${seed.name} itself (it is the assembly, or places this part): a part cannot hold the instance it is edited from.` };

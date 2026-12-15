@@ -569,3 +569,169 @@ test('#3903 [5]: adversarial peer-review hardening (child self-grant bypass, bea
   };
   assert.equal(validateDocumentFrameIsolation(pendingSiblingDoc)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
 });
+
+test('#4020 [6]: Shared-doc WeakSet validation, revision/edit isolation precedence, fixed-part BFS boundary, and no-wildcard publishedElementMatches', () => {
+  // 1A. Shared doc reference across p1 (shared) and p2 (local-only) with world plane MUST still flag p2
+  const sharedWorldDoc: StudioDoc = {
+    ...boxPartDoc(20, 20, 10),
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [0, 0],
+        max: [20, 20],
+        plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0], frame: 'world' },
+      },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 10 },
+    ],
+  };
+  const sharedAsmA: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'p1', name: 'P1', position: [0, 0, 0], rotation: [0, 0, 0], frameIsolation: 'shared', doc: sharedWorldDoc },
+      { id: 'p2', name: 'P2', position: [40, 0, 0], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: sharedWorldDoc },
+    ],
+  };
+  const findingsA = validateDocumentFrameIsolation(sharedAsmA);
+  assert.ok(findingsA.some(f => f.code === 'PART_ISOLATED_EXTERNAL_REF' && f.partId === 'p2'), `expected p2 world-plane finding, got ${JSON.stringify(findingsA)}`);
+
+  // 1B. Shared doc reference across p1 (local-only) and p2 (local-only) containing 'p1/n1.top' MUST flag p2
+  const sharedSiblingRefDoc: StudioDoc = {
+    ...boxPartDoc(20, 20, 10),
+    nodes: [
+      ...boxPartDoc(20, 20, 10).nodes,
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [5, 5], on: 'p1/n1.top' } as unknown as StudioDoc['nodes'][number],
+    ],
+  };
+  const sharedAsmB: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'p1', name: 'P1', position: [0, 0, 0], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: sharedSiblingRefDoc },
+      { id: 'p2', name: 'P2', position: [40, 0, 0], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: sharedSiblingRefDoc },
+    ],
+  };
+  const findingsB = validateDocumentFrameIsolation(sharedAsmB);
+  assert.ok(findingsB.some(f => f.code === 'PART_ISOLATED_EXTERNAL_REF' && f.partId === 'p2'), `expected p2 sibling-ref finding on shared doc, got ${JSON.stringify(findingsB)}`);
+
+  // 2. offerRevision, acceptRevision, and editDefinition MUST preserve placed 'local-only' isolation precedence
+  const isolatedAsm: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'p1',
+        name: 'Part1',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        part: { id: 'part1', rev: 'A' },
+        doc: boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+      },
+      {
+        id: 'p2',
+        name: 'Part2',
+        position: [60, 0, 0],
+        rotation: [0, 0, 0],
+        doc: boxPartDoc(20, 20, 10),
+      },
+    ],
+  };
+  const badSharedRev: StudioDoc = {
+    ...boxPartDoc(25, 20, 10, { frameIsolation: 'shared' }),
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [0, 0],
+        max: [25, 20],
+        plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0], frame: 'world' },
+      },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 10 },
+    ],
+  };
+  const offeredBad = offerRevision(isolatedAsm, 'part1', badSharedRev, 'RevB');
+  assert.ok('error' in offeredBad && /PART_ISOLATED_EXTERNAL_REF/.test(offeredBad.error), 'offerRevision must reject shared rev with world ref on local-only placed part');
+
+  const forgedPendingAsm: StudioDoc = {
+    ...isolatedAsm,
+    pendingParts: { part1: { doc: badSharedRev, rev: 'B', name: 'RevB' } },
+  };
+  assert.throws(
+    () => acceptRevision(forgedPendingAsm, 'part1'),
+    (e: unknown) => String(e).includes('PART_ISOLATED_EXTERNAL_REF') || (e instanceof BarocssError && e.code === 'PART_ISOLATED_EXTERNAL_REF'),
+    'acceptRevision must refuse forged shared pending rev with world ref on local-only placed part',
+  );
+
+  const editedBad = editDefinition(isolatedAsm, 'p1', badSharedRev);
+  assert.ok('error' in editedBad && /PART_ISOLATED_EXTERNAL_REF/.test(editedBad.error), 'editDefinition must reject shared edit with world ref on local-only placed part');
+
+  // Clean edit with frameIsolation: 'shared' on a local-only placed part MUST NOT downgrade placed frameIsolation to 'shared'
+  const cleanSharedEdit = boxPartDoc(28, 20, 10, { frameIsolation: 'shared' });
+  const editedClean = editDefinition(isolatedAsm, 'p1', cleanSharedEdit);
+  assert.ok(!('error' in editedClean), `clean edit unexpectedly failed: ${'error' in editedClean ? editedClean.error : ''}`);
+  assert.equal(editedClean.doc.instances!.find(i => i.id === 'p1')!.frameIsolation, 'local-only', 'editDefinition must never silently downgrade local-only to shared');
+
+  // 3A. computeAssemblyInvalidationRadius mate BFS MUST stop at non-dirty 'base' and grounded parts
+  const baseMateAsmBefore: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'p0', name: 'Chassis', position: [0, 0, 0], rotation: [0, 0, 0], grounded: true, doc: boxPartDoc(100, 100, 10) },
+      { id: 'p1', name: 'BracketA', position: [10, 10, 10], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }) },
+      { id: 'p3', name: 'BracketB', position: [60, 10, 10], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }) },
+    ],
+    mates: [
+      { id: 'm_base_a', kind: 'coincident', a: { part: 'base', face: 'xy' }, b: { part: 'p1', face: 'n1.bottom' } } as unknown as NonNullable<StudioDoc['mates']>[number],
+      { id: 'm_base_b', kind: 'coincident', a: { part: 'base', face: 'xy' }, b: { part: 'p3', face: 'n1.bottom' } } as unknown as NonNullable<StudioDoc['mates']>[number],
+      { id: 'm_chassis_a', kind: 'coincident', a: { part: 'p0', face: 'n1.top' }, b: { part: 'p1', face: 'n1.bottom' } } as unknown as NonNullable<StudioDoc['mates']>[number],
+      { id: 'm_chassis_b', kind: 'coincident', a: { part: 'p0', face: 'n1.top' }, b: { part: 'p3', face: 'n1.bottom' } } as unknown as NonNullable<StudioDoc['mates']>[number],
+    ],
+  };
+  const baseMateAsmAfter: StudioDoc = {
+    ...baseMateAsmBefore,
+    instances: baseMateAsmBefore.instances!.map(i =>
+      i.id === 'p1' ? { ...i, doc: boxPartDoc(20, 20, 16, { frameIsolation: 'local-only' }) } : i,
+    ),
+  };
+  const radP1 = computeAssemblyInvalidationRadius(baseMateAsmBefore, baseMateAsmAfter, ['p1']);
+  assert.deepEqual([...radP1.affectedMates].sort(), ['m_base_a', 'm_chassis_a']);
+  assert.deepEqual([...radP1.untouchedMates].sort(), ['m_base_b', 'm_chassis_b']);
+  assert.deepEqual([...radP1.poseOnlyParts], []);
+
+  // Editing the grounded chassis p0 itself STILL invalidates both p1 and p3 mates
+  const chassisEditedAfter: StudioDoc = {
+    ...baseMateAsmBefore,
+    instances: baseMateAsmBefore.instances!.map(i =>
+      i.id === 'p0' ? { ...i, doc: boxPartDoc(100, 100, 14) } : i,
+    ),
+  };
+  const radP0 = computeAssemblyInvalidationRadius(baseMateAsmBefore, chassisEditedAfter, ['p0']);
+  assert.ok(radP0.affectedMates.includes('m_chassis_a') && radP0.affectedMates.includes('m_chassis_b'));
+  assert.ok(radP0.poseOnlyParts.includes('p1') && radP0.poseOnlyParts.includes('p3'));
+
+  // 3B. publishedElementMatches MUST NOT wildcard-allow missing sourceRef when another element on sourcePart is published
+  const wildcardDoc: StudioDoc = {
+    ...emptyDoc(),
+    publishedElements: [{ id: 'pub_axis', name: 'Axis', kind: 'axis', sourcePart: 'p2', sourceRef: 'a0' }],
+    instances: [
+      {
+        id: 'p1',
+        name: 'P1',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        doc: {
+          ...boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+          nodes: [
+            ...boxPartDoc(20, 20, 10).nodes,
+            { id: 'n2', kind: 'bearing', housingRef: { part: 'p2' }, bore: 10, od: 26, width: 8 } as unknown as StudioDoc['nodes'][number],
+            { id: 'n3', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [4, 4], target: { part: 'p2', faces: ['n1.top'] } } as unknown as StudioDoc['nodes'][number],
+          ],
+        },
+      },
+      { id: 'p2', name: 'P2', position: [50, 0, 0], rotation: [0, 0, 0], doc: boxPartDoc(20, 20, 10) },
+    ],
+  };
+  const wcFindings = validateDocumentFrameIsolation(wildcardDoc);
+  assert.ok(wcFindings.filter(f => f.code === 'PART_ISOLATED_EXTERNAL_REF' && f.partId === 'p1').length >= 2, `expected >= 2 findings rejecting omitted sourceRef wildcard, got ${JSON.stringify(wcFindings)}`);
+});
