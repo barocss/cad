@@ -63,8 +63,9 @@ export function cross(a: ReadVec3, b: ReadVec3): Vec3 {
 }
 
 export function unit(a: ReadVec3): Vec3 {
+  check(a.every(Number.isFinite), 'Degenerate camera vector');
   const length = Math.hypot(...a);
-  check(length > 1e-12, 'Degenerate camera vector');
+  check(Number.isFinite(length) && length > 1e-12, 'Degenerate camera vector');
   return multiply(a, 1 / length);
 }
 
@@ -109,11 +110,20 @@ export function isWideGpuCurveSample(
 }
 
 export function cameraForBounds(low: Vec3, high: Vec3, width: number, height: number): MeshCamera {
+  check(
+    low.every(Number.isFinite) && high.every(Number.isFinite)
+      && low.every((value, axis) => value <= high[axis]),
+    'Scene bounds must be finite ordered coordinates',
+  );
+  check(
+    Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0,
+    'Viewport dimensions must be finite and positive',
+  );
   const target = low.map((n, axis) => (n + high[axis]) / 2) as Vec3;
   const radius = Math.max(0.01, Math.hypot(...high.map((n, axis) => n - target[axis])));
   const halfFov = 45 * Math.PI / 360;
   const distance = radius * 1.3 / Math.sin(Math.atan(Math.tan(halfFov) * Math.min(1, width / height)));
-  check(distance + radius * 2 < 10000, 'Scene cannot fit within camera clipping bounds');
+  check(Number.isFinite(distance) && distance + radius * 2 < 10000, 'Scene cannot fit within camera clipping bounds');
   return validateMeshCamera({ eye: add(target, multiply(unit([1, 1, 1]), distance)), target, up: [0, 1, 0],
     fovY: 45, near: Math.max(0.0001, distance - radius * 2), far: distance + radius * 2 });
 }
@@ -153,7 +163,7 @@ export function rayTriangle(origin: ReadVec3, direction: ReadVec3, a: ReadVec3, 
   const q = cross(offset, edge1), v = dot(direction, q) * inverse;
   if (v < -1e-8 || u + v > 1 + 1e-8) return null;
   const distance = dot(edge2, q) * inverse;
-  return distance > 0 ? { distance, u, v } : null;
+  return Number.isFinite(distance) && distance > 0 ? { distance, u, v } : null;
 }
 
 export function interpolate(a: Vec3, b: Vec3, fraction: number): Vec3 {

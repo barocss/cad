@@ -241,13 +241,23 @@ function pickSurfaceFromCompiled(
   finite(yCss, 'Pick Y', 0, 4096);
   if (context.packets.length === 0) return null;
   const rect = context.canvas.getBoundingClientRect();
-  check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for picking');
+  check(
+    Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0,
+    'Canvas must have a visible CSS size for picking',
+  );
+  check(
+    Number.isFinite(context.canvas.width) && Number.isFinite(context.canvas.height)
+      && context.canvas.width > 0 && context.canvas.height > 0,
+    'Canvas must have positive finite backing dimensions for picking',
+  );
   check(xCss <= rect.width && yCss <= rect.height, 'Pick point is outside canvas');
   const { camera, mmToSceneUnit: scale } = context;
+  check(Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180, 'Camera FOV must be finite in (0, 180)');
   const backward = unit(subtract(camera.eye, camera.target));
   const right = unit(cross(camera.up, backward)), up = cross(backward, right);
   const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = context.canvas.width / context.canvas.height;
+  check(Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0, 'Pick frustum scale must be finite and positive');
   const direction = unit(add(multiply(backward, -1), add(
     multiply(right, (2 * xCss / rect.width - 1) * tangent * aspect),
     multiply(up, (1 - 2 * yCss / rect.height) * tangent))));
@@ -468,17 +478,27 @@ export function pickViewerGeometry(
     }
   }
   const rect = context.canvas.getBoundingClientRect();
-  check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for picking');
+  check(
+    Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0,
+    'Canvas must have a visible CSS size for picking',
+  );
+  check(
+    Number.isFinite(context.canvas.width) && Number.isFinite(context.canvas.height)
+      && context.canvas.width > 0 && context.canvas.height > 0,
+    'Canvas must have positive finite backing dimensions for picking',
+  );
   check(xCss <= rect.width && yCss <= rect.height, 'Pick point is outside canvas');
   if (!kinds.length) return null;
   const surface = kinds.includes('surface') ? pickSurfaceFromCompiled(context, xCss, yCss, bodyFilter) : null;
   const { camera } = context;
+  check(Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180, 'Camera FOV must be finite in (0, 180)');
   const backward = unit(subtract(camera.eye, camera.target));
   const forward = multiply(backward, -1);
   const right = unit(cross(camera.up, backward));
   const up = cross(backward, right);
   const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = context.canvas.width / context.canvas.height;
+  check(Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0, 'Pick frustum scale must be finite and positive');
   const depth = (position: Vec3) => dot(subtract(position, camera.eye), forward);
   const project = (position: Vec3, z: number): [number, number] => {
     const offset = subtract(position, camera.eye);

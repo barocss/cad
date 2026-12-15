@@ -15,9 +15,9 @@ import type {
   SurfaceAnalysisOptions,
   Viewer as Core,
 } from '@barocss/gpu/viewer';
-import type { MeshCamera } from '@barocss/gpu';
+import { validateMeshCamera, type MeshCamera } from '@barocss/gpu';
 import { prepareViewerDisplayMeshes, type ViewerDisplayMeshInputV0 } from './display-mesh.js';
-import { cameraForBounds } from './viewer-math.js';
+import { cameraForBounds, check } from './viewer-math.js';
 import { PALETTE } from './viewer-parse.js';
 
 type Vec3 = [number, number, number];
@@ -108,14 +108,24 @@ const DEFAULT_ENV: Environment = Object.freeze({
   ambientOcclusion: false,
 });
 
+const MAX_FALLBACK_CANVAS_DIM = 8192;
+
 function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
   return value < 0 ? 0 : value > 1 ? 1 : value;
 }
 
+function clampCanvasDim(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(1, Math.min(MAX_FALLBACK_CANVAS_DIM, Math.round(value)));
+}
+
 function toFloat32(values: ArrayLike<number>): Float32Array {
-  if (values instanceof Float32Array) return new Float32Array(values);
   const out = new Float32Array(values.length);
-  for (let i = 0; i < values.length; i++) out[i] = Number(values[i]) || 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = Number(values[i]);
+    out[i] = Number.isFinite(v) ? v : 0;
+  }
   return out;
 }
 
@@ -185,18 +195,25 @@ function mat4Multiply(a: Float32Array, b: Float32Array): Float32Array {
 }
 
 function lookAtMatrix(eye: ReadVec3, target: ReadVec3, up: ReadVec3): Float32Array {
-  let zx = eye[0] - target[0];
-  let zy = eye[1] - target[1];
-  let zz = eye[2] - target[2];
-  const zLen = Math.hypot(zx, zy, zz) || 1;
-  zx /= zLen; zy /= zLen; zz /= zLen;
+  const safeEye: ReadVec3 = eye.every(Number.isFinite) ? eye : [0, 0, 6];
+  const safeTarget: ReadVec3 = target.every(Number.isFinite) ? target : [0, 0, 0];
+  const safeUp: ReadVec3 = up.every(Number.isFinite) ? up : [0, 1, 0];
+  let zx = safeEye[0] - safeTarget[0];
+  let zy = safeEye[1] - safeTarget[1];
+  let zz = safeEye[2] - safeTarget[2];
+  const zLen = Math.hypot(zx, zy, zz);
+  if (!(Number.isFinite(zLen) && zLen > 1e-12)) {
+    zx = 0; zy = 0; zz = 1;
+  } else {
+    zx /= zLen; zy /= zLen; zz /= zLen;
+  }
 
-  let xx = up[1] * zz - up[2] * zy;
-  let xy = up[2] * zx - up[0] * zz;
-  let xz = up[0] * zy - up[1] * zx;
-  let xLen = Math.hypot(xx, xy, xz);
-  if (xLen < 1e-6) {
-    xx = 1; xy = 0; xz = 0; xLen = 1;
+  let xx = safeUp[1] * zz - safeUp[2] * zy;
+  let xy = safeUp[2] * zx - safeUp[0] * zz;
+  let xz = safeUp[0] * zy - safeUp[1] * zx;
+  const xLen = Math.hypot(xx, xy, xz);
+  if (!(Number.isFinite(xLen) && xLen > 1e-6)) {
+    xx = 1; xy = 0; xz = 0;
   } else {
     xx /= xLen; xy /= xLen; xz /= xLen;
   }
@@ -209,9 +226,9 @@ function lookAtMatrix(eye: ReadVec3, target: ReadVec3, up: ReadVec3): Float32Arr
     xx, yx, zx, 0,
     xy, yy, zy, 0,
     xz, yz, zz, 0,
-    -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
-    -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
-    -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+    -(xx * safeEye[0] + xy * safeEye[1] + xz * safeEye[2]),
+    -(yx * safeEye[0] + yy * safeEye[1] + yz * safeEye[2]),
+    -(zx * safeEye[0] + zy * safeEye[1] + zz * safeEye[2]),
     1,
   ]);
 }
@@ -246,9 +263,10 @@ function createFallbackCameraState(): FallbackCameraState {
 
 function perspectiveMatrix(fovYDeg: number, aspect: number, near: number, far: number): Float32Array {
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
-  const safeNear = Math.max(1e-4, near);
-  const safeFar = Math.max(safeNear + 1e-3, far);
-  const f = 1 / Math.tan((Math.max(1, Math.min(175, fovYDeg)) * Math.PI) / 360);
+  const safeNear = Number.isFinite(near) ? Math.max(1e-4, near) : 0.01;
+  const safeFar = Number.isFinite(far) ? Math.max(safeNear + 1e-3, far) : safeNear + 100;
+  const safeFov = Number.isFinite(fovYDeg) ? Math.max(1, Math.min(175, fovYDeg)) : 45;
+  const f = 1 / Math.tan((safeFov * Math.PI) / 360);
   const nf = 1 / (safeNear - safeFar);
   return new Float32Array([
     f / safeAspect, 0, 0, 0,
@@ -322,8 +340,10 @@ function resolveLightParameters(lights: readonly Light[], environment: Environme
   for (const light of lights) {
     if (light.kind === 'directional') {
       const d = light.direction;
-      const len = Math.hypot(d[0], d[1], d[2]) || 1;
-      lightDir = [-d[0] / len, -d[1] / len, -d[2] / len];
+      const len = Math.hypot(d[0], d[1], d[2]);
+      if (Number.isFinite(len) && len > 1e-12) {
+        lightDir = [-d[0] / len, -d[1] / len, -d[2] / len];
+      }
       directional = clamp01(light.intensity ?? 0.65);
       break;
     }
@@ -555,9 +575,9 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
   const uClipPlane = gl.getUniformLocation(program, 'u_clipPlane');
 
   let disposed = false;
-  let width = Math.max(1, canvas.width || 300);
-  let height = Math.max(1, canvas.height || 150);
-  let background: Vec3 = [initialBackground[0], initialBackground[1], initialBackground[2]];
+  let width = clampCanvasDim(canvas.width || 300, 300);
+  let height = clampCanvasDim(canvas.height || 150, 150);
+  let background: Vec3 = [clamp01(initialBackground[0]), clamp01(initialBackground[1]), clamp01(initialBackground[2])];
   let lights: Light[] = [];
   let environment: Environment = { ...DEFAULT_ENV };
   let clipPlane: ClipPlane | null = null;
@@ -696,8 +716,8 @@ function tryCreateWebGL2FallbackCore(canvas: HTMLCanvasElement, initialBackgroun
       background = [clamp01(rgb[0]), clamp01(rgb[1]), clamp01(rgb[2])];
     },
     setSize(nextWidth: number, nextHeight: number): void {
-      width = Math.max(1, Math.round(nextWidth));
-      height = Math.max(1, Math.round(nextHeight));
+      width = clampCanvasDim(nextWidth, width);
+      height = clampCanvasDim(nextHeight, height);
       requestRender();
     },
     createGeometry(input: GeometryInput): FallbackGeometryData {
@@ -818,7 +838,9 @@ function projectMeshTriangles(
           }
           const pa = projectPoint(vp, wa[0], wa[1], wa[2], width, height);
           const pb = projectPoint(vp, wb[0], wb[1], wb[2], width, height);
-          if (pa.clipW <= 0 || pb.clipW <= 0) continue;
+          if (pa.clipW <= 0 || pb.clipW <= 0
+            || !Number.isFinite(pa.sx) || !Number.isFinite(pa.sy)
+            || !Number.isFinite(pb.sx) || !Number.isFinite(pb.sy)) continue;
           lines.push({ ax: pa.sx, ay: pa.sy, bx: pb.sx, by: pb.sy, color: stroke });
         }
         continue;
@@ -846,7 +868,10 @@ function projectMeshTriangles(
         const pa = projectPoint(vp, wa[0], wa[1], wa[2], width, height);
         const pb = projectPoint(vp, wb[0], wb[1], wb[2], width, height);
         const pc = projectPoint(vp, wc[0], wc[1], wc[2], width, height);
-        if (pa.clipW <= 0 || pb.clipW <= 0 || pc.clipW <= 0) continue;
+        if (pa.clipW <= 0 || pb.clipW <= 0 || pc.clipW <= 0
+          || !Number.isFinite(pa.sx) || !Number.isFinite(pa.sy) || !Number.isFinite(pa.ndcZ)
+          || !Number.isFinite(pb.sx) || !Number.isFinite(pb.sy) || !Number.isFinite(pb.ndcZ)
+          || !Number.isFinite(pc.sx) || !Number.isFinite(pc.sy) || !Number.isFinite(pc.ndcZ)) continue;
 
         if (cullBackfaces) {
           // Screen space has Y-down; outward CCW 3D triangles project to negative 2D signed area.
@@ -902,9 +927,9 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
   }
 
   let disposed = false;
-  let width = Math.max(1, canvas.width || 300);
-  let height = Math.max(1, canvas.height || 150);
-  let background: Vec3 = [initialBackground[0], initialBackground[1], initialBackground[2]];
+  let width = clampCanvasDim(canvas.width || 300, 300);
+  let height = clampCanvasDim(canvas.height || 150, 150);
+  let background: Vec3 = [clamp01(initialBackground[0]), clamp01(initialBackground[1]), clamp01(initialBackground[2])];
   let lights: Light[] = [];
   let environment: Environment = { ...DEFAULT_ENV };
   let clipPlane: ClipPlane | null = null;
@@ -996,8 +1021,8 @@ function createCanvas2DFallbackCore(canvas: HTMLCanvasElement, initialBackground
       background = [clamp01(rgb[0]), clamp01(rgb[1]), clamp01(rgb[2])];
     },
     setSize(nextWidth: number, nextHeight: number): void {
-      width = Math.max(1, Math.round(nextWidth));
-      height = Math.max(1, Math.round(nextHeight));
+      width = clampCanvasDim(nextWidth, width);
+      height = clampCanvasDim(nextHeight, height);
       requestRender();
     },
     createGeometry(input: GeometryInput): FallbackGeometryData {
@@ -1102,20 +1127,43 @@ export function renderDisplayMeshesSvg(
   input: ViewerDisplayMeshInputV0,
   options: DisplayMeshSvgOptions = {},
 ): string {
-  const width = Math.max(16, Math.round(options.width ?? 480));
-  const height = Math.max(16, Math.round(options.height ?? 360));
+  const rawWidth = options.width ?? 480;
+  const rawHeight = options.height ?? 360;
+  check(
+    typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0
+      && typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0,
+    'SVG width and height must be finite positive numbers',
+  );
+  const width = Math.max(16, Math.min(MAX_FALLBACK_CANVAS_DIM, Math.round(rawWidth)));
+  const height = Math.max(16, Math.min(MAX_FALLBACK_CANVAS_DIM, Math.round(rawHeight)));
   const mmToSceneUnit = options.mmToSceneUnit ?? 0.01;
   const background = options.background ?? [0.94, 0.95, 0.97];
+  check(
+    Array.isArray(background) && background.length === 3 && background.every(v => typeof v === 'number' && Number.isFinite(v)),
+    'SVG background must be a finite RGB triple',
+  );
   const palette = options.palette && options.palette.length > 0 ? options.palette : PALETTE;
+  for (const col of palette) {
+    check(
+      Array.isArray(col) && col.length === 3 && col.every(v => typeof v === 'number' && Number.isFinite(v)),
+      'SVG palette entries must be finite RGB triples',
+    );
+  }
   const strokeWidth = options.strokeWidth ?? 0.45;
+  check(
+    typeof strokeWidth === 'number' && Number.isFinite(strokeWidth) && strokeWidth >= 0,
+    'SVG strokeWidth must be a finite non-negative number',
+  );
 
   const prepared = prepareViewerDisplayMeshes(input, mmToSceneUnit);
-  const cam = options.camera ?? cameraForBounds(
-    prepared.boundsScene.min,
-    prepared.boundsScene.max,
-    width,
-    height,
-  );
+  const cam = options.camera
+    ? validateMeshCamera(options.camera)
+    : cameraForBounds(
+      prepared.boundsScene.min,
+      prepared.boundsScene.max,
+      width,
+      height,
+    );
 
   const scaleMat = new Float32Array([
     mmToSceneUnit, 0, 0, 0,

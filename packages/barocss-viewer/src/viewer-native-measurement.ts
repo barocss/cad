@@ -217,28 +217,49 @@ export function projectNativePointToScreen(
   documentBody: ViewerDocumentBody['binding'] | null,
   sectionClip?: SceneClipPlane | null,
 ): ViewerNativePointProjection | null {
+  check(Number.isFinite(mmToSceneUnit) && mmToSceneUnit > 0, 'mmToSceneUnit must be finite and positive');
   const displayPositionScene = displayVertex(point.pointMM, pose, mmToSceneUnit);
   check(displayPositionScene.every(Number.isFinite), 'Projected native point is not finite');
   if (!isScenePointKeptBySectionPlane(displayPositionScene, sectionClip)) return null;
   const rect = canvas.getBoundingClientRect();
-  check(rect.width > 0 && rect.height > 0, 'Canvas must have a visible CSS size for projection');
+  check(
+    Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0,
+    'Canvas must have a visible CSS size for projection',
+  );
+  check(
+    Number.isFinite(canvas.width) && Number.isFinite(canvas.height) && canvas.width > 0 && canvas.height > 0,
+    'Canvas must have positive finite backing dimensions for projection',
+  );
+  check(
+    Number.isFinite(camera.near) && Number.isFinite(camera.far)
+      && camera.near > 0 && camera.far > camera.near
+      && Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180,
+    'Projection requires valid finite camera clipping and FOV parameters',
+  );
   const backward = unit(subtract(camera.eye, camera.target));
   const forward = multiply(backward, -1);
   const right = unit(cross(camera.up, backward));
   const up = cross(backward, right);
   const offset = subtract(displayPositionScene, camera.eye);
   const depthScene = dot(offset, forward);
-  if (depthScene < camera.near || depthScene > camera.far) return null;
+  if (!Number.isFinite(depthScene) || depthScene < camera.near || depthScene > camera.far) return null;
   const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = canvas.width / canvas.height;
+  check(
+    Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0,
+    'Projection frustum scale must be finite and positive',
+  );
   const x = dot(offset, right) / (depthScene * tangent * aspect);
   const y = dot(offset, up) / (depthScene * tangent);
-  if (Math.abs(x) > 1 || Math.abs(y) > 1) return null;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1 || Math.abs(y) > 1) return null;
+  const xCss = rect.width * (1 + x) / 2;
+  const yCss = rect.height * (1 - y) / 2;
+  if (!Number.isFinite(xCss) || !Number.isFinite(yCss)) return null;
   return structuredClone({
     point,
     displayPositionScene,
-    xCss: rect.width * (1 + x) / 2,
-    yCss: rect.height * (1 - y) / 2,
+    xCss,
+    yCss,
     depthScene,
     approximate: true,
     occlusion: 'not-tested',
