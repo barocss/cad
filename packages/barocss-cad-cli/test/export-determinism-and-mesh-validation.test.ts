@@ -414,3 +414,99 @@ test('CLI --mesh-validation flag and MCP export_step / export_stl / export_asset
   assert.equal(glbAsset.result?.structuredContent?.metadata?.meshValidation?.policy, 'refuse');
   assert.equal(glbAsset.result?.structuredContent?.metadata?.determinism?.deterministic, true);
 });
+
+test('#4107 MCP export_stl inline(base64) matches file export byte-for-byte on multi-body docs and refuses 0-body docs cleanly', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-mcp-stl-multibody-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const multiBcad = join(dir, 'multi.bcad');
+  writeFileSync(multiBcad, encodeStudioFile(makeRichPartDoc()));
+  const emptyBcad = join(dir, 'empty.bcad');
+  writeFileSync(emptyBcad, encodeStudioFile(emptyDoc()));
+
+  const dispatcher = await createMcpDispatcher({ toolExposure: 'full', workspaceDir: dir });
+  t.after(() => dispatcher.dispose());
+
+  // 1. Multi-body doc with body omitted: file export (out) and inline base64 export must match 1:1
+  const fileRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'tools/call',
+    params: { name: 'export_stl', arguments: { path: multiBcad, out: join(dir, 'multi.stl') } },
+  }) as {
+    result?: {
+      isError?: boolean;
+      structuredContent?: { out?: string; bytes?: number; sha256?: string; triangles?: number };
+    };
+  };
+  const inlineRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'tools/call',
+    params: { name: 'export_stl', arguments: { path: multiBcad } },
+  }) as {
+    result?: {
+      isError?: boolean;
+      structuredContent?: { out?: string | null; bytes?: number; sha256?: string; triangles?: number; base64?: string };
+    };
+  };
+
+  assert.equal(Boolean(fileRes.result?.isError), false);
+  assert.equal(Boolean(inlineRes.result?.isError), false);
+  assert.equal(inlineRes.result?.structuredContent?.out, null);
+  assert.equal(inlineRes.result?.structuredContent?.triangles, fileRes.result?.structuredContent?.triangles);
+  assert.equal(inlineRes.result?.structuredContent?.bytes, fileRes.result?.structuredContent?.bytes);
+  assert.equal(inlineRes.result?.structuredContent?.sha256, fileRes.result?.structuredContent?.sha256);
+
+  const fileBytes = readFileSync(join(dir, 'multi.stl'));
+  const inlineBytes = Buffer.from(inlineRes.result?.structuredContent?.base64 ?? '', 'base64');
+  assert.equal(Buffer.compare(fileBytes, inlineBytes), 0, 'inline base64 STL bytes must match file STL bytes 1:1');
+
+  // Also verify single-body exports only contain their target body, whereas multi-body inline STL spans ALL bodies
+  const stlBoundsX = (buf: Buffer): [number, number] => {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const triCount = view.getUint32(80, true);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (let i = 0; i < triCount; i++) {
+      const base = 84 + i * 50;
+      for (let v = 0; v < 3; v++) {
+        const x = view.getFloat32(base + 12 + v * 12, true);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+    return [minX, maxX];
+  };
+  const probeExport = exportDocument(makeRichPartDoc(), { format: 'stl', out: join(dir, 'probe.stl') });
+  const bodyKeys = (probeExport.metadata?.bodyKeys as string[] | undefined) ?? [];
+  assert.ok(bodyKeys.length >= 2, `expected multi-body fixture (>= 2 bodies), got ${JSON.stringify(bodyKeys)}`);
+  const singleRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 12,
+    method: 'tools/call',
+    params: { name: 'export_stl', arguments: { path: multiBcad, body: bodyKeys[0] } },
+  }) as { result?: { isError?: boolean; structuredContent?: { triangles?: number; base64?: string } } };
+  assert.equal(Boolean(singleRes.result?.isError), false, `single-body export for ${bodyKeys[0]} failed`);
+  const [allMinX, allMaxX] = stlBoundsX(inlineBytes);
+  const [singleMinX, singleMaxX] = stlBoundsX(Buffer.from(singleRes.result?.structuredContent?.base64 ?? '', 'base64'));
+  // Body 1 (plate) spans x in [0, 40]; Body 2 (boss at x=65, r=8) spans x in [57, 73]
+  assert.ok(Math.abs(singleMinX - 0) < 1e-3 && Math.abs(singleMaxX - 40) < 1e-3, `single body ${bodyKeys[0]} X bounds expected [0, 40], got [${singleMinX}, ${singleMaxX}]`);
+  assert.ok(Math.abs(allMinX - 0) < 1e-3 && Math.abs(allMaxX - 73) < 1e-3, `multi-body inline STL X bounds expected [0, 73], got [${allMinX}, ${allMaxX}]`);
+
+  // 2. Empty doc (0 bodies) with body omitted returns clear NO_BODY refusal (never 'Body "undefined" not found.')
+  const emptyRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 13,
+    method: 'tools/call',
+    params: { name: 'export_stl', arguments: { path: emptyBcad } },
+  }) as {
+    result?: {
+      isError?: boolean;
+      structuredContent?: { refusal?: { code?: string; message?: string } };
+    };
+  };
+  assert.equal(emptyRes.result?.isError, true);
+  assert.equal(emptyRes.result?.structuredContent?.refusal?.code, 'NO_BODY');
+  assert.equal(emptyRes.result?.structuredContent?.refusal?.message, 'There is no evaluated body to export to STL.');
+});

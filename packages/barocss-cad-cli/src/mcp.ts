@@ -123,6 +123,7 @@ import {
 import {
   DRAWING_EXPORT_FORMATS,
   exportDocument,
+  buildDocumentStlBytes,
   EXPORT_FORMATS,
   isValidDrawingView,
   isValidSheetSizeName,
@@ -1159,23 +1160,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             ...(args.includeBase64 === true ? { base64: readFileSync(res.out).toString('base64') } : {}),
           });
         }
-        const evaluated = evaluateDoc(target.doc, 0, 8, false);
-        if (!evaluated.ok) return toolRefusal(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
-        if (evaluated.bodies.length === 0) return toolRefusal({ code: 'NO_BODY', message: 'There is no body to export.' });
-        const { stlFor } = await import('@barocss/cad-model/engine/evaluate');
-        const { meshToStl } = await import('@barocss/cad-model/engine/stl');
+        const { bytes, triangles } = buildDocumentStlBytes(target.doc, {
+          ...(typeof args.body === 'string' && args.body.trim() ? { body: args.body } : {}),
+        });
         const { sha256Hex } = await import('@barocss/cad-model/util/digest');
         const {
           DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
           buildExportDeterminismReport,
           validateBinaryStlMesh,
         } = await import('@barocss/cad/io');
-        const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-        const targetBody = typeof args.body === 'string'
-          ? sortedBodies.find(b => b.key === args.body)
-          : sortedBodies[0];
-        if (!targetBody) return toolRefusal({ code: 'NO_BODY', message: `Body "${String(args.body)}" not found.` });
-        const bytes = stlFor(target.doc, targetBody.key) ?? meshToStl(targetBody.mesh, targetBody.key);
         const sha256 = sha256Hex(bytes);
         const policy = meshValidationMode ?? DEFAULT_MESH_EXPORT_VALIDATION_POLICY.stl;
         const meshValidation = validateBinaryStlMesh(bytes, { policy, sha256 });
@@ -1187,7 +1180,6 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             details: { sha256, meshValidation },
           });
         }
-        const triangles = bytes.byteLength >= 84 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) : 0;
         const determinism = buildExportDeterminismReport({
           format: 'stl',
           bytes: bytes.byteLength,

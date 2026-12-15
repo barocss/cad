@@ -297,3 +297,113 @@ test('Detects self-intersections, crossing loops, and multi-depth concentric out
   near(nestedRes.profiles[0].netArea, 100 * 100 - 60 * 60, 'outer frame netArea');
   near(nestedRes.profiles[1].netArea, 20 * 20, 'inner island netArea');
 });
+
+test('#4110 Preserves exact W3C SVG 1.1 F.6.5 rotated elliptical arcs (xAxisRotation = 90°, 30°, 45°) with accurate bounds, area, points, and tangents', () => {
+  const evalCubic = (seg, u) => {
+    const om = 1 - u;
+    const [p0, p1, p2, p3] = seg.controlPoints;
+    return [
+      om * om * om * p0[0] + 3 * om * om * u * p1[0] + 3 * om * u * u * p2[0] + u * u * u * p3[0],
+      om * om * om * p0[1] + 3 * om * om * u * p1[1] + 3 * om * u * u * p2[1] + u * u * u * p3[1],
+    ];
+  };
+  const unit2 = (dx, dy) => {
+    const l = Math.hypot(dx, dy);
+    return [dx / l, dy / l];
+  };
+
+  // Case 1: Vertical ellipse via xAxisRotation=90°, rx=20, ry=10 centered at SVG (50, 50) -> CAD (50, 50)
+  // Exact extents: x in [40, 60] (width 20), y in [30, 70] (height 40), area = pi * 20 * 10
+  const rot90Svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+    <path d="M 50 30 A 20 10 90 0 1 60 50 A 20 10 90 0 1 50 70 A 20 10 90 0 1 40 50 A 20 10 90 0 1 50 30 Z" />
+  </svg>`;
+  const res90 = svgToSketchCurves(rot90Svg);
+  assert.equal(res90.profiles.length, 1);
+  const loop90 = res90.loops[0];
+  assert.equal(loop90.selfIntersecting, false);
+  near(loop90.bounds.min[0], 40, 'rot90 minX', 1e-3);
+  near(loop90.bounds.max[0], 60, 'rot90 maxX', 1e-3);
+  near(loop90.bounds.min[1], 30, 'rot90 minY', 1e-3);
+  near(loop90.bounds.max[1], 70, 'rot90 maxY', 1e-3);
+  near(loop90.area, Math.PI * 20 * 10, 'rot90 ellipse area', 0.05);
+
+  // Verify every cubic segment has exact endpoint continuity, ellipse equation residual < 1e-4, and C1 tangent alignment
+  for (let i = 0; i < loop90.segments.length; i++) {
+    const seg = loop90.segments[i];
+    const next = loop90.segments[(i + 1) % loop90.segments.length];
+    assert.equal(seg.kind, 'nurbs');
+    assert.equal(seg.degree, 3);
+    assert.ok(Math.hypot(seg.end[0] - next.start[0], seg.end[1] - next.start[1]) < 1e-9, 'endpoint continuity');
+    for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+      const [px, py] = evalCubic(seg, u);
+      const dx = (px - 50) / 10;
+      const dy = (py - 50) / 20;
+      const radialErr = Math.abs(Math.hypot(dx, dy) - 1) * 10;
+      assert.ok(radialErr < 1e-4, `rot90 u=${u} radial residual ${radialErr} mm exceeds 1e-4 mm`);
+    }
+    // C1 tangent continuity between consecutive cubic sub-arcs
+    const cp2 = seg.controlPoints[2];
+    const nextCp1 = next.controlPoints[1];
+    const tOut = unit2(seg.end[0] - cp2[0], seg.end[1] - cp2[1]);
+    const tIn = unit2(nextCp1[0] - next.start[0], nextCp1[1] - next.start[1]);
+    const dotT = tOut[0] * tIn[0] + tOut[1] * tIn[1];
+    assert.ok(dotT > 1 - 1e-6, `rot90 C1 tangent discontinuity at seg ${i}: dot=${dotT}`);
+  }
+
+  // Case 2 & 3: Oblique rotated ellipses (xAxisRotation = 30° and 45°, rx = 40, ry = 10)
+  for (const rotDeg of [30, 45]) {
+    const phi = (rotDeg * Math.PI) / 180;
+    const rx = 40, ry = 10, cx = 60, cy = 60;
+    const cosP = Math.cos(phi), sinP = Math.sin(phi);
+    // Start at t = 0 and mid at t = pi (exact antipodal points on rotated ellipse in SVG space)
+    const sx0 = cx + cosP * rx, sy0 = cy + sinP * rx;
+    const sx1 = cx - cosP * rx, sy1 = cy - sinP * rx;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="120mm" viewBox="0 0 120 120">
+      <path d="M ${sx0} ${sy0} A ${rx} ${ry} ${rotDeg} 0 1 ${sx1} ${sy1} A ${rx} ${ry} ${rotDeg} 0 1 ${sx0} ${sy0} Z" />
+    </svg>`;
+    const res = svgToSketchCurves(svg);
+    assert.equal(res.profiles.length, 1, `rot${rotDeg}: expected 1 profile`);
+    const loop = res.loops[0];
+    assert.equal(loop.selfIntersecting, false);
+    // Exact analytical extents of a rotated ellipse
+    const halfW = Math.hypot(rx * cosP, ry * sinP);
+    const halfH = Math.hypot(rx * sinP, ry * cosP);
+    near(loop.bounds.min[0], cx - halfW, `rot${rotDeg} minX`, 0.05);
+    near(loop.bounds.max[0], cx + halfW, `rot${rotDeg} maxX`, 0.05);
+    near(loop.bounds.min[1], (120 - cy) - halfH, `rot${rotDeg} minY`, 0.05);
+    near(loop.bounds.max[1], (120 - cy) + halfH, `rot${rotDeg} maxY`, 0.05);
+    near(loop.area, Math.PI * rx * ry, `rot${rotDeg} area`, 0.5);
+
+    // Every sample point on every cubic segment lies on the exact Y-flipped rotated ellipse (angle -phi in CAD Y-up)
+    const cadCy = 120 - cy;
+    const cadCos = Math.cos(-phi), cadSin = Math.sin(-phi);
+    for (let i = 0; i < loop.segments.length; i++) {
+      const seg = loop.segments[i];
+      const next = loop.segments[(i + 1) % loop.segments.length];
+      assert.equal(seg.kind, 'nurbs');
+      assert.equal(seg.degree, 3);
+      assert.ok(Math.hypot(seg.end[0] - next.start[0], seg.end[1] - next.start[1]) < 1e-6);
+      for (const u of [0, 0.5, 1]) {
+        const [px, py] = evalCubic(seg, u);
+        const dx = px - cx;
+        const dy = py - cadCy;
+        // Inverse-rotate by -(-phi) = +phi to align with ellipse principal axes
+        const lx = dx * cadCos + dy * cadSin;
+        const ly = -dx * cadSin + dy * cadCos;
+        const relErr = Math.abs(Math.hypot(lx / rx, ly / ry) - 1);
+        assert.ok(relErr < 1e-4 && relErr * rx < 2e-3, `rot${rotDeg} seg ${i} u=${u} ellipse residual ${relErr * rx} mm (rel ${relErr})`);
+      }
+      // Tangent at segment endpoints must be orthogonal to the ellipse gradient (lx/rx^2, ly/ry^2)
+      const [px0, py0] = seg.start;
+      const dx0 = px0 - cx, dy0 = py0 - cadCy;
+      const lx0 = dx0 * cadCos + dy0 * cadSin, ly0 = -dx0 * cadSin + dy0 * cadCos;
+      const gxLocal = lx0 / (rx * rx), gyLocal = ly0 / (ry * ry);
+      const gx = gxLocal * cadCos - gyLocal * cadSin;
+      const gy = gxLocal * cadSin + gyLocal * cadCos;
+      const [gnx, gny] = unit2(gx, gy);
+      const cp1 = seg.controlPoints[1];
+      const [tx, ty] = unit2(cp1[0] - seg.start[0], cp1[1] - seg.start[1]);
+      assert.ok(Math.abs(tx * gnx + ty * gny) < 1e-4, `rot${rotDeg} seg ${i} start tangent not orthogonal to ellipse normal`);
+    }
+  }
+});
