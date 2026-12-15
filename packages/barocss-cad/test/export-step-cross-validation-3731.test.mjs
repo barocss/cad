@@ -216,3 +216,51 @@ test('#3731 compareExportGeometryMetrics extends cleanly to STL/GLB and rejects 
     err => err instanceof ExportCrossValidationError && err.diagnosticCode === 'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
   );
 });
+
+test('#3996: compareExportGeometryMetrics fails explicitly on NaN/non-finite metrics and negative-reimported zero-source volume', () => {
+  const box = createBoxBrep(20, 20, 20, 'cv_nan_box');
+  const src = measureBrepsExportMetrics([box]);
+
+  // 1. Reimported NaN across all quantitative metrics must fail with all 4 mismatch codes (never ok: true!)
+  const allNanReport = compareExportGeometryMetrics('step', src, {
+    ...src,
+    volumeMm3: Number.NaN,
+    surfaceAreaMm2: Number.NaN,
+    centroidMm: [Number.NaN, Number.NaN, Number.NaN],
+    bboxMm: { min: [Number.NaN, 0, 0], max: [Number.NaN, 0, 0], diagonal: Number.NaN },
+  });
+  assert.equal(allNanReport.ok, false);
+  assert.equal(allNanReport.status, 'failed');
+  assert.ok(Number.isNaN(allNanReport.diffs.bboxMaxAbsErrMm));
+  const codes = new Set(allNanReport.issues.map(i => i.code));
+  assert.ok(codes.has('EXPORT_CROSS_VALIDATION_VOLUME_MISMATCH'));
+  assert.ok(codes.has('EXPORT_CROSS_VALIDATION_SURFACE_AREA_MISMATCH'));
+  assert.ok(codes.has('EXPORT_CROSS_VALIDATION_CENTROID_MISMATCH'));
+  assert.ok(codes.has('EXPORT_CROSS_VALIDATION_BBOX_MISMATCH'));
+
+  // 2. Non-finite source metrics must also fail explicitly with EXPORT_CROSS_VALIDATION_INVALID_INPUT
+  const badSrcReport = compareExportGeometryMetrics(
+    'step',
+    { ...src, volumeMm3: Number.NaN },
+    src,
+  );
+  assert.equal(badSrcReport.ok, false);
+  assert.equal(badSrcReport.status, 'failed');
+  assert.ok(badSrcReport.issues.some(i => i.code === 'EXPORT_CROSS_VALIDATION_INVALID_INPUT'));
+  assert.ok(badSrcReport.issues.some(i => i.code === 'EXPORT_CROSS_VALIDATION_VOLUME_MISMATCH'));
+
+  // 3. Infinity in bbox diagonal alone must still trigger BBOX_MISMATCH
+  const badDiagReport = compareExportGeometryMetrics('step', src, {
+    ...src,
+    bboxMm: { ...src.bboxMm, diagonal: Number.POSITIVE_INFINITY },
+  });
+  assert.equal(badDiagReport.ok, false);
+  assert.ok(badDiagReport.issues.some(i => i.code === 'EXPORT_CROSS_VALIDATION_BBOX_MISMATCH'));
+
+  // 4. source.volumeMm3 === 0 with negative reimported volume must report non-zero volumeRelErr and fail
+  const zeroSrc = { ...src, volumeMm3: 0 };
+  const negVolReport = compareExportGeometryMetrics('step', zeroSrc, { ...zeroSrc, volumeMm3: -5 });
+  assert.equal(negVolReport.ok, false);
+  assert.ok(negVolReport.diffs.volumeRelErr > 0, `expected positive volumeRelErr, got ${negVolReport.diffs.volumeRelErr}`);
+  assert.ok(negVolReport.issues.some(i => i.code === 'EXPORT_CROSS_VALIDATION_VOLUME_MISMATCH'));
+});

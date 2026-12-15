@@ -124,3 +124,135 @@ test('#3946 cad-model rail-revolve node supports schema, labels, graph deps, par
   const replayedVol = brepMassProperties(replayedSnap.outputs[0].brep, 1).volume;
   assert.ok(Math.abs(replayedVol - 31360) < 1e-2, `replayed volume ${replayedVol} vs 31360`);
 });
+
+test('#3995: rail_revolve rejects non-numeric/non-finite/zero axis vectors and commandScript skips unmapped profile/rail or non-finite dims', () => {
+  const reg = createDefaultCadCommandRegistry();
+  const baseDoc = {
+    version: 1 as const,
+    parameters: {},
+    nodes: [
+      {
+        kind: 'sketch' as const,
+        plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+        profile: 'rectangle' as const,
+        min: [10, 0] as [number, number],
+        max: [18, 20] as [number, number],
+      },
+      {
+        kind: 'sketch' as const,
+        profile: 'rectangle' as const,
+        min: [-14, -14] as [number, number],
+        max: [14, 14] as [number, number],
+      },
+    ],
+  };
+
+  const invalidAxes: unknown[] = [
+    { origin: [null, 0], direction: 'y' },
+    { origin: ['', 0], direction: 'y' },
+    { origin: [false, 0], direction: 'y' },
+    { origin: [Number.NaN, 0], direction: 'y' },
+    { origin: [0, Number.POSITIVE_INFINITY], direction: 'y' },
+    { origin: [0, 0], direction: [0, 0] },
+    { origin: ['', 0, 0], direction: [0, 1, 0] },
+    { origin: [0, 0, 0], direction: [0, 1, null] },
+    { origin: [0, 0, 0], direction: [0, 1, Number.NaN] },
+    { origin: [0, 0, 0], direction: [0, 0, Number.POSITIVE_INFINITY] },
+    { origin: [0, 0, 0], direction: [0, 0, 0] },
+  ];
+
+  for (const axis of invalidAxes) {
+    const res = reg.execute(
+      { doc: baseDoc },
+      'rail_revolve',
+      { profile: 0, rail: 1, axis },
+    );
+    assert.equal(res.ok, false, `expected VALUE refusal for axis=${JSON.stringify(axis)}`);
+    assert.equal(res.refusal?.code, 'VALUE', `expected VALUE refusal code for axis=${JSON.stringify(axis)}`);
+  }
+
+  const badTypeAxisRes = reg.execute(
+    { doc: baseDoc },
+    'rail_revolve',
+    { profile: 0, rail: 1, axis: 'invalid-axis' },
+  );
+  assert.equal(badTypeAxisRes.ok, false);
+  assert.equal(badTypeAxisRes.refusal?.code, 'INVALID_PARAMS');
+
+  // Unmapped / skipped profile or rail sketch must NOT emit a dangling rail_revolve command
+  const skippedProfileExport = exportDocumentToCommandScript({
+    version: 1,
+    parameters: {},
+    nodes: [
+      {
+        kind: 'sketch',
+        plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+        profile: 'rectangle',
+        min: [10, 0],
+        max: [18, 20],
+        suppressed: true,
+      },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [-14, -14],
+        max: [14, 14],
+      },
+      {
+        kind: 'rail-revolve',
+        version: 1,
+        profile: 0,
+        rail: 1,
+        axis: { origin: [0, 0], direction: 'y' },
+      },
+    ],
+  });
+  assert.equal(
+    skippedProfileExport.script.commands.some(c => c.id === 'rail_revolve'),
+    false,
+    'rail-revolve referencing suppressed/unmapped profile must be skipped',
+  );
+  assert.ok(skippedProfileExport.unsupportedNodes.length >= 1);
+  assert.ok(skippedProfileExport.warnings.some(w => w.includes('rail-revolve')));
+
+  // Non-finite resolved axis origin or referenceRadius must also skip safely
+  const nonFiniteDimExport = exportDocumentToCommandScript({
+    version: 1,
+    parameters: { badR: Number.NaN },
+    nodes: [
+      {
+        kind: 'sketch',
+        plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+        profile: 'rectangle',
+        min: [10, 0],
+        max: [18, 20],
+      },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [-14, -14],
+        max: [14, 14],
+      },
+      {
+        kind: 'rail-revolve',
+        version: 1,
+        profile: 0,
+        rail: 1,
+        axis: { origin: [{ parameter: 'badR' }, 0], direction: 'y' },
+      },
+      {
+        kind: 'rail-revolve',
+        version: 1,
+        profile: 0,
+        rail: 1,
+        referenceRadius: { parameter: 'badR' },
+      },
+    ],
+  });
+  assert.equal(
+    nonFiniteDimExport.script.commands.some(c => c.id === 'rail_revolve'),
+    false,
+    'rail-revolve with non-finite axis or referenceRadius must be skipped',
+  );
+  assert.equal(nonFiniteDimExport.unsupportedNodes.length, 2);
+});

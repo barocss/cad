@@ -688,10 +688,11 @@ function buildCameraFrustum(cam: StreamingCameraState): {
   if (Math.hypot(upHint[0], upHint[1], upHint[2]) <= 1e-12) {
     throw new RangeError('StreamingCameraState camera.up must be a non-zero finite vector');
   }
+  const fallbackUp: StreamVec3 = Math.abs(forward[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const rightRaw = cross3(forward, upHint);
   const right = Math.hypot(rightRaw[0], rightRaw[1], rightRaw[2]) > 1e-6
     ? norm3(rightRaw)
-    : norm3(cross3(forward, [0, 1, 0]));
+    : norm3(cross3(forward, fallbackUp));
   const up = norm3(cross3(right, forward));
 
   const fovYDeg = cam.fovYDeg ?? 45;
