@@ -1,7 +1,30 @@
 // R5.3 (D226): the part model's sheet-metal features — base and contour flanges, corner reliefs and edge flanges — moved
 // out of part-model.ts's operation() as they were there. Since D361 the sheet helpers (`sheetFlange` and the rest) live
 // here too and reach part-model.ts's values through a function-level import. The dispatcher calls `sheetOperation` for those kinds.
-import { type BendTable, type BendTableUse, type CornerOverlapMode, type SheetPerforationPattern, isSheetMetalError, type SheetReport, bendAllowance, bendDeduction, bendTableProblem, contourFlangeSection, flangeSection, hemSection, jogSection, lookupBend, outsideSetback } from './sheet-metal.js';
+import {
+  type BendTable,
+  type BendTableUse,
+  type CornerOverlapMode,
+  type PressBrakeUnfoldSpec,
+  type SheetJogMeasure,
+  type SheetJogPosition,
+  type SheetPerforationPattern,
+  type SheetReport,
+  type SheetUnfoldMethod,
+  bendAllowance,
+  bendDeduction,
+  bendTableProblem,
+  classifyBendDin6935,
+  contourFlangeSection,
+  DIN_6935_ROLL_RATIO_THRESHOLD,
+  flangeSection,
+  hemSection,
+  isSheetMetalError,
+  jogSection,
+  lookupBend,
+  outsideSetback,
+  resolvePressBrakeUnfoldRule,
+} from './sheet-metal.js';
 import { applyFlatCutToFoldedSheet, type SheetFlatCutSpec } from './sheet-simultaneous.js';
 import { planCornerOverlap, type CornerOverlapInput, type CornerPrismSpec } from './sheet-corner-overlap.js';
 import { buildSheetPathFlange, normalizeConnectedPath, pathFromPoints, type PathFlangeMeasure, type PathFlangePosition } from './sheet-path-flange.js';
@@ -15,7 +38,13 @@ import { resolveEnclosureFaceFrame } from '@barocss/cad/plugin';
 import { booleanPrismatic, prismaticFromProfile } from '@barocss/cad/plugin';
 import { checkBrep, type Brep } from '@barocss/cad/plugin';
 import { buildSheetDimple, type SheetDimpleShape } from './sheet-dimple.js';
-import { buildSheetConvert } from './sheet-convert.js';
+import { buildSheetConvert, buildSheetRecognize, type SheetRecognizeNewRuleSpec } from './sheet-convert.js';
+import {
+  resolveJogStepHeight,
+  sheetJogOnFace,
+  sheetSegmentedFlange,
+  type ResolvedFlangeSegment,
+} from './sheet-advanced-flange-jog.js';
 import { planSheetGusset, type SheetGussetProfile } from './sheet-gusset.js';
 import { buildSheetHalfShearTools, type SheetHalfShearDirection, type SheetHalfShearShape } from './sheet-half-shear.js';
 import { buildSheetLanceTabTools, type SheetLanceTabDirection } from './sheet-lance-tab.js';
@@ -37,6 +66,80 @@ import { affine, boolean, brepOf, exactVolume, faceVertices } from '@barocss/cad
 
 const noSheet = '[NOT_A_SHEET] the target is not sheet metal. Select a body with a retained sheet report.';
 
+interface ResolvedFeatureSheetRules {
+  readonly rules: { readonly kFactor: number } | { readonly bendTable: BendTable };
+  readonly unfoldMethod?: SheetUnfoldMethod;
+  readonly bendDeduction90?: number;
+  readonly bendAllowance90?: number;
+  readonly din6935RollCorrection?: boolean;
+  readonly din6935RollThreshold?: number;
+}
+
+function resolveFeatureSheetRules(
+  f: Record<string, unknown>,
+  T: number,
+  R: number,
+  fail: Tools['fail'],
+): ResolvedFeatureSheetRules {
+  const K = f.kFactor;
+  const table = f.bendTable as BendTable | undefined;
+  const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
+  const bendDeductionVal = f.bendDeduction as number | undefined;
+  const bendAllowanceVal = f.bendAllowance as number | undefined;
+  const referenceAngleDeg = f.referenceAngleDeg as number | undefined;
+  const din6935RollCorrection = f.din6935RollCorrection === true ? true : undefined;
+  const din6935RollThreshold = f.rollRatioThreshold as number | undefined;
+  if (din6935RollThreshold !== undefined && (typeof din6935RollThreshold !== 'number' || !Number.isFinite(din6935RollThreshold) || !(din6935RollThreshold > 0))) {
+    fail('PARAMETER', `rollRatioThreshold must be a finite positive number (got ${String(din6935RollThreshold)})`);
+  }
+
+  const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
+  if (table !== undefined) {
+    if (K !== undefined || hasPressBrake) {
+      fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
+    }
+    const problem = bendTableProblem(table);
+    if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
+    return {
+      rules: { bendTable: table },
+      ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+    };
+  }
+
+  if (hasPressBrake) {
+    const spec: PressBrakeUnfoldSpec = {
+      ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
+      ...(typeof K === 'number' ? { kFactor: K } : {}),
+      ...(bendDeductionVal !== undefined ? { bendDeduction: bendDeductionVal } : {}),
+      ...(bendAllowanceVal !== undefined ? { bendAllowance: bendAllowanceVal } : {}),
+      ...(referenceAngleDeg !== undefined ? { referenceAngleDeg } : {}),
+    };
+    let resolved: ReturnType<typeof resolvePressBrakeUnfoldRule>;
+    try {
+      resolved = resolvePressBrakeUnfoldRule(spec, T, R);
+    } catch (cause) {
+      if (isSheetMetalError(cause)) fail(cause.code, cause.message);
+      throw cause;
+    }
+    return {
+      rules: { kFactor: resolved.kFactor },
+      unfoldMethod: resolved.unfoldMethod,
+      ...(resolved.unfoldMethod === 'deduction' ? { bendDeduction90: resolved.bendDeductionRef } : {}),
+      ...(resolved.unfoldMethod === 'allowance' ? { bendAllowance90: resolved.bendAllowanceRef } : {}),
+      ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+    };
+  }
+
+  if (K === undefined) fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
+  if (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1) {
+    fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
+  }
+  return {
+    rules: { kFactor: K },
+    ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+  };
+}
+
 /** A sheet-metal feature's evaluation (part-model.ts's operation() for these kinds). */
 export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PartHelpers): () => Result {
   const { dim, xy, xyz, solids, ref, fail, at } = t;
@@ -44,12 +147,10 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
   const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
   switch (f.kind) {
     case 'sheet-base': case 'sheet-contour': {
-      const T = dim(f.thickness as CadPartDim, 'thickness', true), R = dim(f.bendRadius as CadPartDim, 'bendRadius', true), K = f.kFactor, table = f.bendTable as BendTable | undefined;
-      if ((K === undefined) === (table === undefined)) fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
-      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
-      const problem = table === undefined ? null : bendTableProblem(table);
-      if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
-      const rules = K !== undefined ? { kFactor: K as number } : { bendTable: table! };
+      const T = dim(f.thickness as CadPartDim, 'thickness', true), R = dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const resolvedRules = resolveFeatureSheetRules(f, T, R, fail);
+      const { rules, unfoldMethod, bendDeduction90, bendAllowance90, din6935RollCorrection, din6935RollThreshold } = resolvedRules;
+      const rollThreshold = din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
       if (f.kind === 'sheet-base') {
         const sketch = ref(f.sketch, 'sketch').result;
         if (sketch.kind !== 'sketch') fail('REFERENCE', `${f.sketch} is not a sketch`);
@@ -57,7 +158,17 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (open || openCurves?.length) fail('INPUT', 'sheet-base requires a closed sketch loop');
         if (regions?.length) fail('CAPABILITY', 'a sheet\'s base takes one outer loop (holes allowed) yet');
         if (f.reverse !== undefined && typeof f.reverse !== 'boolean') fail('INPUT', 'reverse must be true or false');
-        const report: SheetReport = { thickness: T, bendRadius: R, ...rules, fixedFace: `${at}.top`, bends: [] };
+        const report: SheetReport = {
+          thickness: T,
+          bendRadius: R,
+          ...rules,
+          ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
+          ...(bendDeduction90 !== undefined ? { bendDeduction90 } : {}),
+          ...(bendAllowance90 !== undefined ? { bendAllowance90 } : {}),
+          ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+          fixedFace: `${at}.top`,
+          bends: [],
+        };
         return () => withSheet(placed(frame, () => one({ kind: 'upright', solid: prismaticFromProfile({ outer, ...(holes ? { holes } : {}), ...(tags ? { sideTags: tags } : {}), height: T, from: f.reverse ? -T : 0, tag: at }) }))(), report);
       }
       const list = f.path as unknown;
@@ -68,11 +179,38 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       let section: ReturnType<typeof contourFlangeSection>;
       try { section = contourFlangeSection(path, f.side as 'left' | 'right', T, R, at); }
       catch (cause) { if (isSheetMetalError(cause)) fail(cause.code, cause.message); throw cause; }
-      const report: SheetReport = { thickness: T, bendRadius: R, ...rules, fixedFace: `${at}.leg0.a`, bends: section!.bends.map(b => {
-        const angle = Math.abs(b.angle), k = bendK(rules, T, R, angle, `bend${b.vertex}`, fail);
-        return { name: `${at}.bend${b.vertex}`, inner: b.inner, outer: b.outer, radius: R, angle: angle * 180 / Math.PI, axis: { origin: framed(frame, [b.center[0], b.center[1], 0]), direction: frame ? [frame.m[2], frame.m[5], frame.m[8]] as Point : [0, 0, 1] as Point },
-          allowance: bendAllowance(angle, R, T, k.kFactor), setback: outsideSetback(angle, R, T), deduction: bendDeduction(angle, R, T, k.kFactor), kFactor: k.kFactor, ...(k.use ? { table: k.use } : {}) };
-      }) };
+      const report: SheetReport = {
+        thickness: T,
+        bendRadius: R,
+        ...rules,
+        ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
+        ...(bendDeduction90 !== undefined ? { bendDeduction90 } : {}),
+        ...(bendAllowance90 !== undefined ? { bendAllowance90 } : {}),
+        ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+        fixedFace: `${at}.leg0.a`,
+        bends: section!.bends.map(b => {
+          const angle = Math.abs(b.angle);
+          const classification = classifyBendDin6935(R, T, rollThreshold);
+          const k = din6935RollCorrection && classification === 'roll' ? { kFactor: 0.5 } : bendK(rules, T, R, angle, `bend${b.vertex}`, fail);
+          const angleDeg = angle * 180 / Math.PI;
+          return {
+            name: `${at}.bend${b.vertex}`,
+            inner: b.inner,
+            outer: b.outer,
+            radius: R,
+            angle: angleDeg,
+            angleDeg,
+            includedAngleDeg: 180 - angleDeg,
+            classification,
+            axis: { origin: framed(frame, [b.center[0], b.center[1], 0]), direction: frame ? [frame.m[2], frame.m[5], frame.m[8]] as Point : [0, 0, 1] as Point },
+            allowance: bendAllowance(angle, R, T, k.kFactor),
+            setback: outsideSetback(angle, R, T),
+            deduction: bendDeduction(angle, R, T, k.kFactor),
+            kFactor: k.kFactor,
+            ...(k.use ? { table: k.use } : {}),
+          };
+        }),
+      };
       return () => withSheet(placed(frame, () => one({ kind: 'upright', solid: prismaticFromProfile({ outer: section!.segments, height: width, from: 0, tag: at, names: { outer: section!.names, bottom: `${at}.front`, top: `${at}.back` } }) }))(), report);
     }
     case 'sheet-convert': {
@@ -83,22 +221,133 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const T = f.thickness === undefined ? undefined : dim(f.thickness as CadPartDim, 'thickness', true);
       const R = dim(f.bendRadius as CadPartDim, 'bendRadius', true);
       const K = f.kFactor, table = f.bendTable as BendTable | undefined;
-      if ((K === undefined) === (table === undefined)) fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
-      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
+      const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
+      const bendDeductionVal = f.bendDeduction as number | undefined;
+      const bendAllowanceVal = f.bendAllowance as number | undefined;
+      const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
+      const din6935RollCorrection = f.din6935RollCorrection === true ? true : undefined;
+      const rollRatioThreshold = f.rollRatioThreshold as number | undefined;
+      if (rollRatioThreshold !== undefined && (typeof rollRatioThreshold !== 'number' || !Number.isFinite(rollRatioThreshold) || !(rollRatioThreshold > 0))) {
+        fail('PARAMETER', `rollRatioThreshold must be a finite positive number (got ${String(rollRatioThreshold)})`);
+      }
+      if (!hasPressBrake && (K === undefined) === (table === undefined)) fail('PARAMETER', 'give the sheet a kFactor, a bendTable, or an unfoldMethod (deduction/allowance)');
+      if (K !== undefined && !hasPressBrake && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
       const problem = table === undefined ? null : bendTableProblem(table);
       if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
-      const rules = K !== undefined ? { kFactor: K as number } : { bendTable: table! };
       return () => {
+        const targetBrep = brepOf(p, `${at}_src`);
+        if (hasPressBrake) {
+          const probeT = T ?? buildSheetConvert({ targetBrep, existingSheet: p.sheet, faceName: f.face as string, bendRadius: R, rules: { kFactor: 0.5 }, fail }).detectedThickness;
+          const resolved = resolveFeatureSheetRules(f, probeT, R, fail);
+          const converted = buildSheetConvert({
+            targetBrep,
+            existingSheet: p.sheet,
+            faceName: f.face as string,
+            thickness: T,
+            bendRadius: R,
+            rules: resolved.rules,
+            unfoldMethod: resolved.unfoldMethod,
+            bendDeduction90: resolved.bendDeduction90,
+            bendAllowance90: resolved.bendAllowance90,
+            din6935RollCorrection,
+            rollRatioThreshold,
+            fail,
+          });
+          return { kind: 'solid', parts: [{ solid: p.solid, sheet: converted.sheet }] };
+        }
+        const rules = K !== undefined ? { kFactor: K as number } : { bendTable: table! };
         const converted = buildSheetConvert({
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep,
           existingSheet: p.sheet,
           faceName: f.face as string,
           thickness: T,
           bendRadius: R,
           rules,
+          din6935RollCorrection,
+          rollRatioThreshold,
           fail,
         });
         return { kind: 'solid', parts: [{ solid: p.solid, sheet: converted.sheet }] };
+      };
+    }
+    case 'sheet-recognize': {
+      const parts = solids(f.target, 'target');
+      if (parts.length !== 1) fail('SELECTION', 'sheet-recognize takes one solid body');
+      const p = parts[0];
+      if (f.face !== undefined && (typeof f.face !== 'string' || !f.face)) fail('INPUT', 'face must name a planar skin face');
+      const T = f.thickness === undefined ? undefined : dim(f.thickness as CadPartDim, 'thickness', true);
+      const R = f.bendRadius === undefined ? undefined : dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const K = f.kFactor as number | undefined;
+      const table = f.bendTable as BendTable | undefined;
+      if (table !== undefined) {
+        const problem = bendTableProblem(table);
+        if (problem) fail('PARAMETER', `[BEND_TABLE] ${problem}`);
+      }
+      if (K !== undefined && (typeof K !== 'number' || !Number.isFinite(K) || K < 0 || K > 1)) {
+        fail('PARAMETER', 'kFactor must be a number from 0 to 1 (the neutral layer lies within the sheet)');
+      }
+      const rawNewRule = f.newRule;
+      let newRule: boolean | SheetRecognizeNewRuleSpec | undefined;
+      if (rawNewRule !== undefined) {
+        if (typeof rawNewRule === 'boolean') {
+          newRule = rawNewRule;
+        } else if (isRecord(rawNewRule)) {
+          for (const key of ['kFactor', 'bendDeduction', 'bendAllowance', 'referenceAngleDeg', 'rollRatioThreshold'] as const) {
+            if (rawNewRule[key] !== undefined && (typeof rawNewRule[key] !== 'number' || !Number.isFinite(rawNewRule[key] as number))) {
+              return fail('PARAMETER', `newRule.${key} must be a finite number (got ${String(rawNewRule[key])})`);
+            }
+          }
+          if (rawNewRule.unfoldMethod !== undefined && rawNewRule.unfoldMethod !== 'k_factor' && rawNewRule.unfoldMethod !== 'deduction' && rawNewRule.unfoldMethod !== 'allowance') {
+            return fail('PARAMETER', `newRule.unfoldMethod must be "k_factor", "deduction", or "allowance" (got ${String(rawNewRule.unfoldMethod)})`);
+          }
+          newRule = {
+            ...(rawNewRule.bendRadius !== undefined ? { bendRadius: dim(rawNewRule.bendRadius as CadPartDim, 'newRule.bendRadius', true) } : {}),
+            ...(typeof rawNewRule.kFactor === 'number' ? { kFactor: rawNewRule.kFactor } : {}),
+            ...(rawNewRule.unfoldMethod !== undefined ? { unfoldMethod: rawNewRule.unfoldMethod as SheetUnfoldMethod } : {}),
+            ...(typeof rawNewRule.bendDeduction === 'number' ? { bendDeduction: rawNewRule.bendDeduction } : {}),
+            ...(typeof rawNewRule.bendAllowance === 'number' ? { bendAllowance: rawNewRule.bendAllowance } : {}),
+            ...(typeof rawNewRule.referenceAngleDeg === 'number' ? { referenceAngleDeg: rawNewRule.referenceAngleDeg } : {}),
+            ...(typeof rawNewRule.rollRatioThreshold === 'number' ? { rollRatioThreshold: rawNewRule.rollRatioThreshold } : {}),
+          };
+        } else {
+          fail('INPUT', 'newRule must be a boolean or rule options object');
+        }
+      }
+      const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
+      const bendDeductionVal = f.bendDeduction as number | undefined;
+      const bendAllowanceVal = f.bendAllowance as number | undefined;
+      const referenceAngleDeg = f.referenceAngleDeg as number | undefined;
+      const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
+      const din6935RollCorrection = f.din6935RollCorrection === undefined ? true : Boolean(f.din6935RollCorrection);
+      const rollRatioThreshold = f.rollRatioThreshold as number | undefined;
+      if (rollRatioThreshold !== undefined && (typeof rollRatioThreshold !== 'number' || !Number.isFinite(rollRatioThreshold) || !(rollRatioThreshold > 0))) {
+        fail('PARAMETER', `rollRatioThreshold must be a finite positive number (got ${String(rollRatioThreshold)})`);
+      }
+      return () => {
+        const recognized = buildSheetRecognize({
+          targetBrep: brepOf(p, `${at}_src`),
+          existingSheet: p.sheet,
+          ...(typeof f.face === 'string' ? { faceName: f.face } : {}),
+          ...(T !== undefined ? { thickness: T } : {}),
+          ...(R !== undefined ? { bendRadius: R } : {}),
+          ...(table !== undefined ? { rules: { bendTable: table } } : (!hasPressBrake && K !== undefined ? { rules: { kFactor: K } } : {})),
+          ...(hasPressBrake
+            ? {
+                pressBrake: {
+                  ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
+                  ...(K !== undefined ? { kFactor: K } : {}),
+                  ...(bendDeductionVal !== undefined ? { bendDeduction: bendDeductionVal } : {}),
+                  ...(bendAllowanceVal !== undefined ? { bendAllowance: bendAllowanceVal } : {}),
+                  ...(referenceAngleDeg !== undefined ? { referenceAngleDeg } : {}),
+                },
+              }
+            : {}),
+          ...(newRule !== undefined ? { newRule } : {}),
+          din6935RollCorrection,
+          ...(rollRatioThreshold !== undefined ? { rollRatioThreshold } : {}),
+          fail,
+        });
+        return { kind: 'solid', parts: [{ solid: p.solid, sheet: recognized.sheet }] };
       };
     }
     case 'sheet-lofted-flange': {
@@ -222,23 +471,114 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (parts.length !== 1) fail('SELECTION', 'a flange takes one sheet body');
       const p = parts[0], sheet = p.sheet;
       if (!sheet) return fail('CAPABILITY', noSheet);
-      const T = sheet.thickness, R = f.bendRadius === undefined ? sheet.bendRadius : dim(f.bendRadius as CadPartDim, 'bendRadius', true), L = dim(f.length as CadPartDim, 'length', true);
-      const deg = f.angle === undefined ? 90 : f.angle;
-      if (typeof deg !== 'number' || !Number.isFinite(deg)) fail('INPUT', 'angle must be a number');
-      if (!((deg as number) > 1e-6 && (deg as number) < 180 - 1e-6)) fail('PARAMETER', `[BEND_ANGLE] a flange bends between 0 and 180° (not ${deg}°: 180° is a hem, not supported yet)`);
-      const measure = f.measure ?? 'outer', position = f.position ?? 'material-inside';
-      if (measure !== 'outer' && measure !== 'inner' && measure !== 'tangent') fail('INPUT', 'measure must be outer, inner or tangent');
-      if (position !== 'material-inside' && position !== 'material-outside' && position !== 'bend-outside') fail('INPUT', 'position must be material-inside, material-outside or bend-outside');
-      const offs = f.offsets === undefined ? [0, 0] : f.offsets as unknown;
-      if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
-      const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
-      // (The relief has no defaults in the kernel (D119): its kind, and for a cut its width and depth, are given — or it
-      // is refused where an end lies inside the edge. Absent: undefined; 'none': null.)
+      const T = sheet.thickness;
+      const defaultR = f.bendRadius === undefined ? sheet.bendRadius : dim(f.bendRadius as CadPartDim, 'bendRadius', true);
+      const defaultMeasure = f.measure ?? 'outer';
+      const defaultPosition = f.position ?? 'material-inside';
+      if (defaultMeasure !== 'outer' && defaultMeasure !== 'inner' && defaultMeasure !== 'tangent') fail('INPUT', 'measure must be outer, inner or tangent');
+      if (defaultPosition !== 'material-inside' && defaultPosition !== 'material-outside' && defaultPosition !== 'bend-outside') fail('INPUT', 'position must be material-inside, material-outside or bend-outside');
       const rl = f.relief as Record<string, unknown> | undefined;
       if (rl !== undefined && !isRecord(rl)) fail('INPUT', 'relief must be { kind, width, depth }');
       if (rl !== undefined && rl.kind !== 'rectangular' && rl.kind !== 'obround' && rl.kind !== 'none') fail('INPUT', 'relief.kind must be rectangular, obround or none');
-      for (const k of ['width', 'depth'] as const) if (rl !== undefined && rl.kind !== 'none' && rl[k] === undefined) fail('PARAMETER', `[RELIEF_REQUIRED] a ${String(rl.kind)} relief needs its ${k} (mm): the kernel takes no default`);
+      for (const rk of ['width', 'depth'] as const) if (rl !== undefined && rl.kind !== 'none' && rl[rk] === undefined) fail('PARAMETER', `[RELIEF_REQUIRED] a ${String(rl.kind)} relief needs its ${rk} (mm): the kernel takes no default`);
       const relief = rl === undefined ? undefined : rl.kind === 'none' ? null : { kind: rl.kind as 'rectangular' | 'obround', width: dim(rl.width as CadPartDim, 'relief width', true), depth: dim(rl.depth as CadPartDim, 'relief depth', true) };
+      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
+      if (f.flip !== undefined && typeof f.flip !== 'boolean') fail('INPUT', 'flip must be true or false');
+      const defaultFlip = f.flip === true;
+      const defaultDeg = f.angle === undefined ? 90 : f.angle;
+      if (typeof defaultDeg !== 'number' || !Number.isFinite(defaultDeg)) fail('INPUT', 'angle must be a number');
+
+      // Multi-segment edge flange (`segments: [{ from, to, height|length, angle?, flip?, ... }]`, #3868)
+      if (f.segments !== undefined) {
+        const rawSegs = f.segments as unknown;
+        if (!Array.isArray(rawSegs) || rawSegs.length === 0 || rawSegs.length > 32) {
+          return fail('INPUT', '[INVALID_SEGMENTS] segments must be a non-empty array of 1 to 32 flange intervals');
+        }
+        const defaultLenRaw = f.length ?? f.height;
+        const resolvedSegs: ResolvedFlangeSegment[] = [];
+        for (let i = 0; i < rawSegs.length; i++) {
+          const s = rawSegs[i];
+          if (!isRecord(s)) return fail('INPUT', `[INVALID_SEGMENTS] segments[${i}] must be an object`);
+          if (typeof s.from !== 'number' || typeof s.to !== 'number' || !Number.isFinite(s.from) || !Number.isFinite(s.to) || s.from < 0 || s.to > 1 || !(s.to - s.from > 1e-6)) {
+            return fail('PARAMETER', `[INVALID_SEGMENTS] segments[${i}] must satisfy 0 <= from < to <= 1 (got [${String(s.from)}, ${String(s.to)}])`);
+          }
+          const from = s.from;
+          const to = s.to;
+          const segLenRaw = s.height ?? s.length ?? defaultLenRaw;
+          if (segLenRaw === undefined) {
+            return fail('PARAMETER', `[INVALID_SEGMENTS] segments[${i}] requires a positive height or length`);
+          }
+          const segL = dim(segLenRaw as CadPartDim, `segments[${i}].height`, true);
+          if (s.angle !== undefined && (typeof s.angle !== 'number' || !Number.isFinite(s.angle))) {
+            return fail('PARAMETER', `[BEND_ANGLE] segments[${i}] angle must be a finite number (got ${String(s.angle)})`);
+          }
+          const segDeg = s.angle === undefined ? (defaultDeg as number) : s.angle;
+          if (!Number.isFinite(segDeg) || !(segDeg > 1e-6 && segDeg < 180 - 1e-6)) {
+            fail('PARAMETER', `[BEND_ANGLE] segments[${i}] angle must lie in (0, 180)° (got ${String(s.angle)})`);
+          }
+          if (s.flip !== undefined && typeof s.flip !== 'boolean') {
+            return fail('INPUT', `segments[${i}].flip must be true or false`);
+          }
+          const segFlip: boolean = s.flip === undefined ? defaultFlip : s.flip;
+          const segR = s.bendRadius === undefined ? defaultR : dim(s.bendRadius as CadPartDim, `segments[${i}].bendRadius`, true);
+          const segMeasure = (s.measure ?? defaultMeasure) as 'outer' | 'inner' | 'tangent';
+          const segPosition = (s.position ?? defaultPosition) as 'material-inside' | 'material-outside' | 'bend-outside';
+          if (segMeasure !== 'outer' && segMeasure !== 'inner' && segMeasure !== 'tangent') fail('INPUT', `segments[${i}].measure must be outer, inner or tangent`);
+          if (segPosition !== 'material-inside' && segPosition !== 'material-outside' && segPosition !== 'bend-outside') fail('INPUT', `segments[${i}].position must be material-inside, material-outside or bend-outside`);
+          const segTh = (segDeg * Math.PI) / 180;
+          const segOssb = outsideSetback(segTh, segR, T);
+          const segIssb = segR * Math.tan(segTh / 2);
+          const segStraight = segMeasure === 'outer' ? segL - segOssb : segMeasure === 'inner' ? segL - segIssb : segL;
+          if (!(segStraight > 1e-6)) {
+            fail('PARAMETER', `[BEND_DOES_NOT_FIT] segments[${i}] height ${segL} mm (${segMeasure}) is within its bend setback ${+(segMeasure === 'inner' ? segIssb : segOssb).toFixed(6)} mm`);
+          }
+          const segTrim = segPosition === 'material-inside' ? segOssb : segPosition === 'material-outside' ? segIssb : 0;
+          const segK = bendK(sheet, T, segR, segTh, `segment ${i}`, fail);
+          resolvedSegs.push({
+            index: i,
+            from,
+            to,
+            R: segR,
+            th: segTh,
+            deg: segDeg,
+            trim: segTrim,
+            straight: segStraight,
+            flip: segFlip,
+            K: segK,
+          });
+        }
+        const ordered = [...resolvedSegs].sort((a, b) => a.from - b.from);
+        for (let i = 1; i < ordered.length; i++) {
+          if (ordered[i].from < ordered[i - 1].to - 1e-9) {
+            fail('PARAMETER', `[INVALID_SEGMENTS] segments ${ordered[i - 1].index} [${ordered[i - 1].from}, ${ordered[i - 1].to}] and ${ordered[i].index} [${ordered[i].from}, ${ordered[i].to}] overlap`);
+          }
+        }
+        const junctionSlitWidth = f.junctionSlitWidth === undefined ? undefined : dim(f.junctionSlitWidth as CadPartDim, 'junctionSlitWidth', true);
+        const junctionSlitDepth = f.junctionSlitDepth === undefined ? undefined : dim(f.junctionSlitDepth as CadPartDim, 'junctionSlitDepth', true);
+        return () => sheetSegmentedFlange({
+          part: p,
+          sheet,
+          at,
+          edge: f.edge as string,
+          T,
+          segments: resolvedSegs,
+          relief,
+          ...(junctionSlitWidth !== undefined ? { junctionSlitWidth } : {}),
+          ...(junctionSlitDepth !== undefined ? { junctionSlitDepth } : {}),
+          edgeNamed,
+          hasEdgeBelow,
+          fail,
+        });
+      }
+
+      const R = defaultR;
+      const L = dim((f.length ?? f.height) as CadPartDim, 'length', true);
+      const deg = defaultDeg;
+      if (!((deg as number) > 1e-6 && (deg as number) < 180 - 1e-6)) fail('PARAMETER', `[BEND_ANGLE] a flange bends between 0 and 180° (not ${deg}°: 180° is a hem, not supported yet)`);
+      const measure = defaultMeasure, position = defaultPosition;
+      const offs = f.offsets === undefined ? [0, 0] : f.offsets as unknown;
+      if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
+      const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
       const cornerOverlap = f.cornerOverlap as CornerOverlapMode | undefined;
       if (cornerOverlap !== undefined && cornerOverlap !== 'butt' && cornerOverlap !== 'partial' && cornerOverlap !== 'full') {
         fail('INPUT', 'cornerOverlap must be butt, partial, or full');
@@ -255,7 +595,6 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (overlapRatio !== undefined && (!Number.isFinite(overlapRatio) || overlapRatio <= 0 || overlapRatio >= 1)) {
         fail('PARAMETER', 'overlapRatio must lie strictly between 0 and 1 (use butt for 0 or full for 1)');
       }
-      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
       const th = (deg as number) * Math.PI / 180, ossb = outsideSetback(th, R, T), issb = R * Math.tan(th / 2);
       const straight = measure === 'outer' ? L - ossb : measure === 'inner' ? L - issb : L;
       if (!(straight > 1e-6)) fail('PARAMETER', `[BEND_DOES_NOT_FIT] a flange ${L} mm long (${measure}) is within its bend's setback of ${+(measure === 'inner' ? issb : ossb).toFixed(6)} mm`);
@@ -263,8 +602,7 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const overlap: CornerOverlapInput | undefined = (cornerOverlap !== undefined || cornerGap !== undefined || overlapRatio !== undefined)
         ? { ...(cornerOverlap !== undefined ? { mode: cornerOverlap } : {}), ...(cornerGap !== undefined ? { cornerGap } : {}), ...(overlapRatio !== undefined ? { overlapRatio } : {}) }
         : undefined;
-      if (f.flip !== undefined && typeof f.flip !== 'boolean') fail('INPUT', 'flip must be true or false');
-      const flip = f.flip === true;
+      const flip = defaultFlip;
       return () => sheetFlange({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, trim, straight, off, relief, overlap, flip, fail });
     }
     case 'sheet-hem': {
@@ -319,25 +657,116 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       if (parts.length !== 1) fail('SELECTION', 'a jog takes one sheet body');
       const p = parts[0], sheet = p.sheet;
       if (!sheet) return fail('CAPABILITY', noSheet);
-      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet');
       const T = sheet.thickness;
       const R = f.bendRadius === undefined ? sheet.bendRadius : dim(f.bendRadius as CadPartDim, 'bendRadius', true);
-      const deg = f.angle === undefined ? 90 : Number(f.angle);
-      if (!Number.isFinite(deg) || deg < 15 || deg > 90) fail('PARAMETER', `[BEND_ANGLE] a jog bends between 15° and 90° (got ${deg}°)`);
+      if (f.angle !== undefined && (typeof f.angle !== 'number' || !Number.isFinite(f.angle))) {
+        return fail('PARAMETER', `[BEND_ANGLE] a jog angle must be a finite number (got ${String(f.angle)})`);
+      }
+      const deg = f.angle === undefined ? 90 : f.angle;
+      if (!Number.isFinite(deg) || deg < 15 || deg > 90) return fail('PARAMETER', `[BEND_ANGLE] a jog bends between 15° and 90° (got ${deg}°)`);
       const th = deg * Math.PI / 180;
       const offset = f.offset === undefined ? 10 : dim(f.offset as CadPartDim, 'offset', true);
+      if (f.flip !== undefined && typeof f.flip !== 'boolean') fail('INPUT', 'flip must be true or false');
+      const flip = f.flip === true;
+      const k = bendK(sheet, T, R, th, 'the jog', fail);
+
+      // Interior sketch-line / face jog mode (`face` + `sketch` or `line`, #3868)
+      const isLineMode = f.face !== undefined || f.sketch !== undefined || f.line !== undefined;
+      if (isLineMode) {
+        const faceName = typeof f.face === 'string' && f.face ? f.face : sheet.fixedFace;
+        const measure = (f.measure ?? 'outside') as SheetJogMeasure;
+        if (measure !== 'outside' && measure !== 'inside' && measure !== 'faces') {
+          fail('INPUT', 'measure must be outside, inside, or faces');
+        }
+        const position = (f.position ?? 'start') as SheetJogPosition;
+        if (position !== 'start' && position !== 'middle' && position !== 'end') {
+          fail('INPUT', 'position must be start, middle, or end');
+        }
+        let line3: [Point, Point];
+        if (f.sketch !== undefined) {
+          const sk = ref(f.sketch, 'sketch').result;
+          if (sk.kind !== 'sketch') return fail('REFERENCE', `${f.sketch} is not a sketch`);
+          const skRes = sk as Extract<Result, { kind: 'sketch' }>;
+          if (skRes.openChain && skRes.openChain.length === 1 && skRes.openChain[0].kind === 'line' && skRes.openChain[0].end) {
+            const seg = skRes.openChain[0];
+            line3 = [
+              framed(skRes.frame, [seg.start[0], seg.start[1], 0]),
+              framed(skRes.frame, [seg.end![0], seg.end![1], 0]),
+            ];
+          } else {
+            const worldCurves = sketchToWorldCurves(`${at}_line`, skRes);
+            if (worldCurves.length === 1 && worldCurves[0].degree === 1 && worldCurves[0].controlPoints.length >= 2) {
+              const cps = worldCurves[0].controlPoints;
+              line3 = [cps[0], cps[cps.length - 1]];
+            } else if (skRes.outer.length === 2 && skRes.outer[0].kind === 'line' && skRes.outer[1].kind === 'line') {
+              line3 = [
+                framed(skRes.frame, [skRes.outer[0].start[0], skRes.outer[0].start[1], 0]),
+                framed(skRes.frame, [skRes.outer[1].start[0], skRes.outer[1].start[1], 0]),
+              ];
+            } else {
+              return fail('INPUT', 'sheet-jog sketch must contain a single straight line');
+            }
+          }
+        } else if (Array.isArray(f.line) && f.line.length === 2) {
+          const toPoint3 = (raw: unknown, label: string): Point => {
+            if (!Array.isArray(raw) || (raw.length !== 2 && raw.length !== 3)) {
+              return fail('INPUT', `${label} must be a [x, y] or [x, y, z] point`);
+            }
+            if (raw.length === 3) return xyz(raw as [CadPartDim, CadPartDim, CadPartDim], label);
+            const pt2 = xy(raw as unknown as CadPartPoint2, label);
+            return [pt2[0], pt2[1], 0];
+          };
+          line3 = [toPoint3(f.line[0], 'line[0]'), toPoint3(f.line[1], 'line[1]')];
+        } else {
+          return fail('INPUT', 'sheet-jog in face mode requires sketch or line: [p0, p1]');
+        }
+
+        const rawStay = f.stays ?? f.fixed ?? 'left';
+        let fixedSide: 'left' | 'right' | Point;
+        if (rawStay === 'left' || rawStay === 'right') {
+          fixedSide = rawStay;
+        } else if (Array.isArray(rawStay) && (rawStay.length === 2 || rawStay.length === 3)) {
+          if (rawStay.length === 3) fixedSide = xyz(rawStay as [CadPartDim, CadPartDim, CadPartDim], 'stays');
+          else {
+            const p2 = xy(rawStay as CadPartPoint2, 'stays');
+            fixedSide = [p2[0], p2[1], 0];
+          }
+        } else {
+          fail('INPUT', 'stays/fixed must be "left", "right", or a [x, y] / [x, y, z] point');
+        }
+        return () => sheetJogOnFace({
+          part: p,
+          sheet,
+          at,
+          faceName,
+          line: line3,
+          T,
+          K: k,
+          R,
+          th,
+          offset,
+          measure,
+          position,
+          fixedSide,
+          flip,
+          fail,
+        });
+      }
+
+      if (typeof f.edge !== 'string') fail('INPUT', 'edge must name an edge of the sheet (or provide face + sketch/line)');
+      const measure = (f.measure ?? 'faces') as SheetJogMeasure;
+      if (measure !== 'outside' && measure !== 'inside' && measure !== 'faces') {
+        fail('INPUT', 'measure must be outside, inside, or faces');
+      }
       const length = f.length === undefined ? 15 : dim(f.length as CadPartDim, 'length', true);
-      const minOffset = (2 * R + T) * (1 - Math.cos(th));
-      if (!(offset > minOffset + 0.05)) {
-        fail('PARAMETER', `[BEND_DOES_NOT_FIT] jog offset ${offset} mm is too small for T=${T} mm, R=${R} mm at ${deg}° (minimum > ${+(minOffset + 0.05).toFixed(2)} mm)`);
+      const { stepHeight, minStepHeight, minFeasibleOffset } = resolveJogStepHeight(offset, T, R, th, measure);
+      if (!(stepHeight > minStepHeight + 0.05)) {
+        fail('PARAMETER', `[BEND_DOES_NOT_FIT] jog offset ${offset} mm (measure=${measure}) is too small for T=${T} mm, R=${R} mm at ${deg}° (minimum feasible offset: ${+minFeasibleOffset.toFixed(2)} mm)`);
       }
       const offs = f.offsets === undefined ? [0, 0] : f.offsets as unknown;
       if (!Array.isArray(offs) || offs.length !== 2) fail('INPUT', 'offsets must be [from the start, from the end]');
       const off = (offs as CadPartDim[]).map((v, i) => { const x = dim(v, `offsets[${i}]`); if (x < 0) fail('PARAMETER', 'offsets must not be negative'); return x; }) as [number, number];
-      if (f.flip !== undefined && typeof f.flip !== 'boolean') fail('INPUT', 'flip must be true or false');
-      const flip = f.flip === true;
-      const k = bendK(sheet, T, R, th, 'the jog', fail);
-      return () => sheetJog({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, offset, length, off, flip, fail });
+      return () => sheetJog({ part: p, sheet, at, edge: f.edge as string, T, K: k, R, th, offset: stepHeight, length, off, flip, fail });
     }
     case 'sheet-bend': {
       const parts = solids(f.target, 'target');
@@ -1102,7 +1531,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
 }
 // Sheet-metal helpers moved from part-model.ts (3b, D361).
 /** A bend's K: the sheet's, or its table's for T, R and the angle (R12.4, D120); a bend outside the table refused by name. */
-export function bendK(rules: { readonly kFactor?: number; readonly bendTable?: BendTable }, T: number, R: number, angle: number, what: string, fail: Tools['fail']): { kFactor: number; use?: BendTableUse } {
+export function bendK(
+  rules: {
+    readonly kFactor?: number;
+    readonly bendTable?: BendTable;
+    readonly din6935RollCorrection?: boolean;
+    readonly din6935RollThreshold?: number;
+  },
+  T: number,
+  R: number,
+  angle: number,
+  what: string,
+  fail: Tools['fail'],
+): { kFactor: number; use?: BendTableUse } {
+  if (rules.din6935RollCorrection && classifyBendDin6935(R, T, rules.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD) === 'roll') {
+    return { kFactor: 0.5 };
+  }
   if (rules.kFactor !== undefined) return { kFactor: rules.kFactor };
   const r = lookupBend(rules.bendTable!, T, R, angle);
   if ('miss' in r) return fail('PARAMETER', `[BEND_TABLE_MISS] ${what}: ${r.miss}`);
@@ -1222,13 +1666,17 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
   const vp = exactVolume(plate), vf = exactVolume(piece), vu = exactVolume(out!);
   if (vp + vf - vu > 1e-8 * (vp + vf)) fail('GEOMETRY', `[FLANGES_COLLIDE] the flange on ${e.name} runs into the sheet: ${+(vp + vf - vu).toPrecision(6)} mm³ of it overlaps`);
   const c = add(A, add(scale(m, sec.center[0]), scale(n, sec.center[1])));
+  const bendAngleDeg = th * 180 / Math.PI;
   const bend = {
     authoredFlange: { featureId: at },
     name: `${at}.bend`,
     inner: `${at}.bend.inner`,
     outer: `${at}.bend.outer`,
     radius: R,
-    angle: th * 180 / Math.PI,
+    angle: bendAngleDeg,
+    angleDeg: bendAngleDeg,
+    includedAngleDeg: 180 - bendAngleDeg,
+    classification: classifyBendDin6935(R, T, sheet.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD),
     axis: { origin: c, direction: w },
     allowance: bendAllowance(th, R, T, K.kFactor),
     setback: outsideSetback(th, R, T),
@@ -1353,6 +1801,9 @@ export function sheetJog(o: { part: Part; sheet: SheetReport; at: string; edge: 
     outer: `${at}.bend1.outer`,
     radius: R,
     angle: deg,
+    angleDeg: deg,
+    includedAngleDeg: 180 - deg,
+    classification: classifyBendDin6935(R, T, sheet.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD),
     axis: { origin: c1, direction: w },
     allowance,
     setback,
@@ -1367,6 +1818,9 @@ export function sheetJog(o: { part: Part; sheet: SheetReport; at: string; edge: 
     outer: `${at}.bend2.outer`,
     radius: R,
     angle: deg,
+    angleDeg: deg,
+    includedAngleDeg: 180 - deg,
+    classification: classifyBendDin6935(R, T, sheet.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD),
     axis: { origin: c2, direction: scale(w, -1) },
     allowance,
     setback,

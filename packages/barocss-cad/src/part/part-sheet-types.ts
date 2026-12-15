@@ -9,6 +9,10 @@ import type { Point } from '../types.js';
 export type DogboneStyle = 'classic-dogbone' | 't-bone' | 'minimal';
 export type CornerOverlapMode = 'butt' | 'partial' | 'full';
 export type SheetPerforationPattern = 'hex' | 'round' | 'square' | 'slotted';
+export type SheetUnfoldMethod = 'k_factor' | 'deduction' | 'allowance';
+export type SheetBendClassification = 'bend' | 'roll';
+export type SheetJogMeasure = 'outside' | 'inside' | 'faces';
+export type SheetJogPosition = 'start' | 'middle' | 'end';
 
 export interface BendTableSource {
   readonly id: string;
@@ -64,6 +68,12 @@ export interface SheetBendReport {
   readonly outer: string;
   readonly radius: number;
   readonly angle: number;
+  /** Bend angle in degrees (alias of `angle`, 0° = flat, 90° = right angle). */
+  readonly angleDeg?: number;
+  /** Included angle between flanges in degrees (`180° − angleDeg`). */
+  readonly includedAngleDeg?: number;
+  /** DIN 6935 neutral-axis classification: `'bend'` (R/T < 5) or `'roll'` (R/T >= 5, K = 0.5). */
+  readonly classification?: SheetBendClassification;
   readonly axis: { readonly origin: Point; readonly direction: Point };
   readonly allowance: number;
   readonly setback: number;
@@ -113,6 +123,11 @@ export interface SheetReport {
   readonly bendRadius: number;
   readonly kFactor?: number;
   readonly bendTable?: BendTable;
+  readonly unfoldMethod?: SheetUnfoldMethod;
+  readonly bendDeduction90?: number;
+  readonly bendAllowance90?: number;
+  readonly din6935RollCorrection?: boolean;
+  readonly din6935RollThreshold?: number;
   readonly fixedFace: string;
   readonly bends: readonly SheetBendReport[];
   readonly curvedBends?: readonly SheetCurvedBendReport[];
@@ -163,7 +178,10 @@ export interface FlatBend {
   readonly name: string;
   readonly direction: 'up' | 'down';
   readonly angle: number;
+  readonly angleDeg?: number;
   readonly includedAngle: number;
+  readonly includedAngleDeg?: number;
+  readonly classification?: SheetBendClassification;
   readonly radius: number;
   readonly kFactor: number;
   readonly allowance: number;
@@ -198,6 +216,8 @@ export interface FlatPatternOptions {
   readonly thickness: number;
   readonly kFactor?: number;
   readonly bendTable?: BendTable;
+  readonly din6935RollCorrection?: boolean;
+  readonly din6935RollThreshold?: number;
   readonly fixedFace?: string;
   readonly bendNames?: readonly { readonly name: string; readonly faces: readonly string[] }[];
   readonly bends?: readonly SheetBendReport[];

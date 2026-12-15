@@ -21,6 +21,206 @@ export const bendDeduction = (angle: number, radius: number, thickness: number, 
 /** One bend as built: its faces, inner radius, angle, axis and its allowance, setback and deduction. */
 export type CornerOverlapMode = 'butt' | 'partial' | 'full';
 export type SheetPerforationPattern = 'hex' | 'round' | 'square' | 'slotted';
+export type SheetUnfoldMethod = 'k_factor' | 'deduction' | 'allowance';
+export type SheetBendClassification = 'bend' | 'roll';
+export type SheetJogMeasure = 'outside' | 'inside' | 'faces';
+export type SheetJogPosition = 'start' | 'middle' | 'end';
+
+/** DIN 6935 neutral-axis correction threshold: bends with inner radius / thickness >= 5 unfold as rolls (K = 0.5). */
+export const DIN_6935_ROLL_RATIO_THRESHOLD = 5;
+
+/** Classify a cylindrical bend per DIN 6935: `'bend'` (R/T < threshold) vs `'roll'` (R/T >= threshold, K = 0.5). */
+export function classifyBendDin6935(
+  innerRadius: number,
+  thickness: number,
+  threshold: number = DIN_6935_ROLL_RATIO_THRESHOLD,
+): SheetBendClassification {
+  if (!Number.isFinite(innerRadius) || !(innerRadius >= 0) || !Number.isFinite(thickness) || !(thickness > 0)) {
+    throw sheetMetalError('PARAMETER', `classifyBendDin6935 requires finite radius >= 0 and thickness > 0 (got R=${innerRadius}, T=${thickness})`);
+  }
+  if (!Number.isFinite(threshold) || !(threshold > 0)) {
+    throw sheetMetalError('PARAMETER', `DIN 6935 roll ratio threshold must be finite and positive (got ${threshold})`);
+  }
+  return innerRadius / thickness >= threshold - 1e-9 ? 'roll' : 'bend';
+}
+
+/** Resolve effective K-factor and DIN 6935 classification (rolls with R/T >= threshold use neutral-axis K = 0.5). */
+export function din6935EffectiveKFactor(
+  baseKFactor: number,
+  innerRadius: number,
+  thickness: number,
+  threshold: number = DIN_6935_ROLL_RATIO_THRESHOLD,
+): { readonly kFactor: number; readonly classification: SheetBendClassification } {
+  const classification = classifyBendDin6935(innerRadius, thickness, threshold);
+  return classification === 'roll'
+    ? { kFactor: 0.5, classification }
+    : { kFactor: baseKFactor, classification };
+}
+
+export interface PressBrakeUnfoldSpec {
+  readonly unfoldMethod?: SheetUnfoldMethod;
+  readonly kFactor?: number;
+  /** Press-brake chart Bend Deduction (mm) at `referenceAngleDeg` (default 90°) when `unfoldMethod === 'deduction'`. */
+  readonly bendDeduction?: number;
+  /** Press-brake chart Bend Allowance (mm) at `referenceAngleDeg` (default 90°) when `unfoldMethod === 'allowance'`. */
+  readonly bendAllowance?: number;
+  /** Reference bend angle in degrees for BD/BA conversion (default 90°). */
+  readonly referenceAngleDeg?: number;
+}
+
+export interface ResolvedPressBrakeRule {
+  readonly unfoldMethod: SheetUnfoldMethod;
+  readonly kFactor: number;
+  readonly referenceAngleDeg: number;
+  readonly bendAllowanceRef: number;
+  readonly bendDeductionRef: number;
+}
+
+/**
+ * Convert a press-brake chart unfold specification (`k_factor`, 90° `deduction`, or 90° `allowance`)
+ * into an equivalent physical K-factor (`K = (BA/θ − R) / T`, with `BA = 2·OSSB − BD` for deduction).
+ * At 90° (`θ = π/2`), this reduces identically to `K = (2·BA/π − R) / T`.
+ * Refuses any non-physical value yielding `K < 0` or `K > 1` with `[UNFOLD_METHOD_OUT_OF_RANGE]` and the exact allowable range.
+ */
+export function resolvePressBrakeUnfoldRule(
+  spec: PressBrakeUnfoldSpec,
+  thickness: number,
+  bendRadius: number,
+): ResolvedPressBrakeRule {
+  if (!Number.isFinite(thickness) || !(thickness > 0)) {
+    throw sheetMetalError('PARAMETER', `thickness must be finite and positive (got ${thickness})`);
+  }
+  if (!Number.isFinite(bendRadius) || !(bendRadius >= 0)) {
+    throw sheetMetalError('PARAMETER', `bendRadius must be finite and non-negative (got ${bendRadius})`);
+  }
+  const refDeg = spec.referenceAngleDeg ?? 90;
+  if (typeof refDeg !== 'number' || !Number.isFinite(refDeg) || !(refDeg > 1e-6 && refDeg < 180 - 1e-6)) {
+    throw sheetMetalError('PARAMETER', `[UNFOLD_METHOD_OUT_OF_RANGE] referenceAngleDeg must lie strictly in (0, 180) (got ${String(refDeg)})`);
+  }
+  const theta = (refDeg * Math.PI) / 180;
+  const method: SheetUnfoldMethod = spec.unfoldMethod
+    ?? (spec.bendDeduction !== undefined ? 'deduction' : spec.bendAllowance !== undefined ? 'allowance' : 'k_factor');
+  if (method !== 'k_factor' && method !== 'deduction' && method !== 'allowance') {
+    throw sheetMetalError('PARAMETER', `unfoldMethod must be "k_factor", "deduction", or "allowance" (got "${String(method)}")`);
+  }
+
+  const ossb = outsideSetback(theta, bendRadius, thickness);
+  const minBA = theta * bendRadius;
+  const maxBA = theta * (bendRadius + thickness);
+  const minBD = 2 * ossb - maxBA;
+  const maxBD = 2 * ossb - minBA;
+
+  let kRaw: number;
+  if (method === 'k_factor') {
+    if (typeof spec.kFactor !== 'number' || !Number.isFinite(spec.kFactor)) {
+      throw sheetMetalError('PARAMETER', `[UNFOLD_METHOD_OUT_OF_RANGE] unfoldMethod "k_factor" requires a finite kFactor in [0, 1]`);
+    }
+    if (spec.kFactor < 0 || spec.kFactor > 1) {
+      throw sheetMetalError('PARAMETER', `[UNFOLD_METHOD_OUT_OF_RANGE] kFactor ${spec.kFactor} lies outside [0, 1]`);
+    }
+    kRaw = spec.kFactor;
+  } else if (method === 'allowance') {
+    if (typeof spec.bendAllowance !== 'number' || !Number.isFinite(spec.bendAllowance)) {
+      throw sheetMetalError('PARAMETER', `[UNFOLD_METHOD_OUT_OF_RANGE] unfoldMethod "allowance" requires a finite bendAllowance (mm)`);
+    }
+    kRaw = (spec.bendAllowance / theta - bendRadius) / thickness;
+    if (!Number.isFinite(kRaw) || kRaw < -1e-9 || kRaw > 1 + 1e-9) {
+      throw sheetMetalError(
+        'PARAMETER',
+        `[UNFOLD_METHOD_OUT_OF_RANGE] bendAllowance ${spec.bendAllowance} mm at ${refDeg}° (T=${thickness}, R=${bendRadius}) yields non-physical K=${+kRaw.toFixed(6)} outside [0, 1]; allowable bendAllowance range is [${+minBA.toFixed(4)}, ${+maxBA.toFixed(4)}] mm`,
+      );
+    }
+  } else {
+    if (typeof spec.bendDeduction !== 'number' || !Number.isFinite(spec.bendDeduction)) {
+      throw sheetMetalError('PARAMETER', `[UNFOLD_METHOD_OUT_OF_RANGE] unfoldMethod "deduction" requires a finite bendDeduction (mm)`);
+    }
+    const ba = 2 * ossb - spec.bendDeduction;
+    kRaw = (ba / theta - bendRadius) / thickness;
+    if (!Number.isFinite(kRaw) || kRaw < -1e-9 || kRaw > 1 + 1e-9) {
+      throw sheetMetalError(
+        'PARAMETER',
+        `[UNFOLD_METHOD_OUT_OF_RANGE] bendDeduction ${spec.bendDeduction} mm at ${refDeg}° (T=${thickness}, R=${bendRadius}) yields non-physical K=${+kRaw.toFixed(6)} outside [0, 1]; allowable bendDeduction range is [${+minBD.toFixed(4)}, ${+maxBD.toFixed(4)}] mm`,
+      );
+    }
+  }
+
+  const kFactor = Math.min(1, Math.max(0, kRaw));
+  const baRef = bendAllowance(theta, bendRadius, thickness, kFactor);
+  const bdRef = bendDeduction(theta, bendRadius, thickness, kFactor);
+  return {
+    unfoldMethod: method,
+    kFactor,
+    referenceAngleDeg: refDeg,
+    bendAllowanceRef: baRef,
+    bendDeductionRef: bdRef,
+  };
+}
+
+export interface SheetBendTableEntry {
+  readonly index: number;
+  readonly name: string;
+  readonly direction?: 'up' | 'down';
+  readonly angleDeg: number;
+  readonly includedAngleDeg: number;
+  readonly radius: number;
+  readonly thickness: number;
+  readonly kFactor: number;
+  readonly allowance: number;
+  readonly setback: number;
+  readonly deduction: number;
+  readonly classification: SheetBendClassification;
+  readonly table?: BendTableUse;
+}
+
+/** Build a press-brake bend table exposing both bend angle (`angleDeg`) and included angle (`includedAngleDeg = 180° − angleDeg`). */
+export function sheetBendTable(
+  source:
+    | {
+        readonly thickness: number;
+        readonly bends: readonly {
+          readonly name: string;
+          readonly direction?: 'up' | 'down';
+          readonly angle: number;
+          readonly angleDeg?: number;
+          readonly includedAngle?: number;
+          readonly includedAngleDeg?: number;
+          readonly classification?: SheetBendClassification;
+          readonly radius: number;
+          readonly kFactor: number;
+          readonly allowance: number;
+          readonly setback?: number;
+          readonly deduction?: number;
+          readonly table?: BendTableUse;
+        }[];
+      },
+  options: { readonly din6935RollThreshold?: number } = {},
+): readonly SheetBendTableEntry[] {
+  const threshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  const T = source.thickness;
+  return source.bends.map((b, idx) => {
+    const angleDeg = b.angleDeg ?? b.angle;
+    const includedAngleDeg = b.includedAngleDeg ?? b.includedAngle ?? (180 - angleDeg);
+    const theta = (angleDeg * Math.PI) / 180;
+    const setback = b.setback ?? outsideSetback(theta, b.radius, T);
+    const deduction = b.deduction ?? bendDeduction(theta, b.radius, T, b.kFactor);
+    const classification = b.classification ?? classifyBendDin6935(b.radius, T, threshold);
+    return {
+      index: idx + 1,
+      name: b.name,
+      ...(b.direction !== undefined ? { direction: b.direction } : {}),
+      angleDeg,
+      includedAngleDeg,
+      radius: b.radius,
+      thickness: T,
+      kFactor: b.kFactor,
+      allowance: b.allowance,
+      setback,
+      deduction,
+      classification,
+      ...(b.table ? { table: b.table } : {}),
+    };
+  });
+}
 
 export interface SheetPerforationReport {
   readonly id: string;
@@ -44,6 +244,12 @@ export interface SheetBendReport {
   /** Its concave face (radius R) and its convex face (radius R + T). */
   readonly inner: string; readonly outer: string;
   readonly radius: number; readonly angle: number;
+  /** Bend angle in degrees (alias of `angle`, 0° = flat, 90° = right angle). */
+  readonly angleDeg?: number;
+  /** Included angle between flanges in degrees (`180° − angleDeg`). */
+  readonly includedAngleDeg?: number;
+  /** DIN 6935 neutral-axis classification: `'bend'` (R/T < 5) or `'roll'` (R/T >= 5, K = 0.5). */
+  readonly classification?: SheetBendClassification;
   /** The bend's axis, through its centre along the sheet's width. */
   readonly axis: { readonly origin: Point; readonly direction: Point };
   readonly allowance: number; readonly setback: number; readonly deduction: number;
@@ -104,6 +310,11 @@ export interface SheetReport {
   readonly thickness: number; readonly bendRadius: number;
   /** One K-factor for every bend, or (R12.4, D120) a bend table giving each bend's by its T, R and angle: one of them. */
   readonly kFactor?: number; readonly bendTable?: BendTable;
+  readonly unfoldMethod?: SheetUnfoldMethod;
+  readonly bendDeduction90?: number;
+  readonly bendAllowance90?: number;
+  readonly din6935RollCorrection?: boolean;
+  readonly din6935RollThreshold?: number;
   /** The face its flat lies in by default (R12.2): a plate's `top`, a profile's `leg0.a`. */
   readonly fixedFace: string;
   readonly bends: readonly SheetBendReport[];

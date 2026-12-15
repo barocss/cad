@@ -1,16 +1,23 @@
-import { faceGeometry } from '@barocss/cad/plugin';
+import { brepMassProperties, faceGeometry } from '@barocss/cad/plugin';
 import type { Brep, BrepFace } from '@barocss/cad/plugin';
 import { cross, dot, len, scale, sub, unit } from '@barocss/cad/plugin';
 import type { Point } from '@barocss/cad/plugin';
 import {
   bendAllowance,
   bendDeduction,
+  classifyBendDin6935,
+  DIN_6935_ROLL_RATIO_THRESHOLD,
+  isSheetMetalError,
   lookupBend,
   outsideSetback,
+  resolvePressBrakeUnfoldRule,
   type BendTable,
   type BendTableUse,
+  type PressBrakeUnfoldSpec,
+  type SheetBendClassification,
   type SheetBendReport,
   type SheetReport,
+  type SheetUnfoldMethod,
 } from './sheet-metal.js';
 
 const baseName = (s: string): string => s.split('/')[0];
@@ -26,12 +33,73 @@ export interface SheetConvertInput {
   readonly thickness?: number;
   readonly bendRadius: number;
   readonly rules: { readonly kFactor: number } | { readonly bendTable: BendTable };
+  readonly unfoldMethod?: SheetUnfoldMethod;
+  readonly bendDeduction90?: number;
+  readonly bendAllowance90?: number;
+  readonly din6935RollCorrection?: boolean;
+  readonly rollRatioThreshold?: number;
   readonly fail: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never;
 }
 
 export interface SheetConvertResult {
   readonly sheet: SheetReport;
   readonly detectedThickness: number;
+}
+
+export interface MeasuredSheetBend {
+  readonly inner: string;
+  readonly outer: string;
+  readonly radius: number;
+  readonly radialThickness: number;
+  readonly angleDeg: number;
+  readonly includedAngleDeg: number;
+  readonly classification: SheetBendClassification;
+  readonly din6935Ratio: number;
+}
+
+export interface SheetBodyMeasurement {
+  readonly uniform: boolean;
+  readonly thickness: number | null;
+  readonly conflictingThicknesses: readonly number[];
+  readonly fixedFace: string;
+  readonly oppositeFace: string | null;
+  readonly bendRadii: readonly number[];
+  readonly bends: readonly MeasuredSheetBend[];
+  readonly rollRatioThreshold: number;
+  readonly reason?: string;
+  readonly suggestedRule: {
+    readonly thickness: number;
+    readonly bendRadius: number;
+    readonly kFactor: number;
+    readonly din6935RollCorrection: boolean;
+    readonly rollRatioThreshold: number;
+  } | null;
+}
+
+export interface SheetRecognizeNewRuleSpec extends PressBrakeUnfoldSpec {
+  readonly bendRadius?: number;
+  readonly rollRatioThreshold?: number;
+}
+
+export interface SheetRecognizeInput {
+  readonly targetBrep: Brep;
+  readonly existingSheet?: SheetReport;
+  readonly faceName?: string;
+  readonly thickness?: number;
+  readonly bendRadius?: number;
+  readonly rules?: ({ readonly kFactor: number } | { readonly bendTable: BendTable });
+  readonly pressBrake?: PressBrakeUnfoldSpec;
+  readonly newRule?: boolean | SheetRecognizeNewRuleSpec;
+  readonly din6935RollCorrection?: boolean;
+  readonly rollRatioThreshold?: number;
+  readonly fail: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never;
+}
+
+export interface SheetRecognizeResult {
+  readonly sheet: SheetReport;
+  readonly detectedThickness: number;
+  readonly measurement: SheetBodyMeasurement;
+  readonly generatedRule: boolean;
 }
 
 function collectFaceVertices(
@@ -152,9 +220,17 @@ export function recognizeSheetBends(
   thickness: number,
   rules: { readonly kFactor: number } | { readonly bendTable: BendTable },
   fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
+  options: { readonly din6935RollCorrection?: boolean; readonly rollRatioThreshold?: number } = {},
 ): readonly SheetBendReport[] {
   validateBendRules(rules, fail);
   if (!Number.isFinite(thickness) || !(thickness > 0)) return [];
+  const rollThreshold = options.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (!Number.isFinite(rollThreshold) || !(rollThreshold > 0)) {
+    const msg = `rollRatioThreshold (${rollThreshold}) must be finite and positive`;
+    if (fail) fail('PARAMETER', msg);
+    throw new RangeError(msg);
+  }
+  const applyDinRoll = options.din6935RollCorrection === true;
 
   const loopById = new Map(brep.loops.map(l => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
@@ -348,7 +424,11 @@ export function recognizeSheetBends(
     const measuredRadius = round6(inner.r);
     const angleRad = measureBendAngleRad(inner);
     const angleDeg = round6((angleRad * 180) / Math.PI);
-    const k = resolveBendRule(rules, thickness, measuredRadius, angleRad, fail);
+    const includedAngleDeg = round6(180 - angleDeg);
+    const classification = classifyBendDin6935(measuredRadius, thickness, rollThreshold);
+    const k = applyDinRoll && classification === 'roll'
+      ? { kFactor: 0.5 as number }
+      : resolveBendRule(rules, thickness, measuredRadius, angleRad, fail);
     const midS = 0.5 * (inner.sMin + inner.sMax);
     const axisOrigin: Point = [
       round6(inner.c[0] + inner.a[0] * midS),
@@ -361,6 +441,9 @@ export function recognizeSheetBends(
       outer: outer.face.name ?? outer.face.id,
       radius: measuredRadius,
       angle: angleDeg,
+      angleDeg,
+      includedAngleDeg,
+      classification,
       axis: { origin: axisOrigin, direction: inner.a },
       allowance: bendAllowance(angleRad, measuredRadius, thickness, k.kFactor),
       setback: outsideSetback(angleRad, measuredRadius, thickness),
@@ -437,17 +520,26 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
   const detectedThickness = Math.round(chosen.sep * 1e6) / 1e6;
   const resolvedFixedFace = face.name ?? faceName;
 
+  const rollThreshold = input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  const applyDinRoll = input.din6935RollCorrection === true;
+
   // Preserve distinct per-bend inner radii when re-converting an existing sheet-metal body,
   // or recognize coaxial cylindrical bends directly from the solid B-rep geometry (#30717).
   let bends: readonly SheetBendReport[];
   if (existingSheet && existingSheet.bends.length > 0) {
     bends = existingSheet.bends.map(b => {
       const angleRad = (b.angle * Math.PI) / 180;
-      const k = resolveBendRule(rules, detectedThickness, b.radius, angleRad, fail);
+      const classification = classifyBendDin6935(b.radius, detectedThickness, rollThreshold);
+      const k = applyDinRoll && classification === 'roll'
+        ? { kFactor: 0.5 as number }
+        : resolveBendRule(rules, detectedThickness, b.radius, angleRad, fail);
       const { table: _droppedTable, ...base } = b;
       void _droppedTable;
       return {
         ...base,
+        angleDeg: b.angle,
+        includedAngleDeg: round6(180 - b.angle),
+        classification,
         allowance: bendAllowance(angleRad, b.radius, detectedThickness, k.kFactor),
         setback: outsideSetback(angleRad, b.radius, detectedThickness),
         deduction: bendDeduction(angleRad, b.radius, detectedThickness, k.kFactor),
@@ -456,13 +548,20 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
       };
     });
   } else {
-    bends = recognizeSheetBends(targetBrep, detectedThickness, rules, fail);
+    bends = recognizeSheetBends(targetBrep, detectedThickness, rules, fail, {
+      din6935RollCorrection: applyDinRoll,
+      rollRatioThreshold: rollThreshold,
+    });
   }
 
   const sheet: SheetReport = {
     thickness: detectedThickness,
     bendRadius,
     ...rules,
+    ...(input.unfoldMethod !== undefined ? { unfoldMethod: input.unfoldMethod } : {}),
+    ...(input.bendDeduction90 !== undefined ? { bendDeduction90: input.bendDeduction90 } : {}),
+    ...(input.bendAllowance90 !== undefined ? { bendAllowance90: input.bendAllowance90 } : {}),
+    ...(applyDinRoll ? { din6935RollCorrection: true, din6935RollThreshold: rollThreshold } : {}),
     fixedFace: resolvedFixedFace,
     bends,
     ...(existingSheet?.curvedBends ? { curvedBends: existingSheet.curvedBends } : {}),
@@ -470,4 +569,665 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
     ...(existingSheet?.perforations ? { perforations: existingSheet.perforations } : {}),
   };
   return { sheet, detectedThickness };
+}
+
+/**
+ * Inspect a solid B-Rep (shelled part, bent solid, or STEP import) before sheet-metal recognition (#3868):
+ * detects wall thickness from `faceName` (or the largest planar face), verifies uniform thickness across
+ * all planar skin pairs and coaxial cylindrical bend pairs, surfaces any conflicting thicknesses, and
+ * reports measured bend radii with DIN 6935 `'bend'` / `'roll'` classification.
+ */
+export function measureSheetBody(
+  brep: Brep,
+  options: { readonly faceName?: string; readonly rollRatioThreshold?: number } = {},
+): SheetBodyMeasurement {
+  const rollThreshold = options.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (!Number.isFinite(rollThreshold) || !(rollThreshold > 0)) {
+    throw new RangeError(`rollRatioThreshold (${rollThreshold}) must be finite and positive`);
+  }
+  if (brep.bodies.length !== 1) {
+    return {
+      uniform: false,
+      thickness: null,
+      conflictingThicknesses: [],
+      fixedFace: options.faceName ?? '',
+      oppositeFace: null,
+      bendRadii: [],
+      bends: [],
+      rollRatioThreshold: rollThreshold,
+      reason: `sheet recognition requires a single solid body (got ${brep.bodies.length})`,
+      suggestedRule: null,
+    };
+  }
+  if (brep.faces.some(f => f.surface.kind === 'facets')) {
+    return {
+      uniform: false,
+      thickness: null,
+      conflictingThicknesses: [],
+      fixedFace: options.faceName ?? '',
+      oppositeFace: null,
+      bendRadii: [],
+      bends: [],
+      rollRatioThreshold: rollThreshold,
+      reason: 'faceted mesh faces cannot be recognized as exact analytic sheet metal',
+      suggestedRule: null,
+    };
+  }
+
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const vertexById = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const geoById = new Map(brep.faces.map(f => [f.id, faceGeometry(f)]));
+  const edgeToFaces = new Map<string, BrepFace[]>();
+
+  for (const face of brep.faces) {
+    for (const loopId of face.loops) {
+      const loop = loopById.get(loopId);
+      if (!loop) continue;
+      for (const coedgeId of loop.coedges) {
+        const coedge = coedgeById.get(coedgeId);
+        if (!coedge) continue;
+        let list = edgeToFaces.get(coedge.edge);
+        if (!list) {
+          list = [];
+          edgeToFaces.set(coedge.edge, list);
+        }
+        if (!list.includes(face)) list.push(face);
+      }
+    }
+  }
+
+  const planeBasis = (n: Point): readonly [Point, Point] => {
+    const seed: Point = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
+    const xAxis = unit(sub(seed, scale(n, dot(seed, n))));
+    return [xAxis, unit(cross(n, xAxis))];
+  };
+
+  const planarBoxArea = (face: BrepFace): number => {
+    const g = geoById.get(face.id);
+    if (!g || g.kind !== 'plane') return 0;
+    const [xAxis, yAxis] = planeBasis(unit(g.n));
+    const b = facePlaneBox2D(brep, face, g.o, xAxis, yAxis);
+    return b ? Math.max(0, (b.maxU - b.minU) * (b.maxV - b.minV)) : 0;
+  };
+
+  // Helper: find opposing anti-parallel overlapping planar faces behind planar face `f`.
+  const opposingPlanesOf = (f: BrepFace) => {
+    const fg = geoById.get(f.id);
+    if (!fg || fg.kind !== 'plane') return [];
+    const n = unit(fg.n);
+    const [xAxis, yAxis] = planeBasis(n);
+    const fBox = facePlaneBox2D(brep, f, fg.o, xAxis, yAxis);
+    if (!fBox) return [];
+    const out: { readonly face: BrepFace; readonly sep: number; readonly overlap: number; readonly box: { minU: number; maxU: number; minV: number; maxV: number } }[] = [];
+    for (const o of brep.faces) {
+      if (o.id === f.id) continue;
+      const og = geoById.get(o.id);
+      if (!og || og.kind !== 'plane') continue;
+      if (dot(unit(og.n), n) > -0.9995) continue;
+      const sep = dot(sub(fg.o, og.o), n);
+      if (!(sep > 1e-4)) continue;
+      const oBox = facePlaneBox2D(brep, o, fg.o, xAxis, yAxis);
+      if (!oBox) continue;
+      const overlap = boxOverlapArea(fBox, oBox);
+      if (overlap > 1e-6) {
+        out.push({ face: o, sep, overlap, box: oBox });
+      }
+    }
+    return out;
+  };
+
+  let refFace: BrepFace | undefined;
+  if (options.faceName !== undefined) {
+    const matches = brep.faces.filter(f => f.name === options.faceName || baseName(f.name ?? f.id) === options.faceName);
+    if (!matches.length) {
+      return {
+        uniform: false,
+        thickness: null,
+        conflictingThicknesses: [],
+        fixedFace: options.faceName,
+        oppositeFace: null,
+        bendRadii: [],
+        bends: [],
+        rollRatioThreshold: rollThreshold,
+        reason: `no face named ${options.faceName}`,
+        suggestedRule: null,
+      };
+    }
+    if (matches.length > 1) {
+      return {
+        uniform: false,
+        thickness: null,
+        conflictingThicknesses: [],
+        fixedFace: options.faceName,
+        oppositeFace: null,
+        bendRadii: [],
+        bends: [],
+        rollRatioThreshold: rollThreshold,
+        reason: `face name ${options.faceName} is ambiguous (${matches.length} pieces)`,
+        suggestedRule: null,
+      };
+    }
+    refFace = matches[0];
+    const rg = geoById.get(refFace.id);
+    if (!rg || rg.kind !== 'plane') {
+      return {
+        uniform: false,
+        thickness: null,
+        conflictingThicknesses: [],
+        fixedFace: refFace.name ?? refFace.id,
+        oppositeFace: null,
+        bendRadii: [],
+        bends: [],
+        rollRatioThreshold: rollThreshold,
+        reason: `selected face ${options.faceName} must be planar to recognize sheet metal`,
+        suggestedRule: null,
+      };
+    }
+  } else {
+    // Auto-select the largest planar skin face among those with the thinnest opposing separation
+    // (prevents picking an extruded contour's wide side profile cap whose separation is the sheet width, not thickness).
+    const planarCandidates: { readonly face: BrepFace; readonly minSep: number; readonly area: number }[] = [];
+    for (const f of brep.faces) {
+      if (geoById.get(f.id)?.kind !== 'plane') continue;
+      const opps = opposingPlanesOf(f).sort((a, b) => a.sep - b.sep);
+      if (opps.length > 0) {
+        planarCandidates.push({ face: f, minSep: opps[0].sep, area: planarBoxArea(f) });
+      }
+    }
+    if (planarCandidates.length > 0) {
+      const globalMinSep = Math.min(...planarCandidates.map(c => c.minSep));
+      const sepTol = Math.max(1e-2, 5e-2 * globalMinSep);
+      const skinCandidates = planarCandidates
+        .filter(c => c.minSep <= globalMinSep + sepTol)
+        .sort((a, b) => b.area - a.area || a.face.id.localeCompare(b.face.id));
+      refFace = skinCandidates[0].face;
+    } else {
+      let bestArea = -1;
+      for (const f of brep.faces) {
+        if (geoById.get(f.id)?.kind !== 'plane') continue;
+        const a = planarBoxArea(f);
+        if (a > bestArea + 1e-9 || (Math.abs(a - bestArea) <= 1e-9 && refFace && f.id < refFace.id)) {
+          bestArea = a;
+          refFace = f;
+        }
+      }
+    }
+    if (!refFace) {
+      return {
+        uniform: false,
+        thickness: null,
+        conflictingThicknesses: [],
+        fixedFace: '',
+        oppositeFace: null,
+        bendRadii: [],
+        bends: [],
+        rollRatioThreshold: rollThreshold,
+        reason: 'body has no planar skin face to recognize as sheet metal',
+        suggestedRule: null,
+      };
+    }
+  }
+
+  const refName = refFace.name ?? refFace.id;
+  const refGeom = geoById.get(refFace.id)!;
+  if (refGeom.kind !== 'plane') {
+    return {
+      uniform: false,
+      thickness: null,
+      conflictingThicknesses: [],
+      fixedFace: refName,
+      oppositeFace: null,
+      bendRadii: [],
+      bends: [],
+      rollRatioThreshold: rollThreshold,
+      reason: `selected face ${refName} is not planar`,
+      suggestedRule: null,
+    };
+  }
+
+  const refOpps = opposingPlanesOf(refFace).sort((a, b) => a.sep - b.sep || b.overlap - a.overlap);
+  if (!refOpps.length) {
+    return {
+      uniform: false,
+      thickness: null,
+      conflictingThicknesses: [],
+      fixedFace: refName,
+      oppositeFace: null,
+      bendRadii: [],
+      bends: [],
+      rollRatioThreshold: rollThreshold,
+      reason: `could not find an opposing parallel skin face behind ${refName}`,
+      suggestedRule: null,
+    };
+  }
+
+  // Primary thickness: closest opposing face with substantial overlap (preferring smallest separation among overlapping pairs)
+  const primaryOpp = refOpps[0];
+  const T0 = round6(primaryOpp.sep);
+  const tol = Math.max(1e-2, 2e-2 * T0);
+  const distinctThicknesses: number[] = [];
+  const addThickness = (val: number) => {
+    const r = round6(val);
+    if (!(r > 1e-4)) return;
+    if (!distinctThicknesses.some(existing => Math.abs(existing - r) <= tol)) {
+      distinctThicknesses.push(r);
+    }
+  };
+  addThickness(T0);
+
+  // Check if refFace itself directly faces multiple unshadowed opposing planes at differing thicknesses (e.g. bottom of a stepped plate)
+  const acceptedRefBoxes = [primaryOpp.box];
+  for (let i = 1; i < refOpps.length; i++) {
+    const cand = refOpps[i];
+    if (Math.abs(cand.sep - T0) <= tol) {
+      acceptedRefBoxes.push(cand.box);
+      continue;
+    }
+    const shadowed = acceptedRefBoxes.some(ab => boxOverlapArea(ab, cand.box) > 0.5 * cand.overlap);
+    if (shadowed) continue;
+    // Also make sure `cand.face` isn't part of a distant flange whose own closest opposing face is at T0
+    const candOwnOpps = opposingPlanesOf(cand.face).sort((a, b) => a.sep - b.sep);
+    if (candOwnOpps.length > 0 && Math.abs(candOwnOpps[0].sep - cand.sep) <= tol) {
+      addThickness(cand.sep);
+      acceptedRefBoxes.push(cand.box);
+    }
+  }
+
+  // Walk smooth skin graph starting from a seed face (planar <-> tangent cylinder <-> planar)
+  const normalOnFaceAt = (face: BrepFace, pt: Point): Point | null => {
+    const g = geoById.get(face.id);
+    if (!g) return null;
+    if (g.kind === 'plane') return unit(g.n);
+    if (g.kind === 'cylinder') {
+      const a = unit(g.a);
+      const rel = sub(pt, g.c);
+      const radial = sub(rel, scale(a, dot(rel, a)));
+      const rl = len(radial);
+      return rl > 1e-9 ? scale(radial, g.out / rl) : null;
+    }
+    return null;
+  };
+
+  const walkSmoothSkin = (seed: BrepFace): Set<string> => {
+    const visited = new Set<string>([seed.id]);
+    const queue: BrepFace[] = [seed];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const loopId of cur.loops) {
+        const loop = loopById.get(loopId);
+        if (!loop) continue;
+        for (const coedgeId of loop.coedges) {
+          const coedge = coedgeById.get(coedgeId);
+          if (!coedge) continue;
+          const edge = edgeById.get(coedge.edge);
+          if (!edge || edge.vertices.length < 2) continue;
+          const p0 = vertexById.get(edge.vertices[0]);
+          const p1 = vertexById.get(edge.vertices[1]);
+          if (!p0 || !p1) continue;
+          const mid: Point = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+          const nCur = normalOnFaceAt(cur, mid);
+          if (!nCur) continue;
+          const adj = edgeToFaces.get(coedge.edge) ?? [];
+          for (const other of adj) {
+            if (other.id === cur.id || visited.has(other.id)) continue;
+            const nOth = normalOnFaceAt(other, mid);
+            if (!nOth) continue;
+            if (dot(nCur, nOth) > 1 - 1e-3) {
+              visited.add(other.id);
+              queue.push(other);
+            }
+          }
+        }
+      }
+    }
+    return visited;
+  };
+
+  const skinA = walkSmoothSkin(refFace);
+  const skinB = walkSmoothSkin(primaryOpp.face);
+
+  // Measure every planar face in Skin A against its closest opposing planar face
+  for (const fid of skinA) {
+    const f = faceById.get(fid)!;
+    if (geoById.get(fid)?.kind !== 'plane') continue;
+    const opps = opposingPlanesOf(f).sort((a, b) => a.sep - b.sep);
+    if (opps.length > 0) {
+      addThickness(opps[0].sep);
+      const boxes = [opps[0].box];
+      for (let i = 1; i < opps.length; i++) {
+        const cand = opps[i];
+        if (Math.abs(cand.sep - opps[0].sep) <= tol) { boxes.push(cand.box); continue; }
+        const shadowed = boxes.some(ab => boxOverlapArea(ab, cand.box) > 0.5 * cand.overlap);
+        if (shadowed) continue;
+        const candOwn = opposingPlanesOf(cand.face).sort((a, b) => a.sep - b.sep);
+        if (candOwn.length > 0 && Math.abs(candOwn[0].sep - cand.sep) <= tol) {
+          addThickness(cand.sep);
+          boxes.push(cand.box);
+        }
+      }
+    }
+  }
+
+  // Check coaxial cylindrical pairs across the body for radial thickness consistency & bend measurements
+  interface CylRec {
+    readonly face: BrepFace;
+    readonly c: Point;
+    readonly a: Point;
+    readonly r: number;
+    readonly out: 1 | -1;
+    readonly sMin: number;
+    readonly sMax: number;
+    readonly pts: readonly Point[];
+  }
+  const cylInners: CylRec[] = [];
+  const cylOuters: CylRec[] = [];
+  for (const face of brep.faces) {
+    const g = geoById.get(face.id);
+    if (!g || g.kind !== 'cylinder') continue;
+    const a = unit(g.a);
+    const pts = collectFaceVertices(brep, face, loopById, coedgeById, edgeById, vertexById);
+    if (pts.length < 2) continue;
+    let sMin = Infinity, sMax = -Infinity;
+    for (const pt of pts) {
+      const s = dot(sub(pt, g.c), a);
+      if (s < sMin) sMin = s;
+      if (s > sMax) sMax = s;
+    }
+    const rec: CylRec = { face, c: g.c, a, r: g.r, out: g.out, sMin, sMax, pts };
+    if (g.out === -1) cylInners.push(rec);
+    else cylOuters.push(rec);
+  }
+  const matchedOuters = new Set<string>();
+  for (const inn of cylInners) {
+    let best: { readonly out: CylRec; readonly gap: number } | null = null;
+    for (const out of cylOuters) {
+      if (matchedOuters.has(out.face.id)) continue;
+      if (Math.abs(dot(inn.a, out.a)) < 0.9995) continue;
+      const dc = sub(out.c, inn.c);
+      const perp = sub(dc, scale(inn.a, dot(dc, inn.a)));
+      if (len(perp) > Math.max(0.05, 0.05 * T0)) continue;
+      const gap = out.r - inn.r;
+      if (!(gap > 1e-4)) continue;
+      let oMin = Infinity, oMax = -Infinity;
+      for (const pt of out.pts) {
+        const s = dot(sub(pt, inn.c), inn.a);
+        if (s < oMin) oMin = s;
+        if (s > oMax) oMax = s;
+      }
+      const overlap = Math.min(inn.sMax, oMax) - Math.max(inn.sMin, oMin);
+      if (overlap / Math.min(Math.max(1e-6, inn.sMax - inn.sMin), Math.max(1e-6, oMax - oMin)) < 0.5) continue;
+      if (!best || Math.abs(gap - T0) < Math.abs(best.gap - T0)) {
+        best = { out, gap };
+      }
+    }
+    if (best) {
+      matchedOuters.add(best.out.face.id);
+      addThickness(best.gap);
+    }
+  }
+
+  // Inspect remaining faces (not in Skin A or Skin B):
+  // - Any face parallel to a skin plane (stepped plate / boss top / pocket floor) checks its opposing distance.
+  // - Any non-edge-rim wall (doesn't touch BOTH Skin A and Skin B across perpendicular edges — e.g. shell inner walls)
+  //   checks its opposing wall thickness so non-uniform shelled boxes (e.g. 3mm floor + 2mm walls) are caught cleanly!
+  const skinNormals: Point[] = [];
+  for (const fid of [...skinA, ...skinB]) {
+    const g = geoById.get(fid);
+    if (g?.kind === 'plane') skinNormals.push(unit(g.n));
+  }
+  const touchesSkinSet = (face: BrepFace, skinSet: ReadonlySet<string>): boolean => {
+    for (const loopId of face.loops) {
+      const loop = loopById.get(loopId);
+      if (!loop) continue;
+      for (const coedgeId of loop.coedges) {
+        const coedge = coedgeById.get(coedgeId);
+        if (!coedge) continue;
+        const adj = edgeToFaces.get(coedge.edge) ?? [];
+        if (adj.some(o => o.id !== face.id && skinSet.has(o.id))) return true;
+      }
+    }
+    return false;
+  };
+
+  const isWallEndRim = (face: BrepFace, faceNormal: Point): boolean => {
+    // A thin wall end-rim (e.g. the 2 mm top opening rim of a uniform 2 mm shelled box) is adjacent to
+    // pairs of opposing perpendicular wall faces separated by T0; bosses and stepped plates are not.
+    const adjPlanes: { readonly o: Point; readonly n: Point }[] = [];
+    const seen = new Set<string>();
+    for (const loopId of face.loops) {
+      const loop = loopById.get(loopId);
+      if (!loop) continue;
+      for (const coedgeId of loop.coedges) {
+        const coedge = coedgeById.get(coedgeId);
+        if (!coedge) continue;
+        for (const other of edgeToFaces.get(coedge.edge) ?? []) {
+          if (other.id === face.id || seen.has(other.id)) continue;
+          seen.add(other.id);
+          const og = geoById.get(other.id);
+          if (!og || og.kind !== 'plane') continue;
+          const on = unit(og.n);
+          if (Math.abs(dot(on, faceNormal)) <= 1e-3) {
+            adjPlanes.push({ o: og.o, n: on });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < adjPlanes.length; i++) {
+      for (let j = i + 1; j < adjPlanes.length; j++) {
+        if (dot(adjPlanes[i].n, adjPlanes[j].n) < -0.9995) {
+          const sep = Math.abs(dot(sub(adjPlanes[i].o, adjPlanes[j].o), adjPlanes[i].n));
+          if (Math.abs(sep - T0) <= tol) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const face of brep.faces) {
+    if (skinA.has(face.id) || skinB.has(face.id)) continue;
+    const g = geoById.get(face.id);
+    if (!g || g.kind !== 'plane') continue;
+    const fn = unit(g.n);
+    const parallelToSkin = skinNormals.some(sn => Math.abs(dot(fn, sn)) > 0.9995);
+    if (parallelToSkin) {
+      if (isWallEndRim(face, fn)) continue;
+      const opps = opposingPlanesOf(face).sort((a, b) => a.sep - b.sep);
+      if (opps.length > 0) addThickness(opps[0].sep);
+      continue;
+    }
+    // Check non-rim planar wall (e.g. vertical walls of a shelled box that touch only one of Skin A / Skin B)
+    const tA = touchesSkinSet(face, skinA);
+    const tB = touchesSkinSet(face, skinB);
+    if (!(tA && tB)) {
+      const opps = opposingPlanesOf(face).sort((a, b) => a.sep - b.sep);
+      if (opps.length > 0) {
+        // Distinguish a thin shell wall pair (inner <-> outer wall) from the full box width across a cavity:
+        // a shell wall's opposing face is adjacent to the opposite skin or closer than half the face's own span.
+        const [xAxis, yAxis] = planeBasis(fn);
+        const fBox = facePlaneBox2D(brep, face, g.o, xAxis, yAxis);
+        const minSpan = fBox ? Math.min(fBox.maxU - fBox.minU, fBox.maxV - fBox.minV) : Infinity;
+        if (opps[0].sep < minSpan - tol || Math.abs(opps[0].sep - T0) <= tol) {
+          addThickness(opps[0].sep);
+        }
+      }
+    }
+  }
+
+  distinctThicknesses.sort((a, b) => a - b);
+  const conflictingThicknesses = distinctThicknesses.length > 1 ? distinctThicknesses : [];
+
+  // Measure bends with DIN 6935 classification (using dummy K=0.5 only to measure geometry & radii)
+  const rawBends = recognizeSheetBends(brep, T0, { kFactor: 0.5 }, undefined, {
+    din6935RollCorrection: true,
+    rollRatioThreshold: rollThreshold,
+  });
+  const bends: MeasuredSheetBend[] = rawBends.map(b => {
+    const ratio = round6(b.radius / T0);
+    const classification = classifyBendDin6935(b.radius, T0, rollThreshold);
+    return {
+      inner: b.inner,
+      outer: b.outer,
+      radius: b.radius,
+      radialThickness: T0,
+      angleDeg: b.angle,
+      includedAngleDeg: round6(180 - b.angle),
+      classification,
+      din6935Ratio: ratio,
+    };
+  });
+  const bendRadii = [...new Set(bends.map(b => b.radius))].sort((a, b) => a - b);
+
+  // Additional volume sanity guard when solid has 0 bends and no conflicting planar thicknesses yet:
+  // catches non-uniform pockets/bevels that didn't produce a parallel opposing plane pair.
+  let reason: string | undefined;
+  if (conflictingThicknesses.length > 0) {
+    reason = `non-uniform wall thickness detected (${conflictingThicknesses.map(x => `${+x.toFixed(4)} mm`).join(' vs ')})`;
+  } else if (brep.faces.some(f => {
+    const fg = geoById.get(f.id);
+    return fg?.kind !== 'plane' && fg?.kind !== 'cylinder';
+  })) {
+    // Non-planar, non-cylindrical faces (e.g. cone/torus/tapered draft) -> check volume consistency
+    const vol = brepMassProperties(brep, 1).volume;
+    if (!(vol > 0)) reason = 'degenerate solid volume';
+  }
+
+  const uniform = conflictingThicknesses.length === 0 && reason === undefined;
+  const primaryBendRadius = bendRadii.length > 0 ? bendRadii[0] : T0;
+  return {
+    uniform,
+    thickness: T0,
+    conflictingThicknesses,
+    fixedFace: refName,
+    oppositeFace: primaryOpp.face.name ?? primaryOpp.face.id,
+    bendRadii,
+    bends,
+    rollRatioThreshold: rollThreshold,
+    ...(reason ? { reason } : {}),
+    suggestedRule: uniform
+      ? {
+          thickness: T0,
+          bendRadius: primaryBendRadius,
+          kFactor: 0.44,
+          din6935RollCorrection: true,
+          rollRatioThreshold: rollThreshold,
+        }
+      : null,
+  };
+}
+
+/**
+ * Automatically recognize a uniform-thickness shell or imported STEP solid into a Sheet Metal body (#3868):
+ * - Auto-pairs opposing skin faces & coaxial cylindrical bends
+ * - Rejects non-uniform thickness bodies explicitly with `[NON_UNIFORM_THICKNESS]` listing conflicting thicknesses
+ * - Applies DIN 6935 neutral-axis classification (`R/T < 5` -> Bend with K-factor, `R/T >= 5` -> Roll with K = 0.5)
+ * - Supports `newRule` automatic rule generation from measured thickness and bend radius
+ */
+export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeResult {
+  const { targetBrep, existingSheet, faceName, thickness, fail } = input;
+  const newRuleObj = typeof input.newRule === 'object' && input.newRule !== null ? input.newRule : undefined;
+  const generateRule = input.newRule === true || newRuleObj !== undefined;
+  const rollThreshold = newRuleObj?.rollRatioThreshold ?? input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  const din6935RollCorrection = input.din6935RollCorrection ?? true;
+
+  const measurement = measureSheetBody(targetBrep, {
+    ...(faceName !== undefined ? { faceName } : {}),
+    rollRatioThreshold: rollThreshold,
+  });
+
+  if (measurement.conflictingThicknesses.length > 0) {
+    return fail(
+      'GEOMETRY',
+      `[NON_UNIFORM_THICKNESS] body does not have uniform sheet thickness: conflicting thicknesses ${measurement.conflictingThicknesses.map(x => `${+x.toFixed(4)} mm`).join(' vs ')}`,
+    );
+  }
+  if (!measurement.uniform || measurement.thickness === null) {
+    const msg = measurement.reason ?? 'could not recognize uniform-thickness sheet metal body';
+    if (msg.startsWith('no face named') || msg.includes('is ambiguous')) {
+      return fail('REFERENCE', msg);
+    }
+    if (msg.includes('must be planar') || msg.includes('not planar')) {
+      return fail('GEOMETRY', `[SHEET_CONVERT_FACE] ${msg}`);
+    }
+    return fail('CAPABILITY', `[NO_OPPOSING_SKIN] ${msg}`);
+  }
+
+  const detectedThickness = measurement.thickness;
+  if (thickness !== undefined) {
+    const tol = Math.max(1e-2, 1e-3 * thickness);
+    if (Math.abs(detectedThickness - thickness) > tol) {
+      fail(
+        'PARAMETER',
+        `[THICKNESS_MISMATCH] requested thickness ${thickness} mm does not match detected thickness ${+detectedThickness.toFixed(4)} mm on ${measurement.fixedFace}`,
+      );
+    }
+  }
+
+  const resolvedBendRadius =
+    newRuleObj?.bendRadius
+    ?? input.bendRadius
+    ?? (measurement.bendRadii.length > 0 ? measurement.bendRadii[0] : detectedThickness);
+  if (!Number.isFinite(resolvedBendRadius) || !(resolvedBendRadius > 0)) {
+    fail('PARAMETER', `bendRadius must be finite and positive (got ${resolvedBendRadius})`);
+  }
+
+  let rules: { readonly kFactor: number } | { readonly bendTable: BendTable };
+  let unfoldMethod: SheetUnfoldMethod | undefined;
+  let bendDeduction90: number | undefined;
+  let bendAllowance90: number | undefined;
+
+  const pbSpec: PressBrakeUnfoldSpec | undefined = newRuleObj && (
+    newRuleObj.unfoldMethod !== undefined
+    || newRuleObj.bendDeduction !== undefined
+    || newRuleObj.bendAllowance !== undefined
+    || newRuleObj.kFactor !== undefined
+  )
+    ? newRuleObj
+    : input.pressBrake;
+
+  if (input.rules) {
+    rules = input.rules;
+    if ('kFactor' in rules) unfoldMethod = 'k_factor';
+  } else if (pbSpec) {
+    let resolved: ReturnType<typeof resolvePressBrakeUnfoldRule>;
+    try {
+      resolved = resolvePressBrakeUnfoldRule(pbSpec, detectedThickness, resolvedBendRadius);
+    } catch (cause) {
+      if (isSheetMetalError(cause)) fail(cause.code, cause.message);
+      throw cause;
+    }
+    rules = { kFactor: resolved.kFactor };
+    unfoldMethod = resolved.unfoldMethod;
+    if (resolved.unfoldMethod === 'deduction') bendDeduction90 = resolved.bendDeductionRef;
+    if (resolved.unfoldMethod === 'allowance') bendAllowance90 = resolved.bendAllowanceRef;
+  } else if (generateRule) {
+    rules = { kFactor: 0.44 };
+    unfoldMethod = 'k_factor';
+  } else {
+    return fail('PARAMETER', 'give sheet-recognize a kFactor, bendTable, unfoldMethod (deduction/allowance), or newRule: true');
+  }
+
+  const converted = buildSheetConvert({
+    targetBrep,
+    existingSheet,
+    faceName: measurement.fixedFace,
+    thickness: detectedThickness,
+    bendRadius: resolvedBendRadius,
+    rules,
+    ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
+    ...(bendDeduction90 !== undefined ? { bendDeduction90 } : {}),
+    ...(bendAllowance90 !== undefined ? { bendAllowance90 } : {}),
+    din6935RollCorrection,
+    rollRatioThreshold: rollThreshold,
+    fail,
+  });
+
+  return {
+    sheet: converted.sheet,
+    detectedThickness: converted.detectedThickness,
+    measurement,
+    generatedRule: generateRule,
+  };
 }
