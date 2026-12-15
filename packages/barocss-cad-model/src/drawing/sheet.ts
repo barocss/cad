@@ -262,9 +262,9 @@ export function buildSheet(
   }
   for (const n of settings.notes ?? []) groups.push({ role: 'note', id: n.id, marks: noteMarks(layout, n, p, views, settings) });
   const cutting = new Map<string, MarkGroup>();
-  for (const ps of layout.sections ?? []) { const sec = sections?.find(x => x.id === ps.section); const g = sec && cuttingPlane(layout, views, sec, settings.orientation, p); if (g) cutting.set(ps.section, g); }
+  for (const ps of layout.sections ?? []) { const sec = sections?.find(x => x.id === ps.section); const g = sec && cuttingPlane(layout, views, sec, settings.orientation, p, groups); if (g) cutting.set(ps.section, g); }
   for (const sec of sections ?? []) if (sec.removed && sectionsOf(settings).some(x => sameSection(x, sec)) && !settings.sheetContext?.sectionViewOnly.includes(sec.id)) {
-    const g = cuttingPlane(layout, views, sec, settings.orientation, p);
+    const g = cuttingPlane(layout, views, sec, settings.orientation, p, groups);
     const to = settings.sheetContext?.lineOnly.includes(sec.id) ? settings.sheetContext.where[`section:${sec.id}`] : undefined, first = g?.marks.find((m): m is Extract<Mark, { kind: 'text' }> => m.kind === 'text');
     if (g && to && first) g.marks.push({ kind: 'text', at: [first.at[0], first.at[1] + 3.5], text: `SEE SHEET ${to}`, size: p.dimensionText === 'unidirectional' ? 3 : 2, anchor: first.anchor });
     if (g) cutting.set(sec.id, g);
