@@ -258,3 +258,66 @@ test('built-in vector font text supports in-place editing and explodeTextNodeInD
   assert.equal(explodedSingle.doc.nodes[0].kind, 'sketch');
   assert.ok(explodedSingle.explodedShapesCount >= 2);
 });
+
+test('explodeTextNodeInDoc on closed single-line/skeleton strokes (O, 08, Ø) emits zero-length-free closed loops that evaluate & extrude cleanly', () => {
+  for (const style of ['single-line', 'skeleton'] as const) {
+    // Single closed loop glyph 'O' (16 segments)
+    const docO: StudioDoc = {
+      ...emptyDoc(),
+      nodes: [{ kind: 'text', id: 'tO', text: 'O', size: 10, style }],
+    };
+    const resO = explodeTextNodeInDoc(docO, 0);
+    const sketchO = resO.doc.nodes[0];
+    assert.equal(sketchO.kind, 'sketch');
+    assert.equal(sketchO.profile, 'loop');
+    assert.equal(sketchO.end, undefined, 'closed exploded loop must omit open end field');
+    assert.equal(sketchO.segments?.length, 16, `expected 16 non-degenerate segments for 'O', got ${sketchO.segments?.length}`);
+    for (const seg of sketchO.segments ?? []) {
+      assert.equal(seg.kind, 'line');
+      const len = Math.hypot(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
+      assert.ok(len > 1e-4, `expected strictly positive segment length, got ${len}`);
+    }
+    const evalO = evaluateDoc(resO.doc, 1);
+    assert.ok(evalO.ok, evalO.ok ? '' : evalO.error.detail);
+
+    // Extruding the exploded closed 'O' loop must produce a strict valid B-rep solid
+    const extrudedDoc: StudioDoc = {
+      ...resO.doc,
+      nodes: [...resO.doc.nodes, { kind: 'extrude', id: 'eO', sketch: 0, height: 3 }],
+    };
+    const evalExt = evaluateDoc(extrudedDoc, 1);
+    assert.ok(evalExt.ok, evalExt.ok ? '' : evalExt.error.detail);
+    const breps = partBreps(extrudedDoc);
+    assert.equal(breps.length, 1);
+    const checked = checkBrep(breps[0].brep, { strict: true });
+    assert.equal(checked.valid, true, checked.issues.join('\n'));
+
+    // Multi-stroke closed glyphs '08' & 'Ø' -> verify zero duplicate closing vertices on construction polygons too
+    const doc08: StudioDoc = {
+      ...emptyDoc(),
+      nodes: [{ kind: 'text', id: 't08', text: '08Ø', size: 10, style }],
+    };
+    const res08 = explodeTextNodeInDoc(doc08, 0);
+    const sketch08 = res08.doc.nodes[0];
+    assert.equal(sketch08.kind, 'sketch');
+    assert.equal(sketch08.profile, 'loop');
+    for (const seg of sketch08.segments ?? []) {
+      if (seg.kind === 'line') {
+        const len = Math.hypot(seg.end[0] - seg.start[0], seg.end[1] - seg.start[1]);
+        assert.ok(len > 1e-4, `zero-length segment found in '08Ø' primary loop`);
+      }
+    }
+    for (const c of sketch08.construction ?? []) {
+      if (c.kind === 'polygon' && c.closed) {
+        const first = c.points[0];
+        const last = c.points[c.points.length - 1];
+        assert.ok(
+          Math.hypot(last[0] - first[0], last[1] - first[1]) > 1e-4,
+          'closed construction polygon must not duplicate its closing start vertex',
+        );
+      }
+    }
+    const eval08 = evaluateDoc(res08.doc, 1);
+    assert.ok(eval08.ok, eval08.ok ? '' : eval08.error.detail);
+  }
+});

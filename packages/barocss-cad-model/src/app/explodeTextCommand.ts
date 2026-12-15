@@ -102,47 +102,63 @@ export function explodeTextNodeInDoc(
     const fontId = node.font === undefined ? BUILTIN_FONT_IDS[0] : node.font.builtin;
     if (node.style === 'single-line' || node.style === 'skeleton') {
       const strokeRun = buildVectorTextStrokes(node.text, { fontId, style: node.style, size, tracking });
+      const dedupeStrokePoints = (
+        rawPoints: readonly (readonly [number, number])[],
+        closed: boolean,
+      ): [number, number][] => {
+        const pts: [number, number][] = [];
+        for (const p of rawPoints) {
+          const prev = pts[pts.length - 1];
+          if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-9) {
+            pts.push([p[0], p[1]]);
+          }
+        }
+        if (closed) {
+          while (pts.length > 1 && Math.hypot(pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]) <= 1e-9) {
+            pts.pop();
+          }
+        }
+        return pts;
+      };
       explodedShapes = strokeRun.strokes.map(stroke => ({
         kind: 'polygon',
-        points: stroke.points.map(p => [p[0], p[1]] as [number, number]),
+        points: dedupeStrokePoints(stroke.points, stroke.closed),
         closed: stroke.closed,
       }));
       if (!strokeRun.strokes.length) throw refusal('BAD_VALUE', 'Text has no strokes to explode.');
       const firstStroke = strokeRun.strokes[0];
+      const firstPts = dedupeStrokePoints(firstStroke.points, firstStroke.closed);
       const firstSegments: Array<{ kind: 'line'; start: [number, number]; end: [number, number] }> = [];
-      for (let k = 0; k + 1 < firstStroke.points.length; k++) {
-        firstSegments.push({
-          kind: 'line',
-          start: [firstStroke.points[k][0], firstStroke.points[k][1]],
-          end: [firstStroke.points[k + 1][0], firstStroke.points[k + 1][1]],
-        });
+      for (let k = 0; k + 1 < firstPts.length; k++) {
+        const a = firstPts[k];
+        const b = firstPts[k + 1];
+        if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9) {
+          firstSegments.push({ kind: 'line', start: [a[0], a[1]], end: [b[0], b[1]] });
+        }
       }
-      if (firstStroke.closed && firstStroke.points.length >= 2) {
-        const last = firstStroke.points[firstStroke.points.length - 1];
-        firstSegments.push({
-          kind: 'line',
-          start: [last[0], last[1]],
-          end: [firstStroke.points[0][0], firstStroke.points[0][1]],
-        });
+      if (firstStroke.closed && firstPts.length >= 2) {
+        const last = firstPts[firstPts.length - 1];
+        const first = firstPts[0];
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) > 1e-9) {
+          firstSegments.push({ kind: 'line', start: [last[0], last[1]], end: [first[0], first[1]] });
+        }
       }
-      const endPt = firstStroke.closed
-        ? firstStroke.points[0]
-        : firstStroke.points[firstStroke.points.length - 1];
+      if (!firstSegments.length) throw refusal('BAD_VALUE', 'Text stroke produced no non-degenerate segments.');
+      const lastOpenPt = firstPts[firstPts.length - 1];
       const extraShapes = explodedShapes.slice(1).map(s => ({ ...s, construction: true as const }));
-      const openSketchNode: SketchNode & NodeExtras = {
+      const explodedSketchNode: SketchNode & NodeExtras = {
         kind: 'sketch',
         id: node.id ?? `n${nextSerial(doc)}`,
         profile: 'loop',
         segments: firstSegments,
-        end: [endPt[0], endPt[1]],
-        closed: firstStroke.closed,
+        ...(!firstStroke.closed ? { end: [lastOpenPt[0], lastOpenPt[1]] as [number, number], closed: false } : {}),
         ...(extraShapes.length ? { construction: extraShapes } : {}),
         ...(node.plane ? { plane: { origin: [...node.plane.origin], normal: [...node.plane.normal], xAxis: [...node.plane.xAxis] } } : {}),
         ...(node.suppressed ? { suppressed: true } : {}),
         ...(node.bought !== undefined ? { bought: node.bought } : {}),
         ...(node.held !== undefined ? { held: node.held } : {}),
       } as SketchNode & NodeExtras;
-      const nextNodes = dropStaleMade(doc.nodes, doc.nodes.map((n, i) => (i === targetIndex ? openSketchNode : n)));
+      const nextNodes = dropStaleMade(doc.nodes, doc.nodes.map((n, i) => (i === targetIndex ? explodedSketchNode : n)));
       return {
         doc: { ...doc, nodes: nextNodes },
         sketchIndex: targetIndex,
