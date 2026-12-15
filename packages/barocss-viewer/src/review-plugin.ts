@@ -1,4 +1,5 @@
 import type { MeshCamera } from '@barocss/gpu';
+import { resolveOrthoHalfHeight } from './camera-projection.js';
 import { reviewRecord } from './review-state.js';
 import type { ReadVec3, Vec3, ViewerGeometryRef } from './viewer-types.js';
 
@@ -320,8 +321,7 @@ export function projectWorldPointToScreen(
   let inFront: boolean;
 
   if (camera.projection === 'orthographic') {
-    const rawOrtho = camera.orthoHeight;
-    const halfH = (rawOrtho !== undefined && Number.isFinite(rawOrtho) && rawOrtho > 0 ? rawOrtho : 2 * fLen * halfTan) / 2;
+    const halfH = resolveOrthoHalfHeight(camera.fovY, fLen, camera.orthoHeight);
     const halfW = halfH * aspect;
     if (!(Number.isFinite(halfH) && halfH > 1e-12 && Number.isFinite(halfW) && halfW > 1e-12)) {
       return { ...INVALID_PROJECTED_SCREEN_POINT };

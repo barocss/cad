@@ -1,9 +1,16 @@
 import { evaluateCurve, triangleBvh, type TriangleBvh } from '@barocss/cad';
 import type { BaroCadNativeResult } from '@barocss/cad-interop/native';
-import type { MeshCamera, PreviewPacket } from '@barocss/gpu';
+import type { PreviewPacket } from '@barocss/gpu';
 import {
-  add, check, cross, curvePose, displayVertex, dot, interpolate, multiply, rayTriangle,
-  rotated, subtract, unit, viewerCurveId,
+  cameraFrustumPlaneDistances,
+  createCameraPickRay,
+  projectScenePointToNdc,
+  resolveCameraProjectionBasis,
+  type ProjectionMeshCamera,
+} from './camera-projection.js';
+import {
+  check, curvePose, displayVertex, dot, interpolate, rayTriangle,
+  rotated, subtract, viewerCurveId,
 } from './viewer-math.js';
 import { denseArray, finite, ownRecord } from './viewer-parse.js';
 import {
@@ -29,7 +36,7 @@ import type {
 
 export interface ViewerPickContext {
   canvas: HTMLCanvasElement;
-  camera: MeshCamera;
+  camera: ProjectionMeshCamera;
   mmToSceneUnit: number;
   packets: ViewerPacket[];
   curves: ViewerCurveEntry[];
@@ -252,21 +259,17 @@ function pickSurfaceFromCompiled(
   );
   check(xCss <= rect.width && yCss <= rect.height, 'Pick point is outside canvas');
   const { camera, mmToSceneUnit: scale } = context;
-  check(Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180, 'Camera FOV must be finite in (0, 180)');
-  const backward = unit(subtract(camera.eye, camera.target));
-  const right = unit(cross(camera.up, backward)), up = cross(backward, right);
-  const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = context.canvas.width / context.canvas.height;
-  check(Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0, 'Pick frustum scale must be finite and positive');
-  const direction = unit(add(multiply(backward, -1), add(
-    multiply(right, (2 * xCss / rect.width - 1) * tangent * aspect),
-    multiply(up, (1 - 2 * yCss / rect.height) * tangent))));
+  const basis = resolveCameraProjectionBasis(camera, aspect);
+  const ray = createCameraPickRay(basis, xCss, yCss, rect.width, rect.height);
+  const origin = ray.origin;
+  const direction = ray.direction;
 
-  const eyeX = camera.eye[0], eyeY = camera.eye[1], eyeZ = camera.eye[2];
+  const originX = origin[0], originY = origin[1], originZ = origin[2];
   const dirX = direction[0], dirY = direction[1], dirZ = direction[2];
   const fdx = dirX === 0, fdy = dirY === 0, fdz = dirZ === 0;
   const idx = 1 / dirX, idy = 1 / dirY, idz = 1 / dirZ;
-  const forwardX = -backward[0], forwardY = -backward[1], forwardZ = -backward[2];
+  const forwardX = basis.forward[0], forwardY = basis.forward[1], forwardZ = basis.forward[2];
 
   const poseMap = buildSurfacePoseLookup(context.motion, context.geometryMotion);
   const candidates: { entry: ViewerPacket; accel: CachedPacketAccel; pose: DisplayTransform | undefined; tEnter: number }[] = [];
@@ -281,7 +284,7 @@ function pickSurfaceFromCompiled(
     const pad = Math.max(1e-6, 1e-6 * accel.bvh.size * Math.abs(scale));
     const box = sceneAabbFromLocal(accel, pose, scale, pad);
     const tEnter = rayAabbEnter(
-      eyeX, eyeY, eyeZ, idx, idy, idz, fdx, fdy, fdz,
+      originX, originY, originZ, idx, idy, idz, fdx, fdy, fdz,
       box[0], box[1], box[2], box[3], box[4], box[5], Infinity,
     );
     if (tEnter < Infinity) candidates.push({ entry, accel, pose, tEnter });
@@ -309,14 +312,14 @@ function pickSurfaceFromCompiled(
     writeSceneVertex(P, a, pose, scale, vA);
     writeSceneVertex(P, b, pose, scale, vB);
     writeSceneVertex(P, c, pose, scale, vC);
-    const hit = rayTriangle(camera.eye, direction, vA, vB, vC);
+    const hit = rayTriangle(origin, direction, vA, vB, vC);
     if (!hit) return;
     const depth = hit.distance * (dirX * forwardX + dirY * forwardY + dirZ * forwardZ);
     if (depth < camera.near || depth > camera.far) return;
     if (sectionClip) {
-      const hx = eyeX + dirX * hit.distance;
-      const hy = eyeY + dirY * hit.distance;
-      const hz = eyeZ + dirZ * hit.distance;
+      const hx = originX + dirX * hit.distance;
+      const hy = originY + dirY * hit.distance;
+      const hz = originZ + dirZ * hit.distance;
       if (clipNx * hx + clipNy * hy + clipNz * hz - clipOff < 0) return;
     }
     const prev = pickState.hit;
@@ -331,7 +334,7 @@ function pickSurfaceFromCompiled(
       ref: { modelId: entry.modelId, surfaceId: entry.packet.surfaceId },
       triangleIndex: triIndex,
       distanceScene: hit.distance,
-      positionScene: [eyeX + dirX * hit.distance, eyeY + dirY * hit.distance, eyeZ + dirZ * hit.distance],
+      positionScene: [originX + dirX * hit.distance, originY + dirY * hit.distance, originZ + dirZ * hit.distance],
       parameterUV: [
         w * parameters[a * 2] + hit.u * parameters[b * 2] + hit.v * parameters[c * 2],
         w * parameters[a * 2 + 1] + hit.u * parameters[b * 2 + 1] + hit.v * parameters[c * 2 + 1],
@@ -354,7 +357,7 @@ function pickSurfaceFromCompiled(
     if (localRayOk) {
       const invS = 1 / scale;
       if (!pose) {
-        lox = eyeX * invS; loy = eyeY * invS; loz = eyeZ * invS;
+        lox = originX * invS; loy = originY * invS; loz = originZ * invS;
         ldx = dirX * invS; ldy = dirY * invS; ldz = dirZ * invS;
       } else {
         const psx = pose.scale[0], psy = pose.scale[1], psz = pose.scale[2];
@@ -365,7 +368,7 @@ function pickSurfaceFromCompiled(
           const qLen2 = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
           const qInv = 1 / (qLen2 > 0 ? qLen2 : 1);
           const conj: [number, number, number, number] = [-q[0] * qInv, -q[1] * qInv, -q[2] * qInv, q[3] * qInv];
-          const p1: ReadVec3 = [eyeX * invS - pose.translation[0], eyeY * invS - pose.translation[1], eyeZ * invS - pose.translation[2]];
+          const p1: ReadVec3 = [originX * invS - pose.translation[0], originY * invS - pose.translation[1], originZ * invS - pose.translation[2]];
           const d1: ReadVec3 = [dirX * invS, dirY * invS, dirZ * invS];
           const p2 = rotated(conj, p1 as Vec3), d2 = rotated(conj, d1 as Vec3);
           lox = p2[0] / psx; loy = p2[1] / psy; loz = p2[2] / psz;
@@ -491,19 +494,13 @@ export function pickViewerGeometry(
   if (!kinds.length) return null;
   const surface = kinds.includes('surface') ? pickSurfaceFromCompiled(context, xCss, yCss, bodyFilter) : null;
   const { camera } = context;
-  check(Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180, 'Camera FOV must be finite in (0, 180)');
-  const backward = unit(subtract(camera.eye, camera.target));
-  const forward = multiply(backward, -1);
-  const right = unit(cross(camera.up, backward));
-  const up = cross(backward, right);
-  const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = context.canvas.width / context.canvas.height;
-  check(Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0, 'Pick frustum scale must be finite and positive');
-  const depth = (position: Vec3) => dot(subtract(position, camera.eye), forward);
-  const project = (position: Vec3, z: number): [number, number] => {
-    const offset = subtract(position, camera.eye);
-    return [rect.width * (1 + dot(offset, right) / (z * tangent * aspect)) / 2,
-      rect.height * (1 - dot(offset, up) / (z * tangent)) / 2];
+  const basis = resolveCameraProjectionBasis(camera, aspect);
+  const { forward, right, up } = basis;
+  const depth = (position: Vec3) => dot(subtract(position, basis.eye), forward);
+  const project = (position: Vec3): [number, number] => {
+    const projected = projectScenePointToNdc(basis, position);
+    return [rect.width * (1 + projected.ndcX) / 2, rect.height * (1 - projected.ndcY) / 2];
   };
   const candidates: { result: ViewerGeometryPick; depth: number; distance: number }[] = [];
   if (surface) candidates.push({ result: { kind: 'surface', ...surface },
@@ -519,18 +516,12 @@ export function pickViewerGeometry(
     const displayed = (pointMM: number[]): Vec3 => displayVertex(pointMM as Vec3,
       pose, context.mmToSceneUnit).map(Math.fround) as Vec3;
     const view = (position: Vec3): Vec3 => {
-      const offset = subtract(position, camera.eye);
+      const offset = subtract(position, basis.eye);
       return [dot(offset, right), dot(offset, up), dot(offset, forward)];
     };
     const sectionClip = context.sectionClip ?? null;
     const planes = (positionView: Vec3, positionScene: Vec3): number[] => {
-      const list = [
-        positionView[2] - camera.near, camera.far - positionView[2],
-        positionView[0] + positionView[2] * tangent * aspect,
-        positionView[2] * tangent * aspect - positionView[0],
-        positionView[1] + positionView[2] * tangent,
-        positionView[2] * tangent - positionView[1],
-      ];
+      const list: number[] = cameraFrustumPlaneDistances(basis, camera, positionView);
       if (sectionClip) list.push(signedSectionDistanceScene(positionScene, sectionClip));
       return list;
     };
@@ -561,8 +552,8 @@ export function pickViewerGeometry(
       if (low > high) continue;
       const first = interpolate(a, b, low), second = interpolate(a, b, high);
       const zFirst = depth(first), zSecond = depth(second);
-      if (zFirst <= 0 || zSecond <= 0) continue;
-      const screenFirst = project(first, zFirst), screenSecond = project(second, zSecond);
+      if (!basis.isOrthographic && (zFirst <= 0 || zSecond <= 0)) continue;
+      const screenFirst = project(first), screenSecond = project(second);
       const dx = screenSecond[0] - screenFirst[0], dy = screenSecond[1] - screenFirst[1];
       const lengthSquared = dx * dx + dy * dy;
       const screenFraction = lengthSquared === 0 ? 0 : Math.max(0, Math.min(1,
@@ -572,7 +563,9 @@ export function pickViewerGeometry(
       const screenDistancePx = Math.hypot(xCss - closestX, yCss - closestY);
       if (screenDistancePx > tolerance) continue;
       const denominator = (1 - screenFraction) * zSecond + screenFraction * zFirst;
-      const visibleFraction = denominator === 0 ? 0 : screenFraction * zFirst / denominator;
+      const visibleFraction = basis.isOrthographic
+        ? screenFraction
+        : (denominator === 0 ? 0 : screenFraction * zFirst / denominator);
       const segmentFraction = low + (high - low) * visibleFraction;
       const displayPositionScene = interpolate(a, b, segmentFraction);
       const depthScene = depth(displayPositionScene);

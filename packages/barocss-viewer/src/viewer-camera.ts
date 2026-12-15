@@ -24,6 +24,7 @@ import type {
 
 const MIN_ZOOM_DISTANCE = 1e-4;
 const MAX_ZOOM_DISTANCE = 1e6;
+const MAX_FAR_CLIP = MAX_ZOOM_DISTANCE * 10;
 
 export function computeOrbitCamera(
   camera: MeshCamera,
@@ -102,7 +103,9 @@ export function computeZoomCamera(camera: MeshCamera, factor: number): MeshCamer
   const distance = Math.max(MIN_ZOOM_DISTANCE, Math.min(MAX_ZOOM_DISTANCE, baseDistance / factor));
   const offset = multiply(unit(rawOffset), distance);
   const near = Math.max(0.0001, distance / 1000);
-  const far = Math.min(10000, distance * 1000);
+  const far = distance <= 10
+    ? Math.min(10000, distance * 1000)
+    : Math.min(MAX_FAR_CLIP, Math.max(10000, distance * 100));
   check(
     Number.isFinite(near) && Number.isFinite(far) && near < far,
     'Zoom produced invalid camera clipping planes',

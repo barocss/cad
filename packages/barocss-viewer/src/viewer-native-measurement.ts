@@ -1,8 +1,12 @@
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '@barocss/cad';
 import type { BaroCadNativeResult } from '@barocss/cad-interop/native';
-import type { MeshCamera } from '@barocss/gpu';
+import {
+  projectScenePointToNdc,
+  resolveCameraProjectionBasis,
+  type ProjectionMeshCamera,
+} from './camera-projection.js';
 import { isScenePointKeptBySectionPlane, type SceneClipPlane } from './section-plane.js';
-import { check, cross, displayVertex, dot, multiply, subtract, unit } from './viewer-math.js';
+import { check, displayVertex, subtract } from './viewer-math.js';
 import {
   nativeDistance,
   parseNativeCurveParameter,
@@ -212,7 +216,7 @@ export function projectNativePointToScreen(
   point: ViewerNativePoint,
   pose: Parameters<typeof displayVertex>[1],
   mmToSceneUnit: number,
-  camera: MeshCamera,
+  camera: ProjectionMeshCamera,
   canvas: Pick<HTMLCanvasElement, 'width' | 'height' | 'getBoundingClientRect'>,
   documentBody: ViewerDocumentBody['binding'] | null,
   sectionClip?: SceneClipPlane | null,
@@ -236,21 +240,13 @@ export function projectNativePointToScreen(
       && Number.isFinite(camera.fovY) && camera.fovY > 0 && camera.fovY < 180,
     'Projection requires valid finite camera clipping and FOV parameters',
   );
-  const backward = unit(subtract(camera.eye, camera.target));
-  const forward = multiply(backward, -1);
-  const right = unit(cross(camera.up, backward));
-  const up = cross(backward, right);
-  const offset = subtract(displayPositionScene, camera.eye);
-  const depthScene = dot(offset, forward);
-  if (!Number.isFinite(depthScene) || depthScene < camera.near || depthScene > camera.far) return null;
-  const tangent = Math.tan(camera.fovY * Math.PI / 360);
   const aspect = canvas.width / canvas.height;
-  check(
-    Number.isFinite(tangent) && tangent > 0 && Number.isFinite(aspect) && aspect > 0,
-    'Projection frustum scale must be finite and positive',
-  );
-  const x = dot(offset, right) / (depthScene * tangent * aspect);
-  const y = dot(offset, up) / (depthScene * tangent);
+  const basis = resolveCameraProjectionBasis(camera, aspect);
+  const projected = projectScenePointToNdc(basis, displayPositionScene);
+  const depthScene = projected.depth;
+  if (!Number.isFinite(depthScene) || depthScene < camera.near || depthScene > camera.far) return null;
+  const x = projected.ndcX;
+  const y = projected.ndcY;
   if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1 || Math.abs(y) > 1) return null;
   const xCss = rect.width * (1 + x) / 2;
   const yCss = rect.height * (1 - y) / 2;
