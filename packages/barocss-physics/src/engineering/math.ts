@@ -57,6 +57,9 @@ export function normalizeVec3(v: Vec3, label: string): MutVec3 {
 }
 
 export function normalizePose(pose: EngineeringPose | undefined, label: string): { positionMM: MutVec3; orientationXYZW: Quat } {
+  if (pose !== undefined && (typeof pose !== 'object' || pose === null || Array.isArray(pose))) {
+    engineeringError('INVALID_CONFIG', `${label} must be an object`);
+  }
   const positionMM = pose?.positionMM !== undefined ? assertVec3(pose.positionMM, `${label}.positionMM`) : [0, 0, 0] as MutVec3;
   const orientationXYZW = pose?.orientationXYZW !== undefined
     ? assertNormalizedQuat(pose.orientationXYZW, `${label}.orientationXYZW`)

@@ -137,6 +137,24 @@ const MIN_LEG_MM = 1e-6;
  * (`SHEET_CROSSES_ITSELF`).
  */
 export function contourFlangeSection(path: readonly XY[], side: 'left' | 'right', thickness: number, radius: number, id: string): ContourSection {
+  if (side !== 'left' && side !== 'right') {
+    throw sheetMetalError('PARAMETER', `contour flange side must be left or right (got "${String(side)}")`);
+  }
+  if (!Number.isFinite(thickness) || !(thickness > 0)) {
+    throw sheetMetalError('PARAMETER', `contour flange thickness must be finite and positive (got ${thickness})`);
+  }
+  if (!Number.isFinite(radius) || !(radius >= 0)) {
+    throw sheetMetalError('PARAMETER', `contour flange radius must be finite and non-negative (got ${radius})`);
+  }
+  if (!Array.isArray(path) || path.length < 2) {
+    throw sheetMetalError('PARAMETER', 'contour flange path must contain at least 2 points');
+  }
+  for (let i = 0; i < path.length; i++) {
+    const pt = path[i];
+    if (!Array.isArray(pt) || pt.length < 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+      throw sheetMetalError('PARAMETER', `contour flange path point ${i} must have finite [x, y] coordinates`);
+    }
+  }
   const n = path.length - 1, s = side === 'left' ? 1 : -1, T = thickness;
   const d: XY[] = [], L: number[] = [];
   for (let i = 0; i < n; i++) {
@@ -439,6 +457,7 @@ export function bendTableProblem(t: unknown): string | null {
   const b = t as BendTable;
   if (typeof b.id !== 'string' || !b.id) return 'a bend table needs an id';
   if (!Array.isArray(b.rows) || !b.rows.length || b.rows.length > 1024) return 'a bend table needs 1 to 1024 rows';
+  if (b.sources !== undefined && !Array.isArray(b.sources)) return 'sources must be an array';
   const ids = new Set<string>();
   for (const s of b.sources ?? []) { if (!s || typeof s.id !== 'string' || typeof s.label !== 'string') return 'each source needs an id and a label'; ids.add(s.id); }
   const seen: BendTableRow[] = [];
@@ -467,6 +486,9 @@ export function bendTableProblem(t: unknown): string | null {
  * table's rows: a miss, said why.
  */
 export function lookupBend(t: BendTable, thickness: number, radius: number, angle: number): { use: BendTableUse; kFactor: number } | { miss: string } {
+  if (!Number.isFinite(thickness) || !Number.isFinite(radius) || !Number.isFinite(angle)) {
+    return { miss: `table ${t.id} requires finite thickness, radius, and angle` };
+  }
   const deg = angle * 180 / Math.PI, rows = t.rows.map((r, i) => ({ r, i, k: rowKFactor(r) })).filter(x => near(x.r.thickness, thickness));
   const fmt = (x: number) => String(+x.toFixed(6));
   if (!rows.length) return { miss: `table ${t.id} has no row for ${fmt(thickness)} mm` };

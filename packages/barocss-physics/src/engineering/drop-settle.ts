@@ -100,7 +100,7 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
     const localCenterMM: MutVec3 = [proxy.sourceCenterMM[0], proxy.sourceCenterMM[1], proxy.sourceCenterMM[2]];
     let initialCenterMM: MutVec3;
     let initialOrientation: Quat;
-    if (part.initialPose) {
+    if (part.initialPose !== undefined) {
       const pose = normalizePose(part.initialPose, 'part.initialPose');
       initialCenterMM = transformPoint(pose, localCenterMM);
       initialOrientation = pose.orientationXYZW;

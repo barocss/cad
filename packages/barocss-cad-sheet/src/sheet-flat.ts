@@ -166,7 +166,7 @@ const nameOf = (c: Ctx, f: string) => c.faces.get(f)!.name ?? f;
 export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPattern {
   const T = options.thickness, table = options.bendTable ?? null, K = options.kFactor ?? 0.5;
   if ((options.kFactor === undefined) === (table === null)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a K-factor or a bend table (one of them)');
-  if (!(T > 0) || !(K >= 0 && K <= 1)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a thickness above 0 and a K-factor from 0 to 1');
+  if (!Number.isFinite(T) || !(T > 0) || !Number.isFinite(K) || !(K >= 0 && K <= 1)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a thickness above 0 and a K-factor from 0 to 1');
   let size = 1;
   for (const v of brep.vertices) size = Math.max(size, Math.abs(v.point[0]), Math.abs(v.point[1]), Math.abs(v.point[2]));
   const c: Ctx = {

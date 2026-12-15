@@ -638,6 +638,9 @@ function flatCutToProfileAndPolygon(cut: SheetFlatCutSpec): {
   readonly box: { readonly min: XY; readonly max: XY };
 } {
   if (cut.kind === 'circle') {
+    if (!Array.isArray(cut.center) || !Number.isFinite(cut.center[0]) || !Number.isFinite(cut.center[1])) {
+      throw sheetMetalError('PARAMETER', 'flat cut circle center must be finite [x, y]');
+    }
     if (!(cut.radius > MIN_LEN) || !Number.isFinite(cut.radius)) {
       throw sheetMetalError('PARAMETER', 'flat cut circle radius must be > 0');
     }
@@ -660,8 +663,14 @@ function flatCutToProfileAndPolygon(cut: SheetFlatCutSpec): {
     };
   }
   if (cut.kind === 'rectangle') {
-    if (!(cut.width > MIN_LEN) || !(cut.height > MIN_LEN)) {
-      throw sheetMetalError('PARAMETER', 'flat cut rectangle width and height must be > 0');
+    if (!Array.isArray(cut.center) || !Number.isFinite(cut.center[0]) || !Number.isFinite(cut.center[1])) {
+      throw sheetMetalError('PARAMETER', 'flat cut rectangle center must be finite [x, y]');
+    }
+    if (!Number.isFinite(cut.width) || !Number.isFinite(cut.height) || !(cut.width > MIN_LEN) || !(cut.height > MIN_LEN)) {
+      throw sheetMetalError('PARAMETER', 'flat cut rectangle width and height must be finite and > 0');
+    }
+    if (cut.angleDeg !== undefined && !Number.isFinite(cut.angleDeg)) {
+      throw sheetMetalError('PARAMETER', 'flat cut rectangle angleDeg must be finite');
     }
     const [cx, cy] = cut.center;
     const a = ((cut.angleDeg ?? 0) * Math.PI) / 180;
@@ -674,8 +683,14 @@ function flatCutToProfileAndPolygon(cut: SheetFlatCutSpec): {
     return polygonCutData(corners);
   }
   if (cut.kind === 'slot') {
-    if (!(cut.width > MIN_LEN) || !(cut.length > cut.width)) {
-      throw sheetMetalError('PARAMETER', 'flat cut slot requires length > width > 0');
+    if (!Array.isArray(cut.center) || !Number.isFinite(cut.center[0]) || !Number.isFinite(cut.center[1])) {
+      throw sheetMetalError('PARAMETER', 'flat cut slot center must be finite [x, y]');
+    }
+    if (!Number.isFinite(cut.width) || !Number.isFinite(cut.length) || !(cut.width > MIN_LEN) || !(cut.length > cut.width)) {
+      throw sheetMetalError('PARAMETER', 'flat cut slot requires finite length > width > 0');
+    }
+    if (cut.angleDeg !== undefined && !Number.isFinite(cut.angleDeg)) {
+      throw sheetMetalError('PARAMETER', 'flat cut slot angleDeg must be finite');
     }
     const [cx, cy] = cut.center;
     const a = ((cut.angleDeg ?? 0) * Math.PI) / 180;
@@ -714,8 +729,11 @@ function flatCutToProfileAndPolygon(cut: SheetFlatCutSpec): {
       box: { min: [minX, minY], max: [maxX, maxY] },
     };
   }
-  if (cut.points.length < 3) {
+  if (cut.kind !== 'polygon' || !Array.isArray(cut.points) || cut.points.length < 3) {
     throw sheetMetalError('PARAMETER', 'flat cut polygon requires at least 3 vertices');
+  }
+  if (cut.points.some(pt => !Array.isArray(pt) || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))) {
+    throw sheetMetalError('PARAMETER', 'flat cut polygon vertices must have finite [x, y] coordinates');
   }
   const area = polySignedArea(cut.points);
   const pts = area >= 0 ? [...cut.points] : [...cut.points].reverse();

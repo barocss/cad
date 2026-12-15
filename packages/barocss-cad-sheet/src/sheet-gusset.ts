@@ -127,10 +127,21 @@ export function planSheetGusset(input: SheetGussetPlanInput): SheetGussetPrismPl
     if (s > sMax) sMax = s;
   }
   const bendSpan = sMax - sMin;
-  if (!(width > 0.5)) return fail('PARAMETER', 'gusset width must be above 0.5 mm');
-  if (!(leg1 > 0.5 && leg2 > 0.5)) return fail('PARAMETER', 'gusset leg lengths must be above 0.5 mm');
+  if (!Number.isFinite(T) || !(T > 0)) return fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (profile !== 'triangular' && profile !== 'flat') {
+    return fail('PARAMETER', `gusset profile must be triangular or flat (got "${String(profile)}")`);
+  }
+  if (!Number.isFinite(width) || !(width > 0.5)) return fail('PARAMETER', 'gusset width must be finite and above 0.5 mm');
+  if (!Number.isFinite(leg1) || !Number.isFinite(leg2) || !(leg1 > 0.5 && leg2 > 0.5)) {
+    return fail('PARAMETER', 'gusset leg lengths must be finite and above 0.5 mm');
+  }
+  if (!Number.isFinite(count) || !(count >= 1)) return fail('PARAMETER', 'gusset count must be finite and at least 1');
+  if (!Number.isFinite(offset)) return fail('PARAMETER', 'gusset offset must be finite');
 
   const nCount = Math.max(1, Math.min(8, Math.round(count)));
+  if (nCount > 1 && (!Number.isFinite(spacing) || !(spacing > width))) {
+    return fail('PARAMETER', `gusset spacing (${spacing} mm) must be finite and exceed width (${width} mm)`);
+  }
   const totalSpan = nCount > 1 ? (nCount - 1) * spacing + width : width;
   if (totalSpan >= bendSpan - 0.2) {
     return fail('PARAMETER', `[GUSSET_FIT] gusset span (${+totalSpan.toFixed(2)} mm) exceeds bend width (${+bendSpan.toFixed(2)} mm)`);

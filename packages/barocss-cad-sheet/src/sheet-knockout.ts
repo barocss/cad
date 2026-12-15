@@ -138,18 +138,24 @@ export function buildSheetKnockoutTools(
     sheetThickness,
   } = params;
 
-  if (!(diameter >= 6)) fail('PARAMETER', 'sheet-knockout diameter must be at least 6 mm');
-  if (!(kerfWidth >= 0.3)) fail('PARAMETER', 'sheet-knockout kerfWidth must be at least 0.3 mm');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'sheet-knockout center must be finite [u, v] coordinates');
+  }
+  if (!Number.isFinite(sheetThickness) || !(sheetThickness > 0)) {
+    fail('PARAMETER', 'sheet-knockout sheetThickness must be finite and positive');
+  }
+  if (!Number.isFinite(diameter) || !(diameter >= 6)) fail('PARAMETER', 'sheet-knockout diameter must be a finite number at least 6 mm');
+  if (!Number.isFinite(kerfWidth) || !(kerfWidth >= 0.3)) fail('PARAMETER', 'sheet-knockout kerfWidth must be a finite number at least 0.3 mm');
   if (!Number.isInteger(tabCount) || tabCount < 2 || tabCount > 4) {
     fail('PARAMETER', 'sheet-knockout tabCount must be an integer between 2 and 4');
   }
-  if (!(tabWidth >= 0.6)) fail('PARAMETER', 'sheet-knockout tabWidth must be at least 0.6 mm');
+  if (!Number.isFinite(tabWidth) || !(tabWidth >= 0.6)) fail('PARAMETER', 'sheet-knockout tabWidth must be a finite number at least 0.6 mm');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-knockout angle must be a finite number');
-  if (depth !== null && !(depth >= 0.1)) {
-    fail('PARAMETER', 'sheet-knockout depth must be at least 0.1 mm when specified');
+  if (depth !== null && (!Number.isFinite(depth) || !(depth >= 0.1))) {
+    fail('PARAMETER', 'sheet-knockout depth must be a finite number at least 0.1 mm when specified');
   }
-  if (outerDiameter < 0) {
-    fail('PARAMETER', 'sheet-knockout outerDiameter must be non-negative');
+  if (!Number.isFinite(outerDiameter) || outerDiameter < 0) {
+    fail('PARAMETER', 'sheet-knockout outerDiameter must be a finite non-negative number');
   }
   if (outerDiameter > 0 && outerDiameter < diameter + 2 * kerfWidth + 2.0) {
     fail('PARAMETER', `sheet-knockout outerDiameter (${outerDiameter} mm) must exceed inner diameter (${diameter} mm) by at least ${(2 * kerfWidth + 2).toFixed(1)} mm`);

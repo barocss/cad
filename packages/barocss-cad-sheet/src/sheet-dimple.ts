@@ -81,21 +81,27 @@ export function buildSheetDimple(input: SheetDimpleInput): SheetDimpleResult {
   if (!VALID_SHAPES.has(shape)) {
     fail('PARAMETER', `dimple shape must be "round", "rectangle", or "hex" (got "${String(shape)}")`);
   }
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'dimple center must be finite [u, v] coordinates');
+  }
+  if (direction !== 'up' && direction !== 'down') {
+    fail('PARAMETER', `dimple direction must be up or down (got "${String(direction)}")`);
+  }
   const T = targetSheet.thickness;
-  if (!(T > 0)) fail('PARAMETER', 'sheet thickness must be positive');
-  if (!(size > 2 * T + 1)) {
-    fail('PARAMETER', `dimple size (${size} mm) must exceed 2 × sheet thickness + 1 mm (minimum ${(2 * T + 1).toFixed(1)} mm)`);
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (!Number.isFinite(size) || !(size > 2 * T + 1)) {
+    fail('PARAMETER', `dimple size (${size} mm) must be finite and exceed 2 × sheet thickness + 1 mm (minimum ${(2 * T + 1).toFixed(1)} mm)`);
   }
   const L = shape === 'rectangle' ? (input.length ?? size) : size;
-  if (!(L > 2 * T + 1)) {
-    fail('PARAMETER', `dimple length (${L} mm) must exceed 2 × sheet thickness + 1 mm (minimum ${(2 * T + 1).toFixed(1)} mm)`);
+  if (!Number.isFinite(L) || !(L > 2 * T + 1)) {
+    fail('PARAMETER', `dimple length (${L} mm) must be finite and exceed 2 × sheet thickness + 1 mm (minimum ${(2 * T + 1).toFixed(1)} mm)`);
   }
-  if (!(D >= 0.3)) fail('PARAMETER', 'dimple depth must be at least 0.3 mm');
-  if (!(draftAngle >= 0 && draftAngle <= 60)) {
+  if (!Number.isFinite(D) || !(D >= 0.3)) fail('PARAMETER', 'dimple depth must be a finite number at least 0.3 mm');
+  if (!Number.isFinite(draftAngle) || !(draftAngle >= 0 && draftAngle <= 60)) {
     fail('PARAMETER', 'dimple draft angle must be between 0° and 60°');
   }
   const holeD = input.holeDiameter ?? 0;
-  if (!(holeD >= 0)) fail('PARAMETER', 'dimple pilot hole diameter must be 0 or greater');
+  if (!Number.isFinite(holeD) || !(holeD >= 0)) fail('PARAMETER', 'dimple pilot hole diameter must be a finite number 0 or greater');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'dimple angle must be finite');
 
   const alphaRad = (draftAngle * Math.PI) / 180;

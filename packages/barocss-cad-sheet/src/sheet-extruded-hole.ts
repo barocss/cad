@@ -67,21 +67,27 @@ export function buildSheetExtrudedHole(input: SheetExtrudedHoleInput): SheetExtr
   } = input;
 
   const T = targetSheet.thickness;
-  if (!(T > 0)) fail('PARAMETER', 'sheet thickness must be positive');
-  if (!(innerDiameter >= 1.2 && innerDiameter <= 500)) {
+  if (!Number.isFinite(T) || !(T > 0)) fail('PARAMETER', 'sheet thickness must be finite and positive');
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'extruded hole center must be finite [u, v] coordinates');
+  }
+  if (direction !== 'up' && direction !== 'down') {
+    fail('PARAMETER', `extruded hole direction must be up or down (got "${String(direction)}")`);
+  }
+  if (!Number.isFinite(innerDiameter) || !(innerDiameter >= 1.2 && innerDiameter <= 500)) {
     fail('PARAMETER', 'extruded hole inner diameter must be between 1.2 and 500 mm');
   }
-  if (!(H >= 0.5 && H <= Math.max(40, T * 12))) {
+  if (!Number.isFinite(H) || !(H >= 0.5 && H <= Math.max(40, T * 12))) {
     fail('PARAMETER', `extruded hole collar height (${H} mm) must be between 0.5 and ${Math.max(40, T * 12).toFixed(1)} mm`);
   }
   const wallT = input.wallThickness ?? Math.max(0.35, Number((T * 0.75).toFixed(4)));
   const minWallT = Math.max(0.25, T * 0.35);
-  if (!(wallT >= minWallT && wallT <= T + 1e-6)) {
+  if (!Number.isFinite(wallT) || !(wallT >= minWallT && wallT <= T + 1e-6)) {
     fail('PARAMETER', `extruded hole wall thickness (${wallT} mm) must be between ${minWallT.toFixed(2)} and ${T.toFixed(2)} mm`);
   }
   const flare = input.flare ?? Number((T * 0.45).toFixed(4));
   const maxFlare = Math.min(T * 1.5, H * 0.65);
-  if (!(flare >= 0 && flare <= maxFlare + 1e-6)) {
+  if (!Number.isFinite(flare) || !(flare >= 0 && flare <= maxFlare + 1e-6)) {
     fail('PARAMETER', `extruded hole root flare (${flare} mm) must be between 0 and ${maxFlare.toFixed(2)} mm`);
   }
   if (!Number.isInteger(count) || count < 1 || count > 12) {
@@ -98,8 +104,8 @@ export function buildSheetExtrudedHole(input: SheetExtrudedHoleInput): SheetExtr
   const rInBase = rIn + cIn;
   const outerDiameter = Number((rOut * 2).toFixed(4));
 
-  if (count > 1 && !(spacing >= rOutBase * 2 + 0.8)) {
-    fail('PARAMETER', `extruded hole spacing (${spacing} mm) must be at least ${(rOutBase * 2 + 0.8).toFixed(1)} mm so collars do not overlap`);
+  if (count > 1 && (!Number.isFinite(spacing) || !(spacing >= rOutBase * 2 + 0.8))) {
+    fail('PARAMETER', `extruded hole spacing (${spacing} mm) must be finite and at least ${(rOutBase * 2 + 0.8).toFixed(1)} mm so collars do not overlap`);
   }
 
   // Industrial constant-volume pre-pierced pilot hole diameter estimate for sheet burring.
@@ -133,7 +139,7 @@ export function buildSheetExtrudedHole(input: SheetExtrudedHoleInput): SheetExtr
   // Compute centers of all `count` collars centered symmetrically around `center`.
   const collarCenters: Point[] = [];
   for (let k = 0; k < count; k++) {
-    const offsetAlongX = (k - (count - 1) / 2) * spacing;
+    const offsetAlongX = count > 1 ? (k - (count - 1) / 2) * spacing : 0;
     collarCenters.push(add(baseCenterWorld, scale(x3, offsetAlongX)));
   }
 

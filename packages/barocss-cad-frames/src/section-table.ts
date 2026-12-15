@@ -40,7 +40,7 @@ export function sectionTableProblem(t: unknown): string | null {
   if (!at) return 'a section table needs an id';
   for (const k of Object.keys(o)) if (!['id', 'kind', 'label', 'source', 'estimate', 'rows'].includes(k)) return `${at}: unknown field ${k}`;
   const kind = o.kind as SectionTableKind;
-  if (!(kind in DIMS)) return `${at}: kind must be rect-tube, round-tube, angle, channel, i-beam or tslot (not ${String(o.kind)})`;
+  if (typeof o.kind !== 'string' || !Object.hasOwn(DIMS, o.kind)) return `${at}: kind must be rect-tube, round-tube, angle, channel, i-beam or tslot (not ${String(o.kind)})`;
   if (o.source !== undefined && typeof o.source !== 'string') return `${at}: source must be text`;
   if (o.source !== undefined && o.estimate === true) return `${at}: cite its source or say estimate: true — not both`;
   if (!Array.isArray(o.rows) || !o.rows.length) return `${at}: rows must list at least one size`;
@@ -65,6 +65,12 @@ export function sectionTableProblem(t: unknown): string | null {
 }
 /** A size from a table (checked first): its spec, and whether it is an estimate and where from; or the miss, naming the sizes held. */
 export function lookupSection(t: SectionTable, size: string): { readonly spec: FrameSectionSpec; readonly estimate: boolean; readonly source?: string } | { readonly miss: string } {
+  if (!t || typeof t !== 'object' || !Array.isArray(t.rows) || typeof t.kind !== 'string' || !Object.hasOwn(DIMS, t.kind)) {
+    return { miss: 'invalid section table' };
+  }
+  if (typeof size !== 'string') {
+    return { miss: `the section table ${t.id} has no size ${String(size)} (sizes: ${t.rows.map(x => x.size).join(', ')})` };
+  }
   const r = t.rows.find(x => x.size === size);
   if (!r) return { miss: `the section table ${t.id} has no size ${String(size)} (sizes: ${t.rows.map(x => x.size).join(', ')})` };
   const src = r.source ?? (r.estimate ? undefined : t.source);

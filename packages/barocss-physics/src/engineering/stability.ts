@@ -24,7 +24,7 @@ import type {
 } from './types.js';
 
 function isBrepBody(body: StabilityBodyInput): body is BrepStabilityBodyInput {
-  return 'brep' in body && body.brep !== undefined;
+  return Object.hasOwn(body, 'brep') && 'brep' in body && body.brep !== undefined;
 }
 
 function resolveDensityGPerCm3(body: BrepStabilityBodyInput, label: string): number {
@@ -80,6 +80,9 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
     let source: 'direct' | 'brep';
 
     if (isBrepBody(body)) {
+      if (!body.brep || typeof body.brep !== 'object') {
+        engineeringError('INVALID_CONFIG', `${label}.brep must be a valid B-Rep object`);
+      }
       const densityGPerCm3 = resolveDensityGPerCm3(body, label);
       const props = brepMassProperties(body.brep, densityGPerCm3, body.massPropertiesOptions);
       massKg = props.mass / 1000; // MMGS grams -> kg

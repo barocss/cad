@@ -85,12 +85,18 @@ export function buildSheetHalfShearTools(
   if (direction !== 'up' && direction !== 'down') {
     fail('PARAMETER', `sheet-half-shear direction must be up or down (got "${String(direction)}")`);
   }
-  if (!(diameter >= 1.5)) fail('PARAMETER', 'sheet-half-shear diameter must be at least 1.5 mm');
-  if (shape === 'obround' && !(slotLength >= diameter + 1.0)) {
-    fail('PARAMETER', `obround sheet-half-shear slotLength (${slotLength} mm) must exceed diameter + 1.0 mm (${(diameter + 1.0).toFixed(1)} mm)`);
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'sheet-half-shear center must be finite [u, v] coordinates');
   }
-  if (!(depth >= 0.2)) fail('PARAMETER', 'sheet-half-shear depth must be at least 0.2 mm');
-  if (!(chamfer >= 0)) fail('PARAMETER', 'sheet-half-shear chamfer must be non-negative');
+  if (!Number.isFinite(sheetThickness) || !(sheetThickness > 0)) {
+    fail('PARAMETER', 'sheet-half-shear sheetThickness must be finite and positive');
+  }
+  if (!Number.isFinite(diameter) || !(diameter >= 1.5)) fail('PARAMETER', 'sheet-half-shear diameter must be a finite number at least 1.5 mm');
+  if (shape === 'obround' && (!Number.isFinite(slotLength) || !(slotLength >= diameter + 1.0))) {
+    fail('PARAMETER', `obround sheet-half-shear slotLength (${slotLength} mm) must be finite and exceed diameter + 1.0 mm (${(diameter + 1.0).toFixed(1)} mm)`);
+  }
+  if (!Number.isFinite(depth) || !(depth >= 0.2)) fail('PARAMETER', 'sheet-half-shear depth must be a finite number at least 0.2 mm');
+  if (!Number.isFinite(chamfer) || !(chamfer >= 0)) fail('PARAMETER', 'sheet-half-shear chamfer must be a finite non-negative number');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-half-shear angle must be finite');
 
   const t = Math.max(0.3, sheetThickness);

@@ -85,12 +85,18 @@ export function buildSheetLanceTabTools(
   if (direction !== 'up' && direction !== 'down') {
     fail('PARAMETER', `sheet-lance-tab direction must be up or down (got "${String(direction)}")`);
   }
-  if (!(length >= 4)) fail('PARAMETER', 'sheet-lance-tab length must be at least 4 mm');
-  if (!(width >= 2.5)) fail('PARAMETER', 'sheet-lance-tab width must be at least 2.5 mm');
-  if (!(bendAngle >= 20 && bendAngle <= 90)) {
+  if (!Array.isArray(center) || center.length < 2 || !Number.isFinite(center[0]) || !Number.isFinite(center[1])) {
+    fail('PARAMETER', 'sheet-lance-tab center must be finite [u, v] coordinates');
+  }
+  if (!Number.isFinite(sheetThickness) || !(sheetThickness > 0)) {
+    fail('PARAMETER', 'sheet-lance-tab sheetThickness must be finite and positive');
+  }
+  if (!Number.isFinite(length) || !(length >= 4)) fail('PARAMETER', 'sheet-lance-tab length must be a finite number at least 4 mm');
+  if (!Number.isFinite(width) || !(width >= 2.5)) fail('PARAMETER', 'sheet-lance-tab width must be a finite number at least 2.5 mm');
+  if (!Number.isFinite(bendAngle) || !(bendAngle >= 20 && bendAngle <= 90)) {
     fail('PARAMETER', `sheet-lance-tab bendAngle (${bendAngle}°) must be between 20° and 90°`);
   }
-  if (holeDiameter < 0) fail('PARAMETER', 'sheet-lance-tab holeDiameter must be non-negative');
+  if (!Number.isFinite(holeDiameter) || holeDiameter < 0) fail('PARAMETER', 'sheet-lance-tab holeDiameter must be a finite non-negative number');
   if (!Number.isFinite(angleDeg)) fail('PARAMETER', 'sheet-lance-tab angle must be finite');
 
   const t = Math.max(0.3, sheetThickness);

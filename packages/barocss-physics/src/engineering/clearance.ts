@@ -107,12 +107,30 @@ function computeVerticesAabb(vertices: readonly MutVec3[]): Aabb3 {
 
 function buildTriangleFaceLookup(triCount: number, faces?: readonly ClearanceMeshFace[]): (string | null)[] {
   const lookup = new Array<string | null>(triCount).fill(null);
-  if (!faces) return lookup;
-  for (const face of faces) {
-    const startTri = Math.floor(face.indexOffset / 3);
+  if (faces === undefined) return lookup;
+  if (!Array.isArray(faces)) {
+    engineeringError('INVALID_CONFIG', 'mesh.faces must be an array');
+  }
+  for (let i = 0; i < faces.length; i++) {
+    const face = faces[i];
+    if (!face || typeof face !== 'object' || typeof face.faceId !== 'string') {
+      engineeringError('INVALID_CONFIG', `mesh.faces[${i}] must be an object with string faceId`);
+    }
+    if (
+      typeof face.indexOffset !== 'number'
+      || !Number.isInteger(face.indexOffset)
+      || face.indexOffset < 0
+      || typeof face.indexCount !== 'number'
+      || !Number.isInteger(face.indexCount)
+      || face.indexCount < 0
+    ) {
+      engineeringError('INVALID_CONFIG', `mesh.faces[${i}] indexOffset and indexCount must be non-negative finite integers`);
+    }
+    const startTri = Math.max(0, Math.floor(face.indexOffset / 3));
     const countTri = Math.floor(face.indexCount / 3);
-    for (let t = startTri; t < startTri + countTri && t < triCount; t++) {
-      if (t >= 0) lookup[t] = face.faceId;
+    const endTri = Math.min(triCount, startTri + countTri);
+    for (let t = startTri; t < endTri; t++) {
+      lookup[t] = face.faceId;
     }
   }
   return lookup;
@@ -713,7 +731,10 @@ export function checkMotionClearance(input: MotionClearanceInput): MotionClearan
   });
 
   const ignored = new Set<string>();
-  if (input.ignorePairs) {
+  if (input.ignorePairs !== undefined) {
+    if (!Array.isArray(input.ignorePairs)) {
+      engineeringError('INVALID_CONFIG', 'ignorePairs must be an array');
+    }
     for (const pair of input.ignorePairs) {
       if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
         engineeringError('INVALID_CONFIG', 'ignorePairs entries must be [partAId, partBId] string tuples');
@@ -751,11 +772,14 @@ export function checkMotionClearance(input: MotionClearanceInput): MotionClearan
       engineeringError('INVALID_CONFIG', `steps[${stepIndex}] must be an object`);
     }
     const t = assertFiniteNumber(step.t, `steps[${stepIndex}].t`);
-    const posesMap = step.poses ?? {};
+    const posesMap = step.poses !== undefined ? step.poses : {};
+    if (typeof posesMap !== 'object' || posesMap === null || Array.isArray(posesMap)) {
+      engineeringError('INVALID_CONFIG', `steps[${stepIndex}].poses must be an object`);
+    }
 
     const stepPoses = preparedParts.map((part) => {
-      const rawPose = posesMap[part.id];
-      return rawPose ? normalizePose(rawPose, `steps[${stepIndex}].poses[${part.id}]`) : part.initialPose;
+      const rawPose = Object.hasOwn(posesMap, part.id) ? posesMap[part.id] : undefined;
+      return rawPose !== undefined ? normalizePose(rawPose, `steps[${stepIndex}].poses[${part.id}]`) : part.initialPose;
     });
     const stepAabbs = preparedParts.map((part, idx) => worldPartAabb(part, stepPoses[idx]));
     const meshCache = new Map<string, WorldMeshView>();

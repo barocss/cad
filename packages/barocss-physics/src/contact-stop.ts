@@ -154,7 +154,7 @@ export function buildContactStopBvh(mesh: ContactStopMesh, leafSize = 4): Contac
   const P = mesh.positions instanceof Float64Array ? mesh.positions : Float64Array.from(mesh.positions);
   const I = mesh.indices instanceof Uint32Array ? mesh.indices : Uint32Array.from(mesh.indices);
   const nt = Math.floor(I.length / 3);
-  const leaf = Math.max(1, Math.floor(leafSize));
+  const leaf = Number.isFinite(leafSize) ? Math.max(1, Math.floor(leafSize)) : 4;
 
   const triNormals = new Float64Array(3 * nt);
   const triBoxes = new Float64Array(6 * nt);
@@ -2199,25 +2199,32 @@ export function querySweptContact(input: SweptContactQueryInput): SweptContactHi
 
   let dx = 0, dy = 0, dz = 0;
   let requestedDistance = 0;
-  if (input.delta) {
+  let validMotion = Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz);
+  if (validMotion && input.delta) {
     const rawDx = input.delta[0], rawDy = input.delta[1], rawDz = input.delta[2];
     requestedDistance = Math.hypot(rawDx, rawDy, rawDz);
-    if (requestedDistance > EPS_LEN) {
+    if (Number.isFinite(requestedDistance) && requestedDistance > EPS_LEN) {
       dx = rawDx / requestedDistance;
       dy = rawDy / requestedDistance;
       dz = rawDz / requestedDistance;
+    } else {
+      validMotion = false;
     }
-  } else if (input.direction && input.requestedDistance !== undefined) {
+  } else if (validMotion && input.direction && input.requestedDistance !== undefined) {
     const dirLen = Math.hypot(input.direction[0], input.direction[1], input.direction[2]);
     requestedDistance = Math.max(0, input.requestedDistance);
-    if (dirLen > EPS_LEN && requestedDistance > EPS_LEN) {
+    if (Number.isFinite(dirLen) && dirLen > EPS_LEN && Number.isFinite(requestedDistance) && requestedDistance > EPS_LEN) {
       dx = input.direction[0] / dirLen;
       dy = input.direction[1] / dirLen;
       dz = input.direction[2] / dirLen;
+    } else {
+      validMotion = false;
     }
+  } else {
+    validMotion = false;
   }
 
-  if (!(requestedDistance > EPS_LEN) || !Number.isFinite(requestedDistance)) {
+  if (!validMotion || !(requestedDistance > EPS_LEN) || !Number.isFinite(requestedDistance)) {
     return {
       tHit: 0,
       t_hit: 0,

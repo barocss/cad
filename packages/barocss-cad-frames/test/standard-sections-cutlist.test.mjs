@@ -158,3 +158,14 @@ test('structural frame built from EN_SHS & EN_IPE exports deterministic Cut-List
   assert.match(csvGrouped, /portal_frame\/0;portal_frame\/2/);
   assert.match(csvGrouped, /portal_frame\/1;portal_frame\/3/);
 });
+
+test('#3968 listStandardSectionCodes and lookupStandardSection safely handle unknown, empty, prototype-key, and non-string inputs', () => {
+  for (const badCatalog of ['nonexistent', 'toString', 'constructor', '__proto__', 'valueOf', '', 123, null]) {
+    assert.deepEqual(listStandardSectionCodes(badCatalog), [], `expected [] for catalog ${String(badCatalog)}`);
+  }
+  assert.equal(listStandardSectionCodes('en-ipe').length, EN_IPE_SECTIONS.rows.length);
+
+  for (const badCode of [null, undefined, 123, {}, [], '', '   ']) {
+    assert.equal(lookupStandardSection(badCode), null, `expected null for code ${String(badCode)}`);
+  }
+});
