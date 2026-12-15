@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { symmetricEigen3 } from '@barocss/cad';
 import {
   normalizeInertiaTensorLocal,
   validateCollisionOverride,
@@ -12,7 +13,7 @@ import { emptyDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { readStudioDoc } from '../src/engine/migrate';
 import { rotationMatrix } from '../src/engine/placement';
-import { buildLinkVisualAndCollision } from '../src/robot/collisionProxy';
+import { buildBoundingCylinderMeshMm, buildLinkVisualAndCollision } from '../src/robot/collisionProxy';
 import {
   clearBodyCollisionOverride,
   clearBodyPhysicalOverride,
@@ -610,4 +611,80 @@ test('#3877 hardening: partial multi-body collision disable, multi-body stabilit
   assert.ok(subLine);
   assertNear(subLine.mass, 650, 1e-6, 'sub-assembly BOM mass must equal COTS override 650g without double-counting children');
   assert.equal(subLine.physicalProvenance, 'vendor_datasheet');
+
+  // 5. #4028: Sub-assembly mass-only physicalOverride SSOT parity across computeAssemblyPhysicalReport & evaluateDocStability
+  const subReport = computeAssemblyPhysicalReport(topAsmDoc, []);
+  assertNear(subReport.totalMassKg, 0.65, 1e-9, '#4028 sub-assembly report totalMassKg');
+  assert.equal(subReport.missing.length, 0, '#4028 sub-assembly report must have zero missing items');
+  assert.equal(subReport.items.length, 1);
+  // c1 at [0..20, 0..20, 0..20] (com=[10,10,10]) and c2 at [30..50, 0..20, 0..20] (com=[40,10,10]) -> combined CoM = [25, 10, 10]
+  assertNear(subReport.centerOfMassMm[0], 25, 1e-6, '#4028 sub-assembly CoM X');
+  assertNear(subReport.centerOfMassMm[1], 10, 1e-6, '#4028 sub-assembly CoM Y');
+  assertNear(subReport.centerOfMassMm[2], 10, 1e-6, '#4028 sub-assembly CoM Z');
+  assert.ok(subReport.items[0].inertiaWorldKgM2 !== null, '#4028 sub-assembly inertiaWorldKgM2 must be derived from children, not null');
+  const subEig = symmetricEigen3(subReport.items[0].inertiaWorldKgM2!);
+  assert.ok(
+    subEig.values.every(v => v > 0),
+    `#4028 sub-assembly derived inertiaWorldKgM2 must be SPD (eigenvalues: ${subEig.values.join(', ')})`,
+  );
+
+  const subStab = evaluateDocStability(topAsmDoc, [], { datumZ: 0 });
+  assert.ok(subStab !== null, '#4028 evaluateDocStability must not return null for pure sub-assembly with mass-only physicalOverride');
+  assertNear(subStab.totalMassKg, 0.65, 1e-6, '#4028 sub-assembly stability totalMassKg');
+  assertNear(subStab.centerOfMassMm[0], 25, 1e-6, '#4028 sub-assembly stability CoM X');
+  assert.equal(subStab.stable, true, '#4028 sub-assembly supported by both c1 and c2 feet must be stable');
+});
+
+test('#4028: buildBoundingCylinderMeshMm produces positive signed volume and outward cap normals along all 3 axes (X, Y, Z)', () => {
+  const boxVerts = (w: number, d: number, h: number): Float64Array => new Float64Array([
+    0, 0, 0, w, 0, 0, w, d, 0, 0, d, 0,
+    0, 0, h, w, 0, h, w, d, h, 0, d, h,
+  ]);
+  const cases: { label: string; dims: [number, number, number]; axisVec: [number, number, number] }[] = [
+    { label: 'X-elongated (80x10x10)', dims: [80, 10, 10], axisVec: [1, 0, 0] },
+    { label: 'Y-elongated (10x80x10)', dims: [10, 80, 10], axisVec: [0, 1, 0] },
+    { label: 'Z-elongated (10x10x80)', dims: [10, 10, 80], axisVec: [0, 0, 1] },
+  ];
+
+  for (const { label, dims, axisVec } of cases) {
+    const segments = 24;
+    const mesh = buildBoundingCylinderMeshMm(boxVerts(...dims), 0, segments);
+    const { positions: p, indices: idx } = mesh;
+
+    // 1. Compute signed volume = (1/6) Σ v0 · (v1 × v2) -> must be strictly positive!
+    let signedVol6 = 0;
+    for (let t = 0; t < idx.length; t += 3) {
+      const i0 = idx[t] * 3, i1 = idx[t + 1] * 3, i2 = idx[t + 2] * 3;
+      const ax = p[i0], ay = p[i0 + 1], az = p[i0 + 2];
+      const bx = p[i1], by = p[i1 + 1], bz = p[i1 + 2];
+      const cx = p[i2], cy = p[i2 + 1], cz = p[i2 + 2];
+      signedVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    }
+    const signedVol = signedVol6 / 6;
+    assert.ok(signedVol > 0, `${label}: expected strictly positive signed volume, got ${signedVol}`);
+
+    // 2. Verify bottom-cap triangles (touching center vertex 0) point along -axisVec,
+    //    and top-cap triangles (touching center vertex 1) point along +axisVec!
+    let bottomCapCount = 0;
+    let topCapCount = 0;
+    for (let t = 0; t < idx.length; t += 3) {
+      const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+      if (a !== 0 && a !== 1) continue;
+      const e1x = p[b * 3] - p[a * 3], e1y = p[b * 3 + 1] - p[a * 3 + 1], e1z = p[b * 3 + 2] - p[a * 3 + 2];
+      const e2x = p[c * 3] - p[a * 3], e2y = p[c * 3 + 1] - p[a * 3 + 1], e2z = p[c * 3 + 2] - p[a * 3 + 2];
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const dot = nx * axisVec[0] + ny * axisVec[1] + nz * axisVec[2];
+      if (a === 0) {
+        bottomCapCount++;
+        assert.ok(dot < 0, `${label}: bottom cap normal must point along -axis (dot=${dot})`);
+      } else {
+        topCapCount++;
+        assert.ok(dot > 0, `${label}: top cap normal must point along +axis (dot=${dot})`);
+      }
+    }
+    assert.equal(bottomCapCount, segments);
+    assert.equal(topCapCount, segments);
+  }
 });

@@ -345,6 +345,7 @@ function resolveInstanceWorldPhysics(
     }
 
     // If CoM or inertia wasn't explicitly overridden, derive fallback from the instance's own geometry
+    // AND any nested visible sub-assembly instances (in this instance's local frame, #4028).
     if (!comLocalMm || !inertiaLocalKgM2) {
       const instDoc = cutDocOf(inst, container);
       const localBodies = (nestedPath.length === 0 ? preEvaluated?.get(inst.id) : undefined) ?? (() => {
@@ -360,6 +361,32 @@ function resolveInstanceWorldPhysics(
         const k = mat.density / KERNEL_DENSITY;
         const I = b.inertia ? symmetrize(b.inertia.flat().map(x => x * k * 1e-9)) : [0, 0, 0, 0, 0, 0, 0, 0, 0];
         geomParts.push({ massKg: m, comMm: b.centroid, inertiaKgM2: I });
+      }
+      if (inst.doc.instances?.length && nestedPath.length < 16) {
+        const childItems: AssemblyPhysicalItem[] = [];
+        const childMissing: AssemblyPhysicalMissingItem[] = [];
+        for (const child of inst.doc.instances) {
+          if (child.hidden) continue;
+          resolveInstanceWorldPhysics(
+            child,
+            inst.doc,
+            IDENTITY_MAT3,
+            [0, 0, 0],
+            '',
+            host,
+            [...nestedPath, child.id],
+            undefined,
+            childItems,
+            childMissing,
+          );
+        }
+        for (const ci of childItems) {
+          geomParts.push({
+            massKg: ci.massKg,
+            comMm: ci.centerOfMassWorldMm,
+            inertiaKgM2: ci.inertiaWorldKgM2 ?? [0, 0, 0, 0, 0, 0, 0, 0, 0],
+          });
+        }
       }
       if (geomParts.length > 0) {
         const combined = combineRigidBodyInertias(geomParts);
