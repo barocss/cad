@@ -158,9 +158,11 @@ export function expandPatterns(doc: StudioDoc): StudioDoc {
   const own = (doc.instances ?? []).filter(i => !i.pattern && !i.mirror);
   const livePatterns = (patterns ?? []).filter(p => own.some(i => i.id === p.seed));
   const liveMirrors = (mirrors ?? []).filter(m => own.some(i => i.id === m.seed));
-  // (A pattern/mirror that breaks its rules — a file's, a doc built by hand — makes no occurrences: never NaN.)
+  // (A pattern/mirror that breaks its rules — a file's, a doc built by hand, or a handed mirror on a sub-assembly — makes no occurrences: never NaN or distorted H·R·F.)
   const soundPattern = (p: InstancePattern, seed: PartInstance) => patternProblem(seed.name, p) === undefined;
-  const soundMirror = (m: InstanceMirror, seed: PartInstance) => mirrorPlaneProblem(m.plane, `Mirror of ${seed.name}`) === null;
+  const soundMirror = (m: InstanceMirror, seed: PartInstance) =>
+    mirrorPlaneProblem(m.plane, `Mirror of ${seed.name}`) === null
+    && !(m.handed && seed.doc.instances?.length);
   const instances = own.flatMap(i => [
     i,
     ...livePatterns.filter(p => p.seed === i.id && soundPattern(p, i)).flatMap(p => occurrencesOf(i, p)),
