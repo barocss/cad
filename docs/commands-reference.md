@@ -22,14 +22,14 @@ Single-source-of-truth command catalog generated directly from `CadCommandRegist
 | `doc.set_parameter` | `document` | `doc` | Create or update a named numeric parameter in the active document. |
 | `export.step` | `export` | `io` | Export the active document solid(s) to deterministic ISO 10303-21 STEP. |
 | `export.stl` | `export` | `io` | Export the active solid body to STL mesh bytes. |
-| `extrude` | `solid` | `doc` | Extrude a closed 2D sketch into a solid body with optional boolean operation. |
+| `extrude` | `solid` | `doc` | Extrude a closed 2D sketch into a solid body with optional termination boundaries and boolean operation. |
 | `fillet` | `modify` | `doc` | Apply a constant-radius edge fillet to one or more solid edges. |
-| `hole` | `modify` | `doc` | Cut a through or blind circular hole into an existing solid body. |
+| `hole` | `modify` | `doc` | Cut a through or blind circular hole (with optional counterbore, countersink, pattern, termination, and far-side seat) into an existing solid body. |
 | `inverse_edit` | `direct` | `doc` | Direct-to-parametric inverse/reverse edit via InverseEditResolver (Class 1/2/3). |
 | `mesh.convert` | `mesh` | `doc` | Convert a watertight triangle mesh into an analytic B-Rep base-feature solid. |
 | `promote` | `direct` | `doc` | Promote V-E-F-B entities: edge-to-pipe, face-to-extrude, face-to-revolve, or silhouettes-to-carve. |
 | `rail_revolve` | `solid` | `doc` | Revolve a side profile sketch around an axis while modulating radial distance along a base rail sketch (ellipse, polygon, or freeform curve). |
-| `revolve` | `solid` | `doc` | Revolve a closed 2D sketch around an axis in sketch space. |
+| `revolve` | `solid` | `doc` | Revolve a closed 2D sketch around an axis in sketch space with optional termination boundaries. |
 | `sketch.circle` | `sketch` | `doc` | Create a 2D circular sketch profile on XY/XZ/YZ or an explicit plane. |
 | `sketch.polygon` | `sketch` | `doc` | Create a closed 2D polygonal sketch profile. |
 | `sketch.rectangle` | `sketch` | `doc` | Create a 2D rectangular sketch profile on XY/XZ/YZ or an explicit plane. |
@@ -144,16 +144,21 @@ Export the active solid body to STL mesh bytes.
 
 ### `extrude`
 
-Extrude a closed 2D sketch into a solid body with optional boolean operation.
+Extrude a closed 2D sketch into a solid body with optional termination boundaries and boolean operation.
 
 - **Category**: `solid` · **Side Effects**: `doc` · **Additional Properties**: `false`
 
 | Parameter | Type | Required | Constraints | Description |
 | --- | --- | --- | --- | --- |
 | `sketch` | `integer` | No | >= 0 | Sketch node index (defaults to latest sketch). |
-| `height` | `number` | Yes | > 0 | Extrusion distance in mm. |
+| `height` | `number` | No | > 0 | Extrusion distance in mm (required unless `to` is provided). |
+| `from` | `number` | No | — | Optional start offset distance along sketch normal in mm. |
+| `fromObject` | `object` | No | — | Optional start termination boundary ({ plane, planeRef, or constructPoint }). |
+| `to` | `string \| object` | No | — | Optional end termination ("next", { plane }, { planeRef }, { constructPoint }, or { targetNode, faces? }). |
+| `direction` | integer (`1`, `-1`) | No | — | Explicit extrusion direction sign along sketch normal (1 or -1). |
+| `op` | string (`new`, `join`, `cut`, `intersect`) | No | — | Native extrude boolean mode ("new", "join", "cut", or "intersect"). |
 | `operation` | string (`new`, `union`, `difference`, `intersect`) | No | — | Boolean operation with target body (default "new"). |
-| `targetNode` | `integer` | No | >= 0 | Optional target solid node index for boolean operations. |
+| `targetNode` | `integer` | No | >= 0 | Optional target solid node index for boolean or termination operations. |
 | `symmetric` | `boolean` | No | — | Extrude symmetrically on both sides of the sketch plane. |
 | `flip` | `boolean` | No | — | Flip extrusion direction along -normal. |
 | `draft` | `number` | No | — | Optional draft angle in degrees. |
@@ -177,7 +182,7 @@ Apply a constant-radius edge fillet to one or more solid edges.
 
 ### `hole`
 
-Cut a through or blind circular hole into an existing solid body.
+Cut a through or blind circular hole (with optional counterbore, countersink, pattern, termination, and far-side seat) into an existing solid body.
 
 - **Category**: `modify` · **Side Effects**: `doc` · **Additional Properties**: `false`
 
@@ -188,6 +193,13 @@ Cut a through or blind circular hole into an existing solid body.
 | `depth` | `number` | No | > 0 | Optional blind depth in mm (omit for through hole). |
 | `axis` | string (`x`, `y`, `z`) | No | — | Hole axis (default "z"). |
 | `side` | string (`min`, `max`) | No | — | Entry side along axis (default "max"). |
+| `counterbore` | `object` | No | — | Optional near-side counterbore { diameter, depth } in mm. |
+| `countersink` | `number` | No | > 0 | Optional near-side countersink diameter in mm. |
+| `countersinkAngle` | `number` | No | > 0, <= 179.9 | Optional near-side countersink angle in degrees. |
+| `pattern` | `object` | No | — | Optional linear ({ count, step: [dx, dy] }) or circular ({ count, about: [cx, cy] }) hole pattern. |
+| `fromObject` | `object` | No | — | Optional start termination boundary ({ plane, planeRef, or constructPoint }). |
+| `to` | `string \| object` | No | — | Optional end termination ("through", { plane }, { planeRef }, or { constructPoint }). |
+| `far` | `string \| object` | No | — | Optional far-side exit seat for through holes ("same", { type: "counterbore", diameter, depth }, or { type: "countersink", diameter, angle? }). |
 | `targetNode` | `integer` | No | >= 0 | Optional target solid node index. |
 
 ### `inverse_edit`
@@ -266,7 +278,7 @@ Revolve a side profile sketch around an axis while modulating radial distance al
 
 ### `revolve`
 
-Revolve a closed 2D sketch around an axis in sketch space.
+Revolve a closed 2D sketch around an axis in sketch space with optional termination boundaries.
 
 - **Category**: `solid` · **Side Effects**: `doc` · **Additional Properties**: `false`
 
@@ -274,8 +286,12 @@ Revolve a closed 2D sketch around an axis in sketch space.
 | --- | --- | --- | --- | --- |
 | `sketch` | `integer` | No | >= 0 | Sketch node index (defaults to latest sketch). |
 | `axis` | string (`x`, `y`) | No | — | Sketch axis ("x" \| "y", default "y"). |
-| `angle` | `number` | No | > 0, <= 360 | Revolve sweep angle in degrees (default 360). |
+| `angle` | `number` | No | > 0, <= 360 | Revolve sweep angle in degrees (defaults to 360 when `to` is omitted). |
+| `angle2` | `number` | No | > 0, <= 360 | Optional second-side sweep angle in degrees when direction is "two-sided". |
+| `direction` | string \| integer (`one-side`, `symmetric`, `two-sided`, `1`, `-1`) | No | — | Optional sweep direction mode or sign (1 \| -1). |
 | `origin` | `array` | No | minItems: 2, maxItems: 2 | Optional 2D axis origin [u, v] in mm. |
+| `fromObject` | `object` | No | — | Optional start termination boundary ({ plane, planeRef, or constructPoint }). |
+| `to` | `object` | No | — | Optional end termination boundary ({ plane, planeRef, or constructPoint }). |
 | `operation` | string (`new`, `union`, `difference`, `intersect`) | No | — | Boolean operation with target body (default "new"). |
 | `targetNode` | `integer` | No | >= 0 | Optional target solid node index. |
 
