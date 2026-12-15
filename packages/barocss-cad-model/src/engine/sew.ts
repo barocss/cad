@@ -80,6 +80,14 @@ export function sewNode(snapshot: SewSnapshot, tol: number): Extract<ModelNode, 
 }
 
 export function sewNodeProblem(node: Record<string, unknown>): string | null {
-  try { sewNode({ surfaces: node.surfaces as readonly RawNurbsSurface[], names: node.names as string[] }, node.tolerance === undefined ? 0 : node.tolerance as number); return null; }
+  try {
+    if (Array.isArray(node.targets) && node.targets.length >= 2) {
+      const tol = node.tolerance === undefined ? 0 : node.tolerance;
+      if (typeof tol !== 'number' || !Number.isFinite(tol) || tol < 0 || tol > 1) return 'Sew tolerance must be between 0 and 1 mm.';
+      return null;
+    }
+    sewNode({ surfaces: node.surfaces as readonly RawNurbsSurface[], names: node.names as string[] }, node.tolerance === undefined ? 0 : node.tolerance as number);
+    return null;
+  }
   catch (error) { return error instanceof Error ? error.message : String(error); }
 }

@@ -730,7 +730,7 @@ export type CadPartFeature = Base & (
    * `${id}.cap<label>` at them.
    */
   | { readonly kind: 'subd'; readonly cage: { readonly positions: readonly number[] | Float64Array; readonly faces: readonly (readonly number[])[]; readonly creases?: readonly (readonly [number, number])[]; readonly weightedCreases?: readonly { readonly edge: readonly [number, number]; readonly sharpness: number }[] }; readonly steps?: 1 | 2 }
-  | { readonly kind: 'sew'; readonly surfaces: readonly { readonly degreeU: number; readonly degreeV: number; readonly knotsU: readonly number[]; readonly knotsV: readonly number[]; readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[]; readonly weights: readonly (readonly number[])[] }[]; readonly tolerance?: number }
+  | { readonly kind: 'sew'; readonly surfaces?: readonly { readonly degreeU: number; readonly degreeV: number; readonly knotsU: readonly number[]; readonly knotsV: readonly number[]; readonly controlPoints: readonly (readonly (readonly [number, number, number])[])[]; readonly weights: readonly (readonly number[])[] }[]; readonly targets?: readonly string[]; readonly tolerance?: number }
   /**
    * R6a (issue #2167, D53–D54): an involute spur gear on the XY plane, about `center`, from z `from` through
    * `faceWidth` — 20°, no profile shift in this stage (other input refused with its code). Faces `<id>.flankL#k`,

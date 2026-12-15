@@ -16,14 +16,16 @@ import {
   type BrepLoop,
 } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { pointInPolygon as pointInPolygon2D, type XY } from '../brep/curved-arrangement.js';
+import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface, signedArea2D, solve3 } from '../brep/direct-heal.js';
 import { assignBrepEdgeNames } from '../brep/edge-names.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
-import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import { bodyScaleMM, readConeGeometry } from './transform-face.js';
 
 export type CombineCutOffsetFaces = 'all' | 'selected';
 export type CombineCutOffsetEdges = 'sharp' | 'round';
@@ -72,9 +74,7 @@ type ConeEq = {
   readonly out: 1 | -1;
   readonly selected: boolean;
 };
-type XY = readonly [number, number];
 
-const _coneD1Buf = new Float64Array(9);
 const SMOOTH_NORMAL_DOT = 1 - 1e-4;
 
 function refuse(
@@ -88,69 +88,6 @@ function refuse(
     diagnosticCode,
     ...extra,
   });
-}
-
-function bodyScaleMM(brep: Brep): number {
-  let maxCoord = 1;
-  for (const v of brep.vertices) {
-    for (let k = 0; k < 3; k++) maxCoord = Math.max(maxCoord, Math.abs(v.point[k]));
-  }
-  return maxCoord;
-}
-
-function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 'selected' | 'origApex'> | null {
-  if (face.analytic?.kind === 'cone') {
-    const d = face.analytic;
-    const slope = Math.tan(d.halfAngle);
-    if (slope > 1e-9 && Number.isFinite(slope)) {
-      const a = unit(d.axis);
-      const apex = sub(d.origin, scale(a, d.radius / slope));
-      return { apex, a, slope, halfAngle: d.halfAngle, out: d.outward };
-    }
-  }
-  if (face.surface.kind !== 'surface') return null;
-  const rev = revolutionOf(face.surface, scaleMM);
-  if (!rev || rev.profile.kind !== 'line') return null;
-  const { p: pA, q: pB } = rev.profile;
-  const dr = pB[0] - pA[0];
-  const dh = pB[1] - pA[1];
-  if (Math.abs(dr) <= 1e-9 * scaleMM || Math.abs(dh) <= 1e-9 * scaleMM) return null;
-  const rawSlope = dr / dh;
-  const sign = rawSlope > 0 ? 1 : -1;
-  const a = scale(unit(rev.a), sign);
-  const slope = Math.abs(rawSlope);
-  const halfAngle = Math.atan(slope);
-  const hApex = pA[1] - pA[0] / rawSlope;
-  const apex = add(rev.c, scale(unit(rev.a), hApex));
-  const dom = surfaceDomain(face.surface);
-  const d1 = surfaceD1Into(face.surface);
-  let out: 1 | -1 = 1;
-  if (d1(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _coneD1Buf)) {
-    const pt: Point = [_coneD1Buf[0], _coneD1Buf[1], _coneD1Buf[2]];
-    const su: Point = [_coneD1Buf[3], _coneD1Buf[4], _coneD1Buf[5]];
-    const sv: Point = [_coneD1Buf[6], _coneD1Buf[7], _coneD1Buf[8]];
-    const rawN = cross(su, sv);
-    const nLen = len(rawN);
-    if (nLen > 1e-12) {
-      const sgn = face.sense === 'forward' ? 1 : -1;
-      const n = scale(rawN, sgn / nLen);
-      const d = sub(pt, apex);
-      const rad = sub(d, scale(a, dot(d, a)));
-      if (len(rad) > 1e-12) {
-        out = dot(n, rad) >= 0 ? 1 : -1;
-      }
-    }
-  }
-  return { apex, a, slope, halfAngle, out };
-}
-
-function solve3(rows: readonly [Point, Point, Point], b: readonly [number, number, number]): Point | null {
-  const c0 = cross(rows[1], rows[2]);
-  const det = dot(rows[0], c0);
-  if (Math.abs(det) < 1e-12) return null;
-  const c1 = cross(rows[2], rows[0]);
-  const c2 = cross(rows[0], rows[1]);
-  return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
 }
 
 function dedupePlanes(list: readonly PlaneEq[], tol: number, refPoint: Point): PlaneEq[] {
@@ -468,75 +405,6 @@ function projectCurveAlongConeToPlane(curve: Curve, cone: ConeEq, plane: PlaneEq
   return { ...curve, controlPoints, weights };
 }
 
-function rebuildBilinearPlaneSurface(
-  id: string,
-  points: readonly Point[],
-  origin: Point,
-  normal: Point,
-  xHint?: Point,
-): Surface {
-  const n = unit(normal);
-  let uAxis: Point;
-  if (xHint) {
-    const proj = sub(xHint, scale(n, dot(xHint, n)));
-    uAxis = len(proj) > 1e-9 ? unit(proj) : unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  } else {
-    uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  }
-  const vAxis = unit(cross(n, uAxis));
-
-  const localOrigin = points.length > 0
-    ? sub(points[0], scale(n, dot(sub(points[0], origin), n)))
-    : origin;
-
-  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-  for (const pt of points) {
-    const d = sub(pt, localOrigin);
-    const u = dot(d, uAxis);
-    const v = dot(d, vAxis);
-    if (u < uMin) uMin = u;
-    if (u > uMax) uMax = u;
-    if (v < vMin) vMin = v;
-    if (v > vMax) vMax = v;
-  }
-  if (!Number.isFinite(uMin)) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
-  const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
-  const at = (u: number, v: number): Point => add(localOrigin, add(scale(uAxis, u), scale(vAxis, v)));
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
-      [at(uMin - pad, vMin - pad), at(uMin - pad, vMax + pad)],
-      [at(uMax + pad, vMin - pad), at(uMax + pad, vMax + pad)],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
-}
-
-function affinePcurveOnBilinearPlane(edgeCurve: Curve, surface: Surface, id: string): Curve {
-  const S00 = surface.controlPoints[0][0];
-  const dU = sub(surface.controlPoints[1][0], S00);
-  const dV = sub(surface.controlPoints[0][1], S00);
-  const uLen2 = dot(dU, dU);
-  const vLen2 = dot(dV, dV);
-  const controlPoints = edgeCurve.controlPoints.map(pt => {
-    const d = sub(pt, S00);
-    return [dot(d, dU) / uLen2, dot(d, dV) / vLen2, 0] as Point;
-  });
-  return {
-    kind: 'curve',
-    id,
-    degree: edgeCurve.degree,
-    knots: [...edgeCurve.knots],
-    controlPoints,
-    weights: [...edgeCurve.weights],
-  };
-}
-
 function extendCylinderSurface(surface: Surface, cyl: CylEq, zMin: number, zMax: number): Surface {
   const factor = cyl.selected ? cyl.r / cyl.origR : 1;
   const pad = Math.max(0.5, 0.25 * Math.max(zMax - zMin, 1));
@@ -617,21 +485,6 @@ function extendConeSurface(surface: Surface, cone: ConeEq, zMin: number, zMax: n
   return { ...surface, controlPoints: cp };
 }
 
-function signedArea2D(pts: readonly XY[]): number {
-  if (pts.length < 3) return 0;
-  const x0 = pts[0][0];
-  const y0 = pts[0][1];
-  let area2 = 0;
-  for (let i = 1; i + 1 < pts.length; i++) {
-    const ax = pts[i][0] - x0;
-    const ay = pts[i][1] - y0;
-    const bx = pts[i + 1][0] - x0;
-    const by = pts[i + 1][1] - y0;
-    area2 += ax * by - bx * ay;
-  }
-  return area2 / 2;
-}
-
 function segmentsIntersect2D(a: XY, b: XY, c: XY, d: XY, eps: number): boolean {
   const maxAx = Math.max(a[0], b[0]), minAx = Math.min(a[0], b[0]);
   const maxAy = Math.max(a[1], b[1]), minAy = Math.min(a[1], b[1]);
@@ -653,18 +506,6 @@ function segmentsIntersect2D(a: XY, b: XY, c: XY, d: XY, eps: number): boolean {
     && r[1] >= Math.min(p[1], q[1]) - eps
     && r[1] <= Math.max(p[1], q[1]) + eps;
   return onSeg(c, d, a) || onSeg(c, d, b) || onSeg(a, b, c) || onSeg(a, b, d);
-}
-
-function pointInPolygon2D(pt: XY, poly: readonly XY[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1];
-    const xj = poly[j][0], yj = poly[j][1];
-    const crosses = (yi > pt[1]) !== (yj > pt[1])
-      && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi;
-    if (crosses) inside = !inside;
-  }
-  return inside;
 }
 
 /** Validate updated planar face loops: winding, positive area, zero self-intersection, and hole containment. */

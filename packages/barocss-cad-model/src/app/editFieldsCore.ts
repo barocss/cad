@@ -919,7 +919,7 @@ export function editFieldsCore(
         },
       });
       break;
-    case 'sew': number('tol', SEW_TOLERANCE_LABEL, 'mm', n => (n as typeof node).tolerance ?? 0, (n, v) => { const next = { ...(n as typeof node) }; sewTolerance(next.surfaces, v); if (v > 0) next.tolerance = v; else delete next.tolerance; return next; }); break;
+    case 'sew': number('tol', SEW_TOLERANCE_LABEL, 'mm', n => (n as typeof node).tolerance ?? 0, (n, v) => { const next = { ...(n as typeof node) }; if (next.targets?.length) { if (!Number.isFinite(v) || v < 0 || v > 1) return next; } else { sewTolerance(next.surfaces ?? [], v); } if (v > 0) next.tolerance = v; else delete next.tolerance; return next; }); break;
     case 'face-thread':
       number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).pitch), (n, pitch) => ({ ...(n as typeof node), pitch }));
       number('len', 'Length (0: whole face)', 'mm', (n, ctx) => ctx.num((n as typeof node).length ?? 0), (n, length) => {

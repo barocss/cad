@@ -2,7 +2,7 @@ import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { analyticCone, analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface } from '../brep/direct-heal.js';
+import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface, signedArea2D, solve3 } from '../brep/direct-heal.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
@@ -41,7 +41,7 @@ type XY = readonly [number, number];
 
 const _coneD1Buf = new Float64Array(9);
 
-function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 'selected'> | null {
+export function readConeGeometry(face: BrepFace, scaleMM: number): Omit<ConeEq, 'selected'> | null {
   if (face.analytic?.kind === 'cone') {
     const d = face.analytic;
     const slope = Math.tan(d.halfAngle);
@@ -101,7 +101,7 @@ function refuse(kind: 'INPUT' | 'GEOMETRY', code: 'SELECTION' | 'CAPABILITY' | '
   throw new BrepError(kind, `${code}: [${bracketCode}] ${detail}`);
 }
 
-function bodyScaleMM(brep: Brep): number {
+export function bodyScaleMM(brep: Brep): number {
   let maxCoord = 1;
   for (const v of brep.vertices) {
     for (let k = 0; k < 3; k++) maxCoord = Math.max(maxCoord, Math.abs(v.point[k]));
@@ -133,15 +133,6 @@ function applyMat(m: Matrix3, v: Point): Point {
     m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
     m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
   ];
-}
-
-function solve3(rows: readonly [Point, Point, Point], b: readonly [number, number, number]): Point | null {
-  const c0 = cross(rows[1], rows[2]);
-  const det = dot(rows[0], c0);
-  if (Math.abs(det) < 1e-12) return null;
-  const c1 = cross(rows[2], rows[0]);
-  const c2 = cross(rows[0], rows[1]);
-  return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
 }
 
 function dedupePlanes(list: readonly PlaneEq[], tol: number, refPoint: Point): PlaneEq[] {
@@ -503,21 +494,6 @@ function extendCylinderSurface(surface: Surface, cyl: CylEq, zMin: number, zMax:
     return { ...surface, controlPoints: cp };
   }
   return surface;
-}
-
-function signedArea2D(pts: readonly XY[]): number {
-  if (pts.length < 3) return 0;
-  const x0 = pts[0][0];
-  const y0 = pts[0][1];
-  let area2 = 0;
-  for (let i = 1; i + 1 < pts.length; i++) {
-    const ax = pts[i][0] - x0;
-    const ay = pts[i][1] - y0;
-    const bx = pts[i + 1][0] - x0;
-    const by = pts[i + 1][1] - y0;
-    area2 += ax * by - bx * ay;
-  }
-  return area2 / 2;
 }
 
 /** Validate updated planar face loops: positive outer CCW area, CW holes, non-degenerate width/area. */

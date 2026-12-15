@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, param, sewSpec, BarocssError, Location } from '../dist/api/index.js';
-import { evaluateCadPart, checkBrep, outputOf, saveCadPart, loadCadPart, surfaceAreaOf, tessellateBrep } from '../dist/index.js';
+import { evaluateCadPart, checkBrep, outputOf, saveCadPart, loadCadPart, surfaceAreaOf, tessellateBrep, brepMassProperties, sewBreps, unstitchSurfaceSheet, reverseSurfaceSheet } from '../dist/index.js';
 
 // Independent asymmetric 40 × 30 × 12 box; mixed authored orientations and nonunit domains.
 const points = [
@@ -134,4 +134,65 @@ test('public sew: native save/read retains recipe order, numeric tolerance and n
     assert.deepEqual(outputOf(loaded, 'sew1').brep, outputOf(snapshot, 'sew1').brep);
     const reopened = part('reopened', loaded.document); qualifiedBox(reopened); assert.deepEqual(namesOf(reopened), namesOf(accepted));
   }
+});
+
+test('sewBreps & part sew targets restore exact watertight solid after unstitching a holed planar face (#4158, #4159)', () => {
+  // 1. Direct sewBreps round-trip on Box (64x32x8) with through-hole Ø8 -> unstitch Top -> sew
+  const baseSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32] },
+      { id: 'ex1', kind: 'extrude', sketch: 'sk0', height: 8 },
+      { id: 'h2', kind: 'hole', target: 'ex1', center: [32, 16], radius: 4, axis: 'z' },
+    ],
+  });
+  const baseBrep = baseSnap.outputs[0].brep;
+  const expectedVol = 64 * 32 * 8 - Math.PI * 16 * 8;
+  near(brepMassProperties(baseBrep, 1).volume, expectedVol, 1e-2);
+
+  const unstitched = unstitchSurfaceSheet({ id: 'u1', brep: baseBrep, faces: ['ex1.top'] });
+  assert.equal(unstitched.breps.length, 2);
+
+  // Re-sew verbatim -> exact watertight solid with identical volume and strict B-Rep validity
+  const resewn = sewBreps({ id: 's1', breps: unstitched.breps });
+  assert.equal(resewn.bodies[0].kind, 'solid');
+  assert.equal(resewn.shells[0].closed, true);
+  assert.equal(checkBrep(resewn, { strict: true }).valid, true);
+  near(brepMassProperties(resewn, 1).volume, expectedVol, 1e-2);
+
+  // Re-sew after flipping the detached holed top face -> still orients outward and restores exact volume
+  const flippedTop = reverseSurfaceSheet({ id: 'r1', brep: unstitched.breps[1] }).brep;
+  const resewnFlipped = sewBreps({ id: 's2', breps: [unstitched.breps[0], flippedTop] });
+  assert.equal(checkBrep(resewnFlipped, { strict: true }).valid, true);
+  near(brepMassProperties(resewnFlipped, 1).volume, expectedVol, 1e-2);
+
+  // 2. Declarative part-model pipeline: Box + Hole -> unstitch-surface -> sew (targets) consumes both sheets -> 1 solid
+  const docSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32] },
+      { id: 'ex1', kind: 'extrude', sketch: 'sk0', height: 8 },
+      { id: 'h2', kind: 'hole', target: 'ex1', center: [32, 16], radius: 4, axis: 'z' },
+      { id: 'u3', kind: 'unstitch-surface', target: 'h2', faces: ['ex1.top'] },
+      { id: 's4', kind: 'sew', targets: ['u3/0', 'u3/1'] },
+    ],
+  });
+  assert.equal(docSnap.outputs.length, 1, 'sew with targets must consume the two input open sheets and output 1 solid');
+  const outBrep = docSnap.outputs[0].brep;
+  assert.equal(outBrep.bodies[0].kind, 'solid');
+  assert.equal(checkBrep(outBrep, { strict: true }).valid, true);
+  near(brepMassProperties(outBrep, 1).volume, expectedVol, 1e-2);
+
+  // 3. Unmatched open edges still refuse with SEW_UNMATCHED_EDGES
+  const allExploded = unstitchSurfaceSheet({ id: 'uAll', brep: baseBrep }).breps;
+  assert.throws(
+    () => sewBreps({ id: 'sOpen', breps: allExploded.slice(1) }),
+    e => /SEW_UNMATCHED_EDGES/.test(e?.details?.diagnostic?.diagnosticCode ?? '') || /do not close/.test(e?.message ?? ''),
+  );
 });
