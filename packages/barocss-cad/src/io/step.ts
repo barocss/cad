@@ -15,6 +15,7 @@ import {
   type StepFlatnessPmiSpec,
   type StepFlatnessPmiTarget,
   type StepGeometricToleranceTarget,
+  type StepManufacturingCalloutTarget,
   type StepMaterialSpec,
   type StepSemanticPmiBundle,
   type StepThreadPmiTarget,
@@ -119,6 +120,7 @@ export function exportStep(
     (options.semanticPmi?.tolerances?.length ?? 0) > 0 ||
     (options.semanticPmi?.dimensions?.length ?? 0) > 0 ||
     (options.semanticPmi?.threads?.length ?? 0) > 0 ||
+    (options.semanticPmi?.manufacturingCallouts?.length ?? 0) > 0 ||
     semanticMaterial !== undefined;
   const needsFaceLookup = hasFlatnessPmi || hasSemanticPmi;
   const schema =
@@ -255,11 +257,16 @@ export function exportStep(
       spec,
       ...resolveExportedFaceTargetsForThread(spec.targetFaceId, spec.brepIndex, `cosmetic thread "${spec.designation}"`),
     }));
+    const mfgCalloutTargets: StepManufacturingCalloutTarget[] = (options.semanticPmi?.manufacturingCallouts ?? []).map(spec => ({
+      spec,
+      ...resolveExportedFaceTargetsForThread(spec.targetFaceId, spec.brepIndex, `manufacturing callout "${spec.label}"`),
+    }));
     writeSemanticPmi(add_, definition, shape, context, mm, {
       datums: datumTargets,
       tolerances: toleranceTargets,
       dimensions: dimensionTargets,
       threads: threadTargets,
+      manufacturingCallouts: mfgCalloutTargets,
       ...(semanticMaterial ? { material: semanticMaterial } : {}),
     });
   }
@@ -312,12 +319,15 @@ export {
   type StepGeometricToleranceSpec,
   type StepDimensionPmiSpec,
   type StepThreadPmiSpec,
+  type StepManufacturingCalloutKind,
+  type StepManufacturingCalloutSpec,
   type StepMaterialSpec,
   type StepSemanticPmiBundle,
   type StepDatumRecord,
   type StepGeometricToleranceRecord,
   type StepDimensionPmiRecord,
   type StepThreadPmiRecord,
+  type StepManufacturingCalloutRecord,
   type StepMaterialRecord,
   type StepInvalidSemanticPmiEntry,
   type StepSemanticPmiReport,

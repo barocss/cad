@@ -43,6 +43,8 @@ export type CadModelCode =
   | 'LINKED_DESIGN_UNKNOWN' | 'LINKED_DESIGN_INVALID' | 'OCCURRENCE_CONFIG_UNKNOWN' | 'OCCURRENCE_CONFIG_INVALID' | 'RELINK_INVALID' | 'MIRROR_VALUE' | 'NO_MIRROR'
   // print preview, named inspection views & named section views
   | 'PRINT_PREVIEW_INPUT' | 'INSPECTION_VIEW_INPUT' | 'SECTION_VIEW_INPUT' | 'CANVAS_INPUT'
+  // non-destructive per-process manufacturing setups (#3901)
+  | 'MFG_SETUP_INVALID' | 'MFG_SETUP_UNKNOWN'
   // bearings and their housings
   | 'BEARING_HOUSING_REFERENCE' | 'BEARING_HOUSING_SCOPE' | 'BEARING_HOUSING_CYCLE' | 'BEARING_HOUSING_POSE' | 'BEARING_HOUSING_EVALUATION'
   // rows

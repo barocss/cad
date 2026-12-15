@@ -25,6 +25,7 @@ import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { checkDocumentPhysicalOverrides } from './physicalOverridesCheck';
 import { validateDocumentContactSets } from '../doc/contactSets';
 import { checkDocumentLinkedDesignsAndMirrors } from './linkedDesignCheck';
+import { checkDocumentManufacturingSetups } from './manufacturingSetupCheck';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentCanvases } from './canvases';
 import { regionExtrudeProblem } from './regionExtrude';
@@ -421,6 +422,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (contactSetFinding) throw refusal(contactSetFinding.code, contactSetFinding.reason);
   const linkedProblem = checkDocumentLinkedDesignsAndMirrors(doc as unknown as Record<string, unknown>);
   if (linkedProblem) throw refusal(linkedProblem.code, linkedProblem.message);
+  const mfgSetupProblem = checkDocumentManufacturingSetups(doc as unknown as Record<string, unknown>);
+  if (mfgSetupProblem) throw refusal(mfgSetupProblem.code, mfgSetupProblem.message);
   const [sectionProblem] = checkDocumentSectionViews(doc);
   if (sectionProblem) throw refused(sectionProblem);
   const [canvasProblem] = checkDocumentCanvases(doc);

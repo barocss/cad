@@ -25,3 +25,4 @@ export * from './doc/pluginNodeResolve';
 export * from './doc/frameIsolation';
 export * from './doc/physicalOverride';
 export * from './doc/contactSets';
+export type * from './doc/manufacturingSetupTypes';

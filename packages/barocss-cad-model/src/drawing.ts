@@ -23,5 +23,14 @@ export {
 export * from './drawing/welds';
 export * from './drawing/baseline';
 export { minorDiameter, threadMarks, threadCallouts, type DrawingThreadCallout } from './drawing/threads';
+export {
+  formatManufacturingCalloutLabel,
+  resolveManufacturingCallouts,
+  projectManufacturingCalloutsTo2D,
+  manufacturingCalloutsToStepPmi,
+  type ResolvedManufacturingCallout3D,
+  type ResolveManufacturingCalloutsResult,
+  type DrawingManufacturingCallout,
+} from './drawing/manufacturingAnnotations3d';
 export { sheetSvg, sheetsSvg } from './io/svg';
 export { sheetPdf, sheetsPdf, pdfMissing, type PdfTextMode, type PdfExportOptions } from './io/pdf';

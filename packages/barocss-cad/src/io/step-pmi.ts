@@ -482,11 +482,72 @@ export interface StepThreadPmiSpec {
   readonly brepIndex?: number;
 }
 
+export type StepManufacturingCalloutKind =
+  | 'surface-roughness'
+  | 'kerf'
+  | 'fit-tolerance'
+  | 'thread-note'
+  | 'draft-note'
+  | 'weld-note'
+  | 'process-note';
+
+export interface StepManufacturingCalloutSpec {
+  readonly id?: string;
+  readonly kind: StepManufacturingCalloutKind;
+  readonly label: string;
+  readonly setupMode?: 'fdm' | 'laser' | 'cnc' | 'weld';
+  readonly note?: string;
+  readonly raUm?: number;
+  readonly rzUm?: number;
+  readonly machiningRequired?: boolean;
+  readonly kerfMM?: number;
+  readonly kerfSide?: 'outside' | 'inside' | 'center';
+  readonly fitClass?: string;
+  readonly nominalMM?: number;
+  readonly plusToleranceMM?: number;
+  readonly minusToleranceMM?: number;
+  readonly threadDesignation?: string;
+  readonly draftAngleDeg?: number;
+  /** Target face selector matching `face.name ?? face.id`, `face.id`, or base face name before `#`. */
+  readonly targetFaceId: string;
+  readonly brepIndex?: number;
+}
+
+export interface StepManufacturingCalloutTarget {
+  readonly spec: StepManufacturingCalloutSpec;
+  readonly faceRefs: readonly string[];
+  readonly representationRef: string;
+}
+
+export interface StepManufacturingCalloutRecord {
+  readonly entityId: number;
+  readonly kind: StepManufacturingCalloutKind;
+  readonly label: string;
+  readonly setupMode?: 'fdm' | 'laser' | 'cnc' | 'weld';
+  readonly note?: string;
+  readonly raUm?: number;
+  readonly rzUm?: number;
+  readonly machiningRequired?: boolean;
+  readonly kerfMM?: number;
+  readonly kerfSide?: 'outside' | 'inside' | 'center';
+  readonly fitClass?: string;
+  readonly nominalMM?: number;
+  readonly plusToleranceMM?: number;
+  readonly minusToleranceMM?: number;
+  readonly threadDesignation?: string;
+  readonly draftAngleDeg?: number;
+  readonly shapeAspectEntityId: number;
+  readonly targetStepFaceEntityIds: readonly number[];
+  readonly targetFaceNames: readonly string[];
+  readonly targetImportedFaceIds?: readonly string[];
+}
+
 export interface StepSemanticPmiBundle {
   readonly datums?: readonly StepDatumSpec[];
   readonly tolerances?: readonly StepGeometricToleranceSpec[];
   readonly dimensions?: readonly StepDimensionPmiSpec[];
   readonly threads?: readonly StepThreadPmiSpec[];
+  readonly manufacturingCallouts?: readonly StepManufacturingCalloutSpec[];
   readonly material?: StepMaterialSpec;
 }
 
@@ -600,6 +661,7 @@ export interface StepSemanticPmiReport {
   readonly tolerances: readonly StepGeometricToleranceRecord[];
   readonly dimensions: readonly StepDimensionPmiRecord[];
   readonly threads: readonly StepThreadPmiRecord[];
+  readonly manufacturingCallouts?: readonly StepManufacturingCalloutRecord[];
   readonly material: StepMaterialRecord | null;
   readonly faceColors: Readonly<Record<string, string>>;
   readonly bodyColors: readonly string[];
@@ -631,6 +693,14 @@ export interface ExpectedSemanticPmiVerification {
     readonly effectiveDepthMM?: number;
     readonly internal?: boolean;
     readonly hand?: ThreadHand;
+  }[];
+  readonly manufacturingCallouts?: readonly {
+    readonly targetFaceName: string;
+    readonly kind: StepManufacturingCalloutKind;
+    readonly label?: string;
+    readonly raUm?: number;
+    readonly kerfMM?: number;
+    readonly fitClass?: string;
   }[];
   readonly materialName?: string;
   readonly materialDensityKgPerM3?: number;
@@ -682,6 +752,7 @@ export function writeSemanticPmi(
     readonly tolerances?: readonly StepGeometricToleranceTarget[];
     readonly dimensions?: readonly StepDimensionPmiTarget[];
     readonly threads?: readonly StepThreadPmiTarget[];
+    readonly manufacturingCallouts?: readonly StepManufacturingCalloutTarget[];
     readonly material?: StepMaterialSpec;
   },
 ): void {
@@ -864,6 +935,64 @@ export function writeSemanticPmi(
     }
     const pd = add(`PROPERTY_DEFINITION('cosmetic_thread',${desigText},${sa})`);
     const rep = add(`REPRESENTATION('cosmetic thread specification',(${items.join(',')}),${context})`);
+    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
+  }
+
+  // 6. Manufacturing Process Callout PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION, #3901)
+  for (const { spec, faceRefs, representationRef } of targets.manufacturingCallouts ?? []) {
+    const label = spec.label.trim();
+    if (!label) throw new BrepError('INPUT', 'STEP PMI: manufacturing callout label must be non-empty');
+    const aspectLabel = unicodeNameText(spec.id ?? `${spec.kind}:${spec.targetFaceId}`);
+    const labelText = unicodeNameText(label);
+    const sa = add(`SHAPE_ASPECT(${aspectLabel},'manufacturing callout target face',${productDefShape},.T.)`);
+    for (const faceRef of faceRefs) {
+      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    }
+    const items: string[] = [
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('callout_kind',${unicodeNameText(spec.kind)})`),
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('label',${labelText})`),
+    ];
+    if (spec.setupMode) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('setup_mode',${unicodeNameText(spec.setupMode)})`));
+    }
+    if (spec.note) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('note',${unicodeNameText(spec.note)})`));
+    }
+    if (spec.raUm !== undefined && Number.isFinite(spec.raUm) && spec.raUm > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('ra_um',REAL_MEASURE(${real(spec.raUm)}))`));
+    }
+    if (spec.rzUm !== undefined && Number.isFinite(spec.rzUm) && spec.rzUm > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('rz_um',REAL_MEASURE(${real(spec.rzUm)}))`));
+    }
+    if (spec.machiningRequired !== undefined) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('machining_required',${unicodeNameText(spec.machiningRequired ? 'true' : 'false')})`));
+    }
+    if (spec.kerfMM !== undefined && Number.isFinite(spec.kerfMM) && spec.kerfMM >= 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('kerf_mm',REAL_MEASURE(${real(spec.kerfMM)}))`));
+    }
+    if (spec.kerfSide) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('kerf_side',${unicodeNameText(spec.kerfSide)})`));
+    }
+    if (spec.fitClass) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('fit_class',${unicodeNameText(spec.fitClass)})`));
+    }
+    if (spec.nominalMM !== undefined && Number.isFinite(spec.nominalMM) && spec.nominalMM > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('nominal_mm',REAL_MEASURE(${real(spec.nominalMM)}))`));
+    }
+    if (spec.plusToleranceMM !== undefined && Number.isFinite(spec.plusToleranceMM)) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('plus_tolerance_mm',REAL_MEASURE(${real(spec.plusToleranceMM)}))`));
+    }
+    if (spec.minusToleranceMM !== undefined && Number.isFinite(spec.minusToleranceMM)) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('minus_tolerance_mm',REAL_MEASURE(${real(spec.minusToleranceMM)}))`));
+    }
+    if (spec.threadDesignation) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_designation',${unicodeNameText(spec.threadDesignation)})`));
+    }
+    if (spec.draftAngleDeg !== undefined && Number.isFinite(spec.draftAngleDeg) && spec.draftAngleDeg > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('draft_angle_deg',REAL_MEASURE(${real(spec.draftAngleDeg)}))`));
+    }
+    const pd = add(`PROPERTY_DEFINITION('manufacturing_callout',${labelText},${sa})`);
+    const rep = add(`REPRESENTATION('manufacturing callout specification',(${items.join(',')}),${context})`);
     add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
   }
 }
@@ -1352,6 +1481,146 @@ export function readSemanticPmiFromData(
     });
   }
 
+  // 5b. Parse Manufacturing Callout PMI (PROPERTY_DEFINITION('manufacturing_callout', ...) -> SHAPE_ASPECT -> ADVANCED_FACE)
+  const manufacturingCallouts: StepManufacturingCalloutRecord[] = [];
+  for (const [pdrId, pdr] of data) {
+    if (pdr.type !== 'PROPERTY_DEFINITION_REPRESENTATION') continue;
+    const pdId = refIdOf(pdr.args[0]);
+    const repId = refIdOf(pdr.args[1]);
+    if (pdId === null || repId === null) continue;
+    const pdEnt = data.get(pdId);
+    const repEnt = data.get(repId);
+    if (pdEnt?.type !== 'PROPERTY_DEFINITION' || pdEnt.args[0] !== 'manufacturing_callout') continue;
+    const saRef = refIdOf(pdEnt.args[2]);
+    if (saRef === null) {
+      invalidEntries.push({ entityId: pdrId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} missing SHAPE_ASPECT reference.` });
+      continue;
+    }
+    const faceEntityIds = collectFaceRefsForShapeAspect(data, saRef);
+    if (faceEntityIds.length === 0) {
+      invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} SHAPE_ASPECT #${saRef} is not linked to any ADVANCED_FACE.` });
+      continue;
+    }
+    let kind: StepManufacturingCalloutKind = 'process-note';
+    let label = typeof pdEnt.args[1] === 'string' ? pdEnt.args[1] : '';
+    let setupMode: 'fdm' | 'laser' | 'cnc' | 'weld' | undefined;
+    let note: string | undefined;
+    let raUm: number | undefined;
+    let rzUm: number | undefined;
+    let machiningRequired: boolean | undefined;
+    let kerfMM: number | undefined;
+    let kerfSide: 'outside' | 'inside' | 'center' | undefined;
+    let fitClass: string | undefined;
+    let nominalMM: number | undefined;
+    let plusToleranceMM: number | undefined;
+    let minusToleranceMM: number | undefined;
+    let threadDesignation: string | undefined;
+    let draftAngleDeg: number | undefined;
+
+    const validCalloutKinds = new Set<StepManufacturingCalloutKind>([
+      'surface-roughness',
+      'kerf',
+      'fit-tolerance',
+      'thread-note',
+      'draft-note',
+      'weld-note',
+      'process-note',
+    ]);
+    const validSetupModes = new Set<'fdm' | 'laser' | 'cnc' | 'weld'>(['fdm', 'laser', 'cnc', 'weld']);
+    const validKerfSides = new Set<'outside' | 'inside' | 'center'>(['outside', 'inside', 'center']);
+    let hasInvalidEnum = false;
+
+    if (repEnt && Array.isArray(repEnt.args[1])) {
+      for (const itemVal of repEnt.args[1]) {
+        const itemId = refIdOf(itemVal);
+        if (itemId === null) continue;
+        const itemEnt = data.get(itemId);
+        if (!itemEnt) continue;
+        const key = typeof itemEnt.args[0] === 'string' ? itemEnt.args[0] : '';
+        if (itemEnt.type === 'DESCRIPTIVE_REPRESENTATION_ITEM' && typeof itemEnt.args[1] === 'string') {
+          const sv = itemEnt.args[1];
+          if (key === 'callout_kind') {
+            if (validCalloutKinds.has(sv as StepManufacturingCalloutKind)) {
+              kind = sv as StepManufacturingCalloutKind;
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported callout_kind "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'label') {
+            label = sv;
+          } else if (key === 'setup_mode') {
+            if (validSetupModes.has(sv as 'fdm' | 'laser' | 'cnc' | 'weld')) {
+              setupMode = sv as 'fdm' | 'laser' | 'cnc' | 'weld';
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported setup_mode "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'note') {
+            note = sv;
+          } else if (key === 'machining_required') {
+            machiningRequired = sv === 'true';
+          } else if (key === 'kerf_side') {
+            if (validKerfSides.has(sv as 'outside' | 'inside' | 'center')) {
+              kerfSide = sv as 'outside' | 'inside' | 'center';
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported kerf_side "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'fit_class') {
+            fitClass = sv;
+          } else if (key === 'thread_designation') {
+            threadDesignation = sv;
+          }
+        } else if (itemEnt.type === 'VALUE_REPRESENTATION_ITEM') {
+          const val = extractRealMeasure(itemEnt.args[1]);
+          if (val !== null) {
+            if (key === 'ra_um') raUm = val;
+            else if (key === 'rz_um') rzUm = val;
+            else if (key === 'kerf_mm') kerfMM = val;
+            else if (key === 'nominal_mm') nominalMM = val;
+            else if (key === 'plus_tolerance_mm') plusToleranceMM = val;
+            else if (key === 'minus_tolerance_mm') minusToleranceMM = val;
+            else if (key === 'draft_angle_deg') draftAngleDeg = val;
+          }
+        }
+      }
+    }
+    if (hasInvalidEnum) continue;
+    if (!label) {
+      invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} missing label.` });
+      continue;
+    }
+    const targetFaceNames = faceEntityIds.map(fid => {
+      const f = data.get(fid);
+      return typeof f?.args[0] === 'string' ? f.args[0] : '';
+    });
+    const importedFaceIds = importedFaceByStepEntityId
+      ? faceEntityIds.map(fid => importedFaceByStepEntityId.get(fid)).filter((x): x is string => x !== undefined)
+      : undefined;
+    manufacturingCallouts.push({
+      entityId: pdId,
+      kind,
+      label,
+      ...(setupMode ? { setupMode } : {}),
+      ...(note ? { note } : {}),
+      ...(raUm !== undefined ? { raUm } : {}),
+      ...(rzUm !== undefined ? { rzUm } : {}),
+      ...(machiningRequired !== undefined ? { machiningRequired } : {}),
+      ...(kerfMM !== undefined ? { kerfMM } : {}),
+      ...(kerfSide ? { kerfSide } : {}),
+      ...(fitClass ? { fitClass } : {}),
+      ...(nominalMM !== undefined ? { nominalMM } : {}),
+      ...(plusToleranceMM !== undefined ? { plusToleranceMM } : {}),
+      ...(minusToleranceMM !== undefined ? { minusToleranceMM } : {}),
+      ...(threadDesignation ? { threadDesignation } : {}),
+      ...(draftAngleDeg !== undefined ? { draftAngleDeg } : {}),
+      shapeAspectEntityId: saRef,
+      targetStepFaceEntityIds: faceEntityIds,
+      targetFaceNames,
+      ...(importedFaceIds ? { targetImportedFaceIds: importedFaceIds } : {}),
+    });
+  }
+
   // 6. Resolve face & body colours
   const rawColours = readSurfaceColours(data);
   const faceColors: Record<string, string> = {};
@@ -1378,6 +1647,7 @@ export function readSemanticPmiFromData(
     tolerances,
     dimensions,
     threads,
+    ...(manufacturingCallouts.length > 0 ? { manufacturingCallouts } : {}),
     material,
     faceColors,
     bodyColors,
@@ -1465,6 +1735,24 @@ export function verifyAp242SemanticPmiBindings(
     if (!found) {
       mismatches.push(
         `Missing cosmetic thread "${expTh.designation}"${expTh.effectiveDepthMM !== undefined ? ` (depth ${expTh.effectiveDepthMM} mm)` : ''} on face "${expTh.targetFaceName}".`,
+      );
+    }
+  }
+
+  for (const expMc of expected.manufacturingCallouts ?? []) {
+    const found = (report.manufacturingCallouts ?? []).find(mc => {
+      const faceMatches = mc.targetFaceNames.some(fn => fn === expMc.targetFaceName || fn.split('#')[0] === expMc.targetFaceName);
+      if (!faceMatches) return false;
+      if (mc.kind !== expMc.kind) return false;
+      if (expMc.label !== undefined && mc.label !== expMc.label) return false;
+      if (expMc.raUm !== undefined && (mc.raUm === undefined || Math.abs(mc.raUm - expMc.raUm) > Math.max(eps, 1e-4))) return false;
+      if (expMc.kerfMM !== undefined && (mc.kerfMM === undefined || Math.abs(mc.kerfMM - expMc.kerfMM) > Math.max(eps, 1e-4))) return false;
+      if (expMc.fitClass !== undefined && mc.fitClass !== expMc.fitClass) return false;
+      return true;
+    });
+    if (!found) {
+      mismatches.push(
+        `Missing manufacturing callout (${expMc.kind}${expMc.label ? ` "${expMc.label}"` : ''}) on face "${expMc.targetFaceName}".`,
       );
     }
   }

@@ -30,6 +30,10 @@ export interface ThreeMfMeshObject {
   readonly material: string; readonly color: string;
   /** A colour per triangle (a coloured face), or null for the body's. */
   readonly triangleColors?: readonly (string | null)[];
+  /** Optional 3MF Core object type (`'model'` default, or `'other'` for modifier volumes, #3901). */
+  readonly objectType?: 'model' | 'other';
+  /** Optional per-object metadata emitted inside `<metadatagroup>` (#3901). */
+  readonly metadata?: Readonly<Record<string, string>>;
 }
 
 export interface ThreeMfComponentObject {
@@ -40,6 +44,14 @@ export interface ThreeMfComponentObject {
   /** Unused when `components` is set (child mesh objects carry their own materials and colours). */
   readonly material: string; readonly color: string;
   readonly triangleColors?: undefined;
+  readonly objectType?: 'model' | 'other';
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+export interface ThreeMfExtraFile {
+  readonly name: string;
+  readonly data: Uint8Array;
+  readonly deflate?: boolean;
 }
 
 export type ThreeMfObject = ThreeMfMeshObject | ThreeMfComponentObject;
@@ -59,6 +71,8 @@ export interface ThreeMfModel {
   readonly unit?: ThreeMfLengthUnit;
   /** Optional PNG image bytes stored at `/Metadata/thumbnail.png` with OPC package relationship. */
   readonly thumbnail?: Uint8Array;
+  /** Optional additional metadata/config files stored inside the 3MF ZIP package (e.g. `Metadata/Slic3r_PE_model.config`, #3901). */
+  readonly extraFiles?: readonly ThreeMfExtraFile[];
 }
 export interface ThreeMfStats {
   readonly objects: number; readonly items: number; readonly triangles: number; readonly vertices: number;
@@ -169,6 +183,9 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   // Validate mesh vs component objects and compute child-before-parent declaration order for 3MF core spec conformance.
   for (const [k, o] of model.objects.entries()) {
     const objName = o.name;
+    if (o.objectType !== undefined && o.objectType !== 'model' && o.objectType !== 'other') {
+      return { error: `${objName} has unsupported 3MF objectType "${String(o.objectType)}"; supported values are model, other.` };
+    }
     if (o.components !== undefined) {
       if (o.positions !== undefined || o.indices !== undefined) return { error: `${objName} cannot combine mesh geometry with component references.` };
       if (!o.components.length) return { error: `${objName} component object must reference at least one part.` };
@@ -242,8 +259,15 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
     triFace.set(k, out);
   }
   const usesGroup = faceMode === 'colorgroup' && colors.length > 0, baseId = 1, groupId = 2, firstObject = 3;
+  const usesBarocssNs = Boolean(model.source) || model.objects.some(o => o.metadata && Object.keys(o.metadata).some(k => k.startsWith('barocss:')));
+  const renderObjectMetadata = (meta?: Readonly<Record<string, string>>): string => {
+    if (!meta) return '';
+    const entries = Object.entries(meta);
+    if (!entries.length) return '';
+    return `<metadatagroup>${entries.map(([mk, mv]) => `<metadata name="${esc(mk)}">${esc(mv)}</metadata>`).join('')}</metadatagroup>`;
+  };
   const x: string[] = [];
-  x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="${unitSpec.xml}" xml:lang="en-US" xmlns="${NS_CORE}" xmlns:p="${NS_PROD}"${model.source ? ` xmlns:barocss="${NS_BAROCSS}"` : ''}${usesGroup ? ` xmlns:m="${NS_MAT}" requiredextensions="m"` : ''}>\n`);
+  x.push(`<?xml version="1.0" encoding="UTF-8"?>\n<model unit="${unitSpec.xml}" xml:lang="en-US" xmlns="${NS_CORE}" xmlns:p="${NS_PROD}"${usesBarocssNs ? ` xmlns:barocss="${NS_BAROCSS}"` : ''}${usesGroup ? ` xmlns:m="${NS_MAT}" requiredextensions="m"` : ''}>\n`);
   x.push(` <metadata name="Title">${esc(model.title)}</metadata>\n <metadata name="Application">BaroCSS Studio</metadata>\n`);
   if (model.date) x.push(` <metadata name="CreationDate">${model.date.toISOString().slice(0, 10)}</metadata>\n`);
   if (model.source) x.push(` <metadata name="barocss:SourceRevision">${esc(model.source)}</metadata>\n`);
@@ -253,19 +277,21 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   let triangles = 0, vertices = 0, verticesIn = 0, dropped = 0, open = 0, repeated = 0;
   for (const k of emitOrder) {
     const o = model.objects[k];
+    const objType = o.objectType ?? 'model';
+    const metaXml = renderObjectMetadata(o.metadata);
     if (o.components) {
       const compsXml = o.components.map(c => {
         const scaled = scaleTransform(c.transform);
         const tr = scaled && !isIdentity(scaled) ? ` transform="${scaled.map(num).join(' ')}"` : '';
         return `<component objectid="${firstObject + c.object}"${tr} p:UUID="${uuid()}"/>`;
       }).join('');
-      x.push(`  <object id="${firstObject + k}" type="model" name="${esc(o.name)}" p:UUID="${uuid()}"><components>${compsXml}</components></object>\n`);
+      x.push(`  <object id="${firstObject + k}" type="${objType}" name="${esc(o.name)}" p:UUID="${uuid()}">${metaXml}<components>${compsXml}</components></object>\n`);
       continue;
     }
     const w = welded.get(k)!, P = w.positions, T = w.triangles, F = triFace.get(k)!, V = P.length / 3;
     triangles += T.length / 3; vertices += V; verticesIn += o.positions!.length / 3; dropped += w.dropped;
     const e = edgeCheck(T, V); open += e.open; repeated += e.repeated;
-    x.push(`  <object id="${firstObject + k}" type="model" name="${esc(o.name)}" pid="${baseId}" pindex="${objBase.get(k)}" p:UUID="${uuid()}"><mesh><vertices>`);
+    x.push(`  <object id="${firstObject + k}" type="${objType}" name="${esc(o.name)}" pid="${baseId}" pindex="${objBase.get(k)}" p:UUID="${uuid()}">${metaXml}<mesh><vertices>`);
     const rows: string[] = new Array(V);
     for (let v = 0; v < V; v++) rows[v] = `<vertex x="${f32(P[3 * v])}" y="${f32(P[3 * v + 1])}" z="${f32(P[3 * v + 2])}"/>`;
     x.push(rows.join(''), '</vertices><triangles>');
@@ -284,11 +310,22 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   }
   x.push(' </build>\n</model>\n');
   const xml = new TextEncoder().encode(x.join('')), enc = new TextEncoder();
+  const reservedFiles = new Set(['[Content_Types].xml', '_rels/.rels', '3D/3dmodel.model', 'Metadata/thumbnail.png']);
+  const extraEntries: { name: string; data: Uint8Array; deflate?: boolean }[] = [];
+  for (const ef of model.extraFiles ?? []) {
+    const cleanName = ef.name.replace(/^\/+/, '');
+    if (!cleanName || cleanName.includes('..') || cleanName.includes('\\') || reservedFiles.has(cleanName)) {
+      return { error: `3MF extra file name "${ef.name}" is invalid or reserved.` };
+    }
+    reservedFiles.add(cleanName);
+    extraEntries.push({ name: cleanName, data: ef.data, deflate: ef.deflate ?? true });
+  }
   const entries = [
     { name: '[Content_Types].xml', data: enc.encode(model.thumbnail ? CONTENT_TYPES_WITH_PNG : CONTENT_TYPES) },
     { name: '_rels/.rels', data: enc.encode(model.thumbnail ? RELS_WITH_THUMBNAIL : RELS) },
     { name: '3D/3dmodel.model', data: xml, deflate: true },
     ...(model.thumbnail ? [{ name: 'Metadata/thumbnail.png', data: model.thumbnail, deflate: false }] : []),
+    ...extraEntries,
   ];
   const bytes = await writeZip(entries, model.date ?? new Date());
   return { bytes, stats: { objects: model.objects.length, items: model.items.length, triangles, vertices, verticesIn, droppedTriangles: dropped, openEdges: open, repeatedEdges: repeated, modelXmlBytes: xml.length, bytes: bytes.length, duration: (performance.now() - t0) / 1000 } };
