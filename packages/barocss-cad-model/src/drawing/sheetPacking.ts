@@ -4,23 +4,26 @@ import {
   clipProjectionToDetail, clipRingsToDetail, detailHalfExtents, detailScale, isRectDetail,
   type DrawingDetail,
 } from './detail';
+import { centreMarks } from './centres';
+import type { SheetFlatPatternInput, SheetFlatPatternMissing } from './flatPatternView';
 import { resolveDimension, type Resolved } from './dimensions';
 import { revisionTableContent } from './metadata';
 import { revisionLocationSummaryMap } from './revisionMarkers';
 import { dimensionMarks, withShownText } from './sheetDimensions';
 import {
   basicBox, circleMark, curveMark, dot3, hatchGroups, markPoints, ordinaryTextHeight,
-  type Mark, type MarkGroup, type Sheet, type SheetDetail, type SheetSection, type SheetSectionPlaced,
+  type Mark, type MarkGroup, type Sheet, type SheetDetail, type SheetFlatPatternPlaced,
+  type SheetSection, type SheetSectionPlaced,
 } from './sheetTypes';
 import { formatLength, presetFor, type LengthFormat, type StandardPreset } from './standard';
 import { tableLayout, tableSize, type TableContent, type TableLayout } from './table';
 import { textCorners } from './text';
 import {
   ALL_VIEW_IDS, detailLetter, isDetailRef, isSectionRef, sameSection, sectionLetter, sectionsOf,
-  type DetailRef, type DrawingSettings, type DrawingTable, type DrawingViews, type SectionRef,
-  type SectionViewId, type TableCell, type ViewId, type XY,
+  type DetailRef, type DrawingSettings, type DrawingTable, type DrawingViews, type FlatPatternRef,
+  type SectionRef, type SectionViewId, type TableCell, type ViewId, type XY,
 } from './types';
-import { scaleLabel, toSheet, type SectionPlacement, type SheetLayout, type ViewPlacement } from './views';
+import { SCALES, scaleLabel, toSheet, type SectionPlacement, type SheetLayout, type ViewPlacement } from './views';
 
 export type Rect = [number, number, number, number];
 const DETAIL_LABEL = 7, DETAIL_GAP = 4;
@@ -165,6 +168,228 @@ export function detailGroups(layout: SheetLayout, views: DrawingViews, settings:
   }
   for (const dim of settings.dimensions) if (isDetailRef(dim.view) && !resolved.has(dim.id)) resolved.set(dim.id, { ok: false, dim, reason: `Its detail (${detailLetter(dim.view)}) is not on the sheet.` });
   return { groups, details, missing, resolved };
+}
+
+/**
+ * Place first-class sheet-metal Flat Pattern views onto the sheet alongside orthographic/pictorial views (#3859):
+ * renders exact outline/cutout/circle marks, ISO 128 bend centerlines (Type 04 UP / Type 05 DOWN),
+ * upright bend notes, optional hole center marks, view titles, and attached `flat_pattern:<id>` dimensions.
+ */
+export function flatPatternGroups(
+  layout: SheetLayout,
+  settings: DrawingSettings,
+  before: readonly MarkGroup[],
+  placedSections: NonNullable<Sheet['sections']>,
+  extraBoxes: readonly Rect[],
+  flatInputs: readonly SheetFlatPatternInput[],
+  p: StandardPreset,
+  callout?: (edge: string, diameter?: number, f?: LengthFormat) => string | null,
+): {
+  groups: MarkGroup[];
+  placed: { flatPattern: SheetFlatPatternPlaced; box: Rect }[];
+  missing: SheetFlatPatternMissing[];
+  resolved: Map<string, Resolved>;
+} {
+  const groups: MarkGroup[] = [];
+  const placed: { flatPattern: SheetFlatPatternPlaced; box: Rect }[] = [];
+  const missing: SheetFlatPatternMissing[] = [];
+  const resolved = new Map<string, Resolved>();
+  const taken = takenOf(layout, before, [...placedSections.map(x => x.placement.box), ...extraBoxes]);
+
+  for (const item of flatInputs) {
+    const { spec, resolved: src } = item;
+    if (!src.ok) {
+      missing.push({
+        id: spec.id,
+        why: src.code === 'BODY_NOT_FOUND' ? 'body-not-found' : 'not-a-sheet',
+        code: src.code,
+        message: src.message,
+      });
+      continue;
+    }
+
+    const { projected, bodyKey } = src;
+    const pr = projected.projection;
+    const ref: FlatPatternRef = projected.ref;
+    const modelW = Math.max(1e-6, pr.max[0] - pr.min[0]);
+    const modelH = Math.max(1e-6, pr.max[1] - pr.min[1]);
+
+    let k = spec.scale ?? layout.scale;
+    let at: XY | null = spec.at ? [spec.at[0], spec.at[1]] : null;
+
+    if (!at) {
+      const candidateScales = spec.scale !== undefined
+        ? [spec.scale]
+        : [layout.scale, ...SCALES.filter(s => s < layout.scale)];
+      for (const s of candidateScales) {
+        const w = s * modelW;
+        const h = s * modelH;
+        const room = detailRoom(layout, taken, w, h + DETAIL_LABEL);
+        if (room) {
+          k = s;
+          at = [room[0] + w / 2, room[1] + h / 2];
+          break;
+        }
+      }
+    }
+
+    if (!at) {
+      missing.push({
+        id: spec.id,
+        why: 'room',
+        code: 'NO_ROOM',
+        message: `[NO_ROOM] Flat pattern view "${spec.id}" does not fit in the remaining sheet area.`,
+      });
+      continue;
+    }
+
+    const w = k * modelW;
+    const h = k * modelH;
+    const cx = 0.5 * (pr.min[0] + pr.max[0]);
+    const cy = 0.5 * (pr.min[1] + pr.max[1]);
+    const placement: ViewPlacement = {
+      id: 'flat_pattern',
+      scale: k,
+      origin: [at[0] - k * cx, at[1] + k * cy],
+      box: [at[0] - w / 2, at[1] - h / 2, at[0] + w / 2, at[1] + h / 2],
+    };
+
+    // 1. Exact outline, cutouts & circular hole marks (zero polyline approximation)
+    const viewMarks: Mark[] = [];
+    for (const e of pr.edges) {
+      for (const piece of e.pieces) {
+        if (piece.ink === false || !piece.visible) continue;
+        viewMarks.push(curveMark(placement, piece.curve, e.tangent ? 'thin' : 'visible'));
+      }
+    }
+    if (spec.showCenterMarks !== false && settings.centers !== false) {
+      viewMarks.push(...centreMarks(placement, pr));
+    }
+    groups.push({ role: 'view', flatPattern: true, id: spec.id, view: ref, marks: viewMarks });
+
+    // 2. ISO 128 Bend Centerlines (UP = Type 04 'center', DOWN = Type 05 'phantom') & Bend Notes
+    if (spec.showBendLines !== false) {
+      const upMarks: Mark[] = [];
+      const downMarks: Mark[] = [];
+      for (const bl of projected.bendLines) {
+        const dest = bl.direction === 'up' ? upMarks : downMarks;
+        for (const [sa, sb] of bl.segments) {
+          dest.push({ kind: 'line', a: toSheet(placement, sa), b: toSheet(placement, sb), pen: bl.pen });
+        }
+        if (bl.arc) {
+          const r = bl.arc.radius;
+          const aStart = Math.atan2(bl.arc.start[1] - bl.arc.center[1], bl.arc.start[0] - bl.arc.center[0]);
+          const aEnd = Math.atan2(bl.arc.end[1] - bl.arc.center[1], bl.arc.end[0] - bl.arc.center[0]);
+          let sweep = (bl.arc.ccw ? aEnd - aStart : aStart - aEnd) % (2 * Math.PI);
+          if (sweep <= 1e-9) sweep += 2 * Math.PI;
+          const t0 = bl.arc.ccw ? aStart : aEnd;
+          dest.push(
+            curveMark(
+              placement,
+              { kind: 'arc', center: bl.arc.center, u: [r, 0], v: [0, r], t0, t1: t0 + sweep },
+              bl.pen,
+            ),
+          );
+        }
+      }
+      if (upMarks.length) {
+        groups.push({ role: 'view', flatPattern: true, bendLine: 'up', id: `${spec.id}:bends-up`, view: ref, marks: upMarks });
+      }
+      if (downMarks.length) {
+        groups.push({ role: 'view', flatPattern: true, bendLine: 'down', id: `${spec.id}:bends-down`, view: ref, marks: downMarks });
+      }
+    }
+
+    if (spec.showBendNotes !== false && projected.bendLines.length > 0) {
+      const noteSize = Math.max(2, ordinaryTextHeight(p) * 0.85);
+      const offsetSheetMM = Math.max(2.2, noteSize * 0.9);
+      for (const bl of projected.bendLines) {
+        const anchorSheet = toSheet(placement, bl.noteAnchor);
+        // noteNormal is y-up in view space -> flip Y into sheet space (y-down)
+        const notePos: XY = [
+          anchorSheet[0] + bl.noteNormal[0] * offsetSheetMM,
+          anchorSheet[1] - bl.noteNormal[1] * offsetSheetMM,
+        ];
+        groups.push({
+          role: 'note',
+          flatPattern: true,
+          bendNote: true,
+          id: `${spec.id}:${bl.name}`,
+          view: ref,
+          marks: [{
+            kind: 'text',
+            at: notePos,
+            text: bl.noteText,
+            size: noteSize,
+            anchor: 'middle',
+            ...(Math.abs(bl.noteAngleDeg) > 1e-3 ? { angle: bl.noteAngleDeg } : {}),
+          }],
+        });
+      }
+    }
+
+    // 3. Resolve dimensions bound to `flat_pattern:${spec.id}`
+    for (const d of settings.dimensions) {
+      if (d.view !== ref) continue;
+      const r = resolveDimension({ [ref]: pr }, d);
+      const shown = r.ok ? withShownText(r, callout, p, settings) : r;
+      resolved.set(d.id, shown);
+      if (!shown.ok) continue;
+      const dm = dimensionMarks(placement, shown, p);
+      if (d.basic) dm.push(...basicBox(dm));
+      groups.push({ role: 'dimension', id: d.id, view: ref, marks: dm });
+    }
+
+    // 4. View title label under the flat pattern
+    const [x0, , x1, y1] = placement.box;
+    let below = y1;
+    for (const g of groups) {
+      if (g.role === 'dimension' && g.view === ref) {
+        for (const m of g.marks) {
+          for (const q of markPoints(m)) {
+            if (q[0] >= x0 - 2 && q[0] <= x1 + 2 && q[1] > below) below = q[1];
+          }
+        }
+      }
+    }
+    const baseTitle = spec.label ?? 'FLAT PATTERN';
+    const tags: string[] = [];
+    if (Math.abs(k - layout.scale) > 1e-12) tags.push(scaleLabel(k));
+    if (projected.rotationDeg !== 0) tags.push(`ROT ${projected.rotationDeg}°`);
+    const labelText = tags.length ? `${baseTitle} (${tags.join(', ')})` : baseTitle;
+    groups.push({
+      role: 'label',
+      flatPattern: true,
+      id: `${spec.id}:label`,
+      view: ref,
+      marks: [{
+        kind: 'text',
+        at: [(x0 + x1) / 2, below + DETAIL_LABEL],
+        text: labelText,
+        size: ordinaryTextHeight(p),
+        anchor: 'middle',
+      }],
+    });
+
+    const box: Rect = [placement.box[0], placement.box[1], placement.box[2], below + DETAIL_LABEL];
+    taken.push(box);
+    placed.push({
+      flatPattern: {
+        id: spec.id,
+        bodyKey,
+        scale: k,
+        rotationDeg: projected.rotationDeg,
+        widthMM: projected.widthMM,
+        heightMM: projected.heightMM,
+        placement,
+        projection: pr,
+        bendLines: projected.bendLines,
+      },
+      box,
+    });
+  }
+
+  return { groups, placed, missing, resolved };
 }
 
 function detailParent(layout: SheetLayout, views: DrawingViews, placedSections: NonNullable<Sheet['sections']>, sections: readonly SheetSection[], d: DrawingDetail): { placement: ViewPlacement; projection: BrepProjection; rings: XY[][]; ringBodies?: number[] } | null {

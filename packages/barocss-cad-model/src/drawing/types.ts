@@ -33,6 +33,7 @@ import type {
   DrawingEdgeCondition,
   DrawingFace,
   DrawingFaceRef,
+  DrawingFlatPatternView,
   DrawingFrame,
   DrawingHoleTable,
   DrawingHoleTableMember,
@@ -56,6 +57,8 @@ import type {
   EdgeConditionSign,
   EdgeRef,
   FamilyTableConfig,
+  FlatPatternRef,
+  FlatPatternRotationDeg,
   ForeshortenedRadius,
   LinearArrowPlacement,
   LinearArrowSide,
@@ -110,6 +113,7 @@ export type {
   DrawingDimension,
   DrawingEdgeCondition,
   DrawingFaceRef,
+  DrawingFlatPatternView,
   DrawingFrame,
   DrawingHoleTable,
   DrawingHoleTableMember,
@@ -133,6 +137,8 @@ export type {
   EdgeConditionSign,
   EdgeRef,
   FamilyTableConfig,
+  FlatPatternRef,
+  FlatPatternRotationDeg,
   ForeshortenedRadius,
   LinearArrowPlacement,
   LinearArrowSide,
@@ -162,6 +168,7 @@ import type { TableColumn } from '../doc/tableTypes';
 export type { TableCell, TableColumn } from '../doc/tableTypes';
 import { isVec3, isFiniteNum as finiteNum } from '../util/guards';
 import { readDetails } from './detail';
+import { readFlatPatternViews } from './flatPatternView';
 import { readBreaks } from './breaks';
 import { MAX_PRECISION, inchFractionOk } from './standard';
 import { foreshortenOk, isOrthographicView } from './foreshorten';
@@ -172,8 +179,8 @@ import { readTitleBlock, readRevisions } from './metadata';
 import { readSheets } from './sheets';
 import { readDrawingViewStates } from './viewState';
 
-import { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
-export { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections };
+import { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, flatPatternId, isDetailRef, isDimView, isFlatPatternRef, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
+export { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, flatPatternId, isDetailRef, isDimView, isFlatPatternRef, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections };
 
 export const DEFAULT_CROSSING_BREAK_GAP = 2;
 export const MIN_CROSSING_BREAK_GAP = 1;
@@ -326,6 +333,7 @@ export function readDrawing(raw: unknown): DrawingSettings {
     ...(r.section && typeof r.section.y === 'number' && Number.isFinite(r.section.y) ? { section: { y: r.section.y } } : {}),
     ...(readSections(r.sections) ? { sections: readSections(r.sections)! } : {}),
     ...(readDetails(r.details) ? { details: readDetails(r.details)! } : {}),
+    ...(readFlatPatternViews(r.flatPatterns) ? { flatPatterns: readFlatPatternViews(r.flatPatterns)! } : {}),
     ...(readBreaks(r.breaks) ? { breaks: readBreaks(r.breaks)! } : {}),
     ...(readTitleBlock(r.titleBlock) ? { titleBlock: readTitleBlock(r.titleBlock)! } : {}),
     ...(readRevisions(r.revisions).length ? { revisions: readRevisions(r.revisions) } : {}),

@@ -84,7 +84,7 @@ const GAP = 22, PAD = 14;
 
 /** `hidden`: a view the settings do not show (R14.3, O4): placed nowhere (an empty box at its cell), drawn nowhere. */
 /** `breaks` (DR-2): the view's breaks, through which a view point maps before the scale (`toSheet`). */
-export interface ViewPlacement { id: SheetViewId | 'section' | 'detail'; scale: number; origin: XY; box: [number, number, number, number]; hidden?: true; breaks?: ViewBreak[] }
+export interface ViewPlacement { id: SheetViewId | 'section' | 'detail' | 'flat_pattern'; scale: number; origin: XY; box: [number, number, number, number]; hidden?: true; breaks?: ViewBreak[] }
 export interface SheetLayout {
   size: [number, number]; scale: number; fits: boolean;
   frame: [number, number, number, number];

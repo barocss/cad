@@ -5,7 +5,7 @@ import { partElements, withElements } from './elementCallouts';
 import { followedStale, staleText } from '../frames/skeleton';
 import { fitForReview, fitMiss, withFit } from './fits';
 import { weldList, type WeldJoint } from '../frames/welds';
-import { baseBodyFaces, brepsFor, evaluatePart } from '../engine/evaluate';
+import { baseBodyFaces, brepsFor, evaluatePart, type BodyResult } from '../engine/evaluate';
 import type { StudioDoc } from '../doc/types';
 import { projectViews } from './project';
 import { tableContent } from './tables';
@@ -22,6 +22,7 @@ import { forSheet, sheetCount, sheetName } from './sheets';
 import { issueContext, type SheetInputs } from './issues';
 import { ALL_VIEW_IDS, readDrawing, sectionsOf, type DrawingSettings } from './types';
 import { evaluateDrawingViewWithState, type DrawingViewStateDiagnostic } from './viewState';
+import { resolveFlatPatternForDoc, type SheetFlatPatternInput } from './flatPatternView';
 
 export type DrawingReadInputs = SheetInputs & {
   fitForReview(edge: string, diameter: number): string | undefined;
@@ -98,6 +99,37 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
     svgSectionTextClearance = evaluated.ok && sectionTextClearanceScope(sourceDoc, doc, settings, evaluated.bodies);
   }
   const holes = drawingHoleCallouts(doc, r.views);
+  let flatPatterns: SheetFlatPatternInput[] | undefined;
+  let evaluatedFlatBodies: ReturnType<typeof evaluatePart> | undefined;
+  let syncedBendBodies: readonly BodyResult[] | undefined;
+  let autoFlatBendBodies: readonly BodyResult[] | undefined;
+  if (settings.flatPatterns?.length) {
+    evaluatedFlatBodies = evaluatePart(doc, 0);
+    const bodies = evaluatedFlatBodies.ok ? evaluatedFlatBodies.bodies : undefined;
+    flatPatterns = settings.flatPatterns.map(spec => ({
+      spec,
+      resolved: resolveFlatPatternForDoc(doc, spec, bodies),
+    }));
+    if (bodies) {
+      // Keep bendTable strictly synchronized with resolved flat patterns (e.g. spec.fixedFace / spec.bodyKey overrides)
+      const resolvedFlatByBody = new Map<string, NonNullable<(typeof bodies)[number]['flat']>>();
+      const includedBodyKeys = new Set<string>();
+      for (const fp of flatPatterns) {
+        if (!fp.resolved.ok) continue;
+        resolvedFlatByBody.set(fp.resolved.bodyKey, fp.resolved.flat);
+        if (fp.spec.includeBendTable) includedBodyKeys.add(fp.resolved.bodyKey);
+      }
+      if (resolvedFlatByBody.size > 0) {
+        syncedBendBodies = bodies.map(body => {
+          const overrideFlat = resolvedFlatByBody.get(body.key);
+          return overrideFlat ? { ...body, flat: overrideFlat } : body;
+        });
+        if (includedBodyKeys.size > 0) {
+          autoFlatBendBodies = syncedBendBodies.filter(body => includedBodyKeys.has(body.key));
+        }
+      }
+    }
+  }
   return {
     views: r.views,
     settings,
@@ -120,12 +152,20 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
       threads: threadsOf(doc.nodes, fastenerSizesOf(doc)),
       tableContent: (tb, context) => tableContent(tb, {
         doc: tb.from === 'fits' || tb.from === 'family' ? sourceDoc : doc,
+        ...(tb.from === 'bends' && evaluatedFlatBodies?.ok
+          ? {
+              bodies: tb.id === 'flat_bends_table' && autoFlatBendBodies?.length
+                ? autoFlatBendBodies
+                : syncedBendBodies ?? evaluatedFlatBodies.bodies,
+            }
+          : {}),
         ...(bom ? { bom } : {}),
         ...(context ? { drawing: { ...context, wholeSettings: readDrawing(sourceDoc.drawing) } } : {}),
       }),
       ...(settings.weldSymbols ? { welds: weldJointsOf(doc) } : {}),
       ...(bom ? { bom } : {}),
       ...(bom && settings.balloons ? { bodyFaces: baseBodyFaces(doc) } : {}),
+      ...(flatPatterns?.length ? { flatPatterns } : {}),
     },
     ...(sections.length ? { sections } : {}),
     ...(viewStateDiagnostics.length ? { viewStateDiagnostics } : {}),
