@@ -140,6 +140,15 @@ const CELL_GRID_SHAPE_OPTIONS = [
   { value: 'hex', label: 'Hexagon' },
   { value: 'square', label: 'Square' },
   { value: 'circle', label: 'Circle' },
+  { value: 'sketch', label: 'Custom sketch' },
+] as const;
+const CELL_GRID_CLIP_OPTIONS = [
+  { value: 'whole', label: 'Whole cells only' },
+  { value: 'free', label: 'Trim at boundary (free)' },
+] as const;
+const CELL_GRID_FLIP_OPTIONS = [
+  { value: 'false', label: 'No mirror' },
+  { value: 'true', label: 'Alternating mirror (row+col odd)' },
 ] as const;
 const CELL_GRID_THROUGH_OPTIONS = [{ value: 'false', label: 'Blind pocket' }, { value: 'true', label: 'Through wall' }] as const;
 const CONTINUITY_C0_G1_OPTIONS = [{ value: 'C0', label: 'C0 (position)' }, { value: 'G1', label: 'G1 (tangent)' }] as const;
@@ -1819,24 +1828,28 @@ export function editFieldsCore(
       });
       out.push({
         kind: 'choice', key: 'cellShape', label: 'Cell shape',
-        options: CELL_GRID_SHAPE_OPTIONS,
+        options: node.cellSketch !== undefined
+          ? CELL_GRID_SHAPE_OPTIONS
+          : CELL_GRID_SHAPE_OPTIONS.filter(o => o.value !== 'sketch'),
         get: n => self<typeof node>(n).cellShape,
         set: (n, v) => replace(n, i, {
           ...self<typeof node>(n),
-          cellShape: v === 'hex' || v === 'square' || v === 'circle' ? v : 'diamond',
+          cellShape: v === 'hex' || v === 'square' || v === 'circle' || v === 'sketch' ? v : 'diamond',
         }),
       });
-      if (node.cellSize !== undefined) {
+      if (node.cellShape !== 'sketch' && node.cellSize !== undefined) {
         number('cellSize', 'Cell size', 'mm', (n, ctx) => ctx.num((n as typeof node).cellSize ?? 3.5), (n, cellSize) => ({ ...(n as typeof node), cellSize }));
       }
-      if (node.wallWidth !== undefined || node.ribWidth !== undefined || node.cellSize === undefined) {
+      if (node.web !== undefined || node.wallWidth !== undefined || node.ribWidth !== undefined || (node.cellShape !== 'sketch' && node.cellSize === undefined)) {
+        const wallKey = node.web !== undefined ? 'web' : (node.ribWidth !== undefined && node.wallWidth === undefined ? 'ribWidth' : 'wallWidth');
         number(
-          node.ribWidth !== undefined && node.wallWidth === undefined ? 'ribWidth' : 'wallWidth',
-          'Wall width',
+          wallKey,
+          node.web !== undefined ? 'Min web' : 'Wall width',
           'mm',
-          (n, ctx) => ctx.num((n as typeof node).wallWidth ?? (n as typeof node).ribWidth ?? 1.5),
+          (n, ctx) => ctx.num((n as typeof node).web ?? (n as typeof node).wallWidth ?? (n as typeof node).ribWidth ?? 1.5),
           (n, w) => {
             const cur = n as typeof node;
+            if (cur.web !== undefined) return { ...cur, web: w };
             return cur.ribWidth !== undefined && cur.wallWidth === undefined ? { ...cur, ribWidth: w } : { ...cur, wallWidth: w };
           },
         );
@@ -1844,6 +1857,32 @@ export function editFieldsCore(
       if (node.pitch !== undefined) {
         number('pitch', 'Pitch', 'mm', (n, ctx) => ctx.num((n as typeof node).pitch ?? 5), (n, pitch) => ({ ...(n as typeof node), pitch }));
       }
+      if (node.pitchX !== undefined || node.cellShape === 'sketch') {
+        number('pitchX', 'Pitch X', 'mm', (n, ctx) => ctx.num((n as typeof node).pitchX ?? (n as typeof node).pitch ?? 10), (n, pitchX) => ({ ...(n as typeof node), pitchX }));
+      }
+      if (node.pitchY !== undefined || node.cellShape === 'sketch') {
+        number('pitchY', 'Pitch Y', 'mm', (n, ctx) => ctx.num((n as typeof node).pitchY ?? (n as typeof node).pitch ?? 10), (n, pitchY) => ({ ...(n as typeof node), pitchY }));
+      }
+      if (node.stagger !== undefined || node.cellShape === 'sketch') {
+        number('stagger', 'Row stagger', undefined, n => (n as typeof node).stagger ?? 0, (n, stagger) => ({ ...(n as typeof node), stagger }));
+      }
+      if (node.cellAngle !== undefined || node.cellShape === 'sketch') {
+        number('cellAngle', 'Cell angle', '°', n => (n as typeof node).cellAngle ?? 0, (n, cellAngle) => ({ ...(n as typeof node), cellAngle }));
+      }
+      if (node.flip !== undefined || node.cellShape === 'sketch') {
+        out.push({
+          kind: 'choice', key: 'flip', label: 'Alternating mirror',
+          options: CELL_GRID_FLIP_OPTIONS,
+          get: n => String(Boolean(self<typeof node>(n).flip)),
+          set: (n, v) => replace(n, i, { ...self<typeof node>(n), flip: v === 'true' }),
+        });
+      }
+      out.push({
+        kind: 'choice', key: 'clip', label: 'Boundary clip',
+        options: CELL_GRID_CLIP_OPTIONS,
+        get: n => self<typeof node>(n).clip ?? 'whole',
+        set: (n, v) => replace(n, i, { ...self<typeof node>(n), clip: v === 'free' ? 'free' : 'whole' }),
+      });
       if (node.mode === 'cut') {
         out.push({
           kind: 'choice', key: 'through', label: 'Through cut',

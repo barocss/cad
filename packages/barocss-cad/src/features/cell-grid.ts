@@ -20,8 +20,33 @@ import {
   type BrepLoopInput,
   type BrepShellInput,
 } from '../brep/brep-core.js';
+import {
+  regionBox,
+  ringArea,
+  segAt,
+  segReverse,
+  segStart,
+  type CurveRegion2,
+} from '../brep/curved-arrangement.js';
+import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
+import {
+  buildInsetClipDomain,
+  clipCellLoopToDomain,
+  extractPlanarFaceRegion2D,
+  isCellStrictlyInsideClipDomain,
+  loopBounds2D,
+  makeBuiltinCellSegments,
+  normalizeSketchCellProfile,
+  offsetMixedLoopInward1to1,
+  polygonConstraintToCurveRegion,
+  sampleMixedLoop2D,
+  transformCellSegments,
+  validateLatticeMinWeb,
+  type LineOrArcSeg2,
+  type NormalizedCellProfile2D,
+} from './cell-grid-custom.js';
 
 type CellGridRefusal =
   | 'CELL_GRID_BOUNDS'
@@ -54,11 +79,14 @@ export class CellGridError extends KernelError {
 }
 
 export type CellGridMode = 'raised' | 'cut';
-export type CellGridShape = 'diamond' | 'hex' | 'square' | 'circle';
+export type CellGridShape = 'diamond' | 'hex' | 'square' | 'circle' | 'sketch';
+export type CellGridClipMode = 'whole' | 'free';
 
 export interface CellGridBoundaryRegion {
   /** Closed 2D boundary rings in face-local coordinates [outer, ...holes]. */
   readonly sketchRings?: readonly (readonly [number, number][])[];
+  /** Optional exact Line+Arc boundary rings in face-local coordinates [outer CCW, ...holes CW] (#3861). */
+  readonly sketchCurveRings?: readonly (readonly LineOrArcSeg2[])[];
   /** Explicit parametric 2D boundary shape when no sketch is given. */
   readonly kind?: 'rectangle' | 'circle';
   readonly center?: readonly [number, number];
@@ -69,10 +97,32 @@ export interface CellGridBoundaryRegion {
 export interface CellGridInput {
   readonly mode: CellGridMode;
   readonly cellShape: CellGridShape;
+  /** Custom closed 2D cell profile (lines & circular arcs, no holes) when `cellShape === 'sketch'` (#3861). */
+  readonly cellProfile?: readonly ProfileSegmentInput[];
+  /** Optional sketch name used in structured diagnostics when `cellProfile` is invalid (#3861). */
+  readonly cellSketchName?: string;
   readonly pitch?: number;
+  /** Center-to-center spacing along lattice X/U axis (mm, overrides `pitch` along X; #3861). */
+  readonly pitchX?: number;
+  /** Center-to-center spacing along lattice Y/V axis (mm, overrides `pitch` along Y; #3861). */
+  readonly pitchY?: number;
   readonly cellSize?: number;
   readonly wallWidth?: number;
   readonly ribWidth?: number;
+  /** Minimum web/wall thickness between adjacent cells (mm, alias of `wallWidth`; #3861). */
+  readonly web?: number;
+  /** Row shift ratio in `[0, 1]` applied along lattice X on odd rows (`0.5` = brick/hex stagger; #3861). */
+  readonly stagger?: number;
+  /** Individual cell rotation in degrees relative to the lattice axes (#3861). */
+  readonly cellAngle?: number;
+  /** Alternating mirror: when true, cells where `(row + col)` is odd are mirrored across local Y (#3861). */
+  readonly flip?: boolean;
+  /** Prototype origin `[x, y]` in cell sketch coordinates (defaults to exact profile centroid; #3861). */
+  readonly cellOrigin?: readonly [number, number];
+  /** Boundary clipping mode: `'whole'` (default, intact cells only) or `'free'` (trim cells at boundary; #3861). */
+  readonly clip?: CellGridClipMode;
+  /** Minimum clipped cell area fraction (`[0, 1)`, default `0.05`) used to discard micro-slivers in `clip: 'free'` (#3861). */
+  readonly minClippedAreaRatio?: number;
   readonly depth?: number;
   readonly through?: boolean;
   readonly draft?: number;
@@ -97,6 +147,14 @@ export interface CellGridReport {
   readonly angleDeg: number;
   readonly throughThicknessMM: number | null;
   readonly addedFaceCount: number;
+  readonly pitchXMM?: number;
+  readonly pitchYMM?: number;
+  readonly stagger?: number;
+  readonly cellAngleDeg?: number;
+  readonly flip?: boolean;
+  readonly clip?: CellGridClipMode;
+  readonly clippedCellCount?: number;
+  readonly minWebClearanceMM?: number;
 }
 
 export interface CellGridResult {
@@ -122,6 +180,8 @@ interface ResolvedCellGridConfig {
   readonly mode: CellGridMode;
   readonly cellShape: CellGridShape;
   readonly pitch: number;
+  readonly pitchX: number | undefined;
+  readonly pitchY: number | undefined;
   readonly cellSize: number;
   readonly wallWidth: number;
   readonly depth: number;
@@ -130,6 +190,13 @@ interface ResolvedCellGridConfig {
   readonly taperInset: number;
   readonly margin: number;
   readonly angleDeg: number;
+  readonly stagger: number;
+  readonly cellAngleDeg: number;
+  readonly flip: boolean;
+  readonly clip: CellGridClipMode;
+  readonly minClippedAreaRatio: number;
+  readonly customProfile: NormalizedCellProfile2D | null;
+  readonly minWebClearanceMM: number | null;
   readonly maxCells: number;
 }
 
@@ -152,8 +219,49 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
   if (mode !== 'raised' && mode !== 'cut') {
     failCellGrid('CELL_GRID_INPUT', `cell-grid mode must be 'raised' or 'cut'`);
   }
-  if (cellShape !== 'diamond' && cellShape !== 'hex' && cellShape !== 'square' && cellShape !== 'circle') {
-    failCellGrid('CELL_GRID_INPUT', `cell-grid cellShape must be 'diamond', 'hex', 'square', or 'circle'`);
+  if (
+    cellShape !== 'diamond'
+    && cellShape !== 'hex'
+    && cellShape !== 'square'
+    && cellShape !== 'circle'
+    && cellShape !== 'sketch'
+  ) {
+    failCellGrid('CELL_GRID_INPUT', `cell-grid cellShape must be 'diamond', 'hex', 'square', 'circle', or 'sketch'`);
+  }
+
+  const clip: CellGridClipMode = input.clip === undefined ? 'whole' : input.clip;
+  if (clip !== 'whole' && clip !== 'free') {
+    failCellGrid('CELL_GRID_INPUT', `cell-grid clip must be 'whole' or 'free'`);
+  }
+
+  const stagger = input.stagger === undefined ? 0 : finiteNumber(input.stagger, 'stagger');
+  if (!(stagger >= 0 && stagger <= 1)) {
+    failCellGrid('CELL_GRID_PARAMETER', `stagger (${stagger}) must be within [0, 1]`);
+  }
+  const cellAngleDeg = input.cellAngle === undefined ? 0 : finiteNumber(input.cellAngle, 'cellAngle');
+  if (input.flip !== undefined && typeof input.flip !== 'boolean') {
+    failCellGrid('CELL_GRID_INPUT', 'cell-grid flip must be a boolean');
+  }
+  const flip = input.flip === true;
+
+  const minClippedAreaRatio = input.minClippedAreaRatio === undefined
+    ? 0.05
+    : finiteNumber(input.minClippedAreaRatio, 'minClippedAreaRatio');
+  if (!(minClippedAreaRatio >= 0 && minClippedAreaRatio < 1)) {
+    failCellGrid('CELL_GRID_PARAMETER', `minClippedAreaRatio (${minClippedAreaRatio}) must be within [0, 1)`);
+  }
+
+  if (input.cellOrigin !== undefined) {
+    if (
+      !Array.isArray(input.cellOrigin)
+      || input.cellOrigin.length !== 2
+      || typeof input.cellOrigin[0] !== 'number'
+      || typeof input.cellOrigin[1] !== 'number'
+      || !Number.isFinite(input.cellOrigin[0])
+      || !Number.isFinite(input.cellOrigin[1])
+    ) {
+      failCellGrid('CELL_GRID_PARAMETER', 'cellOrigin must be a finite [x, y] coordinate pair');
+    }
   }
 
   const through = input.through === true;
@@ -183,20 +291,24 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
     }
   }
 
-  if (input.wallWidth !== undefined && input.ribWidth !== undefined) {
-    const ww = finiteNumber(input.wallWidth, 'wallWidth');
-    const rw = finiteNumber(input.ribWidth, 'ribWidth');
-    if (Math.abs(ww - rw) > 1e-6 * Math.max(1, ww, rw)) {
-      failCellGrid('CELL_GRID_PARAMETER', `conflicting wallWidth (${ww}) and ribWidth (${rw}); provide only one`);
+  const wallCandidates: { label: string; value: number }[] = [];
+  if (input.wallWidth !== undefined) wallCandidates.push({ label: 'wallWidth', value: finiteNumber(input.wallWidth, 'wallWidth') });
+  if (input.ribWidth !== undefined) wallCandidates.push({ label: 'ribWidth', value: finiteNumber(input.ribWidth, 'ribWidth') });
+  if (input.web !== undefined) wallCandidates.push({ label: 'web', value: finiteNumber(input.web, 'web') });
+  for (let i = 0; i < wallCandidates.length; i++) {
+    for (let j = i + 1; j < wallCandidates.length; j++) {
+      const a = wallCandidates[i];
+      const b = wallCandidates[j];
+      if (Math.abs(a.value - b.value) > 1e-6 * Math.max(1, a.value, b.value)) {
+        failCellGrid('CELL_GRID_PARAMETER', `conflicting ${a.label} (${a.value}) and ${b.label} (${b.value}); provide only one`);
+      }
     }
   }
 
-  const rawWall = input.wallWidth !== undefined
-    ? finiteNumber(input.wallWidth, 'wallWidth')
-    : input.ribWidth !== undefined
-      ? finiteNumber(input.ribWidth, 'ribWidth')
-      : undefined;
+  const rawWall = wallCandidates.length > 0 ? wallCandidates[0].value : undefined;
   const rawPitch = input.pitch !== undefined ? finiteNumber(input.pitch, 'pitch') : undefined;
+  const rawPitchX = input.pitchX !== undefined ? finiteNumber(input.pitchX, 'pitchX') : undefined;
+  const rawPitchY = input.pitchY !== undefined ? finiteNumber(input.pitchY, 'pitchY') : undefined;
   const rawCell = input.cellSize !== undefined ? finiteNumber(input.cellSize, 'cellSize') : undefined;
 
   if (rawWall !== undefined && !(rawWall >= MIN_WALL_WIDTH_MM)) {
@@ -205,66 +317,21 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
   if (rawPitch !== undefined && !(rawPitch > MIN_CELL_SIZE_MM)) {
     failCellGrid('CELL_GRID_PARAMETER', `pitch (${rawPitch} mm) must be positive`);
   }
+  if (rawPitchX !== undefined && !(rawPitchX > MIN_CELL_SIZE_MM)) {
+    failCellGrid('CELL_GRID_PARAMETER', `pitchX (${rawPitchX} mm) must be positive`);
+  }
+  if (rawPitchY !== undefined && !(rawPitchY > MIN_CELL_SIZE_MM)) {
+    failCellGrid('CELL_GRID_PARAMETER', `pitchY (${rawPitchY} mm) must be positive`);
+  }
   if (rawCell !== undefined && !(rawCell >= MIN_CELL_SIZE_MM)) {
     failCellGrid('CELL_GRID_PARAMETER', `cellSize (${rawCell} mm) must be at least ${MIN_CELL_SIZE_MM} mm`);
-  }
-
-  let pitch: number;
-  let cellSize: number;
-  let wallWidth: number;
-
-  if (rawCell !== undefined && rawWall !== undefined) {
-    cellSize = rawCell;
-    wallWidth = rawWall;
-    pitch = cellSize + wallWidth;
-    if (rawPitch !== undefined && Math.abs(rawPitch - pitch) > 1e-5 * Math.max(1, pitch)) {
-      failCellGrid(
-        'CELL_GRID_PARAMETER',
-        `pitch (${rawPitch} mm) must match cellSize + wallWidth (${cellSize} + ${wallWidth} = ${pitch} mm)`,
-      );
-    }
-  } else if (rawPitch !== undefined && rawWall !== undefined) {
-    pitch = rawPitch;
-    wallWidth = rawWall;
-    cellSize = pitch - wallWidth;
-    if (!(cellSize >= MIN_CELL_SIZE_MM)) {
-      failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) must exceed wallWidth (${wallWidth} mm) by at least ${MIN_CELL_SIZE_MM} mm`);
-    }
-  } else if (rawPitch !== undefined && rawCell !== undefined) {
-    pitch = rawPitch;
-    cellSize = rawCell;
-    wallWidth = pitch - cellSize;
-    if (!(wallWidth >= MIN_WALL_WIDTH_MM)) {
-      failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) must exceed cellSize (${cellSize} mm) by at least ${MIN_WALL_WIDTH_MM} mm`);
-    }
-  } else if (rawPitch !== undefined) {
-    pitch = rawPitch;
-    wallWidth = Math.max(MIN_WALL_WIDTH_MM, Math.min(pitch * 0.25, pitch - MIN_CELL_SIZE_MM));
-    cellSize = pitch - wallWidth;
-    if (!(cellSize >= MIN_CELL_SIZE_MM && wallWidth >= MIN_WALL_WIDTH_MM)) {
-      failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) is too small to split into valid cellSize and wallWidth`);
-    }
-  } else if (rawCell !== undefined) {
-    cellSize = rawCell;
-    wallWidth = Math.max(MIN_WALL_WIDTH_MM, cellSize * 0.25);
-    pitch = cellSize + wallWidth;
-  } else {
-    failCellGrid('CELL_GRID_PARAMETER', 'specify pitch, cellSize, or cellSize + wallWidth');
   }
 
   const draftDeg = input.draft === undefined ? 0 : finiteNumber(input.draft, 'draft');
   if (!(draftDeg >= 0 && draftDeg < 45)) {
     failCellGrid('CELL_GRID_PARAMETER', `draft (${draftDeg}°) must be within [0, 45) degrees`);
   }
-
-  const inradius = cellSize * 0.5;
   const taperInset = (!through && draftDeg > 0) ? depth * Math.tan((draftDeg * Math.PI) / 180) : 0;
-  if (!through && inradius - taperInset < MIN_CORE_RADIUS_MM) {
-    failCellGrid(
-      'CELL_GRID_PARAMETER',
-      `draft angle (${draftDeg}°) at depth ${depth} mm collapses the cell ${mode === 'raised' ? 'top' : 'floor'} (remaining inradius ${(inradius - taperInset).toFixed(3)} mm < ${MIN_CORE_RADIUS_MM} mm)`,
-    );
-  }
 
   const margin = input.margin === undefined ? 0 : finiteNumber(input.margin, 'margin');
   if (!(margin >= 0)) {
@@ -277,10 +344,147 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
     failCellGrid('CELL_GRID_PARAMETER', `maxCells must be an integer between 1 and ${CELL_GRID_DEFAULT_MAX_CELLS}`);
   }
 
+  let pitch: number;
+  let pitchX: number | undefined = rawPitchX;
+  let pitchY: number | undefined = rawPitchY;
+  let cellSize: number;
+  let wallWidth: number;
+  let customProfile: NormalizedCellProfile2D | null = null;
+  let minWebClearanceMM: number | null = null;
+
+  if (cellShape === 'sketch') {
+    customProfile = normalizeSketchCellProfile(
+      input.cellProfile ?? [],
+      input.cellOrigin,
+      input.cellSketchName,
+      failCellGrid,
+    );
+    wallWidth = rawWall ?? MIN_WALL_WIDTH_MM;
+    const spanX = customProfile.maxX - customProfile.minX;
+    const spanY = customProfile.maxY - customProfile.minY;
+    const effPitchX = rawPitchX ?? rawPitch ?? (rawWall !== undefined ? spanX + rawWall : undefined);
+    const effPitchY = rawPitchY ?? rawPitch ?? (rawWall !== undefined ? spanY + rawWall : undefined);
+    if (effPitchX === undefined || effPitchY === undefined) {
+      failCellGrid('CELL_GRID_PARAMETER', 'custom sketch cell-grid requires pitch, pitchX/pitchY, or web');
+    }
+    pitchX = effPitchX;
+    pitchY = effPitchY;
+    pitch = Math.min(effPitchX, effPitchY);
+    cellSize = customProfile.nominalSize;
+
+    // Fail-fast exact segment/arc minimum web validation BEFORE any B-rep work (#3861).
+    minWebClearanceMM = validateLatticeMinWeb(
+      customProfile.segments,
+      customProfile.maxRadius,
+      {
+        pitchX: effPitchX,
+        pitchY: effPitchY,
+        stagger,
+        cellAngleRad: (cellAngleDeg * Math.PI) / 180,
+        flip,
+        requiredWeb: wallWidth,
+      },
+      failCellGrid,
+    );
+
+    if (!through && taperInset > 0) {
+      const capCheck = offsetMixedLoopInward1to1(customProfile.segments, taperInset, MIN_CORE_RADIUS_MM);
+      if (!capCheck) {
+        failCellGrid(
+          'CELL_GRID_PARAMETER',
+          `draft angle (${draftDeg}°) at depth ${depth} mm collapses or self-intersects custom sketch cell profile`,
+        );
+      }
+    }
+  } else {
+    const effPitchMin = (rawPitchX !== undefined || rawPitchY !== undefined)
+      ? Math.min(rawPitchX ?? rawPitch ?? Infinity, rawPitchY ?? rawPitch ?? Infinity)
+      : rawPitch;
+
+    if (rawCell !== undefined && rawWall !== undefined) {
+      cellSize = rawCell;
+      wallWidth = rawWall;
+      pitch = cellSize + wallWidth;
+      if (rawPitch !== undefined && rawPitchX === undefined && rawPitchY === undefined && Math.abs(rawPitch - pitch) > 1e-5 * Math.max(1, pitch)) {
+        failCellGrid(
+          'CELL_GRID_PARAMETER',
+          `pitch (${rawPitch} mm) must match cellSize + wallWidth (${cellSize} + ${wallWidth} = ${pitch} mm)`,
+        );
+      }
+    } else if (effPitchMin !== undefined && Number.isFinite(effPitchMin) && rawWall !== undefined) {
+      pitch = effPitchMin;
+      wallWidth = rawWall;
+      cellSize = pitch - wallWidth;
+      if (!(cellSize >= MIN_CELL_SIZE_MM)) {
+        failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) must exceed wallWidth (${wallWidth} mm) by at least ${MIN_CELL_SIZE_MM} mm`);
+      }
+    } else if (effPitchMin !== undefined && Number.isFinite(effPitchMin) && rawCell !== undefined) {
+      pitch = effPitchMin;
+      cellSize = rawCell;
+      wallWidth = Math.max(MIN_WALL_WIDTH_MM, pitch - cellSize);
+      if (rawPitchX === undefined && rawPitchY === undefined && !(pitch - cellSize >= MIN_WALL_WIDTH_MM)) {
+        failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) must exceed cellSize (${cellSize} mm) by at least ${MIN_WALL_WIDTH_MM} mm`);
+      }
+    } else if (effPitchMin !== undefined && Number.isFinite(effPitchMin)) {
+      pitch = effPitchMin;
+      wallWidth = Math.max(MIN_WALL_WIDTH_MM, Math.min(pitch * 0.25, pitch - MIN_CELL_SIZE_MM));
+      cellSize = pitch - wallWidth;
+      if (!(cellSize >= MIN_CELL_SIZE_MM && wallWidth >= MIN_WALL_WIDTH_MM)) {
+        failCellGrid('CELL_GRID_PARAMETER', `pitch (${pitch} mm) is too small to split into valid cellSize and wallWidth`);
+      }
+    } else if (rawCell !== undefined) {
+      cellSize = rawCell;
+      wallWidth = Math.max(MIN_WALL_WIDTH_MM, cellSize * 0.25);
+      pitch = cellSize + wallWidth;
+    } else {
+      failCellGrid('CELL_GRID_PARAMETER', 'specify pitch, cellSize, or cellSize + wallWidth');
+    }
+
+    const inradius = cellSize * 0.5;
+    if (!through && inradius - taperInset < MIN_CORE_RADIUS_MM) {
+      failCellGrid(
+        'CELL_GRID_PARAMETER',
+        `draft angle (${draftDeg}°) at depth ${depth} mm collapses the cell ${mode === 'raised' ? 'top' : 'floor'} (remaining inradius ${(inradius - taperInset).toFixed(3)} mm < ${MIN_CORE_RADIUS_MM} mm)`,
+      );
+    }
+
+    if (rawPitchX !== undefined || rawPitchY !== undefined || stagger !== 0 || cellAngleDeg !== 0 || flip) {
+      const proto = makeBuiltinCellSegments(cellShape, cellSize * 0.5);
+      const P = cellSize + wallWidth;
+      const defaultDx = cellShape === 'diamond' ? P * SQRT2 : cellShape === 'hex' ? (P * SQRT3) * 0.5 : P;
+      const defaultDy = cellShape === 'diamond' ? (P * SQRT2) * 0.5 : P;
+      const checkPitchX = rawPitchX ?? rawPitch ?? defaultDx;
+      const checkPitchY = rawPitchY ?? rawPitch ?? defaultDy;
+      const checkStagger = (rawPitchX === undefined && rawPitchY === undefined && stagger === 0 && cellShape === 'diamond')
+        ? 0.5
+        : stagger;
+      const maxR = cellShape === 'circle'
+        ? cellSize * 0.5
+        : cellShape === 'hex'
+          ? cellSize * INV_SQRT3
+          : (cellSize * 0.5) * SQRT2;
+      minWebClearanceMM = validateLatticeMinWeb(
+        proto,
+        maxR,
+        {
+          pitchX: checkPitchX,
+          pitchY: checkPitchY,
+          stagger: checkStagger,
+          cellAngleRad: (cellAngleDeg * Math.PI) / 180,
+          flip,
+          requiredWeb: wallWidth,
+        },
+        failCellGrid,
+      );
+    }
+  }
+
   return {
     mode,
     cellShape,
     pitch,
+    pitchX,
+    pitchY,
     cellSize,
     wallWidth,
     depth,
@@ -289,6 +493,13 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
     taperInset,
     margin,
     angleDeg,
+    stagger,
+    cellAngleDeg,
+    flip,
+    clip,
+    minClippedAreaRatio,
+    customProfile,
+    minWebClearanceMM,
     maxCells,
   };
 }
@@ -576,7 +787,7 @@ function buildBoundaryChecker2D(
   };
 }
 
-function makeShapePolygon2D(shape: CellGridShape, halfWidth: number, cx: number, cy: number, cosA: number, sinA: number): XY[] {
+function makeShapePolygon2D(shape: Exclude<CellGridShape, 'sketch'>, halfWidth: number, cx: number, cy: number, cosA: number, sinA: number): XY[] {
   const rot = (lx: number, ly: number): XY => [cx + cosA * lx - sinA * ly, cy + sinA * lx + cosA * ly];
   switch (shape) {
     case 'square':
@@ -616,11 +827,42 @@ interface PlacedCell2D {
   readonly center: XY;
   readonly baseRadius: number;
   readonly capRadius: number;
-  /** CCW polygon in local 2D face frame (empty for 'circle'). */
+  /** CCW polygon in local 2D face frame (empty for 'circle' or mixed Line+Arc loops). */
   readonly basePoly: readonly XY[];
   readonly capPoly: readonly XY[];
+  /** Exact CCW Line+Arc loop in local 2D face frame (set for 'sketch', `clip: 'free'`, or extended lattice modes). */
+  readonly baseSegs?: readonly LineOrArcSeg2[];
+  readonly capSegs?: readonly LineOrArcSeg2[];
+  /** True when this cell was trimmed against a boundary under `clip: 'free'`. */
+  readonly clipped?: boolean;
   /** Approximate circumradius in local 2D frame (for fast bounds). */
   readonly maxRadius: number;
+}
+
+function usesExtendedCellGridPath(cfg: ResolvedCellGridConfig): boolean {
+  return (
+    cfg.cellShape === 'sketch'
+    || cfg.clip === 'free'
+    || cfg.pitchX !== undefined
+    || cfg.pitchY !== undefined
+    || cfg.stagger !== 0
+    || cfg.cellAngleDeg !== 0
+    || cfg.flip
+  );
+}
+
+function makeReportExtraFields(cfg: ResolvedCellGridConfig, cells: readonly PlacedCell2D[]): Partial<CellGridReport> {
+  const clippedCellCount = cells.reduce((acc, c) => acc + (c.clipped ? 1 : 0), 0);
+  return {
+    ...(cfg.pitchX !== undefined ? { pitchXMM: cfg.pitchX } : {}),
+    ...(cfg.pitchY !== undefined ? { pitchYMM: cfg.pitchY } : {}),
+    stagger: cfg.stagger,
+    cellAngleDeg: cfg.cellAngleDeg,
+    flip: cfg.flip,
+    clip: cfg.clip,
+    clippedCellCount,
+    ...(cfg.minWebClearanceMM !== null ? { minWebClearanceMM: cfg.minWebClearanceMM } : {}),
+  };
 }
 
 function generateCellsInChecker(
@@ -629,41 +871,71 @@ function generateCellsInChecker(
   centerHint: XY | null,
   extraClearance: number,
   autoCenterEven = true,
+  clipDomain: readonly CurveRegion2[] | null = null,
 ): PlacedCell2D[] {
   const { cellShape, cellSize, wallWidth, taperInset, margin, angleDeg, maxCells } = cfg;
   const effectiveMargin = margin + BASE_SAFETY_INSET_MM + extraClearance;
   const P = cellSize + wallWidth;
+  const extended = usesExtendedCellGridPath(cfg);
 
   let dx: number;
   let dy: number;
   let shiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col';
+  let staggerRatio = 0.5;
   let cellOuterR: number;
 
-  switch (cellShape) {
-    case 'square':
-      dx = P;
-      dy = P;
-      shiftAxis = 'none';
-      cellOuterR = (cellSize * 0.5) * SQRT2;
-      break;
-    case 'circle':
-      dx = P;
-      dy = P;
-      shiftAxis = 'none';
-      cellOuterR = cellSize * 0.5;
-      break;
-    case 'diamond':
-      dx = P * SQRT2;
-      dy = dx * 0.5;
-      shiftAxis = 'x-on-odd-row';
-      cellOuterR = (cellSize * 0.5) * SQRT2;
-      break;
-    case 'hex':
-      dx = (P * SQRT3) * 0.5;
-      dy = P;
-      shiftAxis = 'y-on-odd-col';
-      cellOuterR = cellSize * INV_SQRT3;
-      break;
+  if (cellShape === 'sketch') {
+    const prof = cfg.customProfile!;
+    dx = cfg.pitchX!;
+    dy = cfg.pitchY!;
+    shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
+    staggerRatio = cfg.stagger;
+    cellOuterR = prof.maxRadius;
+  } else {
+    switch (cellShape) {
+      case 'square':
+        dx = cfg.pitchX ?? P;
+        dy = cfg.pitchY ?? P;
+        shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
+        staggerRatio = cfg.stagger;
+        cellOuterR = (cellSize * 0.5) * SQRT2;
+        break;
+      case 'circle':
+        dx = cfg.pitchX ?? P;
+        dy = cfg.pitchY ?? P;
+        shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
+        staggerRatio = cfg.stagger;
+        cellOuterR = cellSize * 0.5;
+        break;
+      case 'diamond':
+        if (cfg.pitchX === undefined && cfg.pitchY === undefined && cfg.stagger === 0) {
+          dx = P * SQRT2;
+          dy = dx * 0.5;
+          shiftAxis = 'x-on-odd-row';
+          staggerRatio = 0.5;
+        } else {
+          dx = cfg.pitchX ?? (P * SQRT2);
+          dy = cfg.pitchY ?? ((P * SQRT2) * 0.5);
+          shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
+          staggerRatio = cfg.stagger;
+        }
+        cellOuterR = (cellSize * 0.5) * SQRT2;
+        break;
+      case 'hex':
+        if (cfg.pitchX === undefined && cfg.pitchY === undefined && cfg.stagger === 0) {
+          dx = (P * SQRT3) * 0.5;
+          dy = P;
+          shiftAxis = 'y-on-odd-col';
+          staggerRatio = 0.5;
+        } else {
+          dx = cfg.pitchX ?? ((P * SQRT3) * 0.5);
+          dy = cfg.pitchY ?? P;
+          shiftAxis = cfg.stagger > 0 ? 'x-on-odd-row' : 'none';
+          staggerRatio = cfg.stagger;
+        }
+        cellOuterR = cellSize * INV_SQRT3;
+        break;
+    }
   }
 
   let originX = centerHint ? centerHint[0] : 0.5 * (checker.minX + checker.maxX);
@@ -675,7 +947,7 @@ function generateCellsInChecker(
 
   // When auto-centering orthogonal square/circle lattices on a symmetric region, align parity (odd vs even count)
   // so an even number of fitting columns/rows centers cleanly by half a pitch instead of dropping one full row/column.
-  if (autoCenterEven && shiftAxis === 'none') {
+  if (!extended && autoCenterEven && shiftAxis === 'none') {
     const usableU = (checker.maxX - checker.minX) - 2 * effectiveMargin - cellSize;
     const usableV = (checker.maxY - checker.minY) - 2 * effectiveMargin - cellSize;
     if (usableU >= 0 && Math.abs(sinA) < 1e-9) {
@@ -721,54 +993,165 @@ function generateCellsInChecker(
   const halfCap = Math.max(MIN_CORE_RADIUS_MM, halfBase - taperInset);
 
   const cells: PlacedCell2D[] = [];
-  for (let j = jLo; j <= jHi; j++) {
-    for (let i = iLo; i <= iHi; i++) {
-      let lu = i * dx;
-      let lv = j * dy;
-      if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += 0.5 * dx;
-      if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += 0.5 * dy;
 
-      const cx = originX + cosA * lu - sinA * lv;
-      const cy = originY + sinA * lu + cosA * lv;
+  if (!extended) {
+    // Untouched legacy fast path for built-in 4 shapes with `clip: 'whole'` and standard lattice parameters.
+    const builtinShape = cellShape as Exclude<CellGridShape, 'sketch'>;
+    for (let j = jLo; j <= jHi; j++) {
+      for (let i = iLo; i <= iHi; i++) {
+        let lu = i * dx;
+        let lv = j * dy;
+        if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += 0.5 * dx;
+        if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += 0.5 * dy;
 
-      if (
-        cx < checker.minX - 1e-6 || cx > checker.maxX + 1e-6 ||
-        cy < checker.minY - 1e-6 || cy > checker.maxY + 1e-6
-      ) {
-        continue;
+        const cx = originX + cosA * lu - sinA * lv;
+        const cy = originY + sinA * lu + cosA * lv;
+
+        if (
+          cx < checker.minX - 1e-6 || cx > checker.maxX + 1e-6 ||
+          cy < checker.minY - 1e-6 || cy > checker.maxY + 1e-6
+        ) {
+          continue;
+        }
+
+        if (builtinShape === 'circle') {
+          if (!checker.containsCircle(cx, cy, halfBase, effectiveMargin)) continue;
+          cells.push({
+            center: [cx, cy],
+            baseRadius: halfBase,
+            capRadius: halfCap,
+            basePoly: [],
+            capPoly: [],
+            maxRadius: halfBase,
+          });
+        } else {
+          const basePoly = makeShapePolygon2D(builtinShape, halfBase, cx, cy, cosA, sinA);
+          if (!checker.containsPolygon(basePoly, effectiveMargin)) continue;
+          const capPoly = taperInset === 0
+            ? basePoly
+            : makeShapePolygon2D(builtinShape, halfCap, cx, cy, cosA, sinA);
+          cells.push({
+            center: [cx, cy],
+            baseRadius: halfBase,
+            capRadius: halfCap,
+            basePoly,
+            capPoly,
+            maxRadius: cellOuterR,
+          });
+        }
+
+        if (cells.length > maxCells) {
+          failCellGrid(
+            'CELL_GRID_CELL_LIMIT',
+            `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
+          );
+        }
       }
+    }
+  } else {
+    // Extended analytic Line+Arc path: custom sketch cells, stagger/flip/cellAngle/pitchX/pitchY, and `clip: 'free'` (#3861).
+    const protoSegs: readonly LineOrArcSeg2[] = cellShape === 'sketch'
+      ? cfg.customProfile!.segments
+      : makeBuiltinCellSegments(cellShape, halfBase);
+    const protoCapSegs: readonly LineOrArcSeg2[] = taperInset === 0
+      ? protoSegs
+      : cellShape === 'sketch'
+        ? (offsetMixedLoopInward1to1(protoSegs, taperInset, MIN_CORE_RADIUS_MM) ?? protoSegs)
+        : makeBuiltinCellSegments(cellShape, halfCap);
+    const fullCellArea = cellShape === 'sketch'
+      ? cfg.customProfile!.area
+      : Math.abs(ringArea(protoSegs));
+    const totalCellAngleRad = theta + (cfg.cellAngleDeg * Math.PI) / 180;
+    const activeDomain = clipDomain ?? [];
 
-      if (cellShape === 'circle') {
-        if (!checker.containsCircle(cx, cy, halfBase, effectiveMargin)) continue;
-        cells.push({
-          center: [cx, cy],
-          baseRadius: halfBase,
-          capRadius: halfCap,
-          basePoly: [],
-          capPoly: [],
-          maxRadius: halfBase,
-        });
-      } else {
-        const basePoly = makeShapePolygon2D(cellShape, halfBase, cx, cy, cosA, sinA);
-        if (!checker.containsPolygon(basePoly, effectiveMargin)) continue;
-        const capPoly = taperInset === 0
-          ? basePoly
-          : makeShapePolygon2D(cellShape, halfCap, cx, cy, cosA, sinA);
-        cells.push({
-          center: [cx, cy],
-          baseRadius: halfBase,
-          capRadius: halfCap,
-          basePoly,
-          capPoly,
-          maxRadius: cellOuterR,
-        });
+    let domMinX = checker.minX, domMaxX = checker.maxX, domMinY = checker.minY, domMaxY = checker.maxY;
+    if (activeDomain.length > 0) {
+      domMinX = Infinity; domMaxX = -Infinity; domMinY = Infinity; domMaxY = -Infinity;
+      for (const r of activeDomain) {
+        const [x0, y0, x1, y1] = regionBox(r);
+        if (x0 < domMinX) domMinX = x0;
+        if (x1 > domMaxX) domMaxX = x1;
+        if (y0 < domMinY) domMinY = y0;
+        if (y1 > domMaxY) domMaxY = y1;
       }
+    }
 
-      if (cells.length > maxCells) {
-        failCellGrid(
-          'CELL_GRID_CELL_LIMIT',
-          `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
-        );
+    for (let j = jLo; j <= jHi; j++) {
+      for (let i = iLo; i <= iHi; i++) {
+        let lu = i * dx;
+        let lv = j * dy;
+        if (shiftAxis === 'x-on-odd-row' && (j & 1) !== 0) lu += staggerRatio * dx;
+        if (shiftAxis === 'y-on-odd-col' && (i & 1) !== 0) lv += staggerRatio * dy;
+
+        const cx = originX + cosA * lu - sinA * lv;
+        const cy = originY + sinA * lu + cosA * lv;
+
+        const padBox = cfg.clip === 'free' ? cellOuterR : 0;
+        if (
+          cx < domMinX - padBox - 1e-6 || cx > domMaxX + padBox + 1e-6 ||
+          cy < domMinY - padBox - 1e-6 || cy > domMaxY + padBox + 1e-6
+        ) {
+          continue;
+        }
+
+        const mirrored = cfg.flip && (((i + j) & 1) !== 0);
+        const placedBase = transformCellSegments(protoSegs, cx, cy, totalCellAngleRad, mirrored);
+        const insideStrictly = activeDomain.length > 0
+          ? isCellStrictlyInsideClipDomain(placedBase, activeDomain, 1e-5)
+          : checker.containsPolygon(sampleMixedLoop2D(placedBase, 6), effectiveMargin);
+
+        if (insideStrictly) {
+          const placedCap = taperInset === 0
+            ? placedBase
+            : transformCellSegments(protoCapSegs, cx, cy, totalCellAngleRad, mirrored);
+          cells.push({
+            center: [cx, cy],
+            baseRadius: halfBase,
+            capRadius: halfCap,
+            basePoly: [],
+            capPoly: [],
+            baseSegs: placedBase,
+            capSegs: placedCap,
+            clipped: false,
+            maxRadius: cellOuterR,
+          });
+        } else if (cfg.clip === 'free' && activeDomain.length > 0) {
+          const pieces = clipCellLoopToDomain(placedBase, activeDomain, fullCellArea, cfg.minClippedAreaRatio);
+          for (const pieceBase of pieces) {
+            const pieceCap = taperInset === 0
+              ? pieceBase
+              : offsetMixedLoopInward1to1(pieceBase, taperInset, MIN_CORE_RADIUS_MM);
+            if (!pieceCap) continue; // Clipped corner sliver collapses under draft; skip safely.
+            const b = loopBounds2D(pieceBase);
+            const pcx = 0.5 * (b.minX + b.maxX);
+            const pcy = 0.5 * (b.minY + b.maxY);
+            const pMaxR = 0.5 * Math.hypot(b.maxX - b.minX, b.maxY - b.minY);
+            cells.push({
+              center: [pcx, pcy],
+              baseRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR),
+              capRadius: Math.max(MIN_CORE_RADIUS_MM, pMaxR - taperInset),
+              basePoly: [],
+              capPoly: [],
+              baseSegs: pieceBase,
+              capSegs: pieceCap,
+              clipped: true,
+              maxRadius: pMaxR,
+            });
+            if (cells.length > maxCells) {
+              failCellGrid(
+                'CELL_GRID_CELL_LIMIT',
+                `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
+              );
+            }
+          }
+        }
+
+        if (cells.length > maxCells) {
+          failCellGrid(
+            'CELL_GRID_CELL_LIMIT',
+            `generated cell count (${cells.length}) exceeds maximum limit (${maxCells}); increase pitch or constrain boundary region`,
+          );
+        }
       }
     }
   }
@@ -776,7 +1159,7 @@ function generateCellsInChecker(
   if (cells.length === 0) {
     failCellGrid(
       'CELL_GRID_BOUNDS',
-      `no complete ${cellShape} cell (size ${cellSize.toFixed(2)} mm, margin ${margin.toFixed(2)} mm) fits inside target face / region bounds`,
+      `no ${cfg.clip === 'free' ? '' : 'complete '}${cellShape} cell (size ${cellSize.toFixed(2)} mm, margin ${margin.toFixed(2)} mm) fits inside target face / region bounds`,
     );
   }
 
@@ -811,6 +1194,47 @@ function buildRectPlaneSurface(
     controlPoints: [[p00, p01], [p10, p11]],
     weights: [[1, 1], [1, 1]],
   };
+}
+
+function buildPlanarArcCurve(
+  id: string,
+  frame: PlanarFrame3D,
+  center2: XY,
+  radius: number,
+  t0: number,
+  sweep: number,
+  z: number,
+  forcedSpans?: number,
+  snapStart?: Point,
+  snapEnd?: Point,
+): Curve {
+  const center3 = frame3DToPoint(frame, center2[0], center2[1], z);
+  const spans = forcedSpans ?? Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI * 0.5)));
+  const step = sweep / spans;
+  const halfStep = step * 0.5;
+  const wMid = Math.cos(halfStep);
+  const ptAt = (th: number, rScale = 1): Point =>
+    add(center3, add(scale(frame.e1, radius * rScale * Math.cos(th)), scale(frame.e2, radius * rScale * Math.sin(th))));
+
+  const cps: Point[] = [ptAt(t0)];
+  const ws: number[] = [1];
+  const knots: number[] = [0, 0, 0];
+
+  for (let s = 0; s < spans; s++) {
+    const a = t0 + s * step;
+    const mid = a + halfStep;
+    const b = a + step;
+    cps.push(ptAt(mid, 1 / wMid));
+    ws.push(wMid);
+    cps.push(ptAt(b));
+    ws.push(1);
+    const k = (s + 1) / spans;
+    if (s < spans - 1) knots.push(k, k);
+    else knots.push(1, 1, 1);
+  }
+  if (snapStart && dist(cps[0], snapStart) <= 1e-3) cps[0] = snapStart;
+  if (snapEnd && dist(cps[cps.length - 1], snapEnd) <= 1e-3) cps[cps.length - 1] = snapEnd;
+  return { kind: 'curve', id, degree: 2, knots, controlPoints: cps, weights: ws };
 }
 
 function buildHalfCircleArcCurve(
@@ -1283,8 +1707,27 @@ function makeBoundaryRegionConstraints(
   boundary: CellGridBoundaryRegion | undefined,
   faceCenter: XY,
   defaultOuter: readonly XY[],
-): { constraints: BoundaryLoopConstraint[]; centerHint: XY } {
-  if (!boundary) return { constraints: [], centerHint: faceCenter };
+): { constraints: BoundaryLoopConstraint[]; curveRegions: CurveRegion2[]; centerHint: XY } {
+  if (!boundary) return { constraints: [], curveRegions: [], centerHint: faceCenter };
+
+  if (boundary.sketchCurveRings && boundary.sketchCurveRings.length > 0) {
+    const outerSegs = boundary.sketchCurveRings[0];
+    const holeSegs = boundary.sketchCurveRings.slice(1).filter(r => r.length > 0);
+    const outerPoly = orientRing2D(sampleMixedLoop2D(outerSegs, 8), true);
+    if (outerPoly.length < 3) {
+      failCellGrid('CELL_GRID_BOUNDS', 'boundary sketch outer loop is degenerate');
+    }
+    const holePolys: XY[][] = [];
+    for (const hr of holeSegs) {
+      const hp = orientRing2D(sampleMixedLoop2D(hr, 8), true);
+      if (hp.length >= 3) holePolys.push(hp);
+    }
+    const b = loopBounds2D(outerSegs);
+    const cx = 0.5 * (b.minX + b.maxX);
+    const cy = 0.5 * (b.minY + b.maxY);
+    const curveReg: CurveRegion2 = { outer: outerSegs, holes: holeSegs };
+    return { constraints: [{ outer: outerPoly, holes: holePolys }], curveRegions: [curveReg], centerHint: [cx, cy] };
+  }
 
   if (boundary.sketchRings && boundary.sketchRings.length > 0) {
     const outer = orientRing2D(boundary.sketchRings[0], true);
@@ -1298,7 +1741,12 @@ function makeBoundaryRegionConstraints(
     }
     const cx = outer.reduce((s, p) => s + p[0], 0) / outer.length;
     const cy = outer.reduce((s, p) => s + p[1], 0) / outer.length;
-    return { constraints: [{ outer, holes }], centerHint: [cx, cy] };
+    const curveReg = polygonConstraintToCurveRegion(outer, holes);
+    return {
+      constraints: [{ outer, holes }],
+      curveRegions: curveReg ? [curveReg] : [],
+      centerHint: [cx, cy],
+    };
   }
 
   const hasExplicitSize = boundary.width !== undefined || boundary.height !== undefined;
@@ -1330,7 +1778,14 @@ function makeBoundaryRegionConstraints(
         const a = (TWO_PI * i) / segs;
         ring.push([c[0] + rx * Math.cos(a), c[1] + rx * Math.sin(a)]);
       }
-      return { constraints: [{ outer: ring, holes: [] }], centerHint: c };
+      const curveReg: CurveRegion2 = {
+        outer: [
+          { kind: 'arc', c: [c[0], c[1]], r: rx, t0: 0, sweep: Math.PI },
+          { kind: 'arc', c: [c[0], c[1]], r: rx, t0: Math.PI, sweep: Math.PI },
+        ],
+        holes: [],
+      };
+      return { constraints: [{ outer: ring, holes: [] }], curveRegions: [curveReg], centerHint: c };
     }
     const hw = w! * 0.5;
     const hh = h! * 0.5;
@@ -1340,10 +1795,15 @@ function makeBoundaryRegionConstraints(
       [c[0] + hw, c[1] + hh],
       [c[0] - hw, c[1] + hh],
     ];
-    return { constraints: [{ outer: ring, holes: [] }], centerHint: c };
+    const curveReg = polygonConstraintToCurveRegion(ring, []);
+    return {
+      constraints: [{ outer: ring, holes: [] }],
+      curveRegions: curveReg ? [curveReg] : [],
+      centerHint: c,
+    };
   }
 
-  return { constraints: [], centerHint: faceCenter };
+  return { constraints: [], curveRegions: [], centerHint: faceCenter };
 }
 
 interface ThroughExitPlanar {
@@ -1398,7 +1858,17 @@ function findPlanarThroughExit(
     let maxT = -Infinity;
     let minT = Infinity;
     for (const cell of cells) {
-      if (cell.basePoly.length > 0) {
+      if (cell.baseSegs && cell.baseSegs.length > 0) {
+        const poly = sampleMixedLoop2D(cell.baseSegs, 6);
+        if (!cand.checker.containsPolygon(poly, BASE_SAFETY_INSET_MM)) { ok = false; break; }
+        for (const p of poly) {
+          const pw = frame3DToPoint(frame, p[0], p[1], 0);
+          const t = dot(sub(pw, cand.origin), cand.normal) / den;
+          if (!(t > 0.01)) { ok = false; break; }
+          if (t < minT) minT = t;
+          if (t > maxT) maxT = t;
+        }
+      } else if (cell.basePoly.length > 0) {
         if (!cand.checker.containsPolygon(cell.basePoly, BASE_SAFETY_INSET_MM)) { ok = false; break; }
         for (const p of cell.basePoly) {
           const pw = frame3DToPoint(frame, p[0], p[1], 0);
@@ -1441,7 +1911,14 @@ function findPlanarThroughExit(
       const pw = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
       const t = dot(sub(pw, chosen.origin), chosen.normal) / den;
       const exitInset = t * Math.tan(taperRad);
-      if (cell.baseRadius - exitInset < MIN_CORE_RADIUS_MM) {
+      if (cell.baseSegs && cell.baseSegs.length > 0) {
+        if (!offsetMixedLoopInward1to1(cell.baseSegs, exitInset, MIN_CORE_RADIUS_MM)) {
+          failCellGrid(
+            'CELL_GRID_PARAMETER',
+            `draft angle at through-wall thickness (${t.toFixed(2)} mm) collapses cell perforation before exit`,
+          );
+        }
+      } else if (cell.baseRadius - exitInset < MIN_CORE_RADIUS_MM) {
         failCellGrid(
           'CELL_GRID_PARAMETER',
           `draft angle at through-wall thickness (${t.toFixed(2)} mm) collapses cell perforation before exit`,
@@ -1496,7 +1973,15 @@ function buildPlanarCellGrid(
   const constraints: BoundaryLoopConstraint[] = [{ outer, holes }, ...reg.constraints];
   const maxR = Math.max(cfg.cellSize, cfg.pitch) * 2;
   const checker = buildBoundaryChecker2D(constraints, cfg.margin + BASE_SAFETY_INSET_MM, maxR);
-  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0);
+  let clipDomain: CurveRegion2[] | null = null;
+  if (usesExtendedCellGridPath(cfg)) {
+    const faceRegion = extractPlanarFaceRegion2D(brep, targetFace, frame)
+      ?? polygonConstraintToCurveRegion(outer, holes);
+    if (faceRegion) {
+      clipDomain = buildInsetClipDomain(faceRegion, reg.curveRegions, cfg.margin + BASE_SAFETY_INSET_MM);
+    }
+  }
+  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0, true, clipDomain);
 
   const taperRad = (cfg.draftDeg * Math.PI) / 180;
   let throughExit: ThroughExitPlanar | null = null;
@@ -1513,6 +1998,212 @@ function buildPlanarCellGrid(
   for (let ci = 0; ci < cells.length; ci++) {
     const cell = cells[ci];
     const dirSign = cfg.mode === 'raised' ? 1 : -1;
+    const isRaised = cfg.mode === 'raised';
+
+    if (cell.baseSegs && cell.baseSegs.length > 0) {
+      // Exact analytic mixed Line + Circular Arc cell splice (custom sketch cells, `clip: 'free'`, extended modes; #3861).
+      const baseSegs = cell.baseSegs;
+      const m = baseSegs.length;
+      const hasArcs = baseSegs.some(s => s.kind === 'arc');
+
+      let capSegs: readonly LineOrArcSeg2[];
+      let zCap = dirSign * cfg.depth;
+      let obliqueBack = false;
+      const basePts3D: Point[] = [];
+      const capPts3D: Point[] = [];
+
+      if (throughExit) {
+        const den = dot(frame.n, throughExit.backNormal);
+        const isParallelBack = Math.abs(den + 1) <= 1e-4;
+        if (hasArcs && !isParallelBack) {
+          failCellGrid(
+            'CELL_GRID_GEOMETRY',
+            'curved custom or clipped cell through cut on oblique back wall is unsupported; use parallel back face',
+          );
+        }
+        const pCenter = frame3DToPoint(frame, cell.center[0], cell.center[1], 0);
+        const tCenter = dot(sub(pCenter, throughExit.backOrigin), throughExit.backNormal) / den;
+        if (taperRad === 0) {
+          capSegs = baseSegs;
+        } else {
+          const off = offsetMixedLoopInward1to1(baseSegs, tCenter * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
+          if (!off) {
+            failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses through cell perforation before exit');
+          }
+          capSegs = off;
+        }
+        if (isParallelBack) {
+          zCap = -tCenter;
+          for (let k = 0; k < m; k++) {
+            const sb = segStart(baseSegs[k]);
+            const sc = segStart(capSegs[k]);
+            basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
+            capPts3D.push(frame3DToPoint(frame, sc[0], sc[1], zCap));
+          }
+        } else {
+          obliqueBack = true;
+          for (let k = 0; k < m; k++) {
+            const sb = segStart(baseSegs[k]);
+            const sc = segStart(capSegs[k]);
+            basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
+            const pcBase = frame3DToPoint(frame, sc[0], sc[1], 0);
+            const t = dot(sub(pcBase, throughExit.backOrigin), throughExit.backNormal) / den;
+            capPts3D.push(add(pcBase, scale(frame.n, -t)));
+          }
+        }
+      } else {
+        capSegs = cell.capSegs ?? baseSegs;
+        for (let k = 0; k < m; k++) {
+          const sb = segStart(baseSegs[k]);
+          const sc = segStart(capSegs[k]);
+          basePts3D.push(frame3DToPoint(frame, sb[0], sb[1], 0));
+          capPts3D.push(frame3DToPoint(frame, sc[0], sc[1], zCap));
+        }
+      }
+
+      const vBase = basePts3D.map(p => ed.addVertex(p));
+      const vCap = capPts3D.map(p => ed.addVertex(p));
+      const eBase: string[] = [];
+      const eCap: string[] = [];
+      const eVert: string[] = [];
+      const cBaseCurves: Curve[] = [];
+      const cCapCurves: Curve[] = [];
+
+      for (let k = 0; k < m; k++) {
+        const next = (k + 1) % m;
+        const bSeg = baseSegs[k];
+        const cSeg = capSegs[k];
+        let cb: Curve;
+        let cc: Curve;
+        if (bSeg.kind === 'arc' && cSeg.kind === 'arc' && !obliqueBack) {
+          const spans = Math.max(1, Math.ceil(Math.max(Math.abs(bSeg.sweep), Math.abs(cSeg.sweep)) / (Math.PI * 0.5)));
+          cb = buildPlanarArcCurve(
+            ed.nextGeomId('mb'), frame, bSeg.c, bSeg.r, bSeg.t0, bSeg.sweep, 0, spans, basePts3D[k], basePts3D[next],
+          );
+          cc = buildPlanarArcCurve(
+            ed.nextGeomId('mc'), frame, cSeg.c, cSeg.r, cSeg.t0, cSeg.sweep, zCap, spans, capPts3D[k], capPts3D[next],
+          );
+        } else {
+          cb = buildLinearCurve(ed.nextGeomId('eb'), basePts3D[k], basePts3D[next]);
+          cc = buildLinearCurve(ed.nextGeomId('ec'), capPts3D[k], capPts3D[next]);
+        }
+        cBaseCurves.push(cb);
+        cCapCurves.push(cc);
+        eBase.push(ed.addEdge(cb, vBase[k], vBase[next]));
+        eCap.push(ed.addEdge(cc, vCap[k], vCap[next]));
+        eVert.push(
+          isRaised
+            ? ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), basePts3D[k], capPts3D[k]), vBase[k], vCap[k])
+            : ed.addEdge(buildLinearCurve(ed.nextGeomId('ev'), capPts3D[k], basePts3D[k]), vCap[k], vBase[k]),
+        );
+      }
+
+      // Inner loop on hostFace (CW around frame.n = reversed base edges).
+      const hostHoleCoedges: BrepCoedgeUse[] = [];
+      for (let k = m - 1; k >= 0; k--) {
+        hostHoleCoedges.push({ edge: eBase[k], sense: 'reversed' });
+      }
+      ed.appendInnerLoop(targetFace.id, hostHoleCoedges);
+
+      for (let k = 0; k < m; k++) {
+        const next = (k + 1) % m;
+        const bSeg = baseSegs[k];
+        const coedges: BrepCoedgeUse[] = isRaised
+          ? [
+              { edge: eBase[k], sense: 'forward' },
+              { edge: eVert[next], sense: 'forward' },
+              { edge: eCap[k], sense: 'reversed' },
+              { edge: eVert[k], sense: 'reversed' },
+            ]
+          : [
+              { edge: eCap[k], sense: 'reversed' },
+              { edge: eVert[k], sense: 'forward' },
+              { edge: eBase[k], sense: 'forward' },
+              { edge: eVert[next], sense: 'reversed' },
+            ];
+
+        if (bSeg.kind === 'arc') {
+          const surf = isRaised
+            ? buildRuledWallSurface(ed.nextGeomId('ws'), cBaseCurves[k], cCapCurves[k])
+            : buildRuledWallSurface(
+                ed.nextGeomId('ws'),
+                reverseCurveDirection(ed.nextGeomId('cr'), cCapCurves[k]),
+                reverseCurveDirection(ed.nextGeomId('cb'), cBaseCurves[k]),
+              );
+          const convex = bSeg.sweep >= 0;
+          const wallOutward: 1 | -1 = (isRaised === convex) ? 1 : -1;
+          const coneAxis: Point = (isRaised === convex) ? scale(frame.n, -1) : frame.n;
+          const arcOrigin3 = frame3DToPoint(frame, bSeg.c[0], bSeg.c[1], 0);
+          const analyticWall: AnalyticSurfaceDescriptor = taperRad === 0
+            ? analyticCylinder(arcOrigin3, frame.n, bSeg.r, wallOutward)
+            : analyticCone(arcOrigin3, coneAxis, bSeg.r, taperRad, wallOutward);
+
+          ed.addFace(shell.id, {
+            id: ed.nextFaceId(),
+            surface: surf,
+            sense: 'forward',
+            name: ed.faceName('wall', ci, k),
+            analytic: analyticWall,
+            loops: [{ kind: 'outer', uses: coedges }],
+          });
+        } else {
+          const pB0 = basePts3D[k], pB1 = basePts3D[next];
+          const pC0 = capPts3D[k], pC1 = capPts3D[next];
+          const uAxis = isRaised ? unit(sub(pB1, pB0)) : unit(sub(pC0, pC1));
+          const diagEdge = isRaised ? sub(pC0, pB0) : sub(pB0, pC0);
+          const wallNormal = unit(cross(uAxis, diagEdge));
+          const vAxis = unit(cross(wallNormal, uAxis));
+          const origin = isRaised ? pB0 : pC1;
+          const corners = [pB0, pB1, pC1, pC0];
+          let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+          for (const q of corners) {
+            const d = sub(q, origin);
+            const uu = dot(d, uAxis);
+            const vv = dot(d, vAxis);
+            if (uu < uMin) uMin = uu; if (uu > uMax) uMax = uu;
+            if (vv < vMin) vMin = vv; if (vv > vMax) vMax = vv;
+          }
+          const wallSurf = buildRectPlaneSurface(
+            ed.nextGeomId('wp'), origin, uAxis, vAxis, uMin - 0.02, uMax + 0.02, vMin - 0.02, vMax + 0.02,
+          );
+          ed.addFace(shell.id, {
+            id: ed.nextFaceId(),
+            surface: wallSurf,
+            sense: 'forward',
+            name: ed.faceName('wall', ci, k),
+            analytic: analyticPlane(origin, wallNormal, uAxis, vAxis),
+            loops: [{ kind: 'outer', uses: coedges }],
+          });
+        }
+      }
+
+      if (throughExit) {
+        const backHoleCoedges: BrepCoedgeUse[] = [];
+        for (let k = 0; k < m; k++) backHoleCoedges.push({ edge: eCap[k], sense: 'forward' });
+        ed.appendInnerLoop(throughExit.backFace.id, backHoleCoedges);
+      } else {
+        const bCap = loopBounds2D(capSegs);
+        const capMid2: XY = [0.5 * (bCap.minX + bCap.maxX), 0.5 * (bCap.minY + bCap.maxY)];
+        const halfW = 0.5 * (bCap.maxX - bCap.minX) + 0.05;
+        const halfH = 0.5 * (bCap.maxY - bCap.minY) + 0.05;
+        const pCapMid = frame3DToPoint(frame, capMid2[0], capMid2[1], zCap);
+        const capSurf = buildRectPlaneSurface(
+          ed.nextGeomId('cp'), pCapMid, frame.e1, frame.e2, -halfW, halfW, -halfH, halfH,
+        );
+        const capCoedges: BrepCoedgeUse[] = [];
+        for (let k = 0; k < m; k++) capCoedges.push({ edge: eCap[k], sense: 'forward' });
+        ed.addFace(shell.id, {
+          id: ed.nextFaceId(),
+          surface: capSurf,
+          sense: 'forward',
+          name: ed.faceName('cap', ci),
+          analytic: analyticPlane(pCapMid, frame.n, frame.e1, frame.e2),
+          loops: [{ kind: 'outer', uses: capCoedges }],
+        });
+      }
+      continue;
+    }
+
     const isCircle = cfg.cellShape === 'circle';
 
     if (isCircle) {
@@ -1659,7 +2350,7 @@ function buildPlanarCellGrid(
     if (throughExit) {
       const den = dot(frame.n, throughExit.backNormal);
       const cap2D = taperRad === 0 ? basePts2D : makeShapePolygon2D(
-        cfg.cellShape,
+        cfg.cellShape as Exclude<CellGridShape, 'sketch'>,
         Math.max(MIN_CORE_RADIUS_MM, cell.baseRadius - throughExit.avgThicknessMM * Math.tan(taperRad)),
         cell.center[0],
         cell.center[1],
@@ -1685,7 +2376,6 @@ function buildPlanarCellGrid(
     const vBase = basePts3D.map(p => ed.addVertex(p));
     const vCap = capPts3D.map(p => ed.addVertex(p));
 
-    const isRaised = cfg.mode === 'raised';
     const eBase: string[] = [];
     const eCap: string[] = [];
     const eVert: string[] = [];
@@ -1801,6 +2491,7 @@ function buildPlanarCellGrid(
       angleDeg: cfg.angleDeg,
       throughThicknessMM: throughExit ? throughExit.avgThicknessMM : null,
       addedFaceCount,
+      ...makeReportExtraFields(cfg, cells),
     },
   };
 }
@@ -2112,7 +2803,12 @@ function findCylinderThroughExit(
 
     let allInside = true;
     for (const cell of cells) {
-      if (cell.basePoly.length > 0) {
+      if (cell.baseSegs && cell.baseSegs.length > 0) {
+        if (!exitChecker.containsPolygon(sampleMixedLoop2D(cell.baseSegs, 6), BASE_SAFETY_INSET_MM)) {
+          allInside = false;
+          break;
+        }
+      } else if (cell.basePoly.length > 0) {
         if (!exitChecker.containsPolygon(cell.basePoly, BASE_SAFETY_INSET_MM)) {
           allInside = false;
           break;
@@ -2134,7 +2830,11 @@ function findCylinderThroughExit(
 
   const exitInset = chosen.gap * Math.tan(taperRad);
   for (const cell of cells) {
-    if (cell.baseRadius - exitInset < MIN_CORE_RADIUS_MM) {
+    if (cell.baseSegs && cell.baseSegs.length > 0) {
+      if (taperRad > 0 && !offsetMixedLoopInward1to1(cell.baseSegs, exitInset, MIN_CORE_RADIUS_MM)) {
+        failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses cylindrical through perforation across sleeve wall');
+      }
+    } else if (cell.baseRadius - exitInset < MIN_CORE_RADIUS_MM) {
       failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses cylindrical through perforation across sleeve wall');
     }
   }
@@ -2176,7 +2876,61 @@ function buildCylindricalCellGrid(
     ...reg.constraints,
   ];
   const checker = buildBoundaryChecker2D(constraints, cfg.margin + BASE_SAFETY_INSET_MM, Math.max(cfg.cellSize, cfg.pitch) * 2);
-  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0);
+  let clipDomain: CurveRegion2[] | null = null;
+  if (usesExtendedCellGridPath(cfg)) {
+    const zInset = cfg.margin + BASE_SAFETY_INSET_MM;
+    if (loopInfo.isFullWrap) {
+      const xInset = Math.max(MIN_WALL_WIDTH_MM * 0.5, cfg.wallWidth * 0.5) + BASE_SAFETY_INSET_MM;
+      const xs = loopInfo.outer.map(p => p[0]);
+      const xMin = Math.min(...xs);
+      const xMax = Math.max(...xs);
+      const rectMinX = xMin + xInset;
+      const rectMaxX = xMax - xInset;
+      const rectMinY = loopInfo.zMin + zInset;
+      const rectMaxY = loopInfo.zMax - zInset;
+      if (rectMaxX > rectMinX + 1e-4 && rectMaxY > rectMinY + 1e-4) {
+        const rectReg = polygonConstraintToCurveRegion(
+          [[rectMinX, rectMinY], [rectMaxX, rectMinY], [rectMaxX, rectMaxY], [rectMinX, rectMaxY]],
+          [],
+        );
+        if (rectReg) {
+          const extras: CurveRegion2[] = [];
+          if (loopInfo.holes.length > 0) {
+            const pad = zInset + 10;
+            const holeHost = polygonConstraintToCurveRegion(
+              [[xMin - pad, loopInfo.zMin - pad], [xMax + pad, loopInfo.zMin - pad], [xMax + pad, loopInfo.zMax + pad], [xMin - pad, loopInfo.zMax + pad]],
+              loopInfo.holes,
+            );
+            if (holeHost) {
+              const erodedHoles = buildInsetClipDomain(holeHost, [], zInset);
+              extras.push(...erodedHoles);
+            }
+          }
+          for (const er of reg.curveRegions) {
+            const erodedExtra = buildInsetClipDomain(er, [], zInset);
+            if (erodedExtra.length === 0) {
+              clipDomain = [];
+              break;
+            }
+            extras.push(...erodedExtra);
+          }
+          if (clipDomain === null) {
+            clipDomain = extras.length === 0
+              ? [rectReg]
+              : buildInsetClipDomain(rectReg, extras, 0);
+          }
+        }
+      } else {
+        clipDomain = [];
+      }
+    } else {
+      const faceRegion = polygonConstraintToCurveRegion(loopInfo.outer, loopInfo.holes);
+      if (faceRegion) {
+        clipDomain = buildInsetClipDomain(faceRegion, reg.curveRegions, zInset);
+      }
+    }
+  }
+  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0, true, clipDomain);
 
   const taperRad = (cfg.draftDeg * Math.PI) / 180;
   let cylExit: { backFace: BrepFace; rExit: number } | null = null;
@@ -2200,7 +2954,54 @@ function buildCylindricalCellGrid(
     const baseSegsTZ: { th0: number; z0: number; th1: number; z1: number; arcPoints?: readonly XY[] }[] = [];
     const capSegsTZ: { th0: number; z0: number; th1: number; z1: number; arcPoints?: readonly XY[] }[] = [];
 
-    if (cfg.cellShape === 'circle') {
+    if (cell.baseSegs && cell.baseSegs.length > 0) {
+      const radialThickness = Math.abs(rCap - cf.r);
+      let capSegs: readonly LineOrArcSeg2[];
+      if (cylExit) {
+        if (taperRad === 0) {
+          capSegs = cell.baseSegs;
+        } else {
+          const off = offsetMixedLoopInward1to1(cell.baseSegs, radialThickness * Math.tan(taperRad), MIN_CORE_RADIUS_MM);
+          if (!off) failCellGrid('CELL_GRID_PARAMETER', 'draft angle collapses cylindrical through perforation across sleeve wall');
+          capSegs = off;
+        }
+      } else {
+        capSegs = cell.capSegs ?? cell.baseSegs;
+      }
+
+      for (let k = 0; k < cell.baseSegs.length; k++) {
+        const bSeg = cell.baseSegs[k];
+        const cSeg = capSegs[k];
+        if (bSeg.kind === 'line' && cSeg.kind === 'line') {
+          const [thB0, zB0] = xyToThetaZ(bSeg.a);
+          const [thB1, zB1] = xyToThetaZ(bSeg.b);
+          const [thC0, zC0] = xyToThetaZ(cSeg.a);
+          const [thC1, zC1] = xyToThetaZ(cSeg.b);
+          baseSegsTZ.push({ th0: thB0, z0: zB0, th1: thB1, z1: zB1 });
+          capSegsTZ.push({ th0: thC0, z0: zC0, th1: thC1, z1: zC1 });
+        } else {
+          const sweepAbs = bSeg.kind === 'arc' ? Math.abs(bSeg.sweep) : Math.PI * 0.5;
+          const nSamples = Math.max(7, Math.min(13, 5 + Math.ceil(sweepAbs / (Math.PI / 6))));
+          const bPts: XY[] = [];
+          const cPts: XY[] = [];
+          for (let s = 0; s < nSamples; s++) {
+            const u = s / (nSamples - 1);
+            bPts.push(xyToThetaZ(segAt(bSeg, u)));
+            cPts.push(xyToThetaZ(segAt(cSeg, u)));
+          }
+          baseSegsTZ.push({
+            th0: bPts[0][0], z0: bPts[0][1],
+            th1: bPts[nSamples - 1][0], z1: bPts[nSamples - 1][1],
+            arcPoints: bPts,
+          });
+          capSegsTZ.push({
+            th0: cPts[0][0], z0: cPts[0][1],
+            th1: cPts[nSamples - 1][0], z1: cPts[nSamples - 1][1],
+            arcPoints: cPts,
+          });
+        }
+      }
+    } else if (cfg.cellShape === 'circle') {
       const [cx, cy] = cell.center;
       const rB = cell.baseRadius;
       const radialThickness = Math.abs(rCap - cf.r);
@@ -2238,7 +3039,7 @@ function buildCylindricalCellGrid(
         ? (taperRad === 0
             ? cell.basePoly
             : makeShapePolygon2D(
-                cfg.cellShape,
+                cfg.cellShape as Exclude<CellGridShape, 'sketch'>,
                 Math.max(MIN_CORE_RADIUS_MM, cell.baseRadius - radialThickness * Math.tan(taperRad)),
                 cell.center[0],
                 cell.center[1],
@@ -2445,6 +3246,7 @@ function buildCylindricalCellGrid(
       angleDeg: cfg.angleDeg,
       throughThicknessMM: cylExit ? Math.abs(cf.r - cylExit.rExit) : null,
       addedFaceCount,
+      ...makeReportExtraFields(cfg, cells),
     },
   };
 }
@@ -2659,7 +3461,14 @@ function buildCurvedNurbsCellGrid(
   const reg = makeBoundaryRegionConstraints(boundary, [faceMidX, faceMidY], outerMetric);
   const constraints: BoundaryLoopConstraint[] = [{ outer: outerMetric, holes: holesMetric }, ...reg.constraints];
   const checker = buildBoundaryChecker2D(constraints, cfg.margin + BASE_SAFETY_INSET_MM, Math.max(cfg.cellSize, cfg.pitch) * 2);
-  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0);
+  let clipDomain: CurveRegion2[] | null = null;
+  if (usesExtendedCellGridPath(cfg)) {
+    const faceRegion = polygonConstraintToCurveRegion(outerMetric, holesMetric);
+    if (faceRegion) {
+      clipDomain = buildInsetClipDomain(faceRegion, reg.curveRegions, cfg.margin + BASE_SAFETY_INSET_MM);
+    }
+  }
+  const cells = generateCellsInChecker(cfg, checker, reg.centerHint, 0, true, clipDomain);
 
   // Check curvature fold bound: neighboring offset grid points shouldn't flip order!
   for (let i = 0; i < gridN; i++) {
@@ -2707,50 +3516,72 @@ function buildCurvedNurbsCellGrid(
   for (let ci = 0; ci < cells.length; ci++) {
     const cell = cells[ci];
 
-    // Get boundary rings in metric (su, sv) ordered CCW relative to outward face normal:
-    // If senseSign === 1: metric CCW IS (u, v) CCW!
-    // If senseSign === -1: reversing vertex order gives CCW relative to (-dS/du x dS/dv), i.e., outer-CCW!
-    let baseRing: XY[];
-    let capRing: XY[];
-
-    if (cfg.cellShape === 'circle') {
-      const [cx, cy] = cell.center;
-      baseRing = [];
-      capRing = [];
-      for (let k = 0; k < 16; k++) {
-        const ang = (TWO_PI * k) / 16;
-        baseRing.push([cx + cell.baseRadius * Math.cos(ang), cy + cell.baseRadius * Math.sin(ang)]);
-        capRing.push([cx + cell.capRadius * Math.cos(ang), cy + cell.capRadius * Math.sin(ang)]);
-      }
-    } else {
-      baseRing = cell.basePoly.slice();
-      capRing = cell.capPoly.slice();
-    }
-
-    if (senseSign === -1) {
-      baseRing = baseRing.slice().reverse();
-      capRing = capRing.slice().reverse();
-    }
-
-    // Divide into m edges (2 half-circles for 'circle' with intermediate points, or m sides for polygons).
+    // Divide into m edges (mixed Line+Arc segments, 2 half-circles for 'circle', or m sides for polygons).
     const baseSegMetrics: XY[][] = [];
     const capSegMetrics: XY[][] = [];
-    if (cfg.cellShape === 'circle') {
-      baseSegMetrics.push(baseRing.slice(0, 9), [...baseRing.slice(8), baseRing[0]]);
-      capSegMetrics.push(capRing.slice(0, 9), [...capRing.slice(8), capRing[0]]);
-    } else {
-      const mPoly = baseRing.length;
-      for (let k = 0; k < mPoly; k++) {
-        const next = (k + 1) % mPoly;
-        const bSeg: XY[] = [];
-        const cSeg: XY[] = [];
-        for (let s = 0; s < 6; s++) {
-          const t = s / 5;
-          bSeg.push([baseRing[k][0] + (baseRing[next][0] - baseRing[k][0]) * t, baseRing[k][1] + (baseRing[next][1] - baseRing[k][1]) * t]);
-          cSeg.push([capRing[k][0] + (capRing[next][0] - capRing[k][0]) * t, capRing[k][1] + (capRing[next][1] - capRing[k][1]) * t]);
+    if (cell.baseSegs && cell.baseSegs.length > 0) {
+      let bLoop: readonly LineOrArcSeg2[] = cell.baseSegs;
+      let cLoop: readonly LineOrArcSeg2[] = cell.capSegs ?? cell.baseSegs;
+      if (senseSign === -1) {
+        bLoop = bLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+        cLoop = cLoop.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+      }
+      for (let k = 0; k < bLoop.length; k++) {
+        const bSeg = bLoop[k];
+        const cSeg = cLoop[k];
+        const nSamples = bSeg.kind === 'arc'
+          ? Math.max(7, Math.min(13, 5 + Math.ceil(Math.abs(bSeg.sweep) / (Math.PI / 6))))
+          : 6;
+        const bPts: XY[] = [];
+        const cPts: XY[] = [];
+        for (let s = 0; s < nSamples; s++) {
+          const u = s / (nSamples - 1);
+          bPts.push(segAt(bSeg, u));
+          cPts.push(segAt(cSeg, u));
         }
-        baseSegMetrics.push(bSeg);
-        capSegMetrics.push(cSeg);
+        baseSegMetrics.push(bPts);
+        capSegMetrics.push(cPts);
+      }
+    } else {
+      let baseRing: XY[];
+      let capRing: XY[];
+
+      if (cfg.cellShape === 'circle') {
+        const [cx, cy] = cell.center;
+        baseRing = [];
+        capRing = [];
+        for (let k = 0; k < 16; k++) {
+          const ang = (TWO_PI * k) / 16;
+          baseRing.push([cx + cell.baseRadius * Math.cos(ang), cy + cell.baseRadius * Math.sin(ang)]);
+          capRing.push([cx + cell.capRadius * Math.cos(ang), cy + cell.capRadius * Math.sin(ang)]);
+        }
+      } else {
+        baseRing = cell.basePoly.slice();
+        capRing = cell.capPoly.slice();
+      }
+
+      if (senseSign === -1) {
+        baseRing = baseRing.slice().reverse();
+        capRing = capRing.slice().reverse();
+      }
+
+      if (cfg.cellShape === 'circle') {
+        baseSegMetrics.push(baseRing.slice(0, 9), [...baseRing.slice(8), baseRing[0]]);
+        capSegMetrics.push(capRing.slice(0, 9), [...capRing.slice(8), capRing[0]]);
+      } else {
+        const mPoly = baseRing.length;
+        for (let k = 0; k < mPoly; k++) {
+          const next = (k + 1) % mPoly;
+          const bSeg: XY[] = [];
+          const cSeg: XY[] = [];
+          for (let s = 0; s < 6; s++) {
+            const t = s / 5;
+            bSeg.push([baseRing[k][0] + (baseRing[next][0] - baseRing[k][0]) * t, baseRing[k][1] + (baseRing[next][1] - baseRing[k][1]) * t]);
+            cSeg.push([capRing[k][0] + (capRing[next][0] - capRing[k][0]) * t, capRing[k][1] + (capRing[next][1] - capRing[k][1]) * t]);
+          }
+          baseSegMetrics.push(bSeg);
+          capSegMetrics.push(cSeg);
+        }
       }
     }
 
@@ -2891,6 +3722,7 @@ function buildCurvedNurbsCellGrid(
       angleDeg: cfg.angleDeg,
       throughThicknessMM: null,
       addedFaceCount,
+      ...makeReportExtraFields(cfg, cells),
     },
   };
 }

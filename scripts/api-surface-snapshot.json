@@ -1721,6 +1721,7 @@
             "CarveViewsOptions",
             "CarveViewsResult",
             "CellGridBoundaryRegion",
+            "CellGridClipMode",
             "CellGridErrorCode",
             "CellGridInput",
             "CellGridMode",
