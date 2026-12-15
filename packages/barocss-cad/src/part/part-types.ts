@@ -509,8 +509,8 @@ export type CadPartFeature = Base & (
   /** Mirror in a coordinate plane through the origin or an arbitrary `{ origin, normal }` plane; `keep` also keeps the original (one body). */
   | { readonly kind: 'mirror'; readonly target: string; readonly plane: 'xy' | 'xz' | 'yz' | { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly keep?: boolean }
   | { readonly kind: 'scale'; readonly target: string; readonly factor: CadPartDim; readonly scaleX?: CadPartDim; readonly scaleY?: CadPartDim; readonly scaleZ?: CadPartDim; readonly pivot?: CadPartPoint3 }
-  /** `count` copies (the original included) joined into one body. */
-  | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number }
+  /** `count` copies (the original included) joined into one body, or kept as separate bodies when `result === 'separate'`. */
+  | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number; readonly result?: 'one' | 'separate' }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; count includes the original cut. */
   | { readonly kind: 'linear-feature-pattern'; readonly target: string; readonly source?: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; both counts include the original cut. */

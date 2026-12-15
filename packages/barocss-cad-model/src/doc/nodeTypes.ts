@@ -1372,7 +1372,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | AlignNode
   | PlaceOnFaceNode
   | { kind: 'scale'; parent: BodyRef; factor: number; scaleX?: number; scaleY?: number; scaleZ?: number; pivot?: [Dim, Dim, Dim] }
-  | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number }
+  | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number; result?: 'one' | 'separate' }
   | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }
   | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }
   | { kind: 'fill-feature-pattern'; parent: BodyRef; source?: BodyRef; region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: number; spacing2: Dim; count2: number }

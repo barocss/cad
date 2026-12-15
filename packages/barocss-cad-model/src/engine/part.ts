@@ -869,7 +869,7 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.scaleY !== undefined ? { scaleY: node.scaleY } : {}),
       ...(node.scaleZ !== undefined ? { scaleZ: node.scaleZ } : {}),
       ...(node.pivot ? { pivot: node.pivot } : {}) };
-    case 'linear-pattern': return { ...at, kind: 'linear-pattern', target: ref(node.parent), axis: node.axis, spacing: node.spacing, count: node.count };
+    case 'linear-pattern': return { ...at, kind: 'linear-pattern', target: ref(node.parent), axis: node.axis, spacing: node.spacing, count: node.count, ...(node.result !== undefined ? { result: node.result } : {}) };
     case 'linear-span-pattern': {
       const result = linearSpanPatternInput(node, index);
       if ('code' in result) throw coded(result.code, result.message);
@@ -3128,7 +3128,7 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'unstitch-surface' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
+  if (m[2] !== undefined && (nodes?.[i]?.kind === 'import' || nodes?.[i]?.kind === 'separate' || nodes?.[i]?.kind === 'unstitch-surface' || nodes?.[i]?.kind === 'mesh' || nodes?.[i]?.kind === 'frame' || nodes?.[i]?.kind === 'linear-pattern' || nodes?.[i]?.kind === 'curve-body-pattern' || nodes?.[i]?.kind === 'tab-and-slot' || nodes?.[i]?.kind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
 

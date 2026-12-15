@@ -134,11 +134,21 @@ function placedHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): Ha
   }
   if (n.kind !== 'linear-pattern' || was?.kind !== 'linear-pattern') return [];
   // The first copy's extent: the row's, less the spacing of the copies after it (as it stands now).
-  const k = 'xyz'.indexOf(n.axis), s0 = num(was.spacing), n0 = was.count, len = box.max[k] - box.min[k] - s0 * (n0 - 1);
+  const k = 'xyz'.indexOf(n.axis), s0 = num(was.spacing), n0 = was.count, len = box.max[k] - box.min[k] - Math.abs(s0) * (n0 - 1);
   if (was.axis !== n.axis || !(len > 0)) return [];
   const s = num(n.spacing), count = n.count, c = [0, 1, 2].map(i => (box.min[i] + box.max[i]) / 2) as V3, dir: V3 = [0, 0, 0]; dir[k] = 1;
   const at = (d: number): V3 => { const p = [...c] as V3; p[k] = d; return p; };
-  return [{ key: 'spacing', at: at(box.min[k] + len / 2 + s), dir, min: 1 }, { key: 'count', at: at(box.min[k] + len + s * (count - 1)), dir, scale: 1 / Math.max(1, s), min: 2, max: 24, unit: '' }];
+  const signed = n.result === 'separate';
+  const seedMin = s0 < 0 ? box.max[k] - len : box.min[k], seedMax = seedMin + len;
+  const handles: HandleSpec[] = [{ key: 'spacing', at: at(seedMin + len / 2 + s), dir, ...(signed ? {} : { min: 1 }) }];
+  if (!(signed && s === 0)) {
+    const countDir: V3 = [...dir];
+    const countEnd = signed && s < 0 ? seedMin : seedMax;
+    if (signed && s < 0) countDir[k] = -1;
+    const interval = signed ? Math.abs(s) : Math.max(1, s);
+    handles.push({ key: 'count', at: at(countEnd + s * (count - 1)), dir: countDir, scale: 1 / interval, min: 2, max: 24, unit: '' });
+  }
+  return handles;
 }
 /** A revolve's angle: an arc about its axis from the profile's middle (one-side, symmetric, or two-sided). */
 function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Readonly<Record<string, number>>): HandleSpec[] {
@@ -364,8 +374,11 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
       if (holeProblem) throw refusal('HOLE_PATTERN', holeProblem);
       const result = { ...ctx.doc, nodes: dropStaleMade(ctx.doc.nodes, next) };
       const before = ctx.doc.nodes[index], after = result.nodes[index];
-      return before?.kind === 'split' && after?.kind === 'split' && before.outputSide !== after.outputSide
-        ? prefixDoc(result, result.nodes.length) : result;
+      const outputsChanged = (before?.kind === 'split' && after?.kind === 'split' && before.outputSide !== after.outputSide)
+        || ((before?.kind === 'linear-pattern' || before?.kind === 'curve-body-pattern')
+          && after?.kind === before.kind
+          && (before.result !== after.result || (after.result === 'separate' && before.count !== after.count)));
+      return outputsChanged ? prefixDoc(result, result.nodes.length) : result;
     },
     handles: (ctx, v) => {
       const now = edited(ctx.doc.nodes, index, v, ctx.doc.parameters), n = now[index];

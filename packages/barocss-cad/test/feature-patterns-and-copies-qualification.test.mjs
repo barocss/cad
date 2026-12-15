@@ -353,3 +353,60 @@ test('low-level native geometry linear/circular patterns and affine transform va
   assert.throws(() => buildCircularGeometryPattern(curve, { patternId: 'seed_arc', idPrefix: 'c', count: 2, axisOriginMM: [0, 0, 0], axisDirection: [0, 0, 1], angleStepDegrees: 90, maximumCopyObservations: 16 }));
   assert.throws(() => transformNativeGeometryAffine(curve, [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], { geometryId: 'singular_copy', maximumObservations: 16 }));
 });
+
+test('native linear-pattern result: "separate" emits independent valid bodies, chains 2D grids without face-name collisions, and refuses invalid result values (#4180)', () => {
+  const baseFeatures = [
+    { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 12] },
+    { id: 'n1', kind: 'extrude', sketch: 'n0', height: 8 },
+  ];
+
+  // 1. 1D separate linear pattern (negative spacing)
+  const sep1d = evaluateCadPart(partDoc([
+    ...baseFeatures,
+    { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: -20, count: 3, result: 'separate' },
+  ]));
+  assert.equal(sep1d.outputs.length, 3);
+  assert.deepEqual(sep1d.outputs.map(o => o.id), ['n2/0', 'n2/1', 'n2/2']);
+  const xs = sep1d.outputs.map(o => {
+    assertStrictUnique(o, 1);
+    assert.ok(Math.abs(massPropertiesOf(o).volume - 960) < 1e-6);
+    return Math.round(massPropertiesOf(o).centroid[0]);
+  });
+  assert.deepEqual(xs, [5, -15, -35]);
+
+  // 2. Chained 2D separate grid (3x2 = 6 independent solids)
+  const sep2d = evaluateCadPart(partDoc([
+    ...baseFeatures,
+    { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: 20, count: 3, result: 'separate' },
+    { id: 'n3', kind: 'linear-pattern', target: 'n2', axis: 'y', spacing: 25, count: 2, result: 'separate' },
+  ]));
+  assert.equal(sep2d.outputs.length, 6);
+  const allFaceNames = new Set();
+  for (const out of sep2d.outputs) {
+    assertStrictUnique(out, 1);
+    assert.ok(Math.abs(massPropertiesOf(out).volume - 960) < 1e-6);
+    for (const face of out.brep.faces) {
+      assert.equal(allFaceNames.has(face.name), false, `duplicate face name across 2D separate grid: ${face.name}`);
+      allFaceNames.add(face.name);
+    }
+  }
+
+  // 3. Switching stage 2 from separate -> one unions all 6 copies into 1 body with zero face-name collisions
+  const joined2d = evaluateCadPart(partDoc([
+    ...baseFeatures,
+    { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: 20, count: 3, result: 'separate' },
+    { id: 'n3', kind: 'linear-pattern', target: 'n2', axis: 'y', spacing: 25, count: 2, result: 'one' },
+  ]));
+  assert.equal(joined2d.outputs.length, 1);
+  assertStrictUnique(joined2d.outputs[0], 6);
+  assert.ok(Math.abs(massPropertiesOf(joined2d.outputs[0]).volume - 6 * 960) < 1e-5);
+
+  // 4. Invalid result value throws typed INPUT error
+  assert.throws(
+    () => evaluateCadPart(partDoc([
+      ...baseFeatures,
+      { id: 'n2', kind: 'linear-pattern', target: 'n1', axis: 'x', spacing: 20, count: 2, result: 'bogus' },
+    ])),
+    err => err instanceof CadPartError && err.code === 'INPUT',
+  );
+});

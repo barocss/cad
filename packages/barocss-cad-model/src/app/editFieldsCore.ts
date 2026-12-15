@@ -1310,6 +1310,18 @@ export function editFieldsCore(
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(isJoinedBossPatternSource(nodes, i) ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
+      if (!isJoinedBossPatternSource(nodes, i)) {
+        out.push({
+          kind: 'choice', key: 'result', label: 'Result',
+          options: PATTERN_RESULT_OPTIONS,
+          get: n => self<typeof node>(n).result ?? 'one',
+          set: (n, v) => {
+            const { result: _prev, ...rest } = self<typeof node>(n);
+            void _prev;
+            return replace(n, i, v === 'separate' ? { ...rest, result: 'separate' as const } : rest);
+          },
+        });
+      }
       break;
     case 'linear-span-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
