@@ -310,6 +310,78 @@ interface CompiledConstraint3 {
   readonly rowNames: readonly string[];
   readonly intrinsicRank: number;
   readonly evalRows: (coords: Float64Array, out: number[], offset: number) => void;
+  /**
+   * Optional deterministic symmetry-breaking nudge when LM stalls at a spherical ∇r=0
+   * stationary point (e.g. antipodal 0°/180° angle_line_line or ±90° angle_line_plane).
+   */
+  readonly escapeStationary?: (coords: Float64Array, freeSet: ReadonlySet<number>, basisIndex: 0 | 1) => boolean;
+}
+
+const ANTIPODAL_ESCAPE_COS_A = Math.cos(0.25);
+const ANTIPODAL_ESCAPE_SIN_A = Math.sin(0.25);
+
+/**
+ * Deterministic length-preserving transverse rotation of a line segment's free endpoint(s)
+ * to escape an exact spherical ∇r = 0 stationary point (e.g. antipodal direction on S^2).
+ */
+function nudgeLineStationary(
+  coords: Float64Array,
+  p0: number,
+  p1: number,
+  freeSet: ReadonlySet<number>,
+  basisIndex: 0 | 1,
+): boolean {
+  const free0 = freeSet.has(p0);
+  const free1 = freeSet.has(p1);
+  if (!free0 && !free1) return false;
+
+  const x0 = coords[p0 * 3], y0 = coords[p0 * 3 + 1], z0 = coords[p0 * 3 + 2];
+  const x1 = coords[p1 * 3], y1 = coords[p1 * 3 + 1], z1 = coords[p1 * 3 + 2];
+  const dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
+  const len = Math.hypot(dx, dy, dz);
+  if (!Number.isFinite(len) || len <= LEN_EPS) return false;
+
+  const ux = dx / len, uy = dy / len, uz = dz / len;
+  // Build deterministic orthonormal basis (e1, e2) perpendicular to u; prefer XY plane first for horizontal lines.
+  const rx = Math.abs(uz) < 0.9 ? 0 : 1;
+  const ry = 0;
+  const rz = Math.abs(uz) < 0.9 ? 1 : 0;
+  let e1x = ry * uz - rz * uy;
+  let e1y = rz * ux - rx * uz;
+  let e1z = rx * uy - ry * ux;
+  const e1Len = Math.hypot(e1x, e1y, e1z);
+  if (e1Len <= LEN_EPS) return false;
+  e1x /= e1Len; e1y /= e1Len; e1z /= e1Len;
+
+  let px = e1x, py = e1y, pz = e1z;
+  if (basisIndex === 1) {
+    px = uy * e1z - uz * e1y;
+    py = uz * e1x - ux * e1z;
+    pz = ux * e1y - uy * e1x;
+  }
+
+  const ndx = (ANTIPODAL_ESCAPE_COS_A * ux + ANTIPODAL_ESCAPE_SIN_A * px) * len;
+  const ndy = (ANTIPODAL_ESCAPE_COS_A * uy + ANTIPODAL_ESCAPE_SIN_A * py) * len;
+  const ndz = (ANTIPODAL_ESCAPE_COS_A * uz + ANTIPODAL_ESCAPE_SIN_A * pz) * len;
+
+  if (!free0 && free1) {
+    coords[p1 * 3] = x0 + ndx;
+    coords[p1 * 3 + 1] = y0 + ndy;
+    coords[p1 * 3 + 2] = z0 + ndz;
+  } else if (free0 && !free1) {
+    coords[p0 * 3] = x1 - ndx;
+    coords[p0 * 3 + 1] = y1 - ndy;
+    coords[p0 * 3 + 2] = z1 - ndz;
+  } else {
+    const mx = 0.5 * (x0 + x1), my = 0.5 * (y0 + y1), mz = 0.5 * (z0 + z1);
+    coords[p0 * 3] = mx - 0.5 * ndx;
+    coords[p0 * 3 + 1] = my - 0.5 * ndy;
+    coords[p0 * 3 + 2] = mz - 0.5 * ndz;
+    coords[p1 * 3] = mx + 0.5 * ndx;
+    coords[p1 * 3 + 1] = my + 0.5 * ndy;
+    coords[p1 * 3 + 2] = mz + 0.5 * ndz;
+  }
+  return true;
 }
 
 function invalidResult(points: readonly GcsPoint3[], message: string): GcsSolveResult3 {
@@ -861,16 +933,39 @@ function compileSketch3D(sketch: GcsSketch3): {
             const bx = coords[b1 * 3] - coords[b0 * 3];
             const by = coords[b1 * 3 + 1] - coords[b0 * 3 + 1];
             const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
-            const inv = 1 / Math.max(LEN_EPS, Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz));
-            const dotVal = (ax * bx + ay * by + az * bz) * inv;
+            const lenA = Math.max(LEN_EPS, Math.hypot(ax, ay, az));
+            const lenB = Math.max(LEN_EPS, Math.hypot(bx, by, bz));
+            const uax = ax / lenA, uay = ay / lenA, uaz = az / lenA;
+            const ubx = bx / lenB, uby = by / lenB, ubz = bz / lenB;
+            const dotVal = uax * ubx + uay * uby + uaz * ubz;
             if (isZeroOrPi) {
-              out[off] = (ay * bz - az * by) * inv;
-              out[off + 1] = (az * bx - ax * bz) * inv;
-              out[off + 2] = (ax * by - ay * bx) * inv;
-              out[off + 3] = Math.max(0, 1 - signTarget * dotVal);
+              out[off] = uay * ubz - uaz * uby;
+              out[off + 1] = uaz * ubx - uax * ubz;
+              out[off + 2] = uax * uby - uay * ubx;
+              // Exact cancellation-free 1 - s*(uA·uB) = 0.5 * |uB - s*uA|^2 (zero 1-ULP FD noise at uB = s*uA).
+              const dux = ubx - signTarget * uax;
+              const duy = uby - signTarget * uay;
+              const duz = ubz - signTarget * uaz;
+              out[off + 3] = 0.5 * (dux * dux + duy * duy + duz * duz);
             } else {
               out[off] = dotVal - cosTarget;
             }
+          },
+          escapeStationary: (coords, freeSet, basisIndex) => {
+            const ax = coords[a1 * 3] - coords[a0 * 3];
+            const ay = coords[a1 * 3 + 1] - coords[a0 * 3 + 1];
+            const az = coords[a1 * 3 + 2] - coords[a0 * 3 + 2];
+            const bx = coords[b1 * 3] - coords[b0 * 3];
+            const by = coords[b1 * 3 + 1] - coords[b0 * 3 + 1];
+            const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
+            const inv = 1 / Math.max(LEN_EPS, Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz));
+            const dotVal = (ax * bx + ay * by + az * bz) * inv;
+            const stuck = isZeroOrPi
+              ? signTarget * dotVal < -0.999
+              : Math.abs(dotVal) > 0.999 && Math.abs(dotVal - cosTarget) > 1e-6;
+            if (!stuck) return false;
+            return nudgeLineStationary(coords, b0, b1, freeSet, basisIndex)
+              || nudgeLineStationary(coords, a0, a1, freeSet, basisIndex);
           },
         });
         break;
@@ -912,10 +1007,26 @@ function compileSketch3D(sketch: GcsSketch3): {
               out[off] = uy * nz - uz * ny;
               out[off + 1] = uz * nx - ux * nz;
               out[off + 2] = ux * ny - uy * nx;
-              out[off + 3] = Math.max(0, 1 - normalSign * (ux * nx + uy * ny + uz * nz));
+              // Exact cancellation-free 1 - s*(u·n) = 0.5 * |u - s*n|^2 (zero 1-ULP FD noise at u = s*n).
+              const dux = ux - normalSign * nx;
+              const duy = uy - normalSign * ny;
+              const duz = uz - normalSign * nz;
+              out[off + 3] = 0.5 * (dux * dux + duy * duy + duz * duz);
             } else {
               out[off] = (dx * nx + dy * ny + dz * nz) / len - sinTarget;
             }
+          },
+          escapeStationary: (coords, freeSet, basisIndex) => {
+            const dx = coords[i1 * 3] - coords[i0 * 3];
+            const dy = coords[i1 * 3 + 1] - coords[i0 * 3 + 1];
+            const dz = coords[i1 * 3 + 2] - coords[i0 * 3 + 2];
+            const len = Math.max(LEN_EPS, Math.hypot(dx, dy, dz));
+            const dotVal = (dx * nx + dy * ny + dz * nz) / len;
+            const stuck = isPerpToPlane
+              ? normalSign * dotVal < -0.999
+              : Math.abs(dotVal) > 0.999 && Math.abs(dotVal - sinTarget) > 1e-6;
+            if (!stuck) return false;
+            return nudgeLineStationary(coords, i0, i1, freeSet, basisIndex);
           },
         });
         break;
@@ -1236,6 +1347,35 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
       if (nConsRows > 0) runLmPass(false);
     } else {
       runLmPass(false);
+    }
+
+    // Spherical ∇r = 0 stationary-point escape (e.g. antipodal 0°/180° angle_line_line or ±90° angle_line_plane).
+    if (nConsRows > 0 && nVars > 0 && compCons.some(cc => cc.escapeStationary !== undefined)) {
+      const rCheck = new Array<number>(nConsRows).fill(0);
+      let bestCost = evalResidualPass(coords, rCheck, false);
+      let bestRes = evalConstraintResidual(coords, rCheck);
+      if (bestRes > tolerance) {
+        const bestCoords = Float64Array.from(coords);
+        const freeSet = new Set<number>(comp.pointIndices);
+        for (const basisIndex of [0, 1] as const) {
+          coords.set(bestCoords);
+          let nudged = false;
+          for (const cc of compCons) {
+            if (cc.escapeStationary?.(coords, freeSet, basisIndex)) nudged = true;
+          }
+          if (!nudged) break;
+          runLmPass(false);
+          const candCost = evalResidualPass(coords, rCheck, false);
+          const candRes = evalConstraintResidual(coords, rCheck);
+          if (candRes < bestRes - 1e-12 || (Math.abs(candRes - bestRes) <= 1e-12 && candCost < bestCost - 1e-12)) {
+            bestCoords.set(coords);
+            bestRes = candRes;
+            bestCost = candCost;
+          }
+          if (bestRes <= tolerance) break;
+        }
+        coords.set(bestCoords);
+      }
     }
 
     // Rank, redundancy, conflict, and per-point freedom analysis on constraint Jacobian (excluding drag)
