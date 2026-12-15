@@ -50,6 +50,10 @@ const CELL_GRID_THROUGH_OPTIONS = [
   { value: 'no', label: 'No (blind pocket)' },
   { value: 'yes', label: 'Yes (through wall)' },
 ] as const;
+const CELL_GRID_CLIP_OPTIONS = [
+  { value: 'whole', label: 'Whole cells only' },
+  { value: 'free', label: 'Trim at boundary (free)' },
+] as const;
 const CELL_GRID_DEFAULTS_BASE = {
   mode: 'raised',
   cellShape: 'diamond',
@@ -60,6 +64,7 @@ const CELL_GRID_DEFAULTS_BASE = {
   draft: 0,
   margin: 2,
   angle: 0,
+  clip: 'whole',
   width: 30,
   height: 30,
 } as const;
@@ -195,6 +200,12 @@ export const cellGridCommand: Command = {
       { key: 'margin', label: 'Boundary margin', kind: 'mm', min: 0, step: 0.5 },
       { key: 'angle', label: 'Pattern angle', kind: 'deg', min: -180, max: 180, step: 15 },
       {
+        key: 'clip',
+        label: 'Boundary clip',
+        kind: 'choice',
+        options: CELL_GRID_CLIP_OPTIONS,
+      },
+      {
         key: 'boundary',
         label: 'Region',
         kind: 'choice',
@@ -249,6 +260,7 @@ export const cellGridCommand: Command = {
     const draft = Number(values.draft ?? 0);
     const margin = Number(values.margin ?? 2);
     const angle = Number(values.angle ?? 0);
+    const clip: CellGridNode['clip'] = values.clip === 'free' ? 'free' : undefined;
 
     const sketchIdx = explicitSelectedSketch(ctx);
     const boundaryChoice = String(values.boundary ?? (sketchIdx !== null && picked.face.kind === 'plane' ? 'sketch' : 'face'));
@@ -267,6 +279,7 @@ export const cellGridCommand: Command = {
       ...(draft !== 0 ? { draft } : {}),
       ...(margin !== 0 ? { margin } : {}),
       ...(angle !== 0 ? { angle } : {}),
+      ...(clip ? { clip } : {}),
       ...(useSketch ? { sketch: sketchIdx } : {}),
       ...(!useSketch && (boundaryChoice === 'rectangle' || boundaryChoice === 'circle')
         ? {

@@ -996,6 +996,7 @@ export {
 export type {
   CellGridMode,
   CellGridShape,
+  CellGridClipMode,
   CellGridErrorCode,
   CellGridBoundaryRegion,
   CellGridInput,

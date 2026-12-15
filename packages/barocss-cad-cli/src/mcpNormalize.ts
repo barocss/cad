@@ -31,9 +31,9 @@ function normalizePlane(plane: unknown): unknown {
 const DIM_SCALAR_FIELDS = new Set([
   'height', 'height2', 'from', 'radius', 'thickness', 'distance', 'distance2',
   'spacing', 'spacing2', 'at', 'depth', 'width', 'length', 'module', 'faceWidth',
-  'rim', 'bore', 'wire', 'diameter', 'pitch', 'pitchY', 'freeLength', 'bendRadius',
+  'rim', 'bore', 'wire', 'diameter', 'pitch', 'pitchX', 'pitchY', 'freeLength', 'bendRadius',
   'outerDiameter', 'holeDiameter', 'holeDepth', 'lipHeight', 'lipThickness',
-  'slotWidth', 'sparWidth', 'rimWidth', 'wallThickness', 'size', 'bitDiameter',
+  'slotWidth', 'sparWidth', 'rimWidth', 'wallThickness', 'wallWidth', 'ribWidth', 'web', 'size', 'bitDiameter',
   'cellSize', 'margin', 'bendMargin', 'slotLength', 'holeSize', 'slotDepth',
   'ribThickness', 'ribHeight', 'ribLength', 'baseThickness', 'tipThickness',
   'beamLength', 'hookUndercut', 'tracking', 'clearance', 'neutral', 'leg',
@@ -42,10 +42,10 @@ const DIM_SCALAR_FIELDS = new Set([
 ]);
 
 const DIM_ARRAY_FIELDS = new Set([
-  'min', 'max', 'center', 'offset', 'offsets', 'pivot', 'origin', 'start', 'end', 'position',
+  'min', 'max', 'center', 'cellOrigin', 'offset', 'offsets', 'pivot', 'origin', 'start', 'end', 'position',
 ]);
 
-const SKETCH_REF_FIELDS = new Set(['sketch', 'boundarySketch']);
+const SKETCH_REF_FIELDS = new Set(['sketch', 'boundarySketch', 'cellSketch']);
 
 const BODY_REF_FIELDS = new Set(['parent', 'left', 'right', 'tool', 'plateA', 'plateB']);
 

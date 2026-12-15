@@ -91,3 +91,105 @@ test('MCP feature_add evaluates ergonomic box, cylinder, difference, gear, and l
   const bodyKeys = (res.structuredContent as { bodyKeys: string[] }).bodyKeys;
   assert.equal(bodyKeys.length, 4, `expected 4 bodies (bracket, sun, ring, nozzle), got ${JSON.stringify(bodyKeys)}`);
 });
+
+test('MCP feature_add supports custom sketch cell-grid with cellSketch string ref, stagger, flip, web, and clip=free (#3861)', async () => {
+  const normalized = normalizeMcpFeatures(
+    [
+      { kind: 'box', id: 'plate', width: 50, depth: 40, height: 8 },
+      {
+        kind: 'sketch',
+        id: 'slot_cell',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [-1.8, -1.2], end: [1.8, -1.2] },
+          { kind: 'arc', start: [1.8, -1.2], end: [1.8, 1.2], center: [1.8, 0], direction: 'ccw' },
+          { kind: 'line', start: [1.8, 1.2], end: [-1.8, 1.2] },
+          { kind: 'arc', start: [-1.8, 1.2], end: [-1.8, -1.2], center: [-1.8, 0], direction: 'ccw' },
+        ],
+      },
+      {
+        kind: 'cell-grid',
+        id: 'grille',
+        target: 'plate',
+        face: 'plate.top',
+        mode: 'cut',
+        cellShape: 'sketch',
+        cellSketch: 'slot_cell',
+        pitchX: 'px',
+        pitchY: 'py',
+        web: 'minWeb',
+        stagger: 0.5,
+        cellAngle: 10,
+        flip: true,
+        cellOrigin: [0, 0],
+        clip: 'free',
+        depth: 1.5,
+        margin: 2,
+      },
+    ],
+    [],
+    { px: 9.0, py: 5.5, minWeb: 1.0 },
+  ) as Record<string, unknown>[];
+
+  // box expands to [0: sketch, 1: extrude('plate')], slot_cell is index 2, cell-grid is index 3
+  assert.equal(normalized[3].kind, 'cell-grid');
+  assert.equal(normalized[3].cellSketch, 2);
+  assert.deepEqual(normalized[3].pitchX, { parameter: 'px' });
+  assert.deepEqual(normalized[3].pitchY, { parameter: 'py' });
+  assert.deepEqual(normalized[3].web, { parameter: 'minWeb' });
+  assert.equal(normalized[3].clip, 'free');
+
+  const mcp = await createMcpDispatcher({ structured: true });
+  let reqId = 1;
+  const callTool = async (name: string, args: Record<string, unknown>) => {
+    const resp = await mcp.handleMessage({
+      jsonrpc: '2.0',
+      id: reqId++,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    assert.ok(resp && resp.result, `missing result for ${name}: ${JSON.stringify(resp)}`);
+    return resp.result as { isError?: boolean; structuredContent?: Record<string, unknown> };
+  };
+
+  assert.equal((await callTool('doc_create', {})).isError, false);
+  assert.equal((await callTool('parameter_set', { add: { px: 9.0, py: 5.5, minWeb: 1.0 } })).isError, false);
+
+  const added = await callTool('feature_add', {
+    features: [
+      { kind: 'box', id: 'plate', width: 50, depth: 40, height: 8 },
+      {
+        kind: 'sketch',
+        id: 'slot_cell',
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [-1.8, -1.2], end: [1.8, -1.2] },
+          { kind: 'arc', start: [1.8, -1.2], end: [1.8, 1.2], center: [1.8, 0], direction: 'ccw' },
+          { kind: 'line', start: [1.8, 1.2], end: [-1.8, 1.2] },
+          { kind: 'arc', start: [-1.8, 1.2], end: [-1.8, -1.2], center: [-1.8, 0], direction: 'ccw' },
+        ],
+      },
+      {
+        kind: 'cell-grid',
+        id: 'grille',
+        target: 'plate',
+        face: 'n1.top',
+        mode: 'cut',
+        cellShape: 'sketch',
+        cellSketch: 'slot_cell',
+        pitchX: 'px',
+        pitchY: 'py',
+        web: 'minWeb',
+        stagger: 0.5,
+        cellAngle: 10,
+        flip: true,
+        clip: 'free',
+        depth: 1.5,
+        margin: 2,
+      },
+    ],
+  });
+  assert.equal(added.isError, false, JSON.stringify(added.structuredContent));
+  const bodyKeys = (added.structuredContent as { bodyKeys: string[] }).bodyKeys;
+  assert.equal(bodyKeys.length, 1, `expected 1 grille solid body, got ${JSON.stringify(bodyKeys)}`);
+});

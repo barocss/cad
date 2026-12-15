@@ -12,11 +12,14 @@ import {
   pointToFrame2D,
   resolvePlanarFaceFrame,
   type CellGridBoundaryRegion,
+  type CellGridClipMode,
   type CellGridErrorCode,
   type CellGridInput,
   type CellGridMode,
   type CellGridShape,
 } from '../features/cell-grid.js';
+import { splitLargeArcs2D, type LineOrArcSeg2 } from '../features/cell-grid-custom.js';
+import { ringArea, segReverse } from '../brep/curved-arrangement.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
 import type { Tools } from './part-model.js';
@@ -24,8 +27,10 @@ import { brepOf } from './part-runtime.js';
 import type { CadPartDim, CadPartErrorCode, CadPartFeature, CadPartPoint2, Frame, Result } from './part-types.js';
 
 const KEYS = new Set([
-  'id', 'kind', 'target', 'face', 'mode', 'cellShape',
-  'pitch', 'cellSize', 'wallWidth', 'ribWidth', 'depth', 'through',
+  'id', 'kind', 'target', 'face', 'mode', 'cellShape', 'cellSketch',
+  'pitch', 'pitchX', 'pitchY', 'cellSize', 'wallWidth', 'ribWidth', 'web',
+  'stagger', 'cellAngle', 'flip', 'cellOrigin', 'clip', 'minClippedAreaRatio',
+  'depth', 'through',
   'draft', 'margin', 'angle', 'sketch', 'boundary', 'center', 'width', 'height',
   'maxCells', 'expect', 'suppressed',
 ]);
@@ -87,6 +92,62 @@ function sampleProfileLoopToWorld(loop: readonly ProfileSegmentInput[], frame: F
   return pts;
 }
 
+function projectSketchPtToFace(
+  wp: Point,
+  faceFrame: ReturnType<typeof resolvePlanarFaceFrame>,
+  fail: Tools['fail'],
+): [number, number] {
+  const d = (wp[0] - faceFrame.origin[0]) * faceFrame.n[0]
+    + (wp[1] - faceFrame.origin[1]) * faceFrame.n[1]
+    + (wp[2] - faceFrame.origin[2]) * faceFrame.n[2];
+  if (Math.abs(d) > 0.05) {
+    fail('GEOMETRY', '[CELL_GRID_BOUNDS] boundary sketch must lie on the target planar face');
+  }
+  const [px, py] = pointToFrame2D(faceFrame, wp);
+  return [px, py];
+}
+
+function projectProfileLoopToFaceCurveRing(
+  loop: readonly ProfileSegmentInput[],
+  sketchFrame: Frame | undefined,
+  faceFrame: ReturnType<typeof resolvePlanarFaceFrame>,
+  ccw: boolean,
+  fail: Tools['fail'],
+): LineOrArcSeg2[] | null {
+  const built = buildProfileLoop(loop, { maximumSegments: 1024 });
+  const toFace2 = (p: readonly [number, number]): [number, number] =>
+    projectSketchPtToFace(mapSketchPointToWorld(sketchFrame, p), faceFrame, fail);
+
+  const segs: LineOrArcSeg2[] = [];
+  for (const seg of built.segments) {
+    if (seg.kind === 'line') {
+      const a = toFace2(seg.start);
+      const b = toFace2(seg.end);
+      if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-7) segs.push({ kind: 'line', a, b });
+    } else if (seg.kind === 'arc') {
+      if (!(seg.radius > 1e-8)) continue;
+      const c2 = toFace2(seg.center);
+      const p0 = toFace2(seg.start);
+      const midAng = seg.startAngle + seg.sweep * 0.5;
+      const pm = toFace2([seg.center[0] + seg.radius * Math.cos(midAng), seg.center[1] + seg.radius * Math.sin(midAng)]);
+      const p1 = toFace2(seg.end);
+      const a0 = Math.atan2(p0[1] - c2[1], p0[0] - c2[0]);
+      const norm = (x: number) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      const ccwM = norm(Math.atan2(pm[1] - c2[1], pm[0] - c2[0]) - a0);
+      const ccw1 = norm(Math.atan2(p1[1] - c2[1], p1[0] - c2[0]) - a0);
+      const fullTurn = Math.abs(Math.abs(seg.sweep) - 2 * Math.PI) < 1e-6;
+      const isCcw = fullTurn ? ccwM < Math.PI : ccwM < ccw1;
+      const sweep = fullTurn ? (isCcw ? 2 * Math.PI : -2 * Math.PI) : (isCcw ? ccw1 : -(2 * Math.PI - ccw1));
+      segs.push(...splitLargeArcs2D([{ kind: 'arc', c: c2, r: seg.radius, t0: a0, sweep }]));
+    } else {
+      return null;
+    }
+  }
+  const area = segs.length > 0 ? ringArea(segs) : 0;
+  if (Math.abs(area) <= 1e-9) return null;
+  return (area > 0) === ccw ? segs : segs.slice().reverse().map(s => segReverse(s) as LineOrArcSeg2);
+}
+
 export function cellGridPartOperation(
   f: CadPartFeature & Record<string, unknown>,
   t: Tools,
@@ -113,8 +174,39 @@ export function cellGridPartOperation(
   }
 
   const cellShape = f.cellShape as unknown;
-  if (cellShape !== 'diamond' && cellShape !== 'hex' && cellShape !== 'square' && cellShape !== 'circle') {
-    fail('INPUT', '[CELL_GRID_INPUT] cell-grid cellShape must be "diamond", "hex", "square", or "circle"');
+  if (
+    cellShape !== 'diamond'
+    && cellShape !== 'hex'
+    && cellShape !== 'square'
+    && cellShape !== 'circle'
+    && cellShape !== 'sketch'
+  ) {
+    fail('INPUT', '[CELL_GRID_INPUT] cell-grid cellShape must be "diamond", "hex", "square", "circle", or "sketch"');
+  }
+
+  let cellProfile: readonly ProfileSegmentInput[] | undefined;
+  let cellSketchName: string | undefined;
+  if (cellShape === 'sketch' || f.cellSketch !== undefined) {
+    if (typeof f.cellSketch !== 'string' || !f.cellSketch.trim()) {
+      return fail('INPUT', `[CELL_GRID_INPUT] cell-grid ${cellShape === 'sketch' ? 'with cellShape "sketch" requires' : 'cellSketch must be a'} cellSketch`);
+    }
+    const looked = ref(f.cellSketch, 'cell-grid cellSketch').result;
+    if (looked.kind !== 'sketch') {
+      return fail('REFERENCE', `[CELL_GRID_INPUT] cellSketch "${f.cellSketch}" must reference a sketch feature`);
+    }
+    if (cellShape === 'sketch') {
+      cellSketchName = f.cellSketch;
+      if (looked.open === true || !looked.outer || looked.outer.length === 0) {
+        return fail('PARAMETER', `[CELL_GRID_PARAMETER] cellSketch "${f.cellSketch}" has no closed profile; define a single closed profile of lines and circular arcs`);
+      }
+      if (looked.regions && looked.regions.length > 0) {
+        return fail('PARAMETER', `[CELL_GRID_PARAMETER] cellSketch "${f.cellSketch}" has ${1 + looked.regions.length} closed profiles; custom cell sketches must define exactly one closed profile`);
+      }
+      if (looked.holes && looked.holes.length > 0) {
+        return fail('PARAMETER', `[CELL_GRID_PARAMETER] cellSketch "${f.cellSketch}" contains interior holes; custom cell sketches must define a single closed profile without holes`);
+      }
+      cellProfile = looked.outer;
+    }
   }
 
   const through = f.through === undefined ? false : f.through;
@@ -122,22 +214,42 @@ export function cellGridPartOperation(
     fail('INPUT', '[CELL_GRID_INPUT] cell-grid through must be a boolean');
   }
 
-  const pitch = f.pitch !== undefined ? dim(f.pitch as CadPartDim, 'pitch', true) : undefined;
-  const cellSize = f.cellSize !== undefined ? dim(f.cellSize as CadPartDim, 'cellSize', true) : undefined;
-  const wallWidth = f.wallWidth !== undefined ? dim(f.wallWidth as CadPartDim, 'wallWidth', true) : undefined;
-  const ribWidth = f.ribWidth !== undefined ? dim(f.ribWidth as CadPartDim, 'ribWidth', true) : undefined;
-  const depth = f.depth !== undefined ? dim(f.depth as CadPartDim, 'depth', true) : undefined;
-  const margin = f.margin !== undefined ? dim(f.margin as CadPartDim, 'margin') : undefined;
-  const draft = f.draft !== undefined ? Number(f.draft) : undefined;
-  const angle = f.angle !== undefined ? Number(f.angle) : undefined;
-  const maxCells = f.maxCells !== undefined ? Number(f.maxCells) : undefined;
+  const clip = f.clip === undefined ? undefined : f.clip;
+  if (clip !== undefined && clip !== 'whole' && clip !== 'free') {
+    fail('INPUT', '[CELL_GRID_INPUT] cell-grid clip must be "whole" or "free"');
+  }
 
-  if (draft !== undefined && !Number.isFinite(draft)) {
-    fail('PARAMETER', '[CELL_GRID_PARAMETER] cell-grid draft must be a finite number (degrees)');
+  const rawFlip = f.flip as unknown;
+  if (rawFlip !== undefined && typeof rawFlip !== 'boolean') {
+    return fail('INPUT', '[CELL_GRID_INPUT] cell-grid flip must be a boolean');
   }
-  if (angle !== undefined && !Number.isFinite(angle)) {
-    fail('PARAMETER', '[CELL_GRID_PARAMETER] cell-grid angle must be a finite number (degrees)');
-  }
+  const flip = rawFlip as boolean | undefined;
+
+  const optDim = (key: string, positive = true) =>
+    f[key] !== undefined ? dim(f[key] as CadPartDim, key, positive) : undefined;
+  const optNum = (key: string, desc: string) => {
+    if (f[key] === undefined) return undefined;
+    const v = Number(f[key]);
+    if (!Number.isFinite(v)) fail('PARAMETER', `[CELL_GRID_PARAMETER] cell-grid ${key} must be a finite number (${desc})`);
+    return v;
+  };
+
+  const pitch = optDim('pitch');
+  const pitchX = optDim('pitchX');
+  const pitchY = optDim('pitchY');
+  const cellSize = optDim('cellSize');
+  const wallWidth = optDim('wallWidth');
+  const ribWidth = optDim('ribWidth');
+  const web = optDim('web');
+  const depth = optDim('depth');
+  const margin = optDim('margin', false);
+  const draft = optNum('draft', 'degrees');
+  const angle = optNum('angle', 'degrees');
+  const stagger = optNum('stagger', 'in [0, 1]');
+  const cellAngle = optNum('cellAngle', 'degrees');
+  const minClippedAreaRatio = optNum('minClippedAreaRatio', 'in [0, 1)');
+  const cellOrigin = f.cellOrigin !== undefined ? xy(f.cellOrigin as CadPartPoint2, 'cellOrigin') : undefined;
+  const maxCells = f.maxCells !== undefined ? Number(f.maxCells) : undefined;
   if (maxCells !== undefined && (!Number.isInteger(maxCells) || maxCells < 1)) {
     fail('PARAMETER', '[CELL_GRID_PARAMETER] cell-grid maxCells must be a positive integer');
   }
@@ -193,6 +305,7 @@ export function cellGridPartOperation(
     let boundary: CellGridBoundaryRegion | undefined;
     if (hasBoundary) {
       let sketchRings: [number, number][][] | undefined;
+      let sketchCurveRings: LineOrArcSeg2[][] | undefined;
       if (sketchRef) {
         const geom = readFaceGeometry(firstFace);
         if (geom.kind !== 'plane') {
@@ -203,23 +316,22 @@ export function cellGridPartOperation(
         }
         const faceFrame = resolvePlanarFaceFrame(firstFace, geom);
         const loops = [sketchRef.outer, ...(sketchRef.holes ?? [])];
-        sketchRings = loops.map(loop => {
-          const worldPts = sampleProfileLoopToWorld(loop, sketchRef.frame);
-          return worldPts.map(wp => {
-            const d = (wp[0] - faceFrame.origin[0]) * faceFrame.n[0]
-              + (wp[1] - faceFrame.origin[1]) * faceFrame.n[1]
-              + (wp[2] - faceFrame.origin[2]) * faceFrame.n[2];
-            if (Math.abs(d) > 0.05) {
-              fail('GEOMETRY', '[CELL_GRID_BOUNDS] boundary sketch must lie on the target planar face');
-            }
-            const [px, py] = pointToFrame2D(faceFrame, wp);
-            return [px, py];
-          });
-        });
+        sketchRings = loops.map(loop =>
+          sampleProfileLoopToWorld(loop, sketchRef.frame).map(wp => projectSketchPtToFace(wp, faceFrame, fail)),
+        );
+        const exactRings: LineOrArcSeg2[][] = [];
+        let allExact = true;
+        for (let i = 0; i < loops.length; i++) {
+          const ring = projectProfileLoopToFaceCurveRing(loops[i], sketchRef.frame, faceFrame, i === 0, fail);
+          if (!ring) { allExact = false; break; }
+          exactRings.push(ring);
+        }
+        if (allExact && exactRings.length > 0) sketchCurveRings = exactRings;
       }
 
       boundary = {
         ...(sketchRings ? { sketchRings } : {}),
+        ...(sketchCurveRings ? { sketchCurveRings } : {}),
         ...(boundaryKind !== undefined ? { kind: boundaryKind as 'rectangle' | 'circle' } : {}),
         ...(center2 ? { center: center2 } : {}),
         ...(width !== undefined ? { width } : {}),
@@ -230,10 +342,21 @@ export function cellGridPartOperation(
     const input: CellGridInput = {
       mode: mode as CellGridMode,
       cellShape: cellShape as CellGridShape,
+      ...(cellProfile ? { cellProfile } : {}),
+      ...(cellSketchName ? { cellSketchName } : {}),
       ...(pitch !== undefined ? { pitch } : {}),
+      ...(pitchX !== undefined ? { pitchX } : {}),
+      ...(pitchY !== undefined ? { pitchY } : {}),
       ...(cellSize !== undefined ? { cellSize } : {}),
       ...(wallWidth !== undefined ? { wallWidth } : {}),
       ...(ribWidth !== undefined ? { ribWidth } : {}),
+      ...(web !== undefined ? { web } : {}),
+      ...(stagger !== undefined ? { stagger } : {}),
+      ...(cellAngle !== undefined ? { cellAngle } : {}),
+      ...(flip !== undefined ? { flip } : {}),
+      ...(cellOrigin !== undefined ? { cellOrigin } : {}),
+      ...(clip !== undefined ? { clip: clip as CellGridClipMode } : {}),
+      ...(minClippedAreaRatio !== undefined ? { minClippedAreaRatio } : {}),
       ...(depth !== undefined ? { depth } : {}),
       ...(through ? { through: true } : {}),
       ...(draft !== undefined ? { draft } : {}),

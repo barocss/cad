@@ -4,7 +4,7 @@ import { brepMassProperties, checkBrep } from '@barocss/cad';
 import { commandById, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
 import { checkNode } from '../src/chat/features';
-import { withNode } from '../src/doc/graph';
+import { parentsOf, withNode } from '../src/doc/graph';
 import { featureLabel } from '../src/doc/labels';
 import type { StudioDoc } from '../src/doc/types';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -145,4 +145,76 @@ test('cell-grid resolves merged cylindrical display face name across split seam 
   const breps = partBreps(doc);
   assert.equal(breps.length, 1);
   assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+});
+
+test('custom sketch cell-grid with pitchX/pitchY, stagger, flip, web, clip=free, editFields, and .bcad round-trip (#3861)', async () => {
+  let doc = makeBaseDoc({ W: 50, D: 40, H: 8, PX: 9.0, PY: 5.5, WEB: 1.0, DEPTH: 1.5 });
+  // Node 2: custom stadium cell sketch (lines + arcs, single closed loop, no holes)
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [-1.8, -1.2], end: [1.8, -1.2] },
+      { kind: 'arc', start: [1.8, -1.2], end: [1.8, 1.2], center: [1.8, 0], direction: 'ccw' },
+      { kind: 'line', start: [1.8, 1.2], end: [-1.8, 1.2] },
+      { kind: 'arc', start: [-1.8, 1.2], end: [-1.8, -1.2], center: [-1.8, 0], direction: 'ccw' },
+    ],
+  });
+  // Node 3: custom sketch cell-grid with stagger=0.5, flip=true, cellAngle=10, clip='free'
+  doc = withNode(doc, {
+    kind: 'cell-grid',
+    parent: { node: 1, side: 'solid' },
+    face: 'n1.top',
+    mode: 'cut',
+    cellShape: 'sketch',
+    cellSketch: 2,
+    pitchX: { parameter: 'PX' },
+    pitchY: { parameter: 'PY' },
+    web: { parameter: 'WEB' },
+    stagger: 0.5,
+    cellAngle: 10,
+    flip: true,
+    cellOrigin: [0, 0],
+    clip: 'free',
+    depth: { parameter: 'DEPTH' },
+    margin: 2,
+  });
+
+  const parsed = parseCoreModelNode(doc.nodes[3]);
+  assert.equal(parsed.kind, 'cell-grid');
+  assert.equal(checkNode(doc.nodes[3], doc.nodes.slice(0, 3), doc.parameters), null);
+  assert.match(featureLabel(doc.nodes[3], 3, doc.nodes), /Cell grid \(cut sketch\)/);
+
+  const fields = editFields(doc.nodes, 3, doc.parameters);
+  for (const key of ['cellShape', 'pitchX', 'pitchY', 'web', 'stagger', 'cellAngle', 'flip', 'clip']) {
+    assert.ok(fields.some(f => f.key === key), `expected editField ${key}`);
+  }
+
+  const evalOut = evaluateDoc(doc, 1);
+  assert.equal(evalOut.ok, true, evalOut.ok ? '' : evalOut.error.detail);
+  const breps = partBreps(doc);
+  assert.equal(breps.length, 1, 'expected 1 brep');
+  assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true, 'strict brep');
+  const vol1 = brepMassProperties(breps[0].brep, 1).volume;
+  assert.ok(vol1 < 50 * 40 * 8 - 20, `vol1 (${vol1}) should be < ${50 * 40 * 8 - 20}`);
+
+  // Round-trip through native .bcad container
+  const encoded = encodeStudioFile(doc);
+  const opened = await readStudioFile(encoded);
+  assert.ok('doc' in opened, JSON.stringify(opened));
+  const vol2 = brepMassProperties(partBreps(opened.doc)[0].brep, 1).volume;
+  assert.ok(Math.abs(vol2 - vol1) < 1e-6, `vol2 (${vol2}) vs vol1 (${vol1})`);
+
+  // Graph dependency tracking and cell-grid suppression pass-through
+  assert.deepEqual(parentsOf(doc.nodes[3]), [1, 2]);
+  const suppressedDoc: StudioDoc = {
+    ...doc,
+    nodes: doc.nodes.map((n, idx) => (idx === 3 ? { ...n, suppressed: true } : n)),
+  };
+  const supEval = evaluateDoc(suppressedDoc, 2);
+  assert.equal(supEval.ok, true, supEval.ok ? '' : supEval.error.detail);
+  const supBreps = partBreps(suppressedDoc);
+  assert.equal(supBreps.length, 1, `expected 1 supBrep, got ${supBreps.length}`);
+  const supVol = brepMassProperties(supBreps[0].brep, 1).volume;
+  assert.ok(Math.abs(supVol - 50 * 40 * 8) < 1e-3, `supVol (${supVol}) should equal full plate ${50 * 40 * 8}`);
 });

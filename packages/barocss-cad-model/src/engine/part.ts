@@ -805,10 +805,20 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...at, kind: 'cell-grid', target: ref(node.parent), face: node.face,
       mode: node.mode,
       cellShape: node.cellShape,
+      ...(node.cellSketch !== undefined ? { cellSketch: id(node.cellSketch) } : {}),
       ...(node.pitch !== undefined ? { pitch: structuredClone(node.pitch) } : {}),
+      ...(node.pitchX !== undefined ? { pitchX: structuredClone(node.pitchX) } : {}),
+      ...(node.pitchY !== undefined ? { pitchY: structuredClone(node.pitchY) } : {}),
       ...(node.cellSize !== undefined ? { cellSize: structuredClone(node.cellSize) } : {}),
       ...(node.wallWidth !== undefined ? { wallWidth: structuredClone(node.wallWidth) } : {}),
       ...(node.ribWidth !== undefined ? { ribWidth: structuredClone(node.ribWidth) } : {}),
+      ...(node.web !== undefined ? { web: structuredClone(node.web) } : {}),
+      ...(node.stagger !== undefined ? { stagger: node.stagger } : {}),
+      ...(node.cellAngle !== undefined ? { cellAngle: node.cellAngle } : {}),
+      ...(node.flip !== undefined ? { flip: node.flip } : {}),
+      ...(node.cellOrigin !== undefined ? { cellOrigin: structuredClone(node.cellOrigin) } : {}),
+      ...(node.clip !== undefined ? { clip: node.clip } : {}),
+      ...(node.minClippedAreaRatio !== undefined ? { minClippedAreaRatio: node.minClippedAreaRatio } : {}),
       ...(node.depth !== undefined ? { depth: structuredClone(node.depth) } : {}),
       ...(node.through !== undefined ? { through: node.through } : {}),
       ...(node.draft !== undefined ? { draft: node.draft } : {}),
@@ -2758,6 +2768,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (node.kind === 'profile-relief' && node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
     if (node.kind === 'sheet-bead' && node.sketch !== undefined && gone.has(node.sketch)) { gone.add(i); return; }
     if (node.kind === 'sheet-perforate' && ((node.boundarySketch !== undefined && gone.has(node.boundarySketch)) || (node.sketch !== undefined && gone.has(node.sketch)))) { gone.add(i); return; }
+    if (node.kind === 'cell-grid' && ((node.sketch !== undefined && gone.has(node.sketch)) || (node.cellSketch !== undefined && gone.has(node.cellSketch)))) { pass(i, parent); return; }
     features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
   };
   const resolveDrivenAfter = (i: number, node: ModelNode): void => {

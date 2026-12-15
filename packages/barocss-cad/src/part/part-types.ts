@@ -332,17 +332,27 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'plastic-rest'; readonly target: string; readonly face: string; readonly center: CadPartPoint2; readonly shape?: 'rectangle' | 'stadium' | 'circle'; readonly mode?: 'raised' | 'recessed' | 'stepped'; readonly width: CadPartDim; readonly length?: CadPartDim; readonly height: CadPartDim; readonly cornerRadius?: CadPartDim; readonly angle?: number; readonly draft?: number; readonly rimWidth?: CadPartDim; readonly recessDepth?: CadPartDim; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /** Compliant kerf-bend living hinge slit array cut through or into a planar wall (#2776). */
   | { readonly kind: 'living-hinge'; readonly target: string; readonly face: string; readonly center: CadPartPoint2; readonly pattern?: 'staggered' | 'straight' | 'lattice'; readonly hingeLength: CadPartDim; readonly hingeWidth: CadPartDim; readonly slitWidth: CadPartDim; readonly slitPitch: CadPartDim; readonly bridgeWidth: CadPartDim; readonly depth?: CadPartDim; readonly angle?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
-  /** Parametric raised/cut Cell Grid tool for knurls, grip pads, and dense 1,000-cell perforation grids (#1337). */
+  /** Parametric raised/cut Cell Grid tool for knurls, grip pads, custom sketch lattices, and boundary-trimmed perforation grids (#1337, #3861). */
   | {
       readonly kind: 'cell-grid';
       readonly target: string;
       readonly face: string;
       readonly mode: 'raised' | 'cut';
-      readonly cellShape: 'diamond' | 'hex' | 'square' | 'circle';
+      readonly cellShape: 'diamond' | 'hex' | 'square' | 'circle' | 'sketch';
+      readonly cellSketch?: string;
       readonly pitch?: CadPartDim;
+      readonly pitchX?: CadPartDim;
+      readonly pitchY?: CadPartDim;
       readonly cellSize?: CadPartDim;
       readonly wallWidth?: CadPartDim;
       readonly ribWidth?: CadPartDim;
+      readonly web?: CadPartDim;
+      readonly stagger?: number;
+      readonly cellAngle?: number;
+      readonly flip?: boolean;
+      readonly cellOrigin?: CadPartPoint2;
+      readonly clip?: 'whole' | 'free';
+      readonly minClippedAreaRatio?: number;
       readonly depth?: CadPartDim;
       readonly through?: boolean;
       readonly draft?: number;
