@@ -157,7 +157,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
         to: node.to === 'next'
           ? 'next'
           : 'target' in node.to
-            ? { ...node.to, target: ref(node.to.target) }
+            ? { ...node.to, target: ref(node.to.target), ...(node.to.faces ? { faces: node.to.faces.map(name) } : {}) }
             : shiftBoundary(node.to, k),
       } : {}),
     };
@@ -169,7 +169,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.target !== undefined ? { target: ref(node.target) } : {}),
       ...(node.toObject ? {
         toObject: node.toObject.kind === 'body'
-          ? { ...node.toObject, target: ref(node.toObject.target) }
+          ? { ...node.toObject, target: ref(node.toObject.target), ...(node.toObject.faces ? { faces: node.toObject.faces.map(name) } : {}) }
           : node.toObject.kind === 'plane'
             ? { kind: 'plane', planeRef: node.toObject.planeRef + k }
             : node.toObject,

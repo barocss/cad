@@ -2416,6 +2416,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (node.kind === 'driven-sketch') { features.push(...featuresOf(resolveDrivenSketch(node, params), i, CadPartLimits.features - features.length)); return; }
     if (node.kind === 'point-cloud') return;
     if (node.kind === 'skeleton') {
+      if (node.suppressed) { gone.add(i); return; }
       if (node.constraints !== undefined) {
         if (!Array.isArray(node.constraints)) throw refusal('SKETCH3D_INPUT', 'skeleton.constraints must be an array');
         if (node.constraints.length) {
@@ -2566,22 +2567,22 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
       return;
     }
+    const boundaryGone = (spec: unknown): boolean => {
+      if (!spec || typeof spec !== 'object') return false;
+      const obj = spec as Record<string, unknown>;
+      if (typeof obj.planeRef === 'number' && gone.has(obj.planeRef)) return true;
+      if (typeof obj.constructPoint === 'number' && gone.has(obj.constructPoint)) return true;
+      if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
+        const cpNode = (obj.constructPoint as { node?: unknown }).node;
+        if (typeof cpNode === 'number' && gone.has(cpNode)) return true;
+      }
+      if (obj.target && typeof obj.target === 'object' && typeof (obj.target as { node?: unknown }).node === 'number') {
+        return gone.has((obj.target as { node: number }).node);
+      }
+      return false;
+    };
     const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'rail-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
     if (node.kind === 'extrude' && (node.op && node.op !== 'new' || node.fromObject || node.to)) {
-      const boundaryGone = (spec: unknown): boolean => {
-        if (!spec || typeof spec !== 'object') return false;
-        const obj = spec as Record<string, unknown>;
-        if (typeof obj.planeRef === 'number' && gone.has(obj.planeRef)) return true;
-        if (typeof obj.constructPoint === 'number' && gone.has(obj.constructPoint)) return true;
-        if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
-          const cpNode = (obj.constructPoint as { node?: unknown }).node;
-          if (typeof cpNode === 'number' && gone.has(cpNode)) return true;
-        }
-        if (obj.target && typeof obj.target === 'object' && typeof (obj.target as { node?: unknown }).node === 'number') {
-          return gone.has((obj.target as { node: number }).node);
-        }
-        return false;
-      };
       const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
       if (node.suppressed || missingRef) {
         if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
@@ -2705,6 +2706,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         features.push(...convert(node, i));
         return;
       }
+      if (node.kind === 'revolve' && (node.suppressed || gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to))) { gone.add(i); return; }
       if (node.kind === 'surface-revolve' && (node.suppressed || gone.has(node.sketch))) { gone.add(i); return; }
       if (node.kind === 'rail-revolve' && (node.suppressed || gone.has(node.profile) || gone.has(node.rail))) { gone.add(i); return; }
       if (node.kind === 'surface-loft' && (node.suppressed || node.sections.some(s => gone.has(s)))) { gone.add(i); return; }
@@ -2742,6 +2744,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (gone.has(parent.node)) { gone.add(i); return; }
     if (node.kind === 'trim-surface' && !node.suppressed && node.tool.kind === 'body' && gone.has(node.tool.target.node)) { pass(i, parent); return; }
     if (node.suppressed) { pass(i, parent); return; }
+    if (node.kind === 'hole' && (boundaryGone(node.fromObject) || boundaryGone(node.to))) { pass(i, parent); return; }
     if (node.kind === 'profile-relief' && node.sketches.some(s => gone.has(s))) { gone.add(i); return; }
     if (node.kind === 'sheet-bead' && node.sketch !== undefined && gone.has(node.sketch)) { gone.add(i); return; }
     if (node.kind === 'sheet-perforate' && ((node.boundarySketch !== undefined && gone.has(node.boundarySketch)) || (node.sketch !== undefined && gone.has(node.sketch)))) { gone.add(i); return; }
