@@ -63,6 +63,8 @@ jobs:
       - run: pnpm check:antipatterns
       - name: Type-check all 19 MIT SDK & plugin packages
         run: pnpm type-check
+      - name: Type-check @barocss/cad-interop world-reader source contract
+        run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-contract.json
 
   build:
     needs: changes
@@ -109,6 +111,8 @@ jobs:
             libbuild-sdk-${{ runner.os }}-
       - name: Build all 19 MIT SDK & plugin libraries
         run: pnpm build:library
+      - name: Type-check @barocss/cad-interop world-reader physical dist contract
+        run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-physical.json
       - name: Audit public API surface, release manifests, bundle size & analytic oracle
         run: |
           pnpm check:api
@@ -120,7 +124,6 @@ jobs:
           node --test scripts/check-oracle.test.mjs
           pnpm check:validator-meta
           node --test scripts/check-validator-meta.test.mjs
-          pnpm check:antipatterns
           node --test scripts/check-kernel-antipatterns.test.mjs
           pnpm check:kernel-invariants
 
@@ -145,6 +148,13 @@ jobs:
           pnpm --filter @barocss/cad build:library
           pnpm --filter @barocss/cad-cae build:library
           pnpm --filter @barocss/gpu build:library
+      - name: Run changed package test files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: node scripts/run-changed-tests.mjs
       - name: Run SDK unit and integration test suites in parallel
         run: |
           node scripts/ci-parallel.mjs --concurrency=2 \
@@ -160,7 +170,7 @@ jobs:
             "viewer::pnpm --filter @barocss/viewer test" \
             "gpu-contracts::pnpm --filter @barocss/gpu test:headless" \
             "starters::pnpm test:starters" \
-            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs"
+            "ci-scripts::node --test scripts/ci-parallel.test.mjs scripts/ci-affected.test.mjs scripts/run-changed-tests.test.mjs scripts/check-release-pack.test.mjs scripts/check-api-surface.test.mjs scripts/release-notes.test.mjs scripts/check-microkernel-boundary.test.mjs scripts/check-kernel-antipatterns.test.mjs"
 
   test-projection:
     needs: changes
@@ -170,7 +180,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -181,5 +191,5 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Run cad-projection test shard ${{ matrix.shard }}/4
-        run: TEST_CONCURRENCY=2 pnpm --filter @barocss/cad-projection test -- --shard=${{ matrix.shard }}/4
+      - name: Run cad-projection test shard ${{ matrix.shard }}/2
+        run: TEST_CONCURRENCY=2 pnpm --filter @barocss/cad-projection test -- --shard=${{ matrix.shard }}/2
