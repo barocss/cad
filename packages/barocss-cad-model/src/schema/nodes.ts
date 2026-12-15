@@ -366,6 +366,7 @@ export const LinearPatternNodeSchema = NodeExtrasSchema.extend({
   axis: AxisSchema,
   spacing: DimSchema,
   count: PatternCountSchema,
+  result: z.enum(['one', 'separate']).optional(),
 });
 
 export const CircularPatternNodeSchema = NodeExtrasSchema.extend({

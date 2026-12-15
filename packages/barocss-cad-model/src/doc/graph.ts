@@ -199,6 +199,23 @@ export function parentsOf(node: ModelNode): number[] {
   }
 }
 
+function separatePatternPartCount(nodes: readonly ModelNode[], index: number, seen = new Set<number>()): number {
+  if (seen.has(index)) return 1;
+  const node = nodes[index];
+  if (!node) return 1;
+  seen.add(index);
+  if (node.kind === 'linear-pattern' && node.result === 'separate') {
+    if (!Number.isInteger(node.count) || node.count < 1) return 1;
+    const base = node.parent.side === 'solid' ? separatePatternPartCount(nodes, node.parent.node, seen) : 1;
+    return base * node.count;
+  }
+  if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
+    const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
+    return typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1 ? staticCount : 1;
+  }
+  return 1;
+}
+
 /** Solid nodes that no later solid node consumes: the visible bodies of a model prefix. */
 export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const splitProblem = splitOutputNodesProblem(nodes);
@@ -244,6 +261,14 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
     }
     else if (node.kind === 'mesh' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
     else if (node.kind === 'unstitch-surface' && (node.pieces ?? 1) > 1) Array.from({ length: node.pieces! }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+    else if (node.kind === 'linear-pattern' && node.result === 'separate') {
+      const total = separatePatternPartCount(nodes, index);
+      if (total > 1) {
+        Array.from({ length: total }, (_, k) => `part${k}` as const).forEach(side => { if (!consumed.has(`${index}_${side}`)) refs.push({ node: index, side }); });
+      } else {
+        refs.push({ node: index, side: 'solid' });
+      }
+    }
     else if (node.kind === 'curve-body-pattern' && node.result === 'separate') {
       const staticCount = node.spacingMode === 'count' ? node.count : node.spacingMode === 'ratios' ? node.ratios?.length : node.count;
       if (typeof staticCount === 'number' && Number.isInteger(staticCount) && staticCount > 1) {

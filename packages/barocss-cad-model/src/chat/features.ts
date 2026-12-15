@@ -107,7 +107,7 @@ const SPECS: Record<string, Spec> = {
   mirror: { parent: 'ref', plane: 'enum:xy|xz|yz', 'keep?': 'bool' },
   scale: { parent: 'ref', factor: 'pos', 'pivot?': 'dim3' },
   align: { version: 'any', parent: 'ref', source: 'any', target: 'any', gap: 'num', lineUp: 'enum:touch|centre' },
-  'linear-pattern': { parent: 'ref', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
+  'linear-pattern': { parent: 'ref', axis: 'enum:x|y|z', spacing: 'dim', count: 'count', 'result?': 'enum:one|separate' },
   'fill-feature-pattern': { parent: 'ref', 'source?': 'any', region: 'any', anchor: 'any', spacing: 'dim', count: 'positive-index', spacing2: 'dim', count2: 'positive-index' },
   'curve-feature-pattern': { parent: 'ref', 'source?': 'any', path: 'any', spacing: 'dim', count: 'positive-index' },
   'curve-body-pattern': { parent: 'ref', path: 'any', spacingMode: 'enum:count|spacing|ratios', 'count?': 'positive-index', 'spacing?': 'dim', 'ratios?': 'any', 'startOffset?': 'dim', 'endOffset?': 'dim', orientation: 'enum:follow-tangent|keep-orientation|surface-normal', 'bankDeg?': 'num', 'anchor?': 'enum:center|origin|relative', 'result?': 'enum:one|separate' },

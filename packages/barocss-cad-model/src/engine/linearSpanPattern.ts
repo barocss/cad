@@ -11,7 +11,9 @@ export function convertLinearPatternDistance(node: LinearPatternNode, mode: Line
   { node: LinearPatternNode } | { message: string } {
   if (node.kind === 'linear-pattern') {
     if (mode === 'spacing') return { node };
-    const { spacing, ...rest } = node;
+    if (node.result === 'separate') return { message: 'Total span requires One body.' };
+    const { spacing, result: _result, ...rest } = node;
+    void _result;
     if (typeof spacing !== 'number') return { message: 'Unbind Spacing before switching to Total span.' };
     const next = { ...rest, kind: 'linear-span-pattern', span: spacing * (node.count - 1) } as const;
     const result = linearSpanPatternInput(next, index);

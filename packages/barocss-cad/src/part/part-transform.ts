@@ -63,13 +63,15 @@ function solidNames(s: Solid): Set<string> {
  * names on `seed` or another copy; otherwise scopes suffixes by the stable feature id (`@${at}_...`)
  * so multi-axis or chained patterns/mirrors never collapse into `#1`/`#2` spatial tie-breakers.
  */
-function copySuffixes(seed: Solid, source: Solid | readonly Solid[], at: string, rawSuffixes: readonly string[]): readonly string[] {
+function copySuffixes(seed: Solid | readonly Solid[], source: Solid | readonly Solid[], at: string, rawSuffixes: readonly string[]): readonly string[] {
   if (!rawSuffixes.length) return rawSuffixes;
-  const existing = solidNames(seed);
+  const seeds = Array.isArray(seed) ? seed : [seed];
+  const existing = new Set<string>();
+  for (const s of seeds) for (const name of solidNames(s)) existing.add(name);
   const sources = Array.isArray(source) ? source : [source];
   const sourceNames = new Set<string>();
   for (const s of sources) {
-    for (const name of s === seed ? existing : solidNames(s)) sourceNames.add(name);
+    for (const name of seeds.length === 1 && s === seeds[0] ? existing : solidNames(s)) sourceNames.add(name);
   }
   const collides = (candidate: readonly string[]): boolean => {
     const used = new Set(existing);
@@ -314,11 +316,15 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       // (A pattern of an empty result — an intersection that met nothing — is empty, as the Booleans take it: D190.)
       const target = solids(f.target, 'target', true), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
       if (spacing === 0) fail('PARAMETER', 'spacing must not be zero');
-      return () => many(target.map(p => {
-        const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
-        const copies = Array.from({ length: count }, (_, k) => { if (!k) return p.solid; const o: Point = [0, 0, 0]; o['xyz'.indexOf(axis)] = spacing * k; return affine(p.solid, [1, 0, 0, 0, 1, 0, 0, 0, 1], o, n => `${n}${suffixes[k - 1]}`); });
-        return unionAll(copies, at);
-      }));
+      if (f.result !== undefined && f.result !== 'one' && f.result !== 'separate') fail('INPUT', 'result must be "one" or "separate"');
+      return () => {
+        const all = target.map(p => p.solid);
+        const suffixes = all.length ? copySuffixes(all, all, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1))) : [];
+        const out = target.flatMap(p =>
+          Array.from({ length: count }, (_, k) => { if (!k) return p.solid; const o: Point = [0, 0, 0]; o['xyz'.indexOf(axis)] = spacing * k; return affine(p.solid, identity, o, n => `${n}${suffixes[k - 1]}`); }),
+        );
+        return many(f.result === 'separate' || !out.length ? out : [unionAll(out, at)]);
+      };
     }
     case 'linear-feature-pattern': {
       const { seed, resolveSteps, prior, priorCircular } = t.cutSource(f.target, f.source, 'linear'), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);

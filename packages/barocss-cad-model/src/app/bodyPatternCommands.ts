@@ -122,7 +122,7 @@ export const bodyPatternCommands: Command[] = [
       return out;
     },
     build: (ctx, v) => {
-      const body = refOf(oneBody(ctx)!), k = 'xyz'.indexOf(String(v.axis)), s = Number(v.spacing), n = Number(v.count);
+      const body = refOf(oneBody(ctx)!), s = Number(v.spacing), n = Number(v.count);
       const n2 = Number(v.count2 ?? 1);
       if (v.distanceMode === 'span') {
         if (!hasLinearSpan(v)) throw refusal('VALUE', 'Total span requires One body.');
@@ -169,17 +169,16 @@ export const bodyPatternCommands: Command[] = [
       }
       if (!Number.isFinite(s) || s === 0) throw refusal('VALUE', 'Spacing must be a finite nonzero distance.');
       if (grid2 && (!Number.isFinite(s2) || s2 === 0)) throw refusal('VALUE', 'Spacing 2 must be a finite nonzero distance.');
-      let doc = ctx.doc;
-      for (let r = 0; r < (grid2 ? n2 : 1); r++) {
-        for (let c = 0; c < n; c++) {
-          if (r === 0 && c === 0) continue;
-          const o: [number, number, number] = [0, 0, 0];
-          o[k] = s * c;
-          if (grid2) o[k2] = s2 * r;
-          doc = duplicateBody(doc, body, o).doc;
-        }
-      }
-      return doc;
+      const firstSeparateDoc = withNode(ctx.doc, { ...pattern, result: 'separate' });
+      if (!grid2) return firstSeparateDoc;
+      return withNode(firstSeparateDoc, {
+        kind: 'linear-pattern',
+        parent: { node: firstSeparateDoc.nodes.length - 1, side: 'solid' },
+        axis: axis2,
+        spacing: s2,
+        count: n2,
+        result: 'separate',
+      });
     },
   },
   {
