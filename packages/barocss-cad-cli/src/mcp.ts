@@ -85,6 +85,13 @@ import {
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import {
+  MAX_CODECAD_SOURCE_BYTES,
+  compileCodeCadSource,
+  diffCodeCadDocuments,
+  exportDocToCodeCad,
+  mergeCodeCadIntoDoc,
+} from './codeCad.ts';
+import {
   analyzeDfmForDoc,
   analyzeFeaForDoc,
   analyzeThermalForDoc,
@@ -3100,6 +3107,179 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(args.clusterRadiusFactor !== undefined ? { clusterRadiusFactor: args.clusterRadiusFactor as number } : {}),
         });
         return toolOk({ ok: true, ...report });
+      }
+      case 'doc_to_codecad': {
+        if (args.includeHeader !== undefined && typeof args.includeHeader !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_to_codecad `includeHeader` must be a boolean.' });
+        }
+        if (args.includeInline !== undefined && typeof args.includeInline !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: 'doc_to_codecad `includeInline` must be a boolean.' });
+        }
+        const target = await resolveTargetDoc(session, args.path);
+        const emitted = exportDocToCodeCad(target.doc, {
+          ...(args.includeHeader !== undefined ? { includeHeader: args.includeHeader } : {}),
+        });
+        let savedPath: string | null = null;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          const safeOut = scopePath(session, args.out);
+          savedPath = writeAtomicBytes(safeOut, emitted.code).path;
+        } else if (args.out !== undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'doc_to_codecad `out` must be a non-empty string when provided.' });
+        }
+        const includeInline = !savedPath || args.includeInline === true;
+        return toolOk({
+          ok: true,
+          extension: emitted.extension,
+          sha256: emitted.sha256,
+          bytes: emitted.bytes,
+          lineCount: emitted.lineCount,
+          parameterCount: emitted.parameterCount,
+          nodeCount: emitted.nodeCount,
+          outputCount: emitted.outputCount,
+          out: savedPath,
+          ...(includeInline ? { code: emitted.code } : {}),
+        });
+      }
+      case 'codecad_to_doc': {
+        if (args.source !== undefined && args.path !== undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc accepts either `source` or `path`, not both.' });
+        }
+        let dslSource: string;
+        if (typeof args.source === 'string') {
+          dslSource = args.source;
+        } else if (typeof args.path === 'string' && args.path.trim()) {
+          const absPath = scopePath(session, args.path);
+          if (!existsSync(absPath)) {
+            return toolRefusal({ code: 'CODECAD_NOT_FOUND', message: `Code-CAD file not found: ${absPath}` });
+          }
+          const st = statSync(absPath);
+          if (st.size > MAX_CODECAD_SOURCE_BYTES) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: `Code-CAD file exceeds maximum size limit (${st.size} > ${MAX_CODECAD_SOURCE_BYTES} bytes).`,
+              details: { bytes: st.size, maxBytes: MAX_CODECAD_SOURCE_BYTES },
+            });
+          }
+          dslSource = readFileSync(absPath, 'utf8');
+        } else {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc requires either `source` (string) or `path` (file path).' });
+        }
+
+        const revErr = checkExpectedRevision(session.doc, args.expectedRevision, 'EDIT');
+        if (revErr) return toolRefusal(revErr);
+
+        const compiled = compileCodeCadSource(dslSource);
+        if (!compiled.ok) return toolRefusal(compiled.refusal);
+
+        const preserveMetadata = args.preserveMetadata !== false;
+        const dryRun = args.dryRun === true;
+        const nextDoc = mergeCodeCadIntoDoc(session.doc, compiled.doc, preserveMetadata);
+        const diff = diffCodeCadDocuments(session.doc, nextDoc);
+        const checkReport = args.check === true ? await checkDocument(nextDoc, session.docPath ?? undefined) : undefined;
+
+        if (dryRun) {
+          return toolOk({
+            ok: true,
+            applied: false,
+            dryRun: true,
+            sha256: compiled.sha256,
+            bytes: compiled.bytes,
+            parameterCount: compiled.parameterCount,
+            nodeCount: compiled.nodeCount,
+            outputCount: compiled.outputCount,
+            revision: revisionOf(session.doc),
+            savedPath: session.docPath,
+            diff,
+            ...(checkReport ? { check: checkReport } : {}),
+          });
+        }
+
+        let savedPath: string | null;
+        let revision: string;
+        if (typeof args.savePath === 'string' && args.savePath.trim()) {
+          const safeSavePath = scopePath(session, args.savePath);
+          const written = await saveBcadDocumentSafe(safeSavePath, nextDoc);
+          session.doc = nextDoc;
+          session.docPath = written.path;
+          savedPath = written.path;
+          revision = revisionOf(nextDoc);
+        } else if (args.savePath !== undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc `savePath` must be a non-empty string when provided.' });
+        } else {
+          const finalized = commitSessionDoc(session, nextDoc);
+          savedPath = finalized.path;
+          revision = finalized.revision;
+        }
+        return toolOk({
+          ok: true,
+          applied: true,
+          dryRun: false,
+          sha256: compiled.sha256,
+          bytes: compiled.bytes,
+          parameterCount: compiled.parameterCount,
+          nodeCount: compiled.nodeCount,
+          outputCount: compiled.outputCount,
+          revision,
+          savedPath,
+          diff,
+          ...(checkReport ? { check: checkReport } : {}),
+        });
+      }
+      case 'codecad_diff': {
+        if (args.sourceA !== undefined && args.pathA !== undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_diff accepts either `sourceA` or `pathA`, not both.' });
+        }
+        if (args.sourceB !== undefined && args.pathB !== undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_diff accepts either `sourceB` or `pathB`, not both.' });
+        }
+        if (args.sourceB === undefined && args.pathB === undefined) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_diff requires `sourceB` or `pathB` to compare against.' });
+        }
+        const resolveDiffSide = async (
+          label: 'A' | 'B',
+          sourceVal: unknown,
+          pathVal: unknown,
+        ): Promise<{ readonly ok: true; readonly doc: StudioDoc } | { readonly ok: false; readonly refusal: CliRefusal }> => {
+          if (sourceVal !== undefined) {
+            const compiled = compileCodeCadSource(sourceVal as string);
+            return compiled.ok ? { ok: true, doc: compiled.doc } : compiled;
+          }
+          if (pathVal !== undefined) {
+            if (typeof pathVal !== 'string' || !pathVal.trim()) {
+              return { ok: false, refusal: { code: 'VALUE', message: `codecad_diff \`path${label}\` must be a non-empty string.` } };
+            }
+            const safePath = scopePath(session, pathVal);
+            if (/\.bcad$/i.test(safePath)) {
+              const loaded = await loadBcadDocument(safePath);
+              return loaded.ok ? { ok: true, doc: loaded.doc } : { ok: false, refusal: loaded.refusal };
+            }
+            if (!existsSync(safePath)) {
+              return { ok: false, refusal: { code: 'CODECAD_NOT_FOUND', message: `Code-CAD file not found: ${safePath}` } };
+            }
+            const st = statSync(safePath);
+            if (st.size > MAX_CODECAD_SOURCE_BYTES) {
+              return {
+                ok: false,
+                refusal: {
+                  code: 'VALUE',
+                  message: `Code-CAD file exceeds maximum size limit (${st.size} > ${MAX_CODECAD_SOURCE_BYTES} bytes).`,
+                  details: { bytes: st.size, maxBytes: MAX_CODECAD_SOURCE_BYTES },
+                },
+              };
+            }
+            const compiled = compileCodeCadSource(readFileSync(safePath, 'utf8'));
+            return compiled.ok ? { ok: true, doc: compiled.doc } : compiled;
+          }
+          return { ok: true, doc: session.doc };
+        };
+
+        const sideA = await resolveDiffSide('A', args.sourceA, args.pathA);
+        if (!sideA.ok) return toolRefusal(sideA.refusal);
+        const sideB = await resolveDiffSide('B', args.sourceB, args.pathB);
+        if (!sideB.ok) return toolRefusal(sideB.refusal);
+
+        const diff = diffCodeCadDocuments(sideA.doc, sideB.doc);
+        return toolOk({ ...diff });
       }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());

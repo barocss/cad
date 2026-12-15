@@ -4,6 +4,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runCli } from '../src/cli.ts';
+import { checkDocument } from '../src/check.ts';
+import { compileCodeCadSource } from '../src/codeCad.ts';
 import { createMcpDispatcher } from '../src/mcp.ts';
 import { STRUCTURED_MCP_TOOLS } from '../src/schemas.ts';
 import {
@@ -21,7 +23,7 @@ const PKG_ROOT = resolve(import.meta.dirname, '..');
 test('Issue #3382: every modular domain skill in DOMAIN_SKILL_CATALOG exists on disk and is packed in @barocss/cad-cli', () => {
   assert.ok(Object.isFrozen(DOMAIN_SKILL_CATALOG));
   assert.ok(Object.isFrozen(DOMAIN_SKILL_TOPICS));
-  assert.equal(DOMAIN_SKILL_CATALOG.length, 10);
+  assert.equal(DOMAIN_SKILL_CATALOG.length, 11);
 
   const pkg = JSON.parse(readFileSync(resolve(PKG_ROOT, 'package.json'), 'utf8')) as { files?: string[] };
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('skills'), 'package.json files must include "skills"');
@@ -76,8 +78,8 @@ test('Issue #3382: MCP skill_reference lists index, loads each domain skill, and
   assert.deepEqual(skills.map(s => s.topic), [...DOMAIN_SKILL_TOPICS]);
   assert.equal(typeof idxBody.structuredContent.indexMarkdown, 'string');
 
-  // 2. Load specific domain topic (sheet-metal & fea-cae)
-  for (const topic of ['sheet-metal', 'fea-cae', 'drawings'] as const) {
+  // 2. Load specific domain topic (sheet-metal, fea-cae, drawings & code-cad)
+  for (const topic of ['sheet-metal', 'fea-cae', 'drawings', 'code-cad'] as const) {
     const resp = await dispatcher.handleMessage({
       jsonrpc: '2.0',
       id: 2,
@@ -89,6 +91,25 @@ test('Issue #3382: MCP skill_reference lists index, loads each domain skill, and
     assert.equal(body.structuredContent.mode, 'topic');
     assert.equal(body.structuredContent.topic, topic);
     assert.ok(typeof body.structuredContent.markdown === 'string' && body.structuredContent.markdown.length > 100);
+    if (topic === 'code-cad') {
+      const md = body.structuredContent.markdown as string;
+      assert.ok(md.includes('doc_to_codecad') && md.includes('codecad_to_doc') && md.includes('codecad_diff'));
+      assert.ok(md.includes('export-codecad') && md.includes('import-codecad'));
+      assert.ok(md.includes('CODECAD_SYNTAX_ERROR'));
+      assert.ok(md.includes('JSON Command Script'), 'code-cad skill must document boundary vs Command Script');
+      const exampleMatches = md.match(/### Example \d+/g) ?? [];
+      assert.ok(exampleMatches.length >= 3, `code-cad skill must include >= 3 examples (got ${exampleMatches.length})`);
+      const codeBlocks = [...md.matchAll(/```codecad\n([\s\S]*?)```/g)].map(m => m[1]);
+      assert.ok(codeBlocks.length >= 3, `code-cad skill must include >= 3 runnable codecad blocks (got ${codeBlocks.length})`);
+      for (let i = 0; i < codeBlocks.length; i++) {
+        const compiled = compileCodeCadSource(codeBlocks[i]);
+        assert.equal(compiled.ok, true, `code-cad.md example #${i + 1} failed to compile: ${JSON.stringify(compiled)}`);
+        if (compiled.ok) {
+          const checked = await checkDocument(compiled.doc);
+          assert.equal(checked.ok, true, `code-cad.md example #${i + 1} failed B-rep check: ${JSON.stringify(checked)}`);
+        }
+      }
+    }
   }
 
   // 3. Unknown topic -> typed UNKNOWN_SKILL refusal listing availableTopics

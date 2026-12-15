@@ -2235,6 +2235,97 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['identical', 'verdict', 'toleranceMM', 'a', 'b', 'difference', 'maxDeviationMM', 'meanDeviationMM', 'sampling', 'onlyInA', 'onlyInB', 'warnings']),
     annotations: { title: 'Compare 3D Bodies', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'doc_to_codecad',
+    title: 'Export Document to Code-CAD DSL (.codecad)',
+    description:
+      'Transpile the active session document (or an optional workspace .bcad file) into deterministic, diff-friendly BaroCSS Code-CAD DSL text (.codecad). Optionally writes the .codecad file atomically inside the workspace.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional path to a .bcad file inside the workspace. Omit to transpile the active session document.' },
+        out: { type: 'string', description: 'Optional output path (recommended extension .codecad) to write atomically.' },
+        includeHeader: { type: 'boolean', description: 'Include the `// BaroCSS Code-CAD v1 (units: ...)` header comment (default: true).' },
+        includeInline: { type: 'boolean', description: 'Include full `code` text inline even when `out` is written (default: true when `out` is omitted, false when `out` is written).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      extension: { type: 'string' },
+      sha256: { type: 'string' },
+      bytes: { type: 'integer' },
+      lineCount: { type: 'integer' },
+      parameterCount: { type: 'integer' },
+      nodeCount: { type: 'integer' },
+      outputCount: { type: 'integer' },
+      out: { type: ['string', 'null'] },
+      code: { type: 'string' },
+    }, ['extension', 'sha256', 'bytes', 'lineCount', 'parameterCount', 'nodeCount', 'outputCount', 'out']),
+    annotations: { title: 'Export Code-CAD DSL', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'codecad_to_doc',
+    title: 'Compile & Apply Code-CAD DSL (.codecad) to Document',
+    description:
+      'Compile BaroCSS Code-CAD DSL source text (or a .codecad file in the workspace) using the zero-eval recursive-descent parser and apply it to the active session document. Syntax errors return structured CODECAD_SYNTAX_ERROR refusals with exact { line, column } coordinates without mutating the active document.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Inline BaroCSS Code-CAD DSL text. Provide either `source` or `path`.' },
+        path: { type: 'string', description: 'Path to a .codecad source file inside the workspace. Provide either `source` or `path`.' },
+        expectedRevision: { type: 'string', description: 'Optional 16-digit optimistic concurrency revision of the active session document.' },
+        preserveMetadata: { type: 'boolean', description: 'Preserve non-timeline document metadata (units, bodies, drawing, manufacturingSetups, publishedElements) from the active document (default: true).' },
+        check: { type: 'boolean', description: 'Run strict B-rep checkDocument() on the compiled document and include check summary (default: false).' },
+        dryRun: { type: 'boolean', description: 'Validate, compile, and compute diff without mutating the active session or writing disk (default: false).' },
+        savePath: { type: 'string', description: 'Optional .bcad path inside the workspace to Safe-Save after applying (ignored during dryRun).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      applied: { type: 'boolean' },
+      dryRun: { type: 'boolean' },
+      sha256: { type: 'string' },
+      bytes: { type: 'integer' },
+      parameterCount: { type: 'integer' },
+      nodeCount: { type: 'integer' },
+      outputCount: { type: 'integer' },
+      revision: { type: 'string' },
+      savedPath: { type: ['string', 'null'] },
+      diff: { type: 'object' },
+      check: { type: 'object' },
+    }, ['applied', 'dryRun', 'sha256', 'bytes', 'parameterCount', 'nodeCount', 'outputCount', 'revision', 'savedPath', 'diff']),
+    annotations: { title: 'Apply Code-CAD DSL', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'codecad_diff',
+    title: 'Diff Two Documents or Code-CAD DSL Sources',
+    description:
+      'Compute a semantic parameter/feature diff and concise unified Code-CAD text diff between two models (active session document, inline .codecad DSL source, or workspace .bcad/.codecad files). Syntax errors return structured CODECAD_SYNTAX_ERROR refusals with exact { line, column }.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceA: { type: 'string', description: 'Inline Code-CAD DSL for side A (baseline). Omit both sourceA and pathA to use the active session document.' },
+        pathA: { type: 'string', description: 'Workspace path (.bcad or .codecad) for side A (baseline).' },
+        sourceB: { type: 'string', description: 'Inline Code-CAD DSL for side B (candidate).' },
+        pathB: { type: 'string', description: 'Workspace path (.bcad or .codecad) for side B (candidate).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      version: { type: 'integer' },
+      identical: { type: 'boolean' },
+      addedParameters: { type: 'array', items: { type: 'string' } },
+      removedParameters: { type: 'array', items: { type: 'string' } },
+      changedParameters: { type: 'array', items: { type: 'object' } },
+      addedNodes: { type: 'array', items: { type: 'string' } },
+      removedNodes: { type: 'array', items: { type: 'string' } },
+      changedNodes: { type: 'array', items: { type: 'string' } },
+      unifiedLines: { type: 'array', items: { type: 'string' } },
+      unifiedDiff: { type: 'string' },
+    }, ['identical', 'addedParameters', 'removedParameters', 'changedParameters', 'addedNodes', 'removedNodes', 'changedNodes', 'unifiedLines', 'unifiedDiff']),
+    annotations: { title: 'Diff Code-CAD DSL', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
