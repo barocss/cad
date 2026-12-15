@@ -151,7 +151,9 @@ function CadEmbedInner({
   const [fallback3dReason, setFallback3dReason] = React.useState<string | null>(() => {
     if (mode === '2d') return null;
     if (createViewer) return null;
-    if (resolvedRenderer === 'cpu' || resolvedRenderer === 'webgl2') return null;
+    if (resolvedRenderer === 'auto' || resolvedRenderer === 'cpu' || resolvedRenderer === 'webgl2') {
+      return null;
+    }
     return detectMissingWebGpu() ? 'WebGPU unavailable' : null;
   });
 
