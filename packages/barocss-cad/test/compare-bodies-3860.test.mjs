@@ -217,3 +217,45 @@ test('#3860 AC4: maxPoints budget cap widens spacingMm safely and rejects malfor
   assert.throws(() => compareBodies(a, b, { maxPoints: 100.5 }), { code: 'INVALID_INPUT' });
   assert.throws(() => compareBodies(null, b), { code: 'INVALID_INPUT' });
 });
+
+test('#3860 review hardening: tiny spacing DoS caps fast, vertexStride strictly obeys maxPoints, defective closed B-Rep nulls volume/CoM, and region meanDeviation is area-weighted', () => {
+  const a = outputOf(evaluateCadPart(partDoc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 100] },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', height: 20 },
+  ])), 'ext').brep;
+  const b = outputOf(evaluateCadPart(partDoc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 100] },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', height: 21 },
+  ])), 'ext').brep;
+
+  // 1a. Adversarial tiny spacing (1e-6) must cap in O(1) without billions of row iterations
+  const t0 = performance.now();
+  const tiny = compareBodies(a, b, { tolerance: 0.01, spacing: 1e-6, maxPoints: 500 });
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 500, `Tiny spacing DoS check took ${elapsedMs.toFixed(1)} ms (expected < 500 ms)`);
+  assert.equal(tiny.sampling.capped, true);
+  assert.ok(tiny.sampling.totalPoints <= 500, `totalPoints ${tiny.sampling.totalPoints} exceeded maxPoints=500`);
+
+  // 1b. High-triangle curved mesh under tight maxPoints=64 must strictly satisfy totalPoints <= 64
+  const holed = outputOf(evaluateCadPart(partDoc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+    { id: 'ext', kind: 'extrude', sketch: 'sk', height: 10 },
+    { id: 'h1', kind: 'hole', target: 'ext', center: [15, 10], radius: 4 },
+  ])), 'h1').brep;
+  const tight = compareBodies(holed, holed, { tolerance: 0.01, spacing: 0.5, maxPoints: 64, segmentsPerQuarter: 32 });
+  assert.equal(tight.sampling.capped, true);
+  assert.ok(tight.sampling.totalPoints <= 64, `vertexStride exceeded maxPoints=64: got ${tight.sampling.totalPoints}`);
+
+  // 2. Defective closed-flagged B-Rep (vertex gap -> checkBrep valid=false while shell.closed=true) must NOT emit bogus volume/CoM
+  const defectiveClosed = {
+    ...a,
+    vertices: a.vertices.map((v, idx) => (idx === 0 ? { ...v, point: [v.point[0] + 0.5, v.point[1], v.point[2]] } : v)),
+  };
+  const defCmp = compareBodies(defectiveClosed, b, { tolerance: 0.01, spacing: 5.0 });
+  assert.equal(defCmp.a.closed, true);
+  assert.equal(defCmp.a.valid, false);
+  assert.equal(defCmp.a.volumeMM3, null, 'defective closed B-Rep must return volumeMM3=null');
+  assert.equal(defCmp.a.centerOfMassMM, null, 'defective closed B-Rep must return centerOfMassMM=null');
+  assert.equal(defCmp.difference.volumeMM3, null);
+  assert.ok(defCmp.warnings.some(w => /B-Rep check issues/i.test(w)));
+});

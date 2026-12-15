@@ -413,6 +413,11 @@ function nearestTriangleOnBvh(
 function countTriangleSamples(tri: TriangleMetrics, spacing: number): number {
   if (tri.longestLen <= 1e-12) return 1;
   const nv = Math.max(1, Math.ceil(tri.altitude / spacing));
+  const nu0 = Math.max(1, Math.ceil(tri.longestLen / spacing));
+  // O(1) closed-form upper bound when tiny adversarial spacing would otherwise make nv huge.
+  if (nv > 2048 || nu0 > 2048) {
+    return 1 + (nv + 1) + Math.ceil(0.5 * nu0 * (nv + 1));
+  }
   let total = 0;
   for (let row = 0; row <= nv; row++) {
     const v = row / nv;
@@ -448,9 +453,14 @@ function resolveEffectiveSpacing(
   }
 
   // Minimum possible count without triangle sub-sampling is 3 vertices per triangle.
-  const minTriCount = (ctxA.triangles.length + ctxB.triangles.length) * 3;
+  const nA = ctxA.triangles.length;
+  const nB = ctxB.triangles.length;
+  const minTriCount = (nA + nB) * 3;
   if (minTriCount > maxPoints) {
-    const stride = Math.max(1, Math.ceil((ctxA.triangles.length + ctxB.triangles.length) / Math.max(1, Math.floor(maxPoints / 3))));
+    let stride = Math.max(1, Math.ceil((nA + nB) / Math.max(1, Math.floor(maxPoints / 3))));
+    while ((Math.ceil(nA / stride) + Math.ceil(nB / stride)) * 3 > maxPoints) {
+      stride++;
+    }
     const giantSpacing = Math.max(
       requestedSpacing,
       Math.hypot(ctxA.bbox.size[0], ctxA.bbox.size[1], ctxA.bbox.size[2]),
@@ -462,8 +472,12 @@ function resolveEffectiveSpacing(
     return { spacingMm: giantSpacing, capped: true, vertexStride: stride };
   }
 
-  // Analytically widen spacing so total points fit cleanly within maxPoints.
-  let s = requestedSpacing * Math.sqrt(initialCount / Math.max(1, maxPoints * 0.92));
+  // Analytically widen spacing so total points fit cleanly within maxPoints (jumping past tiny adversarial spacing in O(1)).
+  const areaDrivenSpacing = Math.sqrt((ctxA.meshAreaMM2 + ctxB.meshAreaMM2) / Math.max(1, maxPoints * 0.85));
+  let s = Math.max(
+    requestedSpacing * Math.sqrt(initialCount / Math.max(1, maxPoints * 0.92)),
+    Number.isFinite(areaDrivenSpacing) ? areaDrivenSpacing : requestedSpacing,
+  );
   for (let iter = 0; iter < 16; iter++) {
     const c = countContextSamples(ctxA, s) + countContextSamples(ctxB, s);
     if (c <= maxPoints) break;
@@ -758,6 +772,7 @@ function clusterDeviatingSamples(
     let maxDev = -1;
     let maxPt: [number, number, number] = [0, 0, 0];
     let distSum = 0;
+    let weightedDistSum = 0;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     const facesASet = new Set<string>();
@@ -767,6 +782,7 @@ function clusterDeviatingSamples(
       const s = samples[idx];
       area += s.areaWeight;
       distSum += s.dist;
+      weightedDistSum += s.dist * s.areaWeight;
       if (s.dist > maxDev) {
         maxDev = s.dist;
         maxPt = [s.x, s.y, s.z];
@@ -781,7 +797,7 @@ function clusterDeviatingSamples(
       side,
       surfaceAreaMM2: area,
       maxDeviationMM: maxDev,
-      meanDeviationMM: distSum / indices.length,
+      meanDeviationMM: area > 1e-12 ? weightedDistSum / area : distSum / indices.length,
       maxDeviationPointMM: maxPt,
       bbox: {
         min: [minX, minY, minZ],
@@ -1027,7 +1043,7 @@ function inspectBodyProperties(
 
   let volumeMM3: number | null = null;
   let centerOfMassMM: readonly [number, number, number] | null = null;
-  if (closed) {
+  if (closed && check.valid) {
     try {
       const mass = brepMassProperties(brep, 1);
       if (Number.isFinite(mass.volume) && mass.volume > 0 && mass.centroid.every(Number.isFinite)) {
