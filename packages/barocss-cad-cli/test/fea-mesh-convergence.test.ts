@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import {
+  CliRefusalError,
   analyzeFeaForDoc,
   analyzeThermalForDoc,
   createMcpDispatcher,
@@ -207,6 +208,38 @@ test('analyzeThermalForDoc & MCP analyze_fea / analyze_thermal expose structured
   assert.notEqual(thermalMcp.isError, true, `unexpected MCP analyze_thermal error: ${JSON.stringify(thermalMcp.structuredContent)}`);
   assert.equal(thermalMcp.structuredContent.meshConverged, true);
   assert.equal(thermalMcp.structuredContent.thermalStatus, 'pass');
+
+  // #4134: Refinement-level exception in runThermalMeshConvergenceSweep (e.g. CFL step limit exceeded on refined grid)
+  // must be wrapped in structured CliRefusalError('THERMAL_CONVERGENCE_FAILED'), matching analyzeFeaForDoc parity.
+  assert.throws(
+    () => analyzeThermalForDoc(barDoc, {
+      material: 'copper',
+      resolution: [2, 2, 2],
+      mode: 'transient',
+      durationSec: 2500,
+      checkConvergence: true,
+      refinementFactor: 3.0,
+      levels: 2,
+    }),
+    (err: unknown) =>
+      err instanceof CliRefusalError
+      && err.refusal.code === 'THERMAL_CONVERGENCE_FAILED'
+      && /step count/i.test(err.refusal.message),
+  );
+  const thermalSweepErr = await callTool(5, 'analyze_thermal', {
+    material: 'copper',
+    resolution: [2, 2, 2],
+    mode: 'transient',
+    durationSec: 2500,
+    checkConvergence: true,
+    refinementFactor: 3.0,
+    levels: 2,
+  });
+  assert.equal(thermalSweepErr.isError, true);
+  assert.equal(
+    (thermalSweepErr.structuredContent.refusal as { code?: string } | undefined)?.code,
+    'THERMAL_CONVERGENCE_FAILED',
+  );
   dispatcher.dispose();
 
   // Packaged fea-cae domain skill documents mesh convergence workflow

@@ -674,20 +674,28 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
   const maxAllowedTempC = input.maxAllowedTempC !== undefined ? input.maxAllowedTempC : null;
   let meshConvergence: ThermalMeshConvergenceReport | undefined;
   if (checkConvergence) {
-    meshConvergence = runThermalMeshConvergenceSweep({
-      boundsMM,
-      material: materialId,
-      baselineResolution: resolution,
-      boundaries,
-      ...(input.mode ? { mode: input.mode } : {}),
-      ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
-      ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
-      ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
-      baselineSolve: solved,
-      convergenceThresholdPct,
-      refinementFactor,
-      levels,
-    });
+    try {
+      meshConvergence = runThermalMeshConvergenceSweep({
+        boundsMM,
+        material: materialId,
+        baselineResolution: resolution,
+        boundaries,
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
+        ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
+        ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
+        baselineSolve: solved,
+        convergenceThresholdPct,
+        refinementFactor,
+        levels,
+      });
+    } catch (err) {
+      if (err instanceof CliRefusalError) throw err;
+      throw new CliRefusalError({
+        code: 'THERMAL_CONVERGENCE_FAILED',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   let thermalStatus: ThermalCheckStatus;
