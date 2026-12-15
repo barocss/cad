@@ -1,12 +1,11 @@
-// The drawing behind the native authored-light and UV01 viewers: their prepared requests (a native
-// frame with a light catalog, or UV01 surfaces with materials) as a Presenter drawing, with a generation
+// The drawing behind the native authored-light viewers: their prepared requests (a native
+// frame with a light catalog) as a Presenter drawing, with a generation
 // that counts accepted frames and sizes, picking by surface and a selection kept as metadata.
-import { prepareNativeSurfaceUV01Geometry, uv01Shader } from '@barocss/gpu';
 import type { MeshCamera, MeshLighting, PrimitiveSceneEntryV2, PrimitiveSceneMaterial, PrimitiveSceneRef,
-  NativeDirectionalLightsV0, NativePointLightsV0, NativeSurfaceUV01FrameRequest } from '@barocss/gpu';
+  NativeDirectionalLightsV0, NativePointLightsV0 } from '@barocss/gpu';
 import type { Light, Environment } from '@barocss/gpu/viewer';
 import { Presenter, itemsOf } from './presenter.js';
-import type { Drawing, DrawnItem } from './presenter.js';
+import type { Drawing } from './presenter.js';
 
 type Vec3 = [number, number, number];
 /** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
@@ -38,7 +37,6 @@ const toSrgb = (c: number) => {
 };
 const srgb = (c: readonly number[]): Vec3 => [toSrgb(c[0]), toSrgb(c[1]), toSrgb(c[2])];
 const flat = (ambient: number): Environment => ({ sky: [1, 1, 1], ground: [1, 1, 1], ambient, toneMapping: 'none', exposure: 1, ambientOcclusion: false });
-const named = (ref: PrimitiveSceneRef) => `${ref.modelId}\0${ref.geometryId}`;
 
 /** A native frame lit by its authored directional lights (each pointing towards its light). */
 export function directionalDrawing(request: { frame: NativeFrame; lights: NativeDirectionalLightsV0 }): Drawing {
@@ -67,16 +65,6 @@ function frameDrawing(frame: NativeFrame, lights: Drawing['lights']): Drawing {
   const o = frame.options;
   return { items: itemsOf(frame.scene.entries, frame.materials), camera: o.camera, lighting: null, background: o.background,
     mmToScene: o.mmToSceneUnit, translate: o.translate, lights };
-}
-/** UV01 surfaces from their native source, each with its material over the surface's 0–1 parameters. */
-export function uv01Drawing(request: NativeSurfaceUV01FrameRequest): Drawing {
-  const o = request.options;
-  const items = request.entries.map((entry): DrawnItem => {
-    const geometry = prepareNativeSurfaceUV01Geometry(entry.geometry), packet = geometry.preview.packet;
-    return { kind: 'triangles', positions: packet.positions, normals: packet.normals, indices: packet.indices, uvs: geometry.uv01,
-      color: [1, 1, 1], mm: true, pose: entry.transform, shader: uv01Shader(entry.material, entry.uniforms), name: named(entry.ref) };
-  });
-  return { items, camera: o.camera, lighting: o.lighting, background: o.background, mmToScene: o.mmToSceneUnit, translate: o.translate };
 }
 
 /** A backend drawing each accepted request; `prepare` admits a request (throwing on a refused one). */

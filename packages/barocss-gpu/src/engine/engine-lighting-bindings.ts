@@ -4,7 +4,7 @@ import { prepareEngineScene } from './engine-scene.js';
 import type { PreparedEngineScene } from './engine-scene.js';
 import { validateMeshLighting } from '../mesh/mesh-lighting.js';
 import type { MeshLighting } from '../mesh/mesh-lighting.js';
-import type { Vec3 } from '../scene/scene-types.js';
+import type { Vec3 } from '../core/geometry-types.js';
 
 export const EngineLightingBindingsDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', BUDGET: 'BUDGET', REFERENCE: 'REFERENCE',

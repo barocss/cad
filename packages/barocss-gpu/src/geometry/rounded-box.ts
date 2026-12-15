@@ -1,4 +1,4 @@
-import type {Vec3} from '../scene/scene-types.js';
+import type {Vec3} from '../core/geometry-types.js';
 /** Outer half extents and radius in the actual scalar Float32 representation. */
 export function roundedBoxInner(size:Vec3,radius:number):Vec3{
  if(!Number.isFinite(radius)||radius<=0||radius>1000||Math.fround(radius)<=0||size.length!==3||size.some(n=>!Number.isFinite(n)||n<=0||n>1000)||radius>Math.min(...size)/2)throw new Error('Rounded box radius must be positive and at most half the outer size');

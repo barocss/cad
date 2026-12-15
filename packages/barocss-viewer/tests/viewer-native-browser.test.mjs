@@ -83,15 +83,6 @@ test('native light and UV01 viewers and the native appearance draw on WebGPU', {
       out.pointPick = (await firstHit(pt))?.ref ?? null;
       pt.dispose();
 
-      const uvSeed = api.uv01Seed();
-      const uv = await api.createNativeSurfaceUV01WebGPUViewer(fresh(), uvSeed, size);
-      const u0 = await uv.readPixels();
-      out.uv01 = lit(u0, uvSeed.context.background.map(c => Math.round(c * 255)));
-      const colors = new Set(); for (let i = 0; i < u0.length; i += 4) colors.add(`${u0[i] >> 4},${u0[i + 1] >> 4},${u0[i + 2] >> 4}`);
-      out.uv01Colors = colors.size;
-      out.uv01Pick = (await firstHit(uv))?.ref ?? null;
-      uv.dispose();
-
       // The Viewer's native appearance: the same document with its material, lit by a MeshLighting.
       const canvas = fresh(); canvas.width = 160; canvas.height = 120;
       const viewer = await api.createViewer(canvas, { mmToSceneUnit: 1, background: seed.context.background });
@@ -113,18 +104,6 @@ test('native light and UV01 viewers and the native appearance draw on WebGPU', {
       out.faces = lit(await viewer.readPixels(), bgOf(seed));
       out.facePick = (() => { for (let y = 4; y < 120; y += 4) for (let x = 4; x < 160; x += 4) { const h = viewer.pickQualifiedFace({ xCss: x, yCss: y }); if (h) return h.sourceId ?? true; } return null; })();
       viewer.dispose();
-      // Mixed depth at the demo's scale: a 2 m panel behind a 0.5-unit Sphere.
-      const mixedCanvas = fresh(); mixedCanvas.width = 160; mixedCanvas.height = 120;
-      const mixedViewer = await api.createViewer(mixedCanvas, { mmToSceneUnit: 0.001, background: [0.06, 0.09, 0.12] });
-      mixedViewer.loadMixedDepthScene({ version: 0,
-        sphereSource: '@scene mixed_depth { version:1; background:#101820; sphere #original_sphere; } #original_sphere { radius:0.5; color:#ff0000; translate:0 0 0; rotate-x:0deg; rotate-y:0deg; rotate-z:0deg; }',
-        nativeSource: '@model rational_native { version:0; length-unit:mm; @surface #original_panel { type:nurbs; degree-u:1; degree-v:1; knots-u:[-2,-2,5,5]; knots-v:[-0,-0,11,11]; control-points:[[[-1000,-1000,0],[-1000,1000,0]],[[1000,-1000,0],[1000,1000,0]]]; weights:[[1,1.2],[0.7,1]]; } }',
-        native: { sourceVersion: 0, countU: 17, countV: 17 }, surface: { modelId: 'rational_native', surfaceId: 'original_panel' },
-        surfaceColor: [0.1, 0.2, 1], nativeTranslateScene: [0, 0, -0.75], camera: { eye: [0, 0, 6], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.01, far: 20 },
-        basis: 'authored-xyz-matches-rhyup' });
-      const mixed = await mixedViewer.readPixels(), at = (x, y) => [...mixed.slice((y * 160 + x) * 4, (y * 160 + x) * 4 + 3)];
-      out.mixedCentre = at(80, 60); out.mixedPanel = at(97, 60);
-      mixedViewer.dispose();
       return out;
     });
     t.diagnostic(JSON.stringify(r));
@@ -140,13 +119,10 @@ test('native light and UV01 viewers and the native appearance draw on WebGPU', {
     assert.equal(r.resizedLength, 80 * 60 * 4);
     assert.ok(r.point.n > 500 && r.pointPick, 'point-lit surfaces drawn and picked');
     assert.ok(r.point.mean.reduce((a, b) => a + b) > r.dark.mean.reduce((a, b) => a + b) + 30, 'the point light lights them');
-    assert.ok(r.uv01.n > 500 && r.uv01Colors > 20 && r.uv01Pick, 'UV01 materials vary over the surfaces');
     assert.ok(r.appearance.n > 500);
     assert.equal(r.appearanceState, 2);
     assert.equal(r.materialChanged, true, 'a surface material recolours its surface');
     assert.ok(r.faces.n > 300 && r.facePick, 'qualified Faces drawn and picked');
-    assert.ok(r.mixedCentre[0] > 150 && r.mixedCentre[2] < 80, 'the red Sphere in front of the panel');
-    assert.ok(r.mixedPanel[2] > r.mixedPanel[0] + 40, 'the blue panel beside and behind it');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); await server.close(); }
 });

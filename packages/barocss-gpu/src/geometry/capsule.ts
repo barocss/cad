@@ -1,4 +1,4 @@
-import type {Vec3} from '../scene/scene-types.js';
+import type {Vec3} from '../core/geometry-types.js';
 /** Reject unusable segments in the actual Float32 endpoint/dot representation. */
 export function validateCapsuleSegment(start:Vec3,end:Vec3):void{
  const delta=end.map((value,i)=>Math.fround(Math.fround(value)-Math.fround(start[i])));

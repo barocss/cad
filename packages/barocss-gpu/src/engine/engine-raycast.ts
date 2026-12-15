@@ -2,7 +2,7 @@ import { BarocssError } from '../core/barocss-error.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareEngineScene, EngineSceneError } from './engine-scene.js';
 import type { PreparedEngineScene } from './engine-scene.js';
-import type { Vec3 } from '../scene/scene-types.js';
+import type { Vec3 } from '../core/geometry-types.js';
 
 export const EngineRaycastDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', BUDGET: 'BUDGET', SCENE: 'SCENE', RAY: 'RAY', NUMERICAL: 'NUMERICAL',

@@ -2,9 +2,8 @@ import { GPUError } from '../core/gpu-error.js';
 import { recoded } from '../core/input-error.js';
 import { prepareCompletePrimitiveFrameData } from '../scene/primitive-scene.js';
 import type {
-  PrimitiveSceneEntryV2, PrimitiveSceneFrameV0,
+  PrimitiveSceneEntryV2, PrimitiveSceneFrameV0, SurfaceMaterialBinding,
 } from '../scene/primitive-scene.js';
-import type { MeshMaterialBinding } from '../material/mesh-material.js';
 import type { MeshSceneBounds } from './mesh-scene-transform.js';
 
 export type PrimitiveSceneFrameProfile = 'qualified-v2' | 'viewport-v2';
@@ -17,7 +16,7 @@ export interface PreparedPrimitiveSceneFrameEntry {
   readonly bounds: MeshSceneBounds;
   readonly normals?: Float32Array;
   readonly indices?: Uint16Array;
-  readonly material?: MeshMaterialBinding;
+  readonly material?: SurfaceMaterialBinding;
 }
 
 /** CPU admission only. Future presentation must re-admit frame, never trust this wrapper. */

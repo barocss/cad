@@ -35,11 +35,6 @@ export function withKey(keys: readonly RenderKey[], key: RenderKey): RenderKey[]
   return [...keys.filter(k => Math.abs(k.t - key.t) > 1e-6), key].sort((a, b) => a.t - b.t);
 }
 
-/** A material to start from: a mix of two colours by a uniform. */
-export const MATERIAL_TEMPLATE = '@shader #paint {\n  @uniform amount: float(0, 1, .35);\n  @fragment { color: mix(#d0643c, #3c78b4, amount); }\n}\n';
-/** Props to start from: a plinth under the part (Y up: its Z turns to −Y in the part's world). */
-export const SCENE_TEMPLATE = '@scene props {\n  version: 0;\n  box #plinth;\n}\n#plinth { size: 9 .4 6; translate: 3.2 -.25 -1.6; color: #6d727a; }\n';
-
 /** Appearance presets: the look of common materials. */
 // (O75: the ids say they are looks — `look-steel`, not `steel` — so none is ever read as a material id, which a
 // look never sets: only a body's material does.)

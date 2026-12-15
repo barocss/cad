@@ -4,13 +4,12 @@ import type { BaroCadNativeResult } from '@barocss/cad-interop/native';
 import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptionsV2,
   CadDocumentResult } from '@barocss/cad-interop/native';
 import type { BaroCadModelSetResult } from '@barocss/cad-interop/native';
-import type { MeshCamera, MeshLighting, PreviewPacket, MeshMaterialBinding,
+import type { MeshCamera, MeshLighting, PreviewPacket, SurfaceMaterialBinding,
   UniformCurvePreview, SelectedUniformCurvePreview, QualifiedFaceSceneV0 } from '@barocss/gpu';
 import type { ViewerDisplayMeshStateV0 } from './display-mesh.js';
 import type { ViewerClothFrameV0 } from './cloth-frame.js';
 import type { ViewerAssemblyInstanceBinding } from './assembly.js';
 import type { ViewerShellState } from './shell-graph.js';
-import type { ViewerMixedDepthState } from './mixed-depth.js';
 import type { ViewerFallbackMode, ViewerRenderBackend } from './fallback-presenter.js';
 
 export type Vec3 = [number, number, number];
@@ -84,7 +83,7 @@ export interface ViewerNativeCurveLoadOptionsV1 extends NativeLoadOptions {
   curveDisplay: { version: 1; chordToleranceMM: number; maxSegments: number; maxDepth: number };
 }
 export interface ViewerRef { modelId: string; surfaceId: string }
-export interface ViewerSurfaceMaterial { ref: ViewerRef; binding: MeshMaterialBinding }
+export interface ViewerSurfaceMaterial { ref: ViewerRef; binding: SurfaceMaterialBinding }
 /** A terminal failure keeps the old CPU scene but has no live presentation. */
 export type ViewerQualifiedFaceAppearanceHandoffResult =
   | { readonly ok: false; readonly stage: 'preflight'; readonly error: Error }
@@ -272,7 +271,6 @@ export interface ViewerState {
   curveSampleVersion: 0 | 1 | 2 | 3 | null;
   uniformCurve: UniformCurvePreview | null;
   selectedUniformCurve: SelectedUniformCurvePreview | null;
-  mixedDepth: ViewerMixedDepthState | null;
   qualifiedFaceScene: QualifiedFaceSceneV0 | null;
   packets: ViewerPacket[];
   selected: ViewerRef | null;

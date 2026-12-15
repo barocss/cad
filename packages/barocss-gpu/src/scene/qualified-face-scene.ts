@@ -5,7 +5,7 @@ import {validateMeshCamera} from '../mesh/camera.js';
 import type {MeshCamera} from '../mesh/camera.js';
 import {prepareMesh} from '../mesh/mesh-packet.js';
 import {freezeGpuData,ownRecord} from '../mesh/gpu-data.js';
-import type {RGB,Vec3} from './scene.js';
+import type {RGB,Vec3} from '../core/geometry-types.js';
 
 export type QualifiedFaceSceneDiagnosticCode='INPUT'|'VERSION'|'BUDGET'|'SOURCE'|'SOURCE_BINDING'|'NATIVE'|'GPU'|'DISPOSED'|'CONTEXT';
 export class QualifiedFaceSceneError extends BarocssError {

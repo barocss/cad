@@ -1,6 +1,6 @@
 import { BarocssError } from '../../core/barocss-error.js';
 import { ownRecord, copyGpuData, freezeGpuData } from '../../mesh/gpu-data.js';
-import type { RGB, Vec3 } from '../../scene/scene-types.js';
+import type { RGB, Vec3 } from '../../core/geometry-types.js';
 
 export const NativeDirectionalLightsDiagnosticCode = Object.freeze({
   INPUT: 'INPUT', VERSION: 'VERSION', BUDGET: 'BUDGET',

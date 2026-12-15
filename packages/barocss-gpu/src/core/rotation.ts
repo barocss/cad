@@ -1,4 +1,4 @@
-import type {Vec3} from '../scene/scene-types.js';
+import type {Vec3} from './geometry-types.js';
 /** Column-major local-from-world matrix; accepted angles only, no authored GLSL. */
 export function inverseRotation(degrees:Vec3):number[]{
  if(degrees.length!==3||degrees.some(n=>!Number.isFinite(n)||Math.abs(n)>360))throw new Error('Invalid rotation degrees');

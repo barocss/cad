@@ -3,7 +3,7 @@ import type { CadDocumentResult, BaroCadDocumentPrimitiveOptionsV2,
   BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveEntryV2 } from '@barocss/cad-interop/native';
 import type { BaroCadParseOptions } from '@barocss/cad-interop/native';
 import { preparePrimitiveSceneFrame } from '@barocss/gpu';
-import type { MeshCamera, MeshLighting, MeshMaterialBinding, PrimitiveSceneEntryV2,
+import type { MeshCamera, MeshLighting, SurfaceMaterialBinding, PrimitiveSceneEntryV2,
   PrimitiveSceneMaterial, PreparedPrimitiveSceneFrame } from '@barocss/gpu';
 import type { ViewerGeometryRef, ViewerRef, ViewerGeometryMotionState,
   ViewerGeometryMotionBinding, ViewerPoseFrame, ViewerPose,
@@ -259,8 +259,7 @@ export function prepareViewerNativeSceneAppearance(input: unknown, context: unkn
   const materials: PrimitiveSceneMaterial[] = list(appearance.materials, 0, 4, 'Materials').map(raw => {
     const value = record(raw, ['ref','binding'], 'Surface material'), ref = surfaceRef(value.ref);
     check(visibleKeys.has(key({ kind: 'surface', ...ref })), 'Material target must be a visible candidate Surface');
-    record(value.binding, ['material','uniforms'], 'Material binding');
-    return { ref: { modelId: ref.modelId, geometryId: ref.surfaceId }, binding: value.binding as MeshMaterialBinding };
+    return { ref: { modelId: ref.modelId, geometryId: ref.surfaceId }, binding: value.binding as SurfaceMaterialBinding };
   });
   check(new Set(materials.map(value => JSON.stringify(value.ref))).size === materials.length, 'Duplicate material target');
   const transform = (ref: ViewerGeometryRef) => {

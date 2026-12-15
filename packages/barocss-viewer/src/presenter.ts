@@ -12,7 +12,6 @@ import type {
   AddMeshOptions,
   SurfaceAnalysisOptions,
 } from '@barocss/gpu/viewer';
-import { bindingShader } from '@barocss/gpu';
 import type { MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEntryV2, PrimitiveSceneMaterial,
   ParticleLayerV0, ClothLayerV0 } from '@barocss/gpu';
 import { resolveOrthoHalfHeight, type ProjectionMeshCamera } from './camera-projection.js';
@@ -76,14 +75,13 @@ function hasWritableProperty(obj: object, prop: string): boolean {
 export function itemsOf(entries: readonly (PrimitiveSceneEntryV1 | PrimitiveSceneEntryV2)[],
   materials: readonly PrimitiveSceneMaterial[] = [], particles: ParticleLayerV0 | null = null,
   cloth: ClothLayerV0 | null = null): DrawnItem[] {
-  const shaders = new Map(materials.map(m => [refKey(m.ref), bindingShader(m.binding)]));
+  const materialColors = new Map(materials.map(m => [refKey(m.ref), m.binding.color as Vec3]));
   const items: DrawnItem[] = entries.map((entry): DrawnItem => {
     const ref = 'ref' in entry ? entry.ref : null, name = ref ? refKey(ref) : undefined;
     if (entry.kind === 'surface') {
-      const shader = ref ? shaders.get(refKey(ref)) : undefined;
-      // A material gives the colour itself (the palette colour would tint it).
+      const overrideColor = ref ? materialColors.get(refKey(ref)) : undefined;
       return { kind: 'triangles', positions: entry.packet.positions, normals: entry.packet.normals, indices: entry.packet.indices,
-        color: shader ? [1, 1, 1] : entry.color as Vec3, mm: true, pose: entry.transform ?? null, ...(shader ? { shader } : {}), name };
+        color: overrideColor ?? entry.color as Vec3, mm: true, pose: entry.transform ?? null, name };
     }
     return { kind: 'lines', positions: entry.sample.pointsMM.flat(), color: entry.color as Vec3, mm: true, pose: entry.transform ?? null, name };
   });

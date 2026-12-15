@@ -1,6 +1,6 @@
 /** Example-only original-composition codec and editor lifetime. No renderer injection. */
 import { parseBaroCadDocument, prepareBaroCadDocumentPrimitiveNativeRefsV2 } from '../../packages/barocss-cad-interop/src/document.js';
-import { compileMeshMaterial, prepareNativeDirectionalLights } from '../../packages/barocss-gpu/src/index.js';
+import { prepareNativeDirectionalLights } from '../../packages/barocss-gpu/src/index.js';
 import type { NativeDirectionalLightV0, NativeDirectionalLightsV0 } from '../../packages/barocss-gpu/src/index.js';
 import { createNativeDirectionalLightWebGPUViewer } from '../../packages/barocss-viewer/src/index.js';
 import type { ViewerNativeDirectionalLightInput, ViewerNativeDirectionalLightWebGPU, ViewerGeometryRef, ViewerWebGPUOptions } from '../../packages/barocss-viewer/src/index.js';
@@ -84,7 +84,7 @@ export function encodeComposition(input: ViewerNativeDirectionalLightInput): str
   return signedJSON({ format: 'barocss-viewer-native-directional-light-example', version: 0,
     owner: raw.owner, document: raw.source.result.document, nativeOptions: raw.source.options,
     bindings: raw.source.bindings, display: raw.display,
-    materials: raw.materials.map(item => ({ ref: item.ref, source: item.binding.material.source, uniforms: item.binding.uniforms })),
+    materials: raw.materials.map(item => ({ ref: item.ref, binding: item.binding })),
     lights: raw.lights, context: raw.context });
 }
 export function decodeComposition(text: string): ViewerNativeDirectionalLightInput {
@@ -103,11 +103,8 @@ export function decodeComposition(text: string): ViewerNativeDirectionalLightInp
   requireValue(Array.isArray(raw.materials) && raw.materials.length <= 4, 'At most four materials');
   requireValue(Array.isArray(raw.bindings) && raw.bindings.length >= 1 && raw.bindings.length <= 4, 'One to four TEN bindings required');
   const materials = raw.materials.map(value => {
-    const material = exact(value, ['ref','source','uniforms'], 'Material');
-    requireValue(typeof material.source === 'string', 'Original material source required');
-    const result = compileMeshMaterial(material.source);
-    if (!result.ok) throw new Error('Original material compilation refused', { cause: result.diagnostics });
-    return { ref: material.ref, binding: { material: result.material, uniforms: material.uniforms } };
+    const material = exact(value, ['ref','binding'], 'Material');
+    return { ref: material.ref, binding: material.binding };
   });
   const input = { format: 'barocss-viewer-native-directional-light-input', version: 0, owner: raw.owner,
     source: { kind: 'document', result: parseBaroCadDocument(signedJSON(raw.document)), options: raw.nativeOptions, bindings: raw.bindings },
@@ -135,8 +132,6 @@ export function createSeedInput(): ViewerNativeDirectionalLightInput {
     basis: 'authored-xyz-matches-rhyup' as const };
   const entries = prepareBaroCadDocumentPrimitiveNativeRefsV2(result, options);
   const refs = entries.map(entry => ({ kind: 'surface' as const, modelId: entry.ref.modelId, surfaceId: entry.ref.geometryId }));
-  const compiled = compileMeshMaterial('/* Original material; default amount intentionally omitted */\r\n@shader #original_white { @uniform amount:float(-0,1,.8); @fragment {color:mix(#888,#fff,amount);} }\r\n');
-  if (!compiled.ok) throw new Error('Seed material compilation refused', { cause: compiled.diagnostics });
   return { format: 'barocss-viewer-native-directional-light-input', version: 0,
     owner: { id: 'two-surface-light-study', revision: -0 }, source: { kind: 'document', result, options, bindings: entries.map(entry => entry.binding) },
     display: { visibleGeometry: refs, camera: { eye: [0, 2, 11], target: [0, 1, 0], up: [0, 1, 0], fovY: 45, near: .1, far: 100 },
@@ -144,7 +139,7 @@ export function createSeedInput(): ViewerNativeDirectionalLightInput {
         { targetId: 'left', translation: [-3, -1, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
         { targetId: 'right', translation: [.5, -.5, -1], rotation: [0, 0, .25881904510252074, .9659258262890683], scale: [1.1, .9, 1] },
       ] }, bindings: refs.map((ref, index) => ({ contextId: 'example-pose', targetId: index ? 'right' : 'left', ref })), basis: 'part-xyz-matches-rhyup' } },
-    materials: refs.map((ref, index) => ({ ref: { modelId: ref.modelId, surfaceId: ref.surfaceId }, binding: { material: compiled.material, uniforms: (index ? { amount: -0 } : {}) as Record<string, number> } })),
+    materials: refs.map((ref, index) => ({ ref: { modelId: ref.modelId, surfaceId: ref.surfaceId }, binding: { color: (index ? [0.533, 0.533, 0.533] : [0.9, 0.9, 0.9]) as [number, number, number] } })),
     lights: { format: 'barocss-gpu-native-directional-lights', version: 0, profile: 'native-world-directional-linear-v0',
       sourceId: 'two-surface-light-study', revision: -0, ambientStrength: .15, lights: [
         { nodeId: 'red-key', label: 'Red +X', enabled: true, directionScene: [1, -0, 0], colorLinearRGB: [1, 0, -0], intensity: .9 },

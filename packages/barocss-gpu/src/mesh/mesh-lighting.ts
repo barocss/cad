@@ -1,4 +1,4 @@
-import type {Vec3} from '../scene/scene.js';
+import type {Vec3} from '../core/geometry-types.js';
 
 /** Dimensionless strengths and direction in renderer world-normal coordinates. */
 export interface MeshLighting {ambientStrength:number;directionalStrength:number;direction:Vec3}

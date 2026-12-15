@@ -9,7 +9,6 @@ import { build } from 'esbuild';
 const root = new URL('../../../', import.meta.url);
 const built = await build({ stdin: { contents: `export { Viewer } from './packages/barocss-viewer/src/index.ts';
 export { Presenter } from './packages/barocss-viewer/src/presenter.ts';
-export { compileMeshMaterial } from '@barocss/gpu';
 export { parseBaroCadDocument } from './packages/barocss-cad-interop/src/document.ts';
 export { parseBaroCadAssembly } from './packages/barocss-cad-interop/src/assembly.ts';`,
   resolveDir: root.pathname }, bundle: true, platform: 'node', format: 'esm', write: false,
@@ -479,9 +478,7 @@ test('named review preflight', async t => {
   await t.test('current material guards apply to preflight without binding or redrawing anything', () => {
     const { viewer, presenter } = setup();
     const surface = viewer.getState().surfaces[0];
-    const compiled = api.compileMeshMaterial('@shader #preflight_blue { @fragment { color: #2867D8; } }');
-    assert.equal(compiled.ok, true);
-    viewer.setSurfaceMaterial(surface, { material: compiled.material, uniforms: {} });
+    viewer.setSurfaceMaterial(surface, { color: [40 / 255, 103 / 255, 216 / 255] });
     const candidate = { schema: 'barocss-viewer-measured-review', version: 1,
       review: viewer.captureReviewState(), measurement: null };
     const before = viewer.getState(), calls = presenter.drawings.length;
