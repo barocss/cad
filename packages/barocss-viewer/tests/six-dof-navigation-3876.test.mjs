@@ -28,6 +28,7 @@ export {
   OPEN_AXIS_DEFAULT_URL,
   createOpenAxisBridgeAdapter,
   createSixDofNavigationController,
+  createWebHidSixDofAdapter,
   parseOpenAxisMessage,
   parseSixDofHidReport,
   validateOpenAxisUrl,
@@ -83,6 +84,7 @@ const {
   OPEN_AXIS_DEFAULT_URL,
   createOpenAxisBridgeAdapter,
   createSixDofNavigationController,
+  createWebHidSixDofAdapter,
   parseOpenAxisMessage,
   parseSixDofHidReport,
   validateOpenAxisUrl,
@@ -618,4 +620,116 @@ test('6. Peer review regressions: ortho zoom-stop freeze, post-recenter surfaceD
   } finally {
     delete Object.prototype.tx;
   }
+});
+
+test('7. #4093 WebHID async lifecycle: dispose during pending open() closes leaked device & concurrent attach deduplicates open()', async () => {
+  // 7a. dispose() while device.open() is pending MUST close the device once open() resolves
+  let resolveOpen;
+  let openCalls = 0;
+  let closeCalls = 0;
+  const slowDevice = {
+    vendorId: 0x256f,
+    productId: 0xc635,
+    productName: 'Slow 6-DoF Controller',
+    opened: false,
+    collections: [{ usagePage: 0x01, usage: 0x08 }],
+    open() {
+      openCalls++;
+      return new Promise(resolve => {
+        resolveOpen = () => {
+          slowDevice.opened = true;
+          resolve();
+        };
+      });
+    },
+    async close() {
+      closeCalls++;
+      slowDevice.opened = false;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const hidListeners = new Map();
+  const mockHid = {
+    async getDevices() { return [slowDevice]; },
+    addEventListener(type, fn) { hidListeners.set(type, fn); },
+    removeEventListener(type) { hidListeners.delete(type); },
+  };
+
+  const adapter = createWebHidSixDofAdapter({
+    hid: mockHid,
+    onMotion: () => {},
+  });
+
+  const connectPromise = adapter.connectExisting();
+  // Wait a microtask so getDevices() resolves and slowDevice.open() is in-flight
+  await Promise.resolve();
+  assert.equal(openCalls, 1, 'slowDevice.open() should have started');
+
+  // Dispose BEFORE open() resolves
+  const disposePromise = adapter.dispose();
+  resolveOpen();
+  await Promise.all([connectPromise, disposePromise]);
+
+  assert.equal(slowDevice.opened, false, 'device opened after dispose() MUST be closed immediately');
+  assert.equal(closeCalls, 1, 'device.close() must be invoked exactly once to prevent handle leak');
+  assert.equal(adapter.getDevices().length, 0);
+
+  // 7b. Concurrent connectExisting() + connect event on the SAME device MUST NOT call open() twice
+  let resolveConcurrentOpen;
+  let concurrentOpenCalls = 0;
+  const sharedDevice = {
+    vendorId: 0x256f,
+    productId: 0xc636,
+    productName: 'Shared 6-DoF Controller',
+    opened: false,
+    collections: [{ usagePage: 0x01, usage: 0x08 }],
+    open() {
+      concurrentOpenCalls++;
+      if (concurrentOpenCalls > 1) {
+        return Promise.reject(new Error('InvalidStateError: open() already in progress'));
+      }
+      return new Promise(resolve => {
+        resolveConcurrentOpen = () => {
+          sharedDevice.opened = true;
+          resolve();
+        };
+      });
+    },
+    async close() {
+      sharedDevice.opened = false;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const hid2Listeners = new Map();
+  const mockHid2 = {
+    async getDevices() { return [sharedDevice]; },
+    addEventListener(type, fn) { hid2Listeners.set(type, fn); },
+    removeEventListener(type) { hid2Listeners.delete(type); },
+  };
+
+  const errors = [];
+  const adapter2 = createWebHidSixDofAdapter({
+    hid: mockHid2,
+    onMotion: () => {},
+    onError: err => errors.push(err),
+  });
+
+  const p1 = adapter2.connectExisting();
+  await Promise.resolve();
+  // Fire overlapping connect event + second connectExisting() while open() is still pending
+  hid2Listeners.get('connect')?.({ device: sharedDevice });
+  const p2 = adapter2.connectExisting();
+  resolveConcurrentOpen();
+  const [list1, list2] = await Promise.all([p1, p2]);
+
+  assert.equal(concurrentOpenCalls, 1, 'concurrent attach must deduplicate device.open()');
+  assert.equal(errors.length, 0, `unexpected errors during concurrent attach: ${errors.map(String).join(', ')}`);
+  assert.equal(list1.length, 1);
+  assert.equal(list2.length, 1);
+  await adapter2.dispose();
+  assert.equal(sharedDevice.opened, false);
 });
