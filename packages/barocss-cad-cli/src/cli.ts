@@ -18,6 +18,14 @@ import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
+import {
+  isValidCacheSaveMode,
+  openDesignContainerWithTrustedCache,
+  saveDesignContainerZipWithTrustedCache,
+  saveStudioFileWithTrustedCache,
+  type CacheSaveMode,
+} from '@barocss/cad-model/doc';
+import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
 import {
   EXPORT_FORMATS,
@@ -111,6 +119,12 @@ Usage:
 
   barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]
       Start a CORS local ESM dev server serving /plugin.mjs & /manifest.json for live Studio testing.
+
+  barocss-cad cache save <file.bcad> -o <out.bcad> --cache embedded|store|none [--cache-dir <dir>] [--format bcadpack|zip] [--commit <sha>]
+      Save a document using trusted lossless warm cache separation (embedded / local content-addressed store / none).
+
+  barocss-cad cache inspect <file.bcad> [--cache-dir <dir>] [--commit <sha>]
+      Open a document using embedded -> local store -> cold rebuild lookup and report cache adoption & preserved plugins/<plugin-id>/ entries.
 
   barocss-cad session serve [--doc <file.bcad>] [--workspace <dir>] [--port 4380] [--host 127.0.0.1] [--state <file>] [--tools core|full] [--param-check warn|strict|off]
       Start a shared warm loopback Streamable HTTP MCP session daemon (Bearer token + DNS rebinding guard + FIFO + revision conflict detection).
@@ -1202,6 +1216,104 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       writeOut({ ok: false, refusal: toCliRefusal(err, 'EXPORT_VARIANTS_FAILED') });
       return 1;
     }
+  }
+
+  if (sub === 'cache') {
+    const action = rest[0];
+    const subArgs = rest.slice(1);
+    const valueFlags = new Set(['-o', '--out', '--cache', '--cache-dir', '--format', '--commit']);
+    const file = firstPositional(subArgs, valueFlags);
+    const cacheDir = getFlagValue(subArgs, ['--cache-dir']) ?? defaultTrustedCacheStoreDir();
+    const commitSha = getFlagValue(subArgs, ['--commit']);
+    const trustIdentity = commitSha ? { buildCommitSha: commitSha } : undefined;
+
+    if (action === 'save') {
+      const outPath = getFlagValue(subArgs, ['-o', '--out']) ?? file;
+      const cacheModeRaw = getFlagValue(subArgs, ['--cache']) ?? 'store';
+      const fmtRaw = getFlagValue(subArgs, ['--format']) ?? 'bcadpack';
+      if (!file || !outPath) {
+        writeErr('Usage: barocss-cad cache save <file.bcad> [-o <out.bcad>] [--cache embedded|store|none] [--cache-dir <dir>] [--format bcadpack|zip]');
+        return 2;
+      }
+      if (!isValidCacheSaveMode(cacheModeRaw)) {
+        writeOut({ ok: false, refusal: { code: 'VALUE', message: `--cache must be "embedded", "store", or "none" (got "${cacheModeRaw}").` } });
+        return 1;
+      }
+      if (fmtRaw !== 'bcadpack' && fmtRaw !== 'zip') {
+        writeOut({ ok: false, refusal: { code: 'VALUE', message: `--format must be "bcadpack" or "zip" (got "${fmtRaw}").` } });
+        return 1;
+      }
+      const loaded = await loadBcadDocument(file);
+      if (!loaded.ok) {
+        writeOut({ ok: false, refusal: loaded.refusal });
+        return 1;
+      }
+      try {
+        const store = cacheModeRaw === 'store' ? new FileSystemTrustedCacheStore(cacheDir) : undefined;
+        const saved = fmtRaw === 'zip'
+          ? await saveDesignContainerZipWithTrustedCache(loaded.doc, { cache: cacheModeRaw as CacheSaveMode, cacheStore: store, trustIdentity })
+          : await saveStudioFileWithTrustedCache(loaded.doc, { cache: cacheModeRaw as CacheSaveMode, cacheStore: store, trustIdentity });
+        const written = writeAtomicBytes(outPath, saved.bytes);
+        writeOut({
+          ok: true,
+          out: written.path,
+          bytes: written.bytes,
+          fileSha256: written.sha256,
+          cacheMode: saved.cacheMode,
+          containerFormat: saved.containerFormat,
+          cachedBodyCount: saved.cachedBodyCount,
+          adoptable: saved.adoptable,
+          trustKey: saved.trustKey,
+          pluginEntries: saved.pluginEntries,
+        });
+        return 0;
+      } catch (err) {
+        writeOut({ ok: false, refusal: toCliRefusal(err, 'CACHE_SAVE_FAILED') });
+        return 1;
+      }
+    }
+
+    if (action === 'inspect') {
+      if (!file) {
+        writeErr('Usage: barocss-cad cache inspect <file.bcad> [--cache-dir <dir>] [--commit <sha>]');
+        return 2;
+      }
+      const abs = resolve(file);
+      if (!existsSync(abs)) {
+        writeOut({ ok: false, refusal: { code: 'DOCUMENT_NOT_FOUND', message: `Document file does not exist: ${file}` } });
+        return 1;
+      }
+      try {
+        const buf = readFileSync(abs);
+        const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        const store = new FileSystemTrustedCacheStore(cacheDir);
+        const opened = await openDesignContainerWithTrustedCache(bytes, { cacheStore: store, trustIdentity });
+        if (!opened.ok) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_DOCUMENT', message: opened.error } });
+          return 1;
+        }
+        writeOut({
+          ok: true,
+          path: abs,
+          adopted: opened.state.adopted,
+          cacheSource: opened.state.cacheSource,
+          ...(opened.state.fallbackReason ? { fallbackReason: opened.state.fallbackReason } : {}),
+          evaluatedFeatures: opened.state.evaluatedFeatures,
+          reusedFeatures: opened.state.reusedFeatures,
+          stepReparsedCount: opened.state.stepReparsedCount,
+          outputCount: opened.state.outputs.length,
+          trustKey: opened.state.trustKey,
+          pluginEntries: opened.pluginEntries,
+        });
+        return 0;
+      } catch (err) {
+        writeOut({ ok: false, refusal: toCliRefusal(err, 'CACHE_INSPECT_FAILED') });
+        return 1;
+      }
+    }
+
+    writeErr('Usage: barocss-cad cache <save|inspect> <file.bcad> [options]');
+    return 2;
   }
 
   if (sub === 'export-command-script') {

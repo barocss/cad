@@ -36,6 +36,32 @@ import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRec
 import { shellCornerSaveProblem } from './shellCornerPolicy';
 import { sha256Hex } from '../util/sha256';
 import { canonical, fnv64 } from '../util/revision';
+import {
+  getPluginNamespaceEntries,
+  listPluginNamespaceEntries,
+  mergePluginNamespaceEntries,
+  parsePluginNamespacePath,
+  withPluginNamespaceEntries,
+  type PluginNamespaceEntry,
+  type PluginNamespaceEntrySummary,
+} from '../doc/pluginNamespace';
+import type { CadPartEvaluationOptions, CadPartSnapshot } from '@barocss/cad';
+import { partSnapshot } from './part';
+import {
+  adoptTrustedGeometryCache,
+  buildTrustedGeometryCache,
+  computeTrustedCacheKey,
+  isValidCacheSaveMode,
+  readTrustedCacheFromStore,
+  writeTrustedCacheToStore,
+  type CacheSaveMode,
+  type RawTrustedCachePayload,
+  type TrustedCacheBundle,
+  type TrustedCacheIdentity,
+  type TrustedCacheKey,
+  type TrustedGeometryCacheStore,
+  type TrustedModelState,
+} from './trustedCache';
 
 const MAGIC = 'BCADPACK', VERSION = 1;
 const pad8 = (n: number) => (n + 7) & ~7;
@@ -44,6 +70,18 @@ const pad8 = (n: number) => (n + 7) & ~7;
 export interface EncodeStudioFileOptions {
   /** Optional evaluated display bodies persisted as a fast instant-open cache chunk (`display-mesh-cache`). */
   readonly cachedBodies?: readonly BodyResult[];
+  /** Trusted geometry cache persistence mode (`'embedded' | 'store' | 'none'`). */
+  readonly cache?: CacheSaveMode;
+  /** Local content-addressed store used when `cache === 'store'`. */
+  readonly cacheStore?: TrustedGeometryCacheStore;
+  /** Optional pre-built trusted geometry cache bundle (auto-built when `cache === 'embedded' | 'store'`). */
+  readonly trustedCache?: TrustedCacheBundle;
+  /** Optional already-evaluated `CadPartSnapshot` reused when building a trusted cache on save. */
+  readonly snapshot?: CadPartSnapshot;
+  /** Optional kernel/build identity bound into trusted cache trust keys. */
+  readonly trustIdentity?: Partial<TrustedCacheIdentity>;
+  /** Additional opaque `plugins/<plugin-id>/<path>` entries merged with preserved entries attached to `doc`. */
+  readonly pluginEntries?: readonly PluginNamespaceEntry[];
 }
 
 export type SafeSaveStage =
@@ -236,7 +274,7 @@ function verifyEncodedBytesSync(
     if (at + pad8(hl) + pl > bytes.length || end > bytes.length) {
       throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: container chunk ${k} payload exceeds file bounds.`);
     }
-    let header: { kind?: unknown; sha256?: unknown; dtype?: unknown; count?: unknown; format?: unknown };
+    let header: { kind?: unknown; sha256?: unknown; dtype?: unknown; count?: unknown; format?: unknown; path?: unknown; pluginId?: unknown };
     try {
       header = JSON.parse(decFatal.decode(bytes.subarray(at, at + hl))) as typeof header;
     } catch (error) {
@@ -270,6 +308,21 @@ function verifyEncodedBytesSync(
 
     if (header.kind === 'display-mesh-cache' && header.format === 'bcad-mesh-v1') {
       meshCachePayload = payload;
+      continue;
+    }
+
+    if (header.kind === 'trusted-cache-model' || header.kind === 'trusted-cache-bodies') {
+      if (typeof header.sha256 !== 'string' || sha256Hex(payload) !== header.sha256) {
+        throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: ${header.kind} chunk failed SHA-256 verification.`);
+      }
+      continue;
+    }
+
+    if (header.kind === 'plugin-entry') {
+      const parsedPath = typeof header.path === 'string' ? parsePluginNamespacePath(header.path) : null;
+      if (!parsedPath || header.pluginId !== parsedPath.pluginId || typeof header.sha256 !== 'string' || sha256Hex(payload) !== header.sha256) {
+        throw saveRefusalError('CONTAINER_DAMAGED', 'container-frame', 'bcadpack', `Cannot save .bcad: plugin-entry chunk ${k} failed path or SHA-256 verification.`);
+      }
       continue;
     }
 
@@ -342,13 +395,78 @@ function verifyEncodedBytesSync(
   };
 }
 
-function encodeDocumentWithReport(doc: StudioDoc, stored: unknown, cachedBodies?: readonly BodyResult[]): { bytes: Uint8Array; report: SafeSaveReport } {
-  const refs = [...blobRefs(doc)];
-  const hasCache = !!cachedBodies?.length;
-  const format: 'json' | 'bcadpack' = refs.length || hasCache ? 'bcadpack' : 'json';
+function resolveEncodeExtras(
+  doc: StudioDoc,
+  options?: EncodeStudioFileOptions,
+  dryRun = false,
+): {
+  readonly mode: CacheSaveMode | undefined;
+  readonly embeddedTrustedCache: TrustedCacheBundle | undefined;
+  readonly embeddedCachedBodies: readonly BodyResult[] | undefined;
+  readonly pluginEntries: readonly PluginNamespaceEntry[];
+  readonly pendingStoreBundle: TrustedCacheBundle | undefined;
+} {
+  if (options?.cache !== undefined && !isValidCacheSaveMode(options.cache)) {
+    throw refusal('VALUE', `Invalid cache save mode "${String(options.cache)}" (expected "embedded", "store", or "none").`);
+  }
+  const mode = options?.cache;
+  const pluginEntries = mergePluginNamespaceEntries(getPluginNamespaceEntries(doc), options?.pluginEntries);
+
+  if (mode === 'none') {
+    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries, pendingStoreBundle: undefined };
+  }
+  if (mode === 'store') {
+    const pendingStoreBundle = !dryRun && options?.cacheStore
+      ? (options.trustedCache ?? buildTrustedGeometryCache(doc, {
+          snapshot: options.snapshot,
+          identity: options.trustIdentity,
+          cachedBodies: options.cachedBodies,
+        }))
+      : undefined;
+    // Pure design definition only in .bcad (zero embedded cache chunks -> 100% deterministic Git bytes!)
+    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries, pendingStoreBundle };
+  }
+  if (mode === 'embedded') {
+    const bundle = options?.trustedCache ?? buildTrustedGeometryCache(doc, {
+      snapshot: options?.snapshot,
+      identity: options?.trustIdentity,
+      cachedBodies: options?.cachedBodies,
+    });
+    return {
+      mode,
+      embeddedTrustedCache: bundle,
+      embeddedCachedBodies: options?.cachedBodies,
+      pluginEntries,
+      pendingStoreBundle: undefined,
+    };
+  }
+  // Legacy callers (mode === undefined): preserve exact existing behavior while carrying trustedCache & pluginEntries if provided.
+  return {
+    mode: undefined,
+    embeddedTrustedCache: options?.trustedCache,
+    embeddedCachedBodies: options?.cachedBodies,
+    pluginEntries,
+    pendingStoreBundle: undefined,
+  };
+}
+
+function encodeDocumentWithReport(
+  doc: StudioDoc,
+  stored: unknown,
+  options?: EncodeStudioFileOptions,
+  dryRun = false,
+): { bytes: Uint8Array; report: SafeSaveReport } {
+  const refs = [...blobRefs(doc)].sort();
+  const extras = resolveEncodeExtras(doc, options, dryRun);
+  const hasDisplayCache = Boolean(extras.embeddedCachedBodies?.length && !extras.embeddedTrustedCache?.displayMeshCache)
+    || Boolean(extras.embeddedTrustedCache?.displayMeshCache);
+  const hasTrustedCache = Boolean(extras.embeddedTrustedCache);
+  const hasPlugins = extras.pluginEntries.length > 0;
+  const needsContainer = Boolean(refs.length || hasDisplayCache || hasTrustedCache || hasPlugins);
+  const format: 'json' | 'bcadpack' = needsContainer ? 'bcadpack' : 'json';
   let docJson: string;
   try {
-    docJson = (refs.length || hasCache) ? JSON.stringify(stored) : JSON.stringify(stored, null, 2);
+    docJson = needsContainer ? JSON.stringify(stored) : JSON.stringify(stored, null, 2);
   } catch (error) {
     throw saveRefusalError(
       'VALUE',
@@ -363,7 +481,7 @@ function encodeDocumentWithReport(doc: StudioDoc, stored: unknown, cachedBodies?
   validateSerializedDocRoundTrip(docJson, format);
   const enc = new TextEncoder();
   let out: Uint8Array;
-  if (!refs.length && !hasCache) {
+  if (!needsContainer) {
     out = enc.encode(docJson);
   } else {
     const chunks: { header: Uint8Array; payload: Uint8Array }[] = [];
@@ -381,10 +499,31 @@ function encodeDocumentWithReport(doc: StudioDoc, stored: unknown, cachedBodies?
       }
       chunks.push({ header: enc.encode(JSON.stringify({ kind: 'blob', sha256: h, dtype: blobTypeOf(a), count: a.length })), payload: new Uint8Array(a.buffer, a.byteOffset, a.byteLength) });
     }
-    if (hasCache) {
+    if (extras.embeddedTrustedCache) {
+      chunks.push({
+        header: enc.encode(JSON.stringify({ kind: 'trusted-cache-model', path: 'cache/model.json', sha256: extras.embeddedTrustedCache.modelSha256 })),
+        payload: extras.embeddedTrustedCache.modelJson,
+      });
+      chunks.push({
+        header: enc.encode(JSON.stringify({ kind: 'trusted-cache-bodies', path: 'cache/bodies.bin', sha256: extras.embeddedTrustedCache.bodiesSha256 })),
+        payload: extras.embeddedTrustedCache.bodiesBin,
+      });
+    }
+    if (extras.embeddedTrustedCache?.displayMeshCache) {
       chunks.push({
         header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
-        payload: encodeDisplayMeshSnapshot(cachedBodies!, withIds(doc)),
+        payload: extras.embeddedTrustedCache.displayMeshCache,
+      });
+    } else if (extras.embeddedCachedBodies?.length) {
+      chunks.push({
+        header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
+        payload: encodeDisplayMeshSnapshot(extras.embeddedCachedBodies, withIds(doc)),
+      });
+    }
+    for (const entry of extras.pluginEntries) {
+      chunks.push({
+        header: enc.encode(JSON.stringify({ kind: 'plugin-entry', pluginId: entry.pluginId, path: entry.fullPath, sha256: entry.sha256 })),
+        payload: entry.bytes,
       });
     }
     let size = 16; for (const c of chunks) size += 8 + pad8(c.header.length) + pad8(c.payload.length);
@@ -398,7 +537,11 @@ function encodeDocumentWithReport(doc: StudioDoc, stored: unknown, cachedBodies?
       out.set(c.payload, at); at += pad8(c.payload.length);
     }
   }
-  const report = verifyEncodedBytesSync(out, { expectContainer: Boolean(refs.length || hasCache), hasCache });
+  const report = verifyEncodedBytesSync(out, { expectContainer: needsContainer, hasCache: hasDisplayCache });
+  // Only persist to external cacheStore AFTER full Safe Save verification succeeds and never in dryRun!
+  if (!dryRun && extras.pendingStoreBundle && options?.cacheStore) {
+    writeTrustedCacheToStore(options.cacheStore, extras.pendingStoreBundle);
+  }
   return { bytes: out, report };
 }
 
@@ -436,11 +579,11 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (shellCornerProblem) throw refusal('VALUE', shellCornerProblem);
 }
 
-/** The file's bytes: plain JSON (indented, as before) without blobs/cache; the container with them. Throws when a named blob is missing or fails round-trip validation. */
+/** The file's bytes: plain JSON (indented, as before) without blobs/cache/plugins; the container with them. Throws when a named blob is missing or fails round-trip validation. */
 export function encodeStudioFile(doc: StudioDoc, options?: EncodeStudioFileOptions): Uint8Array {
   const stored = storeAssembly(doc);
   runPreSaveChecks(doc);
-  return encodeDocumentWithReport(doc, stored, options?.cachedBodies).bytes;
+  return encodeDocumentWithReport(doc, stored, options).bytes;
 }
 
 // Old task checkpoints authenticate the exact pre-table encoding of a document.
@@ -454,19 +597,25 @@ export function matchesStudioFileDigest(doc: StudioDoc, expected: string): boole
 }
 
 /**
- * Synchronous pre-write Safe Save verification: serializes, verifies UTF-8/doc/container/blob/cache round-trip,
+ * Synchronous pre-write Safe Save verification: serializes, verifies UTF-8/doc/container/blob/cache/plugin round-trip,
  * and returns either verified bytes + report or a structured refusal explaining why saving was blocked.
  */
 export function validateSafeSaveSync(
   doc: StudioDoc,
   options?: EncodeStudioFileOptions,
 ): { ok: true; bytes: Uint8Array; report: SafeSaveReport } | SafeSaveRefusal {
-  let inferredFormat: 'json' | 'bcadpack' = options?.cachedBodies?.length ? 'bcadpack' : 'json';
+  let inferredFormat: 'json' | 'bcadpack' = (options?.cachedBodies?.length && options?.cache !== 'none' && options?.cache !== 'store')
+    || options?.cache === 'embedded'
+    || Boolean(options?.trustedCache && options?.cache !== 'none' && options?.cache !== 'store')
+    || getPluginNamespaceEntries(doc).length > 0
+    || Boolean(options?.pluginEntries?.length)
+    ? 'bcadpack'
+    : 'json';
   try {
     const stored = storeAssembly(doc);
     if (blobRefs(doc).size) inferredFormat = 'bcadpack';
     runPreSaveChecks(doc);
-    const { bytes, report } = encodeDocumentWithReport(doc, stored, options?.cachedBodies);
+    const { bytes, report } = encodeDocumentWithReport(doc, stored, options, true);
     return { ok: true, bytes, report };
   } catch (error) {
     if (isRefusal(error)) {
@@ -524,21 +673,70 @@ export async function validateSafeSave(
 /** Whether the bytes are a container (else plain JSON text). */
 export const isContainer = (bytes: Uint8Array) => bytes.length >= 16 && new TextDecoder().decode(bytes.subarray(0, 8)) === MAGIC;
 
-async function decodeStudioContainer(bytes: Uint8Array): Promise<{ text: string; blobs: number; meshCacheBytes: Uint8Array | null }> {
-  if (!isContainer(bytes)) return { text: new TextDecoder().decode(bytes), blobs: 0, meshCacheBytes: null };
+interface DecodedStudioContainer {
+  readonly text: string;
+  readonly blobs: number;
+  readonly meshCacheBytes: Uint8Array | null;
+  readonly trustedCache: RawTrustedCachePayload | null;
+  readonly trustedCacheCorruptedReason?: string;
+  readonly pluginEntries: readonly PluginNamespaceEntry[];
+}
+
+async function decodeStudioContainer(bytes: Uint8Array): Promise<DecodedStudioContainer> {
+  if (!isContainer(bytes)) {
+    return { text: new TextDecoder().decode(bytes), blobs: 0, meshCacheBytes: null, trustedCache: null, pluginEntries: [] };
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), dec = new TextDecoder();
   const version = view.getUint32(8, true), count = view.getUint32(12, true);
   if (version > VERSION) throw refusal('CONTAINER_NEWER', `this file was saved by a newer cad-studio (container version ${version}; this one reads ${VERSION})`);
   let at = 16, text: string | null = null, blobs = 0, meshCacheBytes: Uint8Array | null = null;
+  let trustedModelBytes: Uint8Array | null = null;
+  let trustedBodiesBytes: Uint8Array | null = null;
+  let trustedCacheCorruptedReason: string | undefined;
+  const pluginEntries: PluginNamespaceEntry[] = [];
   for (let k = 0; k < count; k++) {
     if (at + 8 > bytes.length) throw refusal('CONTAINER_DAMAGED', 'the file is cut short');
     const hl = view.getUint32(at, true), pl = view.getUint32(at + 4, true); at += 8;
     if (at + pad8(hl) + pl > bytes.length) throw refusal('CONTAINER_DAMAGED', 'the file is cut short');
-    const header = JSON.parse(dec.decode(bytes.subarray(at, at + hl))) as { kind: string; sha256?: string; dtype?: BlobType; count?: number; format?: string };
+    const header = JSON.parse(dec.decode(bytes.subarray(at, at + hl))) as { kind: string; sha256?: string; dtype?: BlobType; count?: number; format?: string; path?: string; pluginId?: string };
     at += pad8(hl);
     const payload = bytes.subarray(at, at + pl); at += pad8(pl);
     if (header.kind === 'document') { text = dec.decode(payload); continue; }
-    if (header.kind === 'display-mesh-cache' && header.format === 'bcad-mesh-v1') { meshCacheBytes = payload; continue; }
+    if (header.kind === 'display-mesh-cache' && header.format === 'bcad-mesh-v1') { meshCacheBytes = new Uint8Array(payload); continue; }
+    if (header.kind === 'trusted-cache-model') {
+      const own = new Uint8Array(payload);
+      if (typeof header.sha256 !== 'string' || sha256Hex(own) !== header.sha256) {
+        trustedCacheCorruptedReason ??= 'trusted-cache-model-chunk-sha256-mismatch';
+      }
+      trustedModelBytes = own;
+      continue;
+    }
+    if (header.kind === 'trusted-cache-bodies') {
+      const own = new Uint8Array(payload);
+      if (typeof header.sha256 !== 'string' || sha256Hex(own) !== header.sha256) {
+        trustedCacheCorruptedReason ??= 'trusted-cache-bodies-chunk-sha256-mismatch';
+      }
+      trustedBodiesBytes = own;
+      continue;
+    }
+    if (header.kind === 'plugin-entry') {
+      const parsed = typeof header.path === 'string' ? parsePluginNamespacePath(header.path) : null;
+      if (!parsed || header.pluginId !== parsed.pluginId || typeof header.sha256 !== 'string') {
+        throw refusal('CONTAINER_DAMAGED', `plugin namespace chunk "${String(header.path)}" is malformed`);
+      }
+      const own = new Uint8Array(payload);
+      if (sha256Hex(own) !== header.sha256) {
+        throw refusal('CONTAINER_DAMAGED', `plugin namespace chunk "${parsed.fullPath}" failed SHA-256 verification`);
+      }
+      pluginEntries.push(Object.freeze({
+        pluginId: parsed.pluginId,
+        relativePath: parsed.relativePath,
+        fullPath: parsed.fullPath,
+        bytes: own,
+        sha256: header.sha256,
+      }));
+      continue;
+    }
     if (header.kind !== 'blob') continue;
     const width = header.dtype === 'f64' ? 8 : header.dtype === 'u32' || header.dtype === 'f32' || header.dtype === 'i32' ? 4 : header.dtype === 'u8' ? 1 : 0;
     if (!width || typeof header.count !== 'number' || !Number.isSafeInteger(header.count) || header.count < 0 || header.count * width !== pl || typeof header.sha256 !== 'string') throw refusal('CONTAINER_DAMAGED', 'a mesh chunk is malformed');
@@ -548,7 +746,17 @@ async function decodeStudioContainer(bytes: Uint8Array): Promise<{ text: string;
     putKnownBlob(header.sha256, array); blobs++;
   }
   if (text === null) throw refusal('CONTAINER_DAMAGED', 'the file has no document');
-  return { text, blobs, meshCacheBytes };
+  const trustedCache: RawTrustedCachePayload | null = trustedModelBytes && trustedBodiesBytes
+    ? { modelJson: trustedModelBytes, bodiesBin: trustedBodiesBytes, ...(meshCacheBytes ? { displayMeshCache: meshCacheBytes } : {}) }
+    : null;
+  return {
+    text,
+    blobs,
+    meshCacheBytes,
+    trustedCache,
+    ...(trustedCacheCorruptedReason ? { trustedCacheCorruptedReason } : {}),
+    pluginEntries: mergePluginNamespaceEntries([], pluginEntries),
+  };
 }
 
 /**
@@ -560,27 +768,30 @@ export async function decodeStudioFile(bytes: Uint8Array): Promise<{ text: strin
   return { text, blobs };
 }
 
-/** A .bcad file read: its blobs into the store, its document checked (engine/migrate.ts); a missing blob refused. */
+/** A .bcad file read: its blobs into the store, its document checked (engine/migrate.ts), and isolated `plugins/<plugin-id>/` payloads preserved. */
 export async function readStudioFile(bytes: Uint8Array): Promise<ReturnType<typeof readStudioDoc>> {
-  let text: string;
-  try { text = (await decodeStudioFile(bytes)).text; }
+  let decoded: DecodedStudioContainer;
+  try { decoded = await decodeStudioContainer(bytes); }
   catch (e) {
     // (A container's own refusal keeps its code in front: "[CONTAINER_DAMAGED] This model file could not be read: …".)
     if (isRefusal(e)) return { error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
     return { error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
   }
-  const read = readStudioDoc(text);
+  const read = readStudioDoc(decoded.text);
   if ('error' in read) return read;
   const missing = missingBlobs(read.doc);
   if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
-  return read;
+  const docWithPlugins = decoded.pluginEntries.length > 0
+    ? withPluginNamespaceEntries(read.doc, decoded.pluginEntries)
+    : read.doc;
+  return { ...read, doc: docWithPlugins };
 }
 
-/** Decode a .bcad file and hydrate any matching instant-open `display-mesh-cache` chunk when valid. */
+/** Decode a .bcad file and hydrate any matching instant-open `display-mesh-cache` chunk and preserved `plugins/<plugin-id>/` entries. */
 export async function readStudioFileWithCache(
   bytes: Uint8Array,
-): Promise<({ doc: StudioDoc; notes: string[]; cachedBodies?: BodyResult[] }) | { error: string }> {
-  let decoded: { text: string; blobs: number; meshCacheBytes: Uint8Array | null };
+): Promise<({ doc: StudioDoc; notes: string[]; cachedBodies?: BodyResult[]; pluginEntries?: readonly PluginNamespaceEntrySummary[] }) | { error: string }> {
+  let decoded: DecodedStudioContainer;
   try { decoded = await decodeStudioContainer(bytes); }
   catch (e) {
     if (isRefusal(e)) return { error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
@@ -590,8 +801,237 @@ export async function readStudioFileWithCache(
   if ('error' in read) return read;
   const missing = missingBlobs(read.doc);
   if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
-  const snapshot = decoded.meshCacheBytes ? decodeDisplayMeshSnapshot(decoded.meshCacheBytes, read.doc) : null;
-  return snapshot ? { ...read, cachedBodies: snapshot.bodies } : read;
+  const docWithPlugins = decoded.pluginEntries.length > 0
+    ? withPluginNamespaceEntries(read.doc, decoded.pluginEntries)
+    : read.doc;
+  const snapshot = decoded.meshCacheBytes ? decodeDisplayMeshSnapshot(decoded.meshCacheBytes, docWithPlugins) : null;
+  return {
+    ...read,
+    doc: docWithPlugins,
+    ...(snapshot ? { cachedBodies: snapshot.bodies } : {}),
+    ...(decoded.pluginEntries.length > 0 ? { pluginEntries: listPluginNamespaceEntries(docWithPlugins) } : {}),
+  };
+}
+
+export interface SaveStudioFileWithTrustedCacheOptions {
+  readonly cache?: CacheSaveMode;
+  readonly cacheStore?: TrustedGeometryCacheStore;
+  readonly snapshot?: CadPartSnapshot;
+  readonly cachedBodies?: readonly BodyResult[];
+  readonly trustIdentity?: Partial<TrustedCacheIdentity>;
+  readonly pluginEntries?: readonly PluginNamespaceEntry[];
+}
+
+export interface SaveStudioFileWithTrustedCacheResult {
+  readonly bytes: Uint8Array;
+  readonly fileSha256: string;
+  readonly cacheMode: CacheSaveMode;
+  readonly containerFormat: 'bcadpack' | 'json';
+  readonly trustKey: TrustedCacheKey;
+  readonly cachedBodyCount: number;
+  readonly adoptable: boolean;
+  readonly nonAdoptableReason?: string;
+  readonly pluginEntries: readonly PluginNamespaceEntrySummary[];
+}
+
+/**
+ * Save a `StudioDoc` with explicit cache mode (`'embedded' | 'store' | 'none'`) and deterministic byte output (#3869).
+ * - `'embedded'`: embeds exact `cache/model.json` + `cache/bodies.bin` inside the `.bcad` file.
+ * - `'store'`: writes cache ONLY to `cacheStore` (deduplicating bodies by SHA-256) and writes pure design definition to `.bcad` (100% reproducible SHA-256).
+ * - `'none'`: writes pure design definition with no cache.
+ */
+export async function saveStudioFileWithTrustedCache(
+  doc: StudioDoc,
+  options: SaveStudioFileWithTrustedCacheOptions = {},
+): Promise<SaveStudioFileWithTrustedCacheResult> {
+  const cacheMode: CacheSaveMode = options.cache ?? 'embedded';
+  if (!isValidCacheSaveMode(cacheMode)) {
+    throw refusal('VALUE', `Invalid cache save mode "${String(cacheMode)}" (expected "embedded", "store", or "none").`);
+  }
+  const trustKey = computeTrustedCacheKey(doc, options.trustIdentity);
+
+  let bundle: TrustedCacheBundle | undefined;
+  if (cacheMode === 'embedded' || (cacheMode === 'store' && options.cacheStore)) {
+    bundle = buildTrustedGeometryCache(doc, {
+      snapshot: options.snapshot,
+      identity: options.trustIdentity,
+      cachedBodies: options.cachedBodies,
+    });
+  }
+
+  const encodeOpts: EncodeStudioFileOptions = {
+    cache: cacheMode,
+    cacheStore: options.cacheStore,
+    trustedCache: bundle,
+    trustIdentity: options.trustIdentity,
+    cachedBodies: cacheMode === 'embedded' ? options.cachedBodies : undefined,
+    pluginEntries: options.pluginEntries,
+  };
+
+  const bytes = encodeStudioFile(doc, encodeOpts);
+  const mergedPlugins = mergePluginNamespaceEntries(getPluginNamespaceEntries(doc), options.pluginEntries);
+  return {
+    bytes,
+    fileSha256: sha256Hex(bytes),
+    cacheMode,
+    containerFormat: isContainer(bytes) ? 'bcadpack' : 'json',
+    trustKey,
+    cachedBodyCount: bundle ? bundle.manifest.bodyTable.length : 0,
+    adoptable: bundle ? bundle.manifest.adoptable : false,
+    ...(bundle?.manifest.nonAdoptableReason ? { nonAdoptableReason: bundle.manifest.nonAdoptableReason } : {}),
+    pluginEntries: mergedPlugins.map(e => ({
+      pluginId: e.pluginId,
+      relativePath: e.relativePath,
+      fullPath: e.fullPath,
+      byteLength: e.bytes.byteLength,
+      sha256: e.sha256,
+    })),
+  };
+}
+
+export interface OpenStudioFileWithTrustedCacheOptions {
+  readonly cacheStore?: TrustedGeometryCacheStore;
+  readonly trustIdentity?: Partial<TrustedCacheIdentity>;
+  readonly evalOptions?: CadPartEvaluationOptions;
+}
+
+export type OpenStudioFileWithTrustedCacheResult =
+  | {
+      readonly ok: true;
+      readonly doc: StudioDoc;
+      readonly notes: readonly string[];
+      readonly state: TrustedModelState;
+      readonly pluginEntries: readonly PluginNamespaceEntrySummary[];
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+/**
+ * Open a `.bcad` file (JSON, `BCADPACK`, or deterministic ZIP) using the 3-tier lookup order (#3869):
+ *   1. Embedded container trusted cache (`cache/model.json` + `cache/bodies.bin`),
+ *   2. Local content-addressed `cacheStore`,
+ *   3. Deterministic cold full rebuild (`partSnapshot(doc)`).
+ * Preserves all `plugins/<plugin-id>/` payloads onto the returned `doc` regardless of plugin state.
+ */
+export async function openStudioFileWithTrustedCache(
+  bytes: Uint8Array,
+  options: OpenStudioFileWithTrustedCacheOptions = {},
+): Promise<OpenStudioFileWithTrustedCacheResult> {
+  let decoded: DecodedStudioContainer;
+  try {
+    decoded = await decodeStudioContainer(bytes);
+  } catch (e) {
+    if (isRefusal(e)) return { ok: false, error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
+    return { ok: false, error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
+  }
+  const read = readStudioDoc(decoded.text);
+  if ('error' in read) return { ok: false, error: read.error };
+  const missing = missingBlobs(read.doc);
+  if (missing.length) {
+    return { ok: false, error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
+  }
+
+  const doc = decoded.pluginEntries.length > 0
+    ? withPluginNamespaceEntries(read.doc, decoded.pluginEntries)
+    : read.doc;
+  const pluginEntries = listPluginNamespaceEntries(doc);
+  const trustKey = computeTrustedCacheKey(doc, options.trustIdentity);
+  let fallbackReason: string | undefined;
+
+  // Tier 1: Embedded container cache
+  if (decoded.trustedCacheCorruptedReason) {
+    fallbackReason = decoded.trustedCacheCorruptedReason;
+  } else if (decoded.trustedCache) {
+    const attempt = adoptTrustedGeometryCache(doc, decoded.trustedCache, {
+      identity: options.trustIdentity,
+      evalOptions: options.evalOptions,
+    });
+    if (attempt.adopted) {
+      return {
+        ok: true,
+        doc,
+        notes: read.notes,
+        pluginEntries,
+        state: {
+          doc,
+          snapshot: attempt.snapshot,
+          outputs: attempt.snapshot.outputs,
+          trustKey,
+          adopted: true,
+          cacheSource: 'embedded',
+          evaluatedFeatures: attempt.evaluatedFeatures,
+          reusedFeatures: attempt.reusedFeatures,
+          stepReparsedCount: 0,
+          ...(attempt.cachedBodies ? { cachedBodies: attempt.cachedBodies } : {}),
+        },
+      };
+    }
+    fallbackReason = `${attempt.reason}: ${attempt.detail}`;
+  }
+
+  // Tier 2: Local content-addressed cache store
+  if (options.cacheStore) {
+    const fromStore = readTrustedCacheFromStore(options.cacheStore, trustKey);
+    if (fromStore) {
+      const attempt = adoptTrustedGeometryCache(doc, fromStore, {
+        identity: options.trustIdentity,
+        evalOptions: options.evalOptions,
+      });
+      if (attempt.adopted) {
+        return {
+          ok: true,
+          doc,
+          notes: read.notes,
+          pluginEntries,
+          state: {
+            doc,
+            snapshot: attempt.snapshot,
+            outputs: attempt.snapshot.outputs,
+            trustKey,
+            adopted: true,
+            cacheSource: 'store',
+            evaluatedFeatures: attempt.evaluatedFeatures,
+            reusedFeatures: attempt.reusedFeatures,
+            stepReparsedCount: 0,
+            ...(attempt.cachedBodies ? { cachedBodies: attempt.cachedBodies } : {}),
+          },
+        };
+      }
+      fallbackReason ??= `${attempt.reason}: ${attempt.detail}`;
+    } else {
+      fallbackReason ??= 'store-cache-miss';
+    }
+  }
+
+  // Tier 3: Cold deterministic full rebuild
+  const coldSnapshot = partSnapshot(doc);
+  const kindById = new Map(coldSnapshot.document.features.map(f => [f.id, f.kind]));
+  let stepReparsedCount = 0;
+  for (const fid of coldSnapshot.recomputation.evaluated) {
+    if (kindById.get(fid) === 'import') stepReparsedCount++;
+  }
+  const meshSnap = decoded.meshCacheBytes ? decodeDisplayMeshSnapshot(decoded.meshCacheBytes, doc) : null;
+  return {
+    ok: true,
+    doc,
+    notes: read.notes,
+    pluginEntries,
+    state: {
+      doc,
+      snapshot: coldSnapshot,
+      outputs: coldSnapshot.outputs,
+      trustKey,
+      adopted: false,
+      cacheSource: 'cold-rebuild',
+      ...(fallbackReason ? { fallbackReason } : {}),
+      evaluatedFeatures: coldSnapshot.recomputation.evaluated,
+      reusedFeatures: coldSnapshot.recomputation.reused,
+      stepReparsedCount,
+      ...(meshSnap ? { cachedBodies: meshSnap.bodies } : {}),
+    },
+  };
 }
 
 // Raw snapshot admission is distinct from a reader's normalized/defaulted result.

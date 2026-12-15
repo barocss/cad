@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { bracketedCode } from '@barocss/cad/api';
-import { readStudioFile, validateSafeSave, validateSafeSaveSync, type SafeSaveReport } from '@barocss/cad-model/engine/container';
+import { readStudioFile, validateSafeSave, validateSafeSaveSync, type EncodeStudioFileOptions, type SafeSaveReport } from '@barocss/cad-model/engine/container';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { sha256Hex } from '@barocss/cad-model/util/digest';
@@ -190,16 +190,16 @@ function buildSafeSaveRefusalError(
 }
 
 /** Validates round-trip integrity synchronously and atomically writes a `StudioDoc` to `.bcad` format. */
-export function saveBcadDocument(filePath: string, doc: StudioDoc): SavedBcadDocument {
-  const checked = validateSafeSaveSync(doc);
+export function saveBcadDocument(filePath: string, doc: StudioDoc, options?: EncodeStudioFileOptions): SavedBcadDocument {
+  const checked = validateSafeSaveSync(doc, options);
   if (!checked.ok) throw buildSafeSaveRefusalError(filePath, checked);
   const written = writeAtomicBytes(filePath, checked.bytes);
   return { ...written, safeSave: checked.report };
 }
 
 /** Validates full async round-trip integrity (including SHA-256 blob hashes) before atomically writing `.bcad`. */
-export async function saveBcadDocumentSafe(filePath: string, doc: StudioDoc): Promise<SavedBcadDocument> {
-  const checked = await validateSafeSave(doc);
+export async function saveBcadDocumentSafe(filePath: string, doc: StudioDoc, options?: EncodeStudioFileOptions): Promise<SavedBcadDocument> {
+  const checked = await validateSafeSave(doc, options);
   if (!checked.ok) throw buildSafeSaveRefusalError(filePath, checked);
   const written = writeAtomicBytes(filePath, checked.bytes);
   return {

@@ -669,7 +669,36 @@ export { revolutionOf, type Revolution } from './nurbs/surfaces/surface-revoluti
 export type { MassProperties } from './brep/solid-mass.js';
 export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
 export type { MassInertiaAxis } from './brep/axis-inertia.js';
-export { evaluateCadPart, evaluateCadPartAsync, loadCadPart, emptyCadPart, massPropertiesOf, surfaceAreaOf, checkOutput, exportStl, flatPatternOf, outputOf, reevaluate, reevaluateAsync, saveCadPart, CadPartError, CadPartLimits, stepSizeProblem, type GearPlacement, type RackPlacement, FACET_EXPLODE_TRIANGLES, FACET_PREVIEW_TRIANGLES } from './part/part-model.js';
+export {
+  evaluateCadPart,
+  evaluateCadPartAsync,
+  loadCadPart,
+  emptyCadPart,
+  massPropertiesOf,
+  surfaceAreaOf,
+  checkOutput,
+  exportStl,
+  flatPatternOf,
+  outputOf,
+  reevaluate,
+  reevaluateAsync,
+  saveCadPart,
+  isExactAdoptableBrep,
+  exportPartTrustedCheckpoints,
+  hydrateCadPartFromCheckpoints,
+  CadPartError,
+  CadPartLimits,
+  stepSizeProblem,
+  type GearPlacement,
+  type RackPlacement,
+  type ExactBrepCheckResult,
+  type PartTrustedCheckpointPart,
+  type PartTrustedCheckpoint,
+  type PartTrustedCheckpointExport,
+  type HydrateCadPartFromCheckpointsResult,
+  FACET_EXPLODE_TRIANGLES,
+  FACET_PREVIEW_TRIANGLES,
+} from './part/part-model.js';
 export { resolveCadPartDim, cadPartDimParameters, isCadPartDimLinear, isCadPartDimExpr, isCadPartDimObject, type CadPartDimLinear, type CadPartDimExpr } from './part/part-dim.js';
 export type { CadPartDocument, CadPartFeature, CadPartSnapshot, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartDim, CadPartPoint2, CadPartPoint3, CadPartAxis, CadPartLoopSegment, CadPartPathSegment, CadPartErrorCode, CadPartBeadSharing, CadPartLoftSection, CadPartSweepStep, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile, CadPartSection, CadPartFrameOverride, CadPartFrameSegment, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim } from './part/part-model.js';
 export type { CadPartThreadMetadata } from './part/part-types.js';
