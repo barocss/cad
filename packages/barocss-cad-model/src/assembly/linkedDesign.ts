@@ -34,6 +34,7 @@ import { faceTableOf, rememberFaceTable, tablesFor } from './faces';
 import {
   assertPartFrameIsolation,
   isValidFrameIsolationValue,
+  LOCAL_DATUM_MATE_PLANES,
   partFrameIsolationOf,
   siblingPartIdsOf,
 } from './frameIsolation';
@@ -77,13 +78,15 @@ function canonicalOverridesKey(overrides?: Readonly<Record<string, number>>): st
   return keys.map(k => `${k}=${overrides[k]}`).join(',');
 }
 
-/** Builds the canonical cache key for a linked occurrence evaluation `(sourceDigest, configurationKey, parameterOverrides)`. */
+/** Builds the canonical cache key for a linked occurrence evaluation `(sourceDigest, configurationKey, parameterOverrides, frameIsolation)`. */
 export function linkedOccurrenceCacheKey(
   sourceDigest: string,
   configurationKey?: string | null,
   parameterOverrides?: Readonly<Record<string, number>>,
+  frameIsolation?: 'shared' | 'local-only',
 ): string {
-  return `${sourceDigest}|cfg:${configurationKey ?? ''}|ov:${canonicalOverridesKey(parameterOverrides)}`;
+  const isoSuffix = frameIsolation && frameIsolation !== 'shared' ? `|iso:${frameIsolation}` : '';
+  return `${sourceDigest}|cfg:${configurationKey ?? ''}|ov:${canonicalOverridesKey(parameterOverrides)}${isoSuffix}`;
 }
 
 function assertLinkablePartDoc(part: StudioDoc, label: string, parentDoc?: StudioDoc): void {
@@ -255,8 +258,11 @@ export class LinkedDesignCache {
     if (existing) return { entry: existing, hit: true };
     this.misses++;
     const evaluation = evaluate(meta.doc);
-    const faceTable = faceTableOf(meta.doc);
-    rememberFaceTable(meta.doc, faceTable);
+    const baseTable = faceTableOf(meta.doc);
+    rememberFaceTable(meta.doc, baseTable);
+    const faceTable: FaceTable = meta.doc.frameIsolation === 'local-only'
+      ? { ...LOCAL_DATUM_MATE_PLANES, ...baseTable }
+      : baseTable;
     const entry: LinkedDesignCacheEntry = {
       key,
       sourceDigest: meta.sourceDigest,
@@ -331,7 +337,12 @@ export function evaluateLinkedOccurrences(
     const configId = binding?.configurationId ?? inst.configuration;
     const configKey = configRowId ?? configId ?? null;
     const overrides = binding?.parameterOverrides ?? inst.parameterOverrides;
-    const key = linkedOccurrenceCacheKey(sourceDigest, configKey, overrides);
+    const effectiveIso = partFrameIsolationOf(inst) ?? inst.doc.frameIsolation;
+    const resolvedIso: 'shared' | 'local-only' = effectiveIso === 'local-only' ? 'local-only' : 'shared';
+    const evalDoc: StudioDoc = effectiveIso !== undefined && inst.doc.frameIsolation !== effectiveIso
+      ? { ...inst.doc, frameIsolation: effectiveIso }
+      : inst.doc;
+    const key = linkedOccurrenceCacheKey(sourceDigest, configKey, overrides, resolvedIso);
 
     const { entry, hit } = cache.getOrEvaluate(
       key,
@@ -339,7 +350,7 @@ export function evaluateLinkedOccurrences(
         sourceDigest,
         configurationRowId: configRowId,
         configurationId: configId,
-        doc: inst.doc,
+        doc: evalDoc,
       },
       evaluate,
     );
@@ -957,6 +968,7 @@ function pruneUnusedLinkedDesigns(
 ): Record<string, LinkedDesignDefinition> {
   const referenced = new Set<string>();
   for (const i of instances) {
+    if (i.pattern || i.mirror) continue;
     if (i.linkedDesign?.sourceId) referenced.add(i.linkedDesign.sourceId);
     if (i.part?.id) referenced.add(i.part.id);
   }
@@ -1149,12 +1161,16 @@ export function relinkOccurrence(
     },
   };
 
-  // Expand patterns & mirrors first so `tablesFor(expandedNewDoc)` resolves every seed, derived copy, nested sub-assembly path & local-only datum
-  const expandedNewDoc: StudioDoc = expandPatterns({
+  // Expand patterns & mirrors first so derived copies reflect the relinked seed, THEN prune orphaned linkedDesigns (#4049)
+  const expandedRaw: StudioDoc = expandPatterns({
     ...doc,
-    linkedDesigns: pruneUnusedLinkedDesigns(nextLinkedDesigns, rawNextInstances),
+    linkedDesigns: nextLinkedDesigns,
     instances: rawNextInstances,
   });
+  const expandedNewDoc: StudioDoc = {
+    ...expandedRaw,
+    linkedDesigns: pruneUnusedLinkedDesigns(nextLinkedDesigns, expandedRaw.instances ?? []),
+  };
 
   // Retarget mates touching seed or any derived pattern/mirror occurrence (or nested sub-assembly paths like p1/child1)
   const mateRetarget = retargetMatesForRelink(
@@ -1234,6 +1250,7 @@ export function relinkOccurrence(
   for (const m of dependentMirrors) {
     const copy = (preSolveDoc.instances ?? []).find(i => i.mirror?.id === m.id);
     if (!copy) {
+      const handedSubAsm = Boolean(m.handed && resolvedDoc.instances?.length);
       diagnostics.push({
         featureKind: 'mirror',
         featureId: m.id,
@@ -1242,7 +1259,9 @@ export function relinkOccurrence(
         code: 'RELINK_MIRROR_BROKEN',
         oldPath: prevInst.id,
         newPath: prevInst.id,
-        message: `Mirror "${m.id}" produced no mirrored occurrence after relinking "${prevInst.id}".`,
+        message: handedSubAsm
+          ? `Mirror "${m.id}" uses handed: true (opposite-hand local reflection), which is incompatible with sub-assembly seed "${newLabel}".`
+          : `Mirror "${m.id}" produced no mirrored occurrence after relinking "${prevInst.id}".`,
       });
     } else {
       retargetedMirrors++;
@@ -1670,6 +1689,24 @@ export function refreshLinkedDesigns(
     }
   }
   for (const meta of refreshedMeta) {
+    for (const m of (expanded.instanceMirrors ?? []).filter(mr => mr.seed === meta.seedId)) {
+      const copy = (expanded.instances ?? []).find(i => i.mirror?.id === m.id);
+      if (!copy) {
+        const handedSubAsm = Boolean(m.handed && meta.resolvedDoc.instances?.length);
+        diagnostics.push({
+          featureKind: 'mirror',
+          featureId: m.id,
+          severity: 'error',
+          status: 'broken',
+          code: 'RELINK_MIRROR_BROKEN',
+          oldPath: meta.seedId,
+          newPath: meta.seedId,
+          message: handedSubAsm
+            ? `Mirror "${m.id}" uses handed: true (opposite-hand local reflection), which is incompatible with sub-assembly seed "${meta.label}".`
+            : `Mirror "${m.id}" produced no mirrored occurrence after refreshing "${meta.seedId}".`,
+        });
+      }
+    }
     for (const frameProblem of checkPartEdit(doc, meta.seedId, meta.resolvedDoc)) {
       diagnostics.push({
         featureKind: 'frame',

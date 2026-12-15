@@ -617,3 +617,120 @@ test('#3870 review hardening: sibling linkedDesigns clobber guard, nested sub-as
     'refreshLinkedDesigns must surface RELINK_CUT_INCOMPATIBLE when refreshed part breaks an assembly cut',
   );
 });
+
+test('#4049 regression: orphan linkedDesigns pruned after pattern/mirror seed relink, handed mirror sub-assembly blocked with RELINK_MIRROR_BROKEN, and frameIsolation separated in cacheKey/FaceTable', () => {
+  // 1. Orphan linkedDesigns pruning when relinking a single seed that owns a pattern and a mirror
+  const pinV1 = makeSimpleBoxDoc(10, 10, 20);
+  const pinV2 = makeSimpleBoxDoc(14, 14, 24);
+  let patMirDoc = insertLinkedDesign(emptyDoc(), {
+    doc: pinV1,
+    sourceId: 'pin_v1',
+    sourcePath: 'pin_v1.bcad',
+    name: 'Pin',
+    position: [20, 0, 0],
+    grounded: true,
+  }).doc;
+  patMirDoc = addInstancePattern(patMirDoc, { seed: 'p1', kind: 'linear', dir: [1, 0, 0], spacing: 25, count: 2 }).doc;
+  patMirDoc = addInstanceMirror(patMirDoc, { seed: 'p1', plane: 'yz', handed: false }).doc;
+  assert.ok(patMirDoc.linkedDesigns?.pin_v1);
+
+  const relinkedPin = relinkOccurrence(patMirDoc, 'p1', {
+    doc: pinV2,
+    sourceId: 'pin_v2',
+    sourcePath: 'pin_v2.bcad',
+  });
+  assert.equal(
+    relinkedPin.doc.linkedDesigns?.pin_v1,
+    undefined,
+    'old pin_v1 linkedDesign must be pruned once seed and its derived pattern/mirror copies move to pin_v2',
+  );
+  assert.ok(relinkedPin.doc.linkedDesigns?.pin_v2);
+  for (const inst of relinkedPin.doc.instances ?? []) {
+    assert.equal(inst.linkedDesign?.sourceId, 'pin_v2', `derived instance ${inst.id} must point to pin_v2`);
+  }
+
+  // 2. handed: true mirror on single part replaced by a sub-assembly via relinkOccurrence & refreshLinkedDesigns
+  const asymSingle: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [2, 0], max: [10, 10] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 10 },
+    ],
+    outputs: { body: { node: 1, side: 'solid' } },
+  };
+  let subV2 = emptyDoc();
+  subV2 = addPart(subV2, { name: 'Left', doc: asymSingle, position: [0, 0, 0], grounded: true }).doc;
+  subV2 = addPart(subV2, { name: 'Right', doc: makeSimpleBoxDoc(4, 4, 4), position: [12, 0, 0], grounded: true }).doc;
+
+  const handedSeedDoc = insertLinkedDesign(emptyDoc(), {
+    doc: asymSingle,
+    sourceId: 'arm_single',
+    name: 'Arm',
+    position: [30, 0, 0],
+    grounded: true,
+  }).doc;
+  const handedMirRes = addInstanceMirror(handedSeedDoc, { seed: 'p1', plane: 'yz', handed: true });
+  assert.ok(handedMirRes.doc.instances!.some(i => i.mirror?.id === handedMirRes.id));
+
+  // 2a. relinkOccurrence -> sub-assembly must emit RELINK_MIRROR_BROKEN & refuse distorted H*R*F copy
+  const relinkHandedSub = relinkOccurrence(handedMirRes.doc, 'p1', {
+    doc: subV2,
+    sourceId: 'arm_sub',
+  });
+  assert.equal(relinkHandedSub.retargetedCounts.mirrors, 0);
+  assert.equal(
+    relinkHandedSub.doc.instances!.some(i => i.mirror?.id === handedMirRes.id),
+    false,
+    'handed: true mirror must not emit a mis-rotated H*R*F occurrence for a sub-assembly seed',
+  );
+  assert.ok(
+    relinkHandedSub.relinkDiagnostics.some(
+      d => d.featureKind === 'mirror' && d.featureId === handedMirRes.id && d.severity === 'error' && d.status === 'broken' && d.code === 'RELINK_MIRROR_BROKEN',
+    ),
+    `expected RELINK_MIRROR_BROKEN diagnostic on relinkOccurrence: ${JSON.stringify(relinkHandedSub.relinkDiagnostics)}`,
+  );
+
+  // 2b. refreshLinkedDesigns -> sub-assembly must also emit RELINK_MIRROR_BROKEN & drop distorted copy
+  const refreshHandedSub = refreshLinkedDesigns(handedMirRes.doc, { arm_single: subV2 });
+  assert.equal(
+    refreshHandedSub.doc.instances!.some(i => i.mirror?.id === handedMirRes.id),
+    false,
+    'refreshLinkedDesigns must not emit a mis-rotated H*R*F occurrence for a sub-assembly seed',
+  );
+  assert.ok(
+    refreshHandedSub.relinkDiagnostics.some(
+      d => d.featureKind === 'mirror' && d.featureId === handedMirRes.id && d.severity === 'error' && d.status === 'broken' && d.code === 'RELINK_MIRROR_BROKEN',
+    ),
+    `expected RELINK_MIRROR_BROKEN diagnostic on refreshLinkedDesigns: ${JSON.stringify(refreshHandedSub.relinkDiagnostics)}`,
+  );
+
+  // 3. Same (sourceId, configurationId) with local-only vs shared must produce distinct cacheKeys and exact FaceTables
+  const sharedPart = makeSimpleBoxDoc(20, 20, 10);
+  let isoMixDoc = insertLinkedDesign(emptyDoc(), {
+    doc: sharedPart,
+    sourceId: 'block_shared_iso',
+    name: 'Block Local',
+    position: [0, 0, 0],
+    grounded: true,
+    frameIsolation: 'local-only',
+  }).doc;
+  const occ2Ins = insertLinkedDesign(isoMixDoc, {
+    sourceId: 'block_shared_iso',
+    name: 'Block Shared',
+    position: [40, 0, 0],
+    grounded: true,
+    frameIsolation: 'shared',
+  });
+  isoMixDoc = occ2Ins.doc;
+
+  const evalMix = evaluateLinkedOccurrences(isoMixDoc);
+  const occ1 = evalMix.occurrences.p1;
+  const occ2 = evalMix.occurrences[occ2Ins.occurrenceId];
+  assert.ok(occ1 && occ2);
+  assert.notEqual(occ1.cacheKey, occ2.cacheKey, 'local-only and shared occurrences must have distinct cacheKeys');
+  assert.equal(occ1.cacheHit, false);
+  assert.equal(occ2.cacheHit, false);
+  assert.ok(Object.keys(occ1.faceTable).some(k => k.startsWith('local:')), 'local-only occurrence must expose local:* datums');
+  assert.ok(Object.keys(occ2.faceTable).some(k => k.startsWith('origin:')), 'shared occurrence must expose origin:* datums');
+  assert.ok(!Object.keys(occ2.faceTable).some(k => k.startsWith('local:')), 'shared occurrence must not expose local:* datums');
+});
