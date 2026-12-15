@@ -1124,7 +1124,10 @@ function emitViewEntities(
     }
   }
 
-  const autoLines = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+  const baseAutoProjection = view.projection.edges.some(e => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e))
+    ? { ...view.projection, edges: view.projection.edges.filter(e => !isPhantomOverlayEdge(e) && !isExplodeTrailEdge(e)) }
+    : view.projection;
+  const autoLines = includeAutoCenterlines ? detectAutoCenterlines(baseAutoProjection) : [];
   for (const cl of [...autoLines, ...explicitCenterlines]) {
     const a: DxfXY = [ox + cl.a[0] * s, oy + cl.a[1] * s];
     const b: DxfXY = [ox + cl.b[0] * s, oy + cl.b[1] * s];

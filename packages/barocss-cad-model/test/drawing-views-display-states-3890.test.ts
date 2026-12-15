@@ -494,3 +494,78 @@ test('#3890 AC4: display states, rename tracking, new/deleted bodies, per-config
   const sheet2 = forSheet(multiSettings, 1);
   assert.deepEqual(sheet2.viewStates?.iso, { explodedViewId: 'exp_service', showExplodeTrails: true });
 });
+
+test('#3890 review hardening: Display State hidden:false un-hides hidden occurrence, prototype keys guarded, and manual-hide-only isolation preserves base hidden items', () => {
+  // 1. Display State hidden:false explicitly shows an occurrence that is hidden:true on the base doc
+  let doc = hingeAssemblyDoc();
+  doc = {
+    ...doc,
+    instances: doc.instances?.map(i => (i.id === 'cover' ? { ...i, hidden: true } : i)),
+  };
+  doc = upsertDisplayState(doc, {
+    id: 'ds_show_cover',
+    name: 'Show Hidden Cover',
+    occurrences: { cover: { hidden: false } },
+  });
+  const unhideInputs = readDrawingInputs(doc, readDrawing({
+    sheet: 'A3',
+    projection: 'third',
+    scope: { kind: 'assembly' },
+    hidden: true,
+    dimensions: [],
+    viewStates: {
+      front: { displayStateId: 'ds_show_cover' },
+    },
+  }));
+  assert.ok(typeof unhideInputs !== 'string', typeof unhideInputs === 'string' ? unhideInputs : '');
+  if (typeof unhideInputs === 'string') return;
+  const frontHeight = unhideInputs.views.front.max[1] - unhideInputs.views.front.min[1];
+  const rightHeight = unhideInputs.views.right.max[1] - unhideInputs.views.right.min[1];
+  assert.ok(frontHeight - rightHeight > 4, `ds_show_cover (hidden:false) must un-hide cover in front view (${frontHeight} vs ${rightHeight})`);
+
+  // 2. Prototype keys (__proto__, constructor, prototype, toString) cannot bypass guards or pollute lookups
+  for (const badKey of ['constructor', 'prototype']) {
+    const badDs = validateSafeSaveSync({
+      ...doc,
+      displayStates: [{ id: badKey, name: 'Bad' }],
+    });
+    assert.equal(badDs.ok, false, `Safe Save must reject forbidden DisplayState id "${badKey}"`);
+    const badEntry = validateSafeSaveSync({
+      ...doc,
+      displayStates: [{ id: 'ds_ok', name: 'OK', occurrences: { [badKey]: { hidden: true } } }],
+    });
+    assert.equal(badEntry.ok, false, `Safe Save must reject forbidden occurrence key "${badKey}"`);
+  }
+  const protoLookupDoc: StudioDoc = {
+    ...doc,
+    displayStates: [{
+      id: 'ds_proto',
+      name: 'Proto Ref',
+      bodies: { toString: { hidden: true } },
+      occurrences: { constructor: { hidden: true } },
+    }],
+  };
+  const protoResolved = resolveEffectiveDisplayState(protoLookupDoc, { displayStateId: 'ds_proto' });
+  assert.ok(protoResolved.diagnostics.some(d => d.code === 'UNKNOWN_BODY_ID' && d.targetId === 'toString'));
+  assert.ok(protoResolved.diagnostics.some(d => d.code === 'UNKNOWN_OCCURRENCE_ID' && d.targetId === 'constructor'));
+
+  // 3. Isolation layer with ONLY manuallyHiddenOccurrenceIds (no isolated*Ids) must NOT resurrect base-hidden items
+  let manualIsoDoc = hingeAssemblyDoc();
+  manualIsoDoc = upsertDisplayState(manualIsoDoc, {
+    id: 'ds_base_hidden',
+    name: 'Cover Hidden Base',
+    occurrences: { cover: { hidden: true } },
+  });
+  let stack = createIsolationStack('ds_base_hidden');
+  stack = pushIsolationLayer(stack, { id: 'manual_only_layer' });
+  stack = hideInIsolationLayer(stack, { occurrenceIds: ['leaf'] });
+  const manualIsoResolved = resolveEffectiveDisplayState(manualIsoDoc, { isolationStack: stack });
+  assert.equal(manualIsoResolved.occurrences.cover.hidden, true, 'base-hidden cover must stay hidden in manual-hide-only isolation layer');
+  assert.equal(manualIsoResolved.occurrences.leaf.hidden, true, 'manually hidden leaf must be hidden in layer');
+  assert.equal(manualIsoResolved.bodies.b1.hidden, false, 'base visible body remains visible');
+
+  // Popping restores leaf while keeping cover hidden
+  const afterPop = resolveEffectiveDisplayState(manualIsoDoc, { isolationStack: popIsolationLayer(stack) });
+  assert.equal(afterPop.occurrences.cover.hidden, true);
+  assert.equal(afterPop.occurrences.leaf.hidden, false);
+});

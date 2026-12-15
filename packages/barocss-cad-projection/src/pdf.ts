@@ -1525,8 +1525,11 @@ function buildDrawingPdfContent(
       }
     }
 
-    // 2f. Centerlines (auto circular crosshairs + explicit)
-    const autoLines = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+    // 2f. Centerlines (auto circular crosshairs on baseline geometry only + explicit)
+    const baseAutoProjection = view.projection.edges.some(e => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e))
+      ? { ...view.projection, edges: view.projection.edges.filter(e => !isPhantomOverlayEdge(e) && !isExplodeTrailEdge(e)) }
+      : view.projection;
+    const autoLines = includeAutoCenterlines ? detectAutoCenterlines(baseAutoProjection) : [];
     const explicitLines = resolved.centerlines.filter(
       cl => (cl.viewId ? viewById.get(cl.viewId) : defaultView) === view,
     );

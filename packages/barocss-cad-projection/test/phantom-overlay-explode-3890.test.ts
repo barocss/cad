@@ -184,3 +184,55 @@ test('#3890: explode trails project in phantom and center styles across SVG, PDF
   assert.equal(centerDxf.phantomEntityCount, undefined, 'center-style trails should route to CENTER layer');
   assert.ok(centerDxf.layerCounts.CENTER > 0);
 });
+
+test('#3890 review hardening: phantom overlay circular holes do NOT emit bogus CENTER crosshairs in SVG, PDF, or DXF', () => {
+  // Plain rectangular base (zero circles -> 0 auto centerlines)
+  const basePlate = createBoxBrep({ width: 40, height: 20, depth: 10 });
+  // Moved overlay part containing a circular hole (would emit CENTER crosshairs if unfiltered!)
+  const holedOverlay = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] },
+      { id: 'ext', kind: 'extrude', sketch: 'sk', height: 10 },
+      { id: 'h1', kind: 'hole', target: 'ext', center: [20, 10], radius: 5 },
+    ],
+  }).outputs[0].brep;
+  const movedOverlay = transformBrep(holedOverlay, {
+    matrix: rotateZ90Matrix(),
+    offset: [40, 20, 0],
+  });
+
+  // Positive control: when the holed part itself is the primary solid, autoCenterlines emits CENTER crosshairs
+  const primaryHoledProj = projectAssemblyViewWithOverlays([holedOverlay], 'top');
+  const primaryDoc: ProjectionDocument = { views: [{ id: 'top', projection: primaryHoledProj }], diagnostics: [] };
+  const primaryDxf = exportDrawingDxf(primaryDoc, { sheet: 'A4', version: 'AC1015', titleBlock: false, autoCenterlines: true });
+  assert.ok(primaryDxf.layerCounts.CENTER > 0, 'positive control: primary holed solid should emit CENTER crosshairs');
+
+  // Overlay check: when the holed part is an ISO 128 PHANTOM overlay on a plain rectangular base,
+  // autoCenterlines must NOT emit bogus CENTER crosshairs for the overlay's circular hole!
+  const proj = projectAssemblyViewWithOverlays([basePlate], 'top', {
+    overlays: [{ assemblyPositionId: 'pos_90', breps: [movedOverlay], lineStyle: 'phantom' }],
+  });
+  const doc: ProjectionDocument = { views: [{ id: 'top', projection: proj }], diagnostics: [] };
+
+  const dxfNoTitle = exportDrawingDxf(doc, { sheet: 'A4', version: 'AC1015', titleBlock: false, autoCenterlines: true });
+  assert.ok((dxfNoTitle.phantomEntityCount ?? 0) > 0, 'overlay geometry should emit on PHANTOM layer');
+  assert.equal(dxfNoTitle.layerCounts.CENTER, 0, 'phantom overlay circles must NOT emit CENTER crosshairs in DXF');
+
+  const dxfWithTitleAuto = exportDrawingDxf(doc, { sheet: 'A4', version: 'AC1015', autoCenterlines: true });
+  const dxfWithTitleNoAuto = exportDrawingDxf(doc, { sheet: 'A4', version: 'AC1015', autoCenterlines: false });
+  assert.equal(
+    dxfWithTitleAuto.layerCounts.CENTER,
+    dxfWithTitleNoAuto.layerCounts.CENTER,
+    'autoCenterlines on phantom overlay must add 0 CENTER entities beyond the title-block projection symbol',
+  );
+
+  const pdf = renderPdf(doc, { sheet: 'A4', autoCenterlines: true });
+  assert.equal(pdf.stats.centerlinePaths, 0, 'phantom overlay circles must NOT emit centerlinePaths in PDF');
+
+  const svg = renderDrawingSheetSvg(doc, { sheet: 'A4', autoCenterlines: true });
+  assert.equal(svg.includes('data-role="centerlines"'), false, 'phantom overlay circles must NOT emit centerlines group in SVG');
+});

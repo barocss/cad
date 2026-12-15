@@ -16,6 +16,7 @@ import { problem, type Problem } from './refusal';
 import { isFiniteNum as finite, isObj as record, isVec3 } from '../util/guards';
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_ITEMS = 128;
 const MAX_ID_LENGTH = 80;
 const MAX_NAME_LENGTH = 120;
@@ -74,7 +75,11 @@ const POSITION_OCC_FIELDS = new Set(['position', 'rotation', 'joints']);
 const EXPLODED_VIEW_FIELDS = new Set(['id', 'name', 'description', 'explodeFactor', 'occurrenceOffsets', 'center', 'showTrails']);
 
 function validId(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH && value === value.trim() && !/[\r\n\t]/.test(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_ID_LENGTH && value === value.trim() && !/[\r\n\t]/.test(value) && !FORBIDDEN_KEYS.has(value);
+}
+
+function validRecordKey(key: string): boolean {
+  return key.trim().length > 0 && !FORBIDDEN_KEYS.has(key);
 }
 
 function validName(value: unknown): value is string {
@@ -122,7 +127,7 @@ export function checkDisplayStates(value: unknown, where = 'displayStates'): Pro
       if (map === undefined) continue;
       if (!record(map)) return [problem('VALUE', `${at}.${bucket}: expected a record of entries`)];
       for (const [k, entry] of Object.entries(map)) {
-        if (!k.trim()) return [problem('VALUE', `${at}.${bucket}: entry key must be non-empty`)];
+        if (!validRecordKey(k)) return [problem('VALUE', `${at}.${bucket}: invalid or forbidden entry key ${JSON.stringify(k)}`)];
         const problems = checkDisplayEntry(entry, `${at}.${bucket}[${JSON.stringify(k)}]`);
         if (problems.length) return problems;
       }
@@ -154,14 +159,14 @@ export function checkAssemblyPositions(value: unknown, where = 'assemblyPosition
     if (item.mateValues !== undefined) {
       if (!record(item.mateValues)) return [problem('VALUE', `${at}.mateValues: expected a record of finite numbers`)];
       for (const [mk, mv] of Object.entries(item.mateValues)) {
-        if (!mk.trim() || !finite(mv)) return [problem('VALUE', `${at}.mateValues[${JSON.stringify(mk)}]: must be a finite number`)];
+        if (!validRecordKey(mk) || !finite(mv)) return [problem('VALUE', `${at}.mateValues[${JSON.stringify(mk)}]: must use a valid key and finite number`)];
       }
     }
     if (item.occurrences !== undefined) {
       if (!record(item.occurrences)) return [problem('VALUE', `${at}.occurrences: expected a record of occurrence overrides`)];
       for (const [oid, ov] of Object.entries(item.occurrences)) {
         const occAt = `${at}.occurrences[${JSON.stringify(oid)}]`;
-        if (!oid.trim() || !record(ov)) return [problem('VALUE', `${occAt}: expected an occurrence override object`)];
+        if (!validRecordKey(oid) || !record(ov)) return [problem('VALUE', `${occAt}: expected a valid key and occurrence override object`)];
         const ovExtra = Object.keys(ov).find(k => !POSITION_OCC_FIELDS.has(k));
         if (ovExtra !== undefined) return [problem('VALUE', `${occAt}: unknown field ${ovExtra}`)];
         if (ov.position !== undefined && !isVec3(ov.position)) return [problem('VALUE', `${occAt}.position: must be [x, y, z] of finite numbers`)];
@@ -169,7 +174,7 @@ export function checkAssemblyPositions(value: unknown, where = 'assemblyPosition
         if (ov.joints !== undefined) {
           if (!record(ov.joints)) return [problem('VALUE', `${occAt}.joints: expected a record of finite numbers`)];
           for (const [jk, jv] of Object.entries(ov.joints)) {
-            if (!jk.trim() || !finite(jv)) return [problem('VALUE', `${occAt}.joints[${JSON.stringify(jk)}]: must be a finite number`)];
+            if (!validRecordKey(jk) || !finite(jv)) return [problem('VALUE', `${occAt}.joints[${JSON.stringify(jk)}]: must use a valid key and finite number`)];
           }
         }
       }
@@ -210,7 +215,7 @@ export function checkExplodedViews(value: unknown, where = 'explodedViews'): Pro
     if (item.occurrenceOffsets !== undefined) {
       if (!record(item.occurrenceOffsets)) return [problem('VALUE', `${at}.occurrenceOffsets: expected a record of [dx, dy, dz] vectors`)];
       for (const [oid, vec] of Object.entries(item.occurrenceOffsets)) {
-        if (!oid.trim() || !isVec3(vec)) return [problem('VALUE', `${at}.occurrenceOffsets[${JSON.stringify(oid)}]: must be [dx, dy, dz] of finite numbers`)];
+        if (!validRecordKey(oid) || !isVec3(vec)) return [problem('VALUE', `${at}.occurrenceOffsets[${JSON.stringify(oid)}]: must use a valid key and [dx, dy, dz] of finite numbers`)];
       }
     }
   }
@@ -691,8 +696,7 @@ export function resolveEffectiveDisplayState(
       activeDisplayStateId = ds.id;
       if (ds.bodies && record(ds.bodies)) {
         for (const [bodyId, entry] of Object.entries(ds.bodies)) {
-          const target = bodies[bodyId];
-          if (!target) {
+          if (!Object.hasOwn(bodies, bodyId)) {
             diagnostics.push({
               severity: 'warning',
               code: 'UNKNOWN_BODY_ID',
@@ -701,13 +705,12 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          applyEntrySafe(target, entry, bodyId, diagnostics);
+          applyEntrySafe(bodies[bodyId], entry, bodyId, diagnostics);
         }
       }
       if (ds.occurrences && record(ds.occurrences)) {
         for (const [occId, entry] of Object.entries(ds.occurrences)) {
-          const target = occurrences[occId];
-          if (!target) {
+          if (!Object.hasOwn(occurrences, occId)) {
             diagnostics.push({
               severity: 'warning',
               code: 'UNKNOWN_OCCURRENCE_ID',
@@ -716,7 +719,7 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          applyEntrySafe(target, entry, occId, diagnostics);
+          applyEntrySafe(occurrences[occId], entry, occId, diagnostics);
         }
       }
     }
@@ -725,17 +728,18 @@ export function resolveEffectiveDisplayState(
   // Apply temporary isolation layers (bottom-to-top) without mutating underlying DisplayState
   const layers = options.isolationStack?.layers ?? [];
   if (layers.length > 0) {
-    // Track effective visibility across nested isolation layers:
-    // Layer 0 isolates from the full set; subsequent nested layers intersect with previous visible set.
-    let activeVisibleBodies = new Set<string>(Object.keys(bodies));
-    let activeVisibleOccs = new Set<string>(Object.keys(occurrences));
+    // Preserve base Display State visibility when a layer has no explicit isolation scope (manual-hide-only layer).
+    // The first layer with an explicit isolation scope isolates its listed targets; nested scoped layers intersect.
+    let activeVisibleBodies = new Set<string>(Object.keys(bodies).filter(bid => !bodies[bid].hidden));
+    let activeVisibleOccs = new Set<string>(Object.keys(occurrences).filter(oid => !occurrences[oid].hidden));
+    let hasScopedLayer = false;
 
     for (const layer of layers) {
       const hasExplicitScope = layer.isolatedBodyIds !== undefined || layer.isolatedOccurrenceIds !== undefined;
       if (hasExplicitScope) {
         const nextBodies = new Set<string>();
         for (const bid of layer.isolatedBodyIds ?? []) {
-          if (!bodies[bid]) {
+          if (!Object.hasOwn(bodies, bid)) {
             diagnostics.push({
               severity: 'warning',
               code: 'UNKNOWN_BODY_ID',
@@ -744,11 +748,11 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          if (activeVisibleBodies.has(bid)) nextBodies.add(bid);
+          if (!hasScopedLayer || activeVisibleBodies.has(bid)) nextBodies.add(bid);
         }
         const nextOccs = new Set<string>();
         for (const oid of layer.isolatedOccurrenceIds ?? []) {
-          if (!occurrences[oid]) {
+          if (!Object.hasOwn(occurrences, oid)) {
             diagnostics.push({
               severity: 'warning',
               code: 'UNKNOWN_OCCURRENCE_ID',
@@ -757,13 +761,14 @@ export function resolveEffectiveDisplayState(
             });
             continue;
           }
-          if (activeVisibleOccs.has(oid)) nextOccs.add(oid);
+          if (!hasScopedLayer || activeVisibleOccs.has(oid)) nextOccs.add(oid);
         }
         activeVisibleBodies = nextBodies;
         activeVisibleOccs = nextOccs;
+        hasScopedLayer = true;
       }
       for (const hid of layer.manuallyHiddenBodyIds ?? []) {
-        if (!bodies[hid]) {
+        if (!Object.hasOwn(bodies, hid)) {
           diagnostics.push({
             severity: 'warning',
             code: 'UNKNOWN_BODY_ID',
@@ -775,7 +780,7 @@ export function resolveEffectiveDisplayState(
         activeVisibleBodies.delete(hid);
       }
       for (const hid of layer.manuallyHiddenOccurrenceIds ?? []) {
-        if (!occurrences[hid]) {
+        if (!Object.hasOwn(occurrences, hid)) {
           diagnostics.push({
             severity: 'warning',
             code: 'UNKNOWN_OCCURRENCE_ID',

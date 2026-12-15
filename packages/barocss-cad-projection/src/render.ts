@@ -927,7 +927,10 @@ export function renderDrawingSheetSvg(
       .map(h => renderHatchGroup(view, h, view.id))
       .join('');
 
-    const autoCl = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+    const baseAutoProjection = view.projection.edges.some(e => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e))
+      ? { ...view.projection, edges: view.projection.edges.filter(e => !isPhantomOverlayEdge(e) && !isExplodeTrailEdge(e)) }
+      : view.projection;
+    const autoCl = includeAutoCenterlines ? detectAutoCenterlines(baseAutoProjection) : [];
     const expCl = resolved.centerlines.filter(cl => (cl.viewId ? viewById.get(cl.viewId) : defaultView) === view);
     const clSvg = [...autoCl, ...expCl].map(cl =>
       `<line x1="${sx(view.originX + cl.a[0] * view.scale).toFixed(2)}" y1="${sy(view.originY + cl.a[1] * view.scale).toFixed(2)}" x2="${sx(view.originX + cl.b[0] * view.scale).toFixed(2)}" y2="${sy(view.originY + cl.b[1] * view.scale).toFixed(2)}" stroke="#166534" stroke-width="0.75" stroke-dasharray="10 3 2 3"/>`,

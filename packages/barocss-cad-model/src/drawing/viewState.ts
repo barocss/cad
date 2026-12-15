@@ -55,7 +55,9 @@ function applyOccurrencePoseOverride(
   let changed = false;
   const next = instances.map(inst => {
     const path = prefix ? `${prefix}/${inst.id}` : inst.id;
-    const ov = overrides[path] ?? (prefix === '' ? overrides[inst.id] : undefined);
+    const ov = Object.hasOwn(overrides, path)
+      ? overrides[path]
+      : (prefix === '' && Object.hasOwn(overrides, inst.id) ? overrides[inst.id] : undefined);
     const childInstances = inst.doc.instances
       ? applyOccurrencePoseOverride(inst.doc.instances, overrides, path)
       : undefined;
@@ -160,21 +162,25 @@ export function detectMovedOccurrenceIds(baseDoc: StudioDoc, overlayDoc: StudioD
 
 function applyOccurrenceVisibilityOverrides(
   instances: readonly PartInstance[] | undefined,
-  hiddenOccIds: ReadonlySet<string>,
+  occHiddenMap: ReadonlyMap<string, boolean>,
   prefix = '',
 ): PartInstance[] | undefined {
   if (!instances) return undefined;
   return instances.map(inst => {
     const path = prefix ? `${prefix}/${inst.id}` : inst.id;
-    const hideSelf = hiddenOccIds.has(path) || (prefix === '' && hiddenOccIds.has(inst.id));
+    const desiredHidden = occHiddenMap.has(path)
+      ? occHiddenMap.get(path)
+      : (prefix === '' && occHiddenMap.has(inst.id) ? occHiddenMap.get(inst.id) : undefined);
     const childInstances = inst.doc.instances
-      ? applyOccurrenceVisibilityOverrides(inst.doc.instances, hiddenOccIds, path)
+      ? applyOccurrenceVisibilityOverrides(inst.doc.instances, occHiddenMap, path)
       : undefined;
-    return {
+    const copy: PartInstance = {
       ...inst,
-      ...(hideSelf ? { hidden: true } : {}),
       ...(childInstances !== undefined ? { doc: { ...inst.doc, instances: childInstances } } : {}),
     };
+    if (desiredHidden === true) copy.hidden = true;
+    else if (desiredHidden === false) delete copy.hidden;
+    return copy;
   });
 }
 
@@ -186,12 +192,14 @@ function applyExplodedViewToBreps(
 ): { readonly breps: readonly Brep[]; readonly trails: readonly ExplodeTrailSegment[] } {
   if (!breps.length) return { breps, trails: [] };
   let explicitOffsets: [number, number, number][] | undefined;
-  if (spec.occurrenceOffsets && Object.keys(spec.occurrenceOffsets).length > 0) {
+  const occOffsets = spec.occurrenceOffsets;
+  if (occOffsets && Object.keys(occOffsets).length > 0) {
     explicitOffsets = breps.map((_, idx) => {
       const rawPrefix = prefixes[idx] ?? '';
       const occId = rawPrefix.endsWith('/') ? rawPrefix.slice(0, -1) : rawPrefix;
-      const ov = (occId && spec.occurrenceOffsets![occId]) || spec.occurrenceOffsets![rawPrefix];
-      return ov ? [ov[0], ov[1], ov[2]] : [0, 0, 0];
+      const ov = (occId && Object.hasOwn(occOffsets, occId) ? occOffsets[occId] : undefined)
+        ?? (Object.hasOwn(occOffsets, rawPrefix) ? occOffsets[rawPrefix] : undefined);
+      return ov && isVec3(ov) ? [ov[0], ov[1], ov[2]] : [0, 0, 0];
     });
   }
   const exploded = explodeBrepsWithTrails(breps, {
@@ -253,7 +261,7 @@ export function evaluateDrawingViewWithState(
 
   // 2. Independent display state visibility filtering (strictly for this view; BOM stays canonical)
   const excludeBodyKeys = new Set<string>();
-  const hiddenOccIds = new Set<string>();
+  const occHiddenMap = new Map<string, boolean>();
   if (viewState.displayStateId) {
     const resolvedDisplay = resolveEffectiveDisplayState(configuredDoc, { displayStateId: viewState.displayStateId });
     for (const d of resolvedDisplay.diagnostics) {
@@ -263,12 +271,12 @@ export function evaluateDrawingViewWithState(
       if (state.hidden) excludeBodyKeys.add(bodyId);
     }
     for (const [occId, state] of Object.entries(resolvedDisplay.occurrences)) {
-      if (state.hidden) hiddenOccIds.add(occId);
+      occHiddenMap.set(occId, state.hidden);
     }
   }
 
-  const displayFilteredDoc: StudioDoc = hiddenOccIds.size
-    ? { ...configuredDoc, instances: applyOccurrenceVisibilityOverrides(configuredDoc.instances, hiddenOccIds) }
+  const displayFilteredDoc: StudioDoc = occHiddenMap.size
+    ? { ...configuredDoc, instances: applyOccurrenceVisibilityOverrides(configuredDoc.instances, occHiddenMap) }
     : configuredDoc;
 
   // 3. Independent baseline assembly position
@@ -349,12 +357,16 @@ export function evaluateDrawingViewWithState(
     const overlayDoc = applyAssemblyPositionToDoc(displayFilteredDoc, overlayPos);
     const movedIds = detectMovedOccurrenceIds(basePositionedDoc, overlayDoc);
     if (!movedIds.size) {
+      const mateValuesOnly = overlayPos.mateValues && Object.keys(overlayPos.mateValues).length > 0
+        && (!overlayPos.occurrences || Object.keys(overlayPos.occurrences).length === 0);
       diagnostics.push({
         severity: 'warning',
         view: viewId,
         code: 'EMPTY_OVERLAY_MOTION',
         targetId: overlay.assemblyPositionId,
-        message: `Overlay position "${overlay.assemblyPositionId}" on view "${viewId}" did not move any occurrence relative to the baseline position.`,
+        message: mateValuesOnly
+          ? `Overlay position "${overlay.assemblyPositionId}" on view "${viewId}" specifies only mateValues without resolved occurrence poses; provide occurrences placement overrides for 2D projection.`
+          : `Overlay position "${overlay.assemblyPositionId}" on view "${viewId}" did not move any occurrence relative to the baseline position.`,
       });
       continue;
     }

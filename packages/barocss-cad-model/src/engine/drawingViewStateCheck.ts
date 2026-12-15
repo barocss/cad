@@ -5,6 +5,7 @@ import { isObj as record } from '../util/guards';
 
 const SHEET_VIEW_IDS: readonly SheetViewId[] = ['front', 'top', 'right', 'iso', 'dimetric', 'trimetric'];
 const MAX_ID_LEN = 120;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const VIEW_STATE_KEYS = new Set([
   'configRowId',
   'assemblyPositionId',
@@ -17,7 +18,7 @@ const VIEW_STATE_KEYS = new Set([
 function cleanId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > MAX_ID_LEN || /[\r\n\t]/.test(trimmed)) return undefined;
+  if (!trimmed || trimmed.length > MAX_ID_LEN || /[\r\n\t]/.test(trimmed) || FORBIDDEN_KEYS.has(trimmed)) return undefined;
   return trimmed;
 }
 
