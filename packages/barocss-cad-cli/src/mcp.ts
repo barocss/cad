@@ -2424,16 +2424,45 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ? args.formats.filter((x): x is string => typeof x === 'string')
           : undefined;
         const formats = parseVariantExportFormats(rawFormats);
-        const rowIds = Array.isArray(args.rowIds)
-          ? args.rowIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-          : undefined;
-        const verifyMode = args.verifyMode === 'warn' || args.verifyMode === 'refuse'
-          ? args.verifyMode
-          : undefined;
+        let rowIds: string[] | undefined;
+        if (args.rowIds !== undefined) {
+          if (!Array.isArray(args.rowIds)) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: 'export_variants `rowIds` must be an array of non-empty configuration selectors.',
+            });
+          }
+          rowIds = args.rowIds
+            .filter((x): x is string => typeof x === 'string')
+            .map(s => s.trim())
+            .filter(Boolean);
+          if (rowIds.length === 0) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: 'export_variants `rowIds` must contain at least one non-empty configuration selector.',
+            });
+          }
+        }
+        let verifyMode: 'refuse' | 'warn' | undefined;
+        if (args.verifyMode !== undefined) {
+          if (args.verifyMode !== 'warn' && args.verifyMode !== 'refuse') {
+            return toolRefusal({
+              code: 'VALUE',
+              message: `export_variants \`verifyMode\` must be "refuse" or "warn" (got ${JSON.stringify(args.verifyMode)}).`,
+            });
+          }
+          verifyMode = args.verifyMode;
+        }
+        if (args.quality !== undefined && (typeof args.quality !== 'number' || !Number.isInteger(args.quality) || args.quality < 1 || args.quality > 64)) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: `export_variants \`quality\` must be an integer in [1, 64] (got ${JSON.stringify(args.quality)}).`,
+          });
+        }
         const manifest = await exportVariants(target.doc, {
           outDir: safeOutDir,
           formats,
-          ...(rowIds && rowIds.length > 0 ? { rowIds } : {}),
+          ...(rowIds ? { rowIds } : {}),
           ...(typeof args.filter === 'string' && args.filter.trim() ? { filter: args.filter.trim() } : {}),
           ...(typeof args.template === 'string' && args.template.trim() ? { template: args.template.trim() } : {}),
           ...(typeof args.design === 'string' && args.design.trim() ? { design: args.design.trim() } : {}),

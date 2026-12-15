@@ -707,3 +707,54 @@ test('#4018: Child numeric override clears inherited formula, familyTableSource 
   assert.deepEqual(afterGrand.parameters, resGrand.parameters);
   assert.deepEqual(afterGrand.parameterExpressions, resGrand.parameterExpressions);
 });
+
+test('#4024: evaluateVariantRow computes exact per-body multi-material massG & volume-weighted densityGPerCm3', () => {
+  const base = emptyDoc();
+  // Two 10×10×10 mm cubes (1000 mm³ = 1 cm³ each): bodyA = al6061 (2.7 g/cm³), bodyB = steel (7.85 g/cm³)
+  const multiMatDoc: StudioDoc = {
+    ...base,
+    parameters: { hA: 10, hB: 10 },
+    nodes: [
+      { id: 'sA', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'eA', kind: 'extrude', sketch: 0, height: { parameter: 'hA' } },
+      { id: 'sB', kind: 'sketch', profile: 'rectangle', min: [30, 0], max: [40, 10] },
+      { id: 'eB', kind: 'extrude', sketch: 2, height: { parameter: 'hB' } },
+    ],
+    outputs: {
+      bodyA: { node: 1, side: 'solid' },
+      bodyB: { node: 3, side: 'solid' },
+    },
+    bodies: {
+      bodyA: { material: 'al6061' },
+      bodyB: { material: 'steel' },
+    },
+    designTable: {
+      version: 1,
+      nextRowId: 3,
+      defaultConfigurationId: 'AlSteel',
+      rows: [
+        { rowId: 'cfg_1', id: 'AlSteel', name: 'Al+Steel', parameters: { hA: 10, hB: 10 } },
+        {
+          rowId: 'cfg_2',
+          id: 'AlBrass',
+          name: 'Al+Brass',
+          parameters: { hA: 10, hB: 10 },
+          bodyLooks: { bodyB: { material: 'brass' } },
+        },
+      ],
+    },
+  };
+
+  const ev1 = evaluateVariantRow(multiMatDoc, multiMatDoc.designTable!.rows[0]);
+  assert.equal(ev1.metrics.ok, true);
+  assert.equal(ev1.metrics.bodyCount, 2);
+  assert.ok(Math.abs((ev1.metrics.volumeMM3 ?? 0) - 2000) <= 1e-4, `expected 2000 mm³, got ${ev1.metrics.volumeMM3}`);
+  assert.ok(Math.abs((ev1.metrics.massG ?? 0) - 10.55) <= 1e-4, `expected 10.55 g (2.7 + 7.85), got ${ev1.metrics.massG}`);
+  assert.ok(Math.abs(ev1.metrics.densityGPerCm3 - 5.275) <= 1e-4, `expected volume-weighted 5.275 g/cm³, got ${ev1.metrics.densityGPerCm3}`);
+
+  // Row bodyLooks override swaps bodyB to brass (8.5 g/cm³) -> mass = 2.7 + 8.5 = 11.2 g, mean density = 5.6 g/cm³
+  const ev2 = evaluateVariantRow(multiMatDoc, multiMatDoc.designTable!.rows[1]);
+  assert.equal(ev2.metrics.ok, true);
+  assert.ok(Math.abs((ev2.metrics.massG ?? 0) - 11.2) <= 1e-4, `expected 11.2 g (2.7 + 8.5), got ${ev2.metrics.massG}`);
+  assert.ok(Math.abs(ev2.metrics.densityGPerCm3 - 5.6) <= 1e-4, `expected volume-weighted 5.6 g/cm³, got ${ev2.metrics.densityGPerCm3}`);
+});

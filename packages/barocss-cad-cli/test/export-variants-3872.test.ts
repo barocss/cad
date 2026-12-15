@@ -275,6 +275,73 @@ test('#3872 AC4: partial failure isolation, CLI export-variants subcommand, and 
     for (const v of colManifest.variants) {
       assert.ok(existsSync(v.artifacts[0].path));
     }
+
+    // 5. #4024: MCP & CLI refuse invalid verifyMode and empty/whitespace rowIds/--rows instead of silently exporting all rows
+    const badVerifyResp = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'export_variants',
+        arguments: {
+          outDir: 'mcp-bad-verify',
+          formats: ['step'],
+          verifyMode: 'ignore',
+        },
+      },
+    });
+    const badVerifyRes = (badVerifyResp as { result?: { isError?: boolean; structuredContent?: { refusal?: { code?: string } } } }).result;
+    assert.equal(badVerifyRes?.isError, true, 'MCP export_variants must refuse invalid verifyMode');
+    assert.equal(badVerifyRes?.structuredContent?.refusal?.code, 'VALUE');
+
+    for (const badRows of [[], ['', '  ']]) {
+      const badRowsResp = await dispatcher.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'export_variants',
+          arguments: {
+            outDir: 'mcp-empty-rows',
+            formats: ['step'],
+            rowIds: badRows,
+          },
+        },
+      });
+      const badRowsRes = (badRowsResp as { result?: { isError?: boolean; structuredContent?: { refusal?: { code?: string } } } }).result;
+      assert.equal(badRowsRes?.isError, true, `MCP export_variants must refuse empty rowIds=${JSON.stringify(badRows)}`);
+      assert.equal(badRowsRes?.structuredContent?.refusal?.code, 'VALUE');
+    }
+
+    const cliEmptyRowsOut = join(dir, 'cli-empty-rows');
+    let cliEmptyRowsStdout = '';
+    const prevWrite2 = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      cliEmptyRowsStdout += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      return true;
+    }) as typeof process.stdout.write;
+    let cliEmptyRowsCode = 0;
+    try {
+      cliEmptyRowsCode = await runCli(
+        ['export-variants', bcadPath, '--out-dir', cliEmptyRowsOut, '--format', 'step', '--rows', ' , '],
+      );
+    } finally {
+      process.stdout.write = prevWrite2;
+    }
+    assert.equal(cliEmptyRowsCode, 1, 'CLI export-variants --rows " , " must exit 1');
+    const cliEmptyRowsJson = JSON.parse(cliEmptyRowsStdout) as { ok?: boolean; refusal?: { code?: string } };
+    assert.equal(cliEmptyRowsJson.ok, false);
+    assert.equal(cliEmptyRowsJson.refusal?.code, 'VALUE');
+    assert.equal(existsSync(join(cliEmptyRowsOut, 'manifest.json')), false, 'CLI must not write manifest when --rows is empty');
+
+    await assert.rejects(
+      () => exportVariants(collisionDoc, { outDir: join(dir, 'direct-empty-rows'), formats: ['step'], rowIds: ['', ' '] }),
+      /at least one non-empty/,
+    );
+    await assert.rejects(
+      () => exportVariants(collisionDoc, { outDir: join(dir, 'direct-bad-verify'), formats: ['step'], verifyMode: 'ignore' as 'refuse' }),
+      /verifyMode/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,7 +1,9 @@
 // Batch Configuration Variant Planning, Evaluation & Manifest/CSV Formatting (#3872).
 // Pure TypeScript with zero `node:*` or DOM globals so CLI, MCP, and browser Studio share one source of truth.
 import type { ConfigurationRow, StudioDoc } from '../doc/types';
-import { nodeIndexOf, withConfigurationRowIds } from '../doc/ids';
+import { bodyKey } from '../doc/graph';
+import { featureId, nodeIndexOf, withConfigurationRowIds } from '../doc/ids';
+import { lookKeyChain } from '../doc/lookKey';
 import { materialData } from '../doc/materials';
 import { boundsOf } from '../engine/bounds';
 import {
@@ -220,26 +222,69 @@ function roundNum(value: number, decimals = 6): number {
   return Object.is(r, -0) ? 0 : r;
 }
 
-function resolveDocDensityGPerCm3(doc: StudioDoc, bodies: readonly BodyResult[]): number {
+function densityFromMaterialName(matName: string | undefined): number | null {
+  if (!matName) return null;
+  const data = materialData(matName);
+  // `MaterialData.density` is already in g/cm³ (e.g. al6061 = 2.7, steel = 7.85).
+  return data && Number.isFinite(data.density) && data.density > 0 ? data.density : null;
+}
+
+function densityForBodyGPerCm3(doc: StudioDoc, body: BodyResult): number {
+  const direct = densityFromMaterialName(doc.bodies?.[body.key]?.material);
+  if (direct !== null) return direct;
+
   if (doc.bodies) {
-    for (const b of bodies) {
-      const matName = doc.bodies[b.key]?.material;
-      if (matName) {
-        const data = materialData(matName);
-        if (data && Number.isFinite(data.density) && data.density > 0) {
-          return data.density / 1000;
-        }
+    for (const k of lookKeyChain(doc.nodes, body)) {
+      const d = densityFromMaterialName(doc.bodies[k]?.material);
+      if (d !== null) return d;
+    }
+    // Also match named `doc.outputs` aliases (e.g. `outputs: { bodyA: { node: 1, side: 'solid' } }` + `bodies.bodyA`)
+    for (const [outKey, ref] of Object.entries(doc.outputs ?? {})) {
+      const fid = featureId(doc.nodes, ref.node);
+      const refFeatureKey = ref.side === 'solid' ? fid : `${fid}_${ref.side}`;
+      const refBodyKey = bodyKey(ref, doc.nodes);
+      if (refFeatureKey === body.key || refBodyKey === body.key) {
+        const d = densityFromMaterialName(doc.bodies[outKey]?.material);
+        if (d !== null) return d;
       }
     }
+  }
+
+  if (body.key.includes('/') && doc.instances?.length) {
+    const slash = body.key.indexOf('/');
+    const instId = body.key.slice(0, slash);
+    const subKey = body.key.slice(slash + 1);
+    const inst = doc.instances.find(i => i.id === instId);
+    if (inst) {
+      const subChain = lookKeyChain(inst.doc.nodes, { key: subKey });
+      for (const k of [subKey, ...subChain]) {
+        const d =
+          densityFromMaterialName(inst.looks?.[k]?.material)
+          ?? densityFromMaterialName(inst.doc.bodies?.[k]?.material);
+        if (d !== null) return d;
+      }
+      const fromInstWildcard =
+        densityFromMaterialName(inst.looks?.['*']?.material)
+        ?? densityFromMaterialName(inst.doc.bodies?.['*']?.material);
+      if (fromInstWildcard !== null) return fromInstWildcard;
+    }
+  }
+
+  const wildcard = densityFromMaterialName(doc.bodies?.['*']?.material);
+  if (wildcard !== null) return wildcard;
+
+  return DEFAULT_DENSITY_G_PER_CM3;
+}
+
+function resolveDocDensityGPerCm3(doc: StudioDoc, bodies: readonly BodyResult[]): number {
+  if (bodies.length > 0) {
+    return densityForBodyGPerCm3(doc, bodies[0]);
+  }
+  if (doc.bodies) {
     const keys = Object.keys(doc.bodies).sort();
     for (const k of keys) {
-      const matName = doc.bodies[k]?.material;
-      if (matName) {
-        const data = materialData(matName);
-        if (data && Number.isFinite(data.density) && data.density > 0) {
-          return data.density / 1000;
-        }
-      }
+      const d = densityFromMaterialName(doc.bodies[k]?.material);
+      if (d !== null) return d;
     }
   }
   return DEFAULT_DENSITY_G_PER_CM3;
@@ -336,6 +381,7 @@ export function evaluateVariantRow(
 
   const solids = evalRes.bodies.filter(b => b.family !== 'point-cloud');
   let volSum = 0;
+  let massSum = 0;
   let volValid = solids.length > 0;
   let areaSum = 0;
   let areaValid = solids.length > 0;
@@ -349,7 +395,9 @@ export function evaluateVariantRow(
       volValid = false;
       cgValid = false;
     } else {
+      const bodyDensity = densityForBodyGPerCm3(cfgDoc, b);
       volSum += b.volume;
+      massSum += (b.volume / 1000) * bodyDensity;
       if (b.centroid && b.centroid.every(Number.isFinite)) {
         cgX += b.volume * b.centroid[0];
         cgY += b.volume * b.centroid[1];
@@ -365,10 +413,12 @@ export function evaluateVariantRow(
     }
   }
 
-  const density = resolveDocDensityGPerCm3(cfgDoc, solids);
+  const density = volValid && Math.abs(volSum) > 1e-12
+    ? roundNum(massSum / (volSum / 1000), 6)
+    : resolveDocDensityGPerCm3(cfgDoc, solids);
   const volumeMM3 = volValid ? roundNum(volSum, 6) : null;
   const surfaceAreaMM2 = areaValid ? roundNum(areaSum, 6) : null;
-  const massG = volumeMM3 !== null ? roundNum((volumeMM3 / 1000) * density, 6) : null;
+  const massG = volValid ? roundNum(massSum, 6) : null;
   const centroidMM: readonly [number, number, number] | null =
     cgValid && Math.abs(volSum) > 1e-12
       ? [roundNum(cgX / volSum, 6), roundNum(cgY / volSum, 6), roundNum(cgZ / volSum, 6)]
