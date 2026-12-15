@@ -28,7 +28,7 @@ const NODE_BUILTINS = new Set([
   ...builtinModules.map(m => (m.startsWith('node:') ? m.slice(5) : `node:${m}`)),
 ]);
 
-/** All 12 browser/edge-safe publishable SDK packages (excludes Node CLI `@barocss/cad-cli`). */
+/** All 13 browser/edge-safe publishable SDK packages (excludes Node CLI `@barocss/cad-cli`). */
 export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/cad', dir: 'packages/barocss-cad', entry: 'dist/index.js', subpaths: ['dist/api/index.js', 'dist/assembly/index.js', 'dist/brep/index.js', 'dist/io/index.js', 'dist/mesh/index.js', 'dist/worker/index.js'] },
   { name: '@barocss/cad-projection', dir: 'packages/barocss-cad-projection', entry: 'dist/index.js', subpaths: ['dist/pdf.js', 'dist/dxf.js'] },
@@ -42,6 +42,7 @@ export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/viewer', dir: 'packages/barocss-viewer', entry: 'dist/index.js' },
   { name: '@barocss/cad-react', dir: 'packages/barocss-cad-react', entry: 'dist/index.js' },
   { name: '@barocss/cad-model', dir: 'packages/barocss-cad-model', entry: 'dist/doc.js', subpaths: ['dist/api.js', 'dist/engine.js'] },
+  { name: '@barocss/cad-lang', dir: 'packages/barocss-cad-lang', entry: 'dist/index.js' },
 ]);
 
 /** External peer dependencies allowed to stay external when bundling browser/React UI packages. */

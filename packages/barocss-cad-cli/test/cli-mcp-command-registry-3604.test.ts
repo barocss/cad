@@ -285,6 +285,25 @@ test('#4065: Code-CAD DSL MCP tools (doc_to_codecad, codecad_to_doc, codecad_dif
     assert.equal(protoRes.isError, true);
     assert.equal((protoRes.structuredContent.refusal as { code: string }).code, 'CODECAD_SYNTAX_ERROR');
 
+    // 6b. #4064: Unsupported header version (v2) and unit (in) return structured typed refusals with exact line/column
+    const v2Res = await callTool(dispatcher, 21, 'codecad_to_doc', {
+      source: '// BaroCSS Code-CAD v2 (units: mm)\nparam w = 10\n',
+    });
+    assert.equal(v2Res.isError, true);
+    const v2Refusal = v2Res.structuredContent.refusal as { code: string; details?: { line?: number; version?: string } };
+    assert.equal(v2Refusal.code, 'CODECAD_UNSUPPORTED_VERSION');
+    assert.equal(v2Refusal.details?.line, 1);
+    assert.equal(v2Refusal.details?.version, '2');
+
+    const unitRes = await callTool(dispatcher, 22, 'codecad_to_doc', {
+      source: '// BaroCSS Code-CAD v1 (units: in)\nparam w = 10\n',
+    });
+    assert.equal(unitRes.isError, true);
+    const unitRefusal = unitRes.structuredContent.refusal as { code: string; details?: { line?: number; unit?: string } };
+    assert.equal(unitRefusal.code, 'CODECAD_UNSUPPORTED_UNIT');
+    assert.equal(unitRefusal.details?.line, 1);
+    assert.equal(unitRefusal.details?.unit, 'in');
+
     // 7. Failed check: true refuses with CHECK_FAILED without mutating session
     const revBeforeBroken = dispatcher.getSessionState().revision;
     const brokenBrepDsl = [

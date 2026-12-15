@@ -53,6 +53,7 @@
   "dependencies": {
     "@barocss/cad": "workspace:*",
     "@barocss/cad-cae": "workspace:*",
+    "@barocss/cad-lang": "workspace:*",
     "@barocss/cad-model": "workspace:*",
     "@barocss/cad-projection": "workspace:*"
   },

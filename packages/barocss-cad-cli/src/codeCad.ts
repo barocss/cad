@@ -1,18 +1,32 @@
-// Agent-facing Code-CAD DSL transpilation, compilation, safe merge, and semantic diffing (#4065).
+// Agent-facing Code-CAD DSL transpilation, compilation, safe merge, and semantic diffing (#4065, #4064).
 import {
+  CODECAD_FILE_EXTENSION,
+  CODECAD_FORMAT_SPEC,
+  CODECAD_FORMAT_VERSION,
   CodeCadSyntaxError,
   codeCadToStudioDoc,
   diffCodeCadDocs,
+  formatCodeCadHeader,
+  parseCodeCadHeader,
   studioDocToCodeCad,
   type CodeCadDiffReport,
   type CodeCadEmitOptions,
-} from '@barocss/cad-model/engine';
+  type CodeCadHeader,
+  type CodeCadParseOptions,
+} from '@barocss/cad-lang';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { sha256Text } from '@barocss/cad-model/util/digest';
 import { toCliRefusal, type CliRefusal } from './refusal.ts';
 
-/** Canonical file extension for BaroCSS Code-CAD DSL source files. */
-export const CODECAD_FILE_EXTENSION = '.codecad' as const;
+export {
+  CODECAD_FILE_EXTENSION,
+  CODECAD_FORMAT_SPEC,
+  CODECAD_FORMAT_VERSION,
+  formatCodeCadHeader,
+  parseCodeCadHeader,
+  type CodeCadHeader,
+  type CodeCadParseOptions,
+};
 
 /** Maximum allowed UTF-8 byte size for Code-CAD DSL source inputs (4 MiB safety cap). */
 export const MAX_CODECAD_SOURCE_BYTES = 4 * 1024 * 1024;
@@ -54,12 +68,13 @@ export interface CodeCadDiffCliReport extends CodeCadDiffReport {
 /** Build a structured refusal carrying exact `{ line, column }` diagnostics for a `CodeCadSyntaxError`. */
 export function codeCadSyntaxRefusal(err: CodeCadSyntaxError): CliRefusal {
   return {
-    code: 'CODECAD_SYNTAX_ERROR',
+    code: err.code ?? 'CODECAD_SYNTAX_ERROR',
     message: err.message,
-    hint: `Fix the Code-CAD DSL syntax at line ${err.line}, column ${err.column} and retry (call skill_reference with topic "code-cad" for grammar & examples).`,
+    hint: `Fix the Code-CAD DSL issue at line ${err.line}, column ${err.column} and retry (call skill_reference with topic "code-cad" for grammar & format contract).`,
     details: {
       line: err.line,
       column: err.column,
+      ...(err.details ?? {}),
     },
   };
 }

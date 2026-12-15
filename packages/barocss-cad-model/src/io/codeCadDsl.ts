@@ -1,6 +1,7 @@
-// Zoo KCL-inspired Bidirectional Code-CAD <-> StudioDoc Transpiler (#2192 Item 5).
-// Zero-eval recursive-descent lexer & parser with line/column diagnostics, symbolic parameter expressions,
-// readable first-class feature builders, lossless fallback for all ModelNode kinds, and semantic/text diffing.
+// BaroCSS Code-CAD <-> StudioDoc compatibility module (#2192, #4064).
+// Canonical standalone language package: `@barocss/cad-lang` (`packages/barocss-cad-lang`).
+// Zero-eval recursive-descent lexer & parser with strict v1 header/unit validation, line/column diagnostics,
+// symbolic parameter expressions, readable first-class feature builders, lossless fallback, and semantic/text diffing.
 import {
   emptyDoc,
   type BodyRef,
@@ -15,14 +16,125 @@ export interface CodeCadEmitOptions {
   readonly includeHeader?: boolean;
 }
 
+export type CodeCadErrorCode =
+  | 'CODECAD_SYNTAX_ERROR'
+  | 'CODECAD_UNSUPPORTED_VERSION'
+  | 'CODECAD_UNSUPPORTED_UNIT'
+  | 'CODECAD_INVALID_HEADER'
+  | 'CODECAD_MISSING_HEADER';
+
 export class CodeCadSyntaxError extends Error {
+  readonly code: CodeCadErrorCode;
   readonly line: number;
   readonly column: number;
-  constructor(message: string, line: number, column: number) {
+  readonly details?: Readonly<Record<string, unknown>>;
+  constructor(
+    message: string,
+    line: number,
+    column: number,
+    code: CodeCadErrorCode = 'CODECAD_SYNTAX_ERROR',
+    details?: Readonly<Record<string, unknown>>,
+  ) {
     super(`Code-CAD syntax error at ${line}:${column}: ${message}`);
     this.name = 'CodeCadSyntaxError';
+    this.code = code;
     this.line = line;
     this.column = column;
+    if (details !== undefined) this.details = details;
+  }
+}
+
+const HEADER_DIRECTIVE_RE = /^(\/\/\s*BaroCSS\s+Code-CAD\b)(.*)$/i;
+const VERSION_TOKEN_RE = /^\s*v(\d+(?:\.\d+)*)\b(.*)$/i;
+const UNITS_CLAUSE_RE = /^\s*\(\s*units\s*:\s*([A-Za-z0-9_/-]+)\s*\)\s*$/i;
+
+function validateCodeCadHeaderCompat(source: string): void {
+  const clean = source.startsWith('\uFEFF') ? source.slice(1) : source;
+  const lines = clean.split(/\r?\n/);
+  let foundLine: number | null = null;
+  let inBlock = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const trimmed = raw.trim();
+    if (inBlock) {
+      const end = trimmed.indexOf('*/');
+      if (end !== -1) {
+        inBlock = false;
+        const after = trimmed.slice(end + 2).trim();
+        if (after.length > 0 && !after.startsWith('//')) break;
+      }
+      continue;
+    }
+    if (trimmed.length === 0) continue;
+    if (trimmed.startsWith('/*')) {
+      const end = trimmed.indexOf('*/', 2);
+      if (end === -1) inBlock = true;
+      else {
+        const after = trimmed.slice(end + 2).trim();
+        if (after.length > 0 && !after.startsWith('//')) break;
+      }
+      continue;
+    }
+    if (!trimmed.startsWith('//')) break;
+    const m = HEADER_DIRECTIVE_RE.exec(trimmed);
+    if (!m) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (foundLine !== null) {
+      throw new CodeCadSyntaxError(
+        `Duplicate BaroCSS Code-CAD header directive (first declared at line ${foundLine})`,
+        lineNo,
+        indent + 1,
+        'CODECAD_INVALID_HEADER',
+        { firstHeaderLine: foundLine },
+      );
+    }
+    const remainder = m[2];
+    const remCol = indent + m[1].length + 1;
+    const vm = VERSION_TOKEN_RE.exec(remainder);
+    if (!vm) {
+      throw new CodeCadSyntaxError(
+        'Invalid BaroCSS Code-CAD header: expected version token "v1"',
+        lineNo,
+        remCol,
+        'CODECAD_INVALID_HEADER',
+      );
+    }
+    const rawVer = vm[1];
+    const vCol = remCol + Math.max(0, remainder.search(/v/i));
+    if (rawVer !== '1') {
+      throw new CodeCadSyntaxError(
+        `Unsupported BaroCSS Code-CAD version "v${rawVer}" (supported: v1)`,
+        lineNo,
+        vCol,
+        'CODECAD_UNSUPPORTED_VERSION',
+        { version: rawVer, supportedVersions: [1] },
+      );
+    }
+    const afterVer = vm[2];
+    if (afterVer.trim().length > 0) {
+      const um = UNITS_CLAUSE_RE.exec(afterVer);
+      const afterOff = remainder.length - afterVer.length;
+      if (!um) {
+        throw new CodeCadSyntaxError(
+          `Invalid BaroCSS Code-CAD header clause "${afterVer.trim()}" (expected "(units: mm)")`,
+          lineNo,
+          remCol + afterOff + (afterVer.length - afterVer.trimStart().length),
+          'CODECAD_INVALID_HEADER',
+        );
+      }
+      if (um[1].toLowerCase() !== 'mm') {
+        const uIdx = afterVer.toLowerCase().indexOf(um[1].toLowerCase(), afterVer.toLowerCase().indexOf(':'));
+        throw new CodeCadSyntaxError(
+          `Unsupported BaroCSS Code-CAD unit "${um[1]}" (supported: mm)`,
+          lineNo,
+          remCol + afterOff + Math.max(0, uIdx),
+          'CODECAD_UNSUPPORTED_UNIT',
+          { unit: um[1], supportedUnits: ['mm'] },
+        );
+      }
+    }
+    foundLine = lineNo;
   }
 }
 
@@ -353,6 +465,7 @@ function toNodeIndex(v: unknown, ctx: string, tok: Token): number {
  * Throws `CodeCadSyntaxError` with exact `{ line, column }` diagnostics on invalid syntax or unknown references.
  */
 export function codeCadToStudioDoc(source: string): StudioDoc {
+  validateCodeCadHeaderCompat(source);
   const toks = tokenize(source);
   let pos = 0;
   const peek = (off = 0): Token => toks[Math.min(pos + off, toks.length - 1)];

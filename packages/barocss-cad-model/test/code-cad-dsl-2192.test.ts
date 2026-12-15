@@ -129,5 +129,13 @@ describe('Zoo KCL-style Bidirectional Code-CAD <-> StudioDoc (#2192 Item 5)', ()
       () => codeCadToStudioDoc(`const sk = sketch.polygon({ points: ${deep} })`),
       (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Maximum nesting depth/.test(err.message),
     );
+    assert.throws(
+      () => codeCadToStudioDoc('// BaroCSS Code-CAD v2 (units: mm)\nparam w = 10\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.code === 'CODECAD_UNSUPPORTED_VERSION' && err.line === 1,
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('// BaroCSS Code-CAD v1 (units: in)\nparam w = 10\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.code === 'CODECAD_UNSUPPORTED_UNIT' && err.line === 1,
+    );
   });
 });

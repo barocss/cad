@@ -1,0 +1,13 @@
+// BaroCSS Code-CAD v1 (units: mm)
+// Sheet-Metal L-Bracket: parametric flat base flange + 90-degree bent edge flange.
+param blank_len = 110
+param blank_wid = 50
+param sheet_t = 2
+param bend_r = 2.5
+param flange_h = 32
+
+const blank_sk = sketch.rectangle({ min: [0, 0], max: [blank_len, blank_wid] })
+const base_plate = sheet.base(blank_sk, { thickness: sheet_t, bendRadius: bend_r, kFactor: 0.42 })
+const l_bracket = sheet.flange(base_plate, { edges: ["n1.side1|n1.top"], length: flange_h, angleDegrees: 90, bendRadius: bend_r })
+
+export l_bracket = l_bracket
