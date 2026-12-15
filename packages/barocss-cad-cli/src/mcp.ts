@@ -107,6 +107,7 @@ import {
   type AnalyzeThermalInput,
   type AnalyzeToleranceInput,
 } from './cae.ts';
+import { classifyMcpEvidenceEnvelope } from '@barocss/cad';
 import { checkDocument } from './check.ts';
 import {
   loadBodyFromFile,
@@ -967,9 +968,21 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       }
 
       case 'check': {
+        if (args.strict !== undefined && typeof args.strict !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: '`strict` must be a boolean.' });
+        }
         const target = await resolveTargetDoc(session, args.path);
-        const report = await checkDocument(target.doc, target.path);
-        return toolOk({ ...report });
+        const report = await checkDocument(target.doc, target.path, {
+          strict: args.strict === true,
+          surface: 'mcp',
+        });
+        const mcpEnvelope = classifyMcpEvidenceEnvelope(report.evidence);
+        const payload = { ...report, mcpEnvelope };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredContent: payload,
+          isError: mcpEnvelope.isError,
+        };
       }
 
       case 'export_snapshot': {

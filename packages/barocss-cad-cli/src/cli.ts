@@ -79,9 +79,10 @@ import {
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
 Usage:
-  barocss-cad check <file.bcad>
-      Strict B-rep validity, drawing, assembly, and specification check (JSON).
-      Exit codes: 0 passed, 1 refused/invalid/error, 2 usage, 3 hard requirement fail.
+  barocss-cad check <file.bcad> [--strict]
+      Strict B-rep validity, drawing, assembly, specification, and 5-state evidence check (JSON).
+      --strict fails non-zero (exit 1) if any check has status NOT_RUN.
+      Exit codes: 0 passed, 1 refused/invalid/error/strict-not-run, 2 usage, 3 hard requirement fail.
 
   barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]
       Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
@@ -356,8 +357,9 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   if (sub === 'check') {
     const file = firstPositional(rest, new Set<string>());
+    const strict = rest.includes('--strict');
     if (!file) {
-      writeErr('usage: barocss-cad check <file.bcad>');
+      writeErr('usage: barocss-cad check <file.bcad> [--strict]');
       return 2;
     }
     const loaded = await loadBcadDocument(file);
@@ -365,7 +367,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       writeOut({ schema: 'barocss-cad-check', version: 1, ok: false, exitCode: 1, file, refusals: [loaded.refusal] });
       return 1;
     }
-    const report = await checkDocument(loaded.doc, loaded.path);
+    const report = await checkDocument(loaded.doc, loaded.path, { strict, surface: 'cli' });
     writeOut(report);
     return report.exitCode;
   }

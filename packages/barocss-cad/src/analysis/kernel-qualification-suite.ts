@@ -3,6 +3,13 @@
 // or mismatched-revision outcomes with explicit reasons, and keeps live provider execution and
 // independent geometry/native-file verification strictly separate from structural qualification.
 
+import {
+  buildEvidenceReport,
+  type EvidenceCheckInput,
+  type EvidenceInputBindings,
+  type EvidenceReport,
+} from './evidence-vocabulary.js';
+
 export type AgentScenarioScope = 'part' | 'assembly' | 'drawing' | 'automation';
 
 const VALID_SCOPES = new Set<string>(['part', 'assembly', 'drawing', 'automation']);
@@ -314,4 +321,111 @@ export function verifyMultiAgentWebMcpDelivery(
     reasons,
     externalVerification,
   };
+}
+
+/**
+ * Convert a `MultiAgentQualificationResult` into the canonical hash-bound 5-state `EvidenceReport`
+ * separating correctness Gate (`PASS`/`FAIL`/`NOT_RUN`) from scenario Coverage.
+ */
+export function qualificationToEvidenceReport(
+  result: MultiAgentQualificationResult,
+  options: {
+    readonly checkerVersion: string;
+    readonly inputs: EvidenceInputBindings;
+    readonly strict?: boolean;
+  },
+): EvidenceReport {
+  const failedSet = new Set(result.failedScenarioIds);
+  const parityFailedSet = new Set(result.l2ParityFailedScenarioIds);
+  const missingSet = new Set(result.missingScenarioIds);
+  const scopeMismatchMap = new Map(result.scopeMismatches.map(m => [m.scenarioId, m]));
+  const revMismatchMap = new Map(result.revisionMismatches.map(m => [m.scenarioId, m]));
+
+  const checks: EvidenceCheckInput[] = [];
+  for (const id of result.expectedScenarioIds) {
+    if (missingSet.has(id)) {
+      checks.push({
+        id,
+        name: `Scenario ${id}`,
+        status: 'NOT_RUN',
+        gap: 'not_attempted',
+        reason: `Missing required scenarioId "${id}" from pinned manifest.`,
+      });
+      continue;
+    }
+    const sm = scopeMismatchMap.get(id);
+    const rm = revMismatchMap.get(id);
+    if (sm || rm || failedSet.has(id) || parityFailedSet.has(id)) {
+      const reasons: string[] = [];
+      if (sm) reasons.push(`scope mismatch (${sm.actual} != ${sm.expected})`);
+      if (rm) reasons.push(`revision mismatch (${rm.actual} != ${rm.expected})`);
+      if (failedSet.has(id)) reasons.push('scenario failed');
+      if (parityFailedSet.has(id)) reasons.push('L2 parity failed');
+      checks.push({
+        id,
+        name: `Scenario ${id}`,
+        status: 'FAIL',
+        gap: 'failed',
+        observation: { metric: 'qualification_scenario', observed: false, expected: true, detail: reasons.join('; ') },
+        reason: reasons.join('; '),
+      });
+      continue;
+    }
+    checks.push({
+      id,
+      name: `Scenario ${id}`,
+      status: 'PASS',
+      observation: { metric: 'qualification_scenario', observed: true, expected: true },
+    });
+  }
+
+  if (result.duplicateScenarioIds.length > 0) {
+    checks.push({
+      id: 'manifest_duplicates',
+      name: 'Manifest Duplicate Scenario Check',
+      status: 'FAIL',
+      gap: 'failed',
+      observation: {
+        metric: 'duplicate_scenario_count',
+        observed: result.duplicateScenarioIds.length,
+        expected: 0,
+        detail: result.duplicateScenarioIds.join(', '),
+      },
+      reason: `Duplicate scenario IDs in outcomes: ${result.duplicateScenarioIds.join(', ')}.`,
+    });
+  }
+
+  if (result.unexpectedScenarioIds.length > 0) {
+    checks.push({
+      id: 'manifest_unexpected',
+      name: 'Manifest Unexpected Scenario Check',
+      status: 'FAIL',
+      gap: 'failed',
+      observation: {
+        metric: 'unexpected_scenario_count',
+        observed: result.unexpectedScenarioIds.length,
+        expected: 0,
+        detail: result.unexpectedScenarioIds.join(', '),
+      },
+      reason: `Unexpected scenario IDs outside pinned manifest: ${result.unexpectedScenarioIds.join(', ')}.`,
+    });
+  }
+
+  if (!result.structureQualified && !checks.some(c => c.status === 'FAIL' || c.status === 'ERROR' || c.status === 'NOT_RUN')) {
+    checks.push({
+      id: 'manifest_validity',
+      name: 'Manifest Structural Validity',
+      status: 'ERROR',
+      gap: 'cannot_measure',
+      reason: result.reasons.join('; ') || 'Qualification manifest failed structural validation.',
+    });
+  }
+
+  return buildEvidenceReport({
+    checkerVersion: options.checkerVersion,
+    surface: 'oracle',
+    checks,
+    inputs: options.inputs,
+    strict: options.strict ?? true,
+  });
 }

@@ -1,4 +1,10 @@
-import { checkOutput, type BrepBodyTopology } from '@barocss/cad';
+import {
+  buildEvidenceReport,
+  checkOutput,
+  type BrepBodyTopology,
+  type EvidenceCheckInput,
+  type EvidenceReport,
+} from '@barocss/cad';
 import { interference } from '@barocss/cad-model/analysis/analysis';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
 import { checkSpec } from '@barocss/cad-model/chat/spec';
@@ -32,6 +38,17 @@ export interface BrepOutputCheck {
   maximumEdgeSurfaceGap: number;
   issues: readonly string[];
 }
+
+export interface CheckDocumentOptions {
+  /** Strict mode: fails gate (`ok: false`, `exitCode: 1`) if any check has status `NOT_RUN`. */
+  readonly strict?: boolean;
+  /** Checker version string bound into the hash-verified `evidence` report. */
+  readonly checkerVersion?: string;
+  /** Verification surface recorded on the `evidence` report (default `'cli'`). */
+  readonly surface?: 'cli' | 'mcp' | 'validator';
+}
+
+const DEFAULT_CHECKER_VERSION = 'barocss-cad-check-v1';
 
 export interface CheckReport {
   schema: 'barocss-cad-check';
@@ -78,6 +95,8 @@ export interface CheckReport {
     failures: unknown[];
     unknowns: unknown[];
   };
+  /** Canonical 5-state hash-bound evidence report separating Gate (correctness) from Coverage (progress). */
+  evidence: EvidenceReport;
   refusals: CliRefusal[];
 }
 
@@ -157,9 +176,20 @@ function summarizeDrawing(doc: StudioDoc): CheckReport['drawing'] {
 }
 
 /** Runs strict B-rep, drawing, assembly, and requirement diagnostics on a document. */
-export async function checkDocument(doc: StudioDoc, file?: string): Promise<CheckReport> {
+export async function checkDocument(
+  doc: StudioDoc,
+  file?: string,
+  options: CheckDocumentOptions = {},
+): Promise<CheckReport> {
+  const strict = options.strict === true;
+  const checkerVersion = options.checkerVersion ?? DEFAULT_CHECKER_VERSION;
+  const surface = options.surface ?? 'cli';
   const revision = revisionOf(doc);
   const digest = digestOf(doc);
+  const evidenceInputs = {
+    docCanonical: `${revision}:${digest}`,
+    ...(doc.requirements?.length ? { specCanonical: JSON.stringify(doc.requirements) } : {}),
+  };
   const evalFn = async (d: StudioDoc): Promise<EvalResult | null> => evaluateDoc(d, 0, 8, false);
   const evaluated = evaluateDoc(doc, 0, 8, false);
   const refusals: CliRefusal[] = [];
@@ -167,6 +197,27 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
   if (!evaluated.ok) {
     const errRefusal = toCliRefusal(evaluated.error, 'EVALUATION_FAILED');
     refusals.push(errRefusal);
+    const hasAssemblyEarly = (doc.instances?.length ?? 0) > 0 || (doc.mates?.length ?? 0) > 0;
+    const hasReqsEarly = (doc.requirements?.length ?? 0) > 0;
+    const evidence = buildEvidenceReport({
+      checkerVersion,
+      surface,
+      strict,
+      inputs: evidenceInputs,
+      checks: [
+        { id: 'evaluation', name: 'Document Evaluation', status: 'ERROR', gap: 'cannot_build', reason: errRefusal.message },
+        { id: 'brep', name: 'Strict B-rep Topology', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' },
+        doc.drawing
+          ? { id: 'drawing', name: 'Drawing Projection & Rules', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' }
+          : { id: 'drawing', name: 'Drawing Projection & Rules', status: 'SKIP', reason: 'Document has no drawing settings.' },
+        hasAssemblyEarly
+          ? { id: 'assembly', name: 'Assembly Mates & Interference', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' }
+          : { id: 'assembly', name: 'Assembly Mates & Interference', status: 'SKIP', reason: 'Document has no assembly instances or mates.' },
+        hasReqsEarly
+          ? { id: 'requirements', name: 'Specification Requirements', status: 'NOT_RUN', gap: 'cannot_build', reason: 'Skipped because document evaluation failed.' }
+          : { id: 'requirements', name: 'Specification Requirements', status: 'SKIP', reason: 'Document has no specification requirements.' },
+      ],
+    });
     return {
       schema: 'barocss-cad-check',
       version: 1,
@@ -179,7 +230,7 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
       brep: { valid: false, checkedOutputs: 0, issueCount: 1, outputs: [] },
       drawing: { present: Boolean(doc.drawing), ok: !doc.drawing, errorCount: doc.drawing ? 1 : 0, warningCount: 0, issues: [] },
       assembly: {
-        present: (doc.instances?.length ?? 0) > 0 || (doc.mates?.length ?? 0) > 0,
+        present: hasAssemblyEarly,
         ok: true,
         instanceCount: doc.instances?.length ?? 0,
         mateCount: doc.mates?.length ?? 0,
@@ -187,7 +238,7 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
         interferences: [],
       },
       requirements: {
-        present: (doc.requirements?.length ?? 0) > 0,
+        present: hasReqsEarly,
         ok: true,
         hardFail: false,
         passCount: 0,
@@ -196,6 +247,7 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
         failures: [],
         unknowns: [],
       },
+      evidence,
       refusals,
     };
   }
@@ -206,6 +258,7 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
   const brepOutputs: BrepOutputCheck[] = [];
   let brepValid = true;
   let brepIssueCount = 0;
+  let brepErrorDetail: string | undefined;
   try {
     collectStrictBrepChecks(doc, 'base', new Set<string>(), brepOutputs);
     for (const o of brepOutputs) {
@@ -225,7 +278,9 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
   } catch (error) {
     brepValid = false;
     brepIssueCount += 1;
-    refusals.push(toCliRefusal(error, 'BREP_INVALID'));
+    const r = toCliRefusal(error, 'BREP_INVALID');
+    brepErrorDetail = r.message;
+    refusals.push(r);
   }
 
   // 2. Drawing checks
@@ -315,9 +370,134 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
     }
   }
 
+  const evidenceChecks: EvidenceCheckInput[] = [
+    {
+      id: 'evaluation',
+      name: 'Document Evaluation',
+      status: 'PASS',
+      observation: { metric: 'body_count', observed: bodies.length, unit: 'bodies' },
+    },
+    brepErrorDetail !== undefined
+      ? {
+          id: 'brep',
+          name: 'Strict B-rep Topology',
+          status: 'ERROR',
+          gap: 'cannot_measure',
+          reason: brepErrorDetail,
+        }
+      : brepOutputs.length === 0
+        ? {
+            id: 'brep',
+            name: 'Strict B-rep Topology',
+            status: 'NOT_RUN',
+            gap: 'not_attempted',
+            reason: 'No solid B-rep outputs were produced to check.',
+          }
+        : brepValid
+          ? {
+              id: 'brep',
+              name: 'Strict B-rep Topology',
+              status: 'PASS',
+              observation: {
+                metric: 'brep_outputs_valid',
+                observed: brepOutputs.length,
+                expected: brepOutputs.length,
+                detail: `maxVertexGap=${Math.max(...brepOutputs.map(o => o.maximumVertexGap))}`,
+              },
+            }
+          : {
+              id: 'brep',
+              name: 'Strict B-rep Topology',
+              status: 'FAIL',
+              gap: 'failed',
+              observation: { metric: 'brep_issue_count', observed: brepIssueCount, expected: 0 },
+              reason: `Strict B-rep check failed with ${brepIssueCount} issue(s).`,
+            },
+    !drawing.present
+      ? { id: 'drawing', name: 'Drawing Projection & Rules', status: 'SKIP', reason: 'Document has no drawing settings.' }
+      : drawing.error !== undefined
+        ? {
+            id: 'drawing',
+            name: 'Drawing Projection & Rules',
+            status: 'ERROR',
+            gap: 'cannot_measure',
+            reason: drawing.error,
+          }
+        : drawing.ok
+          ? {
+              id: 'drawing',
+              name: 'Drawing Projection & Rules',
+              status: 'PASS',
+              observation: { metric: 'drawing_error_count', observed: 0, expected: 0 },
+            }
+          : {
+              id: 'drawing',
+              name: 'Drawing Projection & Rules',
+              status: 'FAIL',
+              gap: 'failed',
+              observation: { metric: 'drawing_error_count', observed: drawing.errorCount, expected: 0 },
+              reason: `Drawing has ${drawing.errorCount} error(s).`,
+            },
+    !hasAssembly
+      ? { id: 'assembly', name: 'Assembly Mates & Interference', status: 'SKIP', reason: 'Document has no assembly instances or mates.' }
+      : assemblyOk
+        ? {
+            id: 'assembly',
+            name: 'Assembly Mates & Interference',
+            status: 'PASS',
+            observation: { metric: 'assembly_problems', observed: 0, expected: 0 },
+          }
+        : {
+            id: 'assembly',
+            name: 'Assembly Mates & Interference',
+            status: 'FAIL',
+            gap: 'failed',
+            observation: { metric: 'assembly_problems', observed: assemblyProblems.length, expected: 0 },
+            reason: assemblyProblems[0]?.reason ?? 'Assembly mate solve failed.',
+          },
+    !requirements.present
+      ? { id: 'requirements', name: 'Specification Requirements', status: 'SKIP', reason: 'Document has no specification requirements.' }
+      : requirements.failCount > 0
+        ? {
+            id: 'requirements',
+            name: 'Specification Requirements',
+            status: 'FAIL',
+            gap: 'failed',
+            observation: { metric: 'requirements_failed', observed: requirements.failCount, expected: 0 },
+            reason: `${requirements.failCount} requirement(s) failed.`,
+          }
+        : requirements.unknownCount > 0
+          ? {
+              id: 'requirements',
+              name: 'Specification Requirements',
+              status: 'NOT_RUN',
+              gap: 'cannot_measure',
+              reason: `${requirements.unknownCount} requirement(s) could not be measured.`,
+            }
+          : {
+              id: 'requirements',
+              name: 'Specification Requirements',
+              status: 'PASS',
+              observation: {
+                metric: 'requirements_passed',
+                observed: requirements.passCount,
+                expected: doc.requirements?.length ?? requirements.passCount,
+              },
+            },
+  ];
+
+  const evidence = buildEvidenceReport({
+    checkerVersion,
+    surface,
+    strict,
+    inputs: evidenceInputs,
+    checks: evidenceChecks,
+  });
+
   const coreOk = brepValid && drawing.ok && assemblyOk;
-  const ok = coreOk && !requirements.hardFail;
-  const exitCode: 0 | 1 | 3 = !coreOk ? 1 : requirements.hardFail ? 3 : 0;
+  const strictNotRunFailed = strict && (evidence.gate.counts.NOT_RUN > 0 || evidence.checks.length === 0);
+  const ok = coreOk && !requirements.hardFail && !strictNotRunFailed;
+  const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed ? 1 : requirements.hardFail ? 3 : 0;
 
   return {
     schema: 'barocss-cad-check',
@@ -344,6 +524,7 @@ export async function checkDocument(doc: StudioDoc, file?: string): Promise<Chec
       interferences,
     },
     requirements,
+    evidence,
     refusals,
   };
 }

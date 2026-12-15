@@ -241,6 +241,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Optional .bcad file path (defaults to current active session document).' },
+        strict: { type: 'boolean', description: 'Strict gate mode: fail non-zero if any evidence check has status NOT_RUN (default: false).' },
       },
       additionalProperties: false,
     },
@@ -253,6 +254,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       drawing: { type: 'object' },
       assembly: { type: 'object' },
       requirements: { type: 'object' },
+      evidence: { type: 'object' },
+      mcpEnvelope: { type: 'object' },
       refusals: { type: 'array', items: REFUSAL_SCHEMA },
     }, ['exitCode', 'revision', 'digest', 'brep', 'drawing', 'assembly', 'requirements']),
     annotations: { title: 'Run Strict CAD Check', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -2564,9 +2567,9 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
   const cliCommands = [
     {
       name: 'check',
-      usage: 'barocss-cad check <file.bcad>',
-      description: 'Strict B-rep validity, drawing, assembly solve/interference, and specification requirement check.',
-      exitCodes: { 0: 'All checks passed', 1: 'Refused / B-rep / drawing / assembly error', 2: 'Usage error', 3: 'Hard requirement failed' },
+      usage: 'barocss-cad check <file.bcad> [--strict]',
+      description: 'Strict B-rep validity, drawing, assembly solve/interference, specification requirement, and 5-state evidence check.',
+      exitCodes: { 0: 'All checks passed', 1: 'Refused / B-rep / drawing / assembly error / strict NOT_RUN', 2: 'Usage error', 3: 'Hard requirement failed' },
     },
     {
       name: 'compare-bodies',
