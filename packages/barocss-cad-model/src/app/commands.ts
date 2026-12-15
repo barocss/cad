@@ -801,6 +801,33 @@ function boundsOverlap3D(a: BodyResult['mesh']['bounds'], b: BodyResult['mesh'][
   return true;
 }
 
+function boundsTouchOrOverlap3D(a: BodyResult['mesh']['bounds'], b: BodyResult['mesh']['bounds']): boolean {
+  for (let k = 0; k < 3; k++) {
+    if (a.max[k] < b.min[k] - 1e-4 || b.max[k] < a.min[k] - 1e-4) return false;
+  }
+  return true;
+}
+
+function areBodyBoundsConnected(bodies: readonly BodyResult[]): boolean {
+  if (bodies.length <= 1) return true;
+  const visited = new Uint8Array(bodies.length);
+  const queue = [0];
+  visited[0] = 1;
+  let seen = 1;
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (let j = 0; j < bodies.length; j++) {
+      if (visited[j]) continue;
+      if (boundsTouchOrOverlap3D(bodies[cur].mesh.bounds, bodies[j].mesh.bounds)) {
+        visited[j] = 1;
+        seen++;
+        queue.push(j);
+      }
+    }
+  }
+  return seen === bodies.length;
+}
+
 function oneModelBody(ctx: Ctx) {
   const b = oneBody(ctx);
   return b && b.family !== 'point-cloud' ? b : null;
@@ -1191,6 +1218,7 @@ const NO_BOOLEAN_UNION_BODIES = no('Select two or more bodies (Shift-click to ad
 const NO_BOOLEAN_PAIR_BODIES = no('Select two bodies (Shift-click the second).');
 const NO_BOOLEAN_SHEET = no('Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
 const NO_INTERSECT_OVERLAP = no('Move the two bodies so they overlap in 3D before running Intersect.');
+const NO_UNION_DISJOINT = no('Move the bodies so they touch or overlap in 3D before running Union.');
 const NO_SUBTRACT_KEEP_TOOL_BODIES = no('Select two bodies (Shift-click the cutter body second).');
 
 const allCommands: Command[] = [
@@ -2322,6 +2350,12 @@ const allCommands: Command[] = [
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
         return NO_BOOLEAN_SHEET;
       }
+      if (kind === 'union') {
+        const pickedBodies = picked.map(i => ctx.bodies[i]).filter((b): b is BodyResult => Boolean(b));
+        if (pickedBodies.length === picked.length && !areBodyBoundsConnected(pickedBodies)) {
+          return NO_UNION_DISJOINT;
+        }
+      }
       if (kind === 'intersect') {
         const a = ctx.bodies[picked[0]], b = ctx.bodies[picked[1]];
         if (a && b && !boundsOverlap3D(a.mesh.bounds, b.mesh.bounds)) {
@@ -2335,6 +2369,10 @@ const allCommands: Command[] = [
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
         throw refusal('VALUE', 'Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
       }
+      const pickedBodies = picked.map(i => ctx.bodies[i]).filter((b): b is BodyResult => Boolean(b));
+      if (kind === 'union' && pickedBodies.length === picked.length && !areBodyBoundsConnected(pickedBodies)) {
+        throw refusal('VALUE', 'The selected bodies do not touch or overlap in 3D: Union requires touching or overlapping solids (keep them separate or move them into contact first).');
+      }
       const refs = picked.map(i => refOf(ctx.bodies[i]));
       if (kind === 'union' && refs.length > 2) {
         let doc = ctx.doc;
@@ -2343,6 +2381,12 @@ const allCommands: Command[] = [
           const nextIndex = doc.nodes.length;
           doc = withNode(doc, { kind: 'union', left: acc, right: refs[idx] });
           acc = { node: nextIndex, side: 'solid' };
+        }
+        const lastIndex = doc.nodes.length - 1;
+        const evaluated = evaluateDoc(doc, 0);
+        const merged = evaluated.ok ? evaluated.bodies.find(body => refOf(body).node === lastIndex) : undefined;
+        if (merged && (merged.pieces ?? 1) > 1) {
+          throw refusal('VALUE', `The selected bodies do not form a single connected solid (${merged.pieces} separate pieces): move them so their faces or volumes overlap before running Union.`);
         }
         return doc;
       }
@@ -2362,6 +2406,13 @@ const allCommands: Command[] = [
           : { kind, left: a, right: b };
       const nextIndex = ctx.doc.nodes.length;
       const nextDoc = withNode(ctx.doc, node);
+      if (kind === 'union') {
+        const evaluated = evaluateDoc(nextDoc, 0);
+        const merged = evaluated.ok ? evaluated.bodies.find(body => refOf(body).node === nextIndex) : undefined;
+        if (merged && (merged.pieces ?? 1) > 1) {
+          throw refusal('VALUE', `The selected bodies do not form a single connected solid (${merged.pieces} separate pieces): move them so their faces or volumes overlap before running Union.`);
+        }
+      }
       if (kind === 'intersect') {
         const evaluated = evaluateDoc(nextDoc, 0);
         if (evaluated.ok && !evaluated.bodies.some(body => refOf(body).node === nextIndex)) {

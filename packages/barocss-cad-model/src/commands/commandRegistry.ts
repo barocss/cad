@@ -15,6 +15,7 @@ import {
   executePromoteAction,
   type PromoteActionInput,
 } from '../app/vefbAgentActions';
+import { refOf } from '../doc/bodyRef';
 import { withNode } from '../doc/graph';
 import { isLocalOnlyPart, validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { addContactPair, enableContactSets, listContactSets } from '../assembly/contactSets';
@@ -2178,6 +2179,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
       const left: BodyRef = { node: params.targetNode as number, side: 'solid' };
       const right: BodyRef = { node: params.toolNode as number, side: 'solid' };
       const op = params.operation as 'union' | 'difference' | 'intersect';
+      const nextIndex = ctx.doc.nodes.length;
       const nextDoc = op === 'union'
         ? withNode(ctx.doc, { kind: 'union', left, right })
         : op === 'intersect'
@@ -2193,6 +2195,23 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
               ...(params.offsetEdges === 'sharp' || params.offsetEdges === 'round' ? { offsetEdges: params.offsetEdges } : {}),
               ...(typeof params.roundRadius === 'number' ? { roundRadius: params.roundRadius } : {}),
             });
+      if (op === 'union') {
+        const evaluated = evaluateDoc(nextDoc, 0, 8, false);
+        const merged = evaluated.ok ? evaluated.bodies.find(body => refOf(body).node === nextIndex) : undefined;
+        if (merged && (merged.pieces ?? 1) > 1) {
+          return {
+            ok: false,
+            commandId: 'boolean',
+            doc: ctx.doc,
+            refusal: {
+              code: 'VALUE',
+              message: `The selected bodies do not form a single connected solid (${merged.pieces} separate pieces): move them so their faces or volumes overlap before running Union.`,
+              details: { commandId: 'boolean', pieces: merged.pieces },
+            },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+      }
       return finalizeDocMutation('boolean', ctx.doc, nextDoc);
     },
   });
