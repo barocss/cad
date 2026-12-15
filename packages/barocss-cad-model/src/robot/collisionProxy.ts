@@ -388,7 +388,8 @@ export function buildBoundingCylinderMeshMm(
   const setV = (idx: number, u: number, v: number, w: number) => {
     if (axis === 'Z') { pos[idx * 3] = cx + u; pos[idx * 3 + 1] = cy + v; pos[idx * 3 + 2] = cz + w; }
     else if (axis === 'X') { pos[idx * 3] = cx + w; pos[idx * 3 + 1] = cy + u; pos[idx * 3 + 2] = cz + v; }
-    else { pos[idx * 3] = cx + u; pos[idx * 3 + 1] = cy + w; pos[idx * 3 + 2] = cz + v; }
+    // Right-handed cyclic permutation (u,v,w) -> (v,w,u), det = +1 so Y-axis cylinder has outward normals & positive signed volume (#4028)
+    else { pos[idx * 3] = cx + v; pos[idx * 3 + 1] = cy + w; pos[idx * 3 + 2] = cz + u; }
   };
   setV(0, 0, 0, -halfLen);
   setV(1, 0, 0, halfLen);

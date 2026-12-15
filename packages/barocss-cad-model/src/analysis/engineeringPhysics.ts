@@ -12,14 +12,14 @@ import {
   type StabilityBodyInput,
 } from '@barocss/physics/engineering';
 import { convexHull, type Brep } from '@barocss/cad';
-import type { CollisionOverride, StudioDoc } from '../doc/types';
+import type { CollisionOverride, PartInstance, StudioDoc } from '../doc/types';
 import { bodyLookOf as lookOf, lookKey } from '../doc/lookKey';
 import { briefMaterial, materialData, materialOf } from '../doc/materials';
 import { assertValidCollisionOverride, assertValidPhysicalOverride, resolveBodyPhysicalProperties } from '../assembly/physicalProperties';
 import { buildBoundingCylinderMeshMm } from '../robot/collisionProxy';
 import { evaluateDoc, partBreps, placeBody, type BodyResult, type EvalResult } from '../engine/evaluate';
 import { refusal } from '../engine/refusal';
-import { rotationMatrix } from '../engine/placement';
+import { matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { solveDoc } from '../assembly/edit';
 import { BASE } from '../assembly/mates';
 import { cutDocOf } from '../assembly/cuts';
@@ -216,6 +216,197 @@ export function mat3ToQuatXYZW(R: ArrayLike<number>): QuatTuple {
   return [x / norm, y / norm, z / norm, w / norm];
 }
 
+function clonePlacedBodyWithTransform(b: BodyResult, R: Mat3, t: Vec3Tuple): BodyResult {
+  return placeBody(
+    {
+      ...b,
+      mesh: {
+        ...b.mesh,
+        positions: b.mesh.positions.slice(),
+        normals: b.mesh.normals.slice(),
+        edgeLines: b.mesh.edgeLines.slice(),
+      },
+    },
+    R,
+    t,
+  );
+}
+
+const IDENTITY_ROT: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+function applyMat3Pt(R: Mat3, p: readonly [number, number, number]): Vec3Tuple {
+  return [
+    R[0] * p[0] + R[1] * p[1] + R[2] * p[2],
+    R[3] * p[0] + R[4] * p[1] + R[5] * p[2],
+    R[6] * p[0] + R[7] * p[1] + R[8] * p[2],
+  ];
+}
+
+function collectPlacedSubAssemblyBodies(
+  inst: PartInstance,
+  container: StudioDoc,
+  parentR: Mat3,
+  parentT: Vec3Tuple,
+  host: PartInstance,
+  nestedPath: readonly string[],
+  preBodies: readonly BodyResult[] | undefined,
+  out: { readonly body: BodyResult; readonly densityGPerCm3: number }[],
+): void {
+  const localR = rotationMatrix(inst.rotation);
+  const worldR = matMul(parentR, localR);
+  const rotPos = applyMat3Pt(parentR, inst.position);
+  const worldT: Vec3Tuple = [parentT[0] + rotPos[0], parentT[1] + rotPos[1], parentT[2] + rotPos[2]];
+
+  const looked = looksDocOf(host, nestedPath);
+  let ownBodies = preBodies;
+  if (!ownBodies) {
+    try {
+      const evalRes = evaluateDoc(cutDocOf(inst, container), 0);
+      ownBodies = evalRes.ok ? evalRes.bodies : [];
+    } catch {
+      ownBodies = [];
+    }
+  }
+  for (const b of ownBodies) {
+    out.push({
+      body: clonePlacedBodyWithTransform(b, worldR, worldT),
+      densityGPerCm3: densityGPerCm3Of(looked, b),
+    });
+  }
+  if (inst.doc.instances?.length && nestedPath.length < 16) {
+    for (const child of inst.doc.instances) {
+      if (child.hidden) continue;
+      collectPlacedSubAssemblyBodies(
+        child,
+        inst.doc,
+        worldR,
+        worldT,
+        host,
+        [...nestedPath, child.id],
+        undefined,
+        out,
+      );
+    }
+  }
+}
+
+function weightedCentroidOfPlaced(
+  entries: readonly { readonly body: BodyResult; readonly densityGPerCm3: number }[],
+): Vec3Tuple | null {
+  let totalWeight = 0;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const { body, densityGPerCm3 } of entries) {
+    if (!body.centroid) continue;
+    const w = body.volume !== null && body.volume > 0 && Number.isFinite(body.volume)
+      ? body.volume * densityGPerCm3
+      : 0;
+    if (w > 0) {
+      totalWeight += w;
+      cx += w * body.centroid[0];
+      cy += w * body.centroid[1];
+      cz += w * body.centroid[2];
+    }
+  }
+  if (totalWeight > 0) return [cx / totalWeight, cy / totalWeight, cz / totalWeight];
+  for (const { body } of entries) {
+    if (body.centroid) return [body.centroid[0], body.centroid[1], body.centroid[2]];
+  }
+  return null;
+}
+
+function collectStabilityInstanceRecursive(
+  inst: PartInstance,
+  container: StudioDoc,
+  parentR: Mat3,
+  parentT: Vec3Tuple,
+  pathPrefix: string,
+  host: PartInstance,
+  nestedPath: readonly string[],
+  preBodies: readonly BodyResult[] | undefined,
+  out: ParticipatingBody[],
+): void {
+  const fullId = pathPrefix ? `${pathPrefix}/${inst.id}` : inst.id;
+  const localR = rotationMatrix(inst.rotation);
+  const worldR = matMul(parentR, localR);
+  const rotPos = applyMat3Pt(parentR, inst.position);
+  const worldT: Vec3Tuple = [parentT[0] + rotPos[0], parentT[1] + rotPos[1], parentT[2] + rotPos[2]];
+
+  if (inst.physicalOverride !== undefined) {
+    const ov = assertValidPhysicalOverride(inst.physicalOverride, `instances.${fullId}.physicalOverride`);
+    const allPlaced: { readonly body: BodyResult; readonly densityGPerCm3: number }[] = [];
+    collectPlacedSubAssemblyBodies(inst, container, parentR, parentT, host, nestedPath, preBodies, allPlaced);
+    if (!allPlaced.length) return;
+    const comWorld: Vec3Tuple | null = ov.centerOfMassLocal
+      ? (() => {
+          const rCom = applyMat3Pt(worldR, ov.centerOfMassLocal);
+          return [worldT[0] + rCom[0], worldT[1] + rCom[1], worldT[2] + rCom[2]] as Vec3Tuple;
+        })()
+      : weightedCentroidOfPlaced(allPlaced);
+    if (comWorld) {
+      out.push({
+        id: fullId,
+        body: allPlaced[0].body,
+        ...(allPlaced.length > 1 ? { extraSupportBodies: allPlaced.slice(1).map(e => e.body) } : {}),
+        densityGPerCm3: allPlaced[0].densityGPerCm3,
+        massKgOverride: ov.massKg,
+        comWorldMmOverride: comWorld,
+      });
+    }
+    return;
+  }
+
+  let ownBodies = preBodies;
+  if (!ownBodies) {
+    try {
+      const evalRes = evaluateDoc(cutDocOf(inst, container), 0);
+      ownBodies = evalRes.ok ? evalRes.bodies : [];
+    } catch {
+      ownBodies = [];
+    }
+  }
+  const looksDoc = looksDocOf(host, nestedPath);
+  for (const localBody of ownBodies) {
+    const resolvedPhys = resolveBodyPhysicalProperties(looksDoc, localBody);
+    if (resolvedPhys?.overridden) {
+      const placed = clonePlacedBodyWithTransform(localBody, worldR, worldT);
+      const id = ownBodies.length === 1 && !inst.doc.instances?.length ? fullId : `${fullId}:${localBody.key}`;
+      const rCom = applyMat3Pt(worldR, resolvedPhys.comLocalMm);
+      out.push({
+        id,
+        body: placed,
+        densityGPerCm3: densityGPerCm3Of(looksDoc, localBody),
+        massKgOverride: resolvedPhys.massKg,
+        comWorldMmOverride: [worldT[0] + rCom[0], worldT[1] + rCom[1], worldT[2] + rCom[2]],
+      });
+      continue;
+    }
+    if (localBody.volume === null || !(localBody.volume > 0) || !localBody.centroid) continue;
+    const placed = clonePlacedBodyWithTransform(localBody, worldR, worldT);
+    const densityGPerCm3 = densityGPerCm3Of(looksDoc, localBody);
+    const id = ownBodies.length === 1 && !inst.doc.instances?.length ? fullId : `${fullId}:${localBody.key}`;
+    out.push({ id, body: placed, densityGPerCm3 });
+  }
+
+  if (inst.doc.instances?.length && nestedPath.length < 16) {
+    for (const child of inst.doc.instances) {
+      if (child.hidden) continue;
+      collectStabilityInstanceRecursive(
+        child,
+        inst.doc,
+        worldR,
+        worldT,
+        fullId,
+        host,
+        [...nestedPath, child.id],
+        undefined,
+        out,
+      );
+    }
+  }
+}
+
 function clonePlacedBody(b: BodyResult, rotation: readonly number[], position: readonly number[]): BodyResult {
   return placeBody(
     {
@@ -365,55 +556,17 @@ function collectStabilityBodies(
       const solved = solveDoc(doc).doc;
       for (const inst of solved.instances ?? []) {
         if (inst.hidden) continue;
-        let instBodies = options.instanceBodies?.get(inst.id);
-        if (!instBodies) {
-          try {
-            const evalRes = evaluateDoc(cutDocOf(inst, solved), 0);
-            instBodies = evalRes.ok ? evalRes.bodies : [];
-          } catch {
-            instBodies = [];
-          }
-        }
-        if (!instBodies.length) continue;
-        const looksDoc = looksDocOf(inst);
-        if (inst.physicalOverride !== undefined) {
-          const ov = assertValidPhysicalOverride(inst.physicalOverride, `instances.${inst.id}.physicalOverride`);
-          const placedAll = instBodies.map(b => clonePlacedBody(b, inst.rotation, inst.position));
-          const comWorld: Vec3Tuple | null = ov.centerOfMassLocal
-            ? applyPlacementToPoint(inst.rotation, inst.position, ov.centerOfMassLocal)
-            : combinedBodyCentroid(placedAll, looksDoc);
-          if (comWorld) {
-            out.push({
-              id: inst.id,
-              body: placedAll[0],
-              ...(placedAll.length > 1 ? { extraSupportBodies: placedAll.slice(1) } : {}),
-              densityGPerCm3: densityGPerCm3Of(looksDoc, instBodies[0]),
-              massKgOverride: ov.massKg,
-              comWorldMmOverride: comWorld,
-            });
-            continue;
-          }
-        }
-        for (const localBody of instBodies) {
-          const resolvedPhys = resolveBodyPhysicalProperties(looksDoc, localBody);
-          if (resolvedPhys?.overridden) {
-            const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
-            const id = instBodies.length === 1 ? inst.id : `${inst.id}:${localBody.key}`;
-            out.push({
-              id,
-              body: placed,
-              densityGPerCm3: densityGPerCm3Of(looksDoc, localBody),
-              massKgOverride: resolvedPhys.massKg,
-              comWorldMmOverride: applyPlacementToPoint(inst.rotation, inst.position, resolvedPhys.comLocalMm),
-            });
-            continue;
-          }
-          if (localBody.volume === null || !(localBody.volume > 0) || !localBody.centroid) continue;
-          const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
-          const densityGPerCm3 = densityGPerCm3Of(looksDoc, localBody);
-          const id = instBodies.length === 1 ? inst.id : `${inst.id}:${localBody.key}`;
-          out.push({ id, body: placed, densityGPerCm3 });
-        }
+        collectStabilityInstanceRecursive(
+          inst,
+          solved,
+          IDENTITY_ROT,
+          [0, 0, 0],
+          '',
+          inst,
+          [],
+          options.instanceBodies?.get(inst.id),
+          out,
+        );
       }
     }
   }
