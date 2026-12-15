@@ -77,9 +77,10 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
         made,
       });
       viewStateDiagnostics.push(...evaluatedView.diagnostics);
-      if (evaluatedView.ok) {
-        r.views[viewId] = evaluatedView.projection;
+      if (!evaluatedView.ok) {
+        return `View "${viewId}" state could not be evaluated: ${evaluatedView.error}`;
       }
+      r.views[viewId] = evaluatedView.projection;
     }
   }
   const sections = sheetSections(sectionsCut(doc, sectionsOf(settings), settings.orientation, made)), elements = partElements(doc);

@@ -5,6 +5,7 @@ import { isExplodeTrailEdge, isPhantomOverlayEdge } from '@barocss/cad-projectio
 import { emptyDoc, type PartInstance, type StudioDoc } from '../src/doc/types';
 import { withIds } from '../src/doc/ids';
 import { readDrawingInputs } from '../src/drawing/inputs';
+import { evaluateDrawingViewWithState } from '../src/drawing/viewState';
 import { buildSheet } from '../src/drawing/sheet';
 import { layoutSheet } from '../src/drawing/views';
 import { readDrawing } from '../src/drawing/types';
@@ -637,4 +638,107 @@ test('#4055 regression: mergeSheet does not materialize sheet.viewState defaults
     showExplodeTrails: false,
     displayStateId: 'ds_wire',
   });
+});
+
+test('#4056 & #4057 regression: nested sub-assembly phantom overlay excludes stationary children, readDrawingInputs propagates viewState evaluation errors, and derived config rows inherit Display State bindings', () => {
+  // 1. (#4056) Nested sub-assembly with stationary child ("sub1/housing") + moved child ("sub1/arm")
+  const housingDoc = boxPartDoc(20, 20, 10);
+  const armDoc = boxPartDoc(30, 8, 6);
+  const subDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'housing', name: 'Housing', doc: housingDoc, position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'arm', name: 'Arm', doc: armDoc, position: [50, 0, 0], rotation: [0, 0, 0], grounded: true },
+    ],
+  };
+  let asmDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'sub1', name: 'SubAssembly', doc: subDoc, position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+    ],
+  };
+  asmDoc = upsertAssemblyPosition(asmDoc, {
+    id: 'pos_arm_45',
+    name: 'Arm 45 deg',
+    occurrences: {
+      'sub1/arm': { position: [50, 40, 0], rotation: [0, 0, 45] },
+    },
+  });
+
+  const viewEval = evaluateDrawingViewWithState(asmDoc, 'top', {
+    overlayPositions: [{ assemblyPositionId: 'pos_arm_45', lineStyle: 'phantom' }],
+  });
+  assert.equal(viewEval.ok, true, viewEval.ok ? '' : viewEval.error);
+  if (viewEval.ok) {
+    const phantomEdges = viewEval.projection.edges.filter(isPhantomOverlayEdge);
+    assert.ok(phantomEdges.length > 0, 'moved nested child sub1/arm must emit phantom overlay edges');
+    // Stationary housing sits in x in [0, 20], y in [0, 20]; moved arm is at x >= 35 or y >= 35.
+    // Verify ZERO phantom overlay edges fall inside the stationary housing box [0..20, 0..20]!
+    const leakedIntoHousing = phantomEdges.some(e => e.pieces.some(piece => {
+      if (piece.curve.kind !== 'line') return false;
+      const p0 = piece.curve.a;
+      const p1 = piece.curve.b;
+      return p0[0] >= -1e-3 && p0[0] <= 20.001 && p0[1] >= -1e-3 && p0[1] <= 20.001
+        && p1[0] >= -1e-3 && p1[0] <= 20.001 && p1[1] >= -1e-3 && p1[1] <= 20.001;
+    }));
+    assert.equal(leakedIntoHousing, false, 'stationary nested sibling sub1/housing must NOT leak into phantom overlay edges');
+  }
+
+  // 2. (#4056) readDrawingInputs must propagate viewState evaluation failure instead of silently returning baseline view
+  let badConfigDoc = boxPartDoc(40, 20, 10, true);
+  badConfigDoc = {
+    ...badConfigDoc,
+    designTable: {
+      schemaVersion: 1,
+      activeRowId: 'ok_row',
+      parameterNames: ['w'],
+      rows: [
+        { rowId: 'ok_row', id: 'OK', parameters: { w: 40 } },
+        { rowId: 'bad_row', id: 'Broken', parameters: { w: -50 } },
+      ],
+    },
+  };
+  const badRes = readDrawingInputs(badConfigDoc, readDrawing({
+    sheet: 'A4',
+    projection: 'third',
+    hidden: true,
+    dimensions: [],
+    viewStates: {
+      front: { configRowId: 'bad_row' },
+    },
+  }));
+  assert.equal(typeof badRes, 'string', 'readDrawingInputs must return error string when a bound viewState fails to evaluate');
+  if (typeof badRes === 'string') {
+    assert.ok(badRes.includes('front'), `error message should identify failing view "front", got: ${badRes}`);
+  }
+
+  // 3. (#4057) Derived config row (parentId) inherits parent's displayStateId & displayStateIds
+  let inheritDoc = boxPartDoc(40, 20, 10, true);
+  inheritDoc = upsertDisplayState(inheritDoc, {
+    id: 'ds_wire',
+    name: 'Wireframe',
+    bodies: { b1: { ghost: true, opacity: 0.35 } },
+  });
+  inheritDoc = {
+    ...inheritDoc,
+    designTable: {
+      schemaVersion: 1,
+      activeRowId: 'cfg_2',
+      parameterNames: ['w'],
+      rows: [
+        { rowId: 'cfg_1', id: 'base', parameters: { w: 40 }, displayStateId: 'ds_wire', displayStateIds: ['ds_wire'] },
+        { rowId: 'cfg_2', id: 'tall', parentId: 'cfg_1', parameters: { w: 60 } },
+      ],
+    },
+  };
+
+  const cfgList = getConfigurationDisplayStates(inheritDoc, 'tall');
+  assert.equal(cfgList.activeId, 'ds_wire', 'derived row must inherit active displayStateId from parent');
+  assert.deepEqual(cfgList.displayStates.map(s => s.id), ['ds_wire']);
+  assert.equal(cfgList.diagnostics.length, 0);
+
+  const eff = resolveEffectiveDisplayState(inheritDoc, { configRowId: 'tall' });
+  assert.equal(eff.activeDisplayStateId, 'ds_wire', 'resolveEffectiveDisplayState must apply inherited displayStateId for derived row');
+  assert.equal(eff.bodies.b1.ghost, true);
+  assert.equal(eff.bodies.b1.opacity, 0.35);
 });

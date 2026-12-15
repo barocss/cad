@@ -11,7 +11,7 @@ import type {
   PartInstance,
   StudioDoc,
 } from '../doc/types';
-import { findConfigurationRow, migrateLegacyConfigurations } from './configurations';
+import { findConfigurationRow, migrateLegacyConfigurations, resolveConfigurationRow } from './configurations';
 import { problem, type Problem } from './refusal';
 import { isFiniteNum as finite, isObj as record, isVec3 } from '../util/guards';
 
@@ -397,7 +397,7 @@ export function getConfigurationDisplayStates(
   const diagnostics: DisplayStateDiagnostic[] = [];
   const table = doc.designTable ?? (doc.configurations && Object.keys(doc.configurations).length ? migrateLegacyConfigurations(doc) : null);
   const row = findConfigurationRow(table, configSelector);
-  if (!row) {
+  if (!row || !table) {
     return {
       displayStates: [],
       activeId: null,
@@ -409,10 +409,26 @@ export function getConfigurationDisplayStates(
       }],
     };
   }
+  let effectiveDisplayStateId = row.displayStateId;
+  let effectiveDisplayStateIds: readonly string[] | undefined = row.displayStateIds;
+  try {
+    const resolvedRow = resolveConfigurationRow(table, row.rowId ?? row.id);
+    if (resolvedRow) {
+      effectiveDisplayStateId = resolvedRow.displayStateId;
+      effectiveDisplayStateIds = resolvedRow.displayStateIds;
+    }
+  } catch (cause) {
+    diagnostics.push({
+      severity: 'warning',
+      code: 'UNKNOWN_CONFIGURATION',
+      targetId: configSelector,
+      message: cause instanceof Error ? cause.message : String(cause),
+    });
+  }
   const allById = new Map((doc.displayStates ?? []).map(s => [s.id, s]));
   const ids = new Set<string>();
-  if (row.displayStateId) ids.add(row.displayStateId);
-  for (const id of row.displayStateIds ?? []) ids.add(id);
+  if (effectiveDisplayStateId) ids.add(effectiveDisplayStateId);
+  for (const id of effectiveDisplayStateIds ?? []) ids.add(id);
   const resolved: DisplayState[] = [];
   for (const id of ids) {
     const found = allById.get(id);
@@ -427,8 +443,8 @@ export function getConfigurationDisplayStates(
     }
     resolved.push(found);
   }
-  const activeId = row.displayStateId && allById.has(row.displayStateId)
-    ? row.displayStateId
+  const activeId = effectiveDisplayStateId && allById.has(effectiveDisplayStateId)
+    ? effectiveDisplayStateId
     : (resolved[0]?.id ?? null);
   return { displayStates: resolved, activeId, diagnostics };
 }
@@ -669,15 +685,29 @@ export function resolveEffectiveDisplayState(
   if (!requestedId && options.configRowId) {
     const table = doc.designTable ?? (doc.configurations && Object.keys(doc.configurations).length ? migrateLegacyConfigurations(doc) : null);
     const row = findConfigurationRow(table, options.configRowId);
-    if (!row) {
+    if (!row || !table) {
       diagnostics.push({
         severity: 'warning',
         code: 'UNKNOWN_CONFIGURATION',
         targetId: options.configRowId,
         message: `Configuration "${options.configRowId}" was not found while resolving display state.`,
       });
-    } else if (row.displayStateId) {
-      requestedId = row.displayStateId;
+    } else {
+      let inheritedDisplayStateId = row.displayStateId;
+      try {
+        const resolvedRow = resolveConfigurationRow(table, row.rowId ?? row.id);
+        if (resolvedRow) inheritedDisplayStateId = resolvedRow.displayStateId;
+      } catch (cause) {
+        diagnostics.push({
+          severity: 'warning',
+          code: 'UNKNOWN_CONFIGURATION',
+          targetId: options.configRowId,
+          message: cause instanceof Error ? cause.message : String(cause),
+        });
+      }
+      if (inheritedDisplayStateId) {
+        requestedId = inheritedDisplayStateId;
+      }
     }
   }
   if (!requestedId) requestedId = doc.activeDisplayStateId;
