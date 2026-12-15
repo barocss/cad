@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { brepMassProperties, checkBrep } from '@barocss/cad';
+import { emptyDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, snapshotOf } from '@barocss/cad-model/engine';
 import {
   CODECAD_DEFAULT_UNIT,
@@ -11,6 +12,7 @@ import {
   CODECAD_FORMAT_VERSION,
   CODECAD_MEDIA_TYPE,
   CodeCadSyntaxError,
+  FALLBACK_BOUNDARY_KINDS,
   FIRST_CLASS_BUILDERS,
   SUPPORTED_CODECAD_UNITS,
   SUPPORTED_CODECAD_VERSIONS,
@@ -23,6 +25,210 @@ import {
 
 const PKG_ROOT = resolve(import.meta.dirname, '..');
 const REPO_ROOT = resolve(PKG_ROOT, '..', '..');
+
+interface BuilderRoundTripRow {
+  readonly callee: string;
+  readonly expectedKind: string;
+  readonly targetIndex: number;
+  readonly source: string;
+  readonly assertNode?: (node: Record<string, unknown>) => void;
+}
+
+/**
+ * Table-driven exhaustive round-trip matrix covering ALL 27 first-class v1 builders.
+ * Adding a new first-class builder only requires appending one row here.
+ */
+const FIRST_CLASS_BUILDER_ROUNDTRIP_ROWS: readonly BuilderRoundTripRow[] = [
+  {
+    callee: 'sketch.rectangle',
+    expectedKind: 'sketch',
+    targetIndex: 0,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 20] })\nexport out = sk\n',
+    assertNode: n => assert.equal(n.profile, 'rectangle'),
+  },
+  {
+    callee: 'sketch.circle',
+    expectedKind: 'sketch',
+    targetIndex: 0,
+    source: 'const sk = sketch.circle({ center: [10, 15], radius: 8 })\nexport out = sk\n',
+    assertNode: n => { assert.equal(n.profile, 'circle'); assert.equal(n.radius, 8); },
+  },
+  {
+    callee: 'sketch.polygon',
+    expectedKind: 'sketch',
+    targetIndex: 0,
+    source: 'const sk = sketch.polygon({ points: [[0, 0], [30, 0], [15, 25]] })\nexport out = sk\n',
+    assertNode: n => assert.equal(n.profile, 'polygon'),
+  },
+  {
+    callee: 'sketch.loop',
+    expectedKind: 'sketch',
+    targetIndex: 0,
+    source: 'const sk = sketch.loop({ segments: [{ kind: "line", a: [0, 0], b: [20, 0] }, { kind: "arc", a: [20, 0], b: [0, 0], bulge: 1 }] })\nexport out = sk\n',
+    assertNode: n => { assert.equal(n.profile, 'loop'); assert.equal((n.segments as unknown[]).length, 2); },
+  },
+  {
+    callee: 'extrude',
+    expectedKind: 'extrude',
+    targetIndex: 1,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [20, 20] })\nconst b = extrude(sk, { height: 12 })\nexport out = b\n',
+    assertNode: n => { assert.equal(n.sketch, 0); assert.equal(n.height, 12); },
+  },
+  {
+    callee: 'revolve',
+    expectedKind: 'revolve',
+    targetIndex: 1,
+    source: 'const sk = sketch.polygon({ points: [[5, 0], [15, 0], [15, 20], [5, 20]] })\nconst b = revolve(sk, { axis: "y", origin: [0, 0], angle: 360 })\nexport out = b\n',
+    assertNode: n => { assert.equal(n.sketch, 0); assert.equal(n.axis, 'y'); assert.equal(n.angle, 360); },
+  },
+  {
+    callee: 'loft',
+    expectedKind: 'loft',
+    targetIndex: 0,
+    source: 'const l = loft({ sections: [{ kind: "rectangle", z: 0, min: [0, 0], max: [20, 20] }, { kind: "rectangle", z: 30, min: [5, 5], max: [15, 15] }], smooth: true })\nexport out = l\n',
+    assertNode: n => { assert.equal(n.smooth, true); assert.equal((n.sections as unknown[]).length, 2); },
+  },
+  {
+    callee: 'sweep',
+    expectedKind: 'sweep',
+    targetIndex: 1,
+    source: 'const sk = sketch.circle({ center: [0, 0], radius: 4 })\nconst sw = sweep(sk, { path: [{ kind: "straight", length: 25 }, { kind: "bend", radius: 10, angle: 90, toward: "x" }] })\nexport out = sw\n',
+    assertNode: n => { assert.equal(n.sketch, 0); assert.equal((n.path as unknown[]).length, 2); },
+  },
+  {
+    callee: 'hole',
+    expectedKind: 'hole',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 40] })\nconst b = extrude(sk, { height: 10 })\nconst h = hole(b, { center: [20, 20], radius: 4 })\nexport out = h\n',
+    assertNode: n => { assert.deepEqual(n.parent, { node: 1, side: 'solid' }); assert.equal(n.radius, 4); },
+  },
+  {
+    callee: 'fillet',
+    expectedKind: 'fillet',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 40] })\nconst b = extrude(sk, { height: 10 })\nconst f = fillet(b, { edges: ["n1.side0|n1.top"], radius: 2 })\nexport out = f\n',
+    assertNode: n => { assert.deepEqual(n.edges, ['n1.side0|n1.top']); assert.equal(n.radius, 2); },
+  },
+  {
+    callee: 'chamfer',
+    expectedKind: 'chamfer',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 40] })\nconst b = extrude(sk, { height: 10 })\nconst c = chamfer(b, { edges: ["n1.side0|n1.side1"], distance: 1.5 })\nexport out = c\n',
+    assertNode: n => { assert.deepEqual(n.edges, ['n1.side0|n1.side1']); assert.equal(n.distance, 1.5); },
+  },
+  {
+    callee: 'shell',
+    expectedKind: 'shell',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 40] })\nconst b = extrude(sk, { height: 20 })\nconst sh = shell(b, { thickness: 2, open: ["n1.top"] })\nexport out = sh\n',
+    assertNode: n => { assert.equal(n.thickness, 2); assert.deepEqual(n.open, ['n1.top']); },
+  },
+  {
+    callee: 'draft',
+    expectedKind: 'draft',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 40] })\nconst b = extrude(sk, { height: 20 })\nconst dr = draft(b, { faces: ["n1.side0"], angle: 5, pull: "z" })\nexport out = dr\n',
+    assertNode: n => { assert.equal(n.angle, 5); assert.equal(n.pull, 'z'); },
+  },
+  {
+    callee: 'rib',
+    expectedKind: 'rib',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [60, 40] })\nconst b = extrude(sk, { height: 10 })\nconst r = rib(b, { min: [28, 5, 10], max: [32, 35, 22] })\nexport out = r\n',
+    assertNode: n => { assert.deepEqual(n.min, [28, 5, 10]); assert.deepEqual(n.max, [32, 35, 22]); },
+  },
+  {
+    callee: 'split',
+    expectedKind: 'split',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [40, 20] })\nconst b = extrude(sk, { height: 20 })\nconst sp = split(b, { at: 10, axis: "z", outputSide: "positive" })\nexport out = sp.positive\n',
+    assertNode: n => { assert.equal(n.at, 10); assert.equal(n.axis, 'z'); assert.equal(n.outputSide, 'positive'); },
+  },
+  {
+    callee: 'pattern.linear',
+    expectedKind: 'linear-pattern',
+    targetIndex: 2,
+    source: 'const sk = sketch.circle({ center: [5, 5], radius: 3 })\nconst pin = extrude(sk, { height: 12 })\nconst row = pattern.linear(pin, { axis: "x", spacing: 15, count: 4 })\nexport out = row\n',
+    assertNode: n => { assert.equal(n.axis, 'x'); assert.equal(n.spacing, 15); assert.equal(n.count, 4); },
+  },
+  {
+    callee: 'pattern.circular',
+    expectedKind: 'circular-pattern',
+    targetIndex: 2,
+    source: 'const sk = sketch.circle({ center: [20, 0], radius: 3 })\nconst pin = extrude(sk, { height: 12 })\nconst ring = pattern.circular(pin, { axis: "z", angle: 60, count: 6, pivot: [0, 0, 0] })\nexport out = ring\n',
+    assertNode: n => { assert.equal(n.axis, 'z'); assert.equal(n.angle, 60); assert.equal(n.count, 6); },
+  },
+  {
+    callee: 'boolean.union',
+    expectedKind: 'union',
+    targetIndex: 4,
+    source: 'const s1 = sketch.rectangle({ min: [0, 0], max: [20, 20] })\nconst b1 = extrude(s1, { height: 10 })\nconst s2 = sketch.rectangle({ min: [10, 0], max: [30, 20] })\nconst b2 = extrude(s2, { height: 10 })\nconst u = boolean.union(b1, b2)\nexport out = u\n',
+    assertNode: n => { assert.deepEqual(n.left, { node: 1, side: 'solid' }); assert.deepEqual(n.right, { node: 3, side: 'solid' }); },
+  },
+  {
+    callee: 'boolean.intersect',
+    expectedKind: 'intersect',
+    targetIndex: 4,
+    source: 'const s1 = sketch.rectangle({ min: [0, 0], max: [20, 20] })\nconst b1 = extrude(s1, { height: 10 })\nconst s2 = sketch.rectangle({ min: [10, 0], max: [30, 20] })\nconst b2 = extrude(s2, { height: 10 })\nconst inter = boolean.intersect(b1, b2)\nexport out = inter\n',
+    assertNode: n => { assert.deepEqual(n.left, { node: 1, side: 'solid' }); assert.deepEqual(n.right, { node: 3, side: 'solid' }); },
+  },
+  {
+    callee: 'boolean.difference',
+    expectedKind: 'difference',
+    targetIndex: 4,
+    source: 'const s1 = sketch.rectangle({ min: [0, 0], max: [20, 20] })\nconst b1 = extrude(s1, { height: 10 })\nconst s2 = sketch.circle({ center: [10, 10], radius: 4 })\nconst b2 = extrude(s2, { height: 10 })\nconst diff = boolean.difference(b1, b2)\nexport out = diff\n',
+    assertNode: n => { assert.deepEqual(n.parent, { node: 1, side: 'solid' }); assert.deepEqual(n.tool, { node: 3, side: 'solid' }); },
+  },
+  {
+    callee: 'translate',
+    expectedKind: 'translate',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(sk, { height: 10 })\nconst t = translate(b, { offset: [5, 10, 15] })\nexport out = t\n',
+    assertNode: n => assert.deepEqual(n.offset, [5, 10, 15]),
+  },
+  {
+    callee: 'rotate',
+    expectedKind: 'rotate',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(sk, { height: 10 })\nconst r = rotate(b, { axis: "z", angle: 45, pivot: [5, 5, 0] })\nexport out = r\n',
+    assertNode: n => { assert.equal(n.axis, 'z'); assert.equal(n.angle, 45); },
+  },
+  {
+    callee: 'mirror',
+    expectedKind: 'mirror',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [5, 0], max: [15, 10] })\nconst b = extrude(sk, { height: 10 })\nconst m = mirror(b, { plane: "yz", keep: true })\nexport out = m\n',
+    assertNode: n => { assert.equal(n.plane, 'yz'); assert.equal(n.keep, true); },
+  },
+  {
+    callee: 'scale',
+    expectedKind: 'scale',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(sk, { height: 10 })\nconst sc = scale(b, { factor: 1.5 })\nexport out = sc\n',
+    assertNode: n => assert.equal(n.factor, 1.5),
+  },
+  {
+    callee: 'offsetPlane',
+    expectedKind: 'offset-plane',
+    targetIndex: 0,
+    source: 'const p = offsetPlane({ base: "xy", offset: 25 })\n',
+    assertNode: n => { assert.equal(n.base, 'xy'); assert.equal(n.offset, 25); },
+  },
+  {
+    callee: 'sheet.base',
+    expectedKind: 'sheet-base',
+    targetIndex: 1,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [80, 40] })\nconst base = sheet.base(sk, { thickness: 2, bendRadius: 2, kFactor: 0.4 })\nexport out = base\n',
+    assertNode: n => { assert.equal(n.thickness, 2); assert.equal(n.bendRadius, 2); },
+  },
+  {
+    callee: 'sheet.flange',
+    expectedKind: 'sheet-flange',
+    targetIndex: 2,
+    source: 'const sk = sketch.rectangle({ min: [0, 0], max: [80, 40] })\nconst base = sheet.base(sk, { thickness: 2, bendRadius: 2, kFactor: 0.4 })\nconst fl = sheet.flange(base, { edges: ["n1.side1|n1.top"], length: 25, angleDegrees: 90, bendRadius: 2 })\nexport out = fl\n',
+    assertNode: n => { assert.equal(n.length, 25); assert.equal(n.angleDegrees, 90); },
+  },
+];
 
 describe('@barocss/cad-lang file format contract & strict header validation', () => {
   it('exposes canonical .codecad format constants and emits exact v1 mm header', () => {
@@ -47,7 +253,6 @@ describe('@barocss/cad-lang file format contract & strict header validation', ()
     const hNoUnits = parseCodeCadHeader('// BaroCSS Code-CAD v1\nparam w = 10\n');
     assert.deepEqual(hNoUnits, { version: 1, units: 'mm', hasHeader: true, headerLine: 1 });
 
-    // Headerless defaults to v1 / mm unless requireHeader is true
     const hDefault = parseCodeCadHeader('param w = 10\n');
     assert.deepEqual(hDefault, { version: 1, units: 'mm', hasHeader: false, headerLine: null });
 
@@ -61,7 +266,7 @@ describe('@barocss/cad-lang file format contract & strict header validation', ()
     );
   });
 
-  it('refuses unsupported versions (v2, v0, v1.1) with CODECAD_UNSUPPORTED_VERSION and exact line/column', () => {
+  it('refuses unsupported versions (v2, v0, v01, v1.1, and post-block-comment v2) with CODECAD_UNSUPPORTED_VERSION', () => {
     assert.throws(
       () => codeCadToStudioDoc('// BaroCSS Code-CAD v2 (units: mm)\nparam w = 10\n'),
       (err: unknown) =>
@@ -80,12 +285,28 @@ describe('@barocss/cad-lang file format contract & strict header validation', ()
         && err.details?.version === '0',
     );
     assert.throws(
+      () => codeCadToStudioDoc('// BaroCSS Code-CAD v01 (units: mm)\nparam w = 10\n'),
+      (err: unknown) =>
+        err instanceof CodeCadSyntaxError
+        && err.code === 'CODECAD_UNSUPPORTED_VERSION'
+        && err.line === 1
+        && err.details?.version === '01',
+    );
+    assert.throws(
       () => codeCadToStudioDoc('// BaroCSS Code-CAD v1.1 (units: mm)\nparam w = 10\n'),
       (err: unknown) =>
         err instanceof CodeCadSyntaxError
         && err.code === 'CODECAD_UNSUPPORTED_VERSION'
         && err.line === 1
         && err.details?.version === '1.1',
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('/* file note */ // BaroCSS Code-CAD v2 (units: mm)\nparam w = 10\n'),
+      (err: unknown) =>
+        err instanceof CodeCadSyntaxError
+        && err.code === 'CODECAD_UNSUPPORTED_VERSION'
+        && err.line === 1
+        && err.details?.version === '2',
     );
   });
 
@@ -145,11 +366,163 @@ describe('@barocss/cad-lang file format contract & strict header validation', ()
   });
 });
 
+describe('@barocss/cad-lang exhaustive table-driven builder, body-ref, fallback & diagnostic coverage (#4067, #4071)', () => {
+  it('round-trips all 27 first-class builders idempotently with zero node() fallback', () => {
+    // Ensure the table covers 100% of FIRST_CLASS_BUILDERS with zero drift.
+    assert.deepEqual(
+      FIRST_CLASS_BUILDER_ROUNDTRIP_ROWS.map(r => r.callee).sort(),
+      FIRST_CLASS_BUILDERS.map(b => b.callee).sort(),
+      'table-driven round-trip matrix must cover every entry in FIRST_CLASS_BUILDERS',
+    );
+
+    for (const row of FIRST_CLASS_BUILDER_ROUNDTRIP_ROWS) {
+      const doc1 = codeCadToStudioDoc(row.source);
+      const targetNode = doc1.nodes[row.targetIndex] as unknown as Record<string, unknown>;
+      assert.ok(targetNode, `${row.callee}: expected node at index ${row.targetIndex}`);
+      assert.equal(targetNode.kind, row.expectedKind, `${row.callee}: wrong node.kind`);
+      row.assertNode?.(targetNode);
+
+      const code1 = studioDocToCodeCad(doc1);
+      assert.equal(code1.includes(`${row.callee}(`), true, `${row.callee}: emitter must use first-class builder syntax, got:\n${code1}`);
+      assert.equal(code1.includes('= node('), false, `${row.callee}: first-class builder must NOT fall back to node():\n${code1}`);
+
+      const doc2 = codeCadToStudioDoc(code1, { requireHeader: true });
+      const code2 = studioDocToCodeCad(doc2);
+      assert.equal(code2, code1, `${row.callee}: canonical emission must be idempotent`);
+      assert.equal(diffCodeCadDocs(doc1, doc2).identical, true, `${row.callee}: semantic diff after round-trip must be identical`);
+    }
+  });
+
+  it('round-trips all body side reference selectors (.solid, .positive, .negative, [n]) cleanly', () => {
+    const src = [
+      '// BaroCSS Code-CAD v1 (units: mm)',
+      'const sk = sketch.rectangle({ min: [0, 0], max: [40, 20] })',
+      'const blk = extrude(sk, { height: 20 })',
+      'const sp = split(blk, { at: 10, axis: "z" })',
+      'const movedPos = translate(sp.positive, { offset: [0, 0, 5] })',
+      'const movedNeg = translate(sp.negative, { offset: [0, 0, -5] })',
+      'export upper = movedPos',
+      'export lower = movedNeg',
+      'export piece0 = sp[0]',
+      'export piece1 = sp[1]',
+      '',
+    ].join('\n');
+
+    const doc1 = codeCadToStudioDoc(src, { requireHeader: true });
+    assert.deepEqual((doc1.nodes[3] as unknown as { parent: unknown }).parent, { node: 2, side: 'positive' });
+    assert.deepEqual((doc1.nodes[4] as unknown as { parent: unknown }).parent, { node: 2, side: 'negative' });
+    assert.deepEqual(doc1.outputs.piece0, { node: 2, side: 0 });
+    assert.deepEqual(doc1.outputs.piece1, { node: 2, side: 1 });
+
+    const code1 = studioDocToCodeCad(doc1);
+    assert.ok(code1.includes('sp.positive'));
+    assert.ok(code1.includes('sp.negative'));
+    assert.ok(code1.includes('sp[0]'));
+    assert.ok(code1.includes('sp[1]'));
+
+    const doc2 = codeCadToStudioDoc(code1, { requireHeader: true });
+    assert.equal(studioDocToCodeCad(doc2), code1);
+    assert.equal(diffCodeCadDocs(doc1, doc2).identical, true);
+  });
+
+  it('round-trips representative non-first-class fallback ModelNodes losslessly via node({...})', () => {
+    const fallbackNodes: readonly Record<string, unknown>[] = [
+      { id: 'n2', name: 'span_pat', kind: 'linear-span-pattern', parent: { node: 1, side: 'solid' }, axis: 'x', span: 80, count: 4 },
+      { id: 'n2', name: 'hem_edge', kind: 'sheet-hem', parent: { node: 1, side: 'solid' }, edges: ['n1.side0|n1.top'], hemType: 'closed', length: 6 },
+      { id: 'n2', name: 'dome_top', kind: 'face-dome', parent: { node: 1, side: 'solid' }, face: 'n1.top', height: 4, shape: 'spherical' },
+      { id: 'n2', name: 'curve_sw', kind: 'sweep-curve', sketch: 0, name2: 'rail', path: { kind: 'line', a: [0, 0, 0], b: [0, 0, 30] } },
+    ];
+
+    for (const rawNode of fallbackNodes) {
+      const base = emptyDoc();
+      const doc1: StudioDoc = {
+        ...base,
+        nodes: [
+          { id: 'n0', name: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] } as unknown as ModelNode,
+          { id: 'n1', name: 'box', kind: 'extrude', sketch: 0, height: 10 } as unknown as ModelNode,
+          rawNode as unknown as ModelNode,
+        ],
+        outputs: { out: { node: 2, side: 'solid' } },
+        nextId: 3,
+      };
+
+      const code1 = studioDocToCodeCad(doc1);
+      assert.ok(code1.includes('= node('), `${String(rawNode.kind)}: expected lossless node({...}) fallback`);
+      const doc2 = codeCadToStudioDoc(code1, { requireHeader: true });
+      const code2 = studioDocToCodeCad(doc2);
+      assert.equal(code2, code1, `${String(rawNode.kind)}: fallback emission must be idempotent`);
+      assert.deepEqual(doc2.nodes[2], doc1.nodes[2], `${String(rawNode.kind)}: fallback node payload must round-trip losslessly`);
+      assert.equal(diffCodeCadDocs(doc1, doc2).identical, true);
+    }
+  });
+
+  it('synchronizes chained symbolic parameter expressions and preserves negative/derived parameters', () => {
+    const src = [
+      'param base_w = 40',
+      'param offset_z = -5',
+      'param double_w = base_w * 2',
+      'param span = double_w + 10',
+      'const sk = sketch.rectangle({ min: [0, 0], max: [span, base_w] })',
+      'const b = extrude(sk, { height: 10 })',
+      'const t = translate(b, { offset: [0, 0, offset_z] })',
+      'export main = t',
+    ].join('\n');
+
+    const doc1 = codeCadToStudioDoc(src);
+    assert.equal(doc1.parameters.base_w, 40);
+    assert.equal(doc1.parameters.offset_z, -5);
+    assert.equal(doc1.parameters.double_w, 80);
+    assert.equal(doc1.parameters.span, 90);
+    assert.equal(doc1.parameterExpressions?.double_w, 'base_w * 2');
+    assert.equal(doc1.parameterExpressions?.span, 'double_w + 10');
+
+    const code1 = studioDocToCodeCad(doc1);
+    const doc2 = codeCadToStudioDoc(code1, { requireHeader: true });
+    assert.equal(studioDocToCodeCad(doc2), code1);
+    assert.equal(doc2.parameters.span, 90);
+  });
+
+  it('catches invalid inputs with precise line/column diagnostics (meta-validation)', () => {
+    const invalidCases: readonly { name: string; source: string; line: number; pattern: RegExp }[] = [
+      { name: 'node() missing kind', source: 'const x = node({ radius: 5 })\n', line: 1, pattern: /kind/ },
+      { name: 'unknown builder', source: 'param w = 10\nconst x = foo.bar({ w: w })\n', line: 2, pattern: /Unknown Code-CAD builder/ },
+      { name: 'invalid body side', source: 'const s = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(s, { height: 5 })\nexport x = b.bogus\n', line: 3, pattern: /Unknown body side/ },
+      { name: 'non-numeric body index', source: 'const s = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(s, { height: 5 })\nexport x = b["bad"]\n', line: 3, pattern: /numeric body part index/ },
+      { name: 'non-object options arg', source: 'const s = sketch.rectangle({ min: [0, 0], max: [10, 10] })\nconst b = extrude(s, 123)\n', line: 2, pattern: /must be an options object/ },
+      { name: 'unknown identifier', source: 'const s = sketch.rectangle({ min: [0, 0], max: [missingParam, 10] })\n', line: 1, pattern: /Unknown identifier/ },
+      { name: 'unterminated string', source: 'const s = sketch.rectangle({ name: "oops })\n', line: 1, pattern: /Unterminated string/ },
+      { name: 'unterminated block comment', source: 'param a = 1\n/* never closed\n', line: 2, pattern: /Unterminated block comment/ },
+      { name: 'unexpected character', source: 'param a = 1\n@bad\n', line: 2, pattern: /Unexpected character/ },
+      { name: 'forbidden prototype key', source: 'param __proto__ = 1\n', line: 1, pattern: /Forbidden/ },
+      { name: 'unbalanced parens', source: 'param bad = 1 ) ( 2\n', line: 1, pattern: /Unexpected|Unbalanced/ },
+    ];
+
+    for (const tc of invalidCases) {
+      assert.throws(
+        () => codeCadToStudioDoc(tc.source),
+        (err: unknown) =>
+          err instanceof CodeCadSyntaxError
+          && err.line === tc.line
+          && err.column >= 1
+          && tc.pattern.test(err.message),
+        `invalid case "${tc.name}" did not throw expected CodeCadSyntaxError at line ${tc.line}`,
+      );
+    }
+
+    const deep = `${'['.repeat(70)}1${']'.repeat(70)}`;
+    assert.throws(
+      () => codeCadToStudioDoc(`const sk = sketch.polygon({ points: ${deep} })`),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /Maximum nesting depth/.test(err.message),
+    );
+  });
+});
+
 describe('@barocss/cad-lang runnable examples, SPEC.md sync & docs/dsl.md invariants', () => {
-  it('parses, evaluates to valid B-rep, and idempotently round-trips every .codecad file in examples/', () => {
+  it('parses, evaluates to valid B-rep, and idempotently round-trips every .codecad file in examples/ (with 05 pattern example free of node() fallback)', () => {
     const examplesDir = join(PKG_ROOT, 'examples');
     const files = readdirSync(examplesDir).filter(f => f.endsWith(CODECAD_FILE_EXTENSION)).sort();
-    assert.ok(files.length >= 3, `expected >= 3 runnable examples in examples/, got ${files.length}`);
+    assert.ok(files.length >= 5, `expected >= 5 runnable examples in examples/, got ${files.length}`);
+    assert.ok(files.includes('05-patterned-mounting-rail.codecad'));
 
     for (const file of files) {
       const source = readFileSync(join(examplesDir, file), 'utf8');
@@ -167,8 +540,11 @@ describe('@barocss/cad-lang runnable examples, SPEC.md sync & docs/dsl.md invari
       const vol1 = brepMassProperties(brep1, 1).volume;
       assert.ok(vol1 > 0, `${file}: expected positive volume, got ${vol1}`);
 
-      // Lossless idempotent round-trip
       const emitted1 = studioDocToCodeCad(doc1);
+      if (file === '05-patterned-mounting-rail.codecad') {
+        assert.ok(emitted1.includes('pattern.linear('), `${file}: must emit first-class pattern.linear(...)`);
+        assert.equal(emitted1.includes('= node('), false, `${file}: pattern example must NOT contain node() fallback`);
+      }
       const doc2 = codeCadToStudioDoc(emitted1, { requireHeader: true });
       const emitted2 = studioDocToCodeCad(doc2);
       assert.equal(emitted2, emitted1, `${file}: canonical emission must be idempotent`);
@@ -177,36 +553,24 @@ describe('@barocss/cad-lang runnable examples, SPEC.md sync & docs/dsl.md invari
     }
   });
 
-  it('keeps SPEC.md builder reference 1:1 synchronized with FIRST_CLASS_BUILDERS and verifies docs/dsl.md', () => {
+  it('keeps SPEC.md builder & fallback reference 1:1 synchronized with code and verifies ADR + docs/dsl.md', () => {
     const specMd = readFileSync(join(PKG_ROOT, 'SPEC.md'), 'utf8');
-    assert.equal(FIRST_CLASS_BUILDERS.length, 19);
+    assert.equal(FIRST_CLASS_BUILDERS.length, 27);
     for (const spec of FIRST_CLASS_BUILDERS) {
       assert.ok(specMd.includes(`\`${spec.callee}\``), `SPEC.md is missing first-class builder "${spec.callee}"`);
+    }
+    for (const kind of FALLBACK_BOUNDARY_KINDS) {
+      assert.ok(specMd.includes(`\`${kind}\``), `SPEC.md is missing fallback boundary kind "${kind}"`);
     }
     assert.ok(specMd.includes('CODECAD_UNSUPPORTED_VERSION'));
     assert.ok(specMd.includes('CODECAD_UNSUPPORTED_UNIT'));
     assert.ok(specMd.includes('```ebnf'));
+    assert.ok(specMd.includes('Architecture Decision Record (ADR)'), 'SPEC.md must record builder vs repeat/loop ADR');
 
     const dslMd = readFileSync(join(REPO_ROOT, 'docs', 'dsl.md'), 'utf8');
     assert.ok(dslMd.includes('@barocss/cad-lang'));
     assert.ok(dslMd.includes('@barocss/cad-react/dsl'));
     assert.ok(dslMd.includes('JSON Command Script'));
     assert.ok(dslMd.includes('barocss/cad-studio'));
-  });
-
-  it('enforces parser security guards (prototype keys, nesting depth, balanced parens)', () => {
-    assert.throws(
-      () => codeCadToStudioDoc('param __proto__ = 1'),
-      (err: unknown) => err instanceof CodeCadSyntaxError && err.code === 'CODECAD_SYNTAX_ERROR' && err.line === 1,
-    );
-    assert.throws(
-      () => codeCadToStudioDoc('param bad = 1 ) ( 2'),
-      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1,
-    );
-    const deep = `${'['.repeat(70)}1${']'.repeat(70)}`;
-    assert.throws(
-      () => codeCadToStudioDoc(`const sk = sketch.polygon({ points: ${deep} })`),
-      (err: unknown) => err instanceof CodeCadSyntaxError && /Maximum nesting depth/.test(err.message),
-    );
   });
 });

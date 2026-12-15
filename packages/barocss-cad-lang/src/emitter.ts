@@ -81,32 +81,44 @@ function emitNodeStatement(node: ModelNode, index: number, varName: string, varB
   const idVal = featureId([node], 0) === 'n0' && !raw.id ? `n${index}` : (raw.id as string | undefined);
   const commonBase = { ...(idVal ? { id: idVal } : {}), ...(typeof raw.name === 'string' ? { name: raw.name } : {}) };
 
-  if (node.kind === 'sketch' && (node.profile === 'rectangle' || node.profile === 'circle' || node.profile === 'polygon')) {
+  if (
+    node.kind === 'sketch'
+    && (node.profile === 'rectangle' || node.profile === 'circle' || node.profile === 'polygon' || node.profile === 'loop')
+  ) {
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.profile;
     return `const ${varName} = sketch.${node.profile}(${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'extrude') {
+  if (node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep') {
     const skVar = varByIndex[node.sketch] ?? `n${node.sketch}`;
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.sketch;
-    return `const ${varName} = extrude(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+    return `const ${varName} = ${node.kind}(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'revolve') {
-    const skVar = varByIndex[node.sketch] ?? `n${node.sketch}`;
+  if (node.kind === 'loft') {
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
-    delete rest.sketch;
-    return `const ${varName} = revolve(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+    return `const ${varName} = loft(${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'hole' || node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'shell') {
+  if (
+    node.kind === 'hole' || node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'shell'
+    || node.kind === 'draft' || node.kind === 'rib' || node.kind === 'split'
+  ) {
     const pRef = formatBodyRef(node.parent, varByIndex);
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.parent;
     return `const ${varName} = ${node.kind}(${pRef}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+  }
+  if (node.kind === 'linear-pattern' || node.kind === 'circular-pattern') {
+    const pRef = formatBodyRef(node.parent, varByIndex);
+    const rest: Record<string, unknown> = { ...raw };
+    delete rest.kind;
+    delete rest.parent;
+    const method = node.kind === 'linear-pattern' ? 'linear' : 'circular';
+    return `const ${varName} = pattern.${method}(${pRef}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
   if (node.kind === 'union' || node.kind === 'intersect') {
     const aRef = formatBodyRef(node.left, varByIndex);

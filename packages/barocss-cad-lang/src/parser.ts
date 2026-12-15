@@ -264,21 +264,36 @@ export function codeCadToStudioDoc(source: string, options: CodeCadParseOptions 
       ...o,
     });
 
-    if (callee === 'sketch.rectangle' || callee === 'sketch.circle' || callee === 'sketch.polygon') {
+    if (
+      callee === 'sketch.rectangle' || callee === 'sketch.circle'
+      || callee === 'sketch.polygon' || callee === 'sketch.loop'
+    ) {
       const profile = callee.slice('sketch.'.length);
       return { ...withDefaultId(objArg(0)), kind: 'sketch', profile } as unknown as ModelNode;
     }
-    if (callee === 'extrude' || callee === 'revolve' || callee === 'sheet.base') {
+    if (callee === 'extrude' || callee === 'revolve' || callee === 'sweep' || callee === 'sheet.base') {
       const kind = callee === 'sheet.base' ? 'sheet-base' : callee;
       const sketch = toNodeIndex(args[0], callee, tok);
       return { ...withDefaultId(objArg(1)), kind, sketch } as unknown as ModelNode;
     }
+    if (callee === 'loft') {
+      return { ...withDefaultId(objArg(0)), kind: 'loft' } as unknown as ModelNode;
+    }
     if (
       callee === 'hole' || callee === 'fillet' || callee === 'chamfer' || callee === 'shell'
+      || callee === 'draft' || callee === 'rib' || callee === 'split'
       || callee === 'translate' || callee === 'rotate' || callee === 'mirror' || callee === 'scale'
       || callee === 'sheet.flange'
+      || callee === 'pattern.linear' || callee === 'pattern.circular'
     ) {
-      const kind = callee === 'sheet.flange' ? 'sheet-flange' : callee;
+      const kind =
+        callee === 'sheet.flange'
+          ? 'sheet-flange'
+          : callee === 'pattern.linear'
+            ? 'linear-pattern'
+            : callee === 'pattern.circular'
+              ? 'circular-pattern'
+              : callee;
       const parent = toBodyRef(args[0], callee, tok);
       return { ...withDefaultId(objArg(1)), kind, parent } as unknown as ModelNode;
     }

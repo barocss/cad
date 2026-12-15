@@ -164,6 +164,7 @@ jobs:
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
+            "cad-lang::pnpm --filter @barocss/cad-lang test" \
             "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
             "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
             "plugin-wave3::pnpm --filter @barocss/plugin-convergent-mesh test && pnpm --filter @barocss/plugin-lattice-3mf test && pnpm --filter @barocss/plugin-vcarve-text test && pnpm --filter @barocss/plugin-runtime test" \

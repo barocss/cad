@@ -13,6 +13,16 @@ export interface CodeCadDiffReport {
   readonly unifiedLines: readonly string[];
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter(k => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
 /** Compute both a semantic parameter/feature diff and a readable unified Code-CAD text diff. */
 export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffReport {
   const codeA = studioDocToCodeCad(docA, { includeHeader: false }).trimEnd().split('\n');
@@ -32,8 +42,8 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!Object.hasOwn(docB.parameters, k)) removedParameters.push(k);
   }
 
-  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), JSON.stringify(n)]));
-  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), JSON.stringify(n)]));
+  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), canonicalJson(n)]));
+  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), canonicalJson(n)]));
   const addedNodes: string[] = [];
   const removedNodes: string[] = [];
   const changedNodes: string[] = [];
@@ -77,7 +87,7 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     && addedNodes.length === 0
     && removedNodes.length === 0
     && changedNodes.length === 0
-    && JSON.stringify(docA.outputs) === JSON.stringify(docB.outputs);
+    && canonicalJson(docA.outputs) === canonicalJson(docB.outputs);
 
   return {
     identical,

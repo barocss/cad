@@ -3,7 +3,7 @@
 Official **BaroCSS Code-CAD** (`.codecad`) language package — a zero-eval, deterministic, bidirectional compiler, emitter, header validator, and semantic differ for `StudioDoc` parametric CAD timelines.
 
 - **Pure ESM, zero `node:*` imports** — runs identically in browsers, Web Workers, edge runtimes, and Node.js 22+.
-- **Lossless bidirectional round-trip** — `StudioDoc ↔ .codecad` with 19 first-class feature builders plus lossless `node({...})` fallback for all `StudioDoc` node kinds.
+- **Lossless bidirectional round-trip** — `StudioDoc ↔ .codecad` with 27 first-class feature builders (including `sketch.loop`, `pattern.linear`, `pattern.circular`, `loft`, `sweep`, `draft`, `rib`, `split`) plus lossless `node({...})` fallback for all `StudioDoc` node kinds.
 - **Strict v1 file format contract** — `.codecad` extension, canonical `// BaroCSS Code-CAD v1 (units: mm)` header, and structured `{ line, column }` refusals on unsupported versions (`v2`) or units (`in`).
 - **Semantic + unified diffing** — `diffCodeCadDocs(docA, docB)` computes exact parameter/node deltas alongside a minimal LCS unified diff.
 
@@ -65,5 +65,5 @@ console.log(CODECAD_FILE_EXTENSION, diff.changedParameters, diff.unifiedLines);
 | `studioDocToCodeCad(doc, { includeHeader? })` | Deterministic emitter transpiling `StudioDoc` → `.codecad` |
 | `diffCodeCadDocs(docA, docB)` | Semantic parameter/node diff + LCS unified text diff |
 | `tokenizeCodeCad(source)` | Zero-eval lexer with 1-based `{ line, col }` tokens |
-| `FIRST_CLASS_BUILDERS` | Canonical metadata table of all 19 v1 first-class builders |
+| `FIRST_CLASS_BUILDERS`, `FALLBACK_BOUNDARY_KINDS` | Canonical metadata table of all 27 v1 first-class builders & explicit fallback boundary |
 | `CodeCadSyntaxError` | Structured error with `code`, `line`, `column`, and `details` |
