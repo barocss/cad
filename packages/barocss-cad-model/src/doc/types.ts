@@ -276,6 +276,23 @@ export interface LocalDatumFrame {
   };
 }
 
+/** An unordered physical contact pair of two distinct assembly occurrence IDs (#3862). */
+export type ContactSetPair = readonly [string, string];
+
+/** Assembly contact-sets configuration governing physical contact-stop solving (#3862). */
+export interface ContactSetsConfig {
+  /** Whether physical contact-stop enforcement is enabled during mechanism sweeps and drags. */
+  readonly enabled: boolean;
+  /** When true, every unordered pair of distinct non-hidden assembly occurrences participates in contact detection. */
+  readonly allComponents?: boolean;
+  /** Explicit unordered pairs of occurrence IDs `[occurrenceA, occurrenceB]` participating in contact detection. */
+  readonly pairs: readonly ContactSetPair[];
+  /** Optional minimum clearance margin in mm (>= 0, default 0). */
+  readonly clearanceMm?: number;
+  /** Optional Coulomb friction coefficient mu (>= 0, default 0) used for motion reaction force estimates. */
+  readonly frictionCoefficient?: number;
+}
+
 export interface StudioDoc {
   format: 'barocss-cad-model';
   /** 4: explicit route bundles; 3: stable body keys (schema 1 and 2 files are refused on read, D365). */
@@ -353,6 +370,8 @@ export interface StudioDoc {
   frameIsolation?: PartFrameIsolation;
   /** Explicitly published elements allowed across `local-only` part boundaries (#3903). */
   publishedElements?: PublishedElement[];
+  /** Assembly contact-sets configuration for physical contact-stop solving & motion CAE load cases (#3862). */
+  contactSets?: ContactSetsConfig;
 }
 
 /** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
@@ -414,7 +433,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'contactSets', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

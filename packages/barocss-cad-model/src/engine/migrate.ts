@@ -39,6 +39,7 @@ import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentDesignForms } from './designFormsValidate';
 import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
+import { validateDocumentContactSets } from '../doc/contactSets';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentSimulation } from './simulationStudy';
 import { parsePcbFitBinding } from '../doc/pcbStepManifest';
@@ -94,6 +95,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (designFormsProblem) return { error: designFormsProblem };
   const [frameIsolationFinding] = validateDocumentFrameIsolation(o as unknown as StudioDoc);
   if (frameIsolationFinding) return { error: frameIsolationFinding.message };
+  const [contactSetFinding] = validateDocumentContactSets(o);
+  if (contactSetFinding) return { error: contactSetFinding.message };
   const sectionProblem = firstProblem(checkDocumentSectionViews(o));
   if (sectionProblem) return { error: sectionProblem };
   const simulationProblem = firstProblem(checkDocumentSimulation(o));

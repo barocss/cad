@@ -5,7 +5,7 @@
 
 Single-source-of-truth command catalog generated directly from `CadCommandRegistry` (`packages/barocss-cad-model/src/commands/commandRegistry.ts`).
 
-- **Registered Commands**: `21`
+- **Registered Commands**: `24`
 - **Parameter Validation**: Strict JSON Schema (`additionalProperties: false`) with Levenshtein typo suggestions (e.g., `operaton` → `operation`, `raduis` → `radius`).
 - **Script Runner**: `runCommandScript({ schemaVersion: 1, commands: [...] })` / `barocss-cad run-script <script.json>` / MCP `run_command_script`.
 - **Timeline Reverse Export**: `exportDocumentToCommandScript(doc)` / `barocss-cad export-command-script <file.bcad>` / MCP `export_command_script`.
@@ -17,6 +17,9 @@ Single-source-of-truth command catalog generated directly from `CadCommandRegist
 | `boolean` | `modify` | `doc` | Combine two solid bodies via union, difference, or intersect. |
 | `carve` | `carve` | `doc` | Carve 2–3 directional silhouette sketches into one watertight B-Rep solid. |
 | `chamfer` | `modify` | `doc` | Apply an edge chamfer to one or more solid edges. |
+| `contact.add_pair` | `assembly` | `doc` | Add an unordered physical contact pair [occurrenceA, occurrenceB] to the document contact sets. |
+| `contact.enable_sets` | `assembly` | `doc` | Enable or configure assembly Contact Sets (physical contact-stop enforcement mode, clearance, friction). |
+| `contact.list` | `assembly` | `none` | Inspect active assembly Contact Sets configuration, explicit pairs, and resolved active contact pairs. |
 | `delete_face_heal` | `direct` | `doc` | Remove solid faces and analytically heal surrounding faces via deleteFacesAndHeal. |
 | `doc.apply_design_form` | `document` | `doc` | Validate and batch-apply values to an embedded declarative JSON design form (parameters, configurations, or plugin feature fields). |
 | `doc.new` | `document` | `doc` | Create or reset an empty parametric CAD document. |
@@ -84,6 +87,38 @@ Apply an edge chamfer to one or more solid edges.
 | `angle` | `number` | No | > 0, <= 89.9 | Optional chamfer angle in degrees. |
 | `targetNode` | `integer` | No | >= 0 | Optional target solid node index. |
 | `overflow` | string (`auto`, `none`) | No | — | Overflow handling mode. |
+
+### `contact.add_pair`
+
+Add an unordered physical contact pair [occurrenceA, occurrenceB] to the document contact sets.
+
+- **Category**: `assembly` · **Side Effects**: `doc` · **Additional Properties**: `false`
+
+| Parameter | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `occurrenceA` | `string` | Yes | minLength: 1 | First assembly occurrence ID (or "base"). |
+| `occurrenceB` | `string` | Yes | minLength: 1 | Second distinct assembly occurrence ID. |
+
+### `contact.enable_sets`
+
+Enable or configure assembly Contact Sets (physical contact-stop enforcement mode, clearance, friction).
+
+- **Category**: `assembly` · **Side Effects**: `doc` · **Additional Properties**: `false`
+
+| Parameter | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | `boolean` | No | — | Enable (true) or disable (false) physical contact sets (default true). |
+| `allComponents` | `boolean` | No | — | When true, every unordered pair of distinct non-hidden assembly occurrences participates. |
+| `clearanceMm` | `number` | No | >= 0 | Optional minimum Euclidean clearance margin in mm (>= 0). |
+| `frictionCoefficient` | `number` | No | >= 0 | Optional Coulomb friction coefficient mu (>= 0) for reaction forces. |
+
+### `contact.list`
+
+Inspect active assembly Contact Sets configuration, explicit pairs, and resolved active contact pairs.
+
+- **Category**: `assembly` · **Side Effects**: `none` · **Additional Properties**: `false`
+
+_No parameters._
 
 ### `delete_face_heal`
 

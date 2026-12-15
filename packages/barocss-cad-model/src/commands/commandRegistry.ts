@@ -17,6 +17,7 @@ import {
 } from '../app/vefbAgentActions';
 import { withNode } from '../doc/graph';
 import { isLocalOnlyPart, validateDocumentFrameIsolation } from '../doc/frameIsolation';
+import { addContactPair, enableContactSets, listContactSets } from '../assembly/contactSets';
 import { featureId } from '../doc/ids';
 import type {
   BodyRef,
@@ -48,6 +49,7 @@ export type CadCommandCategory =
   | 'direct'
   | 'carve'
   | 'mesh'
+  | 'assembly'
   | 'export';
 
 export interface CadCommandJsonSchemaProperty {
@@ -2537,6 +2539,107 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
           bytes: artifact.bytes,
           ...(artifact.out ? { out: artifact.out } : {}),
         },
+        warnings: EMPTY_WARNINGS,
+      };
+    },
+  });
+
+  // 20. contact.enable_sets
+  registry.register({
+    id: 'contact.enable_sets',
+    category: 'assembly',
+    description: 'Enable or configure assembly Contact Sets (physical contact-stop enforcement mode, clearance, friction).',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: 'Enable (true) or disable (false) physical contact sets (default true).' },
+        allComponents: { type: 'boolean', description: 'When true, every unordered pair of distinct non-hidden assembly occurrences participates.' },
+        clearanceMm: { type: 'number', minimum: 0, description: 'Optional minimum Euclidean clearance margin in mm (>= 0).' },
+        frictionCoefficient: { type: 'number', minimum: 0, description: 'Optional Coulomb friction coefficient mu (>= 0) for reaction forces.' },
+      },
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const res = enableContactSets(ctx.doc, {
+        ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+        ...(typeof params.allComponents === 'boolean' ? { allComponents: params.allComponents } : {}),
+        ...(typeof params.clearanceMm === 'number' ? { clearanceMm: params.clearanceMm } : {}),
+        ...(typeof params.frictionCoefficient === 'number' ? { frictionCoefficient: params.frictionCoefficient } : {}),
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          commandId: 'contact.enable_sets',
+          doc: ctx.doc,
+          refusal: { code: res.code, message: res.message },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      return finalizeDocMutation('contact.enable_sets', ctx.doc, res.doc, { ...res.summary });
+    },
+  });
+
+  // 21. contact.add_pair
+  registry.register({
+    id: 'contact.add_pair',
+    category: 'assembly',
+    description: 'Add an unordered physical contact pair [occurrenceA, occurrenceB] to the document contact sets.',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        occurrenceA: { type: 'string', minLength: 1, description: 'First assembly occurrence ID (or "base").' },
+        occurrenceB: { type: 'string', minLength: 1, description: 'Second distinct assembly occurrence ID.' },
+      },
+      required: ['occurrenceA', 'occurrenceB'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const res = addContactPair(ctx.doc, String(params.occurrenceA ?? ''), String(params.occurrenceB ?? ''));
+      if (!res.ok) {
+        return {
+          ok: false,
+          commandId: 'contact.add_pair',
+          doc: ctx.doc,
+          refusal: { code: res.code, message: res.message },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      return finalizeDocMutation('contact.add_pair', ctx.doc, res.doc, {
+        pair: res.pair,
+        added: res.added === true,
+        ...res.summary,
+      });
+    },
+  });
+
+  // 22. contact.list
+  registry.register({
+    id: 'contact.list',
+    category: 'assembly',
+    description: 'Inspect active assembly Contact Sets configuration, explicit pairs, and resolved active contact pairs.',
+    sideEffects: 'none',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    execute: (ctx) => {
+      const summary = listContactSets(ctx.doc);
+      const rev = revisionOf(ctx.doc);
+      return {
+        ok: true,
+        commandId: 'contact.list',
+        doc: ctx.doc,
+        historyDelta: 0,
+        addedNodeIndices: EMPTY_INDICES,
+        addedFeatureIds: EMPTY_IDS,
+        bodyCount: 0,
+        volumeMm3: null,
+        revisionBefore: rev,
+        revisionAfter: rev,
+        receipt: { ...summary },
         warnings: EMPTY_WARNINGS,
       };
     },

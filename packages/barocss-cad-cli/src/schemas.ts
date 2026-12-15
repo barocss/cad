@@ -1884,6 +1884,82 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['targetKind', 'targetId', 'revision', 'digest', 'overrides']),
     annotations: { title: 'Set or Clear Physical/Collision Override', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'contact.enable_sets',
+    title: 'Enable or Configure Assembly Contact Sets',
+    description: 'Enable or configure physical Contact Sets on the active assembly document (`enabled`, `allComponents`, `clearanceMm`, `frictionCoefficient`).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: { type: 'boolean', description: 'Enable (true) or disable (false) physical contact sets (default true).' },
+        allComponents: { type: 'boolean', description: 'When true, all unordered pairs of distinct non-hidden occurrences participate.' },
+        clearanceMm: { type: 'number', minimum: 0, description: 'Optional minimum Euclidean clearance margin in mm (>= 0).' },
+        frictionCoefficient: { type: 'number', minimum: 0, description: 'Optional Coulomb friction coefficient mu (>= 0).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      enabled: { type: 'boolean' },
+      allComponents: { type: 'boolean' },
+      pairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      resolvedPairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      clearanceMm: { type: 'number' },
+      frictionCoefficient: { type: 'number' },
+      savedPath: { type: ['string', 'null'] },
+    }, ['revision', 'digest', 'enabled', 'allComponents', 'pairs', 'resolvedPairs']),
+    annotations: { title: 'Enable or Configure Assembly Contact Sets', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'contact.add_pair',
+    title: 'Add Assembly Contact Pair',
+    description: 'Add an unordered physical contact pair `[occurrenceA, occurrenceB]` to the active document Contact Sets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        occurrenceA: { type: 'string', minLength: 1, description: 'First assembly occurrence ID (or "base").' },
+        occurrenceB: { type: 'string', minLength: 1, description: 'Second distinct assembly occurrence ID.' },
+      },
+      required: ['occurrenceA', 'occurrenceB'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      pair: { type: 'array', items: { type: 'string' } },
+      added: { type: 'boolean' },
+      enabled: { type: 'boolean' },
+      allComponents: { type: 'boolean' },
+      pairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      resolvedPairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      savedPath: { type: ['string', 'null'] },
+    }, ['revision', 'digest', 'pair', 'added', 'pairs', 'resolvedPairs']),
+    annotations: { title: 'Add Assembly Contact Pair', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'contact.list',
+    title: 'List Assembly Contact Sets',
+    description: 'Inspect configured and active resolved physical contact pairs on the active assembly document.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional .bcad file path (defaults to current active session document).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      enabled: { type: 'boolean' },
+      allComponents: { type: 'boolean' },
+      pairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      resolvedPairs: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+      clearanceMm: { type: 'number' },
+      frictionCoefficient: { type: 'number' },
+    }, ['revision', 'digest', 'enabled', 'allComponents', 'pairs', 'resolvedPairs']),
+    annotations: { title: 'List Assembly Contact Sets', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
