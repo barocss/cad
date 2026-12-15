@@ -76,7 +76,14 @@ export {
   type VariantFailedFeature,
   type VariantReportEntry,
 } from './exportVariants.ts';
-export { encodeBodiesGlb } from './glb.ts';
+export {
+  encodeBodiesGlb,
+  encodeBodiesGlbWithReport,
+  type BodiesGlbExportResult,
+  type BodyGlbExportReport,
+  type EncodeBodiesGlbOptions,
+  type GlbMaterialExportSummary,
+} from './glb.ts';
 export {
   HEADLESS_RENDER_CAPABILITY,
   MAX_CONCURRENT_RENDER_JOBS,

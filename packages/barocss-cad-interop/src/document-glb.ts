@@ -2,8 +2,13 @@ import type { CadDocumentResult } from '@barocss/cad';
 import { prepareBaroCadDocumentPrimitiveNativeRefsV2 } from './document.js';
 import type { BaroCadDocumentPrimitiveBindingV2, BaroCadDocumentPrimitiveOptionsV2,
   BaroCadDocumentPrimitiveRefV2 } from './document.js';
-import { encodeNativePreviewGlb } from './glb.js';
-import type { NativeGlbCurve } from './glb.js';
+import {
+  encodeNativePreviewGlbWithReport,
+  type CadPreviewGlbOptions,
+  type CadPreviewGlbSurfaceReport,
+  type NativeGlbCurve,
+} from './glb-preview.js';
+import type { GlbPbrMaterialOutput, GlbUvReport } from './glb-uv-pbr.js';
 import { validateBaroCadParseOptions } from './native.js';
 import { prepareCadPreviewMesh } from './packet.js';
 import type { PreparedCadMesh } from './packet.js';
@@ -22,6 +27,8 @@ export interface BaroCadDocumentGlbMappingV1 {
   readonly curveSampleVersion?: 0 | 1;
   readonly curveDomain?: readonly [number, number];
 }
+
+export type BaroCadDocumentDisplayGlbOptionsV1 = BaroCadDocumentPrimitiveOptionsV2 & CadPreviewGlbOptions;
 
 export interface BaroCadDocumentDisplayGlbReportV1 {
   readonly schema: 'barocad-document-display-glb-report';
@@ -45,6 +52,12 @@ export interface BaroCadDocumentDisplayGlbReportV1 {
   readonly omitted: readonly string[];
   readonly unsupported: readonly string[];
   readonly unselectedBodyIds: readonly string[];
+  /** Aggregate UV unwrap quality metrics (distortion & overlap) when `textureUv: true` (#4066). */
+  readonly uvReport?: GlbUvReport;
+  /** Per-surface UV & material summary when `textureUv` or `materials` options are provided (#4066). */
+  readonly surfaceReports?: readonly CadPreviewGlbSurfaceReport[];
+  /** Resolved glTF 2.0 PBR materials when `textureUv` or `materials` options are provided (#4066). */
+  readonly materials?: readonly GlbPbrMaterialOutput[];
 }
 
 export interface BaroCadDocumentDisplayGlbResultV1 {
@@ -106,9 +119,25 @@ function nodeMetadata(binding: BaroCadDocumentPrimitiveBindingV2,
 
 /** Export only selected authoritative document bodies through the existing display GLB writer. */
 export function exportBaroCadDocumentDisplayGlb(
-  result: CadDocumentResult, options: BaroCadDocumentPrimitiveOptionsV2,
+  result: CadDocumentResult, options: BaroCadDocumentDisplayGlbOptionsV1,
 ): BaroCadDocumentDisplayGlbResultV1 {
-  const selected = prepareBaroCadDocumentPrimitiveNativeRefsV2(result, options);
+  const hasUvPbr = options !== null
+    && typeof options === 'object'
+    && (
+      Object.hasOwn(options, 'textureUv')
+      || Object.hasOwn(options, 'uvPadding')
+      || Object.hasOwn(options, 'maxChartAngleDeg')
+      || Object.hasOwn(options, 'materials')
+      || Object.hasOwn(options, 'vertexColors')
+    );
+  const primitiveOptions: BaroCadDocumentPrimitiveOptionsV2 = hasUvPbr
+    ? {
+        native: options.native,
+        basis: options.basis,
+        ...(options.bodyIds !== undefined ? { bodyIds: options.bodyIds } : {}),
+      }
+    : options;
+  const selected = prepareBaroCadDocumentPrimitiveNativeRefsV2(result, primitiveOptions);
   const native = validateBaroCadParseOptions(options.native);
   if (native.unitsPerMillimeter !== 0.001) {
     throw new RangeError('Document display GLB requires 0.001 metre per native millimetre');
@@ -169,8 +198,24 @@ export function exportBaroCadDocumentDisplayGlb(
     mappings, preserved: [...preserved], approximated: [...approximated],
     omitted: [...omitted], unsupported: [...unsupported], unselectedBodyIds,
   };
-  const glb = encodeNativePreviewGlb(surfaces.map(value => value.mesh),
-    surfaces.map(value => value.metadata), curves.map(value => value.curve), assetMetadata);
+  const emitUvPbr = options.textureUv === true || options.materials !== undefined || options.vertexColors !== undefined;
+  const encoded = encodeNativePreviewGlbWithReport(
+    surfaces.map(value => value.mesh),
+    surfaces.map(value => value.metadata),
+    curves.map(value => value.curve),
+    assetMetadata,
+    emitUvPbr
+      ? {
+          textureUv: options.textureUv,
+          uvPadding: options.uvPadding,
+          maxChartAngleDeg: options.maxChartAngleDeg,
+          materials: options.materials,
+          vertexColors: options.vertexColors,
+          materialLookupKeys: surfaces.map(value => value.bodyId),
+        }
+      : undefined,
+  );
+  const glb = encoded.glb;
   const report: BaroCadDocumentDisplayGlbReportV1 = {
     schema: 'barocad-document-display-glb-report', version: 1,
     documentId: ownedDocument.documentId, documentRevision: ownedDocument.revision,
@@ -181,6 +226,8 @@ export function exportBaroCadDocumentDisplayGlb(
     outputBytes: glb.byteLength, maximumOutputBytes: 1048576,
     mappings, preserved: [...preserved], approximated: [...approximated],
     omitted: [...omitted], unsupported: [...unsupported], unselectedBodyIds,
+    ...(encoded.uvReport ? { uvReport: encoded.uvReport } : {}),
+    ...(emitUvPbr ? { surfaceReports: Object.freeze(encoded.surfaceReports), materials: Object.freeze(encoded.materials) } : {}),
   };
   return { glb, report };
 }

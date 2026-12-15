@@ -1,5 +1,13 @@
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
+import {
+  aggregateGlbUvReports,
+  generateGlbUvAtlas,
+  resolveStudioBodyGlbMaterial,
+  type GlbPbrMaterialOutput,
+  type GlbUvFaceHint,
+  type GlbUvReport,
+} from '@barocss/cad-model/io/glbMaterial';
 import { CliRefusalError } from './refusal.ts';
 
 const GLB_MAGIC = 0x46546c67;
@@ -20,39 +28,86 @@ interface AccessorDef {
   byteOffset: number;
   componentType: number;
   count: number;
-  type: 'VEC3' | 'SCALAR';
-  min?: [number, number, number];
-  max?: [number, number, number];
+  type: 'VEC2' | 'VEC3' | 'VEC4' | 'SCALAR';
+  min?: number[];
+  max?: number[];
+}
+
+export interface EncodeBodiesGlbOptions {
+  /** UV atlas gutter padding in normalized [0, 0.05] UV units (default 0.005). */
+  readonly uvPadding?: number;
+  /** Maximum normal deviation (degrees, default 45) within a non-cylindrical UV chart. */
+  readonly maxChartAngleDeg?: number;
+}
+
+export interface GlbMaterialExportSummary {
+  readonly bodyKey: string;
+  readonly materialName: string;
+  readonly source: 'appearance' | 'body-look' | 'physical-material' | 'default-appearance' | 'fallback';
+  readonly baseColorFactor: readonly [number, number, number, number];
+  readonly metallicFactor: number;
+  readonly roughnessFactor: number;
+  readonly hasPerFaceColors: boolean;
+  readonly alphaMode?: 'OPAQUE' | 'MASK' | 'BLEND';
+  readonly doubleSided?: boolean;
+}
+
+export interface BodyGlbExportReport {
+  readonly bodyKey: string;
+  readonly nodeName: string;
+  readonly hasTextureUv: boolean;
+  readonly hasVertexColors: boolean;
+  readonly uvReport: GlbUvReport;
+  readonly material: GlbMaterialExportSummary;
+}
+
+export interface BodiesGlbExportResult {
+  readonly glb: Uint8Array;
+  readonly uvReport: GlbUvReport;
+  readonly bodyReports: readonly BodyGlbExportReport[];
+  readonly materials: readonly GlbMaterialExportSummary[];
 }
 
 function align4(n: number): number {
   return (n + 3) & ~3;
 }
 
-function parseHexColor(color: string | undefined): [number, number, number, number] {
-  if (typeof color === 'string') {
-    const hex = color.trim().replace(/^#/, '');
-    if (/^[0-9a-fA-F]{6}$/.test(hex)) {
-      const r = parseInt(hex.slice(0, 2), 16) / 255;
-      const g = parseInt(hex.slice(2, 4), 16) / 255;
-      const b = parseInt(hex.slice(4, 6), 16) / 255;
-      return [r, g, b, 1];
-    }
+function appendAlignedBufferView(
+  parts: Uint8Array[],
+  bufferViews: BufferViewDef[],
+  binOffsetRef: { value: number },
+  bytes: Uint8Array,
+  target: number,
+): number {
+  const viewIndex = bufferViews.length;
+  bufferViews.push({
+    buffer: 0,
+    byteOffset: binOffsetRef.value,
+    byteLength: bytes.byteLength,
+    target,
+  });
+  parts.push(bytes);
+  binOffsetRef.value += bytes.byteLength;
+  const pad = align4(binOffsetRef.value) - binOffsetRef.value;
+  if (pad > 0) {
+    parts.push(new Uint8Array(pad));
+    binOffsetRef.value += pad;
   }
-  return [0.72, 0.75, 0.79, 1];
-}
-
-function resolveBodyColor(doc: StudioDoc, body: BodyResult): [number, number, number, number] {
-  const direct = doc.bodies?.[body.key]?.color;
-  if (direct) return parseHexColor(direct);
-  return [0.72, 0.75, 0.79, 1];
+  return viewIndex;
 }
 
 /**
- * Encodes evaluated Studio display meshes into a deterministic binary glTF 2.0 (`.glb`) asset.
+ * Encodes evaluated Studio display meshes into a deterministic binary glTF 2.0 (`.glb`) asset
+ * with face-unwrapped `TEXCOORD_0` texture UVs, document PBR material mapping, optional
+ * per-face `COLOR_0` vertex colors, and a structured UV distortion/overlap report (#4066).
  * Coordinates are converted from CAD millimetres into glTF metres (`* 0.001`).
  */
-export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, assetTitle = 'barocss-cad'): Uint8Array {
+export function encodeBodiesGlbWithReport(
+  bodies: readonly BodyResult[],
+  doc: StudioDoc,
+  assetTitle = 'barocss-cad',
+  options: EncodeBodiesGlbOptions = {},
+): BodiesGlbExportResult {
   const nonEmpty = bodies.filter(b => b.mesh.positions.length >= 9 && b.mesh.indices.length >= 3);
   if (nonEmpty.length === 0) {
     throw new CliRefusalError({
@@ -62,11 +117,13 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
   }
 
   const parts: Uint8Array[] = [];
-  let binOffset = 0;
+  const binOffsetRef = { value: 0 };
 
   const bufferViews: BufferViewDef[] = [];
   const accessors: AccessorDef[] = [];
-  const materials: Array<Record<string, unknown>> = [];
+  const materials: GlbPbrMaterialOutput[] = [];
+  const materialSummaries: GlbMaterialExportSummary[] = [];
+  const bodyReports: BodyGlbExportReport[] = [];
   const meshes: Array<Record<string, unknown>> = [];
   const nodes: Array<Record<string, unknown>> = [];
 
@@ -76,14 +133,10 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
     const srcPos = body.mesh.positions;
     const srcNorm = body.mesh.normals;
     const srcIdx = body.mesh.indices;
-    const vertexCount = Math.floor(srcPos.length / 3);
-    const indexCount = srcIdx.length;
+    const rawVertexCount = Math.floor(srcPos.length / 3);
 
-    const posBytes = vertexCount * 3 * 4;
-    const posArr = new Float32Array(vertexCount * 3);
-    const min: [number, number, number] = [Infinity, Infinity, Infinity];
-    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < vertexCount; i++) {
+    // Upfront finite & Float32-metre overflow check matching #3886 contract.
+    for (let i = 0; i < rawVertexCount; i++) {
       const rawX = Number(srcPos[i * 3]);
       const rawY = Number(srcPos[i * 3 + 1]);
       const rawZ = Number(srcPos[i * 3 + 2]);
@@ -94,12 +147,47 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
           details: { bodyKey: body.key, vertexIndex: i },
         });
       }
-      const sx = rawX * MM_TO_M;
-      const sy = rawY * MM_TO_M;
-      const sz = rawZ * MM_TO_M;
-      posArr[i * 3] = sx === 0 ? 0 : sx;
-      posArr[i * 3 + 1] = sy === 0 ? 0 : sy;
-      posArr[i * 3 + 2] = sz === 0 ? 0 : sz;
+      const fx = Math.fround(rawX * MM_TO_M);
+      const fy = Math.fround(rawY * MM_TO_M);
+      const fz = Math.fround(rawZ * MM_TO_M);
+      if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) {
+        throw new CliRefusalError({
+          code: 'INVALID_MESH',
+          message: `Body "${body.key}" vertex position overflows Float32 at index ${i}.`,
+          details: { bodyKey: body.key, vertexIndex: i },
+        });
+      }
+    }
+
+    const resolvedMat = resolveStudioBodyGlbMaterial(doc, body);
+    const faceHints: GlbUvFaceHint[] | undefined = body.mesh.faces?.length
+      ? body.mesh.faces.map(f => ({ kind: f.kind, ...(f.exact ? { exact: f.exact } : {}) }))
+      : undefined;
+
+    const atlas = generateGlbUvAtlas({
+      positions: srcPos,
+      normals: srcNorm,
+      indices: srcIdx,
+      ...(body.mesh.faceOfVertex?.length ? { faceOfVertex: body.mesh.faceOfVertex } : {}),
+      ...(faceHints ? { faceHints } : {}),
+      ...(resolvedMat.triangleColors ? { triangleColors: resolvedMat.triangleColors } : {}),
+      ...(options.uvPadding !== undefined ? { padding: options.uvPadding } : {}),
+      ...(options.maxChartAngleDeg !== undefined ? { maxChartAngleDeg: options.maxChartAngleDeg } : {}),
+    });
+
+    const vertexCount = Math.floor(atlas.positions.length / 3);
+    const indexCount = atlas.indices.length;
+
+    const posArr = new Float32Array(vertexCount * 3);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < vertexCount; i++) {
+      const scaledX = atlas.positions[i * 3] * MM_TO_M;
+      const scaledY = atlas.positions[i * 3 + 1] * MM_TO_M;
+      const scaledZ = atlas.positions[i * 3 + 2] * MM_TO_M;
+      posArr[i * 3] = scaledX === 0 ? 0 : scaledX;
+      posArr[i * 3 + 1] = scaledY === 0 ? 0 : scaledY;
+      posArr[i * 3 + 2] = scaledZ === 0 ? 0 : scaledZ;
       // Read back exact stored Float32 values so glTF 2.0 POSITION accessor min/max never drift from buffer bytes (#3886).
       const fx = posArr[i * 3] === 0 ? 0 : posArr[i * 3];
       const fy = posArr[i * 3 + 1] === 0 ? 0 : posArr[i * 3 + 1];
@@ -124,9 +212,9 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
 
     const normArr = new Float32Array(vertexCount * 3);
     for (let i = 0; i < vertexCount; i++) {
-      const nx = Number(srcNorm[i * 3] ?? 0);
-      const ny = Number(srcNorm[i * 3 + 1] ?? 0);
-      const nz = Number(srcNorm[i * 3 + 2] ?? 1);
+      const nx = atlas.normals[i * 3];
+      const ny = atlas.normals[i * 3 + 1];
+      const nz = atlas.normals[i * 3 + 2];
       const len = Math.hypot(nx, ny, nz);
       // glTF 2.0 §3.7.2.1 requires all NORMAL vectors to be unit-length; fall back to [0, 0, 1] on zero/non-finite normals (#3886).
       if (!Number.isFinite(len) || len <= 1e-12) {
@@ -134,57 +222,77 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
         normArr[i * 3 + 1] = 0;
         normArr[i * 3 + 2] = 1;
       } else {
-        const unx = nx / len;
-        const uny = ny / len;
-        const unz = nz / len;
-        normArr[i * 3] = unx === 0 ? 0 : unx;
-        normArr[i * 3 + 1] = uny === 0 ? 0 : uny;
-        normArr[i * 3 + 2] = unz === 0 ? 0 : unz;
+        const ux = nx / len, uy = ny / len, uz = nz / len;
+        normArr[i * 3] = ux === 0 ? 0 : ux;
+        normArr[i * 3 + 1] = uy === 0 ? 0 : uy;
+        normArr[i * 3 + 2] = uz === 0 ? 0 : uz;
       }
+    }
+
+    const uvArr = new Float32Array(vertexCount * 2);
+    let minU = Infinity, minV = Infinity, maxU = -Infinity, maxV = -Infinity;
+    for (let i = 0; i < vertexCount; i++) {
+      const u = atlas.uvs[i * 2] === 0 ? 0 : atlas.uvs[i * 2];
+      const v = atlas.uvs[i * 2 + 1] === 0 ? 0 : atlas.uvs[i * 2 + 1];
+      uvArr[i * 2] = u;
+      uvArr[i * 2 + 1] = v;
+      const fu = uvArr[i * 2] === 0 ? 0 : uvArr[i * 2];
+      const fv = uvArr[i * 2 + 1] === 0 ? 0 : uvArr[i * 2 + 1];
+      if (fu < minU) minU = fu;
+      if (fu > maxU) maxU = fu;
+      if (fv < minV) minV = fv;
+      if (fv > maxV) maxV = fv;
     }
 
     const useUint32 = vertexCount > 65535;
     const idxComponentType = useUint32 ? 5125 : 5123;
     const idxTyped = useUint32 ? new Uint32Array(indexCount) : new Uint16Array(indexCount);
     for (let i = 0; i < indexCount; i++) {
-      idxTyped[i] = srcIdx[i];
+      idxTyped[i] = atlas.indices[i];
     }
 
-    const posViewIndex = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: binOffset, byteLength: posBytes, target: 34962 });
-    const posBuf = new Uint8Array(posArr.buffer, posArr.byteOffset, posArr.byteLength);
-    parts.push(posBuf);
-    binOffset += posBytes;
-    const posPad = align4(binOffset) - binOffset;
-    if (posPad > 0) {
-      parts.push(new Uint8Array(posPad));
-      binOffset += posPad;
+    const posViewIndex = appendAlignedBufferView(
+      parts,
+      bufferViews,
+      binOffsetRef,
+      new Uint8Array(posArr.buffer, posArr.byteOffset, posArr.byteLength),
+      34962,
+    );
+    const normViewIndex = appendAlignedBufferView(
+      parts,
+      bufferViews,
+      binOffsetRef,
+      new Uint8Array(normArr.buffer, normArr.byteOffset, normArr.byteLength),
+      34962,
+    );
+    const uvViewIndex = appendAlignedBufferView(
+      parts,
+      bufferViews,
+      binOffsetRef,
+      new Uint8Array(uvArr.buffer, uvArr.byteOffset, uvArr.byteLength),
+      34962,
+    );
+
+    let colorViewIndex: number | null = null;
+    if (atlas.vertexColors) {
+      colorViewIndex = appendAlignedBufferView(
+        parts,
+        bufferViews,
+        binOffsetRef,
+        new Uint8Array(atlas.vertexColors.buffer, atlas.vertexColors.byteOffset, atlas.vertexColors.byteLength),
+        34962,
+      );
     }
 
-    const normBytes = vertexCount * 3 * 4;
-    const normViewIndex = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: binOffset, byteLength: normBytes, target: 34962 });
-    const normBuf = new Uint8Array(normArr.buffer, normArr.byteOffset, normArr.byteLength);
-    parts.push(normBuf);
-    binOffset += normBytes;
-    const normPad = align4(binOffset) - binOffset;
-    if (normPad > 0) {
-      parts.push(new Uint8Array(normPad));
-      binOffset += normPad;
-    }
+    const idxViewIndex = appendAlignedBufferView(
+      parts,
+      bufferViews,
+      binOffsetRef,
+      new Uint8Array(idxTyped.buffer, idxTyped.byteOffset, idxTyped.byteLength),
+      34963,
+    );
 
-    const idxBytes = idxTyped.byteLength;
-    const idxViewIndex = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: binOffset, byteLength: idxBytes, target: 34963 });
-    const idxBuf = new Uint8Array(idxTyped.buffer, idxTyped.byteOffset, idxTyped.byteLength);
-    parts.push(idxBuf);
-    binOffset += idxBytes;
-    const idxPad = align4(binOffset) - binOffset;
-    if (idxPad > 0) {
-      parts.push(new Uint8Array(idxPad));
-      binOffset += idxPad;
-    }
-
+    // Preserve accessor order: [0] POSITION, [1] NORMAL for direct consumer compatibility (#3886).
     const posAccIndex = accessors.length;
     accessors.push({
       bufferView: posViewIndex,
@@ -205,6 +313,29 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
       type: 'VEC3',
     });
 
+    const uvAccIndex = accessors.length;
+    accessors.push({
+      bufferView: uvViewIndex,
+      byteOffset: 0,
+      componentType: 5126,
+      count: vertexCount,
+      type: 'VEC2',
+      min: [minU, minV],
+      max: [maxU, maxV],
+    });
+
+    let colorAccIndex: number | null = null;
+    if (colorViewIndex !== null) {
+      colorAccIndex = accessors.length;
+      accessors.push({
+        bufferView: colorViewIndex,
+        byteOffset: 0,
+        componentType: 5126,
+        count: vertexCount,
+        type: 'VEC4',
+      });
+    }
+
     const idxAccIndex = accessors.length;
     accessors.push({
       bufferView: idxViewIndex,
@@ -215,14 +346,29 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
     });
 
     const matIndex = materials.length;
-    materials.push({
-      name: `${body.key}_material`,
-      pbrMetallicRoughness: {
-        baseColorFactor: resolveBodyColor(doc, body),
-        metallicFactor: 0.2,
-        roughnessFactor: 0.55,
-      },
+    materials.push(resolvedMat.material);
+
+    const matSummary: GlbMaterialExportSummary = Object.freeze({
+      bodyKey: body.key,
+      materialName: resolvedMat.material.name,
+      source: resolvedMat.materialSource,
+      baseColorFactor: [...resolvedMat.material.pbrMetallicRoughness.baseColorFactor] as [number, number, number, number],
+      metallicFactor: resolvedMat.material.pbrMetallicRoughness.metallicFactor,
+      roughnessFactor: resolvedMat.material.pbrMetallicRoughness.roughnessFactor,
+      hasPerFaceColors: resolvedMat.hasPerFaceColors,
+      ...(resolvedMat.material.alphaMode ? { alphaMode: resolvedMat.material.alphaMode } : {}),
+      ...(resolvedMat.material.doubleSided !== undefined ? { doubleSided: resolvedMat.material.doubleSided } : {}),
     });
+    materialSummaries.push(matSummary);
+
+    const attributes: Record<string, number> = {
+      POSITION: posAccIndex,
+      NORMAL: normAccIndex,
+      TEXCOORD_0: uvAccIndex,
+    };
+    if (colorAccIndex !== null) {
+      attributes.COLOR_0 = colorAccIndex;
+    }
 
     const meshIndex = meshes.length;
     const name = doc.bodies?.[body.key]?.name ?? body.key;
@@ -230,10 +376,7 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
       name,
       primitives: [
         {
-          attributes: {
-            POSITION: posAccIndex,
-            NORMAL: normAccIndex,
-          },
+          attributes,
           indices: idxAccIndex,
           material: matIndex,
           mode: 4,
@@ -245,13 +388,29 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
       name,
       mesh: meshIndex,
     });
+
+    bodyReports.push(Object.freeze({
+      bodyKey: body.key,
+      nodeName: name,
+      hasTextureUv: true,
+      hasVertexColors: colorAccIndex !== null,
+      uvReport: atlas.report,
+      material: matSummary,
+    }));
   }
 
-  const binChunkLength = align4(binOffset);
+  const uvReport = aggregateGlbUvReports(bodyReports.map(r => r.uvReport));
+  const binChunkLength = align4(binOffsetRef.value);
   const gltf = {
     asset: {
       version: '2.0',
       generator: `barocss-cad (${assetTitle})`,
+      extras: {
+        barocss: {
+          uvReport,
+          bodyCount: bodyReports.length,
+        },
+      },
     },
     scene: 0,
     scenes: [
@@ -296,5 +455,23 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
     cursor += part.byteLength;
   }
 
-  return out;
+  return {
+    glb: out,
+    uvReport,
+    bodyReports: Object.freeze(bodyReports),
+    materials: Object.freeze(materialSummaries),
+  };
+}
+
+/**
+ * Encodes evaluated Studio display meshes into a deterministic binary glTF 2.0 (`.glb`) asset.
+ * Coordinates are converted from CAD millimetres into glTF metres (`* 0.001`).
+ */
+export function encodeBodiesGlb(
+  bodies: readonly BodyResult[],
+  doc: StudioDoc,
+  assetTitle = 'barocss-cad',
+  options?: EncodeBodiesGlbOptions,
+): Uint8Array {
+  return encodeBodiesGlbWithReport(bodies, doc, assetTitle, options).glb;
 }
