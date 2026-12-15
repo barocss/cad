@@ -6,6 +6,7 @@ import { brepMassProperties, checkBrep } from '@barocss/cad';
 import { emptyDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, snapshotOf } from '@barocss/cad-model/engine';
 import {
+  CODECAD_CORE_DOC_FIELDS,
   CODECAD_DEFAULT_UNIT,
   CODECAD_FILE_EXTENSION,
   CODECAD_FORMAT_SPEC,
@@ -19,7 +20,9 @@ import {
   SUPPORTED_CODECAD_VERSIONS,
   codeCadToStudioDoc,
   diffCodeCadDocs,
+  extractDocumentMetadata,
   formatCodeCadHeader,
+  listDocumentMetadataFields,
   parseCodeCadHeader,
   studioDocToCodeCad,
 } from '../src/index.js';
@@ -611,5 +614,130 @@ describe('@barocss/cad-lang runnable examples, SPEC.md sync & docs/dsl.md invari
     assert.ok(dslMd.includes('@barocss/cad-react/dsl'));
     assert.ok(dslMd.includes('JSON Command Script'));
     assert.ok(dslMd.includes('barocss/cad-studio'));
+  });
+
+  it('#4119: preserves document-level fields (render, bodies, configurations, drawing, mates, instances, requirements) losslessly via meta({...}) with omit/refuse modes & security guards', () => {
+    const base = codeCadToStudioDoc([
+      'param w = 60',
+      'param h = 20',
+      'const sk = sketch.rectangle({ min: [0, 0], max: [w, 40] })',
+      'const body = extrude(sk, { height: h })',
+      'export main = body',
+    ].join('\n'));
+
+    const richDoc: StudioDoc = {
+      ...base,
+      render: {
+        preset: 'studio-warm',
+        background: '#181c24',
+        note: 'line1\nline2\t"quoted"\\slash\u001b',
+      } as unknown as StudioDoc['render'],
+      bodies: {
+        main: { color: '#3b82f6', metalness: 0.4, roughness: 0.25 } as unknown as NonNullable<StudioDoc['bodies']>[string],
+      },
+      configurations: {
+        small: { w: 40, h: 12 },
+        large: { w: 90, h: 28 },
+      },
+      drawing: {
+        title: 'Bracket Rev A',
+        sheet: 'A3',
+      } as unknown as StudioDoc['drawing'],
+      mates: [
+        { id: 'm1', kind: 'coincident', offset: -2.5 },
+      ] as unknown as StudioDoc['mates'],
+      instances: [
+        {
+          id: 'inst_1',
+          name: 'Pin',
+          position: [10, -5, 0],
+          rotation: [0, 0, 90],
+          // Nested object containing `{ parameter: 'w' }` and `{ expr: 'w * 2' }` MUST NOT be rewritten inside meta()!
+          doc: {
+            ...base,
+            nodes: [
+              { kind: 'sketch', profile: 'circle', center: [0, 0], radius: { parameter: 'w' } },
+              { kind: 'extrude', sketch: 0, height: { expr: 'w * 2' } },
+            ] as unknown as StudioDoc['nodes'],
+          },
+        },
+      ] as unknown as StudioDoc['instances'],
+      requirements: [
+        { id: 'req_1', kind: 'mass', maxKg: 0.5, active: true, note: null },
+      ] as unknown as StudioDoc['requirements'],
+    };
+
+    const metaFields = listDocumentMetadataFields(richDoc);
+    assert.deepEqual(metaFields, ['bodies', 'configurations', 'drawing', 'instances', 'mates', 'render', 'requirements']);
+    assert.equal(CODECAD_CORE_DOC_FIELDS.has('nodes'), true);
+    assert.deepEqual(Object.keys(extractDocumentMetadata(richDoc)), metaFields);
+
+    // 1. Default `preserve` mode: lossless round-trip + byte-identical idempotence
+    const emitted1 = studioDocToCodeCad(richDoc);
+    assert.ok(emitted1.includes('meta({'), 'expected emitted .codecad to include meta({...}) block');
+    const parsed = codeCadToStudioDoc(emitted1, { requireHeader: true });
+    assert.deepEqual(parsed.render, richDoc.render);
+    assert.deepEqual(parsed.bodies, richDoc.bodies);
+    assert.deepEqual(parsed.configurations, richDoc.configurations);
+    assert.deepEqual(parsed.drawing, richDoc.drawing);
+    assert.deepEqual(parsed.mates, richDoc.mates);
+    assert.deepEqual(parsed.instances, richDoc.instances);
+    assert.deepEqual(parsed.requirements, richDoc.requirements);
+    assert.equal(studioDocToCodeCad(parsed), emitted1, 'meta({...}) emission must be byte-idempotent');
+    const rtDiff = diffCodeCadDocs(richDoc, parsed);
+    assert.equal(rtDiff.identical, true);
+    assert.deepEqual(rtDiff.addedDocumentFields, []);
+    assert.deepEqual(rtDiff.removedDocumentFields, []);
+    assert.deepEqual(rtDiff.changedDocumentFields, []);
+
+    // 2. Document-field-only edit is detected by diffCodeCadDocs
+    const restyledDoc: StudioDoc = {
+      ...richDoc,
+      bodies: { main: { color: '#ef4444', metalness: 0.8, roughness: 0.15 } as unknown as NonNullable<StudioDoc['bodies']>[string] },
+    };
+    const styleDiff = diffCodeCadDocs(richDoc, restyledDoc);
+    assert.equal(styleDiff.identical, false);
+    assert.deepEqual(styleDiff.changedDocumentFields, ['bodies']);
+    assert.deepEqual(styleDiff.addedDocumentFields, []);
+    assert.deepEqual(styleDiff.removedDocumentFields, []);
+
+    // 3. `omit` mode omits meta({...}) cleanly
+    const omittedCode = studioDocToCodeCad(richDoc, { documentFields: 'omit' });
+    assert.equal(omittedCode.includes('meta('), false);
+    assert.deepEqual(listDocumentMetadataFields(codeCadToStudioDoc(omittedCode)), []);
+
+    // 4. `refuse` mode fails closed with CODECAD_UNSUPPORTED_DOC_FIELDS listing the exact fields
+    assert.throws(
+      () => studioDocToCodeCad(richDoc, { documentFields: 'refuse' }),
+      (err: unknown) =>
+        err instanceof CodeCadSyntaxError
+        && err.code === 'CODECAD_UNSUPPORTED_DOC_FIELDS'
+        && Array.isArray(err.details?.fields)
+        && (err.details?.fields as string[]).includes('render')
+        && (err.details?.fields as string[]).includes('bodies')
+        && (err.details?.fields as string[]).includes('configurations'),
+    );
+
+    // 5. Security & contract guards inside meta({...})
+    assert.throws(
+      () => codeCadToStudioDoc('meta({ "__proto__": { "polluted": true } })\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /Forbidden property key/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('meta({ "nodes": [] })\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /cannot override core document field "nodes"/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('meta([1, 2, 3])\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /expects a JSON object literal/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('meta({ "render": badIdent })\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /Expected JSON literal value/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc(`meta({ "a": ${'['.repeat(70)}1${']'.repeat(70)} })\n`),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /Maximum nesting depth/.test(err.message),
+    );
   });
 });

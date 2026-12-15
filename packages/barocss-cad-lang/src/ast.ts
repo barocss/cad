@@ -1,5 +1,5 @@
 // AST definitions, token types, and canonical first-class builder catalog for @barocss/cad-lang.
-import type { BodyRef } from '@barocss/cad-model/doc';
+import type { BodyRef, StudioDoc } from '@barocss/cad-model/doc';
 
 export type CodeCadTokenKind = 'ident' | 'number' | 'string' | 'punct' | 'eof';
 
@@ -96,3 +96,64 @@ export function isCodeCadRefValue(v: unknown): v is CodeCadRefValue {
 export const FORBIDDEN_DSL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const MAX_PARSE_DEPTH = 64;
 export const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Policy controlling how non-timeline document-level fields (`render`, `bodies`, `configurations`,
+ * `mates`, `instances`, `drawing`, `requirements`, etc.) are handled during Code-CAD emission (#4119).
+ */
+export type CodeCadDocumentFieldsMode = 'preserve' | 'omit' | 'refuse';
+
+/**
+ * Core `StudioDoc` fields represented natively by the Code-CAD header and `param` / `const` / `export` statements.
+ * All other defined own properties on `StudioDoc` are treated as document-level metadata fields.
+ */
+export const CODECAD_CORE_DOC_FIELDS: ReadonlySet<string> = new Set([
+  'format',
+  'schema',
+  'units',
+  'nextId',
+  'parameters',
+  'parameterExpressions',
+  'nodes',
+  'outputs',
+]);
+
+/** Extract all non-core, defined own document-level metadata fields in deterministic sorted key order. */
+export function extractDocumentMetadata(doc: StudioDoc): Record<string, unknown> {
+  const raw = doc as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(raw).sort();
+  for (const k of keys) {
+    if (CODECAD_CORE_DOC_FIELDS.has(k) || FORBIDDEN_DSL_KEYS.has(k)) continue;
+    const val = raw[k];
+    if (val !== undefined) {
+      out[k] = val;
+    }
+  }
+  return out;
+}
+
+/** Return the sorted list of present non-core document-level metadata field names on `doc`. */
+export function listDocumentMetadataFields(doc: StudioDoc): readonly string[] {
+  return Object.keys(extractDocumentMetadata(doc));
+}
+
+/** Deterministic sorted-key canonical JSON literal serializer (zero Dim rewriting; exact lossless JSON). */
+export function formatCanonicalJsonLiteral(value: unknown): string {
+  if (value === null) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map(el => (el === undefined ? 'null' : formatCanonicalJsonLiteral(el))).join(', ')}]`;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj)
+      .filter(k => !FORBIDDEN_DSL_KEYS.has(k) && obj[k] !== undefined)
+      .sort();
+    if (keys.length === 0) return '{}';
+    return `{ ${keys.map(k => `${JSON.stringify(k)}: ${formatCanonicalJsonLiteral(obj[k])}`).join(', ')} }`;
+  }
+  return 'null';
+}

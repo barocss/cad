@@ -90,12 +90,16 @@ import {
 } from '@barocss/cad-model/doc';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
+import { CodeCadSyntaxError } from '@barocss/cad-lang';
 import {
   MAX_CODECAD_SOURCE_BYTES,
+  codeCadSyntaxRefusal,
   compileCodeCadSource,
+  computeDroppedDocumentFields,
   diffCodeCadDocuments,
   exportDocToCodeCad,
   mergeCodeCadIntoDoc,
+  type CodeCadDocumentFieldsMode,
 } from './codeCad.ts';
 import {
   analyzeDfmForDoc,
@@ -3144,10 +3148,29 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (args.includeInline !== undefined && typeof args.includeInline !== 'boolean') {
           return toolRefusal({ code: 'VALUE', message: 'doc_to_codecad `includeInline` must be a boolean.' });
         }
+        let documentFields: CodeCadDocumentFieldsMode = 'preserve';
+        if (args.documentFields !== undefined) {
+          if (args.documentFields !== 'preserve' && args.documentFields !== 'omit' && args.documentFields !== 'refuse') {
+            return toolRefusal({
+              code: 'VALUE',
+              message: 'doc_to_codecad `documentFields` must be "preserve", "omit", or "refuse".',
+            });
+          }
+          documentFields = args.documentFields;
+        }
         const target = await resolveTargetDoc(session, args.path);
-        const emitted = exportDocToCodeCad(target.doc, {
-          ...(args.includeHeader !== undefined ? { includeHeader: args.includeHeader } : {}),
-        });
+        let emitted: ReturnType<typeof exportDocToCodeCad>;
+        try {
+          emitted = exportDocToCodeCad(target.doc, {
+            ...(args.includeHeader !== undefined ? { includeHeader: args.includeHeader } : {}),
+            documentFields,
+          });
+        } catch (err) {
+          if (err instanceof CodeCadSyntaxError) {
+            return toolRefusal(codeCadSyntaxRefusal(err));
+          }
+          throw err;
+        }
         let savedPath: string | null = null;
         if (typeof args.out === 'string' && args.out.trim()) {
           const safeOut = scopePath(session, args.out);
@@ -3165,6 +3188,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           parameterCount: emitted.parameterCount,
           nodeCount: emitted.nodeCount,
           outputCount: emitted.outputCount,
+          documentFieldsMode: emitted.documentFieldsMode,
+          preservedDocumentFields: emitted.preservedDocumentFields,
+          omittedDocumentFields: emitted.omittedDocumentFields,
+          warnings: emitted.warnings,
           out: savedPath,
           ...(includeInline ? { code: emitted.code } : {}),
         });
@@ -3213,6 +3240,12 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const preserveMetadata = args.preserveMetadata !== false;
         const dryRun = args.dryRun === true;
         const nextDoc = mergeCodeCadIntoDoc(session.doc, compiled.doc, preserveMetadata);
+        const droppedDocumentFields = computeDroppedDocumentFields(session.doc, nextDoc);
+        const warnings = droppedDocumentFields.length > 0
+          ? [
+              `Document-level fields removed because preserveMetadata was false and the compiled Code-CAD omitted them: ${droppedDocumentFields.join(', ')}.`,
+            ]
+          : [];
         const diff = diffCodeCadDocuments(session.doc, nextDoc);
         const checkReport = args.check === true ? await checkDocument(nextDoc, session.docPath ?? undefined) : undefined;
 
@@ -3226,6 +3259,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             parameterCount: compiled.parameterCount,
             nodeCount: compiled.nodeCount,
             outputCount: compiled.outputCount,
+            documentFields: compiled.documentFields,
+            droppedDocumentFields,
+            warnings,
             revision: revisionOf(session.doc),
             savedPath: session.docPath,
             diff,
@@ -3267,6 +3303,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           parameterCount: compiled.parameterCount,
           nodeCount: compiled.nodeCount,
           outputCount: compiled.outputCount,
+          documentFields: compiled.documentFields,
+          droppedDocumentFields,
+          warnings,
           revision,
           savedPath,
           diff,

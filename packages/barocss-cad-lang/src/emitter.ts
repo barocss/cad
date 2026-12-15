@@ -6,12 +6,25 @@ import {
   type ModelNode,
   type StudioDoc,
 } from '@barocss/cad-model/doc';
-import { IDENT_RE } from './ast.js';
-import { formatCodeCadHeader } from './format.js';
+import {
+  IDENT_RE,
+  extractDocumentMetadata,
+  formatCanonicalJsonLiteral,
+  type CodeCadDocumentFieldsMode,
+} from './ast.js';
+import { CodeCadSyntaxError, formatCodeCadHeader } from './format.js';
 
 export interface CodeCadEmitOptions {
   /** Include the canonical `// BaroCSS Code-CAD v1 (units: mm)` header line (default: `true`). */
   readonly includeHeader?: boolean;
+  /**
+   * How to handle non-timeline document-level fields (`render`, `bodies`, `configurations`, `mates`,
+   * `instances`, `drawing`, `requirements`, etc., #4119):
+   * - `'preserve'` (default): emit a lossless deterministic `meta({ ... })` block when present.
+   * - `'omit'`: omit document-level fields from emitted Code-CAD text.
+   * - `'refuse'`: throw `CodeCadSyntaxError` (`CODECAD_UNSUPPORTED_DOC_FIELDS`) when any are present.
+   */
+  readonly documentFields?: CodeCadDocumentFieldsMode;
 }
 
 function sanitizeVarName(raw: string | undefined, fallback: string, used: Set<string>): string {
@@ -19,7 +32,7 @@ function sanitizeVarName(raw: string | undefined, fallback: string, used: Set<st
   const base = base0 && /^[A-Za-z_]/.test(base0) ? base0 : fallback;
   let candidate = base;
   let k = 2;
-  while (used.has(candidate) || ['param', 'const', 'export', 'true', 'false', 'null'].includes(candidate)) {
+  while (used.has(candidate) || ['param', 'const', 'export', 'meta', 'true', 'false', 'null'].includes(candidate)) {
     candidate = `${base}_${k++}`;
   }
   used.add(candidate);
@@ -207,6 +220,27 @@ export function studioDocToCodeCad(doc: StudioDoc, options: CodeCadEmitOptions =
     for (const [key, ref] of outEntries) {
       const kStr = IDENT_RE.test(key) ? key : JSON.stringify(key);
       lines.push(`export ${kStr} = ${formatBodyRef(ref, varByIndex)}`);
+    }
+  }
+
+  const docMeta = extractDocumentMetadata(doc);
+  const docMetaKeys = Object.keys(docMeta);
+  if (docMetaKeys.length > 0) {
+    const mode = options.documentFields ?? 'preserve';
+    if (mode === 'refuse') {
+      throw new CodeCadSyntaxError(
+        `Document contains non-timeline document-level fields (${docMetaKeys.join(', ')}) while documentFields is "refuse"`,
+        1,
+        1,
+        'CODECAD_UNSUPPORTED_DOC_FIELDS',
+        { fields: docMetaKeys },
+      );
+    }
+    if (mode === 'preserve') {
+      if (lines.length > 0 && lines[lines.length - 1] !== '' && (doc.nodes.length > 0 || outEntries.length > 0)) {
+        lines.push('');
+      }
+      lines.push(`meta(${formatCanonicalJsonLiteral(docMeta)})`);
     }
   }
 

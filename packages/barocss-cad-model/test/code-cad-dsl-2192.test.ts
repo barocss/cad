@@ -149,4 +149,35 @@ describe('Zoo KCL-style Bidirectional Code-CAD <-> StudioDoc (#2192 Item 5)', ()
       (err: unknown) => err instanceof CodeCadSyntaxError && err.code === 'CODECAD_UNSUPPORTED_UNIT' && err.line === 1,
     );
   });
+
+  it('#4119: preserves render/bodies/configurations/drawing via meta({...}) and supports omit/refuse policies', () => {
+    const base = codeCadToStudioDoc('param w = 50\nconst sk = sketch.rectangle({ min: [0, 0], max: [w, 20] })\nconst b = extrude(sk, { height: 10 })\nexport part = b\n');
+    const styled = {
+      ...base,
+      render: { preset: 'studio-dark', exposure: 1.1 } as unknown as typeof base.render,
+      bodies: { part: { color: '#22c55e', roughness: 0.3 } as unknown as NonNullable<typeof base.bodies>[string] },
+      configurations: { compact: { w: 30 }, wide: { w: 80 } },
+    };
+
+    const code = studioDocToCodeCad(styled);
+    assert.ok(code.includes('meta({'));
+    const rt = codeCadToStudioDoc(code);
+    assert.deepEqual(rt.render, styled.render);
+    assert.deepEqual(rt.bodies, styled.bodies);
+    assert.deepEqual(rt.configurations, styled.configurations);
+    assert.equal(diffCodeCadDocs(styled, rt).identical, true);
+    assert.equal(studioDocToCodeCad(rt), code);
+
+    const omitted = studioDocToCodeCad(styled, { documentFields: 'omit' });
+    assert.equal(omitted.includes('meta('), false);
+
+    assert.throws(
+      () => studioDocToCodeCad(styled, { documentFields: 'refuse' }),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.code === 'CODECAD_UNSUPPORTED_DOC_FIELDS',
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('meta({ "outputs": {} })\n'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && /core document field/.test(err.message),
+    );
+  });
 });

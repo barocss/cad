@@ -8,6 +8,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { syncParameterDrivenExpressions } from '@barocss/cad-model/engine';
 import {
+  CODECAD_CORE_DOC_FIELDS,
   FORBIDDEN_DSL_KEYS,
   MAX_PARSE_DEPTH,
   isCodeCadRefValue,
@@ -62,6 +63,7 @@ export function codeCadToStudioDoc(source: string, options: CodeCadParseOptions 
   const parameterExpressions: Record<string, string> = {};
   const nodes: ModelNode[] = [];
   const outputs: Record<string, BodyRef> = {};
+  const docMeta: Record<string, unknown> = {};
   const varMap = new Map<string, number>();
   let parseDepth = 0;
 
@@ -110,7 +112,7 @@ export function codeCadToStudioDoc(source: string, options: CodeCadParseOptions 
     const isStop = (tok: CodeCadToken): boolean => {
       if (tok.kind === 'eof') return true;
       if (parenDepth === 0 && tok.kind === 'punct' && (tok.value === ',' || tok.value === '}' || tok.value === ']' || tok.value === ')')) return true;
-      if (parenDepth === 0 && tok.kind === 'ident' && (tok.value === 'param' || tok.value === 'const' || tok.value === 'export')) return true;
+      if (parenDepth === 0 && tok.kind === 'ident' && (tok.value === 'param' || tok.value === 'const' || tok.value === 'export' || tok.value === 'meta')) return true;
       return false;
     };
 
@@ -210,6 +212,77 @@ export function codeCadToStudioDoc(source: string, options: CodeCadParseOptions 
     } finally {
       parseDepth--;
     }
+  };
+
+  // Strict pure-JSON literal parser for `meta({...})` blocks: preserves raw objects/arrays/primitives
+  // verbatim without `Dim`, parameter, or body-reference rewriting, while enforcing depth & key guards.
+  const parseJsonLiteral = (): unknown => {
+    const t = peek();
+    if (t.kind === 'punct' && t.value === '{') {
+      const open = expectPunct('{');
+      if (++parseDepth > MAX_PARSE_DEPTH) {
+        throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
+      }
+      try {
+        const obj: Record<string, unknown> = {};
+        while (!(peek().kind === 'punct' && peek().value === '}')) {
+          const kTok = next();
+          if (kTok.kind !== 'ident' && kTok.kind !== 'string') {
+            throw new CodeCadSyntaxError(`Expected object key in meta(), got "${kTok.value || kTok.kind}"`, kTok.line, kTok.col);
+          }
+          if (FORBIDDEN_DSL_KEYS.has(kTok.value)) {
+            throw new CodeCadSyntaxError(`Forbidden property key "${kTok.value}"`, kTok.line, kTok.col);
+          }
+          expectPunct(':');
+          obj[kTok.value] = parseJsonLiteral();
+          if (peek().kind === 'punct' && peek().value === ',') {
+            next();
+          } else {
+            break;
+          }
+        }
+        expectPunct('}');
+        return obj;
+      } finally {
+        parseDepth--;
+      }
+    }
+    if (t.kind === 'punct' && t.value === '[') {
+      const open = expectPunct('[');
+      if (++parseDepth > MAX_PARSE_DEPTH) {
+        throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
+      }
+      try {
+        const items: unknown[] = [];
+        while (!(peek().kind === 'punct' && peek().value === ']')) {
+          items.push(parseJsonLiteral());
+          if (peek().kind === 'punct' && peek().value === ',') {
+            next();
+          } else {
+            break;
+          }
+        }
+        expectPunct(']');
+        return items;
+      } finally {
+        parseDepth--;
+      }
+    }
+    if (t.kind === 'string') return next().value;
+    if (t.kind === 'number') return Number(next().value);
+    if (t.kind === 'punct' && (t.value === '-' || t.value === '+')) {
+      const signTok = next();
+      const numTok = next();
+      if (numTok.kind !== 'number') {
+        throw new CodeCadSyntaxError(`Expected number after "${signTok.value}" in meta()`, numTok.line, numTok.col);
+      }
+      const parsed = Number(numTok.value);
+      return signTok.value === '-' ? -parsed : parsed;
+    }
+    if (t.kind === 'ident' && t.value === 'true') { next(); return true; }
+    if (t.kind === 'ident' && t.value === 'false') { next(); return false; }
+    if (t.kind === 'ident' && t.value === 'null') { next(); return null; }
+    throw new CodeCadSyntaxError(`Expected JSON literal value in meta(), got "${t.value || t.kind}"`, t.line, t.col);
   };
 
   const parseCall = (): { readonly callee: string; readonly args: unknown[]; readonly tok: CodeCadToken } => {
@@ -373,11 +446,32 @@ export function codeCadToStudioDoc(source: string, options: CodeCadParseOptions 
       continue;
     }
 
-    throw new CodeCadSyntaxError(`Unexpected token "${kw.value}" (expected param, const, or export)`, kw.line, kw.col);
+    if (kw.kind === 'ident' && kw.value === 'meta') {
+      expectPunct('(');
+      const argTok = peek();
+      if (argTok.kind !== 'punct' || argTok.value !== '{') {
+        throw new CodeCadSyntaxError('meta(...) expects a JSON object literal', argTok.line, argTok.col);
+      }
+      const parsedMeta = parseJsonLiteral() as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsedMeta)) {
+        if (FORBIDDEN_DSL_KEYS.has(k)) {
+          throw new CodeCadSyntaxError(`Forbidden property key "${k}"`, kw.line, kw.col);
+        }
+        if (CODECAD_CORE_DOC_FIELDS.has(k)) {
+          throw new CodeCadSyntaxError(`meta({...}) cannot override core document field "${k}"`, kw.line, kw.col);
+        }
+        docMeta[k] = v;
+      }
+      expectPunct(')');
+      continue;
+    }
+
+    throw new CodeCadSyntaxError(`Unexpected token "${kw.value}" (expected param, const, export, or meta)`, kw.line, kw.col);
   }
 
   let outDoc: StudioDoc = {
     ...doc,
+    ...docMeta,
     units: header.units,
     parameters,
     ...(Object.keys(parameterExpressions).length > 0 ? { parameterExpressions } : {}),

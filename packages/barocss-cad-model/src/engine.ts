@@ -166,10 +166,14 @@ export * from './frames/sketch3dCurves';
 export type { Mat3 } from './util/rotation';
 
 export {
+  CODECAD_CORE_DOC_FIELDS,
+  extractDocumentMetadata,
+  listDocumentMetadataFields,
   studioDocToCodeCad,
   codeCadToStudioDoc,
   diffCodeCadDocs,
   CodeCadSyntaxError,
+  type CodeCadDocumentFieldsMode,
   type CodeCadEmitOptions,
   type CodeCadDiffReport,
 } from './io/codeCadDsl';

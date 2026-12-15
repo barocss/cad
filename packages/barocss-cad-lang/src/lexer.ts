@@ -53,7 +53,23 @@ export function tokenizeCodeCad(src: string): CodeCadToken[] {
           advance();
           if (i >= n) throw new CodeCadSyntaxError('Unterminated string escape', startL, startC);
           const esc = advance();
-          str += esc === 'n' ? '\n' : esc === 't' ? '\t' : esc === 'r' ? '\r' : esc;
+          if (esc === 'u') {
+            if (i + 4 > n) throw new CodeCadSyntaxError('Invalid unicode escape sequence in string literal', startL, startC);
+            const hex = clean.slice(i, i + 4);
+            if (!/^[0-9A-Fa-f]{4}$/.test(hex)) {
+              throw new CodeCadSyntaxError(`Invalid unicode escape "\\u${hex}" in string literal`, startL, startC);
+            }
+            for (let k = 0; k < 4; k++) advance();
+            str += String.fromCharCode(parseInt(hex, 16));
+          } else {
+            str +=
+              esc === 'n' ? '\n'
+              : esc === 't' ? '\t'
+              : esc === 'r' ? '\r'
+              : esc === 'b' ? '\b'
+              : esc === 'f' ? '\f'
+              : esc;
+          }
         } else {
           str += advance();
         }

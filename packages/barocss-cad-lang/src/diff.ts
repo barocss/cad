@@ -1,5 +1,6 @@
 // Semantic parameter/feature diff and unified Code-CAD text diff between two StudioDoc revisions.
 import { featureId, type StudioDoc } from '@barocss/cad-model/doc';
+import { extractDocumentMetadata } from './ast.js';
 import { studioDocToCodeCad } from './emitter.js';
 
 export interface CodeCadDiffReport {
@@ -10,6 +11,9 @@ export interface CodeCadDiffReport {
   readonly addedNodes: readonly string[];
   readonly removedNodes: readonly string[];
   readonly changedNodes: readonly string[];
+  readonly addedDocumentFields: readonly string[];
+  readonly removedDocumentFields: readonly string[];
+  readonly changedDocumentFields: readonly string[];
   readonly unifiedLines: readonly string[];
 }
 
@@ -144,6 +148,20 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!mapB.has(id)) removedNodes.push(id);
   }
 
+  const metaA = extractDocumentMetadata(docA);
+  const metaB = extractDocumentMetadata(docB);
+  const addedDocumentFields: string[] = [];
+  const removedDocumentFields: string[] = [];
+  const changedDocumentFields: string[] = [];
+
+  for (const k of Object.keys(metaB)) {
+    if (!Object.hasOwn(metaA, k)) addedDocumentFields.push(k);
+    else if (canonicalJson(metaA[k]) !== canonicalJson(metaB[k])) changedDocumentFields.push(k);
+  }
+  for (const k of Object.keys(metaA)) {
+    if (!Object.hasOwn(metaB, k)) removedDocumentFields.push(k);
+  }
+
   const unifiedLines = computeBoundedUnifiedDiff(codeA, codeB);
 
   const identical =
@@ -153,6 +171,9 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     && addedNodes.length === 0
     && removedNodes.length === 0
     && changedNodes.length === 0
+    && addedDocumentFields.length === 0
+    && removedDocumentFields.length === 0
+    && changedDocumentFields.length === 0
     && canonicalJson(docA.outputs) === canonicalJson(docB.outputs);
 
   return {
@@ -163,6 +184,9 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     addedNodes,
     removedNodes,
     changedNodes,
+    addedDocumentFields,
+    removedDocumentFields,
+    changedDocumentFields,
     unifiedLines,
   };
 }

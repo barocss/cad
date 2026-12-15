@@ -41,7 +41,8 @@ export type CodeCadErrorCode =
   | 'CODECAD_UNSUPPORTED_VERSION'
   | 'CODECAD_UNSUPPORTED_UNIT'
   | 'CODECAD_INVALID_HEADER'
-  | 'CODECAD_MISSING_HEADER';
+  | 'CODECAD_MISSING_HEADER'
+  | 'CODECAD_UNSUPPORTED_DOC_FIELDS';
 
 /**
  * Structured parse/format error carrying exact 1-based `{ line, column }` location

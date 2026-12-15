@@ -17,18 +17,23 @@ export {
 } from './cae.ts';
 export { checkDocument, type BrepOutputCheck, type CheckDocumentOptions, type CheckReport } from './check.ts';
 export {
+  CODECAD_CORE_DOC_FIELDS,
   CODECAD_FILE_EXTENSION,
   CODECAD_FORMAT_SPEC,
   CODECAD_FORMAT_VERSION,
   MAX_CODECAD_SOURCE_BYTES,
   codeCadSyntaxRefusal,
   compileCodeCadSource,
+  computeDroppedDocumentFields,
   diffCodeCadDocuments,
   exportDocToCodeCad,
+  extractDocumentMetadata,
   formatCodeCadHeader,
+  listDocumentMetadataFields,
   mergeCodeCadIntoDoc,
   parseCodeCadHeader,
   type CodeCadDiffCliReport,
+  type CodeCadDocumentFieldsMode,
   type CodeCadHeader,
   type CodeCadParseOptions,
   type CompileCodeCadResult,

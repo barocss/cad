@@ -54,11 +54,12 @@ Unit           = "mm" ;
 
 ```ebnf
 Program        = { Statement } , EOF ;
-Statement      = ParamStmt | ConstStmt | ExportStmt ;
+Statement      = ParamStmt | ConstStmt | ExportStmt | MetaStmt ;
 
 ParamStmt      = "param" , Ident , "=" , MathDimExpr , [ ";" ] ;
 ConstStmt      = "const" , Ident , "=" , BuilderCall , [ ";" ] ;
 ExportStmt     = "export" , ( Ident | StringLit ) , "=" , Expr , [ ";" ] ;
+MetaStmt       = "meta" , "(" , JsonObjectLit , ")" , [ ";" ] ;
 
 BuilderCall    = Ident , { "." , Ident } , "(" , [ ArgList ] , ")" ;
 ArgList        = Expr , { "," , Expr } , [ "," ] ;
@@ -94,7 +95,7 @@ LineComment    = "//" , { AnyCharExceptLF } ;
 BlockComment   = "/*" , { AnyChar } , "*/" ;
 ```
 
-### 2.1 Semantics of the Three Statements
+### 2.1 Semantics of the Four Statements
 1. **`param <name> = <number | expression>`**:
    - Numeric literals (`param width = 80`, `param offset = -5`) register directly in `doc.parameters[name]`.
    - Symbolic expressions (`param bore_r = flange_d / 6`) register in `doc.parameterExpressions[name]` and are evaluated deterministically via `syncParameterDrivenExpressions(doc)` at compile time.
@@ -104,6 +105,10 @@ BlockComment   = "/*" , { AnyChar } , "*/" ;
    - Defaults `id` to `"n<index>"` and `name` to `<var>` when omitted from the options object.
 3. **`export <key> = <bodyRef>`**:
    - Registers `doc.outputs[key] = { node, side }` where `side` defaults to `'solid'` (or `'positive'`, `'negative'`, or numeric index `k` for multi-body outputs).
+4. **`meta({ ... })`** (Document-Level Metadata Preservation, `#4119`):
+   - Encodes non-timeline `StudioDoc` fields (`render`, `bodies`, `configurations`, `designTable`, `mates`, `instances`, `drawing`, `requirements`, `manufacturingSetups`, etc.) as a strict sorted-key JSON object literal (zero `Dim`/identifier rewriting, zero `eval`).
+   - Emitted automatically when non-core document fields are present under the default `documentFields: 'preserve'` mode; omitted when `documentFields: 'omit'` (with explicit diagnostics on CLI/MCP surfaces); rejected with `CODECAD_UNSUPPORTED_DOC_FIELDS` when `documentFields: 'refuse'`.
+   - Core fields (`format`, `schema`, `units`, `nextId`, `parameters`, `parameterExpressions`, `nodes`, `outputs`) and prototype keys (`__proto__`, `constructor`, `prototype`) are forbidden inside `meta({...})`.
 
 ---
 

@@ -396,3 +396,101 @@ test('#4065: CLI export-codecad & import-codecad round-trip, diff against --base
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#4119: CLI & MCP Code-CAD surfaces preserve render/bodies/configurations losslessly and expose omit/refuse/drop diagnostics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-codecad-meta-4119-'));
+  const dispatcher = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full' });
+  try {
+    // 1. Seed a .bcad document with render, bodies, configurations, and drawing via meta({...})
+    const richSource = [
+      '// BaroCSS Code-CAD v1 (units: mm)',
+      'param w = 60',
+      'param h = 15',
+      'const sk = sketch.rectangle({ min: [0, 0], max: [w, 30] })',
+      'const body = extrude(sk, { height: h })',
+      'export main = body',
+      'meta({ "bodies": { "main": { "color": "#38bdf8", "roughness": 0.2 } }, "configurations": { "std": { "w": 60 }, "long": { "w": 100 } }, "drawing": { "title": "Plate" }, "render": { "preset": "studio" } })',
+      '',
+    ].join('\n');
+
+    const applyRes = await callTool(dispatcher, 30, 'codecad_to_doc', {
+      source: richSource,
+      savePath: 'styled.bcad',
+      check: true,
+    });
+    assert.notEqual(applyRes.isError, true, JSON.stringify(applyRes.structuredContent));
+    assert.deepEqual(applyRes.structuredContent.documentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.deepEqual(applyRes.structuredContent.droppedDocumentFields, []);
+    assert.deepEqual(applyRes.structuredContent.warnings, []);
+
+    // 2. MCP doc_to_codecad default `preserve` mode round-trips all 4 document fields losslessly
+    const expPreserve = await callTool(dispatcher, 31, 'doc_to_codecad', {});
+    assert.notEqual(expPreserve.isError, true);
+    assert.equal(expPreserve.structuredContent.documentFieldsMode, 'preserve');
+    assert.deepEqual(expPreserve.structuredContent.preservedDocumentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.deepEqual(expPreserve.structuredContent.omittedDocumentFields, []);
+    assert.deepEqual(expPreserve.structuredContent.warnings, []);
+    assert.ok(String(expPreserve.structuredContent.code).includes('meta({'));
+
+    // 3. MCP doc_to_codecad `omit` mode explicitly warns and lists omitted fields
+    const expOmit = await callTool(dispatcher, 32, 'doc_to_codecad', { documentFields: 'omit' });
+    assert.notEqual(expOmit.isError, true);
+    assert.equal(expOmit.structuredContent.documentFieldsMode, 'omit');
+    assert.deepEqual(expOmit.structuredContent.preservedDocumentFields, []);
+    assert.deepEqual(expOmit.structuredContent.omittedDocumentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.equal((expOmit.structuredContent.warnings as string[]).length, 1);
+    assert.equal(String(expOmit.structuredContent.code).includes('meta('), false);
+
+    // 4. MCP doc_to_codecad `refuse` mode refuses cleanly with CODECAD_UNSUPPORTED_DOC_FIELDS
+    const expRefuse = await callTool(dispatcher, 33, 'doc_to_codecad', { documentFields: 'refuse' });
+    assert.equal(expRefuse.isError, true);
+    const refuseErr = expRefuse.structuredContent.refusal as { code: string; details?: { fields?: string[] } };
+    assert.equal(refuseErr.code, 'CODECAD_UNSUPPORTED_DOC_FIELDS');
+    assert.deepEqual(refuseErr.details?.fields, ['bodies', 'configurations', 'drawing', 'render']);
+
+    // 5. Partial edit without meta({...}): preserveMetadata=true retains all 4 fields; preserveMetadata=false warns with droppedDocumentFields
+    const timelineOnlyEdit = String(expOmit.structuredContent.code).replace('param w = 60', 'param w = 80');
+    const keepMetaDry = await callTool(dispatcher, 34, 'codecad_to_doc', {
+      source: timelineOnlyEdit,
+      preserveMetadata: true,
+      dryRun: true,
+    });
+    assert.notEqual(keepMetaDry.isError, true);
+    assert.deepEqual(keepMetaDry.structuredContent.droppedDocumentFields, []);
+    assert.deepEqual(keepMetaDry.structuredContent.warnings, []);
+    assert.deepEqual((keepMetaDry.structuredContent.diff as { removedDocumentFields: string[] }).removedDocumentFields, []);
+
+    const dropMetaDry = await callTool(dispatcher, 35, 'codecad_to_doc', {
+      source: timelineOnlyEdit,
+      preserveMetadata: false,
+      dryRun: true,
+    });
+    assert.notEqual(dropMetaDry.isError, true);
+    assert.deepEqual(dropMetaDry.structuredContent.droppedDocumentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.equal((dropMetaDry.structuredContent.warnings as string[]).length, 1);
+
+    // 6. CLI export-codecad (`preserve`, `omit`, `refuse`) + import-codecad round-trip on saved styled.bcad
+    const styledBcad = join(dir, 'styled.bcad');
+    const cliPreserve = await captureCli(['export-codecad', styledBcad]);
+    assert.equal(cliPreserve.code, 0, cliPreserve.stdout);
+    const cliPreserveJson = JSON.parse(cliPreserve.stdout) as { preservedDocumentFields: string[]; warnings: string[]; code: string };
+    assert.deepEqual(cliPreserveJson.preservedDocumentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.deepEqual(cliPreserveJson.warnings, []);
+    assert.ok(cliPreserveJson.code.includes('meta({'));
+
+    const cliOmit = await captureCli(['export-codecad', styledBcad, '--document-fields', 'omit']);
+    assert.equal(cliOmit.code, 0, cliOmit.stdout);
+    const cliOmitJson = JSON.parse(cliOmit.stdout) as { omittedDocumentFields: string[]; warnings: string[] };
+    assert.deepEqual(cliOmitJson.omittedDocumentFields, ['bodies', 'configurations', 'drawing', 'render']);
+    assert.equal(cliOmitJson.warnings.length, 1);
+
+    const cliRefuse = await captureCli(['export-codecad', styledBcad, '--document-fields', 'refuse']);
+    assert.equal(cliRefuse.code, 1);
+    const cliRefuseJson = JSON.parse(cliRefuse.stdout) as { ok: boolean; refusal: { code: string } };
+    assert.equal(cliRefuseJson.ok, false);
+    assert.equal(cliRefuseJson.refusal.code, 'CODECAD_UNSUPPORTED_DOC_FIELDS');
+  } finally {
+    dispatcher.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

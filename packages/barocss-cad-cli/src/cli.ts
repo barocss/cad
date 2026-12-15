@@ -27,13 +27,17 @@ import {
 } from '@barocss/cad-model/doc';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
+import { CodeCadSyntaxError } from '@barocss/cad-lang';
 import {
   CODECAD_FILE_EXTENSION,
   MAX_CODECAD_SOURCE_BYTES,
+  codeCadSyntaxRefusal,
   compileCodeCadSource,
+  computeDroppedDocumentFields,
   diffCodeCadDocuments,
   exportDocToCodeCad,
   mergeCodeCadIntoDoc,
+  type CodeCadDocumentFieldsMode,
 } from './codeCad.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import {
@@ -1599,21 +1603,48 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
   }
 
   if (sub === 'export-codecad') {
-    const valueFlags = new Set(['--out', '-o']);
+    const valueFlags = new Set(['--out', '-o', '--document-fields']);
     const file = firstPositional(rest, valueFlags);
     const outPath = getFlagValue(rest, ['--out', '-o']);
+    const docFieldsRaw = getFlagValue(rest, ['--document-fields']);
     const noHeader = rest.includes('--no-header');
     const raw = rest.includes('--raw');
     if (!file) {
-      writeErr(`Usage: barocss-cad export-codecad <file.bcad> [--out <path${CODECAD_FILE_EXTENSION}>] [--no-header] [--raw]`);
+      writeErr(`Usage: barocss-cad export-codecad <file.bcad> [--out <path${CODECAD_FILE_EXTENSION}>] [--document-fields preserve|omit|refuse] [--no-header] [--raw]`);
       return 2;
+    }
+    let documentFields: CodeCadDocumentFieldsMode = 'preserve';
+    if (docFieldsRaw !== undefined) {
+      if (docFieldsRaw !== 'preserve' && docFieldsRaw !== 'omit' && docFieldsRaw !== 'refuse') {
+        writeOut({
+          schema: 'barocss-cad-codecad-export',
+          version: 1,
+          ok: false,
+          file,
+          refusal: {
+            code: 'VALUE',
+            message: `--document-fields must be preserve | omit | refuse (got "${docFieldsRaw}").`,
+          },
+        });
+        return 1;
+      }
+      documentFields = docFieldsRaw;
     }
     const loaded = await loadBcadDocument(file);
     if (!loaded.ok) {
       writeOut({ schema: 'barocss-cad-codecad-export', version: 1, ok: false, file, refusal: loaded.refusal });
       return 1;
     }
-    const emitted = exportDocToCodeCad(loaded.doc, { includeHeader: !noHeader });
+    let emitted: ReturnType<typeof exportDocToCodeCad>;
+    try {
+      emitted = exportDocToCodeCad(loaded.doc, { includeHeader: !noHeader, documentFields });
+    } catch (error) {
+      const refusal = error instanceof CodeCadSyntaxError
+        ? codeCadSyntaxRefusal(error)
+        : toCliRefusal(error, 'CODECAD_EXPORT_FAILED');
+      writeOut({ schema: 'barocss-cad-codecad-export', version: 1, ok: false, file: loaded.path, refusal });
+      return 1;
+    }
     let savedPath: string | null = null;
     if (outPath) {
       savedPath = writeAtomicBytes(resolve(outPath), emitted.code).path;
@@ -1635,6 +1666,10 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       parameterCount: emitted.parameterCount,
       nodeCount: emitted.nodeCount,
       outputCount: emitted.outputCount,
+      documentFieldsMode: emitted.documentFieldsMode,
+      preservedDocumentFields: emitted.preservedDocumentFields,
+      omittedDocumentFields: emitted.omittedDocumentFields,
+      warnings: emitted.warnings,
       ...(savedPath ? {} : { code: emitted.code }),
     });
     return 0;
@@ -1714,6 +1749,7 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
 
     let finalDoc = compiled.doc;
     let diffReport = undefined;
+    let droppedDocumentFields: readonly string[] = [];
     if (basePath) {
       const loadedBase = await loadBcadDocument(basePath);
       if (!loadedBase.ok) {
@@ -1727,6 +1763,7 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
         return 1;
       }
       finalDoc = mergeCodeCadIntoDoc(loadedBase.doc, compiled.doc, true);
+      droppedDocumentFields = computeDroppedDocumentFields(loadedBase.doc, finalDoc);
       diffReport = diffCodeCadDocuments(loadedBase.doc, finalDoc);
     }
 
@@ -1749,6 +1786,8 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       parameterCount: compiled.parameterCount,
       nodeCount: compiled.nodeCount,
       outputCount: compiled.outputCount,
+      documentFields: compiled.documentFields,
+      droppedDocumentFields,
       ...(diffReport ? { diff: diffReport } : {}),
       ...(checkReport ? { check: checkReport } : {}),
     });

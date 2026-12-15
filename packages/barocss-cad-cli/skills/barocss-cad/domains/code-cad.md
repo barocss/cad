@@ -124,13 +124,17 @@ export bracket = bracket
 ## 4. CLI Usage
 
 ```bash
-# Export an existing .bcad model to .codecad source
+# Export an existing .bcad model to .codecad source (preserves render/bodies/configurations in meta({...}) by default)
 barocss-cad export-codecad ./bracket.bcad --out ./bracket.codecad
+
+# Export timeline-only .codecad (explicit warnings list omitted document-level fields) or refuse if present
+barocss-cad export-codecad ./bracket.bcad --document-fields omit --out ./bracket.codecad
+barocss-cad export-codecad ./bracket.bcad --document-fields refuse
 
 # Compile and validate a .codecad file into a Safe-Saved .bcad document
 barocss-cad import-codecad ./bracket.codecad -o ./bracket.bcad --check
 
-# Dry-run syntax + diff against a base .bcad model without writing
+# Dry-run syntax + diff against a base .bcad model without writing (retains base metadata cleanly)
 barocss-cad import-codecad ./bracket.codecad --base ./bracket.bcad --dry-run
 ```
 

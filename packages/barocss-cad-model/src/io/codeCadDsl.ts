@@ -12,8 +12,11 @@ import {
 import { featureId } from '../doc/ids';
 import { syncParameterDrivenExpressions } from '../engine/parameterUsages';
 
+export type CodeCadDocumentFieldsMode = 'preserve' | 'omit' | 'refuse';
+
 export interface CodeCadEmitOptions {
   readonly includeHeader?: boolean;
+  readonly documentFields?: CodeCadDocumentFieldsMode;
 }
 
 export type CodeCadErrorCode =
@@ -21,7 +24,8 @@ export type CodeCadErrorCode =
   | 'CODECAD_UNSUPPORTED_VERSION'
   | 'CODECAD_UNSUPPORTED_UNIT'
   | 'CODECAD_INVALID_HEADER'
-  | 'CODECAD_MISSING_HEADER';
+  | 'CODECAD_MISSING_HEADER'
+  | 'CODECAD_UNSUPPORTED_DOC_FIELDS';
 
 export class CodeCadSyntaxError extends Error {
   readonly code: CodeCadErrorCode;
@@ -152,6 +156,9 @@ export interface CodeCadDiffReport {
   readonly addedNodes: readonly string[];
   readonly removedNodes: readonly string[];
   readonly changedNodes: readonly string[];
+  readonly addedDocumentFields: readonly string[];
+  readonly removedDocumentFields: readonly string[];
+  readonly changedDocumentFields: readonly string[];
   readonly unifiedLines: readonly string[];
 }
 
@@ -163,12 +170,58 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const FORBIDDEN_DSL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_PARSE_DEPTH = 64;
 
+export const CODECAD_CORE_DOC_FIELDS: ReadonlySet<string> = new Set([
+  'format',
+  'schema',
+  'units',
+  'nextId',
+  'parameters',
+  'parameterExpressions',
+  'nodes',
+  'outputs',
+]);
+
+export function extractDocumentMetadata(doc: StudioDoc): Record<string, unknown> {
+  const raw = doc as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  const keys = Object.keys(raw).sort();
+  for (const k of keys) {
+    if (CODECAD_CORE_DOC_FIELDS.has(k) || FORBIDDEN_DSL_KEYS.has(k)) continue;
+    const val = raw[k];
+    if (val !== undefined) out[k] = val;
+  }
+  return out;
+}
+
+export function listDocumentMetadataFields(doc: StudioDoc): readonly string[] {
+  return Object.keys(extractDocumentMetadata(doc));
+}
+
+function formatCanonicalJsonLiteral(value: unknown): string {
+  if (value === null) return 'null';
+  if (typeof value === 'boolean') return value ? 'true' : 'false';
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map(el => (el === undefined ? 'null' : formatCanonicalJsonLiteral(el))).join(', ')}]`;
+  }
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj)
+      .filter(k => !FORBIDDEN_DSL_KEYS.has(k) && obj[k] !== undefined)
+      .sort();
+    if (keys.length === 0) return '{}';
+    return `{ ${keys.map(k => `${JSON.stringify(k)}: ${formatCanonicalJsonLiteral(obj[k])}`).join(', ')} }`;
+  }
+  return 'null';
+}
+
 function sanitizeVarName(raw: string | undefined, fallback: string, used: Set<string>): string {
   const base0 = (raw ?? fallback).replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
   const base = base0 && /^[A-Za-z_]/.test(base0) ? base0 : fallback;
   let candidate = base;
   let k = 2;
-  while (used.has(candidate) || ['param', 'const', 'export', 'true', 'false', 'null'].includes(candidate)) {
+  while (used.has(candidate) || ['param', 'const', 'export', 'meta', 'true', 'false', 'null'].includes(candidate)) {
     candidate = `${base}_${k++}`;
   }
   used.add(candidate);
@@ -362,6 +415,27 @@ export function studioDocToCodeCad(doc: StudioDoc, options: CodeCadEmitOptions =
     }
   }
 
+  const docMeta = extractDocumentMetadata(doc);
+  const docMetaKeys = Object.keys(docMeta);
+  if (docMetaKeys.length > 0) {
+    const mode = options.documentFields ?? 'preserve';
+    if (mode === 'refuse') {
+      throw new CodeCadSyntaxError(
+        `Document contains non-timeline document-level fields (${docMetaKeys.join(', ')}) while documentFields is "refuse"`,
+        1,
+        1,
+        'CODECAD_UNSUPPORTED_DOC_FIELDS',
+        { fields: docMetaKeys },
+      );
+    }
+    if (mode === 'preserve') {
+      if (lines.length > 0 && lines[lines.length - 1] !== '' && (doc.nodes.length > 0 || outEntries.length > 0)) {
+        lines.push('');
+      }
+      lines.push(`meta(${formatCanonicalJsonLiteral(docMeta)})`);
+    }
+  }
+
   return `${lines.join('\n')}\n`;
 }
 
@@ -417,7 +491,23 @@ function tokenize(src: string): Token[] {
           advance();
           if (i >= n) throw new CodeCadSyntaxError('Unterminated string escape', startL, startC);
           const esc = advance();
-          str += esc === 'n' ? '\n' : esc === 't' ? '\t' : esc === 'r' ? '\r' : esc;
+          if (esc === 'u') {
+            if (i + 4 > n) throw new CodeCadSyntaxError('Invalid unicode escape sequence in string literal', startL, startC);
+            const hex = src.slice(i, i + 4);
+            if (!/^[0-9A-Fa-f]{4}$/.test(hex)) {
+              throw new CodeCadSyntaxError(`Invalid unicode escape "\\u${hex}" in string literal`, startL, startC);
+            }
+            for (let k = 0; k < 4; k++) advance();
+            str += String.fromCharCode(parseInt(hex, 16));
+          } else {
+            str +=
+              esc === 'n' ? '\n'
+              : esc === 't' ? '\t'
+              : esc === 'r' ? '\r'
+              : esc === 'b' ? '\b'
+              : esc === 'f' ? '\f'
+              : esc;
+          }
         } else {
           str += advance();
         }
@@ -501,6 +591,7 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
   const parameterExpressions: Record<string, string> = {};
   const nodes: ModelNode[] = [];
   const outputs: Record<string, BodyRef> = {};
+  const docMeta: Record<string, unknown> = {};
   const varMap = new Map<string, number>();
   let parseDepth = 0;
 
@@ -551,7 +642,7 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
     const isStop = (tok: Token): boolean => {
       if (tok.kind === 'eof') return true;
       if (parenDepth === 0 && tok.kind === 'punct' && (tok.value === ',' || tok.value === '}' || tok.value === ']' || tok.value === ')')) return true;
-      if (parenDepth === 0 && tok.kind === 'ident' && (tok.value === 'param' || tok.value === 'const' || tok.value === 'export')) return true;
+      if (parenDepth === 0 && tok.kind === 'ident' && (tok.value === 'param' || tok.value === 'const' || tok.value === 'export' || tok.value === 'meta')) return true;
       return false;
     };
 
@@ -654,6 +745,75 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
     } finally {
       parseDepth--;
     }
+  };
+
+  const parseJsonLiteral = (): unknown => {
+    const t = peek();
+    if (t.kind === 'punct' && t.value === '{') {
+      const open = expectPunct('{');
+      if (++parseDepth > MAX_PARSE_DEPTH) {
+        throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
+      }
+      try {
+        const obj: Record<string, unknown> = {};
+        while (!(peek().kind === 'punct' && peek().value === '}')) {
+          const kTok = next();
+          if (kTok.kind !== 'ident' && kTok.kind !== 'string') {
+            throw new CodeCadSyntaxError(`Expected object key in meta(), got "${kTok.value || kTok.kind}"`, kTok.line, kTok.col);
+          }
+          if (FORBIDDEN_DSL_KEYS.has(kTok.value)) {
+            throw new CodeCadSyntaxError(`Forbidden property key "${kTok.value}"`, kTok.line, kTok.col);
+          }
+          expectPunct(':');
+          obj[kTok.value] = parseJsonLiteral();
+          if (peek().kind === 'punct' && peek().value === ',') {
+            next();
+          } else {
+            break;
+          }
+        }
+        expectPunct('}');
+        return obj;
+      } finally {
+        parseDepth--;
+      }
+    }
+    if (t.kind === 'punct' && t.value === '[') {
+      const open = expectPunct('[');
+      if (++parseDepth > MAX_PARSE_DEPTH) {
+        throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
+      }
+      try {
+        const items: unknown[] = [];
+        while (!(peek().kind === 'punct' && peek().value === ']')) {
+          items.push(parseJsonLiteral());
+          if (peek().kind === 'punct' && peek().value === ',') {
+            next();
+          } else {
+            break;
+          }
+        }
+        expectPunct(']');
+        return items;
+      } finally {
+        parseDepth--;
+      }
+    }
+    if (t.kind === 'string') return next().value;
+    if (t.kind === 'number') return Number(next().value);
+    if (t.kind === 'punct' && (t.value === '-' || t.value === '+')) {
+      const signTok = next();
+      const numTok = next();
+      if (numTok.kind !== 'number') {
+        throw new CodeCadSyntaxError(`Expected number after "${signTok.value}" in meta()`, numTok.line, numTok.col);
+      }
+      const parsed = Number(numTok.value);
+      return signTok.value === '-' ? -parsed : parsed;
+    }
+    if (t.kind === 'ident' && t.value === 'true') { next(); return true; }
+    if (t.kind === 'ident' && t.value === 'false') { next(); return false; }
+    if (t.kind === 'ident' && t.value === 'null') { next(); return null; }
+    throw new CodeCadSyntaxError(`Expected JSON literal value in meta(), got "${t.value || t.kind}"`, t.line, t.col);
   };
 
   const parseCall = (): { readonly callee: string; readonly args: unknown[]; readonly tok: Token } => {
@@ -814,11 +974,32 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
       continue;
     }
 
-    throw new CodeCadSyntaxError(`Unexpected token "${kw.value}" (expected param, const, or export)`, kw.line, kw.col);
+    if (kw.kind === 'ident' && kw.value === 'meta') {
+      expectPunct('(');
+      const argTok = peek();
+      if (argTok.kind !== 'punct' || argTok.value !== '{') {
+        throw new CodeCadSyntaxError('meta(...) expects a JSON object literal', argTok.line, argTok.col);
+      }
+      const parsedMeta = parseJsonLiteral() as Record<string, unknown>;
+      for (const [k, v] of Object.entries(parsedMeta)) {
+        if (FORBIDDEN_DSL_KEYS.has(k)) {
+          throw new CodeCadSyntaxError(`Forbidden property key "${k}"`, kw.line, kw.col);
+        }
+        if (CODECAD_CORE_DOC_FIELDS.has(k)) {
+          throw new CodeCadSyntaxError(`meta({...}) cannot override core document field "${k}"`, kw.line, kw.col);
+        }
+        docMeta[k] = v;
+      }
+      expectPunct(')');
+      continue;
+    }
+
+    throw new CodeCadSyntaxError(`Unexpected token "${kw.value}" (expected param, const, export, or meta)`, kw.line, kw.col);
   }
 
   let outDoc: StudioDoc = {
     ...doc,
+    ...docMeta,
     parameters,
     ...(Object.keys(parameterExpressions).length > 0 ? { parameterExpressions } : {}),
     nodes,
@@ -944,6 +1125,20 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!mapB.has(id)) removedNodes.push(id);
   }
 
+  const metaA = extractDocumentMetadata(docA);
+  const metaB = extractDocumentMetadata(docB);
+  const addedDocumentFields: string[] = [];
+  const removedDocumentFields: string[] = [];
+  const changedDocumentFields: string[] = [];
+
+  for (const k of Object.keys(metaB)) {
+    if (!Object.hasOwn(metaA, k)) addedDocumentFields.push(k);
+    else if (canonicalJson(metaA[k]) !== canonicalJson(metaB[k])) changedDocumentFields.push(k);
+  }
+  for (const k of Object.keys(metaA)) {
+    if (!Object.hasOwn(metaB, k)) removedDocumentFields.push(k);
+  }
+
   const unifiedLines = computeBoundedUnifiedDiff(codeA, codeB);
 
   const identical =
@@ -953,6 +1148,9 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     && addedNodes.length === 0
     && removedNodes.length === 0
     && changedNodes.length === 0
+    && addedDocumentFields.length === 0
+    && removedDocumentFields.length === 0
+    && changedDocumentFields.length === 0
     && canonicalJson(docA.outputs) === canonicalJson(docB.outputs);
 
   return {
@@ -963,6 +1161,9 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     addedNodes,
     removedNodes,
     changedNodes,
+    addedDocumentFields,
+    removedDocumentFields,
+    changedDocumentFields,
     unifiedLines,
   };
 }

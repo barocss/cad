@@ -1,15 +1,19 @@
-// Agent-facing Code-CAD DSL transpilation, compilation, safe merge, and semantic diffing (#4065, #4064).
+// Agent-facing Code-CAD DSL transpilation, compilation, safe merge, and semantic diffing (#4065, #4064, #4119).
 import {
+  CODECAD_CORE_DOC_FIELDS,
   CODECAD_FILE_EXTENSION,
   CODECAD_FORMAT_SPEC,
   CODECAD_FORMAT_VERSION,
   CodeCadSyntaxError,
   codeCadToStudioDoc,
   diffCodeCadDocs,
+  extractDocumentMetadata,
   formatCodeCadHeader,
+  listDocumentMetadataFields,
   parseCodeCadHeader,
   studioDocToCodeCad,
   type CodeCadDiffReport,
+  type CodeCadDocumentFieldsMode,
   type CodeCadEmitOptions,
   type CodeCadHeader,
   type CodeCadParseOptions,
@@ -19,11 +23,15 @@ import { sha256Text } from '@barocss/cad-model/util/digest';
 import { toCliRefusal, type CliRefusal } from './refusal.ts';
 
 export {
+  CODECAD_CORE_DOC_FIELDS,
   CODECAD_FILE_EXTENSION,
   CODECAD_FORMAT_SPEC,
   CODECAD_FORMAT_VERSION,
+  extractDocumentMetadata,
   formatCodeCadHeader,
+  listDocumentMetadataFields,
   parseCodeCadHeader,
+  type CodeCadDocumentFieldsMode,
   type CodeCadHeader,
   type CodeCadParseOptions,
 };
@@ -41,6 +49,10 @@ export interface ExportCodeCadResult {
   readonly parameterCount: number;
   readonly nodeCount: number;
   readonly outputCount: number;
+  readonly documentFieldsMode: CodeCadDocumentFieldsMode;
+  readonly preservedDocumentFields: readonly string[];
+  readonly omittedDocumentFields: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export type CompileCodeCadResult =
@@ -52,6 +64,7 @@ export type CompileCodeCadResult =
       readonly parameterCount: number;
       readonly nodeCount: number;
       readonly outputCount: number;
+      readonly documentFields: readonly string[];
     }
   | {
       readonly ok: false;
@@ -84,10 +97,20 @@ export function exportDocToCodeCad(
   doc: StudioDoc,
   options: CodeCadEmitOptions = {},
 ): ExportCodeCadResult {
-  const code = studioDocToCodeCad(doc, options);
+  const documentFieldsMode: CodeCadDocumentFieldsMode = options.documentFields ?? 'preserve';
+  const allMetaFields = listDocumentMetadataFields(doc);
+  const code = studioDocToCodeCad(doc, { ...options, documentFields: documentFieldsMode });
   const bytes = Buffer.byteLength(code, 'utf8');
   const trimmedLines = code.endsWith('\n') ? code.slice(0, -1).split('\n') : code.split('\n');
   const lineCount = code.length === 0 ? 0 : trimmedLines.length;
+  const preservedDocumentFields = documentFieldsMode === 'preserve' ? allMetaFields : [];
+  const omittedDocumentFields = documentFieldsMode === 'omit' ? allMetaFields : [];
+  const warnings = omittedDocumentFields.length > 0
+    ? [
+        `Omitted non-timeline document-level fields from Code-CAD export: ${omittedDocumentFields.join(', ')}. `
+        + 'Re-export with documentFields: "preserve" (default) or apply with preserveMetadata: true to retain them.',
+      ]
+    : [];
   return {
     ok: true,
     extension: CODECAD_FILE_EXTENSION,
@@ -98,6 +121,10 @@ export function exportDocToCodeCad(
     parameterCount: Object.keys(doc.parameters ?? {}).length,
     nodeCount: doc.nodes.length,
     outputCount: Object.keys(doc.outputs ?? {}).length,
+    documentFieldsMode,
+    preservedDocumentFields,
+    omittedDocumentFields,
+    warnings,
   };
 }
 
@@ -133,6 +160,7 @@ export function compileCodeCadSource(source: string): CompileCodeCadResult {
       parameterCount: Object.keys(doc.parameters).length,
       nodeCount: doc.nodes.length,
       outputCount: Object.keys(doc.outputs).length,
+      documentFields: listDocumentMetadataFields(doc),
     };
   } catch (err) {
     if (err instanceof CodeCadSyntaxError) {
@@ -144,9 +172,10 @@ export function compileCodeCadSource(source: string): CompileCodeCadResult {
 
 /**
  * Apply a compiled Code-CAD document onto an existing `StudioDoc`.
- * When `preserveMetadata` is true (default), retains non-timeline document fields (`units`, `bodies`, `drawing`,
- * `manufacturingSetups`, `publishedElements`, etc.) while replacing `parameters`, `parameterExpressions`,
- * `nodes`, `outputs`, and `nextId`.
+ * When `preserveMetadata` is true (default), retains non-timeline document fields (`render`, `bodies`,
+ * `configurations`, `drawing`, `mates`, `instances`, `manufacturingSetups`, `publishedElements`, etc.)
+ * from `baseDoc`, overlays any explicit document-level fields decoded from `meta({...})` on `compiledDoc`,
+ * and replaces `parameters`, `parameterExpressions`, `nodes`, `outputs`, and `nextId`.
  */
 export function mergeCodeCadIntoDoc(
   baseDoc: StudioDoc,
@@ -154,8 +183,10 @@ export function mergeCodeCadIntoDoc(
   preserveMetadata = true,
 ): StudioDoc {
   if (!preserveMetadata) return compiledDoc;
+  const compiledMeta = extractDocumentMetadata(compiledDoc);
   const merged: StudioDoc = {
     ...baseDoc,
+    ...compiledMeta,
     parameters: { ...compiledDoc.parameters },
     nodes: [...compiledDoc.nodes],
     outputs: { ...compiledDoc.outputs },
@@ -167,6 +198,14 @@ export function mergeCodeCadIntoDoc(
     delete merged.parameterExpressions;
   }
   return merged;
+}
+
+/** Return sorted names of document-level metadata fields present on `baseDoc` that are absent on `nextDoc`. */
+export function computeDroppedDocumentFields(baseDoc: StudioDoc, nextDoc: StudioDoc): readonly string[] {
+  const baseFields = listDocumentMetadataFields(baseDoc);
+  if (baseFields.length === 0) return [];
+  const nextSet = new Set(listDocumentMetadataFields(nextDoc));
+  return baseFields.filter(f => !nextSet.has(f));
 }
 
 /** Compute semantic parameter/node diff and unified Code-CAD text diff between two documents. */

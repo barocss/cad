@@ -17,11 +17,15 @@ export {
 } from './format.js';
 
 export {
+  CODECAD_CORE_DOC_FIELDS,
   FALLBACK_BOUNDARY_KINDS,
   FIRST_CLASS_BUILDERS,
   FORBIDDEN_DSL_KEYS,
   MAX_PARSE_DEPTH,
+  extractDocumentMetadata,
+  listDocumentMetadataFields,
   type CodeCadBuilderSpec,
+  type CodeCadDocumentFieldsMode,
   type CodeCadToken,
   type CodeCadTokenKind,
 } from './ast.js';
