@@ -13,6 +13,9 @@ const FORBIDDEN_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype', '.'
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const TEXT_ENCODER = new TextEncoder();
+const MAX_PLUGIN_ENTRY_BYTES = 16 * 1024 * 1024; // 16 MiB per entry (#4073)
+const MAX_PLUGIN_ENTRIES_PER_DOC = 256; // 256 entries per document (#4073)
+const MAX_PLUGIN_TOTAL_BYTES_PER_DOC = 64 * 1024 * 1024; // 64 MiB total per document (#4073)
 
 /** Immutable byte payload stored inside a `.bcad` container under `plugins/<pluginId>/<relativePath>`. */
 export interface PluginNamespaceEntry {
@@ -104,7 +107,21 @@ export function createPluginNamespaceEntry(
     throw new Error(`[VALUE] Invalid plugin namespace path: plugins/${String(pluginId)}/${String(relativePath)}`);
   }
   const rel = normalizePluginRelativePath(relativePath)!;
+  if (typeof data === 'string') {
+    if (data.length > MAX_PLUGIN_ENTRY_BYTES) {
+      throw new Error(`[VALUE] Plugin namespace entry "${fullPath}" exceeds maximum size of ${MAX_PLUGIN_ENTRY_BYTES} bytes.`);
+    }
+  } else if (data.byteLength > MAX_PLUGIN_ENTRY_BYTES) {
+    throw new Error(
+      `[VALUE] Plugin namespace entry "${fullPath}" exceeds maximum size of ${MAX_PLUGIN_ENTRY_BYTES} bytes (got ${data.byteLength}).`,
+    );
+  }
   const bytes = typeof data === 'string' ? TEXT_ENCODER.encode(data) : new Uint8Array(data);
+  if (bytes.byteLength > MAX_PLUGIN_ENTRY_BYTES) {
+    throw new Error(
+      `[VALUE] Plugin namespace entry "${fullPath}" exceeds maximum size of ${MAX_PLUGIN_ENTRY_BYTES} bytes (got ${bytes.byteLength}).`,
+    );
+  }
   return Object.freeze({
     pluginId,
     relativePath: rel,
@@ -155,34 +172,75 @@ export function mergePluginNamespaceEntries(
   override?: readonly PluginNamespaceEntry[],
 ): readonly PluginNamespaceEntry[] {
   if ((!base || base.length === 0) && (!override || override.length === 0)) return [];
-  const byPath = new Map<string, PluginNamespaceEntry>();
+  // Pass 1: validate paths & enforce entry-size / entry-count / total-byte caps BEFORE copying or hashing bytes (#4073).
+  const pending = new Map<
+    string,
+    { readonly pluginId: string; readonly relativePath: string; readonly fullPath: string; readonly rawBytes: Uint8Array }
+  >();
   for (const e of base) {
     const parsed = parsePluginNamespacePath(e.fullPath);
     if (!parsed) continue;
-    const bytes = new Uint8Array(e.bytes);
-    byPath.set(parsed.fullPath, Object.freeze({
+    if (e.bytes.byteLength > MAX_PLUGIN_ENTRY_BYTES) {
+      throw new Error(
+        `[VALUE] Plugin namespace entry "${parsed.fullPath}" exceeds maximum size of ${MAX_PLUGIN_ENTRY_BYTES} bytes (got ${e.bytes.byteLength}).`,
+      );
+    }
+    if (!pending.has(parsed.fullPath) && pending.size >= MAX_PLUGIN_ENTRIES_PER_DOC) {
+      throw new Error(
+        `[VALUE] Document exceeds maximum of ${MAX_PLUGIN_ENTRIES_PER_DOC} plugin namespace entries.`,
+      );
+    }
+    pending.set(parsed.fullPath, {
       pluginId: parsed.pluginId,
       relativePath: parsed.relativePath,
       fullPath: parsed.fullPath,
-      bytes,
-      sha256: sha256Hex(bytes),
-    }));
+      rawBytes: e.bytes,
+    });
   }
   for (const e of override ?? []) {
     const parsed = parsePluginNamespacePath(e.fullPath);
     if (!parsed) {
       throw new Error(`[VALUE] Invalid plugin namespace path: "${e.fullPath}"`);
     }
-    const bytes = new Uint8Array(e.bytes);
-    byPath.set(parsed.fullPath, Object.freeze({
+    if (e.bytes.byteLength > MAX_PLUGIN_ENTRY_BYTES) {
+      throw new Error(
+        `[VALUE] Plugin namespace entry "${parsed.fullPath}" exceeds maximum size of ${MAX_PLUGIN_ENTRY_BYTES} bytes (got ${e.bytes.byteLength}).`,
+      );
+    }
+    if (!pending.has(parsed.fullPath) && pending.size >= MAX_PLUGIN_ENTRIES_PER_DOC) {
+      throw new Error(
+        `[VALUE] Document exceeds maximum of ${MAX_PLUGIN_ENTRIES_PER_DOC} plugin namespace entries.`,
+      );
+    }
+    pending.set(parsed.fullPath, {
       pluginId: parsed.pluginId,
       relativePath: parsed.relativePath,
       fullPath: parsed.fullPath,
+      rawBytes: e.bytes,
+    });
+  }
+  let totalBytes = 0;
+  for (const item of pending.values()) {
+    totalBytes += item.rawBytes.byteLength;
+    if (totalBytes > MAX_PLUGIN_TOTAL_BYTES_PER_DOC) {
+      throw new Error(
+        `[VALUE] Document exceeds maximum total plugin namespace size of ${MAX_PLUGIN_TOTAL_BYTES_PER_DOC} bytes.`,
+      );
+    }
+  }
+  // Pass 2: clone & digest only after all bounds pass.
+  const entries: PluginNamespaceEntry[] = [];
+  for (const item of pending.values()) {
+    const bytes = new Uint8Array(item.rawBytes);
+    entries.push(Object.freeze({
+      pluginId: item.pluginId,
+      relativePath: item.relativePath,
+      fullPath: item.fullPath,
       bytes,
       sha256: sha256Hex(bytes),
     }));
   }
-  return Object.freeze([...byPath.values()].sort(compareEntries));
+  return Object.freeze(entries.sort(compareEntries));
 }
 
 /** Return a shallow copy of `doc` carrying the given canonically sorted plugin namespace entries without polluting JSON keys. */

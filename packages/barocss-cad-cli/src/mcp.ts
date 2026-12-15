@@ -547,8 +547,63 @@ function isInsideRootDir(rootReal: string, candidateReal: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
+const MAX_MCP_PLUGIN_ENTRY_BYTES = 16 * 1024 * 1024; // 16 MiB per entry (#4073)
+const MAX_MCP_PLUGIN_BASE64_CHARS = Math.ceil(MAX_MCP_PLUGIN_ENTRY_BYTES / 3) * 4;
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 function scopePath(session: McpSession, rawPath: string): string {
   return resolveScopedFilePath(rawPath, session.fileScope, session.workspaceDir);
+}
+
+/**
+ * Resolve trusted geometry cache store directory for an MCP session (#4074):
+ * - Explicit `cacheDir` is validated & scoped through `scopePath`.
+ * - Omitted `cacheDir` stays strictly inside `--workspace` / `allowedDirs` whenever the session is
+ *   scoped (never escaping to host `~/.barocss-cad/cache`), falling back to `defaultTrustedCacheStoreDir()`
+ *   only for completely unscoped local sessions.
+ */
+function resolveSessionCacheDir(session: McpSession, rawCacheDir: unknown): string {
+  if (rawCacheDir !== undefined) {
+    if (typeof rawCacheDir !== 'string' || !rawCacheDir.trim()) {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: '`cacheDir` must be a non-empty string when provided.',
+      });
+    }
+    return scopePath(session, rawCacheDir.trim());
+  }
+  const allowedDirs = (session.fileScope?.allowedDirs ?? []).map(d => d.trim()).filter(Boolean);
+  if (session.workspaceDir || allowedDirs.length > 0) {
+    return scopePath(session, 'barocss-cad-cache');
+  }
+  return defaultTrustedCacheStoreDir();
+}
+
+function decodeStrictPluginBase64(raw: string): Uint8Array | { readonly error: string } {
+  // Fast upfront guard before allocating a whitespace-stripped copy for adversarial huge payloads.
+  if (raw.length > MAX_MCP_PLUGIN_BASE64_CHARS * 2) {
+    return {
+      error: `plugin_namespace_data base64 payload exceeds maximum size of ${MAX_MCP_PLUGIN_ENTRY_BYTES} bytes.`,
+    };
+  }
+  const cleaned = raw.replace(/[\r\n\t ]+/g, '');
+  if (cleaned.length > MAX_MCP_PLUGIN_BASE64_CHARS) {
+    return {
+      error: `plugin_namespace_data base64 payload exceeds maximum size of ${MAX_MCP_PLUGIN_ENTRY_BYTES} bytes.`,
+    };
+  }
+  if (!STRICT_BASE64_RE.test(cleaned)) {
+    return {
+      error: 'plugin_namespace_data `base64` must be valid standard RFC 4648 Base64.',
+    };
+  }
+  const decoded = new Uint8Array(Buffer.from(cleaned, 'base64'));
+  if (decoded.byteLength > MAX_MCP_PLUGIN_ENTRY_BYTES) {
+    return {
+      error: `plugin_namespace_data decoded payload exceeds maximum size of ${MAX_MCP_PLUGIN_ENTRY_BYTES} bytes (got ${decoded.byteLength}).`,
+    };
+  }
+  return decoded;
 }
 
 async function resolveTargetDoc(session: McpSession, pathArg: unknown): Promise<{ doc: StudioDoc; path?: string }> {
@@ -2793,10 +2848,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (fmt !== 'bcadpack' && fmt !== 'zip') {
           return toolRefusal({ code: 'VALUE', message: `containerFormat must be "bcadpack" or "zip" (got ${JSON.stringify(fmt)}).` });
         }
-        const cacheDir = typeof args.cacheDir === 'string' && args.cacheDir.trim()
-          ? scopePath(session, args.cacheDir.trim())
-          : defaultTrustedCacheStoreDir();
-        const store = rawMode === 'store' ? new FileSystemTrustedCacheStore(cacheDir) : undefined;
+        const cacheDir = rawMode === 'store' || args.cacheDir !== undefined
+          ? resolveSessionCacheDir(session, args.cacheDir)
+          : undefined;
+        const store = rawMode === 'store' && cacheDir ? new FileSystemTrustedCacheStore(cacheDir) : undefined;
         const trustIdentity = typeof args.buildCommitSha === 'string' && args.buildCommitSha.trim()
           ? { buildCommitSha: args.buildCommitSha.trim() }
           : undefined;
@@ -2830,9 +2885,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         }
         const buf = readFileSync(safePath);
         const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-        const cacheDir = typeof args.cacheDir === 'string' && args.cacheDir.trim()
-          ? scopePath(session, args.cacheDir.trim())
-          : defaultTrustedCacheStoreDir();
+        const cacheDir = resolveSessionCacheDir(session, args.cacheDir);
         const store = new FileSystemTrustedCacheStore(cacheDir);
         const trustIdentity = typeof args.buildCommitSha === 'string' && args.buildCommitSha.trim()
           ? { buildCommitSha: args.buildCommitSha.trim() }
@@ -2900,9 +2953,24 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           if (hasText === hasBase64) {
             return toolRefusal({ code: 'VALUE', message: 'plugin_namespace_data action "set" requires exactly one of `text` or `base64`.' });
           }
-          const payload = hasText
-            ? (args.text as string)
-            : new Uint8Array(Buffer.from(args.base64 as string, 'base64'));
+          let payload: string | Uint8Array;
+          if (hasText) {
+            const text = args.text as string;
+            const byteLen = Buffer.byteLength(text, 'utf8');
+            if (byteLen > MAX_MCP_PLUGIN_ENTRY_BYTES) {
+              return toolRefusal({
+                code: 'VALUE',
+                message: `plugin_namespace_data text payload exceeds maximum size of ${MAX_MCP_PLUGIN_ENTRY_BYTES} bytes (got ${byteLen}).`,
+              });
+            }
+            payload = text;
+          } else {
+            const decoded = decodeStrictPluginBase64(args.base64 as string);
+            if (!(decoded instanceof Uint8Array)) {
+              return toolRefusal({ code: 'VALUE', message: decoded.error });
+            }
+            payload = decoded;
+          }
           const nextDoc = setPluginNamespaceEntry(session.doc, pluginId, relativePath, payload);
           const finalized = commitSessionDoc(session, nextDoc);
           return toolOk({

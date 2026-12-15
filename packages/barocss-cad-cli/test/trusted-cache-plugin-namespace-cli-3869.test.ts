@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exportStep } from '@barocss/cad';
@@ -13,7 +13,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import { partBreps } from '@barocss/cad-model/engine/evaluate';
-import { FileSystemTrustedCacheStore } from '../src/cacheStore.ts';
+import { defaultTrustedCacheStoreDir, FileSystemTrustedCacheStore } from '../src/cacheStore.ts';
 import { runCli } from '../src/cli.ts';
 import { createMcpDispatcher } from '../src/mcp.ts';
 import { CORE_MCP_TOOL_NAMES } from '../src/mcpHardening.ts';
@@ -166,6 +166,153 @@ test('#3869 CLI & MCP: FileSystemTrustedCacheStore, deterministic cache="store" 
     if (directOpen.ok) {
       assert.equal(directOpen.state.adopted, true);
       assert.equal(directOpen.pluginEntries.length, 2);
+    }
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test('#4074 (P1) & #4073 (P2): workspace-scoped default cacheDir never escapes to host HOME, and plugin_namespace_data enforces strict Base64 and payload/count quotas', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'barocss-mcp-sec-4074-4073-'));
+  const hostDefaultCache = defaultTrustedCacheStoreDir();
+  const hostStoreBefore = existsSync(hostDefaultCache)
+    ? new FileSystemTrustedCacheStore(hostDefaultCache).stats()
+    : null;
+  const uniqueCommitSha = `ws-sandbox-${Date.now()}`;
+
+  try {
+    const srcPath = join(workDir, 'part.bcad');
+    writeFileSync(srcPath, encodeStudioFile(makeStepDoc(), { cache: 'none' }));
+
+    const disp = await createMcpDispatcher({
+      toolExposure: 'full',
+      workspaceDir: workDir,
+      allowedDirs: [workDir],
+      docPath: srcPath,
+      paramCheck: 'strict',
+    });
+
+    const call = async (id: number, name: string, args: Record<string, unknown>) => {
+      const res = await disp.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      return res?.result as { isError: boolean; structuredContent: Record<string, unknown> };
+    };
+
+    try {
+      // 1. (#4074) Omitting cacheDir under --workspace uses workspace-internal barocss-cad-cache and NEVER touches host HOME cache
+      const outPath = join(workDir, 'store-scoped.bcad');
+      const saveStore = await call(1, 'save_with_cache', {
+        out: outPath,
+        cache: 'store',
+        buildCommitSha: uniqueCommitSha,
+      });
+      assert.equal(saveStore.isError, false, JSON.stringify(saveStore.structuredContent));
+      const wsCacheDir = join(workDir, 'barocss-cad-cache');
+      assert.equal(existsSync(wsCacheDir), true, 'workspace-scoped cache directory must be created inside workspaceDir');
+      assert.ok(new FileSystemTrustedCacheStore(wsCacheDir).stats().manifestCount >= 1);
+
+      const inspStore = await call(2, 'inspect_trusted_cache', {
+        path: outPath,
+        buildCommitSha: uniqueCommitSha,
+      });
+      assert.equal(inspStore.isError, false, JSON.stringify(inspStore.structuredContent));
+      assert.equal(inspStore.structuredContent.adopted, true);
+      assert.equal(inspStore.structuredContent.cacheSource, 'store');
+
+      // Verify host ~/.barocss-cad/cache was NOT created or written to
+      if (hostStoreBefore === null) {
+        assert.equal(existsSync(hostDefaultCache), false, 'scoped MCP session must never create host ~/.barocss-cad/cache');
+      } else {
+        const hostStoreAfter = new FileSystemTrustedCacheStore(hostDefaultCache).stats();
+        assert.equal(hostStoreAfter.manifestCount, hostStoreBefore.manifestCount, 'scoped MCP session must never write manifests to host ~/.barocss-cad/cache');
+        assert.equal(hostStoreAfter.bodyCount, hostStoreBefore.bodyCount, 'scoped MCP session must never write bodies to host ~/.barocss-cad/cache');
+      }
+
+      // Explicit cacheDir outside workspace is refused with FILE_SCOPE_DENIED
+      const escapedSave = await call(3, 'save_with_cache', {
+        out: outPath,
+        cache: 'store',
+        cacheDir: '../outside-cache',
+      });
+      assert.equal(escapedSave.isError, true);
+      assert.equal((escapedSave.structuredContent.refusal as { code: string }).code, 'FILE_SCOPE_DENIED');
+
+      // 2. (#4073) Invalid Base64 strings must be rejected with VALUE (never silently corrupted)
+      for (const badB64 of ['not-valid-base64!!!', 'abc', 'ab=c', 'a===', 'ab$d']) {
+        const res = await call(10, 'plugin_namespace_data', {
+          action: 'set',
+          pluginId: 'qa-sec',
+          relativePath: 'bad.bin',
+          base64: badB64,
+        });
+        assert.equal(res.isError, true, `invalid base64 "${badB64}" must be rejected`);
+        assert.equal((res.structuredContent.refusal as { code: string }).code, 'VALUE');
+      }
+
+      // Valid Base64 (including whitespace) round-trips byte-identically
+      const validSet = await call(11, 'plugin_namespace_data', {
+        action: 'set',
+        pluginId: 'qa-sec',
+        relativePath: 'ok.bin',
+        base64: 'SGVs\nbG8g\nV29ybGQ=',
+      });
+      assert.equal(validSet.isError, false, JSON.stringify(validSet.structuredContent));
+      const validGet = await call(12, 'plugin_namespace_data', {
+        action: 'get',
+        pluginId: 'qa-sec',
+        relativePath: 'ok.bin',
+      });
+      assert.equal(validGet.isError, false);
+      assert.equal((validGet.structuredContent.entry as { base64: string }).base64, 'SGVsbG8gV29ybGQ=');
+
+      // 3. (#4073) Oversized single entry (> 16 MiB) for both text & base64 must be refused with VALUE
+      const hugeText = 'x'.repeat(16 * 1024 * 1024 + 1);
+      const hugeTextRes = await call(13, 'plugin_namespace_data', {
+        action: 'set',
+        pluginId: 'qa-sec',
+        relativePath: 'huge.txt',
+        text: hugeText,
+      });
+      assert.equal(hugeTextRes.isError, true);
+      assert.equal((hugeTextRes.structuredContent.refusal as { code: string }).code, 'VALUE');
+
+      const hugeB64 = 'AAAA'.repeat(Math.ceil((16 * 1024 * 1024 + 3) / 3));
+      const hugeB64Res = await call(14, 'plugin_namespace_data', {
+        action: 'set',
+        pluginId: 'qa-sec',
+        relativePath: 'huge.bin',
+        base64: hugeB64,
+      });
+      assert.equal(hugeB64Res.isError, true);
+      assert.equal((hugeB64Res.structuredContent.refusal as { code: string }).code, 'VALUE');
+
+      // 4. (#4073) Exceeding 256 entries per document must be refused with VALUE (while replacing existing still succeeds)
+      let docWith256 = makeStepDoc();
+      for (let i = 0; i < 256; i++) {
+        docWith256 = setPluginNamespaceEntry(docWith256, 'qa-bulk', `item-${i}.txt`, 'ok');
+      }
+      assert.doesNotThrow(() => setPluginNamespaceEntry(docWith256, 'qa-bulk', 'item-0.txt', 'updated'));
+      assert.throws(
+        () => setPluginNamespaceEntry(docWith256, 'qa-bulk', 'item-256.txt', 'overflow'),
+        /\[VALUE\].*maximum of 256/i,
+      );
+
+      // 5. (#4073) Exceeding 64 MiB total plugin payload per document must be refused with VALUE
+      const chunk16MiB = new Uint8Array(16 * 1024 * 1024);
+      let docWith64MiB = makeStepDoc();
+      for (let i = 0; i < 4; i++) {
+        docWith64MiB = setPluginNamespaceEntry(docWith64MiB, 'qa-size', `chunk-${i}.bin`, chunk16MiB);
+      }
+      assert.throws(
+        () => setPluginNamespaceEntry(docWith64MiB, 'qa-size', 'extra.bin', new Uint8Array([1])),
+        /\[VALUE\].*maximum total plugin namespace size/i,
+      );
+    } finally {
+      disp.dispose();
     }
   } finally {
     rmSync(workDir, { recursive: true, force: true });
