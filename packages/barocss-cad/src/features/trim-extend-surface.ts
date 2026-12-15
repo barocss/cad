@@ -16,8 +16,8 @@ import {
   type Brep, type BrepFace, type BrepFaceInput,
 } from '../brep/brep-core.js';
 import {
-  boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestSurfacePointUV, curve3FromBrepCurve,
-  curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
+  boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestPointOnCurve, closestSurfacePointUV,
+  curve3FromBrepCurve, curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
   intersectGFaces, normalizeBrepEdgeNames, subdivideGFaces, surfaceFrameAt,
   type BrepEdgeInput, type BrepVertexInput,
   type GFace, type SubdividedPiece,
@@ -25,7 +25,7 @@ import {
 import { locateInRegion, regionInteriorPoint, segAt as segAtAny, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { normalOut, to3 } from '../brep/analytic-surface.js';
+import { normalOut, to2, to3 } from '../brep/analytic-surface.js';
 
 export type ExtendSurfaceMode = 'linear' | 'natural';
 export type ExtendBoundarySide = 'u-min' | 'u-max' | 'v-min' | 'v-max';
@@ -138,70 +138,33 @@ function resolveOpenBoundaryEdges(
     if (!face) throw new TrimExtendError('REFERENCE', 'sheet has no faces');
     const surf = surfaceOfFace(face, 'extend surface');
     const dom = surfaceDomain(surf);
-    const tolU = 1e-3 * Math.max(1e-6, dom.u[1] - dom.u[0]);
-    const tolV = 1e-3 * Math.max(1e-6, dom.v[1] - dom.v[0]);
-    const openEdges: {
-      edgeId: string;
-      face: BrepFace;
-      coedgeSense: 'forward' | 'reversed';
-      u0: number; v0: number;
-      uMid: number; vMid: number;
-      u1: number; v1: number;
-    }[] = [];
+    const isU = side[0] === 'u', isMin = side.endsWith('min');
+    const domSpan = isU ? dom.u : dom.v;
+    const domTarget = isMin ? domSpan[0] : domSpan[1];
+    const domTol = 1e-3 * Math.max(1e-6, domSpan[1] - domSpan[0]);
+    const coordOf = (p: Point) => { const uv = closestSurfacePointUV(surf, p); return isU ? uv.u : uv.v; };
+    const openEdges: { edgeId: string; face: BrepFace; coedgeSense: 'forward' | 'reversed'; c0: number; cMid: number; c1: number }[] = [];
     for (const [edgeId, uses] of usesByEdge) {
       if (uses.length !== 1) continue;
       const e = edgeById.get(edgeId);
       if (!e) continue;
       const [t0, t1] = curveDomain(e.curve);
-      const p0 = evaluateCurve(e.curve, t0);
-      const mid = evaluateCurve(e.curve, (t0 + t1) * 0.5);
-      const p1 = evaluateCurve(e.curve, t1);
-      const uv0 = closestSurfacePointUV(surf, p0);
-      const uvMid = closestSurfacePointUV(surf, mid);
-      const uv1 = closestSurfacePointUV(surf, p1);
-      openEdges.push({
-        edgeId,
-        face: uses[0].face,
-        coedgeSense: uses[0].sense,
-        u0: uv0.u, v0: uv0.v,
-        uMid: uvMid.u, vMid: uvMid.v,
-        u1: uv1.u, v1: uv1.v,
-      });
-      const match =
-        (side === 'u-min' && Math.abs(uvMid.u - dom.u[0]) <= tolU) ||
-        (side === 'u-max' && Math.abs(uvMid.u - dom.u[1]) <= tolU) ||
-        (side === 'v-min' && Math.abs(uvMid.v - dom.v[0]) <= tolV) ||
-        (side === 'v-max' && Math.abs(uvMid.v - dom.v[1]) <= tolV);
-      if (match) out.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense });
+      const c0 = coordOf(evaluateCurve(e.curve, t0)), cMid = coordOf(evaluateCurve(e.curve, (t0 + t1) * 0.5)), c1 = coordOf(evaluateCurve(e.curve, t1));
+      openEdges.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense, c0, cMid, c1 });
+      if (Math.abs(cMid - domTarget) <= domTol) out.push({ edgeId, face: uses[0].face, coedgeSense: uses[0].sense });
     }
-    // Padded carrier surfaces (e.g. `surfacePatch` planar patches or trimmed sheets) keep their
-    // outer loop strictly inside the carrier domain; fall back to extremal open-boundary UV bounds.
     if (!out.length && openEdges.length) {
-      let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+      let lo = Infinity, hi = -Infinity;
+      for (const oe of openEdges) { lo = Math.min(lo, oe.c0, oe.cMid, oe.c1); hi = Math.max(hi, oe.c0, oe.cMid, oe.c1); }
+      const target = isMin ? lo : hi, eTol = 1e-3 * Math.max(1e-6, hi - lo);
       for (const oe of openEdges) {
-        minU = Math.min(minU, oe.u0, oe.uMid, oe.u1);
-        maxU = Math.max(maxU, oe.u0, oe.uMid, oe.u1);
-        minV = Math.min(minV, oe.v0, oe.vMid, oe.v1);
-        maxV = Math.max(maxV, oe.v0, oe.vMid, oe.v1);
-      }
-      const eTolU = 1e-3 * Math.max(1e-6, maxU - minU);
-      const eTolV = 1e-3 * Math.max(1e-6, maxV - minV);
-      const onTargetAll = (oe: (typeof openEdges)[number]): boolean =>
-        (side === 'u-min' && Math.abs(oe.u0 - minU) <= eTolU && Math.abs(oe.uMid - minU) <= eTolU && Math.abs(oe.u1 - minU) <= eTolU) ||
-        (side === 'u-max' && Math.abs(oe.u0 - maxU) <= eTolU && Math.abs(oe.uMid - maxU) <= eTolU && Math.abs(oe.u1 - maxU) <= eTolU) ||
-        (side === 'v-min' && Math.abs(oe.v0 - minV) <= eTolV && Math.abs(oe.vMid - minV) <= eTolV && Math.abs(oe.v1 - minV) <= eTolV) ||
-        (side === 'v-max' && Math.abs(oe.v0 - maxV) <= eTolV && Math.abs(oe.vMid - maxV) <= eTolV && Math.abs(oe.v1 - maxV) <= eTolV);
-      for (const oe of openEdges) {
-        if (onTargetAll(oe)) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
+        if (Math.abs(oe.c0 - target) <= eTol && Math.abs(oe.cMid - target) <= eTol && Math.abs(oe.c1 - target) <= eTol) {
+          out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
+        }
       }
       if (!out.length) {
-        const onTargetMid = (oe: (typeof openEdges)[number]): boolean =>
-          (side === 'u-min' && Math.abs(oe.uMid - minU) <= eTolU) ||
-          (side === 'u-max' && Math.abs(oe.uMid - maxU) <= eTolU) ||
-          (side === 'v-min' && Math.abs(oe.vMid - minV) <= eTolV) ||
-          (side === 'v-max' && Math.abs(oe.vMid - maxV) <= eTolV);
         for (const oe of openEdges) {
-          if (onTargetMid(oe)) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
+          if (Math.abs(oe.cMid - target) <= eTol) out.push({ edgeId: oe.edgeId, face: oe.face, coedgeSense: oe.coedgeSense });
         }
       }
     }
@@ -555,23 +518,23 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   };
 }
 
+function triangulatePiece3D(p: SubdividedPiece): { pts3: Point[]; tris: [number, number, number][] } {
+  const sample = (r: readonly CurveSegment2[]) => r.flatMap(s => Array.from({ length: s.kind === 'line' ? 1 : 8 }, (_, k) => segAtAny(s, k / (s.kind === 'line' ? 1 : 8))));
+  let outer = sample(p.region.outer), holes = p.region.holes.map(sample), a = 0;
+  for (let i = 0; i < outer.length; i++) {
+    const q0 = outer[i], q1 = outer[(i + 1) % outer.length];
+    a += q0[0] * q1[1] - q1[0] * q0[1];
+  }
+  if (a < 0) { outer = [...outer].reverse(); holes = holes.map(h => [...h].reverse()); }
+  return { pts3: [...outer, ...holes.flat()].map(uv => to3(p.face, uv)), tris: triangulatePolygonWithHoles(outer, holes) };
+}
+
 /** Measure approximate surface area of subdivided sheet pieces. */
 function piecesSurfaceArea(pieces: readonly SubdividedPiece[], _tol: number): number {
   let total = 0;
   for (const p of pieces) {
-    const sample = (r: readonly CurveSegment2[]) => r.flatMap(s => Array.from({ length: s.kind === 'line' ? 1 : 8 }, (_, k) => segAtAny(s, k / (s.kind === 'line' ? 1 : 8))));
-    let outer = sample(p.region.outer);
-    let holes = p.region.holes.map(sample);
-    let a = 0;
-    for (let i = 0; i < outer.length; i++) {
-      const q0 = outer[i], q1 = outer[(i + 1) % outer.length];
-      a += q0[0] * q1[1] - q1[0] * q0[1];
-    }
-    if (a < 0) { outer = [...outer].reverse(); holes = holes.map(h => [...h].reverse()); }
-    const pts3 = [...outer, ...holes.flat()].map(uv => to3(p.face, uv));
-    for (const [i0, i1, i2] of triangulatePolygonWithHoles(outer, holes)) {
-      total += 0.5 * len(cross(sub(pts3[i1], pts3[i0]), sub(pts3[i2], pts3[i0])));
-    }
+    const { pts3, tris } = triangulatePiece3D(p);
+    for (const [i0, i1, i2] of tris) total += 0.5 * len(cross(sub(pts3[i1], pts3[i0]), sub(pts3[i2], pts3[i0])));
   }
   return total;
 }
@@ -640,7 +603,22 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
 
   const cutCount = targetEntries.reduce((acc, e) => acc + e.face.cuts.length, 0);
   if (cutCount === 0) {
-    throw new TrimExtendError('GEOMETRY', 'trim tool does not intersect any face of the target sheet');
+    let straddlesSeam = false;
+    if (options.tool.kind === 'plane') {
+      const n = unit(options.tool.normal), o = options.tool.origin;
+      let hasPos = false, hasNeg = false;
+      for (const te of targetEntries) {
+        const ip = regionInteriorPoint(te.face.region);
+        const pt = ip ? to3(te.face, ip) : scale(add(te.face.min, te.face.max), 0.5);
+        const s = dot(sub(pt, o), n);
+        if (s > tol) hasPos = true;
+        else if (s < -tol) hasNeg = true;
+      }
+      straddlesSeam = hasPos && hasNeg;
+    }
+    if (!straddlesSeam) {
+      throw new TrimExtendError('GEOMETRY', 'trim tool does not intersect any face of the target sheet');
+    }
   }
 
   const pieces = subdivideGFaces(targetEntries, tol);
@@ -656,17 +634,8 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     const dir = unit([0.371390676, 0.557086015, 0.742781353]);
     const hits: number[] = [];
     for (const p of toolSolidPieces) {
-      const sample = (r: readonly CurveSegment2[]) => r.flatMap(s => Array.from({ length: s.kind === 'line' ? 1 : 8 }, (_, k) => segAtAny(s, k / (s.kind === 'line' ? 1 : 8))));
-      let outer = sample(p.region.outer);
-      let holes = p.region.holes.map(sample);
-      let a2 = 0;
-      for (let i = 0; i < outer.length; i++) {
-        const q0 = outer[i], q1 = outer[(i + 1) % outer.length];
-        a2 += q0[0] * q1[1] - q1[0] * q0[1];
-      }
-      if (a2 < 0) { outer = [...outer].reverse(); holes = holes.map(h => [...h].reverse()); }
-      const pts3 = [...outer, ...holes.flat()].map(uv => to3(p.face, uv));
-      for (const [i0, i1, i2] of triangulatePolygonWithHoles(outer, holes)) {
+      const { pts3, tris } = triangulatePiece3D(p);
+      for (const [i0, i1, i2] of tris) {
         const v0 = pts3[i0], v1 = pts3[i1], v2 = pts3[i2];
         const e1 = sub(v1, v0), e2 = sub(v2, v0), h = cross(dir, e2), det = dot(e1, h);
         if (Math.abs(det) < 1e-14) continue;
@@ -816,7 +785,7 @@ function closestPointAndNormalOnGFace(
     const n = surfaceFrameAt(f.surf.S, rawU, rawV, faceSense).normal;
     return { point: q, normal: n, dist: len(sub(pt, q)) };
   }
-  const uv = nurbsNearestOrTo2(f, pt);
+  const uv = to2(f, pt);
   const clampedUV = f.region.outer.length > 0 && locateInRegion(uv, f.region, tol) === 'out'
     ? closestPointOnRegionBoundary2D(uv, f.region.outer)
     : uv;
@@ -862,49 +831,12 @@ function closestPointAndTangentOnCurves(
   curves: readonly Curve[],
   pt: Point,
 ): { point: Point; tangent: Point; dist: number } {
-  let bestC = curves[0];
-  let bestT = curveDomain(curves[0])[0];
-  let bestD = Infinity;
-  const samples = 32;
-  for (const c of curves) {
-    const [t0, t1] = curveDomain(c);
-    for (let k = 0; k <= samples; k++) {
-      const t = t0 + ((t1 - t0) * k) / samples;
-      const d = len(sub(pt, evaluateCurve(c, t)));
-      if (d < bestD) { bestD = d; bestC = c; bestT = t; }
-    }
+  let best = { ...closestPointOnCurve(curves[0], pt, 32), curve: curves[0] };
+  for (let i = 1; i < curves.length; i++) {
+    const cand = closestPointOnCurve(curves[i], pt, 32);
+    if (cand.dist < best.dist) best = { ...cand, curve: curves[i] };
   }
-  // Local ternary refinement around bestT for accurate curve point & tangent.
-  const [t0, t1] = curveDomain(bestC);
-  let lo = Math.max(t0, bestT - (t1 - t0) / samples);
-  let hi = Math.min(t1, bestT + (t1 - t0) / samples);
-  for (let it = 0; it < 20; it++) {
-    const m1 = lo + (hi - lo) / 3;
-    const m2 = hi - (hi - lo) / 3;
-    const d1 = len(sub(pt, evaluateCurve(bestC, m1)));
-    const d2 = len(sub(pt, evaluateCurve(bestC, m2)));
-    if (d1 < d2) hi = m2;
-    else lo = m1;
-  }
-  const tFinal = 0.5 * (lo + hi);
-  const q = evaluateCurve(bestC, tFinal);
-  const T = curveTangentAt(bestC, tFinal);
-  return { point: q, tangent: T, dist: len(sub(pt, q)) };
-}
-
-function nurbsNearestOrTo2(f: GFace, pt: Point): [number, number] {
-  if (f.surf.kind === 'nurbs') {
-    const { u, v } = closestSurfacePointUV(f.surf.S, pt);
-    return [u * f.surf.ku, v * f.surf.kv];
-  }
-  if (f.surf.kind === 'plane') {
-    const d = sub(pt, f.surf.o);
-    return [dot(d, f.surf.e1), dot(d, f.surf.e2)];
-  }
-  const s = f.surf;
-  const d = sub(pt, s.c);
-  const th = Math.atan2(dot(d, s.e2), dot(d, s.e1));
-  return [s.s * s.r * th, dot(d, s.a)];
+  return { point: best.point, tangent: curveTangentAt(best.curve, best.t), dist: best.dist };
 }
 
 // Keep unused helpers cleanly referenced if needed

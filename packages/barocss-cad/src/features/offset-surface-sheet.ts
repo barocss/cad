@@ -6,16 +6,18 @@
 // NURBS with strict `OFFSET_FOLDS` refusal) while preserving outer and inner hole trim loops.
 import { KernelError, isFrom } from '../core/barocss-error.js';
 import {
-  curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface,
+  basis, curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface,
 } from '../core/math.js';
 import { add, dot, len, scale, sub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
+import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   buildBrep, checkBrep, nurbsOf as surfaceOfFace,
   type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput,
 } from '../brep/brep-core.js';
 import {
-  closestSurfacePointUV, fitCompanionCurveInRationalBasis, normalizeBrepEdgeNames,
+  closestSurfacePointUV, fitClampedCurve, fitCompanionCurveInRationalBasis,
+  normalizeBrepEdgeNames, partitionSheetShells,
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import { isOffsetSurfaceError, offsetSurface, type OffsetSurfaceKind } from '../blend/offset-surface.js';
@@ -120,6 +122,40 @@ function cloneCurve(curve: Curve, id: string, controlPoints?: readonly Point[]):
   return out;
 }
 
+function surfaceIsoCurve(surface: Surface, axis: 'u' | 'v', param: number, id: string): Curve {
+  const nu = surface.controlPoints.length, nv = surface.controlPoints[0].length;
+  const fixedU = axis === 'u';
+  const { start, values } = basis(fixedU ? surface.knotsU : surface.knotsV, fixedU ? surface.degreeU : surface.degreeV, fixedU ? nu : nv, param);
+  const nVar = fixedU ? nv : nu;
+  const cps: Point[] = new Array(nVar);
+  const ws: number[] = new Array(nVar);
+  for (let j = 0; j < nVar; j++) {
+    let hx = 0, hy = 0, hz = 0, hw = 0;
+    for (let k = 0; k < values.length; k++) {
+      const b = values[k];
+      if (b === 0) continue;
+      const iu = fixedU ? start + k : j, iv = fixedU ? j : start + k;
+      const w = surface.weights[iu][iv], p = surface.controlPoints[iu][iv], f = b * w;
+      hx += f * p[0]; hy += f * p[1]; hz += f * p[2]; hw += f;
+    }
+    cps[j] = [hx / hw, hy / hw, hz / hw];
+    ws[j] = hw;
+  }
+  const out: Curve = { kind: 'curve', id, degree: fixedU ? surface.degreeV : surface.degreeU, knots: [...(fixedU ? surface.knotsV : surface.knotsU)], controlPoints: cps, weights: ws };
+  validateCurve(out);
+  return out;
+}
+
+function maxCurveSurfaceGap(curve: Curve, surf: Surface, samples = 17): number {
+  const [t0, t1] = curveDomain(curve);
+  let maxD = 0;
+  for (let i = 1; i < samples; i++) {
+    const d = closestSurfacePointUV(surf, evaluateCurve(curve, t0 + ((t1 - t0) * i) / samples)).dist;
+    if (d > maxD) maxD = d;
+  }
+  return maxD;
+}
+
 function mapCurveToOffsetSurface(
   srcCurve: Curve,
   newCurveId: string,
@@ -130,6 +166,7 @@ function mapCurveToOffsetSurface(
   effDist: number,
   pinnedStart: Point,
   pinnedEnd: Point,
+  tol: number,
 ): Curve {
   if (Math.abs(effDist) === 0) {
     return cloneCurve(srcCurve, newCurveId);
@@ -149,17 +186,63 @@ function mapCurveToOffsetSurface(
   // General curved surface (torus, cone, freeform NURBS): project source curve to (u, v) on srcSurf
   // and lift onto offSurf(u, v), which preserves the identical knot/parameter domain.
   const [t0, t1] = curveDomain(srcCurve);
-  const cps = fitCompanionCurveInRationalBasis(
-    srcCurve,
-    uNorm => {
-      const p = evaluateCurve(srcCurve, t0 + (t1 - t0) * uNorm);
-      const { u, v } = closestSurfacePointUV(srcSurf, p);
-      return evaluateSurface(offSurf, u, v);
-    },
-    pinnedStart,
-    pinnedEnd,
-  );
-  return cloneCurve(srcCurve, newCurveId, cps);
+  const dom = surfaceDomain(srcSurf);
+  const uSpan = Math.max(1e-9, dom.u[1] - dom.u[0]), vSpan = Math.max(1e-9, dom.v[1] - dom.v[0]);
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let i = 0; i <= 8; i++) {
+    const { u, v } = closestSurfacePointUV(srcSurf, evaluateCurve(srcCurve, t0 + ((t1 - t0) * i) / 8));
+    if (u < minU) minU = u; if (u > maxU) maxU = u;
+    if (v < minV) minV = v; if (v > maxV) maxV = v;
+  }
+  const tryIso = (axis: 'u' | 'v', fLo: number, fHi: number, vLo: number, vHi: number): Curve | null => {
+    const [fMin, fMax] = axis === 'u' ? dom.u : dom.v;
+    const [vMin, vMax] = axis === 'u' ? dom.v : dom.u;
+    const fSpan = axis === 'u' ? uSpan : vSpan, varSpan = axis === 'u' ? vSpan : uSpan;
+    if (fHi - fLo > 1e-4 * fSpan) return null;
+    const avg = 0.5 * (fLo + fHi);
+    const param = Math.abs(avg - fMin) <= 1e-4 * fSpan ? fMin : Math.abs(avg - fMax) <= 1e-4 * fSpan ? fMax : avg;
+    let iso = surfaceIsoCurve(offSurf, axis, param, newCurveId);
+    if (vLo > vMin + 1e-5 * varSpan || vHi < vMax - 1e-5 * varSpan) {
+      if (vHi - vLo <= 1e-6 * varSpan) return null;
+      iso = curvePiece(iso, Math.max(vMin, vLo), Math.min(vMax, vHi), newCurveId);
+    }
+    const [d0, d1] = curveDomain(iso);
+    const pS = evaluateCurve(iso, d0), pE = evaluateCurve(iso, d1);
+    if (len(sub(pE, pinnedStart)) + len(sub(pS, pinnedEnd)) < len(sub(pS, pinnedStart)) + len(sub(pE, pinnedEnd))) {
+      iso = { ...curveReversed(iso), id: newCurveId };
+    }
+    const [e0, e1] = curveDomain(iso);
+    if (Math.max(len(sub(evaluateCurve(iso, e0), pinnedStart)), len(sub(evaluateCurve(iso, e1), pinnedEnd))) > Math.max(tol * 20, 1e-3)) return null;
+    const cps = iso.controlPoints.map(p => [p[0], p[1], p[2]] as Point);
+    cps[0] = pinnedStart; cps[cps.length - 1] = pinnedEnd;
+    const out = { ...iso, id: newCurveId, controlPoints: cps };
+    validateCurve(out);
+    return out;
+  };
+  const exactIso = tryIso('u', minU, maxU, minV, maxV) ?? tryIso('v', minV, maxV, minU, maxU);
+  if (exactIso) return exactIso;
+
+  const liftAt = (uNorm: number): Point => {
+    const { u, v } = closestSurfacePointUV(srcSurf, evaluateCurve(srcCurve, t0 + (t1 - t0) * uNorm));
+    return evaluateSurface(offSurf, u, v);
+  };
+  const comp = cloneCurve(srcCurve, newCurveId, fitCompanionCurveInRationalBasis(srcCurve, liftAt, pinnedStart, pinnedEnd));
+  if (maxCurveSurfaceGap(comp, offSurf) <= Math.max(tol * 0.5, 1e-5)) return comp;
+
+  // Higher-DOF clamped B-spline refit directly on offSurf(u, v) when srcCurve's basis lacks sufficient DOF.
+  let best = comp;
+  let bestGap = maxCurveSurfaceGap(comp, offSurf);
+  for (const nPts of [25, 49]) {
+    const pts: Point[] = [];
+    for (let i = 0; i < nPts; i++) {
+      pts.push(i === 0 ? pinnedStart : i === nPts - 1 ? pinnedEnd : liftAt(i / (nPts - 1)));
+    }
+    const cand = fitClampedCurve(pts, newCurveId, nPts);
+    const gap = maxCurveSurfaceGap(cand, offSurf);
+    if (gap < bestGap) { best = cand; bestGap = gap; }
+    if (bestGap <= Math.max(tol * 0.5, 1e-5)) break;
+  }
+  return best;
 }
 
 export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfaceSheetResult {
@@ -292,12 +375,14 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
         effDist,
         v0.point,
         v1.point,
+        tol,
       );
-      // Verify endpoint alignment tolerance so checkBrep({ strict: true }) never sees silent drift.
+      // Verify endpoint and interior surface alignment tolerance so checkBrep({ strict: true }) never sees silent drift.
       const [t0, t1] = curveDomain(newCurve);
       const g0 = len(sub(evaluateCurve(newCurve, t0), v0.point));
       const g1 = len(sub(evaluateCurve(newCurve, t1), v1.point));
-      const edgeTol = Math.max(tol, g0 * 2, g1 * 2);
+      const surfGap = zeroOffset || off.surfaceKind === 'plane' ? 0 : maxCurveSurfaceGap(newCurve, off.surface, 9);
+      const edgeTol = Math.max(tol, g0 * 2, g1 * 2, surfGap * 2);
       edges.push({ id: newId, curve: newCurve, vertices: [v0.id, v1.id], tolerance: edgeTol });
       if (zeroOffset) sharedEdgeId.set(srcEid, newId);
       else localEdgeMap.set(srcEid, newId);
@@ -331,45 +416,10 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     });
   }
 
-  // Partition faces into edge-connected shells so disconnected non-zero offset faces remain valid strict sheet shells.
-  const edgeToFaces = new Map<string, number[]>();
-  faces.forEach((f, idx) => {
-    for (const lp of f.loops) {
-      for (const u of lp.uses) {
-        const list = edgeToFaces.get(u.edge);
-        if (list) list.push(idx);
-        else edgeToFaces.set(u.edge, [idx]);
-      }
-    }
-  });
-  const visited = new Uint8Array(faces.length);
-  const shells: BrepBodyInput['shells'][number][] = [];
-  for (let start = 0; start < faces.length; start++) {
-    if (visited[start]) continue;
-    const comp: BrepFaceInput[] = [];
-    const queue = [start];
-    visited[start] = 1;
-    while (queue.length) {
-      const cur = queue.shift()!;
-      comp.push(faces[cur]);
-      for (const lp of faces[cur].loops) {
-        for (const u of lp.uses) {
-          for (const nb of edgeToFaces.get(u.edge) ?? []) {
-            if (!visited[nb]) {
-              visited[nb] = 1;
-              queue.push(nb);
-            }
-          }
-        }
-      }
-    }
-    shells.push({ id: shells.length === 0 ? `${id}_shell` : `${id}_shell_${shells.length}`, closed: false, faces: comp });
-  }
-
   const body: BrepBodyInput = {
     id: `${id}_sheet`,
     kind: 'sheet',
-    shells,
+    shells: partitionSheetShells(faces, id),
   };
   const brep = buildBrep({
     source: { family: 'offset-surface', id },
