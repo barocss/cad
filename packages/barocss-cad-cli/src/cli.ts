@@ -1174,6 +1174,16 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
         .flatMap(entry => entry.split(','))
         .map(s => s.trim())
         .filter(Boolean);
+      if (rowFlags.length > 0 && rowIds.length === 0) {
+        writeOut({
+          ok: false,
+          refusal: {
+            code: 'VALUE',
+            message: '--rows must specify at least one non-empty configuration selector.',
+          },
+        });
+        return 1;
+      }
       const manifest = await exportVariants(loaded.doc, {
         outDir,
         formats,

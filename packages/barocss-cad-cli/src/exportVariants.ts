@@ -2,7 +2,7 @@
 // Iterates selected configuration rows, evaluates geometry/physical metrics, exports step/stl/3mf/dxf/pdf/glb/svg
 // with `{design}_{configName}_{rowId}.{ext}` templates, and writes deterministic `manifest.json` + `variants.csv`.
 import { mkdirSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import {
   DEFAULT_VARIANT_FILENAME_TEMPLATE,
@@ -121,8 +121,18 @@ function ensureInsideDir(dirAbs: string, filename: string): string {
     });
   }
   const target = resolve(dirAbs, filename);
-  const basePrefix = dirAbs.endsWith('/') || dirAbs.endsWith('\\') ? dirAbs : `${dirAbs}/`;
-  if (target === dirAbs || !target.startsWith(basePrefix) || basename(target) !== filename) {
+  const rel = relative(dirAbs, target);
+  const basePrefix = dirAbs.endsWith(sep) || dirAbs.endsWith('/') || dirAbs.endsWith('\\')
+    ? dirAbs
+    : `${dirAbs}${sep}`;
+  if (
+    target === dirAbs
+    || !rel
+    || rel.startsWith('..')
+    || isAbsolute(rel)
+    || !target.startsWith(basePrefix)
+    || basename(target) !== filename
+  ) {
     throw new CliRefusalError({
       code: 'VALUE',
       message: `Resolved output path '${target}' escapes output directory '${dirAbs}'.`,
@@ -141,6 +151,21 @@ export async function exportVariants(
 ): Promise<VariantBatchManifest> {
   if (!options || typeof options.outDir !== 'string' || !options.outDir.trim()) {
     throw new CliRefusalError({ code: 'VALUE', message: 'export-variants requires a non-empty outDir.' });
+  }
+  if (options.rowIds !== undefined) {
+    const cleanedRowIds = options.rowIds.map(s => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+    if (cleanedRowIds.length === 0) {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: 'export-variants `rowIds` must contain at least one non-empty configuration selector.',
+      });
+    }
+  }
+  if (options.verifyMode !== undefined && options.verifyMode !== 'refuse' && options.verifyMode !== 'warn') {
+    throw new CliRefusalError({
+      code: 'VALUE',
+      message: `export-variants verifyMode must be "refuse" or "warn" (got ${JSON.stringify(options.verifyMode)}).`,
+    });
   }
   const formats = parseVariantExportFormats(options.formats);
   const template = (options.template ?? DEFAULT_VARIANT_FILENAME_TEMPLATE).trim() || DEFAULT_VARIANT_FILENAME_TEMPLATE;
