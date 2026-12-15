@@ -787,7 +787,14 @@ export function collectAssemblyPublishedElements(
   if (!isRecord(parentDoc)) return out;
   if (Array.isArray(parentDoc.publishedElements)) {
     for (const el of parentDoc.publishedElements) {
-      if (isRecord(el)) out.push(el as unknown as PublishedElement);
+      if (!isRecord(el)) continue;
+      const cast = el as unknown as PublishedElement;
+      out.push(cast);
+      // Root document self-published elements are referenced by child instances as sourceComponentId: 'base' (#4089).
+      const sp = typeof el.sourcePart === 'string' ? el.sourcePart.trim() : '';
+      if (sp === 'self') {
+        out.push({ ...cast, sourcePart: 'base' });
+      }
     }
   }
   const instances = Array.isArray(parentDoc.instances) ? parentDoc.instances : [];

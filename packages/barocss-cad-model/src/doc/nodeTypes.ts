@@ -825,6 +825,11 @@ export interface DerivedSketchLinkMeta {
     readonly rotateDeg?: readonly [number, number, number];
     readonly translate?: readonly [number, number, number];
   };
+  /** Persisted source occurrence pose for external linked sources not present in the assembly instance tree (#4089). */
+  readonly sourceOccurrence?: {
+    readonly position: readonly [number, number, number];
+    readonly rotation: readonly [number, number, number];
+  };
   /** Optional parameter overrides applied when evaluating the source component. */
   readonly sourceParameterOverrides?: Readonly<Record<string, number>>;
   /** Stable 1:1 mapping from source sketch entity IDs -> derived sketch entity/side tags. */

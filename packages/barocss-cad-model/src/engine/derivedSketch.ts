@@ -1288,6 +1288,22 @@ export function deriveSketchFromPublished(options: DeriveSketchOptions): DeriveS
     sourceParameterOverrides: options.sourceParameterOverrides,
   });
 
+  const persistedSourceOccurrence: ComponentOccurrencePose | undefined = (() => {
+    const occ = options.sourceOccurrence;
+    if (!occ) return undefined;
+    const pos = Array.isArray(occ.position) && occ.position.length === 3 && occ.position.every(Number.isFinite)
+      ? [occ.position[0], occ.position[1], occ.position[2]] as const
+      : undefined;
+    const rot = Array.isArray(occ.rotation) && occ.rotation.length === 3 && occ.rotation.every(Number.isFinite)
+      ? [occ.rotation[0], occ.rotation[1], occ.rotation[2]] as const
+      : undefined;
+    if (!pos && !rot) return undefined;
+    return {
+      position: pos ?? ([0, 0, 0] as const),
+      rotation: rot ?? ([0, 0, 0] as const),
+    };
+  })();
+
   const alloc = nextNodeId(options.targetDoc);
   const derivedLink: DerivedSketchLinkMeta = {
     version: 1,
@@ -1302,6 +1318,7 @@ export function deriveSketchFromPublished(options: DeriveSketchOptions): DeriveS
     ...(options.planeOffset2D ? { planeOffset2D: [options.planeOffset2D[0], options.planeOffset2D[1]] } : {}),
     ...(options.planeAngleDeg !== undefined ? { planeAngleDeg: options.planeAngleDeg } : {}),
     ...(options.transform ? { transform: { ...options.transform } } : {}),
+    ...(persistedSourceOccurrence ? { sourceOccurrence: persistedSourceOccurrence } : {}),
     ...(options.sourceParameterOverrides ? { sourceParameterOverrides: { ...options.sourceParameterOverrides } } : {}),
     entityIdMap: computed.entityIdMap,
     readOnly: true,
@@ -1450,7 +1467,7 @@ export function inspectDerivedSketchLinks(
       const liveTargetPlane = resolveLiveLinkTargetPlane(targetDoc, link);
       const computed = computeDerivedSketchResultData(sourceDoc, link.publishedId, {
         transformMode: link.transformMode,
-        sourceOccurrence: options.occurrencesById?.[link.sourceComponentId],
+        sourceOccurrence: options.occurrencesById?.[link.sourceComponentId] ?? link.sourceOccurrence,
         targetOccurrence: options.targetComponentId ? options.occurrencesById?.[options.targetComponentId] : undefined,
         targetPlane: liveTargetPlane,
         projectOntoTargetPlane: link.projectOntoTargetPlane,
@@ -1611,7 +1628,7 @@ export function updateDerivedSketches(
       const liveTargetPlane = resolveLiveLinkTargetPlane(targetDoc, link);
       const computed = computeDerivedSketchResultData(sourceDoc, link.publishedId, {
         transformMode: link.transformMode,
-        sourceOccurrence: options.occurrencesById?.[link.sourceComponentId],
+        sourceOccurrence: options.occurrencesById?.[link.sourceComponentId] ?? link.sourceOccurrence,
         targetOccurrence: options.targetComponentId ? options.occurrencesById?.[options.targetComponentId] : undefined,
         targetPlane: liveTargetPlane,
         projectOntoTargetPlane: link.projectOntoTargetPlane,

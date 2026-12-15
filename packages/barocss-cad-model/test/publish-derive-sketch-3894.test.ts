@@ -34,6 +34,7 @@ import {
   updateWorkspaceDerivedSketches,
 } from '../src/sketch';
 import { BarocssError, evaluateDoc, partBreps } from '../src/engine';
+import { placedBase } from '../src/engine/placedDoc';
 
 /** Exact 2-semicircle analytic circle loop (CCW for outer/region, CW for hole; zero polyline approximation). */
 function exactCircleLoop(cx: number, cy: number, r: number, dir: 'ccw' | 'cw' = 'cw'): LoopSegment[] {
@@ -1106,4 +1107,99 @@ test('#4040 QA hardening: targetPlane/targetPlaneRef conflict, externalSources t
       `malformed derivedLink.sourceComponentId=${JSON.stringify(badSourceId)} must emit PART_ISOLATED_EXTERNAL_REF`,
     );
   }
+});
+
+test('#4089 regression: external sourceOccurrence persists across updateAssemblyDerivedSketches, and root base self-published sketch passes frame isolation & placedBase', async () => {
+  // 1. External source + non-identity sourceOccurrence persists on derivedLink and remains invariant on updateAssemblyDerivedSketches
+  const extSource = makePcbDoc();
+  const housing = makeEnclosurePlateDoc(120, 100, 8);
+  const housingAdd = addPart(emptyDoc(), { name: 'Housing', doc: housing, position: [10, 5, 0], rotation: [0, 0, 0], grounded: true });
+  const baseAsm = housingAdd.doc;
+  const housingId = housingAdd.id;
+  const extSources = { ext_master: extSource };
+  const extPose = { position: [50, 0, 10] as [number, number, number], rotation: [0, 0, 90] as [number, number, number] };
+
+  const derived = deriveSketchInAssembly(baseAsm, {
+    sourceComponentId: 'ext_master',
+    publishedId: 'pub_pcb_mounts',
+    targetComponentId: housingId,
+    externalSources: extSources,
+    sourceOccurrence: extPose,
+  });
+  assert.deepEqual(derived.derivedLink.sourceOccurrence, extPose, 'external sourceOccurrence must be persisted on derivedLink');
+
+  const housingBefore = derived.doc.instances!.find(i => i.id === housingId)!.doc;
+  const sketchBefore = housingBefore.nodes[derived.nodeIndex] as SketchNode;
+  assert.ok(sketchBefore.plane, 'derived sketch must have transformed 3D plane');
+
+  const synced = updateAssemblyDerivedSketches(derived.doc, extSources);
+  assert.equal(synced.ok, true, JSON.stringify(synced.diagnostics));
+  assert.deepEqual(synced.changedComponents, [], 'updateAssemblyDerivedSketches must not drift external sourceOccurrence back to origin');
+
+  const housingAfter = synced.doc.instances!.find(i => i.id === housingId)!.doc;
+  const sketchAfter = housingAfter.nodes[derived.nodeIndex] as SketchNode;
+  assert.ok(sketchAfter.plane);
+  for (let k = 0; k < 3; k++) {
+    assert.ok(
+      Math.abs(sketchAfter.plane!.origin[k] - sketchBefore.plane!.origin[k]) <= 1e-9,
+      `plane.origin[${k}] drifted from ${sketchBefore.plane!.origin[k]} to ${sketchAfter.plane!.origin[k]}`,
+    );
+    assert.ok(
+      Math.abs(sketchAfter.plane!.xAxis[k] - sketchBefore.plane!.xAxis[k]) <= 1e-9,
+      `plane.xAxis[${k}] drifted from ${sketchBefore.plane!.xAxis[k]} to ${sketchAfter.plane!.xAxis[k]}`,
+    );
+  }
+
+  // Survives Safe Save -> readStudioFile round-trip
+  const saved = encodeStudioFile(synced.doc);
+  const reloaded = await readStudioFile(saved);
+  assert.ok('doc' in reloaded, JSON.stringify(reloaded));
+  const syncedAfterReload = updateAssemblyDerivedSketches(reloaded.doc, extSources);
+  assert.deepEqual(syncedAfterReload.changedComponents, [], 'persisted sourceOccurrence must survive .bcad round-trip');
+
+  // 2. Root document publishComponentElement (sourcePart: 'self') -> child deriveSketchInAssembly(sourceComponentId: 'base')
+  // passes validateDocumentFrameIsolation with 0 findings AND placedBase evaluates cleanly!
+  let rootAsm: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [0, 0],
+        max: [40, 20],
+        sideTags: { outer: ['e0', 'e1', 'e2', 'e3'] },
+      },
+    ],
+    nextId: 1,
+  };
+  rootAsm = publishComponentElement(rootAsm, {
+    id: 'pub_root_master',
+    name: 'Root Master Sketch',
+    kind: 'sketch',
+    targetRef: 'n0',
+  }).doc;
+  assert.equal(rootAsm.publishedElements?.[0]?.sourcePart, 'self');
+
+  const rootHousingAdd = addPart(rootAsm, {
+    name: 'Housing',
+    doc: { ...makeEnclosurePlateDoc(80, 60, 6), frameIsolation: 'local-only' },
+    position: [0, 0, 10],
+    rotation: [0, 0, 0],
+    grounded: true,
+    frameIsolation: 'local-only',
+  });
+  rootAsm = rootHousingAdd.doc;
+  const rootDerived = deriveSketchInAssembly(rootAsm, {
+    sourceComponentId: 'base',
+    publishedId: 'pub_root_master',
+    targetComponentId: rootHousingAdd.id,
+  });
+
+  const isolationFindings = validateDocumentFrameIsolation(rootDerived.doc);
+  assert.deepEqual(isolationFindings, [], `root base published sketch must pass frame isolation with 0 findings, got: ${JSON.stringify(isolationFindings)}`);
+
+  const housingInst = rootDerived.doc.instances!.find(i => i.id === rootHousingAdd.id)!;
+  const placed = placedBase(housingInst, rootDerived.doc);
+  assert.ok(placed.nodes.length >= housingInst.doc.nodes.length, 'placedBase must evaluate cleanly without frame isolation refusal');
 });
