@@ -226,7 +226,12 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       : `Pivot face ${fmt(node.angle)}°`;
     case 'full-round': return `Full round × ${node.faces.length}`;
     case 'face-fillet': return `Face fillet ${n(node.radius)}`;
-    case 'face-thread': return (node.diameter !== undefined ? `Thread M${n(node.diameter)}×${n(node.pitch)}` : `Thread ×${n(node.pitch)}`) + (node.hand === 'left' ? ' LH' : '');
+    case 'face-thread': {
+      const prefix = node.mode === 'cosmetic' ? 'Cosmetic Thread' : 'Thread';
+      if (node.designation) return `${prefix} ${node.designation}`;
+      const pitchLabel = node.pitch !== undefined ? n(node.pitch) : '?';
+      return (node.diameter !== undefined ? `${prefix} M${n(node.diameter)}×${pitchLabel}` : `${prefix} ×${pitchLabel}`) + (node.hand === 'left' ? ' LH' : '');
+    }
     case 'face-dome': return `${node.direction === 'concave' ? 'Dish' : 'Dome'} ${n(node.height)}${node.shape === 'spherical' ? ' · sph' : ''}`;
     case 'crush-rib': return `Crush rib ×${node.count ?? 3}${node.profile === 'flat' ? ' · flat' : ''}`;
     case 'face-knurl': {

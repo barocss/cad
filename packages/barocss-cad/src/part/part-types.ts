@@ -80,6 +80,7 @@ import type { SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossReport } 
 import type { FaceDomeDirection, FaceDomeReport, FaceDomeShape } from '../features/face-dome.js';
 import type { CrushRibProfile, CrushRibReport } from '../features/crush-rib.js';
 import type { KnurlMode, KnurlPattern, KnurlReport } from '../features/face-knurl.js';
+import type { CadPartCosmeticThread, CosmeticThreadWarningCode, ThreadMode } from '../features/thread-standards.js';
 import type { Curve, Point } from '../types.js';
 import type { CadPartNameSignature } from './part-expect.js';
 import type { CadPartDim, CadPartDimExpr, CadPartDimLinear } from './part-dim.js';
@@ -382,7 +383,12 @@ export type CadPartFeature = Base & (
     readonly kind: 'face-thread';
     readonly target: string;
     readonly face: string;
-    readonly pitch: CadPartDim;
+    /** Optional mode: `'modeled'` (default) cuts physical 3D helix; `'cosmetic'` attaches zero-geometry standard metadata (#3858). */
+    readonly mode?: ThreadMode;
+    /** Optional standard thread designation (e.g. `"M8x1.25-6H"`, `"1/4-20 UNC-2B"`, `"G1/4"`, `"1/2-14 NPT"`). */
+    readonly designation?: string;
+    /** Thread pitch in mm (optional when `designation` is provided). */
+    readonly pitch?: CadPartDim;
     readonly diameter?: CadPartDim;
     readonly length?: CadPartDim;
     readonly end?: '+' | '-';
@@ -1193,7 +1199,7 @@ export interface CadPartBeadSharing {
   readonly joints: readonly (BeadJointRef & { readonly leg: CadPartDim })[];
 }
 export interface CadPartOutputDiagnostic {
-  readonly code: 'FEATURE_PATTERN_NO_EFFECT' | 'FEATURE_PATTERN_DISJOINT_COPIES';
+  readonly code: 'FEATURE_PATTERN_NO_EFFECT' | 'FEATURE_PATTERN_DISJOINT_COPIES' | CosmeticThreadWarningCode;
   readonly message: string;
   readonly warning: true;
 }
@@ -1308,6 +1314,8 @@ export interface CadPartOutput {
   readonly bead?: BeadReport;
   /** Thread form, start offset, and optional ISO tolerance class metadata on threaded parts/faces. */
   readonly thread?: CadPartThreadMetadata;
+  /** Lightweight cosmetic thread bindings attached to cylindrical faces of this output (#3858). */
+  readonly cosmeticThreads?: readonly CadPartCosmeticThread[];
   readonly dome?: FaceDomeReport;
   readonly crushRib?: CrushRibReport;
   readonly knurl?: KnurlReport;
@@ -1418,6 +1426,7 @@ export interface Part {
   readonly gussetPlace?: GussetPlaced;
   readonly bead?: BeadReport;
   readonly thread?: CadPartThreadMetadata;
+  readonly cosmeticThreads?: readonly CadPartCosmeticThread[];
   readonly dome?: FaceDomeReport;
   readonly crushRib?: CrushRibReport;
   readonly knurl?: KnurlReport;

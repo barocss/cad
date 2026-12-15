@@ -6,6 +6,16 @@ import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { threadSolid, parseThreadToleranceClass, threadFundamentalHeight } from '../features/thread-solid.js';
 import {
+  checkCosmeticThreadDiameter,
+  compute60DegExternalMinorDiameterMM,
+  compute60DegInternalMinorDiameterMM,
+  compute60DegPitchDiameterMM,
+  parseThreadDesignation,
+  type CadPartCosmeticThread,
+  type ParsedThreadDesignation,
+  type ThreadMode,
+} from '../features/thread-standards.js';
+import {
   buildKnurlSleeveBrep, FaceKnurlError,
   type KnurlMode, type KnurlPattern,
 } from '../features/face-knurl.js';
@@ -234,10 +244,32 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       };
     }
     case 'face-thread': {
-      const target = solids(f.target, 'target'), name = f.face, p = dim(f.pitch as CadPartDim, 'pitch', true);
-      const nominal = f.diameter === undefined ? null : dim(f.diameter as CadPartDim, 'diameter', true), want = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
+      const target = solids(f.target, 'target'), name = f.face;
+      const mode: ThreadMode = f.mode === undefined ? 'modeled' : f.mode as ThreadMode;
+      if (mode !== 'modeled' && mode !== 'cosmetic') {
+        fail('INPUT', 'face-thread mode must be "cosmetic" or "modeled"');
+      }
+      let parsedDesig: ParsedThreadDesignation | null = null;
+      if (f.designation !== undefined) {
+        if (typeof f.designation !== 'string' || !f.designation.trim()) {
+          fail('PARAMETER', `[THREAD_DESIGNATION_INVALID] designation must be a non-empty string`);
+        }
+        const parsed = parseThreadDesignation(f.designation);
+        if (!parsed.ok) return fail('PARAMETER', `[THREAD_DESIGNATION_INVALID] ${parsed.message}`);
+        parsedDesig = parsed.spec;
+      }
+      if (f.pitch === undefined && !parsedDesig) {
+        fail('INPUT', 'face-thread requires either pitch or a standard designation');
+      }
+      const p = f.pitch !== undefined ? dim(f.pitch as CadPartDim, 'pitch', true) : parsedDesig!.pitchMM;
+      const nominal = f.diameter !== undefined
+        ? dim(f.diameter as CadPartDim, 'diameter', true)
+        : (parsedDesig ? parsedDesig.majorDiameterMM : null);
+      const want = f.length === undefined ? null : dim(f.length as CadPartDim, 'length', true);
       const end = f.end ?? '+', relief = f.relief === undefined ? p : dim(f.relief as CadPartDim, 'relief'), clearance = f.clearance === undefined ? null : dim(f.clearance as CadPartDim, 'clearance');
-      const flankAngle = f.flankAngle === undefined ? 60 : dim(f.flankAngle as CadPartDim, 'flankAngle');
+      const flankAngle = f.flankAngle !== undefined
+        ? dim(f.flankAngle as CadPartDim, 'flankAngle')
+        : (parsedDesig ? parsedDesig.flankAngleDeg : 60);
       const startOffset = f.startOffset === undefined ? 0 : dim(f.startOffset as CadPartDim, 'startOffset');
       let toleranceClass: string | undefined;
       if (f.toleranceClass !== undefined) {
@@ -245,6 +277,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           fail('PARAMETER', `[THREAD_TOLERANCE_CLASS] invalid ISO metric tolerance class ${JSON.stringify(f.toleranceClass)}`);
         }
         toleranceClass = f.toleranceClass.trim();
+      } else if (parsedDesig?.toleranceClass) {
+        toleranceClass = parsedDesig.toleranceClass;
       }
       if (f.flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
         fail('PARAMETER', `[THREAD_FLANK_ANGLE] flankAngle must lie strictly between 0 and 180 degrees`);
@@ -254,7 +288,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
       }
       if (typeof name !== 'string' || !name) fail('INPUT', 'face must name a cylindrical face');
       if (end !== '+' && end !== '-') fail('INPUT', "end must be '+' or '-'");
-      const hand = f.hand ?? 'right';
+      const hand = f.hand ?? (parsedDesig?.hand ?? 'right');
       if (hand !== 'right' && hand !== 'left') fail('INPUT', 'hand must be right or left');
       if (!(relief >= 0)) fail('INPUT', 'relief must not be negative');
       if (clearance !== null && !(clearance >= 0 && clearance < p / 4)) fail('INPUT', 'clearance must be at least 0 and below a quarter of the pitch');
@@ -283,6 +317,93 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const boundary = [...uses].filter(([, n]) => n === 1).map(([id]) => edges.get(id)!);
         const atEnd = (t: number) => Math.abs(t - t0) <= tol ? 0 : Math.abs(t - t1) <= tol ? 1 : -1;
         if (!(L > tol) || boundary.some(e => { const [u, v] = e.vertices.map(id => atEnd(tOf(points.get(id)!))); return u < 0 || u !== v; })) fail('CAPABILITY', `[FACE_THREAD_FACE] ${name} is not a whole round face between two end circles`);
+        if (startOffset > L + tol || L - startOffset < p - tol) {
+          fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} leaves less than one pitch on face length ${+L.toPrecision(9)}`);
+        }
+        const avail = L - startOffset;
+        const span = want ?? avail;
+        if (startOffset + span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
+        const r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset, r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
+        const external = g.out === 1;
+        const threadMeta = (diam: number) => ({
+          diameter: diam,
+          pitch: p,
+          flankAngle,
+          startOffset,
+          ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+          hand: hand as 'right' | 'left',
+          external,
+        });
+
+        // Cosmetic mode (#3858): zero B-Rep geometry mutation; attach validated thread metadata + mismatch warnings.
+        if (mode === 'cosmetic') {
+          const measuredDiam = 2 * R;
+          const majorDiam = nominal ?? (external ? measuredDiam : measuredDiam + p);
+          const effectiveSpec: ParsedThreadDesignation = parsedDesig ?? {
+            raw: `M${+majorDiam.toPrecision(6)}x${+p.toPrecision(6)}`,
+            designation: `M${+majorDiam.toPrecision(6)}x${Number.isInteger(p) ? `${p}.0` : String(p)}${toleranceClass ? `-${toleranceClass}` : ''}${hand === 'left' ? ' LH' : ''}`,
+            series: 'iso-metric',
+            standardRef: 'ISO 261',
+            sizeLabel: `M${+majorDiam.toPrecision(6)}`,
+            majorDiameterMM: majorDiam,
+            pitchMM: p,
+            pitchDiameterMM: compute60DegPitchDiameterMM(majorDiam, p),
+            minorDiameterMM: compute60DegInternalMinorDiameterMM(majorDiam, p),
+            externalMinorDiameterMM: compute60DegExternalMinorDiameterMM(majorDiam, p),
+            tapDrillMM: Math.round((majorDiam - p) * 1000) / 1000,
+            flankAngleDeg: flankAngle,
+            tapered: false,
+            hand,
+            ...(toleranceClass ? { toleranceClass } : {}),
+            fromCatalog: false,
+          };
+          const warnings = checkCosmeticThreadDiameter(effectiveSpec, measuredDiam, !external);
+          const cosmeticEntry: CadPartCosmeticThread = Object.freeze({
+            featureId: at,
+            face: name,
+            designation: effectiveSpec.designation,
+            standard: effectiveSpec.series,
+            majorDiameterMM: effectiveSpec.majorDiameterMM,
+            pitchMM: p,
+            pitchDiameterMM: effectiveSpec.pitchDiameterMM,
+            minorDiameterMM: effectiveSpec.minorDiameterMM,
+            externalMinorDiameterMM: effectiveSpec.externalMinorDiameterMM,
+            tapDrillMM: effectiveSpec.tapDrillMM,
+            flankAngleDeg: flankAngle,
+            internal: !external,
+            hand,
+            tapered: effectiveSpec.tapered,
+            ...(toleranceClass !== undefined ? { toleranceClass } : {}),
+            effectiveDepthMM: Math.round(span * 1e6) / 1e6,
+            startOffsetMM: Math.round(startOffset * 1e6) / 1e6,
+            end,
+            fullLength: want === null && startOffset <= tol,
+            axisOrigin: [g.c[0], g.c[1], g.c[2]] as Point,
+            axisDirection: [a[0], a[1], a[2]] as Point,
+            measuredDiameterMM: Math.round(measuredDiam * 1e6) / 1e6,
+            tStart: r0,
+            tEnd: r1,
+            warnings,
+          });
+          const inherited = (target[0].cosmeticThreads ?? []).filter(ct => ct.face !== name);
+          const mergedCosmetic = Object.freeze([...inherited, cosmeticEntry]);
+          const prevDiagnostics = target[0].diagnostics ?? [];
+          const newDiagnostics = warnings.map(w => Object.freeze({ code: w.code, message: w.message, warning: true as const }));
+          const mergedDiagnostics = prevDiagnostics.length || newDiagnostics.length
+            ? Object.freeze([...prevDiagnostics, ...newDiagnostics])
+            : undefined;
+          return {
+            kind: 'solid',
+            parts: [{
+              ...target[0],
+              solid: source,
+              thread: threadMeta(effectiveSpec.majorDiameterMM),
+              cosmeticThreads: mergedCosmetic,
+              ...(mergedDiagnostics ? { diagnostics: mergedDiagnostics } : {}),
+            }],
+          };
+        }
+
         // Each end: what lies beyond it, from the faces met there — outward (a shoulder, the plate a hole opens in),
         // or not; flat: a plane square to the axis.
         const beyond = [0, 1].map(side => {
@@ -291,16 +412,9 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const outward = corners.some(q => radial(q) > R + tol), flat = faces.length > 0 && faces.every(x => { const h = faceGeometry(x); return h.kind === 'plane' && Math.abs(Math.abs(dot(h.n, a)) - 1) <= 1e-9; });
           return { outward, flat };
         });
-        if (startOffset > L + tol || L - startOffset < p - tol) {
-          fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} leaves less than one pitch on face length ${+L.toPrecision(9)}`);
-        }
-        const avail = L - startOffset;
-        const span = want ?? avail;
-        if (startOffset + span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
-        const r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset, r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
         // A range end on a face end takes that end's kind; one inside the face meets the face going on (outward-free, not flat).
         const kindAt = (t: number) => { const side = atEnd(t); return side < 0 ? { outward: false, flat: false } : beyond[side]; };
-        const ends = [kindAt(r0), kindAt(r1)], external = g.out === 1;
+        const ends = [kindAt(r0), kindAt(r1)];
         // Local frame: Z along the axis from its point g.c (identity for +Z, to keep upright tools upright).
         const e1 = Math.abs(a[2] - 1) <= 1e-15 ? [1, 0, 0] as Point : unit(cross(Math.abs(a[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], a)), e2 = cross(a, e1);
         const m: BrepAffine['matrix'] = [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], o = [g.c[0], g.c[1], g.c[2]];
@@ -317,15 +431,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const close = (got: number, expected: number, scaleOf: number) => Math.abs(got - expected) <= 1e-7 * Math.max(expected, scaleOf);
         const before = exactVolume(source);
         const ring = (outer: number, inner: number | null, lo: number, hi: number, tag: string) => local({ kind: 'upright', solid: prismaticFromProfile({ outer: [{ kind: 'arc', start: [outer, 0], center: [0, 0], direction: 'ccw' }], ...(inner !== null ? { holes: [[{ kind: 'arc', start: [inner, 0], center: [0, 0], direction: 'ccw' }]] } : {}), height: hi - lo, from: lo, tag }) });
-        const threadMeta = (diam: number) => ({
-          diameter: diam,
-          pitch: p,
-          flankAngle,
-          startOffset,
-          ...(toleranceClass !== undefined ? { toleranceClass } : {}),
-          hand: hand as 'right' | 'left',
-          external,
-        });
+        const keptCosmetic = (target[0].cosmeticThreads ?? []).filter(ct => ct.face !== name);
+        const cosmeticProp = keptCosmetic.length ? { cosmeticThreads: Object.freeze(keptCosmetic) } : {};
         if (!external) {
           if (nominal === null) fail('INPUT', 'a thread in a hole needs its nominal diameter: the hole is its tap drill');
           const d = nominal!;
@@ -369,7 +476,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const tap = rod(d, r0 - (ends[0].outward ? p : 0), r1 + (ends[1].outward ? p : 0), clearance ?? 0.04, true);
           const out = boolean(filled, tap.solid, 'difference', at), taken = exactVolume(filled) - exactVolume(out), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
           if (pieces !== 1 || !close(taken, tap.area * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread in ${name} would take ${+taken.toPrecision(9)} mm³, not the ${+(tap.area * span).toPrecision(9)} its length holds: something stands past the hole's ends`);
-          return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(d) }] };
+          return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(d), ...cosmeticProp }] };
         }
         const shaftClear = clearance ?? 0;
         if (nominal !== null && Math.abs(nominal - 2 * R) > tol) fail('PARAMETER', `[FACE_THREAD_SIZE] a thread on a ${+(2 * R).toPrecision(9)} mm shaft is M${+(2 * R).toPrecision(9)}, not M${nominal}`);
@@ -416,7 +523,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const thread = rod(2 * R, r0 + w[0], r1 - w[1], shaftClear, false), length = r1 - w[1] - r0 - w[0];
         const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
         if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
-        return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R) }] };
+        return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R), ...cosmeticProp }] };
       };
     }
     case 'face-knurl': {

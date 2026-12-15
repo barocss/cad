@@ -1,0 +1,212 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inspectStepSemanticPmi, verifyAp242SemanticPmi } from '@barocss/cad';
+import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { evaluateDoc, exportStudioStep, partBreps } from '../src/engine/evaluate';
+import { cosmeticThreadOverlays, threadLines, threadsOf } from '../src/app/threads';
+import { projectViews } from '../src/drawing/project';
+import { threadCallouts, threadMarks } from '../src/drawing/threads';
+import {
+  CLEARANCE_HOLE_PRESETS,
+  COUNTERBORE_HOLE_PRESETS,
+  COUNTERSINK_HOLE_PRESETS,
+  TAPPED_HOLE_PRESETS,
+  listHolePresets,
+  resolveHolePreset,
+} from '../src/standards/holes';
+import { THREAD_CATALOG, parseThreadDesignation } from '../src/standards/threads';
+
+function evalOk(doc: StudioDoc) {
+  const res = evaluateDoc(doc, 1);
+  assert.ok(res.ok, res.ok ? '' : `${res.error.title}: ${res.error.hint} (${res.error.detail ?? ''})`);
+  return res;
+}
+
+test('#3858 [model-1]: Standard hole preset catalog (clearance/counterbore/countersink/tapped) resolves and builds valid StudioDoc holes', () => {
+  assert.ok(CLEARANCE_HOLE_PRESETS.length >= 20);
+  assert.ok(COUNTERBORE_HOLE_PRESETS.length >= 18);
+  assert.ok(COUNTERSINK_HOLE_PRESETS.length >= 16);
+  assert.equal(TAPPED_HOLE_PRESETS.length, THREAD_CATALOG.length);
+  assert.equal(listHolePresets('clearance').length, CLEARANCE_HOLE_PRESETS.length);
+
+  // Clearance ISO 273 Close / Normal / Loose
+  const m6Close = resolveHolePreset({ kind: 'clearance', size: 'M6', fit: 'close' });
+  const m6Normal = resolveHolePreset({ kind: 'clearance', size: 'M6', fit: 'normal' });
+  const m6Loose = resolveHolePreset({ kind: 'clearance', size: 'M6', fit: 'loose' });
+  assert.ok(m6Close && m6Normal && m6Loose);
+  assert.equal(m6Close.diameterMM, 6.4);
+  assert.equal(m6Normal.diameterMM, 6.6);
+  assert.equal(m6Loose.diameterMM, 7.0);
+  assert.ok(m6Normal.callout.includes('6.6') && m6Normal.callout.includes('NORMAL'));
+
+  // Counterbore ISO 4762 M8 + ASME 1/4"
+  const m8Cbore = resolveHolePreset({ kind: 'counterbore', size: 'M8' });
+  assert.ok(m8Cbore && m8Cbore.counterbore);
+  assert.equal(m8Cbore.diameterMM, 9.0);
+  assert.equal(m8Cbore.counterbore.diameter, 15.0);
+  assert.equal(m8Cbore.counterbore.depth, 8.6);
+
+  const qtrCbore = resolveHolePreset({ kind: 'counterbore', size: '1/4' });
+  assert.ok(qtrCbore && qtrCbore.counterbore);
+  assert.ok(Math.abs(qtrCbore.counterbore.diameter - 10.312) < 1e-3);
+
+  // Countersink ISO 10642 90° & ASME 82°
+  const m6Csk = resolveHolePreset({ kind: 'countersink', size: 'M6' });
+  assert.ok(m6Csk);
+  assert.equal(m6Csk.countersink, 13.2);
+  assert.equal(m6Csk.countersinkAngle, 90);
+
+  const n10Csk = resolveHolePreset({ kind: 'countersink', size: '#10' });
+  assert.ok(n10Csk);
+  assert.equal(n10Csk.countersinkAngle, 82);
+
+  // Tapped hole presets (ISO Metric, UNC, BSPP, NPT)
+  const m8Tap = resolveHolePreset({ kind: 'tapped', size: 'M8x1.25-6H', depthMM: 12 });
+  assert.ok(m8Tap);
+  assert.equal(m8Tap.diameterMM, 6.8);
+  assert.equal(m8Tap.radius, 3.4);
+  assert.equal(m8Tap.thread, 'M8x1.25-6H');
+  assert.equal(m8Tap.callout, 'M8×1.25-6H ↧ 12');
+
+  const uncTap = resolveHolePreset({ kind: 'tapped', size: '1/4-20 UNC-2B', through: true });
+  assert.ok(uncTap);
+  assert.equal(uncTap.diameterMM, 5.1);
+  assert.equal(uncTap.callout, '1/4-20 UNC-2B THRU');
+
+  const bspTap = resolveHolePreset({ kind: 'tapped', size: 'G1/4', through: true });
+  assert.ok(bspTap);
+  assert.equal(bspTap.diameterMM, 11.8);
+
+  const nptTap = resolveHolePreset({ kind: 'tapped', size: '1/2-14 NPT', depthMM: 15 });
+  assert.ok(nptTap);
+  assert.equal(nptTap.diameterMM, 18.0);
+
+  // Apply presets directly to a real StudioDoc plate and verify clean evaluation
+  let doc: StudioDoc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] }); // 0
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 16 }); // 1
+  doc = withNode(doc, {
+    kind: 'hole',
+    parent: { node: 1, side: 'solid' },
+    center: [20, 20],
+    radius: m8Cbore.radius,
+    counterbore: { diameter: m8Cbore.counterbore.diameter, depth: m8Cbore.counterbore.depth },
+  }); // 2
+  doc = withNode(doc, {
+    kind: 'hole',
+    parent: { node: 2, side: 'solid' },
+    center: [55, 20],
+    radius: m8Tap.radius,
+    thread: m8Tap.thread,
+  }); // 3
+  const ev = evalOk(doc);
+  assert.equal(ev.bodies.length, 1);
+  assert.ok((ev.bodies[0].volume ?? 0) > 0 && (ev.bodies[0].volume ?? 0) < 80 * 40 * 16);
+});
+
+test('#3858 [model-2]: StudioDoc face-thread cosmetic <-> modeled toggle preserves downstream TopoKey v2 and surfaces mismatch warnings', () => {
+  const buildDoc = (mode: 'cosmetic' | 'modeled', holeRadius = 3.4): StudioDoc => {
+    let d: StudioDoc = emptyDoc();
+    d = withNode(d, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] }); // 0
+    d = withNode(d, { kind: 'extrude', sketch: 0, height: 12 }); // 1
+    d = withNode(d, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [14, 20], radius: holeRadius }); // 2 -> n2.side0
+    d = withNode(d, { kind: 'face-thread', parent: { node: 2, side: 'solid' }, face: 'n2.side0', mode, designation: 'M8x1.25-6H', length: 8 }); // 3
+    d = withNode(d, { kind: 'chamfer', parent: { node: 3, side: 'solid' }, edges: ['n1.side0|n1.top'], distance: 1.5 }); // 4
+    return d;
+  };
+
+  const cosEv = evalOk(buildDoc('cosmetic'));
+  const modEv = evalOk(buildDoc('modeled'));
+  const cosBackEv = evalOk(buildDoc('cosmetic'));
+
+  assert.equal(cosEv.bodies.length, 1);
+  assert.equal(modEv.bodies.length, 1);
+  assert.equal(cosEv.bodies[0].cosmeticThreads?.length, 1);
+  assert.equal(cosEv.bodies[0].cosmeticThreads[0].designation, 'M8x1.25-6H');
+  assert.equal(cosEv.bodies[0].cosmeticThreads[0].effectiveDepthMM, 8);
+  assert.equal(modEv.bodies[0].cosmeticThreads, undefined);
+  assert.ok(modEv.bodies[0].mesh.faces.length > cosEv.bodies[0].mesh.faces.length, 'modeled mode increases B-Rep face count');
+  assert.equal(cosBackEv.bodies[0].mesh.faces.length, cosEv.bodies[0].mesh.faces.length);
+  assert.ok(Math.abs((cosBackEv.bodies[0].volume ?? 0) - (cosEv.bodies[0].volume ?? 0)) < 1e-6);
+
+  // Diameter mismatch warning (Ø5.0 mm bore given M8x1.25-6H) surfaces in BodyResult.notes & cosmeticThreads
+  const warnEv = evalOk(buildDoc('cosmetic', 2.5));
+  assert.ok(warnEv.bodies[0].cosmeticThreads?.[0].warnings.some(w => w.code === 'COSMETIC_THREAD_DIAMETER_MISMATCH'));
+  assert.ok(warnEv.bodies[0].notes?.some(n => n.warning && n.text.includes('M8x1.25-6H')));
+});
+
+test('#3858 [model-3]: 2D drawing ISO 6410 marks & callouts, STEP AP242 PMI, and viewport overlay stay 1:1 consistent', () => {
+  const m8 = parseThreadDesignation('M8x1.25-6H');
+  assert.equal(m8.ok, true);
+
+  let doc: StudioDoc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 30] }); // 0
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 14 }); // 1
+  doc = withNode(doc, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [15, 15], radius: 3.4 }); // 2 -> n2.side0
+  doc = withNode(doc, { kind: 'hole', parent: { node: 2, side: 'solid' }, center: [35, 15], radius: 2.55 }); // 3 -> n3.side0
+  doc = withNode(doc, { kind: 'face-thread', parent: { node: 3, side: 'solid' }, face: 'n2.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 8 }); // 4
+  doc = withNode(doc, { kind: 'face-thread', parent: { node: 4, side: 'solid' }, face: 'n3.side0', mode: 'cosmetic', designation: '1/4-20 UNC-2B' }); // 5
+
+  const ev = evalOk(doc);
+  const body = ev.bodies[0];
+  const breps = partBreps(doc);
+  assert.equal(breps.length, 1);
+
+  const threads = threadsOf(doc.nodes, {});
+  assert.equal(threads.size, 2);
+
+  // 1. Viewport lightweight overlay hook produces pitch-spaced rings for both faces with zero B-Rep inflation
+  const overlays = cosmeticThreadOverlays(threads, body.mesh);
+  assert.equal(overlays.length, 2);
+  const m8Overlay = overlays.find(o => o.designation === 'M8x1.25-6H');
+  const uncOverlay = overlays.find(o => o.designation === '1/4-20 UNC-2B');
+  assert.ok(m8Overlay && uncOverlay);
+  assert.equal(m8Overlay.effectiveDepthMM, 8);
+  assert.equal(m8Overlay.fullLength, false);
+  assert.equal(m8Overlay.callout, 'M8×1.25-6H ↧ 8');
+  assert.ok(m8Overlay.lineSegments.length > 0);
+  assert.equal(uncOverlay.effectiveDepthMM, 14);
+  assert.equal(uncOverlay.fullLength, true);
+  assert.equal(uncOverlay.callout, '1/4-20 UNC-2B THRU');
+  assert.ok(threadLines(threads, body.mesh).length > 0);
+
+  // 2. 2D Drawing Projection: Top view (end-on 3/4 circle arcs) + Front view (side hidden lines + partial limit line)
+  const projected = projectViews([breps[0].brep]);
+  assert.equal(projected.ok, true);
+  const vpTop = { id: 'top' as const, scale: 1, origin: [100, 100] as [number, number], box: [0, 0, 200, 200] as [number, number, number, number] };
+  const vpFront = { id: 'front' as const, scale: 1, origin: [100, 100] as [number, number], box: [0, 0, 200, 200] as [number, number, number, number] };
+  const prTop = projected.views.top;
+  const topMarks = threadMarks(vpTop, prTop, threads, true);
+  const threeQuarterArcs = topMarks.filter(m => m.kind === 'arc' && Math.abs((m.t1 - m.t0) - 1.5 * Math.PI) < 1e-6);
+  assert.equal(threeQuarterArcs.length, 2, 'top view must draw ISO 6410 3/4 circle arcs for both cosmetic threads');
+
+  const prFront = projected.views.front;
+  const frontMarks = threadMarks(vpFront, prFront, threads, true);
+  const sideLines = frontMarks.filter(m => m.kind === 'line');
+  // 2 parallel lines for UNC THRU + 2 parallel lines + 1 partial termination cross-line for M8 (8 mm depth) = 5 lines!
+  assert.equal(sideLines.length, 5, `expected 5 side-view cosmetic thread lines (including partial depth limit line), got ${sideLines.length}`);
+
+  const isoCallouts = threadCallouts(vpTop, prTop, threads, 'ISO');
+  const m8Callout = isoCallouts.find(c => c.designation === 'M8x1.25-6H');
+  const uncCallout = isoCallouts.find(c => c.designation === '1/4-20 UNC-2B');
+  assert.ok(m8Callout && uncCallout);
+  assert.equal(m8Callout.text, 'M8×1.25-6H ↧ 8');
+  assert.equal(m8Callout.effectiveDepthMM, 8);
+  assert.equal(uncCallout.text, '1/4-20 UNC-2B THRU');
+  assert.equal(uncCallout.effectiveDepthMM, 14);
+
+  // 3. STEP AP242 Export via exportStudioStep matches 2D drawing designation & effective depth 1:1!
+  const step = exportStudioStep(doc, { name: 'threaded-plate', timestamp: '2026-12-15T00:00:00' });
+  assert.equal(step.exportedThreadPmi?.length, 2);
+  const pmiReport = inspectStepSemanticPmi(step.text);
+  assert.equal(pmiReport.isAp242, true);
+  assert.equal(pmiReport.threads.length, 2);
+
+  const verified = verifyAp242SemanticPmi(step.text, {
+    threads: [
+      { targetFaceName: 'n2.side0', designation: m8Callout.designation, effectiveDepthMM: m8Callout.effectiveDepthMM, internal: true, hand: 'right' },
+      { targetFaceName: 'n3.side0', designation: uncCallout.designation, effectiveDepthMM: uncCallout.effectiveDepthMM, internal: true, hand: 'right' },
+    ],
+  });
+  assert.equal(verified.verified, true, `STEP PMI verification mismatches: ${verified.mismatches.join('; ')}`);
+});
