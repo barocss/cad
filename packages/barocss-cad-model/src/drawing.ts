@@ -16,5 +16,6 @@ export * from './drawing/layout';
 export * from './drawing/table';
 export * from './drawing/welds';
 export * from './drawing/baseline';
+export { minorDiameter, threadMarks, threadCallouts, type DrawingThreadCallout } from './drawing/threads';
 export { sheetSvg, sheetsSvg } from './io/svg';
 export { sheetPdf, sheetsPdf, pdfMissing, type PdfTextMode, type PdfExportOptions } from './io/pdf';

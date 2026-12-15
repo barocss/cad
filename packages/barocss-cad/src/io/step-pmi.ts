@@ -2,6 +2,7 @@
 // Scope: FLATNESS_TOLERANCE bound to exact ADVANCED_FACE entities via SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE
 // + LENGTH_MEASURE_WITH_UNIT (or MEASURE_WITH_UNIT). Unsupported PMI types and malformed chains are reported explicitly.
 import { BrepError } from '../brep/brep-core.js';
+import type { CadPartCosmeticThread, ThreadHand, ThreadStandardSeries } from '../features/thread-standards.js';
 import { readSurfaceColours } from './step-colours.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { real, unicodeNameText } from './step-internal.js';
@@ -461,11 +462,57 @@ export interface StepMaterialSpec {
   readonly youngsModulusMPa?: number;
 }
 
+export interface StepThreadPmiSpec {
+  readonly id?: string;
+  /** Canonical thread designation (e.g. "M8x1.25-6H", "1/4-20 UNC-2B", "G1/4", "1/2-14 NPT"). */
+  readonly designation: string;
+  readonly standard?: ThreadStandardSeries;
+  readonly majorDiameterMM: number;
+  readonly pitchMM: number;
+  readonly minorDiameterMM?: number;
+  /** Effective threaded axial depth in millimetres (finite, > 0). */
+  readonly effectiveDepthMM: number;
+  readonly startOffsetMM?: number;
+  readonly fullLength?: boolean;
+  readonly internal: boolean;
+  readonly hand?: ThreadHand;
+  readonly toleranceClass?: string;
+  /** Target cylindrical face selector matching `face.name ?? face.id`, `face.id`, or base cylinder name before `#`. */
+  readonly targetFaceId: string;
+  readonly brepIndex?: number;
+}
+
 export interface StepSemanticPmiBundle {
   readonly datums?: readonly StepDatumSpec[];
   readonly tolerances?: readonly StepGeometricToleranceSpec[];
   readonly dimensions?: readonly StepDimensionPmiSpec[];
+  readonly threads?: readonly StepThreadPmiSpec[];
   readonly material?: StepMaterialSpec;
+}
+
+export interface StepThreadPmiTarget {
+  readonly spec: StepThreadPmiSpec;
+  readonly faceRefs: readonly string[];
+  readonly representationRef: string;
+}
+
+export interface StepThreadPmiRecord {
+  readonly entityId: number;
+  readonly designation: string;
+  readonly standard?: ThreadStandardSeries;
+  readonly majorDiameterMM: number;
+  readonly pitchMM: number;
+  readonly minorDiameterMM?: number;
+  readonly effectiveDepthMM: number;
+  readonly startOffsetMM?: number;
+  readonly fullLength?: boolean;
+  readonly internal: boolean;
+  readonly hand: ThreadHand;
+  readonly toleranceClass?: string;
+  readonly shapeAspectEntityId: number;
+  readonly targetStepFaceEntityIds: readonly number[];
+  readonly targetFaceNames: readonly string[];
+  readonly targetImportedFaceIds?: readonly string[];
 }
 
 export interface StepDatumTarget {
@@ -552,6 +599,7 @@ export interface StepSemanticPmiReport {
   readonly datums: readonly StepDatumRecord[];
   readonly tolerances: readonly StepGeometricToleranceRecord[];
   readonly dimensions: readonly StepDimensionPmiRecord[];
+  readonly threads: readonly StepThreadPmiRecord[];
   readonly material: StepMaterialRecord | null;
   readonly faceColors: Readonly<Record<string, string>>;
   readonly bodyColors: readonly string[];
@@ -577,6 +625,13 @@ export interface ExpectedSemanticPmiVerification {
     readonly minusToleranceMM?: number;
     readonly name?: string;
   }[];
+  readonly threads?: readonly {
+    readonly targetFaceName: string;
+    readonly designation: string;
+    readonly effectiveDepthMM?: number;
+    readonly internal?: boolean;
+    readonly hand?: ThreadHand;
+  }[];
   readonly materialName?: string;
   readonly materialDensityKgPerM3?: number;
   readonly faceColors?: Readonly<Record<string, string>>;
@@ -588,9 +643,33 @@ export interface Ap242SemanticPmiVerificationResult {
   readonly mismatches: readonly string[];
 }
 
+/** Converts kernel `CadPartCosmeticThread` metadata into AP242 `StepThreadPmiSpec` records (#3858). */
+export function cosmeticThreadsToStepPmi(
+  cosmeticThreads: readonly CadPartCosmeticThread[],
+  brepIndex?: number,
+): StepThreadPmiSpec[] {
+  return cosmeticThreads.map(ct => ({
+    id: `${ct.featureId}:${ct.face}`,
+    designation: ct.designation,
+    standard: ct.standard,
+    majorDiameterMM: ct.majorDiameterMM,
+    pitchMM: ct.pitchMM,
+    minorDiameterMM: ct.internal ? ct.minorDiameterMM : ct.externalMinorDiameterMM,
+    effectiveDepthMM: ct.effectiveDepthMM,
+    startOffsetMM: ct.startOffsetMM,
+    fullLength: ct.fullLength,
+    internal: ct.internal,
+    hand: ct.hand,
+    ...(ct.toleranceClass ? { toleranceClass: ct.toleranceClass } : {}),
+    targetFaceId: ct.face,
+    ...(brepIndex !== undefined ? { brepIndex } : {}),
+  }));
+}
+
 /**
  * Writes ISO 10303-242 semantic datums, geometric tolerances (with datum references, diameter zone, and MMC/LMC),
- * dimensional size tolerances (nominal + bilateral +/-), and material properties linked to exact ADVANCED_FACE entities.
+ * dimensional size tolerances (nominal + bilateral +/-), cosmetic thread specifications, and material properties
+ * linked to exact ADVANCED_FACE entities.
  */
 export function writeSemanticPmi(
   add: (entity: string) => string,
@@ -602,6 +681,7 @@ export function writeSemanticPmi(
     readonly datums?: readonly StepDatumTarget[];
     readonly tolerances?: readonly StepGeometricToleranceTarget[];
     readonly dimensions?: readonly StepDimensionPmiTarget[];
+    readonly threads?: readonly StepThreadPmiTarget[];
     readonly material?: StepMaterialSpec;
   },
 ): void {
@@ -738,6 +818,53 @@ export function writeSemanticPmi(
       const rep = add(`REPRESENTATION('material properties',(${propItems.join(',')}),${context})`);
       add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
     }
+  }
+
+  // 5. Cosmetic Thread PMI (SHAPE_ASPECT + GEOMETRIC_ITEM_SPECIFIC_USAGE + PROPERTY_DEFINITION_REPRESENTATION)
+  for (const { spec, faceRefs, representationRef } of targets.threads ?? []) {
+    const desig = spec.designation.trim();
+    if (!desig) throw new BrepError('INPUT', 'STEP PMI: cosmetic thread designation must be non-empty');
+    if (!Number.isFinite(spec.majorDiameterMM) || spec.majorDiameterMM <= 0) {
+      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" majorDiameterMM must be positive finite`);
+    }
+    if (!Number.isFinite(spec.pitchMM) || spec.pitchMM <= 0) {
+      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" pitchMM must be positive finite`);
+    }
+    if (!Number.isFinite(spec.effectiveDepthMM) || spec.effectiveDepthMM <= 0) {
+      throw new BrepError('INPUT', `STEP PMI: cosmetic thread "${desig}" effectiveDepthMM must be positive finite`);
+    }
+    const aspectLabel = unicodeNameText(spec.id ?? desig);
+    const desigText = unicodeNameText(desig);
+    const sa = add(`SHAPE_ASPECT(${aspectLabel},'cosmetic thread target face',${productDefShape},.T.)`);
+    for (const faceRef of faceRefs) {
+      add(`GEOMETRIC_ITEM_SPECIFIC_USAGE('','',${sa},${representationRef},${faceRef})`);
+    }
+    const items: string[] = [
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('designation',${desigText})`),
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('thread_side',${unicodeNameText(spec.internal ? 'internal' : 'external')})`),
+      add(`DESCRIPTIVE_REPRESENTATION_ITEM('hand',${unicodeNameText(spec.hand ?? 'right')})`),
+      add(`VALUE_REPRESENTATION_ITEM('major_diameter_mm',REAL_MEASURE(${real(spec.majorDiameterMM)}))`),
+      add(`VALUE_REPRESENTATION_ITEM('pitch_mm',REAL_MEASURE(${real(spec.pitchMM)}))`),
+      add(`VALUE_REPRESENTATION_ITEM('effective_depth_mm',REAL_MEASURE(${real(spec.effectiveDepthMM)}))`),
+    ];
+    if (spec.standard) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('standard',${unicodeNameText(spec.standard)})`));
+    }
+    if (spec.toleranceClass) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('tolerance_class',${unicodeNameText(spec.toleranceClass)})`));
+    }
+    if (spec.fullLength !== undefined) {
+      items.push(add(`DESCRIPTIVE_REPRESENTATION_ITEM('full_length',${unicodeNameText(spec.fullLength ? 'true' : 'false')})`));
+    }
+    if (spec.minorDiameterMM !== undefined && Number.isFinite(spec.minorDiameterMM) && spec.minorDiameterMM > 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('minor_diameter_mm',REAL_MEASURE(${real(spec.minorDiameterMM)}))`));
+    }
+    if (spec.startOffsetMM !== undefined && Number.isFinite(spec.startOffsetMM) && spec.startOffsetMM >= 0) {
+      items.push(add(`VALUE_REPRESENTATION_ITEM('start_offset_mm',REAL_MEASURE(${real(spec.startOffsetMM)}))`));
+    }
+    const pd = add(`PROPERTY_DEFINITION('cosmetic_thread',${desigText},${sa})`);
+    const rep = add(`REPRESENTATION('cosmetic thread specification',(${items.join(',')}),${context})`);
+    add(`PROPERTY_DEFINITION_REPRESENTATION(${pd},${rep})`);
   }
 }
 
@@ -1135,7 +1262,97 @@ export function readSemanticPmiFromData(
     break;
   }
 
-  // 5. Resolve face & body colours
+  // 5. Parse Cosmetic Thread PMI (PROPERTY_DEFINITION('cosmetic_thread', ...) -> SHAPE_ASPECT -> ADVANCED_FACE)
+  const threads: StepThreadPmiRecord[] = [];
+  for (const [pdrId, pdr] of data) {
+    if (pdr.type !== 'PROPERTY_DEFINITION_REPRESENTATION') continue;
+    const pdId = refIdOf(pdr.args[0]);
+    const repId = refIdOf(pdr.args[1]);
+    if (pdId === null || repId === null) continue;
+    const pdEnt = data.get(pdId);
+    const repEnt = data.get(repId);
+    if (pdEnt?.type !== 'PROPERTY_DEFINITION' || pdEnt.args[0] !== 'cosmetic_thread') continue;
+    const saRef = refIdOf(pdEnt.args[2]);
+    if (saRef === null) {
+      invalidEntries.push({ entityId: pdrId, entityType: 'PROPERTY_DEFINITION', reason: `cosmetic_thread #${pdId} missing SHAPE_ASPECT reference.` });
+      continue;
+    }
+    const faceEntityIds = collectFaceRefsForShapeAspect(data, saRef);
+    if (faceEntityIds.length === 0) {
+      invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `cosmetic_thread #${pdId} SHAPE_ASPECT #${saRef} is not linked to any ADVANCED_FACE.` });
+      continue;
+    }
+    let designation = typeof pdEnt.args[1] === 'string' ? pdEnt.args[1] : '';
+    let standard: ThreadStandardSeries | undefined;
+    let toleranceClass: string | undefined;
+    let internal = true;
+    let hand: ThreadHand = 'right';
+    let fullLength: boolean | undefined;
+    let majorDiameterMM: number | undefined;
+    let pitchMM: number | undefined;
+    let minorDiameterMM: number | undefined;
+    let effectiveDepthMM: number | undefined;
+    let startOffsetMM: number | undefined;
+
+    if (repEnt && Array.isArray(repEnt.args[1])) {
+      for (const itemVal of repEnt.args[1]) {
+        const itemId = refIdOf(itemVal);
+        if (itemId === null) continue;
+        const itemEnt = data.get(itemId);
+        if (!itemEnt) continue;
+        const key = typeof itemEnt.args[0] === 'string' ? itemEnt.args[0] : '';
+        if (itemEnt.type === 'DESCRIPTIVE_REPRESENTATION_ITEM' && typeof itemEnt.args[1] === 'string') {
+          const sv = itemEnt.args[1];
+          if (key === 'designation') designation = sv;
+          else if (key === 'standard') standard = sv as ThreadStandardSeries;
+          else if (key === 'tolerance_class') toleranceClass = sv;
+          else if (key === 'thread_side') internal = sv !== 'external';
+          else if (key === 'hand') hand = sv === 'left' ? 'left' : 'right';
+          else if (key === 'full_length') fullLength = sv === 'true';
+        } else if (itemEnt.type === 'VALUE_REPRESENTATION_ITEM') {
+          const val = extractRealMeasure(itemEnt.args[1]);
+          if (val !== null) {
+            if (key === 'major_diameter_mm') majorDiameterMM = val;
+            else if (key === 'pitch_mm') pitchMM = val;
+            else if (key === 'minor_diameter_mm') minorDiameterMM = val;
+            else if (key === 'effective_depth_mm') effectiveDepthMM = val;
+            else if (key === 'start_offset_mm') startOffsetMM = val;
+          }
+        }
+      }
+    }
+    if (!designation || majorDiameterMM === undefined || pitchMM === undefined || effectiveDepthMM === undefined) {
+      invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `cosmetic_thread #${pdId} missing required designation/majorDiameterMM/pitchMM/effectiveDepthMM attributes.` });
+      continue;
+    }
+    const targetFaceNames = faceEntityIds.map(fid => {
+      const f = data.get(fid);
+      return typeof f?.args[0] === 'string' ? f.args[0] : '';
+    });
+    const importedFaceIds = importedFaceByStepEntityId
+      ? faceEntityIds.map(fid => importedFaceByStepEntityId.get(fid)).filter((x): x is string => x !== undefined)
+      : undefined;
+    threads.push({
+      entityId: pdId,
+      designation,
+      ...(standard ? { standard } : {}),
+      majorDiameterMM,
+      pitchMM,
+      ...(minorDiameterMM !== undefined ? { minorDiameterMM } : {}),
+      effectiveDepthMM,
+      ...(startOffsetMM !== undefined ? { startOffsetMM } : {}),
+      ...(fullLength !== undefined ? { fullLength } : {}),
+      internal,
+      hand,
+      ...(toleranceClass ? { toleranceClass } : {}),
+      shapeAspectEntityId: saRef,
+      targetStepFaceEntityIds: faceEntityIds,
+      targetFaceNames,
+      ...(importedFaceIds ? { targetImportedFaceIds: importedFaceIds } : {}),
+    });
+  }
+
+  // 6. Resolve face & body colours
   const rawColours = readSurfaceColours(data);
   const faceColors: Record<string, string> = {};
   const bodyColors: string[] = [];
@@ -1160,6 +1377,7 @@ export function readSemanticPmiFromData(
     datums,
     tolerances,
     dimensions,
+    threads,
     material,
     faceColors,
     bodyColors,
@@ -1231,6 +1449,23 @@ export function verifyAp242SemanticPmiBindings(
     });
     if (!found) {
       mismatches.push(`Missing ${expDim.kind} dimension (${expDim.nominalMM} mm) on face "${expDim.targetFaceName}".`);
+    }
+  }
+
+  for (const expTh of expected.threads ?? []) {
+    const found = report.threads.find(t => {
+      const faceMatches = t.targetFaceNames.some(fn => fn === expTh.targetFaceName || fn.split('#')[0] === expTh.targetFaceName);
+      if (!faceMatches) return false;
+      if (t.designation !== expTh.designation) return false;
+      if (expTh.effectiveDepthMM !== undefined && Math.abs(t.effectiveDepthMM - expTh.effectiveDepthMM) > Math.max(eps, 1e-4)) return false;
+      if (expTh.internal !== undefined && t.internal !== expTh.internal) return false;
+      if (expTh.hand !== undefined && t.hand !== expTh.hand) return false;
+      return true;
+    });
+    if (!found) {
+      mismatches.push(
+        `Missing cosmetic thread "${expTh.designation}"${expTh.effectiveDepthMM !== undefined ? ` (depth ${expTh.effectiveDepthMM} mm)` : ''} on face "${expTh.targetFaceName}".`,
+      );
     }
   }
 

@@ -1564,7 +1564,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'draft'; parent: BodyRef; faces: string[]; angle: number; angle2?: number; pull?: Axis | '-x' | '-y' | '-z' | [number, number, number]; neutral?: Dim; hingeEdge?: string }
   | { kind: 'full-round'; parent: BodyRef; faces: string[]; along?: 'x' | 'y' }
   | { kind: 'face-fillet'; parent: BodyRef; faces: [string, string]; radius: Dim }
-  | { kind: 'face-thread'; parent: BodyRef; face: string; pitch: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
+  | { kind: 'face-thread'; parent: BodyRef; face: string; mode?: 'cosmetic' | 'modeled'; designation?: string; pitch?: Dim; diameter?: Dim; length?: Dim; end?: '+' | '-'; relief?: Dim; clearance?: number; hand?: 'left' | 'right'; flankAngle?: Dim; toleranceClass?: string; startOffset?: Dim }
   | { kind: 'face-dome'; parent: BodyRef; face: string; height: Dim; shape?: 'elliptical' | 'spherical'; direction?: 'convex' | 'concave'; inset?: Dim; continuous?: boolean }
   | { kind: 'crush-rib'; parent: BodyRef; face: string; count?: number; profile?: 'pointed' | 'flat'; height?: Dim; width?: Dim; leadIn?: Dim; length?: Dim; startOffset?: Dim; angle?: number; end?: '+' | '-' }
   | { kind: 'face-knurl'; parent: BodyRef; face: string; pattern?: 'diamond' | 'straight' | 'diagonal-right' | 'diagonal-left'; mode?: 'raised' | 'cut'; count?: number; depth?: Dim; helixAngle?: number; length?: Dim; startOffset?: Dim; end?: '+' | '-' }

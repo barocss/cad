@@ -1,0 +1,328 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  THREAD_CATALOG,
+  checkBrep,
+  checkCosmeticThreadDiameter,
+  cosmeticThreadsToStepPmi,
+  evaluateCadPart,
+  exportStep,
+  formatThreadCallout,
+  inspectStepSemanticPmi,
+  listThreadCatalog,
+  lookupThreadCatalog,
+  massPropertiesOf,
+  parseThreadDesignation,
+  tessellateBrep,
+  verifyAp242SemanticPmi,
+} from '../dist/index.js';
+
+const docOf = (features, parameters = {}) => ({
+  format: 'barocss-cad-part',
+  version: 1,
+  units: 'mm',
+  parameters,
+  features,
+});
+
+const outputOf = (snap, id) => {
+  const out = snap.outputs.find(o => o.id === id);
+  assert.ok(out, `missing output "${id}" (available: ${snap.outputs.map(o => o.id).join(', ')})`);
+  return out;
+};
+
+test('#3858 [1]: Standard thread designation parser & SSOT catalog (ISO Metric coarse/fine, UNC/UNF, BSPP/BSPT, NPT)', () => {
+  assert.ok(THREAD_CATALOG.length >= 60, `expected comprehensive catalog, got ${THREAD_CATALOG.length}`);
+  assert.ok(listThreadCatalog('iso-metric').length >= 25);
+  assert.ok(listThreadCatalog('unc').length >= 10);
+  assert.ok(listThreadCatalog('unf').length >= 10);
+  assert.ok(listThreadCatalog('bspp').length >= 6);
+  assert.ok(listThreadCatalog('bspt').length >= 6);
+  assert.ok(listThreadCatalog('npt').length >= 6);
+
+  // ISO Metric coarse & fine with Unicode ×, tolerance class, and LH
+  const m8 = parseThreadDesignation('M8x1.25-6H');
+  assert.equal(m8.ok, true);
+  assert.equal(m8.spec.designation, 'M8x1.25-6H');
+  assert.equal(m8.spec.series, 'iso-metric');
+  assert.equal(m8.spec.majorDiameterMM, 8);
+  assert.equal(m8.spec.pitchMM, 1.25);
+  assert.equal(m8.spec.tapDrillMM, 6.8);
+  assert.equal(m8.spec.toleranceClass, '6H');
+  assert.equal(m8.spec.internalHint, true);
+  assert.equal(m8.spec.hand, 'right');
+  assert.ok(Math.abs(m8.spec.pitchDiameterMM - 7.188) < 1e-3);
+  assert.ok(Math.abs(m8.spec.minorDiameterMM - 6.647) < 1e-3);
+
+  const m6Short = parseThreadDesignation('M6');
+  assert.equal(m6Short.ok, true);
+  assert.equal(m6Short.spec.designation, 'M6x1.0');
+  assert.equal(m6Short.spec.pitchMM, 1.0);
+  assert.equal(m6Short.spec.tapDrillMM, 5.0);
+
+  const m10FineLh = parseThreadDesignation('M10×1.25-6g LH');
+  assert.equal(m10FineLh.ok, true);
+  assert.equal(m10FineLh.spec.designation, 'M10x1.25-6g LH');
+  assert.equal(m10FineLh.spec.hand, 'left');
+  assert.equal(m10FineLh.spec.internalHint, false);
+  assert.equal(m10FineLh.spec.tapDrillMM, 8.8);
+
+  // Unified UNC / UNF
+  const unc = parseThreadDesignation('1/4-20 UNC-2B');
+  assert.equal(unc.ok, true);
+  assert.equal(unc.spec.series, 'unc');
+  assert.equal(unc.spec.designation, '1/4-20 UNC-2B');
+  assert.ok(Math.abs(unc.spec.majorDiameterMM - 6.35) < 1e-3);
+  assert.ok(Math.abs(unc.spec.pitchMM - 1.27) < 1e-3);
+  assert.equal(unc.spec.internalHint, true);
+  assert.equal(unc.spec.tapDrillMM, 5.1);
+
+  const unf = parseThreadDesignation('#10-32 UNF-2A LH');
+  assert.equal(unf.ok, true);
+  assert.equal(unf.spec.series, 'unf');
+  assert.equal(unf.spec.hand, 'left');
+  assert.equal(unf.spec.internalHint, false);
+
+  // Pipe threads: BSPP (55° parallel), BSPT (55° tapered), NPT (60° tapered)
+  const bspp = parseThreadDesignation('G1/4');
+  assert.equal(bspp.ok, true);
+  assert.equal(bspp.spec.series, 'bspp');
+  assert.equal(bspp.spec.flankAngleDeg, 55);
+  assert.equal(bspp.spec.tapered, false);
+  assert.ok(Math.abs(bspp.spec.majorDiameterMM - 13.157) < 1e-3);
+
+  const bspt = parseThreadDesignation('Rc1/2');
+  assert.equal(bspt.ok, true);
+  assert.equal(bspt.spec.series, 'bspt');
+  assert.equal(bspt.spec.tapered, true);
+  assert.equal(bspt.spec.internalHint, true);
+
+  const npt = parseThreadDesignation('1/2-14 NPT');
+  assert.equal(npt.ok, true);
+  assert.equal(npt.spec.series, 'npt');
+  assert.equal(npt.spec.flankAngleDeg, 60);
+  assert.equal(npt.spec.tapered, true);
+  assert.ok(Math.abs(npt.spec.majorDiameterMM - 21.336) < 1e-3);
+
+  assert.equal(lookupThreadCatalog('M8x1.25-6H')?.tapDrillMM, 6.8);
+  assert.equal(lookupThreadCatalog('1/4-20 UNC-2B')?.tpi, 20);
+  assert.equal(lookupThreadCatalog('G1/4')?.flankAngleDeg, 55);
+
+  // Formatting
+  assert.equal(formatThreadCallout({ designation: 'M8x1.25-6H', effectiveDepthMM: 12 }, 'ISO'), 'M8×1.25-6H ↧ 12');
+  assert.equal(formatThreadCallout({ designation: '1/4-20 UNC-2B', effectiveDepthMM: 12.7, series: 'unc' }, 'ANSI'), '1/4-20 UNC-2B DEPTH 0.500"');
+
+  // Invalid / prototype-key inputs refused cleanly
+  for (const bad of ['', '   ', '__proto__', 'toString', 'M999', 'M8x5.0', 'M8x-1', '1/4-99 UNC', '1/2-99 NPT', 'G99', 'FOO']) {
+    const res = parseThreadDesignation(bad);
+    assert.equal(res.ok, false, `expected refusal for "${bad}"`);
+    assert.equal(res.code, 'THREAD_DESIGNATION_INVALID');
+  }
+});
+
+test('#3858 [2]: Cosmetic thread M8x1.25-6H adds zero B-Rep faces/triangles and warns on hole diameter mismatch', () => {
+  // Base plate with proper M8 tap drill Ø6.8 mm (radius 3.4 mm)
+  const baseSnap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+  ]));
+  const baseOut = outputOf(baseSnap, 'h');
+  const baseMesh = tessellateBrep(baseOut.brep);
+  const baseVol = massPropertiesOf(baseOut).volume;
+
+  // Apply M8x1.25-6H cosmetic thread (effective depth 10 mm)
+  const cosSnap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 'th', kind: 'face-thread', target: 'h', face: 'h.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 10 },
+  ]));
+  const cosOut = outputOf(cosSnap, 'th');
+  const cosMesh = tessellateBrep(cosOut.brep);
+  const cosVol = massPropertiesOf(cosOut).volume;
+
+  // Acceptance Criterion 1: ZERO B-Rep face, edge, vertex, triangle, or volume overhead!
+  assert.equal(cosOut.brep.faces.length, baseOut.brep.faces.length);
+  assert.equal(cosOut.brep.edges.length, baseOut.brep.edges.length);
+  assert.equal(cosOut.brep.vertices.length, baseOut.brep.vertices.length);
+  assert.equal(cosMesh.indices.length, baseMesh.indices.length);
+  assert.ok(Math.abs(cosVol - baseVol) < 1e-9);
+  assert.equal(checkBrep(cosOut.brep, { strict: true }).valid, true);
+
+  assert.equal(cosOut.cosmeticThreads?.length, 1);
+  const ct = cosOut.cosmeticThreads[0];
+  assert.equal(ct.designation, 'M8x1.25-6H');
+  assert.equal(ct.majorDiameterMM, 8);
+  assert.equal(ct.pitchMM, 1.25);
+  assert.equal(ct.effectiveDepthMM, 10);
+  assert.equal(ct.internal, true);
+  assert.equal(ct.hand, 'right');
+  assert.equal(ct.warnings.length, 0, `expected zero warnings for Ø6.8 tap drill, got ${JSON.stringify(ct.warnings)}`);
+
+  // Mismatched bore diameter (Ø5.0 mm bore given M8x1.25-6H -> warning, NOT crash)
+  const mismatchSnap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h', kind: 'hole', target: 'p', center: [15, 15], radius: 2.5 },
+    { id: 'th', kind: 'face-thread', target: 'h', face: 'h.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+  ]));
+  const mismatchOut = outputOf(mismatchSnap, 'th');
+  assert.equal(mismatchOut.brep.faces.length, baseOut.brep.faces.length);
+  assert.ok(mismatchOut.cosmeticThreads?.[0].warnings.some(w => w.code === 'COSMETIC_THREAD_DIAMETER_MISMATCH'));
+  assert.ok(mismatchOut.diagnostics?.some(d => d.code === 'COSMETIC_THREAD_DIAMETER_MISMATCH' && d.warning === true));
+
+  // External shaft cosmetic thread + side mismatch check
+  const shaftSnap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 },
+    { id: 'sh', kind: 'extrude', sketch: 'sk', height: 25 },
+    { id: 'th', kind: 'face-thread', target: 'sh', face: 'sh.side0', mode: 'cosmetic', designation: 'M10x1.5-6g', length: 16 },
+  ]));
+  const shaftOut = outputOf(shaftSnap, 'th');
+  assert.equal(shaftOut.cosmeticThreads?.length, 1);
+  assert.equal(shaftOut.cosmeticThreads[0].internal, false);
+  assert.equal(shaftOut.cosmeticThreads[0].warnings.length, 0);
+
+  const sideWarn = checkCosmeticThreadDiameter(parseThreadDesignation('M8x1.25-6g').spec, 6.8, true);
+  assert.ok(sideWarn.some(w => w.code === 'COSMETIC_THREAD_SIDE_MISMATCH'));
+
+  // Invalid designation refused with THREAD_DESIGNATION_INVALID
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 },
+      { id: 'sh', kind: 'extrude', sketch: 'sk', height: 25 },
+      { id: 'th', kind: 'face-thread', target: 'sh', face: 'sh.side0', mode: 'cosmetic', designation: 'INVALID_999' },
+    ])),
+    /THREAD_DESIGNATION_INVALID/,
+  );
+});
+
+test('#3858 [3]: Multiple cosmetic threads accumulate and propagate across downstream features', () => {
+  const snap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 15 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 20], radius: 3.4 }, // M8 tap drill
+    { id: 'h2', kind: 'hole', target: 'h1', center: [45, 20], radius: 2.55 }, // 1/4-20 UNC tap drill
+    { id: 't1', kind: 'face-thread', target: 'h2', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 10 },
+    { id: 't2', kind: 'face-thread', target: 't1', face: 'h2.side0', mode: 'cosmetic', designation: '1/4-20 UNC-2B' },
+    { id: 'ch', kind: 'chamfer', target: 't2', edges: ['p.side0|p.top'], distance: 1.0 },
+  ]));
+  const out = outputOf(snap, 'ch');
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  assert.equal(out.cosmeticThreads?.length, 2);
+  assert.deepEqual(out.cosmeticThreads.map(t => t.designation), ['M8x1.25-6H', '1/4-20 UNC-2B']);
+  assert.equal(out.cosmeticThreads[0].effectiveDepthMM, 10);
+  assert.equal(out.cosmeticThreads[1].effectiveDepthMM, 15);
+  assert.equal(out.cosmeticThreads[1].fullLength, true);
+});
+
+test('#3858 [4]: mode cosmetic <-> modeled toggle preserves downstream TopoKey v2 references & strict B-Rep', () => {
+  const buildWithMode = (mode) => evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [12, 20], radius: 3.4 },
+    { id: 'h2', kind: 'hole', target: 'h1', center: [28, 20], radius: 2.5 },
+    { id: 'th', kind: 'face-thread', target: 'h2', face: 'h1.side0', mode, designation: 'M8x1.25-6H', length: 8 },
+    // Downstream features referencing TopoKey v2 edge & surviving second bore on the threaded body!
+    { id: 'ch', kind: 'chamfer', target: 'th', edges: ['p.side0|p.top'], distance: 1.5 },
+    { id: 't2', kind: 'face-thread', target: 'ch', face: 'h2.side0', mode: 'cosmetic', designation: 'M6x1.0-6H' },
+  ]));
+
+  const cos1 = outputOf(buildWithMode('cosmetic'), 't2');
+  const mod1 = outputOf(buildWithMode('modeled'), 't2');
+  const cos2 = outputOf(buildWithMode('cosmetic'), 't2');
+
+  assert.equal(checkBrep(cos1.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(mod1.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(cos2.brep, { strict: true }).valid, true);
+
+  // Cosmetic has both threads; modeled cuts real helical faces on h1.side0 while keeping h2.side0 cosmetic & downstream chamfer intact!
+  assert.equal(cos1.cosmeticThreads?.length, 2);
+  assert.equal(mod1.cosmeticThreads?.length, 1);
+  assert.equal(mod1.cosmeticThreads[0].face, 'h2.side0');
+  assert.ok(mod1.brep.faces.length > cos1.brep.faces.length, 'modeled thread must generate physical helical B-Rep faces');
+  assert.ok(mod1.lineage && mod1.lineage.entries.length > 0, 'lineage table must survive cosmetic -> modeled transition');
+  assert.ok(mod1.brep.faces.some(f => (f.name ?? '').startsWith('ch.')), 'downstream TopoKey chamfer must survive modeled rebuild');
+
+  // Round-trip back to cosmetic is bitwise identical in face count & volume
+  assert.equal(cos2.brep.faces.length, cos1.brep.faces.length);
+  assert.ok(Math.abs(massPropertiesOf(cos2).volume - massPropertiesOf(cos1).volume) < 1e-9);
+});
+
+test('#3858 [5]: STEP AP242 export writes & verifies cosmetic thread PMI bound to exact cylindrical ADVANCED_FACEs', () => {
+  const snap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 'h2', kind: 'hole', target: 'h1', center: [35, 15], radius: 2.55 },
+    { id: 't1', kind: 'face-thread', target: 'h2', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 9 },
+    { id: 't2', kind: 'face-thread', target: 't1', face: 'h2.side0', mode: 'cosmetic', designation: '1/4-20 UNC-2B' },
+  ]));
+  const out = outputOf(snap, 't2');
+
+  // 1. Automatic exportStep(output) emits AP242 semantic thread PMI
+  const stepAuto = exportStep(out, { timestamp: '2026-12-15T00:00:00' });
+  assert.match(stepAuto, /AP242/);
+  const report = inspectStepSemanticPmi(stepAuto);
+  assert.equal(report.isAp242, true);
+  assert.equal(report.invalidEntries.length, 0);
+  assert.equal(report.threads.length, 2);
+
+  const verify = verifyAp242SemanticPmi(stepAuto, {
+    threads: [
+      { targetFaceName: 'h1.side0', designation: 'M8x1.25-6H', effectiveDepthMM: 9, internal: true, hand: 'right' },
+      { targetFaceName: 'h2.side0', designation: '1/4-20 UNC-2B', effectiveDepthMM: 14, internal: true, hand: 'right' },
+    ],
+  });
+  assert.equal(verify.verified, true, `AP242 thread PMI verification failed: ${verify.mismatches.join('; ')}`);
+
+  // 2. Explicit cosmeticThreadsToStepPmi round-trip matches identically
+  const explicitSpecs = cosmeticThreadsToStepPmi(out.cosmeticThreads);
+  const stepExplicit = exportStep(out.brep, {
+    name: 't2',
+    timestamp: '2026-12-15T00:00:00',
+    semanticPmi: { threads: explicitSpecs },
+  });
+  assert.equal(stepExplicit, stepAuto);
+});
+
+test('#3858 [6]: Downstream boolean cut removing a threaded face prunes phantom cosmeticThreads and keeps exportStep valid', () => {
+  // Two cosmetic threaded holes (h1 at x=15, h2 at x=45); cut away [0..30] removing h1.side0 while retaining h2.side0.
+  const snapPartialCut = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 'h2', kind: 'hole', target: 'h1', center: [45, 15], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h2', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 't2', kind: 'face-thread', target: 't1', face: 'h2.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 'cutSk', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [30, 31] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutSk', height: 14 },
+    { id: 'cut', kind: 'difference', target: 't2', tool: 'cutter' },
+  ]));
+  const outPartial = outputOf(snapPartialCut, 'cut');
+  assert.equal(checkBrep(outPartial.brep, { strict: true }).valid, true);
+  assert.equal(outPartial.cosmeticThreads?.length, 1, 'removed h1.side0 thread must be pruned while h2.side0 survives');
+  assert.equal(outPartial.cosmeticThreads[0].face, 'h2.side0');
+
+  // STEP export must NOT throw "target face h1.side0 was not found" and must verify only surviving h2.side0!
+  const stepPartial = exportStep(outPartial, { timestamp: '2026-12-15T00:00:00' });
+  const verifyPartial = verifyAp242SemanticPmi(stepPartial, {
+    threads: [{ targetFaceName: 'h2.side0', designation: 'M8x1.25-6H', effectiveDepthMM: 12, internal: true }],
+  });
+  assert.equal(verifyPartial.verified, true, `Partial-cut STEP PMI failed: ${verifyPartial.mismatches.join('; ')}`);
+
+  // Single cosmetic thread completely removed by downstream cut -> cosmeticThreads pruned to empty, exportStep succeeds!
+  const snapFullCut = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 'cutSk', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [30, 31] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutSk', height: 14 },
+    { id: 'cut', kind: 'difference', target: 't1', tool: 'cutter' },
+  ]));
+  const outFull = outputOf(snapFullCut, 'cut');
+  assert.equal(outFull.cosmeticThreads?.length ?? 0, 0, 'completely removed threaded face must leave zero phantom cosmeticThreads');
+  const stepFull = exportStep(outFull, { timestamp: '2026-12-15T00:00:00' });
+  assert.equal(inspectStepSemanticPmi(stepFull).threads.length, 0);
+});

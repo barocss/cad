@@ -497,6 +497,14 @@ export type {
 export type { SectionTable, SectionTableRow, SectionTableKind } from './part/part-frame-types.js';
 export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
 export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './features/thread-solid.js';
+export {
+  THREAD_CATALOG, listThreadCatalog, lookupThreadCatalog, parseThreadDesignation, checkCosmeticThreadDiameter, formatThreadCallout,
+  compute60DegPitchDiameterMM, compute60DegInternalMinorDiameterMM, compute60DegExternalMinorDiameterMM,
+  compute55DegPitchDiameterMM, compute55DegMinorDiameterMM,
+  type ThreadStandardSeries, type ThreadHand, type ThreadMode, type ThreadCalloutStandard,
+  type ThreadCatalogEntry, type ParsedThreadDesignation, type ThreadDesignationParseResult,
+  type CosmeticThreadWarningCode, type CosmeticThreadWarning, type CadPartCosmeticThread,
+} from './features/thread-standards.js';
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
 export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
@@ -704,12 +712,12 @@ export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
   exportStep, importStep, importStepWithReport, inspectStepFlatnessPmi, inspectStepSemanticPmi, inspectStepNamedCoordinateSystems, inspectStepPresentationLosses, verifyAp242FlatnessPmi, verifyAp242SemanticPmi,
   validateNamedCoordinateSystemSpec, transformLocalPointByNamedUcs, decodeStepPart21String,
-  STEP_SUPPORTED_PMI_TYPES, STEP_SEMANTIC_GDT_ENTITY_BY_KIND, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
+  STEP_SUPPORTED_PMI_TYPES, STEP_SEMANTIC_GDT_ENTITY_BY_KIND, cosmeticThreadsToStepPmi, MESH_PLANAR_LIMIT, MESH_PLANAR_TRIANGLES, stepMeshes, stepProductNameHasLoss,
   stepTessellatedChars, stepValidationProperties, compareValidationProperties,
   exportStepAssembly, importStepAssembly, importStepAssemblyAsync, isStepAssembly, composeStepPlacement, STEP_IDENTITY_PLACEMENT,
   type StepImportOptions, type StepPatchSplitProfile, type StepPatchSplitEntry, type StepPatchSplitReport, type StepOffsetApproximationEntry, type StepPresentationLossEntry, type StepPresentationLossSummary,
   type StepFlatnessPmiSpec, type StepFlatnessPmiRecord, type StepUnsupportedPmiEntry, type StepInvalidFlatnessPmiEntry, type StepPmiInspectionReport, type ExpectedFlatnessPmiBinding, type Ap242FlatnessVerificationResult,
-  type StepGeometricToleranceKind, type StepMaterialCondition, type StepDimensionKind, type StepDatumSpec, type StepGeometricToleranceSpec, type StepDimensionPmiSpec, type StepMaterialSpec, type StepSemanticPmiBundle, type StepDatumRecord, type StepGeometricToleranceRecord, type StepDimensionPmiRecord, type StepMaterialRecord, type StepInvalidSemanticPmiEntry, type StepSemanticPmiReport, type ExpectedSemanticPmiVerification, type Ap242SemanticPmiVerificationResult,
+  type StepGeometricToleranceKind, type StepMaterialCondition, type StepDimensionKind, type StepDatumSpec, type StepGeometricToleranceSpec, type StepDimensionPmiSpec, type StepThreadPmiSpec, type StepMaterialSpec, type StepSemanticPmiBundle, type StepDatumRecord, type StepGeometricToleranceRecord, type StepDimensionPmiRecord, type StepThreadPmiRecord, type StepMaterialRecord, type StepInvalidSemanticPmiEntry, type StepSemanticPmiReport, type ExpectedSemanticPmiVerification, type Ap242SemanticPmiVerificationResult,
   type StepNamedCoordinateSystemSpec, type StepNamedCoordinateSystemRecord, type StepInvalidNamedCoordinateSystemEntry, type StepNamedCoordinateSystemReport,
   type StepValidationProperties, type ValidationCheck,
   type StepPlacement, type StepSchema, type StepAssemblyOccurrence, type StepAssemblyDefinition,

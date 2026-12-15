@@ -7,6 +7,7 @@
 // exactly, and the analytic entities other systems write.
 import { writeSurfaceColours } from './step-colours.js';
 import {
+  cosmeticThreadsToStepPmi,
   writeFlatnessPmi,
   writeSemanticPmi,
   type StepDatumTarget,
@@ -16,7 +17,9 @@ import {
   type StepGeometricToleranceTarget,
   type StepMaterialSpec,
   type StepSemanticPmiBundle,
+  type StepThreadPmiTarget,
 } from './step-pmi.js';
+import type { CadPartCosmeticThread } from '../features/thread-standards.js';
 import {
   writeNamedCoordinateSystems,
   type StepNamedCoordinateSystemSpec,
@@ -88,8 +91,19 @@ export interface StepExportOptions {
  * One STEP file of every solid and sheet of the given B-reps (a part's bodies), as one product. A part output
  * (`{ id, brep }`, R7.3b) is its B-rep, named by its id unless `name` is given.
  */
-export function exportStep(input: Brep | readonly Brep[] | { readonly id: string; readonly brep: Brep }, options: StepExportOptions = {}): string {
-  if (!Array.isArray(input) && 'brep' in input && 'id' in input) return exportStep(input.brep, { ...options, name: options.name ?? input.id });
+export function exportStep(
+  input: Brep | readonly Brep[] | { readonly id: string; readonly brep: Brep; readonly cosmeticThreads?: readonly CadPartCosmeticThread[] },
+  options: StepExportOptions = {},
+): string {
+  if (!Array.isArray(input) && 'brep' in input && 'id' in input) {
+    const autoThreads = input.cosmeticThreads?.length && options.semanticPmi?.threads === undefined
+      ? cosmeticThreadsToStepPmi(input.cosmeticThreads)
+      : undefined;
+    const mergedOptions: StepExportOptions = autoThreads?.length
+      ? { ...options, name: options.name ?? input.id, semanticPmi: { ...options.semanticPmi, threads: autoThreads } }
+      : { ...options, name: options.name ?? input.id };
+    return exportStep(input.brep, mergedOptions);
+  }
   const originals: readonly Brep[] = Array.isArray(input) ? input : [input as Brep];
   const mode = options.meshes ?? 'auto';
   const { given, breps, meshes } = prepareStepBreps(originals, mode, MESH_PLANAR_TRIANGLES, MESH_PLANAR_LIMIT);
@@ -104,6 +118,7 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
     (options.semanticPmi?.datums?.length ?? 0) > 0 ||
     (options.semanticPmi?.tolerances?.length ?? 0) > 0 ||
     (options.semanticPmi?.dimensions?.length ?? 0) > 0 ||
+    (options.semanticPmi?.threads?.length ?? 0) > 0 ||
     semanticMaterial !== undefined;
   const needsFaceLookup = hasFlatnessPmi || hasSemanticPmi;
   const schema =
@@ -196,6 +211,23 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
     const repRef = target.isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
     return { faceRef: target.stepRef, representationRef: repRef };
   };
+  const resolveExportedFaceTargetsForThread = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    const exact = exportedFaces.filter(
+      f => (brepIndex === undefined || f.brepIndex === brepIndex)
+        && (f.faceName === targetFaceId || f.faceId === targetFaceId),
+    );
+    const matched = exact.length > 0
+      ? exact
+      : exportedFaces.filter(
+          f => (brepIndex === undefined || f.brepIndex === brepIndex)
+            && (f.faceName ?? '').split('#')[0] === targetFaceId,
+        );
+    if (matched.length === 0) {
+      throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);
+    }
+    const repRef = matched[0].isSurface ? (surfaceRep ?? primaryRep) : (advanced ?? primaryRep);
+    return { faceRefs: matched.map(m => m.stepRef), representationRef: repRef };
+  };
   if (hasFlatnessPmi && options.flatnessPmi) {
     const pmiTargets: StepFlatnessPmiTarget[] = [];
     for (const spec of options.flatnessPmi) {
@@ -217,10 +249,15 @@ export function exportStep(input: Brep | readonly Brep[] | { readonly id: string
       spec,
       ...resolveExportedFaceTarget(spec.targetFaceId, spec.brepIndex, `${spec.kind} dimension "${spec.name}"`),
     }));
+    const threadTargets: StepThreadPmiTarget[] = (options.semanticPmi?.threads ?? []).map(spec => ({
+      spec,
+      ...resolveExportedFaceTargetsForThread(spec.targetFaceId, spec.brepIndex, `cosmetic thread "${spec.designation}"`),
+    }));
     writeSemanticPmi(add_, definition, shape, context, mm, {
       datums: datumTargets,
       tolerances: toleranceTargets,
       dimensions: dimensionTargets,
+      threads: threadTargets,
       ...(semanticMaterial ? { material: semanticMaterial } : {}),
     });
   }
@@ -258,6 +295,7 @@ export {
 export {
   STEP_SUPPORTED_PMI_TYPES,
   STEP_SEMANTIC_GDT_ENTITY_BY_KIND,
+  cosmeticThreadsToStepPmi,
   type StepFlatnessPmiSpec,
   type StepFlatnessPmiRecord,
   type StepUnsupportedPmiEntry,
@@ -271,11 +309,13 @@ export {
   type StepDatumSpec,
   type StepGeometricToleranceSpec,
   type StepDimensionPmiSpec,
+  type StepThreadPmiSpec,
   type StepMaterialSpec,
   type StepSemanticPmiBundle,
   type StepDatumRecord,
   type StepGeometricToleranceRecord,
   type StepDimensionPmiRecord,
+  type StepThreadPmiRecord,
   type StepMaterialRecord,
   type StepInvalidSemanticPmiEntry,
   type StepSemanticPmiReport,

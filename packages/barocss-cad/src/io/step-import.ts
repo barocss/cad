@@ -1303,6 +1303,7 @@ export function importStepWithReport(
     datums: [],
     tolerances: [],
     dimensions: [],
+    threads: [],
     material: null,
     faceColors: {},
     bodyColors: [],

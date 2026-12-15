@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, verifyStepRoundTrip, type ExportCrossValidationReport, type ExportCrossValidationTolerances, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, cosmeticThreadsToStepPmi, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartCosmeticThread, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, verifyStepRoundTrip, type ExportCrossValidationReport, type ExportCrossValidationTolerances, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema, type StepThreadPmiSpec } from '@barocss/cad';
 export { checkBrep, type Brep } from '@barocss/cad';
 import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
@@ -108,6 +108,8 @@ export interface BodyResult {
   topology?: NativeBodyTopology;
   /** Serializable B-Rep topology lineage table (TNP v2) propagated from kernel operations. */
   lineage?: BrepLineageTable;
+  /** Lightweight cosmetic thread bindings attached to cylindrical faces of this body (#3858). */
+  cosmeticThreads?: readonly CadPartCosmeticThread[];
   /** `b<k>` by the stable id of the feature that made it (engine/ids.ts); `ref`: that feature's node and side now. */
   key: string;
   ref?: BodyRef;
@@ -482,6 +484,13 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
     ...(o.decimate ? decimateNotes(o.decimate) : []),
     ...(o.recognition ? recognitionNotes(o.recognition) : []),
     ...(o.diagnostics?.length ? o.diagnostics.map(d => ({ text: d.message, warning: d.warning })) : []),
+    ...(o.cosmeticThreads?.length
+      ? o.cosmeticThreads.flatMap(ct =>
+          ct.warnings
+            .filter(w => !o.diagnostics?.some(d => d.message === w.message))
+            .map(w => ({ text: w.message, warning: true as const })),
+        )
+      : []),
     ...(sheet?.notes ?? []),
     ...(filletFit ? [{ text: `Setback corners (${filletFit.cornerCount}, ${filletFit.poleGrid[0]}x${filletFit.poleGrid[1]} poles): G1 deviation ${+filletFit.maxNormalDevDeg.toFixed(3)}° / ${+filletFit.angularBoundDeg.toFixed(2)}° bound (edge gap ${+filletFit.maxEdgeGapMM.toExponential(2)} mm).` }] : []),
     ...(o.member ? memberNotes(o.member, node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
@@ -489,7 +498,7 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
   const element = elementOf(o, node);
   const enriched = enrichNodeBody(bodyEvalCtx);
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...at, topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(node) ? { role: roleOf(node) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, mesh), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
+  return { ...at, topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cosmeticThreads?.length ? { cosmeticThreads: o.cosmeticThreads } : {}), ...(o.cylindricalWrap ? { cylindricalWrap: o.cylindricalWrap } : {}), ...(o.band ? { band: o.band } : {}), ...(o.sweepFit ? { sweepFit: o.sweepFit } : {}), ...(filletFit ? { filletFit } : {}), ...(notes.length ? { notes } : {}), ...(roleOf(node) ? { role: roleOf(node) } : {}), innerShells: inner, family: o.representation, mesh, ...mass, ...areaOf(A, mesh), ...boundsFieldsOf(o.brep, mesh), ...(o.bodyCount > 1 ? { pieces: o.bodyCount, ...touchField(o.brep, mesh) } : {}),
     ...(o.gearPlacement ? { gear: o.gearPlacement } : {}), ...(o.bevelGear?.idealModel ? { idealModel: o.bevelGear.diagnostics.find(x => x.code === 'IDEAL_MODEL')?.message ?? 'an ideal model' } : {}), ...(o.rackPlacement ? { rack: o.rackPlacement } : {}),
     ...(o.subd && o.subd.caps ? { subd: o.subd } : {}), ...(sheet ? sheetFields(sheet) : {}), ...(o.member && m ? { cutPiece: cutPiece(o, { volume: m.volume }) } : {}), ...(element ? { element } : {}), ...(enriched ?? {}) };
 }
@@ -778,7 +787,7 @@ function previewBodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, re
     ? previewSectionCapsForNode<SectionCapEvidence>({ node: atNode, nodeIndex: at, brep: o.brep, mesh, doc })
     : [];
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), family: o.representation, mesh,
+  return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cosmeticThreads?.length ? { cosmeticThreads: o.cosmeticThreads } : {}), family: o.representation, mesh,
     ...(caps.length ? { sectionCaps: caps } : {}),
     ...(slot === 'preview' && o.filletTargets ? { filletTargets: o.filletTargets } : {}),
     ...(slot === 'preview' && o.chamferTargets ? { chamferTargets: o.chamferTargets } : {}),
@@ -1172,6 +1181,7 @@ export interface StudioStep {
   omittedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
   exportedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
   exportedFlatnessPmi?: readonly StepFlatnessPmiSpec[];
+  exportedThreadPmi?: readonly StepThreadPmiSpec[];
   scope: StudioStepScope;
   verification?: ExportCrossValidationReport;
 }
@@ -1249,6 +1259,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   const { name, meshes, rootScope = 'all', schema } = options;
   if (rootScope !== 'all' && rootScope !== 'visible') throw refusal('VALUE', 'Select a valid STEP root body scope.');
   const rootBreps: Brep[] = [], left: string[] = [], sheets: string[] = [];
+  const rootThreadPmi: StepThreadPmiSpec[] = [];
   const scope: StudioStepScope = { rootBodies: 0, hiddenRootBodies: 0, placedBodies: 0, occurrences: 0, nativeBodies: 0 };
   let excludedHiddenRootBodies = 0;
   const rootLooks = new Map<Brep, BodyLook>();
@@ -1280,6 +1291,9 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         const label = d.bodies?.[look]?.name;
         requireStepGeometry(o.brep, `${displayPrefix}${label ? label + ' ' : ''}(${keyPrefix}${at.key})`, !!r && d.nodes[r.node]?.kind === 'scale');
         if (isRoot && d.bodies?.[look]) rootLooks.set(o.brep, d.bodies[look]);
+        if (isRoot && o.cosmeticThreads?.length) {
+          rootThreadPmi.push(...cosmeticThreadsToStepPmi(o.cosmeticThreads, own.length));
+        }
         own.push(o.brep);
         outputs++;
         nativeBodies += o.brep.bodies.length;
@@ -1484,6 +1498,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         ...(meshes ? { meshes } : {}),
         ...(namedCoordinateSystems.length ? { namedCoordinateSystems } : {}),
         ...(options.flatnessPmi?.length ? { flatnessPmi: options.flatnessPmi } : {}),
+        ...(rootThreadPmi.length ? { semanticPmi: { threads: rootThreadPmi } } : {}),
         ...(options.timestamp ? { timestamp: options.timestamp } : {}),
       });
   const sha256 = sha256Text(text);
@@ -1509,6 +1524,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   return { text, source, sha256, ...(omitted.length ? { omitted } : {}), scope,
     ...(verification ? { verification } : {}),
     ...(options.flatnessPmi?.length ? { exportedFlatnessPmi: options.flatnessPmi } : {}),
+    ...(!assemblyInput && rootThreadPmi.length ? { exportedThreadPmi: rootThreadPmi } : {}),
     ...(exportedRootDatums.length ? { exportedRootDatums } : {}),
     ...(omittedRootDatums.length ? { omittedRootDatums } : {}) };
 }

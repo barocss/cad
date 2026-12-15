@@ -152,6 +152,58 @@ import type { RawNurbsSurface } from '../types.js';
 // ---- representation ------------------------------------------------------------------------------
 
 const representation = (s: Solid): CadPartOutput['representation'] => s.kind === 'upright' ? 'upright' : s.brep.faces.some(isFacetFace) ? 'faceted' : planarBrep(s.brep) ? 'planar' : 'curved';
+function survivingFaceNamesOf(part: Part, fallbackId: string): Set<string> {
+  const brep = brepOf(part, fallbackId);
+  const names = new Set<string>();
+  for (const face of brep.faces) {
+    if (face.name) {
+      names.add(face.name);
+      const base = face.name.split('#')[0];
+      if (base) names.add(base);
+    }
+    if (face.id) names.add(face.id);
+  }
+  return names;
+}
+
+function propagateCosmeticThreads(
+  f: CadPartFeature & Record<string, unknown>,
+  deps: readonly string[],
+  results: ReadonlyMap<string, Result>,
+  result: Result,
+): Result {
+  if (result.kind !== 'solid' || !result.parts.length || f.kind === 'face-thread') return result;
+  const inherited: NonNullable<Part['cosmeticThreads']>[number][] = [];
+  const seen = new Set<string>();
+  const collectFrom = (refVal: unknown) => {
+    if (typeof refVal !== 'string') return;
+    const [rid, partIdx] = refVal.split('/');
+    const r = results.get(rid);
+    if (!r || r.kind !== 'solid') return;
+    const parts = partIdx !== undefined ? [r.parts[Number(partIdx)]].filter(Boolean) : r.parts;
+    for (const p of parts) {
+      for (const ct of p.cosmeticThreads ?? []) {
+        if (!seen.has(ct.face)) { seen.add(ct.face); inherited.push(ct); }
+      }
+    }
+  };
+  collectFrom(f.target);
+  collectFrom(f.tool);
+  if (!inherited.length) {
+    for (const d of new Set(deps)) collectFrom(d);
+  }
+  if (!inherited.length) return result;
+  return {
+    kind: 'solid',
+    parts: result.parts.map((p, idx) => {
+      if (p.cosmeticThreads?.length) return p;
+      const surviving = survivingFaceNamesOf(p, `${f.id}_${idx}`);
+      const kept = inherited.filter(ct => surviving.has(ct.face) || surviving.has(ct.face.split('#')[0]));
+      return kept.length ? { ...p, cosmeticThreads: Object.freeze(kept) } : p;
+    }),
+  };
+}
+
 function attachPartLineageSpec(f: CadPartFeature & Record<string, unknown>, deps: readonly string[], results: ReadonlyMap<string, Result>, result: Result): Result {
   const isMirror = f.kind === 'mirror';
   if (result.kind !== 'solid' || !result.parts.length || (!isMirror && !LINEAGE_PART_FEATURE_KINDS.has(f.kind))) return result;
@@ -1172,7 +1224,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
           // Named results belong to their feature: equal geometry under another id has different persistent names.
           const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
           const reused = lookup(key, inputs);
-          result = reused ?? attachPartLineageSpec(f, deps, results, compute());
+          result = reused ?? propagateCosmeticThreads(f, deps, results, attachPartLineageSpec(f, deps, results, compute()));
           (reused ? reusedIds : evaluated).push(at);
           remember(key, inputs, result);
         }
@@ -2919,10 +2971,13 @@ function patternDiagnosticsFor(source: CadPartFeature, part: Part, brep: Brep): 
 function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutput {
   const brep = brepOf(part, id.replace('/', '_'));
   const diagnostics = patternDiagnosticsFor(source, part, brep);
+  const survivingCosmeticThreads = part.cosmeticThreads?.length
+    ? part.cosmeticThreads.filter(ct => brep.faces.some(face => face.name === ct.face || (face.name ?? '').split('#')[0] === ct.face))
+    : undefined;
   const output: CadPartOutput = Object.freeze({
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,
     ...(brep.lineage ? { lineage: brep.lineage } : {}),
-    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.surfaceEmboss ? { surfaceEmboss: part.surfaceEmboss } : {}), ...(part.surfacePatch ? { surfacePatch: part.surfacePatch } : {}), ...(part.surfaceExtrude ? { surfaceExtrude: part.surfaceExtrude } : {}), ...(part.surfaceRevolve ? { surfaceRevolve: part.surfaceRevolve } : {}), ...(part.railRevolve ? { railRevolve: part.railRevolve } : {}), ...(part.surfaceLoft ? { surfaceLoft: part.surfaceLoft } : {}), ...(part.surfaceSweep ? { surfaceSweep: part.surfaceSweep } : {}), ...(part.capSurface ? { capSurface: part.capSurface } : {}), ...(part.reverseSurface ? { reverseSurface: part.reverseSurface } : {}), ...(part.unstitchSurface ? { unstitchSurface: part.unstitchSurface } : {}), ...(part.untrimSurface ? { untrimSurface: part.untrimSurface } : {}), ...(part.blendSurface ? { blendSurface: part.blendSurface } : {}), ...(part.networkSurface ? { networkSurface: part.networkSurface } : {}), ...(part.offsetSurface ? { offsetSurface: part.offsetSurface } : {}), ...(part.ruledSurface ? { ruledSurface: part.ruledSurface } : {}), ...(part.trimSurface ? { trimSurface: part.trimSurface } : {}), ...(part.extendSurface ? { extendSurface: part.extendSurface } : {}), ...(part.boundaryFill ? { boundaryFill: part.boundaryFill } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.shellOffset ? { shellOffset: Object.freeze({ ...part.shellOffset }) } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {}), ...(part.thread ? { thread: Object.freeze({ ...part.thread }) } : {}), ...(part.dome ? { dome: Object.freeze({ ...part.dome }) } : {}), ...(part.crushRib ? { crushRib: Object.freeze({ ...part.crushRib }) } : {}), ...(part.knurl ? { knurl: Object.freeze({ ...part.knurl }) } : {}),
+    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.surfaceEmboss ? { surfaceEmboss: part.surfaceEmboss } : {}), ...(part.surfacePatch ? { surfacePatch: part.surfacePatch } : {}), ...(part.surfaceExtrude ? { surfaceExtrude: part.surfaceExtrude } : {}), ...(part.surfaceRevolve ? { surfaceRevolve: part.surfaceRevolve } : {}), ...(part.railRevolve ? { railRevolve: part.railRevolve } : {}), ...(part.surfaceLoft ? { surfaceLoft: part.surfaceLoft } : {}), ...(part.surfaceSweep ? { surfaceSweep: part.surfaceSweep } : {}), ...(part.capSurface ? { capSurface: part.capSurface } : {}), ...(part.reverseSurface ? { reverseSurface: part.reverseSurface } : {}), ...(part.unstitchSurface ? { unstitchSurface: part.unstitchSurface } : {}), ...(part.untrimSurface ? { untrimSurface: part.untrimSurface } : {}), ...(part.blendSurface ? { blendSurface: part.blendSurface } : {}), ...(part.networkSurface ? { networkSurface: part.networkSurface } : {}), ...(part.offsetSurface ? { offsetSurface: part.offsetSurface } : {}), ...(part.ruledSurface ? { ruledSurface: part.ruledSurface } : {}), ...(part.trimSurface ? { trimSurface: part.trimSurface } : {}), ...(part.extendSurface ? { extendSurface: part.extendSurface } : {}), ...(part.boundaryFill ? { boundaryFill: part.boundaryFill } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.shellOffset ? { shellOffset: Object.freeze({ ...part.shellOffset }) } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {}), ...(part.thread ? { thread: Object.freeze({ ...part.thread }) } : {}), ...(survivingCosmeticThreads?.length ? { cosmeticThreads: Object.freeze(survivingCosmeticThreads) } : {}), ...(part.dome ? { dome: Object.freeze({ ...part.dome }) } : {}), ...(part.crushRib ? { crushRib: Object.freeze({ ...part.crushRib }) } : {}), ...(part.knurl ? { knurl: Object.freeze({ ...part.knurl }) } : {}),
     ...(diagnostics ? { diagnostics } : {}),
   });
   outputState.set(output, { part, flats: new Map() });

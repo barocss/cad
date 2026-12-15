@@ -1859,7 +1859,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(Object.hasOwn(node, 'neutral') ? { neutral: structuredClone(node.neutral) } : {}),
       // A rigid stock move can change world normals. The support-relative route proves the exact original binding.
       ...(followsRotatedPivotStock(nodes ?? current, node) ? {} : expectOf(node, node.faces)) };
-    case 'face-thread': return { ...at, kind: 'face-thread', target: ref(node.parent), face: node.face, pitch: node.pitch, ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
+    case 'face-thread': return { ...at, kind: 'face-thread', target: ref(node.parent), face: node.face,
+      ...(node.mode ? { mode: node.mode } : {}), ...(node.designation !== undefined ? { designation: node.designation } : {}),
+      ...(node.pitch !== undefined ? { pitch: node.pitch } : {}), ...(node.diameter !== undefined ? { diameter: node.diameter } : {}),
       ...(node.length !== undefined ? { length: node.length } : {}), ...(node.end ? { end: node.end } : {}), ...(node.relief !== undefined ? { relief: node.relief } : {}), ...(node.clearance !== undefined ? { clearance: node.clearance } : {}), ...(node.hand ? { hand: node.hand } : {}),
       ...(node.flankAngle !== undefined ? { flankAngle: node.flankAngle } : {}), ...(node.toleranceClass !== undefined ? { toleranceClass: node.toleranceClass } : {}), ...(node.startOffset !== undefined ? { startOffset: node.startOffset } : {}) };
     case 'face-dome': return {
