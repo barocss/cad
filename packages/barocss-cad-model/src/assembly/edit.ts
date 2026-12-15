@@ -5,7 +5,8 @@ import { readConnector, validateBallOptions, validateFastenedOptions, validateUn
 // add_part, place_part, add_mate and edit_mate write, and set_frames' write. The tools (chat/assembly.ts,
 // chat/robot.ts) and the facade's assembly (api/assemblyCore.ts) call these. After a change the assembly is solved
 // again from the placements before it, as the studio does; a refusal is thrown, coded (ASSEMBLY_CODES).
-import { emptyDoc, type InstanceRigidity, type PartInstance, type StudioDoc } from '../doc/types';
+import { emptyDoc, type InstanceRigidity, type PartFrameIsolation, type PartInstance, type StudioDoc } from '../doc/types';
+import { assertPartFrameIsolation, isValidFrameIsolationValue, siblingPartIdsOf } from './frameIsolation';
 import { coded, refusal, type CadModelCode } from '../engine/refusal';
 import { nextInstanceId } from './takenIds';
 import { nextMateId } from './mateIds';
@@ -19,7 +20,7 @@ import { readRobot, type JointTree, type RobotSettings } from '../robot/joints';
 import type { FrameSettings } from '../robot/frames';
 
 /** What the assembly's edits refuse with. */
-export const ASSEMBLY_CODES: readonly CadModelCode[] = ['VALUE', 'CONNECTOR_INVALID', 'CONNECTOR_POINT', 'CONNECTOR_UNAVAILABLE', 'CONNECTOR_KIND', 'NO_PART', 'PART_MATED', 'MATE_KIND', 'MATE_SAME_PART', 'MATE_BOTH_FIXED', 'MATE_FACE_UNKNOWN', 'MATE_FACES', 'MATE_UNMET', 'NO_MATE', 'FRAME_NAME', 'PATTERN_VALUE', 'PATTERN_DRIVEN', 'PATTERN_REFERENCED', 'NO_PATTERN', 'NO_CUT', 'NO_STEP'];
+export const ASSEMBLY_CODES: readonly CadModelCode[] = ['VALUE', 'CONNECTOR_INVALID', 'CONNECTOR_POINT', 'CONNECTOR_UNAVAILABLE', 'CONNECTOR_KIND', 'NO_PART', 'PART_MATED', 'PART_ISOLATED_EXTERNAL_REF', 'MATE_KIND', 'MATE_SAME_PART', 'MATE_BOTH_FIXED', 'MATE_FACE_UNKNOWN', 'MATE_FACES', 'MATE_UNMET', 'NO_MATE', 'FRAME_NAME', 'PATTERN_VALUE', 'PATTERN_DRIVEN', 'PATTERN_REFERENCED', 'NO_PATTERN', 'NO_CUT', 'NO_STEP'];
 
 /** A problem the solver or the patterns report: the mate, why, and for a pattern that does not settle its id and the mates on the cycle. */
 export interface SolveProblem { mate: string; reason: string; pattern?: string; mates?: string[] }
@@ -47,8 +48,27 @@ export function settleDoc<R extends Solving>(doc: StudioDoc, solve: (doc: Studio
  * occurrences; a part mated to an occurrence follows it), until they stand still. A pattern that does not settle is a
  * problem naming the mates on its cycle, and the placements stay as they were.
  */
-export function solveDoc(doc: StudioDoc, before?: readonly PartInstance[]): { doc: StudioDoc; problems: SolveProblem[] } {
+export function solveDoc(
+  doc: StudioDoc,
+  before?: readonly PartInstance[],
+  affectedMateIds?: ReadonlySet<string>,
+): { doc: StudioDoc; problems: SolveProblem[] } {
   const was = before ?? doc.instances ?? [];
+  if (affectedMateIds !== undefined) {
+    if (affectedMateIds.size === 0 || !doc.mates?.length || !doc.instances?.length) {
+      return { doc: expandPatterns(doc), problems: [] };
+    }
+    const subMates = doc.mates.filter(m => affectedMateIds.has(m.id));
+    if (subMates.length === 0) return { doc: expandPatterns(doc), problems: [] };
+    if (subMates.length < doc.mates.length) {
+      const subDoc: StudioDoc = { ...doc, mates: subMates };
+      const s = settleDoc(subDoc, d => solveAssembly(d.instances!, d.mates!, tablesFor(d), was));
+      return {
+        doc: { ...s.doc, mates: doc.mates },
+        problems: [...(s.last?.problems ?? []), ...unsettledProblems(s.doc, s.unsettled)],
+      };
+    }
+  }
   const s = settleDoc(doc, d => solveAssembly(d.instances!, d.mates!, tablesFor(d), was));
   return { doc: s.doc, problems: [...(s.last?.problems ?? []), ...unsettledProblems(s.doc, s.unsettled)] };
 }
@@ -106,6 +126,8 @@ export interface AddPartOptions {
   grounded?: boolean;
   rigidity?: InstanceRigidity;
   flexible?: boolean;
+  /** Part coordinate-frame isolation mode (`'shared'` default, or `'local-only'`, #3903). */
+  frameIsolation?: PartFrameIsolation;
 }
 /** An edit's result: the document, solved again, and the mates it cannot meet (each `{ mate, reason }`). */
 export interface Edited { doc: StudioDoc; problems: SolveProblem[] }
@@ -134,10 +156,32 @@ export function addPart(doc: StudioDoc, o: AddPartOptions): Edited & { id: strin
   if (o.doc) assertPartRouteAdmission(o.doc);
   const pathProblem = o.doc && (fillPatternDocumentProblem(o.doc) ?? curvePatternDocumentProblem({ instances: [{ doc: o.doc }] }));
   if (pathProblem) throw refusal('VALUE', pathProblem);
-  const partDoc = o.doc ?? emptyDoc();
+  const partDocRaw = o.doc ?? emptyDoc();
+  if (o.frameIsolation !== undefined && !isValidFrameIsolationValue(o.frameIsolation)) {
+    throw refusal('VALUE', `${o.name}: "frameIsolation" must be "shared" or "local-only", not ${JSON.stringify(o.frameIsolation)}.`);
+  }
+  const effectiveIsolation = o.frameIsolation ?? partDocRaw.frameIsolation;
+  const partDoc: StudioDoc = effectiveIsolation !== undefined
+    ? { ...partDocRaw, frameIsolation: effectiveIsolation }
+    : partDocRaw;
   const rigPatch = normalizedRigidityPatch(o.name, partDoc, o);
   const instances = doc.instances ?? [], id = nextInstanceId(doc, 'p');
-  const inst: PartInstance = { id, name: o.name, doc: partDoc, position: o.position ?? [0, 0, 0], rotation: o.rotation ?? [0, 0, 0], ...(o.grounded ? { grounded: true } : {}), ...rigPatch };
+  assertPartFrameIsolation(partDoc, {
+    partId: id,
+    siblingPartIds: siblingPartIdsOf(doc, id),
+    publishedElements: doc.publishedElements,
+    isolation: effectiveIsolation,
+  });
+  const inst: PartInstance = {
+    id,
+    name: o.name,
+    doc: partDoc,
+    position: o.position ?? [0, 0, 0],
+    rotation: o.rotation ?? [0, 0, 0],
+    ...(o.grounded ? { grounded: true } : {}),
+    ...(effectiveIsolation !== undefined ? { frameIsolation: effectiveIsolation } : {}),
+    ...rigPatch,
+  };
   return { ...solveDoc({ ...doc, instances: [...instances, inst] }, instances), id };
 }
 

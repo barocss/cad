@@ -20,6 +20,7 @@ import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentDesignForms } from './designFormsValidate';
+import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentCanvases } from './canvases';
 import { regionExtrudeProblem } from './regionExtrude';
@@ -406,6 +407,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (namedSelectionProblem) throw refused(namedSelectionProblem);
   const [designFormsProblem] = checkDocumentDesignForms(doc);
   if (designFormsProblem) throw refused(designFormsProblem);
+  const [frameIsolationFinding] = validateDocumentFrameIsolation(doc);
+  if (frameIsolationFinding) throw refusal(frameIsolationFinding.code, frameIsolationFinding.reason);
   const [sectionProblem] = checkDocumentSectionViews(doc);
   if (sectionProblem) throw refused(sectionProblem);
   const [canvasProblem] = checkDocumentCanvases(doc);

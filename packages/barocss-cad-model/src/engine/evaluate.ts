@@ -43,6 +43,7 @@ import { friendlyCause, type FriendlyError } from './errors';
 import type { Datum } from './schema/references';
 import { bodyKeyOf, partSnapshot, partSnapshotAsync } from './part';
 import { bodyKey } from '../doc/graph';
+import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
 import { FeatureNodeRegistry } from '../doc/featureNodeRegistry';
 import { effectiveInstanceDoc, placedBase, placedDoc } from './placedDoc';
 import type { BodyRef, ModelNode, PartInstance, Side, StudioDoc } from '../doc/types';
@@ -684,6 +685,8 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
   const t0 = performance.now();
   try {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
+    const [frameFinding] = validateDocumentFrameIsolation(doc);
+    if (frameFinding) throw refusal(frameFinding.code, frameFinding.reason);
     doc = skeletonsNow(doc);
     const snapshot = snapshotOf(doc, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
@@ -710,6 +713,8 @@ export async function evaluateDocAsync(
   const t0 = performance.now();
   try {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
+    const [frameFinding] = validateDocumentFrameIsolation(doc);
+    if (frameFinding) throw refusal(frameFinding.code, frameFinding.reason);
     doc = skeletonsNow(doc);
     const snapshot = await snapshotOfAsync(doc, options, yieldTick);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
@@ -935,6 +940,8 @@ export async function evaluatePartAsync(
   const t0 = performance.now();
   try {
     if (options?.signal?.aborted) throw new CadOperationAbortError();
+    const [frameFinding] = validateDocumentFrameIsolation(doc);
+    if (frameFinding) throw refusal(frameFinding.code, frameFinding.reason);
     doc = skeletonsNow(doc);
     const slotLast = lastParts.get(slot);
     const seed = slotLast ?? last ?? lastPreview.preview ?? null;
@@ -974,15 +981,37 @@ export function evaluateVolumes(doc: StudioDoc, slot: PartSlot = 'probe', inters
 
 const ORIGIN_SNAPSHOT_LIMIT = 128;
 const originSnapshots = new Map<string, CadPartSnapshot>();
+let originSnapshotHits = 0;
+let originSnapshotMisses = 0;
+
+export interface OriginSnapshotCacheStats {
+  readonly hits: number;
+  readonly misses: number;
+  readonly entries: number;
+}
+
+/** Observable origin-snapshot LRU cache telemetry for assembly incremental rebuild verification (#3903). */
+export function originSnapshotCacheStats(): OriginSnapshotCacheStats {
+  return Object.freeze({ hits: originSnapshotHits, misses: originSnapshotMisses, entries: originSnapshots.size });
+}
+
+/** Reset origin-snapshot hit/miss counters without evicting cached B-Rep snapshots. */
+export function resetOriginSnapshotCacheStats(): void {
+  originSnapshotHits = 0;
+  originSnapshotMisses = 0;
+}
+
 /** Cached origin snapshot for a part definition (LRU by evaluationKey), avoiding redundant B-Rep evaluation across repeated instances. */
 function cachedOriginSnapshot(base: StudioDoc): { snapshot: CadPartSnapshot; key: string } {
   const key = evaluationKey(base);
   const hit = originSnapshots.get(key);
   if (hit) {
+    originSnapshotHits++;
     originSnapshots.delete(key);
     originSnapshots.set(key, hit);
     return { snapshot: hit, key };
   }
+  originSnapshotMisses++;
   const snapshot = partSnapshot(base, part => lastBase ? reevaluate(lastBase, { document: part }) : evaluateCadPart(part));
   lastBase = snapshot;
   originSnapshots.set(key, snapshot);
@@ -1619,9 +1648,9 @@ export function brepsFor(doc: StudioDoc, options: { made?: boolean; body?: Drawi
  */
 const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSnapshot }>();
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
-export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); }
+export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); }
+export function forgetSnapshots(): void { last = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 /** Exact derived bead & rigid placed B-reps reuse cached origin snapshots and transformBrep without redundant per-copy feature evaluation. */
 function placedOutputs(inst: PartInstance, placed = placedDoc(inst), parent?: StudioDoc): CadPartSnapshot['outputs'] {
   const base = placedBase(inst, parent), place = placementOf(inst);

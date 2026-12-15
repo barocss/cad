@@ -237,6 +237,37 @@ export interface SimulationStudyDoc {
   telemetryBindings?: SimulationTelemetryBindingDoc[];
 }
 
+export type PartFrameIsolation = 'shared' | 'local-only';
+
+export type PublishedElementKind = 'sketch' | 'plane' | 'datum' | 'body' | 'axis' | 'point';
+
+/** Explicit published element that a `local-only` part is permitted to reference across part boundaries (#3903). */
+export interface PublishedElement {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: PublishedElementKind;
+  /** Source part ID (`'base'` or an assembly instance ID) publishing this element. */
+  readonly sourcePart: string;
+  /** Source feature ID (e.g. `'n0'`), datum ID, or body key inside `sourcePart`. */
+  readonly sourceRef: string;
+}
+
+/** Dedicated local coordinate frame automatically owned by a `frameIsolation: 'local-only'` part (#3903). */
+export interface LocalDatumFrame {
+  readonly partId?: string;
+  readonly origin: { readonly id: 'local:origin'; readonly point: readonly [0, 0, 0] };
+  readonly axes: {
+    readonly x: { readonly id: 'local:x'; readonly origin: readonly [0, 0, 0]; readonly direction: readonly [1, 0, 0] };
+    readonly y: { readonly id: 'local:y'; readonly origin: readonly [0, 0, 0]; readonly direction: readonly [0, 1, 0] };
+    readonly z: { readonly id: 'local:z'; readonly origin: readonly [0, 0, 0]; readonly direction: readonly [0, 0, 1] };
+  };
+  readonly planes: {
+    readonly xy: { readonly id: 'local:xy'; readonly origin: readonly [0, 0, 0]; readonly normal: readonly [0, 0, 1]; readonly xAxis: readonly [1, 0, 0] };
+    readonly yz: { readonly id: 'local:yz'; readonly origin: readonly [0, 0, 0]; readonly normal: readonly [1, 0, 0]; readonly xAxis: readonly [0, 1, 0] };
+    readonly zx: { readonly id: 'local:zx'; readonly origin: readonly [0, 0, 0]; readonly normal: readonly [0, 1, 0]; readonly xAxis: readonly [0, 0, 1] };
+  };
+}
+
 export interface StudioDoc {
   format: 'barocss-cad-model';
   /** 4: explicit route bundles; 3: stable body keys (schema 1 and 2 files are refused on read, D365). */
@@ -310,6 +341,10 @@ export interface StudioDoc {
   simulation?: SimulationStudyDoc;
   derivedLinks?: DerivedPartLink[];
   mateConnectors?: PartMateConnector[];
+  /** Part coordinate-frame isolation mode in a single-file assembly (`'shared'` default, or `'local-only'`, #3903). */
+  frameIsolation?: PartFrameIsolation;
+  /** Explicitly published elements allowed across `local-only` part boundaries (#3903). */
+  publishedElements?: PublishedElement[];
 }
 
 /** Occurrence solve mode for placed sub-assemblies: `'flexible'` lets internal child DOFs solve live inside parent mates; `'rigid'` (default) freezes it as one rigid body. */
@@ -344,6 +379,8 @@ export interface PartInstance {
   partNumber?: string;
   pattern?: { id: string; k: number };
   savedPlacement?: { position: [number, number, number]; rotation: [number, number, number] };
+  /** Part coordinate-frame isolation mode (`'shared'` default, or `'local-only'`, #3903). */
+  frameIsolation?: PartFrameIsolation;
 }
 
 export type InstancePattern = { id: string; seed: string; count: number; skip?: number[]; expressions?: Record<string, string> }
@@ -365,7 +402,7 @@ export interface AssemblyStep {
   explode?: number;
 }
 
-export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
+export const STUDIO_DOC_FIELDS = ['format', 'schema', 'nextId', 'units', 'parameters', 'parameterExpressions', 'drivenDimensions', 'configurations', 'designTable', 'designForms', 'variability', 'pendingParts', 'nodes', 'outputs', 'render', 'inspectionViews', 'namedSelections', 'sectionViews', 'direct', 'routeBundles', 'instances', 'drawing', 'bodies', 'mates', 'instancePatterns', 'assemblyCuts', 'assemblySteps', 'robot', 'underlays', 'canvases', 'pcb', 'pcbFitBinding', 'simulation', 'derivedLinks', 'mateConnectors', 'frameIsolation', 'publishedElements', 'brief', 'questions', 'references', 'drafts', 'interfaces', 'ecrs', 'baselines', 'requirements', 'proposals', 'history', 'libraries', 'process', 'printer', 'print', 'printPreview', 'mould', 'machining', 'casting', 'frames', 'fits', 'bearings', 'orings', 'rings', 'fasteners', 'fastenerSizes', 'castingRules', 'mounts', 'drives', 'connectors', 'rowSources'] as const satisfies readonly (keyof StudioDoc)[];
 export const _docFieldsComplete: [Exclude<keyof StudioDoc, typeof STUDIO_DOC_FIELDS[number]>] extends [never] ? true : never = true;
 
 export const emptyDoc = (): StudioDoc => ({ format: 'barocss-cad-model', schema: 3, units: 'mm', parameters: {}, nodes: [], outputs: {}, nextId: 0 });

@@ -48,7 +48,7 @@ function occurrencesOf(seed: PartInstance, p: InstancePattern): PartInstance[] {
       position = [0, 1, 2].map(i => i === axial ? t[i] : clean(R[i * 3] * d[0] + R[i * 3 + 1] * d[1] + R[i * 3 + 2] * d[2] + p.origin[i])) as Tuple3;
       rotation = p.kind === 'circular-fixed' ? [...seed.rotation] : [...eulerOf(matMul(R, m as Mat3))] as Tuple3;
     }
-    out.push({ id: `${p.id}-${k}`, name: `${seed.name} ${k + 1}`, doc: seed.doc, position, rotation, grounded: true, ...(seed.joints ? { joints: seed.joints } : {}), ...(seed.looks ? { looks: seed.looks } : {}), ...(seed.hidden ? { hidden: true } : {}), ...(seed.part ? { part: seed.part } : {}), pattern: { id: p.id, k } });
+    out.push({ id: `${p.id}-${k}`, name: `${seed.name} ${k + 1}`, doc: seed.doc, position, rotation, grounded: true, ...(seed.frameIsolation ? { frameIsolation: seed.frameIsolation } : {}), ...(seed.joints ? { joints: seed.joints } : {}), ...(seed.looks ? { looks: seed.looks } : {}), ...(seed.hidden ? { hidden: true } : {}), ...(seed.part ? { part: seed.part } : {}), pattern: { id: p.id, k } });
   }
   return out;
 }

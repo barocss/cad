@@ -99,7 +99,7 @@ export interface RegionExtrudeNode {
   height: Dim;
   boundary: { side: string; ends: [[number, number], [number, number]] }[];
 }
-export interface DocPlane { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] }
+export interface DocPlane { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number]; frame?: 'local' | 'world' }
 /** A standalone solid from a scalar run. Size is em height; tolerance is an explicit chord-error bound. */
 export interface TextNode { kind: 'text'; text: string; font: FontSource; size: Dim; height: Dim; tolerance: number; tracking?: Dim; plane?: DocPlane }
 /** Bounded +Z cap text modifier. The kernel derives the current top level from the selected parent face. */

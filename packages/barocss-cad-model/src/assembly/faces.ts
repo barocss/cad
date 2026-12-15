@@ -16,6 +16,7 @@ import { clean } from '../engine/placement';
 import { datumWorld, readReferences } from '../engine/datumReferences';
 import { flatOf, occurrenceProblem, pathTable, splitPart } from '../engine/occurrences';
 import { bodyDocOf } from './flexible';
+import { isLocalOnlyPart, LOCAL_DATUM_MATE_PLANES } from './frameIsolation';
 
 /** Values within a nanometre of a round number are that number (a circle read back from its NURBS). */
 const snap = (p: readonly number[]): Vec3 => [clean(p[0]), clean(p[1]), clean(p[2])];
@@ -525,7 +526,8 @@ export const tablesFor = (doc: StudioDoc) => (part: string): FaceTable | undefin
   const table = tableOf(flat);
   if (path.length) return occurrenceProblem(inst.doc, host, path) ? undefined : pathTable(table, body, path);
   // (A sub-assembly's own faces only: a part inside is mated by its path, not by a folded name that moves with its siblings.)
-  return inst.doc.instances?.length ? pathTable(table, body, []) : table;
+  const resolved = inst.doc.instances?.length ? pathTable(table, body, []) : table;
+  return isLocalOnlyPart(inst) ? { ...LOCAL_DATUM_MATE_PLANES, ...resolved } : resolved;
 };
 /**
  * The base part's datums as mate targets (A6.3, O75): `datum:<id>`, where its locked reference puts it — a plane datum
