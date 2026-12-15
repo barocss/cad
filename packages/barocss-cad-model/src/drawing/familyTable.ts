@@ -8,11 +8,25 @@ import {
   migrateLegacyConfigurations,
   resolveConfigurationRow,
 } from '../engine/configurations';
+import { evaluateParameterExpressions } from '../engine/parameterUsages';
 import type { TableSourceContext } from './tables';
 
 const MAX_CSV_COLS = 20;
 const MAX_CSV_ROWS = 200;
 const MAX_CELL_LEN = 120;
+
+function errorMessageOf(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (
+    typeof err === 'object'
+    && err !== null
+    && 'message' in err
+    && typeof (err as { message: unknown }).message === 'string'
+  ) {
+    return (err as { message: string }).message;
+  }
+  return String(err);
+}
 
 function minimalDigitsForValues(values: readonly (number | null)[], fallbackMax = 6): number {
   let maxDecimals = 0;
@@ -58,7 +72,10 @@ export function familyTableSource(
     return { error: 'no matching configuration rows found for family table' };
   }
 
-  const resolvedRows: ReturnType<typeof resolveConfigurationRow>[] = [];
+  const resolvedRows: NonNullable<ReturnType<typeof resolveConfigurationRow>>[] = [];
+  const syncedParamsByRow: Record<string, number>[] = [];
+  const hasDocExpressions =
+    ctx.doc.parameterExpressions !== undefined && Object.keys(ctx.doc.parameterExpressions).length > 0;
   for (const row of selectedRows) {
     const selector = row.rowId ?? row.id;
     try {
@@ -66,12 +83,17 @@ export function familyTableSource(
       if (!resolved) {
         return { error: `configuration row '${selector}' could not be resolved for family table` };
       }
+      const mergedParams: Record<string, number> = { ...ctx.doc.parameters, ...resolved.parameters };
+      const syncedParams = hasDocExpressions
+        ? evaluateParameterExpressions(mergedParams, ctx.doc.parameterExpressions)
+        : mergedParams;
       resolvedRows.push(resolved);
+      syncedParamsByRow.push(syncedParams);
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      return { error: errorMessageOf(err) };
     }
   }
-  const validResolvedRows = resolvedRows.filter((r): r is NonNullable<typeof r> => r !== null);
+  const validResolvedRows = resolvedRows;
 
   // Parameter columns: explicit selection or sorted union of all row parameter overrides
   let paramKeys: string[];
@@ -117,13 +139,10 @@ export function familyTableSource(
   }
 
   // Compute exact numeric values per parameter column so cell precision meets <= 1e-6 mm accuracy
+  // and document-level `doc.parameterExpressions` stay synchronized with `applyConfigurationToDoc`.
   const paramColumnValues = paramKeys.map((pk) =>
-    validResolvedRows.map((r) => {
-      const v = Object.hasOwn(r.parameters, pk)
-        ? r.parameters[pk]
-        : Object.hasOwn(ctx.doc.parameters, pk)
-          ? ctx.doc.parameters[pk]
-          : null;
+    syncedParamsByRow.map((synced) => {
+      const v = Object.hasOwn(synced, pk) ? synced[pk] : null;
       return typeof v === 'number' && Number.isFinite(v) ? v : null;
     }),
   );

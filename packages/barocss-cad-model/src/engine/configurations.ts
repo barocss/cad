@@ -284,7 +284,10 @@ function collectInheritedParameterContext(
   for (const r of chain) {
     if (r.parameters) {
       for (const [k, v] of Object.entries(r.parameters)) {
-        if (typeof v === 'number' && Number.isFinite(v)) params[k] = v;
+        if (typeof v === 'number' && Number.isFinite(v)) {
+          params[k] = v;
+          delete exprs[k];
+        }
       }
     }
     if (r.parameterExpressions) {
@@ -426,9 +429,9 @@ export function validateConfigurationTable(
       }
     }
 
-    if (row.parameterExpressions && Object.keys(row.parameterExpressions).length > 0) {
+    if ((row.parameterExpressions && Object.keys(row.parameterExpressions).length > 0) || row.parentId !== undefined) {
       const inherited = collectInheritedParameterContext(row, table, doc.parameters);
-      if (!inherited.cycle) {
+      if (!inherited.cycle && Object.keys(inherited.exprs).length > 0) {
         const evalRes = evaluateRowParameterExpressions(inherited.params, inherited.exprs);
         if (!evalRes.ok) {
           issues.push({
@@ -529,7 +532,14 @@ export function resolveConfigurationRow(
     const row = chain[i];
     if (row.description !== undefined) description = row.description;
     if (row.partNumber !== undefined) partNumber = row.partNumber;
-    if (row.parameters) Object.assign(parameters, row.parameters);
+    if (row.parameters) {
+      const pKeys = Object.keys(row.parameters);
+      for (let j = 0; j < pKeys.length; j++) {
+        const pk = pKeys[j];
+        parameters[pk] = row.parameters[pk];
+        delete parameterExpressions[pk];
+      }
+    }
     if (row.parameterExpressions) Object.assign(parameterExpressions, row.parameterExpressions);
     if (row.suppressedFeatures) Object.assign(suppressedFeatures, row.suppressedFeatures);
     if (row.bodyLooks) {
@@ -1195,9 +1205,99 @@ export function addConfigurationRow(
   return { doc: { ...doc, designTable: nextTable }, rowId, row: created };
 }
 
+function materializeDeletedParentIntoChild(
+  parent: ConfigurationRow,
+  child: ConfigurationRow,
+  promotedParentId: string | undefined,
+): ConfigurationRow {
+  const mergedParameters: Record<string, number> = { ...(parent.parameters ?? {}) };
+  const mergedExpressions: Record<string, string> = { ...(parent.parameterExpressions ?? {}) };
+  if (child.parameters) {
+    for (const [k, v] of Object.entries(child.parameters)) {
+      mergedParameters[k] = v;
+      delete mergedExpressions[k];
+    }
+  }
+  if (child.parameterExpressions) {
+    for (const [k, v] of Object.entries(child.parameterExpressions)) {
+      mergedExpressions[k] = v;
+      if (!child.parameters || !Object.hasOwn(child.parameters, k)) {
+        delete mergedParameters[k];
+      }
+    }
+  }
+
+  const mergedSuppressed: Record<string, boolean> = {
+    ...(parent.suppressedFeatures ?? {}),
+    ...(child.suppressedFeatures ?? {}),
+  };
+
+  let mergedBodyLooks: Record<string, ConfigurationAppearanceOverride> | undefined;
+  if (parent.bodyLooks || child.bodyLooks) {
+    const looks: Record<string, ConfigurationAppearanceOverride> = {};
+    if (parent.bodyLooks) {
+      for (const [bk, ov] of Object.entries(parent.bodyLooks)) {
+        looks[bk] = { ...ov };
+      }
+    }
+    if (child.bodyLooks) {
+      const wildcard = child.bodyLooks['*'];
+      if (wildcard) {
+        for (const ek of Object.keys(looks)) {
+          looks[ek] = { ...looks[ek], ...wildcard };
+        }
+      }
+      for (const [bk, ov] of Object.entries(child.bodyLooks)) {
+        looks[bk] = { ...(looks[bk] ?? {}), ...ov };
+      }
+    }
+    if (Object.keys(looks).length > 0) mergedBodyLooks = looks;
+  }
+
+  let mergedOccurrences: Record<string, ConfigurationOccurrenceOverride> | undefined;
+  if (parent.occurrences || child.occurrences) {
+    const occs: Record<string, ConfigurationOccurrenceOverride> = {};
+    if (parent.occurrences) {
+      for (const [ok, ov] of Object.entries(parent.occurrences)) {
+        occs[ok] = { ...ov };
+      }
+    }
+    if (child.occurrences) {
+      for (const [ok, ov] of Object.entries(child.occurrences)) {
+        occs[ok] = { ...(occs[ok] ?? {}), ...ov };
+      }
+    }
+    if (Object.keys(occs).length > 0) mergedOccurrences = occs;
+  }
+
+  const mergedProperties: Record<string, string | number | boolean> = {
+    ...(parent.properties ?? {}),
+    ...(child.properties ?? {}),
+  };
+  const description = child.description ?? parent.description;
+  const partNumber = child.partNumber ?? parent.partNumber;
+
+  return {
+    ...(child.rowId !== undefined ? { rowId: child.rowId } : {}),
+    id: child.id,
+    name: child.name,
+    ...(description !== undefined ? { description } : {}),
+    ...(partNumber !== undefined ? { partNumber } : {}),
+    ...(promotedParentId !== undefined ? { parentId: promotedParentId } : {}),
+    ...(Object.keys(mergedParameters).length > 0 ? { parameters: mergedParameters } : {}),
+    ...(Object.keys(mergedExpressions).length > 0 ? { parameterExpressions: mergedExpressions } : {}),
+    ...(Object.keys(mergedSuppressed).length > 0 ? { suppressedFeatures: mergedSuppressed } : {}),
+    ...(mergedBodyLooks ? { bodyLooks: mergedBodyLooks } : {}),
+    ...(mergedOccurrences ? { occurrences: mergedOccurrences } : {}),
+    ...(Object.keys(mergedProperties).length > 0 ? { properties: mergedProperties } : {}),
+  };
+}
+
 /**
  * Deletes a configuration row (by `rowId`, `id`, or `name`) and retires its `rowId` permanently so
  * future additions never recycle the deleted row's identity (#3872).
+ * Direct child rows referencing the deleted row via `parentId` have the deleted parent's overrides
+ * materialized onto them and are cleanly re-parented to `target.parentId` (or promoted to root).
  */
 export function deleteConfigurationRow(
   doc: StudioDoc,
@@ -1211,14 +1311,29 @@ export function deleteConfigurationRow(
   if (!target || !target.rowId) {
     throw new Error(`Configuration '${selector}' not found in designTable.`);
   }
-  const remaining = baseTable.rows.filter(r => r !== target);
+  const matchesTarget = (ref: string | undefined): boolean =>
+    ref === target.rowId || ref === target.id || ref === target.name;
+  const promotedParentId =
+    target.parentId !== undefined && findConfigurationRow(baseTable, target.parentId) !== target
+      ? target.parentId
+      : undefined;
+  const remaining = baseTable.rows
+    .filter(r => r !== target)
+    .map(r => {
+      if (r.parentId === undefined || findConfigurationRow(baseTable, r.parentId) !== target) {
+        return r;
+      }
+      const safePromotedParentId =
+        promotedParentId !== undefined && findConfigurationRow(baseTable, promotedParentId) !== r
+          ? promotedParentId
+          : undefined;
+      return materializeDeletedParentIntoChild(target, r, safePromotedParentId);
+    });
   const retired = Array.from(new Set([...(baseTable.retiredRowIds ?? []), target.rowId]));
   const nextRowId = Math.max(
     baseTable.nextRowId ?? 1,
     nextConfigurationRowSerial({ rows: remaining, nextRowId: baseTable.nextRowId, retiredRowIds: retired }),
   );
-  const matchesTarget = (ref: string | undefined): boolean =>
-    ref === target.rowId || ref === target.id || ref === target.name;
   const nextTable: ConfigurationDesignTable = {
     version: 1,
     nextRowId,

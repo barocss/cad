@@ -15,6 +15,7 @@ import {
   importConfigurationTableCsv,
   importConfigurationTableJson,
   renameConfigurationRow,
+  resolveConfigurationRow,
   validateConfigurationTable,
 } from '../src/engine/configurations';
 import {
@@ -504,4 +505,205 @@ test('#3872 review hardening: derived-row formula inheritance, untrusted JSON/CS
   assert.ok(checkSheetsInput([{ id: 'S2', views: ['front'], configurationRowId: 123 }]).length > 0);
   assert.ok(checkSheetsInput([{ id: 'S2', views: ['front'], configuration: '' }]).length > 0);
   assert.equal(checkSheetsInput([{ id: 'S2', views: ['front'], configurationRowId: 'cfg_3', configuration: 'Large' }]).length, 0);
+});
+
+test('#4018: Child numeric override clears inherited formula, familyTableSource evaluates doc.parameterExpressions, and deleteConfigurationRow re-parents/materializes children cleanly', () => {
+  const baseDoc = makeFourRowBracketDoc();
+
+  // 1. Child explicit numeric parameter override MUST win over parent parameterExpressions[k]
+  //    (and same-row parameterExpressions still takes precedence over same-row cached numeric value;
+  //     grandchild can also re-introduce a formula over child's numeric override)
+  const overrideTable: ConfigurationDesignTable = {
+    version: 1,
+    nextRowId: 4,
+    defaultConfigurationId: 'Base',
+    rows: [
+      {
+        rowId: 'cfg_1',
+        id: 'Base',
+        name: 'Base',
+        parameters: { length: 100 },
+        parameterExpressions: { width: 'length * 0.5', height: 'width + 10' },
+      },
+      {
+        rowId: 'cfg_2',
+        id: 'Custom',
+        name: 'Custom',
+        parentId: 'Base',
+        parameters: { width: 99 },
+      },
+      {
+        rowId: 'cfg_3',
+        id: 'CustomDerived',
+        name: 'CustomDerived',
+        parentId: 'cfg_2',
+        parameterExpressions: { width: 'length * 0.75' },
+      },
+    ],
+  };
+  const overrideDoc: StudioDoc = { ...baseDoc, designTable: overrideTable };
+  assert.equal(validateConfigurationTable(overrideDoc).valid, true);
+
+  const resBase = resolveConfigurationRow(overrideTable, 'cfg_1', baseDoc.parameters)!;
+  assert.equal(resBase.parameters.width, 50);
+  assert.equal(resBase.parameters.height, 60);
+
+  const resCustom = resolveConfigurationRow(overrideTable, 'cfg_2', baseDoc.parameters)!;
+  assert.equal(resCustom.parameters.width, 99, 'child numeric override must NOT be overwritten by parent formula');
+  assert.equal(resCustom.parameterExpressions.width, undefined, 'inherited width formula must be cleared on numeric override');
+  assert.equal(resCustom.parameters.height, 109, 'other inherited formulas must evaluate against overridden width=99');
+
+  const appliedCustom = applyConfigurationToDoc(overrideDoc, 'cfg_2');
+  assert.equal(appliedCustom.doc.parameters.width, 99);
+  assert.equal(appliedCustom.doc.parameters.height, 109);
+
+  const resGrand = resolveConfigurationRow(overrideTable, 'cfg_3', baseDoc.parameters)!;
+  assert.equal(resGrand.parameters.width, 75, 'grandchild formula must override child numeric value');
+  assert.equal(resGrand.parameters.height, 85);
+
+  // CSV & JSON round-trip must also preserve child numeric override (not fail or re-apply parent formula)
+  const reCsv = importConfigurationTableCsv(exportConfigurationTableCsv(overrideTable), { baseParameters: baseDoc.parameters });
+  assert.equal(resolveConfigurationRow(reCsv, 'cfg_2', baseDoc.parameters)!.parameters.width, 99);
+  const reJson = importConfigurationTableJson(exportConfigurationTableJson(overrideTable), { baseParameters: baseDoc.parameters });
+  assert.equal(resolveConfigurationRow(reJson, 'cfg_2', baseDoc.parameters)!.parameters.width, 99);
+
+  // 2. familyTableSource MUST evaluate document-level doc.parameterExpressions per row matching applyConfigurationToDoc (<= 1e-6 mm across SVG/PDF/DXF)
+  const exprDoc: StudioDoc = {
+    ...baseDoc,
+    parameters: { ...baseDoc.parameters, length: 40, innerW: 30 },
+    parameterExpressions: { innerW: 'length - 10' },
+    designTable: {
+      version: 1,
+      nextRowId: 5,
+      defaultConfigurationId: 'S',
+      rows: [
+        { rowId: 'cfg_1', id: 'S', name: 'S', parameters: { length: 40 } },
+        { rowId: 'cfg_2', id: 'M', name: 'M', parameters: { length: 60 } },
+        { rowId: 'cfg_3', id: 'L', name: 'L', parameters: { length: 80 } },
+        { rowId: 'cfg_4', id: 'XL', name: 'XL', parameters: { length: 100 } },
+      ],
+    },
+  };
+  const famExpr = familyTableSource({ doc: exprDoc }, { parameters: ['length', 'innerW'] });
+  assert.ok(!('error' in famExpr), `familyTableSource failed: ${'error' in famExpr ? famExpr.error : ''}`);
+  const lenCol = famExpr.columns.findIndex(c => c.key === 'param:length');
+  const innerCol = famExpr.columns.findIndex(c => c.key === 'param:innerW');
+  assert.ok(lenCol >= 0 && innerCol >= 0);
+
+  const expectedLens = [40, 60, 80, 100];
+  const expectedInner = [30, 50, 70, 90];
+  for (let i = 0; i < 4; i++) {
+    const applied = applyConfigurationToDoc(exprDoc, `cfg_${i + 1}`);
+    const cellLen = famExpr.rows[i][lenCol] as number;
+    const cellInner = famExpr.rows[i][innerCol] as number;
+    assert.ok(Math.abs(cellLen - expectedLens[i]) <= 1e-6);
+    assert.ok(Math.abs(cellInner - expectedInner[i]) <= 1e-6, `row ${i}: expected innerW=${expectedInner[i]}, got ${cellInner}`);
+    assert.ok(Math.abs(cellInner - applied.doc.parameters.innerW) <= 1e-6);
+  }
+
+  // Verify SVG, PDF, and DXF all emit the per-row evaluated innerW values (30, 50, 70, 90) via full buildSheets pipeline
+  const exprDrawingDoc: StudioDoc = {
+    ...exprDoc,
+    drawing: {
+      size: 'A3',
+      tables: [
+        {
+          id: 'fam-expr',
+          title: 'EXPR FAMILY',
+          from: 'family',
+          family: { parameters: ['length', 'innerW'] },
+          at: [10, 12],
+          corner: 'top-left',
+        },
+      ],
+    },
+  };
+  const exprSettings = readDrawing(exprDrawingDoc.drawing);
+  const exprInputs = drawingInputs(exprDrawingDoc, exprSettings);
+  assert.ok(typeof exprInputs !== 'string', `drawingInputs failed: ${String(exprInputs)}`);
+  const exprBuilt = buildSheets(exprInputs.views, exprSettings, exprInputs.meta, exprInputs.sections);
+  assert.equal(exprBuilt.length, 1);
+  const svgExpr = sheetSvg(exprBuilt[0].sheet, 'Expr Family Drawing');
+  const dxfExpr = sheetDxf(exprBuilt[0].sheet, exprBuilt[0].layout).text;
+  const pdfExpr = new TextDecoder('latin1').decode(sheetsPdf(exprBuilt.map(b => b.sheet), 'Expr Family Drawing'));
+  for (const val of ['30', '50', '70', '90']) {
+    assert.ok(svgExpr.includes(val), `SVG missing evaluated doc.parameterExpressions value ${val}`);
+    assert.ok(dxfExpr.includes(val), `DXF missing evaluated doc.parameterExpressions value ${val}`);
+    assert.ok(pdfExpr.includes(val), `PDF missing evaluated doc.parameterExpressions value ${val}`);
+  }
+
+  // Invalid/cyclic doc.parameterExpressions must still honor { error } return contract (with readable message, not [object Object])
+  const cyclicDocExpr: StudioDoc = {
+    ...exprDoc,
+    parameterExpressions: { a: 'b + 1', b: 'a + 1' },
+  };
+  const famCycleErr = familyTableSource({ doc: cyclicDocExpr }, { parameters: ['length', 'a'] });
+  assert.ok('error' in famCycleErr && !famCycleErr.error.includes('[object Object]') && /Circular/i.test(famCycleErr.error));
+
+  // 3. deleteConfigurationRow materializes deleted parent's overrides onto children & promotes parentId cleanly
+  // 3a. Deleting a root parent with a child referencing it by id / rowId
+  const rootParentDoc: StudioDoc = {
+    ...baseDoc,
+    designTable: {
+      version: 1,
+      nextRowId: 4,
+      defaultConfigurationId: 'Base',
+      rows: [
+        {
+          rowId: 'cfg_1',
+          id: 'Base',
+          name: 'Base',
+          description: 'Base desc',
+          partNumber: 'PN-BASE',
+          parameters: { length: 100, height: 20 },
+          parameterExpressions: { width: 'length * 0.5' },
+          suppressedFeatures: { n2: true },
+          properties: { grade: 'A' },
+        },
+        {
+          rowId: 'cfg_2',
+          id: 'Child',
+          name: 'Child',
+          parentId: 'Base',
+          parameters: { width: 40 },
+          properties: { finish: 'matte' },
+        },
+        {
+          rowId: 'cfg_3',
+          id: 'ChildFormula',
+          name: 'ChildFormula',
+          parentId: 'cfg_1',
+          parameters: { height: 25 },
+        },
+      ],
+    },
+  };
+  const beforeChild = resolveConfigurationRow(rootParentDoc.designTable!, 'cfg_2', baseDoc.parameters)!;
+  const beforeChildFormula = resolveConfigurationRow(rootParentDoc.designTable!, 'cfg_3', baseDoc.parameters)!;
+  const delRoot = deleteConfigurationRow(rootParentDoc, 'cfg_1');
+  const valAfterRootDel = validateConfigurationTable(delRoot.doc);
+  assert.equal(valAfterRootDel.valid, true, `unexpected validation issues: ${JSON.stringify(valAfterRootDel.issues)}`);
+  assert.ok(delRoot.doc.designTable!.retiredRowIds?.includes('cfg_1'));
+  const afterChildRow = delRoot.doc.designTable!.rows.find(r => r.rowId === 'cfg_2')!;
+  assert.equal(afterChildRow.parentId, undefined, 'child of deleted root parent must become root row');
+  const afterChild = resolveConfigurationRow(delRoot.doc.designTable!, 'cfg_2', baseDoc.parameters)!;
+  assert.deepEqual(afterChild.parameters, beforeChild.parameters);
+  assert.deepEqual(afterChild.parameterExpressions, beforeChild.parameterExpressions);
+  assert.deepEqual(afterChild.suppressedFeatures, beforeChild.suppressedFeatures);
+  assert.deepEqual(afterChild.properties, beforeChild.properties);
+  assert.equal(afterChild.description, beforeChild.description);
+  assert.equal(afterChild.partNumber, beforeChild.partNumber);
+  const afterChildFormula = resolveConfigurationRow(delRoot.doc.designTable!, 'cfg_3', baseDoc.parameters)!;
+  assert.deepEqual(afterChildFormula.parameters, beforeChildFormula.parameters);
+  assert.deepEqual(afterChildFormula.parameterExpressions, beforeChildFormula.parameterExpressions);
+
+  // 3b. Deleting a middle parent in a 3-level chain promotes child.parentId to grandparent and preserves exact resolved values
+  const delMid = deleteConfigurationRow(overrideDoc, 'cfg_2');
+  const valAfterMidDel = validateConfigurationTable(delMid.doc);
+  assert.equal(valAfterMidDel.valid, true, `unexpected validation issues: ${JSON.stringify(valAfterMidDel.issues)}`);
+  const grandRow = delMid.doc.designTable!.rows.find(r => r.rowId === 'cfg_3')!;
+  assert.equal(grandRow.parentId, 'Base', 'grandchild must be promoted to deleted parent parentId');
+  const afterGrand = resolveConfigurationRow(delMid.doc.designTable!, 'cfg_3', baseDoc.parameters)!;
+  assert.deepEqual(afterGrand.parameters, resGrand.parameters);
+  assert.deepEqual(afterGrand.parameterExpressions, resGrand.parameterExpressions);
 });
