@@ -737,23 +737,60 @@ function sampleRegionPoints2D(outer: readonly ProfileSegmentInput[], holes: read
   return { samples, bounds: outerLoop.bounds };
 }
 
+interface ExtrudeSideTags {
+  readonly outer: readonly string[];
+  readonly regions?: readonly (readonly string[])[];
+  readonly holes?: readonly (readonly string[])[];
+}
+
 function partitionRegionsWithHoles(
   outer: readonly ProfileSegmentInput[],
   regions: readonly (readonly ProfileSegmentInput[])[] | undefined,
   holes: readonly (readonly ProfileSegmentInput[])[] | undefined,
-): { readonly outer: readonly ProfileSegmentInput[]; readonly holes: readonly (readonly ProfileSegmentInput[])[] }[] {
+  sideTags?: ExtrudeSideTags,
+): {
+  readonly outer: readonly ProfileSegmentInput[];
+  readonly holes: readonly (readonly ProfileSegmentInput[])[];
+  readonly sideTags?: { readonly outer: readonly string[]; readonly holes?: readonly (readonly string[])[] };
+}[] {
   const outers: (readonly ProfileSegmentInput[])[] = [outer, ...(regions ?? [])];
-  if (!holes?.length) return outers.map(o => ({ outer: o, holes: [] }));
-  if (outers.length === 1) return [{ outer, holes }];
+  const outerTagLists: (readonly string[] | undefined)[] = sideTags
+    ? [sideTags.outer, ...(sideTags.regions ?? [])]
+    : outers.map(() => undefined);
+  if (!holes?.length) {
+    return outers.map((o, i) => ({
+      outer: o,
+      holes: [],
+      ...(outerTagLists[i] ? { sideTags: { outer: outerTagLists[i]! } } : {}),
+    }));
+  }
+  if (outers.length === 1) {
+    return [{
+      outer,
+      holes,
+      ...(sideTags ? { sideTags: { outer: sideTags.outer, ...(sideTags.holes ? { holes: sideTags.holes } : {}) } } : {}),
+    }];
+  }
   const outerPolys = outers.map(o => loopToPolygon(buildProfileLoop(o, { maximumSegments: 1024 })));
   const buckets: (readonly ProfileSegmentInput[])[][] = outers.map(() => []);
-  for (const h of holes) {
+  const tagBuckets: (readonly string[])[][] = outers.map(() => []);
+  for (let hIdx = 0; hIdx < holes.length; hIdx++) {
+    const h = holes[hIdx];
     const hl = buildProfileLoop(h, { maximumSegments: 1024 });
     const testPt = hl.centroid;
     const ownerIdx = outerPolys.findIndex(poly => pointInPolygon2D(testPt, poly));
-    buckets[ownerIdx >= 0 ? ownerIdx : 0].push(h);
+    const idx = ownerIdx >= 0 ? ownerIdx : 0;
+    buckets[idx].push(h);
+    const ht = sideTags?.holes?.[hIdx];
+    if (ht) tagBuckets[idx].push(ht);
   }
-  return outers.map((o, i) => ({ outer: o, holes: buckets[i] }));
+  return outers.map((o, i) => ({
+    outer: o,
+    holes: buckets[i],
+    ...(outerTagLists[i]
+      ? { sideTags: { outer: outerTagLists[i]!, ...(tagBuckets[i].length === buckets[i].length && tagBuckets[i].length > 0 ? { holes: tagBuckets[i] } : {}) } }
+      : {}),
+  }));
 }
 
 function buildExtrudedRegionSolid(
@@ -764,6 +801,7 @@ function buildExtrudedRegionSolid(
   w1: number,
   draft: number,
   tag: string,
+  sideTags?: { readonly outer: readonly string[]; readonly holes?: readonly (readonly string[])[] },
 ): Solid {
   const from = Math.min(w0, w1);
   const height = Math.abs(w1 - w0);
@@ -771,6 +809,7 @@ function buildExtrudedRegionSolid(
     const prism = prismaticFromProfile({
       outer,
       ...(holes.length ? { holes } : {}),
+      ...(sideTags ? { sideTags } : {}),
       from,
       height,
       tag,
@@ -782,6 +821,7 @@ function buildExtrudedRegionSolid(
   const drafted = draftedExtrusion({
     profile: outer,
     ...(holes.length ? { holes } : {}),
+    ...(sideTags ? { sideTags: sideTags.outer, ...(sideTags.holes?.length ? { holeTags: sideTags.holes } : {}) } : {}),
     z0: 0,
     z1: height,
     draft,
@@ -807,10 +847,11 @@ function buildSafeDraftedRegion(
   desiredHeight: number,
   draft: number,
   tag: string,
+  sideTags?: { readonly outer: readonly string[]; readonly holes?: readonly (readonly string[])[] },
 ): { readonly solid: Solid; readonly actualHeight: number } {
   if (draft === 0) {
     return {
-      solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * desiredHeight, 0, tag),
+      solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * desiredHeight, 0, tag, sideTags),
       actualHeight: desiredHeight,
     };
   }
@@ -842,7 +883,7 @@ function buildSafeDraftedRegion(
   let lastErr: unknown;
   for (const h of candidates) {
     try {
-      const solid = buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * h, draft, tag);
+      const solid = buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * h, draft, tag, sideTags);
       if (reachesRequestedHeight(solid, h)) {
         return { solid, actualHeight: h };
       }
@@ -853,7 +894,7 @@ function buildSafeDraftedRegion(
   if (lastErr !== undefined) throw lastErr;
   const hFinal = Math.max(1e-3, minReqHeight + 0.05);
   return {
-    solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * hFinal, draft, tag),
+    solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * hFinal, draft, tag, sideTags),
     actualHeight: hFinal,
   };
 }
@@ -865,6 +906,7 @@ export interface SolveExtrudeWithTerminationInput {
   readonly outer: readonly ProfileSegmentInput[];
   readonly regions?: readonly (readonly ProfileSegmentInput[])[];
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
+  readonly sideTags?: ExtrudeSideTags;
   readonly frame?: Frame;
   readonly draft: number;
   readonly from: number;
@@ -966,11 +1008,11 @@ function validateBrepStrict(solid: Solid, ops: TerminationOps, id: string, label
 
 export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationInput): Part[] {
   const {
-    at, outer, regions, holes, frame, draft, from, height, direction,
+    at, outer, regions, holes, sideTags, frame, draft, from, height, direction,
     fromObject, to, op, targetParts, activeSolids, consumeActive, ops, fail,
   } = input;
 
-  const regionDefs = partitionRegionsWithHoles(outer, regions, holes);
+  const regionDefs = partitionRegionsWithHoles(outer, regions, holes, sideTags);
   const startEval = evalStartSpec(fromObject, from, frame, fail);
   const { z: sketchZ } = frameAxes(frame);
 
@@ -1092,7 +1134,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         if (startEval.flat && resolvedEndPlane.flat) {
           const w0 = startEval.evalW(0, 0);
           const w1 = resolvedEndPlane.evalW(0, 0);
-          solid = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, w0, w1, draft, rTag);
+          solid = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, w0, w1, draft, rTag, reg.sideTags);
         } else {
           const span = Math.max(10, Math.abs(eExt.maxW - sExt.minW), Math.abs(sExt.maxW - eExt.minW));
           const pad = Math.max(20, span * 0.5);
@@ -1131,6 +1173,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             endDirReach + fwdPad,
             draft,
             `${rTag}_raw`,
+            reg.sideTags,
           );
           solid = built.solid;
           const rawBrep = ops.brepOf({ solid }, `${rTag}_raw`);
@@ -1295,6 +1338,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
               startPad + maxExitT + exitPad,
               draft,
               `${rTag}_cut`,
+              reg.sideTags,
             );
             cutter = built.solid;
           } else {
@@ -1313,6 +1357,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
               minReq + (draft === 0 ? pad : 2.0),
               draft,
               `${rTag}_cut_raw`,
+              reg.sideTags,
             );
             cutter = built.solid;
             const rawBox = brepBounds(ops.brepOf({ solid: cutter }, `${rTag}_cut_raw`));
@@ -1333,7 +1378,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             ? startEval.evalW(0, 0)
             : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
           const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
-          let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`).solid;
+          let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`, reg.sideTags).solid;
           if (!startEval.flat) {
             const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
             const startKeepNormal = scale(startEval.worldNormal, dirSign);
@@ -1360,7 +1405,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           ? startEval.evalW(0, 0)
           : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
         const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
-        let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`).solid;
+        let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`, reg.sideTags).solid;
         if (!startEval.flat) {
           const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
           const startKeepNormal = scale(startEval.worldNormal, dirSign);
@@ -1430,6 +1475,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           Math.max(minReq, desiredFarDir - w0Dir),
           draft,
           `${rTag}_long`,
+          reg.sideTags,
         );
         pLong = built.solid;
         wFarDir = w0Dir + built.actualHeight;
@@ -1451,6 +1497,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           Math.max(minReq, desiredFarDir - wBackDir),
           draft,
           `${rTag}_long`,
+          reg.sideTags,
         );
         pLong = built.solid;
         wFarDir = wBackDir + built.actualHeight;

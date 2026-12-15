@@ -775,7 +775,59 @@ export interface SketchTextItem {
   construction?: true;
   id?: string;
 }
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+export type DerivedSketchLinkTransformMode = 'occurrence' | 'target-plane' | 'explicit';
+
+export type DerivedSketchLinkStatus =
+  | 'up-to-date'
+  | 'out-of-date'
+  | 'missing-source'
+  | 'broken-published'
+  | 'broken-target'
+  | 'cycle';
+
+/** Associative cross-component published-sketch link persisted on a derived `SketchNode` (#3894). */
+export interface DerivedSketchLinkMeta {
+  readonly version: 1;
+  /** Source component ID (assembly instance ID or external linked component ID). */
+  readonly sourceComponentId: string;
+  /** Stable published element ID (`PublishedElement.id`) inside the source component. */
+  readonly publishedId: string;
+  /** Last resolved sketch feature ID inside the source component. */
+  readonly sourceFeatureId?: string;
+  /** Deterministic fingerprint of the source sketch geometry, parameters, and transform at last sync. */
+  readonly sourceFingerprint: string;
+  /** Coordinate mapping mode used to project/align the source sketch into this component. */
+  readonly transformMode: DerivedSketchLinkTransformMode;
+  /** Live construction plane node index inside the target document when aligned to a local planeRef. */
+  readonly targetPlaneRef?: number;
+  /** Target alignment plane when `transformMode === 'target-plane'`. */
+  readonly targetPlane?: DocPlane;
+  /** Whether source 3D sketch geometry is orthogonally projected onto `targetPlane`. */
+  readonly projectOntoTargetPlane?: boolean;
+  /** Optional 2D translation offset `[du, dv]` (mm) on `targetPlane`. */
+  readonly planeOffset2D?: readonly [number, number];
+  /** Optional in-plane rotation (degrees) on `targetPlane`. */
+  readonly planeAngleDeg?: number;
+  /** Optional explicit affine transform when `transformMode === 'explicit'`. */
+  readonly transform?: {
+    readonly mirror?: 'xy' | 'xz' | 'yz';
+    readonly scale?: number;
+    readonly rotateDeg?: readonly [number, number, number];
+    readonly translate?: readonly [number, number, number];
+  };
+  /** Optional parameter overrides applied when evaluating the source component. */
+  readonly sourceParameterOverrides?: Readonly<Record<string, number>>;
+  /** Stable 1:1 mapping from source sketch entity IDs -> derived sketch entity/side tags. */
+  readonly entityIdMap: Readonly<Record<string, string>>;
+  /** Read-only reference geometry while linked; cleared by `breakDerivedSketchLink`. */
+  readonly readOnly: true;
+  /** Optional display label for the derived sketch feature. */
+  readonly label?: string;
+  /** Last-known link health status. */
+  readonly status?: DerivedSketchLinkStatus;
+}
+
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; derivedLink?: DerivedSketchLinkMeta; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];

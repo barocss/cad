@@ -92,6 +92,7 @@ function instanceDependsOnDirtyPart(
   inst: PartInstance,
   dirtyParts: ReadonlySet<string>,
   published: readonly PublishedElement[] | undefined,
+  allInstancesById?: ReadonlyMap<string, PartInstance>,
 ): boolean {
   const nodes = inst.doc.nodes ?? [];
   // Explicit published-element derived links propagate only when the published source part is dirty.
@@ -117,6 +118,29 @@ function instanceDependsOnDirtyPart(
     if (node.kind === 'frame' && node.follows && 'part' in node.follows && dirtyParts.has(node.follows.part)) {
       if (!isLocalOnlyPart(inst)) return true;
       if (publishedElementMatches(published, { sourcePart: node.follows.part, sourceRef: node.follows.sketch, kind: 'sketch' })) return true;
+    }
+    if (node.kind === 'sketch' && node.derivedLink && dirtyParts.has(node.derivedLink.sourceComponentId)) {
+      if (!isLocalOnlyPart(inst)) return true;
+      const srcPart = node.derivedLink.sourceComponentId;
+      const pubId = node.derivedLink.publishedId;
+      const srcRef = node.derivedLink.sourceFeatureId;
+      const matchedParent = published?.some(el =>
+        el.kind === 'sketch'
+        && el.sourcePart === srcPart
+        && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+      ) ?? false;
+      if (matchedParent) return true;
+      // Also check self-published elements on the dirty source component itself
+      const srcInst = allInstancesById?.get(srcPart);
+      if (
+        srcInst?.doc.publishedElements?.some(el =>
+          el.kind === 'sketch'
+          && (el.sourcePart === 'self' || el.sourcePart === srcPart)
+          && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+        )
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -154,12 +178,13 @@ export function computeAssemblyInvalidationRadius(
 
   // Propagate dirty B-Rep status only across explicit cross-part feature dependencies (blocked at local-only boundaries).
   const published = afterDoc.publishedElements;
+  const afterById = new Map<string, PartInstance>(afterInstances.map(i => [i.id, i]));
   let grew = true;
   while (grew) {
     grew = false;
     for (const inst of afterInstances) {
       if (dirty.has(inst.id)) continue;
-      if (instanceDependsOnDirtyPart(inst, dirty, published)) {
+      if (instanceDependsOnDirtyPart(inst, dirty, published, afterById)) {
         dirty.add(inst.id);
         grew = true;
       }
@@ -210,7 +235,6 @@ export function computeAssemblyInvalidationRadius(
 
   // Fixed non-dirty parts ('base' and unedited `grounded: true` chassis parts) have immutable geometry & pose,
   // so mate BFS includes mates touching them without propagating across them into unrelated sibling subtrees.
-  const afterById = new Map(afterInstances.map(inst => [inst.id, inst]));
   const isFixedNonDirty = (p: string): boolean =>
     p === 'base' || (!dirty.has(p) && afterById.get(p)?.grounded === true);
 

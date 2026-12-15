@@ -111,3 +111,22 @@ export * from './assembly/partMateConnectors';
 export * from './assembly/mechanismSolver';
 export * from './assembly/frameIsolation';
 export * from './assembly/physicalProperties';
+export {
+  publishComponentElement,
+  unpublishComponentElement,
+  listPublishedElements,
+  resolvePublishedElement,
+  deriveSketchInAssembly,
+  updateAssemblyDerivedSketches,
+  detectDerivedSketchCycles,
+  validateDerivedSketchGraph,
+  type PublishComponentElementInput,
+  type PublishedElementBrowserEntry,
+  type ResolvedPublishedTarget,
+  type ResolvePublishedElementResult,
+  type ComponentOccurrencePose,
+  type DeriveSketchInAssemblyOptions,
+  type DeriveSketchInAssemblyResult,
+  type DerivedSketchDiagnostic,
+  type DerivedSketchGraphValidationResult,
+} from './engine/derivedSketch';

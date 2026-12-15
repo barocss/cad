@@ -31,6 +31,7 @@ export const PUBLISHED_ELEMENT_KINDS: ReadonlySet<PublishedElementKind> = new Se
   'body',
   'axis',
   'point',
+  'parameter',
 ]);
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -289,7 +290,7 @@ export function validatePublishedElements(
       findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
     }
     if (typeof kind !== 'string' || !PUBLISHED_ELEMENT_KINDS.has(kind as PublishedElementKind)) {
-      const reason = `${prefix}publishedElements["${id}"].kind must be one of sketch, plane, datum, body, axis, point.`;
+      const reason = `${prefix}publishedElements["${id}"].kind must be one of sketch, plane, datum, body, axis, point, parameter.`;
       findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
     }
     if (!sourcePart || FORBIDDEN_KEYS.has(sourcePart)) {
@@ -299,6 +300,22 @@ export function validatePublishedElements(
     if (!sourceRef || FORBIDDEN_KEYS.has(sourceRef)) {
       const reason = `${prefix}publishedElements["${id}"].sourceRef must be a valid non-empty reference.`;
       findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
+    }
+    if (entry.targetRef !== undefined) {
+      const targetRef = typeof entry.targetRef === 'string' ? entry.targetRef.trim() : '';
+      if (!targetRef || FORBIDDEN_KEYS.has(targetRef)) {
+        const reason = `${prefix}publishedElements["${id}"].targetRef must be a valid non-empty reference.`;
+        findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
+      } else if (sourceRef && targetRef !== sourceRef) {
+        const reason = `${prefix}publishedElements["${id}"].targetRef ("${targetRef}") must match sourceRef ("${sourceRef}").`;
+        findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
+      }
+    }
+    if (entry.regionIds !== undefined) {
+      if (!Array.isArray(entry.regionIds) || entry.regionIds.some(r => typeof r !== 'string' || !r.trim())) {
+        const reason = `${prefix}publishedElements["${id}"].regionIds must be an array of non-empty strings.`;
+        findings.push({ code: 'VALUE', ...(partId ? { partId } : {}), reason, message: `[VALUE] ${reason}` });
+      }
     }
   }
   return findings;
@@ -691,7 +708,34 @@ export function validatePartFrameIsolation(
       }
     }
 
-    // 5c. Generic recursive scan across all node reference fields and plane frames
+    // 5c. Cross-component derived sketch link (`SketchNode.derivedLink`, #3894)
+    if (node.kind === 'sketch' && isRecord(node.derivedLink)) {
+      skipTopLevelKeys.add('derivedLink');
+      const dl = node.derivedLink as { sourceComponentId?: unknown; publishedId?: unknown; sourceFeatureId?: unknown };
+      const extPart = typeof dl.sourceComponentId === 'string' ? dl.sourceComponentId.trim() : '';
+      const pubId = typeof dl.publishedId === 'string' ? dl.publishedId.trim() : '';
+      const srcRef = typeof dl.sourceFeatureId === 'string' ? dl.sourceFeatureId.trim() : undefined;
+      if (extPart && (partId === undefined || extPart !== partId)) {
+        const allowed = published.some(el =>
+          el.kind === 'sketch'
+          && el.sourcePart === extPart
+          && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+        );
+        if (!allowed) {
+          findings.push(
+            makeIsolatedFinding(
+              partId,
+              i,
+              fid,
+              pubId ? `${extPart}/${pubId}` : extPart,
+              `derived sketch from external component "${extPart}" is not backed by publishedElements`,
+            ),
+          );
+        }
+      }
+    }
+
+    // 5d. Generic recursive scan across all node reference fields and plane frames
     scanValueForExternalRefs(node, undefined, 0, new WeakSet<object>(), {
       partId,
       featureIndex: i,
@@ -719,6 +763,38 @@ export function partInternalExternalDependencies(
 }
 
 /**
+ * Collects explicit `publishedElements` declared on `parentDoc` plus each child component's OWN
+ * self-published elements (`sourcePart === 'self' || sourcePart === inst.id`) normalized with
+ * `sourcePart: inst.id` (#3894). Child entries claiming another sibling's `sourcePart` are ignored.
+ */
+export function collectAssemblyPublishedElements(
+  parentDoc: StudioDoc | undefined,
+  inherited: readonly PublishedElement[] = [],
+): PublishedElement[] {
+  const out: PublishedElement[] = [...inherited];
+  if (!isRecord(parentDoc)) return out;
+  if (Array.isArray(parentDoc.publishedElements)) {
+    for (const el of parentDoc.publishedElements) {
+      if (isRecord(el)) out.push(el as unknown as PublishedElement);
+    }
+  }
+  const instances = Array.isArray(parentDoc.instances) ? parentDoc.instances : [];
+  for (const inst of instances) {
+    if (!isRecord(inst) || typeof inst.id !== 'string' || !isRecord(inst.doc)) continue;
+    const childPub = (inst.doc as StudioDoc).publishedElements;
+    if (!Array.isArray(childPub)) continue;
+    for (const el of childPub) {
+      if (!isRecord(el)) continue;
+      const sp = typeof el.sourcePart === 'string' ? el.sourcePart.trim() : '';
+      if (sp === 'self' || sp === inst.id) {
+        out.push({ ...(el as unknown as PublishedElement), sourcePart: inst.id });
+      }
+    }
+  }
+  return out;
+}
+
+/**
  * Validates frame isolation across an entire document tree (root doc, all assembly `instances[]`
  * recursively, and `pendingParts`).
  */
@@ -735,10 +811,7 @@ export function validateDocumentFrameIsolation(
 
   try {
     const findings: FrameIsolationFinding[] = [];
-    const docPublished: PublishedElement[] = [
-      ...inheritedPublished,
-      ...(Array.isArray(doc.publishedElements) ? doc.publishedElements.filter(isRecord) as unknown as PublishedElement[] : []),
-    ];
+    const assemblyPublished = collectAssemblyPublishedElements(doc, inheritedPublished);
 
     // Validate this document itself (including value checks + local-only checks when active)
     findings.push(
@@ -772,7 +845,7 @@ export function validateDocumentFrameIsolation(
           ...validateDocumentFrameIsolation(
             inst.doc as StudioDoc,
             seen,
-            docPublished,
+            assemblyPublished,
             siblingIds,
             inst.id,
             childIsolation,
@@ -804,7 +877,7 @@ export function validateDocumentFrameIsolation(
           ...validateDocumentFrameIsolation(
             entry.doc as StudioDoc,
             seen,
-            docPublished,
+            assemblyPublished,
             pendingSiblingIds,
             `pending:${pendingId}`,
             pendingIso,
