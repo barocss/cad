@@ -1,0 +1,415 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  EVIDENCE_CONTRACT_VERSION,
+  EVIDENCE_GAP_KINDS,
+  EVIDENCE_STATUS_SEMANTICS,
+  EVIDENCE_STATUSES,
+  assertNoStatusPromotion,
+  buildEvidenceReport,
+  buildOracleEvidenceReport,
+  classifyMcpEvidenceEnvelope,
+  createEvidenceCheck,
+  createFrozenB01B05B06B09Manifest,
+  isEvidenceError,
+  qualificationToEvidenceReport,
+  verifyEvidenceReportFreshness,
+  verifyMultiAgentWebMcpDelivery,
+} from '@barocss/cad';
+import { part } from '@barocss/cad-model/api';
+import { emptyDoc, type StudioDoc } from '@barocss/cad-model/doc';
+import { encodeStudioFile } from '@barocss/cad-model/engine/container';
+import {
+  checkDocument,
+  createMcpDispatcher,
+  runCli,
+} from '../src/index.ts';
+
+function validBoxDoc(): StudioDoc {
+  return part('box').box({ w: 40, d: 30, h: 10 }).doc;
+}
+
+function failingRequirementDoc(): StudioDoc {
+  return {
+    ...validBoxDoc(),
+    requirements: [
+      {
+        id: 'R1',
+        source: 'Part height >= 25 mm',
+        hard: true,
+        check: { op: '>=', query: { fn: 'bbox', axis: 'z' }, value: 25, unit: 'mm' },
+      },
+    ],
+  };
+}
+
+function unevaluableBrokenDoc(): StudioDoc {
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { kind: 'extrude', id: 'bad', sketch: 99, height: 10 },
+    ],
+  } as unknown as StudioDoc;
+}
+
+test('5-state evidence vocabulary forbids unobserved PASS and blocks promoting NOT_RUN/SKIP/ERROR/FAIL to PASS', () => {
+  assert.deepEqual([...EVIDENCE_STATUSES], ['PASS', 'FAIL', 'SKIP', 'ERROR', 'NOT_RUN']);
+  assert.deepEqual([...EVIDENCE_GAP_KINDS], ['cannot_measure', 'cannot_build', 'not_attempted', 'failed']);
+
+  // Semantics invariants
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.PASS.canPromoteToPass, true);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.PASS.isGeometricResult, true);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.FAIL.isGeometricResult, true);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.SKIP.canPromoteToPass, false);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.SKIP.isGeometricResult, false);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.ERROR.isGeometricResult, false);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.NOT_RUN.canPromoteToPass, false);
+  assert.equal(EVIDENCE_STATUS_SEMANTICS.NOT_RUN.gateBlocking, 'strict-only');
+
+  // Promotion guard: NOT_RUN, SKIP, ERROR, FAIL can NEVER promote to PASS
+  for (const status of ['NOT_RUN', 'SKIP', 'ERROR', 'FAIL'] as const) {
+    assert.throws(
+      () => assertNoStatusPromotion(status, 'PASS'),
+      (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_INVALID_PROMOTION',
+      `expected ${status} -> PASS promotion to be rejected`,
+    );
+  }
+  assert.doesNotThrow(() => assertNoStatusPromotion('PASS', 'PASS'));
+
+  // PASS without attached observation MUST fail closed
+  assert.throws(
+    () => createEvidenceCheck({ id: 'c1', name: 'Unobserved Check', status: 'PASS' }),
+    (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_UNOBSERVED_PASS',
+  );
+  assert.throws(
+    () => createEvidenceCheck({
+      id: 'c2',
+      name: 'NaN Observation',
+      status: 'PASS',
+      observation: { metric: 'volume', observed: Number.NaN },
+    }),
+    (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_UNOBSERVED_PASS',
+  );
+
+  // PASS with valid observation succeeds
+  const passEntry = createEvidenceCheck({
+    id: 'c3',
+    name: 'Volume Check',
+    status: 'PASS',
+    observation: { metric: 'volume_mm3', observed: 12000, expected: 12000, unit: 'mm^3', tolerance: 1e-3 },
+  });
+  assert.equal(passEntry.status, 'PASS');
+  assert.equal(passEntry.observation?.observed, 12000);
+});
+
+test('Gate and Coverage are strictly separated, gap taxonomy is classified, and strict mode rejects NOT_RUN', () => {
+  const checks = [
+    {
+      id: 'brep',
+      name: 'Strict B-rep',
+      status: 'PASS' as const,
+      observation: { metric: 'valid', observed: true },
+    },
+    {
+      id: 'drawing',
+      name: 'Drawing',
+      status: 'SKIP' as const,
+      reason: 'No drawing present.',
+    },
+    {
+      id: 'fea',
+      name: 'FEA Solver',
+      status: 'NOT_RUN' as const,
+      gap: 'cannot_measure' as const,
+      reason: 'Solver binary unavailable.',
+    },
+  ];
+
+  // Non-strict mode: Gate passes (0 FAIL, 0 ERROR), but Coverage & Gaps explicitly report SKIP and NOT_RUN
+  const nonStrict = buildEvidenceReport({
+    checkerVersion: 'checker-1.0.0',
+    surface: 'validator',
+    strict: false,
+    inputs: { docRevision: 'rev-1' },
+    checks,
+  });
+  assert.equal(nonStrict.contract, EVIDENCE_CONTRACT_VERSION);
+  assert.equal(nonStrict.gate.passed, true);
+  assert.equal(nonStrict.gate.exitCode, 0);
+  assert.equal(nonStrict.coverage.total, 3);
+  assert.equal(nonStrict.coverage.attempted, 1);
+  assert.equal(nonStrict.coverage.measured, 1);
+  assert.equal(nonStrict.coverage.passed, 1);
+  assert.equal(nonStrict.coverage.skipped, 1);
+  assert.equal(nonStrict.coverage.notRun, 1);
+  assert.equal(nonStrict.coverage.measuredRate, Math.round((1 / 3) * 1e6) / 1e6);
+  assert.equal(nonStrict.gaps.totalGaps, 1);
+  assert.equal(nonStrict.gaps.byKind.cannot_measure, 1);
+
+  // Strict mode: NOT_RUN MUST fail the gate (exitCode 1)
+  const strict = buildEvidenceReport({
+    checkerVersion: 'checker-1.0.0',
+    surface: 'validator',
+    strict: true,
+    inputs: { docRevision: 'rev-1' },
+    checks,
+  });
+  assert.equal(strict.gate.passed, false);
+  assert.equal(strict.gate.exitCode, 1);
+  assert.deepEqual([...strict.gate.blockingChecks], ['fea']);
+
+  // Empty check suite in strict mode also fails closed
+  const emptyStrict = buildEvidenceReport({
+    checkerVersion: 'checker-1.0.0',
+    surface: 'validator',
+    strict: true,
+    inputs: { docRevision: 'rev-1' },
+    checks: [],
+  });
+  assert.equal(emptyStrict.gate.passed, false);
+  assert.equal(emptyStrict.gate.exitCode, 1);
+});
+
+test('hash-bound reports invalidate stale PASS when doc, spec, artifact, or checkerVersion changes by 1 byte', () => {
+  const artifactA = new Uint8Array([1, 2, 3, 4, 5]);
+  const artifactB = new Uint8Array([1, 2, 3, 4, 6]); // 1-byte mutation
+
+  const report = buildEvidenceReport({
+    checkerVersion: 'kernel-checker@0.5.25',
+    surface: 'oracle',
+    strict: true,
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":10}]}',
+      specCanonical: '{"minHeight":10}',
+      artifactBytes: artifactA,
+    },
+    checks: [
+      {
+        id: 'geom',
+        name: 'Geometry Oracle',
+        status: 'PASS',
+        observation: { metric: 'volume', observed: 1000, expected: 1000 },
+      },
+    ],
+  });
+  assert.equal(report.gate.passed, true);
+  assert.match(report.inputHashes.docHash ?? '', /^[a-f0-9]{64}$/);
+  assert.match(report.inputHashes.specHash ?? '', /^[a-f0-9]{64}$/);
+  assert.match(report.inputHashes.artifactHash ?? '', /^[a-f0-9]{64}$/);
+  assert.match(report.inputHashes.combinedHash, /^[a-f0-9]{64}$/);
+
+  // Exact match -> fresh and effectiveGatePassed === true
+  const fresh = verifyEvidenceReportFreshness(report, {
+    checkerVersion: 'kernel-checker@0.5.25',
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":10}]}',
+      specCanonical: '{"minHeight":10}',
+      artifactBytes: artifactA,
+    },
+  });
+  assert.equal(fresh.fresh, true);
+  assert.equal(fresh.effectiveGatePassed, true);
+  assert.equal(fresh.staleReasons.length, 0);
+
+  // 1-byte doc mutation -> stale, effectiveGatePassed === false
+  const staleDoc = verifyEvidenceReportFreshness(report, {
+    checkerVersion: 'kernel-checker@0.5.25',
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":11}]}',
+      specCanonical: '{"minHeight":10}',
+      artifactBytes: artifactA,
+    },
+  });
+  assert.equal(staleDoc.fresh, false);
+  assert.equal(staleDoc.effectiveGatePassed, false);
+  assert.ok(staleDoc.mismatchedFields.includes('docHash'));
+
+  // 1-byte spec mutation -> stale
+  const staleSpec = verifyEvidenceReportFreshness(report, {
+    checkerVersion: 'kernel-checker@0.5.25',
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":10}]}',
+      specCanonical: '{"minHeight":11}',
+      artifactBytes: artifactA,
+    },
+  });
+  assert.equal(staleSpec.fresh, false);
+  assert.equal(staleSpec.effectiveGatePassed, false);
+  assert.ok(staleSpec.mismatchedFields.includes('specHash'));
+
+  // 1-byte artifact mutation -> stale
+  const staleArtifact = verifyEvidenceReportFreshness(report, {
+    checkerVersion: 'kernel-checker@0.5.25',
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":10}]}',
+      specCanonical: '{"minHeight":10}',
+      artifactBytes: artifactB,
+    },
+  });
+  assert.equal(staleArtifact.fresh, false);
+  assert.equal(staleArtifact.effectiveGatePassed, false);
+  assert.ok(staleArtifact.mismatchedFields.includes('artifactHash'));
+
+  // Checker version upgrade -> stale
+  const staleChecker = verifyEvidenceReportFreshness(report, {
+    checkerVersion: 'kernel-checker@0.5.26',
+    inputs: {
+      docCanonical: '{"nodes":[{"kind":"box","w":10}]}',
+      specCanonical: '{"minHeight":10}',
+      artifactBytes: artifactA,
+    },
+  });
+  assert.equal(staleChecker.fresh, false);
+  assert.equal(staleChecker.effectiveGatePassed, false);
+  assert.ok(staleChecker.mismatchedFields.includes('checkerVersion'));
+});
+
+test('oracle and qualification suites emit canonical 5-state reports with Gate/Coverage and gap taxonomy', () => {
+  const oracleReport = buildOracleEvidenceReport({
+    checkerVersion: 'rb-oracle@0.5.25',
+    strict: true,
+    inputs: { docRevision: 'corpus-sha-abc' },
+    rows: [
+      { id: 'case-1', rawStatus: 'OK', observation: { metric: 'volume_err', observed: 0 } },
+      { id: 'case-2', rawStatus: 'MISMATCH', detail: 'Volume delta 12 mm^3' },
+      { id: 'case-3', rawStatus: 'CRASH', detail: 'Worker terminated' },
+      { id: 'case-4', rawStatus: 'KNOWN', detail: 'Known deferred' },
+      { id: 'case-5', rawStatus: 'NOT_RUN', detail: 'Skipped in smoke slice' },
+    ],
+  });
+  assert.equal(oracleReport.surface, 'oracle');
+  assert.equal(oracleReport.gate.passed, false);
+  assert.deepEqual(oracleReport.gate.counts, { PASS: 1, FAIL: 1, SKIP: 1, ERROR: 1, NOT_RUN: 1 });
+  assert.equal(oracleReport.coverage.total, 5);
+  assert.equal(oracleReport.coverage.attempted, 3);
+  assert.equal(oracleReport.coverage.measured, 2);
+  assert.equal(oracleReport.gaps.byKind.failed, 1);
+  assert.equal(oracleReport.gaps.byKind.cannot_build, 1);
+  assert.equal(oracleReport.gaps.byKind.not_attempted, 1);
+
+  // Qualification suite bridge
+  const manifest = createFrozenB01B05B06B09Manifest('rev-42');
+  const qual = verifyMultiAgentWebMcpDelivery(
+    [
+      { scenarioId: 'B01', scope: 'part', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B05', scope: 'assembly', revision: 'rev-42', webMcpL2Parity: true, passed: false },
+      { scenarioId: 'B06', scope: 'drawing', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      // B09 intentionally missing -> NOT_RUN
+    ],
+    manifest,
+  );
+  const qualReport = qualificationToEvidenceReport(qual, {
+    checkerVersion: 'qual@0.5.25',
+    inputs: { docRevision: 'rev-42' },
+    strict: true,
+  });
+  assert.equal(qualReport.gate.passed, false);
+  assert.deepEqual(qualReport.gate.counts, { PASS: 2, FAIL: 1, SKIP: 0, ERROR: 0, NOT_RUN: 1 });
+  assert.equal(qualReport.coverage.measured, 3);
+  assert.equal(qualReport.coverage.notRun, 1);
+});
+
+test('CLI check --strict and MCP check distinguish measured FAIL (isError: false) from tool ERROR (isError: true)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-evidence-cli-'));
+  try {
+    // 1. Valid box document -> PASS + SKIP (drawing/assembly/requirements), fresh report
+    const box = validBoxDoc();
+    const validCheck = await checkDocument(box, undefined, { strict: true });
+    assert.equal(validCheck.ok, true);
+    assert.equal(validCheck.exitCode, 0);
+    assert.equal(validCheck.evidence.gate.passed, true);
+    assert.equal(validCheck.evidence.gate.counts.PASS, 2); // evaluation + brep
+    assert.equal(validCheck.evidence.gate.counts.SKIP, 3); // drawing + assembly + requirements
+    assert.equal(validCheck.evidence.gate.counts.NOT_RUN, 0);
+    assert.equal(classifyMcpEvidenceEnvelope(validCheck.evidence).isError, false);
+    assert.equal(classifyMcpEvidenceEnvelope(validCheck.evidence).outcome, 'pass');
+
+    // 2. Empty document has brep: NOT_RUN -> non-strict passes, --strict fails non-zero (exitCode 1)
+    const emptyPath = join(dir, 'empty.bcad');
+    writeFileSync(emptyPath, encodeStudioFile(emptyDoc()));
+    const nonStrictEmpty = await checkDocument(emptyDoc(), emptyPath, { strict: false });
+    assert.equal(nonStrictEmpty.ok, true);
+    assert.equal(nonStrictEmpty.evidence.gate.counts.NOT_RUN, 1);
+
+    const strictEmpty = await checkDocument(emptyDoc(), emptyPath, { strict: true });
+    assert.equal(strictEmpty.ok, false);
+    assert.equal(strictEmpty.exitCode, 1);
+    assert.equal(strictEmpty.evidence.gate.passed, false);
+
+    // Verify CLI `barocss-cad check <file> --strict` exits 1 while non-strict exits 0
+    const origWrite = process.stdout.write.bind(process.stdout);
+    const chunks: string[] = [];
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    let cliNonStrictCode = -1;
+    let cliStrictCode = -1;
+    try {
+      cliNonStrictCode = await runCli(['check', emptyPath]);
+      chunks.length = 0;
+      cliStrictCode = await runCli(['check', emptyPath, '--strict']);
+    } finally {
+      process.stdout.write = origWrite;
+    }
+    assert.equal(cliNonStrictCode, 0);
+    assert.equal(cliStrictCode, 1);
+    const cliStrictJson = JSON.parse(chunks.join(''));
+    assert.equal(cliStrictJson.evidence.strict, true);
+    assert.equal(cliStrictJson.evidence.gate.passed, false);
+
+    // 3. MCP check: measured requirement FAIL -> completed call (`isError: false`, `outcome: 'measured_fail'`)
+    const failPath = join(dir, 'req-fail.bcad');
+    writeFileSync(failPath, encodeStudioFile(failingRequirementDoc()));
+    const dispatcher = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full' });
+    const failRes = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'check', arguments: { path: failPath } },
+    });
+    const failResult = failRes?.result as {
+      isError: boolean;
+      structuredContent: {
+        ok: boolean;
+        exitCode: number;
+        evidence: { gate: { passed: boolean; counts: Record<string, number> } };
+        mcpEnvelope: { isError: boolean; outcome: string };
+      };
+    };
+    assert.equal(failResult.isError, false, 'measured geometric/spec FAIL must NOT set MCP isError: true');
+    assert.equal(failResult.structuredContent.ok, false);
+    assert.equal(failResult.structuredContent.exitCode, 3);
+    assert.equal(failResult.structuredContent.evidence.gate.passed, false);
+    assert.equal(failResult.structuredContent.evidence.gate.counts.FAIL, 1);
+    assert.equal(failResult.structuredContent.mcpEnvelope.outcome, 'measured_fail');
+
+    // 4. MCP check: tool/evaluation ERROR -> `isError: true`, `outcome: 'tool_error'`, gap 'cannot_build'
+    const brokenPath = join(dir, 'broken.bcad');
+    writeFileSync(brokenPath, encodeStudioFile(unevaluableBrokenDoc()));
+    const errRes = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'check', arguments: { path: brokenPath } },
+    });
+    const errResult = errRes?.result as {
+      isError: boolean;
+      structuredContent: {
+        ok: boolean;
+        evidence: { gate: { counts: Record<string, number> }; gaps: { byKind: Record<string, number> } };
+        mcpEnvelope: { isError: boolean; outcome: string };
+      };
+    };
+    assert.equal(errResult.isError, true, 'tool/evaluation ERROR must set MCP isError: true');
+    assert.equal(errResult.structuredContent.ok, false);
+    assert.equal(errResult.structuredContent.evidence.gate.counts.ERROR, 1);
+    assert.equal(errResult.structuredContent.evidence.gaps.byKind.cannot_build >= 1, true);
+    assert.equal(errResult.structuredContent.mcpEnvelope.outcome, 'tool_error');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

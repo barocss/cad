@@ -15,7 +15,7 @@ export {
   type AnalyzeToleranceInput,
   type AnalyzeToleranceReport,
 } from './cae.ts';
-export { checkDocument, type BrepOutputCheck, type CheckReport } from './check.ts';
+export { checkDocument, type BrepOutputCheck, type CheckDocumentOptions, type CheckReport } from './check.ts';
 export {
   CODECAD_FILE_EXTENSION,
   CODECAD_FORMAT_SPEC,
