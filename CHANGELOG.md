@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.30] - 2026-12-16
+
+### Fixed
+- **Shell (`@barocss/cad`, #4189)**: Refuse revolved, partial-revolved, prismatic open-side, and general B-Rep shells when wall thickness leaves no interior hollow (`PARAMETER` / `SHELL_NO_HOLLOW`) instead of silently returning the unchanged solid.
+- **Hole (`@barocss/cad-model`, #4190)**: Refuse oversized holes in `commands.ts` and `commandRegistry.ts` when they remove the entire solid or split a connected solid into disconnected pieces (`HOLE_SIZE`).
+- **2D Drawing (`@barocss/cad-model`, #4192)**: Keep Section A-A cutting-plane arrows and labels clear of placed view dimensions.
+- **Boolean Subtract (`@barocss/cad-model`, barocss/cad-studio#531)**: Refuse disjoint Subtract (`difference`) operations that cut zero volume instead of silently removing the tool body.
+
 ## [0.5.29] - 2026-12-15
 
 ### Fixed
