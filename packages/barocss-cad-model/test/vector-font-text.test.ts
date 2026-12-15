@@ -321,3 +321,70 @@ test('explodeTextNodeInDoc on closed single-line/skeleton strokes (O, 08, Ø) em
     assert.ok(eval08.ok, eval08.ok ? '' : eval08.error.detail);
   }
 });
+
+test('extractTextEngravingPaths resolves live target face height for single-line/skeleton text-relief and skips unresolvable faces', () => {
+  for (const style of ['single-line', 'skeleton'] as const) {
+    const plate = part(`relief-engrave-${style}`)
+      .parameter('PlateH', 10)
+      .box({ w: 50, d: 30, h: param('PlateH') })
+      .textRelief(topFace, 'OK', {
+        size: 10,
+        depth: 0.4,
+        at: [8, 10],
+        mode: 'engrave',
+        style,
+      });
+
+    // At PlateH = 10 mm, extracted strokes lie on z = 10 and follow-line feeds cut at z = 9.6
+    const paths10 = extractTextEngravingPaths(plate.doc);
+    assert.equal(paths10.length, 1);
+    assert.ok(paths10[0].strokes.length >= 2);
+    assert.ok(Math.abs(paths10[0].plane.origin[2] - 10) < 1e-6);
+    for (const stroke of paths10[0].strokes) {
+      for (const pt of stroke.points) {
+        assert.ok(Math.abs(pt[2] - 10) < 1e-6, `expected text-relief stroke on z=10, got ${pt[2]}`);
+      }
+    }
+    const plan10 = planFollowLineEngraving(paths10, { stepdown: 0.4 });
+    const feeds10 = plan10.moves.filter(m => m.kind === 'feed');
+    assert.ok(feeds10.length > 0);
+    for (const m of feeds10) {
+      assert.ok(Math.abs(m.a[2] - 9.6) < 1e-6 && Math.abs(m.b[2] - 9.6) < 1e-6, `expected cut at z=9.6, got ${m.a[2]}..${m.b[2]}`);
+    }
+
+    // CAM package integration cuts at z = 9.6 (not z = -0.4 under the stock!)
+    const eval10 = evaluateDoc(plate.doc, 1);
+    assert.ok(eval10.ok, eval10.ok ? '' : eval10.error.detail);
+    const pkg = camPackage(plate.doc, eval10.bodies, { toolDiameter: 1 });
+    const zSetup = pkg.setups.find(s => s.setup === '+Z');
+    assert.ok(zSetup);
+    const engravePass = zSetup.passes.find(p => p.kind === 'engrave');
+    assert.ok(engravePass);
+    const camFeeds = zSetup.moves.slice(engravePass.from, engravePass.to).filter(m => m.kind === 'feed');
+    assert.ok(camFeeds.length > 0);
+    for (const m of camFeeds) {
+      assert.ok(Math.abs(m.a[2] - 9.6) < 1e-6 && Math.abs(m.b[2] - 9.6) < 1e-6, `expected CAM feed at z=9.6, got ${m.a[2]}`);
+    }
+
+    // Parametric height change (PlateH: 10 -> 15 mm) updates live engraving plane to z = 15 (cut at z = 14.6)
+    const taller = plate.withParameters({ PlateH: 15 });
+    const paths15 = extractTextEngravingPaths(taller.doc);
+    assert.equal(paths15.length, 1);
+    for (const stroke of paths15[0].strokes) {
+      for (const pt of stroke.points) {
+        assert.ok(Math.abs(pt[2] - 15) < 1e-6, `expected updated text-relief stroke on z=15, got ${pt[2]}`);
+      }
+    }
+    const plan15 = planFollowLineEngraving(paths15, { stepdown: 0.4 });
+    for (const m of plan15.moves.filter(mv => mv.kind === 'feed')) {
+      assert.ok(Math.abs(m.a[2] - 14.6) < 1e-6 && Math.abs(m.b[2] - 14.6) < 1e-6);
+    }
+
+    // Unresolvable face name MUST NOT silently fall back to z = 0
+    const brokenReliefDoc: StudioDoc = structuredClone(plate.doc);
+    const reliefNode = brokenReliefDoc.nodes[brokenReliefDoc.nodes.length - 1];
+    assert.equal(reliefNode.kind, 'text-relief');
+    reliefNode.faces = ['n1.nonexistent_face'];
+    assert.deepEqual(extractTextEngravingPaths(brokenReliefDoc), []);
+  }
+});
