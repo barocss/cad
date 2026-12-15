@@ -17,6 +17,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
 import { add } from '../core/vec3.js';
+import { isRecord } from './part-runtime.js';
 import type { SheetReport } from './part-sheet-types.js';
 import type { Point } from '../types.js';
 import type { CadPartAxis, CadPartDim, CadPartFeature, CadPartPoint3, Part, PatternStep, Result, Solid } from './part-types.js';
@@ -235,7 +236,9 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => carryRigidSheet(moveAll(target, identity, o, true), brepOf, at);
     }
     case 'rotate': {
-      const target = solids(f.target, 'target'), axis = axisOf(f.axis), deg = f.angle as number, pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
+      const target = solids(f.target, 'target'), axis = axisOf(f.axis);
+      const deg = isRecord(f.angle) ? dim(f.angle as CadPartDim, 'angle') : f.angle as number;
+      const pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
       if (typeof deg !== 'number' || !Number.isFinite(deg) || Math.abs(deg) > 3600) fail('INPUT', 'angle must be a finite number of degrees');
       return () => {
         const { m, o } = rotation(axis, deg, pivot);
@@ -244,26 +247,46 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
     }
     case 'mirror': {
       const target = solids(f.target, 'target'), plane = f.plane;
-      if (plane !== 'xy' && plane !== 'xz' && plane !== 'yz') fail('INPUT', 'plane must be xy, xz or yz');
-      const m: BrepAffine['matrix'] = plane === 'xy' ? [1, 0, 0, 0, 1, 0, 0, 0, -1] : plane === 'xz' ? [1, 0, 0, 0, -1, 0, 0, 0, 1] : [-1, 0, 0, 0, 1, 0, 0, 0, 1];
-      if (f.keep === false) return () => carryRigidSheet(moveAll(target, m, [0, 0, 0]), brepOf, at);
-      if (!f.keep) return () => moveAll(target, m, [0, 0, 0]);
+      let p0: Point = [0, 0, 0], nRaw: Point;
+      if (plane === 'xy' || plane === 'xz' || plane === 'yz') {
+        nRaw = plane === 'xy' ? [0, 0, 1] : plane === 'xz' ? [0, 1, 0] : [1, 0, 0];
+      } else if (isRecord(plane) && Array.isArray(plane.origin) && Array.isArray(plane.normal)) {
+        p0 = xyz(plane.origin as CadPartPoint3, 'plane.origin');
+        nRaw = xyz(plane.normal as CadPartPoint3, 'plane.normal');
+      } else {
+        return fail('INPUT', 'plane must be xy, xz or yz');
+      }
+      const nLen = Math.hypot(nRaw[0], nRaw[1], nRaw[2]);
+      if (!(nLen > 1e-12)) fail('INPUT', 'mirror plane normal must be non-zero');
+      const [nx, ny, nz] = [nRaw[0] / nLen, nRaw[1] / nLen, nRaw[2] / nLen];
+      const d2 = 2 * (p0[0] * nx + p0[1] * ny + p0[2] * nz);
+      const m: BrepAffine['matrix'] = [
+        1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz,
+        -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz,
+        -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz,
+      ];
+      const o: Point = [d2 * nx, d2 * ny, d2 * nz];
+      if (f.keep === false) return () => carryRigidSheet(moveAll(target, m, o), brepOf, at);
+      if (!f.keep) return () => moveAll(target, m, o);
       return () => many(target.map(p => {
         const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
-        return boolean(p.solid, affine(p.solid, m, [0, 0, 0], n => n + suffix), 'union', at);
+        return boolean(p.solid, affine(p.solid, m, o, n => n + suffix), 'union', at);
       }));
     }
     case 'scale': {
-      const target = solids(f.target, 'target'), k = f.factor as number, pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
-      if (typeof k !== 'number' || !(k > 0 && k <= 1000 && Number.isFinite(k))) fail('INPUT', 'factor must be a positive number at most 1000');
-      const kx = f.scaleX === undefined ? k : f.scaleX as number;
-      const ky = f.scaleY === undefined ? k : f.scaleY as number;
-      const kz = f.scaleZ === undefined ? k : f.scaleZ as number;
-      for (const [axisName, factorVal] of [['scaleX', kx], ['scaleY', ky], ['scaleZ', kz]] as const) {
-        if (typeof factorVal !== 'number' || !(factorVal > 0 && factorVal <= 1000 && Number.isFinite(factorVal))) {
-          fail('INPUT', `${axisName} must be a positive number at most 1000`);
+      const target = solids(f.target, 'target');
+      const resolveFactor = (val: unknown, label: string): number => {
+        const resolved = isRecord(val) ? dim(val as CadPartDim, label, true) : val as number;
+        if (typeof resolved !== 'number' || !(resolved > 0 && resolved <= 1000 && Number.isFinite(resolved))) {
+          fail('INPUT', `${label} must be a positive number at most 1000`);
         }
-      }
+        return resolved;
+      };
+      const k = resolveFactor(f.factor, 'factor');
+      const pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
+      const kx = f.scaleX === undefined ? k : resolveFactor(f.scaleX, 'scaleX');
+      const ky = f.scaleY === undefined ? k : resolveFactor(f.scaleY, 'scaleY');
+      const kz = f.scaleZ === undefined ? k : resolveFactor(f.scaleZ, 'scaleZ');
       return () => {
         const result = moveAll(target, [kx, 0, 0, 0, ky, 0, 0, 0, kz], [pivot[0] * (1 - kx), pivot[1] * (1 - ky), pivot[2] * (1 - kz)]);
         const reject = (why: string): never => fail('GEOMETRY', `Scale cannot preserve valid geometry for this body. Increase Factor and try again; the usable factor depends on the body and pivot. ${why}`);

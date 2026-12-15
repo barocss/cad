@@ -406,3 +406,78 @@ test('#4008 [7]: Downstream translate/rotate/scale re-derives cosmetic thread ge
   assert.equal(shrunkOut.cosmeticThreads?.length ?? 0, 0, 'downstream scale shrinking span < pitch must prune cosmetic thread');
   assert.equal(inspectStepSemanticPmi(exportStep(shrunkOut, { timestamp: '2026-12-15T00:00:00' })).threads.length, 0);
 });
+
+test('#4077 [8]: Parameterized rotate/scale, arbitrary-plane mirror reflection + hand flip, and post-scale diameter mismatch warning', () => {
+  // 1. Parameterized rotate (angle: { parameter: 'rotDeg' }, rotDeg: 180) keeps physical + end at z in [-14, -9]
+  const rotSnap = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [20, 20], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 5, end: '+' },
+    { id: 'rot', kind: 'rotate', target: 't1', axis: 'x', angle: { parameter: 'rotDeg' } },
+  ], { rotDeg: 180 }));
+  const rotOut = outputOf(rotSnap, 'rot');
+  assert.equal(checkBrep(rotOut.brep, { strict: true }).valid, true);
+  assert.equal(rotOut.cosmeticThreads?.length, 1);
+  const rotCt = rotOut.cosmeticThreads[0];
+  assert.ok(rotCt.axisDirection[2] < -0.999, `parameterized 180° X rotation must flip axisDirection to [0,0,-1], got ${rotCt.axisDirection}`);
+  const rotEndZ = rotCt.axisOrigin[2] + rotCt.tEnd * rotCt.axisDirection[2];
+  const rotStartZ = rotCt.axisOrigin[2] + rotCt.tStart * rotCt.axisDirection[2];
+  assert.ok(Math.abs(rotEndZ - (-14)) < 1e-6, `rotated + end must stay at physical top z=-14, got ${rotEndZ}`);
+  assert.ok(Math.abs(rotStartZ - (-9)) < 1e-6, `rotated thread start must be at z=-9, got ${rotStartZ}`);
+
+  // 2. Parameterized scale (factor: { parameter: 'k' }) with k = 2 (2x depth + diameter mismatch warning) & k = 0.2 (sub-pitch pruning)
+  const scaleFeats = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [20, 20], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 6, end: '+' },
+    { id: 'sc', kind: 'scale', target: 't1', factor: { parameter: 'k' } },
+  ];
+  const sc2Out = outputOf(evaluateCadPart(docOf(scaleFeats, { k: 2 })), 'sc');
+  assert.equal(checkBrep(sc2Out.brep, { strict: true }).valid, true);
+  assert.equal(sc2Out.cosmeticThreads?.length, 1);
+  const sc2Ct = sc2Out.cosmeticThreads[0];
+  assert.ok(Math.abs(sc2Ct.measuredDiameterMM - 13.6) < 1e-4, `k=2 must double measuredDiameterMM to 13.6, got ${sc2Ct.measuredDiameterMM}`);
+  assert.ok(Math.abs(sc2Ct.effectiveDepthMM - 12) < 1e-4, `k=2 must double effectiveDepthMM to 12, got ${sc2Ct.effectiveDepthMM}`);
+  assert.ok(
+    sc2Ct.warnings.some(w => w.code === 'COSMETIC_THREAD_DIAMETER_MISMATCH'),
+    `k=2 scale to Ø13.6 mm must emit COSMETIC_THREAD_DIAMETER_MISMATCH warning, got ${JSON.stringify(sc2Ct.warnings)}`,
+  );
+  assert.ok(
+    sc2Out.diagnostics?.some(d => d.code === 'COSMETIC_THREAD_DIAMETER_MISMATCH' && d.warning === true),
+    'k=2 scale mismatch warning must propagate to output.diagnostics',
+  );
+
+  const scSmallOut = outputOf(evaluateCadPart(docOf(scaleFeats, { k: 0.2 })), 'sc');
+  assert.equal(scSmallOut.cosmeticThreads?.length ?? 0, 0, 'k=0.2 (6 * 0.2 = 1.2 < 1.25 pitch) must prune cosmetic thread');
+
+  // 3. Arbitrary-plane mirror (plane: { origin: [0, 0, 0], normal: [0, 0, 1] } & oblique normal: [1, 0, 1]) reflects axisDirection and flips hand right -> left
+  const mirZOut = outputOf(evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [20, 20], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 5, end: '+' },
+    { id: 'mir', kind: 'mirror', target: 't1', plane: { origin: [0, 0, 0], normal: [0, 0, 1] } },
+  ])), 'mir');
+  assert.equal(checkBrep(mirZOut.brep, { strict: true }).valid, true);
+  assert.equal(mirZOut.cosmeticThreads?.length, 1);
+  const mirZCt = mirZOut.cosmeticThreads[0];
+  assert.ok(mirZCt.axisDirection[2] < -0.999, `mirror across normal [0,0,1] must reflect axisDirection to [0,0,-1], got ${mirZCt.axisDirection}`);
+  assert.equal(mirZCt.hand, 'left', 'mirror (det=-1) must flip right-hand thread to left-hand');
+  const mirZEnd = mirZCt.axisOrigin[2] + mirZCt.tEnd * mirZCt.axisDirection[2];
+  assert.ok(Math.abs(mirZEnd - (-14)) < 1e-6, `mirrored + end must move to z=-14, got ${mirZEnd}`);
+
+  const mirObliqueOut = outputOf(evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 14 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [20, 20], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 5, end: '+' },
+    { id: 'mir', kind: 'mirror', target: 't1', plane: { origin: [0, 0, 0], normal: [1, 0, 1] } },
+  ])), 'mir');
+  assert.equal(checkBrep(mirObliqueOut.brep, { strict: true }).valid, true);
+  assert.equal(mirObliqueOut.cosmeticThreads?.length, 1);
+  const mirObliqueCt = mirObliqueOut.cosmeticThreads[0];
+  assert.ok(mirObliqueCt.axisDirection[0] < -0.999 && Math.abs(mirObliqueCt.axisDirection[2]) < 1e-6, `mirror across x+z=0 must reflect +Z to -X, got ${mirObliqueCt.axisDirection}`);
+  assert.equal(mirObliqueCt.hand, 'left', 'oblique mirror must flip right-hand thread to left-hand');
+});
