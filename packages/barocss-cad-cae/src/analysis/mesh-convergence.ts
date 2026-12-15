@@ -165,10 +165,11 @@ const HEX8_LOCAL_FACES: readonly (readonly [number, number, number, number])[] =
 ]);
 
 /**
- * Distributes a total surface force vector consistently across selected Hex8/Tet4 surface nodes
- * using exact tributary face-area weighting (`∫ N_i t dΓ`: interior=4, edge=2, corner=1 on uniform
+ * Distributes a total surface force vector consistently across selected surface nodes using
+ * exact Hex8 tributary face-area weighting (`∫ N_i t dΓ`: interior=4, edge=2, corner=1 on uniform
  * Hex8 faces), eliminating artificial corner-node traction singularities during mesh refinement.
- * Falls back to uniform nodal distribution if no complete element face lies within `surfaceNodes`.
+ * Falls back to uniform nodal distribution for non-Hex8 elements or if no complete Hex8 face lies
+ * within `surfaceNodes`.
  */
 export function distributeConsistentSurfaceLoad(
   mesh: FeaMesh3D,
@@ -381,7 +382,7 @@ export function buildFeaMeshConvergenceReport(
     ? null
     : baselineDriftedOnly
       ? roundTo(fine.voxelSizeMM, 3)
-      : roundTo(Math.max(0.25, fine.voxelSizeMM * refinementFactor), 3);
+      : roundTo(Math.min(fine.voxelSizeMM, Math.max(0.15, fine.voxelSizeMM * refinementFactor)), 3);
 
   const warnings: string[] = [];
   if (status === 'solver_unconverged') {
