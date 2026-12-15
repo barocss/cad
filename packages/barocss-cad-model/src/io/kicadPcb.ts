@@ -550,9 +550,13 @@ function remapNodeReferences(
     }
     for (const k of Object.keys(obj)) {
       const val = obj[k];
-      if ((k === 'sketch' || k === 'skeleton' || k === 'planeRef' || k === 'frame') && typeof val === 'number') {
+      if ((k === 'sketch' || k === 'skeleton' || k === 'planeRef' || k === 'frame' || k === 'cellSketch' || k === 'boundarySketch') && typeof val === 'number') {
         obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
-      } else if (k === 'views' && obj.kind === 'carve-views' && Array.isArray(val)) {
+      } else if (obj.kind === 'rail-revolve' && (k === 'profile' || k === 'rail') && typeof val === 'number') {
+        obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
+      } else if (obj.kind === 'surface-sweep' && (k === 'profile' || k === 'path') && typeof val === 'number') {
+        obj[k] = shiftNodeIndex(val, oldBoardEnd, delta, newBoardEnd, oldBoardEnd);
+      } else if (((k === 'views' && obj.kind === 'carve-views') || (k === 'sections' && obj.kind === 'surface-loft')) && Array.isArray(val)) {
         obj[k] = val.map(x => (typeof x === 'number' ? shiftNodeIndex(x, oldBoardEnd, delta, newBoardEnd, oldBoardEnd) : x));
       } else if ((k === 'face' || k === 'targetFaceName') && typeof val === 'string') {
         obj[k] = remapFaceName(val);

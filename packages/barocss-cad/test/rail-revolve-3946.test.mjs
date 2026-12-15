@@ -689,4 +689,70 @@ test('#3990 [8]: rigid-offset refuses minOffsetR=0 axis pinch, generates inner b
   assert.equal(capped.report.poleCount, 0);
   // 4 side walls + 1 bottom cap + 1 top cap = 6 faces
   assert.equal(capped.brep.faces.length, 6);
+
+  // 4. #4083 verification matrix:
+  // (a) closed rect touching axis with rigid-offset + minRadius(12) > R0(10): solid: false & solid: true BOTH include inner bore walls (16 faces)
+  const rail4083 = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: 20,
+    radiusMinor: 12,
+  });
+  const rectTouchingAxis = [
+    lineCurve('r0', [0, 0, 0], [10, 0, 0]),
+    lineCurve('r1', [10, 0, 0], [10, 0, 20]),
+    lineCurve('r2', [10, 0, 20], [0, 0, 20]),
+    lineCurve('r3', [0, 0, 20], [0, 0, 0]),
+  ];
+  for (const solidMode of [false, true]) {
+    const out = railRevolve({
+      id: `rigid_4083_${solidMode ? 'solid' : 'sheet'}`,
+      axis,
+      profileCurve: rectTouchingAxis,
+      railCurve: rail4083,
+      scaleMode: 'rigid-offset',
+      referenceRadius: 10,
+      solid: solidMode,
+    });
+    assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+    assert.equal(out.brep.faces.length, 16, `solid=${solidMode} must generate all 16 faces including inner bore walls`);
+  }
+
+  // (b) open 3-segment profile touching axis at both ends + capEnds: false, solid: true -> RAIL_REVOLVE_OPEN_SOLID
+  assertRailRefusal(
+    () => railRevolve({
+      axis,
+      profileCurve: [
+        lineCurve('o0', [0, 0, 0], [10, 0, 0]),
+        lineCurve('o1', [10, 0, 0], [10, 0, 20]),
+        lineCurve('o2', [10, 0, 20], [0, 0, 20]),
+      ],
+      railCurve: rail4083,
+      scaleMode: 'rigid-offset',
+      referenceRadius: 10,
+      solid: true,
+      capEnds: false,
+    }),
+    'RAIL_REVOLVE_OPEN_SOLID',
+  );
+
+  // (c) minor-axis meridian default referenceRadius (R0 = 10 === minRadius < maxRadius = 20) -> RAIL_REVOLVE_SELF_INTERSECTION
+  const minorMeridianRail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [0, 1, 0],
+    normal: [0, 0, 1],
+    radiusMajor: 20,
+    radiusMinor: 10,
+  });
+  assertRailRefusal(
+    () => railRevolve({
+      axis,
+      profileCurve: rectTouchingAxis,
+      railCurve: minorMeridianRail,
+      scaleMode: 'rigid-offset',
+      solid: true,
+    }),
+    'RAIL_REVOLVE_SELF_INTERSECTION',
+  );
 });
