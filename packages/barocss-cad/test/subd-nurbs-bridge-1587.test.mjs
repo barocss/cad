@@ -322,3 +322,91 @@ test('#1587 Phase 2: createSubdParametricSession propagates TNP v3 face IDs unde
   const nextTopFaces = session.resolveFace('subd.face.1');
   assert.ok(nextTopFaces.length >= 1);
 });
+
+test('#4185 brepToSubdCage preserves watertight closed manifold topology for trimmed/holed solids (Bracket-01, multi-hole, cylinder, L-shape)', () => {
+  const cases = [
+    {
+      name: 'Bracket-01 (holed plate)',
+      brep: extrudeProfileWithHoles({
+        id: 'bracket_01',
+        outer: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [64, 0] },
+          { kind: 'line', start: [64, 32] },
+          { kind: 'line', start: [0, 32] },
+        ],
+        holes: [[
+          { kind: 'arc', start: [37, 16], center: [32, 16], direction: 'cw' },
+          { kind: 'arc', start: [27, 16], center: [32, 16], direction: 'cw' },
+        ]],
+        height: 8,
+      }),
+    },
+    {
+      name: 'Multi-hole plate (genus 2)',
+      brep: extrudeProfileWithHoles({
+        id: 'multi_hole',
+        outer: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [64, 0] },
+          { kind: 'line', start: [64, 32] },
+          { kind: 'line', start: [0, 32] },
+        ],
+        holes: [
+          [
+            { kind: 'arc', start: [21, 16], center: [16, 16], direction: 'cw' },
+            { kind: 'arc', start: [11, 16], center: [16, 16], direction: 'cw' },
+          ],
+          [
+            { kind: 'arc', start: [53, 16], center: [48, 16], direction: 'cw' },
+            { kind: 'arc', start: [43, 16], center: [48, 16], direction: 'cw' },
+          ],
+        ],
+        height: 8,
+      }),
+    },
+    {
+      name: 'Cylinder (trimmed circular caps)',
+      brep: extrudeProfileWithHoles({
+        id: 'cyl_solid',
+        outer: [
+          { kind: 'arc', start: [10, 0], center: [0, 0], direction: 'ccw' },
+          { kind: 'arc', start: [-10, 0], center: [0, 0], direction: 'ccw' },
+        ],
+        height: 20,
+      }),
+    },
+    {
+      name: 'L-shape prism',
+      brep: extrudeProfileWithHoles({
+        id: 'l_prism',
+        outer: [
+          { kind: 'line', start: [0, 0] },
+          { kind: 'line', start: [30, 0] },
+          { kind: 'line', start: [30, 10] },
+          { kind: 'line', start: [10, 10] },
+          { kind: 'line', start: [10, 30] },
+          { kind: 'line', start: [0, 30] },
+        ],
+        height: 12,
+      }),
+    },
+  ];
+
+  for (const { name, brep } of cases) {
+    const conv = brepToSubdCage(brep, { spansPerFace: 2, creaseAngleDeg: 30 });
+    assert.equal(conv.validation.valid, true, `${name}: invalid SubD cage: ${JSON.stringify(conv.validation)}`);
+    assert.equal(conv.validation.boundaryEdges.length, 0, `${name}: closed solid must have 0 open boundary edges, got ${conv.validation.boundaryEdges.length}`);
+    assert.equal(conv.validation.nonManifoldEdges.length, 0, `${name}: closed solid must have 0 non-manifold edges`);
+    assert.ok(conv.detectedCreaseCount > 0, `${name}: sharp edges must be detected as creases`);
+    assert.ok(conv.cage.faces.some(f => f.length === 4), `${name}: coplanar/smooth triangle pairs should merge into quads`);
+
+    const rt = subdToNurbsBridge(conv.cage, { id: `${brep.source ?? 'subd'}_rt` });
+    const chk = checkBrep(rt.brep);
+    assert.equal(chk.valid, true, `${name}: SubD -> NURBS B-Rep check failed: ${JSON.stringify(chk.issues)}`);
+    const coedgeCounts = new Map();
+    for (const ce of rt.brep.coedges) coedgeCounts.set(ce.edge, (coedgeCounts.get(ce.edge) ?? 0) + 1);
+    const openBrepEdges = rt.brep.edges.filter(e => (coedgeCounts.get(e.id) ?? 0) < 2);
+    assert.equal(openBrepEdges.length, 0, `${name}: resulting SubD B-Rep must have 0 open native boundary edges, got ${openBrepEdges.length}`);
+  }
+});
