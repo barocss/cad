@@ -27,6 +27,14 @@ import {
 } from '@barocss/cad-model/doc';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
+import {
+  CODECAD_FILE_EXTENSION,
+  MAX_CODECAD_SOURCE_BYTES,
+  compileCodeCadSource,
+  diffCodeCadDocuments,
+  exportDocToCodeCad,
+  mergeCodeCadIntoDoc,
+} from './codeCad.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import {
   EXPORT_FORMATS,
@@ -97,6 +105,12 @@ Usage:
 
   barocss-cad export-command-script <file.bcad> [--out <path>] [--name <title>] [--step <out.step>]
       Reverse-export a parametric .bcad timeline into a reproducible JSON Command Script (schemaVersion: 1).
+
+  barocss-cad export-codecad <file.bcad> [--out <path.codecad>] [--no-header] [--raw]
+      Transpile a parametric .bcad model into clean, diff-friendly BaroCSS Code-CAD DSL (.codecad).
+
+  barocss-cad import-codecad <file.codecad|-> [-o <out.bcad>] [--base <base.bcad>] [--check] [--dry-run]
+      Compile a BaroCSS Code-CAD DSL file into a Safe-Saved .bcad document with structured { line, column } syntax diagnostics.
 
   barocss-cad commands [--schemas] [--group <name>] [--id <id>] [--out <path>]
       Emit machine-readable JSON Schemas for modeling, assembly, inspection, and MCP commands.
@@ -1329,6 +1343,163 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
 
   if (sub === 'export-command-script') {
     return handleExportCommandScript(rest);
+  }
+
+  if (sub === 'export-codecad') {
+    const valueFlags = new Set(['--out', '-o']);
+    const file = firstPositional(rest, valueFlags);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const noHeader = rest.includes('--no-header');
+    const raw = rest.includes('--raw');
+    if (!file) {
+      writeErr(`Usage: barocss-cad export-codecad <file.bcad> [--out <path${CODECAD_FILE_EXTENSION}>] [--no-header] [--raw]`);
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({ schema: 'barocss-cad-codecad-export', version: 1, ok: false, file, refusal: loaded.refusal });
+      return 1;
+    }
+    const emitted = exportDocToCodeCad(loaded.doc, { includeHeader: !noHeader });
+    let savedPath: string | null = null;
+    if (outPath) {
+      savedPath = writeAtomicBytes(resolve(outPath), emitted.code).path;
+    }
+    if (raw) {
+      process.stdout.write(emitted.code);
+      return 0;
+    }
+    writeOut({
+      schema: 'barocss-cad-codecad-export',
+      version: 1,
+      ok: true,
+      file: loaded.path,
+      out: savedPath,
+      extension: emitted.extension,
+      sha256: emitted.sha256,
+      bytes: emitted.bytes,
+      lineCount: emitted.lineCount,
+      parameterCount: emitted.parameterCount,
+      nodeCount: emitted.nodeCount,
+      outputCount: emitted.outputCount,
+      ...(savedPath ? {} : { code: emitted.code }),
+    });
+    return 0;
+  }
+
+  if (sub === 'import-codecad') {
+    const valueFlags = new Set(['--out', '-o', '--base']);
+    const file = firstPositional(rest, valueFlags);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const basePath = getFlagValue(rest, ['--base']);
+    const runCheck = rest.includes('--check');
+    const dryRun = rest.includes('--dry-run');
+    if (!file) {
+      writeErr(`Usage: barocss-cad import-codecad <file${CODECAD_FILE_EXTENSION}|-> [-o <out.bcad>] [--base <base.bcad>] [--check] [--dry-run]`);
+      return 2;
+    }
+    let sourceText: string;
+    let sourceLabel = file;
+    if (file === '-') {
+      sourceText = await readAllStdin();
+      sourceLabel = 'stdin';
+    } else {
+      const absFile = resolve(file);
+      sourceLabel = absFile;
+      if (!existsSync(absFile)) {
+        writeOut({
+          schema: 'barocss-cad-codecad-import',
+          version: 1,
+          ok: false,
+          file: absFile,
+          refusal: { code: 'CODECAD_NOT_FOUND', message: `Code-CAD file not found: ${absFile}` },
+        });
+        return 1;
+      }
+      const st = statSync(absFile);
+      if (!st.isFile()) {
+        writeOut({
+          schema: 'barocss-cad-codecad-import',
+          version: 1,
+          ok: false,
+          file: absFile,
+          refusal: {
+            code: 'VALUE',
+            message: `Code-CAD path must be a regular file: ${absFile}`,
+          },
+        });
+        return 1;
+      }
+      if (st.size > MAX_CODECAD_SOURCE_BYTES) {
+        writeOut({
+          schema: 'barocss-cad-codecad-import',
+          version: 1,
+          ok: false,
+          file: absFile,
+          refusal: {
+            code: 'VALUE',
+            message: `Code-CAD file exceeds maximum size limit (${st.size} > ${MAX_CODECAD_SOURCE_BYTES} bytes).`,
+            details: { bytes: st.size, maxBytes: MAX_CODECAD_SOURCE_BYTES },
+          },
+        });
+        return 1;
+      }
+      sourceText = readFileSync(absFile, 'utf8');
+    }
+
+    const compiled = compileCodeCadSource(sourceText);
+    if (!compiled.ok) {
+      writeOut({
+        schema: 'barocss-cad-codecad-import',
+        version: 1,
+        ok: false,
+        file: sourceLabel,
+        refusal: compiled.refusal,
+      });
+      return 1;
+    }
+
+    let finalDoc = compiled.doc;
+    let diffReport = undefined;
+    if (basePath) {
+      const loadedBase = await loadBcadDocument(basePath);
+      if (!loadedBase.ok) {
+        writeOut({
+          schema: 'barocss-cad-codecad-import',
+          version: 1,
+          ok: false,
+          file: sourceLabel,
+          refusal: loadedBase.refusal,
+        });
+        return 1;
+      }
+      finalDoc = mergeCodeCadIntoDoc(loadedBase.doc, compiled.doc, true);
+      diffReport = diffCodeCadDocuments(loadedBase.doc, finalDoc);
+    }
+
+    const checkReport = runCheck ? await checkDocument(finalDoc, outPath ? resolve(outPath) : undefined) : undefined;
+    let savedPath: string | null = null;
+    if (outPath && !dryRun && (!checkReport || checkReport.ok)) {
+      savedPath = (await saveBcadDocumentSafe(resolve(outPath), finalDoc)).path;
+    }
+
+    const ok = !checkReport || checkReport.ok;
+    writeOut({
+      schema: 'barocss-cad-codecad-import',
+      version: 1,
+      ok,
+      file: sourceLabel,
+      out: savedPath,
+      dryRun,
+      sha256: compiled.sha256,
+      bytes: compiled.bytes,
+      parameterCount: compiled.parameterCount,
+      nodeCount: compiled.nodeCount,
+      outputCount: compiled.outputCount,
+      ...(diffReport ? { diff: diffReport } : {}),
+      ...(checkReport ? { check: checkReport } : {}),
+    });
+    return checkReport ? checkReport.exitCode : 0;
   }
 
   if (sub === 'compare-bodies') {

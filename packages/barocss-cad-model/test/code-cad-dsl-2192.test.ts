@@ -108,5 +108,26 @@ describe('Zoo KCL-style Bidirectional Code-CAD <-> StudioDoc (#2192 Item 5)', ()
       () => codeCadToStudioDoc('const x = unknownBuilder({})'),
       (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /unknownBuilder/.test(err.message),
     );
+    assert.throws(
+      () => codeCadToStudioDoc('param __proto__ = 1'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Forbidden/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('const sk = sketch.rectangle({ "__proto__": 1, min: [0, 0], max: [10, 10] })'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Forbidden/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('param bad = (10 + 20'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Unbalanced/.test(err.message),
+    );
+    assert.throws(
+      () => codeCadToStudioDoc('param bad = 1 ) ( 2'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1,
+    );
+    const deep = `${'['.repeat(70)}1${']'.repeat(70)}`;
+    assert.throws(
+      () => codeCadToStudioDoc(`const sk = sketch.polygon({ points: ${deep} })`),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Maximum nesting depth/.test(err.message),
+    );
   });
 });

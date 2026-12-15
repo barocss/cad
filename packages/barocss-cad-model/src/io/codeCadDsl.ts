@@ -42,6 +42,8 @@ export interface CodeCadDiffReport {
 // =====================================================================================================================
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const FORBIDDEN_DSL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_PARSE_DEPTH = 64;
 
 function sanitizeVarName(raw: string | undefined, fallback: string, used: Set<string>): string {
   const base0 = (raw ?? fallback).replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
@@ -369,6 +371,7 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
   const nodes: ModelNode[] = [];
   const outputs: Record<string, BodyRef> = {};
   const varMap = new Map<string, number>();
+  let parseDepth = 0;
 
   // Parse an arithmetic expression into a canonical Dim (number | { parameter, scale?, offset? } | { expr })
   // or a plain RefValue if it's a node variable reference!
@@ -423,11 +426,25 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
 
     while (!isStop(peek())) {
       const tok = peek();
-      if (tok.kind === 'punct' && tok.value === '(') parenDepth++;
-      else if (tok.kind === 'punct' && tok.value === ')') parenDepth--;
+      if (tok.kind === 'punct' && tok.value === '(') {
+        parenDepth++;
+        if (parenDepth > MAX_PARSE_DEPTH) {
+          throw new CodeCadSyntaxError(`Maximum parenthesis depth (${MAX_PARSE_DEPTH}) exceeded`, tok.line, tok.col);
+        }
+      } else if (tok.kind === 'punct' && tok.value === ')') {
+        parenDepth--;
+        if (parenDepth < 0) {
+          throw new CodeCadSyntaxError('Unbalanced parentheses in expression', tok.line, tok.col);
+        }
+      }
       if (tok.kind === 'punct' && !'()+-*/^.,'.includes(tok.value)) break;
       if (tok.kind === 'string') break;
       rawTokens.push(next());
+    }
+
+    if (parenDepth !== 0) {
+      const t = toks[startIdx];
+      throw new CodeCadSyntaxError('Unbalanced parentheses in expression', t.line, t.col);
     }
 
     if (rawTokens.length === 0) {
@@ -457,38 +474,55 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
   };
 
   const parseArray = (): unknown[] => {
-    expectPunct('[');
-    const items: unknown[] = [];
-    while (!(peek().kind === 'punct' && peek().value === ']')) {
-      items.push(parseExpr());
-      if (peek().kind === 'punct' && peek().value === ',') {
-        next();
-      } else {
-        break;
-      }
+    const open = expectPunct('[');
+    if (++parseDepth > MAX_PARSE_DEPTH) {
+      throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
     }
-    expectPunct(']');
-    return items;
+    try {
+      const items: unknown[] = [];
+      while (!(peek().kind === 'punct' && peek().value === ']')) {
+        items.push(parseExpr());
+        if (peek().kind === 'punct' && peek().value === ',') {
+          next();
+        } else {
+          break;
+        }
+      }
+      expectPunct(']');
+      return items;
+    } finally {
+      parseDepth--;
+    }
   };
 
   const parseObject = (): Record<string, unknown> => {
-    expectPunct('{');
-    const obj: Record<string, unknown> = {};
-    while (!(peek().kind === 'punct' && peek().value === '}')) {
-      const kTok = next();
-      if (kTok.kind !== 'ident' && kTok.kind !== 'string') {
-        throw new CodeCadSyntaxError(`Expected object key, got "${kTok.value || kTok.kind}"`, kTok.line, kTok.col);
-      }
-      expectPunct(':');
-      obj[kTok.value] = parseExpr();
-      if (peek().kind === 'punct' && peek().value === ',') {
-        next();
-      } else {
-        break;
-      }
+    const open = expectPunct('{');
+    if (++parseDepth > MAX_PARSE_DEPTH) {
+      throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, open.line, open.col);
     }
-    expectPunct('}');
-    return obj;
+    try {
+      const obj: Record<string, unknown> = {};
+      while (!(peek().kind === 'punct' && peek().value === '}')) {
+        const kTok = next();
+        if (kTok.kind !== 'ident' && kTok.kind !== 'string') {
+          throw new CodeCadSyntaxError(`Expected object key, got "${kTok.value || kTok.kind}"`, kTok.line, kTok.col);
+        }
+        if (FORBIDDEN_DSL_KEYS.has(kTok.value)) {
+          throw new CodeCadSyntaxError(`Forbidden property key "${kTok.value}"`, kTok.line, kTok.col);
+        }
+        expectPunct(':');
+        obj[kTok.value] = parseExpr();
+        if (peek().kind === 'punct' && peek().value === ',') {
+          next();
+        } else {
+          break;
+        }
+      }
+      expectPunct('}');
+      return obj;
+    } finally {
+      parseDepth--;
+    }
   };
 
   const parseCall = (): { readonly callee: string; readonly args: unknown[]; readonly tok: Token } => {
@@ -496,25 +530,32 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
     if (first.kind !== 'ident') {
       throw new CodeCadSyntaxError(`Expected builder call, got "${first.value || first.kind}"`, first.line, first.col);
     }
-    let callee = first.value;
-    while (peek().kind === 'punct' && peek().value === '.') {
-      next();
-      const part = next();
-      if (part.kind !== 'ident') throw new CodeCadSyntaxError('Expected method name after "."', part.line, part.col);
-      callee += `.${part.value}`;
+    if (++parseDepth > MAX_PARSE_DEPTH) {
+      throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, first.line, first.col);
     }
-    expectPunct('(');
-    const args: unknown[] = [];
-    while (!(peek().kind === 'punct' && peek().value === ')')) {
-      args.push(parseExpr());
-      if (peek().kind === 'punct' && peek().value === ',') {
+    try {
+      let callee = first.value;
+      while (peek().kind === 'punct' && peek().value === '.') {
         next();
-      } else {
-        break;
+        const part = next();
+        if (part.kind !== 'ident') throw new CodeCadSyntaxError('Expected method name after "."', part.line, part.col);
+        callee += `.${part.value}`;
       }
+      expectPunct('(');
+      const args: unknown[] = [];
+      while (!(peek().kind === 'punct' && peek().value === ')')) {
+        args.push(parseExpr());
+        if (peek().kind === 'punct' && peek().value === ',') {
+          next();
+        } else {
+          break;
+        }
+      }
+      expectPunct(')');
+      return { callee, args, tok: first };
+    } finally {
+      parseDepth--;
     }
-    expectPunct(')');
-    return { callee, args, tok: first };
   };
 
   const compileCallToNode = (varName: string, call: { readonly callee: string; readonly args: unknown[]; readonly tok: Token }): ModelNode => {
@@ -582,6 +623,9 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
       if (nameTok.kind !== 'ident') {
         throw new CodeCadSyntaxError('Expected parameter identifier after "param"', nameTok.line, nameTok.col);
       }
+      if (FORBIDDEN_DSL_KEYS.has(nameTok.value)) {
+        throw new CodeCadSyntaxError(`Forbidden parameter name "${nameTok.value}"`, nameTok.line, nameTok.col);
+      }
       expectPunct('=');
       const rhs = parseMathDimExpr();
       if (typeof rhs === 'number') {
@@ -614,6 +658,9 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
       const keyTok = next();
       if (keyTok.kind !== 'ident' && keyTok.kind !== 'string') {
         throw new CodeCadSyntaxError('Expected output key after "export"', keyTok.line, keyTok.col);
+      }
+      if (FORBIDDEN_DSL_KEYS.has(keyTok.value)) {
+        throw new CodeCadSyntaxError(`Forbidden export key "${keyTok.value}"`, keyTok.line, keyTok.col);
       }
       expectPunct('=');
       const val = parseExpr();
