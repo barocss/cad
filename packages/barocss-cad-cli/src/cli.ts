@@ -72,6 +72,7 @@ import {
 } from '@barocss/plugin-runtime';
 import {
   checkWasmPluginPackage,
+  createAllowedFileReader,
   loadWasmPluginArchiveFromPath,
   testWasmPluginPackage,
 } from './wasm-plugin-cli.ts';
@@ -949,7 +950,37 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         return 2;
       }
       try {
-        const input = inputRaw ? (JSON.parse(inputRaw) as Record<string, unknown>) : {};
+        let input: Record<string, unknown> = {};
+        if (inputRaw !== undefined) {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(inputRaw);
+          } catch (parseErr) {
+            writeOut({
+              schema: 'barocss-cad-wasm-plugin-run',
+              version: 1,
+              ok: false,
+              refusal: {
+                code: 'VALUE',
+                message: `--input must be a valid JSON object: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
+              },
+            });
+            return 1;
+          }
+          if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            writeOut({
+              schema: 'barocss-cad-wasm-plugin-run',
+              version: 1,
+              ok: false,
+              refusal: {
+                code: 'VALUE',
+                message: '--input must be a plain JSON object (arrays, primitives, and null are not allowed).',
+              },
+            });
+            return 1;
+          }
+          input = parsed as Record<string, unknown>;
+        }
         const loaded = loadWasmPluginArchiveFromPath(target);
         const store = new WasmPluginApprovalStore();
         const installed = await store.install(loaded.archiveBytes, {
@@ -964,12 +995,19 @@ export async function runCli(argv: readonly string[]): Promise<number> {
           }
           baseDoc = loadedDoc.doc;
         }
-        const tx = await runWasmPluginTransaction(baseDoc, store, {
-          pluginId: installed.inspection.pluginId,
-          entryId,
-          input,
-          archiveBytes: loaded.archiveBytes,
-        });
+        const approvedDirs = installed.record?.grantedDirs ?? [];
+        const readAllowedFile = createAllowedFileReader(loaded.baseDir, approvedDirs);
+        const tx = await runWasmPluginTransaction(
+          baseDoc,
+          store,
+          {
+            pluginId: installed.inspection.pluginId,
+            entryId,
+            input,
+            archiveBytes: loaded.archiveBytes,
+          },
+          { ...(readAllowedFile ? { readAllowedFile } : {}) },
+        );
         if (!tx.ok) {
           writeOut({
             schema: 'barocss-cad-wasm-plugin-run',

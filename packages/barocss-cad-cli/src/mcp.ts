@@ -157,14 +157,12 @@ import {
 } from './refusal.ts';
 import type { DefinedCadPlugin } from '@barocss/cad/plugin';
 import {
-  MAX_APPROVED_MANIFEST_BYTES,
   WasmPluginApprovalStore,
   WasmPluginError,
   inspectWasmPluginArchive,
-  isRelativePathWithinAllowedDirs,
   runWasmPluginTransaction,
 } from '@barocss/plugin-runtime';
-import { loadWasmPluginArchiveFromPath } from './wasm-plugin-cli.ts';
+import { createAllowedFileReader, loadWasmPluginArchiveFromPath } from './wasm-plugin-cli.ts';
 import {
   discoverPluginMcpTools,
   executePluginMcpTool,
@@ -3449,36 +3447,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const record = session.wasmPluginStore.get(pluginId);
         const approvedDirs = record?.grantedDirs ?? [];
         const fileBaseDir = loaded.baseDir ?? session.workspaceDir;
-        const readAllowedFile = fileBaseDir
-          ? (relPath: string): string => {
-              if (!isRelativePathWithinAllowedDirs(relPath, approvedDirs)) {
-                throw new WasmPluginError('path_denied', `Path "${relPath}" is outside approved plugin allowedDirs`);
-              }
-              const baseReal = realpathSync(fileBaseDir);
-              const safeReadPath = scopePath(session, resolve(baseReal, relPath));
-              if (!existsSync(safeReadPath)) {
-                throw new WasmPluginError('path_denied', `Allowed file not found: ${relPath}`);
-              }
-              const realTarget = realpathSync(safeReadPath);
-              const resolvedRel = relative(baseReal, realTarget).replace(/\\/g, '/');
-              if (
-                resolvedRel === '' ||
-                resolvedRel.startsWith('..') ||
-                isAbsolute(resolvedRel) ||
-                !isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)
-              ) {
-                throw new WasmPluginError(
-                  'path_denied',
-                  `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
-                );
-              }
-              const st = statSync(realTarget);
-              if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
-                throw new WasmPluginError('path_denied', `File "${relPath}" is not a readable regular file within size limit`);
-              }
-              return readFileSync(realTarget, 'utf8');
-            }
-          : undefined;
+        const readAllowedFile = createAllowedFileReader(fileBaseDir, approvedDirs, {
+          resolveCandidate: (abs) => scopePath(session, abs),
+        });
 
         const baseHistory = currentDoc(session.history) === session.doc
           ? session.history

@@ -253,6 +253,7 @@ export {
 } from './plugin-cli.ts';
 export {
   checkWasmPluginPackage,
+  createAllowedFileReader,
   loadWasmPluginArchiveFromPath,
   testWasmPluginPackage,
   type WasmPluginCheckReport,

@@ -13,6 +13,9 @@
 
 export const WASM_PAGE_BYTES = 65_536;
 export const MAX_WASM_TABLE_ELEMENTS = 4096;
+/** Proportional bulk-memory/table fuel rate: 1 fuel unit per 64 bytes/elements (ceil(len / 64)). */
+export const WASM_BULK_FUEL_BYTES_PER_UNIT = 64;
+const INJECTED_METER_IMPORT_COUNT = 5;
 
 export const ALLOWED_HOST_IMPORT_MODULE = 'barocss_host';
 export const INTERNAL_METER_IMPORT_MODULE = '__barocss_meter';
@@ -707,6 +710,8 @@ interface DecodedInstr {
   readonly isTailCall?: boolean;
   readonly isMemGrow?: boolean;
   readonly memIdx?: number;
+  /** True for O(n) 0xfc bulk-memory/table ops whose top-of-stack operand is `len: i32`. */
+  readonly isBulkOp?: boolean;
 }
 
 function decodeFunctionBodyInstructions(
@@ -792,17 +797,25 @@ function decodeFunctionBodyInstructions(
       instrs.push({ op, bytes: concatBytes([new Uint8Array([op]), encodeU32(mapped)]) });
     } else if (op === 0xfc) {
       const sub = r.readU32();
+      let isBulkOp = false;
       if (sub <= 7) {
         // saturating truncations: no further immediates
       } else if (sub === 8 || sub === 10 || sub === 12 || sub === 14) {
+        // 0x08 memory.init, 0x0a memory.copy, 0x0c table.init, 0x0e table.copy — top-of-stack is len: i32
         r.readU32();
         r.readU32();
-      } else if (sub === 9 || sub === 11 || sub === 13 || sub === 15 || sub === 16 || sub === 17) {
+        isBulkOp = true;
+      } else if (sub === 11 || sub === 15 || sub === 17) {
+        // 0x0b memory.fill, 0x0f table.grow, 0x11 table.fill — top-of-stack is len/delta: i32
+        r.readU32();
+        isBulkOp = true;
+      } else if (sub === 9 || sub === 13 || sub === 16) {
+        // 0x09 data.drop, 0x0d elem.drop, 0x10 table.size — O(1) ops
         r.readU32();
       } else {
         throw new WasmPluginError('invalid_wasm', `Unsupported 0xfc sub-opcode ${sub}`);
       }
-      instrs.push({ op, bytes: r.bytes.subarray(start, r.pos) });
+      instrs.push({ op, bytes: r.bytes.subarray(start, r.pos), ...(isBulkOp ? { isBulkOp: true } : {}) });
     } else {
       throw new WasmPluginError(
         'invalid_wasm',
@@ -824,6 +837,7 @@ function instrumentCodeSection(
   meterEnterIdx: number,
   meterExitIdx: number,
   meterCheckGrowIdx: number,
+  meterCheckBulkIdx: number,
 ): Uint8Array {
   const r = new WasmReader(payload);
   const funcCount = r.readU32();
@@ -843,7 +857,7 @@ function instrumentCodeSection(
     }
     const localsHeader = bodyBytes.subarray(localsStart, br.pos);
 
-    const instrs = decodeFunctionBodyInstructions(br, origImportedFuncs, 4);
+    const instrs = decodeFunctionBodyInstructions(br, origImportedFuncs, INJECTED_METER_IMPORT_COUNT);
 
     // Compute basic-block instruction counts for each block start so fuel cost scales with work.
     const blockCostAt = (startIdx: number): number => {
@@ -877,6 +891,9 @@ function instrumentCodeSection(
           emitCall(meterCheckGrowIdx),
           ins.bytes,
         );
+      } else if (ins.isBulkOp) {
+        // Top of stack is `len: i32`; charge proportional fuel via check_bulk(len) -> len before executing bulk op.
+        bodyChunks.push(emitCall(meterCheckBulkIdx), ins.bytes);
       } else if (ins.isBlockStart || ins.isElse) {
         bodyChunks.push(ins.bytes);
         bodyChunks.push(emitFuelCharge(meterTickIdx, blockCostAt(i + 1)));
@@ -910,10 +927,11 @@ export function instrumentWasmModule(
     if (sec.id !== 0) byId.set(sec.id, sec.payload);
   }
 
-  // 1. Type section: append 3 metering signatures:
+  // 1. Type section: append 4 metering signatures:
   //    typeTick:      (i32) -> ()
   //    typeVoid:      () -> ()
   //    typeCheckGrow: (i32, i32) -> (i32)
+  //    typeCheckBulk: (i32) -> (i32)
   let origTypeCount = 0;
   let origTypeBody: Uint8Array = new Uint8Array(0);
   const rawTypeSec = byId.get(1);
@@ -925,15 +943,17 @@ export function instrumentWasmModule(
   const typeTickIdx = origTypeCount;
   const typeVoidIdx = origTypeCount + 1;
   const typeCheckGrowIdx = origTypeCount + 2;
+  const typeCheckBulkIdx = origTypeCount + 3;
   const newTypePayload = concatBytes([
-    encodeU32(origTypeCount + 3),
+    encodeU32(origTypeCount + 4),
     origTypeBody,
     new Uint8Array([0x60, 0x01, 0x7f, 0x00]),             // (i32) -> ()
     new Uint8Array([0x60, 0x00, 0x00]),                   // () -> ()
     new Uint8Array([0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f]), // (i32, i32) -> (i32)
+    new Uint8Array([0x60, 0x01, 0x7f, 0x01, 0x7f]),       // (i32) -> (i32)
   ]);
 
-  // 2. Import section: preserve all validated `barocss_host` imports and append 4 internal meter imports.
+  // 2. Import section: preserve all validated `barocss_host` imports and append 5 internal meter imports.
   let origImportCount = 0;
   let origImportBody: Uint8Array = new Uint8Array(0);
   const rawImportSec = byId.get(2);
@@ -946,15 +966,17 @@ export function instrumentWasmModule(
   const meterEnterIdx = origImportedFuncs + 1;
   const meterExitIdx = origImportedFuncs + 2;
   const meterCheckGrowIdx = origImportedFuncs + 3;
+  const meterCheckBulkIdx = origImportedFuncs + 4;
 
   const meterImports = concatBytes([
     encodeName(INTERNAL_METER_IMPORT_MODULE), encodeName('tick'), new Uint8Array([0x00]), encodeU32(typeTickIdx),
     encodeName(INTERNAL_METER_IMPORT_MODULE), encodeName('enter'), new Uint8Array([0x00]), encodeU32(typeVoidIdx),
     encodeName(INTERNAL_METER_IMPORT_MODULE), encodeName('exit'), new Uint8Array([0x00]), encodeU32(typeVoidIdx),
     encodeName(INTERNAL_METER_IMPORT_MODULE), encodeName('check_grow'), new Uint8Array([0x00]), encodeU32(typeCheckGrowIdx),
+    encodeName(INTERNAL_METER_IMPORT_MODULE), encodeName('check_bulk'), new Uint8Array([0x00]), encodeU32(typeCheckBulkIdx),
   ]);
   const newImportPayload = concatBytes([
-    encodeU32(origImportCount + 4),
+    encodeU32(origImportCount + INJECTED_METER_IMPORT_COUNT),
     origImportBody,
     meterImports,
   ]);
@@ -978,13 +1000,13 @@ export function instrumentWasmModule(
   if (memSec) outSections.push(encodeSection(5, rewriteMemorySection(memSec, options.maxMemoryPages)));
 
   const globalSec = byId.get(6);
-  if (globalSec) outSections.push(encodeSection(6, rewriteGlobalSection(globalSec, origImportedFuncs, 4)));
+  if (globalSec) outSections.push(encodeSection(6, rewriteGlobalSection(globalSec, origImportedFuncs, INJECTED_METER_IMPORT_COUNT)));
 
   const exportSec = byId.get(7);
-  if (exportSec) outSections.push(encodeSection(7, rewriteExportSection(exportSec, origImportedFuncs, 4)));
+  if (exportSec) outSections.push(encodeSection(7, rewriteExportSection(exportSec, origImportedFuncs, INJECTED_METER_IMPORT_COUNT)));
 
   const elemSec = byId.get(9);
-  if (elemSec) outSections.push(encodeSection(9, rewriteElementSection(elemSec, origImportedFuncs, 4)));
+  if (elemSec) outSections.push(encodeSection(9, rewriteElementSection(elemSec, origImportedFuncs, INJECTED_METER_IMPORT_COUNT)));
 
   const dataCountSec = byId.get(12);
   if (dataCountSec) outSections.push(encodeSection(12, dataCountSec));
@@ -1001,6 +1023,7 @@ export function instrumentWasmModule(
           meterEnterIdx,
           meterExitIdx,
           meterCheckGrowIdx,
+          meterCheckBulkIdx,
         ),
       ),
     );

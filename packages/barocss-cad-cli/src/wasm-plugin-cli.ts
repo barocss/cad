@@ -11,7 +11,7 @@
  *   budgets, permissions, B-Rep evaluation, outputs, and single-step atomic Undo/Redo.
  */
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import {
   MAX_APPROVED_ARCHIVE_BYTES,
   MAX_APPROVED_MANIFEST_BYTES,
@@ -90,6 +90,46 @@ export interface WasmPluginTestReport {
 function isInsideRealDir(rootReal: string, candidateReal: string): boolean {
   const rel = relative(rootReal, candidateReal);
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
+/**
+ * Creates a symlink-safe, size-bounded `readAllowedFile` callback for WASM plugin transactions
+ * (`plugin test`, CLI `plugin run`, and MCP `plugin_run`), enforcing both pre- and post-`realpathSync`
+ * containment within `baseDir` and `approvedDirs`.
+ */
+export function createAllowedFileReader(
+  baseDir: string | null | undefined,
+  approvedDirs: readonly string[],
+  options?: { readonly resolveCandidate?: (absCandidate: string) => string },
+): ((relPath: string) => string) | undefined {
+  if (!baseDir) return undefined;
+  return (relPath: string): string => {
+    if (!isRelativePathWithinAllowedDirs(relPath, approvedDirs)) {
+      throw new WasmPluginError('path_denied', `Path "${relPath}" is outside approved plugin allowedDirs`);
+    }
+    const baseReal = realpathSync(baseDir);
+    const rawCandidate = resolve(baseReal, relPath);
+    const candidate = options?.resolveCandidate ? options.resolveCandidate(rawCandidate) : rawCandidate;
+    if (!existsSync(candidate)) {
+      throw new WasmPluginError('path_denied', `Allowed file not found: ${relPath}`);
+    }
+    const realTarget = realpathSync(candidate);
+    if (!isInsideRealDir(baseReal, realTarget)) {
+      throw new WasmPluginError('path_denied', `Allowed file "${relPath}" escapes plugin directory via symlink`);
+    }
+    const resolvedRel = relative(baseReal, realTarget).replace(/\\/g, '/');
+    if (!isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)) {
+      throw new WasmPluginError(
+        'path_denied',
+        `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
+      );
+    }
+    const st = statSync(realTarget);
+    if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
+      throw new WasmPluginError('path_denied', `Allowed file "${relPath}" is not a readable regular file within limit`);
+    }
+    return readFileSync(realTarget, 'utf8');
+  };
 }
 
 /**
@@ -267,34 +307,7 @@ export async function testWasmPluginPackage(targetPath: string): Promise<WasmPlu
   });
   const manifest = installed.inspection.manifest;
   const approvedDirs = installed.record?.grantedDirs ?? [];
-
-  const readAllowedFile = loaded.baseDir
-    ? (relPath: string): string => {
-        if (!isRelativePathWithinAllowedDirs(relPath, approvedDirs)) {
-          throw new WasmPluginError('path_denied', `Path "${relPath}" is outside approved plugin allowedDirs`);
-        }
-        const candidate = resolve(loaded.baseDir!, relPath);
-        if (!existsSync(candidate)) {
-          throw new WasmPluginError('path_denied', `Allowed file not found: ${relPath}`);
-        }
-        const real = realpathSync(candidate);
-        if (!real.startsWith(loaded.baseDir! + sep)) {
-          throw new WasmPluginError('path_denied', `Allowed file "${relPath}" escapes plugin directory via symlink`);
-        }
-        const resolvedRel = relative(loaded.baseDir!, real).replace(/\\/g, '/');
-        if (!isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)) {
-          throw new WasmPluginError(
-            'path_denied',
-            `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
-          );
-        }
-        const st = statSync(real);
-        if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
-          throw new WasmPluginError('path_denied', `Allowed file "${relPath}" is not a readable regular file within limit`);
-        }
-        return readFileSync(real, 'utf8');
-      }
-    : undefined;
+  const readAllowedFile = createAllowedFileReader(loaded.baseDir, approvedDirs);
 
   const specs: readonly WasmPluginTestCaseSpec[] = manifest.tests && manifest.tests.length > 0
     ? manifest.tests

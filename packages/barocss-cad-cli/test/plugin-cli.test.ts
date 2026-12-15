@@ -484,3 +484,123 @@ test('sandboxed WASM plugin CLI (plugin check|test|inspect|install|run) and MCP 
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('#4120: CLI plugin run wires symlink-safe readAllowedFile for file:read plugins and rejects non-object --input with VALUE refusal', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'barocss-wasm-plugin-run-4120-'));
+  const runCliCapture = async (argv: string[]): Promise<{ code: number; json: Record<string, unknown> }> => {
+    const chunks: string[] = [];
+    const origWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array): boolean => {
+      chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stdout.write;
+    try {
+      const code = await runCli(argv);
+      const raw = chunks.join('').trim();
+      return { code, json: raw ? (JSON.parse(raw) as Record<string, unknown>) : {} };
+    } finally {
+      process.stdout.write = origWrite;
+    }
+  };
+
+  try {
+    // 1. Approved `file:read` plugin reading `presets/data.json` succeeds via CLI `plugin run`
+    const okDir = join(scratch, 'reader-ok');
+    mkdirSync(join(okDir, 'presets'), { recursive: true });
+    mkdirSync(join(okDir, 'other-dir'), { recursive: true });
+    writeFileSync(join(okDir, 'presets', 'data.json'), JSON.stringify({ thickness: 6 }), 'utf8');
+    writeFileSync(join(okDir, 'other-dir', 'secret.txt'), 'SECRET', 'utf8');
+    symlinkSync(join(okDir, 'other-dir', 'secret.txt'), join(okDir, 'presets', 'escape.txt'));
+
+    const okWasm = buildCommandRunnerWasmModule({
+      exportName: 'run',
+      commands: [
+        { command: 'read_file', args: { path: 'presets/data.json' } },
+        { command: 'set_param', args: { name: 'loaded', value: 1 } },
+      ],
+      output: { readOk: true },
+    });
+    const okManifest = {
+      schema: WASM_PLUGIN_MANIFEST_SCHEMA,
+      version: WASM_PLUGIN_MANIFEST_VERSION,
+      id: 'cli.reader-ok',
+      pluginVersion: '1.0.0',
+      name: 'Reader OK',
+      entry: 'plugin.wasm',
+      permissions: { commandGroups: ['file:read', 'param'], allowedDirs: ['presets'], net: false },
+      budget: { fuel: 50_000, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 8 },
+      entries: [
+        {
+          id: 'run',
+          title: 'Run Reader',
+          exportName: 'run',
+          inputSchema: { type: 'object', properties: { tag: { type: 'string' } } },
+        },
+      ],
+    };
+    writeFileSync(join(okDir, 'plugin.json'), JSON.stringify(okManifest, null, 2), 'utf8');
+    writeFileSync(join(okDir, 'plugin.wasm'), okWasm);
+
+    const okCheck = await checkWasmPluginPackage(okDir);
+    assert.equal(okCheck.ok, true);
+
+    const runOk = await runCliCapture([
+      'plugin', 'run', okDir, 'run',
+      '--approval-hash', okCheck.approvalHash!,
+      '--archive-hash', okCheck.archiveHash!,
+      '--input', '{"tag":"ok"}',
+    ]);
+    assert.equal(runOk.code, 0, `expected CLI plugin run to succeed with file:read, got: ${JSON.stringify(runOk.json)}`);
+    assert.equal(runOk.json.ok, true);
+    assert.deepEqual(runOk.json.output, { readOk: true });
+
+    // 2. Non-object or malformed `--input` returns structured VALUE refusal (exit 1), never TypeError
+    for (const badInput of ['null', '[1,2]', '42', '"hello"', '{bad']) {
+      const badRes = await runCliCapture([
+        'plugin', 'run', okDir, 'run',
+        '--approval-hash', okCheck.approvalHash!,
+        '--archive-hash', okCheck.archiveHash!,
+        '--input', badInput,
+      ]);
+      assert.equal(badRes.code, 1, `expected exit 1 for --input ${badInput}`);
+      assert.equal(badRes.json.ok, false);
+      assert.equal(
+        (badRes.json.refusal as { code: string } | undefined)?.code,
+        'VALUE',
+        `expected VALUE refusal for --input ${badInput}, got: ${JSON.stringify(badRes.json)}`,
+      );
+    }
+
+    // 3. Symlink escape (`presets/escape.txt -> ../other-dir/secret.txt`) is still refused with path_denied in CLI `plugin run`
+    const symDir = join(scratch, 'reader-sym');
+    mkdirSync(join(symDir, 'presets'), { recursive: true });
+    mkdirSync(join(symDir, 'other-dir'), { recursive: true });
+    writeFileSync(join(symDir, 'other-dir', 'secret.txt'), 'SECRET', 'utf8');
+    symlinkSync(join(symDir, 'other-dir', 'secret.txt'), join(symDir, 'presets', 'escape.txt'));
+    const symWasm = buildCommandRunnerWasmModule({
+      exportName: 'run',
+      commands: [{ command: 'read_file', args: { path: 'presets/escape.txt' } }],
+      swallowErrors: true,
+    });
+    const symManifest = {
+      ...okManifest,
+      id: 'cli.reader-sym',
+      permissions: { commandGroups: ['file:read'], allowedDirs: ['presets'], net: false },
+    };
+    writeFileSync(join(symDir, 'plugin.json'), JSON.stringify(symManifest, null, 2), 'utf8');
+    writeFileSync(join(symDir, 'plugin.wasm'), symWasm);
+    const symCheck = await checkWasmPluginPackage(symDir);
+    assert.equal(symCheck.ok, true);
+
+    const symRun = await runCliCapture([
+      'plugin', 'run', symDir, 'run',
+      '--approval-hash', symCheck.approvalHash!,
+      '--archive-hash', symCheck.archiveHash!,
+    ]);
+    assert.equal(symRun.code, 1);
+    assert.equal(symRun.json.ok, false);
+    assert.equal((symRun.json.refusal as { code: string } | undefined)?.code, 'path_denied');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});

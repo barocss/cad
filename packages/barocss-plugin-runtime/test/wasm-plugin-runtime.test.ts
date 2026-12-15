@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAX_APPROVED_FUEL,
+  WASM_BULK_FUEL_BYTES_PER_UNIT,
   WASM_PLUGIN_MANIFEST_SCHEMA,
   WASM_PLUGIN_MANIFEST_VERSION,
   WasmPluginApprovalStore,
@@ -424,4 +425,89 @@ test('AC3: poisons transaction even when guest swallows denial, rolls back inval
   const redone = redo(undone);
   assert.equal(currentDoc(redone).nodes.length, 4);
   assert.equal(currentDoc(redone).parameters.plateW, 40);
+});
+
+test('#4115: meters bulk memory.fill/memory.copy proportionally to byte length (blocks 16 MiB DoS loops, allows small benign ops)', async () => {
+  const store = new WasmPluginApprovalStore();
+  const baseStack = createCommandStack(emptyDoc());
+
+  // 1. Looped 16 MiB memory.fill must fail deterministically with fuel_exceeded before burning CPU
+  for (const kind of ['bulk-memory-fill', 'bulk-memory-copy'] as const) {
+    const id = `evil.${kind}`;
+    const wasm = buildAdversarialWasmModule(kind, { bulkBytes: 16 * 1024 * 1024, initialPages: 256, loop: true });
+    const zip = packWasmPluginArchive(
+      makeManifest({
+        id,
+        budget: { fuel: 250_000, memoryMiB: 16, stackDepth: 16, maxCommandCalls: 4 },
+      }),
+      wasm,
+    );
+    const insp = await inspectWasmPluginArchive(zip);
+    await store.install(zip, { approve: { approvalHash: insp.approvalHash, archiveHash: insp.archiveHash } });
+
+    const t0 = performance.now();
+    const tx = await runWasmPluginTransaction(baseStack, store, {
+      pluginId: id,
+      entryId: 'build',
+      archiveBytes: zip,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(tx.ok, false, `${kind} 16 MiB loop must fail`);
+    assert.equal(tx.error.code, 'fuel_exceeded', `${kind} must trip fuel_exceeded`);
+    assert.ok(elapsedMs < 500, `${kind} 16 MiB loop must terminate quickly (took ${elapsedMs.toFixed(1)} ms)`);
+    assert.equal(tx.doc.nodes.length, 0);
+  }
+
+  // 2. Unsigned u32 wraparound length (i32 -1 => 0xffffffff bytes) must trip fuel_exceeded before bulk op executes
+  const hugeLenWasm = buildAdversarialWasmModule('bulk-memory-fill', {
+    bulkBytes: -1,
+    initialPages: 1,
+    loop: false,
+  });
+  const hugeLenZip = packWasmPluginArchive(
+    makeManifest({
+      id: 'evil.bulk-u32-max',
+      budget: { fuel: MAX_APPROVED_FUEL, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 },
+    }),
+    hugeLenWasm,
+  );
+  const hugeLenInsp = await inspectWasmPluginArchive(hugeLenZip);
+  await store.install(hugeLenZip, {
+    approve: { approvalHash: hugeLenInsp.approvalHash, archiveHash: hugeLenInsp.archiveHash },
+  });
+  const hugeLenTx = await runWasmPluginTransaction(baseStack, store, {
+    pluginId: 'evil.bulk-u32-max',
+    entryId: 'build',
+    archiveBytes: hugeLenZip,
+  });
+  assert.equal(hugeLenTx.ok, false);
+  assert.equal(hugeLenTx.error.code, 'fuel_exceeded');
+
+  // 3. Benign 128-byte one-shot memory.fill & memory.copy succeed with proportional fuel metering
+  for (const kind of ['bulk-memory-fill', 'bulk-memory-copy'] as const) {
+    const id = `benign.${kind}`;
+    const wasm = buildAdversarialWasmModule(kind, { bulkBytes: 128, initialPages: 1, loop: false });
+    const zip = packWasmPluginArchive(
+      makeManifest({
+        id,
+        budget: { fuel: 10_000, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 },
+      }),
+      wasm,
+    );
+    const insp = await inspectWasmPluginArchive(zip);
+    await store.install(zip, { approve: { approvalHash: insp.approvalHash, archiveHash: insp.archiveHash } });
+
+    const tx = await runWasmPluginTransaction(baseStack, store, {
+      pluginId: id,
+      entryId: 'build',
+      archiveBytes: zip,
+    });
+    assert.equal(tx.ok, true, `benign 128-byte ${kind} must succeed`);
+    const minExpectedBulkCost = Math.ceil(128 / WASM_BULK_FUEL_BYTES_PER_UNIT);
+    assert.ok(
+      tx.execution.metrics.fuelUsed > minExpectedBulkCost,
+      `expected proportional bulk fuel > ${minExpectedBulkCost}, got ${tx.execution.metrics.fuelUsed}`,
+    );
+  }
 });

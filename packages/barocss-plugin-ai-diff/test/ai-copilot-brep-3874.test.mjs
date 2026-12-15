@@ -132,3 +132,57 @@ test('#3874 rejects non-finite dimensions and negative/non-finite feature params
   assert.equal(bench.qualified, true);
   assert.equal(bench.firstPassBrepValidRatePct, 100);
 });
+
+test('#4114 omits overlapping bolt-circle holes on small circular flanges while preserving valid larger flanges', () => {
+  // Small circular flanges where 12 bolt-circle holes cannot fit without overlapping
+  for (const W of [5, 6]) {
+    const res = compileCopilotGraphToBrep(makeGraph({
+      family: 'flange',
+      W,
+      D: W,
+      H: 10,
+      profile: 'circle',
+      features: [{ id: 'f_holes', kind: 'hole-pattern', params: { count: 12, diameterMM: 1.0 } }],
+    }));
+    assert.equal(res.holeCountBuilt, 0, `W=${W} flange must omit overlapping 12-hole bolt circle`);
+    assert.equal(res.recoveredGeometry, true, `W=${W} must flag recoveredGeometry`);
+    assert.ok(
+      res.recoveryNotes.some(note => note.toLowerCase().includes('omitted bolt-circle')),
+      `W=${W} should record omitted bolt-circle recovery note, got: ${JSON.stringify(res.recoveryNotes)}`,
+    );
+    assert.equal(res.check.valid, true);
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  }
+
+  // Tight bored flange where chord spacing is insufficient for 12 holes -> keeps bore, omits overlapping bolt holes
+  const tightBored = compileCopilotGraphToBrep(makeGraph({
+    family: 'flange',
+    W: 12,
+    D: 12,
+    H: 10,
+    profile: 'circle',
+    features: [
+      { id: 'f_bore', kind: 'bore', params: { diameterMM: 4 } },
+      { id: 'f_holes', kind: 'hole-pattern', params: { count: 12, diameterMM: 2.0 } },
+    ],
+  }));
+  assert.equal(tightBored.holeCountBuilt, 1, 'tight bored flange must keep center bore and omit overlapping bolt holes');
+  assert.equal(tightBored.check.valid, true);
+  assert.equal(checkBrep(tightBored.brep, { strict: true }).valid, true);
+
+  // Normal flange preserves center bore + all 6 bolt-circle holes cleanly
+  const normalFlange = compileCopilotGraphToBrep(makeGraph({
+    family: 'flange',
+    W: 60,
+    D: 60,
+    H: 12,
+    profile: 'circle',
+    features: [
+      { id: 'f_bore', kind: 'bore', params: { diameterMM: 20 } },
+      { id: 'f_holes', kind: 'hole-pattern', params: { count: 6, diameterMM: 6 } },
+    ],
+  }));
+  assert.equal(normalFlange.holeCountBuilt, 7, 'normal flange should build 1 bore + 6 bolt holes');
+  assert.equal(normalFlange.check.valid, true);
+  assert.equal(checkBrep(normalFlange.brep, { strict: true }).valid, true);
+});
