@@ -498,6 +498,42 @@ export function exportDocumentToCommandScript(
         break;
       }
 
+      case 'rail-revolve': {
+        const axisParam = node.axis
+          ? (node.axis.origin.length === 3
+            ? {
+                origin: [
+                  resolveDim(node.axis.origin[0], doc.parameters),
+                  resolveDim(node.axis.origin[1], doc.parameters),
+                  resolveDim(node.axis.origin[2], doc.parameters),
+                ],
+                direction: [...node.axis.direction],
+              }
+            : {
+                origin: [
+                  resolveDim(node.axis.origin[0], doc.parameters),
+                  resolveDim(node.axis.origin[1], doc.parameters),
+                ],
+                direction: Array.isArray(node.axis.direction) ? [...node.axis.direction] : node.axis.direction,
+              })
+          : undefined;
+        commands.push({
+          id: 'rail_revolve',
+          label: id,
+          params: {
+            profile: mapIdx(node.profile),
+            rail: mapIdx(node.rail),
+            ...(axisParam ? { axis: axisParam } : {}),
+            ...(node.scaleMode && node.scaleMode !== 'radial-proportional' ? { scaleMode: node.scaleMode } : {}),
+            ...(node.referenceRadius !== undefined ? { referenceRadius: resolveDim(node.referenceRadius, doc.parameters) } : {}),
+            ...(node.capEnds === false ? { capEnds: false } : {}),
+            ...(node.solid === false ? { solid: false } : {}),
+          },
+        });
+        recordMapping(i, id);
+        break;
+      }
+
       case 'sweep-curve': {
         commands.push({
           id: 'sweep',

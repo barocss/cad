@@ -202,6 +202,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...(node.referenceFace ? { referenceFace: name(node.referenceFace) } : {}),
     };
     case 'surface-revolve': return { ...node, sketch: node.sketch + k };
+    case 'rail-revolve': return { ...node, profile: node.profile + k, rail: node.rail + k };
     case 'surface-loft': return { ...node, sections: node.sections.map(s => s + k) };
     case 'surface-sweep': return { ...node, profile: node.profile + k, path: node.path + k };
     case 'offset-surface': return { ...node, parent: ref(node.parent), faces: node.faces.map(name) };

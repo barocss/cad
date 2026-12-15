@@ -89,6 +89,7 @@ const STATIC_BODY_ROOT_SPECS: readonly { readonly kind: string; readonly categor
   { kind: 'network-surface', category: 'surface' },
   { kind: 'surface-extrude', category: 'surface' },
   { kind: 'surface-revolve', category: 'surface' },
+  { kind: 'rail-revolve', category: 'solid' },
   { kind: 'surface-loft', category: 'surface' },
   { kind: 'surface-sweep', category: 'surface' },
   { kind: 'offset-surface', category: 'surface' },

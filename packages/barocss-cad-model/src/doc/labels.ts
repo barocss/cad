@@ -134,6 +134,13 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
       const dirTag = node.direction === 'symmetric' ? ' · sym' : node.direction === 'two' ? ` + ${fmt(node.angle2 ?? 90)}°` : '';
       return `Revolve surface ${fmt(a)}°${dirTag}`;
     }
+    case 'rail-revolve': {
+      const tags = [
+        node.scaleMode === 'rigid-offset' ? 'rigid' : null,
+        node.solid === false ? 'surface' : null,
+      ].filter(Boolean).join(' · ');
+      return `Rail revolve${tags ? ` · ${tags}` : ''}`;
+    }
     case 'surface-loft': {
       const tags = [node.smooth ? 'smooth' : null, node.closed ? 'closed' : null].filter(Boolean).join(' · ');
       return `Loft surface (${node.sections.length})${tags ? ` · ${tags}` : ''}`;
