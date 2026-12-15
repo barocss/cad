@@ -112,6 +112,7 @@ export function captureRaster(meshes: readonly Mesh[], camera: Camera, grid: Gri
     if (!Number.isFinite(Math.fround(localGrid.height)) || !Number.isFinite(Math.fround(localGrid.fade)) || !packedCoordinatesFinite(phase) || !packedCoordinatesFinite(axis)) return null;
   }
   const local = new Camera({ position: sub(camera.position, O), target: sub(camera.target, O), up: camera.up, projection: camera.projection, fovY: camera.fovY });
+  local.orthoHalfHeight = camera.orthoHalfHeight;
   local.near = camera.near; local.far = camera.far; local.autoClip = camera.autoClip;
   const b = camera.basis();
   if (!packedCoordinatesFinite(local.position) || !packedCoordinatesFinite(b.forward) || (b.forward[0] === 0 && b.forward[1] === 0 && b.forward[2] === 0)) return null;
@@ -149,7 +150,7 @@ function appendRasterVector(key: unknown[], value: readonly number[] | null | un
 }
 /** Snapshot actual values, including nonfinite and signed-zero transitions, without JSON coercion. */
 export function rasterInputs(meshes: readonly Mesh[], camera: Camera, grid: GridOptions | null | undefined, lights: readonly Light[], environment: Environment, clip: ClipFrame | null): unknown[] {
-  const key: unknown[] = [camera, ...camera.position, ...camera.target, ...camera.up, camera.projection, camera.fovY, camera.near, camera.far, camera.autoClip, clip,
+  const key: unknown[] = [camera, ...camera.position, ...camera.target, ...camera.up, camera.projection, camera.fovY, camera.orthoHalfHeight, camera.near, camera.far, camera.autoClip, clip,
     grid?.visible, grid?.cell, grid?.major, grid?.height, grid?.opacity, environment.softShadows];
   const color = grid?.color;
   if (typeof color === 'string') key.push(color); else appendRasterVector(key, color);
