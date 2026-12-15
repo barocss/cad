@@ -424,6 +424,8 @@ export function createWebHidSixDofAdapter(options: WebHidSixDofAdapterOptions): 
   }
 
   const bound = new Map<WebHidDeviceLike, BoundDevice>();
+  const opening = new Map<WebHidDeviceLike, Promise<void>>();
+  const disconnectedWhileOpening = new WeakSet<WebHidDeviceLike>();
   let nextSeq = 1;
   let activeDeviceId: string | null = null;
   let disposed = false;
@@ -442,92 +444,115 @@ export function createWebHidSixDofAdapter(options: WebHidSixDofAdapterOptions): 
     options.onDevicesChange?.(listDeviceInfos(), activeDeviceId);
   };
 
-  const attachDevice = async (device: WebHidDeviceLike): Promise<void> => {
-    if (disposed || bound.has(device) || !isEligibleSixDofHidDevice(device)) return;
-    try {
-      if (!device.opened) {
-        await device.open();
-      }
-    } catch (error) {
-      // Do not fail or block other eligible devices if an idle/busy HID interface refuses open()!
-      options.onError?.(error);
-      return;
+  const attachDevice = (device: WebHidDeviceLike): Promise<void> => {
+    if (disposed || bound.has(device) || !isEligibleSixDofHidDevice(device)) {
+      return Promise.resolve();
     }
-    if (disposed || bound.has(device)) return;
-    const id = `hid-${device.vendorId.toString(16)}-${device.productId.toString(16)}-${nextSeq++}`;
-    const entry: BoundDevice = {
-      id,
-      device,
-      tx: 0,
-      ty: 0,
-      tz: 0,
-      rx: 0,
-      ry: 0,
-      rz: 0,
-      listener: (event: WebHidInputReportEventLike) => {
-        if (disposed) return;
-        const parsed = parseSixDofHidReport(event.reportId, event.data);
-        if (parsed.kind === 'ignored') return;
-        if (parsed.kind === 'buttons') {
+    const inFlight = opening.get(device);
+    if (inFlight) return inFlight;
+
+    disconnectedWhileOpening.delete(device);
+    const task = (async (): Promise<void> => {
+      let openedByUs = false;
+      try {
+        if (!device.opened) {
+          await device.open();
+          openedByUs = true;
+        }
+      } catch (error) {
+        // Do not fail or block other eligible devices if an idle/busy HID interface refuses open()!
+        if (!disposed) options.onError?.(error);
+        return;
+      }
+      if (disposed || bound.has(device) || disconnectedWhileOpening.has(device)) {
+        if (openedByUs && device.opened) {
+          try { await device.close(); } catch { /* ignore */ }
+        }
+        return;
+      }
+      const id = `hid-${device.vendorId.toString(16)}-${device.productId.toString(16)}-${nextSeq++}`;
+      const entry: BoundDevice = {
+        id,
+        device,
+        tx: 0,
+        ty: 0,
+        tz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        listener: (event: WebHidInputReportEventLike) => {
+          if (disposed) return;
+          const parsed = parseSixDofHidReport(event.reportId, event.data);
+          if (parsed.kind === 'ignored') return;
+          if (parsed.kind === 'buttons') {
+            options.onMotion({
+              deviceId: entry.id,
+              transport: 'webhid',
+              raw: ZERO_MOTION,
+              rawFullScale: fullScale,
+              buttons: parsed.buttons,
+            });
+            return;
+          }
+          if (parsed.kind === 'combined') {
+            entry.tx = parsed.tx ?? 0;
+            entry.ty = parsed.ty ?? 0;
+            entry.tz = parsed.tz ?? 0;
+            entry.rx = parsed.rx ?? 0;
+            entry.ry = parsed.ry ?? 0;
+            entry.rz = parsed.rz ?? 0;
+          } else if (parsed.kind === 'translation') {
+            entry.tx = parsed.tx ?? 0;
+            entry.ty = parsed.ty ?? 0;
+            entry.tz = parsed.tz ?? 0;
+          } else if (parsed.kind === 'rotation') {
+            entry.rx = parsed.rx ?? 0;
+            entry.ry = parsed.ry ?? 0;
+            entry.rz = parsed.rz ?? 0;
+          }
+
+          const peak = Math.max(
+            Math.abs(entry.tx), Math.abs(entry.ty), Math.abs(entry.tz),
+            Math.abs(entry.rx), Math.abs(entry.ry), Math.abs(entry.rz),
+          );
+          // Ignore idle keep-alive zero reports from non-active interfaces (e.g. idle wireless receivers)
+          if (peak < activeThreshold) {
+            if (activeDeviceId !== entry.id) return;
+          } else if (activeDeviceId !== entry.id) {
+            activeDeviceId = entry.id;
+            emitDevices();
+          }
+
           options.onMotion({
             deviceId: entry.id,
             transport: 'webhid',
-            raw: ZERO_MOTION,
+            raw: Object.freeze({
+              tx: entry.tx,
+              ty: entry.ty,
+              tz: entry.tz,
+              rx: entry.rx,
+              ry: entry.ry,
+              rz: entry.rz,
+            }),
             rawFullScale: fullScale,
-            buttons: parsed.buttons,
           });
-          return;
-        }
-        if (parsed.kind === 'combined') {
-          entry.tx = parsed.tx ?? 0;
-          entry.ty = parsed.ty ?? 0;
-          entry.tz = parsed.tz ?? 0;
-          entry.rx = parsed.rx ?? 0;
-          entry.ry = parsed.ry ?? 0;
-          entry.rz = parsed.rz ?? 0;
-        } else if (parsed.kind === 'translation') {
-          entry.tx = parsed.tx ?? 0;
-          entry.ty = parsed.ty ?? 0;
-          entry.tz = parsed.tz ?? 0;
-        } else if (parsed.kind === 'rotation') {
-          entry.rx = parsed.rx ?? 0;
-          entry.ry = parsed.ry ?? 0;
-          entry.rz = parsed.rz ?? 0;
-        }
+        },
+      };
+      bound.set(device, entry);
+      device.addEventListener('inputreport', entry.listener);
+      emitDevices();
+    })().finally(() => {
+      opening.delete(device);
+    });
 
-        const peak = Math.max(
-          Math.abs(entry.tx), Math.abs(entry.ty), Math.abs(entry.tz),
-          Math.abs(entry.rx), Math.abs(entry.ry), Math.abs(entry.rz),
-        );
-        // Ignore idle keep-alive zero reports from non-active interfaces (e.g. idle wireless receivers)
-        if (peak < activeThreshold) {
-          if (activeDeviceId !== entry.id) return;
-        } else if (activeDeviceId !== entry.id) {
-          activeDeviceId = entry.id;
-          emitDevices();
-        }
-
-        options.onMotion({
-          deviceId: entry.id,
-          transport: 'webhid',
-          raw: Object.freeze({
-            tx: entry.tx,
-            ty: entry.ty,
-            tz: entry.tz,
-            rx: entry.rx,
-            ry: entry.ry,
-            rz: entry.rz,
-          }),
-          rawFullScale: fullScale,
-        });
-      },
-    };
-    bound.set(device, entry);
-    device.addEventListener('inputreport', entry.listener);
-    emitDevices();
+    opening.set(device, task);
+    return task;
   };
 
   const detachDevice = (device: WebHidDeviceLike): void => {
+    if (opening.has(device)) {
+      disconnectedWhileOpening.add(device);
+    }
     const entry = bound.get(device);
     if (!entry) return;
     bound.delete(device);
@@ -550,6 +575,7 @@ export function createWebHidSixDofAdapter(options: WebHidSixDofAdapterOptions): 
   const connectExisting = async (): Promise<readonly SixDofConnectedDeviceInfo[]> => {
     if (disposed || !hid) return [];
     const devices = await hid.getDevices();
+    if (disposed) return [];
     await Promise.allSettled(devices.map(d => attachDevice(d)));
     return listDeviceInfos();
   };
@@ -561,6 +587,7 @@ export function createWebHidSixDofAdapter(options: WebHidSixDofAdapterOptions): 
       ...SIX_DOF_HID_VENDOR_IDS.map(vendorId => ({ vendorId })),
     ];
     const picked = await hid.requestDevice({ filters });
+    if (disposed) return [];
     await Promise.allSettled(picked.map(d => attachDevice(d)));
     return listDeviceInfos();
   };
@@ -576,14 +603,18 @@ export function createWebHidSixDofAdapter(options: WebHidSixDofAdapterOptions): 
       hid?.removeEventListener?.('connect', onConnect);
       hid?.removeEventListener?.('disconnect', onDisconnect);
       const entries = Array.from(bound.values());
+      const pendingOpens = Array.from(opening.values());
       bound.clear();
       activeDeviceId = null;
-      await Promise.allSettled(entries.map(async (entry) => {
-        try { entry.device.removeEventListener('inputreport', entry.listener); } catch { /* ignore */ }
-        if (entry.device.opened) {
-          try { await entry.device.close(); } catch { /* ignore */ }
-        }
-      }));
+      await Promise.allSettled([
+        ...entries.map(async (entry) => {
+          try { entry.device.removeEventListener('inputreport', entry.listener); } catch { /* ignore */ }
+          if (entry.device.opened) {
+            try { await entry.device.close(); } catch { /* ignore */ }
+          }
+        }),
+        ...pendingOpens,
+      ]);
       emitDevices();
     },
   };

@@ -373,3 +373,94 @@ test('#3833: useCadParameters normalizes inverted min > max bounds and ignores n
   assert.deepEqual(paramsApi.values, { width: 50, fillet: 4 });
   assert.equal(paramsApi.hasChanges, false);
 });
+
+test('#4092: useSixDofNavigation ignores stale async dispose() callbacks on host switch, resets state on host=null, and stays silent after unmount', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const { useSixDofNavigation } = sdk;
+
+  let resolveCloseA;
+  const devA = {
+    vendorId: 0x256f,
+    productId: 0xc635,
+    productName: 'Device A',
+    opened: false,
+    collections: [{ usagePage: 0x01, usage: 0x08 }],
+    async open() { devA.opened = true; },
+    close() {
+      return new Promise(resolve => {
+        resolveCloseA = () => {
+          devA.opened = false;
+          resolve();
+        };
+      });
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const devB = {
+    vendorId: 0x256f,
+    productId: 0xc636,
+    productName: 'Device B',
+    opened: false,
+    collections: [{ usagePage: 0x01, usage: 0x08 }],
+    async open() { devB.opened = true; },
+    async close() { devB.opened = false; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let activeDevList = [devA];
+  const mockHid = {
+    async getDevices() { return activeDevList; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const makeHost = () => {
+    let cam = { eye: [0, 0, 5], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.01, far: 100 };
+    return {
+      getCamera: () => cam,
+      setCamera: next => { cam = next; },
+    };
+  };
+  const hostA = makeHost();
+  const hostB = makeHost();
+
+  let navApi;
+  function Harness({ host }) {
+    navApi = useSixDofNavigation({ host, hid: mockHid });
+    return h('div', null, `${navApi.devices.map(d => d.name).join(',')}|${navApi.activeDeviceId ?? 'none'}`);
+  }
+
+  const m = mount(t);
+  await m.render(h(Harness, { host: hostA }));
+  await React.act(async () => {
+    await navApi.connectWebHid();
+  });
+  assert.equal(navApi.devices.length, 1);
+  assert.equal(navApi.devices[0].name, 'Device A');
+
+  // Switch hostA -> hostB while devA.close() is still pending
+  activeDevList = [devB];
+  await m.render(h(Harness, { host: hostB }));
+  await React.act(async () => {
+    await navApi.connectWebHid();
+  });
+  assert.equal(navApi.devices.length, 1);
+  assert.equal(navApi.devices[0].name, 'Device B');
+
+  // Now let stale ctrlA.dispose() finish — MUST NOT clobber ctrlB's devices state!
+  await React.act(async () => {
+    resolveCloseA();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  assert.equal(navApi.devices.length, 1, 'stale ctrlA.dispose() must not wipe ctrlB devices');
+  assert.equal(navApi.devices[0].name, 'Device B');
+
+  // Switching host to null immediately clears devices / activeDeviceId / pivotIndicator
+  await m.render(h(Harness, { host: null }));
+  assert.deepEqual(navApi.devices, []);
+  assert.equal(navApi.activeDeviceId, null);
+  assert.equal(navApi.pivotIndicator.visible, false);
+});

@@ -78,25 +78,40 @@ export function useSixDofNavigation(options: UseSixDofNavigationOptions = {}): U
   React.useEffect(() => {
     if (!options.host) {
       controllerRef.current = null;
+      setDevices([]);
+      setActiveDeviceId(null);
+      setPivotIndicator(DEFAULT_HIDDEN_PIVOT);
       return;
     }
+    let cancelled = false;
+    setDevices([]);
+    setActiveDeviceId(null);
+    setPivotIndicator(DEFAULT_HIDDEN_PIVOT);
     const ctrl = createSixDofNavigationController({
       host: options.host,
       initialConfig: configRef.current,
       hid: options.hid,
       openAxisUrl: options.openAxisUrl,
       createWebSocket: options.createWebSocket,
-      onPivotIndicatorChange: setPivotIndicator,
+      onPivotIndicatorChange: state => {
+        if (!cancelled) setPivotIndicator(state);
+      },
       onDevicesChange: (nextDevices, nextActive) => {
+        if (cancelled) return;
         setDevices(nextDevices);
         setActiveDeviceId(nextActive);
       },
-      onError: err => onErrorRef.current?.(err),
+      onError: err => {
+        if (!cancelled) onErrorRef.current?.(err);
+      },
     });
     controllerRef.current = ctrl;
     setConfig(ctrl.getConfig());
     return () => {
-      controllerRef.current = null;
+      cancelled = true;
+      if (controllerRef.current === ctrl) {
+        controllerRef.current = null;
+      }
       void ctrl.dispose();
     };
   }, [options.host, options.hid, options.openAxisUrl, options.createWebSocket]);
