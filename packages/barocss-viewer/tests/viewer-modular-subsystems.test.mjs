@@ -13,6 +13,7 @@ export { computeOrbitCamera, computePanCamera, computeZoomCamera } from './packa
 export { attachViewerKeyboardControls } from './packages/barocss-viewer/src/viewer-controls.ts';
 export { projectNativePointToScreen } from './packages/barocss-viewer/src/viewer-native-measurement.ts';
 export { pickViewerSurface, pickViewerGeometry } from './packages/barocss-viewer/src/viewer-picking.ts';
+export { Presenter } from './packages/barocss-viewer/src/presenter.ts';
 export { projectWorldPointToScreen } from './packages/barocss-viewer/src/review-plugin.ts';
 export { prepareViewerReviewCandidate } from './packages/barocss-viewer/src/viewer-review.ts';
 `,
@@ -53,6 +54,7 @@ const {
   projectNativePointToScreen,
   pickViewerSurface,
   pickViewerGeometry,
+  Presenter,
   projectWorldPointToScreen,
   prepareViewerReviewCandidate,
 } = api;
@@ -389,4 +391,127 @@ test('#4043 orthographic surface/curve picking and native measurement projection
   const pDefaultReview = projectWorldPointToScreen([5, 2.5, 12], orthoDefaultCam, 800, 400, 1);
   assert.ok(pDefault);
   assert.ok(Math.abs(pDefault.xCss - pDefaultReview.xCss) < 1e-6 && Math.abs(pDefault.yCss - pDefaultReview.yCss) < 1e-6);
+});
+
+test('#4079 computeZoomCamera scales explicit orthographic orthoHeight and keeps picking, projection, and Presenter point sizing consistent', () => {
+  const canvas = {
+    width: 800,
+    height: 400, // aspect = 2
+    getBoundingClientRect: () => ({ width: 800, height: 400 }),
+  };
+  const orthoCam = {
+    eye: [0, 0, 100],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovY: 45,
+    near: 0.1,
+    far: 1000,
+    projection: 'orthographic',
+    orthoHeight: 100,
+  };
+
+  // 1. 2x zoom-in scales distance (100 -> 50) AND explicit orthoHeight (100 -> 50); 0.5x zoom-out restores 100
+  const zoomedIn = computeZoomCamera(orthoCam, 2);
+  assert.ok(Math.abs(zoomedIn.eye[2] - 50) < 1e-9);
+  assert.equal(zoomedIn.projection, 'orthographic');
+  assert.ok(Math.abs(zoomedIn.orthoHeight - 50) < 1e-9, `expected orthoHeight=50, got ${zoomedIn.orthoHeight}`);
+  const zoomedBack = computeZoomCamera(zoomedIn, 0.5);
+  assert.ok(Math.abs(zoomedBack.eye[2] - 100) < 1e-9);
+  assert.ok(Math.abs(zoomedBack.orthoHeight - 100) < 1e-9);
+
+  // 2. Projection and picking reflect the 2x zoomed orthographic frustum (halfH = 25, halfW = 50)
+  //    World point (25, 12.5, 10):
+  //      - Before zoom (halfW=100, halfH=50): ndc = (0.25, 0.25) -> xCss = 500, yCss = 150
+  //      - After 2x zoom (halfW=50, halfH=25): ndc = (0.5, 0.5) -> xCss = 600, yCss = 100
+  const pt = { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [25, 12.5, 10] };
+  const beforeNative = projectNativePointToScreen(pt, undefined, 1, orthoCam, canvas, null);
+  const afterNative = projectNativePointToScreen(pt, undefined, 1, zoomedIn, canvas, null);
+  const afterReview = projectWorldPointToScreen([25, 12.5, 10], zoomedIn, 800, 400, 1);
+  assert.ok(beforeNative && afterNative);
+  assert.ok(Math.abs(beforeNative.xCss - 500) < 1e-6 && Math.abs(beforeNative.yCss - 150) < 1e-6);
+  assert.ok(Math.abs(afterNative.xCss - 600) < 1e-6 && Math.abs(afterNative.yCss - 100) < 1e-6);
+  assert.ok(Math.abs(afterReview.xCss - 600) < 1e-6 && Math.abs(afterReview.yCss - 100) < 1e-6);
+
+  // Quad centered at (25, 12.5, 10) must be hit at pixel (600, 100) ONLY after 2x zoom
+  const quadPositions = new Float64Array([
+    24, 11.5, 10,
+    26, 11.5, 10,
+    26, 13.5, 10,
+    24, 13.5, 10,
+  ]);
+  const pickCtx = {
+    canvas,
+    camera: zoomedIn,
+    mmToSceneUnit: 1,
+    packets: [{
+      modelId: 'm1',
+      packet: {
+        surfaceId: 's_zoom',
+        positions: quadPositions,
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+        parameters: new Float64Array([0, 0, 1, 0, 1, 1, 0, 1]),
+      },
+    }],
+    curves: [],
+    motion: null,
+    geometryMotion: null,
+    visible: () => true,
+    nativeModel: () => null,
+  };
+  const hitAfter = pickViewerSurface(pickCtx, 600, 100);
+  assert.ok(hitAfter, '2x zoomed orthographic pick at (600, 100) must hit quad at (25, 12.5, 10)');
+  assert.ok(Math.abs(hitAfter.positionScene[0] - 25) < 1e-6 && Math.abs(hitAfter.positionScene[1] - 12.5) < 1e-6);
+  assert.equal(pickViewerSurface({ ...pickCtx, camera: orthoCam }, 600, 100), null);
+
+  // 3. Extreme repeated zoom-in & zoom-out clamp orthoHeight safely without 0/NaN/Infinity
+  let camIn = orthoCam;
+  for (let i = 0; i < 16; i++) {
+    camIn = computeZoomCamera(camIn, 10);
+    assert.ok(Number.isFinite(camIn.orthoHeight) && camIn.orthoHeight >= 1e-4);
+  }
+  const clampedAtMin = computeZoomCamera(camIn, 10);
+  assert.equal(clampedAtMin.orthoHeight, camIn.orthoHeight, 'orthoHeight stays locked once distance hits MIN_ZOOM_DISTANCE');
+
+  let camOut = orthoCam;
+  for (let i = 0; i < 16; i++) {
+    camOut = computeZoomCamera(camOut, 0.1);
+    assert.ok(Number.isFinite(camOut.orthoHeight) && camOut.orthoHeight <= 2e6);
+  }
+  const clampedAtMax = computeZoomCamera(camOut, 0.1);
+  assert.equal(clampedAtMax.orthoHeight, camOut.orthoHeight, 'orthoHeight stays locked once distance hits MAX_ZOOM_DISTANCE');
+
+  // 4. Perspective and orthographic cameras without valid explicit orthoHeight do not synthesize orthoHeight
+  const orthoNoHeight = computeZoomCamera({ ...orthoCam, orthoHeight: undefined }, 2);
+  assert.equal(orthoNoHeight.orthoHeight, undefined);
+  const persp = computeZoomCamera({ ...BASE_CAMERA, projection: 'perspective' }, 2);
+  assert.equal(persp.orthoHeight, undefined);
+
+  // 5. Presenter.show sizes point dots using resolveOrthoHalfHeight (explicit orthoHeight / canvas.height)
+  const recordedPointRadii = [];
+  let recordedProjection = 'perspective';
+  const fakeCore = {
+    canvas: { width: 800, height: 400 },
+    camera: { projection: 'perspective', position: [0, 0, 10], target: [0, 0, 0], up: [0, 1, 0], fovY: 45, near: 0.1, far: 1000, autoClip: false },
+    lights: [],
+    environment: {},
+    setBackground() {},
+    createGeometry() { return { dispose() {} }; },
+    add(_geom, opts) {
+      if (opts?.instances?.transforms) {
+        recordedPointRadii.push(opts.instances.transforms[0]);
+      }
+      recordedProjection = fakeCore.camera.projection;
+      return { remove() {}, geometry: { dispose() {} } };
+    },
+    requestRender() {},
+  };
+  const presenter = new Presenter(fakeCore);
+  const pointItems = [{ kind: 'points', positions: new Float32Array([0, 0, 0]), color: [1, 1, 1], sizePx: 10 }];
+  presenter.show({ items: pointItems, camera: orthoCam, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  presenter.show({ items: pointItems, camera: zoomedIn, lighting: null, background: [0, 0, 0], mmToScene: 1 });
+  assert.equal(recordedProjection, 'orthographic');
+  // Before zoom: orthoHeight=100, height=400 -> pixel=0.25 -> r = (10/2)*0.25 = 1.25
+  // After 2x zoom: orthoHeight=50, height=400 -> pixel=0.125 -> r = (10/2)*0.125 = 0.625
+  assert.ok(Math.abs(recordedPointRadii[0] - 1.25) < 1e-6, `expected r=1.25 before zoom, got ${recordedPointRadii[0]}`);
+  assert.ok(Math.abs(recordedPointRadii[1] - 0.625) < 1e-6, `expected r=0.625 after 2x zoom, got ${recordedPointRadii[1]}`);
 });
