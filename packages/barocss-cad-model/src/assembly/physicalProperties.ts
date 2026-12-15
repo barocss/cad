@@ -588,17 +588,23 @@ function pruneEmptyLook(look: BodyLook): BodyLook | null {
   return Object.keys(next).length > 0 ? next : null;
 }
 
+const FORBIDDEN_BODY_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function updateBodyLookField(
   doc: StudioDoc,
   bodyKey: string,
   updater: (prev: BodyLook) => BodyLook,
 ): StudioDoc {
   const trimmed = bodyKey.trim();
-  if (!trimmed) {
-    throw refusal('INPUT_TARGET', 'bodyKey must be a non-empty string.');
+  if (!trimmed || FORBIDDEN_BODY_KEYS.has(trimmed)) {
+    throw refusal(
+      'INPUT_TARGET',
+      !trimmed ? 'bodyKey must be a non-empty string.' : `bodyKey "${trimmed}" is a reserved property name.`,
+    );
   }
   const bodies: Record<string, BodyLook> = { ...(doc.bodies ?? {}) };
-  const updated = pruneEmptyLook(updater(bodies[trimmed] ?? {}));
+  const prev: BodyLook = Object.hasOwn(bodies, trimmed) ? bodies[trimmed] : {};
+  const updated = pruneEmptyLook(updater(prev));
   if (updated) bodies[trimmed] = updated;
   else delete bodies[trimmed];
   const nextDoc: StudioDoc = { ...doc };

@@ -111,8 +111,9 @@ export function resolveLinkCollisionOverride(
   if (bodyOverrides.every(o => o?.enabled === false)) {
     return bodyOverrides[0];
   }
-  // Return first explicit override on a body (single-body parts and uniform multi-body parts)
-  return bodyOverrides.find(o => o !== undefined);
+  // Return first explicit active override on a body (skip individual `enabled: false` overrides
+  // so multi-body links still collide their remaining enabled bodies via `activeCollisionBodies`)
+  return bodyOverrides.find(o => o !== undefined && o.enabled !== false);
 }
 
 /**
@@ -128,6 +129,17 @@ export function buildLinkVisualAndCollision(
 ): { readonly ok: true; readonly data: LinkVisualAndCollision | null } | { readonly ok: false; readonly code: 'NO_HULL' | 'COLLISION_OVERRIDE_INVALID' | 'COLLISION_BODY_MISSING'; readonly message: string } {
   if (bodies.length === 0) return { ok: true, data: null };
 
+  if (instanceOverride === undefined && doc !== null) {
+    for (const b of bodies) {
+      const bodyOv = lookOf(doc, b).collisionOverride;
+      if (bodyOv !== undefined) {
+        const issues = validateCollisionOverride(bodyOv, `${linkName}:${b.key}.collisionOverride`);
+        if (issues.length > 0) {
+          return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${issues[0].message}` };
+        }
+      }
+    }
+  }
   const effectiveOverride = resolveLinkCollisionOverride(doc, bodies, instanceOverride);
   if (effectiveOverride !== undefined) {
     const issues = validateCollisionOverride(effectiveOverride, `${linkName}.collisionOverride`);

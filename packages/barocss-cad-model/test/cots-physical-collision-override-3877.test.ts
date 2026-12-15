@@ -7,10 +7,12 @@ import {
   type PhysicalOverride,
 } from '../src/doc/physicalOverride';
 import type { StudioDoc } from '../src/doc/types';
+import { encodeStudioFile } from '../src/engine/container';
 import { emptyDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { readStudioDoc } from '../src/engine/migrate';
 import { rotationMatrix } from '../src/engine/placement';
+import { buildLinkVisualAndCollision } from '../src/robot/collisionProxy';
 import {
   clearBodyCollisionOverride,
   clearBodyPhysicalOverride,
@@ -460,4 +462,152 @@ test('#3877 AC3: collisionOverride (box/cylinder/sphere/enabled=false) decouples
     bodies: { b1: { physicalOverride: { massKg: 1, inertiaTensorLocal: [-1, 2, 3, 0, 0, 0], provenance: 'measured' } } },
   }, armEval.ok ? armEval.bodies : [], { origin: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] });
   assert.ok(badLink.issues.some(i => i.code === 'NOT_SPD'));
+});
+
+test('#3877 hardening: partial multi-body collision disable, multi-body stability/custom_body, Safe Save symmetry, prototype-key guard, and sub-assembly BOM override', async () => {
+  // 1. Multi-body link with body0 collision disabled and body1 enabled keeps collision active on body1 only
+  const twoBodyPart: StudioDoc = {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'n1', kind: 'extrude', sketch: 0, height: 10 },
+      { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [30, 0], max: [40, 10] },
+      { id: 'n3', kind: 'extrude', sketch: 2, height: 10 },
+    ],
+    outputs: {
+      bA: { node: 1, side: 'solid' },
+      bB: { node: 3, side: 'solid' },
+    },
+    bodies: {
+      b1: { material: 'aluminium', collisionOverride: { enabled: false } },
+      b3: { material: 'aluminium' },
+    },
+  };
+  const twoEval = evaluateDoc(twoBodyPart, 0);
+  assert.equal(twoEval.ok, true);
+  assert.equal(twoEval.bodies.length, 2);
+
+  const built = buildLinkVisualAndCollision(
+    'dual_link',
+    twoBodyPart,
+    twoEval.bodies,
+    { origin: [0, 0, 0], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+  );
+  assert.equal(built.ok, true);
+  assert.ok(built.data);
+  assert.equal(built.data.collision.kind, 'mesh', 'body1 must remain collidable when only body0 disables collision');
+  if (built.data.collision.kind === 'mesh') {
+    let minX = Infinity;
+    for (let i = 0; i < built.data.collision.positions.length; i += 3) {
+      if (built.data.collision.positions[i] < minX) minX = built.data.collision.positions[i];
+    }
+    // body1 sits at x = [30, 40] mm = [0.03, 0.04] m, so collision mesh must exclude body0 at x = [0, 0.01] m
+    assert.ok(minX >= 0.029, `expected collision mesh strictly from body1 (x >= 0.03m), got minX=${minX}`);
+  }
+
+  // 2a. Multi-body instance with mass-only inst.physicalOverride uses combined mass-weighted CoM & all bodies' supportPoints
+  const multiBodyAsm: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'dual',
+        name: 'Dual Foot Assembly',
+        doc: {
+          ...twoBodyPart,
+          bodies: { b1: { material: 'aluminium' }, b3: { material: 'aluminium' } },
+        },
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        physicalOverride: { massKg: 2.0, provenance: 'measured' },
+      },
+    ],
+  };
+  const report = computeAssemblyPhysicalReport(multiBodyAsm, []);
+  // Equal-volume boxes at x=[0,10] (cx=5) and x=[30,40] (cx=35) -> combined CoM x = 20 mm
+  assertNear(report.centerOfMassMm[0], 20, 1e-6, 'report multi-body CoM x');
+  const stab = evaluateDocStability(multiBodyAsm, [], { datumZ: 0 });
+  assert.ok(stab);
+  assertNear(stab.totalMassKg, 2.0, 1e-6, 'stability totalMassKg');
+  assertNear(stab.centerOfMassMm[0], 20, 1e-6, 'stability multi-body combined CoM x');
+  assert.equal(stab.stable, true, 'both feet span x=[0,40], so CoM at x=20 must be stable');
+
+  // 2b. Motion clearance refuses missing customBodyKey with COLLISION_BODY_MISSING
+  const basePlate = makeBoxDoc(40, 40, 10);
+  const armPart = makeBoxDoc(20, 10, 10);
+  const badClearanceDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'base', name: 'Base', doc: basePlate, position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      {
+        id: 'arm',
+        name: 'Arm',
+        doc: armPart,
+        position: [0, 0, 10],
+        rotation: [0, 0, 0],
+        collisionOverride: { enabled: true, mode: 'custom_body', customBodyKey: 'nonexistent_body' },
+      },
+    ],
+  };
+  await assert.rejects(
+    () => evaluateDocMotionClearance(badClearanceDoc, [], async d => evaluateDoc(d, 0), { to: {}, steps: 2 }),
+    (err: unknown) => (err as { code?: string })?.code === 'COLLISION_BODY_MISSING',
+  );
+
+  // 3a. Safe Save symmetry: encodeStudioFile refuses invalid physicalOverride before writing .bcad
+  const badSaveDoc: StudioDoc = {
+    ...armPart,
+    bodies: {
+      b1: {
+        physicalOverride: {
+          massKg: -0.5,
+          provenance: 'measured',
+        },
+      },
+    },
+  };
+  assert.throws(
+    () => encodeStudioFile(badSaveDoc),
+    (err: unknown) => (err as { code?: string })?.code === 'PHYSICAL_OVERRIDE_MASS',
+  );
+
+  // 3b. Prototype-key guard on setBodyPhysicalOverride / setBodyCollisionOverride
+  for (const forbidden of ['__proto__', 'constructor', 'prototype']) {
+    assert.throws(
+      () => setBodyPhysicalOverride(armPart, forbidden, { massKg: 0.2, provenance: 'measured' }),
+      (err: unknown) => (err as { code?: string })?.code === 'INPUT_TARGET',
+    );
+    assert.throws(
+      () => setBodyCollisionOverride(armPart, forbidden, { enabled: false }),
+      (err: unknown) => (err as { code?: string })?.code === 'INPUT_TARGET',
+    );
+  }
+
+  // 4. Sub-assembly with instance-level physicalOverride supersedes child masses in BOM (matching computeAssemblyPhysicalReport)
+  const childPart = makeBoxDoc(20, 20, 20); // 8000 mm³ -> 21.6 g Al
+  const subAsmDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'c1', name: 'Child 1', doc: childPart, position: [0, 0, 0], rotation: [0, 0, 0] },
+      { id: 'c2', name: 'Child 2', doc: childPart, position: [30, 0, 0], rotation: [0, 0, 0] },
+    ],
+  };
+  const topAsmDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'sub',
+        name: 'COTS Motor Subassembly',
+        doc: subAsmDoc,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        physicalOverride: { massKg: 0.65, provenance: 'vendor_datasheet', sourceNote: 'Sealed COTS actuator' },
+      },
+    ],
+  };
+  const bomView = bomViewOf(topAsmDoc, d => evaluateDoc(d, 0), []);
+  const bom = deriveBom(bomView);
+  const subLine = bom.lines.find(l => l.item === 'COTS Motor Subassembly');
+  assert.ok(subLine);
+  assertNear(subLine.mass, 650, 1e-6, 'sub-assembly BOM mass must equal COTS override 650g without double-counting children');
+  assert.equal(subLine.physicalProvenance, 'vendor_datasheet');
 });

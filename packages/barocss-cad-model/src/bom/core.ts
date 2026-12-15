@@ -192,9 +192,15 @@ export function bomViewOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => EvalResu
     all.push({ id, doc: part, looks: looked, bodies, uncut });
     if (!inst.doc.instances?.length) { if (parent !== undefined) { entry.path = id; entry.parent = parent; } return entry; }
     const kids = (nested ?? []).map(n => ({ n, part: place(n, `${id}/${n.id}`, id, inst.doc, host, [...path, n.id]) }));
-    const rolled = [entry.massBound, ...kids.map(k => k.part.massBound)].filter(b => b !== undefined);
-    entry.mass = r6(own + kids.reduce((t, k) => t + k.part.mass, 0));
-    if (rolled.length) entry.massBound = rolled.some(b => b === null) ? null : r6(rolled.reduce((t: number, b) => t + (b as number), 0));
+    if (inst.physicalOverride !== undefined) {
+      // Instance-level COTS physicalOverride on a sub-assembly supersedes child mass roll-up (matching computeAssemblyPhysicalReport)
+      entry.mass = own;
+      delete entry.massBound;
+    } else {
+      const rolled = [entry.massBound, ...kids.map(k => k.part.massBound)].filter(b => b !== undefined);
+      entry.mass = r6(own + kids.reduce((t, k) => t + k.part.mass, 0));
+      if (rolled.length) entry.massBound = rolled.some(b => b === null) ? null : r6(rolled.reduce((t: number, b) => t + (b as number), 0));
+    }
     // (Two sub-assemblies are one line only when their nested parts, and where they sit, agree too.)
     entry.shape = JSON.stringify({ own: entry.shape, parts: kids.map(k => JSON.stringify([k.part.shape, k.part.material, k.n.position, k.n.rotation])).sort() });
     // (Sorted: the order the parts are listed in is not what makes two sub-assemblies alike.)
