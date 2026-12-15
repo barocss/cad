@@ -46,7 +46,7 @@ import { sheetDxf } from '@barocss/cad-model/io/dxf';
 import { pdfMissing, sheetsPdf } from '@barocss/cad-model/io/pdf';
 import { sheetSvg } from '@barocss/cad-model/io/svg';
 import { basename, dirname, extname, join } from 'node:path';
-import { encodeBodiesGlb } from './glb.ts';
+import { encodeBodiesGlbWithReport } from './glb.ts';
 import { CliRefusalError, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 
 export const EXPORT_FORMATS = ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf'] as const;
@@ -611,10 +611,10 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
         message: `Body "${options.body}" not found. Available bodies: ${evaluated.bodies.map(b => b.key).join(', ')}.`,
       });
     }
-    const glb = encodeBodiesGlb(targetBodies, doc, docName);
-    const meshValidation = validateGlbMesh(glb, { policy: meshPolicy });
+    const encoded = encodeBodiesGlbWithReport(targetBodies, doc, docName);
+    const meshValidation = validateGlbMesh(encoded.glb, { policy: meshPolicy });
     enforceMeshValidationPolicy(meshValidation, meshPolicy);
-    const written = writeAtomicBytes(safeOut, glb);
+    const written = writeAtomicBytes(safeOut, encoded.glb);
     const determinism = buildExportDeterminismReport({
       format: 'glb',
       bytes: written.bytes,
@@ -639,6 +639,9 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
         units: 'm',
         meshValidation,
         determinism,
+        uvReport: encoded.uvReport,
+        bodyReports: encoded.bodyReports,
+        materials: encoded.materials,
       },
     };
   }

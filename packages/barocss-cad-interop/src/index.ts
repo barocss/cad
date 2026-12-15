@@ -1,7 +1,32 @@
 export { copyCadPreviewPacket, prepareCadPreviewMesh } from './packet.js';
 export type { CadPreviewPacket, PreparedCadMesh } from './packet.js';
-export { encodeCadPreviewGlb } from './glb.js';
-export { encodeOwnNativeFaceMeshGlb } from './glb.js';
+export {
+  encodeCadPreviewGlb,
+  encodeCadPreviewGlbWithReport,
+  encodeOwnNativeFaceMeshGlb,
+  aggregateGlbUvReports,
+  analyzeGlbUvQuality,
+  DEFAULT_INTEROP_GLB_MATERIAL,
+  DEFAULT_STUDIO_GLB_MATERIAL,
+  generateGlbUvAtlas,
+  hexToLinearRgba,
+  resolveGlbPbrMaterial,
+  srgbChannelToLinear,
+  type CadPreviewGlbOptions,
+  type CadPreviewGlbSurfaceReport,
+  type CadPreviewGlbExportReport,
+  type CadPreviewGlbExportResult,
+  type GlbAlphaMode,
+  type GlbPbrMaterialInput,
+  type GlbPbrMaterialOutput,
+  type GlbRgb,
+  type GlbRgba,
+  type GlbUvAtlasResult,
+  type GlbUvFaceHint,
+  type GlbUvReport,
+  type GlbUvUnwrapInput,
+  type GlbVec3,
+} from './glb.js';
 export { prepareOwnNativeFaceMesh } from './native-face.js';
 export type { PreparedNativeFaceMesh, NativeFaceBinding } from './native-face.js';
 export {
