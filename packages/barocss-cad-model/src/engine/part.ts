@@ -2561,6 +2561,11 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         if (!spec || typeof spec !== 'object') return false;
         const obj = spec as Record<string, unknown>;
         if (typeof obj.planeRef === 'number' && gone.has(obj.planeRef)) return true;
+        if (typeof obj.constructPoint === 'number' && gone.has(obj.constructPoint)) return true;
+        if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
+          const cpNode = (obj.constructPoint as { node?: unknown }).node;
+          if (typeof cpNode === 'number' && gone.has(cpNode)) return true;
+        }
         if (obj.target && typeof obj.target === 'object' && typeof (obj.target as { node?: unknown }).node === 'number') {
           return gone.has((obj.target as { node: number }).node);
         }

@@ -1191,8 +1191,8 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
             cutter = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStartPadded, wEndPadded, draft, `${rTag}_cut`);
           } else {
             const pad = Math.max(20, maxExitT * 0.5);
-            const wLo = sExt.minW - pad;
-            const wHi = sExt.maxW + maxExitT + pad;
+            const wLo = sExt.minW - (dirSign < 0 ? maxExitT + exitPad : 0) - pad;
+            const wHi = sExt.maxW + (dirSign > 0 ? maxExitT + exitPad : 0) + pad;
             cutter = buildExtrudedRegionSolid(
               reg.outer, reg.holes, frame,
               dirSign > 0 ? wLo : wHi,
@@ -1201,23 +1201,28 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
               `${rTag}_cut_raw`,
             );
             const rawBox = brepBounds(ops.brepOf({ solid: cutter }, `${rTag}_cut_raw`));
+            const startKeepNormal = scale(startEval.worldNormal, dirSign);
             const startPtShifted = add(startEval.worldPoint, scale(rayDir, -startPad));
-            const startHalf = buildPlaneHalfSpaceSolid(startPtShifted, rayDir, rawBox, `${rTag}_cut_hs0`);
+            const startHalf = buildPlaneHalfSpaceSolid(startPtShifted, startKeepNormal, rawBox, `${rTag}_cut_hs0`);
             const endPtShifted = add(startEval.worldPoint, scale(rayDir, maxExitT + exitPad));
-            const endHalf = buildPlaneHalfSpaceSolid(endPtShifted, scale(rayDir, -1), rawBox, `${rTag}_cut_hs1`);
+            const endHalf = buildPlaneHalfSpaceSolid(endPtShifted, scale(startKeepNormal, -1), rawBox, `${rTag}_cut_hs1`);
             cutter = ops.boolean(ops.boolean(cutter, startHalf, 'intersection', `${rTag}_cut_c0`), endHalf, 'intersection', `${rTag}_cut`);
           }
           producedSolids.push(cutter);
         } else {
           // Overlapping exit & Wall #2 elevations (e.g., steeply sloped cavity):
           // isolate exact first-wall solid plug via connected components of (P_long ∩ B_host).
-          const farSpan = maxExitT + Math.max(20, 0.5 * maxExitT);
-          const wStart0 = dirSign > 0 ? sExt.minW : sExt.maxW;
+          const pad = Math.max(20, 0.5 * maxExitT);
+          const farSpan = maxExitT + pad;
+          const wStart0 = startEval.flat
+            ? (dirSign > 0 ? sExt.minW : sExt.maxW)
+            : (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
           const wFar = (dirSign > 0 ? sExt.maxW : sExt.minW) + dirSign * farSpan;
           let pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStart0, wFar, draft, `${rTag}_long`);
           if (!startEval.flat) {
             const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
-            const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, rayDir, rawBox, `${rTag}_hs0`);
+            const startKeepNormal = scale(startEval.worldNormal, dirSign);
+            const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);
             pLong = ops.boolean(pLong, startHalf, 'intersection', `${rTag}_long_c`);
           }
           const intersected = ops.boolean(pLong, hostSolid, 'intersection', `${rTag}_plug`);
@@ -1234,13 +1239,17 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         }
       } else {
         // op === 'new' | 'join' starting inside solid: clip to first exit plug
-        const farSpan = maxExitT + Math.max(20, 0.5 * maxExitT);
-        const wStart0 = dirSign > 0 ? sExt.minW : sExt.maxW;
+        const pad = Math.max(20, 0.5 * maxExitT);
+        const farSpan = maxExitT + pad;
+        const wStart0 = startEval.flat
+          ? (dirSign > 0 ? sExt.minW : sExt.maxW)
+          : (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
         const wFar = (dirSign > 0 ? sExt.maxW : sExt.minW) + dirSign * farSpan;
         let pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStart0, wFar, draft, `${rTag}_long`);
         if (!startEval.flat) {
           const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
-          const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, rayDir, rawBox, `${rTag}_hs0`);
+          const startKeepNormal = scale(startEval.worldNormal, dirSign);
+          const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);
           pLong = ops.boolean(pLong, startHalf, 'intersection', `${rTag}_long_c`);
         }
         const intersected = ops.boolean(pLong, hostSolid, 'intersection', `${rTag}_plug`);
@@ -1299,7 +1308,8 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         const wBack = (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
         pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wBack, wFar, draft, `${rTag}_long`);
         const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
-        const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, rayDir, rawBox, `${rTag}_hs0`);
+        const startKeepNormal = scale(startEval.worldNormal, dirSign);
+        const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);
         pLong = ops.boolean(pLong, startHalf, 'intersection', `${rTag}_long_c`);
       }
 

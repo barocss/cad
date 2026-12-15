@@ -606,6 +606,54 @@ test('#3866 Extrude To Next: multi-region sketch terminates each region at its o
   assert.ok(Math.abs(volOf(snap, 'bosses') - 3200) < 0.05);
 });
 
+test('#3866 Extrude To Next with tilted fromObject plane preserves exact tilted start cap (positive & negative dir)', () => {
+  // Target ceiling slab at z in [20, 28]; boss [0,10]x[0,10] starts on tilted plane z(x) = 2 + 0.5*x
+  // Normal of z - 0.5*x = 2 is (-0.5, 0, 1) normalized. Average start z over x in [0,10] is 2 + 2.5 = 4.5.
+  // Exact boss height averages 20 - 4.5 = 15.5 => volume = 10 * 10 * 15.5 = 1550 mm^3!
+  // (If startHalf mistakenly clipped flat at z=2, volume would wrongly be 1800 mm^3!)
+  const nLen = Math.hypot(-0.5, 0, 1);
+  const tiltedStart = {
+    origin: [0, 0, 2],
+    normal: [-0.5 / nLen, 0, 1 / nLen],
+    xAxis: [0, 1, 0],
+  };
+  const docPos = docOf([
+    { id: 'sk_ceil', kind: 'sketch', profile: 'rectangle', min: [-5, -5], max: [15, 15] },
+    { id: 'ceil', kind: 'extrude', sketch: 'sk_ceil', from: 20, height: 8 },
+    { id: 'sk_boss', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+    { id: 'boss', kind: 'extrude', sketch: 'sk_boss', fromObject: { plane: tiltedStart }, to: 'next', op: 'new' },
+  ]);
+  const snapPos = evaluateCadPart(docPos);
+  const outPos = outputOf(snapPos, 'boss');
+  assertStrictValid(outPos, 'tilted fromObject + To Next (+Z)');
+  assert.ok(
+    Math.abs(volOf(snapPos, 'boss') - 1550) < 0.05,
+    `expected exact tilted-start To Next volume 1550, got ${volOf(snapPos, 'boss').toFixed(3)}`,
+  );
+
+  // Negative-direction Cut To Next starting on a tilted plane inside a tall wall (z in [0, 60], maxExitT > pad)
+  // Tilted start plane inside wall: z(x) = 45 + 0.5*x (x in [5, 15] => z in [47.5, 52.5], avg z = 50), cutting -Z down to z = 0!
+  // Removed volume = 10 * 10 * 50 = 5000 mm^3 (block is 30x30x60 = 54000 => remaining = 49000).
+  const tiltedCutStart = {
+    origin: [0, 0, 45],
+    normal: [-0.5 / nLen, 0, 1 / nLen],
+    xAxis: [0, 1, 0],
+  };
+  const docNegCut = docOf([
+    { id: 'sk_blk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+    { id: 'blk', kind: 'extrude', sketch: 'sk_blk', from: 0, height: 60 },
+    { id: 'sk_cut', kind: 'sketch', profile: 'rectangle', min: [5, 5], max: [15, 15] },
+    { id: 'cut_neg', kind: 'extrude', sketch: 'sk_cut', fromObject: { plane: tiltedCutStart }, to: 'next', op: 'cut', direction: -1 },
+  ]);
+  const snapNeg = evaluateCadPart(docNegCut);
+  const outNeg = outputOf(snapNeg, 'cut_neg');
+  assertStrictValid(outNeg, 'tilted fromObject + Cut To Next (-Z, deep wall)');
+  assert.ok(
+    Math.abs(volOf(snapNeg, 'cut_neg') - (54000 - 5000)) < 0.1,
+    `expected remaining volume 49000, got ${volOf(snapNeg, 'cut_neg').toFixed(3)}`,
+  );
+});
+
 test('#3866 Through-Hole Far-Side Seat: refuses blind holes, far: "same" without near seat, and invalid inputs', () => {
   // Blind hole stops short of exit face -> HOLE_FAR_SEAT_BLIND
   assert.throws(
