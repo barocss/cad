@@ -1,5 +1,15 @@
 import { brepEnclosingBounds, tessellateBrep, type Brep } from '@barocss/cad';
 import {
+  DEFAULT_FEA_REFINEMENT_FACTOR,
+  DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT,
+  DEFAULT_THERMAL_REFINEMENT_FACTOR,
+  distributeConsistentSurfaceLoad,
+  runFeaMeshConvergenceSweep,
+  runThermalMeshConvergenceSweep,
+  type FeaMeshConvergenceReport,
+  type ThermalMeshConvergenceReport,
+} from '@barocss/cad-cae';
+import {
   FEA_MATERIALS,
   renderFeaStressHeatmapSvg,
   selectFeaNodesOnPlane,
@@ -157,7 +167,17 @@ export interface AnalyzeFeaInput {
   readonly gravityMPerS2?: readonly [number, number, number];
   readonly targetSafetyFactor?: number;
   readonly includeHeatmapSvg?: boolean;
+  /** Run mesh refinement sweep to measure discretization error across voxel resolutions (#3729). */
+  readonly checkConvergence?: boolean;
+  /** Relative change threshold (%) above which mesh is marked unconverged (default: 5). */
+  readonly convergenceThresholdPct?: number;
+  /** Voxel size multiplier per refinement level in [0.35, 0.95] (default: 0.7). */
+  readonly refinementFactor?: number;
+  /** Number of resolution levels to evaluate (2 = direct comparison, 3 = includes Richardson extrapolation; default: 2). */
+  readonly levels?: 2 | 3;
 }
+
+export type FeaSafetyStatus = 'pass' | 'fail' | 'unconverged';
 
 export interface AnalyzeFeaReport {
   readonly schema: 'barocss-cae-fea';
@@ -181,7 +201,12 @@ export interface AnalyzeFeaReport {
   readonly fixedFace: AxisFaceId;
   readonly loadFace: AxisFaceId;
   readonly totalAppliedForceN: readonly [number, number, number];
+  readonly safetyStatus: FeaSafetyStatus;
   readonly passed: boolean;
+  readonly meshConverged?: boolean;
+  readonly recommendedVoxelSizeMM?: number | null;
+  readonly warnings?: readonly string[];
+  readonly meshConvergence?: FeaMeshConvergenceReport;
   readonly heatmapSvg?: string;
 }
 
@@ -214,6 +239,40 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     });
   }
   const targetSafetyFactor = input.targetSafetyFactor ?? 1.5;
+  const checkConvergence = input.checkConvergence === true;
+  if (input.checkConvergence !== undefined && typeof input.checkConvergence !== 'boolean') {
+    throw new CliRefusalError({
+      code: 'INVALID_FEA_CONVERGENCE_OPTIONS',
+      message: 'checkConvergence must be a boolean.',
+    });
+  }
+  const convergenceThresholdPct = input.convergenceThresholdPct ?? DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT;
+  if (
+    input.convergenceThresholdPct !== undefined
+    && (typeof input.convergenceThresholdPct !== 'number' || !Number.isFinite(input.convergenceThresholdPct) || input.convergenceThresholdPct <= 0 || input.convergenceThresholdPct > 100)
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_FEA_CONVERGENCE_OPTIONS',
+      message: `Invalid convergenceThresholdPct "${String(input.convergenceThresholdPct)}". Expected a finite number in (0, 100].`,
+    });
+  }
+  const refinementFactor = input.refinementFactor ?? DEFAULT_FEA_REFINEMENT_FACTOR;
+  if (
+    input.refinementFactor !== undefined
+    && (typeof input.refinementFactor !== 'number' || !Number.isFinite(input.refinementFactor) || input.refinementFactor < 0.35 || input.refinementFactor > 0.95)
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_FEA_CONVERGENCE_OPTIONS',
+      message: `Invalid refinementFactor "${String(input.refinementFactor)}". Expected a finite number in [0.35, 0.95].`,
+    });
+  }
+  const levels: 2 | 3 = input.levels ?? 2;
+  if (input.levels !== undefined && input.levels !== 2 && input.levels !== 3) {
+    throw new CliRefusalError({
+      code: 'INVALID_FEA_CONVERGENCE_OPTIONS',
+      message: `Invalid levels "${String(input.levels)}". Expected 2 or 3.`,
+    });
+  }
 
   const { bodyKey, label, brep } = pickSolidBody(doc, input.body);
   const matSpec = FEA_MATERIALS[materialId];
@@ -258,20 +317,59 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
       message: `No FEA mesh nodes found on loadFace "${loadFace}". Try a finer voxelSizeMM or check the load face side.`,
     });
   }
-  const perNode: FeaVec3 = loadNodes.length > 0
-    ? [forceVec[0] / loadNodes.length, forceVec[1] / loadNodes.length, forceVec[2] / loadNodes.length]
-    : [0, 0, 0];
+  const loads = distributeConsistentSurfaceLoad(mesh, loadNodes, forceVec);
 
   const solved = solveStructuralFea3D({
     mesh,
     material: materialId,
     constraints: fixedNodes.map(nodeIndex => ({ nodeIndex })),
-    loads: loadNodes.map(nodeIndex => ({ nodeIndex, forceN: perNode })),
+    loads,
     ...(gravityVec ? { gravityMPerS2: gravityVec } : {}),
     formulation: 'sri',
   });
 
-  const passed = solved.converged && solved.minSafetyFactor >= targetSafetyFactor;
+  let meshConvergence: FeaMeshConvergenceReport | undefined;
+  if (checkConvergence) {
+    try {
+      meshConvergence = runFeaMeshConvergenceSweep({
+        brep,
+        material: materialId,
+        baselineVoxelSizeMM: voxelSizeMM,
+        fixedFaceNormal: fixedSpec.normal,
+        fixedPlaneOriginOf: b => planeOriginForBounds(b[0], b[1], fixedFace),
+        loadFaceNormal: loadSpec.normal,
+        loadPlaneOriginOf: b => planeOriginForBounds(b[0], b[1], loadFace),
+        loadForceN: forceVec,
+        ...(gravityVec ? { gravityMPerS2: gravityVec } : {}),
+        baselineSolve: {
+          elementCount: mesh.elementCount,
+          nodeCount: mesh.nodeCount,
+          solved,
+        },
+        convergenceThresholdPct,
+        refinementFactor,
+        levels,
+      });
+    } catch (err) {
+      throw new CliRefusalError({
+        code: 'FEA_CONVERGENCE_FAILED',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  let safetyStatus: FeaSafetyStatus;
+  if (!solved.converged) {
+    safetyStatus = 'unconverged';
+  } else if (meshConvergence && !meshConvergence.meshConverged) {
+    safetyStatus = 'unconverged';
+  } else {
+    const worstFoS = meshConvergence
+      ? Math.min(solved.minSafetyFactor, ...meshConvergence.levels.map(l => l.minSafetyFactor))
+      : solved.minSafetyFactor;
+    safetyStatus = worstFoS >= targetSafetyFactor ? 'pass' : 'fail';
+  }
+  const passed = safetyStatus === 'pass';
 
   return {
     schema: 'barocss-cae-fea',
@@ -299,7 +397,16 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
       roundNum(solved.totalAppliedForceN[1], 4),
       roundNum(solved.totalAppliedForceN[2], 4),
     ],
+    safetyStatus,
     passed,
+    ...(meshConvergence
+      ? {
+          meshConverged: meshConvergence.meshConverged,
+          recommendedVoxelSizeMM: meshConvergence.recommendedVoxelSizeMM,
+          warnings: meshConvergence.warnings,
+          meshConvergence,
+        }
+      : {}),
     ...(input.includeHeatmapSvg ? { heatmapSvg: renderFeaStressHeatmapSvg(mesh, solved, { title: `${label} von Mises Stress` }) } : {}),
   };
 }
@@ -311,12 +418,22 @@ export interface AnalyzeThermalInput {
   readonly material?: ThermalMaterialId;
   readonly resolution?: readonly [number, number, number];
   readonly mode?: 'steady' | 'transient';
-  readonly boundaries?: Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>>;
+  readonly boundaries?: Readonly<Partial<Record<ThermalBoundaryFace | AxisFaceId, ThermalFaceBoundaryCondition>>>;
   readonly volumetricHeatWPerM3?: number;
   readonly initialTempC?: number;
   readonly durationSec?: number;
   readonly maxAllowedTempC?: number;
+  /** Run grid refinement sweep to check max-temperature discretization error (#3729). */
+  readonly checkConvergence?: boolean;
+  /** Relative change threshold (%) above which thermal grid is marked unconverged (default: 5). */
+  readonly convergenceThresholdPct?: number;
+  /** Grid resolution multiplier per refinement level in [1.1, 3.0] (default: 1.5). */
+  readonly refinementFactor?: number;
+  /** Number of resolution levels to evaluate (2 = direct comparison, 3 = includes Richardson extrapolation; default: 2). */
+  readonly levels?: 2 | 3;
 }
+
+export type ThermalCheckStatus = 'pass' | 'fail' | 'unconverged';
 
 export interface AnalyzeThermalReport {
   readonly schema: 'barocss-cae-thermal';
@@ -337,7 +454,12 @@ export interface AnalyzeThermalReport {
   readonly maxHeatFluxWPerM2: number;
   readonly totalHeatGenerationW: number;
   readonly maxAllowedTempC: number | null;
+  readonly thermalStatus: ThermalCheckStatus;
   readonly passed: boolean;
+  readonly meshConverged?: boolean;
+  readonly recommendedResolution?: readonly [number, number, number] | null;
+  readonly warnings?: readonly string[];
+  readonly meshConvergence?: ThermalMeshConvergenceReport;
 }
 
 const THERMAL_FACE_ALIASES: Readonly<Record<string, ThermalBoundaryFace>> = Object.freeze({
@@ -496,6 +618,41 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
   }
   const boundaries = normalizeThermalBoundaries(input.boundaries as Readonly<Record<string, unknown>> | undefined);
 
+  const checkConvergence = input.checkConvergence === true;
+  if (input.checkConvergence !== undefined && typeof input.checkConvergence !== 'boolean') {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_CONVERGENCE_OPTIONS',
+      message: 'checkConvergence must be a boolean.',
+    });
+  }
+  const convergenceThresholdPct = input.convergenceThresholdPct ?? DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT;
+  if (
+    input.convergenceThresholdPct !== undefined
+    && (typeof input.convergenceThresholdPct !== 'number' || !Number.isFinite(input.convergenceThresholdPct) || input.convergenceThresholdPct <= 0 || input.convergenceThresholdPct > 100)
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_CONVERGENCE_OPTIONS',
+      message: `Invalid convergenceThresholdPct "${String(input.convergenceThresholdPct)}". Expected a finite number in (0, 100].`,
+    });
+  }
+  const refinementFactor = input.refinementFactor ?? DEFAULT_THERMAL_REFINEMENT_FACTOR;
+  if (
+    input.refinementFactor !== undefined
+    && (typeof input.refinementFactor !== 'number' || !Number.isFinite(input.refinementFactor) || input.refinementFactor < 1.1 || input.refinementFactor > 3.0)
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_CONVERGENCE_OPTIONS',
+      message: `Invalid refinementFactor "${String(input.refinementFactor)}". Expected a finite number in [1.1, 3.0].`,
+    });
+  }
+  const levels: 2 | 3 = input.levels ?? 2;
+  if (input.levels !== undefined && input.levels !== 2 && input.levels !== 3) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_CONVERGENCE_OPTIONS',
+      message: `Invalid levels "${String(input.levels)}". Expected 2 or 3.`,
+    });
+  }
+
   const { bodyKey, brep } = pickSolidBody(doc, input.body);
   const bounds = brepEnclosingBounds(brep);
   const boundsMM: readonly [ThermalVec3, ThermalVec3] = [
@@ -515,7 +672,36 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
   });
 
   const maxAllowedTempC = input.maxAllowedTempC !== undefined ? input.maxAllowedTempC : null;
-  const passed = solved.converged && (maxAllowedTempC === null || solved.maxTempC <= maxAllowedTempC);
+  let meshConvergence: ThermalMeshConvergenceReport | undefined;
+  if (checkConvergence) {
+    meshConvergence = runThermalMeshConvergenceSweep({
+      boundsMM,
+      material: materialId,
+      baselineResolution: resolution,
+      boundaries,
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
+      ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
+      ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
+      baselineSolve: solved,
+      convergenceThresholdPct,
+      refinementFactor,
+      levels,
+    });
+  }
+
+  let thermalStatus: ThermalCheckStatus;
+  if (!solved.converged) {
+    thermalStatus = 'unconverged';
+  } else if (meshConvergence && !meshConvergence.meshConverged) {
+    thermalStatus = 'unconverged';
+  } else {
+    const peakTempC = meshConvergence
+      ? Math.max(solved.maxTempC, ...meshConvergence.levels.map(l => l.maxTempC))
+      : solved.maxTempC;
+    thermalStatus = maxAllowedTempC === null || peakTempC <= maxAllowedTempC ? 'pass' : 'fail';
+  }
+  const passed = thermalStatus === 'pass';
 
   return {
     schema: 'barocss-cae-thermal',
@@ -536,7 +722,16 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
     maxHeatFluxWPerM2: roundNum(solved.maxHeatFluxWPerM2, 4),
     totalHeatGenerationW: roundNum(solved.totalHeatGenerationW, 6),
     maxAllowedTempC,
+    thermalStatus,
     passed,
+    ...(meshConvergence
+      ? {
+          meshConverged: meshConvergence.meshConverged,
+          recommendedResolution: meshConvergence.recommendedResolution,
+          warnings: meshConvergence.warnings,
+          meshConvergence,
+        }
+      : {}),
   };
 }
 

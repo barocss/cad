@@ -98,6 +98,28 @@ export {
 } from './analysis/structural-fea.js';
 
 export {
+  DEFAULT_FEA_REFINEMENT_FACTOR,
+  DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT,
+  DEFAULT_THERMAL_REFINEMENT_FACTOR,
+  MAX_THERMAL_CONVERGENCE_AXIS,
+  buildFeaMeshConvergenceReport,
+  buildThermalMeshConvergenceReport,
+  computeRelativeDeltaPct,
+  computeRichardsonExtrapolation,
+  distributeConsistentSurfaceLoad,
+  runFeaMeshConvergenceSweep,
+  runThermalMeshConvergenceSweep,
+  type FeaConvergenceLevelResult,
+  type FeaMeshConvergenceReport,
+  type FeaMeshConvergenceSweepInput,
+  type MeshConvergenceStatus,
+  type RichardsonExtrapolationEstimate,
+  type ThermalConvergenceLevelResult,
+  type ThermalMeshConvergenceReport,
+  type ThermalMeshConvergenceSweepInput,
+} from './analysis/mesh-convergence.js';
+
+export {
   MOLD_RESINS,
   analyzeMoldParting,
   splitCoreCavityMesh,
