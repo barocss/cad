@@ -68,6 +68,7 @@ Usage:
       Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
+                     [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
                      [--view front|top|right|left|back|bottom|iso] [--four-views] [--sheet-size A4|A3|ANSI-B|...] [--orientation landscape|portrait] [--no-hidden-lines]
                      [--break-start <mm> --break-end <mm> [--break-gap <mm>] [--break-orientation vertical|horizontal] [--break-style zigzag|curved|straight] [--break-view <id>]] [--break <json>]
       Export evaluated part/assembly/drawing (with optional curved-edge ISO Break View) to a deterministic artifact.
@@ -332,7 +333,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (sub === 'export') {
     const valueFlags = new Set([
       '--format', '-f', '--out', '-o', '--body', '--sheet', '--name',
-      '--verify-mode',
+      '--verify-mode', '--mesh-validation',
       '--view', '--sheet-size', '--orientation',
       '--break', '--break-start', '--break-end', '--break-gap', '--break-orientation', '--break-style', '--break-view',
     ]);
@@ -344,6 +345,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const name = getFlagValue(rest, ['--name']);
     const noVerify = rest.includes('--no-verify');
     const verifyModeRaw = getFlagValue(rest, ['--verify-mode'])?.toLowerCase();
+    const meshValidationRaw = getFlagValue(rest, ['--mesh-validation'])?.toLowerCase();
     const viewRaw = getFlagValue(rest, ['--view'])?.toLowerCase();
     const fourViews = rest.includes('--four-views');
     const sheetSizeRaw = getFlagValue(rest, ['--sheet-size'])?.toUpperCase();
@@ -389,6 +391,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       writeErr(`Invalid --verify-mode "${verifyModeRaw}". Expected refuse or warn.`);
       return 2;
     }
+    if (meshValidationRaw !== undefined && meshValidationRaw !== 'refuse' && meshValidationRaw !== 'warn' && meshValidationRaw !== 'off') {
+      writeErr(`Invalid --mesh-validation "${meshValidationRaw}". Expected refuse, warn, or off.`);
+      return 2;
+    }
 
     let breakView: ExportBreakViewOptions | undefined;
     if (breakJsonRaw !== undefined || breakStartRaw !== undefined || breakEndRaw !== undefined) {
@@ -430,6 +436,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(name ? { name } : {}),
         ...(noVerify ? { verify: false } : {}),
         ...(verifyModeRaw === 'refuse' || verifyModeRaw === 'warn' ? { verifyMode: verifyModeRaw } : {}),
+        ...(meshValidationRaw === 'refuse' || meshValidationRaw === 'warn' || meshValidationRaw === 'off' ? { meshValidationMode: meshValidationRaw } : {}),
         ...(viewRaw && isValidDrawingView(viewRaw) ? { view: viewRaw } : {}),
         ...(fourViews ? { fourViews: true } : {}),
         ...(sheetSizeRaw && isValidSheetSizeName(sheetSizeRaw) ? { sheetSize: sheetSizeRaw } : {}),

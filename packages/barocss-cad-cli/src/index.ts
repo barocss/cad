@@ -53,12 +53,15 @@ export {
   parseVerifyTolerances,
   type DrawingExportFormat,
   type ExportBreakViewOptions,
+  type ExportDeterminismReport,
   type ExportFormat,
   type ExportOptions,
   type ExportResult,
   type ExportSkippedVerification,
   type ExportVerificationSummary,
   type ExportVerifyMode,
+  type MeshValidationMode,
+  type MeshValidationReport,
 } from './export.ts';
 export {
   DEFAULT_VARIANT_FILENAME_TEMPLATE,

@@ -94,13 +94,19 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
           details: { bodyKey: body.key, vertexIndex: i },
         });
       }
-      posArr[i * 3] = rawX * MM_TO_M;
-      posArr[i * 3 + 1] = rawY * MM_TO_M;
-      posArr[i * 3 + 2] = rawZ * MM_TO_M;
+      const sx = rawX * MM_TO_M;
+      const sy = rawY * MM_TO_M;
+      const sz = rawZ * MM_TO_M;
+      posArr[i * 3] = sx === 0 ? 0 : sx;
+      posArr[i * 3 + 1] = sy === 0 ? 0 : sy;
+      posArr[i * 3 + 2] = sz === 0 ? 0 : sz;
       // Read back exact stored Float32 values so glTF 2.0 POSITION accessor min/max never drift from buffer bytes (#3886).
       const fx = posArr[i * 3] === 0 ? 0 : posArr[i * 3];
       const fy = posArr[i * 3 + 1] === 0 ? 0 : posArr[i * 3 + 1];
       const fz = posArr[i * 3 + 2] === 0 ? 0 : posArr[i * 3 + 2];
+      posArr[i * 3] = fx;
+      posArr[i * 3 + 1] = fy;
+      posArr[i * 3 + 2] = fz;
       if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) {
         throw new CliRefusalError({
           code: 'INVALID_MESH',
@@ -128,9 +134,12 @@ export function encodeBodiesGlb(bodies: readonly BodyResult[], doc: StudioDoc, a
         normArr[i * 3 + 1] = 0;
         normArr[i * 3 + 2] = 1;
       } else {
-        normArr[i * 3] = nx / len;
-        normArr[i * 3 + 1] = ny / len;
-        normArr[i * 3 + 2] = nz / len;
+        const unx = nx / len;
+        const uny = ny / len;
+        const unz = nz / len;
+        normArr[i * 3] = unx === 0 ? 0 : unx;
+        normArr[i * 3 + 1] = uny === 0 ? 0 : uny;
+        normArr[i * 3 + 2] = unz === 0 ? 0 : unz;
       }
     }
 

@@ -60,8 +60,8 @@ export function encodeBinaryStl(positions: ArrayLike<number>, indices: ArrayLike
     let [nx, ny, nz] = cross(options.normalsFromEncodedVertices ? encoded : original);
     const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
     let o = 84 + 50 * t;
-    for (const x of [nx, ny, nz]) { view.setFloat32(o, x, true); o += 4; }
-    for (const x of encoded) { view.setFloat32(o, x, true); o += 4; }
+    for (const x of [nx, ny, nz]) { view.setFloat32(o, x === 0 ? 0 : x, true); o += 4; }
+    for (const x of encoded) { view.setFloat32(o, x === 0 ? 0 : x, true); o += 4; }
   }
   return out;
 }

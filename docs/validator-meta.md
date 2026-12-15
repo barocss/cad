@@ -7,10 +7,10 @@
 This negative verification corpus is the known-bad counterpart to the closed-form analytic oracle (`docs/oracle.md`, `#3602`).
 Every entry encodes a reproducible defective B-Rep, document, assembly, CAE model, or STEP payload and asserts that its target validator rejects it for the **exact expected failure code and reason** (both silent `false-pass` and `wrong-reason` rejections fail CI).
 
-- **Detection Rate**: **18 / 18** (100.0%)
+- **Detection Rate**: **22 / 22** (100.0%)
 - **False Passes**: `0`
 - **Wrong-Reason Rejections**: `0`
-- **Neutralized-Validator Self-Test**: **6 / 6** mutations caught
+- **Neutralized-Validator Self-Test**: **7 / 7** mutations caught
 
 ## Coverage by Validator
 
@@ -24,6 +24,7 @@ Every entry encodes a reproducible defective B-Rep, document, assembly, CAE mode
 | `tolerance` | 2 | 2 | PASS |
 | `dfm` | 1 | 1 | PASS |
 | `export_step` | 2 | 2 | PASS |
+| `export_mesh` | 4 | 4 | PASS |
 
 ## Known-Bad Corpus Catalog
 
@@ -47,6 +48,10 @@ Every entry encodes a reproducible defective B-Rep, document, assembly, CAE mode
 | `kb-dfm-thin-wall-violation` | `dfm` | `DFM_THIN_WALL_VIOLATION` | rejected-as-expected | StudioDoc(40x40x0.4 mm plate) analyzed with minWallMM=1.5 |
 | `kb-export-step-corrupted-scale` | `export_step` | `EXPORT_CROSS_VALIDATION_VOLUME_MISMATCH` | rejected-as-expected | exportStep(box 20x20x20) with all CARTESIAN_POINT coords scaled by 1.15 |
 | `kb-export-step-truncated-payload` | `export_step` | `EXPORT_CROSS_VALIDATION_REIMPORT_FAILED` | rejected-as-expected | exportStep(box 20x20x20) truncated to first 25% of text |
+| `kb-export-mesh-open-boundary` | `export_mesh` | `MESH_OPEN_BOUNDARY_EDGES` | rejected-as-expected | 10mm cube triangle mesh with -Z face (2 triangles) removed |
+| `kb-export-mesh-non-manifold-edge` | `export_mesh` | `MESH_NON_MANIFOLD_EDGES` | rejected-as-expected | 10mm cube triangle mesh with extra fin triangle attached along edge 0-1 |
+| `kb-export-mesh-inverted-normals` | `export_mesh` | `MESH_INVERTED_NORMALS` | rejected-as-expected | 10mm cube triangle mesh with triangle 0 winding reversed [0,2,1] -> [0,1,2] |
+| `kb-export-mesh-degenerate-triangles` | `export_mesh` | `MESH_DEGENERATE_TRIANGLES` | rejected-as-expected | 10mm cube triangle mesh with extra collinear triangle (0,0,0)-(5,0,0)-(10,0,0) |
 
 ## New Validator & Refusal Code Checklist
 

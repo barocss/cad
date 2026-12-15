@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  DETERMINISTIC_STEP_TIMESTAMP,
+  DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
+  EXPORT_DETERMINISM_CONTRACTS,
+  computeExportSha256,
+  buildExportDeterminismReport,
+  encodeBinaryStl,
+  encodeAsciiStl,
+  exportStep,
+  exportStepAssembly,
+  exportStl,
+  evaluateCadPart,
+  validateBinaryStlMesh,
+  validateExportMesh,
+  validateGlbMesh,
+  STEP_IDENTITY_PLACEMENT,
+} from '../dist/index.js';
+import { part as buildPart } from '../dist/api/index.js';
+
+function nodeSha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+/** Unit cube [0, size]^3 with 8 vertices and 12 outward-wound triangles. */
+function makeUnitCubeMesh(size = 10) {
+  const s = size;
+  const positions = new Float64Array([
+    0, 0, 0, // 0
+    s, 0, 0, // 1
+    s, s, 0, // 2
+    0, s, 0, // 3
+    0, 0, s, // 4
+    s, 0, s, // 5
+    s, s, s, // 6
+    0, s, s, // 7
+  ]);
+  // Outward CCW triangles on all 6 faces
+  const indices = new Uint32Array([
+    // -Z (bottom)
+    0, 2, 1, 0, 3, 2,
+    // +Z (top)
+    4, 5, 6, 4, 6, 7,
+    // -Y (front)
+    0, 1, 5, 0, 5, 4,
+    // +Y (back)
+    3, 7, 6, 3, 6, 2,
+    // -X (left)
+    0, 4, 7, 0, 7, 3,
+    // +X (right)
+    1, 2, 6, 1, 6, 5,
+  ]);
+  return { positions, indices };
+}
+
+test('computeExportSha256 matches Node crypto SHA-256 on strings and binary buffers', () => {
+  const samples = [
+    '',
+    'ISO-10303-21;\nHEADER;\nENDSEC;\n',
+    new Uint8Array([0, 1, 2, 3, 255, 128, 64, 32]),
+    new Uint8Array(1024).map((_, i) => (i * 31) & 0xff),
+  ];
+  for (const sample of samples) {
+    assert.equal(computeExportSha256(sample), nodeSha256(sample));
+  }
+});
+
+test('export determinism contract: STEP, STEP assembly, and STL are byte-identical across repeated runs', () => {
+  const model = buildPart('bracket')
+    .box({ w: 40, d: 30, h: 12 })
+    .hole(b => b.faces().facing('+z'), { d: 8, x: 20, y: 15 })
+    .fillet(b => b.edges().atZ(12).straight(), { radius: 2 });
+  const part = evaluateCadPart(model.doc);
+  const out = part.outputs[0];
+
+  // STEP deterministic export with pinned timestamp
+  const stepA = exportStep(out, { name: 'bracket', timestamp: DETERMINISTIC_STEP_TIMESTAMP });
+  const stepB = exportStep(out, { name: 'bracket', timestamp: DETERMINISTIC_STEP_TIMESTAMP });
+  assert.equal(stepA, stepB);
+  assert.equal(computeExportSha256(stepA), computeExportSha256(stepB));
+  assert.ok(stepA.includes(DETERMINISTIC_STEP_TIMESTAMP));
+
+  // STEP assembly deterministic export with pinned timestamp
+  const asm = {
+    rootId: 'root',
+    definitions: [
+      { id: 'leaf', name: 'Bracket', breps: [out.brep], occurrences: [] },
+      {
+        id: 'root',
+        name: 'Assembly',
+        breps: [],
+        occurrences: [
+          { id: 'occ_1', name: 'Bracket_1', definitionId: 'leaf', placement: STEP_IDENTITY_PLACEMENT },
+          { id: 'occ_2', name: 'Bracket_2', definitionId: 'leaf', placement: { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [50, 0, 0] } },
+        ],
+      },
+    ],
+  };
+  const asmA = exportStepAssembly(asm, { name: 'asm', timestamp: DETERMINISTIC_STEP_TIMESTAMP });
+  const asmB = exportStepAssembly(asm, { name: 'asm', timestamp: DETERMINISTIC_STEP_TIMESTAMP });
+  assert.equal(asmA, asmB);
+  assert.equal(computeExportSha256(asmA), computeExportSha256(asmB));
+
+  // Binary STL deterministic export
+  const stlA = exportStl(out, { segmentsPerQuarter: 16 });
+  const stlB = exportStl(out, { segmentsPerQuarter: 16 });
+  assert.equal(Buffer.compare(Buffer.from(stlA), Buffer.from(stlB)), 0);
+  assert.equal(computeExportSha256(stlA), computeExportSha256(stlB));
+
+  // Binary STL -0.0 canonicalization: [-0, 0, 0] produces byte-identical STL to [0, 0, 0]
+  const posNegZero = new Float64Array([-0, -0, -0, 10, -0, 0, -0, 10, -0]);
+  const posPosZero = new Float64Array([0, 0, 0, 10, 0, 0, 0, 10, 0]);
+  const triIdx = new Uint32Array([0, 1, 2]);
+  const stlNegZero = encodeBinaryStl(posNegZero, triIdx, 'canonical');
+  const stlPosZero = encodeBinaryStl(posPosZero, triIdx, 'canonical');
+  assert.equal(Buffer.compare(Buffer.from(stlNegZero), Buffer.from(stlPosZero)), 0);
+
+  // ASCII STL determinism
+  const asciiA = encodeAsciiStl(posNegZero, triIdx, 'part');
+  const asciiB = encodeAsciiStl(posPosZero, triIdx, 'part');
+  assert.equal(Buffer.compare(Buffer.from(asciiA), Buffer.from(asciiB)), 0);
+
+  // Determinism contract metadata documents STEP timestamp behavior
+  assert.equal(EXPORT_DETERMINISM_CONTRACTS.step.byteIdenticalByDefault, true);
+  assert.equal(EXPORT_DETERMINISM_CONTRACTS.step.configurableVariableElements.length, 1);
+  assert.equal(EXPORT_DETERMINISM_CONTRACTS.step.configurableVariableElements[0].field, 'FILE_NAME.time_stamp');
+  assert.equal(EXPORT_DETERMINISM_CONTRACTS.stl.configurableVariableElements.length, 0);
+  assert.equal(EXPORT_DETERMINISM_CONTRACTS.glb.configurableVariableElements.length, 0);
+
+  const report = buildExportDeterminismReport({
+    format: 'step',
+    bytes: Buffer.byteLength(stepA, 'utf8'),
+    sha256: computeExportSha256(stepA),
+    pinnedParameters: { timestamp: DETERMINISTIC_STEP_TIMESTAMP },
+  });
+  assert.equal(report.schema, 'barocss-export-determinism');
+  assert.equal(report.deterministic, true);
+  assert.equal(report.sha256, nodeSha256(stepA));
+});
+
+test('validateBinaryStlMesh passes on watertight CAD solids (box + hole + fillet)', () => {
+  const model = buildPart('plate')
+    .box({ w: 30, d: 20, h: 10 })
+    .hole(b => b.faces().facing('+z'), { d: 6, x: 15, y: 10 });
+  const part = evaluateCadPart(model.doc);
+  const stlBytes = exportStl(part.outputs[0], { segmentsPerQuarter: 16 });
+  const report = validateBinaryStlMesh(stlBytes);
+  assert.equal(report.schema, 'barocss-mesh-export-validation');
+  assert.equal(report.format, 'stl');
+  assert.equal(report.policy, DEFAULT_MESH_EXPORT_VALIDATION_POLICY.stl);
+  assert.equal(report.ok, true);
+  assert.equal(report.status, 'passed');
+  assert.equal(report.isManifold, true);
+  assert.equal(report.isWatertight, true);
+  assert.equal(report.hasConsistentNormals, true);
+  assert.equal(report.hasNoDegenerateTriangles, true);
+  assert.equal(report.metrics.openBoundaryEdgeCount, 0);
+  assert.equal(report.metrics.nonManifoldEdgeCount, 0);
+  assert.equal(report.metrics.invertedNormalCount, 0);
+  assert.equal(report.metrics.degenerateTriangleCount, 0);
+  assert.equal(report.issues.length, 0);
+  assert.equal(report.sha256, nodeSha256(stlBytes));
+  // Analytic volume: 30*20*10 - pi * 3^2 * 10 = 6000 - 282.743... ≈ 5717.26 mm^3
+  assert.ok(report.metrics.signedVolume !== undefined);
+  assert.ok(Math.abs(report.metrics.signedVolume - (6000 - Math.PI * 9 * 10)) < 5);
+});
+
+test('meta-validation: broken mesh fixtures fail validation for every defect class', () => {
+  // Baseline clean cube passes
+  const clean = makeUnitCubeMesh(10);
+  const cleanReport = validateExportMesh(clean.positions, clean.indices, { format: 'stl', policy: 'refuse' });
+  assert.equal(cleanReport.ok, true);
+  assert.equal(cleanReport.metrics.triangleCount, 12);
+  assert.equal(cleanReport.metrics.edgeCount, 18);
+  assert.ok(Math.abs((cleanReport.metrics.signedVolume ?? 0) - 1000) < 1e-6);
+
+  // 1. Open boundary (remove top face: 2 triangles removed -> 4 open boundary edges)
+  const openIndices = clean.indices.slice(6); // drop -Z face (first 2 triangles)
+  const openReport = validateExportMesh(clean.positions, openIndices, { format: 'stl', policy: 'refuse' });
+  assert.equal(openReport.ok, false);
+  assert.equal(openReport.status, 'failed');
+  assert.equal(openReport.isWatertight, false);
+  assert.equal(openReport.metrics.openBoundaryEdgeCount, 4);
+  assert.equal(openReport.issues[0].code, 'MESH_OPEN_BOUNDARY_EDGES');
+
+  // 2. Non-manifold edge (attach an extra fin triangle along shared edge 0-1)
+  const finPositions = new Float64Array([...clean.positions, 5, -5, 5]); // vertex 8
+  const finIndices = new Uint32Array([...clean.indices, 0, 1, 8]);
+  const nonManifoldReport = validateExportMesh(finPositions, finIndices, { format: 'stl', policy: 'refuse' });
+  assert.equal(nonManifoldReport.ok, false);
+  assert.equal(nonManifoldReport.isManifold, false);
+  assert.equal(nonManifoldReport.metrics.nonManifoldEdgeCount, 1);
+  assert.ok(nonManifoldReport.issues.some(i => i.code === 'MESH_NON_MANIFOLD_EDGES'));
+
+  // 3a. Locally inverted triangle winding (flip triangle 0: [0, 2, 1] -> [0, 1, 2])
+  const flippedIndices = new Uint32Array(clean.indices);
+  flippedIndices[1] = clean.indices[2];
+  flippedIndices[2] = clean.indices[1];
+  const flippedReport = validateExportMesh(clean.positions, flippedIndices, { format: 'stl', policy: 'refuse' });
+  assert.equal(flippedReport.ok, false);
+  assert.equal(flippedReport.hasConsistentNormals, false);
+  assert.equal(flippedReport.metrics.inconsistentWindingEdgeCount, 3);
+  assert.equal(flippedReport.metrics.invertedNormalCount, 3);
+  assert.equal(flippedReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+
+  // 3b. Stored binary STL facet normal flipped inward while triangle winding stays outward
+  const stlClean = encodeBinaryStl(clean.positions, clean.indices, 'cube');
+  const stlBadNormal = new Uint8Array(stlClean);
+  const stlView = new DataView(stlBadNormal.buffer);
+  stlView.setFloat32(84, -stlView.getFloat32(84, true), true);
+  stlView.setFloat32(88, -stlView.getFloat32(88, true), true);
+  stlView.setFloat32(92, -stlView.getFloat32(92, true), true);
+  const badFacetNormalReport = validateBinaryStlMesh(stlBadNormal, { policy: 'refuse' });
+  assert.equal(badFacetNormalReport.ok, false);
+  assert.equal(badFacetNormalReport.metrics.storedNormalMismatchCount, 1);
+  assert.equal(badFacetNormalReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+
+  // 3c. Globally inverted closed shell (all 12 triangles flipped -> inside-out cube, V = -1000)
+  const insideOutIndices = new Uint32Array(clean.indices.length);
+  for (let t = 0; t < clean.indices.length; t += 3) {
+    insideOutIndices[t] = clean.indices[t];
+    insideOutIndices[t + 1] = clean.indices[t + 2];
+    insideOutIndices[t + 2] = clean.indices[t + 1];
+  }
+  const insideOutReport = validateExportMesh(clean.positions, insideOutIndices, { format: 'stl', policy: 'refuse' });
+  assert.equal(insideOutReport.ok, false);
+  assert.equal(insideOutReport.hasConsistentNormals, false);
+  assert.equal(insideOutReport.metrics.inconsistentWindingEdgeCount, 0);
+  assert.equal(insideOutReport.metrics.globallyInvertedComponentCount, 1);
+  assert.ok((insideOutReport.metrics.signedVolume ?? 0) < -999);
+  assert.equal(insideOutReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+
+  // 4. Degenerate triangles (collinear triangle + duplicate-vertex triangle)
+  const degenPositions = new Float64Array([...clean.positions, 5, 0, 0]); // vertex 8 collinear with 0 (0,0,0) and 1 (10,0,0)
+  const degenIndices = new Uint32Array([...clean.indices, 0, 8, 1, 0, 0, 1]);
+  const degenReport = validateExportMesh(degenPositions, degenIndices, { format: 'stl', policy: 'refuse' });
+  assert.equal(degenReport.ok, false);
+  assert.equal(degenReport.hasNoDegenerateTriangles, false);
+  assert.equal(degenReport.metrics.degenerateTriangleCount, 2);
+  assert.equal(degenReport.issues[0].code, 'MESH_DEGENERATE_TRIANGLES');
+
+  // 5. Policy modes: warn vs refuse vs off
+  const warnReport = validateExportMesh(clean.positions, openIndices, { format: 'glb', policy: 'warn' });
+  assert.equal(warnReport.ok, false);
+  assert.equal(warnReport.status, 'warning');
+  assert.equal(warnReport.issues[0].severity, 'warning');
+  const skippedReport = validateExportMesh(clean.positions, openIndices, { format: 'glb', policy: 'off' });
+  assert.equal(skippedReport.ok, true);
+  assert.equal(skippedReport.status, 'skipped');
+
+  // 6. Malformed binary STL & GLB headers
+  const badStl = validateBinaryStlMesh(new Uint8Array(20));
+  assert.equal(badStl.ok, false);
+  assert.equal(badStl.issues[0].code, 'MESH_INVALID_FORMAT');
+  const badGlb = validateGlbMesh(new Uint8Array(20), { policy: 'refuse' });
+  assert.equal(badGlb.ok, false);
+  assert.equal(badGlb.issues[0].code, 'MESH_INVALID_FORMAT');
+});
