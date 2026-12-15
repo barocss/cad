@@ -447,6 +447,50 @@ function enforceMeshValidationPolicy(report: MeshValidationReport, policy: MeshV
   }
 }
 
+/** Builds canonical binary STL bytes for a `StudioDoc` (single body or sorted multi-body merge). */
+export function buildDocumentStlBytes(
+  doc: StudioDoc,
+  options: { readonly body?: string; readonly name?: string } = {},
+): {
+  readonly bytes: Uint8Array;
+  readonly bodyKeys: readonly string[];
+  readonly triangles: number;
+} {
+  const evaluated = evaluateDoc(doc, 0, 8, false);
+  if (!evaluated.ok) {
+    throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
+  }
+  if (evaluated.bodies.length === 0) {
+    throw new CliRefusalError({ code: 'NO_BODY', message: 'There is no evaluated body to export to STL.' });
+  }
+  const stlHeaderStem = sanitizeExportFileStem(options.name || doc.drawing?.title || 'part');
+  let stlBytes: Uint8Array;
+  let bodyKeys: string[];
+  if (options.body) {
+    const target = evaluated.bodies.find(b => b.key === options.body);
+    if (!target) {
+      throw new CliRefusalError({
+        code: 'NO_BODY',
+        message: `Body "${options.body}" not found. Available bodies: ${evaluated.bodies.map(b => b.key).join(', ')}.`,
+      });
+    }
+    stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
+    bodyKeys = [target.key];
+  } else if (evaluated.bodies.length === 1) {
+    const target = evaluated.bodies[0];
+    stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
+    bodyKeys = [target.key];
+  } else {
+    const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    stlBytes = combineMeshesToStl(sortedBodies, `barocss-cad ${stlHeaderStem}`);
+    bodyKeys = sortedBodies.map(b => b.key);
+  }
+  const triangles = stlBytes.byteLength >= 84
+    ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
+    : 0;
+  return { bytes: stlBytes, bodyKeys, triangles };
+}
+
 /** Exports an evaluated `StudioDoc` to STEP, STL, GLB, SVG, DXF, or PDF cleanly and atomically. */
 export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportResult {
   const format = options.format;
@@ -534,40 +578,13 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
   }
 
   if (format === 'stl') {
-    const evaluated = evaluateDoc(doc, 0, 8, false);
-    if (!evaluated.ok) {
-      throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
-    }
-    if (evaluated.bodies.length === 0) {
-      throw new CliRefusalError({ code: 'NO_BODY', message: 'There is no evaluated body to export to STL.' });
-    }
     const meshPolicy = resolveMeshValidationMode('stl', options.meshValidationMode);
-    let stlBytes: Uint8Array;
-    let bodyKeys: string[];
-    if (options.body) {
-      const target = evaluated.bodies.find(b => b.key === options.body);
-      if (!target) {
-        throw new CliRefusalError({
-          code: 'NO_BODY',
-          message: `Body "${options.body}" not found. Available bodies: ${evaluated.bodies.map(b => b.key).join(', ')}.`,
-        });
-      }
-      stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
-      bodyKeys = [target.key];
-    } else if (evaluated.bodies.length === 1) {
-      const target = evaluated.bodies[0];
-      stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
-      bodyKeys = [target.key];
-    } else {
-      const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-      stlBytes = combineMeshesToStl(sortedBodies, `barocss-cad ${docName}`);
-      bodyKeys = sortedBodies.map(b => b.key);
-    }
+    const { bytes: stlBytes, bodyKeys, triangles: triangleCount } = buildDocumentStlBytes(doc, {
+      ...(options.body ? { body: options.body } : {}),
+      ...(options.name ? { name: options.name } : {}),
+    });
     const meshValidation = validateBinaryStlMesh(stlBytes, { policy: meshPolicy });
     enforceMeshValidationPolicy(meshValidation, meshPolicy);
-    const triangleCount = stlBytes.byteLength >= 84
-      ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
-      : 0;
     const written = writeAtomicBytes(safeOut, stlBytes);
     const determinism = buildExportDeterminismReport({
       format: 'stl',

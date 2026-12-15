@@ -849,9 +849,11 @@ function svgArcToSketchSegments(
     let curStart = tp0;
     for (let k = 0; k < count; k++) {
       const tEnd = theta1 + step * (k + 1);
+      const rxCt = rx * Math.cos(tEnd);
+      const rySt = ry * Math.sin(tEnd);
       const localEnd: SvgXY = [
-        cx + rx * (cosPhi * Math.cos(tEnd) - sinPhi * Math.sin(tEnd)),
-        cy + ry * (sinPhi * Math.cos(tEnd) + cosPhi * Math.sin(tEnd)),
+        cx + cosPhi * rxCt - sinPhi * rySt,
+        cy + sinPhi * rxCt + cosPhi * rySt,
       ];
       const curEnd = k === count - 1 ? tp1 : applyXf(xf, localEnd);
       if (!pointsClose(curStart, curEnd, 1e-9)) {
@@ -868,19 +870,19 @@ function svgArcToSketchSegments(
   const alpha = (4 / 3) * Math.tan(step / 4);
 
   const ellipsePt = (t: number): SvgXY => {
-    const ct = Math.cos(t);
-    const st = Math.sin(t);
+    const rxCt = rx * Math.cos(t);
+    const rySt = ry * Math.sin(t);
     return [
-      cx + rx * (cosPhi * ct - sinPhi * st),
-      cy + ry * (sinPhi * ct + cosPhi * st),
+      cx + cosPhi * rxCt - sinPhi * rySt,
+      cy + sinPhi * rxCt + cosPhi * rySt,
     ];
   };
   const ellipseDeriv = (t: number): SvgXY => {
-    const ct = Math.cos(t);
-    const st = Math.sin(t);
+    const rxSt = rx * Math.sin(t);
+    const ryCt = ry * Math.cos(t);
     return [
-      rx * (-cosPhi * st - sinPhi * ct),
-      ry * (-sinPhi * st + cosPhi * ct),
+      -cosPhi * rxSt - sinPhi * ryCt,
+      -sinPhi * rxSt + cosPhi * ryCt,
     ];
   };
 
