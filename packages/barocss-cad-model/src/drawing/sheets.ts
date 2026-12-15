@@ -10,7 +10,7 @@
 // for what only a drawing set shows (SHEET n OF N, the sheet index, the cross-references). `mergeSheet` writes an edit made
 // on those settings back into the whole drawing's.
 import { problem, type Problem } from '../engine/refusal';
-import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, SheetViewId, ViewId } from '../doc/drawingTypes';
+import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingOverlayPosition, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, DrawingViewState, RevisionMarkerSheetEntry, SheetContext, SheetViewId, ViewId } from '../doc/drawingTypes';
 import { ALL_VIEW_IDS, VIEW_IDS, isDetailRef, isSectionRef, isSheetViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
 import { FIRST_SHEET_ID } from './revisionMarkers';
 import { checkDrawingViewStateInput, readDrawingViewState } from './viewState';
@@ -240,6 +240,51 @@ function splice<T>(whole: readonly T[], next: readonly T[], belongs: (x: T) => b
   return out;
 }
 
+function overlayPositionsEqual(
+  a: readonly DrawingOverlayPosition[] | undefined,
+  b: readonly DrawingOverlayPosition[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (
+      a[i].assemblyPositionId !== b[i].assemblyPositionId
+      || a[i].lineStyle !== b[i].lineStyle
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stripInheritedSheetViewState(
+  nextVs: DrawingViewState | undefined,
+  sheetDefault: DrawingViewState | undefined,
+  prevVs: DrawingViewState | undefined,
+): DrawingViewState | undefined {
+  if (!nextVs) return undefined;
+  if (!sheetDefault) return Object.keys(nextVs).length ? nextVs : undefined;
+  const out: DrawingViewState = {};
+  const keep = <K extends keyof DrawingViewState>(
+    key: K,
+    eq: (a: DrawingViewState[K], b: DrawingViewState[K]) => boolean = (a, b) => a === b,
+  ) => {
+    if (!Object.hasOwn(nextVs, key) || nextVs[key] === undefined) return;
+    const inherited = Object.hasOwn(sheetDefault, key) && eq(nextVs[key], sheetDefault[key]);
+    const wasExplicit = prevVs !== undefined && Object.hasOwn(prevVs, key);
+    if (!inherited || wasExplicit) {
+      out[key] = nextVs[key];
+    }
+  };
+  keep('configRowId');
+  keep('displayStateId');
+  keep('assemblyPositionId');
+  keep('explodedViewId');
+  keep('showExplodeTrails');
+  keep('overlayPositions', overlayPositionsEqual);
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** The whole drawing's settings after an edit `next` of sheet `k`'s (from `forSheet(whole, k)`). With no `sheets` the edit is the whole. */
 export function mergeSheet(whole: DrawingSettings, k: number, next: DrawingSettings): DrawingSettings {
   if (!whole.sheets?.length) return next;
@@ -271,10 +316,13 @@ export function mergeSheet(whole: DrawingSettings, k: number, next: DrawingSetti
   const isDefaultFour = views.length === VIEW_IDS.length && VIEW_IDS.every(v => views.includes(v));
   if (whole.views !== undefined || !isDefaultFour) set('views', views); else delete out.views;
   if (whole.room || next.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of ALL_VIEW_IDS) { const r = viewsHere.includes(v) ? next.room?.[v] : whole.room?.[v]; if (r) room[v] = r; } set('room', Object.keys(room).length ? room : undefined); }
+  const sheetDefaultViewState = k > 0 ? whole.sheets[k - 1].viewState : undefined;
   if (whole.viewStates || next.viewStates) {
     const viewStates: NonNullable<DrawingSettings['viewStates']> = {};
     for (const v of ALL_VIEW_IDS) {
-      const vs = viewsHere.includes(v) ? next.viewStates?.[v] : whole.viewStates?.[v];
+      const vs = viewsHere.includes(v)
+        ? stripInheritedSheetViewState(next.viewStates?.[v], sheetDefaultViewState, whole.viewStates?.[v])
+        : whole.viewStates?.[v];
       if (vs) viewStates[v] = vs;
     }
     set('viewStates', Object.keys(viewStates).length ? viewStates : undefined);
