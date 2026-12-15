@@ -183,6 +183,9 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   // Validate mesh vs component objects and compute child-before-parent declaration order for 3MF core spec conformance.
   for (const [k, o] of model.objects.entries()) {
     const objName = o.name;
+    if (o.objectType !== undefined && o.objectType !== 'model' && o.objectType !== 'other') {
+      return { error: `${objName} has unsupported 3MF objectType "${String(o.objectType)}"; supported values are model, other.` };
+    }
     if (o.components !== undefined) {
       if (o.positions !== undefined || o.indices !== undefined) return { error: `${objName} cannot combine mesh geometry with component references.` };
       if (!o.components.length) return { error: `${objName} component object must reference at least one part.` };
@@ -311,7 +314,7 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   const extraEntries: { name: string; data: Uint8Array; deflate?: boolean }[] = [];
   for (const ef of model.extraFiles ?? []) {
     const cleanName = ef.name.replace(/^\/+/, '');
-    if (!cleanName || cleanName.includes('..') || reservedFiles.has(cleanName)) {
+    if (!cleanName || cleanName.includes('..') || cleanName.includes('\\') || reservedFiles.has(cleanName)) {
       return { error: `3MF extra file name "${ef.name}" is invalid or reserved.` };
     }
     reservedFiles.add(cleanName);

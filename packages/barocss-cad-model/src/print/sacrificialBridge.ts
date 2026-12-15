@@ -409,9 +409,12 @@ function findForcedBoreByTopoKey(
           if (!adjFace || !adjGeom || adjGeom.kind !== 'cylinder' || adjGeom.out !== -1) continue;
           if (Math.abs(dot(adjGeom.a, buildDir)) < 1 - 1e-4) continue;
           const span = idx.axialSpanByFaceId.get(adjFace.id);
-          const extent = span ? Math.max(span[1] - zStep, zStep - span[0]) : 0;
-          if (!(extent > 1e-4)) continue;
-          const center = add(adjGeom.c, scale(buildDir, zStep - dot(adjGeom.c, buildDir)));
+          if (!span || !(span[1] > span[0] + 1e-4)) continue;
+          const extendsAbove = span[1] > zStep + 1e-4;
+          const anchorZ = extendsAbove ? zStep : span[0];
+          const boreExtentAboveMM = extendsAbove ? span[1] - zStep : span[1] - span[0];
+          if (!(boreExtentAboveMM > 1e-4)) continue;
+          const center = add(adjGeom.c, scale(buildDir, anchorZ - dot(adjGeom.c, buildDir)));
           const boreBase = stripSplitSuffix(adjFace.name ?? adjFace.id);
           return {
             holeKey: boreBase,
@@ -423,8 +426,8 @@ function findForcedBoreByTopoKey(
             kind: 'forced-bore',
             center,
             boreRadiusMM: adjGeom.r,
-            stepElevationMM: zStep,
-            boreExtentAboveMM: extent,
+            stepElevationMM: anchorZ,
+            boreExtentAboveMM,
           };
         }
       }

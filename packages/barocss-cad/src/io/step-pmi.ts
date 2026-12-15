@@ -1517,6 +1517,19 @@ export function readSemanticPmiFromData(
     let threadDesignation: string | undefined;
     let draftAngleDeg: number | undefined;
 
+    const validCalloutKinds = new Set<StepManufacturingCalloutKind>([
+      'surface-roughness',
+      'kerf',
+      'fit-tolerance',
+      'thread-note',
+      'draft-note',
+      'weld-note',
+      'process-note',
+    ]);
+    const validSetupModes = new Set<'fdm' | 'laser' | 'cnc' | 'weld'>(['fdm', 'laser', 'cnc', 'weld']);
+    const validKerfSides = new Set<'outside' | 'inside' | 'center'>(['outside', 'inside', 'center']);
+    let hasInvalidEnum = false;
+
     if (repEnt && Array.isArray(repEnt.args[1])) {
       for (const itemVal of repEnt.args[1]) {
         const itemId = refIdOf(itemVal);
@@ -1526,14 +1539,38 @@ export function readSemanticPmiFromData(
         const key = typeof itemEnt.args[0] === 'string' ? itemEnt.args[0] : '';
         if (itemEnt.type === 'DESCRIPTIVE_REPRESENTATION_ITEM' && typeof itemEnt.args[1] === 'string') {
           const sv = itemEnt.args[1];
-          if (key === 'callout_kind') kind = sv as StepManufacturingCalloutKind;
-          else if (key === 'label') label = sv;
-          else if (key === 'setup_mode') setupMode = sv as 'fdm' | 'laser' | 'cnc' | 'weld';
-          else if (key === 'note') note = sv;
-          else if (key === 'machining_required') machiningRequired = sv === 'true';
-          else if (key === 'kerf_side') kerfSide = sv as 'outside' | 'inside' | 'center';
-          else if (key === 'fit_class') fitClass = sv;
-          else if (key === 'thread_designation') threadDesignation = sv;
+          if (key === 'callout_kind') {
+            if (validCalloutKinds.has(sv as StepManufacturingCalloutKind)) {
+              kind = sv as StepManufacturingCalloutKind;
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported callout_kind "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'label') {
+            label = sv;
+          } else if (key === 'setup_mode') {
+            if (validSetupModes.has(sv as 'fdm' | 'laser' | 'cnc' | 'weld')) {
+              setupMode = sv as 'fdm' | 'laser' | 'cnc' | 'weld';
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported setup_mode "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'note') {
+            note = sv;
+          } else if (key === 'machining_required') {
+            machiningRequired = sv === 'true';
+          } else if (key === 'kerf_side') {
+            if (validKerfSides.has(sv as 'outside' | 'inside' | 'center')) {
+              kerfSide = sv as 'outside' | 'inside' | 'center';
+            } else {
+              invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} has unsupported kerf_side "${sv}".` });
+              hasInvalidEnum = true;
+            }
+          } else if (key === 'fit_class') {
+            fitClass = sv;
+          } else if (key === 'thread_designation') {
+            threadDesignation = sv;
+          }
         } else if (itemEnt.type === 'VALUE_REPRESENTATION_ITEM') {
           const val = extractRealMeasure(itemEnt.args[1]);
           if (val !== null) {
@@ -1548,6 +1585,7 @@ export function readSemanticPmiFromData(
         }
       }
     }
+    if (hasInvalidEnum) continue;
     if (!label) {
       invalidEntries.push({ entityId: pdId, entityType: 'PROPERTY_DEFINITION', reason: `manufacturing_callout #${pdId} missing label.` });
       continue;

@@ -23,9 +23,11 @@ import {
   removeManufacturingSetup,
   setActiveManufacturingSetup,
   setSacrificialBridgeState,
+  updateManufacturingSetup,
   upsertManufacturingCallout,
   upsertManufacturingModifier,
 } from '../src/print/manufacturingSetups';
+import { write3mf } from '../src/print/threemf';
 import {
   formatManufacturingCalloutLabel,
   manufacturingCalloutsToStepPmi,
@@ -621,4 +623,103 @@ test('#3901 AC4: Non-existent TopoKey references & non-finite/invalid layerHeigh
   );
   const corruptLoaded = readStudioDoc(JSON.stringify(corruptDoc));
   assert.ok('error' in corruptLoaded && corruptLoaded.error.includes('MFG_SETUP_INVALID'));
+});
+
+test('#3901 peer-review hardening: CRUD parity, 3MF objectType/ZIP guards, forced-bore axial containment, and AP242 enum whitelists', async () => {
+  // 1. CRUD <-> Safe Save validation parity
+  let doc = makeCounterborePlateDoc({ side: 'max' });
+  doc = addManufacturingSetup(doc, { id: 'fdm_1', name: 'FDM', mode: 'fdm', active: true, layerHeightMM: 0.2 });
+
+  assert.throws(
+    () => updateManufacturingSetup(doc, 'fdm_1', { name: '   ' }),
+    (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+    'empty name must be rejected by updateManufacturingSetup',
+  );
+  assert.throws(
+    () => setSacrificialBridgeState(doc, 'fdm_1', 'bore.1', 'maybe' as unknown as 'auto'),
+    (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+    'invalid bridge state must be rejected by setSacrificialBridgeState',
+  );
+  assert.throws(
+    () => upsertManufacturingModifier(doc, 'fdm_1', {
+      id: 'm_bad',
+      kind: 'bogus-kind' as unknown as 'infill',
+      volume: { kind: 'box', center: [0, 0, 0], size: [5, 5, 5] },
+    }),
+    (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+    'invalid modifier kind must be rejected by upsertManufacturingModifier',
+  );
+  assert.throws(
+    () => upsertManufacturingCallout(doc, 'fdm_1', {
+      id: 'c_bad',
+      kind: 'surface-roughness',
+      anchor: { kind: 'face', topoKey: '   ' },
+    }),
+    (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+    'empty callout topoKey must be rejected by upsertManufacturingCallout',
+  );
+
+  // 2. 3MF objectType whitelist & ZIP backslash guard
+  const triPos = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]);
+  const triIdx = new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]);
+  const badType = await write3mf({
+    title: 'BadType',
+    objects: [{ name: 'part', material: 'PLA', color: '#8899AA', positions: triPos, indices: triIdx, objectType: 'model" injected="1' as unknown as 'model' }],
+    items: [{ object: 0 }],
+  });
+  assert.ok('error' in badType && badType.error.includes('unsupported 3MF objectType'));
+
+  const badZip = await write3mf({
+    title: 'BadZip',
+    objects: [{ name: 'part', material: 'PLA', color: '#8899AA', positions: triPos, indices: triIdx }],
+    items: [{ object: 0 }],
+    extraFiles: [{ name: 'Metadata\\evil.config', data: new TextEncoder().encode('x') }],
+  });
+  assert.ok('error' in badZip && badZip.error.includes('invalid or reserved'));
+
+  // 3. Forced bridge on top planar face whose bore extends BELOW zStep stays inside [0, 12]
+  const brep = partBreps(doc)[0].brep;
+  const detForced = detectSacrificialBridges(brep, {
+    mode: 'fdm',
+    layerHeightMM: 0.2,
+    buildDirection: [0, 0, 1],
+    overrides: [{ holeKey: 'n1.top', state: 'on' }],
+  });
+  assert.equal(detForced.activeBridges.length, 1, 'forcing top face with adjacent bore below zStep must resolve 1 bridge');
+  const forcedBridge = detForced.activeBridges[0];
+  assert.ok(
+    forcedBridge.stepElevationMM >= -1e-4 && forcedBridge.stepElevationMM + forcedBridge.thicknessMM <= 12 + 1e-4,
+    `forced bridge membrane [${forcedBridge.stepElevationMM}, ${forcedBridge.stepElevationMM + forcedBridge.thicknessMM}] must remain strictly inside bore axial span [0, 12]`,
+  );
+
+  // 4. STEP AP242 enum whitelists reject corrupted callout_kind / setup_mode / kerf_side
+  const stepText = exportStep(brep, {
+    name: 'enum_check',
+    semanticPmi: {
+      manufacturingCallouts: [
+        {
+          kind: 'kerf',
+          label: 'Kerf 0.15 mm',
+          setupMode: 'laser',
+          kerfMM: 0.15,
+          kerfSide: 'outside',
+          targetFaceId: 'n1.top',
+        },
+      ],
+    },
+  });
+  const poisonedKind = stepText.replace("('callout_kind','kerf')", "('callout_kind','malicious-kind')");
+  const reportKind = inspectStepSemanticPmi(poisonedKind);
+  assert.equal(reportKind.manufacturingCallouts, undefined, 'corrupted callout_kind must be excluded');
+  assert.ok(reportKind.invalidEntries.some(e => e.reason.includes('unsupported callout_kind')));
+
+  const poisonedMode = stepText.replace("('setup_mode','laser')", "('setup_mode','plasma')");
+  const reportMode = inspectStepSemanticPmi(poisonedMode);
+  assert.equal(reportMode.manufacturingCallouts, undefined, 'corrupted setup_mode must be excluded');
+  assert.ok(reportMode.invalidEntries.some(e => e.reason.includes('unsupported setup_mode')));
+
+  const poisonedSide = stepText.replace("('kerf_side','outside')", "('kerf_side','diagonal')");
+  const reportSide = inspectStepSemanticPmi(poisonedSide);
+  assert.equal(reportSide.manufacturingCallouts, undefined, 'corrupted kerf_side must be excluded');
+  assert.ok(reportSide.invalidEntries.some(e => e.reason.includes('unsupported kerf_side')));
 });

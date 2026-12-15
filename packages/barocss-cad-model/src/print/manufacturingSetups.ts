@@ -12,7 +12,7 @@ import type {
   StudioDoc,
 } from '../doc/types';
 import { partBreps, type BodyResult } from '../engine/evaluate';
-import { diagnoseManufacturingSetupParams } from '../engine/manufacturingSetupCheck';
+import { checkDocumentManufacturingSetups, diagnoseManufacturingSetupParams } from '../engine/manufacturingSetupCheck';
 import { rotationMatrix } from '../engine/placement';
 import { refusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, type Vec3 } from '../engine/vec3';
@@ -187,6 +187,8 @@ export function addManufacturingSetup(doc: StudioDoc, setup: ManufacturingSetup)
   cloned.active = makeActive;
   const next = prev.map(s => (makeActive && s.active ? { ...s, active: false } : s));
   next.push(cloned);
+  const prob = checkDocumentManufacturingSetups({ manufacturingSetups: next });
+  if (prob) throw refusal(prob.code, prob.message);
   return { ...doc, manufacturingSetups: next };
 }
 
@@ -209,6 +211,8 @@ export function updateManufacturingSetup(
     if (activating && s.active) return { ...s, active: false };
     return s;
   });
+  const prob = checkDocumentManufacturingSetups({ manufacturingSetups: next });
+  if (prob) throw refusal(prob.code, prob.message);
   return { ...doc, manufacturingSetups: next };
 }
 
