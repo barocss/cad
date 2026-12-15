@@ -502,11 +502,36 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
     junctionAtStart: boolean;
     junctionAtEnd: boolean;
   }
-  const placed: PlacedSeg[] = segments.map(seg => {
+  const rawPlaced: PlacedSeg[] = segments.map(seg => {
     const z0 = zB >= 0 ? zlo + seg.from * Le : zhi - seg.to * Le;
     const z1 = zB >= 0 ? zlo + seg.to * Le : zhi - seg.from * Le;
     return { ...seg, z0, z1, junctionAtStart: false, junctionAtEnd: false };
   }).sort((a, b) => a.z0 - b.z0);
+
+  // Merge flush-touching (gap <= 1e-6) identical-geometry segments into one continuous span so they
+  // form a clean uninterrupted flange without spurious interior relief slits under adjacent attachments (#4015).
+  const placed: PlacedSeg[] = [];
+  for (const seg of rawPlaced) {
+    const prev = placed[placed.length - 1];
+    if (
+      prev
+      && seg.z0 - prev.z1 <= 1e-6
+      && prev.flip === seg.flip
+      && Math.abs(prev.deg - seg.deg) <= 1e-4
+      && Math.abs(prev.R - seg.R) <= 1e-6
+      && Math.abs(prev.trim - seg.trim) <= 1e-6
+      && Math.abs(prev.straight - seg.straight) <= 1e-6
+    ) {
+      placed[placed.length - 1] = {
+        ...prev,
+        z1: Math.max(prev.z1, seg.z1),
+        from: Math.min(prev.from, seg.from),
+        to: Math.max(prev.to, seg.to),
+      };
+    } else {
+      placed.push(seg);
+    }
+  }
 
   // Detect adjacent segment junctions needing automatic relief slits (opposite fold direction,
   // differing angle, differing radius, or differing trim/setback).
@@ -532,7 +557,7 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
       }
       cutIntervals.push({ za: a.z1, zb: b.z0, depth: slitDepth });
     } else if (!diverges && gap < 1e-6) {
-      // Adjacent identical-fold segments with different heights still need clean separation if heights differ
+      // Adjacent identical-fold segments with different heights need clean separation
       // to avoid coplanar touching bend cylinders during separate unions.
       const heightDiffers = Math.abs(a.straight - b.straight) > 1e-6;
       if (heightDiffers) {
@@ -550,7 +575,10 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
     }
   }
 
-  for (const seg of placed) {
+  for (let idx = 0; idx < placed.length; idx++) {
+    const seg = placed[idx];
+    const prev = idx > 0 ? placed[idx - 1] : null;
+    const next = idx + 1 < placed.length ? placed[idx + 1] : null;
     if (!(seg.z1 - seg.z0 > 1e-3)) {
       fail('PARAMETER', `[BEND_DOES_NOT_FIT] segment ${seg.index} [${seg.from}, ${seg.to}] on ${e.name} is too narrow after junction relief slits`);
     }
@@ -563,22 +591,28 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
       const padHi = !seg.junctionAtEnd && Math.abs(seg.z1 - zhi) <= 1e-5 ? 1 : 0;
       cutIntervals.push({ za: seg.z0 - padLo, zb: seg.z1 + padHi, depth: seg.trim });
     }
-    // Automatic relief cuts at free interior ends (unless explicitly relief: null / 'none')
+    // Automatic relief cuts at free interior ends (unless explicitly relief: null / 'none').
+    // Always clamp free-end relief cuts strictly to adjacent segment boundaries (prev.z1 / next.z0)
+    // so a relief cut can NEVER intrude under a neighboring segment's attachment base (#4015).
     if (relief !== null) {
       const insideStart = !seg.junctionAtStart && seg.z0 > zlo + 1e-5;
       const insideEnd = !seg.junctionAtEnd && seg.z1 < zhi - 1e-5;
       const rW = relief ? relief.width : slitW;
       const rD = relief ? relief.depth : slitExtraDepth;
       const reliefTotalDepth = seg.trim + rD;
-      if ((insideStart || insideEnd) && !(plateDepth > reliefTotalDepth + tol)) {
+      const startFloor = prev ? prev.z1 : zlo - 1;
+      const endCeil = next ? next.z0 : zhi + 1;
+      const za = insideStart ? Math.max(startFloor, seg.z0 - rW) : seg.z0;
+      const zb = insideEnd ? Math.min(endCeil, seg.z1 + rW) : seg.z1;
+      const hasStartCut = insideStart && seg.z0 - za > 1e-6;
+      const hasEndCut = insideEnd && zb - seg.z1 > 1e-6;
+      if ((hasStartCut || hasEndCut) && !(plateDepth > reliefTotalDepth + tol)) {
         fail('PARAMETER', `[BEND_DOES_NOT_FIT] plate depth ${+plateDepth.toFixed(4)} mm behind ${e.name} cannot fit segment ${seg.index} relief depth ${+reliefTotalDepth.toFixed(4)} mm`);
       }
-      if (insideStart) {
-        const za = Math.max(zlo - 1, seg.z0 - rW);
+      if (hasStartCut) {
         cutIntervals.push({ za, zb: seg.z0, depth: reliefTotalDepth });
       }
-      if (insideEnd) {
-        const zb = Math.min(zhi + 1, seg.z1 + rW);
+      if (hasEndCut) {
         cutIntervals.push({ za: seg.z1, zb, depth: reliefTotalDepth });
       }
     }

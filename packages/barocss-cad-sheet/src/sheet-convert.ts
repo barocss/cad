@@ -1200,8 +1200,12 @@ export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeR
     }
     rules = { kFactor: resolved.kFactor };
     unfoldMethod = resolved.unfoldMethod;
-    if (resolved.unfoldMethod === 'deduction') bendDeduction90 = resolved.bendDeductionRef;
-    if (resolved.unfoldMethod === 'allowance') bendAllowance90 = resolved.bendAllowanceRef;
+    if (resolved.unfoldMethod === 'deduction') {
+      bendDeduction90 = bendDeduction(Math.PI / 2, resolvedBendRadius, detectedThickness, resolved.kFactor);
+    }
+    if (resolved.unfoldMethod === 'allowance') {
+      bendAllowance90 = bendAllowance(Math.PI / 2, resolvedBendRadius, detectedThickness, resolved.kFactor);
+    }
   } else if (generateRule) {
     rules = { kFactor: 0.44 };
     unfoldMethod = 'k_factor';
