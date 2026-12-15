@@ -140,7 +140,8 @@ export function parentsOf(node: ModelNode): number[] {
     case 'loft': return [...node.sections.map(s => s.sketch), ...(node.from ?? [])];
     case 'library': return node.addTo ? [node.addTo.node] : [];
     case 'thicken': return node.parent ? [node.parent.node] : [];
-    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'sew': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sheet-contour': case 'skeleton': return [];
+    case 'text': case 'import': case 'base-feature': case 'mesh': case 'point-cloud': case 'thread': case 'subd': case 'gear': case 'internal-gear': case 'bevel-gear': case 'worm': case 'worm-wheel': case 'spring': case 'cam': case 'sprocket': case 'pulley': case 'belt': case 'coupling': case 'connector-body': case 'gusset': case 'end-cap': case 'weld-bead': case 'shaft': case 'key': case 'retaining-ring': case 'pin': case 'bearing': case 'oring': case 'rack': case 'pipe-flange': case 'lobed-knob': case 'ratchet-wheel': case 'geneva-wheel': case 'handwheel': case 'eye-bolt': case 'shaft-collar': case 'bellcrank': case 't-slot-nut': case 'clevis-fork': case 'turnbuckle': case 'jaw-coupling': case 'pillow-block': case 'frame-corner-bracket': case 'wing-nut': case 'rod-end': case 'sheet-contour': case 'skeleton': return [];
+    case 'sew': return node.targets?.length ? [...new Set(node.targets.map(r => r.node))] : [];
     case 'profile-relief': return [node.parent.node, ...node.sketches];
     case 'band-surface': case 'blend-surface': return node.a.parent.node === node.b.parent.node ? [node.a.parent.node] : [node.a.parent.node, node.b.parent.node];
     case 'project-curve': return node.sketch !== undefined ? [node.parent.node, node.sketch] : [node.parent.node];
@@ -225,6 +226,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
       : node.kind === 'difference' ? (node.keepTool ? [node.parent] : [node.parent, node.tool])
       : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
       : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
+      : node.kind === 'sew' ? (node.targets ?? [])
       : node.kind === 'sheet-path-flange' || node.kind === 'thicken' ? (node.parent ? [node.parent] : [])
       : ('parent' in node && node.parent ? [node.parent] : []);
     refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));

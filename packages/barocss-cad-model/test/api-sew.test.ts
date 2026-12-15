@@ -119,3 +119,31 @@ test('five-face open preview refuses without accepted document or visibility cha
   const result = await evaluateDoc(candidate, 1); assert.equal(result.ok, false); t.diagnostic(JSON.stringify(result)); assert.deepEqual(doc, before);
   const base = part(), original = base.doc; assert.throws(() => base.sew(surfaces().slice(0,5), { tol: .01 }), error => { t.diagnostic(String(error)); return true; }); assert.deepEqual(base.doc, original);
 });
+
+test('target-mode sew node validation checks bounds, BodyRef shape, distinctness, names, and tolerance', () => {
+  const valid = {
+    kind: 'sew',
+    names: ['sheet0', 'sheet1'],
+    targets: [{ node: 0, side: 'part0' }, { node: 0, side: 'part1' }],
+    surfaces: [],
+  };
+  assert.equal(checkNode(valid, [], {}), null);
+  assert.equal(checkNode({ ...valid, tolerance: 0.05 }, [], {}), null);
+  const tooMany = Array.from({ length: 65 }, (_, i) => ({ node: 0, side: `part${i}` }));
+  const badCases: Record<string, unknown>[] = [
+    { ...valid, targets: [] },
+    { ...valid, targets: [{ node: 0, side: 'part0' }], names: ['sheet0'] },
+    { ...valid, targets: tooMany, names: tooMany.map((_, i) => `s${i}`) },
+    { ...valid, targets: [{ node: -1, side: 'part0' }, { node: 0, side: 'part1' }] },
+    { ...valid, targets: [{ node: 0.5, side: 'part0' }, { node: 0, side: 'part1' }] },
+    { ...valid, targets: [{ node: 0, side: '' }, { node: 0, side: 'part1' }] },
+    { ...valid, targets: [null, { node: 0, side: 'part1' }] },
+    { ...valid, targets: [{ node: 0, side: 'part0' }, { node: 0, side: 'part0' }] },
+    { ...valid, names: ['sheet0'] },
+    { ...valid, names: ['sheet0', 123] },
+    { ...valid, tolerance: -0.01 },
+    { ...valid, tolerance: 1.5 },
+    { ...valid, tolerance: NaN },
+  ];
+  for (const bad of badCases) assert.ok(checkNode(bad, [], {}), `expected rejection for ${JSON.stringify(bad)}`);
+});

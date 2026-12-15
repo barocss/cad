@@ -14,7 +14,7 @@ export type { ProfileWithHolesInput } from './brep-sweep.js';
 export { sweepSolid, type SweepSolidRequest } from './sweep-solid.js';
 export type { OpenSweepFitReport } from './open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './thicken-solid.js';
-export { sewSolid, sewError, isSewError, type SewSolidRequest } from './sew-solid.js';
+export { sewSolid, sewBreps, sewError, isSewError, type SewSolidRequest, type SewBrepsRequest } from './sew-solid.js';
 export {
   boundaryFillSolid,
   inspectBoundaryFillCells,

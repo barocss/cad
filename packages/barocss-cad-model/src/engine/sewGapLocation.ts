@@ -14,8 +14,9 @@ function ownedSewGapLocation(doc: StudioDoc, cause: unknown, error: FriendlyErro
   const owners = doc.nodes.filter((_, index) => featureId(doc.nodes, index) === cause.feature);
   if (owners.length !== 1) return error;
   const node = owners[0];
-  if (node.kind !== 'sew' || node.suppressed || node.held || !Array.isArray(node.names) || !Array.isArray(node.surfaces)
-    || node.names.length !== node.surfaces.length || node.names.length < 2 || node.names.length > 64
+  if (node.kind !== 'sew' || node.suppressed || node.held || !Array.isArray(node.names)) return error;
+  const sourceCount = node.targets?.length ? node.targets.length : (Array.isArray(node.surfaces) ? node.surfaces.length : 0);
+  if (node.names.length !== sourceCount || node.names.length < 2 || node.names.length > 64
     || !node.names.every(name => typeof name === 'string')) return error;
   let count: number | undefined, indices: number[] | undefined;
   const diag = error.diagnostic?.diagnosticCode === 'SEW_UNMATCHED_EDGES' ? error.diagnostic : cause.details.diagnostic?.diagnosticCode === 'SEW_UNMATCHED_EDGES' ? cause.details.diagnostic : undefined;
@@ -35,7 +36,8 @@ function ownedSewGapLocation(doc: StudioDoc, cause: unknown, error: FriendlyErro
     indices = match[4].split(', ').map(Number);
     if (match[2] !== (count === 1 ? 'edge' : 'edges') || match[3] !== (indices.length === 1 ? 'surface' : 'surfaces')) return error;
   }
-  if (!Number.isSafeInteger(count) || count < 1 || count > node.surfaces.length * 4 || count < indices.length
+  const maxUnmatched = node.targets?.length ? Number.MAX_SAFE_INTEGER : sourceCount * 4;
+  if (!Number.isSafeInteger(count) || count < 1 || count > maxUnmatched || count < indices.length
     || !indices.length || new Set(indices).size !== indices.length
     || indices.some(index => !Number.isSafeInteger(index) || index < 1 || index > node.names.length)) return error;
   const labels = indices.map(index => `${index}. ${node.names[index - 1] || '(unnamed surface)'}`).join('; ');

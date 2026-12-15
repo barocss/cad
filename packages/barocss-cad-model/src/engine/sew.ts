@@ -80,6 +80,55 @@ export function sewNode(snapshot: SewSnapshot, tol: number): Extract<ModelNode, 
 }
 
 export function sewNodeProblem(node: Record<string, unknown>): string | null {
-  try { sewNode({ surfaces: node.surfaces as readonly RawNurbsSurface[], names: node.names as string[] }, node.tolerance === undefined ? 0 : node.tolerance as number); return null; }
+  try {
+    if (node.targets !== undefined) {
+      const targets = node.targets;
+      if (
+        !Array.isArray(targets)
+        || Object.getPrototypeOf(targets) !== Array.prototype
+        || targets.length < 2
+        || targets.length > 64
+        || Reflect.ownKeys(targets).length !== targets.length + 1
+      ) {
+        return 'Sew: targets must be 2 to 64 sheet body references.';
+      }
+      const seen = new Set<string>();
+      for (let i = 0; i < targets.length; i++) {
+        const desc = Object.getOwnPropertyDescriptor(targets, String(i));
+        const t = desc && 'value' in desc ? desc.value : undefined;
+        if (
+          !t || typeof t !== 'object'
+          || typeof (t as { node?: unknown }).node !== 'number'
+          || !Number.isInteger((t as { node: number }).node)
+          || (t as { node: number }).node < 0
+          || typeof (t as { side?: unknown }).side !== 'string'
+          || (t as { side: string }).side.length === 0
+        ) {
+          return 'Sew: each target must be a valid body reference.';
+        }
+        const key = `${(t as { node: number }).node}:${(t as { side: string }).side}`;
+        if (seen.has(key)) return 'Sew: target body references must be distinct.';
+        seen.add(key);
+      }
+      const names = node.names;
+      if (
+        !Array.isArray(names)
+        || Object.getPrototypeOf(names) !== Array.prototype
+        || names.length !== targets.length
+        || Reflect.ownKeys(names).length !== names.length + 1
+      ) {
+        return 'Sew: names must match the ordered sheet targets.';
+      }
+      for (let i = 0; i < names.length; i++) {
+        const desc = Object.getOwnPropertyDescriptor(names, String(i));
+        if (!desc || !('value' in desc) || typeof desc.value !== 'string') return 'Sew: each surface name must be text.';
+      }
+      const tol = node.tolerance === undefined ? 0 : node.tolerance;
+      if (typeof tol !== 'number' || !Number.isFinite(tol) || tol < 0 || tol > 1) return 'Sew tolerance must be between 0 and 1 mm.';
+      return null;
+    }
+    sewNode({ surfaces: node.surfaces as readonly RawNurbsSurface[], names: node.names as string[] }, node.tolerance === undefined ? 0 : node.tolerance as number);
+    return null;
+  }
   catch (error) { return error instanceof Error ? error.message : String(error); }
 }

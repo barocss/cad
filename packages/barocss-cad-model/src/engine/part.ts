@@ -1870,7 +1870,9 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       const modules = helix ? { normalModule: node.module, helixAngle: helix.angle, hand: helix.hand } : { module: node.module };
       return { ...at, kind: 'spur-gear', ...modules, teeth: node.teeth, faceWidth: node.faceWidth, generator: node.generator, ...own, ...(node.toolTipRadius !== undefined ? { toolTipRadius: node.toolTipRadius } : {}), ...(node.profileShift ? { profileShift: node.profileShift } : {}), ...(node.bore !== undefined ? { bore: node.bore } : {}), ...(node.thicknessReduction !== undefined ? { thicknessReduction: node.thicknessReduction } : {}) };
     }
-    case 'sew': return { ...at, kind: 'sew', surfaces: node.surfaces, ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) };
+    case 'sew': return node.targets?.length
+      ? { ...at, kind: 'sew', targets: node.targets.map(ref), ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) }
+      : { ...at, kind: 'sew', surfaces: node.surfaces ?? [], ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}) };
     case 'draft': return { ...at, kind: 'draft', target: ref(node.parent), faces: node.faces, angle: node.angle,
       ...(node.angle2 !== undefined ? { angle2: node.angle2 } : {}),
       ...(Object.hasOwn(node, 'pull') ? { pull: structuredClone(node.pull) } : {}),
@@ -2777,6 +2779,7 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       if (node.kind === 'offset-surface' && (node.suppressed || gone.has(node.parent.node))) { gone.add(i); return; }
       if (node.kind === 'ruled-surface' && (node.suppressed || (node.parent && gone.has(node.parent.node)))) { gone.add(i); return; }
       if (node.kind === 'boundary-fill' && (node.suppressed || node.tools.some(t => t.kind === 'body' && gone.has(t.target.node)))) { gone.add(i); return; }
+      if (node.kind === 'sew' && (node.suppressed || node.targets?.some(t => gone.has(t.node)))) { gone.add(i); return; }
       if (node.kind === 'weld-bead' && (gone.has(node.frame) || ('gusset' in node.on && gone.has(node.on.gusset)) || ('cap' in node.on && gone.has(node.on.cap)))) { gone.add(i); return; }
       if (node.suppressed || ('from' in node && Array.isArray(node.from) && node.from.some(p => gone.has(p))) || ((node.kind === 'gear' || node.kind === 'rack' || node.kind === 'bevel-gear' || node.kind === 'worm') && node.mesh && gone.has(node.mesh.gear)) || (node.kind === 'sheet-path-flange' && node.sketch !== undefined && gone.has(node.sketch))) { gone.add(i); return; }
       features.push(...convert(node, i)); return;

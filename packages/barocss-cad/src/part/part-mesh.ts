@@ -4,7 +4,7 @@ import { type Brep, BrepError, checkBrep, isFacetFace } from '../brep/brep-core.
 import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { type FacetPatch, type Point } from '../types.js';
 import { isMeshBrepError, brepFromTriangles } from '../mesh/mesh-brep.js';
-import { isSewError, sewSolid } from '../brep/sew-solid.js';
+import { isSewError, sewBreps, sewSolid } from '../brep/sew-solid.js';
 import { SubdError, buildSubd, subdSummary } from '../features/subd.js';
 import { subdToNurbsBridge, type SemiSharpCrease } from '../features/subd-nurbs-bridge.js';
 import { decimateMesh } from '../mesh/mesh-decimate.js';
@@ -98,9 +98,22 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       };
     }
     case 'sew': {
-      const list = f.surfaces as unknown, tol = f.tolerance as unknown;
-      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.edges) fail('INPUT', 'surfaces must list 2 to 64 NURBS surfaces');
+      const tol = f.tolerance as unknown;
       if (tol !== undefined && !(typeof tol === 'number' && Number.isFinite(tol) && tol > 0 && tol <= 1)) fail('INPUT', 'tolerance must be a number of mm above 0, at most 1');
+      if (Array.isArray(f.targets)) {
+        if (f.targets.length < 2 || f.targets.length > CadPartLimits.edges) fail('INPUT', 'targets must list 2 to 64 surface body references');
+        const breps = (f.targets as unknown[]).map((ref, idx) => {
+          const picked = solids(ref, `sew target ${idx}`);
+          if (picked.length !== 1) fail('REFERENCE', `sew target ${idx}: expected a single body (name as id/k)`);
+          return brepOf(picked[0], at);
+        });
+        return () => {
+          try { return one({ kind: 'brep', brep: sewBreps({ id: at, breps, ...(tol === undefined ? {} : { tolerance: tol as number }) }) }); }
+          catch (cause) { if (isSewError(cause)) fail('GEOMETRY', cause.message, kernelDiagnosticOf(cause)); if (cause instanceof BrepError) fail('GEOMETRY', cause.message.replace(/^B-rep: /, ''), kernelDiagnosticOf(cause)); throw cause; }
+        };
+      }
+      const list = f.surfaces as unknown;
+      if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.edges) fail('INPUT', 'surfaces must list 2 to 64 NURBS surfaces');
       const surfaces = (list as unknown[]).map((g, k) => {
         if (!isRecord(g)) fail('INPUT', `surfaces[${k}] must be a NURBS surface { degreeU, degreeV, knotsU, knotsV, controlPoints, weights }`);
         const r = g as Record<string, unknown>, s = { kind: 'surface' as const, id: `surface${k}`, degreeU: r.degreeU as number, degreeV: r.degreeV as number, knotsU: r.knotsU as number[], knotsV: r.knotsV as number[], controlPoints: r.controlPoints as Point[][], weights: r.weights as number[][] };

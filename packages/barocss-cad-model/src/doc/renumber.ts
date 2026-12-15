@@ -182,6 +182,10 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     n.tools = n.tools.map(t => t.kind === 'body' ? { ...t, target: ref(t.target) } : t);
     return n;
   }
+  if (n.kind === 'sew' && n.targets?.length) {
+    n.targets = n.targets.map(ref);
+    return n;
+  }
   for (const key of ['parent', 'left', 'right', 'tool', 'addTo', 'plateA', 'plateB'] as const) {
     if (isObj(n[key])) (n as Record<string, unknown>)[key] = ref(n[key] as unknown as BodyRef);
   }

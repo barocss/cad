@@ -98,13 +98,23 @@ export function safeVolume(brep: Brep): number {
   }
 }
 
-function solve3(rows: readonly [Point, Point, Point], b: readonly [number, number, number]): Point | null {
+export function solve3(rows: readonly [Point, Point, Point], b: readonly [number, number, number]): Point | null {
   const c0 = cross(rows[1], rows[2]);
   const det = dot(rows[0], c0);
   if (Math.abs(det) < 1e-12) return null;
   const c1 = cross(rows[2], rows[0]);
   const c2 = cross(rows[0], rows[1]);
   return scale(add(add(scale(c0, b[0]), scale(c1, b[1])), scale(c2, b[2])), 1 / det);
+}
+
+export function signedArea2D(pts: readonly (readonly [number, number])[]): number {
+  if (pts.length < 3) return 0;
+  const x0 = pts[0][0], y0 = pts[0][1];
+  let area2 = 0;
+  for (let i = 1; i + 1 < pts.length; i++) {
+    area2 += (pts[i][0] - x0) * (pts[i + 1][1] - y0) - (pts[i + 1][0] - x0) * (pts[i][1] - y0);
+  }
+  return area2 / 2;
 }
 
 function intersectThreePlanes(

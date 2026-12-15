@@ -4,7 +4,8 @@
 // faces are turned to agree along their edges and outward. The faces keep their exact surfaces; an
 // edge's curve is the first of its two faces' boundary curves (the other lies on it within the
 // tolerance). Surfaces trimmed inside their domain, and gaps wider than the tolerance, do not sew.
-import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput } from './brep-core.js';
+import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
@@ -22,6 +23,15 @@ export interface SewSolidRequest {
   readonly id?: string;
   readonly surfaces: readonly Surface[];
   /** Edges and corners within this distance (mm) are one; default 1e-3 of the largest control-hull axis span, at least 1e-6 mm. */
+  readonly tolerance?: number;
+}
+
+export interface SewBrepsRequest {
+  /** The sewn solid body's id. */
+  readonly id?: string;
+  /** Two or more open sheet B-reps (preserving trim loops, inner holes, pcurves, and analytic descriptors). */
+  readonly breps: readonly Brep[];
+  /** Edges and corners within this distance (mm) are welded; default 1e-3 of the combined vertex span, at least 1e-6 mm. */
   readonly tolerance?: number;
 }
 
@@ -128,6 +138,86 @@ function sewDefaultTolerance(surfaces: readonly Surface[]): number {
   return Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
 }
 
+function pairSides(
+  sides: readonly Side[],
+  tol: number,
+  surfaceIndexOf: (sideIndex: number) => number,
+): { mate: Int32Array; same: Uint8Array; maxGap: Float64Array } {
+  const mate = new Int32Array(sides.length).fill(-1);
+  const same = new Uint8Array(sides.length);
+  const maxGap = new Float64Array(sides.length);
+  const byCorners = new Map<string, number[]>();
+  for (let i = 0; i < sides.length; i++) {
+    const key = `${Math.min(sides[i].from, sides[i].to)}-${Math.max(sides[i].from, sides[i].to)}`;
+    const list = byCorners.get(key);
+    if (list) list.push(i); else byCorners.set(key, [i]);
+  }
+  for (let i = 0; i < sides.length; i++) {
+    if (mate[i] >= 0) continue;
+    const a = sides[i];
+    for (const j of byCorners.get(`${Math.min(a.from, a.to)}-${Math.max(a.from, a.to)}`)!) {
+      if (j <= i) continue;
+      const b = sides[j];
+      const fitA = along(a, b);
+      if (farther(fitA, tol)) continue;
+      const fitB = along(b, a);
+      if (farther(fitB, tol)) continue;
+      bindSymmetricMate(mate, i, j, (slot, existing, attempted) => {
+        throw sewError(
+          `more than two surfaces meet along one edge (surfaces ${surfaceIndexOf(slot)}, ${surfaceIndexOf(existing)} and ${surfaceIndexOf(attempted)})`,
+        );
+      });
+      same[i] = same[j] = fitA[0][0] < fitA[3][0] ? 1 : 0;
+      let g = 0;
+      for (const [, d] of fitA) if (d > g) g = d;
+      for (const [, d] of fitB) if (d > g) g = d;
+      maxGap[i] = maxGap[j] = g;
+    }
+  }
+  const openFaces = new Set<number>();
+  let open = 0;
+  for (let i = 0; i < sides.length; i++) {
+    if (mate[i] < 0) { open++; openFaces.add(surfaceIndexOf(i)); }
+  }
+  if (open) {
+    const surfaceIndices = [...openFaces].sort((x, y) => x - y);
+    throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, {
+      diagnosticCode: 'SEW_UNMATCHED_EDGES',
+      entityIds: surfaceIndices.map(index => `surface:${index}`),
+      measured: open,
+      limit: 0,
+      unit: 'count',
+      recoveryHint: 'Check the gap between the unmatched surfaces and adjust the sew tolerance.',
+      context: { unmatchedEdgeCount: open, surfaceIndices, toleranceMM: tol },
+    });
+  }
+  return { mate, same, maxGap };
+}
+
+function orientShell(faceCount: number, adj: readonly (readonly [number, number])[]): Int8Array {
+  const byFace: [number, number][][] = Array.from({ length: faceCount }, () => []);
+  for (let k = 0; k < adj.length; k++) {
+    // adj entries are packed as [fA, (fB << 1) | rel]
+    const fA = adj[k][0], fB = adj[k][1] >> 1, rel = adj[k][1] & 1;
+    if (fA === fB) continue;
+    byFace[fA].push([fB, rel]);
+    byFace[fB].push([fA, rel]);
+  }
+  const flip = new Int8Array(faceCount).fill(-1);
+  flip[0] = 0;
+  const queue = [0];
+  for (let q = 0; q < queue.length; q++) {
+    const f = queue[q];
+    for (const [g, rel] of byFace[f]) {
+      const want = flip[f] ^ rel;
+      if (flip[g] < 0) { flip[g] = want; queue.push(g); }
+      else if (flip[g] !== want) throw sewError('the surfaces cannot all face one way (the shell has one side, like a Möbius strip)');
+    }
+  }
+  if (flip.includes(-1)) throw sewError('the surfaces are not all joined into one shell');
+  return flip;
+}
+
 export function sewSolid(req: SewSolidRequest): Brep {
   const id = (req.id ?? 'sew').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_'), surfaces = req.surfaces;
   if (surfaces.length < 2) throw sewError('sewing needs two or more surfaces');
@@ -154,52 +244,12 @@ export function sewSolid(req: SewSolidRequest): Brep {
     if (loop.length < 2) throw sewError(`surface ${k + 1} has no area`);
     loops.push(loop);
   }
-  // Sides matched in pairs: the same two corners, and each lying along the other (candidates by their corners).
-  const mate = new Int32Array(sides.length).fill(-1), same = new Uint8Array(sides.length), byCorners = new Map<string, number[]>();
+  const { mate, same } = pairSides(sides, tol, i => sides[i].face + 1);
+  const adj: [number, number][] = [];
   for (let i = 0; i < sides.length; i++) {
-    const key = `${Math.min(sides[i].from, sides[i].to)}-${Math.max(sides[i].from, sides[i].to)}`, list = byCorners.get(key);
-    if (list) list.push(i); else byCorners.set(key, [i]);
+    if (i < mate[i]) adj.push([sides[i].face, (sides[mate[i]].face << 1) | same[i]]);
   }
-  for (let i = 0; i < sides.length; i++) {
-    if (mate[i] >= 0) continue;
-    const a = sides[i];
-    for (const j of byCorners.get(`${Math.min(a.from, a.to)}-${Math.max(a.from, a.to)}`)!) {
-      if (j <= i) continue;
-      const b = sides[j];
-      const fit = along(a, b); if (farther(fit, tol) || farther(along(b, a), tol)) continue;
-      bindSymmetricMate(mate, i, j, (slot, existing, attempted) => {
-        throw sewError(
-          `more than two surfaces meet along one edge (surfaces ${sides[slot].face + 1}, ${sides[existing].face + 1} and ${sides[attempted].face + 1})`,
-        );
-      });
-      same[i] = same[j] = fit[0][0] < fit[3][0] ? 1 : 0;
-    }
-  }
-  const openFaces = new Set<number>(); let open = 0;
-  for (let i = 0; i < sides.length; i++) if (mate[i] < 0) { open++; openFaces.add(sides[i].face + 1); }
-  if (open) {
-    const surfaceIndices = [...openFaces];
-    throw sewError(`the surfaces do not close: ${open} edge${open === 1 ? '' : 's'} meet no other surface (surface${openFaces.size === 1 ? '' : 's'} ${surfaceIndices.join(', ')})`, {
-      diagnosticCode: 'SEW_UNMATCHED_EDGES',
-      entityIds: surfaceIndices.map(index => `surface:${index}`),
-      measured: open,
-      limit: 0,
-      unit: 'count',
-      recoveryHint: 'Check the gap between the unmatched surfaces and adjust the sew tolerance.',
-      context: { unmatchedEdgeCount: open, surfaceIndices, toleranceMM: tol },
-    });
-  }
-  // Faces turned so each edge runs opposite ways in its two faces (a breadth-first walk from the first).
-  const flip = new Int8Array(surfaces.length).fill(-1); flip[0] = 0;
-  const queue = [0];
-  for (let q = 0; q < queue.length; q++) {
-    const f = queue[q];
-    for (const i of loops[f]) {
-      const g = sides[mate[i]].face, want = flip[f] ^ same[i];
-      if (flip[g] < 0) { flip[g] = want; queue.push(g); } else if (flip[g] !== want) throw sewError('the surfaces cannot all face one way (the shell has one side, like a Möbius strip)');
-    }
-  }
-  if (flip.includes(-1)) throw sewError('the surfaces are not all joined into one shell');
+  const flip = orientShell(surfaces.length, adj);
   // Outward: the enclosed volume (divergence theorem over each face's sampled triangles) positive.
   let volume = 0;
   for (let k = 0; k < surfaces.length; k++) { const v = sampledVolume(surfaces[k]); volume += flip[k] ? -v : v; }
@@ -223,6 +273,171 @@ export function sewSolid(req: SewSolidRequest): Brep {
   const vertices: { id: string; point: Point }[] = [];
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   const brep = buildBrep({ source: { family: 'sew', id }, tolerance: tol, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+  assertValidBrep(brep);
+  return brep;
+}
+
+/**
+ * Sew two or more trimmed B-rep sheet bodies into one closed watertight solid, preserving
+ * every face's exact outer & inner trim loops (e.g. holes from Unstitch), pcurves, and analytic surfaces.
+ */
+export function sewBreps(req: SewBrepsRequest): Brep {
+  const id = (req.id ?? 'sew').replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
+  const breps = req.breps;
+  if (breps.length < 2) throw sewError('sewing needs two or more surfaces');
+
+  const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
+  for (const b of breps) {
+    if (!b.faces.length) throw sewError('each input surface body must contain at least one face');
+    for (const v of b.vertices) for (let d = 0; d < 3; d++) {
+      if (v.point[d] < lo[d]) lo[d] = v.point[d];
+      if (v.point[d] > hi[d]) hi[d] = v.point[d];
+    }
+  }
+  const tol = req.tolerance ?? Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
+  if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
+
+  const corners: Corners = { points: [], cells: new Map(), tol, guardLinearGap: false, cellSize: tol };
+  interface FaceEntry { brepIdx: number; face: Brep['faces'][number]; loopById: Map<string, Brep['loops'][number]> }
+  const faceEntries: FaceEntry[] = [];
+  const coedgeMap = new Map<string, { edgeId: string; baseForward: boolean; pcurve: Curve | null }>();
+  const edges: { id: string; name?: string; curve: Curve; vertices: [string, string]; tolerance?: number }[] = [];
+  const adj: [number, number][] = [];
+  const sides: Side[] = [];
+  const sideMeta: { brepIdx: number; coedgeKey: string; pcurve: Curve | null; origTol: number }[] = [];
+
+  for (let bi = 0; bi < breps.length; bi++) {
+    const b = breps[bi];
+    const loopById = new Map(b.loops.map(l => [l.id, l]));
+    const coedgeById = new Map(b.coedges.map(c => [c.id, c]));
+    const vertexById = new Map(b.vertices.map(v => [v.id, v]));
+    const edgeUses = new Map<string, { faceIdx: number; sense: 'forward' | 'reversed'; pcurve: Curve | null; key: string }[]>();
+
+    for (const f of b.faces) {
+      const fi = faceEntries.length;
+      faceEntries.push({ brepIdx: bi, face: f, loopById });
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid)!;
+        for (const cid of lp.coedges) {
+          const ce = coedgeById.get(cid)!;
+          const list = edgeUses.get(ce.edge) ?? [];
+          list.push({ faceIdx: fi, sense: ce.sense, pcurve: ce.pcurve, key: `${bi}:${cid}` });
+          edgeUses.set(ce.edge, list);
+        }
+      }
+    }
+
+    for (const e of b.edges) {
+      const uses = edgeUses.get(e.id);
+      if (!uses || uses.length === 0) continue;
+      if (uses.length > 2) throw sewError(`more than two surfaces meet along one edge (surface ${bi + 1})`);
+      if (uses.length === 2) {
+        const eid = `${id}_e${edges.length}`;
+        const c0 = weld(corners, vertexById.get(e.vertices[0])!.point);
+        const c1 = weld(corners, vertexById.get(e.vertices[1])!.point);
+        edges.push({
+          id: eid,
+          ...(e.name ? { name: e.name } : {}),
+          curve: { ...e.curve, id: eid },
+          vertices: [`${id}_v${c0}`, `${id}_v${c1}`],
+          ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
+        });
+        for (const u of uses) coedgeMap.set(u.key, { edgeId: eid, baseForward: u.sense === 'forward', pcurve: u.pcurve });
+        if (uses[0].faceIdx !== uses[1].faceIdx) {
+          adj.push([uses[0].faceIdx, (uses[1].faceIdx << 1) | (uses[0].sense === uses[1].sense ? 1 : 0)]);
+        }
+        continue;
+      }
+      const u = uses[0];
+      const [t0, t1] = curveDomain(e.curve);
+      const side: Side = { face: u.faceIdx, curve: e.curve, at: curveEvaluator(e.curve), reversed: u.sense === 'reversed', t0, t1, from: 0, to: 0 };
+      side.from = weld(corners, sideAt(side, 0));
+      side.to = weld(corners, sideAt(side, 1));
+      sides.push(side);
+      sideMeta.push({ brepIdx: bi, coedgeKey: u.key, pcurve: u.pcurve, origTol: e.tolerance ?? 0 });
+    }
+  }
+
+  const { mate, same, maxGap } = pairSides(sides, tol, i => sideMeta[i].brepIdx + 1);
+  for (let i = 0; i < sides.length; i++) {
+    const j = mate[i];
+    if (i >= j) continue;
+    const eid = `${id}_e${edges.length}`;
+    const curve: Curve = { ...sides[i].curve, id: eid };
+    const [t0, t1] = curveDomain(curve);
+    const c0 = weld(corners, evaluateCurve(curve, t0));
+    const c1 = weld(corners, evaluateCurve(curve, t1));
+    const edgeTol = Math.max(sideMeta[i].origTol, sideMeta[j].origTol, maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0);
+    edges.push({ id: eid, curve, vertices: [`${id}_v${c0}`, `${id}_v${c1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
+    if (sides[i].face !== sides[j].face) adj.push([sides[i].face, (sides[j].face << 1) | same[i]]);
+
+    const si = sides[i], sj = sides[j];
+    const sameParam = si.t0 === sj.t0 && si.t1 === sj.t1
+      && dist(si.at(si.t0), sj.at(sj.t0)) <= 1e-6
+      && dist(si.at(0.5 * (si.t0 + si.t1)), sj.at(0.5 * (sj.t0 + sj.t1))) <= 1e-6
+      && dist(si.at(si.t1), sj.at(sj.t1)) <= 1e-6;
+    coedgeMap.set(sideMeta[i].coedgeKey, { edgeId: eid, baseForward: !si.reversed, pcurve: sideMeta[i].pcurve });
+    coedgeMap.set(sideMeta[j].coedgeKey, { edgeId: eid, baseForward: runsForward(sides, mate, same, j), pcurve: sameParam ? sideMeta[j].pcurve : null });
+  }
+
+  const flip = orientShell(faceEntries.length, adj);
+  const usedVerts = new Set<string>();
+  for (const e of edges) { usedVerts.add(e.vertices[0]); usedVerts.add(e.vertices[1]); }
+  const vertices: { id: string; point: Point }[] = [];
+  for (let c = 0; c < corners.points.length; c++) {
+    if (usedVerts.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
+  }
+
+  const buildWith = (fl: Int8Array): Brep => {
+    const seenNames = new Map<string, number>();
+    const faces: BrepFaceInput[] = faceEntries.map(({ brepIdx, face, loopById }, fi) => {
+      const fFlip = fl[fi] === 1;
+      const loops: BrepLoopInput[] = face.loops.map(lid => {
+        const lp = loopById.get(lid)!;
+        const cids = fFlip ? [...lp.coedges].reverse() : lp.coedges;
+        return {
+          kind: lp.kind,
+          uses: cids.map(cid => {
+            const m = coedgeMap.get(`${brepIdx}:${cid}`)!;
+            return {
+              edge: m.edgeId,
+              sense: (m.baseForward !== fFlip) ? 'forward' : 'reversed',
+              ...(m.pcurve ? { pcurve: m.pcurve } : {}),
+            };
+          }),
+        };
+      });
+      const rawName = face.name ?? `${id}.surface${fi}`;
+      const nCount = (seenNames.get(rawName) ?? 0) + 1;
+      seenNames.set(rawName, nCount);
+      const name = nCount === 1 ? rawName : `${rawName}#${nCount}`;
+      const surf = face.surface.kind === 'surface' ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
+      return {
+        id: `${id}_f${fi}`,
+        name,
+        ...(face.color ? { color: face.color } : {}),
+        ...(!fFlip && face.analytic ? { analytic: face.analytic } : {}),
+        surface: surf,
+        sense: fFlip ? (face.sense === 'forward' ? 'reversed' : 'forward') : face.sense,
+        loops,
+      };
+    });
+    return buildBrep({
+      source: { family: 'sew', id },
+      tolerance: tol,
+      vertices,
+      edges,
+      bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }],
+    });
+  };
+
+  let brep = buildWith(flip);
+  const vol = brepMassProperties(brep, 1).volume;
+  if (!(Math.abs(vol) > tol * tol * tol)) throw sewError('the sewn shell encloses no volume');
+  if (vol < 0) {
+    for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
+    brep = buildWith(flip);
+  }
   assertValidBrep(brep);
   return brep;
 }

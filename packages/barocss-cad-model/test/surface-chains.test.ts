@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { brepMassProperties, brepSurfaceArea, checkBrep } from '@barocss/cad';
 import { commandById, type Ctx } from '../src/app/commands';
-import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { emptyDoc, starterDoc, withNode, type StudioDoc } from '../src/engine/doc';
 import { evaluateDoc, partBreps, type BodyResult } from '../src/engine/evaluate';
 import { captureSignatures } from '../src/engine/references';
 
@@ -319,12 +319,50 @@ test('Surface Chain 4: Solid -> Unstitch -> Edit (Flip) -> Sew restores exact wa
   const sewCtx = makeCtx(doc, editedRes.bodies, { bodies: [0, 1, 2, 3, 4, 5] });
   assert.equal(sewCmd.available(sewCtx).ok, true);
   doc = sewCmd.build!(sewCtx, { tol: 0.01 }); // 4
+  assert.equal(Object.keys(doc.outputs).length, 1, 'sew must consume all 6 unstitched/edited sheet bodies from doc.outputs');
   const sewnRes = evalStrict(doc, 'Chain 4 re-sew solid');
+  assert.equal(sewnRes.bodies.length, 1);
   const sewnSolid = sewnRes.bodies.find(b => b.topology?.kind === 'solid');
   assert.ok(sewnSolid, 're-sewing all 6 unstitched+edited sheets must yield a watertight solid');
   assert.ok(
     Math.abs((sewnSolid.volume ?? 0) - 24000) < 1e-2,
     `expected restored solid volume 24000 mm^3, got ${sewnSolid.volume}`,
+  );
+});
+
+test('Surface Chain 4B: Holed Solid (Bracket-01) -> Unstitch holed Top face -> immediate Sew restores exact single watertight solid (#4158, #4159)', () => {
+  const baseDoc = starterDoc(); // 64 x 32 x 8 plate with Ø8 through-hole (V ≈ 15981.88 mm^3)
+  const baseRes = evalStrict(baseDoc, 'Chain 4B starter bracket');
+  assert.equal(baseRes.bodies.length, 1);
+  assert.equal(baseRes.bodies[0].topology?.kind, 'solid');
+  const baseVol = baseRes.bodies[0].volume!;
+  const expectedVol = 64 * 32 * 8 - Math.PI * 16 * 8;
+  assert.ok(Math.abs(baseVol - expectedVol) < 0.5, `baseVol=${baseVol}`);
+
+  const topFaceIdx = baseRes.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
+  assert.ok(topFaceIdx >= 0, 'expected +Z top planar face with through-hole');
+
+  // 1. Unstitch Top face -> 2 open sheet bodies (7-face remainder + detached holed top face)
+  const unstitchCmd = commandById('unstitch-surface')!;
+  const unstitchCtx = makeCtx(baseDoc, baseRes.bodies, { faces: [{ body: 0, face: topFaceIdx }] });
+  assert.equal(unstitchCmd.available(unstitchCtx).ok, true);
+  let doc = unstitchCmd.build!(unstitchCtx, { scope: 'selected' });
+  const unstitchedRes = evalStrict(doc, 'Chain 4B unstitch top face');
+  assert.equal(unstitchedRes.bodies.length, 2);
+  for (const b of unstitchedRes.bodies) assert.equal(b.topology?.kind, 'sheet');
+
+  // 2. Immediately Sew both open sheet bodies -> exact 1 watertight solid restoring 15981.88 mm^3
+  const sewCmd = commandById('sew')!;
+  const sewCtx = makeCtx(doc, unstitchedRes.bodies, { bodies: [0, 1] });
+  assert.equal(sewCmd.available(sewCtx).ok, true);
+  doc = sewCmd.build!(sewCtx, { tol: 0 });
+  assert.equal(Object.keys(doc.outputs).length, 1, 'sew must consume both open sheet bodies from doc.outputs');
+  const sewnRes = evalStrict(doc, 'Chain 4B re-sew holed solid');
+  assert.equal(sewnRes.bodies.length, 1, 'sew must consume both open sheet bodies and restore 1 solid');
+  assert.equal(sewnRes.bodies[0].topology?.kind, 'solid');
+  assert.ok(
+    Math.abs((sewnRes.bodies[0].volume ?? 0) - expectedVol) < 0.5,
+    `expected restored holed solid volume ${expectedVol.toFixed(2)} mm^3, got ${sewnRes.bodies[0].volume}`,
   );
 });
 

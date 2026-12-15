@@ -38,11 +38,11 @@ import {
   type DirectModelingResult,
   type RecognizedDirectFeature,
 } from '../brep/direct-heal.js';
-import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
 import { finishBrepEdges } from '../blend/edge-finish.js';
-import { transformFaceBrep } from './transform-face.js';
+import { readConeGeometry as readDirectConeGeometry, transformFaceBrep } from './transform-face.js';
 
 export {
   deleteFacesAndHeal,
@@ -1150,51 +1150,6 @@ interface DirectConeGeometry {
 const SLIDE_CONE_MAX_RAD = (18 * Math.PI) / 180;
 const TANGENT_CHAIN_COS_MIN = Math.cos((2 * Math.PI) / 180);
 const REACH_SAMPLE_FRACTIONS: readonly number[] = Object.freeze([0.1, 0.5, 0.9]);
-const _directConeD1 = new Float64Array(9);
-
-function readDirectConeGeometry(face: BrepFace, scaleMM: number): DirectConeGeometry | null {
-  if (face.analytic?.kind === 'cone') {
-    const d = face.analytic;
-    const slope = Math.tan(d.halfAngle);
-    if (slope > 1e-9 && Number.isFinite(slope)) {
-      const a = unit(d.axis);
-      const apex = sub(d.origin, scale(a, d.radius / slope));
-      return { apex, a, slope, halfAngle: d.halfAngle, out: d.outward };
-    }
-  }
-  if (face.surface.kind !== 'surface') return null;
-  const rev = revolutionOf(face.surface, scaleMM);
-  if (!rev || rev.profile.kind !== 'line') return null;
-  const { p: pA, q: pB } = rev.profile;
-  const dr = pB[0] - pA[0];
-  const dh = pB[1] - pA[1];
-  if (Math.abs(dr) <= 1e-9 * scaleMM || Math.abs(dh) <= 1e-9 * scaleMM) return null;
-  const rawSlope = dr / dh;
-  const sign = rawSlope > 0 ? 1 : -1;
-  const a = scale(unit(rev.a), sign);
-  const slope = Math.abs(rawSlope);
-  const halfAngle = Math.atan(slope);
-  const hApex = pA[1] - pA[0] / rawSlope;
-  const apex = add(rev.c, scale(unit(rev.a), hApex));
-  const dom = surfaceDomain(face.surface);
-  const d1 = surfaceD1Into(face.surface);
-  let out: 1 | -1 = 1;
-  if (d1(0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]), _directConeD1)) {
-    const pt: Point = [_directConeD1[0], _directConeD1[1], _directConeD1[2]];
-    const su: Point = [_directConeD1[3], _directConeD1[4], _directConeD1[5]];
-    const sv: Point = [_directConeD1[6], _directConeD1[7], _directConeD1[8]];
-    const rawN = cross(su, sv);
-    const nLen = len(rawN);
-    if (nLen > 1e-12) {
-      const sgn = face.sense === 'forward' ? 1 : -1;
-      const n = scale(rawN, sgn / nLen);
-      const d = sub(pt, apex);
-      const rad = sub(d, scale(a, dot(d, a)));
-      if (len(rad) > 1e-12) out = dot(n, rad) >= 0 ? 1 : -1;
-    }
-  }
-  return { apex, a, slope, halfAngle, out };
-}
 
 function sameConeCarrier(a: DirectConeGeometry, b: DirectConeGeometry, tol: number): boolean {
   return a.out === b.out

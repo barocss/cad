@@ -591,7 +591,7 @@ export {
   boundaryFillSolid, inspectBoundaryFillCells, BoundaryFillError,
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
 } from './brep/boundary-fill.js';
-export { sewSolid, sewError, isSewError, type SewSolidRequest } from './brep/sew-solid.js';
+export { sewSolid, sewBreps, sewError, isSewError, type SewSolidRequest, type SewBrepsRequest } from './brep/sew-solid.js';
 export {
   classifyNurbsAnalyticSurface,
   simplifyAnalyticFaces,
