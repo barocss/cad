@@ -20,6 +20,13 @@ import {
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
 import {
+  insertLinkedDesign,
+  refreshLinkedDesigns,
+  relinkOccurrence,
+  setOccurrenceConfiguration,
+  type RefreshLinkedDesignSource,
+} from '@barocss/cad-model/assembly/linkedDesign';
+import {
   clearBodyCollisionOverride,
   clearBodyPhysicalOverride,
   clearInstanceCollisionOverride,
@@ -2580,6 +2587,173 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           revision: revisionOf(target.doc),
           digest: digestOf(target.doc),
           ...(res.receipt ?? {}),
+        });
+      }
+
+      case 'insert_linked_design': {
+        let sourceDoc: StudioDoc | undefined;
+        let resolvedSourcePath = typeof args.sourcePath === 'string' && args.sourcePath.trim() ? args.sourcePath.trim() : undefined;
+        if (resolvedSourcePath) {
+          const safePath = scopePath(session, resolvedSourcePath);
+          const loaded = await loadBcadDocument(safePath);
+          if (!loaded.ok) return toolRefusal(loaded.refusal);
+          sourceDoc = loaded.doc;
+          resolvedSourcePath = args.sourcePath as string;
+        } else if (isRecord(args.doc)) {
+          sourceDoc = args.doc as unknown as StudioDoc;
+        }
+        const inserted = insertLinkedDesign(session.doc, {
+          ...(sourceDoc ? { doc: sourceDoc } : {}),
+          ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}),
+          ...(resolvedSourcePath ? { sourcePath: resolvedSourcePath } : {}),
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(typeof args.rev === 'string' ? { rev: args.rev } : {}),
+          ...(typeof args.configurationRowId === 'string' ? { configurationRowId: args.configurationRowId } : {}),
+          ...(typeof args.configurationId === 'string' ? { configurationId: args.configurationId } : {}),
+          ...(isRecord(args.parameterOverrides) ? { parameterOverrides: args.parameterOverrides as Record<string, number> } : {}),
+          ...(Array.isArray(args.position) && args.position.length === 3 ? { position: args.position as [number, number, number] } : {}),
+          ...(Array.isArray(args.rotation) && args.rotation.length === 3 ? { rotation: args.rotation as [number, number, number] } : {}),
+          ...(typeof args.grounded === 'boolean' ? { grounded: args.grounded } : {}),
+          ...(args.frameIsolation === 'shared' || args.frameIsolation === 'local-only' ? { frameIsolation: args.frameIsolation } : {}),
+        });
+        const finalized = commitSessionDoc(session, inserted.doc);
+        return toolOk({
+          ok: true,
+          occurrenceId: inserted.occurrenceId,
+          sourceId: inserted.sourceId,
+          sourceDigest: inserted.sourceDigest,
+          ...(inserted.configurationRowId ? { configurationRowId: inserted.configurationRowId } : {}),
+          ...(inserted.configurationId ? { configurationId: inserted.configurationId } : {}),
+          ...(inserted.partNumber ? { partNumber: inserted.partNumber } : {}),
+          problems: inserted.problems,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'set_occurrence_configuration': {
+        const occurrenceId = typeof args.occurrenceId === 'string' ? args.occurrenceId.trim() : '';
+        if (!occurrenceId) {
+          return toolRefusal({ code: 'INPUT_TARGET', message: 'set_occurrence_configuration requires a non-empty occurrenceId.' });
+        }
+        const updated = setOccurrenceConfiguration(session.doc, occurrenceId, {
+          ...(args.configurationRowId !== undefined ? { configurationRowId: args.configurationRowId as string | null } : {}),
+          ...(args.configurationId !== undefined ? { configurationId: args.configurationId as string | null } : {}),
+          ...(args.parameterOverrides !== undefined ? { parameterOverrides: args.parameterOverrides as Record<string, number> | null } : {}),
+        });
+        const finalized = commitSessionDoc(session, updated.doc);
+        return toolOk({
+          ok: true,
+          occurrenceId: updated.occurrenceId,
+          ...(updated.configurationRowId ? { configurationRowId: updated.configurationRowId } : {}),
+          ...(updated.configurationId ? { configurationId: updated.configurationId } : {}),
+          ...(updated.partNumber ? { partNumber: updated.partNumber } : {}),
+          problems: updated.problems,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'relink_occurrence': {
+        const occurrenceId = typeof args.occurrenceId === 'string' ? args.occurrenceId.trim() : '';
+        if (!occurrenceId) {
+          return toolRefusal({ code: 'INPUT_TARGET', message: 'relink_occurrence requires a non-empty occurrenceId.' });
+        }
+        let replacementDoc: StudioDoc | undefined;
+        const sourcePath = typeof args.sourcePath === 'string' && args.sourcePath.trim() ? args.sourcePath.trim() : undefined;
+        if (sourcePath) {
+          const safePath = scopePath(session, sourcePath);
+          const loaded = await loadBcadDocument(safePath);
+          if (!loaded.ok) return toolRefusal(loaded.refusal);
+          replacementDoc = loaded.doc;
+        } else if (isRecord(args.doc)) {
+          replacementDoc = args.doc as unknown as StudioDoc;
+        }
+        if (!replacementDoc) {
+          return toolRefusal({ code: 'RELINK_INVALID', message: 'relink_occurrence requires either sourcePath or doc.' });
+        }
+        const relinked = relinkOccurrence(session.doc, occurrenceId, {
+          doc: replacementDoc,
+          ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}),
+          ...(sourcePath ? { sourcePath } : {}),
+          ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(typeof args.rev === 'string' ? { rev: args.rev } : {}),
+          ...(args.configurationRowId !== undefined ? { configurationRowId: args.configurationRowId as string | null } : {}),
+          ...(args.configurationId !== undefined ? { configurationId: args.configurationId as string | null } : {}),
+          ...(args.parameterOverrides !== undefined ? { parameterOverrides: args.parameterOverrides as Record<string, number> | null } : {}),
+        });
+        const finalized = commitSessionDoc(session, relinked.doc);
+        return toolOk({
+          ok: true,
+          occurrenceId: relinked.occurrenceId,
+          ...(relinked.oldSourceId ? { oldSourceId: relinked.oldSourceId } : {}),
+          newSourceId: relinked.newSourceId,
+          timelineOrderPreserved: relinked.timelineOrderPreserved,
+          retargetedCounts: relinked.retargetedCounts,
+          relinkDiagnostics: relinked.relinkDiagnostics,
+          problems: relinked.problems,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'refresh_linked_designs': {
+        const refreshSources: RefreshLinkedDesignSource[] = [];
+        if (Array.isArray(args.sources) && args.sources.length > 0) {
+          for (const entry of args.sources) {
+            if (!isRecord(entry)) {
+              return toolRefusal({ code: 'LINKED_DESIGN_INVALID', message: 'refresh_linked_designs sources entries must be objects.' });
+            }
+            const sourcePath = typeof entry.sourcePath === 'string' && entry.sourcePath.trim() ? entry.sourcePath.trim() : undefined;
+            let loadedDoc: StudioDoc | undefined;
+            if (isRecord(entry.doc)) {
+              loadedDoc = entry.doc as unknown as StudioDoc;
+            } else if (sourcePath) {
+              const safePath = scopePath(session, sourcePath);
+              const loaded = await loadBcadDocument(safePath);
+              if (!loaded.ok) return toolRefusal(loaded.refusal);
+              loadedDoc = loaded.doc;
+            } else if (typeof entry.sourceId === 'string' && session.doc.linkedDesigns?.[entry.sourceId]?.sourcePath) {
+              const defPath = session.doc.linkedDesigns[entry.sourceId].sourcePath!;
+              const safePath = scopePath(session, defPath);
+              const loaded = await loadBcadDocument(safePath);
+              if (!loaded.ok) return toolRefusal(loaded.refusal);
+              loadedDoc = loaded.doc;
+            }
+            if (!loadedDoc) {
+              return toolRefusal({ code: 'LINKED_DESIGN_INVALID', message: 'Each refresh_linked_designs source requires doc or a readable sourcePath.' });
+            }
+            refreshSources.push({
+              ...(typeof entry.sourceId === 'string' ? { sourceId: entry.sourceId } : {}),
+              ...(sourcePath ? { sourcePath } : {}),
+              doc: loadedDoc,
+              ...(typeof entry.name === 'string' ? { name: entry.name } : {}),
+              ...(typeof entry.rev === 'string' ? { rev: entry.rev } : {}),
+            });
+          }
+        } else {
+          for (const def of Object.values(session.doc.linkedDesigns ?? {})) {
+            if (!def.sourcePath) continue;
+            const safePath = scopePath(session, def.sourcePath);
+            const loaded = await loadBcadDocument(safePath);
+            if (!loaded.ok) return toolRefusal(loaded.refusal);
+            refreshSources.push({ sourceId: def.id, sourcePath: def.sourcePath, doc: loaded.doc });
+          }
+        }
+        const refreshed = refreshLinkedDesigns(session.doc, refreshSources);
+        const finalized = commitSessionDoc(session, refreshed.doc);
+        return toolOk({
+          ok: true,
+          refreshedDesignIds: refreshed.refreshedDesignIds,
+          updatedOccurrences: refreshed.updatedOccurrences,
+          relinkDiagnostics: refreshed.relinkDiagnostics,
+          problems: refreshed.problems,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
         });
       }
       default: {

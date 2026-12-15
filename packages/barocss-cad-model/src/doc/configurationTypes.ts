@@ -15,6 +15,8 @@ export interface ConfigurationOccurrenceOverride {
   configurationRowId?: string;
   /** Target configuration ID or name to activate on the child PartInstance's document. */
   configuration?: string;
+  /** Optional explicit numeric parameter overrides layered on top of the selected configuration (#3870). */
+  parameterOverrides?: Record<string, number>;
   /** When true, suppresses/omits the occurrence from active assembly evaluation and BOM. */
   suppressed?: boolean;
   /** Optional display visibility override without removing the occurrence from the assembly. */
@@ -72,4 +74,59 @@ export interface ConfigurationDesignTable {
   activeConfigurationId?: string;
   /** Ordered configuration rows. */
   rows: ConfigurationRow[];
+}
+
+/** Canonical external part/sub-assembly document registered in an assembly for multi-configuration linking (#3870). */
+export interface LinkedDesignDefinition {
+  /** Stable linked design identifier shared across occurrences (matches `PartInstance.part.id` / `linkedDesign.sourceId`). */
+  id: string;
+  /** Human-readable display name of the linked design. */
+  name: string;
+  /** Optional relative/workspace source path of the linked `.bcad` document. */
+  sourcePath?: string;
+  /** Current revision string (e.g. `'A'`, `'B'`, `'2'`). */
+  rev: string;
+  /** Deterministic content digest of the canonical linked `doc` (used as cache key with `configurationId`). */
+  digest: string;
+  /** Canonical un-configured template document from which per-occurrence configurations are derived. */
+  doc: import('./types').StudioDoc;
+}
+
+/** Per-occurrence binding to a linked external design, configuration row, and optional parameter overrides (#3870). */
+export interface LinkedDesignBinding {
+  /** Identifier of the linked design entry in `StudioDoc.linkedDesigns` (and `PartInstance.part.id`). */
+  sourceId: string;
+  /** Optional source path of the external `.bcad` design. */
+  sourcePath?: string;
+  /** Content digest of the canonical linked source document when this occurrence was last resolved. */
+  sourceDigest: string;
+  /** Revision string of the linked source document when this occurrence was last resolved. */
+  revision?: string;
+  /** Immutable configuration rowId bound to this occurrence (takes precedence over `configurationId`). */
+  configurationRowId?: string;
+  /** Configuration ID bound to this occurrence (e.g. `'short'`, `'tall'`). */
+  configurationId?: string;
+  /** Explicit numeric parameter overrides layered on top of the selected configuration row. */
+  parameterOverrides?: Record<string, number>;
+}
+
+/** Mirror plane for an assembly-level occurrence mirror (`'xy' | 'xz' | 'yz'` or explicit origin+normal, #3870). */
+export type InstanceMirrorPlane =
+  | 'xy'
+  | 'xz'
+  | 'yz'
+  | {
+      origin: [number, number, number];
+      normal: [number, number, number];
+    };
+
+/** Assembly-level mirror feature deriving a mirrored occurrence from a seed occurrence (#3870). */
+export interface InstanceMirror {
+  id: string;
+  /** Seed occurrence ID mirrored by this feature. */
+  seed: string;
+  /** Mirror plane in assembly world coordinates (mm). */
+  plane: InstanceMirrorPlane;
+  /** When true, also mirrors the occurrence geometry across the local plane (opposite-hand copy); default false mirrors placement rigidly. */
+  handed?: boolean;
 }

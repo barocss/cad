@@ -68,6 +68,10 @@ export interface BomView {
   beadAccounting?: BeadAccounting;
   /** `massBound` (O179): the part's mass is partly from the mesh — how far it may be off (g), an estimate. */
   parts: { id: string; name: string; material: string | null; mass: number; massBound?: number | null; /** O8: the solids it comes as, when a body is in several. */ lumps?: number; library: string | null; shape: string; fastener?: BomFastener;
+    /** Linked/shared component identifier when grouped per (componentId, configurationId) (#3870). */ componentId?: string;
+    /** Bound configuration ID for this BOM occurrence (#3870). */ configurationId?: string;
+    /** Bound immutable configuration rowId for this BOM occurrence (#3870). */ configurationRowId?: string;
+    /** Resolved configuration or occurrence part number (#3870). */ partNumber?: string;
     /** COTS physical mass provenance (`calculated` | `measured` | `vendor_datasheet` | `mixed`, #3877). */ physicalProvenance?: PhysicalProvenance | 'mixed';
     /** Optional vendor datasheet / measurement source note (#3877). */ physicalOverrideSource?: string;
     /** D387: a sub-assembly (a placed part with parts of its own): its mass, bound and material roll up its own bodies and its shown nested parts'. */ assembly?: true;
@@ -169,11 +173,18 @@ export function bomViewOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => EvalResu
     const nested = inst.doc.instances?.length ? inst.doc.instances.filter(i => !i.hidden) : null;
     // A multi-body part is identical only when the same bodies have the same effective
     // materials. Colour and visibility are display choices, not BOM identity.
-    const overrideSig = inst.physicalOverride
+    const componentId = inst.linkedDesign?.sourceId;
+    const configurationRowId = inst.linkedDesign?.configurationRowId ?? inst.configurationRowId;
+    const configurationId = inst.linkedDesign?.configurationId ?? inst.configuration;
+    const paramOverrides = inst.linkedDesign?.parameterOverrides ?? inst.parameterOverrides;
+    const linkedCfgSig = componentId || configurationRowId || configurationId || paramOverrides
+      ? `|cfg:${componentId ?? inst.part?.id ?? ''}:${configurationRowId ?? configurationId ?? ''}:${paramOverrides ? JSON.stringify(Object.entries(paramOverrides).sort(([a], [b]) => a.localeCompare(b))) : ''}`
+      : '';
+    const overrideSig = (inst.physicalOverride
       ? `|phys:${JSON.stringify(inst.physicalOverride)}`
       : bodies.some(b => lookOf(looked, b).physicalOverride)
         ? `|phys:${JSON.stringify(bodies.map(b => [b.key, lookOf(looked, b).physicalOverride ?? null]))}`
-        : '';
+        : '') + linkedCfgSig;
     const geometry = shapeOf(inst.doc) + (cut ? `|cut:${cutShapeOf(inst, container)}` : '') + overrideSig;
     const shape = bodies.length > 1 ? JSON.stringify({ geometry, materials: bodies.map(b => [b.key, materialIdOf(looked, b) ?? null]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))) }) : geometry;
     const entry: BomView['parts'][number] = {
@@ -186,6 +197,10 @@ export function bomViewOf(doc: StudioDoc, evaluate: (doc: StudioDoc) => EvalResu
       library: o ? `${o.library}@${o.version}/${o.part}${o.variant ? `:${o.variant}` : ''}` : null,
       shape,
       ...(fastener ? { fastener } : {}),
+      ...(componentId ? { componentId } : {}),
+      ...(configurationId ? { configurationId } : {}),
+      ...(configurationRowId ? { configurationRowId } : {}),
+      ...(inst.partNumber ? { partNumber: inst.partNumber } : {}),
       ...(physicalProvenance ? { physicalProvenance } : {}),
       ...(physicalOverrideSource ? { physicalOverrideSource } : {}),
     };
@@ -260,8 +275,14 @@ export function deriveBom(view: BomView): Bom {
       const m = mine.find(x => x.occ[0].shape === p.shape && x.occ[0].material === p.material), l = m?.line;
       if (m && l) { m.occ.push(p); l.parts.push(p.id); l.qty++; l.mass = r6(l.mass + p.mass); if (p.massBound !== undefined) withBound(l, p.massBound); continue; }
       let line: BomLine;
-      if (p.fastener) { const f = p.fastener; line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: f.source, kind: 'fastener', size: f.size, row: f.row, estimate: f.estimate, ...(f.catalogue ? { catalogue: f.catalogue } : {}), ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) }; }
-      else line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: p.library, ...(p.massBound !== undefined ? { massBound: p.massBound, estimate: true } : {}), ...(p.lumps ? { lumps: p.lumps } : {}), ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) };
+      const linkedBomFields = {
+        ...(p.componentId ? { componentId: p.componentId } : {}),
+        ...(p.configurationId ? { configurationId: p.configurationId } : {}),
+        ...(p.configurationRowId ? { configurationRowId: p.configurationRowId } : {}),
+        ...(p.partNumber ? { partNumber: p.partNumber } : {}),
+      };
+      if (p.fastener) { const f = p.fastener; line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: f.source, kind: 'fastener', size: f.size, row: f.row, estimate: f.estimate, ...(f.catalogue ? { catalogue: f.catalogue } : {}), ...linkedBomFields, ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) }; }
+      else line = { item: p.name, parts: [p.id], qty: 1, material: p.material, mass: p.mass, source: p.library, ...(p.massBound !== undefined ? { massBound: p.massBound, estimate: true } : {}), ...(p.lumps ? { lumps: p.lumps } : {}), ...linkedBomFields, ...(p.physicalProvenance ? { physicalProvenance: p.physicalProvenance } : {}), ...(p.physicalOverrideSource ? { physicalOverrideSource: p.physicalOverrideSource } : {}) };
       if (p.assembly) line.assembly = true;
       if (level > 0) { line.level = level; line.parent = p.parent; }
       mine.push({ line, occ: [p] });

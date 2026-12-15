@@ -26,12 +26,16 @@ function mapLinks(doc: Row, link: (child: unknown) => unknown): Row {
     if (!record(doc.pendingParts)) throw new Error('Invalid pending assembly definitions.');
     copy.pendingParts = Object.fromEntries(Object.entries(doc.pendingParts).map(([id, part]) => [id, mapSlot(part)]));
   }
+  if (doc.linkedDesigns !== undefined) {
+    if (!record(doc.linkedDesigns)) throw new Error('Invalid linked design definitions.');
+    copy.linkedDesigns = Object.fromEntries(Object.entries(doc.linkedDesigns).map(([id, def]) => [id, mapSlot(def)]));
+  }
   return copy;
 }
 
 /** An inline document stays inline unless two stored part documents are JSON-equivalent. */
 export function storeAssembly(doc: StudioDoc): unknown {
-  if (!doc.instances?.length && !doc.pendingParts) return doc;
+  if (!doc.instances?.length && !doc.pendingParts && !doc.linkedDesigns) return doc;
   const rows: Row[] = [];
   const byContent = new Map<string, number>();
   const byIdentity = new WeakMap<object, number>();
