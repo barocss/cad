@@ -206,3 +206,28 @@ export type {
   StepParallelImportOptions,
   StepParallelImportResult,
 } from './step-streaming-indexer.js';
+export {
+  DETERMINISTIC_STEP_TIMESTAMP,
+  EXPORT_DETERMINISM_CONTRACTS,
+  computeExportSha256,
+  buildExportDeterminismReport,
+  type DeterministicExportFormat,
+  type ExportNonDeterministicElement,
+  type ExportDeterminismReport,
+  type FormatDeterminismContract,
+  type BuildExportDeterminismReportOptions,
+} from './export-determinism.js';
+export {
+  DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
+  MeshExportValidationError,
+  validateExportMesh,
+  validateBinaryStlMesh,
+  validateGlbMesh,
+  type MeshExportFormat,
+  type MeshValidationMode,
+  type MeshValidationIssueCode,
+  type MeshValidationIssue,
+  type MeshValidationMetrics,
+  type MeshValidationReport,
+  type MeshValidationOptions,
+} from './mesh-validation.js';

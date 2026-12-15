@@ -777,6 +777,31 @@ export {
   type StepVerifiedExportOptions,
   type VerifiedStepExportResult,
 } from './io/export-cross-validation.js';
+export {
+  DETERMINISTIC_STEP_TIMESTAMP,
+  EXPORT_DETERMINISM_CONTRACTS,
+  computeExportSha256,
+  buildExportDeterminismReport,
+  type DeterministicExportFormat,
+  type ExportNonDeterministicElement,
+  type ExportDeterminismReport,
+  type FormatDeterminismContract,
+  type BuildExportDeterminismReportOptions,
+} from './io/export-determinism.js';
+export {
+  DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
+  MeshExportValidationError,
+  validateExportMesh,
+  validateBinaryStlMesh,
+  validateGlbMesh,
+  type MeshExportFormat,
+  type MeshValidationMode,
+  type MeshValidationIssueCode,
+  type MeshValidationIssue,
+  type MeshValidationMetrics,
+  type MeshValidationReport,
+  type MeshValidationOptions,
+} from './io/mesh-validation.js';
 export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';

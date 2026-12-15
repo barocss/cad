@@ -996,6 +996,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             sha256: res.sha256,
             ...(typeof res.metadata?.sourceRevision === 'string' ? { sourceRevision: res.metadata.sourceRevision } : {}),
             ...(res.metadata?.verification ? { verification: res.metadata.verification } : {}),
+            ...(res.metadata?.determinism ? { determinism: res.metadata.determinism } : {}),
             ...(args.includeContent === true ? { content: readFileSync(res.out, 'utf8') } : {}),
             scope: res.metadata?.scope ?? {},
           });
@@ -1004,9 +1005,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (!evaluated.ok) return toolRefusal(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
         const { exportStudioStep } = await import('@barocss/cad-model/engine/evaluate');
         const { sha256Text } = await import('@barocss/cad-model/util/digest');
+        const { DETERMINISTIC_STEP_TIMESTAMP, buildExportDeterminismReport } = await import('@barocss/cad/io');
         const step = exportStudioStep(target.doc, {
           name: typeof args.name === 'string' ? args.name : 'part',
-          timestamp: '1970-01-01T00:00:00Z',
+          timestamp: DETERMINISTIC_STEP_TIMESTAMP,
           verify,
           verifyMode,
           ...(verifyTolerances ? { verifyTolerances } : {}),
@@ -1036,14 +1038,27 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               sourceRevision: step.source,
               sha256,
             };
+        const stepBytes = Buffer.byteLength(step.text, 'utf8');
+        const determinism = buildExportDeterminismReport({
+          format: 'step',
+          bytes: stepBytes,
+          sha256,
+          pinnedParameters: {
+            timestamp: DETERMINISTIC_STEP_TIMESTAMP,
+            timestampSource: 'pinned-default',
+            floatZeroCanonicalized: true,
+            entityOrdering: 'deterministic',
+          },
+        });
         return toolOk({
           ok: true,
           format: 'step',
           out: null,
-          bytes: Buffer.byteLength(step.text, 'utf8'),
+          bytes: stepBytes,
           sha256,
           sourceRevision: step.source,
           verification,
+          determinism,
           content: step.text,
           scope: step.scope,
         });
@@ -1084,11 +1099,16 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       case 'export_stl': {
         const target = await resolveTargetDoc(session, args.path);
         const outPath = typeof args.out === 'string' && args.out.trim() ? scopePath(session, args.out) : null;
+        if (args.meshValidationMode !== undefined && args.meshValidationMode !== 'refuse' && args.meshValidationMode !== 'warn' && args.meshValidationMode !== 'off') {
+          return toolRefusal({ code: 'VALUE', message: '`meshValidationMode` must be "refuse", "warn", or "off".' });
+        }
+        const meshValidationMode = args.meshValidationMode as ('refuse' | 'warn' | 'off' | undefined);
         if (outPath) {
           const res = exportDocument(target.doc, {
             format: 'stl',
             out: outPath,
             ...(typeof args.body === 'string' ? { body: args.body } : {}),
+            ...(meshValidationMode !== undefined ? { meshValidationMode } : {}),
           });
           const { readFileSync } = await import('node:fs');
           return toolOk({
@@ -1098,6 +1118,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             bytes: res.bytes,
             sha256: res.sha256,
             triangles: res.metadata?.triangles ?? 0,
+            ...(res.metadata?.meshValidation ? { meshValidation: res.metadata.meshValidation } : {}),
+            ...(res.metadata?.determinism ? { determinism: res.metadata.determinism } : {}),
             ...(args.includeBase64 === true ? { base64: readFileSync(res.out).toString('base64') } : {}),
           });
         }
@@ -1107,19 +1129,48 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const { stlFor } = await import('@barocss/cad-model/engine/evaluate');
         const { meshToStl } = await import('@barocss/cad-model/engine/stl');
         const { sha256Hex } = await import('@barocss/cad-model/util/digest');
+        const {
+          DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
+          buildExportDeterminismReport,
+          validateBinaryStlMesh,
+        } = await import('@barocss/cad/io');
+        const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         const targetBody = typeof args.body === 'string'
-          ? evaluated.bodies.find(b => b.key === args.body)
-          : evaluated.bodies[0];
+          ? sortedBodies.find(b => b.key === args.body)
+          : sortedBodies[0];
         if (!targetBody) return toolRefusal({ code: 'NO_BODY', message: `Body "${String(args.body)}" not found.` });
         const bytes = stlFor(target.doc, targetBody.key) ?? meshToStl(targetBody.mesh, targetBody.key);
+        const sha256 = sha256Hex(bytes);
+        const policy = meshValidationMode ?? DEFAULT_MESH_EXPORT_VALIDATION_POLICY.stl;
+        const meshValidation = validateBinaryStlMesh(bytes, { policy, sha256 });
+        if (policy === 'refuse' && !meshValidation.ok) {
+          const primary = meshValidation.issues[0];
+          return toolRefusal({
+            code: primary?.code ?? 'MESH_VALIDATION_FAILED',
+            message: primary?.message ?? 'Exported STL mesh failed post-tessellation validation.',
+            details: { sha256, meshValidation },
+          });
+        }
         const triangles = bytes.byteLength >= 84 ? new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true) : 0;
+        const determinism = buildExportDeterminismReport({
+          format: 'stl',
+          bytes: bytes.byteLength,
+          sha256,
+          pinnedParameters: {
+            floatZeroCanonicalized: true,
+            bodyOrder: 'sorted-by-key',
+            headerTimestamp: false,
+          },
+        });
         return toolOk({
           ok: true,
           format: 'stl',
           out: null,
           bytes: bytes.byteLength,
-          sha256: sha256Hex(bytes),
+          sha256,
           triangles,
+          meshValidation,
+          determinism,
           base64: Buffer.from(bytes).toString('base64'),
         });
       }
@@ -1131,6 +1182,9 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (typeof args.out !== 'string' || !args.out.trim()) {
           return toolRefusal({ code: 'VALUE', message: 'export_asset requires non-empty `out` path.' });
         }
+        if (args.meshValidationMode !== undefined && args.meshValidationMode !== 'refuse' && args.meshValidationMode !== 'warn' && args.meshValidationMode !== 'off') {
+          return toolRefusal({ code: 'VALUE', message: '`meshValidationMode` must be "refuse", "warn", or "off".' });
+        }
         const target = await resolveTargetDoc(session, args.path);
         const safeOut = scopePath(session, args.out);
         const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
@@ -1140,6 +1194,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.body === 'string' ? { body: args.body } : {}),
           ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
           ...(typeof args.name === 'string' ? { name: args.name } : {}),
+          ...(args.meshValidationMode !== undefined ? { meshValidationMode: args.meshValidationMode as 'refuse' | 'warn' | 'off' } : {}),
           ...(breakView ? { breakView } : {}),
         });
         return toolOk({ ...res });

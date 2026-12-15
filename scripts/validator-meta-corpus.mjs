@@ -75,6 +75,7 @@ registerHooks({
 const {
   checkBrep: defaultCheckBrep,
   exportStep,
+  validateExportMesh: defaultValidateExportMesh,
   verifyStepRoundTrip: defaultVerifyStepRoundTrip,
 } = await import(pathToFileURL(join(PACKAGES_DIR, 'barocss-cad/dist/index.js')).href);
 const { createBoxBrep } = await import(pathToFileURL(join(PACKAGES_DIR, 'barocss-cad/dist/api/index.js')).href);
@@ -101,6 +102,7 @@ export const DEFAULT_VALIDATORS = Object.freeze({
   analyzeToleranceStackUp: defaultAnalyzeToleranceStackUp,
   analyzeDfmForDoc: defaultAnalyzeDfmForDoc,
   verifyStepRoundTrip: defaultVerifyStepRoundTrip,
+  validateExportMesh: defaultValidateExportMesh,
 });
 
 // ---- Reproducible Known-Bad Recipe Builders -----------------------------------------------------------
@@ -247,6 +249,25 @@ function scaleStepCoordinates(stepText, factor) {
     (_m, label, x, y, z) =>
       `CARTESIAN_POINT('${label}',(${Number(x) * factor},${Number(y) * factor},${Number(z) * factor}))`,
   );
+}
+
+/** 9. Unit cube triangle mesh [0, 10]^3 with 12 outward-wound triangles for mesh export validation fixtures. */
+function makeUnitCubeTriangleMesh(size = 10) {
+  const s = size;
+  return {
+    positions: new Float64Array([
+      0, 0, 0, s, 0, 0, s, s, 0, 0, s, 0,
+      0, 0, s, s, 0, s, s, s, s, 0, s, s,
+    ]),
+    indices: new Uint32Array([
+      0, 2, 1, 0, 3, 2,
+      4, 5, 6, 4, 6, 7,
+      0, 1, 5, 0, 5, 4,
+      3, 7, 6, 3, 6, 2,
+      0, 4, 7, 0, 7, 3,
+      1, 2, 6, 1, 6, 5,
+    ]),
+  };
 }
 
 // ---- Failure Classifiers (Map Raw Validator Outputs -> Canonical Failure Code + Reason) ---------------
@@ -663,6 +684,83 @@ export const VALIDATOR_META_CASES = Object.freeze([
       };
     },
   },
+
+  // --- export_mesh Post-Tessellation Validation (#4069, 4 cases) ---
+  {
+    id: 'kb-export-mesh-open-boundary',
+    validator: 'export_mesh',
+    title: 'Open mesh with missing face (4 open boundary edges) caught by validateExportMesh',
+    recipe: '10mm cube triangle mesh with -Z face (2 triangles) removed',
+    expectedCode: 'MESH_OPEN_BOUNDARY_EDGES',
+    expectedDetailPattern: /open boundary edge/i,
+    async run(v) {
+      const cube = makeUnitCubeTriangleMesh(10);
+      const report = v.validateExportMesh(cube.positions, cube.indices.slice(6), { format: 'stl', policy: 'refuse' });
+      if (report.ok) {
+        return { rejected: false, code: null, detail: 'validateExportMesh silently passed open mesh' };
+      }
+      const primary = report.issues?.[0];
+      return { rejected: true, code: primary?.code ?? 'UNKNOWN', detail: primary?.message ?? '' };
+    },
+  },
+  {
+    id: 'kb-export-mesh-non-manifold-edge',
+    validator: 'export_mesh',
+    title: 'Non-manifold edge shared by 3 triangles (fin attached) caught by validateExportMesh',
+    recipe: '10mm cube triangle mesh with extra fin triangle attached along edge 0-1',
+    expectedCode: 'MESH_NON_MANIFOLD_EDGES',
+    expectedDetailPattern: /non-manifold edge/i,
+    async run(v) {
+      const cube = makeUnitCubeTriangleMesh(10);
+      const positions = new Float64Array([...cube.positions, 5, -5, 5]);
+      const indices = new Uint32Array([...cube.indices, 0, 1, 8]);
+      const report = v.validateExportMesh(positions, indices, { format: 'stl', policy: 'refuse' });
+      if (report.ok) {
+        return { rejected: false, code: null, detail: 'validateExportMesh silently passed non-manifold mesh' };
+      }
+      const primary = report.issues?.find(i => i.code === 'MESH_NON_MANIFOLD_EDGES') ?? report.issues?.[0];
+      return { rejected: true, code: primary?.code ?? 'UNKNOWN', detail: primary?.message ?? '' };
+    },
+  },
+  {
+    id: 'kb-export-mesh-inverted-normals',
+    validator: 'export_mesh',
+    title: 'Flipped triangle winding caught by validateExportMesh normal consistency check',
+    recipe: '10mm cube triangle mesh with triangle 0 winding reversed [0,2,1] -> [0,1,2]',
+    expectedCode: 'MESH_INVERTED_NORMALS',
+    expectedDetailPattern: /inverted|inconsistent/i,
+    async run(v) {
+      const cube = makeUnitCubeTriangleMesh(10);
+      const flipped = new Uint32Array(cube.indices);
+      flipped[1] = cube.indices[2];
+      flipped[2] = cube.indices[1];
+      const report = v.validateExportMesh(cube.positions, flipped, { format: 'stl', policy: 'refuse' });
+      if (report.ok) {
+        return { rejected: false, code: null, detail: 'validateExportMesh silently passed inverted normal mesh' };
+      }
+      const primary = report.issues?.[0];
+      return { rejected: true, code: primary?.code ?? 'UNKNOWN', detail: primary?.message ?? '' };
+    },
+  },
+  {
+    id: 'kb-export-mesh-degenerate-triangles',
+    validator: 'export_mesh',
+    title: 'Zero-area collinear triangle caught by validateExportMesh degenerate check',
+    recipe: '10mm cube triangle mesh with extra collinear triangle (0,0,0)-(5,0,0)-(10,0,0)',
+    expectedCode: 'MESH_DEGENERATE_TRIANGLES',
+    expectedDetailPattern: /degenerate/i,
+    async run(v) {
+      const cube = makeUnitCubeTriangleMesh(10);
+      const positions = new Float64Array([...cube.positions, 5, 0, 0]);
+      const indices = new Uint32Array([...cube.indices, 0, 8, 1]);
+      const report = v.validateExportMesh(positions, indices, { format: 'stl', policy: 'refuse' });
+      if (report.ok) {
+        return { rejected: false, code: null, detail: 'validateExportMesh silently passed degenerate triangle mesh' };
+      }
+      const primary = report.issues?.[0];
+      return { rejected: true, code: primary?.code ?? 'UNKNOWN', detail: primary?.message ?? '' };
+    },
+  },
 ]);
 
 // ---- Evaluator & Suite Runner -------------------------------------------------------------------------
@@ -825,6 +923,15 @@ export async function runValidatorMetaSelfTest() {
       expectedFailureStatus: 'false-pass',
       validators: {
         verifyStepRoundTrip: () => ({ ok: true, status: 'passed', issues: [] }),
+      },
+    },
+    {
+      id: 'self-test-neutralize-export-mesh',
+      description: 'Neutralized validateExportMesh returning ok=true must trigger false-pass',
+      caseId: 'kb-export-mesh-open-boundary',
+      expectedFailureStatus: 'false-pass',
+      validators: {
+        validateExportMesh: () => ({ ok: true, status: 'passed', issues: [] }),
       },
     },
   ];

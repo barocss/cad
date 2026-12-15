@@ -3,7 +3,17 @@ import {
   type ExportCrossValidationReport,
   type ExportCrossValidationTolerances,
 } from '@barocss/cad';
-import { sanitizeExportFileStem } from '@barocss/cad/io';
+import {
+  DETERMINISTIC_STEP_TIMESTAMP,
+  DEFAULT_MESH_EXPORT_VALIDATION_POLICY,
+  buildExportDeterminismReport,
+  sanitizeExportFileStem,
+  validateBinaryStlMesh,
+  validateGlbMesh,
+  type ExportDeterminismReport,
+  type MeshValidationMode,
+  type MeshValidationReport,
+} from '@barocss/cad/io';
 import {
   projectBreps,
   projectFourViews,
@@ -50,6 +60,7 @@ export interface ExportBreakViewOptions extends BreakViewOptions {
 }
 
 export type ExportVerifyMode = 'refuse' | 'warn';
+export type { ExportDeterminismReport, MeshValidationMode, MeshValidationReport };
 
 export interface ExportSkippedVerification {
   readonly schema: 'barocss-export-cross-validation';
@@ -77,6 +88,11 @@ export interface ExportOptions {
   verifyMode?: ExportVerifyMode;
   /** Optional custom quantitative tolerances for export self cross-validation. */
   verifyTolerances?: ExportCrossValidationTolerances;
+  /**
+   * Post-tessellation mesh validation policy for STL and GLB exports (`'refuse' | 'warn' | 'off'`).
+   * Defaults to `'refuse'` for STL (3D printing) and `'warn'` for GLB (display visualization).
+   */
+  meshValidationMode?: MeshValidationMode;
   /** Optional ISO/ASME break view for `svg`, `dxf`, or `pdf` drawing exports (supports curved edges & multi-breaks). */
   breakView?: ExportBreakViewOptions;
   /** Single projection view id when exporting with `breakView` or `export_drawing`. Default: `'front'` when `breakView` is set, else `'iso'`. */
@@ -102,7 +118,6 @@ export interface ExportResult {
   metadata?: Record<string, unknown>;
 }
 
-const DETERMINISTIC_STEP_TIMESTAMP = '1970-01-01T00:00:00Z';
 const VALID_DRAWING_VIEWS = new Set<string>(['front', 'back', 'top', 'bottom', 'right', 'left', 'iso']);
 const VALID_SHEET_SIZES = new Set<string>(['A4', 'A3', 'A2', 'A1', 'A0', 'ANSI-A', 'ANSI-B', 'ANSI-C', 'ANSI-D']);
 
@@ -363,7 +378,9 @@ function exportProjectedDrawing(
 }
 
 function combineMeshesToStl(bodies: readonly BodyResult[], header: string): Uint8Array {
-  const valid = bodies.filter(b => b.mesh.positions.length >= 9 && b.mesh.indices.length >= 3);
+  const valid = bodies
+    .filter(b => b.mesh.positions.length >= 9 && b.mesh.indices.length >= 3)
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   if (valid.length === 0) {
     throw new CliRefusalError({ code: 'NO_BODY', message: 'There is no evaluated mesh body to export to STL.' });
   }
@@ -402,6 +419,34 @@ function sanitizeExportTargetPath(outPath: string): string {
     : join(dir, `${safeStem}${ext}`);
 }
 
+function resolveMeshValidationMode(
+  format: 'stl' | 'glb',
+  raw: MeshValidationMode | undefined,
+): MeshValidationMode {
+  if (raw === undefined) return DEFAULT_MESH_EXPORT_VALIDATION_POLICY[format];
+  if (raw !== 'refuse' && raw !== 'warn' && raw !== 'off') {
+    throw new CliRefusalError({
+      code: 'VALUE',
+      message: `Invalid meshValidationMode "${String(raw)}". Expected "refuse", "warn", or "off".`,
+    });
+  }
+  return raw;
+}
+
+function enforceMeshValidationPolicy(report: MeshValidationReport, policy: MeshValidationMode): void {
+  if (policy === 'refuse' && !report.ok) {
+    const primary = report.issues[0];
+    throw new CliRefusalError({
+      code: primary?.code ?? 'MESH_VALIDATION_FAILED',
+      message: primary?.message ?? `Exported ${report.format.toUpperCase()} mesh failed post-tessellation validation.`,
+      details: {
+        sha256: report.sha256,
+        meshValidation: report,
+      },
+    });
+  }
+}
+
 /** Exports an evaluated `StudioDoc` to STEP, STL, GLB, SVG, DXF, or PDF cleanly and atomically. */
 export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportResult {
   const format = options.format;
@@ -426,9 +471,10 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     const verifyTolerances = options.verifyTolerances !== undefined
       ? parseVerifyTolerances(options.verifyTolerances)
       : undefined;
+    const stepTimestamp = options.timestamp ?? DETERMINISTIC_STEP_TIMESTAMP;
     const step = exportStudioStep(doc, {
       name: docName,
-      timestamp: options.timestamp ?? DETERMINISTIC_STEP_TIMESTAMP,
+      timestamp: stepTimestamp,
       verify,
       verifyMode,
       ...(verifyTolerances ? { verifyTolerances } : {}),
@@ -458,6 +504,17 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
           sourceRevision: step.source,
           sha256: written.sha256,
         };
+    const determinism = buildExportDeterminismReport({
+      format: 'step',
+      bytes: written.bytes,
+      sha256: written.sha256,
+      pinnedParameters: {
+        timestamp: stepTimestamp,
+        timestampSource: options.timestamp !== undefined ? 'explicit' : 'pinned-default',
+        floatZeroCanonicalized: true,
+        entityOrdering: 'deterministic',
+      },
+    });
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -470,6 +527,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
         sourceRevision: step.source,
         scope: step.scope,
         verification,
+        determinism,
         ...(step.omitted?.length ? { omitted: step.omitted } : {}),
       },
     };
@@ -483,6 +541,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     if (evaluated.bodies.length === 0) {
       throw new CliRefusalError({ code: 'NO_BODY', message: 'There is no evaluated body to export to STL.' });
     }
+    const meshPolicy = resolveMeshValidationMode('stl', options.meshValidationMode);
     let stlBytes: Uint8Array;
     let bodyKeys: string[];
     if (options.body) {
@@ -500,13 +559,26 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       stlBytes = stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key);
       bodyKeys = [target.key];
     } else {
-      stlBytes = combineMeshesToStl(evaluated.bodies, `barocss-cad ${docName}`);
-      bodyKeys = evaluated.bodies.map(b => b.key);
+      const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+      stlBytes = combineMeshesToStl(sortedBodies, `barocss-cad ${docName}`);
+      bodyKeys = sortedBodies.map(b => b.key);
     }
+    const meshValidation = validateBinaryStlMesh(stlBytes, { policy: meshPolicy });
+    enforceMeshValidationPolicy(meshValidation, meshPolicy);
     const triangleCount = stlBytes.byteLength >= 84
       ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
       : 0;
     const written = writeAtomicBytes(safeOut, stlBytes);
+    const determinism = buildExportDeterminismReport({
+      format: 'stl',
+      bytes: written.bytes,
+      sha256: written.sha256,
+      pinnedParameters: {
+        floatZeroCanonicalized: true,
+        bodyOrder: 'sorted-by-key',
+        headerTimestamp: false,
+      },
+    });
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -515,7 +587,12 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       out: written.path,
       bytes: written.bytes,
       sha256: written.sha256,
-      metadata: { bodyKeys, triangles: triangleCount },
+      metadata: {
+        bodyKeys,
+        triangles: triangleCount,
+        meshValidation,
+        determinism,
+      },
     };
   }
 
@@ -524,6 +601,7 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     if (!evaluated.ok) {
       throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
     }
+    const meshPolicy = resolveMeshValidationMode('glb', options.meshValidationMode);
     const targetBodies = options.body
       ? evaluated.bodies.filter(b => b.key === options.body)
       : evaluated.bodies;
@@ -534,7 +612,20 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       });
     }
     const glb = encodeBodiesGlb(targetBodies, doc, docName);
+    const meshValidation = validateGlbMesh(glb, { policy: meshPolicy });
+    enforceMeshValidationPolicy(meshValidation, meshPolicy);
     const written = writeAtomicBytes(safeOut, glb);
+    const determinism = buildExportDeterminismReport({
+      format: 'glb',
+      bytes: written.bytes,
+      sha256: written.sha256,
+      pinnedParameters: {
+        floatZeroCanonicalized: true,
+        bodyOrder: 'sorted-by-key',
+        jsonPaddingByte: '0x20',
+        binPaddingByte: '0x00',
+      },
+    });
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -544,8 +635,10 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       bytes: written.bytes,
       sha256: written.sha256,
       metadata: {
-        bodyKeys: targetBodies.map(b => b.key),
+        bodyKeys: [...targetBodies].map(b => b.key).sort(),
         units: 'm',
+        meshValidation,
+        determinism,
       },
     };
   }
