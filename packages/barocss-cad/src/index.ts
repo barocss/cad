@@ -826,6 +826,37 @@ export type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfTextStyle, DxfBl
 /** ASCII DXF reader (R12 AC1009 and DXF 2000+ AC1015+) and 2D sketch/loop importer (#3224). */
 export { parseDxf, dxfToSketchCurves, decodeDxfText, dxfImportError, isDxfImportError, DXF_IMPORTER_VERSION } from './io/dxf-import.js';
 export type { DxfImportOptions, DxfImportWarning, DxfImportReport, DxfImportResult, DxfImportErrorCode, DxfSketchSegment, DxfSketchCurve, DxfSketchBounds, DxfSketchLoop, DxfSketchPath, DxfSketchProfile, DxfToSketchOptions, DxfSketchResult } from './io/dxf-import.js';
+/** Pure-TS SVG reader and native editable CAD sketch/loop importer (#3752). */
+export {
+  SVG_IMPORTER_VERSION,
+  svgImportError,
+  isSvgImportError,
+  parseSvgTransform,
+  parseSvgPathData,
+  svgToSketchCurves,
+  svgToCadPartSketchFeatures,
+} from './io/svg-import.js';
+export type {
+  SvgImportErrorCode,
+  SvgXY,
+  SvgMatrix2D,
+  SvgLengthUnit,
+  SvgBounds,
+  SvgSketchSegment,
+  SvgSketchCurve,
+  SvgSketchLoop,
+  SvgSketchPath,
+  SvgSketchProfile,
+  SvgUnsupportedElement,
+  SvgSelfIntersection,
+  SvgImportWarning,
+  SvgUnitMetadata,
+  SvgImportReport,
+  SvgSketchResult,
+  SvgPartSketchFeature,
+  SvgImportOptions,
+  SvgPathCommand,
+} from './io/svg-import.js';
 // Sheet-metal & joinery runtime modules moved to `@barocss/cad-sheet` (#2821 Phase 2); pure type contracts remain exported here.
 export type {
   CornerOverlapMode, SheetPerforationPattern, SheetPerforationReport, SheetReport, SheetBendReport, SheetCurvedBendReport,
