@@ -579,7 +579,7 @@ function buildAnalyticOrFittedOffsetSurf(
   const an = tf.face.analytic;
 
   if (s.kind === 'plane') {
-    const nOut = tf.face.sense === 'forward' ? s.n : scale(s.n, -1);
+    const nOut = s.n;
     const shiftedO = add(s.o, scale(nOut, signedDepth));
     const offsetSurf: Surf = { kind: 'plane', o: shiftedO, n: s.n, e1: s.e1, e2: s.e2 };
     const offsetAnalytic = an?.kind === 'plane'
@@ -2030,7 +2030,7 @@ function projectAndFitRings(
         const baseAt = curveEvaluator(baseCurve);
         const normalAt = (u: number) => {
           const pt = baseAt(u);
-          if (gf.surf.kind === 'plane') return tf.face.sense === 'forward' ? gf.surf.n : scale(gf.surf.n, -1);
+          if (gf.surf.kind === 'plane') return gf.surf.n;
           if (gf.surf.kind === 'cylinder') {
             const rel = sub(pt, gf.surf.c);
             const rad = sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)));
@@ -2378,7 +2378,7 @@ function wrapAndFitRings(
         const baseAt = curveEvaluator(baseCurve);
         const normalAt = (u: number) => {
           const pt = baseAt(u);
-          if (gf.surf.kind === 'plane') return tf.face.sense === 'forward' ? gf.surf.n : scale(gf.surf.n, -1);
+          if (gf.surf.kind === 'plane') return gf.surf.n;
           if (gf.surf.kind === 'cylinder') {
             const rel = sub(pt, gf.surf.c);
             const rad = sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)));
@@ -2547,7 +2547,7 @@ function liftRegionToOffsetFace(
       const xy = segAt2(seg, t);
       let n: Point;
       if (origFace.surf.kind === 'plane') {
-        n = tf.face.sense === 'forward' ? origFace.surf.n : scale(origFace.surf.n, -1);
+        n = origFace.surf.n;
       } else if (origFace.surf.kind === 'cylinder') {
         const pt = to3({ surf: origFace.surf }, xy);
         const rel = sub(pt, origFace.surf.c);
@@ -3030,7 +3030,7 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
           const p = to3(gf, xy);
           let nVec: Point;
           if (gf.surf.kind === 'plane') {
-            nVec = tf.face.sense === 'forward' ? gf.surf.n : scale(gf.surf.n, -1);
+            nVec = gf.surf.n;
           } else if (gf.surf.kind === 'cylinder') {
             const rel = sub(p, gf.surf.c);
             nVec = scale(unit(sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)))), gf.surf.s);
