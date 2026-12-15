@@ -415,21 +415,29 @@ export async function checkDocument(
             },
     !drawing.present
       ? { id: 'drawing', name: 'Drawing Projection & Rules', status: 'SKIP', reason: 'Document has no drawing settings.' }
-      : drawing.ok
+      : drawing.error !== undefined
         ? {
             id: 'drawing',
             name: 'Drawing Projection & Rules',
-            status: 'PASS',
-            observation: { metric: 'drawing_error_count', observed: 0, expected: 0 },
+            status: 'ERROR',
+            gap: 'cannot_measure',
+            reason: drawing.error,
           }
-        : {
-            id: 'drawing',
-            name: 'Drawing Projection & Rules',
-            status: 'FAIL',
-            gap: 'failed',
-            observation: { metric: 'drawing_error_count', observed: drawing.errorCount, expected: 0 },
-            reason: drawing.error ?? `Drawing has ${drawing.errorCount} error(s).`,
-          },
+        : drawing.ok
+          ? {
+              id: 'drawing',
+              name: 'Drawing Projection & Rules',
+              status: 'PASS',
+              observation: { metric: 'drawing_error_count', observed: 0, expected: 0 },
+            }
+          : {
+              id: 'drawing',
+              name: 'Drawing Projection & Rules',
+              status: 'FAIL',
+              gap: 'failed',
+              observation: { metric: 'drawing_error_count', observed: drawing.errorCount, expected: 0 },
+              reason: `Drawing has ${drawing.errorCount} error(s).`,
+            },
     !hasAssembly
       ? { id: 'assembly', name: 'Assembly Mates & Interference', status: 'SKIP', reason: 'Document has no assembly instances or mates.' }
       : assemblyOk
@@ -487,7 +495,7 @@ export async function checkDocument(
   });
 
   const coreOk = brepValid && drawing.ok && assemblyOk;
-  const strictNotRunFailed = strict && !evidence.gate.passed;
+  const strictNotRunFailed = strict && (evidence.gate.counts.NOT_RUN > 0 || evidence.checks.length === 0);
   const ok = coreOk && !requirements.hardFail && !strictNotRunFailed;
   const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed ? 1 : requirements.hardFail ? 3 : 0;
 

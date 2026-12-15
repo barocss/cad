@@ -379,6 +379,48 @@ export function qualificationToEvidenceReport(
     });
   }
 
+  if (result.duplicateScenarioIds.length > 0) {
+    checks.push({
+      id: 'manifest_duplicates',
+      name: 'Manifest Duplicate Scenario Check',
+      status: 'FAIL',
+      gap: 'failed',
+      observation: {
+        metric: 'duplicate_scenario_count',
+        observed: result.duplicateScenarioIds.length,
+        expected: 0,
+        detail: result.duplicateScenarioIds.join(', '),
+      },
+      reason: `Duplicate scenario IDs in outcomes: ${result.duplicateScenarioIds.join(', ')}.`,
+    });
+  }
+
+  if (result.unexpectedScenarioIds.length > 0) {
+    checks.push({
+      id: 'manifest_unexpected',
+      name: 'Manifest Unexpected Scenario Check',
+      status: 'FAIL',
+      gap: 'failed',
+      observation: {
+        metric: 'unexpected_scenario_count',
+        observed: result.unexpectedScenarioIds.length,
+        expected: 0,
+        detail: result.unexpectedScenarioIds.join(', '),
+      },
+      reason: `Unexpected scenario IDs outside pinned manifest: ${result.unexpectedScenarioIds.join(', ')}.`,
+    });
+  }
+
+  if (!result.structureQualified && !checks.some(c => c.status === 'FAIL' || c.status === 'ERROR' || c.status === 'NOT_RUN')) {
+    checks.push({
+      id: 'manifest_validity',
+      name: 'Manifest Structural Validity',
+      status: 'ERROR',
+      gap: 'cannot_measure',
+      reason: result.reasons.join('; ') || 'Qualification manifest failed structural validation.',
+    });
+  }
+
   return buildEvidenceReport({
     checkerVersion: options.checkerVersion,
     surface: 'oracle',

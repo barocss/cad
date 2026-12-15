@@ -310,6 +310,28 @@ test('oracle and qualification suites emit canonical 5-state reports with Gate/C
   assert.deepEqual(qualReport.gate.counts, { PASS: 2, FAIL: 1, SKIP: 0, ERROR: 0, NOT_RUN: 1 });
   assert.equal(qualReport.coverage.measured, 3);
   assert.equal(qualReport.coverage.notRun, 1);
+
+  // Duplicate and unexpected scenario IDs MUST fail the qualification gate even when all expected scenarios pass
+  const qualDupUnexpected = verifyMultiAgentWebMcpDelivery(
+    [
+      { scenarioId: 'B01', scope: 'part', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B01', scope: 'part', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B05', scope: 'assembly', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B06', scope: 'drawing', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B09', scope: 'automation', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+      { scenarioId: 'B99', scope: 'automation', revision: 'rev-42', webMcpL2Parity: true, passed: true },
+    ],
+    manifest,
+  );
+  assert.equal(qualDupUnexpected.qualified, false);
+  const dupReport = qualificationToEvidenceReport(qualDupUnexpected, {
+    checkerVersion: 'qual@0.5.25',
+    inputs: { docRevision: 'rev-42' },
+    strict: true,
+  });
+  assert.equal(dupReport.gate.passed, false);
+  assert.ok(dupReport.gate.blockingChecks.includes('manifest_duplicates'));
+  assert.ok(dupReport.gate.blockingChecks.includes('manifest_unexpected'));
 });
 
 test('CLI check --strict and MCP check distinguish measured FAIL (isError: false) from tool ERROR (isError: true)', async () => {
@@ -364,6 +386,14 @@ test('CLI check --strict and MCP check distinguish measured FAIL (isError: false
     // 3. MCP check: measured requirement FAIL -> completed call (`isError: false`, `outcome: 'measured_fail'`)
     const failPath = join(dir, 'req-fail.bcad');
     writeFileSync(failPath, encodeStudioFile(failingRequirementDoc()));
+    // Under --strict, hard requirement failure with 0 NOT_RUN MUST preserve documented exitCode: 3
+    const strictReqFail = await checkDocument(failingRequirementDoc(), failPath, { strict: true });
+    assert.equal(strictReqFail.ok, false);
+    assert.equal(strictReqFail.exitCode, 3);
+    assert.equal(strictReqFail.evidence.gate.passed, false);
+    assert.equal(strictReqFail.evidence.gate.counts.NOT_RUN, 0);
+    assert.equal(strictReqFail.evidence.gate.counts.FAIL, 1);
+
     const dispatcher = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full' });
     const failRes = await dispatcher.handleMessage({
       jsonrpc: '2.0',
