@@ -120,6 +120,34 @@ const REF_STRING_KEYS: ReadonlySet<string> = new Set([
   'to',
   'path',
   'profile',
+  'on',
+  'hingeEdge',
+  'neutral',
+  'neutralFace',
+  'axis',
+  'body',
+  'bodies',
+  'tool',
+  'tools',
+  'support',
+  'supports',
+  'sketch',
+  'reference',
+  'base',
+  'parent',
+  'guide',
+  'guides',
+  'rail',
+  'rails',
+  'section',
+  'sections',
+  'seedFace',
+  'limitFace',
+  'startFace',
+  'endFace',
+  'throughFace',
+  'facesToRemove',
+  'openFaces',
 ]);
 
 export type FrameIsolationFindingCode = 'PART_ISOLATED_EXTERNAL_REF' | 'VALUE';
@@ -385,6 +413,7 @@ function scanValueForExternalRefs(
     readonly siblingPartIds?: ReadonlySet<string>;
     readonly published: readonly PublishedElement[];
     readonly findings: FrameIsolationFinding[];
+    readonly skipTopLevelKeys?: ReadonlySet<string>;
   },
 ): void {
   if (depth > 16 || value === null || value === undefined) return;
@@ -446,6 +475,7 @@ function scanValueForExternalRefs(
 
   for (const [k, v] of Object.entries(obj)) {
     if (SKIP_SCAN_KEYS.has(k) || k === 'part') continue;
+    if (depth === 0 && context.skipTopLevelKeys?.has(k)) continue;
     scanValueForExternalRefs(v, k, depth + 1, seen, context);
   }
 }
@@ -485,10 +515,15 @@ export function validatePartFrameIsolation(
     return findings;
   }
 
-  const published: PublishedElement[] = [
-    ...(options.publishedElements ?? []),
-    ...(Array.isArray(partDoc.publishedElements) ? partDoc.publishedElements.filter(isRecord) as unknown as PublishedElement[] : []),
-  ];
+  // Child parts inside an assembly (`partId !== undefined`) cannot self-grant external access
+  // to sibling parts via their own `partDoc.publishedElements` — authorization comes strictly
+  // from the parent assembly's `options.publishedElements`.
+  const published: PublishedElement[] = partId !== undefined
+    ? [...(options.publishedElements ?? [])]
+    : [
+        ...(options.publishedElements ?? []),
+        ...(Array.isArray(partDoc.publishedElements) ? partDoc.publishedElements.filter(isRecord) as unknown as PublishedElement[] : []),
+      ];
 
   // 1. World-mm route bundles are forbidden inside a local-only part.
   if (Array.isArray(partDoc.routeBundles) && partDoc.routeBundles.length > 0) {
@@ -602,8 +637,11 @@ export function validatePartFrameIsolation(
     if (!isRecord(node)) continue;
     const fid = featureId(nodes, i);
 
-    // 5a. Bearing cross-part housingRef
+    const skipTopLevelKeys = new Set<string>();
+
+    // 5a. Bearing cross-part housingRef (still scan remaining fields on the bearing node below!)
     if (node.kind === 'bearing' && isRecord(node.housingRef)) {
+      skipTopLevelKeys.add('housingRef');
       const hr = node.housingRef as { part?: unknown; body?: unknown };
       const extPart = typeof hr.part === 'string' ? hr.part.trim() : '';
       const extBody = typeof hr.body === 'string' ? hr.body.trim() : '';
@@ -620,11 +658,11 @@ export function validatePartFrameIsolation(
           );
         }
       }
-      continue;
     }
 
-    // 5b. Frame following another part's sketch
+    // 5b. Frame following another part's sketch (still scan remaining fields on the frame node below!)
     if (node.kind === 'frame' && isRecord(node.follows) && 'part' in node.follows && typeof node.follows.part === 'string') {
+      skipTopLevelKeys.add('follows');
       const follows = node.follows as { part: string; sketch?: unknown; feature?: unknown };
       const extPart = follows.part.trim();
       const extSketch = typeof follows.sketch === 'string'
@@ -645,7 +683,6 @@ export function validatePartFrameIsolation(
           );
         }
       }
-      continue;
     }
 
     // 5c. Generic recursive scan across all node reference fields and plane frames
@@ -656,6 +693,7 @@ export function validatePartFrameIsolation(
       siblingPartIds: options.siblingPartIds,
       published,
       findings,
+      ...(skipTopLevelKeys.size ? { skipTopLevelKeys } : {}),
     });
   }
 
@@ -736,18 +774,27 @@ export function validateDocumentFrameIsolation(
     }
   }
 
-  // Validate pending part revisions
+  // Validate pending part revisions (preserving sibling part IDs so custom-named sibling refs are caught)
   if (isRecord(doc.pendingParts)) {
+    const allInstIds = instances
+      .filter((inst): inst is PartInstance => isRecord(inst) && typeof inst.id === 'string')
+      .map(inst => inst.id);
     for (const [pendingId, entry] of Object.entries(doc.pendingParts)) {
       if (!isRecord(entry) || !isRecord(entry.doc)) continue;
-      const placed = instances.find(i => isRecord(i) && isRecord(i.part) && i.part.id === pendingId);
+      const matchingInstances = instances.filter(i => isRecord(i) && isRecord(i.part) && i.part.id === pendingId);
+      const placed = matchingInstances[0];
+      const ownIds = new Set(matchingInstances.map(i => i.id));
+      const pendingSiblingIds = new Set<string>(['base']);
+      for (const otherId of allInstIds) {
+        if (!ownIds.has(otherId)) pendingSiblingIds.add(otherId);
+      }
       const pendingIso = placed && isValidFrameIsolationValue(placed.frameIsolation) ? placed.frameIsolation : undefined;
       findings.push(
         ...validateDocumentFrameIsolation(
           entry.doc as StudioDoc,
           seen,
           docPublished,
-          undefined,
+          pendingSiblingIds,
           `pending:${pendingId}`,
           pendingIso,
         ),

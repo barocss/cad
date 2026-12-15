@@ -171,7 +171,7 @@ export function computeAssemblyInvalidationRadius(
   const touchedParts = new Set<string>(dirty);
   const affectedMateIds = new Set<string>();
 
-  // Pattern-driven occurrences follow their seed when the seed moves via a mate.
+  // Pattern-driven occurrences follow their seed even when the seed itself has zero mates.
   const patternSeedToCopies = new Map<string, string[]>();
   const copyToSeed = new Map<string, string>();
   for (const inst of afterInstances) {
@@ -182,6 +182,30 @@ export function computeAssemblyInvalidationRadius(
     const list = patternSeedToCopies.get(pat.seed) ?? [];
     list.push(inst.id);
     patternSeedToCopies.set(pat.seed, list);
+  }
+
+  // Seed `touchedParts` with all pattern copies/seeds of initially dirty parts before mate BFS.
+  const expandPatternLinks = (id: string): boolean => {
+    let added = false;
+    const seed = copyToSeed.get(id);
+    if (seed && !touchedParts.has(seed)) {
+      touchedParts.add(seed);
+      added = true;
+    }
+    for (const copyId of patternSeedToCopies.get(id) ?? []) {
+      if (!touchedParts.has(copyId)) {
+        touchedParts.add(copyId);
+        added = true;
+      }
+    }
+    return added;
+  };
+  let patternExpanded = true;
+  while (patternExpanded) {
+    patternExpanded = false;
+    for (const id of [...touchedParts]) {
+      if (expandPatternLinks(id)) patternExpanded = true;
+    }
   }
 
   let mateExpanded = true;
@@ -198,17 +222,7 @@ export function computeAssemblyInvalidationRadius(
             touchedParts.add(p);
             mateExpanded = true;
           }
-          const seed = copyToSeed.get(p);
-          if (seed && !touchedParts.has(seed)) {
-            touchedParts.add(seed);
-            mateExpanded = true;
-          }
-          for (const copyId of patternSeedToCopies.get(p) ?? []) {
-            if (!touchedParts.has(copyId)) {
-              touchedParts.add(copyId);
-              mateExpanded = true;
-            }
-          }
+          if (expandPatternLinks(p)) mateExpanded = true;
         }
       }
     }

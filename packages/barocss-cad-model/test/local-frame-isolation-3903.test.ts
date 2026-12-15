@@ -411,3 +411,161 @@ test('#3903 [4]: legacy documents without frameIsolation default to shared with 
   };
   assert.equal(validateDocumentFrameIsolation(badDupDoc)[0]?.code, 'VALUE');
 });
+
+test('#3903 [5]: adversarial peer-review hardening (child self-grant bypass, bearing/frame extra fields, unmated pattern seed, REF_STRING_KEYS & pendingParts)', () => {
+  // 1. Child partDoc.publishedElements CANNOT self-grant access to an unpublished sibling part
+  const asmSelfGrant: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'p1',
+        name: 'SneakyChild',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        doc: {
+          ...boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+          publishedElements: [{ id: 'self_grant', name: 'Fake', kind: 'body', sourcePart: 'p2', sourceRef: 'n1.top' }],
+          nodes: [
+            ...boxPartDoc(20, 20, 10).nodes,
+            { id: 'n2', kind: 'hole', parent: { node: 1, side: 'solid' }, face: 'p2/n1.top', center: [5, 5], radius: 2 },
+          ],
+        },
+      },
+      { id: 'p2', name: 'Sibling', position: [50, 0, 0], rotation: [0, 0, 0], doc: boxPartDoc(20, 20, 10) },
+    ],
+  };
+  assert.equal(validateDocumentFrameIsolation(asmSelfGrant)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+
+  // 2. Bearing/frame nodes with published housingRef/follows MUST STILL have remaining fields scanned
+  const asmWithPublished: StudioDoc = {
+    ...emptyDoc(),
+    publishedElements: [
+      { id: 'pub_body', name: 'Housing Body', kind: 'body', sourcePart: 'p2', sourceRef: 'b0' },
+      { id: 'pub_sk', name: 'Housing Sketch', kind: 'sketch', sourcePart: 'p2', sourceRef: 'n0' },
+    ],
+    instances: [
+      {
+        id: 'p1',
+        name: 'IsoPart',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        doc: {
+          ...emptyDoc(),
+          frameIsolation: 'local-only',
+          nodes: [
+            {
+              id: 'n0',
+              kind: 'bearing',
+              housingRef: { part: 'p2', body: 'b0' },
+              plane: 'world:xy',
+            } as unknown as StudioDoc['nodes'][number],
+          ],
+        },
+      },
+      { id: 'p2', name: 'Housing', position: [50, 0, 0], rotation: [0, 0, 0], doc: boxPartDoc(20, 20, 10) },
+    ],
+  };
+  assert.equal(validateDocumentFrameIsolation(asmWithPublished)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+
+  const asmFrameExtra: StudioDoc = {
+    ...asmWithPublished,
+    instances: [
+      {
+        ...asmWithPublished.instances![0],
+        doc: {
+          ...emptyDoc(),
+          frameIsolation: 'local-only',
+          nodes: [
+            {
+              id: 'n0',
+              kind: 'frame',
+              follows: { part: 'p2', sketch: 'n0' },
+              points: [[0, 0, 0], [10, 0, 0]],
+              segments: [{ a: 0, b: 1 }],
+              section: { kind: 'rectangle', w: 10, h: 10, wall: 1 },
+              face: 'p2/n1.top',
+            } as unknown as StudioDoc['nodes'][number],
+          ],
+        },
+      },
+      asmWithPublished.instances![1],
+    ],
+  };
+  assert.equal(validateDocumentFrameIsolation(asmFrameExtra)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+
+  // 3. Unmated local-only pattern seed driving a pattern copy that IS mated to p2
+  const seedDoc = boxPartDoc(20, 20, 10, { frameIsolation: 'local-only', paramH: true });
+  const patternAsm: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'p1', name: 'Seed', position: [0, 0, 0], rotation: [0, 0, 0], grounded: true, frameIsolation: 'local-only', doc: seedDoc },
+      { id: 'pat1-1', name: 'SeedCopy', position: [40, 0, 0], rotation: [0, 0, 0], grounded: true, frameIsolation: 'local-only', pattern: { id: 'pat1', k: 1 }, doc: seedDoc },
+      { id: 'p2', name: 'Follower', position: [40, 0, 10], rotation: [0, 0, 0], frameIsolation: 'local-only', doc: boxPartDoc(20, 20, 6, { frameIsolation: 'local-only' }) },
+    ],
+    instancePatterns: [{ id: 'pat1', seed: 'p1', count: 2, kind: 'linear', dir: [1, 0, 0], spacing: 40 }],
+    mates: [{ id: 'm_copy', kind: 'coincident', a: { part: 'pat1-1', face: 'n1.top' }, b: { part: 'p2', face: 'n1.bottom' } }],
+  };
+  const updatedSeedDoc: StudioDoc = { ...seedDoc, parameters: { h: 24 } };
+  const editedPat = editDefinition(patternAsm, 'p1', updatedSeedDoc);
+  assert.ok(!('error' in editedPat), 'error' in editedPat ? editedPat.error : '');
+  const patPlan = computeAssemblyInvalidationRadius(patternAsm, editedPat.doc, ['p1']);
+  assert.ok(patPlan.affectedMates.includes('m_copy'), `unmated pattern seed edit must include driven-copy mate m_copy, got ${JSON.stringify(patPlan.affectedMates)}`);
+  const followerAfter = editedPat.doc.instances!.find(i => i.id === 'p2')!;
+  assert.ok(Math.abs(followerAfter.position[2] - 24) < 1e-6, `follower mated to driven pattern copy must move to z=24, got ${followerAfter.position[2]}`);
+
+  // 4. Expanded REF_STRING_KEYS (`on`, `hingeEdge`) + `pendingParts` custom-named sibling detection
+  const extraKeysDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'bracket',
+        name: 'Bracket',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        part: { id: 'part_bracket', rev: 'A' },
+        doc: {
+          ...boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+          nodes: [
+            ...boxPartDoc(20, 20, 10).nodes,
+            { id: 'n2', kind: 'draft', parent: { node: 1, side: 'solid' }, faces: ['n1.side0'], hingeEdge: 'housing/n1.top|housing/n1.side0', angle: 3 } as unknown as StudioDoc['nodes'][number],
+          ],
+        },
+      },
+      { id: 'housing', name: 'Housing', position: [50, 0, 0], rotation: [0, 0, 0], doc: boxPartDoc(30, 30, 15) },
+    ],
+  };
+  assert.equal(validateDocumentFrameIsolation(extraKeysDoc)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+
+  const pendingSiblingDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      {
+        id: 'bracket',
+        name: 'Bracket',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        part: { id: 'part_bracket', rev: 'A' },
+        doc: boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+      },
+      { id: 'housing', name: 'Housing', position: [50, 0, 0], rotation: [0, 0, 0], doc: boxPartDoc(30, 30, 15) },
+    ],
+    pendingParts: {
+      part_bracket: {
+        rev: 'B',
+        name: 'Bracket-RevB',
+        doc: {
+          ...boxPartDoc(20, 20, 10, { frameIsolation: 'local-only' }),
+          nodes: [
+            ...boxPartDoc(20, 20, 10).nodes,
+            { id: 'n2', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [5, 5], on: 'housing/n1.top' } as unknown as StudioDoc['nodes'][number],
+          ],
+        },
+      },
+    },
+  };
+  assert.equal(validateDocumentFrameIsolation(pendingSiblingDoc)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+});
