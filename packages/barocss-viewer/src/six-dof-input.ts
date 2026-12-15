@@ -755,6 +755,37 @@ export function createSixDofNavigationController<C extends ProjectionMeshCamera 
     return true;
   };
 
+  const getActiveDeviceId = (): string | null => (disposed ? null : (lastActiveDeviceId ?? webHid.getActiveDeviceId()));
+
+  const getConnectedDevices = (): readonly SixDofConnectedDeviceInfo[] => {
+    const activeId = getActiveDeviceId();
+    const hidDevices = webHid.getDevices().map(d => ({ ...d, active: d.id === activeId }));
+    if (!openAxis || !openAxisConnected) return hidDevices;
+    const oaId = `openaxis:${openAxis.url}`;
+    return [
+      ...hidDevices,
+      {
+        id: oaId,
+        transport: 'openaxis',
+        name: `OpenAxis Bridge (${openAxis.url})`,
+        vendorId: null,
+        productId: null,
+        active: activeId === oaId,
+      },
+    ];
+  };
+
+  const notifyDevices = (): void => {
+    const devices = getConnectedDevices();
+    options.onDevicesChange?.(devices, getActiveDeviceId());
+  };
+
+  const clearOpenAxisActiveIfNeeded = (): void => {
+    if (lastActiveDeviceId?.startsWith('openaxis:')) {
+      lastActiveDeviceId = webHid.getActiveDeviceId();
+    }
+  };
+
   const applyRawMotion = (
     raw: Readonly<Partial<SixDofMotionVector>>,
     stepOptions?: { readonly rawFullScale?: number; readonly deltaTimeSec?: number; readonly deviceId?: string },
@@ -789,23 +820,22 @@ export function createSixDofNavigationController<C extends ProjectionMeshCamera 
       aspect: options.host.getAspect?.(),
     });
     if (res.changed) {
-      if (stepOptions?.deviceId) lastActiveDeviceId = stepOptions.deviceId;
+      const prevEffective = getActiveDeviceId();
+      if (!disposed && stepOptions?.deviceId) {
+        lastActiveDeviceId = stepOptions.deviceId;
+      }
+      const activeChanged = !disposed && prevEffective !== getActiveDeviceId();
       options.host.setCamera(res.camera);
+      if (activeChanged) notifyDevices();
     }
     setPivotIndicator(res.pivotIndicator);
     return res;
-  };
-
-  const notifyDevices = (): void => {
-    const devices = getConnectedDevices();
-    options.onDevicesChange?.(devices, getActiveDeviceId());
   };
 
   const webHid = createWebHidSixDofAdapter({
     hid: options.hid,
     onMotion: (frame) => {
       if (disposed) return;
-      lastActiveDeviceId = frame.deviceId;
       applyRawMotion(frame.raw, { rawFullScale: frame.rawFullScale, deviceId: frame.deviceId });
     },
     onDevicesChange: (devices, hidActive) => {
@@ -816,26 +846,6 @@ export function createSixDofNavigationController<C extends ProjectionMeshCamera 
     },
     onError: options.onError,
   });
-
-  const getActiveDeviceId = (): string | null => lastActiveDeviceId ?? webHid.getActiveDeviceId();
-
-  const getConnectedDevices = (): readonly SixDofConnectedDeviceInfo[] => {
-    const activeId = getActiveDeviceId();
-    const hidDevices = webHid.getDevices().map(d => ({ ...d, active: d.id === activeId }));
-    if (!openAxis || !openAxisConnected) return hidDevices;
-    const oaId = `openaxis:${openAxis.url}`;
-    return [
-      ...hidDevices,
-      {
-        id: oaId,
-        transport: 'openaxis',
-        name: `OpenAxis Bridge (${openAxis.url})`,
-        vendorId: null,
-        productId: null,
-        active: activeId === oaId,
-      },
-    ];
-  };
 
   const applyZoomWithFactor = (
     factor: number,
@@ -878,28 +888,37 @@ export function createSixDofNavigationController<C extends ProjectionMeshCamera 
     requestWebHidDevice: () => webHid.requestDevice(),
     connectOpenAxis: (url?: string) => {
       if (disposed) return;
-      openAxis?.dispose();
+      const prevOpenAxis = openAxis;
+      openAxis = null;
       openAxisConnected = false;
-      openAxis = createOpenAxisBridgeAdapter({
+      clearOpenAxisActiveIfNeeded();
+      prevOpenAxis?.dispose();
+      const adapter = createOpenAxisBridgeAdapter({
         url: url ?? options.openAxisUrl ?? OPEN_AXIS_DEFAULT_URL,
         createWebSocket: options.createWebSocket,
         onMotion: (frame) => {
-          if (disposed) return;
-          lastActiveDeviceId = frame.deviceId;
+          if (disposed || openAxis !== adapter) return;
           applyRawMotion(frame.raw, { rawFullScale: frame.rawFullScale, deviceId: frame.deviceId });
         },
         onStatusChange: (st) => {
+          if (disposed || openAxis !== adapter) return;
           openAxisConnected = st === 'connected';
+          if (!openAxisConnected) {
+            clearOpenAxisActiveIfNeeded();
+          }
           notifyDevices();
         },
         onError: options.onError,
       });
-      openAxis.connect();
+      openAxis = adapter;
+      adapter.connect();
     },
     disconnectOpenAxis: () => {
-      openAxis?.dispose();
+      const prevOpenAxis = openAxis;
       openAxis = null;
       openAxisConnected = false;
+      clearOpenAxisActiveIfNeeded();
+      prevOpenAxis?.dispose();
       notifyDevices();
     },
     applyRawMotion,
@@ -914,9 +933,11 @@ export function createSixDofNavigationController<C extends ProjectionMeshCamera 
     dispose: async (): Promise<void> => {
       if (disposed) return;
       disposed = true;
-      openAxis?.dispose();
+      lastActiveDeviceId = null;
+      const prevOpenAxis = openAxis;
       openAxis = null;
       openAxisConnected = false;
+      prevOpenAxis?.dispose();
       setPivotIndicator(HIDDEN_PIVOT);
       await webHid.dispose();
     },
