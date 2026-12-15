@@ -2,7 +2,7 @@ import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { revolveAxisReference } from '../engine/revolveAxis';
 import { bodyKeyFor, featureId } from '../doc/ids';
 import { captureSignatures } from '../engine/references';
-import type { BodyResult, VolumeEvaluation } from '../engine/evaluate';
+import { evaluateDoc, type BodyResult, type VolumeEvaluation } from '../engine/evaluate';
 // The commands that make a solid from finished sketches, each on its own as CAD tools have them: Extrude
 // (a picked profile pulled along its normal), Revolve (turned about a sketch axis), Pipe (carried along
 // runs and bends) and Loft (through two or more picked sections). A profile drawn on a body's face joins
@@ -214,7 +214,20 @@ const THIN_EXTRUDE_NO_PROFILE_NO = no('Finish an open or closed sketch (or pick 
 /** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
 function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   const tool = { node: doc.nodes.length - 1, side: 'solid' as const };
-  if (base && op === 'join') return withNode(doc, { kind: 'union', left: base, right: tool });
+  if (base && op === 'join') {
+    const nextDoc = withNode(doc, { kind: 'union', left: base, right: tool });
+    const unionIndex = nextDoc.nodes.length - 1;
+    const evaluated = evaluateDoc(nextDoc, 0);
+    const merged = evaluated.ok ? evaluated.bodies.find(body => refOf(body).node === unionIndex) : undefined;
+    if (merged && (merged.pieces ?? 1) > 1) {
+      const before = evaluateDoc(doc, 0);
+      const baseBody = before.ok ? before.bodies.find(body => refOf(body).node === base.node && refOf(body).side === base.side) : undefined;
+      if ((merged.pieces ?? 1) > (baseBody?.pieces ?? 1)) {
+        throw refusal('VALUE', `Join does not touch or overlap the target body (${merged.pieces} separate pieces): move the profile into contact or choose New body.`);
+      }
+    }
+    return nextDoc;
+  }
   if (base && op === 'cut') return withNode(doc, { kind: 'difference', parent: base, tool });
   if (base && op === 'intersect') return withNode(doc, { kind: 'intersect', left: base, right: tool });
   return doc;

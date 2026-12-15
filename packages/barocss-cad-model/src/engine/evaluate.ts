@@ -494,6 +494,12 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
       : []),
     ...(sheet?.notes ?? []),
     ...(filletFit ? [{ text: `Setback corners (${filletFit.cornerCount}, ${filletFit.poleGrid[0]}x${filletFit.poleGrid[1]} poles): G1 deviation ${+filletFit.maxNormalDevDeg.toFixed(3)}° / ${+filletFit.angularBoundDeg.toFixed(2)}° bound (edge gap ${+filletFit.maxEdgeGapMM.toExponential(2)} mm).` }] : []),
+    ...(o.bodyCount > 1 ? [{
+      text: (node?.kind === 'linear-pattern' || node?.kind === 'linear-span-pattern' || node?.kind === 'circular-pattern' || node?.kind === 'curve-body-pattern')
+        ? `Contains ${o.bodyCount} separate solid pieces grouped as one body — switch Result to "Separate bodies" to keep independent solids.`
+        : `Contains ${o.bodyCount} disconnected solid pieces grouped under one body.`,
+      warning: true as const,
+    }] : []),
     ...(o.member ? memberNotes(o.member, node, doc.frames?.sections, doc.nodes, at.ref ? staleOf(doc).get(at.ref.node) : undefined, counts) : []),
   ];
   const element = elementOf(o, node);
