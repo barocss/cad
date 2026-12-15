@@ -1,17 +1,18 @@
 // Zod schemas for declarative JSON Design Forms embedded in `.bcad` documents (#3889).
 import { z } from 'zod';
 import { isValidVisibleWhenExpr } from '../doc/designFormTypes';
+import { isSafeDesignFormPattern } from '../doc/designFormPatternSafety';
 import { FiniteNumberSchema, NonNegativeIntSchema, PositiveIntSchema, PositiveNumberSchema } from './primitives';
 
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
-const FORBIDDEN_ARGS = new Set(['__proto__', 'constructor', 'prototype', 'kind', 'id']);
+const FORBIDDEN_ARGS = new Set(['__proto__', 'constructor', 'prototype', 'kind', 'id', 'params', 'selections']);
 const TrimmedIdSchema = z.string().min(1).max(80).refine(
   s => s === s.trim() && !FORBIDDEN_IDS.has(s),
   'ID must be a safe trimmed identifier',
 );
 const SafePluginArgSchema = z.string().min(1).max(80).refine(
   s => s === s.trim() && !FORBIDDEN_ARGS.has(s),
-  'Plugin arg must be a safe trimmed name (cannot be __proto__, constructor, prototype, kind, or id)',
+  'Plugin arg must be a safe trimmed name (cannot be __proto__, constructor, prototype, kind, id, params, or selections)',
 );
 const TrimmedTitleSchema = z.string().min(1).max(120).refine(s => s === s.trim(), 'Title must be trimmed');
 const VisibleWhenSchema = z.string().min(1).max(256).refine(isValidVisibleWhenExpr, 'Invalid visibleWhen expression');
@@ -79,7 +80,7 @@ export const DesignFormTextFieldSchema = z.object({
   type: z.literal('text'),
   minLength: NonNegativeIntSchema.optional(),
   maxLength: NonNegativeIntSchema.optional(),
-  pattern: z.string().max(256).optional(),
+  pattern: z.string().max(256).refine(isSafeDesignFormPattern, 'Unsafe or invalid regex pattern').optional(),
   defaultValue: z.string().optional(),
 }).strict();
 

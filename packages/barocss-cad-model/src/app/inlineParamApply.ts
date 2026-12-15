@@ -6,6 +6,7 @@ import {
   isDimObject,
   singleParameterOfDim,
   type SketchNode,
+  type SketchOutline,
   type StudioDoc,
 } from '../doc/types';
 import {
@@ -16,6 +17,7 @@ import {
   type InlineParamDefinitionContext,
   type InlineParamDefinitionResult,
 } from '../engine/inlineParameter';
+import { expressionParameterNames, findParameterUsages } from '../engine/parameters';
 import {
   beginTransaction,
   commitTransaction,
@@ -24,7 +26,10 @@ import {
   rollbackTransaction,
   type CommandStackState,
 } from '../history/commandStack';
+import { outlineOf } from '../sketch/loops';
+import { outlineSegments, slotSegments, type P2 } from '../sketch/profile';
 import { resolveSketchDims } from '../sketch/reopen';
+import { commitDimension, type Polygon } from '../sketch/rules';
 import { editFields, type BindableField } from './editFields';
 
 export interface InlineParamApplySuccess {
@@ -59,14 +64,113 @@ function unitKindFromEditField(unit: string | undefined): DimensionUnitKind {
   return 'unitless';
 }
 
+const AUTO_DIM_SYMBOL_RE = /^d\d+$/;
+
+function countBareNodeParameterBindings(doc: StudioDoc, paramName: string): number {
+  let count = 0;
+  const walk = (v: unknown): void => {
+    if (isDimObject(v)) {
+      if (singleParameterOfDim(v) === paramName) count++;
+      return;
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) walk(item);
+      return;
+    }
+    if (v && typeof v === 'object' && !ArrayBuffer.isView(v)) {
+      for (const [k, child] of Object.entries(v)) {
+        if (k === 'expressions' && child && typeof child === 'object' && !Array.isArray(child)) {
+          for (const exprVal of Object.values(child as Record<string, unknown>)) {
+            if (typeof exprVal === 'string' && singleParameterOfDim(dimFromExpression(exprVal)) === paramName) {
+              count++;
+            }
+          }
+        } else {
+          walk(child);
+        }
+      }
+    }
+  };
+  for (const node of doc.nodes) walk(node);
+  return count;
+}
+
+function countNonNodeParameterReferences(doc: StudioDoc, paramName: string): number {
+  let count = 0;
+  if (doc.designTable) {
+    for (const row of doc.designTable.rows ?? []) {
+      if (row.parameters && Object.hasOwn(row.parameters, paramName)) count++;
+    }
+  }
+  if (doc.configurations) {
+    for (const cfg of Object.values(doc.configurations)) {
+      if (cfg && typeof cfg === 'object' && Object.hasOwn(cfg, paramName)) count++;
+    }
+  }
+  if (doc.designForms) {
+    for (const form of doc.designForms) {
+      for (const field of form.fields) {
+        if (field.binding.kind === 'parameter' && field.binding.parameter === paramName) count++;
+        if (field.visibleWhen && expressionParameterNames(field.visibleWhen).includes(paramName)) count++;
+      }
+      for (const sec of form.layout ?? []) {
+        if (sec.visibleWhen && expressionParameterNames(sec.visibleWhen).includes(paramName)) count++;
+      }
+    }
+  }
+  return count;
+}
+
 function detectOwnedParamFromExpr(
+  doc: StudioDoc,
   expr: string | null | undefined,
-  parameters: Readonly<Record<string, number>>,
 ): string | null {
   if (!expr) return null;
   const dim = dimFromExpression(expr);
   const single = singleParameterOfDim(dim);
-  return single && Object.hasOwn(parameters, single) ? single : null;
+  if (!single || !Object.hasOwn(doc.parameters, single)) return null;
+
+  const usageReport = findParameterUsages(doc, single);
+  let directUsageCount = 0;
+  for (const reader of usageReport.direct) {
+    directUsageCount += Math.max(1, reader.fields.length);
+  }
+  const extraRefs = countNonNodeParameterReferences(doc, single);
+  const totalRefs = directUsageCount + extraRefs;
+
+  // Exclusively referenced by this single edited target in the entire document.
+  if (totalRefs <= 1) return single;
+
+  // Auto-generated dimension symbol (e.g. `d7`) owned by a single bare dimension while downstream
+  // formulas (`d7 * 2`, `parameterExpressions`, `designForms`) read it (#3889 AC2).
+  if (AUTO_DIM_SYMBOL_RE.test(single) && countBareNodeParameterBindings(doc, single) <= 1) {
+    return single;
+  }
+
+  // Shared user parameter (e.g. `width` referenced by sketch + extrude): NEVER auto-rename globally (#4013).
+  return null;
+}
+
+function outlineToPolygon(o: SketchOutline, closed: boolean): Polygon {
+  return {
+    kind: 'polygon',
+    closed,
+    points: o.points.map(p => [p[0], p[1]] as [number, number]),
+    bulges: o.bulges ? [...o.bulges] : o.points.map(() => 0),
+    ...(o.beziers ? { beziers: o.beziers.map(b => (b ? { cp1: [b.cp1[0], b.cp1[1]] as [number, number], cp2: [b.cp2[0], b.cp2[1]] as [number, number] } : null)) } : {}),
+    ...(o.lengths ? { lengths: { ...o.lengths } } : {}),
+    ...(o.radii ? { radii: { ...o.radii } } : {}),
+    ...(o.tangents ? { tangents: [...o.tangents] } : {}),
+    ...(o.equalRadii ? { equalRadii: o.equalRadii.map(p => [p[0], p[1]] as [number, number]) } : {}),
+    ...(o.concentric ? { concentric: o.concentric.map(p => [p[0], p[1]] as [number, number]) } : {}),
+    ...(o.hv ? { hv: { h: [...o.hv.h], v: [...o.hv.v] } } : {}),
+    ...(o.rules ? { rules: o.rules.map(r => ({ ...r })) } : {}),
+    ...(o.expressions && Object.keys(o.expressions).length ? { expressions: { ...o.expressions } } : {}),
+    ...(o.references?.length ? { references: o.references.map(r => ({ ...r })) } : {}),
+    ...(o.circles ? { circles: o.circles.map(c => ({ c: [c.c[0], c.c[1]] as [number, number], r: c.r })) } : {}),
+    ...(o.patterns?.length ? { patterns: o.patterns.map(p => ({ ...p })) } : {}),
+    ...(o.patternSeq ? { patternSeq: o.patternSeq } : {}),
+  };
 }
 
 /**
@@ -106,7 +210,7 @@ export function applyInlineParamToFeatureField(
   const existingExpr = bindable.expr?.(doc.nodes) ?? null;
   const ownedParam = options?.ownedParameterName !== undefined
     ? options.ownedParameterName
-    : detectOwnedParamFromExpr(existingExpr, doc.parameters);
+    : detectOwnedParamFromExpr(doc, existingExpr);
   const unitKind = options?.unitKind ?? unitKindFromEditField(field.unit);
 
   const parsed = parseInlineParamDefinition(rawInput, {
@@ -262,7 +366,7 @@ export function applyInlineParamToSketchDimension(
     : sketch.outline?.expressions?.[target.dimKey];
   const ownedParam = options?.ownedParameterName !== undefined
     ? options.ownedParameterName
-    : detectOwnedParamFromExpr(existingExpr, doc.parameters);
+    : detectOwnedParamFromExpr(doc, existingExpr);
   const unitKind: DimensionUnitKind | 'auto' = options?.unitKind
     ?? (target.dimKey.startsWith('ang') ? 'angle' : 'linear');
 
@@ -319,26 +423,93 @@ export function applyInlineParamToSketchDimension(
     if (hasSlotExprs) nextSlot.expressions = nextSlotExprs;
     else delete nextSlot.expressions;
     if (parsed.kind === 'number') {
-      if (slotKey === 'width') nextSlot.r = parsed.value / 2;
+      if (!(parsed.value > 0)) {
+        return {
+          ok: false,
+          doc,
+          code: 'SYNTAX',
+          error: `Slot ${slotKey} must be greater than zero (got ${parsed.value}).`,
+        };
+      }
+      if (slotKey === 'width') {
+        nextSlot.r = parsed.value / 2;
+      } else {
+        const curLen = Math.hypot(nextSlot.b[0] - nextSlot.a[0], nextSlot.b[1] - nextSlot.a[1]);
+        const ux = curLen > 0 ? (nextSlot.b[0] - nextSlot.a[0]) / curLen : 1;
+        const uy = curLen > 0 ? (nextSlot.b[1] - nextSlot.a[1]) / curLen : 0;
+        const mx = (nextSlot.a[0] + nextSlot.b[0]) * 0.5;
+        const my = (nextSlot.a[1] + nextSlot.b[1]) * 0.5;
+        nextSlot.a = [mx - ux * parsed.value * 0.5, my - uy * parsed.value * 0.5];
+        nextSlot.b = [mx + ux * parsed.value * 0.5, my + uy * parsed.value * 0.5];
+      }
+      updatedSketch = {
+        ...updatedSketchBase,
+        segments: slotSegments(nextSlot.a, nextSlot.b, nextSlot.r),
+        slot: nextSlot,
+      };
+    } else {
+      updatedSketch = { ...updatedSketchBase, slot: nextSlot };
     }
-    updatedSketch = { ...updatedSketchBase, slot: nextSlot };
   } else if (updatedSketchBase.outline) {
     const nextExprs = { ...(updatedSketchBase.outline.expressions ?? {}) };
     if (boundExpression !== null) nextExprs[target.dimKey] = boundExpression;
     else delete nextExprs[target.dimKey];
-    const nextOutline = { ...updatedSketchBase.outline };
+    const nextOutline: SketchOutline = { ...updatedSketchBase.outline };
     if (Object.keys(nextExprs).length > 0) nextOutline.expressions = nextExprs;
     else delete nextOutline.expressions;
     if (parsed.kind === 'number') {
-      const lenMatch = /^len(\d+)$/.exec(target.dimKey);
-      const radMatch = /^rad(\d+)$/.exec(target.dimKey);
-      if (lenMatch) {
-        nextOutline.lengths = { ...(nextOutline.lengths ?? {}), [Number(lenMatch[1])]: parsed.value };
-      } else if (radMatch) {
-        nextOutline.radii = { ...(nextOutline.radii ?? {}), [Number(radMatch[1])]: parsed.value };
+      const isClosed = (updatedSketchBase.profile === 'polygon' || updatedSketchBase.profile === 'loop')
+        ? updatedSketchBase.closed !== false
+        : true;
+      const poly = outlineToPolygon(nextOutline, isClosed);
+      const edited = commitDimension(poly, target.dimKey, parsed.value);
+      if (!edited.ok) {
+        return {
+          ok: false,
+          doc,
+          code: 'PARAMETER_UNBINDABLE',
+          error: `Cannot set sketch dimension "${target.dimKey}" = ${parsed.value}: ${edited.reason}`,
+        };
       }
+      const committedOutline = outlineOf(edited.shape);
+      if (!committedOutline) {
+        return {
+          ok: false,
+          doc,
+          code: 'PARAMETER_UNBINDABLE',
+          error: `Sketch dimension "${target.dimKey}" could not update outline geometry.`,
+        };
+      }
+      if (Object.keys(nextExprs).length > 0) committedOutline.expressions = nextExprs;
+      else delete committedOutline.expressions;
+
+      if (updatedSketchBase.profile === 'rectangle') {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const pt of edited.shape.points) {
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+        }
+        updatedSketch = { ...updatedSketchBase, min: [minX, minY], max: [maxX, maxY], outline: committedOutline };
+      } else if (updatedSketchBase.profile === 'polygon') {
+        updatedSketch = {
+          ...updatedSketchBase,
+          points: edited.shape.points.map(p => [p[0], p[1]]),
+          outline: committedOutline,
+        };
+      } else if (updatedSketchBase.profile === 'loop') {
+        updatedSketch = {
+          ...updatedSketchBase,
+          segments: outlineSegments(edited.shape.points as P2[], edited.shape.bulges, edited.shape.beziers),
+          outline: committedOutline,
+        };
+      } else {
+        updatedSketch = { ...updatedSketchBase, outline: committedOutline };
+      }
+    } else {
+      updatedSketch = { ...updatedSketchBase, outline: nextOutline };
     }
-    updatedSketch = { ...updatedSketchBase, outline: nextOutline };
   } else {
     return {
       ok: false,
@@ -371,9 +542,6 @@ export function applyInlineParamToSketchDimension(
       error: err instanceof Error ? err.message : String(err),
     };
   }
-
-  // Keep any direct Dim objects on non-outline rectangle/circle nodes untouched.
-  void isDimObject;
 
   const finalNodes = workingDoc.nodes.map((n, i) => (i === idx ? updatedSketch : n));
   return {

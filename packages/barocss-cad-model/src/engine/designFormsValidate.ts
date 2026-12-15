@@ -12,6 +12,7 @@ import {
   type DesignFormFieldBinding,
   type DesignFormLayoutSection,
 } from '../doc/designFormTypes';
+import { isSafeDesignFormPattern } from '../doc/designFormPatternSafety';
 import { problem, type Problem } from './refusal';
 import { isFiniteNum, isObj as record } from '../util/guards';
 
@@ -35,7 +36,7 @@ const SELECTION_TARGETS = new Set(['body', 'face', 'edge', 'vertex', 'sketch']);
 const SECTION_KINDS = new Set(['group', 'section']);
 const TARGET_KINDS = new Set(['document', 'plugin-feature']);
 export const FORBIDDEN_DESIGN_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-export const FORBIDDEN_PLUGIN_NODE_ARGS = new Set(['__proto__', 'constructor', 'prototype', 'kind', 'id']);
+export const FORBIDDEN_PLUGIN_NODE_ARGS = new Set(['__proto__', 'constructor', 'prototype', 'kind', 'id', 'params', 'selections']);
 
 function isSafeIdentifier(v: unknown, maxLen: number): v is string {
   return isTrimmedNonEmpty(v, maxLen) && !FORBIDDEN_DESIGN_FORM_KEYS.has(v);
@@ -63,7 +64,7 @@ function checkBinding(raw: unknown, where: string): Problem[] {
   }
   if (raw.kind === 'pluginCommand') {
     if (!isTrimmedNonEmpty(raw.arg, MAX_DESIGN_FORM_ID_LENGTH) || FORBIDDEN_PLUGIN_NODE_ARGS.has(raw.arg)) {
-      return bad('pluginCommand binding requires a safe non-empty trimmed arg name (cannot be __proto__, constructor, prototype, kind, or id)');
+      return bad('pluginCommand binding requires a safe non-empty trimmed arg name (cannot be __proto__, constructor, prototype, kind, id, params, or selections)');
     }
     if (raw.commandId !== undefined && !isTrimmedNonEmpty(raw.commandId, MAX_DESIGN_FORM_ID_LENGTH)) {
       return bad('pluginCommand.commandId must be a trimmed non-empty string');
@@ -164,8 +165,8 @@ function checkField(raw: unknown, where: string): Problem[] {
       if (typeof raw.pattern !== 'string' || raw.pattern.length > 256) {
         return bad('pattern must be a string up to 256 characters');
       }
-      try { new RegExp(raw.pattern); } catch {
-        return bad(`invalid regex pattern ${JSON.stringify(raw.pattern)}`);
+      if (!isSafeDesignFormPattern(raw.pattern)) {
+        return bad(`unsafe or invalid regex pattern ${JSON.stringify(raw.pattern)}`);
       }
     }
     if (raw.defaultValue !== undefined && typeof raw.defaultValue !== 'string') {

@@ -3,13 +3,14 @@
 // - Strict `min`/`max`/`step`/`enum`/`boolean`/`text`/`selection` (TopoKey) validation
 // - Plugin / custom feature re-edit prefill (preserving untouched parameters & TopoKey selections)
 // - Atomic batch apply & single-Undo CommandStack transaction support
-import type {
-  DesignFormDefinition,
-  DesignFormField,
-  DesignFormFieldValue,
-  DesignFormLayoutSection,
-  DesignFormSelectionField,
+import {
+  type DesignFormDefinition,
+  type DesignFormField,
+  type DesignFormFieldValue,
+  type DesignFormLayoutSection,
+  type DesignFormSelectionField,
 } from '../doc/designFormTypes';
+import { isSafeDesignFormPattern, MAX_DESIGN_FORM_TEXT_LENGTH } from '../doc/designFormPatternSafety';
 import { featureId, nodeIndexOf } from '../doc/ids';
 import { isDimExpr, isDimObject, resolveDim, type ModelNode, type StudioDoc } from '../doc/types';
 import {
@@ -30,7 +31,7 @@ import {
   isValidVisibleWhenExpr,
   rewriteDesignFormsParameter,
 } from './designFormsValidate';
-import { evaluateDoc, type BodyResult } from './evaluate';
+import { evaluateDoc, partBreps, type BodyResult } from './evaluate';
 import { evaluateInlineExpression, type DimensionUnitKind } from './inlineParameter';
 import { addParameters, withParameters } from './parameters';
 import { refused } from './refusal';
@@ -406,6 +407,7 @@ interface TopologyKeyIndex {
   readonly bodies: ReadonlySet<string>;
   readonly faces: ReadonlySet<string>;
   readonly edges: ReadonlySet<string>;
+  readonly vertices: ReadonlySet<string>;
   readonly sketches: ReadonlySet<string>;
 }
 
@@ -413,6 +415,7 @@ function buildTopologyKeyIndex(doc: StudioDoc, preEvaluated?: readonly BodyResul
   const bodies = new Set<string>(Object.keys(doc.outputs ?? {}));
   const faces = new Set<string>();
   const edges = new Set<string>();
+  const vertices = new Set<string>();
   const sketches = new Set<string>();
 
   for (let i = 0; i < doc.nodes.length; i++) {
@@ -458,7 +461,52 @@ function buildTopologyKeyIndex(doc: StudioDoc, preEvaluated?: readonly BodyResul
     }
   }
 
-  return { bodies, faces, edges, sketches };
+  // Collect exact B-Rep vertex IDs & canonical incident-face vertex keys when solids exist.
+  if (doc.nodes.length > 0) {
+    try {
+      for (const { key: bodyKey, brep } of partBreps(doc)) {
+        bodies.add(bodyKey);
+        const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+        const faceNameById = new Map(brep.faces.map(f => [f.id, f.name ?? f.id]));
+        const edgeFaceNames = new Map<string, Set<string>>();
+        for (const co of brep.coedges) {
+          const fid = loopFace.get(co.loop);
+          if (!fid) continue;
+          const fname = faceNameById.get(fid);
+          if (!fname) continue;
+          let set = edgeFaceNames.get(co.edge);
+          if (!set) { set = new Set(); edgeFaceNames.set(co.edge, set); }
+          set.add(fname);
+        }
+        const vertFaceNames = new Map<string, Set<string>>();
+        for (const edge of brep.edges) {
+          const fnames = edgeFaceNames.get(edge.id);
+          if (!fnames) continue;
+          for (const vid of edge.vertices) {
+            let set = vertFaceNames.get(vid);
+            if (!set) { set = new Set(); vertFaceNames.set(vid, set); }
+            for (const fn of fnames) set.add(fn);
+          }
+        }
+        for (const v of brep.vertices) {
+          if (typeof v.id === 'string' && v.id) {
+            vertices.add(v.id);
+            vertices.add(`${bodyKey}:${v.id}`);
+          }
+          const fset = vertFaceNames.get(v.id);
+          if (fset && fset.size >= 2) {
+            const canonical = [...fset].sort().join('|');
+            vertices.add(canonical);
+            vertices.add(`${bodyKey}:${canonical}`);
+          }
+        }
+      }
+    } catch {
+      // If part evaluation fails, keep any keys gathered from mesh / sketch nodes.
+    }
+  }
+
+  return { bodies, faces, edges, vertices, sketches };
 }
 
 function validateSelectionField(
@@ -525,10 +573,12 @@ function validateSelectionField(
         ? topoIndex.faces
         : field.targetKind === 'edge'
           ? topoIndex.edges
-          : field.targetKind === 'sketch'
-            ? topoIndex.sketches
-            : null;
-    if (validSet && validSet.size > 0) {
+          : field.targetKind === 'vertex'
+            ? topoIndex.vertices
+            : field.targetKind === 'sketch'
+              ? topoIndex.sketches
+              : null;
+    if (validSet) {
       for (const key of keys) {
         if (!validSet.has(key)) {
           issues.push({
@@ -730,15 +780,26 @@ export function validateDesignFormValues(
         });
         continue;
       }
-      if (field.maxLength !== undefined && raw.length > field.maxLength) {
+      const effectiveMaxLength = field.maxLength !== undefined
+        ? Math.min(field.maxLength, MAX_DESIGN_FORM_TEXT_LENGTH)
+        : MAX_DESIGN_FORM_TEXT_LENGTH;
+      if (raw.length > effectiveMaxLength) {
         issues.push({
           code: 'DESIGN_FORM_TEXT',
           fieldId: field.id,
-          message: `Field "${field.id}" must be at most ${field.maxLength} characters.`,
+          message: `Field "${field.id}" must be at most ${effectiveMaxLength} characters.`,
         });
         continue;
       }
       if (field.pattern !== undefined) {
+        if (!isSafeDesignFormPattern(field.pattern)) {
+          issues.push({
+            code: 'DESIGN_FORM_TEXT',
+            fieldId: field.id,
+            message: `Field "${field.id}" has an unsafe or invalid regex pattern ${JSON.stringify(field.pattern)}.`,
+          });
+          continue;
+        }
         let re: RegExp;
         try {
           re = new RegExp(field.pattern);

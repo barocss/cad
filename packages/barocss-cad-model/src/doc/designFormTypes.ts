@@ -224,7 +224,7 @@ function tokenizeVisibleWhen(src: string): VwToken[] | null {
 
     if (/[A-Za-z_]/.test(ch)) {
       const start = i;
-      while (i < n && /[A-Za-z0-9_.-]/.test(text[i])) i++;
+      while (i < n && /[A-Za-z0-9_.]/.test(text[i])) i++;
       const word = text.slice(start, i);
       if (word === 'true') tokens.push({ kind: 'bool', value: true });
       else if (word === 'false') tokens.push({ kind: 'bool', value: false });
@@ -450,7 +450,7 @@ export function rewriteVisibleWhenIdentifier(expr: string, from: string, to: str
     }
     if (/[A-Za-z_]/.test(ch)) {
       const start = i;
-      while (i < n && /[A-Za-z0-9_.-]/.test(expr[i])) i++;
+      while (i < n && /[A-Za-z0-9_.]/.test(expr[i])) i++;
       const word = expr.slice(start, i);
       out += word === from ? to : word;
       continue;
