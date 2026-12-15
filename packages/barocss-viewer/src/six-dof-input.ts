@@ -304,28 +304,32 @@ export function parseOpenAxisMessage(
   }
 
   let rawTuple: [unknown, unknown, unknown, unknown, unknown, unknown] | null = null;
-  if (Array.isArray(obj.axes)) {
+  if (Object.hasOwn(obj, 'axes') && Array.isArray(obj.axes)) {
     if (obj.axes.length !== 6) {
       return { ok: false, reason: 'OpenAxis `axes` array must have length 6.' };
     }
     rawTuple = [obj.axes[0], obj.axes[1], obj.axes[2], obj.axes[3], obj.axes[4], obj.axes[5]];
-  } else if (Array.isArray(obj.translation) || Array.isArray(obj.rotation)) {
-    const tr = obj.translation ?? [0, 0, 0];
-    const rt = obj.rotation ?? [0, 0, 0];
+  } else if (
+    (Object.hasOwn(obj, 'translation') && Array.isArray(obj.translation))
+    || (Object.hasOwn(obj, 'rotation') && Array.isArray(obj.rotation))
+  ) {
+    const tr = Object.hasOwn(obj, 'translation') ? obj.translation : [0, 0, 0];
+    const rt = Object.hasOwn(obj, 'rotation') ? obj.rotation : [0, 0, 0];
     if (!Array.isArray(tr) || tr.length !== 3 || !Array.isArray(rt) || rt.length !== 3) {
       return { ok: false, reason: 'OpenAxis `translation` and `rotation` must be 3-element arrays.' };
     }
     rawTuple = [tr[0], tr[1], tr[2], rt[0], rt[1], rt[2]];
   } else if (
-    'tx' in obj || 'ty' in obj || 'tz' in obj || 'rx' in obj || 'ry' in obj || 'rz' in obj
+    Object.hasOwn(obj, 'tx') || Object.hasOwn(obj, 'ty') || Object.hasOwn(obj, 'tz')
+    || Object.hasOwn(obj, 'rx') || Object.hasOwn(obj, 'ry') || Object.hasOwn(obj, 'rz')
   ) {
     rawTuple = [
-      obj.tx ?? 0,
-      obj.ty ?? 0,
-      obj.tz ?? 0,
-      obj.rx ?? 0,
-      obj.ry ?? 0,
-      obj.rz ?? 0,
+      Object.hasOwn(obj, 'tx') ? (obj.tx ?? 0) : 0,
+      Object.hasOwn(obj, 'ty') ? (obj.ty ?? 0) : 0,
+      Object.hasOwn(obj, 'tz') ? (obj.tz ?? 0) : 0,
+      Object.hasOwn(obj, 'rx') ? (obj.rx ?? 0) : 0,
+      Object.hasOwn(obj, 'ry') ? (obj.ry ?? 0) : 0,
+      Object.hasOwn(obj, 'rz') ? (obj.rz ?? 0) : 0,
     ];
   } else {
     return { ok: false, reason: 'OpenAxis payload has no recognized 6-DoF motion fields.' };
@@ -341,7 +345,7 @@ export function parseOpenAxisMessage(
   }
 
   let buttons: number | undefined;
-  if (obj.buttons !== undefined) {
+  if (Object.hasOwn(obj, 'buttons') && obj.buttons !== undefined) {
     if (typeof obj.buttons !== 'number' || !Number.isInteger(obj.buttons) || obj.buttons < 0) {
       return { ok: false, reason: 'OpenAxis `buttons` must be a non-negative integer bitmask.' };
     }

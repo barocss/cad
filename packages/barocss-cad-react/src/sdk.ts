@@ -22,7 +22,6 @@ export {
   useCadParameters,
   useCadSection,
   useCadMeasure,
-  useSixDofNavigation,
 } from './sdk-controls.js';
 export type {
   CadVec3,
@@ -38,9 +37,14 @@ export type {
   CadMeasurementResult,
   UseCadMeasureOptions,
   UseCadMeasureResult,
+} from './sdk-controls.js';
+export {
+  useSixDofNavigation,
+} from './sdk-six-dof.js';
+export type {
   UseSixDofNavigationOptions,
   UseSixDofNavigationResult,
-} from './sdk-controls.js';
+} from './sdk-six-dof.js';
 export {
   CadDrawing,
   renderCadDrawingSvg,

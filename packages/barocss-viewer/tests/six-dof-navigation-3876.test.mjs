@@ -480,11 +480,12 @@ test('#3876 Orthographic depth recentering, visible-bounds fallback pivot, OpenA
     onPivotIndicatorChange: st => pivotEvents.push(st),
   });
 
-  // Traced pivot orbit shows faint pivot indicator on down and hides on up
+  // Traced pivot orbit stays silent on plain pointerdown and activates on first orbit move
   listeners.get('pointerdown')({ isPrimary: true, button: 0, pointerId: 1, clientX: 200, clientY: 150, shiftKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+  assert.equal(pivotEvents.length, 0, 'pointerdown alone must not flash pivot indicator');
+  listeners.get('pointermove')({ pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 240, clientY: 150, preventDefault() {} });
   assert.equal(pivotEvents[pivotEvents.length - 1]?.visible, true);
   assert.deepEqual(pivotEvents[pivotEvents.length - 1]?.positionScene, [0, 0, 2]);
-  listeners.get('pointermove')({ pointerId: 1, pointerType: 'mouse', buttons: 1, clientX: 240, clientY: 150, preventDefault() {} });
   listeners.get('pointerup')({ pointerId: 1 });
   assert.equal(pivotEvents[pivotEvents.length - 1]?.visible, false);
 
@@ -503,6 +504,118 @@ test('#3876 Orthographic depth recentering, visible-bounds fallback pivot, OpenA
   );
   assert.equal(orthoStop.stoppedAtModel, true);
   assert.ok(orthoStop.remainingClearanceScene >= 0.5 - 1e-9);
+  assert.ok(Math.abs(orthoStop.camera.orthoHeight - 9) < 1e-9, `Expected proportional orthoHeight 9, got ${orthoStop.camera.orthoHeight}`);
 
   ptr.dispose();
+});
+
+test('6. Peer review regressions: ortho zoom-stop freeze, post-recenter surfaceDistance, plain-click silence, prototype-safe OpenAxis', () => {
+  // 6a. Orthographic zoom-in when already at clearance must NOT shrink orthoHeight
+  const orthoAtStop = computeSurfaceStoppedZoomCamera(
+    { ...makeCamera({ eye: [0, 0, 10], target: [0, 0, 0] }), projection: 'orthographic', orthoHeight: 8 },
+    2,
+    { stopZoomAtModel: true, minSurfaceClearanceScene: 0.5, surfaceDistanceScene: 0.5 },
+  );
+  assert.equal(orthoAtStop.stoppedAtModel, true);
+  assert.equal(orthoAtStop.camera.orthoHeight, 8, 'orthoHeight must stay unchanged when appliedAdvance === 0');
+  assert.deepEqual(orthoAtStop.camera.eye, [0, 0, 10]);
+
+  // 6b. Simultaneous orthographic 6-DoF rotation + forward dolly adjusts surfaceDistanceScene after depth recentering
+  const cfg = createDefaultSixDofConfig();
+  const orthoCam = {
+    ...makeCamera({ eye: [0, 0, 50], target: [0, 0, 0] }),
+    projection: 'orthographic',
+    orthoHeight: 20,
+  };
+  // Surface at [0, 0, 2] -> initial distance from eye z=50 is 48.
+  // Recentering ortho eye around pivot [0, 0, 2] pulls eye forward to z ≈ 2 + halfDepth.
+  // With huge forward dolly tz=10 + rotation ry=0.05, surfaceDistanceScene MUST be adjusted for the recenter shift.
+  const simStep = computeSixDofCameraStep(
+    orthoCam,
+    { tx: 0, ty: 0, tz: 10, rx: 0, ry: 0.05, rz: 0 },
+    {
+      config: { ...cfg, minSurfaceClearanceScene: 1.0, stopZoomAtModel: true, translationSpeed: 5 },
+      isWindowFocused: true,
+      isSketchMode: false,
+      surfaceHitScene: [0, 0, 2],
+      surfaceDistanceScene: 48,
+      deltaTimeSec: 1 / 60,
+    },
+  );
+  // Distance from resulting eye to surface pivot [0, 0, 2] must remain >= clearance (1.0)
+  const distToPivot = Math.hypot(
+    simStep.camera.eye[0] - 0,
+    simStep.camera.eye[1] - 0,
+    simStep.camera.eye[2] - 2,
+  );
+  assert.ok(distToPivot >= 1.0 - 1e-6, `Ortho simultaneous rotate+dolly penetrated surface: dist=${distToPivot}`);
+
+  // Also verify case where recentering puts eye close to surface (distance = 1.0) and tz > 0 triggers stoppedAtModel
+  const closeOrthoCam = {
+    ...makeCamera({ eye: [0, 0, 50], target: [0, 0, 49] }),
+    projection: 'orthographic',
+    orthoHeight: 1.5,
+  };
+  // Pivot [0, 0, 10] has surfaceDistanceScene = 40; target is at z=49, eye at z=50 (base dist = 1.0).
+  // Recentering shifts eye forward by 39 units to z=11 -> post-recenter surfaceDistanceScene = 40 - 39 = 1.0!
+  // With clearance = 1.0 and tz = 5, stoppedAtModel MUST be true and eye must not advance past z=11 before rotation!
+  const closeStep = computeSixDofCameraStep(
+    closeOrthoCam,
+    { tx: 0, ty: 0, tz: 5, rx: 0, ry: 0.01, rz: 0 },
+    {
+      config: { ...cfg, minSurfaceClearanceScene: 1.0, stopZoomAtModel: true },
+      isWindowFocused: true,
+      isSketchMode: false,
+      surfaceHitScene: [0, 0, 10],
+      surfaceDistanceScene: 40,
+      deltaTimeSec: 1 / 60,
+    },
+  );
+  assert.equal(closeStep.stoppedAtModel, true, 'Post-recenter adjusted surfaceDistanceScene must trigger stopZoomAtModel');
+
+  // 6c. Plain click (pointerdown -> pointerup without move) causes ZERO camera mutations & ZERO pivot indicator flashes
+  let orthoState = {
+    ...makeCamera({ eye: [0, 0, 50], target: [0, 0, 49] }),
+    projection: 'orthographic',
+    orthoHeight: 10,
+  };
+  let setCameraCalls = 0;
+  let pickCalls = 0;
+  const clickPivotEvents = [];
+  const clickListeners = new Map();
+  let clickCapturedId = null;
+  const clickCanvas = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }),
+    setPointerCapture: id => { clickCapturedId = id; },
+    hasPointerCapture: id => clickCapturedId === id,
+    releasePointerCapture: id => { if (clickCapturedId === id) clickCapturedId = null; },
+    addEventListener: (type, fn) => { clickListeners.set(type, fn); },
+    removeEventListener: type => { clickListeners.delete(type); },
+  };
+  const clickPtr = attachViewerPointerControls(clickCanvas, {
+    getCamera: () => orthoState,
+    setCamera: next => { setCameraCalls++; orthoState = next; },
+    orbit: () => {},
+    pan: () => {},
+    zoom: () => {},
+    pickSurface: () => { pickCalls++; return { pointScene: [0, 0, 2], distanceScene: 48 }; },
+  }, {
+    tracedPivot: true,
+    onPivotIndicatorChange: st => clickPivotEvents.push(st),
+  });
+  clickListeners.get('pointerdown')({ isPrimary: true, button: 0, pointerId: 9, clientX: 200, clientY: 150, shiftKey: false, ctrlKey: false, altKey: false, preventDefault() {} });
+  clickListeners.get('pointerup')({ pointerId: 9 });
+  assert.equal(setCameraCalls, 0, 'Plain click must not mutate orthographic camera');
+  assert.equal(pickCalls, 0, 'Plain click must not trigger eager surface pick');
+  assert.equal(clickPivotEvents.length, 0, 'Plain click must not emit pivot indicator events');
+  clickPtr.dispose();
+
+  // 6d. parseOpenAxisMessage ignores inherited Object.prototype properties
+  Object.defineProperty(Object.prototype, 'tx', { value: 1, configurable: true, writable: true });
+  try {
+    const res = parseOpenAxisMessage(JSON.stringify({}));
+    assert.equal(res.ok, false, 'Prototype-inherited tx must not be accepted as an OpenAxis motion field');
+  } finally {
+    delete Object.prototype.tx;
+  }
 });

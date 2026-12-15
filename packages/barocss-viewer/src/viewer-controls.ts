@@ -115,6 +115,7 @@ export function attachViewerPointerControls(
     dragged: boolean;
     pivot: Vec3 | null;
     pivotSource: 'surface' | 'visible-bounds-center' | 'camera-target' | null;
+    pivotActivated: boolean;
   };
   let active: Gesture | null = null;
   let suppressClick = false;
@@ -130,7 +131,7 @@ export function attachViewerPointerControls(
   const end = (): void => {
     const gesture = active;
     active = null;
-    if (gesture?.pivot) {
+    if (gesture?.pivotActivated) {
       onPivotIndicatorChange?.(HIDDEN_PIVOT_INDICATOR);
     }
     if (gesture && canvas.hasPointerCapture(gesture.id)) {
@@ -155,7 +156,7 @@ export function attachViewerPointerControls(
     if (disposed || active || !event.isPrimary || event.button !== 0) return;
     if (host.isWindowFocused?.() === false) return;
     try {
-      const bounds = rect();
+      rect();
       check(Number.isFinite(event.clientX) && Number.isFinite(event.clientY),
         'Pointer coordinates must be finite');
       canvas.setPointerCapture(event.pointerId);
@@ -166,30 +167,6 @@ export function attachViewerPointerControls(
           ? 'pan'
           : 'orbit';
 
-      let pivot: Vec3 | null = null;
-      let pivotSource: Gesture['pivotSource'] = null;
-      if (mode === 'orbit' && tracedPivot && host.setCamera && host.isSketchMode?.() !== true) {
-        const localX = event.clientX - bounds.left;
-        const localY = event.clientY - bounds.top;
-        const hit = host.pickSurface?.(localX, localY)
-          ?? host.pickSurface?.(bounds.width * 0.5, bounds.height * 0.5)
-          ?? null;
-        const camera = host.getCamera();
-        const resolved = resolveTracedPivot(camera, hit?.pointScene ?? null, host.getVisibleBounds?.() ?? null);
-        pivot = resolved.pivot;
-        pivotSource = resolved.source;
-        if (camera.projection === 'orthographic') {
-          const recentered = recenterOrthographicCameraDepth(camera, resolved.pivot, minSurfaceClearanceScene);
-          if (recentered !== camera) host.setCamera(recentered);
-        }
-        onPivotIndicatorChange?.({
-          visible: true,
-          positionScene: resolved.pivot,
-          source: resolved.source,
-          opacity: 0.45,
-        });
-      }
-
       active = {
         id: event.pointerId,
         x: event.clientX,
@@ -198,8 +175,9 @@ export function attachViewerPointerControls(
         startY: event.clientY,
         mode,
         dragged: false,
-        pivot,
-        pivotSource,
+        pivot: null,
+        pivotSource: null,
+        pivotActivated: false,
       };
       suppressClick = false;
       event.preventDefault();
@@ -223,8 +201,29 @@ export function attachViewerPointerControls(
         if (host.isSketchMode?.() !== true) {
           const dAz = Math.max(-Math.PI * 2, Math.min(Math.PI * 2, 2 * Math.PI * dx / bounds.width));
           const dEl = Math.max(-Math.PI, Math.min(Math.PI, Math.PI * dy / bounds.height));
-          if (tracedPivot && gesture.pivot && host.setCamera) {
-            const nextCam = computePivotOrbitCamera(host.getCamera(), gesture.pivot, -dAz, dEl, 0, {
+          if (tracedPivot && host.setCamera) {
+            let baseCamera = host.getCamera();
+            if (!gesture.pivotActivated) {
+              const localX = gesture.startX - bounds.left;
+              const localY = gesture.startY - bounds.top;
+              const hit = host.pickSurface?.(localX, localY)
+                ?? host.pickSurface?.(bounds.width * 0.5, bounds.height * 0.5)
+                ?? null;
+              const resolved = resolveTracedPivot(baseCamera, hit?.pointScene ?? null, host.getVisibleBounds?.() ?? null);
+              gesture.pivot = resolved.pivot;
+              gesture.pivotSource = resolved.source;
+              gesture.pivotActivated = true;
+              if (baseCamera.projection === 'orthographic') {
+                baseCamera = recenterOrthographicCameraDepth(baseCamera, resolved.pivot, minSurfaceClearanceScene);
+              }
+              onPivotIndicatorChange?.({
+                visible: true,
+                positionScene: resolved.pivot,
+                source: resolved.source,
+                opacity: 0.45,
+              });
+            }
+            const nextCam = computePivotOrbitCamera(baseCamera, gesture.pivot!, -dAz, dEl, 0, {
               keepHorizonLevel,
               ...(worldUp ? { worldUp } : {}),
             });
@@ -257,7 +256,7 @@ export function attachViewerPointerControls(
   };
   const lost = (event: PointerEvent): void => {
     if (active?.id === event.pointerId) {
-      if (active.pivot) onPivotIndicatorChange?.(HIDDEN_PIVOT_INDICATOR);
+      if (active.pivotActivated) onPivotIndicatorChange?.(HIDDEN_PIVOT_INDICATOR);
       active = null;
     }
   };

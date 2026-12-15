@@ -626,16 +626,24 @@ export function computeSurfaceStoppedZoomCamera<C extends ProjectionMeshCamera>(
   if (camera.projection === 'orthographic') {
     const basis = resolveCameraProjectionBasis(camera, 1);
     const currentOrthoH = basis.halfHeight * 2;
-    let effectiveFactor = factor;
+    let nextOrthoH: number;
     if (stoppedAtModel && hasSurface) {
-      const minOrthoH = Math.max(clearance * 2, MIN_ZOOM_DISTANCE * 2);
-      const targetOrthoH = Math.max(minOrthoH, currentOrthoH / factor);
-      effectiveFactor = currentOrthoH / targetOrthoH;
+      if (appliedAdvance <= 1e-12) {
+        nextOrthoH = currentOrthoH;
+      } else {
+        const advanceFactor = baseDistance / Math.max(MIN_ZOOM_DISTANCE, baseDistance - appliedAdvance);
+        const effectiveFactor = Math.max(1, Math.min(factor, advanceFactor));
+        nextOrthoH = Math.max(
+          MIN_ZOOM_DISTANCE * 2,
+          Math.min(MAX_ZOOM_DISTANCE * 2, currentOrthoH / effectiveFactor),
+        );
+      }
+    } else {
+      nextOrthoH = Math.max(
+        MIN_ZOOM_DISTANCE * 2,
+        Math.min(MAX_ZOOM_DISTANCE * 2, currentOrthoH / factor),
+      );
     }
-    const nextOrthoH = Math.max(
-      stopZoomAtModel && hasSurface ? Math.max(clearance * 2, MIN_ZOOM_DISTANCE * 2) : MIN_ZOOM_DISTANCE * 2,
-      Math.min(MAX_ZOOM_DISTANCE * 2, currentOrthoH / effectiveFactor),
-    );
     const nextEye = add(camera.eye, multiply(forward, appliedAdvance));
     const nextDist = Math.max(MIN_ZOOM_DISTANCE, Math.hypot(...subtract(nextEye, camera.target)));
     const { near, far } = computeClipPlanes(nextDist);
@@ -723,6 +731,7 @@ export function computeSixDofCameraStep<C extends ProjectionMeshCamera>(
 
   let nextCamera: C = camera;
   let stoppedAtModel = false;
+  let adjustedSurfaceDistanceScene = context.surfaceDistanceScene;
 
   // 1. Resolve traced pivot & recenter orthographic depth before rotating
   let resolvedPivot: TracedPivotResolution | null = null;
@@ -731,7 +740,17 @@ export function computeSixDofCameraStep<C extends ProjectionMeshCamera>(
       ? resolveTracedPivot(nextCamera, context.surfaceHitScene, context.visibleBounds)
       : { pivot: [nextCamera.target[0], nextCamera.target[1], nextCamera.target[2]], source: 'camera-target' };
     if (nextCamera.projection === 'orthographic') {
+      const preRecenterEye = nextCamera.eye;
+      const preRecenterForward = unit(subtract(nextCamera.target, nextCamera.eye));
       nextCamera = recenterOrthographicCameraDepth(nextCamera, resolvedPivot.pivot, cfg.minSurfaceClearanceScene);
+      if (
+        typeof adjustedSurfaceDistanceScene === 'number'
+        && Number.isFinite(adjustedSurfaceDistanceScene)
+        && adjustedSurfaceDistanceScene >= 0
+      ) {
+        const forwardShift = dot(subtract(nextCamera.eye, preRecenterEye), preRecenterForward);
+        adjustedSurfaceDistanceScene = Math.max(0, adjustedSurfaceDistanceScene - forwardShift);
+      }
     }
   }
 
@@ -761,7 +780,7 @@ export function computeSixDofCameraStep<C extends ProjectionMeshCamera>(
     const zoomed = computeSurfaceStoppedZoomCamera(nextCamera, zoomFactor, {
       stopZoomAtModel: cfg.stopZoomAtModel,
       minSurfaceClearanceScene: cfg.minSurfaceClearanceScene,
-      surfaceDistanceScene: context.surfaceDistanceScene,
+      surfaceDistanceScene: adjustedSurfaceDistanceScene,
     });
     nextCamera = zoomed.camera;
     stoppedAtModel = zoomed.stoppedAtModel;
