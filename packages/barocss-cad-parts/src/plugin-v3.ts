@@ -9,6 +9,10 @@ import {
   CAD_PARTS_GEAR_KINDS,
   CAD_PARTS_MACHINE_KINDS,
   hexStandoffHandler,
+  involuteSplineHubHandler,
+  involuteSplineShaftHandler,
+  parallelSplineHubHandler,
+  parallelSplineShaftHandler,
 } from './registry.js';
 
 const BODY_ROOT_EXCEPTIONS = new Set<string>(['connector-opening', 'oring-gland', 'keyway']);
@@ -38,6 +42,62 @@ const PARTS_NODE_SPECS: readonly FeatureNodeSpec[] = Object.freeze([
     category: 'solid',
     isBodyRoot: true,
     evaluate: hexStandoffHandler,
+  },
+  {
+    kind: 'involute-spline-shaft',
+    label: 'Involute Spline Shaft',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: involuteSplineShaftHandler,
+  },
+  {
+    kind: 'parts:involute-spline-shaft',
+    label: 'Involute Spline Shaft',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: involuteSplineShaftHandler,
+  },
+  {
+    kind: 'involute-spline-hub',
+    label: 'Involute Spline Hub',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: involuteSplineHubHandler,
+  },
+  {
+    kind: 'parts:involute-spline-hub',
+    label: 'Involute Spline Hub',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: involuteSplineHubHandler,
+  },
+  {
+    kind: 'parallel-spline-shaft',
+    label: 'Parallel Spline Shaft',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: parallelSplineShaftHandler,
+  },
+  {
+    kind: 'parts:parallel-spline-shaft',
+    label: 'Parallel Spline Shaft',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: parallelSplineShaftHandler,
+  },
+  {
+    kind: 'parallel-spline-hub',
+    label: 'Parallel Spline Hub',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: parallelSplineHubHandler,
+  },
+  {
+    kind: 'parts:parallel-spline-hub',
+    label: 'Parallel Spline Hub',
+    category: 'solid',
+    isBodyRoot: true,
+    evaluate: parallelSplineHubHandler,
   },
 ]);
 

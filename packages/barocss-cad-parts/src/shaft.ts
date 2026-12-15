@@ -25,6 +25,12 @@ import { booleanAnalytic } from '@barocss/cad/plugin';
 import { transformBrep } from '@barocss/cad/plugin';
 import { extrudeSketchBrep, revolveSketchBrep, type MachineLoopSegment, type MachineSketchSpec } from './machine-primitives.js';
 import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
+import {
+  involuteSplineShaft,
+  parallelSplineShaft,
+  type InvoluteSplineShaftSpec,
+  type ParallelSplineShaftSpec,
+} from './spline.js';
 
 export type ShaftDiagnosticCode = 'INVALID_INPUT' | 'SHAFT_STEPS' | 'KEYSEAT_DIMENSIONS' | 'GROOVE_DIMENSIONS' | 'HOLE_DIMENSIONS';
 /** This module's refusal (R7.3a batch 2: the ShaftError class folded, D279): a BarocssError, `details.source` 'shaft'. */
@@ -34,6 +40,19 @@ export const isShaftError = (e: unknown): e is KernelError & { readonly code: Sh
 export interface ShaftGroove { readonly diameter: number; readonly width: number; readonly at: number }
 export interface ShaftKeyseat { readonly width: number; readonly depth: number; readonly length: number; readonly offset: number; readonly ends?: 'square' | 'end-mill' | 'disc'; readonly cutterRadius?: number; readonly angle?: number }
 export interface ShaftHole { readonly diameter: number; readonly at: number; readonly angle?: number }
+export type ShaftSplineZone =
+  | ({ readonly kind: 'involute'; readonly offset?: number; readonly angle?: number } & Omit<InvoluteSplineShaftSpec, 'boreDiameter' | 'endChamfers' | 'runout'>)
+  | ({ readonly kind: 'parallel'; readonly offset?: number; readonly angle?: number } & Omit<ParallelSplineShaftSpec, 'boreDiameter' | 'endChamfers' | 'runout'>);
+export interface ShaftSplineReport {
+  readonly index: number;
+  readonly step: number;
+  readonly kind: 'involute' | 'parallel';
+  readonly from: number;
+  readonly length: number;
+  readonly tipDiameter: number;
+  readonly rootDiameter: number;
+  readonly angle: number;
+}
 export interface ShaftStep {
   readonly diameter: number; readonly length: number;
   /** The fillet at the shoulder after this step (its radius, in the smaller step's corner). */
@@ -42,6 +61,7 @@ export interface ShaftStep {
   readonly undercut?: { readonly width: number; readonly depth: number };
   readonly grooves?: readonly ShaftGroove[];
   readonly keyseats?: readonly ShaftKeyseat[];
+  readonly splines?: readonly ShaftSplineZone[];
 }
 export interface ShaftSpec {
   readonly steps: readonly ShaftStep[];
@@ -57,6 +77,7 @@ export interface ShaftReport {
   readonly keyseats: readonly ShaftKeyseatReport[];
   readonly grooves: readonly { readonly index: number; readonly step: number; readonly diameter: number; readonly width: number; readonly from: number }[];
   readonly holes: readonly { readonly index: number; readonly diameter: number; readonly at: number; readonly angle: number }[];
+  readonly splines?: readonly ShaftSplineReport[];
   /** Each shoulder s (between steps s and s + 1): where it stands, the two diameters, its fillet and undercut (R12c.4's seats read them). */
   readonly shoulders: readonly { readonly index: number; readonly at: number; readonly before: number; readonly after: number; readonly fillet: number; readonly undercut?: { readonly width: number; readonly depth: number } }[];
   readonly manufacturingValidated: false;
@@ -217,7 +238,62 @@ export function shaftSolid(spec: ShaftSpec, options: { readonly id?: string } = 
     brep = booleanAnalytic(brep, renamed(turnZ(t, a), `${id}.hole${j + 1}`), 'difference');
     holes.push({ index: j + 1, diameter: dh, at, angle: a });
   });
+  // Spline zones on shaft steps (external involute or parallel spline unioned onto a root-sized step or machined from step OD).
+  const splines: ShaftSplineReport[] = [];
+  spec.steps.forEach((s, k) => (s.splines ?? []).forEach((sp, j) => {
+    const label = `step ${k + 1}'s spline ${j + 1}`;
+    const z0 = z[k];
+    const off = nonneg(sp.offset, `${label}'s offset`, 'SHAFT_STEPS');
+    const splLen = pos(sp.length, `${label}'s length`, 'SHAFT_STEPS');
+    const a = ang(sp.angle, `${label}'s angle`, 0);
+    if (off + splLen > s.length + EPS) {
+      fail('SHAFT_STEPS', `${label} (${off}..${off + splLen} mm) runs off step ${k + 1} (length ${s.length} mm)`);
+    }
+    const built = sp.kind === 'involute'
+      ? involuteSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` })
+      : parallelSplineShaft(sp, { id: `${id}__spl${splines.length + 1}` });
+    const tipDia = sp.kind === 'involute'
+      ? (built.report.dimensions as { tipDiameter: number }).tipDiameter
+      : (built.report.dimensions as { majorDiameter: number }).majorDiameter;
+    const rootDia = sp.kind === 'involute'
+      ? (built.report.dimensions as { rootDiameter: number }).rootDiameter
+      : (built.report.dimensions as { minorDiameter: number }).minorDiameter;
+    if (s.diameter < rootDia - 1e-4) {
+      fail('SHAFT_STEPS', `${label}: step ${k + 1} diameter Ø${s.diameter} is below spline root Ø${rootDia.toFixed(4)}`);
+    }
+    const placed = transformBrep(turnZ(built.brep, a), {
+      matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+      offset: [0, 0, z0 + off],
+    });
+    if (s.diameter <= rootDia + 1e-4) {
+      brep = booleanAnalytic(brep, placed, 'union', { id: `${id}_spl_${splines.length + 1}` });
+    } else {
+      // Machine teeth into an oversized cylindrical step by intersecting the zone with the spline solid.
+      const sleeve = extrudeSketchBrep(
+        `${id}__spl_env${splines.length + 1}`,
+        {
+          profile: 'circle',
+          center: [0, 0],
+          radius: Math.max(s.diameter, tipDia) / 2 + 1,
+          plane: { origin: [0, 0, z0 + off], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        },
+        splLen,
+      );
+      const cutter = booleanAnalytic(sleeve, placed, 'difference', { id: `${id}__spl_cut${splines.length + 1}` });
+      brep = booleanAnalytic(brep, cutter, 'difference', { id: `${id}_spl_${splines.length + 1}` });
+    }
+    splines.push({
+      index: splines.length + 1,
+      step: k + 1,
+      kind: sp.kind,
+      from: z0 + off,
+      length: splLen,
+      tipDiameter: tipDia,
+      rootDiameter: rootDia,
+      angle: a,
+    });
+  }));
   const steps = spec.steps.map((s, k) => ({ index: k + 1, diameter: s.diameter, from: z[k], to: z[k + 1] }));
   const shoulders = spec.steps.slice(0, -1).map((s, k) => ({ index: k + 1, at: z[k + 1], before: s.diameter, after: spec.steps[k + 1].diameter, fillet: s.fillet ?? 0, ...(s.undercut ? { undercut: { width: s.undercut.width, depth: s.undercut.depth } } : {}) }));
-  return { brep, report: { generator: 'shaft@0', length: L, steps, keyseats, grooves, holes, shoulders, manufacturingValidated: false } };
+  return { brep, report: { generator: 'shaft@0', length: L, steps, keyseats, grooves, holes, ...(splines.length ? { splines } : {}), shoulders, manufacturingValidated: false } };
 }
