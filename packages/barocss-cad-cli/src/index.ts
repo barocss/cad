@@ -251,3 +251,12 @@ export {
   type PluginVerifyOptions,
   type PluginVerifyReport,
 } from './plugin-cli.ts';
+export {
+  checkWasmPluginPackage,
+  loadWasmPluginArchiveFromPath,
+  testWasmPluginPackage,
+  type WasmPluginCheckReport,
+  type WasmPluginIssue,
+  type WasmPluginTestCaseResult,
+  type WasmPluginTestReport,
+} from './wasm-plugin-cli.ts';

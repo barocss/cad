@@ -8,6 +8,7 @@ import {
   checkPackageExportsParity,
   validateDtsEntrypoint,
 } from './check-api-surface.mjs';
+import { PUBLIC_SDKS } from './check-release-pack.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -116,9 +117,9 @@ test('validateDtsEntrypoint rejects missing, empty, comment-only, and syntactica
   }
 });
 
-test('all 19 publishable MIT SDK & plugin manifests have exact exports vs publishConfig.exports parity', () => {
+test('all publishable MIT SDK & plugin manifests have exact exports vs publishConfig.exports parity', () => {
   const res = checkPackageExportsParity(ROOT);
-  assert.equal(res.packageCount, 20);
+  assert.equal(res.packageCount, PUBLIC_SDKS.length);
   assert.ok(res.subpathCount > 100);
   assert.deepEqual(res.structuralErrors, []);
 });

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** All 20 publishable MIT SDK & plugin packages in topological publish order. */
+/** All 21 publishable MIT SDK & plugin packages in topological publish order. */
 export const PUBLIC_SDKS = Object.freeze([
   'packages/barocss-cad',
   'packages/barocss-plugin-plm-streaming',
@@ -35,6 +35,7 @@ export const PUBLIC_SDKS = Object.freeze([
   'packages/barocss-cad-react',
   'packages/barocss-cad-model',
   'packages/barocss-cad-lang',
+  'packages/barocss-plugin-runtime',
   'packages/barocss-cad-cli',
 ]);
 
@@ -54,8 +55,8 @@ export const NODE_ONLY_SDKS = Object.freeze([
 const NODE_ONLY_SDK_SET = new Set(NODE_ONLY_SDKS);
 const NODE_BUILTIN_IMPORT_RE = /(?:from\s+['"]node:|import\s*\(\s*['"]node:|require\s*\(\s*['"]node:)/;
 const PRIVATE_STUDIO_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-worker|studio-ui)|import\s*\(\s*['"]@barocss\/(?:cad-worker|studio-ui))/;
-const UPPER_LAYER_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-model|cad-lang|cad-cli)|import\s*\(\s*['"]@barocss\/(?:cad-model|cad-lang|cad-cli))/;
-const MODEL_UPPER_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-lang|cad-cli)|import\s*\(\s*['"]@barocss\/(?:cad-lang|cad-cli))/;
+const UPPER_LAYER_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-model|cad-lang|plugin-runtime|cad-cli)|import\s*\(\s*['"]@barocss\/(?:cad-model|cad-lang|plugin-runtime|cad-cli))/;
+const MODEL_UPPER_IMPORT_RE = /(?:from\s+['"]@barocss\/(?:cad-lang|plugin-runtime|cad-cli)|import\s*\(\s*['"]@barocss\/(?:cad-lang|plugin-runtime|cad-cli))/;
 const CLI_IMPORT_RE = /(?:from\s+['"]@barocss\/cad-cli|import\s*\(\s*['"]@barocss\/cad-cli)/;
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DEPENDENCY_FIELDS = Object.freeze(['dependencies', 'peerDependencies']);
@@ -150,9 +151,9 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
     const studioImportFiles = [];
     const upwardLayerImportFiles = [];
     const allowNodeBuiltins = NODE_ONLY_SDK_SET.has(relPath);
-    const isLowerSdk = relPath !== 'packages/barocss-cad-model' && relPath !== 'packages/barocss-cad-lang' && relPath !== 'packages/barocss-cad-cli';
+    const isModelConsumerSdk = relPath === 'packages/barocss-cad-lang' || relPath === 'packages/barocss-plugin-runtime';
+    const isLowerSdk = relPath !== 'packages/barocss-cad-model' && !isModelConsumerSdk && relPath !== 'packages/barocss-cad-cli';
     const isModelSdk = relPath === 'packages/barocss-cad-model';
-    const isLangSdk = relPath === 'packages/barocss-cad-lang';
 
     for (const file of walkRuntimeSourceFiles(join(pkgDir, 'src'))) {
       const content = readFileSync(file, 'utf8');
@@ -165,7 +166,7 @@ export function auditSdkManifests(rootDir = ROOT, targets = PUBLIC_SDKS) {
       if (
         (isLowerSdk && UPPER_LAYER_IMPORT_RE.test(content))
         || (isModelSdk && MODEL_UPPER_IMPORT_RE.test(content))
-        || (isLangSdk && CLI_IMPORT_RE.test(content))
+        || (isModelConsumerSdk && CLI_IMPORT_RE.test(content))
       ) {
         upwardLayerImportFiles.push(file.slice(pkgDir.length + 1));
       }

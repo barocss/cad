@@ -43,6 +43,7 @@ export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/cad-react', dir: 'packages/barocss-cad-react', entry: 'dist/index.js' },
   { name: '@barocss/cad-model', dir: 'packages/barocss-cad-model', entry: 'dist/doc.js', subpaths: ['dist/api.js', 'dist/engine.js'] },
   { name: '@barocss/cad-lang', dir: 'packages/barocss-cad-lang', entry: 'dist/index.js' },
+  { name: '@barocss/plugin-runtime', dir: 'packages/barocss-plugin-runtime', entry: 'dist/index.js' },
 ]);
 
 /** External peer dependencies allowed to stay external when bundling browser/React UI packages. */

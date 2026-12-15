@@ -66,6 +66,9 @@ importers:
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
+      '@barocss/plugin-runtime':
+        specifier: workspace:*
+        version: link:../barocss-plugin-runtime
     devDependencies:
       '@types/node':
         specifier: 26.6.4
@@ -337,6 +340,19 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
+  packages/barocss-plugin-runtime:
+    dependencies:
+      '@barocss/cad-model':
+        specifier: workspace:*
+        version: link:../barocss-cad-model
     devDependencies:
       '@types/node':
         specifier: 26.6.4

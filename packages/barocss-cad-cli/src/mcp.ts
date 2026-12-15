@@ -3,6 +3,12 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFile
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
+import {
+  createCommandStack,
+  currentDoc,
+  stackDepth,
+  type CommandStackState,
+} from '@barocss/cad-model/history/commandStack';
 import { withNode } from '@barocss/cad-model/doc/graph';
 import { featureId, nodeIndexOf } from '@barocss/cad-model/doc/ids';
 import type { Vec3 } from '@barocss/cad-model/doc/refTypes';
@@ -150,6 +156,15 @@ import {
 } from './refusal.ts';
 import type { DefinedCadPlugin } from '@barocss/cad/plugin';
 import {
+  MAX_APPROVED_MANIFEST_BYTES,
+  WasmPluginApprovalStore,
+  WasmPluginError,
+  inspectWasmPluginArchive,
+  isRelativePathWithinAllowedDirs,
+  runWasmPluginTransaction,
+} from '@barocss/plugin-runtime';
+import { loadWasmPluginArchiveFromPath } from './wasm-plugin-cli.ts';
+import {
   discoverPluginMcpTools,
   executePluginMcpTool,
   loadCadPluginFromSpecifier,
@@ -231,6 +246,9 @@ interface McpSession {
   bridgeUrl: string | null;
   chatState: ChatState;
   localPlugins: Map<string, DefinedCadPlugin>;
+  wasmPluginStore: WasmPluginApprovalStore;
+  wasmPluginPaths: Map<string, string>;
+  history: CommandStackState<StudioDoc>;
   toolExposure: McpToolExposureTier;
   compact: boolean;
   paramCheck: McpParamCheckMode;
@@ -3309,6 +3327,190 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const diff = diffCodeCadDocuments(sideA.doc, sideB.doc);
         return toolOk({ ...diff });
       }
+      case 'plugin_inspect': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'plugin_inspect requires `path` (string).' });
+        }
+        const safePath = scopePath(session, args.path);
+        try {
+          const loaded = loadWasmPluginArchiveFromPath(safePath);
+          const inspection = await inspectWasmPluginArchive(loaded.archiveBytes);
+          return toolOk({
+            pluginId: inspection.pluginId,
+            pluginVersion: inspection.pluginVersion,
+            name: inspection.name,
+            approvalHash: inspection.approvalHash,
+            archiveHash: inspection.archiveHash,
+            requestedPermissions: inspection.requestedPermissions,
+            requestedBudget: inspection.requestedBudget,
+            uiSlots: inspection.uiSlots,
+            wasmSummary: inspection.wasmSummary,
+          });
+        } catch (err) {
+          if (err instanceof WasmPluginError) {
+            return toolRefusal({ code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+          }
+          throw err;
+        }
+      }
+      case 'plugin_install': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'plugin_install requires `path` (string).' });
+        }
+        const safePath = scopePath(session, args.path);
+        const dryRun = args.dryRun === true || args.dry_run === true;
+        const hasApproval = args.approvalHash !== undefined || args.archiveHash !== undefined;
+        if (hasApproval && (typeof args.approvalHash !== 'string' || !args.approvalHash.trim() || typeof args.archiveHash !== 'string' || !args.archiveHash.trim())) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: 'plugin_install requires BOTH non-empty `approvalHash` and `archiveHash` to approve a plugin.',
+          });
+        }
+        try {
+          const loaded = loadWasmPluginArchiveFromPath(safePath);
+          const res = await session.wasmPluginStore.install(loaded.archiveBytes, {
+            dryRun,
+            ...(hasApproval
+              ? {
+                  approve: {
+                    approvalHash: String(args.approvalHash).trim(),
+                    archiveHash: String(args.archiveHash).trim(),
+                  },
+                }
+              : {}),
+            ...(Array.isArray(args.grantedCommandGroups)
+              ? { grantedCommandGroups: args.grantedCommandGroups.filter((g): g is string => typeof g === 'string') }
+              : {}),
+            ...(Array.isArray(args.grantedDirs)
+              ? { grantedDirs: args.grantedDirs.filter((d): d is string => typeof d === 'string') }
+              : {}),
+          });
+          if (res.installed) {
+            session.wasmPluginPaths.set(res.inspection.pluginId, safePath);
+          }
+          return toolOk({
+            dryRun: res.dryRun,
+            installed: res.installed,
+            approved: res.approved,
+            pluginId: res.inspection.pluginId,
+            approvalHash: res.inspection.approvalHash,
+            archiveHash: res.inspection.archiveHash,
+            grantedCommandGroups: res.record?.grantedCommandGroups ?? [],
+            uiSlots: res.inspection.uiSlots,
+          });
+        } catch (err) {
+          if (err instanceof WasmPluginError) {
+            return toolRefusal({ code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+          }
+          throw err;
+        }
+      }
+      case 'plugin_run': {
+        if (typeof args.pluginId !== 'string' || !args.pluginId.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'plugin_run requires `pluginId` (string).' });
+        }
+        if (typeof args.entryId !== 'string' || !args.entryId.trim()) {
+          return toolRefusal({ code: 'VALUE', message: 'plugin_run requires `entryId` (string).' });
+        }
+        const pluginId = args.pluginId.trim();
+        const entryId = args.entryId.trim();
+        const rawTargetPath = typeof args.path === 'string' && args.path.trim()
+          ? scopePath(session, args.path)
+          : session.wasmPluginPaths.get(pluginId);
+        if (!rawTargetPath) {
+          return toolRefusal({
+            code: 'approval_required',
+            message: `Plugin "${pluginId}" is not installed in this session (install with explicit approvalHash + archiveHash first).`,
+          });
+        }
+        let loaded: ReturnType<typeof loadWasmPluginArchiveFromPath>;
+        try {
+          loaded = loadWasmPluginArchiveFromPath(rawTargetPath);
+        } catch (err) {
+          if (err instanceof WasmPluginError) {
+            return toolRefusal({ code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) });
+          }
+          throw err;
+        }
+
+        const record = session.wasmPluginStore.get(pluginId);
+        const approvedDirs = record?.grantedDirs ?? [];
+        const fileBaseDir = loaded.baseDir ?? session.workspaceDir;
+        const readAllowedFile = fileBaseDir
+          ? (relPath: string): string => {
+              if (!isRelativePathWithinAllowedDirs(relPath, approvedDirs)) {
+                throw new WasmPluginError('path_denied', `Path "${relPath}" is outside approved plugin allowedDirs`);
+              }
+              const baseReal = realpathSync(fileBaseDir);
+              const safeReadPath = scopePath(session, resolve(baseReal, relPath));
+              if (!existsSync(safeReadPath)) {
+                throw new WasmPluginError('path_denied', `Allowed file not found: ${relPath}`);
+              }
+              const realTarget = realpathSync(safeReadPath);
+              const resolvedRel = relative(baseReal, realTarget).replace(/\\/g, '/');
+              if (
+                resolvedRel === '' ||
+                resolvedRel.startsWith('..') ||
+                isAbsolute(resolvedRel) ||
+                !isRelativePathWithinAllowedDirs(resolvedRel, approvedDirs)
+              ) {
+                throw new WasmPluginError(
+                  'path_denied',
+                  `Resolved target "${resolvedRel}" for "${relPath}" escapes approved plugin allowedDirs via symlink`,
+                );
+              }
+              const st = statSync(realTarget);
+              if (!st.isFile() || st.size > MAX_APPROVED_MANIFEST_BYTES) {
+                throw new WasmPluginError('path_denied', `File "${relPath}" is not a readable regular file within size limit`);
+              }
+              return readFileSync(realTarget, 'utf8');
+            }
+          : undefined;
+
+        const baseHistory = currentDoc(session.history) === session.doc
+          ? session.history
+          : createCommandStack(session.doc);
+
+        const tx = await runWasmPluginTransaction(
+          baseHistory,
+          session.wasmPluginStore,
+          {
+            pluginId,
+            entryId,
+            ...(args.input && typeof args.input === 'object' && !Array.isArray(args.input)
+              ? { input: args.input as Record<string, unknown> }
+              : {}),
+            archiveBytes: loaded.archiveBytes,
+          },
+          { ...(readAllowedFile ? { readAllowedFile } : {}) },
+        );
+
+        if (!tx.ok) {
+          return toolRefusal({
+            code: tx.error.code,
+            message: tx.error.message,
+            ...(tx.error.details ? { details: tx.error.details } : {}),
+          });
+        }
+
+        if (tx.stack) {
+          session.history = tx.stack;
+        }
+        const committed = commitSessionDoc(session, tx.doc, { bodies: tx.evaluation.bodies });
+        return toolOk({
+          pluginId,
+          entryId,
+          adopted: true,
+          addedNodes: tx.addedNodes,
+          modifiedNodes: tx.modifiedNodes,
+          bodyCount: tx.bodyCount,
+          undoDepth: stackDepth(session.history).undo,
+          output: tx.execution.output,
+          metrics: tx.execution.metrics,
+          revision: committed.revision,
+          savedPath: committed.path,
+        });
+      }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
         if (pluginRes) return pluginRes;
@@ -3402,6 +3604,9 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     bridgeUrl,
     chatState: makeChatState(doc, ev.ok ? ev.bodies : []),
     localPlugins,
+    wasmPluginStore: new WasmPluginApprovalStore(),
+    wasmPluginPaths: new Map<string, string>(),
+    history: createCommandStack(doc),
     toolExposure,
     compact,
     paramCheck,

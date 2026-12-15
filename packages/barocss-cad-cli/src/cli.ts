@@ -64,6 +64,17 @@ import { buildMcpPrintConfig, type McpConfigClient } from './skills.ts';
 import { buildDocSnapshot } from './snapshot.ts';
 import { startStudioBridgeServer } from './studioBridge.ts';
 import { initCadPlugin, startPluginDevServer, verifyCadPlugin } from './plugin-cli.ts';
+import {
+  WasmPluginApprovalStore,
+  WasmPluginError,
+  inspectWasmPluginArchive,
+  runWasmPluginTransaction,
+} from '@barocss/plugin-runtime';
+import {
+  checkWasmPluginPackage,
+  loadWasmPluginArchiveFromPath,
+  testWasmPluginPackage,
+} from './wasm-plugin-cli.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -138,6 +149,21 @@ Usage:
 
   barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]
       Start a CORS local ESM dev server serving /plugin.mjs & /manifest.json for live Studio testing.
+
+  barocss-cad plugin inspect <dir|file.zip>
+      Inspect a sandboxed WASM plugin without compiling or executing code, printing manifest, permissions, budgets, UI slots, approvalHash, and archiveHash.
+
+  barocss-cad plugin install <dir|file.zip> [--dry-run] [--approval-hash <sha256>] [--archive-hash <sha256>]
+      Dry-run inspect or verify explicit content-hash approval for a sandboxed WASM plugin package.
+
+  barocss-cad plugin check <dir|file.zip> [--json]
+      Inspect a sandboxed WASM plugin manifest, permissions, budgets, UI slots, and static WASM safety without executing code.
+
+  barocss-cad plugin test <dir|file.zip> [--json]
+      Run a sandboxed WASM plugin test suite headlessly against an isolated scratch document with single-step Undo/Redo verification.
+
+  barocss-cad plugin run <dir|file.zip> <entryId> --approval-hash <sha256> --archive-hash <sha256> [--input <json>] [--doc <in.bcad>] [-o <out.bcad>]
+      Execute an approved sandboxed WASM plugin entry in an atomic scratch transaction against a document.
 
   barocss-cad cache save <file.bcad> -o <out.bcad> --cache embedded|store|none [--cache-dir <dir>] [--format bcadpack|zip] [--commit <sha>]
       Save a document using trusted lossless warm cache separation (embedded / local content-addressed store / none).
@@ -715,7 +741,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const subRest = rest.slice(1);
     if (!action || action === '--help' || action === '-h') {
       writeErr(
-        'usage:\n  barocss-cad plugin init <name> [--dir <out>] [--category <cat>] [--force]\n  barocss-cad plugin verify [dir] [--json] [--manifest-out <file>] [--entry-url <url>]\n  barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]',
+        'usage:\n  barocss-cad plugin init <name> [--dir <out>] [--category <cat>] [--force]\n  barocss-cad plugin verify [dir] [--json] [--manifest-out <file>] [--entry-url <url>]\n  barocss-cad plugin dev [dir] [--port 4173] [--host 127.0.0.1]\n  barocss-cad plugin inspect <dir|file.zip>\n  barocss-cad plugin install <dir|file.zip> [--dry-run] [--approval-hash <sha256>] [--archive-hash <sha256>]\n  barocss-cad plugin check <dir|file.zip> [--json]\n  barocss-cad plugin test <dir|file.zip> [--json]\n  barocss-cad plugin run <dir|file.zip> <entryId> --approval-hash <sha256> --archive-hash <sha256> [--input <json>] [--doc <in.bcad>] [-o <out.bcad>]',
       );
       return action ? 0 : 2;
     }
@@ -830,7 +856,194 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
     }
 
-    writeErr(`Unknown plugin subcommand "${action}". Expected init, verify, or dev.`);
+    if (action === 'inspect') {
+      const target = firstPositional(subRest, new Set()) ?? '.';
+      try {
+        const loaded = loadWasmPluginArchiveFromPath(target);
+        const inspection = await inspectWasmPluginArchive(loaded.archiveBytes);
+        writeOut({ schema: 'barocss-cad-wasm-plugin-inspect', version: 1, ok: true, ...inspection });
+        return 0;
+      } catch (error) {
+        const err = error instanceof WasmPluginError
+          ? { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) }
+          : toCliRefusal(error, 'PLUGIN_INSPECT_FAILED');
+        writeOut({ schema: 'barocss-cad-wasm-plugin-inspect', version: 1, ok: false, refusal: err });
+        return 1;
+      }
+    }
+
+    if (action === 'install') {
+      const valueFlags = new Set(['--approval-hash', '--archive-hash']);
+      const target = firstPositional(subRest, valueFlags) ?? '.';
+      const dryRun = subRest.includes('--dry-run');
+      const approvalHash = getFlagValue(subRest, ['--approval-hash']);
+      const archiveHash = getFlagValue(subRest, ['--archive-hash']);
+      const hasAnyApproval = approvalHash !== undefined || archiveHash !== undefined;
+      if (hasAnyApproval && (!approvalHash?.trim() || !archiveHash?.trim())) {
+        writeOut({
+          schema: 'barocss-cad-wasm-plugin-install',
+          version: 1,
+          ok: false,
+          refusal: {
+            code: 'VALUE',
+            message: 'plugin install requires BOTH non-empty --approval-hash and --archive-hash to approve a plugin.',
+          },
+        });
+        return 1;
+      }
+      try {
+        const loaded = loadWasmPluginArchiveFromPath(target);
+        const store = new WasmPluginApprovalStore();
+        const res = await store.install(loaded.archiveBytes, {
+          dryRun,
+          ...(hasAnyApproval ? { approve: { approvalHash: approvalHash!.trim(), archiveHash: archiveHash!.trim() } } : {}),
+        });
+        writeOut({
+          schema: 'barocss-cad-wasm-plugin-install',
+          version: 1,
+          ok: true,
+          dryRun: res.dryRun,
+          installed: res.installed,
+          approved: res.approved,
+          pluginId: res.inspection.pluginId,
+          approvalHash: res.inspection.approvalHash,
+          archiveHash: res.inspection.archiveHash,
+          grantedCommandGroups: res.record?.grantedCommandGroups ?? [],
+          uiSlots: res.inspection.uiSlots,
+        });
+        return 0;
+      } catch (error) {
+        const err = error instanceof WasmPluginError
+          ? { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) }
+          : toCliRefusal(error, 'PLUGIN_INSTALL_FAILED');
+        writeOut({ schema: 'barocss-cad-wasm-plugin-install', version: 1, ok: false, refusal: err });
+        return 1;
+      }
+    }
+
+    if (action === 'run') {
+      const valueFlags = new Set(['--approval-hash', '--archive-hash', '--input', '--doc', '-o', '--out']);
+      const positionals: string[] = [];
+      for (let i = 0; i < subRest.length; i++) {
+        const tok = subRest[i];
+        if (valueFlags.has(tok)) {
+          i++;
+          continue;
+        }
+        if (tok.startsWith('-')) continue;
+        positionals.push(tok);
+      }
+      const target = positionals[0];
+      const entryId = positionals[1];
+      const approvalHash = getFlagValue(subRest, ['--approval-hash']);
+      const archiveHash = getFlagValue(subRest, ['--archive-hash']);
+      const inputRaw = getFlagValue(subRest, ['--input']);
+      const docFile = getFlagValue(subRest, ['--doc']);
+      const outFile = getFlagValue(subRest, ['-o', '--out']);
+      if (!target || !entryId || !approvalHash || !archiveHash) {
+        writeErr(
+          'usage: barocss-cad plugin run <dir|file.zip> <entryId> --approval-hash <sha256> --archive-hash <sha256> [--input <json>] [--doc <in.bcad>] [-o <out.bcad>]',
+        );
+        return 2;
+      }
+      try {
+        const input = inputRaw ? (JSON.parse(inputRaw) as Record<string, unknown>) : {};
+        const loaded = loadWasmPluginArchiveFromPath(target);
+        const store = new WasmPluginApprovalStore();
+        const installed = await store.install(loaded.archiveBytes, {
+          approve: { approvalHash, archiveHash },
+        });
+        let baseDoc = emptyDoc();
+        if (docFile) {
+          const loadedDoc = await loadBcadDocument(docFile);
+          if (!loadedDoc.ok) {
+            writeOut({ schema: 'barocss-cad-wasm-plugin-run', version: 1, ok: false, refusal: loadedDoc.refusal });
+            return 1;
+          }
+          baseDoc = loadedDoc.doc;
+        }
+        const tx = await runWasmPluginTransaction(baseDoc, store, {
+          pluginId: installed.inspection.pluginId,
+          entryId,
+          input,
+          archiveBytes: loaded.archiveBytes,
+        });
+        if (!tx.ok) {
+          writeOut({
+            schema: 'barocss-cad-wasm-plugin-run',
+            version: 1,
+            ok: false,
+            refusal: tx.error.toJSON(),
+          });
+          return 1;
+        }
+        let savedPath: string | null = null;
+        if (outFile) {
+          const saved = await saveBcadDocumentSafe(outFile, tx.doc);
+          savedPath = saved.path;
+        }
+        writeOut({
+          schema: 'barocss-cad-wasm-plugin-run',
+          version: 1,
+          ok: true,
+          pluginId: installed.inspection.pluginId,
+          entryId,
+          adopted: true,
+          addedNodes: tx.addedNodes,
+          modifiedNodes: tx.modifiedNodes,
+          bodyCount: tx.bodyCount,
+          output: tx.execution.output,
+          metrics: tx.execution.metrics,
+          savedPath,
+        });
+        return 0;
+      } catch (error) {
+        const err = error instanceof WasmPluginError
+          ? { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) }
+          : toCliRefusal(error, 'PLUGIN_RUN_FAILED');
+        writeOut({ schema: 'barocss-cad-wasm-plugin-run', version: 1, ok: false, refusal: err });
+        return 1;
+      }
+    }
+
+    if (action === 'check') {
+      const target = firstPositional(subRest, new Set()) ?? '.';
+      const jsonMode = subRest.includes('--json');
+      const report = await checkWasmPluginPackage(target);
+      if (jsonMode) {
+        writeOut({ schema: 'barocss-cad-wasm-plugin-check', version: 1, ...report });
+      } else {
+        const status = report.ok ? 'PASS' : 'FAIL';
+        process.stdout.write(
+          `[plugin check] ${status} | id=${report.pluginId ?? 'unknown'} | approvalHash=${report.approvalHash ?? 'n/a'} | archiveHash=${report.archiveHash ?? 'n/a'}\n`,
+        );
+        for (const issue of report.issues) {
+          process.stderr.write(`  - [${issue.code}] ${issue.message}\n`);
+        }
+      }
+      return report.ok ? 0 : 1;
+    }
+
+    if (action === 'test') {
+      const target = firstPositional(subRest, new Set()) ?? '.';
+      const jsonMode = subRest.includes('--json');
+      const report = await testWasmPluginPackage(target);
+      if (jsonMode) {
+        writeOut({ schema: 'barocss-cad-wasm-plugin-test', version: 1, ...report });
+      } else {
+        const status = report.ok ? 'PASS' : 'FAIL';
+        process.stdout.write(
+          `[plugin test] ${status} | id=${report.pluginId ?? 'unknown'} | passed=${report.passed} failed=${report.failed}\n`,
+        );
+        for (const c of report.cases) {
+          const mark = c.ok ? 'PASS' : 'FAIL';
+          process.stdout.write(`  - ${mark} ${c.name} (${c.entryId})${c.message ? `: ${c.message}` : ''}\n`);
+        }
+      }
+      return report.ok ? 0 : 1;
+    }
+
+    writeErr(`Unknown plugin subcommand "${action}". Expected init, verify, dev, inspect, install, check, test, or run.`);
     return 2;
   }
 

@@ -1,13 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  WASM_PLUGIN_MANIFEST_SCHEMA,
+  WASM_PLUGIN_MANIFEST_VERSION,
+  buildAdversarialWasmModule,
+  buildCommandRunnerWasmModule,
+  packWasmPluginArchive,
+} from '@barocss/plugin-runtime';
+import {
+  checkWasmPluginPackage,
+  createMcpDispatcher,
   initCadPlugin,
   runCli,
   scanPluginSourceSecurity,
   startPluginDevServer,
+  testWasmPluginPackage,
   validatePluginPermissions,
   verifyCadPlugin,
 } from '../src/index.ts';
@@ -281,6 +291,195 @@ export const plugin = defineCadPlugin({
       report.runtimeChecks.errors.some((e) => e.includes('PLUGIN_CAPABILITY_DENIED')),
       `expected runtime PLUGIN_CAPABILITY_DENIED refusal, got: ${JSON.stringify(report.runtimeChecks.errors)}`,
     );
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test('sandboxed WASM plugin CLI (plugin check|test|inspect|install|run) and MCP (plugin_inspect|plugin_install|plugin_run) end-to-end', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'barocss-wasm-plugin-cli-'));
+  try {
+    const pluginDir = join(scratch, 'flange-wasm');
+    mkdirSync(pluginDir, { recursive: true });
+
+    const wasmBytes = buildCommandRunnerWasmModule({
+      exportName: 'build_flange',
+      commands: [
+        { command: 'set_param', args: { name: 'flangeH', value: 12 } },
+        {
+          command: 'add_sketch',
+          args: { name: 'base', plane: 'xy', shape: { kind: 'rectangle', min: [0, 0], max: [30, 30] } },
+        },
+        { command: 'add_extrude', args: { name: 'body', sketch: 0, depth: 12, op: 'new' } },
+      ],
+      output: { ok: true, part: 'flange' },
+    });
+
+    const manifest = {
+      schema: WASM_PLUGIN_MANIFEST_SCHEMA,
+      version: WASM_PLUGIN_MANIFEST_VERSION,
+      id: 'cli.flange-wasm',
+      pluginVersion: '1.0.0',
+      name: 'Flange WASM',
+      entry: 'plugin.wasm',
+      permissions: { command_groups: ['param', 'sketch', 'feature'], net: false },
+      budget: { fuel: 50_000, memoryMiB: 2, stackDepth: 32, maxCommandCalls: 16 },
+      entries: [
+        {
+          id: 'build',
+          title: 'Build Flange',
+          export_name: 'build_flange',
+          input_schema: { type: 'object', properties: {} },
+        },
+      ],
+      ribbon_groups: [{ id: 'flanges', label: 'Flanges', entry_ids: ['build'] }],
+      tests: [
+        {
+          name: 'builds valid flange solid with 1 atomic undo step',
+          entryId: 'build',
+          expectMinBodies: 1,
+          expectAddedNodes: 2,
+          expectOutput: { ok: true, part: 'flange' },
+        },
+      ],
+    };
+
+    writeFileSync(join(pluginDir, 'plugin.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    writeFileSync(join(pluginDir, 'plugin.wasm'), wasmBytes);
+
+    // 1. Headless `checkWasmPluginPackage` & `testWasmPluginPackage` on directory
+    const checkRep = await checkWasmPluginPackage(pluginDir);
+    assert.equal(checkRep.ok, true, `expected check pass, got: ${JSON.stringify(checkRep.issues)}`);
+    assert.equal(checkRep.pluginId, 'cli.flange-wasm');
+    assert.match(checkRep.approvalHash!, /^[0-9a-f]{64}$/);
+    assert.match(checkRep.archiveHash!, /^[0-9a-f]{64}$/);
+
+    const testRep = await testWasmPluginPackage(pluginDir);
+    assert.equal(testRep.ok, true, `expected test pass, got: ${JSON.stringify(testRep.cases)}`);
+    assert.equal(testRep.passed, 1);
+    assert.equal(testRep.failed, 0);
+    assert.equal(testRep.cases[0].undoVerified, true);
+    assert.equal(testRep.cases[0].bodyCount, 1);
+
+    // 2. CLI `plugin check` & `plugin test` return 0 on valid dir and 1 on hostile net/loop plugin
+    assert.equal(await runCli(['plugin', 'check', pluginDir, '--json']), 0);
+    assert.equal(await runCli(['plugin', 'test', pluginDir, '--json']), 0);
+
+    const badZipPath = join(scratch, 'bad-loop.zip');
+    const badManifest = { ...manifest, id: 'cli.bad-loop', tests: [{ name: 'must fail', entryId: 'build', expectMinBodies: 1 }] };
+    writeFileSync(badZipPath, packWasmPluginArchive(JSON.stringify(badManifest), buildAdversarialWasmModule('infinite-loop', { exportName: 'build_flange' })));
+    assert.equal(await runCli(['plugin', 'test', badZipPath, '--json']), 1);
+
+    // 3. MCP full-tier tools: plugin_inspect -> plugin_install(dry_run) -> unapproved fail -> approved run -> 1-byte tamper fail
+    const zipPath = join(scratch, 'flange-wasm.zip');
+    writeFileSync(zipPath, packWasmPluginArchive(JSON.stringify(manifest), wasmBytes));
+
+    const dispatcher = await createMcpDispatcher({ workspaceDir: scratch, toolExposure: 'full' });
+    const callTool = async (id: number, name: string, args: Record<string, unknown>) => {
+      const resp = await dispatcher.handleMessage({
+        jsonrpc: '2.0',
+        id,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      });
+      return resp?.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    };
+
+    const inspRes = await callTool(1, 'plugin_inspect', { path: 'flange-wasm.zip' });
+    assert.notEqual(inspRes.isError, true);
+    const approvalHash = String(inspRes.structuredContent.approvalHash);
+    const archiveHash = String(inspRes.structuredContent.archiveHash);
+
+    const dryRes = await callTool(2, 'plugin_install', { path: 'flange-wasm.zip', dry_run: true });
+    assert.notEqual(dryRes.isError, true);
+    assert.equal(dryRes.structuredContent.dryRun, true);
+    assert.equal(dryRes.structuredContent.installed, false);
+
+    // Unapproved install -> permission 0 -> plugin_run refuses with approval_required
+    const unapprovedInstall = await callTool(3, 'plugin_install', { path: 'flange-wasm.zip' });
+    assert.notEqual(unapprovedInstall.isError, true);
+    assert.equal(unapprovedInstall.structuredContent.approved, false);
+    const blockedRun = await callTool(4, 'plugin_run', { pluginId: 'cli.flange-wasm', entryId: 'build' });
+    assert.equal(blockedRun.isError, true);
+    assert.equal((blockedRun.structuredContent.refusal as { code: string }).code, 'approval_required');
+
+    // Approved install -> plugin_run adopts cleanly as 1 atomic Undo step
+    const approvedInstall = await callTool(5, 'plugin_install', {
+      path: 'flange-wasm.zip',
+      approvalHash,
+      archiveHash,
+    });
+    assert.notEqual(approvedInstall.isError, true);
+    assert.equal(approvedInstall.structuredContent.approved, true);
+
+    const runRes = await callTool(6, 'plugin_run', { pluginId: 'cli.flange-wasm', entryId: 'build' });
+    assert.notEqual(runRes.isError, true, `expected plugin_run pass, got: ${JSON.stringify(runRes.structuredContent)}`);
+    assert.equal(runRes.structuredContent.adopted, true);
+    assert.equal(runRes.structuredContent.addedNodes, 2);
+    assert.equal(runRes.structuredContent.bodyCount, 1);
+    assert.equal(runRes.structuredContent.undoDepth, 1);
+
+    // 1-byte tamper on disk after approval -> runtime hash_mismatch refusal!
+    const rawZip = readFileSync(zipPath);
+    rawZip[rawZip.byteLength - 1] ^= 0xff;
+    writeFileSync(zipPath, rawZip);
+    const tamperedRun = await callTool(7, 'plugin_run', { pluginId: 'cli.flange-wasm', entryId: 'build' });
+    assert.equal(tamperedRun.isError, true);
+    assert.equal((tamperedRun.structuredContent.refusal as { code: string }).code, 'hash_mismatch');
+
+    // 4. Symlink escape out of approvedDirs (`presets/leak.txt -> ../other-dir/secret.txt`) blocked with path_denied in both test harness & MCP
+    const symPluginDir = join(scratch, 'sym-probe');
+    mkdirSync(join(symPluginDir, 'presets'), { recursive: true });
+    mkdirSync(join(symPluginDir, 'other-dir'), { recursive: true });
+    writeFileSync(join(symPluginDir, 'other-dir', 'secret.txt'), 'TOP_SECRET', 'utf8');
+    symlinkSync(join(symPluginDir, 'other-dir', 'secret.txt'), join(symPluginDir, 'presets', 'leak.txt'));
+    const symWasm = buildCommandRunnerWasmModule({
+      exportName: 'probe',
+      commands: [{ command: 'read_file', args: { path: 'presets/leak.txt' } }],
+      swallowErrors: true,
+    });
+    const symManifest = {
+      schema: WASM_PLUGIN_MANIFEST_SCHEMA,
+      version: WASM_PLUGIN_MANIFEST_VERSION,
+      id: 'cli.sym-probe',
+      pluginVersion: '1.0.0',
+      name: 'Symlink Probe',
+      entry: 'plugin.wasm',
+      permissions: { commandGroups: ['file:read'], allowedDirs: ['presets'], net: false },
+      budget: { fuel: 20_000, memoryMiB: 1, stackDepth: 16, maxCommandCalls: 4 },
+      entries: [
+        {
+          id: 'probe',
+          title: 'Probe Symlink',
+          exportName: 'probe',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      tests: [{ name: 'blocks symlink escape', entryId: 'probe', expectError: 'path_denied' }],
+    };
+    writeFileSync(join(symPluginDir, 'plugin.json'), JSON.stringify(symManifest, null, 2), 'utf8');
+    writeFileSync(join(symPluginDir, 'plugin.wasm'), symWasm);
+
+    const symTestRep = await testWasmPluginPackage(symPluginDir);
+    assert.equal(symTestRep.ok, true, `expected symlink escape test to pass with path_denied, got: ${JSON.stringify(symTestRep.cases)}`);
+    assert.equal(symTestRep.cases[0].actualError, 'path_denied');
+
+    const symInsp = await callTool(8, 'plugin_inspect', { path: 'sym-probe' });
+    assert.notEqual(symInsp.isError, true);
+    const symInstall = await callTool(9, 'plugin_install', {
+      path: 'sym-probe',
+      approvalHash: String(symInsp.structuredContent.approvalHash),
+      archiveHash: String(symInsp.structuredContent.archiveHash),
+    });
+    assert.notEqual(symInstall.isError, true);
+    const symRun = await callTool(10, 'plugin_run', { pluginId: 'cli.sym-probe', entryId: 'probe' });
+    assert.equal(symRun.isError, true);
+    assert.equal((symRun.structuredContent.refusal as { code: string }).code, 'path_denied');
+
+    // 5. Partial approval hash on CLI `plugin install` fails with exit 1 instead of silently falling back
+    assert.equal(await runCli(['plugin', 'install', pluginDir, '--approval-hash', approvalHash]), 1);
+
+    dispatcher.dispose();
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
