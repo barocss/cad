@@ -1,3 +1,5 @@
+import { assertNonNegative, assertPositive } from '../internal/validation.js';
+
 /**
  * AISC 360 Chapter G Stiffened Steel Plate Girder Tension-Field Shear Buckling
  *
@@ -66,11 +68,11 @@ export interface PlateGirderShearResult {
  *   Else: k_v = 5.34 + 4 / (a / h)^2
  */
 export function computePlateGirderKv(aOverH: number): number {
-  if (!Number.isFinite(aOverH) || aOverH > 3.0) {
-    return 5.34;
+  if (typeof aOverH !== 'number' || Number.isNaN(aOverH) || aOverH <= 0) {
+    throw new RangeError('Panel aspect ratio a/h must be > 0 (or +Infinity for unstiffened web)');
   }
-  if (aOverH <= 0) {
-    throw new Error('Panel aspect ratio a/h must be > 0');
+  if (aOverH === Number.POSITIVE_INFINITY || aOverH > 3.0) {
+    return 5.34;
   }
   return 5.34 + 4 / (aOverH * aOverH);
 }
@@ -89,6 +91,10 @@ export function computePlateGirderCv2(
   fyMpa: number,
   eMpa = 200000,
 ): number {
+  assertPositive(hOverTw, 'hOverTw');
+  assertPositive(kv, 'kv');
+  assertPositive(fyMpa, 'fyMpa');
+  assertPositive(eMpa, 'eMpa');
   const rootTerm = Math.sqrt((kv * eMpa) / fyMpa);
   const lim1 = 1.1 * rootTerm;
   const lim2 = 1.37 * rootTerm;
@@ -121,8 +127,21 @@ export function analyzePlateGirderShear(
     providedStiffenerInertiaMm4,
   } = input;
 
-  if (h <= 0 || tw <= 0 || a <= 0 || bfc <= 0 || tfc <= 0 || fy <= 0) {
-    throw new Error('Plate girder dimensions and yield stress must be > 0');
+  assertPositive(h, 'webDepthMm');
+  assertPositive(tw, 'webThicknessMm');
+  if (typeof a !== 'number' || Number.isNaN(a) || a <= 0) {
+    throw new RangeError('stiffenerSpacingMm must be a positive finite number or +Infinity');
+  }
+  assertPositive(bfc, 'compFlangeWidthMm');
+  assertPositive(tfc, 'compFlangeThicknessMm');
+  assertPositive(bft, 'tensFlangeWidthMm');
+  assertPositive(tft, 'tensFlangeThicknessMm');
+  assertPositive(fy, 'yieldStressMpa');
+  assertPositive(E, 'elasticModulusMpa');
+  assertPositive(phiShear, 'phiShear');
+  assertNonNegative(appliedShearVuKn, 'appliedShearVuKn');
+  if (providedStiffenerInertiaMm4 !== undefined) {
+    assertNonNegative(providedStiffenerInertiaMm4, 'providedStiffenerInertiaMm4');
   }
 
   const aw = h * tw;
