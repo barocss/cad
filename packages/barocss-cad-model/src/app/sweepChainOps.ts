@@ -322,6 +322,45 @@ function replaceNode(doc: StudioDoc, nodeIndex: number, nextNode: ModelNode): St
   };
 }
 
+/**
+ * Synchronize `parentBranch.stepIndex` across child branch `sweep` nodes referencing
+ * `parentSweepIndex` whenever `insertStep`, `splitStep`, or `deleteStep` shifts step indices.
+ */
+function syncChildParentBranchIndices(
+  doc: StudioDoc,
+  parentSweepIndex: number,
+  options: {
+    readonly shiftFromStepIndex: number;
+    readonly delta: 1 | -1;
+    readonly detachStepIndex?: number;
+  },
+): StudioDoc {
+  let changed = false;
+  const nextNodes = doc.nodes.map(node => {
+    if (node.kind !== 'sweep' || !node.parentBranch) return node;
+    if (node.parentBranch.sweepNode !== parentSweepIndex) return node;
+    const currentStep = node.parentBranch.stepIndex;
+    if (options.detachStepIndex !== undefined && currentStep === options.detachStepIndex) {
+      changed = true;
+      const { parentBranch, ...rest } = node;
+      void parentBranch;
+      return rest as SweepNode;
+    }
+    if (currentStep >= options.shiftFromStepIndex) {
+      changed = true;
+      return {
+        ...node,
+        parentBranch: {
+          ...node.parentBranch,
+          stepIndex: currentStep + options.delta,
+        },
+      };
+    }
+    return node;
+  });
+  return changed ? { ...doc, nodes: nextNodes } : doc;
+}
+
 function validatePositiveDim(value: Dim, parameters: Record<string, number>, label: string): number {
   let num: number;
   try {
@@ -707,7 +746,8 @@ export function insertStep(
   }
   const { step, resolvedSpecId } = buildStepFromInput(stepInput, doc.parameters, sweep.spec);
   const nextPath = [...sweep.path.slice(0, index), step, ...sweep.path.slice(index)];
-  const nextDoc = replaceNode(doc, nodeIndex, { ...sweep, path: nextPath });
+  let nextDoc = replaceNode(doc, nodeIndex, { ...sweep, path: nextPath });
+  nextDoc = syncChildParentBranchIndices(nextDoc, nodeIndex, { shiftFromStepIndex: index, delta: 1 });
   return {
     doc: nextDoc,
     nodeIndex,
@@ -731,7 +771,12 @@ export function deleteStep(
     throw refusal('VALUE', `deleteStep index ${index} must be an integer in [0, ${sweep.path.length - 1}].`, { index, stepCount: sweep.path.length });
   }
   const nextPath = sweep.path.filter((_, idx) => idx !== index);
-  const nextDoc = replaceNode(doc, nodeIndex, { ...sweep, path: nextPath });
+  let nextDoc = replaceNode(doc, nodeIndex, { ...sweep, path: nextPath });
+  nextDoc = syncChildParentBranchIndices(nextDoc, nodeIndex, {
+    shiftFromStepIndex: index + 1,
+    delta: -1,
+    detachStepIndex: index,
+  });
   return {
     doc: nextDoc,
     nodeIndex,
@@ -870,7 +915,9 @@ export function splitStep(
   const stubLengthDim: Dim = input.stubLength ?? 40;
   validatePositiveDim(stubLengthDim, doc.parameters, 'Branch stubLength');
 
-  let nextDoc = doc;
+  // Shift existing child branch back-references (>= stepIndex, including any branch moving onto secondRun)
+  // BEFORE appending the newly created child branch sweep node at `stepIndex`.
+  let nextDoc = syncChildParentBranchIndices(doc, nodeIndex, { shiftFromStepIndex: stepIndex, delta: 1 });
   let childSketchNodeIndex: number | null = null;
   let childSweepNodeIndex: number | null = null;
 

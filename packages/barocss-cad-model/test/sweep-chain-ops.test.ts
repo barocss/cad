@@ -369,4 +369,88 @@ describe('sweep.path chain operations, spec/fitting binding & tee branching', ()
     assert.equal(StudioDocEnvelopeSchema.safeParse(upgraded).success, true);
     assertAllBodiesStrictValid(upgraded, 'upgraded legacy sweep doc');
   });
+
+  it('#4118 synchronizes child parentBranch.stepIndex across splitStep, insertStep, and deleteStep (including detach on branched step deletion)', () => {
+    const assertBranchBacklinksConsistent = (doc: StudioDoc, parentIndex: number, label: string) => {
+      const parent = doc.nodes[parentIndex];
+      assert.equal(parent.kind, 'sweep', `${label}: parent must be sweep`);
+      for (let i = 0; i < doc.nodes.length; i++) {
+        const n = doc.nodes[i];
+        if (n.kind !== 'sweep' || !n.parentBranch) continue;
+        if (n.parentBranch.sweepNode !== parentIndex) continue;
+        const idx = n.parentBranch.stepIndex;
+        assert.ok(
+          idx >= 0 && idx < parent.path.length,
+          `${label}: child ${i} parentBranch.stepIndex=${idx} out of bounds [0, ${parent.path.length - 1}]`,
+        );
+        const step = parent.path[idx];
+        assert.equal(step.kind, 'straight', `${label}: parent.path[${idx}] must be straight`);
+        assert.equal(step.branch?.childSweepNode, i, `${label}: parent.path[${idx}].branch.childSweepNode mismatch`);
+        assert.equal(step.branch?.branchId, n.parentBranch.branchId, `${label}: parent.path[${idx}].branch.branchId mismatch`);
+      }
+    };
+
+    // Case 1: consecutive splitStep on the same straight step shifts prior child branch onto secondRun (+1)
+    let doc1 = makeCircleSweepDoc(8, 100);
+    const splitA = splitStep(doc1, 1, 0, { atDistance: 60, toward: 'y', branchId: 'tee-A', stubLength: 30 });
+    doc1 = splitA.doc;
+    assert.equal(splitA.childSweepNodeIndex, 3);
+    assertBranchBacklinksConsistent(doc1, 1, 'after splitA');
+
+    const splitB = splitStep(doc1, 1, 0, { atDistance: 20, toward: 'x', branchId: 'tee-B', stubLength: 30 });
+    doc1 = splitB.doc;
+    assert.equal(splitB.childSweepNodeIndex, 5);
+    const childA = doc1.nodes[3];
+    const childB = doc1.nodes[5];
+    assert.equal(childA.kind, 'sweep');
+    assert.equal(childB.kind, 'sweep');
+    assert.deepEqual(childB.parentBranch, { sweepNode: 1, stepIndex: 0, branchId: 'tee-B' });
+    assert.deepEqual(childA.parentBranch, { sweepNode: 1, stepIndex: 1, branchId: 'tee-A' });
+    assertBranchBacklinksConsistent(doc1, 1, 'after splitB on same step');
+
+    // Case 1b: insertStep BEFORE branches shifts both; insertStep AFTER branches leaves both untouched
+    doc1 = insertStep(doc1, 1, 0, { kind: 'straight', length: 25 }).doc;
+    assert.equal((doc1.nodes[5] as SweepNode).parentBranch?.stepIndex, 1);
+    assert.equal((doc1.nodes[3] as SweepNode).parentBranch?.stepIndex, 2);
+    assertBranchBacklinksConsistent(doc1, 1, 'after insertStep at 0');
+
+    doc1 = insertStep(doc1, 1, 4, { kind: 'straight', length: 15 }).doc;
+    assert.equal((doc1.nodes[5] as SweepNode).parentBranch?.stepIndex, 1);
+    assert.equal((doc1.nodes[3] as SweepNode).parentBranch?.stepIndex, 2);
+    assertBranchBacklinksConsistent(doc1, 1, 'after trailing insertStep');
+
+    // Case 2: deleteStep before branch shifts left; deleteStep on branched step cleanly detaches parentBranch and shifts later branches
+    doc1 = deleteStep(doc1, 1, 0).doc;
+    assert.equal((doc1.nodes[5] as SweepNode).parentBranch?.stepIndex, 0);
+    assert.equal((doc1.nodes[3] as SweepNode).parentBranch?.stepIndex, 1);
+    assertBranchBacklinksConsistent(doc1, 1, 'after deleteStep at 0');
+
+    // Delete step 0 (which owns tee-B / node 5): node 5 detaches, node 3 (tee-A) shifts 1 -> 0
+    doc1 = deleteStep(doc1, 1, 0).doc;
+    assert.equal((doc1.nodes[5] as SweepNode).parentBranch, undefined, 'deleted branched step must detach child parentBranch');
+    assert.deepEqual((doc1.nodes[3] as SweepNode).parentBranch, { sweepNode: 1, stepIndex: 0, branchId: 'tee-A' });
+    assertBranchBacklinksConsistent(doc1, 1, 'after deleting branched step 0');
+
+    // Delete remaining trailing steps (leaving only step 0): node 3 remains valid at stepIndex 0 (never out of bounds)
+    doc1 = deleteStep(doc1, 1, 2).doc;
+    doc1 = deleteStep(doc1, 1, 1).doc;
+    assert.equal((doc1.nodes[1] as SweepNode).path.length, 1);
+    assert.deepEqual((doc1.nodes[3] as SweepNode).parentBranch, { sweepNode: 1, stepIndex: 0, branchId: 'tee-A' });
+    assertBranchBacklinksConsistent(doc1, 1, 'after deleting trailing steps down to length 1');
+
+    // Unrelated child branch on a different parent sweep is never modified
+    const nested = splitStep(doc1, 3, 0, { atRatio: 0.5, toward: 'x', branchId: 'sub-tee', stubLength: 20 });
+    const nestedChildIdx = nested.childSweepNodeIndex!;
+    const afterParentInsert = insertStep(nested.doc, 1, 0, { kind: 'straight', length: 30 }).doc;
+    assert.equal((afterParentInsert.nodes[3] as SweepNode).parentBranch?.stepIndex, 1);
+    assert.deepEqual(
+      (afterParentInsert.nodes[nestedChildIdx] as SweepNode).parentBranch,
+      { sweepNode: 3, stepIndex: 0, branchId: 'sub-tee' },
+      'child branch referencing another parent sweep must remain untouched',
+    );
+    assertBranchBacklinksConsistent(afterParentInsert, 1, 'parent 1 after nested branch');
+    assertBranchBacklinksConsistent(afterParentInsert, 3, 'parent 3 after parent 1 insert');
+    assert.equal(StudioDocEnvelopeSchema.safeParse(afterParentInsert).success, true);
+    assertAllBodiesStrictValid(afterParentInsert, '#4118 multi-branch parentBranch sync');
+  });
 });
