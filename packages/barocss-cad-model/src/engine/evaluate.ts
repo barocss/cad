@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, verifyStepRoundTrip, type ExportCrossValidationReport, type ExportCrossValidationTolerances, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema } from '@barocss/cad';
 export { checkBrep, type Brep } from '@barocss/cad';
 import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
@@ -52,6 +52,7 @@ import { cutsOf, registerPartBox, type PartBox } from './assemblyCut';
 import { boundsOf } from './bounds';
 import { evaluationKey } from './evalMemo';
 import { revisionOf } from '../util/revision';
+import { sha256Text } from '../util/digest';
 import { beadNotes, bearingNotes, bevelGearNotes, bevelMeshNotes, camNotes, connectorNotes, decimateNotes, driveNotes, endCapNotes, gearNotes, glandNotes, gussetNotes, internalGearNotes, memberNotes, meshNotes, rackMeshNotes, rackNotes, recognitionNotes, shaftNotes, shaftPartNotes, sheetOf, springNotes, staleOf, subdNotes, wormMeshNotes, wormNotes, wormWheelNotes } from './bodyNotes';
 import { refusal } from './refusal';
 import { stableNames } from './occurrences';
@@ -1141,6 +1142,14 @@ export interface StudioStepOptions {
   includeRootDatumIds?: readonly string[];
   /** The file's time (ISO 8601, seconds), so a test or a doc writes the same bytes each time; left out: now (R7 finding). */
   timestamp?: string;
+  /** Re-import the exported STEP immediately and verify geometric invariants against the source B-reps (#3731). */
+  verify?: boolean;
+  /** Severity mode for self cross-validation discrepancies ('refuse' | 'warn'). Default: 'refuse'. */
+  verifyMode?: 'refuse' | 'warn';
+  /** Optional custom quantitative tolerances for self cross-validation. */
+  verifyTolerances?: ExportCrossValidationTolerances;
+  /** Run strict L0 checkBrep on re-imported STEP geometry (default: false). */
+  strictBrepCheck?: boolean;
 }
 /** A StudioDoc's STEP file: its text, the source revision it names (O9), and what was left out. */
 export interface StudioStepScope {
@@ -1158,11 +1167,13 @@ export interface StudioStepScope {
 export interface StudioStep {
   text: string;
   source: string;
+  sha256?: string;
   omitted?: string[];
   omittedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
   exportedRootDatums?: readonly Pick<Datum, 'id' | 'name' | 'kind'>[];
   exportedFlatnessPmi?: readonly StepFlatnessPmiSpec[];
   scope: StudioStepScope;
+  verification?: ExportCrossValidationReport;
 }
 function stepNameLosses(name: string): string[] {
   return stepProductNameHasLoss(name)
@@ -1446,15 +1457,18 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   const nativeNameLosses = stepNativeNameLosses(allUniqueBreps);
   // (O9: the header names the source revision the file was made from.)
   const source = revisionOf(doc);
-  const text = rootOccurrences.length > 0
+  const assemblyInput = rootOccurrences.length > 0
+    ? {
+        rootId: rootDefId,
+        definitions: [
+          { id: rootDefId, name, breps: rootBreps, occurrences: rootOccurrences },
+          ...definitions,
+        ],
+      }
+    : null;
+  const text = assemblyInput
     ? exportStepAssembly(
-        {
-          rootId: rootDefId,
-          definitions: [
-            { id: rootDefId, name, breps: rootBreps, occurrences: rootOccurrences },
-            ...definitions,
-          ],
-        },
+        assemblyInput,
         {
           name,
           description: ['BaroCSS CAD part', `source revision ${source}`],
@@ -1472,6 +1486,16 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
         ...(options.flatnessPmi?.length ? { flatnessPmi: options.flatnessPmi } : {}),
         ...(options.timestamp ? { timestamp: options.timestamp } : {}),
       });
+  const sha256 = sha256Text(text);
+  const verification = options.verify === true
+    ? verifyStepRoundTrip(assemblyInput ?? rootBreps, text, {
+        sourceRevision: source,
+        sha256,
+        ...(options.verifyMode ? { onMismatch: options.verifyMode } : {}),
+        ...(options.verifyTolerances ? { tolerances: options.verifyTolerances } : {}),
+        ...(options.strictBrepCheck !== undefined ? { strictBrepCheck: options.strictBrepCheck } : {}),
+      })
+    : undefined;
   const omitted = [...(left.length ? [`lattice infill not included (${left.join(', ')}); 3MF carries it`] : []), ...sheets.map(k => `band sheet ${k} not included: STEP of band sheets is not supported yet`), ...stepProfileLosses(doc, written, exportedRootDatumIdSet), ...stepNameLosses(name), ...nativeNameLosses];
   // This inspects only our writer's fixed record; text() removes newlines from names.
   // A quoted product name therefore cannot forge a whole bbox record.
@@ -1482,7 +1506,8 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   const omittedRootDatums = allRootDatums
     .filter(d => !exportedRootDatumIdSet.has(d.id))
     .map(({ id, name, kind }) => ({ id, name, kind }));
-  return { text, source, ...(omitted.length ? { omitted } : {}), scope,
+  return { text, source, sha256, ...(omitted.length ? { omitted } : {}), scope,
+    ...(verification ? { verification } : {}),
     ...(options.flatnessPmi?.length ? { exportedFlatnessPmi: options.flatnessPmi } : {}),
     ...(exportedRootDatums.length ? { exportedRootDatums } : {}),
     ...(omittedRootDatums.length ? { omittedRootDatums } : {}) };

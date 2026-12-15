@@ -16,6 +16,7 @@
     "check:microkernel": "node scripts/check-microkernel-boundary.mjs --check",
     "check:antipatterns": "node scripts/check-kernel-antipatterns.mjs",
     "check:oracle": "node scripts/check-oracle.mjs",
+    "check:validator-meta": "node scripts/check-validator-meta.mjs",
     "check:kernel-invariants": "node --expose-gc scripts/check-kernel-invariants.mjs",
     "check:api": "node scripts/check-api-surface.mjs --check",
     "check:api:write": "node scripts/check-api-surface.mjs --write",

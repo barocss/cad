@@ -277,7 +277,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'export_step',
     title: 'Export STEP',
-    description: 'Export the active document (or given .bcad path) as deterministic ISO 10303-21 STEP.',
+    description: 'Export the active document (or given .bcad path) as deterministic ISO 10303-21 STEP with immediate re-import self cross-validation (enabled by default).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -285,6 +285,21 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
         path: { type: 'string', description: 'Optional .bcad input path (defaults to active document).' },
         name: { type: 'string' },
         includeContent: { type: 'boolean', description: 'Include full STEP text in response when out is provided (default: false).' },
+        verify: { type: 'boolean', description: 'Re-import exported STEP and compare solid count, volume, surface area, centroid, and bbox against source geometry (default: true).' },
+        verifyMode: { type: 'string', enum: ['refuse', 'warn'], description: 'When verification detects a tolerance breach: "refuse" returns structured refusal (default), "warn" returns status="warning".' },
+        verifyTolerances: {
+          type: 'object',
+          description: 'Optional custom verification tolerances.',
+          properties: {
+            volumeRelTol: { type: 'number' },
+            volumeAbsTolMm3: { type: 'number' },
+            surfaceAreaRelTol: { type: 'number' },
+            surfaceAreaAbsTolMm2: { type: 'number' },
+            centroidAbsTolMm: { type: 'number' },
+            bboxAbsTolMm: { type: 'number' },
+          },
+          additionalProperties: false,
+        },
       },
       additionalProperties: false,
     },
@@ -293,6 +308,8 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       out: { type: ['string', 'null'] },
       bytes: { type: 'integer' },
       sha256: { type: 'string' },
+      sourceRevision: { type: 'string' },
+      verification: { type: 'object' },
       content: { type: 'string' },
       scope: { type: 'object' },
     }, ['format', 'bytes', 'sha256']),

@@ -298,6 +298,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   if (sub === 'export') {
     const valueFlags = new Set([
       '--format', '-f', '--out', '-o', '--body', '--sheet', '--name',
+      '--verify-mode',
       '--view', '--sheet-size', '--orientation',
       '--break', '--break-start', '--break-end', '--break-gap', '--break-orientation', '--break-style', '--break-view',
     ]);
@@ -307,6 +308,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const body = getFlagValue(rest, ['--body']);
     const sheetRaw = getFlagValue(rest, ['--sheet']);
     const name = getFlagValue(rest, ['--name']);
+    const noVerify = rest.includes('--no-verify');
+    const verifyModeRaw = getFlagValue(rest, ['--verify-mode'])?.toLowerCase();
     const viewRaw = getFlagValue(rest, ['--view'])?.toLowerCase();
     const fourViews = rest.includes('--four-views');
     const sheetSizeRaw = getFlagValue(rest, ['--sheet-size'])?.toUpperCase();
@@ -348,6 +351,10 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       writeErr(`Invalid --orientation "${orientationRaw}". Expected landscape or portrait.`);
       return 2;
     }
+    if (verifyModeRaw !== undefined && verifyModeRaw !== 'refuse' && verifyModeRaw !== 'warn') {
+      writeErr(`Invalid --verify-mode "${verifyModeRaw}". Expected refuse or warn.`);
+      return 2;
+    }
 
     let breakView: ExportBreakViewOptions | undefined;
     if (breakJsonRaw !== undefined || breakStartRaw !== undefined || breakEndRaw !== undefined) {
@@ -387,6 +394,8 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(body ? { body } : {}),
         ...(sheet !== undefined ? { sheet } : {}),
         ...(name ? { name } : {}),
+        ...(noVerify ? { verify: false } : {}),
+        ...(verifyModeRaw === 'refuse' || verifyModeRaw === 'warn' ? { verifyMode: verifyModeRaw } : {}),
         ...(viewRaw && isValidDrawingView(viewRaw) ? { view: viewRaw } : {}),
         ...(fourViews ? { fourViews: true } : {}),
         ...(sheetSizeRaw && isValidSheetSizeName(sheetSizeRaw) ? { sheetSize: sheetSizeRaw } : {}),

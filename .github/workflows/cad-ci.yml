@@ -118,6 +118,8 @@ jobs:
           node --test scripts/check-bundle-size.test.mjs
           pnpm check:oracle
           node --test scripts/check-oracle.test.mjs
+          pnpm check:validator-meta
+          node --test scripts/check-validator-meta.test.mjs
           pnpm check:antipatterns
           node --test scripts/check-kernel-antipatterns.test.mjs
           pnpm check:kernel-invariants
