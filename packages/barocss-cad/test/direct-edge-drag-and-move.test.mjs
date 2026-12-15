@@ -381,3 +381,146 @@ test('directMoveEdges with autoReblend preserves adjacent G1 and G2 fillets acro
   assert.equal(reblendedG2.check.valid, true, reblendedG2.check.issues.join('; '));
   assert.deepEqual(reblendedG2.restoredContinuities, ['G2']);
 });
+
+test('directMoveEdges deforms coplanar split-line edges via translate (ridge/valley/shift), slide, and tilt with strict B-Rep validity', () => {
+  const splitBox = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'bx_sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 20] },
+      { id: 'bx', kind: 'extrude', sketch: 'bx_sk', height: 10, from: 0 },
+      { id: 'sl', kind: 'split-line', target: 'bx', faces: ['bx.top'], mode: 'intersection', plane: { origin: [15, 0, 0], normal: [1, 0, 0] } },
+    ],
+  }).outputs[0].brep;
+
+  const splitEdge = findEdgeNear(splitBox, [15, 10, 10]);
+  assert.ok(splitEdge.name && splitEdge.name.includes('top#'), `expected split edge name, got ${splitEdge.name}`);
+
+  // 1. classifyEdgeDrag on coplanar split edge reports symmetric maxSafeDistance (~15mm) for +X and -X slides
+  const clsPlusX = classifyEdgeDrag(splitBox, splitEdge.name, [1, 0, 0]);
+  assert.equal(clsPlusX.intent, 'slide-face');
+  assert.equal(clsPlusX.convexity, 'smooth');
+  assert.ok(Math.abs(clsPlusX.dihedralDeg - 180) < 1e-3);
+  assert.ok(Math.abs(clsPlusX.maxSafeDistance - 15) < 0.05, `plusX maxSafe=${clsPlusX.maxSafeDistance}`);
+
+  const clsMinusX = classifyEdgeDrag(splitBox, splitEdge.name, [-1, 0, 0]);
+  assert.equal(clsMinusX.intent, 'slide-face');
+  assert.ok(Math.abs(clsMinusX.maxSafeDistance - 15) < 0.05, `minusX maxSafe=${clsMinusX.maxSafeDistance}`);
+
+  const clsUpZ = classifyEdgeDrag(splitBox, splitEdge.name, [0, 0, 1]);
+  assert.equal(clsUpZ.intent, 'tilt-face');
+  assert.equal(clsUpZ.convexity, 'smooth');
+
+  // 2. Translate +8 Z -> pitched roof ridge: V = 6000 + 0.5 * 30 * 8 * 20 = 8400 mm^3
+  const ridge = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [0, 0, 8],
+  }, 'split_ridge');
+  assert.equal(ridge.check.valid, true, ridge.check.issues.join('; '));
+  assert.ok(Math.abs(ridge.volumeAfterMM3 - 8400) < 1e-2, `ridge vol=${ridge.volumeAfterMM3}`);
+  assert.ok(Math.abs(ridge.volumeDeltaMM3 - 2400) < 1e-2, `ridge delta=${ridge.volumeDeltaMM3}`);
+  assertStepRoundTrip(ridge.brep, 'split_ridge', 8400);
+
+  // 3. Translate -4 Z -> concave V-valley: V = 6000 - 0.5 * 30 * 4 * 20 = 4800 mm^3
+  const valley = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [0, 0, -4],
+  }, 'split_valley');
+  assert.equal(valley.check.valid, true, valley.check.issues.join('; '));
+  assert.ok(Math.abs(valley.volumeAfterMM3 - 4800) < 1e-2, `valley vol=${valley.volumeAfterMM3}`);
+
+  // 4. Asymmetric translate (+5 X, +8 Z) -> shifted roof peak at x=20, z=18: V = 8400 mm^3
+  const asymRidge = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [5, 0, 8],
+  }, 'split_asym_ridge');
+  assert.equal(asymRidge.check.valid, true, asymRidge.check.issues.join('; '));
+  assert.ok(Math.abs(asymRidge.volumeAfterMM3 - 8400) < 1e-2, `asym vol=${asymRidge.volumeAfterMM3}`);
+  const movedPeak = findEdgeNear(asymRidge.brep, [20, 10, 18]);
+  assert.ok(movedPeak, 'expected shifted peak edge at x=20, z=18');
+
+  // 5. Pure in-plane translate (+5 X) & mode:'slide' (+5 mm along +X) -> preserves exact volume (6000 mm^3)
+  const shiftInPlane = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [5, 0, 0],
+  }, 'split_shift');
+  assert.equal(shiftInPlane.check.valid, true, shiftInPlane.check.issues.join('; '));
+  assert.ok(Math.abs(shiftInPlane.volumeDeltaMM3) < 1e-4, `shift delta=${shiftInPlane.volumeDeltaMM3}`);
+  assert.ok(findEdgeNear(shiftInPlane.brep, [20, 10, 10]));
+
+  const slidSeam = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'slide',
+    along: [1, 0, 0],
+    distanceMM: 5,
+  }, 'split_slide');
+  assert.equal(slidSeam.check.valid, true, slidSeam.check.issues.join('; '));
+  assert.ok(Math.abs(slidSeam.volumeDeltaMM3) < 1e-4, `slide delta=${slidSeam.volumeDeltaMM3}`);
+  assert.ok(findEdgeNear(slidSeam.brep, [20, 10, 10]));
+
+  // 6. Mode:'tilt' (15 deg about default far edge) -> V = 6000 + 0.5 * 30 * (15 * sin(15°)) * 20
+  const tiltedRidge = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'tilt',
+    angleDeg: 15,
+  }, 'split_tilt');
+  const expectedTiltVol = 6000 + 0.5 * 30 * (15 * Math.sin((15 * Math.PI) / 180)) * 20;
+  assert.equal(tiltedRidge.check.valid, true, tiltedRidge.check.issues.join('; '));
+  assert.ok(
+    Math.abs(tiltedRidge.volumeAfterMM3 - expectedTiltVol) < 1e-2,
+    `tilt vol=${tiltedRidge.volumeAfterMM3}, exp=${expectedTiltVol}`,
+  );
+
+  // 7. Mode:'tilt' with explicit pivot ON the split edge hinges only targetFace while the sibling stays flat
+  const hingedHalf = directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'tilt',
+    targetFace: 'bx.top#1',
+    pivot: [15, 10, 10],
+    axis: [0, 1, 0],
+    angleDeg: 15,
+  }, 'split_hinge_half');
+  const expectedHingeVol = 6000 + 0.5 * 15 * (15 * Math.tan((15 * Math.PI) / 180)) * 20;
+  assert.equal(hingedHalf.check.valid, true, hingedHalf.check.issues.join('; '));
+  assert.ok(
+    Math.abs(hingedHalf.volumeAfterMM3 - expectedHingeVol) < 1e-1,
+    `hingedHalf vol=${hingedHalf.volumeAfterMM3}, exp=${expectedHingeVol}`,
+  );
+
+  // 8. Non-split outer edge on a split-line solid also moves cleanly (coplanar split vertex projection)
+  const frontTopHalf = findEdgeNear(splitBox, [7.5, 0, 10]);
+  const movedOuter = directMoveEdges(splitBox, {
+    edges: [frontTopHalf.name],
+    mode: 'slide',
+    along: [0, 1, 0],
+    distanceMM: 4,
+  }, 'split_outer_slide');
+  assert.equal(movedOuter.check.valid, true, movedOuter.check.issues.join('; '));
+  assert.ok(Math.abs(movedOuter.volumeAfterMM3 - 30 * 16 * 10) < 1e-2, `movedOuter vol=${movedOuter.volumeAfterMM3}`);
+
+  // 9. Degenerate split-edge moves (past boundary or piercing bottom face) are refused cleanly
+  assert.throws(() => directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'slide',
+    along: [1, 0, 0],
+    distanceMM: 16,
+  }, 'split_over_slide'), BrepError);
+
+  assert.throws(() => directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [0, 0, -10],
+  }, 'split_touch_bottom'), BrepError);
+
+  assert.throws(() => directMoveEdges(splitBox, {
+    edges: [splitEdge.name],
+    mode: 'translate',
+    offset: [0, 0, -12],
+  }, 'split_pierce_bottom'), BrepError);
+});

@@ -2,6 +2,7 @@ import { faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { analyticCone, analyticCylinder, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { BrepError, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { affinePcurveOnBilinearPlane, rebuildBilinearPlaneSurface } from '../brep/direct-heal.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { curveDomain, evaluateCurve, surfaceD1Into, surfaceDomain } from '../core/math.js';
@@ -182,6 +183,19 @@ function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
 
 function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
   const uniq = dedupePlanes(planes, tol, refPoint);
+  if (uniq.length === 2 && planes.length >= 3) {
+    // Coplanar split-face vertex (3+ incident planar faces collapsing to 2 distinct support planes):
+    // project refPoint orthogonally onto the unique line p0 ∩ p1.
+    const [p0, p1] = uniq;
+    const c = cross(p0.n, p1.n);
+    if (len(c) < 1e-8) {
+      refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `transformed face is parallel to an adjacent face at vertex ${vertexId}`);
+    }
+    const lineDir = unit(c);
+    const d0 = solve3([p0.n, p1.n, lineDir], [dot(p0.n, sub(p0.o, refPoint)), dot(p1.n, sub(p1.o, refPoint)), 0]);
+    if (!d0) refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_PARALLEL', `failed to intersect planes at vertex ${vertexId}`);
+    return add(refPoint, d0);
+  }
   if (uniq.length < 3) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_TOPOLOGY', `vertex ${vertexId} has fewer than 3 independent support planes after face transform`);
   }
@@ -453,75 +467,6 @@ function extendConeSurface(surface: Surface, cone: ConeEq, zMin: number, zMax: n
     }
   }
   return surface;
-}
-
-function rebuildBilinearPlaneSurface(
-  id: string,
-  points: readonly Point[],
-  origin: Point,
-  normal: Point,
-  xHint?: Point,
-): Surface {
-  const n = unit(normal);
-  let uAxis: Point;
-  if (xHint) {
-    const proj = sub(xHint, scale(n, dot(xHint, n)));
-    uAxis = len(proj) > 1e-9 ? unit(proj) : unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  } else {
-    uAxis = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n));
-  }
-  const vAxis = unit(cross(n, uAxis));
-
-  const localOrigin = points.length > 0
-    ? sub(points[0], scale(n, dot(sub(points[0], origin), n)))
-    : origin;
-
-  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-  for (const pt of points) {
-    const d = sub(pt, localOrigin);
-    const u = dot(d, uAxis);
-    const v = dot(d, vAxis);
-    if (u < uMin) uMin = u;
-    if (u > uMax) uMax = u;
-    if (v < vMin) vMin = v;
-    if (v > vMax) vMax = v;
-  }
-  if (!Number.isFinite(uMin)) { uMin = -1; uMax = 1; vMin = -1; vMax = 1; }
-  const pad = Math.max(0.5, 0.25 * Math.max(uMax - uMin, vMax - vMin, 1));
-  const at = (u: number, v: number): Point => add(localOrigin, add(scale(uAxis, u), scale(vAxis, v)));
-  return {
-    kind: 'surface',
-    id,
-    degreeU: 1,
-    degreeV: 1,
-    knotsU: [0, 0, 1, 1],
-    knotsV: [0, 0, 1, 1],
-    controlPoints: [
-      [at(uMin - pad, vMin - pad), at(uMin - pad, vMax + pad)],
-      [at(uMax + pad, vMin - pad), at(uMax + pad, vMax + pad)],
-    ],
-    weights: [[1, 1], [1, 1]],
-  };
-}
-
-function affinePcurveOnBilinearPlane(edgeCurve: Curve, surface: Surface, id: string): Curve {
-  const S00 = surface.controlPoints[0][0];
-  const dU = sub(surface.controlPoints[1][0], S00);
-  const dV = sub(surface.controlPoints[0][1], S00);
-  const uLen2 = dot(dU, dU);
-  const vLen2 = dot(dV, dV);
-  const controlPoints = edgeCurve.controlPoints.map(pt => {
-    const d = sub(pt, S00);
-    return [dot(d, dU) / uLen2, dot(d, dV) / vLen2, 0] as Point;
-  });
-  return {
-    kind: 'curve',
-    id,
-    degree: edgeCurve.degree,
-    knots: [...edgeCurve.knots],
-    controlPoints,
-    weights: [...edgeCurve.weights],
-  };
 }
 
 function extendCylinderSurface(surface: Surface, cyl: CylEq, zMin: number, zMax: number): Surface {
@@ -840,7 +785,8 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     const uniqCyls = dedupeCylinders(cyls, tol);
     const uniqCones = dedupeCones(cones, tol);
     if (uniqCyls.length === 0 && uniqCones.length === 0) {
-      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, v.point));
+      const refPt = planes.filter(p => p.selected).length >= 2 ? mapPoint(v.point) : v.point;
+      newVertexPoint.set(v.id, solvePlanarVertex(planes, tol, v.id, refPt));
     } else if (uniqCyls.length === 1 && uniqCones.length === 0) {
       const cy = uniqCyls[0];
       const refPt = cy.selected ? mapPoint(v.point) : v.point;
@@ -1079,9 +1025,9 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
       const ed = newEdgeMap.get(co.edge)!;
       if (!co.pcurve && ed.curve.degree === 1 && ed.curve.controlPoints.length === 2) {
         const pcurveId = `pc_${co.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
-        return { ...co, pcurve: affinePcurveForPlanarSurface(ed.curve, surf, pcurveId) };
+        return { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, pcurveId) };
       }
-      return co.pcurve ? { ...co, pcurve: affinePcurveForPlanarSurface(ed.curve, surf, co.pcurve.id) } : co;
+      return co.pcurve ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, surf, co.pcurve.id) } : co;
     }
     if (facesWithModifiedCyl.has(faceId)) {
       return co.pcurve ? { ...co, pcurve: null } : co;
@@ -1111,8 +1057,4 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transform-face resulted in zero or negative solid volume');
   }
   return attachOperationLineage(rebuilt, [brep], id, 'transform-face');
-}
-
-function affinePcurveForPlanarSurface(edgeCurve: Curve, surface: Surface, id: string): Curve {
-  return affinePcurveOnBilinearPlane(edgeCurve, surface, id);
 }

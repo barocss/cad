@@ -159,6 +159,9 @@ const SURFACE_EXTENT_OPTIONS = [
 ] as const;
 const SURFACE_NORMAL_FLIP_OPTIONS = [{ value: 'normal', label: 'Along normal' }, { value: 'flip', label: 'Flipped' }] as const;
 const SURFACE_REVOLVE_FLIP_OPTIONS = [{ value: 'normal', label: 'Counter-clockwise' }, { value: 'flip', label: 'Clockwise (flipped)' }] as const;
+const RAIL_REVOLVE_SCALE_OPTIONS = [{ value: 'radial-proportional', label: 'Radial proportional' }, { value: 'rigid-offset', label: 'Rigid offset' }] as const;
+const RAIL_REVOLVE_CAP_OPTIONS = [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No (open)' }] as const;
+const RAIL_REVOLVE_SOLID_OPTIONS = [{ value: 'yes', label: 'Solid body' }, { value: 'no', label: 'Sheet surface' }] as const;
 const SURFACE_LOFT_TRANSITION_OPTIONS = [{ value: 'ruled', label: 'Ruled (linear)' }, { value: 'smooth', label: 'Smooth (cubic)' }] as const;
 const SURFACE_LOFT_CLOSED_OPTIONS = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed ring' }] as const;
 const SURFACE_SWEEP_ORIENTATION_OPTIONS = [
@@ -2023,6 +2026,53 @@ export function editFieldsCore(
           },
         });
       }
+      break;
+    case 'rail-revolve':
+      out.push({
+        kind: 'choice',
+        key: 'scaleMode',
+        label: 'Scale mode',
+        options: RAIL_REVOLVE_SCALE_OPTIONS,
+        get: n => self<typeof node>(n).scaleMode ?? 'radial-proportional',
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'rigid-offset') next.scaleMode = 'rigid-offset';
+          else delete next.scaleMode;
+          return replace(n, i, next);
+        },
+      });
+      if (node.referenceRadius !== undefined) {
+        number('referenceRadius', 'Reference radius', 'mm', (n, ctx) => ctx.num((n as typeof node).referenceRadius!), (n, referenceRadius) => ({ ...(n as typeof node), referenceRadius }));
+      }
+      out.push({
+        kind: 'choice',
+        key: 'capEnds',
+        label: 'Cap ends',
+        options: RAIL_REVOLVE_CAP_OPTIONS,
+        get: n => (self<typeof node>(n).capEnds === false ? 'no' : 'yes'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'no') next.capEnds = false;
+          else delete next.capEnds;
+          return replace(n, i, next);
+        },
+      });
+      out.push({
+        kind: 'choice',
+        key: 'solid',
+        label: 'Output',
+        options: RAIL_REVOLVE_SOLID_OPTIONS,
+        get: n => (self<typeof node>(n).solid === false ? 'no' : 'yes'),
+        set: (n, v) => {
+          const cur = self<typeof node>(n);
+          const next = { ...cur };
+          if (v === 'no') next.solid = false;
+          else delete next.solid;
+          return replace(n, i, next);
+        },
+      });
       break;
     case 'surface-loft':
       if (node.sections.length >= 3) {

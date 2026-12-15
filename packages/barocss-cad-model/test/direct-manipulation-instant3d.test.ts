@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { checkBrep } from '@barocss/cad';
 import { primitives } from '../src/app/primitives';
+import { commandById } from '../src/app/commands';
+import { editFields } from '../src/app/editFields';
 import { cylinderPart, rectanglePart, starterDoc, withNode } from '../src/doc/graph';
 import { emptyDoc } from '../src/doc/types';
 import { featureLabel } from '../src/doc/labels';
@@ -263,4 +265,128 @@ test('#113/#124 directMoveEdge slide/tilt + Instant3D provenance on direct-move-
   );
   const prism64Ev = evaluateDoc(prism64Doc, 4);
   assert.equal(prism64Ev.ok, true, `64-sided prism failed: ${JSON.stringify(prism64Ev.error)}`);
+});
+
+test('direct-move-edge command deforms split-line edges (translate/slide/tilt) with Undo/Redo and strict B-Rep validity', () => {
+  const baseBox = rectanglePart(30, 20, 10);
+  const splitDoc = withNode(baseBox, {
+    kind: 'split-line',
+    parent: { node: 1, side: 'solid' },
+    faces: ['n1.top'],
+    mode: 'intersection',
+    planeAxis: 'x',
+    planeOffset: 15,
+  });
+  const splitEv = evaluateDoc(splitDoc, 0);
+  assert.equal(splitEv.ok, true, `split-line failed: ${JSON.stringify(splitEv.error)}`);
+  const body = splitEv.bodies[0];
+  const splitEdgeIdx = body.mesh.edges.findIndex(e => e.names.some(n => n.includes('top#1') && n.includes('top#2')));
+  assert.ok(splitEdgeIdx >= 0, `expected split-line edge on n1.top#1|n1.top#2, got ${body.mesh.edges.map(e => e.names.join(',')).join(' ; ')}`);
+
+  const cmd = commandById('direct-move-edge');
+  assert.ok(cmd, 'direct-move-edge command must be registered');
+
+  const emptyCtx = {
+    doc: splitDoc,
+    bodies: splitEv.bodies,
+    selection: { bodies: [], faces: [], edges: [], sketches: [], vertices: [] },
+  } as never;
+  assert.equal(cmd!.available(emptyCtx).ok, false);
+
+  const edgeCtx = {
+    doc: splitDoc,
+    bodies: splitEv.bodies,
+    selection: { bodies: [], faces: [], edges: [{ body: 0, edge: splitEdgeIdx }], sketches: [], vertices: [] },
+  } as never;
+  assert.equal(cmd!.available(edgeCtx).ok, true);
+  const defs = cmd!.defaults!(edgeCtx);
+  assert.equal(defs.mode, 'translate');
+  assert.ok(Math.abs(Number(defs.dz) - 5) < 1e-3, `expected default dz=+5 along +Z top normal, got ${defs.dz}`);
+  assert.equal(cmd!.handles!(edgeCtx, defs).length, 3);
+  assert.equal(cmd!.handles!(edgeCtx, { ...defs, mode: 'slide' }).length, 1);
+  assert.equal(cmd!.handles!(edgeCtx, { ...defs, mode: 'tilt' }).length, 1);
+
+  // 1. Translate +8 Z -> pitched roof ridge (V = 6000 + 2400 = 8400 mm^3)
+  const ridgeDoc = cmd!.build!(edgeCtx, { ...defs, mode: 'translate', dx: 0, dy: 0, dz: 8 });
+  const ridgeEv = evaluateDoc(ridgeDoc, 1);
+  assert.equal(ridgeEv.ok, true, `ridge failed: ${JSON.stringify(ridgeEv.error)}`);
+  assert.ok(Math.abs(ridgeEv.bodies[0].volume! - 8400) < 1, `ridge vol=${ridgeEv.bodies[0].volume}`);
+  const ridgeBrep = partSnapshot(ridgeDoc).outputs[0]?.brep;
+  assert.ok(ridgeBrep && checkBrep(ridgeBrep, { strict: true }).valid, 'ridge B-Rep must pass strict check');
+
+  // Verify editFields on the created direct-move-edge node
+  const nodeIdx = ridgeDoc.nodes.length - 1;
+  const flds = editFields(ridgeDoc.nodes, nodeIdx, ridgeDoc.parameters);
+  assert.ok(flds.some(f => f.key === 'dz'), 'expected dz edit field on direct-move-edge node');
+
+  // Undo/Redo round-trip via commandStack
+  let stack = createCommandStack(splitDoc);
+  stack = applyCommand(stack, { label: 'Move edge', apply: () => ridgeDoc });
+  assert.equal(stack.present.nodes.length, splitDoc.nodes.length + 1);
+  stack = undo(stack);
+  assert.equal(stack.present.nodes.length, splitDoc.nodes.length);
+  stack = redo(stack);
+  assert.equal(stack.present.nodes.length, splitDoc.nodes.length + 1);
+
+  // 2. Slide +5 mm -> seam shifts in-plane preserving exact 6000 mm^3 volume
+  const slideDoc = cmd!.build!(edgeCtx, { ...defs, mode: 'slide', distance: 5 });
+  const slideEv = evaluateDoc(slideDoc, 2);
+  assert.equal(slideEv.ok, true, `slide failed: ${JSON.stringify(slideEv.error)}`);
+  assert.ok(Math.abs(slideEv.bodies[0].volume! - 6000) < 1, `slide vol=${slideEv.bodies[0].volume}`);
+
+  // 3. Tilt 15° -> tilted ridge (V = 6000 + 4500 * sin(15°))
+  const tiltDoc = cmd!.build!(edgeCtx, { ...defs, mode: 'tilt', angle: 15 });
+  const tiltEv = evaluateDoc(tiltDoc, 3);
+  assert.equal(tiltEv.ok, true, `tilt failed: ${JSON.stringify(tiltEv.error)}`);
+  const expTilt = 6000 + 4500 * Math.sin((15 * Math.PI) / 180);
+  assert.ok(Math.abs(tiltEv.bodies[0].volume! - expTilt) < 1, `tilt vol=${tiltEv.bodies[0].volume}, exp=${expTilt}`);
+});
+
+test('rail-revolve and worm-wheel interactive commands build, evaluate, and expose Inspector editFields', () => {
+  // 1. rail-revolve: open profile on XZ + closed rectangle rail on XY
+  let rrDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    profile: 'polygon',
+    closed: false,
+    points: [[20, 0], [12, 30]],
+  });
+  rrDoc = withNode(rrDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-20, -20],
+    max: [20, 20],
+  });
+  const rrCmd = commandById('rail-revolve');
+  assert.ok(rrCmd, 'rail-revolve command must be registered');
+  const rrCtx = {
+    doc: rrDoc,
+    bodies: [],
+    selection: { bodies: [], faces: [], edges: [], sketches: [0, 1], vertices: [] },
+  } as never;
+  assert.equal(rrCmd!.available(rrCtx).ok, true);
+  const rrBuilt = rrCmd!.build!(rrCtx, { ...rrCmd!.defaults!(rrCtx), axis: 'y', axisOffset: 0, scaleMode: 'radial-proportional', capEnds: 'yes', solid: 'yes' });
+  const rrEv = evaluateDoc(rrBuilt, 1);
+  assert.equal(rrEv.ok, true, `rail-revolve eval failed: ${JSON.stringify(rrEv.error)}`);
+  assert.ok(rrEv.bodies.length >= 1);
+  const rrFields = editFields(rrBuilt.nodes, rrBuilt.nodes.length - 1, rrBuilt.parameters);
+  assert.ok(rrFields.some(f => f.key === 'scaleMode'));
+  assert.ok(rrFields.some(f => f.key === 'solid'));
+
+  // 2. worm-wheel standalone command
+  const wwCmd = commandById('worm-wheel');
+  assert.ok(wwCmd, 'worm-wheel command must be registered');
+  const wwCtx = {
+    doc: emptyDoc(),
+    bodies: [],
+    selection: { bodies: [], faces: [], edges: [], sketches: [], vertices: [] },
+  } as never;
+  assert.equal(wwCmd!.available(wwCtx).ok, true);
+  const wwDoc = wwCmd!.build!(wwCtx, wwCmd!.defaults!(wwCtx));
+  assert.equal(wwDoc.nodes[wwDoc.nodes.length - 1].kind, 'worm-wheel');
+  const wwEv = evaluateDoc(wwDoc, 2);
+  assert.equal(wwEv.ok, true, `worm-wheel eval failed: ${JSON.stringify(wwEv.error)}`);
+  assert.ok(wwEv.bodies.length === 1 && (wwEv.bodies[0].volume ?? 0) > 0);
+  const wwFields = editFields(wwDoc.nodes, wwDoc.nodes.length - 1, wwDoc.parameters);
+  assert.ok(wwFields.some(f => f.key === 'z' && f.label === 'Teeth'));
 });

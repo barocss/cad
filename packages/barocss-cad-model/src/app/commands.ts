@@ -15,6 +15,7 @@ import { splitLineCommand } from './splitLineCommand';
 import { replaceFaceCommand } from './replaceFaceCommand';
 import { pivotFaceCommand } from './pivotFaceCommand';
 import { transformFaceCommand } from './transformFaceCommand';
+import { directMoveEdgeCommand } from './directMoveEdgeCommand';
 import { removeHistoryCommand } from './removeHistoryCommand';
 import { rotateCommand } from './rotateCommand';
 import { moveCommand } from './moveCommand';
@@ -46,6 +47,7 @@ import {
   surfacePatchCommand,
   surfaceExtrudeCommand,
   surfaceRevolveCommand,
+  railRevolveCommand,
   surfaceLoftCommand,
   surfaceSweepCommand,
   offsetSurfaceCommand,
@@ -1226,6 +1228,7 @@ const allCommands: Command[] = [
   surfacePatchCommand,
   surfaceExtrudeCommand,
   surfaceRevolveCommand,
+  railRevolveCommand,
   surfaceLoftCommand,
   surfaceSweepCommand,
   offsetSurfaceCommand,
@@ -2412,6 +2415,7 @@ const allCommands: Command[] = [
   planeAlongPathCommand,
   ...extendedConstructionPlaneCommands,
   transformFaceCommand,
+  directMoveEdgeCommand,
   removeHistoryCommand,
 ];
 /** The subd node the picked body comes from (its own output), or the part's only one; null when neither. */
