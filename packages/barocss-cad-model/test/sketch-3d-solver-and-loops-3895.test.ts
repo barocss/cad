@@ -266,3 +266,57 @@ test('#3895 [5]: tilted 3D cubic spline3d loop (reversed orientation) & split ci
     assert.ok(Math.abs(half.area - 0.5 * Math.PI * 100) < 0.1);
   }
 });
+
+test('#3980 [6]: antiparallel offset vertical plane deduplication & 5+ control-point / closed spline3d NURBS preservation', () => {
+  // 1. Vertical offset plane x = 20 with ±2e-6 Z-tilt noise across corners (producing [+1,0,+2e-6] and [+1,0,-2e-6] normals)
+  const verticalRect: Sketch3DEntity[] = [
+    { kind: 'point3d', id: 'v0', at: [20, 0, 0] },
+    { kind: 'point3d', id: 'v1', at: [20 + 2e-5, 10, 0] },
+    { kind: 'point3d', id: 'v2', at: [20, 10, 10] },
+    { kind: 'point3d', id: 'v3', at: [20, 0, 10] },
+    { kind: 'line3d', id: 'e1', startPointId: 'v0', endPointId: 'v1' },
+    { kind: 'line3d', id: 'e2', startPointId: 'v1', endPointId: 'v2' },
+    { kind: 'line3d', id: 'e3', startPointId: 'v2', endPointId: 'v3' },
+    { kind: 'line3d', id: 'e4', startPointId: 'v3', endPointId: 'v0' },
+  ];
+  const vertLoops = extractPlanarLoops3D({ entities3d: verticalRect });
+  assert.equal(vertLoops.length, 1, `expected exactly 1 deduplicated loop on x=20, got ${vertLoops.map(l => l.id).join(', ')}`);
+  assert.equal(vertLoops[0].id, 'loop3d[e1,e2,e3,e4]');
+  assert.ok(Math.abs(vertLoops[0].area - 100) < 0.05);
+
+  // 2. 5-control-point planar spline3d + closing line3d must preserve NURBS (never degrade to straight line!)
+  const spline5Entities: Sketch3DEntity[] = [
+    { kind: 'point3d', id: 'p0', at: [0, 0, 5] },
+    { kind: 'point3d', id: 'p1', at: [5, 12, 5] },
+    { kind: 'point3d', id: 'p2', at: [10, 16, 5] },
+    { kind: 'point3d', id: 'p3', at: [15, 12, 5] },
+    { kind: 'point3d', id: 'p4', at: [20, 0, 5] },
+    { kind: 'spline3d', id: 'sp5', controlPointIds: ['p0', 'p1', 'p2', 'p3', 'p4'] },
+    { kind: 'line3d', id: 'chord', startPointId: 'p4', endPointId: 'p0' },
+  ];
+  const sp5Loops = extractPlanarLoops3D({ entities3d: spline5Entities });
+  assert.equal(sp5Loops.length, 1);
+  assert.equal(sp5Loops[0].id, 'loop3d[chord,sp5]');
+  assert.ok(sp5Loops[0].outer.some(seg => seg.kind === 'nurbs'), '5-control-point spline3d must preserve NURBS segment');
+  assert.ok(sp5Loops[0].area > 150, `expected curved area > 150, got ${sp5Loops[0].area}`);
+  const builtSp5 = partSnapshot({
+    version: 1,
+    parameters: {},
+    nodes: [sp5Loops[0].sketchNode, { kind: 'extrude', sketch: 0, height: 4 }],
+  });
+  assert.equal(checkBrep(builtSp5.outputs[0].brep, { strict: true }).valid, true);
+
+  // 3. Single closed 5-point spline3d (start === end) extracts a valid curved closed loop!
+  const closedSpline: Sketch3DEntity[] = [
+    { kind: 'point3d', id: 'c0', at: [0, 0, 10] },
+    { kind: 'point3d', id: 'c1', at: [12, 0, 10] },
+    { kind: 'point3d', id: 'c2', at: [12, 12, 10] },
+    { kind: 'point3d', id: 'c3', at: [0, 12, 10] },
+    { kind: 'spline3d', id: 'closed_sp', controlPointIds: ['c0', 'c1', 'c2', 'c3', 'c0'] },
+  ];
+  const closedLoops = extractPlanarLoops3D({ entities3d: closedSpline });
+  assert.equal(closedLoops.length, 1, 'single closed spline3d must extract 1 loop');
+  assert.equal(closedLoops[0].id, 'loop3d[closed_sp]');
+  assert.ok(closedLoops[0].outer.every(seg => seg.kind === 'nurbs'));
+  assert.ok(closedLoops[0].area > 20);
+});

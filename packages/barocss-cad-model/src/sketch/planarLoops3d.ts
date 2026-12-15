@@ -7,6 +7,7 @@
 // - Exact 3D `@barocss/cad` NURBS `boundaryCurves: Curve[]` for `surface-patch` / `patchSurface`
 // - Persistent canonical region ID (`loop3d[id1,id2,...]`) invariant across save/reopen and parameter edits.
 import {
+  evaluateNurbs2,
   extractMinimalCurveRegions,
   regionMoments,
   restrictNurbs2Interval,
@@ -416,11 +417,71 @@ function addUniqueCandidatePlane(
   const normal = canonicalNormalOrientation(normalRaw);
   const d = dot(origin, normal);
   for (const existing of planes) {
-    if (Math.abs(dot(existing.normal, normal)) >= 1 - 1e-5 && Math.abs(existing.d - d) <= tol * 4) {
+    const dDot = dot(existing.normal, normal);
+    if (Math.abs(dDot) >= 1 - 1e-5 && Math.abs(existing.d - (dDot >= 0 ? d : -d)) <= tol * 4) {
       return;
     }
   }
   planes.push({ origin, normal, d });
+}
+
+/** Convert a 2D planar spline with arbitrary >= 3 control points into exact NURBS CurveSegment2 piece(s). */
+function splinePolesToCurveSegments(poles2: readonly P2[], tag: string, tol: number): CurveSegment2[] {
+  if (poles2.length < 3) return [];
+  const first = poles2[0];
+  const last = poles2[poles2.length - 1];
+  const isClosed = Math.hypot(last[0] - first[0], last[1] - first[1]) <= tol;
+
+  if (!isClosed && (poles2.length === 3 || poles2.length === 4)) {
+    const bez = bezierPolesToCurveSegment(poles2, tag);
+    return bez ? [bez] : [];
+  }
+
+  // Exact clamped uniform cubic B-spline (degree = min(3, n - 1)) preserving arbitrary 5+ control points (#3980)
+  const n = poles2.length;
+  const degree = Math.min(3, n - 1);
+  const knots: number[] = [];
+  for (let i = 0; i <= degree; i++) knots.push(0);
+  const internalCount = n - degree - 1;
+  for (let i = 1; i <= internalCount; i++) knots.push(i / (internalCount + 1));
+  for (let i = 0; i <= degree; i++) knots.push(1);
+  const controlPoints: readonly (readonly [number, number])[] = poles2.map(p => [p[0], p[1]] as const);
+  const weights: number[] = poles2.map(() => 1);
+  const nurbs: NurbsCurve2 = { degree, knots, controlPoints, weights };
+
+  // Verify non-degenerate curve span
+  let maxDist = 0;
+  for (let k = 1; k <= 8; k++) {
+    const pt = evaluateNurbs2(nurbs, k / 8);
+    maxDist = Math.max(maxDist, Math.hypot(pt[0] - first[0], pt[1] - first[1]));
+  }
+  if (!(maxDist > tol)) return [];
+
+  if (isClosed) {
+    // Split closed single-curve spline into 2 smooth NURBS halves at u = 0.5 so extractMinimalCurveRegions
+    // sees a valid 2-vertex curved closed loop with distinct junctions.
+    const halves = [
+      ...restrictNurbs2Interval(nurbs, 0, 0.5, 16),
+      ...restrictNurbs2Interval(nurbs, 0.5, 1, 16),
+    ];
+    return halves.map(c => ({
+      kind: 'curve' as const,
+      f: (t: number) => evaluateNurbs2(c, t),
+      t0: 0,
+      t1: 1,
+      nurbs: c,
+      tag,
+    }));
+  }
+
+  return [{
+    kind: 'curve',
+    f: (t: number) => evaluateNurbs2(nurbs, t),
+    t0: 0,
+    t1: 1,
+    nurbs,
+    tag,
+  }];
 }
 
 function pointDistanceToPlane(p: Vec3, plane: CandidatePlane3D): number {
@@ -510,8 +571,26 @@ export function extractPlanarLoops3D(
   for (let i = 0; i < curves.length; i++) {
     const c = curves[i];
     if (c.interior.length > 0) {
-      const n = cross(sub(c.interior[0], c.start), sub(c.end, c.start));
-      addUniqueCandidatePlane(candidatePlanes, c.start, n, tol);
+      const nDirect = cross(sub(c.interior[0], c.start), sub(c.end, c.start));
+      if (len(nDirect) > 1e-9) {
+        addUniqueCandidatePlane(candidatePlanes, c.start, nDirect, tol);
+      } else {
+        // Closed curved primitive (start ≈ end): derive plane normal from interior control points
+        const allPts = [c.start, ...c.interior, c.end];
+        for (let a = 1; a < allPts.length - 1; a++) {
+          const va = sub(allPts[a], c.start);
+          if (len(va) <= tol) continue;
+          for (let b = a + 1; b < allPts.length; b++) {
+            const vb = sub(allPts[b], c.start);
+            const n = cross(va, vb);
+            if (len(n) > tol * Math.max(len(va), len(vb))) {
+              addUniqueCandidatePlane(candidatePlanes, c.start, n, tol);
+              a = allPts.length;
+              break;
+            }
+          }
+        }
+      }
     }
   }
   for (let vi = 0; vi < vertices.length; vi++) {
@@ -571,13 +650,12 @@ export function extractPlanarLoops3D(
         }
       } else if (c.kind === 'spline' && c.interior.length >= 1) {
         const poles2: P2[] = [a2, ...c.interior.map(p => toLocal(frame, p)), b2];
-        if (poles2.length === 3 || poles2.length === 4) {
-          const bez = bezierPolesToCurveSegment(poles2, c.id);
-          if (bez) {
-            segs2d.push(bez);
-            continue;
-          }
+        const splineSegs = splinePolesToCurveSegments(poles2, c.id, tol);
+        if (splineSegs.length > 0) {
+          segs2d.push(...splineSegs);
         }
+        // Never silently degrade a curved spline3d into a straight chord
+        continue;
       }
       if (Math.hypot(b2[0] - a2[0], b2[1] - a2[1]) > tol * 0.1) {
         segs2d.push({ kind: 'line', a: a2, b: b2, tag: c.id });

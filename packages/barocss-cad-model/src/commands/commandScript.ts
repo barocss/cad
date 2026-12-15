@@ -607,6 +607,8 @@ export function exportDocumentToCommandScript(
       }
 
       case 'difference': {
+        const resolvedOffset = node.offset !== undefined ? resolveDim(node.offset, doc.parameters) : undefined;
+        const resolvedRoundRadius = node.roundRadius !== undefined ? resolveDim(node.roundRadius, doc.parameters) : undefined;
         commands.push({
           id: 'boolean',
           label: id,
@@ -615,11 +617,11 @@ export function exportDocumentToCommandScript(
             targetNode: mapIdx(node.parent.node),
             toolNode: mapIdx(node.tool.node),
             ...(node.keepTool ? { keepTool: true } : {}),
-            ...(typeof node.offset === 'number' ? { offset: node.offset } : {}),
+            ...(resolvedOffset !== undefined && Number.isFinite(resolvedOffset) ? { offset: resolvedOffset } : {}),
             ...(node.offsetFaces ? { offsetFaces: node.offsetFaces } : {}),
-            ...(node.facesToOffset?.length ? { facesToOffset: [...node.facesToOffset] } : {}),
+            ...(node.facesToOffset?.length ? { facesToOffset: node.facesToOffset.map(f => remapTopologyRef(f, id, 'difference')) } : {}),
             ...(node.offsetEdges ? { offsetEdges: node.offsetEdges } : {}),
-            ...(typeof node.roundRadius === 'number' ? { roundRadius: node.roundRadius } : {}),
+            ...(resolvedRoundRadius !== undefined && Number.isFinite(resolvedRoundRadius) ? { roundRadius: resolvedRoundRadius } : {}),
           },
         });
         recordMapping(i, id);

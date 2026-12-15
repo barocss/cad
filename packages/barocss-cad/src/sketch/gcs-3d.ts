@@ -723,8 +723,14 @@ function compileSketch3D(sketch: GcsSketch3): {
         } else if (c.splineId !== undefined) {
           const sp = splineById.get(c.splineId);
           if (!sp) return { ok: false, message: `Constraint "${c.id}" references unknown spline "${c.splineId}".` };
-          const s0 = c.end === 'end' ? sp[sp.length - 2] : sp[0];
-          const s1 = c.end === 'end' ? sp[sp.length - 1] : sp[1];
+          const spEnd = sp[sp.length - 1];
+          const useEnd = c.end === 'end'
+            ? true
+            : c.end === 'start'
+              ? false
+              : (l0 === spEnd || l1 === spEnd);
+          const s0 = useEnd ? sp[sp.length - 2] : sp[0];
+          const s1 = useEnd ? sp[sp.length - 1] : sp[1];
           compiled.push({
             id: c.id,
             constraint: c,
@@ -887,18 +893,29 @@ function compileSketch3D(sketch: GcsSketch3): {
         const initDot = initDx * nx + initDy * ny + initDz * nz;
         const branchSign = c.signed || c.valueDeg < 0 ? 1 : (initDot < -1e-6 ? -1 : 1);
         const sinTarget = branchSign * Math.sin(c.valueDeg * DEG2RAD);
+        const isPerpToPlane = Math.abs(Math.abs(c.valueDeg) - 90) <= 1e-6;
+        const normalSign = sinTarget >= 0 ? 1 : -1;
         compiled.push({
           id: c.id,
           constraint: c,
           pointIndices: uniquePts([i0, i1]),
-          rowNames: ['sin_angle'],
-          intrinsicRank: 1,
+          rowNames: isPerpToPlane ? ['cx', 'cy', 'cz', 'hemi'] : ['sin_angle'],
+          intrinsicRank: isPerpToPlane ? 2 : 1,
           evalRows: (coords, out, off) => {
             const dx = coords[i1 * 3] - coords[i0 * 3];
             const dy = coords[i1 * 3 + 1] - coords[i0 * 3 + 1];
             const dz = coords[i1 * 3 + 2] - coords[i0 * 3 + 2];
             const len = Math.max(LEN_EPS, Math.hypot(dx, dy, dz));
-            out[off] = (dx * nx + dy * ny + dz * nz) / len - sinTarget;
+            if (isPerpToPlane) {
+              // Parallel to plane normal (2 DOF removed): use cross product u x n = 0 to avoid vanishing Jacobian at ±90 deg
+              const ux = dx / len, uy = dy / len, uz = dz / len;
+              out[off] = uy * nz - uz * ny;
+              out[off + 1] = uz * nx - ux * nz;
+              out[off + 2] = ux * ny - uy * nx;
+              out[off + 3] = Math.max(0, 1 - normalSign * (ux * nx + uy * ny + uz * nz));
+            } else {
+              out[off] = (dx * nx + dy * ny + dz * nz) / len - sinTarget;
+            }
           },
         });
         break;
@@ -1077,39 +1094,45 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
       return maxAbs;
     };
 
-    const evalFullResidual = (curCoords: Float64Array, out: number[]): number => {
+    const evalResidualPass = (curCoords: Float64Array, out: number[], includeDrag: boolean): number => {
       evalConstraintResidual(curCoords, out);
-      let off = nConsRows;
-      for (const pi of dragPts) {
-        const d = dragMap.get(pi)!;
-        const w = Math.sqrt(d.weight);
-        out[off] = w * (curCoords[pi * 3] - d.x);
-        out[off + 1] = w * (curCoords[pi * 3 + 1] - d.y);
-        out[off + 2] = w * (curCoords[pi * 3 + 2] - d.z);
-        off += 3;
+      const activeRows = includeDrag ? nTotalRows : nConsRows;
+      if (includeDrag) {
+        let off = nConsRows;
+        for (const pi of dragPts) {
+          const d = dragMap.get(pi)!;
+          const w = Math.sqrt(d.weight);
+          out[off] = w * (curCoords[pi * 3] - d.x);
+          out[off + 1] = w * (curCoords[pi * 3 + 1] - d.y);
+          out[off + 2] = w * (curCoords[pi * 3 + 2] - d.z);
+          off += 3;
+        }
       }
       let cost = 0;
-      for (let i = 0; i < nTotalRows; i++) cost += 0.5 * out[i] * out[i];
+      for (let i = 0; i < activeRows; i++) cost += 0.5 * out[i] * out[i];
       return cost;
     };
 
-    if (nVars > 0 && nTotalRows > 0) {
-      const rCur = new Array<number>(nTotalRows).fill(0);
-      const rPlus = new Array<number>(nTotalRows).fill(0);
-      const rMinus = new Array<number>(nTotalRows).fill(0);
-      const rTrial = new Array<number>(nTotalRows).fill(0);
-      let cost = evalFullResidual(coords, rCur);
+    const runLmPass = (includeDrag: boolean): void => {
+      const activeRows = includeDrag ? nTotalRows : nConsRows;
+      if (nVars === 0 || activeRows === 0) return;
+
+      const rCur = new Array<number>(activeRows).fill(0);
+      const rPlus = new Array<number>(activeRows).fill(0);
+      const rMinus = new Array<number>(activeRows).fill(0);
+      const rTrial = new Array<number>(activeRows).fill(0);
+      let cost = evalResidualPass(coords, rCur, includeDrag);
       let maxConsRes = evalConstraintResidual(coords, rCur);
       let lambda = 1e-6;
       const fdH = 1e-7;
 
-      const J = new Float64Array(nTotalRows * nVars);
+      const J = new Float64Array(activeRows * nVars);
       const JTJ = new Float64Array(nVars * nVars);
       const JTr = new Float64Array(nVars);
       const trialCoords = Float64Array.from(coords);
 
       for (let iter = 0; iter < maxIterations; iter++) {
-        if (maxConsRes <= tolerance && nDragRows === 0) break;
+        if (maxConsRes <= tolerance && !includeDrag) break;
         totalIterations++;
 
         // Central finite-difference Jacobian (O(h^2) accuracy, smooth across all 3D constraints)
@@ -1118,12 +1141,12 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
           const axis = v % 3;
           const orig = coords[pi * 3 + axis];
           coords[pi * 3 + axis] = orig + fdH;
-          evalFullResidual(coords, rPlus);
+          evalResidualPass(coords, rPlus, includeDrag);
           coords[pi * 3 + axis] = orig - fdH;
-          evalFullResidual(coords, rMinus);
+          evalResidualPass(coords, rMinus, includeDrag);
           coords[pi * 3 + axis] = orig;
           const inv2h = 0.5 / fdH;
-          for (let row = 0; row < nTotalRows; row++) {
+          for (let row = 0; row < activeRows; row++) {
             J[row * nVars + v] = (rPlus[row] - rMinus[row]) * inv2h;
           }
         }
@@ -1131,7 +1154,7 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
         // Assemble J^T J and -J^T r
         JTJ.fill(0);
         JTr.fill(0);
-        for (let row = 0; row < nTotalRows; row++) {
+        for (let row = 0; row < activeRows; row++) {
           const rowOff = row * nVars;
           const rv = rCur[row];
           for (let a = 0; a < nVars; a++) {
@@ -1156,7 +1179,7 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
           const g = Math.abs(JTr[a]);
           if (g > maxGrad) maxGrad = g;
         }
-        if (maxGrad <= 1e-13 && maxConsRes <= tolerance) break;
+        if (maxGrad <= 1e-13 && (includeDrag || maxConsRes <= tolerance)) break;
 
         let accepted = false;
         for (let attempt = 0; attempt < 12; attempt++) {
@@ -1186,15 +1209,15 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
             trialCoords[pi * 3 + axis] = coords[pi * 3 + axis] + step[v] * stepScale;
           }
 
-          const trialCost = evalFullResidual(trialCoords, rTrial);
+          const trialCost = evalResidualPass(trialCoords, rTrial, includeDrag);
           if (Number.isFinite(trialCost) && trialCost < cost) {
             coords.set(trialCoords);
-            for (let i = 0; i < nTotalRows; i++) rCur[i] = rTrial[i];
+            for (let i = 0; i < activeRows; i++) rCur[i] = rTrial[i];
             cost = trialCost;
             maxConsRes = evalConstraintResidual(coords, rCur);
             lambda = Math.max(1e-10, lambda * 0.3);
             accepted = true;
-            if (maxStep * stepScale < 1e-12 && maxConsRes <= tolerance) {
+            if (maxStep * stepScale < 1e-12 && (includeDrag || maxConsRes <= tolerance)) {
               iter = maxIterations;
             }
             break;
@@ -1204,6 +1227,15 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
 
         if (!accepted) break;
       }
+    };
+
+    if (nDragRows > 0) {
+      // Pass 1: pull free points smoothly toward interactive drag targets alongside hard constraints
+      runLmPass(true);
+      // Pass 2: project back strictly onto the hard-constraint manifold without drag bias (#3979)
+      if (nConsRows > 0) runLmPass(false);
+    } else {
+      runLmPass(false);
     }
 
     // Rank, redundancy, conflict, and per-point freedom analysis on constraint Jacobian (excluding drag)
@@ -1296,7 +1328,8 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
     cc.evalRows(coords, tmp, 0);
     for (let k = 0; k < cc.rowNames.length; k++) {
       const val = tmp[k];
-      if (Math.abs(val) > maxResidual) maxResidual = Math.abs(val);
+      if (!Number.isFinite(val)) maxResidual = Infinity;
+      else if (Math.abs(val) > maxResidual) maxResidual = Math.abs(val);
       residuals.push({ constraintId: cc.id, component: cc.rowNames[k], value: val });
     }
   }

@@ -285,3 +285,105 @@ test('#3895 [4]: upfront finite & domain validation rejects poisoned 3D inputs c
   assert.equal(solveGcs3D({ points: [], constraints: [] }, { tolerance: Number.NaN }).diagnosticCode, 'GCS3D_INVALID_INPUT');
   assert.equal(solveGcs3D({ points: [], constraints: [] }, { maxIterations: Number.POSITIVE_INFINITY }).diagnosticCode, 'GCS3D_INVALID_INPUT');
 });
+
+test('#3979 [5]: interactive drag converges onto hard-constraint manifold without false GCS3D_CONFLICTING', () => {
+  // Exact #3979 Problem 1 repro: p0 fixed, p1 on radius-10 sphere dragged toward (20, 0, 0)
+  const dragRes = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [{ id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 }],
+  }, {
+    drag: [{ pointId: 'p1', x: 20, y: 0, z: 0 }],
+  });
+  assert.equal(dragRes.converged, true);
+  assert.equal(dragRes.status, 'under-constrained');
+  assert.notEqual(dragRes.diagnosticCode, 'GCS3D_CONFLICTING');
+  assert.ok(dragRes.maxResidual <= 1e-6, `expected maxResidual <= 1e-6, got ${dragRes.maxResidual}`);
+  assert.deepEqual(dragRes.conflictingConstraintIds, []);
+  const p1 = byId(dragRes).get('p1');
+  assert.ok(Math.abs(dist3(p1, { x: 0, y: 0, z: 0 }) - 10) <= 1e-6);
+  assert.ok(Math.abs(p1.x - 10) <= 1e-5);
+
+  // Off-axis drag moves p1 around the sphere toward (0, 15, 0) while preserving exact length=10
+  const dragY = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 8, y: 6, z: 0 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [{ id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 }],
+  }, {
+    drag: [{ pointId: 'p1', x: 0, y: 15, z: 0 }],
+  });
+  assert.equal(dragY.converged, true);
+  assert.equal(dragY.status, 'under-constrained');
+  assert.ok(dragY.maxResidual <= 1e-6);
+  const p1Y = byId(dragY).get('p1');
+  assert.ok(Math.abs(dist3(p1Y, { x: 0, y: 0, z: 0 }) - 10) <= 1e-6);
+  assert.ok(p1Y.y > 9.9, `expected p1 dragged toward +Y on sphere, got y=${p1Y.y}`);
+});
+
+test('#3979 [6]: angle_line_plane(±90°) avoids Jacobian singularity & tangent(splineId) auto-infers shared endpoint', () => {
+  // +90 deg perpendicular to XY plane + length=10 -> fully-constrained (dof=0), zero redundancy!
+  const perpPos = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 2, y: -1, z: 9 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_plane', lineId: 'l01', plane: { origin: [0, 0, 0], normal: [0, 0, 1] }, valueDeg: 90 },
+      { id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(perpPos.converged, true);
+  assert.equal(perpPos.status, 'fully-constrained');
+  assert.equal(perpPos.dof, 0);
+  assert.deepEqual(perpPos.redundantConstraintIds, []);
+  assert.notEqual(perpPos.diagnosticCode, 'GCS3D_OVER_CONSTRAINED');
+  assert.ok(perpPos.maxResidual <= 1e-6);
+  const pp = byId(perpPos).get('p1');
+  assert.ok(Math.abs(pp.x) <= 1e-5 && Math.abs(pp.y) <= 1e-5 && Math.abs(pp.z - 10) <= 1e-5);
+
+  // -90 deg perpendicular pointing -Z -> fully-constrained (dof=0), zero redundancy!
+  const perpNeg = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 1, y: 2, z: -8 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_plane', lineId: 'l01', plane: { origin: [0, 0, 0], normal: [0, 0, 1] }, valueDeg: -90 },
+      { id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(perpNeg.converged, true);
+  assert.equal(perpNeg.status, 'fully-constrained');
+  assert.equal(perpNeg.dof, 0);
+  assert.deepEqual(perpNeg.redundantConstraintIds, []);
+  const pn = byId(perpNeg).get('p1');
+  assert.ok(Math.abs(pn.x) <= 1e-5 && Math.abs(pn.y) <= 1e-5 && Math.abs(pn.z + 10) <= 1e-5);
+
+  // tangent(splineId) with omitted `end` auto-detects shared 'end' endpoint sp[n-1]
+  const spEndRes = solveGcs3D({
+    points: [
+      { id: 'sp0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'sp1', x: 12, y: 4, z: -3 },
+      { id: 'sp2', x: 20, y: 0, z: 0, fixed: true },
+      { id: 'l1', x: 30, y: 0, z: 0, fixed: true },
+    ],
+    lines: [{ id: 'lin', startPointId: 'sp2', endPointId: 'l1' }],
+    splines: [{ id: 'spl', controlPointIds: ['sp0', 'sp1', 'sp2'] }],
+    constraints: [
+      { id: 'sp_tan_auto', kind: 'tangent', lineId: 'lin', splineId: 'spl' },
+      { id: 'sp_d', kind: 'distance3d', pointA: 'sp1', pointB: 'sp2', value: 8 },
+    ],
+  });
+  assert.equal(spEndRes.converged, true);
+  assert.ok(spEndRes.maxResidual <= 1e-6);
+  const psp1 = byId(spEndRes).get('sp1');
+  assert.ok(Math.abs(psp1.x - 12) <= 1e-5 && Math.abs(psp1.y) <= 1e-5 && Math.abs(psp1.z) <= 1e-5);
+});
