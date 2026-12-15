@@ -324,10 +324,22 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     if (cached !== undefined) return cached;
 
     const va = field[lo], vb = field[hi];
-    const denom = vb - va;
     // Clamp strictly inside (0, 1) above Float32 ULP so grid-vertex zero hits do not collapse distinct
-    // edge intersections onto a shared Float32 node (#3810).
-    const t = Math.abs(denom) > 1e-12 ? Math.max(1e-5, Math.min(1 - 1e-5, -va / denom)) : 0.5;
+    // edge intersections onto a shared Float32 node (#3810), while handling ±Infinity / huge SDF sentinels (#4090).
+    let t: number;
+    if (!Number.isFinite(va) && !Number.isFinite(vb)) {
+      t = 0.5;
+    } else if (!Number.isFinite(va)) {
+      t = 1 - 1e-5;
+    } else if (!Number.isFinite(vb)) {
+      t = 1e-5;
+    } else {
+      const denom = vb - va;
+      const rawT = Number.isFinite(denom)
+        ? (Math.abs(denom) > 1e-12 ? -va / denom : 0.5)
+        : (Math.abs(vb * 0.5 - va * 0.5) > 1e-12 ? -(va * 0.5) / (vb * 0.5 - va * 0.5) : 0.5);
+      t = Number.isFinite(rawT) ? Math.max(1e-5, Math.min(1 - 1e-5, rawT)) : 0.5;
+    }
     const pa = nodeCoords(lo);
     const pb = nodeCoords(hi);
     const idx = positionsArr.length / 3;
@@ -354,16 +366,17 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     const fnx = fe1y * fe2z - fe1z * fe2y;
     const fny = fe1z * fe2x - fe1x * fe2z;
     const fnz = fe1x * fe2y - fe1y * fe2x;
-    if (Math.hypot(fnx, fny, fnz) <= 1e-10) return;
+    if (!(Math.hypot(fnx, fny, fnz) > 1e-10)) return;
 
     const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
     const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
     const nxv = e1y * e2z - e1z * e2y;
     const nyv = e1z * e2x - e1x * e2z;
     const nzv = e1x * e2y - e1y * e2x;
-    if (Math.hypot(nxv, nyv, nzv) <= 1e-12) return;
+    if (!(Math.hypot(nxv, nyv, nzv) > 1e-12)) return;
     const po = nodeCoords(outNode);
     const dot = nxv * (po[0] - x0) + nyv * (po[1] - y0) + nzv * (po[2] - z0);
+    if (!Number.isFinite(dot)) return;
     if (dot >= 0) {
       indicesArr.push(v0, v1, v2);
     } else {

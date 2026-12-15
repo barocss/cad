@@ -385,3 +385,45 @@ test('#4034: build3mfModelXml validates mesh buffers/indices, beamLattice, unit 
     RangeError,
   );
 });
+
+test('#4090: generateTpmsLatticeMesh handles ±Infinity and extreme finite domainSdf sentinels without NaN vertices or areas', () => {
+  const cases = [
+    {
+      label: '+Infinity on lower-index nodes (va=+Inf, vb<=0)',
+      domainSdf: x => (x >= 5 ? -1 : Number.POSITIVE_INFINITY),
+    },
+    {
+      label: '+Infinity on higher-index nodes (va<=0, vb=+Inf)',
+      domainSdf: x => (x <= 5 ? -1 : Number.POSITIVE_INFINITY),
+    },
+    {
+      label: '-Infinity sentinel (unclipped domain)',
+      domainSdf: () => Number.NEGATIVE_INFINITY,
+    },
+    {
+      label: 'extreme finite ±1e308 values (vb - va overflows to +Infinity)',
+      domainSdf: x => (x >= 5 ? -1e308 : 1e308),
+    },
+  ];
+
+  for (const { label, domainSdf } of cases) {
+    const mesh = generateTpmsLatticeMesh({
+      kind: 'gyroid',
+      mode: 'sheet',
+      bounds: [0, 0, 0, 10, 10, 10],
+      cellSizeMM: 10,
+      isoThreshold: 0.35,
+      resolution: [4, 4, 4],
+      domainSdf,
+    });
+    assert.ok(mesh.triangleCount > 0, `${label}: expected non-empty mesh`);
+    assert.ok(Number.isFinite(mesh.surfaceAreaMM2) && mesh.surfaceAreaMM2 > 0, `${label}: surfaceAreaMM2 must be finite > 0 (got ${mesh.surfaceAreaMM2})`);
+    for (let i = 0; i < mesh.positions.length; i++) {
+      assert.ok(Number.isFinite(mesh.positions[i]), `${label}: position[${i}] must be finite (got ${mesh.positions[i]})`);
+    }
+    const xml = build3mfModelXml([{ id: 1, name: 'tpms', mesh }]);
+    assert.ok(xml.includes('<mesh>') && xml.includes('<triangles>'), `${label}: 3MF XML serialization must succeed`);
+    const report = analyzeAmPrintability(mesh, { buildDirection: [0, 0, 1] });
+    assert.ok(Number.isFinite(report.surfaceAreaMM2) && report.surfaceAreaMM2 > 0, `${label}: printability report must be finite`);
+  }
+});
