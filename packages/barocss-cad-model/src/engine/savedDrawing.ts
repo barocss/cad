@@ -8,6 +8,7 @@ import { assertSavedDrawingBody } from '../drawing/savedDrawingBody';
 import { checkSavedSectionHatch } from '../drawing/savedSectionHatch';
 import { checkSavedDimensionDecimals } from '../drawing/savedDimensionDecimals';
 import { checkSavedDrawingFrames } from '../drawing/controls';
+import { checkSavedDrawingViewStates } from './drawingViewStateCheck';
 import { refused, refusal } from './refusal';
 
 const own = (x: object, key: string) => Object.hasOwn(x, key);
@@ -25,7 +26,7 @@ export function assertSavedDrawingDocument(input: unknown): void {
     assertSavedDrawingBody(doc);
     const issue = checkSavedDrawingFrames(doc.drawing)[0] ?? checkSavedSectionHatch(doc.drawing)[0] ?? checkSavedExtension(doc.drawing)[0]
       ?? checkSavedForeshorten(doc.drawing)[0] ?? checkSavedReflexAngle(doc.drawing)[0] ?? checkSavedNoteTargets(doc.drawing)[0]
-      ?? checkSavedAnnotationRefs(doc.drawing)[0] ?? checkSavedDimensionDecimals(doc.drawing)[0];
+      ?? checkSavedAnnotationRefs(doc.drawing)[0] ?? checkSavedDimensionDecimals(doc.drawing)[0] ?? checkSavedDrawingViewStates(doc.drawing)[0];
     if (issue) throw refused(issue);
     if (own(doc, 'instances') && doc.instances !== undefined) {
       if (!Array.isArray(doc.instances)) throw refusal('DRAWING_OPTIONS', 'Saved document instances must be an array.');

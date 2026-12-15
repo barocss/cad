@@ -42,6 +42,7 @@ import type {
   DrawingNote,
   DrawingOrdinateGroup,
   DrawingOrdinateMember,
+  DrawingOverlayPosition,
   DrawingRevision,
   DrawingRevisionMarker,
   DrawingSection,
@@ -49,6 +50,7 @@ import type {
   DrawingSheet,
   DrawingTable,
   DrawingTitleBlock,
+  DrawingViewState,
   DrawingVirtualSharp,
   EdgeConditionDirection,
   EdgeConditionSign,
@@ -117,6 +119,7 @@ export type {
   DrawingNote,
   DrawingOrdinateGroup,
   DrawingOrdinateMember,
+  DrawingOverlayPosition,
   DrawingRevision,
   DrawingRevisionMarker,
   DrawingSection,
@@ -124,6 +127,7 @@ export type {
   DrawingSheet,
   DrawingTable,
   DrawingTitleBlock,
+  DrawingViewState,
   DrawingVirtualSharp,
   EdgeConditionDirection,
   EdgeConditionSign,
@@ -166,6 +170,7 @@ import { readDatumTargets } from './datumTargets';
 import { readFrames } from './controls';
 import { readTitleBlock, readRevisions } from './metadata';
 import { readSheets } from './sheets';
+import { readDrawingViewStates } from './viewState';
 
 import { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
 export { ALL_VIEW_IDS, PICTORIAL_VIEW_IDS, VIEW_IDS, annotatedDetailLetters, baseViewOf, detailLetter, isDetailRef, isDimView, isPictorialView, isSectionRef, isSheetViewId, isViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections };
@@ -341,6 +346,7 @@ export function readDrawing(raw: unknown): DrawingSettings {
       return { ...rest, ...(t ? { tol: t } : {}), ...(allowCount ? { count } : {}), ...(auto === true ? { auto: true } : {}), ...(allowBasic ? { basic: true } : {}), ...(fs ? { foreshorten: fs } : {}), ...(arrows ? { arrowPlacement: arrows } : {}), ...(cBreak ? { crossingBreak: cBreak } : {}), ...(extJog ? { extensionJog: extJog } : {}), ...decimals, ...(cleanTemplate ? { template: cleanTemplate } : {}) } as DrawingDimension;
     }) : [],
     ...(Array.isArray(r.views) && r.views.includes('front') && r.views.includes('top') ? { views: ALL_VIEW_IDS.filter(v => r.views!.includes(v)) } : {}),
+    ...(readDrawingViewStates(r.viewStates) ? { viewStates: readDrawingViewStates(r.viewStates)! } : {}),
     ...(readRoom(r.room) ? { room: readRoom(r.room)! } : {}),
     ...(readViewOffsets(r.viewOffsets) ? { viewOffsets: readViewOffsets(r.viewOffsets)! } : {}),
     ...(readSheets(r.sheets).length ? { sheets: readSheets(r.sheets) } : {}),

@@ -18,6 +18,7 @@ import { decodeDisplayMeshSnapshot, encodeDisplayMeshSnapshot } from './meshSnap
 import type { BodyResult } from './evaluate';
 import { isRefusal, refusal, refused } from './refusal';
 import { checkDocumentInspectionViews } from './inspectionViews';
+import { checkDocumentDisplayAndPositionStates } from './displayStates';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentDesignForms } from './designFormsValidate';
 import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
@@ -406,6 +407,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   assertRouteBundleDocument(doc);
   const [inspectionProblem] = checkDocumentInspectionViews(doc);
   if (inspectionProblem) throw refused(inspectionProblem);
+  const [displayStateProblem] = checkDocumentDisplayAndPositionStates(doc);
+  if (displayStateProblem) throw refused(displayStateProblem);
   const [namedSelectionProblem] = checkDocumentNamedSelections(doc);
   if (namedSelectionProblem) throw refused(namedSelectionProblem);
   const [designFormsProblem] = checkDocumentDesignForms(doc);

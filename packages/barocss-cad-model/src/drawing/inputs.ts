@@ -20,9 +20,13 @@ import { threadsOf } from '../app/threads';
 import { fastenerSizesOf } from '../engine/fastenerSizeRows';
 import { forSheet, sheetCount, sheetName } from './sheets';
 import { issueContext, type SheetInputs } from './issues';
-import { readDrawing, sectionsOf, type DrawingSettings } from './types';
+import { ALL_VIEW_IDS, readDrawing, sectionsOf, type DrawingSettings } from './types';
+import { evaluateDrawingViewWithState, type DrawingViewStateDiagnostic } from './viewState';
 
-export type DrawingReadInputs = SheetInputs & { fitForReview(edge: string, diameter: number): string | undefined };
+export type DrawingReadInputs = SheetInputs & {
+  fitForReview(edge: string, diameter: number): string | undefined;
+  readonly viewStateDiagnostics?: readonly DrawingViewStateDiagnostic[];
+};
 
 /** O147 B2: the BOM, when a table or the balloons read it (each document evaluated on its own, synchronously). */
 function bomOf(doc: StudioDoc, settings: DrawingSettings): Bom | undefined {
@@ -51,6 +55,33 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
   if ('error' in b) return `The part could not be evaluated: ${b.error}`;
   const r = projectViews(b.breps, b.prefixes, { tangentEdges: !!settings.tangent, ...(settings.orientation ? { orientation: settings.orientation } : {}) });
   if (!r.ok) return r.empty ? 'There is no body to draw yet.' : `The views could not be projected: ${r.error}`;
+  const viewStateDiagnostics: DrawingViewStateDiagnostic[] = [];
+  if (settings.viewStates) {
+    for (const viewId of ALL_VIEW_IDS) {
+      const vs = settings.viewStates[viewId];
+      if (!vs) continue;
+      let perViewBase: StudioDoc = doc;
+      if (vs.configRowId) {
+        if (selectedScope.kind === 'assembly') {
+          perViewBase = sourceDoc;
+        } else {
+          const rawPart = selectedScope.part !== undefined
+            ? (sourceDoc.instances?.find(i => i.id === selectedScope.part)?.doc ?? doc)
+            : sourceDoc;
+          perViewBase = { ...rawPart, instances: undefined, mates: undefined };
+        }
+      }
+      const evaluatedView = evaluateDrawingViewWithState(perViewBase, viewId, vs, {
+        orientation: settings.orientation,
+        tangentEdges: !!settings.tangent,
+        made,
+      });
+      viewStateDiagnostics.push(...evaluatedView.diagnostics);
+      if (evaluatedView.ok) {
+        r.views[viewId] = evaluatedView.projection;
+      }
+    }
+  }
   const sections = sheetSections(sectionsCut(doc, sectionsOf(settings), settings.orientation, made)), elements = partElements(doc);
   let bom: Bom | undefined;
   try { if (includeBom) bom = bomOf(doc, settings); }
@@ -96,6 +127,7 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
       ...(bom && settings.balloons ? { bodyFaces: baseBodyFaces(doc) } : {}),
     },
     ...(sections.length ? { sections } : {}),
+    ...(viewStateDiagnostics.length ? { viewStateDiagnostics } : {}),
   };
 }
 

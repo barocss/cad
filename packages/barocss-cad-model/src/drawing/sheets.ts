@@ -13,6 +13,7 @@ import { problem, type Problem } from '../engine/refusal';
 import type { DrawingDetail, DrawingDimension, DrawingInspectionItem, DrawingNote, DrawingRevisionMarker, DrawingSection, DrawingSettings, DrawingSheet, DrawingTable, RevisionMarkerSheetEntry, SheetContext, SheetViewId, ViewId } from '../doc/drawingTypes';
 import { ALL_VIEW_IDS, VIEW_IDS, isDetailRef, isSectionRef, isSheetViewId, nextSectionId, reservedDetailLetters, reservedSectionLetters, sectionLetter, sectionsOf, withSections } from './viewIds';
 import { FIRST_SHEET_ID } from './revisionMarkers';
+import { checkDrawingViewStateInput, readDrawingViewState } from './viewState';
 
 export type { DrawingSheet, SheetContext };
 
@@ -39,6 +40,7 @@ export function readSheets(raw: unknown): DrawingSheet[] {
       ...(scaleOk(x.scale) ? { scale: x.scale } : {}),
       ...(typeof x.configurationRowId === 'string' && x.configurationRowId.trim() ? { configurationRowId: x.configurationRowId.trim() } : {}),
       ...(typeof x.configuration === 'string' && x.configuration.trim() ? { configuration: x.configuration.trim() } : {}),
+      ...(readDrawingViewState(x.viewState) ? { viewState: readDrawingViewState(x.viewState)! } : {}),
       views,
     });
   }
@@ -53,7 +55,7 @@ export function checkSheetsInput(x: unknown): Problem[] {
   const ids = new Set<string>(), listed = new Map<string, string>();
   for (const [k, s] of x.entries()) {
     const at = `sheets[${k}]`;
-    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(key => !['id', 'name', 'size', 'scale', 'views', 'configurationRowId', 'configuration'].includes(key))) return bad(`${at} needs id, views and optionally name, size, scale, configurationRowId, configuration. No other keys.`);
+    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(key => !['id', 'name', 'size', 'scale', 'views', 'configurationRowId', 'configuration', 'viewState'].includes(key))) return bad(`${at} needs id, views and optionally name, size, scale, configurationRowId, configuration, viewState. No other keys.`);
     const sh = s as Record<string, unknown>;
     if (!idOk(sh.id)) return bad(`${at}.id is 1 to 16 letters, digits, - or _.`);
     if (ids.has(sh.id)) return bad(`two sheets are called ${sh.id}; ids are unique.`);
@@ -66,6 +68,10 @@ export function checkSheetsInput(x: unknown): Problem[] {
     }
     if (sh.configuration !== undefined && (typeof sh.configuration !== 'string' || !sh.configuration.trim() || sh.configuration.length > 120 || /[\r\n\t]/.test(sh.configuration))) {
       return bad(`${at}.configuration must be a non-empty string up to 120 characters.`);
+    }
+    if (sh.viewState !== undefined) {
+      const vsProblems = checkDrawingViewStateInput(sh.viewState, `${at}.viewState`);
+      if (vsProblems.length) return vsProblems;
     }
     if (!Array.isArray(sh.views)) return bad(`${at}.views is a list of view ids (front, top, right, iso, dimetric, trimetric, section:B, detail:C).`);
     for (const v of sh.views) {
@@ -167,6 +173,17 @@ export function forSheet(s: DrawingSettings, k: number): DrawingSettings {
   list<{ view: string }>('baselineGroups', x => here(x.view));
   list<{ view: string }>('edgeConditions', x => here(x.view));
   if (s.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of viewsHere) if (s.room[v]) room[v] = s.room[v]; if (Object.keys(room).length) out.room = room; else delete out.room; }
+  const sheetDefaultViewState = k > 0 ? s.sheets[k - 1].viewState : undefined;
+  if (s.viewStates || sheetDefaultViewState) {
+    const viewStates: NonNullable<DrawingSettings['viewStates']> = {};
+    for (const v of viewsHere) {
+      const merged = sheetDefaultViewState || s.viewStates?.[v]
+        ? { ...(sheetDefaultViewState ?? {}), ...(s.viewStates?.[v] ?? {}) }
+        : undefined;
+      if (merged && Object.keys(merged).length) viewStates[v] = merged;
+    }
+    if (Object.keys(viewStates).length) out.viewStates = viewStates; else delete out.viewStates;
+  }
   if (k > 0) delete out.titleBlock;
   const index: DrawingTable[] = k === 0 ? [{ id: SHEET_INDEX, title: 'SHEET INDEX', columns: [{ key: 'sheet', label: 'SHEET' }, { key: 'name', label: 'NAME' }, { key: 'size', label: 'SIZE' }], rows: Array.from({ length: n }, (_, j) => [String(j + 1), sheetName(s, j), sheetSize(s, j)]), whole: true }] : [];
   const tables = k === 0 ? [...(s.tables ?? []), ...index] : [];
@@ -254,6 +271,14 @@ export function mergeSheet(whole: DrawingSettings, k: number, next: DrawingSetti
   const isDefaultFour = views.length === VIEW_IDS.length && VIEW_IDS.every(v => views.includes(v));
   if (whole.views !== undefined || !isDefaultFour) set('views', views); else delete out.views;
   if (whole.room || next.room) { const room: NonNullable<DrawingSettings['room']> = {}; for (const v of ALL_VIEW_IDS) { const r = viewsHere.includes(v) ? next.room?.[v] : whole.room?.[v]; if (r) room[v] = r; } set('room', Object.keys(room).length ? room : undefined); }
+  if (whole.viewStates || next.viewStates) {
+    const viewStates: NonNullable<DrawingSettings['viewStates']> = {};
+    for (const v of ALL_VIEW_IDS) {
+      const vs = viewsHere.includes(v) ? next.viewStates?.[v] : whole.viewStates?.[v];
+      if (vs) viewStates[v] = vs;
+    }
+    set('viewStates', Object.keys(viewStates).length ? viewStates : undefined);
+  }
   // Sections and details: those the sheet drew or held a line or circle of; the rest as they were.
   const inSheet = (x: DrawingSection) => here(`section:${x.id}`) || (!!x.removed && here(x.view));
   const detailHere = (d: DrawingDetail) => here(`detail:${d.id}`) || (at.get(d.view) ?? 0) === k;

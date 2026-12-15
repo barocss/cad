@@ -1,5 +1,6 @@
 import type { ProjectedCurve } from '@barocss/cad';
 import { isBreakLineEdge } from './break-view.js';
+import { explodeTrailLineStyle, isExplodeTrailEdge, isPhantomOverlayEdge } from './overlay.js';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import { checkedProjectedFills } from './fill-selection.js';
@@ -145,6 +146,7 @@ const PDF_COLORS = Object.freeze({
   visible: Object.freeze({ r: 0.06, g: 0.09, b: 0.14 }),
   hidden: Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
   center: Object.freeze({ r: 0.12, g: 0.42, b: 0.72 }),
+  phantom: Object.freeze({ r: 0.22, g: 0.36, b: 0.56 }),
   dim: Object.freeze({ r: 0.1, g: 0.34, b: 0.24 }),
   hatch: Object.freeze({ r: 0.34, g: 0.38, b: 0.44 }),
   faceGuide: Object.freeze({ r: 0.62, g: 0.66, b: 0.72 }),
@@ -170,6 +172,7 @@ const PDF_LINE_WIDTHS_MM = Object.freeze({
   visible: 0.35,
   hidden: 0.18,
   center: 0.18,
+  phantom: 0.25,
   dim: 0.18,
   hatch: 0.15,
   faceGuide: 0.15,
@@ -181,6 +184,7 @@ const DASH_PATTERNS_PT = Object.freeze({
   solid: '[] 0 d',
   hidden: '[4 3] 0 d',
   center: '[8 2 1.5 2] 0 d',
+  phantom: '[10 1.5 1.5 1.5 1.5 1.5] 0 d',
 });
 
 const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
@@ -1446,7 +1450,7 @@ function buildDrawingPdfContent(
     if (includeHidden) {
       stream.setStroke(PDF_COLORS.hidden, PDF_LINE_WIDTHS_MM.hidden, DASH_PATTERNS_PT.hidden);
       for (const edge of orderedEdges) {
-        if (edge.faceGuide) continue;
+        if (edge.faceGuide || isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge)) continue;
         for (const piece of edge.pieces) {
           if (piece.ink !== false && !piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
             hiddenPaths++;
@@ -1470,7 +1474,7 @@ function buildDrawingPdfContent(
     // 2e. Visible outline edges (crisp solid dark ink)
     stream.setStroke(PDF_COLORS.visible, PDF_LINE_WIDTHS_MM.visible);
     for (const edge of orderedEdges) {
-      if (edge.faceGuide || isBreakLineEdge(edge)) continue;
+      if (edge.faceGuide || isBreakLineEdge(edge) || isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge)) continue;
       for (const piece of edge.pieces) {
         if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
           visiblePaths++;
@@ -1491,8 +1495,41 @@ function buildDrawingPdfContent(
       }
     }
 
-    // 2f. Centerlines (auto circular crosshairs + explicit)
-    const autoLines = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+    // 2e3. ISO 128 PHANTOM alternate-position overlays & phantom explode trails
+    const phantomEdges = orderedEdges.filter(
+      e => isPhantomOverlayEdge(e) || (isExplodeTrailEdge(e) && explodeTrailLineStyle(e) === 'phantom'),
+    );
+    if (phantomEdges.length) {
+      stream.setStroke(PDF_COLORS.phantom, PDF_LINE_WIDTHS_MM.phantom, DASH_PATTERNS_PT.phantom);
+      for (const edge of phantomEdges) {
+        for (const piece of edge.pieces) {
+          if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
+            visiblePaths++;
+          }
+        }
+      }
+    }
+
+    // 2e4. Center-style explode path trails
+    const centerTrailEdges = orderedEdges.filter(
+      e => isExplodeTrailEdge(e) && explodeTrailLineStyle(e) === 'center',
+    );
+    if (centerTrailEdges.length) {
+      stream.setStroke(PDF_COLORS.center, PDF_LINE_WIDTHS_MM.center, DASH_PATTERNS_PT.center);
+      for (const edge of centerTrailEdges) {
+        for (const piece of edge.pieces) {
+          if (piece.ink !== false && piece.visible && emitProjectedCurve(stream, view, piece.curve)) {
+            centerlinePaths++;
+          }
+        }
+      }
+    }
+
+    // 2f. Centerlines (auto circular crosshairs on baseline geometry only + explicit)
+    const baseAutoProjection = view.projection.edges.some(e => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e))
+      ? { ...view.projection, edges: view.projection.edges.filter(e => !isPhantomOverlayEdge(e) && !isExplodeTrailEdge(e)) }
+      : view.projection;
+    const autoLines = includeAutoCenterlines ? detectAutoCenterlines(baseAutoProjection) : [];
     const explicitLines = resolved.centerlines.filter(
       cl => (cl.viewId ? viewById.get(cl.viewId) : defaultView) === view,
     );

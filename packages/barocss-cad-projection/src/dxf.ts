@@ -1,6 +1,7 @@
 import { writeDxf } from '@barocss/cad/io';
 import type { DxfDocument, DxfEntity, DxfLayer, DxfLinetype, DxfUnits, DxfVersion, DxfWriteReport, DxfXY, ProjectedCurve } from '@barocss/cad';
 import { validateCurve } from './curves.js';
+import { explodeTrailLineStyle, isExplodeTrailEdge, isPhantomOverlayEdge } from './overlay.js';
 import { projectionDiagnosticError } from './projection-error.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
 import type { ProjectionDocument } from './project.js';
@@ -127,6 +128,19 @@ export const DRAWING_DXF_LINETYPES: readonly DxfLinetype[] = Object.freeze([
   Object.freeze({ name: 'CENTER', description: 'Center ____ _ ____ _', pattern: Object.freeze([10, -2, 2, -2]) }),
 ]);
 
+/** ISO 128 chain-double-dashed PHANTOM linetype & layer (declared when phantom overlays or trails are exported, #3890). */
+export const DRAWING_DXF_PHANTOM_LINETYPE: DxfLinetype = Object.freeze({
+  name: 'PHANTOM',
+  description: 'Phantom ____ _ _ ____ (ISO 128)',
+  pattern: Object.freeze([10, -1.5, 1.5, -1.5, 1.5, -1.5]),
+});
+export const DRAWING_DXF_PHANTOM_LAYER: DxfLayer = Object.freeze({
+  name: 'PHANTOM',
+  color: 5,
+  linetype: 'PHANTOM',
+  lineweight: 25,
+});
+
 /** Standard CAD drawing layers with ISO lineweights (1/100 mm) and AutoCAD Color Index (ACI). */
 export const DRAWING_DXF_LAYERS: readonly DxfLayer[] = Object.freeze([
   Object.freeze({ name: 'VISIBLE', color: 7, linetype: 'Continuous', lineweight: 35 }),
@@ -183,6 +197,8 @@ export interface DxfDrawingExportResult {
   readonly dxfDocument: DxfDocument;
   readonly report: DxfWriteReport;
   readonly layerCounts: Readonly<Record<DrawingDxfLayerName, number>>;
+  /** Count of ISO 128 PHANTOM entities emitted when alternate-position overlays or explode trails are present (#3890). */
+  readonly phantomEntityCount?: number;
   readonly sheetWidthMm: number;
   readonly sheetHeightMm: number;
   readonly scale: number;
@@ -196,7 +212,7 @@ function projectedCurveToDxfEntities(
   ox: number,
   oy: number,
   scale: number,
-  layer: DrawingDxfLayerName,
+  layer: DrawingDxfLayerName | 'PHANTOM',
 ): DxfEntity[] {
   validateCurve(curve);
 
@@ -834,11 +850,12 @@ export function buildDrawingDxfDocument(
     }
     const dx = view.projection.max[0] - view.projection.min[0];
     const dy = view.projection.max[1] - view.projection.min[1];
+    const hasPhantom = entities.some(e => e.layer === 'PHANTOM');
     return {
       dxfDocument: {
         units: dxfUnits,
-        layers: DRAWING_DXF_LAYERS,
-        linetypes: DRAWING_DXF_LINETYPES,
+        layers: hasPhantom ? [...DRAWING_DXF_LAYERS, DRAWING_DXF_PHANTOM_LAYER] : DRAWING_DXF_LAYERS,
+        linetypes: hasPhantom ? [...DRAWING_DXF_LINETYPES, DRAWING_DXF_PHANTOM_LINETYPE] : DRAWING_DXF_LINETYPES,
         entities: coordScale === 1 ? entities : entities.map(e => scaleDxfEntity(e, coordScale)),
       },
       layout: null,
@@ -973,11 +990,12 @@ export function buildDrawingDxfDocument(
     appendBomEntities(entities, layout.bomRect, resolved.bom, displayUnit);
   }
 
+  const hasPhantom = entities.some(e => e.layer === 'PHANTOM');
   return {
     dxfDocument: {
       units: dxfUnits,
-      layers: DRAWING_DXF_LAYERS,
-      linetypes: DRAWING_DXF_LINETYPES,
+      layers: hasPhantom ? [...DRAWING_DXF_LAYERS, DRAWING_DXF_PHANTOM_LAYER] : DRAWING_DXF_LAYERS,
+      linetypes: hasPhantom ? [...DRAWING_DXF_LINETYPES, DRAWING_DXF_PHANTOM_LINETYPE] : DRAWING_DXF_LINETYPES,
       entities: coordScale === 1 ? entities : entities.map(e => scaleDxfEntity(e, coordScale)),
     },
     layout,
@@ -1071,7 +1089,7 @@ function emitViewEntities(
 
   if (includeHidden) {
     for (const edge of orderedEdges) {
-      if (edge.faceGuide) continue;
+      if (edge.faceGuide || isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge)) continue;
       for (const piece of edge.pieces) {
         if (piece.ink !== false && !piece.visible) {
           entities.push(...projectedCurveToDxfEntities(piece.curve, ox, oy, s, 'HIDDEN'));
@@ -1081,6 +1099,7 @@ function emitViewEntities(
   }
 
   for (const edge of orderedEdges) {
+    if (isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge)) continue;
     const curves: readonly ProjectedCurve[] = edge.faceGuide
       ? (guides.get(edge) ?? [])
       : edge.pieces.filter(p => p.ink !== false && p.visible).map(p => p.curve);
@@ -1089,7 +1108,26 @@ function emitViewEntities(
     }
   }
 
-  const autoLines = includeAutoCenterlines ? detectAutoCenterlines(view.projection) : [];
+  for (const edge of orderedEdges) {
+    if (isPhantomOverlayEdge(edge) || (isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'phantom')) {
+      for (const piece of edge.pieces) {
+        if (piece.ink !== false && piece.visible) {
+          entities.push(...projectedCurveToDxfEntities(piece.curve, ox, oy, s, 'PHANTOM'));
+        }
+      }
+    } else if (isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'center') {
+      for (const piece of edge.pieces) {
+        if (piece.ink !== false && piece.visible) {
+          entities.push(...projectedCurveToDxfEntities(piece.curve, ox, oy, s, 'CENTER'));
+        }
+      }
+    }
+  }
+
+  const baseAutoProjection = view.projection.edges.some(e => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e))
+    ? { ...view.projection, edges: view.projection.edges.filter(e => !isPhantomOverlayEdge(e) && !isExplodeTrailEdge(e)) }
+    : view.projection;
+  const autoLines = includeAutoCenterlines ? detectAutoCenterlines(baseAutoProjection) : [];
   for (const cl of [...autoLines, ...explicitCenterlines]) {
     const a: DxfXY = [ox + cl.a[0] * s, oy + cl.a[1] * s];
     const b: DxfXY = [ox + cl.b[0] * s, oy + cl.b[1] * s];
@@ -1229,7 +1267,12 @@ export function exportDrawingDxf(
     SECTION_HATCH: 0,
     BORDER: 0,
   };
+  let phantomEntityCount = 0;
   for (const e of built.dxfDocument.entities) {
+    if (e.layer === 'PHANTOM') {
+      phantomEntityCount++;
+      continue;
+    }
     const layer = e.layer as DrawingDxfLayerName | undefined;
     if (layer && layer in counts) counts[layer]++;
   }
@@ -1242,6 +1285,7 @@ export function exportDrawingDxf(
     dxfDocument: built.dxfDocument,
     report: written.report,
     layerCounts: Object.freeze(counts),
+    ...(phantomEntityCount > 0 ? { phantomEntityCount } : {}),
     sheetWidthMm: built.sheetWidthMm,
     sheetHeightMm: built.sheetHeightMm,
     scale: built.scale,
