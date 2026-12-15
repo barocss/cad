@@ -19,6 +19,7 @@ import {
 } from './wasm-sandbox.js';
 import {
   currentDoc,
+  isBuiltinNodeKind,
   pushSnapshot,
   type CommandStackState,
   type ModelNode,
@@ -71,9 +72,13 @@ function cloneDocForScratch(doc: StudioDoc): StudioDoc {
 }
 
 function nextFeatureId(doc: StudioDoc): string {
-  const n = typeof doc.nextId === 'number' && Number.isInteger(doc.nextId) && doc.nextId > 0
+  const existingIds = new Set(
+    doc.nodes.map(node => node.id).filter((id): id is string => typeof id === 'string'),
+  );
+  let n = typeof doc.nextId === 'number' && Number.isInteger(doc.nextId) && doc.nextId > 0
     ? doc.nextId
     : doc.nodes.length + 1;
+  while (existingIds.has(`n${n}`)) n++;
   doc.nextId = n + 1;
   return `n${n}`;
 }
@@ -86,8 +91,29 @@ function asFiniteNumber(v: unknown, fallback?: number): number | null {
 
 const FORBIDDEN_PROP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+const SKETCH_NODE_KINDS: ReadonlySet<string> = new Set([
+  'sketch',
+  'driven-sketch',
+  'rounded-rectangle-inset',
+  'skeleton',
+]);
+
+const BOOLEAN_NODE_KINDS: ReadonlySet<string> = new Set([
+  'union',
+  'difference',
+  'intersect',
+]);
+
+function requiredGroupForNodeKind(kind: string): string | null {
+  if (!isBuiltinNodeKind(kind)) return null;
+  if (SKETCH_NODE_KINDS.has(kind)) return 'sketch';
+  if (BOOLEAN_NODE_KINDS.has(kind)) return 'boolean';
+  return 'feature';
+}
+
 function hasForbiddenKeys(value: unknown, depth = 0): boolean {
-  if (depth > 32 || value === null || typeof value !== 'object') return false;
+  if (value === null || typeof value !== 'object') return false;
+  if (depth > 32) return true;
   if (Array.isArray(value)) {
     for (const item of value) {
       if (hasForbiddenKeys(item, depth + 1)) return true;
@@ -95,7 +121,7 @@ function hasForbiddenKeys(value: unknown, depth = 0): boolean {
     return false;
   }
   const obj = value as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
+  for (const key of Object.getOwnPropertyNames(obj)) {
     if (FORBIDDEN_PROP_KEYS.has(key)) return true;
     if (hasForbiddenKeys(obj[key], depth + 1)) return true;
   }
@@ -115,7 +141,15 @@ function applyScratchCommand(
   args: Readonly<Record<string, unknown>>,
   options: WasmPluginTransactionOptions,
   modifiedIndices: Set<number>,
+  grantedCommandGroups: ReadonlySet<string>,
 ): WasmHostCommandResult {
+  if (hasForbiddenKeys(args)) {
+    return {
+      ok: false,
+      refusal: { code: 'VALUE', message: `${command} arguments contain forbidden prototype key.` },
+    };
+  }
+
   switch (command) {
     case 'set_param': {
       const name = asString(args.name);
@@ -129,8 +163,8 @@ function applyScratchCommand(
 
     case 'delete_param': {
       const name = asString(args.name);
-      if (!name) {
-        return { ok: false, refusal: { code: 'VALUE', message: 'delete_param requires `name` (string).' } };
+      if (!name || FORBIDDEN_PROP_KEYS.has(name)) {
+        return { ok: false, refusal: { code: 'VALUE', message: 'delete_param requires a safe `name` (string).' } };
       }
       const next = { ...scratch.parameters };
       delete next[name];
@@ -179,9 +213,6 @@ function applyScratchCommand(
       const profile = asString(args.profile) ?? (rawShape ? asString(rawShape.kind ?? rawShape.profile) : null);
       if (!profile) {
         return { ok: false, refusal: { code: 'VALUE', message: 'add_sketch requires `profile` (e.g. "rectangle" | "circle") or `shape.kind`.' } };
-      }
-      if (hasForbiddenKeys(args) || (rawShape && hasForbiddenKeys(rawShape))) {
-        return { ok: false, refusal: { code: 'VALUE', message: 'add_sketch contains forbidden prototype key.' } };
       }
       const id = nextFeatureId(scratch);
       const node: Record<string, unknown> = {
@@ -315,15 +346,28 @@ function applyScratchCommand(
         return { ok: false, refusal: { code: 'VALUE', message: 'add_node requires a `node` object with a `kind`.' } };
       }
       const rec = rawNode as Record<string, unknown>;
-      if (hasForbiddenKeys(rec)) {
-        return { ok: false, refusal: { code: 'VALUE', message: 'add_node `node` contains forbidden prototype key.' } };
+      if (typeof rec.kind !== 'string' || !rec.kind || rec.kind !== rec.kind.trim()) {
+        return { ok: false, refusal: { code: 'VALUE', message: 'add_node `node.kind` must be a non-empty canonical string.' } };
       }
-      if (typeof rec.kind !== 'string' || !rec.kind.trim()) {
-        return { ok: false, refusal: { code: 'VALUE', message: 'add_node `node.kind` must be a non-empty string.' } };
+      const requiredGroup = requiredGroupForNodeKind(rec.kind);
+      if (!requiredGroup) {
+        return {
+          ok: false,
+          refusal: { code: 'VALUE', message: `add_node does not allow unsupported node kind "${rec.kind}".` },
+        };
       }
-      const id = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : nextFeatureId(scratch);
+      if (!grantedCommandGroups.has(requiredGroup)) {
+        return {
+          ok: false,
+          refusal: {
+            code: 'MISSING_PERMISSION',
+            message: `add_node for kind "${rec.kind}" requires permission group "${requiredGroup}".`,
+          },
+        };
+      }
+      const id = nextFeatureId(scratch);
       const index = scratch.nodes.length;
-      scratch.nodes.push({ ...rec, id } as unknown as ModelNode);
+      scratch.nodes.push({ ...rec, id, kind: rec.kind } as unknown as ModelNode);
       modifiedIndices.add(index);
       return { ok: true, data: { index, id, kind: rec.kind } };
     }
@@ -337,11 +381,35 @@ function applyScratchCommand(
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         return { ok: false, refusal: { code: 'VALUE', message: 'update_node requires a `patch` object.' } };
       }
-      if (hasForbiddenKeys(patch as Record<string, unknown>)) {
-        return { ok: false, refusal: { code: 'VALUE', message: 'update_node `patch` contains forbidden prototype key.' } };
-      }
+      const patchObj = patch as Record<string, unknown>;
       const existing = scratch.nodes[idx] as unknown as Record<string, unknown>;
-      scratch.nodes[idx] = { ...existing, ...(patch as Record<string, unknown>), id: existing.id } as unknown as ModelNode;
+      const existingKind = typeof existing.kind === 'string' ? existing.kind : '';
+      const requiredGroup = requiredGroupForNodeKind(existingKind);
+      if (!requiredGroup) {
+        return {
+          ok: false,
+          refusal: { code: 'VALUE', message: `update_node cannot modify unsupported node kind "${existingKind}".` },
+        };
+      }
+      if (!grantedCommandGroups.has(requiredGroup)) {
+        return {
+          ok: false,
+          refusal: {
+            code: 'MISSING_PERMISSION',
+            message: `update_node on kind "${existingKind}" requires permission group "${requiredGroup}".`,
+          },
+        };
+      }
+      if ('kind' in patchObj && patchObj.kind !== existingKind) {
+        return {
+          ok: false,
+          refusal: {
+            code: 'VALUE',
+            message: `update_node cannot change node kind from "${existingKind}" to "${String(patchObj.kind)}".`,
+          },
+        };
+      }
+      scratch.nodes[idx] = { ...existing, ...patchObj, id: existing.id, kind: existingKind } as unknown as ModelNode;
       modifiedIndices.add(idx);
       return { ok: true, data: { index: idx, id: existing.id ?? null } };
     }
@@ -351,8 +419,25 @@ function applyScratchCommand(
       if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= scratch.nodes.length) {
         return { ok: false, refusal: { code: 'VALUE', message: 'suppress_node requires a valid node `index`.' } };
       }
-      const suppressed = args.suppressed !== false;
       const existing = scratch.nodes[idx] as unknown as Record<string, unknown>;
+      const existingKind = typeof existing.kind === 'string' ? existing.kind : '';
+      const requiredGroup = requiredGroupForNodeKind(existingKind);
+      if (!requiredGroup) {
+        return {
+          ok: false,
+          refusal: { code: 'VALUE', message: `suppress_node cannot modify unsupported node kind "${existingKind}".` },
+        };
+      }
+      if (!grantedCommandGroups.has(requiredGroup)) {
+        return {
+          ok: false,
+          refusal: {
+            code: 'MISSING_PERMISSION',
+            message: `suppress_node on kind "${existingKind}" requires permission group "${requiredGroup}".`,
+          },
+        };
+      }
+      const suppressed = args.suppressed !== false;
       scratch.nodes[idx] = { ...existing, suppressed } as unknown as ModelNode;
       modifiedIndices.add(idx);
       return { ok: true, data: { index: idx, suppressed } };
@@ -409,7 +494,15 @@ export async function runWasmPluginTransaction(
       ...(request.input ? { input: request.input } : {}),
       archiveBytes: request.archiveBytes,
       commandGroupOf: options.commandGroupOf ?? defaultCommandGroupOf,
-      runCommand: (command, args) => applyScratchCommand(scratchDoc, command, args, options, modifiedIndices),
+      runCommand: (command, args, context) =>
+        applyScratchCommand(
+          scratchDoc,
+          command,
+          args,
+          options,
+          modifiedIndices,
+          context?.grantedCommandGroups ?? new Set<string>(),
+        ),
     });
   } catch (err) {
     const pluginErr = err instanceof WasmPluginError
