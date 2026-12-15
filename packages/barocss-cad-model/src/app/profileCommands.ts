@@ -229,7 +229,19 @@ function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
     return nextDoc;
   }
   if (base && op === 'cut') return withNode(doc, { kind: 'difference', parent: base, tool });
-  if (base && op === 'intersect') return withNode(doc, { kind: 'intersect', left: base, right: tool });
+  if (base && op === 'intersect') {
+    const nextDoc = withNode(doc, { kind: 'intersect', left: base, right: tool });
+    const intersectIndex = nextDoc.nodes.length - 1;
+    const evaluated = evaluateDoc(nextDoc, 0);
+    if (!evaluated.ok) {
+      throw refusal('VALUE', evaluated.error.hint ? `${evaluated.error.title}: ${evaluated.error.hint}` : evaluated.error.title || 'Intersect failed: the new geometry does not have a valid 3D overlap with the target body.');
+    }
+    const hit = evaluated.bodies.find(body => refOf(body).node === intersectIndex);
+    if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+      throw refusal('VALUE', 'Intersect produced an empty result: the new geometry has no 3D overlap with the target body. Move the profile into overlap or choose another operation.');
+    }
+    return nextDoc;
+  }
   return doc;
 }
 /** How deep a cut must go to leave the base body on the far side: its farthest corner behind the sketch plane, and a millimetre more. */

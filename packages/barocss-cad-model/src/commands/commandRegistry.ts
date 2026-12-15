@@ -1132,7 +1132,19 @@ function applyBooleanOperation(
     return withNode(docWithTool, { kind: 'difference', parent: parentRef, tool: toolRef });
   }
   if (operation === 'intersect') {
-    return withNode(docWithTool, { kind: 'intersect', left: parentRef, right: toolRef });
+    const intersectIndex = docWithTool.nodes.length;
+    const nextDoc = withNode(docWithTool, { kind: 'intersect', left: parentRef, right: toolRef });
+    const evaluated = evaluateDoc(nextDoc, 0, 8, false);
+    if (evaluated.ok) {
+      const hit = evaluated.bodies.find(body => refOf(body).node === intersectIndex);
+      if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+        return {
+          code: 'VALUE',
+          message: 'The new geometry has no 3D overlap with the target body: Intersect would delete the body. Move the profile into overlap or choose another operation.',
+        };
+      }
+    }
+    return nextDoc;
   }
   return docWithTool;
 }
@@ -1604,6 +1616,25 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         ...(typeof params.draft === 'number' ? { draft: params.draft } : {}),
       } as Extract<ModelNode, { kind: 'extrude' }>;
       const withExt = withNode(ctx.doc, extNode);
+      if (nativeOp === 'intersect') {
+        const evaluated = evaluateDoc(withExt, 0, 8, false);
+        if (evaluated.ok) {
+          const hit = evaluated.bodies.find(body => refOf(body).node === toolIndex);
+          if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+            return {
+              ok: false,
+              commandId: 'extrude',
+              doc: ctx.doc,
+              refusal: {
+                code: 'VALUE',
+                message: 'The extruded profile has no 3D overlap with the target body: Intersect would delete the body. Move the profile into overlap or choose another operation.',
+                details: { commandId: 'extrude', op: 'intersect', emptyResult: true },
+              },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
+        }
+      }
       const combined = nativeOp !== undefined
         ? withExt
         : applyBooleanOperation(ctx.doc, withExt, toolIndex, params.operation, params.targetNode);
@@ -2210,6 +2241,25 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
             },
             warnings: EMPTY_WARNINGS,
           };
+        }
+      }
+      if (op === 'intersect') {
+        const evaluated = evaluateDoc(nextDoc, 0, 8, false);
+        if (evaluated.ok) {
+          const hit = evaluated.bodies.find(body => refOf(body).node === nextIndex);
+          if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+            return {
+              ok: false,
+              commandId: 'boolean',
+              doc: ctx.doc,
+              refusal: {
+                code: 'VALUE',
+                message: 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.',
+                details: { commandId: 'boolean', operation: 'intersect', emptyResult: true },
+              },
+              warnings: EMPTY_WARNINGS,
+            };
+          }
         }
       }
       return finalizeDocMutation('boolean', ctx.doc, nextDoc);
