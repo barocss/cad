@@ -452,6 +452,7 @@ export function validateLatticeMinWeb(
     readonly pitchX: number;
     readonly pitchY: number;
     readonly stagger: number;
+    readonly shiftAxis?: 'none' | 'x-on-odd-row' | 'y-on-odd-col';
     readonly cellAngleRad: number;
     readonly flip: boolean;
     readonly requiredWeb: number;
@@ -459,47 +460,82 @@ export function validateLatticeMinWeb(
   fail: (code: 'CELL_GRID_PARAMETER', detail: string) => never,
 ): number {
   const { pitchX, pitchY, stagger, cellAngleRad, flip, requiredWeb } = params;
-  const searchI = Math.min(8, Math.max(1, Math.ceil((2 * maxRadius + requiredWeb) / pitchX) + 1));
-  const searchJ = Math.min(8, Math.max(1, Math.ceil((2 * maxRadius + requiredWeb) / pitchY) + 1));
+  const shiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col' =
+    params.shiftAxis ?? (Math.abs(stagger) > 1e-12 ? 'x-on-odd-row' : 'none');
+
+  // Precompute exact rotated (and optional mirrored) prototype bounding boxes so off-profile cellOrigin
+  // never inflates the neighbor search window or false-triggers the neighbor budget!
+  const bNormal = loopBounds2D(transformCellSegments(prototypeSegs, 0, 0, cellAngleRad, false));
+  const bMirrored = flip ? loopBounds2D(transformCellSegments(prototypeSegs, 0, 0, cellAngleRad, true)) : bNormal;
+  const unionMinX = Math.min(bNormal.minX, bMirrored.minX);
+  const unionMaxX = Math.max(bNormal.maxX, bMirrored.maxX);
+  const unionMinY = Math.min(bNormal.minY, bMirrored.minY);
+  const unionMaxY = Math.max(bNormal.maxY, bMirrored.maxY);
+  const searchSpanX = flip ? (unionMaxX - unionMinX) : (bNormal.maxX - bNormal.minX);
+  const searchSpanY = flip ? (unionMaxY - unionMinY) : (bNormal.maxY - bNormal.minY);
+  const staggerExtraX = shiftAxis === 'x-on-odd-row' ? Math.abs(stagger) * pitchX : 0;
+  const staggerExtraY = shiftAxis === 'y-on-odd-col' ? Math.abs(stagger) * pitchY : 0;
+
+  const rawSearchI = Math.max(1, Math.ceil((searchSpanX + requiredWeb + staggerExtraX) / pitchX) + 1);
+  const rawSearchJ = Math.max(1, Math.ceil((searchSpanY + requiredWeb + staggerExtraY) / pitchY) + 1);
+  if (rawSearchI > 32 || rawSearchJ > 32) {
+    fail(
+      'CELL_GRID_PARAMETER',
+      `pitchX (${pitchX.toFixed(3)} mm) / pitchY (${pitchY.toFixed(3)} mm) is too small relative to cell profile span (${searchSpanX.toFixed(2)} x ${searchSpanY.toFixed(2)} mm) to validate web clearance safely; increase pitchX/pitchY`,
+    );
+  }
+  const searchI = rawSearchI;
+  const searchJ = rawSearchJ;
 
   // Canonical periodic basis cells covering all (row parity, col parity) combinations
-  const baseCoords: readonly (readonly [number, number])[] =
-    !flip && Math.abs(stagger) <= 1e-12
-      ? [[0, 0]]
-      : flip
-        ? [[0, 0], [1, 0], [0, 1], [1, 1]]
-        : [[0, 0], [0, 1]];
+  const baseCoords: readonly (readonly [number, number])[] = flip
+    ? [[0, 0], [1, 0], [0, 1], [1, 1]]
+    : shiftAxis === 'x-on-odd-row'
+      ? [[0, 0], [0, 1]]
+      : shiftAxis === 'y-on-odd-col'
+        ? [[0, 0], [1, 0]]
+        : [[0, 0]];
+
+  const cellCenter = (ci: number, cj: number): XY => {
+    let cx = ci * pitchX;
+    let cy = cj * pitchY;
+    if (shiftAxis === 'x-on-odd-row' && (cj & 1) !== 0) cx += stagger * pitchX;
+    if (shiftAxis === 'y-on-odd-col' && (ci & 1) !== 0) cy += stagger * pitchY;
+    return [cx, cy];
+  };
 
   const placeAt = (ci: number, cj: number): LineOrArcSeg2[] => {
-    const cx = ci * pitchX + ((cj & 1) !== 0 ? stagger * pitchX : 0);
-    const cy = cj * pitchY;
+    const [cx, cy] = cellCenter(ci, cj);
     const mirrored = flip && (((ci + cj) & 1) !== 0);
     return transformCellSegments(prototypeSegs, cx, cy, cellAngleRad, mirrored);
   };
 
+  void maxRadius;
   let minClearance = Infinity;
   let checkedPairs = 0;
 
   for (const [bi, bj] of baseCoords) {
     const loopA = placeAt(bi, bj);
-    const bx = bi * pitchX + ((bj & 1) !== 0 ? stagger * pitchX : 0);
-    const by = bj * pitchY;
+    const bA = loopBounds2D(loopA);
 
     for (let dj = -searchJ; dj <= searchJ; dj++) {
       for (let di = -searchI; di <= searchI; di++) {
         if (di === 0 && dj === 0) continue;
-        // Symmetry: only check lexicographically forward pairs when baseCoords includes the partner,
-        // or check all neighbors within bounded budget.
         const ni = bi + di;
         const nj = bj + dj;
-        const nx = ni * pitchX + ((nj & 1) !== 0 ? stagger * pitchX : 0);
-        const ny = nj * pitchY;
-        const centerDist = Math.hypot(nx - bx, ny - by);
-        // If even circumcircles are separated by more than min(minClearance, requiredWeb) + 2*maxRadius, skip exact check
-        // unless we haven't found any neighbor yet.
-        const boundGap = centerDist - 2 * maxRadius;
-        if (Number.isFinite(minClearance) && boundGap >= Math.max(requiredWeb, minClearance) + 1e-6) continue;
-        if (checkedPairs++ > MAX_LATTICE_WEB_NEIGHBORS * baseCoords.length) continue;
+        const [nx, ny] = cellCenter(ni, nj);
+        const mirroredB = flip && (((ni + nj) & 1) !== 0);
+        const protoB = mirroredB ? bMirrored : bNormal;
+        const gapX = Math.max(0, bA.minX - (protoB.maxX + nx), (protoB.minX + nx) - bA.maxX);
+        const gapY = Math.max(0, bA.minY - (protoB.maxY + ny), (protoB.minY + ny) - bA.maxY);
+        const boxGap = Math.hypot(gapX, gapY);
+        if (Number.isFinite(minClearance) && boxGap >= Math.max(requiredWeb, minClearance) + 1e-6) continue;
+        if (++checkedPairs > MAX_LATTICE_WEB_NEIGHBORS * baseCoords.length) {
+          fail(
+            'CELL_GRID_PARAMETER',
+            `lattice neighbor density exceeds safe web validation budget (${MAX_LATTICE_WEB_NEIGHBORS} neighbors/cell); increase pitchX/pitchY`,
+          );
+        }
 
         const loopB = placeAt(ni, nj);
         const d = exactMinDistanceBetweenLoops(loopA, loopB);
@@ -1025,16 +1061,18 @@ export function offsetMixedLoopInward1to1(
       if (odx * ndx + ody * ndy <= 0) return null;
       result.push({ kind: 'line', a: p0, b: p1 });
     } else if (s.kind === 'arc' && orig.kind === 'arc') {
+      const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+      if (!(chord > 1e-6)) return null; // Collapsed zero-length arc must fail cleanly, never expand into a semicircle.
       const a0 = Math.atan2(p0[1] - s.c[1], p0[0] - s.c[0]);
       const a1 = Math.atan2(p1[1] - s.c[1], p1[0] - s.c[0]);
       let sw: number;
       if (orig.sweep >= 0) {
         sw = normalizeAngle(a1 - a0);
-        if (sw < 1e-6 && Math.abs(orig.sweep - Math.PI) < 0.2) sw = Math.PI;
+        if (sw < 1e-6 && chord > 1.5 * s.r && Math.abs(orig.sweep - Math.PI) < 0.2) sw = Math.PI;
       } else {
         const ccw = normalizeAngle(a1 - a0);
         sw = -(TWO_PI - ccw);
-        if (Math.abs(sw) < 1e-6 && Math.abs(orig.sweep + Math.PI) < 0.2) sw = -Math.PI;
+        if (Math.abs(sw) < 1e-6 && chord > 1.5 * s.r && Math.abs(orig.sweep + Math.PI) < 0.2) sw = -Math.PI;
       }
       if (Math.abs(sw) < 1e-6 || Math.abs(sw) > Math.PI + 1e-5) return null;
       result.push({ kind: 'arc', c: s.c, r: s.r, t0: a0, sweep: sw });

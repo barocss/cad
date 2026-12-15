@@ -587,3 +587,98 @@ test('custom sketch cell + stagger/flip + clip: "free" on cylindrical and curved
   assertStrictSolid(curvedCustom.brep, 'curved NURBS custom stadium clip=free');
   assert.ok(curvedCustom.report.cellCount >= 6);
 });
+
+test('#4063 review regressions: hex cellAngle y-on-odd-col parity, rotated web-only auto-pitch, off-profile cellOrigin whole-clip, and collapsed draft arc rejection', () => {
+  const plate = evaluateCadPart(doc([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+    { id: 'plate', kind: 'extrude', sketch: 'sk', height: 8 },
+  ])).outputs[0].brep;
+  const topName = topFaceOf(plate).name;
+
+  // 1. Native hex lattice with non-zero cellAngle must validate using y-on-odd-col shift (not false-reject!)
+  // At cellAngle=60 (hex symmetry), exact clearance is 2.0000 mm; before y-on-odd-col fix this falsely failed at 0.928 mm!
+  const hexSym60 = cellGridOperation(plate, topName, {
+    mode: 'cut',
+    cellShape: 'hex',
+    cellSize: 6,
+    wallWidth: 2,
+    cellAngle: 60,
+    depth: 1.5,
+    margin: 2,
+  });
+  assertStrictSolid(hexSym60.brep, 'hex cellAngle=60 native y-on-odd-col lattice');
+  assert.ok(hexSym60.report.cellCount >= 6);
+  assert.ok(Math.abs(hexSym60.report.minWebClearanceMM - 2.0) < 1e-3);
+
+  // At cellAngle=5 on tight P=8, rotating flat-topped hexes in place truthfully reduces gap to ~1.9696 mm (< 2.0),
+  // proving y-on-odd-col parity is measured (not the unshifted 0.928 mm error!).
+  assert.throws(
+    () => cellGridOperation(plate, topName, {
+      mode: 'cut',
+      cellShape: 'hex',
+      cellSize: 6,
+      wallWidth: 2,
+      cellAngle: 5,
+      depth: 1.5,
+      margin: 2,
+    }),
+    err => err instanceof CellGridError && err.code === 'CELL_GRID_PARAMETER' && /1\.9696 mm/.test(err.message),
+  );
+
+  // 2. Custom sketch cell with web-only auto-pitch & cellAngle=90 uses rotated bounds (10x2 -> 2x10)
+  const longSlot = [
+    { kind: 'line', start: [-4, -1], end: [4, -1] },
+    { kind: 'arc', start: [4, -1], end: [4, 1], center: [4, 0], direction: 'ccw' },
+    { kind: 'line', start: [4, 1], end: [-4, 1] },
+    { kind: 'arc', start: [-4, 1], end: [-4, -1], center: [-4, 0], direction: 'ccw' },
+  ];
+  const rotAutoPitch = cellGridOperation(plate, topName, {
+    mode: 'cut',
+    cellShape: 'sketch',
+    cellProfile: longSlot,
+    web: 1.5,
+    cellAngle: 90,
+    depth: 1.5,
+    margin: 2,
+  });
+  assertStrictSolid(rotAutoPitch.brep, 'rotated 90deg web-only auto-pitch slot');
+  assert.ok(rotAutoPitch.report.pitchXMM < 4.0 && rotAutoPitch.report.pitchYMM > 11.0);
+  assert.ok(rotAutoPitch.report.cellCount >= 10);
+
+  // 3. Off-profile cellOrigin far outside face bounds still places cells whose loops lie strictly inside under clip='whole'
+  const offsetOrigin = cellGridOperation(plate, topName, {
+    mode: 'cut',
+    cellShape: 'sketch',
+    cellProfile: [
+      { kind: 'line', start: [-2, -2], end: [2, -2] },
+      { kind: 'line', start: [2, -2], end: [2, 2] },
+      { kind: 'line', start: [2, 2], end: [-2, 2] },
+      { kind: 'line', start: [-2, 2], end: [-2, -2] },
+    ],
+    cellOrigin: [-35, 0],
+    pitchX: 10,
+    pitchY: 10,
+    web: 1.0,
+    clip: 'whole',
+    depth: 1.5,
+    margin: 2,
+  });
+  assertStrictSolid(offsetOrigin.brep, 'off-profile cellOrigin clip=whole');
+  assert.ok(offsetOrigin.report.cellCount >= 6);
+
+  // 4. Draft angle that collapses a semicircular arc into a zero-length chord must fail cleanly (never turn into a pi semicircle)
+  assert.throws(
+    () => cellGridOperation(plate, topName, {
+      mode: 'cut',
+      cellShape: 'sketch',
+      cellProfile: STADIUM_PROFILE, // arc radius = 1.2 mm
+      pitchX: 9.0,
+      pitchY: 5.5,
+      web: 1.0,
+      depth: 3.0,
+      draft: 25, // 3 * tan(25deg) = 1.399 mm > 1.2 mm -> arc collapses
+      margin: 2,
+    }),
+    err => err instanceof CellGridError && err.code === 'CELL_GRID_PARAMETER',
+  );
+});

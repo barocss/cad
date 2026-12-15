@@ -360,8 +360,18 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
       failCellGrid,
     );
     wallWidth = rawWall ?? MIN_WALL_WIDTH_MM;
-    const spanX = customProfile.maxX - customProfile.minX;
-    const spanY = customProfile.maxY - customProfile.minY;
+    const cellAngleRad = (cellAngleDeg * Math.PI) / 180;
+    const rotSegs = cellAngleRad === 0
+      ? customProfile.segments
+      : transformCellSegments(customProfile.segments, 0, 0, cellAngleRad, false);
+    const rotB = loopBounds2D(rotSegs);
+    let spanX = rotB.maxX - rotB.minX;
+    let spanY = rotB.maxY - rotB.minY;
+    if (flip) {
+      const flipB = loopBounds2D(transformCellSegments(customProfile.segments, 0, 0, cellAngleRad, true));
+      spanX = Math.max(spanX, flipB.maxX - flipB.minX);
+      spanY = Math.max(spanY, flipB.maxY - flipB.minY);
+    }
     const effPitchX = rawPitchX ?? rawPitch ?? (rawWall !== undefined ? spanX + rawWall : undefined);
     const effPitchY = rawPitchY ?? rawPitch ?? (rawWall !== undefined ? spanY + rawWall : undefined);
     if (effPitchX === undefined || effPitchY === undefined) {
@@ -380,7 +390,8 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
         pitchX: effPitchX,
         pitchY: effPitchY,
         stagger,
-        cellAngleRad: (cellAngleDeg * Math.PI) / 180,
+        shiftAxis: stagger > 0 ? 'x-on-odd-row' : 'none',
+        cellAngleRad,
         flip,
         requiredWeb: wallWidth,
       },
@@ -451,13 +462,20 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
     if (rawPitchX !== undefined || rawPitchY !== undefined || stagger !== 0 || cellAngleDeg !== 0 || flip) {
       const proto = makeBuiltinCellSegments(cellShape, cellSize * 0.5);
       const P = cellSize + wallWidth;
+      const useNativeDiamond = cellShape === 'diamond' && rawPitchX === undefined && rawPitchY === undefined && stagger === 0;
+      const useNativeHex = cellShape === 'hex' && rawPitchX === undefined && rawPitchY === undefined && stagger === 0;
       const defaultDx = cellShape === 'diamond' ? P * SQRT2 : cellShape === 'hex' ? (P * SQRT3) * 0.5 : P;
       const defaultDy = cellShape === 'diamond' ? (P * SQRT2) * 0.5 : P;
       const checkPitchX = rawPitchX ?? rawPitch ?? defaultDx;
       const checkPitchY = rawPitchY ?? rawPitch ?? defaultDy;
-      const checkStagger = (rawPitchX === undefined && rawPitchY === undefined && stagger === 0 && cellShape === 'diamond')
-        ? 0.5
-        : stagger;
+      const checkShiftAxis: 'none' | 'x-on-odd-row' | 'y-on-odd-col' = useNativeHex
+        ? 'y-on-odd-col'
+        : useNativeDiamond
+          ? 'x-on-odd-row'
+          : stagger > 0
+            ? 'x-on-odd-row'
+            : 'none';
+      const checkStagger = (useNativeHex || useNativeDiamond) ? 0.5 : stagger;
       const maxR = cellShape === 'circle'
         ? cellSize * 0.5
         : cellShape === 'hex'
@@ -470,6 +488,7 @@ function resolveCellGridConfig(input: CellGridInput): ResolvedCellGridConfig {
           pitchX: checkPitchX,
           pitchY: checkPitchY,
           stagger: checkStagger,
+          shiftAxis: checkShiftAxis,
           cellAngleRad: (cellAngleDeg * Math.PI) / 180,
           flip,
           requiredWeb: wallWidth,
@@ -1086,7 +1105,7 @@ function generateCellsInChecker(
         const cx = originX + cosA * lu - sinA * lv;
         const cy = originY + sinA * lu + cosA * lv;
 
-        const padBox = cfg.clip === 'free' ? cellOuterR : 0;
+        const padBox = cellOuterR;
         if (
           cx < domMinX - padBox - 1e-6 || cx > domMaxX + padBox + 1e-6 ||
           cy < domMinY - padBox - 1e-6 || cy > domMaxY + padBox + 1e-6
