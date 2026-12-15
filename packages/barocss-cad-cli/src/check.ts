@@ -348,9 +348,13 @@ export async function checkDocument(
     failures: [],
     unknowns: [],
   };
+  let hardFailCount = 0;
+  let softFailCount = 0;
   if ((doc.requirements?.length ?? 0) > 0) {
     const spec = await checkSpec(doc, bodies, evalFn);
-    const hardFail = spec.summary.hard_failing > 0;
+    hardFailCount = spec.summary.hard_failing;
+    softFailCount = Math.max(0, spec.summary.fail - spec.summary.hard_failing);
+    const hardFail = hardFailCount > 0;
     requirements = {
       present: true,
       ok: !hardFail && spec.summary.fail === 0,
@@ -364,8 +368,8 @@ export async function checkDocument(
     if (hardFail) {
       refusals.push({
         code: 'REQUIREMENT_FAILED',
-        message: `${spec.summary.hard_failing} hard requirement${spec.summary.hard_failing === 1 ? '' : 's'} failed.`,
-        details: { hardFailing: spec.summary.hard_failing, fail: spec.summary.fail },
+        message: `${hardFailCount} hard requirement${hardFailCount === 1 ? '' : 's'} failed.`,
+        details: { hardFailing: hardFailCount, fail: spec.summary.fail },
       });
     }
   }
@@ -457,14 +461,26 @@ export async function checkDocument(
           },
     !requirements.present
       ? { id: 'requirements', name: 'Specification Requirements', status: 'SKIP', reason: 'Document has no specification requirements.' }
-      : requirements.failCount > 0
+      : requirements.hardFail
         ? {
             id: 'requirements',
             name: 'Specification Requirements',
             status: 'FAIL',
             gap: 'failed',
-            observation: { metric: 'requirements_failed', observed: requirements.failCount, expected: 0 },
-            reason: `${requirements.failCount} requirement(s) failed.`,
+            observation: {
+              metric: 'hard_requirements_failed',
+              observed: hardFailCount,
+              expected: 0,
+              ...(softFailCount > 0 ? { detail: `${softFailCount} non-blocking soft requirement(s) also failed.` } : {}),
+            },
+            reason: `${hardFailCount} hard requirement(s) failed${softFailCount > 0 ? ` (${softFailCount} soft requirement(s) also failed)` : ''}.`,
+            meta: {
+              hardFailCount,
+              softFailCount,
+              failCount: requirements.failCount,
+              passCount: requirements.passCount,
+              unknownCount: requirements.unknownCount,
+            },
           }
         : requirements.unknownCount > 0
           ? {
@@ -472,18 +488,49 @@ export async function checkDocument(
               name: 'Specification Requirements',
               status: 'NOT_RUN',
               gap: 'cannot_measure',
-              reason: `${requirements.unknownCount} requirement(s) could not be measured.`,
+              reason: `${requirements.unknownCount} requirement(s) could not be measured${softFailCount > 0 ? ` (${softFailCount} non-blocking soft requirement(s) failed)` : ''}.`,
+              ...(softFailCount > 0
+                ? {
+                    meta: {
+                      hardFailCount: 0,
+                      softFailCount,
+                      failCount: requirements.failCount,
+                      passCount: requirements.passCount,
+                      unknownCount: requirements.unknownCount,
+                    },
+                  }
+                : {}),
             }
-          : {
-              id: 'requirements',
-              name: 'Specification Requirements',
-              status: 'PASS',
-              observation: {
-                metric: 'requirements_passed',
-                observed: requirements.passCount,
-                expected: doc.requirements?.length ?? requirements.passCount,
+          : softFailCount > 0
+            ? {
+                id: 'requirements',
+                name: 'Specification Requirements',
+                status: 'PASS',
+                observation: {
+                  metric: 'hard_requirements_failed',
+                  observed: 0,
+                  expected: 0,
+                  detail: `${softFailCount} non-blocking soft requirement(s) failed (${requirements.passCount} passed).`,
+                },
+                reason: `All hard requirements passed; ${softFailCount} non-blocking soft requirement(s) failed.`,
+                meta: {
+                  hardFailCount: 0,
+                  softFailCount,
+                  failCount: requirements.failCount,
+                  passCount: requirements.passCount,
+                  unknownCount: 0,
+                },
+              }
+            : {
+                id: 'requirements',
+                name: 'Specification Requirements',
+                status: 'PASS',
+                observation: {
+                  metric: 'requirements_passed',
+                  observed: requirements.passCount,
+                  expected: doc.requirements?.length ?? requirements.passCount,
+                },
               },
-            },
   ];
 
   const evidence = buildEvidenceReport({

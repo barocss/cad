@@ -439,6 +439,70 @@ test('CLI check --strict and MCP check distinguish measured FAIL (isError: false
     assert.equal(errResult.structuredContent.evidence.gate.counts.ERROR, 1);
     assert.equal(errResult.structuredContent.evidence.gaps.byKind.cannot_build >= 1, true);
     assert.equal(errResult.structuredContent.mcpEnvelope.outcome, 'tool_error');
+
+    // 5. #4135: soft-only (`hard: false`) requirement failure must align ok=true/exitCode=0 with evidence.gate.passed=true & mcpEnvelope.outcome='pass'
+    const softOnlyDoc: StudioDoc = {
+      ...validBoxDoc(),
+      requirements: [
+        {
+          id: 'R_HARD_OK',
+          source: 'Part height >= 5 mm',
+          hard: true,
+          check: { op: '>=', query: { fn: 'bbox', axis: 'z' }, value: 5, unit: 'mm' },
+        },
+        {
+          id: 'R_SOFT_MISS',
+          source: 'Preferred height >= 25 mm (advisory)',
+          hard: false,
+          check: { op: '>=', query: { fn: 'bbox', axis: 'z' }, value: 25, unit: 'mm' },
+        },
+      ],
+    };
+    const softPath = join(dir, 'req-soft-fail.bcad');
+    writeFileSync(softPath, encodeStudioFile(softOnlyDoc));
+
+    for (const strict of [false, true] as const) {
+      const softRep = await checkDocument(softOnlyDoc, softPath, { strict });
+      assert.equal(softRep.ok, true);
+      assert.equal(softRep.exitCode, 0);
+      assert.equal(softRep.requirements.hardFail, false);
+      assert.equal(softRep.requirements.failCount, 1);
+      assert.equal(softRep.evidence.gate.passed, true);
+      assert.equal(softRep.evidence.gate.exitCode, 0);
+      assert.equal(softRep.evidence.gate.counts.FAIL, 0);
+      const reqCheck = softRep.evidence.checks.find(c => c.id === 'requirements');
+      assert.equal(reqCheck?.status, 'PASS');
+      assert.equal(reqCheck?.observation?.observed, 0);
+      assert.match(reqCheck?.observation?.detail ?? '', /1 non-blocking soft requirement/);
+      assert.equal(reqCheck?.meta?.hardFailCount, 0);
+      assert.equal(reqCheck?.meta?.softFailCount, 1);
+      const env = classifyMcpEvidenceEnvelope(softRep.evidence);
+      assert.equal(env.isError, false);
+      assert.equal(env.outcome, 'pass');
+    }
+
+    const softMcpRes = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'check', arguments: { path: softPath } },
+    });
+    const softMcpResult = softMcpRes?.result as {
+      isError: boolean;
+      structuredContent: {
+        ok: boolean;
+        exitCode: number;
+        evidence: { gate: { passed: boolean; exitCode: number; counts: Record<string, number> } };
+        mcpEnvelope: { isError: boolean; outcome: string };
+      };
+    };
+    assert.equal(softMcpResult.isError, false);
+    assert.equal(softMcpResult.structuredContent.ok, true);
+    assert.equal(softMcpResult.structuredContent.exitCode, 0);
+    assert.equal(softMcpResult.structuredContent.evidence.gate.passed, true);
+    assert.equal(softMcpResult.structuredContent.evidence.gate.exitCode, 0);
+    assert.equal(softMcpResult.structuredContent.evidence.gate.counts.FAIL, 0);
+    assert.equal(softMcpResult.structuredContent.mcpEnvelope.outcome, 'pass');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
