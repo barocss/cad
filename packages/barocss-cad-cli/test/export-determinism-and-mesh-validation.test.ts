@@ -283,6 +283,30 @@ test('GLB meta-validation catches open boundary, non-manifold edge, inverted nor
   assert.equal(degenReport.ok, false);
   assert.equal(degenReport.metrics.degenerateTriangleCount, 1);
   assert.equal(degenReport.issues[0].code, 'MESH_DEGENERATE_TRIANGLES');
+
+  // 5. Corrupt NORMAL accessor reference must fail with MESH_INVALID_FORMAT (never silently skipped)
+  const view = new DataView(cleanGlb.buffer, cleanGlb.byteOffset, cleanGlb.byteLength);
+  const jsonLen = view.getUint32(12, true);
+  const parsedJson = JSON.parse(new TextDecoder().decode(cleanGlb.subarray(20, 20 + jsonLen))) as {
+    meshes: Array<{ primitives: Array<{ attributes: Record<string, number> }> }>;
+  };
+  parsedJson.meshes[0].primitives[0].attributes.NORMAL = 99;
+  const corruptJsonBytes = new TextEncoder().encode(JSON.stringify(parsedJson));
+  const paddedJsonLen = (corruptJsonBytes.byteLength + 3) & ~3;
+  const binChunk = cleanGlb.subarray(20 + jsonLen);
+  const corruptGlb = new Uint8Array(20 + paddedJsonLen + binChunk.byteLength);
+  const cView = new DataView(corruptGlb.buffer);
+  cView.setUint32(0, 0x46546c67, true);
+  cView.setUint32(4, 2, true);
+  cView.setUint32(8, corruptGlb.byteLength, true);
+  cView.setUint32(12, paddedJsonLen, true);
+  cView.setUint32(16, 0x4e4f534a, true);
+  corruptGlb.set(corruptJsonBytes, 20);
+  corruptGlb.fill(0x20, 20 + corruptJsonBytes.byteLength, 20 + paddedJsonLen);
+  corruptGlb.set(binChunk, 20 + paddedJsonLen);
+  const corruptNormalReport = validateGlbMesh(corruptGlb, { policy: 'refuse' });
+  assert.equal(corruptNormalReport.ok, false);
+  assert.equal(corruptNormalReport.issues[0].code, 'MESH_INVALID_FORMAT');
 });
 
 test('CLI --mesh-validation flag and MCP export_step / export_stl / export_asset expose determinism and meshValidation', async t => {

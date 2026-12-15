@@ -4,6 +4,7 @@
 // Pure TypeScript, zero external dependencies (browser / Worker / Node safe).
 
 import { KernelError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { computeExportSha256 } from './export-determinism.js';
 
 export type MeshExportFormat = 'stl' | 'glb';
@@ -296,7 +297,8 @@ export function validateExportMesh(
 
   let nonFiniteCount = 0;
   const weldedIdOfVertex = new Int32Array(vertexCount);
-  const weldMap = new Map<string, number>();
+  const weldMap = weldTol > 0 ? null : new Map<string, number>();
+  const spatialIndex = weldTol > 0 ? new SpatialVertexIndex27(weldTol) : null;
   const weldedCoords: number[] = [];
   let weldedVertexCount = 0;
 
@@ -312,20 +314,23 @@ export function validateExportMesh(
     const x = rawX === 0 ? 0 : rawX;
     const y = rawY === 0 ? 0 : rawY;
     const z = rawZ === 0 ? 0 : rawZ;
-    let key: string;
-    if (weldTol > 0) {
-      const qx = Math.round(x / weldTol);
-      const qy = Math.round(y / weldTol);
-      const qz = Math.round(z / weldTol);
-      key = `${qx === 0 ? 0 : qx},${qy === 0 ? 0 : qy},${qz === 0 ? 0 : qz}`;
+    let id: number;
+    if (spatialIndex) {
+      id = spatialIndex.getOrInsert(x, y, z);
+      if (id === weldedVertexCount) {
+        weldedVertexCount++;
+        weldedCoords.push(x, y, z);
+      }
     } else {
-      key = `${x},${y},${z}`;
-    }
-    let id = weldMap.get(key);
-    if (id === undefined) {
-      id = weldedVertexCount++;
-      weldMap.set(key, id);
-      weldedCoords.push(x, y, z);
+      const key = `${x},${y},${z}`;
+      const existing = weldMap!.get(key);
+      if (existing === undefined) {
+        id = weldedVertexCount++;
+        weldMap!.set(key, id);
+        weldedCoords.push(x, y, z);
+      } else {
+        id = existing;
+      }
     }
     weldedIdOfVertex[v] = id;
   }
@@ -468,6 +473,17 @@ export function validateExportMesh(
     originZ: number;
     hasOrigin: boolean;
     signedVolume6: number;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+    sampleX: number;
+    sampleY: number;
+    sampleZ: number;
+    hasSample: boolean;
+    tris: Array<{ v0: number; v1: number; v2: number }>;
   }
   const components = new Map<number, ComponentStats>();
   const getComponent = (root: number): ComponentStats => {
@@ -482,6 +498,17 @@ export function validateExportMesh(
         originZ: 0,
         hasOrigin: false,
         signedVolume6: 0,
+        minX: Infinity,
+        minY: Infinity,
+        minZ: Infinity,
+        maxX: -Infinity,
+        maxY: -Infinity,
+        maxZ: -Infinity,
+        sampleX: 0,
+        sampleY: 0,
+        sampleZ: 0,
+        hasSample: false,
+        tris: [],
       };
       components.set(root, c);
     }
@@ -507,36 +534,101 @@ export function validateExportMesh(
     const ax0 = weldedCoords[tri.v0 * 3];
     const ay0 = weldedCoords[tri.v0 * 3 + 1];
     const az0 = weldedCoords[tri.v0 * 3 + 2];
+    const bx0 = weldedCoords[tri.v1 * 3];
+    const by0 = weldedCoords[tri.v1 * 3 + 1];
+    const bz0 = weldedCoords[tri.v1 * 3 + 2];
+    const cx0 = weldedCoords[tri.v2 * 3];
+    const cy0 = weldedCoords[tri.v2 * 3 + 1];
+    const cz0 = weldedCoords[tri.v2 * 3 + 2];
     if (!comp.hasOrigin) {
       comp.originX = ax0;
       comp.originY = ay0;
       comp.originZ = az0;
       comp.hasOrigin = true;
     }
+    if (!comp.hasSample) {
+      comp.sampleX = (ax0 + bx0 + cx0) / 3;
+      comp.sampleY = (ay0 + by0 + cy0) / 3;
+      comp.sampleZ = (az0 + bz0 + cz0) / 3;
+      comp.hasSample = true;
+    }
+    comp.minX = Math.min(comp.minX, ax0, bx0, cx0);
+    comp.minY = Math.min(comp.minY, ay0, by0, cy0);
+    comp.minZ = Math.min(comp.minZ, az0, bz0, cz0);
+    comp.maxX = Math.max(comp.maxX, ax0, bx0, cx0);
+    comp.maxY = Math.max(comp.maxY, ay0, by0, cy0);
+    comp.maxZ = Math.max(comp.maxZ, az0, bz0, cz0);
+    comp.tris.push(tri);
     const ax = ax0 - comp.originX;
     const ay = ay0 - comp.originY;
     const az = az0 - comp.originZ;
-    const bx = weldedCoords[tri.v1 * 3] - comp.originX;
-    const by = weldedCoords[tri.v1 * 3 + 1] - comp.originY;
-    const bz = weldedCoords[tri.v1 * 3 + 2] - comp.originZ;
-    const cx = weldedCoords[tri.v2 * 3] - comp.originX;
-    const cy = weldedCoords[tri.v2 * 3 + 1] - comp.originY;
-    const cz = weldedCoords[tri.v2 * 3 + 2] - comp.originZ;
+    const bx = bx0 - comp.originX;
+    const by = by0 - comp.originY;
+    const bz = bz0 - comp.originZ;
+    const cx = cx0 - comp.originX;
+    const cy = cy0 - comp.originY;
+    const cz = cz0 - comp.originZ;
     comp.signedVolume6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
   }
+
+  // Exact Van Oosterom-Strackee solid-angle winding number of point `p` inside closed manifold shell `shell`.
+  // Immune to ray/edge/vertex grazing degeneracies. Returns ~+1 inside outward shell, ~-1 inside inward shell, ~0 outside.
+  const shellWindingNumber = (shell: ComponentStats, px: number, py: number, pz: number): number => {
+    if (px < shell.minX || px > shell.maxX || py < shell.minY || py > shell.maxY || pz < shell.minZ || pz > shell.maxZ) {
+      return 0;
+    }
+    let solidAngleSum = 0;
+    for (let i = 0; i < shell.tris.length; i++) {
+      const tri = shell.tris[i];
+      const ax = weldedCoords[tri.v0 * 3] - px;
+      const ay = weldedCoords[tri.v0 * 3 + 1] - py;
+      const az = weldedCoords[tri.v0 * 3 + 2] - pz;
+      const bx = weldedCoords[tri.v1 * 3] - px;
+      const by = weldedCoords[tri.v1 * 3 + 1] - py;
+      const bz = weldedCoords[tri.v1 * 3 + 2] - pz;
+      const cx = weldedCoords[tri.v2 * 3] - px;
+      const cy = weldedCoords[tri.v2 * 3 + 1] - py;
+      const cz = weldedCoords[tri.v2 * 3 + 2] - pz;
+      const la = Math.hypot(ax, ay, az);
+      const lb = Math.hypot(bx, by, bz);
+      const lc = Math.hypot(cx, cy, cz);
+      if (la === 0 || lb === 0 || lc === 0) continue;
+      const det = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+      const denom = la * lb * lc
+        + (ax * bx + ay * by + az * bz) * lc
+        + (bx * cx + by * cy + bz * cz) * la
+        + (cx * ax + cy * ay + cz * az) * lb;
+      solidAngleSum += 2 * Math.atan2(det, denom);
+    }
+    return solidAngleSum / (4 * Math.PI);
+  };
 
   let globallyInvertedComponentCount = 0;
   let totalSignedVolume = 0;
   let allComponentsClosedManifold = components.size > 0;
+  const closedManifoldComps: Array<{ comp: ComponentStats; vol: number }> = [];
   for (const comp of components.values()) {
     const compVol = comp.signedVolume6 / 6;
     if (comp.openEdges === 0 && comp.nonManifoldEdges === 0 && comp.inconsistentEdges === 0) {
       totalSignedVolume += compVol;
-      if (compVol < -volTol) {
-        globallyInvertedComponentCount++;
-      }
+      closedManifoldComps.push({ comp, vol: compVol });
     } else {
       allComponentsClosedManifold = false;
+    }
+  }
+  for (const entry of closedManifoldComps) {
+    if (entry.vol >= -volTol) continue;
+    // A negative-volume closed shell strictly enclosed inside an outward-facing positive-volume shell
+    // (net enclosing winding > 0.5) is a valid internal cavity void, not an inverted standalone solid.
+    let enclosingWinding = 0;
+    if (entry.comp.hasSample) {
+      for (const other of closedManifoldComps) {
+        if (other.comp === entry.comp || Math.abs(other.vol) <= Math.abs(entry.vol)) continue;
+        enclosingWinding += shellWindingNumber(other.comp, entry.comp.sampleX, entry.comp.sampleY, entry.comp.sampleZ);
+      }
+    }
+    if (enclosingWinding <= 0.5) {
+      globallyInvertedComponentCount++;
     }
   }
 
@@ -793,9 +885,17 @@ export function validateGlbMesh(
           sha256,
         });
       }
-      const vertexNormals = prim.attributes?.NORMAL !== undefined
-        ? (readGltfVec3Accessor(doc, bin, prim.attributes.NORMAL) ?? undefined)
-        : undefined;
+      let vertexNormals: Float64Array | undefined;
+      if (prim.attributes?.NORMAL !== undefined) {
+        const readNormals = readGltfVec3Accessor(doc, bin, prim.attributes.NORMAL);
+        if (!readNormals) {
+          return finalizeReport('glb', policy, emptyMetrics(0), {
+            invalidFormat: `GLB primitive references unreadable NORMAL accessor ${prim.attributes.NORMAL}.`,
+            sha256,
+          });
+        }
+        vertexNormals = readNormals;
+      }
       let indices: Uint32Array;
       if (prim.indices !== undefined) {
         const read = readGltfIndexAccessor(doc, bin, prim.indices);

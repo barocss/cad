@@ -258,3 +258,80 @@ test('meta-validation: broken mesh fixtures fail validation for every defect cla
   assert.equal(badGlb.ok, false);
   assert.equal(badGlb.issues[0].code, 'MESH_INVALID_FORMAT');
 });
+
+test('validateExportMesh uses 27-neighbor spatial welding across cell boundaries and accepts enclosed hollow cavities', () => {
+  // 1. Cell-boundary straddling seam: vertices at x = 0.0000499 vs 0.0000501 (dist 2e-7 << weldTol 1e-4)
+  // Build an unindexed cube (36 vertices) where half the x=0 vertices sit at 0.0000499 and the other half at 0.0000501.
+  const base = makeUnitCubeMesh(10);
+  const seamPos = [];
+  const seamIdx = [];
+  for (let t = 0; t < base.indices.length; t += 3) {
+    for (let k = 0; k < 3; k++) {
+      const vi = base.indices[t + k];
+      let x = base.positions[vi * 3];
+      const y = base.positions[vi * 3 + 1];
+      const z = base.positions[vi * 3 + 2];
+      if (x === 0) {
+        // Alternate straddling values around 0.5 * 1e-4 = 0.00005 across triangles
+        x = ((t / 3) % 2 === 0) ? 0.0000499 : 0.0000501;
+      }
+      seamIdx.push(seamPos.length / 3);
+      seamPos.push(x, y, z);
+    }
+  }
+  const weldedReport = validateExportMesh(new Float64Array(seamPos), new Uint32Array(seamIdx), {
+    format: 'stl',
+    policy: 'refuse',
+    weldTolerance: 1e-4,
+  });
+  assert.equal(weldedReport.ok, true);
+  assert.equal(weldedReport.isWatertight, true);
+  assert.equal(weldedReport.isManifold, true);
+  assert.equal(weldedReport.metrics.openBoundaryEdgeCount, 0);
+  assert.equal(weldedReport.metrics.weldedVertexCount, 8);
+
+  // 2. Valid hollow solid: outer [0..10]^3 (+1000 mm^3) + enclosed inward-wound cavity [2..8]^3 (-216 mm^3) => net +784 mm^3
+  const outer = makeUnitCubeMesh(10);
+  const inner = makeUnitCubeMesh(6);
+  const innerPos = new Float64Array(inner.positions.length);
+  for (let i = 0; i < inner.positions.length; i++) innerPos[i] = inner.positions[i] + 2;
+  // Flip inner triangles so normals point inward into the void cavity
+  const innerInwardIdx = new Uint32Array(inner.indices.length);
+  for (let t = 0; t < inner.indices.length; t += 3) {
+    innerInwardIdx[t] = 8 + inner.indices[t];
+    innerInwardIdx[t + 1] = 8 + inner.indices[t + 2];
+    innerInwardIdx[t + 2] = 8 + inner.indices[t + 1];
+  }
+  const hollowPos = new Float64Array([...outer.positions, ...innerPos]);
+  const hollowIdx = new Uint32Array([...outer.indices, ...innerInwardIdx]);
+  const hollowReport = validateExportMesh(hollowPos, hollowIdx, { format: 'stl', policy: 'refuse' });
+  assert.equal(hollowReport.ok, true);
+  assert.equal(hollowReport.isWatertight, true);
+  assert.equal(hollowReport.isManifold, true);
+  assert.equal(hollowReport.hasConsistentNormals, true);
+  assert.equal(hollowReport.metrics.componentCount, 2);
+  assert.equal(hollowReport.metrics.globallyInvertedComponentCount, 0);
+  assert.ok(Math.abs((hollowReport.metrics.signedVolume ?? 0) - (1000 - 216)) < 1e-6);
+
+  // 3. Disjoint positive cube [0..10]^3 + disjoint inverted cube [20..30]^3 MUST still fail MESH_INVERTED_NORMALS
+  const shiftedInvPos = new Float64Array(outer.positions.length);
+  for (let i = 0; i < outer.positions.length; i += 3) {
+    shiftedInvPos[i] = outer.positions[i] + 20;
+    shiftedInvPos[i + 1] = outer.positions[i + 1];
+    shiftedInvPos[i + 2] = outer.positions[i + 2];
+  }
+  const shiftedInvIdx = new Uint32Array(outer.indices.length);
+  for (let t = 0; t < outer.indices.length; t += 3) {
+    shiftedInvIdx[t] = 8 + outer.indices[t];
+    shiftedInvIdx[t + 1] = 8 + outer.indices[t + 2];
+    shiftedInvIdx[t + 2] = 8 + outer.indices[t + 1];
+  }
+  const disjointBadReport = validateExportMesh(
+    new Float64Array([...outer.positions, ...shiftedInvPos]),
+    new Uint32Array([...outer.indices, ...shiftedInvIdx]),
+    { format: 'stl', policy: 'refuse' },
+  );
+  assert.equal(disjointBadReport.ok, false);
+  assert.equal(disjointBadReport.metrics.globallyInvertedComponentCount, 1);
+  assert.equal(disjointBadReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+});

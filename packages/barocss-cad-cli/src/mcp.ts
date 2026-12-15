@@ -1134,9 +1134,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           buildExportDeterminismReport,
           validateBinaryStlMesh,
         } = await import('@barocss/cad/io');
+        const sortedBodies = [...evaluated.bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
         const targetBody = typeof args.body === 'string'
-          ? evaluated.bodies.find(b => b.key === args.body)
-          : evaluated.bodies[0];
+          ? sortedBodies.find(b => b.key === args.body)
+          : sortedBodies[0];
         if (!targetBody) return toolRefusal({ code: 'NO_BODY', message: `Body "${String(args.body)}" not found.` });
         const bytes = stlFor(target.doc, targetBody.key) ?? meshToStl(targetBody.mesh, targetBody.key);
         const sha256 = sha256Hex(bytes);
