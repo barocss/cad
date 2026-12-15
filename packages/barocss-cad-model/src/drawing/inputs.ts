@@ -22,6 +22,7 @@ import { forSheet, sheetCount, sheetName } from './sheets';
 import { issueContext, type SheetInputs } from './issues';
 import { ALL_VIEW_IDS, readDrawing, sectionsOf, type DrawingSettings } from './types';
 import { evaluateDrawingViewWithState, type DrawingViewStateDiagnostic } from './viewState';
+import { resolveFlatPatternForDoc, type SheetFlatPatternInput } from './flatPatternView';
 
 export type DrawingReadInputs = SheetInputs & {
   fitForReview(edge: string, diameter: number): string | undefined;
@@ -98,6 +99,16 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
     svgSectionTextClearance = evaluated.ok && sectionTextClearanceScope(sourceDoc, doc, settings, evaluated.bodies);
   }
   const holes = drawingHoleCallouts(doc, r.views);
+  let flatPatterns: SheetFlatPatternInput[] | undefined;
+  let evaluatedFlatBodies: ReturnType<typeof evaluatePart> | undefined;
+  if (settings.flatPatterns?.length) {
+    evaluatedFlatBodies = evaluatePart(doc, 0);
+    const bodies = evaluatedFlatBodies.ok ? evaluatedFlatBodies.bodies : undefined;
+    flatPatterns = settings.flatPatterns.map(spec => ({
+      spec,
+      resolved: resolveFlatPatternForDoc(doc, spec, bodies),
+    }));
+  }
   return {
     views: r.views,
     settings,
@@ -120,12 +131,14 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
       threads: threadsOf(doc.nodes, fastenerSizesOf(doc)),
       tableContent: (tb, context) => tableContent(tb, {
         doc: tb.from === 'fits' || tb.from === 'family' ? sourceDoc : doc,
+        ...(tb.from === 'bends' && evaluatedFlatBodies?.ok ? { bodies: evaluatedFlatBodies.bodies } : {}),
         ...(bom ? { bom } : {}),
         ...(context ? { drawing: { ...context, wholeSettings: readDrawing(sourceDoc.drawing) } } : {}),
       }),
       ...(settings.weldSymbols ? { welds: weldJointsOf(doc) } : {}),
       ...(bom ? { bom } : {}),
       ...(bom && settings.balloons ? { bodyFaces: baseBodyFaces(doc) } : {}),
+      ...(flatPatterns?.length ? { flatPatterns } : {}),
     },
     ...(sections.length ? { sections } : {}),
     ...(viewStateDiagnostics.length ? { viewStateDiagnostics } : {}),

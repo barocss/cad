@@ -1,5 +1,7 @@
 // Pure drawing view/section/detail identifier helpers (zero upward drawing/ dependencies).
-import type { DetailRef, DimView, DrawingSection, DrawingSettings, PictorialViewId, SectionRef, SheetViewId, ViewId } from '../doc/drawingTypes';
+import type { DetailRef, DimView, DrawingSection, DrawingSettings, FlatPatternRef, PictorialViewId, SectionRef, SheetViewId, ViewId } from '../doc/drawingTypes';
+
+const FORBIDDEN_VIEW_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export const VIEW_IDS: readonly ViewId[] = ['front', 'top', 'right', 'iso'];
 export const PICTORIAL_VIEW_IDS: readonly PictorialViewId[] = ['iso', 'dimetric', 'trimetric'];
@@ -10,16 +12,23 @@ export const isSectionRef = (v: string): v is SectionRef => /^section:[A-Z]{1,2}
 export const sectionLetter = (v: SectionRef) => v.slice(8);
 export const isDetailRef = (v: string): v is DetailRef => /^detail:[A-Z]{1,2}$/.test(v);
 export const detailLetter = (v: DetailRef) => v.slice(7);
-/** One of the four core views (not a section's or a detail's). */
+export const isFlatPatternRef = (v: string): v is FlatPatternRef => {
+  if (!v.startsWith('flat_pattern:')) return false;
+  const id = v.slice(13);
+  return /^[A-Za-z0-9_-]{1,32}$/.test(id) && !FORBIDDEN_VIEW_KEYS.has(id);
+};
+export const flatPatternId = (v: FlatPatternRef) => v.slice(13);
+/** One of the four core views (not a section's, detail's, or flat pattern's). */
 export const isViewId = (v: string): v is ViewId => (VIEW_IDS as readonly string[]).includes(v);
 /** The view whose axes a view, a section or a detail is drawn in (a section's view; a detail's parent's); unknown: the front. */
 export function baseViewOf(v: DimView, sections: readonly { id: string; view: ViewId }[], details: readonly { id: string; view: DimView }[] = []): ViewId {
+  if (isFlatPatternRef(v)) return 'front';
   if (isDetailRef(v)) { const d = details.find(x => x.id === detailLetter(v)); return d && !isDetailRef(d.view) ? baseViewOf(d.view, sections) : 'front'; }
   if (isSectionRef(v)) return sections.find(x => x.id === sectionLetter(v))?.view ?? 'front';
   return v;
 }
-/** A dimension's view read from a file: a view, a section's letter or a detail's. */
-export const isDimView = (v: unknown): v is DimView => typeof v === 'string' && (isViewId(v) || isSectionRef(v) || isDetailRef(v));
+/** A dimension's view read from a file: a view, a section's letter, a detail's, or a flat pattern's. */
+export const isDimView = (v: unknown): v is DimView => typeof v === 'string' && (isViewId(v) || isSectionRef(v) || isDetailRef(v) || isFlatPatternRef(v));
 
 /** The drawing's sections: its list, or the one `section` older files have (A on the front view). */
 export const sectionsOf = (s: Pick<DrawingSettings, 'section' | 'sections'>): DrawingSection[] => s.sections ?? (s.section ? [{ id: 'A', view: 'front', at: s.section.y }] : []);

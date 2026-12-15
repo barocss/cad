@@ -11,8 +11,38 @@ export type SheetViewId = ViewId | PictorialViewId;
 export type SectionViewId = 'front' | 'top' | 'right';
 export type SectionRef = `section:${string}`;
 export type DetailRef = `detail:${string}`;
-export type DimView = ViewId | SectionRef | DetailRef;
+export type FlatPatternRef = `flat_pattern:${string}`;
+export type DimView = ViewId | SectionRef | DetailRef | FlatPatternRef;
 export type DetailParent = 'front' | 'top' | 'right' | `section:${string}`;
+
+/** Discrete 90° sheet-metal flat-pattern view rotation in degrees (#3859). */
+export type FlatPatternRotationDeg = 0 | 90 | 180 | 270;
+
+/** First-class sheet-metal Flat Pattern drawing view placed on a drawing sheet (#3859). */
+export interface DrawingFlatPatternView {
+  /** Stable view ID (e.g. `'FP1'`); referenced in dimensions as `flat_pattern:${id}`. */
+  readonly id: string;
+  /** Optional target sheet-metal body key in the document (defaults to the first sheet-metal body). */
+  readonly bodyKey?: string;
+  /** Independent view scale (defaults to sheet scale). */
+  readonly scale?: number;
+  /** Discrete 90° CCW rotation in degrees (`0 | 90 | 180 | 270`, default `0`). */
+  readonly rotationDeg?: FlatPatternRotationDeg;
+  /** Optional sheet center placement `[x, y]` in sheet mm (auto-packed when omitted). */
+  readonly at?: XY;
+  /** Optional stationary fixed face name override passed to `flatPattern`. */
+  readonly fixedFace?: string;
+  /** Show ISO 128 bend centerlines (UP = Type 04 chain, DOWN = Type 05 double-dot chain; default `true`). */
+  readonly showBendLines?: boolean;
+  /** Show bend notes beside each bend line (e.g. `UP 90° R2.0`; default `true`). */
+  readonly showBendNotes?: boolean;
+  /** Show circular hole center marks on the flat pattern (default `true`). */
+  readonly showCenterMarks?: boolean;
+  /** Automatically place a synchronized sheet Bend Table (`from: 'bends'`) when none is authored (default `false`). */
+  readonly includeBendTable?: boolean;
+  /** Optional view title label override (default `'FLAT PATTERN'`). */
+  readonly label?: string;
+}
 
 export type DrawingStandard = 'iso' | 'asme';
 export type DrawingUnits = 'mm' | 'inch';
@@ -371,6 +401,8 @@ export interface DrawingSettings {
   section?: { y: number };
   sections?: DrawingSection[];
   details?: DrawingDetail[];
+  /** First-class sheet-metal Flat Pattern drawing views placed on the sheet (#3859). */
+  flatPatterns?: DrawingFlatPatternView[];
   breaks?: DrawingBreak[];
   title?: string;
   titleBlock?: DrawingTitleBlock;

@@ -17,10 +17,11 @@ import type { ResolvedRevisionMarker } from './revisionMarkers';
 import type { SectionCircleHatch } from './sectionCircleHatch';
 import type { DrawingStandard, DrawingUnits, InchFractionDenominator, StandardPreset, UnitPrecision } from './standard';
 import { textCorners } from './text';
+import type { ResolvedFlatBendLine, SheetFlatPatternInput, SheetFlatPatternMissing } from './flatPatternView';
 import {
-  detailLetter, isDetailRef, isSectionRef, sameSection, sectionHatchVisibilitySupported,
+  detailLetter, flatPatternId, isDetailRef, isFlatPatternRef, isSectionRef, sameSection, sectionHatchVisibilitySupported,
   sectionLetter, sectionsOf, type DimView, type DrawingSection, type DrawingSettings,
-  type DrawingViews, type PictorialViewId, type SectionViewId, type ViewId, type XY,
+  type DrawingViews, type FlatPatternRotationDeg, type PictorialViewId, type SectionViewId, type ViewId, type XY,
 } from './types';
 import { sectionDepth, toSheet, type Orientation, type SectionExtent, type SectionPlacement, type SheetLayout, type ViewPlacement } from './views';
 import type { ResolvedVirtualSharp } from './virtualSharp';
@@ -79,14 +80,16 @@ export function sectionMiddle(views: DrawingViews, view: SectionViewId, orientat
   return null;
 }
 
-export function placementOf(layout: SheetLayout, sheet: Pick<Sheet, 'sections' | 'details'> | undefined, v: DimView): ViewPlacement | undefined {
+export function placementOf(layout: SheetLayout, sheet: Pick<Sheet, 'sections' | 'details' | 'flatPatterns'> | undefined, v: DimView): ViewPlacement | undefined {
+  if (isFlatPatternRef(v)) return sheet?.flatPatterns?.find(x => x.id === flatPatternId(v))?.placement;
   if (isDetailRef(v)) return sheet?.details?.find(x => x.id === detailLetter(v))?.placement;
   if (!isSectionRef(v)) return layout.views[v];
   const id = sectionLetter(v);
   return sheet?.sections?.find(x => x.id === id)?.placement ?? layout.sections?.find(x => x.section === id);
 }
 
-export function projectionOf(views: DrawingViews, sheet: Pick<Sheet, 'sections' | 'details'> | undefined, v: DimView): BrepProjection | undefined {
+export function projectionOf(views: DrawingViews, sheet: Pick<Sheet, 'sections' | 'details' | 'flatPatterns'> | undefined, v: DimView): BrepProjection | undefined {
+  if (isFlatPatternRef(v)) return sheet?.flatPatterns?.find(x => x.id === flatPatternId(v))?.projection;
   if (isDetailRef(v)) return sheet?.details?.find(x => x.id === detailLetter(v))?.projection;
   if (!isSectionRef(v)) return views[v];
   const id = sectionLetter(v);
@@ -99,9 +102,21 @@ export function sectionExtents(settings: DrawingSettings, sections?: readonly Sh
   return out;
 }
 
-export interface MarkGroup { role: 'frame' | 'title' | 'view' | 'label' | 'dimension' | 'section' | 'note' | 'datum' | 'control' | 'table' | 'weld' | 'balloon' | 'detail'; id?: string; view?: DimView | PictorialViewId; datumTarget?: true; standaloneFrame?: true; arcCenterline?: true; centerMarkGroup?: true; bisectorCenterline?: true; virtualSharp?: true; centerOfMass?: true; ordinateGroup?: true; baselineGroup?: true; holeTable?: true; revisionMarker?: true; inspectionItem?: true; edgeCondition?: true; marks: Mark[] }
+export interface MarkGroup { role: 'frame' | 'title' | 'view' | 'label' | 'dimension' | 'section' | 'note' | 'datum' | 'control' | 'table' | 'weld' | 'balloon' | 'detail'; id?: string; view?: DimView | PictorialViewId; datumTarget?: true; standaloneFrame?: true; arcCenterline?: true; centerMarkGroup?: true; bisectorCenterline?: true; virtualSharp?: true; centerOfMass?: true; ordinateGroup?: true; baselineGroup?: true; holeTable?: true; revisionMarker?: true; inspectionItem?: true; edgeCondition?: true; flatPattern?: true; bendLine?: 'up' | 'down'; bendNote?: true; marks: Mark[] }
 export interface SheetSectionPlaced { id: string; view: SectionViewId; placement: SectionPlacement; projection: BrepProjection; form?: 'removed' | 'revolved'; on?: ViewId }
 export interface SheetDetail { id: string; view: DetailParent; scale: number; placement: ViewPlacement; projection: BrepProjection }
+export interface SheetFlatPatternPlaced {
+  readonly id: string;
+  readonly bodyKey: string;
+  readonly scale: number;
+  readonly rotationDeg: FlatPatternRotationDeg;
+  readonly widthMM: number;
+  readonly heightMM: number;
+  readonly placement: ViewPlacement;
+  readonly projection: BrepProjection;
+  readonly bendLines: readonly ResolvedFlatBendLine[];
+}
+export type { SheetFlatPatternInput, SheetFlatPatternMissing };
 export interface Sheet {
   standard?: DrawingStandard;
   size: [number, number];
@@ -127,6 +142,8 @@ export interface Sheet {
   sectionsMissing?: { id: string; why: 'room' | 'view' }[];
   details?: SheetDetail[];
   detailsMissing?: { id: string; why: 'parent' | 'room' | 'empty' }[];
+  flatPatterns?: SheetFlatPatternPlaced[];
+  flatPatternsMissing?: SheetFlatPatternMissing[];
 }
 
 export const unit = (v: XY): XY => { const l = Math.hypot(v[0], v[1]) || 1; return [v[0] / l, v[1] / l]; };

@@ -11,6 +11,24 @@ export * from './drawing/sheets';
 export * from './drawing/standard';
 export * from './drawing/scope';
 export * from './drawing/detail';
+export {
+  clipBendLineToFlatPattern,
+  flatPatternToProjection,
+  flatPatternViewOk,
+  formatBendNote,
+  readFlatPatternViews,
+  resolveFlatPatternForDoc,
+  rotateFlatPoint,
+  rotateFlatSegment,
+  transformFlatPattern,
+  unrotateFlatPoint,
+  type FlatPatternProjectionResult,
+  type FlatPatternRefusalCode,
+  type ResolvedFlatBendLine,
+  type ResolvedFlatPatternSource,
+  type SheetFlatPatternInput,
+  type SheetFlatPatternMissing,
+} from './drawing/flatPatternView';
 export * from './drawing/tolerance';
 export * from './drawing/layout';
 export * from './drawing/table';

@@ -28,17 +28,17 @@ import { resolveRevisionMarkers, revisionMarkerMarks } from './revisionMarkers';
 import { drawingScopeOf } from './scope';
 import { breakLines, cuttingPlane, datumMarks, datumTargetMarks, frameMarks, frameMarksAt, noteMarks, sectionMarks, titleBlock } from './sheetAnnotations';
 import { dimensionMarks, withShownText } from './sheetDimensions';
-import { apartSections, detailGroups, roomIn, tableContentOf, tableGroups, takenOf, type Rect } from './sheetPacking';
+import { apartSections, detailGroups, flatPatternGroups, roomIn, tableContentOf, tableGroups, takenOf, type Rect } from './sheetPacking';
 import {
   basicBox, curveMark, markPoints, ordinaryTextHeight, PENS, placementOf, projectionOf, rect,
-  type Mark, type MarkGroup, type Sheet, type SheetSection, type SheetSectionPlaced,
+  type Mark, type MarkGroup, type Sheet, type SheetFlatPatternInput, type SheetSection, type SheetSectionPlaced,
 } from './sheetTypes';
 import { hasUnitSettings, lengthFormats, presetFor } from './standard';
 import { tableLayout, type TableContent } from './table';
 import { textWidth } from './text';
 import { threadMarks } from './threads';
 import {
-  ALL_VIEW_IDS, isPictorialView, isSectionRef, isViewId, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
+  ALL_VIEW_IDS, flatPatternId, isFlatPatternRef, isPictorialView, isSectionRef, isViewId, sameSection, sectionLetter, sectionsOf, VIEW_IDS,
   type DrawingSection, type DrawingSettings, type DrawingTable, type DrawingViews,
   type SectionRef, type SheetViewId, type ViewId, type XY,
 } from './types';
@@ -51,7 +51,8 @@ export {
   basicBox, curveMark, HATCH_ANGLES, HATCH_SPACING, hatchGroups, PENS, placementOf, projectionOf,
   sectionExtents, sectionMiddle, sheetSections, TEXT,
   type CrossingBreakSplitInfo, type Head, type LineRole, type Mark, type MarkGroup, type Pen,
-  type Sheet, type SheetDetail, type SheetSection, type SheetSectionPlaced,
+  type Sheet, type SheetDetail, type SheetFlatPatternInput, type SheetFlatPatternMissing, type SheetFlatPatternPlaced,
+  type SheetSection, type SheetSectionPlaced,
 } from './sheetTypes';
 export {
   dimensionLine, dimensionMarks, dimensionText, linearArrowPolicy, toleranceText, valueMarks, withShownText,
@@ -76,6 +77,7 @@ export function buildSheet(
     bodyFaces?: BodyFaces;
     bodyMassSources?: ReadonlyMap<string, DrawingBodyMassSource>;
     doc?: StudioDoc;
+    flatPatterns?: readonly SheetFlatPatternInput[];
   },
   sections?: readonly SheetSection[],
 ): Sheet {
@@ -323,11 +325,28 @@ export function buildSheet(
   const drawn = detailGroups(layout, views, settings, groups, onSheet, sections ?? [], p, meta.callout);
   groups.push(...drawn.groups);
   for (const [id, r] of drawn.resolved) inSections.set(id, r);
+  const flatDrawn = flatPatternGroups(
+    layout,
+    settings,
+    groups,
+    onSheet,
+    [...drawn.details.map(x => x.box), ...apart.boxes],
+    meta.flatPatterns ?? [],
+    p,
+    meta.callout,
+  );
+  groups.push(...flatDrawn.groups);
+  for (const [id, r] of flatDrawn.resolved) inSections.set(id, r);
+  for (const d of settings.dimensions) {
+    if (isFlatPatternRef(d.view) && !inSections.has(d.id)) {
+      inSections.set(d.id, { ok: false, dim: d, reason: `Its flat pattern view (${flatPatternId(d.view)}) is not on the sheet.` });
+    }
+  }
   for (const f of attachedFrames) {
     const g = groups.find(x => x.role === 'dimension' && x.id === f.dim && x.view && !isViewId(x.view)), main = g?.marks.find((m): m is Extract<Mark, { kind: 'text' }> => m.kind === 'text');
     if (g && main) groups.push({ role: 'control', id: f.id, view: g.view, marks: frameMarks(main, f, p) });
   }
-  const placedViews = { sections: onSheet, details: drawn.details.map(x => x.detail) };
+  const placedViews = { sections: onSheet, details: drawn.details.map(x => x.detail), flatPatterns: flatDrawn.placed.map(x => x.flatPattern) };
   for (const f of settings.frames ?? []) {
     if (f.dim !== undefined) continue;
     const placement = placementOf(layout, placedViews, f.view);
@@ -345,11 +364,17 @@ export function buildSheet(
   const sc = settings.sheetContext;
   const welds = settings.weldSymbols && meta.welds?.length ? weldSymbols(layout, views, meta.welds, p.units === 'mm' && p.precision.mm === undefined ? undefined : lengthFormats(p).primary, sc ? { shown: sc.allViews, mine: v => sc.where[v] === sc.n, reportUnshown: sc.n === 1 } : undefined, ordinaryTextHeight(p)) : null;
   if (welds) groups.push(...welds.groups);
-  const pinned = (settings.tables ?? []).filter(t => t.at).map(t => tableLayout(tableContentOf(t, currentTableContent, settings).content, t.at!, t.corner ?? 'top-left', ordinaryTextHeight(p)).box as Rect);
-  const detailBoxes = [...drawn.details.map(x => x.box), ...apart.boxes];
+  const wantsAutoBendTable = flatDrawn.placed.length > 0
+    && (settings.flatPatterns ?? []).some(fp => fp.includeBendTable === true)
+    && !(settings.tables ?? []).some(t => t.from === 'bends');
+  const tableSettings: DrawingSettings = wantsAutoBendTable
+    ? { ...settings, tables: [...(settings.tables ?? []), { id: 'flat_bends_table', from: 'bends' }] }
+    : settings;
+  const pinned = (tableSettings.tables ?? []).filter(t => t.at).map(t => tableLayout(tableContentOf(t, currentTableContent, tableSettings).content, t.at!, t.corner ?? 'top-left', ordinaryTextHeight(p)).box as Rect);
+  const detailBoxes = [...drawn.details.map(x => x.box), ...apart.boxes, ...flatDrawn.placed.map(x => x.box)];
   const balloons = settings.balloons && settings.sheetContext?.balloonsHere !== false && meta.bom?.lines.length ? balloonMarks(layout, views, meta.bom, [...takenOf(layout, groups, detailBoxes), ...pinned], meta.bodyFaces) : null;
   if (balloons) groups.push(...balloons.groups);
-  const tables = tableGroups(layout, settings, groups, currentTableContent, detailBoxes);
+  const tables = tableGroups(layout, tableSettings, groups, currentTableContent, detailBoxes);
   groups.push(...tables.groups);
   const holeTables: ResolvedHoleTable[] = (settings.holeTables ?? []).map((ht): ResolvedHoleTable => {
     if (settings.scope?.kind === 'assembly') return { ok: false, table: ht, reason: 'Hole tables are not supported in assembly drawings.' };
@@ -451,6 +476,8 @@ export function buildSheet(
     ...(onSheet.length ? { sections: onSheet } : {}),
     ...(drawn.details.length ? { details: drawn.details.map(x => x.detail) } : {}),
     ...(drawn.missing.length ? { detailsMissing: drawn.missing } : {}),
+    ...(flatDrawn.placed.length ? { flatPatterns: flatDrawn.placed.map(x => x.flatPattern) } : {}),
+    ...(flatDrawn.missing.length ? { flatPatternsMissing: flatDrawn.missing } : {}),
     ...(apart.missing.length ? { sectionsMissing: apart.missing } : {}),
   };
 }
