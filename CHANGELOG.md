@@ -4,6 +4,35 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.24] - 2026-12-15
+
+### Highlights — 10 Major Core CAD, Assembly, Drawing, Inspection, 6-DoF & Trusted-Cache Features + Full QA/Security Hardening (30 PRs, Zero Open Bug Issues)
+- **Cross-Component Published Elements & Associative Skeleton Modeling (`@barocss/cad-model`, `#3894`, `#4040`, `#4089`, PRs #4029, #4046, #4094)**:
+  - Added cross-component `publishedElements` and associative `derive_sketch` skeleton modeling with strict plane exclusivity, internal assembly target guards, `FORBIDDEN_KEYS` sanitization, persisted `sourceOccurrence` poses across `.bcad` round-trips, and root `'self'` → `'base'` normalization in `collectAssemblyPublishedElements` & `validateDocumentFrameIsolation`.
+- **Physical Contact-Sets Stop Solver, Cam-Follower Sweep & Motion CAE Load Cases (`@barocss/cad-model`, `@barocss/cad-cae`, `@barocss/cad-cli`, `#3862`, `#4041`, `#4051`, PRs #4031, #4050, #4053)**:
+  - Added physical contact-sets stop solver, cam-follower sweep, and motion-derived CAE load cases with `instancePatterns` count caps, hidden occurrence filtering, finite mesh/loadSelection/momentNMM force-couple checks, and fatigue overflow guards.
+- **Linked Sub-Assembly Per-Occurrence Configurations, Mirrors & Timeline-Safe Relink (`@barocss/cad-model`, `@barocss/cad-cli`, `#3870`, `#4049`, PRs #4035, #4061)**:
+  - Added per-occurrence configuration binding for linked sub-assemblies, mirror handling (`RELINK_MIRROR_BROKEN` guard on handed sub-assembly mirror), orphaned `linkedDesigns` pruning after pattern/mirror relink, and `frameIsolation`-keyed `FaceTable` caching.
+- **Per-View Drawing State Binding, ISO 128 Phantom Overlays, Exploded Views with Trails & Named Display States (`@barocss/cad-model`, `@barocss/cad-projection`, `#3890`, `#4055`, `#4056`, `#4057`, PRs #4048, #4059, #4072)**:
+  - Added per-view drawing state binding (`viewStates`), ISO 128 phantom overlays for moved assembly positions (excluding stationary nested sub-assembly children), exploded views with trails, named Display States with isolation stack and derived-config `parentId` inheritance, and `mergeSheet` `viewState` inheritance preservation.
+- **Non-Destructive Manufacturing Setups, Sacrificial Bridges, 3MF Modifier Volumes & 3D PMI Callouts (`@barocss/cad-model`, `@barocss/cad-interop`, `#3901`, `#4060`, PRs #4047, #4075)**:
+  - Added non-destructive `manufacturingSetups`, 1-layer FDM sacrificial bridges, 3MF modifier volumes, and 3D PMI callouts with finite vector validation guards against `TypeError`/`NaN`.
+- **Trusted Lossless Geometry Cache, Local Body Store & Isolated Plugin Namespace Containers (`@barocss/cad-model`, `@barocss/cad-cli`, `#3869`, `#4073`, `#4074`, PRs #4052, #4080)**:
+  - Added warm lossless exact B-Rep geometry caching (`cache: 'embedded' | 'store'`), content-addressed disk store (`FileSystemTrustedCacheStore`), and isolated `plugins/<plugin-id>/` container namespaces with zero core JSON schema pollution.
+  - Hardened MCP `save_with_cache` & `inspect_trusted_cache` to keep omitted `cacheDir` strictly inside `--workspace` / `allowedDirs` (`barocss-cad-cache`, never escaping to host `~/.barocss-cad/cache`) and enforced upfront `16 MiB` entry / `256` entries-per-doc / `64 MiB` total caps plus strict RFC 4648 Base64 validation in `plugin_namespace_data`.
+- **Surface-Sampling 3D Body Comparison & Deviation Region Analysis (`@barocss/cad`, `@barocss/cad-cli`, `#3860`, PR #4062)**:
+  - Added `compareBodies` with BVH-accelerated bidirectional surface deviation sampling, area-weighted deviation region clustering, honest `measuredBy: 'boolean' | 'not_measured'` volume delta reporting, CLI `compare-bodies`, and `'full'`-tier MCP `compare_bodies` (preserving the 10-tool core MCP budget).
+- **Custom Sketch Cell-Grid Patterns (`@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cli`, `#3861`, `#4082`, PRs #4063, #4087)**:
+  - Extended `cell-grid` with custom analytic Line+Arc `cellSketch` loops, anisotropic `pitchX`/`pitchY`, row `stagger`, `cellAngle`, alternating mirror `flip`, `cellOrigin`, exact segment/arc minimum-web validation, and analytic boundary trimming across planar, cylindrical, and NURBS faces; added `renumber`/`kicadPcb` node-index remapping for `cellSketch`, `rail-revolve`, `surface-loft`, `surface-sweep`, and `sheet-perforate`.
+- **First-Class Sheet-Metal Flat Pattern Drawing View & Live Bend Table Sync (`@barocss/cad-model`, `@barocss/cad-sheet`, `#3859`, `#4086`, PRs #4078, #4094)**:
+  - Added `DrawingSettings.flatPatterns` (`flat_pattern:<id>` views) with exact `0°/90°/180°/270°` analytic projection, uniform-winding native DXF `CIRCLE` consolidation, outer/cutout bend-line clipping with exact arc-vertex ray parity, ISO 128 UP/DOWN bend lines & upright bend notes, and automatic Bend Table (`flat_bends_table`) synced across `fixedFace` overrides (preserving `bendTable` & DIN 6935 roll rules).
+- **6-DoF 3D Mouse (WebHID Multi-Device + OpenAxis Bridge), Surface-Traced Pivot & `stopZoomAtModel` (`@barocss/viewer`, `@barocss/cad-react`, `#3876`, `#4042`, `#4043`, `#4079`, `#4092`, `#4093`, PRs #4045, #4076, #4081, #4096)**:
+  - Added multi-device WebHID + loopback-guarded OpenAxis bridge 6-DoF controllers, Rodrigues surface-traced pivot orbit with turntable lock, unified perspective/orthographic `stopZoomAtModel`, headless `useSixDofNavigation` React hook, orthographic picking/projection/zoom `orthoHeight` scaling in `computeZoomCamera` & `Presenter`, and WebHID/React async open/dispose lifecycle hardening.
+- **Additional Kernel, Plugin & CI Hardening (`#4033`, `#4034`, `#4036`, `#4037`, `#4038`, `#4054`, `#4077`, `#4083`, `#4090`, PRs #4039, #4044, #4058, #4084, #4085, #4087, #4088, #4091)**:
+  - Hardened cosmetic thread rebinding for parameterized `rotate`/`scale`, arbitrary-plane Householder `mirror` + handedness flip, and post-scale diameter mismatch diagnostics (`#4077`).
+  - Hardened PLM/3MF/TPMS (`±Infinity` `domainSdf` interpolation in `generateTpmsLatticeMesh`), mold side-core cavity consumption, sheet-recognize/jog/shaft/URDF validation, and rigid-offset `rail-revolve` verification.
+  - Consolidated `cad-ci.yml` (2-shard projection, world-reader checks merged in, auto-running changed package tests via `scripts/run-changed-tests.mjs`), enforced test-file hygiene in `AGENTS.md`, and removed the `572 KB` `scripts/api-surface-snapshot.json` in favor of fast `exports` ↔ `publishConfig.exports` parity & `.d.ts` syntax integrity checks (`pnpm check:api`).
+
 ## [0.5.23] - 2026-12-15
 
 ### Highlights — 6 Major Core CAD/Assembly/Sheet/Config/COTS Features + Full QA/Security Hardening (14 PRs, Zero Open Bug Issues)
