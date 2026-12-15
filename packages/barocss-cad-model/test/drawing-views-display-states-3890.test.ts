@@ -8,7 +8,7 @@ import { readDrawingInputs } from '../src/drawing/inputs';
 import { buildSheet } from '../src/drawing/sheet';
 import { layoutSheet } from '../src/drawing/views';
 import { readDrawing } from '../src/drawing/types';
-import { checkSheetsInput, forSheet } from '../src/drawing/sheets';
+import { checkSheetsInput, forSheet, mergeSheet } from '../src/drawing/sheets';
 import { sheetSvg } from '../src/io/svg';
 import { sheetPdf } from '../src/io/pdf';
 import { sheetDxf, sheetDxfDocument } from '../src/io/dxf';
@@ -568,4 +568,73 @@ test('#3890 review hardening: Display State hidden:false un-hides hidden occurre
   const afterPop = resolveEffectiveDisplayState(manualIsoDoc, { isolationStack: popIsolationLayer(stack) });
   assert.equal(afterPop.occurrences.cover.hidden, true);
   assert.equal(afterPop.occurrences.leaf.hidden, false);
+});
+
+test('#4055 regression: mergeSheet does not materialize sheet.viewState defaults into root viewStates so subsequent sheet.viewState updates and clears take effect', () => {
+  const whole = readDrawing({
+    sheet: 'A3',
+    projection: 'third',
+    scope: { kind: 'assembly' },
+    hidden: true,
+    dimensions: [],
+    sheets: [
+      {
+        id: 's2',
+        name: 'Exploded Sheet',
+        views: ['iso'],
+        viewState: {
+          explodedViewId: 'exp_v1',
+          showExplodeTrails: true,
+          overlayPositions: [{ assemblyPositionId: 'pos_90', lineStyle: 'phantom' }],
+        },
+      },
+    ],
+  });
+
+  // 1. No-op forSheet -> mergeSheet round-trip must NOT materialize inherited sheet defaults into root viewStates
+  const s2 = forSheet(whole, 1);
+  assert.equal(s2.viewStates?.iso?.explodedViewId, 'exp_v1');
+  assert.equal(s2.viewStates?.iso?.showExplodeTrails, true);
+  const merged = mergeSheet(whole, 1, s2);
+  assert.equal(merged.viewStates, undefined, 'no-op mergeSheet must keep root viewStates undefined');
+
+  // 2. Updating sheets[0].viewState after mergeSheet must take effect in forSheet
+  const updated = {
+    ...merged,
+    sheets: [{ ...merged.sheets![0], viewState: { explodedViewId: 'exp_v2', showExplodeTrails: false } }],
+  };
+  const afterUpdate = forSheet(updated, 1);
+  assert.deepEqual(afterUpdate.viewStates?.iso, { explodedViewId: 'exp_v2', showExplodeTrails: false });
+
+  // 3. Clearing sheets[0].viewState after mergeSheet must clear inherited viewState in forSheet
+  const { viewState: _dropped, ...sheetWithoutViewState } = merged.sheets![0];
+  const cleared = { ...merged, sheets: [sheetWithoutViewState] };
+  const afterClear = forSheet(cleared, 1);
+  assert.equal(afterClear.viewStates, undefined);
+
+  // 4. Genuine per-view override on sheet 1 is preserved without materializing inherited sheet defaults
+  const editedS2 = {
+    ...s2,
+    viewStates: {
+      ...s2.viewStates,
+      iso: { ...s2.viewStates!.iso, showExplodeTrails: false, displayStateId: 'ds_wire' },
+    },
+  };
+  const mergedOverride = mergeSheet(whole, 1, editedS2);
+  assert.deepEqual(
+    mergedOverride.viewStates,
+    { iso: { showExplodeTrails: false, displayStateId: 'ds_wire' } },
+    'only genuine per-view overrides should be stored in root viewStates',
+  );
+  // Updating sheet default explodedViewId still propagates underneath the per-view override!
+  const updatedWithOverride = {
+    ...mergedOverride,
+    sheets: [{ ...mergedOverride.sheets![0], viewState: { explodedViewId: 'exp_v2', showExplodeTrails: true } }],
+  };
+  const afterUpdateOverride = forSheet(updatedWithOverride, 1);
+  assert.deepEqual(afterUpdateOverride.viewStates?.iso, {
+    explodedViewId: 'exp_v2',
+    showExplodeTrails: false,
+    displayStateId: 'ds_wire',
+  });
 });
