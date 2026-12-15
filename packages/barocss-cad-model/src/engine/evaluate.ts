@@ -16,7 +16,7 @@ import { faceTableFrom, rememberFaceTable, withDocCurves } from '../assembly/fac
 import { fitNotes } from './fits';
 import { boughtOf, elementOf, type BodyElement } from './elements';
 import type { FaceTable } from '../assembly/mates';
-import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, cosmeticThreadsToStepPmi, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartCosmeticThread, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, verifyStepRoundTrip, type ExportCrossValidationReport, type ExportCrossValidationTolerances, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema, type StepThreadPmiSpec } from '@barocss/cad';
+import { BarocssError, CadOperationAbortError, brepEnclosingBounds, checkOutput, cosmeticThreadsToStepPmi, flatPatternOf, isAbortError, massPropertiesOf, reevaluate, reevaluateAsync, exportStl, type CadOperationProgress, type CadPartCosmeticThread, type CadPartEvaluationOptions, type CadPartOutput, brepSurfaceArea, evaluateCadPart, evaluateCadPartAsync, transformBrep, FACET_PREVIEW_TRIANGLES, type Brep, type BrepLineageTable, type CadPartFeatureProfile, type CadPartSnapshot, type FlatPattern, type GearPlacement, type HalfRingFilletReferenceRim, type RackPlacement, type SubdSummary, exportStep, exportStepAssembly, stepProductNameHasLoss, verifyStepRoundTrip, type ExportCrossValidationReport, type ExportCrossValidationTolerances, type StepAssemblyDefinition, type StepAssemblyOccurrence, type StepFlatnessPmiSpec, type StepNamedCoordinateSystemSpec, type StepSchema, type StepThreadPmiSpec } from '@barocss/cad';
 export { checkBrep, type Brep } from '@barocss/cad';
 import { cutPiece, registerCadFramesOperations, type CutPiece } from '@barocss/cad-frames';
 import { registerCadSheetOperations } from '@barocss/cad-sheet';
@@ -1158,6 +1158,17 @@ function boxOf(vs: readonly { point: readonly number[] }[], m: readonly number[]
 /** The part's bodies as B-reps, keyed as the studio keys them (for exact views: chat/views.ts). */
 export function partBreps(doc: StudioDoc): { key: string; brep: Brep }[] {
   return snapshotOf(doc).outputs.map(o => ({ key: bodyKeyOf(o.id, doc.nodes), brep: o.brep }));
+}
+
+/**
+ * Computes a sheet-metal body's flat pattern through the part snapshot's `flatPatternOf` (#4086),
+ * preserving all authored unfold rules (`bendTable`, `din6935RollCorrection`, `din6935RollThreshold`,
+ * `bends`, `curvedBends`, `forms`) when overriding `fixedFace`.
+ */
+export function partFlatPatternForBody(doc: StudioDoc, bodyKey: string, fixedFace?: string): FlatPattern | null {
+  const out = snapshotOf(doc).outputs.find(o => bodyKeyOf(o.id, doc.nodes) === bodyKey);
+  if (!out) return null;
+  return flatPatternOf(out, fixedFace ? { fixedFace } : {});
 }
 
 export type StudioStepRootScope = 'all' | 'visible';

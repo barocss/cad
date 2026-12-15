@@ -507,3 +507,103 @@ test('#4078 review regressions: arc t0=pi horizontal ray parity, mixed-winding a
   assert.ok(tableTexts.includes(expectedDirs[0]), `rendered Bend Table must contain flipped direction "${expectedDirs[0]}"`);
   assert.ok(svg.includes(fpPlaced!.bendLines[0].noteText), `SVG must include flipped bend note "${fpPlaced!.bendLines[0].noteText}"`);
 });
+
+test('#4086 regression: resolveFlatPatternForDoc fixedFace override preserves bendTable per-bend K-factors, provenance & synchronized Bend Table', () => {
+  // Two-flange bracket with distinct bend radii (R=2 -> K=0.28, R=5 -> K=0.46) governed by a BendTable
+  const bendTable = {
+    id: 'shop_4086',
+    sources: [{ id: 'shop_rows', label: 'Shop bend table' }],
+    rows: [
+      { thickness: 2, radius: 2, angle: 90, kFactor: 0.28, source: 'shop_rows' },
+      { thickness: 2, radius: 5, angle: 90, kFactor: 0.46, source: 'shop_rows' },
+    ],
+  };
+  let doc: StudioDoc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [100, 60],
+  });
+  doc = withNode(doc, {
+    kind: 'sheet-base',
+    sketch: 0,
+    thickness: 2,
+    bendRadius: 2,
+    bendTable,
+  });
+  doc = withNode(doc, {
+    kind: 'sheet-flange',
+    parent: { node: 1, side: 'solid' },
+    edges: ['n1.side1|n1.top'],
+    length: 30,
+    angle: 90,
+    bendRadius: 2,
+  });
+  doc = withNode(doc, {
+    kind: 'sheet-flange',
+    parent: { node: 2, side: 'solid' },
+    edges: ['n1.side3|n1.top'],
+    length: 30,
+    angle: 90,
+    bendRadius: 5,
+    flip: true,
+  });
+
+  const defRes = resolveFlatPatternForDoc(doc, { id: 'FP_DEF' });
+  assert.equal(defRes.ok, true, defRes.ok ? '' : defRes.message);
+  if (!defRes.ok) return;
+  assert.equal(defRes.flat.bends.length, 2, 'bracket must have 2 distinct bends');
+  const defKs = defRes.flat.bends.map(b => b.kFactor).sort((a, b) => a - b);
+  assertNear(defKs[0], 0.28, 1e-6, 'default unfold R=2 bend K-factor from bendTable');
+  assertNear(defKs[1], 0.46, 1e-6, 'default unfold R=5 bend K-factor from bendTable');
+  const defSpanX = defRes.flat.box.max[0] - defRes.flat.box.min[0];
+  const defSpanY = defRes.flat.box.max[1] - defRes.flat.box.min[1];
+
+  // Pick a different fixedFace on the same sheet body
+  const brep = partBreps(doc)[0].brep;
+  let altFace: string | null = null;
+  for (const face of brep.faces) {
+    const key = face.name ?? face.id;
+    if (!key || key === defRes.flat.fixedFace) continue;
+    const probe = resolveFlatPatternForDoc(doc, { id: 'FP_PROBE', fixedFace: key });
+    if (probe.ok && probe.flat.bends.length === 2) {
+      altFace = key;
+      break;
+    }
+  }
+  assert.ok(altFace, 'sheet bracket must admit an alternate fixedFace');
+
+  const altRes = resolveFlatPatternForDoc(doc, { id: 'FP_ALT_TABLE', fixedFace: altFace! });
+  assert.equal(altRes.ok, true, altRes.ok ? '' : altRes.message);
+  if (!altRes.ok) return;
+
+  // Both bends must retain their distinct bendTable K-factors and table provenance (never collapsed to single scalar!)
+  const altKs = altRes.flat.bends.map(b => b.kFactor).sort((a, b) => a - b);
+  assertNear(altKs[0], 0.28, 1e-6, 'fixedFace override must preserve R=2 bendTable K=0.28');
+  assertNear(altKs[1], 0.46, 1e-6, 'fixedFace override must preserve R=5 bendTable K=0.46');
+  assert.ok(altRes.flat.bends.every(b => b.table?.table === 'shop_4086'), 'all bends must retain shop_4086 table provenance');
+
+  // Developed bounding dimensions must remain invariant regardless of which planar face is fixed
+  const altSpanX = altRes.flat.box.max[0] - altRes.flat.box.min[0];
+  const altSpanY = altRes.flat.box.max[1] - altRes.flat.box.min[1];
+  const defSorted = [defSpanX, defSpanY].sort((a, b) => a - b);
+  const altSorted = [altSpanX, altSpanY].sort((a, b) => a - b);
+  assertNear(altSorted[0], defSorted[0], 1e-4, 'developed short span preserved across fixedFace override');
+  assertNear(altSorted[1], defSorted[1], 1e-4, 'developed long span preserved across fixedFace override');
+
+  // Synchronized Bend Table on the drawing sheet must also report both distinct K-factors (0.28 and 0.46)
+  const { inputs } = buildDrawingBundle(doc, {
+    sheet: 'A2',
+    projection: 'third',
+    hidden: false,
+    flatPatterns: [{ id: 'FP_ALT_TABLE', fixedFace: altFace!, includeBendTable: true }],
+  });
+  const table = inputs.meta.tableContent!({ id: 'flat_bends_table', from: 'bends' });
+  assert.ok(!('error' in table), 'flat_bends_table must resolve cleanly');
+  if ('error' in table) return;
+  const kCol = table.columns.findIndex(c => c.key === 'k' || /k/i.test(c.label));
+  assert.ok(kCol >= 0, 'Bend Table must contain K-factor column');
+  const tableKs = table.rows.map(r => Number(r[kCol])).sort((a, b) => a - b);
+  assertNear(tableKs[0], 0.28, 1e-6, 'Bend Table must show K=0.28 for R=2 bend');
+  assertNear(tableKs[1], 0.46, 1e-6, 'Bend Table must show K=0.46 for R=5 bend');
+});

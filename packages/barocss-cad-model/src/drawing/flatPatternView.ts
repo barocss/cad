@@ -1,12 +1,11 @@
 // First-class sheet-metal Flat Pattern drawing view projection, exact 90° rotation,
 // ISO 128 bend-line clipping (Type 04 UP / Type 05 DOWN), and bend-note synthesis (#3859).
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
-import {
-  flatPattern as computeFlatPattern,
-  type FlatBend,
-  type FlatLoop,
-  type FlatPattern,
-  type FlatSegment,
+import type {
+  FlatBend,
+  FlatLoop,
+  FlatPattern,
+  FlatSegment,
 } from '@barocss/cad-sheet';
 import type {
   DrawingFlatPatternView,
@@ -15,7 +14,7 @@ import type {
   XY,
 } from '../doc/drawingTypes';
 import type { StudioDoc } from '../doc/types';
-import { evaluatePart, partBreps, type BodyResult } from '../engine/evaluate';
+import { evaluatePart, partFlatPatternForBody, type BodyResult } from '../engine/evaluate';
 import { isFiniteNum as finite } from '../util/guards';
 
 const TAU = 2 * Math.PI;
@@ -984,21 +983,17 @@ export function resolveFlatPatternForDoc(
 
   let flat = target.flat!;
   if (spec.fixedFace && spec.fixedFace !== flat.fixedFace) {
-    const brepEntry = partBreps(doc).find(p => p.key === target!.key);
-    if (!brepEntry) {
-      return {
-        ok: false,
-        spec,
-        code: 'BODY_NOT_FOUND',
-        message: `[BODY_NOT_FOUND] Could not resolve B-Rep for body "${target.key}" to apply fixedFace "${spec.fixedFace}".`,
-      };
-    }
     try {
-      flat = computeFlatPattern(brepEntry.brep, {
-        thickness: flat.thickness,
-        kFactor: flat.kFactor ?? flat.bends[0]?.kFactor ?? 0.5,
-        fixedFace: spec.fixedFace,
-      });
+      const overridden = partFlatPatternForBody(doc, target.key, spec.fixedFace);
+      if (!overridden) {
+        return {
+          ok: false,
+          spec,
+          code: 'BODY_NOT_FOUND',
+          message: `[BODY_NOT_FOUND] Could not resolve B-Rep for body "${target.key}" to apply fixedFace "${spec.fixedFace}".`,
+        };
+      }
+      flat = overridden;
     } catch (err) {
       return {
         ok: false,

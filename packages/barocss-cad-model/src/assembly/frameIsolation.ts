@@ -1,6 +1,7 @@
 // Layer-2 assembly local coordinate-frame isolation helpers, published-element management,
 // local datum mate planes, and minimal dirty-propagation / invalidation planning (#3903).
 import {
+  collectAssemblyPublishedElements,
   createLocalDatumFrame,
   isLocalOnlyPart,
   isValidFrameIsolationValue,
@@ -177,7 +178,7 @@ export function computeAssemblyInvalidationRadius(
   }
 
   // Propagate dirty B-Rep status only across explicit cross-part feature dependencies (blocked at local-only boundaries).
-  const published = afterDoc.publishedElements;
+  const published = collectAssemblyPublishedElements(afterDoc);
   const afterById = new Map<string, PartInstance>(afterInstances.map(i => [i.id, i]));
   let grew = true;
   while (grew) {
