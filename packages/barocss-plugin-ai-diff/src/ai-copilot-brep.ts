@@ -107,21 +107,23 @@ export function compileCopilotGraphToBrep(graph: CopilotFeatureGraph): CopilotBr
 
     if (holeNode && rawHoleCount !== null && rawHoleCount > 0 && rawHoleDia !== null && rawHoleDia > 0) {
       const count = Math.min(12, Math.max(1, Math.round(rawHoleCount)));
-      let holeR = 0.5 * rawHoleDia;
+      const requestedHoleR = 0.5 * rawHoleDia;
       const radialBand = outerR - boreR;
       const bcdR = boreR + 0.5 * radialBand;
-      const maxRadialHoleR = Math.max(0.4, 0.38 * radialBand);
-      const maxChordHoleR = count > 1 ? Math.max(0.4, 0.35 * bcdR * Math.sin(Math.PI / count)) : maxRadialHoleR;
-      const safeHoleR = Math.min(holeR, maxRadialHoleR, maxChordHoleR);
-      if (safeHoleR < holeR - 1e-6) {
-        recoveryNotes.push(`Adjusted bolt-circle hole radius ${holeR.toFixed(2)} -> ${safeHoleR.toFixed(2)} mm for non-overlapping B-Rep`);
-        holeR = safeHoleR;
-      }
-      if (holeR >= 0.4 && bcdR - holeR > boreR + 0.8 && bcdR + holeR < outerR - 0.8) {
+      const maxRadialHoleR = Math.max(0, 0.38 * radialBand);
+      const maxChordHoleR = count > 1 ? Math.max(0, 0.35 * bcdR * Math.sin(Math.PI / count)) : maxRadialHoleR;
+      const holeR = Math.min(requestedHoleR, maxRadialHoleR, maxChordHoleR);
+      const chordClear = count === 1 || 2 * bcdR * Math.sin(Math.PI / count) > 2 * holeR + 0.2;
+      if (holeR >= 0.4 && bcdR - holeR > boreR + 0.8 && bcdR + holeR < outerR - 0.8 && chordClear) {
+        if (holeR < requestedHoleR - 1e-6) {
+          recoveryNotes.push(`Adjusted bolt-circle hole radius ${requestedHoleR.toFixed(2)} -> ${holeR.toFixed(2)} mm for non-overlapping B-Rep`);
+        }
         for (let k = 0; k < count; k++) {
           const ang = (2 * Math.PI * k) / count;
           holes.push(circleLoop(bcdR * Math.cos(ang), bcdR * Math.sin(ang), holeR, true));
         }
+      } else {
+        recoveryNotes.push('Omitted bolt-circle holes because flange dimensions are too small for non-overlapping clearance');
       }
     }
 

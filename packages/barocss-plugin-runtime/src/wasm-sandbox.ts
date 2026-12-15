@@ -17,6 +17,7 @@ import { sha256Hex } from './sha256.js';
 import {
   ALLOWED_HOST_IMPORT_MODULE,
   INTERNAL_METER_IMPORT_MODULE,
+  WASM_BULK_FUEL_BYTES_PER_UNIT,
   WASM_PAGE_BYTES,
   WasmPluginError,
   concatBytes,
@@ -1474,6 +1475,15 @@ export async function executeWasmPlugin(
         }
         return deltaPages;
       },
+      check_bulk(length: number): number {
+        const n = length >>> 0;
+        const cost = Math.max(1, Math.ceil(n / WASM_BULK_FUEL_BYTES_PER_UNIT));
+        fuelUsed += cost;
+        if (fuelUsed > budget.fuel) {
+          throw new FuelExceededSignal(fuelUsed, budget.fuel);
+        }
+        return length;
+      },
     },
     [ALLOWED_HOST_IMPORT_MODULE]: {
       read_input(dstPtr: number, dstCap: number): number {
@@ -1879,10 +1889,28 @@ export function buildCommandRunnerWasmModule(spec: CommandRunnerWasmModuleSpec):
  * - `'stack-overflow'`: direct self-recursion -> triggers `stack_exceeded`
  * - `'wasi-import'`: imports `wasi_snapshot_preview1.fd_write` -> triggers `forbidden_import`
  * - `'start-section'`: defines a WASM start section -> triggers `invalid_wasm`
+ * - `'huge-table'`: declares a table exceeding `MAX_WASM_TABLE_ELEMENTS` -> triggers `memory_exceeded`
+ * - `'bulk-memory-fill'`: executes `memory.fill` over `bulkBytes` (looped by default) -> triggers `fuel_exceeded`
+ * - `'bulk-memory-copy'`: executes `memory.copy` over `bulkBytes` (looped by default) -> triggers `fuel_exceeded`
  */
 export function buildAdversarialWasmModule(
-  kind: 'infinite-loop' | 'memory-grow' | 'stack-overflow' | 'wasi-import' | 'start-section' | 'huge-table',
-  options: { readonly exportName?: string; readonly growPages?: number; readonly initialPages?: number; readonly tableElements?: number } = {},
+  kind:
+    | 'infinite-loop'
+    | 'memory-grow'
+    | 'stack-overflow'
+    | 'wasi-import'
+    | 'start-section'
+    | 'huge-table'
+    | 'bulk-memory-fill'
+    | 'bulk-memory-copy',
+  options: {
+    readonly exportName?: string;
+    readonly growPages?: number;
+    readonly initialPages?: number;
+    readonly tableElements?: number;
+    readonly bulkBytes?: number;
+    readonly loop?: boolean;
+  } = {},
 ): Uint8Array {
   const exportName = options.exportName ?? 'run';
   const header = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
@@ -1926,7 +1954,12 @@ export function buildAdversarialWasmModule(
 
   const typeSec = encodeSection(1, concatBytes([encodeU32(1), typeVoidToI32]));
   const funcSec = encodeSection(3, concatBytes([encodeU32(1), encodeU32(0)]));
-  const initialPages = options.initialPages ?? 1;
+  const bulkBytes = options.bulkBytes ?? 16 * 1024 * 1024;
+  const defaultInitialPages =
+    kind === 'bulk-memory-fill' || kind === 'bulk-memory-copy'
+      ? Math.max(1, Math.ceil(bulkBytes / WASM_PAGE_BYTES))
+      : 1;
+  const initialPages = options.initialPages ?? defaultInitialPages;
   const memSec = encodeSection(5, concatBytes([encodeU32(1), new Uint8Array([0x00]), encodeU32(initialPages)]));
   const expSec = encodeSection(7, concatBytes([
     encodeU32(2),
@@ -1948,6 +1981,32 @@ export function buildAdversarialWasmModule(
       new Uint8Array([0x41]), encodeI32(growPages),
       new Uint8Array([0x40, 0x00, 0x1a, 0x41, 0x00, 0x0b]),
     ]);
+  } else if (kind === 'bulk-memory-fill') {
+    const loop = options.loop ?? true;
+    const fillOp = concatBytes([
+      new Uint8Array([0x41, 0x00]), // dst = 0
+      new Uint8Array([0x41]), encodeI32(0xaa), // val = 0xaa
+      new Uint8Array([0x41]), encodeI32(bulkBytes), // len = bulkBytes
+      new Uint8Array([0xfc, 0x0b, 0x00]), // memory.fill mem 0
+    ]);
+    body = concatBytes(
+      loop
+        ? [encodeU32(0), new Uint8Array([0x03, 0x40]), fillOp, new Uint8Array([0x0c, 0x00, 0x0b, 0x41, 0x00, 0x0b])]
+        : [encodeU32(0), fillOp, new Uint8Array([0x41, 0x00, 0x0b])],
+    );
+  } else if (kind === 'bulk-memory-copy') {
+    const loop = options.loop ?? true;
+    const copyOp = concatBytes([
+      new Uint8Array([0x41, 0x00]), // dst = 0
+      new Uint8Array([0x41, 0x00]), // src = 0
+      new Uint8Array([0x41]), encodeI32(bulkBytes), // len = bulkBytes
+      new Uint8Array([0xfc, 0x0a, 0x00, 0x00]), // memory.copy dst=0 src=0
+    ]);
+    body = concatBytes(
+      loop
+        ? [encodeU32(0), new Uint8Array([0x03, 0x40]), copyOp, new Uint8Array([0x0c, 0x00, 0x0b, 0x41, 0x00, 0x0b])]
+        : [encodeU32(0), copyOp, new Uint8Array([0x41, 0x00, 0x0b])],
+    );
   } else {
     // stack-overflow: call self (func 0) unconditionally
     body = concatBytes([
