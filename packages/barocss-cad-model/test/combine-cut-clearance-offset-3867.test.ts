@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editFields } from '../src/app/editFields';
 import { createDefaultCadCommandRegistry } from '../src/commands/commandRegistry';
-import { exportDocumentToCommandScript } from '../src/commands/commandScript';
+import { exportDocumentToCommandScript, runCommandScript } from '../src/commands/commandScript';
 import { emptyDoc } from '../src/doc';
 import { withNode } from '../src/doc/graph';
 import { featureLabel } from '../src/doc/labels';
+import type { StudioDoc } from '../src/doc/types';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { DifferenceNodeSchema } from '../src/schema/nodes';
 
@@ -102,4 +103,34 @@ test('#3867 cad-model difference node supports clearance offset, offsetFaces, of
   if (!collapsedEv.ok) {
     assert.equal(collapsedEv.error.diagnostic?.diagnosticCode, 'COMBINE_OFFSET_TOOL_COLLAPSED');
   }
+});
+
+test('#3971: exportDocumentToCommandScript resolves parameterized offset/roundRadius and remaps facesToOffset across skipped nodes', () => {
+  // Document with a preceding suppressed sketch node (n0 skipped during export, shifting subsequent IDs!)
+  let doc: StudioDoc = { ...emptyDoc(), parameters: { gap: 0.4, rad: 0.5 } };
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [5, 5], suppressed: true }); // node 0 (skipped)
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] });                 // node 1 -> exported n0
+  doc = withNode(doc, { kind: 'extrude', sketch: 1, height: 10 });                                           // node 2 -> exported n1
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [15, 15], max: [25, 25] });               // node 3 -> exported n2
+  doc = withNode(doc, { kind: 'extrude', sketch: 3, height: 10 });                                           // node 4 -> exported n3
+  doc = withNode(doc, {
+    kind: 'difference',
+    parent: { node: 2, side: 'solid' },
+    tool: { node: 4, side: 'solid' },
+    offset: { parameter: 'gap' },
+    offsetFaces: 'selected',
+    facesToOffset: ['n4.side0'],
+    offsetEdges: 'round',
+    roundRadius: { expr: 'rad * 1' },
+  });
+
+  const exported = exportDocumentToCommandScript(doc);
+  const diffStep = exported.script.commands.find(c => c.id === 'boolean' && c.params.operation === 'difference');
+  assert.ok(diffStep, 'expected exported difference boolean command');
+  assert.equal(diffStep.params.offset, 0.4, 'parameterized offset must be resolved and exported');
+  assert.equal(diffStep.params.roundRadius, 0.5, 'expression roundRadius must be resolved and exported');
+  assert.deepEqual(diffStep.params.facesToOffset, ['n3.side0'], 'facesToOffset must remap n4.side0 -> n3.side0 after skipped n0');
+
+  const replayed = runCommandScript(exported.script);
+  assert.equal(replayed.ok, true, JSON.stringify(replayed.refusal));
 });
