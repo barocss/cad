@@ -185,3 +185,54 @@ test('attachViewerKeyboardControls ignores Safari/WebKit IME keyCode === 229 eve
     controls.dispose();
   }
 });
+
+test('#3963 computeOrbitCamera guards zero distance and clamps polar elevation without NaN eye contamination', () => {
+  // 1. Coincident eye === target (distance === 0) must throw RangeError instead of producing [NaN, NaN, NaN]
+  assert.throws(
+    () => computeOrbitCamera({ ...BASE_CAMERA, eye: [0, 0, 0], target: [0, 0, 0] }, 0.25, 0.1),
+    RangeError,
+  );
+
+  // 2. Polar eye where offset[1] === distance (plus sub-ulp rounding near ±1) remains finite
+  const northPole = computeOrbitCamera({ ...BASE_CAMERA, eye: [0, 10, 0], target: [0, 0, 0] }, 0.5, 0.2);
+  assert.ok(northPole.eye.every(Number.isFinite), `expected finite eye at north pole, got ${northPole.eye}`);
+  assert.ok(Math.abs(Math.hypot(...northPole.eye) - 10) < 1e-6);
+
+  const southPole = computeOrbitCamera({ ...BASE_CAMERA, eye: [0, -10, 0], target: [0, 0, 0] }, -0.5, -0.2);
+  assert.ok(southPole.eye.every(Number.isFinite), `expected finite eye at south pole, got ${southPole.eye}`);
+  assert.ok(Math.abs(Math.hypot(...southPole.eye) - 10) < 1e-6);
+});
+
+test('#3963 computeZoomCamera preserves near < far invariant across extreme repeated zoom-in and zoom-out', () => {
+  // Repeated extreme zoom-in (factor = 10 × 12 iterations would push distance <= 1e-11 without clamping)
+  let camIn = BASE_CAMERA;
+  for (let i = 0; i < 12; i++) {
+    camIn = computeZoomCamera(camIn, 10);
+    assert.ok(camIn.eye.every(Number.isFinite));
+    assert.ok(Number.isFinite(camIn.near) && Number.isFinite(camIn.far) && camIn.near > 0 && camIn.near < camIn.far);
+  }
+
+  // Repeated extreme zoom-out (factor = 0.1 × 12 iterations would push distance >= 1e13 without clamping)
+  let camOut = BASE_CAMERA;
+  for (let i = 0; i < 12; i++) {
+    camOut = computeZoomCamera(camOut, 0.1);
+    assert.ok(camOut.eye.every(Number.isFinite));
+    assert.ok(Number.isFinite(camOut.near) && Number.isFinite(camOut.far) && camOut.near > 0 && camOut.near < camOut.far);
+  }
+});
+
+test('#3963 projectNativePointToScreen rejects zero-sized backing canvas instead of bypassing frustum check with NaN', () => {
+  const pt = { kind: 'surface', ref: { modelId: 'm1', surfaceId: 's1' }, u: 0.5, v: 0.5, pointMM: [0, 0, 0] };
+  for (const [w, h] of [[0, 0], [0, 600], [800, 0], [-10, 600], [Number.NaN, 600], [800, Number.POSITIVE_INFINITY]]) {
+    const zeroCanvas = {
+      width: w,
+      height: h,
+      getBoundingClientRect: () => ({ width: 400, height: 300 }),
+    };
+    assert.throws(
+      () => projectNativePointToScreen(pt, undefined, 1, BASE_CAMERA, zeroCanvas, null),
+      RangeError,
+      `expected RangeError for backing canvas ${w}x${h}`,
+    );
+  }
+});

@@ -22,6 +22,9 @@ import type {
   ViewerMotionState,
 } from './viewer-types.js';
 
+const MIN_ZOOM_DISTANCE = 1e-4;
+const MAX_ZOOM_DISTANCE = 1e6;
+
 export function computeOrbitCamera(
   camera: MeshCamera,
   deltaAzimuthRadians: number,
@@ -29,20 +32,31 @@ export function computeOrbitCamera(
 ): MeshCamera {
   const az = finite(deltaAzimuthRadians, 'Orbit azimuth', -Math.PI * 2, Math.PI * 2);
   const el = finite(deltaElevationRadians, 'Orbit elevation', -Math.PI, Math.PI);
+  check(
+    camera.eye.every(Number.isFinite) && camera.target.every(Number.isFinite),
+    'Orbit requires finite camera eye and target coordinates',
+  );
   const offset = subtract(camera.eye, camera.target);
   const distance = Math.hypot(...offset);
+  check(
+    Number.isFinite(distance) && distance > 0,
+    'Orbit requires distinct camera eye and target points',
+  );
   const azimuth = Math.atan2(offset[0], offset[2]) + az;
+  const sinElevation = Math.max(-1, Math.min(1, offset[1] / distance));
   const elevation = Math.max(
     -Math.PI / 2 + 0.001,
-    Math.min(Math.PI / 2 - 0.001, Math.asin(offset[1] / distance) + el),
+    Math.min(Math.PI / 2 - 0.001, Math.asin(sinElevation) + el),
   );
+  const eye = add(camera.target, [
+    distance * Math.sin(azimuth) * Math.cos(elevation),
+    distance * Math.sin(elevation),
+    distance * Math.cos(azimuth) * Math.cos(elevation),
+  ]);
+  check(eye.every(Number.isFinite), 'Orbit produced non-finite camera eye coordinates');
   return {
     ...camera,
-    eye: add(camera.target, [
-      distance * Math.sin(azimuth) * Math.cos(elevation),
-      distance * Math.sin(elevation),
-      distance * Math.cos(azimuth) * Math.cos(elevation),
-    ]),
+    eye,
   };
 }
 
@@ -53,26 +67,51 @@ export function computePanCamera(
 ): MeshCamera {
   const x = finite(deltaXScene, 'Pan X', -1000, 1000);
   const y = finite(deltaYScene, 'Pan Y', -1000, 1000);
+  check(
+    camera.eye.every(Number.isFinite)
+      && camera.target.every(Number.isFinite)
+      && camera.up.every(Number.isFinite),
+    'Pan requires finite camera vectors',
+  );
   const backward = unit(subtract(camera.eye, camera.target));
   const right = unit(cross(camera.up, backward));
   const vertical = cross(backward, right);
   const shift = add(multiply(right, x), multiply(vertical, y));
+  const eye = add(camera.eye, shift);
+  const target = add(camera.target, shift);
+  check(eye.every(Number.isFinite) && target.every(Number.isFinite), 'Pan produced non-finite camera coordinates');
   return {
     ...camera,
-    eye: add(camera.eye, shift),
-    target: add(camera.target, shift),
+    eye,
+    target,
   };
 }
 
 export function computeZoomCamera(camera: MeshCamera, factor: number): MeshCamera {
   finite(factor, 'Zoom factor', 0.1, 10);
-  const offset = multiply(subtract(camera.eye, camera.target), 1 / factor);
-  const distance = Math.hypot(...offset);
+  check(
+    camera.eye.every(Number.isFinite) && camera.target.every(Number.isFinite),
+    'Zoom requires finite camera eye and target coordinates',
+  );
+  const rawOffset = subtract(camera.eye, camera.target);
+  const baseDistance = Math.hypot(...rawOffset);
+  check(
+    Number.isFinite(baseDistance) && baseDistance > 0,
+    'Zoom requires distinct camera eye and target points',
+  );
+  const distance = Math.max(MIN_ZOOM_DISTANCE, Math.min(MAX_ZOOM_DISTANCE, baseDistance / factor));
+  const offset = multiply(unit(rawOffset), distance);
   const near = Math.max(0.0001, distance / 1000);
   const far = Math.min(10000, distance * 1000);
+  check(
+    Number.isFinite(near) && Number.isFinite(far) && near < far,
+    'Zoom produced invalid camera clipping planes',
+  );
+  const eye = add(camera.target, offset);
+  check(eye.every(Number.isFinite), 'Zoom produced non-finite camera eye coordinates');
   return {
     ...camera,
-    eye: add(camera.target, offset),
+    eye,
     near,
     far,
   };

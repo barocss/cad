@@ -235,10 +235,19 @@ function isUnit(value: unknown): value is ReviewDistanceUnit {
 export function formatReviewDistance(valueMM: number | undefined, unit: ReviewDistanceUnit = 'mm', maxDecimals = 6): string {
   if (valueMM === undefined || !Number.isFinite(valueMM)) return '—';
   const scaled = unit === 'in' ? valueMM / MM_PER_INCH : valueMM;
-  const fixed = scaled.toFixed(maxDecimals);
+  const safeDecimals = Number.isFinite(maxDecimals) ? Math.max(0, Math.min(12, Math.trunc(maxDecimals))) : 6;
+  const fixed = scaled.toFixed(safeDecimals);
   const rounded = fixed.includes('.') && !fixed.includes('e') ? fixed.replace(/0+$/, '').replace(/\.$/, '') : fixed;
   return rounded === '-0' ? '0' : rounded;
 }
+
+const INVALID_PROJECTED_SCREEN_POINT: ProjectedScreenPoint = Object.freeze({
+  xCss: Number.NaN,
+  yCss: Number.NaN,
+  depth: Number.NaN,
+  inFront: false,
+  inFrustum: false,
+});
 
 /**
  * Project a 3D point in authored millimetres into viewport CSS pixel coordinates using a
@@ -251,8 +260,16 @@ export function projectWorldPointToScreen(
   height: number,
   mmToSceneUnit = 0.001,
 ): ProjectedScreenPoint {
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-    return { xCss: Number.NaN, yCss: Number.NaN, depth: Number.NaN, inFront: false, inFrustum: false };
+  if (
+    !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0
+    || !pointMM.every(Number.isFinite)
+    || !camera.eye.every(Number.isFinite)
+    || !camera.target.every(Number.isFinite)
+    || !camera.up.every(Number.isFinite)
+    || !Number.isFinite(camera.near) || !Number.isFinite(camera.far) || !(camera.near < camera.far)
+    || !Number.isFinite(camera.fovY) || !(camera.fovY > 0 && camera.fovY < 180)
+  ) {
+    return { ...INVALID_PROJECTED_SCREEN_POINT };
   }
   const scale = Number.isFinite(mmToSceneUnit) && mmToSceneUnit > 0 ? mmToSceneUnit : 0.001;
   const px = pointMM[0] * scale;
@@ -263,8 +280,8 @@ export function projectWorldPointToScreen(
   const fy0 = camera.target[1] - camera.eye[1];
   const fz0 = camera.target[2] - camera.eye[2];
   const fLen = Math.hypot(fx0, fy0, fz0);
-  if (!(fLen > 1e-12)) {
-    return { xCss: Number.NaN, yCss: Number.NaN, depth: Number.NaN, inFront: false, inFrustum: false };
+  if (!(Number.isFinite(fLen) && fLen > 1e-12)) {
+    return { ...INVALID_PROJECTED_SCREEN_POINT };
   }
   const fx = fx0 / fLen, fy = fy0 / fLen, fz = fz0 / fLen;
 
@@ -273,8 +290,8 @@ export function projectWorldPointToScreen(
   const ry0 = fz * camera.up[0] - fx * camera.up[2];
   const rz0 = fx * camera.up[1] - fy * camera.up[0];
   const rLen = Math.hypot(rx0, ry0, rz0);
-  if (!(rLen > 1e-12)) {
-    return { xCss: Number.NaN, yCss: Number.NaN, depth: Number.NaN, inFront: false, inFrustum: false };
+  if (!(Number.isFinite(rLen) && rLen > 1e-12)) {
+    return { ...INVALID_PROJECTED_SCREEN_POINT };
   }
   const rx = rx0 / rLen, ry = ry0 / rLen, rz = rz0 / rLen;
 
@@ -290,6 +307,9 @@ export function projectWorldPointToScreen(
   const vx = dx * rx + dy * ry + dz * rz;
   const vy = dx * ux + dy * uy + dz * uz;
   const depth = dx * fx + dy * fy + dz * fz;
+  if (!Number.isFinite(vx) || !Number.isFinite(vy) || !Number.isFinite(depth)) {
+    return { ...INVALID_PROJECTED_SCREEN_POINT };
+  }
 
   const aspect = width / height;
   const fovRad = (camera.fovY * Math.PI) / 180;
@@ -300,14 +320,18 @@ export function projectWorldPointToScreen(
   let inFront: boolean;
 
   if (camera.projection === 'orthographic') {
-    const halfH = (camera.orthoHeight && camera.orthoHeight > 0 ? camera.orthoHeight : 2 * fLen * halfTan) / 2;
+    const rawOrtho = camera.orthoHeight;
+    const halfH = (rawOrtho !== undefined && Number.isFinite(rawOrtho) && rawOrtho > 0 ? rawOrtho : 2 * fLen * halfTan) / 2;
     const halfW = halfH * aspect;
+    if (!(Number.isFinite(halfH) && halfH > 1e-12 && Number.isFinite(halfW) && halfW > 1e-12)) {
+      return { ...INVALID_PROJECTED_SCREEN_POINT };
+    }
     ndcX = vx / halfW;
     ndcY = vy / halfH;
     inFront = depth >= camera.near && depth <= camera.far;
   } else {
     inFront = depth > Math.max(1e-9, camera.near);
-    if (!inFront || !(halfTan > 1e-12)) {
+    if (!inFront || !(Number.isFinite(halfTan) && halfTan > 1e-12)) {
       return { xCss: Number.NaN, yCss: Number.NaN, depth, inFront: false, inFrustum: false };
     }
     ndcX = vx / (depth * halfTan * aspect);
@@ -316,6 +340,9 @@ export function projectWorldPointToScreen(
 
   const xCss = (ndcX * 0.5 + 0.5) * width;
   const yCss = (0.5 - ndcY * 0.5) * height;
+  if (!Number.isFinite(xCss) || !Number.isFinite(yCss)) {
+    return { ...INVALID_PROJECTED_SCREEN_POINT };
+  }
   const inFrustum = inFront && depth <= camera.far && ndcX >= -1 && ndcX <= 1 && ndcY >= -1 && ndcY <= 1;
   return { xCss, yCss, depth, inFront, inFrustum };
 }
@@ -333,6 +360,7 @@ export function computeRevisionDiffSummary(
   afterParts: readonly RevisionPartMetrics[],
   toleranceMM = 1e-3,
 ): RevisionDiffSummary {
+  const safeToleranceMM = Number.isFinite(toleranceMM) && toleranceMM >= 0 ? toleranceMM : 1e-3;
   const beforeMap = new Map(beforeParts.map(p => [p.id, p]));
   const afterMap = new Map(afterParts.map(p => [p.id, p]));
   const allIds = [...new Set([...beforeParts.map(p => p.id), ...afterParts.map(p => p.id)])].sort();
@@ -413,8 +441,8 @@ export function computeRevisionDiffSummary(
       Math.abs(after.boundsMM.max[2] - before.boundsMM.max[2]),
     );
     const volDelta = after.volumeMM3 - before.volumeMM3;
-    const volTol = Math.max(1e-4, toleranceMM * toleranceMM);
-    const changed = dx > toleranceMM || dy > toleranceMM || dz > toleranceMM || Math.abs(volDelta) > volTol;
+    const volTol = Math.max(1e-4, safeToleranceMM * safeToleranceMM);
+    const changed = dx > safeToleranceMM || dy > safeToleranceMM || dz > safeToleranceMM || Math.abs(volDelta) > volTol;
     if (changed) modifiedCount++;
     else unchangedCount++;
 

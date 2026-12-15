@@ -32,7 +32,10 @@ interface NativeFrame {
   options: { mmToSceneUnit: number; translate: ReadVec3; background: Vec3; camera: MeshCamera; lighting?: MeshLighting };
 }
 
-const toSrgb = (c: number) => c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+const toSrgb = (c: number) => {
+  const v = Number.isFinite(c) ? Math.max(0, Math.min(1, c)) : 0;
+  return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+};
 const srgb = (c: readonly number[]): Vec3 => [toSrgb(c[0]), toSrgb(c[1]), toSrgb(c[2])];
 const flat = (ambient: number): Environment => ({ sky: [1, 1, 1], ground: [1, 1, 1], ambient, toneMapping: 'none', exposure: 1, ambientOcclusion: false });
 const named = (ref: PrimitiveSceneRef) => `${ref.modelId}\0${ref.geometryId}`;
@@ -40,8 +43,11 @@ const named = (ref: PrimitiveSceneRef) => `${ref.modelId}\0${ref.geometryId}`;
 /** A native frame lit by its authored directional lights (each pointing towards its light). */
 export function directionalDrawing(request: { frame: NativeFrame; lights: NativeDirectionalLightsV0 }): Drawing {
   const lights: Light[] = request.lights.lights.filter(l => l.enabled).map(l => {
-    const d = l.directionScene, n = Math.hypot(d[0], d[1], d[2]) || 1;
-    return { kind: 'directional', direction: [-d[0] / n, -d[1] / n, -d[2] / n], color: srgb(l.colorLinearRGB), intensity: l.intensity };
+    const d = l.directionScene, rawLen = Math.hypot(d[0], d[1], d[2]);
+    const direction: Vec3 = Number.isFinite(rawLen) && rawLen > 1e-12
+      ? [-d[0] / rawLen, -d[1] / rawLen, -d[2] / rawLen]
+      : [0, 0, -1];
+    return { kind: 'directional', direction, color: srgb(l.colorLinearRGB), intensity: l.intensity };
   });
   return frameDrawing(request.frame, { lights, environment: flat(request.lights.ambientStrength) });
 }
@@ -83,7 +89,12 @@ export async function mountNativeBackend<R>(canvas: HTMLCanvasElement, request: 
   canvas.width = options.width; canvas.height = options.height;
   const drawing = drawingOf(request);
   const presenter = await Presenter.create(canvas, drawing.background);
-  presenter.show(drawing);
+  try {
+    presenter.show(drawing);
+  } catch (error) {
+    try { presenter.dispose(); } catch { /* ignore teardown error on failed mount */ }
+    throw error;
+  }
   let state: 'ready' | 'disposed' = 'ready', generation = 1;
   const live = () => { if (state !== 'ready') throw new Error('Viewport is disposed'); };
   const attempt = async (run: () => void): Promise<UpdateResult> => {

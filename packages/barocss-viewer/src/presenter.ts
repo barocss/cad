@@ -101,10 +101,16 @@ export function poseMatrix(pose: DrawnPose | null | undefined, mmToScene: number
 
 /** The old MeshLighting (a direction towards the light, ambient + Lambert) as core lights. */
 export function lightsOf(lighting: MeshLighting | null): { lights: Light[]; environment: Environment } {
-  const l = lighting ?? DEFAULT_LIGHTING, d = l.direction, n = Math.hypot(d[0], d[1], d[2]) || 1;
+  const l = lighting ?? DEFAULT_LIGHTING, d = l.direction;
+  const rawLen = Math.hypot(d[0], d[1], d[2]);
+  const dir: Vec3 = Number.isFinite(rawLen) && rawLen > 1e-12
+    ? [-d[0] / rawLen, -d[1] / rawLen, -d[2] / rawLen]
+    : [0, 0, -1];
+  const directionalStrength = Number.isFinite(l.directionalStrength) ? Math.max(0, l.directionalStrength) : 0;
+  const ambientStrength = Number.isFinite(l.ambientStrength) ? Math.max(0, l.ambientStrength) : 0;
   return {
-    lights: l.directionalStrength > 0 ? [{ kind: 'directional', direction: [-d[0] / n, -d[1] / n, -d[2] / n], intensity: l.directionalStrength }] : [],
-    environment: { sky: [1, 1, 1], ground: [1, 1, 1], ambient: l.ambientStrength, toneMapping: 'none', exposure: 1, ambientOcclusion: false },
+    lights: directionalStrength > 0 ? [{ kind: 'directional', direction: dir, intensity: directionalStrength }] : [],
+    environment: { sky: [1, 1, 1], ground: [1, 1, 1], ambient: ambientStrength, toneMapping: 'none', exposure: 1, ambientOcclusion: false },
   };
 }
 
@@ -283,7 +289,8 @@ export class Presenter {
     }
     // A pixel at the target, for dots of a screen size.
     const distance = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
-    const pixel = (2 * distance * Math.tan((cam.fovY * Math.PI) / 360)) / Math.max(1, core.canvas.height);
+    const safeHeight = Number.isFinite(core.canvas.height) ? Math.max(1, core.canvas.height) : 1;
+    const pixel = (2 * distance * Math.tan((cam.fovY * Math.PI) / 360)) / safeHeight;
     for (const item of drawing.items) {
       if (item.kind === 'points') {
         const count = item.positions.length / 3;
