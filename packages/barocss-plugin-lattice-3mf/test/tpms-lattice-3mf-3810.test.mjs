@@ -269,3 +269,119 @@ test('#3926 [2]: analyzeAmManifoldAndSupports and analyzeAmPrintability reject N
     assert.ok(Math.abs(sup.heightMM - 12) < 0.05);
   }
 });
+
+test('#4034: build3mfModelXml validates mesh buffers/indices, beamLattice, unit whitelist & UTF-8 maxBytes; generateTpmsLatticeMesh guards NaN/non-finite callbacks', () => {
+  const triMesh = {
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+    vertexCount: 3,
+    triangleCount: 1,
+  };
+
+  // 1. Buffer lengths not multiples of 3 & out-of-range/non-integer/negative triangle indices -> RangeError
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: { ...triMesh, positions: new Float32Array([0, 0, 0, 1]) } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: { ...triMesh, indices: new Uint32Array([0, 1, 2, 0]) } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: { ...triMesh, indices: new Uint32Array([0, 1, 999]) } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: { ...triMesh, indices: [-1, 1, 2] } }]),
+    RangeError,
+  );
+
+  // 2. options.unit whitelist rejects injection / unknown units
+  for (const badUnit of ['mm" injected="1', 'yard', '']) {
+    assert.throws(
+      () => build3mfModelXml([{ id: 1, mesh: triMesh }], { unit: badUnit }),
+      RangeError,
+      `expected RangeError for unit=${JSON.stringify(badUnit)}`,
+    );
+  }
+  assert.ok(build3mfModelXml([{ id: 1, mesh: triMesh }], { unit: 'inch' }).includes('unit="inch"'));
+
+  // 3. beamLattice capMode whitelist, radiusMM/minLengthMM/r1/r2 bounds, vertex range, and degenerate v1===v2
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, capMode: 'bad" x="1', beams: [{ v1: 0, v2: 1 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: -1, beams: [{ v1: 0, v2: 1 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, minLengthMM: -0.1, beams: [{ v1: 0, v2: 1 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, beams: [{ v1: 0, v2: 0 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, beams: [{ v1: 0, v2: 5 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, beams: [{ v1: 0, v2: 1, r1: 0 }] } }]),
+    RangeError,
+  );
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, beams: [{ v1: 0, v2: 1, r2: Number.NaN }] } }]),
+    RangeError,
+  );
+  const okBeamXml = build3mfModelXml([
+    { id: 1, mesh: triMesh, beamLattice: { radiusMM: 0.5, minLengthMM: 0.01, capMode: 'hemisphere', beams: [{ v1: 0, v2: 1, r1: 0.4, r2: 0.6 }] } },
+  ]);
+  assert.ok(okBeamXml.includes('cap="hemisphere"'));
+
+  // 4. UTF-8 byte length check for maxBytes with multi-byte Korean title
+  const koTitle = '한글메타데이터'.repeat(40);
+  const fullXml = build3mfModelXml([{ id: 1, mesh: triMesh }], { title: koTitle });
+  const utf16Len = fullXml.length;
+  const utf8Bytes = new TextEncoder().encode(fullXml).byteLength;
+  assert.ok(utf8Bytes > utf16Len + 200, 'multi-byte UTF-8 size must strictly exceed UTF-16 code-unit length');
+  const betweenBudget = Math.floor((utf16Len + utf8Bytes) / 2);
+  assert.throws(
+    () => build3mfModelXml([{ id: 1, mesh: triMesh }], { title: koTitle, maxBytes: betweenBudget }),
+    /exceeds limit/i,
+    'maxBytes must enforce UTF-8 byte length, not UTF-16 string length',
+  );
+
+  // 5. generateTpmsLatticeMesh rejects NaN / Infinity from thresholdFn and NaN from domainSdf
+  assert.throws(
+    () => generateTpmsLatticeMesh({
+      kind: 'gyroid',
+      bounds: [0, 0, 0, 10, 10, 10],
+      cellSizeMM: 10,
+      resolution: [3, 3, 3],
+      thresholdFn: () => Number.NaN,
+    }),
+    RangeError,
+  );
+  assert.throws(
+    () => generateTpmsLatticeMesh({
+      kind: 'gyroid',
+      bounds: [0, 0, 0, 10, 10, 10],
+      cellSizeMM: 10,
+      resolution: [3, 3, 3],
+      thresholdFn: () => Number.POSITIVE_INFINITY,
+    }),
+    RangeError,
+  );
+  assert.throws(
+    () => generateTpmsLatticeMesh({
+      kind: 'gyroid',
+      bounds: [0, 0, 0, 10, 10, 10],
+      cellSizeMM: 10,
+      resolution: [3, 3, 3],
+      domainSdf: () => Number.NaN,
+    }),
+    RangeError,
+  );
+});
