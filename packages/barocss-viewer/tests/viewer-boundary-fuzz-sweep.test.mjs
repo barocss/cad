@@ -273,6 +273,51 @@ test('#3963 fuzz: section-plane and review-plugin reject or safely guard NaN/Inf
   );
   assert.equal(summary.unchangedCount, 1);
   assert.equal(summary.modifiedCount, 0);
+
+  // #4005: non-finite (NaN / ±Infinity) volumeMM3 or boundsMM must NEVER silently count toward unchangedCount
+  const validPart = { id: 'ok', volumeMM3: 500, boundsMM: { min: [0, 0, 0], max: [10, 10, 5] } };
+  const basePart = { id: 'p1', volumeMM3: 1000, boundsMM: { min: [0, 0, 0], max: [10, 10, 10] } };
+  for (const bad of NON_FINITE) {
+    // Corrupted after.volumeMM3
+    const sVolAfter = computeRevisionDiffSummary(
+      [basePart, validPart],
+      [{ ...basePart, volumeMM3: bad }, validPart],
+      0.01,
+    );
+    assert.equal(sVolAfter.modifiedCount, 1, `after.volumeMM3=${bad} must classify as modified`);
+    assert.equal(sVolAfter.unchangedCount, 1, `only valid sibling may be unchanged for after.volumeMM3=${bad}`);
+    assert.equal(sVolAfter.parts.find(p => p.id === 'p1')?.kind, 'modified');
+    assert.ok(sVolAfter.maxBoundsDeltaMM.every(Number.isFinite), 'maxBoundsDeltaMM must remain finite');
+    assert.ok(Number.isFinite(sVolAfter.totalBeforeVolumeMM3) && Number.isFinite(sVolAfter.totalAfterVolumeMM3));
+
+    // Corrupted before.volumeMM3 and both non-finite
+    const sVolBoth = computeRevisionDiffSummary(
+      [{ ...basePart, volumeMM3: bad }],
+      [{ ...basePart, volumeMM3: bad }],
+      0.01,
+    );
+    assert.equal(sVolBoth.modifiedCount, 1, `both non-finite volumeMM3=${bad} must classify as modified`);
+    assert.equal(sVolBoth.unchangedCount, 0);
+
+    // Corrupted boundsMM.min / boundsMM.max
+    const sBounds = computeRevisionDiffSummary(
+      [basePart],
+      [{ ...basePart, boundsMM: { min: [0, bad, 0], max: [10, 10, 10] } }],
+      0.01,
+    );
+    assert.equal(sBounds.modifiedCount, 1, `after.boundsMM.min[1]=${bad} must classify as modified`);
+    assert.equal(sBounds.unchangedCount, 0);
+    assert.equal(sBounds.parts[0].kind, 'modified');
+    assert.ok(sBounds.maxBoundsDeltaMM.every(Number.isFinite));
+
+    const sBoundsMax = computeRevisionDiffSummary(
+      [{ ...basePart, boundsMM: { min: [0, 0, 0], max: [10, 10, bad] } }],
+      [basePart],
+      0.01,
+    );
+    assert.equal(sBoundsMax.modifiedCount, 1, `before.boundsMM.max[2]=${bad} must classify as modified`);
+    assert.equal(sBoundsMax.unchangedCount, 0);
+  }
 });
 
 test('#3975 fallback-presenter: X-axis parallel eye/up produces rank-3 2D projection (never collapses to 1D horizontal line)', async () => {

@@ -374,29 +374,39 @@ export function computeRevisionDiffSummary(
   let totalAfterVolumeMM3 = 0;
   let maxDx = 0, maxDy = 0, maxDz = 0;
 
+  const isFiniteVec3 = (v: readonly [number, number, number] | undefined): boolean =>
+    Array.isArray(v) && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+  const isFiniteBounds = (bounds: RevisionPartMetrics['boundsMM'] | undefined): boolean =>
+    !!bounds && isFiniteVec3(bounds.min) && isFiniteVec3(bounds.max);
+  const bumpMax = (cur: number, next: number): number => (Number.isFinite(next) ? Math.max(cur, next) : cur);
+
   for (const id of allIds) {
     const b = beforeMap.get(id);
     const a = afterMap.get(id);
-    if (b) totalBeforeVolumeMM3 += b.volumeMM3;
-    if (a) totalAfterVolumeMM3 += a.volumeMM3;
+    if (b && Number.isFinite(b.volumeMM3)) totalBeforeVolumeMM3 += b.volumeMM3;
+    if (a && Number.isFinite(a.volumeMM3)) totalAfterVolumeMM3 += a.volumeMM3;
 
     if (!b && a) {
       addedCount++;
-      const span: [number, number, number] = [
-        round3(Math.abs(a.boundsMM.max[0] - a.boundsMM.min[0])),
-        round3(Math.abs(a.boundsMM.max[1] - a.boundsMM.min[1])),
-        round3(Math.abs(a.boundsMM.max[2] - a.boundsMM.min[2])),
-      ];
-      maxDx = Math.max(maxDx, span[0]);
-      maxDy = Math.max(maxDy, span[1]);
-      maxDz = Math.max(maxDz, span[2]);
+      const aBoundsOk = isFiniteBounds(a.boundsMM);
+      const span: [number, number, number] = aBoundsOk
+        ? [
+            round3(Math.abs(a.boundsMM.max[0] - a.boundsMM.min[0])),
+            round3(Math.abs(a.boundsMM.max[1] - a.boundsMM.min[1])),
+            round3(Math.abs(a.boundsMM.max[2] - a.boundsMM.min[2])),
+          ]
+        : [Number.NaN, Number.NaN, Number.NaN];
+      maxDx = bumpMax(maxDx, span[0]);
+      maxDy = bumpMax(maxDy, span[1]);
+      maxDz = bumpMax(maxDz, span[2]);
+      const aVol = Number.isFinite(a.volumeMM3) ? round3(a.volumeMM3) : Number.NaN;
       parts.push({
         id,
         name: a.name ?? id,
         kind: 'added',
         beforeVolumeMM3: null,
-        afterVolumeMM3: round3(a.volumeMM3),
-        volumeDeltaMM3: round3(a.volumeMM3),
+        afterVolumeMM3: aVol,
+        volumeDeltaMM3: aVol,
         volumeDeltaPct: null,
         boundsDeltaMM: span,
       });
@@ -405,22 +415,26 @@ export function computeRevisionDiffSummary(
 
     if (b && !a) {
       removedCount++;
-      const span: [number, number, number] = [
-        round3(Math.abs(b.boundsMM.max[0] - b.boundsMM.min[0])),
-        round3(Math.abs(b.boundsMM.max[1] - b.boundsMM.min[1])),
-        round3(Math.abs(b.boundsMM.max[2] - b.boundsMM.min[2])),
-      ];
-      maxDx = Math.max(maxDx, span[0]);
-      maxDy = Math.max(maxDy, span[1]);
-      maxDz = Math.max(maxDz, span[2]);
+      const bBoundsOk = isFiniteBounds(b.boundsMM);
+      const span: [number, number, number] = bBoundsOk
+        ? [
+            round3(Math.abs(b.boundsMM.max[0] - b.boundsMM.min[0])),
+            round3(Math.abs(b.boundsMM.max[1] - b.boundsMM.min[1])),
+            round3(Math.abs(b.boundsMM.max[2] - b.boundsMM.min[2])),
+          ]
+        : [Number.NaN, Number.NaN, Number.NaN];
+      maxDx = bumpMax(maxDx, span[0]);
+      maxDy = bumpMax(maxDy, span[1]);
+      maxDz = bumpMax(maxDz, span[2]);
+      const bVolOk = Number.isFinite(b.volumeMM3);
       parts.push({
         id,
         name: b.name ?? id,
         kind: 'removed',
-        beforeVolumeMM3: round3(b.volumeMM3),
+        beforeVolumeMM3: bVolOk ? round3(b.volumeMM3) : Number.NaN,
         afterVolumeMM3: null,
-        volumeDeltaMM3: round3(-b.volumeMM3),
-        volumeDeltaPct: b.volumeMM3 > 0 ? -100 : null,
+        volumeDeltaMM3: bVolOk ? round3(-b.volumeMM3) : Number.NaN,
+        volumeDeltaPct: bVolOk && b.volumeMM3 > 0 ? -100 : null,
         boundsDeltaMM: span,
       });
       continue;
@@ -428,36 +442,57 @@ export function computeRevisionDiffSummary(
 
     const before = b!;
     const after = a!;
-    const dx = Math.max(
-      Math.abs(after.boundsMM.min[0] - before.boundsMM.min[0]),
-      Math.abs(after.boundsMM.max[0] - before.boundsMM.max[0]),
-    );
-    const dy = Math.max(
-      Math.abs(after.boundsMM.min[1] - before.boundsMM.min[1]),
-      Math.abs(after.boundsMM.max[1] - before.boundsMM.max[1]),
-    );
-    const dz = Math.max(
-      Math.abs(after.boundsMM.min[2] - before.boundsMM.min[2]),
-      Math.abs(after.boundsMM.max[2] - before.boundsMM.max[2]),
-    );
-    const volDelta = after.volumeMM3 - before.volumeMM3;
+    const volumesFinite = Number.isFinite(before.volumeMM3) && Number.isFinite(after.volumeMM3);
+    const boundsFinite = isFiniteBounds(before.boundsMM) && isFiniteBounds(after.boundsMM);
+    const axisDelta = (axis: 0 | 1 | 2): number => {
+      const bMin = before.boundsMM?.min?.[axis];
+      const bMax = before.boundsMM?.max?.[axis];
+      const aMin = after.boundsMM?.min?.[axis];
+      const aMax = after.boundsMM?.max?.[axis];
+      if (!Number.isFinite(bMin) || !Number.isFinite(bMax) || !Number.isFinite(aMin) || !Number.isFinite(aMax)) {
+        return Number.NaN;
+      }
+      return Math.max(Math.abs(aMin - bMin), Math.abs(aMax - bMax));
+    };
+    const dx = axisDelta(0);
+    const dy = axisDelta(1);
+    const dz = axisDelta(2);
+    const volDelta = volumesFinite ? after.volumeMM3 - before.volumeMM3 : Number.NaN;
     const volTol = Math.max(1e-4, safeToleranceMM * safeToleranceMM);
-    const changed = dx > safeToleranceMM || dy > safeToleranceMM || dz > safeToleranceMM || Math.abs(volDelta) > volTol;
+    const metricsFinite =
+      volumesFinite
+      && boundsFinite
+      && Number.isFinite(dx)
+      && Number.isFinite(dy)
+      && Number.isFinite(dz)
+      && Number.isFinite(volDelta);
+    const changed =
+      !metricsFinite
+      || dx > safeToleranceMM
+      || dy > safeToleranceMM
+      || dz > safeToleranceMM
+      || Math.abs(volDelta) > volTol;
     if (changed) modifiedCount++;
     else unchangedCount++;
 
-    const boundsDelta: [number, number, number] = [round3(dx), round3(dy), round3(dz)];
-    maxDx = Math.max(maxDx, boundsDelta[0]);
-    maxDy = Math.max(maxDy, boundsDelta[1]);
-    maxDz = Math.max(maxDz, boundsDelta[2]);
+    const boundsDelta: [number, number, number] = [
+      Number.isFinite(dx) ? round3(dx) : Number.NaN,
+      Number.isFinite(dy) ? round3(dy) : Number.NaN,
+      Number.isFinite(dz) ? round3(dz) : Number.NaN,
+    ];
+    maxDx = bumpMax(maxDx, boundsDelta[0]);
+    maxDy = bumpMax(maxDy, boundsDelta[1]);
+    maxDz = bumpMax(maxDz, boundsDelta[2]);
     parts.push({
       id,
       name: after.name ?? before.name ?? id,
       kind: changed ? 'modified' : 'unchanged',
-      beforeVolumeMM3: round3(before.volumeMM3),
-      afterVolumeMM3: round3(after.volumeMM3),
-      volumeDeltaMM3: round3(volDelta),
-      volumeDeltaPct: before.volumeMM3 > 1e-9 ? round3((volDelta / before.volumeMM3) * 100) : null,
+      beforeVolumeMM3: Number.isFinite(before.volumeMM3) ? round3(before.volumeMM3) : Number.NaN,
+      afterVolumeMM3: Number.isFinite(after.volumeMM3) ? round3(after.volumeMM3) : Number.NaN,
+      volumeDeltaMM3: Number.isFinite(volDelta) ? round3(volDelta) : Number.NaN,
+      volumeDeltaPct: volumesFinite && before.volumeMM3 > 1e-9 && Number.isFinite(volDelta)
+        ? round3((volDelta / before.volumeMM3) * 100)
+        : null,
       boundsDeltaMM: boundsDelta,
     });
   }

@@ -300,3 +300,129 @@ test('#3865 evaluateCadPart fillet feature wires continuity, edgeRadii, corner, 
   assert.equal(checkBrep(varPart, { strict: true }).valid, true);
   assert.ok(varPart.faces.some(f => f.name?.includes('f.corner')));
 });
+
+test('#4004 edgeRadii descending fallback refuses consumed target edges, isolates split #1/#2 siblings, and propagates seed radius along tangent chains', () => {
+  // 1. Target edge consumed by preceding large-radius fillet step -> structured BrepError (never silently skipped!)
+  // Build a 40x30x20 block with a notch cut at x in [5..40], y in [-1..10], leaving a 5 mm edge along y=0 (x in [0..5])
+  // adjacent to the x=0 edge (b.side3|b.top). An R=8 fillet on x=0 completely consumes the 5 mm edge!
+  const notched = evalSingleBrep([
+    { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'b', kind: 'extrude', sketch: 's1', height: 20 },
+    { id: 's2', kind: 'sketch', profile: 'rectangle', min: [5, -1], max: [41, 10] },
+    { id: 'c', kind: 'extrude', sketch: 's2', from: -1, height: 22 },
+    { id: 'n', kind: 'difference', target: 'b', tool: 'c' },
+  ]);
+  const topEdgesNotched = notched.edges.filter(e => e.name?.includes('b.top'));
+  const shortFrontEdge = topEdgesNotched.find(e => {
+    const pts = e.curve.controlPoints;
+    const ys = pts.map(p => p[1]);
+    const xs = pts.map(p => p[0]);
+    return ys.every(y => Math.abs(y) < 1e-4) && Math.max(...xs) <= 5.1;
+  });
+  const leftEdgeNotched = topEdgesNotched.find(e => {
+    const pts = e.curve.controlPoints;
+    const xs = pts.map(p => p[0]);
+    return xs.every(x => Math.abs(x) < 1e-4);
+  });
+  assert.ok(shortFrontEdge?.name && leftEdgeNotched?.name, 'expected short 5 mm edge adjacent to x=0 edge');
+  assert.throws(
+    () => finishBrepEdges(notched, [shortFrontEdge.name, leftEdgeNotched.name], 8, 'fillet', 'f4004_consumed', {
+      edgeRadii: [1.5, 8],
+    }),
+    err => err.name === 'BrepError' && kernelDiagnosticOf(err)?.diagnosticCode === 'RADIUS_EXCEEDS_FACE',
+    'consumed target edge must refuse with structured BrepError instead of silently continuing',
+  );
+
+  // 2. Split-edge (#1 / #2) isolation: cut a central notch at x in [15..25] along y=0 so b.side0|b.top splits into #1 and #2.
+  // Select ONLY #1 (x in [0..15]) + adjacent x=0 edge with edgeRadii [2, 5]; unselected #2 (x in [25..40]) must stay sharp!
+  const slotted = evalSingleBrep([
+    { id: 's1', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+    { id: 'b', kind: 'extrude', sketch: 's1', height: 20 },
+    { id: 's2', kind: 'sketch', profile: 'rectangle', min: [15, -1], max: [25, 10] },
+    { id: 'c', kind: 'extrude', sketch: 's2', from: -1, height: 22 },
+    { id: 'n', kind: 'difference', target: 'b', tool: 'c' },
+  ]);
+  const frontSplitEdges = slotted.edges.filter(e => {
+    if (!e.name?.includes('b.top')) return false;
+    const pts = e.curve.controlPoints;
+    return pts.every(p => Math.abs(p[1]) < 1e-4 && Math.abs(p[2] - 20) < 1e-4);
+  });
+  assert.equal(frontSplitEdges.length, 2, `expected 2 split front top edges (#1 and #2), got ${frontSplitEdges.map(e => e.name).join(', ')}`);
+  const leftSplit = frontSplitEdges.find(e => Math.min(...e.curve.controlPoints.map(p => p[0])) < 1);
+  const rightSplit = frontSplitEdges.find(e => Math.min(...e.curve.controlPoints.map(p => p[0])) > 20);
+  const leftTopEdge = slotted.edges.find(e =>
+    e.name?.includes('b.top') && e.curve.controlPoints.every(p => Math.abs(p[0]) < 1e-4 && Math.abs(p[2] - 20) < 1e-4),
+  );
+  assert.ok(leftSplit?.name && rightSplit?.name && leftTopEdge?.name);
+  assert.equal(leftSplit.name.split('#')[0], rightSplit.name.split('#')[0], 'both split siblings share the same base name');
+
+  const isolated = finishBrepEdges(slotted, [leftSplit.name, leftTopEdge.name], 5, 'fillet', 'f4004_iso', {
+    edgeRadii: [2, 5],
+  });
+  assert.equal(checkBrep(isolated, { strict: true }).valid, true);
+  // Both R=2 and R=5 cylindrical fillets must be present on the selected edges
+  const isoCylRadii = isolated.faces.map(f => faceGeometry(f)).filter(g => g.kind === 'cylinder').map(g => g.r);
+  assert.ok(isoCylRadii.some(r => Math.abs(r - 2) < 1e-4), `expected R=2 fillet on selected #1, got ${isoCylRadii}`);
+  assert.ok(isoCylRadii.some(r => Math.abs(r - 5) < 1e-4), `expected R=5 fillet on adjacent edge, got ${isoCylRadii}`);
+  // Unselected sibling #2 (x in [25..40], y=0, z=20) must remain an untouched sharp edge!
+  const preservedRightEdge = isolated.edges.find(e => {
+    const pts = e.curve.controlPoints;
+    const xs = pts.map(p => p[0]);
+    const ys = pts.map(p => p[1]);
+    const zs = pts.map(p => p[2]);
+    return ys.every(y => Math.abs(y) < 1e-4)
+      && zs.every(z => Math.abs(z - 20) < 1e-4)
+      && Math.abs(Math.min(...xs) - 25) < 1e-3
+      && Math.abs(Math.max(...xs) - 40) < 1e-3;
+  });
+  assert.ok(preservedRightEdge, 'unselected split sibling #2 (x in [25..40], y=0, z=20) must remain sharp and unfilleted');
+
+  // 3. Tangent-chain seed radius propagation & conflicting seed radii refusal:
+  // Start with a 50x40x20 box whose vertical edge at (50, 0) is already filleted with R=8, so the top loop
+  // has tangent-continuous edges (y=0 straight -> R=8 arc -> x=50 straight) while the opposite edge x=0 is non-tangent!
+  const preRounded = evalSingleBrep([
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] },
+    { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+    { id: 'v', kind: 'fillet', target: 'b', edges: ['b.side0|b.side1'], radius: 8 },
+  ]);
+  const topEdgesPre = preRounded.edges.filter(e =>
+    e.curve.controlPoints.every(p => Math.abs(p[2] - 20) < 1e-4),
+  );
+  const tanSeedStraight = topEdgesPre.find(e =>
+    e.curve.degree === 1 && e.curve.controlPoints.every(p => Math.abs(p[1]) < 1e-4),
+  );
+  const tanArc = topEdgesPre.find(e => e.curve.degree > 1);
+  const tanContStraight = topEdgesPre.find(e =>
+    e.curve.degree === 1 && e.curve.controlPoints.every(p => Math.abs(p[0] - 50) < 1e-4),
+  );
+  const oppStraight = topEdgesPre.find(e =>
+    e.curve.degree === 1 && e.curve.controlPoints.every(p => Math.abs(p[0]) < 1e-4),
+  );
+  assert.ok(tanSeedStraight?.name && tanArc?.name && tanContStraight?.name && oppStraight?.name);
+
+  // 3a. edgeRadii: [2, 6] on [tanSeedStraight, oppStraight] must propagate R=2 (NOT maxR=6!) along tanArc & tanContStraight
+  const tanProp = finishBrepEdges(preRounded, [tanSeedStraight.name, oppStraight.name], 6, 'fillet', 'f4004_tan', {
+    edgeRadii: [2, 6],
+  });
+  assert.equal(checkBrep(tanProp, { strict: true }).valid, true);
+  // Check that the torus/fillet created along the R=8 curved corner has minor radius 2 (not 6!)
+  const newFilletFaces = tanProp.faces.filter(f => f.name?.startsWith('f4004_tan'));
+  assert.ok(newFilletFaces.length >= 4, 'expected fillets on oppStraight (R=6) plus tangent chain (R=2)');
+  const r1Faces = newFilletFaces.filter(f => f.name?.startsWith('f4004_tan_r1'));
+  const r0Faces = newFilletFaces.filter(f => f.name?.startsWith('f4004_tan_r0'));
+  // Step 0 (R=6) must ONLY fillet oppStraight (1 cylinder of R=6); Step 1 (R=2) must fillet the entire 3-edge tangent chain!
+  assert.equal(r0Faces.length, 1, `expected only 1 face in R=6 step (oppStraight), got ${r0Faces.map(f => f.name).join(', ')}`);
+  assert.ok(Math.abs(faceGeometry(r0Faces[0]).r - 6) < 1e-4);
+  assert.ok(r1Faces.length >= 3, `expected >= 3 faces in R=2 tangent chain step, got ${r1Faces.length}`);
+  const r1Cyls = r1Faces.map(f => faceGeometry(f)).filter(g => g.kind === 'cylinder');
+  assert.ok(r1Cyls.length >= 2 && r1Cyls.every(g => Math.abs(g.r - 2) < 1e-4), `all tangent-chain cylinders must have R=2, got ${r1Cyls.map(g => g.r)}`);
+
+  // 3b. Conflicting seed radii on two edges of the same tangent chain -> EDGE_RADII_INVALID
+  assert.throws(
+    () => finishBrepEdges(preRounded, [tanSeedStraight.name, tanContStraight.name], 5, 'fillet', 'f4004_conflict', {
+      edgeRadii: [2, 5],
+    }),
+    err => kernelDiagnosticOf(err)?.diagnosticCode === 'EDGE_RADII_INVALID',
+    'conflicting seed radii in one tangent chain must refuse with EDGE_RADII_INVALID',
+  );
+});

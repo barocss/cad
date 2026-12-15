@@ -386,15 +386,68 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     return out;
   };
 
+  const rawEdgeRadiiMap = options.edgeRadii && !Array.isArray(options.edgeRadii)
+    ? (options.edgeRadii as Readonly<Record<string, number>>)
+    : undefined;
   const chain = new Map<string, Brep['edges'][number]>();
+  const propagatedSeedRadius = new Map<string, number>();
   for (const name of names) {
     const e = byName.get(name);
     if (!e) refuse('SELECTION', `no edge named ${name}; edges: ${body.edges.slice(0, 12).map(x => x.name).join(', ')}${body.edges.length > 12 ? ', …' : ''}`);
     chain.set(e!.id, e!);
+    if (rawEdgeRadiiMap) {
+      const namedR = (e!.name !== undefined && Object.prototype.hasOwnProperty.call(rawEdgeRadiiMap, e!.name))
+        ? rawEdgeRadiiMap[e!.name]
+        : (Object.prototype.hasOwnProperty.call(rawEdgeRadiiMap, e!.id) ? rawEdgeRadiiMap[e!.id] : undefined);
+      if (typeof namedR === 'number' && Number.isFinite(namedR) && namedR > 0) {
+        const prevR = propagatedSeedRadius.get(e!.id);
+        if (prevR !== undefined && Math.abs(prevR - namedR) > 1e-12) {
+          refuseFillet('EDGE_RADII_INVALID', `conflicting per-edge radii (${prevR} mm vs ${namedR} mm) on edge ${e!.name ?? e!.id}.`, {
+            diagnosticCode: 'EDGE_RADII_INVALID',
+            entityIds: [e!.name ?? e!.id],
+            measured: namedR,
+            limit: prevR,
+            unit: 'mm',
+          });
+        }
+        propagatedSeedRadius.set(e!.id, namedR);
+      }
+    }
   }
   for (const queue = [...chain.values()]; queue.length;) {
     const e = queue.pop()!;
-    for (const end of ends(e)) for (const o of continues(e, end)) if (!chain.has(o.id)) { chain.set(o.id, o); queue.push(o); }
+    const rE = propagatedSeedRadius.get(e.id);
+    for (const end of ends(e)) {
+      for (const o of continues(e, end)) {
+        let enqueue = false;
+        if (!chain.has(o.id)) {
+          chain.set(o.id, o);
+          enqueue = true;
+        }
+        if (rE !== undefined) {
+          const rO = propagatedSeedRadius.get(o.id);
+          if (rO !== undefined) {
+            if (Math.abs(rO - rE) > 1e-12) {
+              refuseFillet(
+                'EDGE_RADII_INVALID',
+                `conflicting per-edge radii (${rE} mm vs ${rO} mm) on tangent-continuous edges ${e.name ?? e.id} and ${o.name ?? o.id}.`,
+                {
+                  diagnosticCode: 'EDGE_RADII_INVALID',
+                  entityIds: [e.name ?? e.id, o.name ?? o.id],
+                  measured: rE,
+                  limit: rO,
+                  unit: 'mm',
+                },
+              );
+            }
+          } else {
+            propagatedSeedRadius.set(o.id, rE);
+            enqueue = true;
+          }
+        }
+        if (enqueue) queue.push(o);
+      }
+    }
   }
   for (const e of chain.values()) {
     const uses = usesOf.get(e.id) ?? [];
@@ -460,13 +513,24 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   }
   // (A variable radius: each of its points on one of the edges finished, D100.)
   for (const p of options.radii ?? []) if (![...chain.values()].some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM))) refuse('SELECTION', `the radius point (${p.at.map(q => +q.toFixed(6)).join(', ')}) lies on none of the edges filleted`);
-  const edgeRadiiMap = options.edgeRadii && !Array.isArray(options.edgeRadii)
-    ? (options.edgeRadii as Readonly<Record<string, number>>)
-    : undefined;
+  let edgeRadiiMap: Readonly<Record<string, number>> | undefined = rawEdgeRadiiMap;
+  if (rawEdgeRadiiMap && propagatedSeedRadius.size > 0) {
+    const expanded: Record<string, number> = { ...rawEdgeRadiiMap };
+    for (const [edgeId, r] of propagatedSeedRadius) {
+      const edgeObj = chain.get(edgeId);
+      if (!edgeObj) continue;
+      const key = edgeObj.name ?? edgeObj.id;
+      if (!Object.prototype.hasOwnProperty.call(expanded, key)) {
+        expanded[key] = r;
+      }
+    }
+    edgeRadiiMap = expanded;
+    options = { ...options, edgeRadii: expanded };
+  }
   const perEdgeRadii = kind === 'fillet' ? resolvePerEdgeRadii(body, chain, size, { ...options, edgeRadii: edgeRadiiMap }) : null;
-  if (edgeRadiiMap) {
+  if (rawEdgeRadiiMap) {
     const keys = new Set([...chain.values()].flatMap(edge => [edge.name, edge.id]));
-    if (kind !== 'fillet' || options.radii || !perEdgeRadii || Object.keys(edgeRadiiMap).some(key => !keys.has(key))) {
+    if (kind !== 'fillet' || options.radii || !perEdgeRadii || Object.keys(rawEdgeRadiiMap).some(key => !keys.has(key))) {
       refuse('PARAMETER', 'Specify per-edge radii only for selected fillet edges, without a radius schedule.');
     }
     const values = new Set(perEdgeRadii!.values());
@@ -721,30 +785,71 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     || options.setbackFactor !== undefined
     || Object.keys(options.edgeSetbacks ?? {}).length > 0;
   if (kind === 'fillet' && activeEdgeRadiiMap && perEdgeRadii && !hasExplicitSetback) {
-    const byRadius = new Map<number, string[]>();
+    const byRadius = new Map<number, Brep['edges'][number][]>();
     for (const e of chain.values()) {
       const r = perEdgeRadii.get(e.id) ?? size;
-      const eName = e.name ?? e.id;
       let grp = byRadius.get(r);
       if (!grp) { grp = []; byRadius.set(r, grp); }
-      grp.push(eName);
+      grp.push(e);
     }
+    const canonicalFacePair = (nm: string): string =>
+      nm.split('|').map(part => part.split('#')[0]).sort().join('|');
+    const matchTol = Math.max(1e-4, 1e-5 * scaleMM);
+    const isSurvivingSegmentOf = (cand: Brep['edges'][number], orig: Brep['edges'][number]): boolean => {
+      const [u0, u1] = curveDomain(cand.curve);
+      if (!(u1 > u0)) return false;
+      const samples = [0.05, 0.275, 0.5, 0.725, 0.95].map(s => evaluateCurve(cand.curve, u0 + s * (u1 - u0)));
+      const span = Math.max(
+        len(sub(samples[4], samples[0])),
+        len(sub(samples[2], samples[0])),
+        len(sub(samples[4], samples[2])),
+      );
+      if (!(span > 1e-9 * scaleMM)) return false;
+      return samples.every(pt => onCurve(orig.curve, pt, matchTol));
+    };
+
     const sortedRadii = [...byRadius.keys()].sort((a, b) => b - a);
     let cur = body;
     for (let stepIdx = 0; stepIdx < sortedRadii.length; stepIdx++) {
       const rGroup = sortedRadii[stepIdx];
       const rawGroup = byRadius.get(rGroup)!;
       const resolvedGroup: string[] = [];
-      for (const nm of rawGroup) {
-        if (cur.edges.some(e => e.name === nm)) {
-          resolvedGroup.push(nm);
+      const seenResolved = new Set<string>();
+      for (const origEdge of rawGroup) {
+        const origName = origEdge.name ?? origEdge.id;
+        const matchedForOrig: string[] = [];
+        if (stepIdx === 0 && origEdge.name) {
+          matchedForOrig.push(origEdge.name);
         } else {
-          const base = nm.split('#')[0];
-          const matches = cur.edges.filter(e => (e.name ?? '').split('#')[0] === base).map(e => e.name!);
-          resolvedGroup.push(...matches);
+          const origPair = origEdge.name ? canonicalFacePair(origEdge.name) : undefined;
+          for (const cand of cur.edges) {
+            if (!cand.name) continue;
+            if (origPair !== undefined && canonicalFacePair(cand.name) !== origPair) continue;
+            if (isSurvivingSegmentOf(cand, origEdge)) {
+              matchedForOrig.push(cand.name);
+            }
+          }
+        }
+        if (!matchedForOrig.length) {
+          refuseFillet(
+            'RADIUS_EXCEEDS_FACE',
+            `edge ${origName} (R=${rGroup} mm) was consumed or could not be matched geometrically after earlier larger-radius fillet step(s).`,
+            {
+              diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+              entityIds: [origName],
+              measured: rGroup,
+              unit: 'mm',
+              recoveryHint: 'Reduce the larger adjacent fillet radius or split the fillets into separate features.',
+            },
+          );
+        }
+        for (const mName of matchedForOrig) {
+          if (!seenResolved.has(mName)) {
+            seenResolved.add(mName);
+            resolvedGroup.push(mName);
+          }
         }
       }
-      if (!resolvedGroup.length) continue;
       cur = finishBrepEdges(cur, resolvedGroup, rGroup, 'fillet', `${id}_r${stepIdx}`, {
         ...options,
         edgeRadii: undefined,

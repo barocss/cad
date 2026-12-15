@@ -274,3 +274,132 @@ test('#3863 [5]: hostile / non-finite / undercut / pointed-tip / self-intersecti
     'cutSplineBore collapsed hub tooth thickness',
   );
 });
+
+test('#4006 spline/shaft regressions: intermediate step diameter refusal, hollow endChamfers bore wall guard, and chamfered analyticalVolumeMm3 accuracy', () => {
+  // 1. shaftSolid intermediate step diameter (rootDia=16 < s.diameter=18 < tipDia=20) must refuse with SHAFT_STEPS
+  assert.throws(
+    () => shaftSolid({
+      steps: [{
+        diameter: 18,
+        length: 24,
+        splines: [{ kind: 'parallel', designation: '6x16x20', offset: 0, length: 20 }],
+      }],
+    }, { id: 'stepped_mid_refuse' }),
+    err => err && err.code === 'SHAFT_STEPS',
+    'intermediate step diameter strictly between rootDia and tipDia must refuse with SHAFT_STEPS',
+  );
+
+  // Oversized / exact-tip step (s.diameter >= tipDia) machines exact Ø20 mm spline teeth cleanly
+  const machinedShaft = shaftSolid({
+    steps: [{
+      diameter: 22,
+      length: 24,
+      splines: [{ kind: 'parallel', designation: '6x16x20', offset: 0, length: 20 }],
+    }],
+  }, { id: 'stepped_machined_ok' });
+  assert.equal(checkBrep(machinedShaft.brep, { strict: true }).valid, true);
+  assert.equal(machinedShaft.report.splines?.[0]?.tipDiameter, 20);
+
+  // 2. Hollow shaft endChamfers breaching bore wall (outerRadius=10, boreRadius=6, c0=5 => 10-5=5 < 6) must refuse upfront
+  assertSplineRefusal(
+    () => parallelSplineShaft({ designation: '6x16x20', length: 20, boreDiameter: 12, endChamfers: [5, 0] }),
+    'SPLINE_WALL_THIN',
+    'parallel hollow shaft chamfer c0 breaches bore wall',
+  );
+  assertSplineRefusal(
+    () => parallelSplineShaft({ designation: '6x16x20', length: 20, boreDiameter: 12, endChamfers: [0, 4] }),
+    'SPLINE_WALL_THIN',
+    'parallel hollow shaft chamfer c1 touches bore wall',
+  );
+  assertSplineRefusal(
+    () => involuteSplineShaft({ designation: 'W20x1.25x14', length: 20, boreDiameter: 12, endChamfers: [5, 0] }),
+    'SPLINE_WALL_THIN',
+    'involute hollow shaft chamfer breaches bore wall',
+  );
+
+  // 3. analyticalVolumeMm3 reflects exact chamfer-removed volume on both parallel & involute spline shafts (< 1e-4 rel err)
+  const cases = [
+    ['parallel tight [2,2]', parallelSplineShaft({ designation: '6x16x20', length: 4.5, endChamfers: [2, 2] }, { id: 'c_p1' })],
+    ['parallel filleted hollow [1.5,1]', parallelSplineShaft({ designation: '6x16x20', length: 20, filletRadius: 0.4, boreDiameter: 10, endChamfers: [1.5, 1] }, { id: 'c_p2' })],
+    ['involute filleted [1.2,0.8]', involuteSplineShaft({ designation: 'W20x1.25x14', length: 12, rootFilletRadius: 0.25, endChamfers: [1.2, 0.8] }, { id: 'c_i1' })],
+  ];
+  for (const [label, res] of cases) {
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true, `${label}: strict B-Rep valid`);
+    const brepVol = brepMassProperties(res.brep, 1).volume;
+    const anaVol = res.report.dimensions.analyticalVolumeMm3;
+    const relErr = Math.abs(anaVol - brepVol) / brepVol;
+    assert.ok(
+      relErr < 1e-4,
+      `${label}: analyticalVolumeMm3 (${anaVol.toFixed(6)}) must match B-Rep volume (${brepVol.toFixed(6)}) within 1e-4 (got relErr=${relErr.toExponential(3)})`,
+    );
+  }
+});
+
+test('#4007 spline/shaft regressions: involuteSplineHub real tipToothThickness & pointed-tip guard, plus cutSplineBore/shaftSolid spec/kind validation', () => {
+  // 1. Internal hub tipToothThickness at raHub strictly decreases as spaceWidthAllowance widens the tooth space
+  const hubTight = involuteSplineHub({
+    designation: 'W20x1.25x14',
+    length: 20,
+    outerDiameter: 34,
+    spaceWidthAllowance: 0.025,
+  }, { id: 'hub_tight_4007' });
+  const hubWide = involuteSplineHub({
+    designation: 'W20x1.25x14',
+    length: 20,
+    outerDiameter: 34,
+    spaceWidthAllowance: 0.5,
+  }, { id: 'hub_wide_4007' });
+  assert.ok(
+    hubWide.report.dimensions.tipToothThickness < hubTight.report.dimensions.tipToothThickness - 0.3,
+    `widening spaceWidthAllowance must decrease hub tipToothThickness (tight=${hubTight.report.dimensions.tipToothThickness}, wide=${hubWide.report.dimensions.tipToothThickness})`,
+  );
+  // Must also reject collapsed internal hub tip tooth thickness (< 0.05 * m) with SPLINE_POINTED_TIP (or SPLINE_DIMENSIONS)
+  assertSplineRefusal(
+    () => involuteSplineHub({
+      standard: 'ISO-4156',
+      module: 2,
+      teeth: 8,
+      pressureAngle: 45,
+      profileShiftCoefficient: -0.35,
+      spaceWidthAllowance: 2.3,
+      length: 20,
+      outerDiameter: 40,
+    }),
+    ['SPLINE_POINTED_TIP', 'SPLINE_DIMENSIONS'],
+    'collapsed internal hub tip tooth thickness',
+  );
+
+  // 2. cutSplineBore rejects null/undefined spec and invalid kind upfront with INVALID_INPUT (never TypeError or silent fallback)
+  const blank = createCylinderBrep(24, 18, 'blank_4007');
+  assertSplineRefusal(() => cutSplineBore(blank, null), 'INVALID_INPUT', 'cutSplineBore null spec');
+  assertSplineRefusal(() => cutSplineBore(blank, undefined), 'INVALID_INPUT', 'cutSplineBore undefined spec');
+  assertSplineRefusal(
+    () => cutSplineBore(blank, { kind: 'invalid', designation: '6x16x20', length: 20 }),
+    'INVALID_INPUT',
+    'cutSplineBore invalid kind',
+  );
+
+  // 3. shaftSolid rejects null spline entry and invalid kind upfront with SHAFT_STEPS
+  assert.throws(
+    () => shaftSolid({
+      steps: [{
+        diameter: 16,
+        length: 24,
+        splines: [null],
+      }],
+    }, { id: 'shaft_null_spline_4007' }),
+    err => err && err.code === 'SHAFT_STEPS',
+    'shaftSolid null spline entry must refuse with SHAFT_STEPS',
+  );
+  assert.throws(
+    () => shaftSolid({
+      steps: [{
+        diameter: 16,
+        length: 24,
+        splines: [{ kind: 'invalid', designation: '6x16x20', offset: 0, length: 20 }],
+      }],
+    }, { id: 'shaft_bad_kind_4007' }),
+    err => err && err.code === 'SHAFT_STEPS',
+    'shaftSolid invalid spline kind must refuse with SHAFT_STEPS',
+  );
+});
