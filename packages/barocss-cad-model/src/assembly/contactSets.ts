@@ -8,6 +8,7 @@ import {
   validateDocumentContactSets,
 } from '../doc/contactSets';
 import type { ContactSetPair, ContactSetsConfig, StudioDoc } from '../doc/types';
+import { PATTERN_MAX } from './patternCheck';
 
 export interface EnableContactSetsOptions {
   /** Enable or disable physical contact enforcement (default: `true`). */
@@ -47,28 +48,71 @@ export type ContactPairMutationResult =
 
 const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 
+function isSafePatternCount(count: unknown): count is number {
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 1 && count <= PATTERN_MAX;
+}
+
+function collectHiddenOccurrenceIds(doc: StudioDoc): Set<string> {
+  const hidden = new Set<string>();
+  for (const inst of doc.instances ?? []) {
+    const trimmed = typeof inst.id === 'string' ? inst.id.trim() : '';
+    if (inst.hidden && trimmed.length > 0 && !FORBIDDEN_IDS.has(trimmed)) {
+      hidden.add(trimmed);
+    }
+  }
+  const patterns = doc.instancePatterns ?? [];
+  let changed = patterns.length > 0 && hidden.size > 0;
+  let guard = 0;
+  while (changed && guard <= patterns.length) {
+    changed = false;
+    guard++;
+    for (const pat of patterns) {
+      const patId = typeof pat.id === 'string' ? pat.id.trim() : '';
+      const seedId = typeof pat.seed === 'string' ? pat.seed.trim() : '';
+      if (!patId || FORBIDDEN_IDS.has(patId) || !isSafePatternCount(pat.count)) continue;
+      if (!hidden.has(seedId)) continue;
+      const skip = new Set<number>(Array.isArray(pat.skip) ? pat.skip.filter((s): s is number => typeof s === 'number') : []);
+      for (let k = 1; k < pat.count; k++) {
+        if (skip.has(k)) continue;
+        const occId = `${patId}-${k}`;
+        if (!hidden.has(occId)) {
+          hidden.add(occId);
+          changed = true;
+        }
+      }
+    }
+  }
+  return hidden;
+}
+
 function collectAssemblyOccurrenceIds(
   doc: StudioDoc,
   extraOccurrenceIds?: readonly string[],
+  hiddenIds: ReadonlySet<string> = collectHiddenOccurrenceIds(doc),
 ): string[] {
   const ids = new Set<string>();
   if (doc.nodes.length > 0 && (doc.instances?.length ?? 0) > 0) {
     ids.add('base');
   }
   for (const inst of doc.instances ?? []) {
-    if (!inst.hidden && inst.id.trim().length > 0) {
-      ids.add(inst.id.trim());
+    const trimmed = typeof inst.id === 'string' ? inst.id.trim() : '';
+    if (!inst.hidden && trimmed.length > 0 && !FORBIDDEN_IDS.has(trimmed)) {
+      ids.add(trimmed);
     }
   }
   for (const pat of doc.instancePatterns ?? []) {
-    const skip = new Set<number>(pat.skip ?? []);
+    const patId = typeof pat.id === 'string' ? pat.id.trim() : '';
+    if (!patId || FORBIDDEN_IDS.has(patId) || !isSafePatternCount(pat.count)) continue;
+    if (typeof pat.seed === 'string' && hiddenIds.has(pat.seed.trim())) continue;
+    const skip = new Set<number>(Array.isArray(pat.skip) ? pat.skip.filter((s): s is number => typeof s === 'number') : []);
     for (let k = 1; k < pat.count; k++) {
-      if (!skip.has(k)) ids.add(`${pat.id}-${k}`);
+      const occId = `${patId}-${k}`;
+      if (!skip.has(k) && !hiddenIds.has(occId)) ids.add(occId);
     }
   }
   for (const extra of extraOccurrenceIds ?? []) {
     const trimmed = extra.trim();
-    if (trimmed.length > 0 && !FORBIDDEN_IDS.has(trimmed)) ids.add(trimmed);
+    if (trimmed.length > 0 && !FORBIDDEN_IDS.has(trimmed) && !hiddenIds.has(trimmed)) ids.add(trimmed);
   }
   return Array.from(ids).sort();
 }
@@ -77,7 +121,7 @@ function collectAssemblyOccurrenceIds(
  * Resolve all active unordered contact pairs for `doc` according to `doc.contactSets`:
  * - When `enabled !== true`: returns `[]`.
  * - When `allComponents === true`: returns every unordered pair of distinct non-hidden occurrences.
- * - Otherwise: returns deduplicated canonical pairs from `contactSets.pairs`.
+ * - Otherwise: returns deduplicated canonical pairs from `contactSets.pairs`, excluding hidden occurrences.
  */
 export function resolveActiveContactPairs(
   doc: StudioDoc,
@@ -86,8 +130,10 @@ export function resolveActiveContactPairs(
   const cfg = doc.contactSets;
   if (!cfg || !cfg.enabled) return [];
 
+  const hiddenIds = collectHiddenOccurrenceIds(doc);
+
   if (cfg.allComponents) {
-    const ids = collectAssemblyOccurrenceIds(doc, extraOccurrenceIds);
+    const ids = collectAssemblyOccurrenceIds(doc, extraOccurrenceIds, hiddenIds);
     const allPairs: ContactSetPair[] = [];
     for (let i = 0; i < ids.length; i++) {
       for (let j = i + 1; j < ids.length; j++) {
@@ -103,6 +149,7 @@ export function resolveActiveContactPairs(
     const a = pair[0]?.trim();
     const b = pair[1]?.trim();
     if (!a || !b || a === b || FORBIDDEN_IDS.has(a) || FORBIDDEN_IDS.has(b)) continue;
+    if (hiddenIds.has(a) || hiddenIds.has(b)) continue;
     const key = canonicalContactPairKey(a, b);
     if (seen.has(key)) continue;
     seen.add(key);
