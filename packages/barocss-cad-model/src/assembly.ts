@@ -130,3 +130,5 @@ export {
   type DerivedSketchDiagnostic,
   type DerivedSketchGraphValidationResult,
 } from './engine/derivedSketch';
+export * from './assembly/contactSets';
+export * from './assembly/contactSolver';

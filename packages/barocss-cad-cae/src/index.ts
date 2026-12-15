@@ -565,3 +565,24 @@ export {
   type LinearBucklingMode,
   type LinearBucklingResult,
 } from './analysis/modal-buckling-fea.js';
+
+export {
+  validateMotionLoadCase,
+  serializeMotionLoadCaseJson,
+  parseMotionLoadCaseJson,
+  buildStaticFeaInputFromMotionLoadCase,
+  solveMotionLoadCaseStaticFea,
+  buildFatigueSpecFromMotionStudy,
+  evaluateMotionStudyFatigue,
+  type MotionLoadVectorKind,
+  type MotionLoadSelectionMode,
+  type MotionCaeLoadVector,
+  type MotionCaeBodyPose,
+  type MotionCaeLoadCase,
+  type MotionStaticFeaBridgeOptions,
+  type MotionStaticFeaInputResult,
+  type MotionStaticFeaSolveResult,
+  type MotionFatigueBridgeInput,
+  type MotionFatigueSpecResult,
+  type MotionFatigueSolveResult,
+} from './analysis/motion-load-case.js';

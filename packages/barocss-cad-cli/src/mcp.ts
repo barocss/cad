@@ -2539,6 +2539,49 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         });
       }
 
+      case 'contact.enable_sets': {
+        const res = cadCommandRegistry.execute({ doc: session.doc }, 'contact.enable_sets', args);
+        if (!res.ok) {
+          return toolRefusal({ code: res.refusal.code, message: res.refusal.message, details: res.refusal.details });
+        }
+        const finalized = commitSessionDoc(session, res.doc);
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          ...(res.receipt ?? {}),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'contact.add_pair': {
+        const res = cadCommandRegistry.execute({ doc: session.doc }, 'contact.add_pair', args);
+        if (!res.ok) {
+          return toolRefusal({ code: res.refusal.code, message: res.refusal.message, details: res.refusal.details });
+        }
+        const finalized = commitSessionDoc(session, res.doc);
+        return toolOk({
+          ok: true,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          ...(res.receipt ?? {}),
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'contact.list': {
+        const target = await resolveTargetDoc(session, args.path);
+        const res = cadCommandRegistry.execute({ doc: target.doc }, 'contact.list', {});
+        if (!res.ok) {
+          return toolRefusal({ code: res.refusal.code, message: res.refusal.message, details: res.refusal.details });
+        }
+        return toolOk({
+          ok: true,
+          revision: revisionOf(target.doc),
+          digest: digestOf(target.doc),
+          ...(res.receipt ?? {}),
+        });
+      }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
         if (pluginRes) return pluginRes;

@@ -8,6 +8,7 @@ import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEm
 export * from './validateFaceEdits';
 export * from './validateFreeformSurface';
 export * from './frameIsolation';
+export * from './contactSets';
 export { splitOutputNodesProblem } from './splitOutput';
 
 /** Current text-node admission only; no missing fields are filled and no source data is rewritten. */
