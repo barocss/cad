@@ -37,6 +37,8 @@ export interface FaceThread {
   startOffset?: number;
   end?: '+' | '-';
   fullLength?: boolean;
+  /** Optional unit cylinder axis direction from evaluated kernel ground truth (preserves negative-axis `end` orientation). */
+  axisDirection?: readonly [number, number, number];
 }
 
 /** Lightweight viewport overlay geometry & callout anchor for a single cosmetic threaded cylindrical face (#3858). */
@@ -142,6 +144,7 @@ export function threadsOf(
           ...(truth.fullLength ? { fullLength: true } : { length: truth.effectiveDepthMM, fullLength: false }),
           ...(truth.startOffsetMM > 0 ? { startOffset: truth.startOffsetMM } : {}),
           end: truth.end,
+          axisDirection: truth.axisDirection,
         };
         out.set(`face:${truth.face}`, thread);
         return;

@@ -322,6 +322,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         }
         const avail = L - startOffset;
         const span = want ?? avail;
+        if (span < p - tol) fail('PARAMETER', `[FACE_THREAD_SIZE] thread length (${+span.toPrecision(9)}) must be at least one pitch (${+p.toPrecision(9)})`);
         if (startOffset + span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
         const r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset, r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
         const external = g.out === 1;

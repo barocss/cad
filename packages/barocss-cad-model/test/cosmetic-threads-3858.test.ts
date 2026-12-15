@@ -289,3 +289,62 @@ test('#3858 [model-4]: Adversarial regressions — ambiguous internal/external c
   assert.equal(resolveHolePreset({ kind: 'clearance', size: 'M6', depthMM: Number.POSITIVE_INFINITY }), undefined);
   assert.equal(resolveHolePreset({ kind: 'tapped', size: 'M8', depthMM: -3 }), undefined);
 });
+
+test('#4008 [model-5]: Negative-axis cylinder partial cosmetic thread places ISO 6410 limit line on exact kernel tStart..tEnd end', () => {
+  const vpFront = { id: 'front' as const, scale: 1, origin: [100, 100] as [number, number], box: [0, 0, 200, 200] as [number, number, number, number] };
+
+  // Build plate with M8x1.25-6H partial thread (length 5, end '+'), then rotate 180° around X so axisDirection = [0, 0, -1]!
+  const doc: StudioDoc = {
+    version: 1,
+    parameters: {},
+    nodes: [
+      { kind: 'sketch', id: 'n0', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { kind: 'extrude', id: 'n1', sketch: 0, height: 14 },
+      { kind: 'hole', id: 'n2', parent: { node: 1, side: 'solid' }, face: 'n1.top', center: [20, 20], radius: 3.4 },
+      { kind: 'face-thread', id: 'n3', parent: { node: 2, side: 'solid' }, face: 'n2.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 5, end: '+' },
+      { kind: 'rotate', id: 'n4', parent: { node: 3, side: 'solid' }, axis: 'x', angle: 180 },
+    ],
+  };
+  const ev = evalOk(doc);
+  const ct = ev.bodies[0].cosmeticThreads?.[0];
+  assert.ok(ct);
+  assert.ok(ct.axisDirection[2] < -0.999, `expected negative Z axisDirection, got ${ct.axisDirection}`);
+
+  // After 180° X rotation, the cylinder spans z ∈ [-14, 0] and the original top end (was z=14) is now at z=-14,
+  // so the 5mm partial thread occupies z ∈ [-14, -9], with the ISO 6410 termination cross-line at z = -9!
+  const brep = partBreps(doc)[0].brep;
+  const proj = projectViews([brep]);
+  assert.equal(proj.ok, true);
+  const threads = threadsOf(doc.nodes, {}, ev.bodies[0].cosmeticThreads);
+  const frontLines = threadMarks(vpFront, proj.views.front, threads, true).filter(m => m.kind === 'line');
+  assert.equal(frontLines.length, 3, `expected 2 parallel lines + 1 partial limit cross-line, got ${frontLines.length}`);
+  const limitLine = frontLines.find(l => Math.abs(l.a[1] - l.b[1]) < 1e-6);
+  assert.ok(limitLine, 'must draw horizontal ISO 6410 limit cross-line');
+  // Front view has up = [0, 0, 1] and origin = [100, 100], scale = 1 -> sheet y = 100 - z (or 100 + z depending on toSheet Y-flip).
+  // Compare against the two parallel lines' Y extents: limitLine must be at the inner end (distance 5 from z=-14, distance 9 from z=0)!
+  const parallel = frontLines.filter(l => l !== limitLine);
+  const ys = parallel.flatMap(l => [l.a[1], l.b[1]]);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  assert.ok(Math.abs((maxY - minY) - 5) < 1e-4, `parallel thread lines must span 5mm, got ${maxY - minY}`);
+  // The z=-14 end is further from 0 than z=-9; check limitLine sits at z = -9 (5mm from z=-14 end, NOT at z = -5)!
+  const limitY = limitLine.a[1];
+  const expectedZ = -9;
+  const zEndMinus14 = -14;
+  // Project both 3D z values through the exact same view placement!
+  const prFront = proj.views.front;
+  const yOfZ = (z: number) => vpFront.origin[1] - (z * prFront.up[2]) * vpFront.scale;
+  const yLimitExpected = yOfZ(expectedZ);
+  const yOtherEnd = yOfZ(zEndMinus14);
+  assert.ok(
+    Math.abs(limitY - yLimitExpected) < 1e-4 || Math.abs(limitY - (vpFront.origin[1] + expectedZ * prFront.up[2])) < 1e-4,
+    `limit line Y (${limitY}) must sit at z=-9 (expected ${yLimitExpected} vs end ${yOtherEnd}), not inverted to z=-5`,
+  );
+  // Confirm it is strictly closer to z=-14 end (distance 5) than to z=0 end (distance 9), wait: z=-9 is 5 from -14 and 9 from 0,
+  // whereas an inverted bug would put the thread on z ∈ [-5, 0] with limit line at z=-5 (which is 5 from z=0)!
+  const distToZero = Math.min(
+    Math.abs(limitY - yOfZ(0)),
+    Math.abs(limitY - (vpFront.origin[1] + 0)),
+  );
+  assert.ok(Math.abs(distToZero - 9) < 1e-4, `limit line must be 9mm from z=0 (at z=-9), not 5mm (inverted z=-5); got dist=${distToZero}`);
+});
