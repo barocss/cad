@@ -5,7 +5,7 @@ import type { FlatPattern } from '@barocss/cad-sheet';
 import { emptyDoc, type StudioDoc } from '../src/doc';
 import { withNode } from '../src/doc/graph';
 import { encodeStudioFile } from '../src/engine/container';
-import { evaluateDoc } from '../src/engine/evaluate';
+import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { readStudioDoc } from '../src/engine/migrate';
 import {
   clipBendLineToFlatPattern,
@@ -399,4 +399,111 @@ test('#3859 AC5: Non-sheet body returns structured refusal without crashing; rea
   assert.equal(loaded.doc.drawing?.flatPatterns?.length, 1);
   assert.equal(loaded.doc.drawing?.flatPatterns?.[0].id, 'GOOD_FP');
   assert.equal(loaded.doc.drawing?.flatPatterns?.[0].rotationDeg, 90);
+});
+
+test('#4078 review regressions: arc t0=pi horizontal ray parity, mixed-winding arc rejection & fixedFace Bend Table sync', () => {
+  // 1. Arc start-vertex horizontal ray parity (t0 = pi, sin(pi) = 0, cos(pi) = -1):
+  // Left vertical line descends from (0, 20) to (0, 10) meeting CCW lower semicircle center=(10, 10), r=10 starting at t0=pi -> (20, 10),
+  // right vertical line ascends (20, 10) -> (20, 20), top line (20, 20) -> (0, 20).
+  // A horizontal bend line at y = 10 passes right through the t0=pi arc start vertex and must remain inside [0, 20].
+  const capsuleFlat: FlatPattern = {
+    fixedFace: 'base',
+    thickness: 2,
+    bends: [],
+    box: { min: [0, 0], max: [20, 20] },
+    loops: [
+      {
+        outer: true,
+        segments: [
+          { kind: 'line', a: [0, 20], b: [0, 10] },
+          { kind: 'arc', center: [10, 10], radius: 10, start: [0, 10], end: [20, 10], ccw: true },
+          { kind: 'line', a: [20, 10], b: [20, 20] },
+          { kind: 'line', a: [20, 20], b: [0, 20] },
+        ],
+      },
+    ],
+  };
+  const clippedAtArcStartY = clipBendLineToFlatPattern([-5, 10], [25, 10], capsuleFlat);
+  assert.equal(clippedAtArcStartY.length, 1, 'horizontal bend line at y=cy (t0=pi) must stay inside the rounded outline');
+  assertNear(clippedAtArcStartY[0][0][0], 0, 1e-4, 'clipped start X at left tangent vertex');
+  assertNear(clippedAtArcStartY[0][1][0], 20, 1e-4, 'clipped end X at right tangent vertex');
+
+  // 2. Mixed-winding opposing semicircles (ccw: true 0->pi then ccw: false pi->0) must NOT consolidate into a full 2pi circle
+  const opposingArcsFlat: FlatPattern = {
+    fixedFace: 'base',
+    thickness: 2,
+    bends: [],
+    box: { min: [0, 0], max: [40, 40] },
+    loops: [
+      {
+        outer: true,
+        segments: [
+          { kind: 'line', a: [0, 0], b: [40, 0] },
+          { kind: 'line', a: [40, 0], b: [40, 40] },
+          { kind: 'line', a: [40, 40], b: [0, 40] },
+          { kind: 'line', a: [0, 40], b: [0, 0] },
+        ],
+      },
+      {
+        outer: false,
+        segments: [
+          { kind: 'arc', center: [20, 20], radius: 6, start: [26, 20], end: [14, 20], ccw: true },
+          { kind: 'arc', center: [20, 20], radius: 6, start: [14, 20], end: [26, 20], ccw: false },
+        ],
+      },
+    ],
+  };
+  const opposingProj = flatPatternToProjection(opposingArcsFlat, { id: 'FP_MIX' });
+  const holeEdges = opposingProj.projection.edges.filter(e => e.name.startsWith('flat.hole.'));
+  assert.equal(holeEdges.length, 2, 'opposing-winding semicircles must remain 2 separate arc edges, never merged into 1 full circle');
+  assert.ok(holeEdges.every(e => e.circle && !e.circle.full), 'neither opposing semicircle may be marked full: true');
+
+  // 3. fixedFace override on Flat Pattern synchronizes auto-generated flat_bends_table UP/DOWN directions
+  const doc = makeSheetBracketDoc();
+  const brep = partBreps(doc)[0].brep;
+  const defaultResolved = resolveFlatPatternForDoc(doc, { id: 'FP_DEF' });
+  assert.equal(defaultResolved.ok, true);
+  if (!defaultResolved.ok) return;
+  const defaultDir = defaultResolved.flat.bends[0].direction;
+
+  // Find a planar face on the sheet body whose flat pattern flips bend direction relative to default fixedFace
+  let flippedFace: string | null = null;
+  for (const face of brep.faces) {
+    const faceKey = face.name ?? face.id;
+    if (!faceKey || faceKey === defaultResolved.flat.fixedFace) continue;
+    const alt = resolveFlatPatternForDoc(doc, { id: 'FP_ALT', fixedFace: faceKey });
+    if (alt.ok && alt.flat.bends.length > 0 && alt.flat.bends[0].direction !== defaultDir) {
+      flippedFace = faceKey;
+      break;
+    }
+  }
+  assert.ok(flippedFace, 'sheet bracket must have an alternate fixedFace that flips bend direction');
+
+  const { inputs, sheet, svg } = buildDrawingBundle(doc, {
+    sheet: 'A2',
+    projection: 'third',
+    hidden: false,
+    flatPatterns: [
+      { id: 'FP_ALT', fixedFace: flippedFace!, includeBendTable: true, showBendNotes: true },
+    ],
+  });
+
+  const fpPlaced = sheet.flatPatterns?.find(f => f.id === 'FP_ALT');
+  assert.ok(fpPlaced && fpPlaced.bendLines.length > 0);
+  const expectedDirs = fpPlaced!.bendLines.map(bl => (bl.direction === 'up' ? 'UP' : 'DOWN'));
+  assert.notEqual(expectedDirs[0], defaultDir === 'up' ? 'UP' : 'DOWN', 'fixedFace override must flip flat pattern bend direction');
+
+  assert.ok(sheet.tables?.some(t => t.id === 'flat_bends_table'), 'auto-generated flat_bends_table must be placed on sheet');
+  const bendTableContent = inputs.meta.tableContent!({ id: 'flat_bends_table', from: 'bends' });
+  assert.ok(!('error' in bendTableContent), 'flat_bends_table content must resolve cleanly');
+  if ('error' in bendTableContent) return;
+  const dirColIdx = bendTableContent.columns.findIndex(c => c.key === 'dir' || /dir/i.test(c.label));
+  assert.ok(dirColIdx >= 0, 'Bend Table must contain direction column');
+  const tableDirs = bendTableContent.rows.map(row => String(row[dirColIdx]));
+  assert.deepEqual(tableDirs, expectedDirs, 'flat_bends_table UP/DOWN directions must match fixedFace-overridden flat pattern bend notes');
+  const bendTableGroup = sheet.groups.find(g => g.role === 'table' && g.id === 'flat_bends_table');
+  assert.ok(bendTableGroup, 'flat_bends_table mark group must be emitted');
+  const tableTexts = bendTableGroup!.marks.filter(m => m.kind === 'text').map(m => m.text);
+  assert.ok(tableTexts.includes(expectedDirs[0]), `rendered Bend Table must contain flipped direction "${expectedDirs[0]}"`);
+  assert.ok(svg.includes(fpPlaced!.bendLines[0].noteText), `SVG must include flipped bend note "${fpPlaced!.bendLines[0].noteText}"`);
 });

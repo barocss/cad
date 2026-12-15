@@ -381,11 +381,13 @@ function detectFullCircleLoop(loop: FlatLoop): { center: XY; radius: number } | 
   const arcs = loop.segments as readonly Extract<FlatSegment, { kind: 'arc' }>[];
   const refCenter = arcs[0].center;
   const refRadius = arcs[0].radius;
+  const refCcw = arcs[0].ccw;
   if (!(refRadius > EPS)) return null;
   const tol = 1e-5 * Math.max(1, refRadius);
   let totalSweep = 0;
   for (let i = 0; i < arcs.length; i++) {
     const a = arcs[i];
+    if (a.ccw !== refCcw) return null;
     if (Math.hypot(a.center[0] - refCenter[0], a.center[1] - refCenter[1]) > tol) return null;
     if (Math.abs(a.radius - refRadius) > tol) return null;
     const next = arcs[(i + 1) % arcs.length];
@@ -457,11 +459,11 @@ function pointInFlatLoop(pt: XY, loop: FlatLoop): { inside: boolean; onBoundary:
           // Exclude the lower/higher endpoint consistently with half-open rule: check arc's start/end y
           const aStartPt: XY = [cx + r * Math.cos(t0), cy + r * Math.sin(t0)];
           const aEndPt: XY = [cx + r * Math.cos(t1), cy + r * Math.sin(t1)];
-          if (Math.hypot(ix - aStartPt[0], yRay - aStartPt[1]) <= 1e-7 && Math.cos(t0) * (-Math.sin(t0)) !== 0) {
-            // Crossing at start vertex: only count if arc goes upward from t0 (cos(t0) > 0)
+          if (Math.hypot(ix - aStartPt[0], yRay - aStartPt[1]) <= 1e-7) {
+            // Crossing at start vertex: only count if arc goes strictly upward from t0 (cos(t0) > 0)
             if (Math.cos(t0) <= 0) continue;
           } else if (Math.hypot(ix - aEndPt[0], yRay - aEndPt[1]) <= 1e-7) {
-            // Crossing at end vertex: only count if arc arrives from below (cos(t1) < 0)
+            // Crossing at end vertex: only count if arc arrives strictly from above (cos(t1) < 0)
             if (Math.cos(t1) >= 0) continue;
           }
           crossings++;
