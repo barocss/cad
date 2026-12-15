@@ -241,17 +241,23 @@ export interface SimulationStudyDoc {
 
 export type PartFrameIsolation = 'shared' | 'local-only';
 
-export type PublishedElementKind = 'sketch' | 'plane' | 'datum' | 'body' | 'axis' | 'point';
+export type PublishedElementKind = 'sketch' | 'plane' | 'datum' | 'body' | 'axis' | 'point' | 'parameter';
 
-/** Explicit published element that a `local-only` part is permitted to reference across part boundaries (#3903). */
+/** Explicit published element exposed by a component or assembly across part boundaries (#3903, #3894). */
 export interface PublishedElement {
   readonly id: string;
   readonly name: string;
   readonly kind: PublishedElementKind;
-  /** Source part ID (`'base'` or an assembly instance ID) publishing this element. */
+  /** Source part ID (`'base'`, an assembly instance ID, or `'self'` for component-level publishing). */
   readonly sourcePart: string;
-  /** Source feature ID (e.g. `'n0'`), datum ID, or body key inside `sourcePart`. */
+  /** Source feature ID (e.g. `'n0'`), datum ID, parameter name, or body key inside `sourcePart`. */
   readonly sourceRef: string;
+  /** Optional target reference alias (`sourceRef`) for component-level published elements (#3894). */
+  readonly targetRef?: string;
+  /** Optional persistent elementary region IDs when publishing specific regions of a master sketch (#3894). */
+  readonly regionIds?: readonly string[];
+  /** Optional human-readable description or tag (e.g. `'mounting-holes'`, `'keepout'`). */
+  readonly description?: string;
 }
 
 /** Dedicated local coordinate frame automatically owned by a `frameIsolation: 'local-only'` part (#3903). */

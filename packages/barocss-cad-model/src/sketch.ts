@@ -55,6 +55,23 @@ export * from './sketch/clipboard';
 export * from './sketch/circularPattern';
 export * from './sketch/parametricConstraints';
 export * from './sketch/masterSketch';
+export {
+  deriveSketchFromPublished,
+  inspectDerivedSketchLinks,
+  updateDerivedSketches,
+  updateWorkspaceDerivedSketches,
+  isReadOnlyDerivedSketch,
+  assertSketchEditable,
+  breakDerivedSketchLink,
+  type DeriveSketchOptions,
+  type DeriveSketchResult,
+  type DerivedSketchLinkInspection,
+  type UpdateDerivedSketchesOptions,
+  type DerivedSketchNodeUpdateReport,
+  type UpdateDerivedSketchesResult,
+  type UpdateWorkspaceDerivedSketchesResult,
+  type BreakDerivedSketchLinkResult,
+} from './engine/derivedSketch';
 export * from './sketch/vectorNetwork';
 export * from './sketch/analyticFillet';
 export * from './sketch/cubicBezierMath';

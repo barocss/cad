@@ -1,6 +1,6 @@
 // Assembly instance flattening and placement into evaluated part documents.
 import { prefixDoc } from '../doc/graph';
-import { validatePartFrameIsolation } from '../doc/frameIsolation';
+import { collectAssemblyPublishedElements, validatePartFrameIsolation } from '../doc/frameIsolation';
 import type { BodyRef, PartInstance, StudioDoc } from '../doc/types';
 import { bodyDocOf, savedInstanceOf } from '../assembly/flexible';
 import { cutBase, cutsOf, partBoxOf } from './assemblyCut';
@@ -16,7 +16,7 @@ function assertInstanceIsolation(inst: PartInstance, parent?: StudioDoc): void {
   const [finding] = validatePartFrameIsolation(inst.doc, {
     partId: inst.id,
     siblingPartIds,
-    publishedElements: parent?.publishedElements,
+    publishedElements: collectAssemblyPublishedElements(parent),
     isolation: inst.frameIsolation,
   });
   if (finding) throw refusal(finding.code, finding.reason);
@@ -36,7 +36,9 @@ export function placedBase(inst: PartInstance, parent?: StudioDoc): StudioDoc {
   if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
   const resolved = resolveShopTree(bodyDocOf(inst), parent, parent ? inst.id : undefined);
   const flat = flattenAssembly(flattenShopView(resolved));
-  const base = prefixDoc(flat, flat.nodes.length), cuts = parent ? cutsOf(inst, parent) : [];
+  const inheritedPub = parent ? collectAssemblyPublishedElements(parent) : [];
+  const baseWithPub = inheritedPub.length ? { ...flat, publishedElements: inheritedPub } : flat;
+  const base = prefixDoc(baseWithPub, baseWithPub.nodes.length), cuts = parent ? cutsOf(inst, parent) : [];
   return cuts.length ? cutBase(base, savedInstanceOf(inst), cuts, cuts.some(c => c.depth === 'through') ? partBoxOf(base, bodyDocOf(inst)) : null) : base;
 }
 

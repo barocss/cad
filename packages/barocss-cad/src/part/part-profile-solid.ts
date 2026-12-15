@@ -456,6 +456,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
             outer,
             ...(regions ? { regions } : {}),
             ...(holes ? { holes } : {}),
+            ...(tags ? { sideTags: tags } : {}),
             ...(frame ? { frame } : {}),
             draft: draft as number,
             from,
