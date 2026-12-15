@@ -10,8 +10,20 @@ export {
   bendTableProblem,
   lookupBend,
   rowKFactor,
+  DIN_6935_ROLL_RATIO_THRESHOLD,
+  classifyBendDin6935,
+  din6935EffectiveKFactor,
+  resolvePressBrakeUnfoldRule,
+  sheetBendTable,
   type CornerOverlapMode,
   type SheetPerforationPattern,
+  type SheetUnfoldMethod,
+  type SheetBendClassification,
+  type SheetJogMeasure,
+  type SheetJogPosition,
+  type PressBrakeUnfoldSpec,
+  type ResolvedPressBrakeRule,
+  type SheetBendTableEntry,
   type SheetPerforationReport,
   type SheetReport,
   type SheetBendReport,
@@ -84,10 +96,26 @@ export { cadSheetPluginV3 } from './plugin-v3.js';
 
 export {
   buildSheetConvert,
+  buildSheetRecognize,
+  measureSheetBody,
   recognizeSheetBends,
+  type MeasuredSheetBend,
+  type SheetBodyMeasurement,
   type SheetConvertInput,
   type SheetConvertResult,
+  type SheetRecognizeInput,
+  type SheetRecognizeNewRuleSpec,
+  type SheetRecognizeResult,
 } from './sheet-convert.js';
+
+export {
+  resolveJogStepHeight,
+  sheetJogOnFace,
+  sheetSegmentedFlange,
+  type ResolvedFlangeSegment,
+  type SheetJogOnFaceInput,
+  type SheetSegmentedFlangeInput,
+} from './sheet-advanced-flange-jog.js';
 
 export {
   buildSheetBendTree,

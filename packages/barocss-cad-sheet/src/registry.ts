@@ -11,6 +11,7 @@ export const CAD_SHEET_OPERATION_KINDS = [
   'sheet-base',
   'sheet-contour',
   'sheet-convert',
+  'sheet-recognize',
   'sheet-gusset',
   'sheet-lofted-flange',
   'sheet-corner-relief',

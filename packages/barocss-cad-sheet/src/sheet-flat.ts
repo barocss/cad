@@ -6,7 +6,17 @@ import { faceGeometry, type FaceGeometry } from '@barocss/cad/plugin';
 import { tessellateBrep } from '@barocss/cad/plugin';
 import { brepMassProperties } from '@barocss/cad/plugin';
 import type { DxfDocument, DxfEntity, DxfLayer } from '@barocss/cad/plugin';
-import { lookupBend, type BendTable, type BendTableUse, type SheetBendReport, type SheetCurvedBendReport, type SheetFormFeature } from './sheet-metal.js';
+import {
+  classifyBendDin6935,
+  DIN_6935_ROLL_RATIO_THRESHOLD,
+  lookupBend,
+  type BendTable,
+  type BendTableUse,
+  type SheetBendClassification,
+  type SheetBendReport,
+  type SheetCurvedBendReport,
+  type SheetFormFeature,
+} from './sheet-metal.js';
 import {
   augmentFlatPatternDxf,
   makeFaceDevTransform,
@@ -45,8 +55,14 @@ export interface FlatBend {
   readonly direction: 'up' | 'down';
   /** Bend angle rotated from flat in degrees (0° = flat, 90° = right angle). */
   readonly angle: number;
+  /** Alias for `angle` in degrees for press-brake bend tables (#3868). */
+  readonly angleDeg?: number;
   /** Included angle between flanges in degrees (180° − bend angle). */
   readonly includedAngle: number;
+  /** Alias for `includedAngle` in degrees for press-brake bend tables (#3868). */
+  readonly includedAngleDeg?: number;
+  /** DIN 6935 neutral-axis classification: `'bend'` (R/T < 5) or `'roll'` (R/T >= 5, K = 0.5). */
+  readonly classification?: SheetBendClassification;
   readonly radius: number; readonly kFactor: number;
   /** The developed width θ(R + K·T). */
   readonly allowance: number;
@@ -76,6 +92,10 @@ export const isFlatPatternError = (e: unknown): e is KernelError & { readonly co
 export interface FlatPatternOptions {
   /** One K-factor for every bend, or a bend table giving each bend's by its T, inner R and angle (R12.4): one of them. */
   readonly thickness: number; readonly kFactor?: number; readonly bendTable?: BendTable;
+  /** When true, applies DIN 6935 neutral-axis correction: cylinders with inner R / T >= threshold unfold as `'roll'` with K = 0.5. */
+  readonly din6935RollCorrection?: boolean;
+  /** R/T ratio threshold separating `'bend'` from `'roll'` (default: 5 per DIN 6935). */
+  readonly din6935RollThreshold?: number;
   /** The fixed face by name (its pieces `#k`: the largest); else the largest planar face. */
   readonly fixedFace?: string;
   /** Names for the bends, matched by a face of theirs (the sheet report's: `bend<k>` for others). */
@@ -100,7 +120,7 @@ const baseName = (n: string) => n.replace(/#\d+$/, '');
  */
 type DevMap =
   | { readonly kind: 'plane'; readonly o3: V; readonly e1: V; readonly e2: V; readonly o2: XY; readonly f1: XY; readonly f2: XY }
-  | { readonly kind: 'cyl'; readonly c: V; readonly a: V; readonly rho: number; readonly p3: V; readonly d0: V; readonly sgn: number; readonly o2: XY; readonly fa: XY; readonly fx: XY; readonly rn: number; readonly inner: number; readonly k: number; readonly use?: BendTableUse };
+  | { readonly kind: 'cyl'; readonly c: V; readonly a: V; readonly rho: number; readonly p3: V; readonly d0: V; readonly sgn: number; readonly o2: XY; readonly fa: XY; readonly fx: XY; readonly rn: number; readonly inner: number; readonly k: number; readonly classification: SheetBendClassification; readonly use?: BendTableUse };
 function develop(m: DevMap, p: V): XY {
   if (m.kind === 'plane') { const d = sub(p, m.o3), x = dot(d, m.e1), y = dot(d, m.e2); return [m.o2[0] + x * m.f1[0] + y * m.f2[0], m.o2[1] + x * m.f1[1] + y * m.f2[1]]; }
   const s = dot(sub(p, m.p3), m.a), w = m.rn * angleOf(m, p);
@@ -157,6 +177,7 @@ function samples(e: BrepEdge, n: number): V[] {
 // ---- the flat ----------------------------------------------------------------------------------------------------------
 interface Ctx {
   readonly brep: Brep; readonly T: number; readonly K: number; readonly tol: number;
+  readonly din6935RollCorrection: boolean; readonly din6935RollThreshold: number;
   readonly faces: Map<string, BrepFace>; readonly edges: Map<string, BrepEdge>; readonly co: Map<string, BrepCoedge>; readonly loopsOf: Map<string, readonly string[]>;
   readonly geo: Map<string, FaceGeometry>; readonly usedBy: Map<string, string[]>;
 }
@@ -167,10 +188,14 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
   const T = options.thickness, table = options.bendTable ?? null, K = options.kFactor ?? 0.5;
   if ((options.kFactor === undefined) === (table === null)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a K-factor or a bend table (one of them)');
   if (!Number.isFinite(T) || !(T > 0) || !Number.isFinite(K) || !(K >= 0 && K <= 1)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a thickness above 0 and a K-factor from 0 to 1');
+  const rollThreshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if (!Number.isFinite(rollThreshold) || !(rollThreshold > 0)) throw flatPatternError('INVALID_INPUT', `din6935RollThreshold must be finite and positive (got ${rollThreshold})`);
   let size = 1;
   for (const v of brep.vertices) size = Math.max(size, Math.abs(v.point[0]), Math.abs(v.point[1]), Math.abs(v.point[2]));
   const c: Ctx = {
     brep, T, K, tol: 1e-7 * size,
+    din6935RollCorrection: options.din6935RollCorrection === true,
+    din6935RollThreshold: rollThreshold,
     faces: new Map(brep.faces.map(f => [f.id, f])), edges: new Map(brep.edges.map(e => [e.id, e])), co: new Map(brep.coedges.map(x => [x.id, x])),
     loopsOf: new Map(brep.loops.map(l => [l.id, l.coedges])), geo: new Map(), usedBy: new Map(),
   };
@@ -356,6 +381,10 @@ function kOfBends(c: Ctx, maps: Map<string, DevMap>, table: BendTable): KOf {
     if (g) g.theta = Math.max(g.theta, hi - lo); else groups.push({ m, theta: hi - lo });
   }
   for (const g of groups) {
+    if (c.din6935RollCorrection && classifyBendDin6935(g.m.inner, c.T, c.din6935RollThreshold) === 'roll') {
+      g.k = { k: 0.5 };
+      continue;
+    }
     const r = lookupBend(table, c.T, g.m.inner, g.theta);
     if ('miss' in r) throw flatPatternError('BEND_TABLE_MISS', `a bend of R ${fmt(g.m.inner)} mm, ${fmt(g.theta * 180 / Math.PI)}°: ${r.miss}`);
     g.k = { k: r.kFactor, use: r.use };
@@ -389,10 +418,14 @@ function developSkin(c: Ctx, fixed: string, kOf: KOf | null, skipFaces?: Readonl
       if (gO.kind === 'plane') maps.set(other, { kind: 'plane', o3: A, e1: u, e2: tout, o2: a2, f1: u2, f2: x2 });
       else {
         const a = dot(gO.a, u) > 0 ? gO.a : scl(gO.a, -1), d = sub(A, gO.c), d0 = unit(sub(d, scl(gO.a, dot(d, gO.a))));
-        const inner = gO.out === 1 ? gO.r - c.T : gO.r, kk = kOf ? kOf(gO) : { k: c.K }, rn = inner + kk.k * c.T;
-        const sgn = Math.sign(dot(cross(d0, tout), a)) || 1;
+        const inner = gO.out === 1 ? gO.r - c.T : gO.r;
         if (!(inner > 0)) throw flatPatternError('NOT_A_SHEET', `${nameOf(c, other)}: a bend of radius ${fmt(gO.r)} is tighter than the sheet is thick`);
-        maps.set(other, { kind: 'cyl', c: gO.c, a, rho: gO.r, p3: A, d0, sgn, o2: a2, fa: u2, fx: x2, rn, inner, k: kk.k, ...(kk.use ? { use: kk.use } : {}) });
+        const classification = classifyBendDin6935(inner, c.T, c.din6935RollThreshold);
+        const isDinRoll = c.din6935RollCorrection && classification === 'roll';
+        const kk = isDinRoll ? { k: 0.5 } : (kOf ? kOf(gO) : { k: c.K });
+        const rn = inner + kk.k * c.T;
+        const sgn = Math.sign(dot(cross(d0, tout), a)) || 1;
+        maps.set(other, { kind: 'cyl', c: gO.c, a, rho: gO.r, p3: A, d0, sgn, o2: a2, fa: u2, fx: x2, rn, inner, k: kk.k, classification, ...(kk.use ? { use: kk.use } : {}) });
       }
       queue.push(other);
     }
@@ -610,7 +643,8 @@ function bendsOf(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, names: re
     const named = names.find(b => b.faces.some(x => names_.includes(baseName(x))));
     k++;
     const angle = theta * 180 / Math.PI;
-    out.push({ name: named?.name ?? `bend${k}`, direction: g.out === 1 ? 'down' : 'up', angle, includedAngle: includedBendAngle(angle), radius: inner, kFactor: m.k, ...(m.use ? { table: m.use } : {}), allowance: theta * m.rn,
+    const incl = includedBendAngle(angle);
+    out.push({ name: named?.name ?? `bend${k}`, direction: g.out === 1 ? 'down' : 'up', angle, angleDeg: angle, includedAngle: incl, includedAngleDeg: incl, classification: m.classification, radius: inner, kFactor: m.k, ...(m.use ? { table: m.use } : {}), allowance: theta * m.rn,
       centre: [devAt(m, s0, (w0 + w1) / 2), devAt(m, s1, (w0 + w1) / 2)], tangents: [[devAt(m, s0, w0), devAt(m, s1, w0)], [devAt(m, s0, w1), devAt(m, s1, w1)]], faces: [...new Set(names_)].sort() });
   }
   return out;

@@ -3023,12 +3023,14 @@ export function flatPatternOf(output: CadPartOutput, options: { readonly fixedFa
   if (!provider) {
     throw new CadPartError('CAPABILITY', id, 'sheet-metal flat-pattern evaluation requires @barocss/cad-sheet (call registerCadSheetOperations())');
   }
-  const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}`;
+  const k = options.kFactor ?? s.kFactor, key = `${options.fixedFace ?? s.fixedFace}|${k ?? 'table'}|${s.din6935RollCorrection ? `din:${s.din6935RollThreshold ?? 5}` : 'std'}`;
   const hit = st.flats.get(key); if (hit) return hit;
   try {
     const flat = provider.flatPattern(output.brep, {
       thickness: s.thickness,
       ...(k !== undefined ? { kFactor: k } : { bendTable: s.bendTable! }),
+      ...(s.din6935RollCorrection ? { din6935RollCorrection: true } : {}),
+      ...(s.din6935RollThreshold !== undefined ? { din6935RollThreshold: s.din6935RollThreshold } : {}),
       fixedFace: options.fixedFace ?? s.fixedFace,
       bendNames: s.bends.map(b => ({ name: b.name, faces: [b.inner, b.outer] })),
       bends: s.bends,
