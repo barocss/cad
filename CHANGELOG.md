@@ -4,6 +4,29 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.25] - 2026-12-15
+
+### Highlights — Coplanar Split-Line Edge Deformation, Zero-TTF Vector Font, Pure-TS SVG Import, Sandboxed WASM Plugin Runtime, 5-State Evidence Vocabulary, Opt-in FEA/Thermal Convergence & DSL-Free 20-Package MIT Diet (Zero Open Bug Issues)
+- **Coplanar Split-Line Edge Deformation & 100% Interactive Command Parity (`@barocss/cad`, `@barocss/cad-model`, PR #4141)**:
+  - Implemented exact analytic coplanar split-line edge deformation (`isCoplanarSplitEdge`, `deformCoplanarSplitEdge`) in `directMoveEdges` across `translate` (pitched ridge / V-valley / asymmetric ridge / in-plane seam shift), `slide` (in-plane seam slide with boundary collapse guards), and `tilt` (far-edge hinge & explicit split-edge hinge), plus `solvePlanarVertex` coplanar split-vertex projection in `transformFaceBrep` and symmetric `classifyEdgeDrag` smooth-edge bounds.
+  - Registered first-class interactive `direct-move-edge`, `rail-revolve` (with Inspector `editFields`), and standalone `worm-wheel` commands with `COMMAND_DOCS` parity.
+- **Built-in MIT Single-Stroke Vector Font, Single-Line/Skeleton Text & CAM Engraving (`@barocss/cad-model`, `#3753`, `#4113`, `#4121`, PRs #4109, #4117, #4123)**:
+  - Added zero-TTF built-in engineering stroke font `'cad-sans-single'` (95 ASCII + 12 technical symbols), `'outline' | 'single-line' | 'skeleton'` styles across `part.text`, `part.textRelief`, `explodeTextNodeInDoc`, and CAM follow-line engraving (`extractTextEngravingPaths` resolving live planar face height and deduplicating closing vertices on closed strokes).
+- **Pure-TS SVG Importer to Native Editable CAD Sketches (`@barocss/cad-model`, `@barocss/cad-cli`, `#3752`, `#4110`, `#4107`, PRs #4102, #4124)**:
+  - Added pure-TS SVG path/shape importer converting SVG `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<polygon>`, `<polyline>`, `<line>` (including exact W3C rotated elliptical arcs) directly into native editable CAD sketch loops, plus multi-body inline MCP STL export.
+- **Typed Pipe/Sweep Chain Ops, DN/Schedule Binding & Tee Branching (`@barocss/cad-model`, `#3678`, `#4118`, PRs #4112, #4126)**:
+  - Added typed `sweep.path` chain operations (`appendStraight`, `appendBend`, `insertStep`, `deleteStep`, `splitStep`, `bindSweepSpec`), `STANDARD_PIPE_SPECS` DN/Schedule binding, fitting metadata, tee branching, and automatic child `parentBranch.stepIndex` synchronization.
+- **Sandboxed WASM Plugin Runtime (`@barocss/plugin-runtime`, `@barocss/cad-cli`, `#3873`, `#4115`, `#4120`, `#4114`, PRs #4106, #4122)**:
+  - Added `@barocss/plugin-runtime` (20th MIT package) with content-hash approval, fuel metering (including WASM bulk memory/table op metering), memory caps, atomic scratch transactions, CLI/MCP `plugin inspect|install|run`, symlink-safe `file:read`, and small-flange bolt-circle guards.
+- **5-State Evidence Vocabulary, Gate/Coverage Separation & Hash-Bound Reports (`@barocss/cad`, `@barocss/cad-cli`, `#3705`, `#4135`, PRs #4116, #4140)**:
+  - Added pure-TS `PASS | FAIL | SKIP | ERROR | NOT_RUN` evidence vocabulary, fail-closed unobserved-`PASS` & status-promotion guards, Gate vs Coverage separation with 4-kind gap taxonomy, SHA-256 hash-bound stale report invalidation, `barocss-cad check --strict`, and aligned hard vs soft requirement failure semantics.
+- **Opt-in FEA & Thermal Mesh Convergence Sweep with Richardson GCI (`@barocss/cad-cae`, `@barocss/cad-cli`, `#3729`, `#4127`, `#4128`, `#4134`, `#4142`, `#4143`, PRs #4125, #4129, #4138, #4144)**:
+  - Added opt-in FEA and thermal mesh convergence sweeps with Richardson extrapolation / GCI, strictly sub-voxel FEA boundary plane selection tolerance (`< 0.5 * spacing` down to `0.15 mm`), fail-closed `RangeError` input guards across all 4 convergence entrypoints, structured `THERMAL_CONVERGENCE_FAILED` CLI refusals, and CLT / plate-girder shear finite domain guards.
+- **Deterministic Export Contract, GLB UV Unwrap & Viewer/Sketch Polish (`@barocss/cad`, `@barocss/cad-interop`, `@barocss/gpu`, `@barocss/viewer`, `#4066`, `#4068`, `#4069`, `#4100`, `#4103`, `#4131`, `#4137`, PRs #4095, #4098, #4101, #4105, #4133, #4139)**:
+  - Added deterministic export contract & post-tessellation mesh validation, GLB `TEXCOORD_0` UV unwrap/atlas + distortion/overlap report + document PBR mapping, GCS-3D antipodal angle escape, explicit orthographic `orthoHalfHeight` sync onto `@barocss/gpu` Camera, `activeDeviceId` sync across 6-DoF HID/OpenAxis lifecycle, and OpenAxis `error` status preservation across WebSocket `close`.
+- **DSL-Free 20-Package MIT Architecture Diet (`@barocss/gpu`, `@barocss/viewer`, `@barocss/cad-model`, PRs #4132, #4136)**:
+  - Removed the `@barocss/cad-lang` / `.codecad` DSL package and the `@shader` / `@material` / `@scene` CSS text language while preserving 100% of WebGPU CAD rendering (plain-TS `SurfaceMaterialBinding`), PBR `Appearance`/`RenderLight` rendering, and saving `-17.3 KB` gz in `@barocss/viewer` and `@barocss/cad-react/sdk#worker-app`.
+
 ## [0.5.24] - 2026-12-15
 
 ### Highlights — 10 Major Core CAD, Assembly, Drawing, Inspection, 6-DoF & Trusted-Cache Features + Full QA/Security Hardening (30 PRs, Zero Open Bug Issues)
