@@ -86,7 +86,7 @@ function resolveFeatureSheetRules(
   const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
   const bendDeductionVal = f.bendDeduction as number | undefined;
   const bendAllowanceVal = f.bendAllowance as number | undefined;
-  const referenceAngleDeg = f.referenceAngleDeg as number | undefined;
+  const referenceAngleDeg = (f.referenceAngle ?? f.referenceAngleDeg) as number | undefined;
   const din6935RollCorrection = f.din6935RollCorrection === true ? true : undefined;
   const din6935RollThreshold = f.rollRatioThreshold as number | undefined;
   if (din6935RollThreshold !== undefined && (typeof din6935RollThreshold !== 'number' || !Number.isFinite(din6935RollThreshold) || !(din6935RollThreshold > 0))) {
@@ -109,7 +109,7 @@ function resolveFeatureSheetRules(
   if (hasPressBrake) {
     const spec: PressBrakeUnfoldSpec = {
       ...(unfoldMethod !== undefined ? { unfoldMethod } : {}),
-      ...(typeof K === 'number' ? { kFactor: K } : {}),
+      ...(K !== undefined ? { kFactor: K as number } : {}),
       ...(bendDeductionVal !== undefined ? { bendDeduction: bendDeductionVal } : {}),
       ...(bendAllowanceVal !== undefined ? { bendAllowance: bendAllowanceVal } : {}),
       ...(referenceAngleDeg !== undefined ? { referenceAngleDeg } : {}),
@@ -124,8 +124,8 @@ function resolveFeatureSheetRules(
     return {
       rules: { kFactor: resolved.kFactor },
       unfoldMethod: resolved.unfoldMethod,
-      ...(resolved.unfoldMethod === 'deduction' ? { bendDeduction90: resolved.bendDeductionRef } : {}),
-      ...(resolved.unfoldMethod === 'allowance' ? { bendAllowance90: resolved.bendAllowanceRef } : {}),
+      ...(resolved.unfoldMethod === 'deduction' ? { bendDeduction90: bendDeduction(Math.PI / 2, R, T, resolved.kFactor) } : {}),
+      ...(resolved.unfoldMethod === 'allowance' ? { bendAllowance90: bendAllowance(Math.PI / 2, R, T, resolved.kFactor) } : {}),
       ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
     };
   }
@@ -292,7 +292,7 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (typeof rawNewRule === 'boolean') {
           newRule = rawNewRule;
         } else if (isRecord(rawNewRule)) {
-          for (const key of ['kFactor', 'bendDeduction', 'bendAllowance', 'referenceAngleDeg', 'rollRatioThreshold'] as const) {
+          for (const key of ['kFactor', 'bendDeduction', 'bendAllowance', 'referenceAngle', 'rollRatioThreshold'] as const) {
             if (rawNewRule[key] !== undefined && (typeof rawNewRule[key] !== 'number' || !Number.isFinite(rawNewRule[key] as number))) {
               return fail('PARAMETER', `newRule.${key} must be a finite number (got ${String(rawNewRule[key])})`);
             }
@@ -312,7 +312,9 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
             ...(rawNewRule.unfoldMethod !== undefined ? { unfoldMethod: rawNewRule.unfoldMethod as SheetUnfoldMethod } : {}),
             ...(typeof rawNewRule.bendDeduction === 'number' ? { bendDeduction: rawNewRule.bendDeduction } : {}),
             ...(typeof rawNewRule.bendAllowance === 'number' ? { bendAllowance: rawNewRule.bendAllowance } : {}),
-            ...(typeof rawNewRule.referenceAngleDeg === 'number' ? { referenceAngleDeg: rawNewRule.referenceAngleDeg } : {}),
+            ...(typeof rawNewRule.referenceAngle === 'number'
+              ? { referenceAngleDeg: rawNewRule.referenceAngle }
+              : {}),
             ...(typeof rawNewRule.rollRatioThreshold === 'number' ? { rollRatioThreshold: rawNewRule.rollRatioThreshold } : {}),
           };
         } else {
@@ -322,7 +324,7 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
       const bendDeductionVal = f.bendDeduction as number | undefined;
       const bendAllowanceVal = f.bendAllowance as number | undefined;
-      const referenceAngleDeg = f.referenceAngleDeg as number | undefined;
+      const referenceAngleDeg = (f.referenceAngle ?? f.referenceAngleDeg) as number | undefined;
       const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
       if (table !== undefined && (K !== undefined || hasPressBrake)) {
         return fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');

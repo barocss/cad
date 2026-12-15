@@ -615,3 +615,175 @@ test('#3868 [5]: adversarial hardening — segmented plateDepth guards, sheet-re
   assert.throws(() => sheetBendTable({ thickness: Number.NaN, bends: [] }), /thickness/);
   assert.throws(() => sheetBendTable({ thickness: 2, bends: [] }, { din6935RollThreshold: -1 }), /din6935RollThreshold/);
 });
+
+test('#4015 [P1]: segmented flange flush-identical merge, narrow-gap relief clamping, press-brake conflict refusal, and 90° BD/BA metadata accuracy', () => {
+  // 1A. Flush-touching identical segments (gap = 0) on 100 mm edge merge cleanly into one continuous flange with zero cross-relief intrusion
+  const singleFull = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+    { id: 'fl', kind: 'sheet-flange', target: 'base', edge: 'base.side0|base.top', length: 20, angle: 90 },
+  ])).outputs[0];
+  const splitIdentical = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+    {
+      id: 'fl',
+      kind: 'sheet-flange',
+      target: 'base',
+      edge: 'base.side0|base.top',
+      segments: [
+        { from: 0, to: 0.5, height: 20, angle: 90 },
+        { from: 0.5, to: 1.0, height: 20, angle: 90 },
+      ],
+    },
+  ])).outputs[0];
+  assert.equal(checkBrep(splitIdentical.brep, { strict: true }).valid, true);
+  assertNear(
+    brepMassProperties(splitIdentical.brep, 1).volume,
+    brepMassProperties(singleFull.brep, 1).volume,
+    1e-2,
+    'flush-identical split segments must match continuous full flange volume (no spurious interior relief cut)',
+  );
+  const flatSingle = flatPatternOf(singleFull);
+  const flatSplitIdentical = flatPatternOf(splitIdentical);
+  assertNear(flatSplitIdentical.area, flatSingle.area, 1e-2, 'flush-identical flat area must match full flange');
+
+  // 1B. Narrow gap (0 < gap = 2 mm < rW = 3 mm) on 100 mm edge clamps relief strictly to [48, 50] without intruding under adjacent attachments
+  const narrowGap = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+    {
+      id: 'fl',
+      kind: 'sheet-flange',
+      target: 'base',
+      edge: 'base.side0|base.top',
+      relief: { kind: 'rectangular', width: 3, depth: 2 },
+      segments: [
+        { from: 0.1, to: 0.48, height: 20, angle: 90 },
+        { from: 0.50, to: 0.9, height: 20, angle: 90 },
+      ],
+    },
+  ])).outputs[0];
+  assert.equal(checkBrep(narrowGap.brep, { strict: true }).valid, true);
+  assert.equal(narrowGap.sheet.bends.length, 2);
+  // Analytical volume check proving the gap relief stayed strictly clamped to [48, 50] (0 intrusion into [10,48] or [50,90])
+  const flangeSectionArea = (Math.PI / 4) * (4 ** 2 - 2 ** 2) + 2 * (20 - 4); // quarter annulus R=2..4 + straight leg 16*2
+  const expectedNarrowVol =
+    100 * 50 * 2
+    - (38 + 40) * 4 * 2 // segment setbacks
+    - (3 + 2 + 3) * 6 * 2 // reliefs: [7,10] (3mm) + clamped gap [48,50] (2mm) + [90,93] (3mm), depth 6mm
+    + (38 + 40) * flangeSectionArea;
+  assertNear(
+    brepMassProperties(narrowGap.brep, 1).volume,
+    expectedNarrowVol,
+    1e-2,
+    'narrow-gap volume must match exact clamped [48,50] relief with zero under-flange intrusion',
+  );
+  const flatNarrow = flatPatternOf(narrowGap);
+  assert.ok(flatNarrow.bends.length >= 1 && flatNarrow.area > 0 && Number.isFinite(flatNarrow.area));
+
+  // 1C. Narrow adjacent segment (width 1.5 mm < rW 3 mm across 2 mm gap) must NOT detach into [SHEET_IN_PIECES]
+  const narrowNeighbor = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [100, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.44 },
+    {
+      id: 'fl',
+      kind: 'sheet-flange',
+      target: 'base',
+      edge: 'base.side0|base.top',
+      relief: { kind: 'rectangular', width: 3, depth: 2 },
+      segments: [
+        { from: 0.1, to: 0.48, height: 20, angle: 90 },
+        { from: 0.50, to: 0.515, height: 20, angle: 90 },
+      ],
+    },
+  ])).outputs[0];
+  assert.equal(checkBrep(narrowNeighbor.brep, { strict: true }).valid, true);
+
+  // 2A. Conflicting kFactor + bendDeduction / bendAllowance combinations are refused across all sheet features
+  const conflictSpecs = [
+    { kFactor: 0.4, unfoldMethod: 'deduction', bendDeduction: 3.4 },
+    { kFactor: 0.4, unfoldMethod: 'k_factor', bendDeduction: 999 },
+    { kFactor: 0.4, unfoldMethod: 'allowance', bendAllowance: 4.5 },
+    { unfoldMethod: 'deduction', bendDeduction: 3.4, bendAllowance: 4.5 },
+  ];
+  for (const spec of conflictSpecs) {
+    assert.throws(
+      () => resolvePressBrakeUnfoldRule(spec, 2, 2),
+      err => err.code === 'PARAMETER',
+      `resolvePressBrakeUnfoldRule must refuse conflicting spec ${JSON.stringify(spec)}`,
+    );
+    assert.throws(
+      () => evaluateCadPart(part([
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+        { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, ...spec },
+      ])),
+      err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+      `sheet-base must refuse conflicting spec ${JSON.stringify(spec)}`,
+    );
+    assert.throws(
+      () => evaluateCadPart(part([
+        { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+        { id: 'raw', kind: 'extrude', sketch: 'sk', height: 2 },
+        { id: 'conv', kind: 'sheet-convert', target: 'raw', face: 'raw.top', bendRadius: 2, ...spec },
+      ])),
+      err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+      `sheet-convert must refuse conflicting spec ${JSON.stringify(spec)}`,
+    );
+  }
+  // Also sheet-contour conflict refusal
+  assert.throws(
+    () => evaluateCadPart(part([
+      { id: 'sk', kind: 'sketch', profile: 'polygon', points: [[0, 0], [40, 0], [40, 20]], closed: false },
+      { id: 'ct', kind: 'sheet-contour', sketch: 'sk', thickness: 2, bendRadius: 2, width: 30, kFactor: 0.4, unfoldMethod: 'deduction', bendDeduction: 3.4 },
+    ])),
+    err => err.name === 'CadPartError' && err.code === 'PARAMETER',
+    'sheet-contour must refuse conflicting kFactor + bendDeduction',
+  );
+
+  // 2B. Non-90° referenceAngle=60 stores exact 90° converted BD/BA in sheet.bendDeduction90 / bendAllowance90
+  const T = 2;
+  const R = 2;
+  const targetK = 0.42;
+  const theta60 = (60 * Math.PI) / 180;
+  const bd60 = bendDeduction(theta60, R, T, targetK);
+  const ba60 = bendAllowance(theta60, R, T, targetK);
+  const expectedBd90 = bendDeduction(Math.PI / 2, R, T, targetK);
+  const expectedBa90 = bendAllowance(Math.PI / 2, R, T, targetK);
+  assert.ok(Math.abs(bd60 - expectedBd90) > 0.5, '60° BD and 90° BD must differ significantly');
+
+  const baseBd60 = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngle: 60 },
+  ])).outputs[0];
+  assertNear(baseBd60.sheet.kFactor, targetK, 1e-6, 'sheet-base 60° BD -> kFactor');
+  assertNear(baseBd60.sheet.bendDeduction90, expectedBd90, 1e-6, 'sheet-base bendDeduction90 must store 90° equivalent, not 60° input');
+
+  const baseBa60 = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, unfoldMethod: 'allowance', bendAllowance: ba60, referenceAngle: 60 },
+  ])).outputs[0];
+  assertNear(baseBa60.sheet.kFactor, targetK, 1e-6, 'sheet-base 60° BA -> kFactor');
+  assertNear(baseBa60.sheet.bendAllowance90, expectedBa90, 1e-6, 'sheet-base bendAllowance90 must store 90° equivalent, not 60° input');
+
+  const recBd60 = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+    { id: 'rec', kind: 'sheet-recognize', target: 'raw', bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngle: 60 },
+  ])).outputs[0];
+  assertNear(recBd60.sheet.kFactor, targetK, 1e-6, 'sheet-recognize 60° BD -> kFactor');
+  assertNear(recBd60.sheet.bendDeduction90, expectedBd90, 1e-6, 'sheet-recognize bendDeduction90 must store 90° equivalent');
+
+  // Direct buildSheetRecognize with pressBrake.referenceAngleDeg=60 also stores exact 90° BD/BA
+  const raw60 = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+  ])).outputs[0];
+  const directRec = buildSheetRecognize({
+    targetBrep: raw60.brep,
+    bendRadius: R,
+    pressBrake: { unfoldMethod: 'deduction', bendDeduction: bd60, referenceAngleDeg: 60 },
+    fail: (code, msg) => { throw new Error(`${code}: ${msg}`); },
+  });
+  assertNear(directRec.sheet.bendDeduction90, expectedBd90, 1e-6, 'buildSheetRecognize bendDeduction90 must store 90° equivalent');
+});

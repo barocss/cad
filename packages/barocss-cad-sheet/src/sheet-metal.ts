@@ -107,6 +107,23 @@ export function resolvePressBrakeUnfoldRule(
     throw sheetMetalError('PARAMETER', `unfoldMethod must be "k_factor", "deduction", or "allowance" (got "${String(method)}")`);
   }
 
+  // Enforce mutual exclusivity across kFactor, bendDeduction, and bendAllowance (#4015).
+  const hasK = spec.kFactor !== undefined;
+  const hasBD = spec.bendDeduction !== undefined;
+  const hasBA = spec.bendAllowance !== undefined;
+  if (Number(hasK) + Number(hasBD) + Number(hasBA) > 1) {
+    throw sheetMetalError('PARAMETER', 'give at most one of kFactor, bendDeduction, or bendAllowance');
+  }
+  if (method === 'k_factor' && (hasBD || hasBA)) {
+    throw sheetMetalError('PARAMETER', 'unfoldMethod "k_factor" cannot be combined with bendDeduction or bendAllowance');
+  }
+  if (method === 'deduction' && (hasK || hasBA)) {
+    throw sheetMetalError('PARAMETER', 'unfoldMethod "deduction" cannot be combined with kFactor or bendAllowance');
+  }
+  if (method === 'allowance' && (hasK || hasBD)) {
+    throw sheetMetalError('PARAMETER', 'unfoldMethod "allowance" cannot be combined with kFactor or bendDeduction');
+  }
+
   const ossb = outsideSetback(theta, bendRadius, thickness);
   const minBA = theta * bendRadius;
   const maxBA = theta * (bendRadius + thickness);
