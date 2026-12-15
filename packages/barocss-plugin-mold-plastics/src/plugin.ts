@@ -30,7 +30,7 @@ import {
 } from './general-draft-engine.js';
 
 export const MOLD_PLASTICS_PLUGIN_ID = 'barocss.plugin.mold-plastics' as const;
-export const MOLD_PLASTICS_PLUGIN_VERSION = '0.5.25' as const;
+export const MOLD_PLASTICS_PLUGIN_VERSION = '0.5.26' as const;
 
 export const MOLD_PLASTICS_ACTION_IDS = Object.freeze({
   moldToolingSplit: 'barocss.mold-plastics.mold-tooling-split',

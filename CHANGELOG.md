@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.26] - 2026-12-15
+
+### Highlights — Exact Trim/Hole-Preserving Sew (`sewBreps`), Disjoint Boolean Guards, First-Class `CpuSoftwareRenderer` + Double-Sided Open-Surface Parity, Lofted Surface Offset/Trim/Split-Face & WASM Plugin Sandbox Hardening (Zero Open Bug Issues)
+- **Exact Trim & Hole-Loop Preservation in `sewBreps` & Associative Sheet `sew` Targets (`@barocss/cad`, `@barocss/cad-model`, `#4158`, `#4159`, PR #4165)**:
+  - Added `sewBreps(req: SewBrepsRequest): Brep` preserving every face's exact outer & inner trim loops (through-holes, curved trims), internal stitched edges, parameterization-compatible pcurves, analytic descriptors, colors, and face names with BFS shell orientation, outward volume orientation, and strict `assertValidBrep`.
+  - Added associative `targets?: readonly string[]` to `kind: 'sew'` in `@barocss/cad` and `sewCommand.ts` in `@barocss/cad-model`, made `sew` a conditional body root in `featureNodeRegistry.ts` with `leafBodies` target consumption (`doc.outputs` cleanly restores `1 solid` on `Unstitch → Sew` of holed solids), and tightened target-mode `sewNodeProblem` validation while keeping `@barocss/cad/api#part <= 1250 KB` gz.
+- **Disjoint Boolean `Union`/`Join` Refusal & Multi-Piece Compound Body Warnings (`@barocss/cad-model`, `#4163`, PR #4167)**:
+  - Added `boundsTouchOrOverlap3D` (`1e-4` mm flush tolerance) and `areBodyBoundsConnected` BFS checks in `union.available`/`union.build`, post-eval `(merged.pieces ?? 1) > 1` `VALUE` refusals on `union`, `combine(..., 'join')`, and `commandRegistry` `boolean`, and explicit `warning: true` body notes on `o.bodyCount > 1` compound bodies pointing pattern features to `Result: "Separate bodies"`.
+- **First-Class `CpuSoftwareRenderer`, WebGL2 Context Restore, PBR Forwarding & Double-Sided Open-Surface Parity (`@barocss/viewer`, `@barocss/cad-react`, `#4146`, `#4147`, PRs #4154, #4168)**:
+  - Promoted `CpuSoftwareRenderer` to a first-class headless/CPU backend with WebGL2 context restore and PBR `SurfaceMaterialBinding` forwarding.
+  - Aligned `CpuSoftwareRenderer.pickFace()`/`intersectRayTriangle()` with `renderToBuffer()` via `cullBackfaces = mesh.doubleSided === false` and fixed `fallback-presenter.ts` `projectMeshTriangles()` (`if (cullBackfaces && !mesh.doubleSided)`) so open surfaces render and raycast-pick cleanly from both front and back views across CPU, 2D canvas, and SVG fallbacks.
+- **Exact Lofted `offset-surface`, NURBS Plane `trim-surface`, Open-Sheet `split-face` & `extend-surface` `expect` (`@barocss/cad`, `@barocss/cad-model`, `#4157`, PRs #4157, #4164)**:
+  - Fixed lofted `offset-surface` (outward & inward), NURBS plane `trim-surface`, open-sheet `split-face`, and edge-picked `extend-surface` `expect` semantics, locked by Surface Chain 7 end-to-end regression tests.
+- **Sandboxed WASM Plugin Runtime Security Hardening (`@barocss/plugin-runtime`, `#4160`, `#4161`, `#4162`, PR #4166)**:
+  - Metered non-terminating post-`end (0x0b)` WASM straight-line instructions while preserving value stacks, enforced fail-closed top-level forbidden-key checks (`depth > 32`), `isBuiltinNodeKind` + `requiredGroupForNodeKind` permission checks, `kind` mutation blocking, collision-safe host `nextFeatureId`, and rejected absolute POSIX/Windows/UNC paths (`'/'`, `'\\\\'`, `'/etc'`, `'C:/temp'`, leading-space paths) in `normalizeAllowedDir` & `isRelativePathWithinAllowedDirs`.
+- **Model Graph, CAE Convergence & Mold-Plastics Input Hardening (`@barocss/cad-model`, `@barocss/cad-cae`, `@barocss/plugin-mold-plastics`, `#4145`, `#4148`, `#4149`, `#4150`, `#4151`, `#4153`, PRs #4155, #4156)**:
+  - Completed `renumber`/`graph` reference traversal, isolation precedence, CAE convergence fail-closed guards, 6-chain surface verification matrix, and runtime input guards on mold-plastics `snap-fit`, `mounting-boss`, and `rib-network`.
+
 ## [0.5.25] - 2026-12-15
 
 ### Highlights — Coplanar Split-Line Edge Deformation, Zero-TTF Vector Font, Pure-TS SVG Import, Sandboxed WASM Plugin Runtime, 5-State Evidence Vocabulary, Opt-in FEA/Thermal Convergence & DSL-Free 20-Package MIT Diet (Zero Open Bug Issues)
