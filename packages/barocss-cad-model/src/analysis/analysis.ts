@@ -8,7 +8,9 @@ import type { StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { bodyKeyFor } from '../doc/ids';
-import { bodyMaterialOf } from '../app/bodyLook';
+import { bodyMaterialOf, lookOf } from '../app/bodyLook';
+import { normalizeInertiaTensorLocal, validatePhysicalOverride } from '../doc/physicalOverride';
+import { refusal } from '../engine/refusal';
 import { draftField } from './draft';
 import { refOf } from '../doc/bodyRef';
 import { r3Signed as r3 } from '../util/round';
@@ -32,13 +34,55 @@ export function massProperties(doc: StudioDoc, bodies: readonly BodyResult[], ar
   return bodies.map(b => {
     const resolved = bodyMaterialOf(doc, b);
     const mat = describeMaterial(resolved), rho = resolved.material.density;
-    // (The kernel's inertia is for aluminium, 2.70 g/cm³: scaled to the body's density — as (x · ρ) / 2.7, an order kept
-    // apart from app/mass's x · (ρ / 2.7), which rounds differently.)
-    const inertia = b.inertia?.map(row => row.map(x => Number((x * rho / KERNEL_DENSITY).toPrecision(6))));
+    const look = lookOf(doc, b);
     const area = b.area ?? b.mesh.faces.reduce((sum, face) => sum + face.area, 0);
     const areaBasis = b.areaBasis === 'exact'
       ? areaPrecision === 'full' ? 'native surfaces' : undefined
       : 'the display mesh\'s triangles (the kernel could not integrate it): a little low on curved faces';
+
+    if (look.physicalOverride !== undefined) {
+      const ov = look.physicalOverride;
+      const issues = validatePhysicalOverride(ov, `bodies.${b.key}.physicalOverride`);
+      if (issues.length > 0) {
+        throw refusal(issues[0].code, issues[0].message, { issues });
+      }
+      let inertia: number[][] | undefined;
+      if (ov.inertiaTensorLocal !== undefined) {
+        const norm = normalizeInertiaTensorLocal(ov.inertiaTensorLocal, `bodies.${b.key}.physicalOverride.inertiaTensorLocal`);
+        if (!norm.ok) throw refusal(norm.issues[0].code, norm.issues[0].message, { issues: norm.issues });
+        const M = norm.value.matrix;
+        // Convert kg·m² -> g·mm² (* 1e9) to match massProperties' MMGS unit convention
+        inertia = [
+          [Number((M[0] * 1e9).toPrecision(6)), Number((M[1] * 1e9).toPrecision(6)), Number((M[2] * 1e9).toPrecision(6))],
+          [Number((M[3] * 1e9).toPrecision(6)), Number((M[4] * 1e9).toPrecision(6)), Number((M[5] * 1e9).toPrecision(6))],
+          [Number((M[6] * 1e9).toPrecision(6)), Number((M[7] * 1e9).toPrecision(6)), Number((M[8] * 1e9).toPrecision(6))],
+        ];
+      } else if (b.inertia && b.volume !== null && b.volume > 0) {
+        const kernelMassKg = b.volume * KERNEL_DENSITY * 1e-6;
+        const scale = kernelMassKg > 0 ? ov.massKg / kernelMassKg : 0;
+        inertia = b.inertia.map(row => row.map(x => Number((x * scale).toPrecision(6))));
+      }
+      const centroid = ov.centerOfMassLocal ?? b.centroid;
+      return {
+        body: b.key,
+        ...mat,
+        volume: b.volume === null ? null : r3(b.volume),
+        area: areaPrecision === 'full' ? area : r3(area),
+        ...(areaBasis ? { area_basis: areaBasis } : {}),
+        mass: r3(ov.massKg * 1000),
+        provenance: ov.provenance,
+        overridden: true,
+        ...(ov.sourceNote !== undefined ? { sourceNote: ov.sourceNote } : {}),
+        ...(ov.documentRef !== undefined ? { documentRef: ov.documentRef } : {}),
+        centroid: centroid ? v3(centroid) : null,
+        ...(inertia ? { inertia } : {}),
+        bbox: { min: v3(b.mesh.bounds.min), max: v3(b.mesh.bounds.max) },
+      };
+    }
+
+    // (The kernel's inertia is for aluminium, 2.70 g/cm³: scaled to the body's density — as (x · ρ) / 2.7, an order kept
+    // apart from app/mass's x · (ρ / 2.7), which rounds differently.)
+    const inertia = b.inertia?.map(row => row.map(x => Number((x * rho / KERNEL_DENSITY).toPrecision(6))));
     return { body: b.key, ...mat, volume: b.volume === null ? null : r3(b.volume),
       area: areaPrecision === 'full' ? area : r3(area), ...(areaBasis ? { area_basis: areaBasis } : {}),
       mass: b.volume === null ? null : r3(massGOf(b.volume, rho)),

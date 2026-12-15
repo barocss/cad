@@ -11,11 +11,14 @@ import {
   type MotionStepSample,
   type StabilityBodyInput,
 } from '@barocss/physics/engineering';
-import type { Brep } from '@barocss/cad';
-import type { StudioDoc } from '../doc/types';
-import { lookKey } from '../doc/lookKey';
+import { convexHull, type Brep } from '@barocss/cad';
+import type { CollisionOverride, StudioDoc } from '../doc/types';
+import { bodyLookOf as lookOf, lookKey } from '../doc/lookKey';
 import { briefMaterial, materialData, materialOf } from '../doc/materials';
+import { assertValidCollisionOverride, assertValidPhysicalOverride, resolveBodyPhysicalProperties } from '../assembly/physicalProperties';
+import { buildBoundingCylinderMeshMm } from '../robot/collisionProxy';
 import { evaluateDoc, partBreps, placeBody, type BodyResult, type EvalResult } from '../engine/evaluate';
+import { refusal } from '../engine/refusal';
 import { rotationMatrix } from '../engine/placement';
 import { solveDoc } from '../assembly/edit';
 import { BASE } from '../assembly/mates';
@@ -232,8 +235,46 @@ function clonePlacedBody(b: BodyResult, rotation: readonly number[], position: r
 interface ParticipatingBody {
   readonly id: string;
   readonly body: BodyResult;
+  /** Additional bodies belonging to the same overridden multi-body instance so all contact vertices contribute to supportPoints (#3877). */
+  readonly extraSupportBodies?: readonly BodyResult[];
   readonly densityGPerCm3: number;
   readonly brep?: Brep;
+  /** Optional COTS overridden mass (kg) and world-space CoM (mm) (#3877). */
+  readonly massKgOverride?: number;
+  readonly comWorldMmOverride?: Vec3Tuple;
+}
+
+/** Mass-weighted geometric centroid (mm) across one or more bodies, matching `computeAssemblyPhysicalReport`. */
+function combinedBodyCentroid(bodies: readonly BodyResult[], looksDoc: StudioDoc): Vec3Tuple | null {
+  let totalWeight = 0;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const b of bodies) {
+    if (!b.centroid) continue;
+    const density = densityGPerCm3Of(looksDoc, b);
+    const weight = b.volume !== null && b.volume > 0 && Number.isFinite(b.volume) ? b.volume * density : 0;
+    if (weight > 0) {
+      totalWeight += weight;
+      cx += weight * b.centroid[0];
+      cy += weight * b.centroid[1];
+      cz += weight * b.centroid[2];
+    }
+  }
+  if (totalWeight > 0) return [cx / totalWeight, cy / totalWeight, cz / totalWeight];
+  for (const b of bodies) {
+    if (b.centroid) return [b.centroid[0], b.centroid[1], b.centroid[2]];
+  }
+  return null;
+}
+
+function applyPlacementToPoint(rotation: readonly number[], position: readonly number[], local: readonly [number, number, number]): Vec3Tuple {
+  const R = rotationMatrix(rotation);
+  return [
+    R[0] * local[0] + R[1] * local[1] + R[2] * local[2] + position[0],
+    R[3] * local[0] + R[4] * local[1] + R[5] * local[2] + position[1],
+    R[6] * local[0] + R[7] * local[1] + R[8] * local[2] + position[2],
+  ];
 }
 
 function collectStabilityBodies(
@@ -257,6 +298,17 @@ function collectStabilityBodies(
 
   for (const b of bodies) {
     const densityGPerCm3 = densityGPerCm3Of(doc, b);
+    const resolvedPhys = resolveBodyPhysicalProperties(doc, b);
+    if (resolvedPhys?.overridden) {
+      out.push({
+        id: b.key,
+        body: b,
+        densityGPerCm3,
+        massKgOverride: resolvedPhys.massKg,
+        comWorldMmOverride: [resolvedPhys.comLocalMm[0], resolvedPhys.comLocalMm[1], resolvedPhys.comLocalMm[2]],
+      });
+      continue;
+    }
     const hasDirect = b.volume !== null && b.volume > 0 && Number.isFinite(b.volume) && !!b.centroid;
     const brep = hasDirect ? undefined : baseBrepFor(b.key);
     if (!hasDirect && !brep) continue;
@@ -270,7 +322,39 @@ function collectStabilityBodies(
         const placedBodies = options.placedInstanceBodies.get(inst.id);
         if (!placedBodies?.length) continue;
         const looksDoc = looksDocOf(inst);
+        if (inst.physicalOverride !== undefined) {
+          const ov = assertValidPhysicalOverride(inst.physicalOverride, `instances.${inst.id}.physicalOverride`);
+          const comWorld: Vec3Tuple | null = ov.centerOfMassLocal
+            ? applyPlacementToPoint(inst.rotation, inst.position, ov.centerOfMassLocal)
+            : combinedBodyCentroid(placedBodies, looksDoc);
+          if (comWorld) {
+            out.push({
+              id: inst.id,
+              body: placedBodies[0],
+              ...(placedBodies.length > 1 ? { extraSupportBodies: placedBodies.slice(1) } : {}),
+              densityGPerCm3: densityGPerCm3Of(looksDoc, placedBodies[0]),
+              massKgOverride: ov.massKg,
+              comWorldMmOverride: comWorld,
+            });
+            continue;
+          }
+        }
         for (const placed of placedBodies) {
+          const resolvedPhys = resolveBodyPhysicalProperties(looksDoc, placed);
+          if (resolvedPhys?.overridden) {
+            const id = placedBodies.length === 1 ? inst.id : `${inst.id}:${placed.key}`;
+            const comWorld = lookOf(looksDoc, placed).physicalOverride?.centerOfMassLocal
+              ? applyPlacementToPoint(inst.rotation, inst.position, resolvedPhys.comLocalMm)
+              : [resolvedPhys.comLocalMm[0], resolvedPhys.comLocalMm[1], resolvedPhys.comLocalMm[2]] as Vec3Tuple;
+            out.push({
+              id,
+              body: placed,
+              densityGPerCm3: densityGPerCm3Of(looksDoc, placed),
+              massKgOverride: resolvedPhys.massKg,
+              comWorldMmOverride: comWorld,
+            });
+            continue;
+          }
           if (placed.volume === null || !(placed.volume > 0) || !placed.centroid) continue;
           const densityGPerCm3 = densityGPerCm3Of(looksDoc, placed);
           const id = placedBodies.length === 1 ? inst.id : `${inst.id}:${placed.key}`;
@@ -292,7 +376,38 @@ function collectStabilityBodies(
         }
         if (!instBodies.length) continue;
         const looksDoc = looksDocOf(inst);
+        if (inst.physicalOverride !== undefined) {
+          const ov = assertValidPhysicalOverride(inst.physicalOverride, `instances.${inst.id}.physicalOverride`);
+          const placedAll = instBodies.map(b => clonePlacedBody(b, inst.rotation, inst.position));
+          const comWorld: Vec3Tuple | null = ov.centerOfMassLocal
+            ? applyPlacementToPoint(inst.rotation, inst.position, ov.centerOfMassLocal)
+            : combinedBodyCentroid(placedAll, looksDoc);
+          if (comWorld) {
+            out.push({
+              id: inst.id,
+              body: placedAll[0],
+              ...(placedAll.length > 1 ? { extraSupportBodies: placedAll.slice(1) } : {}),
+              densityGPerCm3: densityGPerCm3Of(looksDoc, instBodies[0]),
+              massKgOverride: ov.massKg,
+              comWorldMmOverride: comWorld,
+            });
+            continue;
+          }
+        }
         for (const localBody of instBodies) {
+          const resolvedPhys = resolveBodyPhysicalProperties(looksDoc, localBody);
+          if (resolvedPhys?.overridden) {
+            const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
+            const id = instBodies.length === 1 ? inst.id : `${inst.id}:${localBody.key}`;
+            out.push({
+              id,
+              body: placed,
+              densityGPerCm3: densityGPerCm3Of(looksDoc, localBody),
+              massKgOverride: resolvedPhys.massKg,
+              comWorldMmOverride: applyPlacementToPoint(inst.rotation, inst.position, resolvedPhys.comLocalMm),
+            });
+            continue;
+          }
           if (localBody.volume === null || !(localBody.volume > 0) || !localBody.centroid) continue;
           const placed = clonePlacedBody(localBody, inst.rotation, inst.position);
           const densityGPerCm3 = densityGPerCm3Of(looksDoc, localBody);
@@ -321,14 +436,19 @@ export function evaluateDocStability(
   const gravity = normalizeVec3(options.gravity ?? [0, 0, -1]);
   const normal: Vec3Tuple = [-gravity[0], -gravity[1], -gravity[2]];
 
+  const allBodiesOf = (item: ParticipatingBody): readonly BodyResult[] =>
+    item.extraSupportBodies ? [item.body, ...item.extraSupportBodies] : [item.body];
+
   let minH = Infinity;
   let maxH = -Infinity;
   for (const item of participating) {
-    const pos = item.body.mesh.positions;
-    for (let i = 0; i < pos.length; i += 3) {
-      const h = pos[i] * normal[0] + pos[i + 1] * normal[1] + pos[i + 2] * normal[2];
-      if (h < minH) minH = h;
-      if (h > maxH) maxH = h;
+    for (const body of allBodiesOf(item)) {
+      const pos = body.mesh.positions;
+      for (let i = 0; i < pos.length; i += 3) {
+        const h = pos[i] * normal[0] + pos[i + 1] * normal[1] + pos[i + 2] * normal[2];
+        if (h < minH) minH = h;
+        if (h > maxH) maxH = h;
+      }
     }
   }
   if (!Number.isFinite(minH) || !Number.isFinite(maxH)) return null;
@@ -344,11 +464,13 @@ export function evaluateDocStability(
   const collectAtHeight = (targetH: number): Vec3Tuple[] => {
     const pts: Vec3Tuple[] = [];
     for (const item of participating) {
-      const pos = item.body.mesh.positions;
-      for (let i = 0; i < pos.length; i += 3) {
-        const x = pos[i], y = pos[i + 1], z = pos[i + 2];
-        const h = x * normal[0] + y * normal[1] + z * normal[2];
-        if (Math.abs(h - targetH) <= contactTol) pts.push([x, y, z]);
+      for (const body of allBodiesOf(item)) {
+        const pos = body.mesh.positions;
+        for (let i = 0; i < pos.length; i += 3) {
+          const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+          const h = x * normal[0] + y * normal[1] + z * normal[2];
+          if (Math.abs(h - targetH) <= contactTol) pts.push([x, y, z]);
+        }
       }
     }
     return pts;
@@ -361,6 +483,13 @@ export function evaluateDocStability(
   if (!supportPoints.length) return null;
 
   const stabilityBodies: StabilityBodyInput[] = participating.map(item => {
+    if (item.massKgOverride !== undefined && item.comWorldMmOverride !== undefined) {
+      return {
+        id: item.id,
+        massKg: item.massKgOverride,
+        comMM: item.comWorldMmOverride,
+      };
+    }
     const b = item.body;
     if (b.volume !== null && b.volume > 0 && Number.isFinite(b.volume) && b.centroid) {
       // volume (mm³) * density (g/cm³) / 1e6 -> kg
@@ -458,6 +587,8 @@ export function evaluateDocDropSettle(
   const dz = options.dropHeightMm !== undefined ? (datumZ + options.dropHeightMm) - zMin : 0;
   const initialBottomZ = zMin + dz;
   const densityGPerCm3 = densityGPerCm3Of(doc, target);
+  const resolvedPhys = resolveBodyPhysicalProperties(doc, target);
+  const massKgOverride = resolvedPhys?.overridden ? resolvedPhys.massKg : undefined;
 
   let brep: Brep | undefined;
   try {
@@ -478,6 +609,7 @@ export function evaluateDocDropSettle(
       id: target.key,
       brep,
       densityGPerCm3,
+      ...(massKgOverride !== undefined ? { massKgOverride } : {}),
       initialPose: { positionMM: [0, 0, dz], orientationXYZW: [0, 0, 0, 1] },
     };
   } else {
@@ -494,7 +626,7 @@ export function evaluateDocDropSettle(
     const volMm3 = target.volume && target.volume > 0
       ? target.volume
       : 8 * halfExtentsMM[0] * halfExtentsMM[1] * halfExtentsMM[2];
-    const massKg = Math.max(1e-6, (volMm3 * densityGPerCm3) / 1e6);
+    const massKg = massKgOverride ?? Math.max(1e-6, (volMm3 * densityGPerCm3) / 1e6);
     partInput = {
       kind: 'box',
       id: target.key,
@@ -551,10 +683,50 @@ export function evaluateDocDropSettle(
   };
 }
 
-function buildClearancePartFromBodies(id: string, partBodies: readonly BodyResult[]): ClearancePartInput | null {
+function buildClearancePartFromBodies(
+  id: string,
+  partBodies: readonly BodyResult[],
+  partDoc?: StudioDoc,
+  instanceCollisionOverride?: CollisionOverride,
+): ClearancePartInput | null {
+  const effectiveOverride = instanceCollisionOverride
+    ?? (partDoc
+      ? partBodies.map(b => lookOf(partDoc, b).collisionOverride).find(o => o !== undefined && o.enabled !== false)
+      : undefined);
+  if (effectiveOverride !== undefined) {
+    const valid = assertValidCollisionOverride(effectiveOverride, `${id}.collisionOverride`);
+    if (!valid.enabled) return null;
+  }
+
+  const activeBodies = instanceCollisionOverride === undefined && partDoc
+    ? partBodies.filter(b => {
+        const ov = lookOf(partDoc, b).collisionOverride;
+        if (ov !== undefined) assertValidCollisionOverride(ov, `${id}:${b.key}.collisionOverride`);
+        return ov?.enabled !== false;
+      })
+    : partBodies;
+  if (activeBodies.length === 0) return null;
+
+  const mode = effectiveOverride?.mode;
+  const marginMm = effectiveOverride?.marginMm ?? 0;
+
+  // Custom body proxy: restrict clearance mesh to the designated body key (refuse if missing)
+  let targetBodies = activeBodies;
+  if (mode === 'custom_body' && effectiveOverride?.customBodyKey) {
+    const ck = effectiveOverride.customBodyKey.trim();
+    const match = partBodies.find(b => b.key === ck || (partDoc !== undefined && lookKey(partDoc.nodes, b) === ck));
+    if (!match) {
+      throw refusal(
+        'COLLISION_BODY_MISSING',
+        `${id}: collisionOverride customBodyKey "${ck}" was not found among part bodies (${partBodies.map(b => b.key).join(', ')}).`,
+      );
+    }
+    targetBodies = [match];
+  }
+
   let totalVerts = 0;
   let totalIndices = 0;
-  for (const b of partBodies) {
+  for (const b of targetBodies) {
     totalVerts += b.mesh.positions.length / 3;
     totalIndices += b.mesh.indices.length;
   }
@@ -566,7 +738,7 @@ function buildClearancePartFromBodies(id: string, partBodies: readonly BodyResul
 
   let vOffset = 0;
   let iOffset = 0;
-  for (const b of partBodies) {
+  for (const b of targetBodies) {
     const m = b.mesh;
     positions.set(m.positions, vOffset * 3);
     const triCount = m.indices.length / 3;
@@ -605,6 +777,75 @@ function buildClearancePartFromBodies(id: string, partBodies: readonly BodyResul
     }
     flushRun();
     vOffset += m.positions.length / 3;
+  }
+
+  if (mode === 'box' || mode === 'sphere') {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+    const center: Vec3Tuple = [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)];
+    if (mode === 'box') {
+      return {
+        id,
+        geometry: {
+          kind: 'box',
+          halfExtentsMM: [
+            Math.max(0.5 * (maxX - minX), 1e-4) + marginMm,
+            Math.max(0.5 * (maxY - minY), 1e-4) + marginMm,
+            Math.max(0.5 * (maxZ - minZ), 1e-4) + marginMm,
+          ],
+          localOffsetMM: center,
+        },
+      };
+    }
+    let maxR2 = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      const dx = positions[i] - center[0];
+      const dy = positions[i + 1] - center[1];
+      const dz = positions[i + 2] - center[2];
+      const r2 = dx * dx + dy * dy + dz * dz;
+      if (r2 > maxR2) maxR2 = r2;
+    }
+    return {
+      id,
+      geometry: {
+        kind: 'sphere',
+        radiusMM: Math.max(Math.sqrt(maxR2), 1e-4) + marginMm,
+        localOffsetMM: center,
+      },
+    };
+  }
+
+  if (mode === 'cylinder') {
+    const cyl = buildBoundingCylinderMeshMm(positions, marginMm);
+    return {
+      id,
+      geometry: {
+        kind: 'mesh',
+        positionsMM: cyl.positions,
+        indices: cyl.indices,
+      },
+    };
+  }
+
+  if (mode === 'convex_hull') {
+    const hull = convexHull(positions);
+    return {
+      id,
+      geometry: {
+        kind: 'mesh',
+        positionsMM: hull.positions,
+        indices: hull.indices,
+      },
+    };
   }
 
   return {
@@ -658,18 +899,18 @@ export async function evaluateDocMotionClearance(
   const parts: ClearancePartInput[] = [];
 
   if (solved.instances?.length) {
-    const basePart = buildClearancePartFromBodies(BASE, view.bodies);
+    const basePart = buildClearancePartFromBodies(BASE, view.bodies, solved);
     if (basePart) parts.push(basePart);
     for (const inst of solved.instances) {
       if (inst.hidden) continue;
       const placedBodies = (view.parts.get(inst.id) ?? []).map(b => clonePlacedBody(b, inst.rotation, inst.position));
-      const instPart = buildClearancePartFromBodies(inst.id, placedBodies);
+      const instPart = buildClearancePartFromBodies(inst.id, placedBodies, looksDocOf(inst), inst.collisionOverride);
       if (instPart) parts.push(instPart);
     }
   } else {
     // Multi-body base part without assembly instances: treat each body as an independent part.
     for (const b of view.bodies) {
-      const part = buildClearancePartFromBodies(b.key, [b]);
+      const part = buildClearancePartFromBodies(b.key, [b], solved);
       if (part) parts.push(part);
     }
   }

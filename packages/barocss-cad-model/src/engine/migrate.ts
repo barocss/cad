@@ -11,6 +11,7 @@ import { assertPocketFloorBindings } from './pocketFloor';
 import { assertDrivenSketchNode } from '../sketch/driven';
 import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRecipe';
 import { MATERIALS } from '../doc/materials';
+import { checkDocumentPhysicalOverrides } from './physicalOverridesCheck';
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { circularPatternSpanProblem } from './circularPatternSpan';
 import { alignDocumentProblem } from './alignRecipe';
@@ -255,6 +256,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (exprProblem) return { error: exprProblem };
   const sketchExprProblem = sketchExpressionsDocumentProblem(o, parameters);
   if (sketchExprProblem) return { error: sketchExprProblem };
+  const physicalOverrideProblem = physicalOverridesDocumentProblem(o);
+  if (physicalOverrideProblem) return { error: physicalOverrideProblem };
   const doc: StudioDoc = withConfigurationRowIdsOnDoc(
     withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters }),
   );
@@ -269,6 +272,11 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   }
   catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }
   return { doc: { ...upgradedDoc, outputs: prefixDoc(upgradedDoc, upgradedDoc.nodes.length).outputs }, notes };
+}
+
+function physicalOverridesDocumentProblem(raw: Record<string, unknown>, scope = 'doc'): string | null {
+  const problem = checkDocumentPhysicalOverrides(raw, scope);
+  return problem ? refusal(problem.code, problem.message).message : null;
 }
 
 // Raw skeleton structure only: no solving, defaults or coordinate changes.

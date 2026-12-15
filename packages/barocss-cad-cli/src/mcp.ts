@@ -19,6 +19,19 @@ import {
 } from '@barocss/cad-model/engine/directManipulation';
 import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
+import {
+  clearBodyCollisionOverride,
+  clearBodyPhysicalOverride,
+  clearInstanceCollisionOverride,
+  clearInstancePhysicalOverride,
+  computeAssemblyPhysicalReport,
+  listPhysicalOverrides,
+  setBodyCollisionOverride,
+  setBodyPhysicalOverride,
+  setInstanceCollisionOverride,
+  setInstancePhysicalOverride,
+} from '@barocss/cad-model/assembly/physicalProperties';
+import type { CollisionOverride, PhysicalOverride } from '@barocss/cad-model/doc/physicalOverride';
 import { applyInlineParamDefinition, parseInlineParamDefinition } from '@barocss/cad-model/engine/inlineParameter';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
 import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
@@ -2430,6 +2443,71 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.quality === 'number' ? { quality: args.quality } : {}),
         });
         return toolOk({ ok: manifest.allPassed, ...manifest });
+      }
+
+      case 'get_physical_overrides': {
+        const target = await resolveTargetDoc(session, args.path);
+        const overrides = listPhysicalOverrides(target.doc);
+        const includeReport = args.includeReport !== false;
+        let report: ReturnType<typeof computeAssemblyPhysicalReport> | undefined;
+        if (includeReport) {
+          const evalRes = evaluateDoc(target.doc, 0, 8, false);
+          if (!evalRes.ok) {
+            return toolRefusal({
+              code: evalRes.error.code ?? 'EVALUATION_FAILED',
+              message: evalRes.error.detail || evalRes.error.title,
+            });
+          }
+          report = computeAssemblyPhysicalReport(target.doc, evalRes.bodies);
+        }
+        return toolOk({
+          ok: true,
+          overrides,
+          ...(report ? { report } : {}),
+        });
+      }
+
+      case 'set_physical_override': {
+        const targetKind = args.targetKind;
+        const targetId = typeof args.targetId === 'string' ? args.targetId.trim() : '';
+        if ((targetKind !== 'body' && targetKind !== 'instance') || !targetId) {
+          return toolRefusal({
+            code: 'INPUT_TARGET',
+            message: 'set_physical_override requires targetKind ("body" | "instance") and non-empty targetId.',
+          });
+        }
+        const clearPhysical = args.clearPhysical === true || args.physicalOverride === null;
+        const clearCollision = args.clearCollision === true || args.collisionOverride === null;
+        const hasPhysicalSet = !clearPhysical && args.physicalOverride !== undefined;
+        const hasCollisionSet = !clearCollision && args.collisionOverride !== undefined;
+        if (!clearPhysical && !clearCollision && !hasPhysicalSet && !hasCollisionSet) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: 'set_physical_override requires at least one of physicalOverride, collisionOverride, clearPhysical, or clearCollision.',
+          });
+        }
+        let nextDoc = session.doc;
+        if (targetKind === 'body') {
+          if (clearPhysical) nextDoc = clearBodyPhysicalOverride(nextDoc, targetId);
+          else if (hasPhysicalSet) nextDoc = setBodyPhysicalOverride(nextDoc, targetId, args.physicalOverride as PhysicalOverride);
+          if (clearCollision) nextDoc = clearBodyCollisionOverride(nextDoc, targetId);
+          else if (hasCollisionSet) nextDoc = setBodyCollisionOverride(nextDoc, targetId, args.collisionOverride as CollisionOverride);
+        } else {
+          if (clearPhysical) nextDoc = clearInstancePhysicalOverride(nextDoc, targetId);
+          else if (hasPhysicalSet) nextDoc = setInstancePhysicalOverride(nextDoc, targetId, args.physicalOverride as PhysicalOverride);
+          if (clearCollision) nextDoc = clearInstanceCollisionOverride(nextDoc, targetId);
+          else if (hasCollisionSet) nextDoc = setInstanceCollisionOverride(nextDoc, targetId, args.collisionOverride as CollisionOverride);
+        }
+        const finalized = commitSessionDoc(session, nextDoc);
+        return toolOk({
+          ok: true,
+          targetKind,
+          targetId,
+          revision: finalized.revision,
+          digest: finalized.digest,
+          overrides: listPhysicalOverrides(nextDoc),
+          savedPath: finalized.path,
+        });
       }
 
       default: {

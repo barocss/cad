@@ -21,6 +21,7 @@ import { checkDocumentInspectionViews } from './inspectionViews';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentDesignForms } from './designFormsValidate';
 import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
+import { checkDocumentPhysicalOverrides } from './physicalOverridesCheck';
 import { checkDocumentSectionViews } from './sectionViews';
 import { checkDocumentCanvases } from './canvases';
 import { regionExtrudeProblem } from './regionExtrude';
@@ -409,6 +410,8 @@ function runPreSaveChecks(doc: StudioDoc): void {
   if (designFormsProblem) throw refused(designFormsProblem);
   const [frameIsolationFinding] = validateDocumentFrameIsolation(doc);
   if (frameIsolationFinding) throw refusal(frameIsolationFinding.code, frameIsolationFinding.reason);
+  const physicalProblem = checkDocumentPhysicalOverrides(doc as unknown as Record<string, unknown>);
+  if (physicalProblem) throw refusal(physicalProblem.code, physicalProblem.message);
   const [sectionProblem] = checkDocumentSectionViews(doc);
   if (sectionProblem) throw refused(sectionProblem);
   const [canvasProblem] = checkDocumentCanvases(doc);

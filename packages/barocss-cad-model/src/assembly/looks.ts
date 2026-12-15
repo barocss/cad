@@ -18,10 +18,10 @@ import { drivenRefusal, expandPatterns } from './patterns';
 export type LookSource = 'definition' | 'occurrence';
 /** A body's look as one occurrence shows it: the effective fields, and where each comes from. */
 export interface EffectiveLook extends InstanceLook {
-  from: { color?: LookSource; material?: LookSource; hidden?: LookSource; ghost?: LookSource; opacity?: LookSource; faces?: Record<string, LookSource> };
+  from: { color?: LookSource; material?: LookSource; hidden?: LookSource; ghost?: LookSource; opacity?: LookSource; faces?: Record<string, LookSource>; physicalOverride?: LookSource; collisionOverride?: LookSource };
 }
 /** The fields an override has. */
-export const LOOK_FIELDS = ['color', 'material', 'hidden', 'ghost', 'opacity', 'faces'] as const;
+export const LOOK_FIELDS = ['color', 'material', 'hidden', 'ghost', 'opacity', 'faces', 'physicalOverride', 'collisionOverride'] as const;
 export type LookField = typeof LOOK_FIELDS[number];
 
 const COLOUR = /^#[0-9a-f]{6}$/i;
@@ -61,6 +61,8 @@ function resolve(chain: readonly PartInstance[], path: readonly string[], key: s
     if (o.ghost !== undefined) { out.ghost = o.ghost; out.from.ghost = source; }
     if (o.opacity !== undefined) { out.opacity = o.opacity; out.from.opacity = source; }
     if (o.faces) for (const [f, c] of Object.entries(o.faces)) { (out.faces ??= {})[f] = c; (out.from.faces ??= {})[f] = source; }
+    if (o.physicalOverride !== undefined) { out.physicalOverride = o.physicalOverride; out.from.physicalOverride = source; }
+    if (o.collisionOverride !== undefined) { out.collisionOverride = o.collisionOverride; out.from.collisionOverride = source; }
   };
   take('definition', base);
   for (const layer of layersOf(chain, path)) take(layer.source, layer.looks[layer.prefix + key]);
@@ -99,6 +101,8 @@ export function looksDocOf(host: PartInstance, path: readonly string[] = []): St
     if (e.color !== undefined) next.color = e.color; if (e.material !== undefined) next.material = e.material; if (e.hidden !== undefined) next.hidden = e.hidden;
     if (e.ghost !== undefined) next.ghost = e.ghost; if (e.opacity !== undefined) next.opacity = e.opacity;
     if (e.faces) next.faces = e.faces;
+    if (e.physicalOverride !== undefined) next.physicalOverride = e.physicalOverride;
+    if (e.collisionOverride !== undefined) next.collisionOverride = e.collisionOverride;
     bodies[key] = next;
   }
   return { ...last, bodies };

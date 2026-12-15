@@ -217,6 +217,8 @@ export type DropSettlePartInput =
       readonly brep: Brep;
       readonly densityGPerCm3?: number;
       readonly densityKgPerM3?: number;
+      /** Optional COTS mass override in kg (takes precedence over geometry*density, #3877). */
+      readonly massKgOverride?: number;
       readonly initialPose?: EngineeringPose;
       readonly massPropertiesOptions?: BrepMassOptions;
     };

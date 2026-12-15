@@ -11,6 +11,7 @@ export * from './robot/preview';
 export * from './robot/units';
 export * from './robot/reports';
 export * from './robot/urdf';
+export * from './robot/collisionProxy';
 export * from './robot/urdfCheck';
 export * from './robot/mjcfCheck';
 export type { Motion } from './robot/motion';

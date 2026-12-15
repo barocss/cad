@@ -43,8 +43,21 @@ export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | 
         `        <inertia><ixx>${num(I[0])}</ixx><ixy>${num(I[1])}</ixy><ixz>${num(I[2])}</ixz><iyy>${num(I[4])}</iyy><iyz>${num(I[5])}</iyz><izz>${num(I[8])}</izz></inertia>`, '      </inertial>');
     } else out.push('      <inertial>', '        <mass>1e-9</mass>', '        <inertia><ixx>1e-15</ixx><ixy>0</ixy><ixz>0</ixz><iyy>1e-15</iyy><iyz>0</iyz><izz>1e-15</izz></inertia>', '      </inertial>');
     if (m) {
-      files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(m.visual.positions, m.visual.indices, `barocss ${n} visual (m)`) }, { path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(m.hull.positions, m.hull.indices, `barocss ${n} convex hull (m)`) });
-      out.push(`      <visual name="visual"><geometry><mesh><uri>meshes/${n}.stl</uri></mesh></geometry></visual>`, `      <collision name="collision"><geometry><mesh><uri>meshes/${n}_collision.stl</uri></mesh></geometry></collision>`);
+      files.push({ path: `meshes/${n}.stl`, data: encodeBinaryStl(m.visual.positions, m.visual.indices, `barocss ${n} visual (m)`) });
+      out.push(`      <visual name="visual"><geometry><mesh><uri>meshes/${n}.stl</uri></mesh></geometry></visual>`);
+      const col = m.collision;
+      if (col.kind === 'mesh') {
+        const label = col.mode === 'convex_hull' ? 'convex hull' : col.mode;
+        files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(col.positions, col.indices, `barocss ${n} ${label} (m)`) });
+        out.push(`      <collision name="collision"><geometry><mesh><uri>meshes/${n}_collision.stl</uri></mesh></geometry></collision>`);
+      } else if (col.kind === 'box') {
+        out.push(`      <collision name="collision"><pose>${nums(col.centerM)} 0 0 0</pose><geometry><box><size>${nums(col.sizeM)}</size></box></geometry></collision>`);
+      } else if (col.kind === 'cylinder') {
+        out.push(`      <collision name="collision"><pose>${nums(col.centerM)} ${nums(col.rpy)}</pose><geometry><cylinder><radius>${num(col.radiusM)}</radius><length>${num(col.lengthM)}</length></cylinder></geometry></collision>`);
+      } else if (col.kind === 'sphere') {
+        out.push(`      <collision name="collision"><pose>${nums(col.centerM)} 0 0 0</pose><geometry><sphere><radius>${num(col.radiusM)}</radius></sphere></geometry></collision>`);
+      }
+      // col.kind === 'disabled' -> visual & inertial kept, <collision> omitted (#3877)
     }
     out.push('    </link>');
   }

@@ -127,9 +127,13 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
   }
 
   if (part.kind === 'brep') {
-    const densityGPerCm3 = resolveBrepDensityGPerCm3(part);
-    const props = brepMassProperties(part.brep, densityGPerCm3, part.massPropertiesOptions);
-    const massKg = assertFiniteNumber(props.mass / 1000, 'brep massKg', 1e-6, 1e6);
+    const massKg = part.massKgOverride !== undefined
+      ? assertFiniteNumber(part.massKgOverride, 'part.massKgOverride', 1e-6, 1e6)
+      : (() => {
+          const densityGPerCm3 = resolveBrepDensityGPerCm3(part);
+          const props = brepMassProperties(part.brep, densityGPerCm3, part.massPropertiesOptions);
+          return assertFiniteNumber(props.mass / 1000, 'brep massKg', 1e-6, 1e6);
+        })();
     const mesh = tessellateBrep(part.brep, part.massPropertiesOptions?.segmentsPerQuarter !== undefined
       ? { segmentsPerQuarter: part.massPropertiesOptions.segmentsPerQuarter }
       : undefined);

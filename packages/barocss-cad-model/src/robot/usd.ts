@@ -63,9 +63,61 @@ export function exportUsd(tree: JointTree, partOf: (part: string) => UrdfPart | 
       out.push(`        float physics:mass = ${num(li.massKg)}`, `        point3f physics:centerOfMass = ${tuple(li.comM)}`, `        float3 physics:diagonalInertia = ${tuple(e.values)}`, `        quatf physics:principalAxes = ${tuple(quatOf(A))}`);
     } else out.push('        float physics:mass = 1e-9', '        float3 physics:diagonalInertia = (1e-15, 1e-15, 1e-15)');
     if (m) {
-      out.push('        def Mesh "visual"', '        {', ...meshLines('            ', m.visual.positions, m.visual.indices), '        }',
-        '        def Mesh "collision" (', '            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]', '        )', '        {',
-        '            uniform token physics:approximation = "convexHull"', '            uniform token purpose = "guide"', ...meshLines('            ', m.hull.positions, m.hull.indices), '        }');
+      out.push('        def Mesh "visual"', '        {', ...meshLines('            ', m.visual.positions, m.visual.indices), '        }');
+      const col = m.collision;
+      if (col.kind === 'mesh') {
+        const approx = col.mode === 'convex_hull' ? 'convexHull' : 'none';
+        out.push(
+          '        def Mesh "collision" (',
+          '            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]',
+          '        )',
+          '        {',
+          `            uniform token physics:approximation = "${approx}"`,
+          '            uniform token purpose = "guide"',
+          ...meshLines('            ', col.positions, col.indices),
+          '        }',
+        );
+      } else if (col.kind === 'box') {
+        out.push(
+          '        def Cube "collision" (',
+          '            prepend apiSchemas = ["PhysicsCollisionAPI"]',
+          '        )',
+          '        {',
+          '            double size = 1',
+          `            double3 xformOp:translate = ${tuple(col.centerM)}`,
+          `            float3 xformOp:scale = ${tuple(col.sizeM)}`,
+          '            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]',
+          '            uniform token purpose = "guide"',
+          '        }',
+        );
+      } else if (col.kind === 'cylinder') {
+        out.push(
+          '        def Cylinder "collision" (',
+          '            prepend apiSchemas = ["PhysicsCollisionAPI"]',
+          '        )',
+          '        {',
+          `            uniform token axis = "${col.axis}"`,
+          `            double radius = ${num(col.radiusM)}`,
+          `            double height = ${num(col.lengthM)}`,
+          `            double3 xformOp:translate = ${tuple(col.centerM)}`,
+          '            uniform token[] xformOpOrder = ["xformOp:translate"]',
+          '            uniform token purpose = "guide"',
+          '        }',
+        );
+      } else if (col.kind === 'sphere') {
+        out.push(
+          '        def Sphere "collision" (',
+          '            prepend apiSchemas = ["PhysicsCollisionAPI"]',
+          '        )',
+          '        {',
+          `            double radius = ${num(col.radiusM)}`,
+          `            double3 xformOp:translate = ${tuple(col.centerM)}`,
+          '            uniform token[] xformOpOrder = ["xformOp:translate"]',
+          '            uniform token purpose = "guide"',
+          '        }',
+        );
+      }
+      // col.kind === 'disabled' -> visual & PhysicsMassAPI kept, collision prim omitted (#3877)
     }
     // (O12: each frame on this link an Xform beneath it, at its pose in the link frame: it moves with the rigid body and
     // adds no body, mass or joint — a fixed joint to a prim that is not a rigid body would tie the link to the world.)
