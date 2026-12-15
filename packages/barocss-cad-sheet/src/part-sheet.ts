@@ -292,10 +292,18 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (typeof rawNewRule === 'boolean') {
           newRule = rawNewRule;
         } else if (isRecord(rawNewRule)) {
-          for (const key of ['kFactor', 'bendDeduction', 'bendAllowance', 'referenceAngle', 'rollRatioThreshold'] as const) {
-            if (rawNewRule[key] !== undefined && (typeof rawNewRule[key] !== 'number' || !Number.isFinite(rawNewRule[key] as number))) {
-              return fail('PARAMETER', `newRule.${key} must be a finite number (got ${String(rawNewRule[key])})`);
+          const rawNewRuleRec = rawNewRule as Record<string, unknown>;
+          for (const key of ['kFactor', 'bendDeduction', 'bendAllowance', 'referenceAngle', 'referenceAngleDeg', 'rollRatioThreshold'] as const) {
+            if (rawNewRuleRec[key] !== undefined && (typeof rawNewRuleRec[key] !== 'number' || !Number.isFinite(rawNewRuleRec[key] as number))) {
+              return fail('PARAMETER', `newRule.${key} must be a finite number (got ${String(rawNewRuleRec[key])})`);
             }
+          }
+          if (
+            typeof rawNewRuleRec.referenceAngle === 'number'
+            && typeof rawNewRuleRec.referenceAngleDeg === 'number'
+            && Math.abs(rawNewRuleRec.referenceAngle - rawNewRuleRec.referenceAngleDeg) > 1e-9
+          ) {
+            return fail('PARAMETER', 'newRule.referenceAngle and newRule.referenceAngleDeg conflict');
           }
           if (typeof rawNewRule.rollRatioThreshold === 'number' && !(rawNewRule.rollRatioThreshold > 0)) {
             return fail('PARAMETER', `newRule.rollRatioThreshold must be positive (got ${rawNewRule.rollRatioThreshold})`);
@@ -306,15 +314,14 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           if (rawNewRule.unfoldMethod !== undefined && rawNewRule.unfoldMethod !== 'k_factor' && rawNewRule.unfoldMethod !== 'deduction' && rawNewRule.unfoldMethod !== 'allowance') {
             return fail('PARAMETER', `newRule.unfoldMethod must be "k_factor", "deduction", or "allowance" (got ${String(rawNewRule.unfoldMethod)})`);
           }
+          const newRuleRefAngle = (rawNewRuleRec.referenceAngle ?? rawNewRuleRec.referenceAngleDeg) as number | undefined;
           newRule = {
             ...(rawNewRule.bendRadius !== undefined ? { bendRadius: dim(rawNewRule.bendRadius as CadPartDim, 'newRule.bendRadius', true) } : {}),
             ...(typeof rawNewRule.kFactor === 'number' ? { kFactor: rawNewRule.kFactor } : {}),
             ...(rawNewRule.unfoldMethod !== undefined ? { unfoldMethod: rawNewRule.unfoldMethod as SheetUnfoldMethod } : {}),
             ...(typeof rawNewRule.bendDeduction === 'number' ? { bendDeduction: rawNewRule.bendDeduction } : {}),
             ...(typeof rawNewRule.bendAllowance === 'number' ? { bendAllowance: rawNewRule.bendAllowance } : {}),
-            ...(typeof rawNewRule.referenceAngle === 'number'
-              ? { referenceAngleDeg: rawNewRule.referenceAngle }
-              : {}),
+            ...(newRuleRefAngle !== undefined ? { referenceAngleDeg: newRuleRefAngle } : {}),
             ...(typeof rawNewRule.rollRatioThreshold === 'number' ? { rollRatioThreshold: rawNewRule.rollRatioThreshold } : {}),
           };
         } else {
@@ -326,6 +333,11 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const bendAllowanceVal = f.bendAllowance as number | undefined;
       const referenceAngleDeg = (f.referenceAngle ?? f.referenceAngleDeg) as number | undefined;
       const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
+      const hasTopLevelRule = table !== undefined || K !== undefined || hasPressBrake;
+      const hasNewRule = newRule === true || (typeof newRule === 'object' && newRule !== null);
+      if (hasTopLevelRule && hasNewRule) {
+        return fail('PARAMETER', 'give sheet-recognize either top-level unfold rules (kFactor/bendTable/unfoldMethod/bendDeduction/bendAllowance) OR newRule (not both)');
+      }
       if (table !== undefined && (K !== undefined || hasPressBrake)) {
         return fail('PARAMETER', 'give the sheet a kFactor or a bendTable (one of them)');
       }

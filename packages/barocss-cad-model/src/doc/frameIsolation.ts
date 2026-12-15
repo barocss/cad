@@ -227,14 +227,20 @@ export function publishedElementMatches(
   },
 ): boolean {
   if (!published?.length) return false;
+  const wantedRef = query.sourceRef?.trim();
   for (const el of published) {
     if (query.id !== undefined && el.id === query.id) {
       if (query.kind !== undefined && el.kind !== query.kind) continue;
       return true;
     }
-    if (query.sourcePart !== undefined && el.sourcePart === query.sourcePart) {
+    if (
+      query.sourcePart !== undefined
+      && wantedRef !== undefined
+      && wantedRef.length > 0
+      && el.sourcePart === query.sourcePart
+    ) {
       if (query.kind !== undefined && el.kind !== query.kind) continue;
-      if (query.sourceRef === undefined || el.sourceRef === query.sourceRef || el.id === query.sourceRef) {
+      if (el.sourceRef === wantedRef || el.id === wantedRef) {
         return true;
       }
     }
@@ -727,82 +733,90 @@ export function validateDocumentFrameIsolation(
   if (!isRecord(doc) || seen.has(doc)) return [];
   seen.add(doc);
 
-  const findings: FrameIsolationFinding[] = [];
-  const docPublished: PublishedElement[] = [
-    ...inheritedPublished,
-    ...(Array.isArray(doc.publishedElements) ? doc.publishedElements.filter(isRecord) as unknown as PublishedElement[] : []),
-  ];
+  try {
+    const findings: FrameIsolationFinding[] = [];
+    const docPublished: PublishedElement[] = [
+      ...inheritedPublished,
+      ...(Array.isArray(doc.publishedElements) ? doc.publishedElements.filter(isRecord) as unknown as PublishedElement[] : []),
+    ];
 
-  // Validate this document itself (including value checks + local-only checks when active)
-  findings.push(
-    ...validatePartFrameIsolation(doc, {
-      partId: selfPartId,
-      siblingPartIds: parentSiblingIds,
-      publishedElements: inheritedPublished,
-      isolation: instanceIsolation,
-    }),
-  );
+    // Validate this document itself (including value checks + local-only checks when active)
+    findings.push(
+      ...validatePartFrameIsolation(doc, {
+        partId: selfPartId,
+        siblingPartIds: parentSiblingIds,
+        publishedElements: inheritedPublished,
+        isolation: instanceIsolation,
+      }),
+    );
 
-  // Validate all assembly instances
-  const instances = Array.isArray(doc.instances) ? doc.instances : [];
-  if (instances.length > 0) {
-    const allIds = instances
-      .filter((inst): inst is PartInstance => isRecord(inst) && typeof inst.id === 'string')
-      .map(inst => inst.id);
-    for (const inst of instances) {
-      if (!isRecord(inst)) continue;
-      if (inst.frameIsolation !== undefined && !isValidFrameIsolationValue(inst.frameIsolation)) {
-        const reason = `Part "${String(inst.id)}": frameIsolation must be "shared" or "local-only".`;
-        findings.push({ code: 'VALUE', partId: String(inst.id), reason, message: `[VALUE] ${reason}` });
+    // Validate all assembly instances (each instance is checked under its own partId/sibling/isolation context)
+    const instances = Array.isArray(doc.instances) ? doc.instances : [];
+    if (instances.length > 0) {
+      const allIds = instances
+        .filter((inst): inst is PartInstance => isRecord(inst) && typeof inst.id === 'string')
+        .map(inst => inst.id);
+      for (const inst of instances) {
+        if (!isRecord(inst)) continue;
+        if (inst.frameIsolation !== undefined && !isValidFrameIsolationValue(inst.frameIsolation)) {
+          const reason = `Part "${String(inst.id)}": frameIsolation must be "shared" or "local-only".`;
+          findings.push({ code: 'VALUE', partId: String(inst.id), reason, message: `[VALUE] ${reason}` });
+        }
+        if (!isRecord(inst.doc)) continue;
+        const siblingIds = new Set<string>(['base']);
+        for (const otherId of allIds) {
+          if (otherId !== inst.id) siblingIds.add(otherId);
+        }
+        const childIsolation = isValidFrameIsolationValue(inst.frameIsolation) ? inst.frameIsolation : undefined;
+        findings.push(
+          ...validateDocumentFrameIsolation(
+            inst.doc as StudioDoc,
+            seen,
+            docPublished,
+            siblingIds,
+            inst.id,
+            childIsolation,
+          ),
+        );
       }
-      if (!isRecord(inst.doc)) continue;
-      const siblingIds = new Set<string>(['base']);
-      for (const otherId of allIds) {
-        if (otherId !== inst.id) siblingIds.add(otherId);
-      }
-      const childIsolation = isValidFrameIsolationValue(inst.frameIsolation) ? inst.frameIsolation : undefined;
-      findings.push(
-        ...validateDocumentFrameIsolation(
-          inst.doc as StudioDoc,
-          seen,
-          docPublished,
-          siblingIds,
-          inst.id,
-          childIsolation,
-        ),
-      );
     }
-  }
 
-  // Validate pending part revisions (preserving sibling part IDs so custom-named sibling refs are caught)
-  if (isRecord(doc.pendingParts)) {
-    const allInstIds = instances
-      .filter((inst): inst is PartInstance => isRecord(inst) && typeof inst.id === 'string')
-      .map(inst => inst.id);
-    for (const [pendingId, entry] of Object.entries(doc.pendingParts)) {
-      if (!isRecord(entry) || !isRecord(entry.doc)) continue;
-      const matchingInstances = instances.filter(i => isRecord(i) && isRecord(i.part) && i.part.id === pendingId);
-      const placed = matchingInstances[0];
-      const ownIds = new Set(matchingInstances.map(i => i.id));
-      const pendingSiblingIds = new Set<string>(['base']);
-      for (const otherId of allInstIds) {
-        if (!ownIds.has(otherId)) pendingSiblingIds.add(otherId);
+    // Validate pending part revisions (preserving sibling part IDs and strictest placed instance isolation)
+    if (isRecord(doc.pendingParts)) {
+      const allInstIds = instances
+        .filter((inst): inst is PartInstance => isRecord(inst) && typeof inst.id === 'string')
+        .map(inst => inst.id);
+      for (const [pendingId, entry] of Object.entries(doc.pendingParts)) {
+        if (!isRecord(entry) || !isRecord(entry.doc)) continue;
+        const matchingInstances = instances.filter(i => isRecord(i) && isRecord(i.part) && i.part.id === pendingId);
+        const placed = matchingInstances[0];
+        const ownIds = new Set(matchingInstances.map(i => i.id));
+        const pendingSiblingIds = new Set<string>(['base']);
+        for (const otherId of allInstIds) {
+          if (!ownIds.has(otherId)) pendingSiblingIds.add(otherId);
+        }
+        const pendingIso: PartFrameIsolation | undefined = matchingInstances.some(i => partFrameIsolationOf(i) === 'local-only')
+          ? 'local-only'
+          : placed && isValidFrameIsolationValue(placed.frameIsolation)
+            ? placed.frameIsolation
+            : undefined;
+        findings.push(
+          ...validateDocumentFrameIsolation(
+            entry.doc as StudioDoc,
+            seen,
+            docPublished,
+            pendingSiblingIds,
+            `pending:${pendingId}`,
+            pendingIso,
+          ),
+        );
       }
-      const pendingIso = placed && isValidFrameIsolationValue(placed.frameIsolation) ? placed.frameIsolation : undefined;
-      findings.push(
-        ...validateDocumentFrameIsolation(
-          entry.doc as StudioDoc,
-          seen,
-          docPublished,
-          pendingSiblingIds,
-          `pending:${pendingId}`,
-          pendingIso,
-        ),
-      );
     }
-  }
 
-  return findings;
+    return findings;
+  } finally {
+    seen.delete(doc);
+  }
 }
 
 /** First frame-isolation validation message across a raw document value, or null when valid (for `validate.ts`). */

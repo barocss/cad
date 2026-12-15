@@ -1129,7 +1129,26 @@ export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeR
   const { targetBrep, existingSheet, faceName, thickness, fail } = input;
   const newRuleObj = typeof input.newRule === 'object' && input.newRule !== null ? input.newRule : undefined;
   const generateRule = input.newRule === true || newRuleObj !== undefined;
-  const rollThreshold = newRuleObj?.rollRatioThreshold ?? input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
+  if ((input.rules !== undefined || input.pressBrake !== undefined) && generateRule) {
+    return fail('PARAMETER', 'give sheet-recognize either top-level unfold rules (rules/pressBrake) OR newRule (not both)');
+  }
+  const newRuleRefAlias = newRuleObj as (SheetRecognizeNewRuleSpec & { readonly referenceAngle?: number }) | undefined;
+  if (
+    newRuleRefAlias?.referenceAngle !== undefined
+    && newRuleRefAlias.referenceAngleDeg !== undefined
+    && Math.abs(newRuleRefAlias.referenceAngle - newRuleRefAlias.referenceAngleDeg) > 1e-9
+  ) {
+    return fail('PARAMETER', 'newRule.referenceAngle and newRule.referenceAngleDeg conflict');
+  }
+  const normalizedNewRuleObj: SheetRecognizeNewRuleSpec | undefined = newRuleObj
+    ? {
+        ...newRuleObj,
+        ...(newRuleObj.referenceAngleDeg === undefined && newRuleRefAlias?.referenceAngle !== undefined
+          ? { referenceAngleDeg: newRuleRefAlias.referenceAngle }
+          : {}),
+      }
+    : undefined;
+  const rollThreshold = normalizedNewRuleObj?.rollRatioThreshold ?? input.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
   const din6935RollCorrection = input.din6935RollCorrection ?? true;
 
   const measurement = measureSheetBody(targetBrep, {
@@ -1166,7 +1185,7 @@ export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeR
   }
 
   const resolvedBendRadius =
-    newRuleObj?.bendRadius
+    normalizedNewRuleObj?.bendRadius
     ?? input.bendRadius
     ?? (measurement.bendRadii.length > 0 ? measurement.bendRadii[0] : detectedThickness);
   if (!Number.isFinite(resolvedBendRadius) || !(resolvedBendRadius > 0)) {
@@ -1178,13 +1197,14 @@ export function buildSheetRecognize(input: SheetRecognizeInput): SheetRecognizeR
   let bendDeduction90: number | undefined;
   let bendAllowance90: number | undefined;
 
-  const pbSpec: PressBrakeUnfoldSpec | undefined = newRuleObj && (
-    newRuleObj.unfoldMethod !== undefined
-    || newRuleObj.bendDeduction !== undefined
-    || newRuleObj.bendAllowance !== undefined
-    || newRuleObj.kFactor !== undefined
+  const pbSpec: PressBrakeUnfoldSpec | undefined = normalizedNewRuleObj && (
+    normalizedNewRuleObj.unfoldMethod !== undefined
+    || normalizedNewRuleObj.bendDeduction !== undefined
+    || normalizedNewRuleObj.bendAllowance !== undefined
+    || normalizedNewRuleObj.kFactor !== undefined
+    || normalizedNewRuleObj.referenceAngleDeg !== undefined
   )
-    ? newRuleObj
+    ? normalizedNewRuleObj
     : input.pressBrake;
 
   if (input.rules) {

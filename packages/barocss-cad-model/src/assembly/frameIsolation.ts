@@ -208,6 +208,12 @@ export function computeAssemblyInvalidationRadius(
     }
   }
 
+  // Fixed non-dirty parts ('base' and unedited `grounded: true` chassis parts) have immutable geometry & pose,
+  // so mate BFS includes mates touching them without propagating across them into unrelated sibling subtrees.
+  const afterById = new Map(afterInstances.map(inst => [inst.id, inst]));
+  const isFixedNonDirty = (p: string): boolean =>
+    p === 'base' || (!dirty.has(p) && afterById.get(p)?.grounded === true);
+
   let mateExpanded = true;
   while (mateExpanded) {
     mateExpanded = false;
@@ -218,6 +224,7 @@ export function computeAssemblyInvalidationRadius(
       if (touchedParts.has(pa) || touchedParts.has(pb)) {
         affectedMateIds.add(m.id);
         for (const p of [pa, pb]) {
+          if (isFixedNonDirty(p)) continue;
           if (!touchedParts.has(p)) {
             touchedParts.add(p);
             mateExpanded = true;

@@ -222,17 +222,47 @@ export function sheetBendTable(
   if (typeof T !== 'number' || !Number.isFinite(T) || !(T > 0)) {
     throw sheetMetalError('PARAMETER', `sheetBendTable requires finite positive thickness (got ${String(T)})`);
   }
+  const hasExplicitThreshold = options.din6935RollThreshold !== undefined;
   const threshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
   if (typeof threshold !== 'number' || !Number.isFinite(threshold) || !(threshold > 0)) {
     throw sheetMetalError('PARAMETER', `sheetBendTable din6935RollThreshold must be finite and positive (got ${String(threshold)})`);
   }
   return source.bends.map((b, idx) => {
+    if (!b || typeof b !== 'object') {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] must be an object`);
+    }
     const angleDeg = b.angleDeg ?? b.angle;
+    if (typeof angleDeg !== 'number' || !Number.isFinite(angleDeg) || !(angleDeg > 0 && angleDeg < 180)) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] angleDeg must be finite and strictly within (0, 180) (got ${String(angleDeg)})`);
+    }
+    if (typeof b.radius !== 'number' || !Number.isFinite(b.radius) || b.radius < 0) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] radius must be finite and non-negative (got ${String(b.radius)})`);
+    }
+    if (typeof b.kFactor !== 'number' || !Number.isFinite(b.kFactor) || b.kFactor < 0 || b.kFactor > 1) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] kFactor must lie in [0, 1] (got ${String(b.kFactor)})`);
+    }
+    if (typeof b.allowance !== 'number' || !Number.isFinite(b.allowance) || b.allowance < 0) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] allowance must be finite and non-negative (got ${String(b.allowance)})`);
+    }
     const includedAngleDeg = b.includedAngleDeg ?? b.includedAngle ?? (180 - angleDeg);
+    if (typeof includedAngleDeg !== 'number' || !Number.isFinite(includedAngleDeg)) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] includedAngleDeg must be finite (got ${String(includedAngleDeg)})`);
+    }
+    if (b.setback !== undefined && (typeof b.setback !== 'number' || !Number.isFinite(b.setback))) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] setback must be finite (got ${String(b.setback)})`);
+    }
+    if (b.deduction !== undefined && (typeof b.deduction !== 'number' || !Number.isFinite(b.deduction))) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] deduction must be finite (got ${String(b.deduction)})`);
+    }
     const theta = (angleDeg * Math.PI) / 180;
     const setback = b.setback ?? outsideSetback(theta, b.radius, T);
     const deduction = b.deduction ?? bendDeduction(theta, b.radius, T, b.kFactor);
-    const classification = b.classification ?? classifyBendDin6935(b.radius, T, threshold);
+    if (!Number.isFinite(setback) || !Number.isFinite(deduction)) {
+      throw sheetMetalError('PARAMETER', `sheetBendTable bends[${idx}] produced non-finite setback or deduction`);
+    }
+    const classification = hasExplicitThreshold
+      ? classifyBendDin6935(b.radius, T, threshold)
+      : (b.classification ?? classifyBendDin6935(b.radius, T, threshold));
     return {
       index: idx + 1,
       name: b.name,
