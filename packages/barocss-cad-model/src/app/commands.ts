@@ -2364,8 +2364,25 @@ const allCommands: Command[] = [
       }
       return ok;
     },
+    ...(kind === 'intersect' ? {
+      steps: (ctx: Ctx) => {
+        const picked = selectedBodies(ctx.selection);
+        if (picked.length !== 2) return [{ label: 'Bodies', text: 'Select two solid bodies that overlap in 3D.', done: false }];
+        const a = ctx.bodies[picked[0]], b = ctx.bodies[picked[1]];
+        if (a?.topology?.kind === 'sheet' || b?.topology?.kind === 'sheet') {
+          return [{ label: 'Bodies', text: 'Select solid bodies (open surfaces cannot use solid Intersect).', done: false }];
+        }
+        if (a && b && !boundsOverlap3D(a.mesh.bounds, b.mesh.bounds)) {
+          return [{ label: 'Bodies', text: 'The two bodies do not overlap in 3D — move them into overlap first.', done: false }];
+        }
+        return [{ label: 'Bodies', text: a && b ? `${a.key} ∩ ${b.key}` : 'Two bodies selected', done: true }];
+      },
+    } : {}),
     build: (ctx, v) => {
       const picked = selectedBodies(ctx.selection);
+      if (kind === 'union' ? picked.length < 2 : picked.length !== 2) {
+        throw refusal('VALUE', kind === 'union' ? 'Select two or more solid bodies before running Union.' : 'Select two solid bodies before running this boolean operation.');
+      }
       if (picked.some(i => ctx.bodies[i]?.topology?.kind === 'sheet')) {
         throw refusal('VALUE', 'Select solid bodies to combine: open surfaces cannot use solid booleans (use Sew or Thicken first).');
       }
@@ -2415,7 +2432,11 @@ const allCommands: Command[] = [
       }
       if (kind === 'intersect') {
         const evaluated = evaluateDoc(nextDoc, 0);
-        if (evaluated.ok && !evaluated.bodies.some(body => refOf(body).node === nextIndex)) {
+        if (!evaluated.ok) {
+          throw refusal('VALUE', evaluated.error.hint ? `${evaluated.error.title}: ${evaluated.error.hint}` : evaluated.error.title || 'Intersect failed: the two bodies do not have a valid 3D overlap.');
+        }
+        const hit = evaluated.bodies.find(body => refOf(body).node === nextIndex);
+        if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
           throw refusal('VALUE', 'The two bodies have no 3D overlap: Intersect would delete both bodies. Move them so their volumes overlap first.');
         }
       }
