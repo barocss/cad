@@ -304,3 +304,88 @@ test('reloadKicadPcbInstance updates placed PCB sub-assembly inside outer enclos
   const evalAfter = evaluateDoc(reloadedAsm.assemblyDoc, 0);
   assert.equal(evalAfter.ok, true, `evalAfter failed: ${JSON.stringify(!evalAfter.ok && evalAfter.error)}`);
 });
+
+test('#4145 reloadKicadPcbDocument shifts targetPlaneRef and constructPoint (numeric & object) on downstream nodes when board node count changes', () => {
+  // Initial PCB has 1 mounting hole; updated PCB adds a 2nd mounting hole so boardEnd shifts (+1)
+  const initialSrc = makeFixturePcb({ width: 60, height: 40, thickness: 1.6, revision: '1.0' });
+  const { doc: imported } = importKicadPcbDocument(initialSrc, { fileName: 'shift.kicad_pcb' });
+  const oldEnd = imported.nodes.length - 1;
+  const planeIdx = oldEnd + 1;
+  const skelIdx = oldEnd + 2;
+  const skIdx = oldEnd + 3;
+
+  const docWithDownstream: StudioDoc = withIds({
+    ...imported,
+    nodes: [
+      ...imported.nodes,
+      {
+        kind: 'offset-plane',
+        source: { kind: 'plane', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+        offset: 12,
+      },
+      {
+        kind: 'skeleton',
+        points: [[0, 0, 18], [0, 0, 24]],
+        segments: [[0, 1]],
+      },
+      {
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [-5, -5],
+        max: [5, 5],
+        planeRef: planeIdx,
+        derivedLink: {
+          version: 1,
+          sourceComponentId: 'sub',
+          publishedId: 'pub_0',
+          sourceRevision: 'r1',
+          targetPlaneRef: planeIdx,
+        },
+      },
+      {
+        kind: 'extrude',
+        sketch: skIdx,
+        fromObject: { constructPoint: skelIdx },
+        to: { constructPoint: { node: skelIdx, point: 1 } },
+      },
+      {
+        kind: 'sweep',
+        sketch: skIdx,
+        path: [{ kind: 'straight', length: 30, branch: { atRatio: 0.5, toward: 'y', childSweepNode: skIdx + 3 } }],
+      },
+      {
+        kind: 'sweep',
+        sketch: skIdx,
+        path: [{ kind: 'straight', length: 20 }],
+        parentBranch: { sweepNode: skIdx + 2, stepIndex: 0, branchId: 'b0' },
+      },
+    ],
+  });
+
+  // Reload with >64 vias included so overflow drill batch adds +3 board nodes (forcing non-zero delta)
+  const overflowViaSrc = makeFixturePcb({ width: 60, height: 40, thickness: 1.6, revision: '2.0', extraVias: 70 });
+  const reloaded = reloadKicadPcbDocument(docWithDownstream, overflowViaSrc, { drills: { includeVias: true } });
+  const delta = reloaded.doc.nodes.length - docWithDownstream.nodes.length;
+  assert.ok(delta !== 0, `expected non-zero board node count delta when adding mounting hole, got ${delta}`);
+
+  const shiftedSk = reloaded.doc.nodes[skIdx + delta] as { planeRef?: number; derivedLink?: { targetPlaneRef?: number } };
+  assert.equal(shiftedSk.planeRef, planeIdx + delta);
+  assert.equal(shiftedSk.derivedLink?.targetPlaneRef, planeIdx + delta);
+
+  const shiftedEx = reloaded.doc.nodes[skIdx + 1 + delta] as {
+    fromObject?: { constructPoint?: number };
+    to?: { constructPoint?: { node: number; point?: number } };
+  };
+  assert.equal(shiftedEx.fromObject?.constructPoint, skelIdx + delta);
+  assert.deepEqual(shiftedEx.to?.constructPoint, { node: skelIdx + delta, point: 1 });
+
+  // #4153: sweep.path[].branch.childSweepNode and parentBranch.sweepNode also shift by delta
+  const shiftedParentSweep = reloaded.doc.nodes[skIdx + 2 + delta] as {
+    path: Array<{ branch?: { childSweepNode?: number } }>;
+  };
+  const shiftedChildSweep = reloaded.doc.nodes[skIdx + 3 + delta] as {
+    parentBranch?: { sweepNode?: number };
+  };
+  assert.equal(shiftedParentSweep.path[0].branch?.childSweepNode, skIdx + 3 + delta);
+  assert.equal(shiftedChildSweep.parentBranch?.sweepNode, skIdx + 2 + delta);
+});

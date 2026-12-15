@@ -288,9 +288,6 @@ export function distributeConsistentSurfaceLoad(
  * Returns `0` when both values are negligibly small (`<= 1e-12`).
  */
 export function computeRelativeDeltaPct(coarse: number, fine: number): number {
-  if (!Number.isFinite(coarse) && !Number.isFinite(fine)) {
-    return coarse === fine ? 0 : 100;
-  }
   if (!Number.isFinite(coarse) || !Number.isFinite(fine)) {
     return 100;
   }
@@ -412,15 +409,38 @@ export function buildFeaMeshConvergenceReport(
   }
   for (let i = 0; i < levels.length; i++) {
     assertPositiveFiniteVoxelSizeMM(levels[i].voxelSizeMM, `levels[${i}].voxelSizeMM`);
+    if (i > 0 && !(levels[i].voxelSizeMM < levels[i - 1].voxelSizeMM)) {
+      throw new RangeError(
+        `FEA mesh convergence levels must strictly refine (levels[${i}].voxelSizeMM=${levels[i].voxelSizeMM} must be < levels[${i - 1}].voxelSizeMM=${levels[i - 1].voxelSizeMM})`,
+      );
+    }
   }
 
   const base = levels[0];
   const prev = levels[levels.length - 2];
   const fine = levels[levels.length - 1];
   const allSolverConverged = levels.every(l => l.converged);
+  const allMetricsFinite = levels.every(
+    l => Number.isFinite(l.maxVonMisesMPa)
+      && Number.isFinite(l.maxDisplacementMM)
+      && !Number.isNaN(l.minSafetyFactor)
+      && l.minSafetyFactor !== Number.NEGATIVE_INFINITY
+      && (Number.isFinite(l.minSafetyFactor) || l.maxVonMisesMPa === 0),
+  );
+  const safetyFactorDeltaPct = (a: FeaConvergenceLevelResult, b: FeaConvergenceLevelResult): number => {
+    if (
+      a.maxVonMisesMPa === 0
+      && b.maxVonMisesMPa === 0
+      && a.minSafetyFactor === Number.POSITIVE_INFINITY
+      && b.minSafetyFactor === Number.POSITIVE_INFINITY
+    ) {
+      return 0;
+    }
+    return computeRelativeDeltaPct(a.minSafetyFactor, b.minSafetyFactor);
+  };
 
   const maxVonMisesDeltaPct = computeRelativeDeltaPct(prev.maxVonMisesMPa, fine.maxVonMisesMPa);
-  const minSafetyFactorDeltaPct = computeRelativeDeltaPct(prev.minSafetyFactor, fine.minSafetyFactor);
+  const minSafetyFactorDeltaPct = safetyFactorDeltaPct(prev, fine);
   const maxDisplacementDeltaPct = computeRelativeDeltaPct(prev.maxDisplacementMM, fine.maxDisplacementMM);
   const finestPairDeltaPct = Math.max(maxVonMisesDeltaPct, minSafetyFactorDeltaPct, maxDisplacementDeltaPct);
 
@@ -429,14 +449,14 @@ export function buildFeaMeshConvergenceReport(
   const baselineDriftPct = levels.length >= 3
     ? Math.max(
         computeRelativeDeltaPct(base.maxVonMisesMPa, fine.maxVonMisesMPa),
-        computeRelativeDeltaPct(base.minSafetyFactor, fine.minSafetyFactor),
+        safetyFactorDeltaPct(base, fine),
         computeRelativeDeltaPct(base.maxDisplacementMM, fine.maxDisplacementMM),
       )
     : finestPairDeltaPct;
   const maxDeltaPct = roundTo(Math.max(finestPairDeltaPct, baselineDriftPct), 4);
 
   let status: MeshConvergenceStatus;
-  if (!allSolverConverged) {
+  if (!allSolverConverged || !allMetricsFinite) {
     status = 'solver_unconverged';
   } else if (maxDeltaPct <= thresholdPct) {
     status = 'converged';
@@ -687,12 +707,33 @@ export function buildThermalMeshConvergenceReport(
   }
   for (let i = 0; i < levels.length; i++) {
     assertThermalResolutionTuple(levels[i].resolution, `levels[${i}].resolution`);
+    const expectedCells = levels[i].resolution[0] * levels[i].resolution[1] * levels[i].resolution[2];
+    if (
+      typeof levels[i].cellCount !== 'number'
+      || !Number.isInteger(levels[i].cellCount)
+      || levels[i].cellCount <= 0
+      || levels[i].cellCount !== expectedCells
+    ) {
+      throw new RangeError(
+        `levels[${i}].cellCount must equal resolution product ${expectedCells}, got ${String(levels[i].cellCount)}`,
+      );
+    }
+    if (i > 0 && !(levels[i].cellCount > levels[i - 1].cellCount)) {
+      throw new RangeError(
+        `Thermal mesh convergence levels must strictly refine (levels[${i}].cellCount=${levels[i].cellCount} must be > levels[${i - 1}].cellCount=${levels[i - 1].cellCount})`,
+      );
+    }
   }
 
   const base = levels[0];
   const prev = levels[levels.length - 2];
   const fine = levels[levels.length - 1];
   const allSolverConverged = levels.every(l => l.converged);
+  const allMetricsFinite = levels.every(
+    l => Number.isFinite(l.maxTempC)
+      && Number.isFinite(l.deltaTempC)
+      && Number.isFinite(l.maxHeatFluxWPerM2),
+  );
 
   const maxTempDeltaPct = computeRelativeDeltaPct(prev.maxTempC, fine.maxTempC);
   const deltaTempDeltaPct = computeRelativeDeltaPct(prev.deltaTempC, fine.deltaTempC);
@@ -708,7 +749,7 @@ export function buildThermalMeshConvergenceReport(
   const maxDeltaPct = roundTo(Math.max(finestPairDeltaPct, baselineDriftPct), 4);
 
   let status: MeshConvergenceStatus;
-  if (!allSolverConverged) {
+  if (!allSolverConverged || !allMetricsFinite) {
     status = 'solver_unconverged';
   } else if (maxDeltaPct <= thresholdPct) {
     status = 'converged';

@@ -425,12 +425,12 @@ export function evaluateDrawingViewWithState(
       };
     }
     if (!overlayBreps.breps.length) continue;
-    let overlayProj: BrepProjection;
     try {
-      overlayProj = projectBrepHiddenLines(overlayBreps.breps, cameraDef, {
+      const overlayProj = projectBrepHiddenLines(overlayBreps.breps, cameraDef, {
         prefixes: overlayBreps.prefixes,
         ...(options.tangentEdges ? { tangentEdges: true } : {}),
       });
+      projection = mergePhantomOverlayProjection(projection, overlayProj, overlayPos.id);
     } catch (cause) {
       return {
         ok: false,
@@ -438,12 +438,19 @@ export function evaluateDrawingViewWithState(
         diagnostics,
       };
     }
-    projection = mergePhantomOverlayProjection(projection, overlayProj, overlayPos.id);
   }
 
   // 7. Explode path trails in the identical 2D view frame
   if (trails.length > 0) {
-    projection = appendExplodeTrailsToProjection(projection, trails, 'phantom');
+    try {
+      projection = appendExplodeTrailsToProjection(projection, trails, 'phantom');
+    } catch (cause) {
+      return {
+        ok: false,
+        error: cause instanceof Error ? cause.message : String(cause),
+        diagnostics,
+      };
+    }
   }
 
   return { ok: true, projection, diagnostics };
