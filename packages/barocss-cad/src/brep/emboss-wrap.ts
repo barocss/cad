@@ -635,7 +635,7 @@ export function buildEmbossWrapChart(
 
     const strips: EmbossWrapFaceStrip[] = [];
     let gSMin = Infinity, gSMax = -Infinity, gVMin = Infinity, gVMax = -Infinity;
-    const stripThetaRanges: { readonly thMin: number; readonly thMax: number; readonly thRef: number }[] = [];
+    const stripThetaRanges: { readonly thMin: number; readonly thMax: number; readonly thRef: number; readonly rhoMin: number; readonly rhoMax: number }[] = [];
 
     for (let si = 0; si < faceIndices.length; si++) {
       const bi = faceIndices[si];
@@ -649,20 +649,25 @@ export function buildEmbossWrapChart(
 
       let sMin = Infinity, sMax = -Infinity, vMin = Infinity, vMax = -Infinity;
       let thMin = Infinity, thMax = -Infinity;
+      let rhoMin = Infinity, rhoMax = -Infinity;
       for (const p of pts) {
         const rel = sub(p, apex);
-        const rv = sub(rel, scale(axis, dot(rel, axis)));
+        const z = dot(rel, axis);
+        const rv = sub(rel, scale(axis, z));
+        const rho = Math.hypot(z, len(rv));
+        if (rho < rhoMin) rhoMin = rho;
+        if (rho > rhoMax) rhoMax = rho;
         const th = wrapAngleNear(Math.atan2(dot(rv, e2), dot(rv, e1)), thRef);
         if (th < thMin) thMin = th;
         if (th > thMax) thMax = th;
-        const uv = coneFrom3D(p, thRef);
+        const uv = coneFrom3D(p, theta0);
         if (!uv) continue;
         if (uv[0] < sMin) sMin = uv[0];
         if (uv[0] > sMax) sMax = uv[0];
         if (uv[1] < vMin) vMin = uv[1];
         if (uv[1] > vMax) vMax = uv[1];
       }
-      stripThetaRanges.push({ thMin, thMax, thRef });
+      stripThetaRanges.push({ thMin, thMax, thRef, rhoMin, rhoMax });
       gSMin = Math.min(gSMin, sMin);
       gSMax = Math.max(gSMax, sMax);
       gVMin = Math.min(gVMin, vMin);
@@ -678,7 +683,7 @@ export function buildEmbossWrapChart(
         vMin,
         vMax,
         to3D: coneTo3D,
-        from3D: (p: Point) => coneFrom3D(p, thRef),
+        from3D: (p: Point) => coneFrom3D(p, theta0),
       });
     }
 
@@ -691,19 +696,20 @@ export function buildEmbossWrapChart(
 
     const findStripIndex = (s: number, v: number, searchTol = tol, preferred = -1): number => {
       const dRho = rho0 + vSign * v;
-      if (dRho <= 1e-4) return -1;
+      const rho = Math.hypot(s, dRho);
+      if (rho <= 1e-4) return -1;
       const dPsi = Math.atan2(uSign * s, dRho);
       const th = theta0 + dPsi / sinA;
-      const thTol = searchTol / Math.max(1e-3, Math.hypot(s, dRho) * sinA);
+      const thTol = searchTol / Math.max(1e-3, rho * sinA);
       if (preferred >= 0 && preferred < strips.length) {
         const r = stripThetaRanges[preferred];
         const thN = wrapAngleNear(th, r.thRef);
-        if (thN >= r.thMin - thTol && thN <= r.thMax + thTol) return preferred;
+        if (rho >= r.rhoMin - searchTol && rho <= r.rhoMax + searchTol && thN >= r.thMin - thTol && thN <= r.thMax + thTol) return preferred;
       }
       for (let i = 0; i < strips.length; i++) {
         const r = stripThetaRanges[i];
         const thN = wrapAngleNear(th, r.thRef);
-        if (thN >= r.thMin - thTol && thN <= r.thMax + thTol) return i;
+        if (rho >= r.rhoMin - searchTol && rho <= r.rhoMax + searchTol && thN >= r.thMin - thTol && thN <= r.thMax + thTol) return i;
       }
       return -1;
     };
@@ -1184,45 +1190,165 @@ export function validateWrappedProfilesInTrimmedFaces(
   const chartBoundaries: ChartEdgePoly[] = [];
   const holeSamplePoints: { readonly faceName: string; readonly uv2D: XY }[] = [];
 
+  // For conical charts (#3992), reconstruct exact cone apex & unwrapped angular frame so boundary & hole loops
+  // are projected continuously without ±π branch splitting AND replicated across ±2π·sin(α) wrap sheets.
+  let coneFrame: {
+    readonly apex: Point;
+    readonly axis: Point;
+    readonly e1: Point;
+    readonly e2: Point;
+    readonly sinA: number;
+    readonly rho0: number;
+    readonly theta0: number;
+    readonly uSign: number;
+    readonly vSign: number;
+    readonly periodPsi: number;
+  } | null = null;
+  if (chart.kind === 'cone' && chart.strips.length > 0) {
+    const seedFace = brep.faces[chart.strips[0].brepFaceIndex];
+    if (seedFace.analytic?.kind === 'cone') {
+      const an = seedFace.analytic;
+      const axis = unit(an.axis);
+      const sinA = Math.sin(an.halfAngle);
+      const tanA = Math.tan(an.halfAngle);
+      const apex = sub(an.origin, scale(axis, an.radius / tanA));
+      const { e1, e2 } = buildOrthonormalPerp(axis);
+      const upRef: Point = Math.abs(axis[2]) > 0.5 ? [0, 0, 1] : Math.abs(axis[1]) > 0.5 ? [0, 1, 0] : [1, 0, 0];
+      const vSign = dot(axis, upRef) >= 0 ? 1 : -1;
+      const uSign = an.outward * vSign;
+      const p0 = chart.strips[0].to3D(0, 0).point;
+      const rel0 = sub(p0, apex);
+      const z0 = dot(rel0, axis);
+      const rv0 = sub(rel0, scale(axis, z0));
+      const rho0 = Math.hypot(z0, len(rv0));
+      const theta0 = Math.atan2(dot(rv0, e2), dot(rv0, e1));
+      coneFrame = {
+        apex, axis, e1, e2, sinA, rho0, theta0, uSign, vSign,
+        periodPsi: 2 * Math.PI * sinA,
+      };
+    }
+  }
+
+  const projectConePolylineSheets = (pts3: readonly Point[]): XY[][] => {
+    if (!coneFrame || pts3.length === 0) return [];
+    const cf = coneFrame;
+    const midPt = pts3[Math.floor(pts3.length / 2)];
+    const relMid = sub(midPt, cf.apex);
+    const rvMid = sub(relMid, scale(cf.axis, dot(relMid, cf.axis)));
+    const thMid = wrapAngleNear(Math.atan2(dot(rvMid, cf.e2), dot(rvMid, cf.e1)), cf.theta0);
+
+    const rhoList: number[] = [];
+    const dPsiBaseList: number[] = [];
+    let prevTh = thMid;
+    // Unwrap backward from midPt then forward so long segments never jump across ±π
+    const thArr = new Array<number>(pts3.length);
+    const midIdx = Math.floor(pts3.length / 2);
+    thArr[midIdx] = thMid;
+    for (let k = midIdx - 1; k >= 0; k--) {
+      const rel = sub(pts3[k], cf.apex);
+      const rv = sub(rel, scale(cf.axis, dot(rel, cf.axis)));
+      thArr[k] = wrapAngleNear(Math.atan2(dot(rv, cf.e2), dot(rv, cf.e1)), prevTh);
+      prevTh = thArr[k];
+    }
+    prevTh = thMid;
+    for (let k = midIdx + 1; k < pts3.length; k++) {
+      const rel = sub(pts3[k], cf.apex);
+      const rv = sub(rel, scale(cf.axis, dot(rel, cf.axis)));
+      thArr[k] = wrapAngleNear(Math.atan2(dot(rv, cf.e2), dot(rv, cf.e1)), prevTh);
+      prevTh = thArr[k];
+    }
+    for (let k = 0; k < pts3.length; k++) {
+      const rel = sub(pts3[k], cf.apex);
+      const z = dot(rel, cf.axis);
+      const rv = sub(rel, scale(cf.axis, z));
+      const rho = Math.hypot(z, len(rv));
+      if (!(rho > 1e-6)) continue;
+      rhoList.push(rho);
+      dPsiBaseList.push((thArr[k] - cf.theta0) * cf.sinA);
+    }
+    if (rhoList.length === 0) return [];
+
+    const sheets: XY[][] = [];
+    const maxK = Math.min(4, Math.ceil(Math.PI / Math.max(0.25, cf.periodPsi)));
+    for (let shiftK = -maxK; shiftK <= maxK; shiftK++) {
+      const shiftPsi = shiftK * cf.periodPsi;
+      let run: XY[] = [];
+      for (let k = 0; k < rhoList.length; k++) {
+        const dPsi = dPsiBaseList[k] + shiftPsi;
+        if (Math.abs(dPsi) >= Math.PI - 1e-6) {
+          if (run.length >= 2) sheets.push(run);
+          run = [];
+          continue;
+        }
+        run.push([cf.uSign * rhoList[k] * Math.sin(dPsi), cf.vSign * (rhoList[k] * Math.cos(dPsi) - cf.rho0)]);
+      }
+      if (run.length >= 2) sheets.push(run);
+    }
+    return sheets;
+  };
+
   for (const strip of chart.strips) {
     const gf = allBaseFaces[strip.brepFaceIndex];
     const pushLoop = (segs: readonly CurveSegment2[], kind: 'outer' | 'hole') => {
       for (const seg of segs) {
         const steps = seg.kind === 'line' ? 4 : 24;
         const pts3: Point[] = [];
-        const pts2: XY[] = [];
         for (let k = 0; k <= steps; k++) {
-          const p3 = to3(gf, segAt(seg, k / steps));
-          pts3.push(p3);
-          const sv = strip.from3D(p3);
-          if (sv) pts2.push(sv);
+          pts3.push(to3(gf, segAt(seg, k / steps)));
         }
-        if (pts2.length < 2) continue;
         if (kind === 'outer' && seamPolys3D.length > 0) {
           // Skip edges lying on internal G1 seams connecting faces within the chain
           const mid3 = pts3[Math.floor(pts3.length / 2)];
           if (pointNearAnyPolyline3D(mid3, seamPolys3D, Math.max(tol * 25, 1e-2))) continue;
         }
-        chartBoundaries.push({ faceName: strip.faceName, kind, pts: pts2 });
+        if (coneFrame) {
+          for (const poly of projectConePolylineSheets(pts3)) {
+            chartBoundaries.push({ faceName: strip.faceName, kind, pts: poly });
+          }
+        } else {
+          const pts2: XY[] = [];
+          for (const p3 of pts3) {
+            const sv = strip.from3D(p3);
+            if (sv) pts2.push(sv);
+          }
+          if (pts2.length >= 2) {
+            chartBoundaries.push({ faceName: strip.faceName, kind, pts: pts2 });
+          }
+        }
       }
     };
     pushLoop(gf.region.outer, 'outer');
     for (const h of gf.region.holes) {
       pushLoop(h, 'hole');
       // Capture a representative boundary midpoint AND interior centroid of the hole for engulfment checks
-      const hPts: XY[] = [];
+      const hPts3: Point[] = [];
       for (const seg of h) {
         const n = seg.kind === 'line' ? 2 : 12;
         for (let k = 0; k < n; k++) {
-          const sv = strip.from3D(to3(gf, segAt(seg, k / n)));
-          if (sv) hPts.push(sv);
+          hPts3.push(to3(gf, segAt(seg, k / n)));
         }
       }
-      if (hPts.length >= 3) {
-        let cx = 0, cy = 0;
-        for (const p of hPts) { cx += p[0]; cy += p[1]; }
-        holeSamplePoints.push({ faceName: strip.faceName, uv2D: [cx / hPts.length, cy / hPts.length] });
-        holeSamplePoints.push({ faceName: strip.faceName, uv2D: hPts[0] });
+      if (coneFrame) {
+        for (const hPoly of projectConePolylineSheets(hPts3)) {
+          if (hPoly.length >= 3) {
+            let cx = 0, cy = 0;
+            for (const p of hPoly) { cx += p[0]; cy += p[1]; }
+            holeSamplePoints.push({ faceName: strip.faceName, uv2D: [cx / hPoly.length, cy / hPoly.length] });
+            holeSamplePoints.push({ faceName: strip.faceName, uv2D: hPoly[0] });
+          }
+        }
+      } else {
+        const hPts: XY[] = [];
+        for (const p3 of hPts3) {
+          const sv = strip.from3D(p3);
+          if (sv) hPts.push(sv);
+        }
+        if (hPts.length >= 3) {
+          let cx = 0, cy = 0;
+          for (const p of hPts) { cx += p[0]; cy += p[1]; }
+          holeSamplePoints.push({ faceName: strip.faceName, uv2D: [cx / hPts.length, cy / hPts.length] });
+          holeSamplePoints.push({ faceName: strip.faceName, uv2D: hPts[0] });
+        }
       }
     }
   }

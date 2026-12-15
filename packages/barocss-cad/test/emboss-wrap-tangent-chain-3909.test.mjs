@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildEmbossWrapChart,
   checkBrep,
   evaluateCadPart,
   massPropertiesOf,
@@ -8,6 +9,7 @@ import {
   surfaceEmbossOperation,
   tessellateBrep,
 } from '../dist/index.js';
+import { facesOf } from '../dist/brep/analytic-boolean.js';
 
 function docOf(features) {
   return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features };
@@ -526,5 +528,139 @@ test('#3909 [5]: 2D placement (offsetX, offsetY, rotationDeg) determinism & upfr
       offsetX: 5,
     }),
     (err) => err && /EMBOSS_WRAP_INVALID_INPUT/.test(err.message),
+  );
+});
+
+test('#3992 [6]: Reversed-sense planar wrap normal, wide-angle cone |dPsi|>=90° (dRho<=0), and 2-half 360° cone opposite-seam hole validation', () => {
+  // 1. Real reversed-sense planar face from mirror (box.side0 has face.sense === 'reversed')
+  const mirrorFeatures = [
+    { id: 'bsk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'box', kind: 'extrude', sketch: 'bsk', height: 20 },
+    { id: 'mir', kind: 'mirror', target: 'box', plane: 'yz' },
+  ];
+  const mirOut = solidOf(evaluateCadPart(docOf(mirrorFeatures)), 'mir');
+  const revFace = mirOut.brep.faces.find(f => f.analytic?.kind === 'plane' && f.sense === 'reversed');
+  assert.ok(revFace && revFace.name, 'expected a real face.sense === "reversed" planar face on mirrored box');
+  const revBoxVol = volumeOf(mirOut);
+
+  const revEmbSnap = evaluateCadPart(docOf([
+    ...mirrorFeatures,
+    { id: 'rtag', kind: 'sketch', profile: 'rectangle', min: [-5, -4], max: [5, 4] },
+    { id: 'revEmb', kind: 'surface-emboss', target: 'mir', faces: [revFace.name], sketch: 'rtag', mode: 'emboss', depth: 2.0, projection: 'wrap' },
+  ]));
+  const revEmbOut = solidOf(revEmbSnap, 'revEmb');
+  assertStrictValidAndTessellates(revEmbOut, 'emboss wrap on reversed-sense planar face');
+  assert.ok(Math.abs((volumeOf(revEmbOut) - revBoxVol) - 160) < 0.5, `expected +160 mm³ emboss on reversed-sense plane, got ${(volumeOf(revEmbOut) - revBoxVol).toFixed(3)}`);
+
+  const revDebSnap = evaluateCadPart(docOf([
+    ...mirrorFeatures,
+    { id: 'rtag', kind: 'sketch', profile: 'rectangle', min: [-5, -4], max: [5, 4] },
+    { id: 'revDeb', kind: 'surface-emboss', target: 'mir', faces: [revFace.name], sketch: 'rtag', mode: 'deboss', depth: 2.0, projection: 'wrap' },
+  ]));
+  const revDebOut = solidOf(revDebSnap, 'revDeb');
+  assertStrictValidAndTessellates(revDebOut, 'deboss wrap on reversed-sense planar face');
+  assert.ok(Math.abs((revBoxVol - volumeOf(revDebOut)) - 160) < 0.5, `expected -160 mm³ deboss on reversed-sense plane, got ${(revBoxVol - volumeOf(revDebOut)).toFixed(3)}`);
+
+  // 2. Wide-angle 45° cone (rBot=36, rTop=12, height=24 -> sinA = sqrt(2)/2, 2*pi*sinA = 254.56° > 180°)
+  //    Wrap a profile at |dPsi| > 90° (dRho < 0, |theta - theta0| ~ 135°)!
+  const wideConeSnap = evaluateCadPart(docOf(revolveConeFeatures('wcone', 36, 12, 24)));
+  const wideConeOut = solidOf(wideConeSnap, 'wcone');
+  const wideConeFace = wideConeOut.brep.faces.find(f => f.analytic?.kind === 'cone')?.name;
+  assert.ok(wideConeFace);
+  // Compute exact chart (s, v) for |dPsi| = 100° > 90° (where dRho = rho * cos(100°) < 0!)
+  // rho0 = 0.5 * (12 + 36) / sin(45°) = 33.941 mm; at dPsi = 100°: s = 33.941 * sin(100°) = 33.42, v = -33.941*(1 - cos(100°)) => v = -39.83 (or vSign=-1 => +39.83)
+  const rho0Wide = 24 * Math.SQRT2;
+  const targetDPsi = (100 * Math.PI) / 180;
+  // Probe chart to check vSign sign cleanly
+  const wideChartRes = buildEmbossWrapChart(
+    wideConeOut.brep,
+    wideConeOut.brep.faces.map((f, i) => f.analytic?.kind === 'cone' ? i : -1).filter(i => i >= 0),
+    facesOf(wideConeOut.brep, 0, 1e-5),
+  );
+  assert.equal(wideChartRes.ok, true);
+  // Check both v signs for dRho = rho0 * cos(100°) < 0 — one corresponds to +vSign, one to -vSign!
+  const sTest = rho0Wide * Math.sin(targetDPsi);
+  const vCandPos = rho0Wide * Math.cos(targetDPsi) - rho0Wide;
+  const vCandNeg = -(rho0Wide * Math.cos(targetDPsi) - rho0Wide);
+  const hitPos = wideChartRes.chart.evaluate(sTest, vCandPos);
+  const hitNeg = wideChartRes.chart.evaluate(sTest, vCandNeg);
+  const hitWide = hitPos ?? hitNeg;
+  const vWide = hitPos ? vCandPos : vCandNeg;
+  assert.ok(hitWide, '45° wide-angle cone chart MUST evaluate points with |dPsi| = 100° (dRho < 0)');
+  // Full end-to-end emboss wrap centered at (sTest, vWide) in the dRho < 0 zone!
+  const wideEmbSnap = evaluateCadPart(docOf([
+    ...revolveConeFeatures('wcone', 36, 12, 24),
+    { id: 'wtag', kind: 'sketch', profile: 'rectangle', min: [-2, -2], max: [2, 2] },
+    {
+      id: 'wemb',
+      kind: 'surface-emboss',
+      target: 'wcone',
+      faces: [wideConeFace],
+      sketch: 'wtag',
+      mode: 'emboss',
+      depth: 1.0,
+      projection: 'wrap',
+      tangentChain: true,
+      offsetX: sTest,
+      offsetY: vWide,
+    },
+  ]));
+  const wideEmbOut = solidOf(wideEmbSnap, 'wemb');
+  assertStrictValidAndTessellates(wideEmbOut, '45-deg wide-angle cone emboss at |dPsi|=100 deg (dRho<0)');
+
+  // 3. 2-half 360° cone (rBot=24, rTop=12, height=36) with inner hole on face1 near opposite seam (theta ≈ 2π - 0.1725)
+  //    Wrapping a 12x12 mm profile at offsetX=+35 crossing the opposite seam MUST fail with EMBOSS_WRAP_HOLE_COLLISION!
+  const coneBaseFeatures = revolveConeFeatures('hcone', 24, 12, 36);
+  const baseConeOut = solidOf(evaluateCadPart(docOf(coneBaseFeatures)), 'hcone');
+  const baseConeFaceIdxs = baseConeOut.brep.faces.map((f, i) => f.analytic?.kind === 'cone' ? i : -1).filter(i => i >= 0);
+  assert.ok(baseConeFaceIdxs.length >= 2, 'expected 2-half 360-deg cone faces');
+  // Choose seed face0; evaluate (s=+35, v=0) which crosses the opposite seam into face1!
+  const baseConeChart = buildEmbossWrapChart(baseConeOut.brep, baseConeFaceIdxs, facesOf(baseConeOut.brep, 0, 1e-5)).chart;
+  const oppSeamHit = baseConeChart.evaluate(35, 0);
+  assert.ok(oppSeamHit && oppSeamHit.stripIndex === 1, 'expected (s=+35, v=0) to cross opposite meridian seam onto second cone half');
+  const holeOrigin = oppSeamHit.point;
+  const thetaHole = Math.atan2(holeOrigin[1], holeOrigin[0]);
+  const nHole = [Math.cos(thetaHole), Math.sin(thetaHole), 0];
+  const xHole = [-Math.sin(thetaHole), Math.cos(thetaHole), 0];
+  const coneWithHoleFeatures = [
+    ...coneBaseFeatures,
+    {
+      id: 'sk_chole',
+      kind: 'sketch',
+      plane: { origin: holeOrigin, normal: nHole, xAxis: xHole },
+      profile: 'circle',
+      center: [0, 0],
+      radius: 2.0,
+    },
+    { id: 'chole_cyl', kind: 'extrude', sketch: 'sk_chole', from: -10, height: 20 },
+    { id: 'hcone_cut', kind: 'difference', target: 'hcone', tool: 'chole_cyl' },
+  ];
+  const coneHoleSnap = evaluateCadPart(docOf(coneWithHoleFeatures));
+  const coneHoleOut = solidOf(coneHoleSnap, 'hcone_cut');
+  const coneFaces = coneHoleOut.brep.faces.filter(f => f.analytic?.kind === 'cone');
+  assert.ok(coneFaces.length >= 2, 'expected 2-half 360-deg cone faces');
+  const seedConeFace = coneFaces.find(f => !f.loops || f.loops.length === 1)?.name ?? coneFaces[0].name;
+  assert.ok(seedConeFace);
+
+  // Profile at offsetX=+35 (12x12 mm) crosses the opposite seam and engulfs the R=2 hole on face1 -> MUST refuse!
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      ...coneWithHoleFeatures,
+      { id: 'sk_engulf', kind: 'sketch', profile: 'rectangle', min: [-6, -6], max: [6, 6] },
+      {
+        id: 'engulf_emb',
+        kind: 'surface-emboss',
+        target: 'hcone_cut',
+        faces: [seedConeFace],
+        sketch: 'sk_engulf',
+        mode: 'emboss',
+        depth: 1.0,
+        projection: 'wrap',
+        tangentChain: true,
+        offsetX: 35,
+      },
+    ])),
+    (err) => err && /EMBOSS_WRAP_HOLE_COLLISION/.test(err.message),
+    'profile crossing opposite seam of 2-half 360-deg cone and engulfing hole on face1 MUST throw EMBOSS_WRAP_HOLE_COLLISION',
   );
 });
