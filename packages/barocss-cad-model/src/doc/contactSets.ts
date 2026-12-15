@@ -66,13 +66,14 @@ function collectKnownOccurrenceIds(doc: Record<string, unknown>): Set<string> | 
   return known;
 }
 
-/**
- * Validate `doc.contactSets` (recursively across nested sub-assembly instances) for structural,
- * numeric, prototype-safety, duplicate-pair, self-pair, and occurrence-reference integrity.
- */
-export function validateDocumentContactSets(doc: unknown): readonly ContactSetValidationFinding[] {
-  if (!isPlainRecord(doc)) return [];
-  const findings: ContactSetValidationFinding[] = [];
+function validateDocRecursive(
+  doc: unknown,
+  visited: WeakSet<object>,
+  findings: ContactSetValidationFinding[],
+): void {
+  if (!isPlainRecord(doc)) return;
+  if (visited.has(doc)) return;
+  visited.add(doc);
   const raw = doc.contactSets;
 
   if (raw !== undefined) {
@@ -82,7 +83,7 @@ export function validateDocumentContactSets(doc: unknown): readonly ContactSetVa
         reason: 'contactSets must be an object.',
         message: 'CONTACT_SET_INVALID: contactSets must be an object.',
       });
-      return findings;
+      return;
     }
 
     for (const key of Object.keys(raw)) {
@@ -154,15 +155,23 @@ export function validateDocumentContactSets(doc: unknown): readonly ContactSetVa
     }
   }
 
-  // Validate nested sub-assembly instances as well.
+  // Validate nested sub-assembly instances as well (cycle-safe via WeakSet).
   if (Array.isArray(doc.instances)) {
     for (const inst of doc.instances) {
       if (isPlainRecord(inst) && isPlainRecord(inst.doc)) {
-        findings.push(...validateDocumentContactSets(inst.doc));
+        validateDocRecursive(inst.doc, visited, findings);
       }
     }
   }
+}
 
+/**
+ * Validate `doc.contactSets` (recursively across nested sub-assembly instances) for structural,
+ * numeric, prototype-safety, duplicate-pair, self-pair, and occurrence-reference integrity.
+ */
+export function validateDocumentContactSets(doc: unknown): readonly ContactSetValidationFinding[] {
+  const findings: ContactSetValidationFinding[] = [];
+  validateDocRecursive(doc, new WeakSet<object>(), findings);
   return findings;
 }
 

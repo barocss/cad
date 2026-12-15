@@ -30,6 +30,7 @@ import type {
 import { partBreps } from '../engine/evaluate';
 import { eulerOf, type Mat3 } from '../engine/placement';
 import { add, cross, dot, len, scale, sub, type Vec3 } from '../engine/vec3';
+import { canonicalContactPairKey } from '../doc/contactSets';
 import type { ContactSetPair, StudioDoc } from '../doc/types';
 import { resolveActiveContactPairs } from './contactSets';
 import {
@@ -1582,6 +1583,7 @@ function evalNurbsVsPlane(
   // Filter to seeds whose normal opposes plane normal (dot(n_s, n_p) < 0.2) and project near the face.
   const candidates: { readonly u: number; readonly v: number; readonly h: number }[] = [];
   for (const s of nurbsFace.samples) {
+    if (dot(s.n, nL) > 0.2) continue;
     const h = dot(sub(s.p, oL), nL);
     const pw = toWorldPoint(nurbsPose, s.p);
     const rel = sub(pw, oW);
@@ -1598,7 +1600,8 @@ function evalNurbsVsPlane(
   const uSpan = u1 - u0;
   const vSpan = v1 - v0;
   let bestH = Infinity;
-  let bestPtLocal: Vec3 = evaluateSurface(nurbsFace.surface, topSeeds[0].u, topSeeds[0].v) as Vec3;
+  let bestPtLocal: Vec3 = [0, 0, 0];
+  let hasBest = false;
 
   for (const seed of topSeeds) {
     let u = seed.u;
@@ -1630,9 +1633,13 @@ function evalNurbsVsPlane(
       for (let ls = 0; ls < 10; ls++) {
         const nu = clamp(u + step * du, u0, u1);
         const nv = clamp(v + step * dv, v0, v1);
-        const pTry = evaluateSurface(nurbsFace.surface, nu, nv) as Vec3;
-        const hTry = dot(sub(pTry, oL), nL);
-        const pwTry = toWorldPoint(nurbsPose, pTry);
+        const evTry = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, nu, nv, nurbsFace.uRange, nurbsFace.vRange);
+        if (dot(evTry.n, nL) > 0.2) {
+          step *= 0.5;
+          continue;
+        }
+        const hTry = dot(sub(evTry.p, oL), nL);
+        const pwTry = toWorldPoint(nurbsPose, evTry.p);
         const relTry = sub(pwTry, oW);
         if (hTry < hCur && pointInFaceLoops2D(plane.loops, dot(relTry, e1W), dot(relTry, e2W))) {
           u = nu;
@@ -1646,21 +1653,34 @@ function evalNurbsVsPlane(
       if (!accepted || (Math.abs(step * du) < 1e-12 && Math.abs(step * dv) < 1e-12)) break;
     }
 
-    if (hCur < bestH) {
+    const evFinal = evaluateNurbsPointAndNormal(nurbsFace.surface, nurbsFace.sign, u, v, nurbsFace.uRange, nurbsFace.vRange);
+    if (dot(evFinal.n, nL) <= 0.2 && hCur < bestH) {
       bestH = hCur;
-      bestPtLocal = evaluateSurface(nurbsFace.surface, u, v) as Vec3;
+      bestPtLocal = evFinal.p;
+      hasBest = true;
     }
   }
 
-  if (!Number.isFinite(bestH)) return null;
+  if (!hasBest || !Number.isFinite(bestH)) return null;
   const contactPtW = toWorldPoint(nurbsPose, bestPtLocal);
   if (bestH < -1e-9) {
     // Reject non-facing planes on the far side of the solid (where NURBS lies behind the plane
-    // without touching or overlapping the plane solid at all).
+    // without touching or overlapping the plane solid at all), and reject orthogonal/far-side faces
+    // of `planeBody` when `contactPtW` entered through a strictly closer boundary face of `planeBody`.
     const projOnPlaneW = sub(contactPtW, scale(nW, bestH));
     const penetratesPlaneSolid = isPointStrictlyInsidePreparedBody(planeBody, toLocalPoint(planePose, contactPtW));
     const planeInsideNurbs = isPointStrictlyInsidePreparedBody(nurbsBody, toLocalPoint(nurbsPose, projOnPlaneW));
     if (!penetratesPlaneSolid && !planeInsideNurbs) return null;
+    if (!planeInsideNurbs) {
+      const depth = -bestH;
+      for (const otherPlane of planeBody.planes) {
+        if (otherPlane === plane) continue;
+        const cOther = closestPointOnWorldPlaneFace(contactPtW, otherPlane, planePose);
+        if (cOther.inside2D && cOther.signedPlaneDist < 0 && -cOther.signedPlaneDist < depth - 1e-5) {
+          return null;
+        }
+      }
+    }
   }
   return {
     signedClearanceMm: bestH,
@@ -2385,6 +2405,19 @@ export function solveCamFollowerContactSweep(input: CamFollowerSweepInput): CamF
     });
   }
 
+  if (input.doc) {
+    const activePairs = resolveActiveContactPairs(input.doc, input.bodies.map(b => b.id));
+    const camPairKey = canonicalContactPairKey(input.camBodyId, input.followerBodyId);
+    if (!activePairs.some(([a, b]) => canonicalContactPairKey(a, b) === camPairKey)) {
+      return fail('no-contact', {
+        code: 'NO_CONTACT',
+        severity: 'info',
+        pair: [input.camBodyId, input.followerBodyId],
+        message: `Contact pair ["${input.camBodyId}", "${input.followerBodyId}"] is not active in document contactSets.`,
+      });
+    }
+  }
+
   const camGeom = input.geometries.find(g => g.id === input.camBodyId);
   const folGeom = input.geometries.find(g => g.id === input.followerBodyId);
   if (!camGeom || !folGeom) {
@@ -2646,38 +2679,48 @@ export function buildMotionLoadCaseFromContactStudy(
     // and force on pair[1] is along +contactNormal.
     const normalIntoTarget = isTargetA ? scale(spec.sweep.contactNormal, -1) : spec.sweep.contactNormal;
     const rArm = sub(spec.sweep.contactPoint, jointOriginW);
+    const isRotational = spec.supportJoint.kind === 'revolute' || spec.supportJoint.kind === 'cylindrical';
 
-    let normalMag = 0;
-    if (spec.supportJoint.kind === 'revolute' || spec.supportJoint.kind === 'cylindrical') {
-      const momentArm = Math.abs(dot(cross(rArm, normalIntoTarget), jointAxisW));
-      if (momentArm < 1e-6) {
-        return fail({
-          code: 'DEGENERATE_GEOMETRY',
-          severity: 'error',
-          message: 'Contact normal passes through the revolute pivot axis (zero moment arm).',
-        });
-      }
-      normalMag = Math.abs(spec.actuatorLoad) / momentArm;
-    } else {
-      const axisProj = Math.abs(dot(normalIntoTarget, jointAxisW));
-      if (axisProj < 1e-6) {
-        return fail({
-          code: 'DEGENERATE_GEOMETRY',
-          severity: 'error',
-          message: 'Contact normal is perpendicular to slider actuator axis.',
-        });
-      }
-      normalMag = Math.abs(spec.actuatorLoad) / axisProj;
-    }
-
-    // Tangential friction opposing incipient motion at contact point
-    const motionDir = spec.supportJoint.kind === 'revolute'
-      ? safeUnit(cross(scale(jointAxisW, Math.sign(spec.actuatorLoad) || 1), rArm))
-      : scale(jointAxisW, Math.sign(spec.actuatorLoad) || 1);
+    // Tangential Coulomb friction direction opposing incipient motion at the contact point
+    const loadSign = Math.sign(spec.actuatorLoad) || 1;
+    const rawMotion = isRotational
+      ? cross(scale(jointAxisW, loadSign), rArm)
+      : scale(jointAxisW, loadSign);
+    const motionDir = len(rawMotion) > 1e-12 ? safeUnit(rawMotion) : ([0, 0, 0] as Vec3);
     const tangentRaw = sub(motionDir, scale(normalIntoTarget, dot(motionDir, normalIntoTarget)));
     const tangentDir = len(tangentRaw) > 1e-9 ? scale(safeUnit(tangentRaw), -1) : ([0, 0, 0] as Vec3);
+    const unitContactDir = add(normalIntoTarget, scale(tangentDir, mu));
 
-    const contactForceW = add(scale(normalIntoTarget, normalMag), scale(tangentDir, mu * normalMag));
+    let normalMag = 0;
+    if (isRotational) {
+      const normalArm = Math.abs(dot(cross(rArm, normalIntoTarget), jointAxisW));
+      const effectiveArm = Math.abs(dot(cross(rArm, unitContactDir), jointAxisW));
+      if (effectiveArm <= 1e-6) {
+        return fail({
+          code: mu > 0 && normalArm > 1e-6 ? 'SELF_LOCKING_FRICTION' : 'DEGENERATE_GEOMETRY',
+          severity: 'error',
+          message: mu > 0 && normalArm > 1e-6
+            ? 'Contact stop is self-locking under friction (zero net resisting moment arm).'
+            : 'Contact normal passes through the rotational pivot axis (zero moment arm).',
+        });
+      }
+      normalMag = Math.abs(spec.actuatorLoad) / effectiveArm;
+    } else {
+      const normalProj = Math.abs(dot(normalIntoTarget, jointAxisW));
+      const effectiveProj = Math.abs(dot(unitContactDir, jointAxisW));
+      if (effectiveProj <= 1e-6) {
+        return fail({
+          code: mu > 0 && normalProj > 1e-6 ? 'SELF_LOCKING_FRICTION' : 'DEGENERATE_GEOMETRY',
+          severity: 'error',
+          message: mu > 0 && normalProj > 1e-6
+            ? 'Contact stop is self-locking under friction (zero net axial resistance).'
+            : 'Contact normal is perpendicular to slider actuator axis.',
+        });
+      }
+      normalMag = Math.abs(spec.actuatorLoad) / effectiveProj;
+    }
+
+    const contactForceW = scale(unitContactDir, normalMag);
     const appliedExtW: Vec3 = spec.supportJoint.kind === 'slider'
       ? scale(jointAxisW, spec.actuatorLoad)
       : [0, 0, 0];
@@ -2752,6 +2795,9 @@ export function buildMotionLoadCaseFromContactStudy(
     }
 
     const nSteps = spec.sweep.steps.length;
+    const isPeriodic360 =
+      nSteps >= 3
+      && Math.abs(Math.abs(spec.sweep.steps[nSteps - 1].camAngleDeg - spec.sweep.steps[0].camAngleDeg) - 360) < 1e-3;
     const minLift = spec.sweep.minFollowerValue;
     const isTargetFollower = spec.targetBodyId === spec.followerBodyId;
     const isTargetCam = spec.targetBodyId === spec.camBodyId;
@@ -2762,6 +2808,47 @@ export function buildMotionLoadCaseFromContactStudy(
         message: `targetBodyId "${spec.targetBodyId}" must match camBodyId ("${spec.camBodyId}") or followerBodyId ("${spec.followerBodyId}").`,
       });
     }
+
+    const secondDiffMmPerRad2 = (idx: number): number => {
+      if (nSteps < 3) return 0;
+      const degToRad = Math.PI / 180;
+      const s = spec.sweep.steps;
+      let sPrev: number;
+      let sMid: number;
+      let sNext: number;
+      let hPrev: number;
+      let hNext: number;
+      if (idx > 0 && idx < nSteps - 1) {
+        sPrev = s[idx - 1].followerValue;
+        sMid = s[idx].followerValue;
+        sNext = s[idx + 1].followerValue;
+        hPrev = (s[idx].camAngleDeg - s[idx - 1].camAngleDeg) * degToRad;
+        hNext = (s[idx + 1].camAngleDeg - s[idx].camAngleDeg) * degToRad;
+      } else if (isPeriodic360) {
+        // Periodic 360° wrap: steps[0] and steps[nSteps - 1] represent the same cam angle.
+        sPrev = s[nSteps - 2].followerValue;
+        sMid = s[idx].followerValue;
+        sNext = s[1].followerValue;
+        hPrev = (s[nSteps - 1].camAngleDeg - s[nSteps - 2].camAngleDeg) * degToRad;
+        hNext = (s[1].camAngleDeg - s[0].camAngleDeg) * degToRad;
+      } else if (idx === 0) {
+        // One-sided 3-point 2nd difference at start of non-periodic sweep (no bogus wrap!)
+        sPrev = s[0].followerValue;
+        sMid = s[1].followerValue;
+        sNext = s[2].followerValue;
+        hPrev = (s[1].camAngleDeg - s[0].camAngleDeg) * degToRad;
+        hNext = (s[2].camAngleDeg - s[1].camAngleDeg) * degToRad;
+      } else {
+        // One-sided 3-point 2nd difference at end of non-periodic sweep
+        sPrev = s[nSteps - 3].followerValue;
+        sMid = s[nSteps - 2].followerValue;
+        sNext = s[nSteps - 1].followerValue;
+        hPrev = (s[nSteps - 2].camAngleDeg - s[nSteps - 3].camAngleDeg) * degToRad;
+        hNext = (s[nSteps - 1].camAngleDeg - s[nSteps - 2].camAngleDeg) * degToRad;
+      }
+      if (Math.abs(hPrev) <= 1e-9 || Math.abs(hNext) <= 1e-9 || Math.abs(hPrev + hNext) <= 1e-9) return 0;
+      return (2 * ((sNext - sMid) / hNext - (sMid - sPrev) / hPrev)) / (hPrev + hNext);
+    };
 
     for (let i = 0; i < nSteps; i++) {
       const st = spec.sweep.steps[i];
@@ -2777,14 +2864,9 @@ export function buildMotionLoadCaseFromContactStudy(
       // Finite-difference follower acceleration d^2 s / dt^2 (m/s^2) when omega != 0 and massKg > 0
       let inertialForceN = 0;
       if (massKg > 0 && Math.abs(omega) > 1e-12 && nSteps >= 3) {
-        const iPrev = i === 0 ? nSteps - 2 : i - 1;
-        const iNext = i === nSteps - 1 ? 1 : i + 1;
-        const dThetaRad = ((spec.sweep.steps[Math.min(i + 1, nSteps - 1)].camAngleDeg - spec.sweep.steps[Math.max(i - 1, 0)].camAngleDeg) * Math.PI) / 360;
-        if (Math.abs(dThetaRad) > 1e-9) {
-          const d2sMmPerRad2 = (spec.sweep.steps[iNext].followerValue - 2 * st.followerValue + spec.sweep.steps[iPrev].followerValue) / (dThetaRad * dThetaRad);
-          const accelMPerS2 = (d2sMmPerRad2 * omega * omega) * 1e-3;
-          inertialForceN = massKg * accelMPerS2;
-        }
+        const d2sMmPerRad2 = secondDiffMmPerRad2(i);
+        const accelMPerS2 = (d2sMmPerRad2 * omega * omega) * 1e-3;
+        inertialForceN = massKg * accelMPerS2;
       }
 
       const springForceN = spec.springPreloadN + stiffness * Math.max(0, st.followerValue - minLift);

@@ -185,10 +185,17 @@ export function enableContactSets(
   return { ok: true, doc: nextDoc, summary: listContactSets(nextDoc) };
 }
 
-/** Disable Contact Sets on `doc` while preserving configured pairs. */
+/** Disable Contact Sets on `doc` while preserving configured pairs (never blocked by stale pairs). */
 export function disableContactSets(doc: StudioDoc): StudioDoc {
-  const res = enableContactSets(doc, { enabled: false });
-  return res.doc;
+  const prev = doc.contactSets ?? defaultContactSetsConfig();
+  return {
+    ...doc,
+    contactSets: {
+      ...prev,
+      enabled: false,
+      pairs: [...prev.pairs],
+    },
+  };
 }
 
 /**

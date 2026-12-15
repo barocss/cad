@@ -24,7 +24,9 @@ import {
 } from '../src/assembly/contactSets';
 import {
   buildMotionLoadCaseFromContactStudy,
+  evaluateBrepContactPair,
   extractDocContactBodies,
+  prepareContactBody,
   solveCamFollowerContactSweep,
   solveContactStopSweep,
 } from '../src/assembly/contactSolver';
@@ -809,4 +811,211 @@ test('#3862 AC4: Non-finite/degenerate inputs, initial penetration & non-contact
     basquinExponentB: -0.09,
   });
   assert.equal(badFatigue.ok, false);
+});
+
+test('#3862 [8] peer-review hardening: endpoint inertial accel (360° & partial), NURBS near-side normal filter, cam doc pair filter, friction+cylindrical equilibrium, stale disable & cyclic WeakSet', () => {
+  const idMat = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
+
+  // 1. Inertial force at 0° & 360° on periodic 360° sweep (must NOT be 4x too large!) AND partial [0, 90]° sweep (no wrap spike!)
+  const makeCamJoint = (): MechanismJoint => ({
+    id: 'j_cam',
+    kind: 'revolute',
+    bodyA: 'frame',
+    bodyB: 'cam',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  });
+  const makeFolJoint = (): MechanismJoint => ({
+    id: 'j_fol',
+    kind: 'slider',
+    bodyA: 'frame',
+    bodyB: 'follower',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 1, 0] },
+  });
+  const mkPoses = (y: number) => [
+    { id: 'frame', position: [0, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], matrix: idMat },
+    { id: 'cam', position: [0, 0, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], matrix: idMat },
+    { id: 'follower', position: [0, y, 0] as [number, number, number], rotation: [0, 0, 0] as [number, number, number], matrix: idMat },
+  ];
+
+  // s(theta) = 20 + 5 * (1 - cos(theta)) => s''(theta) = 5 * cos(theta) mm/rad^2
+  // At m = 2 kg, omega = 10 rad/s => F_inertial(0°) = 2 * (5 * 100 * 1e-3) = 1.0 N (spring = 10 N => total = 11.0 N)
+  const buildHarmonicSweep = (degStart: number, degEnd: number, stepsCount: number) => {
+    const steps = [];
+    for (let i = 0; i <= stepsCount; i++) {
+      const deg = degStart + ((degEnd - degStart) * i) / stepsCount;
+      const rad = (deg * Math.PI) / 180;
+      const y = 20 + 5 * (1 - Math.cos(rad));
+      steps.push({
+        stepIndex: i,
+        camAngleDeg: deg,
+        followerValue: y,
+        contactPoint: [0, y, 5] as [number, number, number],
+        contactNormal: [0, 1, 0] as [number, number, number],
+        pressureAngleDeg: 0,
+        signedClearanceMm: 0,
+        poses: mkPoses(y),
+      });
+    }
+    return {
+      ok: true,
+      status: 'solved' as const,
+      steps,
+      minFollowerValue: Math.min(...steps.map(s => s.followerValue)),
+      maxFollowerValue: Math.max(...steps.map(s => s.followerValue)),
+      totalLift: Math.max(...steps.map(s => s.followerValue)) - Math.min(...steps.map(s => s.followerValue)),
+      maxPressureAngleDeg: 0,
+      maxInterferenceVolumeMm3: 0,
+      diagnostics: [],
+    };
+  };
+
+  const fullSweep = buildHarmonicSweep(0, 360, 72);
+  const fullLc = buildMotionLoadCaseFromContactStudy({
+    kind: 'cam-follower',
+    sweep: fullSweep,
+    targetBodyId: 'follower',
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJoint: makeCamJoint(),
+    followerJoint: makeFolJoint(),
+    springPreloadN: 10,
+    springStiffnessNPerMm: 0,
+    followerMassKg: 2,
+    camAngularSpeedRadPerS: 10,
+  });
+  assert.equal(fullLc.ok, true);
+  // Exact at 0° and 360°: 10 + 1.0 = 11.0 N (previously 10 + 4.0 = 14.0 N!)
+  assert.ok(Math.abs(fullLc.contactForceHistoryN[0] - 11.0) < 0.02, `0° force expected ~11.0 N, got ${fullLc.contactForceHistoryN[0]}`);
+  assert.ok(Math.abs(fullLc.contactForceHistoryN[72] - 11.0) < 0.02, `360° force expected ~11.0 N, got ${fullLc.contactForceHistoryN[72]}`);
+
+  // Partial [0, 90]° sweep: at 90°, s''(90°) = 0 => force = 10.0 N (no bogus wrap spike from 90°->0°!)
+  const partialSweep = buildHarmonicSweep(0, 90, 18);
+  const partialLc = buildMotionLoadCaseFromContactStudy({
+    kind: 'cam-follower',
+    sweep: partialSweep,
+    targetBodyId: 'follower',
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    camJoint: makeCamJoint(),
+    followerJoint: makeFolJoint(),
+    springPreloadN: 10,
+    springStiffnessNPerMm: 0,
+    followerMassKg: 2,
+    camAngularSpeedRadPerS: 10,
+  });
+  assert.equal(partialLc.ok, true);
+  assert.ok(Math.abs(partialLc.contactForceHistoryN[0] - 11.0) < 0.05, `partial 0° expected ~11.0 N, got ${partialLc.contactForceHistoryN[0]}`);
+  assert.ok(Math.abs(partialLc.contactForceHistoryN[18] - 10.0) < 0.15, `partial 90° expected ~10.0 N (no wrap spike), got ${partialLc.contactForceHistoryN[18]}`);
+
+  // 2. evalNurbsVsPlane opposing-normal filter: penetrating flat follower MUST hit near top wall, NOT far bottom wall!
+  // Analytic max Y of r(t) = 25 - 5*cos(t) is y_max = (25 - 5*c)*sqrt(1 - c^2) ≈ 25.4775 mm at c = (25 - sqrt(825))/20.
+  const cMax = (25 - Math.sqrt(825)) / 20;
+  const yMaxCam = (25 - 5 * cMax) * Math.sqrt(1 - cMax * cMax);
+  const nurbsCamBrep = buildHarmonicNurbsCamBrep(20, 10, 10);
+  const flatPlateBrep = buildRectBrep(-25, 25, 0, 8, 10, 'flat_fol');
+  const prepCam = prepareContactBody('cam', nurbsCamBrep)!;
+  const prepFlat = prepareContactBody('fol', flatPlateBrep)!;
+  // Place flat follower bottom face (y_local = 0, normal -Y) 1.5 mm inside top of cam (~48+ mm above far bottom wall)
+  const penEval = evaluateBrepContactPair(
+    prepCam,
+    { position: [0, 0, 0], matrix: idMat },
+    prepFlat,
+    { position: [0, yMaxCam - 1.5, 0], matrix: idMat },
+  );
+  assert.equal(penEval.penetrating, true);
+  assert.ok(penEval.contactPoint[1] > 15, `must pick NEAR top NURBS cam wall (y>15), got y=${penEval.contactPoint[1]}`);
+  assert.ok(Math.abs(penEval.signedClearanceMm - (-1.5)) < 0.15, `expected penetration ~-1.5 mm (not -2*R_cam), got ${penEval.signedClearanceMm}`);
+
+  // 3. solveCamFollowerContactSweep respects doc.contactSets.pairs when allComponents === false
+  const camCylBrep = buildCylinderBrep(0, 6, 18, 10);
+  const rollerBrep = buildCylinderBrep(0, 0, 5, 10);
+  const camBodies: MechanismBody[] = [
+    { id: 'frame', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'cam', position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'follower', position: [0, 35, 0], rotation: [0, 0, 0] },
+  ];
+  const camJoints: MechanismJoint[] = [makeCamJoint(), makeFolJoint()];
+  const excludedDoc: StudioDoc = {
+    ...emptyDoc(),
+    contactSets: { enabled: true, allComponents: false, pairs: [['otherA', 'otherB']] },
+  };
+  const excludedRes = solveCamFollowerContactSweep({
+    doc: excludedDoc,
+    bodies: camBodies,
+    joints: camJoints,
+    geometries: [{ id: 'cam', brep: camCylBrep }, { id: 'follower', brep: rollerBrep }],
+    camJointId: 'j_cam',
+    followerJointId: 'j_fol',
+    followerParameter: 'positionMm',
+    camBodyId: 'cam',
+    followerBodyId: 'follower',
+    followerRange: [15, 45],
+    steps: 4,
+  });
+  assert.equal(excludedRes.status, 'no-contact');
+  assert.equal(excludedRes.diagnostics[0]?.code, 'NO_CONTACT');
+
+  // 4. Contact-stop static torque equilibrium holds to < 1e-9 with friction mu=0.25 for BOTH revolute & cylindrical joints!
+  const armBrep = buildRectBrep(0, 80, -4, 4, 10, 'arm_eq');
+  const pinBrep = buildCylinderBrep(0, 0, 5, 10);
+  const stopBodies: MechanismBody[] = [
+    { id: 'frame', grounded: true, position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'arm', position: [0, 0, 0], rotation: [0, 0, 0] },
+    { id: 'pin', grounded: true, position: [50, 25, 0], rotation: [0, 0, 0] },
+  ];
+  const revJoint: MechanismJoint = {
+    id: 'j_rev',
+    kind: 'revolute',
+    bodyA: 'frame',
+    bodyB: 'arm',
+    frameA: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+    frameB: { origin: [0, 0, 0], xAxis: [1, 0, 0], zAxis: [0, 0, 1] },
+  };
+  const stopSweep = solveContactStopSweep({
+    bodies: stopBodies,
+    joints: [revJoint],
+    geometries: [{ id: 'arm', brep: armBrep }, { id: 'pin', brep: pinBrep }],
+    contactPairs: [['arm', 'pin']],
+    driver: { jointId: 'j_rev', parameter: 'angleDeg', start: 0, end: 45 },
+    steps: 18,
+  });
+  assert.equal(stopSweep.stopped, true);
+
+  for (const jointKind of ['revolute', 'cylindrical'] as const) {
+    const torqueNmm = 1200;
+    const lcRes = buildMotionLoadCaseFromContactStudy({
+      kind: 'contact-stop',
+      sweep: stopSweep,
+      targetBodyId: 'arm',
+      supportJoint: { ...revJoint, kind: jointKind },
+      actuatorLoad: torqueNmm,
+      frictionCoefficient: 0.25,
+    });
+    assert.equal(lcRes.ok, true, `${jointKind} equilibrium must succeed`);
+    const lc = lcRes.loadCase!;
+    assert.ok(lc.netForceImbalanceN < 1e-9);
+    const contactLoad = lc.worldLoads.find(l => l.kind === 'contact')!;
+    const r = contactLoad.applicationPointMM;
+    const f = contactLoad.forceN;
+    // Z-axis torque = rx * fy - ry * fx must match actuatorLoad EXACTLY even with mu = 0.25!
+    const resistingTorqueZ = Math.abs(r[0] * f[1] - r[1] * f[0]);
+    assert.ok(
+      Math.abs(resistingTorqueZ - torqueNmm) < 1e-6,
+      `${jointKind} with mu=0.25 torque equilibrium mismatch: expected ${torqueNmm}, got ${resistingTorqueZ}`,
+    );
+  }
+
+  // 5. disableContactSets succeeds even with stale deleted-instance pair & validateDocumentContactSets handles cyclic inst.doc
+  const staleDoc: StudioDoc = {
+    ...makeAssemblyDoc(),
+    contactSets: { enabled: true, pairs: [['arm', 'deleted_part']] },
+  };
+  const disabledStale = disableContactSets(staleDoc);
+  assert.equal(disabledStale.contactSets?.enabled, false);
+
+  const cyclicDoc = { ...emptyDoc(), instances: [] as unknown[] } as unknown as Record<string, unknown>;
+  (cyclicDoc.instances as unknown[]).push({ id: 'self', name: 'Self', doc: cyclicDoc, position: [0, 0, 0], rotation: [0, 0, 0] });
+  assert.doesNotThrow(() => validateDocumentContactSets(cyclicDoc));
 });
