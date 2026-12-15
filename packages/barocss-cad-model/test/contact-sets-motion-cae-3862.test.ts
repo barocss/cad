@@ -1019,3 +1019,153 @@ test('#3862 [8] peer-review hardening: endpoint inertial accel (360° & partial)
   (cyclicDoc.instances as unknown[]).push({ id: 'self', name: 'Self', doc: cyclicDoc, position: [0, 0, 0], rotation: [0, 0, 0] });
   assert.doesNotThrow(() => validateDocumentContactSets(cyclicDoc));
 });
+
+test('#4041: contactSets caps untrusted pat.count (CPU/OOM DoS guard) and filters hidden instances & hidden pattern copies in explicit pairs mode', async () => {
+  const baseDoc = makeAssemblyDoc();
+
+  // 1. Untrusted pat.count values (1e9, Infinity, NaN, 65, 0, -3) MUST NOT hang or OOM
+  const badCounts = [1e9, Number.POSITIVE_INFINITY, Number.NaN, 65, 0, -3, 2.5];
+  for (const badCount of badCounts) {
+    const poisonedDoc: StudioDoc = {
+      ...baseDoc,
+      instancePatterns: [
+        {
+          id: 'dos_pat',
+          kind: 'linear',
+          seed: 'arm',
+          count: badCount,
+          direction: [1, 0, 0],
+          spacing: 10,
+        },
+      ],
+      contactSets: {
+        enabled: true,
+        allComponents: false,
+        pairs: [['arm', 'stop_pin']],
+      },
+    };
+
+    const t0 = performance.now();
+    const findings = validateDocumentContactSets(poisonedDoc);
+    const explicitPairs = resolveActiveContactPairs(poisonedDoc);
+    const allCompPairs = resolveActiveContactPairs({
+      ...poisonedDoc,
+      contactSets: { enabled: true, allComponents: true, pairs: [] },
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.ok(elapsedMs < 200, `pat.count=${String(badCount)} took too long (${elapsedMs.toFixed(1)}ms)`);
+    assert.ok(
+      findings.some(f => f.code === 'CONTACT_SET_INVALID' && f.reason.includes('instancePatterns[0].count')),
+      `Expected CONTACT_SET_INVALID for pat.count=${String(badCount)}, got ${JSON.stringify(findings)}`,
+    );
+    assert.deepEqual(explicitPairs, [['arm', 'stop_pin']]);
+    assert.ok(!allCompPairs.some(([a, b]) => a.startsWith('dos_pat-') || b.startsWith('dos_pat-')));
+
+    // Untrusted JSON .bcad read path must also fail fast without hanging
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(poisonedDoc));
+    const tRead = performance.now();
+    const readRes = await readStudioFile(jsonBytes);
+    const readMs = performance.now() - tRead;
+    assert.ok(readMs < 200, `readStudioFile with pat.count=${String(badCount)} took too long (${readMs.toFixed(1)}ms)`);
+    assert.ok('error' in readRes, `readStudioFile must reject pat.count=${String(badCount)}`);
+  }
+
+  // 2. Valid boundary pattern (count = 64 with skip) still resolves cleanly
+  const validBoundaryDoc: StudioDoc = {
+    ...baseDoc,
+    instancePatterns: [
+      {
+        id: 'ok_pat',
+        kind: 'linear',
+        seed: 'arm',
+        count: 64,
+        direction: [1, 0, 0],
+        spacing: 5,
+        skip: [2],
+      },
+    ],
+    contactSets: {
+      enabled: true,
+      allComponents: false,
+      pairs: [['ok_pat-1', 'stop_pin'], ['ok_pat-63', 'stop_pin']],
+    },
+  };
+  assert.deepEqual(validateDocumentContactSets(validBoundaryDoc), []);
+  assert.deepEqual(resolveActiveContactPairs(validBoundaryDoc), [
+    ['ok_pat-1', 'stop_pin'],
+    ['ok_pat-63', 'stop_pin'],
+  ]);
+
+  // 3. Explicit pairs mode MUST filter out hidden instances AND pattern copies derived from hidden seeds (including chained patterns)
+  const hiddenDoc: StudioDoc = {
+    ...baseDoc,
+    instances: [
+      ...(baseDoc.instances ?? []).map(inst => (inst.id === 'stop_pin' ? { ...inst, hidden: true } : inst)),
+      { id: 'housing', name: 'Housing', doc: emptyDoc(), position: [0, 0, 0], rotation: [0, 0, 0] },
+    ],
+    instancePatterns: [
+      // Chained pattern declared BEFORE its parent pattern to verify order-independence
+      {
+        id: 'pin_chain',
+        kind: 'linear',
+        seed: 'pin_pat-1',
+        count: 3,
+        direction: [0, 1, 0],
+        spacing: 10,
+      },
+      {
+        id: 'pin_pat',
+        kind: 'linear',
+        seed: 'stop_pin',
+        count: 3,
+        direction: [1, 0, 0],
+        spacing: 10,
+      },
+      {
+        id: 'arm_pat',
+        kind: 'linear',
+        seed: 'arm',
+        count: 3,
+        direction: [1, 0, 0],
+        spacing: 10,
+      },
+    ],
+    contactSets: {
+      enabled: true,
+      allComponents: false,
+      pairs: [
+        ['arm', 'stop_pin'],
+        ['arm', 'pin_pat-1'],
+        ['arm', 'pin_chain-1'],
+        ['arm', 'housing'],
+        ['arm_pat-1', 'housing'],
+      ],
+    },
+  };
+
+  assert.deepEqual(validateDocumentContactSets(hiddenDoc), []);
+  const resolvedExplicit = resolveActiveContactPairs(hiddenDoc);
+  assert.deepEqual(resolvedExplicit, [
+    ['arm', 'housing'],
+    ['arm_pat-1', 'housing'],
+  ]);
+
+  const summary = listContactSets(hiddenDoc);
+  assert.equal(summary.pairs.length, 5);
+  assert.deepEqual(summary.resolvedPairs, [
+    ['arm', 'housing'],
+    ['arm_pat-1', 'housing'],
+  ]);
+
+  // Verify parity with allComponents: true (neither hidden seed nor derived copies appear)
+  const resolvedAll = resolveActiveContactPairs({
+    ...hiddenDoc,
+    contactSets: { enabled: true, allComponents: true, pairs: [] },
+  });
+  for (const [a, b] of resolvedAll) {
+    assert.ok(a !== 'stop_pin' && b !== 'stop_pin', 'hidden seed must not appear in allComponents');
+    assert.ok(!a.startsWith('pin_pat-') && !b.startsWith('pin_pat-'), 'hidden pattern copy must not appear in allComponents');
+    assert.ok(!a.startsWith('pin_chain-') && !b.startsWith('pin_chain-'), 'chained hidden pattern copy must not appear in allComponents');
+  }
+});

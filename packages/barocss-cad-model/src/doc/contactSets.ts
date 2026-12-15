@@ -17,6 +17,8 @@ export interface ContactSetValidationFinding {
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_CONTACT_SET_KEYS = new Set(['enabled', 'allComponents', 'pairs', 'clearanceMm', 'frictionCoefficient']);
+/** Upper bound matching `PATTERN_MAX` in `assembly/patternCheck.ts` to prevent untrusted `.bcad` CPU/OOM DoS (#4041). */
+const MAX_INSTANCE_PATTERN_COUNT = 64;
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -40,26 +42,43 @@ export function canonicalContactPair(a: string, b: string): ContactSetPair {
   return ta <= tb ? [ta, tb] : [tb, ta];
 }
 
-function collectKnownOccurrenceIds(doc: Record<string, unknown>): Set<string> | null {
+function collectKnownOccurrenceIds(
+  doc: Record<string, unknown>,
+  findings: ContactSetValidationFinding[],
+): Set<string> | null {
   const instances = doc.instances;
   if (!Array.isArray(instances) || instances.length === 0) return null;
   const known = new Set<string>();
   const nodes = doc.nodes;
   if (Array.isArray(nodes) && nodes.length > 0) known.add('base');
   for (const inst of instances) {
-    if (isPlainRecord(inst) && typeof inst.id === 'string' && inst.id.trim().length > 0) {
-      known.add(inst.id.trim());
+    if (isPlainRecord(inst) && typeof inst.id === 'string') {
+      const trimmed = inst.id.trim();
+      if (trimmed.length > 0 && !FORBIDDEN_KEYS.has(trimmed)) {
+        known.add(trimmed);
+      }
     }
   }
   const patterns = doc.instancePatterns;
   if (Array.isArray(patterns)) {
-    for (const pat of patterns) {
-      if (!isPlainRecord(pat) || typeof pat.id !== 'string' || typeof pat.count !== 'number' || !Number.isInteger(pat.count)) {
+    for (let idx = 0; idx < patterns.length; idx++) {
+      const pat = patterns[idx];
+      if (!isPlainRecord(pat) || typeof pat.id !== 'string') continue;
+      const patId = pat.id.trim();
+      if (!patId || FORBIDDEN_KEYS.has(patId)) continue;
+      if (
+        typeof pat.count !== 'number'
+        || !Number.isSafeInteger(pat.count)
+        || pat.count < 1
+        || pat.count > MAX_INSTANCE_PATTERN_COUNT
+      ) {
+        const reason = `instancePatterns[${idx}].count must be a safe integer in [1, ${MAX_INSTANCE_PATTERN_COUNT}] (got ${String(pat.count)}).`;
+        findings.push({ code: 'CONTACT_SET_INVALID', reason, message: `CONTACT_SET_INVALID: ${reason}` });
         continue;
       }
       const skip = new Set<number>(Array.isArray(pat.skip) ? pat.skip.filter((s): s is number => typeof s === 'number') : []);
       for (let k = 1; k < pat.count; k++) {
-        if (!skip.has(k)) known.add(`${pat.id}-${k}`);
+        if (!skip.has(k)) known.add(`${patId}-${k}`);
       }
     }
   }
@@ -117,7 +136,7 @@ function validateDocRecursive(
       const reason = 'contactSets.pairs must be an array of [occurrenceA, occurrenceB] tuples.';
       findings.push({ code: 'CONTACT_SET_INVALID', reason, message: `CONTACT_SET_INVALID: ${reason}` });
     } else {
-      const knownIds = collectKnownOccurrenceIds(doc);
+      const knownIds = collectKnownOccurrenceIds(doc, findings);
       const seen = new Set<string>();
       for (let i = 0; i < raw.pairs.length; i++) {
         const pair = raw.pairs[i];
