@@ -226,6 +226,7 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
       : node.kind === 'difference' ? (node.keepTool ? [node.parent] : [node.parent, node.tool])
       : node.kind === 'tab-and-slot' || node.kind === 'finger-joint' ? [node.plateA, node.plateB]
       : node.kind === 'boundary-fill' ? node.tools.filter((t): t is { kind: 'body'; target: BodyRef } => t.kind === 'body').map(t => t.target)
+      : node.kind === 'sew' ? (node.targets ?? [])
       : node.kind === 'sheet-path-flange' || node.kind === 'thicken' ? (node.parent ? [node.parent] : [])
       : ('parent' in node && node.parent ? [node.parent] : []);
     refs.forEach(r => consumed.add(r.side === 'solid' ? String(r.node) : `${r.node}_${r.side}`));

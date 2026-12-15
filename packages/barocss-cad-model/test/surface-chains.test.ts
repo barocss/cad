@@ -319,7 +319,9 @@ test('Surface Chain 4: Solid -> Unstitch -> Edit (Flip) -> Sew restores exact wa
   const sewCtx = makeCtx(doc, editedRes.bodies, { bodies: [0, 1, 2, 3, 4, 5] });
   assert.equal(sewCmd.available(sewCtx).ok, true);
   doc = sewCmd.build!(sewCtx, { tol: 0.01 }); // 4
+  assert.equal(Object.keys(doc.outputs).length, 1, 'sew must consume all 6 unstitched/edited sheet bodies from doc.outputs');
   const sewnRes = evalStrict(doc, 'Chain 4 re-sew solid');
+  assert.equal(sewnRes.bodies.length, 1);
   const sewnSolid = sewnRes.bodies.find(b => b.topology?.kind === 'solid');
   assert.ok(sewnSolid, 're-sewing all 6 unstitched+edited sheets must yield a watertight solid');
   assert.ok(
@@ -354,6 +356,7 @@ test('Surface Chain 4B: Holed Solid (Bracket-01) -> Unstitch holed Top face -> i
   const sewCtx = makeCtx(doc, unstitchedRes.bodies, { bodies: [0, 1] });
   assert.equal(sewCmd.available(sewCtx).ok, true);
   doc = sewCmd.build!(sewCtx, { tol: 0 });
+  assert.equal(Object.keys(doc.outputs).length, 1, 'sew must consume both open sheet bodies from doc.outputs');
   const sewnRes = evalStrict(doc, 'Chain 4B re-sew holed solid');
   assert.equal(sewnRes.bodies.length, 1, 'sew must consume both open sheet bodies and restore 1 solid');
   assert.equal(sewnRes.bodies[0].topology?.kind, 'solid');

@@ -94,7 +94,6 @@ const STATIC_BODY_ROOT_SPECS: readonly { readonly kind: string; readonly categor
   { kind: 'surface-sweep', category: 'surface' },
   { kind: 'offset-surface', category: 'surface' },
   { kind: 'ruled-surface', category: 'surface' },
-  { kind: 'sew', category: 'surface' },
   { kind: 'sheet-base', category: 'sheet' },
   { kind: 'sheet-contour', category: 'sheet' },
   { kind: 'sheet-lofted-flange', category: 'sheet' },
@@ -130,6 +129,7 @@ const BUILTIN_SPECS: readonly FeatureNodeSpec[] = [
     namedRefSpec: n => (n.parent && Array.isArray(n.edges) && n.edges.length > 0 ? EDGE_REF : null),
   },
   { kind: 'boundary-fill', category: 'surface', isBodyRoot: n => !n.consume },
+  { kind: 'sew', category: 'surface', isBodyRoot: n => !(Array.isArray(n.targets) && n.targets.length > 0) },
   // Edge-referencing modifiers
   ...(['fillet', 'chamfer', 'direct-move-edge'] as const).map(
     (kind): FeatureNodeSpec => ({ kind, category: 'modify', isBodyRoot: false, namedRefSpec: EDGE_REF }),
