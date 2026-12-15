@@ -21,6 +21,18 @@ export interface ExplodedBrepsResult {
   readonly center: Vec3;
 }
 
+/** A 3D explosion path trail connecting an assembled body's centroid to its exploded centroid (#3890). */
+export interface ExplodeTrailSegment {
+  readonly bodyIndex: number;
+  readonly from: Vec3;
+  readonly to: Vec3;
+  readonly lengthMm: number;
+}
+
+export interface ExplodedBrepsWithTrailsResult extends ExplodedBrepsResult {
+  readonly trails: readonly ExplodeTrailSegment[];
+}
+
 const IDENTITY_3X3 = [1, 0, 0, 0, 1, 0, 0, 0, 1] as const;
 
 function pointsCentroid(points: Iterable<readonly [number, number, number]>): [number, number, number] {
@@ -171,6 +183,49 @@ export function explodeBreps(breps: readonly Brep[], options: ExplodeOptions = {
     return transformBrep(brep, { matrix: IDENTITY_3X3, offset });
   });
   return { breps: exploded, offsets, center };
+}
+
+/**
+ * Compute 3D explode path trail segments connecting each moved body's assembled centroid to its exploded centroid (#3890).
+ */
+export function computeExplodeTrails(
+  breps: readonly Brep[],
+  offsets: readonly Vec3[],
+): ExplodeTrailSegment[] {
+  if (breps.length !== offsets.length) {
+    throw new Error('Explode trail offsets must match the number of input B-reps.');
+  }
+  const trails: ExplodeTrailSegment[] = [];
+  for (let i = 0; i < breps.length; i++) {
+    const offset = offsets[i];
+    if (
+      !Array.isArray(offset)
+      || offset.length !== 3
+      || !Number.isFinite(offset[0])
+      || !Number.isFinite(offset[1])
+      || !Number.isFinite(offset[2])
+    ) {
+      throw new RangeError('Explode offsets must be finite 3D vectors.');
+    }
+    const lengthMm = Math.hypot(offset[0], offset[1], offset[2]);
+    if (!(lengthMm > 1e-6)) continue;
+    const from = brepCentroid(breps[i]);
+    const to: Vec3 = [from[0] + offset[0], from[1] + offset[1], from[2] + offset[2]];
+    trails.push({ bodyIndex: i, from, to, lengthMm });
+  }
+  return trails;
+}
+
+/**
+ * Produce an exploded copy of multi-body assemblies along with 3D explode path trail segments (#3890).
+ */
+export function explodeBrepsWithTrails(
+  breps: readonly Brep[],
+  options: ExplodeOptions = {},
+): ExplodedBrepsWithTrailsResult {
+  const result = explodeBreps(breps, options);
+  const trails = computeExplodeTrails(breps, result.offsets);
+  return { ...result, trails };
 }
 
 /** Explode all visible geometry items ('brep', 'mesh', 'surface', 'curve') inside a mixed ProjectionItem[] scene immutably. */

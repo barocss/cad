@@ -150,3 +150,17 @@ export function cameraToView(camera: CameraViewInput, label = 'Camera'): HiddenL
 }
 
 export const VIEWS: Record<ViewId, HiddenLineView & { label: string }> = viewsFor('y-');
+
+export {
+  PHANTOM_OVERLAY_EDGE_PREFIX,
+  EXPLODE_TRAIL_EDGE_PREFIX,
+  EXPLODE_TRAIL_CENTER_PREFIX,
+  isPhantomOverlayEdge,
+  isExplodeTrailEdge,
+  explodeTrailLineStyle,
+  mergePhantomOverlayProjection,
+  appendExplodeTrailsToProjection,
+  projectAssemblyViewWithOverlays,
+  type ProjectionOverlayPosition,
+  type ProjectAssemblyViewWithOverlaysOptions,
+} from './overlay.js';

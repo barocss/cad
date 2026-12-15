@@ -1622,7 +1622,10 @@ export function baseBodyFaces(doc: StudioDoc): Record<string, string[]> {
  * DFM, print and CAM leave them (O160), so no line, hole or hidden edge of a bearing or a key is the part's; all of
  * them when nothing else is left. An assembly's drawing keeps its bought parts.
  */
-export function brepsFor(doc: StudioDoc, options: { made?: boolean; body?: DrawingBodySelector } = {}): { breps: Brep[]; prefixes: string[] } | { error: string } {
+export function brepsFor(
+  doc: StudioDoc,
+  options: { made?: boolean; body?: DrawingBodySelector; excludeBodyKeys?: ReadonlySet<string>; instancesOnly?: boolean } = {},
+): { breps: Brep[]; prefixes: string[] } | { error: string } {
   try {
     const all = snapshotOf(doc).outputs, bought = options.made ? boughtOutputIds(doc) : null, own = bought && all.some(x => !bought.has(x.id)) ? all.filter(x => !bought.has(x.id)) : all;
     if (options.body !== undefined) {
@@ -1635,7 +1638,12 @@ export function brepsFor(doc: StudioDoc, options: { made?: boolean; body?: Drawi
         throw refusal('DRAWING_SCOPE', 'The selected body is not a unique current native solid output; explicitly select a supported body.');
       return { breps: [selected[0].brep], prefixes: [''] };
     }
-    const breps = own.map(x => x.brep), prefixes = breps.map(() => '');
+    const visibleOwn = options.instancesOnly
+      ? []
+      : options.excludeBodyKeys?.size
+        ? own.filter(x => !options.excludeBodyKeys!.has(bodyKeyOf(x.id, doc.nodes)) && !options.excludeBodyKeys!.has(x.id))
+        : own;
+    const breps = visibleOwn.map(x => x.brep), prefixes = breps.map(() => '');
     for (const inst of doc.instances ?? []) if (!inst.hidden) for (const o of placedOutputs(inst, placedDoc(inst, doc), doc)) { breps.push(inst.doc.instances?.length ? stableNames(o.brep, inst.doc) : o.brep); prefixes.push(`${inst.id}/`); }
     return { breps, prefixes };
   } catch (cause) { return { error: cause instanceof Error ? cause.message : String(cause) }; }

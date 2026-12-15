@@ -111,7 +111,23 @@ export interface RevisionMarkerSheetEntry {
   readonly size: 'A4' | 'A3';
 }
 
-export interface DrawingSheet { id: string; name?: string; size?: 'A4' | 'A3'; scale?: number; views: string[]; /** Immutable configuration rowId bound to this sheet (#3872). */ configurationRowId?: string; /** Optional configuration ID/name fallback bound to this sheet (#3872). */ configuration?: string }
+/** Alternate assembly position overlay projected onto a drawing view in ISO 128 PHANTOM line style (#3890). */
+export interface DrawingOverlayPosition {
+  readonly assemblyPositionId: string;
+  readonly lineStyle?: 'phantom';
+}
+
+/** Per-view independent evaluation state binding that never mutates active document state (#3890). */
+export interface DrawingViewState {
+  readonly configRowId?: string;
+  readonly assemblyPositionId?: string;
+  readonly explodedViewId?: string;
+  readonly showExplodeTrails?: boolean;
+  readonly displayStateId?: string;
+  readonly overlayPositions?: readonly DrawingOverlayPosition[];
+}
+
+export interface DrawingSheet { id: string; name?: string; size?: 'A4' | 'A3'; scale?: number; views: string[]; /** Immutable configuration rowId bound to this sheet (#3872). */ configurationRowId?: string; /** Optional configuration ID/name fallback bound to this sheet (#3872). */ configuration?: string; /** Optional sheet-level default view state binding (#3890). */ viewState?: DrawingViewState }
 
 export interface CentreRef { edge: string; near: Vec3; sig?: Sig; was?: string }
 export interface EdgeRef { edge: string; near: Vec3; sig?: Sig; was?: string }
@@ -365,6 +381,8 @@ export interface DrawingSettings {
   notes?: DrawingNote[];
   tables?: DrawingTable[];
   views?: SheetViewId[];
+  /** Per-view independent state bindings (configuration row, assembly position, exploded view, phantom overlays, display state, #3890). */
+  viewStates?: Partial<Record<SheetViewId, DrawingViewState>>;
   room?: ViewRoom;
   viewOffsets?: Partial<Record<SheetViewId, XY>>;
   orientation?: 'x+' | 'y+' | 'x-';

@@ -73,8 +73,21 @@ export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from '
 export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
 export { renderVisualDiff } from './diff.js';
 export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from './diff.js';
-export { explodeBreps, explodeProjectionItems } from './explode.js';
-export type { ExplodeOptions, ExplodedBrepsResult } from './explode.js';
+export { explodeBreps, explodeProjectionItems, computeExplodeTrails, explodeBrepsWithTrails } from './explode.js';
+export type { ExplodeOptions, ExplodedBrepsResult, ExplodeTrailSegment, ExplodedBrepsWithTrailsResult } from './explode.js';
+export {
+  PHANTOM_OVERLAY_EDGE_PREFIX,
+  EXPLODE_TRAIL_EDGE_PREFIX,
+  EXPLODE_TRAIL_CENTER_PREFIX,
+  isPhantomOverlayEdge,
+  isExplodeTrailEdge,
+  explodeTrailLineStyle,
+  mergePhantomOverlayProjection,
+  appendExplodeTrailsToProjection,
+  projectAssemblyViewWithOverlays,
+  type ProjectionOverlayPosition,
+  type ProjectAssemblyViewWithOverlaysOptions,
+} from './overlay.js';
 export { curveSvg, renderSvg, renderDrawingSheetSvg, renderPng, type DetailRenderSpec, type DrawingSheetSvgOptions, type RenderOptions } from './render.js';
 export {
   PDF_WRITER_VERSION,
@@ -156,6 +169,8 @@ export {
   DRAWING_DXF_LAYER_NAMES,
   DRAWING_DXF_LAYERS,
   DRAWING_DXF_LINETYPES,
+  DRAWING_DXF_PHANTOM_LAYER,
+  DRAWING_DXF_PHANTOM_LINETYPE,
   buildDrawingDxfDocument,
   exportDrawingDxf,
   type DrawingDxfLayerName,

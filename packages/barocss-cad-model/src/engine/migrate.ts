@@ -37,6 +37,7 @@ import { withConfigurationRowIdsOnDoc, withIds } from '../doc/ids';
 import { documentBeadOwnershipError } from '../frames/beadOwnership';
 import { checkDocumentPrintPreview } from './printPreview';
 import { checkDocumentInspectionViews } from './inspectionViews';
+import { checkDocumentDisplayAndPositionStates } from './displayStates';
 import { checkDocumentNamedSelections } from './namedSelections';
 import { checkDocumentDesignForms } from './designFormsValidate';
 import { validateDocumentFrameIsolation } from '../doc/frameIsolation';
@@ -90,6 +91,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (previewProblem) return { error: previewProblem };
   const inspectionProblem = firstProblem(checkDocumentInspectionViews(o));
   if (inspectionProblem) return { error: inspectionProblem };
+  const displayStateProblem = firstProblem(checkDocumentDisplayAndPositionStates(o));
+  if (displayStateProblem) return { error: displayStateProblem };
   const namedSelectionProblem = firstProblem(checkDocumentNamedSelections(o));
   if (namedSelectionProblem) return { error: namedSelectionProblem };
   const designFormsProblem = firstProblem(checkDocumentDesignForms(o));

@@ -43,6 +43,7 @@ import {
   type SectionRef, type SheetViewId, type ViewId, type XY,
 } from './types';
 import { allViewsFor, toSheet, VIEWS, type SectionPlacement, type SheetLayout } from './views';
+import { explodeTrailLineStyle, isExplodeTrailEdge, isPhantomOverlayEdge } from '@barocss/cad-projection';
 import { resolveVirtualSharp, VIRTUAL_SHARP_OVERSHOOT_MM, type ResolvedVirtualSharp } from './virtualSharp';
 import { weldSymbols } from './welds';
 
@@ -91,12 +92,27 @@ export function buildSheet(
     const projected = v.breaks ? clipProjectionOutside(pr, v.breaks) : pr;
     const pictorial = isPictorialView(id);
     const showHidden = settings.hidden && !pictorial;
-    for (const visible of showHidden ? [false, true] : [true]) for (const e of projected.edges) for (const piece of e.pieces) {
-      if (piece.ink === false || piece.visible !== visible) continue;
-      marks.push(curveMark(v, piece.curve, !visible ? 'hidden' : e.tangent ? 'thin' : 'visible'));
+    const isOverlayOrTrail = (e: { readonly name: string }) => isPhantomOverlayEdge(e) || isExplodeTrailEdge(e);
+    for (const visible of showHidden ? [false, true] : [true]) for (const e of projected.edges) {
+      if (isOverlayOrTrail(e)) continue;
+      for (const piece of e.pieces) {
+        if (piece.ink === false || piece.visible !== visible) continue;
+        marks.push(curveMark(v, piece.curve, !visible ? 'hidden' : e.tangent ? 'thin' : 'visible'));
+      }
     }
-    if (!pictorial && settings.centers !== false) marks.push(...centreMarks(v, projected));
-    if (!pictorial && meta.threads) marks.push(...threadMarks(v, projected, meta.threads, showHidden));
+    for (const e of projected.edges) {
+      if (!isOverlayOrTrail(e)) continue;
+      const pen = isExplodeTrailEdge(e) && explodeTrailLineStyle(e) === 'center' ? 'center' : 'phantom';
+      for (const piece of e.pieces) {
+        if (piece.ink === false || !piece.visible) continue;
+        marks.push(curveMark(v, piece.curve, pen));
+      }
+    }
+    const baseProjected = projected.edges.some(isOverlayOrTrail)
+      ? { ...projected, edges: projected.edges.filter(e => !isOverlayOrTrail(e)) }
+      : projected;
+    if (!pictorial && settings.centers !== false) marks.push(...centreMarks(v, baseProjected));
+    if (!pictorial && meta.threads) marks.push(...threadMarks(v, baseProjected, meta.threads, showHidden));
     if (v.breaks) marks.push(...breakLines(v));
     groups.push({ role: 'view', view: id, marks });
   }

@@ -57,6 +57,10 @@ export interface ConfigurationRow {
   bodyLooks?: Record<string, ConfigurationAppearanceOverride>;
   /** Assembly occurrence overrides keyed by PartInstance.id. */
   occurrences?: Record<string, ConfigurationOccurrenceOverride>;
+  /** Optional primary Display State ID bound to this configuration row (#3890). */
+  displayStateId?: string;
+  /** Optional ordered set of Display State IDs linked exclusively to this configuration row (#3890). */
+  displayStateIds?: string[];
   /** Arbitrary custom ERP/BOM properties for this configuration. */
   properties?: Record<string, string | number | boolean>;
 }

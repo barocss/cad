@@ -61,6 +61,8 @@ export interface ResolvedConfigurationRow {
   readonly suppressedFeatures: Readonly<Record<string, boolean>>;
   readonly bodyLooks: Readonly<Record<string, ConfigurationAppearanceOverride>>;
   readonly occurrences: Readonly<Record<string, ConfigurationOccurrenceOverride>>;
+  readonly displayStateId?: string;
+  readonly displayStateIds?: readonly string[];
   readonly properties: Readonly<Record<string, string | number | boolean>>;
 }
 
@@ -171,6 +173,8 @@ function cfgTableCloneRow(row: ConfigurationRow): ConfigurationRow {
     }
     copy.occurrences = occs;
   }
+  if (row.displayStateId !== undefined) copy.displayStateId = row.displayStateId;
+  if (row.displayStateIds !== undefined) copy.displayStateIds = [...row.displayStateIds];
   if (row.properties !== undefined) copy.properties = { ...row.properties };
   return copy;
 }
@@ -527,11 +531,15 @@ export function resolveConfigurationRow(
   const properties: Record<string, string | number | boolean> = {};
   let description: string | undefined;
   let partNumber: string | undefined;
+  let displayStateId: string | undefined;
+  let displayStateIds: string[] | undefined;
 
   for (let i = 0; i < chain.length; i++) {
     const row = chain[i];
     if (row.description !== undefined) description = row.description;
     if (row.partNumber !== undefined) partNumber = row.partNumber;
+    if (row.displayStateId !== undefined) displayStateId = row.displayStateId;
+    if (row.displayStateIds !== undefined) displayStateIds = [...row.displayStateIds];
     if (row.parameters) {
       const pKeys = Object.keys(row.parameters);
       for (let j = 0; j < pKeys.length; j++) {
@@ -590,6 +598,8 @@ export function resolveConfigurationRow(
     suppressedFeatures,
     bodyLooks,
     occurrences,
+    ...(displayStateId !== undefined ? { displayStateId } : {}),
+    ...(displayStateIds !== undefined ? { displayStateIds } : {}),
     properties,
   };
 }

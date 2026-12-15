@@ -258,3 +258,18 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
 function spanThrough(min: readonly number[], max: readonly number[], breaks: readonly ViewBreak[]): { u: [number, number]; v: [number, number] } {
   return { u: [throughBreaks(breaks, 0, min[0]), throughBreaks(breaks, 0, max[0])], v: [throughBreaks(breaks, 1, min[1]), throughBreaks(breaks, 1, max[1])] };
 }
+
+export {
+  readDrawingViewState,
+  readDrawingViewStates,
+  checkDrawingViewStateInput,
+  checkSavedDrawingViewStates,
+  applyAssemblyPositionToDoc,
+  detectMovedOccurrenceIds,
+  evaluateDrawingViewWithState,
+  effectiveViewStateOf,
+  type DrawingViewStateDiagnostic,
+  type DrawingViewStateDiagnosticCode,
+  type EvaluateViewWithStateOptions,
+  type EvaluateViewWithStateResult,
+} from './viewState';

@@ -1,5 +1,6 @@
 import type { BrepProjection, ProjectedCurve, ProjectedEdge } from '@barocss/cad';
 import { isBreakLineEdge } from './break-view.js';
+import { explodeTrailLineStyle, isExplodeTrailEdge, isPhantomOverlayEdge } from './overlay.js';
 import { compactCoord, compactDecimalsForScale, compactFillPolygons } from './compact-fills.js';
 import { curvePoints, validateCurve } from './curves.js';
 import {
@@ -511,13 +512,31 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       const detailFillInk = renderFillInk(doc, parentCell.fills, detailScale, options.compactFills === true, semantic);
       const guides = faceGuideStrokes(built.projection, detailScale, options.faceGuideStyle);
       let dPaths = '';
+      const isSpecialOverlay = (edge: ProjectedEdge) => isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge);
       for (const visible of [false, true]) {
         if (!visible && options.hiddenLines !== true) continue;
         const ink = (visible ? inkOrder(built.projection.edges) : built.projection.edges)
+          .filter(edge => !isSpecialOverlay(edge))
           .flatMap(edge => inkCurves(edge, visible, guides).map(curve =>
             `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : visible && isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"' : ''}>${curveSvg(curve)}</g>`))
           .join('');
         dPaths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
+      }
+      const dPhantomInk = built.projection.edges
+        .filter(edge => isPhantomOverlayEdge(edge) || (isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'phantom'))
+        .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+          `<g data-edge="${xml(edge.name)}"${isExplodeTrailEdge(edge) ? ' data-explode-trail="true"' : ' data-phantom-overlay="true"'}>${curveSvg(curve)}</g>`))
+        .join('');
+      if (dPhantomInk) {
+        dPaths += `<g fill="none" data-layer="PHANTOM" stroke="#3b5b8c" stroke-width="0.9" stroke-dasharray="10 1.5 1.5 1.5 1.5 1.5">${dPhantomInk}</g>`;
+      }
+      const dCenterTrailInk = built.projection.edges
+        .filter(edge => isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'center')
+        .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+          `<g data-edge="${xml(edge.name)}" data-explode-trail="true">${curveSvg(curve)}</g>`))
+        .join('');
+      if (dCenterTrailInk) {
+        dPaths += `<g fill="none" data-layer="CENTER" stroke="#166534" stroke-width="0.85" stroke-dasharray="8 1.5 1.5 1.5">${dCenterTrailInk}</g>`;
       }
       const borderGeom = isRectDetailRegion(built.region)
         ? `<rect x="${centerX - wPx / 2}" y="${centerY - hPx / 2}" width="${wPx}" height="${hPx}" fill="none" stroke="#1e2026" stroke-width="1.2"/>`
@@ -545,10 +564,29 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
     const fillInk = renderFillInk(doc, cell.fills, cell.scale, options.compactFills === true, semantic);
     let paths = '';
+    const isSpecialEdge = (edge: ProjectedEdge) => isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge);
     for (const visible of [false, true]) {
       if (!visible && options.hiddenLines !== true) continue;
-      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges).flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : visible && isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
+      const ink = (visible ? inkOrder(cell.projection.edges) : cell.projection.edges)
+        .filter(edge => !isSpecialEdge(edge))
+        .flatMap(edge => inkCurves(edge, visible, guides).map(curve => `<g data-edge="${xml(edge.name)}"${semantic ? edgeSemanticAttrs(edge, visible) : ''}${visible && edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.9" stroke-linecap="round"' : visible && isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0" stroke-linecap="round" stroke-linejoin="round"' : ''}>${curveSvg(curve)}</g>`)).join('');
       paths += `<g fill="none" stroke="${visible ? '#1e2026' : '#969ba5'}" stroke-width="${visible ? 1.6 : 0.9}"${visible ? '' : ' stroke-dasharray="4 4"'}>${ink}</g>`;
+    }
+    const phantomInk = cell.projection.edges
+      .filter(edge => isPhantomOverlayEdge(edge) || (isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'phantom'))
+      .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+        `<g data-edge="${xml(edge.name)}"${isExplodeTrailEdge(edge) ? ' data-explode-trail="true"' : ' data-phantom-overlay="true"'}>${curveSvg(curve)}</g>`))
+      .join('');
+    if (phantomInk) {
+      paths += `<g fill="none" data-layer="PHANTOM" stroke="#3b5b8c" stroke-width="0.9" stroke-dasharray="10 1.5 1.5 1.5 1.5 1.5">${phantomInk}</g>`;
+    }
+    const centerTrailInk = cell.projection.edges
+      .filter(edge => isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'center')
+      .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+        `<g data-edge="${xml(edge.name)}" data-explode-trail="true">${curveSvg(curve)}</g>`))
+      .join('');
+    if (centerTrailInk) {
+      paths += `<g fill="none" data-layer="CENTER" stroke="#166534" stroke-width="0.85" stroke-dasharray="8 1.5 1.5 1.5">${centerTrailInk}</g>`;
     }
     const callouts = calloutsByView.get(cell.id)?.join('') ?? '';
     const defaultViewId = base.cells[0]?.id;
@@ -836,9 +874,11 @@ export function renderDrawingSheetSvg(
     scalePx: number,
   ): string => {
     const guides = faceGuideStrokes(proj, scalePx, faceGuideStyle);
+    const isSpecialEdge = (edge: ProjectedEdge) => isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge);
     let out = '';
     if (includeHidden) {
       const hiddenInk = proj.edges
+        .filter(edge => !isSpecialEdge(edge))
         .flatMap(edge => inkCurves(edge, false, guides).map(curve => curveSvg(curve)))
         .join('');
       if (hiddenInk) {
@@ -846,12 +886,31 @@ export function renderDrawingSheetSvg(
       }
     }
     const visInk = inkOrder(proj.edges)
+      .filter(edge => !isSpecialEdge(edge))
       .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
         `<g${edge.faceGuide ? ' stroke="#6f7580" stroke-width="0.85"' : isBreakLineEdge(edge) ? ' stroke="#334155" stroke-width="1.0"' : ''}>${curveSvg(curve)}</g>`,
       ))
       .join('');
     if (visInk) {
       out += `<g fill="none" stroke="#1e2026" stroke-width="1.45">${visInk}</g>`;
+    }
+    const phantomInk = proj.edges
+      .filter(edge => isPhantomOverlayEdge(edge) || (isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'phantom'))
+      .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+        `<g${isExplodeTrailEdge(edge) ? ' data-explode-trail="true"' : ' data-phantom-overlay="true"'}>${curveSvg(curve)}</g>`,
+      ))
+      .join('');
+    if (phantomInk) {
+      out += `<g fill="none" data-layer="PHANTOM" stroke="#3b5b8c" stroke-width="0.9" stroke-dasharray="10 1.5 1.5 1.5 1.5 1.5">${phantomInk}</g>`;
+    }
+    const centerTrailInk = proj.edges
+      .filter(edge => isExplodeTrailEdge(edge) && explodeTrailLineStyle(edge) === 'center')
+      .flatMap(edge => inkCurves(edge, true, guides).map(curve =>
+        `<g data-explode-trail="true">${curveSvg(curve)}</g>`,
+      ))
+      .join('');
+    if (centerTrailInk) {
+      out += `<g fill="none" data-layer="CENTER" stroke="#166534" stroke-width="0.85" stroke-dasharray="8 1.5 1.5 1.5">${centerTrailInk}</g>`;
     }
     return out;
   };
