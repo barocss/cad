@@ -9,6 +9,7 @@ import { featureId } from '../doc/ids';
 import {
   formatThreadCallout,
   parseThreadDesignation,
+  type CadPartCosmeticThread,
   type ThreadCalloutStandard,
   type ThreadHand,
   type ThreadStandardSeries,
@@ -22,7 +23,8 @@ export interface FaceThread {
   d: number;
   pitch: number;
   radius?: number;
-  internal: boolean;
+  /** True for internal tapped bores, false for external shafts, undefined when ambiguous without evaluated B-Rep ground truth. */
+  internal?: boolean;
   /** Target cylindrical face name when bound via `face-thread` (`mode: 'cosmetic'`). */
   face?: string;
   /** Canonical standard designation (e.g. "M8x1.25-6H", "1/4-20 UNC-2B", "G1/4", "1/2-14 NPT"). */
@@ -74,8 +76,18 @@ export function matchFaceThread(
 }
 
 /** The threads features carry, by feature IDs (`hole.thread`, fasteners) and direct `face:<name>` keys (`face-thread` cosmetic). */
-export function threadsOf(nodes: readonly ModelNode[], sizes: FastenerSizes): Map<string, FaceThread> {
+export function threadsOf(
+  nodes: readonly ModelNode[],
+  sizes: FastenerSizes,
+  cosmeticThreads?: readonly CadPartCosmeticThread[],
+): Map<string, FaceThread> {
   const out = new Map<string, FaceThread>();
+  const truthByFace = new Map<string, CadPartCosmeticThread>();
+  for (const ct of cosmeticThreads ?? []) {
+    truthByFace.set(ct.face, ct);
+    const base = ct.face.split('#')[0];
+    if (base && !truthByFace.has(base)) truthByFace.set(base, ct);
+  }
   nodes.forEach((n, i) => {
     if (n.suppressed) return;
     if (n.kind === 'hole' && n.thread) {
@@ -116,6 +128,24 @@ export function threadsOf(nodes: readonly ModelNode[], sizes: FastenerSizes): Ma
       }
     }
     if (n.kind === 'face-thread' && n.mode === 'cosmetic') {
+      const truth = truthByFace.get(n.face) ?? truthByFace.get(n.face.split('#')[0]);
+      if (truth) {
+        const thread: FaceThread = {
+          d: truth.majorDiameterMM,
+          pitch: truth.pitchMM,
+          internal: truth.internal,
+          face: truth.face,
+          designation: truth.designation,
+          standard: truth.standard,
+          ...(truth.toleranceClass ? { toleranceClass: truth.toleranceClass } : {}),
+          hand: truth.hand,
+          ...(truth.fullLength ? { fullLength: true } : { length: truth.effectiveDepthMM, fullLength: false }),
+          ...(truth.startOffsetMM > 0 ? { startOffset: truth.startOffsetMM } : {}),
+          end: truth.end,
+        };
+        out.set(`face:${truth.face}`, thread);
+        return;
+      }
       const parsed = n.designation ? parseThreadDesignation(n.designation) : null;
       const spec = parsed?.ok ? parsed.spec : undefined;
       const pitch = resolveStaticDim(n.pitch) ?? spec?.pitchMM;
@@ -128,7 +158,7 @@ export function threadsOf(nodes: readonly ModelNode[], sizes: FastenerSizes): Ma
         const thread: FaceThread = {
           d,
           pitch,
-          internal: spec?.internalHint ?? (n.diameter !== undefined),
+          ...(spec?.internalHint !== undefined ? { internal: spec.internalHint } : {}),
           face: n.face,
           designation,
           standard: spec?.series ?? 'iso-metric',

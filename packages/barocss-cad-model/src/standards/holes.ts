@@ -251,6 +251,9 @@ function normalizeSizeLookupKey(size: string): string {
  */
 export function resolveHolePreset(query: HolePresetQuery): ResolvedHolePreset | undefined {
   if (!query || typeof query.size !== 'string' || !query.size.trim()) return undefined;
+  if (query.depthMM !== undefined && !(typeof query.depthMM === 'number' && Number.isFinite(query.depthMM) && query.depthMM > 0)) {
+    return undefined;
+  }
   const key = normalizeSizeLookupKey(query.size);
 
   if (query.kind === 'clearance') {
@@ -259,12 +262,15 @@ export function resolveHolePreset(query: HolePresetQuery): ResolvedHolePreset | 
     const fit: HoleClearanceFit = query.fit ?? 'normal';
     const d = fit === 'close' ? p.closeDiameterMM : fit === 'loose' ? p.looseDiameterMM : p.normalDiameterMM;
     const std = query.calloutStandard ?? (p.system === 'ansi' ? 'ANSI' : 'ISO');
-    const thru = query.through ?? (query.depthMM === undefined);
+    const hasDepth = query.depthMM !== undefined;
+    const thru = query.through ?? !hasDepth;
     const callout = thru
       ? `Ø${d} THRU (${p.size} ${fit.toUpperCase()} CLEARANCE)`
-      : std === 'ISO'
-        ? `Ø${d} ↧ ${r3(query.depthMM!)} (${p.size} ${fit.toUpperCase()} CLEARANCE)`
-        : `Ø${d} DEPTH ${r3(query.depthMM!)} mm (${p.size} ${fit.toUpperCase()} CLEARANCE)`;
+      : hasDepth
+        ? std === 'ISO'
+          ? `Ø${d} ↧ ${r3(query.depthMM!)} (${p.size} ${fit.toUpperCase()} CLEARANCE)`
+          : `Ø${d} DEPTH ${r3(query.depthMM!)} mm (${p.size} ${fit.toUpperCase()} CLEARANCE)`
+        : `Ø${d} (${p.size} ${fit.toUpperCase()} CLEARANCE)`;
     return Object.freeze({
       kind: 'clearance',
       size: p.size,

@@ -152,6 +152,20 @@ import type { RawNurbsSurface } from '../types.js';
 // ---- representation ------------------------------------------------------------------------------
 
 const representation = (s: Solid): CadPartOutput['representation'] => s.kind === 'upright' ? 'upright' : s.brep.faces.some(isFacetFace) ? 'faceted' : planarBrep(s.brep) ? 'planar' : 'curved';
+function survivingFaceNamesOf(part: Part, fallbackId: string): Set<string> {
+  const brep = brepOf(part, fallbackId);
+  const names = new Set<string>();
+  for (const face of brep.faces) {
+    if (face.name) {
+      names.add(face.name);
+      const base = face.name.split('#')[0];
+      if (base) names.add(base);
+    }
+    if (face.id) names.add(face.id);
+  }
+  return names;
+}
+
 function propagateCosmeticThreads(
   f: CadPartFeature & Record<string, unknown>,
   deps: readonly string[],
@@ -179,10 +193,14 @@ function propagateCosmeticThreads(
     for (const d of new Set(deps)) collectFrom(d);
   }
   if (!inherited.length) return result;
-  const frozen = Object.freeze(inherited);
   return {
     kind: 'solid',
-    parts: result.parts.map(p => (p.cosmeticThreads?.length ? p : { ...p, cosmeticThreads: frozen })),
+    parts: result.parts.map((p, idx) => {
+      if (p.cosmeticThreads?.length) return p;
+      const surviving = survivingFaceNamesOf(p, `${f.id}_${idx}`);
+      const kept = inherited.filter(ct => surviving.has(ct.face) || surviving.has(ct.face.split('#')[0]));
+      return kept.length ? { ...p, cosmeticThreads: Object.freeze(kept) } : p;
+    }),
   };
 }
 

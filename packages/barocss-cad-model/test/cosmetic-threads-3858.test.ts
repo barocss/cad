@@ -210,3 +210,82 @@ test('#3858 [model-3]: 2D drawing ISO 6410 marks & callouts, STEP AP242 PMI, and
   });
   assert.equal(verified.verified, true, `STEP PMI verification mismatches: ${verified.mismatches.join('; ')}`);
 });
+
+test('#3858 [model-4]: Adversarial regressions — ambiguous internal/external cosmetic threads & resolveHolePreset depth validation', () => {
+  const vpTop = { id: 'top' as const, scale: 1, origin: [100, 100] as [number, number], box: [0, 0, 200, 200] as [number, number, number, number] };
+  const vpFront = { id: 'front' as const, scale: 1, origin: [100, 100] as [number, number], box: [0, 0, 200, 200] as [number, number, number, number] };
+
+  // 1. Internal tapped bore with designation 'M8' (NO '6H' suffix) must classify as internal in 2D drawing & callout
+  const boreDoc: StudioDoc = {
+    version: 1,
+    parameters: {},
+    nodes: [
+      { kind: 'sketch', id: 'n0', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+      { kind: 'extrude', id: 'n1', sketch: 0, height: 12 },
+      { kind: 'hole', id: 'n2', parent: { node: 1, side: 'solid' }, face: 'n1.top', center: [20, 20], radius: 3.4 },
+      { kind: 'face-thread', id: 'n3', parent: { node: 2, side: 'solid' }, face: 'n2.side0', mode: 'cosmetic', designation: 'M8' },
+    ],
+  };
+  const boreEv = evalOk(boreDoc);
+  assert.equal(boreEv.bodies[0].cosmeticThreads?.[0]?.internal, true);
+  const boreBrep = partBreps(boreDoc)[0].brep;
+  const boreProj = projectViews([boreBrep]);
+  assert.equal(boreProj.ok, true);
+
+  // Without passing cosmeticThreads ground truth: geometric radius inference must STILL classify internal!
+  const boreThreadsStatic = threadsOf(boreDoc.nodes, {});
+  assert.equal(boreThreadsStatic.get('face:n2.side0')?.internal, undefined);
+  const boreTopArcs = threadMarks(vpTop, boreProj.views.top, boreThreadsStatic, true).filter(m => m.kind === 'arc');
+  assert.equal(boreTopArcs.length, 1);
+  assert.ok(Math.abs(boreTopArcs[0].u[0] - 4.0) < 1e-6, `internal M8 end-view crest radius must be 4.0mm, got ${boreTopArcs[0].u[0]}`);
+  const boreSideLines = threadMarks(vpFront, boreProj.views.front, boreThreadsStatic, true).filter(m => m.kind === 'line');
+  assert.equal(boreSideLines.length, 2);
+  assert.ok(boreSideLines.every(l => l.pen === 'hidden'), 'internal bore side-view cosmetic thread must use hidden pen');
+  const boreCallouts = threadCallouts(vpTop, boreProj.views.top, boreThreadsStatic, 'ISO');
+  assert.equal(boreCallouts[0]?.internal, true);
+
+  // With cosmeticThreads ground truth: threadsOf resolves internal directly!
+  const boreThreadsTruth = threadsOf(boreDoc.nodes, {}, boreEv.bodies[0].cosmeticThreads);
+  assert.equal(boreThreadsTruth.get('face:n2.side0')?.internal, true);
+
+  // 2. External shaft with explicit diameter & pitch (NO designation) must classify as external (NOT internal!)
+  const shaftDoc: StudioDoc = {
+    version: 1,
+    parameters: {},
+    nodes: [
+      { kind: 'sketch', id: 'n0', profile: 'circle', center: [0, 0], radius: 5 },
+      { kind: 'extrude', id: 'n1', sketch: 0, height: 20 },
+      { kind: 'face-thread', id: 'n2', parent: { node: 1, side: 'solid' }, face: 'n1.side0', mode: 'cosmetic', diameter: 10, pitch: 1.5 },
+    ],
+  };
+  const shaftEv = evalOk(shaftDoc);
+  assert.equal(shaftEv.bodies[0].cosmeticThreads?.[0]?.internal, false);
+  const shaftBrep = partBreps(shaftDoc)[0].brep;
+  const shaftProj = projectViews([shaftBrep]);
+  assert.equal(shaftProj.ok, true);
+
+  const shaftThreadsStatic = threadsOf(shaftDoc.nodes, {});
+  assert.equal(shaftThreadsStatic.get('face:n1.side0')?.internal, undefined);
+  const shaftTopArcs = threadMarks(vpTop, shaftProj.views.top, shaftThreadsStatic, true).filter(m => m.kind === 'arc');
+  assert.equal(shaftTopArcs.length, 1);
+  assert.ok(shaftTopArcs[0].u[0] < 5.0 - 0.5, `external M10 end-view root radius must be < 4.5mm, got ${shaftTopArcs[0].u[0]}`);
+  const shaftSideLines = threadMarks(vpFront, shaftProj.views.front, shaftThreadsStatic, true).filter(m => m.kind === 'line');
+  assert.equal(shaftSideLines.length, 2);
+  assert.ok(shaftSideLines.every(l => l.pen === 'thin'), 'external shaft side-view cosmetic thread must use thin pen');
+  const shaftCallouts = threadCallouts(vpTop, shaftProj.views.top, shaftThreadsStatic, 'ISO');
+  assert.equal(shaftCallouts[0]?.internal, false);
+
+  const shaftThreadsTruth = threadsOf(shaftDoc.nodes, {}, shaftEv.bodies[0].cosmeticThreads);
+  assert.equal(shaftThreadsTruth.get('face:n1.side0')?.internal, false);
+
+  // 3. resolveHolePreset must never emit NaN and must reject non-finite or <= 0 depthMM
+  const blindNoDepth = resolveHolePreset({ kind: 'clearance', size: 'M6', through: false });
+  assert.ok(blindNoDepth, 'blind clearance without explicit depthMM must still resolve cleanly');
+  assert.equal(blindNoDepth.callout.includes('NaN'), false, `callout must not contain NaN: ${blindNoDepth.callout}`);
+  assert.equal(blindNoDepth.callout, 'Ø6.6 (M6 NORMAL CLEARANCE)');
+  assert.equal(resolveHolePreset({ kind: 'clearance', size: 'M6', depthMM: 0 }), undefined);
+  assert.equal(resolveHolePreset({ kind: 'clearance', size: 'M6', depthMM: -5 }), undefined);
+  assert.equal(resolveHolePreset({ kind: 'clearance', size: 'M6', depthMM: Number.NaN }), undefined);
+  assert.equal(resolveHolePreset({ kind: 'clearance', size: 'M6', depthMM: Number.POSITIVE_INFINITY }), undefined);
+  assert.equal(resolveHolePreset({ kind: 'tapped', size: 'M8', depthMM: -3 }), undefined);
+});

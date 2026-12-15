@@ -285,3 +285,44 @@ test('#3858 [5]: STEP AP242 export writes & verifies cosmetic thread PMI bound t
   });
   assert.equal(stepExplicit, stepAuto);
 });
+
+test('#3858 [6]: Downstream boolean cut removing a threaded face prunes phantom cosmeticThreads and keeps exportStep valid', () => {
+  // Two cosmetic threaded holes (h1 at x=15, h2 at x=45); cut away [0..30] removing h1.side0 while retaining h2.side0.
+  const snapPartialCut = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 'h2', kind: 'hole', target: 'h1', center: [45, 15], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h2', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 't2', kind: 'face-thread', target: 't1', face: 'h2.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 'cutSk', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [30, 31] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutSk', height: 14 },
+    { id: 'cut', kind: 'difference', target: 't2', tool: 'cutter' },
+  ]));
+  const outPartial = outputOf(snapPartialCut, 'cut');
+  assert.equal(checkBrep(outPartial.brep, { strict: true }).valid, true);
+  assert.equal(outPartial.cosmeticThreads?.length, 1, 'removed h1.side0 thread must be pruned while h2.side0 survives');
+  assert.equal(outPartial.cosmeticThreads[0].face, 'h2.side0');
+
+  // STEP export must NOT throw "target face h1.side0 was not found" and must verify only surviving h2.side0!
+  const stepPartial = exportStep(outPartial, { timestamp: '2026-12-15T00:00:00' });
+  const verifyPartial = verifyAp242SemanticPmi(stepPartial, {
+    threads: [{ targetFaceName: 'h2.side0', designation: 'M8x1.25-6H', effectiveDepthMM: 12, internal: true }],
+  });
+  assert.equal(verifyPartial.verified, true, `Partial-cut STEP PMI failed: ${verifyPartial.mismatches.join('; ')}`);
+
+  // Single cosmetic thread completely removed by downstream cut -> cosmeticThreads pruned to empty, exportStep succeeds!
+  const snapFullCut = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 30] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H' },
+    { id: 'cutSk', kind: 'sketch', profile: 'rectangle', min: [-1, -1], max: [30, 31] },
+    { id: 'cutter', kind: 'extrude', sketch: 'cutSk', height: 14 },
+    { id: 'cut', kind: 'difference', target: 't1', tool: 'cutter' },
+  ]));
+  const outFull = outputOf(snapFullCut, 'cut');
+  assert.equal(outFull.cosmeticThreads?.length ?? 0, 0, 'completely removed threaded face must leave zero phantom cosmeticThreads');
+  const stepFull = exportStep(outFull, { timestamp: '2026-12-15T00:00:00' });
+  assert.equal(inspectStepSemanticPmi(stepFull).threads.length, 0);
+});

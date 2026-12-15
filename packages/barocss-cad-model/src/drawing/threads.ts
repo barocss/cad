@@ -89,6 +89,14 @@ function computeAxisThreadSpan(
   return { lo, hi, spanStart, spanEnd, faceLen, partial };
 }
 
+function resolveThreadInternal(t: FaceThread, circleRadius: number): boolean {
+  if (t.internal !== undefined) return t.internal;
+  // When neither evaluated B-Rep ground truth nor a tolerance-class suffix resolved thread side,
+  // an internal tapped bore's tap-drill radius sits strictly below the nominal major radius (d/2),
+  // whereas an external shaft matches the nominal major radius.
+  return circleRadius < t.d / 2 - 1e-3;
+}
+
 export function threadMarks(v: ViewPlacement, pr: BrepProjection, threads: ReadonlyMap<string, FaceThread>, showHidden: boolean): Mark[] {
   if (!threads.size) return [];
   const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -96,8 +104,9 @@ export function threadMarks(v: ViewPlacement, pr: BrepProjection, threads: Reado
   const axes = collectThreadAxes(pr, threads);
   const marks: Mark[] = [];
   for (const { t, dir, centres, radius, visible } of axes.values()) {
+    const isInternal = resolveThreadInternal(t, radius);
     // The thread's line: the root of an external thread, the crest round a bore.
-    const r = t.internal ? t.d / 2 : Math.min(radius, minorDiameter(t.d, t.pitch) / 2);
+    const r = isInternal ? t.d / 2 : Math.min(radius, minorDiameter(t.d, t.pitch) / 2);
     const end = Math.abs(dot(dir, pr.toward));
     if (end > 1 - 1e-6) {
       // Seen end on: ISO 6410 three-quarters of a circle, open at the upper right.
@@ -109,7 +118,7 @@ export function threadMarks(v: ViewPlacement, pr: BrepProjection, threads: Reado
     if (end > 1e-6) continue; // (an oblique view: none)
     const span = computeAxisThreadSpan(t, centres, dir);
     if (!span) continue;
-    const pen = t.internal || !visible ? 'hidden' : 'thin';
+    const pen = isInternal || !visible ? 'hidden' : 'thin';
     if (pen === 'hidden' && !showHidden) continue;
     const along = centres.map(c => dot(c, dir));
     const base = centres[along.indexOf(span.lo)];
@@ -152,7 +161,8 @@ export function threadCallouts(
   const P = (p: readonly number[]): XY => [dot(p, pr.right), dot(p, pr.up)];
   const axes = collectThreadAxes(pr, threads);
   const out: DrawingThreadCallout[] = [];
-  for (const { t, dir, centres } of axes.values()) {
+  for (const { t, dir, centres, radius } of axes.values()) {
+    const isInternal = resolveThreadInternal(t, radius);
     const end = Math.abs(dot(dir, pr.toward));
     const viewKind = end > 1 - 1e-6 ? 'end' : end <= 1e-6 ? 'side' : null;
     if (!viewKind) continue;
@@ -178,7 +188,7 @@ export function threadCallouts(
       designation,
       effectiveDepthMM,
       fullLength,
-      internal: t.internal,
+      internal: isInternal,
       anchor,
       viewKind,
     }));

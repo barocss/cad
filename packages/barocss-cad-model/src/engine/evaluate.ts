@@ -1524,7 +1524,7 @@ export function exportStudioStep(doc: StudioDoc, options: StudioStepOptions): St
   return { text, source, sha256, ...(omitted.length ? { omitted } : {}), scope,
     ...(verification ? { verification } : {}),
     ...(options.flatnessPmi?.length ? { exportedFlatnessPmi: options.flatnessPmi } : {}),
-    ...(rootThreadPmi.length ? { exportedThreadPmi: rootThreadPmi } : {}),
+    ...(!assemblyInput && rootThreadPmi.length ? { exportedThreadPmi: rootThreadPmi } : {}),
     ...(exportedRootDatums.length ? { exportedRootDatums } : {}),
     ...(omittedRootDatums.length ? { omittedRootDatums } : {}) };
 }
