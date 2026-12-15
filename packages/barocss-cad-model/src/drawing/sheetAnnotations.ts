@@ -7,7 +7,7 @@ import { resolveLine } from './dimensions';
 import { TITLE_EXTRA_HEIGHT, TITLE_FIELDS } from './metadata';
 import { resolveNoteLeader } from './noteTargets';
 import {
-  add, arrow, curveMark, CUT_SHOWN, dot, dot2, dot3, GAP, hatchGroups, rect, sub, unit,
+  add, arrow, curveMark, CUT_SHOWN, dot, dot2, dot3, GAP, hatchGroups, markPoints, rect, sub, unit,
   type Mark, type MarkGroup, type SheetSection,
 } from './sheetTypes';
 import { frameValue, PLAIN, unitsLabel, type FrameRounding, type StandardPreset } from './standard';
@@ -95,17 +95,84 @@ export function sectionMarks(v: SectionPlacement, section: SheetSection, hideHat
   return marks;
 }
 
-export function cuttingPlane(layout: SheetLayout, views: DrawingViews, section: SheetSection, orientation: Orientation | undefined, p: StandardPreset): MarkGroup | null {
+function markBounds(m: Mark): [number, number, number, number] | null {
+  if (m.kind === 'text') {
+    const cs = textCorners(m.at, m.text, m.size, m.anchor, m.angle);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of cs) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    return [x0, y0, x1, y1];
+  }
+  const pts = markPoints(m);
+  if (!pts.length) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of pts) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  return [x0, y0, x1, y1];
+}
+
+export function cuttingPlane(layout: SheetLayout, views: DrawingViews, section: SheetSection, orientation: Orientation | undefined, p: StandardPreset, avoidGroups?: readonly MarkGroup[]): MarkGroup | null {
   if (section.dir) return alignedCuttingPlane(layout, views, section, orientation, p);
   if (section.steps) return steppedCuttingPlane(layout, views, section, orientation, p);
   const marks: Mark[] = [];
   const { k, sign, d } = sectionDepth(section.view, orientation), plane = sign * section.at;
   const showing = (CUT_SHOWN[section.view] as readonly ViewId[]).find(id => !layout.views[id].hidden);
   if (!showing) return null;
-  const w = layout.views[showing], pr = views[showing], pad = 6 / w.scale, across = Math.abs(pr.up[k]) > 0.5;
-  const a = across ? toSheet(w, [pr.min[0] - pad, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.max[1] + pad]);
-  const b = across ? toSheet(w, [pr.max[0] + pad, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.min[1] - pad]);
+  const w = layout.views[showing], pr = views[showing], across = Math.abs(pr.up[k]) > 0.5;
   const seen: XY = [d[0] * pr.right[0] + d[1] * pr.right[1] + d[2] * pr.right[2], -(d[0] * pr.up[0] + d[1] * pr.up[1] + d[2] * pr.up[2])];
+  const basePadMm = 6;
+  let padAMm = basePadMm, padBMm = basePadMm;
+  if (avoidGroups?.length) {
+    const dims = avoidGroups.filter(g => g.role === 'dimension' && g.view === showing);
+    if (dims.length) {
+      const [vx0, vy0, vx1, vy1] = w.box;
+      const [fx0, fy0, fx1, fy1] = layout.frame;
+      if (across) {
+        const yLine = toSheet(w, [pr.min[0], pr.up[k] * plane])[1];
+        const yLo = Math.min(yLine, yLine + 7 * seen[1]) - 3;
+        const yHi = Math.max(yLine, yLine + 7 * seen[1]) + 4;
+        let minDimX = Infinity, maxDimX = -Infinity;
+        for (const g of dims) {
+          for (const m of g.marks) {
+            const b = markBounds(m);
+            if (!b || b[3] < yLo || b[1] > yHi) continue;
+            if (b[0] < vx0 - 0.5 && b[0] < minDimX) minDimX = b[0];
+            if (b[2] > vx1 + 0.5 && b[2] > maxDimX) maxDimX = b[2];
+          }
+        }
+        if (Number.isFinite(minDimX) && minDimX < vx0 - basePadMm + 3) {
+          const maxSafe = Math.max(basePadMm, vx0 - fx0 - 6);
+          padAMm = Math.min(maxSafe, Math.max(basePadMm, vx0 - minDimX + 5));
+        }
+        if (Number.isFinite(maxDimX) && maxDimX > vx1 + basePadMm - 3) {
+          const maxSafe = Math.max(basePadMm, fx1 - vx1 - 6);
+          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimX - vx1 + 5));
+        }
+      } else {
+        const xLine = toSheet(w, [pr.right[k] * plane, pr.max[1]])[0];
+        const xLo = Math.min(xLine, xLine + 7 * seen[0]) - 4;
+        const xHi = Math.max(xLine, xLine + 7 * seen[0]) + 4;
+        let minDimY = Infinity, maxDimY = -Infinity;
+        for (const g of dims) {
+          for (const m of g.marks) {
+            const b = markBounds(m);
+            if (!b || b[2] < xLo || b[0] > xHi) continue;
+            if (b[1] < vy0 - 0.5 && b[1] < minDimY) minDimY = b[1];
+            if (b[3] > vy1 + 0.5 && b[3] > maxDimY) maxDimY = b[3];
+          }
+        }
+        if (Number.isFinite(minDimY) && minDimY < vy0 - basePadMm + 3) {
+          const maxSafe = Math.max(basePadMm, vy0 - fy0 - 6);
+          padAMm = Math.min(maxSafe, Math.max(basePadMm, vy0 - minDimY + 5));
+        }
+        if (Number.isFinite(maxDimY) && maxDimY > vy1 + basePadMm - 3) {
+          const maxSafe = Math.max(basePadMm, fy1 - vy1 - 6);
+          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimY - vy1 + 5));
+        }
+      }
+    }
+  }
+  const padA = padAMm / w.scale, padB = padBMm / w.scale;
+  const a = across ? toSheet(w, [pr.min[0] - padA, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.max[1] + padA]);
+  const b = across ? toSheet(w, [pr.max[0] + padB, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.min[1] - padB]);
   marks.push({ kind: 'line', a, b, pen: 'center' });
   const t: XY = across ? [1, 0] : [0, 1];
   for (const [end, inward] of [[a, 1], [b, -1]] as const) {
