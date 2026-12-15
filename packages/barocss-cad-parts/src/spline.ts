@@ -555,6 +555,33 @@ function applyShaftEndChamfers(
   };
 }
 
+/** Rejects endChamfers[1] that would undercut the adjoining runout journal radius (`outerRadius - c1 < runDia / 2`). */
+function assertRunoutChamferCompatible(
+  outerRadius: number,
+  defaultRunDia: number,
+  chamfers: readonly [number, number] | undefined,
+  runout: SplineRunoutSpec | undefined,
+): void {
+  if (!chamfers || !runout) return;
+  if (!Array.isArray(chamfers) || chamfers.length !== 2) {
+    fail('INVALID_INPUT', 'endChamfers must be a [start, end] pair of non-negative mm values');
+  }
+  if (typeof runout !== 'object' || runout === null) {
+    fail('INVALID_INPUT', 'runout must be an object { length, diameter? }');
+  }
+  const c1 = requireNonNegativeFinite(chamfers[1], 'endChamfers[1]', 0);
+  if (c1 <= 0) return;
+  const runDia = runout.diameter === undefined
+    ? defaultRunDia
+    : requirePositiveFinite(runout.diameter, 'runout.diameter', 'SPLINE_DIMENSIONS');
+  if (outerRadius - c1 < runDia / 2 - 1e-4) {
+    fail(
+      'SPLINE_DIMENSIONS',
+      `endChamfers[1] (${c1} mm) undercuts runout journal diameter Ø${runDia} mm (chamfered end radius ${(outerRadius - c1).toFixed(4)} mm < runout radius ${(runDia / 2).toFixed(4)} mm)`,
+    );
+  }
+}
+
 /** Attach an optional plain cylindrical shaft runout extending from z = length to z = length + runout.length. */
 function attachShaftRunout(
   brep: Brep,
@@ -1027,6 +1054,7 @@ export function involuteSplineShaft(
     kind: 'external-shaft',
   });
 
+  assertRunoutChamferCompatible(ra, 2 * rf, spec.endChamfers, spec.runout);
   let brep = extrudedProfile(id, 'involute-spline-shaft', ring.pieces, borePieces, length, ra + base.m);
   let chamferVolRemoved = 0;
   if (spec.endChamfers) {
@@ -1388,6 +1416,7 @@ export function parallelSplineShaft(
     filletRadius,
   });
 
+  assertRunoutChamferCompatible(base.majorDiameter / 2, base.minorDiameter, spec.endChamfers, spec.runout);
   let brep = extrudedProfile(id, 'parallel-spline-shaft', ring.pieces, borePieces, length, base.majorDiameter / 2 + 2);
   let chamferVolRemoved = 0;
   if (spec.endChamfers) {

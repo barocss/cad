@@ -147,15 +147,25 @@ export function sheetJogOnFace(o: SheetJogOnFaceInput): Result {
   const leftDir = cross(skinN, u);
 
   // Resolve moving direction `m` (pointing from fixed side into moving side).
+  if (position !== 'start' && position !== 'middle' && position !== 'end') {
+    fail('PARAMETER', `jog position must be "start", "middle", or "end" (got ${String(position)})`);
+  }
   let m: Point;
   if (fixedSide === 'left') {
     m = scale(leftDir, -1);
   } else if (fixedSide === 'right') {
     m = leftDir;
   } else {
+    if (
+      !Array.isArray(fixedSide)
+      || fixedSide.length !== 3
+      || !fixedSide.every(v => typeof v === 'number' && Number.isFinite(v))
+    ) {
+      fail('PARAMETER', 'fixedSide must be "left", "right", or a finite 3D point [x, y, z]');
+    }
     const q = projectOntoFace(fixedSide);
     const signed = dot(sub(q, p0), leftDir);
-    if (Math.abs(signed) <= 1e-6) {
+    if (!Number.isFinite(signed) || Math.abs(signed) <= 1e-6) {
       fail('PARAMETER', 'fixed/stays reference point lies on the jog line; pick a point clearly on one side');
     }
     m = signed > 0 ? scale(leftDir, -1) : leftDir;

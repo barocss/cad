@@ -727,6 +727,18 @@ function parseVec3Attr(s: string | undefined, fallback: RobotVec3 = [0, 0, 0]): 
   return fallback;
 }
 
+function parsePositiveNumAttr(s: string | undefined, fallback: number): number {
+  if (!s || !s.trim()) return fallback;
+  const v = Number(s);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+const VALID_PHYSICAL_PROVENANCES: ReadonlySet<string> = new Set([
+  'calculated',
+  'measured',
+  'vendor_datasheet',
+]);
+
 /**
  * Parses a ROS URDF XML string into a structured `UrdfRobotModel` (links, inertials,
  * visual geometries, joints, origins, axes, and limits).
@@ -768,9 +780,16 @@ export function parseUrdfXml(xml: string): UrdfRobotModel {
       const meshTag = block.match(/<mesh\b[^>]*>/)?.[0];
       let geometry: UrdfGeometrySpec | undefined;
       if (boxTag) geometry = { kind: 'box', size: parseVec3Attr(parseAttr(boxTag, 'size'), [1, 1, 1]) };
-      else if (cylTag) geometry = { kind: 'cylinder', radius: Number(parseAttr(cylTag, 'radius') ?? '0.1'), length: Number(parseAttr(cylTag, 'length') ?? '1') };
-      else if (sphTag) geometry = { kind: 'sphere', radius: Number(parseAttr(sphTag, 'radius') ?? '0.1') };
-      else if (meshTag) geometry = { kind: 'mesh', filename: parseAttr(meshTag, 'filename') ?? '' };
+      else if (cylTag) geometry = { kind: 'cylinder', radius: parsePositiveNumAttr(parseAttr(cylTag, 'radius'), 0.1), length: parsePositiveNumAttr(parseAttr(cylTag, 'length'), 1) };
+      else if (sphTag) geometry = { kind: 'sphere', radius: parsePositiveNumAttr(parseAttr(sphTag, 'radius'), 0.1) };
+      else if (meshTag) {
+        const scaleAttr = parseAttr(meshTag, 'scale');
+        geometry = {
+          kind: 'mesh',
+          filename: parseAttr(meshTag, 'filename') ?? '',
+          ...(scaleAttr !== undefined ? { scale: parseVec3Attr(scaleAttr, [1, 1, 1]) } : {}),
+        };
+      }
       if (!geometry) return undefined;
       return {
         ...(orgTag ? { origin: { xyz: parseVec3Attr(parseAttr(orgTag, 'xyz')), rpy: parseVec3Attr(parseAttr(orgTag, 'rpy')) } } : {}),
@@ -852,6 +871,14 @@ export function computeUrdfInertialFromBrep(
     if (typeof physicalOverride.massKg !== 'number' || !Number.isFinite(physicalOverride.massKg) || !(physicalOverride.massKg > 0)) {
       throw new Error(`physicalOverride.massKg must be a strictly positive finite number (got ${String(physicalOverride.massKg)}).`);
     }
+    if (
+      physicalOverride.provenance !== undefined
+      && (typeof physicalOverride.provenance !== 'string' || !VALID_PHYSICAL_PROVENANCES.has(physicalOverride.provenance))
+    ) {
+      throw new Error(
+        `physicalOverride.provenance must be "calculated", "measured", or "vendor_datasheet" (got ${String(physicalOverride.provenance)}).`,
+      );
+    }
     const comMm = physicalOverride.centerOfMassLocal ?? props.centroid;
     if (!Array.isArray(comMm) || comMm.length !== 3 || !comMm.every(v => typeof v === 'number' && Number.isFinite(v))) {
       throw new Error('physicalOverride.centerOfMassLocal must be a 3-element finite tuple [x, y, z] in mm.');
@@ -915,7 +942,10 @@ export function computeUrdfInertialFromBrep(
       }
     } else {
       const calcMassKg = props.mass / 1000;
-      const scale = calcMassKg > 0 ? (physicalOverride.massKg / calcMassKg) * 1e-9 : 0;
+      if (!Number.isFinite(calcMassKg) || !(calcMassKg > 0) || !(props.volume > 0)) {
+        throw new Error('Cannot scale B-Rep inertia for mass-only physicalOverride when B-Rep mass or volume is zero or non-positive; provide explicit inertiaTensorLocal.');
+      }
+      const scale = (physicalOverride.massKg / calcMassKg) * 1e-9;
       M = [
         props.inertia[0][0] * scale, props.inertia[0][1] * scale, props.inertia[0][2] * scale,
         props.inertia[1][0] * scale, props.inertia[1][1] * scale, props.inertia[1][2] * scale,

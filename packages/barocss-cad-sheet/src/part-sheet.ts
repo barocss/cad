@@ -75,6 +75,25 @@ interface ResolvedFeatureSheetRules {
   readonly din6935RollThreshold?: number;
 }
 
+function resolveReferenceAngleAlias(
+  obj: Record<string, unknown>,
+  prefix: string,
+  fail: Tools['fail'],
+): number | undefined {
+  const rawA = obj.referenceAngle;
+  const rawB = obj.referenceAngleDeg;
+  if (rawA !== undefined && (typeof rawA !== 'number' || !Number.isFinite(rawA))) {
+    fail('PARAMETER', `${prefix}referenceAngle must be a finite number (got ${String(rawA)})`);
+  }
+  if (rawB !== undefined && (typeof rawB !== 'number' || !Number.isFinite(rawB))) {
+    fail('PARAMETER', `${prefix}referenceAngleDeg must be a finite number (got ${String(rawB)})`);
+  }
+  if (typeof rawA === 'number' && typeof rawB === 'number' && Math.abs(rawA - rawB) > 1e-9) {
+    fail('PARAMETER', `${prefix}referenceAngle and ${prefix}referenceAngleDeg conflict`);
+  }
+  return (rawA ?? rawB) as number | undefined;
+}
+
 function resolveFeatureSheetRules(
   f: Record<string, unknown>,
   T: number,
@@ -86,7 +105,7 @@ function resolveFeatureSheetRules(
   const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
   const bendDeductionVal = f.bendDeduction as number | undefined;
   const bendAllowanceVal = f.bendAllowance as number | undefined;
-  const referenceAngleDeg = (f.referenceAngle ?? f.referenceAngleDeg) as number | undefined;
+  const referenceAngleDeg = resolveReferenceAngleAlias(f, '', fail);
   const din6935RollCorrection = f.din6935RollCorrection === true ? true : undefined;
   const din6935RollThreshold = f.rollRatioThreshold as number | undefined;
   if (din6935RollThreshold !== undefined && (typeof din6935RollThreshold !== 'number' || !Number.isFinite(din6935RollThreshold) || !(din6935RollThreshold > 0))) {
@@ -331,7 +350,7 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const unfoldMethod = f.unfoldMethod as SheetUnfoldMethod | undefined;
       const bendDeductionVal = f.bendDeduction as number | undefined;
       const bendAllowanceVal = f.bendAllowance as number | undefined;
-      const referenceAngleDeg = (f.referenceAngle ?? f.referenceAngleDeg) as number | undefined;
+      const referenceAngleDeg = resolveReferenceAngleAlias(f, '', fail);
       const hasPressBrake = unfoldMethod !== undefined || bendDeductionVal !== undefined || bendAllowanceVal !== undefined;
       const hasTopLevelRule = table !== undefined || K !== undefined || hasPressBrake;
       const hasNewRule = newRule === true || (typeof newRule === 'object' && newRule !== null);

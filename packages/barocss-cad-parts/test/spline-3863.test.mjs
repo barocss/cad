@@ -403,3 +403,60 @@ test('#4007 spline/shaft regressions: involuteSplineHub real tipToothThickness &
     'shaftSolid invalid spline kind must refuse with SHAFT_STEPS',
   );
 });
+
+test('#4037 [P2]: shaftSolid rejects forbidden spline zone fields & overlapping zones, and spline shafts refuse endChamfers[1] undercutting runout', () => {
+  // 1. shaftSolid rejects boreDiameter / endChamfers / runout on ShaftSplineZone at runtime with SHAFT_STEPS
+  for (const extra of [
+    { runout: { length: 30 } },
+    { endChamfers: [1, 1] },
+    { boreDiameter: 8 },
+  ]) {
+    assert.throws(
+      () => shaftSolid({
+        steps: [{
+          diameter: 20,
+          length: 24,
+          splines: [{ kind: 'parallel', designation: '6x16x20', offset: 0, length: 12, ...extra }],
+        }],
+      }, { id: 'shaft_forbidden_zone_4037' }),
+      err => err && err.code === 'SHAFT_STEPS',
+      `shaftSolid must refuse forbidden spline zone field ${Object.keys(extra)[0]}`,
+    );
+  }
+
+  // 2. shaftSolid rejects overlapping spline zones on the same step with SHAFT_STEPS
+  assert.throws(
+    () => shaftSolid({
+      steps: [{
+        diameter: 16,
+        length: 30,
+        splines: [
+          { kind: 'parallel', designation: '6x16x20', offset: 0, length: 20 },
+          { kind: 'parallel', designation: '6x16x20', offset: 10, length: 15 },
+        ],
+      }],
+    }, { id: 'shaft_overlap_4037' }),
+    err => err && err.code === 'SHAFT_STEPS',
+    'shaftSolid must refuse overlapping spline zones on the same step',
+  );
+
+  // 3. parallelSplineShaft & involuteSplineShaft refuse endChamfers[1] undercutting runout journal radius
+  // Parallel 6x16x20: outerRadius=10, runDia=16 -> runR=8; c1=3 => 10-3=7 < 8 -> SPLINE_DIMENSIONS!
+  assertSplineRefusal(
+    () => parallelSplineShaft({ designation: '6x16x20', length: 20, endChamfers: [0, 3], runout: { length: 10, diameter: 16 } }),
+    'SPLINE_DIMENSIONS',
+    'parallel spline endChamfers[1] undercuts runout diameter',
+  );
+  // Involute W20x1.25x14: tipDiameter ~19.75 (outerR ~9.875), rootDiameter ~16.5 (runR ~8.25); c1=2.5 => ~7.375 < 8.25 -> SPLINE_DIMENSIONS!
+  assertSplineRefusal(
+    () => involuteSplineShaft({ designation: 'W20x1.25x14', length: 20, endChamfers: [0, 2.5], runout: { length: 10 } }),
+    'SPLINE_DIMENSIONS',
+    'involute spline endChamfers[1] undercuts default root runout diameter',
+  );
+  // Positive control: flush chamfer outerRadius - c1 === runR (10 - 2 = 8) succeeds cleanly!
+  const flushOk = parallelSplineShaft(
+    { designation: '6x16x20', length: 20, endChamfers: [1, 2], runout: { length: 10, diameter: 16 } },
+    { id: 'par_flush_runout_4037' },
+  );
+  assert.equal(checkBrep(flushOk.brep, { strict: true }).valid, true);
+});

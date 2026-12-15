@@ -12,6 +12,7 @@ import {
 import {
   bendAllowance,
   bendDeduction,
+  buildSheetConvert,
   buildSheetRecognize,
   classifyBendDin6935,
   din6935EffectiveKFactor,
@@ -24,6 +25,8 @@ import {
   resolvePressBrakeUnfoldRule,
   sheetBendTable,
 } from '../src/index.ts';
+import { sheetJogOnFace } from '../src/sheet-advanced-flange-jog.ts';
+import { sheetOperation } from '../src/part-sheet.ts';
 
 registerCadSheetOperations();
 
@@ -903,5 +906,152 @@ test('#4022 [7]: sheetBendTable honors explicit din6935RollThreshold & validates
     }),
     err => err.code === 'PARAMETER',
     'buildSheetRecognize newRule must refuse conflicting referenceAngle vs referenceAngleDeg',
+  );
+});
+
+test('#4036 [P2]: buildSheetRecognize/buildSheetConvert validate thickness & rollRatioThreshold via fail(), sheetJogOnFace validates fixedSide & position, and top-level referenceAngle conflicts refuse', () => {
+  const T = 2;
+  const R = 2;
+  const rawOut = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 50] },
+    { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+  ])).outputs[0];
+
+  const customFail = (code, msg) => { throw Object.assign(new Error(msg), { code, fromCustomFail: true }); };
+
+  // 1. buildSheetRecognize & buildSheetConvert refuse NaN/Infinity/<=0 thickness and rollRatioThreshold via input.fail('PARAMETER')
+  for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -2]) {
+    assert.throws(
+      () => buildSheetRecognize({ targetBrep: rawOut.brep, thickness: badVal, fail: customFail }),
+      err => err.fromCustomFail === true && err.code === 'PARAMETER',
+      `buildSheetRecognize must refuse thickness=${String(badVal)} via fail('PARAMETER')`,
+    );
+    assert.throws(
+      () => buildSheetRecognize({ targetBrep: rawOut.brep, rollRatioThreshold: badVal, fail: customFail }),
+      err => err.fromCustomFail === true && err.code === 'PARAMETER',
+      `buildSheetRecognize must refuse rollRatioThreshold=${String(badVal)} via fail('PARAMETER')`,
+    );
+    assert.throws(
+      () => buildSheetConvert({ targetBrep: rawOut.brep, faceName: 'raw.top', thickness: badVal, bendRadius: R, rules: { kFactor: 0.44 }, fail: customFail }),
+      err => err.fromCustomFail === true && err.code === 'PARAMETER',
+      `buildSheetConvert must refuse thickness=${String(badVal)} via fail('PARAMETER')`,
+    );
+    assert.throws(
+      () => buildSheetConvert({ targetBrep: rawOut.brep, faceName: 'raw.top', bendRadius: R, rules: { kFactor: 0.44 }, rollRatioThreshold: badVal, fail: customFail }),
+      err => err.fromCustomFail === true && err.code === 'PARAMETER',
+      `buildSheetConvert must refuse rollRatioThreshold=${String(badVal)} via fail('PARAMETER')`,
+    );
+  }
+
+  // 2. sheetJogOnFace refuses NaN/non-finite fixedSide 3D point and invalid position via fail('PARAMETER')
+  const platePart = evaluateCadPart(part([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [120, 50] },
+    { id: 'plate', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, kFactor: 0.44 },
+  ])).outputs[0];
+  const partEntry = { solid: { kind: 'brep', brep: platePart.brep }, sheet: platePart.sheet };
+
+  for (const badFixed of [[Number.NaN, 0, 0], [10, Number.POSITIVE_INFINITY, 0], 'middle', [10, 20]]) {
+    assert.throws(
+      () => sheetJogOnFace({
+        part: partEntry,
+        sheet: platePart.sheet,
+        at: 'jogBadFixed',
+        faceName: 'plate.top',
+        line: [[50, 0, T], [50, 50, T]],
+        T,
+        K: { kFactor: 0.44 },
+        R,
+        th: Math.PI / 2,
+        offset: 12,
+        measure: 'outside',
+        position: 'start',
+        fixedSide: badFixed,
+        flip: false,
+        fail: customFail,
+      }),
+      err => err.fromCustomFail === true && err.code === 'PARAMETER',
+      `sheetJogOnFace must refuse fixedSide=${JSON.stringify(badFixed)}`,
+    );
+  }
+  assert.throws(
+    () => sheetJogOnFace({
+      part: partEntry,
+      sheet: platePart.sheet,
+      at: 'jogBadPos',
+      faceName: 'plate.top',
+      line: [[50, 0, T], [50, 50, T]],
+      T,
+      K: { kFactor: 0.44 },
+      R,
+      th: Math.PI / 2,
+      offset: 12,
+      measure: 'outside',
+      position: 'bogus',
+      fixedSide: 'left',
+      flip: false,
+      fail: customFail,
+    }),
+    err => err.fromCustomFail === true && err.code === 'PARAMETER',
+    'sheetJogOnFace must refuse unknown position',
+  );
+
+  // 3. Top-level referenceAngle vs referenceAngleDeg conflict refused across evaluateCadPart & direct sheetOperation (sheet-base / sheet-recognize)
+  const bd90 = bendDeduction(Math.PI / 2, R, T, 0.42);
+  for (const features of [
+    [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd90, referenceAngle: 60, referenceAngleDeg: 90 },
+    ],
+    [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+      { id: 'conv', kind: 'sheet-convert', target: 'raw', face: 'raw.top', bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd90, referenceAngle: 60, referenceAngleDeg: 90 },
+    ],
+    [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'raw', kind: 'extrude', sketch: 'sk', height: T },
+      { id: 'rec', kind: 'sheet-recognize', target: 'raw', bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd90, referenceAngle: 60, referenceAngleDeg: 90 },
+    ],
+  ]) {
+    assert.throws(
+      () => evaluateCadPart(part(features)),
+      err => err.name === 'CadPartError',
+      'evaluateCadPart must refuse conflicting top-level referenceAngle vs referenceAngleDeg',
+    );
+  }
+  // Direct sheetOperation invocation (bypassing admit) must reject top-level referenceAngle vs referenceAngleDeg with PARAMETER
+  const fakeTools = {
+    dim: v => v,
+    xy: p => p,
+    xyz: p => p,
+    solids: () => [{ solid: { kind: 'brep', brep: rawOut.brep } }],
+    ref: () => ({ result: { kind: 'sketch', outer: [] } }),
+    fail: customFail,
+    at: 'directOp',
+  };
+  const fakeHelpers = {
+    isRecord: v => typeof v === 'object' && v !== null && !Array.isArray(v),
+    CadPartLimits: { copies: 64 },
+    frameOf: () => undefined,
+    framed: (_f, p) => p,
+    placed: (_f, fn) => fn,
+  };
+  assert.throws(
+    () => sheetOperation(
+      { id: 'b', kind: 'sheet-base', sketch: 'sk', thickness: T, bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd90, referenceAngle: 60, referenceAngleDeg: 90 },
+      fakeTools,
+      fakeHelpers,
+    ),
+    err => err.fromCustomFail === true && err.code === 'PARAMETER',
+    'direct sheetOperation(sheet-base) must refuse conflicting referenceAngle vs referenceAngleDeg',
+  );
+  assert.throws(
+    () => sheetOperation(
+      { id: 'r', kind: 'sheet-recognize', target: 'raw', bendRadius: R, unfoldMethod: 'deduction', bendDeduction: bd90, referenceAngle: 60, referenceAngleDeg: 90 },
+      fakeTools,
+      fakeHelpers,
+    ),
+    err => err.fromCustomFail === true && err.code === 'PARAMETER',
+    'direct sheetOperation(sheet-recognize) must refuse conflicting referenceAngle vs referenceAngleDeg',
   );
 });
