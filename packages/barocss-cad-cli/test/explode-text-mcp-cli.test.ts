@@ -99,6 +99,7 @@ test('CLI commands schema and MCP expose explode-text end-to-end', async t => {
   const cliOut = spawnSync(process.execPath, [BIN_PATH, 'commands', '--schemas', '--id', 'explode-text'], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
   });
   assert.equal(cliOut.status, 0, cliOut.stderr);
   const parsedCli = JSON.parse(cliOut.stdout) as { modelingCommands: Array<{ id: string }> };

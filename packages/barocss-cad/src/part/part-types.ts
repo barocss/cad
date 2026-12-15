@@ -16,7 +16,7 @@ import type { CadBandReport } from '../features/band-surface.js';
 import type {
   BlendContinuity, BlendSurfaceReport,
   CapSurfaceMode, CapSurfaceSheetReport, ExtendBoundarySide, ExtendSurfaceMode, ExtendSurfaceReport,
-  ExtrudeSurfaceSheetReport, LoftSurfaceSheetReport, NetworkSurfaceMode, NetworkSurfaceReport, OffsetSurfaceSheetReport, PatchContinuity, ReverseSurfaceSheetReport, RevolveSurfaceSheetReport, RuledDirectionMode, RuledSurfaceReport, UnstitchSurfaceSheetReport, UntrimSurfaceMode, UntrimSurfaceSheetReport,
+  ExtrudeSurfaceSheetReport, LoftSurfaceSheetReport, NetworkSurfaceMode, NetworkSurfaceReport, OffsetSurfaceSheetReport, PatchContinuity, RailRevolveReport, RailRevolveScaleMode, ReverseSurfaceSheetReport, RevolveSurfaceSheetReport, RuledDirectionMode, RuledSurfaceReport, UnstitchSurfaceSheetReport, UntrimSurfaceMode, UntrimSurfaceSheetReport,
   SurfacePatchReport, SurfaceSweepOrientation, SweepSurfaceSheetReport, TrimKeepSide, TrimSurfaceReport,
 } from './part-freeform-surface.js';
 import type { BoundaryFillCellInfo, BoundaryFillSelect } from '../brep/boundary-fill.js';
@@ -690,6 +690,7 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'surface-patch'; readonly sides?: readonly { readonly target: string; readonly edges: readonly string[]; readonly face?: string }[]; readonly curves?: readonly Curve[]; readonly continuity?: PatchContinuity; readonly bulge?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   | { readonly kind: 'surface-extrude'; readonly sketch: string; readonly distance: CadPartDim; readonly direction?: 'one' | 'symmetric' | 'two'; readonly distance2?: CadPartDim; readonly draftAngle?: number; readonly flip?: boolean }
   | { readonly kind: 'surface-revolve'; readonly sketch: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly direction?: 'one' | 'symmetric' | 'two'; readonly angle2?: number; readonly flip?: boolean }
+  | { readonly kind: 'rail-revolve'; readonly profile: string; readonly rail: string; readonly axis?: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] } | { readonly origin: readonly [CadPartDim, CadPartDim, CadPartDim]; readonly direction: readonly [number, number, number] }; readonly scaleMode?: RailRevolveScaleMode; readonly referenceRadius?: CadPartDim; readonly capEnds?: boolean; readonly solid?: boolean }
   | { readonly kind: 'surface-loft'; readonly sections: readonly string[]; readonly smooth?: boolean; readonly closed?: boolean }
   | { readonly kind: 'surface-sweep'; readonly profile: string; readonly path: string; readonly orientation?: SurfaceSweepOrientation; readonly twistAngle?: number; readonly endScale?: number }
   | { readonly kind: 'cap-surface'; readonly target: string; readonly mode?: CapSurfaceMode }
@@ -1269,6 +1270,7 @@ export interface CadPartOutput {
   readonly surfacePatch?: SurfacePatchReport;
   readonly surfaceExtrude?: ExtrudeSurfaceSheetReport;
   readonly surfaceRevolve?: RevolveSurfaceSheetReport;
+  readonly railRevolve?: RailRevolveReport;
   readonly surfaceLoft?: LoftSurfaceSheetReport;
   readonly surfaceSweep?: SweepSurfaceSheetReport;
   readonly capSurface?: CapSurfaceSheetReport;
@@ -1386,6 +1388,7 @@ export interface Part {
   readonly surfacePatch?: SurfacePatchReport;
   readonly surfaceExtrude?: ExtrudeSurfaceSheetReport;
   readonly surfaceRevolve?: RevolveSurfaceSheetReport;
+  readonly railRevolve?: RailRevolveReport;
   readonly surfaceLoft?: LoftSurfaceSheetReport;
   readonly surfaceSweep?: SweepSurfaceSheetReport;
   readonly capSurface?: CapSurfaceSheetReport;

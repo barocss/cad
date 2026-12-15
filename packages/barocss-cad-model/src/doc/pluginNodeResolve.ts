@@ -39,7 +39,7 @@ export const BUILTIN_MODEL_NODE_KINDS: ReadonlySet<string> = new Set([
   'sweep', 'sweep-curve', 'loft', 'import', 'base-feature', 'mesh', 'point-cloud', 'thread', 'shell',
   'shell-corner', 'shell-walls', 'chamfer', 'fillet', 'draft', 'full-round', 'face-fillet', 'face-thread',
   'face-dome', 'crush-rib', 'face-knurl', 'thicken', 'band-surface', 'blend-surface', 'surface-patch',
-  'network-surface', 'surface-extrude', 'surface-revolve', 'surface-loft', 'surface-sweep', 'offset-surface',
+  'network-surface', 'surface-extrude', 'surface-revolve', 'rail-revolve', 'surface-loft', 'surface-sweep', 'offset-surface',
   'ruled-surface', 'trim-surface', 'extend-surface', 'cap-surface', 'reverse-surface', 'unstitch-surface',
   'untrim-surface', 'boundary-fill', 'sew', 'subd', 'gear', 'internal-gear', 'bevel-gear', 'worm', 'worm-wheel',
   'spring', 'cam', 'pipe-flange', 'lobed-knob', 'ratchet-wheel', 'geneva-wheel', 'handwheel', 'eye-bolt',

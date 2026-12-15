@@ -1196,6 +1196,97 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
     },
   });
 
+  // 7b. rail_revolve
+  registry.register({
+    id: 'rail_revolve',
+    category: 'solid',
+    description: 'Revolve a side profile sketch around an axis while modulating radial distance along a base rail sketch (ellipse, polygon, or freeform curve).',
+    sideEffects: 'doc',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        profile: { type: 'integer', minimum: 0, description: 'Side profile sketch node index.' },
+        rail: { type: 'integer', minimum: 0, description: 'Base rail trajectory sketch node index.' },
+        axis: {
+          type: 'object',
+          description: 'Optional axis `{ origin: [u, v] | [x, y, z], direction: "x" | "y" | [dx, dy] | [dx, dy, dz] }` (defaults to profile sketch Y axis).',
+        },
+        scaleMode: { type: 'string', enum: ['radial-proportional', 'rigid-offset'], description: 'Radial modulation mode (default "radial-proportional").' },
+        referenceRadius: { type: 'number', exclusiveMinimum: 0, description: 'Optional baseline reference radius R0 in mm.' },
+        capEnds: { type: 'boolean', description: 'Cap open ends when creating a closed solid (default true).' },
+        solid: { type: 'boolean', description: 'Return a closed solid when true (default), or an open surface body when false.' },
+        operation: { type: 'string', enum: ['new', 'union', 'difference', 'intersect'], description: 'Boolean operation with target body (default "new").' },
+        targetNode: { type: 'integer', minimum: 0, description: 'Optional target solid node index.' },
+      },
+      required: ['profile', 'rail'],
+      additionalProperties: false,
+    },
+    execute: (ctx, params) => {
+      const profileIdx = typeof params.profile === 'number' && Number.isInteger(params.profile) ? params.profile : -1;
+      const railIdx = typeof params.rail === 'number' && Number.isInteger(params.rail) ? params.rail : -1;
+      const profileNode = ctx.doc.nodes[profileIdx];
+      const railNode = ctx.doc.nodes[railIdx];
+      if (!profileNode || profileNode.kind !== 'sketch') {
+        return {
+          ok: false,
+          commandId: 'rail_revolve',
+          doc: ctx.doc,
+          refusal: { code: 'NO_SKETCH', message: 'rail_revolve requires a valid profile sketch node index.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      if (!railNode || railNode.kind !== 'sketch') {
+        return {
+          ok: false,
+          commandId: 'rail_revolve',
+          doc: ctx.doc,
+          refusal: { code: 'NO_SKETCH', message: 'rail_revolve requires a valid rail sketch node index.' },
+          warnings: EMPTY_WARNINGS,
+        };
+      }
+      const toolIndex = ctx.doc.nodes.length;
+      const rawAxis = params.axis as { origin?: unknown; direction?: unknown } | undefined;
+      let parsedAxis: Extract<ModelNode, { kind: 'rail-revolve' }>['axis'];
+      if (rawAxis && typeof rawAxis === 'object') {
+        if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 3 && Array.isArray(rawAxis.direction) && rawAxis.direction.length === 3) {
+          parsedAxis = {
+            origin: [Number(rawAxis.origin[0]), Number(rawAxis.origin[1]), Number(rawAxis.origin[2])],
+            direction: [Number(rawAxis.direction[0]), Number(rawAxis.direction[1]), Number(rawAxis.direction[2])],
+          };
+        } else if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 2) {
+          const dir = rawAxis.direction === 'x' || rawAxis.direction === 'y'
+            ? rawAxis.direction
+            : Array.isArray(rawAxis.direction) && rawAxis.direction.length === 2
+              ? [Number(rawAxis.direction[0]), Number(rawAxis.direction[1])] as [number, number]
+              : 'y';
+          parsedAxis = {
+            origin: [Number(rawAxis.origin[0]), Number(rawAxis.origin[1])],
+            direction: dir,
+          };
+        }
+      }
+      const rrNode: Extract<ModelNode, { kind: 'rail-revolve' }> = {
+        kind: 'rail-revolve',
+        version: 1,
+        profile: profileIdx,
+        rail: railIdx,
+        ...(parsedAxis ? { axis: parsedAxis } : {}),
+        ...(params.scaleMode === 'rigid-offset' ? { scaleMode: 'rigid-offset' as const } : {}),
+        ...(typeof params.referenceRadius === 'number' && Number.isFinite(params.referenceRadius)
+          ? { referenceRadius: params.referenceRadius }
+          : {}),
+        ...(params.capEnds === false ? { capEnds: false } : {}),
+        ...(params.solid === false ? { solid: false } : {}),
+      };
+      const withRR = withNode(ctx.doc, rrNode);
+      const combined = applyBooleanOperation(ctx.doc, withRR, toolIndex, params.operation, params.targetNode);
+      if ('code' in combined) {
+        return { ok: false, commandId: 'rail_revolve', doc: ctx.doc, refusal: combined, warnings: EMPTY_WARNINGS };
+      }
+      return finalizeDocMutation('rail_revolve', ctx.doc, combined);
+    },
+  });
+
   // 8. sweep
   registry.register({
     id: 'sweep',

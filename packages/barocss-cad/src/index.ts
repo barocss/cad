@@ -521,6 +521,11 @@ export {
   type SurfaceRevolveDirection,
 } from './features/surface-revolve.js';
 export {
+  railRevolve, createEllipticalRailCurve, createPolygonRailCurves, RailRevolveError,
+  type EllipticalRailCurveOptions, type RailRevolveAxis, type RailRevolveOptions,
+  type RailRevolveRefusalCode, type RailRevolveReport, type RailRevolveResult, type RailRevolveScaleMode,
+} from './features/rail-revolve.js';
+export {
   loftSurfaceSheet, SurfaceLoftError,
   type LoftSurfaceSheetOptions, type LoftSurfaceSheetReport, type LoftSurfaceSheetResult,
 } from './features/surface-loft.js';

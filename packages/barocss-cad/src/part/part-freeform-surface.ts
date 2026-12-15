@@ -29,6 +29,11 @@ import {
   type RevolveSurfaceSheetReport, type SurfaceRevolveDirection,
 } from '../features/surface-revolve.js';
 import {
+  railRevolve, RailRevolveError,
+  type RailRevolveReport, type RailRevolveScaleMode,
+} from '../features/rail-revolve.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import {
   loftSurfaceSheet, SurfaceLoftError,
   type LoftSurfaceSheetReport,
 } from '../features/surface-loft.js';
@@ -86,6 +91,8 @@ export type {
   NetworkSurfaceReport,
   OffsetSurfaceSheetReport,
   PatchContinuity,
+  RailRevolveReport,
+  RailRevolveScaleMode,
   ReverseSurfaceSheetReport,
   RevolveSurfaceSheetReport,
   RuledDirectionMode,
@@ -569,6 +576,111 @@ export function surfaceRevolveOperation(f: CadPartFeature & Record<string, unkno
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, surfaceRevolve: out.report }] };
     } catch (cause) {
       if (cause instanceof SurfaceRevolveError) return fail(cause.refusal, cause.message);
+      throw cause;
+    }
+  };
+}
+
+const RAIL_REVOLVE_KEYS = new Set(['id', 'kind', 'profile', 'rail', 'axis', 'scaleMode', 'referenceRadius', 'capEnds', 'solid', 'suppressed']);
+
+export function railRevolveOperation(f: CadPartFeature & Record<string, unknown>, t: Tools): () => Result {
+  const { fail, at, dim, xy, xyz, ref } = t;
+  for (const key of Object.keys(f)) {
+    if (!RAIL_REVOLVE_KEYS.has(key)) fail('INPUT', `rail-revolve has no field ${key}`);
+  }
+  if (typeof f.profile !== 'string' || !f.profile.length) {
+    fail('INPUT', 'rail-revolve requires profile sketch reference');
+  }
+  if (typeof f.rail !== 'string' || !f.rail.length) {
+    fail('INPUT', 'rail-revolve requires rail sketch reference');
+  }
+  const profileRes = ref(f.profile, 'profile').result;
+  if (profileRes.kind !== 'sketch') {
+    return fail('REFERENCE', `${f.profile} is not a sketch`);
+  }
+  const railRes = ref(f.rail, 'rail').result;
+  if (railRes.kind !== 'sketch') {
+    return fail('REFERENCE', `${f.rail} is not a sketch`);
+  }
+
+  let axisWorldOrigin: Point | undefined;
+  let axisWorldDir: Point | undefined;
+  let origin2: [number, number] = [0, 0];
+  let dir2: [number, number] = [0, 1];
+  const rawAxis = f.axis as { origin?: unknown; direction?: unknown } | undefined;
+  if (rawAxis !== undefined) {
+    if (!isRecord(rawAxis)) fail('INPUT', 'rail-revolve axis must be { origin, direction }');
+    if (Array.isArray(rawAxis.origin) && rawAxis.origin.length === 3) {
+      axisWorldOrigin = xyz(rawAxis.origin as [CadPartDim, CadPartDim, CadPartDim], 'axis.origin');
+      const rawDir3 = rawAxis.direction;
+      if (!isPoint3(rawDir3)) {
+        return fail('INPUT', 'rail-revolve 3D axis.direction must be [dx, dy, dz]');
+      }
+      axisWorldDir = [rawDir3[0], rawDir3[1], rawDir3[2]];
+    } else {
+      if (rawAxis.origin !== undefined) origin2 = xy(rawAxis.origin as [CadPartDim, CadPartDim], 'axis.origin');
+      const rd = rawAxis.direction;
+      if (rd === 'x') dir2 = [1, 0];
+      else if (rd === 'y' || rd === undefined) dir2 = [0, 1];
+      else if (Array.isArray(rd) && rd.length === 2 && rd.every(n => typeof n === 'number' && Number.isFinite(n))) {
+        dir2 = [rd[0] as number, rd[1] as number];
+      } else {
+        fail('INPUT', 'rail-revolve axis.direction must be "x", "y", [dx, dy], or [dx, dy, dz]');
+      }
+    }
+  }
+
+  const scaleMode = (f.scaleMode ?? 'radial-proportional') as RailRevolveScaleMode;
+  if (scaleMode !== 'radial-proportional' && scaleMode !== 'rigid-offset') {
+    fail('INPUT', 'rail-revolve scaleMode must be "radial-proportional" or "rigid-offset"');
+  }
+  const referenceRadius = f.referenceRadius !== undefined
+    ? dim(f.referenceRadius as CadPartDim, 'referenceRadius', true)
+    : undefined;
+  if (f.capEnds !== undefined && typeof f.capEnds !== 'boolean') {
+    fail('INPUT', 'rail-revolve capEnds must be true or false');
+  }
+  if (f.solid !== undefined && typeof f.solid !== 'boolean') {
+    fail('INPUT', 'rail-revolve solid must be true or false');
+  }
+  const capEnds = f.capEnds !== false;
+  const solid = f.solid !== false;
+
+  return () => {
+    try {
+      const profileCurves = sketchToWorldCurves(`${at}_prof`, profileRes);
+      const railCurves = sketchToWorldCurves(`${at}_rail`, railRes);
+      const fr = profileRes.frame;
+      const mapPt = (p: [number, number]): Point => fr
+        ? [
+            fr.o[0] + p[0] * fr.m[0] + p[1] * fr.m[1],
+            fr.o[1] + p[0] * fr.m[3] + p[1] * fr.m[4],
+            fr.o[2] + p[0] * fr.m[6] + p[1] * fr.m[7],
+          ]
+        : [p[0], p[1], 0];
+      const mapDir = (d: [number, number]): Point => fr
+        ? [
+            d[0] * fr.m[0] + d[1] * fr.m[1],
+            d[0] * fr.m[3] + d[1] * fr.m[4],
+            d[0] * fr.m[6] + d[1] * fr.m[7],
+          ]
+        : [d[0], d[1], 0];
+      const out = railRevolve({
+        id: at,
+        axis: {
+          origin: axisWorldOrigin ?? mapPt(origin2),
+          direction: axisWorldDir ?? mapDir(dir2),
+        },
+        profileCurve: profileCurves,
+        railCurve: railCurves,
+        scaleMode,
+        ...(referenceRadius !== undefined ? { referenceRadius } : {}),
+        capEnds,
+        solid,
+      });
+      return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: out.brep }, railRevolve: out.report }] };
+    } catch (cause) {
+      if (cause instanceof RailRevolveError) return fail(cause.refusal, cause.message, kernelDiagnosticOf(cause));
       throw cause;
     }
   };

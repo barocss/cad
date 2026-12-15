@@ -282,6 +282,29 @@ export const RevolveNodeSchema = NodeExtrasSchema.extend({
   made: MadeSchema.optional(),
 });
 
+const RailRevolveAxisSchema = z.union([
+  z.object({
+    origin: Dim2Schema,
+    direction: z.union([z.enum(['x', 'y']), Vec2Schema]),
+  }).strict(),
+  z.object({
+    origin: Dim3Schema,
+    direction: Vec3Schema,
+  }).strict(),
+]);
+
+export const RailRevolveNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('rail-revolve'),
+  version: z.literal(1).optional(),
+  profile: NonNegativeIntSchema,
+  rail: NonNegativeIntSchema,
+  axis: RailRevolveAxisSchema.optional(),
+  scaleMode: z.enum(['radial-proportional', 'rigid-offset']).optional(),
+  referenceRadius: DimSchema.optional(),
+  capEnds: z.boolean().optional(),
+  solid: z.boolean().optional(),
+});
+
 export const SweepNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sweep'),
   sketch: NonNegativeIntSchema,
@@ -1647,6 +1670,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   ExtrudeNodeSchema,
   ThinExtrudeNodeSchema,
   RevolveNodeSchema,
+  RailRevolveNodeSchema,
   SweepNodeSchema,
   LoftNodeSchema,
   TranslateNodeSchema,

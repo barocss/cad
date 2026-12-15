@@ -5,7 +5,7 @@
 
 Single-source-of-truth command catalog generated directly from `CadCommandRegistry` (`packages/barocss-cad-model/src/commands/commandRegistry.ts`).
 
-- **Registered Commands**: `19`
+- **Registered Commands**: `20`
 - **Parameter Validation**: Strict JSON Schema (`additionalProperties: false`) with Levenshtein typo suggestions (e.g., `operaton` → `operation`, `raduis` → `radius`).
 - **Script Runner**: `runCommandScript({ schemaVersion: 1, commands: [...] })` / `barocss-cad run-script <script.json>` / MCP `run_command_script`.
 - **Timeline Reverse Export**: `exportDocumentToCommandScript(doc)` / `barocss-cad export-command-script <file.bcad>` / MCP `export_command_script`.
@@ -28,6 +28,7 @@ Single-source-of-truth command catalog generated directly from `CadCommandRegist
 | `inverse_edit` | `direct` | `doc` | Direct-to-parametric inverse/reverse edit via InverseEditResolver (Class 1/2/3). |
 | `mesh.convert` | `mesh` | `doc` | Convert a watertight triangle mesh into an analytic B-Rep base-feature solid. |
 | `promote` | `direct` | `doc` | Promote V-E-F-B entities: edge-to-pipe, face-to-extrude, face-to-revolve, or silhouettes-to-carve. |
+| `rail_revolve` | `solid` | `doc` | Revolve a side profile sketch around an axis while modulating radial distance along a base rail sketch (ellipse, polygon, or freeform curve). |
 | `revolve` | `solid` | `doc` | Revolve a closed 2D sketch around an axis in sketch space. |
 | `sketch.circle` | `sketch` | `doc` | Create a 2D circular sketch profile on XY/XZ/YZ or an explicit plane. |
 | `sketch.polygon` | `sketch` | `doc` | Create a closed 2D polygonal sketch profile. |
@@ -244,6 +245,24 @@ Promote V-E-F-B entities: edge-to-pipe, face-to-extrude, face-to-revolve, or sil
 | `autoAlignCenters` | `boolean` | No | — | Auto-align silhouette centers. |
 | `softFilletRadius` | `number` | No | > 0 | Soft carve ridge fillet radius. |
 | `dryRun` | `boolean` | No | — | Preview diff without mutating document. |
+
+### `rail_revolve`
+
+Revolve a side profile sketch around an axis while modulating radial distance along a base rail sketch (ellipse, polygon, or freeform curve).
+
+- **Category**: `solid` · **Side Effects**: `doc` · **Additional Properties**: `false`
+
+| Parameter | Type | Required | Constraints | Description |
+| --- | --- | --- | --- | --- |
+| `profile` | `integer` | Yes | >= 0 | Side profile sketch node index. |
+| `rail` | `integer` | Yes | >= 0 | Base rail trajectory sketch node index. |
+| `axis` | `object` | No | — | Optional axis `{ origin: [u, v] \| [x, y, z], direction: "x" \| "y" \| [dx, dy] \| [dx, dy, dz] }` (defaults to profile sketch Y axis). |
+| `scaleMode` | string (`radial-proportional`, `rigid-offset`) | No | — | Radial modulation mode (default "radial-proportional"). |
+| `referenceRadius` | `number` | No | > 0 | Optional baseline reference radius R0 in mm. |
+| `capEnds` | `boolean` | No | — | Cap open ends when creating a closed solid (default true). |
+| `solid` | `boolean` | No | — | Return a closed solid when true (default), or an open surface body when false. |
+| `operation` | string (`new`, `union`, `difference`, `intersect`) | No | — | Boolean operation with target body (default "new"). |
+| `targetNode` | `integer` | No | >= 0 | Optional target solid node index. |
 
 ### `revolve`
 
