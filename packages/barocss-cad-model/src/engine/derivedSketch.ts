@@ -696,8 +696,12 @@ function buildProjectedSketchGeometry(
     const y0 = resolveDimStrict(sourceSketch.min[1], sourceParams);
     const x1 = resolveDimStrict(sourceSketch.max[0], sourceParams);
     const y1 = resolveDimStrict(sourceSketch.max[1], sourceParams);
-    const axisAligned = Math.abs(aff2D.a01) <= 1e-12 && Math.abs(aff2D.a10) <= 1e-12;
-    if (axisAligned) {
+    const positiveAxisAligned =
+      Math.abs(aff2D.a01) <= 1e-12
+      && Math.abs(aff2D.a10) <= 1e-12
+      && aff2D.a00 > 0
+      && aff2D.a11 > 0;
+    if (positiveAxisAligned) {
       const p0 = mapPt2([x0, y0], aff2D);
       const p1 = mapPt2([x1, y1], aff2D);
       return {
@@ -708,14 +712,14 @@ function buildProjectedSketchGeometry(
         ...common,
       };
     }
-    // Rotated rectangle -> exact 4-segment loop preserving corners & sideTags
+    // Rotated, 180°-flipped, or mirrored rectangle -> exact 4-segment loop preserving original edge order & sideTags
+    // (Do NOT reverse corners: segment i stays C_i -> C_{i+1}, so sideTags.outer[i] stays bound to its exact physical wall.)
     const corners: [number, number][] = [
       mapPt2([x0, y0], aff2D),
       mapPt2([x1, y0], aff2D),
       mapPt2([x1, y1], aff2D),
       mapPt2([x0, y1], aff2D),
     ];
-    if (aff2D.det < 0) corners.reverse();
     const segments: LoopSegment[] = corners.map((start, idx) => ({
       kind: 'line',
       start,
@@ -883,6 +887,23 @@ export function listPublishedElements(
   doc: StudioDoc,
   externalComponents?: Readonly<Record<string, StudioDoc>>,
 ): readonly PublishedElementBrowserEntry[] {
+  // Index every owner component doc first so root-declared publishedElements pointing to child/external
+  // components validate `targetExists` accurately against the real owner component document.
+  const ownerDocsById = new Map<string, StudioDoc>();
+  const indexDocs = (cur: StudioDoc, id: string) => {
+    if (!ownerDocsById.has(id)) ownerDocsById.set(id, cur);
+    for (const inst of cur.instances ?? []) {
+      indexDocs(inst.doc, inst.id);
+    }
+  };
+  indexDocs(doc, 'base');
+  if (externalComponents) {
+    for (const [compId, compDoc] of Object.entries(externalComponents)) {
+      if (FORBIDDEN_KEYS.has(compId)) continue;
+      indexDocs(compDoc, compId);
+    }
+  }
+
   const out: PublishedElementBrowserEntry[] = [];
   const seen = new Set<string>();
 
@@ -899,9 +920,8 @@ export function listPublishedElements(
       const key = `${effectiveOwner}::${el.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const targetExists = effectiveOwner === ownerComponentId
-        ? validatePublishedTargetExists(cur, el.kind, targetRef)
-        : true;
+      const ownerDoc = ownerDocsById.get(effectiveOwner);
+      const targetExists = ownerDoc ? validatePublishedTargetExists(ownerDoc, el.kind, targetRef) : false;
       out.push({
         ownerComponentId: effectiveOwner,
         ownerName,
@@ -1269,6 +1289,7 @@ export function deriveSketchFromPublished(options: DeriveSketchOptions): DeriveS
     sourceFeatureId: computed.sourceFeatureId,
     sourceFingerprint: computed.fingerprint,
     transformMode,
+    ...(options.targetPlaneRef !== undefined ? { targetPlaneRef: options.targetPlaneRef } : {}),
     ...(transformMode === 'target-plane' ? { targetPlane: computed.effectiveTargetPlane } : {}),
     ...(options.projectOntoTargetPlane ? { projectOntoTargetPlane: true } : {}),
     ...(options.planeOffset2D ? { planeOffset2D: [options.planeOffset2D[0], options.planeOffset2D[1]] } : {}),
@@ -1304,6 +1325,27 @@ export function deriveSketchFromPublished(options: DeriveSketchOptions): DeriveS
   };
 }
 
+function findCycleForEdge(
+  cycles: readonly (readonly string[])[],
+  fromComp: string | undefined,
+  toComp: string,
+): readonly string[] | undefined {
+  if (!fromComp) return undefined;
+  for (const cycle of cycles) {
+    for (let k = 0; k + 1 < cycle.length; k++) {
+      if (cycle[k] === fromComp && cycle[k + 1] === toComp) return cycle;
+    }
+  }
+  return undefined;
+}
+
+function resolveLiveLinkTargetPlane(targetDoc: StudioDoc, link: DerivedSketchLinkMeta): DocPlane | undefined {
+  if (link.targetPlaneRef !== undefined) {
+    return normalizeDocPlane(evaluateConstructionPlaneNode(targetDoc, link.targetPlaneRef).plane);
+  }
+  return link.targetPlane;
+}
+
 /**
  * Inspects every derived sketch link in `targetDoc` without mutating it, reporting up-to-date,
  * out-of-date, missing-source, broken-published, broken-target, or cycle diagnostics (#3894).
@@ -1316,9 +1358,6 @@ export function inspectDerivedSketchLinks(
   const graphForCycle: Record<string, StudioDoc> = { ...sourcesById };
   if (options.targetComponentId) graphForCycle[options.targetComponentId] = targetDoc;
   const cycles = options.targetComponentId ? detectDerivedSketchCycles(graphForCycle) : [];
-  const targetCycle = options.targetComponentId
-    ? cycles.find(c => c.includes(options.targetComponentId!))
-    : undefined;
 
   const out: DerivedSketchLinkInspection[] = [];
   for (let i = 0; i < targetDoc.nodes.length; i++) {
@@ -1327,8 +1366,9 @@ export function inspectDerivedSketchLinks(
     const link = node.derivedLink;
     const nodeId = featureId(targetDoc.nodes, i);
 
-    if (targetCycle && targetCycle.includes(link.sourceComponentId)) {
-      const msg = `[DERIVED_SKETCH_CYCLE] Circular derived sketch dependency: ${targetCycle.join(' -> ')}.`;
+    const edgeCycle = findCycleForEdge(cycles, options.targetComponentId, link.sourceComponentId);
+    if (edgeCycle) {
+      const msg = `[DERIVED_SKETCH_CYCLE] Circular derived sketch dependency: ${edgeCycle.join(' -> ')}.`;
       out.push({
         nodeIndex: i,
         nodeId,
@@ -1344,7 +1384,7 @@ export function inspectDerivedSketchLinks(
           nodeIndex: i,
           sourceComponentId: link.sourceComponentId,
           publishedId: link.publishedId,
-          cycle: targetCycle,
+          cycle: edgeCycle,
           message: msg,
         },
       });
@@ -1400,11 +1440,12 @@ export function inspectDerivedSketchLinks(
     }
 
     try {
+      const liveTargetPlane = resolveLiveLinkTargetPlane(targetDoc, link);
       const computed = computeDerivedSketchResultData(sourceDoc, link.publishedId, {
         transformMode: link.transformMode,
         sourceOccurrence: options.occurrencesById?.[link.sourceComponentId],
         targetOccurrence: options.targetComponentId ? options.occurrencesById?.[options.targetComponentId] : undefined,
-        targetPlane: link.targetPlane,
+        targetPlane: liveTargetPlane,
         projectOntoTargetPlane: link.projectOntoTargetPlane,
         planeOffset2D: link.planeOffset2D,
         planeAngleDeg: link.planeAngleDeg,
@@ -1462,9 +1503,6 @@ export function updateDerivedSketches(
   const graphForCycle: Record<string, StudioDoc> = { ...sourcesById };
   if (options.targetComponentId) graphForCycle[options.targetComponentId] = targetDoc;
   const cycles = options.targetComponentId ? detectDerivedSketchCycles(graphForCycle) : [];
-  const targetCycle = options.targetComponentId
-    ? cycles.find(c => c.includes(options.targetComponentId!))
-    : undefined;
 
   const nextNodes = [...targetDoc.nodes];
   const reports: DerivedSketchNodeUpdateReport[] = [];
@@ -1479,7 +1517,8 @@ export function updateDerivedSketches(
     if (options.nodeId !== undefined && nodeId !== options.nodeId) continue;
     if (options.sourceComponentId !== undefined && link.sourceComponentId !== options.sourceComponentId) continue;
 
-    if (targetCycle && targetCycle.includes(link.sourceComponentId)) {
+    const edgeCycle = findCycleForEdge(cycles, options.targetComponentId, link.sourceComponentId);
+    if (edgeCycle) {
       const diag: DerivedSketchDiagnostic = {
         code: 'DERIVED_SKETCH_CYCLE',
         componentId: options.targetComponentId,
@@ -1487,8 +1526,8 @@ export function updateDerivedSketches(
         nodeIndex: i,
         sourceComponentId: link.sourceComponentId,
         publishedId: link.publishedId,
-        cycle: targetCycle,
-        message: `[DERIVED_SKETCH_CYCLE] Circular derived sketch dependency: ${targetCycle.join(' -> ')}.`,
+        cycle: edgeCycle,
+        message: `[DERIVED_SKETCH_CYCLE] Circular derived sketch dependency: ${edgeCycle.join(' -> ')}.`,
       };
       diagnostics.push(diag);
       nextNodes[i] = { ...node, derivedLink: { ...link, status: 'cycle' } };
@@ -1562,11 +1601,12 @@ export function updateDerivedSketches(
     }
 
     try {
+      const liveTargetPlane = resolveLiveLinkTargetPlane(targetDoc, link);
       const computed = computeDerivedSketchResultData(sourceDoc, link.publishedId, {
         transformMode: link.transformMode,
         sourceOccurrence: options.occurrencesById?.[link.sourceComponentId],
         targetOccurrence: options.targetComponentId ? options.occurrencesById?.[options.targetComponentId] : undefined,
-        targetPlane: link.targetPlane,
+        targetPlane: liveTargetPlane,
         projectOntoTargetPlane: link.projectOntoTargetPlane,
         planeOffset2D: link.planeOffset2D,
         planeAngleDeg: link.planeAngleDeg,
@@ -1580,17 +1620,20 @@ export function updateDerivedSketches(
         ...link,
         sourceFeatureId: computed.sourceFeatureId,
         sourceFingerprint: computed.fingerprint,
+        ...(link.transformMode === 'target-plane' ? { targetPlane: computed.effectiveTargetPlane } : {}),
         entityIdMap: computed.entityIdMap,
         status: 'up-to-date',
       };
       if (changed) {
         anyChanged = true;
+        const existingName = (node as { name?: unknown }).name;
         nextNodes[i] = {
           ...computed.projectedSketch,
           ...(node.id !== undefined ? { id: node.id } : {}),
+          ...(typeof existingName === 'string' ? { name: existingName } : {}),
           ...(node.suppressed ? { suppressed: true } : {}),
           derivedLink: nextLink,
-        };
+        } as ModelNode;
       }
       reports.push({
         nodeIndex: i,

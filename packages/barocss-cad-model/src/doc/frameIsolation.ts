@@ -719,7 +719,7 @@ export function validatePartFrameIsolation(
         const allowed = published.some(el =>
           el.kind === 'sketch'
           && el.sourcePart === extPart
-          && ((pubId.length > 0 && el.id === pubId) || (srcRef !== undefined && el.sourceRef === srcRef)),
+          && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
         );
         if (!allowed) {
           findings.push(

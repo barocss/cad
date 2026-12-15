@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep } from '@barocss/cad';
+import { brepMassProperties, checkBrep, faceGeometry } from '@barocss/cad';
 import {
   emptyDoc,
   encodeStudioFile,
@@ -738,4 +738,242 @@ test('#3894 adversarial: target-plane orthogonal projection (rotation & anti-par
   };
   const spoofFindings = validateDocumentFrameIsolation(spoofingAsm);
   assert.equal(spoofFindings[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+});
+
+test('#3894 [6] peer-review hardening: mirrored/180deg rect sideTags, live targetPlaneRef, spoofing guards, multi-cycle & listPublishedElements targetExists', () => {
+  // 1. 180°-rotated AND mirrored rectangle must preserve exact physical sideTags (e1=bottom, e3=top) without swapping!
+  const rectSrc = publishComponentElement({
+    ...emptyDoc(),
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'sketch',
+        profile: 'rectangle',
+        min: [0, 0],
+        max: [20, 10],
+        sideTags: { outer: ['e1', 'e2', 'e3', 'e4'] },
+      },
+    ],
+    nextId: 1,
+  }, { id: 'pub_rect', name: 'Rect', kind: 'sketch', targetRef: 'n0' }).doc;
+
+  // 1a. 180° rotation: bottom edge (y=0) maps to y=0 -> (-20,0)..(0,0); top edge (y=10) maps to y=-10!
+  const rot180 = deriveSketchFromPublished({
+    targetDoc: emptyDoc(),
+    sourceComponentId: 'src',
+    sourceDoc: rectSrc,
+    publishedId: 'pub_rect',
+    transformMode: 'target-plane',
+    targetPlane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    planeAngleDeg: 180,
+  });
+  const rot180Extruded: StudioDoc = {
+    ...rot180.doc,
+    nodes: [...rot180.doc.nodes, { id: 'n1', kind: 'extrude', sketch: rot180.nodeIndex, height: 5 }],
+    outputs: { b0: { node: 1, side: 'solid' } },
+    nextId: 2,
+  };
+  const rot180Body = partBreps(rot180Extruded)[0]!.brep;
+  const facePlaneY = (body: typeof rot180Body, tag: string): number => {
+    const f = body.faces.find(face => face.name === `n1.side[${tag}]`);
+    assert.ok(f, `expected face n1.side[${tag}]`);
+    const g = faceGeometry(f);
+    assert.equal(g.kind, 'plane');
+    return g.o[1];
+  };
+  assert.ok(Math.abs(facePlaneY(rot180Body, 'e1') - 0) < 1e-6, '180deg e1 must stay on y=0');
+  assert.ok(Math.abs(facePlaneY(rot180Body, 'e3') - (-10)) < 1e-6, '180deg e3 must stay on y=-10');
+
+  // 1b. Explicit mirror yz (x -> -x, y unchanged): e1 stays on y=0, e3 stays on y=10 (NOT swapped!)
+  const mirRect = deriveSketchFromPublished({
+    targetDoc: emptyDoc(),
+    sourceComponentId: 'src',
+    sourceDoc: rectSrc,
+    publishedId: 'pub_rect',
+    transformMode: 'explicit',
+    transform: { mirror: 'yz' },
+  });
+  const mirExtruded: StudioDoc = {
+    ...mirRect.doc,
+    nodes: [...mirRect.doc.nodes, { id: 'n1', kind: 'extrude', sketch: mirRect.nodeIndex, height: 5 }],
+    outputs: { b0: { node: 1, side: 'solid' } },
+    nextId: 2,
+  };
+  const mirBody = partBreps(mirExtruded)[0]!.brep;
+  assert.ok(Math.abs(facePlaneY(mirBody, 'e1') - 0) < 1e-6, 'mirrored e1 must stay on y=0');
+  assert.ok(Math.abs(facePlaneY(mirBody, 'e3') - 10) < 1e-6, 'mirrored e3 must stay on y=10');
+
+  // 2. Live `targetPlaneRef` associativity: moving/deleting target construction plane propagates cleanly!
+  const targetWithPlane: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { planeZ: 12 },
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'offset-plane',
+        source: { kind: 'plane', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+        offset: { parameter: 'planeZ' },
+      },
+    ],
+    nextId: 1,
+  };
+  const derivedOnRef = deriveSketchFromPublished({
+    targetDoc: targetWithPlane,
+    sourceComponentId: 'src',
+    sourceDoc: rectSrc,
+    publishedId: 'pub_rect',
+    targetPlaneRef: 0,
+  });
+  assert.equal(derivedOnRef.derivedLink.targetPlaneRef, 0);
+  assert.ok(Math.abs((derivedOnRef.doc.nodes[derivedOnRef.nodeIndex] as SketchNode).plane!.origin[2] - 12) < 1e-9);
+
+  // Move offset-plane parameter planeZ: 12 -> 25
+  const movedTarget: StudioDoc = { ...derivedOnRef.doc, parameters: { planeZ: 25 } };
+  const inspMoved = inspectDerivedSketchLinks(movedTarget, { src: rectSrc });
+  assert.equal(inspMoved[0].status, 'out-of-date');
+  const syncedMoved = updateDerivedSketches(movedTarget, { src: rectSrc });
+  assert.equal(syncedMoved.changed, true);
+  assert.ok(Math.abs((syncedMoved.doc.nodes[derivedOnRef.nodeIndex] as SketchNode).plane!.origin[2] - 25) < 1e-9);
+
+  // Suppressing the referenced target plane reports broken-target gracefully without crashing
+  const suppressedPlaneTarget: StudioDoc = {
+    ...syncedMoved.doc,
+    nodes: syncedMoved.doc.nodes.map((n, i) => (i === 0 ? { ...n, suppressed: true as const } : n)),
+  };
+  const inspBrokenPlane = inspectDerivedSketchLinks(suppressedPlaneTarget, { src: rectSrc });
+  assert.equal(inspBrokenPlane[0].status, 'broken-target');
+
+  // 3. Forged publishedId with matching sourceFeatureId on same part & cross-part dirty-propagation spoofing blocked
+  const forgedAsm: StudioDoc = {
+    ...emptyDoc(),
+    publishedElements: [
+      { id: 'pub_rect', name: 'Rect', kind: 'sketch', sourcePart: 'p2', sourceRef: 'n0' },
+    ],
+    instances: [
+      {
+        id: 'p1',
+        name: 'Consumer',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        frameIsolation: 'local-only',
+        doc: {
+          ...emptyDoc(),
+          frameIsolation: 'local-only',
+          nodes: [
+            {
+              id: 'n0',
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius: 5,
+              derivedLink: {
+                version: 1,
+                sourceComponentId: 'p2',
+                publishedId: 'pub_forged_not_real',
+                sourceFeatureId: 'n0', // matches pub_rect.sourceRef, but publishedId is forged!
+                sourceFingerprint: '0000000000000000',
+                transformMode: 'occurrence',
+                entityIdMap: { 'outer:0': 'e1' },
+                readOnly: true,
+              },
+            },
+          ],
+          nextId: 1,
+        },
+      },
+      { id: 'p2', name: 'Publisher', position: [30, 0, 0], rotation: [0, 0, 0], doc: rectSrc },
+    ],
+  };
+  assert.equal(validateDocumentFrameIsolation(forgedAsm)[0]?.code, 'PART_ISOLATED_EXTERNAL_REF');
+
+  // Dirty propagation must NOT leak across local-only when pubId belongs to p2 instead of dirty p3
+  const dirtySpoofAsm: StudioDoc = {
+    ...forgedAsm,
+    instances: [
+      {
+        ...forgedAsm.instances![0],
+        doc: {
+          ...forgedAsm.instances![0].doc,
+          nodes: [
+            {
+              id: 'n0',
+              kind: 'sketch',
+              profile: 'circle',
+              center: [0, 0],
+              radius: 5,
+              derivedLink: {
+                version: 1,
+                sourceComponentId: 'p3',
+                publishedId: 'pub_rect', // owned by p2, NOT dirty p3!
+                sourceFingerprint: '0000000000000000',
+                transformMode: 'occurrence',
+                entityIdMap: { 'outer:0': 'e1' },
+                readOnly: true,
+              },
+            },
+          ],
+        },
+      },
+      forgedAsm.instances![1],
+      { id: 'p3', name: 'DirtyUnpublished', position: [60, 0, 0], rotation: [0, 0, 0], doc: emptyDoc() },
+    ],
+  };
+  const spoofPlan = computeAssemblyInvalidationRadius(dirtySpoofAsm, dirtySpoofAsm, ['p3']);
+  assert.equal(spoofPlan.dirtyParts.includes('p1'), false, 'local-only p1 must NOT become dirty via cross-part pubId spoofing');
+
+  // 4. Multi-cycle (`A -> B -> A` AND `A -> C -> A`) flags BOTH links in A, and custom `node.name` survives sync!
+  const mkNode = (pubId: string) => publishComponentElement({
+    ...emptyDoc(),
+    nodes: [{ id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }],
+    nextId: 1,
+  }, { id: pubId, name: pubId, kind: 'sketch', targetRef: 'n0' }).doc;
+
+  const baseA = mkNode('pub_a');
+  const baseB = mkNode('pub_b');
+  const baseC = mkNode('pub_c');
+  const compB = deriveSketchFromPublished({ targetDoc: baseB, sourceComponentId: 'A', sourceDoc: baseA, publishedId: 'pub_a' }).doc;
+  const compC = deriveSketchFromPublished({ targetDoc: baseC, sourceComponentId: 'A', sourceDoc: baseA, publishedId: 'pub_a' }).doc;
+  let compA = deriveSketchFromPublished({ targetDoc: baseA, sourceComponentId: 'B', sourceDoc: compB, publishedId: 'pub_b' }).doc;
+  compA = deriveSketchFromPublished({ targetDoc: compA, sourceComponentId: 'C', sourceDoc: compC, publishedId: 'pub_c' }).doc;
+
+  const multiInsp = inspectDerivedSketchLinks(compA, { A: compA, B: compB, C: compC }, { targetComponentId: 'A' });
+  assert.equal(multiInsp.length, 2);
+  assert.equal(multiInsp[0].status, 'cycle', 'A -> B link must be flagged as cycle');
+  assert.equal(multiInsp[1].status, 'cycle', 'A -> C link must ALSO be flagged as cycle (no multi-cycle bypass)');
+
+  const multiUpd = updateDerivedSketches(compA, { A: compA, B: compB, C: compC }, { targetComponentId: 'A' });
+  assert.equal(multiUpd.diagnostics.length, 2);
+  assert.ok(multiUpd.reports.every(r => r.status === 'cycle'));
+
+  // Preserving custom runtime `node.name` across updateDerivedSketches
+  const namedDerived = deriveSketchFromPublished({ targetDoc: emptyDoc(), sourceComponentId: 'src', sourceDoc: rectSrc, publishedId: 'pub_rect' });
+  const withCustomName: StudioDoc = {
+    ...namedDerived.doc,
+    nodes: namedDerived.doc.nodes.map((n, i) => (i === namedDerived.nodeIndex ? { ...n, name: 'Custom Enclosure Outline' } as typeof n : n)),
+  };
+  const rectSrcV2 = publishComponentElement({
+    ...emptyDoc(),
+    nodes: [{ id: 'n0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [35, 15], sideTags: { outer: ['e1', 'e2', 'e3', 'e4'] } }],
+    nextId: 1,
+  }, { id: 'pub_rect', name: 'Rect', kind: 'sketch', targetRef: 'n0' }).doc;
+  const syncedNamed = updateDerivedSketches(withCustomName, { src: rectSrcV2 });
+  assert.equal(syncedNamed.changed, true);
+  assert.equal((syncedNamed.doc.nodes[namedDerived.nodeIndex] as { name?: string }).name, 'Custom Enclosure Outline');
+
+  // 5. `listPublishedElements` validates `targetExists` against real child/external owner doc (not hardcoded `true`)
+  const rootDanglingAsm: StudioDoc = {
+    ...emptyDoc(),
+    publishedElements: [
+      { id: 'pub_dangling', name: 'Deleted Child Sketch', kind: 'sketch', sourcePart: 'p1', sourceRef: 'n99_deleted' },
+      { id: 'pub_valid', name: 'Valid Child Sketch', kind: 'sketch', sourcePart: 'p1', sourceRef: 'n0' },
+    ],
+    instances: [
+      { id: 'p1', name: 'ChildPart', position: [0, 0, 0], rotation: [0, 0, 0], doc: rectSrc },
+    ],
+  };
+  const browserEntries = listPublishedElements(rootDanglingAsm);
+  const dangling = browserEntries.find(e => e.element.id === 'pub_dangling');
+  const valid = browserEntries.find(e => e.element.id === 'pub_valid');
+  assert.ok(dangling && dangling.targetExists === false, 'root-declared entry pointing to missing child node must report targetExists: false');
+  assert.ok(valid && valid.targetExists === true, 'root-declared entry pointing to existing child node must report targetExists: true');
 });

@@ -124,15 +124,21 @@ function instanceDependsOnDirtyPart(
       const srcPart = node.derivedLink.sourceComponentId;
       const pubId = node.derivedLink.publishedId;
       const srcRef = node.derivedLink.sourceFeatureId;
-      if (
-        publishedElementMatches(published, { id: pubId, kind: 'sketch' })
-        || publishedElementMatches(published, { sourcePart: srcPart, sourceRef: srcRef, kind: 'sketch' })
-      ) {
-        return true;
-      }
+      const matchedParent = published?.some(el =>
+        el.kind === 'sketch'
+        && el.sourcePart === srcPart
+        && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+      ) ?? false;
+      if (matchedParent) return true;
       // Also check self-published elements on the dirty source component itself
       const srcInst = allInstancesById?.get(srcPart);
-      if (srcInst?.doc.publishedElements?.some(el => el.kind === 'sketch' && el.id === pubId && (el.sourcePart === 'self' || el.sourcePart === srcPart))) {
+      if (
+        srcInst?.doc.publishedElements?.some(el =>
+          el.kind === 'sketch'
+          && (el.sourcePart === 'self' || el.sourcePart === srcPart)
+          && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+        )
+      ) {
         return true;
       }
     }

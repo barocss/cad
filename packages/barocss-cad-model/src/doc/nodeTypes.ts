@@ -798,6 +798,8 @@ export interface DerivedSketchLinkMeta {
   readonly sourceFingerprint: string;
   /** Coordinate mapping mode used to project/align the source sketch into this component. */
   readonly transformMode: DerivedSketchLinkTransformMode;
+  /** Live construction plane node index inside the target document when aligned to a local planeRef. */
+  readonly targetPlaneRef?: number;
   /** Target alignment plane when `transformMode === 'target-plane'`. */
   readonly targetPlane?: DocPlane;
   /** Whether source 3D sketch geometry is orthogonally projected onto `targetPlane`. */
