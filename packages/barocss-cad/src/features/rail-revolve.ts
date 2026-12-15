@@ -1047,43 +1047,47 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   }
 
   // Validate solid / capEnds feasibility and rigid-offset non-self-intersection.
-  let minProfileWallR = Infinity;
-  for (let pi = 0; pi < nProf; pi++) {
-    if (axial[pi]) continue;
-    const c = profileCurves[pi];
-    const [u0, u1] = curveDomain(c);
-    for (let k = 0; k <= 24; k++) {
-      const [, r] = toHR(evaluateCurve(c, u0 + ((u1 - u0) * k) / 24));
-      if (r < minProfileWallR) minProfileWallR = r;
-    }
-  }
+  const effectivePole: boolean[] = pole.map(
+    isP =>
+      isP
+      && (
+        scaleMode === 'radial-proportional'
+        || (Math.abs(railInfo.maxRadius - R0) <= axisTol && Math.abs(railInfo.minRadius - R0) <= axisTol)
+      ),
+  );
+  const effectiveAxial: boolean[] = axial.map(
+    (isA, p) => isA && effectivePole[p] && effectivePole[closedProfile ? (p + 1) % nProf : p + 1],
+  );
 
   if (scaleMode === 'rigid-offset') {
-    const minOffsetR = minProfileWallR + railInfo.minRadius - R0;
-    if (minOffsetR < -axisTol) {
-      refuse(
-        'GEOMETRY',
-        'RAIL_REVOLVE_SELF_INTERSECTION',
-        `rigid-offset pushes profile across the revolve axis (minimum offset radius ${minOffsetR.toFixed(4)} mm)`,
-      );
-    }
-    // Check if any vertex that was a pole becomes non-zero or vice-versa in rigid-offset.
-    for (let v = 0; v < nProfVerts; v++) {
-      if (pole[v] && Math.abs(railInfo.maxRadius - R0) > axisTol) {
-        // Pole in rigid-offset only stays a pole if rail radius equals R0 everywhere; otherwise refuse self-intersection/gap.
-        if (railInfo.minRadius - R0 < -axisTol) {
+    for (let pi = 0; pi < nProf; pi++) {
+      if (effectiveAxial[pi]) continue;
+      const c = profileCurves[pi];
+      const [u0, u1] = curveDomain(c);
+      for (let k = 0; k <= 24; k++) {
+        const [, r] = toHR(evaluateCurve(c, u0 + ((u1 - u0) * k) / 24));
+        const minOffsetR = r + railInfo.minRadius - R0;
+        const maxOffsetR = r + railInfo.maxRadius - R0;
+        if (minOffsetR < -axisTol) {
           refuse(
             'GEOMETRY',
             'RAIL_REVOLVE_SELF_INTERSECTION',
-            'rigid-offset cannot keep an axial pole where rail radius falls below referenceRadius',
+            `rigid-offset pushes profile across the revolve axis (minimum offset radius ${minOffsetR.toFixed(4)} mm)`,
+          );
+        }
+        if (minOffsetR <= axisTol && maxOffsetR > axisTol) {
+          refuse(
+            'GEOMETRY',
+            'RAIL_REVOLVE_SELF_INTERSECTION',
+            `rigid-offset pinches profile onto the revolve axis (minimum offset radius ${minOffsetR.toFixed(4)} mm, maximum ${maxOffsetR.toFixed(4)} mm)`,
           );
         }
       }
     }
   }
 
-  const openStartNeedsCap = !closedProfile && !pole[0];
-  const openEndNeedsCap = !closedProfile && !pole[nProfVerts - 1];
+  const openStartNeedsCap = !closedProfile && !effectivePole[0];
+  const openEndNeedsCap = !closedProfile && !effectivePole[nProfVerts - 1];
   const needsAnyCap = !closedRail || openStartNeedsCap || openEndNeedsCap;
   if (solid && !capEnds && needsAnyCap) {
     refuse(
@@ -1120,9 +1124,6 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
 
   // For open rail + open profile + solid + capEnds, we also need axis vertices at hStart/hEnd for pie caps + meridian caps.
   const needOpenRailPieClosure = solid && capEnds && !closedRail && !closedProfile;
-  const effectivePole: boolean[] = pole.map((isP) =>
-    isP && (scaleMode === 'radial-proportional' || Math.abs(railInfo.maxRadius - R0) <= axisTol),
-  );
 
   // 3. Build Vertices.
   const vertices: BrepVertexInput[] = [];
@@ -1179,18 +1180,18 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
   };
 
   const meridEdgeId = (k: number, p: number) =>
-    axial[p] ? `${id}_axis${p}` : `${id}_me${stationIdx(k)}_${p}`;
+    effectiveAxial[p] ? `${id}_axis${p}` : `${id}_me${stationIdx(k)}_${p}`;
   const railEdgeId = (k: number, v: number) => `${id}_re${k}_${closedProfile ? v % nProf : v}`;
 
   // Meridian edges along each profile segment at each rail station.
   for (let k = 0; k < nStations; k++) {
     const qPerp = stationRailPerp[k];
     for (let p = 0; p < nProf; p++) {
-      if (axial[p] && (closedRail || !solid || k > 0)) continue;
+      if (effectiveAxial[p] && (closedRail || !solid || k > 0)) continue;
       const c = profileCurves[p];
       const mappedCps = c.controlPoints.map(pt => {
         const [h, r] = toHR(pt);
-        return axial[p] ? add(A0, scale(D, h)) : mapPointAtRailPoint(h, r, qPerp);
+        return effectiveAxial[p] ? add(A0, scale(D, h)) : mapPointAtRailPoint(h, r, qPerp);
       });
       const v0 = vid(k, p);
       const v1 = vid(k, p + 1);
@@ -1274,7 +1275,7 @@ export function railRevolve(options: RailRevolveOptions): RailRevolveResult {
     dot(surfaceNormalAtCentre(surface), outward) >= 0 ? 'forward' : 'reversed';
 
   for (let p = 0; p < nProf; p++) {
-    if (axial[p]) continue;
+    if (effectiveAxial[p]) continue;
     const pc = profileCurves[p];
     const [pu0, pu1] = curveDomain(pc);
     const pMid = evaluateCurve(pc, 0.5 * (pu0 + pu1));
