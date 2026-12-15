@@ -62,7 +62,7 @@ function currentCap(doc: StudioDoc, parent: BodyRef, face: string, index: number
   const profile = doc.nodes[stock.sketch], plane = profile?.kind === 'sketch' ? profile.plane : undefined;
   if (!Number.isInteger(stock.sketch) || stock.sketch < 0 || stock.sketch >= parent.node || profile?.kind !== 'sketch'
     || profile.profile !== 'rectangle' || profile.suppressed || profile.held !== undefined || profile.holes?.length || profile.regions?.length
-    || profile.association || profile.pocketFloor || !(dimension(stock.height, doc) > TOL)
+    || profile.association || profile.pocketFloor || stock.height === undefined || !(dimension(stock.height, doc) > TOL)
     || (plane !== undefined && (plane.normal.some((value, i) => value !== [0, 0, 1][i])
       || plane.xAxis.some((value, i) => value !== [1, 0, 0][i]) || !plane.origin.every(finite))))
     return bad('the source must remain one forward, undrafted XY rectangular extrusion.');

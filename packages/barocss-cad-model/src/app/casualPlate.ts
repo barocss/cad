@@ -51,8 +51,9 @@ export function inspectCasualPlate(doc: StudioDoc): Result<PlateDocument> {
   if (new Set(doc.nodes.map((_, i) => featureId(doc.nodes, i))).size !== doc.nodes.length) return bad('두 구멍의 피처를 구분할 수 없어요.');
   const [minX, minY] = sketch.min.map(v => dimValue(v, doc));
   const [maxX, maxY] = sketch.max.map(v => dimValue(v, doc));
-  if (![minX, minY, maxX, maxY, dimValue(plate.height, doc)].every(Number.isFinite) ||
-      dimValue(plate.height, doc) <= 0 ||
+  const plateHeight = plate.height === undefined ? NaN : dimValue(plate.height, doc);
+  if (![minX, minY, maxX, maxY, plateHeight].every(Number.isFinite) ||
+      plateHeight <= 0 ||
       holes.some(h => ![h.x, h.y, h.diameter].every(Number.isFinite) || h.diameter <= 0 ||
         2 * Math.min(h.x - minX, maxX - h.x, h.y - minY, maxY - h.y) - h.diameter < 1e-4) ||
       Math.hypot(holes[0].x - holes[1].x, holes[0].y - holes[1].y) - (holes[0].diameter + holes[1].diameter) / 2 < 1e-4) {

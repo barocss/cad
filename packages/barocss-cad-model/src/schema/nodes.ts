@@ -173,11 +173,65 @@ const ExtrudeThinSchema = z.object({
   endCap: z.enum(['miter', 'round', 'square']).optional(),
 }).strict();
 
+const TerminationBoundarySchema = z.object({
+  plane: z.union([z.enum(['xy', 'xz', 'yz']), DocPlaneSchema]).optional(),
+  planeRef: NonNegativeIntSchema.optional(),
+  constructPoint: z.union([
+    NonNegativeIntSchema,
+    z.object({ node: NonNegativeIntSchema, point: NonNegativeIntSchema.optional() }).strict(),
+    z.array(DimSchema).length(3),
+  ]).optional(),
+}).strict().refine(
+  v => (v.plane !== undefined ? 1 : 0) + (v.planeRef !== undefined ? 1 : 0) + (v.constructPoint !== undefined ? 1 : 0) === 1,
+  { message: 'Termination boundary must specify exactly one of plane, planeRef, or constructPoint' },
+);
+
+const ExtrudeToSchema = z.union([
+  z.literal('next'),
+  z.object({
+    plane: z.union([z.enum(['xy', 'xz', 'yz']), DocPlaneSchema]).optional(),
+    planeRef: NonNegativeIntSchema.optional(),
+    constructPoint: z.union([
+      NonNegativeIntSchema,
+      z.object({ node: NonNegativeIntSchema, point: NonNegativeIntSchema.optional() }).strict(),
+      z.array(DimSchema).length(3),
+    ]).optional(),
+    target: BodyRefSchema.optional(),
+    faces: z.array(z.string().min(1)).optional(),
+  }).strict().refine(
+    v => (v.plane !== undefined ? 1 : 0) + (v.planeRef !== undefined ? 1 : 0) + (v.constructPoint !== undefined ? 1 : 0) + (v.target !== undefined ? 1 : 0) === 1,
+    { message: 'extrude.to must specify exactly one of plane, planeRef, constructPoint, or target' },
+  ),
+]);
+
+const HoleCounterboreSchema = z.object({
+  diameter: DimSchema,
+  depth: DimSchema,
+}).strict();
+
+const HoleFarSeatSchema = z.union([
+  z.literal('same'),
+  z.object({
+    type: z.enum(['counterbore', 'countersink']),
+    diameter: DimSchema,
+    depth: DimSchema.optional(),
+    angle: DimSchema.optional(),
+  }).strict().refine(
+    v => v.type === 'counterbore' ? v.depth !== undefined && v.angle === undefined : v.depth === undefined,
+    { message: 'counterbore requires depth (no angle); countersink forbids depth' },
+  ),
+]);
+
 export const ExtrudeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('extrude'),
   sketch: NonNegativeIntSchema,
-  height: DimSchema,
+  height: DimSchema.optional(),
   from: DimSchema.optional(),
+  fromObject: TerminationBoundarySchema.optional(),
+  to: ExtrudeToSchema.optional(),
+  direction: z.union([z.literal(1), z.literal(-1)]).optional(),
+  op: z.enum(['new', 'join', 'cut', 'intersect']).optional(),
+  target: BodyRefSchema.optional(),
   draft: FiniteNumberSchema.optional(),
   thin: ExtrudeThinSchema.optional(),
   cutDepth: z.literal('through').optional(),
@@ -219,8 +273,12 @@ export const RevolveNodeSchema = NodeExtrasSchema.extend({
   sketch: NonNegativeIntSchema,
   axis: z.enum(['x', 'y']),
   origin: Dim2Schema.optional(),
-  angle: FiniteNumberSchema,
+  angle: FiniteNumberSchema.optional(),
+  direction: z.union([z.enum(['one-side', 'symmetric', 'two-sided']), z.literal(1), z.literal(-1)]).optional(),
+  angle2: FiniteNumberSchema.optional(),
   dir: Vec2Schema.optional(),
+  fromObject: TerminationBoundarySchema.optional(),
+  to: TerminationBoundarySchema.optional(),
   made: MadeSchema.optional(),
 });
 
@@ -341,8 +399,15 @@ export const HoleNodeSchema = NodeExtrasSchema.extend({
   axis: AxisSchema.optional(),
   side: z.enum(['min', 'max']).optional(),
   depth: DimSchema.optional(),
+  counterbore: HoleCounterboreSchema.optional(),
+  countersink: FiniteNumberSchema.optional(),
+  countersinkAngle: FiniteNumberSchema.optional(),
+  face: z.string().min(1).optional(),
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
+  fromObject: TerminationBoundarySchema.optional(),
+  to: z.union([z.literal('through'), TerminationBoundarySchema]).optional(),
+  far: HoleFarSeatSchema.optional(),
 });
 
 export const BlindDrillHoleNodeSchema = NodeExtrasSchema.extend({

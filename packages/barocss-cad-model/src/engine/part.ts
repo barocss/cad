@@ -155,6 +155,34 @@ function expectOf(node: { sigs?: Record<string, Sig> }, names: readonly string[]
   }
   return out ? { expect: out } : {};
 }
+function lowerTerminationBoundary(spec: unknown, role: string):
+  | { readonly plane: 'xy' | 'xz' | 'yz' | DocPlane }
+  | { readonly planeRef: string }
+  | { readonly constructPoint: [Dim, Dim, Dim] } {
+  if (!spec || typeof spec !== 'object') throw refusal('BAD_VALUE', `${role} must be a plane, planeRef, or constructPoint`);
+  const obj = spec as Record<string, unknown>;
+  if ('planeRef' in obj && typeof obj.planeRef === 'number') {
+    return { planeRef: id(obj.planeRef) };
+  }
+  if ('plane' in obj && obj.plane !== undefined) {
+    return { plane: structuredClone(obj.plane) as 'xy' | 'xz' | 'yz' | DocPlane };
+  }
+  if ('constructPoint' in obj && obj.constructPoint !== undefined) {
+    const cp = obj.constructPoint;
+    if (Array.isArray(cp)) {
+      return { constructPoint: structuredClone(cp) as [Dim, Dim, Dim] };
+    }
+    const nodeIdx = typeof cp === 'number' ? cp : (cp && typeof cp === 'object' && typeof (cp as { node?: unknown }).node === 'number' ? (cp as { node: number }).node : -1);
+    const pointIdx = typeof cp === 'object' && cp !== null && typeof (cp as { point?: unknown }).point === 'number' ? (cp as { point: number }).point : 0;
+    const targetNode = current[nodeIdx];
+    if (!targetNode || targetNode.kind !== 'skeleton' || !targetNode.points[pointIdx]) {
+      throw refusal('BAD_REFERENCE', `${role}.constructPoint: node ${nodeIdx} does not provide construction point ${pointIdx}`);
+    }
+    return { constructPoint: structuredClone(targetNode.points[pointIdx]) as [Dim, Dim, Dim] };
+  }
+  throw refusal('BAD_VALUE', `${role} must specify plane, planeRef, or constructPoint`);
+}
+
 export function featureOf(node: ModelNode, index: number, nodes?: readonly ModelNode[]): CadPartFeature {
   if (Object.prototype.hasOwnProperty.call(node, 'routeBundleMember')) throw refusal('BAD_REFERENCE', 'Route bundle: linked sweep nodes require document validation before kernel conversion.');
   if (nodes) current = nodes;
@@ -206,11 +234,22 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...at,
         kind: 'extrude',
         sketch: id(node.sketch),
-        height: node.height,
+        ...(node.height === undefined ? {} : { height: node.height }),
         ...(node.from === undefined ? {} : { from: node.from }),
+        ...(node.fromObject ? { fromObject: lowerTerminationBoundary(node.fromObject, 'extrude.fromObject') } : {}),
+        ...(node.to !== undefined ? {
+          to: node.to === 'next'
+            ? 'next'
+            : 'target' in node.to
+              ? { target: ref(node.to.target), ...(node.to.faces?.length ? { faces: [...node.to.faces] } : {}) }
+              : lowerTerminationBoundary(node.to, 'extrude.to'),
+        } : {}),
+        ...(node.direction !== undefined ? { direction: node.direction } : {}),
+        ...(node.op !== undefined ? { op: node.op } : {}),
+        ...(node.target !== undefined ? { target: ref(node.target) } : {}),
         ...(node.draft ? { draft: node.draft } : {}),
         ...(node.thin ? { thin: structuredClone(node.thin) } : {}),
-      };
+      } as CadPartFeature;
     case 'thin-extrude': return {
       ...at,
       kind: 'thin-extrude',
@@ -247,13 +286,25 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
     case 'face-end-extrude': throw coded('BAD_REFERENCE', 'Extrude to face requires the current native document prefix.');
     case 'revolve': {
       if (node.axisRef !== undefined) throw refusal('BAD_REFERENCE', 'A linked Revolve axis requires the current native document prefix.');
-      let angle = node.angle;
+      if (node.fromObject !== undefined || node.to !== undefined) {
+        return {
+          ...at,
+          kind: 'revolve',
+          sketch: id(node.sketch),
+          axis: { origin: node.origin ?? [0, 0], direction: node.dir ?? node.axis },
+          ...(node.angle !== undefined ? { angle: node.angle } : {}),
+          ...(node.fromObject ? { fromObject: lowerTerminationBoundary(node.fromObject, 'revolve.fromObject') } : {}),
+          ...(node.to ? { to: lowerTerminationBoundary(node.to, 'revolve.to') } : {}),
+          ...(node.direction === 1 || node.direction === -1 ? { direction: node.direction } : {}),
+        } as CadPartFeature;
+      }
+      let angle = node.angle ?? 360;
       let startAngle = 0;
       if (node.direction === 'symmetric') {
         if (!(angle > 0 && angle <= 360)) throw refusal('VALUE', 'Revolve angle must be between 1° and 360°.');
         startAngle = angle < 360 ? -angle / 2 : 0;
       } else if (node.direction === 'two-sided') {
-        const a1 = node.angle, a2 = node.angle2 ?? 0;
+        const a1 = angle, a2 = node.angle2 ?? 0;
         if (!(a1 > 0 && a2 > 0 && a1 + a2 <= 360)) throw refusal('VALUE', 'Two-sided Revolve angles must each be > 0° and total at most 360°.');
         angle = a1 + a2;
         startAngle = angle < 360 ? -a2 : 0;
@@ -765,8 +816,24 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       if (problem) throw refusal('VALUE', problem);
       return { ...at, kind: 'blind-drill-hole', target: ref(node.parent), center: node.center, radius: node.radius, depth: node.depth, face: node.face, ...(node.pointAngle !== undefined && node.pointAngle !== 118 ? { pointAngle: node.pointAngle } : {}) };
     }
-    case 'hole': return { ...at, kind: 'hole', target: ref(node.parent), center: node.center, radius: node.radius,
-      ...(node.axis ? { axis: node.axis } : {}), ...(node.side ? { side: node.side } : {}), ...(node.depth === undefined ? {} : { depth: node.depth }), ...(node.countersink ? { countersink: node.countersink } : {}), ...(node.countersinkAngle !== undefined ? { countersinkAngle: node.countersinkAngle } : {}), ...(node.face ? { face: node.face } : {}), ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}) };
+    case 'hole': return {
+      ...at,
+      kind: 'hole',
+      target: ref(node.parent),
+      center: node.center,
+      radius: node.radius,
+      ...(node.axis ? { axis: node.axis } : {}),
+      ...(node.side ? { side: node.side } : {}),
+      ...(node.depth === undefined ? {} : { depth: node.depth }),
+      ...(node.counterbore ? { counterbore: structuredClone(node.counterbore) } : {}),
+      ...(node.countersink ? { countersink: node.countersink } : {}),
+      ...(node.countersinkAngle !== undefined ? { countersinkAngle: node.countersinkAngle } : {}),
+      ...(node.face ? { face: node.face } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: id(node.planeRef) } : node.plane ? { plane: node.plane } : {}),
+      ...(node.fromObject ? { fromObject: lowerTerminationBoundary(node.fromObject, 'hole.fromObject') } : {}),
+      ...(node.to !== undefined ? { to: node.to === 'through' ? 'through' : lowerTerminationBoundary(node.to, 'hole.to') } : {}),
+      ...(node.far !== undefined ? { far: structuredClone(node.far) } : {}),
+    } as CadPartFeature;
     case 'translate': return { ...at, kind: 'translate', target: ref(node.parent), offset: node.offset };
     case 'rotate': return { ...at, kind: 'rotate', target: ref(node.parent), axis: node.axis, angle: node.angle, ...(node.pivot ? { pivot: node.pivot } : {}) };
     case 'mirror': {
@@ -2489,6 +2556,29 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       return;
     }
     const makes = node.kind === 'text' || node.kind === 'extrude' || node.kind === 'thin-extrude' || node.kind === 'revolve' || node.kind === 'sweep' || node.kind === 'loft' || node.kind === 'import' || node.kind === 'base-feature' || node.kind === 'mesh' || node.kind === 'subd' || node.kind === 'gear' || node.kind === 'internal-gear' || node.kind === 'bevel-gear' || node.kind === 'worm' || node.kind === 'worm-wheel' || node.kind === 'spring' || node.kind === 'cam' || node.kind === 'pipe-flange' || node.kind === 'lobed-knob' || node.kind === 'ratchet-wheel' || node.kind === 'geneva-wheel' || node.kind === 'handwheel' || node.kind === 'eye-bolt' || node.kind === 'shaft-collar' || node.kind === 'bellcrank' || node.kind === 't-slot-nut' || node.kind === 'clevis-fork' || node.kind === 'turnbuckle' || node.kind === 'jaw-coupling' || node.kind === 'pillow-block' || node.kind === 'frame-corner-bracket' || node.kind === 'wing-nut' || node.kind === 'rod-end' || node.kind === 'sprocket' || node.kind === 'pulley' || node.kind === 'belt' || node.kind === 'coupling' || node.kind === 'connector-body' || node.kind === 'gusset' || node.kind === 'end-cap' || (node.kind === 'frame-base-plate' && !node.join) || (node.kind === 'frame-lug' && !node.join) || (node.kind === 'frame-clamp' && !node.join) || (node.kind === 'frame-splice' && !node.join) || node.kind === 'weld-bead' || node.kind === 'shaft' || node.kind === 'key' || node.kind === 'retaining-ring' || node.kind === 'pin' || node.kind === 'bearing' || node.kind === 'oring' || node.kind === 'rack' || node.kind === 'library' || node.kind === 'thread' || node.kind === 'sweep-curve' || (node.kind === 'thicken' && !node.parent) || node.kind === 'band-surface' || node.kind === 'blend-surface' || node.kind === 'surface-patch' || node.kind === 'network-surface' || node.kind === 'surface-extrude' || node.kind === 'surface-revolve' || node.kind === 'surface-loft' || node.kind === 'surface-sweep' || node.kind === 'offset-surface' || node.kind === 'ruled-surface' || node.kind === 'boundary-fill' || node.kind === 'sew' || node.kind === 'sheet-base' || node.kind === 'sheet-contour' || node.kind === 'sheet-lofted-flange' || (node.kind === 'sheet-path-flange' && !node.parent) || node.kind === 'frame-member' || node.kind === 'frame';
+    if (node.kind === 'extrude' && (node.op && node.op !== 'new' || node.fromObject || node.to)) {
+      const boundaryGone = (spec: unknown): boolean => {
+        if (!spec || typeof spec !== 'object') return false;
+        const obj = spec as Record<string, unknown>;
+        if (typeof obj.planeRef === 'number' && gone.has(obj.planeRef)) return true;
+        if (typeof obj.constructPoint === 'number' && gone.has(obj.constructPoint)) return true;
+        if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
+          const cpNode = (obj.constructPoint as { node?: unknown }).node;
+          if (typeof cpNode === 'number' && gone.has(cpNode)) return true;
+        }
+        if (obj.target && typeof obj.target === 'object' && typeof (obj.target as { node?: unknown }).node === 'number') {
+          return gone.has((obj.target as { node: number }).node);
+        }
+        return false;
+      };
+      const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
+      if (node.suppressed || missingRef) {
+        if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
+        else gone.add(i);
+        return;
+      }
+      if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+    }
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))
         || (node.planeRef !== undefined && gone.has(node.planeRef))

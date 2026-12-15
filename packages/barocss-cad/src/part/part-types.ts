@@ -216,8 +216,21 @@ export type CadPartFeature = Base & (
   | {
       readonly kind: 'extrude';
       readonly sketch: string;
-      readonly height: CadPartDim;
+      readonly height?: CadPartDim;
       readonly from?: CadPartDim;
+      readonly fromObject?:
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 };
+      readonly to?:
+        | 'next'
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 }
+        | { readonly target: string; readonly faces?: readonly string[] };
+      readonly direction?: 1 | -1;
+      readonly op?: 'new' | 'join' | 'cut' | 'intersect';
+      readonly target?: string;
       readonly draft?: number;
       readonly thin?: {
         readonly wallThickness: CadPartDim;
@@ -258,8 +271,23 @@ export type CadPartFeature = Base & (
       readonly target?: string;
       readonly expect?: Readonly<Record<string, CadPartNameSignature>>;
     }
-  /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360) and optional startAngle (degrees). */
-  | { readonly kind: 'revolve'; readonly sketch: string; readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] }; readonly angle?: number; readonly startAngle?: number }
+  /** About an axis in the sketch plane (through `origin`, along X or Y), by angle (default 360) and optional startAngle (degrees), or bounded by axis-containing construction planes / off-axis construction points. */
+  | {
+      readonly kind: 'revolve';
+      readonly sketch: string;
+      readonly axis: { readonly origin: CadPartPoint2; readonly direction: 'x' | 'y' | readonly [number, number] };
+      readonly angle?: number;
+      readonly startAngle?: number;
+      readonly fromObject?:
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 };
+      readonly to?:
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 };
+      readonly direction?: 1 | -1;
+    }
   | { readonly kind: 'union' | 'intersect'; readonly target: string; readonly tool: string; readonly keepTool?: boolean }
   | {
       readonly kind: 'difference';
@@ -423,7 +451,40 @@ export type CadPartFeature = Base & (
    * `face` (D148): the planar face it is drilled into, by name — the depth and the countersink measured from that face's
    * plane rather than the target's extreme on `side` (a boss's top inside a shell); its normal along ±axis gives the side.
    */
-  | { readonly kind: 'hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth?: CadPartDim; readonly axis?: CadPartAxis; readonly side?: 'min' | 'max'; /** A countersink (default 90°): its diameter at the face (wider than the hole). */ readonly countersink?: CadPartDim; /** Countersink included angle in degrees (default 90; e.g. 82 ANSI, 90 ISO, 100 aerospace). */ readonly countersinkAngle?: CadPartDim; readonly face?: string; readonly plane?: CadPartSketchPlane; readonly planeRef?: string }
+  | {
+      readonly kind: 'hole';
+      readonly target: string;
+      readonly center: CadPartPoint2;
+      readonly radius: CadPartDim;
+      readonly depth?: CadPartDim;
+      readonly axis?: CadPartAxis;
+      readonly side?: 'min' | 'max';
+      /** A near-side counterbore (wider than the hole). */
+      readonly counterbore?: { readonly diameter: CadPartDim; readonly depth: CadPartDim };
+      /** A countersink (default 90°): its diameter at the face (wider than the hole). */
+      readonly countersink?: CadPartDim;
+      /** Countersink included angle in degrees (default 90; e.g. 82 ANSI, 90 ISO, 100 aerospace). */
+      readonly countersinkAngle?: CadPartDim;
+      readonly face?: string;
+      readonly plane?: CadPartSketchPlane;
+      readonly planeRef?: string;
+      /** Start surface or construction point along the hole axis. */
+      readonly fromObject?:
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 };
+      /** Termination condition: through-all, construction plane, or construction point. */
+      readonly to?:
+        | 'through'
+        | { readonly plane: 'xy' | 'xz' | 'yz' | CadPartSketchPlane }
+        | { readonly planeRef: string }
+        | { readonly constructPoint: CadPartPoint3 };
+      /** Far-side seat cut in reverse from the final exit face on through holes (`'same'` mirrors the near-side seat). */
+      readonly far?:
+        | 'same'
+        | { readonly type: 'counterbore'; readonly diameter: CadPartDim; readonly depth: CadPartDim }
+        | { readonly type: 'countersink'; readonly diameter: CadPartDim; readonly angle?: CadPartDim };
+    }
   /** Fixed 118° point below the required full-diameter depth, strictly blind in an original rectangular stock. */
   | { readonly kind: 'blind-drill-hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth: CadPartDim; readonly face: string; readonly pointAngle?: number }
   | { readonly kind: 'translate'; readonly target: string; readonly offset: CadPartPoint3 }

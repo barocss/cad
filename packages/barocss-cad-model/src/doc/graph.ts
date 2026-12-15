@@ -60,6 +60,22 @@ function throughCutSources(node: Extract<ModelNode, { kind: 'extrude' }>, nodes?
   return sketch?.kind === 'sketch' && sketch.on ? [node.sketch, sketch.on.node] : [node.sketch];
 }
 
+function boundaryDeps(spec: unknown): number[] {
+  if (!spec || typeof spec !== 'object') return [];
+  const obj = spec as Record<string, unknown>;
+  if (typeof obj.planeRef === 'number') return [obj.planeRef];
+  if (typeof obj.constructPoint === 'number') return [obj.constructPoint];
+  if (obj.constructPoint && typeof obj.constructPoint === 'object' && !Array.isArray(obj.constructPoint)) {
+    const cp = obj.constructPoint as { node?: unknown };
+    if (typeof cp.node === 'number') return [cp.node];
+  }
+  if (obj.target && typeof obj.target === 'object') {
+    const t = obj.target as { node?: unknown };
+    if (typeof t.node === 'number') return [t.node];
+  }
+  return [];
+}
+
 export function parentsOf(node: ModelNode): number[] {
   switch (node.kind) {
     case 'plane-along-path':
@@ -96,7 +112,18 @@ export function parentsOf(node: ModelNode): number[] {
       if (!a || a.kind !== 'planar-face-outline-inset' || a.version !== 1 || !a.source || !Number.isInteger(a.source.node) || a.source.node < 0 || a.source.side !== 'solid' || Object.keys(a.source).some(k => k !== 'node' && k !== 'side') || typeof a.sourceFeature !== 'string' || !a.sourceFeature || typeof a.face !== 'string' || !a.face || a.face.includes('+') || !Number.isFinite(a.insetMM) || a.insetMM <= 0) throw docRefusal('BAD_REFERENCE', 'Associative sketch: the stored recipe is malformed.');
       return [...planeDeps, a.source.node];
     }
-    case 'extrude': case 'region-extrude': case 'face-end-extrude': case 'revolve': case 'sweep': case 'sheet-base': return [node.sketch];
+    case 'extrude': return [
+      node.sketch,
+      ...boundaryDeps(node.fromObject),
+      ...boundaryDeps(node.to),
+      ...(node.target ? [node.target.node] : []),
+    ];
+    case 'revolve': return [
+      node.sketch,
+      ...boundaryDeps(node.fromObject),
+      ...boundaryDeps(node.to),
+    ];
+    case 'region-extrude': case 'face-end-extrude': case 'sweep': case 'sheet-base': return [node.sketch];
     case 'thin-extrude': return [
       ...(node.sketch !== undefined ? [node.sketch] : []),
       ...(node.planeRef !== undefined ? [node.planeRef] : []),
@@ -142,6 +169,12 @@ export function parentsOf(node: ModelNode): number[] {
       const sk = node.boundarySketch ?? node.sketch;
       return sk !== undefined ? [node.parent.node, sk] : [node.parent.node];
     }
+    case 'hole': return [
+      node.parent.node,
+      ...(node.planeRef !== undefined ? [node.planeRef] : []),
+      ...boundaryDeps(node.fromObject),
+      ...boundaryDeps(node.to),
+    ];
     case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
     default: {
       const rec = node as unknown as { parent?: BodyRef; sketch?: number };
@@ -160,6 +193,12 @@ export function leafBodies(nodes: readonly ModelNode[]): BodyRef[] {
   const consumed = new Set<string>();
   nodes.forEach(node => {
     if (node.kind === 'face-end-extrude' || node.kind === 'region-extrude') return;
+    if (node.kind === 'extrude') {
+      if (node.op && node.op !== 'new' && node.target) {
+        consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);
+      }
+      return;
+    }
     if (node.kind === 'thin-extrude') {
       if (node.op && node.op !== 'new' && node.target) {
         consumed.add(node.target.side === 'solid' ? String(node.target.node) : `${node.target.node}_${node.target.side}`);

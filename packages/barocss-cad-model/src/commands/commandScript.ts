@@ -471,7 +471,7 @@ export function exportDocumentToCommandScript(
           label: id,
           params: {
             sketch: mapIdx(ext.sketch),
-            height: resolveDim(ext.height, doc.parameters),
+            ...(ext.height !== undefined ? { height: resolveDim(ext.height, doc.parameters) } : {}),
             ...(ext.symmetric ? { symmetric: true } : {}),
             ...(ext.flip ? { flip: true } : {}),
             ...(ext.draft !== undefined ? { draft: resolveDim(ext.draft, doc.parameters) } : {}),
@@ -488,7 +488,7 @@ export function exportDocumentToCommandScript(
           params: {
             sketch: mapIdx(node.sketch),
             axis: node.axis,
-            angle: node.angle,
+            ...(node.angle !== undefined ? { angle: node.angle } : {}),
             ...(node.origin
               ? { origin: [resolveDim(node.origin[0], doc.parameters), resolveDim(node.origin[1], doc.parameters)] }
               : {}),

@@ -88,7 +88,7 @@ import type { FlatPattern } from './part-sheet-types.js';
 import { isExtrudedProfileError, buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, len, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { encodeBinaryStl, encodeNamedFaceAsciiStl, transformStlPositions } from '../io/stl.js';
 import { finishOperation } from './part-finish.js';
 import { getFrameEndpointBeadHooks, getKernelPartOperation, getPartOperation, getSheetFlatPatternProvider, type EndpointBeadFeature, type PartOperationContext } from './part-registry.js';
@@ -116,6 +116,18 @@ import { offsetExactSemicylinderCapIfAdmitted, offsetExactSemicylinderWallIfAdmi
 import { offsetPrismWallIfAdmitted, replacePrismCapIfAdmitted, replacePrismWallIfAdmitted } from '../features/prism-wall-offset.js';
 import { annularCapReplacementFrame, offsetBoredCapIfAdmitted, offsetBoredPlateWallIfAdmitted, offsetBoreWallIfAdmitted, offsetCircularWallIfAdmitted,
   replaceAnnularCapIfAdmitted, replaceBoredCapIfAdmitted, replaceCircularCapIfAdmitted } from '../features/bored-cap-offset.js';
+import {
+  analyzeHoleExitAcrossTargets,
+  buildHoleSeatCutter,
+  buildPlaneHalfSpaceSolid,
+  resolveHoleBoundaryAlongAxis,
+  resolveOriginPlane,
+  validateHoleSeatSpec,
+  type ActiveSolidCandidate,
+  type HoleBoundarySpec,
+  type HoleSeatSpec,
+  type OriginPlaneName,
+} from '../features/termination-helpers.js';
 import { boundaryBindingRefusal } from './part-boundary-refusal-internal.js';
 import {
   CadPartError, CadPartLimits, stepSizeProblem, isRecord, isMeshArray, meshArrayOk, resolvedDefinition, resolvedDefinitionTracked,
@@ -401,6 +413,7 @@ const hasSpecialPartMetadata = (p: Part): boolean =>
  */
 function planBooleanBatchChains(features: readonly CadPartFeature[]): Map<string, PlannedBooleanBatchNode> | null {
   if (features.length < MIN_BATCH_BOOLEAN_CHAIN + 2) return null;
+  if (features.some(feat => feat.kind === 'extrude' && feat.to === 'next')) return null;
   const idSet = new Set<string>();
   for (let i = 0; i < features.length; i++) idSet.add(features[i].id);
   const refCount = new Map<string, number>();
@@ -553,6 +566,34 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
       if (!allowEmpty && picked.every(p => empty(p.solid))) fail('SELECTION', `${what}: ${r} is empty`);
       const used = consumed.get(id); if (part === null) consumed.set(id, 'all'); else if (used !== 'all') consumed.set(id, (used ?? new Set()).add(part));
       return picked.filter(p => !empty(p.solid));
+    };
+    const activeSolids: Tools['activeSolids'] = () => {
+      const active: ActiveSolidCandidate[] = [];
+      for (let i = 0; i < featureIndex; i++) {
+        const fid = doc.features[i].id;
+        const r = results.get(fid);
+        if (!r || r.kind !== 'solid') continue;
+        const used = consumed.get(fid);
+        if (used === 'all') continue;
+        let pushedAny = false;
+        r.parts.forEach((part, k) => {
+          if (used?.has(k) || empty(part.solid)) return;
+          active.push({ id: fid, partIndex: k, part });
+          pushedAny = true;
+        });
+        if (pushedAny) deps.push(fid);
+      }
+      return active;
+    };
+    const consumePart: Tools['consumePart'] = (id, partIndex) => {
+      const r = results.get(id);
+      if (!r || r.kind !== 'solid') return;
+      const used = consumed.get(id);
+      if (used === 'all') return;
+      const next = used ?? new Set<number>();
+      next.add(partIndex);
+      if (next.size >= r.parts.length) consumed.set(id, 'all');
+      else consumed.set(id, next);
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
@@ -1123,7 +1164,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
         if (batchedResult !== undefined) {
           result = batchedResult;
         } else {
-          const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, fail, at, endpointBead }, run = operation(f, tools);
+          const tools = { dim, xy, xyz, integer, axisOf, solids, ref, featureKind, cutSource, activeSolids, consumePart, fail, at, endpointBead }, run = operation(f, tools);
           // (O19: stored names checked against what they named before the feature builds on them, D277.)
           const shellChecksOwnReferences = f.kind === 'shell' || (f.kind === 'shell-walls' && Array.isArray(f.open));
           const expect = shellChecksOwnReferences ? null : expectOf(f, fail), compute = expect && f.kind !== 'band-surface' && f.kind !== 'blend-surface' && f.kind !== 'project-curve' && f.kind !== 'surface-patch' && f.kind !== 'ruled-surface' && f.kind !== 'offset-surface' ? expectedThen(f, tools, expect, run) : run;
@@ -1239,6 +1280,8 @@ export type Tools = {
   ref: (r: unknown, what: string) => { id: string; part: number | null; result: Result; author?: CadPartFeature };
   featureKind: (id: string) => CadPartFeature['kind'] | undefined;
   cutSource: (r: unknown, source?: unknown, pattern?: PriorCircularPattern) => { seed: Part; resolveSteps: (at: string) => readonly PatternStep[]; prior?: PriorRectangularCut; priorCircular?: PriorCircularCut };
+  activeSolids: () => readonly ActiveSolidCandidate[];
+  consumePart: (id: string, partIndex: number) => void;
   fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never; at: string;
   endpointBead: (f: EndpointBeadFeature, byMember: ReadonlyMap<number, Part>, frame: string) => Result;
 };
@@ -1891,6 +1934,86 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       if (csk !== null && !(csk / 2 > r)) fail('INPUT', 'a countersink must be wider than the hole');
       if (csk !== null && depth !== null && !(depth > cskDepth))
         fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the ${cskAngle}° countersink depth (${cskAngle === 90 ? csk / 2 - r : Number(cskDepth.toFixed(4))} mm)`);
+
+      let nearCounterbore: { diameter: number; depth: number } | null = null;
+      if (f.counterbore !== undefined) {
+        if (!isRecord(f.counterbore)) fail('INPUT', 'hole.counterbore must be { diameter, depth }');
+        if (csk !== null) fail('INPUT', 'hole cannot specify both counterbore and countersink on the near side');
+        const cbDiam = dim(f.counterbore.diameter as CadPartDim, 'counterbore.diameter', true);
+        const cbDepth = dim(f.counterbore.depth as CadPartDim, 'counterbore.depth', true);
+        validateHoleSeatSpec({ type: 'counterbore', diameter: cbDiam, depth: cbDepth }, r, 'Near-side', fail);
+        if (depth !== null && !(depth > cbDepth)) {
+          fail('PARAMETER', `blind hole depth (${depth} mm) must exceed the counterbore depth (${cbDepth} mm)`);
+        }
+        nearCounterbore = { diameter: cbDiam, depth: cbDepth };
+      }
+
+      const nearSeat: HoleSeatSpec | null = nearCounterbore
+        ? { type: 'counterbore', diameter: nearCounterbore.diameter, depth: nearCounterbore.depth }
+        : csk !== null
+          ? { type: 'countersink', diameter: csk, angle: cskAngle }
+          : null;
+
+      const parseHoleBoundary = (raw: unknown, role: string): HoleBoundarySpec => {
+        if (!isRecord(raw)) return fail('INPUT', `${role} must be { plane }, { planeRef }, or { constructPoint }`);
+        const obj = raw as Record<string, unknown>;
+        if ('constructPoint' in obj && obj.constructPoint !== undefined) {
+          return { kind: 'point', point: xyz(obj.constructPoint as CadPartPoint3, `${role}.constructPoint`) };
+        }
+        if ('planeRef' in obj && obj.planeRef !== undefined) {
+          if (typeof obj.planeRef !== 'string' || !obj.planeRef) return fail('INPUT', `${role}.planeRef must be a feature id`);
+          const owner = ref(obj.planeRef, `${role}.planeRef`);
+          if (owner.part !== null || owner.result.kind !== 'plane') return fail('REFERENCE', `${role}.planeRef: ${obj.planeRef} is not a construction plane`);
+          const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+          return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
+        }
+        if ('plane' in obj && obj.plane !== undefined) {
+          const pl = obj.plane;
+          if (pl === 'xy' || pl === 'xz' || pl === 'yz') return { kind: 'plane', plane: resolveOriginPlane(pl as OriginPlaneName) };
+          const pf = frameOf(pl as CadPartSketchPlane, xyz, fail);
+          return { kind: 'plane', plane: { point: pf.o, normal: [pf.m[2], pf.m[5], pf.m[8]], xAxis: [pf.m[0], pf.m[3], pf.m[6]] } };
+        }
+        return fail('INPUT', `${role} must specify plane, planeRef, or constructPoint`);
+      };
+
+      const fromBoundary: HoleBoundarySpec | null = f.fromObject === undefined ? null : parseHoleBoundary(f.fromObject, 'hole.fromObject');
+      let toThrough = false;
+      let toBoundary: HoleBoundarySpec | null = null;
+      if (f.to !== undefined) {
+        if (f.to === 'through') {
+          if (depth !== null) fail('INPUT', 'hole cannot specify both depth and to: "through"');
+          toThrough = true;
+        } else {
+          if (depth !== null) fail('INPUT', 'hole cannot specify both depth and to');
+          toBoundary = parseHoleBoundary(f.to, 'hole.to');
+        }
+      }
+
+      let farSeat: HoleSeatSpec | null = null;
+      if (f.far !== undefined) {
+        if (f.far === 'same') {
+          if (!nearSeat) {
+            fail('INPUT', '[HOLE_FAR_SAME_WITHOUT_NEAR] far: "same" requires a near-side counterbore or countersink');
+          }
+          farSeat = nearSeat;
+        } else if (isRecord(f.far)) {
+          if (f.far.type === 'counterbore') {
+            const fd = dim(f.far.diameter as CadPartDim, 'far.diameter', true);
+            const fdep = dim(f.far.depth as CadPartDim, 'far.depth', true);
+            farSeat = { type: 'counterbore', diameter: fd, depth: fdep };
+          } else if (f.far.type === 'countersink') {
+            const fd = dim(f.far.diameter as CadPartDim, 'far.diameter', true);
+            const fa = f.far.angle === undefined ? 90 : dim(f.far.angle as CadPartDim, 'far.angle', true);
+            farSeat = { type: 'countersink', diameter: fd, angle: fa };
+          } else {
+            return fail('INPUT', 'hole.far must be "same", { type: "counterbore", diameter, depth }, or { type: "countersink", diameter, angle? }');
+          }
+          validateHoleSeatSpec(farSeat, r, 'Far-side', fail);
+        } else {
+          fail('INPUT', 'hole.far must be "same" or a counterbore/countersink specification');
+        }
+      }
+
       if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'hole cannot specify both plane and planeRef');
       let holePlaneFrame: Frame | null = null;
       if (f.planeRef !== undefined) {
@@ -1899,6 +2022,242 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         holePlaneFrame = (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
       } else if (f.plane !== undefined) {
         holePlaneFrame = frameOf(f.plane as CadPartSketchPlane, xyz, fail);
+      }
+
+      const hasExtendedHole = nearCounterbore !== null || fromBoundary !== null || toBoundary !== null || toThrough || farSeat !== null;
+      if (hasExtendedHole) {
+        return () => {
+          const targetBreps = target.map((p, idx) => brepOf(p, `${at}_t${idx}`));
+
+          // Establish canonical 3D hole axis (axisOrigin, drillDir) and local 2D/3D frame across all target parts.
+          let axisOrigin: Point;
+          let drillDir: Point;
+          let uAxis: Point;
+          let sFaceStart: number | null = null;
+
+          if (holePlaneFrame) {
+            const pf = holePlaneFrame;
+            const n = unit([pf.m[2], pf.m[5], pf.m[8]] as Point);
+            const xA = unit([pf.m[0], pf.m[3], pf.m[6]] as Point);
+            const yA = unit([pf.m[1], pf.m[4], pf.m[7]] as Point);
+            let faceSide: 'min' | 'max' | null = null;
+            let faceAt: number | null = null;
+            if (named !== null) {
+              const match = targetBreps[0].faces.find(x => x.name === named || (x.name ?? '').split('#')[0] === named);
+              if (!match) return fail('REFERENCE', `no face ${named} on the target`);
+              const g = holeFaceGeometry(match);
+              if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
+              faceAt = dot(sub(g.o, pf.o), n);
+              faceSide = dot(g.n, n) > 0 ? 'max' : 'min';
+              if (given !== undefined && given !== faceSide) return fail('INPUT', `side ${given} does not match ${named}`);
+            }
+            const side = faceSide ?? given ?? 'max';
+            drillDir = side === 'max' ? scale(n, -1) : n;
+            uAxis = xA;
+            axisOrigin = [
+              pf.o[0] + xA[0] * c[0] + yA[0] * c[1],
+              pf.o[1] + xA[1] * c[0] + yA[1] * c[1],
+              pf.o[2] + xA[2] * c[0] + yA[2] * c[1],
+            ];
+            if (faceAt !== null) {
+              sFaceStart = side === 'max' ? -faceAt : faceAt;
+            }
+          } else {
+            const start = named === null ? null : resolveHoleFace(targetBreps[0], named, explicitAxis, fail);
+            if (start?.kind === 'oblique') {
+              if (given !== undefined) fail('INPUT', `side ${given} cannot be used with oblique face ${named}, which drills inward along its normal`);
+              drillDir = scale(start.normal, -1);
+              uAxis = start.uAxis;
+              axisOrigin = [
+                start.origin[0] + start.uAxis[0] * c[0] + start.vAxis[0] * c[1],
+                start.origin[1] + start.uAxis[1] * c[0] + start.vAxis[1] * c[1],
+                start.origin[2] + start.uAxis[2] * c[0] + start.vAxis[2] * c[1],
+              ];
+              sFaceStart = 0;
+            } else {
+              const axis = start ? start.axis : explicitAxis ?? 'z';
+              const k = start ? start.k : 'xyz'.indexOf(axis);
+              const side = start ? start.side : given ?? 'max';
+              if (start && given !== undefined && given !== start.side) {
+                fail('INPUT', `side ${given} does not match ${named}, which faces ${start.side === 'max' ? '+' : '-'}${axis}`);
+              }
+              const local: XY = axis === 'y' ? [c[1], c[0]] : c;
+              const P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
+              axisOrigin = [
+                P[0] * local[0] + P[1] * local[1],
+                P[3] * local[0] + P[4] * local[1],
+                P[6] * local[0] + P[7] * local[1],
+              ];
+              drillDir = [0, 0, 0];
+              drillDir[k] = side === 'max' ? -1 : 1;
+              uAxis = [P[0], P[3], P[6]];
+              if (start) {
+                sFaceStart = side === 'max' ? -start.at : start.at;
+              }
+            }
+          }
+
+          // Compute global extent of all target parts along drillDir
+          const computeSpan = (dir: Point) => {
+            let lo = Infinity, hi = -Infinity;
+            for (const b of targetBreps) {
+              for (const v of b.vertices) {
+                const s = dot(sub(v.point, axisOrigin), dir);
+                if (s < lo) lo = s;
+                if (s > hi) hi = s;
+              }
+              for (const e of b.edges) {
+                for (const cp of e.curve.controlPoints) {
+                  const s = dot(sub(cp, axisOrigin), dir);
+                  if (s < lo) lo = s;
+                  if (s > hi) hi = s;
+                }
+              }
+            }
+            return { lo, hi };
+          };
+
+          // Auto-orient drillDir from `fromBoundary` toward `toBoundary` if user omitted explicit `side` & `face`
+          if (given === undefined && named === null && fromBoundary && toBoundary) {
+            const sF = resolveHoleBoundaryAlongAxis(fromBoundary, axisOrigin, drillDir, 'start', fail).s;
+            const sT = resolveHoleBoundaryAlongAxis(toBoundary, axisOrigin, drillDir, 'termination', fail).s;
+            if (sT < sF - 1e-6) {
+              drillDir = scale(drillDir, -1);
+            }
+          }
+
+          const { lo: sMinAll, hi: sMaxAll } = computeSpan(drillDir);
+          if (!Number.isFinite(sMinAll) || !Number.isFinite(sMaxAll)) {
+            fail('GEOMETRY', 'target has no finite extent along the hole axis');
+          }
+
+          // Resolve start & end coordinates along drillDir
+          let sStart: number;
+          let tiltedStartPlane: { readonly point: Point; readonly normal: Point } | undefined;
+          if (fromBoundary) {
+            const res = resolveHoleBoundaryAlongAxis(fromBoundary, axisOrigin, drillDir, 'start', fail);
+            sStart = res.s;
+            tiltedStartPlane = res.tiltedPlane;
+          } else {
+            sStart = sFaceStart !== null ? sFaceStart : sMinAll;
+          }
+
+          let sEnd: number | null = null;
+          let tiltedEndPlane: { readonly point: Point; readonly normal: Point } | undefined;
+          if (toBoundary) {
+            const res = resolveHoleBoundaryAlongAxis(toBoundary, axisOrigin, drillDir, 'termination', fail);
+            sEnd = res.s;
+            tiltedEndPlane = res.tiltedPlane;
+            if (!(sEnd > sStart + 1e-6)) {
+              fail('PARAMETER', '[HOLE_ZERO_EXTENT] Hole termination target does not lie ahead of the start plane along the drill axis');
+            }
+          } else if (depth !== null) {
+            sEnd = sStart + depth;
+          }
+
+          // Analyze exit face across ALL target parts (single plate, stepped plate, or 2 spaced plates)
+          const exitInfo = analyzeHoleExitAcrossTargets(targetBreps, axisOrigin, drillDir, r, sStart, sEnd);
+          if (farSeat) {
+            if (exitInfo.stopsBlindInside || !exitInfo.finalExit) {
+              fail('PARAMETER', '[HOLE_FAR_SEAT_BLIND] Far-side seat requires a through hole reaching the exit face');
+            }
+          }
+
+          // Build exact bore cutter along drillDir
+          const isThrough = sEnd === null;
+          const drillSpan = Math.max(10, sMaxAll - sMinAll);
+          const pad = Math.max(2, 0.1 * drillSpan);
+          const sCutter0 = isThrough && !fromBoundary
+            ? sMinAll - 1
+            : tiltedStartPlane
+              ? Math.min(sStart, sMinAll) - pad
+              : sStart - (fromBoundary ? 0.5 : Math.min(1, sEnd !== null ? 0.01 * (sEnd - sStart) : 1));
+          const sCutter1 = isThrough
+            ? sMaxAll + 1
+            : tiltedEndPlane
+              ? Math.max(sEnd!, sMaxAll) + pad
+              : sEnd! + (exitInfo.finalExit && !exitInfo.stopsBlindInside && Math.abs(sEnd! - exitInfo.finalExit.exitS) <= 1e-3 ? 0.5 : 0);
+
+          const rawCyl = prismaticFromProfile({
+            outer: [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }],
+            from: sCutter0,
+            height: Math.max(1e-4, sCutter1 - sCutter0),
+            tag: at,
+          });
+          // Ensure right-handed orthonormal frame (uAxis, wAxis, drillDir)
+          const wAxis = unit(cross(drillDir, uAxis));
+          const uOrtho = unit(cross(wAxis, drillDir));
+          const cylMatrix: BrepAffine['matrix'] = [
+            uOrtho[0], wAxis[0], drillDir[0],
+            uOrtho[1], wAxis[1], drillDir[1],
+            uOrtho[2], wAxis[2], drillDir[2],
+          ];
+          let toolSolid: Solid = { kind: 'brep', brep: transformBrep(brepFromPrismatic(rawCyl, { id: `${at}_tool` }), { matrix: cylMatrix, offset: axisOrigin }) };
+
+          if (tiltedStartPlane || tiltedEndPlane) {
+            const toolBox = bounds(toolSolid);
+            if (tiltedStartPlane) {
+              const keepN = dot(tiltedStartPlane.normal, drillDir) >= 0 ? tiltedStartPlane.normal : scale(tiltedStartPlane.normal, -1);
+              const hs = buildPlaneHalfSpaceSolid(tiltedStartPlane.point, keepN, toolBox, `${at}_hs_start`);
+              toolSolid = boolean(toolSolid, hs, 'intersection', `${at}_tool_cs`);
+            }
+            if (tiltedEndPlane) {
+              const keepN = dot(tiltedEndPlane.normal, drillDir) >= 0 ? scale(tiltedEndPlane.normal, -1) : tiltedEndPlane.normal;
+              const hs = buildPlaneHalfSpaceSolid(tiltedEndPlane.point, keepN, toolBox, `${at}_hs_end`);
+              toolSolid = boolean(toolSolid, hs, 'intersection', `${at}_tool_ce`);
+            }
+          }
+
+          // Determine near-side entry part & origin (use local first entry hit when no explicit from/face was specified,
+          // so patterned holes on stepped tops cut their near-side seat at each copy's own entry elevation).
+          const effectiveNearS = (fromBoundary === null && sFaceStart === null && exitInfo.firstEntry)
+            ? exitInfo.firstEntry.entryS
+            : sStart;
+          const nearOrigin: Point = add(axisOrigin, scale(drillDir, effectiveNearS));
+          const nearPartIndex = exitInfo.firstEntry ? exitInfo.firstEntry.partIndex : 0;
+
+          const nearSeatSolid = nearSeat
+            ? buildHoleSeatCutter(nearSeat, r, nearOrigin, drillDir, `${at}_near_seat`, `${at}.`)
+            : null;
+          const farSeatSolid = farSeat && exitInfo.finalExit
+            ? buildHoleSeatCutter(farSeat, r, exitInfo.finalExit.exitPoint, scale(drillDir, -1), `${at}_far_seat`, `${at}.far-`)
+            : null;
+
+          const holeAxis: HoleAxisSpec = { origin: nearOrigin, dir: drillDir };
+          let anyHit = false;
+          const outParts: Part[] = target.map((p, pi) => {
+            const beforeVol = volumeOfSolid(p.solid);
+            let cur = boolean(p.solid, toolSolid, 'difference', target.length === 1 ? at : `${at}_${pi}`);
+            const afterVol = volumeOfSolid(cur);
+            const hitThis = (cur.kind === 'brep' && cur.brep.faces.some(x => x.name?.startsWith(`${at}.`)))
+              || beforeVol - afterVol > 1e-6 * beforeVol;
+            if (!hitThis) {
+              if (target.length === 1) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) misses the target`);
+              return p;
+            }
+            anyHit = true;
+            const steps: PatternStep[] = [{ op: 'difference', solid: toolSolid }];
+            if (nearSeatSolid && (target.length === 1 || pi === nearPartIndex)) {
+              cur = boolean(cur, nearSeatSolid, 'difference', `${at}_ns_${pi}`);
+              steps.push({ op: 'difference', solid: nearSeatSolid });
+            }
+            if (farSeatSolid && exitInfo.finalExit && pi === exitInfo.finalExit.partIndex) {
+              const beforeFar = volumeOfSolid(cur);
+              cur = boolean(cur, farSeatSolid, 'difference', `${at}_fs_${pi}`);
+              const afterFar = volumeOfSolid(cur);
+              if (beforeFar - afterFar <= 1e-7 * Math.max(1, beforeFar)) {
+                fail('GEOMETRY', '[HOLE_FAR_SEAT_NO_MATERIAL] Far-side seat did not remove material at the exit face');
+              }
+              steps.push({ op: 'difference', solid: farSeatSolid });
+            }
+            const curBrep = cur.kind === 'brep' ? cur.brep : brepOf({ solid: cur }, `${at}_chk_${pi}`);
+            const rep = checkBrep(curBrep, { strict: true });
+            if (!rep.valid) fail('GEOMETRY', `hole produced an invalid solid: ${rep.issues[0] ?? 'checkBrep failed'}`);
+            return buildHolePart(p, cur, steps, holeAxis, at, targetMeta);
+          });
+          if (!anyHit) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) misses all target parts`);
+          return carrySheet({ kind: 'solid', parts: outParts }, target);
+        };
       }
       if (holePlaneFrame) {
         const pf = holePlaneFrame;

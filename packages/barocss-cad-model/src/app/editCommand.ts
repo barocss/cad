@@ -157,7 +157,7 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
   if (r.direction === 'symmetric') {
     const al = Math.hypot(sweepAxis[0], sweepAxis[1], sweepAxis[2]) || 1;
     const kx = sweepAxis[0] / al, ky = sweepAxis[1] / al, kz = sweepAxis[2] / al;
-    const a = (-r.angle / 2) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), dotK = rx * kx + ry * ky + rz * kz;
+    const a = (-(r.angle ?? 360) / 2) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), dotK = rx * kx + ry * ky + rz * kz;
     const symFrom: V3 = [
       centre[0] + rx * c + (ky * rz - kz * ry) * s + kx * dotK * (1 - c),
       centre[1] + ry * c + (kz * rx - kx * rz) * s + ky * dotK * (1 - c),
@@ -170,7 +170,7 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
     const a2 = r.angle2 ?? 60;
     return [
       { key: 'deg', at: from, dir: sweepAxis, min: 1, max: Math.max(1, 360 - a2), step: 15, arc: { centre, axis: sweepAxis, from } },
-      { key: 'deg2', at: from, dir: oppAxis, min: 1, max: Math.max(1, 360 - r.angle), step: 15, arc: { centre, axis: oppAxis, from } },
+      { key: 'deg2', at: from, dir: oppAxis, min: 1, max: Math.max(1, 360 - (r.angle ?? 360)), step: 15, arc: { centre, axis: oppAxis, from } },
     ];
   }
   return [{ key: 'deg', at: from, dir: axis, min: 1, max: 360, step: 15, arc: { centre, axis, from } }];
