@@ -9,6 +9,11 @@ import {
   surfaceEmbossOperation, SurfaceEmbossError,
   type SurfaceEmbossMode, type SurfaceEmbossProjection, type SurfaceEmbossRing,
 } from '../features/surface-emboss.js';
+import {
+  transformWrapPoint2D,
+  validateEmbossWrapPlacement,
+  type NormalizedEmbossWrapPlacement,
+} from '../brep/emboss-wrap.js';
 import { baseName } from '../brep/polyhedral-boolean.js';
 import type { Curve, Point } from '../types.js';
 import { checkExpected, expectOf } from './part-expect.js';
@@ -19,7 +24,8 @@ import type { CadPartDim, CadPartFeature, CadPartPoint3, Frame, Result } from '.
 
 const KEYS = new Set([
   'id', 'kind', 'target', 'faces', 'sketch', 'sketches', 'projection',
-  'direction', 'depth', 'mode', 'tolerance', 'expect', 'suppressed',
+  'direction', 'depth', 'mode', 'tolerance', 'tangentChain',
+  'offsetX', 'offsetY', 'rotation', 'expect', 'suppressed',
 ]);
 const MAX_FACES = 64;
 const MAX_SKETCHES = 64;
@@ -175,6 +181,33 @@ function lineLoopToLinearCurve(loop: readonly ProfileSegmentInput[], frame: Fram
   };
 }
 
+function transformProfileLoop2D(
+  loop: readonly ProfileSegmentInput[],
+  placement: NormalizedEmbossWrapPlacement,
+): ProfileSegmentInput[] {
+  if (placement.isIdentity) return [...loop];
+  return loop.map((s) => {
+    const start = transformWrapPoint2D(s.start, placement);
+    if (s.kind === 'line') return { kind: 'line', start };
+    if (s.kind === 'arc') {
+      return {
+        kind: 'arc',
+        start,
+        center: transformWrapPoint2D(s.center, placement),
+        direction: s.direction,
+      };
+    }
+    return {
+      kind: 'nurbs',
+      start,
+      degree: s.degree,
+      knots: [...s.knots],
+      controlPoints: s.controlPoints.map(p => transformWrapPoint2D(p, placement)),
+      weights: s.weights ? [...s.weights] : s.controlPoints.map(() => 1),
+    };
+  });
+}
+
 function makeRingFromLoop(
   loop: readonly ProfileSegmentInput[],
   role: 'outer' | 'hole',
@@ -197,24 +230,36 @@ function makeRingFromLoop(
     ? lineLoopToLinearCurve(oriented, frame, id)
     : profileLoopToCurve(oriented, frame, id);
   const nSketch = frameNormal(frame);
+  const frameOrigin: Point = frame ? [...frame.o] : [0, 0, 0];
+  const frameX: Point = frame ? [frame.m[0], frame.m[3], frame.m[6]] : [1, 0, 0];
+  const frameY: Point = frame ? [frame.m[1], frame.m[4], frame.m[7]] : [0, 1, 0];
+  const to2D = (p: Point): [number, number] => {
+    const rel = sub(p, frameOrigin);
+    return [dot(rel, frameX), dot(rel, frameY)];
+  };
   const [d0, d1] = curveDomain(curve);
   const charScale = Math.sqrt(Math.abs(area));
   const step = Math.max(1e-3, Math.min(0.02, 1e-3 * charScale));
+  const inwardPointAt = (t: number): Point => {
+    const clamped = Math.min(d1, Math.max(d0, t));
+    const h = Math.min(1e-4, 0.05 * (d1 - d0));
+    const tA = Math.max(d0, clamped - h);
+    const tB = Math.min(d1, clamped + h);
+    const p = evaluateCurve(curve, clamped);
+    const tang = sub(evaluateCurve(curve, tB), evaluateCurve(curve, tA));
+    if (!(len(tang) > 1e-12)) return p;
+    const inDir = unit(cross(nSketch, tang));
+    return add(p, scale(inDir, step));
+  };
 
   return {
+    id,
     curve,
     role,
-    inwardPointAt: (t: number) => {
-      const clamped = Math.min(d1, Math.max(d0, t));
-      const h = Math.min(1e-4, 0.05 * (d1 - d0));
-      const tA = Math.max(d0, clamped - h);
-      const tB = Math.min(d1, clamped + h);
-      const p = evaluateCurve(curve, clamped);
-      const tang = sub(evaluateCurve(curve, tB), evaluateCurve(curve, tA));
-      if (!(len(tang) > 1e-12)) return p;
-      const inDir = unit(cross(nSketch, tang));
-      return add(p, scale(inDir, step));
-    },
+    inwardPointAt,
+    domain2D: [d0, d1],
+    evaluate2D: (t: number) => to2D(evaluateCurve(curve, Math.min(d1, Math.max(d0, t)))),
+    inwardPointAt2D: (t: number) => to2D(inwardPointAt(t)),
   };
 }
 
@@ -231,9 +276,24 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
   }
 
   const projection = (f.projection ?? 'along-direction') as unknown;
-  if (projection !== 'along-direction' && projection !== 'closest-point') {
-    fail('INPUT', '[SURFACE_EMBOSS_DIRECTION] projection must be "along-direction" or "closest-point"');
+  if (projection !== 'along-direction' && projection !== 'closest-point' && projection !== 'wrap') {
+    fail('INPUT', '[SURFACE_EMBOSS_DIRECTION] projection must be "along-direction", "closest-point", or "wrap"');
   }
+
+  if (f.tangentChain !== undefined && typeof f.tangentChain !== 'boolean') {
+    fail('INPUT', '[EMBOSS_WRAP_INVALID_INPUT] tangentChain must be a boolean');
+  }
+  const tangentChain = Boolean(f.tangentChain);
+
+  const placementCheck = validateEmbossWrapPlacement({
+    offsetX: f.offsetX as number | undefined,
+    offsetY: f.offsetY as number | undefined,
+    rotationDeg: f.rotation as number | undefined,
+  });
+  if (!placementCheck.ok) {
+    return fail('INPUT', `[${placementCheck.code}] ${placementCheck.message}`);
+  }
+  const placement = placementCheck.value;
 
   if (typeof f.target !== 'string' || !f.target) {
     fail('INPUT', '[SURFACE_EMBOSS_FACES] target must name a body');
@@ -249,10 +309,17 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
   }
 
   const rawFaces = f.faces as unknown;
-  if (!Array.isArray(rawFaces) || rawFaces.length === 0 || rawFaces.length > MAX_FACES || !rawFaces.every(n => typeof n === 'string' && n.trim() !== '')) {
-    fail('INPUT', `[SURFACE_EMBOSS_FACES] faces must list 1 to ${MAX_FACES} face names`);
+  let faces: string[] = [];
+  if (rawFaces === undefined && projection === 'wrap') {
+    faces = [];
+  } else if (Array.isArray(rawFaces) && rawFaces.length === 0 && projection === 'wrap') {
+    faces = [];
+  } else {
+    if (!Array.isArray(rawFaces) || rawFaces.length === 0 || rawFaces.length > MAX_FACES || !rawFaces.every(n => typeof n === 'string' && n.trim() !== '')) {
+      fail('INPUT', `[SURFACE_EMBOSS_FACES] faces must list 1 to ${MAX_FACES} face names`);
+    }
+    faces = rawFaces as string[];
   }
-  const faces = rawFaces as string[];
 
   const depth = mode === 'split-face'
     ? 0
@@ -285,12 +352,14 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
     }
     const sk = skRef.result as Extract<Result, { kind: 'sketch' }>;
     if (si === 0) primaryFrame = sk.frame;
-    rings.push(makeRingFromLoop(sk.outer, 'outer', sk.frame, `${at}_sk${si}_outer`, fail));
+    const prePlace = (lp: readonly ProfileSegmentInput[]) =>
+      projection === 'wrap' ? lp : transformProfileLoop2D(lp, placement);
+    rings.push(makeRingFromLoop(prePlace(sk.outer), 'outer', sk.frame, `${sketchIds[si]}_outer`, fail));
     for (let ri = 0; ri < (sk.regions?.length ?? 0); ri++) {
-      rings.push(makeRingFromLoop(sk.regions![ri], 'outer', sk.frame, `${at}_sk${si}_reg${ri}`, fail));
+      rings.push(makeRingFromLoop(prePlace(sk.regions![ri]), 'outer', sk.frame, `${sketchIds[si]}_reg${ri}`, fail));
     }
     for (let hi = 0; hi < (sk.holes?.length ?? 0); hi++) {
-      rings.push(makeRingFromLoop(sk.holes![hi], 'hole', sk.frame, `${at}_sk${si}_hole${hi}`, fail));
+      rings.push(makeRingFromLoop(prePlace(sk.holes![hi]), 'hole', sk.frame, `${sketchIds[si]}_hole${hi}`, fail));
     }
   }
 
@@ -346,6 +415,13 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
     }
 
     try {
+      const sketchPlane = primaryFrame
+        ? {
+            origin: [...primaryFrame.o] as Point,
+            normal: frameNormal(primaryFrame),
+            xAxis: [primaryFrame.m[0], primaryFrame.m[3], primaryFrame.m[6]] as Point,
+          }
+        : { origin: [0, 0, 0] as Point, normal: [0, 0, 1] as Point, xAxis: [1, 0, 0] as Point };
       const out = surfaceEmbossOperation({
         id: at,
         brep,
@@ -356,6 +432,11 @@ export function surfaceEmbossPartOperation(f: CadPartFeature & Record<string, un
         projection: projection as SurfaceEmbossProjection,
         ...(dir ? { direction: dir } : {}),
         ...(tolerance !== undefined ? { tolerance } : {}),
+        ...(tangentChain ? { tangentChain: true } : {}),
+        ...(projection === 'wrap' && placement.offsetX !== 0 ? { offsetX: placement.offsetX } : {}),
+        ...(projection === 'wrap' && placement.offsetY !== 0 ? { offsetY: placement.offsetY } : {}),
+        ...(projection === 'wrap' && placement.rotationDeg !== 0 ? { rotationDeg: placement.rotationDeg } : {}),
+        sketchPlane,
       });
       return {
         kind: 'solid',

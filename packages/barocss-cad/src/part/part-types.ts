@@ -625,7 +625,7 @@ export type CadPartFeature = Base & (
    * Conformal surface emboss, deboss, or split-face of one or more closed 2D sketch profiles onto
    * analytic curved faces (cylinder, cone, sphere, torus) or freeform NURBS / loft / SubD faces.
    */
-  | { readonly kind: 'surface-emboss'; readonly target: string; readonly faces: readonly string[]; readonly sketch?: string; readonly sketches?: readonly string[]; readonly mode: SurfaceEmbossMode; readonly depth?: CadPartDim; readonly projection?: SurfaceEmbossProjection; readonly direction?: CadPartPoint3; readonly tolerance?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
+  | { readonly kind: 'surface-emboss'; readonly target: string; readonly faces?: readonly string[]; readonly sketch?: string; readonly sketches?: readonly string[]; readonly mode: SurfaceEmbossMode; readonly depth?: CadPartDim; readonly projection?: SurfaceEmbossProjection; readonly direction?: CadPartPoint3; readonly tolerance?: number; readonly tangentChain?: boolean; readonly offsetX?: number; readonly offsetY?: number; readonly rotation?: number; readonly expect?: Readonly<Record<string, CadPartNameSignature>> }
   /**
    * Draft (taper) on chosen side faces along the signed `pull` axis (default: positive Z). Each planar side
    * face turns about its line on the neutral plane by `angle` degrees: positive leans into the material,

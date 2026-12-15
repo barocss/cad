@@ -602,16 +602,28 @@ export const SurfaceEmbossTextSpecSchema = z.object({
 export const SurfaceEmbossNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('surface-emboss'),
   parent: BodyRefSchema,
-  faces: z.array(z.string().min(1)).min(1).max(64),
+  faces: z.array(z.string().min(1)).max(64),
   sketch: NonNegativeIntSchema.optional(),
   sketches: z.array(NonNegativeIntSchema).min(1).optional(),
   text: SurfaceEmbossTextSpecSchema.optional(),
   mode: z.enum(['emboss', 'deboss', 'split-face']),
   depth: DimSchema.optional(),
-  projection: z.enum(['along-direction', 'closest-point']).optional(),
+  projection: z.enum(['along-direction', 'closest-point', 'wrap']).optional(),
   direction: Vec3Schema.optional(),
   tolerance: PositiveNumberSchema.optional(),
+  tangentChain: z.boolean().optional(),
+  offsetX: FiniteNumberSchema.optional(),
+  offsetY: FiniteNumberSchema.optional(),
+  rotationDeg: FiniteNumberSchema.optional(),
   name: z.string().min(1).optional(),
+}).superRefine((node, ctx) => {
+  if (node.projection !== 'wrap' && node.faces.length < 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['faces'],
+      message: 'faces must contain at least 1 face name unless projection is "wrap".',
+    });
+  }
 });
 
 export const OffsetPlaneRefSchema = z.object({
@@ -1731,7 +1743,6 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   FrameCornerBracketNodeSchema,
   WingNutNodeSchema,
   RodEndNodeSchema,
-  SurfaceEmbossNodeSchema,
   ReplaceFaceNodeSchema,
   DeleteFaceNodeSchema,
   DefeatureNodeSchema,
@@ -1871,6 +1882,7 @@ export const OffsetPlaneNodeSchema = NodeExtrasSchema.extend({
 export const CoreModelNodeSchema = z.union([
   SketchNodeSchema,
   OffsetFaceNodeSchema,
+  SurfaceEmbossNodeSchema,
   PlaneAlongPathNodeSchema,
   TangentPlaneNodeSchema,
   PlaneAtAngleNodeSchema,

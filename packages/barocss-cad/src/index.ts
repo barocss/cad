@@ -907,6 +907,27 @@ export type {
   SurfaceEmbossResult,
 } from './features/surface-emboss.js';
 export {
+  validateEmbossWrapPlacement,
+  transformWrapPoint2D,
+  resolveEmbossWrapFaces,
+  buildEmbossWrapChart,
+  validateWrappedProfilesInTrimmedFaces,
+} from './brep/emboss-wrap.js';
+export type {
+  EmbossWrapRefusalCode,
+  EmbossWrapPlacement,
+  NormalizedEmbossWrapPlacement,
+  EmbossWrapSketchPlaneHint,
+  EmbossWrapResolveOptions,
+  EmbossWrapResolvedFaces,
+  EmbossWrapStripEval,
+  EmbossWrapFaceStrip,
+  EmbossWrapChart,
+  EmbossWrapProfileRing2D,
+  EmbossWrapValidationFailure,
+  EmbossWrapValidationResult,
+} from './brep/emboss-wrap.js';
+export {
   cellGridOperation,
   CellGridError,
   CELL_GRID_ERROR_CODES,
