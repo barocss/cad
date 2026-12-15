@@ -242,6 +242,12 @@ export function shaftSolid(spec: ShaftSpec, options: { readonly id?: string } = 
   const splines: ShaftSplineReport[] = [];
   spec.steps.forEach((s, k) => (s.splines ?? []).forEach((sp, j) => {
     const label = `step ${k + 1}'s spline ${j + 1}`;
+    if (!sp || typeof sp !== 'object') {
+      fail('SHAFT_STEPS', `${label} must be an object with kind "involute" or "parallel"`);
+    }
+    if (sp.kind !== 'involute' && sp.kind !== 'parallel') {
+      fail('SHAFT_STEPS', `${label}: kind must be "involute" or "parallel" (got ${String((sp as { kind?: unknown }).kind)})`);
+    }
     const z0 = z[k];
     const off = nonneg(sp.offset, `${label}'s offset`, 'SHAFT_STEPS');
     const splLen = pos(sp.length, `${label}'s length`, 'SHAFT_STEPS');
@@ -260,6 +266,12 @@ export function shaftSolid(spec: ShaftSpec, options: { readonly id?: string } = 
       : (built.report.dimensions as { minorDiameter: number }).minorDiameter;
     if (s.diameter < rootDia - 1e-4) {
       fail('SHAFT_STEPS', `${label}: step ${k + 1} diameter Ø${s.diameter} is below spline root Ø${rootDia.toFixed(4)}`);
+    }
+    if (s.diameter > rootDia + 1e-4 && s.diameter < tipDia - 1e-4) {
+      fail(
+        'SHAFT_STEPS',
+        `${label}: step ${k + 1} diameter Ø${s.diameter} lies between spline root Ø${rootDia.toFixed(4)} and tip Ø${tipDia.toFixed(4)}; use step diameter matching root Ø${rootDia.toFixed(4)} or >= tip Ø${tipDia.toFixed(4)}`,
+      );
     }
     const placed = transformBrep(turnZ(built.brep, a), {
       matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],

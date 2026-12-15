@@ -447,6 +447,51 @@ function ccwCircleOuter(id: string, r: number): { name: string; curve: Curve }[]
   ];
 }
 
+// Exact 16-point Gauss-Legendre symmetric nodes/weights on [-1, 1] for analytic Fubini end-chamfer volume integration.
+const GL16_HALF_NODES: readonly number[] = [
+  0.09501250983763744, 0.2816035507792589, 0.4580167776572274, 0.6178762444026438,
+  0.755404408355003, 0.8656312023878318, 0.9445750230732326, 0.9894009349916499,
+];
+const GL16_HALF_WEIGHTS: readonly number[] = [
+  0.1894506104550685, 0.18260341504492358, 0.16915651939500254, 0.14959598881657674,
+  0.12462897125553388, 0.09515851168249279, 0.062253523938647894, 0.027152459411754096,
+];
+
+/**
+ * Exact analytic volume removed by a 45° conical end chamfer `c` at outer radius `outerRadius`:
+ *   V_removed(c) = ∫_{R-c}^{R} (A(R) - A(r)) dr = ∫_{R-c}^{R} (r - (R - c)) * A'(r) dr
+ * integrated piecewise across smooth radial intervals with 16-point Gauss-Legendre quadrature.
+ */
+function computeEndChamferVolumeRemoved(
+  outerRadius: number,
+  chamfer: number,
+  areaDerivativeAtRadius: (r: number) => number,
+  breakpoints: readonly number[],
+): number {
+  if (!(chamfer > 0)) return 0;
+  const r0 = outerRadius - chamfer;
+  const splits = [r0, ...breakpoints.filter(bp => bp > r0 + 1e-9 && bp < outerRadius - 1e-9), outerRadius]
+    .sort((a, b) => a - b);
+  let total = 0;
+  for (let i = 0; i < splits.length - 1; i++) {
+    const a = splits[i];
+    const b = splits[i + 1];
+    if (!(b - a > 1e-12)) continue;
+    const mid = 0.5 * (a + b);
+    const half = 0.5 * (b - a);
+    let sub = 0;
+    for (let k = 0; k < GL16_HALF_NODES.length; k++) {
+      const dx = half * GL16_HALF_NODES[k];
+      const w = GL16_HALF_WEIGHTS[k];
+      const rp = mid + dx;
+      const rm = mid - dx;
+      sub += w * ((rp - r0) * areaDerivativeAtRadius(rp) + (rm - r0) * areaDerivativeAtRadius(rm));
+    }
+    total += half * sub;
+  }
+  return total;
+}
+
 /** Apply optional 45° axial end chamfers by intersecting the shaft with a chamfered envelope cylinder. */
 function applyShaftEndChamfers(
   brep: Brep,
@@ -454,19 +499,27 @@ function applyShaftEndChamfers(
   length: number,
   chamfers: readonly [number, number] | undefined,
   id: string,
-): Brep {
-  if (!chamfers) return brep;
+  boreDiameter?: number,
+): { readonly brep: Brep; readonly c0: number; readonly c1: number } {
+  if (!chamfers) return { brep, c0: 0, c1: 0 };
   if (!Array.isArray(chamfers) || chamfers.length !== 2) {
     fail('INVALID_INPUT', 'endChamfers must be a [start, end] pair of non-negative mm values');
   }
   const c0 = requireNonNegativeFinite(chamfers[0], 'endChamfers[0]', 0);
   const c1 = requireNonNegativeFinite(chamfers[1], 'endChamfers[1]', 0);
-  if (c0 === 0 && c1 === 0) return brep;
+  if (c0 === 0 && c1 === 0) return { brep, c0: 0, c1: 0 };
   if (c0 + c1 >= length - 1e-4) {
     fail('SPLINE_DIMENSIONS', `endChamfers (${c0} + ${c1} mm) exceed splined length (${length} mm)`);
   }
   if (c0 >= outerRadius - 1e-4 || c1 >= outerRadius - 1e-4) {
     fail('SPLINE_DIMENSIONS', `endChamfers must be smaller than tip radius (${outerRadius.toFixed(4)} mm)`);
+  }
+  const boreRadius = (boreDiameter ?? 0) / 2;
+  if (boreRadius > 0 && (outerRadius - c0 <= boreRadius + 1e-4 || outerRadius - c1 <= boreRadius + 1e-4)) {
+    fail(
+      'SPLINE_WALL_THIN',
+      `endChamfers [${c0}, ${c1}] mm breach hollow bore wall (tip radius ${outerRadius.toFixed(4)} mm, bore radius ${boreRadius.toFixed(4)} mm)`,
+    );
   }
 
   const pad = Math.min(0.5, 0.25 * (length - c0 - c1));
@@ -495,7 +548,11 @@ function applyShaftEndChamfers(
     { origin: [0, 0], direction: 'y' },
     360,
   );
-  return booleanAnalytic(brep, env, 'intersection', { id: `${id}_chamfered` });
+  return {
+    brep: booleanAnalytic(brep, env, 'intersection', { id: `${id}_chamfered` }),
+    c0,
+    c1,
+  };
 }
 
 /** Attach an optional plain cylindrical shaft runout extending from z = length to z = length + runout.length. */
@@ -614,6 +671,8 @@ interface InvoluteRingBuild {
   readonly profileDeviationMm: number;
   readonly areaMm2: number;
   readonly tipToothThickness: number;
+  readonly areaDerivativeAtRadius: (r: number) => number;
+  readonly radialBreakpoints: readonly number[];
 }
 
 /**
@@ -889,12 +948,34 @@ function buildInvoluteRingPieces(params: {
       : 0
   );
 
+  const filletJoinRadius = filletInfo
+    ? (filletInfo.mode === 'radial' ? filletInfo.rFlankJoin : rb * Math.sqrt(1 + t0 * t0))
+    : rf;
+  const filletCenterDist = rf + rho;
+  const areaDerivativeAtRadius = (r: number): number => {
+    if (r <= rf) return 2 * Math.PI * r;
+    if (filletInfo && r < filletJoinRadius) {
+      const cosD = Math.max(-1, Math.min(1, (filletCenterDist * filletCenterDist + r * r - rho * rho) / (2 * filletCenterDist * r)));
+      const psi = filletInfo.thetaRoot - Math.acos(cosD);
+      return 2 * z * r * psi;
+    }
+    if (r < rb) return 2 * z * r * psiStartBase;
+    const alphaR = Math.acos(Math.max(-1, Math.min(1, rb / r)));
+    const psi = Math.max(0, psiBase - inv(alphaR));
+    return 2 * z * r * psi;
+  };
+  const radialBreakpoints: number[] = [rf];
+  if (filletInfo && filletJoinRadius > rf) radialBreakpoints.push(filletJoinRadius);
+  if (rb > rf && rb < ra) radialBreakpoints.push(rb);
+
   return {
     pieces,
     flankPieces: N,
     profileDeviationMm: dev,
     areaMm2,
     tipToothThickness,
+    areaDerivativeAtRadius,
+    radialBreakpoints,
   };
 }
 
@@ -947,8 +1028,13 @@ export function involuteSplineShaft(
   });
 
   let brep = extrudedProfile(id, 'involute-spline-shaft', ring.pieces, borePieces, length, ra + base.m);
+  let chamferVolRemoved = 0;
   if (spec.endChamfers) {
-    brep = applyShaftEndChamfers(brep, ra, length, spec.endChamfers, id);
+    const chamfered = applyShaftEndChamfers(brep, ra, length, spec.endChamfers, id, boreDiameter);
+    brep = chamfered.brep;
+    chamferVolRemoved =
+      computeEndChamferVolumeRemoved(ra, chamfered.c0, ring.areaDerivativeAtRadius, ring.radialBreakpoints)
+      + computeEndChamferVolumeRemoved(ra, chamfered.c1, ring.areaDerivativeAtRadius, ring.radialBreakpoints);
   }
   let runoutLength = 0;
   if (spec.runout) {
@@ -962,7 +1048,7 @@ export function involuteSplineShaft(
   const runoutArea = spec.runout
     ? Math.PI * (((spec.runout.diameter ?? 2 * rf) / 2) ** 2) - boreArea
     : 0;
-  const analyticalVolumeMm3 = crossSectionAreaMm2 * length + runoutArea * runoutLength;
+  const analyticalVolumeMm3 = crossSectionAreaMm2 * length - chamferVolRemoved + runoutArea * runoutLength;
 
   return {
     brep,
@@ -1037,6 +1123,15 @@ export function involuteSplineHub(
   // The cutout polygon has teeth of width `eHub` extending from inner radius `raHub` to outer radius `rfHub`,
   // aligned at phase 0 so the hub's tooth spaces align directly with the external shaft's teeth at angle 0!
   const psiBaseSpace = eHub / base.d + inv(base.alpha);
+  const rStart = Math.max(base.rb, raHub);
+  const psiSpaceAtTip = psiBaseSpace - inv(Math.acos(Math.min(1, base.rb / rStart)));
+  const hubTipToothThickness = 2 * raHub * (Math.PI / base.z - psiSpaceAtTip);
+  if (!(hubTipToothThickness >= 0.05 * base.m)) {
+    fail(
+      'SPLINE_POINTED_TIP',
+      `internal hub tip tooth thickness (${hubTipToothThickness.toFixed(4)} mm) collapsed below 0.05·m (${(0.05 * base.m).toFixed(4)} mm)`,
+    );
+  }
   const spaceRing = buildInvoluteRingPieces({
     id: `${id}_bore`,
     z: base.z,
@@ -1078,7 +1173,7 @@ export function involuteSplineHub(
         circularPitch: base.p,
         toothThickness: sHub,
         spaceWidth: eHub,
-        tipToothThickness: spaceRing.tipToothThickness,
+        tipToothThickness: hubTipToothThickness,
         crossSectionAreaMm2,
         analyticalVolumeMm3,
       },
@@ -1099,6 +1194,8 @@ export function involuteSplineHub(
 interface ParallelRingBuild {
   readonly pieces: { name: string; curve: Curve }[];
   readonly areaMm2: number;
+  readonly areaDerivativeAtRadius: (r: number) => number;
+  readonly radialBreakpoints: readonly number[];
 }
 
 function buildParallelSplineRingPieces(params: {
@@ -1216,7 +1313,22 @@ function buildParallelSplineRingPieces(params: {
     }
   }
 
-  return { pieces, areaMm2: keys * singleKeyArea };
+  const filletJoinRadius = fillet ? Math.hypot(fillet.cx, halfB) : rMinor;
+  const filletCenterDist = rMinor + filletRadius;
+  const areaDerivativeAtRadius = (r: number): number => {
+    if (r <= rMinor) return 2 * Math.PI * r;
+    if (fillet && r < filletJoinRadius) {
+      const cosD = Math.max(-1, Math.min(1, (filletCenterDist * filletCenterDist + r * r - filletRadius * filletRadius) / (2 * filletCenterDist * r)));
+      const psi = fillet.thetaRoot - Math.acos(cosD);
+      return 2 * keys * r * psi;
+    }
+    const psi = Math.asin(Math.max(-1, Math.min(1, halfB / r)));
+    return 2 * keys * r * psi;
+  };
+  const radialBreakpoints: number[] = [rMinor];
+  if (fillet && filletJoinRadius > rMinor) radialBreakpoints.push(filletJoinRadius);
+
+  return { pieces, areaMm2: keys * singleKeyArea, areaDerivativeAtRadius, radialBreakpoints };
 }
 
 function resolveParallelBaseParams(spec: {
@@ -1277,8 +1389,14 @@ export function parallelSplineShaft(
   });
 
   let brep = extrudedProfile(id, 'parallel-spline-shaft', ring.pieces, borePieces, length, base.majorDiameter / 2 + 2);
+  let chamferVolRemoved = 0;
   if (spec.endChamfers) {
-    brep = applyShaftEndChamfers(brep, base.majorDiameter / 2, length, spec.endChamfers, id);
+    const outerR = base.majorDiameter / 2;
+    const chamfered = applyShaftEndChamfers(brep, outerR, length, spec.endChamfers, id, boreDiameter);
+    brep = chamfered.brep;
+    chamferVolRemoved =
+      computeEndChamferVolumeRemoved(outerR, chamfered.c0, ring.areaDerivativeAtRadius, ring.radialBreakpoints)
+      + computeEndChamferVolumeRemoved(outerR, chamfered.c1, ring.areaDerivativeAtRadius, ring.radialBreakpoints);
   }
   let runoutLength = 0;
   if (spec.runout) {
@@ -1292,7 +1410,7 @@ export function parallelSplineShaft(
   const runoutArea = spec.runout
     ? Math.PI * (((spec.runout.diameter ?? base.minorDiameter) / 2) ** 2) - boreArea
     : 0;
-  const analyticalVolumeMm3 = crossSectionAreaMm2 * length + runoutArea * runoutLength;
+  const analyticalVolumeMm3 = crossSectionAreaMm2 * length - chamferVolRemoved + runoutArea * runoutLength;
 
   return {
     brep,
@@ -1397,6 +1515,12 @@ export function cutSplineBore(
   options: { readonly id?: string; readonly zOffset?: number } = {},
 ): Brep {
   const id = options.id ?? 'spline_bore_cut';
+  if (!spec || typeof spec !== 'object') {
+    fail('INVALID_INPUT', 'cutSplineBore spec must be an object with kind "involute" or "parallel"');
+  }
+  if (spec.kind !== 'involute' && spec.kind !== 'parallel') {
+    fail('INVALID_INPUT', `cutSplineBore spec.kind must be "involute" or "parallel" (got ${String((spec as { kind?: unknown }).kind)})`);
+  }
   const zOffset = options.zOffset ?? 0;
   if (!Number.isFinite(zOffset)) fail('INVALID_INPUT', `zOffset must be finite (got ${String(zOffset)})`);
 
@@ -1414,6 +1538,16 @@ export function cutSplineBore(
     if (!(base.p - eHub > 0.1 * base.m)) {
       fail('SPLINE_DIMENSIONS', `internal hub tooth thickness (${(base.p - eHub).toFixed(4)} mm) collapsed due to excessive spaceWidthAllowance`);
     }
+    const psiBaseSpace = eHub / base.d + inv(base.alpha);
+    const rStart = Math.max(base.rb, raHub);
+    const psiSpaceAtTip = psiBaseSpace - inv(Math.acos(Math.min(1, base.rb / rStart)));
+    const hubTipToothThickness = 2 * raHub * (Math.PI / base.z - psiSpaceAtTip);
+    if (!(hubTipToothThickness >= 0.05 * base.m)) {
+      fail(
+        'SPLINE_POINTED_TIP',
+        `internal hub tip tooth thickness (${hubTipToothThickness.toFixed(4)} mm) collapsed below 0.05·m (${(0.05 * base.m).toFixed(4)} mm)`,
+      );
+    }
     const spaceRing = buildInvoluteRingPieces({
       id: `${id}_tool`,
       z: base.z,
@@ -1421,7 +1555,7 @@ export function cutSplineBore(
       rb: base.rb,
       ra: rfHub,
       rf: raHub,
-      psiBase: eHub / base.d + inv(base.alpha),
+      psiBase: psiBaseSpace,
       tol: base.tol,
       rootFilletRadius: 0,
       phaseOffset: 0,
