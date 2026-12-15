@@ -232,3 +232,6 @@ export function frameGlyph(f: DrawingFrame, under: { at: XY; text: string; heigh
 export function weldGlyph(tip: XY, knee: XY, side: Side, joint: WeldJoint, label: string, scale: number, f?: LengthFormat): PlaneMark[] {
   return toPlane(symbolMarks(toSheetAt(tip, scale), toSheetAt(knee, scale), side, joint, label, f), scale);
 }
+
+// Non-destructive manufacturing 3D TopoKey callouts, 2D drawing reuse & STEP AP242 PMI (#3901).
+export * from './manufacturingAnnotations3d';

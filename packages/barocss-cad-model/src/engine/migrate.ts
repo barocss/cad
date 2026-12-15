@@ -13,6 +13,7 @@ import { validateRoundedInsetDocument } from '../sketch/internal/roundedInsetRec
 import { MATERIALS } from '../doc/materials';
 import { checkDocumentPhysicalOverrides } from './physicalOverridesCheck';
 import { checkDocumentLinkedDesignsAndMirrors } from './linkedDesignCheck';
+import { checkDocumentManufacturingSetups } from './manufacturingSetupCheck';
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { circularPatternSpanProblem } from './circularPatternSpan';
 import { alignDocumentProblem } from './alignRecipe';
@@ -267,6 +268,8 @@ export function readStudioDocValue(raw: unknown): { doc: StudioDoc; notes: strin
   if (physicalOverrideProblem) return { error: physicalOverrideProblem };
   const linkedDesignProblem = checkDocumentLinkedDesignsAndMirrors(o);
   if (linkedDesignProblem) return { error: refusal(linkedDesignProblem.code, linkedDesignProblem.message).message };
+  const mfgSetupProblem = checkDocumentManufacturingSetups(o);
+  if (mfgSetupProblem) return { error: refusal(mfgSetupProblem.code, mfgSetupProblem.message).message };
   const doc: StudioDoc = withConfigurationRowIdsOnDoc(
     withIds({ ...(o as unknown as StudioDoc), format: 'barocss-cad-model' as const, schema: schema === 4 ? 4 : SCHEMA, units: 'mm' as const, parameters }),
   );
