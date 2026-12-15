@@ -42,11 +42,15 @@ export {
   isValidDrawingView,
   isValidSheetSizeName,
   parseBreakViewOptions,
+  parseVerifyTolerances,
   type DrawingExportFormat,
   type ExportBreakViewOptions,
   type ExportFormat,
   type ExportOptions,
   type ExportResult,
+  type ExportSkippedVerification,
+  type ExportVerificationSummary,
+  type ExportVerifyMode,
 } from './export.ts';
 export { encodeBodiesGlb } from './glb.ts';
 export {

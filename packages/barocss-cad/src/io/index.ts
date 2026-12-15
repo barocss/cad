@@ -73,6 +73,29 @@ export {
   type StepAssemblyExportOptions,
   type StepAssemblyImportOptions,
 } from './step.js';
+export {
+  DEFAULT_EXPORT_CROSS_VALIDATION_TOLERANCES,
+  ExportCrossValidationError,
+  compareExportGeometryMetrics,
+  exportStepVerified,
+  flattenStepAssemblyBreps,
+  measureBrepsExportMetrics,
+  verifyStepRoundTrip,
+  type ExportCrossValidationCode,
+  type ExportCrossValidationDiffs,
+  type ExportCrossValidationFormat,
+  type ExportCrossValidationIssue,
+  type ExportCrossValidationRefusal,
+  type ExportCrossValidationReport,
+  type ExportCrossValidationTolerances,
+  type ExportGeometryBbox,
+  type ExportGeometryMetrics,
+  type ExportMetricsCompareOptions,
+  type ResolvedExportCrossValidationTolerances,
+  type StepCrossValidationOptions,
+  type StepVerifiedExportOptions,
+  type VerifiedStepExportResult,
+} from './export-cross-validation.js';
 export { stepGeometryRecipeKey } from './step-import.js';
 export { exportIGES, type IGESObjectReport, type IGESExportReport } from './iges.js';
 export {

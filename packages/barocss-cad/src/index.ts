@@ -717,6 +717,29 @@ export {
 } from './io/step.js';
 export { stepGeometryRecipeKey } from './io/step-import.js';
 export type { StepExportOptions } from './io/step.js';
+export {
+  DEFAULT_EXPORT_CROSS_VALIDATION_TOLERANCES,
+  ExportCrossValidationError,
+  compareExportGeometryMetrics,
+  exportStepVerified,
+  flattenStepAssemblyBreps,
+  measureBrepsExportMetrics,
+  verifyStepRoundTrip,
+  type ExportCrossValidationCode,
+  type ExportCrossValidationDiffs,
+  type ExportCrossValidationFormat,
+  type ExportCrossValidationIssue,
+  type ExportCrossValidationRefusal,
+  type ExportCrossValidationReport,
+  type ExportCrossValidationTolerances,
+  type ExportGeometryBbox,
+  type ExportGeometryMetrics,
+  type ExportMetricsCompareOptions,
+  type ResolvedExportCrossValidationTolerances,
+  type StepCrossValidationOptions,
+  type StepVerifiedExportOptions,
+  type VerifiedStepExportResult,
+} from './io/export-cross-validation.js';
 export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
 export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
 export type { EdgeFinishKind } from './blend/edge-finish.js';

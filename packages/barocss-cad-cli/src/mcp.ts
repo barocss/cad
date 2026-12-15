@@ -74,8 +74,10 @@ import {
   isValidDrawingView,
   isValidSheetSizeName,
   parseBreakViewOptions,
+  parseVerifyTolerances,
   type DrawingExportFormat,
   type ExportFormat,
+  type ExportVerifyMode,
 } from './export.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
@@ -810,10 +812,27 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       case 'export_step': {
         const target = await resolveTargetDoc(session, args.path);
         const outPath = typeof args.out === 'string' && args.out.trim() ? scopePath(session, args.out) : null;
+        if (args.verify !== undefined && typeof args.verify !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: '`verify` must be a boolean.' });
+        }
+        const verify = args.verify !== false;
+        let verifyMode: ExportVerifyMode = 'refuse';
+        if (args.verifyMode !== undefined) {
+          if (args.verifyMode !== 'refuse' && args.verifyMode !== 'warn') {
+            return toolRefusal({ code: 'VALUE', message: '`verifyMode` must be "refuse" or "warn".' });
+          }
+          verifyMode = args.verifyMode;
+        }
+        const verifyTolerances = args.verifyTolerances !== undefined
+          ? parseVerifyTolerances(args.verifyTolerances)
+          : undefined;
         if (outPath) {
           const res = exportDocument(target.doc, {
             format: 'step',
             out: outPath,
+            verify,
+            verifyMode,
+            ...(verifyTolerances ? { verifyTolerances } : {}),
             ...(typeof args.name === 'string' ? { name: args.name } : {}),
           });
           const { readFileSync } = await import('node:fs');
@@ -823,6 +842,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             out: res.out,
             bytes: res.bytes,
             sha256: res.sha256,
+            ...(typeof res.metadata?.sourceRevision === 'string' ? { sourceRevision: res.metadata.sourceRevision } : {}),
+            ...(res.metadata?.verification ? { verification: res.metadata.verification } : {}),
             ...(args.includeContent === true ? { content: readFileSync(res.out, 'utf8') } : {}),
             scope: res.metadata?.scope ?? {},
           });
@@ -834,13 +855,43 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const step = exportStudioStep(target.doc, {
           name: typeof args.name === 'string' ? args.name : 'part',
           timestamp: '1970-01-01T00:00:00Z',
+          verify,
+          verifyMode,
+          ...(verifyTolerances ? { verifyTolerances } : {}),
         });
+        const sha256 = step.sha256 ?? sha256Text(step.text);
+        if (verify && step.verification && !step.verification.ok && verifyMode !== 'warn') {
+          const primary = step.verification.issues[0];
+          return toolRefusal({
+            code: primary?.code ?? 'EXPORT_CROSS_VALIDATION_REIMPORT_FAILED',
+            message: primary?.message ?? 'STEP export failed self cross-validation.',
+            details: {
+              sourceRevision: step.source,
+              sha256,
+              verification: step.verification,
+            },
+          });
+        }
+        const verification = verify && step.verification
+          ? step.verification
+          : {
+              schema: 'barocss-export-cross-validation' as const,
+              version: 1 as const,
+              format: 'step' as const,
+              enabled: false as const,
+              ok: true as const,
+              status: 'skipped' as const,
+              sourceRevision: step.source,
+              sha256,
+            };
         return toolOk({
           ok: true,
           format: 'step',
           out: null,
           bytes: Buffer.byteLength(step.text, 'utf8'),
-          sha256: sha256Text(step.text),
+          sha256,
+          sourceRevision: step.source,
+          verification,
           content: step.text,
           scope: step.scope,
         });

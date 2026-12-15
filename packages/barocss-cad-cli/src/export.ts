@@ -1,4 +1,8 @@
-import { encodeBinaryStl } from '@barocss/cad';
+import {
+  encodeBinaryStl,
+  type ExportCrossValidationReport,
+  type ExportCrossValidationTolerances,
+} from '@barocss/cad';
 import { sanitizeExportFileStem } from '@barocss/cad/io';
 import {
   projectBreps,
@@ -45,6 +49,21 @@ export interface ExportBreakViewOptions extends BreakViewOptions {
   viewId?: string;
 }
 
+export type ExportVerifyMode = 'refuse' | 'warn';
+
+export interface ExportSkippedVerification {
+  readonly schema: 'barocss-export-cross-validation';
+  readonly version: 1;
+  readonly format: 'step' | 'stl' | 'glb';
+  readonly enabled: false;
+  readonly ok: true;
+  readonly status: 'skipped';
+  readonly sourceRevision: string;
+  readonly sha256: string;
+}
+
+export type ExportVerificationSummary = ExportCrossValidationReport | ExportSkippedVerification;
+
 export interface ExportOptions {
   format: ExportFormat;
   out: string;
@@ -52,6 +71,12 @@ export interface ExportOptions {
   sheet?: number;
   name?: string;
   timestamp?: string;
+  /** Re-import exported STEP and verify geometric invariants against the source B-reps (default: true). */
+  verify?: boolean;
+  /** Discrepancy handling for export self cross-validation ('refuse' | 'warn', default: 'refuse'). */
+  verifyMode?: ExportVerifyMode;
+  /** Optional custom quantitative tolerances for export self cross-validation. */
+  verifyTolerances?: ExportCrossValidationTolerances;
   /** Optional ISO/ASME break view for `svg`, `dxf`, or `pdf` drawing exports (supports curved edges & multi-breaks). */
   breakView?: ExportBreakViewOptions;
   /** Single projection view id when exporting with `breakView` or `export_drawing`. Default: `'front'` when `breakView` is set, else `'iso'`. */
@@ -157,6 +182,40 @@ export function parseBreakViewOptions(raw: unknown): ExportBreakViewOptions {
     ...(typeof obj.showBreakLines === 'boolean' ? { showBreakLines: obj.showBreakLines } : {}),
     ...(typeof obj.viewId === 'string' && obj.viewId.trim() ? { viewId: obj.viewId.trim() } : {}),
   };
+}
+
+export function parseVerifyTolerances(raw: unknown): ExportCrossValidationTolerances {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new CliRefusalError({ code: 'VALUE', message: 'verifyTolerances must be an object.' });
+  }
+  const obj = raw as Record<string, unknown>;
+  const allowed = [
+    'volumeRelTol',
+    'volumeAbsTolMm3',
+    'surfaceAreaRelTol',
+    'surfaceAreaAbsTolMm2',
+    'centroidAbsTolMm',
+    'bboxAbsTolMm',
+  ] as const;
+  const out: Record<string, number> = {};
+  for (const key of Object.keys(obj)) {
+    if (!(allowed as readonly string[]).includes(key)) {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: `Unknown verifyTolerances key "${key}". Expected one of: ${allowed.join(', ')}.`,
+      });
+    }
+    const v = obj[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: `verifyTolerances.${key} must be a non-negative finite number.`,
+      });
+    }
+    out[key] = v;
+  }
+  return out as ExportCrossValidationTolerances;
 }
 
 export function isValidDrawingView(value: string): value is ViewId {
@@ -356,11 +415,49 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
     if (!evaluated.ok) {
       throw new CliRefusalError(toCliRefusal(evaluated.error, 'EVALUATION_FAILED'));
     }
+    const verify = options.verify !== false;
+    const verifyMode: ExportVerifyMode = options.verifyMode ?? 'refuse';
+    if (verifyMode !== 'refuse' && verifyMode !== 'warn') {
+      throw new CliRefusalError({
+        code: 'VALUE',
+        message: `Invalid verifyMode "${String(options.verifyMode)}". Expected "refuse" or "warn".`,
+      });
+    }
+    const verifyTolerances = options.verifyTolerances !== undefined
+      ? parseVerifyTolerances(options.verifyTolerances)
+      : undefined;
     const step = exportStudioStep(doc, {
       name: docName,
       timestamp: options.timestamp ?? DETERMINISTIC_STEP_TIMESTAMP,
+      verify,
+      verifyMode,
+      ...(verifyTolerances ? { verifyTolerances } : {}),
     });
+    if (verify && step.verification && !step.verification.ok && verifyMode !== 'warn') {
+      const primary = step.verification.issues[0];
+      throw new CliRefusalError({
+        code: primary?.code ?? 'EXPORT_CROSS_VALIDATION_REIMPORT_FAILED',
+        message: primary?.message ?? 'STEP export failed self cross-validation.',
+        details: {
+          sourceRevision: step.source,
+          sha256: step.sha256,
+          verification: step.verification,
+        },
+      });
+    }
     const written = writeAtomicBytes(safeOut, step.text);
+    const verification: ExportVerificationSummary = verify && step.verification
+      ? step.verification
+      : {
+          schema: 'barocss-export-cross-validation',
+          version: 1,
+          format: 'step',
+          enabled: false,
+          ok: true,
+          status: 'skipped',
+          sourceRevision: step.source,
+          sha256: written.sha256,
+        };
     return {
       schema: 'barocss-cad-export',
       version: 1,
@@ -370,7 +467,9 @@ export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportRe
       bytes: written.bytes,
       sha256: written.sha256,
       metadata: {
+        sourceRevision: step.source,
         scope: step.scope,
+        verification,
         ...(step.omitted?.length ? { omitted: step.omitted } : {}),
       },
     };

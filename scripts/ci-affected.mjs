@@ -104,7 +104,9 @@ export function classifyChangedFiles(files, { forceAll = false } = {}) {
     if (
       /^packages\/[^/]+\/(?:src\/|package\.json$|tsconfig[^/]*\.json$|scripts\/build\.mjs$|build-[^/]+\.mjs$)/.test(file) ||
       file === 'scripts/build-library.mjs' ||
-      file === 'scripts/build-workspace-tsc.mjs'
+      file === 'scripts/build-workspace-tsc.mjs' ||
+      file.startsWith('scripts/validator-meta') ||
+      file.startsWith('scripts/check-validator-meta')
     ) {
       run_libs_build = true;
       run_apps_build = true;
