@@ -19,24 +19,6 @@ export {
 } from './cae.ts';
 export { checkDocument, type BrepOutputCheck, type CheckDocumentOptions, type CheckReport } from './check.ts';
 export {
-  CODECAD_FILE_EXTENSION,
-  CODECAD_FORMAT_SPEC,
-  CODECAD_FORMAT_VERSION,
-  MAX_CODECAD_SOURCE_BYTES,
-  codeCadSyntaxRefusal,
-  compileCodeCadSource,
-  diffCodeCadDocuments,
-  exportDocToCodeCad,
-  formatCodeCadHeader,
-  mergeCodeCadIntoDoc,
-  parseCodeCadHeader,
-  type CodeCadDiffCliReport,
-  type CodeCadHeader,
-  type CodeCadParseOptions,
-  type CompileCodeCadResult,
-  type ExportCodeCadResult,
-} from './codeCad.ts';
-export {
   loadBodyFromFile,
   resolveBodyFromDoc,
   runBodyComparison,

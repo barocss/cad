@@ -2,11 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { auditSdkManifests, NODE_ONLY_SDKS, PUBLIC_BROWSER_SDKS, PUBLIC_SDKS } from './check-release-pack.mjs';
 
-test('#2918 #3229 auditSdkManifests verifies all 21 public MIT SDK & plugin packages are publish-ready, lockstep non-0.0.0 SemVer, dependency-clean, and layer-safe', () => {
+test('#2918 #3229 auditSdkManifests verifies all 20 public MIT SDK & plugin packages are publish-ready, lockstep non-0.0.0 SemVer, dependency-clean, and layer-safe', () => {
   const report = auditSdkManifests();
   assert.equal(report.results.length, PUBLIC_SDKS.length);
-  assert.equal(PUBLIC_SDKS.length, 21);
-  assert.ok(PUBLIC_SDKS.includes('packages/barocss-cad-lang'));
+  assert.equal(PUBLIC_SDKS.length, 20);
   assert.ok(PUBLIC_SDKS.includes('packages/barocss-plugin-runtime'));
   assert.deepEqual(NODE_ONLY_SDKS, ['packages/barocss-cad-cli']);
   assert.equal(report.ok, true, `Expected all public SDK manifests to pass, got: ${report.errors.join('; ')}`);
