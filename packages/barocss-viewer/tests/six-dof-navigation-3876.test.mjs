@@ -142,6 +142,14 @@ function createMockWebSocketFactory() {
         ws.closed = true;
         for (const fn of listeners.close) fn({});
       },
+      listenerCounts() {
+        return {
+          open: listeners.open.size,
+          message: listeners.message.size,
+          error: listeners.error.size,
+          close: listeners.close.size,
+        };
+      },
       triggerOpen() { for (const fn of listeners.open) fn({}); },
       triggerMessage(data) { for (const fn of listeners.message) fn({ data }); },
       triggerClose() { ws.closed = true; for (const fn of listeners.close) fn({}); },
@@ -859,4 +867,49 @@ test('8. #4131 createSixDofNavigationController syncs & clears activeDeviceId ac
     assert.equal(ev.activeDeviceId, null, `dispose() must never emit orphan activeDeviceId (got ${String(ev.activeDeviceId)})`);
     assert.deepEqual(ev.devices, []);
   }
+});
+
+test('9. #4137 createOpenAxisBridgeAdapter preserves error status across subsequent close event and detaches closed socket listeners', () => {
+  const { factory, created } = createMockWebSocketFactory();
+  const statuses = [];
+  const errors = [];
+
+  const adapter = createOpenAxisBridgeAdapter({
+    url: OPEN_AXIS_DEFAULT_URL,
+    createWebSocket: factory,
+    onMotion: () => {},
+    onStatusChange: st => statuses.push(st),
+    onError: err => errors.push(err),
+  });
+
+  // 1. Standard browser WebSocket failure sequence: connect() -> error -> close
+  adapter.connect();
+  assert.equal(adapter.getStatus(), 'connecting');
+  created[0].triggerError(new Error('ECONNREFUSED'));
+  created[0].triggerClose();
+  assert.equal(adapter.getStatus(), 'error', 'close immediately after error must preserve error status');
+  assert.deepEqual(statuses, ['connecting', 'error'], 'onStatusChange must not overwrite error with disconnected');
+  assert.equal(errors.length, 1);
+  assert.deepEqual(
+    created[0].listenerCounts(),
+    { open: 0, message: 0, error: 0, close: 0 },
+    'onClose must detach all 4 listeners from the closed socket',
+  );
+
+  // 2. Subsequent connect() clears hadError and succeeds cleanly; clean close transitions to disconnected
+  adapter.connect();
+  created[1].triggerOpen();
+  assert.equal(adapter.getStatus(), 'connected');
+  created[1].triggerClose();
+  assert.equal(adapter.getStatus(), 'disconnected');
+  assert.deepEqual(statuses, ['connecting', 'error', 'connecting', 'connected', 'disconnected']);
+  assert.deepEqual(created[1].listenerCounts(), { open: 0, message: 0, error: 0, close: 0 });
+
+  // 3. Explicit dispose() while in error state resets cleanly to disconnected
+  adapter.connect();
+  created[2].triggerError(new Error('bridge down'));
+  created[2].triggerClose();
+  assert.equal(adapter.getStatus(), 'error');
+  adapter.dispose();
+  assert.equal(adapter.getStatus(), 'disconnected');
 });

@@ -631,6 +631,7 @@ export function createOpenAxisBridgeAdapter(options: OpenAxisBridgeOptions): Ope
     : 1;
   let socket: WebSocketLike | null = null;
   let status: 'disconnected' | 'connecting' | 'connected' | 'error' = 'disconnected';
+  let hadError = false;
   let disposed = false;
 
   const setStatus = (next: 'disconnected' | 'connecting' | 'connected' | 'error'): void => {
@@ -639,8 +640,17 @@ export function createOpenAxisBridgeAdapter(options: OpenAxisBridgeOptions): Ope
     options.onStatusChange?.(next);
   };
 
+  const detachSocket = (s: WebSocketLike | null): void => {
+    if (!s) return;
+    try { s.removeEventListener('open', onOpen); } catch { /* ignore */ }
+    try { s.removeEventListener('message', onMessage); } catch { /* ignore */ }
+    try { s.removeEventListener('error', onSocketError); } catch { /* ignore */ }
+    try { s.removeEventListener('close', onClose); } catch { /* ignore */ }
+  };
+
   const onOpen = (): void => {
     if (disposed) return;
+    hadError = false;
     setStatus('connected');
   };
   const onMessage = (event: unknown): void => {
@@ -661,28 +671,31 @@ export function createOpenAxisBridgeAdapter(options: OpenAxisBridgeOptions): Ope
   };
   const onSocketError = (event: unknown): void => {
     if (disposed) return;
+    hadError = true;
     setStatus('error');
     options.onError?.(event);
   };
   const onClose = (): void => {
     if (disposed) return;
+    const s = socket;
     socket = null;
-    setStatus('disconnected');
+    detachSocket(s);
+    if (!hadError) {
+      setStatus('disconnected');
+    }
   };
 
   const disconnect = (): void => {
     const s = socket;
     socket = null;
+    detachSocket(s);
     if (!s) return;
-    try { s.removeEventListener('open', onOpen); } catch { /* ignore */ }
-    try { s.removeEventListener('message', onMessage); } catch { /* ignore */ }
-    try { s.removeEventListener('error', onSocketError); } catch { /* ignore */ }
-    try { s.removeEventListener('close', onClose); } catch { /* ignore */ }
     try { s.close(1000, 'dispose'); } catch { /* ignore */ }
   };
 
   const connect = (): void => {
     if (disposed || socket) return;
+    hadError = false;
     setStatus('connecting');
     try {
       const factory = options.createWebSocket ?? ((targetUrl: string): WebSocketLike => {
@@ -698,6 +711,7 @@ export function createOpenAxisBridgeAdapter(options: OpenAxisBridgeOptions): Ope
       ws.addEventListener('error', onSocketError);
       ws.addEventListener('close', onClose);
     } catch (error) {
+      hadError = true;
       setStatus('error');
       options.onError?.(error);
     }
@@ -710,6 +724,7 @@ export function createOpenAxisBridgeAdapter(options: OpenAxisBridgeOptions): Ope
     dispose: (): void => {
       if (disposed) return;
       disposed = true;
+      hadError = false;
       disconnect();
       setStatus('disconnected');
     },
