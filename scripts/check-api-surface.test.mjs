@@ -1,78 +1,124 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-  API_SURFACE_SNAPSHOT_VERSION,
-  diffApiSurface,
+  checkApiSurface,
+  checkPackageExportsParity,
+  validateDtsEntrypoint,
 } from './check-api-surface.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
-test('diffApiSurface detects removed/added symbols, subpaths, and packages deterministically', () => {
-  const baseline = {
-    version: API_SURFACE_SNAPSHOT_VERSION,
-    packages: {
-      '@barocss/cad': {
-        path: 'packages/barocss-cad',
-        subpaths: {
-          '.': { values: ['evaluateCadPart', 'part'], types: ['Brep'] },
-          './worker': { values: ['createCadWorkerClient'], types: ['CadWorkerClient'] },
+function writeFixturePkg(rootDir, relPath, pkgJson, files = {}) {
+  const pkgDir = join(rootDir, relPath);
+  mkdirSync(pkgDir, { recursive: true });
+  writeFileSync(join(pkgDir, 'package.json'), JSON.stringify(pkgJson, null, 2));
+  for (const [relFile, content] of Object.entries(files)) {
+    const full = join(pkgDir, relFile);
+    mkdirSync(resolve(full, '..'), { recursive: true });
+    writeFileSync(full, content, 'utf8');
+  }
+}
+
+test('checkApiSurface passes when exports parity, built JS/DTS targets, and wildcards are valid', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-api-surface-ok-'));
+  try {
+    writeFixturePkg(
+      dir,
+      'packages/sample-sdk',
+      {
+        name: '@barocss/sample-sdk',
+        exports: {
+          '.': { types: './src/index.ts', import: './src/index.ts' },
+          './*': { types: './src/*.ts', import: './src/*.ts' },
+        },
+        publishConfig: {
+          exports: {
+            '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+            './*': { types: './dist/*.d.ts', import: './dist/*.js' },
+          },
         },
       },
-    },
-  };
+      {
+        'dist/index.js': 'export const ok = true;\n',
+        'dist/index.d.ts': 'export declare const ok: boolean;\n',
+        'dist/helper.js': 'export const helper = 1;\n',
+        'dist/helper.d.ts': 'export declare const helper: number;\n',
+      },
+    );
 
-  assert.deepEqual(diffApiSurface(baseline, structuredClone(baseline)), []);
-
-  const mutated = structuredClone(baseline);
-  mutated.packages['@barocss/cad'].subpaths['.'].values = ['evaluateCadPart', 'newExport'];
-  delete mutated.packages['@barocss/cad'].subpaths['./worker'];
-
-  const diffs = diffApiSurface(baseline, mutated);
-  assert.ok(diffs.some(d => d.includes('REMOVED [part]')));
-  assert.ok(diffs.some(d => d.includes('ADDED [newExport]')));
-  assert.ok(diffs.some(d => d.includes('REMOVED subpath "./worker"')));
+    const res = checkApiSurface(dir, ['packages/sample-sdk']);
+    assert.deepEqual(res.structuralErrors, []);
+    assert.equal(res.packageCount, 1);
+    assert.equal(res.subpathCount, 2);
+    assert.ok(res.dtsCheckedCount >= 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-test('checked-in scripts/api-surface-snapshot.json covers all 19 MIT SDK & plugin packages and confirms Stage 2B microkernel removal', () => {
-  const snap = JSON.parse(readFileSync(join(ROOT, 'scripts/api-surface-snapshot.json'), 'utf8'));
-  assert.equal(snap.version, API_SURFACE_SNAPSHOT_VERSION);
-  const pkgNames = Object.keys(snap.packages);
-  assert.equal(pkgNames.length, 19);
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerClient'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./worker'].values.includes('createCadWorkerHandler'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('definePartOperation'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./plugin'].values.includes('PartOperationRegistry'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./io'].values.includes('sanitizeExportFileStem'));
-  assert.equal(snap.packages['@barocss/cad'].subpaths['./io'].values.includes('readPointCloud'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('PlmVault'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('buildMoldToolingSplit'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('generateTpmsLatticeMesh'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('evaluateWithGradients'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('meshToBrep'), false);
-  assert.equal(snap.packages['@barocss/cad'].subpaths['.'].values.includes('buildMedialAxisVCarve'), false);
-  // Shared Layer 0 / core draft primitives remain in @barocss/cad (Option A1)
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./mesh'].values.includes('meshClearance'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['./mesh'].values.includes('marchingTetrahedra'));
-  assert.ok(snap.packages['@barocss/cad'].subpaths['.'].values.includes('draftFromPartingLine'));
-  // All 6 @barocss/plugin-* packages are tracked in the public API surface
-  assert.ok(snap.packages['@barocss/plugin-plm-streaming'].subpaths['.'].values.includes('PlmVault'));
-  assert.ok(snap.packages['@barocss/plugin-ai-diff'].subpaths['.'].values.includes('evaluateWithGradients'));
-  assert.ok(snap.packages['@barocss/plugin-mold-plastics'].subpaths['.'].values.includes('buildMoldToolingSplit'));
-  assert.ok(snap.packages['@barocss/plugin-convergent-mesh'].subpaths['.'].values.includes('meshToBrep'));
-  assert.ok(snap.packages['@barocss/plugin-lattice-3mf'].subpaths['.'].values.includes('generateTpmsLatticeMesh'));
-  assert.ok(snap.packages['@barocss/plugin-vcarve-text'].subpaths['.'].values.includes('buildMedialAxisVCarve'));
-  assert.equal('./internal/part-kernel' in snap.packages['@barocss/cad'].subpaths, false);
-  const interopSubpaths = Object.keys(snap.packages['@barocss/cad-interop'].subpaths);
-  assert.ok(interopSubpaths.length <= 10, `expected <= 10 @barocss/cad-interop subpaths, got ${interopSubpaths.length}`);
-  assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderPdf'));
-  assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./pdf'].values.includes('renderEngineeringReportPdf'));
-  assert.ok(snap.packages['@barocss/cad-projection'].subpaths['./dxf'].values.includes('exportDrawingDxf'));
-  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./doc'].values.includes('emptyDoc'));
-  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./api'].values.includes('part'));
-  assert.ok(snap.packages['@barocss/cad-model'].subpaths['./engine'].values.includes('evaluateDoc'));
-  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('runCli'));
-  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('createMcpDispatcher'));
-  assert.ok(snap.packages['@barocss/cad-cli'].subpaths['.'].values.includes('analyzeFeaForDoc'));
+test('checkApiSurface catches exports parity drift, missing dist targets, unmatched wildcards, and empty/invalid .d.ts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-api-surface-fail-'));
+  try {
+    writeFixturePkg(
+      dir,
+      'packages/broken-sdk',
+      {
+        name: '@barocss/broken-sdk',
+        exports: {
+          '.': { types: './src/index.ts', import: './src/index.ts' },
+          './extra': { types: './src/extra.ts', import: './src/extra.ts' },
+        },
+        publishConfig: {
+          exports: {
+            '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+            './empty': { types: './dist/empty.d.ts', import: './dist/empty.js' },
+            './bad-syntax': { types: './dist/bad.d.ts', import: './dist/bad.js' },
+            './wild/*': { types: './dist/wild/*.d.ts', import: './dist/wild/*.js' },
+          },
+        },
+      },
+      {
+        'dist/empty.js': 'export {};\n',
+        'dist/empty.d.ts': '   // comment only\n',
+        'dist/bad.js': 'export {};\n',
+        'dist/bad.d.ts': 'export declare const = ;\n',
+      },
+    );
+
+    const res = checkApiSurface(dir, ['packages/broken-sdk']);
+    assert.ok(res.structuralErrors.some(e => e.includes('do not match publishConfig.exports')));
+    assert.ok(res.structuralErrors.some(e => e.includes('missing built import file ./dist/index.js')));
+    assert.ok(res.structuralErrors.some(e => e.includes('missing built declaration file ./dist/index.d.ts')));
+    assert.ok(res.structuralErrors.some(e => e.includes('no TypeScript statements')));
+    assert.ok(res.structuralErrors.some(e => e.includes('syntax error in declaration file')));
+    assert.ok(res.structuralErrors.some(e => e.includes('no built file matches ./dist/wild/*.js')));
+    assert.ok(res.structuralErrors.some(e => e.includes('no built declaration matches ./dist/wild/*.d.ts')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('validateDtsEntrypoint rejects missing, empty, comment-only, and syntactically broken .d.ts files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'validate-dts-'));
+  try {
+    assert.match(validateDtsEntrypoint(join(dir, 'nope.d.ts')) ?? '', /missing declaration file/);
+    const emptyFile = join(dir, 'empty.d.ts');
+    writeFileSync(emptyFile, '   \n', 'utf8');
+    assert.match(validateDtsEntrypoint(emptyFile) ?? '', /empty declaration file/);
+    const validFile = join(dir, 'valid.d.ts');
+    writeFileSync(validFile, 'export interface Box { readonly width: number; }\n', 'utf8');
+    assert.equal(validateDtsEntrypoint(validFile), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('all 19 publishable MIT SDK & plugin manifests have exact exports vs publishConfig.exports parity', () => {
+  const res = checkPackageExportsParity(ROOT);
+  assert.equal(res.packageCount, 19);
+  assert.ok(res.subpathCount > 100);
+  assert.deepEqual(res.structuralErrors, []);
 });
