@@ -584,3 +584,109 @@ test('#3946 [7]: evaluateCadPart rail-revolve feature builds parametrically and 
   assert.equal(checkBrep(part.outputs[0].brep, { strict: true }).valid, true);
   assert.ok(brepMassProperties(part.outputs[0].brep, 1).volume > 1000);
 });
+
+test('#3990 [8]: rigid-offset refuses minOffsetR=0 axis pinch, generates inner bore wall when referenceRadius < minRadius, and classifies OPEN_SOLID accurately', () => {
+  const axis = { origin: [0, 0, 0], direction: [0, 0, 1] };
+
+  // 1. Defect 1: non-pole profile hitting rEff === 0 at railInfo.minRadius must be refused upfront with RAIL_REVOLVE_SELF_INTERSECTION
+  const pinchRail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: 20,
+    radiusMinor: 10,
+  });
+  assertRailRefusal(
+    () => railRevolve({
+      axis,
+      profileCurve: lineCurve('wall', [10, 0, 0], [10, 0, 20]),
+      railCurve: pinchRail,
+      scaleMode: 'rigid-offset',
+      solid: true,
+      capEnds: true,
+    }),
+    'RAIL_REVOLVE_SELF_INTERSECTION',
+  );
+
+  // Also refuse pole/axial segment touching rEff === 0 at minRadius while expanding at maxRadius (R0 === minRadius < maxRadius)
+  assertRailRefusal(
+    () => railRevolve({
+      axis,
+      profileCurve: [
+        lineCurve('p0', [0, 0, 0], [15, 0, 0]),
+        lineCurve('p1', [15, 0, 0], [15, 0, 20]),
+        lineCurve('p2', [15, 0, 20], [0, 0, 20]),
+        lineCurve('p3', [0, 0, 20], [0, 0, 0]),
+      ],
+      railCurve: pinchRail,
+      referenceRadius: 10,
+      scaleMode: 'rigid-offset',
+      solid: true,
+    }),
+    'RAIL_REVOLVE_SELF_INTERSECTION',
+  );
+
+  // 2. Defect 2a: closed profile with axial segment + rigid-offset + referenceRadius < minRadius expands axial segment into valid inner bore wall
+  const expandRail = createEllipticalRailCurve({
+    center: [0, 0, 0],
+    majorAxis: [1, 0, 0],
+    normal: [0, 0, 1],
+    radiusMajor: 20,
+    radiusMinor: 14,
+  });
+  const hollow = railRevolve({
+    id: 'rigid_expanded_bore',
+    axis,
+    profileCurve: [
+      lineCurve('b0', [0, 0, 0], [20, 0, 0]),
+      lineCurve('b1', [20, 0, 0], [12, 0, 30]),
+      lineCurve('b2', [12, 0, 30], [0, 0, 30]),
+      lineCurve('b3', [0, 0, 30], [0, 0, 0]),
+    ],
+    railCurve: expandRail,
+    referenceRadius: 12,
+    scaleMode: 'rigid-offset',
+    solid: true,
+    capEnds: true,
+  });
+  const hollowCheck = checkBrep(hollow.brep, { strict: true });
+  assert.equal(hollowCheck.valid, true, `expanded rigid-offset bore failed checkBrep: ${hollowCheck.issues.join('; ')}`);
+  assert.equal(hollow.report.poleCount, 0, 'expanded axial vertices must no longer be poles');
+  // 4 profile segments (bottom, outer slope, top, inner bore) x 4 ellipse spans = 16 faces (no missing inner wall!)
+  assert.equal(hollow.brep.faces.length, 16);
+  const hollowVol = brepMassProperties(hollow.brep, 1).volume;
+  // Analytical sanity: inner bore ellipse has semi-axes (8, 2), outer bottom (28, 22), outer top (20, 14), height 30
+  assert.ok(hollowVol > 30_000 && hollowVol < 55_000, `unexpected hollow volume: ${hollowVol}`);
+
+  // 3. Defect 2b: open pole profile + rigid-offset + referenceRadius < minRadius + solid: true + capEnds: false
+  // must classify as RAIL_REVOLVE_OPEN_SOLID (NOT RAIL_REVOLVE_SELF_INTERSECTION)
+  assertRailRefusal(
+    () => railRevolve({
+      axis,
+      profileCurve: lineCurve('open_cone', [20, 0, 0], [0, 0, 30]),
+      railCurve: expandRail,
+      referenceRadius: 12,
+      scaleMode: 'rigid-offset',
+      solid: true,
+      capEnds: false,
+    }),
+    'RAIL_REVOLVE_OPEN_SOLID',
+  );
+
+  // And with capEnds: true, that same open pole profile builds a watertight capped frustum cleanly!
+  const capped = railRevolve({
+    id: 'rigid_expanded_open_capped',
+    axis,
+    profileCurve: lineCurve('open_cone', [20, 0, 0], [0, 0, 30]),
+    railCurve: expandRail,
+    referenceRadius: 12,
+    scaleMode: 'rigid-offset',
+    solid: true,
+    capEnds: true,
+  });
+  const cappedCheck = checkBrep(capped.brep, { strict: true });
+  assert.equal(cappedCheck.valid, true, `capped expanded open profile failed checkBrep: ${cappedCheck.issues.join('; ')}`);
+  assert.equal(capped.report.poleCount, 0);
+  // 4 side walls + 1 bottom cap + 1 top cap = 6 faces
+  assert.equal(capped.brep.faces.length, 6);
+});
