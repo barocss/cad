@@ -69,7 +69,7 @@ export function camPackage(doc: StudioDoc, all: readonly BodyResult[], o: { tool
   if ('kind' in stock && stock.kind === 'box') for (let i = 0; i < 8; i++) corners.push([i & 1 ? stock.max[0] : stock.min[0], i & 2 ? stock.max[1] : stock.min[1], i & 4 ? stock.max[2] : stock.min[2]]);
   else if ('kind' in stock) { const r = stock.diameter / 2; for (const t of [0, stock.length]) for (let i = 0; i < 8; i++) corners.push([0, 1, 2].map(k => stock.start[k] + t * stock.axis[k] + (i & (1 << k) ? r : -r)) as Vec3); }
   else for (const b of bodies) for (let i = 0; i < 8; i++) corners.push([0, 1, 2].map(k => i & (1 << k) ? b.mesh.bounds.max[k] : b.mesh.bounds.min[k]) as Vec3);
-  const engravingPaths = extractTextEngravingPaths(doc);
+  const engravingPaths = extractTextEngravingPaths(doc, all);
   if (!corners.length) {
     for (const path of engravingPaths) for (const stroke of path.strokes) for (const pt of stroke.points) corners.push(pt);
   }

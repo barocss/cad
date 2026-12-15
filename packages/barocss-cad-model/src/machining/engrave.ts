@@ -4,8 +4,10 @@
 
 import { BUILTIN_FONT_IDS, isBuiltinFontSource, type BuiltinFontId } from '../doc/fontSource';
 import { dimNumber } from '../doc/dim';
+import { bodyKey } from '../doc/graph';
 import type { Vec3 } from '../doc/refTypes';
-import type { DocPlane, StudioDoc } from '../doc/types';
+import type { DocPlane, StudioDoc, TextReliefNode } from '../doc/types';
+import { evaluateDoc, type BodyResult } from '../engine/evaluate';
 import { buildVectorTextStrokes } from '../engine/font/vectorFont';
 import { cross, dot, sub, unit } from '../engine/vec3';
 
@@ -118,12 +120,97 @@ function offsetAlongNormal(p: Vec3, normal: Vec3, delta: number): Vec3 {
   return [p[0] + delta * normal[0], p[1] + delta * normal[1], p[2] + delta * normal[2]];
 }
 
+function frameFromPlanarFace(
+  centroid: readonly [number, number, number],
+  normal: readonly [number, number, number],
+): TextEngravingPlane {
+  const n = unit(normal);
+  // World-XY +Z top face: preserve exact world XY coordinates (`at: [x, y]` maps directly to `[x, y, faceZ]`).
+  if (n[2] > 1 - 1e-6) {
+    return {
+      origin: [0, 0, centroid[2]],
+      x: [1, 0, 0],
+      y: [0, 1, 0],
+      normal: [0, 0, 1],
+    };
+  }
+  const rawX: Vec3 = Math.abs(n[2]) < 0.9
+    ? cross([0, 0, 1], n)
+    : [1 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]];
+  const x = unit(rawX);
+  const y = unit(cross(n, x));
+  return {
+    origin: [centroid[0], centroid[1], centroid[2]],
+    x,
+    y,
+    normal: n,
+  };
+}
+
+function findPlanarFaceOnBodies(
+  bodies: readonly BodyResult[],
+  bodyKeys: readonly string[],
+  faceName: string,
+): { readonly centroid: readonly [number, number, number]; readonly normal: readonly [number, number, number] } | null {
+  for (const key of bodyKeys) {
+    const body = bodies.find(b => b.key === key);
+    if (!body) continue;
+    const face = body.mesh.faces.find(f => f.name === faceName && f.kind === 'plane');
+    if (face) return { centroid: face.centroid, normal: face.normal };
+  }
+  return null;
+}
+
+function resolveTextReliefFrame(
+  doc: StudioDoc,
+  node: TextReliefNode,
+  nodeIndex: number,
+  providedBodies: readonly BodyResult[] | undefined,
+  prefixCache: Map<number, readonly BodyResult[] | null>,
+): TextEngravingPlane | null {
+  const faceName = node.faces[0];
+  if (typeof faceName !== 'string' || !faceName) return null;
+
+  const parentKey = bodyKey(node.parent, doc.nodes);
+  const selfKey = bodyKey({ node: nodeIndex, side: 'solid' }, doc.nodes);
+
+  // 1. Evaluate the pre-relief parent prefix so parametric height edits reflect the live target face.
+  let prefixBodies = prefixCache.get(nodeIndex);
+  if (prefixBodies === undefined) {
+    const prefixDoc: StudioDoc = { ...doc, nodes: doc.nodes.slice(0, nodeIndex) };
+    const evalRes = evaluateDoc(prefixDoc, 0, 8, false);
+    prefixBodies = evalRes.ok ? evalRes.bodies : null;
+    prefixCache.set(nodeIndex, prefixBodies);
+  }
+  if (prefixBodies) {
+    const hit = findPlanarFaceOnBodies(prefixBodies, [parentKey], faceName);
+    if (hit) return frameFromPlanarFace(hit.centroid, hit.normal);
+  }
+
+  // 2. Fallback to caller-supplied evaluated bodies (e.g. from camPackage) if they retain the face.
+  if (providedBodies && providedBodies.length > 0) {
+    const hit = findPlanarFaceOnBodies(providedBodies, [parentKey, selfKey], faceName);
+    if (hit) return frameFromPlanarFace(hit.centroid, hit.normal);
+  }
+
+  // Never silently fall back to z = 0 when the relief target face cannot be resolved.
+  return null;
+}
+
 /**
  * Extract 3D centerline engraving stroke paths from all unsuppressed `single-line` / `skeleton`
  * text features in a `StudioDoc`.
+ *
+ * When `bodies` are supplied (e.g. from `camPackage`), they are also consulted when resolving
+ * `text-relief` target face planes; unresolvable `text-relief` faces are skipped rather than
+ * silently falling back to `z = 0`.
  */
-export function extractTextEngravingPaths(doc: StudioDoc): TextEngravingPath[] {
+export function extractTextEngravingPaths(
+  doc: StudioDoc,
+  bodies?: readonly BodyResult[],
+): TextEngravingPath[] {
   const out: TextEngravingPath[] = [];
+  const prefixCache = new Map<number, readonly BodyResult[] | null>();
   for (let i = 0; i < doc.nodes.length; i++) {
     const node = doc.nodes[i];
     if (node.suppressed) continue;
@@ -148,7 +235,10 @@ export function extractTextEngravingPaths(doc: StudioDoc): TextEngravingPath[] {
         ? DEFAULT_ENGRAVE_DEPTH_MM
         : dimNumber(node.height, doc.parameters);
     const depth = Number.isFinite(rawDepth) && rawDepth > 0 ? rawDepth : DEFAULT_ENGRAVE_DEPTH_MM;
-    const frame = planeFrame(node.kind === 'text' ? node.plane : undefined);
+    const frame = node.kind === 'text'
+      ? planeFrame(node.plane)
+      : resolveTextReliefFrame(doc, node, i, bodies, prefixCache);
+    if (!frame) continue;
 
     const run = buildVectorTextStrokes(node.text, {
       fontId,
