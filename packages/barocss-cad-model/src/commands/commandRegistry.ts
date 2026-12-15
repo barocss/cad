@@ -2164,6 +2164,7 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         far = parsed.value;
       }
       const center = params.center as [number, number];
+      const holeIndex = ctx.doc.nodes.length;
       const nextDoc = withNode(ctx.doc, {
         kind: 'hole',
         parent,
@@ -2180,6 +2181,38 @@ export function registerBuiltInCadCommands(registry: CadCommandRegistry): void {
         ...(to !== undefined ? { to } : {}),
         ...(far !== undefined ? { far } : {}),
       });
+      const holeEval = evaluateDoc(nextDoc, 0, 8, false);
+      if (holeEval.ok) {
+        const hit = holeEval.bodies.find(b => refOf(b).node === holeIndex);
+        if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+          return {
+            ok: false,
+            commandId: 'hole',
+            doc: ctx.doc,
+            refusal: {
+              code: 'HOLE_SIZE',
+              message: 'The hole removes the entire solid body: reduce the hole diameter so solid material remains.',
+              details: { commandId: 'hole', emptyResult: true },
+            },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+        const beforeEval = evaluateDoc(ctx.doc, 0, 8, false);
+        const sourcePieces = beforeEval.ok ? (beforeEval.bodies.find(b => refOf(b).node === parent.node)?.pieces ?? 1) : 1;
+        if ((hit.pieces ?? 1) > sourcePieces) {
+          return {
+            ok: false,
+            commandId: 'hole',
+            doc: ctx.doc,
+            refusal: {
+              code: 'HOLE_SIZE',
+              message: `The hole diameter splits the solid into ${hit.pieces} disconnected pieces: reduce the diameter or use Split / Extrude Cut to create separate bodies.`,
+              details: { commandId: 'hole', pieces: hit.pieces },
+            },
+            warnings: EMPTY_WARNINGS,
+          };
+        }
+      }
       return finalizeDocMutation('hole', ctx.doc, nextDoc);
     },
   });

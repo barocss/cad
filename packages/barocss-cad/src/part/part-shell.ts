@@ -1078,6 +1078,8 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
       }
       catch (inner) { const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null; if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(inner)); throw inner; }
     }
+    const pm = cause instanceof BrepError ? /PARAMETER: shell: (.*)$/s.exec(cause.message) : null;
+    if (pm) fail('PARAMETER', pm[1], kernelDiagnosticOf(cause));
     const m = cause instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(cause.message) : null;
     if (m) fail('CAPABILITY', m[1], kernelDiagnosticOf(cause));
     if (cause instanceof BrepError && /not supported yet/.test(cause.message)) fail('CAPABILITY', cause.message.replace(/^B-rep: (analytic Boolean: )?/, ''), kernelDiagnosticOf(cause));
@@ -1309,6 +1311,16 @@ function makeMeridianEndTrimBox(
  * revolved over the angular sweep (extended past opened `start`/`end` meridian caps), and trimmed
  * back by exact perpendicular planar slabs of thickness `t` at closed `start`/`end` caps.
  */
+function failNoHollow(fail: Tools['fail'], t: number, where = 'inside this body', limit?: number): never {
+  return fail('PARAMETER', `a wall of ${t} mm leaves no hollow ${where}`, {
+    diagnosticCode: 'SHELL_NO_HOLLOW',
+    measured: t,
+    ...(limit !== undefined ? { limit } : {}),
+    unit: 'mm',
+    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+  });
+}
+
 function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: string[], at: string, fail: Tools['fail']): Part | null {
   const id = input.id!;
   const ring = sectionRing(input.profile, input.sideTags);
@@ -1350,13 +1362,10 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
   catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
 
   // Clip eroded hollow strictly to the profile half-plane (rho >= tol) so opened inner-radius walls never cross the axis.
-  if (!inner.length || area(inner) <= tol * tol) {
-    fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
-      diagnosticCode: 'SHELL_NO_HOLLOW',
-      measured: t,
-      unit: 'mm',
-      recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-    });
+  if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t);
+  if (openSideTags.size) {
+    const insidePartial = booleanCurveRegions(ringsOfRegions(inner), ringsOfRegions(baseRegions), 'intersection', tol);
+    if (!insidePartial.length || area(insidePartial) <= tol * tol) failNoHollow(fail, t);
   }
   const innerAllBounds = inner.map(r => meridianRingBounds(r.outer, A, D2, S2));
   const innerMinRho = Math.min(...innerAllBounds.map(b => b.minRho));
@@ -1371,14 +1380,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     const corners = [at2(-L, safeMin), at2(L, safeMin), at2(L, L), at2(-L, L)];
     const safePlane: CurveSegment2[] = corners.map((p, k) => ({ kind: 'line', a: p, b: corners[(k + 1) % 4] }));
     inner = booleanCurveRegions(ringsOfRegions(inner), [orient(safePlane)], 'intersection', tol);
-    if (!inner.length || area(inner) <= tol * tol) {
-      fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
-        diagnosticCode: 'SHELL_NO_HOLLOW',
-        measured: t,
-        unit: 'mm',
-        recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-      });
-    }
+    if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t);
   }
 
   const theta = input.angle;
@@ -1427,14 +1429,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
       const trimEnd = makeMeridianEndTrimBox(A0, D3, R_end, N_end, hMin, hMax, rMax, t, maxSafeOut, margin, `${at}_trim_e`);
       hollow = booleanAnalytic(hollow, trimEnd, 'difference', { id: `${at}_he` });
     }
-    if (!hollow.bodies.length) {
-      fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
-        diagnosticCode: 'SHELL_NO_HOLLOW',
-        measured: t,
-        unit: 'mm',
-        recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-      });
-    }
+    if (!hollow.bodies.length) failNoHollow(fail, t);
   }
 
   if (open.length === 0) {
@@ -1497,17 +1492,16 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const area = (rs: CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
   const orient = (r: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: r, holes: [] }]) < 0 ? [...r].reverse().map(segReverse) : [...r];
   const half = booleanCurveRegions(ringsOfRegions(inner), [orient(halfPlane)], 'intersection', tol);
-  if (!half.length || area(half) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
-    diagnosticCode: 'SHELL_NO_HOLLOW',
-    measured: t,
-    unit: 'mm',
-    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-  });
+  if (!half.length || area(half) <= tol * tol) failNoHollow(fail, t);
+  // The hollow inside the body: the eroded half within the profile (an opening runs out past it).
+  // When an opened face's outward extension (+t) leaves `half` non-empty strictly outside the solid,
+  // `insideRegions` is empty — refuse instead of silently returning the unchanged body (#4189).
+  const baseProfileRings = holeRings.length ? [orient(ring), ...holeRings.map(h => [...orient(h)].reverse().map(segReverse))] : [orient(ring)];
+  const insideRegions = booleanCurveRegions(ringsOfRegions(half), baseProfileRings, 'intersection', tol);
+  if (!insideRegions.length || area(insideRegions) <= tol * tol) failNoHollow(fail, t);
   const pieces = half.map((r, k) => ({ id: `${at}_in${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
   const hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
-  // The hollow inside the body: the eroded half within the profile (an opening runs out past it).
-  const baseProfileRings = holeRings.length ? [orient(ring), ...holeRings.map(h => [...orient(h)].reverse().map(segReverse))] : [orient(ring)];
-  const inside = booleanCurveRegions(ringsOfRegions(half), baseProfileRings, 'intersection', tol).map((r, k) => ({ id: `${at}_m${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
+  const inside = insideRegions.map((r, k) => ({ id: `${at}_m${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
   // Nothing opened: the hollow lies inside, apart from the walls — a cavity, no Boolean needed.
   const solid: Solid = openTags.size ? boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at) : { kind: 'brep', brep: withCavities(brepOf(part, 'target'), hollow, { family: 'shell', id: at }) };
   return { solid, mass: d => massLess(revolveMassProperties(input, d), inside.map(pc => revolveMassProperties(pc, d))) };
@@ -1551,12 +1545,7 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
   try { inner = erodeSection(sectionRegions, t, () => false, () => 'wall', tol); }
   catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
   const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
-  if (!inner.length || area(inner) <= tol * tol) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this section`, {
-    diagnosticCode: 'SHELL_NO_HOLLOW',
-    measured: t,
-    unit: 'mm',
-    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-  });
+  if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t, 'inside this section');
   // Its ends: a closed end on a straight run starts the hollow a wall into it.
   const trim = (k: number) => { const st = steps[k]; if (st.kind !== 'straight' || !(st.length > t)) fail('CAPABILITY', 'a closed end of a swept body must be a straight run longer than the wall yet (open it, or start with a run)'); return st.length - t; };
   const inside = steps.map(s => ({ ...s }));
@@ -1603,13 +1592,7 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
   }
   const openTop = open.some(n => tops.has(n)), openBottom = open.some(n => bottoms.has(n)), openSides = new Set(open.filter(n => sides.has(n)));
   const lo = openBottom ? zmin - 1 : zmin + (floorThickness ?? t), hi = openTop ? zmax + 1 : zmax - t;
-  if (!(hi > lo + tol)) fail('PARAMETER', `a wall of ${t} mm leaves no hollow between the top and the bottom`, {
-    diagnosticCode: 'SHELL_NO_HOLLOW',
-    measured: t,
-    limit: openTop || openBottom ? zmax - zmin : (zmax - zmin) / 2,
-    unit: 'mm',
-    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-  });
+  if (!(hi > lo + tol)) failNoHollow(fail, t, 'between the top and the bottom', openTop || openBottom ? zmax - zmin : (zmax - zmin) / 2);
   // Heights where the window [z − t, z + t] takes in another section.
   const cuts = [...new Set([lo, hi, ...slabs.slice(1).flatMap(s => [s.z0 - t, s.z0 + t])].filter(z => z >= lo - tol && z <= hi + tol))].sort((a, b) => a - b);
   const pieces: { z0: number; z1: number; regions: CurveRegion2[] }[] = [];
@@ -1622,14 +1605,13 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     let inner: CurveRegion2[] = [];
     try { inner = section.length ? erodeSection(section, t, tag => !!tag && openSides.has(tag), tag => `${at}.in.${tag ?? 'wall'}`, tol) : []; }
     catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
+    if (inner.length && openSides.size) {
+      const insideSection = booleanCurveRegions(ringsOfRegions(inner), ringsOfRegions(section), 'intersection', tol);
+      if (!insideSection.length || insideSection.reduce((a, r) => a + regionMoments(r)[0], 0) <= tol * tol) inner = [];
+    }
     if (inner.length) pieces.push({ z0, z1, regions: inner });
   }
-  if (!pieces.length) fail('PARAMETER', `a wall of ${t} mm leaves no hollow inside this body`, {
-    diagnosticCode: 'SHELL_NO_HOLLOW',
-    measured: t,
-    unit: 'mm',
-    recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
-  });
+  if (!pieces.length) failNoHollow(fail, t);
   let hollow = prismaticExtrude(pieces[0].regions.flatMap(r => [r.outer, ...r.holes]), pieces[0].z0, pieces[0].z1);
   for (const p of pieces.slice(1)) hollow = booleanPrismatic(hollow, prismaticExtrude(p.regions.flatMap(r => [r.outer, ...r.holes]), p.z0, p.z1), 'union');
   // Its floor and ceiling, and the steps between (the offset ledges), are named after the shell.

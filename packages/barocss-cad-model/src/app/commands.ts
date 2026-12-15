@@ -1400,6 +1400,20 @@ const allCommands: Command[] = [
       // Through by default; the side, and the picked face by name (D148: depths and countersinks from its plane, wherever it
       // sits in the body — a boss's top inside a shell), are kept so a later depth edit drills in from that face. A
       // counterbore is a second, wider hole to its depth on the same centre.
+      const verifyHole = (nextDoc: typeof ctx.doc, holeNodeIndex: number): typeof ctx.doc => {
+        const evaluated = evaluateDoc(nextDoc, 0);
+        if (evaluated.ok) {
+          const hit = evaluated.bodies.find(b => refOf(b).node === holeNodeIndex);
+          if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
+            throw refusal('HOLE_SIZE', 'The hole removes the entire solid body: reduce the hole diameter so solid material remains.');
+          }
+          const sourcePieces = body.pieces ?? 1;
+          if ((hit.pieces ?? 1) > sourcePieces) {
+            throw refusal('HOLE_SIZE', `The hole diameter splits the solid into ${hit.pieces} disconnected pieces: reduce the diameter or use Split / Extrude Cut to create separate bodies.`);
+          }
+        }
+        return nextDoc;
+      };
       const at = { center: [Number(v.x), Number(v.y)] as [number, number], ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: picked.name.split('+')[0] };
       if (v.type === 'blind-drill') {
         if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select a flat +Z top face.');
@@ -1408,7 +1422,8 @@ const allCommands: Command[] = [
         if (!Number.isFinite(pointAngle) || pointAngle < 60 || pointAngle > 170) {
           throw refusal('VALUE', 'Drill point angle must be between 60° and 170°.');
         }
-        return withNode(ctx.doc, { kind: 'blind-drill-hole', parent: refOf(body), center: at.center, radius: Number(v.d) / 2, depth: Number(v.drillDepth), face: at.face, ...(pointAngle !== 118 ? { pointAngle } : {}) });
+        const drillDoc = withNode(ctx.doc, { kind: 'blind-drill-hole', parent: refOf(body), center: at.center, radius: Number(v.d) / 2, depth: Number(v.drillDepth), face: at.face, ...(pointAngle !== 118 ? { pointAngle } : {}) });
+        return verifyHole(drillDoc, drillDoc.nodes.length - 1);
       }
       if (v.type === 'counterbore' && !(Number(v.cd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The counterbore must be wider than the hole.');
       if (v.type === 'countersink' && !(Number(v.csd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The countersink must be wider than the hole.');
@@ -1429,8 +1444,11 @@ const allCommands: Command[] = [
       if (circleProblem) throw refusal('HOLE_PATTERN', circleProblem);
       const pat = pattern ? { pattern } : {};
       const doc = withNode(ctx.doc, { kind: 'hole', parent: refOf(body), radius: Number(v.d) / 2, ...at, ...(blind ? { depth: Number(v.depth) } : {}), ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}), ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}), ...pat });
-      if (v.type === 'counterbore') return withNode(doc, { kind: 'hole', parent: { node: doc.nodes.length - 1, side: 'solid' }, radius: Number(v.cd) / 2, depth: Number(v.ch), ...at, ...pat });
-      return doc;
+      if (v.type === 'counterbore') {
+        const cbDoc = withNode(doc, { kind: 'hole', parent: { node: doc.nodes.length - 1, side: 'solid' }, radius: Number(v.cd) / 2, depth: Number(v.ch), ...at, ...pat });
+        return verifyHole(cbDoc, cbDoc.nodes.length - 1);
+      }
+      return verifyHole(doc, doc.nodes.length - 1);
     },
   },
   {

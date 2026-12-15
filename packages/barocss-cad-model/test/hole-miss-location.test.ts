@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { CadPartError } from '@barocss/cad';
 import { rectanglePart, withNode } from '../src/engine/doc';
 import { evaluateDoc, evaluatePreview } from '../src/engine/evaluate';
+import { commandById } from '../src/app/commands';
+import { createDefaultCadCommandRegistry } from '../src/commands/commandRegistry';
 import { friendlyCause } from '../src/engine/errors';
 import { holeMissLocation } from '../src/engine/holeMissLocation';
 const row = (step = 12, count = 4) => withNode(rectanglePart(40, 40, 12), { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [8, 20], radius: 2, pattern: { count, step: [step, 0] } });
@@ -62,4 +64,53 @@ test('malformed later holes cannot mask an earlier native refusal', () => {
     assert.equal(result.detail, error.detail);
     assert.ok(result === error || /Hole 4 of 4/.test(result.hint));
   }
+});
+
+test('oversized hole that splits or consumes a solid body is refused in both commands and commandRegistry (#4190)', () => {
+  const base = rectanglePart(64, 32, 8);
+  const ev = evaluateDoc(base, 0, 8, false);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) throw new Error('expected valid base');
+  const topFaceIdx = ev.bodies[0].mesh.faces.findIndex(f => f.normal[2] > 0.9);
+  assert.ok(topFaceIdx >= 0);
+
+  const holeCmd = commandById('hole')!;
+  const ctx = {
+    doc: base,
+    bodies: ev.bodies,
+    curves: [],
+    selection: { bodies: [], faces: [{ body: 0, face: topFaceIdx }], edges: [], vertices: [], sketches: [], curves: [], planes: [], axes: [] },
+  };
+
+  // Control: normal Ø12 mm hole on 64×32×8 plate succeeds cleanly
+  const okDoc = holeCmd.build!(ctx as never, { type: 'through', d: 12, x: 32, y: 16, pat: 'one' });
+  const okEv = evaluateDoc(okDoc, 0, 8, false);
+  assert.equal(okEv.ok, true);
+  if (okEv.ok) assert.equal(okEv.bodies[0].pieces ?? 1, 1);
+
+  // Regression (#4190): Ø40 mm hole (radius 20 > 16 half-width) splits 64×32×8 plate into 2 disconnected pieces -> refused
+  assert.throws(
+    () => holeCmd.build!(ctx as never, { type: 'through', d: 40, x: 32, y: 16, pat: 'one' }),
+    (err: unknown) => err instanceof Error && /splits the solid into 2 disconnected pieces/i.test(err.message),
+  );
+
+  // Regression (#4190): Ø100 mm hole (radius 50 > diagonal) removes entire solid -> refused
+  assert.throws(
+    () => holeCmd.build!(ctx as never, { type: 'through', d: 100, x: 32, y: 16, pat: 'one' }),
+    (err: unknown) => err instanceof Error && /removes the entire solid|splits the solid/i.test(err.message),
+  );
+
+  // Also verify via commandRegistry ('hole')
+  const registry = createDefaultCadCommandRegistry();
+  const regSplit = registry.execute({ doc: base }, 'hole', { targetNode: 1, center: [32, 16], radius: 20 });
+  assert.equal(regSplit.ok, false);
+  assert.equal(regSplit.refusal?.code, 'HOLE_SIZE');
+  assert.match(regSplit.refusal?.message ?? '', /splits the solid into 2 disconnected pieces/i);
+
+  const regEmpty = registry.execute({ doc: base }, 'hole', { targetNode: 1, center: [32, 16], radius: 50 });
+  assert.equal(regEmpty.ok, false);
+  assert.equal(regEmpty.refusal?.code, 'HOLE_SIZE');
+
+  const regOk = registry.execute({ doc: base }, 'hole', { targetNode: 1, center: [32, 16], radius: 6 });
+  assert.equal(regOk.ok, true);
 });
