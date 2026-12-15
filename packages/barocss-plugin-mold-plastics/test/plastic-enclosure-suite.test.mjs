@@ -400,4 +400,118 @@ describe('Plastic Enclosure Feature Suite (#3442)', () => {
     const relErr = Math.abs(rtVol - origVol) / origVol;
     assert.ok(relErr < 1e-3, `STEP AP242 volume drift too high: orig=${origVol.toFixed(2)}, rt=${rtVol.toFixed(2)}, relErr=${relErr}`);
   });
+
+  it('8. #4148 runtime input guards reject invalid snap-fit center/style, unregistered insertSize, invalid boreMode/direction, and excessive gussetCount with PLASTIC_INVALID_PARAMETER', () => {
+    const shell = makeShelledBoxEnclosure(80, 50, 20, 2.4);
+    const floorFace = findPlanarFaceAtZ(shell, 2.4, +1);
+
+    const assertPlasticInvalidParam = (fn, label) => {
+      let caught = null;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught, `${label}: expected BarocssError refusal`);
+      const diag = kernelDiagnosticOf(caught);
+      assert.equal(
+        diag?.diagnosticCode,
+        'PLASTIC_INVALID_PARAMETER',
+        `${label}: expected PLASTIC_INVALID_PARAMETER, got ${JSON.stringify(diag)} (${caught?.message})`,
+      );
+    };
+
+    // 1. plasticSnapFit annular center & style validation
+    for (const badCenter of [[Number.NaN, 0], [0, Number.POSITIVE_INFINITY], [0], 'origin', null]) {
+      assertPlasticInvalidParam(
+        () => plasticSnapFit(shell, {
+          style: 'annular',
+          face: floorFace,
+          center: badCenter,
+          innerRadius: 5,
+          wallThickness: 1.2,
+          beamLength: 8,
+          hookUndercut: 0.6,
+          reliefSlotCount: 4,
+        }),
+        `annular center=${JSON.stringify(badCenter)}`,
+      );
+    }
+    for (const badStyle of ['ring', '', undefined, null]) {
+      assertPlasticInvalidParam(
+        () => plasticSnapFit(shell, {
+          style: badStyle,
+          face: floorFace,
+          center: [0, 0],
+          innerRadius: 5,
+          wallThickness: 1.2,
+          beamLength: 8,
+          hookUndercut: 0.6,
+        }),
+        `snap-fit style=${JSON.stringify(badStyle)}`,
+      );
+    }
+    assertPlasticInvalidParam(
+      () => plasticSnapFit(shell, {
+        style: 'cantilever',
+        face: floorFace,
+        position: [Number.NaN, 0],
+        baseThickness: 1.8,
+        tipThickness: 1.1,
+        beamLength: 9,
+        width: 5,
+        hookUndercut: 1.0,
+      }),
+      'cantilever position=[NaN, 0]',
+    );
+
+    // 2. plasticMountingBoss unregistered insertSize (incl. prototype keys), invalid boreMode, center length, and gussetCount upper bound
+    for (const badInsert of ['M6', 'm3', '', 'toString', '__proto__']) {
+      assertPlasticInvalidParam(
+        () => plasticMountingBoss(shell, {
+          face: floorFace,
+          center: [0, 0],
+          insertSize: badInsert,
+          height: 12,
+        }),
+        `insertSize=${JSON.stringify(badInsert)}`,
+      );
+    }
+    for (const badBoreMode of ['press-fit', 'threaded', '']) {
+      assertPlasticInvalidParam(
+        () => plasticMountingBoss(shell, {
+          face: floorFace,
+          center: [0, 0],
+          boreMode: badBoreMode,
+          height: 10,
+        }),
+        `boreMode=${JSON.stringify(badBoreMode)}`,
+      );
+    }
+    for (const badGussets of [17, 1000, -1, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assertPlasticInvalidParam(
+        () => plasticMountingBoss(shell, {
+          face: floorFace,
+          center: [0, 0],
+          height: 10,
+          gussetCount: badGussets,
+        }),
+        `gussetCount=${String(badGussets)}`,
+      );
+    }
+
+    // 3. plasticRibNetwork invalid direction
+    for (const badDir of ['down', 'up', 'both', '']) {
+      assertPlasticInvalidParam(
+        () => plasticRibNetwork(shell, {
+          face: floorFace,
+          lines: [[[-10, 0], [10, 0]]],
+          thickness: 1.2,
+          height: 6,
+          direction: badDir,
+        }),
+        `rib direction=${JSON.stringify(badDir)}`,
+      );
+    }
+  });
 });
