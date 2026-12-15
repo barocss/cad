@@ -1,6 +1,6 @@
 import { createCadGeometryReference, queryCadDocumentBounds, validateCadDocumentBounds } from '@barocss/cad';
 import type { CadDocumentResult } from '@barocss/cad-interop/native';
-import type { MeshCamera } from '@barocss/gpu';
+import type { ProjectionMeshCamera } from './camera-projection.js';
 import {
   add,
   check,
@@ -25,12 +25,14 @@ import type {
 const MIN_ZOOM_DISTANCE = 1e-4;
 const MAX_ZOOM_DISTANCE = 1e6;
 const MAX_FAR_CLIP = MAX_ZOOM_DISTANCE * 10;
+const MIN_ORTHO_HEIGHT = 1e-4;
+const MAX_ORTHO_HEIGHT = MAX_ZOOM_DISTANCE * 2;
 
-export function computeOrbitCamera(
-  camera: MeshCamera,
+export function computeOrbitCamera<T extends ProjectionMeshCamera>(
+  camera: T,
   deltaAzimuthRadians: number,
   deltaElevationRadians: number,
-): MeshCamera {
+): T {
   const az = finite(deltaAzimuthRadians, 'Orbit azimuth', -Math.PI * 2, Math.PI * 2);
   const el = finite(deltaElevationRadians, 'Orbit elevation', -Math.PI, Math.PI);
   check(
@@ -61,11 +63,11 @@ export function computeOrbitCamera(
   };
 }
 
-export function computePanCamera(
-  camera: MeshCamera,
+export function computePanCamera<T extends ProjectionMeshCamera>(
+  camera: T,
   deltaXScene: number,
   deltaYScene: number,
-): MeshCamera {
+): T {
   const x = finite(deltaXScene, 'Pan X', -1000, 1000);
   const y = finite(deltaYScene, 'Pan Y', -1000, 1000);
   check(
@@ -88,7 +90,7 @@ export function computePanCamera(
   };
 }
 
-export function computeZoomCamera(camera: MeshCamera, factor: number): MeshCamera {
+export function computeZoomCamera<T extends ProjectionMeshCamera>(camera: T, factor: number): T {
   finite(factor, 'Zoom factor', 0.1, 10);
   check(
     camera.eye.every(Number.isFinite) && camera.target.every(Number.isFinite),
@@ -112,11 +114,22 @@ export function computeZoomCamera(camera: MeshCamera, factor: number): MeshCamer
   );
   const eye = add(camera.target, offset);
   check(eye.every(Number.isFinite), 'Zoom produced non-finite camera eye coordinates');
+  const nextOrthoHeight =
+    camera.projection === 'orthographic'
+    && camera.orthoHeight !== undefined
+    && Number.isFinite(camera.orthoHeight)
+    && camera.orthoHeight > 0
+      ? Math.max(
+          MIN_ORTHO_HEIGHT,
+          Math.min(MAX_ORTHO_HEIGHT, camera.orthoHeight * (distance / baseDistance)),
+        )
+      : undefined;
   return {
     ...camera,
     eye,
     near,
     far,
+    ...(nextOrthoHeight !== undefined ? { orthoHeight: nextOrthoHeight } : {}),
   };
 }
 

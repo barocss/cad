@@ -13,8 +13,9 @@ import type {
   SurfaceAnalysisOptions,
 } from '@barocss/gpu/viewer';
 import { bindingShader } from '@barocss/gpu';
-import type { MeshCamera, MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEntryV2, PrimitiveSceneMaterial,
+import type { MeshLighting, PrimitiveSceneEntryV1, PrimitiveSceneEntryV2, PrimitiveSceneMaterial,
   ParticleLayerV0, ClothLayerV0 } from '@barocss/gpu';
+import { resolveOrthoHalfHeight, type ProjectionMeshCamera } from './camera-projection.js';
 import type { ViewerDeviceEvent } from './index.js';
 import type { SceneClipPlane } from './section-plane.js';
 import {
@@ -49,7 +50,7 @@ export interface DrawnLines {
 export interface DrawnPoints { kind: 'points'; positions: ArrayLike<number>; color: Vec3; sizePx: number }
 export type DrawnItem = DrawnTriangles | DrawnLines | DrawnPoints;
 export interface Drawing {
-  items: DrawnItem[]; camera: MeshCamera; lighting: MeshLighting | null; background: Vec3;
+  items: DrawnItem[]; camera: ProjectionMeshCamera; lighting: MeshLighting | null; background: Vec3;
   /** Scene units per authored millimetre, and a scene-unit offset after it. */
   mmToScene: number; translate?: ReadVec3;
   /** Lights and environment in place of the ones from `lighting`. */
@@ -277,8 +278,19 @@ export class Presenter {
     for (const m of this.meshes) { m.remove(); m.geometry.dispose(); }
     this.meshes = [];
     const cam = drawing.camera;
-    Object.assign(core.camera, { projection: 'perspective', position: [...cam.eye], target: [...cam.target], up: [...cam.up], fovY: cam.fovY,
+    const projection = cam.projection === 'orthographic' ? 'orthographic' : 'perspective';
+    Object.assign(core.camera, { projection, position: [...cam.eye], target: [...cam.target], up: [...cam.up], fovY: cam.fovY,
       near: cam.near, far: cam.far, autoClip: false });
+    const halfHeightDesc = Object.getOwnPropertyDescriptor(core.camera, 'halfHeight');
+    if (halfHeightDesc?.set) {
+      (core.camera as unknown as { halfHeight: number }).halfHeight =
+        projection === 'orthographic'
+        && cam.orthoHeight !== undefined
+        && Number.isFinite(cam.orthoHeight)
+        && cam.orthoHeight > 0
+          ? cam.orthoHeight / 2
+          : Number.NaN;
+    }
     const { lights, environment } = drawing.lights ?? lightsOf(drawing.lighting);
     core.lights = lights; core.environment = environment;
     core.setBackground(drawing.background);
@@ -290,7 +302,10 @@ export class Presenter {
     // A pixel at the target, for dots of a screen size.
     const distance = Math.hypot(cam.eye[0] - cam.target[0], cam.eye[1] - cam.target[1], cam.eye[2] - cam.target[2]);
     const safeHeight = Number.isFinite(core.canvas.height) ? Math.max(1, core.canvas.height) : 1;
-    const pixel = (2 * distance * Math.tan((cam.fovY * Math.PI) / 360)) / safeHeight;
+    const halfHeight = projection === 'orthographic'
+      ? resolveOrthoHalfHeight(cam.fovY, distance, cam.orthoHeight)
+      : distance * Math.tan((cam.fovY * Math.PI) / 360);
+    const pixel = (2 * halfHeight) / safeHeight;
     for (const item of drawing.items) {
       if (item.kind === 'points') {
         const count = item.positions.length / 3;
