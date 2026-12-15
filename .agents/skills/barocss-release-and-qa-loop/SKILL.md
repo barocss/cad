@@ -19,7 +19,7 @@ description: >-
 ## 2. Isolated Worktree, Local-First Execution & Author != Critic Review
 1. Assign strictly non-overlapping file/package lanes in isolated `/tmp/wt-*` worktrees branched from `origin/main`.
 2. Run all new/modified tests locally FIRST + full gates before pushing:
-   - `eslint` (`0`), `pnpm build:library` (`19/19`), `pnpm type-check` (`19/19`), `pnpm check:antipatterns` (`0`), `pnpm check:oracle` (`53/53`), `pnpm check:kernel-invariants` (`79/79`), `pnpm check:api` (`0` drift), `pnpm check:deps` (`runtime-sccs=0`), `pnpm check:microkernel` (`0`), `pnpm check:commands` (`19/19`).
+   - `eslint` (`0`), `pnpm build:library` (`19/19`), `pnpm type-check` (`19/19`), `pnpm check:antipatterns` (`0`), `pnpm check:oracle` (`53/53`), `pnpm check:kernel-invariants` (`79/79`), `pnpm check:api` (`19/19` exports & `.d.ts` valid), `pnpm check:deps` (`runtime-sccs=0`), `pnpm check:microkernel` (`0`), `pnpm check:commands` (`19/19`).
 3. Wait for all GitHub Actions CI checks GREEN, then obtain `[review-ok]` from a different peer worker who actively tests `>= 3` concrete adversarial counterexamples BEFORE squash-merging.
 4. Delete temporary `/tmp/wt-*` worktrees and sync `/tmp/wt-qa-main` after merge.
 
