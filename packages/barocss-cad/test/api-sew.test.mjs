@@ -164,10 +164,13 @@ test('sewBreps & part sew targets restore exact watertight solid after unstitchi
   near(brepMassProperties(resewn, 1).volume, expectedVol, 1e-2);
 
   // Re-sew after flipping the detached holed top face -> still orients outward and restores exact volume
+  // Test BOTH orderings: flipped face second AND flipped face FIRST (sewBreps anchors flip[0]=0 and must invert whole shell when breps[0] is inward!)
   const flippedTop = reverseSurfaceSheet({ id: 'r1', brep: unstitched.breps[1] }).brep;
-  const resewnFlipped = sewBreps({ id: 's2', breps: [unstitched.breps[0], flippedTop] });
-  assert.equal(checkBrep(resewnFlipped, { strict: true }).valid, true);
-  near(brepMassProperties(resewnFlipped, 1).volume, expectedVol, 1e-2);
+  for (const [label, ordered] of [['flipped-second', [unstitched.breps[0], flippedTop]], ['flipped-first', [flippedTop, unstitched.breps[0]]]]) {
+    const resewnFlipped = sewBreps({ id: `s2_${label}`, breps: ordered });
+    assert.equal(checkBrep(resewnFlipped, { strict: true }).valid, true, label);
+    near(brepMassProperties(resewnFlipped, 1).volume, expectedVol, 1e-2);
+  }
 
   // 2. Declarative part-model pipeline: Box + Hole -> unstitch-surface -> sew (targets) consumes both sheets -> 1 solid
   const docSnap = evaluateCadPart({
@@ -194,5 +197,43 @@ test('sewBreps & part sew targets restore exact watertight solid after unstitchi
   assert.throws(
     () => sewBreps({ id: 'sOpen', breps: allExploded.slice(1) }),
     e => /SEW_UNMATCHED_EDGES/.test(e?.details?.diagnostic?.diagnosticCode ?? '') || /do not close/.test(e?.message ?? ''),
+  );
+});
+
+test('sewBreps restores strict-valid watertight solid on large thickened 3-pt open polyline -> unstitch (8 faces) -> reverse -> sew (#4176)', () => {
+  // 1. Large 3-pt open polyline (span > 120 mm) -> surface-extrude -> thicken 2 mm (8 faces incl. 2 non-quad 6-gon caps)
+  const thSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk0', kind: 'sketch', profile: 'polygon', points: [[-40, -10], [10, -10], [50, 30]], closed: false },
+      { id: 'se1', kind: 'surface-extrude', sketch: 'sk0', distance: 40 },
+      { id: 'th2', kind: 'thicken', target: 'se1', thickness: 2, side: 'normal' },
+    ],
+  });
+  const thBrep = thSnap.outputs[0].brep;
+  assert.equal(thBrep.faces.length, 8);
+  const expectedVol = brepMassProperties(thBrep, 1).volume;
+  assert.ok(expectedVol > 4000, `expected thickened volume > 4000 mm^3, got ${expectedVol}`);
+
+  const unstitched = unstitchSurfaceSheet({ id: 'u4176', brep: thBrep }).breps;
+  assert.equal(unstitched.length, 8);
+
+  // Flip the first sheet and reverse the sheet order so breps[0] is inward-oriented
+  const flippedFirst = reverseSurfaceSheet({ id: 'rev0', brep: unstitched[0] }).brep;
+  const reordered = [flippedFirst, ...unstitched.slice(1).reverse()];
+  const sewn = sewBreps({ id: 'sew4176', breps: reordered });
+  assert.equal(sewn.bodies[0].kind, 'solid');
+  assert.equal(sewn.shells[0].closed, true);
+  const strict = checkBrep(sewn, { strict: true });
+  assert.equal(strict.valid, true, `strict checkBrep failed: ${JSON.stringify(strict.issues)}`);
+  near(brepMassProperties(sewn, 1).volume, expectedVol, 1e-2);
+
+  // Zero-volume double-sheet (identical copy paired with itself) still refuses cleanly
+  assert.throws(
+    () => sewBreps({ id: 'sewZero', breps: [unstitched[0], unstitched[0]] }),
+    e => /encloses no volume/i.test(e?.message ?? ''),
   );
 });

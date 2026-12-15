@@ -3,7 +3,7 @@ import test from 'node:test';
 import { brepMassProperties, brepSurfaceArea, checkBrep } from '@barocss/cad';
 import { commandById, type Ctx } from '../src/app/commands';
 import { emptyDoc, starterDoc, withNode, type StudioDoc } from '../src/engine/doc';
-import { evaluateDoc, partBreps, type BodyResult } from '../src/engine/evaluate';
+import { evaluateDoc, exportStudioStep, partBreps, type BodyResult } from '../src/engine/evaluate';
 import { captureSignatures } from '../src/engine/references';
 
 const solid = (node: number) => ({ node, side: 'solid' as const });
@@ -364,6 +364,67 @@ test('Surface Chain 4B: Holed Solid (Bracket-01) -> Unstitch holed Top face -> i
     Math.abs((sewnRes.bodies[0].volume ?? 0) - expectedVol) < 0.5,
     `expected restored holed solid volume ${expectedVol.toFixed(2)} mm^3, got ${sewnRes.bodies[0].volume}`,
   );
+});
+
+test('Surface Chain 4C: 3-pt open polyline -> Surface Extrude -> Thicken 2mm (8 faces) -> Unstitch -> Flip -> Sew restores strict watertight solid (#4176)', () => {
+  // 1. XY 3-point open polyline -> Surface Extrude (2-face open sheet)
+  let doc = withNode(emptyDoc(), {
+    kind: 'sketch',
+    profile: 'polygon',
+    points: [[-40, -10], [10, -10], [50, 30]],
+    closed: false,
+  });
+  const surfExtCmd = commandById('surface-extrude')!;
+  doc = surfExtCmd.build!(makeCtx(doc, [], { sketches: [0] }), { h: 40 });
+  const surfRes = evalStrict(doc, 'Chain 4C surface-extrude');
+  assert.equal(surfRes.bodies.length, 1);
+  assert.equal(surfRes.bodies[0].topology?.kind, 'sheet');
+
+  // 2. Thicken 2 mm -> 8-face closed solid (incl. two 6-sided non-quad L-bend caps)
+  const thickenCmd = commandById('thicken')!;
+  const thCtx = makeCtx(doc, surfRes.bodies, { bodies: [0] });
+  doc = thickenCmd.build!(thCtx, { ...thickenCmd.defaults!(thCtx), t: 2, side: 'normal' });
+  const thRes = evalStrict(doc, 'Chain 4C thicken 2mm');
+  assert.equal(thRes.bodies.length, 1);
+  assert.equal(thRes.bodies[0].topology?.kind, 'solid');
+  const origVol = thRes.bodies[0].volume!;
+  assert.ok(origVol > 4000, `expected thickened solid volume > 4000 mm^3, got ${origVol}`);
+
+  // 3. Unstitch all -> 8 open sheet bodies
+  const unstitchCmd = commandById('unstitch-surface')!;
+  doc = unstitchCmd.build!(makeCtx(doc, thRes.bodies, { bodies: [0] }), { scope: 'all' });
+  const unRes = evalStrict(doc, 'Chain 4C unstitch 8 faces');
+  assert.equal(unRes.bodies.length, 8);
+  for (const b of unRes.bodies) assert.equal(b.topology?.kind, 'sheet');
+
+  // 4. Flip one sheet and select all 8 in reversed order (so the flipped inward sheet is first) -> Sew restores exact 1 solid
+  const revCmd = commandById('reverse-surface')!;
+  doc = revCmd.build!(makeCtx(doc, unRes.bodies, { bodies: [0] }), {});
+  const revRes = evalStrict(doc, 'Chain 4C flip first sheet');
+  const allReversed = revRes.bodies.map((_, idx) => idx).reverse();
+  const sewCmd = commandById('sew')!;
+  const sewCtx = makeCtx(doc, revRes.bodies, { bodies: allReversed });
+  assert.equal(sewCmd.available(sewCtx).ok, true);
+  const sewnDoc = sewCmd.build!(sewCtx, { tol: 0 });
+  assert.equal(Object.keys(sewnDoc.outputs).length, 1, 'sew must consume all 8 unstitched sheets from doc.outputs');
+  const sewnRes = evalStrict(sewnDoc, 'Chain 4C re-sew 8 sheets');
+  assert.equal(sewnRes.bodies.length, 1);
+  assert.equal(sewnRes.bodies[0].topology?.kind, 'solid');
+  assert.ok(
+    Math.abs((sewnRes.bodies[0].volume ?? 0) - origVol) < 0.5,
+    `expected restored volume ${origVol.toFixed(2)} mm^3, got ${sewnRes.bodies[0].volume}`,
+  );
+  // Strict B-Rep tolerance cap & STEP export must both pass (not exceed linearToleranceCap on > 50mm parts)
+  const sewnBrep = partBreps(sewnDoc)[0].brep;
+  const strict = checkBrep(sewnBrep, { strict: true });
+  assert.equal(strict.valid, true, `strict checkBrep failed: ${JSON.stringify(strict.issues)}`);
+  const step = exportStudioStep(sewnDoc, { name: 'sewn_l_bend' });
+  assert.equal(step.scope.nativeBodies, 1);
+
+  // 5. Partial 7-of-8 selection still refuses cleanly with SEW_UNMATCHED_EDGES
+  const partialDoc = sewCmd.build!(makeCtx(doc, revRes.bodies, { bodies: allReversed.slice(1) }), { tol: 0 });
+  const partialRes = evaluateDoc(partialDoc, 1);
+  assert.equal(partialRes.ok, false);
 });
 
 test('Surface Chain 5: Revolve / Rail-Revolve / Sweep -> Trim -> Thicken all produce strict watertight solids', () => {
