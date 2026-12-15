@@ -209,4 +209,22 @@ test('#4066 GLB TEXCOORD_0 UV atlas, preserved _CAD_UV, PBR material/COLOR_0 map
   assert.ok(badReport.overlappingTrianglePairs >= 1);
   assert.equal(badReport.flippedTriangleCount, 1);
   assert.ok(badReport.maxStretchDistortion > 1.5);
+
+  // 4. Rejects wrong-length or non-finite vertexColors even when textureUv: true (#1305)
+  assert.throws(
+    () => encodeCadPreviewGlbWithReport([square('plate', 0)], {
+      textureUv: true,
+      vertexColors: { plate: [1, 0, 0, 1] }, // too short (expected 16 floats)
+    }),
+    RangeError,
+  );
+  assert.throws(
+    () => encodeCadPreviewGlbWithReport([square('plate', 0)], {
+      textureUv: true,
+      vertexColors: {
+        plate: [1, Number.NaN, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1],
+      },
+    }),
+    RangeError,
+  );
 });

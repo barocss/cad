@@ -276,4 +276,23 @@ test('#4066 encodeBodiesGlbWithReport & exportDocument(glb): TEXCOORD_0 UV unwra
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+
+  // 3. Single-step Float64 mm -> Float32 metres scaling avoids Float32 mm overflow on 1e39 mm (#1305)
+  const hugeBody = {
+    key: 'huge_mm',
+    mesh: {
+      positions: new Float64Array([
+        0, 0, 0,
+        1e39, 0, 0,
+        0, 1e39, 0,
+      ]),
+      normals: new Float64Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      indices: new Uint32Array([0, 1, 2]),
+    },
+  } as unknown as Parameters<typeof encodeBodiesGlb>[0][number];
+  const hugeGlb = encodeBodiesGlbWithReport([hugeBody], baseDoc, 'huge-4066');
+  const hugeParsed = parseGlb(hugeGlb.glb);
+  const hugePosAcc = (hugeParsed.json.accessors as Array<{ min?: number[]; max?: number[] }>)[0];
+  assert.equal(hugePosAcc.max?.[0], Math.fround(1e39 * 0.001));
+  assert.ok(Number.isFinite(hugePosAcc.max?.[0] ?? Number.NaN), '1e39 mm (= 1e36 m) must remain finite without Float32 mm overflow');
 });

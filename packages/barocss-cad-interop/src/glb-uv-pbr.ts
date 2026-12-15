@@ -56,6 +56,8 @@ export interface GlbUvReport {
 
 export interface GlbUvAtlasResult {
   readonly positions: Float32Array;
+  /** Exact unrounded Float64 seam-split positions (avoids double Float32 rounding when rescaling units, #4066). */
+  readonly positions64: Float64Array;
   readonly normals: Float32Array;
   readonly uvs: Float32Array;
   readonly uvMin: readonly [number, number];
@@ -127,7 +129,8 @@ const EPS = 1e-12;
 const SAT_EPS = 1e-7;
 
 function clamp01(v: number): number {
-  return v <= 0 ? 0 : v >= 1 ? 1 : v;
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return v >= 1 ? 1 : v;
 }
 
 /** Exact IEC 61966-2-1 sRGB channel `[0, 1]` → linear light `[0, 1]` (glTF 2.0 §3.9.1). */
@@ -1027,8 +1030,28 @@ export function generateGlbUvAtlas(input: GlbUvUnwrapInput): GlbUvAtlasResult {
 
   // 4. Emit seam-split vertex buffers while preserving original vertex indices 0..V-1 when unsplit.
   const hasCadUv = cadUv !== undefined && cadUv.length >= vertexCount * 2;
-  const hasPerVertexColors = vertexColors !== undefined && vertexColors.length >= vertexCount * 4;
-  const hasPerTriColors = triangleColors !== undefined && triangleColors.length >= triCount * 4;
+  if (vertexColors !== undefined) {
+    if (vertexColors.length !== vertexCount * 4) {
+      throw new RangeError(`GLB UV unwrap vertexColors must have length ${vertexCount * 4} (got ${vertexColors.length})`);
+    }
+    for (let i = 0; i < vertexColors.length; i++) {
+      if (!Number.isFinite(Number(vertexColors[i]))) {
+        throw new RangeError(`GLB UV unwrap vertexColors contains non-finite value at index ${i}`);
+      }
+    }
+  }
+  if (triangleColors !== undefined) {
+    if (triangleColors.length !== triCount * 4) {
+      throw new RangeError(`GLB UV unwrap triangleColors must have length ${triCount * 4} (got ${triangleColors.length})`);
+    }
+    for (let i = 0; i < triangleColors.length; i++) {
+      if (!Number.isFinite(Number(triangleColors[i]))) {
+        throw new RangeError(`GLB UV unwrap triangleColors contains non-finite value at index ${i}`);
+      }
+    }
+  }
+  const hasPerVertexColors = vertexColors !== undefined;
+  const hasPerTriColors = triangleColors !== undefined;
   const emitColors = hasPerVertexColors || hasPerTriColors;
 
   const outPositions: number[] = new Array(vertexCount * 3);
@@ -1159,6 +1182,7 @@ export function generateGlbUvAtlas(input: GlbUvUnwrapInput): GlbUvAtlasResult {
     }
   }
 
+  const finalPositions64 = Float64Array.from(outPositions);
   const finalPositions = Float32Array.from(outPositions);
   const finalNormals = Float32Array.from(outNormals);
   const finalUvs = Float32Array.from(outUvs);
@@ -1175,14 +1199,15 @@ export function generateGlbUvAtlas(input: GlbUvUnwrapInput): GlbUvAtlasResult {
     if (v > maxV) maxV = v;
   }
 
-  const report = analyzeGlbUvQuality(finalPositions, finalUvs, outIndices, {
+  const report = analyzeGlbUvQuality(finalPositions64, finalUvs, outIndices, {
     chartCount: sortedCharts.length,
     vertexCountBeforeSplit: vertexCount,
-    vertexCountAfterSplit: finalPositions.length / 3,
+    vertexCountAfterSplit: finalPositions64.length / 3,
   });
 
   return {
     positions: finalPositions,
+    positions64: finalPositions64,
     normals: finalNormals,
     uvs: finalUvs,
     uvMin: [minU, minV],

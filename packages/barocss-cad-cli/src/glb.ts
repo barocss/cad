@@ -175,16 +175,17 @@ export function encodeBodiesGlbWithReport(
       ...(options.maxChartAngleDeg !== undefined ? { maxChartAngleDeg: options.maxChartAngleDeg } : {}),
     });
 
-    const vertexCount = Math.floor(atlas.positions.length / 3);
+    const vertexCount = Math.floor(atlas.positions64.length / 3);
     const indexCount = atlas.indices.length;
 
     const posArr = new Float32Array(vertexCount * 3);
     const min: [number, number, number] = [Infinity, Infinity, Infinity];
     const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < vertexCount; i++) {
-      const scaledX = atlas.positions[i * 3] * MM_TO_M;
-      const scaledY = atlas.positions[i * 3 + 1] * MM_TO_M;
-      const scaledZ = atlas.positions[i * 3 + 2] * MM_TO_M;
+      // Scale directly from Float64 mm -> Float32 metres in a single rounding step (no double Float32 rounding / mm overflow).
+      const scaledX = atlas.positions64[i * 3] * MM_TO_M;
+      const scaledY = atlas.positions64[i * 3 + 1] * MM_TO_M;
+      const scaledZ = atlas.positions64[i * 3 + 2] * MM_TO_M;
       posArr[i * 3] = scaledX === 0 ? 0 : scaledX;
       posArr[i * 3 + 1] = scaledY === 0 ? 0 : scaledY;
       posArr[i * 3 + 2] = scaledZ === 0 ? 0 : scaledZ;

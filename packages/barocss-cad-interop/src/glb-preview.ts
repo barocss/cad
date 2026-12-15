@@ -292,6 +292,18 @@ function encodeMeshes(
     let idxBuf: Uint16Array | Uint32Array = mesh.indices;
     let uvReport: GlbUvReport | undefined;
 
+    if (customColorBuf !== undefined) {
+      const vCount = mesh.positions.length / 3;
+      if (customColorBuf.length !== vCount * 4) {
+        throw new RangeError(`GLB vertexColors for "${mesh.surfaceId}" must have ${vCount * 4} RGBA floats`);
+      }
+      for (let i = 0; i < customColorBuf.length; i++) {
+        if (!Number.isFinite(Number(customColorBuf[i]))) {
+          throw new RangeError(`GLB vertexColors for "${mesh.surfaceId}" contains non-finite value`);
+        }
+      }
+    }
+
     if (enableUv) {
       const atlas = generateGlbUvAtlas({
         positions: mesh.positions,
@@ -313,13 +325,8 @@ function encodeMeshes(
       uvReport = atlas.report;
       collectedUvReports.push(atlas.report);
     } else if (customColorBuf) {
-      const vCount = mesh.positions.length / 3;
-      if (customColorBuf.length !== vCount * 4) {
-        throw new RangeError(`GLB vertexColors for "${mesh.surfaceId}" must have ${vCount * 4} RGBA floats`);
-      }
       colorF32 = Float32Array.from(customColorBuf, v => {
         const n = Number(v);
-        if (!Number.isFinite(n)) throw new RangeError(`GLB vertexColors for "${mesh.surfaceId}" contains non-finite value`);
         return n <= 0 ? 0 : n >= 1 ? 1 : n;
       });
     }
