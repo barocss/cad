@@ -14,6 +14,7 @@ export * from './mould/draft';
 export * from './mould/quote';
 export * from './machining/report';
 export * from './machining/camPackage';
+export * from './machining/engrave';
 export * from './machining/access';
 export * from './machining/stock';
 export * from './machining/holes';

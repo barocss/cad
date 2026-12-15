@@ -1,7 +1,7 @@
 // Shared primitive validation helpers for document recipe validators.
 import { CadNumericPolicy, CadPartLimits } from '@barocss/cad';
 import { resolveDim } from './dim';
-import { fontSourceError } from './fontSource';
+import { isBuiltinFontSource, TEXT_STYLES, textFontSourceError } from './fontSource';
 
 const MAX_ASSEMBLY_DOCUMENTS = 2048;
 
@@ -32,13 +32,25 @@ export function textSourceProblem(input: Record<string, unknown>, label: string)
     const code = scalar.codePointAt(0)!;
     if (++count > 256 || code >= 0xd800 && code <= 0xdfff || code < 0x20 || code >= 0x7f && code <= 0x9f) return `${label}: only 1 to 256 printable Unicode scalars are accepted.`;
   }
-  const sourceProblem = fontSourceError(input.font);
-  if (sourceProblem) return `${label}: ${sourceProblem}`;
+  if (input.font !== undefined) {
+    const sourceProblem = textFontSourceError(input.font);
+    if (sourceProblem) return `${label}: ${sourceProblem}`;
+  }
+  if (input.style !== undefined && (typeof input.style !== 'string' || !(TEXT_STYLES as readonly string[]).includes(input.style))) {
+    return `${label}: style must be one of: ${TEXT_STYLES.join(', ')}.`;
+  }
   return null;
 }
 
 export function textSizingProblem(input: Record<string, unknown>, parameters: Readonly<Record<string, number>>, size: number, label: string): string | null {
-  if (typeof input.tolerance !== 'number' || !Number.isFinite(input.tolerance) || input.tolerance < CadNumericPolicy.linearTolerance || input.tolerance > size / 8) return `${label}: tolerance must be at least the CAD linear floor and at most one eighth of the em size.`;
+  const usesBuiltin = input.font === undefined || isBuiltinFontSource(input.font);
+  if (input.tolerance !== undefined || !usesBuiltin) {
+    if (typeof input.tolerance !== 'number' || !Number.isFinite(input.tolerance) || input.tolerance < CadNumericPolicy.linearTolerance || input.tolerance > size / 8) return `${label}: tolerance must be at least the CAD linear floor and at most one eighth of the em size.`;
+  }
   if (input.tracking !== undefined && textDimension(input.tracking, parameters) === null) return `${label}: tracking must resolve to a finite native length.`;
+  if (input.strokeWidth !== undefined) {
+    const sw = textDimension(input.strokeWidth, parameters);
+    if (sw === null || sw <= 0 || sw > size) return `${label}: strokeWidth must resolve to a positive length at most the em size.`;
+  }
   return null;
 }

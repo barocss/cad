@@ -1,7 +1,8 @@
 import { textNodeProblem } from '../doc/validate';
 import { withNode } from '../doc/graph';
 import type { ModelNode, StudioDoc } from '../doc/types';
-import { fontSourceError, readFontSource, type FontSource } from '../engine/font/source';
+import { builtinFontSource, isBuiltinFontSource, textFontSourceError, type TextFontSource, type TextStyle } from '../doc/fontSource';
+import { readFontSource } from '../engine/font/source';
 import { hasBlob } from '../engine/blobs';
 import { refusal } from '../engine/refusal';
 import type { Command, Ctx, Field, HandleSpec, Values } from './commands';
@@ -11,21 +12,25 @@ type DimensionKey = 'size' | 'height' | 'tracking';
 const MAX_FONT_VALUE = 512 * 1024;
 const fontValueEncoder = new TextEncoder();
 const DIMENSION_KEYS: readonly DimensionKey[] = ['size', 'height', 'tracking'];
-const VALUE_KEYS = new Set(['text', 'font', 'size', 'height', 'tolerance', 'tracking']);
+const VALUE_KEYS = new Set(['text', 'font', 'size', 'height', 'tolerance', 'tracking', 'style', 'strokeWidth']);
 const OK = { ok: true } as const;
 
-export function readTextFontValue(value: number | string | undefined, load: boolean): FontSource {
+export function readTextFontValue(value: number | string | undefined, load: boolean): TextFontSource {
   if (typeof value !== 'string' || !value.trim() || value.length > MAX_FONT_VALUE || fontValueEncoder.encode(value).byteLength > MAX_FONT_VALUE) throw refusal('VALUE', 'Choose a prepared TrueType font file.');
   let decoded: unknown;
   try { decoded = JSON.parse(value); } catch { throw refusal('VALUE', 'Choose a prepared TrueType font file.'); }
-  const error = fontSourceError(decoded);
+  const error = textFontSourceError(decoded);
   if (error) throw refusal('VALUE', error);
-  const source = decoded as FontSource;
-  if (load) readFontSource(source);
+  const source = decoded as TextFontSource;
+  if (!isBuiltinFontSource(source) && load) readFontSource(source);
   return source;
 }
 function filename(value: number | string): string | null {
-  try { const font = readTextFontValue(value, false); return hasBlob(font.blob) ? font.filename : null; } catch { return null; }
+  try {
+    const font = readTextFontValue(value, false);
+    if (isBuiltinFontSource(font)) return font.filename ?? font.builtin;
+    return hasBlob(font.blob) ? font.filename : null;
+  } catch { return null; }
 }
 const TEXT_FIELDS: readonly Field[] = [
   { key: 'text', label: 'Text', kind: 'text', maxLength: 512 },
@@ -91,7 +96,11 @@ function editFields(node: TextNode): Field[] {
   return fields;
 }
 function editValues(node: TextNode): Values {
-  const values: Values = { text: node.text, font: JSON.stringify(node.font), tolerance: node.tolerance };
+  const values: Values = {
+    text: node.text,
+    font: JSON.stringify(node.font ?? builtinFontSource()),
+    tolerance: node.tolerance ?? 0.01,
+  };
   for (let i = 0; i < DIMENSION_KEYS.length; i++) {
     const key = DIMENSION_KEYS[i], value = node[key];
     if (typeof value === 'number') values[key] = value;
@@ -108,6 +117,8 @@ function editedNode(before: TextNode, values: Values, doc: StudioDoc): TextNode 
   if ('text' in values) node = { ...node, text: textValue(values.text) };
   if ('font' in values) node = { ...node, font: readTextFontValue(values.font, true) };
   if ('tolerance' in values) node = { ...node, tolerance: numberValue(values.tolerance, 'Curve tolerance') };
+  if ('style' in values) node = { ...node, style: String(values.style) as TextStyle };
+  if ('strokeWidth' in values) node = { ...node, strokeWidth: numberValue(values.strokeWidth, 'Stroke width') };
   for (let i = 0; i < DIMENSION_KEYS.length; i++) {
     const key = DIMENSION_KEYS[i];
     if (!(key in values)) continue;

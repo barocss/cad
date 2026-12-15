@@ -3,7 +3,9 @@ import { dimNumber } from '../doc/dim';
 import { dropStaleMade, parentsOf } from '../doc/graph';
 import { featureId, nextSerial } from '../doc/ids';
 import type { ModelNode, NodeExtras, SketchNode, StudioDoc, TextNode } from '../doc/types';
+import { BUILTIN_FONT_IDS, isBuiltinFontSource } from '../doc/fontSource';
 import { textDimension } from '../doc/validateHelpers';
+import { buildVectorFontProfiles, buildVectorTextStrokes } from '../engine/font/vectorFont';
 import { remapDocCanvasPlaneRefs } from '../engine/canvases';
 import { refusal } from '../engine/refusal';
 import {
@@ -94,20 +96,105 @@ export function explodeTextNodeInDoc(
   if (size === null || size <= 0 || tracking === null) {
     throw refusal('VALUE', 'Text solid dimensions do not resolve cleanly.');
   }
-  const textShape: Extract<SketchShape, { kind: 'text' }> = {
-    kind: 'text',
-    text: node.text,
-    font: node.font,
-    size,
-    at: [0, 0],
-    ...(tracking !== 0 ? { tracking } : {}),
-    tolerance: options.tolerance ?? node.tolerance,
-  };
-  const exploded = explodeSketchTextShape(textShape, {
-    ...options,
-    idPrefix: options.idPrefix ?? `text_${targetIndex}`,
-  });
-  const built = profileOf(exploded.shapes);
+  let explodedShapes: SketchShape[];
+  let explodedCubicCurves: Curve[];
+  if (node.font === undefined || isBuiltinFontSource(node.font)) {
+    const fontId = node.font === undefined ? BUILTIN_FONT_IDS[0] : node.font.builtin;
+    if (node.style === 'single-line' || node.style === 'skeleton') {
+      const strokeRun = buildVectorTextStrokes(node.text, { fontId, style: node.style, size, tracking });
+      explodedShapes = strokeRun.strokes.map(stroke => ({
+        kind: 'polygon',
+        points: stroke.points.map(p => [p[0], p[1]] as [number, number]),
+        closed: stroke.closed,
+      }));
+      if (!strokeRun.strokes.length) throw refusal('BAD_VALUE', 'Text has no strokes to explode.');
+      const firstStroke = strokeRun.strokes[0];
+      const firstSegments: Array<{ kind: 'line'; start: [number, number]; end: [number, number] }> = [];
+      for (let k = 0; k + 1 < firstStroke.points.length; k++) {
+        firstSegments.push({
+          kind: 'line',
+          start: [firstStroke.points[k][0], firstStroke.points[k][1]],
+          end: [firstStroke.points[k + 1][0], firstStroke.points[k + 1][1]],
+        });
+      }
+      if (firstStroke.closed && firstStroke.points.length >= 2) {
+        const last = firstStroke.points[firstStroke.points.length - 1];
+        firstSegments.push({
+          kind: 'line',
+          start: [last[0], last[1]],
+          end: [firstStroke.points[0][0], firstStroke.points[0][1]],
+        });
+      }
+      const endPt = firstStroke.closed
+        ? firstStroke.points[0]
+        : firstStroke.points[firstStroke.points.length - 1];
+      const extraShapes = explodedShapes.slice(1).map(s => ({ ...s, construction: true as const }));
+      const openSketchNode: SketchNode & NodeExtras = {
+        kind: 'sketch',
+        id: node.id ?? `n${nextSerial(doc)}`,
+        profile: 'loop',
+        segments: firstSegments,
+        end: [endPt[0], endPt[1]],
+        closed: firstStroke.closed,
+        ...(extraShapes.length ? { construction: extraShapes } : {}),
+        ...(node.plane ? { plane: { origin: [...node.plane.origin], normal: [...node.plane.normal], xAxis: [...node.plane.xAxis] } } : {}),
+        ...(node.suppressed ? { suppressed: true } : {}),
+        ...(node.bought !== undefined ? { bought: node.bought } : {}),
+        ...(node.held !== undefined ? { held: node.held } : {}),
+      } as SketchNode & NodeExtras;
+      const nextNodes = dropStaleMade(doc.nodes, doc.nodes.map((n, i) => (i === targetIndex ? openSketchNode : n)));
+      return {
+        doc: { ...doc, nodes: nextNodes },
+        sketchIndex: targetIndex,
+        explodedShapesCount: explodedShapes.length,
+        cubicCurves: [],
+      };
+    } else {
+      const strokeWidth = node.strokeWidth === undefined ? undefined : (textDimension(node.strokeWidth, doc.parameters) ?? undefined);
+      const profileRun = buildVectorFontProfiles(node.text, {
+        fontId,
+        size,
+        tracking,
+        strokeWidth,
+        tolerance: options.tolerance ?? node.tolerance,
+      });
+      explodedShapes = [];
+      for (const glyph of profileRun.glyphs) {
+        for (const comp of glyph.components) {
+          explodedShapes.push({
+            kind: 'polygon',
+            points: comp.outer.map(l => [l.start[0], l.start[1]] as [number, number]),
+            closed: true,
+          });
+          for (const hole of comp.holes) {
+            explodedShapes.push({
+              kind: 'polygon',
+              points: hole.map(l => [l.start[0], l.start[1]] as [number, number]),
+              closed: true,
+            });
+          }
+        }
+      }
+      explodedCubicCurves = [];
+    }
+  } else {
+    const textShape: Extract<SketchShape, { kind: 'text' }> = {
+      kind: 'text',
+      text: node.text,
+      font: node.font,
+      size,
+      at: [0, 0],
+      ...(tracking !== 0 ? { tracking } : {}),
+      tolerance: options.tolerance ?? node.tolerance,
+    };
+    const exploded = explodeSketchTextShape(textShape, {
+      ...options,
+      idPrefix: options.idPrefix ?? `text_${targetIndex}`,
+    });
+    explodedShapes = exploded.shapes;
+    explodedCubicCurves = exploded.cubicCurves;
+  }
+  const built = profileOf(explodedShapes);
   if ('error' in built) throw refusal('BAD_VALUE', built.error);
 
   const sketchId = `n${nextSerial(doc)}`;
@@ -134,17 +221,17 @@ export function explodeTextNodeInDoc(
     return {
       doc: { ...doc, nodes: nextNodes },
       sketchIndex: targetIndex,
-      explodedShapesCount: exploded.shapes.length,
-      cubicCurves: exploded.cubicCurves,
+      explodedShapesCount: explodedShapes.length,
+      cubicCurves: explodedCubicCurves,
     };
   }
 
   // Replace standalone solid TextNode with SketchNode + ExtrudeNode and shift downstream node references by +1
-  const height = dimNumber(node.height, doc.parameters);
+  const height = node.height === undefined ? 1 : dimNumber(node.height, doc.parameters);
   const extrudeNode: ModelNode = {
     kind: 'extrude',
     sketch: targetIndex,
-    height: Number.isFinite(height) && height > 0 ? height : node.height,
+    height: Number.isFinite(height) && height > 0 ? height : (node.height ?? 1),
     ...(node.id !== undefined ? { id: node.id } : {}),
     ...(node.suppressed ? { suppressed: true } : {}),
     ...(node.bought !== undefined ? { bought: node.bought } : {}),
@@ -172,8 +259,8 @@ export function explodeTextNodeInDoc(
     doc: nextDoc,
     sketchIndex: targetIndex,
     extrudeIndex: targetIndex + 1,
-    explodedShapesCount: exploded.shapes.length,
-    cubicCurves: exploded.cubicCurves,
+    explodedShapesCount: explodedShapes.length,
+    cubicCurves: explodedCubicCurves,
   };
 }
 

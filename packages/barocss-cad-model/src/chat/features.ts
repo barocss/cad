@@ -69,7 +69,7 @@ const SPECS: Record<string, Spec> = {
   'plane-at-angle': { 'name?': 'text', axis: 'any', angleDeg: 'dim', 'referencePlane?': 'any', 'flip?': 'bool' },
   'three-point-plane': { 'name?': 'text', points: 'any', 'flip?': 'bool' },
   midplane: { 'name?': 'text', a: 'any', b: 'any', 'alternate?': 'bool', 'flip?': 'bool' },
-  text: { text: 'text', font: 'any', size: 'dim', height: 'dim', tolerance: 'num', 'tracking?': 'dim', 'plane?': 'plane' },
+  text: { text: 'text', 'font?': 'any', size: 'dim', 'height?': 'dim', 'style?': 'enum:outline|single-line|skeleton', 'strokeWidth?': 'dim', 'tolerance?': 'num', 'tracking?': 'dim', 'plane?': 'plane' },
   bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
   extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num', 'cutDepth?': 'enum:through', 'thin?': 'any' },
   'thin-extrude': {
@@ -175,7 +175,7 @@ const SPECS: Record<string, Spec> = {
   'unstitch-surface': { version: 'any', parent: 'ref', 'faces?': 'any', 'pieces?': 'int' },
   'untrim-surface': { version: 'any', parent: 'ref', 'faces?': 'any', 'mode?': 'enum:internal|all', 'keepParent?': 'bool' },
   'boundary-fill': { version: 'any', tools: 'any', 'select?': 'any', 'consume?': 'bool' },
-  'text-relief': { parent: 'ref', faces: 'names1', text: 'text', font: 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', tolerance: 'num', 'tracking?': 'dim' },
+  'text-relief': { parent: 'ref', faces: 'names1', text: 'text', 'font?': 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', 'style?': 'enum:outline|single-line|skeleton', 'strokeWidth?': 'dim', 'tolerance?': 'num', 'tracking?': 'dim' },
   'profile-relief': { parent: 'ref', faces: 'names1', sketches: 'sketches1', depth: 'dim', mode: 'enum:emboss|engrave', 'clearance?': 'num' },
   split: { parent: 'ref', at: 'dim', axis: 'enum:x|y|z' },
   defeature: { parent: 'ref', 'removeHoles?': 'any', 'removeFillets?': 'any', 'removeChamfers?': 'any', 'removePockets?': 'any', 'removeBosses?': 'any', 'keepFaces?': 'names' },

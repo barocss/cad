@@ -23,7 +23,7 @@ import { resolveNames } from '../chat/names';
 import { cylindricalWrapCarrier } from '../engine/cylindricalWrap';
 import { captureSignatures } from '../engine/references';
 import { bindParameter } from '../engine/parameters';
-import { fontSourceError, type FontSource } from '../engine/font/source';
+import { builtinFontSource, isBuiltinFontSource, textFontSourceError, type TextFontSource, type TextStyle } from '../doc/fontSource';
 import { resolveSelectionLoftSections } from '../app/faceLoft';
 
 const RECT_RELIEF_OPTION_KEYS = ['min', 'max', 'depth', 'mode'] as const;
@@ -77,15 +77,17 @@ export interface StudioRectangularReliefOptions {
   readonly depth: Dim; readonly mode: 'emboss' | 'engrave';
 }
 
-/** A standalone text extrusion: em size, positive height, chord tolerance and optional scalar spacing/plane. */
+/** A standalone text extrusion or single-line/skeleton engraving text: em size, optional height (required for outline), style, strokeWidth, chord tolerance and optional scalar spacing/plane. */
 export interface StudioTextOptions {
   readonly size: Dim;
-  readonly h: Dim;
+  readonly h?: Dim;
+  readonly style?: TextStyle;
+  readonly strokeWidth?: Dim;
   readonly tolerance?: number;
   readonly tracking?: Dim;
   readonly plane?: PlaneData;
 }
-const TEXT_OPTIONS = new Set(['size', 'h', 'tolerance', 'tracking', 'plane']);
+const TEXT_OPTIONS = new Set(['size', 'h', 'style', 'strokeWidth', 'tolerance', 'tracking', 'plane']);
 
 /** World-XY baseline on one supported +Z top; the selected solid is embossed or engraved. */
 export interface StudioTextReliefOptions {
@@ -93,10 +95,12 @@ export interface StudioTextReliefOptions {
   readonly depth: Dim;
   readonly at: readonly [Dim, Dim];
   readonly mode: 'emboss' | 'engrave';
+  readonly style?: TextStyle;
+  readonly strokeWidth?: Dim;
   readonly tolerance?: number;
   readonly tracking?: Dim;
 }
-const TEXT_RELIEF_OPTIONS = new Set(['size', 'depth', 'at', 'mode', 'tolerance', 'tracking']);
+const TEXT_RELIEF_OPTIONS = new Set(['size', 'depth', 'at', 'mode', 'style', 'strokeWidth', 'tolerance', 'tracking']);
 
 /** Original native UV rectangle on the +Y wall's first quarter; height must equal the cylinder radius. */
 export interface StudioCylindricalWrapOptions { readonly u0: number; readonly u1: number; readonly v0: number; readonly v1: number; readonly height: Dim }
@@ -126,34 +130,63 @@ export class StudioPart extends Part<StudioDoc> {
     return this.next(next, bodyKey({ node: index, side: 'solid' }, next.nodes));
   }
 
-  /** One authored output from original font bytes; separated glyph components may remain several physical bodies. */
-  text(font: FontSource, text: string, options: StudioTextOptions): this {
-    if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.hasOwn(options, 'size') || !Object.hasOwn(options, 'h')) throw refuse('VALUE', 'text takes required size and h options');
-    for (const key of Reflect.ownKeys(options)) if (typeof key !== 'string' || !TEXT_OPTIONS.has(key)) throw refuse('VALUE', 'text options are size, h, tolerance, tracking and plane');
-    const sourceProblem = fontSourceError(font);
+  /** One authored output from original font bytes or the built-in MIT vector font; separated glyph components may remain several physical bodies. */
+  text(text: string, options: StudioTextOptions): this;
+  text(font: TextFontSource, text: string, options: StudioTextOptions): this;
+  text(fontOrText: TextFontSource | string, textOrOptions: string | StudioTextOptions, maybeOptions?: StudioTextOptions): this {
+    const useDefaultBuiltin = typeof fontOrText === 'string' && maybeOptions === undefined && typeof textOrOptions === 'object' && textOrOptions !== null;
+    const font: TextFontSource = useDefaultBuiltin ? builtinFontSource() : fontOrText as TextFontSource;
+    const text = useDefaultBuiltin ? fontOrText : textOrOptions as string;
+    const options = (useDefaultBuiltin ? textOrOptions : maybeOptions) as StudioTextOptions;
+    if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.hasOwn(options, 'size')) throw refuse('VALUE', 'text takes required size and h options');
+    for (const key of Reflect.ownKeys(options)) if (typeof key !== 'string' || !TEXT_OPTIONS.has(key)) throw refuse('VALUE', 'text options are size, h, style, strokeWidth, tolerance, tracking and plane');
+    const isCenterline = options.style === 'single-line' || options.style === 'skeleton';
+    if (!isCenterline && !Object.hasOwn(options, 'h')) throw refuse('VALUE', 'text takes required size and h options');
+    const sourceProblem = textFontSourceError(font);
     if (sourceProblem) throw refuse('VALUE', `the text font: ${sourceProblem}`);
-    let copied: { font: FontSource; options: StudioTextOptions };
+    let copied: { font: TextFontSource; options: StudioTextOptions };
     try { copied = structuredClone({ font, options }); }
     catch { throw refuse('VALUE', 'text source and options must be copied plain values'); }
     const given = copied.options, doc = this.document;
-    const node = { kind: 'text', text, font: copied.font, size: given.size, height: given.h,
-      tolerance: given.tolerance === undefined ? 0.01 : given.tolerance,
+    const isBuiltin = isBuiltinFontSource(copied.font);
+    const node = {
+      kind: 'text',
+      text,
+      font: copied.font,
+      size: given.size,
+      ...(given.h === undefined ? {} : { height: given.h }),
+      ...(given.style === undefined ? {} : { style: given.style }),
+      ...(given.strokeWidth === undefined ? {} : { strokeWidth: given.strokeWidth }),
+      ...(given.tolerance !== undefined ? { tolerance: given.tolerance } : isBuiltin ? {} : { tolerance: 0.01 }),
       ...(given.tracking === undefined ? {} : { tracking: given.tracking }),
-      ...(given.plane === undefined ? {} : { plane: given.plane }) };
+      ...(given.plane === undefined ? {} : { plane: given.plane }),
+    };
     const why = checkNode(node, doc.nodes, doc.parameters, doc.frames?.sections, doc.instances ?? []);
     if (why) throw refuse('VALUE', `the text: ${why}`);
     const index = doc.nodes.length, next = withNode(doc, node as ModelNode);
     bodiesOf(next);
+    if (isCenterline) return this.next(next, this.focus);
     return this.next(next, bodyKey({ node: index, side: 'solid' }, next.nodes));
   }
 
-  /** Modify one selected +Z top from original outlines; the bounded native profile contract rejects unsupported targets. */
-  textRelief(faces: (body: BodyQuery) => FaceQuery, font: FontSource, text: string, options: StudioTextReliefOptions): this {
+  /** Modify one selected +Z top from original outlines or the built-in MIT vector font; the bounded native profile contract rejects unsupported targets. */
+  textRelief(faces: (body: BodyQuery) => FaceQuery, text: string, options: StudioTextReliefOptions): this;
+  textRelief(faces: (body: BodyQuery) => FaceQuery, font: TextFontSource, text: string, options: StudioTextReliefOptions): this;
+  textRelief(
+    faces: (body: BodyQuery) => FaceQuery,
+    fontOrText: TextFontSource | string,
+    textOrOptions: string | StudioTextReliefOptions,
+    maybeOptions?: StudioTextReliefOptions,
+  ): this {
+    const useDefaultBuiltin = typeof fontOrText === 'string' && maybeOptions === undefined && typeof textOrOptions === 'object' && textOrOptions !== null;
+    const font: TextFontSource = useDefaultBuiltin ? builtinFontSource() : fontOrText as TextFontSource;
+    const text = useDefaultBuiltin ? fontOrText : textOrOptions as string;
+    const options = (useDefaultBuiltin ? textOrOptions : maybeOptions) as StudioTextReliefOptions;
     if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.hasOwn(options, 'size') || !Object.hasOwn(options, 'depth') || !Object.hasOwn(options, 'at') || !Object.hasOwn(options, 'mode')) throw refuse('VALUE', 'text relief takes required size, depth, at and mode options');
-    for (const key of Reflect.ownKeys(options)) if (typeof key !== 'string' || !TEXT_RELIEF_OPTIONS.has(key)) throw refuse('VALUE', 'text relief options are size, depth, at, mode, tolerance and tracking');
-    const sourceProblem = fontSourceError(font);
+    for (const key of Reflect.ownKeys(options)) if (typeof key !== 'string' || !TEXT_RELIEF_OPTIONS.has(key)) throw refuse('VALUE', 'text relief options are size, depth, at, mode, style, strokeWidth, tolerance and tracking');
+    const sourceProblem = textFontSourceError(font);
     if (sourceProblem) throw refuse('VALUE', `the text relief font: ${sourceProblem}`);
-    let copied: { font: FontSource; options: StudioTextReliefOptions };
+    let copied: { font: TextFontSource; options: StudioTextReliefOptions };
     try { copied = structuredClone({ font, options }); }
     catch { throw refuse('VALUE', 'text relief source and options must be copied plain values'); }
     const given = copied.options, doc = this.document, before = bodiesOf(doc), target = this.target(), body = before.find(b => b.key === target);
@@ -167,10 +200,22 @@ export class StudioPart extends Part<StudioDoc> {
     if (body.mesh.faces.filter(face => face.name === name).length !== 1) throw refuse('SELECTION_UNKNOWN', `no exact individual face named ${name} on the selected body`);
     const { unknown } = resolveNames([body], { faces: [name] });
     if (unknown.length) throw refuse('SELECTION_UNKNOWN', `no face named ${unknown.join(', ')} on the selected body`);
-    const node = { kind: 'text-relief', parent: refOf(body), faces: [name] as [string], text, font: copied.font,
-      size: given.size, at: given.at, depth: given.depth, mode: given.mode,
-      tolerance: given.tolerance === undefined ? 0.01 : given.tolerance,
-      ...(given.tracking === undefined ? {} : { tracking: given.tracking }) };
+    const isBuiltin = isBuiltinFontSource(copied.font);
+    const node = {
+      kind: 'text-relief',
+      parent: refOf(body),
+      faces: [name] as [string],
+      text,
+      font: copied.font,
+      size: given.size,
+      at: given.at,
+      depth: given.depth,
+      mode: given.mode,
+      ...(given.style === undefined ? {} : { style: given.style }),
+      ...(given.strokeWidth === undefined ? {} : { strokeWidth: given.strokeWidth }),
+      ...(given.tolerance !== undefined ? { tolerance: given.tolerance } : isBuiltin ? {} : { tolerance: 0.01 }),
+      ...(given.tracking === undefined ? {} : { tracking: given.tracking }),
+    };
     const why = checkNode(node, doc.nodes, doc.parameters, doc.frames?.sections, doc.instances ?? []);
     if (why) throw refuse('VALUE', `the text relief: ${why}`);
     const index = doc.nodes.length, next = captureSignatures(withNode(doc, node as ModelNode), [body]);

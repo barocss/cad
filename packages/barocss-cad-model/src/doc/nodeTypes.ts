@@ -23,7 +23,7 @@ import type {
   PointCloudColormap,
 } from '@barocss/cad';
 import type { PointCloudFormat } from '@barocss/plugin-convergent-mesh';
-import type { FontSource } from './fontSource';
+import type { FontSource, TextFontSource, TextStyle } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
 import type { SketchLinearPattern, SketchOffsetCornerStyle, SketchOffsetSide, SketchOffsetSpec, SketchReferenceDimension, SketchRule } from './sketchTypes';
@@ -101,10 +101,35 @@ export interface RegionExtrudeNode {
   boundary: { side: string; ends: [[number, number], [number, number]] }[];
 }
 export interface DocPlane { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number]; frame?: 'local' | 'world' }
-/** A standalone solid from a scalar run. Size is em height; tolerance is an explicit chord-error bound. */
-export interface TextNode { kind: 'text'; text: string; font: FontSource; size: Dim; height: Dim; tolerance: number; tracking?: Dim; plane?: DocPlane }
-/** Bounded +Z cap text modifier. The kernel derives the current top level from the selected parent face. */
-export interface TextReliefNode { kind: 'text-relief'; parent: BodyRef; faces: [string]; text: string; font: FontSource; size: Dim; at: [Dim, Dim]; depth: Dim; mode: 'emboss' | 'engrave'; tolerance: number; tracking?: Dim }
+/** A standalone text feature (extruded solid outline or single-line/skeleton centerline path). Font defaults to built-in MIT vector font when omitted. */
+export interface TextNode {
+  kind: 'text';
+  text: string;
+  font?: TextFontSource;
+  style?: TextStyle;
+  size: Dim;
+  height?: Dim;
+  strokeWidth?: Dim;
+  tolerance?: number;
+  tracking?: Dim;
+  plane?: DocPlane;
+}
+/** Bounded +Z cap text modifier. Font defaults to built-in MIT vector font when omitted. */
+export interface TextReliefNode {
+  kind: 'text-relief';
+  parent: BodyRef;
+  faces: [string];
+  text: string;
+  font?: TextFontSource;
+  style?: TextStyle;
+  size: Dim;
+  at: [Dim, Dim];
+  depth: Dim;
+  strokeWidth?: Dim;
+  mode: 'emboss' | 'engrave';
+  tolerance?: number;
+  tracking?: Dim;
+}
 /** Bounded +Z cap profile relief from 1..64 component sketches. */
 export interface ProfileReliefNode { kind: 'profile-relief'; parent: BodyRef; faces: [string]; sketches: number[]; depth: Dim; mode: 'emboss' | 'engrave'; clearance?: number }
 /** Fillet weld bead on a frame member end, a gusset's seams, or an end cap's seam. */
