@@ -9,7 +9,7 @@ import { evaluateNurbs2, nurbs2Domain } from '../nurbs/curves/nurbs-subcurve-2d.
 import { prismaticFromProfile, brepFromPrismatic, type PrismaticSolid } from './prismatic-solid.js';
 import { draftedExtrusion } from './drafted-extrusion.js';
 import { revolveProfile } from './revolve.js';
-import { extractPlanarSupport } from './construction-planes.js';
+import { extractPlanarSupport, resolveBrepFacesByNames } from './construction-planes.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
@@ -797,6 +797,67 @@ function buildExtrudedRegionSolid(
   return { kind: 'brep', brep: transformBrep(localPlaced, { matrix: frame.m, offset: frame.o }) };
 }
 
+function buildSafeDraftedRegion(
+  outer: readonly ProfileSegmentInput[],
+  holes: readonly (readonly ProfileSegmentInput[])[],
+  frame: Frame | undefined,
+  wStart: number,
+  dirSign: 1 | -1,
+  minReqHeight: number,
+  desiredHeight: number,
+  draft: number,
+  tag: string,
+): { readonly solid: Solid; readonly actualHeight: number } {
+  if (draft === 0) {
+    return {
+      solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * desiredHeight, 0, tag),
+      actualHeight: desiredHeight,
+    };
+  }
+  const reachesRequestedHeight = (solid: Solid, h: number): boolean => {
+    if (solid.kind !== 'brep') return true;
+    let maxRel = -Infinity;
+    for (const v of solid.brep.vertices) {
+      const rel = (worldToLocalPoint(v.point, frame)[2] - wStart) * dirSign;
+      if (rel > maxRel) maxRel = rel;
+    }
+    return Math.abs(maxRel - h) <= 1e-3;
+  };
+
+  const candidates: number[] = [];
+  const pushUnique = (h: number) => {
+    if (!(h > 1e-4) || !Number.isFinite(h)) return;
+    if (!candidates.some(c => Math.abs(c - h) < 1e-5)) candidates.push(h);
+  };
+  pushUnique(desiredHeight);
+  if (desiredHeight > minReqHeight + 1e-4) {
+    const extra = desiredHeight - minReqHeight;
+    for (const frac of [0.5, 0.25, 0.1]) {
+      pushUnique(minReqHeight + extra * frac);
+    }
+    for (const absPad of [2.0, 0.5, 0.15, 0.05]) {
+      if (minReqHeight + absPad < desiredHeight) pushUnique(minReqHeight + absPad);
+    }
+  }
+  let lastErr: unknown;
+  for (const h of candidates) {
+    try {
+      const solid = buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * h, draft, tag);
+      if (reachesRequestedHeight(solid, h)) {
+        return { solid, actualHeight: h };
+      }
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr !== undefined) throw lastErr;
+  const hFinal = Math.max(1e-3, minReqHeight + 0.05);
+  return {
+    solid: buildExtrudedRegionSolid(outer, holes, frame, wStart, wStart + dirSign * hFinal, draft, tag),
+    actualHeight: hFinal,
+  };
+}
+
 // ---- 1. Extrude With Termination (`To Next`, Construction Plane/Point `To` & `From`) -----------
 
 export interface SolveExtrudeWithTerminationInput {
@@ -952,8 +1013,15 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
     } else if (to.kind === 'plane') {
       resolvedEndPlane = buildLocalPlaneEval(to.plane, frame, 0, 'Termination', fail);
     } else if (to.kind === 'object' && to.faces?.length) {
+      const tBrep = ops.brepOf(to.part, `${at}_toObj`);
+      let matchedFaces: BrepFace[];
       try {
-        const tBrep = ops.brepOf(to.part, `${at}_toObj`);
+        matchedFaces = resolveBrepFacesByNames(tBrep, to.faces, 'Termination face');
+      } catch (err) {
+        return fail('REFERENCE', err instanceof Error ? err.message : `Termination face reference could not be resolved`);
+      }
+      const allPlanar = matchedFaces.every(f => f.analytic?.kind === 'plane' || faceGeometry(f).kind === 'plane');
+      if (allPlanar) {
         const sup = extractPlanarSupport(tBrep, to.faces);
         resolvedEndPlane = buildLocalPlaneEval(
           { point: sup.origin, normal: sup.normal },
@@ -962,7 +1030,7 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           'Termination face',
           fail,
         );
-      } catch {
+      } else {
         fallbackToObjectBody = to.part;
       }
     }
@@ -1028,27 +1096,57 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         } else {
           const span = Math.max(10, Math.abs(eExt.maxW - sExt.minW), Math.abs(sExt.maxW - eExt.minW));
           const pad = Math.max(20, span * 0.5);
-          const wLo = Math.min(sExt.minW, eExt.minW) - pad;
-          const wHi = Math.max(sExt.maxW, eExt.maxW) + pad;
-          solid = buildExtrudedRegionSolid(
+          const backPad = startEval.flat
+            ? 0
+            : draft === 0
+              ? pad
+              : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+          const wStart = startEval.flat
+            ? startEval.evalW(0, 0)
+            : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
+          const endDirReach = resolvedEndPlane.flat
+            ? (resolvedEndPlane.evalW(0, 0) - wStart) * dirSign
+            : dirSign > 0
+              ? eExt.maxW - wStart
+              : wStart - eExt.minW;
+          let fwdPad = 0;
+          if (!resolvedEndPlane.flat) {
+            if (draft === 0) {
+              fwdPad = pad;
+            } else {
+              const nEndLocal = worldToLocalVector(resolvedEndPlane.worldNormal, frame);
+              const slope = Math.hypot(nEndLocal[0], nEndLocal[1]) / Math.max(1e-6, Math.abs(nEndLocal[2]));
+              const tanDraft = Math.abs(Math.tan((draft * Math.PI) / 180));
+              const tiltGrowth = (endDirReach * tanDraft * slope) / Math.max(0.15, 1 - tanDraft * slope);
+              fwdPad = Math.max(2.0, Math.min(pad, tiltGrowth * 2 + 2.0));
+            }
+          }
+          const built = buildSafeDraftedRegion(
             reg.outer,
             reg.holes,
             frame,
-            dirSign > 0 ? wLo : wHi,
-            dirSign > 0 ? wHi : wLo,
+            wStart,
+            dirSign,
+            endDirReach,
+            endDirReach + fwdPad,
             draft,
             `${rTag}_raw`,
           );
+          solid = built.solid;
           const rawBrep = ops.brepOf({ solid }, `${rTag}_raw`);
           const box = brepBounds(rawBrep);
-          // Start plane: keep the +dirSign side of startEval
-          const startKeepNormal = scale(startEval.worldNormal, dirSign);
-          const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, box, `${rTag}_hs_start`);
-          solid = ops.boolean(solid, startHalf, 'intersection', `${rTag}_clip_start`);
-          // End plane: keep the -dirSign side of resolvedEndPlane
-          const endKeepNormal = scale(resolvedEndPlane.worldNormal, -dirSign);
-          const endHalf = buildPlaneHalfSpaceSolid(resolvedEndPlane.worldPoint, endKeepNormal, box, `${rTag}_hs_end`);
-          solid = ops.boolean(solid, endHalf, 'intersection', rTag);
+          if (!startEval.flat) {
+            // Start plane: keep the +dirSign side of startEval
+            const startKeepNormal = scale(startEval.worldNormal, dirSign);
+            const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, box, `${rTag}_hs_start`);
+            solid = ops.boolean(solid, startHalf, 'intersection', resolvedEndPlane.flat ? rTag : `${rTag}_clip_start`);
+          }
+          if (!resolvedEndPlane.flat) {
+            // End plane: keep the -dirSign side of resolvedEndPlane
+            const endKeepNormal = scale(resolvedEndPlane.worldNormal, -dirSign);
+            const endHalf = buildPlaneHalfSpaceSolid(resolvedEndPlane.worldPoint, endKeepNormal, box, `${rTag}_hs_end`);
+            solid = ops.boolean(solid, endHalf, 'intersection', rTag);
+          }
         }
         validateBrepStrict(solid, ops, rTag, 'Extrude termination', fail);
         regionSolids.push(solid);
@@ -1180,26 +1278,43 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         const airGap = minNextEnterT - maxExitT;
         if (airGap > 0.05) {
           const exitPad = Number.isFinite(airGap) ? Math.min(1.0, 0.25 * airGap) : 1.0;
-          const startPad = minBackClearance > 0.02
+          const startPad = draft === 0 && minBackClearance > 0.02
             ? Math.min(0.5, Number.isFinite(minBackClearance) ? 0.25 * minBackClearance : 0.5)
             : 0;
           let cutter: Solid;
           if (startEval.flat) {
             const w0 = startEval.evalW(0, 0);
             const wStartPadded = w0 - dirSign * startPad;
-            const wEndPadded = w0 + dirSign * (maxExitT + exitPad);
-            cutter = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStartPadded, wEndPadded, draft, `${rTag}_cut`);
+            const built = buildSafeDraftedRegion(
+              reg.outer,
+              reg.holes,
+              frame,
+              wStartPadded,
+              dirSign,
+              startPad + maxExitT,
+              startPad + maxExitT + exitPad,
+              draft,
+              `${rTag}_cut`,
+            );
+            cutter = built.solid;
           } else {
             const pad = Math.max(20, maxExitT * 0.5);
-            const wLo = sExt.minW - (dirSign < 0 ? maxExitT + exitPad : 0) - pad;
-            const wHi = sExt.maxW + (dirSign > 0 ? maxExitT + exitPad : 0) + pad;
-            cutter = buildExtrudedRegionSolid(
-              reg.outer, reg.holes, frame,
-              dirSign > 0 ? wLo : wHi,
-              dirSign > 0 ? wHi : wLo,
+            const backPad = draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+            const wStart0 = dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad;
+            const startSpan = sExt.maxW - sExt.minW;
+            const minReq = backPad + startSpan + maxExitT + exitPad;
+            const built = buildSafeDraftedRegion(
+              reg.outer,
+              reg.holes,
+              frame,
+              wStart0,
+              dirSign,
+              minReq,
+              minReq + (draft === 0 ? pad : 2.0),
               draft,
               `${rTag}_cut_raw`,
             );
+            cutter = built.solid;
             const rawBox = brepBounds(ops.brepOf({ solid: cutter }, `${rTag}_cut_raw`));
             const startKeepNormal = scale(startEval.worldNormal, dirSign);
             const startPtShifted = add(startEval.worldPoint, scale(rayDir, -startPad));
@@ -1213,12 +1328,12 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
           // Overlapping exit & Wall #2 elevations (e.g., steeply sloped cavity):
           // isolate exact first-wall solid plug via connected components of (P_long ∩ B_host).
           const pad = Math.max(20, 0.5 * maxExitT);
-          const farSpan = maxExitT + pad;
+          const backPad = startEval.flat ? 0 : (draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5)));
           const wStart0 = startEval.flat
-            ? (dirSign > 0 ? sExt.minW : sExt.maxW)
-            : (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
-          const wFar = (dirSign > 0 ? sExt.maxW : sExt.minW) + dirSign * farSpan;
-          let pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStart0, wFar, draft, `${rTag}_long`);
+            ? startEval.evalW(0, 0)
+            : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
+          const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
+          let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`).solid;
           if (!startEval.flat) {
             const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
             const startKeepNormal = scale(startEval.worldNormal, dirSign);
@@ -1240,12 +1355,12 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
       } else {
         // op === 'new' | 'join' starting inside solid: clip to first exit plug
         const pad = Math.max(20, 0.5 * maxExitT);
-        const farSpan = maxExitT + pad;
+        const backPad = startEval.flat ? 0 : (draft === 0 ? pad : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5)));
         const wStart0 = startEval.flat
-          ? (dirSign > 0 ? sExt.minW : sExt.maxW)
-          : (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
-        const wFar = (dirSign > 0 ? sExt.maxW : sExt.minW) + dirSign * farSpan;
-        let pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wStart0, wFar, draft, `${rTag}_long`);
+          ? startEval.evalW(0, 0)
+          : (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
+        const minReq = backPad + (sExt.maxW - sExt.minW) + maxExitT;
+        let pLong = buildSafeDraftedRegion(reg.outer, reg.holes, frame, wStart0, dirSign, minReq, minReq + pad, draft, `${rTag}_long`).solid;
         if (!startEval.flat) {
           const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
           const startKeepNormal = scale(startEval.worldNormal, dirSign);
@@ -1295,18 +1410,50 @@ export function solveExtrudeWithTermination(input: SolveExtrudeWithTerminationIn
         }
       }
       const startMinDirW = dirSign > 0 ? sExt.minW : -sExt.maxW;
+      const startMaxDirW = dirSign > 0 ? sExt.maxW : -sExt.minW;
       const farMargin = Math.max(25, 0.5 * Math.max(maxFirstHitT, hitMaxW - startMinDirW));
-      const wFarDir = Math.max(startMinDirW + maxFirstHitT, hitMaxW) + farMargin;
-      const wFar = wFarDir * dirSign;
+      const desiredFarDir = Math.max(startMaxDirW + maxFirstHitT, hitMaxW) + farMargin;
 
       let pLong: Solid;
+      let wFarDir: number;
       if (startEval.flat) {
         const w0 = startEval.evalW(0, 0);
-        pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, w0, wFar, draft, `${rTag}_long`);
+        const w0Dir = w0 * dirSign;
+        const minReq = Math.max(0.5, maxFirstHitT + 0.25);
+        const built = buildSafeDraftedRegion(
+          reg.outer,
+          reg.holes,
+          frame,
+          w0,
+          dirSign,
+          minReq,
+          Math.max(minReq, desiredFarDir - w0Dir),
+          draft,
+          `${rTag}_long`,
+        );
+        pLong = built.solid;
+        wFarDir = w0Dir + built.actualHeight;
       } else {
         const pad = Math.max(20, maxFirstHitT * 0.5);
-        const wBack = (dirSign > 0 ? sExt.minW - pad : sExt.maxW + pad);
-        pLong = buildExtrudedRegionSolid(reg.outer, reg.holes, frame, wBack, wFar, draft, `${rTag}_long`);
+        const backPad = draft === 0
+          ? pad
+          : Math.max(0.5, Math.min(4.0, (sExt.maxW - sExt.minW) * Math.abs(Math.tan((draft * Math.PI) / 180)) + 0.5));
+        const wBack = (dirSign > 0 ? sExt.minW - backPad : sExt.maxW + backPad);
+        const wBackDir = wBack * dirSign;
+        const minReq = Math.max(0.5, (startMaxDirW - wBackDir) + maxFirstHitT + 0.25);
+        const built = buildSafeDraftedRegion(
+          reg.outer,
+          reg.holes,
+          frame,
+          wBack,
+          dirSign,
+          minReq,
+          Math.max(minReq, desiredFarDir - wBackDir),
+          draft,
+          `${rTag}_long`,
+        );
+        pLong = built.solid;
+        wFarDir = wBackDir + built.actualHeight;
         const rawBox = brepBounds(ops.brepOf({ solid: pLong }, `${rTag}_long`));
         const startKeepNormal = scale(startEval.worldNormal, dirSign);
         const startHalf = buildPlaneHalfSpaceSolid(startEval.worldPoint, startKeepNormal, rawBox, `${rTag}_hs0`);

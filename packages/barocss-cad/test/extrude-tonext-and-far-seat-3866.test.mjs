@@ -701,3 +701,121 @@ test('#3866 Through-Hole Far-Side Seat: refuses blind holes, far: "same" without
     /finite/,
   );
 });
+
+test('#3983 Extrude to: { target, faces } explicitly refuses parallel planar faces and nonexistent face refs without silent fallback', () => {
+  // 1. Planar face parallel to extrude direction (+Z) MUST throw EXTRUDE_PLANE_PARALLEL
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'sk_box', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+      { id: 'box', kind: 'extrude', sketch: 'sk_box', from: 10, height: 10 },
+      { id: 'sk_boss', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'boss', kind: 'extrude', sketch: 'sk_boss', to: { target: 'box', faces: ['box.side0'] }, op: 'new' },
+    ])),
+    /EXTRUDE_PLANE_PARALLEL/,
+  );
+
+  // 2. Nonexistent face name MUST throw REFERENCE error instead of silently falling back to body To Next
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'sk_box', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+      { id: 'box', kind: 'extrude', sketch: 'sk_box', from: 10, height: 10 },
+      { id: 'sk_boss', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'boss', kind: 'extrude', sketch: 'sk_boss', to: { target: 'box', faces: ['box.nonexistent'] }, op: 'new' },
+    ])),
+    /not found|REFERENCE/i,
+  );
+});
+
+test('#3983 Extrude draft !== 0 preserves exact start cross-section area on sloped end plane and does not collapse in To Next padding', () => {
+  // Sloped end plane: z(x) = 10 + 0.2*x => normal = (-0.2, 0, 1) normalized
+  const nLen = Math.hypot(-0.2, 0, 1);
+  const slopedEnd = {
+    origin: [0, 0, 10],
+    normal: [-0.2 / nLen, 0, 1 / nLen],
+    xAxis: [0, 1, 0],
+  };
+
+  // Both draft: +10 (inward taper) and draft: -10 (outward taper) on 10x10 XY sketch at z=0
+  for (const draftDeg of [10, -10]) {
+    const snap = evaluateCadPart(docOf([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', draft: draftDeg, to: { plane: slopedEnd }, op: 'new' },
+    ]));
+    const out = outputOf(snap, 'ex');
+    assertStrictValid(out, `sloped end plane with draft=${draftDeg}`);
+
+    // Verify z=0 bottom face footprint spans exact [0, 10] x [0, 10] (area = 100.0 mm^2, zero padding distortion!)
+    const z0Verts = out.brep.vertices.filter(v => Math.abs(v.point[2]) < 1e-4);
+    assert.ok(z0Verts.length >= 4, `expected >= 4 vertices at z=0 for draft=${draftDeg}`);
+    const xs = z0Verts.map(v => v.point[0]);
+    const ys = z0Verts.map(v => v.point[1]);
+    const dx = Math.max(...xs) - Math.min(...xs);
+    const dy = Math.max(...ys) - Math.min(...ys);
+    assert.ok(Math.abs(dx * dy - 100) < 1e-3, `draft=${draftDeg} z=0 area must be 100 mm^2, got ${(dx * dy).toFixed(4)}`);
+  }
+
+  // Inward & outward draft with To Next against ceiling slab z in [10, 18] must NOT collapse inside artificial farMargin!
+  for (const draftDeg of [10, -10]) {
+    const snap = evaluateCadPart(docOf([
+      { id: 'sk_ceil', kind: 'sketch', profile: 'rectangle', min: [-10, -10], max: [20, 20] },
+      { id: 'ceil', kind: 'extrude', sketch: 'sk_ceil', from: 10, height: 8 },
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', draft: draftDeg, to: 'next', op: 'new' },
+    ]));
+    const out = outputOf(snap, 'ex');
+    assertStrictValid(out, `To Next with draft=${draftDeg}`);
+    const z0Verts = out.brep.vertices.filter(v => Math.abs(v.point[2]) < 1e-4);
+    const dx = Math.max(...z0Verts.map(v => v.point[0])) - Math.min(...z0Verts.map(v => v.point[0]));
+    const dy = Math.max(...z0Verts.map(v => v.point[1])) - Math.min(...z0Verts.map(v => v.point[1]));
+    assert.ok(Math.abs(dx * dy - 100) < 1e-3, `To Next draft=${draftDeg} z=0 area must be 100 mm^2, got ${(dx * dy).toFixed(4)}`);
+  }
+});
+
+test('#3984 Hole with flat fromObject inside solid cuts strictly from sStart with zero 0.5 mm backward overcut', () => {
+  // 1. 40x40x20 block (z in [0, 20], vol = 32000), blind interior hole from z=15 down to z=5, radius=3
+  const snap1 = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'plate', kind: 'extrude', sketch: 'sk', height: 20 },
+    {
+      id: 'h',
+      kind: 'hole',
+      target: 'plate',
+      center: [20, 20],
+      radius: 3,
+      fromObject: { constructPoint: [20, 20, 15] },
+      to: { constructPoint: [20, 20, 5] },
+    },
+  ]));
+  const out1 = outputOf(snap1, 'h');
+  assertStrictValid(out1, 'interior flat fromObject -> to constructPoint hole');
+  const expectedVol1 = 32000 - Math.PI * 9 * 10;
+  const actualVol1 = volOf(snap1, 'h');
+  assert.ok(
+    Math.abs(actualVol1 - expectedVol1) < 0.05,
+    `expected exact interior hole remaining volume ${expectedVol1.toFixed(3)}, got ${actualVol1.toFixed(3)}`,
+  );
+
+  // 2. Same block with interior planeRef at z=15 and to: 'through' cuts ONLY z in [0, 15] (depth 15.0 mm)
+  const snap2 = evaluateCadPart(docOf([
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'plate', kind: 'extrude', sketch: 'sk', height: 20 },
+    { id: 'pl_z15', kind: 'offset-plane', source: { plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, offset: 15 },
+    {
+      id: 'h',
+      kind: 'hole',
+      target: 'plate',
+      center: [20, 20],
+      radius: 3,
+      fromObject: { planeRef: 'pl_z15' },
+      to: 'through',
+    },
+  ]));
+  const out2 = outputOf(snap2, 'h');
+  assertStrictValid(out2, 'interior flat planeRef -> through hole');
+  const expectedVol2 = 32000 - Math.PI * 9 * 15;
+  const actualVol2 = volOf(snap2, 'h');
+  assert.ok(
+    Math.abs(actualVol2 - expectedVol2) < 0.05,
+    `expected exact interior through-hole remaining volume ${expectedVol2.toFixed(3)}, got ${actualVol2.toFixed(3)}`,
+  );
+});

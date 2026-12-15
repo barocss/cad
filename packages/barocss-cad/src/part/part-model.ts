@@ -120,6 +120,7 @@ import {
   analyzeHoleExitAcrossTargets,
   buildHoleSeatCutter,
   buildPlaneHalfSpaceSolid,
+  isPointInsideBrep,
   resolveHoleBoundaryAlongAxis,
   resolveOriginPlane,
   validateHoleSeatSpec,
@@ -2167,11 +2168,32 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const isThrough = sEnd === null;
           const drillSpan = Math.max(10, sMaxAll - sMinAll);
           const pad = Math.max(2, 0.1 * drillSpan);
+          // Ensure right-handed orthonormal frame (uAxis, wAxis, drillDir)
+          const wAxis = unit(cross(drillDir, uAxis));
+          const uOrtho = unit(cross(wAxis, drillDir));
+          // For flat fromObject, only add a 0.5 mm coplanar-clearing lead-in when behind sStart is outside all target solids;
+          // if fromObject sits inside solid material, start strictly at sStart to avoid a 0.5 mm overcut (#3984).
+          let flatFromBackPad = 0.5;
+          if (fromBoundary && !tiltedStartPlane) {
+            const probeS = sStart - 1e-3;
+            const probeCenter = add(axisOrigin, scale(drillDir, probeS));
+            const rProbe = r * 0.9;
+            const behindProbes: Point[] = [
+              probeCenter,
+              add(probeCenter, scale(uOrtho, rProbe)),
+              add(probeCenter, scale(uOrtho, -rProbe)),
+              add(probeCenter, scale(wAxis, rProbe)),
+              add(probeCenter, scale(wAxis, -rProbe)),
+            ];
+            if (targetBreps.some(tb => behindProbes.some(pt => isPointInsideBrep(pt, tb)))) {
+              flatFromBackPad = 0;
+            }
+          }
           const sCutter0 = isThrough && !fromBoundary
             ? sMinAll - 1
             : tiltedStartPlane
               ? Math.min(sStart, sMinAll) - pad
-              : sStart - (fromBoundary ? 0.5 : Math.min(1, sEnd !== null ? 0.01 * (sEnd - sStart) : 1));
+              : sStart - (fromBoundary ? flatFromBackPad : Math.min(1, sEnd !== null ? 0.01 * (sEnd - sStart) : 1));
           const sCutter1 = isThrough
             ? sMaxAll + 1
             : tiltedEndPlane
@@ -2184,9 +2206,6 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             height: Math.max(1e-4, sCutter1 - sCutter0),
             tag: at,
           });
-          // Ensure right-handed orthonormal frame (uAxis, wAxis, drillDir)
-          const wAxis = unit(cross(drillDir, uAxis));
-          const uOrtho = unit(cross(wAxis, drillDir));
           const cylMatrix: BrepAffine['matrix'] = [
             uOrtho[0], wAxis[0], drillDir[0],
             uOrtho[1], wAxis[1], drillDir[1],

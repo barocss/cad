@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { evaluateDoc, type BodyResult } from '../src/engine/evaluate';
 import { emptyDoc, withNode, type StudioDoc } from '../src/engine/doc';
+import { flattenPlan } from '../src/engine/flatten';
+import { addPart } from '../src/assembly/edit';
 import { parentsOf, leafBodies } from '../src/doc/graph';
 import { featureLabel } from '../src/doc/labels';
 import { ExtrudeNodeSchema, HoleNodeSchema, RevolveNodeSchema } from '../src/schema/nodes';
 
 function evalBodies(doc: StudioDoc): BodyResult[] {
   const res = evaluateDoc(doc, 1);
-  assert.ok(res.ok, res.ok ? '' : `${res.error.title}: ${res.error.hint}`);
+  assert.ok(res.ok, res.ok ? '' : `${res.error.title}: ${res.error.hint} (${res.error.detail ?? ''})`);
   return res.bodies;
 }
 
@@ -155,4 +157,77 @@ test('#3866 cad-model: Circular pattern of 4 through-holes with far-side counter
     Math.abs(bodies[0].volume - expectedVol) < 0.1,
     `expected ${expectedVol.toFixed(3)}, got ${bodies[0].volume.toFixed(3)}`,
   );
+});
+
+test('#3983 cad-model: flattenPlan shifts extrude.to.faces feature IDs and buildPartDocument suppresses revolve/hole on suppressed boundaries', () => {
+  // 1. Assembly with own base nodes (n0, n1) + instance containing extrude.to = { target, faces: ['n1.bottom'] }
+  let baseDoc: StudioDoc = emptyDoc();
+  baseDoc = withNode(baseDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] }); // n0
+  baseDoc = withNode(baseDoc, { kind: 'extrude', sketch: 0, height: 10 }); // n1
+
+  let instDoc: StudioDoc = emptyDoc();
+  instDoc = withNode(instDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] }); // n0
+  instDoc = withNode(instDoc, { kind: 'extrude', sketch: 0, from: 10, height: 10 }); // n1
+  instDoc = withNode(instDoc, { kind: 'sketch', profile: 'rectangle', min: [2, 2], max: [8, 8] }); // n2
+  instDoc = withNode(instDoc, { kind: 'extrude', sketch: 2, to: { target: { node: 1, side: 'solid' }, faces: ['n1.bottom'] }, op: 'new' }); // n3
+
+  const assemblyDoc = addPart(baseDoc, { name: 'inst1', doc: instDoc, position: [50, 0, 0] }).doc;
+
+  const flat = flattenPlan(assemblyDoc);
+  assert.equal(flat.placed.length, 1);
+  const serial = flat.placed[0].serial;
+  assert.ok(serial > 0, `expected positive serial shift, got ${serial}`);
+  const shiftedExtrude = flat.doc.nodes.find(
+    n => n.kind === 'extrude' && n.to && typeof n.to === 'object' && 'faces' in n.to,
+  );
+  assert.ok(shiftedExtrude && shiftedExtrude.kind === 'extrude' && shiftedExtrude.to && typeof shiftedExtrude.to === 'object' && 'faces' in shiftedExtrude.to);
+  assert.deepEqual(shiftedExtrude.to.faces, [`n${1 + serial}.bottom`]);
+
+  // Verify the flattened assembly actually evaluates cleanly through the kernel (proving the shifted face ref resolves!)
+  const flatBodies = evalBodies(flat.doc);
+  assert.equal(flatBodies.length, 3);
+
+  // 2. Revolve & Hole referencing suppressed planeRef / skeleton must suppress cleanly without crashing
+  let supDoc: StudioDoc = emptyDoc();
+  supDoc = withNode(supDoc, { kind: 'offset-plane', source: { kind: 'plane', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, offset: 15, suppressed: true }); // 0
+  supDoc = withNode(supDoc, { kind: 'skeleton', points: [[20, 20, 5], [20, 20, 15]], segments: [[0, 1]], suppressed: true }); // 1
+  supDoc = withNode(supDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] }); // 2
+  supDoc = withNode(supDoc, { kind: 'extrude', sketch: 2, height: 20 }); // 3
+  // Hole referencing suppressed skeleton ONLY -> must pass unmodified base block through cleanly
+  supDoc = withNode(supDoc, {
+    kind: 'hole',
+    parent: { node: 3, side: 'solid' },
+    center: [20, 20],
+    radius: 3,
+    to: { constructPoint: { node: 1, point: 0 } },
+  }); // 4
+  // Hole referencing suppressed planeRef ONLY -> must also pass unmodified base block through cleanly
+  supDoc = withNode(supDoc, {
+    kind: 'hole',
+    parent: { node: 4, side: 'solid' },
+    center: [10, 10],
+    radius: 2,
+    fromObject: { planeRef: 0 },
+  }); // 5
+  supDoc = withNode(supDoc, { kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [15, 10] }); // 6
+  // Revolve referencing suppressed planeRef -> must suppress cleanly without crashing
+  supDoc = withNode(supDoc, {
+    kind: 'revolve',
+    sketch: 6,
+    axis: 'y',
+    origin: [0, 0],
+    to: { planeRef: 0 },
+  }); // 7
+  // Revolve referencing suppressed skeleton -> must suppress cleanly without crashing
+  supDoc = withNode(supDoc, {
+    kind: 'revolve',
+    sketch: 6,
+    axis: 'y',
+    origin: [0, 0],
+    to: { constructPoint: { node: 1, point: 0 } },
+  }); // 8
+
+  const supBodies = evalBodies(supDoc);
+  assert.equal(supBodies.length, 1, 'suppressed-boundary revolves must be dropped while holes pass base block through');
+  assert.ok(Math.abs(supBodies[0].volume - 32000) < 0.05, `expected unmodified block volume 32000, got ${supBodies[0].volume}`);
 });
