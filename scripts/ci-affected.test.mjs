@@ -87,3 +87,17 @@ test('forceAll or empty changed file list safely enables all lanes', () => {
   assert.equal(classifyChangedFiles([], { forceAll: false }).run_projection, true);
   assert.equal(classifyChangedFiles(['apps/library-docs/README.md'], { forceAll: true }).run_tests, true);
 });
+
+test('cad-interop world-reader contract examples trigger type-check and library build lanes', () => {
+  const res = classifyChangedFiles([
+    'packages/barocss-cad-interop/examples/paired-surface-material-body-world-points-physical-contract.ts',
+  ]);
+  assert.deepEqual(res, {
+    run_type_check: true,
+    run_libs_build: true,
+    run_apps_build: true,
+    run_docs: false,
+    run_tests: true,
+    run_projection: false,
+  });
+});

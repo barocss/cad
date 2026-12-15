@@ -46,6 +46,7 @@ description: BaroCSS CAD & CAD Studio non-negotiable engineering completeness, a
 
 ## 8. Release Safety, GitHub-Only QA Triage & Microkernel Boundary
 - **Local Execution Before PR**: Always execute every newly added or modified test file locally (`node --test` / `pnpm test`) alongside `eslint`, `type-check`, and `pnpm check:antipatterns` BEFORE pushing a PR — never push untested files straight to CI.
+- **No Issue-Numbered One-Off Test Explosion**: Do NOT create new issue-numbered one-off test files (`*-<issue>.test.{ts,mjs}`) for bug fixes or incremental features. Append regression and feature test cases directly to the existing domain/subsystem test file instead (create a new domain test file ONLY when introducing a brand-new subsystem).
 - **Strict `publish_npm=false` Releases**: Trigger `barocss/cad` releases with `publish_npm=false` (GitHub Release `13/13` `.tgz` tarballs ONLY). Never publish to npmjs.org unless the user explicitly authorizes it.
 - **GitHub Issues Only**: Conduct all QA intake, triage, and verification reporting strictly via GitHub Issues/PRs — never poll or write local `.relay/` or `GEMINI_QA_INBOX.md` files.
 - **3-Tier Priority & Hidden-P1 Audit**: Prioritize **1. Core Kernel & Core SDK (`@barocss/cad*`) → 2. CAD Studio (`barocss/cad-studio`) → 3. External Plugins (`@barocss/plugin-*`)**. Always verify unlabeled and `[P2]` core issues against `origin/main` source code to catch hidden P0/P1 geometry/crash/security bugs before deferring to backlog.

@@ -1,0 +1,220 @@
+#!/usr/bin/env node
+/* eslint-disable no-console */
+/**
+ * Runs any package test files (`packages/<pkg>/test(s)/*.test.{ts,mjs}`) added or modified
+ * in the current PR/push using each package's native test runner.
+ *
+ * Deleted test files are skipped gracefully; if no existing package test files changed,
+ * the script exits 0 cleanly as a no-op.
+ *
+ * Usage (in GitHub Actions):
+ *   node scripts/run-changed-tests.mjs
+ * Usage (local dry-run / explicit list):
+ *   node scripts/run-changed-tests.mjs --files "packages/barocss-cad/test/error-codes.test.mjs" --dry-run
+ */
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+const PACKAGE_TEST_FILE_RE = /^packages\/([^/]+)\/(tests?)\/([^/]+\.test\.(?:ts|mjs))$/;
+
+function tryGit(args, cwd = REPO_ROOT) {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve changed repository file paths from GitHub Actions environment variables.
+ * Uses `--diff-filter=ACMR` so deleted files are excluded upfront.
+ */
+export function detectChangedFilesFromGitEnv(env = process.env, { cwd = REPO_ROOT } = {}) {
+  const eventName = env.EVENT_NAME ?? '';
+  if (eventName === 'workflow_dispatch') {
+    return { files: [], skippedReason: 'workflow_dispatch' };
+  }
+
+  const baseSha =
+    eventName === 'pull_request'
+      ? (env.PR_BASE_SHA ?? '')
+      : (env.PUSH_BEFORE_SHA ?? '');
+  const headSha = env.PUSH_SHA || 'HEAD';
+
+  if (!baseSha || /^0+$/.test(baseSha)) {
+    return { files: [], skippedReason: 'no-base-sha' };
+  }
+
+  if (tryGit(['cat-file', '-e', `${baseSha}^{commit}`], cwd) === null) {
+    tryGit(['fetch', '--no-tags', '--depth=1', 'origin', baseSha], cwd);
+  }
+  if (tryGit(['cat-file', '-e', `${baseSha}^{commit}`], cwd) === null) {
+    return { files: [], skippedReason: 'missing-base-commit' };
+  }
+
+  const range =
+    eventName === 'pull_request' && tryGit(['merge-base', baseSha, headSha], cwd)
+      ? `${baseSha}...${headSha}`
+      : `${baseSha}..${headSha}`;
+  const out = tryGit(['diff', '--name-only', '--diff-filter=ACMR', range], cwd);
+  if (out === null) {
+    return { files: [], skippedReason: 'git-diff-failed' };
+  }
+
+  return {
+    files: out.split('\n').map(s => s.trim()).filter(Boolean),
+    skippedReason: null,
+  };
+}
+
+/**
+ * Pure planner: maps changed repo-relative paths to deterministic per-package test commands.
+ * Gracefully ignores non-test files, nested helpers, and deleted files that no longer exist on disk.
+ */
+export function planChangedTestRuns(
+  files,
+  { repoRoot = REPO_ROOT, exists = p => existsSync(p), nodeBin = process.execPath } = {},
+) {
+  if (!Array.isArray(files) || files.length === 0) return [];
+
+  /** @type {Map<string, { pkgDir: string; testDir: string; files: Set<string> }>} */
+  const groups = new Map();
+
+  for (const raw of files) {
+    const file = String(raw).replace(/\\/g, '/').replace(/^\.\//, '');
+    const m = PACKAGE_TEST_FILE_RE.exec(file);
+    if (!m) continue;
+
+    const [, pkgDir, testDir, basename] = m;
+    const absPath = resolve(repoRoot, file);
+    if (!exists(absPath)) continue;
+
+    const groupKey = `${pkgDir}:${testDir}`;
+    let group = groups.get(groupKey);
+    if (!group) {
+      group = { pkgDir, testDir, files: new Set() };
+      groups.set(groupKey, group);
+    }
+    group.files.add(basename);
+  }
+
+  const plans = [];
+  for (const groupKey of [...groups.keys()].sort()) {
+    const { pkgDir, testDir, files: fileSet } = groups.get(groupKey);
+    const basenames = [...fileSet].sort();
+    const relPaths = basenames.map(name => `${testDir}/${name}`);
+    const pkgRoot = resolve(repoRoot, 'packages', pkgDir);
+    const hasPkgTestScript = exists(resolve(pkgRoot, 'scripts/test.mjs'));
+
+    if (pkgDir === 'barocss-cad-react') {
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: relPaths,
+        cmd: nodeBin,
+        args: ['scripts/test.mjs', ...relPaths],
+      });
+    } else if (pkgDir === 'barocss-gpu') {
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: relPaths,
+        cmd: nodeBin,
+        args: ['--import', './tests/cad-dist.mjs', '--test', ...relPaths],
+      });
+    } else if (pkgDir === 'barocss-viewer') {
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: relPaths,
+        cmd: nodeBin,
+        args: ['--test', ...relPaths],
+      });
+    } else if (pkgDir === 'barocss-cad-interop') {
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: relPaths,
+        ensureDist: { filter: '@barocss/cad-interop', file: resolve(pkgRoot, 'dist/index.js') },
+        cmd: nodeBin,
+        args: ['--test', ...relPaths],
+      });
+    } else if (testDir === 'test' && hasPkgTestScript) {
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: relPaths,
+        cmd: nodeBin,
+        args: ['scripts/test.mjs', ...basenames],
+      });
+    } else {
+      const mjsOnly = relPaths.filter(p => p.endsWith('.mjs'));
+      if (mjsOnly.length === 0) continue;
+      plans.push({
+        pkgDir,
+        cwd: pkgRoot,
+        files: mjsOnly,
+        cmd: nodeBin,
+        args: ['--test', ...mjsOnly],
+      });
+    }
+  }
+
+  return plans;
+}
+
+function main() {
+  const args = process.argv.slice(2);
+  const dryRun = args.includes('--dry-run');
+  const filesIdx = args.indexOf('--files');
+
+  const detected =
+    filesIdx >= 0 && args[filesIdx + 1] !== undefined
+      ? {
+          files: args[filesIdx + 1].split(',').map(s => s.trim()).filter(Boolean),
+          skippedReason: null,
+        }
+      : detectChangedFilesFromGitEnv();
+
+  if (detected.skippedReason) {
+    console.log(`[run-changed-tests] Skipped (${detected.skippedReason}); nothing to run.`);
+    return;
+  }
+
+  const plans = planChangedTestRuns(detected.files);
+  if (plans.length === 0) {
+    console.log(`[run-changed-tests] No existing changed package test files (${detected.files.length} changed file(s) inspected); skipping.`);
+    return;
+  }
+
+  for (const plan of plans) {
+    console.log(`[run-changed-tests] ${plan.pkgDir}: ${plan.files.join(', ')}`);
+    if (dryRun) {
+      console.log(`  dry-run: (${plan.cwd}) ${plan.cmd} ${plan.args.join(' ')}`);
+      continue;
+    }
+
+    if (plan.ensureDist && !existsSync(plan.ensureDist.file)) {
+      console.log(`[run-changed-tests] Building missing dist for ${plan.ensureDist.filter}...`);
+      const buildRes = spawnSync('pnpm', ['--filter', plan.ensureDist.filter, 'build:library'], {
+        cwd: REPO_ROOT,
+        stdio: 'inherit',
+      });
+      if ((buildRes.status ?? 1) !== 0) {
+        process.exit(buildRes.status ?? 1);
+      }
+    }
+
+    const res = spawnSync(plan.cmd, plan.args, { cwd: plan.cwd, stdio: 'inherit' });
+    if ((res.status ?? 1) !== 0) {
+      process.exit(res.status ?? 1);
+    }
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}

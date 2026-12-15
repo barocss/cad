@@ -3,7 +3,7 @@
  * Path-based affected CI classifier for barocss/cad (#3229 / Stage A multi-agent topology).
  *
  * Classifies changed files into independent CI lanes so unrelated PRs (e.g. Studio UI,
- * pure kernel tests, or docs edits) skip heavy unrelated runners (4x projection shards,
+ * pure kernel tests, or docs edits) skip heavy unrelated runners (2x projection shards,
  * library-docs verification, redundant app builds) while keeping every real dependency safe.
  *
  * Usage (in GitHub Actions):
@@ -85,7 +85,7 @@ export function classifyChangedFiles(files, { forceAll = false } = {}) {
       continue;
     }
 
-    // Projection 4-shard lane: only when kernel runtime source or cad-projection itself changes.
+    // Projection 2-shard lane: only when kernel runtime source or cad-projection itself changes.
     if (PROJECTION_PREFIXES.some(prefix => file.startsWith(prefix))) {
       run_projection = true;
     }
@@ -103,6 +103,7 @@ export function classifyChangedFiles(files, { forceAll = false } = {}) {
     // Library build lane: package sources/manifests/build scripts (skip on pure tests/scripts outside build).
     if (
       /^packages\/[^/]+\/(?:src\/|package\.json$|tsconfig[^/]*\.json$|scripts\/build\.mjs$|build-[^/]+\.mjs$)/.test(file) ||
+      file.startsWith('packages/barocss-cad-interop/examples/') ||
       file === 'scripts/build-library.mjs' ||
       file === 'scripts/build-workspace-tsc.mjs' ||
       file.startsWith('scripts/validator-meta') ||
