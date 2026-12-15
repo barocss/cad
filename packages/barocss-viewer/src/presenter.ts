@@ -22,6 +22,7 @@ import {
   type ViewerFallbackMode,
   type ViewerRenderBackend,
 } from './fallback-presenter.js';
+import type { ViewerBackendPreference } from './cpu-renderer.js';
 
 type Vec3 = [number, number, number];
 /** A vector only read (gpu's readonly Vec3 passes as one, R7.3c). */
@@ -35,6 +36,9 @@ export interface DrawnTriangles {
   /** Authored millimetres (with `mm`) or scene units. */
   positions: ArrayLike<number>; normals?: ArrayLike<number>; indices?: ArrayLike<number>; uvs?: ArrayLike<number>;
   color: Vec3;
+  metallic?: number;
+  roughness?: number;
+  opacity?: number;
   /** Positions are in millimetres: the pose and the Viewer's mm-to-scene scale place them. */
   mm?: boolean; pose?: DrawnPose | null;
   shader?: ShaderMaterial; doubleSided?: boolean; unlit?: boolean; name?: string;
@@ -75,13 +79,24 @@ function hasWritableProperty(obj: object, prop: string): boolean {
 export function itemsOf(entries: readonly (PrimitiveSceneEntryV1 | PrimitiveSceneEntryV2)[],
   materials: readonly PrimitiveSceneMaterial[] = [], particles: ParticleLayerV0 | null = null,
   cloth: ClothLayerV0 | null = null): DrawnItem[] {
-  const materialColors = new Map(materials.map(m => [refKey(m.ref), m.binding.color as Vec3]));
+  const materialBindings = new Map(materials.map(m => [refKey(m.ref), m.binding]));
   const items: DrawnItem[] = entries.map((entry): DrawnItem => {
     const ref = 'ref' in entry ? entry.ref : null, name = ref ? refKey(ref) : undefined;
     if (entry.kind === 'surface') {
-      const overrideColor = ref ? materialColors.get(refKey(ref)) : undefined;
-      return { kind: 'triangles', positions: entry.packet.positions, normals: entry.packet.normals, indices: entry.packet.indices,
-        color: overrideColor ?? entry.color as Vec3, mm: true, pose: entry.transform ?? null, name };
+      const binding = ref ? materialBindings.get(refKey(ref)) : undefined;
+      return {
+        kind: 'triangles',
+        positions: entry.packet.positions,
+        normals: entry.packet.normals,
+        indices: entry.packet.indices,
+        color: (binding?.color as Vec3 | undefined) ?? entry.color as Vec3,
+        ...(binding?.metallic !== undefined ? { metallic: binding.metallic } : {}),
+        ...(binding?.roughness !== undefined ? { roughness: binding.roughness } : {}),
+        ...(binding?.opacity !== undefined ? { opacity: binding.opacity } : {}),
+        mm: true,
+        pose: entry.transform ?? null,
+        name,
+      };
     }
     return { kind: 'lines', positions: entry.sample.pointsMM.flat(), color: entry.color as Vec3, mm: true, pose: entry.transform ?? null, name };
   });
@@ -231,12 +246,21 @@ export class Presenter {
     onDeviceEvent?: (event: ViewerDeviceEvent) => void,
     fallback: ViewerFallbackMode = 'none',
     onBackendSelected?: (backend: ViewerRenderBackend, reason: string | null) => void,
+    preferredBackend?: ViewerBackendPreference,
   ): Promise<Presenter> {
     let core: Core;
     let backend: ViewerRenderBackend = 'webgpu';
     let fallbackReason: string | null = null;
-    if (fallback === 'webgl2' || fallback === '2d-canvas') {
-      const created = createFallbackCore(canvas, background, fallback, `Explicit ${fallback} fallback requested.`);
+    if (preferredBackend === 'cpu' || fallback === 'cpu') {
+      const created = createFallbackCore(canvas, background, 'cpu', 'Explicit CPU software renderer requested.');
+      core = created.core;
+      backend = created.backend;
+      fallbackReason = created.reason;
+    } else if (preferredBackend === 'webgl2' || fallback === 'webgl2' || fallback === '2d-canvas') {
+      const targetMode: 'webgl2' | '2d-canvas' = preferredBackend === 'webgl2'
+        ? 'webgl2'
+        : (fallback === '2d-canvas' ? '2d-canvas' : 'webgl2');
+      const created = createFallbackCore(canvas, background, targetMode, `Explicit ${targetMode} fallback requested.`);
       core = created.core;
       backend = created.backend;
       fallbackReason = created.reason;
@@ -244,9 +268,17 @@ export class Presenter {
       try {
         core = await createCore(canvas, { controls: false, autoResize: false, background, pixelRatio: 1 });
       } catch (webgpuError) {
-        if (fallback === 'none') throw webgpuError;
+        const allowFallback = preferredBackend === 'auto' || fallback !== 'none';
+        if (!allowFallback) throw webgpuError;
         const detail = webgpuError instanceof Error && webgpuError.message ? webgpuError.message : String(webgpuError);
-        const created = createFallbackCore(canvas, background, fallback, `WebGPU unavailable (${detail}).`);
+        const mode: Exclude<ViewerFallbackMode, 'none'> = fallback === 'none' ? 'auto' : fallback;
+        const created = createFallbackCore(
+          canvas,
+          background,
+          mode,
+          `WebGPU unavailable (${detail}).`,
+          { preferCpu: preferredBackend === 'auto' },
+        );
         core = created.core;
         backend = created.backend;
         fallbackReason = created.reason;
@@ -338,7 +370,15 @@ export class Presenter {
         continue;
       }
       this.addOwned({ positions: item.positions, normals: item.normals, indices: item.indices, uvs: item.uvs }, {
-        material: { color: item.color, metallic: 0, roughness: 1, doubleSided: item.doubleSided ?? true, unlit: item.unlit, shader: item.shader ?? null },
+        material: {
+          color: item.color,
+          metallic: item.metallic ?? 0,
+          roughness: item.roughness ?? 1,
+          ...(item.opacity !== undefined ? { opacity: item.opacity } : {}),
+          doubleSided: item.doubleSided ?? true,
+          unlit: item.unlit,
+          shader: item.shader ?? null,
+        },
         ...(transform ? { transform } : {}), name: item.name, castShadow: false, receiveShadow: false,
       });
     }
@@ -390,6 +430,12 @@ export class Presenter {
   /** Read the current GPU surface analysis state (Zebra, Draft Angle, Curvature, or none). */
   getSurfaceAnalysis(): Required<SurfaceAnalysisOptions> {
     return this.core.surfaceAnalysis;
+  }
+
+  /** Unsupported GPU-only features touched on a software/fallback backend (empty on WebGPU). */
+  getUnsupportedFeatures(): readonly string[] {
+    const set = (this.core as { unsupportedFeatures?: ReadonlySet<string> }).unsupportedFeatures;
+    return set ? Array.from(set).sort() : [];
   }
 
   /** Toggle or configure GPU surface analysis without rebuilding geometry or changing the camera. */

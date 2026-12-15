@@ -215,3 +215,38 @@ test('#3797: CadViewport deduplicates onBackendChange under StrictMode and handl
   await React.act(async () => { await Promise.resolve(); });
   assert.equal(backends[backends.length - 1], '2d-hlr');
 });
+
+test('CadViewport renderer="cpu" and allowUrlRendererParam forward backend to createViewer and report data-cad-viewport-backend="cpu"', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts', { stubViewer: true });
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(h(dsl.Box, { id: 'b_cpu', width: 20, depth: 15, height: 10 }));
+  const seenOptions = [];
+  const backends = [];
+
+  await host.render(
+    h(sdk.CadViewport, {
+      snapshot,
+      width: 360,
+      height: 240,
+      renderer: 'cpu',
+      createViewer: async (_canvas, opts) => {
+        seenOptions.push(opts);
+        return makeStubViewer('cpu');
+      },
+      onBackendChange: b => backends.push(b),
+    }),
+  );
+  await React.act(async () => { await Promise.resolve(); });
+
+  const hostEl = host.container.querySelector('[data-cad-viewport="host"]');
+  assert.equal(seenOptions.length, 1);
+  assert.equal(seenOptions[0].backend, 'cpu');
+  assert.equal(hostEl?.getAttribute('data-cad-viewport-backend'), 'cpu');
+  assert.deepEqual(backends, ['cpu']);
+
+  // Also test resolvePreferredRendererBackend helper exported from @barocss/cad-react/sdk
+  assert.equal(sdk.resolvePreferredRendererBackend({ search: '?renderer=cpu' }), 'cpu');
+  assert.equal(sdk.resolvePreferredRendererBackend({ explicit: 'webgl2', search: '?renderer=cpu' }), 'webgl2');
+});

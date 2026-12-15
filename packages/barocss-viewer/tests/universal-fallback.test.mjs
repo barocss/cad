@@ -520,3 +520,208 @@ test('fallback WebGL2 and 2D Canvas honor camera.projection === "orthographic" w
   assert.ok(Math.abs(polyWidths[1] - 100) < 1e-4, `near ortho triangle width expected 100 px, got ${polyWidths[1]}`);
   c2dRes.core.dispose();
 });
+
+test('#4146 WebGL2 fallback recompiles shader program, refetches uniforms, and recreates buffers on webglcontextlost -> webglcontextrestored', async t => {
+  const prevCanvas = globalThis.HTMLCanvasElement;
+  globalThis.HTMLCanvasElement = FakeCanvas;
+  t.after(() => { globalThis.HTMLCanvasElement = prevCanvas; });
+
+  const mod = await loadViewerWithWebGpuFailure(t);
+  let contextLost = false;
+  let linkShouldFail = false;
+  let programSeq = 0;
+  let activeProgram = null;
+  const usedPrograms = [];
+  const uniformLocationsUsed = [];
+  let createdVaos = 0;
+  let drawCalls = 0;
+
+  const gl = {
+    ...makeFakeWebGL2Context(200, 160),
+    isContextLost() { return contextLost; },
+    createProgram() {
+      programSeq += 1;
+      return { id: programSeq };
+    },
+    getProgramParameter() { return !linkShouldFail; },
+    getUniformLocation(prog, name) { return { progId: prog.id, name }; },
+    createVertexArray() {
+      createdVaos += 1;
+      return { vaoId: createdVaos };
+    },
+    useProgram(prog) {
+      activeProgram = prog;
+      usedPrograms.push(prog.id);
+    },
+    uniformMatrix4fv(loc) {
+      if (loc) uniformLocationsUsed.push(loc.progId);
+    },
+    drawElements() {
+      assert.equal(contextLost, false, 'must never draw while WebGL2 context is lost');
+      drawCalls += 1;
+    },
+  };
+  const canvas = new FakeCanvas(200, 160, { webgl2: gl });
+  const events = [];
+  const viewer = await mod.createUniversalViewer(canvas, {
+    mmToSceneUnit: 0.01,
+    background: [0.9, 0.92, 0.95],
+    onDeviceEvent: ev => events.push(ev),
+  });
+  viewer.loadDisplayMeshes(makeBoxDisplayMesh());
+  assert.equal(programSeq, 1);
+  assert.equal(activeProgram?.id, 1);
+  const drawsBeforeLoss = drawCalls;
+  assert.ok(drawsBeforeLoss >= 1);
+
+  // 1. Context lost: subsequent renders must skip GL draw calls and emit 'lost'
+  contextLost = true;
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  viewer.setBackground([0.8, 0.85, 0.9]);
+  assert.equal(drawCalls, drawsBeforeLoss, 'render during context loss must not issue GL draw calls');
+  assert.deepEqual(events.map(e => e.type), ['lost']);
+
+  // 2. Context restored: must recompile program (id=2), query new uniform locations, recreate VAO, draw, and emit 'recreated' once
+  contextLost = false;
+  const vaosBeforeRestore = createdVaos;
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  assert.equal(programSeq, 2, 'expected shader program recompile on webglcontextrestored');
+  assert.equal(activeProgram?.id, 2, 'expected restored render to bind newly compiled program');
+  assert.equal(uniformLocationsUsed.at(-1), 2, 'expected uniform uploads to target new program locations');
+  assert.ok(createdVaos > vaosBeforeRestore, 'expected fresh VAO allocation after context restore');
+  assert.ok(drawCalls > drawsBeforeLoss, 'expected drawElements after context restore');
+  assert.deepEqual(events.map(e => e.type), ['lost', 'recreated']);
+
+  // 3. Recompile failure on restore emits 'recovery-failed' and skips drawing with stale program
+  const drawsBeforeFail = drawCalls;
+  contextLost = true;
+  canvas.dispatchEvent(new Event('webglcontextlost'));
+  contextLost = false;
+  linkShouldFail = true;
+  canvas.dispatchEvent(new Event('webglcontextrestored'));
+  assert.equal(drawCalls, drawsBeforeFail, 'failed shader recompile must not draw with invalidated program');
+  assert.equal(events.at(-1)?.type, 'recovery-failed');
+
+  viewer.dispose();
+});
+
+test('CpuSoftwareRenderer: deterministic Z-buffer, section clip, selection/opacity/instances, raycast face+edge pick, and backend="cpu"/"auto" wiring', async t => {
+  const prevCanvas = globalThis.HTMLCanvasElement;
+  globalThis.HTMLCanvasElement = FakeCanvas;
+  t.after(() => { globalThis.HTMLCanvasElement = prevCanvas; });
+
+  const mod = await loadViewerWithWebGpuFailure(t);
+
+  // 1. resolvePreferredRendererBackend parses ?renderer= and honors explicit overrides
+  assert.equal(mod.resolvePreferredRendererBackend({ search: '?renderer=cpu' }), 'cpu');
+  assert.equal(mod.resolvePreferredRendererBackend({ search: '?foo=1&renderer=WEBGL2' }), 'webgl2');
+  assert.equal(mod.resolvePreferredRendererBackend({ search: '?renderer=bogus' }), 'auto');
+  assert.equal(mod.resolvePreferredRendererBackend({ explicit: 'cpu', search: '?renderer=webgpu' }), 'cpu');
+  assert.equal(mod.resolvePreferredRendererBackend({ explicit: 'auto', search: '?renderer=cpu' }), 'cpu');
+
+  // 2. Zero-DOM headless CpuSoftwareRenderer: Z-buffer occlusion, section clip, opacity, instances, face & edge picking
+  const renderer = mod.createCpuSoftwareRenderer({
+    width: 120,
+    height: 120,
+    background: [0, 0, 0],
+    displayMode: 'shaded-with-edges',
+  });
+  renderer.setCamera({
+    projection: 'orthographic',
+    eye: [0, 0, 10],
+    target: [0, 0, 0],
+    up: [0, 1, 0],
+    fovY: 45,
+    orthoHeight: 4,
+    near: 0.1,
+    far: 50,
+  });
+
+  // Back blue quad at z = -1, front red quad at z = +1 (smaller, centered)
+  const makeQuad = (id, z, half, color, opts = {}) => ({
+    id,
+    positions: new Float32Array([
+      -half, -half, z, half, -half, z, half, half, z, -half, half, z,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    faceOfVertex: new Uint32Array([0, 0, 0, 0]),
+    edges: new Float32Array([
+      -half, -half, z, half, -half, z,
+      half, -half, z, half, half, z,
+    ]),
+    edgeIds: new Uint32Array([0, 1]),
+    color,
+    unlit: true,
+    ...opts,
+  });
+
+  renderer.setMeshes([
+    makeQuad('back', -1, 1.5, [0, 0, 1]),
+    makeQuad('front', 1, 0.75, [1, 0, 0]),
+  ]);
+
+  const buf1 = renderer.renderToBuffer();
+  assert.equal(buf1.width, 120);
+  assert.equal(buf1.height, 120);
+  assert.ok(buf1.triangleCount >= 4);
+  // Center pixel (60, 60) must be RED from closer 'front' quad (Z-buffer wins even though 'back' came first!)
+  const centerIdx = (60 * 120 + 60) * 4;
+  assert.ok(buf1.rgba[centerIdx] > 240 && buf1.rgba[centerIdx + 2] < 15, 'Z-buffer must keep front red quad at center');
+  // Off-center pixel (25, 60) hits only 'back' blue quad
+  const sideIdx = (60 * 120 + 25) * 4;
+  assert.ok(buf1.rgba[sideIdx + 2] > 240 && buf1.rgba[sideIdx] < 15, 'back blue quad must show outside front quad');
+
+  // Exact CPU raycast face + surface point + edge picking
+  const faceHit = renderer.pickFace(60, 60);
+  assert.equal(faceHit?.bodyId, 'front');
+  assert.equal(faceHit?.faceIndex, 0);
+  assert.ok(Math.abs(faceHit.point[2] - 1) < 1e-4);
+
+  const ptHit = renderer.pickSurfacePoint(25, 60);
+  assert.equal(ptHit?.bodyId, 'back');
+  assert.ok(Math.abs(ptHit.point[2] - -1) < 1e-4);
+
+  // Bottom edge of 'front' quad sits at y = -0.75 -> screen sy = (0.5 - (-0.75 / 2) * 0.5) * 120 = 82.5
+  const edgeHit = renderer.pickEdge(60, 82.5, { tolerancePx: 4 });
+  assert.equal(edgeHit?.bodyId, 'front');
+  assert.equal(edgeHit?.edgeIndex, 0);
+
+  // Section clip plane (normal [0, 0, -1], offset 0 => keep z <= 0): clips away front red quad at z=+1!
+  renderer.setClipPlane({ normal: [0, 0, -1], offset: 0 });
+  const bufClip = renderer.renderToBuffer();
+  assert.ok(bufClip.rgba[centerIdx + 2] > 240 && bufClip.rgba[centerIdx] < 15, 'section clip must expose back blue quad');
+  assert.equal(renderer.pickFace(60, 60)?.bodyId, 'back');
+
+  // Ghost/translucent front quad alpha-blends with back quad instead of replacing it
+  renderer.setClipPlane(null);
+  renderer.setMeshes([
+    makeQuad('back', -1, 1.5, [0, 0, 1]),
+    makeQuad('front', 1, 0.75, [1, 0, 0], { opacity: 0.5 }),
+  ]);
+  const bufBlend = renderer.renderToBuffer();
+  assert.ok(bufBlend.rgba[centerIdx] > 100 && bufBlend.rgba[centerIdx + 2] > 100, 'translucent quad must blend red & blue');
+
+  // Bounds & instances check
+  const bounds = renderer.getBounds();
+  assert.ok(bounds && Math.abs(bounds.min[0] + 1.5) < 1e-5 && Math.abs(bounds.max[2] - 1) < 1e-5);
+  renderer.dispose();
+
+  // 3. Viewer integration: backend: 'cpu' & backend: 'auto' (WebGPU -> WebGL2 -> CPU) + unsupportedFeatures + real pick()
+  const ctx2d = makeFake2DContext(160, 120);
+  const canvasCpu = new FakeCanvas(160, 120, { '2d': ctx2d });
+  const selected = [];
+  const cpuViewer = await mod.createViewer(canvasCpu, {
+    mmToSceneUnit: 0.01,
+    background: [0.1, 0.12, 0.15],
+    backend: 'auto',
+    onBackendSelected: (backend, reason) => selected.push({ backend, reason }),
+  });
+  assert.equal(cpuViewer.getBackend(), 'cpu');
+  assert.equal(selected[0].backend, 'cpu');
+  cpuViewer.loadDisplayMeshes(makeBoxDisplayMesh());
+  cpuViewer.setSurfaceAnalysis({ mode: 'zebra' });
+  assert.ok(cpuViewer.getUnsupportedFeatures().includes('surface-analysis:zebra'));
+  const pixels = await cpuViewer.readPixels();
+  assert.equal(pixels.length, 160 * 120 * 4);
+  cpuViewer.dispose();
+});

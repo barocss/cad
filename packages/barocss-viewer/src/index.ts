@@ -260,9 +260,13 @@ export class Viewer {
     check(typeof HTMLCanvasElement !== 'undefined' && canvas instanceof HTMLCanvasElement, 'Viewer requires an HTMLCanvasElement');
     this.dimensions(canvas.width, canvas.height);
   }
-  /** Active render backend selected for this viewer (`'webgpu'`, `'webgl2'`, or `'2d-canvas'`). */
+  /** Active render backend selected for this viewer (`'webgpu'`, `'webgl2'`, `'cpu'`, or `'2d-canvas'`). */
   getBackend(): ViewerRenderBackend {
     return this.presenter.backend;
+  }
+  /** Unsupported GPU-only features requested on a software/fallback backend (empty on WebGPU). */
+  getUnsupportedFeatures(): readonly string[] {
+    return this.presenter.getUnsupportedFeatures();
   }
   private live(): void { check(!this.disposed, 'Viewer is disposed'); }
   private gpuLive(): void { this.live(); }
@@ -1690,6 +1694,7 @@ export async function createViewer(canvas: HTMLCanvasElement, options: ViewerOpt
     parsed.onDeviceEvent,
     parsed.fallback ?? 'none',
     parsed.onBackendSelected,
+    parsed.backend,
   );
   try { return new Viewer(canvas, parsed, presenter); }
   catch (error) {
@@ -1717,6 +1722,31 @@ export type {
   ViewerFallbackMode,
   ViewerRenderBackend,
 } from './fallback-presenter.js';
+export {
+  CpuSoftwareRenderer,
+  DEFAULT_CPU_MAX_RASTER_PIXELS,
+  createCpuFallbackCore,
+  createCpuSoftwareRenderer,
+  resolvePreferredRendererBackend,
+} from './cpu-renderer.js';
+export type {
+  CpuCameraInput,
+  CpuClipPlane,
+  CpuGridOptions,
+  CpuInstanceInput,
+  CpuMeshInput,
+  CpuOverlayLabels,
+  CpuOverlayLines,
+  CpuOverlayPoints,
+  CpuPickEdgeHit,
+  CpuPickFaceHit,
+  CpuPickHit,
+  CpuRasterBuffer,
+  CpuRenderDisplayMode,
+  CpuSelectionState,
+  CpuSoftwareRendererOptions,
+  ViewerBackendPreference,
+} from './cpu-renderer.js';
 
 export { prepareViewerNativeSceneAppearance } from './native-scene-appearance.js';
 export type { ViewerNativeSceneAppearanceInputV1, ViewerNativeSceneAppearanceContext,

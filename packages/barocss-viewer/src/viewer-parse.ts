@@ -3,6 +3,7 @@ import type { MeshCamera, MeshLighting } from '@barocss/gpu';
 import { check, geometryKey, refKey, subtract, viewerCurveId } from './viewer-math.js';
 import { VIEWER_POSE_LIMITS } from './viewer-types.js';
 import type { ViewerFallbackMode, ViewerRenderBackend } from './fallback-presenter.js';
+import type { ViewerBackendPreference } from './cpu-renderer.js';
 import type {
   NativeLoadOptions,
   Quat,
@@ -123,31 +124,37 @@ export function parseLighting(input: unknown): MeshLighting {
   return { ambientStrength, directionalStrength, direction };
 }
 
-const VALID_FALLBACK_MODES = new Set<string>(['none', 'auto', 'webgl2', '2d-canvas']);
+const VALID_FALLBACK_MODES = new Set<string>(['none', 'auto', 'webgl2', 'cpu', '2d-canvas']);
+const VALID_BACKENDS = new Set<string>(['auto', 'webgpu', 'webgl2', 'cpu']);
 
 export function parseViewerOptions(input: unknown): ViewerOptions {
   check(input !== null && typeof input === 'object' && Object.getPrototypeOf(input) === Object.prototype,
     'Viewer options must be plain data');
   const hasLighting = Object.hasOwn(input, 'lighting');
   const hasDeviceEvent = Object.hasOwn(input, 'onDeviceEvent');
+  const hasBackend = Object.hasOwn(input, 'backend');
   const hasFallback = Object.hasOwn(input, 'fallback');
   const hasBackendSelected = Object.hasOwn(input, 'onBackendSelected');
   const keys = ['mmToSceneUnit', 'background'];
   if (hasLighting) keys.push('lighting');
   if (hasDeviceEvent) keys.push('onDeviceEvent');
+  if (hasBackend) keys.push('backend');
   if (hasFallback) keys.push('fallback');
   if (hasBackendSelected) keys.push('onBackendSelected');
   const value = ownRecord(input, keys, 'Viewer options');
   const lighting = hasLighting ? parseLighting(value.lighting) : undefined;
   check(!hasDeviceEvent || typeof value.onDeviceEvent === 'function', 'Viewer onDeviceEvent must be a function');
+  check(!hasBackend || (typeof value.backend === 'string' && VALID_BACKENDS.has(value.backend)),
+    'Viewer backend must be one of auto, webgpu, webgl2, or cpu');
   check(!hasFallback || (typeof value.fallback === 'string' && VALID_FALLBACK_MODES.has(value.fallback)),
-    'Viewer fallback must be one of none, auto, webgl2, or 2d-canvas');
+    'Viewer fallback must be one of none, auto, webgl2, cpu, or 2d-canvas');
   check(!hasBackendSelected || typeof value.onBackendSelected === 'function',
     'Viewer onBackendSelected must be a function');
   return { mmToSceneUnit: finite(value.mmToSceneUnit, 'mmToSceneUnit', 1e-6, 1),
     background: vector(value.background, 'background', 0, 1),
     ...(lighting ? { lighting } : {}),
     ...(hasDeviceEvent ? { onDeviceEvent: value.onDeviceEvent as (event: ViewerDeviceEvent) => void } : {}),
+    ...(hasBackend ? { backend: value.backend as ViewerBackendPreference } : {}),
     ...(hasFallback ? { fallback: value.fallback as ViewerFallbackMode } : {}),
     ...(hasBackendSelected ? { onBackendSelected: value.onBackendSelected as (backend: ViewerRenderBackend, reason: string | null) => void } : {}) };
 }

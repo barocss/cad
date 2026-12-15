@@ -19,7 +19,7 @@ import {
   type CadDrawingFaceHit,
   type CadDrawingItemHit,
 } from './sdk-drawing.js';
-import { CadViewport, type ViewerFactory } from './sdk-viewport.js';
+import { CadViewport, resolvePreferredRendererBackend, type ViewerBackendPreference, type ViewerFactory } from './sdk-viewport.js';
 import { CadErrorBoundary } from './sdk-error-boundary.js';
 import { CadParameterPanel, type CadParameterPanelProps } from './sdk-parameter-panel.js';
 
@@ -55,6 +55,10 @@ export interface CadEmbedProps {
   readonly evaluationOptions?: CadPartEvaluationOptions;
   /** Optional custom `@barocss/viewer` factory for 3D WebGPU rendering. */
   readonly createViewer?: ViewerFactory;
+  /** Preferred 3D render backend forwarded to `<CadViewport />` (`'auto' | 'webgpu' | 'webgl2' | 'cpu'`). */
+  readonly renderer?: ViewerBackendPreference;
+  /** When true, also inspects `?renderer=cpu|webgl2|webgpu|auto` in `window.location.search`. */
+  readonly allowUrlRendererParam?: boolean;
   /** 2D SVG canvas width in pixels. Default: 600. */
   readonly drawingWidth?: number;
   /** 2D SVG canvas height in pixels. Default: 420. */
@@ -103,6 +107,8 @@ function CadEmbedInner({
   evaluator,
   evaluationOptions,
   createViewer,
+  renderer,
+  allowUrlRendererParam = false,
   drawingWidth = 600,
   drawingHeight = 420,
   title = 'CAD Preview',
@@ -136,9 +142,16 @@ function CadEmbedInner({
 
   const [viewMode, setViewMode] = React.useState<CadEmbedDrawingView>(initialDrawingView);
   const [hiddenLines, setHiddenLines] = React.useState(initialHiddenLines);
+  const resolvedRenderer = renderer !== undefined || allowUrlRendererParam
+    ? resolvePreferredRendererBackend({
+        explicit: renderer,
+        ...(allowUrlRendererParam ? {} : { search: null }),
+      })
+    : undefined;
   const [fallback3dReason, setFallback3dReason] = React.useState<string | null>(() => {
     if (mode === '2d') return null;
     if (createViewer) return null;
+    if (resolvedRenderer === 'cpu' || resolvedRenderer === 'webgl2') return null;
     return detectMissingWebGpu() ? 'WebGPU unavailable' : null;
   });
 
@@ -210,6 +223,8 @@ function CadEmbedInner({
               <CadViewport
                 snapshot={doc.snapshot}
                 createViewer={createViewer}
+                renderer={renderer}
+                allowUrlRendererParam={allowUrlRendererParam}
                 onError={handleViewportError}
                 width="100%"
                 height="100%"
