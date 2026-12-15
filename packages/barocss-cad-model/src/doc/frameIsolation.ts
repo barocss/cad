@@ -708,29 +708,41 @@ export function validatePartFrameIsolation(
       }
     }
 
-    // 5c. Cross-component derived sketch link (`SketchNode.derivedLink`, #3894)
+    // 5c. Cross-component derived sketch link (`SketchNode.derivedLink`, #3894, #4040)
     if (node.kind === 'sketch' && isRecord(node.derivedLink)) {
-      skipTopLevelKeys.add('derivedLink');
       const dl = node.derivedLink as { sourceComponentId?: unknown; publishedId?: unknown; sourceFeatureId?: unknown };
       const extPart = typeof dl.sourceComponentId === 'string' ? dl.sourceComponentId.trim() : '';
       const pubId = typeof dl.publishedId === 'string' ? dl.publishedId.trim() : '';
       const srcRef = typeof dl.sourceFeatureId === 'string' ? dl.sourceFeatureId.trim() : undefined;
-      if (extPart && (partId === undefined || extPart !== partId)) {
-        const allowed = published.some(el =>
-          el.kind === 'sketch'
-          && el.sourcePart === extPart
-          && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
+      if (!extPart) {
+        findings.push(
+          makeIsolatedFinding(
+            partId,
+            i,
+            fid,
+            pubId || 'derivedLink',
+            'derived sketch link is missing a valid non-empty sourceComponentId',
+          ),
         );
-        if (!allowed) {
-          findings.push(
-            makeIsolatedFinding(
-              partId,
-              i,
-              fid,
-              pubId ? `${extPart}/${pubId}` : extPart,
-              `derived sketch from external component "${extPart}" is not backed by publishedElements`,
-            ),
+      } else {
+        skipTopLevelKeys.add('derivedLink');
+        if (partId === undefined || extPart !== partId) {
+          const allowed = published.some(el =>
+            el.kind === 'sketch'
+            && el.sourcePart === extPart
+            && (pubId.length > 0 ? el.id === pubId : (srcRef !== undefined && el.sourceRef === srcRef)),
           );
+          if (!allowed) {
+            findings.push(
+              makeIsolatedFinding(
+                partId,
+                i,
+                fid,
+                pubId ? `${extPart}/${pubId}` : extPart,
+                `derived sketch from external component "${extPart}" is not backed by publishedElements`,
+              ),
+            );
+          }
         }
       }
     }

@@ -525,6 +525,9 @@ function applySourceOverrides(doc: StudioDoc, overrides?: Readonly<Record<string
   if (!overrides || Object.keys(overrides).length === 0) return doc;
   const nextParams = { ...doc.parameters };
   for (const [k, v] of Object.entries(overrides)) {
+    if (!k.trim() || FORBIDDEN_KEYS.has(k)) {
+      throw refusal('VALUE', `Source parameter override key ${JSON.stringify(k)} is forbidden.`);
+    }
     if (!Number.isFinite(v)) {
       throw refusal('VALUE', `Source parameter override "${k}" must be finite.`);
     }
@@ -1261,6 +1264,10 @@ export function deriveSketchFromPublished(options: DeriveSketchOptions): DeriveS
     }
   }
 
+  if (options.targetPlane !== undefined && options.targetPlaneRef !== undefined) {
+    throw refusal('VALUE', 'Specify either targetPlane or targetPlaneRef, not both.');
+  }
+
   let resolvedTargetPlane = options.targetPlane ? normalizeDocPlane(options.targetPlane) : undefined;
   if (!resolvedTargetPlane && options.targetPlaneRef !== undefined) {
     resolvedTargetPlane = normalizeDocPlane(evaluateConstructionPlaneNode(options.targetDoc, options.targetPlaneRef).plane);
@@ -1790,16 +1797,18 @@ function buildAssemblyComponentMap(
   readonly docsById: Record<string, StudioDoc>;
   readonly occurrencesById: Record<string, ComponentOccurrencePose>;
 } {
-  const docsById: Record<string, StudioDoc> = { base: assemblyDoc };
-  const occurrencesById: Record<string, ComponentOccurrencePose> = {
-    base: { position: [0, 0, 0], rotation: [0, 0, 0] },
-  };
+  const docsById: Record<string, StudioDoc> = Object.create(null) as Record<string, StudioDoc>;
+  docsById.base = assemblyDoc;
+  const occurrencesById: Record<string, ComponentOccurrencePose> = Object.create(null) as Record<string, ComponentOccurrencePose>;
+  occurrencesById.base = { position: [0, 0, 0], rotation: [0, 0, 0] };
   for (const inst of assemblyDoc.instances ?? []) {
+    if (!inst.id || FORBIDDEN_KEYS.has(inst.id)) continue;
     docsById[inst.id] = inst.doc;
     occurrencesById[inst.id] = { position: inst.position, rotation: inst.rotation };
   }
   if (externalSources) {
     for (const [id, doc] of Object.entries(externalSources)) {
+      if (!id || FORBIDDEN_KEYS.has(id)) continue;
       if (!Object.hasOwn(docsById, id)) docsById[id] = doc;
     }
   }
@@ -1816,13 +1825,18 @@ export function deriveSketchInAssembly(
   options: DeriveSketchInAssemblyOptions,
 ): DeriveSketchInAssemblyResult {
   const { docsById, occurrencesById } = buildAssemblyComponentMap(assemblyDoc, options.externalSources);
-  const sourceDoc = docsById[options.sourceComponentId];
+  const sourceDoc = Object.hasOwn(docsById, options.sourceComponentId) ? docsById[options.sourceComponentId] : undefined;
   if (!sourceDoc) {
     throw refusal('DERIVED_SKETCH_MISSING_SOURCE', `Source component "${options.sourceComponentId}" was not found in assembly or externalSources.`);
   }
-  const targetDoc = docsById[options.targetComponentId];
+  const targetIsInternal =
+    options.targetComponentId === 'base'
+    || (assemblyDoc.instances ?? []).some(inst => inst.id === options.targetComponentId);
+  const targetDoc = targetIsInternal && Object.hasOwn(docsById, options.targetComponentId)
+    ? docsById[options.targetComponentId]
+    : undefined;
   if (!targetDoc) {
-    throw refusal('NO_PART', `Target component "${options.targetComponentId}" was not found in assembly.`);
+    throw refusal('NO_PART', `Target component "${options.targetComponentId}" must be "base" or a placed instance in the assembly.`);
   }
 
   const derived = deriveSketchFromPublished({

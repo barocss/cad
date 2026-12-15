@@ -7,6 +7,7 @@ import {
   placedDoc,
   readStudioFile,
   validateDocumentFrameIsolation,
+  validatePartFrameIsolation,
   type LoopSegment,
   type SketchNode,
   type StudioDoc,
@@ -976,4 +977,133 @@ test('#3894 [6] peer-review hardening: mirrored/180deg rect sideTags, live targe
   const valid = browserEntries.find(e => e.element.id === 'pub_valid');
   assert.ok(dangling && dangling.targetExists === false, 'root-declared entry pointing to missing child node must report targetExists: false');
   assert.ok(valid && valid.targetExists === true, 'root-declared entry pointing to existing child node must report targetExists: true');
+});
+
+test('#4040 QA hardening: targetPlane/targetPlaneRef conflict, externalSources target refusal, FORBIDDEN_KEYS guards & malformed derivedLink frameIsolation catch', () => {
+  const pcb = makePcbDoc();
+
+  // 1. Passing BOTH targetPlane and targetPlaneRef must be refused with VALUE (no create/sync precedence inversion)
+  const targetWithPlane: StudioDoc = {
+    ...emptyDoc(),
+    parameters: { Z: 15 },
+    nodes: [
+      {
+        id: 'n0',
+        kind: 'offset-plane',
+        source: { kind: 'plane', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+        offset: { parameter: 'Z' },
+      },
+    ],
+    nextId: 1,
+  };
+  assert.throws(
+    () => deriveSketchFromPublished({
+      targetDoc: targetWithPlane,
+      sourceComponentId: 'pcb',
+      sourceDoc: pcb,
+      publishedId: 'pub_pcb_mounts',
+      targetPlane: { origin: [0, 0, 5], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      targetPlaneRef: 0,
+    }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'VALUE',
+    'simultaneous targetPlane and targetPlaneRef must refuse with VALUE',
+  );
+
+  // Confirm single targetPlaneRef still works cleanly with immediate up-to-date inspection
+  const refDerived = deriveSketchFromPublished({
+    targetDoc: targetWithPlane,
+    sourceComponentId: 'pcb',
+    sourceDoc: pcb,
+    publishedId: 'pub_pcb_mounts',
+    targetPlaneRef: 0,
+  });
+  const refInsp = inspectDerivedSketchLinks(refDerived.doc, { pcb });
+  assert.equal(refInsp[0]?.status, 'up-to-date');
+
+  // 2. deriveSketchInAssembly must refuse targeting an externalSources ID (never silently drop the derived sketch!)
+  const asmWithInternal: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'p1', name: 'Enclosure', position: [0, 0, 0], rotation: [0, 0, 0], doc: makeEnclosurePlateDoc(100, 80, 6) },
+    ],
+  };
+  assert.throws(
+    () => deriveSketchInAssembly(asmWithInternal, {
+      sourceComponentId: 'ext_pcb',
+      publishedId: 'pub_pcb_mounts',
+      targetComponentId: 'ext_target',
+      externalSources: { ext_pcb: pcb, ext_target: makeEnclosurePlateDoc(90, 70, 5) },
+    }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'NO_PART',
+    'deriveSketchInAssembly must refuse externalSources ID as targetComponentId',
+  );
+  // Prototype property names on targetComponentId or sourceComponentId must also be refused
+  assert.throws(
+    () => deriveSketchInAssembly(asmWithInternal, {
+      sourceComponentId: 'ext_pcb',
+      publishedId: 'pub_pcb_mounts',
+      targetComponentId: 'toString',
+      externalSources: { ext_pcb: pcb },
+    }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'NO_PART',
+  );
+
+  // 3. FORBIDDEN_KEYS in sourceParameterOverrides & externalSources are blocked
+  for (const badKey of ['__proto__', 'constructor', 'prototype'] as const) {
+    const overrides = Object.defineProperty({}, badKey, { value: 42, enumerable: true }) as Record<string, number>;
+    assert.throws(
+      () => deriveSketchFromPublished({
+        targetDoc: emptyDoc(),
+        sourceComponentId: 'pcb',
+        sourceDoc: pcb,
+        publishedId: 'pub_pcb_mounts',
+        sourceParameterOverrides: overrides,
+      }),
+      (e: unknown) => e instanceof BarocssError && e.code === 'VALUE',
+      `forbidden override key "${badKey}" must be refused with VALUE`,
+    );
+  }
+  const pollutedExternal = Object.defineProperty({ ext_pcb: pcb }, 'constructor', { value: pcb, enumerable: true }) as Record<string, StudioDoc>;
+  assert.throws(
+    () => deriveSketchInAssembly(asmWithInternal, {
+      sourceComponentId: 'constructor',
+      publishedId: 'pub_pcb_mounts',
+      targetComponentId: 'p1',
+      externalSources: pollutedExternal,
+    }),
+    (e: unknown) => e instanceof BarocssError && e.code === 'DERIVED_SKETCH_MISSING_SOURCE',
+    'FORBIDDEN_KEYS in externalSources must be ignored by buildAssemblyComponentMap',
+  );
+
+  // 4. validatePartFrameIsolation must catch empty/whitespace/non-string derivedLink.sourceComponentId (no bypass!)
+  for (const badSourceId of ['', '   ', 123, null, undefined] as unknown[]) {
+    const malformedDoc: StudioDoc = {
+      ...emptyDoc(),
+      frameIsolation: 'local-only',
+      nodes: [
+        {
+          id: 'n0',
+          kind: 'sketch',
+          profile: 'rectangle',
+          min: [0, 0],
+          max: [10, 10],
+          derivedLink: {
+            version: 1,
+            sourceComponentId: badSourceId as string,
+            publishedId: 'pub_x',
+            sourceFeatureId: 'n0',
+            sourceFingerprint: 'fp',
+            transformMode: 'occurrence',
+            entityIdMap: {},
+            readOnly: true,
+          },
+        },
+      ],
+    };
+    const findings = validatePartFrameIsolation(malformedDoc, { partId: 'p1', siblingPartIds: ['p2'] });
+    assert.ok(
+      findings.some(f => f.code === 'PART_ISOLATED_EXTERNAL_REF'),
+      `malformed derivedLink.sourceComponentId=${JSON.stringify(badSourceId)} must emit PART_ISOLATED_EXTERNAL_REF`,
+    );
+  }
 });
