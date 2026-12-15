@@ -4,6 +4,29 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.23] - 2026-12-15
+
+### Highlights — 6 Major Core CAD/Assembly/Sheet/Config/COTS Features + Full QA/Security Hardening (14 PRs, Zero Open Bug Issues)
+- **Inline Parameter Definitions (`name = expr`) & Declarative JSON Design Forms (`@barocss/cad-model`, `@barocss/cad-cli`, `#3889`, `#4009`, `#4010`, `#4013`, PRs #4000, #4021)**:
+  - Added inline `name = expr` parameter creation/binding across sketch & 3D feature editors with full usage-ownership guards (preventing unintended global renames on shared params while preserving exclusive auto-dim renames), slot `length` and outline numeric updates, and `PARAMETER_UNBINDABLE` refusal.
+  - Added declarative JSON Design Forms (`designForms`) with static Layer-0 ReDoS regex validation, `MAX_DESIGN_FORM_TEXT_LENGTH = 4096` guard, `visibleWhen` tight-subtraction parsing (`width-wall > 10`), strict empty-doc & vertex TopoKey selection checks, and plugin argument guards.
+- **Cosmetic Threads, Standard Thread/Hole Preset Catalog, ISO 6410 Drawing & AP242 PMI (`@barocss/cad`, `@barocss/cad-model`, `#3858`, `#4008`, PRs #4002, #4017)**:
+  - Added zero-triangle-overhead cosmetic threads (`mode: 'cosmetic'`), ISO Metric / UNC / UNF / BSP / NPT thread & hole preset catalog, ISO 6410 drawing projection marks/callouts, and STEP AP242 semantic thread PMI.
+  - Hardened downstream transform re-derivation (translate/rotate/mirror/scale), non-cylindrical & sub-pitch pruning, symmetric `#` split-face STEP PMI matching, negative-axis 2D drawing & 3D viewport ring `end` alignment, and upfront `length < pitch` refusal (`FACE_THREAD_SIZE`).
+- **Sheet Metal Auto-Recognize, Interior Sketch-Line Jog, Press-Brake BD/BA Unfold & Segmented Edge Flanges (`@barocss/cad-sheet`, `#3868`, `#4015`, `#4022`, PRs #4012, #4019, #4026)**:
+  - Added `sheet-recognize` / `measureSheetBody` with DIN 6935 Bend/Roll classification (`R/T >= 5 -> K=0.5`), single-feature interior sketch-line `sheet-jog`, press-brake chart `deduction`/`allowance`/`k_factor` conversion with exact 90° `bendDeduction90`/`bendAllowance90`, and multi-segment `sheet-flange` with flush-segment merging and boundary-clamped interior reliefs.
+  - Hardened `sheetBendTable` explicit `din6935RollThreshold` recomputation and per-bend domain guards, plus `sheet-recognize` top-level rule vs `newRule` conflict refusal and `referenceAngle`/`referenceAngleDeg` parity.
+- **Immutable Configuration `rowId`s, Drawing Family/CSV Tables & CLI/MCP Batch Variant Export (`@barocss/cad-model`, `@barocss/cad-cli`, `#3872`, `#4018`, `#4024`, PRs #4014, #4023, #4027)**:
+  - Added monotonic never-reused `rowId`s (`cfg_<k>` + `retiredRowIds`), lossless CSV/JSON round-trip preserving formula cells (`=expr`) and feature suppression states, child numeric-override precedence over inherited formulas, and safe `deleteConfigurationRow` child materialization & re-parenting.
+  - Added Drawing Family Tables (`from: 'family'`, evaluating `doc.parameterExpressions` per row within `<= 1e-6 mm` across SVG/PDF/DXF) and RFC-4180 CSV-linked General Tables (`from: 'csv'`).
+  - Added `barocss-cad export-variants` CLI subcommand and `'full'`-tier `export_variants` MCP tool (`step`, `stl`, `3mf`, `dxf`, `pdf`, `glb`, `svg` + `manifest.json` + `variants.csv`) with cross-platform Windows/POSIX path guards, strict `verifyMode`/`rowIds`/`quality` validation, collision-free dedup, and exact per-body multi-material `massG` & volume-weighted `densityGPerCm3`.
+- **Local-Only Coordinate Frame Isolation (`PART_ISOLATED_EXTERNAL_REF`) & Minimal Rebuild Radius (`@barocss/cad-model`, `#3903`, `#4020`, PRs #4016, #4026)**:
+  - Added `frameIsolation: 'local-only'`, `createLocalDatumFrame` (`local:origin`, `local:x/y/z`, `local:xy/yz/zx`), `publishedElements` boundary checks, active-ancestor shared-doc validation, revision/edit isolation precedence (`offerRevision`/`acceptRevision`/`editDefinition`), and `computeAssemblyInvalidationRadius` (stopping mate BFS at `'base'` and unedited `grounded` parts while preserving 100% sibling B-Rep cache hits).
+- **COTS Mass/CoM/Inertia Overrides & Visual-Separated Collision Proxies (`@barocss/cad-model`, `@barocss/cad-cae`, `@barocss/physics`, `@barocss/cad-cli`, `#3877`, `#4028`, PRs #4025, #4030)**:
+  - Added `PhysicalOverride` (SPD + triangle-inequality validated inertia tensor, provenance tracking, Safe Save symmetry) and visual-separated `CollisionOverride` (`exact_mesh`, `convex_hull`, `box`, `cylinder` with right-handed X/Y/Z outward winding, `sphere`, `custom_body`, `enabled: false`) across Steiner parallel-axis assembly roll-ups (including nested sub-assembly mass-only overrides), BOM, stability, drop-settle, motion clearance, URDF/MJCF/USD/SDF exporters, CAE robotics, and `'full'`-tier MCP tools (`get_physical_overrides`, `set_physical_override`).
+- **Cross-Package Kernel, Viewer & Parts Hardening (`@barocss/cad`, `@barocss/viewer`, `@barocss/cad-parts`, `#4004`–`#4007`, PR #4011)**:
+  - Hardened `edgeRadii` fallback handling, non-finite diff summary checks, and spline/shaft parameter guards.
+
 ## [0.5.22] - 2026-12-15
 
 ### Highlights — All 6/6 Tier-A Core Kernel Features, Tier-B Kernel Trust Proofs (#3730/#3731), Sweeps #5–#7, QA Hardening & Plugin READMEs (18 PRs, Zero Open Bug Issues)

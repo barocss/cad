@@ -26,7 +26,7 @@ flowchart LR
 ## 2. Installation & Requirements
 
 - **Runtime**: Node.js `>= 22.19.0`, modern browsers (with optional OPFS `navigator.storage.getDirectory()`), or Web Workers (pure ESM, `"type": "module"`, `"sideEffects": false`).
-- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.22`).
+- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.23`).
 - **License**: MIT.
 
 ### Install from GitHub Release Tarballs
@@ -34,8 +34,8 @@ flowchart LR
 ```json
 {
   "dependencies": {
-    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.22/barocss-cad-0.5.22.tgz",
-    "@barocss/plugin-plm-streaming": "https://github.com/barocss/cad/releases/download/v0.5.22/barocss-plugin-plm-streaming-0.5.22.tgz"
+    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.23/barocss-cad-0.5.23.tgz",
+    "@barocss/plugin-plm-streaming": "https://github.com/barocss/cad/releases/download/v0.5.23/barocss-plugin-plm-streaming-0.5.23.tgz"
   }
 }
 ```
