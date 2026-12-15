@@ -155,6 +155,69 @@ function roundTo(value: number, digits: number): number {
   return r === 0 ? 0 : r;
 }
 
+function assertConvergenceThresholdPct(thresholdPct: number, name = 'thresholdPct'): void {
+  if (typeof thresholdPct !== 'number' || !Number.isFinite(thresholdPct) || thresholdPct <= 0 || thresholdPct > 100) {
+    throw new RangeError(`${name} must be a finite number in (0, 100], got ${String(thresholdPct)}`);
+  }
+}
+
+function assertFeaRefinementFactor(refinementFactor: number): void {
+  if (typeof refinementFactor !== 'number' || !Number.isFinite(refinementFactor) || refinementFactor < 0.35 || refinementFactor > 0.95) {
+    throw new RangeError(`refinementFactor for FEA must be a finite number in [0.35, 0.95], got ${String(refinementFactor)}`);
+  }
+}
+
+function assertThermalRefinementFactor(refinementFactor: number): void {
+  if (typeof refinementFactor !== 'number' || !Number.isFinite(refinementFactor) || refinementFactor < 1.1 || refinementFactor > 3.0) {
+    throw new RangeError(`refinementFactor for thermal must be a finite number in [1.1, 3.0], got ${String(refinementFactor)}`);
+  }
+}
+
+function assertConvergenceLevelCount(levelCount: unknown): asserts levelCount is 2 | 3 {
+  if (levelCount !== 2 && levelCount !== 3) {
+    throw new RangeError(`levels must be 2 or 3, got ${String(levelCount)}`);
+  }
+}
+
+function assertPositiveFiniteVoxelSizeMM(voxelSizeMM: number, name = 'baselineVoxelSizeMM'): void {
+  if (typeof voxelSizeMM !== 'number' || !Number.isFinite(voxelSizeMM) || voxelSizeMM <= 0) {
+    throw new RangeError(`${name} must be a finite positive number, got ${String(voxelSizeMM)}`);
+  }
+}
+
+function assertThermalResolutionTuple(
+  res: readonly [number, number, number],
+  name = 'baselineResolution',
+): void {
+  if (
+    !Array.isArray(res)
+    || res.length !== 3
+    || !res.every(n => typeof n === 'number' && Number.isInteger(n) && n >= 2 && n <= MAX_THERMAL_CONVERGENCE_AXIS)
+  ) {
+    throw new RangeError(
+      `${name} must be a 3-tuple of integers in [2, ${MAX_THERMAL_CONVERGENCE_AXIS}], got ${JSON.stringify(res)}`,
+    );
+  }
+}
+
+function computeFeaPlaneSelectionToleranceMM(
+  voxelSpacingMM: readonly [number, number, number],
+  targetVoxelSizeMM: number,
+  normal: FeaVec3,
+): number {
+  const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+  const normalSpacing = nLen > 1e-12
+    ? Math.hypot(
+        (normal[0] / nLen) * voxelSpacingMM[0],
+        (normal[1] / nLen) * voxelSpacingMM[1],
+        (normal[2] / nLen) * voxelSpacingMM[2],
+      )
+    : Math.min(voxelSpacingMM[0], voxelSpacingMM[1], voxelSpacingMM[2]);
+  // Strictly sub-voxel (< 0.5 * spacing) down to the 0.15 mm refinement floor so interior node layers are never selected.
+  const effectiveSpacing = Math.min(targetVoxelSizeMM, normalSpacing);
+  return Math.max(1e-6, effectiveSpacing * 0.45);
+}
+
 const HEX8_LOCAL_FACES: readonly (readonly [number, number, number, number])[] = Object.freeze([
   Object.freeze([0, 1, 2, 3] as const),
   Object.freeze([4, 5, 6, 7] as const),
@@ -342,8 +405,13 @@ export function buildFeaMeshConvergenceReport(
 ): FeaMeshConvergenceReport {
   const thresholdPct = options.thresholdPct ?? DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT;
   const refinementFactor = options.refinementFactor ?? DEFAULT_FEA_REFINEMENT_FACTOR;
-  if (levels.length < 2) {
+  assertConvergenceThresholdPct(thresholdPct, 'thresholdPct');
+  assertFeaRefinementFactor(refinementFactor);
+  if (!Array.isArray(levels) || levels.length < 2) {
     throw new RangeError('FEA mesh convergence requires at least 2 resolution levels');
+  }
+  for (let i = 0; i < levels.length; i++) {
+    assertPositiveFiniteVoxelSizeMM(levels[i].voxelSizeMM, `levels[${i}].voxelSizeMM`);
   }
 
   const base = levels[0];
@@ -439,14 +507,25 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
   const refinementFactor = input.refinementFactor ?? DEFAULT_FEA_REFINEMENT_FACTOR;
   const levelCount = input.levels ?? 2;
 
-  if (!Number.isFinite(thresholdPct) || thresholdPct <= 0 || thresholdPct > 100) {
-    throw new RangeError(`convergenceThresholdPct must be in (0, 100], got ${thresholdPct}`);
-  }
-  if (!Number.isFinite(refinementFactor) || refinementFactor < 0.35 || refinementFactor > 0.95) {
-    throw new RangeError(`refinementFactor for FEA must be in [0.35, 0.95], got ${refinementFactor}`);
-  }
-  if (levelCount !== 2 && levelCount !== 3) {
-    throw new RangeError(`levels must be 2 or 3, got ${String(levelCount)}`);
+  assertConvergenceThresholdPct(thresholdPct, 'convergenceThresholdPct');
+  assertFeaRefinementFactor(refinementFactor);
+  assertConvergenceLevelCount(levelCount);
+  assertPositiveFiniteVoxelSizeMM(input.baselineVoxelSizeMM, 'baselineVoxelSizeMM');
+
+  // Pre-validate the full refinement schedule before running any voxelization or solve.
+  const voxelSchedule: number[] = [];
+  let prevH = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < levelCount; i++) {
+    const h = i === 0
+      ? input.baselineVoxelSizeMM
+      : roundTo(Math.max(0.15, input.baselineVoxelSizeMM * (refinementFactor ** i)), 4);
+    if (!(h < prevH) || h <= 0.1) {
+      throw new RangeError(
+        `baselineVoxelSizeMM (${input.baselineVoxelSizeMM} mm) is too small to refine ${levelCount} distinct levels with factor ${refinementFactor}`,
+      );
+    }
+    prevH = h;
+    voxelSchedule.push(h);
   }
 
   const solveAtVoxel = (level: number, voxelSizeMM: number): FeaConvergenceLevelResult => {
@@ -470,13 +549,14 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
 
     const voxelized = voxelizeBrepToHexFeaMesh(input.brep, voxelSizeMM);
     const mesh = voxelized.mesh;
-    const tolMM = Math.max(voxelSizeMM * 0.65, 0.25);
+    const fixedTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, voxelSizeMM, input.fixedFaceNormal);
+    const loadTolMM = computeFeaPlaneSelectionToleranceMM(voxelized.voxelSizeMM, voxelSizeMM, input.loadFaceNormal);
 
     const fixedNodes = selectFeaNodesOnPlane(
       mesh,
       input.fixedPlaneOriginOf(voxelized.boundsMM),
       input.fixedFaceNormal,
-      tolMM,
+      fixedTolMM,
     );
     if (fixedNodes.length === 0) {
       throw new Error(`No FEA mesh nodes found on fixed face at refined voxelSizeMM=${voxelSizeMM} mm`);
@@ -485,7 +565,7 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
       mesh,
       input.loadPlaneOriginOf(voxelized.boundsMM),
       input.loadFaceNormal,
-      tolMM,
+      loadTolMM,
     );
     const hasNonZeroForce = input.loadForceN[0] !== 0 || input.loadForceN[1] !== 0 || input.loadForceN[2] !== 0;
     const hasGravity = input.gravityMPerS2 !== undefined
@@ -520,20 +600,7 @@ export function runFeaMeshConvergenceSweep(input: FeaMeshConvergenceSweepInput):
     };
   };
 
-  const results: FeaConvergenceLevelResult[] = [];
-  let prevH = Infinity;
-  for (let i = 0; i < levelCount; i++) {
-    const h = i === 0
-      ? input.baselineVoxelSizeMM
-      : roundTo(Math.max(0.15, input.baselineVoxelSizeMM * (refinementFactor ** i)), 4);
-    if (!(h < prevH)) {
-      throw new RangeError(
-        `baselineVoxelSizeMM (${input.baselineVoxelSizeMM} mm) is too small to refine ${levelCount} distinct levels with factor ${refinementFactor}`,
-      );
-    }
-    prevH = h;
-    results.push(solveAtVoxel(i, h));
-  }
+  const results: FeaConvergenceLevelResult[] = voxelSchedule.map((h, i) => solveAtVoxel(i, h));
 
   return buildFeaMeshConvergenceReport(results, { thresholdPct, refinementFactor });
 }
@@ -613,8 +680,13 @@ export function buildThermalMeshConvergenceReport(
 ): ThermalMeshConvergenceReport {
   const thresholdPct = options.thresholdPct ?? DEFAULT_MESH_CONVERGENCE_THRESHOLD_PCT;
   const refinementFactor = options.refinementFactor ?? DEFAULT_THERMAL_REFINEMENT_FACTOR;
-  if (levels.length < 2) {
+  assertConvergenceThresholdPct(thresholdPct, 'thresholdPct');
+  assertThermalRefinementFactor(refinementFactor);
+  if (!Array.isArray(levels) || levels.length < 2) {
     throw new RangeError('Thermal mesh convergence requires at least 2 resolution levels');
+  }
+  for (let i = 0; i < levels.length; i++) {
+    assertThermalResolutionTuple(levels[i].resolution, `levels[${i}].resolution`);
   }
 
   const base = levels[0];
@@ -715,15 +787,10 @@ export function runThermalMeshConvergenceSweep(input: ThermalMeshConvergenceSwee
   const refinementFactor = input.refinementFactor ?? DEFAULT_THERMAL_REFINEMENT_FACTOR;
   const levelCount = input.levels ?? 2;
 
-  if (!Number.isFinite(thresholdPct) || thresholdPct <= 0 || thresholdPct > 100) {
-    throw new RangeError(`convergenceThresholdPct must be in (0, 100], got ${thresholdPct}`);
-  }
-  if (!Number.isFinite(refinementFactor) || refinementFactor < 1.1 || refinementFactor > 3.0) {
-    throw new RangeError(`refinementFactor for thermal must be in [1.1, 3.0], got ${refinementFactor}`);
-  }
-  if (levelCount !== 2 && levelCount !== 3) {
-    throw new RangeError(`levels must be 2 or 3, got ${String(levelCount)}`);
-  }
+  assertConvergenceThresholdPct(thresholdPct, 'convergenceThresholdPct');
+  assertThermalRefinementFactor(refinementFactor);
+  assertConvergenceLevelCount(levelCount);
+  assertThermalResolutionTuple(input.baselineResolution, 'baselineResolution');
 
   const schedule = buildThermalResolutionSchedule(input.baselineResolution, refinementFactor, levelCount);
   const results: ThermalConvergenceLevelResult[] = [];
