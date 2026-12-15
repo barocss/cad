@@ -935,7 +935,14 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
       ...(node.arcTolerance !== undefined ? { arcTolerance: node.arcTolerance } : {}),
       ...(node.minCircleVertices !== undefined ? { minCircleVertices: node.minCircleVertices } : {}),
     };
-    case 'sweep': return { ...at, kind: 'sweep', sketch: id(node.sketch), path: node.path };
+    case 'sweep': return {
+      ...at,
+      kind: 'sweep',
+      sketch: id(node.sketch),
+      path: node.path.map(st => st.kind === 'straight'
+        ? { kind: 'straight' as const, length: st.length }
+        : { kind: 'bend' as const, radius: st.radius, angle: st.angle, toward: st.toward }),
+    };
     case 'sweep-curve': return { ...at, kind: 'sweep-curve', sketch: id(node.sketch),
       ...(node.pathNode !== undefined
         ? { pathCurve: node.pathPiece !== undefined ? `${id(node.pathNode)}/${node.pathPiece}` : id(node.pathNode) }

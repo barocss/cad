@@ -25,6 +25,7 @@ import {
   PatternCountSchema,
   PositiveNumberSchema,
   SignedAxisSchema,
+  SweepPipeSpecRefSchema,
   SweepStepSchema,
   Vec2Schema,
   Vec3Schema,
@@ -309,6 +310,12 @@ export const SweepNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('sweep'),
   sketch: NonNegativeIntSchema,
   path: z.array(SweepStepSchema).min(1),
+  spec: SweepPipeSpecRefSchema.optional(),
+  parentBranch: z.object({
+    sweepNode: NonNegativeIntSchema,
+    stepIndex: NonNegativeIntSchema,
+    branchId: z.string().min(1).optional(),
+  }).strict().optional(),
 });
 
 export const LoftSectionSchema = z.union([

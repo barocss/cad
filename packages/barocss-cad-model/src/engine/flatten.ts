@@ -161,7 +161,15 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
             : shiftBoundary(node.to, k),
       } : {}),
     };
-    case 'sweep': case 'sheet-base': return { ...node, sketch: node.sketch + k };
+    case 'sweep': return {
+      ...node,
+      sketch: node.sketch + k,
+      path: node.path.map(st => st.kind === 'straight' && st.branch?.childSweepNode !== undefined
+        ? { ...st, branch: { ...st.branch, childSweepNode: st.branch.childSweepNode + k } }
+        : st),
+      ...(node.parentBranch ? { parentBranch: { ...node.parentBranch, sweepNode: node.parentBranch.sweepNode + k } } : {}),
+    };
+    case 'sheet-base': return { ...node, sketch: node.sketch + k };
     case 'thin-extrude': return {
       ...node,
       ...(node.sketch !== undefined ? { sketch: node.sketch + k } : {}),

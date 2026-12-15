@@ -198,9 +198,42 @@ export const FrameSectionRowSchema = z.object({
   'Section row requires a non-empty source or estimate: true',
 );
 
+export const SweepPipeSpecRefSchema = z.object({
+  specId: z.string().min(1).optional(),
+  dn: PositiveNumberSchema.optional(),
+  schedule: z.string().min(1).optional(),
+}).strict();
+
+export const SweepStepFittingSchema = z.enum(['elbow', 'tee', 'flange', 'none']);
+
+export const SweepBranchMetaSchema = z.object({
+  branchId: z.string().min(1).optional(),
+  atRatio: FiniteNumberSchema.refine(n => n > 0 && n < 1, 'atRatio must be in (0, 1)'),
+  toward: z.enum(['x', '-x', 'y', '-y']),
+  angleDeg: FiniteNumberSchema.optional(),
+  fitting: z.enum(['tee', 'wye']).optional(),
+  spec: SweepPipeSpecRefSchema.optional(),
+  childSweepNode: NonNegativeIntSchema.optional(),
+  stubLength: DimSchema.optional(),
+}).strict();
+
 export const SweepStepSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('straight'), length: DimSchema }).strict(),
-  z.object({ kind: z.literal('bend'), radius: DimSchema, angle: FiniteNumberSchema, toward: z.enum(['x', '-x', 'y', '-y']) }).strict(),
+  z.object({
+    kind: z.literal('straight'),
+    length: DimSchema,
+    fitting: SweepStepFittingSchema.optional(),
+    spec: SweepPipeSpecRefSchema.optional(),
+    branch: SweepBranchMetaSchema.optional(),
+  }).strict(),
+  z.object({
+    kind: z.literal('bend'),
+    radius: DimSchema,
+    angle: FiniteNumberSchema,
+    toward: z.enum(['x', '-x', 'y', '-y']),
+    fitting: SweepStepFittingSchema.optional(),
+    spec: SweepPipeSpecRefSchema.optional(),
+    radiusOverride: z.boolean().optional(),
+  }).strict(),
 ]);
 
 export const FontSourceSchema = z.union([

@@ -1154,6 +1154,67 @@ export type SkeletonSegmentCurve =
       readonly tangentSymmetry?: SkeletonCurveTangentSymmetry;
     };
 
+/** Direction of a bend step in the current sweep frame (`x` / `-x` / `y` / `-y`). */
+export type SweepBendToward = 'x' | '-x' | 'y' | '-y';
+
+/** Optional pipe/duct fitting metadata attached to a sweep chain step (#3678). */
+export type SweepStepFitting = 'elbow' | 'tee' | 'flange' | 'none';
+
+/**
+ * Optional pipe/duct specification binding for a sweep chain or bend step (#3678).
+ * Matches `STANDARD_PIPE_SPECS` keys (e.g. `specId: 'DN50-SCH40'` or `{ dn: 50, schedule: 'SCH40' }`).
+ */
+export interface SweepPipeSpecRef {
+  readonly specId?: string;
+  readonly dn?: number;
+  readonly schedule?: string;
+}
+
+/** Optional tee/wye branch metadata recorded on a split straight sweep step (#3678). */
+export interface SweepBranchMeta {
+  readonly branchId?: string;
+  /** Split position along the parent straight step prior to splitting (0..1). */
+  readonly atRatio: number;
+  readonly toward: SweepBendToward;
+  readonly angleDeg?: number;
+  readonly fitting?: 'tee' | 'wye';
+  readonly spec?: SweepPipeSpecRef;
+  /** Optional child `sweep` node index spawned at this branch tee. */
+  readonly childSweepNode?: number;
+  readonly stubLength?: Dim;
+}
+
+/** Straight run step in a `sweep.path` chain. */
+export interface SweepStraightStep {
+  readonly kind: 'straight';
+  readonly length: Dim;
+  readonly fitting?: SweepStepFitting;
+  readonly spec?: SweepPipeSpecRef;
+  readonly branch?: SweepBranchMeta;
+}
+
+/** Bend/elbow step in a `sweep.path` chain. */
+export interface SweepBendStep {
+  readonly kind: 'bend';
+  readonly radius: Dim;
+  readonly angle: number;
+  readonly toward: SweepBendToward;
+  readonly fitting?: SweepStepFitting;
+  readonly spec?: SweepPipeSpecRef;
+  /** True when the user explicitly overrode `radius` relative to the bound pipe spec default. */
+  readonly radiusOverride?: boolean;
+}
+
+/** Single step in a `sweep.path` chain (`straight` or `bend`). */
+export type SweepPathStep = SweepStraightStep | SweepBendStep;
+
+/** Optional back-link on a child branch `sweep` node created via `splitStep` (#3678). */
+export interface SweepParentBranchRef {
+  readonly sweepNode: number;
+  readonly stepIndex: number;
+  readonly branchId?: string;
+}
+
 export type ModelNode = ModelNodeBase & NodeExtras;
 export interface SweepCurvePath { degree: number; knots: number[]; controlPoints: [number, number, number][]; weights: number[] }
 export type { CurveBodyPatternSpacingMode, CurveBodyPatternOrientation, CurveBodyPatternResultMode, CurveBodyPatternAnchor };
@@ -1338,7 +1399,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'split'; parent: BodyRef; at: Dim; axis: Axis; normal?: [number, number, number]; outputSide?: 'negative' | 'positive' }
   /** Multi-view silhouette carving (#3560): intersects 2–3 directional sketches into one watertight parametric B-Rep solid. */
   | { kind: 'carve-views'; views: number[]; autoAlignCenters?: boolean; extrusionMarginMM?: Dim; softFilletRadius?: Dim }
-  | { kind: 'sweep'; sketch: number; path: ({ kind: 'straight'; length: Dim } | { kind: 'bend'; radius: Dim; angle: number; toward: 'x' | '-x' | 'y' | '-y' })[] }
+  | { kind: 'sweep'; sketch: number; path: SweepPathStep[]; spec?: SweepPipeSpecRef; parentBranch?: SweepParentBranchRef }
   | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; pathNode?: number; pathPiece?: number; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; routeBundleMember?: { bundleId: string; memberId: string } }
   | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
   | { kind: 'import'; name: string; step: string; solids?: number }

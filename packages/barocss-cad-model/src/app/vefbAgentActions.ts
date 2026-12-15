@@ -36,6 +36,11 @@ import { isRefusal } from '../engine/refusal';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from '../engine/vec3';
 import { revisionOf } from '../util/revision';
 import { faceProfile } from './faceProfile';
+import {
+  executeSweepChainAction,
+  type SweepChainActionInput,
+  type SweepChainActionReceipt,
+} from './sweepChainOps';
 
 export interface VefbActionRefusal {
   readonly code: string;
@@ -230,12 +235,14 @@ export interface DeleteFaceHealActionReceipt {
 export type VefbAgentActionRequest =
   | ({ readonly action: 'promote' } & PromoteActionInput)
   | ({ readonly action: 'inverse_edit' | 'reverse_edit' } & InverseEditActionInput)
-  | ({ readonly action: 'delete_face_heal' } & DeleteFaceHealActionInput);
+  | ({ readonly action: 'delete_face_heal' } & DeleteFaceHealActionInput)
+  | ({ readonly action: 'sweep_chain' } & SweepChainActionInput);
 
 export type VefbAgentActionReceipt =
   | PromoteActionReceipt
   | InverseEditActionReceipt
-  | DeleteFaceHealActionReceipt;
+  | DeleteFaceHealActionReceipt
+  | SweepChainActionReceipt;
 
 const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
 const EMPTY_INDICES: readonly number[] = Object.freeze([]);
@@ -1320,7 +1327,7 @@ export function executeDeleteFaceHealAction(
   };
 }
 
-/** Unified dispatcher for all typed V-E-F-B agent actions (`promote`, `inverse_edit`/`reverse_edit`, `delete_face_heal`). */
+/** Unified dispatcher for all typed V-E-F-B agent actions (`promote`, `inverse_edit`/`reverse_edit`, `delete_face_heal`, `sweep_chain`). */
 export function executeVefbAgentAction(
   doc: StudioDoc,
   request: VefbAgentActionRequest,
@@ -1333,5 +1340,7 @@ export function executeVefbAgentAction(
       return executeInverseEditAction(doc, request);
     case 'delete_face_heal':
       return executeDeleteFaceHealAction(doc, request);
+    case 'sweep_chain':
+      return executeSweepChainAction(doc, request);
   }
 }

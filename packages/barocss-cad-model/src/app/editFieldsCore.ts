@@ -655,7 +655,11 @@ export function editFieldsCore(
         const step = (n: ModelNode) => (n as typeof node).path[k], put = (n: ModelNode, s: typeof st) => ({ ...(n as typeof node), path: (n as typeof node).path.map((x, j) => j === k ? s : x) });
         if (st.kind === 'straight') number('run' + k, `Run ${k + 1}`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).length), (n, v) => put(n, { ...(step(n) as typeof st), length: v }));
         else {
-          number('bend' + k, `Bend ${k + 1} radius`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).radius), (n, v) => put(n, { ...(step(n) as typeof st), radius: v }));
+          number('bend' + k, `Bend ${k + 1} radius`, 'mm', (n, ctx) => ctx.num((step(n) as typeof st).radius), (n, v) => {
+            const cur = step(n) as typeof st;
+            const hasSpec = Boolean(cur.spec ?? (n as typeof node).spec);
+            return put(n, { ...cur, radius: v, ...(hasSpec ? { radiusOverride: true } : {}) });
+          });
           number('bendAngle' + k, `Bend ${k + 1} angle`, '°', n => (step(n) as typeof st).angle, (n, v) => put(n, { ...(step(n) as typeof st), angle: v }));
           out.push({
             kind: 'choice', key: 'toward' + k, label: `Bend ${k + 1} toward`, options: BEND_TOWARD_OPTIONS,
