@@ -141,6 +141,67 @@ import {
 } from './viewer-parse.js';
 import { prepareViewerFluidFrame } from './viewer-fluid.js';
 import { attachViewerKeyboardControls, attachViewerPointerControls } from './viewer-controls.js';
+import {
+  SIX_DOF_AXIS_NAMES,
+  SIX_DOF_RAW_AXIS_CLAMP,
+  computeDragZoomFactor,
+  computePivotOrbitCamera,
+  computeSixDofCameraStep,
+  computeSurfaceStoppedZoomCamera,
+  createDefaultSixDofConfig,
+  extractMeshCamera,
+  mapSixDofMotion,
+  mergeSixDofConfig,
+  recenterOrthographicCameraDepth,
+  resetSixDofAxes,
+  resolveTracedPivot,
+  restoreDefaultSixDofConfig,
+  type PivotOrbitOptions,
+  type SixDofAxisBinding,
+  type SixDofAxisMap,
+  type SixDofAxisName,
+  type SixDofCameraStepContext,
+  type SixDofCameraStepResult,
+  type SixDofMotionVector,
+  type SixDofNavigationConfig,
+  type SixDofNavigationConfigPatch,
+  type SurfaceStoppedZoomOptions,
+  type SurfaceStoppedZoomResult,
+  type TracedPivotResolution,
+  type ViewerPivotIndicatorState,
+  type ViewerPivotSource,
+  type ViewerSceneBounds,
+} from './viewer-navigation.js';
+import {
+  HID_USAGE_MULTI_AXIS_CONTROLLER,
+  HID_USAGE_PAGE_GENERIC_DESKTOP,
+  OPEN_AXIS_DEFAULT_URL,
+  SIX_DOF_HID_VENDOR_IDS,
+  WEB_HID_DEFAULT_FULL_SCALE,
+  createOpenAxisBridgeAdapter,
+  createSixDofNavigationController,
+  createWebHidSixDofAdapter,
+  isEligibleSixDofHidDevice,
+  parseOpenAxisMessage,
+  parseSixDofHidReport,
+  validateOpenAxisUrl,
+  type OpenAxisBridgeAdapter,
+  type OpenAxisBridgeOptions,
+  type ParsedHidReportResult,
+  type SixDofConnectedDeviceInfo,
+  type SixDofInputFrame,
+  type SixDofNavigationController,
+  type SixDofNavigationControllerOptions,
+  type SixDofNavigationHost,
+  type WebHidCollectionLike,
+  type WebHidConnectionEventLike,
+  type WebHidDeviceLike,
+  type WebHidInputReportEventLike,
+  type WebHidNavigatorLike,
+  type WebHidSixDofAdapter,
+  type WebHidSixDofAdapterOptions,
+  type WebSocketLike,
+} from './six-dof-input.js';
 import { pickViewerGeometry, pickViewerSurface } from './viewer-picking.js';
 import {
   evaluateNativePointInModel,
@@ -1251,14 +1312,89 @@ export class Viewer {
     }
     this.setView(cameraForBounds(low, high, this.canvas.width, this.canvas.height));
   }
+  private visibleSceneBounds(): ViewerSceneBounds | null {
+    if (this.displayMeshes) {
+      const b = this.displayMeshes.boundsScene;
+      return { min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]] };
+    }
+    if (this.qualifiedFaceScene) {
+      const b = qualifiedFaceDisplayBounds(this.qualifiedFaceScene);
+      return { min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]] };
+    }
+    if (this.shell?.boundsScene) {
+      const b = this.shell.boundsScene;
+      return { min: [b.min[0], b.min[1], b.min[2]], max: [b.max[0], b.max[1], b.max[2]] };
+    }
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let found = false;
+    for (const entry of this.packets) {
+      const ref: ViewerGeometryRef = { kind: 'surface', modelId: entry.modelId, surfaceId: entry.packet.surfaceId };
+      if (!this.visible(ref)) continue;
+      const pose = surfacePose(ref, this.motion, this.geometryMotion);
+      const pos = entry.packet.positions;
+      for (let i = 0; i < pos.length; i += 3) {
+        const pt = displayVertex([pos[i], pos[i + 1], pos[i + 2]], pose, this.options.mmToSceneUnit);
+        if (pt[0] < minX) minX = pt[0]; if (pt[1] < minY) minY = pt[1]; if (pt[2] < minZ) minZ = pt[2];
+        if (pt[0] > maxX) maxX = pt[0]; if (pt[1] > maxY) maxY = pt[1]; if (pt[2] > maxZ) maxZ = pt[2];
+        found = true;
+      }
+    }
+    return found ? { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] } : null;
+  }
+  private pickSurfaceForNavigation(xCss: number, yCss: number): { readonly pointScene: Vec3; readonly distanceScene: number } | null {
+    if (this.disposed || this.drawn === 'none' || this.packets.length === 0) return null;
+    try {
+      const hit = pickViewerSurface(this.pickContext(), xCss, yCss);
+      if (!hit) return null;
+      return Number.isFinite(hit.distanceScene)
+        ? { pointScene: [hit.positionScene[0], hit.positionScene[1], hit.positionScene[2]], distanceScene: hit.distanceScene }
+        : null;
+    } catch {
+      return null;
+    }
+  }
   attachPointerControls(options: ViewerPointerControlOptions = {}): ViewerPointerControls {
     this.live();
     return attachViewerPointerControls(this.canvas, {
       getCamera: () => this.camera,
+      setCamera: next => this.setView(extractMeshCamera(next)),
       orbit: (az, el) => this.orbit(az, el),
       pan: (dx, dy) => this.pan(dx, dy),
       zoom: factor => this.zoom(factor),
+      pickSurface: (xCss, yCss) => this.pickSurfaceForNavigation(xCss, yCss),
+      getVisibleBounds: () => this.visibleSceneBounds(),
     }, options);
+  }
+  attachSixDofControls(
+    options: Omit<SixDofNavigationControllerOptions<MeshCamera>, 'host'> & {
+      readonly isSketchMode?: () => boolean;
+      readonly isWindowFocused?: () => boolean;
+    } = {},
+  ): SixDofNavigationController<MeshCamera> {
+    this.live();
+    const { isSketchMode, isWindowFocused, ...rest } = options;
+    return createSixDofNavigationController<MeshCamera>({
+      ...rest,
+      host: {
+        getCamera: () => this.camera,
+        setCamera: next => this.setView(extractMeshCamera(next)),
+        pickCenterSurface: () => {
+          const rect = this.canvas.getBoundingClientRect();
+          if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+            return null;
+          }
+          return this.pickSurfaceForNavigation(rect.width * 0.5, rect.height * 0.5);
+        },
+        getVisibleBounds: () => this.visibleSceneBounds(),
+        ...(isSketchMode ? { isSketchMode } : {}),
+        ...(isWindowFocused ? { isWindowFocused } : {}),
+        getAspect: () => {
+          const rect = this.canvas.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 ? rect.width / rect.height : 1;
+        },
+      },
+    });
   }
   attachKeyboardControls(options: ViewerKeyboardControlOptions = {}): ViewerKeyboardControls {
     this.live();
@@ -1700,3 +1836,66 @@ export type {
   RevisionPartDiff,
   RevisionPartMetrics,
 } from './review-plugin.js';
+
+/** 6-DoF 3D mouse navigation (WebHID multi-device + OpenAxis bridge), traced surface pivot & stopZoomAtModel (#3876). */
+export {
+  HID_USAGE_MULTI_AXIS_CONTROLLER,
+  HID_USAGE_PAGE_GENERIC_DESKTOP,
+  OPEN_AXIS_DEFAULT_URL,
+  SIX_DOF_AXIS_NAMES,
+  SIX_DOF_HID_VENDOR_IDS,
+  SIX_DOF_RAW_AXIS_CLAMP,
+  WEB_HID_DEFAULT_FULL_SCALE,
+  computeDragZoomFactor,
+  computePivotOrbitCamera,
+  computeSixDofCameraStep,
+  computeSurfaceStoppedZoomCamera,
+  createDefaultSixDofConfig,
+  createOpenAxisBridgeAdapter,
+  createSixDofNavigationController,
+  createWebHidSixDofAdapter,
+  extractMeshCamera,
+  isEligibleSixDofHidDevice,
+  mapSixDofMotion,
+  mergeSixDofConfig,
+  parseOpenAxisMessage,
+  parseSixDofHidReport,
+  recenterOrthographicCameraDepth,
+  resetSixDofAxes,
+  resolveTracedPivot,
+  restoreDefaultSixDofConfig,
+  validateOpenAxisUrl,
+};
+export type {
+  OpenAxisBridgeAdapter,
+  OpenAxisBridgeOptions,
+  ParsedHidReportResult,
+  PivotOrbitOptions,
+  SixDofAxisBinding,
+  SixDofAxisMap,
+  SixDofAxisName,
+  SixDofCameraStepContext,
+  SixDofCameraStepResult,
+  SixDofConnectedDeviceInfo,
+  SixDofInputFrame,
+  SixDofMotionVector,
+  SixDofNavigationConfig,
+  SixDofNavigationConfigPatch,
+  SixDofNavigationController,
+  SixDofNavigationControllerOptions,
+  SixDofNavigationHost,
+  SurfaceStoppedZoomOptions,
+  SurfaceStoppedZoomResult,
+  TracedPivotResolution,
+  ViewerPivotIndicatorState,
+  ViewerPivotSource,
+  ViewerSceneBounds,
+  WebHidCollectionLike,
+  WebHidConnectionEventLike,
+  WebHidDeviceLike,
+  WebHidInputReportEventLike,
+  WebHidNavigatorLike,
+  WebHidSixDofAdapter,
+  WebHidSixDofAdapterOptions,
+  WebSocketLike,
+};
