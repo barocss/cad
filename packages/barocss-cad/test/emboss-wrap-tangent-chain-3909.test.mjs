@@ -5,6 +5,7 @@ import {
   evaluateCadPart,
   massPropertiesOf,
   outputOf,
+  surfaceEmbossOperation,
   tessellateBrep,
 } from '../dist/index.js';
 
@@ -474,4 +475,56 @@ test('#3909 [5]: 2D placement (offsetX, offsetY, rotationDeg) determinism & upfr
       (err) => err && /EMBOSS_WRAP_INVALID_INPUT/.test(err.message),
     );
   }
+
+  // O(1) modular periodic wrap on a closed 360-deg cylinder: large finite offsetX = 1e12 finishes instantly without hanging!
+  const cylBase = solidOf(evaluateCadPart(docOf([
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 30 },
+  ])), 'cyl');
+  const cylSide = cylBase.brep.faces.find(f => f.analytic?.kind === 'cylinder')?.name;
+  assert.ok(cylSide);
+  const tStart = performance.now();
+  const hugeOffsetSnap = evaluateCadPart(docOf([
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 20 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 30 },
+    { id: 'tag', kind: 'sketch', profile: 'rectangle', min: [-3, -2], max: [3, 2] },
+    {
+      id: 'hugeEmb',
+      kind: 'surface-emboss',
+      target: 'cyl',
+      faces: [cylSide],
+      sketch: 'tag',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      tangentChain: true,
+      offsetX: 1e12,
+    },
+  ]));
+  const elapsedMs = performance.now() - tStart;
+  assert.ok(elapsedMs < 2000, `expected O(1) periodic wrap with offsetX=1e12, took ${elapsedMs.toFixed(1)}ms`);
+  assertStrictValidAndTessellates(solidOf(hugeOffsetSnap, 'hugeEmb'), 'closed 360-deg cylinder with offsetX=1e12');
+
+  // Direct surfaceEmbossOperation refuses non-identity placement when projection !== 'wrap' (no silent no-op!)
+  const rectCurve = {
+    kind: 'curve',
+    id: 'r0',
+    degree: 1,
+    knots: [0, 0, 1, 2, 3, 4, 4],
+    controlPoints: [[-2, -2, 0], [2, -2, 0], [2, 2, 0], [-2, 2, 0], [-2, -2, 0]],
+    weights: [1, 1, 1, 1, 1],
+  };
+  assert.throws(
+    () => surfaceEmbossOperation({
+      brep: cylBase.brep,
+      faces: [cylSide],
+      rings: [{ curve: rectCurve, role: 'outer', inwardPointAt: () => [0, 0, 0] }],
+      mode: 'emboss',
+      depth: 1,
+      projection: 'along-direction',
+      direction: [0, -1, 0],
+      offsetX: 5,
+    }),
+    (err) => err && /EMBOSS_WRAP_INVALID_INPUT/.test(err.message),
+  );
 });

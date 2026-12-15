@@ -2135,10 +2135,18 @@ function wrapAndFitRings(
     throw new SurfaceEmbossError(refusal, chartRes.code, chartRes.message);
   }
   const chart = chartRes.chart;
+  const effectivePlacement: NormalizedEmbossWrapPlacement =
+    chart.periodicS !== null && chart.periodicS > 1e-9 && Math.abs(placement.offsetX) >= chart.periodicS
+      ? {
+          ...placement,
+          offsetX: placement.offsetX - Math.round(placement.offsetX / chart.periodicS) * chart.periodicS,
+          isIdentity: false,
+        }
+      : placement;
   const rings2D = rings.map((r, ri) => buildRing2DAdapter(r, ri, sketchPlane));
 
   // Upfront exact trimmed-outer + inner-hole containment validation BEFORE any fitting/mutation
-  const valid = validateWrappedProfilesInTrimmedFaces(brep, chart, rings2D, allBaseFaces, placement, {
+  const valid = validateWrappedProfilesInTrimmedFaces(brep, chart, rings2D, allBaseFaces, effectivePlacement, {
     tolerance: traceTol,
   });
   if (!valid.ok) {
@@ -2159,7 +2167,7 @@ function wrapAndFitRings(
     const r2 = rings2D[ri];
     const smoothSpans = smoothSpansOf(ring.curve);
     const ringPoly: Point[] = [];
-    const eval2 = (t: number): XY => transformWrapPoint2D(r2.evaluate2D(t), placement);
+    const eval2 = (t: number): XY => transformWrapPoint2D(r2.evaluate2D(t), effectivePlacement);
 
     const spanRecords: {
       stripIndex: number;
@@ -2303,15 +2311,13 @@ function wrapAndFitRings(
       const gf = allBaseFaces[brepFaceIndexOfTarget[rec.tfIndex]];
       const tLen = rec.tEnd - rec.tStart;
 
+      const spanPeriodShift = chart.periodicS !== null && chart.periodicS > 1e-9
+        ? Math.round((eval2(0.5 * (rec.tStart + rec.tEnd))[0] - 0.5 * (strip.sMin + strip.sMax)) / chart.periodicS) * chart.periodicS
+        : 0;
+
       const evalStripDirect = (t: number) => {
         const sv = eval2(t);
-        // Handle periodic wrap if chart is closed 360 deg
-        let s = sv[0];
-        if (chart.periodicS !== null) {
-          while (s < strip.sMin - 0.5 * chart.periodicS) s += chart.periodicS;
-          while (s > strip.sMax + 0.5 * chart.periodicS) s -= chart.periodicS;
-        }
-        return strip.to3D(s, sv[1]);
+        return strip.to3D(sv[0] - spanPeriodShift, sv[1]);
       };
 
       const rawStart = evalStripDirect(rec.tStart);
@@ -2351,13 +2357,8 @@ function wrapAndFitRings(
         const midRes = evalStripDirect(tMid);
         let flipOrientation = false;
         if (r2.inwardPointAt2D) {
-          const inSV = transformWrapPoint2D(r2.inwardPointAt2D(tMid), placement);
-          let sIn = inSV[0];
-          if (chart.periodicS !== null) {
-            while (sIn < strip.sMin - 0.5 * chart.periodicS) sIn += chart.periodicS;
-            while (sIn > strip.sMax + 0.5 * chart.periodicS) sIn -= chart.periodicS;
-          }
-          const inPt3 = strip.to3D(sIn, inSV[1]).point;
+          const inSV = transformWrapPoint2D(r2.inwardPointAt2D(tMid), effectivePlacement);
+          const inPt3 = strip.to3D(inSV[0] - spanPeriodShift, inSV[1]).point;
           const p0 = evaluateCurve(baseCurve, 0.45);
           const p1 = evaluateCurve(baseCurve, 0.55);
           const tang = sub(p1, p0);
@@ -2597,6 +2598,13 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
     throw new SurfaceEmbossError('INPUT', placementRes.code, placementRes.message);
   }
   const placement = placementRes.value;
+  if (projection !== 'wrap' && !placement.isIdentity) {
+    throw new SurfaceEmbossError(
+      'INPUT',
+      'EMBOSS_WRAP_INVALID_INPUT',
+      'offsetX/offsetY/rotationDeg on surfaceEmbossOperation requires projection: "wrap" (pre-transform rings in sketch space for other projection modes).',
+    );
+  }
   if (mode !== 'split-face' && (typeof depth !== 'number' || !Number.isFinite(depth) || depth <= 1e-4)) {
     throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_INPUT', 'depth must be a positive finite distance (> 1e-4 mm).');
   }

@@ -127,6 +127,10 @@ test('#3909 [model-2]: upfront finite validation rejects NaN/Infinity on offsetX
   assert.match(surfaceEmbossNodeProblem({ ...validNode, offsetY: Infinity }) ?? '', /offsetY/);
   assert.match(surfaceEmbossNodeProblem({ ...validNode, rotationDeg: -Infinity }) ?? '', /rotationDeg/);
   assert.equal(safeParseCoreModelNode({ ...validNode, offsetX: Number.NaN }).success, false);
+  // Schema parity (#1032): faces: [] is rejected for non-wrap modes, allowed for wrap mode
+  assert.equal(safeParseCoreModelNode({ ...validNode, projection: 'along-direction', faces: [] }).success, false);
+  assert.equal(safeParseCoreModelNode({ ...validNode, projection: 'closest-point', faces: [] }).success, false);
+  assert.equal(safeParseCoreModelNode({ ...validNode, projection: 'wrap', faces: [] }).success, true);
 });
 
 test('#3909 [model-3]: multi-glyph TTF text wraps seamlessly across G1 tangent face chain with strict B-Rep', async () => {

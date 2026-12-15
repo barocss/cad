@@ -581,6 +581,13 @@ export function buildEmbossWrapChart(
     const seedPin = regionInteriorPoint(seedGf.region);
     const seedPts = sampleRegionWorldPoints(seedGf, 24);
     const anchorPt = seedPin ? to3(seedGf, seedPin) : seedPts[0];
+    if (!anchorPt) {
+      return {
+        ok: false,
+        code: 'EMBOSS_WRAP_UNSUPPORTED_FACE',
+        message: `Conical face "${brep.faces[faceIndices[0]].name ?? brep.faces[faceIndices[0]].id}" has an empty or degenerate trimmed boundary.`,
+      };
+    }
     const relAnchor = sub(anchorPt, apex);
     const zAnchor = dot(relAnchor, axis);
     const rVecAnchor = sub(relAnchor, scale(axis, zAnchor));
@@ -1005,11 +1012,10 @@ export function buildEmbossWrapChart(
   }
 
   const wrapS = (s: number): number => {
-    if (periodicS === null) return s;
-    let v = s;
-    while (v < gSMin - tol * 10) v += periodicS;
-    while (v > gSMax + tol * 10) v -= periodicS;
-    return v;
+    if (periodicS === null || !(periodicS > 1e-9)) return s;
+    if (s >= gSMin - tol * 10 && s <= gSMax + tol * 10) return s;
+    const offset = (((s - gSMin) % periodicS) + periodicS) % periodicS;
+    return gSMin + offset;
   };
 
   // Internal seams strictly inside (gSMin, gSMax) (plus boundary seam if periodic)
@@ -1106,11 +1112,10 @@ function pointInLoop2D(uv: XY, loop: readonly CurveSegment2[], tol: number): 'in
 function unwrapCylinderUvToRegion(gf: GFace, uv: XY): XY {
   if (gf.surf.kind !== 'cylinder') return uv;
   const period = 2 * Math.PI * gf.surf.r;
+  if (!(period > 1e-9)) return uv;
   const [xMin, , xMax] = regionBox(gf.region);
   const mid = 0.5 * (xMin + xMax);
-  let x = uv[0];
-  while (x - mid > 0.5 * period) x -= period;
-  while (x - mid < -0.5 * period) x += period;
+  const x = uv[0] - Math.round((uv[0] - mid) / period) * period;
   return [x, uv[1]];
 }
 
@@ -1160,6 +1165,14 @@ export function validateWrappedProfilesInTrimmedFaces(
   options: { readonly tolerance?: number } = {},
 ): EmbossWrapValidationResult {
   const tol = options.tolerance ?? 1e-4;
+  const effectivePlacement: NormalizedEmbossWrapPlacement =
+    chart.periodicS !== null && chart.periodicS > 1e-9 && Math.abs(placement.offsetX) >= chart.periodicS
+      ? {
+          ...placement,
+          offsetX: placement.offsetX - Math.round(placement.offsetX / chart.periodicS) * chart.periodicS,
+          isIdentity: false,
+        }
+      : placement;
   const seamPolys3D = collectInternalSeamPolylines3D(brep, chart.internalSeamEdgeIds);
 
   // Pre-sample every strip's non-seam external boundary edges AND inner hole loops in chart (s, v) space
@@ -1221,9 +1234,9 @@ export function validateWrappedProfilesInTrimmedFaces(
     const [t0, t1] = ring.domain;
     // Estimate length with coarse pass to guarantee <= 0.5 mm sampling spacing
     let approxLen = 0;
-    let prevCoarse = transformWrapPoint2D(ring.evaluate2D(t0), placement);
+    let prevCoarse = transformWrapPoint2D(ring.evaluate2D(t0), effectivePlacement);
     for (let k = 1; k <= 32; k++) {
-      const cur = transformWrapPoint2D(ring.evaluate2D(t0 + ((t1 - t0) * k) / 32), placement);
+      const cur = transformWrapPoint2D(ring.evaluate2D(t0 + ((t1 - t0) * k) / 32), effectivePlacement);
       approxLen += Math.hypot(cur[0] - prevCoarse[0], cur[1] - prevCoarse[1]);
       prevCoarse = cur;
     }
@@ -1232,7 +1245,7 @@ export function validateWrappedProfilesInTrimmedFaces(
 
     for (let k = 0; k <= samples; k++) {
       const t = k === samples ? t1 : t0 + ((t1 - t0) * k) / samples;
-      const sv = transformWrapPoint2D(ring.evaluate2D(t), placement);
+      const sv = transformWrapPoint2D(ring.evaluate2D(t), effectivePlacement);
       if (!Number.isFinite(sv[0]) || !Number.isFinite(sv[1])) {
         return {
           ok: false,
@@ -1314,12 +1327,23 @@ export function validateWrappedProfilesInTrimmedFaces(
       }
     }
 
+    // Normalize periodic ring polyline into chart [sMin, sMax] via O(1) modular shift so large finite offsetX
+    // (e.g. 1e12 on a closed 360-deg cylinder) aligns cleanly with boundary & hole checks in O(1) time.
+    let normPts = pts;
+    if (chart.periodicS !== null && chart.periodicS > 1e-9 && pts.length > 0) {
+      const chartMid = 0.5 * (chart.sMin + chart.sMax);
+      const ringShift = Math.round((pts[0][0] - chartMid) / chart.periodicS) * chart.periodicS;
+      if (ringShift !== 0) {
+        normPts = pts.map(p => [p[0] - ringShift, p[1]] as XY);
+      }
+    }
+
     // 4. Segment-crossing check against every inner hole boundary and every non-seam outer trim boundary
-    const crossingShifts = chart.periodicS !== null ? [0, -chart.periodicS, chart.periodicS] : [0];
+    const crossingShifts = chart.periodicS !== null && chart.periodicS > 1e-9 ? [0, -chart.periodicS, chart.periodicS] : [0];
     for (const bnd of chartBoundaries) {
       for (const shift of crossingShifts) {
-        for (let i = 0; i < pts.length - 1; i++) {
-          const a0 = pts[i], a1 = pts[i + 1];
+        for (let i = 0; i < normPts.length - 1; i++) {
+          const a0 = normPts[i], a1 = normPts[i + 1];
           for (let j = 0; j < bnd.pts.length - 1; j++) {
             const b0: XY = shift === 0 ? bnd.pts[j] : [bnd.pts[j][0] + shift, bnd.pts[j][1]];
             const b1: XY = shift === 0 ? bnd.pts[j + 1] : [bnd.pts[j + 1][0] + shift, bnd.pts[j + 1][1]];
@@ -1344,7 +1368,7 @@ export function validateWrappedProfilesInTrimmedFaces(
       }
     }
 
-    sampledRings.push({ ring, pts });
+    sampledRings.push({ ring, pts: normPts });
   }
 
   // 5. Hole-engulfment check: ensure NO inner hole on a target face sits inside the filled interior of a profile!
