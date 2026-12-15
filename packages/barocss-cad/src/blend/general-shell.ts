@@ -180,7 +180,7 @@ export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, i
   }
   catch (cause) {
     if (isAbortError(cause)) throw cause;
-    if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
+    if (cause instanceof BrepError && /(?:CAPABILITY|PARAMETER): shell:/.test(cause.message)) throw cause;
     return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`);
   }
 }
@@ -858,6 +858,15 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     refuse(`[SHELL_WALL_UNION] shelling a solid with ${slabs.length} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
   }
   const shelled = booleanAnalytic(body, joined(slabs, `${id}_wall`), 'intersection', { id, exactEdges: true });
+  if (!shelled.faces.some(f => f.name?.startsWith(`${id}_`) || f.name?.startsWith(`${id}.`))) {
+    const wallMM = t / coordScale;
+    throw new BrepError('GEOMETRY', `PARAMETER: shell: a wall of ${wallMM} mm leaves no hollow inside this body`, undefined, undefined, {
+      diagnosticCode: 'SHELL_NO_HOLLOW',
+      measured: wallMM,
+      unit: 'mm',
+      recoveryHint: 'Use a thinner wall: it must leave room inside the body.',
+    });
+  }
   return attachOperationLineage(shelled, [body], id, 'shell');
 }
 

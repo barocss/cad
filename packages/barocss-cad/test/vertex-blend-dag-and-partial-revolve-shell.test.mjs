@@ -229,3 +229,36 @@ test('off-axis partial-turn curved & holed revolved shells: 90/120/180/270 deg, 
     err => err instanceof CadPartError && err.code === 'SELECTION',
   );
 });
+
+test('open-face shell refuses wall exceeding body thickness instead of silent no-op (#4189)', () => {
+  // 1. 360-deg revolved solid (28 mm tall, offset and axis-touching) with open side face and wall=50 mm > 28 mm
+  for (const [minX, maxX] of [[10, 38], [0, 28]]) {
+    const sk = { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [minX, 0], max: [maxX, 28] };
+    const rv = { id: 'rv', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 360 };
+    const baseVol = massPropertiesOf(outputOf(evaluateCadPart(doc([sk, rv])), 'rv'), 1).volume;
+    const thinVol = massPropertiesOf(outputOf(evaluateCadPart(doc([sk, rv, { id: 'sh', kind: 'shell', target: 'rv', thickness: 2, open: ['rv.side0'] }])), 'sh'), 1).volume;
+    assert.ok(thinVol > 0 && thinVol < baseVol * 0.5, `thin shell must hollow solid (${thinVol} vs ${baseVol})`);
+    assert.throws(
+      () => evaluateCadPart(doc([sk, rv, { id: 'sh', kind: 'shell', target: 'rv', thickness: 50, open: ['rv.side0'] }])),
+      err => err instanceof CadPartError && err.code === 'PARAMETER' && /leaves no hollow/i.test(err.message),
+    );
+  }
+  // 2. 180-deg partial revolved solid with open side face and wall=50 mm > 28 mm
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [38, 28] },
+      { id: 'rv', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 180 },
+      { id: 'sh', kind: 'shell', target: 'rv', thickness: 50, open: ['rv.side0'] },
+    ])),
+    err => err instanceof CadPartError && err.code === 'PARAMETER' && /leaves no hollow/i.test(err.message),
+  );
+  // 3. Prismatic upright solid (20×100×100) with open side face (side3 along x=0) and wall=30 mm > 20 mm thickness
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 100] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 100 },
+      { id: 'sh', kind: 'shell', target: 'ex', thickness: 30, open: ['ex.side3'] },
+    ])),
+    err => err instanceof CadPartError && err.code === 'PARAMETER' && /leaves no hollow/i.test(err.message),
+  );
+});
