@@ -2,16 +2,37 @@
 import {
   analyzeGcsDofNullspace,
   diagnoseMinimalConflictGcs2D,
+  evaluateCurve,
   solveGcs2D,
+  solveGcs3D,
+  type Brep,
   type GcsArc2,
+  type GcsArc3,
   type GcsConstraint2,
+  type GcsConstraint3,
   type GcsDragTarget2,
+  type GcsDragTarget3,
   type GcsLine2,
+  type GcsLine3,
   type GcsPoint2,
+  type GcsPoint3,
   type GcsSketch2,
+  type GcsSketch3,
+  type GcsSolveOptions3,
   type GcsSolveResult2,
+  type GcsSolveResult3,
   type GcsSolveStatus2,
+  type GcsSpline3,
 } from '@barocss/cad';
+import {
+  dimNumber,
+  type P3,
+  type Sketch3DConstraint,
+  type Sketch3DDimension,
+  type Sketch3DEntity,
+  type Sketch3DSnapRef,
+} from '../doc/types';
+import { toWorld, type SketchPlane } from './plane';
 import type { P2 } from './profile';
 import type { Polygon } from './rules';
 import type { SketchShape } from './types';
@@ -295,5 +316,389 @@ export function diagnoseSketchWithGcs(shape: SketchShape | null): GcsSketchDiagn
     vertexFreedoms,
     minimalConflictingIds,
     singleRemovalFixes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2-Stage 2D -> 3D Sketch Constraint & Dimension Solver Bridge (#3895)
+// ---------------------------------------------------------------------------
+
+export interface Stage1PlanarSketchInput {
+  readonly sketchId?: string;
+  readonly plane: SketchPlane;
+  readonly shapes: readonly SketchShape[];
+}
+
+export interface Sketch3DSnapContext {
+  /** Upstream B-Rep solids keyed by `bodyId` (default lookup checks all bodies if `bodyId` is omitted). */
+  readonly bodies?: Readonly<Record<string, Brep>>;
+  /** Resolved Stage-1 2D planar sketches (automatically populated by `solveSketch2DThen3D`). */
+  readonly sketches2d?: readonly Stage1PlanarSketchInput[];
+}
+
+export interface SolveSketch2DThen3DInput {
+  /** Optional 2D planar sketches solved first in Stage 1; their vertices are locked as `fixed: true` 3D anchors. */
+  readonly sketches2d?: readonly Stage1PlanarSketchInput[];
+  /** 3D sketch entities (`point3d`, `line3d`, `arc3d`, `spline3d`). */
+  readonly entities3d: readonly Sketch3DEntity[];
+  /** 3D geometric constraints solved in Stage 2. */
+  readonly constraints3d?: readonly Sketch3DConstraint[];
+  /** 3D parametric dimensions (supporting `Dim` expressions) solved in Stage 2. */
+  readonly dimensions3d?: readonly Sketch3DDimension[];
+  /** Document parameters for evaluating `Dim` expressions on 3D dimensions. */
+  readonly parameters?: Readonly<Record<string, number>>;
+  /** Optional upstream B-Rep bodies for resolving associative 3D snap refs (`vertex`, `edge-*`, `face-center`). */
+  readonly bodies?: Readonly<Record<string, Brep>>;
+  /** Optional interactive 3D drag targets & solver tolerances. */
+  readonly options3d?: GcsSolveOptions3 & { readonly drag?: readonly GcsDragTarget3[] };
+}
+
+export interface SolveSketch2DThen3DResult {
+  readonly ok: boolean;
+  /** Solved Stage-1 2D planar sketches — guaranteed bit-identical (`0.0` drift) after Stage 2. */
+  readonly sketches2d: readonly Stage1PlanarSketchInput[];
+  /** Stage-1 2D GCS reports for any closed polygons solved during Stage 1. */
+  readonly stage1Reports: readonly GcsSolveResult2[];
+  /** Updated 3D entities after Stage-2 3D solve (with associative snaps & 3D constraints applied). */
+  readonly entities3d: readonly Sketch3DEntity[];
+  /** Solved 3D world coordinates indexed by point entity ID. */
+  readonly pointsById: Readonly<Record<string, P3>>;
+  /** Full Stage-2 3D GCS solver report (status, diagnosticCode, DOF, rank, residuals, conflicts). */
+  readonly gcs3d: GcsSolveResult3;
+  readonly elapsedMs: number;
+}
+
+function shapePointAt2D(shape: SketchShape, pointIndex: number): P2 | null {
+  if (shape.kind === 'polygon') {
+    const pt = shape.points[pointIndex];
+    return pt ? [pt[0], pt[1]] : null;
+  }
+  if (shape.kind === 'rectangle') {
+    const corners: readonly P2[] = [
+      shape.a,
+      [shape.b[0], shape.a[1]],
+      shape.b,
+      [shape.a[0], shape.b[1]],
+    ];
+    return corners[pointIndex] ? [...corners[pointIndex]] as P2 : null;
+  }
+  if (shape.kind === 'circle' && pointIndex === 0) {
+    return [shape.c[0], shape.c[1]];
+  }
+  if (shape.kind === 'slot') {
+    if (pointIndex === 0) return [shape.a[0], shape.a[1]];
+    if (pointIndex === 1) return [shape.b[0], shape.b[1]];
+  }
+  return null;
+}
+
+function curveMidpoint3D(brep: Brep, edgeId: string, which: 'edge-start' | 'edge-end' | 'edge-mid'): P3 | null {
+  const edge = brep.edges.find(e => e.id === edgeId || e.name === edgeId);
+  if (!edge) return null;
+  const v0 = brep.vertices.find(v => v.id === edge.vertices[0]);
+  const v1 = brep.vertices.find(v => v.id === edge.vertices[1]);
+  if (which === 'edge-start') return v0 ? [v0.point[0], v0.point[1], v0.point[2]] : null;
+  if (which === 'edge-end') return v1 ? [v1.point[0], v1.point[1], v1.point[2]] : null;
+  const knots = edge.curve.knots;
+  const deg = edge.curve.degree;
+  const u0 = knots[deg];
+  const u1 = knots[knots.length - 1 - deg];
+  if (Number.isFinite(u0) && Number.isFinite(u1)) {
+    const mid = evaluateCurve(edge.curve, 0.5 * (u0 + u1));
+    return [mid[0], mid[1], mid[2]];
+  }
+  if (v0 && v1) {
+    return [
+      0.5 * (v0.point[0] + v1.point[0]),
+      0.5 * (v0.point[1] + v1.point[1]),
+      0.5 * (v0.point[2] + v1.point[2]),
+    ];
+  }
+  return null;
+}
+
+function faceCentroid3D(brep: Brep, faceId: string): P3 | null {
+  const face = brep.faces.find(f => f.id === faceId || f.name === faceId);
+  if (!face) return null;
+  const loopSet = new Set(face.loops);
+  const coedgeMap = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeMap = new Map(brep.edges.map(e => [e.id, e]));
+  const vertMap = new Map(brep.vertices.map(v => [v.id, v]));
+  const seen = new Set<string>();
+  let sx = 0, sy = 0, sz = 0, count = 0;
+  for (const loop of brep.loops) {
+    if (!loopSet.has(loop.id)) continue;
+    for (const cid of loop.coedges) {
+      const ce = coedgeMap.get(cid);
+      const edge = ce ? edgeMap.get(ce.edge) : undefined;
+      if (!edge) continue;
+      for (const vid of edge.vertices) {
+        if (seen.has(vid)) continue;
+        seen.add(vid);
+        const v = vertMap.get(vid);
+        if (!v) continue;
+        sx += v.point[0];
+        sy += v.point[1];
+        sz += v.point[2];
+        count++;
+      }
+    }
+  }
+  return count > 0 ? [sx / count, sy / count, sz / count] : null;
+}
+
+/**
+ * Resolves an associative `Sketch3DSnapRef` to its current 3D world position from live B-Rep
+ * geometry or Stage-1 resolved 2D sketches so upstream model edits track automatically (#3895).
+ */
+export function resolveSketch3DSnapRef(
+  snap: Sketch3DSnapRef,
+  context: Sketch3DSnapContext,
+): P3 | null {
+  if (snap.kind === 'sketch2d-point') {
+    const sketches = context.sketches2d ?? [];
+    const targetSketch = snap.sketchId !== undefined
+      ? sketches.find(s => s.sketchId === snap.sketchId)
+      : sketches[0];
+    if (!targetSketch) return null;
+    const shape = targetSketch.shapes[snap.shapeIndex ?? 0];
+    if (!shape) return null;
+    const pt2 = shapePointAt2D(shape, snap.pointIndex);
+    if (!pt2) return null;
+    const w = toWorld(targetSketch.plane, pt2);
+    return [w[0], w[1], w[2]];
+  }
+
+  const bodiesMap = context.bodies ?? {};
+  const candidateBodies: Brep[] = snap.bodyId !== undefined
+    ? (Object.prototype.hasOwnProperty.call(bodiesMap, snap.bodyId) ? [bodiesMap[snap.bodyId]] : [])
+    : Object.values(bodiesMap);
+
+  for (const brep of candidateBodies) {
+    if (snap.kind === 'vertex') {
+      const v = brep.vertices.find(vt => vt.id === snap.vertexId);
+      if (v) return [v.point[0], v.point[1], v.point[2]];
+    } else if (snap.kind === 'edge-start' || snap.kind === 'edge-end' || snap.kind === 'edge-mid') {
+      const pt = curveMidpoint3D(brep, snap.edgeId, snap.kind);
+      if (pt) return pt;
+    } else if (snap.kind === 'face-center') {
+      const pt = faceCentroid3D(brep, snap.faceId);
+      if (pt) return pt;
+    }
+  }
+  return snap.position ? [snap.position[0], snap.position[1], snap.position[2]] : null;
+}
+
+/**
+ * Executes the 2-stage 2D -> 3D sketch constraint solve (#3895):
+ * 1. Stage 1 solves any 2D planar sketch polygons via the unchanged 2D GCS solver and freezes all
+ *    resolved 2D vertices as `fixed: true` 3D anchors (guaranteeing 0.0 drift on 2D geometry).
+ * 2. Stage 2 resolves associative 3D snap refs and `Dim` parameter expressions, then solves only
+ *    the free 3D unknowns per connected component via `@barocss/cad`'s damped least-squares `solveGcs3D`.
+ */
+export function solveSketch2DThen3D(input: SolveSketch2DThen3DInput): SolveSketch2DThen3DResult {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const stage1Reports: GcsSolveResult2[] = [];
+
+  // Stage 1: Solve 2D planar sketches independently via existing 2D solver
+  const resolvedSketches2d: Stage1PlanarSketchInput[] = (input.sketches2d ?? []).map(sk => {
+    const nextShapes: SketchShape[] = sk.shapes.map(sh => {
+      if (sh.kind === 'polygon' && sh.closed && !sh.pending) {
+        const res = solvePolygonWithGcs(sh);
+        stage1Reports.push(res.gcs);
+        return res.shape;
+      }
+      return sh;
+    });
+    return {
+      ...(sk.sketchId !== undefined ? { sketchId: sk.sketchId } : {}),
+      plane: sk.plane,
+      shapes: nextShapes,
+    };
+  });
+
+  const snapContext: Sketch3DSnapContext = {
+    bodies: input.bodies,
+    sketches2d: resolvedSketches2d,
+  };
+
+  // Build Stage-2 GCS-3D entity & constraint graph
+  const gcsPoints: GcsPoint3[] = [];
+  const gcsLines: GcsLine3[] = [];
+  const gcsArcs: GcsArc3[] = [];
+  const gcsSplines: GcsSpline3[] = [];
+  const gcsConstraints: GcsConstraint3[] = [];
+
+  const pointEntitiesById = new Map<string, Extract<Sketch3DEntity, { kind: 'point3d' }>>();
+  const anchorDeltas = new Map<string, P3>();
+  const adjacency = new Map<string, Set<string>>();
+  const linkPoints = (a: string, b: string) => {
+    let sa = adjacency.get(a);
+    if (!sa) { sa = new Set(); adjacency.set(a, sa); }
+    let sb = adjacency.get(b);
+    if (!sb) { sb = new Set(); adjacency.set(b, sb); }
+    sa.add(b);
+    sb.add(a);
+  };
+
+  for (const ent of input.entities3d) {
+    if (ent.kind === 'point3d') {
+      const snappedPos = ent.snap ? resolveSketch3DSnapRef(ent.snap, snapContext) : null;
+      const at: P3 = snappedPos ?? [ent.at[0], ent.at[1], ent.at[2]];
+      const isFixed = Boolean(ent.fixed || snappedPos !== null);
+      if (snappedPos !== null && Number.isFinite(ent.at[0]) && Number.isFinite(ent.at[1]) && Number.isFinite(ent.at[2])) {
+        anchorDeltas.set(ent.id, [
+          snappedPos[0] - ent.at[0],
+          snappedPos[1] - ent.at[1],
+          snappedPos[2] - ent.at[2],
+        ]);
+      }
+      pointEntitiesById.set(ent.id, ent);
+      gcsPoints.push({
+        id: ent.id,
+        x: at[0],
+        y: at[1],
+        z: at[2],
+        fixed: isFixed,
+      });
+    } else if (ent.kind === 'line3d') {
+      gcsLines.push({ id: ent.id, startPointId: ent.startPointId, endPointId: ent.endPointId });
+      linkPoints(ent.startPointId, ent.endPointId);
+    } else if (ent.kind === 'arc3d') {
+      gcsArcs.push({
+        id: ent.id,
+        startPointId: ent.startPointId,
+        throughPointId: ent.throughPointId,
+        endPointId: ent.endPointId,
+      });
+      linkPoints(ent.startPointId, ent.throughPointId);
+      linkPoints(ent.throughPointId, ent.endPointId);
+    } else if (ent.kind === 'spline3d') {
+      gcsSplines.push({ id: ent.id, controlPointIds: ent.controlPointIds });
+      for (let i = 1; i < ent.controlPointIds.length; i++) {
+        linkPoints(ent.controlPointIds[i - 1], ent.controlPointIds[i]);
+      }
+    }
+  }
+
+  // Rigid anchor-delta pre-transport: when associative snapped anchors move (e.g. upstream extrusion height change),
+  // translate connected free points by the component's average anchor displacement so unsigned constraints keep their branch!
+  if (anchorDeltas.size > 0) {
+    const fixedByConstraint = new Set<string>();
+    for (const c of input.constraints3d ?? []) {
+      if (c.kind === 'fix') fixedByConstraint.add(c.pointId);
+    }
+    const pointIdxById = new Map<string, number>(gcsPoints.map((p, idx) => [p.id, idx]));
+    const visited = new Set<string>();
+    for (const pt of gcsPoints) {
+      if (visited.has(pt.id)) continue;
+      const comp: string[] = [];
+      const queue: string[] = [pt.id];
+      visited.add(pt.id);
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        comp.push(cur);
+        const nbrs = adjacency.get(cur);
+        if (!nbrs) continue;
+        for (const nxt of nbrs) {
+          if (!visited.has(nxt) && pointIdxById.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      let dx = 0, dy = 0, dz = 0, count = 0;
+      for (const id of comp) {
+        const d = anchorDeltas.get(id);
+        if (d) {
+          dx += d[0];
+          dy += d[1];
+          dz += d[2];
+          count++;
+        }
+      }
+      if (count > 0 && (Math.abs(dx) > 1e-12 || Math.abs(dy) > 1e-12 || Math.abs(dz) > 1e-12)) {
+        const shiftX = dx / count;
+        const shiftY = dy / count;
+        const shiftZ = dz / count;
+        for (const id of comp) {
+          const idx = pointIdxById.get(id);
+          if (idx === undefined) continue;
+          const p = gcsPoints[idx];
+          if (!p || p.fixed || fixedByConstraint.has(id)) continue;
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) continue;
+          gcsPoints[idx] = { ...p, x: p.x + shiftX, y: p.y + shiftY, z: p.z + shiftZ };
+        }
+      }
+    }
+  }
+
+  for (const c of input.constraints3d ?? []) {
+    if (c.kind === 'fix') {
+      gcsConstraints.push({ id: c.id, kind: 'fix', pointId: c.pointId, x: c.at[0], y: c.at[1], z: c.at[2] });
+    } else {
+      gcsConstraints.push(c);
+    }
+  }
+
+  const params = input.parameters ?? {};
+  for (const dim of input.dimensions3d ?? []) {
+    if (dim.kind === 'angle_line_line') {
+      const val = dimNumber(dim.valueDeg, params);
+      gcsConstraints.push({ id: dim.id, kind: 'angle_line_line', lineA: dim.lineA, lineB: dim.lineB, valueDeg: val });
+    } else if (dim.kind === 'angle_line_plane') {
+      const val = dimNumber(dim.valueDeg, params);
+      gcsConstraints.push({
+        id: dim.id,
+        kind: 'angle_line_plane',
+        lineId: dim.lineId,
+        plane: dim.plane,
+        valueDeg: val,
+        ...(dim.signed !== undefined ? { signed: dim.signed } : {}),
+      });
+    } else if (dim.kind === 'length3d') {
+      const val = dimNumber(dim.value, params);
+      gcsConstraints.push({ id: dim.id, kind: 'length3d', lineId: dim.lineId, value: val });
+    } else if (dim.kind === 'arc3d_radius') {
+      const val = dimNumber(dim.value, params);
+      gcsConstraints.push({ id: dim.id, kind: 'arc3d_radius', arcId: dim.arcId, value: val });
+    } else if (dim.kind === 'point_plane_distance') {
+      const val = dimNumber(dim.value, params);
+      gcsConstraints.push({ id: dim.id, kind: 'point_plane_distance', pointId: dim.pointId, plane: dim.plane, value: val });
+    } else {
+      const val = dimNumber(dim.value, params);
+      gcsConstraints.push({ id: dim.id, kind: dim.kind, pointA: dim.pointA, pointB: dim.pointB, value: val });
+    }
+  }
+
+  const gcsSketch: GcsSketch3 = {
+    points: gcsPoints,
+    lines: gcsLines,
+    arcs: gcsArcs,
+    splines: gcsSplines,
+    constraints: gcsConstraints,
+  };
+  const gcs3d = solveGcs3D(gcsSketch, input.options3d);
+
+  const solvedById: Record<string, P3> = {};
+  for (const p of gcs3d.points) {
+    solvedById[p.id] = [p.x, p.y, p.z];
+  }
+
+  const nextEntities3d: Sketch3DEntity[] = input.entities3d.map(ent => {
+    if (ent.kind !== 'point3d') return ent;
+    const solved = solvedById[ent.id];
+    return solved ? { ...ent, at: [solved[0], solved[1], solved[2]] } : ent;
+  });
+
+  const elapsedMs = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+  return {
+    ok: gcs3d.converged,
+    sketches2d: resolvedSketches2d,
+    stage1Reports,
+    entities3d: nextEntities3d,
+    pointsById: solvedById,
+    gcs3d,
+    elapsedMs,
   };
 }

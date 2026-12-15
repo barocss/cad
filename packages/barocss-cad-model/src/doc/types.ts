@@ -16,6 +16,20 @@ export * from './configurationTypes';
 export * from './nodeTypes';
 export * from './dim';
 export * from './canvasTypes';
+export type {
+  P3,
+  Sketch3DArcEntity,
+  Sketch3DAxis,
+  Sketch3DConstraint,
+  Sketch3DDimension,
+  Sketch3DDocument,
+  Sketch3DEntity,
+  Sketch3DLineEntity,
+  Sketch3DPlaneRef,
+  Sketch3DPointEntity,
+  Sketch3DSnapRef,
+  Sketch3DSplineEntity,
+} from './sketchTypes';
 
 export interface DerivedTransform {
   mirror?: 'xy' | 'xz' | 'yz';
