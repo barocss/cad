@@ -11,6 +11,7 @@
 //   upfront with structured `SplineDiagnosticCode` refusals (`details.source === 'spline'`).
 import {
   booleanAnalytic,
+  brepMassProperties,
   checkBrep,
   isFrom,
   kernelRefusal,
@@ -468,15 +469,16 @@ function applyShaftEndChamfers(
     fail('SPLINE_DIMENSIONS', `endChamfers must be smaller than tip radius (${outerRadius.toFixed(4)} mm)`);
   }
 
-  const R = outerRadius + 0.5;
+  const pad = Math.min(0.5, 0.25 * (length - c0 - c1));
+  const R = outerRadius + pad;
   const segs: { kind: 'line'; start: [number, number] }[] = [
     { kind: 'line', start: [0, 0] },
     { kind: 'line', start: [outerRadius - c0, 0] },
   ];
-  if (c0 > 0) segs.push({ kind: 'line', start: [R, c0 + 0.5] });
+  if (c0 > 0) segs.push({ kind: 'line', start: [R, c0 + pad] });
   else segs.push({ kind: 'line', start: [R, 0] });
   if (c1 > 0) {
-    segs.push({ kind: 'line', start: [R, length - c1 - 0.5] });
+    segs.push({ kind: 'line', start: [R, length - c1 - pad] });
     segs.push({ kind: 'line', start: [outerRadius - c1, length] });
   } else {
     segs.push({ kind: 'line', start: [R, length] });
@@ -1407,7 +1409,11 @@ export function cutSplineBore(
     const radialClearance = requireNonNegativeFinite(spec.radialClearance, 'radialClearance', 0.08 * base.m, 'SPLINE_DIMENSIONS');
     const rfHub = base.r + base.m * (base.props.hfInt + base.x) + radialClearance;
     const raHub = base.r - base.m * (base.props.haInt - base.x) + radialClearance;
+    if (!(raHub > 0)) fail('SPLINE_DIMENSIONS', `internal minor diameter (${(2 * raHub).toFixed(4)} mm) must be positive`);
     const eHub = base.m * (Math.PI / 2 + 2 * base.x * Math.tan(base.alpha)) + spaceAllowance;
+    if (!(base.p - eHub > 0.1 * base.m)) {
+      fail('SPLINE_DIMENSIONS', `internal hub tooth thickness (${(base.p - eHub).toFixed(4)} mm) collapsed due to excessive spaceWidthAllowance`);
+    }
     const spaceRing = buildInvoluteRingPieces({
       id: `${id}_tool`,
       z: base.z,
@@ -1504,14 +1510,18 @@ export function checkSplinePairClearance(
     if (sCheck.valid && hCheck.valid) {
       try {
         const inter = booleanAnalytic(shaft.brep, hub.brep, 'intersection', { id: 'spline_pair_overlap_probe' });
-        // Non-empty intersection solid means real interference!
-        booleanOverlapVolumeMm3 = inter.bodies.length > 0 ? 1 : 0;
-        if (booleanOverlapVolumeMm3 > 0) {
-          issues.push('coaxial 3D Boolean intersection detected solid overlap between shaft and hub');
+        if (inter.bodies.length > 0) {
+          const vol = brepMassProperties(inter, 1).volume;
+          booleanOverlapVolumeMm3 = vol;
+          if (vol > 1e-6) {
+            issues.push(`coaxial 3D Boolean intersection detected solid overlap (${vol.toFixed(4)} mm³) between shaft and hub`);
+          }
+        } else {
+          booleanOverlapVolumeMm3 = 0;
         }
-      } catch {
-        // booleanAnalytic refuses empty intersection when solids are strictly disjoint!
-        booleanOverlapVolumeMm3 = 0;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        issues.push(`coaxial 3D Boolean intersection check failed: ${detail}`);
       }
     }
   }

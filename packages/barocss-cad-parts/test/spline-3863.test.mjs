@@ -5,6 +5,7 @@ import {
   checkBrep,
   evaluateCadPart,
   exportStep,
+  transformBrep,
   verifyStepRoundTrip,
 } from '@barocss/cad';
 import { createCylinderBrep } from '@barocss/cad/api';
@@ -143,6 +144,23 @@ test('#3863 [3]: coaxial external spline shafts and matching internal spline hub
   const stepText = exportStep(invShaft.brep, { name: 'din_5480_w20' });
   const rt = verifyStepRoundTrip(invShaft.brep, stepText);
   assert.equal(rt.ok, true, `STEP round-trip failed: ${JSON.stringify(rt.issues)}`);
+
+  // 4. Intentionally misaligned (rotated half-pitch) coaxial pair MUST report real overlap volume > 0 and interferenceFree === false
+  const halfPitch = Math.PI / invShaft.report.dimensions.teeth;
+  const c = Math.cos(halfPitch);
+  const s = Math.sin(halfPitch);
+  const misalignedShaft = {
+    brep: transformBrep(invShaft.brep, { matrix: [c, -s, 0, s, c, 0, 0, 0, 1], offset: [0, 0, 0] }),
+    report: invShaft.report,
+  };
+  const overlapClear = checkSplinePairClearance(misalignedShaft, invHub, { checkBooleanOverlap: true });
+  assert.equal(overlapClear.compatible, false);
+  assert.equal(overlapClear.interferenceFree, false);
+  assert.ok(
+    typeof overlapClear.booleanOverlapVolumeMm3 === 'number' && overlapClear.booleanOverlapVolumeMm3 > 100,
+    `expected real overlap volume > 100 mm³, got ${overlapClear.booleanOverlapVolumeMm3}`,
+  );
+  assert.ok(overlapClear.issues.some(msg => msg.includes('solid overlap')));
 });
 
 test('#3863 [4]: runout journals, end chamfers, cutSplineBore, stepped shaftSolid integration, and PartOperationRegistry', () => {
@@ -155,6 +173,15 @@ test('#3863 [4]: runout journals, end chamfers, cutSplineBore, stepped shaftSoli
   }, { id: 'spl_runout' });
   assert.equal(checkBrep(withRunout.brep, { strict: true }).valid, true);
   assert.equal(withRunout.report.runoutLengthMm, 15);
+
+  // 1b. Tight dual end chamfers where length - (c0 + c1) <= 1.0 mm must remain strictly valid (no bowtie envelope)
+  const tightChamfers = parallelSplineShaft({
+    designation: '6x16x20',
+    length: 4.5,
+    endChamfers: [2, 2],
+  }, { id: 'spl_tight_chamfers' });
+  assert.equal(checkBrep(tightChamfers.brep, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(tightChamfers.brep, 1).volume > 0);
 
   // 2. Cut ISO 14 internal spline bore through an existing cylindrical blank
   const blank = createCylinderBrep(24, 18, 'hub_blank');
@@ -231,8 +258,19 @@ test('#3863 [5]: hostile / non-finite / undercut / pointed-tip / self-intersecti
   assertSplineRefusal(() => parallelSplineShaft({ keys: 12, minorDiameter: 16, majorDiameter: 22, keyWidth: 6, length: 20 }), 'SPLINE_SELF_INTERSECTION', 'overlapping parallel keys');
   assertSplineRefusal(() => parallelSplineShaft({ designation: '6x16x20', length: 20, filletRadius: 5 }), ['SPLINE_DIMENSIONS', 'SPLINE_SELF_INTERSECTION'], 'oversized fillet');
 
-  // Thin hub wall & oversized shaft bore
+  // Thin hub wall, oversized shaft bore, and cutSplineBore invalid minor diameter parity
   assertSplineRefusal(() => involuteSplineHub({ designation: 'W20x1.25x14', length: 20, outerDiameter: 20.2 }), 'SPLINE_WALL_THIN', 'thin involute hub wall');
   assertSplineRefusal(() => parallelSplineHub({ designation: '6x23x28', length: 20, outerDiameter: 28.5 }), 'SPLINE_WALL_THIN', 'thin parallel hub wall');
   assertSplineRefusal(() => involuteSplineShaft({ designation: 'W20x1.25x14', length: 20, boreDiameter: 19 }), 'SPLINE_WALL_THIN', 'oversized shaft bore');
+  const dummyBlank = createCylinderBrep(24, 18, 'dummy_blank');
+  assertSplineRefusal(
+    () => cutSplineBore(dummyBlank, { kind: 'involute', module: 10, teeth: 6, profileShiftCoefficient: -10, length: 18 }),
+    ['SPLINE_DIMENSIONS', 'SPLINE_UNDERCUT'],
+    'cutSplineBore negative minor diameter',
+  );
+  assertSplineRefusal(
+    () => cutSplineBore(dummyBlank, { kind: 'involute', designation: 'W20x1.25x14', length: 18, spaceWidthAllowance: 10 }),
+    'SPLINE_DIMENSIONS',
+    'cutSplineBore collapsed hub tooth thickness',
+  );
 });
