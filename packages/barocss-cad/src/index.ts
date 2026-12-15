@@ -1050,6 +1050,25 @@ export {
   type GcsSolveResult2,
 } from './sketch/gcs-2d.js';
 export {
+  solveGcs3D,
+  decomposeGcs3DComponents,
+  type GcsAxis3,
+  type GcsPlane3,
+  type GcsPoint3,
+  type GcsLine3,
+  type GcsArc3,
+  type GcsSpline3,
+  type GcsConstraint3,
+  type GcsDragTarget3,
+  type GcsSketch3,
+  type GcsSolveOptions3,
+  type GcsSolveStatus3,
+  type GcsDiagnosticCode3,
+  type GcsResidual3,
+  type GcsSolveResult3,
+  type GcsComponent3,
+} from './sketch/gcs-3d.js';
+export {
   rotateVecByQuat,
   transformPointByPose,
   transformDirByPose,

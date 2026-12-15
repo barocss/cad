@@ -2,7 +2,14 @@ import type { PocketFloorBinding } from '../engine/pocketFloor';
 // The sketch's state types (PKG-b, B1): the shapes a sketch is drawn with, the tool, the anchor and the state — the
 // model's (sketch/*), not the viewport's. viewport/Viewport.tsx re-exports them for the UI.
 import type { FontSource } from '../doc/fontSource';
-import type { PlanarFaceOutlineInsetAssociation, SketchBand, SketchOffsetSpec } from '../doc/types';
+import type {
+  PlanarFaceOutlineInsetAssociation,
+  Sketch3DConstraint,
+  Sketch3DDimension,
+  Sketch3DEntity,
+  SketchBand,
+  SketchOffsetSpec,
+} from '../doc/types';
 import type { PlaneKind, SketchPlane } from './plane';
 import type { SketchRule } from './terms';
 import type { SketchLinearPattern } from './linearPattern';
@@ -127,5 +134,14 @@ export interface SketchState { plane: SketchPlane; anchor?: SketchAnchor; /** Cl
   /** Associative parametric sketch offset relations active in this draft. */
   offsets?: SketchOffsetSpec[];
   /** Monotonic offset ID counter so removed offset relation IDs are never reused. */
-  offsetSeq?: number }
+  offsetSeq?: number;
+  /** Plane-free 3D sketch mode flag (#3895). When absent, existing 2D planar sketch behavior is 100% unchanged. */
+  sketch3d?: true;
+  /** 3D sketch entities (`point3d`, `line3d`, `arc3d`, `spline3d`) with optional associative snap refs. */
+  entities3d?: Sketch3DEntity[];
+  /** 3D geometric constraints solved in Stage 2 after 2D planar constraints. */
+  constraints3d?: Sketch3DConstraint[];
+  /** 3D parametric dimensions (supporting `Dim` expressions) solved in Stage 2. */
+  dimensions3d?: Sketch3DDimension[];
+}
 export type Make = 'extrude' | 'revolve-y' | 'revolve-x' | 'pipe' | 'loft';

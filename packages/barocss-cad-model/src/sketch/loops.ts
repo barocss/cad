@@ -22,6 +22,7 @@ import { matchesRegionLengths } from './internal/regionLengths';
 import { matchesHoleOutline } from './internal/holeOutline';
 import { derivedPatternCircles, linearPatternsProblem } from './linearPattern';
 import { profileOfRegions } from './autoRegions';
+export { extractPlanarLoops3D, type ExtractedPlanarLoop3D, type ExtractPlanarLoops3DInput, type ExtractPlanarLoops3DOptions, type MixedSketch2DSource } from './planarLoops3d';
 
 export function isConvex(points: [number, number][]) {
   let sign = 0; const n = points.length;

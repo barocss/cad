@@ -66,4 +66,5 @@ export * from './sketch/sketchGraphSolverExtras';
 export * from './sketch/sketchGraphOps';
 export * from './sketch/sketchGraphMigration';
 export * from './sketch/regionRefRematch';
+export * from './sketch/planarLoops3d';
 export * from './frames/sketch3dCurves';

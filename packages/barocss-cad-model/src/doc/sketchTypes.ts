@@ -100,3 +100,93 @@ export interface SketchOffsetSpec {
   /** Persistent per-instance side tag lists (`tags[copyIndex][segIndex]`) kept across associative updates. */
   tags?: string[][];
 }
+
+// ---------------------------------------------------------------------------
+// 3D Sketch Entities, Associative Snap References, Constraints & Dimensions (#3895)
+// ---------------------------------------------------------------------------
+
+export type P3 = [number, number, number];
+
+export type Sketch3DAxis = 'x' | 'y' | 'z';
+
+export interface Sketch3DPlaneRef {
+  readonly origin: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+}
+
+/** Associative snap binding keeping a 3D sketch point locked to upstream 3D geometry or a 2D sketch point. */
+export type Sketch3DSnapRef =
+  | { readonly kind: 'vertex'; readonly bodyId?: string; readonly vertexId: string; readonly position?: P3 }
+  | { readonly kind: 'edge-start' | 'edge-end' | 'edge-mid'; readonly bodyId?: string; readonly edgeId: string; readonly position?: P3 }
+  | { readonly kind: 'face-center'; readonly bodyId?: string; readonly faceId: string; readonly position?: P3 }
+  | { readonly kind: 'sketch2d-point'; readonly sketchId?: string; readonly shapeIndex?: number; readonly pointIndex: number };
+
+export interface Sketch3DPointEntity {
+  readonly kind: 'point3d';
+  readonly id: string;
+  readonly at: P3;
+  readonly fixed?: boolean;
+  readonly snap?: Sketch3DSnapRef;
+  readonly construction?: true;
+}
+
+export interface Sketch3DLineEntity {
+  readonly kind: 'line3d';
+  readonly id: string;
+  readonly startPointId: string;
+  readonly endPointId: string;
+  readonly construction?: true;
+}
+
+export interface Sketch3DArcEntity {
+  readonly kind: 'arc3d';
+  readonly id: string;
+  readonly startPointId: string;
+  readonly throughPointId: string;
+  readonly endPointId: string;
+  readonly construction?: true;
+}
+
+export interface Sketch3DSplineEntity {
+  readonly kind: 'spline3d';
+  readonly id: string;
+  readonly controlPointIds: readonly string[];
+  readonly construction?: true;
+}
+
+export type Sketch3DEntity =
+  | Sketch3DPointEntity
+  | Sketch3DLineEntity
+  | Sketch3DArcEntity
+  | Sketch3DSplineEntity;
+
+export type Sketch3DConstraint =
+  | { readonly id: string; readonly kind: 'fix'; readonly pointId: string; readonly at: P3 }
+  | { readonly id: string; readonly kind: 'coincident'; readonly pointA: string; readonly pointB: string }
+  | { readonly id: string; readonly kind: 'along_axis'; readonly lineId: string; readonly axis: Sketch3DAxis }
+  | { readonly id: string; readonly kind: 'on_plane'; readonly pointId: string; readonly plane: Sketch3DPlaneRef }
+  | { readonly id: string; readonly kind: 'parallel'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'perpendicular'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'equal'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'collinear'; readonly lineA: string; readonly lineB: string }
+  | { readonly id: string; readonly kind: 'tangent'; readonly lineId: string; readonly arcId?: string; readonly splineId?: string; readonly end?: 'start' | 'end' };
+
+/** Parametric 3D sketch dimension supporting numeric literals and `Dim` expressions (`{ parameter }` / `{ expr }`). */
+export type Sketch3DDimension =
+  | { readonly id: string; readonly kind: 'length3d'; readonly lineId: string; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'distance3d'; readonly pointA: string; readonly pointB: string; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'dx3d'; readonly pointA: string; readonly pointB: string; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'dy3d'; readonly pointA: string; readonly pointB: string; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'dz3d'; readonly pointA: string; readonly pointB: string; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'point_plane_distance'; readonly pointId: string; readonly plane: Sketch3DPlaneRef; readonly value: Dim }
+  | { readonly id: string; readonly kind: 'angle_line_line'; readonly lineA: string; readonly lineB: string; readonly valueDeg: Dim }
+  | { readonly id: string; readonly kind: 'angle_line_plane'; readonly lineId: string; readonly plane: Sketch3DPlaneRef; readonly valueDeg: Dim; readonly signed?: boolean }
+  | { readonly id: string; readonly kind: 'arc3d_radius'; readonly arcId: string; readonly value: Dim };
+
+/** Plane-free 3D sketch payload (serializable across save/reopen). */
+export interface Sketch3DDocument {
+  readonly sketch3d: true;
+  readonly entities: readonly Sketch3DEntity[];
+  readonly constraints?: readonly Sketch3DConstraint[];
+  readonly dimensions?: readonly Sketch3DDimension[];
+}
