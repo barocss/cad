@@ -73,7 +73,7 @@ test('5-state evidence vocabulary forbids unobserved PASS and blocks promoting N
   for (const status of ['NOT_RUN', 'SKIP', 'ERROR', 'FAIL'] as const) {
     assert.throws(
       () => assertNoStatusPromotion(status, 'PASS'),
-      (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_INVALID_PROMOTION',
+      (err: unknown) => isEvidenceError(err) && err.code === 'CONFLICT' && err.message.includes('INVALID_PROMOTION'),
       `expected ${status} -> PASS promotion to be rejected`,
     );
   }
@@ -82,7 +82,7 @@ test('5-state evidence vocabulary forbids unobserved PASS and blocks promoting N
   // PASS without attached observation MUST fail closed
   assert.throws(
     () => createEvidenceCheck({ id: 'c1', name: 'Unobserved Check', status: 'PASS' }),
-    (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_UNOBSERVED_PASS',
+    (err: unknown) => isEvidenceError(err) && err.code === 'OBSERVATION' && err.message.includes('UNOBSERVED_PASS'),
   );
   assert.throws(
     () => createEvidenceCheck({
@@ -91,7 +91,7 @@ test('5-state evidence vocabulary forbids unobserved PASS and blocks promoting N
       status: 'PASS',
       observation: { metric: 'volume', observed: Number.NaN },
     }),
-    (err: unknown) => isEvidenceError(err) && err.code === 'EVIDENCE_UNOBSERVED_PASS',
+    (err: unknown) => isEvidenceError(err) && err.code === 'OBSERVATION' && err.message.includes('UNOBSERVED_PASS'),
   );
 
   // PASS with valid observation succeeds

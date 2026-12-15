@@ -78,20 +78,22 @@ export const EVIDENCE_STATUS_SEMANTICS: Readonly<Record<EvidenceStatus, Evidence
   }),
 });
 
-export type EvidenceErrorCode =
-  | 'EVIDENCE_INVALID_STATUS'
-  | 'EVIDENCE_UNOBSERVED_PASS'
-  | 'EVIDENCE_INVALID_PROMOTION'
-  | 'EVIDENCE_INVALID_INPUT';
+export type EvidenceErrorCode = 'OBSERVATION' | 'CONFLICT' | 'VALUE' | 'INVALID_INPUT';
+export type EvidenceErrorReason = 'UNOBSERVED_PASS' | 'INVALID_PROMOTION' | 'INVALID_STATUS' | 'INVALID_INPUT';
 
 export const evidenceError = (
   code: EvidenceErrorCode,
   detail: string,
   diagnostic?: KernelDiagnostic,
+  reason?: EvidenceErrorReason,
 ): KernelError & { readonly code: EvidenceErrorCode } =>
-  kernelRefusal('evidence', code, `Evidence [${code}]: ${detail}`, undefined, diagnostic) as KernelError & {
-    readonly code: EvidenceErrorCode;
-  };
+  kernelRefusal(
+    'evidence',
+    code,
+    `Evidence [${reason ?? code}]: ${detail}`,
+    undefined,
+    diagnostic,
+  ) as KernelError & { readonly code: EvidenceErrorCode };
 
 export const isEvidenceError = (e: unknown): e is KernelError & { readonly code: EvidenceErrorCode } =>
   isFrom<EvidenceErrorCode>(e, 'evidence');
@@ -265,7 +267,7 @@ function canonicalHashOrRaw(
   if (precomputed !== undefined) {
     const trimmed = precomputed.trim().toLowerCase();
     if (!SHA256_HEX_RE.test(trimmed)) {
-      throw evidenceError('EVIDENCE_INVALID_INPUT', `${fieldLabel} must be a 64-character lowercase SHA-256 hex digest.`);
+      throw evidenceError('INVALID_INPUT', `${fieldLabel} must be a 64-character lowercase SHA-256 hex digest.`, undefined, 'INVALID_INPUT');
     }
     return trimmed;
   }
@@ -326,12 +328,14 @@ function isValidObservation(obs: EvidenceObservation | undefined): obs is Eviden
  */
 export function assertNoStatusPromotion(from: EvidenceStatus, to: EvidenceStatus): void {
   if (!VALID_STATUS_SET.has(from) || !VALID_STATUS_SET.has(to)) {
-    throw evidenceError('EVIDENCE_INVALID_STATUS', `Invalid evidence status transition "${String(from)}" -> "${String(to)}".`);
+    throw evidenceError('VALUE', `Invalid evidence status transition "${String(from)}" -> "${String(to)}".`, undefined, 'INVALID_STATUS');
   }
   if (to === 'PASS' && !EVIDENCE_STATUS_SEMANTICS[from].canPromoteToPass) {
     throw evidenceError(
-      'EVIDENCE_INVALID_PROMOTION',
+      'CONFLICT',
       `Cannot promote evidence status "${from}" to "PASS": only an executed check with a measured observation may be PASS.`,
+      undefined,
+      'INVALID_PROMOTION',
     );
   }
 }
@@ -342,24 +346,26 @@ export function assertNoStatusPromotion(from: EvidenceStatus, to: EvidenceStatus
  */
 export function createEvidenceCheck(input: EvidenceCheckInput): EvidenceCheckEntry {
   if (!input || typeof input !== 'object') {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', 'Evidence check entry must be an object.');
+    throw evidenceError('INVALID_INPUT', 'Evidence check entry must be an object.', undefined, 'INVALID_INPUT');
   }
   if (typeof input.id !== 'string' || !input.id.trim()) {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', 'Evidence check requires a non-empty id.');
+    throw evidenceError('INVALID_INPUT', 'Evidence check requires a non-empty id.', undefined, 'INVALID_INPUT');
   }
   if (typeof input.name !== 'string' || !input.name.trim()) {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', `Evidence check "${input.id}" requires a non-empty name.`);
+    throw evidenceError('INVALID_INPUT', `Evidence check "${input.id}" requires a non-empty name.`, undefined, 'INVALID_INPUT');
   }
   if (!VALID_STATUS_SET.has(input.status)) {
-    throw evidenceError('EVIDENCE_INVALID_STATUS', `Unknown evidence status "${String(input.status)}" on check "${input.id}".`);
+    throw evidenceError('VALUE', `Unknown evidence status "${String(input.status)}" on check "${input.id}".`, undefined, 'INVALID_STATUS');
   }
   if (input.gap !== undefined && !VALID_GAP_SET.has(input.gap)) {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', `Unknown evidence gap kind "${String(input.gap)}" on check "${input.id}".`);
+    throw evidenceError('INVALID_INPUT', `Unknown evidence gap kind "${String(input.gap)}" on check "${input.id}".`, undefined, 'INVALID_INPUT');
   }
   if (input.status === 'PASS' && !isValidObservation(input.observation)) {
     throw evidenceError(
-      'EVIDENCE_UNOBSERVED_PASS',
+      'OBSERVATION',
       `Check "${input.id}" cannot claim PASS without an attached measured observation (metric + observed value).`,
+      undefined,
+      'UNOBSERVED_PASS',
     );
   }
 
@@ -409,10 +415,10 @@ export function createEvidenceCheck(input: EvidenceCheckInput): EvidenceCheckEnt
  */
 export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceReport {
   if (!input || typeof input !== 'object') {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', 'Evidence report input must be an object.');
+    throw evidenceError('INVALID_INPUT', 'Evidence report input must be an object.', undefined, 'INVALID_INPUT');
   }
   if (typeof input.checkerVersion !== 'string' || !input.checkerVersion.trim()) {
-    throw evidenceError('EVIDENCE_INVALID_INPUT', 'checkerVersion must be a non-empty string.');
+    throw evidenceError('INVALID_INPUT', 'checkerVersion must be a non-empty string.', undefined, 'INVALID_INPUT');
   }
   const strict = input.strict === true;
   const inputHashes = computeEvidenceInputHashes(input.inputs);
@@ -422,7 +428,7 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
   for (const raw of input.checks) {
     const entry = createEvidenceCheck(raw);
     if (seenIds.has(entry.id)) {
-      throw evidenceError('EVIDENCE_INVALID_INPUT', `Duplicate evidence check id "${entry.id}".`);
+      throw evidenceError('INVALID_INPUT', `Duplicate evidence check id "${entry.id}".`, undefined, 'INVALID_INPUT');
     }
     seenIds.add(entry.id);
     checks.push(entry);
