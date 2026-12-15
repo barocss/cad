@@ -35,7 +35,7 @@ import { bodyKeyOf, partSnapshot, toPartDocument } from './part';
 
 const BODY_BIN_MAGIC = 'BCADBODY';
 const BODY_BIN_VERSION = 1;
-const PAD8 = (n: number) => (n + 7) & ~7;
+const PAD8 = (n: number): number => Math.ceil(n / 8) * 8;
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder('utf-8', { fatal: true });
 const HEX64_RE = /^[0-9a-f]{64}$/;
@@ -343,8 +343,10 @@ export function decodeTrustedBodiesBin(bytes: Uint8Array): DecodeTrustedBodiesBi
     const byteLength = view.getUint32(at + 64, true);
     const flags = view.getUint32(at + 68, true);
     at += 72;
+    const remaining = bytes.byteLength - at;
+    if (byteLength > remaining) return { ok: false, reason: `bodies-bin-payload-oob:${i}` };
     const paddedLen = PAD8(byteLength);
-    if (at + paddedLen > bytes.byteLength) return { ok: false, reason: `bodies-bin-payload-oob:${i}` };
+    if (paddedLen > remaining) return { ok: false, reason: `bodies-bin-payload-oob:${i}` };
     const payload = new Uint8Array(bytes.subarray(at, at + byteLength));
     at += paddedLen;
     if (sha256Hex(payload) !== hash) {

@@ -68,14 +68,14 @@ export async function encodeDesignContainerZip(
   const enc = new TextEncoder();
 
   let embeddedBundle: TrustedCacheBundle | undefined;
+  let pendingStoreBundle: TrustedCacheBundle | undefined;
   if (mode === 'store') {
     if (options.cacheStore) {
-      const bundle = options.trustedCache ?? buildTrustedGeometryCache(doc, {
+      pendingStoreBundle = options.trustedCache ?? buildTrustedGeometryCache(doc, {
         snapshot: options.snapshot,
         identity: options.trustIdentity,
         cachedBodies: options.cachedBodies,
       });
-      writeTrustedCacheToStore(options.cacheStore, bundle);
     }
   } else if (mode === 'embedded') {
     embeddedBundle = options.trustedCache ?? buildTrustedGeometryCache(doc, {
@@ -117,7 +117,12 @@ export async function encodeDesignContainerZip(
     entries.push({ name: entry.fullPath, data: entry.bytes, deflate: false });
   }
 
-  return writeDeterministicZip(entries);
+  const zipBytes = await writeDeterministicZip(entries);
+  // Persist to external cacheStore only AFTER ZIP serialization succeeds completely.
+  if (pendingStoreBundle && options.cacheStore) {
+    writeTrustedCacheToStore(options.cacheStore, pendingStoreBundle);
+  }
+  return zipBytes;
 }
 
 /**
@@ -203,16 +208,35 @@ export async function openDesignContainerWithTrustedCache(
   const blobIndexBytes = entries.get('blobs/index.json');
   if (blobIndexBytes) {
     try {
-      const index = JSON.parse(dec.decode(blobIndexBytes)) as { sha256: string; dtype: BlobType; count: number; path: string }[];
+      const index = JSON.parse(dec.decode(blobIndexBytes)) as unknown;
       if (!Array.isArray(index)) return { ok: false, error: '[CONTAINER_DAMAGED] ZIP blobs/index.json is malformed.' };
-      for (const item of index) {
+      const HEX64_RE = /^[0-9a-f]{64}$/;
+      for (const rawItem of index) {
+        if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) {
+          return { ok: false, error: '[CONTAINER_DAMAGED] ZIP blobs/index.json entry must be an object.' };
+        }
+        const item = rawItem as { sha256?: unknown; dtype?: unknown; count?: unknown; path?: unknown };
         const width = dtypeWidth(item.dtype);
-        const raw = entries.get(item.path);
-        if (!width || !raw || typeof item.count !== 'number' || item.count * width !== raw.byteLength || typeof item.sha256 !== 'string') {
+        if (
+          typeof item.path !== 'string'
+          || !item.path.startsWith('blobs/')
+          || item.path.includes('..')
+          || item.path.includes('\\')
+          || typeof item.sha256 !== 'string'
+          || !HEX64_RE.test(item.sha256)
+          || typeof item.count !== 'number'
+          || !Number.isSafeInteger(item.count)
+          || item.count < 0
+          || !width
+        ) {
           return { ok: false, error: `[CONTAINER_DAMAGED] ZIP blob entry "${String(item.path)}" is malformed.` };
         }
+        const raw = entries.get(item.path);
+        if (!raw || item.count * width !== raw.byteLength) {
+          return { ok: false, error: `[CONTAINER_DAMAGED] ZIP blob entry "${item.path}" is missing or length-mismatched.` };
+        }
         const own = new Uint8Array(raw);
-        const arr: BlobArray = arrayOf(item.dtype, own.buffer);
+        const arr: BlobArray = arrayOf(item.dtype as BlobType, own.buffer);
         if (await sha256(arr) !== item.sha256) {
           return { ok: false, error: `[CONTAINER_DAMAGED] ZIP blob "${item.sha256.slice(0, 12)}…" failed SHA-256 verification.` };
         }

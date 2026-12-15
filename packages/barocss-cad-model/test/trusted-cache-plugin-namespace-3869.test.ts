@@ -4,7 +4,9 @@ import {
   brepMassProperties,
   brepSurfaceArea,
   checkBrep,
+  exportPartTrustedCheckpoints,
   exportStep,
+  hydrateCadPartFromCheckpoints,
 } from '@barocss/cad';
 import {
   MemoryTrustedCacheStore,
@@ -28,13 +30,15 @@ import {
   saveDesignContainerZipWithTrustedCache,
   saveStudioFileWithTrustedCache,
   setPluginNamespaceEntry,
+  validateSafeSaveSync,
+  writeDeterministicZip,
   writeTrustedCacheToStore,
   type StudioDoc,
 } from '../src/doc';
 import { emptyDoc } from '../src/doc/types';
 import { withNode } from '../src/doc/graph';
 import { partBreps } from '../src/engine/evaluate';
-import { partSnapshot } from '../src/engine/part';
+import { partSnapshot, toPartDocument } from '../src/engine/part';
 import { sha256Hex } from '../src/util/sha256';
 
 function makeRealStepText(): string {
@@ -383,4 +387,75 @@ test('#3869 AC4: isolated plugins/<plugin-id>/ payloads survive load -> edit -> 
   assert.equal(parsePluginNamespacePath('plugins/ok-plugin/../../escape.bin'), null);
   assert.throws(() => setPluginNamespaceEntry(doc, '../evil', 'a.txt', 'x'));
   assert.throws(() => setPluginNamespaceEntry(doc, 'ok-plugin', '../escape.txt', 'x'));
+});
+
+test('#3869 [5] peer-review hardening: bodies.bin uint32 overflow, ZIP bomb & corrupt deflate, dry-run store purity, blobs/index.json & direct hydrate sketch validation', async () => {
+  // 1. decodeTrustedBodiesBin rejects 32-bit signed PAD8 wrap (0x80000000 and 0xFFFFFFF8)
+  for (const badLen of [0x80000000, 0xFFFFFFF8, 0x7FFFFFF9]) {
+    const crafted = new Uint8Array(16 + 72 + 16);
+    const dv = new DataView(crafted.buffer);
+    crafted.set(new TextEncoder().encode('BCADBODY'), 0);
+    dv.setUint32(8, 1, true);
+    dv.setUint32(12, 1, true);
+    crafted.set(new TextEncoder().encode('a'.repeat(64)), 16);
+    dv.setUint32(16 + 64, badLen >>> 0, true);
+    dv.setUint32(16 + 68, 1, true);
+    const decoded = decodeTrustedBodiesBin(crafted);
+    assert.equal(decoded.ok, false);
+    if (!decoded.ok) assert.equal(decoded.reason, 'bodies-bin-payload-oob:0');
+  }
+
+  // 2a. readZip rejects corrupt deflate stream cleanly without unhandled rejection
+  const validDeflatedZip = await writeDeterministicZip([
+    { name: 'document.json', data: new TextEncoder().encode('{"hello":"world","repeat":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'), deflate: true },
+  ]);
+  const corruptZip = new Uint8Array(validDeflatedZip);
+  // Flip payload bytes inside local deflate stream (after 30-byte header + 13-byte filename = offset 43)
+  corruptZip[43] ^= 0xff;
+  corruptZip[44] ^= 0xff;
+  corruptZip[45] ^= 0xff;
+  await assert.rejects(() => readZip(corruptZip), /CONTAINER_DAMAGED/);
+
+  // 2b. readZip rejects oversized declared uncompressed size (> 256 MiB) upfront
+  const bombZip = new Uint8Array(validDeflatedZip);
+  const cdPos = bombZip.findIndex((_, i) => i + 4 <= bombZip.length && bombZip[i] === 0x50 && bombZip[i + 1] === 0x4b && bombZip[i + 2] === 0x01 && bombZip[i + 3] === 0x02);
+  assert.ok(cdPos > 0);
+  new DataView(bombZip.buffer).setUint32(cdPos + 24, 300 * 1024 * 1024, true);
+  await assert.rejects(() => readZip(bombZip), /CONTAINER_DAMAGED/);
+
+  // 3. Dry-run validateSafeSaveSync MUST NOT mutate cacheStore
+  let doc: StudioDoc = { ...emptyDoc(), parameters: { w: 30 } };
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'w' }, 20] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 10 });
+  const dryStore = new MemoryTrustedCacheStore();
+  const safeRes = validateSafeSaveSync(doc, { cache: 'store', cacheStore: dryStore });
+  assert.equal(safeRes.ok, true);
+  assert.equal(dryStore.stats().manifestCount, 0, 'validateSafeSaveSync dry-run must not write manifests to cacheStore');
+  assert.equal(dryStore.stats().bodyCount, 0, 'validateSafeSaveSync dry-run must not write bodies to cacheStore');
+
+  // 4a. Crafted ZIP blobs/index.json aliasing document.json or invalid sha256 is rejected
+  const docJsonBytes = new TextEncoder().encode(JSON.stringify(doc));
+  const badBlobZip = await writeDeterministicZip([
+    { name: 'document.json', data: docJsonBytes, deflate: false },
+    {
+      name: 'blobs/index.json',
+      data: new TextEncoder().encode(JSON.stringify([
+        { sha256: 'not-a-hex64', dtype: 'f32', count: 1, path: 'document.json' },
+      ])),
+      deflate: false,
+    },
+  ]);
+  const badZipRes = await openDesignContainerWithTrustedCache(badBlobZip);
+  assert.equal(badZipRes.ok, false);
+  if (!badZipRes.ok) assert.ok(badZipRes.error.includes('CONTAINER_DAMAGED'));
+
+  // 4b. Direct hydrateCadPartFromCheckpoints rejects stale checkpoints when sketch geometry was edited
+  const snap = partSnapshot(doc);
+  const exported = exportPartTrustedCheckpoints(snap);
+  let editedSketchDoc: StudioDoc = { ...emptyDoc(), parameters: { w: 30 } };
+  editedSketchDoc = withNode(editedSketchDoc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [99, 20] });
+  editedSketchDoc = withNode(editedSketchDoc, { kind: 'extrude', sketch: 0, height: 10 });
+  const staleHydrate = hydrateCadPartFromCheckpoints(toPartDocument(editedSketchDoc), exported);
+  assert.equal(staleHydrate.ok, false);
+  if (!staleHydrate.ok) assert.ok(staleHydrate.reason.startsWith('sketch-doc-mismatch:'), `Expected sketch-doc-mismatch, got ${staleHydrate.reason}`);
 });

@@ -75,21 +75,37 @@ export async function writeDeterministicZip(entries: readonly ZipEntry[]): Promi
   return writeZipWithDosStamp(sorted, FIXED_ZIP_DOS_TIME, FIXED_ZIP_DOS_DAY);
 }
 
-async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+/** Hard upper bounds for untrusted ZIP decompression (blocks deflate-bomb OOM DoS, #3869). */
+const MAX_ZIP_ENTRY_BYTES = 256 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES = 512 * 1024 * 1024;
+
+async function inflateRaw(compressed: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   const copy = new Uint8Array(compressed);
   const ds = new DecompressionStream('deflate-raw');
   const writer = ds.writable.getWriter();
-  void writer.write(copy);
-  void writer.close();
+  // Always attach a rejection handler so corrupt deflate streams never emit unhandled rejections.
+  const writeDone = writer.write(copy).then(() => writer.close()).catch(() => undefined);
   const reader = ds.readable.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.byteLength;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw refusal('CONTAINER_DAMAGED', `zip: decompressed payload exceeds limit (${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    await writeDone;
+    if (err instanceof Error && err.message.startsWith('[CONTAINER_DAMAGED]')) throw err;
+    throw refusal('CONTAINER_DAMAGED', `zip: corrupt deflate stream (${err instanceof Error ? err.message : String(err)})`);
   }
+  await writeDone;
   const out = new Uint8Array(total);
   let offset = 0;
   for (const c of chunks) {
@@ -101,7 +117,7 @@ async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
 
 /**
  * Read a ZIP archive into a map of UTF-8 entry path -> verified bytes (supports stored `method=0`
- * and raw deflate `method=8`), validating EOCD, central directory, CRC-32, and path traversal safety (#3869).
+ * and raw deflate `method=8`), validating EOCD, central directory, CRC-32, size limits, and path traversal safety (#3869).
  */
 export async function readZip(bytes: Uint8Array): Promise<ReadonlyMap<string, Uint8Array>> {
   if (bytes.length < 22) throw refusal('CONTAINER_DAMAGED', 'zip: archive is truncated');
@@ -125,6 +141,7 @@ export async function readZip(bytes: Uint8Array): Promise<ReadonlyMap<string, Ui
   const dec = new TextDecoder('utf-8', { fatal: true });
   const out = new Map<string, Uint8Array>();
   let at = cdOffset;
+  let totalUncomp = 0;
   for (let k = 0; k < entryCount; k++) {
     if (at + 46 > cdOffset + cdSize) throw refusal('CONTAINER_DAMAGED', 'zip: truncated central directory entry');
     if (view.getUint32(at, true) !== 0x02014b50) throw refusal('CONTAINER_DAMAGED', 'zip: invalid central directory signature');
@@ -146,6 +163,9 @@ export async function readZip(bytes: Uint8Array): Promise<ReadonlyMap<string, Ui
       throw refusal('CONTAINER_DAMAGED', `zip: unsafe entry path "${name}"`);
     }
     if (out.has(name)) throw refusal('CONTAINER_DAMAGED', `zip: duplicate entry "${name}"`);
+    if (uncompSize > MAX_ZIP_ENTRY_BYTES || totalUncomp + uncompSize > MAX_ZIP_TOTAL_BYTES) {
+      throw refusal('CONTAINER_DAMAGED', `zip: entry "${name}" uncompressed size (${uncompSize} bytes) exceeds safety limit`);
+    }
 
     if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
       throw refusal('CONTAINER_DAMAGED', `zip: invalid local header for "${name}"`);
@@ -161,7 +181,7 @@ export async function readZip(bytes: Uint8Array): Promise<ReadonlyMap<string, Ui
     if (method === 0) {
       data = new Uint8Array(rawPayload);
     } else if (method === 8) {
-      data = await inflateRaw(rawPayload);
+      data = await inflateRaw(rawPayload, Math.min(uncompSize, MAX_ZIP_ENTRY_BYTES));
     } else {
       throw refusal('CONTAINER_DAMAGED', `zip: unsupported compression method ${method} for "${name}"`);
     }
@@ -171,6 +191,7 @@ export async function readZip(bytes: Uint8Array): Promise<ReadonlyMap<string, Ui
     if (crc32(data) !== expectedCrc) {
       throw refusal('CONTAINER_DAMAGED', `zip: CRC-32 mismatch for "${name}"`);
     }
+    totalUncomp += data.byteLength;
     out.set(name, data);
   }
   return out;

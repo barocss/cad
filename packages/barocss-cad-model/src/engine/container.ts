@@ -398,11 +398,13 @@ function verifyEncodedBytesSync(
 function resolveEncodeExtras(
   doc: StudioDoc,
   options?: EncodeStudioFileOptions,
+  dryRun = false,
 ): {
   readonly mode: CacheSaveMode | undefined;
   readonly embeddedTrustedCache: TrustedCacheBundle | undefined;
   readonly embeddedCachedBodies: readonly BodyResult[] | undefined;
   readonly pluginEntries: readonly PluginNamespaceEntry[];
+  readonly pendingStoreBundle: TrustedCacheBundle | undefined;
 } {
   if (options?.cache !== undefined && !isValidCacheSaveMode(options.cache)) {
     throw refusal('VALUE', `Invalid cache save mode "${String(options.cache)}" (expected "embedded", "store", or "none").`);
@@ -411,19 +413,18 @@ function resolveEncodeExtras(
   const pluginEntries = mergePluginNamespaceEntries(getPluginNamespaceEntries(doc), options?.pluginEntries);
 
   if (mode === 'none') {
-    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries };
+    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries, pendingStoreBundle: undefined };
   }
   if (mode === 'store') {
-    if (options?.cacheStore) {
-      const bundle = options.trustedCache ?? buildTrustedGeometryCache(doc, {
-        snapshot: options.snapshot,
-        identity: options.trustIdentity,
-        cachedBodies: options.cachedBodies,
-      });
-      writeTrustedCacheToStore(options.cacheStore, bundle);
-    }
+    const pendingStoreBundle = !dryRun && options?.cacheStore
+      ? (options.trustedCache ?? buildTrustedGeometryCache(doc, {
+          snapshot: options.snapshot,
+          identity: options.trustIdentity,
+          cachedBodies: options.cachedBodies,
+        }))
+      : undefined;
     // Pure design definition only in .bcad (zero embedded cache chunks -> 100% deterministic Git bytes!)
-    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries };
+    return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries, pendingStoreBundle };
   }
   if (mode === 'embedded') {
     const bundle = options?.trustedCache ?? buildTrustedGeometryCache(doc, {
@@ -436,6 +437,7 @@ function resolveEncodeExtras(
       embeddedTrustedCache: bundle,
       embeddedCachedBodies: options?.cachedBodies,
       pluginEntries,
+      pendingStoreBundle: undefined,
     };
   }
   // Legacy callers (mode === undefined): preserve exact existing behavior while carrying trustedCache & pluginEntries if provided.
@@ -444,6 +446,7 @@ function resolveEncodeExtras(
     embeddedTrustedCache: options?.trustedCache,
     embeddedCachedBodies: options?.cachedBodies,
     pluginEntries,
+    pendingStoreBundle: undefined,
   };
 }
 
@@ -451,9 +454,10 @@ function encodeDocumentWithReport(
   doc: StudioDoc,
   stored: unknown,
   options?: EncodeStudioFileOptions,
+  dryRun = false,
 ): { bytes: Uint8Array; report: SafeSaveReport } {
   const refs = [...blobRefs(doc)].sort();
-  const extras = resolveEncodeExtras(doc, options);
+  const extras = resolveEncodeExtras(doc, options, dryRun);
   const hasDisplayCache = Boolean(extras.embeddedCachedBodies?.length && !extras.embeddedTrustedCache?.displayMeshCache)
     || Boolean(extras.embeddedTrustedCache?.displayMeshCache);
   const hasTrustedCache = Boolean(extras.embeddedTrustedCache);
@@ -534,6 +538,10 @@ function encodeDocumentWithReport(
     }
   }
   const report = verifyEncodedBytesSync(out, { expectContainer: needsContainer, hasCache: hasDisplayCache });
+  // Only persist to external cacheStore AFTER full Safe Save verification succeeds and never in dryRun!
+  if (!dryRun && extras.pendingStoreBundle && options?.cacheStore) {
+    writeTrustedCacheToStore(options.cacheStore, extras.pendingStoreBundle);
+  }
   return { bytes: out, report };
 }
 
@@ -607,7 +615,7 @@ export function validateSafeSaveSync(
     const stored = storeAssembly(doc);
     if (blobRefs(doc).size) inferredFormat = 'bcadpack';
     runPreSaveChecks(doc);
-    const { bytes, report } = encodeDocumentWithReport(doc, stored, options);
+    const { bytes, report } = encodeDocumentWithReport(doc, stored, options, true);
     return { ok: true, bytes, report };
   } catch (error) {
     if (isRefusal(error)) {
