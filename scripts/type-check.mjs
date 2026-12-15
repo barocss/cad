@@ -55,6 +55,7 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-viewer'] },
   { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', tsconfig: 'tsconfig.src.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics', 'barocss-plugin-ai-diff', 'barocss-plugin-convergent-mesh', 'barocss-plugin-lattice-3mf', 'barocss-plugin-vcarve-text'] },
+  { id: 'barocss-cad-lang', dir: 'packages/barocss-cad-lang', tsconfig: 'tsconfig.json', deps: ['barocss-cad-model'] },
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-ai-diff', dir: 'packages/barocss-plugin-ai-diff', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-mold-plastics', dir: 'packages/barocss-plugin-mold-plastics', tsconfig: 'tsconfig.json', deps: ['barocss-cad'] },
@@ -67,7 +68,7 @@ const LIBRARIES = Object.freeze([
  * Default leaf type-check tasks (`noEmit: true`) that consume emitted `.d.ts` from upstream libraries.
  */
 const CHECKS = Object.freeze([
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model'] },
+  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', tsconfig: 'tsconfig.json', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model', 'barocss-cad-lang'] },
 ]);
 
 const LIB_BY_ID = new Map(LIBRARIES.map(lib => [lib.id, lib]));

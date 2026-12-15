@@ -61,7 +61,7 @@ jobs:
       - run: pnpm check:deps
       - run: pnpm check:microkernel
       - run: pnpm check:antipatterns
-      - name: Type-check all 19 MIT SDK & plugin packages
+      - name: Type-check all 20 MIT SDK & plugin packages
         run: pnpm type-check
       - name: Type-check @barocss/cad-interop world-reader source contract
         run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-contract.json
@@ -98,6 +98,7 @@ jobs:
             packages/barocss-viewer/dist
             packages/barocss-cad-react/dist
             packages/barocss-cad-model/dist
+            packages/barocss-cad-lang/dist
             packages/barocss-cad-cli/dist
             packages/barocss-plugin-plm-streaming/dist
             packages/barocss-plugin-ai-diff/dist
@@ -109,7 +110,7 @@ jobs:
           restore-keys: |
             libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-sdk-${{ runner.os }}-
-      - name: Build all 19 MIT SDK & plugin libraries
+      - name: Build all 20 MIT SDK & plugin libraries
         run: pnpm build:library
       - name: Type-check @barocss/cad-interop world-reader physical dist contract
         run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-physical.json

@@ -1,0 +1,12 @@
+// BaroCSS Code-CAD v1 (units: mm)
+// Revolved Stepped Bushing: closed cross-section polygon revolved 360 degrees around the Y axis.
+param inner_r = 8
+param mid_r = 16
+param flange_r = 24
+param flange_h = 6
+param total_h = 26
+
+const section_sk = sketch.polygon({ points: [[inner_r, 0], [flange_r, 0], [flange_r, flange_h], [mid_r, flange_h], [mid_r, total_h], [inner_r, total_h]] })
+const bushing = revolve(section_sk, { axis: "y", origin: [0, 0], angle: 360 })
+
+export stepped_bushing = bushing

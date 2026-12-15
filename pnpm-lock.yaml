@@ -57,6 +57,9 @@ importers:
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../barocss-cad-cae
+      '@barocss/cad-lang':
+        specifier: workspace:*
+        version: link:../barocss-cad-lang
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../barocss-cad-model
@@ -111,6 +114,25 @@ importers:
       three:
         specifier: ^0.186.1
         version: 0.186.1
+
+  packages/barocss-cad-lang:
+    dependencies:
+      '@barocss/cad-model':
+        specifier: workspace:*
+        version: link:../barocss-cad-model
+    devDependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
 
   packages/barocss-cad-model:
     dependencies:

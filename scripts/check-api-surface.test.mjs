@@ -118,7 +118,7 @@ test('validateDtsEntrypoint rejects missing, empty, comment-only, and syntactica
 
 test('all 19 publishable MIT SDK & plugin manifests have exact exports vs publishConfig.exports parity', () => {
   const res = checkPackageExportsParity(ROOT);
-  assert.equal(res.packageCount, 19);
+  assert.equal(res.packageCount, 20);
   assert.ok(res.subpathCount > 100);
   assert.deepEqual(res.structuralErrors, []);
 });

@@ -43,6 +43,7 @@ export const FORBIDDEN_DOMAIN_PACKAGES = Object.freeze([
   '@barocss/cad-frames',
   '@barocss/cad-cae',
   '@barocss/cad-model',
+  '@barocss/cad-lang',
   '@barocss/cad-interop',
   '@barocss/cad-projection',
   '@barocss/cad-react',
