@@ -84,6 +84,174 @@ function baseOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | n
   if (index < 0 || ctx.bodies[index]?.topology?.kind === 'sheet') return null;
   return { ref: node.on, index };
 }
+
+interface PlaneBounds {
+  readonly minU: number;
+  readonly maxU: number;
+  readonly minV: number;
+  readonly maxV: number;
+  readonly minW: number;
+  readonly maxW: number;
+}
+
+function planeAxes(node: SketchNode): {
+  readonly origin: Vec3;
+  readonly xAxis: Vec3;
+  readonly yAxis: Vec3;
+  readonly normal: Vec3;
+} {
+  const p = planeOf(node);
+  const n = p.normal, x = p.xAxis;
+  const y: Vec3 = [
+    n[1] * x[2] - n[2] * x[1],
+    n[2] * x[0] - n[0] * x[2],
+    n[0] * x[1] - n[1] * x[0],
+  ];
+  return { origin: p.origin, xAxis: x, yAxis: y, normal: n };
+}
+
+function sketchBounds2D(
+  node: SketchNode,
+  params?: Readonly<Record<string, number>>,
+): { readonly minU: number; readonly maxU: number; readonly minV: number; readonly maxV: number } | null {
+  try {
+    const pts: [number, number][] = [];
+    const outer = loopOf(node, params);
+    if (outer.length) pts.push(...sampleLoop(outer));
+    if (node.regions?.length) {
+      for (const region of node.regions) {
+        if (region.length) pts.push(...sampleLoop(region));
+      }
+    }
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const [u, v] of pts) {
+      if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
+    }
+    return Number.isFinite(minU) && Number.isFinite(maxU) && Number.isFinite(minV) && Number.isFinite(maxV)
+      ? { minU, maxU, minV, maxV }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function projectBoundsToPlane(
+  bounds: { readonly min: Vec3; readonly max: Vec3 },
+  axes: ReturnType<typeof planeAxes>,
+): PlaneBounds {
+  const { min, max } = bounds, { origin: o, xAxis: x, yAxis: y, normal: n } = axes;
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity, minW = Infinity, maxW = -Infinity;
+  for (let i = 0; i < 8; i++) {
+    const dx = (i & 1 ? max[0] : min[0]) - o[0];
+    const dy = (i & 2 ? max[1] : min[1]) - o[1];
+    const dz = (i & 4 ? max[2] : min[2]) - o[2];
+    const u = dx * x[0] + dy * x[1] + dz * x[2];
+    const v = dx * y[0] + dy * y[1] + dz * y[2];
+    const w = dx * n[0] + dy * n[1] + dz * n[2];
+    if (u < minU) minU = u; if (u > maxU) maxU = u;
+    if (v < minV) minV = v; if (v > maxV) maxV = v;
+    if (w < minW) minW = w; if (w > maxW) maxW = w;
+  }
+  return { minU, maxU, minV, maxV, minW, maxW };
+}
+
+/**
+ * Finds the best existing visible solid body whose footprint overlaps an unanchored sketch (`!node.on`),
+ * enabling Extrude Operation (`Join / New / Cut`) whenever a sketch overlaps an existing solid (#4171).
+ * Never runs for face-anchored sketches (`node.on` is authoritative, preserving sheet-face `#1990` behavior).
+ */
+function overlappingSolidOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: number } | null {
+  if (node.on || !ctx.bodies.length) return null;
+  const sk = sketchBounds2D(node, ctx.doc.parameters);
+  if (!sk) return null;
+  const axes = planeAxes(node);
+  const looks = (ctx.extrudeJoinLooks ?? ctx.doc).bodies;
+  const tol = 1e-4;
+  let best: { ref: BodyRef; index: number; containsPlane: boolean; distW: number } | null = null;
+  for (let i = 0; i < ctx.bodies.length; i++) {
+    const body = ctx.bodies[i];
+    const ref = body.ref;
+    if (!ref || ref.side !== 'solid' || body.topology?.kind === 'sheet' || body.band || body.role) continue;
+    if (looks?.[lookKey(ctx.doc.nodes, body)]?.hidden) continue;
+    const bb = projectBoundsToPlane(body.mesh.bounds, axes);
+    if (bb.maxU < sk.minU - tol || bb.minU > sk.maxU + tol || bb.maxV < sk.minV - tol || bb.minV > sk.maxV + tol) continue;
+    const containsPlane = bb.minW <= tol && bb.maxW >= -tol;
+    const distW = containsPlane ? 0 : Math.min(Math.abs(bb.minW), Math.abs(bb.maxW));
+    if (
+      !best
+      || (containsPlane && !best.containsPlane)
+      || (containsPlane === best.containsPlane && (distW < best.distW - 1e-6 || (Math.abs(distW - best.distW) <= 1e-6 && i > best.index)))
+    ) {
+      best = { ref, index: i, containsPlane, distW };
+    }
+  }
+  return best ? { ref: best.ref, index: best.index } : null;
+}
+
+/**
+ * Returns `true` when `p` is a user-drawn sketch (`!p.fresh`) anchored on a planar face of `base`
+ * whose 2D footprint sits strictly inside that host face — the classic pocket intent where `Cut`
+ * should be the default Extrude Operation (#4172).
+ */
+function isFacePocketSketch(
+  ctx: Ctx,
+  p: { readonly node: SketchNode; readonly fresh: boolean },
+  base: { readonly ref: BodyRef; readonly index: number },
+): boolean {
+  if (p.fresh) return false;
+  if (p.node.pocketFloor) return true;
+  const body = ctx.bodies[base.index];
+  if (!body) return false;
+  const axes = planeAxes(p.node);
+  const { origin: o, xAxis: x, yAxis: y, normal: n } = axes;
+  const coplanarFaces = new Set<number>();
+  for (const face of body.mesh.faces) {
+    if (face.kind !== 'plane') continue;
+    const nd = face.normal[0] * n[0] + face.normal[1] * n[1] + face.normal[2] * n[2];
+    if (nd < 0.999) continue;
+    const dist = (face.centroid[0] - o[0]) * n[0] + (face.centroid[1] - o[1]) * n[1] + (face.centroid[2] - o[2]) * n[2];
+    if (Math.abs(dist) <= 1e-3) coplanarFaces.add(face.index);
+  }
+  if (!coplanarFaces.size) return false;
+  const sk = sketchBounds2D(p.node, ctx.doc.parameters);
+  if (!sk) return false;
+  let fMinU = Infinity, fMaxU = -Infinity, fMinV = Infinity, fMaxV = -Infinity;
+  const pos = body.mesh.positions, fov = body.mesh.faceOfVertex;
+  for (let vi = 0; vi < fov.length; vi++) {
+    if (!coplanarFaces.has(Math.round(fov[vi]))) continue;
+    const dx = pos[vi * 3] - o[0], dy = pos[vi * 3 + 1] - o[1], dz = pos[vi * 3 + 2] - o[2];
+    const u = dx * x[0] + dy * x[1] + dz * x[2];
+    const v = dx * y[0] + dy * y[1] + dz * y[2];
+    if (u < fMinU) fMinU = u; if (u > fMaxU) fMaxU = u;
+    if (v < fMinV) fMinV = v; if (v > fMaxV) fMaxV = v;
+  }
+  if (!Number.isFinite(fMinU) || !Number.isFinite(fMaxU) || !Number.isFinite(fMinV) || !Number.isFinite(fMaxV)) return false;
+  const tol = 1e-3;
+  if (sk.minU < fMinU - tol || sk.maxU > fMaxU + tol || sk.minV < fMinV - tol || sk.maxV > fMaxV + tol) return false;
+  const skArea = (sk.maxU - sk.minU) * (sk.maxV - sk.minV);
+  const faceArea = (fMaxU - fMinU) * (fMaxV - fMinV);
+  return skArea > 1e-6 && skArea < faceArea - 1e-3;
+}
+
+/** Sign along `plane.normal` (`-1` or `+1`) that cuts INTO `target` (anchored faces always cut in `-normal`). */
+function extrudeCutSign(
+  ctx: Ctx,
+  node: SketchNode,
+  target: { readonly ref: BodyRef; readonly index: number } | null,
+  isExplicitBase: boolean,
+): 1 | -1 {
+  if (isExplicitBase || !target) return -1;
+  const body = ctx.bodies[target.index];
+  if (!body) return -1;
+  const bb = projectBoundsToPlane(body.mesh.bounds, planeAxes(node));
+  const posSpan = Math.max(0, bb.maxW);
+  const negSpan = Math.max(0, -bb.minW);
+  return posSpan >= negSpan - 1e-6 ? 1 : -1;
+}
 const OP_CHOICE_OPTIONS = [
   { value: 'join', label: 'Join to body' },
   { value: 'new', label: 'New body' },
@@ -232,14 +400,20 @@ function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   if (base && op === 'intersect') return withNode(doc, { kind: 'intersect', left: base, right: tool });
   return doc;
 }
-/** How deep a cut must go to leave the base body on the far side: its farthest corner behind the sketch plane, and a millimetre more. */
-function throughDepth(ctx: Ctx, node: SketchNode): number {
-  const base = baseOf(ctx, node); if (!base) return 0;
-  const { min, max } = ctx.bodies[base.index].mesh.bounds, p = planeOf(node), n = p.normal, o = p.origin;
+/** How deep a cut must go to leave the target body on the far side along `cutSign * normal`, and a millimetre more. */
+function throughDepth(
+  ctx: Ctx,
+  node: SketchNode,
+  target: { readonly ref: BodyRef; readonly index: number } | null = baseOf(ctx, node),
+  cutSign: 1 | -1 = -1,
+): number {
+  if (!target) return 0;
+  const { min, max } = ctx.bodies[target.index].mesh.bounds, p = planeOf(node), n = p.normal, o = p.origin;
   let deepest = 0;
   for (let i = 0; i < 8; i++) {
     const c = [i & 1 ? max[0] : min[0], i & 2 ? max[1] : min[1], i & 4 ? max[2] : min[2]];
-    deepest = Math.max(deepest, (o[0] - c[0]) * n[0] + (o[1] - c[1]) * n[1] + (o[2] - c[2]) * n[2]);
+    const proj = (c[0] - o[0]) * n[0] + (c[1] - o[1]) * n[1] + (c[2] - o[2]) * n[2];
+    deepest = Math.max(deepest, cutSign * proj);
   }
   return Math.ceil(deepest) + 1;
 }
@@ -380,30 +554,46 @@ export const extrudeCommand: Command = {
     return EXTRUDE_NO_PROFILE_NO;
   },
   fields: (ctx, values) => {
-    const p = extrudeProfile(ctx), base = !!(p && baseOf(ctx, p.node));
+    const p = extrudeProfile(ctx), baseObj = p ? baseOf(ctx, p.node) : null, base = !!baseObj;
+    const legacyJoin = !base ? independentExtrudeJoinFields(ctx, values) : [];
+    const inferredTarget = !base && legacyJoin.length === 0 && p ? overlappingSolidOf(ctx, p.node) : null;
+    const hasOp = base || !!inferredTarget;
     const fields: Field[] = [
       { key: 'direction', label: 'Direction', kind: 'choice', options: DIRECTION_OPTIONS, when: supportsExtrudeDirection },
       { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: fixedExtrudeDepth },
       { key: 'h2', label: 'Distance 2', kind: 'mm', min: 0.1, when: v => supportsExtrudeDirection(v) && v.direction === 'two-sided' },
       { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: supportsExtrudeDirection },
       { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.depth !== 'to-face' && regionValue(v) === null },
-      ...opFields(base).map(field => ({ ...field, when: (v: Values) => regionValue(v) === null })),
-      ...(!base ? independentExtrudeJoinFields(ctx, values) : []),
+      ...opFields(hasOp).map(field => ({ ...field, when: (v: Values) => v.depth !== 'to-face' && regionValue(v) === null })),
+      ...legacyJoin,
     ];
     if (p && !p.fresh && p.node.regions?.length) fields.unshift({ key: 'region', label: 'Region', kind: 'choice',
       options: [
         ...(hasRegionExtrude(ctx, p.index) ? [{ value: '', label: 'Choose a region' }] : []),
         { value: 'all', label: 'All regions' },
         ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` }))] });
-    if (base) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_THROUGH_OPTIONS, when: v => v.op === 'cut' && regionValue(v) === null });
-    else if (canExtrudeToFace(ctx, p) && !explicitExtrudeJoin(values?.op)) fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_TO_FACE_OPTIONS });
+    if (base || (inferredTarget && values?.op === 'cut')) {
+      fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_THROUGH_OPTIONS, when: v => v.op === 'cut' && regionValue(v) === null });
+    } else if (canExtrudeToFace(ctx, p) && !explicitExtrudeJoin(values?.op)) {
+      fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_TO_FACE_OPTIONS });
+    }
     return fields;
   },
   defaults: ctx => {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
     const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
+    const baseObj = p ? baseOf(ctx, p.node) : null;
+    const legacyJoinActive = !baseObj && (Boolean(ctx.extrudeJoinLooks && isIndependentExtrudeJoinProfile(ctx)) || Boolean(ctx.extrudeJoin));
+    const inferredTarget = !baseObj && !legacyJoinActive && p ? overlappingSolidOf(ctx, p.node) : null;
+    const opDefaults: Values = baseObj
+      ? { op: isFacePocketSketch(ctx, p!, baseObj) ? 'cut' : 'join', depth: 'distance' }
+      : inferredTarget
+        ? { op: 'new', depth: 'distance' }
+        : isIndependentExtrudeJoinProfile(ctx)
+          ? { op: 'new' }
+          : {};
     return { direction: 'one-side', h: 8, h2: 4, from: 0, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
-      ...(p && baseOf(ctx, p.node) ? { op: 'join', depth: 'distance' } : isIndependentExtrudeJoinProfile(ctx) ? { op: 'new' } : {}) };
+      ...opDefaults };
   },
   derive: (_ctx, v, changed) => {
     const regionChanged = changed.includes('region');
@@ -461,7 +651,10 @@ export const extrudeCommand: Command = {
     }
     const selected = extrudeProfile(ctx)!, p = selected.fresh ? { ...selected, node: nativeExtrudeFace(ctx, selected.node) } : selected;
     const cut = v.op === 'cut', through = cut && v.depth === 'through';
-    const base = baseOf(ctx, p.node), height = through ? throughDepth(ctx, p.node) : Number(v.h), draft = Number(v.draft);
+    const base = baseOf(ctx, p.node);
+    const target = base ?? overlappingSolidOf(ctx, p.node);
+    const cutSign = extrudeCutSign(ctx, p.node, target, !!base);
+    const height = through ? throughDepth(ctx, p.node, target, cutSign) : Number(v.h), draft = Number(v.draft);
     const from = v.from === undefined ? 0 : Number(v.from);
     if (!Number.isFinite(from)) throw refusal('VALUE', 'Start offset must be a finite number.');
     if (cut && (!Number.isFinite(height) || height <= 0)) throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
@@ -481,13 +674,16 @@ export const extrudeCommand: Command = {
       extrudeFrom = from - h2;
       extrudeHeight = height + h2;
     }
-    const persistentThrough = through && persistThroughCut(ctx, p.node, draft);
+    const persistentThrough = through && !!base && persistThroughCut(ctx, p.node, draft);
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
-    // A cut goes down from the face (with a draft its walls lean in away from the opening); join/new go up.
-    const node: ModelNode = cut ? (draft ? { kind: 'extrude', sketch: p.index, height: -height, draft }
-      : { kind: 'extrude', sketch: p.index, height, from: -height, ...(persistentThrough ? { cutDepth: 'through' } : {}) })
+    // A cut goes into the target body (down from a host face, or along `cutSign * normal` for overlapping datum sketches).
+    const node: ModelNode = cut
+      ? (cutSign > 0
+        ? { kind: 'extrude', sketch: p.index, height, ...(draft ? { draft } : {}) }
+        : (draft ? { kind: 'extrude', sketch: p.index, height: -height, draft }
+          : { kind: 'extrude', sketch: p.index, height, from: -height, ...(persistentThrough ? { cutDepth: 'through' } : {}) }))
       : { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
-    return combine(withNode(doc, node), join?.targetRef ?? base?.ref ?? null, join ? 'join' : v.op);
+    return combine(withNode(doc, node), join?.targetRef ?? target?.ref ?? null, join ? 'join' : v.op);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
   handles: (ctx, v) => {
@@ -501,7 +697,11 @@ export const extrudeCommand: Command = {
       }
       c = toWorld(planeOf(profile), profileMiddle(profile, ctx.doc.parameters));
     } catch { return []; }
-    const n = planeOf(profile).normal, sign = region === null && v.op === 'cut' ? -1 : 1;
+    const n = planeOf(profile).normal;
+    const base = baseOf(ctx, p.node);
+    const target = base ?? overlappingSolidOf(ctx, p.node);
+    const cutSign = extrudeCutSign(ctx, p.node, target, !!base);
+    const sign = region === null && v.op === 'cut' ? cutSign : 1;
     const from = region === null && v.op !== 'cut' && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
     if (region === null && v.op !== 'cut' && v.direction === 'symmetric') {
       const tip = from + h / 2;

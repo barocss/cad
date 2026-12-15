@@ -171,3 +171,140 @@ test('an unqualified or negligible volume reply cannot recommend Join', () => {
   assert.equal(resolveExtrudeJoin(probe, { ok: true, volumes: [{ key: probe.outputKey, volume: 200 }, { key: 'b3', volume: 5 }] }), null);
   assert.equal(resolveExtrudeJoin(probe, { ok: false }), null);
 });
+
+test('#4171: unanchored overlapping sketch (XY circle, multi-region, XZ plane) exposes Join / New / Cut and cuts into target along inferred direction', () => {
+  // 1. Overlapping XY circle at z = 0 against stock [0..20] x [0..20] x [0..10]
+  const circleDoc = withNode(stockDoc(), { kind: 'sketch', profile: 'circle', center: [10, 10], radius: 4 });
+  const circleCtx = context(circleDoc);
+  const circleDefaults = extrudeCommand.defaults!(circleCtx);
+  assert.equal(circleDefaults.op, 'new');
+  assert.deepEqual(
+    operationOptions(circleCtx, circleDefaults).map(o => o.value),
+    ['join', 'new', 'cut'],
+    'overlapping unanchored circle must expose Join / New / Cut',
+  );
+
+  // Cut from XY (z = 0) into box z = [0..10] must automatically cut UP (+Z), removing volume!
+  const cutDoc = extrudeCommand.build!(circleCtx, { ...circleDefaults, h: 6, op: 'cut' });
+  const cutEval = evaluateDoc(cutDoc, 1);
+  assert.equal(cutEval.ok, true);
+  assert.equal(cutEval.bodies.length, 1);
+  near(cutEval.bodies[0].volume, 4000 - Math.PI * 16 * 6);
+
+  // Through all cut on overlapping XY sketch removes full cylinder through z = [0..10]
+  const cutFields = extrudeCommand.fields!(circleCtx, { ...circleDefaults, op: 'cut' });
+  const depthField = cutFields.find(f => f.key === 'depth');
+  assert.ok(depthField?.kind === 'choice' && depthField.options.some(o => o.value === 'through'));
+  const throughDoc = extrudeCommand.build!(circleCtx, { ...circleDefaults, op: 'cut', depth: 'through' });
+  const throughEval = evaluateDoc(throughDoc, 1);
+  assert.equal(throughEval.ok, true);
+  assert.equal(throughEval.bodies.length, 1);
+  near(throughEval.bodies[0].volume, 4000 - Math.PI * 16 * 10);
+
+  // Join merges overlapping circle boss sticking above stock (h = 15 -> z = [0..15]) into 1 solid
+  const joinDoc = extrudeCommand.build!(circleCtx, { ...circleDefaults, h: 15, op: 'join' });
+  const joinEval = evaluateDoc(joinDoc, 1);
+  assert.equal(joinEval.ok, true);
+  assert.equal(joinEval.bodies.length, 1);
+  near(joinEval.bodies[0].volume, 4000 + Math.PI * 16 * 5);
+
+  // New body produces 2 separate solids
+  const newDoc = extrudeCommand.build!(circleCtx, { ...circleDefaults, h: 15, op: 'new' });
+  const newEval = evaluateDoc(newDoc, 1);
+  assert.equal(newEval.ok, true);
+  assert.equal(newEval.bodies.length, 2);
+
+  // 2. Multi-region overlapping sketch (has Region dropdown!) still exposes Operation when region === 'all'
+  const secondRegion: LoopSegment[] = [[12, 2], [18, 2], [18, 8], [12, 8]].map(start => ({ kind: 'line', start: start as [number, number] }));
+  const multiRegionDoc = withNode(stockDoc(), {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [2, 2],
+    max: [8, 8],
+    regions: [secondRegion],
+  });
+  const mrCtx = context(multiRegionDoc);
+  const mrDefaults = extrudeCommand.defaults!(mrCtx);
+  assert.equal(mrDefaults.region, 'all');
+  assert.equal(mrDefaults.op, 'new');
+  assert.deepEqual(
+    operationOptions(mrCtx, mrDefaults).map(o => o.value),
+    ['join', 'new', 'cut'],
+    'multi-region overlapping sketch must expose Join / New / Cut alongside Region',
+  );
+
+  // 3. Disjoint distant unanchored sketch (outside stock footprint) does NOT offer spurious Join/Cut
+  const distantDoc = withNode(stockDoc(), { kind: 'sketch', profile: 'rectangle', min: [80, 80], max: [90, 90] });
+  const distantCtx = context(distantDoc);
+  assert.deepEqual(operationOptions(distantCtx), []);
+});
+
+test('#4172: face-hosted interior pocket sketch defaults to Cut while oversized overhang & interior non-face sketches default to Join', () => {
+  // 1. Plate 64x32x8 (volume = 16384 mm³) with interior pocket sketch (12x12) on top face z = 8
+  const plateDoc = withNode(
+    withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [64, 32] }),
+    { kind: 'extrude', sketch: 0, height: 8 },
+  );
+  const pocketDoc = withNode(plateDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [20, 10],
+    max: [32, 22],
+    on: stock,
+    plane: xyAt(8),
+  });
+  const pocketCtx = context(pocketDoc);
+  const pocketDefaults = extrudeCommand.defaults!(pocketCtx);
+  assert.equal(pocketDefaults.op, 'cut', 'interior sketch on top face must default to Cut');
+  assert.deepEqual(operationOptions(pocketCtx, pocketDefaults).map(o => o.value), ['join', 'new', 'cut']);
+
+  // Applying default op ('cut') with h = 5 cuts a 12x12x5 = 720 mm³ pocket (16384 -> 15664 mm³)
+  const pocketBuilt = extrudeCommand.build!(pocketCtx, { ...pocketDefaults, h: 5 });
+  const pocketEval = evaluateDoc(pocketBuilt, 1);
+  assert.equal(pocketEval.ok, true);
+  assert.equal(pocketEval.bodies.length, 1);
+  near(pocketEval.bodies[0].volume, 16384 - 720);
+
+  // Switching Operation explicitly to 'join' adds a 720 mm³ boss (16384 -> 17104 mm³)
+  const bossBuilt = extrudeCommand.build!(pocketCtx, { ...pocketDefaults, h: 5, op: 'join' });
+  const bossEval = evaluateDoc(bossBuilt, 1);
+  assert.equal(bossEval.ok, true);
+  assert.equal(bossEval.bodies.length, 1);
+  near(bossEval.bodies[0].volume, 16384 + 720);
+
+  // 2. Side-face interior circle sketch (x = 64, normal = +X) also defaults to Cut
+  const sidePocketDoc = withNode(plateDoc, {
+    kind: 'sketch',
+    profile: 'circle',
+    center: [16, 4],
+    radius: 2,
+    on: stock,
+    plane: { origin: [64, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] },
+  });
+  const sideCtx = context(sidePocketDoc);
+  assert.equal(extrudeCommand.defaults!(sideCtx).op, 'cut', 'interior sketch on side face must default to Cut');
+
+  // 3. Overhanging sketch extending past top face bounds defaults to Join (protruding tab/boss)
+  const overhangDoc = withNode(plateDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [50, 10],
+    max: [80, 22],
+    on: stock,
+    plane: xyAt(8),
+  });
+  const overhangCtx = context(overhangDoc);
+  assert.equal(extrudeCommand.defaults!(overhangCtx).op, 'join', 'overhanging face sketch must default to Join');
+
+  // 4. Full-face-matching sketch on top face defaults to Join (extending the whole solid)
+  const fullFaceDoc = withNode(plateDoc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [0, 0],
+    max: [64, 32],
+    on: stock,
+    plane: xyAt(8),
+  });
+  const fullFaceCtx = context(fullFaceDoc);
+  assert.equal(extrudeCommand.defaults!(fullFaceCtx).op, 'join', 'full-face sketch must default to Join');
+});
