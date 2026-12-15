@@ -955,6 +955,10 @@ export function featureOf(node: ModelNode, index: number, nodes?: readonly Model
         ...(node.projection !== undefined ? { projection: node.projection } : {}),
         ...(node.direction !== undefined ? { direction: [...node.direction] as [number, number, number] } : {}),
         ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}),
+        ...(node.tangentChain ? { tangentChain: true } : {}),
+        ...(node.offsetX !== undefined && node.offsetX !== 0 ? { offsetX: node.offsetX } : {}),
+        ...(node.offsetY !== undefined && node.offsetY !== 0 ? { offsetY: node.offsetY } : {}),
+        ...(node.rotationDeg !== undefined && node.rotationDeg !== 0 ? { rotation: node.rotationDeg } : {}),
         ...expectOf(node, node.faces),
       };
     }
@@ -2100,6 +2104,10 @@ function surfaceEmbossTextFeatures(node: SurfaceEmbossNode & Pick<ModelNode, 'si
     ...(node.projection !== undefined ? { projection: node.projection } : {}),
     ...(node.direction !== undefined ? { direction: [...node.direction] as [number, number, number] } : {}),
     ...(node.tolerance !== undefined ? { tolerance: node.tolerance } : {}),
+    ...(node.tangentChain ? { tangentChain: true } : {}),
+    ...(node.offsetX !== undefined && node.offsetX !== 0 ? { offsetX: node.offsetX } : {}),
+    ...(node.offsetY !== undefined && node.offsetY !== 0 ? { offsetY: node.offsetY } : {}),
+    ...(node.rotationDeg !== undefined && node.rotationDeg !== 0 ? { rotation: node.rotationDeg } : {}),
     ...expectOf(node, node.faces),
   } as CadPartFeature);
   features.push(opFeature);

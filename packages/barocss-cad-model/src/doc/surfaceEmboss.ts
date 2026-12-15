@@ -5,7 +5,8 @@ import { textDimension, textRecord, textSizingProblem, textSourceProblem, textVe
 
 const ALLOWED_FIELDS = new Set([
   'kind', 'parent', 'faces', 'sketch', 'sketches', 'text', 'mode',
-  'depth', 'projection', 'direction', 'tolerance', 'name',
+  'depth', 'projection', 'direction', 'tolerance', 'tangentChain',
+  'offsetX', 'offsetY', 'rotationDeg', 'name',
   ...NODE_EXTRA_FIELDS,
 ]);
 
@@ -42,7 +43,8 @@ export function surfaceEmbossNodeProblem(
     return 'Surface emboss: parent must be a solid BodyRef.';
   }
 
-  if (!Array.isArray(node.faces) || node.faces.length < 1 || node.faces.length > 64) {
+  const isWrap = node.projection === 'wrap';
+  if (!Array.isArray(node.faces) || (!isWrap && node.faces.length < 1) || node.faces.length > 64) {
     return 'Surface emboss: faces must contain 1 to 64 face names.';
   }
   const seenFaces = new Set<string>();
@@ -67,8 +69,22 @@ export function surfaceEmbossNodeProblem(
     return 'Surface emboss: split-face depth must be zero or omitted.';
   }
 
-  if (node.projection !== undefined && node.projection !== 'along-direction' && node.projection !== 'closest-point') {
-    return 'Surface emboss: projection must be "along-direction" or "closest-point".';
+  if (node.projection !== undefined && node.projection !== 'along-direction' && node.projection !== 'closest-point' && node.projection !== 'wrap') {
+    return 'Surface emboss: projection must be "along-direction", "closest-point", or "wrap".';
+  }
+
+  if (node.tangentChain !== undefined && typeof node.tangentChain !== 'boolean') {
+    return 'Surface emboss: tangentChain must be a boolean.';
+  }
+
+  if (node.offsetX !== undefined && (typeof node.offsetX !== 'number' || !Number.isFinite(node.offsetX))) {
+    return 'Surface emboss: offsetX must be a finite number.';
+  }
+  if (node.offsetY !== undefined && (typeof node.offsetY !== 'number' || !Number.isFinite(node.offsetY))) {
+    return 'Surface emboss: offsetY must be a finite number.';
+  }
+  if (node.rotationDeg !== undefined && (typeof node.rotationDeg !== 'number' || !Number.isFinite(node.rotationDeg))) {
+    return 'Surface emboss: rotationDeg must be a finite number.';
   }
 
   if (node.direction !== undefined) {

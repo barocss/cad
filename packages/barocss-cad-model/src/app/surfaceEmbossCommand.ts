@@ -69,8 +69,21 @@ const EMBOSS_TAIL_FIELDS: readonly Field[] = [
     options: [
       { value: 'along-direction', label: 'Along sketch normal / vector' },
       { value: 'closest-point', label: 'Closest surface normal' },
+      { value: 'wrap', label: 'Wrap (arc-length equidistant)' },
     ],
   },
+  {
+    key: 'tangentChain',
+    label: 'Tangent chain',
+    kind: 'choice',
+    options: [
+      { value: 'false', label: 'Selected faces only' },
+      { value: 'true', label: 'Follow G1 tangent faces' },
+    ],
+  },
+  { key: 'offsetX', label: 'Offset X', kind: 'mm', min: -10000, max: 10000 },
+  { key: 'offsetY', label: 'Offset Y', kind: 'mm', min: -10000, max: 10000 },
+  { key: 'rotationDeg', label: 'Rotation (deg)', kind: 'deg', min: -360, max: 360 },
   { key: 'dx', label: 'Dir X (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
   { key: 'dy', label: 'Dir Y (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
   { key: 'dz', label: 'Dir Z (0 = auto)', kind: 'mm', min: -1000, max: 1000 },
@@ -164,8 +177,20 @@ function modeFromValue(v: unknown): SurfaceEmbossNode['mode'] {
 }
 
 function projectionFromValue(v: unknown): NonNullable<SurfaceEmbossNode['projection']> {
-  if (v === undefined || v === 'along-direction' || v === 'closest-point') return (v ?? 'along-direction') as NonNullable<SurfaceEmbossNode['projection']>;
-  throw refusal('VALUE', 'Projection must be along-direction or closest-point.');
+  if (v === undefined || v === 'along-direction' || v === 'closest-point' || v === 'wrap') {
+    return (v ?? 'along-direction') as NonNullable<SurfaceEmbossNode['projection']>;
+  }
+  throw refusal('VALUE', 'Projection must be along-direction, closest-point, or wrap.');
+}
+
+function boolFromValue(v: unknown): boolean {
+  return v === true || v === 'true';
+}
+
+function optionalPlacementNum(v: unknown, label: string): number | undefined {
+  if (v === undefined || v === '') return undefined;
+  const n = parseNum(v, label);
+  return n === 0 ? undefined : n;
 }
 
 export const surfaceEmbossCommand: Command = {
@@ -195,6 +220,10 @@ export const surfaceEmbossCommand: Command = {
       mode: 'emboss',
       depth: 2,
       projection: 'along-direction',
+      tangentChain: 'false',
+      offsetX: 0,
+      offsetY: 0,
+      rotationDeg: 0,
       dx: 0,
       dy: 0,
       dz: 0,
@@ -279,6 +308,10 @@ export const surfaceEmbossCommand: Command = {
     const body = ctx.bodies[tgt.bodyIndex];
     const mode = modeFromValue(values.mode ?? 'emboss');
     const projection = projectionFromValue(values.projection);
+    const tangentChain = boolFromValue(values.tangentChain);
+    const offsetX = optionalPlacementNum(values.offsetX, 'Offset X');
+    const offsetY = optionalPlacementNum(values.offsetY, 'Offset Y');
+    const rotationDeg = optionalPlacementNum(values.rotationDeg, 'Rotation (deg)');
     const depth = mode !== 'split-face' ? parseNum(values.depth ?? 2, 'Depth') : undefined;
     const direction = directionFromValues(values);
     const name = typeof values.name === 'string' && values.name.trim() ? values.name.trim() : undefined;
@@ -314,6 +347,10 @@ export const surfaceEmbossCommand: Command = {
         mode,
         ...(depth !== undefined ? { depth } : {}),
         projection,
+        ...(tangentChain ? { tangentChain: true } : {}),
+        ...(offsetX !== undefined ? { offsetX } : {}),
+        ...(offsetY !== undefined ? { offsetY } : {}),
+        ...(rotationDeg !== undefined ? { rotationDeg } : {}),
         ...(direction ? { direction } : {}),
         ...(name ? { name } : {}),
       };
@@ -328,6 +365,10 @@ export const surfaceEmbossCommand: Command = {
         mode,
         ...(depth !== undefined ? { depth } : {}),
         projection,
+        ...(tangentChain ? { tangentChain: true } : {}),
+        ...(offsetX !== undefined ? { offsetX } : {}),
+        ...(offsetY !== undefined ? { offsetY } : {}),
+        ...(rotationDeg !== undefined ? { rotationDeg } : {}),
         ...(direction ? { direction } : {}),
         ...(name ? { name } : {}),
       };
@@ -377,6 +418,10 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
       mode: node.mode,
       depth: typeof node.depth === 'number' ? node.depth : 2,
       projection: node.projection ?? 'along-direction',
+      tangentChain: node.tangentChain ? 'true' : 'false',
+      offsetX: node.offsetX ?? 0,
+      offsetY: node.offsetY ?? 0,
+      rotationDeg: node.rotationDeg ?? 0,
       dx: node.direction?.[0] ?? 0,
       dy: node.direction?.[1] ?? 0,
       dz: node.direction?.[2] ?? 0,
@@ -389,6 +434,10 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
       }
       const mode = modeFromValue(values.mode ?? before.mode);
       const projection = projectionFromValue(values.projection ?? before.projection);
+      const tangentChain = 'tangentChain' in values ? boolFromValue(values.tangentChain) : Boolean(before.tangentChain);
+      const offsetX = 'offsetX' in values ? optionalPlacementNum(values.offsetX, 'Offset X') : before.offsetX;
+      const offsetY = 'offsetY' in values ? optionalPlacementNum(values.offsetY, 'Offset Y') : before.offsetY;
+      const rotationDeg = 'rotationDeg' in values ? optionalPlacementNum(values.rotationDeg, 'Rotation (deg)') : before.rotationDeg;
       const depth = mode === 'split-face'
         ? undefined
         : values.depth !== undefined
@@ -420,10 +469,18 @@ export function surfaceEmbossEditCommand(index: number, node: SurfaceEmbossModel
         mode,
         projection,
         ...(depth !== undefined ? { depth } : {}),
+        ...(tangentChain ? { tangentChain: true } : {}),
+        ...(offsetX !== undefined && offsetX !== 0 ? { offsetX } : {}),
+        ...(offsetY !== undefined && offsetY !== 0 ? { offsetY } : {}),
+        ...(rotationDeg !== undefined && rotationDeg !== 0 ? { rotationDeg } : {}),
         ...(direction ? { direction } : {}),
         ...(name ? { name } : {}),
       };
       if (mode === 'split-face') delete (updated as { depth?: unknown }).depth;
+      if (!tangentChain) delete (updated as { tangentChain?: unknown }).tangentChain;
+      if (offsetX === undefined || offsetX === 0) delete (updated as { offsetX?: unknown }).offsetX;
+      if (offsetY === undefined || offsetY === 0) delete (updated as { offsetY?: unknown }).offsetY;
+      if (rotationDeg === undefined || rotationDeg === 0) delete (updated as { rotationDeg?: unknown }).rotationDeg;
       if (!direction) delete (updated as { direction?: unknown }).direction;
       if (!name) delete (updated as { name?: unknown }).name;
       const why = surfaceEmbossNodeProblem(updated, ctx.doc.parameters);

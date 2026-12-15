@@ -31,13 +31,23 @@ import { surfaceD1Near } from '../nurbs/surfaces/surface-closest.js';
 import { booleanTolerancesMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import {
+  buildEmbossWrapChart,
+  resolveEmbossWrapFaces,
+  transformWrapPoint2D,
+  validateEmbossWrapPlacement,
+  validateWrappedProfilesInTrimmedFaces,
+  type EmbossWrapProfileRing2D,
+  type EmbossWrapSketchPlaneHint,
+  type NormalizedEmbossWrapPlacement,
+} from '../brep/emboss-wrap.js';
+import {
   orthonormalBasis, projectPointOntoFaces, ProjectCurveError, rayIntersectionsInRange,
   resolveTargetFaces, smoothSpansOf, surfaceNormalOutward,
   type ProjectCurveMode, type SurfaceHit, type TargetFace,
 } from './project-curve.js';
 
 export type SurfaceEmbossMode = 'emboss' | 'deboss' | 'split-face';
-export type SurfaceEmbossProjection = ProjectCurveMode;
+export type SurfaceEmbossProjection = ProjectCurveMode | 'wrap';
 
 export type SurfaceEmbossRefusal =
   | 'SURFACE_EMBOSS_INPUT'
@@ -48,7 +58,12 @@ export type SurfaceEmbossRefusal =
   | 'SURFACE_EMBOSS_SILHOUETTE'
   | 'SURFACE_EMBOSS_SELF_INTERSECT'
   | 'SURFACE_EMBOSS_CREASE'
-  | 'SURFACE_EMBOSS_UNSUPPORTED_FACE';
+  | 'SURFACE_EMBOSS_UNSUPPORTED_FACE'
+  | 'EMBOSS_WRAP_INVALID_INPUT'
+  | 'EMBOSS_WRAP_UNSUPPORTED_FACE'
+  | 'EMBOSS_WRAP_OUT_OF_BOUNDS'
+  | 'EMBOSS_WRAP_HOLE_COLLISION'
+  | 'EMBOSS_WRAP_TANGENT_CHAIN_BROKEN';
 
 export type SurfaceEmbossErrorCode = SurfaceEmbossRefusal;
 
@@ -63,24 +78,42 @@ export class SurfaceEmbossError extends KernelError {
   }
 }
 
-/** One closed profile ring (outer or inner hole) ready for conformal surface projection. */
+/** One closed profile ring (outer or inner hole) ready for conformal surface projection or developable wrap. */
 export interface SurfaceEmbossRing {
+  /** Stable identifier for this profile ring (reported in containment/collision diagnostics). */
+  readonly id?: string;
   readonly curve: Curve;
   readonly role: 'outer' | 'hole';
   /** Sample point just inside filled material alongside curve parameter `t` in sketch space. */
   readonly inwardPointAt: (t: number) => Point;
+  /** Optional 2D domain matching `curve`'s parameter range for exact developable wrap (`projection: 'wrap'`). */
+  readonly domain2D?: readonly [number, number];
+  /** Optional exact 2D sketch evaluator `(t) -> [x, y]` in mm for `projection: 'wrap'`. */
+  readonly evaluate2D?: (t: number) => XY;
+  /** Optional 2D inward sample alongside curve parameter `t` in mm for `projection: 'wrap'`. */
+  readonly inwardPointAt2D?: (t: number) => XY;
 }
 
 export interface SurfaceEmbossInput {
   readonly id?: string;
   readonly brep: Brep;
-  readonly faces: readonly string[];
+  readonly faces?: readonly string[];
   readonly rings: readonly SurfaceEmbossRing[];
   readonly mode: SurfaceEmbossMode;
   readonly depth: number;
   readonly projection: SurfaceEmbossProjection;
   readonly direction?: Point;
   readonly tolerance?: number;
+  /** Expand seed target face(s) across G1-continuous tangent seams (`planar <-> cylindrical <-> planar` or coaxial cones). */
+  readonly tangentChain?: boolean;
+  /** Optional 2D placement X translation before surface mapping (mm, default 0). */
+  readonly offsetX?: number;
+  /** Optional 2D placement Y translation before surface mapping (mm, default 0). */
+  readonly offsetY?: number;
+  /** Optional 2D placement CCW rotation before translation (degrees, default 0). */
+  readonly rotationDeg?: number;
+  /** Optional sketch plane used for deterministic unique target-face inference when `faces` is omitted. */
+  readonly sketchPlane?: EmbossWrapSketchPlaneHint;
 }
 
 export interface SurfaceEmbossReport {
@@ -91,6 +124,8 @@ export interface SurfaceEmbossReport {
   readonly embossedFaces: readonly string[];
   readonly wallFaces: readonly string[];
   readonly minCurvatureClearanceRatio: number;
+  readonly tangentChainExpanded?: boolean;
+  readonly inferredTargetFace?: boolean;
 }
 
 export interface SurfaceEmbossResult {
@@ -1674,7 +1709,7 @@ function projectAndFitRings(
   brep: Brep,
   rings: readonly SurfaceEmbossRing[],
   targets: readonly TargetFace[],
-  projection: SurfaceEmbossProjection,
+  projection: ProjectCurveMode,
   dir: Point | null,
   basisFrame: { readonly e1: Point; readonly e2: Point } | null,
   signedDepth: number,
@@ -2033,6 +2068,353 @@ function projectAndFitRings(
   return { perFaceCuts };
 }
 
+function buildRing2DAdapter(
+  ring: SurfaceEmbossRing,
+  ringIndex: number,
+  sketchPlane?: EmbossWrapSketchPlaneHint,
+): EmbossWrapProfileRing2D {
+  const id = ring.id ?? ring.curve.id ?? `profile_${ringIndex}`;
+  if (ring.evaluate2D && ring.domain2D) {
+    return {
+      id,
+      role: ring.role,
+      domain: ring.domain2D,
+      evaluate2D: ring.evaluate2D,
+      ...(ring.inwardPointAt2D ? { inwardPointAt2D: ring.inwardPointAt2D } : {}),
+    };
+  }
+  const ev = curveEvaluator(ring.curve);
+  const dom = curveDomain(ring.curve);
+  const origin: Point = sketchPlane ? [...sketchPlane.origin] : [0, 0, 0];
+  const nRaw = sketchPlane ? unit(sketchPlane.normal) : ([0, 0, 1] as Point);
+  let xAx: Point;
+  if (sketchPlane?.xAxis && len(sketchPlane.xAxis) > 1e-9) {
+    const proj = sub(sketchPlane.xAxis, scale(nRaw, dot(sketchPlane.xAxis, nRaw)));
+    xAx = len(proj) > 1e-9 ? unit(proj) : orthonormalBasis(nRaw).e1;
+  } else {
+    xAx = Math.abs(nRaw[2]) > 0.99 ? [1, 0, 0] : orthonormalBasis(nRaw).e1;
+  }
+  const yAx = unit(cross(nRaw, xAx));
+  const proj2 = (p: Point): XY => {
+    const rel = sub(p, origin);
+    return [dot(rel, xAx), dot(rel, yAx)];
+  };
+  return {
+    id,
+    role: ring.role,
+    domain: dom,
+    evaluate2D: (t: number) => proj2(ev(t)),
+    inwardPointAt2D: (t: number) => proj2(ring.inwardPointAt(t)),
+  };
+}
+
+/**
+ * Isometric developable unroll wrapping (`projection: 'wrap'`) onto single planes, partial/full
+ * cylinders, cones, or G1-continuous `planar <-> cylindrical <-> planar` tangent chains (#3909).
+ */
+function wrapAndFitRings(
+  brep: Brep,
+  rings: readonly SurfaceEmbossRing[],
+  targets: readonly TargetFace[],
+  placement: NormalizedEmbossWrapPlacement,
+  sketchPlane: EmbossWrapSketchPlaneHint | undefined,
+  signedDepth: number,
+  wantsOffset: boolean,
+  opId: string,
+  fitTol: number,
+  traceTol: number,
+  allBaseFaces: readonly GFace[],
+  brepFaceIndexOfTarget: readonly number[],
+): { readonly perFaceCuts: Map<number, { readonly seg: CurveSegment2; readonly inward: boolean; readonly piece: PairedCutPiece }[]> } {
+  const chartRes = buildEmbossWrapChart(brep, brepFaceIndexOfTarget, allBaseFaces, {
+    tolerance: traceTol,
+    sketchPlane,
+  });
+  if (!chartRes.ok) {
+    const refusal = chartRes.code === 'EMBOSS_WRAP_UNSUPPORTED_FACE' ? 'CAPABILITY' : 'GEOMETRY';
+    throw new SurfaceEmbossError(refusal, chartRes.code, chartRes.message);
+  }
+  const chart = chartRes.chart;
+  const rings2D = rings.map((r, ri) => buildRing2DAdapter(r, ri, sketchPlane));
+
+  // Upfront exact trimmed-outer + inner-hole containment validation BEFORE any fitting/mutation
+  const valid = validateWrappedProfilesInTrimmedFaces(brep, chart, rings2D, allBaseFaces, placement, {
+    tolerance: traceTol,
+  });
+  if (!valid.ok) {
+    const f = valid.failure;
+    const refusal = f.code === 'EMBOSS_WRAP_INVALID_INPUT' ? 'INPUT' : 'GEOMETRY';
+    throw new SurfaceEmbossError(refusal, f.code, `${f.detail} ${f.hint}`);
+  }
+
+  const targetIdxByBrepFace = new Map<number, number>();
+  brepFaceIndexOfTarget.forEach((bi, tIdx) => targetIdxByBrepFace.set(bi, tIdx));
+
+  const perFaceCuts = new Map<number, { readonly seg: CurveSegment2; readonly inward: boolean; readonly piece: PairedCutPiece }[]>();
+  const sampledPolylines: Point[][] = [];
+  const gapLimit = Math.max(0.05, traceTol * 50);
+
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri];
+    const r2 = rings2D[ri];
+    const smoothSpans = smoothSpansOf(ring.curve);
+    const ringPoly: Point[] = [];
+    const eval2 = (t: number): XY => transformWrapPoint2D(r2.evaluate2D(t), placement);
+
+    const spanRecords: {
+      stripIndex: number;
+      tfIndex: number;
+      tStart: number;
+      tEnd: number;
+      startPt: Point;
+      endPt: Point;
+    }[] = [];
+
+    let prevStrip = -1;
+    for (let si = 0; si < smoothSpans.length; si++) {
+      const sp = smoothSpans[si];
+      const N = TRACE_SAMPLES;
+      const ts = new Array<number>(N + 1);
+      const evals = new Array<ReturnType<typeof chart.evaluate>>(N + 1);
+      for (let i = 0; i <= N; i++) {
+        const t = i === N ? sp.t1 : sp.t0 + ((sp.t1 - sp.t0) * i) / N;
+        ts[i] = t;
+        const sv = eval2(t);
+        const h = chart.evaluate(sv[0], sv[1], prevStrip);
+        if (!h) {
+          throw new SurfaceEmbossError(
+            'GEOMETRY',
+            'EMBOSS_WRAP_OUT_OF_BOUNDS',
+            `Profile "${r2.id}" leaves the wrap chart boundary during curve tracing.`,
+          );
+        }
+        evals[i] = h;
+        prevStrip = h.stripIndex;
+      }
+
+      let runStartT = ts[0];
+      let runStartEval = evals[0]!;
+      for (let i = 0; i < N; i++) {
+        const a = evals[i]!;
+        const b = evals[i + 1]!;
+        if (a.stripIndex !== b.stripIndex) {
+          let loT = ts[i], loE = a;
+          let hiT = ts[i + 1], hiE = b;
+          for (let step = 0; step < BISECTION_STEPS; step++) {
+            const midT = 0.5 * (loT + hiT);
+            const svMid = eval2(midT);
+            const hMid = chart.evaluate(svMid[0], svMid[1], -1);
+            if (!hMid) {
+              throw new SurfaceEmbossError(
+                'GEOMETRY',
+                'EMBOSS_WRAP_OUT_OF_BOUNDS',
+                `Profile "${r2.id}" exits target chain at seam transition.`,
+              );
+            }
+            if (hMid.stripIndex === loE.stripIndex) { loT = midT; loE = hMid; }
+            else { hiT = midT; hiE = hMid; }
+          }
+          const avgPt: Point = [
+            0.5 * (loE.point[0] + hiE.point[0]),
+            0.5 * (loE.point[1] + hiE.point[1]),
+            0.5 * (loE.point[2] + hiE.point[2]),
+          ];
+          const seamPt = findSeamEdgePoint(
+            brep,
+            brep.faces[loE.brepFaceIndex].id,
+            brep.faces[hiE.brepFaceIndex].id,
+            avgPt,
+            gapLimit,
+          );
+          const sharedPt = seamPt ?? avgPt;
+          const tfIdxA = targetIdxByBrepFace.get(runStartEval.brepFaceIndex);
+          if (tfIdxA === undefined) {
+            throw new SurfaceEmbossError('GEOMETRY', 'EMBOSS_WRAP_TANGENT_CHAIN_BROKEN', 'Internal strip target face lookup failed.');
+          }
+          spanRecords.push({
+            stripIndex: runStartEval.stripIndex,
+            tfIndex: tfIdxA,
+            tStart: runStartT,
+            tEnd: loT,
+            startPt: runStartEval.point,
+            endPt: sharedPt,
+          });
+          runStartT = hiT;
+          runStartEval = { ...hiE, point: sharedPt };
+        }
+      }
+      const tfIdxEnd = targetIdxByBrepFace.get(runStartEval.brepFaceIndex);
+      if (tfIdxEnd === undefined) {
+        throw new SurfaceEmbossError('GEOMETRY', 'EMBOSS_WRAP_TANGENT_CHAIN_BROKEN', 'Internal strip target face lookup failed.');
+      }
+      spanRecords.push({
+        stripIndex: runStartEval.stripIndex,
+        tfIndex: tfIdxEnd,
+        tStart: runStartT,
+        tEnd: ts[N],
+        startPt: runStartEval.point,
+        endPt: evals[N]!.point,
+      });
+    }
+
+    if (spanRecords.length > 0) {
+      const avgClosed: Point = [
+        0.5 * (spanRecords[0].startPt[0] + spanRecords[spanRecords.length - 1].endPt[0]),
+        0.5 * (spanRecords[0].startPt[1] + spanRecords[spanRecords.length - 1].endPt[1]),
+        0.5 * (spanRecords[0].startPt[2] + spanRecords[spanRecords.length - 1].endPt[2]),
+      ];
+      const f0 = targets[spanRecords[0].tfIndex].face.id;
+      const fLast = targets[spanRecords[spanRecords.length - 1].tfIndex].face.id;
+      const closedPt = f0 !== fLast
+        ? (findSeamEdgePoint(brep, f0, fLast, avgClosed, gapLimit) ?? avgClosed)
+        : avgClosed;
+      spanRecords[0] = { ...spanRecords[0], startPt: closedPt };
+      spanRecords[spanRecords.length - 1] = { ...spanRecords[spanRecords.length - 1], endPt: closedPt };
+    }
+
+    const [rDom0, rDom1] = r2.domain;
+    const minSpanLen = Math.max(1e-6, 1e-5 * (rDom1 - rDom0));
+    const filteredSpans: typeof spanRecords = [];
+    for (let k = 0; k < spanRecords.length; k++) {
+      const rec = spanRecords[k];
+      if (rec.tEnd - rec.tStart > minSpanLen) {
+        if (filteredSpans.length && dist(filteredSpans[filteredSpans.length - 1].endPt, rec.startPt) <= gapLimit) {
+          const junction: Point = [
+            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[0] + rec.startPt[0]),
+            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[1] + rec.startPt[1]),
+            0.5 * (filteredSpans[filteredSpans.length - 1].endPt[2] + rec.startPt[2]),
+          ];
+          filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: junction };
+          filteredSpans.push({ ...rec, startPt: junction });
+        } else {
+          filteredSpans.push(rec);
+        }
+      } else if (filteredSpans.length > 0) {
+        filteredSpans[filteredSpans.length - 1] = { ...filteredSpans[filteredSpans.length - 1], endPt: rec.endPt };
+      } else if (k + 1 < spanRecords.length) {
+        spanRecords[k + 1] = { ...spanRecords[k + 1], startPt: rec.startPt };
+      }
+    }
+
+    for (let k = 0; k < filteredSpans.length; k++) {
+      const rec = filteredSpans[k];
+      const strip = chart.strips[rec.stripIndex];
+      const tf = targets[rec.tfIndex];
+      const gf = allBaseFaces[brepFaceIndexOfTarget[rec.tfIndex]];
+      const tLen = rec.tEnd - rec.tStart;
+
+      const evalStripDirect = (t: number) => {
+        const sv = eval2(t);
+        // Handle periodic wrap if chart is closed 360 deg
+        let s = sv[0];
+        if (chart.periodicS !== null) {
+          while (s < strip.sMin - 0.5 * chart.periodicS) s += chart.periodicS;
+          while (s > strip.sMax + 0.5 * chart.periodicS) s -= chart.periodicS;
+        }
+        return strip.to3D(s, sv[1]);
+      };
+
+      const rawStart = evalStripDirect(rec.tStart);
+      const rawEnd = evalStripDirect(rec.tEnd);
+      const deltaStart = sub(rec.startPt, rawStart.point);
+      const deltaEnd = sub(rec.endPt, rawEnd.point);
+
+      const evalAt = (t: number) => {
+        const u = Math.min(1, Math.max(0, (t - rec.tStart) / tLen));
+        const res = evalStripDirect(t);
+        const blend: Point = [
+          deltaStart[0] * (1 - u) + deltaEnd[0] * u,
+          deltaStart[1] * (1 - u) + deltaEnd[1] * u,
+          deltaStart[2] * (1 - u) + deltaEnd[2] * u,
+        ];
+        const p = u <= 1e-12 ? rec.startPt : u >= 1 - 1e-12 ? rec.endPt : add(res.point, blend);
+        const pOff = wantsOffset ? add(p, scale(res.normal, signedDepth)) : null;
+        return { p, pOff };
+      };
+
+      const pieces = fitPairedCubicPieces(evalAt, rec.tStart, rec.tEnd, fitTol, `${opId}_wrap_r${ri}_k${k}`, false);
+
+      for (let pi = 0; pi < pieces.length; pi++) {
+        const piece = pieces[pi];
+        const forwardCurve = piece.baseCurve;
+        let baseCurve = forwardCurve;
+        if (dist(evaluateCurve(baseCurve, 0), evaluateCurve(baseCurve, 1)) <= traceTol
+          && dist(evaluateCurve(baseCurve, 0), evaluateCurve(baseCurve, 0.5)) <= traceTol) {
+          continue;
+        }
+        const fwdEv = curveEvaluator(forwardCurve);
+        for (let s = 0; s < 12; s++) ringPoly.push(fwdEv(s / 12));
+        if (k === filteredSpans.length - 1 && pi === pieces.length - 1) ringPoly.push(fwdEv(1));
+
+        // Orient cut curve so material is always on the LEFT relative to outward normal (M_in = N_out x T)
+        const tMid = 0.5 * (piece.tStart + piece.tEnd);
+        const midRes = evalStripDirect(tMid);
+        let flipOrientation = false;
+        if (r2.inwardPointAt2D) {
+          const inSV = transformWrapPoint2D(r2.inwardPointAt2D(tMid), placement);
+          let sIn = inSV[0];
+          if (chart.periodicS !== null) {
+            while (sIn < strip.sMin - 0.5 * chart.periodicS) sIn += chart.periodicS;
+            while (sIn > strip.sMax + 0.5 * chart.periodicS) sIn -= chart.periodicS;
+          }
+          const inPt3 = strip.to3D(sIn, inSV[1]).point;
+          const p0 = evaluateCurve(baseCurve, 0.45);
+          const p1 = evaluateCurve(baseCurve, 0.55);
+          const tang = sub(p1, p0);
+          if (len(tang) > 1e-12) {
+            const leftDir = cross(midRes.normal, unit(tang));
+            if (dot(sub(inPt3, midRes.point), leftDir) < 0) flipOrientation = true;
+          }
+        }
+        if (flipOrientation) {
+          baseCurve = curveReversed(baseCurve);
+        }
+
+        const tag = `embcut:${ri}:${k}:${pi}`;
+        const seg = curve2(gf, curve3(baseCurve, true), fitTol, tag);
+        const s0 = segAt2(seg, 0), s1 = segAt2(seg, 1);
+        const list = perFaceCuts.get(rec.tfIndex) ?? [];
+        const baseAt = curveEvaluator(baseCurve);
+        const normalAt = (u: number) => {
+          const pt = baseAt(u);
+          if (gf.surf.kind === 'plane') return tf.face.sense === 'forward' ? gf.surf.n : scale(gf.surf.n, -1);
+          if (gf.surf.kind === 'cylinder') {
+            const rel = sub(pt, gf.surf.c);
+            const rad = sub(rel, scale(gf.surf.a, dot(rel, gf.surf.a)));
+            return scale(unit(rad), gf.surf.s);
+          }
+          const uv2 = to2(gf, pt);
+          const nS = gf.surf;
+          return safeSurfaceNormalOutward(tf, uv2[0] / nS.ku, uv2[1] / nS.kv);
+        };
+
+        list.push({
+          seg,
+          inward: true,
+          piece: {
+            faceIndex: rec.tfIndex,
+            baseCurve,
+            uvStart: s0,
+            uvEnd: s1,
+            uvFn: (u: number) => seg.kind === 'curve' ? seg.f(seg.t0 + (seg.t1 - seg.t0) * u) : segAt2(seg, u),
+            baseAt,
+            normalAt,
+            tag,
+          },
+        });
+        perFaceCuts.set(rec.tfIndex, list);
+      }
+    }
+    if (ringPoly.length >= 4) sampledPolylines.push(ringPoly);
+  }
+
+  if (checkPolylineSelfIntersection(sampledPolylines, Math.max(1e-5, fitTol * 10))) {
+    throw new SurfaceEmbossError('GEOMETRY', 'SURFACE_EMBOSS_SELF_INTERSECT', 'wrapped profile crosses or pinches itself on target surface.');
+  }
+
+  return { perFaceCuts };
+}
+
 /** Build a ruled side wall NURBS piece W(u,v) = (1-v) cBase(u) + v cOff(u) with exact boundary curves. */
 function buildRuledWallPiece(
   cBase: Curve,
@@ -2198,14 +2580,23 @@ function liftRegionToOffsetFace(
  */
 export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmbossResult {
   const opId = input.id ?? 'surface_emboss';
-  const { brep, faces: faceRefs, rings, mode, depth, projection } = input;
+  const { brep, faces: rawFaceRefs, rings, mode, depth, projection } = input;
 
   if (mode !== 'emboss' && mode !== 'deboss' && mode !== 'split-face') {
     throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_INPUT', 'mode must be "emboss", "deboss", or "split-face".');
   }
-  if (projection !== 'along-direction' && projection !== 'closest-point') {
-    throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_DIRECTION', 'projection must be "along-direction" or "closest-point".');
+  if (projection !== 'along-direction' && projection !== 'closest-point' && projection !== 'wrap') {
+    throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_DIRECTION', 'projection must be "along-direction", "closest-point", or "wrap".');
   }
+  const placementRes = validateEmbossWrapPlacement({
+    offsetX: input.offsetX,
+    offsetY: input.offsetY,
+    rotationDeg: input.rotationDeg,
+  });
+  if (!placementRes.ok) {
+    throw new SurfaceEmbossError('INPUT', placementRes.code, placementRes.message);
+  }
+  const placement = placementRes.value;
   if (mode !== 'split-face' && (typeof depth !== 'number' || !Number.isFinite(depth) || depth <= 1e-4)) {
     throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_INPUT', 'depth must be a positive finite distance (> 1e-4 mm).');
   }
@@ -2217,6 +2608,38 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   }
   if (!Array.isArray(rings) || !rings.length) {
     throw new SurfaceEmbossError('INPUT', 'SURFACE_EMBOSS_INPUT', 'provide at least one closed profile ring.');
+  }
+
+  let scaleMM = 1;
+  for (const v of brep.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
+  const tols = booleanTolerancesMM(scaleMM);
+  const baseTol = tols.baseTol;
+  const edgeFitTol = input.tolerance ? Math.min(tols.edgeFitTol, input.tolerance) : tols.edgeFitTol;
+  const traceTol = Math.max(1e-4, linearToleranceMM(scaleMM) * 10);
+  const allBaseFaces = facesOf(brep, 0, baseTol);
+
+  let faceRefs: readonly string[] = rawFaceRefs ?? [];
+  let tangentChainExpanded = false;
+  let inferredTargetFace = false;
+
+  if (projection === 'wrap' || input.tangentChain || faceRefs.length === 0) {
+    const resolvedRes = resolveEmbossWrapFaces(
+      brep,
+      faceRefs.length > 0 ? faceRefs : undefined,
+      {
+        tangentChain: Boolean(input.tangentChain),
+        sketchPlane: input.sketchPlane,
+        tolerance: traceTol,
+      },
+      allBaseFaces,
+    );
+    if (!resolvedRes.ok) {
+      const refusal = resolvedRes.code === 'EMBOSS_WRAP_UNSUPPORTED_FACE' ? 'CAPABILITY' : 'INPUT';
+      throw new SurfaceEmbossError(refusal, resolvedRes.code, resolvedRes.message);
+    }
+    faceRefs = resolvedRes.resolved.faceNames;
+    tangentChainExpanded = resolvedRes.resolved.tangentChainExpanded;
+    inferredTargetFace = resolvedRes.resolved.inferred;
   }
 
   let targets: TargetFace[];
@@ -2246,19 +2669,12 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
     basisFrame = orthonormalBasis(dir);
   }
 
-  let scaleMM = 1;
-  for (const v of brep.vertices) for (const x of v.point) scaleMM = Math.max(scaleMM, Math.abs(x));
-  const tols = booleanTolerancesMM(scaleMM);
-  const baseTol = tols.baseTol;
-  const edgeFitTol = input.tolerance ? Math.min(tols.edgeFitTol, input.tolerance) : tols.edgeFitTol;
-  const traceTol = Math.max(1e-4, linearToleranceMM(scaleMM) * 10);
   const wantsOffset = mode !== 'split-face';
   const sigma = mode === 'emboss' ? 1 : -1;
   const signedDepth = wantsOffset ? sigma * depth : 0;
 
   const targetFaceIndices = targets.map(tf => brep.faces.indexOf(tf.face));
   const targetFaceIndexSet = new Set(targetFaceIndices);
-  const allBaseFaces = facesOf(brep, 0, baseTol);
   const allSolidTargets = resolveTargetFaces(brep, brep.faces.map(f => f.id));
   const targetFaceIdSet = new Set(targets.map(t => t.face.id));
   const targetVertexIdSet = new Set<string>();
@@ -2282,10 +2698,15 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
     }
   }
 
-  const { perFaceCuts } = projectAndFitRings(
-    brep, rings, targets, projection, dir, basisFrame, signedDepth, wantsOffset,
-    opId, edgeFitTol, traceTol, allBaseFaces, targetFaceIndexSet.size ? targetFaceIndices : [],
-  );
+  const { perFaceCuts } = projection === 'wrap'
+    ? wrapAndFitRings(
+        brep, rings, targets, placement, input.sketchPlane, signedDepth, wantsOffset,
+        opId, edgeFitTol, traceTol, allBaseFaces, targetFaceIndices,
+      )
+    : projectAndFitRings(
+        brep, rings, targets, projection, dir, basisFrame, signedDepth, wantsOffset,
+        opId, edgeFitTol, traceTol, allBaseFaces, targetFaceIndexSet.size ? targetFaceIndices : [],
+      );
 
   // Split every target face in its 2D parameter domain and classify interior vs exterior sub-regions
   interface ClassifiedSubRegion {
@@ -2473,8 +2894,8 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
   const allocUniqueName = (preferred: string): string => {
     if (!takenNames.has(preferred)) { takenNames.add(preferred); return preferred; }
     let idx = 1;
-    while (takenNames.has(`${preferred}#${idx}`)) idx++;
-    const name = `${preferred}#${idx}`;
+    while (takenNames.has(`${preferred}_r${idx}`)) idx++;
+    const name = `${preferred}_r${idx}`;
     takenNames.add(name);
     return name;
   };
@@ -2518,6 +2939,8 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
         embossedFaces: embossedFaceNames,
         wallFaces: [],
         minCurvatureClearanceRatio: 1,
+        ...(tangentChainExpanded ? { tangentChainExpanded: true } : {}),
+        ...(inferredTargetFace ? { inferredTargetFace: true } : {}),
       },
     };
   }
@@ -2767,6 +3190,8 @@ export function surfaceEmbossOperation(input: SurfaceEmbossInput): SurfaceEmboss
       embossedFaces: embossedFaceNames,
       wallFaces: wallFaceNames,
       minCurvatureClearanceRatio: minCurvatureRatio,
+      ...(tangentChainExpanded ? { tangentChainExpanded: true } : {}),
+      ...(inferredTargetFace ? { inferredTargetFace: true } : {}),
     },
   };
 }

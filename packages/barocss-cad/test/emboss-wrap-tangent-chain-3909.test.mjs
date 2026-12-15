@@ -1,0 +1,477 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  checkBrep,
+  evaluateCadPart,
+  massPropertiesOf,
+  outputOf,
+  tessellateBrep,
+} from '../dist/index.js';
+
+function docOf(features) {
+  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features };
+}
+
+function solidOf(snapshot, id) {
+  const out = outputOf(snapshot, id);
+  assert.ok(out && out.brep, `expected brep output ${id}`);
+  return out;
+}
+
+function volumeOf(out) {
+  return massPropertiesOf(out).volume;
+}
+
+function assertStrictValidAndTessellates(out, label) {
+  const chk = checkBrep(out.brep, { strict: true });
+  assert.equal(chk.valid, true, `${label}: strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.brep.bodies.length, 1, `${label}: single solid body`);
+  assert.equal(out.brep.shells.length, 1, `${label}: single shell`);
+  assert.equal(out.brep.shells[0].closed, true, `${label}: closed watertight shell`);
+  const mesh = tessellateBrep(out.brep);
+  assert.ok(mesh.positions.length > 0 && mesh.indices.length > 0, `${label}: tessellates`);
+  return mesh;
+}
+
+/** 90-degree partial cylindrical arc bar: outer R=25, inner R=15, theta in [0, pi/2], height=30. */
+function partialArcBarFeatures(id = 'bar', rOut = 25, rIn = 15, height = 30) {
+  return [
+    {
+      id: `${id}_sk`,
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [
+        { kind: 'line', start: [rIn, 0] },
+        { kind: 'arc', start: [rOut, 0], center: [0, 0], direction: 'ccw' },
+        { kind: 'line', start: [0, rOut] },
+        { kind: 'arc', start: [0, rIn], center: [0, 0], direction: 'cw' },
+      ],
+      sideTags: { outer: ['bot_rad', 'outer_arc', 'top_rad', 'inner_arc'] },
+    },
+    { id, kind: 'extrude', sketch: `${id}_sk`, height },
+  ];
+}
+
+/** Rounded-corner L-bar with G1 tangent chain: planar1 (20mm) <-> 90-deg cyl fillet (R=12) <-> planar2 (20mm). */
+function tangentChainBarFeatures(id = 'lbar', leg = 20, rOut = 12, thick = 6, height = 24) {
+  const rIn = rOut - thick;
+  // Outer path: (0, -leg) -> (0, 0) [planar1 along +Y, normal +X at x=rOut? Let's trace CCW cleanly!]
+  // Center of 90-deg arc at (0, 0):
+  // Outer arc from (rOut, 0) CCW to (0, rOut) -> tangent at (rOut,0) is +Y, tangent at (0,rOut) is -X!
+  // So planar1 runs from (rOut, -leg) to (rOut, 0) [outward normal +X, G1 tangent to arc at (rOut, 0)]!
+  // And planar2 runs from (0, rOut) to (-leg, rOut) [outward normal +Y, G1 tangent to arc at (0, rOut)]!
+  return [
+    {
+      id: `${id}_sk`,
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [
+        { kind: 'line', start: [rIn, -leg] },
+        { kind: 'line', start: [rOut, -leg] },
+        { kind: 'arc', start: [rOut, 0], center: [0, 0], direction: 'ccw' },
+        { kind: 'line', start: [0, rOut] },
+        { kind: 'line', start: [-leg, rOut] },
+        { kind: 'line', start: [-leg, rIn] },
+        { kind: 'arc', start: [0, rIn], center: [0, 0], direction: 'cw' },
+        { kind: 'line', start: [rIn, 0] },
+      ],
+      sideTags: {
+        outer: ['end1', 'plane1', 'arc_fillet', 'plane2', 'end2', 'in_plane2', 'in_arc', 'in_plane1'],
+      },
+    },
+    { id, kind: 'extrude', sketch: `${id}_sk`, height },
+  ];
+}
+
+function revolveConeFeatures(id = 'cone', rBot = 24, rTop = 12, height = 36) {
+  return [
+    {
+      id: `${id}_sk`,
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [
+        { kind: 'line', start: [0, 0] },
+        { kind: 'line', start: [rBot, 0] },
+        { kind: 'line', start: [rTop, height] },
+        { kind: 'line', start: [0, height] },
+      ],
+    },
+    { id, kind: 'revolve', sketch: `${id}_sk`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ];
+}
+
+test('#3909 [1]: 90-degree partial cylinder equidistant wrap emboss & deboss preserves exact arc length and strict B-Rep', () => {
+  const rOut = 25, height = 30, w = 12, h = 8, dEmb = 2.0, dDeb = 1.5;
+  const baseOut = solidOf(evaluateCadPart(docOf(partialArcBarFeatures('bar', rOut, 15, height))), 'bar');
+  const baseVol = volumeOf(baseOut);
+  const outerCylFace = baseOut.brep.faces.find(f => f.name?.includes('outer_arc'))?.name;
+  assert.ok(outerCylFace, 'expected named outer_arc cylindrical face');
+
+  const embSnap = evaluateCadPart(docOf([
+    ...partialArcBarFeatures('bar', rOut, 15, height),
+    { id: 'logo', kind: 'sketch', profile: 'rectangle', min: [-w / 2, -h / 2], max: [w / 2, h / 2] },
+    {
+      id: 'emb',
+      kind: 'surface-emboss',
+      target: 'bar',
+      faces: [outerCylFace],
+      sketch: 'logo',
+      mode: 'emboss',
+      depth: dEmb,
+      projection: 'wrap',
+    },
+  ]));
+  const embOut = solidOf(embSnap, 'emb');
+  assertStrictValidAndTessellates(embOut, '90-deg partial cylinder wrap emboss');
+
+  // Exact analytic annular sector volume for arc-length w=12 on R=25:
+  // deltaTheta = w / R = 12 / 25 = 0.48 rad -> dV = 0.5 * ((R+d)^2 - R^2) * deltaTheta * h
+  const deltaTheta = w / rOut;
+  const expectedEmbDV = 0.5 * ((rOut + dEmb) ** 2 - rOut ** 2) * deltaTheta * h;
+  const actualEmbDV = volumeOf(embOut) - baseVol;
+  assert.ok(
+    Math.abs(actualEmbDV - expectedEmbDV) / expectedEmbDV < 0.01,
+    `expected exact arc-length emboss dV=${expectedEmbDV.toFixed(3)}, got ${actualEmbDV.toFixed(3)}`,
+  );
+
+  // Deboss on the same 90-degree partial cylinder
+  const debSnap = evaluateCadPart(docOf([
+    ...partialArcBarFeatures('bar', rOut, 15, height),
+    { id: 'logo', kind: 'sketch', profile: 'rectangle', min: [-w / 2, -h / 2], max: [w / 2, h / 2] },
+    {
+      id: 'deb',
+      kind: 'surface-emboss',
+      target: 'bar',
+      faces: [outerCylFace],
+      sketch: 'logo',
+      mode: 'deboss',
+      depth: dDeb,
+      projection: 'wrap',
+    },
+  ]));
+  const debOut = solidOf(debSnap, 'deb');
+  assertStrictValidAndTessellates(debOut, '90-deg partial cylinder wrap deboss');
+  const expectedDebDV = -0.5 * (rOut ** 2 - (rOut - dDeb) ** 2) * deltaTheta * h;
+  const actualDebDV = volumeOf(debOut) - baseVol;
+  assert.ok(
+    Math.abs(actualDebDV - expectedDebDV) / Math.abs(expectedDebDV) < 0.01,
+    `expected exact arc-length deboss dV=${expectedDebDV.toFixed(3)}, got ${actualDebDV.toFixed(3)}`,
+  );
+});
+
+test('#3909 [2]: conical frustum isometric unroll wrap emboss & deboss passes strict B-Rep', () => {
+  const baseOut = solidOf(evaluateCadPart(docOf(revolveConeFeatures('cone', 24, 12, 36))), 'cone');
+  const baseVol = volumeOf(baseOut);
+  const coneFace = baseOut.brep.faces.find(f => f.analytic?.kind === 'cone')?.name;
+  assert.ok(coneFace, 'expected analytic cone face');
+
+  const embSnap = evaluateCadPart(docOf([
+    ...revolveConeFeatures('cone', 24, 12, 36),
+    { id: 'badge', kind: 'sketch', profile: 'rectangle', min: [-4, -3], max: [4, 3] },
+    {
+      id: 'coneEmb',
+      kind: 'surface-emboss',
+      target: 'cone',
+      faces: [coneFace],
+      sketch: 'badge',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      tangentChain: true,
+    },
+  ]));
+  const embOut = solidOf(embSnap, 'coneEmb');
+  assertStrictValidAndTessellates(embOut, 'cone wrap emboss');
+  assert.ok(volumeOf(embOut) > baseVol + 50, `expected cone emboss volume > base+50, got delta ${(volumeOf(embOut) - baseVol).toFixed(2)}`);
+
+  const debSnap = evaluateCadPart(docOf([
+    ...revolveConeFeatures('cone', 24, 12, 36),
+    { id: 'badge', kind: 'sketch', profile: 'rectangle', min: [-4, -3], max: [4, 3] },
+    {
+      id: 'coneDeb',
+      kind: 'surface-emboss',
+      target: 'cone',
+      faces: [coneFace],
+      sketch: 'badge',
+      mode: 'deboss',
+      depth: 1.2,
+      projection: 'wrap',
+      tangentChain: true,
+    },
+  ]));
+  const debOut = solidOf(debSnap, 'coneDeb');
+  assertStrictValidAndTessellates(debOut, 'cone wrap deboss');
+  assert.ok(volumeOf(debOut) < baseVol - 35, `expected cone deboss volume < base-35, got delta ${(volumeOf(debOut) - baseVol).toFixed(2)}`);
+});
+
+test('#3909 [3]: G1 tangent face chain (planar <-> 90-deg cylinder <-> planar) wraps continuously across both seams into one strict manifold solid', () => {
+  const rOut = 12, leg = 20, height = 24;
+  const baseOut = solidOf(evaluateCadPart(docOf(tangentChainBarFeatures('lbar', leg, rOut, 6, height))), 'lbar');
+  const baseVol = volumeOf(baseOut);
+  const filletFace = baseOut.brep.faces.find(f => f.name?.includes('arc_fillet'))?.name;
+  assert.ok(filletFace, 'expected arc_fillet cylindrical seed face');
+
+  // 90-deg fillet arc length = 12 * pi/2 ~= 18.85 mm.
+  // A 30 mm wide profile centered on the fillet spans ~5.58 mm onto plane1, full 18.85 mm across fillet, and ~5.58 mm onto plane2!
+  const embSnap = evaluateCadPart(docOf([
+    ...tangentChainBarFeatures('lbar', leg, rOut, 6, height),
+    { id: 'stripe', kind: 'sketch', profile: 'rectangle', min: [-15, -3], max: [15, 3] },
+    {
+      id: 'chainEmb',
+      kind: 'surface-emboss',
+      target: 'lbar',
+      faces: [filletFace],
+      sketch: 'stripe',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      tangentChain: true,
+    },
+  ]));
+  const embOut = solidOf(embSnap, 'chainEmb');
+  assertStrictValidAndTessellates(embOut, 'G1 tangent face chain emboss');
+  assert.equal(embOut.surfaceEmboss.tangentChainExpanded, true);
+  assert.equal(embOut.surfaceEmboss.targetFaces.length, 3);
+  assert.ok(embOut.surfaceEmboss.embossedFaces.length >= 3, 'embossed caps span all 3 tangent-chain faces');
+  // Analytic dV: two planar wings (2 * 5.575 * 6 * 1.5 = 100.35) + cylindrical arc (0.5 * (13.5^2 - 12^2) * (pi/2) * 6 = 180.25) ~= 280.6 mm^3
+  const actualDV = volumeOf(embOut) - baseVol;
+  assert.ok(Math.abs(actualDV - 280.6) < 6, `expected tangent-chain emboss dV ~= 280.6, got ${actualDV.toFixed(2)}`);
+
+  // Deboss across the exact same G1 tangent chain
+  const debSnap = evaluateCadPart(docOf([
+    ...tangentChainBarFeatures('lbar', leg, rOut, 6, height),
+    { id: 'stripe', kind: 'sketch', profile: 'rectangle', min: [-15, -3], max: [15, 3] },
+    {
+      id: 'chainDeb',
+      kind: 'surface-emboss',
+      target: 'lbar',
+      faces: [filletFace],
+      sketch: 'stripe',
+      mode: 'deboss',
+      depth: 1.2,
+      projection: 'wrap',
+      tangentChain: true,
+    },
+  ]));
+  const debOut = solidOf(debSnap, 'chainDeb');
+  assertStrictValidAndTessellates(debOut, 'G1 tangent face chain deboss');
+  assert.ok(volumeOf(debOut) < baseVol - 180);
+
+  // Planar seed face (`plane1`) with tangentChain: true also discovers the exact same 3-face G1 chain and wraps across seam!
+  const plane1Face = baseOut.brep.faces.find(f => f.name?.includes('plane1') && !f.name?.includes('in_plane1'))?.name;
+  assert.ok(plane1Face, 'expected planar seed face plane1');
+  const fromPlaneSnap = evaluateCadPart(docOf([
+    ...tangentChainBarFeatures('lbar', leg, rOut, 6, height),
+    { id: 'bridge', kind: 'sketch', profile: 'rectangle', min: [-6, -3], max: [6, 3] },
+    {
+      id: 'fromPlaneEmb',
+      kind: 'surface-emboss',
+      target: 'lbar',
+      faces: [plane1Face],
+      sketch: 'bridge',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      tangentChain: true,
+      offsetX: 10,
+    },
+  ]));
+  const fromPlaneOut = solidOf(fromPlaneSnap, 'fromPlaneEmb');
+  assertStrictValidAndTessellates(fromPlaneOut, 'G1 tangent chain seeded from planar face');
+  assert.equal(fromPlaneOut.surfaceEmboss.tangentChainExpanded, true);
+  assert.equal(fromPlaneOut.surfaceEmboss.targetFaces.length, 3);
+  assert.ok(volumeOf(fromPlaneOut) > baseVol + 95);
+
+  // Deterministic unique target-face inference when `faces` is omitted matches explicit face selection identically!
+  const r25 = 25;
+  const s = Math.SQRT1_2;
+  const inferredSnap = evaluateCadPart(docOf([
+    ...partialArcBarFeatures('bar', r25, 15, 30),
+    {
+      id: 'inferred_sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-5, -3],
+      max: [5, 3],
+      plane: { origin: [35 * s, 35 * s, 15], normal: [s, s, 0], xAxis: [-s, s, 0] },
+    },
+    {
+      id: 'inferredEmb',
+      kind: 'surface-emboss',
+      target: 'bar',
+      sketch: 'inferred_sk',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+    },
+  ]));
+  const inferredOut = solidOf(inferredSnap, 'inferredEmb');
+  assertStrictValidAndTessellates(inferredOut, 'inferred target face wrap emboss');
+  assert.equal(inferredOut.surfaceEmboss.inferredTargetFace, true);
+  const explicitSnap = evaluateCadPart(docOf([
+    ...partialArcBarFeatures('bar', r25, 15, 30),
+    {
+      id: 'explicit_sk',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [-5, -3],
+      max: [5, 3],
+      plane: { origin: [35 * s, 35 * s, 15], normal: [s, s, 0], xAxis: [-s, s, 0] },
+    },
+    {
+      id: 'explicitEmb',
+      kind: 'surface-emboss',
+      target: 'bar',
+      faces: inferredOut.surfaceEmboss.targetFaces,
+      sketch: 'explicit_sk',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+    },
+  ]));
+  assert.ok(
+    Math.abs(volumeOf(inferredOut) - volumeOf(solidOf(explicitSnap, 'explicitEmb'))) < 1e-6,
+    'inferred and explicit target-face wrap paths produce identical volume',
+  );
+});
+
+test('#3909 [4]: true trimmed boundary & inner-hole containment (avoid hole PASS; cross/engulf hole & out-of-bounds atomic refusal with profile ID)', () => {
+  // Cylindrical wall R=24, Z in [0, 40], with a radial R=5 circular through-hole centered at (0, +24, 20) (center of +Y half-cylinder face!)
+  const perforatedCyl = () => [
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 24 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 40 },
+    {
+      id: 'h_sk',
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 20],
+      radius: 5,
+      plane: { origin: [0, 30, 0], normal: [0, 1, 0], xAxis: [-1, 0, 0] },
+    },
+    { id: 'pin', kind: 'extrude', sketch: 'h_sk', height: -30 },
+    { id: 'body', kind: 'difference', target: 'cyl', tool: 'pin' },
+  ];
+
+  const baseSnap = evaluateCadPart(docOf(perforatedCyl()));
+  const baseOut = solidOf(baseSnap, 'body');
+  // Pick the cylindrical outer face that contains the hole at (+24, 0, 20)
+  const holedCylFace = baseOut.brep.faces.find(f => f.analytic?.kind === 'cylinder' && f.analytic.outward === 1 && f.loops.length >= 2)?.name;
+  assert.ok(holedCylFace, 'expected outer cylindrical face with inner hole loop');
+
+  // 4a. Profile placed cleanly above the hole via offsetY=12 -> PASS strict B-Rep!
+  const clearSnap = evaluateCadPart(docOf([
+    ...perforatedCyl(),
+    { id: 'badge_clear', kind: 'sketch', profile: 'rectangle', min: [-3, -2.5], max: [3, 2.5] },
+    {
+      id: 'embClear',
+      kind: 'surface-emboss',
+      target: 'body',
+      faces: [holedCylFace],
+      sketch: 'badge_clear',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      offsetY: 12,
+    },
+  ]));
+  assertStrictValidAndTessellates(solidOf(clearSnap, 'embClear'), 'perforated cylinder wrap avoiding hole');
+
+  // 4b. Profile crossing the hole edge -> atomic EMBOSS_WRAP_HOLE_COLLISION naming profile ID!
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      ...perforatedCyl(),
+      { id: 'badge_cross', kind: 'sketch', profile: 'rectangle', min: [-3, -2.5], max: [3, 2.5] },
+      {
+        id: 'embCross',
+        kind: 'surface-emboss',
+        target: 'body',
+        faces: [holedCylFace],
+        sketch: 'badge_cross',
+        mode: 'emboss',
+        depth: 1.5,
+        projection: 'wrap',
+        offsetY: 4,
+      },
+    ])),
+    (err) => err && /EMBOSS_WRAP_HOLE_COLLISION/.test(err.message) && /badge_cross/.test(err.message),
+  );
+
+  // 4c. Large profile completely engulfing the R=5 hole -> atomic EMBOSS_WRAP_HOLE_COLLISION!
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      ...perforatedCyl(),
+      { id: 'badge_engulf', kind: 'sketch', profile: 'rectangle', min: [-8, -8], max: [8, 8] },
+      {
+        id: 'embEngulf',
+        kind: 'surface-emboss',
+        target: 'body',
+        faces: [holedCylFace],
+        sketch: 'badge_engulf',
+        mode: 'emboss',
+        depth: 1.5,
+        projection: 'wrap',
+      },
+    ])),
+    (err) => err && /EMBOSS_WRAP_HOLE_COLLISION/.test(err.message) && /badge_engulf/.test(err.message),
+  );
+
+  // 4d. Profile exiting the top trimmed boundary (Z=40) -> atomic EMBOSS_WRAP_OUT_OF_BOUNDS naming profile ID!
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      ...perforatedCyl(),
+      { id: 'badge_oob', kind: 'sketch', profile: 'rectangle', min: [-3, -2.5], max: [3, 2.5] },
+      {
+        id: 'embOob',
+        kind: 'surface-emboss',
+        target: 'body',
+        faces: [holedCylFace],
+        sketch: 'badge_oob',
+        mode: 'emboss',
+        depth: 1.5,
+        projection: 'wrap',
+        offsetY: 20,
+      },
+    ])),
+    (err) => err && /EMBOSS_WRAP_OUT_OF_BOUNDS/.test(err.message) && /badge_oob/.test(err.message),
+  );
+});
+
+test('#3909 [5]: 2D placement (offsetX, offsetY, rotationDeg) determinism & upfront non-finite refusals', () => {
+  const baseOut = solidOf(evaluateCadPart(docOf(partialArcBarFeatures('bar', 25, 15, 30))), 'bar');
+  const outerCylFace = baseOut.brep.faces.find(f => f.name?.includes('outer_arc'))?.name;
+  assert.ok(outerCylFace);
+
+  const runPlaced = (opts) => solidOf(evaluateCadPart(docOf([
+    ...partialArcBarFeatures('bar', 25, 15, 30),
+    { id: 'tag', kind: 'sketch', profile: 'rectangle', min: [-4, -2], max: [4, 2] },
+    {
+      id: 'emb',
+      kind: 'surface-emboss',
+      target: 'bar',
+      faces: [outerCylFace],
+      sketch: 'tag',
+      mode: 'emboss',
+      depth: 1.5,
+      projection: 'wrap',
+      ...opts,
+    },
+  ])), 'emb');
+
+  const unplaced = runPlaced({});
+  const placed1 = runPlaced({ offsetX: 5, offsetY: -4, rotation: 30 });
+  const placed2 = runPlaced({ offsetX: 5, offsetY: -4, rotation: 30 });
+  assertStrictValidAndTessellates(placed1, 'placed rotated partial cylinder emboss');
+
+  const c0 = massPropertiesOf(unplaced).centroid;
+  const c1 = massPropertiesOf(placed1).centroid;
+  const c2 = massPropertiesOf(placed2).centroid;
+  assert.ok(Math.hypot(c1[0] - c0[0], c1[1] - c0[1], c1[2] - c0[2]) > 0.01, 'offsetX/offsetY/rotation moves embossed geometry');
+  assert.ok(Math.hypot(c1[0] - c2[0], c1[1] - c2[1], c1[2] - c2[2]) < 1e-10, 'replay produces bit-deterministic centroid');
+
+  for (const bad of [{ offsetX: Number.NaN }, { offsetY: Infinity }, { rotation: -Infinity }]) {
+    assert.throws(
+      () => runPlaced(bad),
+      (err) => err && /EMBOSS_WRAP_INVALID_INPUT/.test(err.message),
+    );
+  }
+});

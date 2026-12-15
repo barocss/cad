@@ -1116,9 +1116,17 @@ export interface SurfaceEmbossNode {
   text?: SurfaceEmbossTextSpec;
   mode: 'emboss' | 'deboss' | 'split-face';
   depth?: Dim;
-  projection?: 'along-direction' | 'closest-point';
+  projection?: 'along-direction' | 'closest-point' | 'wrap';
   direction?: [number, number, number];
   tolerance?: number;
+  /** Expand seed target face(s) across G1-continuous tangent seams (`planar <-> cylindrical <-> planar` or coaxial cones). */
+  tangentChain?: boolean;
+  /** Optional 2D placement X translation before surface mapping (mm, default 0; omitted from serialization when 0). */
+  offsetX?: number;
+  /** Optional 2D placement Y translation before surface mapping (mm, default 0; omitted from serialization when 0). */
+  offsetY?: number;
+  /** Optional 2D placement CCW rotation before translation (degrees, default 0; omitted from serialization when 0). */
+  rotationDeg?: number;
   name?: string;
 }
 /** Cached B-Rep fallback snapshot stored on plugin-contributed nodes for offline read-only display (#3583). */
