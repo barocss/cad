@@ -287,17 +287,31 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   if (breps.length < 2) throw sewError('sewing needs two or more surfaces');
 
   const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
+  let maxInputTol = 1e-5;
   for (const b of breps) {
     if (!b.faces.length) throw sewError('each input surface body must contain at least one face');
-    for (const v of b.vertices) for (let d = 0; d < 3; d++) {
-      if (v.point[d] < lo[d]) lo[d] = v.point[d];
-      if (v.point[d] > hi[d]) hi[d] = v.point[d];
+    for (const v of b.vertices) {
+      if (Number.isFinite(v.tolerance) && v.tolerance > maxInputTol) maxInputTol = v.tolerance;
+      for (let d = 0; d < 3; d++) {
+        if (v.point[d] < lo[d]) lo[d] = v.point[d];
+        if (v.point[d] > hi[d]) hi[d] = v.point[d];
+      }
+    }
+    for (const e of b.edges) {
+      if (Number.isFinite(e.tolerance) && e.tolerance > maxInputTol) maxInputTol = e.tolerance;
     }
   }
   const tol = req.tolerance ?? Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
   if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
 
   const corners: Corners = { points: [], cells: new Map(), tol, guardLinearGap: false, cellSize: tol };
+  let maxObservedGap = 0;
+  const weldTrack = (p: Point): number => {
+    const c = weld(corners, p);
+    const g = dist(p, corners.points[c]);
+    if (g > maxObservedGap) maxObservedGap = g;
+    return c;
+  };
   interface FaceEntry { brepIdx: number; face: Brep['faces'][number]; loopById: Map<string, Brep['loops'][number]> }
   const faceEntries: FaceEntry[] = [];
   const coedgeMap = new Map<string, { edgeId: string; baseForward: boolean; pcurve: Curve | null }>();
@@ -333,8 +347,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       if (uses.length > 2) throw sewError(`more than two surfaces meet along one edge (surface ${bi + 1})`);
       if (uses.length === 2) {
         const eid = `${id}_e${edges.length}`;
-        const c0 = weld(corners, vertexById.get(e.vertices[0])!.point);
-        const c1 = weld(corners, vertexById.get(e.vertices[1])!.point);
+        const c0 = weldTrack(vertexById.get(e.vertices[0])!.point);
+        const c1 = weldTrack(vertexById.get(e.vertices[1])!.point);
         edges.push({
           id: eid,
           ...(e.name ? { name: e.name } : {}),
@@ -351,8 +365,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       const u = uses[0];
       const [t0, t1] = curveDomain(e.curve);
       const side: Side = { face: u.faceIdx, curve: e.curve, at: curveEvaluator(e.curve), reversed: u.sense === 'reversed', t0, t1, from: 0, to: 0 };
-      side.from = weld(corners, sideAt(side, 0));
-      side.to = weld(corners, sideAt(side, 1));
+      side.from = weldTrack(sideAt(side, 0));
+      side.to = weldTrack(sideAt(side, 1));
       sides.push(side);
       sideMeta.push({ brepIdx: bi, coedgeKey: u.key, pcurve: u.pcurve, origTol: e.tolerance ?? 0 });
     }
@@ -365,8 +379,9 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     const eid = `${id}_e${edges.length}`;
     const curve: Curve = { ...sides[i].curve, id: eid };
     const [t0, t1] = curveDomain(curve);
-    const c0 = weld(corners, evaluateCurve(curve, t0));
-    const c1 = weld(corners, evaluateCurve(curve, t1));
+    const c0 = weldTrack(evaluateCurve(curve, t0));
+    const c1 = weldTrack(evaluateCurve(curve, t1));
+    if (maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
     const edgeTol = Math.max(sideMeta[i].origTol, sideMeta[j].origTol, maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0);
     edges.push({ id: eid, curve, vertices: [`${id}_v${c0}`, `${id}_v${c1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
     if (sides[i].face !== sides[j].face) adj.push([sides[i].face, (sides[j].face << 1) | same[i]]);
@@ -387,6 +402,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   for (let c = 0; c < corners.points.length; c++) {
     if (usedVerts.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   }
+
+  const brepTol = req.tolerance ?? Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2));
 
   const buildWith = (fl: Int8Array): Brep => {
     const seenNames = new Map<string, number>();
@@ -424,7 +441,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     });
     return buildBrep({
       source: { family: 'sew', id },
-      tolerance: tol,
+      tolerance: brepTol,
       vertices,
       edges,
       bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }],
@@ -432,12 +449,21 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   };
 
   let brep = buildWith(flip);
-  const vol = brepMassProperties(brep, 1).volume;
-  if (!(Math.abs(vol) > tol * tol * tol)) throw sewError('the sewn shell encloses no volume');
-  if (vol < 0) {
+  const posVol = (candidate: Brep): number => {
+    try {
+      const v = brepMassProperties(candidate, 1).volume;
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch {
+      return 0;
+    }
+  };
+  let vol = posVol(brep);
+  if (!(vol > 0)) {
     for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
     brep = buildWith(flip);
+    vol = posVol(brep);
   }
+  if (!(vol > brepTol * brepTol * brepTol)) throw sewError('the sewn shell encloses no volume');
   assertValidBrep(brep);
   return brep;
 }
