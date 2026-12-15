@@ -844,7 +844,10 @@ export function parseInlineParamDefinition(
         error: `Circular dependency: "${nameCheck.name}" cannot reference itself.`,
       };
     }
-    const isRename = ownedParam !== null && nameCheck.name !== ownedParam;
+    const isRename =
+      ownedParam !== null
+      && nameCheck.name !== ownedParam
+      && !Object.hasOwn(context.doc.parameters, nameCheck.name);
     if (isRename && rawRhsIds.includes(ownedParam)) {
       return {
         kind: 'error',

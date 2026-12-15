@@ -647,3 +647,122 @@ test('#3889 AC4: designForms .bcad save/reopen round-trip, min/max/enum/selectio
     assert.equal(appliedDirect.parameters.boss_d, 12);
   }
 });
+
+test('#3889 adversarial hardening: allowExistingUserParam with owned param updates cleanly, prototype/structural keys rejected, invalid regex & hidden prefill guarded', () => {
+  const doc = makeParametricBoxDoc({ width: 40, d7: 10 });
+
+  // 1. Owned param `d7` edited with existing user param `width = 25` and `allowExistingUserParam: true`
+  // must return action='update' (NOT 'rename'!), and applyInlineParamDefinition must succeed without throwing.
+  const updateExisting = parseInlineParamDefinition('width = 25', {
+    doc,
+    unitKind: 'linear',
+    ownedParameterName: 'd7',
+    allowExistingUserParam: true,
+  });
+  assert.equal(updateExisting.kind, 'assign');
+  if (updateExisting.kind === 'assign') {
+    assert.equal(updateExisting.action, 'update');
+    assert.equal(updateExisting.renameFrom, undefined);
+    const updatedDoc = applyInlineParamDefinition(doc, updateExisting);
+    assert.equal(updatedDoc.parameters.width, 25);
+    assert.equal(updatedDoc.parameters.d7, 10);
+  }
+
+  // 2. Prototype-pollution & ModelNode structural overwrite keys (`__proto__`, `constructor`, `prototype`, `kind`, `id`) refused!
+  for (const badArg of ['__proto__', 'constructor', 'prototype', 'kind', 'id']) {
+    const hostileArgForm: DesignFormDefinition = {
+      id: 'hostile-arg',
+      title: 'Hostile Arg',
+      version: 1,
+      fields: [
+        {
+          id: 'safe_field',
+          label: 'Safe Field',
+          type: 'text',
+          binding: { kind: 'pluginCommand', arg: badArg },
+        },
+      ],
+    };
+    assert.ok(checkDesignForms([hostileArgForm]).length > 0, `expected checkDesignForms to reject arg="${badArg}"`);
+    assert.equal(DesignFormsSchema.safeParse([hostileArgForm]).success, false, `expected Zod to reject arg="${badArg}"`);
+  }
+  for (const badId of ['__proto__', 'constructor', 'prototype']) {
+    const hostileIdForm: DesignFormDefinition = {
+      id: 'hostile-field-id',
+      title: 'Hostile Field ID',
+      version: 1,
+      fields: [
+        {
+          id: badId,
+          label: 'Bad',
+          type: 'number',
+          binding: { kind: 'parameter', parameter: 'width' },
+        },
+      ],
+    };
+    assert.ok(checkDesignForms([hostileIdForm]).length > 0, `expected checkDesignForms to reject field.id="${badId}"`);
+    assert.equal(DesignFormsSchema.safeParse([hostileIdForm]).success, false, `expected Zod to reject field.id="${badId}"`);
+  }
+
+  // 3. Invalid regex pattern on an unvalidated form returns DESIGN_FORM_TEXT (never throws!)
+  const badRegexForm: DesignFormDefinition = {
+    id: 'bad-regex',
+    title: 'Bad Regex',
+    version: 1,
+    fields: [
+      {
+        id: 'note',
+        label: 'Note',
+        type: 'text',
+        pattern: '[unclosed',
+        binding: { kind: 'pluginCommand', arg: 'note' },
+      },
+    ],
+  };
+  const regexRes = validateDesignFormValues(doc, badRegexForm, { note: 'hello' });
+  assert.equal(regexRes.ok, false);
+  if (!regexRes.ok) assert.equal(regexRes.issues[0].code, 'DESIGN_FORM_TEXT');
+
+  // 4. Hidden field whose untouched prefilled parameter is out-of-range does NOT block editing visible fields!
+  const hiddenForm: DesignFormDefinition = {
+    id: 'hidden-guard',
+    title: 'Hidden Guard',
+    version: 1,
+    fields: [
+      {
+        id: 'width',
+        label: 'Width',
+        type: 'length',
+        min: 10,
+        max: 100,
+        required: true,
+        binding: { kind: 'parameter', parameter: 'width' },
+      },
+      {
+        id: 'hasDraft',
+        label: 'Draft',
+        type: 'boolean',
+        defaultValue: false,
+        binding: { kind: 'pluginCommand', arg: 'hasDraft' },
+      },
+      {
+        id: 'draftDeg',
+        label: 'Draft Angle',
+        type: 'angle',
+        min: 1,
+        max: 15,
+        visibleWhen: 'hasDraft == true',
+        binding: { kind: 'parameter', parameter: 'draftDeg' },
+      },
+    ],
+  };
+  const docHiddenOutOfRange = withDesignForms(
+    { ...makeSimpleRectBoxDoc({ width: 40, draftDeg: 0 }) },
+    [hiddenForm],
+  );
+  const appliedHidden = applyDesignForm(docHiddenOutOfRange, 'hidden-guard', { width: 55 });
+  assert.equal(appliedHidden.ok, true, appliedHidden.ok ? '' : appliedHidden.message);
+  if (appliedHidden.ok) {
+    assert.equal(appliedHidden.doc.parameters.width, 55);
+  }
+});

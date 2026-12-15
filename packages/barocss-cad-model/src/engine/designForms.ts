@@ -26,6 +26,7 @@ import {
   checkDesignForms,
   checkDocumentDesignForms,
   evaluateVisibleWhen,
+  FORBIDDEN_PLUGIN_NODE_ARGS,
   isValidVisibleWhenExpr,
   rewriteDesignFormsParameter,
 } from './designFormsValidate';
@@ -93,6 +94,8 @@ export interface ValidateDesignFormOptions {
   readonly evaluatedBodies?: readonly BodyResult[];
   /** Target feature index or id for plugin-feature forms. */
   readonly feature?: number | string;
+  /** Optional set of explicitly edited field IDs so hidden untouched prefill fields do not block submission. */
+  readonly editedFieldIds?: ReadonlySet<string>;
 }
 
 export type DesignFormValidationResult =
@@ -238,6 +241,7 @@ function writePluginNodeArgs(
   let nextSelections: Record<string, unknown> | null = null;
 
   for (const [arg, val] of Object.entries(updates)) {
+    if (FORBIDDEN_PLUGIN_NODE_ARGS.has(arg)) continue;
     const clonedVal = Array.isArray(val) ? [...val] : val;
     if (record(rec.selections) && Object.hasOwn(rec.selections, arg)) {
       nextSelections ??= { ...rec.selections };
@@ -259,7 +263,10 @@ function buildVisibilityScope(
   values: Readonly<Record<string, unknown>>,
   parameters: Readonly<Record<string, number>>,
 ): Record<string, unknown> {
-  const scope: Record<string, unknown> = { ...parameters };
+  const scope = Object.create(null) as Record<string, unknown>;
+  for (const [k, v] of Object.entries(parameters)) {
+    scope[k] = v;
+  }
   for (const field of form.fields) {
     if (Object.hasOwn(values, field.id)) {
       scope[field.id] = values[field.id];
@@ -590,6 +597,11 @@ export function validateDesignFormValues(
       continue;
     }
 
+    // Hidden fields carried solely from prefill (not explicitly edited in patchValues) should not block submission.
+    if (!isVisible && options?.editedFieldIds && !options.editedFieldIds.has(field.id)) {
+      continue;
+    }
+
     const raw = values[field.id];
     if (field.type === 'length' || field.type === 'angle' || field.type === 'number') {
       let num: number;
@@ -727,7 +739,17 @@ export function validateDesignFormValues(
         continue;
       }
       if (field.pattern !== undefined) {
-        const re = new RegExp(field.pattern);
+        let re: RegExp;
+        try {
+          re = new RegExp(field.pattern);
+        } catch {
+          issues.push({
+            code: 'DESIGN_FORM_TEXT',
+            fieldId: field.id,
+            message: `Field "${field.id}" has an invalid regex pattern ${JSON.stringify(field.pattern)}.`,
+          });
+          continue;
+        }
         if (!re.test(raw)) {
           issues.push({
             code: 'DESIGN_FORM_TEXT',
@@ -827,11 +849,13 @@ export function applyDesignForm(
 
   // Merge partial edits onto prefilled state so untouched params & TopoKey selections stay intact.
   const mergedInput: Record<string, unknown> = { ...prefill.values, ...patchValues };
+  const editedFieldIds = new Set<string>(Object.keys(patchValues));
   const validation = validateDesignFormValues(doc, form, mergedInput, {
     requireAllVisible: options?.requireAllVisible ?? true,
     validateTopology: options?.validateTopology ?? true,
     evaluatedBodies: options?.evaluatedBodies,
     feature: options?.feature,
+    editedFieldIds,
   });
 
   if (!validation.ok) {

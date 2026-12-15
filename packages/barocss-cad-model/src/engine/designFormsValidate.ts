@@ -34,6 +34,12 @@ const FIELD_TYPES = new Set(['length', 'angle', 'number', 'enum', 'boolean', 'te
 const SELECTION_TARGETS = new Set(['body', 'face', 'edge', 'vertex', 'sketch']);
 const SECTION_KINDS = new Set(['group', 'section']);
 const TARGET_KINDS = new Set(['document', 'plugin-feature']);
+export const FORBIDDEN_DESIGN_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const FORBIDDEN_PLUGIN_NODE_ARGS = new Set(['__proto__', 'constructor', 'prototype', 'kind', 'id']);
+
+function isSafeIdentifier(v: unknown, maxLen: number): v is string {
+  return isTrimmedNonEmpty(v, maxLen) && !FORBIDDEN_DESIGN_FORM_KEYS.has(v);
+}
 
 // ---------------------------------------------------------------------------
 // Structural Validation for `.bcad` Read & Safe Save
@@ -56,8 +62,8 @@ function checkBinding(raw: unknown, where: string): Problem[] {
     return [];
   }
   if (raw.kind === 'pluginCommand') {
-    if (!isTrimmedNonEmpty(raw.arg, MAX_DESIGN_FORM_ID_LENGTH)) {
-      return bad('pluginCommand binding requires a non-empty trimmed arg name');
+    if (!isTrimmedNonEmpty(raw.arg, MAX_DESIGN_FORM_ID_LENGTH) || FORBIDDEN_PLUGIN_NODE_ARGS.has(raw.arg)) {
+      return bad('pluginCommand binding requires a safe non-empty trimmed arg name (cannot be __proto__, constructor, prototype, kind, or id)');
     }
     if (raw.commandId !== undefined && !isTrimmedNonEmpty(raw.commandId, MAX_DESIGN_FORM_ID_LENGTH)) {
       return bad('pluginCommand.commandId must be a trimmed non-empty string');
@@ -76,8 +82,8 @@ function checkBinding(raw: unknown, where: string): Problem[] {
 function checkField(raw: unknown, where: string): Problem[] {
   const bad = (msg: string) => [problem('VALUE', `${where}: ${msg}`)];
   if (!record(raw)) return bad('expected a field object');
-  if (!isTrimmedNonEmpty(raw.id, MAX_DESIGN_FORM_ID_LENGTH)) {
-    return bad(`id must be a trimmed non-empty string up to ${MAX_DESIGN_FORM_ID_LENGTH} characters`);
+  if (!isSafeIdentifier(raw.id, MAX_DESIGN_FORM_ID_LENGTH)) {
+    return bad(`id must be a safe trimmed non-empty string up to ${MAX_DESIGN_FORM_ID_LENGTH} characters (cannot be __proto__, constructor, or prototype)`);
   }
   if (!isTrimmedNonEmpty(raw.label, MAX_DESIGN_FORM_TITLE_LENGTH)) {
     return bad(`label must be a trimmed non-empty string up to ${MAX_DESIGN_FORM_TITLE_LENGTH} characters`);
@@ -200,8 +206,8 @@ function checkField(raw: unknown, where: string): Problem[] {
 function checkLayoutSection(raw: unknown, fieldIds: ReadonlySet<string>, where: string): Problem[] {
   const bad = (msg: string) => [problem('VALUE', `${where}: ${msg}`)];
   if (!record(raw)) return bad('expected a layout section object');
-  if (!isTrimmedNonEmpty(raw.id, MAX_DESIGN_FORM_ID_LENGTH)) {
-    return bad('section id must be a trimmed non-empty string');
+  if (!isSafeIdentifier(raw.id, MAX_DESIGN_FORM_ID_LENGTH)) {
+    return bad('section id must be a safe trimmed non-empty string (cannot be __proto__, constructor, or prototype)');
   }
   if (typeof raw.kind !== 'string' || !SECTION_KINDS.has(raw.kind)) {
     return bad('section kind must be "group" or "section"');
@@ -239,8 +245,8 @@ export function checkDesignForms(value: unknown, where = 'designForms'): Problem
     const at = `${where}[${i}]`;
     const formBad = (msg: string) => [problem('VALUE', `${at}: ${msg}`)];
     if (!record(form)) return formBad('expected a design form object');
-    if (!isTrimmedNonEmpty(form.id, MAX_DESIGN_FORM_ID_LENGTH)) {
-      return formBad(`id must be a trimmed non-empty string up to ${MAX_DESIGN_FORM_ID_LENGTH} characters`);
+    if (!isSafeIdentifier(form.id, MAX_DESIGN_FORM_ID_LENGTH)) {
+      return formBad(`id must be a safe trimmed non-empty string up to ${MAX_DESIGN_FORM_ID_LENGTH} characters (cannot be __proto__, constructor, or prototype)`);
     }
     if (formIds.has(form.id)) return formBad(`duplicate design form id "${form.id}"`);
     formIds.add(form.id);
