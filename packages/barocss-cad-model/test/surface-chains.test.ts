@@ -823,3 +823,41 @@ test('Surface Chain 7 (#4157 locks): Loft -> Offset (outward & inward), curved L
   assert.equal(cylThick.bodies[0].topology?.kind, 'solid');
   assert.ok((cylThick.bodies[0].volume ?? 0) > 2000);
 });
+
+test('Surface Chain 8 (#4182): Offset-plane 30mm rectangular Surface Loft -> Extend 2mm -> Trim Z=15 (keep both & positive)', () => {
+  let doc = emptyDoc();
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 26] }); // 0
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [5.5, 5],
+    max: [26.5, 21],
+    plane: { origin: [0, 0, 30], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+  }); // 1
+  doc = withNode(doc, { kind: 'surface-loft', version: 1, sections: [0, 1] }); // 2
+  const loftRes = evalStrict(doc, 'Chain 8 loft');
+  assert.equal(loftRes.bodies.length, 1);
+  assert.equal(loftRes.bodies[0].topology?.kind, 'sheet');
+
+  // Extend one face by 2 mm using extendSurfaceCommand (exact Studio path)
+  const extCmd = commandById('extend-surface');
+  assert.ok(extCmd);
+  const extCtx = makeCtx(doc, loftRes.bodies, { faces: [{ body: 0, face: 0 }] });
+  assert.equal(extCmd.available(extCtx).ok, true);
+  doc = extCmd.build!(extCtx, { ...extCmd.defaults!(extCtx), distance: 2 }); // 3
+  const extRes = evalStrict(doc, 'Chain 8 extend 2mm');
+  assert.equal(extRes.bodies.length, 1);
+
+  // Trim at default Z=15 (and Z=0, Z=25) with keep: 'both', 'positive', 'negative' (#4182)
+  const trimCmd = commandById('trim-surface');
+  assert.ok(trimCmd);
+  const trimCtx = makeCtx(doc, extRes.bodies, { faces: [{ body: 0, face: 0 }] });
+  assert.equal(trimCmd.available(trimCtx).ok, true);
+  for (const offset of [15, 0, 25]) {
+    for (const keep of ['both', 'positive', 'negative'] as const) {
+      const trimDoc = trimCmd.build!(trimCtx, { axis: 'z', offset, keep });
+      const trimRes = evalStrict(trimDoc, `Chain 8 trim z=${offset} keep=${keep}`);
+      assert.ok(trimRes.bodies.length >= 1, `z=${offset} keep=${keep} must succeed`);
+    }
+  }
+});

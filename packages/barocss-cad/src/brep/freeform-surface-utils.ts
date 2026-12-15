@@ -1376,8 +1376,9 @@ export function buildCanonicalTopology(
       const out = rationalArcCurve(edgeId, k.c, k.u, cross(k.n, k.u), k.r, k.sweep, pA, pB);
       return { curve: out, tolerance: mergeTol };
     }
-    const pts = Array.from({ length: 25 }, (_, i) => i === 0 ? pA : i === 24 ? pB : curve3Point(k, i / 24));
-    const curve = fitClampedCurve(pts, edgeId, 25);
+    const nFit = 33;
+    const pts = Array.from({ length: nFit }, (_, i) => i === 0 ? pA : i === nFit - 1 ? pB : curve3Point(k, i / (nFit - 1)));
+    const curve = fitClampedCurve(pts, edgeId, nFit);
     return { curve, tolerance: snapTol };
   };
 
@@ -1572,8 +1573,9 @@ export function buildSheetBrepFromPieces(
         const c = topo.edges[u.edgeIdx].curve;
         const [ct0, ct1] = curveDomain(c);
         let maxD = edgeSurfGap.get(u.edgeIdx) ?? 0;
-        for (let s = 1; s < 16; s++) {
-          const d = closestSurfacePointUV(fitted.surface, evaluateCurve(c, ct0 + ((ct1 - ct0) * s) / 16)).dist;
+        const nCheck = Math.min(64, Math.max(32, c.controlPoints.length * 2));
+        for (let s = 1; s < nCheck; s++) {
+          const d = closestSurfacePointUV(fitted.surface, evaluateCurve(c, ct0 + ((ct1 - ct0) * s) / nCheck)).dist;
           if (d > maxD) maxD = d;
         }
         if (maxD > 0) edgeSurfGap.set(u.edgeIdx, maxD);
