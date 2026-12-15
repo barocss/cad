@@ -133,38 +133,50 @@ export function parseCodeCadHeader(
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
     const lineNo = i + 1;
-    const trimmed = rawLine.trim();
+    let cursor = 0;
 
     if (inBlockComment) {
-      const endIdx = trimmed.indexOf('*/');
-      if (endIdx !== -1) {
-        inBlockComment = false;
-        const after = trimmed.slice(endIdx + 2).trim();
-        if (after.length > 0 && !after.startsWith('//')) break;
-      }
-      continue;
+      const endIdx = rawLine.indexOf('*/');
+      if (endIdx === -1) continue;
+      inBlockComment = false;
+      cursor = endIdx + 2;
     }
 
-    if (trimmed.length === 0) continue;
-    if (trimmed.startsWith('/*')) {
-      const endIdx = trimmed.indexOf('*/', 2);
-      if (endIdx === -1) {
-        inBlockComment = true;
-      } else {
-        const after = trimmed.slice(endIdx + 2).trim();
-        if (after.length > 0 && !after.startsWith('//')) break;
+    // Consume any leading whitespace and single-line `/* ... */` comments on this line.
+    let reachedCode = false;
+    while (cursor < rawLine.length) {
+      while (cursor < rawLine.length && (rawLine[cursor] === ' ' || rawLine[cursor] === '\t' || rawLine[cursor] === '\r')) {
+        cursor++;
       }
-      continue;
-    }
-    if (!trimmed.startsWith('//')) {
-      // First statement reached; stop scanning for file headers.
+      if (cursor >= rawLine.length) break;
+      if (rawLine[cursor] === '/' && rawLine[cursor + 1] === '*') {
+        const endIdx = rawLine.indexOf('*/', cursor + 2);
+        if (endIdx === -1) {
+          inBlockComment = true;
+          cursor = rawLine.length;
+          break;
+        }
+        cursor = endIdx + 2;
+        continue;
+      }
+      if (rawLine[cursor] === '/' && rawLine[cursor + 1] === '/') {
+        break;
+      }
+      reachedCode = true;
       break;
     }
 
-    const match = HEADER_DIRECTIVE_RE.exec(trimmed);
+    if (reachedCode) {
+      // First statement reached; stop scanning for file headers.
+      break;
+    }
+    if (cursor >= rawLine.length) continue;
+
+    const commentSlice = rawLine.slice(cursor).trimEnd();
+    const match = HEADER_DIRECTIVE_RE.exec(commentSlice);
     if (!match) continue;
 
-    const indent = rawLine.length - rawLine.trimStart().length;
+    const indent = cursor;
     if (parsed !== null) {
       throw new CodeCadSyntaxError(
         `Duplicate BaroCSS Code-CAD header directive (first declared at line ${parsed.headerLine})`,
@@ -193,7 +205,8 @@ export function parseCodeCadHeader(
     const rawVersion = versionMatch[1];
     const vOffset = remainder.search(/v/i);
     const versionCol = remainderCol + (vOffset >= 0 ? vOffset : 0);
-    const numericVersion = /^\d+$/.test(rawVersion) ? Number(rawVersion) : Number.NaN;
+    const isCanonicalInt = /^[1-9]\d*$/.test(rawVersion);
+    const numericVersion = isCanonicalInt ? Number(rawVersion) : Number.NaN;
     if (!Number.isInteger(numericVersion) || !(SUPPORTED_CODECAD_VERSIONS as readonly number[]).includes(numericVersion)) {
       throw new CodeCadSyntaxError(
         `Unsupported BaroCSS Code-CAD version "v${rawVersion}" (supported: ${SUPPORTED_CODECAD_VERSIONS.map(v => `v${v}`).join(', ')})`,

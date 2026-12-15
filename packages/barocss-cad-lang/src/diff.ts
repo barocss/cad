@@ -13,6 +13,104 @@ export interface CodeCadDiffReport {
   readonly unifiedLines: readonly string[];
 }
 
+/** Maximum flat `Int32Array` cell budget (`(m' + 1) * (n' + 1) <= 1_000_000`, <= 4 MiB) for exact LCS diffing (#4108). */
+export const MAX_LCS_DIFF_CELLS = 1_000_000;
+
+function computeBoundedUnifiedDiff(codeA: readonly string[], codeB: readonly string[]): string[] {
+  const m = codeA.length;
+  const n = codeB.length;
+
+  // 1. O(min(m, n)) common prefix & suffix trimming so localized edits in huge docs shrink to a tiny middle window.
+  let prefix = 0;
+  const minLen = Math.min(m, n);
+  while (prefix < minLen && codeA[prefix] === codeB[prefix]) {
+    prefix++;
+  }
+  let suffix = 0;
+  while (
+    suffix < m - prefix
+    && suffix < n - prefix
+    && codeA[m - 1 - suffix] === codeB[n - 1 - suffix]
+  ) {
+    suffix++;
+  }
+
+  const unifiedLines: string[] = [];
+  for (let p = 0; p < prefix; p++) {
+    unifiedLines.push(`  ${codeA[p]}`);
+  }
+
+  const midM = m - prefix - suffix;
+  const midN = n - prefix - suffix;
+
+  if (midM === 0) {
+    for (let j = 0; j < midN; j++) {
+      unifiedLines.push(`+ ${codeB[prefix + j]}`);
+    }
+  } else if (midN === 0) {
+    for (let i = 0; i < midM; i++) {
+      unifiedLines.push(`- ${codeA[prefix + i]}`);
+    }
+  } else if ((midM + 1) * (midN + 1) <= MAX_LCS_DIFF_CELLS) {
+    // 2. Bounded flat Int32Array exact LCS DP (<= 4 MiB max allocation).
+    const stride = midN + 1;
+    const dp = new Int32Array((midM + 1) * stride);
+    for (let i = midM - 1; i >= 0; i--) {
+      const aLine = codeA[prefix + i];
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = midN - 1; j >= 0; j--) {
+        if (aLine === codeB[prefix + j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1;
+        } else {
+          const down = dp[nextRowOffset + j];
+          const right = dp[rowOffset + j + 1];
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < midM || j < midN) {
+      if (i < midM && j < midN && codeA[prefix + i] === codeB[prefix + j]) {
+        unifiedLines.push(`  ${codeA[prefix + i]}`);
+        i++;
+        j++;
+      } else if (j < midN && (i === midM || dp[i * stride + j + 1] >= dp[(i + 1) * stride + j])) {
+        unifiedLines.push(`+ ${codeB[prefix + j]}`);
+        j++;
+      } else {
+        unifiedLines.push(`- ${codeA[prefix + i]}`);
+        i++;
+      }
+    }
+  } else {
+    // 3. Linear-time O(midM + midN) fallback when changed middle exceeds MAX_LCS_DIFF_CELLS (prevents OOM / event-loop stall).
+    for (let i = 0; i < midM; i++) {
+      unifiedLines.push(`- ${codeA[prefix + i]}`);
+    }
+    for (let j = 0; j < midN; j++) {
+      unifiedLines.push(`+ ${codeB[prefix + j]}`);
+    }
+  }
+
+  for (let s = suffix - 1; s >= 0; s--) {
+    unifiedLines.push(`  ${codeA[m - 1 - s]}`);
+  }
+
+  return unifiedLines;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter(k => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
 /** Compute both a semantic parameter/feature diff and a readable unified Code-CAD text diff. */
 export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffReport {
   const codeA = studioDocToCodeCad(docA, { includeHeader: false }).trimEnd().split('\n');
@@ -32,8 +130,8 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!Object.hasOwn(docB.parameters, k)) removedParameters.push(k);
   }
 
-  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), JSON.stringify(n)]));
-  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), JSON.stringify(n)]));
+  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), canonicalJson(n)]));
+  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), canonicalJson(n)]));
   const addedNodes: string[] = [];
   const removedNodes: string[] = [];
   const changedNodes: string[] = [];
@@ -46,29 +144,7 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!mapB.has(id)) removedNodes.push(id);
   }
 
-  // Exact LCS line diff for concise unified output
-  const m = codeA.length;
-  const n = codeB.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = codeA[i] === codeB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-  const unifiedLines: string[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m || j < n) {
-    if (i < m && j < n && codeA[i] === codeB[j]) {
-      unifiedLines.push(`  ${codeA[i]}`);
-      i++;
-      j++;
-    } else if (j < n && (i === m || dp[i][j + 1] >= dp[i + 1][j])) {
-      unifiedLines.push(`+ ${codeB[j++]}`);
-    } else {
-      unifiedLines.push(`- ${codeA[i++]}`);
-    }
-  }
+  const unifiedLines = computeBoundedUnifiedDiff(codeA, codeB);
 
   const identical =
     addedParameters.length === 0
@@ -77,7 +153,7 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     && addedNodes.length === 0
     && removedNodes.length === 0
     && changedNodes.length === 0
-    && JSON.stringify(docA.outputs) === JSON.stringify(docB.outputs);
+    && canonicalJson(docA.outputs) === canonicalJson(docB.outputs);
 
   return {
     identical,

@@ -56,30 +56,36 @@ function validateCodeCadHeaderCompat(source: string): void {
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
-    const trimmed = raw.trim();
+    let cursor = 0;
     if (inBlock) {
-      const end = trimmed.indexOf('*/');
-      if (end !== -1) {
-        inBlock = false;
-        const after = trimmed.slice(end + 2).trim();
-        if (after.length > 0 && !after.startsWith('//')) break;
-      }
-      continue;
+      const end = raw.indexOf('*/');
+      if (end === -1) continue;
+      inBlock = false;
+      cursor = end + 2;
     }
-    if (trimmed.length === 0) continue;
-    if (trimmed.startsWith('/*')) {
-      const end = trimmed.indexOf('*/', 2);
-      if (end === -1) inBlock = true;
-      else {
-        const after = trimmed.slice(end + 2).trim();
-        if (after.length > 0 && !after.startsWith('//')) break;
+    let reachedCode = false;
+    while (cursor < raw.length) {
+      while (cursor < raw.length && (raw[cursor] === ' ' || raw[cursor] === '\t' || raw[cursor] === '\r')) cursor++;
+      if (cursor >= raw.length) break;
+      if (raw[cursor] === '/' && raw[cursor + 1] === '*') {
+        const end = raw.indexOf('*/', cursor + 2);
+        if (end === -1) {
+          inBlock = true;
+          cursor = raw.length;
+          break;
+        }
+        cursor = end + 2;
+        continue;
       }
-      continue;
+      if (raw[cursor] === '/' && raw[cursor + 1] === '/') break;
+      reachedCode = true;
+      break;
     }
-    if (!trimmed.startsWith('//')) break;
-    const m = HEADER_DIRECTIVE_RE.exec(trimmed);
+    if (reachedCode) break;
+    if (cursor >= raw.length) continue;
+    const m = HEADER_DIRECTIVE_RE.exec(raw.slice(cursor).trimEnd());
     if (!m) continue;
-    const indent = raw.length - raw.trimStart().length;
+    const indent = cursor;
     if (foundLine !== null) {
       throw new CodeCadSyntaxError(
         `Duplicate BaroCSS Code-CAD header directive (first declared at line ${foundLine})`,
@@ -225,32 +231,44 @@ function emitNodeStatement(node: ModelNode, index: number, varName: string, varB
   const idVal = featureId([node], 0) === 'n0' && !raw.id ? `n${index}` : (raw.id as string | undefined);
   const commonBase = { ...(idVal ? { id: idVal } : {}), ...(typeof raw.name === 'string' ? { name: raw.name } : {}) };
 
-  if (node.kind === 'sketch' && (node.profile === 'rectangle' || node.profile === 'circle' || node.profile === 'polygon')) {
+  if (
+    node.kind === 'sketch'
+    && (node.profile === 'rectangle' || node.profile === 'circle' || node.profile === 'polygon' || node.profile === 'loop')
+  ) {
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.profile;
     return `const ${varName} = sketch.${node.profile}(${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'extrude') {
+  if (node.kind === 'extrude' || node.kind === 'revolve' || node.kind === 'sweep') {
     const skVar = varByIndex[node.sketch] ?? `n${node.sketch}`;
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.sketch;
-    return `const ${varName} = extrude(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+    return `const ${varName} = ${node.kind}(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'revolve') {
-    const skVar = varByIndex[node.sketch] ?? `n${node.sketch}`;
+  if (node.kind === 'loft') {
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
-    delete rest.sketch;
-    return `const ${varName} = revolve(${skVar}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+    return `const ${varName} = loft(${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
-  if (node.kind === 'hole' || node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'shell') {
+  if (
+    node.kind === 'hole' || node.kind === 'fillet' || node.kind === 'chamfer' || node.kind === 'shell'
+    || node.kind === 'draft' || node.kind === 'rib' || node.kind === 'split'
+  ) {
     const pRef = formatBodyRef(node.parent, varByIndex);
     const rest: Record<string, unknown> = { ...raw };
     delete rest.kind;
     delete rest.parent;
     return `const ${varName} = ${node.kind}(${pRef}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
+  }
+  if (node.kind === 'linear-pattern' || node.kind === 'circular-pattern') {
+    const pRef = formatBodyRef(node.parent, varByIndex);
+    const rest: Record<string, unknown> = { ...raw };
+    delete rest.kind;
+    delete rest.parent;
+    const method = node.kind === 'linear-pattern' ? 'linear' : 'circular';
+    return `const ${varName} = pattern.${method}(${pRef}, ${formatPropsObject({ ...commonBase, ...rest }, varByIndex)})`;
   }
   if (node.kind === 'union' || node.kind === 'intersect') {
     const aRef = formatBodyRef(node.left, varByIndex);
@@ -687,21 +705,36 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
       ...o,
     });
 
-    if (callee === 'sketch.rectangle' || callee === 'sketch.circle' || callee === 'sketch.polygon') {
+    if (
+      callee === 'sketch.rectangle' || callee === 'sketch.circle'
+      || callee === 'sketch.polygon' || callee === 'sketch.loop'
+    ) {
       const profile = callee.slice('sketch.'.length);
       return { ...withDefaultId(objArg(0)), kind: 'sketch', profile } as unknown as ModelNode;
     }
-    if (callee === 'extrude' || callee === 'revolve' || callee === 'sheet.base') {
+    if (callee === 'extrude' || callee === 'revolve' || callee === 'sweep' || callee === 'sheet.base') {
       const kind = callee === 'sheet.base' ? 'sheet-base' : callee;
       const sketch = toNodeIndex(args[0], callee, tok);
       return { ...withDefaultId(objArg(1)), kind, sketch } as unknown as ModelNode;
     }
+    if (callee === 'loft') {
+      return { ...withDefaultId(objArg(0)), kind: 'loft' } as unknown as ModelNode;
+    }
     if (
       callee === 'hole' || callee === 'fillet' || callee === 'chamfer' || callee === 'shell'
+      || callee === 'draft' || callee === 'rib' || callee === 'split'
       || callee === 'translate' || callee === 'rotate' || callee === 'mirror' || callee === 'scale'
       || callee === 'sheet.flange'
+      || callee === 'pattern.linear' || callee === 'pattern.circular'
     ) {
-      const kind = callee === 'sheet.flange' ? 'sheet-flange' : callee;
+      const kind =
+        callee === 'sheet.flange'
+          ? 'sheet-flange'
+          : callee === 'pattern.linear'
+            ? 'linear-pattern'
+            : callee === 'pattern.circular'
+              ? 'circular-pattern'
+              : callee;
       const parent = toBodyRef(args[0], callee, tok);
       return { ...withDefaultId(objArg(1)), kind, parent } as unknown as ModelNode;
     }
@@ -802,6 +835,82 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
 // 3. SEMANTIC & TEXT DIFF BETWEEN TWO DOCUMENTS
 // =====================================================================================================================
 
+const MAX_LCS_DIFF_CELLS = 1_000_000;
+
+function computeBoundedUnifiedDiff(codeA: readonly string[], codeB: readonly string[]): string[] {
+  const m = codeA.length;
+  const n = codeB.length;
+  let prefix = 0;
+  const minLen = Math.min(m, n);
+  while (prefix < minLen && codeA[prefix] === codeB[prefix]) prefix++;
+  let suffix = 0;
+  while (
+    suffix < m - prefix
+    && suffix < n - prefix
+    && codeA[m - 1 - suffix] === codeB[n - 1 - suffix]
+  ) {
+    suffix++;
+  }
+  const unifiedLines: string[] = [];
+  for (let p = 0; p < prefix; p++) unifiedLines.push(`  ${codeA[p]}`);
+
+  const midM = m - prefix - suffix;
+  const midN = n - prefix - suffix;
+  if (midM === 0) {
+    for (let j = 0; j < midN; j++) unifiedLines.push(`+ ${codeB[prefix + j]}`);
+  } else if (midN === 0) {
+    for (let i = 0; i < midM; i++) unifiedLines.push(`- ${codeA[prefix + i]}`);
+  } else if ((midM + 1) * (midN + 1) <= MAX_LCS_DIFF_CELLS) {
+    const stride = midN + 1;
+    const dp = new Int32Array((midM + 1) * stride);
+    for (let i = midM - 1; i >= 0; i--) {
+      const aLine = codeA[prefix + i];
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = midN - 1; j >= 0; j--) {
+        if (aLine === codeB[prefix + j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1;
+        } else {
+          const down = dp[nextRowOffset + j];
+          const right = dp[rowOffset + j + 1];
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < midM || j < midN) {
+      if (i < midM && j < midN && codeA[prefix + i] === codeB[prefix + j]) {
+        unifiedLines.push(`  ${codeA[prefix + i]}`);
+        i++;
+        j++;
+      } else if (j < midN && (i === midM || dp[i * stride + j + 1] >= dp[(i + 1) * stride + j])) {
+        unifiedLines.push(`+ ${codeB[prefix + j]}`);
+        j++;
+      } else {
+        unifiedLines.push(`- ${codeA[prefix + i]}`);
+        i++;
+      }
+    }
+  } else {
+    for (let i = 0; i < midM; i++) unifiedLines.push(`- ${codeA[prefix + i]}`);
+    for (let j = 0; j < midN; j++) unifiedLines.push(`+ ${codeB[prefix + j]}`);
+  }
+
+  for (let s = suffix - 1; s >= 0; s--) unifiedLines.push(`  ${codeA[m - 1 - s]}`);
+  return unifiedLines;
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter(k => obj[k] !== undefined)
+    .sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(',')}}`;
+}
+
 /** Compute both a semantic parameter/feature diff and a readable unified Code-CAD text diff. */
 export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffReport {
   const codeA = studioDocToCodeCad(docA, { includeHeader: false }).trimEnd().split('\n');
@@ -821,8 +930,8 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!Object.hasOwn(docB.parameters, k)) removedParameters.push(k);
   }
 
-  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), JSON.stringify(n)]));
-  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), JSON.stringify(n)]));
+  const mapA = new Map(docA.nodes.map((n, i) => [featureId(docA.nodes, i), canonicalJson(n)]));
+  const mapB = new Map(docB.nodes.map((n, i) => [featureId(docB.nodes, i), canonicalJson(n)]));
   const addedNodes: string[] = [];
   const removedNodes: string[] = [];
   const changedNodes: string[] = [];
@@ -835,28 +944,7 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     if (!mapB.has(id)) removedNodes.push(id);
   }
 
-  // LCS line diff for concise unified lines
-  const m = codeA.length, n = codeB.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      dp[i][j] = codeA[i] === codeB[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  }
-  const unifiedLines: string[] = [];
-  let i = 0, j = 0;
-  while (i < m || j < n) {
-    if (i < m && j < n && codeA[i] === codeB[j]) {
-      unifiedLines.push(`  ${codeA[i]}`);
-      i++; j++;
-    } else if (j < n && (i === m || dp[i][j + 1] >= dp[i + 1][j])) {
-      unifiedLines.push(`+ ${codeB[j]}`);
-      j++;
-    } else {
-      unifiedLines.push(`- ${codeA[i]}`);
-      i++;
-    }
-  }
+  const unifiedLines = computeBoundedUnifiedDiff(codeA, codeB);
 
   const identical =
     addedParameters.length === 0
@@ -865,7 +953,7 @@ export function diffCodeCadDocs(docA: StudioDoc, docB: StudioDoc): CodeCadDiffRe
     && addedNodes.length === 0
     && removedNodes.length === 0
     && changedNodes.length === 0
-    && JSON.stringify(docA.outputs) === JSON.stringify(docB.outputs);
+    && canonicalJson(docA.outputs) === canonicalJson(docB.outputs);
 
   return {
     identical,

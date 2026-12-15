@@ -13,25 +13,33 @@ export interface CodeCadToken {
 export interface CodeCadBuilderSpec {
   readonly callee: string;
   readonly nodeKind: string;
-  readonly category: 'sketch' | 'primary' | 'modifier' | 'boolean' | 'transform' | 'datum' | 'sheet-metal';
+  readonly category: 'sketch' | 'primary' | 'modifier' | 'pattern' | 'boolean' | 'transform' | 'datum' | 'sheet-metal';
   readonly signature: string;
   readonly summary: string;
 }
 
 /**
- * Canonical catalog of all 19 first-class v1 builders in `@barocss/cad-lang`.
+ * Canonical catalog of all 27 first-class v1 builders in `@barocss/cad-lang`.
  * Every other `ModelNode` kind round-trips losslessly through `node({ kind: "...", ... })`.
  */
 export const FIRST_CLASS_BUILDERS: readonly CodeCadBuilderSpec[] = Object.freeze([
   { callee: 'sketch.rectangle', nodeKind: 'sketch', category: 'sketch', signature: 'sketch.rectangle({ min, max, plane?, ... })', summary: 'Axis-aligned rectangular 2D sketch profile.' },
   { callee: 'sketch.circle', nodeKind: 'sketch', category: 'sketch', signature: 'sketch.circle({ center, radius, plane?, ... })', summary: 'Circular 2D sketch profile.' },
   { callee: 'sketch.polygon', nodeKind: 'sketch', category: 'sketch', signature: 'sketch.polygon({ points, plane?, ... })', summary: 'Closed 2D polygon sketch profile.' },
+  { callee: 'sketch.loop', nodeKind: 'sketch', category: 'sketch', signature: 'sketch.loop({ segments, plane?, closed?, ... })', summary: 'Analytic line/arc/bezier loop 2D sketch profile.' },
   { callee: 'extrude', nodeKind: 'extrude', category: 'primary', signature: 'extrude(sketchRef, { height, ... })', summary: 'Linearly extrude a sketch profile into a solid body.' },
   { callee: 'revolve', nodeKind: 'revolve', category: 'primary', signature: 'revolve(sketchRef, { axis, angle?, ... })', summary: 'Revolve a sketch profile around an axis.' },
+  { callee: 'loft', nodeKind: 'loft', category: 'primary', signature: 'loft({ sections, smooth?, from?, guide?, guides? })', summary: 'Loft a smooth or ruled solid through multiple sketch sections.' },
+  { callee: 'sweep', nodeKind: 'sweep', category: 'primary', signature: 'sweep(sketchRef, { path })', summary: 'Sweep a sketch profile along a straight/bend path.' },
   { callee: 'hole', nodeKind: 'hole', category: 'modifier', signature: 'hole(bodyRef, { center, radius, ... })', summary: 'Drill a parametric cylindrical/countersunk hole in a body.' },
   { callee: 'fillet', nodeKind: 'fillet', category: 'modifier', signature: 'fillet(bodyRef, { edges, radius, ... })', summary: 'Apply constant-radius edge fillets to selected edges.' },
   { callee: 'chamfer', nodeKind: 'chamfer', category: 'modifier', signature: 'chamfer(bodyRef, { edges, distance, ... })', summary: 'Apply bevel chamfers to selected edges.' },
-  { callee: 'shell', nodeKind: 'shell', category: 'modifier', signature: 'shell(bodyRef, { thickness, openFaces?, ... })', summary: 'Hollow a solid body to a uniform wall thickness.' },
+  { callee: 'shell', nodeKind: 'shell', category: 'modifier', signature: 'shell(bodyRef, { thickness, open, ... })', summary: 'Hollow a solid body to a uniform wall thickness.' },
+  { callee: 'draft', nodeKind: 'draft', category: 'modifier', signature: 'draft(bodyRef, { faces, angle, pull?, neutral?, hingeEdge? })', summary: 'Apply tapered draft angles to selected faces.' },
+  { callee: 'rib', nodeKind: 'rib', category: 'modifier', signature: 'rib(bodyRef, { min, max })', summary: 'Add a structural reinforcing rib to a solid body.' },
+  { callee: 'split', nodeKind: 'split', category: 'modifier', signature: 'split(bodyRef, { at, axis, normal?, outputSide? })', summary: 'Split a solid body across a plane into positive/negative halves.' },
+  { callee: 'pattern.linear', nodeKind: 'linear-pattern', category: 'pattern', signature: 'pattern.linear(bodyRef, { axis, spacing, count })', summary: 'Declarative parametric linear array pattern.' },
+  { callee: 'pattern.circular', nodeKind: 'circular-pattern', category: 'pattern', signature: 'pattern.circular(bodyRef, { axis, angle, count, pivot?, span? })', summary: 'Declarative parametric circular array pattern.' },
   { callee: 'boolean.union', nodeKind: 'union', category: 'boolean', signature: 'boolean.union(leftRef, rightRef, opts?)', summary: 'Fuse two solid bodies into one.' },
   { callee: 'boolean.intersect', nodeKind: 'intersect', category: 'boolean', signature: 'boolean.intersect(leftRef, rightRef, opts?)', summary: 'Intersect two solid bodies.' },
   { callee: 'boolean.difference', nodeKind: 'difference', category: 'boolean', signature: 'boolean.difference(parentRef, toolRef, opts?)', summary: 'Subtract a tool body from a parent body.' },
@@ -42,6 +50,37 @@ export const FIRST_CLASS_BUILDERS: readonly CodeCadBuilderSpec[] = Object.freeze
   { callee: 'offsetPlane', nodeKind: 'offset-plane', category: 'datum', signature: 'offsetPlane({ base, offset, ... })', summary: 'Create a parametric offset construction plane.' },
   { callee: 'sheet.base', nodeKind: 'sheet-base', category: 'sheet-metal', signature: 'sheet.base(sketchRef, { thickness, bendRadius, kFactor? })', summary: 'Create a sheet-metal base flange from a sketch.' },
   { callee: 'sheet.flange', nodeKind: 'sheet-flange', category: 'sheet-metal', signature: 'sheet.flange(bodyRef, { edges, length, angleDegrees?, bendRadius? })', summary: 'Add a bent sheet-metal edge flange.' },
+]);
+
+/**
+ * Representative specialized `ModelNode.kind` categories intentionally emitted via lossless `node({...})`
+ * fallback in v1 (documented in `SPEC.md` Section 3.2).
+ */
+export const FALLBACK_BOUNDARY_KINDS: readonly string[] = Object.freeze([
+  'linear-span-pattern',
+  'linear-feature-pattern',
+  'fill-feature-pattern',
+  'curve-feature-pattern',
+  'sweep-curve',
+  'carve-views',
+  'face-fillet',
+  'full-round',
+  'face-dome',
+  'face-thread',
+  'face-knurl',
+  'crush-rib',
+  'rectangular-relief',
+  'sheet-hem',
+  'sheet-jog',
+  'sheet-bend',
+  'sheet-contour',
+  'sheet-corner-relief',
+  'sheet-path-flange',
+  'import',
+  'base-feature',
+  'mesh',
+  'point-cloud',
+  'thread',
 ]);
 
 export interface CodeCadRefValue {

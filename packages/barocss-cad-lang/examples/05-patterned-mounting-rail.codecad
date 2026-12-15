@@ -1,0 +1,18 @@
+// BaroCSS Code-CAD v1 (units: mm)
+// Patterned Mounting Rail: base bar + patterned boss array using first-class pattern.linear (zero node() fallback).
+param rail_len = 120
+param rail_wid = 30
+param rail_t = 8
+param boss_r = 6
+param boss_h = 10
+param pitch = 30
+
+const rail_sk = sketch.rectangle({ min: [0, 0], max: [rail_len, rail_wid] })
+const rail_base = extrude(rail_sk, { height: rail_t })
+const boss_sk = sketch.circle({ center: [15, 15], radius: boss_r })
+const boss_seed = extrude(boss_sk, { height: boss_h })
+const boss_raised = translate(boss_seed, { offset: [0, 0, rail_t] })
+const boss_row = pattern.linear(boss_raised, { axis: "x", spacing: pitch, count: 4 })
+const rail = boolean.union(rail_base, boss_row)
+
+export mounting_rail = rail

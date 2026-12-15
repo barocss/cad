@@ -107,7 +107,7 @@ BlockComment   = "/*" , { AnyChar } , "*/" ;
 
 ---
 
-## 3. First-Class Builders (`v1` — 19 Builders)
+## 3. First-Class Builders (`v1` — 27 Builders)
 
 The table below is synchronized 1:1 with `FIRST_CLASS_BUILDERS` exported from `@barocss/cad-lang`:
 
@@ -116,12 +116,20 @@ The table below is synchronized 1:1 with `FIRST_CLASS_BUILDERS` exported from `@
 | Sketch | `sketch.rectangle` | `sketch` (`profile: 'rectangle'`) | `sketch.rectangle({ min, max, plane?, ... })` |
 | Sketch | `sketch.circle` | `sketch` (`profile: 'circle'`) | `sketch.circle({ center, radius, plane?, ... })` |
 | Sketch | `sketch.polygon` | `sketch` (`profile: 'polygon'`) | `sketch.polygon({ points, plane?, ... })` |
+| Sketch | `sketch.loop` | `sketch` (`profile: 'loop'`) | `sketch.loop({ segments, plane?, closed?, ... })` |
 | Primary | `extrude` | `extrude` | `extrude(sketchRef, { height, ... })` |
 | Primary | `revolve` | `revolve` | `revolve(sketchRef, { axis, angle?, ... })` |
+| Primary | `loft` | `loft` | `loft({ sections, smooth?, from?, guide?, guides? })` |
+| Primary | `sweep` | `sweep` | `sweep(sketchRef, { path })` |
 | Modifier | `hole` | `hole` | `hole(bodyRef, { center, radius, ... })` |
 | Modifier | `fillet` | `fillet` | `fillet(bodyRef, { edges, radius, ... })` |
 | Modifier | `chamfer` | `chamfer` | `chamfer(bodyRef, { edges, distance, ... })` |
-| Modifier | `shell` | `shell` | `shell(bodyRef, { thickness, openFaces?, ... })` |
+| Modifier | `shell` | `shell` | `shell(bodyRef, { thickness, open, ... })` |
+| Modifier | `draft` | `draft` | `draft(bodyRef, { faces, angle, pull?, neutral?, hingeEdge? })` |
+| Modifier | `rib` | `rib` | `rib(bodyRef, { min, max })` |
+| Modifier | `split` | `split` | `split(bodyRef, { at, axis, normal?, outputSide? })` |
+| Pattern | `pattern.linear` | `linear-pattern` | `pattern.linear(bodyRef, { axis, spacing, count })` |
+| Pattern | `pattern.circular` | `circular-pattern` | `pattern.circular(bodyRef, { axis, angle, count, pivot?, span? })` |
 | Boolean | `boolean.union` | `union` | `boolean.union(leftRef, rightRef, opts?)` |
 | Boolean | `boolean.intersect` | `intersect` | `boolean.intersect(leftRef, rightRef, opts?)` |
 | Boolean | `boolean.difference` | `difference` | `boolean.difference(parentRef, toolRef, opts?)` |
@@ -134,13 +142,24 @@ The table below is synchronized 1:1 with `FIRST_CLASS_BUILDERS` exported from `@
 | Sheet Metal | `sheet.flange` | `sheet-flange` | `sheet.flange(bodyRef, { edges, length, angleDegrees?, bendRadius? })` |
 
 ### 3.1 Lossless Generic Fallback (`node({...})`)
-Any `ModelNode` whose `kind` is not in the 19 first-class builders above (for example `linear-pattern`, `circular-pattern`, `loft`, `sweep`, `draft`, `rib`, `split`, `text`, etc.) is emitted and parsed losslessly via:
+Any `ModelNode` whose `kind` is not in the 27 first-class builders above is emitted and parsed losslessly via:
 
 ```codecad
-const pat = node({ id: "n2", name: "pat", kind: "linear-pattern", parent: { node: 1, side: "solid" }, axis: "x", spacing: 20, count: 3 })
+const hem = node({ id: "n2", name: "hem", kind: "sheet-hem", parent: { node: 1, side: "solid" }, edges: ["n1.side0|n1.top"], hemType: "closed", length: 8 })
 ```
 
 `node({...})` MUST contain a string `"kind"` property; omitting it throws `CodeCadSyntaxError` at the builder call location.
+
+### 3.2 Explicit Fallback Boundary (`FALLBACK_BOUNDARY_KINDS`)
+The following specialized `ModelNode` categories intentionally remain on the lossless `node({...})` fallback in v1 (exported programmatically as `FALLBACK_BOUNDARY_KINDS`):
+
+| Domain | Kinds Emitted via `node({...})` |
+|---|---|
+| Specialized Patterns | `linear-span-pattern`, `linear-feature-pattern`, `fill-feature-pattern`, `curve-feature-pattern` |
+| Advanced Sweeps & Carving | `sweep-curve`, `carve-views` |
+| Specialized Face / Surface Modifiers | `face-fillet`, `full-round`, `face-dome`, `face-thread`, `face-knurl`, `crush-rib`, `rectangular-relief`, `thread` |
+| Specialized Sheet Metal | `sheet-hem`, `sheet-jog`, `sheet-bend`, `sheet-contour`, `sheet-corner-relief`, `sheet-path-flange` |
+| Imported / Mesh / External Assets | `import`, `base-feature`, `mesh`, `point-cloud`, plus sketch profiles `curve`, `band`, `text` |
 
 ---
 
@@ -171,3 +190,18 @@ class CodeCadSyntaxError extends Error {
 3. **Bounded Recursion (`MAX_PARSE_DEPTH = 64`)**: Deeply nested arrays, objects, builder calls, and parenthesized math expressions fail deterministically before exhausting the JS call stack.
 4. **Balanced Parentheses**: Both unmatched `(` and premature/unmatched `)` (including `1 ) ( 2`) fail immediately with exact `{ line, column }`.
 5. **Edge / Browser / Node Compatibility**: `@barocss/cad-lang` imports zero `node:*` built-ins and runs identically in browsers, Web Workers, Cloudflare Workers / edge runtimes, and Node.js 22+.
+
+---
+
+## 6. Architecture Decision Record (ADR): Declarative Pattern Builders vs Imperative Loop Constructs (`#4067`)
+
+### Decision
+BaroCSS Code-CAD v1 expands repetition and advanced modeling via **declarative first-class builders** (`pattern.linear`, `pattern.circular`, `loft`, `sweep`, `draft`, `rib`, `split`, `sketch.loop`) and **explicitly rejects imperative `for` / `repeat` unrolling syntax** in v1.
+
+### Rejected Alternative: Imperative `for` / `repeat` Statement Unrolling
+Introducing a syntactic `repeat (i in 0..N) { ... }` or `for` construct that unrolls into `N` separate `ModelNode` entries at parse time was evaluated and rejected for four concrete engineering reasons:
+
+1. **Destroys Bidirectional Round-Trip Idempotence**: `StudioDoc` stores a flat feature timeline (`nodes[]`), not syntactic loop ASTs. Re-emitting an unrolled loop from `StudioDoc` cannot deterministically re-fold nodes back into the authored `for` statement, breaking `emit(parse(emit(doc))) === emit(doc)` and producing noisy full-body diffs.
+2. **Destroys Stable Feature IDs (`n<nextId>`) & Topological Edge Naming**: Changing a loop bound `N → N + 1` shifts every downstream node's index (`n3`, `n4`, ...), invalidating persistent edge/face references (`"n1.side0|n1.top"`). A declarative `pattern.linear` / `pattern.circular` node keeps a single stable feature ID across `count: 4 → 6`.
+3. **Violates Zero-Eval Simplicity & Bounded Determinism**: Expression-driven loop bounds require a general evaluator, variable scoping, and execution fuel limits. Declarative pattern builders stay 100% zero-eval, O(1) to parse, and produce a clean 1-line diff (`count: 4` → `count: 6`).
+4. **Clear Ecosystem Escape Hatch**: Workflows that genuinely require arbitrary Turing-complete loops, conditionals, or custom functions already have first-class host-language surfaces in `@barocss/cad-react/dsl` (JSX/TSX) and `@barocss/cad` (TypeScript SDK) — see [`../../docs/dsl.md`](../../docs/dsl.md).
