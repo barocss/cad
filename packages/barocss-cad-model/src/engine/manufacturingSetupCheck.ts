@@ -118,6 +118,22 @@ export function checkDocumentManufacturingSetups(
           if (!isRecord(mod.volume) || (mod.volume.kind !== 'box' && mod.volume.kind !== 'cylinder' && mod.volume.kind !== 'face-region')) {
             return { code: 'MFG_SETUP_INVALID', message: `${scope}.manufacturingSetups.${entry.id}.modifiers.${mod.id}.volume must have kind "box", "cylinder", or "face-region".` };
           }
+          if (mod.volume.kind === 'box') {
+            if (!isVec3(mod.volume.center) || !isVec3(mod.volume.size)) {
+              return { code: 'MFG_SETUP_INVALID', message: `${scope}.manufacturingSetups.${entry.id}.modifiers.${mod.id}.volume box requires finite [x, y, z] center and size.` };
+            }
+            if (mod.volume.rotation !== undefined && !isVec3(mod.volume.rotation)) {
+              return { code: 'MFG_SETUP_INVALID', message: `${scope}.manufacturingSetups.${entry.id}.modifiers.${mod.id}.volume box rotation must be a finite [rx, ry, rz] vector.` };
+            }
+          } else if (mod.volume.kind === 'cylinder') {
+            if (!isVec3(mod.volume.origin) || !isVec3(mod.volume.axis)) {
+              return { code: 'MFG_SETUP_INVALID', message: `${scope}.manufacturingSetups.${entry.id}.modifiers.${mod.id}.volume cylinder requires finite [x, y, z] origin and axis.` };
+            }
+          } else if (mod.volume.kind === 'face-region') {
+            if (typeof mod.volume.faceKey !== 'string' || !mod.volume.faceKey.trim()) {
+              return { code: 'MFG_SETUP_INVALID', message: `${scope}.manufacturingSetups.${entry.id}.modifiers.${mod.id}.volume face-region requires a non-empty string faceKey.` };
+            }
+          }
         }
       }
       if (entry.callouts !== undefined) {
@@ -147,6 +163,12 @@ export function checkDocumentManufacturingSetups(
             return {
               code: 'MFG_SETUP_INVALID',
               message: `${scope}.manufacturingSetups.${entry.id}.callouts.${callout.id}.anchor must specify valid kind and non-empty topoKey.`,
+            };
+          }
+          if (callout.anchor.offsetMM !== undefined && !isVec3(callout.anchor.offsetMM)) {
+            return {
+              code: 'MFG_SETUP_INVALID',
+              message: `${scope}.manufacturingSetups.${entry.id}.callouts.${callout.id}.anchor.offsetMM must be a finite [x, y, z] vector.`,
             };
           }
         }
@@ -245,6 +267,16 @@ export function diagnoseManufacturingSetupParams(setup: ManufacturingSetup): Man
 
 function diagnoseModifier(setupId: string, mod: ManufacturingModifier): ManufacturingDiagnostic[] {
   const out: ManufacturingDiagnostic[] = [];
+  if (!isRecord(mod) || !isRecord(mod.volume)) {
+    out.push({
+      severity: 'warning',
+      code: 'INVALID_MODIFIER_VOLUME',
+      setupId,
+      targetId: isRecord(mod) && typeof mod.id === 'string' ? mod.id : undefined,
+      message: 'Modifier volume must be a valid box, cylinder, or face-region object.',
+    });
+    return out;
+  }
   if (mod.volume.kind === 'box') {
     if (!isVec3(mod.volume.center) || !isVec3(mod.volume.size) || mod.volume.size.some(s => s <= 0)) {
       out.push({
@@ -276,7 +308,7 @@ function diagnoseModifier(setupId: string, mod: ManufacturingModifier): Manufact
       });
     }
   } else if (mod.volume.kind === 'face-region') {
-    if (!mod.volume.faceKey.trim()) {
+    if (typeof mod.volume.faceKey !== 'string' || !mod.volume.faceKey.trim()) {
       out.push({
         severity: 'warning',
         code: 'INVALID_MODIFIER_VOLUME',
@@ -285,7 +317,16 @@ function diagnoseModifier(setupId: string, mod: ManufacturingModifier): Manufact
         message: `Modifier "${mod.id}": face-region volume requires a non-empty faceKey.`,
       });
     }
-    if (mod.volume.depthMM !== undefined && (!Number.isFinite(mod.volume.depthMM) || mod.volume.depthMM <= 0)) {
+    if (mod.volume.offsetMM !== undefined && (typeof mod.volume.offsetMM !== 'number' || !Number.isFinite(mod.volume.offsetMM))) {
+      out.push({
+        severity: 'warning',
+        code: 'INVALID_MODIFIER_VOLUME',
+        setupId,
+        targetId: mod.id,
+        message: `Modifier "${mod.id}": face-region offsetMM must be finite.`,
+      });
+    }
+    if (mod.volume.depthMM !== undefined && (typeof mod.volume.depthMM !== 'number' || !Number.isFinite(mod.volume.depthMM) || mod.volume.depthMM <= 0)) {
       out.push({
         severity: 'warning',
         code: 'INVALID_MODIFIER_VOLUME',
@@ -337,6 +378,27 @@ function diagnoseModifier(setupId: string, mod: ManufacturingModifier): Manufact
 
 function diagnoseCallout(setupId: string, callout: ManufacturingCallout): ManufacturingDiagnostic[] {
   const out: ManufacturingDiagnostic[] = [];
+  if (!isRecord(callout) || !isRecord(callout.anchor)) {
+    out.push({
+      severity: 'warning',
+      code: 'INVALID_CALLOUT_VALUE',
+      setupId,
+      targetId: isRecord(callout) && typeof callout.id === 'string' ? callout.id : undefined,
+      message: 'Callout must specify a valid anchor object.',
+    });
+    return out;
+  }
+  const topoKey = typeof callout.anchor.topoKey === 'string' ? callout.anchor.topoKey : undefined;
+  if (callout.anchor.offsetMM !== undefined && !isVec3(callout.anchor.offsetMM)) {
+    out.push({
+      severity: 'warning',
+      code: 'INVALID_CALLOUT_VALUE',
+      setupId,
+      targetId: callout.id,
+      topoKey,
+      message: `Callout "${callout.id}": anchor.offsetMM must be a finite [x, y, z] vector.`,
+    });
+  }
   if (callout.raUm !== undefined && (!Number.isFinite(callout.raUm) || callout.raUm <= 0)) {
     out.push({
       severity: 'warning',

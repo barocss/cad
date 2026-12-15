@@ -10,6 +10,7 @@ import type { StudioDoc } from '../src/doc/types';
 import { emptyDoc } from '../src/engine/doc';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { encodeStudioFile } from '../src/engine/container';
+import { diagnoseManufacturingSetupParams } from '../src/engine/manufacturingSetupCheck';
 import { readStudioDoc } from '../src/engine/migrate';
 import { detectSacrificialBridges } from '../src/print/sacrificialBridge';
 import { projectViews } from '../src/drawing/project';
@@ -722,4 +723,122 @@ test('#3901 peer-review hardening: CRUD parity, 3MF objectType/ZIP guards, force
   const reportSide = inspectStepSemanticPmi(poisonedSide);
   assert.equal(reportSide.manufacturingCallouts, undefined, 'corrupted kerf_side must be excluded');
   assert.ok(reportSide.invalidEntries.some(e => e.reason.includes('unsupported kerf_side')));
+});
+
+test('#4060 regression: malformed modifier.volume & callout.anchor.offsetMM never throw TypeError or emit NaN vertices/leaders, and Safe Save/CRUD reject corrupt schemas', async () => {
+  const baseDoc = makeCounterborePlateDoc({ side: 'min' });
+  const ev = evaluateDoc(baseDoc, 0);
+  assert.equal(ev.ok, true);
+
+  // 1. Direct in-memory malformed setup (bypassing Safe Save / CRUD) must honor non-throwing diagnostic contract
+  const malformedSetup = {
+    id: 'fdm_malformed_4060',
+    name: 'Malformed Vectors & Missing Keys',
+    mode: 'fdm' as const,
+    active: true,
+    layerHeightMM: 0.2,
+    modifiers: [
+      { id: 'm_face_missing', kind: 'infill', volume: { kind: 'face-region' } },
+      { id: 'm_face_num', kind: 'infill', volume: { kind: 'face-region', faceKey: 12345 } },
+      { id: 'm_box_missing', kind: 'infill', volume: { kind: 'box' } },
+      { id: 'm_box_short', kind: 'infill', volume: { kind: 'box', center: [10, 20], size: [5, 5] } },
+      { id: 'm_box_bad_rot', kind: 'infill', volume: { kind: 'box', center: [10, 20, 5], size: [5, 5, 5], rotation: [15, 30] } },
+      { id: 'm_cyl_missing', kind: 'support-enforcer', volume: { kind: 'cylinder', radius: 4, height: 10 } },
+      { id: 'm_cyl_short', kind: 'support-enforcer', volume: { kind: 'cylinder', origin: [10, 20], axis: [0, 1], radius: 4, height: 10 } },
+      // One valid box modifier to prove valid entries still resolve cleanly without NaN contamination
+      { id: 'm_valid', kind: 'infill', infillDensityPct: 50, volume: { kind: 'box', center: [30, 20, 6], size: [10, 10, 6] } },
+    ],
+    callouts: [
+      { id: 'c_off_non_array', kind: 'surface-roughness', anchor: { kind: 'face', topoKey: 'n1.top', offsetMM: 'bad' }, raUm: 1.6 },
+      { id: 'c_off_short', kind: 'surface-roughness', anchor: { kind: 'face', topoKey: 'n1.top', offsetMM: [1, 2] }, raUm: 3.2 },
+      { id: 'c_off_valid', kind: 'surface-roughness', anchor: { kind: 'face', topoKey: 'n1.top', offsetMM: [0, 0, 8] }, raUm: 0.8 },
+    ],
+  } as unknown as NonNullable<StudioDoc['manufacturingSetups']>[number];
+
+  const paramDiags = diagnoseManufacturingSetupParams(malformedSetup);
+  for (const modId of ['m_face_missing', 'm_face_num', 'm_box_missing', 'm_box_short', 'm_box_bad_rot', 'm_cyl_missing', 'm_cyl_short']) {
+    assert.ok(
+      paramDiags.some(d => d.code === 'INVALID_MODIFIER_VOLUME' && d.targetId === modId),
+      `diagnoseManufacturingSetupParams must emit INVALID_MODIFIER_VOLUME for ${modId}`,
+    );
+  }
+  for (const callId of ['c_off_non_array', 'c_off_short']) {
+    assert.ok(
+      paramDiags.some(d => d.code === 'INVALID_CALLOUT_VALUE' && d.targetId === callId),
+      `diagnoseManufacturingSetupParams must emit INVALID_CALLOUT_VALUE for ${callId}`,
+    );
+  }
+
+  const malformedDoc: StudioDoc = {
+    ...baseDoc,
+    manufacturingSetups: [malformedSetup],
+  };
+
+  // Non-throwing evaluation: only the 1 valid modifier resolves, with strictly finite vertices
+  const evaluated = evaluateManufacturingSetup(malformedDoc, ev.bodies);
+  assert.equal(evaluated.modifiers.length, 1, 'only the valid box modifier should emit geometry');
+  assert.equal(evaluated.modifiers[0].id, 'm_valid');
+  for (let i = 0; i < evaluated.modifiers[0].positions.length; i++) {
+    assert.ok(Number.isFinite(evaluated.modifiers[0].positions[i]), 'resolved modifier vertex must be finite');
+  }
+  assert.ok(
+    evaluated.diagnostics.some(d => d.code === 'INVALID_MODIFIER_VOLUME' && d.targetId === 'm_face_missing'),
+    'evaluateManufacturingSetup must surface INVALID_MODIFIER_VOLUME diagnostics without throwing',
+  );
+
+  // Non-throwing callout resolution: invalid offsetMM falls back to finite default leader offset
+  const resolvedCallouts = resolveManufacturingCallouts(malformedDoc, ev.bodies, { setupId: 'fdm_malformed_4060', defaultLeaderLengthMM: 10 });
+  assert.equal(resolvedCallouts.resolvedCount, 3);
+  for (const rc of resolvedCallouts.callouts) {
+    assert.equal(rc.resolved, true);
+    assert.ok(rc.leaderPointMM && rc.leaderPointMM.length === 3 && rc.leaderPointMM.every(Number.isFinite), `callout ${rc.id} must have finite 3D leaderPointMM`);
+  }
+  const cNonArr = resolvedCallouts.callouts.find(c => c.id === 'c_off_non_array')!;
+  const cShort = resolvedCallouts.callouts.find(c => c.id === 'c_off_short')!;
+  // Top face normal is [0, 0, +1], so default fallback leader offset adds +10 mm in Z
+  assertNear(cNonArr.leaderPointMM![2] - cNonArr.anchorPointMM![2], 10, 1e-4, 'non-array offsetMM falls back to default leader length');
+  assertNear(cShort.leaderPointMM![2] - cShort.anchorPointMM![2], 10, 1e-4, 'length-2 offsetMM falls back to default leader length');
+
+  // Non-throwing 3MF export: zero NaN vertices across exported modifiers
+  const res3mf = await exportManufacturing3mf(malformedDoc, ev.bodies);
+  assert.equal(res3mf.ok, true, '3MF export must degrade cleanly on malformed modifiers without throwing');
+  if (res3mf.ok) {
+    assert.equal(res3mf.modifiers.length, 1);
+    assert.equal(res3mf.stats.openEdges, 0);
+  }
+
+  // 2. Structural validation symmetry: Safe Save, Safe Load & CRUD reject missing/short volume vectors & invalid offsetMM
+  const corruptCases: readonly { label: string; setup: Record<string, unknown> }[] = [
+    {
+      label: 'face-region missing faceKey',
+      setup: { id: 's1', name: 'S', mode: 'fdm', modifiers: [{ id: 'm1', kind: 'infill', volume: { kind: 'face-region' } }] },
+    },
+    {
+      label: 'box short center/size',
+      setup: { id: 's2', name: 'S', mode: 'fdm', modifiers: [{ id: 'm1', kind: 'infill', volume: { kind: 'box', center: [10, 20], size: [5, 5] } }] },
+    },
+    {
+      label: 'cylinder short origin/axis',
+      setup: { id: 's3', name: 'S', mode: 'fdm', modifiers: [{ id: 'm1', kind: 'infill', volume: { kind: 'cylinder', origin: [0, 0], axis: [0, 1], radius: 3, height: 5 } }] },
+    },
+    {
+      label: 'callout short offsetMM',
+      setup: { id: 's4', name: 'S', mode: 'fdm', callouts: [{ id: 'c1', kind: 'surface-roughness', anchor: { kind: 'face', topoKey: 'n1.top', offsetMM: [1, 2] }, raUm: 1.6 }] },
+    },
+  ];
+  for (const tc of corruptCases) {
+    const corrupt = { ...emptyDoc(), manufacturingSetups: [tc.setup] } as unknown as StudioDoc;
+    assert.throws(
+      () => encodeStudioFile(corrupt),
+      (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+      `Safe Save must reject ${tc.label}`,
+    );
+    const loaded = readStudioDoc(JSON.stringify(corrupt));
+    assert.ok('error' in loaded && loaded.error.includes('MFG_SETUP_INVALID'), `Safe Load must reject ${tc.label}`);
+    assert.throws(
+      () => addManufacturingSetup(baseDoc, tc.setup as unknown as NonNullable<StudioDoc['manufacturingSetups']>[number]),
+      (err: unknown) => (err as { code?: string })?.code === 'MFG_SETUP_INVALID',
+      `addManufacturingSetup must reject ${tc.label}`,
+    );
+  }
 });

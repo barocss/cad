@@ -149,6 +149,9 @@ const MODIFIER_COLORS: Readonly<Record<ManufacturingModifierKind, string>> = {
 const escXml = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+const isVec3 = (v: unknown): v is Vec3 =>
+  Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));
+
 function stripSplitSuffix(name: string): string {
   const idx = name.indexOf('#');
   return idx >= 0 ? name.slice(0, idx) : name;
@@ -441,6 +444,7 @@ function buildFaceRegionMesh(
   depthMM: number,
   inwardSkin: boolean,
 ): { readonly positions: Float32Array; readonly indices: Uint32Array } | null {
+  if (typeof faceKey !== 'string' || !faceKey.trim()) return null;
   const target = faceKey.trim();
   const targetBase = stripSplitSuffix(target);
 
@@ -585,31 +589,33 @@ function resolveModifiersForSetup(
   const resolved: ResolvedManufacturingModifier[] = [];
 
   for (const mod of setup.modifiers ?? []) {
-    if (mod.enabled === false) continue;
+    if (!mod || typeof mod !== 'object' || mod.enabled === false || !mod.volume || typeof mod.volume !== 'object') continue;
 
     let rawMesh: { readonly positions: Float32Array; readonly indices: Uint32Array } | null = null;
     if (mod.volume.kind === 'box') {
       const { center, size, rotation } = mod.volume;
       const valid =
-        center.every(Number.isFinite) &&
-        size.every(s => Number.isFinite(s) && s > 0) &&
-        (!rotation || rotation.every(Number.isFinite));
+        isVec3(center) &&
+        isVec3(size) &&
+        size.every(s => s > 0) &&
+        (rotation === undefined || isVec3(rotation));
       if (!valid) continue;
       rawMesh = buildOrientedBoxMesh(center, size, rotation);
     } else if (mod.volume.kind === 'cylinder') {
       const { origin, axis, radius, height } = mod.volume;
       const valid =
-        origin.every(Number.isFinite) &&
-        axis.every(Number.isFinite) &&
+        isVec3(origin) &&
+        isVec3(axis) &&
         len(axis) > 1e-12 &&
-        Number.isFinite(radius) && radius > 0 &&
-        Number.isFinite(height) && height > 0;
+        typeof radius === 'number' && Number.isFinite(radius) && radius > 0 &&
+        typeof height === 'number' && Number.isFinite(height) && height > 0;
       if (!valid) continue;
       rawMesh = buildCylinderVolumeMesh(origin, axis, radius, height);
     } else if (mod.volume.kind === 'face-region') {
+      if (typeof mod.volume.faceKey !== 'string' || !mod.volume.faceKey.trim()) continue;
       const offsetMM = mod.volume.offsetMM ?? 0;
       const depthMM = mod.volume.depthMM ?? 1;
-      if (!Number.isFinite(offsetMM) || !Number.isFinite(depthMM) || depthMM <= 0) continue;
+      if (typeof offsetMM !== 'number' || !Number.isFinite(offsetMM) || typeof depthMM !== 'number' || !Number.isFinite(depthMM) || depthMM <= 0) continue;
       const inwardSkin = mod.kind === 'infill' || mod.kind === 'wall-count' || mod.kind === 'filament';
       rawMesh = buildFaceRegionMesh(bodies, brepByKey, mod.volume.faceKey, offsetMM, depthMM, inwardSkin);
       if (!rawMesh) {
