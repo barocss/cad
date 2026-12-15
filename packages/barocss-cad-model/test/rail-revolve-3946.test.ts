@@ -3,9 +3,11 @@ import test from 'node:test';
 import { brepMassProperties, checkBrep } from '@barocss/cad';
 import { createDefaultCadCommandRegistry } from '../src/commands/commandRegistry';
 import { exportDocumentToCommandScript, runCommandScript } from '../src/commands/commandScript';
+import { deleteFeature } from '../src/chat/features';
 import { featureLabel } from '../src/doc/labels';
-import { parentsOf } from '../src/doc/graph';
+import { parentsOf, withNode } from '../src/doc/graph';
 import { emptyDoc } from '../src/engine/doc';
+import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import type { StudioDoc } from '../src/doc/types';
 import { partSnapshot } from '../src/engine/part';
 import { RailRevolveNodeSchema } from '../src/schema/nodes';
@@ -255,4 +257,45 @@ test('#3995: rail_revolve rejects non-numeric/non-finite/zero axis vectors and c
     'rail-revolve with non-finite axis or referenceRadius must be skipped',
   );
   assert.equal(nonFiniteDimExport.unsupportedNodes.length, 2);
+});
+
+test('#4082: deleteFeature preceding rail-revolve remaps profile & rail indices and evaluates strictly', () => {
+  let doc: StudioDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [100, 100], max: [110, 110] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 5 });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    profile: 'rectangle',
+    min: [10, 0],
+    max: [18, 20],
+  });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-14, -14],
+    max: [14, 14],
+  });
+  doc = withNode(doc, {
+    kind: 'rail-revolve',
+    version: 1,
+    profile: 2,
+    rail: 3,
+    axis: { origin: [0, 0], direction: 'y' },
+  });
+
+  const del = deleteFeature(doc, 1);
+  assert.ok('doc' in del, 'error' in del ? del.error : '');
+  const nextDoc = del.doc;
+  assert.equal(nextDoc.nodes.length, 3);
+  const rr = nextDoc.nodes[2];
+  assert.equal(rr.kind, 'rail-revolve');
+  assert.equal(rr.profile, 0, 'profile index must remap from 2 -> 0 after deleting nodes 0..1');
+  assert.equal(rr.rail, 1, 'rail index must remap from 3 -> 1 after deleting nodes 0..1');
+
+  const evalRes = evaluateDoc(nextDoc, 2);
+  assert.equal(evalRes.ok, true, evalRes.ok ? '' : evalRes.error.detail);
+  const breps = partBreps(nextDoc);
+  assert.equal(breps.length, 1);
+  assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(breps[0].brep, 1).volume > 1000);
 });

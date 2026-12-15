@@ -17,6 +17,23 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
   if (n.kind === 'carve-views') {
     (n as Extract<ModelNode, { kind: 'carve-views' }>).views = n.views.map(map);
   }
+  if (n.kind === 'cell-grid' && typeof n.cellSketch === 'number') {
+    (n as Extract<ModelNode, { kind: 'cell-grid' }>).cellSketch = map(n.cellSketch);
+  }
+  if (n.kind === 'rail-revolve') {
+    (n as Extract<ModelNode, { kind: 'rail-revolve' }>).profile = map(n.profile);
+    (n as Extract<ModelNode, { kind: 'rail-revolve' }>).rail = map(n.rail);
+  }
+  if (n.kind === 'surface-loft') {
+    (n as Extract<ModelNode, { kind: 'surface-loft' }>).sections = n.sections.map(map);
+  }
+  if (n.kind === 'surface-sweep') {
+    (n as Extract<ModelNode, { kind: 'surface-sweep' }>).profile = map(n.profile);
+    (n as Extract<ModelNode, { kind: 'surface-sweep' }>).path = map(n.path);
+  }
+  if (n.kind === 'sheet-perforate' && typeof n.boundarySketch === 'number') {
+    (n as Extract<ModelNode, { kind: 'sheet-perforate' }>).boundarySketch = map(n.boundarySketch);
+  }
   if (n.kind === 'loft') {
     (n as Extract<ModelNode, { kind: 'loft' }>).sections = n.sections.map(s => ({ ...s, sketch: map(s.sketch) }));
     if (n.from) (n as { from: number[] }).from = n.from.map(map);

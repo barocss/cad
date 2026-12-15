@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { brepMassProperties, checkBrep } from '@barocss/cad';
 import { commandById, type Ctx } from '../src/app/commands';
 import { editFields } from '../src/app/editFields';
-import { checkNode } from '../src/chat/features';
+import { checkNode, deleteFeature } from '../src/chat/features';
 import { parentsOf, withNode } from '../src/doc/graph';
 import { featureLabel } from '../src/doc/labels';
 import type { StudioDoc } from '../src/doc/types';
@@ -217,4 +217,58 @@ test('custom sketch cell-grid with pitchX/pitchY, stagger, flip, web, clip=free,
   assert.equal(supBreps.length, 1, `expected 1 supBrep, got ${supBreps.length}`);
   const supVol = brepMassProperties(supBreps[0].brep, 1).volume;
   assert.ok(Math.abs(supVol - 50 * 40 * 8) < 1e-3, `supVol (${supVol}) should equal full plate ${50 * 40 * 8}`);
+});
+
+test('#4082: deleteFeature preceding custom sketch cell-grid remaps cellSketch index and evaluates strictly', () => {
+  const seed: StudioDoc = {
+    format: 'barocss-cad-model',
+    schema: 3,
+    units: 'mm',
+    parameters: {},
+    nextId: 0,
+    nodes: [],
+    outputs: {},
+  };
+  let doc = withNode(seed, { kind: 'sketch', profile: 'rectangle', min: [100, 100], max: [110, 110] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 5 });
+  doc = withNode(doc, { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [50, 40] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 2, height: 8 });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: [
+      { kind: 'line', start: [-2, -1.5] },
+      { kind: 'arc', start: [2, -1.5], center: [2, 0], direction: 'ccw' },
+      { kind: 'line', start: [2, 1.5] },
+      { kind: 'arc', start: [-2, 1.5], center: [-2, 0], direction: 'ccw' },
+    ],
+  });
+  doc = withNode(doc, {
+    kind: 'cell-grid',
+    parent: { node: 3, side: 'solid' },
+    face: 'n3.top',
+    mode: 'cut',
+    cellShape: 'sketch',
+    cellSketch: 4,
+    pitchX: 9,
+    pitchY: 5.5,
+    web: 1,
+    depth: 1.5,
+  });
+
+  const del = deleteFeature(doc, 1);
+  assert.ok('doc' in del, 'error' in del ? del.error : '');
+  const nextDoc = del.doc;
+  assert.equal(nextDoc.nodes.length, 4);
+  const gridNode = nextDoc.nodes[3];
+  assert.equal(gridNode.kind, 'cell-grid');
+  assert.equal(gridNode.parent.node, 1);
+  assert.equal(gridNode.cellSketch, 2, 'cellSketch index must remap from 4 -> 2 after deleting nodes 0..1');
+
+  const evalRes = evaluateDoc(nextDoc, 2);
+  assert.equal(evalRes.ok, true, evalRes.ok ? '' : evalRes.error.detail);
+  const breps = partBreps(nextDoc);
+  assert.equal(breps.length, 1);
+  assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(breps[0].brep, 1).volume < 50 * 40 * 8 - 10);
 });
