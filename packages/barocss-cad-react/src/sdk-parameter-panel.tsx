@@ -15,9 +15,37 @@ export interface CadParameterPanelProps {
 }
 
 function formatParamDisplay(entry: CadParameterEntry): string {
-  const rounded = Number(entry.value.toFixed(2));
+  const safe = Number.isFinite(entry.value) ? entry.value : 0;
+  const rounded = Number(safe.toFixed(2));
   const clean = Object.is(rounded, -0) ? '0' : String(rounded);
   return entry.unit ? `${clean} ${entry.unit}` : clean;
+}
+
+function resolveSliderRange(entry: CadParameterEntry): {
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+} {
+  const value = Number.isFinite(entry.value) ? entry.value : 0;
+  const step = entry.step !== undefined && Number.isFinite(entry.step) && entry.step > 0 ? entry.step : 1;
+  let rawMin = entry.min !== undefined && Number.isFinite(entry.min) ? entry.min : undefined;
+  let rawMax = entry.max !== undefined && Number.isFinite(entry.max) ? entry.max : undefined;
+  if (rawMin !== undefined && rawMax !== undefined && rawMin > rawMax) {
+    const tmp = rawMin;
+    rawMin = rawMax;
+    rawMax = tmp;
+  }
+  const min = rawMin !== undefined
+    ? Math.min(rawMin, value)
+    : (value < 0 ? Math.min(0, value * 2) : 0);
+  let max = rawMax !== undefined
+    ? Math.max(rawMax, value)
+    : Math.max(100, value * 2);
+  if (max <= min) {
+    max = min + step;
+  }
+  return { value, min, max, step };
 }
 
 /**
@@ -80,9 +108,7 @@ export const CadParameterPanel: React.NamedExoticComponent<CadParameterPanelProp
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
           {parameters.entries.map(entry => {
-            const min = entry.min !== undefined ? Math.min(entry.min, entry.value) : 0;
-            const max = entry.max !== undefined ? Math.max(entry.max, entry.value) : Math.max(100, entry.value * 2);
-            const step = entry.step ?? 1;
+            const { value, min, max, step } = resolveSliderRange(entry);
             return (
               <label
                 key={entry.name}
@@ -146,7 +172,7 @@ export const CadParameterPanel: React.NamedExoticComponent<CadParameterPanelProp
                   min={min}
                   max={max}
                   step={step}
-                  value={entry.value}
+                  value={value}
                   disabled={disabled}
                   onChange={event => {
                     const next = Number(event.currentTarget.value);

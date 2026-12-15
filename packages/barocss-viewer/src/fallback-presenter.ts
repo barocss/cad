@@ -213,7 +213,14 @@ function lookAtMatrix(eye: ReadVec3, target: ReadVec3, up: ReadVec3): Float32Arr
   let xz = safeUp[0] * zy - safeUp[1] * zx;
   const xLen = Math.hypot(xx, xy, xz);
   if (!(Number.isFinite(xLen) && xLen > 1e-6)) {
-    xx = 1; xy = 0; xz = 0;
+    // Pick a reference axis guaranteed non-collinear with z so x and y always form a rank-3 orthonormal basis (#3975).
+    const refX = Math.abs(zx) < 0.9 ? 1 : 0;
+    const refY = Math.abs(zx) < 0.9 ? 0 : 1;
+    xx = refY * zz;
+    xy = -refX * zz;
+    xz = refX * zy - refY * zx;
+    const fbLen = Math.hypot(xx, xy, xz);
+    xx /= fbLen; xy /= fbLen; xz /= fbLen;
   } else {
     xx /= xLen; xy /= xLen; xz /= xLen;
   }

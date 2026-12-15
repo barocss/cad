@@ -67,8 +67,8 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
 const utf8Encoder = new TextEncoder();
 
 export function unitScaleToMM(unit: PointCloudUnit | undefined): number {
-  if (!unit) return 1;
-  return UNIT_SCALE_TO_MM[unit] ?? 1;
+  if (!unit || !Object.prototype.hasOwnProperty.call(UNIT_SCALE_TO_MM, unit)) return 1;
+  return UNIT_SCALE_TO_MM[unit];
 }
 
 function toUint8Array(input: string | ArrayBuffer | Uint8Array): Uint8Array {
@@ -98,7 +98,13 @@ function finalizePointCloud(
   }
   const scale = unitScaleToMM(unit);
   if (scale !== 1) {
-    for (let i = 0; i < positions.length; i++) positions[i] *= scale;
+    for (let i = 0; i < positions.length; i++) {
+      const scaled = positions[i] * scale;
+      if (!Number.isFinite(scaled)) {
+        throw new PointCloudImportError('INVALID_FORMAT', `${format.toUpperCase()}: scaled vertex coordinate overflowed to non-finite value.`, format);
+      }
+      positions[i] = scaled;
+    }
   }
   if (normals) {
     for (let i = 0; i < normals.length; i += 3) {
@@ -185,9 +191,11 @@ interface PlyElement {
 }
 
 function normalizePlyKind(raw: string): PlyScalarKind {
-  const kind = PLY_TYPE_ALIAS[raw.toLowerCase()];
-  if (!kind) throw new PointCloudImportError('INVALID_HEADER', `PLY: unsupported property type "${raw}".`, 'ply');
-  return kind;
+  const key = raw.toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(PLY_TYPE_ALIAS, key)) {
+    throw new PointCloudImportError('INVALID_HEADER', `PLY: unsupported property type "${raw}".`, 'ply');
+  }
+  return PLY_TYPE_ALIAS[key];
 }
 
 function readPlyBinaryScalar(view: DataView, offset: number, kind: PlyScalarKind, le: boolean): number {
@@ -318,7 +326,7 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
     } else if (head === 'element') {
       const name = tokens[1] ?? '';
       const count = Number(tokens[2]);
-      if (!name || !Number.isInteger(count) || count < 0) {
+      if (!name || !Number.isSafeInteger(count) || count < 0) {
         throw new PointCloudImportError('INVALID_HEADER', `PLY: invalid element declaration "${lines[i]}".`, 'ply');
       }
       elements.push({ name: name.toLowerCase(), count, properties: [] });
@@ -327,6 +335,13 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
       if (!current) throw new PointCloudImportError('INVALID_HEADER', 'PLY: property outside any element.', 'ply');
       if (tokens[1]?.toLowerCase() === 'list') {
         const countKind = normalizePlyKind(tokens[2] ?? '');
+        if (PLY_TYPE_SIZE[countKind].isFloat) {
+          throw new PointCloudImportError(
+            'INVALID_HEADER',
+            `PLY: list count type "${tokens[2] ?? ''}" must be an integer type.`,
+            'ply',
+          );
+        }
         const kind = normalizePlyKind(tokens[3] ?? '');
         current.properties.push({ name: tokens[4] ?? '', isList: true, countKind, kind });
       } else {
@@ -343,30 +358,51 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
   const n = vertexEl.count;
   const ch = resolvePlyChannels(vertexEl.properties);
 
-  const positions = new Float64Array(n * 3);
-  const colors = ch.hasColors ? new Uint8Array(n * 3) : undefined;
-  const normals = ch.hasNormals ? new Float32Array(n * 3) : undefined;
-  const rawScalars = new Map<string, Float32Array>();
-  for (const col of ch.scalarCols) {
-    if (!rawScalars.has(col.key)) rawScalars.set(col.key, new Float32Array(n));
-  }
+  const allocateVertexBuffers = () => {
+    const positions = new Float64Array(n * 3);
+    const colors = ch.hasColors ? new Uint8Array(n * 3) : undefined;
+    const normals = ch.hasNormals ? new Float32Array(n * 3) : undefined;
+    const rawScalars = new Map<string, Float32Array>();
+    for (const col of ch.scalarCols) {
+      if (!rawScalars.has(col.key)) rawScalars.set(col.key, new Float32Array(n));
+    }
+    return { positions, colors, normals, rawScalars };
+  };
+
+  let positions: Float64Array;
+  let colors: Uint8Array | undefined;
+  let normals: Float32Array | undefined;
+  let rawScalars: Map<string, Float32Array>;
 
   if (format === 'ascii') {
+    const remainingBytes = bytes.byteLength - headerEndByte;
+    let priorRows = 0;
+    for (let e = 0; e < vertexIdx; e++) {
+      priorRows += elements[e].count;
+      if (!Number.isSafeInteger(priorRows) || priorRows > remainingBytes) {
+        throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: ASCII payload is shorter than header element counts.', 'ply');
+      }
+    }
+    const propCount = vertexEl.properties.length;
+    const minVertexBytes = n === 0 ? 0 : (n - 1) * (propCount * 2) + (propCount * 2 - 1);
+    if (!Number.isSafeInteger(n * 3) || !Number.isFinite(minVertexBytes) || minVertexBytes > remainingBytes) {
+      throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: ASCII vertex payload is shorter than header vertex count.', 'ply');
+    }
+
     const bodyText = utf8Decoder.decode(bytes.subarray(headerEndByte));
     const bodyLines = bodyText.split(/\r?\n/);
-    let lineCursor = 0;
-    const nextTokens = (): string[] => {
-      while (lineCursor < bodyLines.length) {
-        const trimmed = bodyLines[lineCursor++].trim();
-        if (trimmed) return trimmed.split(/\s+/);
-      }
-      throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: unexpected end of ASCII payload.', 'ply');
-    };
-    for (let e = 0; e < vertexIdx; e++) {
-      for (let r = 0; r < elements[e].count; r++) nextTokens();
+    const nonEmptyLines: string[] = [];
+    for (let i = 0; i < bodyLines.length; i++) {
+      const trimmed = bodyLines[i].trim();
+      if (trimmed) nonEmptyLines.push(trimmed);
     }
+    if (nonEmptyLines.length < priorRows + n) {
+      throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: unexpected end of ASCII payload.', 'ply');
+    }
+
+    ({ positions, colors, normals, rawScalars } = allocateVertexBuffers());
     for (let v = 0; v < n; v++) {
-      const toks = nextTokens();
+      const toks = nonEmptyLines[priorRows + v].split(/\s+/);
       if (toks.length < vertexEl.properties.length) {
         throw new PointCloudImportError('TRUNCATED_DATA', `PLY: truncated vertex row ${v}.`, 'ply');
       }
@@ -383,9 +419,12 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
         colors[3 * v + 2] = plyColorByte(Number(toks[ch.bIdx]), PLY_TYPE_SIZE[vertexEl.properties[ch.bIdx].kind].isFloat);
       }
       if (normals) {
-        normals[3 * v] = Number(toks[ch.nxIdx]) || 0;
-        normals[3 * v + 1] = Number(toks[ch.nyIdx]) || 0;
-        normals[3 * v + 2] = Number(toks[ch.nzIdx]) || 0;
+        const nx = Number(toks[ch.nxIdx]);
+        const ny = Number(toks[ch.nyIdx]);
+        const nz = Number(toks[ch.nzIdx]);
+        normals[3 * v] = Number.isFinite(nx) ? nx : 0;
+        normals[3 * v + 1] = Number.isFinite(ny) ? ny : 0;
+        normals[3 * v + 2] = Number.isFinite(nz) ? nz : 0;
       }
       for (const col of ch.scalarCols) {
         const val = Number(toks[col.index]);
@@ -398,17 +437,52 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
     let offset = headerEndByte;
 
     const skipElement = (el: PlyElement) => {
+      if (el.count === 0 || el.properties.length === 0) return;
+      let minRowBytes = 0;
+      let hasList = false;
+      for (const prop of el.properties) {
+        if (prop.isList) {
+          hasList = true;
+          minRowBytes += PLY_TYPE_SIZE[prop.countKind!].bytes;
+        } else {
+          minRowBytes += PLY_TYPE_SIZE[prop.kind].bytes;
+        }
+      }
+      const minTotalBytes = el.count * minRowBytes;
+      if (!Number.isSafeInteger(minTotalBytes) || offset + minTotalBytes > bytes.byteLength) {
+        throw new PointCloudImportError('TRUNCATED_DATA', `PLY: truncated binary element "${el.name}".`, 'ply');
+      }
+      if (!hasList) {
+        offset += minTotalBytes;
+        return;
+      }
       for (let r = 0; r < el.count; r++) {
         for (const prop of el.properties) {
           if (prop.isList) {
             const countSize = PLY_TYPE_SIZE[prop.countKind!].bytes;
-            if (offset + countSize > bytes.byteLength) throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: truncated binary list header.', 'ply');
+            if (!Number.isSafeInteger(offset) || offset < 0 || offset + countSize > bytes.byteLength) {
+              throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: truncated binary list header.', 'ply');
+            }
             const listCount = readPlyBinaryScalar(view, offset, prop.countKind!, le);
-            offset += countSize + Math.max(0, listCount) * PLY_TYPE_SIZE[prop.kind].bytes;
+            if (!Number.isInteger(listCount) || listCount < 0) {
+              throw new PointCloudImportError(
+                'INVALID_FORMAT',
+                `PLY: invalid binary list count (${listCount}) in element "${el.name}".`,
+                'ply',
+              );
+            }
+            const itemBytes = listCount * PLY_TYPE_SIZE[prop.kind].bytes;
+            if (!Number.isSafeInteger(itemBytes) || offset + countSize + itemBytes > bytes.byteLength) {
+              throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: truncated binary element.', 'ply');
+            }
+            offset += countSize + itemBytes;
           } else {
-            offset += PLY_TYPE_SIZE[prop.kind].bytes;
+            const propBytes = PLY_TYPE_SIZE[prop.kind].bytes;
+            if (!Number.isSafeInteger(offset) || offset + propBytes > bytes.byteLength) {
+              throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: truncated binary element.', 'ply');
+            }
+            offset += propBytes;
           }
-          if (offset > bytes.byteLength) throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: truncated binary element.', 'ply');
         }
       }
     };
@@ -427,10 +501,17 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
     if (hasListOnVertex) {
       throw new PointCloudImportError('INVALID_HEADER', 'PLY: list properties on vertex element are not supported for point clouds.', 'ply');
     }
-    if (offset + n * stride > bytes.byteLength) {
+    const vertexPayloadBytes = n * stride;
+    if (
+      !Number.isSafeInteger(n * 3)
+      || !Number.isSafeInteger(vertexPayloadBytes)
+      || !Number.isSafeInteger(offset)
+      || offset + vertexPayloadBytes > bytes.byteLength
+    ) {
       throw new PointCloudImportError('TRUNCATED_DATA', 'PLY: binary vertex payload is shorter than header vertex count.', 'ply');
     }
 
+    ({ positions, colors, normals, rawScalars } = allocateVertexBuffers());
     const rFloat = ch.hasColors && PLY_TYPE_SIZE[propKinds[ch.rIdx]].isFloat;
     const gFloat = ch.hasColors && PLY_TYPE_SIZE[propKinds[ch.gIdx]].isFloat;
     const bFloat = ch.hasColors && PLY_TYPE_SIZE[propKinds[ch.bIdx]].isFloat;
@@ -452,9 +533,12 @@ export function parsePlyPointCloud(input: string | ArrayBuffer | Uint8Array, opt
         colors[3 * v + 2] = plyColorByte(readPlyBinaryScalar(view, base + propOffsets[ch.bIdx], propKinds[ch.bIdx], le), bFloat);
       }
       if (normals) {
-        normals[3 * v] = readPlyBinaryScalar(view, base + propOffsets[ch.nxIdx], propKinds[ch.nxIdx], le);
-        normals[3 * v + 1] = readPlyBinaryScalar(view, base + propOffsets[ch.nyIdx], propKinds[ch.nyIdx], le);
-        normals[3 * v + 2] = readPlyBinaryScalar(view, base + propOffsets[ch.nzIdx], propKinds[ch.nzIdx], le);
+        const nx = readPlyBinaryScalar(view, base + propOffsets[ch.nxIdx], propKinds[ch.nxIdx], le);
+        const ny = readPlyBinaryScalar(view, base + propOffsets[ch.nyIdx], propKinds[ch.nyIdx], le);
+        const nz = readPlyBinaryScalar(view, base + propOffsets[ch.nzIdx], propKinds[ch.nzIdx], le);
+        normals[3 * v] = Number.isFinite(nx) ? nx : 0;
+        normals[3 * v + 1] = Number.isFinite(ny) ? ny : 0;
+        normals[3 * v + 2] = Number.isFinite(nz) ? nz : 0;
       }
       for (const col of ch.scalarCols) {
         const val = readPlyBinaryScalar(view, base + propOffsets[col.index], propKinds[col.index], le);
@@ -779,8 +863,9 @@ function extractXmlInnerText(block: string, tag: string): string | undefined {
 function extractXmlNumber(block: string, tag: string, fallback: number): number {
   const raw = extractXmlInnerText(block, tag);
   if (raw === undefined) return fallback;
+  if (raw === '') return Number.NaN;
   const n = Number(raw);
-  return Number.isFinite(n) ? n : fallback;
+  return Number.isFinite(n) ? n : Number.NaN;
 }
 
 function bitsRequiredForRange(min: number, max: number): number {
@@ -878,16 +963,51 @@ function readBitPackedUnsigned(buf: Uint8Array, bitOffset: number, bitWidth: num
   return value;
 }
 
+function normalizeScanPose(pose: E57ScanPose | undefined): E57ScanPose | undefined {
+  if (!pose) return undefined;
+  const [w, qx, qy, qz] = pose.q;
+  const [tx, ty, tz] = pose.t;
+  if (
+    !Number.isFinite(w) || !Number.isFinite(qx) || !Number.isFinite(qy) || !Number.isFinite(qz)
+    || !Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz)
+  ) {
+    throw new PointCloudImportError('INVALID_HEADER', 'E57: scan <pose> contains non-finite quaternion or translation values.', 'e57');
+  }
+  const norm = Math.hypot(w, qx, qy, qz);
+  if (!Number.isFinite(norm) || norm <= 1e-12) {
+    throw new PointCloudImportError('INVALID_HEADER', 'E57: scan <pose> rotation quaternion has zero norm.', 'e57');
+  }
+  return {
+    q: [w / norm, qx / norm, qy / norm, qz / norm],
+    t: [tx, ty, tz],
+  };
+}
+
 function applyPose(x: number, y: number, z: number, pose: E57ScanPose | undefined): [number, number, number] {
   if (!pose) return [x, y, z];
-  const [w, qx, qy, qz] = pose.q;
+  const [rawW, rawQx, rawQy, rawQz] = pose.q;
+  const [offX, offY, offZ] = pose.t;
+  if (
+    !Number.isFinite(rawW) || !Number.isFinite(rawQx) || !Number.isFinite(rawQy) || !Number.isFinite(rawQz)
+    || !Number.isFinite(offX) || !Number.isFinite(offY) || !Number.isFinite(offZ)
+  ) {
+    throw new PointCloudImportError('INVALID_HEADER', 'E57: scan <pose> contains non-finite values.', 'e57');
+  }
+  const norm = Math.hypot(rawW, rawQx, rawQy, rawQz);
+  if (!Number.isFinite(norm) || norm <= 1e-12) {
+    throw new PointCloudImportError('INVALID_HEADER', 'E57: scan <pose> rotation quaternion has zero norm.', 'e57');
+  }
+  const w = rawW / norm;
+  const qx = rawQx / norm;
+  const qy = rawQy / norm;
+  const qz = rawQz / norm;
   const tx = 2 * (qy * z - qz * y);
   const ty = 2 * (qz * x - qx * z);
   const tz = 2 * (qx * y - qy * x);
   return [
-    x + w * tx + (qy * tz - qz * ty) + pose.t[0],
-    y + w * ty + (qz * tx - qx * tz) + pose.t[1],
-    z + w * tz + (qx * ty - qy * tx) + pose.t[2],
+    x + w * tx + (qy * tz - qz * ty) + offX,
+    y + w * ty + (qz * tx - qx * tz) + offY,
+    z + w * tz + (qx * ty - qy * tx) + offZ,
   ];
 }
 
@@ -957,7 +1077,11 @@ export function parseE57PointCloud(
   const xmlPhysicalOffset = readU64Number(view, 24);
   const xmlLogicalLength = readU64Number(view, 32);
   const pageSize = readU64Number(view, 40);
-  if (pageSize < 64 || filePhysicalLength > bytes.byteLength || xmlPhysicalOffset >= bytes.byteLength) {
+  if (
+    !Number.isSafeInteger(pageSize) || pageSize < 64
+    || !Number.isSafeInteger(filePhysicalLength) || filePhysicalLength > bytes.byteLength
+    || !Number.isSafeInteger(xmlPhysicalOffset) || xmlPhysicalOffset >= bytes.byteLength
+  ) {
     throw new PointCloudImportError('TRUNCATED_DATA', 'E57: header offsets exceed file length or invalid pageSize.', 'e57');
   }
 
@@ -997,7 +1121,35 @@ export function parseE57PointCloud(
   const packetBytes = e57ReadLogicalBytes(bytes, dataPhysicalOffset, packetStreamLength, pageSize);
   const packetView = new DataView(packetBytes.buffer, packetBytes.byteOffset, packetBytes.byteLength);
 
+  const normalizedPose = normalizeScanPose(scan.pose);
+
   const n = scan.recordCount;
+  if (!Number.isSafeInteger(n) || n < 0 || !Number.isSafeInteger(n * 3)) {
+    throw new PointCloudImportError('TRUNCATED_DATA', `E57: invalid recordCount ${n}.`, 'e57');
+  }
+  const minBitsPerRecord = scan.fields.reduce(
+    (sum, f) => sum + (f.kind === 'Float' ? (f.precision === 'double' ? 64 : 32) : f.bitsPerRecord),
+    0,
+  );
+  if (n > 0) {
+    if (minBitsPerRecord > 0) {
+      const minRequiredBytes = Math.ceil((n * minBitsPerRecord) / 8);
+      if (!Number.isFinite(minRequiredBytes) || minRequiredBytes > packetBytes.length) {
+        throw new PointCloudImportError(
+          'TRUNCATED_DATA',
+          `E57: declared recordCount (${n}) requires at least ${minRequiredBytes} bytes, exceeding packet stream length (${packetBytes.length}).`,
+          'e57',
+        );
+      }
+    } else if (packetBytes.length < 6 + scan.fields.length * 2 || n > 1_000_000) {
+      throw new PointCloudImportError(
+        'TRUNCATED_DATA',
+        `E57: declared recordCount (${n}) cannot be backed by zero-bit prototype fields in ${packetBytes.length}-byte packet stream.`,
+        'e57',
+      );
+    }
+  }
+
   const positions = new Float64Array(n * 3);
   const rField = fieldIndex.get('colorRed');
   const gField = fieldIndex.get('colorGreen');
@@ -1100,12 +1252,21 @@ export function parseE57PointCloud(
         const rng = decodedFields[fieldIndex.get('sphericalRange')!][r];
         const az = decodedFields[fieldIndex.get('sphericalAzimuth')!][r];
         const el = decodedFields[fieldIndex.get('sphericalElevation')!][r];
+        if (!Number.isFinite(rng) || !Number.isFinite(az) || !Number.isFinite(el)) {
+          throw new PointCloudImportError('INVALID_FORMAT', `E57: non-finite spherical coordinate at record ${written}.`, 'e57');
+        }
         const cEl = Math.cos(el);
         lx = rng * cEl * Math.cos(az);
         ly = rng * cEl * Math.sin(az);
         lz = rng * Math.sin(el);
       }
-      const [wx, wy, wz] = applyPose(lx, ly, lz, scan.pose);
+      if (!Number.isFinite(lx) || !Number.isFinite(ly) || !Number.isFinite(lz)) {
+        throw new PointCloudImportError('INVALID_FORMAT', `E57: non-finite point coordinate at record ${written}.`, 'e57');
+      }
+      const [wx, wy, wz] = applyPose(lx, ly, lz, normalizedPose);
+      if (!Number.isFinite(wx) || !Number.isFinite(wy) || !Number.isFinite(wz)) {
+        throw new PointCloudImportError('INVALID_FORMAT', `E57: non-finite transformed coordinate at record ${written}.`, 'e57');
+      }
       positions[3 * written] = wx;
       positions[3 * written + 1] = wy;
       positions[3 * written + 2] = wz;
@@ -1114,6 +1275,7 @@ export function parseE57PointCloud(
         const normByte = (idx: number) => {
           const f = scan.fields[idx];
           const val = decodedFields[idx][r];
+          if (!Number.isFinite(val)) return 0;
           const den = f.maximum - f.minimum;
           if (den > 1e-12 && f.maximum !== 255) {
             return Math.max(0, Math.min(255, Math.round(((val - f.minimum) / den) * 255)));
@@ -1127,7 +1289,8 @@ export function parseE57PointCloud(
 
       for (const [name, arr] of rawScalars) {
         const sIdx = fieldIndex.get(name)!;
-        arr[written] = decodedFields[sIdx][r];
+        const val = decodedFields[sIdx][r];
+        arr[written] = Number.isFinite(val) ? val : 0;
       }
 
       written++;
@@ -1155,8 +1318,11 @@ export function encodeBinaryE57(input: {
   readonly unit?: PointCloudUnit;
   readonly pageSize?: number;
 }): Uint8Array {
+  if (input.pageSize !== undefined && (!Number.isFinite(input.pageSize) || input.pageSize < 128)) {
+    throw new RangeError(`encodeBinaryE57: pageSize must be a finite number >= 128 (received ${String(input.pageSize)}).`);
+  }
   const n = Math.floor(input.positions.length / 3);
-  const pageSize = Math.max(128, Math.floor(input.pageSize ?? 1024));
+  const pageSize = Math.floor(input.pageSize ?? 1024);
   const payloadPerPage = pageSize - 4;
   const invScale = 1 / unitScaleToMM(input.unit ?? 'm');
   const useDouble = input.positions instanceof Float64Array;

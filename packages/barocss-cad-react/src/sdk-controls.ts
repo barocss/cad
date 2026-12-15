@@ -182,8 +182,11 @@ export function useCadParameters(
     return names.map(name => {
       const def = defMap.get(name);
       const bounds = normalizeBounds(def);
-      const defaultValue = finiteOrUndefined(def?.defaultValue) ?? defaults[name] ?? values[name] ?? 0;
-      const value = values[name] ?? defaultValue;
+      const hasOwnVal = Object.prototype.hasOwnProperty.call(values, name);
+      const ownVal = hasOwnVal ? values[name] : undefined;
+      const defaultValue = finiteOrUndefined(def?.defaultValue) ?? defaults[name] ?? ownVal ?? 0;
+      const value = ownVal ?? defaultValue;
+      const validStep = def?.step !== undefined && Number.isFinite(def.step) && def.step > 0 ? def.step : undefined;
       return {
         name,
         label: def?.label ?? name,
@@ -192,7 +195,7 @@ export function useCadParameters(
         dirty: !Object.is(value, defaultValue),
         ...(bounds.min !== undefined ? { min: bounds.min } : {}),
         ...(bounds.max !== undefined ? { max: bounds.max } : {}),
-        ...(def?.step !== undefined ? { step: def.step } : {}),
+        ...(validStep !== undefined ? { step: validStep } : {}),
         ...(def?.unit !== undefined ? { unit: def.unit } : {}),
       };
     });

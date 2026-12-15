@@ -81,7 +81,9 @@ export function useCadWorkerDocument(
   initialDoc: CadPartDocument | (() => CadPartDocument) | undefined,
   options: UseCadWorkerDocumentOptions,
 ): UseCadDocumentResult {
-  const maxHistory = options.maxHistory ?? 100;
+  const maxHistory = options.maxHistory !== undefined && Number.isFinite(options.maxHistory)
+    ? Math.max(0, Math.floor(options.maxHistory))
+    : 100;
   const autoEvaluate = options.autoEvaluate ?? true;
   const evaluator = options.evaluator;
   const rawEvalOpts = options.evaluationOptions;
@@ -151,6 +153,7 @@ export function useCadWorkerDocument(
       setHistory(h => {
         const next = updater(h.present);
         if (next === h.present) return h;
+        if (maxHistory === 0) return { past: [], present: next, future: [] };
         const past = h.past.length >= maxHistory
           ? [...h.past.slice(h.past.length - maxHistory + 1), h.present]
           : [...h.past, h.present];
@@ -170,7 +173,7 @@ export function useCadWorkerDocument(
   const setParameter = React.useCallback(
     (name: string, value: number) => {
       commit(prev => {
-        if (prev.parameters[name] === value) return prev;
+        if (Object.is(prev.parameters[name], value)) return prev;
         return { ...prev, parameters: { ...prev.parameters, [name]: value } };
       });
     },
@@ -184,7 +187,7 @@ export function useCadWorkerDocument(
       commit(prev => {
         let changed = false;
         for (const [k, v] of entries) {
-          if (prev.parameters[k] !== v) {
+          if (!Object.is(prev.parameters[k], v)) {
             changed = true;
             break;
           }

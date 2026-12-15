@@ -225,7 +225,9 @@ export function serializeDslParametersSnippet(
   parameters: Readonly<Record<string, number>>,
   options: SerializeDslParametersOptions = {},
 ): string {
-  const maxDecimals = options.maxDecimals ?? 3;
+  const maxDecimals = options.maxDecimals !== undefined && Number.isFinite(options.maxDecimals)
+    ? Math.min(12, Math.max(0, Math.trunc(options.maxDecimals)))
+    : 3;
   const format = options.format ?? 'multiline';
   const entries = Object.entries(parameters).filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
   if (entries.length === 0) return 'parameters={{}}';

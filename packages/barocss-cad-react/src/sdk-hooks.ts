@@ -76,7 +76,9 @@ export function useCadDocument(
   initialDoc?: CadPartDocument | (() => CadPartDocument),
   options: UseCadDocumentOptions = {},
 ): UseCadDocumentResult {
-  const maxHistory = options.maxHistory ?? 100;
+  const maxHistory = options.maxHistory !== undefined && Number.isFinite(options.maxHistory)
+    ? Math.max(0, Math.floor(options.maxHistory))
+    : 100;
   const autoEvaluate = options.autoEvaluate ?? true;
   const evaluator = options.evaluator;
   const rawEvalOpts = options.evaluationOptions;
@@ -166,6 +168,7 @@ export function useCadDocument(
       setHistory(state => {
         const next = updater(state.present);
         if (next === state.present) return state;
+        if (maxHistory === 0) return { past: [], present: next, future: [] };
         const past = [...state.past, state.present];
         const trimmed = past.length > maxHistory ? past.slice(past.length - maxHistory) : past;
         return { past: trimmed, present: next, future: [] };
