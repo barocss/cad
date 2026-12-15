@@ -1200,6 +1200,17 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           backgroundColor = [args.backgroundColor[0], args.backgroundColor[1], args.backgroundColor[2]];
         }
 
+        let threshold: number | undefined;
+        if (args.threshold !== undefined) {
+          if (typeof args.threshold !== 'number' || !Number.isFinite(args.threshold) || args.threshold < 0 || args.threshold > 255) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: '`threshold` must be a finite number between 0 and 255.',
+            });
+          }
+          threshold = args.threshold;
+        }
+
         let mask: BinaryMaskInput | undefined;
         if (args.mask !== undefined) {
           if (!Array.isArray(args.mask) && !isRecord(args.mask)) {
@@ -1219,7 +1230,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.padding === 'number' ? { padding: args.padding } : {}),
           ...(typeof args.hiddenLines === 'boolean' ? { hiddenLines: args.hiddenLines } : {}),
           ...(alignMode ? { alignMode } : {}),
-          ...(typeof args.threshold === 'number' ? { threshold: args.threshold } : {}),
+          ...(threshold !== undefined ? { threshold } : {}),
           ...(segmentationMode ? { segmentationMode } : {}),
           ...(backgroundColor ? { backgroundColor } : {}),
           ...(mask !== undefined ? { mask } : {}),

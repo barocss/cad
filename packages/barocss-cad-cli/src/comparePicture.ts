@@ -187,6 +187,28 @@ export interface ExtractedMask {
 }
 
 const MAX_INLINE_RLE_RUNS = 32_768;
+const MAX_MASK_PIXELS = 36_000_000;
+
+function validateMaskDimensions(width: number, height: number, context: string): number {
+  if (
+    typeof width !== 'number' || typeof height !== 'number'
+    || !Number.isInteger(width) || !Number.isInteger(height)
+    || width <= 0 || height <= 0
+  ) {
+    throw invalidMaskError(
+      `${context} dimensions must be positive finite integers (received ${String(width)}x${String(height)}).`,
+      { width, height },
+    );
+  }
+  const totalPixels = width * height;
+  if (!Number.isSafeInteger(totalPixels) || totalPixels > MAX_MASK_PIXELS) {
+    throw invalidMaskError(
+      `${context} dimensions ${width}x${height} (${totalPixels} pixels) exceed maximum allowed ${MAX_MASK_PIXELS} pixels.`,
+      { width, height, totalPixels, maxPixels: MAX_MASK_PIXELS },
+    );
+  }
+  return totalPixels;
+}
 
 function luminanceOfRgb(r: number, g: number, b: number): number {
   return 0.299 * r + 0.587 * g + 0.114 * b;
@@ -246,7 +268,7 @@ function parseBinaryBit(value: unknown, index: number): 0 | 1 {
 }
 
 function parseBinaryMaskInput(input: BinaryMaskInput, width: number, height: number): Uint8Array {
-  const totalPixels = width * height;
+  const totalPixels = validateMaskDimensions(width, height, 'Mask');
 
   if (input instanceof Uint8Array) {
     if (input.length !== totalPixels) {
@@ -452,6 +474,10 @@ function encodePreAlignmentMask(
 
 /** Decodes a `PreAlignmentMask` returned in `ComparePictureReport.reference.preAlignmentMask` back to a 0/1 byte array. */
 export function decodePreAlignmentMask(preMask: PreAlignmentMask): Uint8Array {
+  if (!preMask || typeof preMask !== 'object') {
+    throw invalidMaskError('Pre-alignment mask must be a valid mask object.');
+  }
+  validateMaskDimensions(preMask.width, preMask.height, 'Pre-alignment mask');
   return parseBinaryMaskInput(preMask, preMask.width, preMask.height);
 }
 
@@ -478,13 +504,19 @@ export function extractForegroundSilhouette(
     ? thresholdOrOptions
     : { ...(extraOptions ?? {}), threshold: thresholdOrOptions, label };
   const threshold = opts.threshold ?? 18;
-  const effectiveLabel = opts.label ?? label;
-  const totalPixels = width * height;
-  if (width <= 0 || height <= 0 || rgba.length < totalPixels * 4) {
+  if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0 || threshold > 255) {
     throw new CliRefusalError({
-      code: 'EMPTY_SILHOUETTE',
-      message: `Image ${effectiveLabel} has invalid or empty dimensions (${width}x${height}).`,
+      code: 'VALUE',
+      message: `\`threshold\` must be a finite number between 0 and 255 (received ${String(threshold)}).`,
     });
+  }
+  const effectiveLabel = opts.label ?? label;
+  const totalPixels = validateMaskDimensions(width, height, `Image ${effectiveLabel}`);
+  if (rgba.length < totalPixels * 4) {
+    throw invalidMaskError(
+      `Image ${effectiveLabel} RGBA buffer length ${rgba.length} is shorter than required ${totalPixels * 4} bytes for ${width}x${height}.`,
+      { width, height, requiredBytes: totalPixels * 4, actualBytes: rgba.length },
+    );
   }
 
   let transparentPixels = 0;

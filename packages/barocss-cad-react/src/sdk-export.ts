@@ -12,7 +12,7 @@ import {
   sanitizeExportFileStem,
   type StepExportOptions,
 } from '@barocss/cad/io';
-import type { CadPartOutput, CadPartSnapshot } from '@barocss/cad';
+import type { CadPartSnapshot } from '@barocss/cad';
 import {
   applyBreakViewToDocument,
   type BreakViewOptions,
@@ -181,17 +181,34 @@ function collectProjectionItems(input: CadExportInput): ProjectionItem[] {
   return items;
 }
 
-function resolveFirstOutput(input: CadExportInput): CadPartOutput | null {
-  if (input.snapshot && input.snapshot.outputs.length > 0) {
-    return input.snapshot.outputs[0];
+interface StlExportEntry {
+  readonly id: string;
+  readonly brep: Brep;
+}
+
+function collectStlEntries(input: CadExportInput): StlExportEntry[] {
+  const out: StlExportEntry[] = [];
+  if (input.snapshot) {
+    for (const output of input.snapshot.outputs) {
+      out.push({ id: output.id, brep: output.brep });
+    }
   }
-  const breps = collectBreps(input);
-  if (breps.length === 0) return null;
-  const first = breps[0];
-  return {
-    id: first.bodies[0]?.id ?? 'body',
-    brep: first,
-  } as unknown as CadPartOutput;
+  if (input.brep) {
+    out.push({ id: input.brep.bodies[0]?.id ?? 'body', brep: input.brep });
+  }
+  if (input.breps) {
+    input.breps.forEach((brep, idx) => {
+      out.push({ id: brep.bodies[0]?.id ?? `body_${idx}`, brep });
+    });
+  }
+  if (out.length === 0 && input.items) {
+    input.items.forEach((item, idx) => {
+      if (item.kind === 'brep') {
+        out.push({ id: item.id ?? item.brep.bodies[0]?.id ?? `body_${idx}`, brep: item.brep });
+      }
+    });
+  }
+  return out;
 }
 
 function buildProjectionDoc(
@@ -247,6 +264,9 @@ export function buildCadExportArtifact(
   format: CadExportFormat,
   options: CadExportOptions = {},
 ): CadExportArtifact {
+  if (!Object.prototype.hasOwnProperty.call(FORMAT_META, format)) {
+    throw new Error(`Unsupported CAD export format: "${String(format)}".`);
+  }
   const meta = FORMAT_META[format];
   const rawStem = options.filename ?? options.titleBlock?.title ?? input.snapshot?.outputs[0]?.id ?? 'cad-part';
   const stem = sanitizeExportFileStem(rawStem);
@@ -273,25 +293,79 @@ export function buildCadExportArtifact(
   }
 
   if (format === 'stl' || format === 'stl-ascii') {
-    const output = resolveFirstOutput(input);
-    if (!output) {
+    const entries = collectStlEntries(input);
+    if (entries.length === 0) {
       throw new Error('Cannot export STL: no B-rep geometry available.');
     }
-    const mesh = tessellateBrep(
-      output.brep,
-      options.segmentsPerQuarter !== undefined ? { segmentsPerQuarter: options.segmentsPerQuarter } : undefined,
-    );
-    let bytes: Uint8Array;
-    if (format === 'stl-ascii') {
-      const faceNames = new Map(output.brep.faces.map(f => [f.id, f.name ?? f.id]));
-      const groups = mesh.faces.map(mf => ({
-        name: faceNames.get(mf.faceId) ?? mf.faceId,
-        indices: mesh.indices.subarray(mf.indexOffset, mf.indexOffset + mf.indexCount),
-      }));
-      bytes = encodeNamedFaceAsciiStl(mesh.positions, groups);
-    } else {
-      bytes = encodeBinaryStl(mesh.positions, mesh.indices, stem);
+    if (
+      options.segmentsPerQuarter !== undefined
+      && (!Number.isFinite(options.segmentsPerQuarter) || options.segmentsPerQuarter < 1)
+    ) {
+      throw new Error(`Invalid segmentsPerQuarter: ${String(options.segmentsPerQuarter)}. Expected a finite number >= 1.`);
     }
+    const tessOptions = options.segmentsPerQuarter !== undefined
+      ? { segmentsPerQuarter: options.segmentsPerQuarter }
+      : undefined;
+    const meshes = entries.map(entry => ({
+      entry,
+      mesh: tessellateBrep(entry.brep, tessOptions),
+    }));
+
+    let positions: Float64Array | Float32Array;
+    let indices: Uint32Array;
+    const asciiGroups: { name: string; indices: Uint32Array }[] = [];
+
+    if (meshes.length === 1) {
+      const { entry, mesh } = meshes[0];
+      positions = mesh.positions;
+      indices = mesh.indices;
+      if (format === 'stl-ascii') {
+        const faceNames = new Map(entry.brep.faces.map(f => [f.id, f.name ?? f.id]));
+        for (const mf of mesh.faces) {
+          asciiGroups.push({
+            name: faceNames.get(mf.faceId) ?? mf.faceId,
+            indices: mesh.indices.subarray(mf.indexOffset, mf.indexOffset + mf.indexCount),
+          });
+        }
+      }
+    } else {
+      let totalPosFloats = 0;
+      let totalIndices = 0;
+      for (const { mesh } of meshes) {
+        totalPosFloats += mesh.positions.length;
+        totalIndices += mesh.indices.length;
+      }
+      const mergedPositions = new Float64Array(totalPosFloats);
+      const mergedIndices = new Uint32Array(totalIndices);
+      let posCursor = 0;
+      let idxCursor = 0;
+
+      for (const { entry, mesh } of meshes) {
+        const vertexOffset = posCursor / 3;
+        mergedPositions.set(mesh.positions, posCursor);
+        const bodyIdxStart = idxCursor;
+        for (let i = 0; i < mesh.indices.length; i++) {
+          mergedIndices[idxCursor++] = mesh.indices[i] + vertexOffset;
+        }
+        if (format === 'stl-ascii') {
+          const faceNames = new Map(entry.brep.faces.map(f => [f.id, f.name ?? f.id]));
+          for (const mf of mesh.faces) {
+            const rawFaceName = faceNames.get(mf.faceId) ?? mf.faceId;
+            asciiGroups.push({
+              name: `${entry.id}_${rawFaceName}`,
+              indices: mergedIndices.subarray(bodyIdxStart + mf.indexOffset, bodyIdxStart + mf.indexOffset + mf.indexCount),
+            });
+          }
+        }
+        posCursor += mesh.positions.length;
+      }
+      positions = mergedPositions;
+      indices = mergedIndices;
+    }
+
+    const bytes = format === 'stl-ascii'
+      ? encodeNamedFaceAsciiStl(positions, asciiGroups)
+      : encodeBinaryStl(positions, indices, stem);
     return {
       format,
       filename,
@@ -450,7 +524,14 @@ export function useCadExport(
   const download = React.useCallback(
     (format: CadExportFormat, override?: CadExportOptions): CadExportArtifact => {
       const artifact = exportArtifact(format, override);
-      triggerCadExportDownload(artifact);
+      try {
+        triggerCadExportDownload(artifact);
+      } catch (cause) {
+        const err = toError(cause);
+        setError(err);
+        optionsRef.current.onError?.(err);
+        throw err;
+      }
       return artifact;
     },
     [exportArtifact],

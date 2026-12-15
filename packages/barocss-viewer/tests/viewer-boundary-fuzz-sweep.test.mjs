@@ -274,3 +274,99 @@ test('#3963 fuzz: section-plane and review-plugin reject or safely guard NaN/Inf
   assert.equal(summary.unchangedCount, 1);
   assert.equal(summary.modifiedCount, 0);
 });
+
+test('#3975 fallback-presenter: X-axis parallel eye/up produces rank-3 2D projection (never collapses to 1D horizontal line)', async () => {
+  // Record all projected 2D triangle vertices drawn by the 2D Canvas fallback core.
+  for (const [eye, up] of [
+    [[10, 0, 0], [1, 0, 0]],
+    [[10, 0, 0], [-1, 0, 0]],
+    [[-10, 0, 0], [1, 0, 0]],
+    [[-10, 0, 0], [-1, 0, 0]],
+  ]) {
+    const drawnPoints = [];
+    const mockCanvas = {
+      width: 400,
+      height: 300,
+      getContext(kind) {
+        if (kind !== '2d') return null;
+        return {
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          fillRect() {},
+          beginPath() {},
+          moveTo(x, y) { drawnPoints.push([x, y]); },
+          lineTo(x, y) { drawnPoints.push([x, y]); },
+          closePath() {},
+          fill() {},
+          stroke() {},
+        };
+      },
+    };
+    const { core } = createFallbackCore(mockCanvas, [0.95, 0.95, 0.95], '2d-canvas');
+    const geom = core.createGeometry({
+      // +X and -X faces of a [-1, 1]^3 cube
+      positions: new Float32Array([
+        1, -1, -1,  1, 1, -1,  1, 1, 1,  1, -1, 1,
+        -1, -1, -1,  -1, -1, 1,  -1, 1, 1,  -1, 1, -1,
+      ]),
+      indices: new Uint32Array([
+        0, 1, 2, 0, 2, 3,
+        4, 5, 6, 4, 6, 7,
+      ]),
+      topology: 'triangles',
+    });
+    core.add(geom, { material: { color: [0.2, 0.5, 0.8], doubleSided: true } });
+    core.camera.position = eye;
+    core.camera.target = [0, 0, 0];
+    core.camera.up = up;
+    core.camera.fovY = 45;
+    core.camera.near = 0.1;
+    core.camera.far = 100;
+    core.render();
+
+    assert.ok(drawnPoints.length >= 6, `expected projected triangles for eye=${eye} up=${up}, got ${drawnPoints.length} vertices`);
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const [sx, sy] of drawnPoints) {
+      assert.ok(Number.isFinite(sx) && Number.isFinite(sy), `projected vertex must be finite: [${sx}, ${sy}]`);
+      if (sx < minX) minX = sx;
+      if (sx > maxX) maxX = sx;
+      if (sy < minY) minY = sy;
+      if (sy > maxY) maxY = sy;
+    }
+    assert.ok(maxX - minX > 10, `X span collapsed (${maxX - minX}) for eye=${eye} up=${up}`);
+    assert.ok(maxY - minY > 10, `Y span collapsed to 1D line (${maxY - minY}) for eye=${eye} up=${up}`);
+    core.dispose();
+  }
+
+  // Verify setSize(NaN, 200) keeps previous valid width while applying finite height
+  const mockCanvas = {
+    width: 320,
+    height: 240,
+    getContext(kind) {
+      if (kind !== '2d') return null;
+      return {
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        fillRect() {},
+        beginPath() {},
+        moveTo() {},
+        lineTo() {},
+        closePath() {},
+        fill() {},
+        stroke() {},
+      };
+    },
+  };
+  const { core } = createFallbackCore(mockCanvas, [0.9, 0.9, 0.9], '2d-canvas');
+  core.setSize(Number.NaN, 200);
+  const snap = await core.capture();
+  assert.equal(snap.width, 320);
+  assert.equal(snap.height, 200);
+  assert.equal(snap.data.length, 320 * 200 * 4);
+  core.dispose();
+});
