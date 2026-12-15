@@ -25,7 +25,6 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
      - `dfm-printing` — `analyze_dfm` for FDM/SLA/SLS 3D printing, CNC machining, injection molding
      - `tolerances` — `analyze_tolerance` worst-case & RSS stack-up, Cpk, datum chains
      - `exchange` — STEP, STL, GLB, DXF, SVG, PDF export/import & timeline script replay
-     - `code-cad` — bidirectional `.codecad` DSL authoring (`doc_to_codecad`, `codecad_to_doc`, `codecad_diff`), syntax recovery & DSL vs command-script boundary
      - `checking` — strict `check` gate, `expectedRevision` safety, `compare_picture`, Safe Save
 
 3. **Model Parametrically & Edit Directly (Never Hardcode Critical Dimensions)**

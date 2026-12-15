@@ -14,7 +14,6 @@ export type DomainSkillTopic =
   | 'dfm-printing'
   | 'tolerances'
   | 'exchange'
-  | 'code-cad'
   | 'checking';
 
 export interface DomainSkillMeta {
@@ -89,13 +88,6 @@ export const DOMAIN_SKILL_CATALOG: readonly DomainSkillMeta[] = Object.freeze([
     summary: 'Deterministic STEP, STL, GLB, DXF, SVG, PDF export/import and timeline script replay.',
     relativePath: 'skills/barocss-cad/domains/exchange.md',
     tags: Object.freeze(['step', 'stl', 'glb', 'dxf', 'svg', 'pdf', 'replay']),
-  }),
-  Object.freeze({
-    topic: 'code-cad',
-    title: 'Code-CAD DSL Authoring & Diff Workflow',
-    summary: 'Bidirectional zero-eval .codecad DSL (doc_to_codecad, codecad_to_doc, codecad_diff), CLI export/import, and DSL vs Command Script boundary.',
-    relativePath: 'skills/barocss-cad/domains/code-cad.md',
-    tags: Object.freeze(['code-cad', 'codecad', 'dsl', 'diff', 'parameters', 'builders']),
   }),
   Object.freeze({
     topic: 'checking',
