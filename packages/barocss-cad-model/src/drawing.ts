@@ -14,6 +14,12 @@ export * from './drawing/detail';
 export * from './drawing/tolerance';
 export * from './drawing/layout';
 export * from './drawing/table';
+export {
+  familyTableSource,
+  csvGeneralTableSource,
+  parseCsvToTableContent,
+  exportTableContentToCsv,
+} from './drawing/familyTable';
 export * from './drawing/welds';
 export * from './drawing/baseline';
 export { minorDiameter, threadMarks, threadCallouts, type DrawingThreadCallout } from './drawing/threads';

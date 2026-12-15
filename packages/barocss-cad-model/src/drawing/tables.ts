@@ -12,6 +12,7 @@ import { weldListSource } from '../frames/welds';
 import { elementsSource, glandsSource, springsSource } from './elementTables';
 import type { Bom } from '../bom/core';
 import { fitDimensionTable, type FitListContext } from './fitList';
+import { csvGeneralTableSource, familyTableSource } from './familyTable';
 
 /** `bom` (O147 B2): the BOM, worked out by the caller (the studio through its engine worker), for the 'bom' source. */
 export interface TableSourceContext { doc: StudioDoc; bodies?: readonly BodyResult[]; bom?: Bom; /** Unscoped doc and the same build's resolved sheet, with whole settings. */ drawing?: FitListContext }
@@ -74,11 +75,19 @@ export function bomSource(ctx: TableSourceContext): TableContent | { error: stri
 }
 
 /** The sources by name. A cut list (FR4b, the kernel lane's) is registered here as 'cut-list'; the weld list (FRd1) as 'weld-list'. */
-export const TABLE_SOURCES: Record<string, TableSource> = { bends: bendTable, 'cut-list': cutListSource, 'weld-list': weldListSource, elements: elementsSource, springs: springsSource, glands: glandsSource, bom: bomSource, fits: ctx => fitDimensionTable(ctx.doc, ctx.drawing) };
+export const TABLE_SOURCES: Record<string, TableSource> = { bends: bendTable, 'cut-list': cutListSource, 'weld-list': weldListSource, elements: elementsSource, springs: springsSource, glands: glandsSource, bom: bomSource, fits: ctx => fitDimensionTable(ctx.doc, ctx.drawing), family: ctx => familyTableSource(ctx), csv: ctx => csvGeneralTableSource(ctx) };
 
 /** A table's content: given, or its source's; an unknown or refusing source as its error. */
 export function tableContent(t: DrawingTable, ctx: TableSourceContext): TableContent | { error: string } {
   if (!t.from) return { ...(t.title ? { title: t.title } : {}), columns: t.columns ?? [], rows: t.rows ?? [] };
+  if (t.from === 'family') {
+    const c = familyTableSource(ctx, t.family);
+    return 'error' in c ? c : t.title ? { ...c, title: t.title } : c;
+  }
+  if (t.from === 'csv') {
+    const c = csvGeneralTableSource(ctx, t.csv);
+    return 'error' in c ? c : t.title ? { ...c, title: t.title } : c;
+  }
   const s = TABLE_SOURCES[t.from];
   if (!s) return { error: `no table source "${t.from}" (sources: ${Object.keys(TABLE_SOURCES).join(', ')})` };
   const c = s(ctx);

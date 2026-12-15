@@ -12,6 +12,7 @@ import type {
   ChamferDimensionData,
   CircleSeparationDimensionData,
   CircleSeparationMode,
+  CsvTableSource,
   CylinderDiameterDimensionData,
   CylinderFaceRef,
   DetailRef,
@@ -52,6 +53,7 @@ import type {
   EdgeConditionDirection,
   EdgeConditionSign,
   EdgeRef,
+  FamilyTableConfig,
   ForeshortenedRadius,
   LinearArrowPlacement,
   LinearArrowSide,
@@ -86,6 +88,7 @@ export type {
   ChamferDimensionData,
   CircleSeparationDimensionData,
   CircleSeparationMode,
+  CsvTableSource,
   CylinderDiameterDimensionData,
   CylinderFaceRef,
   DetailRef,
@@ -125,6 +128,7 @@ export type {
   EdgeConditionDirection,
   EdgeConditionSign,
   EdgeRef,
+  FamilyTableConfig,
   ForeshortenedRadius,
   LinearArrowPlacement,
   LinearArrowSide,
@@ -300,6 +304,8 @@ export function readDrawing(raw: unknown): DrawingSettings {
   return {
     sheet: r.sheet === 'A3' ? 'A3' : d.sheet,
     ...(r.scope !== undefined ? { scope: r.scope } : {}),
+    ...(typeof r.configurationRowId === 'string' && r.configurationRowId.trim() ? { configurationRowId: r.configurationRowId.trim() } : {}),
+    ...(typeof r.configuration === 'string' && r.configuration.trim() ? { configuration: r.configuration.trim() } : {}),
     ...(typeof r.scale === 'number' && r.scale > 0 ? { scale: r.scale } : {}),
     projection: r.projection === 'first' ? 'first' : 'third',
     ...(r.standard === 'iso' || r.standard === 'asme' ? { standard: r.standard } : {}),
@@ -748,17 +754,69 @@ const isXY = (p: unknown): p is XY => Array.isArray(p) && p.length === 2 && p.ev
 const CORNERS: readonly TableCorner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
 const cellOk = (c: unknown) => c === null || (typeof c === 'number' && Number.isFinite(c)) || (typeof c === 'string' && c.length <= 120);
 const columnOk = (c: unknown) => { const x = c as TableColumn; return !!x && typeof x.key === 'string' && typeof x.label === 'string' && x.label.length <= 120 && (x.unit === undefined || (typeof x.unit === 'string' && x.unit.length <= 20)) && (x.align === undefined || ['start', 'middle', 'end'].includes(x.align)) && (x.digits === undefined || (Number.isInteger(x.digits) && x.digits >= 0 && x.digits <= 6)); };
+const stringListOk = (arr: unknown, maxLen = 40): arr is string[] =>
+  Array.isArray(arr) && arr.length <= maxLen && arr.every(s => typeof s === 'string' && s.trim().length > 0 && s.length <= 120);
+const familyConfigOk = (raw: unknown): raw is FamilyTableConfig => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const f = raw as FamilyTableConfig;
+  if (f.parameters !== undefined && !stringListOk(f.parameters, 20)) return false;
+  if (f.suppressedFeatures !== undefined && !stringListOk(f.suppressedFeatures, 20)) return false;
+  if (f.rowIds !== undefined && !stringListOk(f.rowIds, 200)) return false;
+  if (f.includeRowId !== undefined && typeof f.includeRowId !== 'boolean') return false;
+  if (f.includePartNumber !== undefined && typeof f.includePartNumber !== 'boolean') return false;
+  if (f.includeDescription !== undefined && typeof f.includeDescription !== 'boolean') return false;
+  if (f.digits !== undefined && (!Number.isInteger(f.digits) || f.digits < 0 || f.digits > 6)) return false;
+  if (f.unit !== undefined && (typeof f.unit !== 'string' || f.unit.length > 20)) return false;
+  return true;
+};
+const csvSourceOk = (raw: unknown): raw is CsvTableSource => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const c = raw as CsvTableSource;
+  if (typeof c.content !== 'string' || !c.content.trim() || c.content.length > 200_000) return false;
+  if (c.sourceName !== undefined && (typeof c.sourceName !== 'string' || c.sourceName.length > 200)) return false;
+  if (c.delimiter !== undefined && c.delimiter !== ',' && c.delimiter !== ';' && c.delimiter !== '\t') return false;
+  if (c.hasHeader !== undefined && typeof c.hasHeader !== 'boolean') return false;
+  if (c.digits !== undefined && (!Number.isInteger(c.digits) || c.digits < 0 || c.digits > 6)) return false;
+  if (c.units !== undefined) {
+    if (!c.units || typeof c.units !== 'object' || Array.isArray(c.units)) return false;
+    for (const [k, v] of Object.entries(c.units)) {
+      if (!k || typeof v !== 'string' || v.length > 20) return false;
+    }
+  }
+  return true;
+};
 /** A table kept when whole: 1–20 columns and at most 200 rows each as long (given content), or a source's name. */
 const isTable = (v: unknown): v is DrawingTable => {
   const x = v as DrawingTable;
   if (!x || typeof x.id !== 'string' || !x.id || (x.title !== undefined && (typeof x.title !== 'string' || x.title.length > 120)) || (x.at !== undefined && !isXY(x.at)) || (x.corner !== undefined && !CORNERS.includes(x.corner)) || (x.whole !== undefined && typeof x.whole !== 'boolean')) return false;
-  if (x.from !== undefined) return typeof x.from === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(x.from) && x.columns === undefined && x.rows === undefined;
+  if (x.from !== undefined) {
+    if (typeof x.from !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/.test(x.from) || x.columns !== undefined || x.rows !== undefined) return false;
+    if (x.family !== undefined && (x.from !== 'family' || !familyConfigOk(x.family))) return false;
+    if (x.csv !== undefined && (x.from !== 'csv' || !csvSourceOk(x.csv))) return false;
+    return true;
+  }
   return Array.isArray(x.columns) && x.columns.length >= 1 && x.columns.length <= 20 && x.columns.every(columnOk) && Array.isArray(x.rows) && x.rows.length <= 200 && x.rows.every(r => Array.isArray(r) && r.length === x.columns!.length && r.every(cellOk));
 };
 function readTables(raw: unknown): DrawingTable[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>(), out: DrawingTable[] = [];
-  for (const v of raw) if (isTable(v) && !seen.has(v.id)) { seen.add(v.id); out.push(JSON.parse(JSON.stringify({ id: v.id, ...(v.title ? { title: v.title } : {}), ...(v.from ? { from: v.from } : { columns: v.columns, rows: v.rows }), ...(v.whole ? { whole: true } : {}), ...(v.at ? { at: v.at } : {}), ...(v.corner ? { corner: v.corner } : {}) })) as DrawingTable); }
+  for (const v of raw) if (isTable(v) && !seen.has(v.id)) {
+    seen.add(v.id);
+    out.push(JSON.parse(JSON.stringify({
+      id: v.id,
+      ...(v.title ? { title: v.title } : {}),
+      ...(v.from
+        ? {
+            from: v.from,
+            ...(v.family ? { family: v.family } : {}),
+            ...(v.csv ? { csv: v.csv } : {}),
+          }
+        : { columns: v.columns, rows: v.rows }),
+      ...(v.whole ? { whole: true } : {}),
+      ...(v.at ? { at: v.at } : {}),
+      ...(v.corner ? { corner: v.corner } : {}),
+    })) as DrawingTable);
+  }
   return out;
 }
 const isNote = (n: unknown): n is DrawingNote => !!n && typeof (n as DrawingNote).id === 'string' && typeof (n as DrawingNote).text === 'string' && isXY((n as DrawingNote).at);

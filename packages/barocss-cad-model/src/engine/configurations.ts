@@ -14,18 +14,28 @@ import type {
   PartInstance,
   StudioDoc,
 } from '../doc/types';
-import { featureId } from '../doc/ids';
+import {
+  allocateConfigurationRowId,
+  featureId,
+  nextConfigurationRowSerial,
+  withConfigurationRowIds,
+} from '../doc/ids';
+import { dimParameterNames, isValidDimExpr, resolveDim } from '../doc/dim';
 import { evaluatePart, type EvalResult } from './evaluate';
+import { syncParameterDrivenExpressions } from './parameterUsages';
 
 export interface ConfigurationTableValidationIssue {
   readonly code:
     | 'CONFIG_DUPLICATE_ID'
     | 'CONFIG_EMPTY_ID'
+    | 'CONFIG_DUPLICATE_ROW_ID'
+    | 'CONFIG_RETIRED_ROW_ID'
     | 'CONFIG_UNKNOWN_PARENT'
     | 'CONFIG_INHERITANCE_CYCLE'
     | 'CONFIG_UNKNOWN_DEFAULT'
     | 'CONFIG_UNKNOWN_ACTIVE'
     | 'CONFIG_INVALID_PARAMETER'
+    | 'CONFIG_INVALID_EXPRESSION'
     | 'CONFIG_UNKNOWN_FEATURE'
     | 'CONFIG_UNKNOWN_OCCURRENCE'
     | 'CONFIG_UNKNOWN_CHILD_CONFIG';
@@ -40,12 +50,14 @@ export interface ConfigurationTableValidationResult {
 }
 
 export interface ResolvedConfigurationRow {
+  readonly rowId?: string;
   readonly id: string;
   readonly name: string;
   readonly description?: string;
   readonly partNumber?: string;
   readonly inheritanceChain: readonly string[];
   readonly parameters: Readonly<Record<string, number>>;
+  readonly parameterExpressions: Readonly<Record<string, string>>;
   readonly suppressedFeatures: Readonly<Record<string, boolean>>;
   readonly bodyLooks: Readonly<Record<string, ConfigurationAppearanceOverride>>;
   readonly occurrences: Readonly<Record<string, ConfigurationOccurrenceOverride>>;
@@ -101,6 +113,8 @@ export function migrateLegacyConfigurations(doc: StudioDoc): ConfigurationDesign
   if (doc.designTable) {
     return {
       version: 1,
+      ...(doc.designTable.nextRowId !== undefined ? { nextRowId: doc.designTable.nextRowId } : {}),
+      ...(doc.designTable.retiredRowIds?.length ? { retiredRowIds: [...doc.designTable.retiredRowIds] } : {}),
       ...(doc.designTable.defaultConfigurationId ? { defaultConfigurationId: doc.designTable.defaultConfigurationId } : {}),
       ...(doc.designTable.activeConfigurationId ? { activeConfigurationId: doc.designTable.activeConfigurationId } : {}),
       rows: doc.designTable.rows.map(cfgTableCloneRow),
@@ -112,6 +126,7 @@ export function migrateLegacyConfigurations(doc: StudioDoc): ConfigurationDesign
   for (let i = 0; i < keys.length; i++) {
     const id = keys[i];
     rows.push({
+      rowId: `cfg_${i + 1}`,
       id,
       name: id,
       parameters: { ...legacy[id] },
@@ -119,6 +134,7 @@ export function migrateLegacyConfigurations(doc: StudioDoc): ConfigurationDesign
   }
   return {
     version: 1,
+    nextRowId: rows.length + 1,
     ...(rows.length > 0 ? { defaultConfigurationId: rows[0].id } : {}),
     rows,
   };
@@ -126,6 +142,7 @@ export function migrateLegacyConfigurations(doc: StudioDoc): ConfigurationDesign
 
 function cfgTableCloneRow(row: ConfigurationRow): ConfigurationRow {
   const copy: ConfigurationRow = {
+    ...(row.rowId !== undefined ? { rowId: row.rowId } : {}),
     id: row.id,
     name: row.name,
   };
@@ -133,6 +150,7 @@ function cfgTableCloneRow(row: ConfigurationRow): ConfigurationRow {
   if (row.description !== undefined) copy.description = row.description;
   if (row.partNumber !== undefined) copy.partNumber = row.partNumber;
   if (row.parameters !== undefined) copy.parameters = { ...row.parameters };
+  if (row.parameterExpressions !== undefined) copy.parameterExpressions = { ...row.parameterExpressions };
   if (row.suppressedFeatures !== undefined) copy.suppressedFeatures = { ...row.suppressedFeatures };
   if (row.bodyLooks !== undefined) {
     const looks: Record<string, ConfigurationAppearanceOverride> = {};
@@ -174,23 +192,128 @@ function cfgTableFindFeatureIdx(nodes: readonly ModelNode[], featureKey: string)
   return -1;
 }
 
+/**
+ * Finds a configuration row by immutable `rowId` (priority 1), `id` (priority 2), or `name` (priority 3).
+ * Preserves rename stability whenever callers reference `rowId` (#3872).
+ */
+export function findConfigurationRow(
+  table: Pick<ConfigurationDesignTable, 'rows'> | null | undefined,
+  selector: string | undefined,
+): ConfigurationRow | null {
+  if (!table || !selector) return null;
+  for (let i = 0; i < table.rows.length; i++) {
+    if (table.rows[i].rowId === selector) return table.rows[i];
+  }
+  for (let i = 0; i < table.rows.length; i++) {
+    if (table.rows[i].id === selector) return table.rows[i];
+  }
+  for (let i = 0; i < table.rows.length; i++) {
+    if (table.rows[i].name === selector) return table.rows[i];
+  }
+  return null;
+}
+
+/**
+ * Evaluates row-scoped numeric formula expressions (`parameterExpressions`) over `baseScope` using the
+ * safe, zero-`eval` `resolveDim` expression engine, supporting cross-parameter dependencies in topological order.
+ */
+function evaluateRowParameterExpressions(
+  baseScope: Readonly<Record<string, number>>,
+  expressions: Readonly<Record<string, string>>,
+): { readonly ok: true; readonly values: Record<string, number> } | { readonly ok: false; readonly key: string; readonly message: string } {
+  const keys = Object.keys(expressions);
+  if (keys.length === 0) return { ok: true, values: {} };
+  const scope: Record<string, number> = { ...baseScope };
+  const resolved: Record<string, number> = {};
+  const remaining = new Map<string, string>();
+  for (const k of keys) {
+    const rawExpr = expressions[k];
+    const expr = typeof rawExpr === 'string' ? rawExpr.trim() : '';
+    if (!expr || !isValidDimExpr(expr)) {
+      return { ok: false, key: k, message: `Invalid formula expression '${String(rawExpr)}' for parameter '${k}'.` };
+    }
+    remaining.set(k, expr);
+  }
+  // Iterative topological evaluation so dependent formulas resolve cleanly while cycles fail deterministically
+  for (let pass = 0; pass <= keys.length && remaining.size > 0; pass++) {
+    let progressed = false;
+    for (const [k, expr] of Array.from(remaining.entries())) {
+      const deps = dimParameterNames({ expr });
+      if (deps.some(d => remaining.has(d))) continue;
+      const val = resolveDim({ expr }, scope);
+      if (val === null || !Number.isFinite(val)) {
+        return { ok: false, key: k, message: `Formula '${expr}' for parameter '${k}' did not evaluate to a finite number.` };
+      }
+      scope[k] = val;
+      resolved[k] = val;
+      remaining.delete(k);
+      progressed = true;
+    }
+    if (!progressed) break;
+  }
+  if (remaining.size > 0) {
+    const stuck = Array.from(remaining.keys())[0];
+    return {
+      ok: false,
+      key: stuck,
+      message: `Formula '${remaining.get(stuck)}' for parameter '${stuck}' contains a cyclic or unresolved dependency.`,
+    };
+  }
+  return { ok: true, values: resolved };
+}
+
+function collectInheritedParameterContext(
+  target: ConfigurationRow,
+  table: Pick<ConfigurationDesignTable, 'rows'>,
+  baseParameters?: Readonly<Record<string, number>>,
+): { readonly cycle: boolean; readonly params: Record<string, number>; readonly exprs: Record<string, string> } {
+  const chain: ConfigurationRow[] = [];
+  const visited = new Set<ConfigurationRow>();
+  let curr: ConfigurationRow | null = target;
+  while (curr !== null) {
+    if (visited.has(curr)) {
+      return { cycle: true, params: {}, exprs: {} };
+    }
+    visited.add(curr);
+    chain.push(curr);
+    curr = curr.parentId ? findConfigurationRow(table, curr.parentId) : null;
+  }
+  chain.reverse();
+  const params: Record<string, number> = { ...(baseParameters ?? {}) };
+  const exprs: Record<string, string> = {};
+  for (const r of chain) {
+    if (r.parameters) {
+      for (const [k, v] of Object.entries(r.parameters)) {
+        if (typeof v === 'number' && Number.isFinite(v)) params[k] = v;
+      }
+    }
+    if (r.parameterExpressions) {
+      for (const [k, v] of Object.entries(r.parameterExpressions)) {
+        exprs[k] = v;
+      }
+    }
+  }
+  return { cycle: false, params, exprs };
+}
+
 function cfgTableHasCycle(
-  startId: string,
-  rowById: ReadonlyMap<string, ConfigurationRow>,
+  startRow: ConfigurationRow,
+  table: Pick<ConfigurationDesignTable, 'rows'>,
 ): boolean {
-  const visited = new Set<string>();
-  let curr: string | undefined = startId;
-  while (curr !== undefined) {
+  const visited = new Set<ConfigurationRow>();
+  let curr: ConfigurationRow | null = startRow;
+  while (curr !== null) {
     if (visited.has(curr)) return true;
     visited.add(curr);
-    curr = rowById.get(curr)?.parentId;
+    curr = curr.parentId ? findConfigurationRow(table, curr.parentId) : null;
   }
   return false;
 }
 
 /**
- * Validates a document's `ConfigurationDesignTable` for duplicate IDs, inheritance cycles, invalid parameter values,
- * unknown feature keys, and unknown assembly occurrence or child configuration references.
+ * Validates a document's `ConfigurationDesignTable` for duplicate IDs / rowIds, retired rowId reuse,
+ * inheritance cycles, invalid parameter values / formula expressions, unknown feature keys, and
+ * unknown assembly occurrence or child configuration references.
  */
 export function validateConfigurationTable(
   doc: StudioDoc,
@@ -199,6 +322,8 @@ export function validateConfigurationTable(
   if (!table) return { valid: true, issues: [] };
   const issues: ConfigurationTableValidationIssue[] = [];
   const rowById = new Map<string, ConfigurationRow>();
+  const rowByRowId = new Map<string, ConfigurationRow>();
+  const retiredSet = new Set<string>(table.retiredRowIds ?? []);
 
   for (let i = 0; i < table.rows.length; i++) {
     const row = table.rows[i];
@@ -215,16 +340,43 @@ export function validateConfigurationTable(
       continue;
     }
     rowById.set(row.id, row);
+
+    if (row.rowId !== undefined) {
+      if (!row.rowId.trim()) {
+        issues.push({
+          code: 'CONFIG_EMPTY_ID',
+          configurationId: row.id,
+          field: 'rowId',
+          message: `Configuration '${row.id}' has an empty rowId.`,
+        });
+      } else if (retiredSet.has(row.rowId)) {
+        issues.push({
+          code: 'CONFIG_RETIRED_ROW_ID',
+          configurationId: row.id,
+          field: 'rowId',
+          message: `Configuration '${row.id}' reuses retired rowId '${row.rowId}'.`,
+        });
+      } else if (rowByRowId.has(row.rowId)) {
+        issues.push({
+          code: 'CONFIG_DUPLICATE_ROW_ID',
+          configurationId: row.id,
+          field: 'rowId',
+          message: `Duplicate configuration rowId '${row.rowId}'.`,
+        });
+      } else {
+        rowByRowId.set(row.rowId, row);
+      }
+    }
   }
 
-  if (table.defaultConfigurationId && !rowById.has(table.defaultConfigurationId)) {
+  if (table.defaultConfigurationId && !findConfigurationRow(table, table.defaultConfigurationId)) {
     issues.push({
       code: 'CONFIG_UNKNOWN_DEFAULT',
       configurationId: table.defaultConfigurationId,
       message: `Default configuration '${table.defaultConfigurationId}' does not exist in design table.`,
     });
   }
-  if (table.activeConfigurationId && !rowById.has(table.activeConfigurationId)) {
+  if (table.activeConfigurationId && !findConfigurationRow(table, table.activeConfigurationId)) {
     issues.push({
       code: 'CONFIG_UNKNOWN_ACTIVE',
       configurationId: table.activeConfigurationId,
@@ -241,14 +393,14 @@ export function validateConfigurationTable(
   for (let i = 0; i < table.rows.length; i++) {
     const row = table.rows[i];
     if (row.parentId !== undefined) {
-      if (!rowById.has(row.parentId)) {
+      if (!findConfigurationRow(table, row.parentId)) {
         issues.push({
           code: 'CONFIG_UNKNOWN_PARENT',
           configurationId: row.id,
           field: 'parentId',
           message: `Configuration '${row.id}' references unknown parent '${row.parentId}'.`,
         });
-      } else if (cfgTableHasCycle(row.id, rowById)) {
+      } else if (cfgTableHasCycle(row, table)) {
         issues.push({
           code: 'CONFIG_INHERITANCE_CYCLE',
           configurationId: row.id,
@@ -269,6 +421,21 @@ export function validateConfigurationTable(
             configurationId: row.id,
             field: `parameters.${k}`,
             message: `Parameter override '${k}' in configuration '${row.id}' must be a finite number.`,
+          });
+        }
+      }
+    }
+
+    if (row.parameterExpressions && Object.keys(row.parameterExpressions).length > 0) {
+      const inherited = collectInheritedParameterContext(row, table, doc.parameters);
+      if (!inherited.cycle) {
+        const evalRes = evaluateRowParameterExpressions(inherited.params, inherited.exprs);
+        if (!evalRes.ok) {
+          issues.push({
+            code: 'CONFIG_INVALID_EXPRESSION',
+            configurationId: row.id,
+            field: `parameterExpressions.${evalRes.key}`,
+            message: `Configuration '${row.id}': ${evalRes.message}`,
           });
         }
       }
@@ -304,15 +471,16 @@ export function validateConfigurationTable(
           continue;
         }
         const occ = row.occurrences[oid];
-        if (occ.configuration !== undefined) {
+        const childSelector = occ.configurationRowId ?? occ.configuration;
+        if (childSelector !== undefined) {
           const childTable = cfgTableResolveEffective(inst.doc);
-          const found = childTable?.rows.some(r => r.id === occ.configuration) ?? false;
+          const found = findConfigurationRow(childTable, childSelector) !== null;
           if (!found) {
             issues.push({
               code: 'CONFIG_UNKNOWN_CHILD_CONFIG',
               configurationId: row.id,
-              field: `occurrences.${oid}.configuration`,
-              message: `Occurrence '${oid}' selects unknown configuration '${occ.configuration}'.`,
+              field: occ.configurationRowId !== undefined ? `occurrences.${oid}.configurationRowId` : `occurrences.${oid}.configuration`,
+              message: `Occurrence '${oid}' selects unknown configuration '${childSelector}'.`,
             });
           }
         }
@@ -324,33 +492,32 @@ export function validateConfigurationTable(
 }
 
 /**
- * Resolves a configuration row by ID, merging all inherited parent rows from root ancestor down to child.
+ * Resolves a configuration row by immutable `rowId`, `id`, or `name`, merging all inherited parent rows
+ * from root ancestor down to child and evaluating any `parameterExpressions` against `baseParameters`.
  */
 export function resolveConfigurationRow(
   table: ConfigurationDesignTable,
   configId: string,
+  baseParameters?: Readonly<Record<string, number>>,
 ): ResolvedConfigurationRow | null {
-  const rowById = new Map<string, ConfigurationRow>();
-  for (let i = 0; i < table.rows.length; i++) {
-    rowById.set(table.rows[i].id, table.rows[i]);
-  }
-  const target = rowById.get(configId);
+  const target = findConfigurationRow(table, configId);
   if (!target) return null;
 
   const chain: ConfigurationRow[] = [];
-  const visited = new Set<string>();
-  let curr: ConfigurationRow | undefined = target;
+  const visited = new Set<ConfigurationRow>();
+  let curr: ConfigurationRow | null = target;
   while (curr) {
-    if (visited.has(curr.id)) {
+    if (visited.has(curr)) {
       throw new Error(`Configuration inheritance cycle detected at '${curr.id}'.`);
     }
-    visited.add(curr.id);
+    visited.add(curr);
     chain.push(curr);
-    curr = curr.parentId ? rowById.get(curr.parentId) : undefined;
+    curr = curr.parentId ? findConfigurationRow(table, curr.parentId) : null;
   }
   chain.reverse();
 
   const parameters: Record<string, number> = {};
+  const parameterExpressions: Record<string, string> = {};
   const suppressedFeatures: Record<string, boolean> = {};
   const bodyLooks: Record<string, ConfigurationAppearanceOverride> = {};
   const occurrences: Record<string, ConfigurationOccurrenceOverride> = {};
@@ -363,6 +530,7 @@ export function resolveConfigurationRow(
     if (row.description !== undefined) description = row.description;
     if (row.partNumber !== undefined) partNumber = row.partNumber;
     if (row.parameters) Object.assign(parameters, row.parameters);
+    if (row.parameterExpressions) Object.assign(parameterExpressions, row.parameterExpressions);
     if (row.suppressedFeatures) Object.assign(suppressedFeatures, row.suppressedFeatures);
     if (row.bodyLooks) {
       const wildcard = row.bodyLooks['*'];
@@ -389,13 +557,26 @@ export function resolveConfigurationRow(
     if (row.properties) Object.assign(properties, row.properties);
   }
 
+  if (Object.keys(parameterExpressions).length > 0) {
+    const evaluated = evaluateRowParameterExpressions(
+      { ...(baseParameters ?? {}), ...parameters },
+      parameterExpressions,
+    );
+    if (!evaluated.ok) {
+      throw new Error(`Configuration '${target.id}': ${evaluated.message}`);
+    }
+    Object.assign(parameters, evaluated.values);
+  }
+
   return {
+    ...(target.rowId !== undefined ? { rowId: target.rowId } : {}),
     id: target.id,
     name: target.name,
     ...(description !== undefined ? { description } : {}),
     ...(partNumber !== undefined ? { partNumber } : {}),
     inheritanceChain: chain.map(r => r.id),
     parameters,
+    parameterExpressions,
     suppressedFeatures,
     bodyLooks,
     occurrences,
@@ -453,11 +634,13 @@ export function applyConfigurationToDoc(
     let changed = false;
     for (let i = 0; i < master.instances.length; i++) {
       const inst = master.instances[i];
-      if (inst.configuration) {
-        const child = applyConfigurationToDoc(inst.doc, inst.configuration);
+      const instSelector = inst.configurationRowId ?? inst.configuration;
+      if (instSelector) {
+        const child = applyConfigurationToDoc(inst.doc, instSelector);
         nextInstances.push({
           ...inst,
           doc: child.doc,
+          ...(child.resolvedRow?.rowId ? { configurationRowId: child.resolvedRow.rowId } : {}),
           ...(child.resolvedRow?.partNumber && !inst.partNumber ? { partNumber: child.resolvedRow.partNumber } : {}),
         });
         changed = true;
@@ -471,7 +654,7 @@ export function applyConfigurationToDoc(
     };
   }
 
-  const resolved = resolveConfigurationRow(table, targetId);
+  const resolved = resolveConfigurationRow(table, targetId, master.parameters);
   if (!resolved) {
     throw new Error(`Unknown configuration '${targetId}'. Available: ${table.rows.map(r => r.id).join(', ')}`);
   }
@@ -520,7 +703,8 @@ export function applyConfigurationToDoc(
       const occOverride: ConfigurationOccurrenceOverride | undefined = resolved.occurrences[inst.id];
       if (occOverride?.suppressed) continue;
 
-      const selectedChildConfig: string | undefined = occOverride?.configuration ?? inst.configuration;
+      const selectedChildConfig: string | undefined =
+        occOverride?.configurationRowId ?? occOverride?.configuration ?? inst.configurationRowId ?? inst.configuration;
       const childApplied: { readonly doc: StudioDoc; readonly resolvedRow: ResolvedConfigurationRow | null } = selectedChildConfig
         ? applyConfigurationToDoc(inst.doc, selectedChildConfig)
         : { doc: inst.doc, resolvedRow: null };
@@ -538,11 +722,14 @@ export function applyConfigurationToDoc(
       }
 
       const resolvedPartNumber = occOverride?.partNumber ?? inst.partNumber ?? childApplied.resolvedRow?.partNumber;
+      const resolvedChildRowId = childApplied.resolvedRow?.rowId ?? occOverride?.configurationRowId ?? inst.configurationRowId;
+      const resolvedChildConfigId = childApplied.resolvedRow?.id ?? occOverride?.configuration ?? inst.configuration;
 
       nextInstances.push({
         ...inst,
         doc: childApplied.doc,
-        ...(selectedChildConfig !== undefined ? { configuration: selectedChildConfig } : {}),
+        ...(resolvedChildRowId !== undefined ? { configurationRowId: resolvedChildRowId } : {}),
+        ...(resolvedChildConfigId !== undefined ? { configuration: resolvedChildConfigId } : {}),
         ...(resolvedPartNumber !== undefined ? { partNumber: resolvedPartNumber } : {}),
         ...(occOverride?.hidden !== undefined ? { hidden: occOverride.hidden } : {}),
         ...(occOverride?.position ? { position: [occOverride.position[0], occOverride.position[1], occOverride.position[2]] } : {}),
@@ -569,10 +756,10 @@ export function applyConfigurationToDoc(
 
   const nextDesignTable: ConfigurationDesignTable = {
     ...table,
-    activeConfigurationId: targetId,
+    activeConfigurationId: resolved.id,
   };
 
-  const materialized: StudioDoc = {
+  const materialized: StudioDoc = syncParameterDrivenExpressions({
     ...master,
     parameters: nextParameters,
     nodes: nextNodes,
@@ -580,7 +767,7 @@ export function applyConfigurationToDoc(
     designTable: nextDesignTable,
     ...(nextBodies ? { bodies: nextBodies } : {}),
     ...(nextInstances ? { instances: nextInstances } : {}),
-  };
+  });
 
   return { doc: materialized, resolvedRow: resolved };
 }
@@ -694,8 +881,9 @@ function cfgTableCollectBom(
     count++;
 
     const childTable = cfgTableResolveEffective(inst.doc);
-    const childConfigId = inst.configuration ?? childTable?.activeConfigurationId ?? childTable?.defaultConfigurationId ?? null;
-    const childRow = childTable && childConfigId ? resolveConfigurationRow(childTable, childConfigId) : null;
+    const childConfigSelector = inst.configurationRowId ?? inst.configuration ?? childTable?.activeConfigurationId ?? childTable?.defaultConfigurationId ?? null;
+    const childRow = childTable && childConfigSelector ? resolveConfigurationRow(childTable, childConfigSelector, inst.doc.parameters) : null;
+    const childConfigId = childRow?.id ?? childConfigSelector;
     const partNumber = inst.partNumber ?? childRow?.partNumber ?? `${inst.name}${childConfigId ? `-${childConfigId}` : ''}`;
     const material = cfgTableInstMaterial(inst);
     const props: Record<string, string | number | boolean> = { ...(childRow?.properties ?? {}) };
@@ -902,6 +1090,8 @@ export function evaluateAllConfigurations(
 export function serializeConfigurationTableBcad(table: ConfigurationDesignTable): string {
   const normalized: ConfigurationDesignTable = {
     version: 1,
+    ...(table.nextRowId !== undefined ? { nextRowId: table.nextRowId } : {}),
+    ...(table.retiredRowIds?.length ? { retiredRowIds: [...table.retiredRowIds] } : {}),
     ...(table.defaultConfigurationId ? { defaultConfigurationId: table.defaultConfigurationId } : {}),
     ...(table.activeConfigurationId ? { activeConfigurationId: table.activeConfigurationId } : {}),
     rows: table.rows.map(cfgTableCloneRow),
@@ -914,22 +1104,218 @@ export function serializeConfigurationTableBcad(table: ConfigurationDesignTable)
  */
 export function parseConfigurationTableBcad(raw: string): ConfigurationDesignTable {
   const parsed = JSON.parse(raw) as Partial<ConfigurationDesignTable> | null;
-  if (!parsed || typeof parsed !== 'object' || parsed.version !== 1 || !Array.isArray(parsed.rows)) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.version !== 1 || !Array.isArray(parsed.rows)) {
     throw new Error('Invalid .bcad ConfigurationDesignTable payload: expected { version: 1, rows: [...] }.');
   }
   const rows: ConfigurationRow[] = [];
   for (let i = 0; i < parsed.rows.length; i++) {
-    const r = parsed.rows[i];
-    if (!r || typeof r !== 'object' || typeof r.id !== 'string' || !r.id.trim()) {
+    const r = parsed.rows[i] as unknown as Record<string, unknown> | null;
+    if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.id !== 'string' || !r.id.trim()) {
       throw new Error(`Invalid ConfigurationDesignTable row at index ${i}: missing non-empty string 'id'.`);
     }
-    rows.push(cfgTableCloneRow({ ...r, name: typeof r.name === 'string' && r.name.trim() ? r.name : r.id }));
+    if (r.rowId !== undefined && (typeof r.rowId !== 'string' || !r.rowId.trim())) {
+      throw new Error(`Invalid ConfigurationDesignTable row '${r.id}' at index ${i}: 'rowId' must be a non-empty string.`);
+    }
+    if (r.parameters !== undefined) {
+      if (!r.parameters || typeof r.parameters !== 'object' || Array.isArray(r.parameters)) {
+        throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': 'parameters' must be a record of finite numbers.`);
+      }
+      for (const [k, v] of Object.entries(r.parameters as Record<string, unknown>)) {
+        if (typeof v !== 'number' || !Number.isFinite(v)) {
+          throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': parameter '${k}' must be a finite number.`);
+        }
+      }
+    }
+    if (r.parameterExpressions !== undefined) {
+      if (!r.parameterExpressions || typeof r.parameterExpressions !== 'object' || Array.isArray(r.parameterExpressions)) {
+        throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': 'parameterExpressions' must be a record of strings.`);
+      }
+      for (const [k, v] of Object.entries(r.parameterExpressions as Record<string, unknown>)) {
+        if (typeof v !== 'string' || !v.trim()) {
+          throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': parameterExpression '${k}' must be a non-empty string.`);
+        }
+      }
+    }
+    if (r.suppressedFeatures !== undefined) {
+      if (!r.suppressedFeatures || typeof r.suppressedFeatures !== 'object' || Array.isArray(r.suppressedFeatures)) {
+        throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': 'suppressedFeatures' must be a record of booleans.`);
+      }
+      for (const [k, v] of Object.entries(r.suppressedFeatures as Record<string, unknown>)) {
+        if (typeof v !== 'boolean') {
+          throw new Error(`Invalid ConfigurationDesignTable row '${r.id}': suppressedFeatures['${k}'] must be a boolean.`);
+        }
+      }
+    }
+    const typed = r as unknown as ConfigurationRow;
+    rows.push(cfgTableCloneRow({ ...typed, name: typeof typed.name === 'string' && typed.name.trim() ? typed.name : typed.id }));
   }
+  const retiredRowIds = Array.isArray(parsed.retiredRowIds)
+    ? parsed.retiredRowIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : undefined;
   return {
     version: 1,
+    ...(typeof parsed.nextRowId === 'number' && Number.isInteger(parsed.nextRowId) && parsed.nextRowId >= 1
+      ? { nextRowId: parsed.nextRowId }
+      : {}),
+    ...(retiredRowIds && retiredRowIds.length > 0 ? { retiredRowIds } : {}),
     ...(typeof parsed.defaultConfigurationId === 'string' ? { defaultConfigurationId: parsed.defaultConfigurationId } : {}),
     ...(typeof parsed.activeConfigurationId === 'string' ? { activeConfigurationId: parsed.activeConfigurationId } : {}),
     rows,
+  };
+}
+
+/**
+ * Adds a new configuration row to `doc.designTable`, allocating a fresh, never-reused immutable `rowId` (`cfg_<k>`).
+ */
+export function addConfigurationRow(
+  doc: StudioDoc,
+  row: Omit<ConfigurationRow, 'rowId'>,
+): { readonly doc: StudioDoc; readonly rowId: string; readonly row: ConfigurationRow } {
+  const trimmedId = row.id.trim();
+  if (!trimmedId) {
+    throw new Error('Configuration row id must be a non-empty string.');
+  }
+  const baseTable = withConfigurationRowIds(doc.designTable ?? migrateLegacyConfigurations(doc));
+  if (baseTable.rows.some(r => r.id === trimmedId)) {
+    throw new Error(`Configuration row with id '${trimmedId}' already exists.`);
+  }
+  const { rowId, nextRowId } = allocateConfigurationRowId(baseTable);
+  const created: ConfigurationRow = cfgTableCloneRow({
+    ...row,
+    rowId,
+    id: trimmedId,
+    name: row.name.trim() || trimmedId,
+  });
+  const nextTable: ConfigurationDesignTable = {
+    ...baseTable,
+    nextRowId,
+    rows: [...baseTable.rows, created],
+    ...(baseTable.defaultConfigurationId ? {} : { defaultConfigurationId: created.id }),
+  };
+  return { doc: { ...doc, designTable: nextTable }, rowId, row: created };
+}
+
+/**
+ * Deletes a configuration row (by `rowId`, `id`, or `name`) and retires its `rowId` permanently so
+ * future additions never recycle the deleted row's identity (#3872).
+ */
+export function deleteConfigurationRow(
+  doc: StudioDoc,
+  selector: string,
+): { readonly doc: StudioDoc; readonly deletedRowId: string; readonly deletedId: string } {
+  if (!doc.designTable) {
+    throw new Error(`Configuration '${selector}' not found: document has no designTable.`);
+  }
+  const baseTable = withConfigurationRowIds(doc.designTable);
+  const target = findConfigurationRow(baseTable, selector);
+  if (!target || !target.rowId) {
+    throw new Error(`Configuration '${selector}' not found in designTable.`);
+  }
+  const remaining = baseTable.rows.filter(r => r !== target);
+  const retired = Array.from(new Set([...(baseTable.retiredRowIds ?? []), target.rowId]));
+  const nextRowId = Math.max(
+    baseTable.nextRowId ?? 1,
+    nextConfigurationRowSerial({ rows: remaining, nextRowId: baseTable.nextRowId, retiredRowIds: retired }),
+  );
+  const matchesTarget = (ref: string | undefined): boolean =>
+    ref === target.rowId || ref === target.id || ref === target.name;
+  const nextTable: ConfigurationDesignTable = {
+    version: 1,
+    nextRowId,
+    retiredRowIds: retired,
+    ...(baseTable.defaultConfigurationId && !matchesTarget(baseTable.defaultConfigurationId)
+      ? { defaultConfigurationId: baseTable.defaultConfigurationId }
+      : remaining.length > 0
+        ? { defaultConfigurationId: remaining[0].id }
+        : {}),
+    ...(baseTable.activeConfigurationId && !matchesTarget(baseTable.activeConfigurationId)
+      ? { activeConfigurationId: baseTable.activeConfigurationId }
+      : {}),
+    rows: remaining,
+  };
+  return {
+    doc: { ...doc, designTable: nextTable },
+    deletedRowId: target.rowId,
+    deletedId: target.id,
+  };
+}
+
+export interface RenameConfigurationRowOptions {
+  /** Also update `row.id` to `newName` and rewrite legacy `id` references (default: `false`; `rowId` NEVER changes). */
+  readonly updateId?: boolean;
+}
+
+/**
+ * Renames a configuration row while preserving its immutable `rowId` so drawing views, family tables,
+ * and assembly occurrence bindings referencing `rowId` never break and immediately reflect the new name (#3872).
+ */
+export function renameConfigurationRow(
+  doc: StudioDoc,
+  selector: string,
+  newName: string,
+  options: RenameConfigurationRowOptions = {},
+): { readonly doc: StudioDoc; readonly rowId: string; readonly previousName: string; readonly name: string } {
+  const trimmedName = newName.trim();
+  if (!trimmedName) {
+    throw new Error('New configuration name must be a non-empty string.');
+  }
+  if (!doc.designTable) {
+    throw new Error(`Configuration '${selector}' not found: document has no designTable.`);
+  }
+  const baseTable = withConfigurationRowIds(doc.designTable);
+  const target = findConfigurationRow(baseTable, selector);
+  if (!target || !target.rowId) {
+    throw new Error(`Configuration '${selector}' not found in designTable.`);
+  }
+  const updateId = options.updateId === true;
+  if (updateId && baseTable.rows.some(r => r !== target && r.id === trimmedName)) {
+    throw new Error(`Cannot rename configuration id to '${trimmedName}': another row already uses that id.`);
+  }
+  const oldId = target.id;
+  const nextId = updateId ? trimmedName : oldId;
+  const rows = baseTable.rows.map((r) => {
+    if (r === target) {
+      return { ...r, id: nextId, name: trimmedName };
+    }
+    if (updateId && r.parentId === oldId) {
+      return { ...r, parentId: nextId };
+    }
+    return r;
+  });
+  const nextTable: ConfigurationDesignTable = {
+    ...baseTable,
+    ...(updateId && baseTable.defaultConfigurationId === oldId ? { defaultConfigurationId: nextId } : {}),
+    ...(updateId && baseTable.activeConfigurationId === oldId ? { activeConfigurationId: nextId } : {}),
+    rows,
+  };
+  let nextDrawing = doc.drawing;
+  if (updateId && doc.drawing) {
+    const drawingChanged =
+      doc.drawing.configuration === oldId
+      || (doc.drawing.sheets?.some(s => s.configuration === oldId) ?? false);
+    if (drawingChanged) {
+      nextDrawing = {
+        ...doc.drawing,
+        ...(doc.drawing.configuration === oldId ? { configuration: nextId } : {}),
+        ...(doc.drawing.sheets
+          ? {
+              sheets: doc.drawing.sheets.map(s =>
+                s.configuration === oldId ? { ...s, configuration: nextId } : s,
+              ),
+            }
+          : {}),
+      };
+    }
+  }
+  return {
+    doc: {
+      ...doc,
+      designTable: nextTable,
+      ...(nextDrawing !== doc.drawing ? { drawing: nextDrawing } : {}),
+    },
+    rowId: target.rowId,
+    previousName: target.name,
+    name: trimmedName,
   };
 }
 
@@ -970,12 +1356,21 @@ function cfgTableParseCsvLine(line: string): string[] {
   return cells;
 }
 
+export interface ImportConfigurationTableCsvOptions {
+  /** Base document parameters used to evaluate `=expr` formula cells during import (#3872). */
+  readonly baseParameters?: Readonly<Record<string, number>>;
+  /** Optional existing design table whose `nextRowId` & `retiredRowIds` monotonic guards are preserved. */
+  readonly existingTable?: Pick<ConfigurationDesignTable, 'rows' | 'nextRowId' | 'retiredRowIds'>;
+}
+
 /**
  * Exports a `ConfigurationDesignTable` to spreadsheet-compatible CSV with structured column headers:
- * `id`, `name`, `partNumber`, `parentId`, `description`, `$param:<name>`, `$suppress:<featureId>`,
- * `$material:<bodyKey>`, `$color:<bodyKey>`, `$config:<instanceId>`, `$occSuppress:<instanceId>`, `$prop:<key>`.
+ * `rowId`, `id`, `name`, `partNumber`, `parentId`, `description`, `$param:<name>` (plain numbers or `=expr` formulas),
+ * `$suppress:<featureId>`, `$material:<bodyKey>`, `$color:<bodyKey>`, `$config:<instanceId>`,
+ * `$occSuppress:<instanceId>`, `$prop:<key>`.
  */
 export function exportConfigurationTableCsv(table: ConfigurationDesignTable): string {
+  const normalized = withConfigurationRowIds(table);
   const paramCols = new Set<string>();
   const suppressCols = new Set<string>();
   const materialCols = new Set<string>();
@@ -984,9 +1379,10 @@ export function exportConfigurationTableCsv(table: ConfigurationDesignTable): st
   const occSuppressCols = new Set<string>();
   const propCols = new Set<string>();
 
-  for (let i = 0; i < table.rows.length; i++) {
-    const r = table.rows[i];
+  for (let i = 0; i < normalized.rows.length; i++) {
+    const r = normalized.rows[i];
     if (r.parameters) for (const k of Object.keys(r.parameters)) paramCols.add(k);
+    if (r.parameterExpressions) for (const k of Object.keys(r.parameterExpressions)) paramCols.add(k);
     if (r.suppressedFeatures) for (const k of Object.keys(r.suppressedFeatures)) suppressCols.add(k);
     if (r.bodyLooks) {
       for (const k of Object.keys(r.bodyLooks)) {
@@ -996,7 +1392,9 @@ export function exportConfigurationTableCsv(table: ConfigurationDesignTable): st
     }
     if (r.occurrences) {
       for (const k of Object.keys(r.occurrences)) {
-        if (r.occurrences[k].configuration !== undefined) occConfigCols.add(k);
+        if (r.occurrences[k].configurationRowId !== undefined || r.occurrences[k].configuration !== undefined) {
+          occConfigCols.add(k);
+        }
         if (r.occurrences[k].suppressed !== undefined) occSuppressCols.add(k);
       }
     }
@@ -1004,6 +1402,7 @@ export function exportConfigurationTableCsv(table: ConfigurationDesignTable): st
   }
 
   const headers: string[] = [
+    'rowId',
     'id',
     'name',
     'partNumber',
@@ -1019,23 +1418,31 @@ export function exportConfigurationTableCsv(table: ConfigurationDesignTable): st
   ];
 
   const lines: string[] = [headers.map(cfgTableEscapeCsv).join(',')];
-  for (let i = 0; i < table.rows.length; i++) {
-    const r = table.rows[i];
+  for (let i = 0; i < normalized.rows.length; i++) {
+    const r = normalized.rows[i];
     const rowCells: string[] = [];
     for (let c = 0; c < headers.length; c++) {
       const h = headers[c];
       let val = '';
-      if (h === 'id') val = r.id;
+      if (h === 'rowId') val = r.rowId ?? '';
+      else if (h === 'id') val = r.id;
       else if (h === 'name') val = r.name;
       else if (h === 'partNumber') val = r.partNumber ?? '';
       else if (h === 'parentId') val = r.parentId ?? '';
       else if (h === 'description') val = r.description ?? '';
       else if (h.startsWith('$param:')) {
         const k = h.slice(7);
-        if (r.parameters && k in r.parameters) val = String(r.parameters[k]);
+        if (r.parameterExpressions && Object.hasOwn(r.parameterExpressions, k)) {
+          const expr = r.parameterExpressions[k].trim();
+          val = expr.startsWith('=') ? expr : `=${expr}`;
+        } else if (r.parameters && Object.hasOwn(r.parameters, k)) {
+          val = String(r.parameters[k]);
+        }
       } else if (h.startsWith('$suppress:')) {
         const k = h.slice(10);
-        if (r.suppressedFeatures && k in r.suppressedFeatures) val = r.suppressedFeatures[k] ? 'S' : 'U';
+        if (r.suppressedFeatures && Object.hasOwn(r.suppressedFeatures, k)) {
+          val = r.suppressedFeatures[k] ? 'S' : 'U';
+        }
       } else if (h.startsWith('$material:')) {
         const k = h.slice(10);
         val = r.bodyLooks?.[k]?.material ?? '';
@@ -1044,14 +1451,14 @@ export function exportConfigurationTableCsv(table: ConfigurationDesignTable): st
         val = r.bodyLooks?.[k]?.color ?? '';
       } else if (h.startsWith('$config:')) {
         const k = h.slice(8);
-        val = r.occurrences?.[k]?.configuration ?? '';
+        val = r.occurrences?.[k]?.configurationRowId ?? r.occurrences?.[k]?.configuration ?? '';
       } else if (h.startsWith('$occSuppress:')) {
         const k = h.slice(13);
         const occ = r.occurrences?.[k];
         if (occ && occ.suppressed !== undefined) val = occ.suppressed ? 'S' : 'U';
       } else if (h.startsWith('$prop:')) {
         const k = h.slice(6);
-        if (r.properties && k in r.properties) val = String(r.properties[k]);
+        if (r.properties && Object.hasOwn(r.properties, k)) val = String(r.properties[k]);
       }
       rowCells.push(cfgTableEscapeCsv(val));
     }
@@ -1068,9 +1475,13 @@ function cfgTableParseSuppress(raw: string): boolean {
 }
 
 /**
- * Imports a spreadsheet CSV Design Table back into a structured `.bcad` `ConfigurationDesignTable`.
+ * Imports a spreadsheet CSV Design Table back into a structured `.bcad` `ConfigurationDesignTable`,
+ * preserving immutable `rowId` values, formula cells (`=expr` evaluated without `eval`), and `$suppress:`/`$STATE@` states (#3872).
  */
-export function importConfigurationTableCsv(csv: string): ConfigurationDesignTable {
+export function importConfigurationTableCsv(
+  csv: string,
+  options: ImportConfigurationTableCsvOptions = {},
+): ConfigurationDesignTable {
   const rawLines = csv
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
@@ -1080,19 +1491,24 @@ export function importConfigurationTableCsv(csv: string): ConfigurationDesignTab
     throw new Error('Design Table CSV must contain a header row and at least one configuration row.');
   }
   const headers = cfgTableParseCsvLine(rawLines[0]).map(h => h.trim());
-  if (!headers.includes('id')) {
-    throw new Error("Design Table CSV must include an 'id' column.");
+  if (!headers.includes('id') && !headers.includes('name')) {
+    throw new Error("Design Table CSV must include an 'id' (or 'name') column.");
   }
 
+  const retiredSet = new Set<string>(options.existingTable?.retiredRowIds ?? []);
+  const seenRowIds = new Set<string>();
+  const seenIds = new Set<string>();
   const rows: ConfigurationRow[] = [];
   for (let i = 1; i < rawLines.length; i++) {
     const cells = cfgTableParseCsvLine(rawLines[i]);
+    let rowId: string | undefined;
     let id = '';
     let name = '';
     let partNumber: string | undefined;
     let parentId: string | undefined;
     let description: string | undefined;
     const parameters: Record<string, number> = {};
+    const parameterExpressions: Record<string, string> = {};
     const suppressedFeatures: Record<string, boolean> = {};
     const bodyLooks: Record<string, ConfigurationAppearanceOverride> = {};
     const occurrences: Record<string, ConfigurationOccurrenceOverride> = {};
@@ -1102,19 +1518,31 @@ export function importConfigurationTableCsv(csv: string): ConfigurationDesignTab
       const h = headers[c];
       const cell = (cells[c] ?? '').trim();
       if (!cell) continue;
-      if (h === 'id') id = cell;
+      if (h === 'rowId') rowId = cell;
+      else if (h === 'id') id = cell;
       else if (h === 'name') name = cell;
       else if (h === 'partNumber') partNumber = cell;
       else if (h === 'parentId') parentId = cell;
       else if (h === 'description') description = cell;
       else if (h.startsWith('$param:')) {
-        const num = Number(cell);
-        if (!Number.isFinite(num)) {
-          throw new Error(`Invalid numeric value '${cell}' for column '${h}' on row ${i + 1}.`);
+        const paramKey = h.slice(7);
+        if (cell.startsWith('=')) {
+          const expr = cell.slice(1).trim();
+          if (!expr || !isValidDimExpr(expr)) {
+            throw new Error(`Invalid formula expression '${cell}' for column '${h}' on row ${i + 1}.`);
+          }
+          parameterExpressions[paramKey] = expr;
+        } else {
+          const num = Number(cell);
+          if (!Number.isFinite(num)) {
+            throw new Error(`Invalid numeric value '${cell}' for column '${h}' on row ${i + 1}.`);
+          }
+          parameters[paramKey] = num;
         }
-        parameters[h.slice(7)] = num;
       } else if (h.startsWith('$suppress:')) {
         suppressedFeatures[h.slice(10)] = cfgTableParseSuppress(cell);
+      } else if (h.startsWith('$STATE@')) {
+        suppressedFeatures[h.slice(7)] = cfgTableParseSuppress(cell);
       } else if (h.startsWith('$material:')) {
         const bk = h.slice(10);
         bodyLooks[bk] = { ...(bodyLooks[bk] ?? {}), material: cell };
@@ -1123,7 +1551,10 @@ export function importConfigurationTableCsv(csv: string): ConfigurationDesignTab
         bodyLooks[bk] = { ...(bodyLooks[bk] ?? {}), color: cell };
       } else if (h.startsWith('$config:')) {
         const oid = h.slice(8);
-        occurrences[oid] = { ...(occurrences[oid] ?? {}), configuration: cell };
+        occurrences[oid] = {
+          ...(occurrences[oid] ?? {}),
+          ...(/^cfg_[1-9]\d*$/.test(cell) ? { configurationRowId: cell } : { configuration: cell }),
+        };
       } else if (h.startsWith('$occSuppress:')) {
         const oid = h.slice(13);
         occurrences[oid] = { ...(occurrences[oid] ?? {}), suppressed: cfgTableParseSuppress(cell) };
@@ -1136,17 +1567,33 @@ export function importConfigurationTableCsv(csv: string): ConfigurationDesignTab
       }
     }
 
+    if (!id && name) id = name;
     if (!id) {
       throw new Error(`Design Table CSV row ${i + 1} is missing required 'id' value.`);
     }
+    if (seenIds.has(id)) {
+      throw new Error(`Design Table CSV row ${i + 1} has duplicate configuration id '${id}'.`);
+    }
+    seenIds.add(id);
+    if (rowId !== undefined) {
+      if (retiredSet.has(rowId)) {
+        throw new Error(`Design Table CSV row ${i + 1} reuses retired rowId '${rowId}'.`);
+      }
+      if (seenRowIds.has(rowId)) {
+        throw new Error(`Design Table CSV row ${i + 1} has duplicate rowId '${rowId}'.`);
+      }
+      seenRowIds.add(rowId);
+    }
 
     const row: ConfigurationRow = {
+      ...(rowId !== undefined ? { rowId } : {}),
       id,
       name: name || id,
       ...(partNumber !== undefined ? { partNumber } : {}),
       ...(parentId !== undefined ? { parentId } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(Object.keys(parameters).length > 0 ? { parameters } : {}),
+      ...(Object.keys(parameterExpressions).length > 0 ? { parameterExpressions } : {}),
       ...(Object.keys(suppressedFeatures).length > 0 ? { suppressedFeatures } : {}),
       ...(Object.keys(bodyLooks).length > 0 ? { bodyLooks } : {}),
       ...(Object.keys(occurrences).length > 0 ? { occurrences } : {}),
@@ -1155,9 +1602,107 @@ export function importConfigurationTableCsv(csv: string): ConfigurationDesignTab
     rows.push(row);
   }
 
-  return {
+  // Second pass: evaluate formula cells against full inherited parentId scope so derived rows see parent params
+  const evaluatedRows: ConfigurationRow[] = rows.map((row, idx) => {
+    if (!row.parameterExpressions || Object.keys(row.parameterExpressions).length === 0) return row;
+    const inherited = collectInheritedParameterContext(row, { rows }, options.baseParameters);
+    if (inherited.cycle) {
+      throw new Error(`Design Table CSV row ${idx + 2} ('${row.id}') participates in a parentId inheritance cycle.`);
+    }
+    const evaluated = evaluateRowParameterExpressions(inherited.params, inherited.exprs);
+    if (!evaluated.ok) {
+      throw new Error(`Design Table CSV row ${idx + 2}: ${evaluated.message}`);
+    }
+    const nextParams: Record<string, number> = { ...(row.parameters ?? {}) };
+    for (const key of Object.keys(row.parameterExpressions)) {
+      if (Object.hasOwn(evaluated.values, key)) {
+        nextParams[key] = evaluated.values[key];
+      }
+    }
+    return {
+      ...row,
+      ...(Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
+    };
+  });
+
+  const imported: ConfigurationDesignTable = {
     version: 1,
-    ...(rows.length > 0 ? { defaultConfigurationId: rows[0].id } : {}),
-    rows,
+    ...(options.existingTable?.nextRowId !== undefined ? { nextRowId: options.existingTable.nextRowId } : {}),
+    ...(options.existingTable?.retiredRowIds?.length ? { retiredRowIds: [...options.existingTable.retiredRowIds] } : {}),
+    ...(evaluatedRows.length > 0 ? { defaultConfigurationId: evaluatedRows[0].id } : {}),
+    rows: evaluatedRows,
   };
+  return withConfigurationRowIds(imported);
+}
+
+/**
+ * Exports a `ConfigurationDesignTable` to canonical JSON with guaranteed immutable `rowId` metadata (#3872).
+ */
+export function exportConfigurationTableJson(table: ConfigurationDesignTable): string {
+  return serializeConfigurationTableBcad(withConfigurationRowIds(table));
+}
+
+/**
+ * Imports a JSON `ConfigurationDesignTable`, validating formula expressions (including inherited parentId scope)
+ * and ensuring unique ids & immutable `rowId`s (#3872).
+ */
+export function importConfigurationTableJson(
+  raw: string,
+  options: ImportConfigurationTableCsvOptions = {},
+): ConfigurationDesignTable {
+  const parsed = parseConfigurationTableBcad(raw);
+  const retiredSet = new Set<string>([
+    ...(options.existingTable?.retiredRowIds ?? []),
+    ...(parsed.retiredRowIds ?? []),
+  ]);
+  const seenRowIds = new Set<string>();
+  const seenIds = new Set<string>();
+  for (let i = 0; i < parsed.rows.length; i++) {
+    const r = parsed.rows[i];
+    if (seenIds.has(r.id)) {
+      throw new Error(`Design Table JSON row ${i + 1} has duplicate configuration id '${r.id}'.`);
+    }
+    seenIds.add(r.id);
+    if (r.rowId !== undefined) {
+      if (retiredSet.has(r.rowId)) {
+        throw new Error(`Design Table JSON row ${i + 1} reuses retired rowId '${r.rowId}'.`);
+      }
+      if (seenRowIds.has(r.rowId)) {
+        throw new Error(`Design Table JSON row ${i + 1} has duplicate rowId '${r.rowId}'.`);
+      }
+      seenRowIds.add(r.rowId);
+    }
+  }
+  const rows: ConfigurationRow[] = parsed.rows.map((r, i) => {
+    const nextParams: Record<string, number> = { ...(r.parameters ?? {}) };
+    if (r.parameterExpressions && Object.keys(r.parameterExpressions).length > 0) {
+      const inherited = collectInheritedParameterContext(r, parsed, options.baseParameters);
+      if (inherited.cycle) {
+        throw new Error(`Design Table JSON row ${i + 1} ('${r.id}') participates in a parentId inheritance cycle.`);
+      }
+      const evaluated = evaluateRowParameterExpressions(inherited.params, inherited.exprs);
+      if (!evaluated.ok) {
+        throw new Error(`Design Table JSON row ${i + 1}: ${evaluated.message}`);
+      }
+      for (const key of Object.keys(r.parameterExpressions)) {
+        if (Object.hasOwn(evaluated.values, key)) {
+          nextParams[key] = evaluated.values[key];
+        }
+      }
+    }
+    return {
+      ...r,
+      ...(Object.keys(nextParams).length > 0 ? { parameters: nextParams } : {}),
+    };
+  });
+  const mergedNext = Math.max(
+    parsed.nextRowId ?? 1,
+    options.existingTable?.nextRowId ?? 1,
+  );
+  return withConfigurationRowIds({
+    ...parsed,
+    nextRowId: mergedNext,
+    ...(retiredSet.size > 0 ? { retiredRowIds: Array.from(retiredSet) } : {}),
+    rows,
+  });
 }

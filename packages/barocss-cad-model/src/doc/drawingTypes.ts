@@ -111,7 +111,7 @@ export interface RevisionMarkerSheetEntry {
   readonly size: 'A4' | 'A3';
 }
 
-export interface DrawingSheet { id: string; name?: string; size?: 'A4' | 'A3'; scale?: number; views: string[] }
+export interface DrawingSheet { id: string; name?: string; size?: 'A4' | 'A3'; scale?: number; views: string[]; /** Immutable configuration rowId bound to this sheet (#3872). */ configurationRowId?: string; /** Optional configuration ID/name fallback bound to this sheet (#3872). */ configuration?: string }
 
 export interface CentreRef { edge: string; near: Vec3; sig?: Sig; was?: string }
 export interface EdgeRef { edge: string; near: Vec3; sig?: Sig; was?: string }
@@ -187,7 +187,57 @@ export type DrawingDimension = ({
 export type DrawingDatum = { id: string; letter: string; view: ViewId; place: XY } & ({ edge: EdgeRef; face?: never } | { face: DrawingFaceRef; edge?: never });
 export interface DrawingNote { id: string; text: string; at: XY; leader?: { view: ViewId; at: XY; target?: NoteTarget }; sheet?: string }
 export type TableCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
-export interface DrawingTable { id: string; title?: string; columns?: TableColumn[]; rows?: TableCell[][]; from?: string; at?: XY; corner?: TableCorner; whole?: boolean }
+
+/** Configuration options for an auto-synchronized Drawing Family Table (`from: 'family'`, #3872). */
+export interface FamilyTableConfig {
+  /** Parameter names to display as dimension columns (default: all overridden parameters across rows, sorted). */
+  parameters?: string[];
+  /** Feature keys to display as suppression state columns (`S` / `U`). */
+  suppressedFeatures?: string[];
+  /** Optional subset of configuration `rowId` / `id` selectors to include (default: all rows in order). */
+  rowIds?: string[];
+  /** Display immutable `rowId` column (default: false). */
+  includeRowId?: boolean;
+  /** Display BOM `partNumber` column when any row defines one (default: true). */
+  includePartNumber?: boolean;
+  /** Display `description` column when any row defines one (default: false). */
+  includeDescription?: boolean;
+  /** Optional fixed decimal precision for parameter columns (0..6; default adapts up to 6 decimals for <= 1e-6 mm accuracy). */
+  digits?: number;
+  /** Optional unit label for parameter columns (default: `'mm'`). */
+  unit?: string;
+}
+
+/** Configuration options for a CSV-linked Drawing General Table (`from: 'csv'`, #3872). */
+export interface CsvTableSource {
+  /** Raw RFC-4180 CSV text (header + data rows). */
+  content: string;
+  /** Optional source filename/label shown in table notes. */
+  sourceName?: string;
+  /** Optional delimiter character (default: `','`). */
+  delimiter?: ',' | ';' | '\t';
+  /** Whether the first non-empty row contains column headers (default: `true`). */
+  hasHeader?: boolean;
+  /** Optional per-header unit labels (e.g. `{ Length: 'mm' }`). */
+  units?: Record<string, string>;
+  /** Optional decimal digits for numeric columns (0..6). */
+  digits?: number;
+}
+
+export interface DrawingTable {
+  id: string;
+  title?: string;
+  columns?: TableColumn[];
+  rows?: TableCell[][];
+  from?: string;
+  /** Options when `from === 'family'` (#3872). */
+  family?: FamilyTableConfig;
+  /** Options when `from === 'csv'` (#3872). */
+  csv?: CsvTableSource;
+  at?: XY;
+  corner?: TableCorner;
+  whole?: boolean;
+}
 
 export interface DrawingArcCenterline { id: string; view: SectionViewId; first: EdgeRef; second: EdgeRef }
 export interface DrawingCenterMarkGroup { id: string; kind: 'linear'; view: SectionViewId; members: CentreRef[]; connectingLines: boolean }
@@ -284,6 +334,10 @@ export interface SheetContext {
 
 export interface DrawingSettings {
   scope?: DrawingScope;
+  /** Immutable configuration rowId bound to this drawing's projected views (survives renames, #3872). */
+  configurationRowId?: string;
+  /** Optional configuration ID/name fallback bound to this drawing's projected views (#3872). */
+  configuration?: string;
   sheet: 'A4' | 'A3';
   sheets?: DrawingSheet[];
   scale?: number;

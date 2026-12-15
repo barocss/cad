@@ -1,4 +1,5 @@
 import { resolveShopTree } from '../engine/shopRows';
+import { applyConfigurationToDoc, findConfigurationRow, migrateLegacyConfigurations } from '../engine/configurations';
 import { canonical, canonicalOf, fnv64, revisionOf } from '../util/revision';
 import { frameGeometry } from '../doc/graph';
 import type { StudioDoc } from '../doc/types';
@@ -42,10 +43,19 @@ export function drawingSource(doc: StudioDoc, settings: DrawingSettings): Studio
   assertDrawingBodySettings(settings);
   const scope = drawingScopeOf(settings);
   if (scope.kind === 'part' && scope.body) { const [why] = checkDrawingBodyOwner(doc, scope.body); if (why) throw refused(why); }
-  if (scope.kind === 'assembly') return doc;
+  const cfgSelector = settings.configurationRowId ?? settings.configuration;
+  const applyConfigIfBound = (target: StudioDoc): StudioDoc => {
+    if (!cfgSelector) return target;
+    const table = target.designTable ?? (target.configurations && Object.keys(target.configurations).length > 0 ? migrateLegacyConfigurations(target) : null);
+    if (!table || !findConfigurationRow(table, cfgSelector)) {
+      throw refusal('DRAWING_SCOPE', `no configuration ${cfgSelector}; select an existing configuration`);
+    }
+    return applyConfigurationToDoc(target, cfgSelector).doc;
+  };
+  if (scope.kind === 'assembly') return applyConfigIfBound(doc);
   const local = scope.part === undefined ? doc : doc.instances?.find(i => i.id === scope.part)?.doc;
   if (!local) throw refusal('DRAWING_SCOPE', `no part ${scope.part}; select an existing part`);
-  return local;
+  return applyConfigIfBound(local);
 }
 /** Drawing-only local input. Common assembly/STEP exporters keep their existing instance behavior. */
 export function drawingDocument(doc: StudioDoc, settings: DrawingSettings): StudioDoc {

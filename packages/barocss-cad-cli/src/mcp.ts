@@ -81,6 +81,10 @@ import {
   type ExportFormat,
   type ExportVerifyMode,
 } from './export.ts';
+import {
+  exportVariants,
+  parseVariantExportFormats,
+} from './exportVariants.ts';
 import { normalizeMcpFeatures } from './mcpNormalize.ts';
 import { buildCommandsSchemas, STRUCTURED_MCP_TOOLS } from './schemas.ts';
 import { listDomainSkills, readDomainSkill, readMasterSkillIndex } from './skills.ts';
@@ -2394,6 +2398,38 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           bodyCount: applied.bodyCount ?? finalized.bodies.length,
           savedPath: finalized.path,
         });
+      }
+
+      case 'export_variants': {
+        const outDirRaw = typeof args.outDir === 'string' ? args.outDir.trim() : '';
+        if (!outDirRaw) {
+          return toolRefusal({ code: 'VALUE', message: 'export_variants requires a non-empty `outDir`.' });
+        }
+        const safeOutDir = scopePath(session, outDirRaw);
+        const target = await resolveTargetDoc(session, args.path);
+        const rawFormats = Array.isArray(args.formats)
+          ? args.formats.filter((x): x is string => typeof x === 'string')
+          : undefined;
+        const formats = parseVariantExportFormats(rawFormats);
+        const rowIds = Array.isArray(args.rowIds)
+          ? args.rowIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          : undefined;
+        const verifyMode = args.verifyMode === 'warn' || args.verifyMode === 'refuse'
+          ? args.verifyMode
+          : undefined;
+        const manifest = await exportVariants(target.doc, {
+          outDir: safeOutDir,
+          formats,
+          ...(rowIds && rowIds.length > 0 ? { rowIds } : {}),
+          ...(typeof args.filter === 'string' && args.filter.trim() ? { filter: args.filter.trim() } : {}),
+          ...(typeof args.template === 'string' && args.template.trim() ? { template: args.template.trim() } : {}),
+          ...(typeof args.design === 'string' && args.design.trim() ? { design: args.design.trim() } : {}),
+          ...(typeof args.failFast === 'boolean' ? { failFast: args.failFast } : {}),
+          ...(typeof args.verify === 'boolean' ? { verify: args.verify } : {}),
+          ...(verifyMode ? { verifyMode } : {}),
+          ...(typeof args.quality === 'number' ? { quality: args.quality } : {}),
+        });
+        return toolOk({ ok: manifest.allPassed, ...manifest });
       }
 
       default: {

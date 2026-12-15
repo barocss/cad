@@ -32,7 +32,15 @@ export function readSheets(raw: unknown): DrawingSheet[] {
     ids.add(x.id);
     const views: string[] = [];
     if (Array.isArray(x.views)) for (const v of x.views) if (refOk(v) && !seen.has(v)) { seen.add(v); views.push(v); }
-    out.push({ id: x.id, ...(nameOk(x.name) ? { name: x.name } : {}), ...(x.size === 'A4' || x.size === 'A3' ? { size: x.size } : {}), ...(scaleOk(x.scale) ? { scale: x.scale } : {}), views });
+    out.push({
+      id: x.id,
+      ...(nameOk(x.name) ? { name: x.name } : {}),
+      ...(x.size === 'A4' || x.size === 'A3' ? { size: x.size } : {}),
+      ...(scaleOk(x.scale) ? { scale: x.scale } : {}),
+      ...(typeof x.configurationRowId === 'string' && x.configurationRowId.trim() ? { configurationRowId: x.configurationRowId.trim() } : {}),
+      ...(typeof x.configuration === 'string' && x.configuration.trim() ? { configuration: x.configuration.trim() } : {}),
+      views,
+    });
   }
   return out;
 }
@@ -45,7 +53,7 @@ export function checkSheetsInput(x: unknown): Problem[] {
   const ids = new Set<string>(), listed = new Map<string, string>();
   for (const [k, s] of x.entries()) {
     const at = `sheets[${k}]`;
-    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(key => !['id', 'name', 'size', 'scale', 'views'].includes(key))) return bad(`${at} needs id, views and optionally name, size, scale. No other keys.`);
+    if (!s || typeof s !== 'object' || Array.isArray(s) || Object.keys(s).some(key => !['id', 'name', 'size', 'scale', 'views', 'configurationRowId', 'configuration'].includes(key))) return bad(`${at} needs id, views and optionally name, size, scale, configurationRowId, configuration. No other keys.`);
     const sh = s as Record<string, unknown>;
     if (!idOk(sh.id)) return bad(`${at}.id is 1 to 16 letters, digits, - or _.`);
     if (ids.has(sh.id)) return bad(`two sheets are called ${sh.id}; ids are unique.`);
@@ -53,6 +61,12 @@ export function checkSheetsInput(x: unknown): Problem[] {
     if (sh.name !== undefined && !nameOk(sh.name)) return bad(`${at}.name is text up to 40 characters.`);
     if (sh.size !== undefined && sh.size !== 'A4' && sh.size !== 'A3') return bad(`${at}.size is A4 or A3.`);
     if (sh.scale !== undefined && !scaleOk(sh.scale)) return bad(`${at}.scale is a number above 0 (2 is 2:1, 0.5 is 1:2).`);
+    if (sh.configurationRowId !== undefined && (typeof sh.configurationRowId !== 'string' || !sh.configurationRowId.trim() || sh.configurationRowId.length > 120 || /[\r\n\t]/.test(sh.configurationRowId))) {
+      return bad(`${at}.configurationRowId must be a non-empty string up to 120 characters.`);
+    }
+    if (sh.configuration !== undefined && (typeof sh.configuration !== 'string' || !sh.configuration.trim() || sh.configuration.length > 120 || /[\r\n\t]/.test(sh.configuration))) {
+      return bad(`${at}.configuration must be a non-empty string up to 120 characters.`);
+    }
     if (!Array.isArray(sh.views)) return bad(`${at}.views is a list of view ids (front, top, right, iso, dimetric, trimetric, section:B, detail:C).`);
     for (const v of sh.views) {
       if (!refOk(v)) return bad(`${at} lists ${JSON.stringify(v)}, which is not a view id. Use front, top, right, iso, dimetric, trimetric, section:B or detail:C.`);

@@ -280,6 +280,10 @@ export {
 
 export {
   migrateLegacyConfigurations,
+  findConfigurationRow,
+  addConfigurationRow,
+  deleteConfigurationRow,
+  renameConfigurationRow,
   validateConfigurationTable,
   resolveConfigurationRow,
   applyConfigurationToDoc,
@@ -292,6 +296,8 @@ export {
   parseConfigurationTableBcad,
   exportConfigurationTableCsv,
   importConfigurationTableCsv,
+  exportConfigurationTableJson,
+  importConfigurationTableJson,
   type ConfigurationTableValidationIssue,
   type ConfigurationTableValidationResult,
   type ResolvedConfigurationRow,
@@ -300,4 +306,6 @@ export {
   type ConfigurationEvaluationResult,
   type EvaluateConfigurationOptions,
   type ConfigurationCacheStats,
+  type RenameConfigurationRowOptions,
+  type ImportConfigurationTableCsvOptions,
 } from './engine/configurations';
