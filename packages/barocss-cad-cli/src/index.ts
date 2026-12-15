@@ -17,6 +17,13 @@ export {
 } from './cae.ts';
 export { checkDocument, type BrepOutputCheck, type CheckReport } from './check.ts';
 export {
+  loadBodyFromFile,
+  resolveBodyFromDoc,
+  runBodyComparison,
+  type CompareBodiesCliReport,
+  type ComparedBodySourceInfo,
+} from './compareBodies.ts';
+export {
   comparePictureAgainstModel,
   decodePreAlignmentMask,
   extractForegroundSilhouette,

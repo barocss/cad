@@ -96,6 +96,11 @@ import {
 } from './cae.ts';
 import { checkDocument } from './check.ts';
 import {
+  loadBodyFromFile,
+  resolveBodyFromDoc,
+  runBodyComparison,
+} from './compareBodies.ts';
+import {
   comparePictureAgainstModel,
   type BinaryMaskInput,
   type PictureAlignMode,
@@ -2917,6 +2922,61 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           revision: finalized.revision,
           savedPath: finalized.path,
         });
+      }
+      case 'compare_bodies': {
+        if (args.pathA !== undefined && (typeof args.pathA !== 'string' || !args.pathA.trim())) {
+          return toolRefusal({ code: 'VALUE', message: 'compare_bodies `pathA` must be a non-empty string when provided.' });
+        }
+        if (args.pathB !== undefined && (typeof args.pathB !== 'string' || !args.pathB.trim())) {
+          return toolRefusal({ code: 'VALUE', message: 'compare_bodies `pathB` must be a non-empty string when provided.' });
+        }
+        if (args.bodyA !== undefined && (typeof args.bodyA !== 'string' || !args.bodyA.trim())) {
+          return toolRefusal({ code: 'VALUE', message: 'compare_bodies `bodyA` must be a non-empty string when provided.' });
+        }
+        if (args.bodyB !== undefined && (typeof args.bodyB !== 'string' || !args.bodyB.trim())) {
+          return toolRefusal({ code: 'VALUE', message: 'compare_bodies `bodyB` must be a non-empty string when provided.' });
+        }
+        const pathARaw = typeof args.pathA === 'string' ? args.pathA.trim() : undefined;
+        const pathBRaw = typeof args.pathB === 'string' ? args.pathB.trim() : undefined;
+        const bodyA = typeof args.bodyA === 'string' ? args.bodyA.trim() : undefined;
+        const bodyB = typeof args.bodyB === 'string' ? args.bodyB.trim() : undefined;
+        if (!pathARaw && !pathBRaw && !bodyA && !bodyB) {
+          return toolRefusal({
+            code: 'VALUE',
+            message: 'compare_bodies requires at least one file path (pathA/pathB) or distinct body selectors (bodyA/bodyB) within the active session.',
+          });
+        }
+        for (const [k, v] of [
+          ['tolerance', args.tolerance],
+          ['spacing', args.spacing],
+          ['maxPoints', args.maxPoints],
+          ['segmentsPerQuarter', args.segmentsPerQuarter],
+          ['clusterRadiusFactor', args.clusterRadiusFactor],
+        ] as const) {
+          if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
+            return toolRefusal({ code: 'VALUE', message: `compare_bodies \`${k}\` must be a finite number.` });
+          }
+        }
+        if (args.measureRegionVolume !== undefined && typeof args.measureRegionVolume !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: 'compare_bodies `measureRegionVolume` must be a boolean.' });
+        }
+        const safePathA = pathARaw ? scopePath(session, pathARaw) : undefined;
+        const safePathB = pathBRaw ? scopePath(session, pathBRaw) : undefined;
+        const sourceA = safePathA
+          ? await loadBodyFromFile(safePathA, bodyA)
+          : resolveBodyFromDoc(session.doc, bodyA, 'session', session.docPath);
+        const sourceB = safePathB
+          ? await loadBodyFromFile(safePathB, bodyB)
+          : resolveBodyFromDoc(session.doc, bodyB, 'session', session.docPath);
+        const report = runBodyComparison(sourceA, sourceB, {
+          ...(args.tolerance !== undefined ? { tolerance: args.tolerance as number } : {}),
+          ...(args.spacing !== undefined ? { spacing: args.spacing as number } : {}),
+          ...(args.maxPoints !== undefined ? { maxPoints: args.maxPoints as number } : {}),
+          ...(args.segmentsPerQuarter !== undefined ? { segmentsPerQuarter: args.segmentsPerQuarter as number } : {}),
+          ...(args.measureRegionVolume !== undefined ? { measureRegionVolume: args.measureRegionVolume as boolean } : {}),
+          ...(args.clusterRadiusFactor !== undefined ? { clusterRadiusFactor: args.clusterRadiusFactor as number } : {}),
+        });
+        return toolOk({ ok: true, ...report });
       }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());

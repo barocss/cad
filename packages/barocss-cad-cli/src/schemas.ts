@@ -2185,6 +2185,51 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['action']),
     annotations: { title: 'Isolated Plugin Namespace Data', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
+  {
+    name: 'compare_bodies',
+    title: 'Compare Two 3D B-Rep Bodies (Surface Sampling & Deviation Regions)',
+    description:
+      'Compare two 3D B-Rep bodies (.bcad, .step/.stp, or active session document) using bidirectional surface-sampling nearest distance over a tolerance/4 tessellation, group deviating samples into connected onlyInA/onlyInB regions with source face IDs, and attach exact boolean-measured region volumes without fabricating estimates on boolean failure or open shells.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pathA: { type: 'string', description: 'Path to body A (.bcad, .step, or .stp). Omit to use active session document.' },
+        pathB: { type: 'string', description: 'Path to body B (.bcad, .step, or .stp). Omit to use active session document (requires bodyA/bodyB or pathA).' },
+        bodyA: { type: 'string', description: 'Optional body key/id or 0-based index selector within source A.' },
+        bodyB: { type: 'string', description: 'Optional body key/id or 0-based index selector within source B.' },
+        tolerance: { type: 'number', exclusiveMinimum: 0, maximum: 1000000, description: 'Deviation tolerance in mm (default: 0.01).' },
+        spacing: { type: 'number', exclusiveMinimum: 0, maximum: 1000000, description: 'Target uniform surface sample spacing in mm on large triangles (default: 0.5).' },
+        maxPoints: { type: 'integer', minimum: 64, maximum: 8000000, description: 'Maximum total surface sample points across both bodies combined (default: 8000000).' },
+        segmentsPerQuarter: { type: 'integer', minimum: 2, maximum: 256, description: 'Optional explicit override for curved tessellation segmentsPerQuarter.' },
+        measureRegionVolume: { type: 'boolean', description: 'Attempt exact analytic boolean subtraction for per-region volume/CoM (default: true; never fabricates estimates on failure).' },
+        clusterRadiusFactor: { type: 'number', minimum: 1, maximum: 20, description: 'Clustering radius multiplier relative to effective sampling spacing (default: 2.25).' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      version: { type: 'integer' },
+      identical: { type: 'boolean' },
+      verdict: { type: 'string' },
+      toleranceMM: { type: 'number' },
+      sourceA: { type: 'object' },
+      sourceB: { type: 'object' },
+      a: { type: 'object' },
+      b: { type: 'object' },
+      difference: { type: 'object' },
+      maxDeviationMM: { type: 'number' },
+      meanDeviationMM: { type: 'number' },
+      maxDeviationAtoBMM: { type: 'number' },
+      maxDeviationBtoAMM: { type: 'number' },
+      meanDeviationAtoBMM: { type: 'number' },
+      meanDeviationBtoAMM: { type: 'number' },
+      sampling: { type: 'object' },
+      onlyInA: { type: 'array', items: { type: 'object' } },
+      onlyInB: { type: 'array', items: { type: 'object' } },
+      warnings: { type: 'array', items: { type: 'string' } },
+    }, ['identical', 'verdict', 'toleranceMM', 'a', 'b', 'difference', 'maxDeviationMM', 'meanDeviationMM', 'sampling', 'onlyInA', 'onlyInB', 'warnings']),
+    annotations: { title: 'Compare 3D Bodies', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
@@ -2341,6 +2386,11 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       usage: 'barocss-cad check <file.bcad>',
       description: 'Strict B-rep validity, drawing, assembly solve/interference, and specification requirement check.',
       exitCodes: { 0: 'All checks passed', 1: 'Refused / B-rep / drawing / assembly error', 2: 'Usage error', 3: 'Hard requirement failed' },
+    },
+    {
+      name: 'compare-bodies',
+      usage: 'barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]',
+      description: 'Surface-sampling 3D B-Rep body comparison with bidirectional deviation metrics, connected onlyInA/onlyInB regions, and honest boolean volume provenance.',
     },
     {
       name: 'export',

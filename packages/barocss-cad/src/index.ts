@@ -1394,6 +1394,23 @@ export {
 } from './analysis/brep-revision-diff.js';
 
 export {
+  compareBodies,
+  COMPARE_BODIES_DEFAULT_TOLERANCE_MM,
+  COMPARE_BODIES_DEFAULT_SPACING_MM,
+  COMPARE_BODIES_DEFAULT_MAX_POINTS,
+  COMPARE_BODIES_HARD_MAX_POINTS,
+  COMPARE_BODIES_MIN_MAX_POINTS,
+  COMPARE_BODIES_DEFAULT_CLUSTER_RADIUS_FACTOR,
+  type CompareBodiesOptions,
+  type BodyComparisonBbox,
+  type BodyComparisonProperties,
+  type BodyComparisonDifference,
+  type BodyComparisonSamplingInfo,
+  type BodyComparisonDeviationRegion,
+  type BodyComparisonResult,
+} from './analysis/compare-bodies.js';
+
+export {
   synthesizeParametricGraph,
   checkCopilotGraphDfm,
   autoRepairGraphDfm,

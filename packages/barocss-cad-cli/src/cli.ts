@@ -27,6 +27,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
+import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import {
   EXPORT_FORMATS,
   exportDocument,
@@ -62,6 +63,9 @@ Usage:
   barocss-cad check <file.bcad>
       Strict B-rep validity, drawing, assembly, and specification check (JSON).
       Exit codes: 0 passed, 1 refused/invalid/error, 2 usage, 3 hard requirement fail.
+
+  barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]
+      Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--view front|top|right|left|back|bottom|iso] [--four-views] [--sheet-size A4|A3|ANSI-B|...] [--orientation landscape|portrait] [--no-hidden-lines]
@@ -1318,6 +1322,82 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
 
   if (sub === 'export-command-script') {
     return handleExportCommandScript(rest);
+  }
+
+  if (sub === 'compare-bodies') {
+    const valueFlags = new Set([
+      '--body-a',
+      '--body-b',
+      '--tolerance',
+      '--spacing',
+      '--max-points',
+      '--segments',
+      '--cluster-radius-factor',
+      '--out',
+      '-o',
+    ]);
+    const positionals: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const fileA = positionals[0];
+    const fileB = positionals[1];
+    if (!fileA || !fileB) {
+      writeErr('Usage: barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]');
+      return 2;
+    }
+    const bodyA = getFlagValue(rest, ['--body-a']);
+    const bodyB = getFlagValue(rest, ['--body-b']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const toleranceRaw = getFlagValue(rest, ['--tolerance']);
+    const spacingRaw = getFlagValue(rest, ['--spacing']);
+    const maxPointsRaw = getFlagValue(rest, ['--max-points']);
+    const segmentsRaw = getFlagValue(rest, ['--segments']);
+    const clusterFactorRaw = getFlagValue(rest, ['--cluster-radius-factor']);
+    const noBooleanVolume = rest.includes('--no-boolean-volume');
+
+    const parseOptNum = (raw: string | undefined, name: string): number | undefined => {
+      if (raw === undefined) return undefined;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) {
+        throw new Error(`${name} must be a finite number (got "${raw}").`);
+      }
+      return n;
+    };
+
+    try {
+      const tolerance = parseOptNum(toleranceRaw, '--tolerance');
+      const spacing = parseOptNum(spacingRaw, '--spacing');
+      const maxPoints = parseOptNum(maxPointsRaw, '--max-points');
+      const segmentsPerQuarter = parseOptNum(segmentsRaw, '--segments');
+      const clusterRadiusFactor = parseOptNum(clusterFactorRaw, '--cluster-radius-factor');
+
+      const loadedA = await loadBodyFromFile(fileA, bodyA);
+      const loadedB = await loadBodyFromFile(fileB, bodyB);
+      const report = runBodyComparison(loadedA, loadedB, {
+        ...(tolerance !== undefined ? { tolerance } : {}),
+        ...(spacing !== undefined ? { spacing } : {}),
+        ...(maxPoints !== undefined ? { maxPoints } : {}),
+        ...(segmentsPerQuarter !== undefined ? { segmentsPerQuarter } : {}),
+        ...(clusterRadiusFactor !== undefined ? { clusterRadiusFactor } : {}),
+        ...(noBooleanVolume ? { measureRegionVolume: false } : {}),
+      });
+      const payload = { ok: true, ...report };
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(payload, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(payload);
+      return 0;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'COMPARE_BODIES_FAILED') });
+      return 1;
+    }
   }
 
   if (sub === 'run' || sub === 'replay-script') {
