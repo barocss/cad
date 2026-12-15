@@ -3153,6 +3153,12 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
             return toolRefusal({ code: 'CODECAD_NOT_FOUND', message: `Code-CAD file not found: ${absPath}` });
           }
           const st = statSync(absPath);
+          if (!st.isFile()) {
+            return toolRefusal({
+              code: 'VALUE',
+              message: `Code-CAD path must be a regular file: ${absPath}`,
+            });
+          }
           if (st.size > MAX_CODECAD_SOURCE_BYTES) {
             return toolRefusal({
               code: 'VALUE',
@@ -3163,6 +3169,10 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           dslSource = readFileSync(absPath, 'utf8');
         } else {
           return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc requires either `source` (string) or `path` (file path).' });
+        }
+
+        if (args.savePath !== undefined && (typeof args.savePath !== 'string' || !args.savePath.trim())) {
+          return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc `savePath` must be a non-empty string when provided.' });
         }
 
         const revErr = checkExpectedRevision(session.doc, args.expectedRevision, 'EDIT');
@@ -3194,17 +3204,26 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           });
         }
 
+        if (checkReport && !checkReport.ok) {
+          return toolRefusal({
+            code: 'CHECK_FAILED',
+            message: checkReport.refusals[0]?.message ?? 'Compiled Code-CAD document failed strict B-rep check; active session was not modified.',
+            hint: 'Inspect `details.check` to fix the geometry/feature error and retry.',
+            details: {
+              check: checkReport,
+              diff,
+            },
+          });
+        }
+
         let savedPath: string | null;
         let revision: string;
         if (typeof args.savePath === 'string' && args.savePath.trim()) {
           const safeSavePath = scopePath(session, args.savePath);
           const written = await saveBcadDocumentSafe(safeSavePath, nextDoc);
-          session.doc = nextDoc;
-          session.docPath = written.path;
-          savedPath = written.path;
-          revision = revisionOf(nextDoc);
-        } else if (args.savePath !== undefined) {
-          return toolRefusal({ code: 'VALUE', message: 'codecad_to_doc `savePath` must be a non-empty string when provided.' });
+          const finalized = commitSessionDoc(session, nextDoc, { docPath: written.path, persist: false });
+          savedPath = finalized.path;
+          revision = finalized.revision;
         } else {
           const finalized = commitSessionDoc(session, nextDoc);
           savedPath = finalized.path;
@@ -3257,6 +3276,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               return { ok: false, refusal: { code: 'CODECAD_NOT_FOUND', message: `Code-CAD file not found: ${safePath}` } };
             }
             const st = statSync(safePath);
+            if (!st.isFile()) {
+              return {
+                ok: false,
+                refusal: {
+                  code: 'VALUE',
+                  message: `Code-CAD path must be a regular file: ${safePath}`,
+                },
+              };
+            }
             if (st.size > MAX_CODECAD_SOURCE_BYTES) {
               return {
                 ok: false,

@@ -1417,6 +1417,19 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
         return 1;
       }
       const st = statSync(absFile);
+      if (!st.isFile()) {
+        writeOut({
+          schema: 'barocss-cad-codecad-import',
+          version: 1,
+          ok: false,
+          file: absFile,
+          refusal: {
+            code: 'VALUE',
+            message: `Code-CAD path must be a regular file: ${absFile}`,
+          },
+        });
+        return 1;
+      }
       if (st.size > MAX_CODECAD_SOURCE_BYTES) {
         writeOut({
           schema: 'barocss-cad-codecad-import',

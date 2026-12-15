@@ -120,6 +120,10 @@ describe('Zoo KCL-style Bidirectional Code-CAD <-> StudioDoc (#2192 Item 5)', ()
       () => codeCadToStudioDoc('param bad = (10 + 20'),
       (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1 && /Unbalanced/.test(err.message),
     );
+    assert.throws(
+      () => codeCadToStudioDoc('param bad = 1 ) ( 2'),
+      (err: unknown) => err instanceof CodeCadSyntaxError && err.line === 1,
+    );
     const deep = `${'['.repeat(70)}1${']'.repeat(70)}`;
     assert.throws(
       () => codeCadToStudioDoc(`const sk = sketch.polygon({ points: ${deep} })`),

@@ -285,8 +285,31 @@ test('#4065: Code-CAD DSL MCP tools (doc_to_codecad, codecad_to_doc, codecad_dif
     assert.equal(protoRes.isError, true);
     assert.equal((protoRes.structuredContent.refusal as { code: string }).code, 'CODECAD_SYNTAX_ERROR');
 
-    // 7. Workspace sandbox blocks escaping path in doc_to_codecad / codecad_to_doc
-    const escapeRes = await callTool(dispatcher, 18, 'doc_to_codecad', { out: outsideFile });
+    // 7. Failed check: true refuses with CHECK_FAILED without mutating session
+    const revBeforeBroken = dispatcher.getSessionState().revision;
+    const brokenBrepDsl = [
+      'const sk = sketch.rectangle({ min: [0, 0], max: [20, 20] })',
+      'const b = extrude(sk, { height: 10 })',
+      'const bad = fillet(b, { edges: [], radius: 2 })',
+      'export main = bad',
+    ].join('\n');
+    const checkFailRes = await callTool(dispatcher, 18, 'codecad_to_doc', {
+      source: brokenBrepDsl,
+      check: true,
+    });
+    assert.equal(checkFailRes.isError, true);
+    const checkFailRefusal = checkFailRes.structuredContent.refusal as { code: string; details?: { check?: { ok: boolean } } };
+    assert.equal(checkFailRefusal.code, 'CHECK_FAILED');
+    assert.equal(checkFailRefusal.details?.check?.ok, false);
+    assert.equal(dispatcher.getSessionState().revision, revBeforeBroken, 'failed check: true must not mutate active session');
+
+    // 8. Directory path passed to codecad_to_doc / codecad_diff returns clean VALUE refusal (no EISDIR)
+    const dirPathRes = await callTool(dispatcher, 19, 'codecad_to_doc', { path: '.' });
+    assert.equal(dirPathRes.isError, true);
+    assert.equal((dirPathRes.structuredContent.refusal as { code: string }).code, 'VALUE');
+
+    // 9. Workspace sandbox blocks escaping path in doc_to_codecad / codecad_to_doc
+    const escapeRes = await callTool(dispatcher, 20, 'doc_to_codecad', { out: outsideFile });
     assert.equal(escapeRes.isError, true);
     assert.equal((escapeRes.structuredContent.refusal as { code: string }).code, 'FILE_SCOPE_DENIED');
   } finally {

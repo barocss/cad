@@ -433,6 +433,9 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
         }
       } else if (tok.kind === 'punct' && tok.value === ')') {
         parenDepth--;
+        if (parenDepth < 0) {
+          throw new CodeCadSyntaxError('Unbalanced parentheses in expression', tok.line, tok.col);
+        }
       }
       if (tok.kind === 'punct' && !'()+-*/^.,'.includes(tok.value)) break;
       if (tok.kind === 'string') break;
@@ -527,25 +530,32 @@ export function codeCadToStudioDoc(source: string): StudioDoc {
     if (first.kind !== 'ident') {
       throw new CodeCadSyntaxError(`Expected builder call, got "${first.value || first.kind}"`, first.line, first.col);
     }
-    let callee = first.value;
-    while (peek().kind === 'punct' && peek().value === '.') {
-      next();
-      const part = next();
-      if (part.kind !== 'ident') throw new CodeCadSyntaxError('Expected method name after "."', part.line, part.col);
-      callee += `.${part.value}`;
+    if (++parseDepth > MAX_PARSE_DEPTH) {
+      throw new CodeCadSyntaxError(`Maximum nesting depth (${MAX_PARSE_DEPTH}) exceeded`, first.line, first.col);
     }
-    expectPunct('(');
-    const args: unknown[] = [];
-    while (!(peek().kind === 'punct' && peek().value === ')')) {
-      args.push(parseExpr());
-      if (peek().kind === 'punct' && peek().value === ',') {
+    try {
+      let callee = first.value;
+      while (peek().kind === 'punct' && peek().value === '.') {
         next();
-      } else {
-        break;
+        const part = next();
+        if (part.kind !== 'ident') throw new CodeCadSyntaxError('Expected method name after "."', part.line, part.col);
+        callee += `.${part.value}`;
       }
+      expectPunct('(');
+      const args: unknown[] = [];
+      while (!(peek().kind === 'punct' && peek().value === ')')) {
+        args.push(parseExpr());
+        if (peek().kind === 'punct' && peek().value === ',') {
+          next();
+        } else {
+          break;
+        }
+      }
+      expectPunct(')');
+      return { callee, args, tok: first };
+    } finally {
+      parseDepth--;
     }
-    expectPunct(')');
-    return { callee, args, tok: first };
   };
 
   const compileCallToNode = (varName: string, call: { readonly callee: string; readonly args: unknown[]; readonly tok: Token }): ModelNode => {
