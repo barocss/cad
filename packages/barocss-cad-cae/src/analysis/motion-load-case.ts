@@ -141,6 +141,8 @@ export type MotionFatigueSolveResult =
     };
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_LOAD_SELECTIONS = new Set(['contact-only', 'joint-only', 'all']);
+const VALID_MEAN_STRESS_CORRECTIONS = new Set<MeanStressCorrectionKind>(['goodman', 'gerber', 'morrow', 'none']);
 
 function isFiniteVec3(v: unknown): v is FeaVec3 {
   return (
@@ -156,16 +158,137 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function solveSymmetric3x3(
+  j00: number, j01: number, j02: number,
+  j11: number, j12: number, j22: number,
+  bx: number, by: number, bz: number,
+): [number, number, number] | null {
+  const a00 = j00, a01 = j01, a02 = j02;
+  const a10 = j01, a11 = j11, a12 = j12;
+  const a20 = j02, a21 = j12, a22 = j22;
+  const det =
+    a00 * (a11 * a22 - a12 * a21)
+    - a01 * (a10 * a22 - a12 * a20)
+    + a02 * (a10 * a21 - a11 * a20);
+  const trace = Math.abs(a00) + Math.abs(a11) + Math.abs(a22);
+  if (!Number.isFinite(det) || trace <= 1e-18 || Math.abs(det) <= 1e-15 * trace * trace * trace) {
+    return null;
+  }
+  const invDet = 1 / det;
+  const c00 = a11 * a22 - a12 * a21;
+  const c01 = -(a10 * a22 - a12 * a20);
+  const c02 = a10 * a21 - a11 * a20;
+  const c10 = -(a01 * a22 - a02 * a21);
+  const c11 = a00 * a22 - a02 * a20;
+  const c12 = -(a00 * a21 - a01 * a20);
+  const c20 = a01 * a12 - a02 * a11;
+  const c21 = -(a00 * a12 - a02 * a10);
+  const c22 = a00 * a11 - a01 * a10;
+  const x = (c00 * bx + c10 * by + c20 * bz) * invDet;
+  const y = (c01 * bx + c11 * by + c21 * bz) * invDet;
+  const z = (c02 * bx + c12 * by + c22 * bz) * invDet;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  return [x, y, z];
+}
+
+/**
+ * Distribute a 3D moment vector M (N*mm) onto a set of mesh nodes as a zero-net-force
+ * statically equivalent nodal force couple: sum(f_k) = 0 and sum((x_k - c) x f_k) = M.
+ * Returns null if the node set is degenerate/collinear along M.
+ */
+function buildMomentForceCouple(
+  mesh: FeaMesh3D,
+  nodeIndices: readonly number[],
+  momentNMM: FeaVec3,
+): readonly { readonly nodeIndex: number; readonly forceN: FeaVec3 }[] | null {
+  if (nodeIndices.length < 2) return null;
+  const [mx, my, mz] = momentNMM;
+  const mNorm = Math.hypot(mx, my, mz);
+  if (mNorm <= 1e-12) return [];
+
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const ni of nodeIndices) {
+    cx += mesh.nodes[3 * ni];
+    cy += mesh.nodes[3 * ni + 1];
+    cz += mesh.nodes[3 * ni + 2];
+  }
+  const invN = 1 / nodeIndices.length;
+  cx *= invN;
+  cy *= invN;
+  cz *= invN;
+
+  // Inertia tensor J = sum( |r_k|^2 I - r_k r_k^T ) so sum( r_k x (alpha x r_k) ) = J * alpha = M
+  let j00 = 0, j01 = 0, j02 = 0, j11 = 0, j12 = 0, j22 = 0;
+  let sumR2 = 0;
+  for (const ni of nodeIndices) {
+    const rx = mesh.nodes[3 * ni] - cx;
+    const ry = mesh.nodes[3 * ni + 1] - cy;
+    const rz = mesh.nodes[3 * ni + 2] - cz;
+    const r2 = rx * rx + ry * ry + rz * rz;
+    sumR2 += r2;
+    j00 += r2 - rx * rx;
+    j01 += -rx * ry;
+    j02 += -rx * rz;
+    j11 += r2 - ry * ry;
+    j12 += -ry * rz;
+    j22 += r2 - rz * rz;
+  }
+  if (!Number.isFinite(sumR2) || sumR2 <= 1e-18) return null;
+
+  let alpha = solveSymmetric3x3(j00, j01, j02, j11, j12, j22, mx, my, mz);
+  if (!alpha) {
+    // Collinear node cloud fallback: if M is orthogonal to every r_k, alpha = M / sumR2 is exact.
+    alpha = [mx / sumR2, my / sumR2, mz / sumR2];
+  }
+  const [ax, ay, az] = alpha;
+  if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)) return null;
+
+  const couple: { readonly nodeIndex: number; readonly forceN: FeaVec3 }[] = [];
+  let checkMx = 0, checkMy = 0, checkMz = 0;
+  for (const ni of nodeIndices) {
+    const rx = mesh.nodes[3 * ni] - cx;
+    const ry = mesh.nodes[3 * ni + 1] - cy;
+    const rz = mesh.nodes[3 * ni + 2] - cz;
+    // f_k = alpha x r_k
+    const fx = ay * rz - az * ry;
+    const fy = az * rx - ax * rz;
+    const fz = ax * ry - ay * rx;
+    if (!Number.isFinite(fx) || !Number.isFinite(fy) || !Number.isFinite(fz)) return null;
+    couple.push({ nodeIndex: ni, forceN: [fx, fy, fz] });
+    // r_k x f_k
+    checkMx += ry * fz - rz * fy;
+    checkMy += rz * fx - rx * fz;
+    checkMz += rx * fy - ry * fx;
+  }
+
+  const errM = Math.hypot(checkMx - mx, checkMy - my, checkMz - mz);
+  if (!Number.isFinite(errM) || errM > 1e-5 * Math.max(1, mNorm)) return null;
+  return couple;
+}
+
 function validateLoadVector(v: unknown, label: string): string | null {
   if (!isPlainRecord(v)) return `${label} must be an object.`;
   if (typeof v.id !== 'string' || !v.id.trim()) return `${label}.id must be a non-empty string.`;
   if (v.kind !== 'contact' && v.kind !== 'joint' && v.kind !== 'external') {
     return `${label}.kind must be "contact", "joint", or "external".`;
   }
+  if (v.label !== undefined && typeof v.label !== 'string') {
+    return `${label}.label must be a string.`;
+  }
+  if (v.jointId !== undefined && (typeof v.jointId !== 'string' || !v.jointId.trim())) {
+    return `${label}.jointId must be a non-empty string.`;
+  }
   if (!isFiniteVec3(v.applicationPointMM)) return `${label}.applicationPointMM must be a finite 3-vector.`;
   if (!isFiniteVec3(v.forceN)) return `${label}.forceN must be a finite 3-vector.`;
   if (v.momentNMM !== undefined && !isFiniteVec3(v.momentNMM)) return `${label}.momentNMM must be a finite 3-vector.`;
-  if (v.contactNormal !== undefined && !isFiniteVec3(v.contactNormal)) return `${label}.contactNormal must be a finite 3-vector.`;
+  if (v.contactNormal !== undefined) {
+    if (!isFiniteVec3(v.contactNormal)) return `${label}.contactNormal must be a finite 3-vector.`;
+    if (Math.hypot(v.contactNormal[0], v.contactNormal[1], v.contactNormal[2]) <= 1e-12) {
+      return `${label}.contactNormal must be a non-zero 3-vector.`;
+    }
+  }
   if (v.pair !== undefined) {
     if (
       !Array.isArray(v.pair)
@@ -267,6 +390,11 @@ export function buildStaticFeaInputFromMotionLoadCase(
   if (!mesh || !Number.isInteger(mesh.nodeCount) || mesh.nodeCount <= 0 || mesh.nodes.length < mesh.nodeCount * 3) {
     return { ok: false, error: 'FEA mesh must contain at least one valid 3D node.' };
   }
+  for (let i = 0; i < mesh.nodeCount * 3; i++) {
+    if (typeof mesh.nodes[i] !== 'number' || !Number.isFinite(mesh.nodes[i])) {
+      return { ok: false, error: `FEA mesh contains non-finite node coordinate at index ${i}.` };
+    }
+  }
   if (typeof options.material === 'string' && !Object.hasOwn(FEA_MATERIALS, options.material)) {
     return { ok: false, error: `Unknown FEA material "${options.material}".` };
   }
@@ -279,6 +407,12 @@ export function buildStaticFeaInputFromMotionLoadCase(
   }
 
   const selection = options.loadSelection ?? 'contact-only';
+  if (!VALID_LOAD_SELECTIONS.has(selection)) {
+    return {
+      ok: false,
+      error: `Unsupported loadSelection "${String(selection)}". Expected "contact-only", "joint-only", or "all".`,
+    };
+  }
   const selected = loadCase.localLoads.filter((lv) => {
     if (selection === 'contact-only') return lv.kind === 'contact';
     if (selection === 'joint-only') return lv.kind === 'joint';
@@ -333,6 +467,10 @@ export function buildStaticFeaInputFromMotionLoadCase(
       if (fallback >= 0) targetNodes.push(fallback);
     }
 
+    if (targetNodes.length === 0) {
+      return { ok: false, error: `Unable to map load "${lv.id}" onto any valid FEA mesh node.` };
+    }
+
     const invN = 1 / targetNodes.length;
     for (const ni of targetNodes) {
       const cur = nodalAccum.get(ni) ?? [0, 0, 0];
@@ -341,6 +479,53 @@ export function buildStaticFeaInputFromMotionLoadCase(
       cur[2] += fz * invN;
       nodalAccum.set(ni, cur);
     }
+
+    // Convert non-zero momentNMM into a zero-net-force statically equivalent nodal force couple
+    if (lv.momentNMM && Math.hypot(lv.momentNMM[0], lv.momentNMM[1], lv.momentNMM[2]) > 1e-12) {
+      let couple = buildMomentForceCouple(mesh, targetNodes, lv.momentNMM);
+      if (!couple) {
+        // Expand to nearest free nodes around applicationPointMM (then all mesh nodes if needed)
+        const rankedFree: { ni: number; d2: number }[] = [];
+        const rankedAll: { ni: number; d2: number }[] = [];
+        for (let ni = 0; ni < mesh.nodeCount; ni++) {
+          const dx = mesh.nodes[3 * ni] - px;
+          const dy = mesh.nodes[3 * ni + 1] - py;
+          const dz = mesh.nodes[3 * ni + 2] - pz;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          rankedAll.push({ ni, d2 });
+          if (!constrainedNodes.has(ni)) rankedFree.push({ ni, d2 });
+        }
+        rankedFree.sort((a, b) => a.d2 - b.d2);
+        rankedAll.sort((a, b) => a.d2 - b.d2);
+        const candidates: number[][] = [];
+        if (rankedFree.length >= 2) {
+          candidates.push(rankedFree.slice(0, Math.min(8, rankedFree.length)).map(r => r.ni));
+          if (rankedFree.length > 8) candidates.push(rankedFree.map(r => r.ni));
+        }
+        if (rankedAll.length >= 2) {
+          candidates.push(rankedAll.slice(0, Math.min(8, rankedAll.length)).map(r => r.ni));
+          if (rankedAll.length > 8) candidates.push(rankedAll.map(r => r.ni));
+        }
+        for (const cand of candidates) {
+          couple = buildMomentForceCouple(mesh, cand, lv.momentNMM);
+          if (couple) break;
+        }
+      }
+      if (!couple) {
+        return {
+          ok: false,
+          error: `Cannot represent non-zero momentNMM on load "${lv.id}" as a nodal force couple on this mesh (degenerate or collinear node geometry).`,
+        };
+      }
+      for (const entry of couple) {
+        const cur = nodalAccum.get(entry.nodeIndex) ?? [0, 0, 0];
+        cur[0] += entry.forceN[0];
+        cur[1] += entry.forceN[1];
+        cur[2] += entry.forceN[2];
+        nodalAccum.set(entry.nodeIndex, cur);
+      }
+    }
+
     totalFx += fx;
     totalFy += fy;
     totalFz += fz;
@@ -424,6 +609,12 @@ export function buildFatigueSpecFromMotionStudy(
     return { ok: false, error: 'basquinExponentB must be a finite negative number.' };
   }
   const method: MeanStressCorrectionKind = input.meanStressCorrection ?? 'goodman';
+  if (!VALID_MEAN_STRESS_CORRECTIONS.has(method)) {
+    return {
+      ok: false,
+      error: `Unsupported meanStressCorrection "${String(method)}". Expected "goodman", "gerber", "morrow", or "none".`,
+    };
+  }
   if ((method === 'goodman' || method === 'gerber') && (!Number.isFinite(input.ultimateStrengthMPa) || !(input.ultimateStrengthMPa > 0))) {
     return { ok: false, error: `ultimateStrengthMPa must be a finite positive number for "${method}" mean-stress correction.` };
   }
@@ -432,6 +623,9 @@ export function buildFatigueSpecFromMotionStudy(
   }
 
   const scale = input.stressPerNewtonMPa * kt;
+  if (!Number.isFinite(scale) || !(scale > 0)) {
+    return { ok: false, error: 'stressPerNewtonMPa * stressConcentrationKt overflows to a non-finite number.' };
+  }
   const stressHistoryMPa: number[] = [];
   let peakStressMPa = 0;
   for (let i = 0; i < input.loadHistoryN.length; i++) {
@@ -440,6 +634,9 @@ export function buildFatigueSpecFromMotionStudy(
       return { ok: false, error: `loadHistoryN[${i}] must be a finite number.` };
     }
     const s = f * scale;
+    if (!Number.isFinite(s)) {
+      return { ok: false, error: `Computed stress at loadHistoryN[${i}] overflows to a non-finite number.` };
+    }
     stressHistoryMPa.push(s);
     if (Math.abs(s) > peakStressMPa) peakStressMPa = Math.abs(s);
   }
