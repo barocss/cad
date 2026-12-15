@@ -387,3 +387,153 @@ test('#3979 [6]: angle_line_plane(±90°) avoids Jacobian singularity & tangent(
   const psp1 = byId(spEndRes).get('sp1');
   assert.ok(Math.abs(psp1.x - 12) <= 1e-5 && Math.abs(psp1.y) <= 1e-5 && Math.abs(psp1.z) <= 1e-5);
 });
+
+test('#4100 antipodal stationary-point escape for angle_line_line (0° <-> 180°) and angle_line_plane (+90° <-> -90°)', () => {
+  // 1. angle_line_line: initial antiparallel (-10, 0, 0) -> 0 deg with fixed length -> (+10, 0, 0)
+  const antiparallelToZero = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0, fixed: true },
+      { id: 'p2', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p3', x: -10, y: 0, z: 0 },
+    ],
+    lines: [
+      { id: 'lineA', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'lineB', startPointId: 'p2', endPointId: 'p3' },
+    ],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_line', lineA: 'lineA', lineB: 'lineB', valueDeg: 0 },
+      { id: 'c_len', kind: 'length3d', lineId: 'lineB', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(antiparallelToZero.converged, true);
+  assert.equal(antiparallelToZero.status, 'fully-constrained');
+  assert.ok(antiparallelToZero.maxResidual <= 1e-8, `maxResidual=${antiparallelToZero.maxResidual}`);
+  const p3Zero = byId(antiparallelToZero).get('p3');
+  assert.ok(Math.abs(p3Zero.x - 10) <= 1e-6 && Math.abs(p3Zero.y) <= 1e-6 && Math.abs(p3Zero.z) <= 1e-6);
+
+  // 1b. angle_line_line without length constraint (under-constrained, still converges cleanly!)
+  const antiparallelUnder = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0, fixed: true },
+      { id: 'p2', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p3', x: -10, y: 0, z: 0 },
+    ],
+    lines: [
+      { id: 'lineA', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'lineB', startPointId: 'p2', endPointId: 'p3' },
+    ],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_line', lineA: 'lineA', lineB: 'lineB', valueDeg: 0 },
+    ],
+  });
+  assert.equal(antiparallelUnder.converged, true);
+  assert.equal(antiparallelUnder.status, 'under-constrained');
+  assert.ok(antiparallelUnder.maxResidual <= 1e-8);
+  const p3Under = byId(antiparallelUnder).get('p3');
+  assert.ok(p3Under.x > 0 && Math.abs(p3Under.y) <= 1e-6 && Math.abs(p3Under.z) <= 1e-6);
+
+  // 2. angle_line_line: initial parallel (+10, 0, 0) -> 180 deg -> (-10, 0, 0)
+  const parallelToPi = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0, fixed: true },
+      { id: 'p2', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p3', x: 10, y: 0, z: 0 },
+    ],
+    lines: [
+      { id: 'lineA', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'lineB', startPointId: 'p2', endPointId: 'p3' },
+    ],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_line', lineA: 'lineA', lineB: 'lineB', valueDeg: 180 },
+      { id: 'c_len', kind: 'length3d', lineId: 'lineB', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(parallelToPi.converged, true);
+  assert.equal(parallelToPi.status, 'fully-constrained');
+  assert.ok(parallelToPi.maxResidual <= 1e-8);
+  const p3Pi = byId(parallelToPi).get('p3');
+  assert.ok(Math.abs(p3Pi.x + 10) <= 1e-6 && Math.abs(p3Pi.y) <= 1e-6 && Math.abs(p3Pi.z) <= 1e-6);
+
+  // 3. angle_line_plane: initial (0, 0, -10) -> valueDeg: 90, signed: true -> (0, 0, +10)
+  const planeAntipodalPos = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 0, y: 0, z: -10 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_plane', lineId: 'l01', plane: { origin: [0, 0, 0], normal: [0, 0, 1] }, valueDeg: 90, signed: true },
+      { id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(planeAntipodalPos.converged, true);
+  assert.equal(planeAntipodalPos.status, 'fully-constrained');
+  assert.ok(planeAntipodalPos.maxResidual <= 1e-8);
+  const p1Pos = byId(planeAntipodalPos).get('p1');
+  assert.ok(Math.abs(p1Pos.x) <= 1e-6 && Math.abs(p1Pos.y) <= 1e-6 && Math.abs(p1Pos.z - 10) <= 1e-6);
+
+  // 4. angle_line_plane: initial (0, 0, +10) -> valueDeg: -90 -> (0, 0, -10)
+  const planeAntipodalNeg = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 0, y: 0, z: 10 },
+    ],
+    lines: [{ id: 'l01', startPointId: 'p0', endPointId: 'p1' }],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_plane', lineId: 'l01', plane: { origin: [0, 0, 0], normal: [0, 0, 1] }, valueDeg: -90 },
+      { id: 'c_len', kind: 'length3d', lineId: 'l01', value: 10 },
+    ],
+  }, { rejectOverConstrained: true });
+  assert.equal(planeAntipodalNeg.converged, true);
+  assert.equal(planeAntipodalNeg.status, 'fully-constrained');
+  assert.ok(planeAntipodalNeg.maxResidual <= 1e-8);
+  const p1Neg = byId(planeAntipodalNeg).get('p1');
+  assert.ok(Math.abs(p1Neg.x) <= 1e-6 && Math.abs(p1Neg.y) <= 1e-6 && Math.abs(p1Neg.z + 10) <= 1e-6);
+
+  // 5. Orthogonal plane fallback (basisIndex=1): antipodal line constrained to XZ plane (y = 0) still escapes via Z
+  const antipodalOnXZ = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0, fixed: true },
+      { id: 'p2', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p3', x: -10, y: 0, z: 0 },
+    ],
+    lines: [
+      { id: 'lineA', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'lineB', startPointId: 'p2', endPointId: 'p3' },
+    ],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_line', lineA: 'lineA', lineB: 'lineB', valueDeg: 0 },
+      { id: 'c_len', kind: 'length3d', lineId: 'lineB', value: 10 },
+      { id: 'c_xz', kind: 'on_plane', pointId: 'p3', plane: { origin: [0, 0, 0], normal: [0, 1, 0] } },
+    ],
+  });
+  assert.equal(antiparallelToZero.converged, true);
+  assert.equal(antipodalOnXZ.converged, true);
+  assert.ok(antipodalOnXZ.maxResidual <= 1e-8);
+  const p3Xz = byId(antipodalOnXZ).get('p3');
+  assert.ok(Math.abs(p3Xz.x - 10) <= 1e-6 && Math.abs(p3Xz.y) <= 1e-6 && Math.abs(p3Xz.z) <= 1e-6);
+
+  // 6. Genuine antipodal conflict (both endpoints fixed) MUST still report GCS3D_CONFLICTING
+  const genuineConflict = solveGcs3D({
+    points: [
+      { id: 'p0', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p1', x: 10, y: 0, z: 0, fixed: true },
+      { id: 'p2', x: 0, y: 0, z: 0, fixed: true },
+      { id: 'p3', x: -10, y: 0, z: 0, fixed: true },
+    ],
+    lines: [
+      { id: 'lineA', startPointId: 'p0', endPointId: 'p1' },
+      { id: 'lineB', startPointId: 'p2', endPointId: 'p3' },
+    ],
+    constraints: [
+      { id: 'c_ang', kind: 'angle_line_line', lineA: 'lineA', lineB: 'lineB', valueDeg: 0 },
+    ],
+  });
+  assert.equal(genuineConflict.converged, false);
+  assert.equal(genuineConflict.diagnosticCode, 'GCS3D_CONFLICTING');
+  assert.deepEqual(genuineConflict.conflictingConstraintIds, ['c_ang']);
+});
