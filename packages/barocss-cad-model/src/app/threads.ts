@@ -37,6 +37,8 @@ export interface FaceThread {
   startOffset?: number;
   end?: '+' | '-';
   fullLength?: boolean;
+  /** Optional unit cylinder axis direction from evaluated kernel ground truth (preserves negative-axis `end` orientation). */
+  axisDirection?: readonly [number, number, number];
 }
 
 /** Lightweight viewport overlay geometry & callout anchor for a single cosmetic threaded cylindrical face (#3858). */
@@ -142,6 +144,7 @@ export function threadsOf(
           ...(truth.fullLength ? { fullLength: true } : { length: truth.effectiveDepthMM, fullLength: false }),
           ...(truth.startOffsetMM > 0 ? { startOffset: truth.startOffsetMM } : {}),
           end: truth.end,
+          axisDirection: truth.axisDirection,
         };
         out.set(`face:${truth.face}`, thread);
         return;
@@ -200,9 +203,21 @@ function buildFaceRingSegments(
   fullLength: boolean;
 } | null {
   const ax = roundFaceAxis(mesh, faceIndex); if (!ax) return null;
+  // Align axis direction sign to kernel `t.axisDirection` when available (or dominant-component positive convention),
+  // matching `part-face-finish.ts` & `drawing/threads.ts` so `end: '+' | '-'` lands on the exact physical end.
+  const alignAxisDir = (raw: Vec3, preferred?: readonly [number, number, number]): Vec3 => {
+    if (preferred) {
+      const pDot = raw[0] * preferred[0] + raw[1] * preferred[1] + raw[2] * preferred[2];
+      if (Math.abs(pDot) > 1e-6) {
+        return pDot >= 0 ? raw : [-raw[0], -raw[1], -raw[2]];
+      }
+    }
+    const k0 = [0, 1, 2].reduce((m, k) => (Math.abs(raw[k]) > Math.abs(raw[m]) ? k : m), 0);
+    return raw[k0] < 0 ? [-raw[0], -raw[1], -raw[2]] : raw;
+  };
   // Its extent along the axis, and which way it faces (out: external; in: a bore).
   let lo = Infinity, hi = -Infinity, inward = 0;
-  const P = mesh.positions, N = mesh.normals, d = ax.dir;
+  const P = mesh.positions, N = mesh.normals, d = alignAxisDir(ax.dir, t.axisDirection);
   for (let v = 0; v < mesh.faceOfVertex.length; v++) {
     if (mesh.faceOfVertex[v] !== faceIndex) continue;
     const q = [P[3 * v] - ax.point[0], P[3 * v + 1] - ax.point[1], P[3 * v + 2] - ax.point[2]];

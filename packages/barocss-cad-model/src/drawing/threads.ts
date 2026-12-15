@@ -48,6 +48,23 @@ function matchProjectedEdgeThread(
     .find(x => x && (x.radius === undefined || Math.abs(x.radius - circleRadius) < 0.01 * x.radius + 1e-3));
 }
 
+function canonicalAxisDirection(
+  raw: readonly number[],
+  preferred?: readonly [number, number, number],
+): readonly number[] {
+  const l = Math.hypot(raw[0], raw[1], raw[2]);
+  const u = l > 1e-12 ? [raw[0] / l, raw[1] / l, raw[2] / l] : [0, 0, 1];
+  if (preferred) {
+    const pDot = u[0] * preferred[0] + u[1] * preferred[1] + u[2] * preferred[2];
+    if (Math.abs(pDot) > 1e-6) {
+      return pDot >= 0 ? u : [-u[0], -u[1], -u[2]];
+    }
+  }
+  // Match kernel `part-face-finish.ts` dominant-component positive sign convention.
+  const k0 = [0, 1, 2].reduce((m, k) => (Math.abs(u[k]) > Math.abs(u[m]) ? k : m), 0);
+  return u[k0] < 0 ? [-u[0], -u[1], -u[2]] : u;
+}
+
 function collectThreadAxes(
   pr: BrepProjection,
   threads: ReadonlyMap<string, FaceThread>,
@@ -58,10 +75,14 @@ function collectThreadAxes(
     const c = e.circle; if (!c) continue;
     const t = matchProjectedEdgeThread(e.name, c.radius, threads);
     if (!t) continue;
-    const n = c.normal[0] < 0 || (c.normal[0] === 0 && (c.normal[1] < 0 || (c.normal[1] === 0 && c.normal[2] < 0))) ? c.normal.map(x => -x) : [...c.normal];
-    const s = dot(c.center, n), foot = c.center.map((x, k) => x - n[k] * s);
-    const key = [...n, ...foot, c.radius].map(r6).join(',');
-    const a = axes.get(key) ?? { t, dir: n, centres: [], radius: c.radius, visible: false };
+    // Key uses sign-invariant axis direction so both end circles of a cylinder merge into one axis.
+    const nKey = c.normal[0] < 0 || (c.normal[0] === 0 && (c.normal[1] < 0 || (c.normal[1] === 0 && c.normal[2] < 0)))
+      ? c.normal.map(x => -x)
+      : [...c.normal];
+    const dir = canonicalAxisDirection(c.normal, t.axisDirection);
+    const s = dot(c.center, nKey), foot = c.center.map((x, k) => x - nKey[k] * s);
+    const key = [...nKey, ...foot, c.radius].map(r6).join(',');
+    const a = axes.get(key) ?? { t, dir, centres: [], radius: c.radius, visible: false };
     a.centres.push(c.center);
     a.visible ||= e.pieces.some(p => p.visible);
     axes.set(key, a);

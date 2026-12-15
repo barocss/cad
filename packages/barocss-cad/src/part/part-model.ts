@@ -152,18 +152,140 @@ import type { RawNurbsSurface } from '../types.js';
 // ---- representation ------------------------------------------------------------------------------
 
 const representation = (s: Solid): CadPartOutput['representation'] => s.kind === 'upright' ? 'upright' : s.brep.faces.some(isFacetFace) ? 'faceted' : planarBrep(s.brep) ? 'planar' : 'curved';
-function survivingFaceNamesOf(part: Part, fallbackId: string): Set<string> {
-  const brep = brepOf(part, fallbackId);
-  const names = new Set<string>();
-  for (const face of brep.faces) {
-    if (face.name) {
-      names.add(face.name);
-      const base = face.name.split('#')[0];
-      if (base) names.add(base);
-    }
-    if (face.id) names.add(face.id);
+function baseFaceName(name: string | undefined): string {
+  return (name ?? '').split('#')[0];
+}
+
+function faceMatchesCosmeticName(faceName: string | undefined, targetFace: string): boolean {
+  if (!faceName) return false;
+  if (faceName === targetFace) return true;
+  const fb = baseFaceName(faceName);
+  const tb = baseFaceName(targetFace);
+  return Boolean(fb) && fb === tb;
+}
+
+function transformAxisDirectionForFeature(
+  dir: readonly [number, number, number],
+  f: CadPartFeature & Record<string, unknown>,
+): Point {
+  if (f.kind === 'rotate' && typeof f.angle === 'number' && Number.isFinite(f.angle)) {
+    const rawAxis: unknown = f.axis;
+    const ax: Point = rawAxis === 'x'
+      ? [1, 0, 0]
+      : rawAxis === 'y'
+        ? [0, 1, 0]
+        : rawAxis === 'z'
+          ? [0, 0, 1]
+          : Array.isArray(rawAxis) && rawAxis.length === 3 && rawAxis.every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
+            ? unit(rawAxis as Point)
+            : [0, 0, 1];
+    const rad = (f.angle * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const v: Point = [dir[0], dir[1], dir[2]];
+    const kCrossV = cross(ax, v);
+    const kDotV = dot(ax, v);
+    return unit([
+      v[0] * c + kCrossV[0] * s + ax[0] * kDotV * (1 - c),
+      v[1] * c + kCrossV[1] * s + ax[1] * kDotV * (1 - c),
+      v[2] * c + kCrossV[2] * s + ax[2] * kDotV * (1 - c),
+    ]);
   }
-  return names;
+  if (f.kind === 'mirror' && f.keep !== true) {
+    if (f.plane === 'xy') return [dir[0], dir[1], -dir[2]];
+    if (f.plane === 'xz') return [dir[0], -dir[1], dir[2]];
+    if (f.plane === 'yz') return [-dir[0], dir[1], dir[2]];
+  }
+  return [dir[0], dir[1], dir[2]];
+}
+
+function rebindCosmeticThreadOnBrep(
+  ct: NonNullable<Part['cosmeticThreads']>[number],
+  brep: Brep,
+  f: CadPartFeature & Record<string, unknown>,
+): NonNullable<Part['cosmeticThreads']>[number] | null {
+  const exactMatches = brep.faces.filter(face => face.name === ct.face);
+  const matched = exactMatches.length > 0
+    ? exactMatches
+    : brep.faces.filter(face => faceMatchesCosmeticName(face.name, ct.face));
+  if (!matched.length) return null;
+
+  const nextFace = exactMatches.length > 0
+    ? ct.face
+    : matched.length === 1 && matched[0].name
+      ? matched[0].name
+      : baseFaceName(ct.face) || ct.face;
+
+  const matchedGeos = matched.map(face => faceGeometry(face));
+  if (matchedGeos.some(geo => geo.kind !== 'cylinder')) {
+    // Non-cylindrical deformation (e.g. anisotropic scale into elliptical face) invalidates cylindrical thread binding.
+    return null;
+  }
+  const g = matchedGeos[0];
+  if (g.kind !== 'cylinder') return null;
+
+  const expectedDir = transformAxisDirectionForFeature(ct.axisDirection, f);
+  const gUnit = unit(g.a);
+  const a: Point = dot(gUnit, expectedDir) >= 0 ? gUnit : scale(gUnit, -1);
+
+  const matchedIds = new Set(matched.map(face => face.id));
+  const loopIds = new Set(brep.loops.filter(l => matchedIds.has(l.face)).map(l => l.id));
+  const vertexById = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  let t0 = Infinity;
+  let t1 = -Infinity;
+  for (const ce of brep.coedges) {
+    if (!loopIds.has(ce.loop)) continue;
+    const edge = edgeById.get(ce.edge);
+    if (!edge) continue;
+    for (const vid of edge.vertices) {
+      const pt = vertexById.get(vid);
+      if (!pt) continue;
+      const proj = dot(sub(pt, g.c), a);
+      if (proj < t0) t0 = proj;
+      if (proj > t1) t1 = proj;
+    }
+  }
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !(t1 - t0 > 1e-9)) {
+    return nextFace === ct.face ? ct : Object.freeze({ ...ct, face: nextFace });
+  }
+
+  const L = t1 - t0;
+  let axialScale = 1;
+  if (f.kind === 'scale') {
+    const k = typeof f.factor === 'number' && Number.isFinite(f.factor) ? f.factor : 1;
+    const kx = typeof f.scaleX === 'number' && Number.isFinite(f.scaleX) ? f.scaleX : k;
+    const ky = typeof f.scaleY === 'number' && Number.isFinite(f.scaleY) ? f.scaleY : k;
+    const kz = typeof f.scaleZ === 'number' && Number.isFinite(f.scaleZ) ? f.scaleZ : k;
+    axialScale = Math.hypot(ct.axisDirection[0] * kx, ct.axisDirection[1] * ky, ct.axisDirection[2] * kz) || 1;
+  }
+
+  const startOff = Math.min(Math.max(0, ct.startOffsetMM * axialScale), L);
+  const avail = Math.max(0, L - startOff);
+  const eff = ct.fullLength ? avail : Math.min(ct.effectiveDepthMM * axialScale, avail);
+  if (eff < ct.pitchMM - 1e-6) {
+    // Downstream trim/scale shrunk thread span below one pitch; prune to stay consistent with viewport & kernel guards.
+    return null;
+  }
+  const r0 = ct.end === '+' ? t1 - startOff - eff : t0 + startOff;
+  const r1 = r0 + eff;
+  const fullLength = Math.abs(eff - L) <= 1e-4 && startOff <= 1e-4;
+  const measuredDiameterMM = Math.round(2 * g.r * 1e6) / 1e6;
+  const effectiveDepthMM = Math.round(eff * 1e6) / 1e6;
+  const startOffsetMM = Math.round(startOff * 1e6) / 1e6;
+
+  return Object.freeze({
+    ...ct,
+    face: nextFace,
+    measuredDiameterMM,
+    effectiveDepthMM,
+    startOffsetMM,
+    fullLength,
+    axisOrigin: Object.freeze([g.c[0], g.c[1], g.c[2]]) as Point,
+    axisDirection: Object.freeze([a[0], a[1], a[2]]) as Point,
+    tStart: r0,
+    tEnd: r1,
+  });
 }
 
 function propagateCosmeticThreads(
@@ -197,8 +319,12 @@ function propagateCosmeticThreads(
     kind: 'solid',
     parts: result.parts.map((p, idx) => {
       if (p.cosmeticThreads?.length) return p;
-      const surviving = survivingFaceNamesOf(p, `${f.id}_${idx}`);
-      const kept = inherited.filter(ct => surviving.has(ct.face) || surviving.has(ct.face.split('#')[0]));
+      const brep = brepOf(p, `${f.id}_${idx}`);
+      const kept: NonNullable<Part['cosmeticThreads']>[number][] = [];
+      for (const ct of inherited) {
+        const rebound = rebindCosmeticThreadOnBrep(ct, brep, f);
+        if (rebound) kept.push(rebound);
+      }
       return kept.length ? { ...p, cosmeticThreads: Object.freeze(kept) } : p;
     }),
   };
@@ -2972,7 +3098,7 @@ function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutp
   const brep = brepOf(part, id.replace('/', '_'));
   const diagnostics = patternDiagnosticsFor(source, part, brep);
   const survivingCosmeticThreads = part.cosmeticThreads?.length
-    ? part.cosmeticThreads.filter(ct => brep.faces.some(face => face.name === ct.face || (face.name ?? '').split('#')[0] === ct.face))
+    ? part.cosmeticThreads.filter(ct => brep.faces.some(face => faceMatchesCosmeticName(face.name, ct.face)))
     : undefined;
   const output: CadPartOutput = Object.freeze({
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,

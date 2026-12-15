@@ -212,6 +212,7 @@ export function exportStep(
     return { faceRef: target.stepRef, representationRef: repRef };
   };
   const resolveExportedFaceTargetsForThread = (targetFaceId: string, brepIndex: number | undefined, contextLabel: string) => {
+    const targetBase = targetFaceId.split('#')[0];
     const exact = exportedFaces.filter(
       f => (brepIndex === undefined || f.brepIndex === brepIndex)
         && (f.faceName === targetFaceId || f.faceId === targetFaceId),
@@ -220,7 +221,8 @@ export function exportStep(
       ? exact
       : exportedFaces.filter(
           f => (brepIndex === undefined || f.brepIndex === brepIndex)
-            && (f.faceName ?? '').split('#')[0] === targetFaceId,
+            && Boolean(targetBase)
+            && (f.faceName ?? '').split('#')[0] === targetBase,
         );
     if (matched.length === 0) {
       throw new BrepError('INPUT', `STEP PMI: ${contextLabel} target face "${targetFaceId}" was not found among exported ADVANCED_FACE entities`);

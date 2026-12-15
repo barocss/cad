@@ -326,3 +326,83 @@ test('#3858 [6]: Downstream boolean cut removing a threaded face prunes phantom 
   const stepFull = exportStep(outFull, { timestamp: '2026-12-15T00:00:00' });
   assert.equal(inspectStepSemanticPmi(stepFull).threads.length, 0);
 });
+
+test('#4008 [7]: Downstream translate/rotate/scale re-derives cosmetic thread geometry, symmetric # suffix exportStep succeeds, and length < pitch is refused', () => {
+  const baseFeats = [
+    { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 40] },
+    { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+    { id: 'h1', kind: 'hole', target: 'p', center: [20, 20], radius: 3.4 },
+    { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 6, end: '+' },
+  ];
+  const mvFeat = { id: 'mv', kind: 'translate', target: 't1', offset: [10, -5, 20] };
+  const rotFeat = { id: 'rot', kind: 'rotate', target: 'mv', axis: 'x', angle: 180 };
+  const scFeat = { id: 'sc', kind: 'scale', target: 'rot', factor: 2 };
+
+  // 1. Downstream translate + rotate (180 deg around X -> flips +Z axis to -Z) + scale (2x)
+  const baseOut = outputOf(evaluateCadPart(docOf(baseFeats)), 't1');
+  const mvOut = outputOf(evaluateCadPart(docOf([...baseFeats, mvFeat])), 'mv');
+  const mvCt = mvOut.cosmeticThreads?.[0];
+  assert.ok(mvCt);
+  assert.ok(Math.abs(mvCt.axisOrigin[0] - 30) < 1e-6 && Math.abs(mvCt.axisOrigin[1] - 15) < 1e-6);
+  const mvWorldEndHi = mvCt.axisOrigin[2] + mvCt.tEnd * mvCt.axisDirection[2];
+  assert.ok(Math.abs(mvWorldEndHi - 32) < 1e-6, `translated top end must be z=32, got ${mvWorldEndHi}`);
+
+  const rotOut = outputOf(evaluateCadPart(docOf([...baseFeats, mvFeat, rotFeat])), 'rot');
+  const rotCt = rotOut.cosmeticThreads?.[0];
+  assert.ok(rotCt);
+  assert.ok(rotCt.axisDirection[2] < -0.999, `180° X rotation must flip axisDirection to [0,0,-1], got ${rotCt.axisDirection}`);
+  // Physical top end (was z=32 before 180° X-rot) moved to z=-32!
+  const rotWorldEndHi = rotCt.axisOrigin[2] + rotCt.tEnd * rotCt.axisDirection[2];
+  assert.ok(Math.abs(rotWorldEndHi - (-32)) < 1e-6, `rotated + end must stay on physical top at z=-32, got ${rotWorldEndHi}`);
+
+  const scOut = outputOf(evaluateCadPart(docOf([...baseFeats, mvFeat, rotFeat, scFeat])), 'sc');
+  const scCt = scOut.cosmeticThreads?.[0];
+  assert.ok(scCt);
+  assert.ok(Math.abs(scCt.measuredDiameterMM - 13.6) < 1e-4, `2x scale must double measuredDiameterMM to 13.6, got ${scCt.measuredDiameterMM}`);
+  assert.ok(Math.abs(scCt.effectiveDepthMM - 12) < 1e-4, `2x scale must double effectiveDepthMM to 12, got ${scCt.effectiveDepthMM}`);
+  const scStep = exportStep(scOut, { timestamp: '2026-12-15T00:00:00' });
+  assert.equal(inspectStepSemanticPmi(scStep).threads.length, 1);
+
+  // 2. Symmetric `#` suffix matching in exportStep: targetFaceId 'h1.side0#1' still matches 'h1.side0#2' without throwing
+  const renamedBrep = {
+    ...baseOut.brep,
+    faces: baseOut.brep.faces.map(f => (f.name === 'h1.side0' || f.name?.startsWith('h1.side0#') ? { ...f, name: 'h1.side0#2' } : f)),
+  };
+  const stepReindexed = exportStep(renamedBrep, {
+    name: 'reindexed',
+    timestamp: '2026-12-15T00:00:00',
+    semanticPmi: {
+      threads: cosmeticThreadsToStepPmi([{ ...baseOut.cosmeticThreads[0], face: 'h1.side0#1' }]),
+    },
+  });
+  const repReindexed = inspectStepSemanticPmi(stepReindexed);
+  assert.equal(repReindexed.threads.length, 1);
+  assert.ok(repReindexed.threads[0].targetFaceNames.includes('h1.side0#2'));
+
+  // 3. length < pitch (e.g. M8x1.25 with length: 0.5) must be refused upfront with FACE_THREAD_SIZE
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [30, 30] },
+      { id: 'p', kind: 'extrude', sketch: 'sk', height: 12 },
+      { id: 'h1', kind: 'hole', target: 'p', center: [15, 15], radius: 3.4 },
+      { id: 't1', kind: 'face-thread', target: 'h1', face: 'h1.side0', mode: 'cosmetic', designation: 'M8x1.25-6H', length: 0.5 },
+    ])),
+    (e) => /FACE_THREAD_SIZE/.test(String(e)),
+  );
+
+  // 4. Anisotropic scale deforming cylinder into elliptical non-cylinder MUST prune cosmeticThreads
+  const anisoOut = outputOf(evaluateCadPart(docOf([
+    ...baseFeats,
+    { id: 'aniso', kind: 'scale', target: 't1', factor: 1, scaleX: 2, scaleY: 1, scaleZ: 1 },
+  ])), 'aniso');
+  assert.equal(anisoOut.cosmeticThreads?.length ?? 0, 0, 'anisotropic elliptical deformation must prune cosmetic thread');
+  assert.equal(inspectStepSemanticPmi(exportStep(anisoOut, { timestamp: '2026-12-15T00:00:00' })).threads.length, 0);
+
+  // 5. Downstream scale shrinking effectiveDepthMM below 1 pitch (6 * 0.2 = 1.2 < 1.25) MUST prune cosmeticThreads
+  const shrunkOut = outputOf(evaluateCadPart(docOf([
+    ...baseFeats,
+    { id: 'shrunk', kind: 'scale', target: 't1', factor: 0.2 },
+  ])), 'shrunk');
+  assert.equal(shrunkOut.cosmeticThreads?.length ?? 0, 0, 'downstream scale shrinking span < pitch must prune cosmetic thread');
+  assert.equal(inspectStepSemanticPmi(exportStep(shrunkOut, { timestamp: '2026-12-15T00:00:00' })).threads.length, 0);
+});
