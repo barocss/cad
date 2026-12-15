@@ -505,10 +505,10 @@ export type CadPartFeature = Base & (
   | { readonly kind: 'blind-drill-hole'; readonly target: string; readonly center: CadPartPoint2; readonly radius: CadPartDim; readonly depth: CadPartDim; readonly face: string; readonly pointAngle?: number }
   | { readonly kind: 'translate'; readonly target: string; readonly offset: CadPartPoint3 }
   /** About an axis through `pivot` (default the origin) by any angle; off quarter turns about X or Y the body leaves the upright family. */
-  | { readonly kind: 'rotate'; readonly target: string; readonly axis: CadPartAxis; readonly angle: number; readonly pivot?: CadPartPoint3 }
-  /** Mirror in a coordinate plane through the origin; `keep` also keeps the original (one body). */
-  | { readonly kind: 'mirror'; readonly target: string; readonly plane: 'xy' | 'xz' | 'yz'; readonly keep?: boolean }
-  | { readonly kind: 'scale'; readonly target: string; readonly factor: number; readonly scaleX?: number; readonly scaleY?: number; readonly scaleZ?: number; readonly pivot?: CadPartPoint3 }
+  | { readonly kind: 'rotate'; readonly target: string; readonly axis: CadPartAxis; readonly angle: CadPartDim; readonly pivot?: CadPartPoint3 }
+  /** Mirror in a coordinate plane through the origin or an arbitrary `{ origin, normal }` plane; `keep` also keeps the original (one body). */
+  | { readonly kind: 'mirror'; readonly target: string; readonly plane: 'xy' | 'xz' | 'yz' | { readonly origin: CadPartPoint3; readonly normal: CadPartPoint3 }; readonly keep?: boolean }
+  | { readonly kind: 'scale'; readonly target: string; readonly factor: CadPartDim; readonly scaleX?: CadPartDim; readonly scaleY?: CadPartDim; readonly scaleZ?: CadPartDim; readonly pivot?: CadPartPoint3 }
   /** `count` copies (the original included) joined into one body. */
   | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; count includes the original cut. */

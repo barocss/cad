@@ -103,6 +103,7 @@ import {
 } from './part-freeform-surface.js';
 import { defeatureBrep, type DefeatureOptions } from '../features/defeature.js';
 import { applySplitLine, buildDomeOnFace, type SplitLineFrame } from '../features/feature-expressiveness.js';
+import { checkCosmeticThreadDiameter, parseThreadDesignation, type ParsedThreadDesignation } from '../features/thread-standards.js';
 import { faceFilletOperation } from './part-face-fillet.js';
 import { deleteFaceOperation } from './part-delete-face.js';
 import { transformFaceOperation } from './part-transform-face.js';
@@ -164,45 +165,56 @@ function faceMatchesCosmeticName(faceName: string | undefined, targetFace: strin
   return Boolean(fb) && fb === tb;
 }
 
+const MIRROR_NORMALS: Readonly<Record<string, Point>> = Object.freeze({ xy: [0, 0, 1], xz: [0, 1, 0], yz: [1, 0, 0] });
+
+function resolveDimNum(v: unknown, parameters: Readonly<Record<string, number>>): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (!isRecord(v)) return null;
+  const n = resolveCadPartDim(v as CadPartDim, parameters);
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+}
+
 function transformAxisDirectionForFeature(
   dir: readonly [number, number, number],
   f: CadPartFeature & Record<string, unknown>,
+  parameters: Readonly<Record<string, number>>,
 ): Point {
-  if (f.kind === 'rotate' && typeof f.angle === 'number' && Number.isFinite(f.angle)) {
-    const rawAxis: unknown = f.axis;
-    const ax: Point = rawAxis === 'x'
-      ? [1, 0, 0]
-      : rawAxis === 'y'
-        ? [0, 1, 0]
-        : rawAxis === 'z'
-          ? [0, 0, 1]
-          : Array.isArray(rawAxis) && rawAxis.length === 3 && rawAxis.every((v: unknown) => typeof v === 'number' && Number.isFinite(v))
-            ? unit(rawAxis as Point)
-            : [0, 0, 1];
-    const rad = (f.angle * Math.PI) / 180;
-    const c = Math.cos(rad);
-    const s = Math.sin(rad);
-    const v: Point = [dir[0], dir[1], dir[2]];
-    const kCrossV = cross(ax, v);
-    const kDotV = dot(ax, v);
-    return unit([
-      v[0] * c + kCrossV[0] * s + ax[0] * kDotV * (1 - c),
-      v[1] * c + kCrossV[1] * s + ax[1] * kDotV * (1 - c),
-      v[2] * c + kCrossV[2] * s + ax[2] * kDotV * (1 - c),
-    ]);
+  const v: Point = [dir[0], dir[1], dir[2]];
+  if (f.kind === 'rotate') {
+    const deg = resolveDimNum(f.angle, parameters);
+    if (deg !== null) {
+      const raw: unknown = f.axis;
+      const ax: Point = raw === 'x' ? [1, 0, 0] : raw === 'y' ? [0, 1, 0] : raw === 'z' ? [0, 0, 1]
+        : Array.isArray(raw) && raw.length === 3 && raw.every((x: unknown) => typeof x === 'number' && Number.isFinite(x))
+          ? unit(raw as Point) : [0, 0, 1];
+      const rad = (deg * Math.PI) / 180, c = Math.cos(rad), s = Math.sin(rad);
+      const kv = cross(ax, v), dv = dot(ax, v) * (1 - c);
+      return unit([v[0] * c + kv[0] * s + ax[0] * dv, v[1] * c + kv[1] * s + ax[1] * dv, v[2] * c + kv[2] * s + ax[2] * dv]);
+    }
   }
   if (f.kind === 'mirror' && f.keep !== true) {
-    if (f.plane === 'xy') return [dir[0], dir[1], -dir[2]];
-    if (f.plane === 'xz') return [dir[0], -dir[1], dir[2]];
-    if (f.plane === 'yz') return [-dir[0], dir[1], dir[2]];
+    const pl = f.plane;
+    let n: Point | null = typeof pl === 'string' && Object.hasOwn(MIRROR_NORMALS, pl) ? MIRROR_NORMALS[pl] : null;
+    if (!n && isRecord(pl) && Array.isArray(pl.normal) && pl.normal.length === 3) {
+      const vals = pl.normal.map(x => resolveDimNum(x, parameters));
+      if (vals.every((x): x is number => x !== null)) {
+        const l = Math.hypot(vals[0], vals[1], vals[2]);
+        if (l > 1e-12) n = [vals[0] / l, vals[1] / l, vals[2] / l];
+      }
+    }
+    if (n) {
+      const k = 2 * dot(v, n);
+      return unit([v[0] - k * n[0], v[1] - k * n[1], v[2] - k * n[2]]);
+    }
   }
-  return [dir[0], dir[1], dir[2]];
+  return v;
 }
 
 function rebindCosmeticThreadOnBrep(
   ct: NonNullable<Part['cosmeticThreads']>[number],
   brep: Brep,
   f: CadPartFeature & Record<string, unknown>,
+  parameters: Readonly<Record<string, number>>,
 ): NonNullable<Part['cosmeticThreads']>[number] | null {
   const exactMatches = brep.faces.filter(face => face.name === ct.face);
   const matched = exactMatches.length > 0
@@ -224,23 +236,13 @@ function rebindCosmeticThreadOnBrep(
   const g = matchedGeos[0];
   if (g.kind !== 'cylinder') return null;
 
-  const expectedDir = transformAxisDirectionForFeature(ct.axisDirection, f);
+  const expectedDir = transformAxisDirectionForFeature(ct.axisDirection, f, parameters);
   const gUnit = unit(g.a);
   const a: Point = dot(gUnit, expectedDir) >= 0 ? gUnit : scale(gUnit, -1);
 
-  const matchedIds = new Set(matched.map(face => face.id));
-  const loopIds = new Set(brep.loops.filter(l => matchedIds.has(l.face)).map(l => l.id));
-  const vertexById = new Map(brep.vertices.map(v => [v.id, v.point]));
-  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
-  let t0 = Infinity;
-  let t1 = -Infinity;
-  for (const ce of brep.coedges) {
-    if (!loopIds.has(ce.loop)) continue;
-    const edge = edgeById.get(ce.edge);
-    if (!edge) continue;
-    for (const vid of edge.vertices) {
-      const pt = vertexById.get(vid);
-      if (!pt) continue;
+  let t0 = Infinity, t1 = -Infinity;
+  for (const face of matched) {
+    for (const pt of faceVertices(brep, face.id)) {
       const proj = dot(sub(pt, g.c), a);
       if (proj < t0) t0 = proj;
       if (proj > t1) t1 = proj;
@@ -253,10 +255,10 @@ function rebindCosmeticThreadOnBrep(
   const L = t1 - t0;
   let axialScale = 1;
   if (f.kind === 'scale') {
-    const k = typeof f.factor === 'number' && Number.isFinite(f.factor) ? f.factor : 1;
-    const kx = typeof f.scaleX === 'number' && Number.isFinite(f.scaleX) ? f.scaleX : k;
-    const ky = typeof f.scaleY === 'number' && Number.isFinite(f.scaleY) ? f.scaleY : k;
-    const kz = typeof f.scaleZ === 'number' && Number.isFinite(f.scaleZ) ? f.scaleZ : k;
+    const k = resolveDimNum(f.factor, parameters) ?? 1;
+    const kx = resolveDimNum(f.scaleX, parameters) ?? k;
+    const ky = resolveDimNum(f.scaleY, parameters) ?? k;
+    const kz = resolveDimNum(f.scaleZ, parameters) ?? k;
     axialScale = Math.hypot(ct.axisDirection[0] * kx, ct.axisDirection[1] * ky, ct.axisDirection[2] * kz) || 1;
   }
 
@@ -268,23 +270,24 @@ function rebindCosmeticThreadOnBrep(
     return null;
   }
   const r0 = ct.end === '+' ? t1 - startOff - eff : t0 + startOff;
-  const r1 = r0 + eff;
-  const fullLength = Math.abs(eff - L) <= 1e-4 && startOff <= 1e-4;
-  const measuredDiameterMM = Math.round(2 * g.r * 1e6) / 1e6;
-  const effectiveDepthMM = Math.round(eff * 1e6) / 1e6;
-  const startOffsetMM = Math.round(startOff * 1e6) / 1e6;
-
+  const r6 = (x: number) => Math.round(x * 1e6) / 1e6;
+  const measuredDiameterMM = r6(2 * g.r);
+  const hand: 'right' | 'left' = (f.kind === 'mirror' && f.keep !== true) ? (ct.hand === 'right' ? 'left' : 'right') : ct.hand;
+  let warnings = ct.warnings;
+  if (Math.abs(measuredDiameterMM - ct.measuredDiameterMM) > 1e-6) {
+    const parsed = parseThreadDesignation(ct.designation);
+    const spec: ParsedThreadDesignation = parsed.ok
+      ? parsed.spec
+      : { ...ct, raw: ct.designation, series: ct.standard, standardRef: 'ISO 261', sizeLabel: ct.designation, hand, fromCatalog: false };
+    warnings = checkCosmeticThreadDiameter(spec, measuredDiameterMM, ct.internal);
+  }
   return Object.freeze({
-    ...ct,
-    face: nextFace,
-    measuredDiameterMM,
-    effectiveDepthMM,
-    startOffsetMM,
-    fullLength,
-    axisOrigin: Object.freeze([g.c[0], g.c[1], g.c[2]]) as Point,
-    axisDirection: Object.freeze([a[0], a[1], a[2]]) as Point,
-    tStart: r0,
-    tEnd: r1,
+    ...ct, face: nextFace, hand, measuredDiameterMM,
+    effectiveDepthMM: r6(eff), startOffsetMM: r6(startOff),
+    fullLength: Math.abs(eff - L) <= 1e-4 && startOff <= 1e-4,
+    axisOrigin: Object.freeze([...g.c]) as Point,
+    axisDirection: Object.freeze([...a]) as Point,
+    tStart: r0, tEnd: r0 + eff, warnings,
   });
 }
 
@@ -293,6 +296,7 @@ function propagateCosmeticThreads(
   deps: readonly string[],
   results: ReadonlyMap<string, Result>,
   result: Result,
+  parameters: Readonly<Record<string, number>>,
 ): Result {
   if (result.kind !== 'solid' || !result.parts.length || f.kind === 'face-thread') return result;
   const inherited: NonNullable<Part['cosmeticThreads']>[number][] = [];
@@ -322,10 +326,16 @@ function propagateCosmeticThreads(
       const brep = brepOf(p, `${f.id}_${idx}`);
       const kept: NonNullable<Part['cosmeticThreads']>[number][] = [];
       for (const ct of inherited) {
-        const rebound = rebindCosmeticThreadOnBrep(ct, brep, f);
+        const rebound = rebindCosmeticThreadOnBrep(ct, brep, f, parameters);
         if (rebound) kept.push(rebound);
       }
-      return kept.length ? { ...p, cosmeticThreads: Object.freeze(kept) } : p;
+      if (!kept.length) return p;
+      const threadDiags = kept.flatMap(ct => ct.warnings.map(w => Object.freeze({ code: w.code, message: w.message, warning: true as const })));
+      const nonThreadDiags = (p.diagnostics ?? []).filter(d => !d.code.startsWith('COSMETIC_THREAD_'));
+      const diagnostics = nonThreadDiags.length || threadDiags.length
+        ? Object.freeze([...nonThreadDiags, ...threadDiags])
+        : undefined;
+      return { ...p, cosmeticThreads: Object.freeze(kept), ...(diagnostics ? { diagnostics } : {}) };
     }),
   };
 }
@@ -711,27 +721,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
     let started = 0;
     if (profile) { setProfiling({ booleans: 0, planarBooleans: 0, tessellations: 0, sweeps: 0, shells: 0, finishes: 0 }); started = performance.now(); }
     const fail = (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic): never => { throw new CadPartError(code, at, detail, undefined, diagnostic); };
-    const dim = (v: CadPartDim | undefined, what: string, positive = false): number => {
-      let x: unknown = v;
-      if (isRecord(v)) {
-        if (isCadPartDimLinear(v)) {
-          if (!Object.hasOwn(doc.parameters, v.parameter)) fail('PARAMETER', `${what}: unknown parameter ${v.parameter}`);
-          x = resolveCadPartDim(v, doc.parameters);
-        } else if (isCadPartDimExpr(v)) {
-          const missing = cadPartDimParameters(v).find(name => !Object.hasOwn(doc.parameters, name));
-          if (missing) fail('PARAMETER', `${what}: unknown parameter ${missing}`);
-          x = resolveCadPartDim(v, doc.parameters);
-        } else {
-          const name = (v as { parameter: unknown }).parameter;
-          fail('PARAMETER', `${what}: unknown parameter ${String(name)}`);
-        }
-      }
-      if (typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > CadPartLimits.length) fail('PARAMETER', `${what} must be a finite length within ±10000 mm`);
-      if (positive && !((x as number) > 0)) fail('PARAMETER', `${what} must be positive`);
-      return x as number;
-    };
-    const xy = (p: CadPartPoint2 | undefined, what: string): XY => { if (!Array.isArray(p) || p.length !== 2) fail('INPUT', `${what} must be [x, y]`); return [dim(p![0], what), dim(p![1], what)]; };
-    const xyz = (p: CadPartPoint3 | undefined, what: string): Point => { if (!Array.isArray(p) || p.length !== 3) fail('INPUT', `${what} must be [x, y, z]`); return [dim(p![0], what), dim(p![1], what), dim(p![2], what)]; };
+    const { dim, xy, xyz } = makeDimResolvers(doc.parameters, fail);
     const integer = (v: unknown, what: string, lo: number, hi: number): number => { if (!Number.isInteger(v) || (v as number) < lo || (v as number) > hi) fail('INPUT', `${what} must be an integer from ${lo} to ${hi}`); return v as number; };
     const axisOf = (v: unknown): CadPartAxis => { if (v !== 'x' && v !== 'y' && v !== 'z') fail('INPUT', 'axis must be x, y or z'); return v as CadPartAxis; };
     const ref: Tools['ref'] = (r, what) => {
@@ -1195,88 +1185,15 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
           const dimTrack: Tools['dim'] = (v, what, positive) => { const x = dim(v, what, positive); if (isRecord(v) && typeof (v as { parameter?: unknown }).parameter === 'string') usedParams.set((v as { parameter: string }).parameter, x); return x; };
           const xyTrack: Tools['xy'] = (p, what) => { if (!Array.isArray(p) || p.length !== 2) fail('INPUT', `${what} must be [x, y]`); return [dimTrack(p![0], what), dimTrack(p![1], what)]; };
           const xyzTrack: Tools['xyz'] = (p, what) => { if (!Array.isArray(p) || p.length !== 3) fail('INPUT', `${what} must be [x, y, z]`); return [dimTrack(p![0], what), dimTrack(p![1], what), dimTrack(p![2], what)]; };
-          if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'sketch cannot specify both plane and planeRef');
-          let frame: Frame | undefined;
-          if (f.planeRef !== undefined) {
-            const planeOwner = ref(f.planeRef, 'planeRef');
-            if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
-            frame = (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
-          } else if (f.plane !== undefined) {
-            frame = frameOf(f.plane as CadPartSketchPlane, xyzTrack, fail);
-          }
-          const loops = (key: 'regions' | 'holes') => {
-            const list = f[key] as unknown;
-            if (list === undefined) return {};
-            if (!Array.isArray(list) || list.length > CadPartLimits.edges) fail('INPUT', `${key} must list up to 64 loops`);
-            return { [key]: (list as unknown[]).map((segments, i) => sketchOuter({ profile: 'loop', segments }, xyTrack, (code, detail) => fail(code, `${key}[${i}]: ${detail}`))) };
-          };
-          const isExplicitOpen = (f.profile === 'polygon' || f.profile === 'loop') && f.closed === false;
-          let sketch: Result;
-          if (f.profile === 'curve') {
-            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'curve sketches cannot specify regions or holes');
-            const rawCurves = f.curves as unknown;
-            if (!Array.isArray(rawCurves) || !rawCurves.length || rawCurves.length > CadPartLimits.edges) fail('INPUT', 'curve sketch needs 1 to 64 NURBS curves');
-            const curves = (rawCurves as Record<string, unknown>[]).map((c, idx) => {
-              if (!isRecord(c) || !Array.isArray(c.knots) || !Array.isArray(c.controlPoints) || !Array.isArray(c.weights) || typeof c.degree !== 'number') {
-                fail('INPUT', `curves[${idx}] must be a NURBS curve`);
-              }
-              const curve: Curve = {
-                kind: 'curve',
-                id: `${at}_c${idx}`,
-                degree: c.degree as number,
-                knots: [...(c.knots as number[])],
-                controlPoints: (c.controlPoints as unknown[]).map(p => xyzTrack(p as [CadPartDim, CadPartDim, CadPartDim], `curves[${idx}].controlPoints`)),
-                weights: [...(c.weights as number[])],
-              };
-              try { validateCurve(curve); } catch (cause) { fail('INPUT', `curves[${idx}]: ${cause instanceof Error ? cause.message : String(cause)}`); }
-              return curve;
-            });
-            sketch = {
-              kind: 'sketch',
-              outer: [],
-              ...(f.closed === true ? {} : { open: true }),
-              openCurves: curves,
-              ...(frame ? { frame } : {}),
-            };
-          } else if (isExplicitOpen) {
-            if (f.regions !== undefined || f.holes !== undefined) fail('INPUT', 'open sketches cannot specify regions or holes');
-            let openChain: ThinChainSegmentInput[];
-            if (f.profile === 'polygon') {
-              if (!Array.isArray(f.points) || f.points.length < 2 || f.points.length > CadPartLimits.points) fail('INPUT', 'an open polygon needs 2 to 1024 points');
-              const pts = (f.points as CadPartPoint2[]).map((p, i) => xyTrack(p, `point ${i}`));
-              openChain = pts.slice(0, -1).map((start, i) => ({ kind: 'line', start, end: pts[i + 1] }));
-            } else {
-              if (!Array.isArray(f.segments) || !f.segments.length || f.segments.length > CadPartLimits.points) fail('INPUT', 'an open loop needs 1 to 1024 segments');
-              const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
-              const rawSegs = f.segments as CadPartLoopSegment[];
-              openChain = rawSegs.map((s, i): ThinChainSegmentInput => {
-                if (!isRecord(s) || (s.kind !== 'line' && s.kind !== 'arc')) {
-                  return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
-                }
-                const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
-                  : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
-                  : endPt ?? fail('INPUT', `open loop segment ${i} requires an end point`);
-                if (s.kind === 'line') return { kind: 'line', start: xyTrack(s.start, `segment ${i} start`), end: segEnd };
-                if (s.direction === 'ccw' || s.direction === 'cw') {
-                  return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
-                }
-                return fail('INPUT', `segment ${i} must be a line or an arc with direction ccw or cw`);
-              });
-            }
-            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, { outer: openChain }, fail);
-            sketch = { kind: 'sketch', outer: [], open: true, openChain, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}) };
-          } else {
-            if (f.closed !== undefined && typeof f.closed !== 'boolean') fail('INPUT', 'closed must be a boolean');
-            const authoredCircle = f.profile === 'circle' ? { center: xyTrack(f.center as CadPartPoint2, 'center'), radius: dimTrack(f.radius as CadPartDim, 'radius', true) } : undefined;
-            const outer: ProfileSegmentInput[] = authoredCircle
-              ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
-              : f.profile === 'equation-curve'
-                ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
-                : sketchOuter(f, xyTrack, fail);
-            const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
-            const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
-            sketch = { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
-          }
+          const sketch = resolveSketchResult(
+            f, at, doc, dimTrack, xyTrack, xyzTrack,
+            (planeRef) => {
+              const planeOwner = ref(planeRef, 'planeRef');
+              if (planeOwner.part !== null || planeOwner.result.kind !== 'plane') fail('REFERENCE', `planeRef: ${String(planeRef)} is not a construction plane`);
+              return (planeOwner.result as Extract<Result, { kind: 'plane' }>).frame;
+            },
+            fail, usedParams,
+          );
           const inputs = deps.map(d => results.get(d)!);
           const key = 'sketch:' + JSON.stringify(sketch); result = lookup(key, inputs) ?? sketch; remember(key, inputs, result);
           if (f.planeRef === undefined) pendingMemos.push({ kind: 'sketch', feature: f, params: [...usedParams], key, sketch: result }); }
@@ -1358,7 +1275,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
           // Named results belong to their feature: equal geometry under another id has different persistent names.
           const key = featureMemoKey(at, f, doc, pendingMemos), inputs = deps.map(d => results.get(d)!);
           const reused = lookup(key, inputs);
-          result = reused ?? propagateCosmeticThreads(f, deps, results, attachPartLineageSpec(f, deps, results, compute()));
+          result = reused ?? propagateCosmeticThreads(f, deps, results, attachPartLineageSpec(f, deps, results, compute()), doc.parameters);
           (reused ? reusedIds : evaluated).push(at);
           remember(key, inputs, result);
         }
@@ -1381,20 +1298,7 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
   yield;
   throwIfCancelled(options.signal);
   if (doc.features.length > 0) reportStageProgress('Complete', doc.features.length, doc.features.length);
-  const outputs: CadPartOutput[] = [];
-  const curveOutputs: CadPartCurveOutput[] = [];
-  for (const feature of doc.features) {
-    const result = results.get(feature.id)!, used = consumed.get(feature.id);
-    if (result.kind === 'curve') {
-      curveOutputs.push(Object.freeze({ id: feature.id, feature: feature.id, curves: Object.freeze([...result.curves]), report: result.report }));
-      continue;
-    }
-    if (result.kind !== 'solid' || used === 'all') continue;
-    result.parts.forEach((part, k) => {
-      if (used?.has(k) || empty(part.solid)) return;
-      outputs.push(makeOutput(partOutputId(feature, result.parts.length, part, k), feature, part));
-    });
-  }
+  const { outputs, curveOutputs } = collectSnapshotOutputs(doc.features, results, consumed);
   const snapshot: CadPartSnapshot = {
     document: commitFrozenDocument(doc, pendingMemos), outputs: Object.freeze(outputs),
     ...(curveOutputs.length ? { curves: Object.freeze(curveOutputs) } : {}),
@@ -1514,43 +1418,17 @@ export function exportPartTrustedCheckpoints(snapshot: CadPartSnapshot): PartTru
     }
 
     const res = rec.result;
-    if (res.kind === 'sketch') {
+    if (res.kind !== 'solid') {
       checkpoints.push({
         featureId: feat.id,
         kind: feat.kind,
         dependencies: [...feat.dependencies],
         inputDeps: [...rec.inputDeps],
         memoKey: rec.memoKey,
-        resultKind: 'sketch',
+        resultKind: res.kind,
         adoptable: true,
-        sketch: res,
-      });
-      continue;
-    }
-    if (res.kind === 'plane') {
-      checkpoints.push({
-        featureId: feat.id,
-        kind: feat.kind,
-        dependencies: [...feat.dependencies],
-        inputDeps: [...rec.inputDeps],
-        memoKey: rec.memoKey,
-        resultKind: 'plane',
-        adoptable: true,
-        plane: res,
-      });
-      continue;
-    }
-    if (res.kind === 'curve') {
-      checkpoints.push({
-        featureId: feat.id,
-        kind: feat.kind,
-        dependencies: [...feat.dependencies],
-        inputDeps: [...rec.inputDeps],
-        memoKey: rec.memoKey,
-        resultKind: 'curve',
-        adoptable: true,
-        curve: res,
-      });
+        [res.kind]: res,
+      } as PartTrustedCheckpoint);
       continue;
     }
 
@@ -1642,6 +1520,7 @@ function resolveSketchResult(
   xyzTrack: Tools['xyz'],
   resolvePlaneFrame: (planeRef: unknown) => Frame,
   fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never,
+  usedParams = new Map<string, number>(),
 ): Extract<Result, { kind: 'sketch' }> {
   if (f.plane !== undefined && f.planeRef !== undefined) fail('INPUT', 'sketch cannot specify both plane and planeRef');
   let frame: Frame | undefined;
@@ -1717,37 +1596,60 @@ function resolveSketchResult(
   const outer: ProfileSegmentInput[] = authoredCircle
     ? [{ kind: 'arc', start: [authoredCircle.center[0] + authoredCircle.radius, authoredCircle.center[1]], center: authoredCircle.center, direction: 'ccw' }]
     : f.profile === 'equation-curve'
-      ? equationCurveOuter(f, dimTrack, doc.parameters, new Map(), fail)
+      ? equationCurveOuter(f, dimTrack, doc.parameters, usedParams, fail)
       : sketchOuter(f, xyTrack, fail);
   const drawn = { outer, ...loops('regions'), ...loops('holes') } as { outer: ProfileSegmentInput[]; regions?: ProfileSegmentInput[][]; holes?: ProfileSegmentInput[][] };
   const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, drawn, fail);
   return { kind: 'sketch', ...drawn, ...(frame ? { frame } : {}), ...(tags ? { tags } : {}), ...(authoredCircle ? { authoredCircle } : {}) };
 }
 
-function resolveDocDimForHydrate(
-  v: CadPartDim | undefined,
-  what: string,
-  parameters: Record<string, number>,
+function makeDimResolvers(
+  parameters: Readonly<Record<string, number>>,
   fail: (code: CadPartErrorCode, detail: string) => never,
-  positive = false,
-): number {
-  let x: unknown = v;
-  if (isRecord(v)) {
-    if (isCadPartDimLinear(v)) {
-      if (!Object.hasOwn(parameters, v.parameter)) fail('PARAMETER', `${what}: unknown parameter ${v.parameter}`);
-      x = resolveCadPartDim(v, parameters);
-    } else if (isCadPartDimExpr(v)) {
-      const missing = cadPartDimParameters(v).find(name => !Object.hasOwn(parameters, name));
-      if (missing) fail('PARAMETER', `${what}: unknown parameter ${missing}`);
-      x = resolveCadPartDim(v, parameters);
-    } else {
-      const name = (v as { parameter: unknown }).parameter;
-      fail('PARAMETER', `${what}: unknown parameter ${String(name)}`);
+): { dim: Tools['dim']; xy: Tools['xy']; xyz: Tools['xyz'] } {
+  const dim: Tools['dim'] = (v, what, positive = false) => {
+    let x: unknown = v;
+    if (isRecord(v)) {
+      if (isCadPartDimLinear(v)) {
+        if (!Object.hasOwn(parameters, v.parameter)) fail('PARAMETER', `${what}: unknown parameter ${v.parameter}`);
+        x = resolveCadPartDim(v, parameters);
+      } else if (isCadPartDimExpr(v)) {
+        const missing = cadPartDimParameters(v).find(name => !Object.hasOwn(parameters, name));
+        if (missing) fail('PARAMETER', `${what}: unknown parameter ${missing}`);
+        x = resolveCadPartDim(v, parameters);
+      } else {
+        fail('PARAMETER', `${what}: unknown parameter ${String((v as { parameter: unknown }).parameter)}`);
+      }
     }
+    if (typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > CadPartLimits.length) fail('PARAMETER', `${what} must be a finite length within ±10000 mm`);
+    if (positive && !((x as number) > 0)) fail('PARAMETER', `${what} must be positive`);
+    return x as number;
+  };
+  const xy: Tools['xy'] = (p, what) => { if (!Array.isArray(p) || p.length !== 2) fail('INPUT', `${what} must be [x, y]`); return [dim(p[0], what), dim(p[1], what)]; };
+  const xyz: Tools['xyz'] = (p, what) => { if (!Array.isArray(p) || p.length !== 3) fail('INPUT', `${what} must be [x, y, z]`); return [dim(p[0], what), dim(p[1], what), dim(p[2], what)]; };
+  return { dim, xy, xyz };
+}
+
+function collectSnapshotOutputs(
+  docFeatures: readonly CadPartFeature[],
+  results: ReadonlyMap<string, Result>,
+  consumed: ReadonlyMap<string, Set<number> | 'all'>,
+): { outputs: CadPartOutput[]; curveOutputs: CadPartCurveOutput[] } {
+  const outputs: CadPartOutput[] = [];
+  const curveOutputs: CadPartCurveOutput[] = [];
+  for (const feature of docFeatures) {
+    const result = results.get(feature.id)!, used = consumed.get(feature.id);
+    if (result.kind === 'curve') {
+      curveOutputs.push(Object.freeze({ id: feature.id, feature: feature.id, curves: Object.freeze([...result.curves]), report: result.report }));
+      continue;
+    }
+    if (result.kind !== 'solid' || used === 'all') continue;
+    result.parts.forEach((part, k) => {
+      if (used?.has(k) || empty(part.solid)) return;
+      outputs.push(makeOutput(partOutputId(feature, result.parts.length, part, k), feature, part));
+    });
   }
-  if (typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > CadPartLimits.length) fail('PARAMETER', `${what} must be a finite length within ±10000 mm`);
-  if (positive && !((x as number) > 0)) fail('PARAMETER', `${what} must be positive`);
-  return x as number;
+  return { outputs, curveOutputs };
 }
 
 export function hydrateCadPartFromCheckpoints(
@@ -1811,15 +1713,7 @@ export function hydrateCadPartFromCheckpoints(
         const failHydrate = (code: CadPartErrorCode, detail: string): never => {
           throw new CadPartError(code, f.id, detail);
         };
-        const dimH: Tools['dim'] = (v, what, positive) => resolveDocDimForHydrate(v, what, doc.parameters, failHydrate, positive);
-        const xyH: Tools['xy'] = (p, what) => {
-          if (!Array.isArray(p) || p.length !== 2) failHydrate('INPUT', `${what} must be [x, y]`);
-          return [dimH(p![0], what), dimH(p![1], what)];
-        };
-        const xyzH: Tools['xyz'] = (p, what) => {
-          if (!Array.isArray(p) || p.length !== 3) failHydrate('INPUT', `${what} must be [x, y, z]`);
-          return [dimH(p![0], what), dimH(p![1], what), dimH(p![2], what)];
-        };
+        const { dim: dimH, xy: xyH, xyz: xyzH } = makeDimResolvers(doc.parameters, failHydrate);
         const expectedSketch = resolveSketchResult(
           f,
           f.id,
@@ -1878,21 +1772,7 @@ export function hydrateCadPartFromCheckpoints(
     consumed.set(fid, used === 'all' ? 'all' : new Set(used));
   }
 
-  const outputs: CadPartOutput[] = [];
-  const curveOutputs: CadPartCurveOutput[] = [];
-  for (const feature of doc.features) {
-    const result = results.get(feature.id)!;
-    const used = consumed.get(feature.id);
-    if (result.kind === 'curve') {
-      curveOutputs.push(Object.freeze({ id: feature.id, feature: feature.id, curves: Object.freeze([...result.curves]), report: result.report }));
-      continue;
-    }
-    if (result.kind !== 'solid' || used === 'all') continue;
-    result.parts.forEach((part, k) => {
-      if (used?.has(k) || empty(part.solid)) return;
-      outputs.push(makeOutput(partOutputId(feature, result.parts.length, part, k), feature, part));
-    });
-  }
+  const { outputs, curveOutputs } = collectSnapshotOutputs(doc.features, results, consumed);
 
   const snapshot: CadPartSnapshot = {
     document: commitFrozenDocument(doc, pendingMemos),
@@ -2029,6 +1909,29 @@ function buildHolePart(
     && coaxialHoleAxes(parent.holeAxis, holeAxis);
   const inherited = (sameInlineHolePattern || coaxialCounterbore) && parent.patternSteps?.length ? parent.patternSteps : [];
   return { solid, patternSteps: [...inherited, ...ownSteps], holeAxis };
+}
+
+function mulMat3(A: readonly number[], B: readonly number[]): BrepAffine['matrix'] {
+  return [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j])) as unknown as BrepAffine['matrix'];
+}
+
+function finishCountersinkHole(
+  p: Part, out: Solid, tool: Solid, holeAxis: HoleAxisSpec,
+  R: number, e: number, cskDepth: number, cskTanHalf: number, r: number,
+  matrix: BrepAffine['matrix'], offset: Point, at: string,
+  targetMeta: { id: string; author?: CadPartFeature } | null,
+): Part {
+  const cone = revolveProfile({
+    id: `${at}_csk`,
+    profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, cskDepth] }, { kind: 'line', start: [0, cskDepth] }],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const coneSolid: Solid = {
+    kind: 'brep',
+    brep: transformBrep(cone, { matrix, offset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|')),
+  };
+  return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: tool }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
 }
 
 /** Parts made from sheets or gears (holes, cuts, single-gear unions) carrying their sheet/gear metadata forward (#1066). */
@@ -2432,10 +2335,11 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
       const exactBore = borePlan && { ...borePlan, thickness: dim(borePlan.source.thickness, 'Thicken thickness', true) };
       const stock = hole?.kind === 'hole' ? ref(hole.target, 'tube stock').author : undefined;
       const circle = stock?.kind === 'extrude' ? ref(stock.sketch, 'tube sketch').author : undefined;
-      const exactCylinder = hole?.kind === 'thicken' && hole.mode === 'exact-cylinder' && hole.surface ? {
-        id: hole.id, surface: cloneSurface(hole.surface, 'surface'),
-        thickness: dim(hole.thickness, 'Thicken thickness', true), side: hole.side,
-      } : undefined;
+      const exactCylSpec = (src: CadPartFeature | undefined) =>
+        src?.kind === 'thicken' && src.mode === 'exact-cylinder' && src.surface
+          ? { id: src.id, surface: cloneSurface(src.surface, 'surface'), thickness: dim(src.thickness, 'Thicken thickness', true), side: src.side }
+          : undefined;
+      const exactCylinder = exactCylSpec(hole);
       const pairedElbow = exactSweepFaceEditSource(hole, ref);
       const firstOffset = hole?.kind === 'offset-face' ? hole : undefined;
       const firstOffsetSource = firstOffset ? ref(firstOffset.target, 'first Offset source') : undefined;
@@ -2447,16 +2351,10 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         ? ref(original.sketch, 'second box wall Offset sketch').author : undefined;
       const secondBoxWall = secondBoxWallPart && secondBoxWallSketch?.kind === 'sketch' && secondBoxWallSketch.profile === 'rectangle'
         && originalRectangularPrism(firstOffset!.target, secondBoxWallPart, t, 'second box wall Offset stock');
-      const secondCylinder = original?.kind === 'thicken' && original.mode === 'exact-cylinder' && original.surface ? {
-        id: original.id, surface: cloneSurface(original.surface, 'surface'),
-        thickness: dim(original.thickness, 'Thicken thickness', true), side: original.side,
-      } : undefined;
+      const secondCylinder = exactCylSpec(original);
       const firstReplacement = hole?.kind === 'replace-face' ? hole : undefined;
-      const replacementSource = firstReplacement ? ref(firstReplacement.target, 'original replacement source').author : undefined;
-      const replacementCylinder = replacementSource?.kind === 'thicken' && replacementSource.mode === 'exact-cylinder' && replacementSource.surface ? {
-        id: replacementSource.id, surface: cloneSurface(replacementSource.surface, 'surface'),
-        thickness: dim(replacementSource.thickness, 'Thicken thickness', true), side: replacementSource.side,
-      } : undefined;
+      const replacementSource = firstReplacement ? ref(firstReplacement.target, 'original replacement source') : undefined;
+      const replacementCylinder = exactCylSpec(replacementSource?.author);
       return () => {
         const brep = namedFaceTargetBrep(t, f.target, target[0]);
         if (pairedElbow) {
@@ -3016,13 +2914,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ];
           const holeAxis: HoleAxisSpec = { origin: worldOffset, dir: side === 'max' ? scale(n, -1) : n };
           if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: toolSolid }], holeAxis, at, targetMeta);
-          const R = csk / 2, e = Math.min(0.5, R), tVal = cskDepth, down = side === 'max' ? -1 : 1;
-          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, tVal] }, { kind: 'line', start: [0, tVal] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-          const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
-          const mul = (A: readonly number[], B: readonly number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
-          const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset: worldOffset }, name => name.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-          const coneSolid: Solid = { kind: 'brep', brep: placedCone };
-          return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: toolSolid }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
+          const R = csk / 2, e = Math.min(0.5, R), down = side === 'max' ? -1 : 1;
+          return finishCountersinkHole(p, out, toolSolid, holeAxis, R, e, cskDepth, cskTanHalf, r, mulMat3(P, [1, 0, 0, 0, 0, -down, 0, down, 0]), worldOffset, at, targetMeta);
         }) }, target);
       }
       return () => carrySheet({ kind: 'solid', parts: target.map(p => {
@@ -3068,17 +2961,13 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ];
           const holeAxis: HoleAxisSpec = { origin: coneOffset, dir: scale(normal, -1) };
           if (csk === null) return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
-          // Countersink cone aligned to the oblique face: cone local (x, y, z) -> (uAxis, -normal, vAxis), det = +1.
-          const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = cskDepth;
-          const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+          const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2);
           const coneMatrix: BrepAffine['matrix'] = [
             uAxis[0], -normal[0], vAxis[0],
             uAxis[1], -normal[1], vAxis[1],
             uAxis[2], -normal[2], vAxis[2],
           ];
-          const placedCone = transformBrep(cone, { matrix: coneMatrix, offset: coneOffset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-          const coneSolid: Solid = { kind: 'brep', brep: placedCone };
-          return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: tool }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
+          return finishCountersinkHole(p, out, tool, holeAxis, R, e, cskDepth, cskTanHalf, r, coneMatrix, coneOffset, at, targetMeta);
         }
         // The tool: a cylinder along local z over [h0, h1], centred at local (c1, c2), turned onto the axis
         // by a cyclic permutation (x: local x, y, z → world y, z, x; y: → world z, x, y).
@@ -3100,9 +2989,6 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         const tool: Solid = axis === 'z' ? { kind: 'upright', solid: cylinder }
           : { kind: 'brep', brep: transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0] }) };
         const out = boolean(p.solid, tool, 'difference', at);
-        // A miss: no volume taken. A B-rep result with some of the tool's faces took some (measuring the
-        // volumes tessellates the whole body twice per hole); without them (off the body, or inside a hole
-        // already there) the volumes decide, as before.
         const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
         if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) along ${axis} misses the target`);
         const P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
@@ -3114,17 +3000,8 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             bindAuthoredPrismaticHole(p.solid.solid, out.solid, { center: c, radius: r });
           return buildHolePart(p, out, [{ op: 'difference', solid: tool }], holeAxis, at, targetMeta);
         }
-        // The countersink: a cone (default 90°) from Ø csk at the face down to the hole, its rim a little above the
-        // face (so no face of it lies on the face). Revolved about its profile's Y (depth into the
-        // material), then carried to the hole: s along local x, depth down local z from the face, the
-        // revolve's z along ±local y (the map turning, not mirroring), then the hole's axis permutation.
-        const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), t = cskDepth, down = side === 'max' ? -1 : 1;
-        const cone = revolveProfile({ id: `${at}_csk`, profile: [{ kind: 'line', start: [0, -e] }, { kind: 'line', start: [R + e * cskTanHalf, -e] }, { kind: 'line', start: [r, t] }, { kind: 'line', start: [0, t] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
-        const M = [1, 0, 0, 0, 0, -down, 0, down, 0];
-        const mul = (A: number[], B: number[]) => [0, 1, 2].flatMap(i => [0, 1, 2].map(j => A[3 * i] * B[j] + A[3 * i + 1] * B[3 + j] + A[3 * i + 2] * B[6 + j]));
-        const placedCone = transformBrep(cone, { matrix: mul(P, M) as unknown as BrepAffine['matrix'], offset }, n => n.split('|').map(q => q.replace(`${at}_csk.`, `${at}.countersink-`)).join('|'));
-        const coneSolid: Solid = { kind: 'brep', brep: placedCone };
-        return buildHolePart(p, boolean(out, coneSolid, 'difference', at), [{ op: 'difference', solid: tool }, { op: 'difference', solid: coneSolid }], holeAxis, at, targetMeta);
+        const R = csk / 2, e = freeAbove === null ? Math.min(0.5, R) : Math.min(0.5, R, freeAbove / 2), down = side === 'max' ? -1 : 1;
+        return finishCountersinkHole(p, out, tool, holeAxis, R, e, cskDepth, cskTanHalf, r, mulMat3(P, [1, 0, 0, 0, 0, -down, 0, down, 0]), offset, at, targetMeta);
       }) }, target);
     }
     case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
@@ -3609,18 +3486,40 @@ function patternDiagnosticsFor(source: CadPartFeature, part: Part, brep: Brep): 
   return existing.length ? Object.freeze(existing) : undefined;
 }
 
+const PART_OUTPUT_PASS_KEYS = Object.freeze(
+  'sweepFit cylindricalWrap gear rack internalGear bevelGear worm wormWheel spring cam sprocket pulley belt coupling connector connectorBody shaft key keyway ring pin bearing gland oring subd band surfaceEmboss surfacePatch surfaceExtrude surfaceRevolve railRevolve surfaceLoft surfaceSweep capSurface reverseSurface unstitchSurface untrimSurface blendSurface networkSurface offsetSurface ruledSurface trimSurface extendSurface boundaryFill decimate recognition fillet shell sheet member gusset endCap bead'.split(' '),
+);
+
+const PART_OUTPUT_RENAME_KEYS: readonly (readonly [string, string])[] = Object.freeze([
+  ['gearPlace', 'gearPlacement'],
+  ['rackPlace', 'rackPlacement'],
+  ['internalPlace', 'internalGearPlacement'],
+  ['bevelPlace', 'bevelGearPlacement'],
+  ['wormPlace', 'wormPlacement'],
+  ['wormWheelPlace', 'wormWheelPlacement'],
+]);
+
+const PART_OUTPUT_FREEZE_KEYS = Object.freeze('shellOffset thread dome crushRib knurl'.split(' '));
+
 function makeOutput(id: string, source: CadPartFeature, part: Part): CadPartOutput {
   const brep = brepOf(part, id.replace('/', '_'));
   const diagnostics = patternDiagnosticsFor(source, part, brep);
   const survivingCosmeticThreads = part.cosmeticThreads?.length
     ? part.cosmeticThreads.filter(ct => brep.faces.some(face => faceMatchesCosmeticName(face.name, ct.face)))
     : undefined;
-  const output: CadPartOutput = Object.freeze({
+  const out: Record<string, unknown> = {
     id, feature: source.id, representation: representation(part.solid), brep, bodyCount: brep.bodies.length,
-    ...(brep.lineage ? { lineage: brep.lineage } : {}),
-    ...(part.sweepFit ? { sweepFit: part.sweepFit } : {}), ...(part.cylindricalWrap ? { cylindricalWrap: part.cylindricalWrap } : {}), ...(part.gear ? { gear: part.gear } : {}), ...(part.gearPlace ? { gearPlacement: part.gearPlace } : {}), ...(part.rack ? { rack: part.rack } : {}), ...(part.rackPlace ? { rackPlacement: part.rackPlace } : {}), ...(part.internalGear ? { internalGear: part.internalGear } : {}), ...(part.internalPlace ? { internalGearPlacement: part.internalPlace } : {}), ...(part.bevelGear ? { bevelGear: part.bevelGear } : {}), ...(part.bevelPlace ? { bevelGearPlacement: part.bevelPlace } : {}), ...(part.worm ? { worm: part.worm } : {}), ...(part.wormPlace ? { wormPlacement: part.wormPlace } : {}), ...(part.wormWheel ? { wormWheel: part.wormWheel } : {}), ...(part.wormWheelPlace ? { wormWheelPlacement: part.wormWheelPlace } : {}), ...(part.spring ? { spring: part.spring } : {}), ...(part.cam ? { cam: part.cam } : {}), ...(part.sprocket ? { sprocket: part.sprocket } : {}), ...(part.pulley ? { pulley: part.pulley } : {}), ...(part.belt ? { belt: part.belt } : {}), ...(part.coupling ? { coupling: part.coupling } : {}), ...(part.connector ? { connector: part.connector } : {}), ...(part.connectorBody ? { connectorBody: part.connectorBody } : {}), ...(part.shaft ? { shaft: part.shaft } : {}), ...(part.key ? { key: part.key } : {}), ...(part.keyway ? { keyway: part.keyway } : {}), ...(part.ring ? { ring: part.ring } : {}), ...(part.pin ? { pin: part.pin } : {}), ...(part.bearing ? { bearing: part.bearing } : {}), ...(part.gland ? { gland: part.gland } : {}), ...(part.oring ? { oring: part.oring } : {}), ...(part.subd ? { subd: part.subd } : {}), ...(part.band ? { band: part.band } : {}), ...(part.surfaceEmboss ? { surfaceEmboss: part.surfaceEmboss } : {}), ...(part.surfacePatch ? { surfacePatch: part.surfacePatch } : {}), ...(part.surfaceExtrude ? { surfaceExtrude: part.surfaceExtrude } : {}), ...(part.surfaceRevolve ? { surfaceRevolve: part.surfaceRevolve } : {}), ...(part.railRevolve ? { railRevolve: part.railRevolve } : {}), ...(part.surfaceLoft ? { surfaceLoft: part.surfaceLoft } : {}), ...(part.surfaceSweep ? { surfaceSweep: part.surfaceSweep } : {}), ...(part.capSurface ? { capSurface: part.capSurface } : {}), ...(part.reverseSurface ? { reverseSurface: part.reverseSurface } : {}), ...(part.unstitchSurface ? { unstitchSurface: part.unstitchSurface } : {}), ...(part.untrimSurface ? { untrimSurface: part.untrimSurface } : {}), ...(part.blendSurface ? { blendSurface: part.blendSurface } : {}), ...(part.networkSurface ? { networkSurface: part.networkSurface } : {}), ...(part.offsetSurface ? { offsetSurface: part.offsetSurface } : {}), ...(part.ruledSurface ? { ruledSurface: part.ruledSurface } : {}), ...(part.trimSurface ? { trimSurface: part.trimSurface } : {}), ...(part.extendSurface ? { extendSurface: part.extendSurface } : {}), ...(part.boundaryFill ? { boundaryFill: part.boundaryFill } : {}), ...(part.decimate ? { decimate: part.decimate } : {}), ...(part.recognition ? { recognition: part.recognition } : {}), ...(part.fillet ? { fillet: part.fillet } : {}), ...(source.kind === 'fillet' && part.filletTargets ? { filletTargets: Object.freeze([...part.filletTargets]) } : {}), ...(source.kind === 'chamfer' && part.chamferTargets ? { chamferTargets: Object.freeze([...part.chamferTargets]) } : {}), ...(part.shell ? { shell: part.shell } : {}), ...(part.shellOffset ? { shellOffset: Object.freeze({ ...part.shellOffset }) } : {}), ...(part.sheet ? { sheet: part.sheet } : {}), ...(part.member ? { member: part.member } : {}), ...(part.gusset ? { gusset: part.gusset } : {}), ...(part.endCap ? { endCap: part.endCap } : {}), ...(part.bead ? { bead: part.bead } : {}), ...(part.thread ? { thread: Object.freeze({ ...part.thread }) } : {}), ...(survivingCosmeticThreads?.length ? { cosmeticThreads: Object.freeze(survivingCosmeticThreads) } : {}), ...(part.dome ? { dome: Object.freeze({ ...part.dome }) } : {}), ...(part.crushRib ? { crushRib: Object.freeze({ ...part.crushRib }) } : {}), ...(part.knurl ? { knurl: Object.freeze({ ...part.knurl }) } : {}),
-    ...(diagnostics ? { diagnostics } : {}),
-  });
+  };
+  if (brep.lineage) out.lineage = brep.lineage;
+  const rec = part as unknown as Record<string, unknown>;
+  for (const k of PART_OUTPUT_PASS_KEYS) if (rec[k]) out[k] = rec[k];
+  for (const [src, dst] of PART_OUTPUT_RENAME_KEYS) if (rec[src as string]) out[dst] = rec[src as string];
+  if (source.kind === 'fillet' && part.filletTargets) out.filletTargets = Object.freeze([...part.filletTargets]);
+  if (source.kind === 'chamfer' && part.chamferTargets) out.chamferTargets = Object.freeze([...part.chamferTargets]);
+  for (const k of PART_OUTPUT_FREEZE_KEYS) if (rec[k]) out[k] = Object.freeze({ ...(rec[k] as object) });
+  if (survivingCosmeticThreads?.length) out.cosmeticThreads = Object.freeze(survivingCosmeticThreads);
+  if (diagnostics) out.diagnostics = diagnostics;
+  const output = Object.freeze(out) as unknown as CadPartOutput;
   outputState.set(output, { part, flats: new Map() });
   return output;
 }
