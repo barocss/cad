@@ -147,6 +147,43 @@ function instanceTreeMoved(a: PartInstance, b: PartInstance): boolean {
   return false;
 }
 
+function buildMovedOnlyInstances(
+  baseInstances: readonly PartInstance[] | undefined,
+  overlayInstances: readonly PartInstance[] | undefined,
+): { readonly instances: PartInstance[]; readonly anyMoved: boolean } {
+  if (!overlayInstances?.length) return { instances: [], anyMoved: false };
+  const baseById = new Map((baseInstances ?? []).map(i => [i.id, i]));
+  let anyMoved = false;
+  const instances = overlayInstances.map(ovInst => {
+    const baseInst = baseById.get(ovInst.id);
+    const selfMoved = !baseInst
+      || vec3Differs(baseInst.position, ovInst.position)
+      || vec3Differs(baseInst.rotation, ovInst.rotation)
+      || jointsDiffer(baseInst.joints, ovInst.joints);
+    if (selfMoved) {
+      anyMoved = true;
+      return ovInst;
+    }
+    if (ovInst.doc.instances?.length) {
+      const nested = buildMovedOnlyInstances(baseInst.doc.instances, ovInst.doc.instances);
+      if (nested.anyMoved) {
+        anyMoved = true;
+        return {
+          ...ovInst,
+          doc: {
+            ...ovInst.doc,
+            nodes: [],
+            outputs: {},
+            instances: nested.instances,
+          },
+        };
+      }
+    }
+    return { ...ovInst, hidden: true };
+  });
+  return { instances, anyMoved };
+}
+
 /** Identify top-level occurrence IDs whose pose or joint state differs between `baseDoc` and `overlayDoc`. */
 export function detectMovedOccurrenceIds(baseDoc: StudioDoc, overlayDoc: StudioDoc): Set<string> {
   const moved = new Set<string>();
@@ -370,22 +407,37 @@ export function evaluateDrawingViewWithState(
       });
       continue;
     }
-    // Project ONLY the moved occurrences (and exclude base bodies + stationary occurrences)
+    // Project ONLY the moved occurrences (recursively hiding stationary siblings inside nested sub-assemblies)
+    const movedTree = buildMovedOnlyInstances(basePositionedDoc.instances, overlayDoc.instances);
     const movedOnlyDoc: StudioDoc = {
       ...overlayDoc,
-      instances: (overlayDoc.instances ?? []).map(inst =>
-        movedIds.has(inst.id) ? inst : { ...inst, hidden: true },
-      ),
+      instances: movedTree.instances,
     };
     const overlayBreps = brepsFor(movedOnlyDoc, {
       made: options.made,
       instancesOnly: true,
     });
-    if ('error' in overlayBreps || !overlayBreps.breps.length) continue;
-    const overlayProj = projectBrepHiddenLines(overlayBreps.breps, cameraDef, {
-      prefixes: overlayBreps.prefixes,
-      ...(options.tangentEdges ? { tangentEdges: true } : {}),
-    });
+    if ('error' in overlayBreps) {
+      return {
+        ok: false,
+        error: `Overlay position "${overlayPos.id}" on view "${viewId}" failed to evaluate: ${overlayBreps.error}`,
+        diagnostics,
+      };
+    }
+    if (!overlayBreps.breps.length) continue;
+    let overlayProj: BrepProjection;
+    try {
+      overlayProj = projectBrepHiddenLines(overlayBreps.breps, cameraDef, {
+        prefixes: overlayBreps.prefixes,
+        ...(options.tangentEdges ? { tangentEdges: true } : {}),
+      });
+    } catch (cause) {
+      return {
+        ok: false,
+        error: `Overlay position "${overlayPos.id}" on view "${viewId}" failed to project: ${cause instanceof Error ? cause.message : String(cause)}`,
+        diagnostics,
+      };
+    }
     projection = mergePhantomOverlayProjection(projection, overlayProj, overlayPos.id);
   }
 
