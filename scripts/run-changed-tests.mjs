@@ -134,14 +134,35 @@ export function planChangedTestRuns(
         args: ['--test', ...relPaths],
       });
     } else if (pkgDir === 'barocss-cad-interop') {
-      plans.push({
-        pkgDir,
-        cwd: pkgRoot,
-        files: relPaths,
-        ensureDist: { filter: '@barocss/cad-interop', file: resolve(pkgRoot, 'dist/index.js') },
-        cmd: nodeBin,
-        args: ['--test', ...relPaths],
-      });
+      const INTEROP_IO_BUNDLED = new Set([
+        'kicad-pcb.test.mjs',
+        'kicad-pcb-import.test.mjs',
+        'associative-drawing-1557.test.mjs',
+        'drawing-titleblock-4363.test.mjs',
+        'hybrid-reverse-engineering.test.mjs',
+        'three-r3f-bridge.test.mjs',
+      ]);
+      const bundled = basenames.filter(name => INTEROP_IO_BUNDLED.has(name));
+      const direct = relPaths.filter((_, i) => !INTEROP_IO_BUNDLED.has(basenames[i]));
+      if (bundled.length > 0) {
+        plans.push({
+          pkgDir,
+          cwd: pkgRoot,
+          files: bundled.map(name => `${testDir}/${name}`),
+          cmd: nodeBin,
+          args: ['scripts/test-interop-io.mjs', ...bundled],
+        });
+      }
+      if (direct.length > 0) {
+        plans.push({
+          pkgDir,
+          cwd: pkgRoot,
+          files: direct,
+          ensureDist: { filter: '@barocss/cad-interop', file: resolve(pkgRoot, 'dist/index.js') },
+          cmd: nodeBin,
+          args: ['--test', ...direct],
+        });
+      }
     } else if (testDir === 'test' && hasPkgTestScript) {
       plans.push({
         pkgDir,
