@@ -296,12 +296,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   });
 
   // Helper to evaluate natural or linear trajectory end & middle Bézier pole at uNorm.
-  const trajectoryAt = (prep: ExtPrep, uNorm: number): { q0: Point; q1: Point; q2: Point; phi: number } => {
+  const trajectoryAt = (prep: ExtPrep, uNorm: number): { q0: Point; q1: Point; q2: Point; phi: number; normal: Point } => {
     const { p0, outDir, normal, kappaN } = prep.sampleAt(uNorm);
     maxCurvatureKappa = Math.max(maxCurvatureKappa, Math.abs(kappaN));
     if (mode === 'linear' || Math.abs(kappaN) * distance <= 1e-5) {
       const q2 = add(p0, scale(outDir, distance));
-      return { q0: p0, q1: scale(add(p0, q2), 0.5), q2, phi: 0 };
+      return { q0: p0, q1: scale(add(p0, q2), 0.5), q2, phi: 0, normal };
     }
     const phi = Math.min(Math.PI * 0.45, Math.abs(kappaN) * distance);
     const R = distance / phi;
@@ -311,13 +311,14 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       add(p0, scale(outDir, R * Math.sin(phi))),
       scale(dirN, R * (1 - Math.cos(phi))),
     );
-    return { q0: p0, q1, q2, phi };
+    return { q0: p0, q1, q2, phi, normal };
   };
 
   // Miter corner endpoints shared by two adjacent selected open edges!
   const endTipSum = new Map<string, Point[]>();
   const endTipMid = new Map<string, Point[]>();
   const endPhiSum = new Map<string, number[]>();
+  const endNormSum = new Map<string, Point[]>();
   const endInfo = preps.map(prep => {
     const tr0 = trajectoryAt(prep, 0);
     const tr1 = trajectoryAt(prep, 1);
@@ -325,6 +326,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       const a = endTipSum.get(vid); if (a) a.push(tr.q2); else endTipSum.set(vid, [tr.q2]);
       const m = endTipMid.get(vid); if (m) m.push(tr.q1); else endTipMid.set(vid, [tr.q1]);
       const p = endPhiSum.get(vid); if (p) p.push(tr.phi); else endPhiSum.set(vid, [tr.phi]);
+      const n = endNormSum.get(vid); if (n) n.push(tr.normal); else endNormSum.set(vid, [tr.normal]);
     };
     addCorner(prep.vStartId, tr0);
     addCorner(prep.vEndId, tr1);
@@ -334,37 +336,66 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   const sharedOuterVert = new Map<string, { id: string; point: Point; mid: Point; phi: number }>();
   for (const [vid, pts] of endTipSum) {
     const baseP = vertById.get(vid)!.point;
-    let tipP: Point;
-    let midP: Point;
     const mids = endTipMid.get(vid)!;
     const phis = endPhiSum.get(vid)!;
+    const norms = endNormSum.get(vid)!;
+    let tipP: Point = pts[0];
+    let midP: Point = mids[0];
     const phiAvg = phis.reduce((a, b) => a + b, 0) / phis.length;
-    if (pts.length === 1) {
-      tipP = pts[0];
-      midP = mids[0];
-    } else {
+    if (pts.length > 1) {
       const d0 = unit(sub(pts[0], baseP)), d1 = unit(sub(pts[1], baseP));
       const dotD = dot(d0, d1);
-      if (dotD > -0.7 && len(sub(d0, d1)) > 1e-4) {
-        // Base miter length on actual arc chord displacement instead of raw arc length `distance` (#3758).
-        const avgChord = 0.5 * (len(sub(pts[0], baseP)) + len(sub(pts[1], baseP)));
-        const bis = unit(add(d0, d1));
-        const miterL = avgChord / Math.max(0.35, dot(bis, d0));
-        tipP = add(baseP, scale(bis, miterL));
-        const md0 = unit(sub(mids[0], baseP));
-        const md1 = unit(sub(mids[1], baseP));
-        const mbRaw = add(md0, md1);
-        if (len(mbRaw) > 1e-9) {
-          const mb = unit(mbRaw);
-          const avgMidChord = 0.5 * (len(sub(mids[0], baseP)) + len(sub(mids[1], baseP)));
-          const mDist = avgMidChord / Math.max(0.35, dot(mb, md0));
-          midP = add(baseP, scale(mb, mDist));
+      const rawLine = cross(norms[0], norms[1]);
+      const lineLen = len(rawLine);
+      // 3D non-coplanar corner: intersect the two adjacent faces' tangent planes along their exact
+      // crease line v = unit(n0 × n1) so the mitered corner stays on BOTH tangent planes (#4590).
+      let mitered3D = false;
+      if (lineLen > 1e-4 && dotD > -0.7) {
+        let v = scale(rawLine, 1 / lineLen);
+        if (dot(v, add(d0, d1)) < 0) v = scale(v, -1);
+        const c0 = dot(v, d0), c1 = dot(v, d1);
+        if (c0 > 0.2 && c1 > 0.2) {
+          const l0 = len(sub(pts[0], baseP)) / c0;
+          const l1 = len(sub(pts[1], baseP)) / c1;
+          tipP = add(baseP, scale(v, 0.5 * (l0 + l1)));
+          if (phiAvg === 0) {
+            midP = scale(add(baseP, tipP), 0.5);
+          } else {
+            const md0 = unit(sub(mids[0], baseP)), md1 = unit(sub(mids[1], baseP));
+            const mc0 = dot(v, md0), mc1 = dot(v, md1);
+            if (mc0 > 0.2 && mc1 > 0.2) {
+              const ml0 = len(sub(mids[0], baseP)) / mc0;
+              const ml1 = len(sub(mids[1], baseP)) / mc1;
+              midP = add(baseP, scale(v, 0.5 * (ml0 + ml1)));
+            } else {
+              midP = scale(add(mids[0], mids[1]), 0.5);
+            }
+          }
+          mitered3D = true;
+        }
+      }
+      if (!mitered3D) {
+        if (dotD > -0.7 && len(sub(d0, d1)) > 1e-4) {
+          // Base miter length on actual arc chord displacement instead of raw arc length `distance` (#3758).
+          const avgChord = 0.5 * (len(sub(pts[0], baseP)) + len(sub(pts[1], baseP)));
+          const bis = unit(add(d0, d1));
+          const miterL = avgChord / Math.max(0.35, dot(bis, d0));
+          tipP = add(baseP, scale(bis, miterL));
+          const md0 = unit(sub(mids[0], baseP));
+          const md1 = unit(sub(mids[1], baseP));
+          const mbRaw = add(md0, md1);
+          if (len(mbRaw) > 1e-9) {
+            const mb = unit(mbRaw);
+            const avgMidChord = 0.5 * (len(sub(mids[0], baseP)) + len(sub(mids[1], baseP)));
+            const mDist = avgMidChord / Math.max(0.35, dot(mb, md0));
+            midP = add(baseP, scale(mb, mDist));
+          } else {
+            midP = scale(add(mids[0], mids[1]), 0.5);
+          }
         } else {
+          tipP = scale(add(pts[0], pts[1]), 0.5);
           midP = scale(add(mids[0], mids[1]), 0.5);
         }
-      } else {
-        tipP = scale(add(pts[0], pts[1]), 0.5);
-        midP = scale(add(mids[0], mids[1]), 0.5);
       }
     }
     const newVid = `${id}_vx_${vid}`;
