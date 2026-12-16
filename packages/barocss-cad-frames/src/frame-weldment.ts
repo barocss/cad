@@ -71,8 +71,21 @@ function arcSweep(g: Extract<ProfileSegmentInput, { kind: 'arc' }>, end: readonl
   if (g.direction === 'ccw') { while (d <= 1e-15) d += 2 * Math.PI; } else { while (d >= -1e-15) d -= 2 * Math.PI; }
   return { r, a0, d };
 }
+function assertFiniteLoop(loop: readonly ProfileSegmentInput[], fnName: string): void {
+  for (let i = 0; i < loop.length; i++) {
+    const g = loop[i];
+    if (!g.start || !Number.isFinite(g.start[0]) || !Number.isFinite(g.start[1])) {
+      throw new RangeError(`${fnName}: segment ${i} start must contain finite coordinates`);
+    }
+    if (g.kind === 'arc' && (!g.center || !Number.isFinite(g.center[0]) || !Number.isFinite(g.center[1]))) {
+      throw new RangeError(`${fnName}: arc segment ${i} center must contain finite coordinates`);
+    }
+  }
+}
+
 /** The area a loop of lines and arcs encloses (each segment from its start to the next one's), by Green's theorem: closed form, unsigned. */
 export function loopArea(loop: readonly ProfileSegmentInput[]): number {
+  assertFiniteLoop(loop, 'loopArea');
   let A = 0;
   for (let i = 0; i < loop.length; i++) {
     const g = loop[i], e = loop[(i + 1) % loop.length].start;
@@ -85,6 +98,7 @@ export function loopArea(loop: readonly ProfileSegmentInput[]): number {
 }
 /** A loop's perimeter: lines' lengths and arcs' r·|sweep|, closed form. */
 export function loopPerimeter(loop: readonly ProfileSegmentInput[]): number {
+  assertFiniteLoop(loop, 'loopPerimeter');
   let L = 0;
   for (let i = 0; i < loop.length; i++) {
     const g = loop[i], e = loop[(i + 1) % loop.length].start;

@@ -146,8 +146,11 @@ function polylineLength(pts: readonly XY2D[]): number {
  * from sheet thickness `thicknessMM` and inside bend radius `bendRadiusMM`.
  */
 export function recommendedCornerReliefSize(thicknessMM: number, bendRadiusMM: number): number {
-  if (!Number.isFinite(thicknessMM) || !Number.isFinite(bendRadiusMM)) {
-    throw new RangeError('thicknessMM and bendRadiusMM must be finite numbers');
+  if (!Number.isFinite(thicknessMM) || thicknessMM <= 0) {
+    throw new RangeError('thicknessMM must be a finite positive number');
+  }
+  if (!Number.isFinite(bendRadiusMM) || bendRadiusMM < 0) {
+    throw new RangeError('bendRadiusMM must be a finite non-negative number');
   }
   const t = Math.max(0.1, thicknessMM);
   const r = Math.max(0, bendRadiusMM);

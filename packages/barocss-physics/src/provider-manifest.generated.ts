@@ -43,7 +43,7 @@ export const providerManifest = {
     "collision.ts": "8c44ca2fdf3b64b6ac5da19f289139ac712d5d172367bd9f55d8984db9017ecd",
     "contact-contribution.ts": "88f258fbebd6f53188f33d59a5a7c09d9f2b9cb046d4e4d1865fb5c0e2deab6b",
     "contact-manifold.ts": "3e9d65f021a467c53396bd9c072bf042968cc09f046bc6b8425456b5d348aedc",
-    "contact-stop.ts": "8a72431711af0a096dc9ace320c75b69d0686be2943137b1b9bc0ab384df562f",
+    "contact-stop.ts": "e9dd2bf6f26e72a78c926c34a277d7d22a6b291ca916586d8ebae38a4d9b71a6",
     "contact-tangent.ts": "5e1bddc158f9a6f307fdcc60ce8078ab36a06e372d530e7f5d05466d29bf9673",
     "disjoint-hinge/admission.ts": "2088e36fc689f114d31a208263d1b1273e0e49874deee90e38b290a14df0ec3d",
     "disjoint-hinge/errors.ts": "5e51e5662fbce80bee3ccd3aa3694ee986b1492ed816d171774e261ab982bf4f",

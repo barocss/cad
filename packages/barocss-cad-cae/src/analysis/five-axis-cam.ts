@@ -269,6 +269,15 @@ export function generateFiveAxisSwarfToolpath(
   const toolLen = options.toolLengthMM ?? 60;
   const minHeadZ = options.minHeadClearanceZMM ?? 5;
   const feed = options.feedMMPerMin ?? 1200;
+  if (!Number.isFinite(toolLen) || toolLen <= 0) {
+    throw new RangeError(`5-axis swarf toolLengthMM must be finite and positive (got ${toolLen})`);
+  }
+  if (!Number.isFinite(minHeadZ)) {
+    throw new RangeError(`5-axis swarf minHeadClearanceZMM must be finite (got ${minHeadZ})`);
+  }
+  if (!Number.isFinite(feed) || feed <= 0) {
+    throw new RangeError(`5-axis swarf feedMMPerMin must be finite and positive (got ${feed})`);
+  }
 
   const waypoints: FiveAxisWaypoint[] = [];
   const gcodeLines: string[] = ['G90 G21 G17', 'G43.4 H1'];
@@ -279,10 +288,19 @@ export function generateFiveAxisSwarfToolpath(
   for (let idx = 0; idx < count; idx++) {
     const b = bottomCurve[idx];
     const t = topCurve[idx];
+    if (
+      !Number.isFinite(b[0]) || !Number.isFinite(b[1]) || !Number.isFinite(b[2])
+      || !Number.isFinite(t[0]) || !Number.isFinite(t[1]) || !Number.isFinite(t[2])
+    ) {
+      throw new RangeError(`5-axis swarf guide curve point ${idx} must have finite coordinates`);
+    }
     const dx = t[0] - b[0];
     const dy = t[1] - b[1];
     const dz = t[2] - b[2];
-    const l = Math.hypot(dx, dy, dz) || 1;
+    const l = Math.hypot(dx, dy, dz);
+    if (!(l > 1e-9)) {
+      throw new RangeError(`5-axis swarf guide curves are coincident at station ${idx} (zero-length tool axis)`);
+    }
     const axis: Cam5Vec3 = [dx / l, dy / l, dz / l];
     // Use continuous C-axis unwrapping and vertical-pole singularity hold (#4370).
     const solved = solveFiveAxisKinematics(axis, 'trunnion-ac', prevAngles);

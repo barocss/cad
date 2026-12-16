@@ -501,6 +501,11 @@ export function analyzeToleranceStackUp1D(
   const wcHalfBand = 0.5 * (wcMax - wcMin);
 
   const spec = options.spec;
+  if (spec?.lsl !== undefined) assertFinite(spec.lsl, 'options.spec.lsl');
+  if (spec?.usl !== undefined) assertFinite(spec.usl, 'options.spec.usl');
+  if (spec?.lsl !== undefined && spec?.usl !== undefined && spec.lsl > spec.usl) {
+    throw new RangeError(`options.spec.lsl (${spec.lsl}) must not exceed options.spec.usl (${spec.usl})`);
+  }
   const wcPasses =
     (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
     && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
@@ -643,6 +648,11 @@ export function analyzeToleranceStackUp3D(
   const modifiedHalfBand = modFactor * threeSigmaHalfBand;
 
   const spec = options.spec;
+  if (spec?.lsl !== undefined) assertFinite(spec.lsl, 'options.spec.lsl');
+  if (spec?.usl !== undefined) assertFinite(spec.usl, 'options.spec.usl');
+  if (spec?.lsl !== undefined && spec?.usl !== undefined && spec.lsl > spec.usl) {
+    throw new RangeError(`options.spec.lsl (${spec.lsl}) must not exceed options.spec.usl (${spec.usl})`);
+  }
   const wcPasses =
     (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
     && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
