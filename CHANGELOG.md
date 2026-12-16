@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.33] - 2026-12-16
+
+### Highlights — Engine Deep QA Batches #13–#20 (52 Core Kernel, Security/DoS, GCS, Surface, Tessellation, Fillet, Sheet, CAE/CAM & Plugin Fixes; `qa:engine` 44/44 PASS)
+- **P0 Parser/Exporter DoS & Core Topology Hardening (`@barocss/cad`)**:
+  - **IGES, STEP & DXF Exponential Bomb / OOM Guards (#4424, #4426, #4427, #4434, #4453, #4454)**: Added pre-allocation parameter/degree/pole guards for IGES Type 126/128/102 and STEP B-spline `expand()`, cumulative `maxExpandedEntities` cap (`100,000`) for DXF `INSERT` DAGs (~19 ms refusal), cumulative curve-visit/expanded-curve caps for IGES Type 102 composite curve DAGs (~21 ms refusal), and $O(|V|+|E|)$ bottom-up memoized `exportStepAssembly` validation property aggregation (`2^22` DAG ~40 ms instead of CPU hang).
+  - **Planar-Cap & Fillet Lens Sliver Hardening (#4394, #4423 Batch #13)**: Fixed P0 planar-cap/fillet lens sliver topology plus 7 P1/P2 fixes across 3MF watertightness (#4403), IGES NaN guard (#4399), `healBrep` tolerance (#4390), multi-segment sheet bends (#4385), 4-way mold side-cores (#4397), stepped parting risers (#4400), and coded NURBS errors (#4383).
+  - **STEP Large `EDGE_LOOP` Stack-Overflow Guard (#4462)**: Replaced `Math.min`/`Math.max` argument spreads in `surfaceFor` and `sweptPatch` with stack-safe loops.
+- **2D & 3D Geometric Constraint Solver (`@barocss/cad`)**:
+  - **Exact Quotient-Rule Jacobians, Stationary Escapes & Coincident-Pair Perturbations (#4337, #4354, #4445, #4446, #4455, #4456, #4458, #4459, #4460)**: Added exact denominator derivatives to 2D `parallel`/`perpendicular`/`tangent-*-spline`, 3D non-coplanar Fibonacci-sphere `d=0` nudges and saddle escapes, `includeZeroTerms` + jittered `decomposeEffectiveComponents` connectivity, `tangent-arc-arc` `d=0` nudges, `q1==q0` spline cusp guards across 2D/3D, and 3D `escapeStationary` for `parallel`/`perpendicular`/`arc3d_radius`.
+- **Surface, Loft, Isocline, Boolean, Fillet, Shell & Watertight Tessellation (`@barocss/cad`)**:
+  - **Surface Loft, Trim & Isocline Fixes (#4406, #4407, #4421, #4425, #4436, #4437, #4367)**: Fixed 180° torus-loft flips via Newell parallel transport, closed periodic loft outward orientation (`brepMassProperties`), 3-section ruled loft per-span splitting (201k → compact watertight mesh), chained trim/extend unique IDs, dangling-cut refusal, and upgraded `surfaceIsoclines` to Barry-Goldman Centripetal Catmull-Rom ($\alpha=0.5$) fixing 360° sphere diagonal `[1,1,1]`/`[1,1,0]` splits.
+  - **Watertight Tessellation, Collinear Slivers, Multi-Edge Lunes & Boolean Cleanup (#4368, #4362, #4372, #4420, #4422, #4432, #4376)**: Added planar collinear-sliver diagonal flips (`[9900,9900,9900]` `holes=0`), multi-edge lune midpoint sampling (`dx=19.99` sphere lens `nonManifoldEdges=0`), triangle-opposite T-junction false-positive fix, 0-volume spur-shell drop, multi-component `facet-boolean` `planarOf`, and Newell ear-clip `readObj`.
+  - **Fillet, Shell & Part Guards (#4404, #4431, #4433, #4358, #4334, #4311, #4312)**: Fixed variable-radius `overflow: 'none'` silent cliff roll-over, open-edge-aligned `perFaceShell` slabs + annular fillet sectors, proportional `hollowOf` padding, `surfaceSeedGrid` endpoint clamping, setback refusal/IDs, micro-hole refusal, and overflow-safe DXF bulge parsing.
+- **Sheet Metal, CAE/CAM & Lattice Plugins (`@barocss/cad-sheet`, `@barocss/cad-cae`, `@barocss/plugin-lattice-3mf`)**:
+  - **Non-Convex Sheet Blanks (#4438)**: Replaced global convex half-space check with exact local coedge dihedral convexity across `sheetFlange`, `sheetHem`, `sheetJog`, `sheetBend`, and `sheetSegmentedFlange`.
+  - **FEA Shear/Hourglass Locking, Weld Bending & Gouge-Free 2.5D/3D CAM (#4339, #4340, #4347, #4371, #4441)**: Added rotationally-invariant ANS-SRI (`structural-fea`) and H8-QM6 incompatible modes (`modal-buckling-fea`), collinear weld bending projection, multi-loop self-intersection-free offsets, mutual island/outer finish clipping, `contour-inside`/`contour-outside` `gougeFree` verification, and exact ball/bull-nose 3D surface lace footprints.
+  - **TPMS Volume Fraction (#4374)**: Computes `estimatedVolumeFraction` from exact watertight mesh signed volume.
+
 ## [0.5.32] - 2026-12-16
 
 ### Highlights — Engine Deep QA Batches #7–#12 (57 Core Kernel, Boolean, Tessellation, NURBS, Assembly, Parts, Interop, CAE & Plugin Fixes; `qa:engine` 44/44 PASS)
