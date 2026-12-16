@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.36] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #30–#38 (24 Security/DoS, Kernel, Sheet-Metal, Drawing, CAM, FEA, Harness & Physics Fixes; 12 P0s + 12 P1s; Zero Open P0s)
+- **P0 OOM / Infinite-Loop / Exponential-Expansion DoS Hardening (12 P0s across `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cae`)**:
+  - **DXF Underlay Expansion Bomb Guard (#4521, #4524)**: Added `DXF_LIMIT` refusal code and enforced `UNDERLAY_MAX_INSERT_DEPTH=32`, `UNDERLAY_MAX_MINSERT_CELLS=10_000`, `UNDERLAY_MAX_EXPANDED_ENTITIES=100_000`, and integer grid validation in `dxfUnderlay.ts`.
+  - **Drawing Hatch, Circle Hatch, PDF/SVG & DXF Arc Bounds (#4525, #4540, #4543, #4531, #4541, #4547)**: Enforced scanline (`20_000`) & mark (`100_000`) caps in `sheetAnnotations.ts` and `svgCircleHatch.ts`, finite + `|t1 - t0| <= 2π` arc guards across `pdf.ts`/`svg.ts`/`dxf.ts`, and O(1) modular angle wrapping in `dxf.ts` (`inTurn`) and `laserCutDxf.ts`.
+  - **Voxel Field & FEA Voxelizer Budgets (#4536, #4548, #4538, #4550)**: Added `validateVoxelGrid` (`MAX_VOXEL_AXIS=4096`, `MAX_VOXEL_CELLS=16_000_000`) and buffer length checks in `voxel-field.ts`, and pre-allocation grid (`256`/axis, `250_000` cells) & ray-cast (`50_000_000`) budgets in `voxelizeBrepToHexFeaMesh`.
+  - **CAM Toolpath, Z-Map Simulation & Medial Axis Budgets (#4529, #4530, #4539, #4545, #4546, #4534, #4541, #4547)**: Added pre-allocation budgets in `medial-axis-2d.ts`, `geometry-cam/cam-toolpath.ts`, and `wire-harness.ts`; added Liang–Barsky XY stock AABB clipping and interpolation step budgets in `simulateCutZMap`; enforced `toolSampleRings <= 128`, scanline/sample/footprint budgets, and integer loop stepping in `generateSurfaceLaceToolpath3D` and `generatePocketToolpath2D`.
+  - **Analytic O(1) Wire Harness Clearance & Arc Subdivision Bounds (#4542, #4547)**: Replaced `Math.ceil(segLen / 1.5)` segment sampling in `routeMultiBranchHarness3D` with exact O(1) analytic `signedSegmentToAabbDist` and capped `arcSegmentsPerBend <= 256`.
+- **Core Kernel, Mesh, Interop & Sheet-Metal Fixes (`@barocss/cad`, `@barocss/cad-sheet`)**:
+  - **Iterative Cycle/Graph DFS (#4519, #4523, #4524, #4528)**: Converted recursive block/assembly traversals in `dxf-import.ts`, `step-assembly-graph-internal.ts`, `step-assembly.ts`, and `dxf-writer.ts` to iterative 3-color DFS / explicit stacks (12,000+ depth safe).
+  - **Micro-Rotated Box-Box Boolean Recovery & Self-Touch Refusal (#4471, #4528)**: Extended `minParallelPlanarMicroGap` on `StitchIncidenceError` for grazing planar-face vertex micro-gaps and wired `edgeOnFaceShellSelfTouchIssue` into `touchChecked` so non-manifold edge-on-face corner-pivoted `difference` refuses cleanly.
+  - **Watertight Oblique Cylinder Co-Tessellation & Tangent Mesh Decimation (#4526, #4527, #4531)**: Added Lawson Delaunay flips + collinear sliver elimination in `cylinderTriangles`, refined `verifyWatertightCoTessellation` closed-edge classification, and preserved vertex-disjoint closed manifold weld groups in `decimateMesh`.
+  - **Sheet-Metal Path Flange Bend-Relief Ears & Flat Bead Thickness (#4549, #4550)**: Added physical rectangular bend-relief ears at open-chain setback ends in `sheet-path-flange.ts` (`material-inside`/`material-outside`) and inset `flat` open ends by sheet thickness `T` in `sheet-bead.ts` to eliminate coplanar shell self-touches.
+- **CAE & Rigid-Body Physics Accuracy (`@barocss/cad-cae`, `@barocss/physics`)**:
+  - **MBD RK4 Stability, Pipe Deduplication, Harness Turn Fillet & FEA Box Budgets (#4516, #4517, #4520, #4544, #4524, #4547)**: Added RK4 stability/finiteness checks in `simulateMbdSpringFriction`, consecutive waypoint deduplication & spec validation in `routePipe3D`, exact inscribed turn-angle fillet radius in `routeWireHarness3D`, and pre-allocation division/element/node budgets in `generateHexBoxFeaMesh`/`generateTetBoxFeaMesh`.
+  - **Sliding Box SAT Contact Projection & Static-Dynamic Hinge Pivot Coupling (#4532, #4537, #4535, #4538)**: Projected incident box support onto reference box in `boxBox` SAT (eliminating sliding energy blowup), and coupled static/kinematic-dynamic hinge linear velocity & gravity into angular speed via exact pivot angular momentum and Steiner's parallel-axis theorem.
+
 ## [0.5.35] - 2026-12-17
 
 ### Highlights — Engine Deep QA Batches #26–#29 (20 Security/DoS, Kernel, Assembly, Surface→STEP, CAM, CAE, Interop & Physics Fixes; 7 P0s + 13 P1s)
