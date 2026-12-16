@@ -1648,11 +1648,18 @@ export function buildSheetBrepFromPieces(
   const topo = buildCanonicalTopology(id, pieces, tol);
   const usedEdges = new Set<number>();
   const usedVerts = new Set<number>();
+  const usedNames = new Set<string>();
   const nameCounts = new Map<string, number>();
   const uniqueFaceName = (base: string): string => {
-    const n = (nameCounts.get(base) ?? 0) + 1;
+    let n = (nameCounts.get(base) ?? 0) + 1;
+    let candidate = n === 1 ? base : `${base}#${n}`;
+    while (usedNames.has(candidate)) {
+      n++;
+      candidate = `${base}#${n}`;
+    }
     nameCounts.set(base, n);
-    return n === 1 ? base : `${base}#${n}`;
+    usedNames.add(candidate);
+    return candidate;
   };
   const edgeSurfGap = new Map<number, number>();
   const faces: BrepFaceInput[] = pieces.map((p, pi) => {
