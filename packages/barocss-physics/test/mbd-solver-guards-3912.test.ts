@@ -113,6 +113,10 @@ test('#3912 simulateHarmonicOscillatorRk4 blocks dtS<=0, non-finite inputs, nega
     { ...validBase, initialVelocityMPerS: Number.NEGATIVE_INFINITY },
     // Step explosion: 1e6 / 1e-3 = 1e9 > MAX_RK4_STEPS
     { ...validBase, durationS: 1e6, dtS: 1e-3 },
+    // #4510: RK4 explicit stability limit exceeded (omega_n * dt >> 2*sqrt(2))
+    { massKg: 0.001, stiffnessNPerM: 1e8, dampingNsPerM: 0, initialDisplacementM: 0.1, initialVelocityMPerS: 0, durationS: 2, dtS: 0.1 },
+    // #4510: Overdamped stiff system exceeding negative real-axis stability bound (|lambda|*dt > 2.785)
+    { massKg: 0.001, stiffnessNPerM: 100, dampingNsPerM: 100, initialDisplacementM: 0.1, initialVelocityMPerS: 0, durationS: 1, dtS: 0.1 },
   ];
 
   for (const bad of badCases) {

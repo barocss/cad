@@ -879,15 +879,33 @@ export function solveAssemblyMates3D(
   const tol = options.tolerance ?? 1e-6;
   const maxIter = options.maxIterations ?? 80;
 
+  const validMateKinds = new Set<string>([
+    'coincident-point',
+    'coincident-plane',
+    'concentric',
+    'distance',
+    'parallel',
+    'perpendicular',
+    'angle',
+    'revolute',
+    'prismatic',
+    'fixed-transform',
+  ]);
   const finVec = (v: unknown): v is readonly number[] => Array.isArray(v) && v.every(Number.isFinite);
+  const bodyIdsSet = new Set<string>();
   const badBodies = new Set<string>();
   for (const b of system.bodies) {
+    bodyIdsSet.add(b.id);
     if (!finVec(b.position) || (b.rotation !== undefined && (!finVec(b.rotation) || Math.hypot(...b.rotation) <= 1e-12))) badBodies.add(b.id);
   }
   const invalidMateIds = new Set<string>();
   for (const m of system.mates) {
     const rec = m as Record<string, unknown>;
-    let bad = badBodies.has(m.bodyA) || badBodies.has(m.bodyB);
+    let bad = !validMateKinds.has(String(m.kind))
+      || !bodyIdsSet.has(m.bodyA)
+      || !bodyIdsSet.has(m.bodyB)
+      || badBodies.has(m.bodyA)
+      || badBodies.has(m.bodyB);
     for (const [k, v] of Object.entries(rec)) {
       if (v === undefined) continue;
       if (typeof v === 'number' && !Number.isFinite(v)) bad = true;

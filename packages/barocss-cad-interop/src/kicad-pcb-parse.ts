@@ -180,31 +180,62 @@ export function canonicalizeKicadLayerName(name: string): string {
   return name;
 }
 
-/** Expand `${VAR}` expressions with cycle protection and optional extra overrides. */
+const MAX_KICAD_VAR_DEPTH = 8;
+const MAX_KICAD_VAR_EXPANDED_LENGTH = 65_536;
+const MAX_KICAD_VAR_SUBSTITUTIONS = 4_096;
+
+/** Expand `${VAR}` expressions with active-stack cycle detection and exponential-expansion budgets (#4508). */
 export function expandKicadTextVariables(
   text: string,
   variables: Readonly<Record<string, string>>,
   extras?: Readonly<Record<string, string>>,
 ): string {
   if (!text.includes('${')) return text;
-  let current = text;
-  for (let depth = 0; depth < 8; depth++) {
-    let changed = false;
-    const next = current.replace(/\$\{([A-Za-z0-9_.-]+)\}/g, (match, key: string) => {
-      if (extras && Object.prototype.hasOwnProperty.call(extras, key)) {
-        changed = true;
-        return extras[key]!;
-      }
-      if (Object.prototype.hasOwnProperty.call(variables, key)) {
-        changed = true;
-        return variables[key]!;
-      }
-      return match;
-    });
-    current = next;
-    if (!changed || !current.includes('${')) break;
+  if (text.length > MAX_KICAD_VAR_EXPANDED_LENGTH) {
+    throw new RangeError(`KiCad text variable input length (${text.length}) exceeds maximum (${MAX_KICAD_VAR_EXPANDED_LENGTH}).`);
   }
-  return current;
+  const active = new Set<string>();
+  let totalSubstitutions = 0;
+
+  const expand = (input: string, depth: number): string => {
+    if (!input.includes('${') || depth >= MAX_KICAD_VAR_DEPTH) return input;
+    const re = /\$\{([A-Za-z0-9_.-]+)\}/g;
+    let out = '';
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(input)) !== null) {
+      out += input.slice(lastIndex, match.index);
+      lastIndex = match.index + match[0].length;
+      const key = match[1];
+      let replacement: string | undefined;
+      if (extras && Object.prototype.hasOwnProperty.call(extras, key)) {
+        replacement = extras[key];
+      } else if (Object.prototype.hasOwnProperty.call(variables, key)) {
+        replacement = variables[key];
+      }
+      if (replacement === undefined || active.has(key)) {
+        out += match[0];
+      } else {
+        if (++totalSubstitutions > MAX_KICAD_VAR_SUBSTITUTIONS) {
+          throw new RangeError(`KiCad text variable expansion exceeded maximum substitution budget (${MAX_KICAD_VAR_SUBSTITUTIONS}).`);
+        }
+        active.add(key);
+        const expanded = expand(replacement, depth + 1);
+        active.delete(key);
+        out += expanded;
+      }
+      if (out.length > MAX_KICAD_VAR_EXPANDED_LENGTH) {
+        throw new RangeError(`KiCad text variable expansion exceeded maximum output length (${MAX_KICAD_VAR_EXPANDED_LENGTH}).`);
+      }
+    }
+    out += input.slice(lastIndex);
+    if (out.length > MAX_KICAD_VAR_EXPANDED_LENGTH) {
+      throw new RangeError(`KiCad text variable expansion exceeded maximum output length (${MAX_KICAD_VAR_EXPANDED_LENGTH}).`);
+    }
+    return out;
+  };
+
+  return expand(text, 0);
 }
 
 function decodeBase64Bytes(b64: string): Uint8Array | null {
