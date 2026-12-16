@@ -689,7 +689,14 @@ function evalConstraints(
         const q1 = getPt(c.end === 'start' ? p1Id : p2Id);
         const q2 = getPt(c.end === 'start' ? p2Id : p1Id);
         const lx = lA.dx, ly = lA.dy;
-        const lLen = Math.max(1e-6, Math.hypot(lx, ly));
+        const rawLLen = Math.hypot(lx, ly);
+        // Guard against degenerate zero-length line falsely converging with residual=0 (#4476).
+        if (!(rawLLen > 1e-9)) {
+          push(c.id, 'g1-line-spline', 1, []);
+          push(c.id, 'g2-zero-curvature', 1, []);
+          break;
+        }
+        const lLen = rawLLen;
         const invL = 1 / lLen;
         const ux = lx * invL, uy = ly * invL;
         const pushPerp = (label: string, qk: typeof q1) => {
@@ -806,6 +813,14 @@ function evalConstraints(
           }
           return out;
         };
+        const lenA0 = Math.hypot(a1.x - a0.x, a1.y - a0.y);
+        const lenB0 = Math.hypot(b1.x - b0.x, b1.y - b0.y);
+        // Guard against degenerate spline cusp (q1 == q0) falsely converging with residual=0 (#4476).
+        if (!(lenA0 > 1e-9) || !(lenB0 > 1e-9)) {
+          push(c.id, 'g1-spline-spline', 1, []);
+          push(c.id, 'g2-spline-spline', 1, []);
+          break;
+        }
         push(c.id, 'g1-spline-spline', evalG1(x), fdTerms(evalG1));
         push(c.id, 'g2-spline-spline', evalG2(x), fdTerms(evalG2));
         break;

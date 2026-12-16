@@ -194,3 +194,47 @@ test('AM5 timing: public seconds keep unrounded elapsed time and leave the nativ
   assert.deepEqual(result.bytes, again.bytes);
   assert.deepEqual({ ...result.stats, duration: 0 }, { ...again.stats, duration: 0 });
 });
+
+test('#4478: write3mf rejects non-finite, Float32-overflow vertex coordinates and out-of-range triangle indices', async () => {
+  const nonFinite = await write3mf({
+    uuid: () => '00000000-0000-4000-8000-000000000001',
+    title: 'nan_test',
+    unit: 'mm',
+    objects: [{
+      name: 'nan_part',
+      color: '#ff0000',
+      positions: new Float64Array([NaN, Infinity, -Infinity, 10, 0, 0, 0, 10, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    }],
+    items: [{ object: 0 }],
+  });
+  assert.ok('error' in nonFinite, 'expected structured error for NaN/Infinity coordinates');
+
+  const f32Overflow = await write3mf({
+    uuid: () => '00000000-0000-4000-8000-000000000002',
+    title: 'overflow_test',
+    unit: 'mm',
+    objects: [{
+      name: 'overflow_part',
+      color: '#ff0000',
+      positions: new Float64Array([1e40, 0, 0, 10, 0, 0, 0, 10, 0]),
+      indices: new Uint32Array([0, 1, 2]),
+    }],
+    items: [{ object: 0 }],
+  });
+  assert.ok('error' in f32Overflow, 'expected structured error for Float32 overflow coordinates');
+
+  const oobIndex = await write3mf({
+    uuid: () => '00000000-0000-4000-8000-000000000003',
+    title: 'oob_test',
+    unit: 'mm',
+    objects: [{
+      name: 'oob_part',
+      color: '#ff0000',
+      positions: new Float64Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+      indices: new Uint32Array([0, 1, 999]),
+    }],
+    items: [{ object: 0 }],
+  });
+  assert.ok('error' in oobIndex, 'expected structured error for out-of-range triangle index');
+});

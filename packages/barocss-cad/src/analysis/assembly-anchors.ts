@@ -997,13 +997,32 @@ function closestPointsOnSegments(p1: Point, q1: Point, p2: Point, q2: Point): re
 }
 
 /** Exact segment vs triangle interior intersection (Möller-Trumbore) for detecting solid penetration. */
-function segmentIntersectsTriangle(p0: Point, p1: Point, a: Point, b: Point, c: Point, tol: number): Point | null {
+function segmentIntersectsTriangle(
+  p0: Point,
+  p1: Point,
+  a: Point,
+  b: Point,
+  c: Point,
+  tol: number,
+  touchTol = 0,
+): Point | null {
   const dir = sub(p1, p0);
   const e1 = sub(b, a);
   const e2 = sub(c, a);
+  const triN = cross(e1, e2);
+  const triNLen = Math.hypot(triN[0], triN[1], triN[2]);
+  const dirLen = Math.hypot(dir[0], dir[1], dir[2]);
+  if (!(triNLen > 1e-14) || !(dirLen > 1e-14)) return null;
   const pvec = cross(dir, e2);
   const det = dot(e1, pvec);
-  if (Math.abs(det) < 1e-12) return null;
+  // Dimensionless scale-invariant coplanarity / parallel filter (#4440).
+  if (Math.abs(det) <= 1e-7 * dirLen * triNLen) return null;
+  // Require endpoints to strictly straddle the triangle plane beyond touchTol (ignoring flush touches, #4440).
+  const planeTol = Math.max(touchTol, 1e-5);
+  const invN = 1 / triNLen;
+  const s0 = dot(sub(p0, a), triN) * invN;
+  const s1 = dot(sub(p1, a), triN) * invN;
+  if (!((s0 > planeTol && s1 < -planeTol) || (s0 < -planeTol && s1 > planeTol))) return null;
   const invDet = 1 / det;
   const tvec = sub(p0, a);
   const u = dot(tvec, pvec) * invDet;
@@ -1023,20 +1042,21 @@ function trianglePairDistance(
   b0: Point,
   b1: Point,
   b2: Point,
+  touchTol = 0,
 ): { readonly distSq: number; readonly ptA: Point; readonly ptB: Point; readonly strictCrossing: boolean } {
   const vertsA: readonly Point[] = [a0, a1, a2];
   const vertsB: readonly Point[] = [b0, b1, b2];
   const edgesA: readonly (readonly [Point, Point])[] = [[a0, a1], [a1, a2], [a2, a0]];
   const edgesB: readonly (readonly [Point, Point])[] = [[b0, b1], [b1, b2], [b2, b0]];
 
-  // Strict interior crossing check (true interpenetration, ignoring flush face touches):
+  // Strict interior crossing check (true interpenetration, ignoring flush face touches within touchTol):
   const crossTol = 1e-4;
   for (const [e0, e1] of edgesA) {
-    const hit = segmentIntersectsTriangle(e0, e1, b0, b1, b2, crossTol);
+    const hit = segmentIntersectsTriangle(e0, e1, b0, b1, b2, crossTol, touchTol);
     if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
   }
   for (const [e0, e1] of edgesB) {
-    const hit = segmentIntersectsTriangle(e0, e1, a0, a1, a2, crossTol);
+    const hit = segmentIntersectsTriangle(e0, e1, a0, a1, a2, crossTol, touchTol);
     if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
   }
 
@@ -1075,7 +1095,7 @@ function trianglePairDistance(
   return { distSq: bestSq, ptA, ptB, strictCrossing: false };
 }
 
-/** Ray-casting point-in-solid parity test using an irrational ray direction to avoid edge/vertex degeneracies. */
+/** Exact Van Oosterom–Strackee solid-angle generalized winding number test (immune to ray/edge double-counting, #4439). */
 function isPointStrictlyInsideMesh(pt: Point, prep: PreparedMesh, marginMm: number): boolean {
   const b = prep.bounds;
   if (
@@ -1085,33 +1105,44 @@ function isPointStrictlyInsideMesh(pt: Point, prep: PreparedMesh, marginMm: numb
   ) {
     return false;
   }
-  const dir: Point = [0.8944271909999159, 0.35777087639996635, 0.2683281572999748];
   const P = prep.mesh.positions;
   const I = prep.mesh.indices;
-  let hits = 0;
+  const marginSq = marginMm * marginMm;
+  const px = pt[0], py = pt[1], pz = pt[2];
+  let totalSolidAngle = 0;
   for (let t = 0; t < prep.triCount; t++) {
     const i0 = I[3 * t] * 3;
     const i1 = I[3 * t + 1] * 3;
     const i2 = I[3 * t + 2] * 3;
-    const a: Point = [P[i0], P[i0 + 1], P[i0 + 2]];
-    const bPt: Point = [P[i1], P[i1 + 1], P[i1 + 2]];
-    const c: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
-    const e1 = sub(bPt, a);
-    const e2 = sub(c, a);
-    const pvec = cross(dir, e2);
-    const det = dot(e1, pvec);
-    if (Math.abs(det) < 1e-12) continue;
-    const invDet = 1 / det;
-    const tvec = sub(pt, a);
-    const u = dot(tvec, pvec) * invDet;
-    if (u < 0 || u > 1) continue;
-    const qvec = cross(tvec, e1);
-    const v = dot(dir, qvec) * invDet;
-    if (v < 0 || u + v > 1) continue;
-    const rayT = dot(e2, qvec) * invDet;
-    if (rayT > marginMm) hits++;
+    const ax = P[i0] - px, ay = P[i0 + 1] - py, az = P[i0 + 2] - pz;
+    const bx = P[i1] - px, by = P[i1 + 1] - py, bz = P[i1 + 2] - pz;
+    const cx = P[i2] - px, cy = P[i2 + 1] - py, cz = P[i2 + 2] - pz;
+    const la = Math.hypot(ax, ay, az);
+    const lb = Math.hypot(bx, by, bz);
+    const lc = Math.hypot(cx, cy, cz);
+    if (la <= marginMm || lb <= marginMm || lc <= marginMm) return false;
+    // Quick triangle-AABB proximity check before closest-point guard against boundary points within marginMm.
+    const tb = prep.triBounds[t];
+    if (
+      px >= tb.minX - marginMm && px <= tb.maxX + marginMm &&
+      py >= tb.minY - marginMm && py <= tb.maxY + marginMm &&
+      pz >= tb.minZ - marginMm && pz <= tb.maxZ + marginMm
+    ) {
+      const q = closestPointOnTriangle(pt, [P[i0], P[i0 + 1], P[i0 + 2]], [P[i1], P[i1 + 1], P[i1 + 2]], [P[i2], P[i2 + 1], P[i2 + 2]]);
+      if (distSqPt(pt, q) <= marginSq) return false;
+    }
+    const det =
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx);
+    const denom =
+      la * lb * lc +
+      (ax * bx + ay * by + az * bz) * lc +
+      (bx * cx + by * cy + bz * cz) * la +
+      (cx * ax + cy * ay + cz * az) * lb;
+    totalSolidAngle += 2 * Math.atan2(det, denom);
   }
-  return (hits & 1) === 1;
+  return Math.abs(totalSolidAngle) > 2 * Math.PI;
 }
 
 function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touchTol: number): ClearanceResult3D {
@@ -1146,7 +1177,7 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
       const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
       const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
 
-      const res = trianglePairDistance(a0, a1, a2, b0, b1, b2);
+      const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
       if (res.strictCrossing) {
         strictCrossing = true;
         bestSq = 0;
