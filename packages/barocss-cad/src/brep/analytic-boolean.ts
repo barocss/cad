@@ -1694,6 +1694,47 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       for (const c of crossings) if (!edge(c)) circle(add(RA.c, scale(RA.a, c[1])), RA.a, c[0]);
       return true;
     }
+    // Exact analytic parallel-axis Cone × Cone / Cone × Cylinder intersection (#4387):
+    // for any height h where both circular cross-sections intersect transversally (y²(h) > 0),
+    // the two intersection branches are exact closed-form curves x(h) = (D² + rA² - rB²)/(2D),
+    // y(h) = ±sqrt(rA² - x²) — avoiding SSI marching stall at micro-offsets dx ∈ [1e-4, 1e-2] mm.
+    if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) <= 1e-12) {
+      const aAxis = RA.a, diffC = sub(RB.c, RA.c), dh = dot(diffC, aAxis), dPerp = sub(diffC, scale(aAxis, dh)), D = len(dPerp);
+      if (D > tol) {
+        const flip = dot(aAxis, RB.a) < 0 ? -1 : 1;
+        const pA = RA.profile, pB = RB.profile;
+        const hA0 = pA.p[1], hA1 = pA.q[1], hB0 = dh + flip * pB.p[1], hB1 = dh + flip * pB.q[1];
+        if (Math.abs(hA1 - hA0) > 1e-12 && Math.abs(hB1 - hB0) > 1e-12) {
+          const kA = (pA.q[0] - pA.p[0]) / (hA1 - hA0), rA0 = pA.p[0] - kA * hA0;
+          const kB = (pB.q[0] - pB.p[0]) / (hB1 - hB0), rB0 = pB.p[0] - kB * hB0;
+          const hLo = Math.max(Math.min(hA0, hA1), Math.min(hB0, hB1));
+          const hHi = Math.min(Math.max(hA0, hA1), Math.max(hB0, hB1));
+          if (hHi <= hLo + tol) return true;
+          const y2At = (h: number) => {
+            const ra = rA0 + kA * h, rb = rB0 + kB * h;
+            if (ra <= tol || rb <= tol) return -1;
+            const x = (D * D + ra * ra - rb * rb) / (2 * D);
+            return ra * ra - x * x;
+          };
+          const y2Lo = y2At(hLo), y2Hi = y2At(hHi);
+          const minY2 = (10 * tol) * (10 * tol);
+          if (y2Lo > minY2 && y2Hi > minY2) {
+            const ux = scale(dPerp, 1 / D), uy = cross(aAxis, ux);
+            const padH = 1e-7 * Math.max(1, hHi - hLo);
+            for (const sgn of [-1, 1] as const) {
+              const at = (h: number): P3 => {
+                const ra = rA0 + kA * h, rb = rB0 + kB * h;
+                const x = (D * D + ra * ra - rb * rb) / (2 * D);
+                const y = sgn * Math.sqrt(Math.max(0, ra * ra - x * x));
+                return add(RA.c, add(scale(aAxis, h), add(scale(ux, x), scale(uy, y))));
+              };
+              piece(at, hLo - padH, hHi + padH, (t0, t1) => ({ kind: 'param', at, t0, t1, exact: true }));
+            }
+            return true;
+          }
+        }
+      }
+    }
     // A sphere is rotationally symmetric about every axis through its centre: when a cylinder's axis
     // passes through the sphere's centre, their intersection is empty (rc > rs), a tangent great circle
     // (rc ≈ rs, e.g. corner sphere tangent to fillet cylinders), or two parallel circles (rc < rs).
