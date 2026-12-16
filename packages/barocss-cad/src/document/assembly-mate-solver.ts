@@ -466,12 +466,15 @@ function evalSingleMateValues(
     const { u, v } = tangentBasis(aW);
     const tb0 = sgn * bW[0], tb1 = sgn * bW[1], tb2 = sgn * bW[2];
     const d = aW[0] * tb0 + aW[1] * tb1 + aW[2] * tb2;
-    if (d < -0.999) {
+    // Half-angle residual: |(r_u, r_v)| = 2*sin(theta/2) = sqrt(2*(1 - cos(theta))), strictly monotonic
+    // across [0, 180 deg] so obtuse angles (90..180 deg) never descend toward 180 deg (#4327).
+    if (d < -0.999999) {
       out[idx] = 2.0;
       out[idx + 1] = 0.0;
     } else {
-      out[idx] = tb0 * u[0] + tb1 * u[1] + tb2 * u[2];
-      out[idx + 1] = tb0 * v[0] + tb1 * v[1] + tb2 * v[2];
+      const kScale = Math.sqrt(2 / (1 + d));
+      out[idx] = (tb0 * u[0] + tb1 * u[1] + tb2 * u[2]) * kScale;
+      out[idx + 1] = (tb0 * v[0] + tb1 * v[1] + tb2 * v[2]) * kScale;
     }
   };
 
@@ -601,13 +604,14 @@ function evalMates(
     const targetB: [number, number, number] = [sgn * bW[0], sgn * bW[1], sgn * bW[2]];
     // Project (targetB - aW) onto tangent plane of aW (exact 2 independent residuals; also handles 180° flip cleanly)
     const d = dot3(aW, targetB);
-    if (d < -0.999) {
+    if (d < -0.999999) {
       // Near 180-degree inversion: add non-zero kick along u so LM escapes antipodal saddle.
       out.push({ mateId, component: `${prefix}_u`, value: 2.0 });
       out.push({ mateId, component: `${prefix}_v`, value: 0.0 });
     } else {
-      out.push({ mateId, component: `${prefix}_u`, value: dot3(targetB, u) });
-      out.push({ mateId, component: `${prefix}_v`, value: dot3(targetB, v) });
+      const kScale = Math.sqrt(2 / (1 + d));
+      out.push({ mateId, component: `${prefix}_u`, value: dot3(targetB, u) * kScale });
+      out.push({ mateId, component: `${prefix}_v`, value: dot3(targetB, v) * kScale });
     }
   };
 
@@ -1014,6 +1018,11 @@ export function solveAssemblyMates3D(
     const runLmLoop = (useDrag: boolean, limitIter: number, initLambda: number) => {
       let cur = evalObjFast(curPoses, resBuf, useDrag);
       let lambda = initLambda;
+      let escapesUsed = 0;
+      const maxEscapes = 3;
+      const bestPoses = curPoses.slice();
+      let bestHardObj = cur.hardObj;
+      let bestMaxR = cur.maxR;
       for (let it = 0; it < limitIter; it++) {
         if (cur.maxR <= tol && (!useDrag || compDrags.length === 0)) break;
         totalIterations++;
@@ -1168,13 +1177,45 @@ export function solveAssemblyMates3D(
             for (let bi = 0; bi < numFree; bi++) curPoses[bi] = candPoses[bi];
             resBuf.set(candResBuf);
             cur = next;
+            if (cur.hardObj < bestHardObj) {
+              bestHardObj = cur.hardObj;
+              bestMaxR = cur.maxR;
+              for (let bi = 0; bi < numFree; bi++) bestPoses[bi] = curPoses[bi];
+            }
             lambda = Math.max(1e-10, lambda * 0.3);
             accepted = true;
             break;
           }
           lambda = Math.min(1e10, lambda * 10);
         }
-        if (!accepted || (cur.maxR <= tol && stepNorm <= tol * 0.1)) break;
+        if (!accepted) {
+          // Deterministic stationary-point escape for symmetric initial configurations
+          // (0 deg angle/perpendicular, d=0 distance, 180 deg antipodal axis alignment, #4327).
+          if (cur.maxR > tol && escapesUsed < maxEscapes) {
+            escapesUsed++;
+            const ampPos = 0.15 * escapesUsed;
+            const ampRot = 0.22 * escapesUsed;
+            for (let bi = 0; bi < numFree; bi++) {
+              const s = (bi + 1) * 1.61803398875 + escapesUsed * 2.399963229728653;
+              const dx = ampPos * Math.cos(s);
+              const dy = ampPos * Math.sin(s * 1.37);
+              const dz = ampPos * Math.cos(s * 0.73 + 0.5);
+              const wx = ampRot * Math.sin(s * 1.13 + 0.2);
+              const wy = ampRot * Math.cos(s * 1.71 + 0.4);
+              const wz = ampRot * Math.sin(s * 0.89 + 0.8);
+              curPoses[bi] = applyPoseDelta(bestPoses[bi], dx, dy, dz, wx, wy, wz);
+            }
+            cur = evalObjFast(curPoses, resBuf, useDrag);
+            lambda = 1e-3;
+            continue;
+          }
+          break;
+        }
+        if (cur.maxR <= tol && stepNorm <= tol * 0.1) break;
+      }
+      if (bestMaxR < cur.maxR && cur.maxR > tol) {
+        for (let bi = 0; bi < numFree; bi++) curPoses[bi] = bestPoses[bi];
+        cur = evalObjFast(curPoses, resBuf, useDrag);
       }
       return cur;
     };

@@ -398,7 +398,16 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
     const myLeaves: string[] = [];
     const ordinalByKey = new Map<string, number>();
 
-    for (const part of asm.parts) {
+    // If a subassembly has internal mates (or nested mated subassemblies), mounting it with `fixed: true`
+    // grounds its local fixed frame without freezing its internal `fixed: false` moving parts/subassemblies (#4395).
+    const hasInternalMatesDeep = (node: AssemblyLike): boolean =>
+      node.mates.length > 0 || node.subassemblies.some(s => hasInternalMatesDeep(s.assembly));
+    const hasMechanism = hasInternalMatesDeep(asm);
+    const hasLocalFixedPart = asm.parts.some(p => p.fixed);
+    const groundFirstDirectPart = parentFixed && hasMechanism && !hasLocalFixedPart && asm.parts.length > 0;
+
+    for (let pi = 0; pi < asm.parts.length; pi++) {
+      const part = asm.parts[pi];
       if (leaves.length >= maxFlattenedLeaves) {
         throw new CadAssemblyError(
           CadAssemblyDiagnosticCode.HIERARCHY,
@@ -419,6 +428,9 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
         }
       }
       const worldInitial = composePoses(parentPose, part.initialPose);
+      const leafFixed = hasMechanism
+        ? (part.fixed || (groundFirstDirectPart && pi === 0))
+        : (parentFixed || part.fixed);
       rawLeafFixed.set(fullId, part.fixed);
       const leafEntry: FlattenedAssemblyLeaf = {
         id: fullId,
@@ -430,7 +442,7 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
         material: part.material,
         density: part.density,
         initialPose: worldInitial,
-        fixed: parentFixed || part.fixed,
+        fixed: leafFixed,
         anchors: part.anchors,
         metadata: part.metadata,
       };
@@ -455,7 +467,8 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
         }
       }
       const subPose = composePoses(parentPose, sub.initialPose);
-      const subLeaves = visit(sub.assembly, subPath, subPrefixes, subPose, parentFixed || sub.fixed, level + 1);
+      const childParentFixed = hasMechanism ? sub.fixed : (parentFixed || sub.fixed);
+      const subLeaves = visit(sub.assembly, subPath, subPrefixes, subPose, childParentFixed, level + 1);
       if (subLeaves.length > 0) {
         subassemblyRepresentative.set(subPath, subLeaves[0]);
         if (rawAliases.size < maxAliasEntries) {
