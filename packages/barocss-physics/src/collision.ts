@@ -101,6 +101,17 @@ function capsuleSphere(capsule: Body, sphere: Body): Hit | null {
   return { normal: [nx, ny, nz], penetration: Math.max(0, capsuleRadius + sphereRadius - distance),
     pointM: [(ax + bx) * 0.5, (ay + by) * 0.5, (az + bz) * 0.5] };
 }
+function boxClosestPointFromAxes(pos: Vec3, a0: Vec3, a1: Vec3, a2: Vec3, extents: Vec3, target: Vec3): Vec3 {
+  const rx = target[0] - pos[0], ry = target[1] - pos[1], rz = target[2] - pos[2];
+  const p0 = Math.max(-extents[0], Math.min(extents[0], a0[0] * rx + a0[1] * ry + a0[2] * rz));
+  const p1 = Math.max(-extents[1], Math.min(extents[1], a1[0] * rx + a1[1] * ry + a1[2] * rz));
+  const p2 = Math.max(-extents[2], Math.min(extents[2], a2[0] * rx + a2[1] * ry + a2[2] * rz));
+  return [
+    pos[0] + a0[0] * p0 + a1[0] * p1 + a2[0] * p2,
+    pos[1] + a0[1] * p0 + a1[1] * p1 + a2[1] * p2,
+    pos[2] + a0[2] * p0 + a1[2] * p1 + a2[2] * p2,
+  ];
+}
 const satAxes = new Float64Array(45);
 function boxBox(a: Body, b: Body): Hit | null {
   const qA = a.orientation, qB = b.orientation;
@@ -125,7 +136,7 @@ function boxBox(a: Body, b: Body): Hit | null {
   satAxes[9] = b00; satAxes[10] = b01; satAxes[11] = b02;
   satAxes[12] = b10; satAxes[13] = b11; satAxes[14] = b12;
   satAxes[15] = b20; satAxes[16] = b21; satAxes[17] = b22;
-  let bestX = 1, bestY = 0, bestZ = 0, bestOverlap = Infinity;
+  let bestX = 1, bestY = 0, bestZ = 0, bestOverlap = Infinity, bestAxisOffset = 0;
   for (let pass = 0; pass < 2; pass++) {
     let start: number, end: number;
     if (pass === 0) {
@@ -159,14 +170,28 @@ function boxBox(a: Body, b: Body): Hit | null {
       if (overlap < -1e-12) return null;
       if (overlap < bestOverlap) {
         bestOverlap = overlap;
+        bestAxisOffset = o;
         const sign = signedDistance < 0 ? -1 : 1;
         bestX = ax * sign; bestY = ay * sign; bestZ = az * sign;
       }
     }
   }
-  const aPoint = boxSupportFromAxes(a.positionM, a0, a1, a2, extentA, bestX, bestY, bestZ);
-  const bPoint = boxSupportFromAxes(b.positionM, b0, b1, b2, extentB, bestX * -1, bestY * -1, bestZ * -1);
-  return { normal: [bestX, bestY, bestZ], penetration: Math.max(0, bestOverlap),
+  const pen = Math.max(0, bestOverlap);
+  let aPoint: Vec3, bPoint: Vec3;
+  if (bestAxisOffset < 9) {
+    // Reference face belongs to A: project B's deepest support point onto A so the contact stays
+    // on the actual incident contact rather than pulling toward A's center (#4532).
+    bPoint = boxSupportFromAxes(b.positionM, b0, b1, b2, extentB, -bestX, -bestY, -bestZ);
+    aPoint = boxClosestPointFromAxes(a.positionM, a0, a1, a2, extentA, bPoint);
+  } else if (bestAxisOffset < 18) {
+    // Reference face belongs to B: project A's deepest support point onto B.
+    aPoint = boxSupportFromAxes(a.positionM, a0, a1, a2, extentA, bestX, bestY, bestZ);
+    bPoint = boxClosestPointFromAxes(b.positionM, b0, b1, b2, extentB, aPoint);
+  } else {
+    aPoint = boxSupportFromAxes(a.positionM, a0, a1, a2, extentA, bestX, bestY, bestZ);
+    bPoint = boxSupportFromAxes(b.positionM, b0, b1, b2, extentB, -bestX, -bestY, -bestZ);
+  }
+  return { normal: [bestX, bestY, bestZ], penetration: pen,
     pointM: [(aPoint[0] + bPoint[0]) * 0.5, (aPoint[1] + bPoint[1]) * 0.5, (aPoint[2] + bPoint[2]) * 0.5] };
 }
 export function detect(a: Body, b: Body): Hit | null {
