@@ -753,7 +753,13 @@ function sweptPatch(
   }
   const cps = K.controlPoints as Point[];
   if (sd.kind === 'extrusion') {
-    const vs = coords.map(c => c[1]), lo = Math.min(...vs), hi = Math.max(...vs), pad = Math.max(1e-6, 0.01 * (hi - lo)), v0 = lo - pad, v1 = hi + pad;
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const v = coords[i][1];
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    const pad = Math.max(1e-6, 0.01 * (hi - lo)), v0 = lo - pad, v1 = hi + pad;
     return { kind: 'surface', id, degreeU: K.degree, degreeV: 1, knotsU: [...K.knots], knotsV: [0, 0, 1, 1], controlPoints: cps.map(P => [add(P, scale(sd.d, v0)), add(P, scale(sd.d, v1))]), weights: K.weights.map(x => [x, x]) };
   }
   const f = sd.f;
@@ -2409,8 +2415,21 @@ export function importStepSolidsFromData(
     // Swept surfaces are parametrized as STEP has them, so the face's sense is its own.
     if (sd.kind === 'extrusion' || sd.kind === 'revolution') return { surface: sweptPatch(sd, pts, loopPoints(f), f.same, sid, f.name || f.id), sense: f.same ? 'forward' : 'reversed' };
     if (sd.kind === 'plane') {
-      const p = sd.f, uv = pts.map(q => [dot(sub(q, p.o), p.x), dot(sub(q, p.o), p.y)]);
-      const pad = 1 + 0.01 * Math.max(1, ...uv.flat().map(Math.abs)), u0 = Math.min(...uv.map(q => q[0])) - pad, u1 = Math.max(...uv.map(q => q[0])) + pad, v0 = Math.min(...uv.map(q => q[1])) - pad, v1 = Math.max(...uv.map(q => q[1])) + pad;
+      const p = sd.f;
+      let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity, maxAbs = 1;
+      for (let i = 0; i < pts.length; i++) {
+        const d = sub(pts[i], p.o);
+        const u = dot(d, p.x);
+        const v = dot(d, p.y);
+        if (u < uMin) uMin = u;
+        if (u > uMax) uMax = u;
+        if (v < vMin) vMin = v;
+        if (v > vMax) vMax = v;
+        const au = Math.abs(u), av = Math.abs(v);
+        if (au > maxAbs) maxAbs = au;
+        if (av > maxAbs) maxAbs = av;
+      }
+      const pad = 1 + 0.01 * maxAbs, u0 = uMin - pad, u1 = uMax + pad, v0 = vMin - pad, v1 = vMax + pad;
       const at = (u: number, v: number): Point => add(p.o, add(scale(p.x, u), scale(p.y, v)));
       surface = { kind: 'surface', id: sid, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[at(u0, v0), at(u0, v1)], [at(u1, v0), at(u1, v1)]], weights: [[1, 1], [1, 1]] };
     } else {
@@ -2442,7 +2461,11 @@ export function importStepSolidsFromData(
         v0 = vlo - dv;
         v1 = vhi + dv;
       } else {
-        vlo = Math.min(...vs); vhi = Math.max(...vs);
+        vlo = Infinity; vhi = -Infinity;
+        for (let i = 0; i < vs.length; i++) {
+          if (vs[i] < vlo) vlo = vs[i];
+          if (vs[i] > vhi) vhi = vs[i];
+        }
         const dv = Math.max(1e-6, (vhi - vlo) * 0.01);
         v0 = vlo - dv; v1 = vhi + dv;
       }

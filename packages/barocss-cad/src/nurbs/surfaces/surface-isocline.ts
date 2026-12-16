@@ -66,11 +66,27 @@ function onIsocline(F: Field, q: UV): UV {
   }
   return [u, v];
 }
-/** The uniform Catmull–Rom point between p1 and p2 at s ∈ [0, 1]. */
+/** Centripetal Catmull–Rom (α = 0.5) point between p1 and p2 at s ∈ [0, 1] (guaranteed cusp- and loop-free, #4367). */
 export function catmullRom(p0: readonly number[], p1: readonly number[], p2: readonly number[], p3: readonly number[], s: number): UV {
-  const s2 = s * s, s3 = s2 * s;
-  const a = -0.5 * s3 + s2 - 0.5 * s, b = 1.5 * s3 - 2.5 * s2 + 1, c = -1.5 * s3 + 2 * s2 + 0.5 * s, e = 0.5 * s3 - 0.5 * s2;
-  return [a * p0[0] + b * p1[0] + c * p2[0] + e * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + e * p3[1]];
+  const d01 = Math.sqrt(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]));
+  const d12 = Math.sqrt(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]));
+  const d23 = Math.sqrt(Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+  if (!(d12 > 1e-15)) return [p1[0], p1[1]];
+  const t0 = 0;
+  const t1 = d01 > 1e-15 ? d01 : d12;
+  const t2 = t1 + d12;
+  const t3 = t2 + (d23 > 1e-15 ? d23 : d12);
+  const t = t1 + s * d12;
+  const lerp = (a: readonly number[], b: readonly number[], ta: number, tb: number): UV => {
+    const w = (t - ta) / (tb - ta);
+    return [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w];
+  };
+  const A1 = lerp(p0, p1, t0, t1);
+  const A2 = lerp(p1, p2, t1, t2);
+  const A3 = lerp(p2, p3, t2, t3);
+  const B1 = lerp(A1, A2, t0, t2);
+  const B2 = lerp(A2, A3, t1, t3);
+  return lerp(B1, B2, t1, t2);
 }
 /** The neighbours of interval i of a point chain (an open one's ends mirrored). */
 export function chainNeighbours(P: readonly (readonly number[])[], i: number, closed: boolean): [readonly number[], readonly number[], readonly number[], readonly number[]] {
@@ -166,6 +182,26 @@ function traceFieldZero(
       if (onV && a[1] !== b[1]) P[e] = [Math.min(D.u[1], Math.max(D.u[0], a[0] + (a[0] - b[0]) * (q[1] - a[1]) / (a[1] - b[1]))), q[1]];
       else if (onU && a[0] !== b[0]) P[e] = [q[0], Math.min(D.v[1], Math.max(D.v[0], a[1] + (a[1] - b[1]) * (q[0] - a[0]) / (a[0] - b[0])))];
     }
+    // Deduplicate grid-vertex double crossings before refinement so Catmull-Rom never sees zero-length chords (#4367).
+    const domSpan = Math.max(F.U[1] - F.U[0], F.V[1] - F.V[0], 1e-9);
+    const minInitGap = 1e-7 * domSpan;
+    if (P.length > 2) {
+      const dedup: UV[] = [P[0]];
+      for (let i = 1; i < P.length - 1; i++) {
+        const prev = dedup[dedup.length - 1];
+        if (Math.hypot(P[i][0] - prev[0], P[i][1] - prev[1]) >= minInitGap) dedup.push(P[i]);
+      }
+      const last = P[P.length - 1];
+      if (!ch.closed || Math.hypot(last[0] - P[0][0], last[1] - P[0][1]) >= minInitGap) {
+        if (dedup.length > 1 && Math.hypot(last[0] - dedup[dedup.length - 1][0], last[1] - dedup[dedup.length - 1][1]) < minInitGap) {
+          dedup[dedup.length - 1] = last;
+        } else {
+          dedup.push(last);
+        }
+      }
+      P = dedup;
+      if (P.length < 2) continue;
+    }
     // Points added where the curve through them leaves the isocline (its middle against the middle moved onto it).
     for (let pass = 0; pass < 12; pass++) {
       const next: UV[] = [], intervals = ch.closed ? P.length : P.length - 1;
@@ -177,8 +213,25 @@ function traceFieldZero(
         const a = P[i], b = P[(i + 1) % P.length]; if (len(sub(F.at(a[0], a[1]), F.at(b[0], b[1]))) <= 4 * tol) continue;
         // (The curve's middle clamped to the domain: near its edge the curve can bulge past it.)
         const [p0, p1, p2, p3] = chainNeighbours(P, i, ch.closed), c = catmullRom(p0, p1, p2, p3, 0.5);
-        const m: UV = [Math.min(F.U[1], Math.max(F.U[0], c[0])), Math.min(F.V[1], Math.max(F.V[0], c[1]))], q = onIsocline(F, m);
-        if (len(sub(F.at(m[0], m[1]), F.at(q[0], q[1]))) > tol) { next.push(q); added++; }
+        const m: UV = [Math.min(F.U[1], Math.max(F.U[0], c[0])), Math.min(F.V[1], Math.max(F.V[0], c[1]))];
+        const abx = b[0] - a[0], aby = b[1] - a[1], ab2 = abx * abx + aby * aby;
+        const projOnChord = (pt: UV) => (ab2 > 1e-24 ? ((pt[0] - a[0]) * abx + (pt[1] - a[1]) * aby) / ab2 : 0.5);
+        let q = onIsocline(F, m);
+        const offCurve = len(sub(F.at(m[0], m[1]), F.at(q[0], q[1]))) > tol;
+        // Guard against non-uniform chord Catmull-Rom overshoot projecting behind `a` or past `b` (#4367).
+        const tq = projOnChord(q);
+        if (!(tq > 0.05 && tq < 0.95)) {
+          const midUv: UV = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+          const qMid = onIsocline(F, midUv);
+          const tMid = projOnChord(qMid);
+          if (tMid > 0.05 && tMid < 0.95 && (offCurve || len(sub(F.at(midUv[0], midUv[1]), F.at(qMid[0], qMid[1]))) > tol)) {
+            next.push(qMid);
+            added++;
+          }
+        } else if (offCurve) {
+          next.push(q);
+          added++;
+        }
       }
       P = next;
       if (!added) break;
