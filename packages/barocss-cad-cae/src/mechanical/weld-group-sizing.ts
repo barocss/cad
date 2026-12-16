@@ -321,9 +321,25 @@ export function analyzeFilletWeldGroup(spec: FilletWeldGroupSpec): FilletWeldGro
     aBend = (-Mcy * Ixu - Mcx * Ixyu) / detI;
     bBend = (Mcx * Iyu + Mcy * Ixyu) / detI;
   } else if (Ju > 1e-12) {
-    // Degenerate single collinear weld line: project bending moment onto its non-zero principal axis
-    bBend = Ixu > 1e-12 ? Mcx / Ixu : 0;
-    aBend = Iyu > 1e-12 ? -Mcy / Iyu : 0;
+    // Degenerate single collinear weld line (#4340): determine unit direction u = (ux, uy) along the weld line
+    // (where I_u = 0 and I_perp = Ju) so bending moment is projected accurately at any angle without double-counting.
+    const ux = Iyu >= Ixu
+      ? Math.sqrt(Math.max(0, Iyu / Ju))
+      : (Ixyu >= 0 ? Math.sqrt(Math.max(0, Iyu / Ju)) : -Math.sqrt(Math.max(0, Iyu / Ju)));
+    const uy = Iyu >= Ixu
+      ? (Ixyu >= 0 ? Math.sqrt(Math.max(0, Ixu / Ju)) : -Math.sqrt(Math.max(0, Ixu / Ju)))
+      : Math.sqrt(Math.max(0, Ixu / Ju));
+    // Moment component along the collinear weld line axis (cannot be resisted: I_parallel = 0).
+    const mParallel = Mcx * ux + Mcy * uy;
+    const mPerp = -Mcy * ux + Mcx * uy;
+    const mTol = 1e-6 * Math.max(1, Math.hypot(Mcx, Mcy));
+    if (Math.abs(mParallel) > mTol) {
+      throw new RangeError(
+        `Collinear fillet weld group is structurally unstable under out-of-plane moment about its weld axis (|M_parallel| = ${Math.abs(mParallel).toFixed(3)} N*mm, I_axis = 0).`,
+      );
+    }
+    aBend = (mPerp / Ju) * ux;
+    bBend = (mPerp / Ju) * uy;
   }
 
   // Unit-throat force flow vector [qx, qy, qz] (N/mm) at any weld point (x, y)

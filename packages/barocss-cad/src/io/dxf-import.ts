@@ -1837,20 +1837,29 @@ function ellipseToPolylineSegments(
   return segs;
 }
 
-function bulgeToSegment(p0: DxfXY, p1: DxfXY, bulge: number): DxfSketchSegment | null {
+function bulgeToSegment(p0: DxfXY, p1: DxfXY, bulge: number, warnings?: DxfImportWarning[]): DxfSketchSegment | null {
   const dx = p1[0] - p0[0];
   const dy = p1[1] - p0[1];
   const chord = Math.hypot(dx, dy);
   if (!(chord > 1e-12)) return null;
+  if (!Number.isFinite(bulge)) {
+    warnings?.push({ code: 'DEGENERATE_ARC', entityType: 'LWPOLYLINE', detail: `Skipped LWPOLYLINE arc segment with non-finite bulge (${bulge}).` });
+    return null;
+  }
   if (Math.abs(bulge) <= 1e-12) {
     return { kind: 'line', start: p0, end: p1 };
   }
-  // Signed offset from chord midpoint along left normal (-dy/c, dx/c): h = (c/2) * (1 - b^2) / (2b).
-  const cotHalf = (1 - bulge * bulge) / (2 * bulge);
+  // Overflow-safe cot(theta/2) = (1/b - b) / 2 avoids b*b overflow for |b| >= 1e155 (#4312).
+  const cotHalf = (1 / bulge - bulge) / 2;
   const mx = (p0[0] + p1[0]) / 2;
   const my = (p0[1] + p1[1]) / 2;
   const cx = mx - (dy / 2) * cotHalf;
   const cy = my + (dx / 2) * cotHalf;
+  const radius = Math.hypot(p0[0] - cx, p0[1] - cy);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(radius) || !(radius > 1e-12) || radius > 1e12) {
+    warnings?.push({ code: 'DEGENERATE_ARC', entityType: 'LWPOLYLINE', detail: `LWPOLYLINE bulge (${bulge}) produces an out-of-range or non-finite arc radius; skipped.` });
+    return null;
+  }
   return {
     kind: 'arc',
     start: p0,
@@ -2333,7 +2342,7 @@ export function dxfToSketchCurves(
       const p1 = tPts[(i + 1) % tPts.length];
       const rawBulge = bulges?.[i] ?? 0;
       const bulge = flipped ? -rawBulge : rawBulge;
-      const seg = bulgeToSegment(p0, p1, bulge);
+      const seg = bulgeToSegment(p0, p1, bulge, warnings);
       if (!seg) continue;
       segs.push(seg);
       if (seg.kind === 'line') {

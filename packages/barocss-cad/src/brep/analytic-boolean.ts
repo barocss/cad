@@ -4605,6 +4605,35 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     return s.s * acc / 3;
   };
   const shells = new Map<number, number[]>(); pieces.forEach((_, i) => { const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
+  // Drop detached 0-volume degenerate 1-face spur shells (e.g. a single non-spherical face whose
+  // only loop traverses one open edge forward and backward, #4368) when real shells exist.
+  const droppedSpurPieces = new Set<number>();
+  if (!sheetMode && shells.size > 1) {
+    const spurRoots: number[] = [];
+    for (const [root, members] of shells) {
+      if (members.length !== 1) continue;
+      const pi = members[0];
+      const fl = loops[pi];
+      const allSpurLoops = fl.length > 0 && fl.every(
+        ring => ring.length === 2 && ring[0].index === ring[1].index && ring[0].sense !== ring[1].sense,
+      );
+      if (!allSpurLoops) continue;
+      // A single plane or cylinder (Gaussian curvature K = 0) can never bound a closed 3D solid
+      // shell; after collapseThinLensEdges its pre-collapse 2D region can still report a tiny
+      // residual integral even though its collapsed boundary is a single forward/reversed spur.
+      // For NURBS, guard by volume so real closed 1-face spheres (polar seam) are always kept.
+      const sk = pieces[pi].face.surf.kind;
+      if (sk !== 'nurbs' || Math.abs(volume(pi)) <= Math.max(1e-9, tol * tol * tol)) {
+        spurRoots.push(root);
+      }
+    }
+    if (spurRoots.length > 0 && spurRoots.length < shells.size) {
+      for (const root of spurRoots) {
+        for (const pi of shells.get(root)!) droppedSpurPieces.add(pi);
+        shells.delete(root);
+      }
+    }
+  }
   const asFaces = (members: number[]): GFace[] => members.map(i => faceViewOf(pieces[i]));
   const shellIndexCache = new Map<number[], { faces: GFace[]; bvh: Bvh3 }>();
   const shellIndex = (members: number[]) => {
@@ -4785,6 +4814,13 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }),
     })) };
   };
+  if (droppedSpurPieces.size > 0) {
+    for (const pi of droppedSpurPieces) {
+      for (const ring of loops[pi]) {
+        for (const u of ring) useCount[u.index] = Math.max(0, useCount[u.index] - 1);
+      }
+    }
+  }
   const usedEdges: (typeof edgeList)[number][] = [];
   const usedVertices = new Set<string>();
   for (let i = 0; i < edgeList.length; i++) {

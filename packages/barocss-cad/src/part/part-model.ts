@@ -2602,6 +2602,9 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
 
       const targetMeta = target.length === 1 ? ref(f.target, 'target') : null;
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
+      if (depth !== null && depth < 1e-3) {
+        fail('PARAMETER', `hole depth must be at least 1e-3 mm (got ${depth} mm)`);
+      }
       const explicitAxis = f.axis === undefined ? null : axisOf(f.axis);
       const named = f.face === undefined ? null : f.face;
       if (named !== null && (typeof named !== 'string' || !named)) fail('INPUT', 'face must be a face name');
