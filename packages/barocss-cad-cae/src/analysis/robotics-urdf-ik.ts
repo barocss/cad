@@ -456,6 +456,19 @@ export function solveInverseKinematics(
   target: RobotIkTarget,
   options: RobotIkOptions = {},
 ): RobotIkResult {
+  if (!Number.isFinite(target.position[0]) || !Number.isFinite(target.position[1]) || !Number.isFinite(target.position[2])) {
+    throw new RangeError('solveInverseKinematics: target.position must have finite coordinates');
+  }
+  if (target.rotationRpyRad && (!Number.isFinite(target.rotationRpyRad[0]) || !Number.isFinite(target.rotationRpyRad[1]) || !Number.isFinite(target.rotationRpyRad[2]))) {
+    throw new RangeError('solveInverseKinematics: target.rotationRpyRad must have finite angles');
+  }
+  if (options.initialJointPositions) {
+    for (const [jointName, angle] of Object.entries(options.initialJointPositions)) {
+      if (!Number.isFinite(angle)) {
+        throw new RangeError(`solveInverseKinematics: initialJointPositions['${jointName}'] must be finite (got ${String(angle)})`);
+      }
+    }
+  }
   const maxIter = Math.max(1, Math.floor(options.maxIterations ?? 150));
   const posTol = Math.max(1e-9, options.positionTol ?? 1e-4);
   const oriTol = Math.max(1e-9, options.orientationTolRad ?? 1e-3);

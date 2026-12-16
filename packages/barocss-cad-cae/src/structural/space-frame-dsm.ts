@@ -423,6 +423,15 @@ export function solveSpaceFrame3D(input: SpaceFrameInput): SpaceFrameSolution {
 
     const E = m.material.youngsModulusMPa;
     const nu = m.material.poissonRatio ?? 0.3;
+    if (!(E > 0)) throw new RangeError(`member "${m.id}": youngsModulusMPa must be positive (got ${E})`);
+    if (!(nu > -1 && nu < 0.5)) throw new RangeError(`member "${m.id}": poissonRatio must be in (-1, 0.5) (got ${nu})`);
+    if (!(m.section.areaMM2 > 0)) throw new RangeError(`member "${m.id}": section.areaMM2 must be positive (got ${m.section.areaMM2})`);
+    if (m.material.yieldStrengthMPa !== undefined && !(m.material.yieldStrengthMPa > 0)) {
+      throw new RangeError(`member "${m.id}": yieldStrengthMPa must be positive`);
+    }
+    if (m.material.densityGPerCm3 !== undefined && !(m.material.densityGPerCm3 > 0)) {
+      throw new RangeError(`member "${m.id}": densityGPerCm3 must be positive`);
+    }
     const G = m.material.shearModulusMPa ?? E / (2 * (1 + nu));
     const density = m.material.densityGPerCm3 ?? 7.85;
     // Volume in mm^3 -> cm^3 (/1000) * density (g/cm^3) -> kg (/1000)

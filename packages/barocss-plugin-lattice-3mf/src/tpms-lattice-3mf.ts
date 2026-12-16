@@ -556,6 +556,18 @@ export function analyzeAmPrintability(
 
   const pos = mesh.positions;
   const idx = mesh.indices;
+  const vertCount = Math.floor(pos.length / 3);
+  for (let i = 0; i < pos.length; i++) {
+    if (!Number.isFinite(pos[i])) {
+      throw new RangeError(`analyzeAmPrintability: non-finite vertex coordinate at index ${i}`);
+    }
+  }
+  for (let i = 0; i < idx.length; i++) {
+    const vi = idx[i];
+    if (!Number.isInteger(vi) || vi < 0 || vi >= vertCount) {
+      throw new RangeError(`analyzeAmPrintability: triangle index ${vi} out of bounds for ${vertCount} vertices`);
+    }
+  }
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   let minProj = Infinity, maxProj = -Infinity;

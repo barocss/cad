@@ -352,11 +352,61 @@ function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[]
  * Generates a 2.5D contour/profile milling toolpath around a closed 2D polygon
  * with tool-radius + stock-to-leave offset, Z stepdowns, and climb/conventional direction.
  */
+function validateCamCommon(
+  caller: string,
+  tool: CamToolSpec,
+  params: CamCutParams,
+  topZ: number,
+  bottomZ: number,
+  requireStepdown: boolean,
+): void {
+  if (!Number.isFinite(tool.diameterMM) || !(tool.diameterMM > 0)) {
+    throw new RangeError(`${caller}: tool.diameterMM must be finite and positive (got ${String(tool.diameterMM)})`);
+  }
+  if (!Number.isFinite(topZ) || !Number.isFinite(bottomZ)) {
+    throw new RangeError(`${caller}: topZMM and bottomZMM must be finite`);
+  }
+  if (!Number.isFinite(params.safeZMM) || params.safeZMM < topZ) {
+    throw new RangeError(`${caller}: params.safeZMM (${String(params.safeZMM)}) must be finite and >= topZMM (${topZ})`);
+  }
+  if (params.retractZMM !== undefined && (!Number.isFinite(params.retractZMM) || params.retractZMM < topZ)) {
+    throw new RangeError(`${caller}: params.retractZMM (${String(params.retractZMM)}) must be finite and >= topZMM (${topZ})`);
+  }
+  if (!Number.isFinite(params.feedRateMMPerMin) || !(params.feedRateMMPerMin > 0)) {
+    throw new RangeError(`${caller}: params.feedRateMMPerMin must be finite and positive`);
+  }
+  if (params.plungeRateMMPerMin !== undefined && (!Number.isFinite(params.plungeRateMMPerMin) || !(params.plungeRateMMPerMin > 0))) {
+    throw new RangeError(`${caller}: params.plungeRateMMPerMin must be finite and positive`);
+  }
+  if (params.rapidRateMMPerMin !== undefined && (!Number.isFinite(params.rapidRateMMPerMin) || !(params.rapidRateMMPerMin > 0))) {
+    throw new RangeError(`${caller}: params.rapidRateMMPerMin must be finite and positive`);
+  }
+  if (requireStepdown && (!Number.isFinite(params.stepdownMM) || !(params.stepdownMM > 0))) {
+    throw new RangeError(`${caller}: params.stepdownMM must be finite and positive`);
+  }
+  if (params.stockToLeaveMM !== undefined && (!Number.isFinite(params.stockToLeaveMM) || params.stockToLeaveMM < 0)) {
+    throw new RangeError(`${caller}: params.stockToLeaveMM must be finite and non-negative`);
+  }
+  if (params.stepoverRatio !== undefined && (!Number.isFinite(params.stepoverRatio) || params.stepoverRatio <= 0 || params.stepoverRatio > 1)) {
+    throw new RangeError(`${caller}: params.stepoverRatio must be finite in (0, 1]`);
+  }
+}
+
+function assertFinitePoints2D(caller: string, label: string, pts: readonly CamXY2D[]): void {
+  for (let i = 0; i < pts.length; i++) {
+    if (!Number.isFinite(pts[i][0]) || !Number.isFinite(pts[i][1])) {
+      throw new RangeError(`${caller}: ${label}[${i}] must have finite XY coordinates`);
+    }
+  }
+}
+
 export function generateProfileToolpath2D(
   tool: CamToolSpec,
   params: CamCutParams,
   options: CamProfileOptions,
 ): CamToolpath {
+  validateCamCommon('generateProfileToolpath2D', tool, params, options.topZMM, options.bottomZMM, true);
+  assertFinitePoints2D('generateProfileToolpath2D', 'options.contour', options.contour);
   const side = options.side ?? 'outside';
   const dir = options.cutDirection ?? 'climb';
   const r = 0.5 * tool.diameterMM;
@@ -436,6 +486,11 @@ export function generatePocketToolpath2D(
   params: CamCutParams,
   options: CamPocketOptions,
 ): CamToolpath {
+  validateCamCommon('generatePocketToolpath2D', tool, params, options.topZMM, options.bottomZMM, true);
+  assertFinitePoints2D('generatePocketToolpath2D', 'options.boundary', options.boundary);
+  if (options.rasterAngleDeg !== undefined && !Number.isFinite(options.rasterAngleDeg)) {
+    throw new RangeError('generatePocketToolpath2D: options.rasterAngleDeg must be finite');
+  }
   const r = 0.5 * tool.diameterMM;
   const stock = Math.max(0, params.stockToLeaveMM ?? 0);
   const insetPoly = offsetPolygonCCW(ensureCCW(options.boundary), -(r + stock));
@@ -535,6 +590,8 @@ export function generateDrillToolpath(
   params: CamCutParams,
   options: CamDrillOptions,
 ): CamToolpath {
+  validateCamCommon('generateDrillToolpath', tool, params, options.topZMM, options.bottomZMM, false);
+  assertFinitePoints2D('generateDrillToolpath', 'options.holes', options.holes);
   const remaining = [...options.holes];
   const ordered: CamXY2D[] = [];
   if (options.optimizeOrder ?? true) {

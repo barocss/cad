@@ -768,6 +768,18 @@ function bOrthonormalize(
  */
 export function solveStructuralModal(input: StructuralModalInput): StructuralModalResult {
   const mat = resolveMaterial(input.material);
+  if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0) || !Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5) || !Number.isFinite(mat.densityKgPerM3) || !(mat.densityKgPerM3 > 0)) {
+    throw new RangeError('solveStructuralModal: invalid material properties');
+  }
+  if (input.modeCount !== undefined && (!Number.isFinite(input.modeCount) || input.modeCount < 1)) {
+    throw new RangeError(`solveStructuralModal: modeCount must be finite and >= 1 (got ${String(input.modeCount)})`);
+  }
+  if (input.tolerance !== undefined && (!Number.isFinite(input.tolerance) || !(input.tolerance > 0))) {
+    throw new RangeError(`solveStructuralModal: tolerance must be finite and positive (got ${String(input.tolerance)})`);
+  }
+  if (input.maxIterations !== undefined && (!Number.isFinite(input.maxIterations) || input.maxIterations < 1)) {
+    throw new RangeError(`solveStructuralModal: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
+  }
   const { mesh } = input;
   const hexFormulation = input.hexFormulation ?? 'sri';
   const massFormulation = input.massFormulation ?? 'consistent';
@@ -995,6 +1007,18 @@ function accumulateGeometricStiffness(
  */
 export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingResult {
   const mat = resolveMaterial(input.material);
+  if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0) || !Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5)) {
+    throw new RangeError('solveLinearBuckling: invalid material properties');
+  }
+  if (input.modeCount !== undefined && (!Number.isFinite(input.modeCount) || input.modeCount < 1)) {
+    throw new RangeError(`solveLinearBuckling: modeCount must be finite and >= 1 (got ${String(input.modeCount)})`);
+  }
+  if (input.tolerance !== undefined && (!Number.isFinite(input.tolerance) || !(input.tolerance > 0))) {
+    throw new RangeError(`solveLinearBuckling: tolerance must be finite and positive (got ${String(input.tolerance)})`);
+  }
+  if (input.maxIterations !== undefined && (!Number.isFinite(input.maxIterations) || input.maxIterations < 1)) {
+    throw new RangeError(`solveLinearBuckling: maxIterations must be finite and >= 1 (got ${String(input.maxIterations)})`);
+  }
   const { mesh } = input;
   const hexFormulation = input.hexFormulation ?? 'sri';
   const tol = input.tolerance ?? 1e-6;
@@ -1018,6 +1042,9 @@ export function solveLinearBuckling(input: LinearBucklingInput): LinearBucklingR
   for (const load of input.referenceLoads) {
     if (load.nodeIndex < 0 || load.nodeIndex >= mesh.nodeCount) {
       throw new Error(`solveLinearBuckling: load nodeIndex ${load.nodeIndex} out of bounds`);
+    }
+    if (!Number.isFinite(load.forceN[0]) || !Number.isFinite(load.forceN[1]) || !Number.isFinite(load.forceN[2])) {
+      throw new RangeError(`solveLinearBuckling: reference load forceN at node ${load.nodeIndex} must be finite`);
     }
     for (let k = 0; k < 3; k++) {
       const fi = fullToFree[load.nodeIndex * 3 + k];

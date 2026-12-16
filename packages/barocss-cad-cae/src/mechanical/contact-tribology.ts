@@ -82,12 +82,23 @@ function vonMisesPrincipal(s1: number, s2: number, s3: number): number {
 export function analyzeHertzianContact(spec: HertzianContactSpec): HertzianContactResult {
   const F = spec.normalLoadN;
   const R1 = spec.radius1MM;
-  if (!(F > 0) || !(R1 > 0)) {
-    throw new Error('HertzianContactSpec requires positive normalLoadN and radius1MM.');
+  if (!(Number.isFinite(F) && F > 0) || !(Number.isFinite(R1) && R1 > 0)) {
+    throw new RangeError('HertzianContactSpec requires finite positive normalLoadN and radius1MM.');
   }
 
   const m1 = spec.material1;
   const m2 = spec.material2 ?? m1;
+  for (const [label, m] of [['material1', m1], ['material2', m2]] as const) {
+    if (!(Number.isFinite(m.elasticModulusMPa) && m.elasticModulusMPa > 0)) {
+      throw new RangeError(`${label}.elasticModulusMPa must be finite and positive (got ${String(m.elasticModulusMPa)})`);
+    }
+    if (!(Number.isFinite(m.poissonsRatio) && m.poissonsRatio > -1 && m.poissonsRatio < 0.5)) {
+      throw new RangeError(`${label}.poissonsRatio must be finite in (-1, 0.5) (got ${String(m.poissonsRatio)})`);
+    }
+    if (m.yieldStrengthMPa !== undefined && !(Number.isFinite(m.yieldStrengthMPa) && m.yieldStrengthMPa > 0)) {
+      throw new RangeError(`${label}.yieldStrengthMPa must be finite and positive`);
+    }
+  }
   const eStar = 1 / ((1 - m1.poissonsRatio * m1.poissonsRatio) / m1.elasticModulusMPa +
     (1 - m2.poissonsRatio * m2.poissonsRatio) / m2.elasticModulusMPa);
   const nuRef = Math.min(m1.poissonsRatio, m2.poissonsRatio);
@@ -200,10 +211,14 @@ export function analyzeHertzianContact(spec: HertzianContactSpec): HertzianConta
 
   // 3. Crossed Cylinders elliptical point contact (Hamrock & Brewe 1983 simplified elliptic integrals)
   const R2 = spec.radius2MM;
-  if (!R2 || !(R2 > 0)) {
-    throw new Error('Crossed-cylinders contact requires positive radius2MM.');
+  if (!R2 || !(Number.isFinite(R2) && R2 > 0)) {
+    throw new RangeError('Crossed-cylinders contact requires finite positive radius2MM.');
   }
-  const gammaRad = ((spec.crossingAngleDeg ?? 90) * Math.PI) / 180;
+  const crossingAngleDeg = spec.crossingAngleDeg ?? 90;
+  if (!Number.isFinite(crossingAngleDeg) || Math.abs(Math.sin((crossingAngleDeg * Math.PI) / 180)) <= 1e-6) {
+    throw new RangeError(`Crossed-cylinders contact requires finite non-parallel crossingAngleDeg (got ${String(crossingAngleDeg)})`);
+  }
+  const gammaRad = (crossingAngleDeg * Math.PI) / 180;
   const kSum = 1 / R1 + 1 / R2; // 2*(A + B)
   const kDiff = Math.sqrt(
     Math.pow(1 / R1 - 1 / R2, 2) + (4 / (R1 * R2)) * Math.pow(Math.cos(gammaRad), 2),

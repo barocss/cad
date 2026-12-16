@@ -131,6 +131,9 @@ export interface FourBarKinematicsResult {
  */
 export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinematicsResult {
   const { groundL1MM: L1, crankL2MM: L2, couplerL3MM: L3, rockerL4MM: L4 } = spec;
+  if (![L1, L2, L3, L4].every(v => Number.isFinite(v) && v > 0)) {
+    throw new RangeError('solveFourBarKinematics: link lengths L1..L4 must be finite and positive');
+  }
   const grashof = classifyGrashofFourBar(L1, L2, L3, L4);
   if (!grashof.isValidAssembly) {
     throw new Error('Four-bar link lengths violate triangle inequality and cannot assemble.');
@@ -141,6 +144,14 @@ export function solveFourBarKinematics(spec: FourBarLinkageSpec): FourBarKinemat
   const sign = spec.circuit === 'crossed' ? -1 : 1; // +1 = B above chord A->O4 (open)
   const rp = spec.couplerPoint?.radiusMM ?? L3 * 0.5;
   const deltaP = ((spec.couplerPoint?.angleDeg ?? 0) * Math.PI) / 180;
+  if (!Number.isFinite(w2) || !Number.isFinite(a2) || !Number.isFinite(rp) || !Number.isFinite(deltaP)) {
+    throw new RangeError('solveFourBarKinematics: omega2, alpha2, and couplerPoint must be finite');
+  }
+  for (let i = 0; i < spec.crankAnglesDeg.length; i++) {
+    if (!Number.isFinite(spec.crankAnglesDeg[i])) {
+      throw new RangeError(`solveFourBarKinematics: crankAnglesDeg[${i}] must be finite (got ${String(spec.crankAnglesDeg[i])})`);
+    }
+  }
 
   const poses: FourBarPoseResult[] = [];
   let minMu = Infinity;

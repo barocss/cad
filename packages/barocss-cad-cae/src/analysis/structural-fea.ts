@@ -176,6 +176,14 @@ export function generateHexBoxFeaMesh(
   divisions: readonly [number, number, number],
 ): FeaBoxMeshResult {
   const [bMin, bMax] = boundsMM;
+  for (let axis = 0; axis < 3; axis++) {
+    if (!Number.isFinite(bMin[axis]) || !Number.isFinite(bMax[axis]) || !(bMax[axis] > bMin[axis])) {
+      throw new RangeError(`generateHexBoxFeaMesh: boundsMM axis ${axis} must be finite with max > min (got [${bMin[axis]}, ${bMax[axis]}])`);
+    }
+    if (!Number.isFinite(divisions[axis]) || divisions[axis] < 1) {
+      throw new RangeError(`generateHexBoxFeaMesh: divisions[${axis}] must be finite and >= 1 (got ${String(divisions[axis])})`);
+    }
+  }
   const nx = Math.max(1, Math.floor(divisions[0]));
   const ny = Math.max(1, Math.floor(divisions[1]));
   const nz = Math.max(1, Math.floor(divisions[2]));
@@ -673,6 +681,18 @@ export function prepareStructuralFeaSystem(input: FeaSolveInput): PreparedStruct
     typeof input.material === 'string'
       ? assertOwnKey(FEA_MATERIALS, input.material, 'material')
       : input.material;
+  if (!Number.isFinite(mat.youngsModulusMPa) || !(mat.youngsModulusMPa > 0)) {
+    throw new RangeError(`solveStructuralFea3D: youngsModulusMPa must be finite and positive (got ${String(mat.youngsModulusMPa)})`);
+  }
+  if (!Number.isFinite(mat.poissonsRatio) || !(mat.poissonsRatio > -1 && mat.poissonsRatio < 0.5)) {
+    throw new RangeError(`solveStructuralFea3D: poissonsRatio must be finite in (-1, 0.5) (got ${String(mat.poissonsRatio)})`);
+  }
+  if (mat.yieldStrengthMPa !== undefined && (!Number.isFinite(mat.yieldStrengthMPa) || !(mat.yieldStrengthMPa > 0))) {
+    throw new RangeError(`solveStructuralFea3D: yieldStrengthMPa must be finite and positive (got ${String(mat.yieldStrengthMPa)})`);
+  }
+  if (mat.densityKgPerM3 !== undefined && (!Number.isFinite(mat.densityKgPerM3) || !(mat.densityKgPerM3 > 0))) {
+    throw new RangeError(`solveStructuralFea3D: densityKgPerM3 must be finite and positive (got ${String(mat.densityKgPerM3)})`);
+  }
   const { mesh } = input;
   const nNodes = mesh.nodeCount;
   const nElem = mesh.elementCount;

@@ -122,7 +122,10 @@ export interface Impeller5AxisBenchmarkResult {
  */
 export function solveAcTrunnionIk(toolAxis: Cam5Vec3): { readonly aDeg: number; readonly cDeg: number } {
   assertAllFiniteFields(toolAxis, 'solveAcTrunnionIk.toolAxis');
-  const len = Math.hypot(toolAxis[0], toolAxis[1], toolAxis[2]) || 1;
+  const len = Math.hypot(toolAxis[0], toolAxis[1], toolAxis[2]);
+  if (!(len > 1e-12)) {
+    throw new RangeError('solveAcTrunnionIk: toolAxis must be a non-zero 3D vector');
+  }
   const i = toolAxis[0] / len;
   const j = toolAxis[1] / len;
   const k = Math.max(-1, Math.min(1, toolAxis[2] / len));
@@ -144,6 +147,9 @@ export function solveFiveAxisKinematics(
   prevAngles?: { readonly primaryDeg: number; readonly cDeg: number },
 ): { readonly primaryDeg: number; readonly cDeg: number } {
   assertAllFiniteFields(toolAxisRaw, 'solveFiveAxisKinematics.toolAxisRaw');
+  if (!(Math.hypot(toolAxisRaw[0], toolAxisRaw[1], toolAxisRaw[2]) > 1e-12)) {
+    throw new RangeError('solveFiveAxisKinematics: toolAxisRaw must be a non-zero 3D vector');
+  }
   if (prevAngles) assertAllFiniteFields(prevAngles, 'solveFiveAxisKinematics.prevAngles');
   const u = norm3(toolAxisRaw);
   const primaryRad = Math.acos(clamp(u[2], -1, 1));
