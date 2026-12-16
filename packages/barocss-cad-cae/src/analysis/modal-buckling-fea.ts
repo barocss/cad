@@ -260,20 +260,89 @@ function buildHex8Element(
   let volume = 0;
 
   if (formulation === 'sri') {
-    const Dnorm = new Float64Array(36);
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) Dnorm[r * 6 + c] = D[r * 6 + c];
+    // Wilson-Taylor-Beresford 3D Incompatible-Mode Hexahedron (H8-QM6, #4339):
+    // Full 2x2x2 Gauss integration + statically condensed 9 quadratic bubble DOFs (exact patch test,
+    // locking-free bending/buckling, full rank 18/18 with zero hourglass/torsion modes).
+    const J0 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < 8; i++) {
+      const sx = HEX8_XI[i] * 0.125, sy = HEX8_ETA[i] * 0.125, sz = HEX8_ZET[i] * 0.125;
+      const x = coords[i * 3], y = coords[i * 3 + 1], z = coords[i * 3 + 2];
+      J0[0] += sx * x; J0[1] += sx * y; J0[2] += sx * z;
+      J0[3] += sy * x; J0[4] += sy * y; J0[5] += sy * z;
+      J0[6] += sz * x; J0[7] += sz * y; J0[8] += sz * z;
     }
-    const Dshear = new Float64Array(36);
-    Dshear[21] = D[21];
-    Dshear[28] = D[28];
-    Dshear[35] = D[35];
+    const { inv: J0inv, det: detJ0Raw } = inv3x3(J0);
+    const detJ0 = Math.abs(detJ0Raw);
+
+    const Kua = new Float64Array(24 * 9);
+    const Kaa = new Float64Array(9 * 9);
+    const Bu = new Float64Array(6 * 24);
+    const Ba = new Float64Array(6 * 9);
+    const DBu = new Float64Array(6 * 24);
+    const DBa = new Float64Array(6 * 9);
+    const dAdx = new Float64Array(3);
+    const dAdy = new Float64Array(3);
+    const dAdz = new Float64Array(3);
 
     for (let g = 0; g < 8; g++) {
       const [xi, eta, zet] = HEX8_GAUSS[g];
       const { N, dNdx, dNdy, dNdz, detJ } = hex8ShapeAndDers(xi, eta, zet, coords);
       volume += detJ;
-      accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, Dnorm, detJ);
+      Bu.fill(0);
+      for (let i = 0; i < 8; i++) {
+        const c = i * 3, gx = dNdx[i], gy = dNdy[i], gz = dNdz[i];
+        Bu[c] = gx; Bu[24 + c + 1] = gy; Bu[48 + c + 2] = gz;
+        Bu[72 + c] = gy; Bu[72 + c + 1] = gx;
+        Bu[96 + c + 1] = gz; Bu[96 + c + 2] = gy;
+        Bu[120 + c] = gz; Bu[120 + c + 2] = gx;
+      }
+      const sc = detJ0 / detJ;
+      const gXi = -2 * xi * sc, gEt = -2 * eta * sc, gZe = -2 * zet * sc;
+      dAdx[0] = J0inv[0] * gXi; dAdx[1] = J0inv[1] * gEt; dAdx[2] = J0inv[2] * gZe;
+      dAdy[0] = J0inv[3] * gXi; dAdy[1] = J0inv[4] * gEt; dAdy[2] = J0inv[5] * gZe;
+      dAdz[0] = J0inv[6] * gXi; dAdz[1] = J0inv[7] * gEt; dAdz[2] = J0inv[8] * gZe;
+      Ba.fill(0);
+      for (let i = 0; i < 3; i++) {
+        const c = i * 3, gx = dAdx[i], gy = dAdy[i], gz = dAdz[i];
+        Ba[c] = gx; Ba[9 + c + 1] = gy; Ba[18 + c + 2] = gz;
+        Ba[27 + c] = gy; Ba[27 + c + 1] = gx;
+        Ba[36 + c + 1] = gz; Ba[36 + c + 2] = gy;
+        Ba[45 + c] = gz; Ba[45 + c + 2] = gx;
+      }
+      for (let r = 0; r < 6; r++) {
+        const rOff = r * 6;
+        for (let c = 0; c < 24; c++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += D[rOff + k] * Bu[k * 24 + c];
+          DBu[r * 24 + c] = s * detJ;
+        }
+        for (let c = 0; c < 9; c++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += D[rOff + k] * Ba[k * 9 + c];
+          DBa[r * 9 + c] = s * detJ;
+        }
+      }
+      for (let i = 0; i < 24; i++) {
+        for (let j = i; j < 24; j++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += Bu[k * 24 + i] * DBu[k * 24 + j];
+          Ke[i * 24 + j] += s;
+          if (i !== j) Ke[j * 24 + i] += s;
+        }
+        for (let j = 0; j < 9; j++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += Bu[k * 24 + i] * DBa[k * 9 + j];
+          Kua[i * 9 + j] += s;
+        }
+      }
+      for (let i = 0; i < 9; i++) {
+        for (let j = i; j < 9; j++) {
+          let s = 0;
+          for (let k = 0; k < 6; k++) s += Ba[k * 9 + i] * DBa[k * 9 + j];
+          Kaa[i * 9 + j] += s;
+          if (i !== j) Kaa[j * 9 + i] += s;
+        }
+      }
       if (massFormulation === 'consistent') {
         const wMass = rhoTonnePerMm3 * detJ;
         for (let a = 0; a < 8; a++) {
@@ -289,8 +358,40 @@ function buildHex8Element(
         }
       }
     }
-    const center = hex8ShapeAndDers(0, 0, 0, coords);
-    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dshear, 8 * center.detJ);
+
+    // Cholesky factorization Kaa = L * L^T (9x9 SPD) and static condensation Ke -= Y^T * Y
+    const L = new Float64Array(81);
+    let spdOk = true;
+    for (let i = 0; i < 9 && spdOk; i++) {
+      for (let j = 0; j <= i; j++) {
+        let s = Kaa[i * 9 + j];
+        for (let k = 0; k < j; k++) s -= L[i * 9 + k] * L[j * 9 + k];
+        if (i === j) {
+          if (!(s > 1e-18)) { spdOk = false; break; }
+          L[i * 9 + j] = Math.sqrt(s);
+        } else {
+          L[i * 9 + j] = s / L[j * 9 + j];
+        }
+      }
+    }
+    if (spdOk) {
+      const Y = new Float64Array(9 * 24);
+      for (let col = 0; col < 24; col++) {
+        for (let i = 0; i < 9; i++) {
+          let s = Kua[col * 9 + i];
+          for (let k = 0; k < i; k++) s -= L[i * 9 + k] * Y[k * 24 + col];
+          Y[i * 24 + col] = s / L[i * 9 + i];
+        }
+      }
+      for (let i = 0; i < 24; i++) {
+        for (let j = i; j < 24; j++) {
+          let d = 0;
+          for (let r = 0; r < 9; r++) d += Y[r * 24 + i] * Y[r * 24 + j];
+          Ke[i * 24 + j] -= d;
+          if (i !== j) Ke[j * 24 + i] -= d;
+        }
+      }
+    }
   } else {
     for (let g = 0; g < 8; g++) {
       const [xi, eta, zet] = HEX8_GAUSS[g];

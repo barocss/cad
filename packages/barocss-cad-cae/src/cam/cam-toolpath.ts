@@ -288,15 +288,46 @@ function ensureCCW(poly: readonly CamXY2D[]): CamXY2D[] {
   return signedArea2D(poly) >= 0 ? [...poly] : [...poly].reverse();
 }
 
-/**
- * Offsets a closed CCW 2D polygon by `delta` mm (+delta = outward, -delta = inward)
- * with miter-limit clamping to prevent spikes at acute corners.
- */
-function offsetPolygonCCW(polyCCW: readonly CamXY2D[], delta: number): CamXY2D[] {
-  const n = polyCCW.length;
-  if (n < 3 || Math.abs(delta) < 1e-9) return [...polyCCW];
+function pointInPolygon2D(p: CamXY2D, poly: readonly CamXY2D[]): boolean {
+  let inside = false;
+  const n = poly.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    if (((yi > p[1]) !== (yj > p[1])) && (p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
 
-  const out: CamXY2D[] = [];
+function minDistToPolygonEdges2D(p: CamXY2D, poly: readonly CamXY2D[]): number {
+  let minD2 = Infinity;
+  const n = poly.length;
+  for (let i = 0; i < n; i++) {
+    const a = poly[i], b = poly[(i + 1) % n];
+    const abx = b[0] - a[0], aby = b[1] - a[1];
+    const l2 = abx * abx + aby * aby;
+    const t = l2 > 1e-18 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / l2)) : 0;
+    const dx = p[0] - (a[0] + t * abx);
+    const dy = p[1] - (a[1] + t * aby);
+    const d2 = dx * dx + dy * dy;
+    if (d2 < minD2) minD2 = d2;
+  }
+  return Math.sqrt(minD2);
+}
+
+/**
+ * Offsets a closed CCW 2D polygon by `delta` mm (+delta = outward, -delta = inward),
+ * splitting at all pairwise self-intersections and pruning gouging/reversed branches so
+ * narrow channels (< 2*|delta|) split cleanly into valid non-overlapping CCW loops (#4347).
+ */
+function offsetPolygonsCCW(polyCCW: readonly CamXY2D[], delta: number): CamXY2D[][] {
+  const n = polyCCW.length;
+  if (n < 3) return [];
+  if (Math.abs(delta) < 1e-9) return [[...polyCCW]];
+
+  const raw: CamXY2D[] = [];
   for (let i = 0; i < n; i++) {
     const prev = polyCCW[(i - 1 + n) % n];
     const curr = polyCCW[i];
@@ -315,18 +346,99 @@ function offsetPolygonCCW(polyCCW: readonly CamXY2D[], delta: number): CamXY2D[]
     const by = n1y + n2y;
     const bLen = Math.hypot(bx, by);
     if (bLen < 1e-9) {
-      out.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
+      raw.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
       continue;
     }
     const ux = bx / bLen, uy = by / bLen;
     const cosHalf = Math.max(0.25, ux * n1x + uy * n1y); // miter limit = 4x
     const miter = delta / cosHalf;
-    out.push([curr[0] + ux * miter, curr[1] + uy * miter]);
+    raw.push([curr[0] + ux * miter, curr[1] + uy * miter]);
   }
 
-  // Reject collapsed inward offsets that flipped orientation
-  if (delta < 0 && signedArea2D(out) <= 1e-6) return [];
-  return out;
+  // Split raw offset segments at every pairwise intersection.
+  const m = raw.length;
+  const splitParams: number[][] = Array.from({ length: m }, () => [0, 1]);
+  const eps = 1e-9;
+  for (let i = 0; i < m; i++) {
+    const a0 = raw[i], a1 = raw[(i + 1) % m];
+    const dax = a1[0] - a0[0], day = a1[1] - a0[1];
+    for (let j = i + 1; j < m; j++) {
+      // Adjacent edges share an endpoint; skip unless they overlap collinearly.
+      if (j === i + 1 || (i === 0 && j === m - 1)) continue;
+      const b0 = raw[j], b1 = raw[(j + 1) % m];
+      const dbx = b1[0] - b0[0], dby = b1[1] - b0[1];
+      const denom = dax * dby - day * dbx;
+      if (Math.abs(denom) <= 1e-12) continue;
+      const qpx = b0[0] - a0[0], qpy = b0[1] - a0[1];
+      const t = (qpx * dby - qpy * dbx) / denom;
+      const u = (qpx * day - qpy * dax) / denom;
+      if (t >= -eps && t <= 1 + eps && u >= -eps && u <= 1 + eps) {
+        const tc = Math.max(0, Math.min(1, t));
+        const uc = Math.max(0, Math.min(1, u));
+        if (tc > 1e-7 && tc < 1 - 1e-7) splitParams[i].push(tc);
+        if (uc > 1e-7 && uc < 1 - 1e-7) splitParams[j].push(uc);
+      }
+    }
+  }
+
+  const absD = Math.abs(delta);
+  const distTol = Math.max(1e-4, absD * 1e-4);
+  const wantInside = delta < 0;
+  interface DirSeg { readonly a: CamXY2D; readonly b: CamXY2D }
+  const kept: DirSeg[] = [];
+  for (let i = 0; i < m; i++) {
+    const a0 = raw[i], a1 = raw[(i + 1) % m];
+    const ts = splitParams[i].sort((x, y) => x - y);
+    for (let k = 0; k + 1 < ts.length; k++) {
+      if (ts[k + 1] - ts[k] <= 1e-7) continue;
+      const pA: CamXY2D = [a0[0] + (a1[0] - a0[0]) * ts[k], a0[1] + (a1[1] - a0[1]) * ts[k]];
+      const pB: CamXY2D = [a0[0] + (a1[0] - a0[0]) * ts[k + 1], a0[1] + (a1[1] - a0[1]) * ts[k + 1]];
+      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) <= 1e-6) continue;
+      // Verify 25%, 50%, 75% samples satisfy side & clearance >= |delta| - distTol (zero gouging).
+      let ok = true;
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const sPt: CamXY2D = [pA[0] + (pB[0] - pA[0]) * frac, pA[1] + (pB[1] - pA[1]) * frac];
+        if (pointInPolygon2D(sPt, polyCCW) !== wantInside) { ok = false; break; }
+        if (minDistToPolygonEdges2D(sPt, polyCCW) < absD - distTol) { ok = false; break; }
+      }
+      if (ok) kept.push({ a: pA, b: pB });
+    }
+  }
+
+  if (kept.length < 3) return [];
+
+  // Chain kept directed sub-segments head-to-tail into closed CCW loops.
+  const used = new Uint8Array(kept.length);
+  const snapTol = 1e-4;
+  const loops: CamXY2D[][] = [];
+  for (let start = 0; start < kept.length; start++) {
+    if (used[start]) continue;
+    const chain: CamXY2D[] = [kept[start].a];
+    used[start] = 1;
+    let cur = kept[start].b;
+    let closed = false;
+    for (let guard = 0; guard < kept.length + 2; guard++) {
+      if (Math.hypot(cur[0] - chain[0][0], cur[1] - chain[0][1]) <= snapTol && chain.length >= 3) {
+        closed = true;
+        break;
+      }
+      chain.push(cur);
+      let nextIdx = -1;
+      let bestD = snapTol;
+      for (let j = 0; j < kept.length; j++) {
+        if (used[j]) continue;
+        const d = Math.hypot(kept[j].a[0] - cur[0], kept[j].a[1] - cur[1]);
+        if (d <= bestD) { bestD = d; nextIdx = j; }
+      }
+      if (nextIdx < 0) break;
+      used[nextIdx] = 1;
+      cur = kept[nextIdx].b;
+    }
+    if (closed && chain.length >= 3 && signedArea2D(chain) > 1e-6) {
+      loops.push(chain);
+    }
+  }
+  return loops;
 }
 
 function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[] {
@@ -414,8 +526,8 @@ export function generateProfileToolpath2D(
   const delta = side === 'outside' ? (r + stock) : side === 'inside' ? -(r + stock) : 0;
 
   const ccw = ensureCCW(options.contour);
-  let path = offsetPolygonCCW(ccw, delta);
-  if (path.length < 3) {
+  const rawLoops = offsetPolygonsCCW(ccw, delta);
+  if (rawLoops.length === 0) {
     return {
       operation: 'profile-2d',
       tool,
@@ -427,7 +539,7 @@ export function generateProfileToolpath2D(
 
   // Climb milling: CW around outside, CCW around inside (for CW-spinning M3 spindle).
   const wantCCW = (side === 'inside' && dir === 'climb') || (side === 'outside' && dir === 'conventional');
-  if (!wantCCW) path = [...path].reverse();
+  const loops = rawLoops.map(loop => (wantCCW ? loop : [...loop].reverse()));
 
   const safeZ = params.safeZMM;
   const retractZ = params.retractZMM ?? Math.min(safeZ, options.topZMM + 2);
@@ -436,18 +548,20 @@ export function generateProfileToolpath2D(
   const zLevels = buildZLevels(options.topZMM, options.bottomZMM, params.stepdownMM);
 
   const moves: CamMove[] = [];
-  const start = path[0];
-  moves.push({ kind: 'rapid', x: start[0], y: start[1], z: safeZ });
-  moves.push({ kind: 'rapid', x: start[0], y: start[1], z: retractZ });
+  for (const path of loops) {
+    const start = path[0];
+    moves.push({ kind: 'rapid', x: start[0], y: start[1], z: safeZ });
+    moves.push({ kind: 'rapid', x: start[0], y: start[1], z: retractZ });
 
-  for (const z of zLevels) {
-    moves.push({ kind: 'plunge', x: start[0], y: start[1], z, feedMMPerMin: plunge });
-    for (let i = 1; i <= path.length; i++) {
-      const p = path[i % path.length];
-      moves.push({ kind: 'feed', x: p[0], y: p[1], z, feedMMPerMin: feed });
+    for (const z of zLevels) {
+      moves.push({ kind: 'plunge', x: start[0], y: start[1], z, feedMMPerMin: plunge });
+      for (let i = 1; i <= path.length; i++) {
+        const p = path[i % path.length];
+        moves.push({ kind: 'feed', x: p[0], y: p[1], z, feedMMPerMin: feed });
+      }
     }
+    moves.push({ kind: 'rapid', x: start[0], y: start[1], z: safeZ });
   }
-  moves.push({ kind: 'rapid', x: start[0], y: start[1], z: safeZ });
 
   return {
     operation: 'profile-2d',
@@ -493,8 +607,8 @@ export function generatePocketToolpath2D(
   }
   const r = 0.5 * tool.diameterMM;
   const stock = Math.max(0, params.stockToLeaveMM ?? 0);
-  const insetPoly = offsetPolygonCCW(ensureCCW(options.boundary), -(r + stock));
-  if (insetPoly.length < 3) {
+  const insetLoops = offsetPolygonsCCW(ensureCCW(options.boundary), -(r + stock));
+  if (insetLoops.length === 0) {
     return {
       operation: 'pocket-2d',
       tool,
@@ -509,13 +623,6 @@ export function generatePocketToolpath2D(
   const toLocal = ([x, y]: CamXY2D): CamXY2D => [x * cosA + y * sinA, -x * sinA + y * cosA];
   const toWorld = (lx: number, ly: number): CamXY2D => [lx * cosA - ly * sinA, lx * sinA + ly * cosA];
 
-  const localPoly = insetPoly.map(toLocal);
-  let minY = Infinity, maxY = -Infinity;
-  for (const [, y] of localPoly) {
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-
   const stepover = Math.max(0.1, tool.diameterMM * Math.max(0.05, Math.min(1, params.stepoverRatio ?? 0.4)));
   const safeZ = params.safeZMM;
   const retractZ = params.retractZMM ?? Math.min(safeZ, options.topZMM + 2);
@@ -524,12 +631,6 @@ export function generatePocketToolpath2D(
   const zLevels = buildZLevels(options.topZMM, options.bottomZMM, params.stepdownMM);
   const finishPerim = options.finishPerimeter ?? true;
 
-  // Short links are only defensible for convex offsets: a chord between
-  // separate raster spans of a concave pocket can cross retained stock.
-  const convexInset = insetPoly.every((p, i) => {
-    const a = insetPoly[(i + 1) % insetPoly.length], b = insetPoly[(i + 2) % insetPoly.length];
-    return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]) >= -1e-9;
-  });
   const moves: CamMove[] = [];
   const enterStroke = (xy: CamXY2D, z: number) => {
     const prev = moves.at(-1);
@@ -539,30 +640,45 @@ export function generatePocketToolpath2D(
     moves.push({ kind: 'plunge', x: xy[0], y: xy[1], z, feedMMPerMin: plunge });
   };
 
-  for (const z of zLevels) {
-    let rowIdx = 0;
-    for (let y = minY + 1e-4; y <= maxY - 1e-4; y += stepover) {
-      const intervals = scanlineIntervalsX(localPoly, y);
-      const reverse = rowIdx % 2 === 1;
-      const ordered = reverse ? [...intervals].reverse() : intervals;
-      for (const [x0, x1] of ordered) {
-        const pStart = toWorld(reverse ? x1 : x0, y);
-        const pEnd = toWorld(reverse ? x0 : x1, y);
-        const prev = moves.at(-1);
-        const keepDown = convexInset && prev && Math.abs(prev.z - z) <= 1e-6
-          && Math.hypot(pStart[0] - prev.x, pStart[1] - prev.y) <= stepover * 2.2;
-        if (keepDown) moves.push({ kind: 'feed', x: pStart[0], y: pStart[1], z, feedMMPerMin: feed });
-        else enterStroke(pStart, z);
-        moves.push({ kind: 'feed', x: pEnd[0], y: pEnd[1], z, feedMMPerMin: feed });
-      }
-      rowIdx++;
+  for (const insetPoly of insetLoops) {
+    const localPoly = insetPoly.map(toLocal);
+    let minY = Infinity, maxY = -Infinity;
+    for (const [, y] of localPoly) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
     }
+    // Short links are only defensible for convex offsets: a chord between
+    // separate raster spans of a concave pocket can cross retained stock.
+    const convexInset = insetPoly.every((p, i) => {
+      const a = insetPoly[(i + 1) % insetPoly.length], b = insetPoly[(i + 2) % insetPoly.length];
+      return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]) >= -1e-9;
+    });
 
-    if (finishPerim) {
-      enterStroke(insetPoly[0], z);
-      for (let i = 1; i <= insetPoly.length; i++) {
-        const pt = insetPoly[i % insetPoly.length];
-        moves.push({ kind: 'feed', x: pt[0], y: pt[1], z, feedMMPerMin: feed });
+    for (const z of zLevels) {
+      let rowIdx = 0;
+      for (let y = minY + 1e-4; y <= maxY - 1e-4; y += stepover) {
+        const intervals = scanlineIntervalsX(localPoly, y);
+        const reverse = rowIdx % 2 === 1;
+        const ordered = reverse ? [...intervals].reverse() : intervals;
+        for (const [x0, x1] of ordered) {
+          const pStart = toWorld(reverse ? x1 : x0, y);
+          const pEnd = toWorld(reverse ? x0 : x1, y);
+          const prev = moves.at(-1);
+          const keepDown = convexInset && prev && Math.abs(prev.z - z) <= 1e-6
+            && Math.hypot(pStart[0] - prev.x, pStart[1] - prev.y) <= stepover * 2.2;
+          if (keepDown) moves.push({ kind: 'feed', x: pStart[0], y: pStart[1], z, feedMMPerMin: feed });
+          else enterStroke(pStart, z);
+          moves.push({ kind: 'feed', x: pEnd[0], y: pEnd[1], z, feedMMPerMin: feed });
+        }
+        rowIdx++;
+      }
+
+      if (finishPerim) {
+        enterStroke(insetPoly[0], z);
+        for (let i = 1; i <= insetPoly.length; i++) {
+          const pt = insetPoly[i % insetPoly.length];
+          moves.push({ kind: 'feed', x: pt[0], y: pt[1], z, feedMMPerMin: feed });
+        }
       }
     }
   }
@@ -686,15 +802,36 @@ export function generateSurfaceLaceToolpath3D(
   const stock = Math.max(0, params.stockToLeaveMM ?? 0);
   const stepover = Math.max(0.1, tool.diameterMM * Math.max(0.05, Math.min(1, params.stepoverRatio ?? 0.25)));
   const sampleStep = Math.max(0.1, options.sampleStepMM ?? tool.diameterMM * 0.25);
-  const rings = Math.max(1, Math.floor(options.toolSampleRings ?? 4));
+  const rings = Math.max(1, Math.floor(options.toolSampleRings ?? 12));
   const dir = options.direction ?? 'x';
 
-  // Precompute disk sample offsets (dx, dy, toolBottomOffset) for gouge-free CL height evaluation.
+  // Precompute disk sample offsets (dx, dy, toolBottomOffset) for gouge-free CL height evaluation (#4371).
+  // Parameterize curved ball-nose / bull-nose corner profiles uniformly in angle theta in (0, pi/2]
+  // rather than uniformly in radius r so steep rim regions (r -> R, dh/dr -> inf) have tight vertical spacing.
+  const radii: number[] = [];
+  if (tool.kind === 'ball-nose') {
+    for (let ri = 1; ri <= rings; ri++) {
+      const theta = (0.5 * Math.PI * ri) / rings;
+      radii.push(R * Math.sin(theta));
+    }
+  } else if (tool.kind === 'bull-nose') {
+    const cr = Math.max(0, Math.min(R, tool.cornerRadiusMM ?? R * 0.25));
+    const flatR = R - cr;
+    const flatRings = flatR > 1e-6 ? Math.max(2, Math.round((rings * flatR) / R)) : 0;
+    const cornerRings = Math.max(4, rings - flatRings);
+    for (let ri = 1; ri <= flatRings; ri++) radii.push((flatR * ri) / flatRings);
+    for (let ri = 1; ri <= cornerRings; ri++) {
+      const theta = (0.5 * Math.PI * ri) / cornerRings;
+      radii.push(flatR + cr * Math.sin(theta));
+    }
+  } else {
+    for (let ri = 1; ri <= rings; ri++) radii.push((R * ri) / rings);
+  }
   const footprint: [number, number, number][] = [[0, 0, 0]];
-  for (let ri = 1; ri <= rings; ri++) {
-    const rad = (R * ri) / rings;
+  for (let ri = 0; ri < radii.length; ri++) {
+    const rad = Math.min(R, radii[ri]);
     const hOff = toolProfileHeight(tool, rad);
-    const count = 8 * ri;
+    const count = Math.max(12, Math.min(96, Math.round(16 * (ri + 1) * (rad / Math.max(1e-6, R))) + 8));
     for (let k = 0; k < count; k++) {
       const ang = (2 * Math.PI * k) / count;
       footprint.push([rad * Math.cos(ang), rad * Math.sin(ang), hOff]);
@@ -703,12 +840,50 @@ export function generateSurfaceLaceToolpath3D(
 
   const evalGougeFreeZ = (cx: number, cy: number): number => {
     let clZ = -Infinity;
+    let bestDx = 0;
+    let bestDy = 0;
     for (let i = 0; i < footprint.length; i++) {
       const [dx, dy, hOff] = footprint[i];
       const sx = Math.max(minX, Math.min(maxX, cx + dx));
       const sy = Math.max(minY, Math.min(maxY, cy + dy));
       const reqZ = options.heightFn(sx, sy) + stock - hOff;
-      if (reqZ > clZ) clZ = reqZ;
+      if (reqZ > clZ) {
+        clZ = reqZ;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+    // Continuous local 2D disk refinement around the worst discrete footprint contact to resolve
+    // sharp vertical steps and curved rim tangencies within <= 0.005 mm (#4371).
+    let step = (R / Math.max(4, rings)) * 1.25;
+    for (let iter = 0; iter < 7 && step > 1e-4; iter++) {
+      let curBestDx = bestDx;
+      let curBestDy = bestDy;
+      for (let ix = -2; ix <= 2; ix++) {
+        for (let iy = -2; iy <= 2; iy++) {
+          if (ix === 0 && iy === 0) continue;
+          let dx = bestDx + ix * step;
+          let dy = bestDy + iy * step;
+          const d = Math.hypot(dx, dy);
+          if (d > R) {
+            const sc = (R - 1e-7) / d;
+            dx *= sc;
+            dy *= sc;
+          }
+          const sx = Math.max(minX, Math.min(maxX, cx + dx));
+          const sy = Math.max(minY, Math.min(maxY, cy + dy));
+          const rad = Math.hypot(dx, dy);
+          const reqZ = options.heightFn(sx, sy) + stock - toolProfileHeight(tool, rad);
+          if (reqZ > clZ) {
+            clZ = reqZ;
+            curBestDx = dx;
+            curBestDy = dy;
+          }
+        }
+      }
+      bestDx = curBestDx;
+      bestDy = curBestDy;
+      step *= 0.45;
     }
     return clZ;
   };

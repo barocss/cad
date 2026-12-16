@@ -190,8 +190,102 @@ function compact(P: ArrayLike<number>, T: number[], G: number[]): Soup {
 function planarOf(inside: Soup, id: string): Brep {
   // (The caps' group made non-negative: a negative group is no group to the planar builder.)
   const capAt = 2 ** 30, G = inside.G.map(g => g === CAP_GROUP ? capAt : g);
-  try { return brepFromTriangles(inside.P, inside.I, { id: `${id}_near`, groups: G, groupName: g => g === capAt ? 'cap' : `t${g}`, maximumTriangles: Infinity }); }
-  catch (cause) { if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the mesh near the tool: ${cause.message}`); throw cause; }
+  const groupName = (g: number) => g === capAt ? 'cap' : `t${g}`;
+  const nTris = inside.I.length / 3;
+  // Split into edge-connected closed components when the clipped near AABB cuts through a
+  // hollow/holed stock into 2+ disjoint walls (#4362), reattaching any enclosed cavity shells.
+  const edgeToTris = new Map<string, number[]>();
+  const addEdge = (a: number, b: number, ti: number) => {
+    const key = a < b ? `${a},${b}` : `${b},${a}`;
+    const list = edgeToTris.get(key);
+    if (list) list.push(ti); else edgeToTris.set(key, [ti]);
+  };
+  for (let ti = 0; ti < nTris; ti++) {
+    const a = inside.I[3 * ti], b = inside.I[3 * ti + 1], c = inside.I[3 * ti + 2];
+    addEdge(a, b, ti); addEdge(b, c, ti); addEdge(c, a, ti);
+  }
+  const visited = new Uint8Array(nTris);
+  const comps: number[][] = [];
+  for (let start = 0; start < nTris; start++) {
+    if (visited[start]) continue;
+    const comp: number[] = [];
+    const stack: number[] = [start];
+    visited[start] = 1;
+    while (stack.length) {
+      const ti = stack.pop()!;
+      comp.push(ti);
+      const a = inside.I[3 * ti], b = inside.I[3 * ti + 1], c = inside.I[3 * ti + 2];
+      const keys = [
+        a < b ? `${a},${b}` : `${b},${a}`,
+        b < c ? `${b},${c}` : `${c},${b}`,
+        c < a ? `${c},${a}` : `${a},${c}`,
+      ];
+      for (const key of keys) {
+        const adj = edgeToTris.get(key);
+        if (!adj) continue;
+        for (let k = 0; k < adj.length; k++) {
+          const nb = adj[k];
+          if (!visited[nb]) { visited[nb] = 1; stack.push(nb); }
+        }
+      }
+    }
+    comps.push(comp);
+  }
+
+  try {
+    if (comps.length <= 1) {
+      return brepFromTriangles(inside.P, inside.I, { id: `${id}_near`, groups: G, groupName, maximumTriangles: Infinity });
+    }
+    const source = { family: 'mesh', id: `${id}_near` } as const;
+    const outers: { brep: Brep; signedVolume: number }[] = [];
+    const cavities: { brep: Brep; signedVolume: number }[] = [];
+    for (let ci = 0; ci < comps.length; ci++) {
+      const comp = comps[ci];
+      const compI: number[] = [];
+      const compG: number[] = [];
+      let vol6 = 0;
+      for (let k = 0; k < comp.length; k++) {
+        const ti = comp[k];
+        const i0 = inside.I[3 * ti], i1 = inside.I[3 * ti + 1], i2 = inside.I[3 * ti + 2];
+        compI.push(i0, i1, i2);
+        compG.push(G[ti]);
+        const x0 = inside.P[3 * i0], y0 = inside.P[3 * i0 + 1], z0 = inside.P[3 * i0 + 2];
+        const x1 = inside.P[3 * i1], y1 = inside.P[3 * i1 + 1], z1 = inside.P[3 * i1 + 2];
+        const x2 = inside.P[3 * i2], y2 = inside.P[3 * i2 + 1], z2 = inside.P[3 * i2 + 2];
+        vol6 += x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
+      }
+      const signedVolume = vol6 / 6;
+      if (Math.abs(signedVolume) <= 1e-12) continue;
+      const sub = compact(inside.P, compI, compG);
+      const triI = signedVolume < 0
+        ? sub.I.map((_, idx) => sub.I[idx % 3 === 0 ? idx : idx % 3 === 1 ? idx + 1 : idx - 1])
+        : sub.I;
+      const brep = brepFromTriangles(sub.P, triI, { id: `${id}_near_c${ci}`, groups: sub.G, groupName, maximumTriangles: Infinity });
+      if (signedVolume > 0) outers.push({ brep, signedVolume });
+      else cavities.push({ brep, signedVolume });
+    }
+    if (!outers.length) throw facetBooleanError('GEOMETRY', 'the mesh near the tool has no positive-volume component');
+    const holes = new Map<Brep, Brep[]>();
+    for (const cav of cavities) {
+      let owner: { brep: Brep; signedVolume: number } | undefined;
+      for (const outer of outers) {
+        const rel = classifyPointInFacets(outer.brep, cav.brep.vertices[0].point);
+        if (rel === 'inside' && (!owner || outer.signedVolume < owner.signedVolume)) owner = outer;
+      }
+      if (!owner) throw facetBooleanError('GEOMETRY', 'a clipped near cavity has no enclosing outer component');
+      const list = holes.get(owner.brep) ?? [];
+      list.push(cav.brep);
+      holes.set(owner.brep, list);
+    }
+    const bodies = outers.map(({ brep }) => {
+      const cavs = holes.get(brep);
+      return cavs ? withCavities(brep, mergeBreps(cavs, source), source) : brep;
+    });
+    return bodies.length === 1 ? bodies[0] : mergeBreps(bodies, source);
+  } catch (cause) {
+    if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the mesh near the tool: ${cause.message}`);
+    throw cause;
+  }
 }
 
 /** A Boolean's result tessellated into the soup, each face under its source (t<k>, a piece's #n left off); caps left out. */
@@ -337,9 +431,23 @@ function restore(brep: Brep, sources: Source[]): Brep {
     for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
       const e = edgeById.get(coedges.get(cid)!.edge)!, pts = e.curve.controlPoints;
       let worst = tol.get(e.id) ?? 0;
-      // (A single chord has no three corners: its midpoint measured, no farther than half the chord — its ends are on it.)
-      if (pts.length >= 3) worst = Math.max(worst, sagitta(pts));
-      else { const [a, b] = pts, half = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2; worst = Math.max(worst, Math.min(half, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance)); }
+      // (For a planar bilinear face S, a curved in-plane rim has zero distance to S, so measure true
+      // surface distance rather than in-plane chord sagitta which would falsely inflate edge tolerance.)
+      const isBilinear = S.degreeU === 1 && S.degreeV === 1;
+      if (isBilinear) {
+        for (let pi = 0; pi < pts.length; pi++) {
+          worst = Math.max(worst, nearest(S, pts[pi]).distance);
+          if (pi + 1 < pts.length) {
+            const a = pts[pi], b = pts[pi + 1];
+            worst = Math.max(worst, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance);
+          }
+        }
+      } else if (pts.length >= 3) {
+        worst = Math.max(worst, sagitta(pts));
+      } else {
+        const [a, b] = pts, half = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2;
+        worst = Math.max(worst, Math.min(half, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance));
+      }
       tol.set(e.id, worst);
     }
   }

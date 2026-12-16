@@ -433,6 +433,68 @@ function accumulateBtDB(
   }
 }
 
+/**
+ * Orthonormal local triad (e1, e2, e3) aligned with the Hex8 element center Jacobian,
+ * plus rotationally-invariant global Voigt constitutive splits (Dnorm + 3 local shear planes)
+ * for hourglass-free, locking-free 2-point out-of-plane ANS-SRI integration (#4339).
+ */
+function hex8LocalSriConstitutive(coords: Float64Array, D: Float64Array): {
+  Dnorm: Float64Array;
+  Dsh12: Float64Array;
+  Dsh23: Float64Array;
+  Dsh31: Float64Array;
+} {
+  let j1x = 0, j1y = 0, j1z = 0;
+  let j2x = 0, j2y = 0, j2z = 0;
+  for (let i = 0; i < 8; i++) {
+    const sx = HEX8_XI[i], sy = HEX8_ETA[i];
+    const x = coords[i * 3], y = coords[i * 3 + 1], z = coords[i * 3 + 2];
+    j1x += sx * x; j1y += sx * y; j1z += sx * z;
+    j2x += sy * x; j2y += sy * y; j2z += sy * z;
+  }
+  const l1 = Math.hypot(j1x, j1y, j1z) || 1;
+  const e1x = j1x / l1, e1y = j1y / l1, e1z = j1z / l1;
+  const d12 = j2x * e1x + j2y * e1y + j2z * e1z;
+  const p2x = j2x - d12 * e1x, p2y = j2y - d12 * e1y, p2z = j2z - d12 * e1z;
+  const l2 = Math.hypot(p2x, p2y, p2z) || 1;
+  const e2x = p2x / l2, e2y = p2y / l2, e2z = p2z / l2;
+  const e3x = e1y * e2z - e1z * e2y;
+  const e3y = e1z * e2x - e1x * e2z;
+  const e3z = e1x * e2y - e1y * e2x;
+
+  const nRows: readonly (readonly number[])[] = [
+    [e1x * e1x, e1y * e1y, e1z * e1z, e1x * e1y, e1y * e1z, e1z * e1x],
+    [e2x * e2x, e2y * e2y, e2z * e2z, e2x * e2y, e2y * e2z, e2z * e2x],
+    [e3x * e3x, e3y * e3y, e3z * e3z, e3x * e3y, e3y * e3z, e3z * e3x],
+  ];
+  const Dnorm = new Float64Array(36);
+  const diag = D[0], lam = D[1], G = D[21];
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 6; c++) {
+      let s = 0;
+      for (let a = 0; a < 3; a++) {
+        const naR = nRows[a][r];
+        for (let b = 0; b < 3; b++) s += naR * (a === b ? diag : lam) * nRows[b][c];
+      }
+      Dnorm[r * 6 + c] = s;
+    }
+  }
+  const rank1Shear = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): Float64Array => {
+    const t = [2 * ax * bx, 2 * ay * by, 2 * az * bz, ax * by + ay * bx, ay * bz + az * by, az * bx + ax * bz];
+    const M = new Float64Array(36);
+    for (let r = 0; r < 6; r++) {
+      for (let c = 0; c < 6; c++) M[r * 6 + c] = G * t[r] * t[c];
+    }
+    return M;
+  };
+  return {
+    Dnorm,
+    Dsh12: rank1Shear(e1x, e1y, e1z, e2x, e2y, e2z),
+    Dsh23: rank1Shear(e2x, e2y, e2z, e3x, e3y, e3z),
+    Dsh31: rank1Shear(e3x, e3y, e3z, e1x, e1y, e1z),
+  };
+}
+
 function buildHex8Stiffness(
   coords: Float64Array,
   D: Float64Array,
@@ -441,25 +503,32 @@ function buildHex8Stiffness(
   const Ke = new Float64Array(24 * 24);
   let volume = 0;
   if (formulation === 'sri') {
-    // Selective Reduced Integration (SRI): full 2x2x2 Gauss on normal/dilatational rows (0..2),
-    // 1-point center Gauss on shear rows (3..5) to eliminate parasitic bending shear locking.
-    const Dnorm = new Float64Array(36);
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) Dnorm[r * 6 + c] = D[r * 6 + c];
-    }
-    const Dshear = new Float64Array(36);
-    Dshear[21] = D[21];
-    Dshear[28] = D[28];
-    Dshear[35] = D[35];
-
+    // Rotationally-invariant ANS-SRI (#4339): full 2x2x2 Gauss on local normal strains, and
+    // 2-point out-of-plane Gauss per local shear plane (gamma_12 at zeta=+/-GP, gamma_23 at xi=+/-GP,
+    // gamma_31 at eta=+/-GP) blended with 1-point center shear (beta = 0.85, matching Saint-Venant
+    // square-bar torsion ratio J/Ip = 0.844). Preserves full rank 18/18 (zero hourglass/torsion modes),
+    // exact constant-strain patch test, locking-free bending, and smooth mesh stress convergence.
+    const { Dnorm, Dsh12, Dsh23, Dsh31 } = hex8LocalSriConstitutive(coords, D);
     for (let g = 0; g < 8; g++) {
       const [xi, eta, zet] = HEX8_GAUSS[g];
       const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
       volume += detJ;
       accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, Dnorm, detJ);
     }
+    const beta = 0.85;
     const center = hex8ShapeDersAt(0, 0, 0, coords);
-    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dshear, 8 * center.detJ);
+    const wCenter = 8 * (1 - beta) * center.detJ;
+    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dsh12, wCenter);
+    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dsh23, wCenter);
+    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dsh31, wCenter);
+    for (const s of [-GP, GP]) {
+      const g12 = hex8ShapeDersAt(0, 0, s, coords);
+      accumulateBtDB(Ke, 8, g12.dNdx, g12.dNdy, g12.dNdz, Dsh12, 4 * beta * g12.detJ);
+      const g23 = hex8ShapeDersAt(s, 0, 0, coords);
+      accumulateBtDB(Ke, 8, g23.dNdx, g23.dNdy, g23.dNdz, Dsh23, 4 * beta * g23.detJ);
+      const g31 = hex8ShapeDersAt(0, s, 0, coords);
+      accumulateBtDB(Ke, 8, g31.dNdx, g31.dNdy, g31.dNdz, Dsh31, 4 * beta * g31.detJ);
+    }
     return { Ke, volume };
   }
   for (let g = 0; g < 8; g++) {
