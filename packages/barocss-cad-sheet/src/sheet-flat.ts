@@ -213,6 +213,170 @@ interface Ctx {
 }
 const nameOf = (c: Ctx, f: string) => c.faces.get(f)!.name ?? f;
 
+/**
+ * Exact isometric triangulation development for ruled `sheet-lofted-flange` transitions (#4321).
+ * Unfolds the neutral-surface ruled strip (interpolated at K-factor between inner and outer bilinear
+ * panels `outer0..outer{P-1}` / `inner0..inner{P-1}`) directly from the B-Rep geometry so every
+ * panel edge and diagonal preserves its exact 3D neutral length in 2D.
+ */
+function tryUnfoldLoftedFlange(brep: Brep, T: number, K: number, options: FlatPatternOptions): FlatPattern | null {
+  const outerByIdx = new Map<number, BrepFace>();
+  const innerByIdx = new Map<number, BrepFace>();
+  let prefix: string | null = null;
+  for (const f of brep.faces) {
+    const raw = f.name ?? '';
+    const mO = /^(.*)\.outer(\d+)$/.exec(raw);
+    if (mO) {
+      if (prefix === null) prefix = mO[1];
+      if (mO[1] === prefix) outerByIdx.set(Number(mO[2]), f);
+      continue;
+    }
+    const mI = /^(.*)\.inner(\d+)$/.exec(raw);
+    if (mI) {
+      if (prefix === null) prefix = mI[1];
+      if (mI[1] === prefix) innerByIdx.set(Number(mI[2]), f);
+    }
+  }
+  const panelCount = outerByIdx.size;
+  if (panelCount < 2 || innerByIdx.size !== panelCount) return null;
+  if (brep.source.family !== 'sheet-lofted-flange' && !brep.faces.some(f => /\.rimA0$/.test(f.name ?? ''))) {
+    return null;
+  }
+
+  interface NeutralPanel {
+    readonly a0: V;
+    readonly b0: V;
+    readonly a1: V;
+    readonly b1: V;
+    readonly normal: V;
+    readonly outerName: string;
+  }
+  const lerpPt = (p: V, q: V, t: number): V => [
+    p[0] + (q[0] - p[0]) * t,
+    p[1] + (q[1] - p[1]) * t,
+    p[2] + (q[2] - p[2]) * t,
+  ];
+
+  const panels: NeutralPanel[] = [];
+  for (let i = 0; i < panelCount; i++) {
+    const fo = outerByIdx.get(i);
+    const fi = innerByIdx.get(i);
+    if (!fo || !fi || fo.surface.kind !== 'surface' || fi.surface.kind !== 'surface') return null;
+    if (fo.surface.degreeU !== 1 || fo.surface.degreeV !== 1 || fi.surface.degreeU !== 1 || fi.surface.degreeV !== 1) return null;
+    const ocp = fo.surface.controlPoints;
+    const icp = fi.surface.controlPoints;
+    if (ocp.length !== 2 || ocp[0].length !== 2 || icp.length !== 2 || icp[0].length !== 2) return null;
+    // outer quad: p00=outerA[i], p01=outerB[i], p10=outerA[j], p11=outerB[j]
+    const outerA0 = ocp[0][0], outerB0 = ocp[0][1], outerA1 = ocp[1][0], outerB1 = ocp[1][1];
+    // inner quad: p00=innerA[i], p01=innerA[j], p10=innerB[i], p11=innerB[j]
+    const innerA0 = icp[0][0], innerA1 = icp[0][1], innerB0 = icp[1][0], innerB1 = icp[1][1];
+    const a0 = lerpPt(innerA0, outerA0, K);
+    const b0 = lerpPt(innerB0, outerB0, K);
+    const a1 = lerpPt(innerA1, outerA1, K);
+    const b1 = lerpPt(innerB1, outerB1, K);
+    const nRaw = cross(sub(a1, a0), sub(b0, a0));
+    const nLen = len(nRaw);
+    if (!(nLen > 1e-12)) return null;
+    panels.push({ a0, b0, a1, b1, normal: scl(nRaw, 1 / nLen), outerName: fo.name ?? fo.id });
+  }
+
+  const dist2 = (p: XY, q: XY): number => Math.hypot(q[0] - p[0], q[1] - p[1]);
+  const placeRight = (p: XY, q: XY, dP: number, dQ: number): XY => {
+    const L = dist2(p, q);
+    if (!(L > 1e-12)) return [p[0] + dP, p[1]];
+    const ux = (q[0] - p[0]) / L, uy = (q[1] - p[1]) / L;
+    // Right-hand perpendicular of (ux, uy) is (uy, -ux)
+    const rx = uy, ry = -ux;
+    const x = (L * L + dP * dP - dQ * dQ) / (2 * L);
+    const y = Math.sqrt(Math.max(0, dP * dP - x * x));
+    return [p[0] + x * ux + y * rx, p[1] + x * uy + y * ry];
+  };
+
+  const a2: XY[] = new Array(panelCount + 1);
+  const b2: XY[] = new Array(panelCount + 1);
+  a2[0] = [0, 0];
+  b2[0] = [0, len(sub(panels[0].b0, panels[0].a0))];
+
+  for (let i = 0; i < panelCount; i++) {
+    const p = panels[i];
+    const dA0B1 = len(sub(p.b1, p.a0));
+    const dB0B1 = len(sub(p.b1, p.b0));
+    const dA0A1 = len(sub(p.a1, p.a0));
+    const dB1A1 = len(sub(p.a1, p.b1));
+    b2[i + 1] = placeRight(a2[i], b2[i], dA0B1, dB0B1);
+    a2[i + 1] = placeRight(a2[i], b2[i + 1], dA0A1, dB1A1);
+  }
+
+  const rawPts: XY[] = [];
+  for (let i = 0; i <= panelCount; i++) rawPts.push(a2[i]);
+  for (let i = panelCount; i >= 0; i--) rawPts.push(b2[i]);
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const [x, y] of rawPts) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const dx = -minX, dy = -minY;
+  const shiftPt = (p: XY): XY => [p[0] + dx, p[1] + dy];
+
+  const movedPts = rawPts.map(shiftPt);
+  const segments: FlatSegment[] = [];
+  for (let i = 0; i < movedPts.length; i++) {
+    const p = movedPts[i];
+    const q = movedPts[(i + 1) % movedPts.length];
+    if (dist2(p, q) > 1e-9) segments.push({ kind: 'line', a: p, b: q });
+  }
+  let signedArea2 = 0;
+  for (const s of segments) {
+    if (s.kind === 'line') signedArea2 += s.a[0] * s.b[1] - s.b[0] * s.a[1];
+  }
+  const area = Math.abs(signedArea2) * 0.5;
+  const ccwSegments: FlatSegment[] = signedArea2 >= 0
+    ? segments
+    : segments.slice().reverse().map(s => (s.kind === 'line' ? { kind: 'line' as const, a: s.b, b: s.a } : s));
+
+  const bends: FlatBend[] = [];
+  for (let i = 1; i < panelCount; i++) {
+    const prev = panels[i - 1];
+    const curr = panels[i];
+    const cosA = Math.max(-1, Math.min(1, dot(prev.normal, curr.normal)));
+    const angleDeg = (Math.acos(cosA) * 180) / Math.PI;
+    if (!(angleDeg > 0.25)) continue;
+    const rulingDir = unit(sub(curr.b0, curr.a0));
+    const direction: 'up' | 'down' = dot(cross(prev.normal, curr.normal), rulingDir) >= 0 ? 'up' : 'down';
+    const pA = shiftPt(a2[i]);
+    const pB = shiftPt(b2[i]);
+    const inc = includedBendAngle(angleDeg);
+    bends.push({
+      name: `bend${bends.length}`,
+      direction,
+      angle: angleDeg,
+      angleDeg,
+      includedAngle: inc,
+      includedAngleDeg: inc,
+      classification: 'bend',
+      radius: 0,
+      kFactor: K,
+      allowance: 0,
+      centre: [pA, pB],
+      tangents: [[pA, pB], [pA, pB]],
+      faces: [prev.outerName, curr.outerName],
+    });
+  }
+
+  return {
+    thickness: T,
+    ...(options.bendTable ? {} : { kFactor: K }),
+    fixedFace: options.fixedFace ?? panels[0].outerName,
+    loops: [{ outer: true, segments: ccwSegments, area }],
+    bends,
+    area,
+    box: { min: [0, 0], max: [maxX + dx, maxY + dy] },
+  };
+}
+
 /** The flat pattern of a sheet-metal body (see the top of this file); refusals typed (flatPatternError). */
 export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPattern {
   const T = options.thickness, table = options.bendTable ?? null, K = options.kFactor ?? 0.5;
@@ -220,6 +384,8 @@ export function flatPattern(brep: Brep, options: FlatPatternOptions): FlatPatter
   if (!Number.isFinite(T) || !(T > 0) || !Number.isFinite(K) || !(K >= 0 && K <= 1)) throw flatPatternError('NOT_A_SHEET', 'a flat needs a thickness above 0 and a K-factor from 0 to 1');
   const rollThreshold = options.din6935RollThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
   if (!Number.isFinite(rollThreshold) || !(rollThreshold > 0)) throw flatPatternError('INVALID_INPUT', `din6935RollThreshold must be finite and positive (got ${rollThreshold})`);
+  const loftedFlat = tryUnfoldLoftedFlange(brep, T, K, options);
+  if (loftedFlat) return loftedFlat;
   let size = 1;
   for (const v of brep.vertices) size = Math.max(size, Math.abs(v.point[0]), Math.abs(v.point[1]), Math.abs(v.point[2]));
   const c: Ctx = {

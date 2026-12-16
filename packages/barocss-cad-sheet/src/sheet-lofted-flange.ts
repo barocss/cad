@@ -254,6 +254,10 @@ export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): Sheet
   const innerA: Point[] = [];
   const outerB: Point[] = [];
   const innerB: Point[] = [];
+  const dirOutAList: Point[] = [];
+  const dirOutBList: Point[] = [];
+  const cosAList: number[] = [];
+  const cosBList: number[] = [];
 
   for (let i = 0; i < stationCount; i++) {
     const prevIdx = openSeam ? Math.max(0, i - 1) : (i - 1 + panelCount) % panelCount;
@@ -282,11 +286,41 @@ export function buildSheetLoftedFlange(options: SheetLoftedFlangeOptions): Sheet
     // Compensate wall thickness by cos(slopeAngle) so true perpendicular sheet thickness is exact T
     const cosA = Math.max(0.35, Math.abs(dot(dirOutA, nA)));
     const cosB = Math.max(0.35, Math.abs(dot(dirOutB, nB)));
+    dirOutAList.push(dirOutA);
+    dirOutBList.push(dirOutB);
+    cosAList.push(cosA);
+    cosBList.push(cosB);
+  }
 
-    outerA.push(add(ptsA[i], scale(dirOutA, outOffset / cosA)));
-    innerA.push(add(ptsA[i], scale(dirOutA, inOffset / cosA)));
-    outerB.push(add(ptsB[i], scale(dirOutB, outOffset / cosB)));
-    innerB.push(add(ptsB[i], scale(dirOutB, inOffset / cosB)));
+  // On an open seam, align both seam endpoints along their shared bisector normal so the slit
+  // stays parallel and never self-intersects through sharp corners when side='inside' (#4321).
+  if (openSeam && stationCount >= 2) {
+    const last = stationCount - 1;
+    const bisA = add(dirOutAList[0], dirOutAList[last]);
+    if (len(bisA) > 1e-6) {
+      const seamDirA = unit(bisA);
+      dirOutAList[0] = seamDirA;
+      dirOutAList[last] = seamDirA;
+      const avgCosA = Math.max(0.35, 0.5 * (cosAList[0] + cosAList[last]));
+      cosAList[0] = avgCosA;
+      cosAList[last] = avgCosA;
+    }
+    const bisB = add(dirOutBList[0], dirOutBList[last]);
+    if (len(bisB) > 1e-6) {
+      const seamDirB = unit(bisB);
+      dirOutBList[0] = seamDirB;
+      dirOutBList[last] = seamDirB;
+      const avgCosB = Math.max(0.35, 0.5 * (cosBList[0] + cosBList[last]));
+      cosBList[0] = avgCosB;
+      cosBList[last] = avgCosB;
+    }
+  }
+
+  for (let i = 0; i < stationCount; i++) {
+    outerA.push(add(ptsA[i], scale(dirOutAList[i], outOffset / cosAList[i])));
+    innerA.push(add(ptsA[i], scale(dirOutAList[i], inOffset / cosAList[i])));
+    outerB.push(add(ptsB[i], scale(dirOutBList[i], outOffset / cosBList[i])));
+    innerB.push(add(ptsB[i], scale(dirOutBList[i], inOffset / cosBList[i])));
   }
 
   // Assemble vertices, edges, and manifold closed solid faces.

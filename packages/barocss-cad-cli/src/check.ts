@@ -1,6 +1,10 @@
 import {
+  brepMassProperties,
+  booleanAnalytic,
   buildEvidenceReport,
   checkOutput,
+  transformBrep,
+  type Brep,
   type BrepBodyTopology,
   type EvidenceCheckInput,
   type EvidenceReport,
@@ -10,6 +14,7 @@ import { solveDoc } from '@barocss/cad-model/assembly/edit';
 import { checkSpec } from '@barocss/cad-model/chat/spec';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, snapshotOf, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { matMul, rotationMatrix } from '@barocss/cad-model/engine/placement';
 import { drawingInputs } from '@barocss/cad-model/drawing/inputs';
 import { drawingIssues, issueContext } from '@barocss/cad-model/drawing/issues';
 import { sheetsIssues } from '@barocss/cad-model/drawing/sheetSet';
@@ -42,6 +47,10 @@ export interface BrepOutputCheck {
 export interface CheckDocumentOptions {
   /** Strict mode: fails gate (`ok: false`, `exitCode: 1`) if any check has status `NOT_RUN`. */
   readonly strict?: boolean;
+  /** Allow non-zero solid interference without failing the assembly check gate (default `false`). */
+  readonly allowInterference?: boolean;
+  /** Optional override for the assembly interference probe (primarily for testing). */
+  readonly interferenceProbe?: typeof interference;
   /** Checker version string bound into the hash-verified `evidence` report. */
   readonly checkerVersion?: string;
   /** Verification surface recorded on the `evidence` report (default `'cli'`). */
@@ -84,6 +93,7 @@ export interface CheckReport {
     mateCount: number;
     problems: Array<{ mate?: string; code?: string; reason: string }>;
     interferences: Array<{ a: string; b: string; overlapMm3: number }>;
+    interferenceProbeError?: string;
   };
   requirements: {
     present: boolean;
@@ -104,13 +114,18 @@ function collectStrictBrepChecks(
   doc: StudioDoc,
   prefix: string,
   seenRevisions: Set<string>,
+  snapByRev: Map<string, ReturnType<typeof snapshotOf>>,
   out: BrepOutputCheck[],
 ): void {
   if (doc.nodes.length > 0) {
     const rev = revisionOf(doc);
     if (prefix === 'base' || !seenRevisions.has(rev)) {
       if (prefix !== 'base') seenRevisions.add(rev);
-      const snap = snapshotOf(doc);
+      let snap = snapByRev.get(rev);
+      if (!snap) {
+        snap = snapshotOf(doc);
+        snapByRev.set(rev, snap);
+      }
       for (const output of snap.outputs) {
         const rep = checkOutput(output);
         out.push({
@@ -132,7 +147,7 @@ function collectStrictBrepChecks(
   for (const inst of doc.instances ?? []) {
     if (inst.hidden) continue;
     const childPrefix = prefix === 'base' ? inst.id : `${prefix}/${inst.id}`;
-    collectStrictBrepChecks((inst as PartInstance).doc, childPrefix, seenRevisions, out);
+    collectStrictBrepChecks((inst as PartInstance).doc, childPrefix, seenRevisions, snapByRev, out);
   }
 }
 
@@ -256,11 +271,12 @@ export async function checkDocument(
 
   // 1. Strict B-rep checks across root doc and placed instance definitions
   const brepOutputs: BrepOutputCheck[] = [];
+  const snapByRev = new Map<string, ReturnType<typeof snapshotOf>>();
   let brepValid = true;
   let brepIssueCount = 0;
   let brepErrorDetail: string | undefined;
   try {
-    collectStrictBrepChecks(doc, 'base', new Set<string>(), brepOutputs);
+    collectStrictBrepChecks(doc, 'base', new Set<string>(), snapByRev, brepOutputs);
     for (const o of brepOutputs) {
       if (!o.valid) {
         brepValid = false;
@@ -316,24 +332,165 @@ export async function checkDocument(
     ...(p.pattern ? { pattern: p.pattern } : {}),
   }));
   const interferences: Array<{ a: string; b: string; overlapMm3: number }> = [];
-  if (hasAssembly && bodies.length > 1) {
+  let interferenceProbeError: string | undefined;
+  if (hasAssembly) {
     try {
-      const pairs = await interference(doc, bodies, evalFn);
-      for (const pair of pairs) {
-        if (typeof pair.overlap === 'number' && pair.overlap > 1e-6 && typeof pair.a === 'string' && typeof pair.b === 'string') {
-          interferences.push({ a: pair.a, b: pair.b, overlapMm3: roundNum(pair.overlap, 6) });
+      if (options.interferenceProbe) {
+        const pairs = await options.interferenceProbe(solved.doc, bodies, evalFn);
+        for (const pair of pairs) {
+          if (typeof pair.overlap === 'number' && pair.overlap > 1e-6 && typeof pair.a === 'string' && typeof pair.b === 'string') {
+            interferences.push({ a: pair.a, b: pair.b, overlapMm3: roundNum(pair.overlap, 6) });
+          }
+        }
+      } else {
+        if (bodies.length > 1) {
+          const pairs = await interference(solved.doc, bodies, evalFn);
+          for (const pair of pairs) {
+            if (typeof pair.overlap === 'number' && pair.overlap > 1e-6 && typeof pair.a === 'string' && typeof pair.b === 'string') {
+              interferences.push({ a: pair.a, b: pair.b, overlapMm3: roundNum(pair.overlap, 6) });
+            }
+          }
+        }
+        if ((solved.doc.instances?.length ?? 0) > 0) {
+          type MutMat3 = [number, number, number, number, number, number, number, number, number];
+          type MutVec3 = [number, number, number];
+          const IDENTITY: MutMat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+          type PlacedSolid = {
+            partId: string;
+            brep: Brep;
+            R: MutMat3;
+            t: MutVec3;
+            min: MutVec3;
+            max: MutVec3;
+            worldBrep?: Brep;
+          };
+          const placedSolids: PlacedSolid[] = [];
+          const getSnap = (d: StudioDoc): ReturnType<typeof snapshotOf> => {
+            const rev = revisionOf(d);
+            let s = snapByRev.get(rev);
+            if (!s) {
+              s = snapshotOf(d);
+              snapByRev.set(rev, s);
+            }
+            return s;
+          };
+          const applyMat3 = (m: MutMat3, v: readonly [number, number, number]): MutVec3 => [
+            m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+            m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+            m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+          ];
+          const worldBoundsOf = (brep: Brep, R: MutMat3, t: MutVec3): { min: MutVec3; max: MutVec3 } => {
+            const min: MutVec3 = [Infinity, Infinity, Infinity];
+            const max: MutVec3 = [-Infinity, -Infinity, -Infinity];
+            for (const v of brep.vertices) {
+              const p = v.point;
+              const wx = R[0] * p[0] + R[1] * p[1] + R[2] * p[2] + t[0];
+              const wy = R[3] * p[0] + R[4] * p[1] + R[5] * p[2] + t[1];
+              const wz = R[6] * p[0] + R[7] * p[1] + R[8] * p[2] + t[2];
+              if (wx < min[0]) min[0] = wx;
+              if (wy < min[1]) min[1] = wy;
+              if (wz < min[2]) min[2] = wz;
+              if (wx > max[0]) max[0] = wx;
+              if (wy > max[1]) max[1] = wy;
+              if (wz > max[2]) max[2] = wz;
+            }
+            return { min, max };
+          };
+          const collectSolids = (
+            partDoc: StudioDoc,
+            partId: string,
+            parentR: MutMat3,
+            parentT: MutVec3,
+          ) => {
+            if (partDoc.nodes.length > 0) {
+              const snap = getSnap(partDoc);
+              for (const out of snap.outputs) {
+                if (out.brep.bodies.some(b => b.kind === 'solid') && out.brep.vertices.length > 0) {
+                  const { min, max } = worldBoundsOf(out.brep, parentR, parentT);
+                  placedSolids.push({ partId, brep: out.brep, R: [...parentR], t: [...parentT], min, max });
+                }
+              }
+            }
+            for (const inst of partDoc.instances ?? []) {
+              if (inst.hidden) continue;
+              const localR = rotationMatrix(inst.rotation);
+              const worldR = matMul(parentR, localR);
+              const rOff = applyMat3(parentR, inst.position);
+              const worldT: MutVec3 = [parentT[0] + rOff[0], parentT[1] + rOff[1], parentT[2] + rOff[2]];
+              collectSolids(inst.doc, partId === 'base' ? inst.id : partId, worldR, worldT);
+            }
+          };
+          collectSolids(solved.doc, 'base', IDENTITY, [0, 0, 0]);
+          const getWorldBrep = (s: PlacedSolid): Brep => {
+            if (!s.worldBrep) {
+              const isId =
+                s.t[0] === 0 && s.t[1] === 0 && s.t[2] === 0
+                && s.R[0] === 1 && s.R[4] === 1 && s.R[8] === 1
+                && s.R[1] === 0 && s.R[2] === 0 && s.R[3] === 0 && s.R[5] === 0 && s.R[6] === 0 && s.R[7] === 0;
+              s.worldBrep = isId ? s.brep : transformBrep(s.brep, { matrix: [...s.R], offset: [...s.t] });
+            }
+            return s.worldBrep;
+          };
+          const pairOverlap = new Map<string, { a: string; b: string; overlap: number }>();
+          for (let i = 0; i < placedSolids.length; i++) {
+            const A = placedSolids[i];
+            for (let j = i + 1; j < placedSolids.length; j++) {
+              const B = placedSolids[j];
+              if (A.partId === B.partId) continue;
+              // Fast O(1) strict-penetration AABB pre-filter (skips disjoint and flush-mated faces)
+              if (
+                A.max[0] <= B.min[0] + 1e-6 || B.max[0] <= A.min[0] + 1e-6
+                || A.max[1] <= B.min[1] + 1e-6 || B.max[1] <= A.min[1] + 1e-6
+                || A.max[2] <= B.min[2] + 1e-6 || B.max[2] <= A.min[2] + 1e-6
+              ) {
+                continue;
+              }
+              let vol = 0;
+              try {
+                const inter = booleanAnalytic(getWorldBrep(A), getWorldBrep(B), 'intersection', { id: 'check_inter' });
+                if (inter && inter.faces.length > 0) {
+                  const mp = brepMassProperties(inter, 1);
+                  if (Number.isFinite(mp.volume) && mp.volume > 0) vol = mp.volume;
+                }
+              } catch {
+                vol = 0;
+              }
+              if (vol > 1e-6) {
+                const key = A.partId < B.partId ? `${A.partId}\0${B.partId}` : `${B.partId}\0${A.partId}`;
+                const prev = pairOverlap.get(key);
+                if (prev) prev.overlap += vol;
+                else pairOverlap.set(key, { a: A.partId < B.partId ? A.partId : B.partId, b: A.partId < B.partId ? B.partId : A.partId, overlap: vol });
+              }
+            }
+          }
+          for (const rec of pairOverlap.values()) {
+            interferences.push({ a: rec.a, b: rec.b, overlapMm3: roundNum(rec.overlap, 6) });
+          }
         }
       }
-    } catch {
-      // Non-fatal if interference probe cannot run on special body types; solve problems remain authoritative.
+    } catch (error) {
+      interferenceProbeError = error instanceof Error ? error.message : String(error);
     }
   }
-  const assemblyOk = assemblyProblems.length === 0;
-  if (!assemblyOk) {
+  const hasBlockingInterference = interferences.length > 0 && options.allowInterference !== true;
+  const assemblyOk = assemblyProblems.length === 0 && !hasBlockingInterference;
+  if (assemblyProblems.length > 0) {
     refusals.push({
       code: 'ASSEMBLY_SOLVE_FAILED',
       message: assemblyProblems[0]?.reason ?? 'Assembly mate solve failed.',
       details: { problemCount: assemblyProblems.length },
+    });
+  }
+  if (hasBlockingInterference) {
+    const totalOverlapMm3 = roundNum(interferences.reduce((s, p) => s + p.overlapMm3, 0), 6);
+    refusals.push({
+      code: 'ASSEMBLY_INTERFERENCE',
+      message: `Assembly has ${interferences.length} solid interference${interferences.length === 1 ? '' : 's'} (total ${totalOverlapMm3} mm³).`,
+      details: {
+        interferenceCount: interferences.length,
+        totalOverlapMm3,
+        pairs: interferences,
+      },
     });
   }
 
@@ -444,21 +601,48 @@ export async function checkDocument(
             },
     !hasAssembly
       ? { id: 'assembly', name: 'Assembly Mates & Interference', status: 'SKIP', reason: 'Document has no assembly instances or mates.' }
-      : assemblyOk
+      : assemblyProblems.length > 0
         ? {
-            id: 'assembly',
-            name: 'Assembly Mates & Interference',
-            status: 'PASS',
-            observation: { metric: 'assembly_problems', observed: 0, expected: 0 },
-          }
-        : {
             id: 'assembly',
             name: 'Assembly Mates & Interference',
             status: 'FAIL',
             gap: 'failed',
             observation: { metric: 'assembly_problems', observed: assemblyProblems.length, expected: 0 },
             reason: assemblyProblems[0]?.reason ?? 'Assembly mate solve failed.',
-          },
+          }
+        : hasBlockingInterference
+          ? {
+              id: 'assembly',
+              name: 'Assembly Mates & Interference',
+              status: 'FAIL',
+              gap: 'failed',
+              observation: {
+                metric: 'interference_count',
+                observed: interferences.length,
+                expected: 0,
+                detail: interferences.map(p => `${p.a}↔${p.b} (${p.overlapMm3} mm³)`).join(', '),
+              },
+              reason: `Assembly has ${interferences.length} solid interference${interferences.length === 1 ? '' : 's'}.`,
+            }
+          : interferenceProbeError !== undefined
+            ? {
+                id: 'assembly',
+                name: 'Assembly Mates & Interference',
+                status: 'NOT_RUN',
+                gap: 'cannot_measure',
+                reason: `Assembly interference probe failed: ${interferenceProbeError}`,
+              }
+            : {
+                id: 'assembly',
+                name: 'Assembly Mates & Interference',
+                status: 'PASS',
+                observation: {
+                  metric: 'assembly_problems',
+                  observed: 0,
+                  expected: 0,
+                  ...(interferences.length > 0 ? { detail: `${interferences.length} interference(s) allowed by policy` } : {}),
+                },
+              },
     !requirements.present
       ? { id: 'requirements', name: 'Specification Requirements', status: 'SKIP', reason: 'Document has no specification requirements.' }
       : requirements.hardFail
@@ -569,6 +753,7 @@ export async function checkDocument(
       mateCount: doc.mates?.length ?? 0,
       problems: assemblyProblems,
       interferences,
+      ...(interferenceProbeError !== undefined ? { interferenceProbeError } : {}),
     },
     requirements,
     evidence,
