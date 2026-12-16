@@ -78,7 +78,7 @@ export const providerManifest = {
     "index.ts": "98806bec70570264a8ec7f976af99e4b7655117305d21904b7d0a63cfbd294e2",
     "internal-types.ts": "29f39921c4a9806e2ade9126a5748b1a17cafb40a8ade1d67fc303cafe2916a8",
     "joint-motor.ts": "9a50b0d006ca2386cd2d79b8ba162f6850a5d08d3eb1c7d03460d606559b56ea",
-    "joints.ts": "b6d0ec667a96fc26ec43d9d812c5ffd0a3b7446d135bd9b18713059327c59181",
+    "joints.ts": "13c79024518971425b4c543b009a018b2cf290a47222d2c26b60575db72e9c99",
     "limits.ts": "748bad886bb7acf5fedc21b8251243b018858b7e5de2478c99fb86a9276c54c3",
     "math.ts": "77bdd6fe37be123c61e9a998b41d7926f5e1b0a8c3aa5034fcafd42810852fdf",
     "model-admission.ts": "c9bfc8432ad1b026b56abb77fcc39e22981ef31860bf8bb1d1cd1d400a1fe530",

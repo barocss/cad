@@ -9,14 +9,19 @@ export type VoxelPoint = [number, number, number];
 /** A scalar field on a grid: node (i, j, k) at o + h(i, j, k), its value phi[(k·n₁ + j)·n₀ + i]. */
 export interface VoxelField { readonly o: VoxelPoint; readonly h: number; readonly n: readonly [number, number, number]; readonly phi: Float64Array }
 
-/**
- * Whether each node of the grid (o, h, n) is inside a closed mesh, by the parity of a ray along +X: each row's crossings
- * with the triangles (the row's (y, z) against each triangle's YZ projection, barycentric), sorted, counted below each
- * node. A row through an edge or a vertex is the caller's to avoid (an irrational offset of the grid).
- */
-export function voxelInsideFlags(positions: ArrayLike<number>, indices: ArrayLike<number>, o: readonly number[], h: number, n: readonly number[]): Uint8Array {
+export const MAX_VOXEL_AXIS = 4096;
+export const MAX_VOXEL_CELLS = 16_000_000;
+
+function validateVoxelGrid(
+  o: readonly number[],
+  h: number,
+  n: readonly number[],
+  caller: string,
+  bufferLen?: number,
+  bufferName?: string,
+): number {
   if (!Number.isFinite(h) || !(h > 0)) {
-    throw new RangeError(`voxelInsideFlags requires a positive finite voxel spacing h (got ${h})`);
+    throw new RangeError(`${caller} requires a positive finite voxel spacing h (got ${h})`);
   }
   if (
     !n || n.length < 3
@@ -24,12 +29,39 @@ export function voxelInsideFlags(positions: ArrayLike<number>, indices: ArrayLik
     || !Number.isInteger(n[1]) || n[1] < 0
     || !Number.isInteger(n[2]) || n[2] < 0
   ) {
-    throw new RangeError(`voxelInsideFlags requires 3 non-negative finite integer grid dimensions n`);
+    throw new RangeError(`${caller} requires 3 non-negative finite integer grid dimensions n`);
+  }
+  if (n[0] > MAX_VOXEL_AXIS || n[1] > MAX_VOXEL_AXIS || n[2] > MAX_VOXEL_AXIS) {
+    throw new RangeError(
+      `${caller} grid axis (${n[0]}×${n[1]}×${n[2]}) exceeds safe per-axis limit (${MAX_VOXEL_AXIS})`,
+    );
   }
   if (!o || o.length < 3 || !Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2])) {
-    throw new RangeError(`voxelInsideFlags requires a finite 3D grid origin o`);
+    throw new RangeError(`${caller} requires a finite 3D grid origin o`);
   }
-  const T = packed(positions, indices), out = new Uint8Array(n[0] * n[1] * n[2]), nt = T.length / 9, xs: number[] = [];
+  const yz = n[1] * n[2];
+  const total = n[0] * yz;
+  if (!Number.isSafeInteger(yz) || !Number.isSafeInteger(total) || yz > MAX_VOXEL_CELLS || total > MAX_VOXEL_CELLS) {
+    throw new RangeError(
+      `${caller} grid size (${n[0]}×${n[1]}×${n[2]} = ${total} nodes) exceeds safe limit (${MAX_VOXEL_CELLS})`,
+    );
+  }
+  if (bufferLen !== undefined && bufferLen < total) {
+    throw new RangeError(
+      `${caller} ${bufferName ?? 'buffer'} length (${bufferLen}) is smaller than grid node count (${total})`,
+    );
+  }
+  return total;
+}
+
+/**
+ * Whether each node of the grid (o, h, n) is inside a closed mesh, by the parity of a ray along +X: each row's crossings
+ * with the triangles (the row's (y, z) against each triangle's YZ projection, barycentric), sorted, counted below each
+ * node. A row through an edge or a vertex is the caller's to avoid (an irrational offset of the grid).
+ */
+export function voxelInsideFlags(positions: ArrayLike<number>, indices: ArrayLike<number>, o: readonly number[], h: number, n: readonly number[]): Uint8Array {
+  const total = validateVoxelGrid(o, h, n, 'voxelInsideFlags');
+  const T = packed(positions, indices), out = new Uint8Array(total), nt = T.length / 9, xs: number[] = [];
   // (Triangles binned by row: each in the rows its YZ box covers.)
   const rows = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) {
@@ -67,7 +99,12 @@ function packed(P: ArrayLike<number>, I: ArrayLike<number>): Float64Array {
  * nearest query bounded by the cap.
  */
 export function voxelDepth(positions: ArrayLike<number>, indices: ArrayLike<number>, o: readonly number[], h: number, n: readonly number[], cap: number, inside: Uint8Array): Float64Array {
-  const bvh = triangleBvh(positions, indices), out = new Float64Array(n[0] * n[1] * n[2]), cap2 = cap * cap;
+  if (!inside) throw new RangeError('voxelDepth requires an inside flags array');
+  if (!Number.isFinite(cap) || cap < 0) {
+    throw new RangeError(`voxelDepth requires a finite non-negative cap (got ${cap})`);
+  }
+  const total = validateVoxelGrid(o, h, n, 'voxelDepth', inside.length, 'inside');
+  const bvh = triangleBvh(positions, indices), out = new Float64Array(total), cap2 = cap * cap;
   for (let k = 0; k < n[2]; k++) for (let j = 0; j < n[1]; j++) for (let i = 0; i < n[0]; i++) {
     const id = (k * n[1] + j) * n[0] + i; if (!inside[id]) continue;
     out[id] = Math.sqrt(nearestDistance2(bvh, o[0] + i * h, o[1] + j * h, o[2] + k * h, cap2));
@@ -98,7 +135,9 @@ const IDS = new Int32Array(4), PIN = new Int32Array(4), POUT = new Int32Array(4)
  * `edges` each vertex's grid edge (a·N + b, a < b, N the node count) for a later pass that moves it along its edge.
  */
 export function marchingTetrahedra(g: VoxelField): { positions: number[]; indices: number[]; edges: Float64Array } {
-  const m: March = { g, positions: [], indices: [], vert: new Map(), N: g.n[0] * g.n[1] * g.n[2] };
+  if (!g || !g.phi) throw new RangeError('marchingTetrahedra requires a VoxelField with phi array');
+  const total = validateVoxelGrid(g.o, g.h, g.n, 'marchingTetrahedra', g.phi.length, 'phi');
+  const m: March = { g, positions: [], indices: [], vert: new Map(), N: total };
   for (let k = 0; k + 1 < g.n[2]; k++) for (let j = 0; j + 1 < g.n[1]; j++) for (let i = 0; i + 1 < g.n[0]; i++) {
     for (let tt = 0; tt < 6; tt++) {
       const tet = VOXEL_TETRAHEDRA[tt]; let np = 0, nm = 0;

@@ -1,7 +1,7 @@
 import type { Body, Joint, PhysicsHingeMotorConfig, PhysicsJointState, Quat, Vec3 } from './internal-types.js';
 import { ID, MAX_STEP_DISPLACEMENT_M } from './limits.js';
 import { error, record, fields, finite, vector } from './validation.js';
-import { sub, worldPoint, multiplyQuaternion, inverse, dot, scale, rotate, inertia } from './math.js';
+import { add, cross, sub, worldPoint, multiplyQuaternion, inverse, dot, scale, rotate, inertia } from './math.js';
 import { projectDynamicFixedJoint } from './dynamic-fixed-joint.js';
 import { projectDynamicHingeJoint } from './dynamic-hinge-joint.js';
 
@@ -87,34 +87,70 @@ export function projectJoint(joint: Joint, next: Body[], previous: Body[], dt: n
   const beforeVelocity = [...b.velocityMps] as Vec3;
   const beforeAngular = [...b.angularVelocityRadps] as Vec3;
   let targetOrientation: Quat, angleRad: number | undefined;
+  let linearImpulseNs: Vec3;
+  let angularImpulseNms: Vec3;
   if (joint.kind === 'fixed') {
     targetOrientation = multiplyQuaternion(a.orientation, joint.referenceOrientation);
     b.angularVelocityRadps = [0, 0, 0];
+    const norm = Math.hypot(...targetOrientation);
+    b.orientation = targetOrientation.map((value) => value / norm) as Quat;
+    const targetPosition = sub(worldPoint(a, joint.anchorALocalM), rotate(b.orientation, joint.anchorBLocalM));
+    if (Math.hypot(...sub(targetPosition, b.positionM)) > MAX_STEP_DISPLACEMENT_M) {
+      error('NUMERIC_LIMIT', `${joint.id} projection exceeded movement limit`);
+    }
+    b.positionM = targetPosition;
+    b.velocityMps = scale(sub(targetPosition, previous[joint.bIndex].positionM), 1 / dt);
+    linearImpulseNs = scale(sub(b.velocityMps, beforeVelocity), 1 / b.inverseMass);
+    angularImpulseNms = inertia(b, sub(b.angularVelocityRadps, beforeAngular));
   } else {
     const axis = joint.axisWorld!;
-    const delta = multiplyQuaternion(b.orientation, inverse(joint.referenceOrientation));
-    const signed = dot([delta[0], delta[1], delta[2]], axis);
-    const raw = 2 * Math.atan2(signed, delta[3]);
-    const wrapped = raw > Math.PI ? raw - 2 * Math.PI : raw < -Math.PI ? raw + 2 * Math.PI : raw;
-    angleRad = Math.max(joint.limitRad![0], Math.min(joint.limitRad![1], wrapped));
+    const prevBody = previous[joint.bIndex];
+    const angleOf = (q: Quat): number => {
+      const delta = multiplyQuaternion(q, inverse(joint.referenceOrientation));
+      const signed = dot([delta[0], delta[1], delta[2]], axis);
+      const raw = 2 * Math.atan2(signed, delta[3]);
+      return raw > Math.PI ? raw - 2 * Math.PI : raw < -Math.PI ? raw + 2 * Math.PI : raw;
+    };
+    const prevAngle = angleOf(prevBody.orientation);
+    const curAngle = angleOf(b.orientation);
+
+    // Couple linear velocity / gravity impulse about the hinge pivot into angular speed via
+    // exact conservation of angular momentum about the pivot and Steiner's parallel-axis theorem (#4537):
+    //   omega = (u · (I_com ω) + m u · (r × (v_B - v_A))) / (u · (I_com u) + m ||u × r||²)
+    const rPivotToCom = scale(rotate(prevBody.orientation, joint.anchorBLocalM), -1);
+    const uCrossR = cross(axis, rPivotToCom);
+    const iComAxis = dot(axis, inertia(b, axis));
+    const mass = 1 / b.inverseMass;
+    const iPivot = iComAxis + mass * dot(uCrossR, uCrossR);
+    const vRel = sub(b.velocityMps, a.velocityMps);
+    const lPivot = dot(axis, inertia(b, b.angularVelocityRadps)) + mass * dot(axis, cross(rPivotToCom, vRel));
+    let speed = iPivot > 0 ? lPivot / iPivot : dot(b.angularVelocityRadps, axis);
+
+    const unclamped = speed === 0 ? curAngle : prevAngle + speed * dt;
+    angleRad = Math.max(joint.limitRad![0], Math.min(joint.limitRad![1], unclamped));
+    if ((angleRad === joint.limitRad![0] && speed < 0) ||
+      (angleRad === joint.limitRad![1] && speed > 0)) speed = 0;
+
     const half = angleRad / 2;
     targetOrientation = multiplyQuaternion([axis[0] * Math.sin(half), axis[1] * Math.sin(half),
       axis[2] * Math.sin(half), Math.cos(half)], joint.referenceOrientation);
-    let speed = dot(b.angularVelocityRadps, axis);
-    if ((angleRad === joint.limitRad![0] && speed < 0) ||
-      (angleRad === joint.limitRad![1] && speed > 0)) speed = 0;
+    const norm = Math.hypot(...targetOrientation);
+    b.orientation = targetOrientation.map((value) => value / norm) as Quat;
+    const rNew = scale(rotate(b.orientation, joint.anchorBLocalM), -1);
+    const targetPosition = add(worldPoint(a, joint.anchorALocalM), rNew);
+    if (Math.hypot(...sub(targetPosition, b.positionM)) > MAX_STEP_DISPLACEMENT_M) {
+      error('NUMERIC_LIMIT', `${joint.id} projection exceeded movement limit`);
+    }
     b.angularVelocityRadps = scale(axis, speed);
+    b.positionM = targetPosition;
+    b.velocityMps = add(a.velocityMps, cross(b.angularVelocityRadps, rNew));
+    linearImpulseNs = scale(sub(b.velocityMps, beforeVelocity), 1 / b.inverseMass);
+    // Constraint torque about the hinge pivot excludes the pivot-force lever torque (-r × J_linear),
+    // so free swing under gravity does not report spurious axial constraint reaction torque (#4537).
+    angularImpulseNms = add(inertia(b, sub(b.angularVelocityRadps, beforeAngular)), cross(rPivotToCom, linearImpulseNs));
   }
-  const norm = Math.hypot(...targetOrientation);
-  b.orientation = targetOrientation.map((value) => value / norm) as Quat;
-  const targetPosition = sub(worldPoint(a, joint.anchorALocalM), rotate(b.orientation, joint.anchorBLocalM));
-  if (Math.hypot(...sub(targetPosition, b.positionM)) > MAX_STEP_DISPLACEMENT_M) {
-    error('NUMERIC_LIMIT', `${joint.id} projection exceeded movement limit`);
-  }
-  b.positionM = targetPosition;
-  b.velocityMps = scale(sub(targetPosition, previous[joint.bIndex].positionM), 1 / dt);
   return { id: joint.id, kind: joint.kind, aId: a.id, bId: b.id,
-    linearImpulseNs: scale(sub(b.velocityMps, beforeVelocity), 1 / b.inverseMass),
-    angularImpulseNms: inertia(b, sub(b.angularVelocityRadps, beforeAngular)),
+    linearImpulseNs,
+    angularImpulseNms,
     ...(angleRad === undefined ? {} : { angleRad }) };
 }
