@@ -64,7 +64,7 @@ export const providerManifest = {
     "dynamic-anchor-pair.ts": "8ff622a6ce007e5e7fcb43f0b7c08521615ddacbc8195cde1ac4f574304b579d",
     "dynamic-fixed-joint.ts": "f5a0fa82c062c7406f6edfeb2aeb169c927ddd8d0965957f630f87e118c52dfa",
     "dynamic-hinge-joint.ts": "69c816393446b6e06d66849840ecf88a7d28baf72bd30c792180616f55e455f2",
-    "engineering/mbd-solver.ts": "59142e620162d957d3a11a4c0b8ceeaa3aa5d209ab044acac68dcdf53f98caef",
+    "engineering/mbd-solver.ts": "a745d0ac126647a43ea07a9cd4d201953cec4e63d36c0850acabdb259138d962",
     "fluid/boundary.ts": "ba35dd2c09d811bf632ab35f8403c3632a8f8612605873b6edd7f4ad355dd58c",
     "fluid/constants.ts": "1eb1222c808e34501b19c226cba9c75a472bfb4897d31435f8588578b582c8ec",
     "fluid/diagnostics.ts": "e983d0c68fba92c3ccf81011d26b2f0a22fe27aa2627ec0db87148a1c1037215",

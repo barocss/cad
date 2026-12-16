@@ -139,6 +139,7 @@ const TWO_PI = 2 * Math.PI;
 const MOD_TRAP_A = (8 * Math.PI) / (Math.PI + 2);
 const MAX_RK4_STEPS = 10_000_000;
 const MAX_CAM_TOTAL_SUBSTEPS = 10_000_000;
+const MAX_CAM_AUTO_SUBSTEPS = 500_000;
 const VALID_CAM_LAWS: ReadonlySet<MbdCamLaw> = new Set<MbdCamLaw>([
   'harmonic',
   'cycloidal',
@@ -278,7 +279,7 @@ function compileCamSegments(segments: readonly MbdCamSegment[]): CompiledSegment
       throw new RangeError(`segments[${i}].angleDeg must be finite and > 0`);
     }
     const nextLiftMM = seg.toLiftMM !== undefined
-      ? assertFinite(seg.toLiftMM, `segments[${i}].toLiftMM`)
+      ? assertNonNegativeFinite(seg.toLiftMM, `segments[${i}].toLiftMM`)
       : prevLiftMM;
     const law = seg.law ?? 'polynomial-345';
     if (!VALID_CAM_LAWS.has(law)) {
@@ -479,9 +480,56 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   const omega = (rpm * TWO_PI) / 60;
   const cycleDurationS = TWO_PI / omega;
   const dtOut = cycleDurationS / outputSamples;
-  const dt = dtOut / substeps;
-  if (!Number.isFinite(omega) || omega <= 0 || !Number.isFinite(cycleDurationS) || cycleDurationS <= 0 || !Number.isFinite(dt) || dt <= 0) {
+  if (!Number.isFinite(omega) || omega <= 0 || !Number.isFinite(cycleDurationS) || cycleDurationS <= 0 || !Number.isFinite(dtOut) || dtOut <= 0) {
     throw new RangeError('Derived cam angular velocity and integration time step must be finite and > 0');
+  }
+
+  // Estimate linearized Hertzian contact + return-spring + damping spectral radius and either
+  // refine substeps into the explicit RK4 stability region or fail fast instead of diverging to NaN (#4277).
+  let maxProfileLiftM = 0;
+  let maxProfileAccMPerS2 = 0;
+  for (let i = 0; i < compiled.length; i++) {
+    const seg = compiled[i];
+    if (seg.fromM > maxProfileLiftM) maxProfileLiftM = seg.fromM;
+    if (seg.toM > maxProfileLiftM) maxProfileLiftM = seg.toM;
+    for (let k = 0; k <= 8; k++) {
+      const th = seg.startRad + (seg.spanRad * k) / 8;
+      const [, , spp] = sampleCamProfileMeters(compiled, th);
+      const acc = Math.abs(spp) * omega * omega;
+      if (acc > maxProfileAccMPerS2) maxProfileAccMPerS2 = acc;
+    }
+  }
+  const fRefN = Math.max(
+    1,
+    fPreload + kSpring * maxProfileLiftM + m * Math.abs(g) + m * maxProfileAccMPerS2,
+  );
+  const kContactLin = 1.5 * Math.pow(kHertz, 2 / 3) * Math.pow(fRefN, 1 / 3);
+  const kEff = kSpring + kContactLin;
+  const cEff = cGuide + cContact;
+  const omegaN = Math.sqrt(kEff / m);
+  const zeta = kEff > 0 ? cEff / (2 * Math.sqrt(kEff * m)) : 0;
+  const spectralRadius = zeta <= 1 ? omegaN : omegaN * (zeta + Math.sqrt(zeta * zeta - 1));
+  const maxStableLambdaDt = zeta <= 1 ? 2 * Math.SQRT2 : 2.785;
+  let effectiveSubsteps = substeps;
+  if (!Number.isFinite(spectralRadius)) {
+    throw new RangeError(
+      `simulateCamFollowerMbd: non-finite linearized spectral radius for followerMassKg=${m}, springStiffnessNPerM=${kSpring}, hertzStiffnessNPerM15=${kHertz}`,
+    );
+  }
+  if (spectralRadius * (dtOut / effectiveSubsteps) > maxStableLambdaDt * 0.75) {
+    const neededSubsteps = Math.ceil((spectralRadius * dtOut) / (maxStableLambdaDt * 0.55));
+    const neededTotal = totalSteps * neededSubsteps;
+    const autoCap = Math.max(totalSubsteps, MAX_CAM_AUTO_SUBSTEPS);
+    if (!Number.isFinite(neededTotal) || neededTotal > autoCap || neededTotal > MAX_CAM_TOTAL_SUBSTEPS) {
+      throw new RangeError(
+        `simulateCamFollowerMbd: system stiffness/damping-to-mass ratio (|lambda|*dt=${(spectralRadius * (dtOut / substeps)).toPrecision(4)} > ${maxStableLambdaDt.toFixed(3)}) exceeds explicit RK4 stability limit (requires ${neededSubsteps} substeps/sample, ${neededTotal} total > ${autoCap})`,
+      );
+    }
+    effectiveSubsteps = neededSubsteps;
+  }
+  const dt = dtOut / effectiveSubsteps;
+  if (!Number.isFinite(dt) || dt <= 0) {
+    throw new RangeError('Derived cam integration time step must be finite and > 0');
   }
 
   // Initial static equilibrium at theta = 0 (s = 0) under preload + gravity
@@ -635,7 +683,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     }
 
     // Advance substeps using RK4
-    for (let s = 0; s < substeps; s++) {
+    for (let s = 0; s < effectiveSubsteps; s++) {
       const th0 = omega * t;
       const thMid = omega * (t + 0.5 * dt);
       const th1 = omega * (t + dt);
@@ -672,6 +720,11 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       y += (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
       v += (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
       t += dt;
+      if (!Number.isFinite(y) || !Number.isFinite(v)) {
+        throw new RangeError(
+          `simulateCamFollowerMbd: numerical divergence (non-finite state) at output step ${outIdx}, substep ${s + 1}`,
+        );
+      }
     }
   }
 
