@@ -72,9 +72,13 @@ interface SurfaceEvaluators { readonly d1: (u: number, v: number) => SurfaceD1Re
 const evaluatorsOf = (surface: Surface): SurfaceEvaluators => ({ d1: surfaceD1Evaluator(surface), d2: undefined });
 export function surfaceSeedGrid(surface: Surface, n = 24): SurfaceSeedGrid {
   const D = surfaceDomain(surface), points = new Float64Array(3 * (n + 1) * (n + 1));
-  for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) {
-    const p = evaluateSurface(surface, D.u[0] + (D.u[1] - D.u[0]) * i / n, D.v[0] + (D.v[1] - D.v[0]) * j / n), k = 3 * (i * (n + 1) + j);
-    points[k] = p[0]; points[k + 1] = p[1]; points[k + 2] = p[2];
+  for (let i = 0; i <= n; i++) {
+    const u = i === 0 ? D.u[0] : (i === n ? D.u[1] : Math.min(D.u[1], Math.max(D.u[0], D.u[0] + (D.u[1] - D.u[0]) * i / n)));
+    for (let j = 0; j <= n; j++) {
+      const v = j === 0 ? D.v[0] : (j === n ? D.v[1] : Math.min(D.v[1], Math.max(D.v[0], D.v[0] + (D.v[1] - D.v[0]) * j / n)));
+      const p = evaluateSurface(surface, u, v), k = 3 * (i * (n + 1) + j);
+      points[k] = p[0]; points[k + 1] = p[1]; points[k + 2] = p[2];
+    }
   }
   return { n, u: D.u, v: D.v, points, surface, evaluators: evaluatorsOf(surface) };
 }

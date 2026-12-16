@@ -4,7 +4,7 @@
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
-import { add, len, scale, sub } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
 import {
@@ -262,6 +262,44 @@ function alignSectionSamples(
     return out;
   };
 
+  const sectionFrameOf = (pts: readonly Point[]): { centroid: Point; normal: Point | null } => {
+    const n = closed ? pts.length - 1 : pts.length;
+    const count = Math.max(1, n);
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = 0; i < count; i++) {
+      cx += pts[i][0]; cy += pts[i][1]; cz += pts[i][2];
+    }
+    const centroid: Point = [cx / count, cy / count, cz / count];
+    if (!closed || count < 3) return { centroid, normal: null };
+    let ax = 0, ay = 0, az = 0;
+    let r2Max = 0;
+    for (let i = 0; i < count; i++) {
+      const a = sub(pts[i], centroid);
+      const b = sub(pts[(i + 1) % count], centroid);
+      r2Max = Math.max(r2Max, dot(a, a));
+      const c = cross(a, b);
+      ax += c[0]; ay += c[1]; az += c[2];
+    }
+    const aLen = Math.hypot(ax, ay, az);
+    if (aLen <= 1e-8 * Math.max(1e-12, r2Max)) return { centroid, normal: null };
+    return { centroid, normal: [ax / aLen, ay / aLen, az / aLen] };
+  };
+
+  // Minimal SO(3) rotation mapping unit vector nFrom -> nTo (parallel transport of section frame, #4421).
+  const transportVec = (v: Point, nFrom: Point, nTo: Point): Point => {
+    const c = dot(nFrom, nTo);
+    if (c >= 1 - 1e-12) return v;
+    if (c <= -1 + 1e-12) return v;
+    const axis = cross(nFrom, nTo);
+    const s2 = dot(axis, axis);
+    if (s2 <= 1e-24) return v;
+    const k = scale(axis, 1 / Math.sqrt(s2));
+    const sinT = Math.sqrt(s2);
+    const kCrossV = cross(k, v);
+    const kDotV = dot(k, v);
+    return add(add(scale(v, c), scale(kCrossV, sinT)), scale(k, kDotV * (1 - c)));
+  };
+
   result.push(sampleOne(samplers[0], 0, false));
   shiftsUsed.push(0);
   reversedUsed.push(false);
@@ -273,19 +311,63 @@ function alignSectionSamples(
       continue;
     }
     const prev = result[k - 1];
+    const prevFrame = sectionFrameOf(prev);
+    const baseCand = sampleOne(samplers[k], 0, false);
+    const candFrameFwd = sectionFrameOf(baseCand);
+    const chord = sub(candFrameFwd.centroid, prevFrame.centroid);
+    const chordLen = len(chord);
+    const chordDir = chordLen > 1e-9 ? scale(chord, 1 / chordLen) : null;
+
+    // For closed sections along a curved path (e.g. 90-degree torus/elbow), raw 3D Euclidean distance
+    // is invariant to 180-degree section reflection; filter reversals using Newell-normal consistency
+    // along the inter-section chord and evaluate seam shift via parallel-transported relative vectors (#4421).
+    let allowedRevs: readonly boolean[] = [false, true];
+    const hasNormals = closed && prevFrame.normal !== null && candFrameFwd.normal !== null;
+    if (hasNormals) {
+      const nPrev = prevFrame.normal!;
+      const nCand = candFrameFwd.normal!;
+      let consistentFwd: boolean | null = null;
+      if (chordDir) {
+        const dp = dot(nPrev, chordDir);
+        const dc = dot(nCand, chordDir);
+        if (Math.abs(dp) > 0.05 && Math.abs(dc) > 0.05) {
+          consistentFwd = dp * dc > 0;
+        }
+      }
+      if (consistentFwd === null) {
+        const nn = dot(nPrev, nCand);
+        if (Math.abs(nn) > 0.05) consistentFwd = nn > 0;
+      }
+      if (consistentFwd !== null) {
+        allowedRevs = [consistentFwd ? false : true];
+      }
+    }
+
     let bestPts: Point[] = [];
     let bestCost = Infinity;
     let bestShift = 0;
     let bestRev = false;
     const shifts = closed ? 64 : 1;
-    for (const rev of [false, true]) {
+    for (const rev of allowedRevs) {
+      const nCand = hasNormals ? (rev ? scale(candFrameFwd.normal!, -1) : candFrameFwd.normal!) : null;
+      const useTransport = hasNormals && nCand !== null && dot(prevFrame.normal!, nCand) > -0.9999;
+      const prevRelTransported = useTransport
+        ? prev.map(p => transportVec(sub(p, prevFrame.centroid), prevFrame.normal!, nCand!))
+        : null;
       for (let si = 0; si < shifts; si++) {
         const shift = si / shifts;
         const cand = sampleOne(samplers[k], shift, rev);
         let cost = 0;
-        for (let i = 0; i < sampleCount; i++) {
-          const d = sub(cand[i], prev[i]);
-          cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (prevRelTransported) {
+          for (let i = 0; i < sampleCount; i++) {
+            const d = sub(sub(cand[i], candFrameFwd.centroid), prevRelTransported[i]);
+            cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          }
+        } else {
+          for (let i = 0; i < sampleCount; i++) {
+            const d = sub(cand[i], prev[i]);
+            cost += d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+          }
         }
         if (cost < bestCost) {
           bestCost = cost;

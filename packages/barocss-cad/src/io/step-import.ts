@@ -558,7 +558,46 @@ export function stepGeometryRecipeKey(source: string, normalize?: RecipeLengthUn
   }
   return JSON.stringify(records);
 }
-const expand = (values: readonly number[], mults: readonly number[]) => values.flatMap((v, k) => Array(mults[k]).fill(v) as number[]);
+const MAX_STEP_BSPLINE_KNOTS = 200_000;
+const expand = (
+  values: readonly number[],
+  mults: readonly number[],
+  degree: number,
+  cpCount: number,
+): number[] => {
+  if (!Number.isInteger(degree) || degree < 1 || cpCount < degree + 1) {
+    refuse(`B-spline degree (${degree}) and control point count (${cpCount}) are invalid`);
+  }
+  if (values.length === 0 || values.length !== mults.length) {
+    refuse(`B-spline knot values (${values.length}) and multiplicities (${mults.length}) must have matching non-empty lengths`);
+  }
+  const expectedTotal = cpCount + degree + 1;
+  if (!Number.isSafeInteger(expectedTotal) || expectedTotal > MAX_STEP_BSPLINE_KNOTS) {
+    refuse(`B-spline knot count (${expectedTotal}) exceeds maximum safe limit (${MAX_STEP_BSPLINE_KNOTS})`);
+  }
+  let total = 0;
+  for (let k = 0; k < mults.length; k++) {
+    const m = mults[k];
+    if (!Number.isInteger(m) || m < 1 || m > expectedTotal) {
+      refuse(`B-spline knot multiplicity ${m} at index ${k} must be an integer in [1, ${expectedTotal}]`);
+    }
+    total += m;
+    if (total > expectedTotal) {
+      refuse(`B-spline knot multiplicity sum exceeds expected knot count (${expectedTotal})`);
+    }
+  }
+  if (total !== expectedTotal) {
+    refuse(`B-spline knot multiplicity sum (${total}) does not match controlPoints + degree + 1 (${expectedTotal})`);
+  }
+  const out = new Array<number>(total);
+  let pos = 0;
+  for (let k = 0; k < values.length; k++) {
+    const v = values[k];
+    const m = mults[k];
+    for (let j = 0; j < m; j++) out[pos++] = v;
+  }
+  return out;
+};
 const TAU = 2 * Math.PI;
 const wrap = (a: number) => ((a % TAU) + TAU) % TAU;
 /** Deduplicate periodic angles in `[0, 2π)` with angular tolerance so sub-`1e-7` rad wrap-around seam slivers merge cleanly. */
@@ -1568,12 +1607,14 @@ export function importStepSolidsFromData(
   };
   function bsplineOf(e: Entity): Curve | null {
     let c: Curve | null = null;
-    if (e.type === 'B_SPLINE_CURVE_WITH_KNOTS') { const g = e.args; c = { kind: 'curve', id: 'c', degree: num(g[1]), controlPoints: list(g[2]).map(pointOf), knots: expand(list(g[7]).map(num), list(g[6]).map(num)), weights: list(g[2]).map(() => 1) }; }
-    else {
+    if (e.type === 'B_SPLINE_CURVE_WITH_KNOTS') {
+      const g = e.args, degree = num(g[1]), controlPoints = list(g[2]).map(pointOf);
+      c = { kind: 'curve', id: 'c', degree, controlPoints, knots: expand(list(g[7]).map(num), list(g[6]).map(num), degree, controlPoints.length), weights: controlPoints.map(() => 1) };
+    } else {
       const parts = splineParts(e, 'CURVE');
       if (parts) {
-        const { base: bc, knots: kn, weights: w } = parts;
-        c = { kind: 'curve', id: 'c', degree: num(bc[0]), controlPoints: list(bc[1]).map(pointOf), knots: expand(list(kn[1]).map(num), list(kn[0]).map(num)), weights: w ? list(w.args[0]).map(num) : list(bc[1]).map(() => 1) };
+        const { base: bc, knots: kn, weights: w } = parts, degree = num(bc[0]), controlPoints = list(bc[1]).map(pointOf);
+        c = { kind: 'curve', id: 'c', degree, controlPoints, knots: expand(list(kn[1]).map(num), list(kn[0]).map(num), degree, controlPoints.length), weights: w ? list(w.args[0]).map(num) : controlPoints.map(() => 1) };
       }
     }
     if (c) {
@@ -1644,13 +1685,15 @@ export function importStepSolidsFromData(
   const bsplineSurfaceOf = (e: Entity): Surface | null => {
     let s: Surface | null = null;
     if (e.type === 'B_SPLINE_SURFACE_WITH_KNOTS') {
-      const g = e.args, rows = list(g[3]).map(r => list(r).map(pointOf));
-      s = { kind: 'surface', id: 's', degreeU: num(g[1]), degreeV: num(g[2]), controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num)), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num)), weights: rows.map(r => r.map(() => 1)) };
+      const g = e.args, degreeU = num(g[1]), degreeV = num(g[2]), rows = list(g[3]).map(r => list(r).map(pointOf));
+      const cpU = rows.length, cpV = rows[0]?.length ?? 0;
+      s = { kind: 'surface', id: 's', degreeU, degreeV, controlPoints: rows, knotsU: expand(list(g[10]).map(num), list(g[8]).map(num), degreeU, cpU), knotsV: expand(list(g[11]).map(num), list(g[9]).map(num), degreeV, cpV), weights: rows.map(r => r.map(() => 1)) };
     } else {
       const spline = splineParts(e, 'SURFACE');
       if (spline) {
-        const { base: bs, knots: kn, weights: w } = spline, rows = list(bs[2]).map(r => list(r).map(pointOf));
-        s = { kind: 'surface', id: 's', degreeU: num(bs[0]), degreeV: num(bs[1]), controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num)), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num)), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
+        const { base: bs, knots: kn, weights: w } = spline, degreeU = num(bs[0]), degreeV = num(bs[1]), rows = list(bs[2]).map(r => list(r).map(pointOf));
+        const cpU = rows.length, cpV = rows[0]?.length ?? 0;
+        s = { kind: 'surface', id: 's', degreeU, degreeV, controlPoints: rows, knotsU: expand(list(kn[2]).map(num), list(kn[0]).map(num), degreeU, cpU), knotsV: expand(list(kn[3]).map(num), list(kn[1]).map(num), degreeV, cpV), weights: w ? list(w.args[0]).map(r => list(r).map(num)) : rows.map(r => r.map(() => 1)) };
       }
     }
     if (s) {

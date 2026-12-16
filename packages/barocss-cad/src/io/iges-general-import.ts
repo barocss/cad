@@ -1000,8 +1000,15 @@ export function importGeneralIGES(
         return [makeArcCurve(makeId('arc', dePtr), center, uAxis, vAxis, radius, aStart, sweep)];
       }
 
+      const MAX_IGES_DEGREE = 32;
+      const MAX_IGES_CURVE_POLES = 100_000;
+      const MAX_IGES_COMPOSITE_CHILDREN = 100_000;
+
       if (entry.entityType === 102) {
         const count = parseIntField(p[1], 0);
+        if (count < 0 || count > MAX_IGES_COMPOSITE_CHILDREN || 2 + count > p.length) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 102 composite curve count ${count} exceeds available parameters (${p.length}) at DE #${dePtr}.`);
+        }
         const out: Curve[] = [];
         for (let k = 0; k < count; k++) {
           const subDe = parseIntField(p[2 + k], 0);
@@ -1015,7 +1022,14 @@ export function importGeneralIGES(
         const m = parseIntField(p[2], 1); // degree
         const poleCount = k + 1;
         const knotCount = k + m + 2;
-        if (poleCount < 2 || m < 1) return [];
+        if (k < 1 || poleCount < 2 || m < 1) return [];
+        if (m > MAX_IGES_DEGREE || poleCount > MAX_IGES_CURVE_POLES) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 126 B-spline curve exceeds safe bounds (poles=${poleCount}, degree=${m}) at DE #${dePtr}.`);
+        }
+        const needed = 7 + knotCount + 4 * poleCount;
+        if (!Number.isSafeInteger(needed) || needed > p.length) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 126 B-spline curve requires ${needed} parameters but only ${p.length} are present at DE #${dePtr}.`);
+        }
         let cursor = 7;
         const rawKnots: number[] = [];
         for (let i = 0; i < knotCount; i++) rawKnots.push(parseIgesReal(p[cursor++], 0));
@@ -1076,13 +1090,23 @@ export function importGeneralIGES(
 
     try {
       if (entry.entityType === 128) {
+        const MAX_IGES_SURFACE_DEGREE = 32;
+        const MAX_IGES_SURFACE_POLES = 250_000;
         const k1 = parseIntField(p[1], 0); // nu - 1
         const k2 = parseIntField(p[2], 0); // nv - 1
         const m1 = parseIntField(p[3], 1); // degreeU
         const m2 = parseIntField(p[4], 1); // degreeV
         const nu = k1 + 1;
         const nv = k2 + 1;
-        if (nu < 2 || nv < 2 || m1 < 1 || m2 < 1) return null;
+        if (k1 < 1 || k2 < 1 || nu < 2 || nv < 2 || m1 < 1 || m2 < 1) return null;
+        const totalPoles = nu * nv;
+        if (m1 > MAX_IGES_SURFACE_DEGREE || m2 > MAX_IGES_SURFACE_DEGREE || !Number.isSafeInteger(totalPoles) || totalPoles > MAX_IGES_SURFACE_POLES) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 128 B-spline surface exceeds safe bounds (nu=${nu}, nv=${nv}, degU=${m1}, degV=${m2}) at DE #${dePtr}.`);
+        }
+        const needed = 10 + (nu + m1 + 1) + (nv + m2 + 1) + 4 * totalPoles;
+        if (!Number.isSafeInteger(needed) || needed > p.length) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 128 B-spline surface requires ${needed} parameters but only ${p.length} are present at DE #${dePtr}.`);
+        }
         let cursor = 10;
         const rawKnotsU: number[] = [];
         for (let i = 0; i < nu + m1 + 1; i++) rawKnotsU.push(parseIgesReal(p[cursor++], 0));

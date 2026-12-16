@@ -177,7 +177,33 @@ function resolveOpenBoundaryEdges(
 
 /** Extend open sheet boundary edges linearly (tangent) or naturally (curvature-preserving G2 osculating). */
 export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurfaceResult {
-  const id = options.id ?? 'extend_surface';
+  const baseId = options.id ?? 'extend_surface';
+  // Ensure newly created vertex/edge/face/surface/shell IDs and face names never collide
+  // with existing IDs on chained extendSurfaceSheet calls (#4407).
+  const existingIds = new Set<string>();
+  for (const v of options.brep.vertices) existingIds.add(v.id);
+  for (const e of options.brep.edges) existingIds.add(e.id);
+  for (const f of options.brep.faces) {
+    existingIds.add(f.id);
+    if (f.name) existingIds.add(f.name);
+    if (f.surface && 'id' in f.surface && typeof f.surface.id === 'string') existingIds.add(f.surface.id);
+  }
+  for (const s of options.brep.shells) existingIds.add(s.id);
+  for (const b of options.brep.bodies) existingIds.add(b.id);
+  const prefixCollides = (cand: string): boolean => {
+    const pUnder = `${cand}_`;
+    const pDot = `${cand}.`;
+    for (const eid of existingIds) {
+      if (eid === cand || eid.startsWith(pUnder) || eid.startsWith(pDot)) return true;
+    }
+    return false;
+  };
+  let id = baseId;
+  if (prefixCollides(id)) {
+    let suffix = 2;
+    while (prefixCollides(`${baseId}_${suffix}`)) suffix++;
+    id = `${baseId}_${suffix}`;
+  }
   const distance = options.distance;
   const mode: ExtendSurfaceMode = options.mode ?? 'natural';
   if (!(typeof distance === 'number' && Number.isFinite(distance) && distance > 0)) {
