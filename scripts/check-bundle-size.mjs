@@ -167,7 +167,7 @@ const ENTRYPOINTS = Object.freeze([
   Object.freeze({
     id: '@barocss/cad/api#part',
     description: 'Full universal parametric part() evaluator (all 60+ feature kinds)',
-    budgetGzipKb: 1260,
+    budgetGzipKb: 1300,
     external: NO_EXTERNALS,
     contents: `
       import { part } from '@barocss/cad/api';

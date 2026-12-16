@@ -675,6 +675,79 @@ const VALID_BEAM_CAP_MODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Spatially weld coincident mesh vertices (using a 27-neighbor 3D hash grid so cell-boundary
+ * pairs never miss) to collapse per-face split vertices from `tessellateBrep` into a shared
+ * manifold vertex index table (#4380).
+ */
+function weldMeshVertices3D(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+  tol = 1e-5,
+): {
+  readonly positions: Float64Array;
+  readonly indices: Uint32Array;
+  readonly remap: Uint32Array;
+  readonly vertexCount: number;
+} {
+  const rawVertCount = Math.floor(positions.length / 3);
+  const remap = new Uint32Array(rawVertCount);
+  const cellSize = Math.max(tol * 2, 1e-5);
+  const tol2 = tol * tol;
+  const grid = new Map<string, number[]>();
+  const outPos: number[] = [];
+
+  for (let vi = 0; vi < rawVertCount; vi++) {
+    const x = positions[vi * 3];
+    const y = positions[vi * 3 + 1];
+    const z = positions[vi * 3 + 2];
+    const cx = Math.floor(x / cellSize);
+    const cy = Math.floor(y / cellSize);
+    const cz = Math.floor(z / cellSize);
+    let found = -1;
+    let bestD2 = tol2;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = grid.get(`${cx + dx},${cy + dy},${cz + dz}`);
+          if (!bucket) continue;
+          for (const wi of bucket) {
+            const wx = outPos[wi * 3] - x;
+            const wy = outPos[wi * 3 + 1] - y;
+            const wz = outPos[wi * 3 + 2] - z;
+            const d2 = wx * wx + wy * wy + wz * wz;
+            if (d2 <= bestD2) {
+              bestD2 = d2;
+              found = wi;
+            }
+          }
+        }
+      }
+    }
+    if (found < 0) {
+      found = outPos.length / 3;
+      outPos.push(x, y, z);
+      const ck = `${cx},${cy},${cz}`;
+      const arr = grid.get(ck);
+      if (arr) arr.push(found);
+      else grid.set(ck, [found]);
+    }
+    remap[vi] = found;
+  }
+
+  const outIdx = new Uint32Array(indices.length);
+  for (let i = 0; i < indices.length; i++) {
+    const raw = indices[i];
+    outIdx[i] = raw >= 0 && raw < rawVertCount ? remap[raw] : raw;
+  }
+  return {
+    positions: Float64Array.from(outPos),
+    indices: outIdx,
+    remap,
+    vertexCount: outPos.length / 3,
+  };
+}
+
+/**
  * Generates a 3MF Core Specification v1.2.3 `3D/3dmodel.model` XML document
  * for one or more indexed triangle meshes.
  */
@@ -812,27 +885,37 @@ export function build3mfModelXml(
     lines.push(`    <object id="${id}" type="model"${nameAttr}${matAttr}>`);
     lines.push('      <mesh>');
     lines.push('        <vertices>');
-    const pos = obj.mesh.positions;
-    const vertexCount = pos.length / 3;
+    const rawPos = obj.mesh.positions;
+    const rawIdx = obj.mesh.indices;
+    const rawVertexCount = rawPos.length / 3;
+    // Validate raw triangle indices before spatial welding (#4380).
+    for (let i = 0; i < rawIdx.length; i += 3) {
+      const v1 = rawIdx[i];
+      const v2 = rawIdx[i + 1];
+      const v3 = rawIdx[i + 2];
+      if (
+        !Number.isInteger(v1) || v1 < 0 || v1 >= rawVertexCount
+        || !Number.isInteger(v2) || v2 < 0 || v2 >= rawVertexCount
+        || !Number.isInteger(v3) || v3 < 0 || v3 >= rawVertexCount
+      ) {
+        throw new RangeError(
+          `3MF object[${oi}] triangle[${i / 3}] has out-of-range vertex index (${v1}, ${v2}, ${v3}) for vertexCount=${rawVertexCount}.`,
+        );
+      }
+    }
+    const welded = weldMeshVertices3D(rawPos, rawIdx, 1e-5);
+    const pos = welded.positions;
+    const idx = welded.indices;
     for (let i = 0; i < pos.length; i += 3) {
       lines.push(`          <vertex x="${fmt(pos[i])}" y="${fmt(pos[i + 1])}" z="${fmt(pos[i + 2])}" />`);
     }
     lines.push('        </vertices>');
     lines.push('        <triangles>');
-    const idx = obj.mesh.indices;
     for (let i = 0; i < idx.length; i += 3) {
       const v1 = idx[i];
       const v2 = idx[i + 1];
       const v3 = idx[i + 2];
-      if (
-        !Number.isInteger(v1) || v1 < 0 || v1 >= vertexCount
-        || !Number.isInteger(v2) || v2 < 0 || v2 >= vertexCount
-        || !Number.isInteger(v3) || v3 < 0 || v3 >= vertexCount
-      ) {
-        throw new RangeError(
-          `3MF object[${oi}] triangle[${i / 3}] has out-of-range vertex index (${v1}, ${v2}, ${v3}) for vertexCount=${vertexCount}.`,
-        );
-      }
+      if (v1 === v2 || v2 === v3 || v1 === v3) continue;
       lines.push(`          <triangle v1="${v1}" v2="${v2}" v3="${v3}" />`);
     }
     lines.push('        </triangles>');
@@ -858,11 +941,11 @@ export function build3mfModelXml(
       for (let bi = 0; bi < bl.beams.length; bi++) {
         const bm = bl.beams[bi];
         if (
-          !Number.isInteger(bm.v1) || bm.v1 < 0 || bm.v1 >= vertexCount
-          || !Number.isInteger(bm.v2) || bm.v2 < 0 || bm.v2 >= vertexCount
+          !Number.isInteger(bm.v1) || bm.v1 < 0 || bm.v1 >= rawVertexCount
+          || !Number.isInteger(bm.v2) || bm.v2 < 0 || bm.v2 >= rawVertexCount
         ) {
           throw new RangeError(
-            `3MF object[${oi}] beam[${bi}] vertex index (${bm.v1}, ${bm.v2}) out of range for vertexCount=${vertexCount}.`,
+            `3MF object[${oi}] beam[${bi}] vertex index (${bm.v1}, ${bm.v2}) out of range for vertexCount=${rawVertexCount}.`,
           );
         }
         if (bm.v1 === bm.v2) {
@@ -885,9 +968,12 @@ export function build3mfModelXml(
         lines.push(`        <b:beamlattice minlength="${fmt(minLen)}" radius="${fmt(bl.radiusMM)}" cap="${cap}">`);
         lines.push('          <b:beams>');
         for (const bm of bl.beams) {
+          const w1 = welded.remap[bm.v1];
+          const w2 = welded.remap[bm.v2];
+          if (w1 === w2) continue;
           const r1Attr = bm.r1 !== undefined ? ` r1="${fmt(bm.r1)}"` : '';
           const r2Attr = bm.r2 !== undefined ? ` r2="${fmt(bm.r2)}"` : '';
-          lines.push(`            <b:beam v1="${bm.v1}" v2="${bm.v2}"${r1Attr}${r2Attr} />`);
+          lines.push(`            <b:beam v1="${w1}" v2="${w2}"${r1Attr}${r2Attr} />`);
         }
         lines.push('          </b:beams>');
         lines.push('        </b:beamlattice>');
@@ -991,9 +1077,13 @@ export function analyzeAmManifoldAndSupports(
   const edgeDirs = new Map<string, { fwd: number; rev: number }>();
   const idx = mesh.indices;
   const pos = mesh.positions;
+  // Spatially weld coincident vertices (e.g. per-face split normals from tessellateBrep)
+  // before counting topological boundary/manifold edges (#4380).
+  const welded = weldMeshVertices3D(pos, idx, 1e-5);
+  const wIdx = welded.indices;
   let degenerateTriCount = 0;
-  for (let t = 0; t < idx.length; t += 3) {
-    const a = idx[t], b = idx[t + 1], c = idx[t + 2];
+  for (let t = 0; t < wIdx.length; t += 3) {
+    const a = wIdx[t], b = wIdx[t + 1], c = wIdx[t + 2];
     if (a === b || b === c || a === c) {
       degenerateTriCount++;
       continue;

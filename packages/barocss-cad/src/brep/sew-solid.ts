@@ -10,6 +10,7 @@ import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
+import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { dist } from '../core/vec3.js';
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
@@ -270,6 +271,13 @@ export function sewSolid(req: SewSolidRequest): Brep {
   // The cells choose candidates only; they do not change the permitted weld distance.
   const guardLinearGap = Number.isFinite(2 * tol) && surfaces.every(naturalLinearCorners);
   const corners: Corners = { points: [], cells: new Map(), tol, guardLinearGap, cellSize: guardLinearGap ? 2 * tol : tol };
+  let maxObservedGap = 0;
+  const weldTrack = (p: Point): number => {
+    const c = weld(corners, p);
+    const g = dist(p, corners.points[c]);
+    if (g > maxObservedGap) maxObservedGap = g;
+    return c;
+  };
   const sides: Side[] = [], loops: number[][] = [];
   for (let k = 0; k < surfaces.length; k++) {
     const s: Surface = { ...surfaces[k], id: `${id}_s${k}` }, { u: [u0, u1], v: [v0, v1] } = surfaceDomain(s);
@@ -279,13 +287,13 @@ export function sewSolid(req: SewSolidRequest): Brep {
       // (A side that shrinks to a point — a surface's pole — is no edge.)
       if (collapsed(curve.controlPoints, tol)) continue;
       const [t0, t1] = curveDomain(curve), side: Side = { face: k, curve, at: curveEvaluator(curve), reversed, t0, t1, from: 0, to: 0 };
-      side.from = weld(corners, sideAt(side, 0)); side.to = weld(corners, sideAt(side, 1));
+      side.from = weldTrack(sideAt(side, 0)); side.to = weldTrack(sideAt(side, 1));
       sides.push(side); loop.push(sides.length - 1);
     }
     if (loop.length < 2) throw sewError(`surface ${k + 1} has no area`);
     loops.push(loop);
   }
-  const { mate, same } = pairSides(sides, tol, i => sides[i].face + 1);
+  const { mate, same, maxGap } = pairSides(sides, tol, i => sides[i].face + 1);
   const adj: [number, number][] = [];
   for (let i = 0; i < sides.length; i++) {
     if (i < mate[i]) adj.push([sides[i].face, (sides[mate[i]].face << 1) | same[i]]);
@@ -297,11 +305,14 @@ export function sewSolid(req: SewSolidRequest): Brep {
   if (!(Math.abs(volume) > tol * tol * tol)) throw sewError('the sewn shell encloses no volume');
   if (volume < 0) for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
   // The edges: one per matched pair, its curve the first side's (forward as that curve runs).
-  const edgeOf = new Int32Array(sides.length), edges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const edgeOf = new Int32Array(sides.length), edges: { id: string; curve: Curve; vertices: [string, string]; tolerance?: number }[] = [];
   for (let i = 0; i < sides.length; i++) {
     if (i > mate[i]) continue;
     const e = edges.length, curve: Curve = { ...sides[i].curve, id: `${id}_e${e}` }, [t0, t1] = curveDomain(curve);
-    edges.push({ id: curve.id, curve, vertices: [`${id}_v${weld(corners, evaluateCurve(curve, t0))}`, `${id}_v${weld(corners, evaluateCurve(curve, t1))}`] });
+    const v0 = weldTrack(evaluateCurve(curve, t0)), v1 = weldTrack(evaluateCurve(curve, t1));
+    if (maxGap[i] > maxObservedGap) maxObservedGap = maxGap[i];
+    const edgeTol = maxGap[i] > 1e-7 ? maxGap[i] * 2 : 0;
+    edges.push({ id: curve.id, curve, vertices: [`${id}_v${v0}`, `${id}_v${v1}`], ...(edgeTol > 0 ? { tolerance: edgeTol } : {}) });
     edgeOf[i] = edgeOf[mate[i]] = e;
   }
   const faces: BrepFaceInput[] = [];
@@ -313,7 +324,9 @@ export function sewSolid(req: SewSolidRequest): Brep {
   const used = new Set<string>(); for (const e of edges) { used.add(e.vertices[0]); used.add(e.vertices[1]); }
   const vertices: { id: string; point: Point }[] = [];
   for (let c = 0; c < corners.points.length; c++) if (used.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
-  const brep = buildBrep({ source: { family: 'sew', id }, tolerance: tol, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+  // Record actual observed seam gap tolerance instead of blindly stamping the search tolerance onto 0-gap edges (#4381).
+  const brepTol = Math.min(tol, Math.max(1e-5, maxObservedGap * 2));
+  const brep = buildBrep({ source: { family: 'sew', id }, tolerance: brepTol, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
   assertValidBrep(brep);
   return brep;
 }
@@ -355,11 +368,12 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   };
   interface FaceEntry { brepIdx: number; face: Brep['faces'][number]; loopById: Map<string, Brep['loops'][number]> }
   const faceEntries: FaceEntry[] = [];
-  const coedgeMap = new Map<string, { edgeId: string; baseForward: boolean; pcurve: Curve | null }>();
+  type CoedgeUseRec = { edgeId: string; baseForward: boolean; pcurve: Curve | null };
+  const coedgeMap = new Map<string, CoedgeUseRec[]>();
   const edges: { id: string; name?: string; curve: Curve; vertices: [string, string]; tolerance?: number }[] = [];
   const adj: [number, number][] = [];
-  const sides: Side[] = [];
-  const sideMeta: { brepIdx: number; coedgeKey: string; pcurve: Curve | null; origTol: number }[] = [];
+  const rawSides: Side[] = [];
+  const rawSideMeta: { brepIdx: number; coedgeKey: string; pcurve: Curve | null; origTol: number }[] = [];
 
   for (let bi = 0; bi < breps.length; bi++) {
     const b = breps[bi];
@@ -397,7 +411,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
           vertices: [`${id}_v${c0}`, `${id}_v${c1}`],
           ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
         });
-        for (const u of uses) coedgeMap.set(u.key, { edgeId: eid, baseForward: u.sense === 'forward', pcurve: u.pcurve });
+        for (const u of uses) coedgeMap.set(u.key, [{ edgeId: eid, baseForward: u.sense === 'forward', pcurve: u.pcurve }]);
         if (uses[0].faceIdx !== uses[1].faceIdx) {
           adj.push([uses[0].faceIdx, (uses[1].faceIdx << 1) | (uses[0].sense === uses[1].sense ? 1 : 0)]);
         }
@@ -408,12 +422,120 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       const side: Side = { face: u.faceIdx, curve: e.curve, at: curveEvaluator(e.curve), reversed: u.sense === 'reversed', t0, t1, from: 0, to: 0 };
       side.from = weldTrack(sideAt(side, 0));
       side.to = weldTrack(sideAt(side, 1));
-      sides.push(side);
-      sideMeta.push({ brepIdx: bi, coedgeKey: u.key, pcurve: u.pcurve, origTol: e.tolerance ?? 0 });
+      rawSides.push(side);
+      rawSideMeta.push({ brepIdx: bi, coedgeKey: u.key, pcurve: u.pcurve, origTol: e.tolerance ?? 0 });
+    }
+  }
+
+  // Resolve boundary T-junctions across open sheets (e.g. a 180° semicircle edge meeting two 90° quarter edges
+  // from blendSurfaceSheet) by splitting open boundary edges at interior partner vertices via exact knot insertion (#4379).
+  const openCornerIds = new Set<number>();
+  for (const s of rawSides) { openCornerIds.add(s.from); openCornerIds.add(s.to); }
+  const openCornerList = [...openCornerIds];
+  const findInteriorParamOnCurve = (s: Side, pt: Point): number | null => {
+    const N = 32;
+    const span = s.t1 - s.t0;
+    if (!(span > 1e-12)) return null;
+    let bestT = s.t0;
+    let bestD = Infinity;
+    for (let k = 0; k <= N; k++) {
+      const t = s.t0 + (span * k) / N;
+      const d = dist(s.at(t), pt);
+      if (d < bestD) { bestD = d; bestT = t; }
+    }
+    if (bestD > Math.max(tol * 20, 0.5)) {
+      // Quick coarse reject only if far away compared to segment chord
+      const approxLen = dist(s.at(s.t0), s.at(0.5 * (s.t0 + s.t1))) + dist(s.at(0.5 * (s.t0 + s.t1)), s.at(s.t1));
+      if (bestD > approxLen / N + tol * 4) return null;
+    }
+    let lo = Math.max(s.t0, bestT - span / N);
+    let hi = Math.min(s.t1, bestT + span / N);
+    const phi = 0.5 * (Math.sqrt(5) - 1);
+    for (let it = 0; it < 28; it++) {
+      const m1 = hi - phi * (hi - lo);
+      const m2 = lo + phi * (hi - lo);
+      if (dist(s.at(m1), pt) < dist(s.at(m2), pt)) hi = m2;
+      else lo = m1;
+    }
+    const tMid = 0.5 * (lo + hi);
+    const endMargin = span * 1e-4;
+    if (tMid <= s.t0 + endMargin || tMid >= s.t1 - endMargin) return null;
+    const dEnd0 = dist(s.at(s.t0), pt);
+    const dEnd1 = dist(s.at(s.t1), pt);
+    if (dEnd0 <= tol || dEnd1 <= tol) return null;
+    return dist(s.at(tMid), pt) <= tol ? tMid : null;
+  };
+
+  const sides: Side[] = [];
+  const sideMeta: { brepIdx: number; coedgeKey: string; pcurve: Curve | null; origTol: number; subIndex: number; subCount: number }[] = [];
+  let splitSeq = 0;
+  for (let si = 0; si < rawSides.length; si++) {
+    const s = rawSides[si];
+    const meta = rawSideMeta[si];
+    const splitParams: number[] = [];
+    for (const cid of openCornerList) {
+      if (cid === s.from || cid === s.to) continue;
+      const tHit = findInteriorParamOnCurve(s, corners.points[cid]);
+      if (tHit !== null) splitParams.push(tHit);
+    }
+    splitParams.sort((a, b) => a - b);
+    const dedupParams: number[] = [];
+    const span = s.t1 - s.t0;
+    for (const tp of splitParams) {
+      if (dedupParams.length === 0 || tp - dedupParams[dedupParams.length - 1] > span * 1e-4) {
+        dedupParams.push(tp);
+      }
+    }
+    if (dedupParams.length === 0) {
+      sides.push(s);
+      sideMeta.push({ ...meta, subIndex: 0, subCount: 1 });
+      continue;
+    }
+    const pieces: Curve[] = [];
+    let curCurve = s.curve;
+    for (const tp of dedupParams) {
+      const [c0, c1] = curveDomain(curCurve);
+      if (tp <= c0 + (c1 - c0) * 1e-6 || tp >= c1 - (c1 - c0) * 1e-6) continue;
+      const sp = splitCurveAtParameter(curCurve, {
+        parameter: tp,
+        lowerCurveId: `${id}_sp_${splitSeq++}_lo`,
+        upperCurveId: `${id}_sp_${splitSeq++}_hi`,
+      });
+      pieces.push(sp.lower);
+      curCurve = sp.upper;
+    }
+    pieces.push(curCurve);
+    // Order pieces along the coedge's face-loop traversal direction!
+    const ordered = s.reversed ? [...pieces].reverse() : pieces;
+    for (let pi = 0; pi < ordered.length; pi++) {
+      const pc = ordered[pi];
+      const [pt0, pt1] = curveDomain(pc);
+      const subSide: Side = {
+        face: s.face,
+        curve: pc,
+        at: curveEvaluator(pc),
+        reversed: s.reversed,
+        t0: pt0,
+        t1: pt1,
+        from: 0,
+        to: 0,
+      };
+      subSide.from = weldTrack(sideAt(subSide, 0));
+      subSide.to = weldTrack(sideAt(subSide, 1));
+      sides.push(subSide);
+      sideMeta.push({ ...meta, pcurve: null, subIndex: pi, subCount: ordered.length });
     }
   }
 
   const { mate, same, maxGap } = pairSides(sides, tol, i => sideMeta[i].brepIdx + 1);
+  const putCoedgeSub = (meta: typeof sideMeta[number], rec: CoedgeUseRec) => {
+    let arr = coedgeMap.get(meta.coedgeKey);
+    if (!arr) {
+      arr = new Array<CoedgeUseRec>(meta.subCount);
+      coedgeMap.set(meta.coedgeKey, arr);
+    }
+    arr[meta.subIndex] = rec;
+  };
   for (let i = 0; i < sides.length; i++) {
     const j = mate[i];
     if (i >= j) continue;
@@ -432,8 +554,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       && dist(si.at(si.t0), sj.at(sj.t0)) <= 1e-6
       && dist(si.at(0.5 * (si.t0 + si.t1)), sj.at(0.5 * (sj.t0 + sj.t1))) <= 1e-6
       && dist(si.at(si.t1), sj.at(sj.t1)) <= 1e-6;
-    coedgeMap.set(sideMeta[i].coedgeKey, { edgeId: eid, baseForward: !si.reversed, pcurve: sideMeta[i].pcurve });
-    coedgeMap.set(sideMeta[j].coedgeKey, { edgeId: eid, baseForward: runsForward(sides, mate, same, j), pcurve: sameParam ? sideMeta[j].pcurve : null });
+    putCoedgeSub(sideMeta[i], { edgeId: eid, baseForward: !si.reversed, pcurve: sideMeta[i].pcurve });
+    putCoedgeSub(sideMeta[j], { edgeId: eid, baseForward: runsForward(sides, mate, same, j), pcurve: sameParam ? sideMeta[j].pcurve : null });
   }
 
   const { flip, components } = orientShellComponents(faceEntries.length, adj);
@@ -446,7 +568,8 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const edgeById = new Map(edges.map(e => [e.id, e]));
   const vertexByIdAll = new Map(vertices.map(v => [v.id, v]));
 
-  const brepTol = req.tolerance ?? Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2));
+  // Record actual observed seam gap tolerance instead of stamping the search radius onto 0-gap edges (#4381).
+  const brepTol = Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2));
 
   const buildFaceInput = (fi: number, fl: Int8Array, seenNames: Map<string, number>): BrepFaceInput => {
     const { brepIdx, face, loopById } = faceEntries[fi];
@@ -456,13 +579,14 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       const cids = fFlip ? [...lp.coedges].reverse() : lp.coedges;
       return {
         kind: lp.kind,
-        uses: cids.map(cid => {
-          const m = coedgeMap.get(`${brepIdx}:${cid}`)!;
-          return {
+        uses: cids.flatMap(cid => {
+          const list = coedgeMap.get(`${brepIdx}:${cid}`)!;
+          const ordered = fFlip ? [...list].reverse() : list;
+          return ordered.map(m => ({
             edge: m.edgeId,
-            sense: (m.baseForward !== fFlip) ? 'forward' : 'reversed',
+            sense: (m.baseForward !== fFlip) ? 'forward' as const : 'reversed' as const,
             ...(m.pcurve ? { pcurve: m.pcurve } : {}),
-          };
+          }));
         }),
       };
     });

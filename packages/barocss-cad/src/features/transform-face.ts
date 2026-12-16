@@ -1023,6 +1023,9 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
   if (!check.valid) {
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_INVALID', `transform-face produced an invalid solid: ${check.issues[0] ?? 'unknown issue'}`);
   }
+  // Guard against non-adjacent face breakthrough or coplanar self-contact (e.g. blind pocket floor
+  // pushed through or onto the opposite exterior wall without topology split, #4365).
+  assertNoNonAdjacentSelfIntersection(rebuilt, selectedIds, new Set([...facesWithRebuiltSurface, ...facesWithModifiedCyl]));
   let volume = 0;
   try {
     volume = brepMassProperties(rebuilt, 1).volume;
@@ -1033,4 +1036,199 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     refuse('GEOMETRY', 'GEOMETRY', 'TRANSFORM_FACE_DEGENERATE', 'transform-face resulted in zero or negative solid volume');
   }
   return attachOperationLineage(rebuilt, [brep], id, 'transform-face');
+}
+
+function pointInPlanarLoops2D(
+  pt: Point,
+  origin: Point,
+  uAxis: Point,
+  vAxis: Point,
+  rings: readonly (readonly Point[])[],
+): boolean {
+  const proj = (p: Point): [number, number] => {
+    const d = sub(p, origin);
+    return [dot(d, uAxis), dot(d, vAxis)];
+  };
+  const [px, py] = proj(pt);
+  const inRing = (ring: readonly Point[]): boolean => {
+    let inside = false;
+    const n = ring.length;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const [xi, yi] = proj(ring[i]);
+      const [xj, yj] = proj(ring[j]);
+      if ((yi > py) !== (yj > py)) {
+        const xInt = ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+        if (px < xInt) inside = !inside;
+      }
+    }
+    return inside;
+  };
+  if (rings.length === 0 || !inRing(rings[0])) return false;
+  for (let r = 1; r < rings.length; r++) {
+    if (inRing(rings[r])) return false;
+  }
+  return true;
+}
+
+function assertNoNonAdjacentSelfIntersection(
+  brep: Brep,
+  selectedIds: ReadonlySet<string>,
+  modifiedIds: ReadonlySet<string>,
+): void {
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const coById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const vertById = new Map(brep.vertices.map(v => [v.id, v]));
+
+  interface FaceInfo {
+    readonly face: BrepFace;
+    readonly verts: Set<string>;
+    readonly rings: Point[][];
+    readonly min: Point;
+    readonly max: Point;
+    readonly plane?: { readonly o: Point; readonly n: Point; readonly u: Point; readonly v: Point };
+  }
+
+  const infos: FaceInfo[] = [];
+  const facesByVert = new Map<string, Set<string>>();
+
+  for (const face of brep.faces) {
+    const verts = new Set<string>();
+    const rings: Point[][] = [];
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    const include = (p: Point) => {
+      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+      if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+      if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
+    };
+    const orderedLoops = [
+      ...face.loops.filter(lid => loopById.get(lid)?.kind === 'outer'),
+      ...face.loops.filter(lid => loopById.get(lid)?.kind !== 'outer'),
+    ];
+    for (const lid of orderedLoops) {
+      const lp = loopById.get(lid);
+      if (!lp) continue;
+      const ring: Point[] = [];
+      for (const cid of lp.coedges) {
+        const ce = coById.get(cid);
+        const ed = ce ? edgeById.get(ce.edge) : undefined;
+        if (!ce || !ed) continue;
+        verts.add(ed.vertices[0]);
+        verts.add(ed.vertices[1]);
+        const vStart = vertById.get(ce.sense === 'forward' ? ed.vertices[0] : ed.vertices[1]);
+        if (vStart) {
+          ring.push(vStart.point);
+          include(vStart.point);
+        }
+        if (ed.curve.degree > 1) {
+          const [t0, t1] = curveDomain(ed.curve);
+          for (let k = 1; k < 8; k++) {
+            const frac = k / 8;
+            const t = ce.sense === 'forward' ? t0 + (t1 - t0) * frac : t1 - (t1 - t0) * frac;
+            const pt = evaluateCurve(ed.curve, t);
+            ring.push(pt);
+            include(pt);
+          }
+        }
+      }
+      if (ring.length >= 3) rings.push(ring);
+    }
+    for (const vid of verts) {
+      let set = facesByVert.get(vid);
+      if (!set) { set = new Set(); facesByVert.set(vid, set); }
+      set.add(face.id);
+    }
+    let plane: FaceInfo['plane'];
+    try {
+      const g = faceGeometry(face);
+      if (g.kind === 'plane') {
+        const seed: Point = Math.abs(g.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const u = unit(cross(g.n, seed));
+        const v = cross(g.n, u);
+        plane = { o: g.o, n: g.n, u, v };
+      }
+    } catch { /* non-analytic */ }
+    infos.push({ face, verts, rings, min: [minX, minY, minZ], max: [maxX, maxY, maxZ], plane });
+  }
+
+  const tol = 1e-5;
+  const activeSet = new Set<string>([...selectedIds, ...modifiedIds]);
+
+  const checkEdgePiercesPlane = (src: FaceInfo, dst: FaceInfo): boolean => {
+    const pl = dst.plane;
+    if (!pl) return false;
+    for (const ring of src.rings) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        const da = dot(sub(a, pl.o), pl.n);
+        const db = dot(sub(b, pl.o), pl.n);
+        if ((da > tol && db < -tol) || (da < -tol && db > tol)) {
+          const t = da / (da - db);
+          const hit = add(a, scale(sub(b, a), t));
+          if (pointInPlanarLoops2D(hit, pl.o, pl.u, pl.v, dst.rings)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < infos.length; i++) {
+    const A = infos[i];
+    if (!activeSet.has(A.face.id)) continue;
+    const adj = new Set<string>([A.face.id]);
+    for (const vid of A.verts) {
+      for (const fid of facesByVert.get(vid) ?? []) adj.add(fid);
+    }
+    for (let j = 0; j < infos.length; j++) {
+      const B = infos[j];
+      if (adj.has(B.face.id)) continue;
+      if (
+        A.max[0] < B.min[0] - tol || B.max[0] < A.min[0] - tol
+        || A.max[1] < B.min[1] - tol || B.max[1] < A.min[1] - tol
+        || A.max[2] < B.min[2] - tol || B.max[2] < A.min[2] - tol
+      ) {
+        continue;
+      }
+      // 1) Coplanar self-contact between non-adjacent planar faces (e.g. pocket floor reaching outer floor z=0)
+      if (A.plane && B.plane && Math.abs(dot(A.plane.n, B.plane.n)) > 1 - 1e-5) {
+        const planeGap = Math.abs(dot(sub(A.plane.o, B.plane.o), B.plane.n));
+        if (planeGap <= tol) {
+          const aCentroid = A.rings[0].reduce<Point>(
+            (acc, p) => [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]],
+            [0, 0, 0],
+          );
+          const cA = scale(aCentroid, 1 / A.rings[0].length);
+          const bCentroid = B.rings[0].reduce<Point>(
+            (acc, p) => [acc[0] + p[0], acc[1] + p[1], acc[2] + p[2]],
+            [0, 0, 0],
+          );
+          const cB = scale(bCentroid, 1 / B.rings[0].length);
+          if (
+            pointInPlanarLoops2D(cA, B.plane.o, B.plane.u, B.plane.v, B.rings)
+            || pointInPlanarLoops2D(cB, A.plane.o, A.plane.u, A.plane.v, A.rings)
+            || A.rings[0].some(p => pointInPlanarLoops2D(p, B.plane!.o, B.plane!.u, B.plane!.v, B.rings))
+            || B.rings[0].some(p => pointInPlanarLoops2D(p, A.plane!.o, A.plane!.u, A.plane!.v, A.rings))
+          ) {
+            refuse(
+              'GEOMETRY',
+              'GEOMETRY',
+              'TRANSFORM_FACE_INVALID',
+              `transform-face caused coplanar self-contact between non-adjacent faces ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`,
+            );
+          }
+        }
+      }
+      // 2) Edge breakthrough piercing a non-adjacent planar face
+      if (checkEdgePiercesPlane(A, B) || checkEdgePiercesPlane(B, A)) {
+        refuse(
+          'GEOMETRY',
+          'GEOMETRY',
+          'TRANSFORM_FACE_INVALID',
+          `transform-face caused self-intersection between non-adjacent faces ${A.face.name ?? A.face.id} and ${B.face.name ?? B.face.id}`,
+        );
+      }
+    }
+  }
 }

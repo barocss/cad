@@ -16,7 +16,7 @@
 //
 // Faces: planes bounded by lines and arcs (any region, holes included) and cylinders whose domain is a
 // rectangle (bounded by lines along the axis and circles across it). Others are refused by name.
-import { BrepError, checkBrep, isFacetFace, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -145,8 +145,49 @@ function growthAcross(m: EdgeMeet | undefined, t: number, join: ShellJoin): numb
 export type ShellJoin = 'sharp' | 'arc';
 
 /** The shell of `body` with walls `t` thick, the faces named in `open` removed. */
+function extractSingleBodyBrep(brep: Brep, bodyIndex: number): Brep {
+  const b = brep.bodies[bodyIndex];
+  const shellIds = new Set(b.shells);
+  const shells = brep.shells.filter(s => shellIds.has(s.id));
+  const faceIds = new Set(shells.flatMap(s => s.faces));
+  const faces = brep.faces.filter(f => faceIds.has(f.id));
+  const loopIds = new Set(faces.flatMap(f => f.loops));
+  const loops = brep.loops.filter(l => loopIds.has(l.id));
+  const coedgeIds = new Set(loops.flatMap(l => l.coedges));
+  const coedges = brep.coedges.filter(c => coedgeIds.has(c.id));
+  const edgeIds = new Set(coedges.map(c => c.edge));
+  const edges = brep.edges.filter(e => edgeIds.has(e.id));
+  const vertIds = new Set(edges.flatMap(e => e.vertices));
+  const vertices = brep.vertices.filter(v => vertIds.has(v.id));
+  return {
+    format: brep.format,
+    version: brep.version,
+    lengthUnit: brep.lengthUnit,
+    source: brep.source,
+    bodies: [b],
+    shells,
+    faces,
+    loops,
+    coedges,
+    edges,
+    vertices,
+    ...(brep.lineage ? { lineage: brep.lineage } : {}),
+  };
+}
+
 export function generalShell(body: Brep, t: number, open: ReadonlySet<string>, id: string, join: ShellJoin = 'sharp'): Brep {
   if (body.faces.some(isFacetFace)) throw new BrepError('GEOMETRY', 'shell of a mesh body: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
+  // Multi-lump solid: shell each body independently and merge (#4366).
+  if (body.bodies.length > 1) {
+    const shelledBodies: Brep[] = [];
+    for (let bi = 0; bi < body.bodies.length; bi++) {
+      const subBody = extractSingleBodyBrep(body, bi);
+      const subFaceNames = new Set(subBody.faces.flatMap(f => f.name ? [f.name, f.name.replace(/#\d+$/, ''), f.id] : [f.id]));
+      const subOpen = new Set([...open].filter(n => subFaceNames.has(n)));
+      shelledBodies.push(generalShell(subBody, t, subOpen, `${id}_b${bi}`, join));
+    }
+    return attachOperationLineage(mergeBreps(shelledBodies, { family: 'shell', id }), [body], id, 'shell');
+  }
   // (Every failure is a typed refusal: the refusals by name below as they are, any other — a profile, a Boolean that
   // cannot close the result — with its reason, D108.)
   try {
@@ -1226,7 +1267,16 @@ function revolutionSlab(R: Revolution, f: BrepFace, name: string, uses: { curve:
   const big = 4 * size + 10, half: CurveSegment2[] = [[0, -big], [big, -big], [big, big], [0, big]].map((x, i, arr) => ({ kind: 'line', a: x as XY, b: arr[(i + 1) % 4] as XY }));
   const regions = booleanCurveRegions([ring], [half], 'intersection', tol);
   const angs = [...new Set(pts.map(p => wrap(angle(p))))].sort((x, y) => x - y);
-  const gaps = angs.map((x, i) => ({ size: i ? x - angs[i - 1] : x + TAU - angs[angs.length - 1], start: x })).sort((x, y) => y.size - x.size);
+  const rawGaps = angs.map((x, i) => ({ size: i ? x - angs[i - 1] : x + TAU - angs[angs.length - 1], start: x }));
+  // Disambiguate equal angular gaps (e.g. 2-hemisphere 360° revolveProfile sphere with edges at 0 and π)
+  // using the face's interior midpoint P0 so each hemisphere selects its own angular half (#4364).
+  const midAng = wrap(angle(P0));
+  const containingMid = rawGaps.filter(g => {
+    const off = wrap(midAng - g.start);
+    const sp = TAU - g.size;
+    return off > 1e-6 && off < sp - 1e-6;
+  });
+  const gaps = (containingMid.length ? containingMid : rawGaps).sort((x, y) => y.size - x.size);
   const th0 = gaps[0].start, span0 = TAU - gaps[0].size;
   for (const s of sides) if (!s.circle && s.stop) stop[wrap(angle(s.at) - th0 + 1e-9) < span0 / 2 ? 2 : 3] = true;
   return regions.map((reg, j) => {

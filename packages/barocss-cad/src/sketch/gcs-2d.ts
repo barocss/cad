@@ -1572,7 +1572,8 @@ export function analyzeGcsDofNullspace(sketch: GcsSketch2, options: GcsSolveOpti
     arcs: solved.arcs,
   };
   const { layout, x0: x } = buildLayout(solvedSketch);
-  const rows = evalConstraints(solvedSketch.constraints, layout, x);
+  // Include implicit trimmed-arc endpoint-on-circle constraints matching solveGcs2D (#4378).
+  const rows = evalConstraints(effectiveConstraintsOf(solvedSketch), layout, x);
   const J: number[][] = rows.map(row => {
     const jRow = new Array<number>(layout.varCount).fill(0);
     for (const [idx, val] of row.terms) jRow[idx] += val;
