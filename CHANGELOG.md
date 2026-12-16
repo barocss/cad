@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.40] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #52–#54 (7 Core Sheet-Metal, Direct Modeling, Tessellation, Boolean & Standard Parts P1 Fixes; Zero Open Engine QA P0s)
+- **Sheet-Metal Cross-Bend Cut & Forming Flat-Pattern Fixes (`@barocss/cad-sheet`, `@barocss/cad`)**:
+  - **Cross-Bend Flat Cut Contour Clamping (`sheet-simultaneous`) (#4330, #4585)**: Removed `±1e-3` overshoot past `[0, b.angleRad]` on bend wedge cutters, removed planar clip-box padding when `spansBend` is true, and carved multi-band contoured radial strips for non-rectangular cross-bend cuts (circle, diamond, polygon) with safe inner-arc / apex fallback.
+  - **All 8 Sheet Forming Features in `flatPatternOf` & `flatPatternDxf` (#4292, #4585)**: Extended `SheetFormKind` across all 8 forming features (`louver`, `dimple`, `bridge-lance`, `extruded-hole`, `half-shear`, `lance-tab`, `card-guide`, `gusset`), registered formed faces and 3D footprints onto `sheet.forms` via `withRegisteredSheetForm` (using `frame.uAxis`/`frame.vAxis`), allowed bend form-boundary edges in `imageOf`, and protected outer loops (`loopArea > 0`) in `outline`.
+- **Direct Modeling, Watertight Co-Tessellation & Export Mesh Quality (`@barocss/cad`, `@barocss/cad-frames`)**:
+  - **Annular Cap Split-Edge Synchronization in `resizeCylindricalFeature` / `directMoveFaces` (#4583, #4586)**: Synchronized adjacent non-cylinder edges whose endpoints belong to moved cylinder vertices across both fast orthogonal-plane and oblique-plane paths, checked bilinear plane expansion, and recomputed coedge pcurves so revolving-ring cylindrical face offsets pass `checkBrep({ strict: true })`.
+  - **Multi-Face Interior Chord Collision Resolution in `coTessellateBrepWatertight` (#4584, #4586)**: Detected 4-incident non-manifold interior chord edges formed when distinct adjacent faces independently triangulate across the same curved-arc boundary vertex pair `(u, v)` and split one face's interior diagonal via a Steiner midpoint vertex (preferring planar faces for exact `0 mm` geometry preservation), restoring watertight 2-manifold incidence (`nm = 0`, `chi = 2`) on mitred angle frame members.
+  - **Near-Tangent Orthogonal Cylinder Export Tessellation & Figure-8 Pinch Ear-Clipping (`tessellateBrep`) (#4389, #4589)**: Bounded high-CP multi-span NURBS edge subdivision in `edgeParameters` using `brepScale`-relative evaluated chord deviation and asymptotic chord-triangle area (`4 L h / n³ >= minTriArea`), added `requestMultiRingCrossingChordSplits` + exact integer-turn unwrapping in `cylinderTriangles`, and guarded `inEar` against 1–4 ULP drift on coincident figure-8 pinch vertices. Equal-radius orthogonal cylinder near-offset cases (`dy = 0, 1e-6..1e-3 mm`) now pass `validateExportMesh(..., { format: 'stl' })` with `0` open edges, `0` degenerate triangles, and ~1.2k–1.9k triangles.
+- **Core Analytic Boolean & Standard Parts (`@barocss/cad`, `@barocss/cad-parts`)**:
+  - **Marched-Chain `along` Duplicate Tolerance Alignment (`booleanAnalytic`) (#4206, #4589)**: Checked full marched chains against `Math.max(curveSnapTol, marchTol)` when filtering chains already covered by exact NURBS boundary edges (`along`), preventing ~2e-5 mm drifted duplicate marched cuts from punching 3-edge sliver holes during `mergePieces` on `compressionSpring + spurGear` `Z = 0` coplanar union.
+  - **Coaxial Compound Stepped Spur Gears Boolean Regression Gate (#4202, #4589)**: Locked all 6 `booleanAnalytic` / `booleanTolerant` × `union` / `difference` / `intersection` combinations on coaxial stepped spur gears (`Z = 0` coplanar, `Z = 6` crossing) verifying strict validity and algebraic volume conservation.
+
 ## [0.5.39] - 2026-12-17
 
 ### Highlights — Engine Deep QA Batches #49–#51 (9 Core Boolean, Surface, Sew, SubD, Facet-Boolean & Physics MBD P1 Fixes; Zero Open Engine QA P0s)
