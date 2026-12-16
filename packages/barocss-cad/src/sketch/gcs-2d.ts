@@ -428,10 +428,16 @@ function evalConstraints(
         const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
         if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'parallel', 1, []); break; }
         const inv = 1 / (lenA * lenB);
-        // Normalized cross product: (dxA * dyB - dyA * dxB) * inv
-        push(c.id, 'parallel', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
-          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
-          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        const r = (lA.dx * lB.dy - lA.dy * lB.dx) * inv;
+        const invA2 = 1 / (lenA * lenA), invB2 = 1 / (lenB * lenB);
+        // Exact quotient-rule Jacobian of r = (dxA*dyB - dyA*dxB) / (|dA||dB|) (#4455)
+        const dAdx = lB.dy * inv - r * lA.dx * invA2;
+        const dAdy = -lB.dx * inv - r * lA.dy * invA2;
+        const dBdx = -lA.dy * inv - r * lB.dx * invB2;
+        const dBdy = lA.dx * inv - r * lB.dy * invB2;
+        push(c.id, 'parallel', r, [
+          [lA.a.ix, -dAdx], [lA.b.ix, dAdx], [lA.a.iy, -dAdy], [lA.b.iy, dAdy],
+          [lB.a.ix, -dBdx], [lB.b.ix, dBdx], [lB.a.iy, -dBdy], [lB.b.iy, dBdy],
         ]);
         break;
       }
@@ -440,9 +446,16 @@ function evalConstraints(
         const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
         if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'perpendicular', 1, []); break; }
         const inv = 1 / (lenA * lenB);
-        push(c.id, 'perpendicular', (lA.dx * lB.dx + lA.dy * lB.dy) * inv, [
-          [lA.a.ix, -lB.dx * inv], [lA.b.ix, lB.dx * inv], [lA.a.iy, -lB.dy * inv], [lA.b.iy, lB.dy * inv],
-          [lB.a.ix, -lA.dx * inv], [lB.b.ix, lA.dx * inv], [lB.a.iy, -lA.dy * inv], [lB.b.iy, lA.dy * inv],
+        const r = (lA.dx * lB.dx + lA.dy * lB.dy) * inv;
+        const invA2 = 1 / (lenA * lenA), invB2 = 1 / (lenB * lenB);
+        // Exact quotient-rule Jacobian of r = (dxA*dxB + dyA*dyB) / (|dA||dB|) (#4455)
+        const dAdx = lB.dx * inv - r * lA.dx * invA2;
+        const dAdy = lB.dy * inv - r * lA.dy * invA2;
+        const dBdx = lA.dx * inv - r * lB.dx * invB2;
+        const dBdy = lA.dy * inv - r * lB.dy * invB2;
+        push(c.id, 'perpendicular', r, [
+          [lA.a.ix, -dAdx], [lA.b.ix, dAdx], [lA.a.iy, -dAdy], [lA.b.iy, dAdy],
+          [lB.a.ix, -dBdx], [lB.b.ix, dBdx], [lB.a.iy, -dBdy], [lB.b.iy, dBdy],
         ]);
         break;
       }
@@ -629,19 +642,37 @@ function evalConstraints(
       }
       case 'tangent-line-spline': {
         const lA = getLine(c.lineId), lB = getSplineEnd(c.splineId, c.end);
-        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
-        push(c.id, 'tangent-line-spline', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
-          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
-          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
+        // Guard against degenerate zero-length line or spline cusp (q1 == q0) falsely converging with residual=0 (#4456)
+        if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'tangent-line-spline', 1, []); break; }
+        const inv = 1 / (lenA * lenB);
+        const r = (lA.dx * lB.dy - lA.dy * lB.dx) * inv;
+        const invA2 = 1 / (lenA * lenA), invB2 = 1 / (lenB * lenB);
+        const dAdx = lB.dy * inv - r * lA.dx * invA2;
+        const dAdy = -lB.dx * inv - r * lA.dy * invA2;
+        const dBdx = -lA.dy * inv - r * lB.dx * invB2;
+        const dBdy = lA.dx * inv - r * lB.dy * invB2;
+        push(c.id, 'tangent-line-spline', r, [
+          [lA.a.ix, -dAdx], [lA.b.ix, dAdx], [lA.a.iy, -dAdy], [lA.b.iy, dAdy],
+          [lB.a.ix, -dBdx], [lB.b.ix, dBdx], [lB.a.iy, -dBdy], [lB.b.iy, dBdy],
         ]);
         break;
       }
       case 'tangent-spline-spline': {
         const lA = getSplineEnd(c.splineA, c.endA), lB = getSplineEnd(c.splineB, c.endB);
-        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
-        push(c.id, 'tangent-spline-spline', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
-          [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
-          [lB.a.ix, lA.dy * inv], [lB.b.ix, -lA.dy * inv], [lB.a.iy, -lA.dx * inv], [lB.b.iy, lA.dx * inv],
+        const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
+        // Guard against degenerate spline cusp (q1 == q0) falsely converging with residual=0 (#4456)
+        if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'tangent-spline-spline', 1, []); break; }
+        const inv = 1 / (lenA * lenB);
+        const r = (lA.dx * lB.dy - lA.dy * lB.dx) * inv;
+        const invA2 = 1 / (lenA * lenA), invB2 = 1 / (lenB * lenB);
+        const dAdx = lB.dy * inv - r * lA.dx * invA2;
+        const dAdy = -lB.dx * inv - r * lA.dy * invA2;
+        const dBdx = -lA.dy * inv - r * lB.dx * invB2;
+        const dBdy = lA.dx * inv - r * lB.dy * invB2;
+        push(c.id, 'tangent-spline-spline', r, [
+          [lA.a.ix, -dAdx], [lA.b.ix, dAdx], [lA.a.iy, -dAdy], [lA.b.iy, dAdy],
+          [lB.a.ix, -dBdx], [lB.b.ix, dBdx], [lB.a.iy, -dBdy], [lB.b.iy, dBdy],
         ]);
         break;
       }
@@ -1138,6 +1169,13 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
         if (cA && cB) {
           const targetD = c.mode === 'internal' ? Math.abs(cA.radius - cB.radius) : cA.radius + cB.radius;
           nudgeCoincidentPair(cA.centerPointId, cB.centerPointId, targetD, ci);
+        }
+      } else if (c.kind === 'tangent-arc-arc') {
+        const aA = arcById2.get(c.arcA);
+        const aB = arcById2.get(c.arcB);
+        if (aA && aB) {
+          const targetD = c.mode === 'internal' ? Math.abs(aA.radius - aB.radius) : aA.radius + aB.radius;
+          nudgeCoincidentPair(aA.centerPointId, aB.centerPointId, targetD, ci);
         }
       }
     }
