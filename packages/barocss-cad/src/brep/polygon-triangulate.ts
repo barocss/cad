@@ -83,7 +83,15 @@ function earBlocker(
 function inEar(pts: readonly XY[], j: number, ia: number, ib: number, ic: number, eps: number): boolean {
   if (j === ia || j === ib || j === ic) return false;
   const q = pts[j], a = pts[ia], b = pts[ib], c = pts[ic];
-  if (samePoint(q, a) || samePoint(q, b) || samePoint(q, c)) return false;
+  // Treat vertices within 1e-12 * diag (sqrt(1e-12 * eps)) as coincident pinch occurrences
+  // so 1-4 ULP drift between two evaluations of the same 3D vertex never deadlocks ear-clipping.
+  const nearSq = 1e-12 * eps;
+  if (
+    samePoint(q, a) || samePoint(q, b) || samePoint(q, c)
+    || (q[0] - a[0]) ** 2 + (q[1] - a[1]) ** 2 <= nearSq
+    || (q[0] - b[0]) ** 2 + (q[1] - b[1]) ** 2 <= nearSq
+    || (q[0] - c[0]) ** 2 + (q[1] - c[1]) ** 2 <= nearSq
+  ) return false;
   return turn(a, b, q) >= -eps && turn(b, c, q) >= -eps && turn(c, a, q) >= -eps;
 }
 /** The box of the triangle a–b–c (counter-clockwise) with each edge moved out by eps / its length, padded; false if degenerate. */
