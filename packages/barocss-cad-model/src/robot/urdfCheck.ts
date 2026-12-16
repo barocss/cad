@@ -13,7 +13,13 @@ export interface XmlNode { name: string; attrs: Record<string, string>; children
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 const URDF_INERTIA_KEYS = ['ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'] as const;
 const unescape = (s: string, at: number) => s.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (_, e: string) => {
-  if (e[0] === '#') return String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10));
+  if (e[0] === '#') {
+    const cp = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      throw xmlError(`invalid numeric character reference &${e};`, at);
+    }
+    return String.fromCodePoint(cp);
+  }
   if (!(e in ENTITIES)) throw xmlError(`unknown entity &${e};`, at);
   return ENTITIES[e];
 });
@@ -34,7 +40,9 @@ export function parseXml(text: string, o: { text?: boolean } = {}): XmlNode {
     if (text.startsWith('<?', i)) { const e = text.indexOf('?>', i + 2); if (e < 0) throw xmlError('a declaration is not closed', i); i = e + 2; continue; }
     if (text.startsWith('<!', i)) throw xmlError('DOCTYPE and CDATA are not read', i);
     if (text[i + 1] === '/') {
-      const e = text.indexOf('>', i), name = text.slice(i + 2, e).trim(), open = stack.pop();
+      const e = text.indexOf('>', i);
+      if (e < 0) throw xmlError('a closing tag is not closed', i);
+      const name = text.slice(i + 2, e).trim(), open = stack.pop();
       if (!open || open.name !== name || stack.length < 1) throw xmlError(`</${name}> closes ${open ? `<${open.name}>` : 'nothing'}`, i);
       i = e + 1; continue;
     }

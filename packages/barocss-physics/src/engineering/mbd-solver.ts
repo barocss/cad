@@ -367,8 +367,22 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   const steps = Math.max(1, Math.ceil(rawSteps));
   const h = durationS / steps;
 
+  // Enforce explicit RK4 linear stability region (|lambda|*h <= 2*sqrt(2) on imaginary axis, <= 2.785 on negative real axis, #4510).
+  const omegaN = Math.sqrt(k / m);
+  const zeta = c / (2 * Math.sqrt(k * m));
+  const spectralRadius = zeta <= 1 ? omegaN : omegaN * (zeta + Math.sqrt(zeta * zeta - 1));
+  const maxStableLambdaH = zeta <= 1 ? 2 * Math.SQRT2 : 2.785;
+  if (!Number.isFinite(spectralRadius) || spectralRadius * h > maxStableLambdaH * 0.99) {
+    throw new RangeError(
+      `simulateHarmonicOscillatorRk4: step size dtS=${dt} exceeds RK4 stability limit (|lambda|*dt=${(spectralRadius * h).toPrecision(4)} > ${maxStableLambdaH.toFixed(3)}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
+    );
+  }
+
   const energy = (pos: number, vel: number) => 0.5 * m * vel * vel + 0.5 * k * pos * pos;
   const initialEnergyJ = energy(y, v);
+  if (!Number.isFinite(initialEnergyJ)) {
+    throw new RangeError('simulateHarmonicOscillatorRk4: initial mechanical energy overflowed to non-finite');
+  }
   let maxDrift = 0;
 
   const accel = (pos: number, vel: number) => (-k * pos - c * vel) / m;
@@ -386,10 +400,23 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
     y += (h / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
     v += (h / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
 
+    if (!Number.isFinite(y) || !Number.isFinite(v)) {
+      throw new RangeError(`simulateHarmonicOscillatorRk4: numerical divergence (non-finite state) at step ${i + 1}`);
+    }
+
     if (c === 0 && initialEnergyJ > 1e-12) {
-      const drift = (Math.abs(energy(y, v) - initialEnergyJ) / initialEnergyJ) * 100;
+      const eNow = energy(y, v);
+      if (!Number.isFinite(eNow)) {
+        throw new RangeError(`simulateHarmonicOscillatorRk4: mechanical energy overflow at step ${i + 1}`);
+      }
+      const drift = (Math.abs(eNow - initialEnergyJ) / initialEnergyJ) * 100;
       if (drift > maxDrift) maxDrift = drift;
     }
+  }
+
+  const finalEnergyJ = energy(y, v);
+  if (!Number.isFinite(finalEnergyJ) || !Number.isFinite(maxDrift)) {
+    throw new RangeError('simulateHarmonicOscillatorRk4: final mechanical energy or drift is non-finite');
   }
 
   return {
@@ -397,7 +424,7 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
     finalDisplacementM: y,
     finalVelocityMPerS: v,
     initialEnergyJ,
-    finalEnergyJ: energy(y, v),
+    finalEnergyJ,
     maxEnergyDriftPct: maxDrift,
     steps,
   };
