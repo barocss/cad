@@ -428,14 +428,41 @@ function buildSuites(rt) {
             });
             let ev = evDoc(doc);
             const v0 = ev.bodies[0].volume;
-            doc = runCmd('mirror', ev.doc, ev.bodies, { bodies: [0] }, { plane: 'yz', offset: -5, op: 'new', keep: true });
-            ev = evDoc(doc, 'mirror');
-            if (ev.bodies.length < 1) throw new Error('Mirror produced 0 bodies');
-            const totalVol = ev.bodies.reduce((s, b) => s + b.volume, 0);
-            if (ev.bodies.length === 1 && Math.abs(totalVol - v0) > v0 * 0.05 && Math.abs(totalVol - 2 * v0) > v0 * 0.05) {
-              throw new Error(`Unexpected mirror volume ${totalVol} vs ${v0}`);
+            // 1. Tangent-touching mirror across yz (x=0): produces 2 strict-manifold bodies tangent at (0, 6, z)
+            const tangentDoc = runCmd('mirror', ev.doc, ev.bodies, { bodies: [0] }, { plane: 'yz', keep: true });
+            const evTangent = evDoc(tangentDoc, 'mirror tangent');
+            if (evTangent.bodies.length < 1) throw new Error('Mirror produced 0 bodies');
+            const snapT = rt.snapshotOf(tangentDoc);
+            const tBrep = snapT.outputs[snapT.outputs.length - 1].brep;
+            const tChk = rt.cad.checkBrep(tBrep, { strict: true });
+            if (!tChk.valid) throw new Error(`INV-1: tangent mirror B-rep invalid: ${tChk.issues.join('; ')}`);
+            if (Math.abs(evTangent.bodies[0].volume - 2 * v0) > v0 * 0.02) {
+              throw new Error(`INV-2: tangent mirror volume ${evTangent.bodies[0].volume} != 2*${v0}`);
             }
-            return assertSolidInvariants(ev.bodies[ev.bodies.length - 1]);
+            // 2. Overlapping mirror across x=0 (at: 0): merges cleanly into 1 strict watertight single-shell solid
+            const overlapSlot = [
+              { kind: 'line', start: [4, 0] },
+              { kind: 'arc', start: [24, 0], center: [24, 6], direction: 'ccw' },
+              { kind: 'line', start: [24, 12] },
+              { kind: 'arc', start: [4, 12], center: [4, 6], direction: 'ccw' },
+            ];
+            let doc2 = withIds({
+              ...emptyDoc(),
+              nodes: [
+                { kind: 'sketch', profile: 'loop', segments: overlapSlot },
+                { kind: 'extrude', sketch: 0, height: 10 },
+              ],
+            });
+            let ev2 = evDoc(doc2);
+            doc2 = runCmd('mirror', ev2.doc, ev2.bodies, { bodies: [0] }, { plane: 'yz', at: 0, result: 'combined' });
+            ev2 = evDoc(doc2, 'mirror overlap');
+            const snapO = rt.snapshotOf(doc2);
+            const oBrep = snapO.outputs[snapO.outputs.length - 1].brep;
+            const oChk = rt.cad.checkBrep(oBrep, { strict: true });
+            if (!oChk.valid || oBrep.bodies.length !== 1) {
+              throw new Error(`INV-1: overlap mirror expected 1 strict solid, got bodies=${oBrep.bodies.length}, valid=${oChk.valid}`);
+            }
+            return assertSolidInvariants(ev2.bodies[0]);
           },
         },
         {
@@ -959,10 +986,14 @@ function buildSuites(rt) {
           run() {
             let ev = evDoc(starterDoc());
             const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
-            // Default Studio vent on Bracket-01 top face (U=29.5, V=24 -> overlaps Hole Ø8!)
-            const doc = runCmd('vent', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { width: 38.5, height: 12, x: 29.5, y: 24 });
-            ev = evDoc(doc, 'vent overlapping Hole Ø8 (#4196)');
-            return assertSolidInvariants(ev.bodies[0], { envelope: { min: [0, 0, 0], max: [64, 32, 8], tol: 0.05 } });
+            // Case A: Default Studio vent on Bracket-01 top face (U=29.5, V=24 -> exact tangency with Hole Ø8 at y=20)
+            const docA = runCmd('vent', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { width: 38.5, height: 12, x: 29.5, y: 24 });
+            const evA = evDoc(docA, 'vent 38.5x12 tangent to Hole Ø8 (#4196)');
+            assertSolidInvariants(evA.bodies[0], { envelope: { min: [0, 0, 0], max: [64, 32, 8], tol: 0.05 } });
+            // Case B: Rotated 12x12 angle 15° at U=29.5, V=24 (second repro from #4196)
+            const docB = runCmd('vent', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { width: 12, height: 12, angle: 15, x: 29.5, y: 24 });
+            const evB = evDoc(docB, 'vent 12x12 15° tangent to Hole Ø8 (#4196)');
+            return assertSolidInvariants(evB.bodies[0], { envelope: { min: [0, 0, 0], max: [64, 32, 8], tol: 0.05 } });
           },
         },
         {

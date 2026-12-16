@@ -81,6 +81,7 @@ export {
   curveDomain,
   curveEvaluator,
   evaluateCurve,
+  evaluateSurface,
   surfaceDomain,
   validateCurve,
   validateSurface,

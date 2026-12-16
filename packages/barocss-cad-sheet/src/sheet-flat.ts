@@ -1,6 +1,6 @@
 import type { Brep, BrepCoedge, BrepEdge, BrepFace } from '@barocss/cad/plugin';
 import type { Curve, Point, Surface, XY } from '@barocss/cad/plugin';
-import { curveDomain, evaluateCurve, surfaceDomain } from '@barocss/cad/plugin';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '@barocss/cad/plugin';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '@barocss/cad/plugin';
 import { faceGeometry, type FaceGeometry } from '@barocss/cad/plugin';
 import { tessellateBrep } from '@barocss/cad/plugin';
@@ -148,22 +148,52 @@ function normalAt(face: BrepFace, g: FaceGeometry, p: V): V | null {
   if (face.surface.kind === 'facets') return null;
   return projectedNormal(face.surface, face.sense, p);
 }
+/** Nudges parameter `t` slightly off any exact C0 interior knot (multiplicity >= degree) so D1 stays well-defined (#4197). */
+function nudgeOffC0Knot(knots: readonly number[], degree: number, t: number, lo: number, hi: number): number {
+  const span = hi - lo;
+  if (!(span > 0)) return t;
+  const tol = 1e-12 * Math.max(1, span, Math.abs(lo), Math.abs(hi));
+  // Count multiplicity of knots matching t strictly inside (lo, hi)
+  if (t <= lo + tol || t >= hi - tol) return t;
+  let mult = 0;
+  for (let i = 0; i < knots.length; i++) {
+    if (Math.abs(knots[i] - t) <= tol) mult++;
+  }
+  if (mult < degree) return t;
+  const eps = 1e-9 * span;
+  return t + eps < hi ? t + eps : t - eps;
+}
+
+function safeSurfaceD1(s: Surface, u: number, v: number, u0: number, u1: number, v0: number, v1: number) {
+  const su = nudgeOffC0Knot(s.knotsU, s.degreeU, u, u0, u1);
+  const sv = nudgeOffC0Knot(s.knotsV, s.degreeV, v, v0, v1);
+  try {
+    return evaluateSurfaceD1(s, su, sv);
+  } catch {
+    const du = 1e-7 * Math.max(1e-6, u1 - u0);
+    const dv = 1e-7 * Math.max(1e-6, v1 - v0);
+    const nu = su + du < u1 ? su + du : Math.max(u0, su - du);
+    const nv = sv + dv < v1 ? sv + dv : Math.max(v0, sv - dv);
+    return evaluateSurfaceD1(s, nu, nv);
+  }
+}
+
 /** The normal of a parametric surface at its point nearest p: a grid's best, then Newton on (S − p)·Su = (S − p)·Sv = 0. */
 function projectedNormal(s: Surface, sense: 'forward' | 'reversed', p: V): V | null {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(s);
   let bu = u0, bv = v0, best = Infinity;
   for (let i = 0; i <= 16; i++) for (let j = 0; j <= 16; j++) {
-    const u = u0 + (u1 - u0) * i / 16, v = v0 + (v1 - v0) * j / 16, d = len(sub(evaluateSurfaceD1(s, u, v).point, p));
+    const u = u0 + (u1 - u0) * i / 16, v = v0 + (v1 - v0) * j / 16, d = len(sub(evaluateSurface(s, u, v), p));
     if (d < best) { best = d; bu = u; bv = v; }
   }
   for (let k = 0; k < 30; k++) {
-    const r = evaluateSurfaceD1(s, bu, bv), e = sub(r.point, p), a = dot(r.du, r.du), b = dot(r.du, r.dv), c = dot(r.dv, r.dv), f = dot(e, r.du), g = dot(e, r.dv), det = a * c - b * b;
+    const r = safeSurfaceD1(s, bu, bv, u0, u1, v0, v1), e = sub(r.point, p), a = dot(r.du, r.du), b = dot(r.du, r.dv), c = dot(r.dv, r.dv), f = dot(e, r.du), g = dot(e, r.dv), det = a * c - b * b;
     if (!(Math.abs(det) > 0)) break;
     const du = (c * f - b * g) / det, dv = (a * g - b * f) / det;
     bu = Math.min(u1, Math.max(u0, bu - du)); bv = Math.min(v1, Math.max(v0, bv - dv));
     if (Math.abs(du) + Math.abs(dv) < 1e-15) break;
   }
-  const r = evaluateSurfaceD1(s, bu, bv), n = cross(r.du, r.dv), l = len(n);
+  const r = safeSurfaceD1(s, bu, bv, u0, u1, v0, v1), n = cross(r.du, r.dv), l = len(n);
   return l > 0 ? scl(n, (sense === 'forward' ? 1 : -1) / l) : null;
 }
 
@@ -580,14 +610,19 @@ function green(s: FlatSegment): number {
     const t0 = Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]), t1 = t0 + arcSweep(s), r = s.radius, cx = s.center[0];
     return cx * r * (Math.sin(t1) - Math.sin(t0)) + r * r / 2 * (t1 - t0 + (Math.sin(2 * t1) - Math.sin(2 * t0)) / 2);
   }
-  const k = splineCurve(s), knots = [...new Set(s.knots)];
+  const k = splineCurve(s), [kLo, kHi] = curveDomain(k), knots = [...new Set(s.knots)];
   let I = 0;
   for (let i = 0; i + 1 < knots.length; i++) {
     const lo = knots[i], hi = knots[i + 1];
     if (!(hi > lo)) continue;
     for (let j = 0; j < 16; j++) {
       const a = lo + (hi - lo) * j / 16, b = lo + (hi - lo) * (j + 1) / 16;
-      for (let g = 0; g < GL.length; g += 2) { const t = (a + b) / 2 + (b - a) / 2 * GL[g], r = evaluateCurveD1(k, t); I += GL[g + 1] * (b - a) / 2 * r.point[0] * r.derivative[1]; }
+      for (let g = 0; g < GL.length; g += 2) {
+        const rawT = (a + b) / 2 + (b - a) / 2 * GL[g];
+        const t = nudgeOffC0Knot(k.knots, k.degree, rawT, kLo, kHi);
+        const r = evaluateCurveD1(k, t);
+        I += GL[g + 1] * (b - a) / 2 * r.point[0] * r.derivative[1];
+      }
     }
   }
   return I;

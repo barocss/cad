@@ -982,6 +982,8 @@ export interface VentParams {
   readonly depth: number | null;
   readonly angleDeg: number;
   readonly spokeCount: number;
+  /** Optional analytic inward margin (mm) from host face boundaries/holes to resolve exact 0-thickness tangent pinches (#4196). */
+  readonly pinchReliefMM?: number;
 }
 
 export interface VentBuildResult {
@@ -1021,6 +1023,15 @@ function pointInsideRegions2D(p: XY, regions: readonly CurveRegion2[]): boolean 
     if (!inHole) return true;
   }
   return false;
+}
+
+function faceRegions2D(brep: Brep, frame: EnclosureFaceFrame): { regions: CurveRegion2[]; tol: number; hasOuter: boolean } {
+  const loops = extractFaceLoops2D(brep, frame);
+  if (!loops.outer.length) return { regions: [], tol: 1e-6, hasOuter: false };
+  const outer = loops.outer.map(ensureCCW);
+  const inner = loops.inner.map(ensureCCW);
+  const tol = curveTolerance([...outer, ...inner]);
+  return { regions: booleanCurveRegions(outer, inner, 'difference', tol), tol, hasOuter: true };
 }
 
 export function buildVentBoundaryRing(
@@ -1190,6 +1201,13 @@ export function buildVentCutoutTools(
       : [];
   }
 
+  const pinchRelief = params.pinchReliefMM ?? 0;
+  if (pinchRelief > 1e-6 && cutoutRegions.length) {
+    const { regions: fr, tol: ft } = faceRegions2D(brep, frame);
+    const sf = fr.length ? erodeSection(fr, pinchRelief, () => false, () => `${at}.relief`, ft) : [];
+    if (sf.length) cutoutRegions = booleanCurveRegions(ringsOf(cutoutRegions), ringsOf(sf), 'intersection', Math.max(tol, ft));
+  }
+
   // Filter out microscopic slivers that could degrade downstream Booleans.
   const minArea = Math.max(1e-3, 0.05 * slotWidth * slotWidth);
   cutoutRegions = retagRegions(cutoutRegions.filter(r => regionArea(r) >= minArea), `${at}.vent`);
@@ -1306,12 +1324,8 @@ export function buildEnclosureWebTools(
     fail('PARAMETER', `web ribThickness (${ribThickness} mm) tapers below 0.1 mm at top for height ${height} mm and ${draftDeg}° draft`);
   }
 
-  const loops = extractFaceLoops2D(brep, frame);
-  if (!loops.outer.length) fail('GEOMETRY', 'web host face has no outer boundary loop');
-  const outerCCW = loops.outer.map(ensureCCW);
-  const innerCCW = loops.inner.map(ensureCCW);
-  const tol = curveTolerance([...outerCCW, ...innerCCW]);
-  const faceRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', tol);
+  const { regions: faceRegions, tol, hasOuter } = faceRegions2D(brep, frame);
+  if (!hasOuter) fail('GEOMETRY', 'web host face has no outer boundary loop');
   if (!faceRegions.length) fail('GEOMETRY', 'web host face has zero area');
 
   let clipRegions: CurveRegion2[] = faceRegions;
@@ -1791,12 +1805,8 @@ export function buildLivingHingeTools(
     }
   }
 
-  const loops = extractFaceLoops2D(brep, frame);
-  if (!loops.outer.length) fail('GEOMETRY', 'living-hinge host face has no outer boundary loop');
-  const outerCCW = loops.outer.map(ensureCCW);
-  const innerCCW = loops.inner.map(ensureCCW);
-  const tol = curveTolerance([...outerCCW, ...innerCCW]);
-  const faceRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', tol);
+  const { regions: faceRegions, tol, hasOuter } = faceRegions2D(brep, frame);
+  if (!hasOuter) fail('GEOMETRY', 'living-hinge host face has no outer boundary loop');
   if (!faceRegions.length) fail('GEOMETRY', 'living-hinge host face has zero area');
 
   const cosA = Math.cos(angleRad);
