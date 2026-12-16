@@ -696,7 +696,11 @@ function outline(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devArea: 
   for (const f of skin) {
     let area = 0;
     for (const lid of c.faces.get(f)!.loops) for (const cid of c.loopsOf.get(lid)!) {
-      const x = c.co.get(cid)!, s = imageOf(c, f, maps.get(f)!, c.edges.get(x.edge)!, x.sense);
+      const x = c.co.get(cid)!;
+      const onFormBoundary = Boolean(
+        formBoundaryFaces?.size && c.usedBy.get(x.edge)?.some(fid => formBoundaryFaces.has(fid)),
+      );
+      const s = imageOf(c, f, maps.get(f)!, c.edges.get(x.edge)!, x.sense, onFormBoundary);
       image.set(cid, s); area += green(s);
     }
     devArea.set(f, area);
@@ -718,7 +722,8 @@ function outline(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, devArea: 
       if (cid === start) break;
       if (seen.has(cid)) throw flatPatternError('NOT_A_SHEET', 'the skin\'s boundary does not close into loops');
     }
-    if (touchesForm) continue;
+    const loopArea = segs.reduce((s, x) => s + green(x), 0);
+    if (touchesForm && loopArea <= 0) continue;
     const merged = mergeRuns(segs, c.tol);
     loops.push({ outer: false, segments: merged, area: merged.reduce((s, x) => s + green(x), 0) });
   }
@@ -733,13 +738,16 @@ function internal(c: Ctx, skin: Set<string>, cid: string): boolean {
   return x.twin !== null && faces.length === 2 && skin.has(faces[0]) && skin.has(faces[1]);
 }
 /** The image of an edge use on a skin face: a line, an arc, or (on a plane) the curve's exact image; on a bend, lines only. */
-function imageOf(c: Ctx, fid: string, m: DevMap, e: BrepEdge, sense: 'forward' | 'reversed'): FlatSegment {
+function imageOf(c: Ctx, fid: string, m: DevMap, e: BrepEdge, sense: 'forward' | 'reversed', allowFormCurve = false): FlatSegment {
   const ps = samples(e, 8).map(p => develop(m, p));
   if (sense === 'reversed') ps.reverse();
   const a = ps[0], b = ps[8], d: XY = [b[0] - a[0], b[1] - a[1]], l = Math.hypot(d[0], d[1]);
   const offLine = (p: XY) => Math.abs((p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]) / l;
   if (l > c.tol && ps.every(p => offLine(p) <= c.tol)) return { kind: 'line', a, b };
-  if (m.kind === 'cyl') throw flatPatternError('CUT_ACROSS_BEND', `${nameOf(c, fid)}: a cut runs across the bend (its edge develops to a curve): not supported yet`);
+  if (m.kind === 'cyl') {
+    if (allowFormCurve) return { kind: 'line', a, b };
+    throw flatPatternError('CUT_ACROSS_BEND', `${nameOf(c, fid)}: a cut runs across the bend (its edge develops to a curve): not supported yet`);
+  }
   // A circle through the start, middle and end, all the samples on it: an arc (closed: a full circle).
   const mid = ps[4], closed = l <= c.tol, q = closed ? ps[2] : mid, r2 = closed ? ps[6] : b;
   const cen = circumcentre(a, q, r2);

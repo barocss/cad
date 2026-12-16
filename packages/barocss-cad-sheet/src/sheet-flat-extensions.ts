@@ -14,13 +14,14 @@ import {
   type SheetBendReport,
   type SheetCurvedBendReport,
   type SheetFormFeature,
+  type SheetFormKind,
   type SheetFormSegment,
 } from './sheet-metal.js';
 import type { FlatBend, FlatLoop, FlatPatternErrorCode, FlatSegment } from './sheet-flat.js';
 
 export interface FlatFormFeature {
   readonly id: string;
-  readonly kind: 'bead';
+  readonly kind: SheetFormKind;
   readonly endCondition: 'rounded' | 'lance' | 'flat';
   readonly direction: 'up' | 'down';
   readonly width: number;
@@ -362,7 +363,8 @@ export function augmentFlatPatternDxf(params: {
       pushSegs(layer, form.centerline);
       for (const fp of form.outline) pushSegs(layer, fp);
       if (includeBendNotes) {
-        const label = `BEAD ${form.direction.toUpperCase()} ${form.endCondition.toUpperCase()} W${+form.width.toFixed(2)} D${+form.depth.toFixed(2)}`;
+        const kindTag = form.kind.toUpperCase().replace(/-/g, ' ');
+        const label = `${kindTag} ${form.direction.toUpperCase()} ${form.endCondition.toUpperCase()} W${+form.width.toFixed(2)} D${+form.depth.toFixed(2)}`;
         entities.push({
           type: 'text',
           layer: 'FORM_NOTES',

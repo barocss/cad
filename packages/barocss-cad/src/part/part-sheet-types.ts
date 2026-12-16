@@ -103,9 +103,20 @@ export type SheetFormSegment =
   | { readonly kind: 'line'; readonly from: readonly [number, number, number]; readonly to: readonly [number, number, number] }
   | { readonly kind: 'arc'; readonly from: readonly [number, number, number]; readonly to: readonly [number, number, number]; readonly center: readonly [number, number, number]; readonly normal: readonly [number, number, number]; readonly radius: number; readonly ccw: boolean };
 
+export type SheetFormKind =
+  | 'bead'
+  | 'louver'
+  | 'dimple'
+  | 'bridge-lance'
+  | 'extruded-hole'
+  | 'half-shear'
+  | 'lance-tab'
+  | 'card-guide'
+  | 'gusset';
+
 export interface SheetFormFeature {
   readonly id: string;
-  readonly kind: 'bead';
+  readonly kind: SheetFormKind;
   readonly face: string;
   readonly endCondition: 'rounded' | 'lance' | 'flat';
   readonly width: number;
@@ -162,7 +173,7 @@ export interface FlatLoop {
 
 export interface FlatFormFeature {
   readonly id: string;
-  readonly kind: 'bead';
+  readonly kind: SheetFormKind;
   readonly endCondition: 'rounded' | 'lance' | 'flat';
   readonly direction: 'up' | 'down';
   readonly width: number;

@@ -919,11 +919,15 @@ export function applyFlatCutToFoldedSheet(params: {
     // Case B: Cut spans multiple planar faces and/or cylindrical bend zone(s)
     let cutIdx = 0;
     for (const node of hitPlanes) {
-      const padBox = {
-        min: [node.flatBox.min[0] - 1e-3, node.flatBox.min[1] - 1e-3] as XY,
-        max: [node.flatBox.max[0] + 1e-3, node.flatBox.max[1] + 1e-3] as XY,
-      };
-      const clipped = clipPolygonToBox(cutData.polygon, padBox);
+      // Do not pad past bend tangent lines when the cut spans a bend (#4330), preventing
+      // planar cutters from poking into the adjacent curved bend wall at a non-normal angle.
+      const clipBox = spansBend
+        ? node.flatBox
+        : {
+            min: [node.flatBox.min[0] - 1e-3, node.flatBox.min[1] - 1e-3] as XY,
+            max: [node.flatBox.max[0] + 1e-3, node.flatBox.max[1] + 1e-3] as XY,
+          };
+      const clipped = clipPolygonToBox(cutData.polygon, clipBox);
       if (clipped.length < 3 || Math.abs(polySignedArea(clipped)) <= 1e-6) continue;
       const segs: ProfileSegmentInput[] = clipped.map(start => ({ kind: 'line', start }));
       const localSegs = transformSegmentsToPlaneLocal(segs, node.plane!);
@@ -932,7 +936,8 @@ export function applyFlatCutToFoldedSheet(params: {
       affectedFaces.push(node.faceName);
     }
 
-    // For each overlapping cylindrical bend, carve radial slice prisms across the bend wall
+    // For each overlapping cylindrical bend, carve radial slice prisms strictly within [0, b.angleRad]
+    // following the actual (s, w) cut contour (multi-strip for non-rectangular shapes, #4330).
     for (const node of hitBends) {
       const b = node.bend!;
       const swPoly: XY[] = cutData.polygon.map(p => {
@@ -966,53 +971,79 @@ export function applyFlatCutToFoldedSheet(params: {
         }
       }
       const axialShift = faceAxisMin - b.sMin;
-      const z0 = sLo + axialShift;
-      const z1 = sHi + axialShift;
-
-      const th0 = Math.max(0, (wLo - 1e-3) / b.neutralRadius);
-      const th1 = Math.min(b.angleRad + 1e-3, (wHi + 1e-3) / b.neutralRadius);
       const t0 = scale(cross(b.axis3, b.d0), b.sgn);
-      const rIn = Math.max(1e-3, b.innerRadius - Math.max(0.5, sheet.thickness));
+      const rIn = b.innerRadius > 0.2 ? b.innerRadius * 0.5 : 0;
       const rOut = b.innerRadius + sheet.thickness + Math.max(0.5, sheet.thickness);
-
-      // Build an angular wedge prism extruded along b.axis3 from z0 to z1 in the cylinder's (d0, t0, axis3) frame
-      const nSteps = Math.max(4, Math.ceil(((th1 - th0) * 180) / (Math.PI * 15)));
-      const wedgePts: XY[] = [];
-      for (let i = 0; i <= nSteps; i++) {
-        const th = th0 + ((th1 - th0) * i) / nSteps;
-        wedgePts.push([rIn * Math.cos(th), rIn * Math.sin(th)]);
-      }
-      for (let i = nSteps; i >= 0; i--) {
-        const th = th0 + ((th1 - th0) * i) / nSteps;
-        wedgePts.push([rOut * Math.cos(th), rOut * Math.sin(th)]);
-      }
-      const wedgeSegs: ProfileSegmentInput[] = wedgePts.map(start => ({ kind: 'line', start }));
-      const prism = prismaticFromProfile({
-        outer: wedgeSegs,
-        height: z1 - z0,
-        from: z0,
-        tag: `${id}_b${cutIdx++}`,
-      });
-      const baseWedge = brepFromPrismatic(prism, { id: `${id}_b${cutIdx}` });
-      // Ensure right-handed basis [d0, t0, eZ]
       const eZ = cross(b.d0, t0);
       const zSign = dot(eZ, b.axis3) >= 0 ? 1 : -1;
       const zAxis = zSign > 0 ? b.axis3 : scale(b.axis3, -1);
-      const wedgeFinal = zSign > 0
-        ? baseWedge
-        : brepFromPrismatic(prismaticFromProfile({
-          outer: wedgeSegs,
-          height: z1 - z0,
-          from: -z1,
-          tag: `${id}_b${cutIdx}`,
-        }), { id: `${id}_b${cutIdx}` });
       const matrix: BrepAffine['matrix'] = [
         b.d0[0], t0[0], zAxis[0],
         b.d0[1], t0[1], zAxis[1],
         b.d0[2], t0[2], zAxis[2],
       ];
-      const cutter = transformBrep(wedgeFinal, { matrix, offset: b.center3 });
-      current = booleanAnalytic(current, cutter, 'difference', { id: `${id}_b${cutIdx}` });
+
+      // Determine whether clippedSW fills its (s, w) bounding box (axis-aligned rectangle) or varies with w
+      const polyArea = Math.abs(polySignedArea(clippedSW));
+      const boxArea = (sHi - sLo) * (wHi - wLo);
+      const isRectangular = boxArea > 0 && Math.abs(polyArea - boxArea) <= 1e-3 * boxArea;
+      const nBands = isRectangular ? 1 : Math.max(4, Math.min(12, Math.ceil((wHi - wLo) / Math.max(0.5, b.neutralRadius * 0.15))));
+
+      const buildAndSubtractStrip = (stripSLo: number, stripSHi: number, stripTh0: number, stripTh1: number) => {
+        if (!(stripSHi - stripSLo > MIN_LEN) || !(stripTh1 - stripTh0 > 1e-4)) return;
+        const z0 = stripSLo + axialShift;
+        const z1 = stripSHi + axialShift;
+        const nSteps = Math.max(1, Math.ceil(((stripTh1 - stripTh0) * 180) / (Math.PI * 15)));
+        const wedgePts: XY[] = [];
+        if (rIn > 1e-3) {
+          for (let i = 0; i <= nSteps; i++) {
+            const th = stripTh0 + ((stripTh1 - stripTh0) * i) / nSteps;
+            wedgePts.push([rIn * Math.cos(th), rIn * Math.sin(th)]);
+          }
+        } else {
+          wedgePts.push([0, 0]);
+        }
+        for (let i = nSteps; i >= 0; i--) {
+          const th = stripTh0 + ((stripTh1 - stripTh0) * i) / nSteps;
+          wedgePts.push([rOut * Math.cos(th), rOut * Math.sin(th)]);
+        }
+        const wedgeSegs: ProfileSegmentInput[] = wedgePts.map(start => ({ kind: 'line', start }));
+        const tag = `${id}_b${cutIdx++}`;
+        const prism = prismaticFromProfile({
+          outer: wedgeSegs,
+          height: z1 - z0,
+          from: zSign > 0 ? z0 : -z1,
+          tag,
+        });
+        const wedgeFinal = brepFromPrismatic(prism, { id: `${id}_b${cutIdx}` });
+        const cutter = transformBrep(wedgeFinal, { matrix, offset: b.center3 });
+        current = booleanAnalytic(current, cutter, 'difference', { id: `${id}_b${cutIdx}` });
+      };
+
+      const thMinAll = Math.max(0, wLo / b.neutralRadius);
+      const thMaxAll = Math.min(b.angleRad, wHi / b.neutralRadius);
+      if (nBands === 1) {
+        buildAndSubtractStrip(sLo, sHi, thMinAll, thMaxAll);
+      } else {
+        const dw = (wHi - wLo) / nBands;
+        for (let bi = 0; bi < nBands; bi++) {
+          const bw0 = wLo + dw * bi;
+          const bw1 = bi + 1 < nBands ? wLo + dw * (bi + 1) : wHi;
+          const bandPoly = clipPolygonToBox(clippedSW, { min: [sLo - 1, bw0], max: [sHi + 1, bw1] });
+          if (bandPoly.length < 3 || Math.abs(polySignedArea(bandPoly)) <= 1e-6) continue;
+          let bsLo = Infinity, bsHi = -Infinity;
+          for (const [s] of bandPoly) {
+            if (s < bsLo) bsLo = s;
+            if (s > bsHi) bsHi = s;
+          }
+          const bTh0 = Math.max(0, bw0 / b.neutralRadius);
+          // Slight internal overlap between adjacent bands prevents coplanar membrane slivers while staying strictly inside [0, b.angleRad].
+          const bTh1 = bi + 1 < nBands
+            ? Math.min(thMaxAll, bw1 / b.neutralRadius + 1e-4)
+            : thMaxAll;
+          buildAndSubtractStrip(bsLo, bsHi, bTh0, bTh1);
+        }
+      }
       affectedFaces.push(node.faceName);
     }
   }

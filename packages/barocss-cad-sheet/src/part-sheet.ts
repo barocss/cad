@@ -6,6 +6,9 @@ import {
   type BendTableUse,
   type CornerOverlapMode,
   type PressBrakeUnfoldSpec,
+  type SheetFormFeature,
+  type SheetFormKind,
+  type SheetFormSegment,
   type SheetJogMeasure,
   type SheetJogPosition,
   type SheetPerforationPattern,
@@ -156,6 +159,82 @@ function resolveFeatureSheetRules(
   return {
     rules: { kFactor: K },
     ...(din6935RollCorrection ? { din6935RollCorrection, ...(din6935RollThreshold !== undefined ? { din6935RollThreshold } : {}) } : {}),
+  };
+}
+
+/** Register newly created sheet forming faces onto `sheet.forms` so `flatPatternOf` unfolds & annotates them (#4292). */
+function withRegisteredSheetForm(
+  beforeBrep: Brep,
+  afterBrep: Brep,
+  targetSheet: SheetReport,
+  meta: {
+    readonly id: string;
+    readonly kind: SheetFormKind;
+    readonly face: string;
+    readonly endCondition: 'rounded' | 'lance' | 'flat';
+    readonly width: number;
+    readonly depth: number;
+    readonly direction: 'up' | 'down';
+    readonly closed: boolean;
+    readonly frame?: { readonly origin: Point; readonly uAxis: Point; readonly vAxis: Point };
+    readonly center2D?: XY;
+    readonly spanX?: number;
+    readonly spanY?: number;
+    readonly angleDeg?: number;
+  },
+): SheetReport {
+  const stripSuffix = (n: string) => n.replace(/#\d+$/, '');
+  const beforeBases = new Set(beforeBrep.faces.map(f => stripSuffix(f.name ?? f.id)));
+  const faceNames: string[] = [];
+  const seen = new Set<string>();
+  const idPrefix = `${meta.id}.`;
+  for (const f of afterBrep.faces) {
+    const fn = f.name ?? f.id;
+    const base = stripSuffix(fn);
+    if (!beforeBases.has(base) || base.startsWith(idPrefix)) {
+      if (!seen.has(base)) {
+        seen.add(base);
+        faceNames.push(base);
+      }
+    }
+  }
+  let centerline3D: SheetFormSegment[] = [];
+  let footprint3D: SheetFormSegment[][] = [];
+  if (meta.frame && meta.center2D) {
+    const rad = ((meta.angleDeg ?? 0) * Math.PI) / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    const hx = Math.max(0.5, (meta.spanX ?? meta.width) * 0.5);
+    const hy = Math.max(0.5, (meta.spanY ?? meta.width) * 0.5);
+    const mapPt = (lx: number, ly: number): Point => {
+      const u = meta.center2D![0] + lx * cs - ly * sn;
+      const v = meta.center2D![1] + lx * sn + ly * cs;
+      return add(add(meta.frame!.origin, scale(meta.frame!.uAxis, u)), scale(meta.frame!.vAxis, v));
+    };
+    centerline3D = [{ kind: 'line', from: mapPt(-hx, 0), to: mapPt(hx, 0) }];
+    const c0 = mapPt(-hx, -hy), c1 = mapPt(hx, -hy), c2 = mapPt(hx, hy), c3 = mapPt(-hx, hy);
+    footprint3D = [[
+      { kind: 'line', from: c0, to: c1 },
+      { kind: 'line', from: c1, to: c2 },
+      { kind: 'line', from: c2, to: c3 },
+      { kind: 'line', from: c3, to: c0 },
+    ]];
+  }
+  const form: SheetFormFeature = {
+    id: meta.id,
+    kind: meta.kind,
+    face: meta.face,
+    endCondition: meta.endCondition,
+    width: meta.width,
+    depth: meta.depth,
+    direction: meta.direction,
+    closed: meta.closed,
+    centerline3D,
+    footprint3D,
+    faceNames,
+  };
+  return {
+    ...targetSheet,
+    forms: [...(targetSheet.forms ?? []), form],
   };
 }
 
@@ -457,8 +536,9 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const spacing = f.spacing === undefined ? width + 6 : dim(f.spacing as CadPartDim, 'spacing', true);
       const offset = f.offset === undefined ? 0 : dim(f.offset as CadPartDim, 'offset', false);
       return () => {
+        const srcBrep = brepOf(p, `${at}_src`);
         const plan = planSheetGusset({
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep: srcBrep,
           targetSheet: sheet,
           faceName: f.face as string,
           width,
@@ -498,7 +578,18 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
             cur = boolean(cur, cavTool, 'difference', `${at}_d${i}`);
           }
         }
-        return { kind: 'solid', parts: [{ solid: cur, sheet }] };
+        const outBrep = brepOf({ solid: cur }, at);
+        const updatedSheet = withRegisteredSheetForm(srcBrep, outBrep, sheet, {
+          id: at,
+          kind: 'gusset',
+          face: f.face as string,
+          endCondition: profile === 'flat' ? 'flat' : 'rounded',
+          width,
+          depth: Math.max(leg1, leg2),
+          direction: 'up',
+          closed: true,
+        });
+        return { kind: 'solid', parts: [{ solid: cur, sheet: updatedSheet }] };
       };
     }
     case 'sheet-corner-relief': {
@@ -1070,9 +1161,11 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const direction = (f.direction ?? 'up') as 'up' | 'down';
       if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
       return () => {
+        const srcBrep = brepOf(p, `${at}_src`);
+        const frame = resolveEnclosureFaceFrame(srcBrep, f.face as string, fail);
         const built = buildSheetLouver({
           id: at,
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep: srcBrep,
           targetSheet: sheet,
           faceName: f.face as string,
           center,
@@ -1085,7 +1178,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           direction,
           fail,
         });
-        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+        const updatedSheet = withRegisteredSheetForm(srcBrep, built.brep, built.sheet, {
+          id: at,
+          kind: 'louver',
+          face: f.face as string,
+          endCondition: 'lance',
+          width,
+          depth: height,
+          direction,
+          closed: false,
+          frame,
+          center2D: center,
+          spanX: length,
+          spanY: width,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };
     }
     case 'sheet-extruded-hole': {
@@ -1107,9 +1215,11 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const direction = (f.direction ?? 'up') as 'up' | 'down';
       if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
       return () => {
+        const srcBrep = brepOf(p, `${at}_src`);
+        const frame = resolveEnclosureFaceFrame(srcBrep, f.face as string, fail);
         const built = buildSheetExtrudedHole({
           id: at,
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep: srcBrep,
           targetSheet: sheet,
           faceName: f.face as string,
           center,
@@ -1123,7 +1233,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           direction,
           fail,
         });
-        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+        const updatedSheet = withRegisteredSheetForm(srcBrep, built.brep, built.sheet, {
+          id: at,
+          kind: 'extruded-hole',
+          face: f.face as string,
+          endCondition: 'rounded',
+          width: innerDiameter,
+          depth: height,
+          direction,
+          closed: true,
+          frame,
+          center2D: center,
+          spanX: innerDiameter,
+          spanY: innerDiameter,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };
     }
     case 'sheet-bridge-lance': {
@@ -1146,9 +1271,11 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const direction = (f.direction ?? 'up') as 'up' | 'down';
       if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
       return () => {
+        const srcBrep = brepOf(p, `${at}_src`);
+        const frame = resolveEnclosureFaceFrame(srcBrep, f.face as string, fail);
         const built = buildSheetBridgeLance({
           id: at,
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep: srcBrep,
           targetSheet: sheet,
           faceName: f.face as string,
           center,
@@ -1162,7 +1289,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           direction,
           fail,
         });
-        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+        const updatedSheet = withRegisteredSheetForm(srcBrep, built.brep, built.sheet, {
+          id: at,
+          kind: 'bridge-lance',
+          face: f.face as string,
+          endCondition: 'lance',
+          width,
+          depth: height,
+          direction,
+          closed: false,
+          frame,
+          center2D: center,
+          spanX: length,
+          spanY: width,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };
     }
     case 'sheet-knockout': {
@@ -1253,7 +1395,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (!check.valid || outBrep.bodies.length !== 1) {
           fail('GEOMETRY', `sheet-card-guide did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
-        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
+        const updatedSheet = withRegisteredSheetForm(brep, outBrep, sheet, {
+          id: at,
+          kind: 'card-guide',
+          face: f.face as string,
+          endCondition: style === 'lanced' ? 'lance' : 'flat',
+          width: slotWidth + 2 * railWidth,
+          depth: railHeight,
+          direction: 'up',
+          closed: false,
+          frame,
+          center2D: center,
+          spanX: length,
+          spanY: slotWidth + 2 * railWidth,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: acc, sheet: updatedSheet }] };
       };
     }
     case 'sheet-half-shear': {
@@ -1299,7 +1456,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (!check.valid || outBrep.bodies.length !== 1) {
           fail('GEOMETRY', `sheet-half-shear did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
-        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
+        const updatedSheet = withRegisteredSheetForm(brep, outBrep, sheet, {
+          id: at,
+          kind: 'half-shear',
+          face: f.face as string,
+          endCondition: 'flat',
+          width: diameter,
+          depth,
+          direction,
+          closed: true,
+          frame,
+          center2D: center,
+          spanX: shape === 'obround' ? slotLength : diameter,
+          spanY: diameter,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: acc, sheet: updatedSheet }] };
       };
     }
     case 'sheet-lance-tab': {
@@ -1341,7 +1513,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
         if (!check.valid || outBrep.bodies.length !== 1) {
           fail('GEOMETRY', `sheet-lance-tab did not produce one strict manifold solid${check.issues.length ? `: ${check.issues[0]}` : ''}`);
         }
-        return { kind: 'solid', parts: [{ solid: acc, sheet }] };
+        const updatedSheet = withRegisteredSheetForm(brep, outBrep, sheet, {
+          id: at,
+          kind: 'lance-tab',
+          face: f.face as string,
+          endCondition: 'lance',
+          width,
+          depth: length,
+          direction,
+          closed: false,
+          frame,
+          center2D: center,
+          spanX: length,
+          spanY: width,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: acc, sheet: updatedSheet }] };
       };
     }
     case 'sheet-dimple': {
@@ -1366,9 +1553,11 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const direction = (f.direction ?? 'up') as 'up' | 'down';
       if (direction !== 'up' && direction !== 'down') fail('INPUT', 'direction must be up or down');
       return () => {
+        const srcBrep = brepOf(p, `${at}_src`);
+        const frame = resolveEnclosureFaceFrame(srcBrep, f.face as string, fail);
         const built = buildSheetDimple({
           id: at,
-          targetBrep: brepOf(p, `${at}_src`),
+          targetBrep: srcBrep,
           targetSheet: sheet,
           faceName: f.face as string,
           center,
@@ -1382,7 +1571,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           direction,
           fail,
         });
-        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: built.sheet }] };
+        const updatedSheet = withRegisteredSheetForm(srcBrep, built.brep, built.sheet, {
+          id: at,
+          kind: 'dimple',
+          face: f.face as string,
+          endCondition: 'rounded',
+          width: size,
+          depth,
+          direction,
+          closed: true,
+          frame,
+          center2D: center,
+          spanX: length ?? size,
+          spanY: size,
+          angleDeg,
+        });
+        return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: built.brep }, sheet: updatedSheet }] };
       };
     }
     case 'sheet-perforate': {
