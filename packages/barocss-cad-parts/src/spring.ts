@@ -584,6 +584,55 @@ export interface HookedSpringReport {
   readonly diagnostics: readonly SpringDiagnostic[];
 }
 
+const MAX_HOOKED_COILS = 256;
+const MAX_HOOKED_END_RATIO = 100_000; // max straight leg/hook length relative to wire diameter d
+const MAX_HOOKED_ARC_SAMPLES = 256;
+
+/** Exact minimum Euclidean distance from point q to 3D segment [a0, a0 + u * L] over t in [ta, tb]. */
+function pointToSubSegmentDist(p0: Point, u: Point, ta: number, tb: number, q: Point): number {
+  const vx = q[0] - p0[0], vy = q[1] - p0[1], vz = q[2] - p0[2];
+  const t = Math.max(ta, Math.min(tb, vx * u[0] + vy * u[1] + vz * u[2]));
+  return Math.hypot(p0[0] + u[0] * t - q[0], p0[1] + u[1] * t - q[1], p0[2] + u[2] * t - q[2]);
+}
+
+/** Exact minimum Euclidean distance between 3D segments [p0 + u*ta, p0 + u*tb] and [q0 + v*sa, q0 + v*sb]. */
+function subSegmentToSubSegmentDist(
+  p0: Point, u: Point, ta: number, tb: number,
+  q0: Point, v: Point, sa: number, sb: number,
+): number {
+  const a0: Point = [p0[0] + u[0] * ta, p0[1] + u[1] * ta, p0[2] + u[2] * ta];
+  const b0: Point = [q0[0] + v[0] * sa, q0[1] + v[1] * sa, q0[2] + v[2] * sa];
+  const la = tb - ta, lb = sb - sa;
+  const d1x = u[0] * la, d1y = u[1] * la, d1z = u[2] * la;
+  const d2x = v[0] * lb, d2y = v[1] * lb, d2z = v[2] * lb;
+  const rx = a0[0] - b0[0], ry = a0[1] - b0[1], rz = a0[2] - b0[2];
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+  let s = 0, t = 0;
+  if (a <= 1e-24 && e <= 1e-24) return Math.hypot(rx, ry, rz);
+  if (a <= 1e-24) {
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= 1e-24) {
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      s = denom > 1e-24 ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) { t = 0; s = Math.max(0, Math.min(1, -c / a)); }
+      else if (t > 1) { t = 1; s = Math.max(0, Math.min(1, (b - c) / a)); }
+    }
+  }
+  return Math.hypot(
+    a0[0] + d1x * s - (b0[0] + d2x * t),
+    a0[1] + d1y * s - (b0[1] + d2y * t),
+    a0[2] + d1z * s - (b0[2] + d2z * t),
+  );
+}
+
 /** An extension or a torsion spring (spring@0) in its own frame: the coil's axis +Z, from z 0 (its lowest point), its wire starting on +X. */
 export function hookedSpring(spec: HookedSpringSpec, options: { readonly id?: string } = {}): { readonly brep: Brep; readonly report: HookedSpringReport } {
   const id = (options.id ?? 'spring').replace(/[^A-Za-z0-9_.-]/g, '_'), type = spec.type;
@@ -599,6 +648,7 @@ export function hookedSpring(spec: HookedSpringSpec, options: { readonly id?: st
   const D = spec.meanDiameter !== undefined ? positive(spec.meanDiameter, 'meanDiameter') : spec.outerDiameter !== undefined ? positive(spec.outerDiameter, 'outerDiameter') - d : positive(spec.innerDiameter, 'innerDiameter') + d;
   if (!(D > d)) fail('INVALID_INPUT', `the mean diameter ${D} mm must exceed the wire's ${d} mm (spring index above 1)`);
   const n = positive(spec.activeCoils, 'activeCoils'), hand = spec.hand ?? 'right', R = D / 2, a = d / 2;
+  if (n > MAX_HOOKED_COILS) fail('PROFILE_BUDGET_EXCEEDED', `activeCoils (${n}) exceeds maximum budget (${MAX_HOOKED_COILS})`);
   if (hand !== 'right' && hand !== 'left') fail('INVALID_INPUT', `hand must be right or left (got ${String(hand)})`);
   const tol = spec.profileTolerance ?? 2e-4 * a, ps = springSolidPitch(D, d), pc = springSolidPitch(D, d + 2 * tol);
   const p = spec.pitch === undefined ? pc : positive(spec.pitch, 'pitch');
@@ -613,6 +663,12 @@ export function hookedSpring(spec: HookedSpringSpec, options: { readonly id?: st
   if (hooks === 'crossover' && !(loopRadius > a)) fail('SELF_INTERSECTION', `a loop of radius ${loopRadius} mm folds the wire onto itself`);
   const legs = spec.legLengths ?? [D, D];
   if (type === 'torsion' && !(legs.length === 2 && legs.every(x => Number.isFinite(x) && x > 0))) fail('INVALID_INPUT', 'legLengths must be two lengths above 0');
+  if (type === 'torsion' && legs.some(x => x > MAX_HOOKED_END_RATIO * d)) {
+    fail('PROFILE_BUDGET_EXCEEDED', `legLengths exceed maximum length-to-wire ratio (${MAX_HOOKED_END_RATIO} × wireDiameter)`);
+  }
+  if (bend > MAX_HOOKED_END_RATIO * d || loopRadius > MAX_HOOKED_END_RATIO * d) {
+    fail('PROFILE_BUDGET_EXCEEDED', `bendRadius/loopRadius exceeds maximum ratio (${MAX_HOOKED_END_RATIO} × wireDiameter)`);
+  }
   // The coil: the sweep from z aγ (its start disc's lowest point at 0, before the ends are added).
   const gp = R / Math.hypot(R, p / (2 * Math.PI)), P = prepare({ helixRadius: R, runs: [{ turns: n, pitch: p }], section: { kind: 'circle', radius: a }, startZ: a * gp, profileTolerance: tol });
   const kind = type === 'torsion' ? 'leg' as const : hooks!, opts = { bend, loopRadius, loopAngle, leg: 0 };
@@ -622,15 +678,95 @@ export function hookedSpring(spec: HookedSpringSpec, options: { readonly id?: st
   const chain: { frame: Frame; piece: PipePiece }[][] = [[], []];
   [[bottom, downPieces], [top, upPieces]].forEach(([f0, list], e) => { let f = f0 as Frame; for (const pc of list as PipePiece[]) { chain[e].push({ frame: f, piece: pc }); f = pieceEnd(f, pc); } });
   // (Points of the centreline at least πa apart along it — half a turn on the tightest bend a tube allows — keep d
-  // apart; nearer ones are the tube's own neighbourhood. The coil against itself is its pitch's.)
-  const samples: { at: Point; s: number; coil: boolean }[] = [], turnsN = Math.max(16, Math.ceil(64 * n));
-  for (let i = 0; i <= turnsN; i++) samples.push({ at: helixFrame(P, P.end * i / turnsN).o, s: P.wireLength * i / turnsN, coil: true });
-  chain.forEach((list, e) => { let s0 = 0; list.forEach(c => { const len = pieceLength(c.piece), m = Math.max(16, Math.ceil(len / (d / 4))); for (let i = 0; i <= m; i++) samples.push({ at: piecePoint(c.frame, c.piece, i / m), s: e ? P.wireLength + s0 + len * i / m : -(s0 + len * i / m), coil: false }); s0 += len; }); });
+  // apart; nearer ones are the tube's own neighbourhood. Straight leg/run pieces are checked analytically so long
+  // legs run in O(1) memory and time instead of O(M²) sampling (#4568).)
+  const gap = Math.PI * a;
+  const coilSamples: { at: Point; s: number }[] = [];
+  const arcSamples: { at: Point; s: number }[] = [];
+  const lineSegs: { p0: Point; u: Point; len: number; sStart: number; dir: 1 | -1 }[] = [];
+  const turnsN = Math.max(16, Math.ceil(64 * n));
+  for (let i = 0; i <= turnsN; i++) {
+    coilSamples.push({ at: helixFrame(P, P.end * i / turnsN).o, s: P.wireLength * i / turnsN });
+  }
+  chain.forEach((list, e) => {
+    let s0 = 0;
+    const dir: 1 | -1 = e ? 1 : -1;
+    list.forEach(c => {
+      const len = pieceLength(c.piece);
+      if (c.piece.kind === 'line') {
+        lineSegs.push({
+          p0: c.frame.o,
+          u: tangentOf(c.frame),
+          len,
+          sStart: e ? P.wireLength + s0 : -s0,
+          dir,
+        });
+      } else {
+        const m = Math.min(MAX_HOOKED_ARC_SAMPLES, Math.max(16, Math.ceil(len / (d / 4))));
+        for (let i = 0; i <= m; i++) {
+          arcSamples.push({
+            at: piecePoint(c.frame, c.piece, i / m),
+            s: e ? P.wireLength + s0 + len * i / m : -(s0 + len * i / m),
+          });
+        }
+      }
+      s0 += len;
+    });
+  });
   let least = Infinity;
-  for (let i = 0; i < samples.length; i++) for (let j = i + 1; j < samples.length; j++) {
-    const A = samples[i], B = samples[j];
-    if ((A.coil && B.coil) || Math.abs(A.s - B.s) < Math.PI * a) continue;
-    least = Math.min(least, Math.hypot(A.at[0] - B.at[0], A.at[1] - B.at[1], A.at[2] - B.at[2]));
+  // 1) Arc samples against coil samples and other arc samples
+  for (let i = 0; i < arcSamples.length; i++) {
+    const A = arcSamples[i];
+    for (let j = 0; j < coilSamples.length; j++) {
+      const B = coilSamples[j];
+      if (Math.abs(A.s - B.s) < gap) continue;
+      const dist = Math.hypot(A.at[0] - B.at[0], A.at[1] - B.at[1], A.at[2] - B.at[2]);
+      if (dist < least) least = dist;
+    }
+    for (let j = i + 1; j < arcSamples.length; j++) {
+      const B = arcSamples[j];
+      if (Math.abs(A.s - B.s) < gap) continue;
+      const dist = Math.hypot(A.at[0] - B.at[0], A.at[1] - B.at[1], A.at[2] - B.at[2]);
+      if (dist < least) least = dist;
+    }
+  }
+  // 2) Straight line segments analytically against coil samples, arc samples, and other straight segments
+  const checkSegAgainstPoint = (seg: typeof lineSegs[number], q: Point, sQ: number) => {
+    const tCenter = seg.dir * (sQ - seg.sStart);
+    const leftHi = Math.min(seg.len, tCenter - gap);
+    if (leftHi >= 0) {
+      const dist = pointToSubSegmentDist(seg.p0, seg.u, 0, leftHi, q);
+      if (dist < least) least = dist;
+    }
+    const rightLo = Math.max(0, tCenter + gap);
+    if (rightLo <= seg.len) {
+      const dist = pointToSubSegmentDist(seg.p0, seg.u, rightLo, seg.len, q);
+      if (dist < least) least = dist;
+    }
+  };
+  for (let i = 0; i < lineSegs.length; i++) {
+    const seg = lineSegs[i];
+    for (let j = 0; j < coilSamples.length; j++) checkSegAgainstPoint(seg, coilSamples[j].at, coilSamples[j].s);
+    for (let j = 0; j < arcSamples.length; j++) checkSegAgainstPoint(seg, arcSamples[j].at, arcSamples[j].s);
+    for (let j = i + 1; j < lineSegs.length; j++) {
+      const other = lineSegs[j];
+      // Opposite ends (dir differs) are separated along the wire by at least P.wireLength.
+      const minArcSep = seg.dir !== other.dir ? Math.abs(seg.sStart - other.sStart) : 0;
+      if (minArcSep >= gap) {
+        const dist = subSegmentToSubSegmentDist(seg.p0, seg.u, 0, seg.len, other.p0, other.u, 0, other.len);
+        if (dist < least) least = dist;
+      } else {
+        const trim = Math.max(0, gap - minArcSep);
+        if (trim < seg.len) {
+          const dist = subSegmentToSubSegmentDist(seg.p0, seg.u, trim, seg.len, other.p0, other.u, 0, other.len);
+          if (dist < least) least = dist;
+        }
+        if (trim < other.len) {
+          const dist = subSegmentToSubSegmentDist(seg.p0, seg.u, 0, seg.len, other.p0, other.u, trim, other.len);
+          if (dist < least) least = dist;
+        }
+      }
+    }
   }
   if (least < d * (1 - 1e-9)) fail('LEG_OVERLAP', `the ${type === 'torsion' ? 'legs' : 'hooks'} come within ${least.toFixed(4)} mm of the wire elsewhere (centrelines; the wire is ${d} mm)`);
   // The B-rep: the coil, each end's pieces glued on in turn at their shared discs.

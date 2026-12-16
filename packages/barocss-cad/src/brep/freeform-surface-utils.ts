@@ -1062,7 +1062,7 @@ export function intersectGFaces(fa: GFace, fb: GFace, tol: number, span: number)
       return;
     }
     if (Math.abs(Math.abs(na) - 1) <= 1e-8) {
-      const c = add(C.c, scale(C.a, dot(sub(P.o, C.c), C.a) / na));
+      const c = add(C.c, scale(C.a, dot(sub(P.o, C.c), P.n) / na));
       circleCuts(c, C.a, C.e1, C.r, -Math.PI);
       transferBoundaryTouches(fa, fb, tol);
       transferBoundaryTouches(fb, fa, tol);
