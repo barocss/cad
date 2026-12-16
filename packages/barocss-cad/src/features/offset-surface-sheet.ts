@@ -285,12 +285,25 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
   let allExact = true;
   let maxDeviationMM = 0;
 
-  // For zero-distance face copy, share vertices and edges across adjacent picked faces so the
-  // extracted open sheet stays stitched with twin coedges.
-  const sharedVertexId = new Map<string, string>();
-  const sharedEdgeId = new Map<string, string>();
+  // Share vertices and edges across adjacent picked faces whenever their offset geometry coincides
+  // within tolerance (always true for zero-distance copies AND across G1 tangent seams like the two
+  // half-cylinders of a cylinder, while keeping sharp diverging corners cleanly separated).
+  const mergeTol = Math.max(1e-4, tol * 10);
+  const sharedVerticesBySrc = new Map<string, { id: string; point: Point }[]>();
+  const sharedEdgesBySrc = new Map<string, { id: string; v0: string; v1: string; curve: Curve; edgeIdx: number }[]>();
   let vSeq = 0;
   let eSeq = 0;
+
+  const curvesCoincideSameDir = (a: Curve, b: Curve): boolean => {
+    const [a0, a1] = curveDomain(a);
+    const [b0, b1] = curveDomain(b);
+    for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+      const pa = evaluateCurve(a, a0 + (a1 - a0) * frac);
+      const pb = evaluateCurve(b, b0 + (b1 - b0) * frac);
+      if (len(sub(pa, pb)) > mergeTol) return false;
+    }
+    return true;
+  };
 
   for (let fi = 0; fi < pickedFaces.length; fi++) {
     const srcFace = pickedFaces[fi];
@@ -327,44 +340,41 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
     };
 
     const getOrCreateVertex = (srcVid: string): { id: string; point: Point } => {
-      if (zeroOffset) {
-        const existingId = sharedVertexId.get(srcVid);
-        if (existingId) {
-          const v = vertexById.get(srcVid)!;
-          return { id: existingId, point: [v.point[0], v.point[1], v.point[2]] };
-        }
-      } else {
-        const existing = localVertexMap.get(srcVid);
-        if (existing) return existing;
-      }
+      const existingLocal = localVertexMap.get(srcVid);
+      if (existingLocal) return existingLocal;
       const srcV = vertexById.get(srcVid);
       if (!srcV) {
         throw new OffsetSurfaceSheetError('GEOMETRY', `source vertex ${srcVid} is missing`);
       }
       const pt = mapPoint(srcV.point);
+      const bucket = sharedVerticesBySrc.get(srcVid);
+      if (bucket) {
+        for (const prev of bucket) {
+          if (zeroOffset || len(sub(prev.point, pt)) <= mergeTol) {
+            localVertexMap.set(srcVid, prev);
+            return prev;
+          }
+        }
+      }
       const newId = `${id}_v${vSeq++}`;
       vertices.push({ id: newId, point: pt, tolerance: tol });
       const entry = { id: newId, point: pt };
-      if (zeroOffset) sharedVertexId.set(srcVid, newId);
-      else localVertexMap.set(srcVid, entry);
+      localVertexMap.set(srcVid, entry);
+      if (bucket) bucket.push(entry);
+      else sharedVerticesBySrc.set(srcVid, [entry]);
       return entry;
     };
 
     const getOrCreateEdge = (srcEid: string): string => {
-      if (zeroOffset) {
-        const existingId = sharedEdgeId.get(srcEid);
-        if (existingId) return existingId;
-      } else {
-        const existingId = localEdgeMap.get(srcEid);
-        if (existingId) return existingId;
-      }
+      const existingLocal = localEdgeMap.get(srcEid);
+      if (existingLocal) return existingLocal;
       const srcE = edgeById.get(srcEid);
       if (!srcE) {
         throw new OffsetSurfaceSheetError('GEOMETRY', `source edge ${srcEid} is missing`);
       }
       const v0 = getOrCreateVertex(srcE.vertices[0]);
       const v1 = getOrCreateVertex(srcE.vertices[1]);
-      const newId = `${id}_e${eSeq++}`;
+      const newId = `${id}_e${eSeq}`;
       const newCurve = mapCurveToOffsetSurface(
         srcE.curve,
         newId,
@@ -383,9 +393,32 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
       const g1 = len(sub(evaluateCurve(newCurve, t1), v1.point));
       const surfGap = zeroOffset || off.surfaceKind === 'plane' ? 0 : maxCurveSurfaceGap(newCurve, off.surface, 9);
       const edgeTol = Math.max(tol, g0 * 2, g1 * 2, surfGap * 2);
+
+      const eBucket = sharedEdgesBySrc.get(srcEid);
+      if (eBucket) {
+        for (const prev of eBucket) {
+          if (
+            prev.v0 === v0.id
+            && prev.v1 === v1.id
+            && (zeroOffset || curvesCoincideSameDir(prev.curve, newCurve))
+          ) {
+            const existingEdge = edges[prev.edgeIdx];
+            if (edgeTol > (existingEdge.tolerance ?? 0)) {
+              edges[prev.edgeIdx] = { ...existingEdge, tolerance: edgeTol };
+            }
+            localEdgeMap.set(srcEid, prev.id);
+            return prev.id;
+          }
+        }
+      }
+
+      eSeq++;
+      const edgeIdx = edges.length;
       edges.push({ id: newId, curve: newCurve, vertices: [v0.id, v1.id], tolerance: edgeTol });
-      if (zeroOffset) sharedEdgeId.set(srcEid, newId);
-      else localEdgeMap.set(srcEid, newId);
+      localEdgeMap.set(srcEid, newId);
+      const entry = { id: newId, v0: v0.id, v1: v1.id, curve: newCurve, edgeIdx };
+      if (eBucket) eBucket.push(entry);
+      else sharedEdgesBySrc.set(srcEid, [entry]);
       return newId;
     };
 
