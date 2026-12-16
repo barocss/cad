@@ -1,5 +1,6 @@
 // The sheet as a one-page vector PDF at true size: lines and polylines as paths, arcs as cubic Béziers
 // (a quarter turn or less each), text in the standard Helvetica fonts (WinAnsi, so Ø and ° print).
+import { refusal } from '../engine/refusal';
 import { PENS, hatch, type Mark, type Sheet } from '../drawing/sheet';
 import { textWidth } from '../drawing/text';
 import { MM_PER_INCH } from '../util/units';
@@ -182,9 +183,21 @@ function markOps(m: Mark, textMode: PdfTextMode = 'text'): string {
   if (m.kind === 'line') return `${style} ${n(m.a[0])} ${n(m.a[1])} m ${n(m.b[0])} ${n(m.b[1])} l S\n`;
   if (m.kind === 'polyline') return `${style} ${m.points.map((p, k) => `${n(p[0])} ${n(p[1])} ${k ? 'l' : 'm'}`).join(' ')} S\n`;
   // An arc of the ellipse: each piece the affine image of a circular arc's Bézier.
+  if (
+    !Number.isFinite(m.t0) || !Number.isFinite(m.t1)
+    || !Number.isFinite(m.center[0]) || !Number.isFinite(m.center[1])
+    || !Number.isFinite(m.u[0]) || !Number.isFinite(m.u[1])
+    || !Number.isFinite(m.v[0]) || !Number.isFinite(m.v[1])
+  ) {
+    throw refusal('DRAWING_OPTIONS', 'PDF arc mark contains non-finite parameters');
+  }
+  const span = m.t1 - m.t0;
+  if (!Number.isFinite(span) || Math.abs(span) > 2 * Math.PI + 1e-3) {
+    throw refusal('DRAWING_OPTIONS', `PDF arc sweep (${span} rad) exceeds a full turn (2π)`);
+  }
   const at = (t: number) => [m.center[0] + m.u[0] * Math.cos(t) + m.v[0] * Math.sin(t), m.center[1] + m.u[1] * Math.cos(t) + m.v[1] * Math.sin(t)];
   const tan = (t: number) => [-m.u[0] * Math.sin(t) + m.v[0] * Math.cos(t), -m.u[1] * Math.sin(t) + m.v[1] * Math.cos(t)];
-  const pieces = Math.max(1, Math.ceil((m.t1 - m.t0) / (Math.PI / 2) - 1e-9)), dt = (m.t1 - m.t0) / pieces, k = 4 / 3 * Math.tan(dt / 4);
+  const pieces = Math.max(1, Math.ceil(Math.abs(span) / (Math.PI / 2) - 1e-9)), dt = span / pieces, k = 4 / 3 * Math.tan(dt / 4);
   const s0 = at(m.t0); let ops = `${style} ${n(s0[0])} ${n(s0[1])} m`;
   for (let i = 0; i < pieces; i++) {
     const a = m.t0 + i * dt, b = a + dt, pa = at(a), pb = at(b), ta = tan(a), tb = tan(b);

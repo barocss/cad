@@ -1352,7 +1352,60 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
     run++;
     for (let i = 0; i < n; i++) { const a = seg[(i + n - 1) % n], b = seg[i]; runs.push(a === b ? [a] : [a, b]); }
   }
-  unfoldRunTriangles(tris, ringsUV.flat(), runs, capacity, face.id);
+  const flatUv = ringsUV.flat();
+  unfoldRunTriangles(tris, flatUv, runs, capacity, face.id);
+  eliminatePlanarCollinearSlivers(flatUv, tris);
+  // Lawson Delaunay edge flips in the arc-length scaled (r·θ, height) domain eliminate needle-fan
+  // slivers clipped along densely sampled curved intersection boundaries (#4526).
+  if (tris.length > 1) {
+    const orientUv = (a: number, b: number, c: number) => {
+      const pa = flatUv[a], pb = flatUv[b], pc = flatUv[c];
+      return (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+    };
+    const incircleUv = (a: number, b: number, c: number, d: number) => {
+      const pd = flatUv[d];
+      const r0x = flatUv[a][0] - pd[0], r0y = flatUv[a][1] - pd[1];
+      const r1x = flatUv[b][0] - pd[0], r1y = flatUv[b][1] - pd[1];
+      const r2x = flatUv[c][0] - pd[0], r2y = flatUv[c][1] - pd[1];
+      return (r0x * r0x + r0y * r0y) * (r1x * r2y - r1y * r2x)
+        + (r1x * r1x + r1y * r1y) * (r2x * r0y - r2y * r0x)
+        + (r2x * r2x + r2y * r2y) * (r0x * r1y - r0y * r1x);
+    };
+    const dAdj = createEdgeAdjacency(tris.length * 3, face.id, capacity);
+    for (let t = 0; t < tris.length; t++) dAdj.link(tris[t][0], tris[t][1], tris[t][2], t);
+    const maxPasses = Math.min(tris.length * 2, 128);
+    for (let pass = 0, flipped = true; flipped && pass < maxPasses; pass++) {
+      flipped = false;
+      for (let t = 0; t < tris.length; t++) {
+        const tri = tris[t];
+        for (let e = 0; e < 3; e++) {
+          const x = tri[e], y = tri[(e + 1) % 3], c = tri[(e + 2) % 3];
+          const o = dAdj.across(t, x, y);
+          if (o === undefined || o <= t) continue;
+          const ot = tris[o];
+          const d = ot[0] !== x && ot[0] !== y ? ot[0] : ot[1] !== x && ot[1] !== y ? ot[1] : ot[2];
+          if (d === c) continue;
+          const lxy2 = (flatUv[y][0] - flatUv[x][0]) ** 2 + (flatUv[y][1] - flatUv[x][1]) ** 2;
+          const lcd2 = (flatUv[d][0] - flatUv[c][0]) ** 2 + (flatUv[d][1] - flatUv[c][1]) ** 2;
+          if (!(lxy2 > 1e-24 && lcd2 > 1e-24)) continue;
+          const oT = orientUv(x, y, c);
+          if (oT <= 0) continue;
+          const oNew1 = orientUv(c, x, d);
+          const oNew2 = orientUv(d, y, c);
+          if (oNew1 <= 1e-12 * lcd2 || oNew2 <= 1e-12 * lcd2) continue;
+          if (incircleUv(x, y, c, d) <= 1e-9 * lxy2 * lxy2) continue;
+          dAdj.unlink(tri[0], tri[1], tri[2], t);
+          dAdj.unlink(ot[0], ot[1], ot[2], o);
+          tris[t] = [c, x, d];
+          tris[o] = [d, y, c];
+          dAdj.link(c, x, d, t);
+          dAdj.link(d, y, c, o);
+          flipped = true;
+          break;
+        }
+      }
+    }
+  }
   const adj = createEdgeAdjacency(tris.length * 3, face.id, capacity);
   const link = (t: number) => { const tri = tris[t]; adj.link(tri[0], tri[1], tri[2], t); };
   const unlink = (t: number) => { const tri = tris[t]; adj.unlink(tri[0], tri[1], tri[2], t); };
