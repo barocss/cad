@@ -44,11 +44,11 @@ export function createBoxBrep(
   options: BoxBrepOptions = {},
 ): Brep {
   if (!Number.isFinite(width) || width < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(depth) || depth < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(height) || height < MIN_PRIMITIVE_DIM_MM) {
-    throw new BrepError('INPUT', `[VALUE] createBoxBrep: width, depth, and height must be finite numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${width}, ${depth}, ${height})`);
+    throw new BrepError('INPUT', `createBoxBrep: width, depth, and height must be finite positive numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${width}, ${depth}, ${height})`);
   }
   const [x0, y0, z0] = options.origin ?? [0, 0, 0];
   if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(z0)) {
-    throw new BrepError('INPUT', `[VALUE] createBoxBrep: origin coordinates must be finite`);
+    throw new BrepError('INPUT', `createBoxBrep: origin coordinates must be finite`);
   }
   const x1 = x0 + width;
   const y1 = y0 + depth;
@@ -74,11 +74,11 @@ export function createCylinderBrep(
   options: CylinderBrepOptions = {},
 ): Brep {
   if (!Number.isFinite(radius) || radius < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(height) || height < MIN_PRIMITIVE_DIM_MM) {
-    throw new BrepError('INPUT', `[VALUE] createCylinderBrep: radius and height must be finite numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${radius}, ${height})`);
+    throw new BrepError('INPUT', `createCylinderBrep: radius and height must be finite positive numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${radius}, ${height})`);
   }
   const [cx, cy, z0] = options.center ?? [0, 0, 0];
   if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(z0)) {
-    throw new BrepError('INPUT', `[VALUE] createCylinderBrep: center coordinates must be finite`);
+    throw new BrepError('INPUT', `createCylinderBrep: center coordinates must be finite`);
   }
   return extrudeProfileWithHoles({
     id: options.id ?? 'cylinder',
