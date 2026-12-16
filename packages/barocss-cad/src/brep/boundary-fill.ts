@@ -1235,6 +1235,15 @@ export function boundaryFillSolid(
       }
     }
   }
+  for (const [ei, shellsTouchingEdge] of edgeShellSets) {
+    if (shellsTouchingEdge.size > 1) {
+      const eRec = arr.topo.edges[ei];
+      throw new BoundaryFillError(
+        'GEOMETRY',
+        `selected cells touch along a non-manifold edge (${eRec.id}); select face-adjacent cells or separate bodies`,
+      );
+    }
+  }
   const vertexOutByKey = new Map<string, BrepVertexInput>();
   const vertIdFor = (vi: number, si: number): string => {
     const multi = (vertShellSets.get(vi)?.size ?? 0) > 1;

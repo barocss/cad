@@ -408,8 +408,34 @@ export function fitClampedCurve(
   }
 
   // Constrained least-squares keeping ends pinned at points[0] and points[last].
-  const cps = solvePinnedBasisLS(count, degree, knots, null, us.slice(1, -1), points.slice(1, -1), points[0], points[points.length - 1], 1e-9);
-  const out: Curve = { kind: 'curve', id, degree, knots, controlPoints: cps, weights: new Array(count).fill(1) };
+  // Place interior knots by De Boor / Piegl & Tiller Eq. (9.8) averaging over `count`
+  // quantile-sampled parameters from `us`. This guarantees Schoenberg-Whitney strict positivity
+  // even when `count` is close to `points.length` (e.g. 49 poles for 53 points) with pinned ends (#4360).
+  const lsKnots = new Array<number>(count + degree + 1);
+  for (let i = 0; i <= degree; i++) lsKnots[i] = 0;
+  const nInternal = count - degree - 1;
+  if (nInternal > 0) {
+    const m = us.length - 1;
+    const uQuant = new Array<number>(count);
+    for (let k = 0; k < count; k++) {
+      const pos = (k * m) / (count - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.min(m, lo + 1);
+      const frac = pos - lo;
+      uQuant[k] = (1 - frac) * us[lo] + frac * us[hi];
+    }
+    for (let j = 1; j <= nInternal; j++) {
+      let sum = 0;
+      for (let i = j; i < j + degree; i++) sum += uQuant[i];
+      const kv = sum / degree;
+      const minK = lsKnots[degree + j - 1] + 1e-12;
+      const maxK = 1 - (nInternal - j + 1) * 1e-12;
+      lsKnots[degree + j] = Math.max(minK, Math.min(maxK, kv));
+    }
+  }
+  for (let i = count; i < lsKnots.length; i++) lsKnots[i] = 1;
+  const cps = solvePinnedBasisLS(count, degree, lsKnots, null, us.slice(1, -1), points.slice(1, -1), points[0], points[points.length - 1], 1e-9);
+  const out: Curve = { kind: 'curve', id, degree, knots: lsKnots, controlPoints: cps, weights: new Array(count).fill(1) };
   validateCurve(out);
   return out;
 }

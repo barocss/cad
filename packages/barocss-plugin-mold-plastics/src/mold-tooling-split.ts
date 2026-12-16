@@ -642,15 +642,17 @@ export function classifyMoldFaces(
     }
     const avgDot = count > 0 ? sumDot / count : 0;
 
+    const posIsOccluded = posTested > 0 && posOccluded >= Math.ceil(posTested * 0.5);
+    const negIsOccluded = negTested > 0 && negOccluded >= Math.ceil(negTested * 0.5);
     let category: MoldFaceCategory;
     if (hasPos && hasNeg) {
-      category = 'straddle';
+      // Faces spanning both +pull and -pull normals (e.g. horizontal cylindrical side-holes)
+      // whose upward and downward hemispheres are both occluded by the part are true undercuts (#4355).
+      category = posIsOccluded && negIsOccluded ? 'undercut' : 'straddle';
     } else if (avgDot > sinMinDraft) {
-      const occluded = posTested > 0 && posOccluded >= Math.ceil(posTested * 0.5);
-      category = occluded ? 'undercut' : 'cavity';
+      category = posIsOccluded ? 'undercut' : 'cavity';
     } else if (avgDot < -sinMinDraft) {
-      const occluded = negTested > 0 && negOccluded >= Math.ceil(negTested * 0.5);
-      category = occluded ? 'undercut' : 'core';
+      category = negIsOccluded ? 'undercut' : 'core';
     } else {
       category = 'vertical';
     }
@@ -1792,7 +1794,15 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       .map((fc) => fc.faceId),
   );
   const rayMesh = buildRayMeshAccelerator(options.part);
-  const undercutFaceStats: Array<{ readonly faceId: string; readonly normal: Point; readonly centroid: Point }> = [];
+  const undercutFaceStats: Array<{
+    readonly faceId: string;
+    readonly meanNormal: Point;
+    readonly meanNormalLen: number;
+    readonly normal: Point;
+    readonly centroid: Point;
+    readonly sampleNormals: readonly Point[];
+    readonly samplePoints: readonly Point[];
+  }> = [];
   for (const face of options.part.faces) {
     if (!undercutFaceIdSet.has(face.id)) continue;
     const samples = collectFaceSamples(face, rayMesh);
@@ -1803,10 +1813,16 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
       nx += s.normal[0]; ny += s.normal[1]; nz += s.normal[2];
       cx += s.point[0]; cy += s.point[1]; cz += s.point[2];
     }
+    const meanNormal: Point = [nx / samples.length, ny / samples.length, nz / samples.length];
+    const meanNormalLen = vLen(meanNormal);
     undercutFaceStats.push({
       faceId: face.id,
-      normal: vNorm([nx / samples.length, ny / samples.length, nz / samples.length]),
+      meanNormal,
+      meanNormalLen,
+      normal: meanNormalLen > 1e-6 ? vNorm(meanNormal) : ([0, 0, 0] as Point),
       centroid: [cx / samples.length, cy / samples.length, cz / samples.length],
+      sampleNormals: samples.map((s) => s.normal),
+      samplePoints: samples.map((s) => s.point),
     });
   }
 
@@ -1827,11 +1843,30 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
 
     const sliderUndercutFaceIds = undercutFaceStats
       .filter((st) => {
+        // Compute max |n · e3| and W-extent along slider axis to handle both full 360° bores
+        // (near-zero mean normal) and split half-cylinder bores whose wall normals are orthogonal to e3 (#4355).
+        let maxAbsDot = 0;
+        let maxSampleW = -Infinity;
+        for (let k = 0; k < st.sampleNormals.length; k++) {
+          const d = Math.abs(vDot(st.sampleNormals[k], sideFrame.e3));
+          if (d > maxAbsDot) maxAbsDot = d;
+          const w = toLocal(st.samplePoints[k], sideFrame)[2];
+          if (w > maxSampleW) maxSampleW = w;
+        }
+        if (st.meanNormalLen < 0.05 && maxAbsDot <= 0.25) {
+          return sideDirs.length === 1 || maxSampleW > midSideW + 1e-6;
+        }
         const dotSide = vDot(st.normal, sideFrame.e3);
         if (dotSide < -sinMinDraft) return false;
         if (dotSide > sinMinDraft) return true;
+        // Face is parallel to slider pull axis (e.g. half-cylinder or planar side-bore wall):
+        // assign if the face extends into the +e3 half of the part (e.g. through-hole or +e3 blind hole).
         const faceW = toLocal(st.centroid, sideFrame)[2];
-        return faceW > midSideW + 1e-6 || (sideDirs.length === 1 && faceW >= midSideW - 1e-6);
+        return (
+          faceW > midSideW + 1e-6
+          || (maxAbsDot <= 0.25 && maxSampleW > midSideW + 1e-6)
+          || (sideDirs.length === 1 && faceW >= midSideW - 1e-6)
+        );
       })
       .map((st) => st.faceId);
 
