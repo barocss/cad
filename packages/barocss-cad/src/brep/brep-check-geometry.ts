@@ -578,6 +578,28 @@ function checkCoincidentShellVertices(
   }
 }
 
+/** Returns the first closed-shell non-incident edge lying on the interior of a planar face, or null if manifold. */
+export function edgeOnFaceShellSelfTouchIssue(brep: Brep): string | null {
+  if (!brep.shells.some(s => s.closed) || brep.faces.length < 4) return null;
+  const loops = new Map<string, Brep['loops'][number]>();
+  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
+  const coedges = new Map<string, Brep['coedges'][number]>();
+  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
+  const edges = new Map<string, Brep['edges'][number]>();
+  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
+  const vertices = new Map<string, Brep['vertices'][number]>();
+  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
+  let issue: string | null = null;
+  checkClosedShellEdgeOnFaceSelfTouch(
+    brep,
+    { loops, coedges, edges, vertices } as Parameters<typeof checkClosedShellEdgeOnFaceSelfTouch>[1],
+    (_kind, detail) => {
+      if (issue === null) issue = detail;
+    },
+  );
+  return issue;
+}
+
 /** Returns the first closed-shell coincident non-adjacent vertex self-touch detail, or null if manifold. */
 export function coincidentShellVertexIssue(brep: Brep): string | null {
   if (brep.shells.length === 1 && brep.shells[0].closed) {
