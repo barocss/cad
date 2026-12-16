@@ -1363,6 +1363,9 @@ export function importGeneralIGES(
       const cp = paramsByDe.get(dePtr);
       if (cp && cp.length >= 2) {
         const count = parseIntField(cp[1], 0);
+        if (count < 0 || 2 + count > cp.length) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 102 composite curve count ${count} exceeds available parameters (${cp.length}) at DE #${dePtr}.`);
+        }
         for (let i = 0; i < count; i++) {
           markCurveConsumed(parseIntField(cp[2 + i], 0), depth + 1);
         }
@@ -1408,6 +1411,9 @@ export function importGeneralIGES(
     if (!p || p.length < 4) continue;
     const outerShellDe = parseIntField(p[1], 0);
     const voidCount = parseIntField(p[3], 0);
+    if (voidCount < 0 || 4 + voidCount * 2 > p.length) {
+      throw igesGeneralError('BAD_PARAMETER', `IGES Type 186 void shell count ${voidCount} exceeds available parameters (${p.length}) at DE #${entry.dePointer}.`);
+    }
     const shellDes: number[] = [];
     if (outerShellDe > 0) shellDes.push(outerShellDe);
     for (let v = 0; v < voidCount; v++) {
@@ -1460,6 +1466,9 @@ export function importGeneralIGES(
       const sp = paramsByDe.get(shellDe);
       if (!sp || sp.length < 3) continue;
       const faceCountInShell = parseIntField(sp[1], 0);
+      if (faceCountInShell < 0 || 2 + faceCountInShell * 2 > sp.length) {
+        throw igesGeneralError('BAD_PARAMETER', `IGES Type 514 shell face count ${faceCountInShell} exceeds available parameters (${sp.length}) at DE #${shellDe}.`);
+      }
       for (let fi = 0; fi < faceCountInShell; fi++) {
         const faceDe = parseIntField(sp[2 + fi * 2], 0);
         if (faceDe <= 0) continue;
@@ -1468,6 +1477,9 @@ export function importGeneralIGES(
         if (!fp || fp.length < 4) continue;
         const surfDe = parseIntField(fp[1], 0);
         const nLoops = parseIntField(fp[2], 0);
+        if (nLoops < 0 || 4 + nLoops > fp.length) {
+          throw igesGeneralError('BAD_PARAMETER', `IGES Type 510 face loop count ${nLoops} exceeds available parameters (${fp.length}) at DE #${faceDe}.`);
+        }
         consumedDe.add(surfDe);
 
         // Gather boundary vertices & 3D edge curves from Type 508 Loops
@@ -1483,15 +1495,24 @@ export function importGeneralIGES(
           const lp = paramsByDe.get(loopDe);
           if (!lp || lp.length < 3) continue;
           const tupleCount = parseIntField(lp[1], 0);
+          if (tupleCount < 0 || 2 + tupleCount * 5 > lp.length) {
+            throw igesGeneralError('BAD_PARAMETER', `IGES Type 508 loop tuple count ${tupleCount} exceeds available parameters (${lp.length}) at DE #${loopDe}.`);
+          }
           let cursor = 2;
           const curves3d: Curve[] = [];
           const uvCurves: Curve[] = [];
           for (let ti = 0; ti < tupleCount; ti++) {
+            if (cursor + 5 > lp.length) {
+              throw igesGeneralError('BAD_PARAMETER', `IGES Type 508 loop tuple #${ti} truncated (cursor=${cursor}, params=${lp.length}) at DE #${loopDe}.`);
+            }
             const tupleType = parseIntField(lp[cursor++], 0);
             const listDe = parseIntField(lp[cursor++], 0);
             const listIdx = parseIntField(lp[cursor++], 1);
             cursor++; // orientation flag
             const kParamCurves = parseIntField(lp[cursor++], 0);
+            if (kParamCurves < 0 || cursor + kParamCurves * 2 > lp.length) {
+              throw igesGeneralError('BAD_PARAMETER', `IGES Type 508 parametric curve count ${kParamCurves} exceeds available parameters (${lp.length - cursor}) at DE #${loopDe}.`);
+            }
             for (let pi = 0; pi < kParamCurves; pi++) {
               cursor++; // iso flag
               const paramCurveDe = parseIntField(lp[cursor++], 0);
@@ -1602,6 +1623,9 @@ export function importGeneralIGES(
 
     const innerLoops: IGESTrimLoopUv[] = [];
     const innerCurves3d: Curve[][] = [];
+    if (n2 < 0 || 5 + n2 > p.length) {
+      throw igesGeneralError('BAD_PARAMETER', `IGES Type 144 inner loop count ${n2} exceeds available parameters (${p.length}) at DE #${entry.dePointer}.`);
+    }
     for (let hi = 0; hi < n2; hi++) {
       const ptiDe = parseIntField(p[5 + hi], 0);
       if (ptiDe <= 0) continue;

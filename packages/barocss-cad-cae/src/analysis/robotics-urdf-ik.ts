@@ -342,10 +342,15 @@ export function solveForwardKinematics(
   };
 
   const queue: string[] = [rootLink];
+  const visited = new Set<string>([rootLink]);
   while (queue.length > 0) {
     const parentName = queue.shift()!;
     const parentT = poses[parentName].transform;
     for (const j of byParent.get(parentName) ?? []) {
+      if (j.parent === j.child || visited.has(j.child)) {
+        throw new RangeError(`Kinematic cycle detected in URDF joint graph at link "${j.child}" via joint "${j.name}"`);
+      }
+      visited.add(j.child);
       const originT = originToMat4(j.origin);
       const motionT = jointMotionMat4(j, clamped[j.name]);
       const childT = mulMat4(mulMat4(parentT, originT), motionT);
@@ -1280,10 +1285,15 @@ export function analyzeRobotSelfCollisionAndTorque(
   // Collect descendant links for each joint to compute exact static gravity torques
   const descendantsOf = (linkName: string): string[] => {
     const out: string[] = [linkName];
+    const visited = new Set<string>([linkName]);
     const q: string[] = [linkName];
     while (q.length > 0) {
       const cur = q.shift()!;
       for (const cj of childrenByParent.get(cur) ?? []) {
+        if (visited.has(cj.child)) {
+          throw new RangeError(`Kinematic cycle detected in URDF joint graph at link "${cj.child}" via joint "${cj.name}"`);
+        }
+        visited.add(cj.child);
         out.push(cj.child);
         q.push(cj.child);
       }
