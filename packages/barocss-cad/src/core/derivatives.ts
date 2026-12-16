@@ -1,22 +1,23 @@
 import { validateCurve, validateSurface } from './math.js';
+import { KernelError } from './barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface CurveD1Result { point: Point; derivative: Point }
 export interface SurfaceD1Result { point: Point; du: Point; dv: Point }
 
 function finite(value: number): number {
-  if (!Number.isFinite(value)) throw new Error('Derivative arithmetic exceeded the finite range');
+  if (!Number.isFinite(value)) throw new KernelError('Derivative arithmetic exceeded the finite range', { code: 'NUMERICAL' });
   return value;
 }
 
 /** Local basis and analytic derivatives in ORIGINAL knot units. */
 function basisD1(knots: number[], degree: number, count: number, parameter: number) {
   const left = knots[degree], right = knots[count];
-  if (!Number.isFinite(parameter) || parameter < left || parameter > right) throw new Error('Parameter is outside the knot domain');
+  if (!Number.isFinite(parameter) || parameter < left || parameter > right) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   if (parameter > left && parameter < right) {
     let multiplicity = 0;
     for (const knot of knots) if (knot === parameter) multiplicity++;
-    if (degree - multiplicity < 1) throw new Error('First derivative is not defined at an exact C0 interior knot');
+    if (degree - multiplicity < 1) throw new KernelError('First derivative is not defined at an exact C0 interior knot', { code: 'DERIVATIVE' });
   }
   let span = count - 1;
   if (parameter !== right) {
@@ -33,7 +34,7 @@ function basisD1(knots: number[], degree: number, count: number, parameter: numb
   const distance = (a: number, b: number) => {
     const delta = a - b;
     const result = finite(Number.isFinite(delta) ? delta / scale : a / scale - b / scale);
-    if (a !== b && result === 0) throw new Error('Derivative knot distance is not representable');
+    if (a !== b && result === 0) throw new KernelError('Derivative knot distance is not representable', { code: 'NUMERICAL' });
     return result;
   };
   const values = Array<number>(degree + 1).fill(0);
@@ -77,7 +78,7 @@ function add(sum: Point, pole: Point, factor: number) {
   for (let axis = 0; axis < 3; axis++) sum[axis] = finite(sum[axis] + finite(factor * pole[axis]));
 }
 function project(sum: Point, weight: number): Point {
-  if (!Number.isFinite(weight) || weight <= 0) throw new Error('Rational denominator must be positive and finite');
+  if (!Number.isFinite(weight) || weight <= 0) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
   return [finite(sum[0] / weight), finite(sum[1] / weight), finite(sum[2] / weight)];
 }
 function quotient(sum: Point, weightD1: number, point: Point, weight: number): Point {
