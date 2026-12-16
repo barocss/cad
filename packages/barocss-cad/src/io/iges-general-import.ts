@@ -952,8 +952,16 @@ export function importGeneralIGES(
 
   const makeId = (kind: string, dePtr: number, suffix = '') => `${idPrefix}_${kind}_d${dePtr}${suffix}`;
 
+  const MAX_IGES_TOTAL_RESOLVED_CURVES = 100_000;
+  const MAX_IGES_TOTAL_CURVE_VISITS = 200_000;
+  let totalResolvedCurves = 0;
+  let totalCurveVisits = 0;
+
   // Resolve curve entities (in model space if applyScale=true, or raw parameter space if applyScale=false for 142 UV curves)
   const resolveCurves = (dePtr: number, applyScale: boolean, depth = 0): Curve[] => {
+    if (++totalCurveVisits > MAX_IGES_TOTAL_CURVE_VISITS) {
+      throw igesGeneralError('BAD_PARAMETER', `IGES curve resolution budget exceeded (${MAX_IGES_TOTAL_CURVE_VISITS} visits) at DE #${dePtr}.`);
+    }
     if (depth > MAX_COMPOSITE_DEPTH) {
       warnings.push({ code: 'COMPOSITE_DEPTH', dePointer: dePtr, detail: `Composite curve depth limit exceeded at DE ${dePtr}.` });
       return [];
@@ -1012,7 +1020,15 @@ export function importGeneralIGES(
         const out: Curve[] = [];
         for (let k = 0; k < count; k++) {
           const subDe = parseIntField(p[2 + k], 0);
-          if (subDe > 0) out.push(...resolveCurves(subDe, applyScale, depth + 1));
+          if (subDe > 0) {
+            const subCurves = resolveCurves(subDe, applyScale, depth + 1);
+            for (let si = 0; si < subCurves.length; si++) {
+              if (++totalResolvedCurves > MAX_IGES_TOTAL_RESOLVED_CURVES) {
+                throw igesGeneralError('BAD_PARAMETER', `IGES Type 102 composite curve expansion exceeded limit (${MAX_IGES_TOTAL_RESOLVED_CURVES} curves) at DE #${dePtr}.`);
+              }
+              out.push(subCurves[si]);
+            }
+          }
         }
         return out;
       }

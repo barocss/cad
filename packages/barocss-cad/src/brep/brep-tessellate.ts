@@ -310,9 +310,29 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   // Faces on a cylinder that are not two rails with straight sides: triangulated in their (r·θ, height) domain.
   const trimmed = new Map<string, CylinderFrame>(), ruledCylinders = new Map<string, CylinderFrame>();
   const params = new Map<string, number[]>();
+  const vertPairEdgeCounts = new Map<string, number>();
   for (const e of brep.edges) {
     if (neededEdges && !neededEdges.has(e.id)) continue;
     params.set(e.id, edgeParameters(e.curve, perQuarter, capacity, e.id));
+    if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
+      const va = e.vertices[0], vb = e.vertices[1];
+      const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
+      vertPairEdgeCounts.set(pk, (vertPairEdgeCounts.get(pk) ?? 0) + 1);
+    }
+  }
+  // Multi-edge lune guard (#4376): when 2+ distinct B-rep edges share the same endpoint pair
+  // (e.g. opposite seams of a thin sphere-sphere intersection lens), ensure each edge has >= 1
+  // interior sample point so distinct curved edges never collapse onto one shared mesh edge.
+  for (const e of brep.edges) {
+    if (neededEdges && !neededEdges.has(e.id)) continue;
+    if (e.vertices.length < 2 || e.vertices[0] === e.vertices[1]) continue;
+    const va = e.vertices[0], vb = e.vertices[1];
+    const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
+    if ((vertPairEdgeCounts.get(pk) ?? 0) < 2) continue;
+    const ts = params.get(e.id);
+    if (ts && ts.length === 2) {
+      params.set(e.id, [ts[0], 0.5 * (ts[0] + ts[1]), ts[1]]);
+    }
   }
   const curveEvs = new Map<string, (t: number) => Point>();
   const curveEvOf = (e: BrepEdge): (t: number) => Point => {
@@ -526,6 +546,8 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
           }
         }
         if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+        const flatAll = [...flatOuter, ...holes.flatMap(h => h.map(to2))];
+        eliminatePlanarCollinearSlivers(flatAll, tris);
         emit(face.id, 'planar', [...outer, ...holes.flat()], tris, normal);
         continue;
       }
@@ -2366,4 +2388,80 @@ function emitFacets(faceId: string, f: FacetPatch, forward: boolean, positions: 
   }
   for (let v = 0; v < nv; v++) { const x = acc[3 * v], y = acc[3 * v + 1], z = acc[3 * v + 2], l = Math.hypot(x, y, z) || 1; normals.push(x / l, y / l, z / l); }
   faces.push({ faceId, kind: 'facet', vertexOffset: base, vertexCount: nv, indexOffset, indexCount: indices.length - indexOffset });
+}
+
+/**
+ * Eliminates near-zero-area collinear boundary sliver triangles `(u, mid, v)` produced by ear clipping
+ * on subdivided straight edges (e.g. at large coordinate offsets like `[9900, 9900, 9900]`) by flipping
+ * the shared interior diagonal `(v -> u)` with the adjacent triangle `(u, v, d)` into `(u, mid, d)` and
+ * `(mid, v, d)`, preserving exact CCW winding and every boundary edge (#4432).
+ */
+function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [number, number, number][]): void {
+  if (tris.length < 2) return;
+  const orient = (a: number, b: number, c: number): number => {
+    const pa = pts[a], pb = pts[b], pc = pts[c];
+    return (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+  };
+  const dist2 = (a: number, b: number): number => {
+    const dx = pts[b][0] - pts[a][0], dy = pts[b][1] - pts[a][1];
+    return dx * dx + dy * dy;
+  };
+
+  const maxPasses = Math.min(tris.length, 64);
+  for (let pass = 0; pass < maxPasses; pass++) {
+    // Map directed edge `u->v` -> triangle index
+    const dirEdgeToTri = new Map<string, number>();
+    for (let t = 0; t < tris.length; t++) {
+      const [a, b, c] = tris[t];
+      dirEdgeToTri.set(`${a}>${b}`, t);
+      dirEdgeToTri.set(`${b}>${c}`, t);
+      dirEdgeToTri.set(`${c}>${a}`, t);
+    }
+
+    let flipped = false;
+    for (let t = 0; t < tris.length; t++) {
+      const tri = tris[t];
+      const [a, b, c] = tri;
+      const dAB = dist2(a, b), dBC = dist2(b, c), dCA = dist2(c, a);
+      const maxD2 = Math.max(dAB, dBC, dCA);
+      if (!(maxD2 > 1e-24)) continue;
+      const a2 = Math.abs(orient(a, b, c));
+      // Altitude / base < 1e-5 => collinear boundary sliver
+      if (a2 > 1e-5 * maxD2) continue;
+
+      // Rotate so the longest edge is `v -> u` and `mid` is the collinear vertex between `u` and `v`.
+      let u: number, mid: number, v: number;
+      if (dCA >= dAB && dCA >= dBC) { u = a; mid = b; v = c; }
+      else if (dAB >= dBC) { u = b; mid = c; v = a; }
+      else { u = c; mid = a; v = b; }
+
+      // Look for adjacent triangle sharing opposite directed edge `u -> v` (i.e. `[u, v, d]`).
+      const adjIdx = dirEdgeToTri.get(`${u}>${v}`);
+      if (adjIdx === undefined || adjIdx === t) continue;
+      const adj = tris[adjIdx];
+      let d = -1;
+      if (adj[0] === u && adj[1] === v) d = adj[2];
+      else if (adj[1] === u && adj[2] === v) d = adj[0];
+      else if (adj[2] === u && adj[0] === v) d = adj[1];
+      if (d < 0 || d === mid) continue;
+
+      const o1 = orient(u, mid, d);
+      const o2 = orient(mid, v, d);
+      const oAdj = orient(u, v, d);
+      // Preserve sign of the non-degenerate neighbor and ensure both new triangles are strictly non-degenerate.
+      if (oAdj > 0 && o1 > a2 && o2 > a2 && o1 > 1e-5 * Math.max(dist2(u, mid), dist2(mid, d), dist2(d, u)) * 0.01 && o2 > 1e-5 * Math.max(dist2(mid, v), dist2(v, d), dist2(d, mid)) * 0.01) {
+        tris[t] = [u, mid, d];
+        tris[adjIdx] = [mid, v, d];
+        flipped = true;
+        break;
+      }
+      if (oAdj < 0 && -o1 > a2 && -o2 > a2 && -o1 > 1e-7 * maxD2 && -o2 > 1e-7 * maxD2) {
+        tris[t] = [u, mid, d];
+        tris[adjIdx] = [mid, v, d];
+        flipped = true;
+        break;
+      }
+    }
+    if (!flipped) break;
+  }
 }

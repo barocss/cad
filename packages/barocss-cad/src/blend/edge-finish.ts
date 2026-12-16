@@ -1227,8 +1227,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     // (A variable radius: the points on this chain's edges.)
     const radiiHere = options.radii?.filter(p => comp.some(e => onCurve(e.curve, p.at, 1e-6 * scaleMM)));
     if (options.radii && !radiiHere!.length) refuse('SELECTION', `edge ${comp[0].name}: no radius point lies on its chain; give the radius at a point of it`);
+    const isAllStraightPlanar = (loop ?? open)!.every(
+      item => isStraightCurve(item.e.curve) && usesOf.get(item.e.id)!.every(u => u.geometry.kind === 'plane'),
+    );
+    const noCliffs = options.overflow === 'none' || (!allowCliff && !!radiiHere && isAllStraightPlanar);
     const ring = generalRing(body, (loop ?? open)!, usesOf, ends, size, id, scaleMM, {
       closed: !!loop, past, cornerOf, radii: radiiHere, clipped, shape: options.shape, endTangents, quarterSweepContact: quarterRim,
+      ...(noCliffs ? { noCliffs: true } : {}),
       ...(kind === 'chamfer' ? { chamferProfile: options.chamfer ?? {} } : {}),
     });
     const clipDepth = kind === 'chamfer' ? 4 * Math.max(size, options.chamfer?.distance2 ?? size) : 4 * size;

@@ -959,9 +959,19 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     effectiveSmooth = true;
   }
 
-  // Build V-sectors: 1 sector for open loft, 2 sectors for closed periodic loft (avoiding V self-seam)
+  // Build V-sectors:
+  // - Ruled loft (`!effectiveSmooth`) with 3+ sections: split into one single-span sector per adjacent
+  //   section pair so C0 creases become exact B-rep edges instead of multi-span internal kinks (#4437).
+  // - Smooth closed loft: 2 sectors (avoiding a V self-seam).
+  // - Smooth open loft: 1 sector.
   const vSections: Point[][][] = [];
-  if (closedLoft) {
+  if (!effectiveSmooth && effectiveSections.length > 2) {
+    const nSec = effectiveSections.length;
+    const spanCount = closedLoft ? nSec : nSec - 1;
+    for (let k = 0; k < spanCount; k++) {
+      vSections.push([effectiveSections[k], effectiveSections[(k + 1) % nSec]]);
+    }
+  } else if (closedLoft) {
     const wrapped = [...effectiveSections, effectiveSections[0]];
     const split = Math.floor(effectiveSections.length / 2);
     vSections.push(wrapped.slice(0, split + 1));
