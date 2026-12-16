@@ -14,9 +14,9 @@ import { createDxfVisibility } from './dxfVisibility';
 import { MM_PER_FOOT, MM_PER_INCH } from '../util/units';
 import { refusal, type BarocssError } from '../engine/refusal';
 
-export type DxfReadCode = 'DXF_MALFORMED' | 'DXF_UNSUPPORTED' | 'DXF_OPEN' | 'DXF_NESTED' | 'DXF_EMPTY' | 'DWG_NOT_READ';
+export type DxfReadCode = 'DXF_MALFORMED' | 'DXF_UNSUPPORTED' | 'DXF_OPEN' | 'DXF_NESTED' | 'DXF_EMPTY' | 'DXF_LIMIT' | 'DWG_NOT_READ';
 /** The codes a DXF read refuses with (a caller that turns them into its own answer). */
-export const DXF_READ_CODES: readonly DxfReadCode[] = ['DXF_MALFORMED', 'DXF_UNSUPPORTED', 'DXF_OPEN', 'DXF_NESTED', 'DXF_EMPTY', 'DWG_NOT_READ'];
+export const DXF_READ_CODES: readonly DxfReadCode[] = ['DXF_MALFORMED', 'DXF_UNSUPPORTED', 'DXF_OPEN', 'DXF_NESTED', 'DXF_EMPTY', 'DXF_LIMIT', 'DWG_NOT_READ'];
 /** AutoCAD's DWG version tags (the file's first six bytes) and their releases. */
 const DWG_RELEASES: Record<string, string> = { AC1009: 'R11/R12', AC1012: 'R13', AC1014: 'R14', AC1015: '2000', AC1018: '2004', AC1021: '2007', AC1024: '2010', AC1027: '2013', AC1032: '2018' };
 /** The release of a DWG file from its first bytes (`AC10xx`), or null when it is not one. */

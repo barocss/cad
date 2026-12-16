@@ -5,6 +5,10 @@ import {
   type Vec3,
   type Aabb3,
 } from '@barocss/cad';
+import {
+  assertAllFiniteFields,
+  assertPositive,
+} from '../internal/validation.js';
 
 export type Vec3Tuple = Vec3;
 
@@ -124,6 +128,10 @@ export function analyzePcbThermalPath(
  * Routes a 3D wire harness with Manhattan-filleted corners and checks minimum bend radius compliance.
  */
 export function routeWireHarness3D(spec: WireHarnessSpec): RoutedWireHarness {
+  assertAllFiniteFields(spec, 'routeWireHarness3D.spec');
+  assertPositive(spec.minBendRadiusMM, 'spec.minBendRadiusMM');
+  assertPositive(spec.outerDiameterMM, 'spec.outerDiameterMM');
+
   const pts: Vec3Tuple[] = [spec.from, ...(spec.waypoints ?? []), spec.to];
   let totalLen = 0;
   let minRadius = Infinity;
@@ -138,12 +146,19 @@ export function routeWireHarness3D(spec: WireHarnessSpec): RoutedWireHarness {
   }
   for (let i = 1; i < pts.length - 1; i++) {
     const a = pts[i - 1], b = pts[i], c = pts[i + 1];
-    const l1 = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    const l2 = Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]);
+    const d1x = b[0] - a[0], d1y = b[1] - a[1], d1z = b[2] - a[2];
+    const d2x = c[0] - b[0], d2y = c[1] - b[1], d2z = c[2] - b[2];
+    const l1 = Math.hypot(d1x, d1y, d1z);
+    const l2 = Math.hypot(d2x, d2y, d2z);
     if (l1 > 1e-6 && l2 > 1e-6) {
+      // Turn angle theta between incoming direction u and outgoing direction v (#4520):
+      // R_max = min(l1, l2) / (2 * tan(theta / 2)) = 0.5 * min(l1, l2) * sqrt((1 + cosTheta) / (1 - cosTheta))
+      // Straight (cosTheta = +1): no bend; 90 deg (cosTheta = 0): 0.5 * min(l1, l2); 180 deg hairpin (cosTheta = -1): 0.
+      const cosTheta = Math.max(-1, Math.min(1, (d1x * d2x + d1y * d2y + d1z * d2z) / (l1 * l2)));
+      if (1 - cosTheta <= 1e-12) continue;
       bendCount++;
-      // Max inscribed circular fillet radius supported by adjacent segments
-      const maxFilletR = 0.5 * Math.min(l1, l2);
+      const cotHalf = Math.sqrt(Math.max(0, 1 + cosTheta) / (1 - cosTheta));
+      const maxFilletR = 0.5 * Math.min(l1, l2) * cotHalf;
       minRadius = Math.min(minRadius, maxFilletR);
     }
   }

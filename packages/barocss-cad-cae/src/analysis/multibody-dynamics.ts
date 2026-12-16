@@ -66,6 +66,29 @@ export function simulateMbdSpringFriction(
   if (steps > MAX_MBD_STEPS) {
     throw new RangeError(`MBD step count (${steps}) exceeds safe limit (${MAX_MBD_STEPS})`);
   }
+
+  // Explicit RK4 linear stability guard for m*x'' + c*x' + k*x = 0 (#4516):
+  // underdamped complex eigenvalues require |lambda|*dt = omega_n*dt <= 2*sqrt(2);
+  // overdamped negative real eigenvalues require |lambda_max|*dt <= 2.785.
+  const omegaN = Math.sqrt(body.stiffnessNPerM / body.massKg);
+  const gamma = body.dampingNPerMPerS / (2 * body.massKg);
+  if (gamma <= omegaN) {
+    const stepRatio = omegaN * dt;
+    if (stepRatio > 2 * Math.SQRT2) {
+      throw new RangeError(
+        `MBD RK4 step dtS=${dt} exceeds stability limit for omega_n=${omegaN.toPrecision(4)} rad/s (omega_n*dt=${stepRatio.toPrecision(4)} > 2*sqrt(2)); reduce options.dtS`,
+      );
+    }
+  } else {
+    const lambdaMax = gamma + Math.sqrt(gamma * gamma - omegaN * omegaN);
+    const stepRatio = lambdaMax * dt;
+    if (stepRatio > 2.785) {
+      throw new RangeError(
+        `MBD RK4 step dtS=${dt} exceeds overdamped stability limit (|lambda_max|*dt=${stepRatio.toPrecision(4)} > 2.785); reduce options.dtS`,
+      );
+    }
+  }
+
   const normalN = body.massKg * g;
   const maxFrictionN = body.frictionMu * normalN;
 
@@ -89,6 +112,9 @@ export function simulateMbdSpringFriction(
     const t = i * dt;
     const cur = accel(t, x, v);
     const totalReaction = Math.abs(cur.fSpring + cur.fContact);
+    if (!Number.isFinite(x) || !Number.isFinite(v) || !Number.isFinite(cur.a) || !Number.isFinite(totalReaction)) {
+      throw new RangeError(`MBD RK4 integration diverged to non-finite state at step ${i} (t=${t}s); reduce options.dtS`);
+    }
     if (totalReaction > peakForceN) {
       peakForceN = totalReaction;
       peakForceTimeS = t;

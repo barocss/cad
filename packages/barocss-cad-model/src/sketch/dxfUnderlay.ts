@@ -142,8 +142,34 @@ export function plainMtext(s: string): string {
   return out;
 }
 
+/** Default expansion safety caps for DXF INSERT/MINSERT underlay traversal (#4521). */
+export const UNDERLAY_MAX_INSERT_DEPTH = 32;
+export const UNDERLAY_MAX_MINSERT_CELLS = 10_000;
+export const UNDERLAY_MAX_EXPANDED_ENTITIES = 100_000;
+
 /** The underlay of a DXF drawing, its lengths times toMM. */
-export function readUnderlay(text: string, to: number, o: { detail?: boolean } = {}): Underlay {
+export function readUnderlay(
+  text: string,
+  to: number,
+  o: {
+    detail?: boolean;
+    maxInsertDepth?: number;
+    maxMinsertCells?: number;
+    maxExpandedEntities?: number;
+  } = {},
+): Underlay {
+  const maxInsertDepth = o.maxInsertDepth ?? UNDERLAY_MAX_INSERT_DEPTH;
+  const maxMinsertCells = o.maxMinsertCells ?? UNDERLAY_MAX_MINSERT_CELLS;
+  const maxExpandedEntities = o.maxExpandedEntities ?? UNDERLAY_MAX_EXPANDED_ENTITIES;
+  if (!Number.isInteger(maxInsertDepth) || maxInsertDepth < 1) {
+    throw refusal('DXF_LIMIT', `maxInsertDepth must be a positive integer (got ${maxInsertDepth})`);
+  }
+  if (!Number.isInteger(maxMinsertCells) || maxMinsertCells < 1) {
+    throw refusal('DXF_LIMIT', `maxMinsertCells must be a positive integer (got ${maxMinsertCells})`);
+  }
+  if (!Number.isInteger(maxExpandedEntities) || maxExpandedEntities < 1) {
+    throw refusal('DXF_LIMIT', `maxExpandedEntities must be a positive integer (got ${maxExpandedEntities})`);
+  }
   const pairs = pairsOf(text), blocks = blocksOf(pairs);
   const visibility = createDxfVisibility(pairs);
   const start = pairs.findIndex((p, i) => p[0] === 2 && p[1] === 'ENTITIES' && pairs[i - 1]?.[0] === 0 && pairs[i - 1]?.[1] === 'SECTION');
@@ -152,12 +178,23 @@ export function readUnderlay(text: string, to: number, o: { detail?: boolean } =
   const u: Underlay = { polylines: [], texts: [], counts: {}, left: {}, ...(o.detail ? { curves: [] } : {}) }, unit = scale(to, to);
   const count = (t: string) => { u.counts[t] = (u.counts[t] ?? 0) + 1; };
   const leave = (t: string, why: string) => { const l = u.left[t] ?? (u.left[t] = { count: 0, why }); l.count++; };
+  let expandedEntities = 0;
+  const consumeBudget = (amount = 1, what = 'expanded underlay entities') => {
+    expandedEntities += amount;
+    if (expandedEntities > maxExpandedEntities) {
+      throw refusal(
+        'DXF_LIMIT',
+        `DXF underlay expansion exceeded limit of ${maxExpandedEntities} ${what} (possible MINSERT or nested BLOCK expansion bomb)`,
+      );
+    }
+  };
   const walk = (list: readonly Entity[], m: M2, path: string[], inherited: string) => {
     const inBlock = path.length > 0;
     for (let k = 0; k < list.length; k++) {
       const e = list[k];
       if (e.type === 'VERTEX' || e.type === 'SEQEND' || e.type === 'ATTRIB') continue;
       if (!inBlock && !UNDERLAY_TOP.has(e.type)) continue;
+      consumeBudget(1);
       const layer = UNDERLAY_BLOCK.has(e.type) ? visibility.entity(e.type, e.body, inherited) : inherited;
       if (layer === null) continue;
       const z = get(e, 230, 1);
@@ -169,10 +206,29 @@ export function readUnderlay(text: string, to: number, o: { detail?: boolean } =
         if (!b) throw refusal('DXF_MALFORMED', `an INSERT of a block "${name}" the file does not define`);
         if (!visibility.block(name, layer, b.flags, b.hasExternalPath)) continue;
         if (path.includes(name)) throw refusal('DXF_MALFORMED', `block "${name}" inserts itself (${[...path, name].join(' → ')})`);
+        if (path.length >= maxInsertDepth) {
+          throw refusal('DXF_LIMIT', `INSERT nesting depth exceeded limit of ${maxInsertDepth} at block "${name}"`);
+        }
         const cols = get(e, 70, 1), rows = get(e, 71, 1), cs = get(e, 44, 0), rs = get(e, 45, 0), rot = get(e, 50, 0);
+        if (!Number.isInteger(cols) || cols < 0 || !Number.isInteger(rows) || rows < 0) {
+          throw refusal('DXF_MALFORMED', `an INSERT of block "${name}" has invalid grid counts (cols=${cols}, rows=${rows})`);
+        }
+        const cellCount = cols * rows;
+        if (cellCount > maxMinsertCells) {
+          throw refusal(
+            'DXF_LIMIT',
+            `INSERT "${name}" grid expansion (${cols}×${rows} = ${cellCount} cells) exceeds limit of ${maxMinsertCells}`,
+          );
+        }
+        if (cellCount === 0) continue;
+        const insX = get(e, 10), insY = get(e, 20), sx = get(e, 41, 1), sy = get(e, 42, 1);
+        const insBase = mul(shift(insX, insY), turn(rot));
+        const blockScaleBase = mul(scale(sx, sy), shift(-b.base[0], -b.base[1]));
+        const nextPath = [...path, name];
         for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-          const cell = mul(mul(mul(mul(shift(get(e, 10), get(e, 20)), turn(rot)), shift(c * cs, r * rs)), scale(get(e, 41, 1), get(e, 42, 1))), shift(-b.base[0], -b.base[1]));
-          walk(b.entities, mul(M, cell), [...path, name], layer);
+          if (r > 0 || c > 0) consumeBudget(1);
+          const cell = mul(mul(insBase, shift(c * cs, r * rs)), blockScaleBase);
+          walk(b.entities, mul(M, cell), nextPath, layer);
         }
         continue;
       }

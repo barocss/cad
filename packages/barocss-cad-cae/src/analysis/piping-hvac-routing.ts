@@ -1,6 +1,11 @@
 // #1573: 3D Piping, HVAC Duct & Spec-Driven Auto-Routing with ISO Spool Bill
 
 import type { Vec3 } from '@barocss/cad';
+import {
+  assertAllFiniteFields,
+  assertNonNegative,
+  assertPositive,
+} from '../internal/validation.js';
 
 export type PipeVec3 = Vec3;
 
@@ -78,6 +83,24 @@ export function routePipe3D(
     readonly fluidDensityKgPerM3?: number;
   } = {},
 ): PipeRouteResult {
+  assertAllFiniteFields(start, 'routePipe3D.start');
+  assertAllFiniteFields(end, 'routePipe3D.end');
+  assertAllFiniteFields(spec, 'routePipe3D.spec');
+  assertAllFiniteFields(options, 'routePipe3D.options');
+  assertPositive(spec.nominalDiameterMM, 'spec.nominalDiameterMM');
+  assertNonNegative(spec.wallThicknessMM, 'spec.wallThicknessMM');
+  if (2 * spec.wallThicknessMM >= spec.nominalDiameterMM) {
+    throw new RangeError('spec.wallThicknessMM must be less than half of spec.nominalDiameterMM');
+  }
+  assertPositive(spec.minBendRadiusMM, 'spec.minBendRadiusMM');
+  if (spec.roughnessMM !== undefined) {
+    assertNonNegative(spec.roughnessMM, 'spec.roughnessMM');
+  }
+  const v = options.flowVelocityMPerS ?? 1.5;
+  const rho = options.fluidDensityKgPerM3 ?? 998;
+  assertPositive(v, 'options.flowVelocityMPerS');
+  assertPositive(rho, 'options.fluidDensityKgPerM3');
+
   const obstacles = options.obstacles ?? [];
   const pad = spec.nominalDiameterMM * 0.5 + 2.0;
 
@@ -90,10 +113,8 @@ export function routePipe3D(
     [start, [start[0], start[1], maxObsZ], [end[0], start[1], maxObsZ], [end[0], end[1], maxObsZ], end],
   ];
 
-  let chosen = candidates[0];
-  let collisionFree = false;
-  for (const cand of candidates) {
-    // Deduplicate zero-length consecutive points
+  // Deduplicate zero-length consecutive points for every candidate (including fallback) (#4517)
+  const cleanCandidates = candidates.map((cand) => {
     const clean: PipeVec3[] = [cand[0]];
     for (let i = 1; i < cand.length; i++) {
       const prev = clean[clean.length - 1];
@@ -101,6 +122,12 @@ export function routePipe3D(
         clean.push(cand[i]);
       }
     }
+    return clean;
+  });
+
+  let chosen = cleanCandidates[0];
+  let collisionFree = false;
+  for (const clean of cleanCandidates) {
     if (polylineCollisionFree(clean, obstacles, pad)) {
       chosen = clean;
       collisionFree = true;
@@ -126,8 +153,6 @@ export function routePipe3D(
   }
 
   // Darcy-Weisbach pressure drop + minor elbow loss (K = 0.3 per 90° elbow)
-  const v = options.flowVelocityMPerS ?? 1.5;
-  const rho = options.fluidDensityKgPerM3 ?? 998;
   const innerDiaM = Math.max(1e-3, (spec.nominalDiameterMM - 2 * spec.wallThicknessMM) * 1e-3);
   const f = 0.02;
   const dp = (f * (totalLengthMM * 1e-3 / innerDiaM) + elbowCount * 0.3) * 0.5 * rho * v * v;
