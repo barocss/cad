@@ -4,6 +4,26 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.31] - 2026-12-16
+
+### Highlights — Engine Deep QA Batches #1–#6 (53 Core Kernel, Sheet, CAE/CAM, SubD & Mesh Fixes; `qa:engine` 44/44 PASS)
+- **Core B-Rep, Boolean, Shell, Hole, Vent & Knurl (`@barocss/cad`)**:
+  - **Extrude Sliver Guard (#4241, P0)**: Refuses degenerate sliver extrusions (`|h| < 1e-6 mm`) with `PARAMETER` while preserving valid `1e-6 mm` solids.
+  - **Tangent Inner-Hole Pinch & Vent Relief (#4216, #4196)**: Detects externally tangent inner holes in `prismatic-solid.ts` while preserving the D195 crescent and automatically relieving 0-mm vent-to-hole pinches in `part-enclosure.ts`.
+  - **Face Knurl Performance & Sliver Elimination (`barocss/cad-studio#582`)**: Pre-cuts an analytic 3-face annular recess before unioning the knurl sleeve, eliminating 622 chord-cylinder slivers and accelerating Diamond 24T **9.4x (`7.16 s → 0.76 s`)**.
+  - **Hole Over-Cut & Shell Open-All Refusals (#4199, #4250)**: `evaluateCadPart` refuses holes consuming or splitting solids (`HOLE_SIZE`); `shell` refuses opening all faces (`PARAMETER`) instead of returning empty outputs.
+  - **Part Facade Incremental Memoization (#4223)**: Added bounded 24-entry LRU snapshot caching backed by incremental `reevaluate` in `api/core.ts` plus `WeakMap` selection caching (6-hole chain in `~55 ms`).
+  - **SubD ↔ NURBS Bridge & Cage Validation (#4218, #4219)**: `convertSubdToMinimalNurbsBrep` normalizes flat positions and crease pairs from `brepToSubdCage`, falls back cleanly from T-junction strip merges, and rejects non-manifold edges, duplicate face vertices, and inconsistent winding.
+  - **Watertight `decimateMesh` (#4214)**: Rejects `NaN`/OOB inputs with `BarocssError('INVALID_INPUT')` and welds exact-coordinate duplicate vertices (e.g. per-face `tessellateBrep` seams) so filleted solids decimate with `0` holes.
+  - **Transform, Unstitch, GCS 2D, Assembly Interference & Point-Cloud Guards (#4204, #4209, #4212, #4215, #4242, #4247, #4264, #4265)**: Coplanar partial overlap detection in `measurePreparedClearance`, `NaN`/degenerate line/negative radius rejection in `solveGcs2D`, `solveAssemblyMates3D`, `transformBrep`, `unstitchSurfaceSheet`, and point-cloud octree/bounds.
+- **Sheet Metal, Parts, Physics, Container, Interop & Plugins (`@barocss/cad-sheet`, `@barocss/cad-parts`, `@barocss/physics`, `@barocss/cad-model`, `@barocss/cad-interop`, `@barocss/plugin-*`)**:
+  - **Sheet Metal C0 Knot Guard, Bend Validation & Nesting/Mapping Guards (#4197, #4251, #4260, #4261, #4225)**: Eliminates C0 interior knot derivative crashes on `Sheet Convert → Flange`, validates `bendAllowance`/`outsideSetback`/`bendDeduction` while preserving `>=180°` hem `NaN`, guards `mapFlatPointToFolded`/`mapFoldedPointToFlat` and nested DXF/SVG/sequence inputs.
+  - **`.bcad` Container Cache Round-Trip (`#4244`, `barocss/cad-studio#560`)**: Validates and round-trips `docJson` before `resolveEncodeExtras` while preserving `WeakMap` plugin entries.
+  - **Parts, Physics, Interop & Plugins (#4203, #4205, #4220, #4226, #4227, #4228, #4240, #4259, #4263)**: Fixed `sprocket` `tipDiameter`, `internalGear` `module`, `camLaw` `u`, `buildContactStopBvh`/`minDistanceBetweenBvhs`, `analyzeGlbUvQuality`, `analyzeAmPrintability`/`analyzeAmManifoldAndSupports`, and `BarocssError` argument order in `plugin-vcarve-text` and `plugin-ai-diff`.
+- **CAE, FEA & CAM Safety Guards (`@barocss/cad-cae`, #4229–#4239, #4245, #4252–#4258, #4266)**:
+  - Comprehensive input/safety guards across 2.5D CAM (`profile`/`pocket`/`drill` tool diameter & `safeZ >= topZ`), 3D FEA mesh & solver, space frame, thermal conduction, modal/buckling, Hertzian contact, conformal LSCM unwrap, URDF IK, geodesic field, 5-axis kinematics, 4-bar linkage, mold parting, reverse-engineering plane/sphere fit, Welzl bounding sphere, Kabsch/ICP registration, and S-curve motion planner.
+- **Engine QA Harness & Fuzzer (#4221, #4246)**: Strict command override validation in `scripts/qa-engine.mjs` (`44/44 PASS`) and `{ t }` shell option fix in `fuzz-kernel.mjs`.
+
 ## [0.5.30] - 2026-12-16
 
 ### Fixed
