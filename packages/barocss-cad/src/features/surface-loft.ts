@@ -3,7 +3,7 @@
 // rectangle-to-circle duct transitions) into a strict zero-thickness open (or closed-loop) sheet B-rep
 // via Piegl & Tiller global NURBS surface skinning (ruled linear or smooth cubic across sections).
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, validateCurve, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, checkBrep, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
@@ -1108,6 +1108,43 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     }
   }
 
+  const isClosedSheet = closedSections && closedLoft;
+
+  // For closed periodic lofts (closedSections && closedLoft), verify that forward face normals
+  // (∂S/∂u × ∂S/∂v) yield a positive enclosed signed volume; otherwise flip all faces to
+  // outward orientation (`sense: 'reversed'` + reversed outer loop traversal) (#4436).
+  let flipClosedOrientation = false;
+  if (isClosedSheet && vSectorCount > 0 && uStripCount > 0) {
+    const ref = evaluateSurface(patches[0][0].surface, 0, 0);
+    const nSub = 4;
+    let signedVol6 = 0;
+    for (let vs = 0; vs < vSectorCount; vs++) {
+      for (let us = 0; us < uStripCount; us++) {
+        const surf = patches[vs][us].surface;
+        const grid: Point[][] = [];
+        for (let iu = 0; iu <= nSub; iu++) {
+          const u = iu / nSub;
+          const row: Point[] = [];
+          for (let iv = 0; iv <= nSub; iv++) {
+            const p = evaluateSurface(surf, u, iv / nSub);
+            row.push([p[0] - ref[0], p[1] - ref[1], p[2] - ref[2]]);
+          }
+          grid.push(row);
+        }
+        for (let iu = 0; iu < nSub; iu++) {
+          for (let iv = 0; iv < nSub; iv++) {
+            const a = grid[iu][iv];
+            const b = grid[iu + 1][iv];
+            const c = grid[iu + 1][iv + 1];
+            const d = grid[iu][iv + 1];
+            signedVol6 += dot(a, cross(b, c)) + dot(a, cross(c, d));
+          }
+        }
+      }
+    }
+    if (signedVol6 < 0) flipClosedOrientation = true;
+  }
+
   // Faces
   const faces: BrepFaceInput[] = [];
   for (let vs = 0; vs < vSectorCount; vs++) {
@@ -1118,21 +1155,27 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
         id: `${id}_f${vs}_${us}`,
         name: `${id}.face${vs}_${us}`,
         surface: patches[vs][us].surface,
-        sense: 'forward',
+        sense: flipClosedOrientation ? 'reversed' : 'forward',
         loops: [{
           kind: 'outer',
-          uses: [
-            { edge: uEdgeId(vs, us), sense: 'forward' },
-            { edge: vEdgeId(vs, uNext), sense: 'forward' },
-            { edge: uEdgeId(vNext, us), sense: 'reversed' },
-            { edge: vEdgeId(vs, us), sense: 'reversed' },
-          ],
+          uses: flipClosedOrientation
+            ? [
+                { edge: vEdgeId(vs, us), sense: 'forward' },
+                { edge: uEdgeId(vNext, us), sense: 'forward' },
+                { edge: vEdgeId(vs, uNext), sense: 'reversed' },
+                { edge: uEdgeId(vs, us), sense: 'reversed' },
+              ]
+            : [
+                { edge: uEdgeId(vs, us), sense: 'forward' },
+                { edge: vEdgeId(vs, uNext), sense: 'forward' },
+                { edge: uEdgeId(vNext, us), sense: 'reversed' },
+                { edge: vEdgeId(vs, us), sense: 'reversed' },
+              ],
         }],
       });
     }
   }
 
-  const isClosedSheet = closedSections && closedLoft;
   const body: BrepBodyInput = {
     id: `${id}_sheet`,
     kind: 'sheet',

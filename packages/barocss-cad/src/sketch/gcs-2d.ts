@@ -328,6 +328,7 @@ function evalConstraints(
   constraints: readonly EffectiveConstraint[],
   layout: VarLayout,
   x: Float64Array,
+  includeZeroTerms = false,
 ): EvalRow[] {
   const rows: EvalRow[] = [];
   const getPt = (id: string): { x: number; y: number; ix: number; iy: number } => {
@@ -372,7 +373,7 @@ function evalConstraints(
     const terms: [number, number][] = [];
     for (let i = 0; i < rawTerms.length; i++) {
       const [idx, val] = rawTerms[i];
-      if (idx >= 0 && val !== 0) terms.push([idx, val]);
+      if (idx >= 0 && (includeZeroTerms || val !== 0)) terms.push([idx, val]);
     }
     rows.push({ constraintId, component, residual, terms });
   };
@@ -794,7 +795,15 @@ function decomposeEffectiveComponents(
   const { layout, x0 } = buildLayout(sketch);
   const n = layout.varCount;
   if (n === 0) return { componentCount: allConstraints.length ? 1 : 0, components: allConstraints.length ? [{ varIndices: [], constraints: allConstraints }] : [] };
-  const sampleRows = evalConstraints(allConstraints, layout, x0);
+  // Use a non-degenerate jittered copy + includeZeroTerms so coincident/degenerate initial coordinates
+  // never drop structural variable links (e.g. d=0 tangent-circle-circle or distance) (#4446).
+  const sampleX = Float64Array.from(x0);
+  for (let i = 0; i < n; i++) {
+    if (Number.isFinite(sampleX[i])) {
+      sampleX[i] += 1e-4 + (((i + 1) * 0.0013719) % 0.005);
+    }
+  }
+  const sampleRows = evalConstraints(allConstraints, layout, sampleX, true);
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
   const union = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
@@ -1109,7 +1118,7 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
       if (targetGx === undefined) return;
       const sign = gxB !== undefined ? 1 : -1;
       const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
-      const ang = seedIdx * 1.1;
+      const ang = (seedIdx + 1) * 2.399963229728653;
       x[targetGx] += sign * eps * Math.cos(ang);
       x[targetGx + 1] += sign * eps * Math.sin(ang);
     };
@@ -1373,7 +1382,37 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     // Phase B (Hard projection polish): project back strictly onto hard constraints after soft drag.
     if (compDrags.length > 0 && comp.constraints.length > 0 && cur && cur.maxR > tol) {
       compDrags.length = 0;
-      solvePass(comp.constraints, 20, 0, finalScaleRatio, true);
+      cur = solvePass(comp.constraints, 20, 0, finalScaleRatio, true);
+    }
+
+    // Deterministic non-collinear saddle-point escape when LM stalls at a collinear local minimum
+    // (e.g. 3 mutually tangent circles or distance triangles initialized at identical/collinear centers) (#4446).
+    if (compDrags.length === 0 && compBarriers.length === 0 && comp.constraints.length > 0 && cur && cur.maxR > tol) {
+      const compPtGx: number[] = [];
+      for (const [, gx] of layout.ptX) {
+        if (globalToLocal.has(gx)) compPtGx.push(gx);
+      }
+      if (compPtGx.length > 0) {
+        let bestCur = cur;
+        const bestLocal = new Float64Array(k);
+        for (let i = 0; i < k; i++) bestLocal[i] = x[vars[i]];
+        for (let attempt = 0; attempt < 2 && bestCur.maxR > tol; attempt++) {
+          for (let i = 0; i < k; i++) x[vars[i]] = bestLocal[i];
+          const scale = Math.min(Math.max(bestCur.maxR * (attempt === 0 ? 0.5 : 0.1), 1e-2), 10);
+          for (let pi = 0; pi < compPtGx.length; pi++) {
+            const gx = compPtGx[pi];
+            const ang = (pi + 1 + attempt * 13) * 2.399963229728653;
+            x[gx] += scale * Math.cos(ang);
+            x[gx + 1] += scale * Math.sin(ang);
+          }
+          const cand = solvePass(comp.constraints, maxIter, 0, finalScaleRatio, false);
+          if (cand.maxR < bestCur.maxR - 1e-12 || (Math.abs(cand.maxR - bestCur.maxR) <= 1e-12 && cand.hardObj < bestCur.hardObj - 1e-12)) {
+            bestCur = cand;
+            for (let i = 0; i < k; i++) bestLocal[i] = x[vars[i]];
+          }
+        }
+        for (let i = 0; i < k; i++) x[vars[i]] = bestLocal[i];
+      }
     }
   }
 

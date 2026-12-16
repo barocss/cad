@@ -273,65 +273,172 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       const prep = prepared.get(def.id)!;
       if (prep.given.length) writeValidationProperties(prep.given, add_, written.get(def.id)!.pds, context, mm, def.name);
     }
-    // Aggregate root assembly validation properties across all placed leaf solids.
+    // Aggregate root assembly validation properties across the DAG in O(|V| + |E|) via bottom-up
+    // memoization so shared-definition hierarchies (e.g. 2^22 binary DAGs) never explode (#4453).
     const rootW = written.get(assembly.rootId)!;
-    const ownMass = new Map<string, { volume: number; area: number; centroid: Point }>();
-    const massOfDef = (defId: string) => {
-      let cached = ownMass.get(defId);
+    interface SubtreeMass {
+      readonly volume: number;
+      readonly area: number;
+      readonly moment: Point;
+      readonly box: { readonly min: Point; readonly max: Point } | null;
+      readonly qualifiedBox: boolean;
+      readonly instanceCount: number;
+      readonly hasObliqueRotation: boolean;
+    }
+    const isAxisAlignedMatrix = (R: readonly number[]): boolean => {
+      for (let i = 0; i < 9; i++) {
+        const a = Math.abs(R[i]);
+        if (a > 1e-12 && Math.abs(a - 1) > 1e-12) return false;
+      }
+      return true;
+    };
+    const expandBoxWithTransformed = (
+      lo: Point,
+      hi: Point,
+      box: { readonly min: Point; readonly max: Point },
+      world: StepPlacement,
+    ) => {
+      const R = world.matrix, t = world.offset;
+      const xs = [box.min[0], box.max[0]];
+      const ys = [box.min[1], box.max[1]];
+      const zs = [box.min[2], box.max[2]];
+      for (const x of xs) {
+        for (const y of ys) {
+          for (const z of zs) {
+            const wx = R[0] * x + R[1] * y + R[2] * z + t[0];
+            const wy = R[3] * x + R[4] * y + R[5] * z + t[1];
+            const wz = R[6] * x + R[7] * y + R[8] * z + t[2];
+            if (wx < lo[0]) lo[0] = wx;
+            if (wx > hi[0]) hi[0] = wx;
+            if (wy < lo[1]) lo[1] = wy;
+            if (wy > hi[1]) hi[1] = wy;
+            if (wz < lo[2]) lo[2] = wz;
+            if (wz > hi[2]) hi[2] = wz;
+          }
+        }
+      }
+    };
+    const subtreeCache = new Map<string, SubtreeMass>();
+    const aggregateSubtree = (defId: string): SubtreeMass => {
+      const cached = subtreeCache.get(defId);
       if (cached) return cached;
+      const def = byId.get(defId)!;
       const prep = prepared.get(defId)!;
-      let vol = 0, area = 0; const mom = [0, 0, 0];
+      let volume = 0;
+      let area = 0;
+      const moment: [number, number, number] = [0, 0, 0];
+      const lo: [number, number, number] = [Infinity, Infinity, Infinity];
+      const hi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      let hasBox = false;
+      let qualifiedBox = true;
+      let instanceCount = prep.given.length > 0 ? 1 : 0;
+      let hasObliqueRotation = false;
+
       for (const br of prep.given) {
         const solidSubset = solidMassSubset(br);
         const hasSheet = br.bodies.some(x => x.kind === 'sheet');
-        if (!solidSubset && !hasSheet) continue;
         if (solidSubset) {
           const m = brepMassProperties(solidSubset, 1);
-          vol += m.volume;
-          for (let k = 0; k < 3; k++) mom[k] += m.volume * m.centroid[k];
+          volume += m.volume;
+          for (let k = 0; k < 3; k++) moment[k] += m.volume * m.centroid[k];
         }
-        area += brepSurfaceArea(br);
+        if (solidSubset || hasSheet) {
+          area += brepSurfaceArea(br);
+        }
+        if (br.bodies.some(x => x.kind === 'solid' || x.kind === 'sheet')) {
+          const box = stepValidationBounds(br);
+          if (box) {
+            hasBox = true;
+            for (let k = 0; k < 3; k++) {
+              if (box.min[k] < lo[k]) lo[k] = box.min[k];
+              if (box.max[k] > hi[k]) hi[k] = box.max[k];
+            }
+          } else {
+            qualifiedBox = false;
+          }
+        }
       }
-      cached = { volume: vol, area, centroid: vol > 0 ? [mom[0] / vol, mom[1] / vol, mom[2] / vol] : [0, 0, 0] };
-      ownMass.set(defId, cached);
-      return cached;
-    };
-    let totalVol = 0, totalArea = 0;
-    const totalMoment = [0, 0, 0];
-    const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
-    let qualifiedBox = true;
-    const walkMass = (defId: string, world: StepPlacement) => {
-      const def = byId.get(defId)!;
-      const prep = prepared.get(defId)!;
-      if (prep.given.length) {
-        const m = massOfDef(defId);
-        if (m.area > 0) totalArea += m.area;
-        if (m.volume > 0) {
-          totalVol += m.volume;
-          const R = world.matrix, t = world.offset, c = m.centroid;
-          const wc: Point = [
-            R[0] * c[0] + R[1] * c[1] + R[2] * c[2] + t[0],
-            R[3] * c[0] + R[4] * c[1] + R[5] * c[2] + t[1],
-            R[6] * c[0] + R[7] * c[1] + R[8] * c[2] + t[2],
-          ];
-          for (let k = 0; k < 3; k++) totalMoment[k] += m.volume * wc[k];
+
+      for (const occ of def.occurrences) {
+        const child = aggregateSubtree(occ.definitionId);
+        const R = occ.placement.matrix, t = occ.placement.offset;
+        if (!isAxisAlignedMatrix(R)) hasObliqueRotation = true;
+        if (child.hasObliqueRotation) hasObliqueRotation = true;
+        instanceCount = Math.min(1_000_000, instanceCount + child.instanceCount);
+        area += child.area;
+        if (child.volume > 0) {
+          volume += child.volume;
+          const cm = child.moment;
+          moment[0] += R[0] * cm[0] + R[1] * cm[1] + R[2] * cm[2] + child.volume * t[0];
+          moment[1] += R[3] * cm[0] + R[4] * cm[1] + R[5] * cm[2] + child.volume * t[1];
+          moment[2] += R[6] * cm[0] + R[7] * cm[1] + R[8] * cm[2] + child.volume * t[2];
         }
+        if (!child.qualifiedBox) {
+          qualifiedBox = false;
+        } else if (child.box) {
+          hasBox = true;
+          expandBoxWithTransformed(lo, hi, child.box, occ.placement);
+        }
+      }
+
+      const result: SubtreeMass = {
+        volume,
+        area,
+        moment,
+        box: hasBox ? { min: lo, max: hi } : null,
+        qualifiedBox: qualifiedBox && hasBox,
+        instanceCount,
+        hasObliqueRotation,
+      };
+      subtreeCache.set(defId, result);
+      return result;
+    };
+
+    const rootAgg = aggregateSubtree(assembly.rootId);
+    let finalBox = rootAgg.box;
+    let qualifiedBox = rootAgg.qualifiedBox;
+    // For small assemblies (<= 256 expanded leaves) with oblique rotations, compute tight placed bounds directly
+    // so curved solids rotated at oblique angles preserve exact STEP validation AABB tightness.
+    if (qualifiedBox && rootAgg.hasObliqueRotation && rootAgg.instanceCount <= 256) {
+      const exactLo: [number, number, number] = [Infinity, Infinity, Infinity];
+      const exactHi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+      let exactOk = true;
+      const walkExactBounds = (defId: string, world: StepPlacement) => {
+        const def = byId.get(defId)!;
+        const prep = prepared.get(defId)!;
         for (const br of prep.given) {
           if (!br.bodies.some(x => x.kind === 'solid' || x.kind === 'sheet')) continue;
           const placed = transformBrep(br, { matrix: world.matrix, offset: world.offset });
           const box = stepValidationBounds(placed);
           if (box) {
-            for (let k = 0; k < 3; k++) { if (box.min[k] < lo[k]) lo[k] = box.min[k]; if (box.max[k] > hi[k]) hi[k] = box.max[k]; }
-          } else qualifiedBox = false;
+            for (let k = 0; k < 3; k++) {
+              if (box.min[k] < exactLo[k]) exactLo[k] = box.min[k];
+              if (box.max[k] > exactHi[k]) exactHi[k] = box.max[k];
+            }
+          } else {
+            exactOk = false;
+          }
         }
+        for (const occ of def.occurrences) walkExactBounds(occ.definitionId, composeStepPlacement(world, occ.placement));
+      };
+      walkExactBounds(assembly.rootId, STEP_IDENTITY_PLACEMENT);
+      if (exactOk && Number.isFinite(exactLo[0])) {
+        finalBox = { min: exactLo, max: exactHi };
+      } else {
+        qualifiedBox = false;
       }
-      for (const occ of def.occurrences) walkMass(occ.definitionId, composeStepPlacement(world, occ.placement));
-    };
-    walkMass(assembly.rootId, STEP_IDENTITY_PLACEMENT);
-    if (totalVol > 0 || totalArea > 0) {
-      const centroid: Point | undefined = totalVol > 0 ? [totalMoment[0] / totalVol, totalMoment[1] / totalVol, totalMoment[2] / totalVol] : undefined;
+    }
+
+    if (rootAgg.volume > 0 || rootAgg.area > 0) {
+      const centroid: Point | undefined = rootAgg.volume > 0
+        ? [rootAgg.moment[0] / rootAgg.volume, rootAgg.moment[1] / rootAgg.volume, rootAgg.moment[2] / rootAgg.volume]
+        : undefined;
       writeValidationPropertyValues(
-        { ...(totalVol > 0 ? { volume: totalVol, centroid } : {}), area: totalArea, ...(qualifiedBox ? { box: { min: lo, max: hi } } : {}) },
+        {
+          ...(rootAgg.volume > 0 ? { volume: rootAgg.volume, centroid } : {}),
+          area: rootAgg.area,
+          ...(qualifiedBox && finalBox ? { box: finalBox } : {}),
+        },
         add_, rootW.pds, context, mm, options.name ?? rootDef.name,
       );
     }

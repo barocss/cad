@@ -1199,9 +1199,14 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
     if (moveIdx < 0) continue;
     const sign = moveIdx === i1 ? 1 : -1;
     const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
-    const ang = ci * 1.1;
-    coords[moveIdx * 3] += sign * eps * Math.cos(ang);
-    coords[moveIdx * 3 + 1] += sign * eps * Math.sin(ang);
+    // 3D non-coplanar Fibonacci-sphere direction so Z derivatives (∂d/∂z) are non-zero (#4445).
+    const k = ci + 1;
+    const az = k * 2.399963229728653;
+    const zDir = (k % 2 === 0 ? 1 : -1) * (0.35 + 0.5 * ((k * 0.6180339887498949) % 1));
+    const rXY = Math.sqrt(Math.max(0, 1 - zDir * zDir));
+    coords[moveIdx * 3] += sign * eps * rXY * Math.cos(az);
+    coords[moveIdx * 3 + 1] += sign * eps * rXY * Math.sin(az);
+    coords[moveIdx * 3 + 2] += sign * eps * zDir;
   }
   const components = decomposeGcs3DComponents(sketch);
 
@@ -1407,6 +1412,40 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
             bestCost = candCost;
           }
           if (bestRes <= tolerance) break;
+        }
+        coords.set(bestCoords);
+      }
+    }
+
+    // Non-coplanar 3D saddle-point escape when distance/geometric constraints stall in a lower-dimensional
+    // subspace (e.g. all points trapped in z=0 or collinear) (#4445).
+    if (nConsRows > 0 && nVars > 0 && nDragRows === 0) {
+      const rCheck = new Array<number>(nConsRows).fill(0);
+      let bestCost = evalResidualPass(coords, rCheck, false);
+      let bestRes = evalConstraintResidual(coords, rCheck);
+      if (bestRes > tolerance) {
+        const bestCoords = Float64Array.from(coords);
+        for (let attempt = 0; attempt < 2 && bestRes > tolerance; attempt++) {
+          coords.set(bestCoords);
+          const scale = Math.min(Math.max(bestRes * (attempt === 0 ? 0.25 : 0.05), 1e-3), 5);
+          for (let f = 0; f < comp.pointIndices.length; f++) {
+            const pi = comp.pointIndices[f];
+            const k = f + 1 + attempt * 17;
+            const az = k * 2.399963229728653;
+            const zDir = (k % 2 === 0 ? 1 : -1) * (0.35 + 0.5 * ((k * 0.6180339887498949) % 1));
+            const rXY = Math.sqrt(Math.max(0, 1 - zDir * zDir));
+            coords[pi * 3] += scale * rXY * Math.cos(az);
+            coords[pi * 3 + 1] += scale * rXY * Math.sin(az);
+            coords[pi * 3 + 2] += scale * zDir;
+          }
+          runLmPass(false);
+          const candCost = evalResidualPass(coords, rCheck, false);
+          const candRes = evalConstraintResidual(coords, rCheck);
+          if (candRes < bestRes - 1e-12 || (Math.abs(candRes - bestRes) <= 1e-12 && candCost < bestCost - 1e-12)) {
+            bestCoords.set(coords);
+            bestRes = candRes;
+            bestCost = candCost;
+          }
         }
         coords.set(bestCoords);
       }
