@@ -11,6 +11,7 @@ import { dot, faceGeometry, unit } from '@barocss/cad/plugin';
 import {
   bendAllowance,
   buildSheetConvert,
+  flatPattern,
   recognizeSheetBends,
   registerCadSheetOperations,
 } from '../src/index.ts';
@@ -304,8 +305,7 @@ test('#3852 [3]: measureBendAngleRad excludes perpendicular relief-notch cut wal
   }
 });
 
-test('#4197: flatPattern handles non-analytic cut wall with exact C0 interior knot without derivative crash', async () => {
-  const { flatPattern } = await import('../dist/index.js');
+test('#4197: flatPattern handles non-analytic cut wall with exact C0 interior knot without derivative crash', () => {
   // Build a simple 2 mm plate with a through-hole, then replace the side cut face's analytic hint
   // with an equivalent degree-2 multi-span rational surface carrying an exact C0 interior knot at u=0.5.
   const res = evaluateCadPart({

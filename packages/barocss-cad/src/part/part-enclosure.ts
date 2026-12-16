@@ -332,44 +332,29 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           ? sketchOuterToFaceRing(sketchRef.outer, sketchRef.frame, frame, fail)
           : buildVentBoundaryRing(explicitBoundary!.kind, explicitBoundary!.center, explicitBoundary!.width, explicitBoundary!.height);
 
-        const applyVentCut = (pinchReliefMM: number): { result: Solid; patternSteps: PatternStep[] } => {
+        const cut = (pinchReliefMM: number): { result: Solid; patternSteps: PatternStep[] } => {
           const tools = buildVentCutoutTools(
-            brep,
-            source.solid.kind === 'upright',
-            frame,
+            brep, source.solid.kind === 'upright', frame,
             { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount, pinchReliefMM },
-            at,
-            fail,
+            at, fail,
           );
           if (tools.upright && source.solid.kind === 'upright') {
-            const cutterSolid: Solid = { kind: 'upright', solid: tools.upright };
-            return {
-              result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') },
-              patternSteps: [{ op: 'difference', solid: cutterSolid }],
-            };
+            const cutter: Solid = { kind: 'upright', solid: tools.upright };
+            return { result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') }, patternSteps: [{ op: 'difference', solid: cutter }] };
           }
           let acc: Solid = source.solid;
-          const cutters = tools.general!;
           const patternSteps: PatternStep[] = [];
-          for (let i = 0; i < cutters.length; i++) {
-            const cutterSolid: Solid = { kind: 'brep', brep: cutters[i] };
-            acc = boolean(acc, cutterSolid, 'difference', `${at}_c${i}`);
-            patternSteps.push({ op: 'difference', solid: cutterSolid });
+          for (let i = 0; i < tools.general!.length; i++) {
+            const cutter: Solid = { kind: 'brep', brep: tools.general![i] };
+            acc = boolean(acc, cutter, 'difference', `${at}_c${i}`);
+            patternSteps.push({ op: 'difference', solid: cutter });
           }
           return { result: acc, patternSteps };
         };
-
-        let { result, patternSteps } = applyVentCut(0);
-        // When a vent cutout edge is externally tangent to an existing hole or face boundary (0-mm pinch, #4196),
-        // retry once with exact analytic inward relief (0.05 mm concentric arcs & offset lines) from host face loops.
-        const initialBrep = brepOf({ solid: result }, at);
-        const initialStrict = initialBrep.bodies.length === 1 && initialBrep.bodies[0].kind === 'solid'
-          ? checkBrep(initialBrep, { strict: true })
-          : { valid: false, issues: ['not one closed solid'] };
-        if (!initialStrict.valid) {
-          ({ result, patternSteps } = applyVentCut(0.05));
-        }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps }] };
+        const out = cut(0);
+        const b0 = brepOf({ solid: out.result }, at);
+        const final = (b0.bodies.length === 1 && b0.bodies[0].kind === 'solid' && checkBrep(b0, { strict: true }).valid) ? out : cut(0.05);
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: final.patternSteps }] };
       };
     }
 
