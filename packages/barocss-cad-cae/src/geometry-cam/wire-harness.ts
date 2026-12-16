@@ -324,6 +324,9 @@ export function routeObstacleAvoidingHarness(options: HarnessRoutingOptions): Ha
 
   const maxSpan = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 20);
   const step = options.gridStepMM ?? Math.max(3, Math.min(12, maxSpan / 22));
+  if (!Number.isFinite(step) || !(step > 0)) {
+    throw new RangeError(`gridStepMM must be a positive finite number (got ${step})`);
+  }
   const pad = Math.max(safeRadius * 3, step * 3);
   minX -= pad; minY -= pad; minZ -= pad;
   maxX += pad; maxY += pad; maxZ += pad;
@@ -331,6 +334,9 @@ export function routeObstacleAvoidingHarness(options: HarnessRoutingOptions): Ha
   const nx = Math.max(3, Math.ceil((maxX - minX) / step) + 1);
   const ny = Math.max(3, Math.ceil((maxY - minY) / step) + 1);
   const nz = Math.max(3, Math.ceil((maxZ - minZ) / step) + 1);
+  if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz) || nx * ny * nz > 10_000_000) {
+    throw new RangeError(`wire harness routing grid (${nx}×${ny}×${nz}) exceeds safe limit for gridStepMM=${step}`);
+  }
 
   const toGrid = (p: Point): [number, number, number] => [
     Math.max(0, Math.min(nx - 1, Math.round((p[0] - minX) / step))),

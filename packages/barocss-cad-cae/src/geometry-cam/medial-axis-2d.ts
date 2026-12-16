@@ -248,8 +248,27 @@ export function computePolygonMedialAxis2D(
       allSegments.push([a[0], a[1], b[0], b[1]]);
     }
   }
+  const MAX_MEDIAL_AXIS_SAMPLES = 20_000;
   const bboxDiag = Math.hypot(maxX - minX, maxY - minY);
   const spacing = options.sampleSpacingMM ?? Math.max(bboxDiag / 65, Math.min(minEdgeLen / 3, bboxDiag / 30));
+  if (!Number.isFinite(spacing) || spacing <= 0) {
+    throw new RangeError(`sampleSpacingMM must be a positive finite number (got ${spacing})`);
+  }
+  let estimatedSamples = 0;
+  for (const loop of allLoops) {
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len <= 1e-12) continue;
+      estimatedSamples += Math.max(2, Math.ceil(len / spacing));
+      if (estimatedSamples > MAX_MEDIAL_AXIS_SAMPLES) {
+        throw new RangeError(
+          `computePolygonMedialAxis2D sample count (${estimatedSamples}) exceeds safe limit (${MAX_MEDIAL_AXIS_SAMPLES}) for sampleSpacingMM=${spacing}`,
+        );
+      }
+    }
+  }
   const minAngleRad = ((options.minObjectAngleDeg ?? 22) * Math.PI) / 180;
   const minRadius = options.minRadiusMM ?? 1e-4;
 
