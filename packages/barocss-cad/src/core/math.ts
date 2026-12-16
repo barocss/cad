@@ -547,6 +547,72 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
   };
 }
 
+/**
+ * Analytic point and first derivative for one curve into caller-owned `out` (length >= 6:
+ * [x, y, z, dx, dy, dz], zero allocations). Returns false at exact C0 interior knots or
+ * non-finite derivative arithmetic so callers can fall back safely to finite differences.
+ */
+export function curveD1Into(curve: Curve): (t: number, out: Float64Array | number[]) => boolean {
+  validateCurve(curve);
+  const P = curve.controlPoints, W = curve.weights, p = curve.degree, n = P.length;
+  const knots = Float64Array.from(curve.knots);
+  const left = knots[p], right = knots[n], scale = Math.max(1, Math.abs(left), Math.abs(right));
+  const invSpan = right > left ? 1 / (right - left) : 0;
+  const bezier = isClampedSingleSpanBezier(knots, p, n, left, right);
+  const pw = new Float64Array(n * 4);
+  let rational = false;
+  for (let i = 0; i < n; i++) {
+    const o = i * 4, pole = P[i], w = W[i];
+    if (w !== 1) rational = true;
+    pw[o] = w; pw[o + 1] = pole[0]; pw[o + 2] = pole[1]; pw[o + 3] = pole[2];
+  }
+  const c0 = P.every(pole => Object.is(pole[0], P[0][0]));
+  const c1 = P.every(pole => Object.is(pole[1], P[0][1]));
+  const c2 = P.every(pole => Object.is(pole[2], P[0][2]));
+  const k0 = P[0][0], k1 = P[0][1], k2 = P[0][2];
+  const b = new Float64Array(p + 1), db = new Float64Array(p + 1), low = new Float64Array(p);
+  const l = new Float64Array(p + 1), r = new Float64Array(p + 1);
+  let hintSpan = p;
+  return (t, out) => {
+    let s: number;
+    if (bezier) {
+      bezierBasisD1Into(p, t, left, right, invSpan, b, db);
+      s = 0;
+    } else {
+      s = basisD1Into(knots, p, n, t, left, right, scale, hintSpan, b, db, low, l, r);
+      if (s < 0) return false;
+      hintSpan = s + p;
+    }
+    if (!rational) {
+      let x = 0, y = 0, z = 0, dx = 0, dy = 0, dz = 0;
+      for (let i = 0, o = s * 4; i <= p; i++, o += 4) {
+        const bi = b[i], dbi = db[i], px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+        x += bi * px; y += bi * py; z += bi * pz;
+        dx += dbi * px; dy += dbi * py; dz += dbi * pz;
+      }
+      if (!(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z))) throw new Error('Evaluated coordinates must be finite');
+      if (!(Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dz))) return false;
+      out[0] = c0 ? k0 : x; out[1] = c1 ? k1 : y; out[2] = c2 ? k2 : z;
+      out[3] = c0 ? 0 : dx; out[4] = c1 ? 0 : dy; out[5] = c2 ? 0 : dz;
+      return true;
+    }
+    let weight = 0, x = 0, y = 0, z = 0, dw = 0, dx = 0, dy = 0, dz = 0;
+    for (let i = 0, o = s * 4; i <= p; i++, o += 4) {
+      const w = pw[o], fw = b[i] * w, dfw = db[i] * w, px = pw[o + 1], py = pw[o + 2], pz = pw[o + 3];
+      weight += fw; x += fw * px; y += fw * py; z += fw * pz;
+      dw += dfw; dx += dfw * px; dy += dfw * py; dz += dfw * pz;
+    }
+    if (!(Number.isFinite(weight) && weight > 0)) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
+    const rx = x / weight, ry = y / weight, rz = z / weight;
+    if (!(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz))) throw new Error('Evaluated coordinates must be finite');
+    const tdx = (dx - dw * rx) / weight, tdy = (dy - dw * ry) / weight, tdz = (dz - dw * rz) / weight;
+    if (!(Number.isFinite(tdx) && Number.isFinite(tdy) && Number.isFinite(tdz))) return false;
+    out[0] = c0 ? k0 : rx; out[1] = c1 ? k1 : ry; out[2] = c2 ? k2 : rz;
+    out[3] = c0 ? 0 : tdx; out[4] = c1 ? 0 : tdy; out[5] = c2 ? 0 : tdz;
+    return true;
+  };
+}
+
 interface PreparedSurface {
   du: number; dv: number; nu: number; nv: number;
   leftU: number; rightU: number; scaleU: number; invSpanU: number; bezierU: boolean;

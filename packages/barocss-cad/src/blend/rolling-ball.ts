@@ -7,7 +7,7 @@
 // limit; its deviation from the true rolling-ball sections is measured at the stations between those it passes through.
 import { BrepError, buildBrep, type Brep } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { basis, curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { basis, curveD1Into, curveDomain, curveEvaluator, evaluateCurve, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface, XY } from '../types.js';
@@ -101,7 +101,7 @@ export interface LoftReport { readonly stations: number; readonly patches: numbe
  * planes): five faces a patch, `${id}.face` the fillet's, `${id}.tool` the rest. `breaks`: lofted indices where the
  * patches break (where the contacts cross seams; an open loft's start is one).
  */
-export function loftTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0], closed = true): { brep: Brep; report: LoftReport; contactFaces: string[]; contactStations: number[] } {
+export function loftTool(sections: readonly Section[], id: string, breaks: readonly number[] = [0], closed = true): { brep: Brep; report: LoftReport; contactFaces: string[]; contactStations: number[]; patchDeviations: number[] } {
   const N = sections.length;
   if (closed ? N % 2 || N < 8 : N % 2 === 0 || N < 5) throw new BrepError('INPUT', `rolling ball: ${closed ? 'an even' : 'an odd'} count of at least ${closed ? 8 : 5} stations`);
   const used = sections.filter((_, i) => i % 2 === 0), between = sections.filter((_, i) => i % 2 === 1), n = used.length;
@@ -176,17 +176,21 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // which the Boolean drops: where they turn into a corner's wedge, R10.3a, they bend more, and say nothing of the
   // fillet, D92.)
   let dev = 0;
+  const patchDevs = new Array<number>(patches).fill(0);
   for (let i = 0; i < between.length; i++) {
     if ((i & 7) === 0) throwIfCancelled();
     const sc = between[i], ii = closed && i < bounds[0] ? i + n : i, p = bounds.findIndex((x, q) => q < patches && ii >= x && ii < bounds[q + 1]);
     if (p < 0) continue;
     const v = (ii - bounds[p] + 0.5) / (bounds[p + 1] - bounds[p]), fillet = faces[p * 5 + 4].surface;
-    for (const [S, x, u] of [[fillet, sc.corners[4], 0], [fillet, sc.corners[0], 1], [fillet, arcMiddle(sc), 0.5]] as [Surface, Point, number][])
-      dev = Math.max(dev, distanceTo(sheetOf(S, 'forward'), x, [u, v]));
+    for (const [S, x, u] of [[fillet, sc.corners[4], 0], [fillet, sc.corners[0], 1], [fillet, arcMiddle(sc), 0.5]] as [Surface, Point, number][]) {
+      const d = distanceTo(sheetOf(S, 'forward'), x, [u, v]);
+      if (d > dev) dev = d;
+      if (d > patchDevs[p]) patchDevs[p] = d;
+    }
   }
   // The faces that meet the rounded faces along their contacts: the fillet and the walls at both contacts.
   const contactFaces = contactFacesOf(brep, id);
-  return { brep, report: { stations: N, patches, maxDeviationMM: dev }, contactFaces, contactStations: bounds.slice(0, -1).map(index => 2 * (index % n)) };
+  return { brep, report: { stations: N, patches, maxDeviationMM: dev }, contactFaces, contactStations: bounds.slice(0, -1).map(index => 2 * (index % n)), patchDeviations: patchDevs };
 }
 /** Between two junction points (their tangents scaled by the arc between them, signed `span`): cubic Hermite at u. */
 function hermiteStation(a: { X: Point; t: Point }, b: { X: Point; t: Point }, u: number, span: number): { X: Point; t: Point } {
@@ -306,7 +310,7 @@ function facesOut(S: Surface, near: Section, fillet = false): boolean {
 export interface ChainPath { readonly length: number; readonly starts: readonly number[]; at(s: number): { X: Point; t: Point } }
 export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[], closed = true, endTangents?: readonly [Point, Point]): ChainPath {
   // (A table of lengths by parameter, 2000 a curve; a point is the curve's own at the interpolated parameter.)
-  const K = 2000, rows: { s: number; k: number; t: number }[] = [], starts: number[] = [], evals = curves.map(c => curveEvaluator(c.curve));
+  const K = 2000, rows: { s: number; k: number; t: number }[] = [], starts: number[] = [], evals = curves.map(c => curveEvaluator(c.curve)), d1s = curves.map(c => curveD1Into(c.curve));
   const domains = curves.map(c => curveDomain(c.curve));
   let s = 0;
   for (const [k, c] of curves.entries()) {
@@ -324,9 +328,8 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
   }
   const total = s, ends = curves.map((c, k) => { const [t0, t1] = domains[k]; return c.reversed ? t0 : t1; });
   const lastPoint = evals[curves.length - 1](ends[ends.length - 1]);
-  const pointAt = (x: number): Point => {
-    // (An open chain's end is its last curve's own end point, exactly: a cap there lies in the end face's plane.)
-    if (!closed && x >= total) return lastPoint;
+  const locate = (x: number): { k: number; t: number } => {
+    if (!closed && x >= total) return { k: curves.length - 1, t: ends[curves.length - 1] };
     // (Wrapped by one remainder, a negative one moved up a turn: (x % L + L) % L sends x an ulp below L to 0 — x + L
     // rounds to 2L — and an open chain's last section went to its start, the tool folding back on itself, D267.)
     const w = x % total, y = w < 0 ? w + total : w;
@@ -335,15 +338,71 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     const a = rows[lo], b = rows[lo + 1] && rows[lo + 1].k === a.k ? rows[lo + 1] : { s: lo + 1 < rows.length ? rows[lo + 1].s : total, k: a.k, t: ends[a.k] };
     const f = b.s > a.s ? Math.min(1, Math.max(0, (y - a.s) / (b.s - a.s))) : 0;
     const [tMin, tMax] = domains[a.k];
-    const t = Math.min(tMax, Math.max(tMin, a.t + (b.t - a.t) * f));
-    return evals[a.k](t);
+    return { k: a.k, t: Math.min(tMax, Math.max(tMin, a.t + (b.t - a.t) * f)) };
+  };
+  const pointAt = (x: number): Point => {
+    // (An open chain's end is its last curve's own end point, exactly: a cap there lies in the end face's plane.)
+    if (!closed && x >= total) return lastPoint;
+    const { k, t } = locate(x);
+    return evals[k](t);
   };
   const h = 1e-6 * total;
-  if (closed) return { length: total, starts, at: x => ({ X: pointAt(x), t: unit(sub(pointAt(x + h), pointAt(x - h))) }) };
+  const d1Out = new Float64Array(6);
+  const analyticCurveAt = (k: number, t: number): { X: Point; t: Point } | null => {
+    if (!d1s[k](t, d1Out)) return null;
+    const sgn = curves[k].reversed ? -1 : 1;
+    const dx = sgn * d1Out[3], dy = sgn * d1Out[4], dz = sgn * d1Out[5];
+    const mag = Math.hypot(dx, dy, dz);
+    if (!(mag > 1e-14)) return null;
+    return { X: [d1Out[0], d1Out[1], d1Out[2]], t: [dx / mag, dy / mag, dz / mag] };
+  };
+  // Identify interior G1 curve junctions with a C2 curvature jump (e.g. quarter-circle arc meeting a straight edge,
+  // #4344) where central difference across ±h introduces an O(h) tangent bias independent of station count.
+  // Smooth equal-curvature seams (e.g. split cylinder/ellipse halves) have |tFd - tAnalytic| << 1e-7 and stay untouched.
+  const curvatureJumpStarts: number[] = [];
+  for (let k = 1; k < starts.length; k++) {
+    const sj = starts[k];
+    if (!closed && !(sj > h && sj < total - h)) continue;
+    const leftEnd = analyticCurveAt(k - 1, ends[k - 1]);
+    const [r0, r1] = domains[k];
+    const rightStart = analyticCurveAt(k, curves[k].reversed ? r1 : r0);
+    if (!leftEnd || !rightStart || len(sub(leftEnd.t, rightStart.t)) > 1e-4) continue;
+    const tFd = unit(sub(pointAt(sj + h), pointAt(sj - h)));
+    const tMid = unit(add(leftEnd.t, rightStart.t));
+    if (len(sub(tFd, tMid)) > 1e-7) curvatureJumpStarts.push(sj);
+  }
+  const nearJunction = (x: number): boolean => {
+    if (!curvatureJumpStarts.length) return false;
+    const w = closed ? ((x % total) + total) % total : x;
+    for (let i = 0; i < curvatureJumpStarts.length; i++) {
+      const d = Math.abs(w - curvatureJumpStarts[i]);
+      if (d <= 2 * h || (closed && total - d <= 2 * h)) return true;
+    }
+    return false;
+  };
+  const analyticAt = (x: number): { X: Point; t: Point } | null => {
+    const { k, t } = locate(x);
+    return analyticCurveAt(k, t);
+  };
+  if (closed) {
+    return {
+      length: total,
+      starts,
+      at: x => (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: unit(sub(pointAt(x + h), pointAt(x - h))) },
+    };
+  }
   // Open: one-sided at the ends, and on past them along the end tangents (where a tool runs past the body's end).
   const P0 = pointAt(0), P1 = lastPoint;
   const t0 = endTangents?.[0] ?? unit(sub(pointAt(h), P0)), t1 = endTangents?.[1] ?? unit(sub(P1, pointAt(total - h)));
-  return { length: total, starts, at: x => x <= 0 ? { X: x === 0 ? P0 : add(P0, scale(t0, x)), t: t0 } : x >= total ? { X: x === total ? P1 : add(P1, scale(t1, x - total)), t: t1 } : { X: pointAt(x), t: unit(sub(pointAt(Math.min(total, x + h)), pointAt(Math.max(0, x - h)))) } };
+  return {
+    length: total,
+    starts,
+    at: x => x <= 0
+      ? { X: x === 0 ? P0 : add(P0, scale(t0, x)), t: t0 }
+      : x >= total
+        ? { X: x === total ? P1 : add(P1, scale(t1, x - total)), t: t1 }
+        : (nearJunction(x) ? analyticAt(x) : null) ?? { X: pointAt(x), t: unit(sub(pointAt(Math.min(total, x + h)), pointAt(Math.max(0, x - h)))) },
+  };
 }
 
 // ---- the general fillet of a closed chain (R10.2a, D89) ------------------------------------------------------------
@@ -854,6 +913,30 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     }
     breaks.sort((p, q) => p.s - q.s);
   }
+  // Multi-edge spine curvature jumps (e.g. a quarter-circle arc meeting a straight edge on a variable-radius
+  // fillet where the contact already crossed onto the next plane before the spine finished the arc, #4344):
+  // place a patch break at each interior spine junction not already within 2h of a break so the cubic loft
+  // never spans a C0 tangent/curvature kink in the rolling-ball trajectory.
+  if (!chamfer && prof && path.starts.length > 1 && breaks.length > 0) {
+    const stops = path.starts.slice(1).map(x => closed ? ((x % L) + L) % L : x);
+    const added: { s: number; a: number; b: number }[] = [];
+    for (const x of stops) {
+      if (!closed && !(x > s0 + 2 * h && x < s1 - 2 * h)) continue;
+      const nearExisting = (b: { s: number }) => {
+        const d = Math.abs(b.s - x);
+        return d < 2 * h || (closed && L - d < 2 * h);
+      };
+      if (breaks.some(nearExisting) || added.some(nearExisting)) continue;
+      // Find the exact face-pair owner from the stretch containing x (handling closed wraparound).
+      const prevs = breaks.filter(b => b.s <= x);
+      const owner = prevs.length ? prevs.reduce((best, b) => b.s > best.s ? b : best) : breaks.reduce((best, b) => b.s > best.s ? b : best);
+      added.push({ s: x, a: owner.a, b: owner.b });
+    }
+    if (added.length) {
+      breaks.push(...added);
+      breaks.sort((p, q) => p.s - q.s);
+    }
+  }
   if (!breaks.length) breaks.push({ s: 0, a: first[0].a, b: first[0].b });
   // (Breaks at one place — both contacts leaving their faces where a chain ends square — are one: the later's faces.)
   for (let k = breaks.length - 1; k > 0; k--) if (breaks[k].s - breaks[k - 1].s < 1e-6 * L) { breaks[k - 1] = { ...breaks[k], s: breaks[k - 1].s }; breaks.splice(k, 1); }
@@ -861,13 +944,22 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
   // Do not loft repeated endpoint sections into a zero-length patch.
   if (!closed) while (breaks.length > 1 && breaks.at(-1)!.s === s1) breaks.pop();
   const crossedSupport = breaks.some(({ a, b }) => a >= input.sideA.length || b >= input.sideB.length);
-  // 2. Stations evenly within each stretch between breaks (an even count, about N in all by length; an open chain ends
-  //    with one more at its end), each solved on its stretch's faces; refined as the h⁴ rate predicts.
-  for (let N = fixedStations ?? N0, tries = 0; ; tries++) {
-    if (N > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
+  // 2. Stations evenly within each stretch between breaks (an even count; an open chain ends with one more at its end),
+  //    each solved on its stretch's faces; refined globally while within 2048 stations (exact legacy parity) and
+  //    per-stretch beyond that so curved corner stretches concentrate stations instead of wasting the 4096-station
+  //    budget on already-exact straight planar runs (#4317).
+  const stretchFrac = breaks.map((_, k) => {
+    const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1;
+    return (a1 - a0) / span;
+  });
+  let N = fixedStations ?? N0;
+  const stretchCounts = stretchFrac.map(f => Math.max(4, 2 * Math.round(N * f / 2)));
+  for (let tries = 0; ; tries++) {
+    const totalStations = stretchCounts.reduce((acc, c) => acc + c, 0);
+    if (totalStations > 4096) throw new BrepError('GEOMETRY', `CAPABILITY: [APPROX_TOLERANCE_NOT_MET] edge ${name}: the ${kindLabel}'s lofted contacts stay over ${tolMM} mm off their faces (or its sections over ${4 * tolMM} mm off the true ones) at 4096 stations`);
     const sols: Station[] = [], cuts: number[] = [], radiusOf: number[] = [], sOf: number[] = [], sheetsOf: [Sheet, Sheet][] = [], ownersOf: [string, string][] = [];
     for (let k = 0; k < breaks.length; k++) {
-      const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = Math.max(4, 2 * Math.round(N * (a1 - a0) / span / 2));
+      const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = stretchCounts[k];
       const A = As[breaks[k].a], B = Bs[breaks[k].b], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
       for (let j = 0; j < n + (last ? 1 : 0); j++) {
@@ -886,10 +978,10 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     if (sections.some(x => !x)) {
       throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the ${kindLabel}'s section degenerates (its faces nearly tangent)`);
     }
-    const { brep, report, contactFaces, contactStations } = loftTool(sections as Section[], id, cuts, closed);
+    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections as Section[], id, cuts, closed);
     const patchSupportFaces = crossedSupport ? contactStations.map(index => ownersOf[index]) : undefined;
     const patchSheets = crossedSupport ? contactStations.map(index => sheetsOf[index]) : undefined;
-    const { contact, turn } = contactsOf(brep, id, As, Bs, [], patchSheets);
+    const { contact, turn, patchContacts } = contactsOf(brep, id, As, Bs, [], patchSheets);
     const fit = quarterContact ? quarterSweepContactFit(brep, id, quarterContact, contactStations.map(index => ownersOf[index])) : undefined;
     if (quarterContact && !fit) throw new BrepError('GEOMETRY', `CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
     ringTrace?.({ stations: sols.length, patches: report.patches, contactMM: contact, sectionMM: report.maxDeviationMM, contactTangent: fit?.tangent });
@@ -915,10 +1007,43 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
     if (worst <= 1) {
       if (!fit || (fit.contact <= tolMM && fit.tangent <= QUARTER_CONTACT_TANGENT)) return finish();
     }
+    if (tries >= 6) {
+      stretchCounts[0] = 8192;
+      continue;
+    }
+    const fitNeedsGlobal = !!fit && (fit.contact > tolMM || fit.tangent > QUARTER_CONTACT_TANGENT);
     const positionalRate = Math.max(worst, fit ? fit.contact / tolMM : 0) ** 0.25;
     const tangentRate = fit ? (fit.tangent / QUARTER_CONTACT_TANGENT) ** (1 / 3) : 0;
-    if (tries >= 6) N = 8192;
-    else N = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * positionalRate, 1.15 * tangentRate) / 2);
+    const nextN = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * positionalRate, 1.15 * tangentRate) / 2);
+    const globalNext = stretchFrac.map(f => Math.max(4, 2 * Math.round(nextN * f / 2)));
+    const globalTotal = globalNext.reduce((acc, c) => acc + c, 0);
+    if (fitNeedsGlobal || globalTotal <= 1024) {
+      N = nextN;
+      for (let k = 0; k < breaks.length; k++) stretchCounts[k] = globalNext[k];
+      continue;
+    }
+    const stretchWorst = new Array<number>(breaks.length).fill(0);
+    for (let p = 0; p < contactStations.length; p++) {
+      const halfIdx = contactStations[p] / 2;
+      let sk = breaks.length - 1;
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
+      }
+      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / (4 * tolMM));
+      if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
+    }
+    const anyStretchFails = stretchWorst.some(w => w > 1);
+    if (!anyStretchFails) {
+      N = nextN;
+      for (let k = 0; k < breaks.length; k++) stretchCounts[k] = globalNext[k];
+      continue;
+    }
+    for (let k = 0; k < breaks.length; k++) {
+      if (stretchWorst[k] > 1) {
+        const rate = stretchWorst[k] ** 0.25;
+        stretchCounts[k] = 2 * Math.ceil(stretchCounts[k] * Math.max(tries ? 1.25 : 2, 1.15 * rate) / 2);
+      }
+    }
   }
 }
 /**
@@ -927,10 +1052,11 @@ function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; report: Fill
  * angle between the fillet's normal and that face's there (G1 to within it). A contact on one of `edges` (where the ball
  * rolls round an edge, R10.3) has no face to be tangent to: its distance counts, its angle does not.
  */
-function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Side[], edges: readonly Curve[], patchSheets?: readonly (readonly [Sheet, Sheet])[]): { contact: number; turn: number } {
+function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Side[], edges: readonly Curve[], patchSheets?: readonly (readonly [Sheet, Sheet])[]): { contact: number; turn: number; patchContacts: number[] } {
   let contact = 0, turn = 0;
   const allA = As.map(side => side.sheet), allB = Bs.map(side => side.sheet);
   const faces = brep.faces.filter(face => face.name === `${id}.face`);
+  const patchContacts = new Array<number>(faces.length).fill(0);
   for (const [index, f] of faces.entries()) {
     const sheet = sheetOf(f.surface as Surface, 'forward'), spans = (f.surface as Surface).controlPoints[0].length - 3;
     const owners = patchSheets?.[index];
@@ -941,11 +1067,12 @@ function contactsOf(brep: Brep, id: string, As: readonly Side[], Bs: readonly Si
         return { d: len(sub(pointOn(side, ...q), x)), n: normalOn(side, ...q) };
       }).sort((a, b) => a.d - b.d)[0];
       contact = Math.max(contact, near.d);
+      if (near.d > patchContacts[index]) patchContacts[index] = near.d;
       if (edges.some(c => curveDistance(c, x) <= 1e-6)) continue;
       turn = Math.max(turn, Math.acos(Math.min(1, Math.abs(dot(normalOn(sheet, u, v), near.n)))));
     }
   }
-  return { contact, turn };
+  return { contact, turn, patchContacts };
 }
 /** How far x lies from a curve (its nearest point by a coarse search and Newton). */
 function curveDistance(c: Curve, x: Point): number { const { ev } = cachedCurve(c), t = footOn(c, x); return len(sub(ev(t), x)); }

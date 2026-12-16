@@ -869,14 +869,44 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     for (let k = 0; k < 3; k++) { const q = 3 * I[3 * i + k]; x0 = Math.min(x0, P[q]); x1 = Math.max(x1, P[q]); y0 = Math.min(y0, P[q + 1]); y1 = Math.max(y1, P[q + 1]); z0 = Math.min(z0, P[q + 2]); z1 = Math.max(z1, P[q + 2]); }
     for (let a = Math.floor(x0 / h); a <= Math.floor(x1 / h); a++) for (let b = Math.floor(y0 / h); b <= Math.floor(y1 / h); b++) for (let c = Math.floor(z0 / h); c <= Math.floor(z1 / h); c++) { const key = `${a},${b},${c}`, list = grid.get(key); if (list) list.push(i); else grid.set(key, [i]); }
   }
+  // Track face-to-opened-face adjacency so obtuse drafted/filleted side faces meeting an opened face
+  // at 90° + θ are not falsely rejected by [WALL_TOO_THIN] for their untrimmed rim overhang t·sin(θ) (#4316).
+  const openedAdjacent = new Map<string, Set<string>>();
+  if (openedFaces.length) {
+    const faceOfLoop = new Map(body.loops.map(l => [l.id, l.face]));
+    const edgeFaces = new Map<string, string[]>();
+    for (const c of body.coedges) {
+      const fid = faceOfLoop.get(c.loop);
+      if (!fid) continue;
+      const list = edgeFaces.get(c.edge);
+      if (list) list.push(fid);
+      else edgeFaces.set(c.edge, [fid]);
+    }
+    for (const list of edgeFaces.values()) {
+      if (list.length < 2) continue;
+      for (const a of list) {
+        if (!openedOf.has(a)) continue;
+        let adj = openedAdjacent.get(a);
+        if (!adj) { adj = new Set(); openedAdjacent.set(a, adj); }
+        for (const b of list) if (b !== a) adj.add(b);
+      }
+    }
+  }
   // The offset points to check: the cells' interpolation points; an exact face's tessellation points, mapped.
-  const samples: { name: string; q: Point }[] = [];
-  faces.forEach((F, fi) => { for (const row of fits[fi].cells) for (const cell of row) for (const q of cell.samples) samples.push({ name: F.name, q }); });
-  for (const mf of mesh.faces) { const X = exactOfFace.get(mf.faceId); if (X) for (let j = 0; j < mf.vertexCount; j++) { const k = 3 * (mf.vertexOffset + j); samples.push({ name: X.name, q: mapExact(X, t, [P[k], P[k + 1], P[k + 2]]) }); } }
+  const samples: { faceId: string; name: string; q: Point; p?: Point }[] = [];
+  faces.forEach((F, fi) => { for (const row of fits[fi].cells) for (const cell of row) for (const q of cell.samples) samples.push({ faceId: F.face.id, name: F.name, q }); });
+  for (const mf of mesh.faces) {
+    const X = exactOfFace.get(mf.faceId);
+    if (X) for (let j = 0; j < mf.vertexCount; j++) {
+      const k = 3 * (mf.vertexOffset + j);
+      const p: Point = [P[k], P[k + 1], P[k + 2]];
+      samples.push({ faceId: X.face.id, name: X.name, p, q: mapExact(X, t, p) });
+    }
+  }
   // (The tessellation's chord on a cylinder: a foot within it of a triangle lies on that face.)
   const chord = 2e-3 * Math.max(t, ...exacts.map(X => X.cylinder?.r ?? 0));
   {
-    for (const { name: Fname, q } of samples) {
+    for (const { faceId: Fid, name: Fname, p: srcP, q } of samples) {
       const seen = new Set<number>(), cx = Math.floor(q[0] / h), cy = Math.floor(q[1] / h), cz = Math.floor(q[2] / h);
       for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) for (const i of grid.get(`${cx + a},${cy + b},${cz + c}`) ?? []) {
         if (seen.has(i)) continue; seen.add(i);
@@ -896,8 +926,24 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
           // (A face neither kept nor opened — another region's, in a slab — is not this check's: the slabs' union takes it.)
           const O = openedOf.get(mf.faceId);
           if (!O) continue;
-          const [u, v] = nearestOn(O, q, uvOf[2 * j0], uvOf[2 * j0 + 1]), r = sub(q, O.at(u, v));
-          if (dot(r, normalOf(O, u, v)) > 1e-6 * t) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} runs out through the opened face ${O.name}, ${+len(r).toPrecision(6)} mm past it: the body is thinner than the wall there`);
+          const [u, v] = nearestOn(O, q, uvOf[2 * j0], uvOf[2 * j0 + 1]), oPt = O.at(u, v), r = sub(q, oPt), nO = normalOf(O, u, v);
+          const past = dot(r, nO);
+          if (past > 1e-6 * t) {
+            // A side face adjacent to opened face O meeting it at an obtuse angle 90° + θ (e.g. drafted housing wall
+            // or drafted corner fillet) has its untrimmed inward offset q = p − t·nF naturally overhang past O by up to
+            // t·sin(θ) along the rim strip before the cavity is clipped by O's opening (#4316).
+            if (openedAdjacent.get(O.face.id)?.has(Fid)) {
+              const Fpatch = patchOfFace.get(Fid);
+              const nF = srcP
+                ? (() => { const d = sub(srcP, q), l = len(d); return l > 1e-12 ? ([d[0] / l, d[1] / l, d[2] / l] as Point) : null; })()
+                : (Fpatch ? (() => { const [fu, fv] = nearestOn(Fpatch, q, (Fpatch.U[0] + Fpatch.U[1]) / 2, (Fpatch.V[0] + Fpatch.V[1]) / 2); return normalOf(Fpatch, fu, fv); })() : null);
+              if (nF) {
+                const sinTheta = -dot(nF, nO);
+                if (sinTheta > 1e-6 && sinTheta < 0.95 && past <= t * sinTheta + 1e-5 * t) continue;
+              }
+            }
+            refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} runs out through the opened face ${O.name}, ${+len(r).toPrecision(6)} mm past it: the body is thinner than the wall there`);
+          }
           continue;
         }
         const d = surfaceDistance(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
