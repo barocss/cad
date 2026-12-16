@@ -1429,19 +1429,23 @@ function parseEntityStream(
           else if (code === 50) rotation = parseNum(value, 'INSERT rotation');
         }
         if (!block) throw dxfImportError('BAD_ENTITY', 'INSERT is missing block name (group code 2)');
-        if (Math.abs(sx - sy) > 1e-6 * Math.max(1, Math.abs(sx), Math.abs(sy))) {
+        const effSx = sx === 0 ? 1 : sx;
+        const effSy = sy === 0 ? 1 : sy;
+        // Uniform reflections (|sx| == |sy| with opposite signs, e.g. X-mirror -1,1 or Y-mirror 1,-1)
+        // are exact isometric transforms; only warn on genuinely anisotropic |sx| != |sy| (#4369).
+        if (Math.abs(Math.abs(effSx) - Math.abs(effSy)) > 1e-6 * Math.max(1, Math.abs(effSx), Math.abs(effSy))) {
           ctx.warnings.push({
             code: 'NON_UNIFORM_INSERT_SCALE',
             entityType: 'INSERT',
-            detail: `block ${JSON.stringify(block)} has non-uniform scale (${sx}, ${sy}); using X scale ${sx}`,
+            detail: `block ${JSON.stringify(block)} has non-uniform scale (${effSx}, ${effSy})`,
           });
         }
-        const scale = sx === 0 ? 1 : sx;
         parsed = withBase(common, {
           type: 'insert' as const,
           block,
           at: [x10, y10] as DxfXY,
-          ...(scale !== 1 ? { scale } : {}),
+          ...(effSx !== 1 ? { scale: effSx } : {}),
+          ...(effSy !== effSx ? { scaleY: effSy } : {}),
           ...(rotation !== 0 ? { rotation: normDeg(rotation) } : {}),
         });
         break;
@@ -1720,16 +1724,16 @@ function applyXfVec(t: Xf2, v: DxfXY): [number, number] {
   return [t[0] * v[0] + t[1] * v[1], t[2] * v[0] + t[3] * v[1]];
 }
 
-function composeInsertXf(parent: Xf2, at: DxfXY, scale: number, rotationDeg: number, base: DxfXY): Xf2 {
+function composeInsertXf(parent: Xf2, at: DxfXY, scaleX: number, scaleY: number, rotationDeg: number, base: DxfXY): Xf2 {
   const r = rotationDeg * DEG_TO_RAD;
-  const c = scale * Math.cos(r);
-  const s = scale * Math.sin(r);
-  const a = c;
-  const b = -s;
-  const cc = s;
-  const d = c;
-  const ex = at[0] - (c * base[0] - s * base[1]);
-  const fy = at[1] - (s * base[0] + c * base[1]);
+  const cos = Math.cos(r);
+  const sin = Math.sin(r);
+  const a = scaleX * cos;
+  const b = -scaleY * sin;
+  const cc = scaleX * sin;
+  const d = scaleY * cos;
+  const ex = at[0] - (a * base[0] + b * base[1]);
+  const fy = at[1] - (cc * base[0] + d * base[1]);
   return [
     parent[0] * a + parent[1] * cc,
     parent[0] * b + parent[1] * d,
@@ -2385,7 +2389,9 @@ export function dxfToSketchCurves(
         warnings.push({ code: 'UNKNOWN_BLOCK', entityType: 'INSERT', detail: `block ${JSON.stringify(e.block)} is not defined` });
         return;
       }
-      const nextXf = composeInsertXf(xf, e.at, e.scale ?? 1, e.rotation ?? 0, blk.base ?? ZERO_XY);
+      const sx = e.scale ?? 1;
+      const sy = e.scaleY ?? sx;
+      const nextXf = composeInsertXf(xf, e.at, sx, sy, e.rotation ?? 0, blk.base ?? ZERO_XY);
       stack.add(e.block);
       for (const child of blk.entities) visitEntity(child, nextXf, layer, depth + 1, stack);
       stack.delete(e.block);

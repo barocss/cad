@@ -62,7 +62,7 @@ export type DxfEntity = DxfEntityBase & (
   /** A filled triangle or quadrilateral, its corners in order round it. */
   | { type: 'solid'; points: readonly DxfXY[] }
   | { type: 'hatch'; loops: readonly DxfHatchLoop[]; fill: DxfHatchFill }
-  | { type: 'insert'; block: string; at: DxfXY; scale?: number; rotation?: number }
+  | { type: 'insert'; block: string; at: DxfXY; scale?: number; scaleY?: number; rotation?: number }
   /** `block`: what the dimension shows (lines, solids, text) in drawing coordinates; `text`: its text as shown; `measurement`: the measured value. */
   | { type: 'dimension'; geometry: DxfDimensionGeometry; /** Suppress only the named definition point's extension line (linear/aligned); absent keeps both. Display block must agree. */ suppressExtension?: 'p1' | 'p2'; block: readonly DxfEntity[]; text: string; textAt: DxfXY; measurement?: number });
 export interface DxfBlock { name: string; base?: DxfXY; entities: readonly DxfEntity[] }
@@ -403,8 +403,10 @@ const IDENTITY: Xf = [1, 0, 0, 1, 0, 0];
 function put(box: Box, t: Xf, x: number, y: number): void { box.add(t[0] * x + t[1] * y + t[4], t[2] * x + t[3] * y + t[5]); }
 /** `t` after an insert's own map: the block's base to `at`, scaled and turned. */
 function insertXf(t: Xf, e: Extract<DxfEntity, { type: 'insert' }>, base: DxfXY): Xf {
-  const k = e.scale ?? 1, r = (e.rotation ?? 0) * Math.PI / 180, c = k * Math.cos(r), s = k * Math.sin(r);
-  const a = c, b = -s, cc = s, d = c, ex = e.at[0] - (c * base[0] - s * base[1]), fy = e.at[1] - (s * base[0] + c * base[1]);
+  const kx = e.scale ?? 1, ky = e.scaleY ?? kx, r = (e.rotation ?? 0) * Math.PI / 180;
+  const cos = Math.cos(r), sin = Math.sin(r);
+  const a = kx * cos, b = -ky * sin, cc = kx * sin, d = ky * cos;
+  const ex = e.at[0] - (a * base[0] + b * base[1]), fy = e.at[1] - (cc * base[0] + d * base[1]);
   return [t[0] * a + t[1] * cc, t[0] * b + t[1] * d, t[2] * a + t[3] * cc, t[2] * b + t[3] * d, t[0] * ex + t[1] * fy + t[4], t[2] * ex + t[3] * fy + t[5]];
 }
 

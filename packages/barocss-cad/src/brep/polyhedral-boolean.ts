@@ -397,20 +397,86 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
     inner.sort((u, v) => cmp(vdot(vsub(u, p), along), vdot(vsub(v, p), along)));
     return [p, ...inner];
   });
-  const loopsOf = faces.map(f => f.loops.map(split));
+  const loopsOfRaw = faces.map(f => f.loops.map(split));
+  // Collapse sub-picometer float64-quantization twin vertices (e.g. 2.96e-16 mm chamfer micro-edges)
+  // before constructing B-Rep edges/loops so uniform scaling never trips strict loop self-touch (#4377).
+  const rawPts = [...vertex.entries()].map(([k, p]) => ({ k, pt: vnum(p) }));
+  let maxCoord = 1;
+  for (const { pt } of rawPts) {
+    const m = Math.max(Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+    if (m > maxCoord) maxCoord = m;
+  }
+  const snapTol = 1e-12 * maxCoord;
+  const snapTol2 = snapTol * snapTol;
+  const vertexIds = new Map<string, string>();
+  const canonicalPts: Point[] = [];
+  const snapCell = Math.max(snapTol * 2, 1e-12);
+  const snapGrid = new Map<string, number[]>();
+  const cellKey3 = (ix: number, iy: number, iz: number) => `${ix},${iy},${iz}`;
+  for (const { k, pt } of rawPts) {
+    const cx = Math.floor(pt[0] / snapCell);
+    const cy = Math.floor(pt[1] / snapCell);
+    const cz = Math.floor(pt[2] / snapCell);
+    let found = -1;
+    let bestD2 = snapTol2;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = snapGrid.get(cellKey3(cx + dx, cy + dy, cz + dz));
+          if (!bucket) continue;
+          for (const idx of bucket) {
+            const q = canonicalPts[idx];
+            const d2 = (pt[0] - q[0]) ** 2 + (pt[1] - q[1]) ** 2 + (pt[2] - q[2]) ** 2;
+            if (d2 <= bestD2) {
+              bestD2 = d2;
+              found = idx;
+            }
+          }
+        }
+      }
+    }
+    if (found < 0) {
+      found = canonicalPts.length;
+      canonicalPts.push(pt);
+      const ck = cellKey3(cx, cy, cz);
+      const arr = snapGrid.get(ck);
+      if (arr) arr.push(found); else snapGrid.set(ck, [found]);
+    }
+    vertexIds.set(k, 'v' + found);
+  }
+  // Remove consecutive duplicate canonical vertices from every loop and drop collapsed degenerate loops/faces.
+  const keptFaceIndices: number[] = [];
+  const loopsOf: V[][][] = [];
+  for (let fi = 0; fi < loopsOfRaw.length; fi++) {
+    const cleanedLoops: V[][] = [];
+    for (let li = 0; li < loopsOfRaw[fi].length; li++) {
+      const l = loopsOfRaw[fi][li];
+      const out: V[] = [];
+      for (const p of l) {
+        const vid = vertexIds.get(vkey(p))!;
+        if (out.length === 0 || vertexIds.get(vkey(out[out.length - 1])) !== vid) out.push(p);
+      }
+      while (out.length > 1 && vertexIds.get(vkey(out[0])) === vertexIds.get(vkey(out[out.length - 1]))) out.pop();
+      if (out.length >= 3) cleanedLoops.push(out);
+    }
+    if (cleanedLoops.length > 0) {
+      keptFaceIndices.push(fi);
+      loopsOf.push(cleanedLoops);
+    }
+  }
+  const activeFaces = keptFaceIndices.map(fi => faces[fi]);
   // Edges by unordered vertex pair; shells by edge connectivity.
   const edgeIds = new Map<string, { id: string; v: [string, string] }>();
-  const vertexIds = new Map([...vertex.keys()].map((k, i) => [k, 'v' + i]));
   const edgeOf = (p: V, r: V) => {
     const a = vertexIds.get(vkey(p))!, b = vertexIds.get(vkey(r))!, k = a < b ? a + '|' + b : b + '|' + a;
     let e = edgeIds.get(k); if (!e) { e = { id: 'e' + edgeIds.size, v: a < b ? [a, b] : [b, a] }; edgeIds.set(k, e); }
     return { edge: e.id, sense: (e.v[0] === a ? 'forward' : 'reversed') as 'forward' | 'reversed' };
   };
   const faceUses = loopsOf.map(ls => ls.map(l => l.map((p, k) => edgeOf(p, l[(k + 1) % l.length]))));
-  const parent = faces.map((_, i) => i), find = (x: number): number => { while (parent[x] !== x) x = parent[x] = parent[parent[x]]; return x; };
+  const parent = activeFaces.map((_, i) => i), find = (x: number): number => { while (parent[x] !== x) x = parent[x] = parent[parent[x]]; return x; };
   const faceOfEdge = new Map<string, number>();
   faceUses.forEach((ls, fi) => ls.flat().forEach(u => { const o = faceOfEdge.get(u.edge); if (o === undefined) faceOfEdge.set(u.edge, fi); else parent[find(o)] = find(fi); }));
-  const shells = new Map<number, number[]>(); faces.forEach((_, i) => { const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
+  const shells = new Map<number, number[]>(); activeFaces.forEach((_, i) => { const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
   // Signed volume per shell (divergence theorem over the loops' fan triangles).
   const volume = (members: number[]) => members.reduce((s, fi) => s + loopsOf[fi].reduce((t, l) => {
     const p = l.map(vnum); let v = 0; for (let k = 1; k + 1 < p.length; k++) { const [a, b, c] = [p[0], p[k], p[k + 1]]; v += (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6; }
@@ -423,17 +489,23 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
     const p = loopsOf[c.members[0]][0][0];
     let best = -1, bestVolume = Infinity;
     bodies.forEach((bd, k) => {
-      const shellFaces: PFace[] = bd.outer.members.map(fi => ({ solid: 0, rings: loopsOf[fi], normal: faces[fi].normal, offset: vdot(faces[fi].normal, loopsOf[fi][0][0]), ...frame(faces[fi].normal), min: [-Infinity, -Infinity, -Infinity], max: [Infinity, Infinity, Infinity], cuts: [], coplanar: [] }));
+      const shellFaces: PFace[] = bd.outer.members.map(fi => ({ solid: 0, rings: loopsOf[fi], normal: activeFaces[fi].normal, offset: vdot(activeFaces[fi].normal, loopsOf[fi][0][0]), ...frame(activeFaces[fi].normal), min: [-Infinity, -Infinity, -Infinity], max: [Infinity, Infinity, Infinity], cuts: [], coplanar: [] }));
       if (classify(p, [ZERO, ZERO, { n: 1n, d: 1n }], shellFaces) === 'in' && bd.outer.volume < bestVolume) { bestVolume = bd.outer.volume; best = k; }
     });
     if (best < 0) throw new BrepError('TOPOLOGY', 'polyhedral Boolean: a cavity lies in no outer shell');
     bodies[best].cavities.push(c);
   }
-  const points = new Map([...vertex.entries()].map(([k, p]) => [vertexIds.get(k)!, vnum(p)]));
+  const usedCanonical = new Set<string>();
+  for (const e of edgeIds.values()) { usedCanonical.add(e.v[0]); usedCanonical.add(e.v[1]); }
+  const points = new Map<string, Point>();
+  for (let i = 0; i < canonicalPts.length; i++) {
+    const vid = 'v' + i;
+    if (usedCanonical.has(vid)) points.set(vid, canonicalPts[i]);
+  }
   // Names: the piece's face name (numbered by position when repeated), edges by their two faces.
   const centre = (fi: number): Point => { const p = loopsOf[fi][0].map(vnum), n = p.length; return [0, 1, 2].map(k => p.reduce((s, x) => s + x[k], 0) / n) as Point; };
   const faceNames: string[] = [], counts = new Map<string, number[]>();
-  faces.forEach((f, fi) => { const b = f.name ?? `${id}.face`, list = counts.get(b); if (list) list.push(fi); else counts.set(b, [fi]); });
+  activeFaces.forEach((f, fi) => { const b = f.name ?? `${id}.face`, list = counts.get(b); if (list) list.push(fi); else counts.set(b, [fi]); });
   for (const [b, list] of counts) {
     if (list.length === 1) { faceNames[list[0]] = b; continue; }
     const keyed = list.map(fi => ({ fi, c: centre(fi) })).sort((x, y) => x.c[0] - y.c[0] || x.c[1] - y.c[1] || x.c[2] - y.c[2]);
@@ -448,7 +520,7 @@ function stitch(faces: { loops: V[][]; normal: V; name?: string }[], id: string)
     edges: edgeList,
     bodies: bodies.map(bd => ({ id: bd.id, kind: 'solid' as const, shells: [bd.outer, ...bd.cavities].map((g, si) => ({ id: 's' + si, closed: true,
       faces: g.members.map(fi => {
-        const surf = planeSurface('p' + fi, faces[fi].normal, loopsOf[fi].flat().map(vnum));
+        const surf = planeSurface('p' + fi, activeFaces[fi].normal, loopsOf[fi].flat().map(vnum));
         const analytic = planeDescriptorFromBilinear(surf, 'forward');
         return { id: 'f' + fi, name: faceNames[fi], surface: surf, sense: 'forward' as const, analytic,
           loops: faceUses[fi].map((uses, li) => ({ kind: li === 0 ? 'outer' as const : 'inner' as const, uses })) };

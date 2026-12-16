@@ -275,9 +275,17 @@ export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation
   for (let i = 0; i + 1 < levels.length; i++) {
     const A = sectionAt(a, levels[i], levels[i + 1]), B = sectionAt(b, levels[i], levels[i + 1]);
     if (!A.length && !B.length) continue;
-    out.push({ z0: levels[i], z1: levels[i + 1], regions: booleanCurveRegions(A, B, operation, tol) });
+    const regions = booleanCurveRegions(A, B, operation, tol);
+    if (regions.length) out.push({ z0: levels[i], z1: levels[i + 1], regions });
   }
-  return normalize(out, tol, [...(a.caps ?? []), ...(b.caps ?? [])]);
+  // Drop detached IEEE-754 ULP dust slabs (e.g. 1.78e-15 mm floating sliver from 9.998 + 0.001 vs 9.999)
+  // when at least one non-degenerate slab exists, without disturbing intentional single-slab micro-differences (#4313).
+  const zSpan = levels.length >= 2 ? Math.max(1, levels[levels.length - 1] - levels[0]) : 1;
+  const dustTol = Math.max(1e-11, 1e-12 * zSpan);
+  const filtered = out.some(s => s.z1 - s.z0 > dustTol)
+    ? out.filter(s => s.z1 - s.z0 > dustTol)
+    : out;
+  return normalize(filtered, tol, [...(a.caps ?? []), ...(b.caps ?? [])]);
 }
 
 export const prismaticVolume = (s: PrismaticSolid) => s.slabs.reduce((v, x) => v + x.regions.reduce((a, r) => a + regionArea(r), 0) * (x.z1 - x.z0), 0);
