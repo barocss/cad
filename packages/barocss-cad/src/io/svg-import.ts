@@ -238,6 +238,8 @@ export interface SvgImportOptions {
   readonly maxDepth?: number;
   /** Maximum `<use>` reference nesting depth (default `16`). */
   readonly maxUseDepth?: number;
+  /** Maximum cumulative node/use visits during `<use>` expansion (default `100_000`, guards acyclic DAG bombs #4472). */
+  readonly maxExpandedNodes?: number;
   /** If true, throw `svgImportError('UNSUPPORTED', ...)` on any unsupported element instead of warning. Default `false`. */
   readonly strict?: boolean;
 }
@@ -256,6 +258,7 @@ const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_ELEMENTS = 50_000;
 const DEFAULT_MAX_DEPTH = 64;
 const DEFAULT_MAX_USE_DEPTH = 16;
+const DEFAULT_MAX_EXPANDED_NODES = 100_000;
 const CUBIC_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 0, 1, 1, 1, 1]);
 const IDENTITY_XF: SvgMatrix2D = Object.freeze([1, 0, 0, 1, 0, 0]);
 const RAD_PER_DEG = Math.PI / 180;
@@ -1553,6 +1556,10 @@ export function svgToSketchCurves(
   const maxElements = options.maxElements ?? DEFAULT_MAX_ELEMENTS;
   const maxDepth = options.maxDepth ?? DEFAULT_MAX_DEPTH;
   const maxUseDepth = options.maxUseDepth ?? DEFAULT_MAX_USE_DEPTH;
+  const maxExpandedNodes =
+    typeof options.maxExpandedNodes === 'number' && Number.isFinite(options.maxExpandedNodes) && options.maxExpandedNodes > 0
+      ? Math.floor(options.maxExpandedNodes)
+      : DEFAULT_MAX_EXPANDED_NODES;
 
   const warnings: SvgImportWarning[] = [];
   const { root, idMap } = parseSvgXml(text, maxElements, maxDepth, warnings);
@@ -1697,7 +1704,14 @@ export function svgToSketchCurves(
     }
   };
 
+  let expandedVisits = 0;
   const visit = (node: SvgNode, parentXf: SvgMatrix2D, useStack: Set<string>, useDepth: number): void => {
+    if (++expandedVisits > maxExpandedNodes) {
+      throw svgImportError(
+        'BUDGET',
+        `SVG <use>/element expansion exceeded maxExpandedNodes (${maxExpandedNodes}).`,
+      );
+    }
     const tag = node.tagName;
     elementCounts[tag] = (elementCounts[tag] ?? 0) + 1;
 

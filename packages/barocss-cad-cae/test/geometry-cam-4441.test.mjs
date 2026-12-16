@@ -129,4 +129,40 @@ describe('geometry-cam generateMillingToolpath gouge prevention & verification (
       }
     }
   });
+
+  it('#4473: contour-inside clips against spec.islands with 0.000mm gouge and gougeFree: true', () => {
+    const outer = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    const island = [[4, 30], [30, 30], [30, 70], [4, 70]];
+    const toolR = 5;
+    const rep = generateMillingToolpath({
+      kind: 'contour-inside',
+      tool: { diameterMM: 10 },
+      boundary: outer,
+      islands: [island],
+      topZMM: 0,
+      bottomZMM: -5,
+      stepdownMM: 5,
+      safeZMM: 10,
+    });
+
+    assert.equal(rep.gougeFree, true);
+    const cuts = rep.moves.filter(m => m.kind === 'cut' || m.kind === 'ramp');
+    assert.ok(cuts.length >= 4, `expected clipped contour segments, got ${cuts.length}`);
+
+    let minOuterClearance = Infinity;
+    let maxIslandSigned = -Infinity;
+    for (const m of cuts) {
+      for (let s = 0; s <= 10; s++) {
+        const f = s / 10;
+        const px = m.from[0] + (m.to[0] - m.from[0]) * f;
+        const py = m.from[1] + (m.to[1] - m.from[1]) * f;
+        const sdOuter = signedDist(px, py, outer);
+        const sdIsl = signedDist(px, py, island);
+        if (sdOuter < minOuterClearance) minOuterClearance = sdOuter;
+        if (sdIsl > maxIslandSigned) maxIslandSigned = sdIsl;
+      }
+    }
+    assert.ok(minOuterClearance >= toolR - 1e-2, `contour-inside gouged outer wall: ${minOuterClearance}`);
+    assert.ok(maxIslandSigned <= -toolR + 1e-2, `contour-inside gouged island: ${maxIslandSigned}`);
+  });
 });

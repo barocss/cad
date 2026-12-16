@@ -1998,7 +1998,21 @@ function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], step: n
     if (dx * dx + dy * dy + dz * dz <= min3dSq) return false;
     const nx = nrmX[x], ny = nrmY[x], nz = nrmZ[x];
     const mx = nrmX[y], my = nrmY[y], mz = nrmZ[y];
-    return nx * nx + ny * ny + nz * nz > 0.5 && mx * mx + my * my + mz * mz > 0.5;
+    if (!(nx * nx + ny * ny + nz * nz > 0.5 && mx * mx + my * my + mz * mz > 0.5)) return false;
+    // Prevent sliver cascades that push bisected midpoints within `min3d` of an adjacent boundary/triangle edge (#4470).
+    let safeAltitude = true;
+    adj.forEachIncident(x, y, t => {
+      if (!safeAltitude) return;
+      const o = t * 3, v0 = triV[o], v1 = triV[o + 1], v2 = triV[o + 2];
+      const c = v0 !== x && v0 !== y ? v0 : v1 !== x && v1 !== y ? v1 : v2;
+      const vx = posX[c] - posX[x], vy = posY[c] - posY[x], vz = posZ[c] - posZ[x];
+      const wx = posX[c] - posX[y], wy = posY[c] - posY[y], wz = posZ[c] - posZ[y];
+      const cx = -dy * vz + dz * vy, cy = -dz * vx + dx * vz, cz = -dx * vy + dy * vx;
+      const area2 = Math.hypot(cx, cy, cz);
+      const maxOppLen = Math.max(Math.hypot(vx, vy, vz), Math.hypot(wx, wy, wz));
+      if (area2 <= 2 * min3d * maxOppLen) safeAltitude = false;
+    });
+    return safeAltitude;
   };
   // (A flat triangle is left too: bisecting it only makes flat triangles.)
   const bentEdge = (x: number, y: number) =>
