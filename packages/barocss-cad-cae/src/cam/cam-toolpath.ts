@@ -680,9 +680,18 @@ export function generatePocketToolpath2D(
       return (a[0] - p[0]) * (b[1] - a[1]) - (a[1] - p[1]) * (b[0] - a[0]) >= -1e-9;
     });
 
+    const rowsPerLevel = maxY - minY > 2e-4
+      ? Math.floor((maxY - minY - 2e-4) / stepover) + 1
+      : 0;
+    if (rowsPerLevel > 20_000 || rowsPerLevel * zLevels.length > 200_000) {
+      throw new RangeError(
+        `generatePocketToolpath2D: raster scanline budget exceeded (${rowsPerLevel} rows/level × ${zLevels.length} Z levels)`,
+      );
+    }
+
     for (const z of zLevels) {
-      let rowIdx = 0;
-      for (let y = minY + 1e-4; y <= maxY - 1e-4; y += stepover) {
+      for (let rowIdx = 0; rowIdx < rowsPerLevel; rowIdx++) {
+        const y = minY + 1e-4 + rowIdx * stepover;
         const intervals = scanlineIntervalsX(localPoly, y);
         const reverse = rowIdx % 2 === 1;
         const ordered = reverse ? [...intervals].reverse() : intervals;
@@ -696,7 +705,6 @@ export function generatePocketToolpath2D(
           else enterStroke(pStart, z);
           moves.push({ kind: 'feed', x: pEnd[0], y: pEnd[1], z, feedMMPerMin: feed });
         }
-        rowIdx++;
       }
 
       if (finishPerim) {
@@ -813,6 +821,11 @@ function toolProfileHeight(tool: CamToolSpec, d: number): number {
   return 0; // flat-endmill / drill
 }
 
+const MAX_LACE_TOOL_SAMPLE_RINGS = 128;
+const MAX_LACE_PASSES = 20_000;
+const MAX_LACE_SAMPLES = 250_000;
+const MAX_LACE_FOOTPRINT_EVALS = 50_000_000;
+
 /**
  * Generates a 3-axis parallel-lace surface finishing toolpath over `bounds` for an arbitrary
  * 3D surface `heightFn(x, y)`, computing gouge-free cutter-location (CL) Z heights across
@@ -823,13 +836,62 @@ export function generateSurfaceLaceToolpath3D(
   params: CamCutParams,
   options: CamSurfaceLaceOptions,
 ): CamToolpath {
+  if (!(Number.isFinite(tool.diameterMM) && tool.diameterMM > 0)) {
+    throw new RangeError(`generateSurfaceLaceToolpath3D: tool.diameterMM must be finite and > 0 (got ${tool.diameterMM})`);
+  }
+  if (!(Number.isFinite(params.feedRateMMPerMin) && params.feedRateMMPerMin > 0)) {
+    throw new RangeError('generateSurfaceLaceToolpath3D: params.feedRateMMPerMin must be finite and > 0');
+  }
+  if (
+    params.rapidRateMMPerMin !== undefined
+    && !(Number.isFinite(params.rapidRateMMPerMin) && params.rapidRateMMPerMin > 0)
+  ) {
+    throw new RangeError('generateSurfaceLaceToolpath3D: params.rapidRateMMPerMin must be finite and > 0');
+  }
+  if (!Number.isFinite(params.safeZMM)) {
+    throw new RangeError('generateSurfaceLaceToolpath3D: params.safeZMM must be finite');
+  }
   const [minX, minY, maxX, maxY] = options.bounds;
+  if (
+    !Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)
+    || maxX < minX || maxY < minY
+  ) {
+    throw new RangeError('generateSurfaceLaceToolpath3D: options.bounds must be finite with max >= min');
+  }
+  if (options.sampleStepMM !== undefined && !(Number.isFinite(options.sampleStepMM) && options.sampleStepMM > 0)) {
+    throw new RangeError('generateSurfaceLaceToolpath3D: options.sampleStepMM must be finite and > 0');
+  }
+  if (
+    options.toolSampleRings !== undefined
+    && (!Number.isFinite(options.toolSampleRings) || options.toolSampleRings < 1 || options.toolSampleRings > MAX_LACE_TOOL_SAMPLE_RINGS)
+  ) {
+    throw new RangeError(
+      `generateSurfaceLaceToolpath3D: options.toolSampleRings (${options.toolSampleRings}) must be finite and within [1, ${MAX_LACE_TOOL_SAMPLE_RINGS}]`,
+    );
+  }
   const R = 0.5 * tool.diameterMM;
   const stock = Math.max(0, params.stockToLeaveMM ?? 0);
   const stepover = Math.max(0.1, tool.diameterMM * Math.max(0.05, Math.min(1, params.stepoverRatio ?? 0.25)));
   const sampleStep = Math.max(0.1, options.sampleStepMM ?? tool.diameterMM * 0.25);
   const rings = Math.max(1, Math.floor(options.toolSampleRings ?? 12));
   const dir = options.direction ?? 'x';
+
+  const primaryStart = dir === 'x' ? minY : minX;
+  const primaryEnd = dir === 'x' ? maxY : maxX;
+  const secStart = dir === 'x' ? minX : minY;
+  const secEnd = dir === 'x' ? maxX : maxY;
+  const numPasses = Math.floor((primaryEnd - primaryStart + 1e-6) / stepover) + 1;
+  const samplesPerPass = Math.floor((secEnd - secStart + 1e-6) / sampleStep) + 1;
+  const totalSamples = numPasses * samplesPerPass;
+  if (
+    !Number.isFinite(totalSamples)
+    || numPasses > MAX_LACE_PASSES
+    || totalSamples > MAX_LACE_SAMPLES
+  ) {
+    throw new RangeError(
+      `generateSurfaceLaceToolpath3D: scan budget exceeded (${numPasses} passes × ${samplesPerPass} samples = ${totalSamples}; max passes ${MAX_LACE_PASSES}, max samples ${MAX_LACE_SAMPLES})`,
+    );
+  }
 
   // Precompute disk sample offsets (dx, dy, toolBottomOffset) for gouge-free CL height evaluation (#4371).
   // Parameterize curved ball-nose / bull-nose corner profiles uniformly in angle theta in (0, pi/2]
@@ -862,6 +924,12 @@ export function generateSurfaceLaceToolpath3D(
       const ang = (2 * Math.PI * k) / count;
       footprint.push([rad * Math.cos(ang), rad * Math.sin(ang), hOff]);
     }
+  }
+
+  if (totalSamples * footprint.length > MAX_LACE_FOOTPRINT_EVALS) {
+    throw new RangeError(
+      `generateSurfaceLaceToolpath3D: footprint evaluation budget exceeded (${totalSamples} samples × ${footprint.length} footprint points > ${MAX_LACE_FOOTPRINT_EVALS})`,
+    );
   }
 
   const evalGougeFreeZ = (cx: number, cy: number): number => {
@@ -919,18 +987,12 @@ export function generateSurfaceLaceToolpath3D(
   const plunge = params.plungeRateMMPerMin ?? feed * 0.4;
   const moves: CamMove[] = [];
 
-  const primaryStart = dir === 'x' ? minY : minX;
-  const primaryEnd = dir === 'x' ? maxY : maxX;
-  const secStart = dir === 'x' ? minX : minY;
-  const secEnd = dir === 'x' ? maxX : maxY;
-
-  let passIdx = 0;
-  for (let p = primaryStart; p <= primaryEnd + 1e-6; p += stepover) {
-    const pv = Math.min(primaryEnd, p);
+  for (let passIdx = 0; passIdx < numPasses; passIdx++) {
+    const pv = Math.min(primaryEnd, primaryStart + passIdx * stepover);
     const reverse = passIdx % 2 === 1;
     const pts: CamVec3[] = [];
-    for (let s = secStart; s <= secEnd + 1e-6; s += sampleStep) {
-      const sv = Math.min(secEnd, s);
+    for (let si = 0; si < samplesPerPass; si++) {
+      const sv = Math.min(secEnd, secStart + si * sampleStep);
       const x = dir === 'x' ? sv : pv;
       const y = dir === 'x' ? pv : sv;
       pts.push([x, y, evalGougeFreeZ(x, y)]);
@@ -947,7 +1009,6 @@ export function generateSurfaceLaceToolpath3D(
     for (let i = 1; i < pts.length; i++) {
       moves.push({ kind: 'feed', x: pts[i][0], y: pts[i][1], z: pts[i][2], feedMMPerMin: feed });
     }
-    passIdx++;
   }
 
   if (moves.length > 0) {
