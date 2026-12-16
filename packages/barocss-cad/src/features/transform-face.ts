@@ -174,8 +174,8 @@ function dedupeCones(list: readonly ConeEq[], tol: number): ConeEq[] {
 
 function solvePlanarVertex(planes: readonly PlaneEq[], tol: number, vertexId: string, refPoint: Point): Point {
   const uniq = dedupePlanes(planes, tol, refPoint);
-  if (uniq.length === 2 && planes.length >= 3) {
-    // Coplanar split-face vertex (3+ incident planar faces collapsing to 2 distinct support planes):
+  if (uniq.length === 2 && planes.length >= 2) {
+    // Coplanar split-face or 2-valent collinear edge-split vertex (2 distinct support planes):
     // project refPoint orthogonally onto the unique line p0 ∩ p1.
     const [p0, p1] = uniq;
     const c = cross(p0.n, p1.n);
@@ -796,7 +796,8 @@ export function transformFaceBrep(brep: Brep, spec: TransformFaceSpec, id: strin
     }
 
     changedEdgeIds.add(e.id);
-    const straight = e.curve.degree === 1 && e.curve.controlPoints.length === 2;
+    const allPlanes = inc.length >= 2 && inc.every(f => faceGeo.get(f.id)?.kind === 'plane');
+    const straight = (e.curve.degree === 1 && e.curve.controlPoints.length === 2) || allPlanes;
     if (straight) {
       const length = len(sub(p1, p0));
       if (!(length > Math.max(1e-6, 10 * tol, e.tolerance))) {

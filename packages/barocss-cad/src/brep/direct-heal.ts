@@ -770,23 +770,48 @@ export function recognizeDirectFeatures(brep: Brep): DirectFeatureRecognitionRes
     }
     if (!validQuad) continue;
 
-    // Check opposite pairs (0,2) and (1,3): one pair are the oblique support faces, the other are perpendicular end caps.
+    // Check opposite pairs (0,2) and (1,3): one pair are the oblique support faces, the other are
+    // perpendicular end caps OR mitered adjacent chamfer strips (e.g. 2-edge/4-edge chamfer loops).
     for (const [s0, s1, c0, c1] of [[0, 2, 1, 3], [1, 3, 0, 2]] as const) {
       const nA = adjFaces[s0].normal;
       const nB = adjFaces[s1].normal;
       const nC0 = adjFaces[c0].normal;
       const nC1 = adjFaces[c1].normal;
       if (!nA || !nB || !nC0 || !nC1) continue;
-      // End caps must be nearly perpendicular to chamfer plane
-      if (Math.abs(dot(g.n, nC0)) > 0.15 || Math.abs(dot(g.n, nC1)) > 0.15) continue;
       // Support faces must be non-parallel and oblique to chamfer normal (15°..75°)
       const dotAB = dot(nA, nB);
       if (Math.abs(dotAB) > 0.96) continue;
+      const axisRaw = cross(nA, nB);
+      const axisLen = len(axisRaw);
+      if (axisLen < 1e-6) continue;
+      const creaseDir = scale(axisRaw, 1 / axisLen);
+      // Chamfer plane normal must be perpendicular to the crease between support faces A and B
+      if (Math.abs(dot(g.n, creaseDir)) > 0.08) continue;
       const angA = Math.acos(Math.max(-1, Math.min(1, Math.abs(dot(g.n, nA))))) * (180 / Math.PI);
       const angB = Math.acos(Math.max(-1, Math.min(1, Math.abs(dot(g.n, nB))))) * (180 / Math.PI);
       if (angA < 15 || angA > 75 || angB < 15 || angB > 75) continue;
-      // Chamfer strip width (cap edges) should be strictly smaller than or comparable to support faces
-      const widthMM = 0.5 * (adjFaces[c0].edgeLen + adjFaces[c1].edgeLen);
+
+      // Support edges must run parallel to the crease between support faces A and B
+      const cp0 = adjFaces[s0].edge.curve.controlPoints;
+      const cp1 = adjFaces[s1].edge.curve.controlPoints;
+      const dir0 = unit(sub(cp0[cp0.length - 1], cp0[0]));
+      const dir1 = unit(sub(cp1[cp1.length - 1], cp1[0]));
+      if (Math.abs(dot(dir0, creaseDir)) < 0.99 || Math.abs(dot(dir1, creaseDir)) < 0.99) continue;
+
+      // End boundaries must be either nearly perpendicular caps (|dot| <= 0.15) OR mitered oblique
+      // neighbor chamfers (|dot| <= 0.85, strictly non-coplanar with this chamfer face).
+      const isValidEnd = (nC: Point): boolean => {
+        const d = Math.abs(dot(g.n, nC));
+        if (d <= 0.15) return true;
+        // Mitered adjacent chamfer: oblique to g.n and also oblique to the crease direction
+        return d <= 0.85 && Math.abs(dot(nC, creaseDir)) >= 0.25;
+      };
+      if (!isValidEnd(nC0) || !isValidEnd(nC1)) continue;
+
+      // Exact perpendicular strip width between the two parallel support edges
+      const diffS = sub(cp1[0], cp0[0]);
+      const alongCrease = dot(diffS, creaseDir);
+      const widthMM = len(sub(diffS, scale(creaseDir, alongCrease)));
       const lengthMM = 0.5 * (adjFaces[s0].edgeLen + adjFaces[s1].edgeLen);
       if (widthMM <= 0 || widthMM > lengthMM * 0.85) continue;
 

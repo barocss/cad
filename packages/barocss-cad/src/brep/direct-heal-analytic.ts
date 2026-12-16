@@ -873,8 +873,8 @@ export function tryHealByAnalyticExtension(
     }
   }
 
-  // ---- Strategy 3c: Concave Curved Local Envelope Fill (cylindrical edge groove, converging 3-edge corner fillets) ----
-  if (!allDeletedPlanar && cutHostPlanes.length === 0) {
+  // ---- Strategy 3c: Local Envelope Fill (cylindrical grooves, converging corner fillets, and multi-face chamfer loops) ----
+  if ((!allDeletedPlanar || deleteIds.size >= 2) && cutHostPlanes.length === 0) {
     attemptedStrategies.push('analytic-curved-envelope-fill');
     // Pad interior AABB boundaries slightly into the host solid so curved grooves/fillets intersect
     // transversely rather than tangentially, while exact outward neighborPlanes clamp the exterior flush!
