@@ -1031,9 +1031,11 @@ export function verifyWatertightCoTessellation(
       pB: Point,
     ): void => {
       if (vi === u || vi === v || visitedMark[vi] === stamp) return;
-      // Two disjoint, completely closed manifold shells touching externally at a point or tangent line
-      // do not form a topological T-junction crack (#4468). Any open boundary edge/vertex is still tested globally.
-      if (!edgeIsOpen && openVertexFlags[vi] === 0 && findComp(vi) !== edgeComp) return;
+      // A topological T-junction requires an open/non-manifold boundary crack: an interior edge
+      // with two properly oriented incident triangles and a closed-fan vertex on the same or another
+      // closed manifold shell cannot form a topological crack (a small point-to-edge distance there
+      // is chord-sagitta proximity on a smooth curved mesh, #4468, #4526).
+      if (!edgeIsOpen && openVertexFlags[vi] === 0) return;
       // If vi is already the opposite vertex of a triangle (u, v, vi) incident to edge (u, v),
       // edges (u, vi) and (vi, v) already close the mesh at vi — not a topological T-junction (#4420, #4422).
       for (let oi = 0; oi < opps.length; oi++) {

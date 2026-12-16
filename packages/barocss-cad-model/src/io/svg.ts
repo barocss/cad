@@ -10,6 +10,17 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /** The SVG path data of an arc `center + u·cos t + v·sin t` (t0 to t1). */
 export function arcPath(center: readonly number[], u: readonly number[], v: readonly number[], t0: number, t1: number): string {
+  if (
+    !Number.isFinite(t0) || !Number.isFinite(t1)
+    || !Number.isFinite(center[0]) || !Number.isFinite(center[1])
+    || !Number.isFinite(u[0]) || !Number.isFinite(u[1])
+    || !Number.isFinite(v[0]) || !Number.isFinite(v[1])
+  ) {
+    throw refusal('DRAWING_OPTIONS', 'SVG arc mark contains non-finite parameters');
+  }
+  if (Math.abs(t1 - t0) > 2 * Math.PI + 1e-3) {
+    throw refusal('DRAWING_OPTIONS', `SVG arc sweep (${t1 - t0} rad) exceeds a full turn (2π)`);
+  }
   const at = (t: number) => [center[0] + u[0] * Math.cos(t) + v[0] * Math.sin(t), center[1] + u[1] * Math.cos(t) + v[1] * Math.sin(t)];
   // Principal axes: where |p − c| is extreme, tan 2t = 2 u·v / (|u|² − |v|²).
   const uu = u[0] * u[0] + u[1] * u[1], vv = v[0] * v[0] + v[1] * v[1], uv = u[0] * v[0] + u[1] * v[1];
@@ -30,11 +41,11 @@ function markSvg(m: Mark): string {
     const rot = m.angle ? ` transform="rotate(${n(-m.angle)} ${n(m.at[0])} ${n(m.at[1])})"` : '';
     return `<text fill="#000" stroke="none" x="${n(m.at[0])}" y="${n(m.at[1])}" font-size="${n(m.size)}"${m.anchor === 'start' ? '' : ` text-anchor="${esc(m.anchor)}"`}${m.bold ? ' font-weight="bold"' : ''}${rot}>${esc(m.text)}</text>`;
   }
-  const pen = PENS[m.pen], style = `stroke-width="${pen.width}"${pen.dash ? ` stroke-dasharray="${pen.dash.join(' ')}"` : ''}`;
   if (m.kind === 'hatch') {
     const lines = m.svgCircleHatch ? hatchSectionCircles(m.svgCircleHatch, m.spacing, m.angle) : hatch(m.rings, m.spacing, m.angle);
     return (m.svgTextExclusions?.length ? subtractHatchText(lines, m.svgTextExclusions) : lines).map(markSvg).join('');
   }
+  const pen = PENS[m.pen], style = `stroke-width="${pen.width}"${pen.dash ? ` stroke-dasharray="${pen.dash.join(' ')}"` : ''}`;
   if (m.kind === 'line') return `<line x1="${n(m.a[0])}" y1="${n(m.a[1])}" x2="${n(m.b[0])}" y2="${n(m.b[1])}" ${style}/>`;
   if (m.kind === 'polyline') return `<polyline points="${m.points.map(p => `${n(p[0])},${n(p[1])}`).join(' ')}" ${style}/>`;
   return `<path d="${arcPath(m.center, m.u, m.v, m.t0, m.t1)}" ${style}/>`;

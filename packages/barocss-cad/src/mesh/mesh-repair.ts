@@ -78,7 +78,7 @@ interface Mesh { P: number[]; T: number[]; nv: number }
  * spatial welding closes open seams and intra-shell duplicates without merging separate tangent
  * closed solids along shared contact lines or points (#4494).
  */
-function closedManifoldWeldGroups(indices: ArrayLike<number>, n: number, count: number): Int32Array | null {
+export function closedManifoldWeldGroups(indices: ArrayLike<number>, n: number, count: number): Int32Array | null {
   if (count < 4) return null;
   const rawT = new Array<number>(count * 3);
   for (let i = 0; i < count * 3; i++) {

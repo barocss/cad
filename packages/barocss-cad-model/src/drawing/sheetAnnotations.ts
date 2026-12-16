@@ -1,4 +1,5 @@
 // Sheet title block, break lines, section cutting planes, hatching, notes, datums, and GD&T frames.
+import { refusal } from '../engine/refusal';
 import { clipProjectionOutside, clipRingsOutside } from './breaks';
 import { characteristicMarks, modifierMarks, zonePrefix, type DrawingFrameComposite } from './controls';
 import { datumAnchor } from './datums';
@@ -239,20 +240,58 @@ function steppedCuttingPlane(layout: SheetLayout, views: DrawingViews, section: 
   return { role: 'section', id: section.id, view: showing, marks };
 }
 
+export const MAX_HATCH_SCANLINES = 20_000;
+export const MAX_HATCH_MARKS = 100_000;
+
 export function hatch(rings: readonly (readonly XY[])[], spacing: number, angle = 45): Extract<Mark, { kind: 'line' }>[] {
+  if (!Number.isFinite(spacing) || spacing <= 0) {
+    throw refusal('DRAWING_OPTIONS', `hatch spacing must be a positive finite number (got ${spacing})`);
+  }
+  if (!Number.isFinite(angle)) {
+    throw refusal('DRAWING_OPTIONS', `hatch angle must be a finite number (got ${angle})`);
+  }
   const t = angle * Math.PI / 180, cs = angle === 45 ? Math.SQRT1_2 : Math.cos(t), sn = angle === 45 ? Math.SQRT1_2 : Math.sin(t);
   const to = (p: XY): XY => [cs * p[0] + sn * p[1], -sn * p[0] + cs * p[1]], back = (q: XY): XY => [cs * q[0] - sn * q[1], sn * q[0] + cs * q[1]];
-  const rs = rings.map(r => r.map(to)), ys = rs.flat().map(p => p[1]);
-  if (!ys.length) return [];
-  const marks: Extract<Mark, { kind: 'line' }>[] = [], lo = Math.min(...ys), hi = Math.max(...ys);
-  for (let yy = Math.ceil(lo / spacing) * spacing; yy <= hi; yy += spacing) {
+  const rs: XY[][] = [];
+  let lo = Infinity, hi = -Infinity;
+  for (const ring of rings) {
+    const out: XY[] = new Array(ring.length);
+    for (let i = 0; i < ring.length; i++) {
+      const p = ring[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+        throw refusal('DRAWING_OPTIONS', 'hatch ring contains a non-finite coordinate');
+      }
+      const q = to(p);
+      out[i] = q;
+      if (q[1] < lo) lo = q[1];
+      if (q[1] > hi) hi = q[1];
+    }
+    rs.push(out);
+  }
+  if (!(lo <= hi)) return [];
+  const first = Math.ceil(lo / spacing);
+  const last = Math.floor(hi / spacing);
+  const scanlineCount = last - first + 1;
+  if (!Number.isFinite(first) || !Number.isFinite(last) || scanlineCount > MAX_HATCH_SCANLINES) {
+    throw refusal('DRAWING_OPTIONS', `hatch scanline count (${scanlineCount}) exceeds limit of ${MAX_HATCH_SCANLINES} (spacing=${spacing})`);
+  }
+  const marks: Extract<Mark, { kind: 'line' }>[] = [];
+  for (let step = first; step <= last; step++) {
+    const yy = step * spacing;
     const xs: number[] = [];
     for (const r of rs) for (let i = 0; i < r.length; i++) {
       const p = r[i], q = r[(i + 1) % r.length];
       if ((p[1] <= yy) !== (q[1] <= yy)) xs.push(p[0] + (yy - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
     }
     xs.sort((m, n) => m - n);
-    for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > 1e-9) marks.push({ kind: 'line', a: back([xs[i], yy]), b: back([xs[i + 1], yy]), pen: 'thin' });
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] - xs[i] > 1e-9) {
+        if (marks.length >= MAX_HATCH_MARKS) {
+          throw refusal('DRAWING_OPTIONS', `hatch segment count exceeds limit of ${MAX_HATCH_MARKS}`);
+        }
+        marks.push({ kind: 'line', a: back([xs[i], yy]), b: back([xs[i + 1], yy]), pen: 'thin' });
+      }
+    }
   }
   return marks;
 }

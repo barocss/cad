@@ -13,6 +13,7 @@
 // The error is measured, not estimated: the distance from the original's vertices and triangle centres to the
 // simplified mesh, and from the simplified mesh's to the original (meshDistance, a triangle hierarchy).
 import { meshDistance } from './mesh-distance.js';
+import { closedManifoldWeldGroups } from './mesh-repair.js';
 import { BarocssError } from '../core/barocss-error.js';
 
 export interface DecimateOptions {
@@ -88,13 +89,15 @@ export function decimateMesh(positions: ArrayLike<number>, indices: ArrayLike<nu
   }
   const target = options.targetTriangles !== undefined ? Math.max(0, Math.floor(options.targetTriangles)) : options.ratio !== undefined ? Math.max(0, Math.floor(options.ratio * nt)) : 0;
   const maxCost = options.maxError !== undefined ? options.maxError * options.maxError : Infinity;
-  // Weld exact-coordinate duplicate vertices (e.g. per-face split vertices from tessellateBrep) so shared seams stay watertight (#4214).
+  // Weld exact-coordinate duplicate vertices (e.g. per-face split vertices from tessellateBrep) so shared seams stay watertight (#4214),
+  // while keeping vertex-disjoint closed 2-manifold components isolated so tangent multi-body meshes never merge into non-manifold edges (#4527).
+  const closedGroups = closedManifoldWeldGroups(indices, rawNv, nt);
   const weldMap = new Map<string, number>();
   const weldRemap = new Uint32Array(rawNv);
   const weldedCoords: number[] = [];
   for (let v = 0; v < rawNv; v++) {
     const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
-    const key = `${x},${y},${z}`;
+    const key = closedGroups ? `${closedGroups[v]}:${x},${y},${z}` : `${x},${y},${z}`;
     let id = weldMap.get(key);
     if (id === undefined) {
       id = weldedCoords.length / 3;
