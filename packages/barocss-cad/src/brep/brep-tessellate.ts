@@ -102,6 +102,35 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
     const a = unit(sub(p[i], p[i - 1])), b = unit(sub(p[i + 1], p[i]));
     turning += Math.acos(Math.max(-1, Math.min(1, dot(a, b))));
   }
+  // Fitted high-CP NURBS curves on tiny segments (e.g. near-tangent cylinder intersections) can exhibit
+  // control-polygon Gibbs oscillation whose raw leg-to-leg turning exceeds the actual evaluated curve's
+  // turning by orders of magnitude (#4386). By B-spline variation-diminishing, the curve turns no more than
+  // its control polygon; when a multi-span curve reports > π turning, measure true evaluated-curve turning.
+  if (p.length > curve.degree + 4 && turning > Math.PI) {
+    const ev = curveEvaluator(curve);
+    const sampleCount = Math.min(Math.max(16, p.length), 256);
+    const pts: Point[] = new Array(sampleCount + 1);
+    let chordScale = 0;
+    for (let k = 0; k <= sampleCount; k++) {
+      const pt = ev(k === sampleCount ? t1 : t0 + (t1 - t0) * k / sampleCount);
+      pts[k] = pt;
+      chordScale = Math.max(chordScale, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+    }
+    const minSeg = 1e-12 * Math.max(1, chordScale);
+    let evalTurning = 0;
+    let prevDir: Point | null = null;
+    let prevPt = pts[0];
+    for (let k = 1; k <= sampleCount; k++) {
+      const d = sub(pts[k], prevPt);
+      const len = Math.hypot(d[0], d[1], d[2]);
+      if (len <= minSeg) continue;
+      const dir: Point = [d[0] / len, d[1] / len, d[2] / len];
+      if (prevDir) evalTurning += Math.acos(Math.max(-1, Math.min(1, dot(prevDir, dir))));
+      prevDir = dir;
+      prevPt = pts[k];
+    }
+    turning = Math.min(turning, evalTurning);
+  }
   const n = Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter));
   capacity?.check('edge-stations', owner, n + 1);
   return rationalEdgeStations(curve, n + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined) ?? Array.from({ length: n + 1 }, (_, k) => k === n ? t1 : t0 + (t1 - t0) * k / n);
@@ -1233,7 +1262,51 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
         return [Math.abs(n[0] - lo) < Math.abs(n[0] - hi) ? lo : hi, q[1]] as XY;
       });
     }));
-  } else uv = pts.map(p => frame.uv(p));
+  } else {
+    // Lift each seam-free loop continuously onto the cylinder's universal cover (r·θ, v) so loops
+    // spanning up to 359.999° (e.g. near-tangent unequal cylinders) never get sliced by a ±π branch cut (#4386).
+    const TAU_C = 2 * Math.PI;
+    const wrapPi = (x: number) => ((x + Math.PI) % TAU_C + TAU_C) % TAU_C - Math.PI;
+    const rawTheta = (p: Point): number => {
+      const q = sub(p, frame0.c);
+      return Math.atan2(dot(q, frame0.e2), dot(q, frame0.e1));
+    };
+    const r = frame0.r;
+    const unwrappedRings: XY[][] = [];
+    let outerCenterTheta = frame0.ref;
+    for (let ri = 0; ri < rings.length; ri++) {
+      const ring = rings[ri];
+      if (ring.length === 0) { unwrappedRings.push([]); continue; }
+      const thetas: number[] = new Array(ring.length);
+      let th = rawTheta(ring[0]);
+      if (ri > 0) {
+        th = outerCenterTheta + wrapPi(th - outerCenterTheta);
+      }
+      thetas[0] = th;
+      let sumTh = th;
+      for (let i = 1; i < ring.length; i++) {
+        const raw = rawTheta(ring[i]);
+        th = th + wrapPi(raw - th);
+        thetas[i] = th;
+        sumTh += th;
+      }
+      const closeStep = wrapPi(rawTheta(ring[0]) - th);
+      const netTurn = (th + closeStep) - thetas[0];
+      if (Math.abs(netTurn) < Math.PI) {
+        if (ri === 0) outerCenterTheta = sumTh / ring.length;
+        else {
+          const ringMean = sumTh / ring.length;
+          const shift = TAU_C * Math.round((outerCenterTheta - ringMean) / TAU_C);
+          if (shift !== 0) for (let i = 0; i < thetas.length; i++) thetas[i] += shift;
+        }
+        unwrappedRings.push(ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY));
+      } else {
+        // Non-zero winding loop without explicit seam: fall back to default chart.
+        unwrappedRings.push(ring.map(p => frame0.uv(p)));
+      }
+    }
+    uv = unwrappedRings.flat();
+  }
   // Rings run counter-clockwise about the outward normal; in (U, V) that is counter-clockwise when the
   // outward normal is radial. Otherwise mirror U for the triangulation.
   let area = 0; const outerN = rings[0].length;
@@ -1295,19 +1368,27 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
       link(nt);
     });
   };
-  for (let t = 0, guard = 0; t < tris.length && guard < 1e6; guard++) {
+  const initialTris = Math.max(1, tris.length);
+  const maxBisections = Math.min(100_000, Math.max(4_000, initialTris * 32));
+  const minBisectWidth = 1e-6 * span;
+  for (let t = 0, guard = 0; t < tris.length && guard < maxBisections; guard++) {
     const [a, b] = widest(t), [p0, p1, p2] = tris[t];
     if (Math.max(uv[p0][0], uv[p1][0], uv[p2][0]) - Math.min(uv[p0][0], uv[p1][0], uv[p2][0]) <= span) { t++; continue; }
-    // The longest-edge propagation path from t.
+    // The longest-edge propagation path from t (with cycle & degenerate-edge guards so near-tangent
+    // cylinder-cylinder loops can never trigger infinite bisection / OOM, #4386).
     let cur = t, [x, y] = [a, b];
+    const visited = new Set<number>([cur]);
+    let cycled = false;
     for (let depth = 0; depth < 1000; depth++) {
       const next = across(cur, x, y);
       if (next === undefined) break; // a boundary edge (cannot happen when wider than a step)
       const [p, q] = widest(next);
       if (edgeKey(p, q) === edgeKey(x, y)) break;
+      if (visited.has(next)) { cycled = true; break; }
+      visited.add(next);
       cur = next; [x, y] = [p, q];
     }
-    if (across(cur, x, y) === undefined) { t++; continue; }
+    if (cycled || across(cur, x, y) === undefined || width(x, y) <= minBisectWidth) { t++; continue; }
     bisect(x, y);
   }
   // Wound for the outward normal.

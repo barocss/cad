@@ -31,14 +31,44 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
   thickenFoldCheck(s, req.id ?? 'thicken', lo, hi);
   const at = (i: number, j: number) => [u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / n] as const;
-  // The unit normal at a sample: from the derivatives, else from neighbouring samples (a corner, a pole).
+  // Detect periodic closed seams directly on the base surface BEFORE evaluating offset normals so C0 knots
+  // on periodic rational NURBS (e.g. 9-point torus at grid=40) use wrapped central differences and share
+  // identical seam vertex indices without opening 16-edge cracks (#4301, #4391).
+  let baseMaxCoord = 1;
+  for (let k = 0; k <= 8; k++) {
+    const p = evaluateSurface(s, u0 + (u1 - u0) * k / 8, v0 + (v1 - v0) * k / 8);
+    baseMaxCoord = Math.max(baseMaxCoord, Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+  }
+  const baseSeamTol = Math.max(1e-6, baseMaxCoord * 1e-5);
+  let uPeriodic = true;
+  for (let j = 0; j <= n; j++) {
+    const vj = v0 + (v1 - v0) * j / n;
+    const p0 = evaluateSurface(s, u0, vj), p1 = evaluateSurface(s, u1, vj);
+    if (Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) > baseSeamTol) { uPeriodic = false; break; }
+  }
+  let vPeriodic = true;
+  for (let i = 0; i <= n; i++) {
+    const ui = u0 + (u1 - u0) * i / n;
+    const p0 = evaluateSurface(s, ui, v0), p1 = evaluateSurface(s, ui, v1);
+    if (Math.hypot(p0[0] - p1[0], p0[1] - p1[1], p0[2] - p1[2]) > baseSeamTol) { vPeriodic = false; break; }
+  }
+  const wrapDom = (val: number, loD: number, hiD: number): number => {
+    const sp = hiD - loD;
+    return loD + (((val - loD) % sp) + sp) % sp;
+  };
+  // The unit normal at a sample: from the derivatives, else from neighbouring samples (a corner, a pole, or a C0 knot).
   const normal = (u: number, v: number): Point => {
     let d: Point;
     try { const r = evaluateSurfaceD1(s, u, v); d = cross(r.du, r.dv); } catch { d = [0, 0, 0]; }
     if (!(Math.hypot(...d) > 1e-12)) {
       const h = 1e-4, uu = Math.min(u1, Math.max(u0, u)), vv = Math.min(v1, Math.max(v0, v));
-      const du = sub(evaluateSurface(s, Math.min(u1, uu + h * (u1 - u0)), vv), evaluateSurface(s, Math.max(u0, uu - h * (u1 - u0)), vv));
-      const dv = sub(evaluateSurface(s, uu, Math.min(v1, vv + h * (v1 - v0))), evaluateSurface(s, uu, Math.max(v0, vv - h * (v1 - v0))));
+      const duStep = h * (u1 - u0), dvStep = h * (v1 - v0);
+      const uPlus = uPeriodic ? wrapDom(uu + duStep, u0, u1) : Math.min(u1, uu + duStep);
+      const uMinus = uPeriodic ? wrapDom(uu - duStep, u0, u1) : Math.max(u0, uu - duStep);
+      const vPlus = vPeriodic ? wrapDom(vv + dvStep, v0, v1) : Math.min(v1, vv + dvStep);
+      const vMinus = vPeriodic ? wrapDom(vv - dvStep, v0, v1) : Math.max(v0, vv - dvStep);
+      const du = sub(evaluateSurface(s, uPlus, vv), evaluateSurface(s, uMinus, vv));
+      const dv = sub(evaluateSurface(s, uu, vPlus), evaluateSurface(s, uu, vMinus));
       d = cross(du, dv);
     }
     const l = Math.hypot(...d); if (!(l > 1e-12)) throw new RangeError('the surface has no normal at a point (it is degenerate there)');
@@ -46,29 +76,35 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
   };
   const pos: number[] = [], idx: number[] = [];
   // Two sheets: the inner one (lo) and the outer one (hi) along the normal.
-  const sheet = (k: number) => { const out: number[][] = []; for (let i = 0; i <= n; i++) { const row: number[] = []; for (let j = 0; j <= n; j++) { const [u, v] = at(i, j), p = evaluateSurface(s, u, v), nn = normal(u, v); pos.push(p[0] + nn[0] * k, p[1] + nn[1] * k, p[2] + nn[2] * k); row.push(pos.length / 3 - 1); } out.push(row); } return out; };
+  const sheet = (k: number) => {
+    const out: number[][] = [];
+    for (let i = 0; i <= n; i++) {
+      if (uPeriodic && i === n) {
+        out.push(out[0]);
+        continue;
+      }
+      const row: number[] = [];
+      for (let j = 0; j <= n; j++) {
+        if (vPeriodic && j === n) {
+          row.push(row[0]);
+          continue;
+        }
+        const [u, v] = at(i, j), p = evaluateSurface(s, u, v), nn = normal(u, v);
+        pos.push(p[0] + nn[0] * k, p[1] + nn[1] * k, p[2] + nn[2] * k);
+        row.push(pos.length / 3 - 1);
+      }
+      out.push(row);
+    }
+    return out;
+  };
   const A = sheet(lo), B = sheet(hi);
   const quad = (a: number, b: number, c: number, d: number) => idx.push(a, b, c, a, c, d);
   for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
     quad(B[i][j], B[i + 1][j], B[i + 1][j + 1], B[i][j + 1]); // outer: facing along the normal
     quad(A[i][j], A[i][j + 1], A[i + 1][j + 1], A[i + 1][j]); // inner: facing back
   }
-  // Detect closed periodic seams (e.g. full cylinder/cone/torus) so we do not emit duplicate interior seam sidewalls (#4301).
-  const ptDist = (i1: number, j1: number, i2: number, j2: number) => {
-    const k1 = A[i1][j1] * 3, k2 = A[i2][j2] * 3;
-    return Math.hypot(pos[k1] - pos[k2], pos[k1 + 1] - pos[k2 + 1], pos[k1 + 2] - pos[k2 + 2]);
-  };
-  let maxCoord = 1;
-  for (let i = 0; i < pos.length; i++) maxCoord = Math.max(maxCoord, Math.abs(pos[i]));
-  const seamTol = Math.max(1e-6, maxCoord * 1e-5);
-  let uClosed = true;
-  for (let j = 0; j <= n; j++) {
-    if (ptDist(0, j, n, j) > seamTol) { uClosed = false; break; }
-  }
-  let vClosed = true;
-  for (let i = 0; i <= n; i++) {
-    if (ptDist(i, 0, i, n) > seamTol) { vClosed = false; break; }
-  }
+  const uClosed = uPeriodic;
+  const vClosed = vPeriodic;
   // The open edges' walls, between the sheets (skip closed periodic seams).
   for (let k = 0; k < n; k++) {
     if (!vClosed) quad(A[k][0], A[k + 1][0], B[k + 1][0], B[k][0]);
