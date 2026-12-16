@@ -817,13 +817,13 @@ function compileSketch3D(sketch: GcsSketch3): {
               const dx = coords[l1 * 3] - coords[l0 * 3];
               const dy = coords[l1 * 3 + 1] - coords[l0 * 3 + 1];
               const dz = coords[l1 * 3 + 2] - coords[l0 * 3 + 2];
-              const dLen = Math.max(LEN_EPS, Math.hypot(dx, dy, dz));
-              const ux = dx / dLen, uy = dy / dLen, uz = dz / dLen;
-              if (!circ) {
+              const rawLen = Math.hypot(dx, dy, dz);
+              if (!(rawLen > LEN_EPS) || !circ) {
                 out[off] = 1;
                 out[off + 1] = 1;
                 return;
               }
+              const ux = dx / rawLen, uy = dy / rawLen, uz = dz / rawLen;
               const rx = (coords[touchIdx * 3] - circ.cx) / circ.r;
               const ry = (coords[touchIdx * 3 + 1] - circ.cy) / circ.r;
               const rz = (coords[touchIdx * 3 + 2] - circ.cz) / circ.r;
@@ -982,10 +982,19 @@ function compileSketch3D(sketch: GcsSketch3): {
             const bx = coords[b1 * 3] - coords[b0 * 3];
             const by = coords[b1 * 3 + 1] - coords[b0 * 3 + 1];
             const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
-            const lenA = Math.max(LEN_EPS, Math.hypot(ax, ay, az));
-            const lenB = Math.max(LEN_EPS, Math.hypot(bx, by, bz));
-            const uax = ax / lenA, uay = ay / lenA, uaz = az / lenA;
-            const ubx = bx / lenB, uby = by / lenB, ubz = bz / lenB;
+            const rawLenA = Math.hypot(ax, ay, az);
+            const rawLenB = Math.hypot(bx, by, bz);
+            if (!(rawLenA > LEN_EPS) || !(rawLenB > LEN_EPS)) {
+              out[off] = 1;
+              if (isZeroOrPi) {
+                out[off + 1] = 0;
+                out[off + 2] = 0;
+                out[off + 3] = 1;
+              }
+              return;
+            }
+            const uax = ax / rawLenA, uay = ay / rawLenA, uaz = az / rawLenA;
+            const ubx = bx / rawLenB, uby = by / rawLenB, ubz = bz / rawLenB;
             const dotVal = uax * ubx + uay * uby + uaz * ubz;
             if (isZeroOrPi) {
               out[off] = uay * ubz - uaz * uby;
@@ -1049,7 +1058,17 @@ function compileSketch3D(sketch: GcsSketch3): {
             const dx = coords[i1 * 3] - coords[i0 * 3];
             const dy = coords[i1 * 3 + 1] - coords[i0 * 3 + 1];
             const dz = coords[i1 * 3 + 2] - coords[i0 * 3 + 2];
-            const len = Math.max(LEN_EPS, Math.hypot(dx, dy, dz));
+            const rawLen = Math.hypot(dx, dy, dz);
+            if (!(rawLen > LEN_EPS)) {
+              out[off] = 1;
+              if (isPerpToPlane) {
+                out[off + 1] = 0;
+                out[off + 2] = 0;
+                out[off + 3] = 1;
+              }
+              return;
+            }
+            const len = rawLen;
             if (isPerpToPlane) {
               // Parallel to plane normal (2 DOF removed): use cross product u x n = 0 to avoid vanishing Jacobian at ±90 deg
               const ux = dx / len, uy = dy / len, uz = dz / len;

@@ -452,7 +452,7 @@ interface SideSampler {
 }
 
 function sampleSideAtArcLength(segs: readonly ChainSeg[], closed: boolean): SideSampler {
-  const perSeg = 64;
+  const perSeg = 256;
   const pts: Point[] = [];
   const segIdx: number[] = [];
   const segU: number[] = [];
@@ -1565,7 +1565,14 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
   if (allSmoothClosed) {
     // Global periodic C2 cubic B-spline interpolation around the entire closed smooth loop,
     // then exact Boehm knot insertion to split into uStripCount clamped strips with 0° seam kink.
-    const mPerStrip = PERIODIC_SPANS_PER_STRIP;
+    // Adapt periodic span count using the O(h^4) cubic spline circle-approximation bound so
+    // sewn blend boundaries stay well below STEP_BASE_ACCURACY_MM (1e-6 mm) at any engineering radius (#4505).
+    const approxRadius = Math.max(samplerA.totalLength, samplerB.totalLength) / (2 * Math.PI);
+    const scaleFactor = Math.pow(Math.max(1, (8e-8 * approxRadius) / 1e-7), 0.25);
+    const rawM = Math.max(PERIODIC_SPANS_PER_STRIP, Math.ceil(PERIODIC_SPANS_PER_STRIP * scaleFactor));
+    // Round up to a power of two (8, 16, 32, 64) so stations stay uniformly aligned with the perSeg=256 arc-length LUT.
+    let mPerStrip = PERIODIC_SPANS_PER_STRIP;
+    while (mPerStrip < rawM && mPerStrip < 64) mPerStrip *= 2;
     const totalM = uStripCount * mPerStrip;
     const periodicRows: Point[][] = Array.from({ length: vRowCount }, () => new Array<Point>(totalM));
     for (let us = 0; us < uStripCount; us++) {

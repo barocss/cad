@@ -301,73 +301,132 @@ export function analyzePressureVessel(spec: PressureVesselSpec): PressureVesselR
   const radiusToThicknessRatio = Ri / tEff;
   const isThinWalled = radiusToThicknessRatio > 10;
 
+  const evalLameStresses = (tWall: number, piVal: number, poVal: number): {
+    innerRadial: number; innerHoop: number; innerAxial: number;
+    outerHoop: number; outerAxial: number;
+    innerVonMises: number; outerVonMises: number; maxVm: number;
+  } => {
+    const roWall = Ri + tWall;
+    let iRadial = -piVal;
+    let iHoop: number;
+    let iAxial: number;
+    let oHoop: number;
+    let oAxial: number;
+
+    if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
+      const ri3 = Ri * Ri * Ri;
+      const ro3 = roWall * roWall * roWall;
+      const d3 = ro3 - ri3;
+      iHoop = (piVal * (ro3 + 2 * ri3) - 3 * poVal * ro3) / (2 * d3);
+      iAxial = iHoop;
+      oHoop = (3 * piVal * ri3 - poVal * (2 * ro3 + ri3)) / (2 * d3);
+      oAxial = oHoop;
+    } else if (spec.geometry === 'cylindrical-shell') {
+      const ri2 = Ri * Ri;
+      const ro2 = roWall * roWall;
+      const d2 = ro2 - ri2;
+      iHoop = (piVal * (ro2 + ri2) - 2 * poVal * ro2) / d2;
+      oHoop = (2 * piVal * ri2 - poVal * (ro2 + ri2)) / d2;
+      const axial = spec.closedEnds !== false ? (piVal * ri2 - poVal * ro2) / d2 : 0;
+      iAxial = axial;
+      oAxial = axial;
+    } else {
+      const shapeFactor = spec.geometry === 'ellipsoidal-2to1-head' ? 1.0 : 1.77;
+      const mem = (shapeFactor * (piVal - poVal) * Ri) / tWall;
+      iHoop = mem;
+      iAxial = mem * 0.5;
+      oHoop = mem;
+      oAxial = mem * 0.5;
+      iRadial = -piVal;
+    }
+
+    const iVm = vonMises3D(iHoop, iAxial, iRadial);
+    const oVm = vonMises3D(oHoop, oAxial, -poVal);
+    return {
+      innerRadial: iRadial,
+      innerHoop: iHoop,
+      innerAxial: iAxial,
+      outerHoop: oHoop,
+      outerAxial: oAxial,
+      innerVonMises: iVm,
+      outerVonMises: oVm,
+      maxVm: Math.max(iVm, oVm),
+    };
+  };
+
   // 1. ASME BPVC Section VIII Division 1 required thickness (UG-27 & UG-32) & MAWP
-  let tReqNet: number;
-  let mawp: number;
+  let tReqInt: number;
+  let mawpInt: number;
 
   if (spec.geometry === 'cylindrical-shell') {
     // UG-27(c)(1) circumferential stress (governs over longitudinal)
     const denom = S * E - 0.6 * Pi;
-    tReqNet = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
-    mawp = (S * E * tEff) / (Ri + 0.6 * tEff);
+    tReqInt = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
+    mawpInt = (S * E * tEff) / (Ri + 0.6 * tEff);
   } else if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
     // UG-27(d) / UG-32(f)
     const denom = 2 * S * E - 0.2 * Pi;
-    tReqNet = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
-    mawp = (2 * S * E * tEff) / (Ri + 0.2 * tEff);
+    tReqInt = denom > 1e-9 ? (Pi * Ri) / denom : Infinity;
+    mawpInt = (2 * S * E * tEff) / (Ri + 0.2 * tEff);
   } else if (spec.geometry === 'ellipsoidal-2to1-head') {
     // UG-32(d) standard 2:1 ellipsoidal head
     const denom = 2 * S * E - 0.2 * Pi;
-    tReqNet = denom > 1e-9 ? (Pi * Di) / denom : Infinity;
-    mawp = (2 * S * E * tEff) / (Di + 0.2 * tEff);
+    tReqInt = denom > 1e-9 ? (Pi * Di) / denom : Infinity;
+    mawpInt = (2 * S * E * tEff) / (Di + 0.2 * tEff);
   } else {
     // UG-32(e) standard ASME F&D torispherical head (crown radius L = Di, knuckle r = 0.06*Di)
     const denom = S * E - 0.1 * Pi;
-    tReqNet = denom > 1e-9 ? (0.885 * Pi * Di) / denom : Infinity;
-    mawp = (S * E * tEff) / (0.885 * Di + 0.1 * tEff);
-  }
-  const asmeRequiredThicknessMM = tReqNet + ca;
-  const asmeMarginFactor = Pi > 1e-12 ? mawp / Pi : Infinity;
-
-  // 2. Exact Lamé thick-walled stresses (cylindrical or spherical; ellipsoidal/torispherical use peak knuckle stress)
-  let innerRadial = -Pi;
-  let innerHoop: number;
-  let innerAxial: number;
-  let outerHoop: number;
-  let outerAxial: number;
-
-  if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
-    const ri3 = Ri * Ri * Ri;
-    const ro3 = ro * ro * ro;
-    const d3 = ro3 - ri3;
-    innerHoop = (Pi * (ro3 + 2 * ri3) - 3 * Po * ro3) / (2 * d3);
-    innerAxial = innerHoop;
-    outerHoop = (3 * Pi * ri3 - Po * (2 * ro3 + ri3)) / (2 * d3);
-    outerAxial = outerHoop;
-  } else if (spec.geometry === 'cylindrical-shell') {
-    const ri2 = Ri * Ri;
-    const ro2 = ro * ro;
-    const d2 = ro2 - ri2;
-    innerHoop = (Pi * (ro2 + ri2) - 2 * Po * ro2) / d2;
-    outerHoop = (2 * Pi * ri2 - Po * (ro2 + ri2)) / d2;
-    const axial = spec.closedEnds !== false ? (Pi * ri2 - Po * ro2) / d2 : 0;
-    innerAxial = axial;
-    outerAxial = axial;
-  } else {
-    // Ellipsoidal / torispherical head peak membrane stress factor (K=1.0 for 2:1 ellipsoidal, M=1.77 for F&D)
-    const shapeFactor = spec.geometry === 'ellipsoidal-2to1-head' ? 1.0 : 1.77;
-    const mem = (shapeFactor * (Pi - Po) * Ri) / tEff;
-    innerHoop = mem;
-    innerAxial = mem * 0.5;
-    outerHoop = mem;
-    outerAxial = mem * 0.5;
-    innerRadial = -Pi;
+    tReqInt = denom > 1e-9 ? (0.885 * Pi * Di) / denom : Infinity;
+    mawpInt = (S * E * tEff) / (0.885 * Di + 0.1 * tEff);
   }
 
-  const innerVonMises = vonMises3D(innerHoop, innerAxial, innerRadial);
-  const outerVonMises = vonMises3D(outerHoop, outerAxial, -Po);
-  const maxVm = Math.max(innerVonMises, outerVonMises);
+  // 2. Exact Lamé thick-walled stresses at current wall thickness
+  const stresses = evalLameStresses(tEff, Pi, Po);
+  const { innerRadial, innerHoop, innerAxial, outerHoop, innerVonMises, outerVonMises, maxVm } = stresses;
   const lameYieldSafetyFactor = maxVm > 1e-12 ? Sy / maxVm : Infinity;
+
+  // When external pressure Po > 0 is applied, compute required wall thickness so thick-wall Lamé
+  // von Mises stress stays within allowable S*E (solving monotonically for tReqExt, #4506).
+  let tReqExt = 0;
+  let extMargin = Infinity;
+  if (Po > 1e-12) {
+    const sAllow = S * E;
+    const pureExtVmAtCurrent = evalLameStresses(tEff, 0, Po).maxVm;
+    extMargin = pureExtVmAtCurrent > 1e-12 ? sAllow / pureExtVmAtCurrent : Infinity;
+    // Asymptotic thick-wall (t -> Infinity) inner stress limit under external pressure Po
+    let asympVm: number;
+    if (spec.geometry === 'spherical-shell' || spec.geometry === 'hemispherical-head') {
+      asympVm = vonMises3D(-1.5 * Po, -1.5 * Po, -Pi);
+    } else if (spec.geometry === 'cylindrical-shell') {
+      const axInf = spec.closedEnds !== false ? -Po : 0;
+      asympVm = vonMises3D(-2 * Po, axInf, -Pi);
+    } else {
+      asympVm = 0;
+    }
+    if (asympVm >= sAllow - 1e-12) {
+      tReqExt = Infinity;
+    } else {
+      let lo = 1e-9;
+      let hi = Math.max(tEff, Ri * 0.25, 1);
+      while (evalLameStresses(hi, Pi, Po).maxVm > sAllow && hi < Ri * 1e6) hi *= 2;
+      if (evalLameStresses(hi, Pi, Po).maxVm > sAllow) {
+        tReqExt = Infinity;
+      } else {
+        for (let iter = 0; iter < 64; iter++) {
+          const mid = 0.5 * (lo + hi);
+          if (evalLameStresses(mid, Pi, Po).maxVm > sAllow) lo = mid;
+          else hi = mid;
+        }
+        tReqExt = hi;
+      }
+    }
+  }
+
+  const tReqNet = Math.max(tReqInt, tReqExt);
+  const asmeRequiredThicknessMM = tReqNet + ca;
+  const intMargin = Pi > 1e-12 ? mawpInt / Pi : Infinity;
+  const asmeMarginFactor = Po > 1e-12 ? Math.min(intMargin, extMargin) : intMargin;
+  const mawp = mawpInt;
 
   return {
     geometry: spec.geometry,
@@ -384,6 +443,6 @@ export function analyzePressureVessel(spec: PressureVesselSpec): PressureVesselR
     asmeMawpMPa: mawp,
     asmeMarginFactor,
     lameYieldSafetyFactor,
-    passesAsmeCode: spec.wallThicknessMM >= asmeRequiredThicknessMM - 1e-9,
+    passesAsmeCode: spec.wallThicknessMM >= asmeRequiredThicknessMM - 1e-9 && lameYieldSafetyFactor >= 1 - 1e-9,
   };
 }

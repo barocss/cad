@@ -140,20 +140,28 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
   const tokens = tokenizeVrml(source);
   if (!tokens.length) return null;
 
+  const MAX_PARSE_DEPTH = 128;
+  const MAX_WALK_DEPTH = 128;
+  const MAX_WALK_NODES = 100_000;
+  const MAX_TRIANGLES = 500_000;
+
   let pos = 0;
   const defs = new Map<string, VrmlNode>();
 
   const peek = () => tokens[pos];
   const next = () => tokens[pos++];
 
-  function parseNodeOrRef(): VrmlNode | null {
+  function parseNodeOrRef(depth = 0): VrmlNode | null {
+    if (depth > MAX_PARSE_DEPTH) {
+      throw new RangeError(`VRML nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
+    }
     const t = peek();
     if (!t || t.t !== 'id') return null;
     if (t.v === 'DEF') {
       next();
       const nameTok = next();
       const name = nameTok?.t === 'id' ? nameTok.v : '';
-      const node = parseNodeBody();
+      const node = parseNodeBody(depth + 1);
       if (node && name) defs.set(name, node);
       return node;
     }
@@ -163,10 +171,13 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       const name = nameTok?.t === 'id' ? nameTok.v : '';
       return defs.get(name) ?? { kind: 'Group', fields: {} };
     }
-    return parseNodeBody();
+    return parseNodeBody(depth + 1);
   }
 
-  function parseValue(): VrmlValue {
+  function parseValue(depth = 0): VrmlValue {
+    if (depth > MAX_PARSE_DEPTH) {
+      throw new RangeError(`VRML value nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
+    }
     const t = peek();
     if (!t) return [];
     if (t.t === 'sym' && t.v === '[') {
@@ -175,7 +186,7 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       while (pos < tokens.length) {
         const cur = peek();
         if (cur && cur.t === 'sym' && cur.v === ']') { next(); break; }
-        list.push(parseValue());
+        list.push(parseValue(depth + 1));
       }
       return list;
     }
@@ -185,7 +196,7 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       if (t.v === 'NULL') { next(); return 0; }
       const nxt = tokens[pos + 1];
       if (t.v === 'DEF' || t.v === 'USE' || (nxt && nxt.t === 'sym' && nxt.v === '{')) {
-        return parseNodeOrRef() ?? { kind: 'Group', fields: {} };
+        return parseNodeOrRef(depth + 1) ?? { kind: 'Group', fields: {} };
       }
       next();
       return t.v;
@@ -194,7 +205,10 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
     return 0;
   }
 
-  function parseNodeBody(): VrmlNode | null {
+  function parseNodeBody(depth = 0): VrmlNode | null {
+    if (depth > MAX_PARSE_DEPTH) {
+      throw new RangeError(`VRML node nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
+    }
     const kindTok = peek();
     if (!kindTok || kindTok.t !== 'id') return null;
     next();
@@ -213,7 +227,7 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
         continue;
       }
       next();
-      const first = parseValue();
+      const first = parseValue(depth + 1);
       const vecCount = fieldName === 'translation' || fieldName === 'scale' || fieldName === 'size' || fieldName === 'diffuseColor' || fieldName === 'emissiveColor' || fieldName === 'specularColor'
         ? 3 : (fieldName === 'rotation' || fieldName === 'scaleOrientation' ? 4 : 1);
       if (vecCount > 1 && typeof first === 'number') {
@@ -249,6 +263,9 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
   let chosenOpacity = 1;
 
   const pushTri = (p0: [number, number, number], p1: [number, number, number], p2: [number, number, number]) => {
+    if (idxOut.length / 3 >= MAX_TRIANGLES) {
+      throw new RangeError(`VRML scene expansion exceeded maximum triangle budget (${MAX_TRIANGLES}).`);
+    }
     const ux = p1[0] - p0[0], uy = p1[1] - p0[1], uz = p1[2] - p0[2];
     const vx = p2[0] - p0[0], vy = p2[1] - p0[1], vz = p2[2] - p0[2];
     let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
@@ -295,7 +312,14 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
   const isNode = (v: VrmlValue | undefined): v is VrmlNode =>
     typeof v === 'object' && v !== null && !Array.isArray(v) && 'kind' in v;
 
-  const walk = (node: VrmlNode, m: Mat4) => {
+  let walkVisited = 0;
+  const walk = (node: VrmlNode, m: Mat4, depth = 0) => {
+    if (depth > MAX_WALK_DEPTH) {
+      throw new RangeError(`VRML scene graph depth exceeded maximum (${MAX_WALK_DEPTH}).`);
+    }
+    if (++walkVisited > MAX_WALK_NODES) {
+      throw new RangeError(`VRML DEF/USE scene graph expansion exceeded maximum node budget (${MAX_WALK_NODES}).`);
+    }
     if (node.kind === 'Transform') {
       const t = vecOf(node.fields.translation, [0, 0, 0]);
       const r = vecOf(node.fields.rotation, [0, 0, 1, 0]);
@@ -303,21 +327,21 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
       const local = trsMatrix([t[0], t[1], t[2]], [r[0], r[1], r[2], r[3] ?? 0], [s[0], s[1], s[2]]);
       const nextM = mul4(m, local);
       const ch = node.fields.children;
-      if (Array.isArray(ch)) for (const c of ch) if (isNode(c)) walk(c, nextM);
-      else if (isNode(ch)) walk(ch, nextM);
+      if (Array.isArray(ch)) for (const c of ch) if (isNode(c)) walk(c, nextM, depth + 1);
+      else if (isNode(ch)) walk(ch, nextM, depth + 1);
       return;
     }
     if (node.kind === 'Group' || node.kind === 'Anchor' || node.kind === 'Billboard' || node.kind === 'Collision') {
       const ch = node.fields.children;
-      if (Array.isArray(ch)) for (const c of ch) if (isNode(c)) walk(c, m);
-      else if (isNode(ch)) walk(ch, m);
+      if (Array.isArray(ch)) for (const c of ch) if (isNode(c)) walk(c, m, depth + 1);
+      else if (isNode(ch)) walk(ch, m, depth + 1);
       return;
     }
     if (node.kind === 'Switch') {
       const choice = typeof node.fields.whichChoice === 'number' ? node.fields.whichChoice : 0;
       const ch = node.fields.choice ?? node.fields.children;
-      if (Array.isArray(ch) && choice >= 0 && choice < ch.length && isNode(ch[choice])) walk(ch[choice], m);
-      else if (isNode(ch)) walk(ch, m);
+      if (Array.isArray(ch) && choice >= 0 && choice < ch.length && isNode(ch[choice])) walk(ch[choice], m, depth + 1);
+      else if (isNode(ch)) walk(ch, m, depth + 1);
       return;
     }
     if (node.kind === 'Shape') {
@@ -331,7 +355,7 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
           chosenOpacity = Math.min(1, Math.max(0.1, 1 - mat.fields.transparency));
         }
       }
-      if (isNode(node.fields.geometry)) walk(node.fields.geometry, m);
+      if (isNode(node.fields.geometry)) walk(node.fields.geometry, m, depth + 1);
       return;
     }
     if (node.kind === 'Box') {

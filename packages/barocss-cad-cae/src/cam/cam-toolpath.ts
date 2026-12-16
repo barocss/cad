@@ -350,9 +350,35 @@ function offsetPolygonsCCW(polyCCW: readonly CamXY2D[], delta: number): CamXY2D[
       continue;
     }
     const ux = bx / bLen, uy = by / bLen;
-    const cosHalf = Math.max(0.25, ux * n1x + uy * n1y); // miter limit = 4x
-    const miter = delta / cosHalf;
-    raw.push([curr[0] + ux * miter, curr[1] + uy * miter]);
+    const cosHalf = ux * n1x + uy * n1y;
+    const maxMiter = 2.5 * Math.abs(delta);
+    const miterLen = Math.abs(cosHalf) > 1e-6 ? Math.abs(delta / cosHalf) : Infinity;
+    const crossTurn = (e1x * e2y - e1y * e2x) / (l1 * l2);
+    if (miterLen > maxMiter) {
+      if (delta > 0 && crossTurn > 0) {
+        // Circumscribed circular arc join around convex acute corner so every segment maintains distance >= delta (#4498).
+        const a1 = Math.atan2(n1y, n1x);
+        const a2 = Math.atan2(n2y, n2x);
+        let sweep = a2 - a1;
+        while (sweep <= 0) sweep += 2 * Math.PI;
+        if (sweep > Math.PI) sweep = Math.PI;
+        const steps = Math.max(2, Math.ceil(sweep / (Math.PI / 12)));
+        const step = sweep / steps;
+        const rOuter = delta / Math.cos(step * 0.5);
+        raw.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
+        for (let k = 0; k < steps; k++) {
+          const ang = a1 + (k + 0.5) * step;
+          raw.push([curr[0] + Math.cos(ang) * rOuter, curr[1] + Math.sin(ang) * rOuter]);
+        }
+        raw.push([curr[0] + n2x * delta, curr[1] + n2y * delta]);
+      } else {
+        raw.push([curr[0] + n1x * delta, curr[1] + n1y * delta]);
+        raw.push([curr[0] + n2x * delta, curr[1] + n2y * delta]);
+      }
+    } else {
+      const miter = delta / cosHalf;
+      raw.push([curr[0] + ux * miter, curr[1] + uy * miter]);
+    }
   }
 
   // Split raw offset segments at every pairwise intersection.
@@ -478,11 +504,11 @@ function validateCamCommon(
   if (!Number.isFinite(topZ) || !Number.isFinite(bottomZ)) {
     throw new RangeError(`${caller}: topZMM and bottomZMM must be finite`);
   }
-  if (!Number.isFinite(params.safeZMM) || params.safeZMM < topZ) {
-    throw new RangeError(`${caller}: params.safeZMM (${String(params.safeZMM)}) must be finite and >= topZMM (${topZ})`);
+  if (!Number.isFinite(params.safeZMM) || !(params.safeZMM > topZ)) {
+    throw new RangeError(`${caller}: params.safeZMM (${String(params.safeZMM)}) must be finite and strictly above topZMM (${topZ})`);
   }
-  if (params.retractZMM !== undefined && (!Number.isFinite(params.retractZMM) || params.retractZMM < topZ)) {
-    throw new RangeError(`${caller}: params.retractZMM (${String(params.retractZMM)}) must be finite and >= topZMM (${topZ})`);
+  if (params.retractZMM !== undefined && (!Number.isFinite(params.retractZMM) || !(params.retractZMM > topZ))) {
+    throw new RangeError(`${caller}: params.retractZMM (${String(params.retractZMM)}) must be finite and strictly above topZMM (${topZ})`);
   }
   if (!Number.isFinite(params.feedRateMMPerMin) || !(params.feedRateMMPerMin > 0)) {
     throw new RangeError(`${caller}: params.feedRateMMPerMin must be finite and positive`);
@@ -1262,7 +1288,14 @@ export function emitGCode(
   const decimals = Math.max(1, Math.min(6, Math.floor(options.decimals ?? 3)));
   const useN = options.lineNumbers ?? false;
   const comments = options.includeComments ?? true;
-  const fmt = (v: number) => Number(v.toFixed(decimals)).toFixed(decimals).replace(/\.?0+$/, '') || '0';
+  const fmt = (v: number) => {
+    if (!Number.isFinite(v)) {
+      throw new RangeError(`emitGCode: non-finite numeric value (${String(v)})`);
+    }
+    return Number(v.toFixed(decimals)).toFixed(decimals).replace(/\.?0+$/, '') || '0';
+  };
+  const sanitizeComment = (raw: string): string =>
+    String(raw).replace(/[\r\n\0()]+/g, ' ').replace(/\s+/g, ' ').trim();
 
   const lines: string[] = [];
   let lineNo = 10;
@@ -1276,7 +1309,7 @@ export function emitGCode(
     if (options.programName) lines.push(`O${options.programName.replace(/\D/g, '').slice(0, 4) || '1000'}`);
   }
   if (comments) {
-    lines.push(`(${options.programName ?? 'BAROCSS_CAM'} - ${dialect.toUpperCase()})`);
+    lines.push(`(${sanitizeComment(options.programName ?? 'BAROCSS_CAM') || 'BAROCSS_CAM'} - ${dialect.toUpperCase()})`);
   }
   push(dialect === 'grbl' ? 'G90 G21 G17 G94' : 'G90 G21 G17');
 
@@ -1287,10 +1320,31 @@ export function emitGCode(
     if (first.kind !== 'rapid' || ![first.x, first.y, first.z, tp.params.safeZMM].every(Number.isFinite)) {
       throw new RangeError('CAM post requires a finite rapid entry and clearance plane');
     }
+    if (!Number.isFinite(tp.params.spindleRpm) || tp.params.spindleRpm < 0) {
+      throw new RangeError(`emitGCode: params.spindleRpm must be finite and non-negative (got ${String(tp.params.spindleRpm)})`);
+    }
+    if (!Number.isFinite(tp.params.feedRateMMPerMin) || !(tp.params.feedRateMMPerMin > 0)) {
+      throw new RangeError(`emitGCode: params.feedRateMMPerMin must be finite and positive (got ${String(tp.params.feedRateMMPerMin)})`);
+    }
+    if (!Number.isFinite(tp.tool.diameterMM) || !(tp.tool.diameterMM > 0)) {
+      throw new RangeError(`emitGCode: tool.diameterMM must be finite and positive (got ${String(tp.tool.diameterMM)})`);
+    }
+    for (let mi = 0; mi < tp.moves.length; mi++) {
+      const mv = tp.moves[mi];
+      if (!Number.isFinite(mv.x) || !Number.isFinite(mv.y) || !Number.isFinite(mv.z)) {
+        throw new RangeError(`emitGCode: move[${mi}] contains non-finite coordinates (${String(mv.x)}, ${String(mv.y)}, ${String(mv.z)})`);
+      }
+      if (mv.feedMMPerMin !== undefined && (!Number.isFinite(mv.feedMMPerMin) || !(mv.feedMMPerMin > 0))) {
+        throw new RangeError(`emitGCode: move[${mi}].feedMMPerMin must be finite and positive (got ${String(mv.feedMMPerMin)})`);
+      }
+    }
     const clearanceZ = Math.max(tp.params.safeZMM, first.z);
     const tNum = tp.tool.number ?? 1;
+    if (!Number.isFinite(tNum) || tNum < 0) {
+      throw new RangeError(`emitGCode: tool.number must be a finite non-negative integer (got ${String(tNum)})`);
+    }
     if (comments) {
-      lines.push(`(OP: ${tp.operation}, T${tNum} ${tp.tool.kind} D${fmt(tp.tool.diameterMM)}mm)`);
+      lines.push(`(OP: ${sanitizeComment(tp.operation)}, T${Math.round(tNum)} ${sanitizeComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm)`);
     }
     if (dialect === 'fanuc' && tNum !== lastToolNum) {
       push(`T${tNum} M06`);
