@@ -565,6 +565,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         startDeg = resolved.startAngle;
       } else {
         if (typeof deg !== 'number' || !(deg > 0 && deg <= 360)) fail('INPUT', 'angle must be in (0, 360]');
+        if (deg < 1e-5) fail('PARAMETER', `revolve angle must be at least 1e-5 deg (got ${deg})`);
         if (typeof startDeg !== 'number' || !Number.isFinite(startDeg) || Math.abs(startDeg) >= 360) fail('INPUT', 'startAngle must be in (-360, 360)');
       }
       const rtags = sk.tags;

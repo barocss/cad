@@ -1802,7 +1802,7 @@ export function booleanTolerant(
       checkReport = hOut.checkReport;
     }
     const insp = inspectTolerantBrep(finalBrep);
-    const mass = brepMassProperties(finalBrep, 1);
+    const mass = finalBrep.faces.length > 0 ? brepMassProperties(finalBrep, 1) : { volume: 0 };
     return {
       brep: finalBrep,
       strategy: strategy === 'direct' && healedOutput ? 'direct+healed' : strategy,

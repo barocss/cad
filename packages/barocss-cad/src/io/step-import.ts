@@ -281,7 +281,9 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
     if (!isFloat && intDigits > 0 && intDigits <= 15) return neg ? (intVal === 0 ? -0 : -intVal) : intVal;
     return Number(s.slice(start, p));
   };
-  const value = (offsetArgs = false): Value => {
+  const MAX_STEP_VALUE_DEPTH = 128;
+  const value = (offsetArgs = false, depth = 0): Value => {
+    if (depth > MAX_STEP_VALUE_DEPTH) refuse(`nesting depth exceeds ${MAX_STEP_VALUE_DEPTH}`);
     if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
     const ch = s.charCodeAt(i);
     if (ch === 40) { // '('
@@ -290,7 +292,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
       if (s.charCodeAt(i) === 41) { i++; return list; }
       for (;;) {
         if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
-        const start = i, item = value();
+        const start = i, item = value(false, depth + 1);
         if (offsetArgs && list.length === 2 && typeof item === 'number' && zeroMantissa(s.slice(start, i))) zeroOffsetArgs.add(list);
         list.push(item);
         if (i < sLen && isWsCode(s.charCodeAt(i))) ws();
@@ -354,7 +356,7 @@ function parseData(source: string, strictRecords = false): Map<number, Entity> {
     const num = readNumber();
     if (num !== undefined) return num;
     const word = readWord();
-    if (word !== null) { if (i < sLen && isWsCode(s.charCodeAt(i))) ws(); const args = value(); return { type: word, args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
+    if (word !== null) { if (i < sLen && isWsCode(s.charCodeAt(i))) ws(); const args = value(false, depth + 1); return { type: word, args: args as Value[] }; } // a typed parameter (LENGTH_MEASURE(…))
     return refuse(`unexpected ${s.slice(i, i + 20)}`);
   };
   const tryFastVec3 = (): Value[] | null => {

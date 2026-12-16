@@ -1043,7 +1043,12 @@ export function keepOnPlane(c: Cage, axis: MirrorAxis, onPlane: readonly number[
  * position: a triangle mesh near the limit surface, cheap enough to redraw while a cage is dragged. The exact B-rep
  * (subdBrep) is built when the drag ends.
  */
+const MAX_SUBD_PREVIEW_LEVELS = 4;
+
 export function subdPreviewMesh(c: Cage, levels = 2): { positions: Float64Array; indices: Uint32Array; normals: Float64Array } {
+  if (!Number.isInteger(levels) || levels < 0 || levels > MAX_SUBD_PREVIEW_LEVELS) {
+    throw new SubdError('INPUT', `subdPreviewMesh: [INVALID_INPUT] levels must be an integer between 0 and ${MAX_SUBD_PREVIEW_LEVELS} (got ${levels})`);
+  }
   let mesh = polyMesh(c, true, true);
   for (let l = 0; l < levels; l++) mesh = polyMesh(refine(mesh).cage, true, true);
   const nv = mesh.nv, positions = new Float64Array(3 * nv), normals = new Float64Array(3 * nv), tris: number[] = [];

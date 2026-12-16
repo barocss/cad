@@ -1372,7 +1372,7 @@ export interface Finish { readonly kind: 'chamfer' | 'fillet'; readonly edges: r
 /** `moved`: the part this one is a moved (turned, mirrored, uniformly scaled) copy of, for shell. */
 export interface Part {
   readonly solid: Solid; brep?: Brep; readonly mass?: (density: number) => MassProperties;
-  readonly lineageOp?: PartLineageSpec<Part>;
+  lineageOp?: PartLineageSpec<Part>;
   readonly sweepFit?: OpenSweepFitReport;
   readonly cylindricalWrap?: CylindricalWrapReport;
   readonly history?: { readonly base: PrismaticSolid; readonly finishes: readonly Finish[] };

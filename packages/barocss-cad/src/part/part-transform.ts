@@ -272,7 +272,14 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       if (!f.keep) return () => moveAll(target, m, o);
       return () => many(target.map(p => {
         const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
-        return boolean(p.solid, affine(p.solid, m, o, n => n + suffix), 'union', at);
+        const merged = boolean(p.solid, affine(p.solid, m, o, n => n + suffix), 'union', at);
+        const mergedBrep = brepOf({ solid: merged }, at);
+        const rep = checkBrep(mergedBrep, { strict: true });
+        if (!rep.valid) {
+          const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
+          if (fatal) fail('GEOMETRY', `mirror produced a non-manifold solid: ${fatal}`);
+        }
+        return merged;
       }));
     }
     case 'scale': {

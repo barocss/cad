@@ -48,7 +48,7 @@ interface CachedPartEval {
   readonly snapshot: CadPartSnapshot;
 }
 
-const MAX_PART_EVAL_CACHE = 24;
+const MAX_PART_EVAL_CACHE = 8;
 const partEvalCache = new Map<string, CachedPartEval>();
 const selectionCache = new WeakMap<CadPartOutput, BodyQuery>();
 
@@ -92,6 +92,10 @@ export function outputsOf(doc: CadPartDocument): readonly CadPartOutput[] {
       ? reevaluate(bestPrefix.snapshot, { document: doc })
       : evaluateCadPart(doc);
     if (keys) {
+      if (bestPrefix) {
+        // Evict superseded prefix snapshot from the same growing chain to prevent O(N^2) heap growth (#4309).
+        partEvalCache.delete(bestPrefix.key);
+      }
       if (partEvalCache.size >= MAX_PART_EVAL_CACHE) {
         const oldest = partEvalCache.keys().next().value;
         if (oldest !== undefined) partEvalCache.delete(oldest);

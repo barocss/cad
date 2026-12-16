@@ -1298,6 +1298,34 @@ function* evaluateWithSteps(input: CadPartDocument, previous: Cache | undefined,
   yield;
   throwIfCancelled(options.signal);
   if (doc.features.length > 0) reportStageProgress('Complete', doc.features.length, doc.features.length);
+  // Cap retained consumed B-rep caches in long linear chains (#4309) so 300-step chains stay bounded in memory
+  // without breaking incremental reevaluation of recent steps.
+  const MAX_RETAINED_CONSUMED_BREP_FACES = 8_000;
+  let retainedConsumedBrepFaces = 0;
+  for (let fi = doc.features.length - 1; fi >= 0; fi--) {
+    const fid = doc.features[fi].id;
+    if (consumed.get(fid) !== 'all') continue;
+    const res = results.get(fid);
+    if (!res || res.kind !== 'solid') continue;
+    let brepFaces = 0;
+    for (const part of res.parts) {
+      if (part.brep !== undefined) brepFaces += part.brep.faces.length;
+      else if (part.solid.kind === 'brep') brepFaces += part.solid.brep.faces.length;
+    }
+    if (brepFaces > 0) {
+      retainedConsumedBrepFaces += brepFaces;
+      if (retainedConsumedBrepFaces > MAX_RETAINED_CONSUMED_BREP_FACES) {
+        const rec = featureRecords.get(fid);
+        if (rec) {
+          cache.delete(rec.memoKey);
+          featureRecords.delete(fid);
+        }
+        for (const part of res.parts) {
+          if (part.solid.kind === 'upright' && part.brep !== undefined) part.brep = undefined;
+        }
+      }
+    }
+  }
   const { outputs, curveOutputs } = collectSnapshotOutputs(doc.features, results, consumed);
   const snapshot: CadPartSnapshot = {
     document: commitFrozenDocument(doc, pendingMemos), outputs: Object.freeze(outputs),
@@ -2514,6 +2542,11 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         const ob = brepOf({ solid: out }, at);
         if (ob.bodies.length > brepOf(src, at).bodies.length) {
           fail('PARAMETER', `[HOLE_SIZE] the hole splits the solid into ${ob.bodies.length} disconnected pieces`);
+        }
+        const rep = checkBrep(ob, { strict: true });
+        if (!rep.valid) {
+          const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
+          if (fatal) fail('GEOMETRY', `hole produced an invalid solid: ${fatal}`);
         }
       };
       const checkHoleCut = (src: Part, out: Solid, where: string): void => {

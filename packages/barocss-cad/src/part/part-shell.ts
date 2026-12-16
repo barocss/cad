@@ -86,6 +86,7 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
     }
     case 'shell': {
       const target = solids(f.target, 'target'), thickness = dim(f.thickness as CadPartDim, 'thickness', true);
+      if (thickness < 1e-6) fail('PARAMETER', `shell thickness must be at least 1e-6 mm (got ${thickness})`);
       const open = f.open === undefined ? [] : f.open as unknown;
       if (!Array.isArray(open) || open.length > CadPartLimits.edges || !open.every(x => typeof x === 'string')) fail('INPUT', 'open must list up to 64 face names');
       if (target.length !== 1) fail('REFERENCE', 'shell one part at a time (name it as id/k)');
@@ -242,6 +243,14 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
         const shelled = shellOf(part, thickness, names, at, fail);
         const isEmpty = shelled.solid.kind === 'upright' ? shelled.solid.solid.slabs.length === 0 : shelled.solid.brep.bodies.length === 0;
         if (isEmpty) fail('PARAMETER', 'shell opening leaves no solid body');
+        const shelledBrep = brepOf({ solid: shelled.solid }, at);
+        const shelledCheck = checkBrep(shelledBrep, { strict: true });
+        if (!shelledCheck.valid) {
+          const selfTouchOrSliver = shelledCheck.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
+          if (selfTouchOrSliver) {
+            fail('GEOMETRY', `shell produced a non-manifold or degenerate solid: ${selfTouchOrSliver}`);
+          }
+        }
         return { kind: 'solid', parts: [shelled] };
       };
     }
