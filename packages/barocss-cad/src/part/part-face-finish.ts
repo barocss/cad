@@ -624,7 +624,13 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
 
         const embed = Math.min(0.45, Math.max(0.18, depth * 0.45, R * 0.04));
         const valleyR = mode === 'cut' ? R - depth : R;
-        const innerR = valleyR - embed;
+        // Polygonal valley ring chords dip inward to apothem = valleyR * cos(pi / ringVerts).
+        // Pre-cutting a clean 3-face analytic annular recess strictly inside the valley apothem prevents
+        // hundreds of spurious diamond-chord-vs-cylinder lens sliver intersections during the B-rep union (10x faster, #582).
+        const ringVerts = pattern === 'diamond' ? count : count * 2;
+        const valleyApothem = valleyR * Math.cos(Math.PI / ringVerts);
+        const recessR = valleyApothem - 0.02;
+        const innerR = Math.min(valleyR - embed, recessR - 0.12);
         if (!(innerR > 0.25)) {
           fail('PARAMETER', `knurl depth (${depth} mm) is too deep for a Ø${+(2 * R).toFixed(2)} mm cylinder`);
         }
@@ -648,8 +654,9 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         }
 
         const sleeveSolid = local({ kind: 'brep', brep: sleeveBrep });
-        const base = mode === 'cut'
-          ? boolean(source, ring(R + Math.max(0.5, depth), valleyR - 0.02, r0, r1, `${at}.recess`), 'difference', at)
+        const recessOuterR = mode === 'cut' ? R + Math.max(0.5, depth) : R + 0.05;
+        const base = recessR > innerR + 0.02 && recessR < R
+          ? boolean(source, ring(recessOuterR, recessR, r0, r1, `${at}.recess`), 'difference', at)
           : source;
         const out = boolean(base, sleeveSolid, 'union', at);
 

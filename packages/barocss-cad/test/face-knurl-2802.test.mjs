@@ -100,3 +100,35 @@ test('face-knurl integrates raised diamond & cut straight knurling onto solid & 
   const kn2Vol = brepMassProperties(out2.brep, 1).volume;
   assert.ok(kn2Vol < ringVol && kn2Vol > ringVol * 0.85, `expected cut hollow volume < ${ringVol.toFixed(1)}, got ${kn2Vol.toFixed(1)}`);
 });
+
+test('face-knurl diamond 24T avoids chord-cylinder slivers and completes well within 2500ms (studio#582)', () => {
+  const t0 = performance.now();
+  const res = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 },
+      { id: 'cyl', kind: 'extrude', sketch: 'sk', height: 24 },
+      {
+        id: 'kn',
+        kind: 'face-knurl',
+        target: 'cyl',
+        face: 'cyl.side0',
+        pattern: 'diamond',
+        mode: 'raised',
+        count: 24,
+        depth: 0.4,
+        helixAngle: 30,
+      },
+    ],
+  });
+  const elapsedMs = performance.now() - t0;
+  const out = res.outputs.find(o => o.id === 'kn');
+  assert.ok(out, 'expected kn output');
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  const maxR = Math.max(...out.brep.vertices.map(v => Math.hypot(v.point[0], v.point[1])));
+  assert.ok(Math.abs(maxR - 8.4) < 0.05, `expected crest R=8.4, got ${maxR}`);
+  assert.ok(elapsedMs < 2500, `expected diamond 24T knurl < 2500ms, took ${elapsedMs.toFixed(0)}ms`);
+});

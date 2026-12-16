@@ -303,3 +303,50 @@ test('#3852 [3]: measureBendAngleRad excludes perpendicular relief-notch cut wal
     }
   }
 });
+
+test('#4197: flatPattern handles non-analytic cut wall with exact C0 interior knot without derivative crash', async () => {
+  const { flatPattern } = await import('../dist/index.js');
+  // Build a simple 2 mm plate with a through-hole, then replace the side cut face's analytic hint
+  // with an equivalent degree-2 multi-span rational surface carrying an exact C0 interior knot at u=0.5.
+  const res = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'base', kind: 'sheet-base', sketch: 'sk', thickness: 2, bendRadius: 2, kFactor: 0.5 },
+      { id: 'fl', kind: 'sheet-flange', target: 'base', edge: 'base.side1|base.top', length: 20, angle: 90 },
+    ],
+  });
+  const brep = structuredClone(outputOf(res, 'fl').brep);
+  // Replace one planar outer thickness side face (not a skin or bend face) with a C0-interior-knot degree-2 NURBS surface
+  // spanning the exact same plane so projectedNormal() is exercised across u = 0.5 (C0 knot multiplicity = degree = 2).
+  const targetFace = brep.faces.find(f => f.name === 'base.side3' && f.surface.kind === 'surface');
+  assert.ok(targetFace, 'expected base.side3 thickness cut face');
+  const s = targetFace.surface;
+  const p00 = s.controlPoints[0][0], p01 = s.controlPoints[0][1];
+  const p10 = s.controlPoints[1][0], p11 = s.controlPoints[1][1];
+  const mid = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  // Degree-2 B-spline in U with double interior knot at 0.5 (C0 knot!) representing the exact flat side wall
+  targetFace.analytic = undefined;
+  targetFace.surface = {
+    kind: 'surface',
+    id: s.id,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 0.5, 0.5, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: [
+      [p00, p01],
+      [mid(p00, p10, 0.25), mid(p01, p11, 0.25)],
+      [mid(p00, p10, 0.5), mid(p01, p11, 0.5)],
+      [mid(p00, p10, 0.75), mid(p01, p11, 0.75)],
+      [p10, p11],
+    ],
+    weights: [[1, 1], [1, 1], [1, 1], [1, 1], [1, 1]],
+  };
+  const fp = flatPattern(brep, { thickness: 2, kFactor: 0.5, fixedFace: 'base.top' });
+  assert.equal(fp.bends.length, 1);
+  assert.ok(fp.loops.length >= 1 && fp.area > 0);
+});

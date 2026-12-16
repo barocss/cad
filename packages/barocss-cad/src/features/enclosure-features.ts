@@ -982,6 +982,8 @@ export interface VentParams {
   readonly depth: number | null;
   readonly angleDeg: number;
   readonly spokeCount: number;
+  /** Optional analytic inward margin (mm) from host face boundaries/holes to resolve exact 0-thickness tangent pinches (#4196). */
+  readonly pinchReliefMM?: number;
 }
 
 export interface VentBuildResult {
@@ -1188,6 +1190,24 @@ export function buildVentCutoutTools(
     cutoutRegions = withoutSpokes.length
       ? booleanCurveRegions(ringsOf(withoutSpokes), ringsOf(innerRegions), 'intersection', tol)
       : [];
+  }
+
+  // Optional analytic inward clip from host face boundaries & existing holes to eliminate exact 0-mm tangent pinches (#4196).
+  const pinchRelief = params.pinchReliefMM ?? 0;
+  if (pinchRelief > 1e-6 && cutoutRegions.length) {
+    const faceLoops = extractFaceLoops2D(brep, frame);
+    if (faceLoops.outer.length) {
+      const outerCCW = faceLoops.outer.map(ensureCCW);
+      const innerCCW = faceLoops.inner.map(ensureCCW);
+      const faceTol = curveTolerance([...outerCCW, ...innerCCW]);
+      const faceRegions = booleanCurveRegions(outerCCW, innerCCW, 'difference', faceTol);
+      if (faceRegions.length) {
+        const safeFace = erodeSection(faceRegions, pinchRelief, () => false, () => `${at}.relief`, faceTol);
+        if (safeFace.length) {
+          cutoutRegions = booleanCurveRegions(ringsOf(cutoutRegions), ringsOf(safeFace), 'intersection', Math.max(tol, faceTol));
+        }
+      }
+    }
   }
 
   // Filter out microscopic slivers that could degrade downstream Booleans.

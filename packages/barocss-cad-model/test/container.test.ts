@@ -103,3 +103,18 @@ test('Open and Save count the assembly root against the 2048-document limit (#14
   assert.deepEqual(opened, { error: `[VALUE] ${message}` });
   assert.throws(() => encodeStudioFile(oversized), error => error instanceof Error && error.message.includes(message));
 });
+
+test('embedded display-mesh-cache round-trips cleanly when doc.outputs has custom keys normalized on read (studio#560)', async () => {
+  const sk = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 20] });
+  const doc: StudioDoc = {
+    ...withNode(sk, { kind: 'extrude', sketch: 0, height: 8 }),
+    outputs: { 'n1.0': { name: 'Bracket', hidden: false } },
+  };
+  const ev = evaluateDoc(doc, 0);
+  assert.ok(ev.ok);
+  const bytes = encodeStudioFile(doc, { cachedBodies: ev.bodies });
+  assert.ok(isContainer(bytes), 'expected .bcad binary container with embedded display-mesh-cache');
+  const reopened = await readStudioFileWithCache(bytes);
+  assert.ok('doc' in reopened, JSON.stringify(reopened));
+  assert.ok(reopened.cachedBodies && reopened.cachedBodies.length === ev.bodies.length);
+});

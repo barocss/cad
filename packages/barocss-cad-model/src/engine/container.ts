@@ -456,13 +456,15 @@ function encodeDocumentWithReport(
   options?: EncodeStudioFileOptions,
   dryRun = false,
 ): { bytes: Uint8Array; report: SafeSaveReport } {
+  if (options?.cache !== undefined && !isValidCacheSaveMode(options.cache)) {
+    throw refusal('VALUE', `Invalid cache save mode "${String(options.cache)}" (expected "embedded", "store", or "none").`);
+  }
   const refs = [...blobRefs(doc)].sort();
-  const extras = resolveEncodeExtras(doc, options, dryRun);
-  const hasDisplayCache = Boolean(extras.embeddedCachedBodies?.length && !extras.embeddedTrustedCache?.displayMeshCache)
-    || Boolean(extras.embeddedTrustedCache?.displayMeshCache);
-  const hasTrustedCache = Boolean(extras.embeddedTrustedCache);
-  const hasPlugins = extras.pluginEntries.length > 0;
-  const needsContainer = Boolean(refs.length || hasDisplayCache || hasTrustedCache || hasPlugins);
+  const mode = options?.cache;
+  const pluginEntries = mergePluginNamespaceEntries(getPluginNamespaceEntries(doc), options?.pluginEntries);
+  const willEmbedTrusted = mode === 'embedded' || (mode === undefined && Boolean(options?.trustedCache));
+  const willEmbedDisplay = mode !== 'none' && mode !== 'store' && Boolean(options?.cachedBodies?.length);
+  const needsContainer = Boolean(refs.length || willEmbedDisplay || willEmbedTrusted || pluginEntries.length > 0);
   const format: 'json' | 'bcadpack' = needsContainer ? 'bcadpack' : 'json';
   let docJson: string;
   try {
@@ -478,7 +480,12 @@ function encodeDocumentWithReport(
   if (typeof docJson !== 'string' || !docJson.length) {
     throw saveRefusalError('VALUE', 'serialize', format, 'Cannot save .bcad: serialized payload is empty.');
   }
-  validateSerializedDocRoundTrip(docJson, format);
+  // Bind embedded/store caches to the canonical post-roundtrip document so `evaluationKey`
+  // matches `readStudioDoc` both in Safe Save verification and on reopen (studio#560).
+  const roundTripDoc = validateSerializedDocRoundTrip(docJson, format);
+  const extras = resolveEncodeExtras(roundTripDoc, options, dryRun);
+  const hasDisplayCache = Boolean(extras.embeddedCachedBodies?.length && !extras.embeddedTrustedCache?.displayMeshCache)
+    || Boolean(extras.embeddedTrustedCache?.displayMeshCache);
   const enc = new TextEncoder();
   let out: Uint8Array;
   if (!needsContainer) {
@@ -517,7 +524,7 @@ function encodeDocumentWithReport(
     } else if (extras.embeddedCachedBodies?.length) {
       chunks.push({
         header: enc.encode(JSON.stringify({ kind: 'display-mesh-cache', format: 'bcad-mesh-v1' })),
-        payload: encodeDisplayMeshSnapshot(extras.embeddedCachedBodies, withIds(doc)),
+        payload: encodeDisplayMeshSnapshot(extras.embeddedCachedBodies, roundTripDoc),
       });
     }
     for (const entry of extras.pluginEntries) {
