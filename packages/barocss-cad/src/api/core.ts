@@ -1,5 +1,5 @@
 // Facade adapters over the R7 MMGS core contract. Results are plain data; expensive work stays explicit.
-import { evaluateCadPart, exportStl, massPropertiesOf, CadPartError, type CadPartDocument, type CadPartOutput } from '../part/part-model.js';
+import { evaluateCadPart, reevaluate, exportStl, massPropertiesOf, CadPartError, type CadPartDocument, type CadPartOutput, type CadPartSnapshot } from '../part/part-model.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { exportStep } from '../io/step.js';
 import { brepLines, brepSelection, type BodyQuery } from './select.js';
@@ -41,9 +41,65 @@ function fromKernel(error: unknown): BarocssError {
   return new BarocssError(bracketedCode(message) ?? 'EVALUATION', message, 'evaluate', diagnostic ? { diagnostic } : undefined);
 }
 
+interface CachedPartEval {
+  readonly key: string;
+  readonly paramKey: string;
+  readonly featureKeys: readonly string[];
+  readonly snapshot: CadPartSnapshot;
+}
+
+const MAX_PART_EVAL_CACHE = 24;
+const partEvalCache = new Map<string, CachedPartEval>();
+const selectionCache = new WeakMap<CadPartOutput, BodyQuery>();
+
+function serializePartCacheKeys(doc: CadPartDocument): { key: string; paramKey: string; featureKeys: string[] } | null {
+  try {
+    const paramKey = JSON.stringify({ format: doc.format, version: doc.version, units: doc.units, parameters: doc.parameters });
+    const featureKeys = doc.features.map(f => JSON.stringify(f));
+    return { key: `${paramKey}|${featureKeys.join('\u0001')}`, paramKey, featureKeys };
+  } catch {
+    return null;
+  }
+}
+
 /** The document's outputs (the parts no later feature consumes), or the kernel's refusal. */
 export function outputsOf(doc: CadPartDocument): readonly CadPartOutput[] {
-  try { return evaluateCadPart(doc).outputs; } catch (e) { throw fromKernel(e); }
+  const keys = serializePartCacheKeys(doc);
+  if (keys) {
+    const hit = partEvalCache.get(keys.key);
+    if (hit) {
+      partEvalCache.delete(keys.key);
+      partEvalCache.set(keys.key, hit);
+      return hit.snapshot.outputs;
+    }
+  }
+  try {
+    let bestPrefix: CachedPartEval | null = null;
+    if (keys && keys.featureKeys.length > 0) {
+      for (const entry of partEvalCache.values()) {
+        if (entry.paramKey !== keys.paramKey) continue;
+        const n = entry.featureKeys.length;
+        if (n === 0 || n >= keys.featureKeys.length) continue;
+        if (bestPrefix && n <= bestPrefix.featureKeys.length) continue;
+        let match = true;
+        for (let i = 0; i < n; i++) {
+          if (entry.featureKeys[i] !== keys.featureKeys[i]) { match = false; break; }
+        }
+        if (match) bestPrefix = entry;
+      }
+    }
+    const snapshot = bestPrefix
+      ? reevaluate(bestPrefix.snapshot, { document: doc })
+      : evaluateCadPart(doc);
+    if (keys) {
+      if (partEvalCache.size >= MAX_PART_EVAL_CACHE) {
+        const oldest = partEvalCache.keys().next().value;
+        if (oldest !== undefined) partEvalCache.delete(oldest);
+      }
+      partEvalCache.set(keys.key, { ...keys, snapshot });
+    }
+    return snapshot.outputs;
+  } catch (e) { throw fromKernel(e); }
 }
 
 /** An output's mass properties at a density (g/cm³). */
@@ -77,4 +133,11 @@ export function meshOf(output: CadPartOutput): MeshData {
 }
 
 /** An output's edges and faces, to select from. */
-export function selectionOf(output: CadPartOutput): BodyQuery { return brepSelection(output.brep, tessellateBrep(output.brep)); }
+export function selectionOf(output: CadPartOutput): BodyQuery {
+  let cached = selectionCache.get(output);
+  if (!cached) {
+    cached = brepSelection(output.brep, tessellateBrep(output.brep));
+    selectionCache.set(output, cached);
+  }
+  return cached;
+}

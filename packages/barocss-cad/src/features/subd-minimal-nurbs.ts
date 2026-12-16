@@ -35,6 +35,16 @@ export interface SubdControlCage {
   readonly creases?: readonly SubdEdgeCrease[];
 }
 
+/** Input control cage accepted by SubD subdivision / NURBS conversion, including flat-position `brepToSubdCage` output. */
+export type SubdControlCageInput =
+  | SubdControlCage
+  | {
+      readonly id?: string;
+      readonly positions: readonly Point[] | readonly number[] | Float32Array | Float64Array;
+      readonly faces: readonly (readonly number[])[];
+      readonly creases?: readonly (SubdEdgeCrease | readonly [number, number] | readonly [number, number, number])[];
+    };
+
 export interface SubdToNurbsOptions {
   readonly id?: string;
   /** Number of Catmull-Clark semi-sharp subdivision steps before limit patching (default: 1). */
@@ -128,6 +138,36 @@ function subdClampSharpness(s: number): number {
   return Math.max(0, Math.min(1, s));
 }
 
+function normalizeSubdCage(cage: SubdControlCageInput): SubdControlCage {
+  if (!cage || !cage.positions) return cage as SubdControlCage;
+  const raw = cage.positions as unknown;
+  let positions: readonly Point[];
+  const isFlat = ArrayBuffer.isView(raw) || (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === 'number');
+  if (isFlat) {
+    const arr = raw as ArrayLike<number>;
+    if (arr.length % 3 !== 0) {
+      throw subdInputError(`flat cage.positions length (${arr.length}) must be a multiple of 3`);
+    }
+    const pts: Point[] = [];
+    for (let i = 0; i < arr.length; i += 3) {
+      pts.push([arr[i], arr[i + 1], arr[i + 2]]);
+    }
+    positions = pts;
+  } else {
+    positions = cage.positions as readonly Point[];
+  }
+  let creases: readonly SubdEdgeCrease[] | undefined;
+  if (cage.creases) {
+    creases = cage.creases.map(c => {
+      if (Array.isArray(c)) {
+        return { edge: [c[0], c[1]] as const, sharpness: c.length >= 3 ? Number(c[2]) : 1 };
+      }
+      return c as SubdEdgeCrease;
+    });
+  }
+  return { ...(cage.id !== undefined ? { id: cage.id } : {}), positions, faces: cage.faces, ...(creases ? { creases } : {}) };
+}
+
 function subdValidateCage(cage: SubdControlCage): void {
   if (!cage || !Array.isArray(cage.positions) || cage.positions.length < 4) {
     throw subdInputError('cage.positions must contain at least 4 vertices');
@@ -142,15 +182,37 @@ function subdValidateCage(cage: SubdControlCage): void {
       throw subdInputError(`cage.positions[${i}] must be a finite 3D point`);
     }
   }
+  const edgeUses = new Map<string, number>();
+  const halfEdges = new Set<string>();
   for (let fi = 0; fi < cage.faces.length; fi++) {
     const f = cage.faces[fi];
     if (!Array.isArray(f) || f.length < 3) {
       throw subdInputError(`cage.faces[${fi}] must have at least 3 vertex indices`);
     }
+    const seenVerts = new Set<number>();
     for (let k = 0; k < f.length; k++) {
-      if (!Number.isInteger(f[k]) || f[k] < 0 || f[k] >= vCount) {
-        throw subdInputError(`cage.faces[${fi}][${k}] index ${f[k]} out of range [0, ${vCount - 1}]`);
+      const v = f[k];
+      if (!Number.isInteger(v) || v < 0 || v >= vCount) {
+        throw subdInputError(`cage.faces[${fi}][${k}] index ${v} out of range [0, ${vCount - 1}]`);
       }
+      if (seenVerts.has(v)) {
+        throw subdInputError(`cage.faces[${fi}] contains duplicate vertex index ${v}`);
+      }
+      seenVerts.add(v);
+    }
+    for (let k = 0; k < f.length; k++) {
+      const a = f[k], b = f[(k + 1) % f.length];
+      const heKey = `${a}->${b}`;
+      if (halfEdges.has(heKey)) {
+        throw subdInputError(`edge ${a}-${b} is used twice in the same direction (inconsistent face winding or non-manifold)`);
+      }
+      halfEdges.add(heKey);
+      const uKey = subdEdgeKey(a, b);
+      const nextCount = (edgeUses.get(uKey) ?? 0) + 1;
+      if (nextCount > 2) {
+        throw subdInputError(`edge ${Math.min(a, b)}-${Math.max(a, b)} is shared by more than 2 faces (non-manifold cage)`);
+      }
+      edgeUses.set(uKey, nextCount);
     }
   }
   if (cage.creases) {
@@ -407,9 +469,10 @@ function subdStepCatmullClark(cage: SubdControlCage): SubdControlCage {
  * crease weights (`0.0..1.0`). After >= 1 level, every face is guaranteed to be a quad.
  */
 export function subdivideCatmullClarkWithCreases(
-  cage: SubdControlCage,
+  rawCage: SubdControlCageInput,
   levels = 1,
 ): SubdControlCage {
+  const cage = normalizeSubdCage(rawCage);
   subdValidateCage(cage);
   if (!Number.isInteger(levels) || levels < 0 || levels > 5) {
     throw subdInputError(`subdivision levels must be an integer in [0, 5], got ${levels}`);
@@ -535,9 +598,10 @@ function subdEvaluateLimitVertexFromTopo(
  * `vertexIndex` using Halstead-Kass-DeRose / Stam eigen-stencils with crease weight support.
  */
 export function evaluateCatmullClarkLimitPoint(
-  cage: SubdControlCage,
+  rawCage: SubdControlCageInput,
   vertexIndex: number,
 ): SubdLimitVertexEvaluation {
+  const cage = normalizeSubdCage(rawCage);
   subdValidateCage(cage);
   if (!Number.isInteger(vertexIndex) || vertexIndex < 0 || vertexIndex >= cage.positions.length) {
     throw subdInputError(`vertexIndex ${vertexIndex} out of range [0, ${cage.positions.length - 1}]`);
@@ -873,9 +937,10 @@ function subdBuildOpenSheetBrep(id: string, surfaces: readonly Surface[]): Brep 
  * verified with `checkBrep({ strict: true })` and `checkEdgeContinuity()`.
  */
 export function convertSubdToMinimalNurbsBrep(
-  cage: SubdControlCage,
+  rawCage: SubdControlCageInput,
   options?: SubdToNurbsOptions,
 ): SubdToMinimalNurbsResult {
+  const cage = normalizeSubdCage(rawCage);
   subdValidateCage(cage);
   const id = (options?.id ?? cage.id ?? 'subd_nurbs').replace(/[^A-Za-z0-9_-]/g, '_');
   const levels = options?.subdivisionLevels ?? 1;
@@ -965,10 +1030,26 @@ export function convertSubdToMinimalNurbsBrep(
     }
   }
 
-  const surfaces = descriptors.map((d) => d.surface);
-  const brep = isClosedCage
-    ? sewSolid({ id, surfaces, tolerance: sewTol })
-    : subdBuildOpenSheetBrep(id, surfaces);
+  let brep: Brep;
+  if (isClosedCage) {
+    try {
+      brep = sewSolid({ id, surfaces: descriptors.map((d) => d.surface), tolerance: sewTol });
+    } catch (cause) {
+      // If greedy regular-strip merging created T-junctions against unmerged neighbors, fall back to exact unmerged patches.
+      if (mergeStrips && mergedStripCount > 0) {
+        descriptors.length = 0;
+        mergedStripCount = 0;
+        for (let i = 0; i < rawPatches.length; i++) {
+          descriptors.push(subdMergePatchChainAlongU(`${id}_p${i}`, [rawPatches[i]]));
+        }
+        brep = sewSolid({ id, surfaces: descriptors.map((d) => d.surface), tolerance: sewTol });
+      } else {
+        throw cause;
+      }
+    }
+  } else {
+    brep = subdBuildOpenSheetBrep(id, descriptors.map((d) => d.surface));
+  }
   const strictCheck = checkBrep(brep, { strict: true });
 
   const edgeContinuity: EdgeContinuityCheckResult[] = [];

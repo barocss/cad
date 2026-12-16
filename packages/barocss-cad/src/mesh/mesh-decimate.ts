@@ -13,6 +13,7 @@
 // The error is measured, not estimated: the distance from the original's vertices and triangle centres to the
 // simplified mesh, and from the simplified mesh's to the original (meshDistance, a triangle hierarchy).
 import { meshDistance } from './mesh-distance.js';
+import { BarocssError } from '../core/barocss-error.js';
 
 export interface DecimateOptions {
   /** Stop at this many triangles or fewer. */
@@ -72,11 +73,40 @@ interface State {
 }
 
 export function decimateMesh(positions: ArrayLike<number>, indices: ArrayLike<number>, options: DecimateOptions = {}): DecimateResult {
-  const t0 = performance.now(), nv = positions.length / 3, nt = indices.length / 3;
-  if (!Number.isInteger(nv) || !Number.isInteger(nt)) throw new RangeError('decimate: three numbers a vertex, three vertices a triangle');
+  const t0 = performance.now(), rawNv = positions.length / 3, nt = indices.length / 3;
+  if (!Number.isInteger(rawNv) || !Number.isInteger(nt)) throw new RangeError('decimate: three numbers a vertex, three vertices a triangle');
+  for (let i = 0; i < positions.length; i++) {
+    if (!Number.isFinite(positions[i])) {
+      throw new BarocssError('INVALID_INPUT', `decimate: vertex coordinate at index ${i} is not a finite number`);
+    }
+  }
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rawNv) {
+      throw new BarocssError('INVALID_INPUT', `decimate: triangle index ${idx} out of bounds for ${rawNv} vertices`);
+    }
+  }
   const target = options.targetTriangles !== undefined ? Math.max(0, Math.floor(options.targetTriangles)) : options.ratio !== undefined ? Math.max(0, Math.floor(options.ratio * nt)) : 0;
   const maxCost = options.maxError !== undefined ? options.maxError * options.maxError : Infinity;
-  const P = Float64Array.from(positions), T = Uint32Array.from(indices);
+  // Weld exact-coordinate duplicate vertices (e.g. per-face split vertices from tessellateBrep) so shared seams stay watertight (#4214).
+  const weldMap = new Map<string, number>();
+  const weldRemap = new Uint32Array(rawNv);
+  const weldedCoords: number[] = [];
+  for (let v = 0; v < rawNv; v++) {
+    const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
+    const key = `${x},${y},${z}`;
+    let id = weldMap.get(key);
+    if (id === undefined) {
+      id = weldedCoords.length / 3;
+      weldMap.set(key, id);
+      weldedCoords.push(x, y, z);
+    }
+    weldRemap[v] = id;
+  }
+  const nv = weldedCoords.length / 3;
+  const P = Float64Array.from(weldedCoords);
+  const T = new Uint32Array(indices.length);
+  for (let i = 0; i < indices.length; i++) T[i] = weldRemap[indices[i]];
   const G = options.groups ? Int32Array.from(options.groups) : null;
   if (G && G.length !== nt) throw new RangeError('decimate: one group a triangle');
   let lo0 = Infinity, hi0 = -Infinity;
