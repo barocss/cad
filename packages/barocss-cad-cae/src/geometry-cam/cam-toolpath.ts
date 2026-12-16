@@ -167,10 +167,29 @@ function offsetPolygonsCCW(ccwPoly: readonly CamXY[], delta: number): CamXY[][] 
     // Clamp acute miter spikes to 2.5 * |delta|
     const maxMiter = 2.5 * Math.abs(delta);
     const miterLen = Math.abs(miterScale) * Math.sqrt(bLen2);
+    const crossTurn = (e1x * e2y - e1y * e2x) / (l1 * l2);
     if (miterLen > maxMiter) {
-      // Bevel sharp corner with 2 points along the two offset edges
-      raw.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
-      raw.push([cur[0] + n2x * delta, cur[1] + n2y * delta]);
+      if (delta > 0 && crossTurn > 0) {
+        // Circumscribed circular arc join around convex acute corner so every segment maintains distance >= delta (#4487).
+        const a1 = Math.atan2(n1y, n1x);
+        const a2 = Math.atan2(n2y, n2x);
+        let sweep = a2 - a1;
+        while (sweep <= 0) sweep += 2 * Math.PI;
+        if (sweep > Math.PI) sweep = Math.PI;
+        const steps = Math.max(2, Math.ceil(sweep / (Math.PI / 12)));
+        const step = sweep / steps;
+        const rOuter = delta / Math.cos(step * 0.5);
+        raw.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
+        for (let k = 0; k < steps; k++) {
+          const ang = a1 + (k + 0.5) * step;
+          raw.push([cur[0] + Math.cos(ang) * rOuter, cur[1] + Math.sin(ang) * rOuter]);
+        }
+        raw.push([cur[0] + n2x * delta, cur[1] + n2y * delta]);
+      } else {
+        // Inward or concave acute corner bevel (two offset edge endpoints)
+        raw.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
+        raw.push([cur[0] + n2x * delta, cur[1] + n2y * delta]);
+      }
     } else {
       raw.push([cur[0] + bx * miterScale, cur[1] + by * miterScale]);
     }
@@ -444,6 +463,12 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
   const topZ = spec.topZMM ?? 0;
   const bottomZ = spec.bottomZMM;
   const safeZ = spec.safeZMM ?? topZ + 5;
+  if (!Number.isFinite(topZ) || !Number.isFinite(bottomZ)) {
+    throw new Error(`topZMM (${topZ}) and bottomZMM (${bottomZ}) must be finite`);
+  }
+  if (!Number.isFinite(safeZ) || !(safeZ > topZ)) {
+    throw new Error(`safeZMM (${safeZ}) must be strictly above topZMM (${topZ})`);
+  }
   const stepdown = spec.stepdownMM ?? Math.max(0.5, diam * 0.5);
   const stepover = spec.stepoverMM ?? Math.max(0.25, diam * 0.45);
   const cutDir: CutDirection = spec.cutDirection ?? 'climb';
@@ -722,8 +747,14 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
   for (const m of moves) {
     const d = Math.hypot(m.to[0] - m.from[0], m.to[1] - m.from[1], m.to[2] - m.from[2]);
     cycleTimeSec += (d / m.feedRateMMPerMin) * 60;
-    if (m.kind === 'rapid') rapidDistanceMM += d;
-    else if (m.kind === 'plunge' || m.kind === 'ramp') plungeDistanceMM += d;
+    if (m.kind === 'rapid') {
+      rapidDistanceMM += d;
+      // Lateral rapid traverse at or below stock top surface is a stock crash (#4477).
+      const xyDist = Math.hypot(m.to[0] - m.from[0], m.to[1] - m.from[1]);
+      if (xyDist > 1e-6 && Math.min(m.from[2], m.to[2]) <= topZ + 1e-9) {
+        gougeFree = false;
+      }
+    } else if (m.kind === 'plunge' || m.kind === 'ramp') plungeDistanceMM += d;
     else cuttingDistanceMM += d;
 
     if (

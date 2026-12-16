@@ -787,12 +787,12 @@ function svgArcToSketchSegments(
 
   let rx = Math.abs(rawRx);
   let ry = Math.abs(rawRy);
-  if (rx <= 1e-9 || ry <= 1e-9) {
+  if (!Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 1e-9 || ry <= 1e-9) {
     if (!pointsClose(tp0, tp1, 1e-9)) outSegments.push(makeLineSegment(tp0, tp1));
     return;
   }
 
-  // W3C SVG 1.1 Appendix F.6.5: Endpoint to center parameterization
+  // W3C SVG 1.1 Appendix F.6.5: Endpoint to center parameterization (overflow-safe normalized ratios, #4485)
   const phi = xAxisRotationDeg * RAD_PER_DEG;
   const cosPhi = Math.cos(phi);
   const sinPhi = Math.sin(phi);
@@ -801,26 +801,33 @@ function svgArcToSketchSegments(
   const x1p = cosPhi * dx2 + sinPhi * dy2;
   const y1p = -sinPhi * dx2 + cosPhi * dy2;
 
-  // F.6.6: Ensure radii are large enough
-  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  // F.6.6: Ensure radii are large enough using normalized ratios so huge finite radii (e.g. 1e300) never overflow rx*rx.
+  const ux0 = x1p / rx;
+  const uy0 = y1p / ry;
+  let lambda = ux0 * ux0 + uy0 * uy0;
+  if (!Number.isFinite(lambda) || lambda <= 1e-18) {
+    // Radius is >= 1e9x the half-chord (arc sagitta < 1e-18 * chord): geometrically a straight segment (#4485).
+    if (!pointsClose(tp0, tp1, 1e-9)) outSegments.push(makeLineSegment(tp0, tp1));
+    return;
+  }
   if (lambda > 1) {
     const s = Math.sqrt(lambda);
     rx *= s;
     ry *= s;
+    lambda = 1;
   }
 
-  const rx2 = rx * rx;
-  const ry2 = ry * ry;
-  const x1p2 = x1p * x1p;
-  const y1p2 = y1p * y1p;
-  const denom = rx2 * y1p2 + ry2 * x1p2;
-  const num = Math.max(0, rx2 * ry2 - denom);
-  const coef = (largeArcFlag === sweepFlag ? -1 : 1) * (denom > 1e-18 ? Math.sqrt(num / denom) : 0);
-  const cxp = coef * ((rx * y1p) / ry);
-  const cyp = coef * (-(ry * x1p) / rx);
+  // Exact algebraic identity: (rx^2*ry^2 - (rx^2*y1p^2 + ry^2*x1p^2)) / (rx^2*y1p^2 + ry^2*x1p^2) === (1 - lambda) / lambda.
+  const coef = (largeArcFlag === sweepFlag ? -1 : 1) * Math.sqrt(Math.max(0, 1 - lambda) / lambda);
+  const cxp = coef * rx * (y1p / ry);
+  const cyp = coef * -ry * (x1p / rx);
 
   const cx = cosPhi * cxp - sinPhi * cyp + 0.5 * (p0[0] + p1[0]);
   const cy = sinPhi * cxp + cosPhi * cyp + 0.5 * (p0[1] + p1[1]);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rx) || !Number.isFinite(ry)) {
+    if (!pointsClose(tp0, tp1, 1e-9)) outSegments.push(makeLineSegment(tp0, tp1));
+    return;
+  }
 
   const vecAngle = (ux: number, uy: number, vx: number, vy: number): number => {
     const cross = ux * vy - uy * vx;

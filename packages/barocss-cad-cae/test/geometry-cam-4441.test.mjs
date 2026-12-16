@@ -165,4 +165,71 @@ describe('geometry-cam generateMillingToolpath gouge prevention & verification (
     assert.ok(minOuterClearance >= toolR - 1e-2, `contour-inside gouged outer wall: ${minOuterClearance}`);
     assert.ok(maxIslandSigned <= -toolR + 1e-2, `contour-inside gouged island: ${maxIslandSigned}`);
   });
+
+  it('#4487: contour-outside on 45-45-90 triangle and pocket with 30-60-90 acute triangle island stay gouge-free', () => {
+    const tri = [[0, 0], [100, 0], [100, 100]];
+    const repA = generateMillingToolpath({
+      kind: 'contour-outside',
+      tool: { diameterMM: 2 },
+      boundary: tri,
+      topZMM: 0,
+      bottomZMM: -5,
+      stepdownMM: 5,
+      safeZMM: 10,
+    });
+    assert.equal(repA.gougeFree, true);
+    const cutsA = repA.moves.filter(m => m.kind === 'cut');
+    assert.ok(cutsA.length >= 6, `expected circumscribed arc join contour moves, got ${cutsA.length}`);
+    for (const m of cutsA) {
+      for (let s = 0; s <= 10; s++) {
+        const f = s / 10;
+        const px = m.from[0] + (m.to[0] - m.from[0]) * f;
+        const py = m.from[1] + (m.to[1] - m.from[1]) * f;
+        assert.ok(signedDist(px, py, tri) <= -1 + 1e-2, `contour-outside gouged 45-deg triangle`);
+      }
+    }
+
+    const outer = [[0, 0], [100, 0], [100, 100], [0, 100]];
+    const acuteIsland = [[20, 40], [80, 40], [80, 74.6]];
+    const repB = generateMillingToolpath({
+      kind: 'pocket',
+      tool: { diameterMM: 6 },
+      boundary: outer,
+      islands: [acuteIsland],
+      topZMM: 0,
+      bottomZMM: -5,
+      stepdownMM: 5,
+      safeZMM: 10,
+    });
+    assert.equal(repB.gougeFree, true);
+    const cutsB = repB.moves.filter(m => m.kind === 'cut' || m.kind === 'ramp');
+    assert.ok(cutsB.length > 0);
+    for (const m of cutsB) {
+      for (let s = 0; s <= 10; s++) {
+        const f = s / 10;
+        const px = m.from[0] + (m.to[0] - m.from[0]) * f;
+        const py = m.from[1] + (m.to[1] - m.from[1]) * f;
+        const sdIsl = signedDist(px, py, acuteIsland);
+        assert.ok(sdIsl <= -3 + 1e-2, `pocket gouged 30-deg triangle island: sdIsl=${sdIsl}`);
+      }
+    }
+  });
+
+  it('#4477: generateMillingToolpath rejects safeZMM <= topZMM and non-finite safeZMM', () => {
+    for (const badSafeZ of [-2, 0, NaN, Infinity]) {
+      assert.throws(
+        () =>
+          generateMillingToolpath({
+            kind: 'contour-outside',
+            tool: { diameterMM: 10 },
+            boundary: [[0, 0], [50, 0], [50, 50], [0, 50]],
+            topZMM: 0,
+            bottomZMM: -5,
+            stepdownMM: 5,
+            safeZMM: badSafeZ,
+          }),
+        /safeZMM/i,
+      );
+    }
+  });
 });
