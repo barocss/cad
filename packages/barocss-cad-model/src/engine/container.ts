@@ -399,6 +399,7 @@ function resolveEncodeExtras(
   doc: StudioDoc,
   options?: EncodeStudioFileOptions,
   dryRun = false,
+  cacheDoc: StudioDoc = doc,
 ): {
   readonly mode: CacheSaveMode | undefined;
   readonly embeddedTrustedCache: TrustedCacheBundle | undefined;
@@ -417,7 +418,7 @@ function resolveEncodeExtras(
   }
   if (mode === 'store') {
     const pendingStoreBundle = !dryRun && options?.cacheStore
-      ? (options.trustedCache ?? buildTrustedGeometryCache(doc, {
+      ? (options.trustedCache ?? buildTrustedGeometryCache(cacheDoc, {
           snapshot: options.snapshot,
           identity: options.trustIdentity,
           cachedBodies: options.cachedBodies,
@@ -427,7 +428,7 @@ function resolveEncodeExtras(
     return { mode, embeddedTrustedCache: undefined, embeddedCachedBodies: undefined, pluginEntries, pendingStoreBundle };
   }
   if (mode === 'embedded') {
-    const bundle = options?.trustedCache ?? buildTrustedGeometryCache(doc, {
+    const bundle = options?.trustedCache ?? buildTrustedGeometryCache(cacheDoc, {
       snapshot: options?.snapshot,
       identity: options?.trustIdentity,
       cachedBodies: options?.cachedBodies,
@@ -483,7 +484,7 @@ function encodeDocumentWithReport(
   // Bind embedded/store caches to the canonical post-roundtrip document so `evaluationKey`
   // matches `readStudioDoc` both in Safe Save verification and on reopen (studio#560).
   const roundTripDoc = validateSerializedDocRoundTrip(docJson, format);
-  const extras = resolveEncodeExtras(roundTripDoc, options, dryRun);
+  const extras = resolveEncodeExtras(doc, options, dryRun, roundTripDoc);
   const hasDisplayCache = Boolean(extras.embeddedCachedBodies?.length && !extras.embeddedTrustedCache?.displayMeshCache)
     || Boolean(extras.embeddedTrustedCache?.displayMeshCache);
   const enc = new TextEncoder();
