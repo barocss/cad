@@ -53,12 +53,28 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
     quad(B[i][j], B[i + 1][j], B[i + 1][j + 1], B[i][j + 1]); // outer: facing along the normal
     quad(A[i][j], A[i][j + 1], A[i + 1][j + 1], A[i + 1][j]); // inner: facing back
   }
-  // The four edges' walls, between the sheets.
+  // Detect closed periodic seams (e.g. full cylinder/cone/torus) so we do not emit duplicate interior seam sidewalls (#4301).
+  const ptDist = (i1: number, j1: number, i2: number, j2: number) => {
+    const k1 = A[i1][j1] * 3, k2 = A[i2][j2] * 3;
+    return Math.hypot(pos[k1] - pos[k2], pos[k1 + 1] - pos[k2 + 1], pos[k1 + 2] - pos[k2 + 2]);
+  };
+  let maxCoord = 1;
+  for (let i = 0; i < pos.length; i++) maxCoord = Math.max(maxCoord, Math.abs(pos[i]));
+  const seamTol = Math.max(1e-6, maxCoord * 1e-5);
+  let uClosed = true;
+  for (let j = 0; j <= n; j++) {
+    if (ptDist(0, j, n, j) > seamTol) { uClosed = false; break; }
+  }
+  let vClosed = true;
+  for (let i = 0; i <= n; i++) {
+    if (ptDist(i, 0, i, n) > seamTol) { vClosed = false; break; }
+  }
+  // The open edges' walls, between the sheets (skip closed periodic seams).
   for (let k = 0; k < n; k++) {
-    quad(A[k][0], A[k + 1][0], B[k + 1][0], B[k][0]);
-    quad(A[n][k], A[n][k + 1], B[n][k + 1], B[n][k]);
-    quad(A[k + 1][n], A[k][n], B[k][n], B[k + 1][n]);
-    quad(A[0][k + 1], A[0][k], B[0][k], B[0][k + 1]);
+    if (!vClosed) quad(A[k][0], A[k + 1][0], B[k + 1][0], B[k][0]);
+    if (!uClosed) quad(A[n][k], A[n][k + 1], B[n][k + 1], B[n][k]);
+    if (!vClosed) quad(A[k + 1][n], A[k][n], B[k][n], B[k + 1][n]);
+    if (!uClosed) quad(A[0][k + 1], A[0][k], B[0][k], B[0][k + 1]);
   }
   return brepFromTriangles(pos, idx, { id: req.id ?? 'thicken', maximumTriangles: 400_000 });
 }

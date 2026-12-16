@@ -44,7 +44,20 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
   // Triangles, without the degenerate ones (a repeated corner or no area).
   const tris: [number, number, number][] = [], normals: Point[] = [], group: number[] = [];
   for (let t = 0; t < count; t++) {
-    const a = remap[indices ? indices[3 * t] : 3 * t], b = remap[indices ? indices[3 * t + 1] : 3 * t + 1], c = remap[indices ? indices[3 * t + 2] : 3 * t + 2];
+    let ia: number, ib: number, ic: number;
+    if (indices) {
+      ia = indices[3 * t];
+      ib = indices[3 * t + 1];
+      ic = indices[3 * t + 2];
+      if (!Number.isInteger(ia) || ia < 0 || ia >= n || !Number.isInteger(ib) || ib < 0 || ib >= n || !Number.isInteger(ic) || ic < 0 || ic >= n) {
+        throw meshBrepError(`triangle ${t} references out-of-range vertex index (${ia}, ${ib}, ${ic}; vertexCount=${n})`);
+      }
+    } else {
+      ia = 3 * t;
+      ib = 3 * t + 1;
+      ic = 3 * t + 2;
+    }
+    const a = remap[ia], b = remap[ib], c = remap[ic];
     if (a === b || b === c || a === c) continue;
     const nrm = cross(sub(points[b], points[a]), sub(points[c], points[a])), l = Math.hypot(...nrm);
     if (!(l > weld * weld)) continue;
@@ -113,8 +126,49 @@ export function brepFromTriangles(positions: ArrayLike<number>, indices: ArrayLi
     return { id: `${id}_f${g}`, name: nameOf(g), surface: planeSurface(`${id}_p${g}`, nrm, loops.flat().map(v => points[v])), sense: 'forward',
       loops: loops.map((l, k) => ({ kind: k === 0 ? 'outer' as const : 'inner' as const, uses: l.map((v, i) => use(v, l[(i + 1) % l.length])) })) };
   });
+  // Partition merged faces into connected shell components by shared edges so valid hollow multi-shell meshes
+  // (outer shell + inner cavity shell) convert cleanly instead of failing single-shell connectivity (#4300).
+  const edgeToFaces = new Map<string, number[]>();
+  for (let fi = 0; fi < faces.length; fi++) {
+    for (const lp of faces[fi].loops) {
+      for (const u of lp.uses) {
+        const list = edgeToFaces.get(u.edge);
+        if (list) list.push(fi);
+        else edgeToFaces.set(u.edge, [fi]);
+      }
+    }
+  }
+  const visitedFace = new Uint8Array(faces.length);
+  const shellFaceGroups: BrepFaceInput[][] = [];
+  for (let fi = 0; fi < faces.length; fi++) {
+    if (visitedFace[fi]) continue;
+    visitedFace[fi] = 1;
+    const queue = [fi];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const cur = queue[qi];
+      for (const lp of faces[cur].loops) {
+        for (const u of lp.uses) {
+          const adj = edgeToFaces.get(u.edge);
+          if (!adj) continue;
+          for (const nb of adj) {
+            if (!visitedFace[nb]) {
+              visitedFace[nb] = 1;
+              queue.push(nb);
+            }
+          }
+        }
+      }
+    }
+    queue.sort((x, y) => x - y);
+    shellFaceGroups.push(queue.map(idx => faces[idx]));
+  }
+  const shells = shellFaceGroups.map((cFaces, ci) => ({
+    id: ci === 0 ? `${id}_shell` : `${id}_shell${ci}`,
+    faces: cFaces,
+    closed: true as const,
+  }));
   const brep = buildBrep({ source: { family: 'mesh', id }, vertices: [...used].sort((a, b) => a - b).map(v => ({ id: vid(v), point: points[v] })), edges,
-    bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }] });
+    bodies: [{ id, kind: 'solid', shells }] });
   assertValidBrep(brep);
   return lockOwnedMeshPlaneHeaders(brep);
 }

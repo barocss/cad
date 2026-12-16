@@ -338,7 +338,9 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
       const rawT = Number.isFinite(denom)
         ? (Math.abs(denom) > 1e-12 ? -va / denom : 0.5)
         : (Math.abs(vb * 0.5 - va * 0.5) > 1e-12 ? -(va * 0.5) / (vb * 0.5 - va * 0.5) : 0.5);
-      t = Number.isFinite(rawT) ? Math.max(1e-5, Math.min(1 - 1e-5, rawT)) : 0.5;
+      // Keep edge interpolation strictly separated from grid vertices (1e-3..1-1e-3) so exact iso=0
+      // grid hits never produce sub-1e-10 triangles that get dropped and punch holes in the manifold (#4280).
+      t = Number.isFinite(rawT) ? Math.max(1e-3, Math.min(1 - 1e-3, rawT)) : 0.5;
     }
     const pa = nodeCoords(lo);
     const pb = nodeCoords(hi);
@@ -366,7 +368,7 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     const fnx = fe1y * fe2z - fe1z * fe2y;
     const fny = fe1z * fe2x - fe1x * fe2z;
     const fnz = fe1x * fe2y - fe1y * fe2x;
-    if (!(Math.hypot(fnx, fny, fnz) > 1e-10)) return;
+    if (!(Math.hypot(fnx, fny, fnz) > 1e-12)) return;
 
     const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
     const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;

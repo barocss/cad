@@ -964,12 +964,38 @@ function planNotch(plan: EndsPlan, notch: FrameNotchReport, PT: MemberPlace, PO:
 
 /** Ends left square at a place. */
 function squareEnds(plan: EndsPlan, list: readonly JointEnd[], p: number): void { for (const e of list) plan.report[e.member].push({ end: endName(e.end), point: p, kind: 'square' }); }
+/** Extract rotationally symmetric circular loops `(center3D, radius)` when every loop of `P` is a full circle (#4307). */
+function circularSectionLoops(P: MemberPlace, at: Point, tol: number): { readonly center: Point; readonly radius: number }[] | null {
+  const circles: { readonly center: Point; readonly radius: number }[] = [];
+  for (const loop of [P.shape.outer, ...P.shape.holes]) {
+    if (!loop.length || !loop.every(g => g.kind === 'arc')) return null;
+    const first = loop[0] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
+    const cx = first.center[0], cy = first.center[1];
+    const r = Math.hypot(first.start[0] - cx, first.start[1] - cy);
+    if (!(r > tol)) return null;
+    for (let i = 1; i < loop.length; i++) {
+      const g = loop[i] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
+      if (Math.hypot(g.center[0] - cx, g.center[1] - cy) > tol) return null;
+      if (Math.abs(Math.hypot(g.start[0] - cx, g.start[1] - cy) - r) > tol) return null;
+    }
+    circles.push({ center: sectionPoint(P.F, cx - P.q[0], cy - P.q[1], at), radius: r });
+  }
+  return circles;
+}
+function sameCircularSections(PA: MemberPlace, PB: MemberPlace, at: Point, m: Point, tol: number): boolean {
+  const cA = circularSectionLoops(PA, at, tol);
+  const cB = circularSectionLoops(PB, at, tol);
+  if (!cA || !cB || cA.length !== cB.length) return false;
+  const reflectedA = cA.map(c => ({ center: add(at, reflect(sub(c.center, at), m)), radius: c.radius }));
+  return reflectedA.every(a => cB.some(b => len(sub(a.center, b.center)) <= tol && Math.abs(a.radius - b.radius) <= tol));
+}
 /** A mitre between A (into the point) and B (out of it). */
 function mitre(plan: EndsPlan, A: JointEnd, B: JointEnd, PA: MemberPlace, PB: MemberPlace, inA: Point, inB: Point, at: Point, p: number, fail: Tools['fail']): void {
   const u2 = scale(inB, -1), m = unit(add(inA, u2)), cos = dot(inA, m), tan = Math.sqrt(1 - cos * cos) / cos;
   const vA = sectionVertices(PA, at).map(v => add(at, reflect(sub(v, at), m))), vB = sectionVertices(PB, at);
   const size = Math.max(1, ...vB.map(v => len(sub(v, at))));
-  if (!samePoints(vA, vB, 1e-9 * size)) fail('PARAMETER', `[MITRE_SECTIONS_DIFFER] point ${p}: members ${A.member} and ${B.member} would not meet face to face on the mitre (different sections, or turned differently); give a butt`);
+  const tol = 1e-9 * size;
+  if (!samePoints(vA, vB, tol) && !sameCircularSections(PA, PB, at, m, tol)) fail('PARAMETER', `[MITRE_SECTIONS_DIFFER] point ${p}: members ${A.member} and ${B.member} would not meet face to face on the mitre (different sections, or turned differently); give a butt`);
   const deg = Math.acos(Math.min(1, cos)) * 180 / Math.PI;
   for (const [E, n, P] of [[A, m, PA], [B, scale(m, -1), PB]] as const) {
     const reach = reachOf(P, at);

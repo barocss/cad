@@ -604,6 +604,78 @@ export function curve3ToSegment2(face: { surf: Surf }, k: Curve3, tol: number, t
   return { kind: 'curve', f: x => to2(face, k.at(x), hint), t0: k.t0, t1: k.t1, src: k.at, ...tOpt };
 }
 
+/**
+ * Project a 3D cutting curve onto `face`, clipping any segments that extend past `face`'s
+ * UV/boundary region (preventing clamped NURBS boundary dragging) and dropping the unprojected
+ * raw 3D `src` curve whenever the input curve deviates from the target surface (#4306).
+ */
+export function projectCurve3CutsToGFace(face: GFace, k: Curve3, tol: number): CurveSegment2[] {
+  const seg = curve3ToSegment2(face, k, tol);
+  if (seg.kind !== 'curve') return [seg];
+  const { f, t0, t1 } = seg;
+  const span = t1 - t0;
+  if (!(Math.abs(span) > 1e-12)) return [];
+
+  const faceScale = Math.max(1, len(sub(face.max, face.min)));
+  const innerTol = Math.max(1e-8 * faceScale, Math.min(tol * 0.05, 1e-6 * faceScale));
+  const isIn = (t: number): boolean => locateInRegion(f(t), face.region, innerTol) === 'in';
+
+  const N = 96;
+  const ts = new Float64Array(N + 1);
+  const ins = new Uint8Array(N + 1);
+  for (let i = 0; i <= N; i++) {
+    const t = t0 + (span * i) / N;
+    ts[i] = t;
+    ins[i] = isIn(t) ? 1 : 0;
+  }
+
+  const out: CurveSegment2[] = [];
+  let i = 0;
+  while (i <= N) {
+    if (!ins[i]) { i++; continue; }
+    const start = i;
+    while (i + 1 <= N && ins[i + 1]) i++;
+    const end = i;
+    i++;
+
+    let a = ts[start];
+    if (start > 0) {
+      let lo = ts[start - 1], hi = ts[start];
+      for (let it = 0; it < 28; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (isIn(mid)) hi = mid; else lo = mid;
+      }
+      a = lo;
+    }
+
+    let b = ts[end];
+    if (end < N) {
+      let lo = ts[end], hi = ts[end + 1];
+      for (let it = 0; it < 28; it++) {
+        const mid = 0.5 * (lo + hi);
+        if (isIn(mid)) lo = mid; else hi = mid;
+      }
+      b = hi;
+    }
+
+    if (Math.abs(b - a) <= 1e-9 * Math.abs(span)) continue;
+
+    let keepSrc = Boolean(seg.src);
+    if (keepSrc && seg.src) {
+      const surfTol = Math.max(tol * 2, 1e-5 * faceScale);
+      for (let s = 0; s <= 8; s++) {
+        const t = a + ((b - a) * s) / 8;
+        if (len(sub(seg.src(t), to3(face, f(t)))) > surfTol) {
+          keepSrc = false;
+          break;
+        }
+      }
+    }
+    out.push(keepSrc && seg.src ? { kind: 'curve', f, t0: a, t1: b, src: seg.src } : { kind: 'curve', f, t0: a, t1: b });
+  }
+  return out;
+}
+
 /** Convert a 2D segment in `face`'s domain back to an exact 3D Curve3. */
 export function segment2ToCurve3(face: { surf: Surf }, g: CurveSegment2): Curve3 {
   const s = face.surf;

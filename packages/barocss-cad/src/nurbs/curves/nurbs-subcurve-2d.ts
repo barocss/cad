@@ -288,18 +288,10 @@ export function nurbs2LengthAndMoments(c: NurbsCurve2): {
   mxy: number;
 } {
   const breaks = nurbs2KnotBreaks(c);
-  let length = 0;
-  let area = 0;
-  let mx = 0;
-  let my = 0;
-  let mxx = 0;
-  let myy = 0;
-  let mxy = 0;
-  for (let s = 0; s + 1 < breaks.length; s++) {
-    const a = breaks[s];
-    const b = breaks[s + 1];
+  const quadSpan = (a: number, b: number) => {
     const half = 0.5 * (b - a);
     const mid = 0.5 * (a + b);
+    let length = 0, area = 0, mx = 0, my = 0, mxx = 0, myy = 0, mxy = 0;
     for (let q = 0; q < GL_X.length; q++) {
       const u = mid + half * GL_X[q];
       const w = GL_W[q] * half;
@@ -311,6 +303,62 @@ export function nurbs2LengthAndMoments(c: NurbsCurve2): {
       mxx += (x * x * x / 3) * dy * w;
       myy += -(y * y * y / 3) * dx * w;
       mxy += 0.5 * x * x * y * dy * w;
+    }
+    return { length, area, mx, my, mxx, myy, mxy };
+  };
+
+  let length = 0;
+  let area = 0;
+  let mx = 0;
+  let my = 0;
+  let mxx = 0;
+  let myy = 0;
+  let mxy = 0;
+  const MAX_ADAPT_DEPTH = 6;
+
+  // Adaptive Gauss-Legendre subdivision per knot span (#4287) so rational NURBS curves with sharp speed peaks
+  // reach < 1e-10 relative accuracy instead of fixed 12-point 0.35% underestimation.
+  const integrate = (a: number, b: number, whole: ReturnType<typeof quadSpan>, depth: number): void => {
+    const mid = 0.5 * (a + b);
+    const left = quadSpan(a, mid);
+    const right = quadSpan(mid, b);
+    const lenSum = left.length + right.length;
+    const areaSum = left.area + right.area;
+    const lenTol = 1e-11 * Math.max(1, Math.abs(lenSum));
+    const areaTol = 1e-11 * Math.max(1, Math.abs(areaSum));
+    if (
+      depth >= MAX_ADAPT_DEPTH
+      || (Math.abs(lenSum - whole.length) <= lenTol && Math.abs(areaSum - whole.area) <= areaTol)
+    ) {
+      length += lenSum;
+      area += areaSum;
+      mx += left.mx + right.mx;
+      my += left.my + right.my;
+      mxx += left.mxx + right.mxx;
+      myy += left.myy + right.myy;
+      mxy += left.mxy + right.mxy;
+      return;
+    }
+    integrate(a, mid, left, depth + 1);
+    integrate(mid, b, right, depth + 1);
+  };
+
+  for (let s = 0; s + 1 < breaks.length; s++) {
+    const a = breaks[s];
+    const b = breaks[s + 1];
+    if (!(b > a)) continue;
+    const whole = quadSpan(a, b);
+    // Degree-1 straight spans are exact in a single pass; higher degrees adaptively refine if needed.
+    if (c.degree <= 1) {
+      length += whole.length;
+      area += whole.area;
+      mx += whole.mx;
+      my += whole.my;
+      mxx += whole.mxx;
+      myy += whole.myy;
+      mxy += whole.mxy;
+    } else {
+      integrate(a, b, whole, 0);
     }
   }
   return { length, area, mx, my, mxx, myy, mxy };
