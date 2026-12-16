@@ -4,6 +4,27 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.32] - 2026-12-16
+
+### Highlights — Engine Deep QA Batches #7–#12 (57 Core Kernel, Boolean, Tessellation, NURBS, Assembly, Parts, Interop, CAE & Plugin Fixes; `qa:engine` 44/44 PASS)
+- **P0 Core Kernel Stability & Analytic Geometry (`@barocss/cad`)**:
+  - **Near-Tangent Cylinder Tessellation OOM (#4386)**: Measures evaluated-curve turning in `edgeParameters` to eliminate Gibbs-ringing oversampling (326 samples on 44 nm edges), lifts seam-free cylinder loops onto the universal cover `(r·θ, v)`, and bounds Rivara LEPP bisection (`OOM → 748 + 752 tris, 415 ms`, exact analytic area/volume).
+  - **500-Part Assembly Stress-Gate & Movable Subassembly Grounding (#4388, #4319)**: Demotes subassembly-local `fixed: true` parts only when their non-fixed subassembly participates in an ancestor-level cross-boundary mate (`stress-gate.mjs`: `117.5 ms < 1500 ms`, `0` interferences).
+  - **360° Revolved Sphere Shell & Multi-Lump Shelling (#4364, #4366)**: Disambiguates equal angular gaps on 2-hemisphere `revolveProfile` spheres via interior midpoint angle and supports shelling multi-lump B-Reps (`body.bodies.length > 1`).
+  - **Polyhedral Boolean Micro-Edge Collapse & Prismatic ULP Sliver Filter (#4377, #4313)**: Collapses sub-picometer (`<= 1e-12 * maxCoord`) twin vertices via 27-neighbor hashing before topology build and drops detached IEEE-754 ULP dust slabs when non-degenerate slabs exist.
+  - **Sphere Boolean, O(N) Lineage/Soak & Strict Invariants (#4322 Batch #7)**: Fixed P0 sphere boolean stability, O(N) lineage/soak scaling, and strict STEP/SubD bounds across 12 issues.
+- **Surface, NURBS, Sewing, Shell, Offset & Direct Modeling (`@barocss/cad`)**:
+  - **Periodic NURBS Torus Thickening (#4391, #4359 Batch #8)**: Wraps central finite differences around periodic C0 interior seams (`0.25, 0.5, 0.75`) and shares seam vertex indices (`grid=20,40 × normal/reverse/both` strict valid, 2 closed shells).
+  - **Boundary T-Junction Sewing & Exact Seam Gap Tolerance (#4379, #4381)**: Splits boundary T-junctions across open sheets via exact knot insertion (`splitCurveAtParameter`) while preserving 4-quadrant C2 blend surfaces, and records true observed seam gaps.
+  - **Offset Cavity OOM, NURBS Least-Squares Knots, Class-A Curvature, Resilient Shell SSI Budget, Boundary Fill & B-Rep Healing (#4357, #4360, #4346, #4345, #4336, #4324)**: Fixed thin-check spatial hash OOM, De Boor Eq. (9.8) knot averaging for `fitClampedCurve`, shear-invariant conormal Class-A curvature, tangent SSI time budgets, non-manifold edge-pinch refusal, and post-stitch vertex welding.
+  - **Twisted Bilinear NURBS, Multi-Face Split Line, Zero-Volume Cap, Filleted Offset-Face & Breakthrough Guard (#4343, #4353, #4326, #4349, #4365, #4323)**: Fixed direct modeling, split-line ID regeneration, blind-pocket breakthrough refusal (`[TRANSFORM_FACE_INVALID]`), and null/empty clearance guards.
+  - **GCS 2D Arc DoF & DXF Mirrored Block Scales (#4378, #4369)**: Aligns `analyzeGcsDofNullspace` with implicit arc endpoint-radius constraints and preserves independent `(scaleX, scaleY)` on mirrored DXF `INSERT` blocks.
+- **Parts, CAE/CAM, Interop, Sheet, Frames & Plugins (`@barocss/cad-parts`, `@barocss/cad-cae`, `@barocss/cad-interop`, `@barocss/cad-sheet`, `@barocss/cad-frames`, `@barocss/plugin-*`)**:
+  - **Spur Gear Involute Base-Circle Poles (#4384)**: Eliminates degenerate `P1 === P0` involute flank poles at `t = 0` so downstream `booleanAnalytic` cuts succeed with `< 1e-5 mm` flank deviation (`316/316` parts tests PASS).
+  - **CAE & 5-Axis CAM Accuracy (#4392, #4370, #4375)**: Clamps bolted-joint member clamp load to `0` and transfers 100% axial load to bolt post-separation, unwraps 5-axis swarf C-axis smoothly across `+Y` branch cuts and vertical poles, and validates pressure vessel `geometry` inputs.
+  - **Associative Drawing Optional Title Block (#4363)**: Supports omitted/undefined `titleBlock` across `buildDrawingSheet`, SVG, and DXF exporters.
+  - **Mold Undercut Side-Bores, 3MF 27-Neighbor Welding, VCarve Multi-Shell, Sheet Cut Angle & Frame Mitre (#4355, #4380, #4359, #4361)**: Fixed dual-occluded horizontal cylindrical side-hole undercut detection, 3MF vertex welding, and manufacturing plugin edge cases.
+
 ## [0.5.31] - 2026-12-16
 
 ### Highlights — Engine Deep QA Batches #1–#6 (53 Core Kernel, Sheet, CAE/CAM, SubD & Mesh Fixes; `qa:engine` 44/44 PASS)
