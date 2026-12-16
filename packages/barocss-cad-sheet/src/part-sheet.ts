@@ -1533,20 +1533,22 @@ export function sheetOperation(f: CadPartFeature & Record<string, unknown>, t: T
           radius: dim(rawCut.radius as CadPartDim, 'cut.radius', true),
         };
       } else if (rawCut.kind === 'rectangle') {
+        const rawAngle = rawCut.angle !== undefined ? rawCut.angle : rawCut.angleDeg;
         cut = {
           kind: 'rectangle',
           center: xy(rawCut.center as CadPartPoint2, 'cut.center'),
           width: dim(rawCut.width as CadPartDim, 'cut.width', true),
           height: dim(rawCut.height as CadPartDim, 'cut.height', true),
-          ...(rawCut.angleDeg !== undefined ? { angleDeg: Number(rawCut.angleDeg) } : {}),
+          ...(rawAngle !== undefined ? { angleDeg: dim(rawAngle as CadPartDim, 'cut.angle') } : {}),
         };
       } else if (rawCut.kind === 'slot') {
+        const rawAngle = rawCut.angle !== undefined ? rawCut.angle : rawCut.angleDeg;
         cut = {
           kind: 'slot',
           center: xy(rawCut.center as CadPartPoint2, 'cut.center'),
           length: dim(rawCut.length as CadPartDim, 'cut.length', true),
           width: dim(rawCut.width as CadPartDim, 'cut.width', true),
-          ...(rawCut.angleDeg !== undefined ? { angleDeg: Number(rawCut.angleDeg) } : {}),
+          ...(rawAngle !== undefined ? { angleDeg: dim(rawAngle as CadPartDim, 'cut.angle') } : {}),
         };
       } else if (rawCut.kind === 'polygon') {
         if (!Array.isArray(rawCut.points) || rawCut.points.length < 3) fail('INPUT', 'cut.points must list at least 3 [x, y] points');

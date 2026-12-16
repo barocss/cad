@@ -438,14 +438,14 @@ export function planarBoolean(a: Brep, b: Brep, op: 'union' | 'difference' | 'in
   let polyCause: unknown = null;
   try {
     const poly = booleanPolyhedra(a, b, op, { id: at });
-    if (checkBrep(poly, { strict: true }).valid) return poly;
+    if (poly.faces.length === 0 || checkBrep(poly, { strict: true }).valid) return poly;
   } catch (cause) {
     if (!(cause instanceof BrepError && (cause.reason === 'NOT_PLANAR_WITHIN_FLOAT' || cause.code === 'TOPOLOGY' || /is not planar/.test(cause.message)))) throw cause;
     polyCause = cause;
   }
   try {
     const analytic = booleanAnalytic(a, b, op, { id: at });
-    if (checkBrep(analytic, { strict: true }).valid) return analytic;
+    if (analytic.faces.length === 0 || checkBrep(analytic, { strict: true }).valid) return analytic;
   } catch (analyticCause) {
     if (polyCause) throw polyCause;
     throw analyticCause;

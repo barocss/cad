@@ -593,7 +593,13 @@ export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = fals
         const [[p00, p01], [p10, p11]] = S.controlPoints as P3[][], e1 = unit(sub(p10, p00));
         const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
         const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
-        if (Math.abs(dot(sub(p11, p00), n)) <= tol) return { kind: 'plane', o: p00, n, e1, e2: unit(cross(n, e1)) };
+        // Check all 3 corner offsets against n (dot(p11 - p00, n) is identically 0 since u + v = 2(p11 - p00), #4343).
+        const maxPlanarityErr = Math.max(
+          Math.abs(dot(sub(p10, p00), n)),
+          Math.abs(dot(sub(p01, p00), n)),
+          Math.abs(dot(sub(p11, p00), n)),
+        );
+        if (maxPlanarityErr <= tol) return { kind: 'plane', o: p00, n, e1, e2: unit(cross(n, e1)) };
       }
       const n = unit(d.normal);
       const e1 = d.xAxis && len(d.xAxis) > 1e-12 && Math.abs(dot(unit(d.xAxis), n)) < 1e-6 ? unit(d.xAxis) : canonicalFrame(n).e1;
@@ -619,7 +625,14 @@ export function surfaceOf(face: BrepFace, tol: number, promotePlanarNurbs = fals
     const rawN = scale(unit(cross(add(sub(p10, p00), sub(p11, p01)), add(sub(p01, p00), sub(p11, p10)))), sign);
     const n: P3 = [rawN[0] === 0 ? 0 : rawN[0], rawN[1] === 0 ? 0 : rawN[1], rawN[2] === 0 ? 0 : rawN[2]];
     const e2 = cross(n, e1);
-    if (Math.abs(dot(sub(p11, p00), n)) > tol) throw new BrepError('GEOMETRY', `analytic Boolean: face ${face.id} is a twisted bilinear patch`);
+    // Twisted bilinear (hyperbolic paraboloid) patches have dot(p11 - p00, n) === 0 identically because
+    // u + v = 2(p11 - p00), so check p10/p01 offsets and route non-planar twisted patches to general NURBS (#4343).
+    const maxPlanarityErr = Math.max(
+      Math.abs(dot(sub(p10, p00), n)),
+      Math.abs(dot(sub(p01, p00), n)),
+      Math.abs(dot(sub(p11, p00), n)),
+    );
+    if (maxPlanarityErr > tol || !(len(e2) > 1e-12)) return nurbsOf(S, sign as 1 | -1);
     return { kind: 'plane', o: p00, n, e1, e2: unit(e2) };
   }
   if (S.degreeV === 1 && S.controlPoints[0]?.length === 2) {

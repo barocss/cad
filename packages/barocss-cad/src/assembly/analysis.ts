@@ -246,6 +246,9 @@ export function measureMinClearance(
   second?: AssemblyInterferenceOptions | Brep,
   third?: ClearanceOptions,
 ): AssemblyClearanceSummary | ClearanceResult3D {
+  if (!first || typeof first !== 'object') {
+    throw new BrepError('INPUT', 'measureMinClearance: first argument must be a solved assembly or valid B-rep');
+  }
   if ('resolvedBodies' in first) {
     const opts = (second ?? {}) as AssemblyInterferenceOptions;
     const report = checkAssemblyInterference(first, opts);

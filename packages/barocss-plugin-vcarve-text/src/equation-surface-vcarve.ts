@@ -1045,6 +1045,43 @@ function vcarveBuildFacetedBrep(
     });
   }
 
+  // Partition faces into edge-connected shell components so multi-letter / multi-island
+  // V-carve troughs produce strict-valid connected shells (#4352).
+  const edgeToFaceIdxs = new Map<string, number[]>();
+  for (let fi = 0; fi < faces.length; fi++) {
+    for (const lp of faces[fi].loops) {
+      for (const u of lp.uses) {
+        let list = edgeToFaceIdxs.get(u.edge);
+        if (!list) { list = []; edgeToFaceIdxs.set(u.edge, list); }
+        list.push(fi);
+      }
+    }
+  }
+  const visited = new Uint8Array(faces.length);
+  const shells: { id: string; closed: boolean; faces: typeof faces }[] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visited[start]) continue;
+    visited[start] = 1;
+    const queue = [start];
+    const compFaces: typeof faces = [];
+    for (let q = 0; q < queue.length; q++) {
+      const fi = queue[q];
+      compFaces.push(faces[fi]);
+      for (const lp of faces[fi].loops) {
+        for (const u of lp.uses) {
+          for (const nb of edgeToFaceIdxs.get(u.edge) ?? []) {
+            if (!visited[nb]) { visited[nb] = 1; queue.push(nb); }
+          }
+        }
+      }
+    }
+    shells.push({
+      id: shells.length === 0 ? 'vcarve_trough' : `vcarve_trough_${shells.length}`,
+      closed: false,
+      faces: compFaces,
+    });
+  }
+
   return buildBrep({
     source: { family: 'medial-axis-vcarve', id: bodyId },
     vertices,
@@ -1053,7 +1090,7 @@ function vcarveBuildFacetedBrep(
       {
         id: bodyId,
         kind: 'sheet',
-        shells: [{ id: 'vcarve_trough', closed: false, faces }],
+        shells,
       },
     ],
   });

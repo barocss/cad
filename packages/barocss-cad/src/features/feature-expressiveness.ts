@@ -471,16 +471,84 @@ function planeFaceIntersectionCurve(
  * Partition one or more faces of a solid B-rep cleanly without adding or removing volume
  * (SolidWorks / Onshape Split Line: projection, plane intersection, or silhouette isocline).
  */
+function faceSignaturePoints(brep: Brep, face: BrepFace): Point[] {
+  const loopById = new Map(brep.loops.map(l => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+  const edgeById = new Map(brep.edges.map(e => [e.id, e]));
+  const vertById = new Map(brep.vertices.map(v => [v.id, v]));
+  const pts: Point[] = [];
+  for (const lid of face.loops) {
+    const lp = loopById.get(lid);
+    if (!lp) continue;
+    for (const cid of lp.coedges) {
+      const ce = coedgeById.get(cid);
+      const ed = ce ? edgeById.get(ce.edge) : undefined;
+      if (!ed) continue;
+      const v0 = vertById.get(ed.vertices[0])?.point;
+      const v1 = vertById.get(ed.vertices[1])?.point;
+      if (v0) pts.push(v0);
+      if (v1) pts.push(v1);
+    }
+  }
+  return pts;
+}
+
+function sameFaceGeometrySnapshot(origBrep: Brep, origFace: BrepFace, curBrep: Brep, candFace: BrepFace): boolean {
+  if (origFace.sense !== candFace.sense) return false;
+  if (origFace.surface.kind !== candFace.surface.kind) return false;
+  if (origFace.surface.kind === 'surface' && candFace.surface.kind === 'surface') {
+    const a = origFace.surface, b = candFace.surface;
+    if (a.degreeU !== b.degreeU || a.degreeV !== b.degreeV) return false;
+    if (a.controlPoints.length !== b.controlPoints.length || a.controlPoints[0]?.length !== b.controlPoints[0]?.length) return false;
+    for (let i = 0; i < a.controlPoints.length; i++) {
+      for (let j = 0; j < a.controlPoints[i].length; j++) {
+        const pa = a.controlPoints[i][j], pb = b.controlPoints[i][j];
+        if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) > 1e-5) return false;
+      }
+    }
+  }
+  const origPts = faceSignaturePoints(origBrep, origFace);
+  const candPts = faceSignaturePoints(curBrep, candFace);
+  if (!origPts.length || !candPts.length) return true;
+  const bboxOf = (ps: readonly Point[]): [number, number, number, number, number, number] => {
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+    for (const p of ps) {
+      if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+      if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+      if (p[2] < z0) z0 = p[2]; if (p[2] > z1) z1 = p[2];
+    }
+    return [x0, y0, z0, x1, y1, z1];
+  };
+  const ba = bboxOf(origPts), bb = bboxOf(candPts);
+  for (let d = 0; d < 6; d++) {
+    if (Math.abs(ba[d] - bb[d]) > 1e-4) return false;
+  }
+  return true;
+}
+
 export function applySplitLine(brep: Brep, spec: SplitLineSpec, id = 'split_line'): SplitLineResult {
   if (!spec.faces.length) throw new BrepError('INPUT', 'split-line requires at least one target face');
   const volBefore = brepMassProperties(brep, 1).volume;
+  // Resolve all requested faces on the initial B-rep upfront so subsequent split iterations can
+  // relocate unmodified faces even when splitFaceAlongCurve/Isocline regenerates face IDs (#4353).
+  const initialTargets = spec.faces.map(faceName => ({
+    faceName,
+    origFace: findNamedFace(brep, faceName),
+  }));
   let current = brep;
   const createdPieces: string[] = [];
   let splitCount = 0;
 
-  for (let fi = 0; fi < spec.faces.length; fi++) {
-    const faceName = spec.faces[fi];
-    const face = findNamedFace(current, faceName);
+  for (let fi = 0; fi < initialTargets.length; fi++) {
+    const { faceName, origFace } = initialTargets[fi];
+    let face: BrepFace;
+    try {
+      face = findNamedFace(current, faceName);
+    } catch (err) {
+      const matched = current.faces.find(cand => sameFaceGeometrySnapshot(brep, origFace, current, cand));
+      if (!matched) throw err;
+      face = matched;
+    }
     const geo = faceGeometry(face);
     const opId = spec.faces.length === 1 ? id : `${id}_${fi}`;
 

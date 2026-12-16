@@ -340,7 +340,9 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         material: part.material,
         density: part.density,
         initialPose: worldInitial,
-        fixed: parentFixed || part.fixed,
+        // Only root parts with fixed:true are world-grounded; subassembly-local fixed:true
+        // grounds the subassembly internally unless the subassembly itself is mounted fixed (#4319).
+        fixed: prefix ? parentFixed : part.fixed,
         anchors: part.anchors,
         metadata: part.metadata,
       });
@@ -373,12 +375,15 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
 
     // If a non-root subassembly has multiple leaves and NO internal mates of its own, bind its children
     // rigidly relative to its first leaf so moving the subassembly as one unit preserves internal layout.
-    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
-      const anchorLeafId = myLeaves[0];
+    // Likewise, if it DOES have internal mates and multiple locally-fixed parts, rigidly tie those
+    // locally-fixed parts together so they move as one rigid base frame when mounted with fixed:false (#4319).
+    const bindRigidGroup = (groupIds: readonly string[], tag: string): void => {
+      if (groupIds.length <= 1) return;
+      const anchorLeafId = groupIds[0];
       const anchorLeaf = leaves.find(l => l.id === anchorLeafId)!;
       const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
-      for (let i = 1; i < myLeaves.length; i++) {
-        const childLeaf = leaves.find(l => l.id === myLeaves[i])!;
+      for (let i = 1; i < groupIds.length; i++) {
+        const childLeaf = leaves.find(l => l.id === groupIds[i])!;
         const dp: Point = [
           childLeaf.initialPose.position[0] - anchorLeaf.initialPose.position[0],
           childLeaf.initialPose.position[1] - anchorLeaf.initialPose.position[1],
@@ -389,13 +394,21 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         const relZ = rotateVecByQuat(relRot, [0, 0, 1]);
         const relX = rotateVecByQuat(relRot, [1, 0, 0]);
         mates.push({
-          id: `${prefix}/__rigid_${i}`,
+          id: `${prefix}/__${tag}_${i}`,
           kind: 'rigid',
           orientation: 'aligned',
           targetA: { part: anchorLeafId, origin: relPos, axis: relZ, xAxis: relX },
           targetB: { part: childLeaf.id, origin: [0, 0, 0], axis: [0, 0, 1], xAxis: [1, 0, 0] },
         });
       }
+    };
+    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
+      bindRigidGroup(myLeaves, 'rigid');
+    } else if (prefix && !parentFixed && asm.mates.length > 0) {
+      const localFixedIds = asm.parts
+        .filter(part => part.fixed)
+        .map(part => `${prefix}/${part.id}`);
+      if (localFixedIds.length > 1) bindRigidGroup(localFixedIds, 'local_fixed');
     }
 
     return myLeaves;
