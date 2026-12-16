@@ -2849,7 +2849,9 @@ function minParallelPlanarMicroGap(
         || fa.max[1] + maxCeil < fb.min[1] || fb.max[1] + maxCeil < fa.min[1]
         || fa.max[2] + maxCeil < fb.min[2] || fb.max[2] + maxCeil < fa.min[2]) continue;
       if (Math.abs(dot(na, fb.surf.n)) < 1 - 1e-10) continue;
-      const gap = Math.abs(dot(na, sub(fb.surf.o, oa)));
+      const gapAB = Math.abs(dot(na, sub(fb.surf.o, oa)));
+      const gapBA = Math.abs(dot(fb.surf.n, sub(oa, fb.surf.o)));
+      const gap = Math.max(gapAB, gapBA);
       if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
     }
   }
@@ -3621,7 +3623,19 @@ function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: BooleanFa
   const facing = (p: Piece): P3 => { const s = p.face.surf; return s.kind === 'plane' ? scale(s.n, p.out) : s.kind === 'cylinder' ? scale(s.a, s.s * p.out) : [0, 0, 0]; };
   const same = (a: Piece, b: Piece) => {
     const A = a.face.surf, B = b.face.surf;
-    if (A.kind === 'plane' && B.kind === 'plane') return dot(facing(a), facing(b)) > 1 - 1e-12 && Math.abs(dot(A.n, sub(B.o, A.o))) <= tol;
+    if (A.kind === 'plane' && B.kind === 'plane') {
+      if (dot(facing(a), facing(b)) <= 1 - 1e-12) return false;
+      // Symmetric coplanarity check over the combined piece extent so micro-tilted faces
+      // (e.g. 1e-6 rad over 20 mm = 2e-5 mm > tol) are never asymmetrically merged (#4249).
+      const sinTilt = len(cross(A.n, B.n));
+      if (sinTilt > 0) {
+        const dx = Math.max(a.face.max[0], b.face.max[0]) - Math.min(a.face.min[0], b.face.min[0]);
+        const dy = Math.max(a.face.max[1], b.face.max[1]) - Math.min(a.face.min[1], b.face.min[1]);
+        const dz = Math.max(a.face.max[2], b.face.max[2]) - Math.min(a.face.min[2], b.face.min[2]);
+        if (sinTilt * Math.hypot(dx, dy, dz) > tol) return false;
+      }
+      return Math.abs(dot(A.n, sub(b.key, A.o))) <= tol && Math.abs(dot(B.n, sub(a.key, B.o))) <= tol;
+    }
     if (A.kind === 'nurbs' || B.kind === 'nurbs') return false;
     if (A.kind === 'cylinder' && B.kind === 'cylinder') {
       const d = sub(B.c, A.c);
