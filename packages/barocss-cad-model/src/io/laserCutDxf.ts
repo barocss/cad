@@ -313,10 +313,16 @@ function lcd_reversePoly(points: readonly DxfXY[], bulges: readonly number[]): {
 }
 
 function lcd_arcEndpoints(seg: LaserCutSegmentArc): { start: DxfXY; end: DxfXY; bulge: number; fullCircle: boolean } {
+  if (!Number.isFinite(seg.startAngle) || !Number.isFinite(seg.endAngle)) {
+    throw new RangeError('Invalid laser-cut arc contour (non-finite startAngle/endAngle).');
+  }
   const ccw = seg.ccw !== false;
   let sweep = ccw ? seg.endAngle - seg.startAngle : seg.startAngle - seg.endAngle;
-  while (sweep < 0) sweep += LCD_TAU;
-  while (sweep > LCD_TAU + 1e-9) sweep -= LCD_TAU;
+  if (sweep < 0 || sweep > LCD_TAU + 1e-9) {
+    const raw = sweep;
+    sweep = ((sweep % LCD_TAU) + LCD_TAU) % LCD_TAU;
+    if (raw > LCD_TAU + 1e-9 && sweep <= 1e-9) sweep = LCD_TAU;
+  }
   const fullCircle = sweep >= LCD_TAU - 1e-7;
   const start: DxfXY = [
     seg.center[0] + seg.radius * Math.cos(seg.startAngle),

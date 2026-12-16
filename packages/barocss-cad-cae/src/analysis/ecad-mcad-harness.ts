@@ -306,6 +306,134 @@ export interface MultiBranchHarnessReport {
   readonly allValid: boolean;
 }
 
+/** Upper bound for per-bend arc subdivisions in `routeMultiBranchHarness3D`. */
+export const MAX_HARNESS_ARC_SEGMENTS = 256;
+/** Upper bound for total sampled polyline vertices per harness branch. */
+export const MAX_HARNESS_SAMPLED_POINTS = 500_000;
+
+/**
+ * Exact O(1) analytic minimum signed distance from a 3D line segment [p0, p1]
+ * to an axis-aligned bounding box [minMM, maxMM].
+ * Negative values indicate interior penetration (deepest depth along the segment);
+ * non-negative values give exact Euclidean clearance.
+ */
+function signedSegmentToAabbDist(
+  p0: Vec3Tuple,
+  p1: Vec3Tuple,
+  minMM: Vec3Tuple,
+  maxMM: Vec3Tuple,
+): number {
+  const dx = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  const dz = p1[2] - p0[2];
+  if (dx * dx + dy * dy + dz * dz <= 1e-24) {
+    return pointToAabbDist(p0, minMM, maxMM);
+  }
+  const d: Vec3Tuple = [dx, dy, dz];
+  const evalAt = (t: number): number =>
+    pointToAabbDist([p0[0] + dx * t, p0[1] + dy * t, p0[2] + dz * t], minMM, maxMM);
+
+  // 3D slab test for segment–AABB intersection on t in [0, 1].
+  let tEnter = 0;
+  let tExit = 1;
+  let intersects = true;
+  for (let a = 0; a < 3; a++) {
+    const da = d[a];
+    if (Math.abs(da) <= 1e-15) {
+      if (p0[a] < minMM[a] || p0[a] > maxMM[a]) {
+        intersects = false;
+        break;
+      }
+    } else {
+      const inv = 1 / da;
+      let t1 = (minMM[a] - p0[a]) * inv;
+      let t2 = (maxMM[a] - p0[a]) * inv;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+      }
+      if (t1 > tEnter) tEnter = t1;
+      if (t2 < tExit) tExit = t2;
+      if (tEnter > tExit) {
+        intersects = false;
+        break;
+      }
+    }
+  }
+
+  if (intersects) {
+    // Inside [tEnter, tExit], signedPointToAabbDistance(q(t)) = -min_k (c_k + m_k * t).
+    // Since min_k of affine functions is concave piecewise-linear, its maximum (most negative
+    // signed distance) occurs at tEnter, tExit, or a pairwise intersection L_i(t) = L_j(t).
+    const c = [
+      p0[0] - minMM[0],
+      maxMM[0] - p0[0],
+      p0[1] - minMM[1],
+      maxMM[1] - p0[1],
+      p0[2] - minMM[2],
+      maxMM[2] - p0[2],
+    ];
+    const m = [dx, -dx, dy, -dy, dz, -dz];
+    let best = Math.min(evalAt(tEnter), evalAt(tExit), evalAt(0.5 * (tEnter + tExit)));
+    for (let i = 0; i < 6; i++) {
+      for (let j = i + 1; j < 6; j++) {
+        const dm = m[i] - m[j];
+        if (Math.abs(dm) <= 1e-15) continue;
+        const t = (c[j] - c[i]) / dm;
+        if (t >= tEnter && t <= tExit) {
+          const v = evalAt(t);
+          if (v < best) best = v;
+        }
+      }
+    }
+    return best;
+  }
+
+  // Outside the AABB: squared distance is convex piecewise-quadratic with breakpoints only
+  // where q_a(t) crosses minMM[a] or maxMM[a].
+  const ts: number[] = [0, 1];
+  for (let a = 0; a < 3; a++) {
+    const da = d[a];
+    if (Math.abs(da) <= 1e-15) continue;
+    const tLo = (minMM[a] - p0[a]) / da;
+    if (tLo > 0 && tLo < 1) ts.push(tLo);
+    const tHi = (maxMM[a] - p0[a]) / da;
+    if (tHi > 0 && tHi < 1) ts.push(tHi);
+  }
+  ts.sort((a, b) => a - b);
+
+  let best = Math.min(pointToAabbDist(p0, minMM, maxMM), pointToAabbDist(p1, minMM, maxMM));
+  for (let i = 0; i + 1 < ts.length; i++) {
+    const tA = ts[i];
+    const tB = ts[i + 1];
+    if (tB - tA <= 1e-15) continue;
+    const tMid = 0.5 * (tA + tB);
+    let A = 0;
+    let B = 0;
+    for (let a = 0; a < 3; a++) {
+      const qm = p0[a] + d[a] * tMid;
+      if (qm < minMM[a]) {
+        A += d[a] * d[a];
+        B += d[a] * (p0[a] - minMM[a]);
+      } else if (qm > maxMM[a]) {
+        A += d[a] * d[a];
+        B += d[a] * (p0[a] - maxMM[a]);
+      }
+    }
+    if (A > 1e-24) {
+      const tStar = Math.max(tA, Math.min(tB, -B / A));
+      const v = evalAt(tStar);
+      if (v < best) best = v;
+    }
+    const vA = evalAt(tA);
+    if (vA < best) best = vA;
+    const vB = evalAt(tB);
+    if (vB < best) best = vB;
+  }
+  return best;
+}
+
 /**
  * Routes a multi-branch 3D wire harness with exact circular-arc corner fillets, verifying minimum
  * bend radius compliance, obstacle clearances, exact analytical vs tessellated arc-length accuracy
@@ -321,6 +449,21 @@ export function routeMultiBranchHarness3D(
   if (branches.length === 0) {
     throw new RangeError('routeMultiBranchHarness3D requires at least one branch');
   }
+  if (!Number.isFinite(spliceNodeMM[0]) || !Number.isFinite(spliceNodeMM[1]) || !Number.isFinite(spliceNodeMM[2])) {
+    throw new RangeError('routeMultiBranchHarness3D requires finite spliceNodeMM coordinates');
+  }
+  if (!Number.isFinite(arcSegmentsPerBend) || arcSegmentsPerBend < 1 || arcSegmentsPerBend > MAX_HARNESS_ARC_SEGMENTS) {
+    throw new RangeError(
+      `routeMultiBranchHarness3D: arcSegmentsPerBend (${arcSegmentsPerBend}) must be finite and within [1, ${MAX_HARNESS_ARC_SEGMENTS}]`,
+    );
+  }
+  for (const obs of obstacles) {
+    for (let a = 0; a < 3; a++) {
+      if (!Number.isFinite(obs.minMM[a]) || !Number.isFinite(obs.maxMM[a])) {
+        throw new RangeError(`Obstacle ${obs.id}: minMM/maxMM coordinates must be finite`);
+      }
+    }
+  }
   const segs = Math.max(6, Math.floor(arcSegmentsPerBend));
   const routed: RoutedHarnessBranch[] = [];
 
@@ -328,8 +471,25 @@ export function routeMultiBranchHarness3D(
     if (!(Number.isFinite(br.minBendRadiusMM) && br.minBendRadiusMM > 0)) {
       throw new RangeError(`Branch ${br.branchId}: minBendRadiusMM must be > 0`);
     }
+    if (!(Number.isFinite(br.outerDiameterMM) && br.outerDiameterMM > 0)) {
+      throw new RangeError(`Branch ${br.branchId}: outerDiameterMM must be > 0`);
+    }
+    if (br.slackRatio !== undefined && !(Number.isFinite(br.slackRatio) && br.slackRatio >= 0)) {
+      throw new RangeError(`Branch ${br.branchId}: slackRatio must be finite and >= 0`);
+    }
     if (br.waypoints.length < 2) {
       throw new RangeError(`Branch ${br.branchId}: requires at least 2 waypoints`);
+    }
+    const maxSampledForBranch = 2 + Math.max(0, br.waypoints.length - 2) * (segs + 1);
+    if (maxSampledForBranch > MAX_HARNESS_SAMPLED_POINTS) {
+      throw new RangeError(
+        `Branch ${br.branchId}: sampled point count (${maxSampledForBranch}) exceeds limit (${MAX_HARNESS_SAMPLED_POINTS})`,
+      );
+    }
+    for (const wp of br.waypoints) {
+      if (!Number.isFinite(wp[0]) || !Number.isFinite(wp[1]) || !Number.isFinite(wp[2])) {
+        throw new RangeError(`Branch ${br.branchId}: waypoint coordinates must be finite`);
+      }
     }
     const pts = br.waypoints;
     const sampled: Vec3Tuple[] = [pts[0]];
@@ -414,29 +574,22 @@ export function routeMultiBranchHarness3D(
       );
     }
 
-    // Check continuous minimum obstacle clearance along every segment of the routed curve
-    // (accounting for cable outer radius) so straight spans passing through walls are always caught.
+    // Check exact continuous minimum obstacle clearance along every segment of the routed curve
+    // (accounting for cable outer radius) using O(1) analytic segment-to-AABB signed distance.
     let minObsClear = Infinity;
     const cableRad = 0.5 * br.outerDiameterMM;
-    for (let k = 0; k < sampled.length; k++) {
-      const p0 = sampled[k];
-      for (const obs of obstacles) {
-        const d = pointToAabbDist(p0, obs.minMM, obs.maxMM) - cableRad;
-        if (d < minObsClear) minObsClear = d;
-      }
-      if (k + 1 < sampled.length) {
-        const p1 = sampled[k + 1];
-        const segLen = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
-        const steps = Math.max(1, Math.ceil(segLen / 1.5));
-        for (let s = 1; s < steps; s++) {
-          const t = s / steps;
-          const q: Vec3Tuple = [
-            p0[0] + (p1[0] - p0[0]) * t,
-            p0[1] + (p1[1] - p0[1]) * t,
-            p0[2] + (p1[2] - p0[2]) * t,
-          ];
+    if (obstacles.length > 0) {
+      if (sampled.length === 1) {
+        for (const obs of obstacles) {
+          const d = pointToAabbDist(sampled[0], obs.minMM, obs.maxMM) - cableRad;
+          if (d < minObsClear) minObsClear = d;
+        }
+      } else {
+        for (let k = 0; k + 1 < sampled.length; k++) {
+          const p0 = sampled[k];
+          const p1 = sampled[k + 1];
           for (const obs of obstacles) {
-            const d = pointToAabbDist(q, obs.minMM, obs.maxMM) - cableRad;
+            const d = signedSegmentToAabbDist(p0, p1, obs.minMM, obs.maxMM) - cableRad;
             if (d < minObsClear) minObsClear = d;
           }
         }

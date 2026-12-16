@@ -4,6 +4,7 @@
 // frame and title block are one block (TITLE_BLOCK); each dimension is a DIMENSION entity showing exactly what
 // the sheet draws, with its definition points from the model; the section's hatching is a HATCH.
 import { writeDxf, type BrepProjection, type DxfDocument, type DxfEntity, type DxfLayer, type DxfVersion, type DxfWriteResult, type DxfXY, type ProjectedCurve } from '@barocss/cad';
+import { refusal } from '../engine/refusal';
 import { dimensionLine, hatchGroups, placementOf, type Mark, type MarkGroup, type Pen, type Sheet } from '../drawing/sheet';
 import { toSheet, type SheetLayout, type ViewPlacement } from '../drawing/views';
 import { closestDetailRim, type Resolved } from '../drawing/dimensions';
@@ -38,7 +39,12 @@ const degOf = (r: number) => r * 180 / Math.PI;
 /** A datum target's arcs with their angles in 0 to 360 (the existing sheet files keep theirs as they were). */
 const inTurn = (e: DxfEntity): DxfEntity => {
   if (e.type !== 'arc') return e;
-  const wrap = (d: number) => { while (d < 0) d += 360; while (d > 360) d -= 360; return d; };
+  const wrap = (d: number) => {
+    if (!Number.isFinite(d)) return 0;
+    if (d >= 0 && d <= 360) return d === 0 ? 0 : d;
+    const r = ((d % 360) + 360) % 360;
+    return d > 360 && r === 0 ? 360 : r;
+  };
   return { ...e, start: wrap(e.start), end: wrap(e.end) };
 };
 
@@ -47,6 +53,17 @@ const inTurn = (e: DxfEntity): DxfEntity => {
  * round (|u| = |v|, u ⊥ v to 1e-12), else an ELLIPSE on its principal axes, the same way round.
  */
 export function arcEntity(center: DxfXY, u: DxfXY, v: DxfXY, t0: number, t1: number, layer: string): DxfEntity {
+  if (
+    !Number.isFinite(t0) || !Number.isFinite(t1)
+    || !Number.isFinite(center[0]) || !Number.isFinite(center[1])
+    || !Number.isFinite(u[0]) || !Number.isFinite(u[1])
+    || !Number.isFinite(v[0]) || !Number.isFinite(v[1])
+  ) {
+    throw refusal('DRAWING_OPTIONS', 'DXF arc mark contains non-finite parameters');
+  }
+  if (Math.abs(t1 - t0) > TAU + 1e-3) {
+    throw refusal('DRAWING_OPTIONS', `DXF arc sweep (${t1 - t0} rad) exceeds a full turn (2π)`);
+  }
   const uu = u[0] * u[0] + u[1] * u[1], vv = v[0] * v[0] + v[1] * v[1], uv = u[0] * v[0] + u[1] * v[1], cross = u[0] * v[1] - u[1] * v[0];
   const whole = t1 - t0 >= TAU - 1e-9, scale = Math.max(uu, vv);
   if (Math.abs(uu - vv) <= 1e-12 * scale && Math.abs(uv) <= 1e-12 * scale) {

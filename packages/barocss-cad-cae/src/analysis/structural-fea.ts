@@ -167,6 +167,48 @@ export interface FeaSolveResult {
 
 // ---- Structured 3D Mesh Generators ----
 
+const MAX_FEA_MESH_AXIS_DIVISIONS = 512;
+const MAX_FEA_MESH_ELEMENTS = 500_000;
+const MAX_FEA_MESH_NODES = 600_000;
+
+function validateFeaBoxDivisions(
+  fnName: string,
+  boundsMM: readonly [FeaVec3, FeaVec3],
+  divisions: readonly [number, number, number],
+  elementsPerHex: number,
+): [number, number, number] {
+  const [bMin, bMax] = boundsMM;
+  for (let axis = 0; axis < 3; axis++) {
+    if (!Number.isFinite(bMin[axis]) || !Number.isFinite(bMax[axis]) || !(bMax[axis] > bMin[axis])) {
+      throw new RangeError(`${fnName}: boundsMM axis ${axis} must be finite with max > min (got [${bMin[axis]}, ${bMax[axis]}])`);
+    }
+    if (!Number.isFinite(divisions[axis]) || divisions[axis] < 1) {
+      throw new RangeError(`${fnName}: divisions[${axis}] must be finite and >= 1 (got ${String(divisions[axis])})`);
+    }
+    if (divisions[axis] > MAX_FEA_MESH_AXIS_DIVISIONS) {
+      throw new RangeError(
+        `${fnName}: divisions[${axis}] (${divisions[axis]}) exceeds per-axis limit (${MAX_FEA_MESH_AXIS_DIVISIONS})`,
+      );
+    }
+  }
+  const nx = Math.max(1, Math.floor(divisions[0]));
+  const ny = Math.max(1, Math.floor(divisions[1]));
+  const nz = Math.max(1, Math.floor(divisions[2]));
+  const nodeCount = (nx + 1) * (ny + 1) * (nz + 1);
+  const elementCount = nx * ny * nz * elementsPerHex;
+  if (nodeCount > MAX_FEA_MESH_NODES) {
+    throw new RangeError(
+      `${fnName}: mesh node count (${nodeCount}) exceeds budget (${MAX_FEA_MESH_NODES}) for divisions [${nx}, ${ny}, ${nz}]`,
+    );
+  }
+  if (elementCount > MAX_FEA_MESH_ELEMENTS) {
+    throw new RangeError(
+      `${fnName}: mesh element count (${elementCount}) exceeds budget (${MAX_FEA_MESH_ELEMENTS}) for divisions [${nx}, ${ny}, ${nz}]`,
+    );
+  }
+  return [nx, ny, nz];
+}
+
 /**
  * Generates a structured 3D 8-node hexahedral (H8) mesh over an axis-aligned box
  * with boundary-face node lists for applying Dirichlet supports and distributed loads.
@@ -176,17 +218,7 @@ export function generateHexBoxFeaMesh(
   divisions: readonly [number, number, number],
 ): FeaBoxMeshResult {
   const [bMin, bMax] = boundsMM;
-  for (let axis = 0; axis < 3; axis++) {
-    if (!Number.isFinite(bMin[axis]) || !Number.isFinite(bMax[axis]) || !(bMax[axis] > bMin[axis])) {
-      throw new RangeError(`generateHexBoxFeaMesh: boundsMM axis ${axis} must be finite with max > min (got [${bMin[axis]}, ${bMax[axis]}])`);
-    }
-    if (!Number.isFinite(divisions[axis]) || divisions[axis] < 1) {
-      throw new RangeError(`generateHexBoxFeaMesh: divisions[${axis}] must be finite and >= 1 (got ${String(divisions[axis])})`);
-    }
-  }
-  const nx = Math.max(1, Math.floor(divisions[0]));
-  const ny = Math.max(1, Math.floor(divisions[1]));
-  const nz = Math.max(1, Math.floor(divisions[2]));
+  const [nx, ny, nz] = validateFeaBoxDivisions('generateHexBoxFeaMesh', boundsMM, divisions, 1);
 
   const vx = nx + 1, vy = ny + 1, vz = nz + 1;
   const nodeCount = vx * vy * vz;
@@ -254,6 +286,7 @@ export function generateTetBoxFeaMesh(
   boundsMM: readonly [FeaVec3, FeaVec3],
   divisions: readonly [number, number, number],
 ): FeaBoxMeshResult {
+  validateFeaBoxDivisions('generateTetBoxFeaMesh', boundsMM, divisions, 6);
   const hex = generateHexBoxFeaMesh(boundsMM, divisions);
   const nHex = hex.mesh.elementCount;
   const tets = new Uint32Array(nHex * 6 * 4);
