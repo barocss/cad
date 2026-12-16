@@ -1111,7 +1111,7 @@ export function analyzeAmManifoldAndSupports(
     else if (fwd !== 1 || rev !== 1) nonOrientableEdgeCount++;
   }
   const watertight =
-    mesh.triangleCount > 0
+    printability.triangleCount > 0
     && degenerateTriCount === 0
     && boundaryEdgeCount === 0
     && nonManifoldEdgeCount === 0
@@ -1182,13 +1182,40 @@ export function analyzeAmManifoldAndSupports(
     };
   });
 
+  // Count connected components on the welded mesh so per-face split normals from tessellateBrep
+  // do not cause false escapePathsClear=false on watertight single-shell solids (#4403).
+  const weldedVertCount = Math.floor(welded.positions.length / 3);
+  const ufParent = new Int32Array(weldedVertCount);
+  const ufUsed = new Uint8Array(weldedVertCount);
+  for (let i = 0; i < weldedVertCount; i++) ufParent[i] = i;
+  const ufFind = (x: number): number => {
+    let r = x;
+    while (ufParent[r] !== r) r = ufParent[r];
+    while (ufParent[x] !== r) { const p = ufParent[x]; ufParent[x] = r; x = p; }
+    return r;
+  };
+  const ufUnion = (a: number, b: number): void => {
+    const ra = ufFind(a), rb = ufFind(b);
+    if (ra !== rb) ufParent[rb] = ra;
+  };
+  for (let t = 0; t + 2 < wIdx.length; t += 3) {
+    const a = wIdx[t], b = wIdx[t + 1], c = wIdx[t + 2];
+    if (a === b || b === c || a === c) continue;
+    ufUsed[a] = 1; ufUsed[b] = 1; ufUsed[c] = 1;
+    ufUnion(a, b); ufUnion(b, c);
+  }
+  const compRoots = new Set<number>();
+  for (let i = 0; i < weldedVertCount; i++) {
+    if (ufUsed[i]) compRoots.add(ufFind(i));
+  }
+
   return {
     printability,
     boundaryEdgeCount,
     nonManifoldEdgeCount,
     watertight,
     treeSupports,
-    escapePathsClear: watertight && printability.indexedComponentCount === 1,
+    escapePathsClear: watertight && compRoots.size === 1,
   };
 }
 

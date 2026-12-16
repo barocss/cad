@@ -166,7 +166,7 @@ function basisInto(
   values: Float64Array | number[], distancesLeft: Float64Array | number[], distancesRight: Float64Array | number[],
 ): number {
   if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
-    throw new Error('Parameter is outside the knot domain');
+    throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   }
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
   if (degree === 1) {
@@ -184,7 +184,7 @@ function basisInto(
     const den = dr + dl;
     const v0 = den === 0 ? 0 : dr / den;
     const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     values[0] = v0;
     values[1] = v1;
     return span - 1;
@@ -214,7 +214,7 @@ function basisInto(
     const den21 = dr2 + dl1;
     const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
     const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     values[0] = v0;
     values[1] = v1;
     values[2] = v2;
@@ -260,7 +260,7 @@ function basisInto(
     const den32 = dr3 + dl1;
     const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
     const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     values[0] = v0;
     values[1] = v1;
     values[2] = v2;
@@ -286,7 +286,7 @@ function basisInto(
     }
     values[level] = saved;
   }
-  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new Error('Knot arithmetic exceeded the finite range');
+  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
   return span - degree;
 }
 
@@ -301,7 +301,7 @@ function basisD1Into(
   lower: Float64Array, distancesLeft: Float64Array, distancesRight: Float64Array,
 ): number {
   if (!(Number.isFinite(parameter) && parameter >= left && parameter <= right)) {
-    throw new Error('Parameter is outside the knot domain');
+    throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   }
   const span = findSpan(knots, degree, count, parameter, right, hintSpan);
   if (parameter !== right && parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
@@ -314,7 +314,7 @@ function basisD1Into(
     const den = dr + dl;
     const v0 = den === 0 ? 0 : dr / den;
     const v1 = den === 0 ? 0 : dl / den;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     const delta = kr - kl;
     const t0 = delta === 0 ? 0 : (Number.isFinite(delta) ? 1 / delta : (1 / scale) / (kr / scale - kl / scale));
     if (!Number.isFinite(t0)) return -1;
@@ -340,7 +340,7 @@ function basisD1Into(
     const den21 = dr2 + dl1;
     const v1 = s0 + (den21 === 0 ? 0 : dr2 / den21) * n1;
     const v2 = (den21 === 0 ? 0 : dl1 / den21) * n1;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     const d0 = kr1 - kl2;
     const t0 = (d0 === 0 || n0 === 0) ? 0 : (Number.isFinite(d0) ? 2 * n0 / d0 : (2 * n0 / scale) / (kr1 / scale - kl2 / scale));
     const d1 = kr2 - kl1;
@@ -383,7 +383,7 @@ function basisD1Into(
     const den32 = dr3 + dl1;
     const v2 = s31 + (den32 === 0 ? 0 : dr3 / den32) * n22;
     const v3 = (den32 === 0 ? 0 : dl1 / den32) * n22;
-    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new Error('Knot arithmetic exceeded the finite range');
+    if (!(Number.isFinite(v0) && Number.isFinite(v1) && Number.isFinite(v2) && Number.isFinite(v3))) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
     const d0 = kr1 - kl3;
     const t0 = (d0 === 0 || n20 === 0) ? 0 : (Number.isFinite(d0) ? 3 * n20 / d0 : (3 * n20 / scale) / (kr1 / scale - kl3 / scale));
     const d1 = kr2 - kl2;
@@ -424,7 +424,7 @@ function basisD1Into(
     }
     values[level] = saved;
   }
-  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new Error('Knot arithmetic exceeded the finite range');
+  for (let i = 0; i <= degree; i++) if (!Number.isFinite(values[i])) throw new KernelError('Knot arithmetic exceeded the finite range', { code: 'NUMERICAL' });
   const start = span - degree;
   let prevTerm = 0;
   for (let i = 0; i < degree; i++) {
@@ -540,7 +540,7 @@ export function curveEvaluator(curve: Curve): (t: number) => Point {
         x += factor * pw[o + 1]; y += factor * pw[o + 2]; z += factor * pw[o + 3];
       }
     }
-    if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
+    if (!(Number.isFinite(weight) && weight > 0)) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
     const rx = x / weight, ry = y / weight, rz = z / weight;
     if (!(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz))) throw new Error('Evaluated coordinates must be finite');
     return [c0 ? k0 : rx, c1 ? k1 : ry, c2 ? k2 : rz];
@@ -591,7 +591,7 @@ function prepareSurface(surface: Surface): PreparedSurface {
 }
 
 function bezierBasisInto(deg: number, u: number, left: number, right: number, invSpan: number, b: Float64Array): void {
-  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new Error('Parameter is outside the knot domain');
+  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   const t = (u - left) * invSpan, s = 1 - t;
   if (deg === 1) { b[0] = s; b[1] = t; return; }
   if (deg === 2) { b[0] = s * s; b[1] = 2 * s * t; b[2] = t * t; return; }
@@ -600,7 +600,7 @@ function bezierBasisInto(deg: number, u: number, left: number, right: number, in
 }
 
 function bezierBasisD1Into(deg: number, u: number, left: number, right: number, invSpan: number, b: Float64Array, db: Float64Array): void {
-  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new Error('Parameter is outside the knot domain');
+  if (!(Number.isFinite(u) && u >= left && u <= right)) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   const t = (u - left) * invSpan, s = 1 - t;
   if (deg === 1) {
     b[0] = s; b[1] = t;
@@ -718,7 +718,7 @@ export function surfaceEvaluatorInto(surface: Surface): (u: number, v: number, o
         }
       }
     }
-    if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
+    if (!(Number.isFinite(weight) && weight > 0)) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
     const rx = x / weight, ry = y / weight, rz = z / weight;
     if (!(Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rz))) throw new Error('Evaluated coordinates must be finite');
     lastX = c0 ? k0 : rx; lastY = c1 ? k1 : ry; lastZ = c2 ? k2 : rz; hasOut = true;
@@ -759,7 +759,7 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
       } else {
         const su = basisD1Into(knotsU, du, nu, u, leftU, rightU, scaleU, hintU, bu, dbu, lowU, lu, ru);
         if (su < 0) {
-          if (!(Number.isFinite(v) && v >= leftV && v <= rightV)) throw new Error('Parameter is outside the knot domain');
+          if (!(Number.isFinite(v) && v >= leftV && v <= rightV)) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
           return false;
         }
         startU = su; hintU = su + du; lastU = u; keptU = true;
@@ -887,7 +887,7 @@ export function surfaceD1Into(surface: Surface): (u: number, v: number, out: Flo
         wv += bui * rvw; vx += bui * rvx; vy += bui * rvy; vz += bui * rvz;
       }
     }
-    if (!(Number.isFinite(weight) && weight > 0)) throw new Error('Rational denominator must be positive and finite');
+    if (!(Number.isFinite(weight) && weight > 0)) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
     const px = x / weight, py = y / weight, pz = z / weight;
     if (!(Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz))) throw new Error('Evaluated coordinates must be finite');
     const dux = (ux - wu * px) / weight, duy = (uy - wu * py) / weight, duz = (uz - wu * pz) / weight;

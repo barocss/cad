@@ -746,7 +746,14 @@ export function extractPartingLine(
     readonly directCavityCore: boolean;
   }
   const silhouetteEdges: SilhouetteEdgeInfo[] = [];
+  const cavityVerticalEdgeSet = new Set<string>();
+  const faceEdges = new Map<string, string[]>();
   for (const [eid, fids] of edgeFaces.entries()) {
+    for (const fid of fids) {
+      let fe = faceEdges.get(fid);
+      if (!fe) { fe = []; faceEdges.set(fid, fe); }
+      fe.push(eid);
+    }
     if (fids.length < 2) continue;
     const c0 = classByFace.get(fids[0]);
     const c1 = classByFace.get(fids[1]);
@@ -754,13 +761,131 @@ export function extractPartingLine(
     const directCavityCore =
       (c0 === 'cavity' && c1 === 'core') ||
       (c1 === 'cavity' && c0 === 'core');
+    const isCavityVertical =
+      (c0 === 'cavity' && c1 === 'vertical') ||
+      (c1 === 'cavity' && c0 === 'vertical');
+    if (isCavityVertical) cavityVerticalEdgeSet.add(eid);
     const isTransition =
       directCavityCore ||
-      (c0 === 'cavity' && c1 === 'vertical') ||
-      (c1 === 'cavity' && c0 === 'vertical') ||
+      isCavityVertical ||
       (c0 === 'core' && c1 === 'vertical') ||
       (c1 === 'core' && c0 === 'vertical');
     if (isTransition) silhouetteEdges.push({ eid, directCavityCore });
+  }
+
+  // Stepped non-planar parts (#4400): a vertical riser wall bridging two cavity terraces at distinct
+  // pull-axis heights has an upper cavity-vertical edge, a lower cavity-vertical edge, and vertical-vertical
+  // side edges on the outer perimeter. Cancel those interior step edges and add the vertical riser edges so
+  // the stepped terraces merge into one closed 3D non-planar outer parting loop.
+  const stepDropEdges = new Set<string>();
+  const stepAddRisers = new Set<string>();
+  const stepCandidateFaces: Array<{
+    readonly faceId: string;
+    readonly cvEdges: string[];
+    readonly vvEdges: string[];
+  }> = [];
+  for (const [fid, eids] of faceEdges.entries()) {
+    if (classByFace.get(fid) !== 'vertical') continue;
+    const cvEdges: string[] = [];
+    const vvEdges: string[] = [];
+    for (const eid of eids) {
+      const fids = edgeFaces.get(eid) ?? [];
+      if (fids.length < 2) continue;
+      const otherFid = fids[0] === fid ? fids[1] : fids[0];
+      const otherCat = classByFace.get(otherFid);
+      if (otherCat === 'cavity') cvEdges.push(eid);
+      else if (otherCat === 'vertical') vvEdges.push(eid);
+    }
+    if (cvEdges.length < 2 || vvEdges.length < 2) continue;
+    const edgeEndpoints = (eid: string): readonly [Point, Point] | null => {
+      const e = edgeById.get(eid);
+      if (!e) return null;
+      const p0 = vertexById.get(e.vertices[0])?.point;
+      const p1 = vertexById.get(e.vertices[1])?.point;
+      return p0 && p1 ? [p0, p1] : null;
+    };
+    const uvSegDist = (q: readonly [number, number], a: readonly [number, number], b: readonly [number, number]): number => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-12 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+      return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy);
+    };
+    // True vertical step riser walls have upper & lower cavity-vertical edges stacked directly
+    // over each other in UV projection (unlike outer side walls whose upper/lower edges sit side-by-side).
+    let hasStackedUvPair = false;
+    for (let i = 0; i < cvEdges.length && !hasStackedUvPair; i++) {
+      const epA = edgeEndpoints(cvEdges[i]);
+      if (!epA) continue;
+      const a0 = toLocal(epA[0], frame), a1 = toLocal(epA[1], frame);
+      const aMidW = 0.5 * (a0[2] + a1[2]);
+      const aMidUV: readonly [number, number] = [0.5 * (a0[0] + a1[0]), 0.5 * (a0[1] + a1[1])];
+      for (let j = i + 1; j < cvEdges.length; j++) {
+        const epB = edgeEndpoints(cvEdges[j]);
+        if (!epB) continue;
+        const b0 = toLocal(epB[0], frame), b1 = toLocal(epB[1], frame);
+        const bMidW = 0.5 * (b0[2] + b1[2]);
+        if (Math.abs(aMidW - bMidW) <= 1e-3) continue;
+        const bMidUV: readonly [number, number] = [0.5 * (b0[0] + b1[0]), 0.5 * (b0[1] + b1[1])];
+        if (
+          uvSegDist(aMidUV, [b0[0], b0[1]], [b1[0], b1[1]]) < 1e-2
+          || uvSegDist(bMidUV, [a0[0], a0[1]], [a1[0], a1[1]]) < 1e-2
+        ) {
+          hasStackedUvPair = true;
+          break;
+        }
+      }
+    }
+    if (!hasStackedUvPair) continue;
+    stepCandidateFaces.push({ faceId: fid, cvEdges, vvEdges });
+  }
+  if (stepCandidateFaces.length > 0) {
+    const allStepCvEdges = new Set(stepCandidateFaces.flatMap((sf) => sf.cvEdges));
+    // Collect vertex positions touched by non-step outer cavity-vertical edges
+    const nonStepCvVerts: Point[] = [];
+    for (const eid of cavityVerticalEdgeSet) {
+      if (allStepCvEdges.has(eid)) continue;
+      const e = edgeById.get(eid);
+      if (!e) continue;
+      const p0 = vertexById.get(e.vertices[0])?.point;
+      const p1 = vertexById.get(e.vertices[1])?.point;
+      if (p0) nonStepCvVerts.push(p0);
+      if (p1) nonStepCvVerts.push(p1);
+    }
+    const touchesOuterPerimeter = (pt: Point): boolean =>
+      nonStepCvVerts.some((vp) => vDist(pt, vp) < 1e-3);
+
+    for (const sf of stepCandidateFaces) {
+      const stepVerts: Point[] = [];
+      for (const eid of sf.cvEdges) {
+        const e = edgeById.get(eid);
+        if (!e) continue;
+        const p0 = vertexById.get(e.vertices[0])?.point;
+        const p1 = vertexById.get(e.vertices[1])?.point;
+        if (p0) stepVerts.push(p0);
+        if (p1) stepVerts.push(p1);
+      }
+      // Keep only vertical-vertical risers connecting two step vertices that lie on the outer perimeter
+      const outerRisers = sf.vvEdges.filter((eid) => {
+        const e = edgeById.get(eid);
+        if (!e) return false;
+        const p0 = vertexById.get(e.vertices[0])?.point;
+        const p1 = vertexById.get(e.vertices[1])?.point;
+        if (!p0 || !p1) return false;
+        const dw = Math.abs(toLocal(p0, frame)[2] - toLocal(p1, frame)[2]);
+        return dw > 1e-3 && touchesOuterPerimeter(p0) && touchesOuterPerimeter(p1);
+      });
+      if (outerRisers.length >= 2) {
+        for (const eid of sf.cvEdges) stepDropEdges.add(eid);
+        for (const eid of outerRisers) stepAddRisers.add(eid);
+      }
+    }
+  }
+  if (stepDropEdges.size > 0 && stepAddRisers.size > 0) {
+    for (let i = silhouetteEdges.length - 1; i >= 0; i--) {
+      if (stepDropEdges.has(silhouetteEdges[i].eid)) silhouetteEdges.splice(i, 1);
+    }
+    for (const eid of stepAddRisers) {
+      silhouetteEdges.push({ eid, directCavityCore: false });
+    }
   }
 
   const bounds = computeLocalBounds(part, frame);
@@ -1834,41 +1959,115 @@ export function buildMoldToolingSplit(options: MoldToolingSplitOptions): MoldToo
   let cavitySolid = cavityAfterPart;
   let coreSolid = coreAfterPart;
 
-  for (let i = 0; i < sideDirs.length; i++) {
-    const dir = sideDirs[i];
-    const sideFrame = buildPullFrame(dir);
-    const sBounds = computeLocalBounds(options.part, sideFrame);
-    const blockInSide = computeLocalBounds(fullBlockSolid, sideFrame);
-    const midSideW = 0.5 * (sBounds.minW + sBounds.maxW);
+  const sideFrames = sideDirs.map((dir) => buildPullFrame(dir));
+  const sideBoundsList = sideFrames.map((sf) => computeLocalBounds(options.part, sf));
+  const blockInSideList = sideFrames.map((sf) => computeLocalBounds(fullBlockSolid, sf));
 
-    const sliderUndercutFaceIds = undercutFaceStats
-      .filter((st) => {
-        // Compute max |n · e3| and W-extent along slider axis to handle both full 360° bores
-        // (near-zero mean normal) and split half-cylinder bores whose wall normals are orthogonal to e3 (#4355).
+  // Group near-identical sideCoreDirections (e.g. duplicate [+1,0,0] in #3943) so duplicate directions
+  // share the same undercut assignment and subsumed duplicates skip cleanly instead of creating fallback blocks.
+  const dirGroupOf: number[] = sideFrames.map((_, idx) => {
+    for (let j = 0; j < idx; j++) {
+      if (vDot(sideFrames[j].e3, sideFrames[idx].e3) > 0.999) return j;
+    }
+    return idx;
+  });
+  const distinctDirCount = new Set(dirGroupOf).size;
+
+  // For multi-directional side-cores (#4397), exclusively assign each undercut face to the single
+  // distinct slider direction along whose +e3 pull axis the face is unoccluded (prevents orthogonal bore mis-capture / die-lock).
+  const exclusiveFaceAssignment = new Map<string, number>();
+  if (distinctDirCount > 1) {
+    for (const st of undercutFaceStats) {
+      let bestSliderGroup = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < sideDirs.length; i++) {
+        if (dirGroupOf[i] !== i) continue;
+        const sideFrame = sideFrames[i];
+        const sBounds = sideBoundsList[i];
+        const midSideW = 0.5 * (sBounds.minW + sBounds.maxW);
+        const spanW = Math.max(1e-6, sBounds.maxW - sBounds.minW);
+
         let maxAbsDot = 0;
         let maxSampleW = -Infinity;
-        for (let k = 0; k < st.sampleNormals.length; k++) {
-          const d = Math.abs(vDot(st.sampleNormals[k], sideFrame.e3));
+        let unoccluded = 0;
+        const nSamples = st.samplePoints.length;
+        for (let k = 0; k < nSamples; k++) {
+          const sn = st.sampleNormals[k];
+          const sp = st.samplePoints[k];
+          const d = Math.abs(vDot(sn, sideFrame.e3));
           if (d > maxAbsDot) maxAbsDot = d;
-          const w = toLocal(st.samplePoints[k], sideFrame)[2];
+          const w = toLocal(sp, sideFrame)[2];
           if (w > maxSampleW) maxSampleW = w;
-        }
-        if (st.meanNormalLen < 0.05 && maxAbsDot <= 0.25) {
-          return sideDirs.length === 1 || maxSampleW > midSideW + 1e-6;
+          if (rayMesh) {
+            const origin: Point = [
+              sp[0] + sn[0] * 1e-3,
+              sp[1] + sn[1] * 1e-3,
+              sp[2] + sn[2] * 1e-3,
+            ];
+            if (!isRayOccludedByPart(rayMesh, origin, sideFrame.e3, st.faceId, 1e-3)) {
+              unoccluded++;
+            }
+          }
         }
         const dotSide = vDot(st.normal, sideFrame.e3);
-        if (dotSide < -sinMinDraft) return false;
-        if (dotSide > sinMinDraft) return true;
-        // Face is parallel to slider pull axis (e.g. half-cylinder or planar side-bore wall):
-        // assign if the face extends into the +e3 half of the part (e.g. through-hole or +e3 blind hole).
+        const isFullBore = st.meanNormalLen < 0.05 && maxAbsDot <= 0.25;
+        if (!isFullBore && dotSide < -sinMinDraft) continue;
+        const visFrac = rayMesh && nSamples > 0 ? unoccluded / nSamples : 1;
+        // Reject sliders whose pull direction is completely blocked by solid part material
+        if (rayMesh && visFrac <= 0) continue;
         const faceW = toLocal(st.centroid, sideFrame)[2];
-        return (
-          faceW > midSideW + 1e-6
-          || (maxAbsDot <= 0.25 && maxSampleW > midSideW + 1e-6)
-          || (sideDirs.length === 1 && faceW >= midSideW - 1e-6)
-        );
-      })
-      .map((st) => st.faceId);
+        const extFrac = (maxSampleW - midSideW) / (0.5 * spanW);
+        const centFrac = (faceW - midSideW) / (0.5 * spanW);
+        const alignedBonus = isFullBore || maxAbsDot <= 0.25 ? 0.5 : Math.max(0, dotSide);
+        const score = visFrac * 4.0 + alignedBonus + 0.5 * extFrac + 0.25 * centFrac;
+        if (score > bestScore) {
+          bestScore = score;
+          bestSliderGroup = i;
+        }
+      }
+      if (bestSliderGroup >= 0) {
+        exclusiveFaceAssignment.set(st.faceId, bestSliderGroup);
+      }
+    }
+  }
+
+  for (let i = 0; i < sideDirs.length; i++) {
+    const dir = sideDirs[i];
+    const sideFrame = sideFrames[i];
+    const sBounds = sideBoundsList[i];
+    const blockInSide = blockInSideList[i];
+    const midSideW = 0.5 * (sBounds.minW + sBounds.maxW);
+
+    const sliderUndercutFaceIds = distinctDirCount > 1
+      ? undercutFaceStats
+          .filter((st) => exclusiveFaceAssignment.get(st.faceId) === dirGroupOf[i])
+          .map((st) => st.faceId)
+      : undercutFaceStats
+          .filter((st) => {
+            // Compute max |n · e3| and W-extent along slider axis to handle both full 360° bores
+            // (near-zero mean normal) and split half-cylinder bores whose wall normals are orthogonal to e3 (#4355).
+            let maxAbsDot = 0;
+            let maxSampleW = -Infinity;
+            for (let k = 0; k < st.sampleNormals.length; k++) {
+              const d = Math.abs(vDot(st.sampleNormals[k], sideFrame.e3));
+              if (d > maxAbsDot) maxAbsDot = d;
+              const w = toLocal(st.samplePoints[k], sideFrame)[2];
+              if (w > maxSampleW) maxSampleW = w;
+            }
+            if (st.meanNormalLen < 0.05 && maxAbsDot <= 0.25) {
+              return true;
+            }
+            const dotSide = vDot(st.normal, sideFrame.e3);
+            if (dotSide < -sinMinDraft) return false;
+            if (dotSide > sinMinDraft) return true;
+            const faceW = toLocal(st.centroid, sideFrame)[2];
+            return (
+              faceW > midSideW + 1e-6
+              || (maxAbsDot <= 0.25 && maxSampleW > midSideW + 1e-6)
+              || faceW >= midSideW - 1e-6
+            );
+          })
+          .map((st) => st.faceId);
 
     const ucBounds = sliderUndercutFaceIds.length > 0
       ? computeFaceSetBoundsInFrame(options.part, new Set(sliderUndercutFaceIds), sideFrame)

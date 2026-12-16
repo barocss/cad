@@ -657,22 +657,72 @@ function joinRun(p: FlatSegment, s: FlatSegment, tol: number): FlatSegment | nul
 
 // ---- bends -------------------------------------------------------------------------------------------------------------
 function bendsOf(c: Ctx, skin: Set<string>, maps: Map<string, DevMap>, names: readonly { readonly name: string; readonly faces: readonly string[] }[]): FlatBend[] {
-  // A bend: the skin's pieces of one cylinder (its axis and radius), however they were reached.
-  const groups: { m: Extract<DevMap, { kind: 'cyl' }>; faces: string[] }[] = [];
+  // A bend: the skin's pieces of one cylinder (its axis and radius) sharing direction, developed sweep,
+  // and compatible bend identity/axial extent so multi-segment coaxial flanges stay distinct (#4385).
+  type CylMap = Extract<DevMap, { kind: 'cyl' }>;
+  interface BendPiece {
+    readonly f: string;
+    readonly m: CylMap;
+    readonly outSign: number;
+    readonly named: string | undefined;
+    readonly s0: number;
+    readonly s1: number;
+    readonly w0: number;
+    readonly w1: number;
+  }
+  const pieces: BendPiece[] = [];
   for (const f of skin) {
     const m = maps.get(f)!;
     if (m.kind !== 'cyl') continue;
-    const g = groups.find(x => Math.abs(x.m.rho - m.rho) <= c.tol && Math.abs(Math.abs(dot(x.m.a, m.a)) - 1) < 1e-12 && len(cross(sub(m.c, x.m.c), x.m.a)) <= c.tol);
-    if (g) g.faces.push(f); else groups.push({ m, faces: [f] });
+    let s0 = Infinity, s1 = -Infinity, w0 = Infinity, w1 = -Infinity;
+    for (const lid of c.faces.get(f)!.loops) for (const cid of c.loopsOf.get(lid)!) for (const p of samples(c.edges.get(c.co.get(cid)!.edge)!, 4)) {
+      const q = develop(m, p);
+      const s = (q[0] - m.o2[0]) * m.fa[0] + (q[1] - m.o2[1]) * m.fa[1];
+      const w = (q[0] - m.o2[0]) * m.fx[0] + (q[1] - m.o2[1]) * m.fx[1];
+      s0 = Math.min(s0, s); s1 = Math.max(s1, s); w0 = Math.min(w0, w); w1 = Math.max(w1, w);
+    }
+    const g = c.geo.get(f)! as Extract<FaceGeometry, { kind: 'cylinder' }>;
+    const fBase = baseName(nameOf(c, f));
+    const named = names.find(b => b.faces.some(x => baseName(x) === fBase))?.name;
+    pieces.push({ f, m, outSign: g.out, named, s0, s1, w0, w1 });
+  }
+
+  const groups: { m: CylMap; outSign: number; named: string | undefined; s0: number; s1: number; w0: number; w1: number; faces: string[] }[] = [];
+  for (const p of pieces) {
+    const g = groups.find(x => {
+      if (Math.abs(x.m.rho - p.m.rho) > c.tol) return false;
+      if (Math.abs(Math.abs(dot(x.m.a, p.m.a)) - 1) >= 1e-12) return false;
+      if (len(cross(sub(p.m.c, x.m.c), x.m.a)) > c.tol) return false;
+      if (x.outSign !== p.outSign) return false;
+      // Distinct named bend segments (e.g. fl1.seg0.bend vs fl1.seg1.bend) must never merge.
+      if (x.named && p.named && x.named !== p.named) return false;
+      // Project p's span into x.m's developed frame to compare axial continuity and bend sweep.
+      let ps0 = Infinity, ps1 = -Infinity, pw0 = Infinity, pw1 = -Infinity;
+      for (const lid of c.faces.get(p.f)!.loops) for (const cid of c.loopsOf.get(lid)!) for (const pt of samples(c.edges.get(c.co.get(cid)!.edge)!, 4)) {
+        const q = develop(p.m, pt);
+        const s = (q[0] - x.m.o2[0]) * x.m.fa[0] + (q[1] - x.m.o2[1]) * x.m.fa[1];
+        const w = (q[0] - x.m.o2[0]) * x.m.fx[0] + (q[1] - x.m.o2[1]) * x.m.fx[1];
+        ps0 = Math.min(ps0, s); ps1 = Math.max(ps1, s); pw0 = Math.min(pw0, w); pw1 = Math.max(pw1, w);
+      }
+      const wTol = Math.max(1e-3, c.tol * 10);
+      return Math.abs(pw0 - x.w0) <= wTol && Math.abs(pw1 - x.w1) <= wTol;
+    });
+    if (g) {
+      g.faces.push(p.f);
+      if (!g.named && p.named) g.named = p.named;
+      for (const lid of c.faces.get(p.f)!.loops) for (const cid of c.loopsOf.get(lid)!) for (const pt of samples(c.edges.get(c.co.get(cid)!.edge)!, 4)) {
+        const q = develop(p.m, pt);
+        const s = (q[0] - g.m.o2[0]) * g.m.fa[0] + (q[1] - g.m.o2[1]) * g.m.fa[1];
+        const w = (q[0] - g.m.o2[0]) * g.m.fx[0] + (q[1] - g.m.o2[1]) * g.m.fx[1];
+        g.s0 = Math.min(g.s0, s); g.s1 = Math.max(g.s1, s); g.w0 = Math.min(g.w0, w); g.w1 = Math.max(g.w1, w);
+      }
+    } else {
+      groups.push({ m: p.m, outSign: p.outSign, named: p.named, s0: p.s0, s1: p.s1, w0: p.w0, w1: p.w1, faces: [p.f] });
+    }
   }
   const out: FlatBend[] = [];
   let k = 0;
-  for (const { m, faces } of groups) {
-    let s0 = Infinity, s1 = -Infinity, w0 = Infinity, w1 = -Infinity;
-    for (const f of faces) for (const lid of c.faces.get(f)!.loops) for (const cid of c.loopsOf.get(lid)!) for (const p of samples(c.edges.get(c.co.get(cid)!.edge)!, 4)) {
-      const q = develop(maps.get(f)!, p), s = (q[0] - m.o2[0]) * m.fa[0] + (q[1] - m.o2[1]) * m.fa[1], w = (q[0] - m.o2[0]) * m.fx[0] + (q[1] - m.o2[1]) * m.fx[1];
-      s0 = Math.min(s0, s); s1 = Math.max(s1, s); w0 = Math.min(w0, w); w1 = Math.max(w1, w);
-    }
+  for (const { m, faces, s0, s1, w0, w1 } of groups) {
     const theta = (w1 - w0) / m.rn, inner = m.inner, names_ = faces.map(f => baseName(nameOf(c, f)));
     const g = c.geo.get(faces[0])! as Extract<FaceGeometry, { kind: 'cylinder' }>;
     const named = names.find(b => b.faces.some(x => names_.includes(baseName(x))));

@@ -460,9 +460,13 @@ function lensGap(
     gap = Math.max(gap, best);
     if (gap >= 1e-2 * chord) return null;
   }
+  const facePlanar = planeMapper(face) !== null;
   const seam = [e1, e2].some(e => {
     const other = otherAdjacentFace(e.id, face, faceByLoop, coedgesByEdge);
     if (!other || other.surface.kind === 'facets' || face.surface.kind === 'facets') return false;
+    // A planar face meeting a curved surface (e.g. a planar cap tangent to a rolling-ball fillet) is a
+    // real G1 transition between two distinct surfaces, never a D102 seam between patches of one smooth surface (#4394).
+    if (facePlanar !== (planeMapper(other) !== null)) return false;
     const [t0, t1] = curveDomain(e.curve), x = curveEvaluator(e.curve)((t0 + t1) / 2), n1 = normalAt(face, x), n2 = normalAt(other, x);
     return !!n1 && !!n2 && Math.acos(Math.min(1, Math.abs(n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2]))) < 1e-4;
   });

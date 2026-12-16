@@ -157,20 +157,30 @@ interface DirectoryEntry {
 // ---------------------------------------------------------------------------
 // Low-level IGES 80-column section & parameter tokenization
 
-function parseIntField(field: string, fallback = 0): number {
+function parseIntField(field: string | undefined, fallback = 0): number {
+  if (field === undefined) return fallback;
   const trimmed = field.trim();
   if (!trimmed) return fallback;
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    throw igesGeneralError('BAD_PARAMETER', `Non-integer IGES numeric field "${trimmed}".`);
+  }
   const value = Number.parseInt(trimmed, 10);
-  return Number.isFinite(value) ? value : fallback;
+  if (!Number.isFinite(value)) {
+    throw igesGeneralError('BAD_PARAMETER', `Non-finite IGES integer field "${trimmed}".`);
+  }
+  return value;
 }
 
 function parseIgesReal(token: string | undefined, fallback = 0): number {
-  if (!token) return fallback;
+  if (token === undefined) return fallback;
   const trimmed = token.trim();
   if (!trimmed) return fallback;
   const normalized = trimmed.replace(/[dD]/g, 'E');
   const value = Number(normalized);
-  return Number.isFinite(value) ? value : fallback;
+  if (!Number.isFinite(value)) {
+    throw igesGeneralError('BAD_PARAMETER', `Non-finite or non-numeric IGES real parameter "${trimmed}".`);
+  }
+  return value;
 }
 
 function tokenizeIgesRecords(
@@ -1045,6 +1055,7 @@ export function importGeneralIGES(
         return [curve];
       }
     } catch (err) {
+      if (isIGESGeneralError(err)) throw err;
       warnings.push({
         code: 'CURVE_CONVERSION_FAILED',
         entityType: entry.entityType,
@@ -1289,6 +1300,7 @@ export function importGeneralIGES(
         return makeRevolutionSurface(makeId('rev', dePtr), genCurves[0], a0, unit(axisDir), sa, ta);
       }
     } catch (err) {
+      if (isIGESGeneralError(err)) throw err;
       warnings.push({
         code: 'SURFACE_CONVERSION_FAILED',
         entityType: entry.entityType,
