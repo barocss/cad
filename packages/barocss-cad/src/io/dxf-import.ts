@@ -177,6 +177,8 @@ export interface DxfToSketchOptions {
   readonly ellipseMode?: 'nurbs' | 'polyline';
   /** Chord tolerance when `ellipseMode === 'polyline'` (in output units). Default `0.05`. */
   readonly chordTolerance?: number;
+  /** Maximum total expanded entities visited across all nested `INSERT` blocks (prevents DAG expansion bombs). Default `100_000`. */
+  readonly maxExpandedEntities?: number;
   /** Options forwarded to `parseDxf` when `source` is raw DXF text/bytes. */
   readonly importOptions?: DxfImportOptions;
 }
@@ -199,6 +201,7 @@ const BINARY_DXF_PREFIX = 'AutoCAD Binary DXF';
 const DEFAULT_MAX_PAIRS = 2_000_000;
 const DEFAULT_MAX_ENTITIES = 200_000;
 const DEFAULT_MAX_INSERT_DEPTH = 32;
+const DEFAULT_MAX_EXPANDED_ENTITIES = 100_000;
 const DEFAULT_CHAIN_TOLERANCE = 1e-4;
 const DEFAULT_CHORD_TOLERANCE = 0.05;
 const ZERO_XY: DxfXY = Object.freeze([0, 0] as const);
@@ -2310,6 +2313,13 @@ export function dxfToSketchCurves(
   const layerFilter = options.layers ? new Set(options.layers.map(l => l.toUpperCase())) : null;
   const expandInserts = options.expandInserts ?? true;
   const maxInsertDepth = options.maxInsertDepth ?? DEFAULT_MAX_INSERT_DEPTH;
+  const maxExpandedEntities = options.maxExpandedEntities ?? DEFAULT_MAX_EXPANDED_ENTITIES;
+  if (!Number.isInteger(maxExpandedEntities) || maxExpandedEntities < 1) {
+    throw dxfImportError('BUDGET', `maxExpandedEntities must be a positive integer, got ${maxExpandedEntities}`, {
+      diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+    });
+  }
+  let expandedEntityVisits = 0;
   const includeHatchBoundaries = options.includeHatchBoundaries ?? false;
   const chainTolerance = options.chainTolerance ?? DEFAULT_CHAIN_TOLERANCE;
   const ellipseMode = options.ellipseMode ?? 'nurbs';
@@ -2378,6 +2388,16 @@ export function dxfToSketchCurves(
   };
 
   const visitEntity = (e: DxfEntity, xf: Xf2, inheritedLayer: string, depth: number, stack: Set<string>) => {
+    expandedEntityVisits++;
+    if (expandedEntityVisits > maxExpandedEntities) {
+      throw dxfImportError('BUDGET', `DXF block expansion exceeded maxExpandedEntities (${maxExpandedEntities})`, {
+        diagnosticCode: 'DXF_BUDGET_EXCEEDED',
+        measured: expandedEntityVisits,
+        limit: maxExpandedEntities,
+        unit: 'count',
+        recoveryHint: 'Flatten exponential nested DXF INSERT blocks or increase maxExpandedEntities.',
+      });
+    }
     const layer = e.layer ?? inheritedLayer;
     if (e.type === 'insert') {
       if (!expandInserts) return;

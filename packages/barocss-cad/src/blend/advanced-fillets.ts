@@ -1103,7 +1103,31 @@ export function filletSetbackVertexBlend(
     );
   }
 
-  const id = options.id ?? 'setback_blend';
+  const baseId = options.id ?? 'setback_blend';
+  // Auto-disambiguate default/colliding id prefix against existing face/edge names on chained calls (#4334).
+  const existingNames = new Set<string>();
+  for (const f of body.faces) {
+    existingNames.add(f.id);
+    if (f.name) existingNames.add(f.name);
+  }
+  for (const e of body.edges) {
+    existingNames.add(e.id);
+    if (e.name) existingNames.add(e.name);
+  }
+  const hasPrefixCollision = (cand: string): boolean => {
+    const pDot = `${cand}.`;
+    const pUnder = `${cand}_`;
+    for (const nm of existingNames) {
+      if (nm === cand || nm.startsWith(pDot) || nm.startsWith(pUnder)) return true;
+    }
+    return false;
+  };
+  let id = baseId;
+  if (hasPrefixCollision(id)) {
+    let suffix = 2;
+    while (hasPrefixCollision(`${baseId}_${suffix}`)) suffix++;
+    id = `${baseId}_${suffix}`;
+  }
   const filletReports: FilletReport[] = [];
   const boundDeg = options.cornerBoundDeg ?? SETBACK_G1_ANGULAR_BOUND_DEG;
   const brep = finishBrepEdges(body, edgeNames, radiusMM, 'fillet', id, {

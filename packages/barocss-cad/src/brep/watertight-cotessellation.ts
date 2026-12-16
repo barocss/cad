@@ -858,7 +858,9 @@ export function verifyWatertightCoTessellation(
 
   const undirectedEdgeCounts = new Map<string, number>();
   const directedEdgeCounts = new Map<string, number>();
+  const edgeIndexByKey = new Map<string, number>();
   const uniqueEdges: [number, number][] = [];
+  const edgeOpposites: number[][] = [];
   let degenerateTriangleCount = 0;
 
   for (let t = 0; t < tCount; t++) {
@@ -870,17 +872,24 @@ export function verifyWatertightCoTessellation(
       continue;
     }
 
-    const triEdges: readonly [number, number][] = [
-      [a, b],
-      [b, c],
-      [c, a],
+    const triEdges: readonly [number, number, number][] = [
+      [a, b, c],
+      [b, c, a],
+      [c, a, b],
     ];
     for (let e = 0; e < 3; e++) {
       const u = triEdges[e][0];
       const v = triEdges[e][1];
+      const opp = triEdges[e][2];
       const uKey = cotessEdgeKeyPair(u, v);
       const prev = undirectedEdgeCounts.get(uKey) ?? 0;
-      if (prev === 0) uniqueEdges.push(u < v ? [u, v] : [v, u]);
+      if (prev === 0) {
+        edgeIndexByKey.set(uKey, uniqueEdges.length);
+        uniqueEdges.push(u < v ? [u, v] : [v, u]);
+        edgeOpposites.push([opp]);
+      } else {
+        edgeOpposites[edgeIndexByKey.get(uKey)!].push(opp);
+      }
       undirectedEdgeCounts.set(uKey, prev + 1);
 
       const dKey = cotessDirectedEdgeKey(u, v);
@@ -961,6 +970,7 @@ export function verifyWatertightCoTessellation(
       vi: number,
       u: number,
       v: number,
+      opps: readonly number[],
       minX: number,
       maxX: number,
       minY: number,
@@ -971,6 +981,11 @@ export function verifyWatertightCoTessellation(
       pB: Point,
     ): void => {
       if (vi === u || vi === v || visitedMark[vi] === stamp) return;
+      // If vi is already the opposite vertex of a triangle (u, v, vi) incident to edge (u, v),
+      // edges (u, vi) and (vi, v) already close the mesh at vi — not a topological T-junction (#4420, #4422).
+      for (let oi = 0; oi < opps.length; oi++) {
+        if (opps[oi] === vi) return;
+      }
       visitedMark[vi] = stamp;
       const px = pos[vi * 3];
       if (px < minX || px > maxX) return;
@@ -997,6 +1012,7 @@ export function verifyWatertightCoTessellation(
     for (let ei = 0; ei < uniqueEdges.length; ei++) {
       stamp++;
       const [u, v] = uniqueEdges[ei];
+      const opps = edgeOpposites[ei];
       const ax = pos[u * 3], ay = pos[u * 3 + 1], az = pos[u * 3 + 2];
       const bx = pos[v * 3], by = pos[v * 3 + 1], bz = pos[v * 3 + 2];
 
@@ -1022,7 +1038,7 @@ export function verifyWatertightCoTessellation(
               const list = vBuckets.get(cellKey(gx, gy, gz));
               if (!list) continue;
               for (let k = 0; k < list.length; k++) {
-                testVertexAgainstEdge(list[k], u, v, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+                testVertexAgainstEdge(list[k], u, v, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
               }
             }
           }
@@ -1050,7 +1066,7 @@ export function verifyWatertightCoTessellation(
                 const list = vBuckets.get(ck);
                 if (!list) continue;
                 for (let k = 0; k < list.length; k++) {
-                  testVertexAgainstEdge(list[k], u, v, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+                  testVertexAgainstEdge(list[k], u, v, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
                 }
               }
             }

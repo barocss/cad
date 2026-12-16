@@ -654,6 +654,16 @@ export function buildCurvedSurfaceChamfer(options: CurvedSurfaceChamferOptions):
     maxDistanceErrorBMM = Math.max(maxDistanceErrorBMM, Math.abs(len(sub(cB.point, spinePt)) - distanceB));
   }
 
+  // Refuse out-of-domain chamfer setbacks when contact curves cannot achieve the requested distances (#4334).
+  const distTolA = Math.max(0.05, distanceA * 0.02);
+  const distTolB = Math.max(0.05, distanceB * 0.02);
+  if (maxDistanceErrorAMM > distTolA || maxDistanceErrorBMM > distTolB) {
+    throw new BrepError(
+      'GEOMETRY',
+      `buildCurvedSurfaceChamfer: chamfer setback (${distanceA}, ${distanceB} mm) exceeds surface domain limits (distance error ${maxDistanceErrorAMM.toFixed(4)}, ${maxDistanceErrorBMM.toFixed(4)} mm)`,
+    );
+  }
+
   const fitA = fitCubicCurvePoles(contactPointsA, nPoles);
   const fitB = fitCubicCurvePoles(contactPointsB, nPoles);
   const chamferSurface: Surface = {
