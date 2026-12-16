@@ -487,9 +487,30 @@ export function analyzeGlbUvQuality(
   } = {},
 ): GlbUvReport {
   const triCount = Math.floor(indices.length / 3);
-  const vAfter = meta.vertexCountAfterSplit ?? Math.floor(positions.length / 3);
+  const posVerts = Math.floor(positions.length / 3);
+  const uvVerts = Math.floor(uvs.length / 2);
+  const maxVert = Math.min(posVerts, uvVerts);
+  const vAfter = meta.vertexCountAfterSplit ?? posVerts;
   const vBefore = meta.vertexCountBeforeSplit ?? vAfter;
   const chartCount = meta.chartCount ?? 1;
+
+  for (let t = 0; t < triCount; t++) {
+    for (let c = 0; c < 3; c++) {
+      const idx = Number(indices[t * 3 + c]);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= maxVert) {
+        throw new RangeError(`analyzeGlbUvQuality: triangle ${t} index ${idx} out of bounds for ${maxVert} vertices`);
+      }
+      if (
+        !Number.isFinite(Number(positions[idx * 3]))
+        || !Number.isFinite(Number(positions[idx * 3 + 1]))
+        || !Number.isFinite(Number(positions[idx * 3 + 2]))
+        || !Number.isFinite(Number(uvs[idx * 2]))
+        || !Number.isFinite(Number(uvs[idx * 2 + 1]))
+      ) {
+        throw new RangeError(`analyzeGlbUvQuality: non-finite position or UV at vertex ${idx}`);
+      }
+    }
+  }
 
   let totalArea3D = 0;
   let totalAreaUV = 0;

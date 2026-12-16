@@ -424,7 +424,9 @@ function evalConstraints(
       }
       case 'parallel': {
         const lA = getLine(c.lineA), lB = getLine(c.lineB);
-        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
+        if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'parallel', 1, []); break; }
+        const inv = 1 / (lenA * lenB);
         // Normalized cross product: (dxA * dyB - dyA * dxB) * inv
         push(c.id, 'parallel', (lA.dx * lB.dy - lA.dy * lB.dx) * inv, [
           [lA.a.ix, -lB.dy * inv], [lA.b.ix, lB.dy * inv], [lA.a.iy, lB.dx * inv], [lA.b.iy, -lB.dx * inv],
@@ -434,7 +436,9 @@ function evalConstraints(
       }
       case 'perpendicular': {
         const lA = getLine(c.lineA), lB = getLine(c.lineB);
-        const inv = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(lB.dx, lB.dy));
+        const lenA = Math.hypot(lA.dx, lA.dy), lenB = Math.hypot(lB.dx, lB.dy);
+        if (!(lenA > 1e-12) || !(lenB > 1e-12)) { push(c.id, 'perpendicular', 1, []); break; }
+        const inv = 1 / (lenA * lenB);
         push(c.id, 'perpendicular', (lA.dx * lB.dx + lA.dy * lB.dy) * inv, [
           [lA.a.ix, -lB.dx * inv], [lA.b.ix, lB.dx * inv], [lA.a.iy, -lB.dy * inv], [lA.b.iy, lB.dy * inv],
           [lB.a.ix, -lA.dx * inv], [lB.b.ix, lA.dx * inv], [lB.a.iy, -lA.dy * inv], [lB.b.iy, lA.dy * inv],
@@ -454,7 +458,11 @@ function evalConstraints(
       }
       case 'point-on-line': {
         const p = getPt(c.pointId), l = getLine(c.lineId);
-        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const lenL = Math.hypot(l.dx, l.dy);
+        if (!(lenL > 1e-12)) {
+          push(c.id, 'point-on-line', Math.hypot(p.x - l.a.x, p.y - l.a.y) + 1, []);
+          break;
+        }
         const ux = l.dx / lenL, uy = l.dy / lenL;
         const px = p.x - l.a.x, py = p.y - l.a.y;
         const cross = ux * py - uy * px;
@@ -528,7 +536,11 @@ function evalConstraints(
       }
       case 'tangent-line-circle': {
         const l = getLine(c.lineId), ci = getCircle(c.circleId);
-        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const lenL = Math.hypot(l.dx, l.dy);
+        if (!(lenL > 1e-12) || !(ci.r > 0)) {
+          push(c.id, 'tangent', Math.hypot(ci.center.x - l.a.x, ci.center.y - l.a.y) + Math.abs(ci.r) + 1, []);
+          break;
+        }
         const ux = l.dx / lenL, uy = l.dy / lenL;
         const cx = ci.center.x - l.a.x, cy = ci.center.y - l.a.y;
         const sd = ux * cy - uy * cx;
@@ -544,6 +556,7 @@ function evalConstraints(
       }
       case 'tangent-circle-circle': {
         const cA = getCircle(c.circleA), cB = getCircle(c.circleB);
+        if (!(cA.r > 0) || !(cB.r > 0)) { push(c.id, 'tangent-circle-circle', Math.abs(cA.r) + Math.abs(cB.r) + 1, []); break; }
         const dx = cB.center.x - cA.center.x, dy = cB.center.y - cA.center.y, d = Math.hypot(dx, dy) || 1e-12;
         if (c.mode === 'internal') {
           const dr = cA.r - cB.r;
@@ -576,7 +589,11 @@ function evalConstraints(
       }
       case 'tangent-line-arc': {
         const l = getLine(c.lineId), arc = getArc(c.arcId);
-        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const lenL = Math.hypot(l.dx, l.dy);
+        if (!(lenL > 1e-12) || !(arc.r > 0)) {
+          push(c.id, 'tangent-line-arc', Math.hypot(arc.center.x - l.a.x, arc.center.y - l.a.y) + Math.abs(arc.r) + 1, []);
+          break;
+        }
         const ux = l.dx / lenL, uy = l.dy / lenL;
         const cx = arc.center.x - l.a.x, cy = arc.center.y - l.a.y;
         const sd = ux * cy - uy * cx;
@@ -592,6 +609,7 @@ function evalConstraints(
       }
       case 'tangent-arc-arc': {
         const aA = getArc(c.arcA), aB = getArc(c.arcB);
+        if (!(aA.r > 0) || !(aB.r > 0)) { push(c.id, 'tangent-arc-arc', Math.abs(aA.r) + Math.abs(aB.r) + 1, []); break; }
         const dx = aB.center.x - aA.center.x, dy = aB.center.y - aA.center.y, d = Math.hypot(dx, dy) || 1e-12;
         if (c.mode === 'internal') {
           const dr = aA.r - aB.r;
@@ -751,6 +769,10 @@ function evalConstraints(
         };
         push(c.id, 'g1-spline-spline', evalG1(x), fdTerms(evalG1));
         push(c.id, 'g2-spline-spline', evalG2(x), fdTerms(evalG2));
+        break;
+      }
+      default: {
+        push((c as { id?: string }).id ?? 'unknown', 'unknown-constraint', 1, []);
         break;
       }
     }
@@ -1054,8 +1076,8 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   // Detect non-finite inputs (NaN/Infinity points, radii, or constraint parameters) before LM runs (#4204).
   const invalidConstraintIds = new Set<string>();
   let hasNonFiniteInput = sketch.points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))
-    || (sketch.circles ?? []).some(c => !Number.isFinite(c.radius))
-    || (sketch.arcs ?? []).some(a => !Number.isFinite(a.radius));
+    || (sketch.circles ?? []).some(c => !(Number.isFinite(c.radius) && c.radius > 0))
+    || (sketch.arcs ?? []).some(a => !(Number.isFinite(a.radius) && a.radius > 0));
   for (const c of allConstraints) {
     const bad = (c.kind === 'fixed' && (!Number.isFinite(c.x) || !Number.isFinite(c.y)))
       || ((c.kind === 'distance' || c.kind === 'length' || c.kind === 'angle' || c.kind === 'radius' || c.kind === 'arc-radius') && !Number.isFinite(c.value));

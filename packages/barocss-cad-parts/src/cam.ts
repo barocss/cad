@@ -119,6 +119,7 @@ function mtHalf(u: number): [number, number, number] {
 }
 /** The law's f, f', f'' at u ∈ [0, 1]. */
 export function camLaw(law: CamLaw, u: number): [number, number, number] {
+  if (!Number.isFinite(u)) fail('INVALID_INPUT', `camLaw normalized phase u must be finite (got ${String(u)})`);
   switch (law) {
     case 'uniform': return [u, 1, 0];
     case 'harmonic': return [(1 - Math.cos(Math.PI * u)) / 2, Math.PI / 2 * Math.sin(Math.PI * u), Math.PI * Math.PI / 2 * Math.cos(Math.PI * u)];

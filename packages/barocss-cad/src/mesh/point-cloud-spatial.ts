@@ -105,7 +105,10 @@ const DEFAULT_UNIFORM_COLOR: [number, number, number] = [0.22, 0.74, 0.97];
 
 /** Compute exact axis-aligned bounds of a flat XYZ point buffer. */
 export function computePointCloudBounds(positions: ArrayLike<number>, count = Math.floor(positions.length / 3)): PointCloudBounds {
-  if (count <= 0) {
+  if (!Number.isFinite(count) || count < 0 || count * 3 > positions.length) {
+    throw new RangeError(`computePointCloudBounds: invalid point count ${String(count)} for buffer length ${positions.length}`);
+  }
+  if (count === 0) {
     return { min: [0, 0, 0], max: [0, 0, 0] };
   }
   let minX = Infinity, minY = Infinity, minZ = Infinity;
@@ -114,6 +117,9 @@ export function computePointCloudBounds(positions: ArrayLike<number>, count = Ma
     const x = positions[3 * i];
     const y = positions[3 * i + 1];
     const z = positions[3 * i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      throw new RangeError(`computePointCloudBounds: non-finite coordinate at point ${i}`);
+    }
     if (x < minX) minX = x;
     if (y < minY) minY = y;
     if (z < minZ) minZ = z;
@@ -136,7 +142,14 @@ export function buildPointCloudOctree(positions: Float32Array | Float64Array, op
   const pointCount = Math.floor(positions.length / 3);
   const maxLeafPoints = Math.max(4, Math.floor(options.maxLeafPoints ?? DEFAULT_MAX_LEAF_POINTS));
   const maxDepth = Math.max(1, Math.min(20, Math.floor(options.maxDepth ?? DEFAULT_MAX_DEPTH)));
-  const bounds = options.bounds ?? computePointCloudBounds(positions, pointCount);
+  const computedBounds = computePointCloudBounds(positions, pointCount);
+  if (options.bounds) {
+    const { min, max } = options.bounds;
+    if (!min.every(Number.isFinite) || !max.every(Number.isFinite)) {
+      throw new RangeError('buildPointCloudOctree: options.bounds must contain finite coordinates');
+    }
+  }
+  const bounds = options.bounds ?? computedBounds;
   const order = new Uint32Array(pointCount);
   for (let i = 0; i < pointCount; i++) order[i] = i;
 

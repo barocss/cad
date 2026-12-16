@@ -64,8 +64,13 @@ export function planSCurveSegment1D(spec: SCurveSegmentSpec): SCurveSegmentProfi
   const aMax = spec.maxAccelMMPerSec2;
   const jMax = spec.maxJerkMMPerSec3;
 
-  if (!(D > 0) || !(vMax > 0) || !(aMax > 0) || !(jMax > 0)) {
-    throw new Error('SCurveSegmentSpec requires strictly positive distanceMM, maxVelocity, maxAccel, and maxJerk.');
+  if (
+    !(Number.isFinite(D) && D > 0)
+    || !(Number.isFinite(vMax) && vMax > 0)
+    || !(Number.isFinite(aMax) && aMax > 0)
+    || !(Number.isFinite(jMax) && jMax > 0)
+  ) {
+    throw new Error('SCurveSegmentSpec requires finite strictly positive distanceMM, maxVelocity, maxAccel, and maxJerk.');
   }
 
   let Tj: number;

@@ -39,8 +39,18 @@ export interface ScanDeviationHeatmap {
 /**
  * Fits a least-squares plane to a 3D scan point cloud via covariance matrix power/Jacobi eigen-decomposition.
  */
+function assertFiniteScanPoints(points: readonly ScanPoint3[], caller: string): void {
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new RangeError(`${caller}: non-finite point coordinate at index ${i}`);
+    }
+  }
+}
+
 export function fitPlaneFromPointCloud(points: readonly ScanPoint3[]): FittedPlanePrimitive {
   if (points.length < 3) throw new Error('Plane fitting requires at least 3 points');
+  assertFiniteScanPoints(points, 'fitPlaneFromPointCloud');
   let cx = 0, cy = 0, cz = 0;
   for (const p of points) { cx += p[0]; cy += p[1]; cz += p[2]; }
   const inv = 1 / points.length;
@@ -111,6 +121,7 @@ export function fitPlaneFromPointCloud(points: readonly ScanPoint3[]): FittedPla
  */
 export function fitSphereFromPointCloud(points: readonly ScanPoint3[]): FittedSpherePrimitive {
   if (points.length < 4) throw new Error('Sphere fitting requires at least 4 points');
+  assertFiniteScanPoints(points, 'fitSphereFromPointCloud');
   // Solve M * [2cx, 2cy, 2cz, r^2 - c^2]^T = b via 4x4 Gaussian elimination
   const M = Array.from({ length: 4 }, () => new Float64Array(5));
   for (const [x, y, z] of points) {

@@ -336,6 +336,12 @@ export function computeMinimumBoundingSphere3D(
   points: readonly BoundingPoint3[],
 ): BoundingSphere3D {
   if (points.length === 0) throw new Error('points must be non-empty.');
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new RangeError(`computeMinimumBoundingSphere3D: non-finite point coordinate at index ${i}`);
+    }
+  }
   if (points.length === 1) {
     return { center: points[0], radius: 0, diameter: 0, volume: 0, supportPoints: [points[0]] };
   }
