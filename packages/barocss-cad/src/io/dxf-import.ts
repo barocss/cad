@@ -1557,20 +1557,37 @@ function checkBlockCycles(blocks: readonly DxfBlock[]): void {
   const byName = new Map<string, DxfBlock>();
   for (const b of blocks) byName.set(b.name, b);
   const state = new Map<string, 1 | 2>();
-  const visit = (name: string) => {
-    const s = state.get(name);
-    if (s === 1) throw dxfImportError('BLOCK_CYCLE', `block ${JSON.stringify(name)} inserts itself directly or indirectly`);
-    if (s === 2) return;
-    state.set(name, 1);
-    const b = byName.get(name);
-    if (b) {
-      for (const e of b.entities) {
-        if (e.type === 'insert' && byName.has(e.block)) visit(e.block);
+  const stack: Array<{ name: string; entities: readonly DxfEntity[]; index: number }> = [];
+
+  for (const startBlock of blocks) {
+    if (state.get(startBlock.name) === 2) continue;
+    state.set(startBlock.name, 1);
+    stack.push({ name: startBlock.name, entities: startBlock.entities, index: 0 });
+
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      let pushedChild = false;
+      while (frame.index < frame.entities.length) {
+        const e = frame.entities[frame.index++];
+        if (e.type !== 'insert') continue;
+        const target = byName.get(e.block);
+        if (!target) continue;
+        const s = state.get(e.block);
+        if (s === 1) {
+          throw dxfImportError('BLOCK_CYCLE', `block ${JSON.stringify(e.block)} inserts itself directly or indirectly`);
+        }
+        if (s === 2) continue;
+        state.set(e.block, 1);
+        stack.push({ name: e.block, entities: target.entities, index: 0 });
+        pushedChild = true;
+        break;
+      }
+      if (!pushedChild) {
+        state.set(frame.name, 2);
+        stack.pop();
       }
     }
-    state.set(name, 2);
-  };
-  for (const b of blocks) visit(b.name);
+  }
 }
 
 /**
