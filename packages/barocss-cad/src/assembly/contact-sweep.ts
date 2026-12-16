@@ -100,13 +100,18 @@ export function sweepJointContactLimits(
     drives: { ...baseDrives, [options.mateId]: value },
   });
 
-  // Sample start, midpoint, and end poses to identify pairs that actually move relative to each other.
+  // Sample start, end, midpoint, and incommensurable/irrational interior fractions so periodic multi-turn
+  // (e.g. 0..720 deg) or rational gear-ratio motions never alias into false static-pair filtering (#4396).
   const solvedStart = solveAt(options.minValue);
-  const solvedMid = solveAt(0.5 * (options.minValue + options.maxValue));
   const solvedEnd = solveAt(options.maxValue);
+  const span = options.maxValue - options.minValue;
+  const probeFractions = [1 / (3 * Math.PI), 1 / Math.E, 0.5, Math.SQRT1_2, 1 - 1 / (5 * Math.PI)];
+  const probePoses = [
+    solvedStart.poses,
+    ...probeFractions.map(t => solveAt(options.minValue + span * t).poses),
+    solvedEnd.poses,
+  ];
   const pStart = solvedStart.poses;
-  const pMid = solvedMid.poses;
-  const pEnd = solvedEnd.poses;
 
   const partIds = Object.keys(pStart);
   const filteredStaticPairs: [string, string][] = [];
@@ -115,9 +120,15 @@ export function sweepJointContactLimits(
       const idA = partIds[i];
       const idB = partIds[j];
       const sig0 = relativeTransformSignature(pStart[idA], pStart[idB]);
-      const sigM = relativeTransformSignature(pMid[idA], pMid[idB]);
-      const sig1 = relativeTransformSignature(pEnd[idA], pEnd[idB]);
-      if (sameSignature(sig0, sigM) && sameSignature(sig0, sig1)) {
+      let isStatic = true;
+      for (let pi = 1; pi < probePoses.length; pi++) {
+        const sigK = relativeTransformSignature(probePoses[pi][idA], probePoses[pi][idB]);
+        if (!sameSignature(sig0, sigK)) {
+          isStatic = false;
+          break;
+        }
+      }
+      if (isStatic) {
         filteredStaticPairs.push([idA, idB]);
       }
     }

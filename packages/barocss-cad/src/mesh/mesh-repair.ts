@@ -73,6 +73,80 @@ export interface MeshRepairResult {
 
 // ---- shared analysis ------------------------------------------------------------------------------------------
 interface Mesh { P: number[]; T: number[]; nv: number }
+/**
+ * Identify vertex-disjoint, already-closed 2-manifold connected components in an indexed mesh so
+ * spatial welding closes open seams and intra-shell duplicates without merging separate tangent
+ * closed solids along shared contact lines or points (#4494).
+ */
+function closedManifoldWeldGroups(indices: ArrayLike<number>, n: number, count: number): Int32Array | null {
+  if (count < 4) return null;
+  const rawT = new Array<number>(count * 3);
+  for (let i = 0; i < count * 3; i++) {
+    const v = indices[i];
+    if (!(v >= 0 && v < n && Number.isInteger(v))) return null;
+    rawT[i] = v;
+  }
+  const sides = edgeSides(rawT, n);
+  const { of, count: numPieces } = pieces(rawT, sides);
+  if (numPieces <= 1) return null;
+  const closedManifold = new Uint8Array(numPieces).fill(1);
+  for (let g = 0; g < sides.count; g++) {
+    const s0 = sides.start[g], len = sides.start[g + 1] - s0;
+    if (len !== 2 || from(rawT, sides.half[s0]) === from(rawT, sides.half[s0 + 1])) {
+      for (let i = s0; i < s0 + len; i++) closedManifold[of[(sides.half[i] / 3) | 0]] = 0;
+    }
+  }
+  const vOwner = new Int32Array(n).fill(-1);
+  for (let t = 0; t < count; t++) {
+    const p = of[t];
+    for (let k = 0; k < 3; k++) {
+      const v = rawT[3 * t + k];
+      const prev = vOwner[v];
+      if (prev === -1) vOwner[v] = p;
+      else if (prev !== p) {
+        if (prev >= 0) closedManifold[prev] = 0;
+        closedManifold[p] = 0;
+        vOwner[v] = -2;
+      }
+    }
+  }
+  let closedCount = 0;
+  for (let p = 0; p < numPieces; p++) if (closedManifold[p]) closedCount++;
+  if (closedCount === 0) return null;
+  const groups = new Int32Array(n);
+  for (let v = 0; v < n; v++) {
+    const p = vOwner[v];
+    groups[v] = p >= 0 && closedManifold[p] ? p + 1 : 0;
+  }
+  return groups;
+}
+
+function weldVerticesByGroup(positions: ArrayLike<number>, n: number, weld: number, groups: Int32Array): { P: Float64Array; remap: Uint32Array } {
+  const byGroup = new Map<number, number[]>();
+  for (let v = 0; v < n; v++) {
+    const g = groups[v];
+    const list = byGroup.get(g);
+    if (list) list.push(v); else byGroup.set(g, [v]);
+  }
+  const outPos: number[] = [];
+  const remap = new Uint32Array(n);
+  for (const verts of byGroup.values()) {
+    const subCount = verts.length;
+    const subPos = new Float64Array(subCount * 3);
+    for (let i = 0; i < subCount; i++) {
+      const v = verts[i];
+      subPos[3 * i] = positions[3 * v];
+      subPos[3 * i + 1] = positions[3 * v + 1];
+      subPos[3 * i + 2] = positions[3 * v + 2];
+    }
+    const { P: subP, remap: subRemap } = weldVertices(subPos, subCount, weld);
+    const base = outPos.length / 3;
+    for (let i = 0; i < subP.length; i++) outPos.push(subP[i]);
+    for (let i = 0; i < subCount; i++) remap[verts[i]] = base + subRemap[i];
+  }
+  return { P: Float64Array.from(outPos), remap };
+}
+
 /** Welded (or not) positions and triangle corners, without the degenerate and duplicate triangles when asked. */
 function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null, s: MeshRepairSteps, counts: { welded: number; degenerate: number; duplicates: number }): Mesh {
   const n = positions.length / 3, count = indices ? indices.length / 3 : n / 3;
@@ -81,8 +155,10 @@ function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null
   for (let i = 0; i < positions.length; i++) { const x = positions[i]; if (!Number.isFinite(x)) throw meshBrepError('the mesh has a coordinate that is not a finite number'); if (Math.abs(x) > size) size = Math.abs(x); }
   const weld = s.weldDistance ?? Math.max(1e-9, size * 1e-6);
   let P: Float64Array, remap: Uint32Array;
-  if (s.weld !== false) ({ P, remap } = weldVertices(positions, n, weld));
-  else { P = Float64Array.from(positions); remap = new Uint32Array(n); for (let v = 0; v < n; v++) remap[v] = v; }
+  if (s.weld !== false) {
+    const groups = indices ? closedManifoldWeldGroups(indices, n, count) : null;
+    ({ P, remap } = groups ? weldVerticesByGroup(positions, n, weld, groups) : weldVertices(positions, n, weld));
+  } else { P = Float64Array.from(positions); remap = new Uint32Array(n); for (let v = 0; v < n; v++) remap[v] = v; }
   counts.welded = n - P.length / 3;
   const nv = P.length / 3, T: number[] = [], seen = new Map<number, number[]>();
   for (let t = 0; t < count; t++) {
