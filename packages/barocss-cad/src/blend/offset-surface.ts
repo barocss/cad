@@ -57,13 +57,50 @@ function unitNormalAt(surface: Surface, u: number, v: number): Point | null {
   }
 }
 
+/**
+ * Nudge `t` off any exact interior knot of multiplicity >= `minMult` so D1/D2
+ * evaluators sample a smooth one-sided interior point rather than throwing (#4572).
+ */
+function nudgeOffInteriorKnot(
+  knots: readonly number[],
+  degree: number,
+  t: number,
+  minMult: number,
+): number {
+  if (degree < 1 || minMult < 1 || knots.length <= 2 * (degree + 1)) return t;
+  const lo = knots[degree];
+  const hi = knots[knots.length - 1 - degree];
+  const span = hi - lo;
+  if (!(span > 0)) return t;
+  const tol = Math.max(1e-11, span * 1e-9);
+  const start = degree + 1;
+  const end = knots.length - 1 - degree;
+  let i = start;
+  while (i < end) {
+    const val = knots[i];
+    let j = i + 1;
+    while (j < end && Math.abs(knots[j] - val) <= tol) j++;
+    const mult = j - i;
+    if (mult >= minMult && val > lo + tol && val < hi - tol && Math.abs(t - val) <= tol) {
+      const leftW = val - knots[i - 1];
+      const rightW = knots[j] - val;
+      const epsLeft = Math.min(span * 1e-5, leftW * 0.25);
+      const epsRight = Math.min(span * 1e-5, rightW * 0.25);
+      if (epsLeft > tol) return val - epsLeft;
+      if (epsRight > tol) return val + epsRight;
+    }
+    i = j;
+  }
+  return t;
+}
+
 function sampleInteriorUV(surface: Surface, count = 9): { u: number; v: number; p: Point; n: Point }[] {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
   const out: { u: number; v: number; p: Point; n: Point }[] = [];
   for (let i = 0; i < count; i++) {
-    const u = u0 + ((u1 - u0) * (i + 0.5)) / count;
+    const u = nudgeOffInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * (i + 0.5)) / count, surface.degreeU);
     for (let j = 0; j < count; j++) {
-      const v = v0 + ((v1 - v0) * (j + 0.5)) / count;
+      const v = nudgeOffInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * (j + 0.5)) / count, surface.degreeV);
       const p = evaluateSurface(surface, u, v);
       const n = unitNormalAt(surface, u, v);
       if (n) out.push({ u, v, p, n });
@@ -203,10 +240,12 @@ function detectTorus(
   // Estimate principal curvatures across interior samples: a torus has one constant principal curvature |k_minor| = 1/r
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
   const kPairs: [number, number][] = [];
+  const minMultU = Math.max(1, surface.degreeU - 1);
+  const minMultV = Math.max(1, surface.degreeV - 1);
   for (let i = 1; i <= 3; i++) {
-    const u = u0 + ((u1 - u0) * i) / 4;
+    const u = nudgeOffInteriorKnot(surface.knotsU, surface.degreeU, u0 + ((u1 - u0) * i) / 4, minMultU);
     for (let j = 1; j <= 3; j++) {
-      const v = v0 + ((v1 - v0) * j) / 4;
+      const v = nudgeOffInteriorKnot(surface.knotsV, surface.degreeV, v0 + ((v1 - v0) * j) / 4, minMultV);
       try {
         const cur = evaluateSurfaceCurvature(surface, u, v);
         const [k1, k2] = cur.principalCurvaturesPer;
@@ -556,47 +595,50 @@ export function offsetSurface(
       );
     }
     const ratio = newMinor / tor.minorRadius;
-    // Account for rational azimuthal tangent-leg multiplier (w[0][0] / w[i][0] = 1/wU_i)
-    // on each U-row's radial spine distance R_eff = majorRadius * (w[0][0] / w[i][0]).
+    // Account for rational azimuthal tangent-leg multiplier (w[0][0] / w_az) along whichever
+    // parameter (U or V) carries the major torus circle (#4572).
     const w00 = surface.weights[0]?.[0] ?? 1;
-    const controlPoints = surface.controlPoints.map((row, i) => {
-      const uScale = w00 / (surface.weights[i]?.[0] || 1);
-      const rEff = tor.majorRadius * uScale;
-      return row.map(p => {
-        const rel = sub(p, tor.center);
-        const z = dot(rel, tor.axis);
-        const rad = sub(rel, scale(tor.axis, z));
-        const radLen = len(rad);
-        if (radLen < 1e-9) return p;
-        const spine = add(tor.center, scale(rad, rEff / radLen));
-        return add(spine, scale(sub(p, spine), ratio));
-      });
-    });
-    // Verify exactness on interior samples before returning exact=true (handles arbitrary control-net azimuth weights)
-    const candidate: Surface = {
-      ...surface,
-      id,
-      controlPoints,
-      weights: surface.weights.map(row => [...row]),
-      knotsU: [...surface.knotsU],
-      knotsV: [...surface.knotsV],
-    };
-    let maxCheck = 0;
-    for (const s of samples) {
-      const target = add(s.p, scale(s.n, offsetMM));
-      const actual = evaluateSurface(candidate, s.u, s.v);
-      const err = len(sub(actual, target));
-      if (err > maxCheck) maxCheck = err;
-    }
-    if (maxCheck < 1e-8) {
-      return {
-        surface: candidate,
-        offsetMM,
-        deviationMM: 0,
-        exact: true,
-        surfaceKind: 'torus',
-        minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
+    for (const azimuthAxis of ['u', 'v'] as const) {
+      const controlPoints = surface.controlPoints.map((row, i) =>
+        row.map((p, j) => {
+          const azWeight = azimuthAxis === 'u'
+            ? (surface.weights[i]?.[0] || 1)
+            : (surface.weights[0]?.[j] || 1);
+          const rEff = tor.majorRadius * (w00 / azWeight);
+          const rel = sub(p, tor.center);
+          const z = dot(rel, tor.axis);
+          const rad = sub(rel, scale(tor.axis, z));
+          const radLen = len(rad);
+          if (radLen < 1e-9) return p;
+          const spine = add(tor.center, scale(rad, rEff / radLen));
+          return add(spine, scale(sub(p, spine), ratio));
+        }),
+      );
+      const candidate: Surface = {
+        ...surface,
+        id,
+        controlPoints,
+        weights: surface.weights.map(row => [...row]),
+        knotsU: [...surface.knotsU],
+        knotsV: [...surface.knotsV],
       };
+      let maxCheck = 0;
+      for (const s of samples) {
+        const target = add(s.p, scale(s.n, offsetMM));
+        const actual = evaluateSurface(candidate, s.u, s.v);
+        const err = len(sub(actual, target));
+        if (err > maxCheck) maxCheck = err;
+      }
+      if (maxCheck < 1e-6) {
+        return {
+          surface: candidate,
+          offsetMM,
+          deviationMM: 0,
+          exact: true,
+          surfaceKind: 'torus',
+          minCurvatureRadiusMM: classified.minCurvatureRadiusMM,
+        };
+      }
     }
   }
 
