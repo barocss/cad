@@ -167,7 +167,9 @@ function signedOutwardNormalCurvature(
   direction3D: Point,
 ): { readonly point: Point; readonly normal: Point; readonly kappa: number } | null {
   try {
-    const d2 = evaluateSurfaceD2(surface, u, v);
+    const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, Math.max(1, surface.degreeU - 1));
+    const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, Math.max(1, surface.degreeV - 1));
+    const d2 = evaluateSurfaceD2(surface, su, sv);
     const rawN = cross(d2.du, d2.dv);
     const nLen = len(rawN);
     if (!(nLen > 1e-12)) return null;
@@ -372,6 +374,46 @@ export function analyzeSurfaceCurvature(
   };
 }
 
+/**
+ * Nudge parameter `t` away from an exact interior knot of multiplicity >= `minMult`
+ * (e.g. C0 interior knots for D1 where `minMult = degree`, or C1/C0 knots for D2 where `minMult = degree - 1`)
+ * so one-sided derivatives evaluate cleanly without throwing in `basisD1`/`basisD2` (#4569).
+ */
+function nudgeOffSingularInteriorKnot(
+  knots: readonly number[],
+  degree: number,
+  t: number,
+  minMult: number,
+): number {
+  if (degree < 1 || minMult < 1 || knots.length <= 2 * (degree + 1)) return t;
+  const lo = knots[degree];
+  const hi = knots[knots.length - 1 - degree];
+  const span = hi - lo;
+  if (!(span > 0)) return t;
+  const tol = Math.max(1e-11, span * 1e-9);
+  const start = degree + 1;
+  const end = knots.length - 1 - degree;
+  let i = start;
+  while (i < end) {
+    const val = knots[i];
+    let j = i + 1;
+    while (j < end && Math.abs(knots[j] - val) <= tol) j++;
+    const mult = j - i;
+    if (mult >= minMult && val > lo + tol && val < hi - tol && Math.abs(t - val) <= tol) {
+      const prev = knots[i - 1];
+      const next = knots[j];
+      const leftW = val - prev;
+      const rightW = next - val;
+      const epsLeft = Math.min(span * 1e-6, leftW * 0.25);
+      const epsRight = Math.min(span * 1e-6, rightW * 0.25);
+      if (epsLeft > tol) return val - epsLeft;
+      if (epsRight > tol) return val + epsRight;
+    }
+    i = j;
+  }
+  return t;
+}
+
 /** Fast deterministic closest-point UV inversion on a NURBS surface (coarse grid + damped Gauss-Newton). */
 function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly [number, number]): readonly [number, number] {
   const dom = surfaceDomain(surface);
@@ -412,7 +454,9 @@ function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly 
   let u = bestU;
   let v = bestV;
   for (let iter = 0; iter < 16; iter++) {
-    const ev = d1(u, v);
+    const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
+    const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
+    const ev = d1(su, sv);
     const r = sub(ev.point, target);
     const curD2 = dot(r, r);
     if (curD2 <= 1e-24) break;
@@ -531,14 +575,16 @@ export function checkEdgeContinuity(
 
   for (let i = 0; i < sampleCount; i++) {
     const frac = (i + 1) / (sampleCount + 1);
-    const param = t0 + (t1 - t0) * frac;
+    const rawParam = t0 + (t1 - t0) * frac;
+    const param = nudgeOffSingularInteriorKnot(edge.curve.knots, edge.curve.degree, rawParam, edge.curve.degree);
+    const evalFrac = t1 > t0 ? (param - t0) / (t1 - t0) : frac;
     const ed = edgeD1(param);
     const pt = ed.point;
 
     const resolveUv = (surf: Surface, pcurve: typeof pcurveA, sense: BrepCoedge['sense'], seed: readonly [number, number] | undefined): readonly [number, number] => {
       if (pcurve) {
         const [p0, p1] = curveDomain(pcurve);
-        const q = evaluateCurve(pcurve, p0 + (p1 - p0) * (sense === 'forward' ? frac : 1 - frac));
+        const q = evaluateCurve(pcurve, p0 + (p1 - p0) * (sense === 'forward' ? evalFrac : 1 - evalFrac));
         const cand: readonly [number, number] = [q[0], q[1]];
         try {
           if (dist(pt, evaluateSurface(surf, cand[0], cand[1])) <= g0TolMM) return cand;
@@ -553,8 +599,12 @@ export function checkEdgeContinuity(
     seedA = uvA;
     seedB = uvB;
 
-    const evA = d1A(uvA[0], uvA[1]);
-    const evB = d1B(uvB[0], uvB[1]);
+    const uA = nudgeOffSingularInteriorKnot(surfA.knotsU, surfA.degreeU, uvA[0], surfA.degreeU);
+    const vA = nudgeOffSingularInteriorKnot(surfA.knotsV, surfA.degreeV, uvA[1], surfA.degreeV);
+    const uB = nudgeOffSingularInteriorKnot(surfB.knotsU, surfB.degreeU, uvB[0], surfB.degreeU);
+    const vB = nudgeOffSingularInteriorKnot(surfB.knotsV, surfB.degreeV, uvB[1], surfB.degreeV);
+    const evA = d1A(uA, vA);
+    const evB = d1B(uB, vB);
     const gap = Math.max(dist(pt, evA.point), dist(pt, evB.point), dist(evA.point, evB.point));
     const nARaw = cross(evA.du, evA.dv);
     const nBRaw = cross(evB.du, evB.dv);

@@ -108,7 +108,7 @@ export function samples(): Sample[] {
     const base = block(100, 40, 10, [{ axis: 'z', center: [30, 20], radius: 4 }, { axis: 'z', center: [70, 20], radius: 4 }]);
     const finger = (): StudioDoc => ({ ...emptyDoc(), nodes: [{ kind: 'gear', module: 2, teeth: 20, faceWidth: 8, bore: 8, center: [0, 0], generator: 'spur-gear@0' } as ModelNode] });
     const doc: StudioDoc = { ...base,
-      instances: [part('left', 'left finger', finger(), [0, 0, 30]), part('right', 'right finger', finger(), [100, 0, 30])],
+      instances: [part('left', 'left finger', finger(), [0, 0, 30]), { ...part('right', 'right finger', finger(), [100, 0, 30]), rotation: [0, 0, 9] }],
       mates: [...turning('l', 'base', 'n2.side0', 'n1.top', 'left', 'n0.bore', 'n0.face0'), ...turning('r', 'base', 'n3.side0', 'n1.top', 'right', 'n0.bore', 'n0.face0')] };
     out.push({ id: 'gripper', title: 'Gear-coupled gripper', about: 'Two fingers on meshing gears of 20 teeth: the right one follows the left one, the other way round (1 : −1).',
       doc: { ...doc, robot: robot({ turning: ['base~left', 'base~right'] }, { 'base~left': within(30) }, [motion('grip', [{}, { 'base~left': 25 }, {}], DEG_LIMITS)]) } });
@@ -118,10 +118,11 @@ export function samples(): Sample[] {
     const d = conformance('four-bar');
     out.push({ id: 'four-bar', title: 'Four-bar linkage', about: 'A closed loop: turn the crank and the coupler and the rocker follow (one degree of freedom).', doc: { ...d, robot: robot({ turning: ['base~crank', 'crank~coupler', 'base~rocker'] }, {}, [motion('crank', [{}, { 'base~crank': 60 }, { 'base~crank': -60 }, {}], DEG_LIMITS)]) } });
   }
-  // Gear-driven joint: the kernel's 20 : 30 pair.
+  // Gear-driven joint: the kernel's 20 : 30 pair (half-tooth phase 180/30 = 6° on g2 so teeth mesh cleanly without initial overlap).
   {
     const d = conformance('urdf-gears');
-    out.push({ id: 'gear-joint', title: 'Gear-driven joint', about: 'A 20-tooth gear driving a 30-tooth one: the driven joint turns two thirds as far, the other way.', doc: { ...d, robot: robot({ turning: ['base~g1', 'base~g2'] }, {}, [motion('turn', [{}, { 'base~g1': 180 }, {}], DEG_LIMITS)]) } });
+    const phased: StudioDoc = { ...d, instances: d.instances?.map(i => i.id === 'g2' ? { ...i, rotation: [0, 0, 6] } : i) };
+    out.push({ id: 'gear-joint', title: 'Gear-driven joint', about: 'A 20-tooth gear driving a 30-tooth one: the driven joint turns two thirds as far, the other way.', doc: { ...phased, robot: robot({ turning: ['base~g1', 'base~g2'] }, {}, [motion('turn', [{}, { 'base~g1': 180 }, {}], DEG_LIMITS)]) } });
   }
   return out;
 }
