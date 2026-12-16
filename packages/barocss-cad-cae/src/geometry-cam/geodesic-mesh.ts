@@ -582,7 +582,28 @@ export function computeMeshGeodesicField(
   input: GeodesicMeshInput,
   options: GeodesicFieldOptions,
 ): GeodesicDistanceField {
-  let mesh = weldGeodesicMesh(input, options.weldTolerance ?? 1e-5);
+  const weldTol = options.weldTolerance ?? 1e-5;
+  if (!Number.isFinite(weldTol) || weldTol < 0) {
+    throw new RangeError(`computeMeshGeodesicField: weldTolerance must be finite and >= 0 (got ${String(weldTol)})`);
+  }
+  for (let i = 0; i < input.positions.length; i++) {
+    if (!Number.isFinite(input.positions[i])) {
+      throw new RangeError(`computeMeshGeodesicField: non-finite vertex coordinate at index ${i}`);
+    }
+  }
+  for (let i = 0; i < (options.sourcePoints?.length ?? 0); i++) {
+    const sp = options.sourcePoints![i];
+    if (!Number.isFinite(sp[0]) || !Number.isFinite(sp[1]) || !Number.isFinite(sp[2])) {
+      throw new RangeError(`computeMeshGeodesicField: sourcePoints[${i}] must have finite coordinates`);
+    }
+  }
+  for (let i = 0; i < (options.sourceVertices?.length ?? 0); i++) {
+    const sv = options.sourceVertices![i];
+    if (!Number.isInteger(sv) || sv < 0) {
+      throw new RangeError(`computeMeshGeodesicField: sourceVertices[${i}] must be a non-negative integer`);
+    }
+  }
+  let mesh = weldGeodesicMesh(input, weldTol);
   if (mesh.vertexCount === 0 || mesh.triangleCount === 0) {
     throw new Error('Geodesic mesh input contains no valid non-degenerate triangles.');
   }

@@ -226,6 +226,19 @@ export function solveThermalConduction3D(input: ThermalConductionInput): Thermal
   const bcMaxY = input.boundaries.maxY ?? { kind: 'insulated' };
   const bcMinZ = input.boundaries.minZ ?? { kind: 'insulated' };
   const bcMaxZ = input.boundaries.maxZ ?? { kind: 'insulated' };
+  for (const [faceLabel, bc] of [
+    ['minX', bcMinX], ['maxX', bcMaxX], ['minY', bcMinY], ['maxY', bcMaxY], ['minZ', bcMinZ], ['maxZ', bcMaxZ],
+  ] as const) {
+    if (bc.kind === 'fixed-temp' && !Number.isFinite(bc.tempC)) {
+      throw new RangeError(`Thermal boundary ${faceLabel}: tempC must be finite (got ${String(bc.tempC)})`);
+    }
+    if (bc.kind === 'heat-flux' && !Number.isFinite(bc.fluxWPerM2)) {
+      throw new RangeError(`Thermal boundary ${faceLabel}: fluxWPerM2 must be finite (got ${String(bc.fluxWPerM2)})`);
+    }
+    if (bc.kind === 'convection' && (!Number.isFinite(bc.hWPerM2K) || bc.hWPerM2K < 0 || !Number.isFinite(bc.ambientTempC))) {
+      throw new RangeError(`Thermal boundary ${faceLabel}: convection requires finite hWPerM2K >= 0 and finite ambientTempC`);
+    }
+  }
 
   // Face conductances per unit volume: G_face = k / (d^2) for interior, 2k / d^2 for Dirichlet wall half-cell
   const gx = k / (dx * dx);

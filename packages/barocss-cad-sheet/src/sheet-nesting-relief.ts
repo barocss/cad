@@ -523,9 +523,15 @@ export function nestSheetParts2D(
     if (!Array.isArray(p.outer) || p.outer.length < 3 || p.outer.some(pt => !Number.isFinite(pt[0]) || !Number.isFinite(pt[1]))) {
       throw new RangeError(`part '${p.id}' outer polygon must have at least 3 finite vertices`);
     }
+    if (p.rotationAnglesDeg && p.rotationAnglesDeg.some(a => !Number.isFinite(a))) {
+      throw new RangeError(`part '${p.id}' rotationAnglesDeg must contain only finite angles`);
+    }
     const qty = Math.max(0, Math.min(10000, Math.floor(p.quantity ?? 1)));
     const holes = p.holes ?? [];
     const outerArea = Math.abs(polygonSignedArea(p.outer));
+    if (!(outerArea > 1e-9)) {
+      throw new RangeError(`part '${p.id}' outer polygon has zero or degenerate area`);
+    }
     const holesArea = holes.reduce((s, h) => s + Math.abs(polygonSignedArea(h)), 0);
     const areaMM2 = Math.max(0, outerArea - holesArea);
     const cutLengthMM = polygonPerimeter(p.outer) + holes.reduce((s, h) => s + polygonPerimeter(h), 0);
@@ -850,7 +856,12 @@ export function simulateBendSequence(
   ) {
     throw new RangeError('press-brake tooling dimensions must be finite and valid');
   }
+  const seenFlangeIds = new Set<string>();
   for (const fl of enclosure.flanges) {
+    if (seenFlangeIds.has(fl.id)) {
+      throw new RangeError(`duplicate flange id '${fl.id}' in enclosure.flanges`);
+    }
+    seenFlangeIds.add(fl.id);
     if (fl.side !== 'front' && fl.side !== 'back' && fl.side !== 'left' && fl.side !== 'right') {
       throw new RangeError(`flange '${fl.id}' side must be front, back, left, or right (got "${String(fl.side)}")`);
     }
@@ -860,6 +871,13 @@ export function simulateBendSequence(
     if (fl.returnLipMM !== undefined && (!Number.isFinite(fl.returnLipMM) || !(fl.returnLipMM >= 0))) {
       throw new RangeError(`flange '${fl.id}' returnLipMM must be finite and non-negative`);
     }
+  }
+  const seenOrderIds = new Set<string>();
+  for (const id of order) {
+    if (seenOrderIds.has(id)) {
+      throw new RangeError(`duplicate flange id '${id}' in bend sequence order`);
+    }
+    seenOrderIds.add(id);
   }
   const flangeById = new Map(enclosure.flanges.map(f => [f.id, f]));
   const evalOrder = (seq: readonly string[]): {

@@ -226,6 +226,17 @@ export function computeMeshGeodesicField(
   if (nVerts === 0 || sourceVertexIndices.length === 0) {
     throw new Error('Mesh and sourceVertexIndices must be non-empty.');
   }
+  for (let i = 0; i < nVerts; i++) {
+    const v = mesh.vertices[i];
+    if (!Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+      throw new RangeError(`computeMeshGeodesicField: non-finite vertex coordinate at index ${i}`);
+    }
+  }
+  for (const sv of sourceVertexIndices) {
+    if (!Number.isInteger(sv) || sv < 0 || sv >= nVerts) {
+      throw new RangeError(`computeMeshGeodesicField: sourceVertexIndex ${String(sv)} out of bounds`);
+    }
+  }
 
   // Build undirected edge adjacency with Euclidean lengths
   const adj: Map<number, number>[] = Array.from({ length: nVerts }, () => new Map());

@@ -235,6 +235,17 @@ export function unwrapMeshConformalLscm(
   if (vertCount < 3 || triCount < 1) {
     throw new Error('unwrapMeshConformalLscm requires at least 3 vertices and 1 triangle.');
   }
+  for (let i = 0; i < vertCount * 3; i++) {
+    if (!Number.isFinite(input.positions[i])) {
+      throw new RangeError(`unwrapMeshConformalLscm: non-finite vertex coordinate at index ${i}`);
+    }
+  }
+  for (let i = 0; i < triCount * 3; i++) {
+    const idx = input.indices[i];
+    if (!Number.isInteger(idx) || idx < 0 || idx >= vertCount) {
+      throw new RangeError(`unwrapMeshConformalLscm: triangle index ${idx} out of bounds for ${vertCount} vertices`);
+    }
+  }
 
   const [pinA, pinB] = options.pinnedVertices ?? pickFarthestBoundaryPair(input.positions, input.indices, vertCount);
   if (pinA === pinB || pinA < 0 || pinB < 0 || pinA >= vertCount || pinB >= vertCount) {
