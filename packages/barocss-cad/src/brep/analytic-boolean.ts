@@ -1837,7 +1837,11 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       // for every θ, the curve is two closed branches.
       const w = cross(A.a, B.a), gap = Math.abs(dot(sub(B.c, A.c), unit(w)));
       if (gap >= A.r + B.r - tol) return;
-      if (Math.abs(A.r - B.r) <= tol && gap <= tol) {
+      const mitreTol = Math.min(
+        tol * 1e-2,
+        Math.max(1e-11 * Math.max(1, A.r, B.r), (tol * tol) / Math.max(1e-6, 2 * Math.max(A.r, B.r))),
+      );
+      if (Math.abs(A.r - B.r) <= mitreTol && gap <= mitreTol) {
         // Equal radii, axes meeting at O (two fillets meeting in a mitre): the points equally far from both
         // axes lie on the planes through O normal to a₁ − a₂ and a₁ + a₂ — two ellipses, on either cylinder.
         const d = sub(B.c, A.c), k = dot(A.a, B.a), sa = (dot(d, A.a) - k * dot(d, B.a)) / (1 - k * k), O = add(A.c, scale(A.a, sa));
@@ -1880,19 +1884,62 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
         for (const sign of [-1, 1]) paramCuts(th => point(th, sign), S.ref - Math.PI, S.ref + Math.PI);
         return;
       }
+      const emitPartialBranches = (rawZeros: number[]): void => {
+        const sorted = [...rawZeros].sort((a, b) => a - b);
+        const firstUp = disc(sorted[0] + Math.min(1e-6, (sorted[1] - sorted[0]) * 0.25)) > 0;
+        const ordered = firstUp ? sorted : [...sorted.slice(1), sorted[0] + TWO_PI];
+        for (let k = 0; k < ordered.length; k += 2) {
+          const ta = ordered[k], tb = ordered[k + 1], mid = (ta + tb) / 2, half = (tb - ta) / 2;
+          const at = (psi: number) => point(mid - half * Math.cos(psi), Math.sin(psi) >= 0 ? 1 : -1);
+          // Keep each return branch open for trim lookup at the loop's coincident start and end.
+          paramCuts(at, 0, Math.PI);
+          paramCuts(at, Math.PI, TWO_PI);
+        }
+      };
       if (!ds.some(v => v < -margin)) {
-        // The quadratic's discriminant only touches zero (equal radii with meeting axes: two ellipses
-        // crossing each other). At each double zero the signed root changes sign, so the two branches
-        // ±σ(θ)·√disc are smooth closed curves; they cross at the double zeros.
+        // The quadratic's discriminant either stays strictly positive, only touches zero (tangent
+        // double zero), or dips strictly below zero in a narrow band narrower than -margin (#4296).
         const at = (i: number) => S.ref - Math.PI + TWO_PI * i / N, doubles: number[] = [];
+        const narrowZeros: number[] = [];
+        let hasAmbiguousDip = false;
+        const doubleZeroTol = 1e-13 * L.r * L.r * qa + 1e-300;
         for (let i = 0; i < N; i++) {
           if (!(ds[i] <= ds[(i - 1 + N) % N] && ds[i] <= ds[(i + 1) % N] && ds[i] <= margin)) continue;
-          let lo = at(i - 1), hi = at(i + 1);
+          const leftBound = at(i - 1), rightBound = at(i + 1);
+          let lo = leftBound, hi = rightBound;
           for (let it = 0; it < 100; it++) { const m1 = hi - (hi - lo) * 0.6180339887, m2 = lo + (hi - lo) * 0.6180339887; if (disc(m1) < disc(m2)) hi = m2; else lo = m1; }
           const th = (lo + hi) / 2;
-          if (Math.abs(disc(th)) > 1e-14 * L.r ** 4 * qa + 1e-300) { march(); return; }
+          const dMin = disc(th);
+          if (dMin > doubleZeroTol) continue;
+          if (dMin < -doubleZeroTol) {
+            // Narrow strictly negative trough (e.g. equal-radius crossing cylinders with tiny axis offset, #4296):
+            // bracket outward to the nearest strictly positive samples and bisect both zero crossings.
+            let li = i - 1;
+            while (li > i - N && !(disc(at(li)) > 0)) li--;
+            let ri = i + 1;
+            while (ri < i + N && !(disc(at(ri)) > 0)) ri++;
+            if (!(disc(at(li)) > 0 && disc(at(ri)) > 0)) { hasAmbiguousDip = true; break; }
+            let l1 = at(li), h1 = th;
+            for (let it = 0; it < 80; it++) { const m = (l1 + h1) / 2; if (disc(m) > 0) l1 = m; else h1 = m; }
+            let l2 = th, h2 = at(ri);
+            for (let it = 0; it < 80; it++) { const m = (l2 + h2) / 2; if (disc(m) > 0) h2 = m; else l2 = m; }
+            const z1 = (l1 + h1) / 2, z2 = (l2 + h2) / 2;
+            if (!narrowZeros.some(z => Math.abs(z - z1) < 1e-11)) narrowZeros.push(z1);
+            if (!narrowZeros.some(z => Math.abs(z - z2) < 1e-11)) narrowZeros.push(z2);
+            continue;
+          }
           if (!doubles.some(z => Math.abs(z - th) < 1e-6)) doubles.push(th);
         }
+        if (hasAmbiguousDip) { march(); return; }
+        if (narrowZeros.length >= 2 && narrowZeros.length % 2 === 0 && doubles.length === 0) {
+          emitPartialBranches(narrowZeros);
+          return;
+        }
+        if (narrowZeros.length === 0 && doubles.length === 0) {
+          for (const sign of [-1, 1]) paramCuts(th => point(th, sign), S.ref - Math.PI, S.ref + Math.PI);
+          return;
+        }
+        if (narrowZeros.length > 0) { march(); return; }
         // Unequal radii (equal ones meeting in a mitre are taken above): the smaller cylinder touches the
         // larger one's wall from inside at each double zero, the curve's two loops meeting there where the
         // walls are tangent. Each root t±(θ) is continuous but turns a corner at the touch, so each is cut
@@ -1928,23 +1975,16 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       // θ = θm − Δ·cos ψ the square root at the interval's ends becomes smooth (1 − cos ψ ≈ ψ²/2), and
       // the branch is the sign of sin ψ.
       const zeros: number[] = [];
+      const zeroTol = 1e-12 * L.r * L.r * qa;
       for (let i = 0; i < N; i++) {
         const a0 = ds[i], a1 = ds[(i + 1) % N]; if ((a0 > 0) === (a1 > 0)) continue;
-        if (Math.min(Math.abs(a0), Math.abs(a1)) < margin && Math.abs(a0 - a1) < 2 * margin) { march(); return; }
+        if (Math.min(Math.abs(a0), Math.abs(a1)) < zeroTol && Math.abs(a0 - a1) < 2 * zeroTol) { march(); return; }
         let lo = S.ref - Math.PI + TWO_PI * i / N, hi = lo + TWO_PI / N; const up = a0 < a1;
         for (let it = 0; it < 80; it++) { const m = (lo + hi) / 2; if ((disc(m) > 0) === up) hi = m; else lo = m; }
         zeros.push((lo + hi) / 2);
       }
       if (zeros.length < 2 || zeros.length % 2) { march(); return; }
-      // Pair rising and falling zeros (disc > 0 between them, wrapping around the turn).
-      const firstUp = disc(zeros[0] + 1e-6) > 0, ordered = firstUp ? zeros : [...zeros.slice(1), zeros[0] + TWO_PI];
-      for (let k = 0; k < ordered.length; k += 2) {
-        const ta = ordered[k], tb = ordered[k + 1], mid = (ta + tb) / 2, half = (tb - ta) / 2;
-        const at = (psi: number) => point(mid - half * Math.cos(psi), Math.sin(psi) >= 0 ? 1 : -1);
-        // Keep each return branch open for trim lookup at the loop's coincident start and end.
-        paramCuts(at, 0, Math.PI);
-        paramCuts(at, Math.PI, TWO_PI);
-      }
+      emitPartialBranches(zeros);
       return;
     }
     const d = sub(B.c, A.c), dPerp = sub(d, scale(A.a, dot(d, A.a))), D = len(dPerp);

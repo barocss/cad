@@ -5,6 +5,7 @@
 // edge's curve is the first of its two faces' boundary curves (the other lies on it within the
 // tolerance). Surfaces trimmed inside their domain, and gaps wider than the tolerance, do not sew.
 import { assertValidBrep, buildBrep, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
+import { tessellateBrep } from './brep-tessellate.js';
 import { brepMassProperties } from './solid-mass.js';
 import { bindSymmetricMate } from '../core/kernel-ssot-utils.js';
 import { evaluateCurve, curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
@@ -194,7 +195,7 @@ function pairSides(
   return { mate, same, maxGap };
 }
 
-function orientShell(faceCount: number, adj: readonly (readonly [number, number])[]): Int8Array {
+function orientShellComponents(faceCount: number, adj: readonly (readonly [number, number])[]): { flip: Int8Array; components: number[][] } {
   const byFace: [number, number][][] = Array.from({ length: faceCount }, () => []);
   for (let k = 0; k < adj.length; k++) {
     // adj entries are packed as [fA, (fB << 1) | rel]
@@ -204,18 +205,58 @@ function orientShell(faceCount: number, adj: readonly (readonly [number, number]
     byFace[fB].push([fA, rel]);
   }
   const flip = new Int8Array(faceCount).fill(-1);
-  flip[0] = 0;
-  const queue = [0];
-  for (let q = 0; q < queue.length; q++) {
-    const f = queue[q];
-    for (const [g, rel] of byFace[f]) {
-      const want = flip[f] ^ rel;
-      if (flip[g] < 0) { flip[g] = want; queue.push(g); }
-      else if (flip[g] !== want) throw sewError('the surfaces cannot all face one way (the shell has one side, like a Möbius strip)');
+  const components: number[][] = [];
+  for (let start = 0; start < faceCount; start++) {
+    if (flip[start] >= 0) continue;
+    flip[start] = 0;
+    const queue = [start];
+    for (let q = 0; q < queue.length; q++) {
+      const f = queue[q];
+      for (const [g, rel] of byFace[f]) {
+        const want = flip[f] ^ rel;
+        if (flip[g] < 0) { flip[g] = want; queue.push(g); }
+        else if (flip[g] !== want) throw sewError('the surfaces cannot all face one way (the shell has one side, like a Möbius strip)');
+      }
     }
+    components.push(queue);
   }
-  if (flip.includes(-1)) throw sewError('the surfaces are not all joined into one shell');
+  return { flip, components };
+}
+
+function orientShell(faceCount: number, adj: readonly (readonly [number, number])[]): Int8Array {
+  const { flip, components } = orientShellComponents(faceCount, adj);
+  if (components.length > 1) throw sewError('the surfaces are not all joined into one shell');
   return flip;
+}
+
+function pointInsideClosedBrep(outer: Brep, pt: Point): boolean {
+  const mesh = tessellateBrep(outer);
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  const dx = 0.371390676, dy = 0.557086015, dz = 0.742781353;
+  const hits: number[] = [];
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const v0x = pos[a], v0y = pos[a + 1], v0z = pos[a + 2];
+    const e1x = pos[b] - v0x, e1y = pos[b + 1] - v0y, e1z = pos[b + 2] - v0z;
+    const e2x = pos[c] - v0x, e2y = pos[c + 1] - v0y, e2z = pos[c + 2] - v0z;
+    const hx = dy * e2z - dz * e2y, hy = dz * e2x - dx * e2z, hz = dx * e2y - dy * e2x;
+    const det = e1x * hx + e1y * hy + e1z * hz;
+    if (Math.abs(det) < 1e-14) continue;
+    const inv = 1 / det;
+    const sx = pt[0] - v0x, sy = pt[1] - v0y, sz = pt[2] - v0z;
+    const u = inv * (sx * hx + sy * hy + sz * hz);
+    if (u < 0 || u > 1) continue;
+    const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x;
+    const v = inv * (dx * qx + dy * qy + dz * qz);
+    if (v < 0 || u + v > 1) continue;
+    const t = inv * (e2x * qx + e2y * qy + e2z * qz);
+    if (t > 1e-9) hits.push(t);
+  }
+  hits.sort((a, b) => a - b);
+  let count = 0;
+  for (let i = 0; i < hits.length; i++) if (i === 0 || hits[i] - hits[i - 1] > 1e-7) count++;
+  return (count & 1) === 1;
 }
 
 export function sewSolid(req: SewSolidRequest): Brep {
@@ -395,60 +436,76 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     coedgeMap.set(sideMeta[j].coedgeKey, { edgeId: eid, baseForward: runsForward(sides, mate, same, j), pcurve: sameParam ? sideMeta[j].pcurve : null });
   }
 
-  const flip = orientShell(faceEntries.length, adj);
+  const { flip, components } = orientShellComponents(faceEntries.length, adj);
   const usedVerts = new Set<string>();
   for (const e of edges) { usedVerts.add(e.vertices[0]); usedVerts.add(e.vertices[1]); }
   const vertices: { id: string; point: Point }[] = [];
   for (let c = 0; c < corners.points.length; c++) {
     if (usedVerts.has(`${id}_v${c}`)) vertices.push({ id: `${id}_v${c}`, point: corners.points[c] });
   }
+  const edgeById = new Map(edges.map(e => [e.id, e]));
+  const vertexByIdAll = new Map(vertices.map(v => [v.id, v]));
 
   const brepTol = req.tolerance ?? Math.min(tol, Math.max(maxInputTol, maxObservedGap * 2));
 
-  const buildWith = (fl: Int8Array): Brep => {
-    const seenNames = new Map<string, number>();
-    const faces: BrepFaceInput[] = faceEntries.map(({ brepIdx, face, loopById }, fi) => {
-      const fFlip = fl[fi] === 1;
-      const loops: BrepLoopInput[] = face.loops.map(lid => {
-        const lp = loopById.get(lid)!;
-        const cids = fFlip ? [...lp.coedges].reverse() : lp.coedges;
-        return {
-          kind: lp.kind,
-          uses: cids.map(cid => {
-            const m = coedgeMap.get(`${brepIdx}:${cid}`)!;
-            return {
-              edge: m.edgeId,
-              sense: (m.baseForward !== fFlip) ? 'forward' : 'reversed',
-              ...(m.pcurve ? { pcurve: m.pcurve } : {}),
-            };
-          }),
-        };
-      });
-      const rawName = face.name ?? `${id}.surface${fi}`;
-      const nCount = (seenNames.get(rawName) ?? 0) + 1;
-      seenNames.set(rawName, nCount);
-      const name = nCount === 1 ? rawName : `${rawName}#${nCount}`;
-      const surf = face.surface.kind === 'surface' ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
+  const buildFaceInput = (fi: number, fl: Int8Array, seenNames: Map<string, number>): BrepFaceInput => {
+    const { brepIdx, face, loopById } = faceEntries[fi];
+    const fFlip = fl[fi] === 1;
+    const loops: BrepLoopInput[] = face.loops.map(lid => {
+      const lp = loopById.get(lid)!;
+      const cids = fFlip ? [...lp.coedges].reverse() : lp.coedges;
       return {
-        id: `${id}_f${fi}`,
-        name,
-        ...(face.color ? { color: face.color } : {}),
-        ...(!fFlip && face.analytic ? { analytic: face.analytic } : {}),
-        surface: surf,
-        sense: fFlip ? (face.sense === 'forward' ? 'reversed' : 'forward') : face.sense,
-        loops,
+        kind: lp.kind,
+        uses: cids.map(cid => {
+          const m = coedgeMap.get(`${brepIdx}:${cid}`)!;
+          return {
+            edge: m.edgeId,
+            sense: (m.baseForward !== fFlip) ? 'forward' : 'reversed',
+            ...(m.pcurve ? { pcurve: m.pcurve } : {}),
+          };
+        }),
       };
     });
+    const rawName = face.name ?? `${id}.surface${fi}`;
+    const nCount = (seenNames.get(rawName) ?? 0) + 1;
+    seenNames.set(rawName, nCount);
+    const name = nCount === 1 ? rawName : `${rawName}#${nCount}`;
+    const surf = face.surface.kind === 'surface' ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
+    return {
+      id: `${id}_f${fi}`,
+      name,
+      ...(face.color ? { color: face.color } : {}),
+      ...(!fFlip && face.analytic ? { analytic: face.analytic } : {}),
+      surface: surf,
+      sense: fFlip ? (face.sense === 'forward' ? 'reversed' : 'forward') : face.sense,
+      loops,
+    };
+  };
+
+  const buildComponentBrep = (comp: readonly number[], fl: Int8Array, suffix: string): Brep => {
+    const seenNames = new Map<string, number>();
+    const compFaces = comp.map(fi => buildFaceInput(fi, fl, seenNames));
+    const compEdgeIds = new Set<string>();
+    const compVertIds = new Set<string>();
+    for (const f of compFaces) {
+      for (const lp of f.loops) {
+        for (const u of lp.uses) {
+          compEdgeIds.add(u.edge);
+          const e = edgeById.get(u.edge)!;
+          compVertIds.add(e.vertices[0]);
+          compVertIds.add(e.vertices[1]);
+        }
+      }
+    }
     return buildBrep({
-      source: { family: 'sew', id },
+      source: { family: 'sew', id: `${id}_${suffix}` },
       tolerance: brepTol,
-      vertices,
-      edges,
-      bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_shell`, faces, closed: true }] }],
+      vertices: [...compVertIds].map(vid => vertexByIdAll.get(vid)!),
+      edges: [...compEdgeIds].map(eid => edgeById.get(eid)!),
+      bodies: [{ id: `${id}_${suffix}`, kind: 'solid', shells: [{ id: `${id}_${suffix}_shell`, faces: compFaces, closed: true }] }],
     });
   };
 
-  let brep = buildWith(flip);
   const posVol = (candidate: Brep): number => {
     try {
       const v = brepMassProperties(candidate, 1).volume;
@@ -457,13 +514,84 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       return 0;
     }
   };
-  let vol = posVol(brep);
-  if (!(vol > 0)) {
-    for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
-    brep = buildWith(flip);
-    vol = posVol(brep);
+
+  const buildWith = (fl: Int8Array, shellComps: readonly (readonly number[])[]): Brep => {
+    const seenNames = new Map<string, number>();
+    const shells = shellComps.map((comp, si) => ({
+      id: si === 0 ? `${id}_shell` : `${id}_shell_${si}`,
+      faces: comp.map(fi => buildFaceInput(fi, fl, seenNames)),
+      closed: true,
+    }));
+    return buildBrep({
+      source: { family: 'sew', id },
+      tolerance: brepTol,
+      vertices,
+      edges,
+      bodies: [{ id, kind: 'solid', shells }],
+    });
+  };
+
+  const minVol = brepTol * brepTol * brepTol;
+  if (components.length === 1) {
+    let brep = buildWith(flip, components);
+    let vol = posVol(brep);
+    if (!(vol > 0)) {
+      for (let k = 0; k < flip.length; k++) flip[k] ^= 1;
+      brep = buildWith(flip, components);
+      vol = posVol(brep);
+    }
+    if (!(vol > minVol)) throw sewError('the sewn shell encloses no volume');
+    assertValidBrep(brep);
+    return brep;
   }
-  if (!(vol > brepTol * brepTol * brepTol)) throw sewError('the sewn shell encloses no volume');
+
+  // Multi-shell solid (#4290): allow one outer closed shell with one or more enclosed inner cavity shells.
+  const compMeta: { comp: number[]; brep: Brep; vol: number; min: Point; max: Point; samplePt: Point }[] = [];
+  for (let ci = 0; ci < components.length; ci++) {
+    const comp = components[ci];
+    let cb = buildComponentBrep(comp, flip, `c${ci}`);
+    let cv = posVol(cb);
+    if (!(cv > 0)) {
+      for (const fi of comp) flip[fi] ^= 1;
+      cb = buildComponentBrep(comp, flip, `c${ci}`);
+      cv = posVol(cb);
+    }
+    if (!(cv > minVol)) throw sewError('the sewn shell encloses no volume');
+    const cMin: Point = [Infinity, Infinity, Infinity];
+    const cMax: Point = [-Infinity, -Infinity, -Infinity];
+    for (const v of cb.vertices) {
+      for (let d = 0; d < 3; d++) {
+        if (v.point[d] < cMin[d]) cMin[d] = v.point[d];
+        if (v.point[d] > cMax[d]) cMax[d] = v.point[d];
+      }
+    }
+    compMeta.push({ comp, brep: cb, vol: cv, min: cMin, max: cMax, samplePt: cb.vertices[0].point });
+  }
+
+  let outerIdx = 0;
+  for (let ci = 1; ci < compMeta.length; ci++) {
+    if (compMeta[ci].vol > compMeta[outerIdx].vol) outerIdx = ci;
+  }
+  const outer = compMeta[outerIdx];
+  const orderedComps: number[][] = [outer.comp];
+  for (let ci = 0; ci < compMeta.length; ci++) {
+    if (ci === outerIdx) continue;
+    const inner = compMeta[ci];
+    const boxInside =
+      inner.min[0] >= outer.min[0] - brepTol && inner.max[0] <= outer.max[0] + brepTol &&
+      inner.min[1] >= outer.min[1] - brepTol && inner.max[1] <= outer.max[1] + brepTol &&
+      inner.min[2] >= outer.min[2] - brepTol && inner.max[2] <= outer.max[2] + brepTol;
+    if (!boxInside || !pointInsideClosedBrep(outer.brep, inner.samplePt)) {
+      throw sewError('the surfaces are not all joined into one shell');
+    }
+    // Flip enclosed cavity shell inward so outward normals face into the void.
+    for (const fi of inner.comp) flip[fi] ^= 1;
+    orderedComps.push(inner.comp);
+  }
+
+  const brep = buildWith(flip, orderedComps);
+  const vol = posVol(brep);
+  if (!(vol > minVol)) throw sewError('the sewn shell encloses no volume');
   assertValidBrep(brep);
   return brep;
 }

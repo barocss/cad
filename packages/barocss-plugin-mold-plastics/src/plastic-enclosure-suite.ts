@@ -134,11 +134,11 @@ function frameFromPlane(plane: PlasticPlacementPlane): EnclosureFaceFrame {
     if (Math.hypot(proj[0], proj[1], proj[2]) > 1e-9) {
       u = unit(proj);
     } else {
-      const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
       u = unit(cross(ref, n));
     }
   } else {
-    const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const ref: Point = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
     u = unit(cross(ref, n));
   }
   const v = unit(cross(n, u));

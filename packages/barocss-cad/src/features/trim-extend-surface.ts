@@ -18,7 +18,7 @@ import {
 import {
   boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestPointOnCurve, closestSurfacePointUV,
   curve3FromBrepCurve, curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
-  intersectGFaces, normalizeBrepEdgeNames, subdivideGFaces, surfaceFrameAt,
+  intersectGFaces, normalizeBrepEdgeNames, projectCurve3CutsToGFace, subdivideGFaces, surfaceFrameAt,
   type BrepEdgeInput, type BrepVertexInput,
   type GFace, type SubdividedPiece,
 } from '../brep/freeform-surface-utils.js';
@@ -595,7 +595,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
           if (minD <= curveTouchTol) break;
         }
         if (minD <= curveTouchTol) {
-          te.face.cuts.push(curve3ToSegment2(te.face, k3, tol));
+          te.face.cuts.push(...projectCurve3CutsToGFace(te.face, k3, tol));
         }
       }
     }
