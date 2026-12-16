@@ -294,7 +294,14 @@ function fillHole(P: number[], loop: number[], coarse = 1): number[] | null {
   // Densities: each rim vertex's, the mean length of its two rim edges.
   const sigma = new Map<number, number>();
   // (Coarser than the rim when asked: each density scaled, so the patch's edges come out that much longer.)
-  for (let i = 0; i < n; i++) { const a = loop[(i + n - 1) % n], b = loop[i], c = loop[(i + 1) % n]; sigma.set(b, coarse * (dist(P, a, b) + dist(P, b, c)) / 2); }
+  let finiteRim = true;
+  for (let i = 0; i < n; i++) {
+    const a = loop[(i + n - 1) % n], b = loop[i], c = loop[(i + 1) % n];
+    const d = coarse * (dist(P, a, b) + dist(P, b, c)) / 2;
+    if (!Number.isFinite(d)) { finiteRim = false; break; }
+    sigma.set(b, d);
+  }
+  if (!finiteRim) return tris;
   const rim = new Set<number>();
   for (let i = 0; i < n; i++) { const a = loop[i], b = loop[(i + 1) % n]; rim.add(Math.min(a, b) * 1e9 + Math.max(a, b)); }
   tris = refine(P, tris, sigma, rim);
@@ -302,15 +309,51 @@ function fillHole(P: number[], loop: number[], coarse = 1): number[] | null {
   return tris;
 }
 /** Minimum total area triangulation of the loop (dynamic programming over its corners, O(n³)). */
-function minimumArea(P: number[], loop: number[]): number[] {
-  const n = loop.length, W = new Float64Array(n * n), K = new Int32Array(n * n).fill(-1);
+function minimumArea(P: number[], loop: number[]): number[] | null {
+  const n = loop.length;
+  if (n < 3) return null;
+  // Normalize loop coordinates to O(1) so extreme coordinates (>= 1e80) never overflow area2 into Infinity (#4488).
+  let maxAbs = 0;
+  for (let i = 0; i < n; i++) {
+    const o = 3 * loop[i];
+    const x = P[o], y = P[o + 1], z = P[o + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+    const m = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+    if (m > maxAbs) maxAbs = m;
+  }
+  const invScale = maxAbs > 0 ? 1 / maxAbs : 1;
+  const S = new Float64Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const o = 3 * loop[i];
+    S[3 * i] = P[o] * invScale;
+    S[3 * i + 1] = P[o + 1] * invScale;
+    S[3 * i + 2] = P[o + 2] * invScale;
+  }
+  const triArea = (ia: number, ib: number, ic: number): number => {
+    const ao = 3 * ia, bo = 3 * ib, co = 3 * ic;
+    const ux = S[bo] - S[ao], uy = S[bo + 1] - S[ao + 1], uz = S[bo + 2] - S[ao + 2];
+    const vx = S[co] - S[ao], vy = S[co + 1] - S[ao + 1], vz = S[co + 2] - S[ao + 2];
+    return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+  };
+  const W = new Float64Array(n * n), K = new Int32Array(n * n).fill(-1);
   for (let span = 2; span < n; span++) for (let i = 0; i + span < n; i++) {
     const j = i + span; let best = Infinity, at = -1;
-    for (let k = i + 1; k < j; k++) { const w = W[i * n + k] + W[k * n + j] + Math.sqrt(area2(P, loop[i], loop[k], loop[j])); if (w < best) { best = w; at = k; } }
+    for (let k = i + 1; k < j; k++) {
+      const w = W[i * n + k] + W[k * n + j] + triArea(i, k, j);
+      if (Number.isFinite(w) && w < best) { best = w; at = k; }
+    }
+    if (at <= i || at >= j) return null;
     W[i * n + j] = best; K[i * n + j] = at;
   }
   const out: number[] = [], todo: [number, number][] = [[0, n - 1]];
-  while (todo.length) { const [i, j] = todo.pop()!; if (j - i < 2) continue; const k = K[i * n + j]; out.push(loop[i], loop[k], loop[j]); todo.push([i, k], [k, j]); }
+  while (todo.length) {
+    const [i, j] = todo.pop()!;
+    if (j - i < 2) continue;
+    const k = K[i * n + j];
+    if (k <= i || k >= j) return null;
+    out.push(loop[i], loop[k], loop[j]);
+    todo.push([i, k], [k, j]);
+  }
   return out;
 }
 /** A long loop ear-clipped in its best-fitting plane (Newell normal), or null when that fails. */

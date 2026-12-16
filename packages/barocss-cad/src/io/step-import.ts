@@ -1600,6 +1600,7 @@ export function importStepSolidsFromData(
     if (e.type === 'LINE') return { kind: 'line', p: a, q: b };
     if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') {
       const f = frameOf(e.args[1]), ra = num(e.args[2]), rb = e.type === 'ELLIPSE' ? num(e.args[3]) : ra;
+      if (!(ra > 0 && rb > 0)) refuse(`${e.type} radius must be positive`);
       const ang = (p: Point) => { const d = sub(p, f.o); return Math.atan2(dot(d, f.y) / rb, dot(d, f.x) / ra); };
       // The curve runs counter-clockwise about its axis; the edge with it (same) or against it.
       const t0 = ang(a); let sweep = same ? wrap(ang(b) - t0) : -wrap(t0 - ang(b));
@@ -1632,7 +1633,11 @@ export function importStepSolidsFromData(
   const sweptOf = (source: Value): Swept | { line: Point; dir: Point } => {
     const { e, trimmed } = unwrapChain(source);
     if (e.type === 'LINE') return { line: pointOf(e.args[1]), dir: dirOf(get(e.args[2]).args[1]) };
-    if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') { const ra = num(e.args[2]); return { kind: 'conic', f: frameOf(e.args[1]), a: ra, b: e.type === 'ELLIPSE' ? num(e.args[3]) : ra }; }
+    if (e.type === 'CIRCLE' || e.type === 'ELLIPSE') {
+      const ra = num(e.args[2]), rb = e.type === 'ELLIPSE' ? num(e.args[3]) : ra;
+      if (!(ra > 0 && rb > 0)) refuse(`${e.type} radius must be positive`);
+      return { kind: 'conic', f: frameOf(e.args[1]), a: ra, b: rb };
+    }
     const rawCurve = bsplineOf(e);
     if (!rawCurve) return refuse(`surfaces swept by ${e.type} curves are not supported yet`);
     return { kind: 'curve', c: applyBsplineTrim(rawCurve, trimmed) };
@@ -1788,13 +1793,29 @@ export function importStepSolidsFromData(
       refuse(`OFFSET_SURFACE basis ${base.type} is not supported yet`);
     }
     if (e.type === 'PLANE') return { kind: 'plane', f: frameOf(e.args[1]) };
-    if (e.type === 'CYLINDRICAL_SURFACE') return { kind: 'cylinder', f: frameOf(e.args[1]), r: num(e.args[2]) };
+    if (e.type === 'CYLINDRICAL_SURFACE') {
+      const r = num(e.args[2]);
+      if (!(r > 0)) refuse('CYLINDRICAL_SURFACE radius must be positive');
+      return { kind: 'cylinder', f: frameOf(e.args[1]), r };
+    }
     if (e.type === 'CONICAL_SURFACE') {
       requireRadianCone(solid);
-      return { kind: 'cone', f: frameOf(e.args[1]), r: num(e.args[2]), tan: Math.tan(num(e.args[3])) };
+      const r = num(e.args[2]), semiAngle = num(e.args[3]), tan = Math.tan(semiAngle);
+      if (!(r >= 0) || !Number.isFinite(tan) || Math.abs(semiAngle) <= 0 || Math.abs(semiAngle) >= Math.PI / 2) {
+        refuse('CONICAL_SURFACE radius or semi-angle is invalid');
+      }
+      return { kind: 'cone', f: frameOf(e.args[1]), r, tan };
     }
-    if (e.type === 'SPHERICAL_SURFACE') return { kind: 'sphere', f: frameOf(e.args[1]), r: num(e.args[2]) };
-    if (e.type === 'TOROIDAL_SURFACE') return { kind: 'torus', f: frameOf(e.args[1]), R: num(e.args[2]), r: num(e.args[3]) };
+    if (e.type === 'SPHERICAL_SURFACE') {
+      const r = num(e.args[2]);
+      if (!(r > 0)) refuse('SPHERICAL_SURFACE radius must be positive');
+      return { kind: 'sphere', f: frameOf(e.args[1]), r };
+    }
+    if (e.type === 'TOROIDAL_SURFACE') {
+      const R = num(e.args[2]), r = num(e.args[3]);
+      if (!(R > 0 && r > 0)) refuse('TOROIDAL_SURFACE radii must be positive');
+      return { kind: 'torus', f: frameOf(e.args[1]), R, r };
+    }
     const bspline = bsplineSurfaceOf(e);
     if (bspline) return { kind: 'bspline', s: bspline };
     if (e.type === 'SURFACE_OF_LINEAR_EXTRUSION') {
