@@ -1174,8 +1174,8 @@ function insideIntervals(f: GFace, params: number[], at: (t: number) => P3, tol:
 }
 const overlaps = (A: [number, number][], B: [number, number][]) => A.flatMap(([a0, a1]) => B.flatMap(([b0, b1]) => { const lo = Math.max(a0, b0), hi = Math.min(a1, b1); return hi > lo ? [[lo, hi] as [number, number]] : []; }));
 
-/** Where a cut is tested for lying along its face's boundary, and where, then, for running off it too (D258). */
-const ON_BOUNDARY_AT = [0.2, 0.5, 0.8], PARTLY_OFF_AT = [0.05, 0.1, 0.35, 0.65, 0.9, 0.95];
+/** Where a cut is tested for lying along its face's boundary, and where, then, for running off it too (D258, #4283). */
+const ON_BOUNDARY_AT = [0.2, 0.5, 0.8], PARTLY_OFF_AT = [0, 0.05, 0.1, 0.35, 0.65, 0.9, 0.95, 1];
 class DegenerateRays extends BrepError { constructor() { super('GEOMETRY', 'analytic Boolean: every test ray was degenerate'); } }
 class StitchIncidenceError extends BrepError { constructor(detail: string) { super('TOPOLOGY', detail); } }
 class Refused extends BrepError { constructor(detail: string) { super('GEOMETRY', 'analytic Boolean: ' + detail); } }

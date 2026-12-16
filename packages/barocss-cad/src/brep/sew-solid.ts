@@ -387,6 +387,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
   const rawSides: Side[] = [];
   const rawSideMeta: { brepIdx: number; coedgeKey: string; pcurve: Curve | null; origTol: number }[] = [];
 
+  const seenEdgeNames = new Map<string, number>();
   for (let bi = 0; bi < breps.length; bi++) {
     const b = breps[bi];
     const loopById = new Map(b.loops.map(l => [l.id, l]));
@@ -416,9 +417,22 @@ export function sewBreps(req: SewBrepsRequest): Brep {
         const eid = `${id}_e${edges.length}`;
         const c0 = weldTrack(vertexById.get(e.vertices[0])!.point);
         const c1 = weldTrack(vertexById.get(e.vertices[1])!.point);
+        let edgeName: string | undefined;
+        if (e.name) {
+          // Deduplicate preserved internal shared edge names across multi-sheet inputs (#4578).
+          let count = (seenEdgeNames.get(e.name) ?? 0) + 1;
+          let cand = count === 1 ? e.name : `${e.name}#${count}`;
+          while (seenEdgeNames.has(cand)) {
+            count++;
+            cand = `${e.name}#${count}`;
+          }
+          seenEdgeNames.set(e.name, count);
+          seenEdgeNames.set(cand, 1);
+          edgeName = cand;
+        }
         edges.push({
           id: eid,
-          ...(e.name ? { name: e.name } : {}),
+          ...(edgeName ? { name: edgeName } : {}),
           curve: { ...e.curve, id: eid },
           vertices: [`${id}_v${c0}`, `${id}_v${c1}`],
           ...(e.tolerance !== undefined ? { tolerance: e.tolerance } : {}),
@@ -605,9 +619,14 @@ export function sewBreps(req: SewBrepsRequest): Brep {
       };
     });
     const rawName = face.name ?? `${id}.surface${fi}`;
-    const nCount = (seenNames.get(rawName) ?? 0) + 1;
+    let nCount = (seenNames.get(rawName) ?? 0) + 1;
+    let name = nCount === 1 ? rawName : `${rawName}#${nCount}`;
+    while (seenNames.has(name)) {
+      nCount++;
+      name = `${rawName}#${nCount}`;
+    }
     seenNames.set(rawName, nCount);
-    const name = nCount === 1 ? rawName : `${rawName}#${nCount}`;
+    seenNames.set(name, 1);
     const surf = face.surface.kind === 'surface' ? { ...face.surface, id: `${id}_s${fi}` } : face.surface;
     return {
       id: `${id}_f${fi}`,

@@ -650,15 +650,120 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
     }
   }
 
-  const pieces = subdivideGFaces(targetEntries, tol);
-  if (!pieces.length) {
+  const rawPieces = subdivideGFaces(targetEntries, tol);
+  if (!rawPieces.length) {
     throw new TrimExtendError('GEOMETRY', 'trimming produced no valid surface regions');
   }
+  // Collapse microscopic corner overshoot hairpins and detours (~1e-6 mm from independent
+  // box-wall intersection traces on freeform NURBS sheets) before checking for macroscopic
+  // dangling partial cuts (#4576, #4406).
+  const snap = Math.max(tol * 20, 1e-4);
+  const microSpur3Tol = Math.max(tol * 50, 1e-3);
+  const segSpan3Of = (face: GFace, seg: CurveSegment2): number => {
+    const p0 = to3(face, segStart(seg));
+    const p1 = to3(face, segEnd(seg));
+    const pm = to3(face, segAtAny(seg, 0.5));
+    return Math.max(len(sub(p1, p0)), len(sub(pm, p0)), len(sub(p1, pm)));
+  };
+  const ringDiam3Of = (face: GFace, ring: readonly CurveSegment2[]): number => {
+    if (!ring.length) return 0;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const seg of ring) {
+      for (const uv of [segStart(seg), segAtAny(seg, 0.5), segEnd(seg)]) {
+        const p = to3(face, uv);
+        if (p[0] < minX) minX = p[0];
+        if (p[1] < minY) minY = p[1];
+        if (p[2] < minZ) minZ = p[2];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] > maxY) maxY = p[1];
+        if (p[2] > maxZ) maxZ = p[2];
+      }
+    }
+    return Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+  };
+  const pruneMicroCornerDetours = (face: GFace, ring: readonly CurveSegment2[]): CurveSegment2[] => {
+    let out = [...ring];
+    // 1. Remove any maximal contiguous run of microscopic corner-overshoot segments whose
+    //    preceding and following macroscopic segments already meet within microSpur3Tol in 3D.
+    if (out.length >= 4) {
+      const spans = out.map(seg => segSpan3Of(face, seg));
+      const macroIdx: number[] = [];
+      for (let i = 0; i < spans.length; i++) {
+        if (spans[i] > microSpur3Tol) macroIdx.push(i);
+      }
+      if (macroIdx.length >= 2 && macroIdx.length < out.length) {
+        const cleaned: CurveSegment2[] = [];
+        for (let k = 0; k < macroIdx.length; k++) {
+          const cur = macroIdx[k];
+          const nxt = macroIdx[(k + 1) % macroIdx.length];
+          cleaned.push(out[cur]);
+          const runIndices: number[] = [];
+          let idx = (cur + 1) % out.length;
+          while (idx !== nxt) {
+            runIndices.push(idx);
+            idx = (idx + 1) % out.length;
+          }
+          if (runIndices.length > 0) {
+            const pEnd = to3(face, segEnd(out[cur]));
+            const pNext = to3(face, segStart(out[nxt]));
+            if (len(sub(pNext, pEnd)) > microSpur3Tol) {
+              for (const ri of runIndices) cleaned.push(out[ri]);
+            }
+          }
+        }
+        out = cleaned;
+      }
+    }
+    // 2. Also collapse any remaining adjacent exact retracing micro-hairpin pair.
+    let changed = true;
+    while (changed && out.length >= 4) {
+      changed = false;
+      const n = out.length;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const a = out[i], b = out[j];
+        const a0 = segStart(a), a1 = segEnd(a), am = segAtAny(a, 0.5);
+        const b0 = segStart(b), b1 = segEnd(b), bm = segAtAny(b, 0.5);
+        if (
+          Math.hypot(a0[0] - b1[0], a0[1] - b1[1]) <= snap
+          && Math.hypot(a1[0] - b0[0], a1[1] - b0[1]) <= snap
+          && Math.hypot(am[0] - bm[0], am[1] - bm[1]) <= snap
+          && segSpan3Of(face, a) <= microSpur3Tol
+        ) {
+          if (j > i) {
+            out.splice(i, 2);
+          } else {
+            out.pop();
+            out.shift();
+          }
+          changed = true;
+          break;
+        }
+      }
+    }
+    return out;
+  };
+
+  const pieces: SubdividedPiece[] = rawPieces.map(p => {
+    const hasMacroDivision = rawPieces.length > 1
+      || p.region.holes.some(h => ringDiam3Of(p.face, h) > microSpur3Tol * 10);
+    const filteredHoles = hasMacroDivision
+      ? p.region.holes.filter(h => ringDiam3Of(p.face, h) > microSpur3Tol)
+      : p.region.holes;
+    return {
+      ...p,
+      region: {
+        outer: pruneMicroCornerDetours(p.face, p.region.outer),
+        holes: filteredHoles.map(h => pruneMicroCornerDetours(p.face, h)),
+      },
+    };
+  });
+
   // Detect dangling partial intersection cuts that form 0-area slit holes or self-retracing spurs
   // without completely dividing a face, throwing a structured TrimExtendError instead of leaking
   // self-touching slit loops into strict B-Rep validation (#4406).
   const ringHasSelfRetracingSpur = (ring: readonly CurveSegment2[]): boolean => {
-    const snap = Math.max(tol * 20, 1e-4);
     for (let i = 0; i < ring.length; i++) {
       const a0 = segStart(ring[i]), a1 = segEnd(ring[i]), am = segAtAny(ring[i], 0.5);
       for (let j = i + 1; j < ring.length; j++) {
