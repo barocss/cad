@@ -251,6 +251,10 @@ export function jointTree(input: TreeInput): JointTree {
   // The tree: grown from the base, each step taking the pair that leaves the least freedom (Prim's, weighted by the
   // pair's degrees of freedom; ties in the document's order), so a loose mate closes a loop rather than replacing a
   // joint. A pair met again is a loop.
+  const isWorldFixed = (p: string): boolean => {
+    const h = hostOf(p);
+    return h === BASE || grounded.includes(h);
+  };
   const motions = new Map<string, PairMotion>();
   for (const [k, ms] of pairs) {
     // Cam is not a constraint-row joint, but a same-pair cam still makes an explicit connector joint coupled.
@@ -261,12 +265,12 @@ export function jointTree(input: TreeInput): JointTree {
     const motion = pairMotion(ms, input.tables, placed, L);
     if (motion.universal && settings.joints?.[k]) {
       motions.set(k, { unsupported: 'pair-level universal limits or ratings; set each explicit axis key (#0 a.Z, #1 b.X) instead' });
-    } else if (motion.universal && [motion.universal.a.part, motion.universal.b.part].some(p => grounded.includes(hostOf(p)))) {
-      motions.set(k, { unsupported: 'an explicit universal with a grounded endpoint; the grounding constraint is not a free 2R chain' });
+    } else if (motion.universal && isWorldFixed(motion.universal.a.part) && isWorldFixed(motion.universal.b.part)) {
+      motions.set(k, { unsupported: 'an explicit universal between two world-fixed endpoints; both bodies are grounded and cannot form a free 2R chain' });
     } else if (motion.cylindrical && settings.joints?.[k]) {
       motions.set(k, { unsupported: 'pair-level cylindrical limits or ratings; set each explicit axis key (#0 axial slide, #1 axial turn) instead' });
-    } else if (motion.cylindrical && [motion.cylindrical.a.part, motion.cylindrical.b.part].some(p => grounded.includes(hostOf(p)))) {
-      motions.set(k, { unsupported: 'an explicit cylindrical with a grounded endpoint; the grounding constraint is not a free slide and turn chain' });
+    } else if (motion.cylindrical && isWorldFixed(motion.cylindrical.a.part) && isWorldFixed(motion.cylindrical.b.part)) {
+      motions.set(k, { unsupported: 'an explicit cylindrical between two world-fixed endpoints; both bodies are grounded and cannot form a free slide and turn chain' });
     } else motions.set(k, motion);
   }
   const weight = (k: string) => { const m = motions.get(k); return m === undefined ? 0 : 'steps' in m ? m.steps.length : 7; };
