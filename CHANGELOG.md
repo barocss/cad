@@ -4,6 +4,29 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.35] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #26–#29 (20 Security/DoS, Kernel, Assembly, Surface→STEP, CAM, CAE, Interop & Physics Fixes; 7 P0s + 13 P1s)
+- **P0 OOM / Infinite-Loop / Exponential-Expansion DoS Hardening (7 P0s across `@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-interop`, `@barocss/cad-cae`)**:
+  - **STEP Assembly DAG Expansion Budget (#4504, #4512)**: Added $O(|V|+|E|)$ memoized pre-flight leaf-count, cycle, depth (`64`), and cumulative B-rep (`50,000`) guards in `flattenStepAssemblyBreps`.
+  - **IGES Count-Loop DoS Guards (#4514, #4518)**: Bounded declared integer counts against remaining parameter array length across IGES Types 102, 186, 514, 510, 508 (`tupleCount`, `kParamCurves`), and 144 (`n2`) in `importGeneralIGES`.
+  - **VRML `DEF/USE` DAG & Nesting Depth Guards (#4503, #4512)**: Added recursion depth (`128`), visited-node (`100,000`), and triangle (`500,000`) budgets in `parseVrmlModel`.
+  - **KiCad Text Variable Expansion Bomb Guard (#4508, #4513)**: Replaced unbounded regex loops in `expandKicadTextVariables` with active-stack cycle detection plus output length (`65,536`) and substitution (`4,096`) budgets.
+  - **Robot XML Unclosed-Tag Loop & Numeric Entity Guards (#4509, #4513)**: Guarded missing `>` in `parseXml` closing tags (`readUrdf`/`readMjcf`/`readSdf`) and validated Unicode code points (`0..0x10FFFF`, non-surrogate) in `unescape()`.
+  - **`printLayers` Layer-Count OOM & Input Guards (#4500, #4512)**: Validated finite non-zero `direction`, positive `layerHeight`, `overhangLimit`, finite mesh coordinates/indices, and `maxLayers` (`100,000`) pre-allocation cap.
+  - **URDF Cyclic Joint Graph BFS Guard (#4515, #4518)**: Added `visited` cycle detection in `solveForwardKinematics` and `descendantsOf` (`analyzeRobotSelfCollisionAndTorque`).
+- **Core Kernel, Surface→STEP, Mesh & Assembly Accuracy (`@barocss/cad`)**:
+  - **Tangent Multi-Body Mesh Welding (#4494, #4507)**: Preserved vertex-disjoint closed 2-manifold components during `prepare()` welding in `mesh-repair.ts` so `diagnoseMesh` reports `closed: true, nonManifoldEdges: 0` on tangent cylinder arrays.
+  - **Curved Solid `trimSurfaceSheet` & Exact Area (#4495, #4507)**: Replaced 1-point UV straight-line `triangulatePiece3D` with `tessellateBrep` + exact Van Oosterom–Strackee solid-angle winding number and exact `brepSurfaceArea(brep)` reporting.
+  - **`draft -> mirror` Pinch Edge Detection (#4493, #4507)**: Added `checkClosedShellEdgeOnFaceSelfTouch` to `checkBrep({ strict: true })`.
+  - **Circular Blend→Sew→STEP Accuracy (#4505, #4512)**: Upgraded `sewBreps` T-junction parameter refinement to 64 golden-section iterations with clamped `sideAt` and aligned `blendSurfaceSheet` periodic spans with a `perSeg=256` arc-length LUT (gaps `< 1e-6 mm` at `R=20..100+ mm`).
+  - **Assembly Sweep Anti-Aliasing, Analytic Cylinder Clearance & `mate.kind` Validation (#4396, #4328, #4511, #4507, #4513)**: Replaced 3-point static-pair filter with incommensurable probes (`0..720°` & gear-ratio safe), added chord-sagitta + exact `booleanAnalytic('intersection')` + face-verified parallel-cylinder clearance, and rejected unknown/typo `mate.kind` in `solveAssemblyMates3D`.
+  - **3D GCS Degenerate Line Guards (#4502, #4512)**: Guarded zero-length lines in `tangent(line-arc)`, `angle_line_line`, and `angle_line_plane`.
+- **CAM, Pressure Vessel & Physics Stability (`@barocss/cad-cae`, `@barocss/physics`)**:
+  - **CAM Safety, Acute Offsets & G-Code Sanitization (#4501, #4498, #4497, #4512)**: Enforced `safeZMM > topZMM` / `retractZMM > topZMM`, added circumscribed arc-joins on acute convex offsets in `cam/cam-toolpath.ts`, and validated finite moves/feeds/spindle + sanitized comments in `emitGCode`.
+  - **External Pressure Vessel Lamé Collapse Check (#4506, #4512)**: Incorporated `externalPressureMPa` thick-wall Lamé allowable-stress thickness, `asmeMarginFactor`, and yield check into `analyzePressureVessel`.
+  - **RK4 Linear Stability Guard (#4510, #4513)**: Enforced explicit RK4 stability bounds and per-step finiteness in `simulateHarmonicOscillatorRk4`.
+
 ## [0.5.34] - 2026-12-17
 
 ### Highlights — Engine Deep QA Batches #21–#25 (20 Core Kernel, Security/DoS, Assembly, Tessellation, Blend, Interop & CAM Fixes; Zero Open P0s)
