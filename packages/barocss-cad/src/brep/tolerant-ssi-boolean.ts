@@ -1817,6 +1817,23 @@ export function booleanTolerant(
     };
   };
 
+  // Proactive near-coplanar snap (#4333): when near-coplanar drift within nearCoplanarSnapMM is detected,
+  // snap into exact plane alignment first so micro-slivers (which otherwise pass booleanAnalytic with
+  // sliver faces & watertight T-junctions) are eliminated instead of returned silently via 'direct'.
+  if (coplanarShift !== null) {
+    try {
+      const snappedB = transformBrep(workB, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: coplanarShift });
+      const res = booleanAnalytic(workA, snappedB, operation, analyticOpts);
+      const finalized = finalize(res, 'coplanar-snapped');
+      if (finalized.checkReport.valid) return finalized;
+    } catch (err) {
+      if (err instanceof BrepError && err.code === 'INPUT') {
+        throw err;
+      }
+      // Fall through to direct and tangent-stabilized strategies.
+    }
+  }
+
   let primaryError: unknown;
   try {
     const direct = booleanAnalytic(workA, workB, operation, analyticOpts);
@@ -1833,18 +1850,6 @@ export function booleanTolerant(
   // Never swallow INPUT errors into geometric stabilization fallbacks.
   if (primaryError instanceof BrepError && primaryError.code === 'INPUT') {
     throw primaryError;
-  }
-
-  // Fallback 1: snap tiny near-coplanar drift (e.g., 1e-5 mm imported STEP drift) into exact plane alignment.
-  if (coplanarShift !== null) {
-    try {
-      const snappedB = transformBrep(workB, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: coplanarShift });
-      const res = booleanAnalytic(workA, snappedB, operation, analyticOpts);
-      const finalized = finalize(res, 'coplanar-snapped');
-      if (finalized.checkReport.valid) return finalized;
-    } catch {
-      // Continue to tangent stabilization fallback if applicable.
-    }
   }
 
   // Fallback 2: micro-stabilization strictly gated on detected tangent / equal-diameter degeneracy,
