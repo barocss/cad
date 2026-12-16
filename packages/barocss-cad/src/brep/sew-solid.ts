@@ -343,6 +343,7 @@ export function sewBreps(req: SewBrepsRequest): Brep {
 
   const lo: Point = [Infinity, Infinity, Infinity], hi: Point = [-Infinity, -Infinity, -Infinity];
   let maxInputTol = 1e-5;
+  let minEdgeSpan = Infinity;
   for (const b of breps) {
     if (!b.faces.length) throw sewError('each input surface body must contain at least one face');
     for (const v of b.vertices) {
@@ -354,9 +355,19 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     }
     for (const e of b.edges) {
       if (Number.isFinite(e.tolerance) && e.tolerance > maxInputTol) maxInputTol = e.tolerance;
+      const [et0, et1] = curveDomain(e.curve);
+      const ep0 = evaluateCurve(e.curve, et0);
+      const epm = evaluateCurve(e.curve, 0.5 * (et0 + et1));
+      const ep1 = evaluateCurve(e.curve, et1);
+      const span = Math.max(dist(ep0, ep1), dist(ep0, epm), dist(epm, ep1));
+      if (span > 1e-7 && span < minEdgeSpan) minEdgeSpan = span;
     }
   }
-  const tol = req.tolerance ?? Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
+  const bboxTol = Math.max(1e-6, Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) * 1e-3);
+  const defaultTol = Number.isFinite(minEdgeSpan)
+    ? Math.max(1e-6, Math.min(bboxTol, minEdgeSpan * 0.25))
+    : bboxTol;
+  const tol = req.tolerance ?? defaultTol;
   if (!Number.isFinite(tol) || tol <= 0) throw sewError('the tolerance must be a finite positive distance in mm');
 
   const corners: Corners = { points: [], cells: new Map(), tol, guardLinearGap: false, cellSize: tol };

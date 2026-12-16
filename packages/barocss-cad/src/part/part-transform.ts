@@ -17,6 +17,7 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
 import { add } from '../core/vec3.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 import { isRecord } from './part-runtime.js';
 import type { SheetReport } from './part-sheet-types.js';
 import type { Point } from '../types.js';
@@ -270,16 +271,42 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       const o: Point = [d2 * nx, d2 * ny, d2 * nz];
       if (f.keep === false) return () => carryRigidSheet(moveAll(target, m, o), brepOf, at);
       if (!f.keep) return () => moveAll(target, m, o);
-      return () => many(target.map(p => {
+      return () => many(target.flatMap(p => {
         const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
-        const merged = boolean(p.solid, affine(p.solid, m, o, n => n + suffix), 'union', at);
+        const mirrored = affine(p.solid, m, o, n => n + suffix);
+        const merged = boolean(p.solid, mirrored, 'union', at);
         const mergedBrep = brepOf({ solid: merged }, at);
         const rep = checkBrep(mergedBrep, { strict: true });
         if (!rep.valid) {
           const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
           if (fatal) fail('GEOMETRY', `mirror produced a non-manifold solid: ${fatal}`);
         }
-        return merged;
+        // When original and mirrored copies did not fuse into a single body (bodies > 1)
+        // yet still touch tangentially on the mirror plane (0D vertex pinch or 1D seam line),
+        // keeping them inside one compound solid creates a non-manifold edge/vertex on the
+        // mirror plane (#4207). Emit them as separate strict-manifold bodies instead.
+        if (mergedBrep.bodies.length > 1) {
+          const onPlane = (pt: Point): boolean =>
+            Math.abs((pt[0] - p0[0]) * nx + (pt[1] - p0[1]) * ny + (pt[2] - p0[2]) * nz) <= 1e-4;
+          let tangentTouch = false;
+          for (let vi = 0; vi < mergedBrep.vertices.length && !tangentTouch; vi++) {
+            if (onPlane(mergedBrep.vertices[vi].point)) tangentTouch = true;
+          }
+          if (!tangentTouch) {
+            for (let ei = 0; ei < mergedBrep.edges.length && !tangentTouch; ei++) {
+              const e = mergedBrep.edges[ei];
+              const [t0, t1] = curveDomain(e.curve);
+              for (let k = 1; k < 8; k++) {
+                if (onPlane(evaluateCurve(e.curve, t0 + ((t1 - t0) * k) / 8))) {
+                  tangentTouch = true;
+                  break;
+                }
+              }
+            }
+          }
+          if (tangentTouch) return [p.solid, mirrored];
+        }
+        return [merged];
       }));
     }
     case 'scale': {
