@@ -369,9 +369,20 @@ export type SheetFormSegment =
   | { readonly kind: 'arc'; readonly from: readonly [number, number, number]; readonly to: readonly [number, number, number]; readonly center: readonly [number, number, number]; readonly normal: readonly [number, number, number]; readonly radius: number; readonly ccw: boolean };
 
 /** Formed feature provenance (stiffening beads, lances) carried on SheetReport for flat pattern & DXF. */
+export type SheetFormKind =
+  | 'bead'
+  | 'louver'
+  | 'dimple'
+  | 'bridge-lance'
+  | 'extruded-hole'
+  | 'half-shear'
+  | 'lance-tab'
+  | 'card-guide'
+  | 'gusset';
+
 export interface SheetFormFeature {
   readonly id: string;
-  readonly kind: 'bead';
+  readonly kind: SheetFormKind;
   readonly face: string;
   readonly endCondition: 'rounded' | 'lance' | 'flat';
   readonly width: number;
