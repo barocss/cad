@@ -464,6 +464,8 @@ export interface TrimmedOffsetSurfaceResult extends ApproximateOffsetResult {
 
 export interface OffsetFaceIntersectionOptions {
   readonly tol?: number;
+  /** Maximum marching steps per SSI pair (default 4000) to prevent runaway tangent overlaps (#4345). */
+  readonly budget?: number;
 }
 
 export interface OffsetFaceIntersectionResult {
@@ -792,14 +794,17 @@ export function intersectOffsetFacePair(
   const tol = options.tol ?? 1e-3;
   const patchA = surfaceToPatch(surfaceA);
   const patchB = surfaceToPatch(surfaceB);
-  // Estimate characteristic surface span for marching step size.
-  const p00 = patchA.at([patchA.box[0][0], patchA.box[0][1]]);
-  const p11 = patchA.at([patchA.box[1][0], patchA.box[1][1]]);
-  const diag = Math.max(1, len(sub(p11, p00)));
+  // Estimate characteristic surface span across both patches for marching step size (#4345).
+  const pA00 = patchA.at([patchA.box[0][0], patchA.box[0][1]]);
+  const pA11 = patchA.at([patchA.box[1][0], patchA.box[1][1]]);
+  const pB00 = patchB.at([patchB.box[0][0], patchB.box[0][1]]);
+  const pB11 = patchB.at([patchB.box[1][0], patchB.box[1][1]]);
+  const diag = Math.max(1, len(sub(pA11, pA00)), len(sub(pB11, pB00)));
   const step = Math.max(tol * 20, diag / 40);
   const rawChains = intersectPatches(patchA, patchB, {
     step,
     tolerance: tol,
+    budget: options.budget ?? 4_000,
     adaptiveSeeds: true,
     adaptiveStep: true,
   });

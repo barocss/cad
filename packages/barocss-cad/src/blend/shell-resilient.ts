@@ -78,6 +78,8 @@ export interface LocalSelfIntersectionTrimOptions {
   readonly targetBrep?: Brep;
   /** Operation identifier used when pruning/healing inverted faces on `targetBrep`. */
   readonly id?: string;
+  /** Wall-clock budget (ms) for diagnostic NURBS-NURBS SSI checks (default 4000 ms, #4345). */
+  readonly budgetMs?: number;
 }
 
 export interface LocalSelfIntersectionReport {
@@ -553,6 +555,8 @@ export function pruneLocalOffsetSelfIntersections(
   const ssiInvertedSourceIds = new Set<string>();
   const ssiInvertedSourceNames = new Set<string>();
 
+  const ssiStart = performance.now();
+  const ssiBudgetMs = options.budgetMs ?? 4_000;
   for (const item of pairQueue) {
     const nameA = item.a.name ?? item.a.id;
     const nameB = item.b.name ?? item.b.id;
@@ -573,6 +577,7 @@ export function pruneLocalOffsetSelfIntersections(
 
     if (
       nurbsPairsEvaluated < maxNurbsPairs
+      && (performance.now() - ssiStart) < ssiBudgetMs
       && item.a.surface.kind === 'surface'
       && item.b.surface.kind === 'surface'
     ) {
@@ -1073,6 +1078,19 @@ export function shellSolidResilient(
     ...(collapseSliverFillets ? collapseAnalysis.sliverFaces.map(f => f.faceName) : []),
   ];
 
+  const tStart = performance.now();
+  const RESILIENT_SHELL_BUDGET_MS = 10_000;
+  const isBudgetError = (err: unknown): boolean =>
+    err instanceof Error && /exceeded the \d+ ms analytic Boolean budget/i.test(err.message);
+  const checkBudget = (): void => {
+    if (performance.now() - tStart > RESILIENT_SHELL_BUDGET_MS) {
+      throw new BrepError(
+        'GEOMETRY',
+        `[SHELL_WALL_UNION] resilient shell exceeded the ${RESILIENT_SHELL_BUDGET_MS} ms analytic Boolean budget`,
+      );
+    }
+  };
+
   let brep: Brep | null = null;
   let routeUsed: ResilientShellRoute = 'general';
   let lastError: unknown;
@@ -1172,6 +1190,8 @@ export function shellSolidResilient(
   // Route 5: Uniform per-face shell (handles revolved domes/capsules/cones/spheres meeting at sharp rims,
   // arbitrary-pose prisms, and convex polyhedra with exact meridian/plane reintersection).
   if (!brep && !hasSliver) {
+    if (isBudgetError(lastError)) throw lastError;
+    checkBudget();
     try {
       const res = perFaceShell(workBody, buildPerFaceWallThicknessMap(workBody, openSet, t, {}), openSet, { id, join });
       if (checkBrep(res.brep, { strict: true }).valid) {
@@ -1185,6 +1205,8 @@ export function shellSolidResilient(
 
   // Route 6: Mixed smooth-region + bounding-plane shell (domes, fillets on curved bodies, lofted shells).
   if (!brep) {
+    if (isBudgetError(lastError)) throw lastError;
+    checkBudget();
     try {
       const reg = regionShellWithReport(workBody, t, openSet, id);
       if (checkBrep(reg.brep, { strict: true }).valid) {
@@ -1198,6 +1220,8 @@ export function shellSolidResilient(
 
   // Route 7: 2D-curved prismatic section erosion (ellipses, splines, equation curves, dense biarcs, open curved walls).
   if (!brep) {
+    if (isBudgetError(lastError)) throw lastError;
+    checkBudget();
     try {
       const prismShell = tryPrismaticSectionErodeShell(workBody, t, openSet, id);
       if (prismShell) {
@@ -1219,9 +1243,11 @@ export function shellSolidResilient(
 
   let selfIntersectionReport: LocalSelfIntersectionReport;
   if (runSsiTrimDiagnostics) {
+    const remainingBudgetMs = Math.max(500, Math.min(4_000, RESILIENT_SHELL_BUDGET_MS - (performance.now() - tStart)));
     selfIntersectionReport = pruneLocalOffsetSelfIntersections(workBody, t, openSet, {
       targetBrep: brep,
       id: `${id}_prune`,
+      budgetMs: remainingBudgetMs,
     });
     if (selfIntersectionReport.repairedBrep) {
       brep = attachOperationLineage(selfIntersectionReport.repairedBrep, [body], id, 'shell');

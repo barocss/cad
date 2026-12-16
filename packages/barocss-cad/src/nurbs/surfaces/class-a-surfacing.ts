@@ -499,22 +499,54 @@ function surfaceBoundaryJet(surface: Surface, edge: SurfaceBoundaryEdge, frac: n
   const alongU = edge === 'u0' || edge === 'u1';
   const dirSign = (edge === 'u0' || edge === 'v0') ? 1 : -1;
   const dCross = alongU ? scale(d2.du, dirSign) : scale(d2.dv, dirSign);
-  const dCross2 = alongU ? d2.duu : d2.dvv;
-  const seamTangent = unit(alongU ? d2.dv : d2.du);
+  const seamVec = alongU ? d2.dv : d2.du;
+  const seamTangent = unit(seamVec);
   const inwardConormal = sub(dCross, scale(seamTangent, dot(dCross, seamTangent)));
-  const speed = Math.max(1e-12, len(dCross));
-  const kn0 = dot(n, dCross2) / (speed * speed);
 
-  const span = alongU ? (u1 - u0) : (v1 - v0);
-  const h = Math.min(1e-4, span * 1e-3);
-  const uStep = alongU ? u + dirSign * h : u;
-  const vStep = alongU ? v : v + dirSign * h;
+  // Evaluate true geometric normal curvature along the inward conormal direction w = alpha*r_u + beta*r_v
+  // via the Second Fundamental Form, invariant to sheared/non-orthogonal NURBS parameterization (#4346).
+  const evalConormalKn = (d: ReturnType<typeof evaluateSurfaceD2>): { kn: number; alpha: number; beta: number } => {
+    const nLocal = unit(cross(d.du, d.dv));
+    const du2 = dot(d.du, d.du);
+    const dv2 = dot(d.dv, d.dv);
+    const duv = dot(d.du, d.dv);
+    let alpha: number;
+    let beta: number;
+    if (alongU) {
+      alpha = dirSign;
+      beta = dv2 > 1e-24 ? -alpha * (duv / dv2) : 0;
+    } else {
+      beta = dirSign;
+      alpha = du2 > 1e-24 ? -beta * (duv / du2) : 0;
+    }
+    const w = add(scale(d.du, alpha), scale(d.dv, beta));
+    const w2 = Math.max(1e-24, dot(w, w));
+    const d2w = add(
+      add(scale(d.duu, alpha * alpha), scale(d.duv, 2 * alpha * beta)),
+      scale(d.dvv, beta * beta),
+    );
+    return { kn: dot(nLocal, d2w) / w2, alpha, beta };
+  };
+
+  const { kn: kn0, alpha: a0, beta: b0 } = evalConormalKn(d2);
+
+  const uSpan = u1 - u0;
+  const vSpan = v1 - v0;
+  const baseSpan = alongU ? uSpan : vSpan;
+  const stepScale = Math.max(1, Math.hypot(a0, b0));
+  const h = Math.min(1e-4, baseSpan * 1e-3) / stepScale;
+  let uStep = u + a0 * h;
+  let vStep = v + b0 * h;
+  if (uStep < u0 || uStep > u1 || vStep < v0 || vStep > v1) {
+    // At boundary corners where the sheared conormal steps outside the parametric box,
+    // clamp gently inside the domain while preserving finite inward displacement.
+    uStep = Math.max(u0, Math.min(u1, uStep));
+    vStep = Math.max(v0, Math.min(v1, vStep));
+    if (alongU && Math.abs(uStep - u) < 1e-12) uStep = Math.max(u0, Math.min(u1, u + dirSign * Math.min(1e-4, uSpan * 1e-3)));
+    if (!alongU && Math.abs(vStep - v) < 1e-12) vStep = Math.max(v0, Math.min(v1, v + dirSign * Math.min(1e-4, vSpan * 1e-3)));
+  }
   const d2Next = evaluateSurfaceD2(surface, uStep, vStep);
-  const nNext = unit(cross(d2Next.du, d2Next.dv));
-  const dCrossNext = alongU ? scale(d2Next.du, dirSign) : scale(d2Next.dv, dirSign);
-  const dCross2Next = alongU ? d2Next.duu : d2Next.dvv;
-  const speedNext = Math.max(1e-12, len(dCrossNext));
-  const kn1 = dot(nNext, dCross2Next) / (speedNext * speedNext);
+  const { kn: kn1 } = evalConormalKn(d2Next);
   const ds = Math.max(1e-12, len(sub(d2Next.point, d2.point)));
   const dKnDs = (kn1 - kn0) / ds;
 

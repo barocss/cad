@@ -1699,6 +1699,146 @@ function stitchOpenBoundaryGapsPass(
  * 4. Simplifies matching NURBS faces into exact analytic surfaces (plane, cylinder, cone, sphere, torus).
  * Returns the healed B-Rep with structured before/after health summaries and a fresh `checkBrep` report.
  */
+/**
+ * Merge coincident split vertices (even when all edges already have 2 coedge uses) and snap
+ * vertices drifted off their incident edge curve endpoints back to the exact curve junction (#4324).
+ */
+function mergeCoincidentAndSnapVerticesPass(
+  brep: Brep,
+  mergeTolMM: number,
+  snapTolMM: number,
+  mergedVertices: MergedVertexRecord[],
+): Brep {
+  if (!brep.vertices.length) return brep;
+
+  // Never merge two vertices that are distinct endpoints of the same edge with length > mergeTolMM.
+  const sameEdgePairs = new Set<string>();
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}\0${b}` : `${b}\0${a}`);
+  for (const e of brep.edges) {
+    const v0 = e.vertices[0], v1 = e.vertices[1];
+    if (v0 === v1) continue;
+    const [t0, t1] = curveDomain(e.curve);
+    const p0 = evaluateCurve(e.curve, t0);
+    const p1 = evaluateCurve(e.curve, t1);
+    if (dist(p0, p1) > mergeTolMM) {
+      sameEdgePairs.add(pairKey(v0, v1));
+    }
+  }
+
+  const remap = new Map<string, string>();
+  const kept: BrepVertex[] = [];
+  let changed = false;
+
+  if (mergeTolMM >= 0) {
+    const cell = Math.max(mergeTolMM, 1e-4);
+    const grid = new Map<string, number[]>();
+    const cellKey = (ix: number, iy: number, iz: number): string => `${ix},${iy},${iz}`;
+    for (const v of brep.vertices) {
+      const ix = Math.floor(v.point[0] / cell);
+      const iy = Math.floor(v.point[1] / cell);
+      const iz = Math.floor(v.point[2] / cell);
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dz = -1; dz <= 1; dz++) {
+            const bucket = grid.get(cellKey(ix + dx, iy + dy, iz + dz));
+            if (!bucket) continue;
+            for (const ki of bucket) {
+              const kv = kept[ki];
+              if (sameEdgePairs.has(pairKey(kv.id, v.id))) continue;
+              const d = dist(kv.point, v.point);
+              if (d <= mergeTolMM && d < bestDist) {
+                bestDist = d;
+                bestIdx = ki;
+              }
+            }
+          }
+        }
+      }
+      if (bestIdx >= 0) {
+        const kv = kept[bestIdx];
+        remap.set(v.id, kv.id);
+        mergedVertices.push({ keptVertexId: kv.id, mergedVertexId: v.id, distanceMM: bestDist });
+        if (bestDist > kv.tolerance) {
+          kept[bestIdx] = growVertexTolerance(kv, bestDist, {
+            measuredGapMM: bestDist,
+            reason: 'healBrep: merged coincident split vertex',
+          });
+        }
+        changed = true;
+      } else {
+        const ki = kept.length;
+        kept.push(v);
+        remap.set(v.id, v.id);
+        const k = cellKey(ix, iy, iz);
+        const bucket = grid.get(k);
+        if (bucket) bucket.push(ki); else grid.set(k, [ki]);
+      }
+    }
+  } else {
+    for (const v of brep.vertices) {
+      kept.push(v);
+      remap.set(v.id, v.id);
+    }
+  }
+
+  const nextEdges: BrepEdge[] = changed
+    ? brep.edges.map(e => {
+        const a = remap.get(e.vertices[0]) ?? e.vertices[0];
+        const b = remap.get(e.vertices[1]) ?? e.vertices[1];
+        return (a === e.vertices[0] && b === e.vertices[1]) ? e : { ...e, vertices: [a, b] as readonly [string, string] };
+      })
+    : brep.edges.slice();
+
+  // Snap any vertex drifted off its incident edge curve endpoints back to the exact junction centroid.
+  const endpointsByVertex = new Map<string, Point[]>();
+  for (const e of nextEdges) {
+    const [t0, t1] = curveDomain(e.curve);
+    const p0 = evaluateCurve(e.curve, t0);
+    const p1 = evaluateCurve(e.curve, t1);
+    const l0 = endpointsByVertex.get(e.vertices[0]);
+    if (l0) l0.push(p0); else endpointsByVertex.set(e.vertices[0], [p0]);
+    const l1 = endpointsByVertex.get(e.vertices[1]);
+    if (l1) l1.push(p1); else endpointsByVertex.set(e.vertices[1], [p1]);
+  }
+
+  const snappedVertices = kept.map(v => {
+    const eps = endpointsByVertex.get(v.id);
+    if (!eps || !eps.length) return v;
+    let sx = 0, sy = 0, sz = 0;
+    for (const p of eps) { sx += p[0]; sy += p[1]; sz += p[2]; }
+    const avg: Point = [sx / eps.length, sy / eps.length, sz / eps.length];
+    let curMaxGap = 0;
+    let avgMaxSpread = 0;
+    for (const p of eps) {
+      const dg = dist(v.point, p);
+      if (dg > curMaxGap) curMaxGap = dg;
+      const ds = dist(avg, p);
+      if (ds > avgMaxSpread) avgMaxSpread = ds;
+    }
+    const moveDist = dist(v.point, avg);
+    if (curMaxGap > Math.max(v.tolerance, 1e-8) && avgMaxSpread < curMaxGap && moveDist <= snapTolMM) {
+      changed = true;
+      const moved: BrepVertex = { ...v, point: avg };
+      return avgMaxSpread > v.tolerance
+        ? growVertexTolerance(moved, avgMaxSpread, {
+            measuredGapMM: avgMaxSpread,
+            reason: 'healBrep: snapped vertex to incident curve endpoints',
+          })
+        : moved;
+    }
+    return v;
+  });
+
+  if (!changed) return brep;
+  return {
+    ...brep,
+    vertices: snappedVertices,
+    edges: nextEdges,
+  };
+}
+
 export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepResult {
   const stitchToleranceMM = options.stitchToleranceMM ?? 0.05;
   const sliverThresholdMM = options.sliverThresholdMM ?? 0.01;
@@ -1729,6 +1869,12 @@ export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepRes
     current = res.brep;
     stitchedEdgePairs = res.stitchedEdgePairs;
   }
+
+  // Merge any remaining coincident split vertices (e.g. closed-solid split corners not touched by
+  // open-boundary stitching) and snap vertices drifted off incident edge curve endpoints (#4324).
+  const vertexMergeTol = options.stitchGaps !== false ? Math.max(zeroEdgeToleranceMM, stitchToleranceMM) : zeroEdgeToleranceMM;
+  const vertexSnapTol = Math.max(stitchToleranceMM, 1e-3);
+  current = mergeCoincidentAndSnapVerticesPass(current, vertexMergeTol, vertexSnapTol, mergedVertices);
 
   let analyticSimplification: SimplifyAnalyticFacesResult | null = null;
   if (options.simplifyAnalytics !== false) {

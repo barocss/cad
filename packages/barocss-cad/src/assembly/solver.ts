@@ -719,13 +719,37 @@ function seedInitialPoses(
       if (seeded.has(nextId)) continue;
       const curLeaf = leafById.get(curId)!;
       const nextLeaf = leafById.get(nextId)!;
-      const fixedPart: AnchoredPart = { id: curId, brep: curLeaf.brep, anchors: { __a: forward ? cm.anchorA : cm.anchorB } };
-      const movingPart: AnchoredPart = { id: nextId, brep: nextLeaf.brep, anchors: { __b: forward ? cm.anchorB : cm.anchorA } };
+      const curAnchor = forward ? cm.anchorA : cm.anchorB;
+      const nextAnchor = forward ? cm.anchorB : cm.anchorA;
+      const fixedPart: AnchoredPart = { id: curId, brep: curLeaf.brep, anchors: { __a: curAnchor } };
+      const movingPart: AnchoredPart = { id: nextId, brep: nextLeaf.brep, anchors: { __b: nextAnchor } };
+      let seedOffset = forward ? cm.seedOffsetMm : -cm.seedOffsetMm;
+      let seedSpin = forward ? cm.seedSpinDeg : -cm.seedSpinDeg;
+      // For undriven free revolute/slider mates, preserve the user's initial relative spin/offset
+      // instead of overwriting with spin=0 / offset=0 (prevents ±90° closed-loop branch flips, #4356).
+      const isFreeRevolute = cm.spec.kind === 'revolute'
+        && cm.solverMates.length === 1
+        && cm.solverMates[0].kind === 'revolute';
+      const isFreeSlider = cm.spec.kind === 'slider'
+        && cm.solverMates.length === 1
+        && cm.solverMates[0].kind === 'prismatic';
+      if (isFreeRevolute || isFreeSlider) {
+        const targetWorld = transformPartAnchor(curAnchor, curPose);
+        const movingWorld = transformPartAnchor(nextAnchor, nextLeaf.initialPose);
+        if (isFreeRevolute) {
+          const xProj = sub(movingWorld.xAxis, scale(targetWorld.zAxis, dot(movingWorld.xAxis, targetWorld.zAxis)));
+          if (len(xProj) > 1e-6) {
+            seedSpin = Math.atan2(dot(xProj, targetWorld.yAxis), dot(xProj, targetWorld.xAxis)) * (180 / Math.PI);
+          }
+        } else if (isFreeSlider) {
+          seedOffset = dot(sub(movingWorld.origin, targetWorld.origin), targetWorld.zAxis);
+        }
+      }
       try {
         const placed = placeByAnchor(movingPart, '__b', curPose, fixedPart, '__a', {
           orientation: cm.seedOrientation,
-          offset: forward ? cm.seedOffsetMm : -cm.seedOffsetMm,
-          spinDeg: forward ? cm.seedSpinDeg : -cm.seedSpinDeg,
+          offset: seedOffset,
+          spinDeg: seedSpin,
           lateralOffset: forward ? cm.seedLateralMm : [-cm.seedLateralMm[0], -cm.seedLateralMm[1]],
         });
         poses.set(nextId, placed.pose);

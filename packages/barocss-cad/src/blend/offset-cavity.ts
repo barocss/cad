@@ -854,8 +854,16 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   const { mesh, parameters } = tessellateBrepWithParameters(body, { segmentsPerQuarter: 16 }), P = mesh.positions, I = mesh.indices;
   const faceOfTri = new Int32Array(I.length / 3), uvOf = new Float64Array(2 * P.length / 3), patchOfFace = new Map(faces.map(F => [F.face.id, F])), openedOf = new Map(openedFaces.map(F => [F.face.id, F])), exactOfFace = new Map(exacts.map(X => [X.face.id, X]));
   mesh.faces.forEach((mf, k) => { for (let i = mf.indexOffset / 3; i < (mf.indexOffset + mf.indexCount) / 3; i++) faceOfTri[i] = k; const par = parameters.get(mf.faceId); if (par) par.uv.forEach((uv, j) => { uvOf[2 * (mf.vertexOffset + j)] = uv[0]; uvOf[2 * (mf.vertexOffset + j) + 1] = uv[1]; }); });
-  // Triangles by grid cell of the wall's size.
-  const h = t, grid = new Map<string, number[]>();
+  // Triangles by grid cell of at least the wall's size, bounded below by bodyScale/32 so
+  // thin walls (t <= 0.01 mm) never allocate billions of grid cells and OOM (#4357).
+  let gx0 = Infinity, gy0 = Infinity, gz0 = Infinity, gx1 = -Infinity, gy1 = -Infinity, gz1 = -Infinity;
+  for (let p = 0; p < P.length; p += 3) {
+    if (P[p] < gx0) gx0 = P[p]; if (P[p] > gx1) gx1 = P[p];
+    if (P[p + 1] < gy0) gy0 = P[p + 1]; if (P[p + 1] > gy1) gy1 = P[p + 1];
+    if (P[p + 2] < gz0) gz0 = P[p + 2]; if (P[p + 2] > gz1) gz1 = P[p + 2];
+  }
+  const meshSpan = Math.max(1e-3, gx1 - gx0, gy1 - gy0, gz1 - gz0);
+  const h = Math.max(t, meshSpan / 32), grid = new Map<string, number[]>();
   for (let i = 0; i < I.length / 3; i++) {
     let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
     for (let k = 0; k < 3; k++) { const q = 3 * I[3 * i + k]; x0 = Math.min(x0, P[q]); x1 = Math.max(x1, P[q]); y0 = Math.min(y0, P[q + 1]); y1 = Math.max(y1, P[q + 1]); z0 = Math.min(z0, P[q + 2]); z1 = Math.max(z1, P[q + 2]); }
