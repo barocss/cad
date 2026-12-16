@@ -36,6 +36,12 @@ function collinear(p: ArrayLike<number>): boolean {
 
 /** Binary STL of triangles `indices` (three per triangle) into `positions` (x, y, z per vertex, mm). */
 export function encodeBinaryStl(positions: ArrayLike<number>, indices: ArrayLike<number>, header = '', options: { readonly normalsFromEncodedVertices?: boolean } = {}): Uint8Array {
+  if (!positions || typeof positions === 'string' || typeof positions.length !== 'number') {
+    throw new BarocssError('STL_INVALID_OPTION', 'STL positions must be a numeric array-like buffer.', 'export');
+  }
+  if (!indices || typeof indices === 'string' || typeof indices.length !== 'number') {
+    throw new BarocssError('STL_INVALID_OPTION', 'STL indices must be a numeric array-like buffer.', 'export');
+  }
   const n = Math.floor(indices.length / 3), out = new Uint8Array(84 + 50 * n), view = new DataView(out.buffer), p = positions;
   const original = new Float64Array(9), encoded = new Float32Array(9);
   // (Header characters as 7-bit ASCII, at most 80.)
@@ -131,6 +137,14 @@ export function encodeNamedFaceAsciiStl(
   groups: readonly AsciiStlFaceGroup[],
   options: AsciiStlOptions = {},
 ): Uint8Array {
+  if (!positions || typeof positions === 'string' || typeof positions.length !== 'number') {
+    throw new BarocssError('STL_INVALID_OPTION', 'STL positions must be a numeric array-like buffer.', 'export');
+  }
+  for (const g of groups) {
+    if (!g.indices || typeof g.indices === 'string' || typeof g.indices.length !== 'number') {
+      throw new BarocssError('STL_INVALID_OPTION', 'STL group indices must be a numeric array-like buffer.', 'export');
+    }
+  }
   const unitScale = options.unitScale ?? 1;
   const pts = options.transform || unitScale !== 1
     ? transformStlPositions(positions, options.transform, unitScale)

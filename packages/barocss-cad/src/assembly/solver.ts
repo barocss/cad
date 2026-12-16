@@ -856,7 +856,7 @@ export function solveAssembly(
   const drives = options.drives ?? {};
   const clampLimits = options.clampLimits === true;
   const limitViolations: AssemblyLimitViolation[] = [];
-  const couplerProp = propagateKinematicCouplers(flattened.mates, drives);
+  const couplerProp = propagateKinematicCouplers(flattened.mates, drives, { clampLimits, limitViolations });
   const effectiveDrives = couplerProp.effectiveDrives;
 
   const compiledMates: CompiledMate[] = [];

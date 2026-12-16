@@ -2,7 +2,7 @@
 // and Higher-Pair Mates (`Width`, `Slot`) for `@barocss/cad/assembly` (#3444).
 import type { AnchorMateOrientation } from '../analysis/assembly-anchors.js';
 import { CadAssemblyDiagnosticCode, CadAssemblyError } from '../document/cad-assembly.js';
-import type { AssemblyMate, AssemblyMateTarget } from './types.js';
+import type { AssemblyLimitViolation, AssemblyMate, AssemblyMateTarget } from './types.js';
 
 const KMC_DEG2RAD = Math.PI / 180;
 const KMC_RAD2DEG = 180 / Math.PI;
@@ -241,6 +241,11 @@ export interface CouplerPropagationResult {
   readonly conflictingCouplers: readonly string[];
 }
 
+export interface CouplerPropagationOptions {
+  readonly clampLimits?: boolean;
+  readonly limitViolations?: AssemblyLimitViolation[];
+}
+
 interface KmcEdge {
   readonly couplerId: string;
   readonly kind: CouplerEvaluationRecord['kind'];
@@ -248,6 +253,48 @@ interface KmcEdge {
   readonly to: string;
   readonly unit: 'deg' | 'mm';
   readonly evaluate: (fromVal: number) => number;
+  readonly affine?: { readonly slope: number; readonly intercept: number };
+}
+
+interface JointLimitInfo {
+  readonly min: number;
+  readonly max: number;
+  readonly unit: 'deg' | 'mm';
+  readonly kind: AssemblyLimitViolation['kind'];
+}
+
+function kmc_jointLimitOf(mate: AssemblyMate): JointLimitInfo | null {
+  if (mate.kind === 'revolute' && mate.limitsDeg) {
+    return { min: mate.limitsDeg[0], max: mate.limitsDeg[1], unit: 'deg', kind: 'revolute' };
+  }
+  if (mate.kind === 'slider' && mate.limitsMm) {
+    return { min: mate.limitsMm[0], max: mate.limitsMm[1], unit: 'mm', kind: 'slider' };
+  }
+  if (mate.kind === 'slot' && Number.isFinite(mate.slotLengthMm) && mate.slotLengthMm > 0) {
+    const halfLen = 0.5 * mate.slotLengthMm;
+    const min = mate.limitsMm ? Math.max(-halfLen, mate.limitsMm[0]) : -halfLen;
+    const max = mate.limitsMm ? Math.min(halfLen, mate.limitsMm[1]) : halfLen;
+    return { min, max, unit: 'mm', kind: 'slot' };
+  }
+  if (mate.kind === 'screw' && !mate.driverMateId && !mate.drivenMateId && (mate.limitsDeg || mate.limitsMm)) {
+    const lead = kmc_resolveScrewLeadMm(mate);
+    let min = -Infinity;
+    let max = Infinity;
+    if (mate.limitsDeg) {
+      min = Math.max(min, mate.limitsDeg[0]);
+      max = Math.min(max, mate.limitsDeg[1]);
+    }
+    if (mate.limitsMm) {
+      const a0 = (mate.limitsMm[0] / lead) * 360;
+      const a1 = (mate.limitsMm[1] / lead) * 360;
+      min = Math.max(min, Math.min(a0, a1));
+      max = Math.min(max, Math.max(a0, a1));
+    }
+    if (Number.isFinite(min) || Number.isFinite(max)) {
+      return { min, max, unit: 'deg', kind: 'screw' };
+    }
+  }
+  return null;
 }
 
 function kmc_wrap360(deg: number): number {
@@ -465,11 +512,13 @@ function kmc_seedJointValues(
 export function propagateKinematicCouplers(
   mates: readonly AssemblyMate[],
   initialDrives: Readonly<Record<string, number>>,
+  options: CouplerPropagationOptions = {},
 ): CouplerPropagationResult {
   const mateById = new Map<string, AssemblyMate>();
   for (const m of mates) mateById.set(m.id, m);
 
   const adj = new Map<string, KmcEdge[]>();
+  const affineAdj = new Map<string, KmcEdge[]>();
   const forwardEdges: KmcEdge[] = [];
 
   for (const m of mates) {
@@ -485,6 +534,8 @@ export function propagateKinematicCouplers(
       const z1 = m.driverZeroDeg ?? 0;
       const z2 = m.drivenZeroDeg ?? 0;
       const phase = m.phaseOffsetDeg ?? 0;
+      const slopeF = sign * k;
+      const interceptF = z2 + phase - slopeF * z1;
       const fwd: KmcEdge = {
         couplerId: m.id,
         kind: 'gear',
@@ -492,6 +543,7 @@ export function propagateKinematicCouplers(
         to: m.drivenMateId,
         unit: 'deg',
         evaluate: (theta1) => z2 + phase + sign * k * (theta1 - z1),
+        affine: { slope: slopeF, intercept: interceptF },
       };
       const rev: KmcEdge = {
         couplerId: m.id,
@@ -500,10 +552,13 @@ export function propagateKinematicCouplers(
         to: m.driverMateId,
         unit: 'deg',
         evaluate: (theta2) => z1 + (theta2 - z2 - phase) / (sign * k),
+        affine: { slope: 1 / slopeF, intercept: -interceptF / slopeF },
       };
       forwardEdges.push(fwd);
       kmc_addEdge(adj, fwd);
       kmc_addEdge(adj, rev);
+      kmc_addEdge(affineAdj, fwd);
+      kmc_addEdge(affineAdj, rev);
     } else if (m.kind === 'rack-pinion') {
       if (!mateById.has(m.pinionMateId) || !mateById.has(m.rackMateId)) {
         throw new CadAssemblyError(
@@ -515,6 +570,8 @@ export function propagateKinematicCouplers(
       const sign = m.reverse ? -1 : 1;
       const zTheta = m.pinionZeroDeg ?? 0;
       const zRack = m.rackZeroMm ?? 0;
+      const slopeF = sign * r * KMC_DEG2RAD;
+      const interceptF = zRack - slopeF * zTheta;
       const fwd: KmcEdge = {
         couplerId: m.id,
         kind: 'rack-pinion',
@@ -522,6 +579,7 @@ export function propagateKinematicCouplers(
         to: m.rackMateId,
         unit: 'mm',
         evaluate: (thetaDeg) => zRack + sign * r * (thetaDeg - zTheta) * KMC_DEG2RAD,
+        affine: { slope: slopeF, intercept: interceptF },
       };
       const rev: KmcEdge = {
         couplerId: m.id,
@@ -530,10 +588,13 @@ export function propagateKinematicCouplers(
         to: m.pinionMateId,
         unit: 'deg',
         evaluate: (xMm) => zTheta + ((xMm - zRack) / (sign * r)) * KMC_RAD2DEG,
+        affine: { slope: 1 / slopeF, intercept: -interceptF / slopeF },
       };
       forwardEdges.push(fwd);
       kmc_addEdge(adj, fwd);
       kmc_addEdge(adj, rev);
+      kmc_addEdge(affineAdj, fwd);
+      kmc_addEdge(affineAdj, rev);
     } else if (m.kind === 'screw' && m.driverMateId && m.drivenMateId) {
       if (!mateById.has(m.driverMateId) || !mateById.has(m.drivenMateId)) {
         throw new CadAssemblyError(
@@ -544,6 +605,8 @@ export function propagateKinematicCouplers(
       const lead = kmc_resolveScrewLeadMm(m);
       const zTheta = m.driverZeroDeg ?? 0;
       const zPos = m.drivenZeroMm ?? 0;
+      const slopeF = lead / 360;
+      const interceptF = zPos - slopeF * zTheta;
       const fwd: KmcEdge = {
         couplerId: m.id,
         kind: 'screw',
@@ -551,6 +614,7 @@ export function propagateKinematicCouplers(
         to: m.drivenMateId,
         unit: 'mm',
         evaluate: (thetaDeg) => zPos + lead * ((thetaDeg - zTheta) / 360),
+        affine: { slope: slopeF, intercept: interceptF },
       };
       const rev: KmcEdge = {
         couplerId: m.id,
@@ -559,10 +623,13 @@ export function propagateKinematicCouplers(
         to: m.driverMateId,
         unit: 'deg',
         evaluate: (zMm) => zTheta + ((zMm - zPos) / lead) * 360,
+        affine: { slope: 1 / slopeF, intercept: -interceptF / slopeF },
       };
       forwardEdges.push(fwd);
       kmc_addEdge(adj, fwd);
       kmc_addEdge(adj, rev);
+      kmc_addEdge(affineAdj, fwd);
+      kmc_addEdge(affineAdj, rev);
     } else if (m.kind === 'belt-pulley') {
       if (!mateById.has(m.driverMateId) || !mateById.has(m.drivenMateId)) {
         throw new CadAssemblyError(
@@ -574,6 +641,8 @@ export function propagateKinematicCouplers(
       const z1 = m.driverZeroDeg ?? 0;
       const z2 = m.drivenZeroDeg ?? 0;
       const phase = m.phaseOffsetDeg ?? 0;
+      const slopeF = signedRatio;
+      const interceptF = z2 + phase - slopeF * z1;
       const fwd: KmcEdge = {
         couplerId: m.id,
         kind: 'belt-pulley',
@@ -581,6 +650,7 @@ export function propagateKinematicCouplers(
         to: m.drivenMateId,
         unit: 'deg',
         evaluate: (theta1) => z2 + phase + signedRatio * (theta1 - z1),
+        affine: { slope: slopeF, intercept: interceptF },
       };
       const rev: KmcEdge = {
         couplerId: m.id,
@@ -589,10 +659,13 @@ export function propagateKinematicCouplers(
         to: m.driverMateId,
         unit: 'deg',
         evaluate: (theta2) => z1 + (theta2 - z2 - phase) / signedRatio,
+        affine: { slope: 1 / slopeF, intercept: -interceptF / slopeF },
       };
       forwardEdges.push(fwd);
       kmc_addEdge(adj, fwd);
       kmc_addEdge(adj, rev);
+      kmc_addEdge(affineAdj, fwd);
+      kmc_addEdge(affineAdj, rev);
     } else if (m.kind === 'cam-follower' && m.followerMateId) {
       if (!mateById.has(m.camMateId) || !mateById.has(m.followerMateId)) {
         throw new CadAssemblyError(
@@ -630,6 +703,155 @@ export function propagateKinematicCouplers(
       if (!values.has(edge.to)) {
         values.set(edge.to, edge.evaluate(curVal));
         queue.push(edge.to);
+      }
+    }
+  }
+
+  // When clampLimits is enabled on a coupled mechanism, intersect all joint limits across each
+  // invertible affine coupler component (gear, rack-pinion, screw, belt-pulley) so clamping
+  // preserves exact transmission ratios instead of silently breaking them (#4405).
+  if (options.clampLimits === true && forwardEdges.length > 0) {
+    const violations = options.limitViolations;
+    const limitById = new Map<string, JointLimitInfo>();
+    for (const id of values.keys()) {
+      const mate = mateById.get(id);
+      if (!mate) continue;
+      const lim = kmc_jointLimitOf(mate);
+      if (!lim) continue;
+      limitById.set(id, lim);
+      const val = values.get(id)!;
+      if (val < lim.min - 1e-9 || val > lim.max + 1e-9) {
+        violations?.push({ mateId: id, kind: lim.kind, value: val, min: lim.min, max: lim.max, unit: lim.unit });
+      }
+    }
+
+    const visited = new Set<string>();
+    for (const startId of values.keys()) {
+      if (visited.has(startId)) continue;
+      const comp: string[] = [startId];
+      visited.add(startId);
+      for (let q = 0; q < comp.length; q++) {
+        const u = comp[q];
+        for (const e of affineAdj.get(u) ?? []) {
+          if (values.has(e.to) && !visited.has(e.to)) {
+            visited.add(e.to);
+            comp.push(e.to);
+          }
+        }
+      }
+      if (comp.length < 2) {
+        const lim = limitById.get(startId);
+        if (lim) {
+          const v = values.get(startId)!;
+          if (v < lim.min - 1e-9 || v > lim.max + 1e-9) {
+            values.set(startId, Math.max(lim.min, Math.min(lim.max, v)));
+          }
+        }
+        continue;
+      }
+
+      // Check whether any joint in this affine component violates its limit.
+      const anyViolation = comp.some(id => {
+        const lim = limitById.get(id);
+        if (!lim) return false;
+        const v = values.get(id)!;
+        return v < lim.min - 1e-9 || v > lim.max + 1e-9;
+      });
+      if (!anyViolation) continue;
+
+      // Prefer an explicitly driven joint as root of the affine parameterization.
+      const root = comp.find(id => Object.prototype.hasOwnProperty.call(initialDrives, id) && Number.isFinite(initialDrives[id])) ?? comp[0];
+      const affineMap = new Map<string, { slope: number; intercept: number }>([[root, { slope: 1, intercept: 0 }]]);
+      let affineConsistent = true;
+      const bfs: string[] = [root];
+      for (let q = 0; q < bfs.length; q++) {
+        const u = bfs[q];
+        const au = affineMap.get(u)!;
+        for (const e of affineAdj.get(u) ?? []) {
+          if (!e.affine || !values.has(e.to)) continue;
+          const nextSlope = e.affine.slope * au.slope;
+          const nextIntercept = e.affine.slope * au.intercept + e.affine.intercept;
+          const existing = affineMap.get(e.to);
+          if (!existing) {
+            affineMap.set(e.to, { slope: nextSlope, intercept: nextIntercept });
+            bfs.push(e.to);
+          } else {
+            const curR = values.get(root)!;
+            const vA = existing.slope * curR + existing.intercept;
+            const vB = nextSlope * curR + nextIntercept;
+            const tol = e.unit === 'mm' ? KMC_CONSISTENCY_TOL : KMC_CONSISTENCY_TOL * KMC_RAD2DEG;
+            if (Math.abs(vA - vB) > tol) affineConsistent = false;
+          }
+        }
+      }
+      // Also check that pre-clamp values agreed with the affine chain (not conflicting multi-drives).
+      if (affineConsistent) {
+        const curR = values.get(root)!;
+        for (const id of comp) {
+          const af = affineMap.get(id);
+          if (!af) continue;
+          const expected = af.slope * curR + af.intercept;
+          const lim = limitById.get(id);
+          const tol = lim?.unit === 'mm' ? KMC_CONSISTENCY_TOL : KMC_CONSISTENCY_TOL * KMC_RAD2DEG;
+          if (Math.abs(values.get(id)! - expected) > tol) {
+            affineConsistent = false;
+            break;
+          }
+        }
+      }
+
+      // Back-propagate every joint's limit interval onto `root`.
+      let loR = -Infinity;
+      let hiR = Infinity;
+      for (const id of comp) {
+        const lim = limitById.get(id);
+        const af = affineMap.get(id);
+        if (!lim || !af || Math.abs(af.slope) <= 1e-15) continue;
+        const t0 = (lim.min - af.intercept) / af.slope;
+        const t1 = (lim.max - af.intercept) / af.slope;
+        loR = Math.max(loR, Math.min(t0, t1));
+        hiR = Math.min(hiR, Math.max(t0, t1));
+      }
+
+      if (affineConsistent && loR <= hiR + 1e-9) {
+        const clampedRoot = loR > hiR
+          ? 0.5 * (loR + hiR)
+          : Math.max(loR, Math.min(hiR, values.get(root)!));
+        for (const id of comp) {
+          const af = affineMap.get(id);
+          if (!af) continue;
+          let v = af.slope * clampedRoot + af.intercept;
+          const lim = limitById.get(id);
+          if (lim) {
+            if (v < lim.min && lim.min - v <= 1e-6) v = lim.min;
+            else if (v > lim.max && v - lim.max <= 1e-6) v = lim.max;
+          }
+          values.set(id, v);
+        }
+      } else {
+        // Incompatible coupled limits (empty common feasible interval) or conflicting drives:
+        // clamp each joint independently so post-clamp coupler residual & conflict are reported accurately.
+        for (const id of comp) {
+          const lim = limitById.get(id);
+          if (!lim) continue;
+          const v = values.get(id)!;
+          values.set(id, Math.max(lim.min, Math.min(lim.max, v)));
+        }
+      }
+    }
+
+    // Re-evaluate downstream non-affine cam-followers after affine clamping, then clamp their limits.
+    for (const edge of forwardEdges) {
+      if (edge.affine) continue;
+      const dVal = values.get(edge.from);
+      if (dVal === undefined) continue;
+      if (!Object.prototype.hasOwnProperty.call(initialDrives, edge.to)) {
+        let targetVal = edge.evaluate(dVal);
+        const lim = limitById.get(edge.to);
+        if (lim && (targetVal < lim.min - 1e-9 || targetVal > lim.max + 1e-9)) {
+          targetVal = Math.max(lim.min, Math.min(lim.max, targetVal));
+        }
+        values.set(edge.to, targetVal);
       }
     }
   }

@@ -323,10 +323,21 @@ export function solveForwardKinematics(
   robot: UrdfRobotModel,
   jointPositions: Readonly<Record<string, number>> = {},
 ): RobotFkResult {
+  for (const [k, v] of Object.entries(jointPositions)) {
+    if (!Number.isFinite(v)) {
+      throw new RangeError(`solveForwardKinematics: jointPositions["${k}"] must be finite (got ${v})`);
+    }
+  }
   const rootLink = findRootLink(robot);
   const clamped: Record<string, number> = {};
   const byParent = new Map<string, UrdfJointSpec[]>();
   for (const j of robot.joints) {
+    if (j.type !== 'fixed' && j.axis) {
+      const [ax, ay, az] = j.axis;
+      if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az) || Math.hypot(ax, ay, az) <= 1e-12) {
+        throw new RangeError(`solveForwardKinematics: joint "${j.name}" axis must be a finite non-zero vector`);
+      }
+    }
     clamped[j.name] = clampJoint(j, jointPositions[j.name] ?? 0);
     if (!byParent.has(j.parent)) byParent.set(j.parent, []);
     byParent.get(j.parent)!.push(j);

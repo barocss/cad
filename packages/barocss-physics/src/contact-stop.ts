@@ -2209,7 +2209,22 @@ function advanceToClearance(
  */
 export function querySweptContact(input: SweptContactQueryInput): SweptContactHit {
   const tStart = nowMs();
-  const clearanceMm = Number.isFinite(input.clearanceMm) ? Math.max(0, input.clearanceMm!) : 0;
+  if (input.clearanceMm !== undefined && (!Number.isFinite(input.clearanceMm) || input.clearanceMm < 0)) {
+    throw new RangeError(`querySweptContact: clearanceMm must be a finite non-negative number (got ${input.clearanceMm})`);
+  }
+  if (input.startOffset && (!Number.isFinite(input.startOffset[0]) || !Number.isFinite(input.startOffset[1]) || !Number.isFinite(input.startOffset[2]))) {
+    throw new RangeError('querySweptContact: startOffset must contain finite coordinates');
+  }
+  if (input.delta && (!Number.isFinite(input.delta[0]) || !Number.isFinite(input.delta[1]) || !Number.isFinite(input.delta[2]))) {
+    throw new RangeError('querySweptContact: delta must contain finite coordinates');
+  }
+  if (input.direction && (!Number.isFinite(input.direction[0]) || !Number.isFinite(input.direction[1]) || !Number.isFinite(input.direction[2]))) {
+    throw new RangeError('querySweptContact: direction must contain finite coordinates');
+  }
+  if (input.requestedDistance !== undefined && (!Number.isFinite(input.requestedDistance) || input.requestedDistance < 0)) {
+    throw new RangeError(`querySweptContact: requestedDistance must be a finite non-negative number (got ${input.requestedDistance})`);
+  }
+  const clearanceMm = input.clearanceMm ?? 0;
   const startOffset = input.startOffset;
   const ox = startOffset ? startOffset[0] : 0;
   const oy = startOffset ? startOffset[1] : 0;
