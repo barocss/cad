@@ -42,15 +42,68 @@ function axesOf(b: Vec3): [Vec3, Vec3, Vec3] {
   return [u, v, b];
 }
 const CHUNK = 64;
+const DEFAULT_MAX_LAYERS = 100_000;
 
 /** The layers of the bodies printed along `direction` (unset: +Z, said), `layerHeight` thick, mm (unset: 0.2, an estimate); overhangs past `overhangLimit` degrees from the vertical supported. */
-export function printLayers(meshes: readonly DisplayMesh[], o: { layerHeight?: number; direction?: readonly number[]; overhangLimit?: number } = {}): PrintLayers {
-  const direction = norm(o.direction ?? [0, 0, 1]), [u, v, b] = axesOf(direction);
-  const h = o.layerHeight ?? 0.2, limit = o.overhangLimit ?? 45, s = Math.sin(limit * Math.PI / 180);
+export function printLayers(
+  meshes: readonly DisplayMesh[],
+  o: { layerHeight?: number; direction?: readonly number[]; overhangLimit?: number; maxLayers?: number } = {},
+): PrintLayers {
+  const rawDir = o.direction ?? [0, 0, 1];
+  if (rawDir.length < 3 || !Number.isFinite(rawDir[0]) || !Number.isFinite(rawDir[1]) || !Number.isFinite(rawDir[2])) {
+    throw new RangeError('printLayers: direction must be a finite 3D vector.');
+  }
+  const dirLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+  if (!(dirLen > 1e-12)) {
+    throw new RangeError('printLayers: direction must be a non-zero 3D vector.');
+  }
+  const direction = norm(rawDir), [u, v, b] = axesOf(direction);
+  const h = o.layerHeight ?? 0.2;
+  if (!Number.isFinite(h) || !(h > 0)) {
+    throw new RangeError(`printLayers: layerHeight must be a positive finite number (got ${String(h)}).`);
+  }
+  const limit = o.overhangLimit ?? 45;
+  if (!Number.isFinite(limit) || limit < 0 || limit > 90) {
+    throw new RangeError(`printLayers: overhangLimit must be finite in [0, 90] (got ${String(limit)}).`);
+  }
+  const maxLayers = o.maxLayers ?? DEFAULT_MAX_LAYERS;
+  if (!Number.isFinite(maxLayers) || maxLayers < 1) {
+    throw new RangeError(`printLayers: maxLayers must be a positive finite number (got ${String(maxLayers)}).`);
+  }
+  const s = Math.sin(limit * Math.PI / 180);
   // (Every body's vertices in the bed frame, welded by position so faces' edges meet; the triangles over all of them.)
   const P: number[] = [], I: number[] = [], weld = new Map<string, number>();
   let low = Infinity;
-  for (const m of meshes) for (let i = 0; i < m.positions.length; i += 3) low = Math.min(low, m.positions[i] * b[0] + m.positions[i + 1] * b[1] + m.positions[i + 2] * b[2]);
+  let high = -Infinity;
+  for (const m of meshes) {
+    if (m.positions.length % 3 !== 0 || m.indices.length % 3 !== 0) {
+      throw new RangeError('printLayers: mesh positions and indices must be multiples of 3.');
+    }
+    const vertCount = m.positions.length / 3;
+    for (let i = 0; i < m.positions.length; i += 3) {
+      const x = m.positions[i], y = m.positions[i + 1], z = m.positions[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        throw new RangeError('printLayers: mesh contains non-finite vertex coordinates.');
+      }
+      const proj = x * b[0] + y * b[1] + z * b[2];
+      if (proj < low) low = proj;
+      if (proj > high) high = proj;
+    }
+    for (let i = 0; i < m.indices.length; i++) {
+      const idx = m.indices[i];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= vertCount) {
+        throw new RangeError(`printLayers: triangle index ${idx} is out of bounds (vertexCount=${vertCount}).`);
+      }
+    }
+  }
+  const estimatedHeight = Number.isFinite(low) && Number.isFinite(high) ? Math.max(0, high - low) : 0;
+  const estimatedCount = Math.max(1, Math.ceil(estimatedHeight / h - 1e-9));
+  if (!Number.isFinite(estimatedCount) || estimatedCount > maxLayers) {
+    throw new RangeError(
+      `printLayers: layer count (${estimatedCount}) exceeds safety budget (${maxLayers}) for height ${estimatedHeight} mm at layerHeight ${h} mm.`,
+    );
+  }
+  if (!Number.isFinite(low)) low = 0;
   for (const m of meshes) {
     const ids: number[] = [];
     for (let i = 0; i < m.positions.length; i += 3) {
@@ -63,6 +116,9 @@ export function printLayers(meshes: readonly DisplayMesh[], o: { layerHeight?: n
   }
   let top = 0; for (let i = 2; i < P.length; i += 3) top = Math.max(top, P[i]);
   const count = Math.max(1, Math.ceil(top / h - 1e-9)), nt = I.length / 3;
+  if (!Number.isFinite(count) || count > maxLayers) {
+    throw new RangeError(`printLayers: layer count (${count}) exceeds safety budget (${maxLayers}).`);
+  }
   const modelToBed = [u[0], v[0], b[0], 0, u[1], v[1], b[1], 0, u[2], v[2], b[2], 0, 0, 0, -low, 1].map(x => x + 0);
   // (Triangles by the 64-layer chunks their z-range spans: a layer looks only at its chunk's.)
   const zmin = new Float64Array(nt), zmax = new Float64Array(nt), chunks: number[][] = Array.from({ length: Math.ceil(count / CHUNK) + 1 }, () => []);

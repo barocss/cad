@@ -43,7 +43,8 @@ interface Side { face: number; curve: Curve; at: (t: number) => Point; reversed:
 
 /** The side's point a share f (0 … 1) of the way as it runs. */
 function sideAt(b: Side, f: number): Point {
-  return b.at(b.reversed ? b.t1 - (b.t1 - b.t0) * f : b.t0 + (b.t1 - b.t0) * f);
+  const raw = b.reversed ? b.t1 - (b.t1 - b.t0) * f : b.t0 + (b.t1 - b.t0) * f;
+  return b.at(Math.min(b.t1, Math.max(b.t0, raw)));
 }
 /** Only unit-weight bilinear natural patches have the supported represented straight-line corners. */
 function naturalLinearCorners(surface: Surface): boolean {
@@ -451,7 +452,9 @@ export function sewBreps(req: SewBrepsRequest): Brep {
     let lo = Math.max(s.t0, bestT - span / N);
     let hi = Math.min(s.t1, bestT + span / N);
     const phi = 0.5 * (Math.sqrt(5) - 1);
-    for (let it = 0; it < 28; it++) {
+    // 64 golden-section iterations shrink the bracket to ~1e-15 of span so T-junction splits
+    // stay well below STEP_BASE_ACCURACY_MM (1e-6 mm) at any engineering radius (#4505).
+    for (let it = 0; it < 64; it++) {
       const m1 = hi - phi * (hi - lo);
       const m2 = lo + phi * (hi - lo);
       if (dist(s.at(m1), pt) < dist(s.at(m2), pt)) hi = m2;

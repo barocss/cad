@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeKicadPcbGlb, importKicadPcb, kicadPcbToPreviewPackets } from '../src/kicad-pcb-entry.ts';
+import { encodeKicadPcbGlb, importKicadPcb, kicadPcbToPreviewPackets, parseVrmlModel } from '../src/kicad-pcb-entry.ts';
 
 const SAMPLE_PCB = `(kicad_pcb (version 20240108) (generator "pcbnew")
   (general (thickness 1.6))
@@ -39,4 +39,17 @@ test('kicadPcbToPreviewPackets & encodeKicadPcbGlb export valid glTF GLB for KiC
   assert.ok(glb.byteLength > 256);
   const magic = new TextDecoder().decode(new Uint8Array(glb, 0, 4));
   assert.equal(magic, 'glTF');
+});
+
+test('#4503: parseVrmlModel rejects exponential DEF/USE DAG bombs and excessive nesting depth without OOM or stack overflow', () => {
+  const lines = ['#VRML V2.0 utf8', 'DEF G0 Shape { geometry Box {} }'];
+  for (let i = 1; i <= 22; i++) {
+    lines.push(`DEF G${i} Group { children [ USE G${i - 1} USE G${i - 1} ] }`);
+  }
+  assert.throws(() => parseVrmlModel(lines.join('\n')), RangeError);
+
+  assert.throws(
+    () => parseVrmlModel('Group { children ' + '['.repeat(12000) + ']'.repeat(12000) + ' }'),
+    RangeError,
+  );
 });

@@ -264,21 +264,80 @@ function isIdentityPlacement(p: StepPlacement): boolean {
   );
 }
 
+const MAX_STEP_ASSEMBLY_DEPTH = 64;
+const MAX_STEP_ASSEMBLY_FLATTENED_BREPS = 50_000;
+
 /** Flatten a STEP assembly DAG into world-placed B-rep solids/sheets for invariant comparison. */
-export function flattenStepAssemblyBreps(assembly: StepAssemblyInput): readonly Brep[] {
+export function flattenStepAssemblyBreps(
+  assembly: StepAssemblyInput,
+  options?: { readonly maxDepth?: number; readonly maxBreps?: number },
+): readonly Brep[] {
+  const maxDepth = options?.maxDepth ?? MAX_STEP_ASSEMBLY_DEPTH;
+  const maxBreps = options?.maxBreps ?? MAX_STEP_ASSEMBLY_FLATTENED_BREPS;
   const defById = new Map(assembly.definitions.map(d => [d.id, d]));
-  const out: Brep[] = [];
-  const visit = (defId: string, world: StepPlacement, depth: number) => {
-    if (depth > 64) {
+
+  // O(|V|+|E|) memoized pre-flight leaf-count and cycle/depth validation before expanding any DAG (#4504).
+  const memoCount = new Map<string, number>();
+  const visiting = new Set<string>();
+  const countBreps = (defId: string, depth: number): number => {
+    if (depth > maxDepth) {
       throw new ExportCrossValidationError(
         'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
-        `STEP assembly hierarchy exceeded maximum depth (64) at definition "${defId}".`,
+        `STEP assembly hierarchy exceeded maximum depth (${maxDepth}) at definition "${defId}".`,
+      );
+    }
+    if (visiting.has(defId)) {
+      throw new ExportCrossValidationError(
+        'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+        `STEP assembly hierarchy contains a cycle at definition "${defId}".`,
+      );
+    }
+    const cached = memoCount.get(defId);
+    if (cached !== undefined) return cached;
+    const def = defById.get(defId);
+    if (!def) return 0;
+    visiting.add(defId);
+    let total = def.breps.length;
+    for (const occ of def.occurrences) {
+      total += countBreps(occ.definitionId, depth + 1);
+      if (total > maxBreps) {
+        visiting.delete(defId);
+        throw new ExportCrossValidationError(
+          'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+          `STEP assembly expansion exceeded maximum flattened B-rep budget (${maxBreps}) at definition "${defId}".`,
+        );
+      }
+    }
+    visiting.delete(defId);
+    memoCount.set(defId, total);
+    return total;
+  };
+  const totalExpected = countBreps(assembly.rootId, 0);
+  if (totalExpected > maxBreps) {
+    throw new ExportCrossValidationError(
+      'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+      `STEP assembly expansion (${totalExpected} B-reps) exceeded maximum flattened B-rep budget (${maxBreps}).`,
+    );
+  }
+
+  const out: Brep[] = [];
+  const visit = (defId: string, world: StepPlacement, depth: number) => {
+    if (depth > maxDepth) {
+      throw new ExportCrossValidationError(
+        'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+        `STEP assembly hierarchy exceeded maximum depth (${maxDepth}) at definition "${defId}".`,
       );
     }
     const def = defById.get(defId);
     if (!def) return;
     const identity = isIdentityPlacement(world);
     for (const brep of def.breps) {
+      if (out.length >= maxBreps) {
+        throw new ExportCrossValidationError(
+          'EXPORT_CROSS_VALIDATION_INVALID_INPUT',
+          `STEP assembly expansion exceeded maximum flattened B-rep budget (${maxBreps}).`,
+        );
+      }
       out.push(identity ? brep : transformBrep(brep, world));
     }
     for (const occ of def.occurrences) {

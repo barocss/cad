@@ -158,3 +158,27 @@ test('a thin separate display body at the chunk-64 boundary is not lost from its
   assert.equal(layers.layer(64).contours.length, 1);
   assert.ok(Math.abs(layers.layer(64).z - 22.425) < 1e-12);
 });
+
+test('#4500: printLayers rejects extreme layer-count OOM payloads, zero direction, non-positive layerHeight, and non-finite coords', () => {
+  const huge = {
+    bodyId: 'huge',
+    positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 1e8]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  assert.throws(() => printLayers([huge]), RangeError);
+
+  const unit = {
+    bodyId: 'unit',
+    positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 10]),
+    normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]),
+    indices: new Uint32Array([0, 1, 2]),
+  };
+  assert.throws(() => printLayers([unit], { direction: [0, 0, 0] }), RangeError);
+  assert.throws(() => printLayers([unit], { layerHeight: 0 }), RangeError);
+  assert.throws(() => printLayers([unit], { layerHeight: -0.2 }), RangeError);
+  assert.throws(() => printLayers([unit], { layerHeight: Number.NaN }), RangeError);
+
+  const nanMesh = { ...unit, positions: new Float32Array([Number.NaN, 0, 0, 10, 0, 0, 0, 10, 10]) };
+  assert.throws(() => printLayers([nanMesh]), RangeError);
+});
