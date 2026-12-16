@@ -42,6 +42,63 @@ export function requestCrossingChordSplits(
   return scheduled ? 'split' : 'blocked';
 }
 
+/** Refine proper intra-ring and inter-ring chord crossings across outer + hole loops. */
+export function requestMultiRingCrossingChordSplits(
+  rings: readonly (readonly XY[])[], boundaries: readonly (readonly BrepCoedge[])[], edges: ReadonlyMap<string, BrepEdge>,
+  parameters: ReadonlyMap<string, readonly number[]>, facetEdges: ReadonlySet<string>, splits: Map<string, Set<number>>,
+): 'clear' | 'split' | 'blocked' {
+  const crossedByRing = rings.map(() => new Set<number>());
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri], crossed = crossedByRing[ri];
+    for (let i = 0; i < ring.length - 2; i++) {
+      const a = ring[i], b = ring[i + 1], end = i === 0 ? ring.length - 1 : ring.length;
+      for (let j = i + 2; j < end; j++) {
+        const c = ring[j], d = ring[(j + 1) % ring.length];
+        if (opposite(turn(a, b, c), turn(a, b, d)) && opposite(turn(c, d, a), turn(c, d, b))) {
+          crossed.add(i);
+          crossed.add(j);
+        }
+      }
+    }
+    for (let rj = ri + 1; rj < rings.length; rj++) {
+      const other = rings[rj], crossedOther = crossedByRing[rj];
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i], b = ring[(i + 1) % ring.length];
+        for (let j = 0; j < other.length; j++) {
+          const c = other[j], d = other[(j + 1) % other.length];
+          if (opposite(turn(a, b, c), turn(a, b, d)) && opposite(turn(c, d, a), turn(c, d, b))) {
+            crossed.add(i);
+            crossedOther.add(j);
+          }
+        }
+      }
+    }
+  }
+  if (crossedByRing.every(c => !c.size)) return 'clear';
+
+  let scheduled = false;
+  for (let ri = 0; ri < rings.length; ri++) {
+    const crossed = crossedByRing[ri];
+    if (!crossed.size) continue;
+    let offset = 0;
+    for (const coedge of boundaries[ri]) {
+      const id = coedge.edge, ts = parameters.get(id)!, count = ts.length - 1;
+      if (edges.get(id)!.curve.degree > 1 && !facetEdges.has(id)) {
+        for (let i = 0; i < count; i++) {
+          if (!crossed.has(offset + i)) continue;
+          const j = coedge.sense === 'forward' ? i : count - 1 - i;
+          const midpoint = (ts[j] + ts[j + 1]) / 2;
+          if (!(midpoint > ts[j] && midpoint < ts[j + 1])) continue;
+          (splits.get(id) ?? splits.set(id, new Set()).get(id)!).add(j);
+          scheduled = true;
+        }
+      }
+      offset += count;
+    }
+  }
+  return scheduled ? 'split' : 'blocked';
+}
+
 /** A retry must use every original segment once and each interior segment twice in opposite directions. */
 export function matchesPolygonBoundary(outer: readonly XY[], hole: readonly XY[], tris: readonly Triangle[]): boolean {
   const points = [...outer, ...hole], boundary = new Set<string>();

@@ -1394,8 +1394,12 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
       throw new Refused(`the surfaces of ${fa.name ?? 'a face'} and ${fb.name ?? 'a face'} meet along a curve that cannot be traced (${detail})`);
     }
     for (const chain of chains) {
-      // A chain running along such an edge is that edge again.
-      if (along.length && chain.points.every(onAlong)) continue;
+      // A chain running along such an edge is that edge again. The marcher itself only converges to
+      // `marchTol`, so check the full chain against `Math.max(curveSnapTol, marchTol)` rather than
+      // `curveSnapTol` alone — otherwise a single point drifting ~2e-5 mm (< marchTol) emits a
+      // duplicate marched curve on top of the exact boundary edges (`along`) (#4206).
+      const alongDupTol = Math.max(curveSnapTol, marchTol);
+      if (along.length && chain.points.every(p => alongWithin(p, alongDupTol))) continue;
       if (touched && chain.touches) appendAll(touched, chain.touches);
       const extended = along.length
         ? toAlongBoundary(toPoles(chain, fa, fb, PA.box, PB.box, reach, tols), along, fa, fb, PA.box, PB.box, reach, tols)

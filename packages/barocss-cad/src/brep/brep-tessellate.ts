@@ -22,7 +22,7 @@ import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
-import { matchesPolygonBoundary, requestCrossingChordSplits, turn, type Triangle } from './brep-planar-boundary.js';
+import { matchesPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits, turn, type Triangle } from './brep-planar-boundary.js';
 import { hasDisjointSimpleRings, triangulatePolygon, type EarCost } from './polygon-triangulate.js';
 
 export interface BrepMeshFace { readonly faceId: string; readonly kind: 'planar' | 'ruled' | 'trimmed' | 'facet'; readonly vertexOffset: number; readonly vertexCount: number; readonly indexOffset: number; readonly indexCount: number }
@@ -75,7 +75,7 @@ function unitCircleOf(curve: Curve): ReturnType<typeof circleOf> {
  * other about the tangent point, so their polylines never cross; otherwise by the control polygon's
  * turning angle.
  */
-function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshPreparationGuard, owner = ''): number[] {
+function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshPreparationGuard, owner = '', brepScale = 0): number[] {
   const [t0, t1] = curveDomain(curve);
   if (isLine(curve)) { capacity?.check('edge-stations', owner, 2); return [t0, t1]; }
   // A polyline (a facet face's edge): exactly its corners, the mesh vertices both faces share — any other
@@ -104,34 +104,75 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
   }
   // Fitted high-CP NURBS curves on tiny segments (e.g. near-tangent cylinder intersections) can exhibit
   // control-polygon Gibbs oscillation whose raw leg-to-leg turning exceeds the actual evaluated curve's
-  // turning by orders of magnitude (#4386). By B-spline variation-diminishing, the curve turns no more than
-  // its control polygon; when a multi-span curve reports > π turning, measure true evaluated-curve turning.
-  if (p.length > curve.degree + 4 && turning > Math.PI) {
+  // turning by orders of magnitude (#4386, #4389). By B-spline variation-diminishing, the curve turns no
+  // more than its control polygon; when a multi-span curve reports > π turning or is a short micro-edge
+  // relative to the B-rep scale, measure true evaluated chord deviation and turning so micro-edges are
+  // never over-subdivided into sub-1e-12 mm² degenerate boundary triangles (whose chord-triangle area
+  // scales as chordLen * maxDev / (2 * n³)).
+  const endChordLen = p.length >= 2 ? Math.hypot(p[p.length - 1][0] - p[0][0], p[p.length - 1][1] - p[0][1], p[p.length - 1][2] - p[0][2]) : 0;
+  const isShortMultiSpan = p.length > curve.degree + 4 && brepScale > 0 && endChordLen > 0 && endChordLen <= 1e-3 * brepScale;
+  let areaCapN = Infinity;
+  if (p.length > curve.degree + 4 && (turning > Math.PI || isShortMultiSpan)) {
     const ev = curveEvaluator(curve);
     const sampleCount = Math.min(Math.max(16, p.length), 256);
     const pts: Point[] = new Array(sampleCount + 1);
-    let chordScale = 0;
+    let chordScale = brepScale;
     for (let k = 0; k <= sampleCount; k++) {
       const pt = ev(k === sampleCount ? t1 : t0 + (t1 - t0) * k / sampleCount);
       pts[k] = pt;
-      chordScale = Math.max(chordScale, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+      if (brepScale <= 0) {
+        chordScale = Math.max(chordScale, Math.abs(pt[0]), Math.abs(pt[1]), Math.abs(pt[2]));
+      }
     }
-    const minSeg = 1e-12 * Math.max(1, chordScale);
-    let evalTurning = 0;
-    let prevDir: Point | null = null;
-    let prevPt = pts[0];
-    for (let k = 1; k <= sampleCount; k++) {
-      const d = sub(pts[k], prevPt);
-      const len = Math.hypot(d[0], d[1], d[2]);
-      if (len <= minSeg) continue;
-      const dir: Point = [d[0] / len, d[1] / len, d[2] / len];
-      if (prevDir) evalTurning += Math.acos(Math.max(-1, Math.min(1, dot(prevDir, dir))));
-      prevDir = dir;
-      prevPt = pts[k];
+    const pStart = pts[0], pEnd = pts[sampleCount];
+    const chordVec = sub(pEnd, pStart);
+    const chordLen = Math.hypot(chordVec[0], chordVec[1], chordVec[2]);
+    let maxDev = 0;
+    if (chordLen > 0) {
+      const invLen2 = 1 / (chordLen * chordLen);
+      for (let k = 1; k < sampleCount; k++) {
+        const rel = sub(pts[k], pStart);
+        const proj = Math.max(0, Math.min(1, dot(rel, chordVec) * invLen2));
+        const dx = rel[0] - chordVec[0] * proj;
+        const dy = rel[1] - chordVec[1] * proj;
+        const dz = rel[2] - chordVec[2] * proj;
+        const dev = Math.hypot(dx, dy, dz);
+        if (dev > maxDev) maxDev = dev;
+      }
+      const refScale = brepScale > 0 ? brepScale : Math.max(1, chordScale);
+      const chordDevTol = 1e-6 * refScale;
+      const minTriArea = 4e-12 * Math.min(1, refScale * refScale);
+      const singleMidArea = 0.5 * chordLen * maxDev;
+      // For a smooth arc of chord L and sagitta h subdivided into n segments, the triangle formed
+      // by three consecutive stations has area ≈ 4 L h / n³ = 8 * singleMidArea / n³ (exact at n = 2).
+      // If even n = 2 falls below minTriArea AND the curve lies within chordDevTol of its chord,
+      // emit [t0, t1]; otherwise cap n so boundary chord triangles stay above minTriArea (#4389).
+      if (maxDev <= chordDevTol && singleMidArea < minTriArea) {
+        capacity?.check('edge-stations', owner, 2);
+        return [t0, t1];
+      }
+      if (isShortMultiSpan || maxDev <= chordDevTol) {
+        areaCapN = Math.max(2, Math.floor(2 * Math.cbrt(singleMidArea / minTriArea)));
+      }
     }
-    turning = Math.min(turning, evalTurning);
+    if (turning > Math.PI) {
+      const minSeg = 1e-12 * Math.max(1, chordScale);
+      let evalTurning = 0;
+      let prevDir: Point | null = null;
+      let prevPt = pts[0];
+      for (let k = 1; k <= sampleCount; k++) {
+        const d = sub(pts[k], prevPt);
+        const len = Math.hypot(d[0], d[1], d[2]);
+        if (len <= minSeg) continue;
+        const dir: Point = [d[0] / len, d[1] / len, d[2] / len];
+        if (prevDir) evalTurning += Math.acos(Math.max(-1, Math.min(1, dot(prevDir, dir))));
+        prevDir = dir;
+        prevPt = pts[k];
+      }
+      turning = Math.min(turning, evalTurning);
+    }
   }
-  const n = Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter));
+  const n = Math.min(areaCapN, Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter)));
   capacity?.check('edge-stations', owner, n + 1);
   return rationalEdgeStations(curve, n + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined) ?? Array.from({ length: n + 1 }, (_, k) => k === n ? t1 : t0 + (t1 - t0) * k / n);
 }
@@ -309,11 +350,20 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   }
   // Faces on a cylinder that are not two rails with straight sides: triangulated in their (r·θ, height) domain.
   const trimmed = new Map<string, CylinderFrame>(), ruledCylinders = new Map<string, CylinderFrame>();
+  let bMinX = Infinity, bMinY = Infinity, bMinZ = Infinity;
+  let bMaxX = -Infinity, bMaxY = -Infinity, bMaxZ = -Infinity;
+  for (const v of brep.vertices) {
+    const pt = v.point;
+    if (pt[0] < bMinX) bMinX = pt[0]; if (pt[0] > bMaxX) bMaxX = pt[0];
+    if (pt[1] < bMinY) bMinY = pt[1]; if (pt[1] > bMaxY) bMaxY = pt[1];
+    if (pt[2] < bMinZ) bMinZ = pt[2]; if (pt[2] > bMaxZ) bMaxZ = pt[2];
+  }
+  const brepScale = bMinX <= bMaxX ? Math.hypot(bMaxX - bMinX, bMaxY - bMinY, bMaxZ - bMinZ) : 0;
   const params = new Map<string, number[]>();
   const vertPairEdgeCounts = new Map<string, number>();
   for (const e of brep.edges) {
     if (neededEdges && !neededEdges.has(e.id)) continue;
-    params.set(e.id, edgeParameters(e.curve, perQuarter, capacity, e.id));
+    params.set(e.id, edgeParameters(e.curve, perQuarter, capacity, e.id, brepScale));
     if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
       const va = e.vertices[0], vb = e.vertices[1];
       const pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
@@ -557,7 +607,20 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const ids = [outerId, ...innerIds], kept = ids.map(l => withoutSpurs(loops.get(l)!.coedges, coedges)), used = kept.flatMap(cs => cs.map(c => coedges.get(c)!.edge));
         const seam = new Set(used.filter((e, i) => used.indexOf(e) !== i));
         const parts = kept.map(cs => cs.map(c => { const co = coedges.get(c)!; return { points: along(co).slice(0, -1), seam: seam.has(co.edge) }; }));
-        const { pts, tris, uv } = cylinderTriangles(face, frame, parts, Math.PI / 2 / perQuarter, capacity);
+        const cylRes = cylinderTriangles(face, frame, parts, Math.PI / 2 / perQuarter, capacity);
+        if ('crossingRings' in cylRes) {
+          const totalRingPts = cylRes.crossingRings.reduce((sum, r) => sum + r.length, 0);
+          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
+          const boundaries = kept.map(cs => cs.map(c => coedges.get(c)!));
+          const retry = remainingCrossingChecks >= 0
+            ? requestMultiRingCrossingChordSplits(cylRes.crossingRings, boundaries, edges, params, facetEdges, splits) : 'blocked';
+          if (retry === 'split' && curvedRounds < 6) {
+            curvedSplit = true;
+            continue;
+          }
+          throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+        }
+        const { pts, tris, uv } = cylRes;
         splitTakenDiagonals(face.id, pts, uv, tris, null, parts.reduce((n, r) => n + r.reduce((m, c) => m + c.points.length, 0), 0), frame.at, segIndex, diagonals, capacity);
         emit(face.id, 'trimmed', pts, tris, null);
         parameters?.set(face.id, { uv, at: frame.at, analytic: cylinderDifferential(frame) }); continue;
@@ -1260,7 +1323,7 @@ function unfoldRunTriangles(tris: [number, number, number][], uv: readonly XY[],
     }
   }
 }
-function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } {
+function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of parts) for (const c of r) count += c.points.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const rings = parts.map(r => r.flatMap(c => c.points)), pts: Point[] = rings.flat(), outward = frame0.outwardRadial === (face.sense === 'forward');
   // A full-turn wall: its domain is centred opposite the seam; the seam going up lies on the right
@@ -1308,7 +1371,9 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
       let sumTh = th;
       for (let i = 1; i < ring.length; i++) {
         const raw = rawTheta(ring[i]);
-        th = th + wrapPi(raw - th);
+        // Snap by an exact integer turn instead of accumulating (th + wrapPi(raw - th)),
+        // so revisiting a shared 3D vertex (e.g. a figure-8 pinch) yields bit-identical U.
+        th = raw + TAU_C * Math.round((th - raw) / TAU_C);
         thetas[i] = th;
         sumTh += th;
       }
@@ -1338,7 +1403,11 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
   // samples along a straight run are never convex ears, so no zero-area triangles).
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(flat); off += r.length; return out; });
   const uWidth = (a: XY, b: XY, c: XY) => Math.max(a[0], b[0], c[0]) - Math.min(a[0], b[0], c[0]);
-  const tris = triangulatePolygonWithHoles(ringsUV[0], ringsUV.slice(1), uWidth, capacity, face.id).map(t => [...t] as [number, number, number]);
+  const rawTris = triangulatePolygon(ringsUV[0], ringsUV.slice(1), uWidth, false, capacity, face.id);
+  if (!rawTris) {
+    return { crossingRings: ringsUV };
+  }
+  const tris = rawTris.map(t => [...t] as [number, number, number]);
   // (A triangle whose corners all lie on one smooth run of the boundary (turning under 45° at each point, in space) has
   // no point off it: where the run is planar — a plane's cut, in one edge or several — the triangle lies in that plane,
   // and the planar neighbour, whose own triangles they are, takes the same ones: the mesh has them twice, their chords
