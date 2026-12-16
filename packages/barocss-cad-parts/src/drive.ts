@@ -171,9 +171,10 @@ export function sprocketProfile(spec: SprocketSpec): { pieces: { name: string; c
   const ds = spec.seatDiameter ?? chain.rollerDiameter, rs = ds / 2;
   if (!(num(ds) && ds >= chain.rollerDiameter)) fail('INVALID_INPUT', `the seat Ø${ds} must be at least the roller's Ø${chain.rollerDiameter}`);
   if (!(rs < p / 2)) fail('TOOTH_FORM', `a seat of Ø${ds} on a pitch of ${p} leaves no tooth (r_s ≥ p/2)`);
+  if (!(num(spec.tipDiameter) && spec.tipDiameter > 0)) fail('INVALID_INPUT', 'tipDiameter must be a number of mm above 0');
   const R = p / (2 * Math.sin(Math.PI / z)), rf = p - rs, Rt = spec.tipDiameter / 2;
   const pointed = R * Math.cos(Math.PI / z) + Math.sqrt(rf * rf - p * p / 4), seatEdge = Math.hypot(R - rs * Math.sin(Math.PI / z), rs * Math.cos(Math.PI / z));
-  if (!(num(spec.tipDiameter) && Rt > seatEdge)) fail('TOOTH_FORM', `the tip Ø${spec.tipDiameter} must be above where the flanks leave the seats (Ø${r6(2 * seatEdge)})`);
+  if (!(Rt > seatEdge)) fail('TOOTH_FORM', `the tip Ø${spec.tipDiameter} must be above where the flanks leave the seats (Ø${r6(2 * seatEdge)})`);
   if (!(Rt < pointed - 1e-9)) fail('TOOTH_FORM', `the tip Ø${spec.tipDiameter} reaches the flanks' meeting point: the teeth are pointed at Ø${r6(2 * pointed)} (a smaller tip)`);
   const bd = boreCheck(spec.boreDiameter, spec.minimumRim, R - rs, 'the roots');
   const P = (k: number): V2 => [R * Math.cos(TAU * k / z), R * Math.sin(TAU * k / z)];

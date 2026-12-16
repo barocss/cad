@@ -2509,6 +2509,19 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
     case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean, bounds, clearanceAbove });
     case 'hole': {
       const target = solids(f.target, 'target'), c = xy(f.center as CadPartPoint2, 'center'), r = dim(f.radius as CadPartDim, 'radius', true);
+      const checkHoleBody = (src: Part, out: Solid): void => {
+        if (empty(out)) fail('PARAMETER', '[HOLE_SIZE] the hole removes the entire solid body');
+        const ob = brepOf({ solid: out }, at);
+        if (ob.bodies.length > brepOf(src, at).bodies.length) {
+          fail('PARAMETER', `[HOLE_SIZE] the hole splits the solid into ${ob.bodies.length} disconnected pieces`);
+        }
+      };
+      const checkHoleCut = (src: Part, out: Solid, where: string): void => {
+        const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(src.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(src.solid);
+        if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) ${where} misses the target`);
+        checkHoleBody(src, out);
+      };
+
       const targetMeta = target.length === 1 ? ref(f.target, 'target') : null;
       const depth = f.depth === undefined ? null : dim(f.depth as CadPartDim, 'depth', true);
       const explicitAxis = f.axis === undefined ? null : axisOf(f.axis);
@@ -2863,6 +2876,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
             const curBrep = cur.kind === 'brep' ? cur.brep : brepOf({ solid: cur }, `${at}_chk_${pi}`);
             const rep = checkBrep(curBrep, { strict: true });
             if (!rep.valid) fail('GEOMETRY', `hole produced an invalid solid: ${rep.issues[0] ?? 'checkBrep failed'}`);
+            checkHoleBody(p, cur);
             return buildHolePart(p, cur, steps, holeAxis, at, targetMeta);
           });
           if (!anyHit) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) misses all target parts`);
@@ -2903,8 +2917,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           const toolBrep = transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: pf.m, offset: o });
           const toolSolid: Solid = { kind: 'brep', brep: toolBrep };
           const out = boolean(p.solid, toolSolid, 'difference', at);
-          const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
-          if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) on plane misses the target`);
+          checkHoleCut(p, out, 'on plane');
           const P = pf.m as unknown as number[];
           const localCenter: Point = [c[0], c[1], face];
           const worldOffset: Point = [
@@ -2952,8 +2965,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ];
           const tool: Solid = { kind: 'brep', brep: transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: frameMatrix, offset: origin }) };
           const out = boolean(p.solid, tool, 'difference', at);
-          const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
-          if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) normal to ${named} misses the target`);
+          checkHoleCut(p, out, `normal to ${named}`);
           const coneOffset: Point = [
             origin[0] + uAxis[0] * c[0] + vAxis[0] * c[1],
             origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
@@ -2989,8 +3001,7 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
         const tool: Solid = axis === 'z' ? { kind: 'upright', solid: cylinder }
           : { kind: 'brep', brep: transformBrep(brepFromPrismatic(cylinder, { id: at + '_tool' }), { matrix: axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0] }) };
         const out = boolean(p.solid, tool, 'difference', at);
-        const missed = out.kind === 'brep' && out.brep.faces.some(x => x.name?.startsWith(`${at}.`)) ? false : volumeOfSolid(p.solid) - volumeOfSolid(out) <= 1e-6 * volumeOfSolid(p.solid);
-        if (missed) fail('SELECTION', `the hole at (${c[0]}, ${c[1]}) along ${axis} misses the target`);
+        checkHoleCut(p, out, `along ${axis}`);
         const P = axis === 'z' ? [1, 0, 0, 0, 1, 0, 0, 0, 1] : axis === 'x' ? [0, 0, 1, 1, 0, 0, 0, 1, 0] : [0, 1, 0, 0, 0, 1, 1, 0, 0];
         const o: Point = [local[0], local[1], face], offset = [0, 1, 2].map(i => P[3 * i] * o[0] + P[3 * i + 1] * o[1] + P[3 * i + 2] * o[2]) as Point;
         const drillDir: Point = [0, 0, 0]; drillDir[k] = side === 'max' ? -1 : 1;

@@ -875,6 +875,24 @@ export function solveAssemblyMates3D(
   const tol = options.tolerance ?? 1e-6;
   const maxIter = options.maxIterations ?? 80;
 
+  const finVec = (v: unknown): v is readonly number[] => Array.isArray(v) && v.every(Number.isFinite);
+  const badBodies = new Set<string>();
+  for (const b of system.bodies) {
+    if (!finVec(b.position) || (b.rotation !== undefined && (!finVec(b.rotation) || Math.hypot(...b.rotation) <= 1e-12))) badBodies.add(b.id);
+  }
+  const invalidMateIds = new Set<string>();
+  for (const m of system.mates) {
+    const rec = m as Record<string, unknown>;
+    let bad = badBodies.has(m.bodyA) || badBodies.has(m.bodyB);
+    for (const [k, v] of Object.entries(rec)) {
+      if (v === undefined) continue;
+      if (typeof v === 'number' && !Number.isFinite(v)) bad = true;
+      else if (Array.isArray(v) && (!finVec(v) || (/^(normal|axis|xAxis)/.test(k) && Math.hypot(v[0], v[1], v[2]) <= 1e-12))) bad = true;
+    }
+    if (bad) invalidMateIds.add(m.id);
+  }
+  const hasInvalidInput = badBodies.size > 0 || invalidMateIds.size > 0;
+
   const poses = new Map<string, RigidPose3D>();
   for (const b of system.bodies) {
     poses.set(b.id, { position: [b.position[0], b.position[1], b.position[2]], rotation: normalizeQuat(b.rotation) });
@@ -885,7 +903,7 @@ export function solveAssemblyMates3D(
   const { componentCount, components } = decomposeAssemblyComponents(system);
   let totalIterations = 0;
 
-  for (const comp of components) {
+  for (const comp of hasInvalidInput ? [] : components) {
     const bodyIds = comp.freeBodyIds;
     const numFree = bodyIds.length;
     const k = numFree * 6;
@@ -1179,13 +1197,15 @@ export function solveAssemblyMates3D(
   const unknownCount = freeBodyIds.length * 6;
   const finalRes = evalMates(system.mates, poses);
 
-  let maxResidual = 0;
-  const conflictingSet = new Set<string>();
+  let maxResidual = hasInvalidInput ? Infinity : 0;
+  const conflictingSet = new Set<string>(invalidMateIds);
   for (const r of finalRes) {
-    if (Math.abs(r.value) > maxResidual) maxResidual = Math.abs(r.value);
-    if (Math.abs(r.value) > tol) conflictingSet.add(r.mateId);
+    const bad = !Number.isFinite(r.value);
+    const absV = bad ? Infinity : Math.abs(r.value);
+    if (absV > maxResidual) maxResidual = absV;
+    if (bad || absV > tol) conflictingSet.add(r.mateId);
   }
-  const converged = maxResidual <= tol;
+  const converged = !hasInvalidInput && Number.isFinite(maxResidual) && maxResidual <= tol && conflictingSet.size === 0;
 
   let rank = 0;
   const redundantSet = new Set<string>();

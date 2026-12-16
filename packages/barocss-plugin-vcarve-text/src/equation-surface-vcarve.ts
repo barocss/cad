@@ -118,7 +118,7 @@ export interface MedialAxisVCarveResult {
 // ─── Module-Level Helpers (Zero Nested Functions) ────────────────────────────
 
 function eqSurfFail(msg: string): never {
-  throw new BarocssError(`[INVALID_INPUT] ${msg}`, 'INVALID_INPUT');
+  throw new BarocssError('INVALID_INPUT', `[INVALID_INPUT] ${msg}`);
 }
 
 function eqSurfParseRequired(expr: string | undefined, label: string): SafeExprAst {
