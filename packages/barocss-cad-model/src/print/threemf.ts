@@ -241,7 +241,29 @@ export async function write3mf(model: ThreeMfModel): Promise<{ bytes: Uint8Array
   const triFace = new Map<number, Int32Array>();
   for (const [k, o] of model.objects.entries()) {
     if (o.components) continue;
-    const w = weld(scalePositions(o.positions!), o.indices!);
+    const rawPos = o.positions!;
+    const rawIdx = o.indices!;
+    if (rawPos.length % 3 !== 0) {
+      return { error: `${o.name} positions length (${rawPos.length}) must be a multiple of 3.` };
+    }
+    if (rawIdx.length % 3 !== 0) {
+      return { error: `${o.name} indices length (${rawIdx.length}) must be a multiple of 3.` };
+    }
+    const vertexCount = rawPos.length / 3;
+    const scaledPos = scalePositions(rawPos);
+    for (let i = 0; i < scaledPos.length; i++) {
+      const v = scaledPos[i];
+      if (!Number.isFinite(v) || !Number.isFinite(Math.fround(v))) {
+        return { error: `${o.name} contains a non-finite or Float32-overflow vertex coordinate at offset ${i}.` };
+      }
+    }
+    for (let i = 0; i < rawIdx.length; i++) {
+      const vi = rawIdx[i];
+      if (!Number.isInteger(vi) || vi < 0 || vi >= vertexCount) {
+        return { error: `${o.name} contains an out-of-range triangle vertex index ${vi} (vertex count ${vertexCount}).` };
+      }
+    }
+    const w = weld(scaledPos, rawIdx);
     if (!hasExportTriangles(w.positions, w.triangles)) return { error: `${o.name} has no triangles after vertex welding. Repair this object and export again.` };
     welded.set(k, w);
     const c = colorOf(o.color) ?? DEFAULT_COLOR;

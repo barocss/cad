@@ -1294,6 +1294,20 @@ function parseEntityStream(
           if (knots.length !== control.length + degree + 1) {
             throw dxfImportError('BAD_ENTITY', `SPLINE has ${knots.length} knots, expected ${control.length + degree + 1}`);
           }
+          for (let ki = 1; ki < knots.length; ki++) {
+            if (!(knots[ki] >= knots[ki - 1])) {
+              throw dxfImportError(
+                'BAD_ENTITY',
+                `SPLINE knot vector must be non-decreasing (knots[${ki - 1}]=${knots[ki - 1]} > knots[${ki}]=${knots[ki]})`,
+              );
+            }
+          }
+          if (!(knots[control.length] > knots[degree])) {
+            throw dxfImportError(
+              'BAD_ENTITY',
+              `SPLINE parameter domain is degenerate (knots[${degree}]=${knots[degree]} >= knots[${control.length}]=${knots[control.length]})`,
+            );
+          }
           const isRational = (flags & 4) !== 0 || (weights.length === control.length && weights.some(w => Math.abs(w - 1) > 1e-12));
           if (isRational) {
             if (weights.length !== control.length || weights.some(w => !(w > 0))) {

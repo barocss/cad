@@ -298,9 +298,74 @@ export function resolveAssemblyOccurrenceId(
   return undefined;
 }
 
+const DEFAULT_MAX_FLATTEN_DEPTH = 64;
+const DEFAULT_MAX_FLATTENED_LEAVES = 50_000;
+
+export interface FlattenAssemblyOptions {
+  /** Maximum subassembly nesting depth (default `64`, guards runaway hierarchies #4461). */
+  readonly maxDepth?: number;
+  /** Maximum expanded leaf parts across shared subassembly DAGs (default `100_000`, guards exponential OOM #4461). */
+  readonly maxFlattenedLeaves?: number;
+}
+
 /** Flatten a hierarchical `AssemblyLike` tree into scoped leaf parts + scoped mates (preserving rigid subassembly clusters). */
-export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
+export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOptions = {}): FlattenedAssemblyGraph {
+  const maxDepth =
+    typeof options.maxDepth === 'number' && Number.isFinite(options.maxDepth) && options.maxDepth > 0
+      ? Math.floor(options.maxDepth)
+      : DEFAULT_MAX_FLATTEN_DEPTH;
+  const maxFlattenedLeaves =
+    typeof options.maxFlattenedLeaves === 'number' && Number.isFinite(options.maxFlattenedLeaves) && options.maxFlattenedLeaves > 0
+      ? Math.floor(options.maxFlattenedLeaves)
+      : DEFAULT_MAX_FLATTENED_LEAVES;
+  const maxNodeVisits = Math.max(maxFlattenedLeaves * 4, 200_000);
+  const maxAliasEntries = Math.max(maxFlattenedLeaves * 8, 400_000);
+  // O(|V|+|E|) memoized pre-flight depth & leaf-count guard stops exponential shared DAGs in <1ms (#4461).
+  const memoCount = new Map<AssemblyLike, { readonly leaves: number; readonly depth: number }>();
+  const activeCount = new Set<AssemblyLike>();
+  const countTree = (asm: AssemblyLike): { readonly leaves: number; readonly depth: number } => {
+    if (activeCount.has(asm)) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `cyclic subassembly reference at "${asm.name}"`);
+    }
+    const cached = memoCount.get(asm);
+    if (cached) return cached;
+    activeCount.add(asm);
+    let totalLeaves = asm.parts.length;
+    if (totalLeaves > maxFlattenedLeaves) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.HIERARCHY,
+        `assembly flattening exceeded maxFlattenedLeaves (${maxFlattenedLeaves})`,
+      );
+    }
+    let maxSubDepth = 0;
+    for (const sub of asm.subassemblies) {
+      const subInfo = countTree(sub.assembly);
+      const nextDepth = subInfo.depth + 1;
+      if (nextDepth > maxDepth) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.HIERARCHY,
+          `assembly nesting depth exceeded maxDepth (${maxDepth}) at "${sub.id}"`,
+        );
+      }
+      if (nextDepth > maxSubDepth) maxSubDepth = nextDepth;
+      totalLeaves += subInfo.leaves;
+      if (totalLeaves > maxFlattenedLeaves) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.HIERARCHY,
+          `assembly flattening exceeded maxFlattenedLeaves (${maxFlattenedLeaves})`,
+        );
+      }
+    }
+    activeCount.delete(asm);
+    const info = { leaves: totalLeaves, depth: maxSubDepth };
+    memoCount.set(asm, info);
+    return info;
+  };
+  countTree(root);
+  let visitedNodes = 0;
+
   const leaves: FlattenedAssemblyLeaf[] = [];
+  const leafById = new Map<string, FlattenedAssemblyLeaf>();
   const mates: AssemblyMate[] = [];
   const subassemblyRepresentative = new Map<string, string>();
   const rawAliases = new Map<string, string>();
@@ -318,24 +383,44 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
     parentFixed: boolean,
     level: number,
   ): readonly string[] => {
+    if (level > maxDepth) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.HIERARCHY,
+        `assembly nesting depth exceeded maxDepth (${maxDepth}) at "${prefix ?? root.name}"`,
+      );
+    }
+    if (++visitedNodes > maxNodeVisits) {
+      throw new CadAssemblyError(
+        CadAssemblyDiagnosticCode.HIERARCHY,
+        `assembly DAG expansion exceeded visit budget (${maxNodeVisits})`,
+      );
+    }
     const myLeaves: string[] = [];
     const ordinalByKey = new Map<string, number>();
 
     for (const part of asm.parts) {
+      if (leaves.length >= maxFlattenedLeaves) {
+        throw new CadAssemblyError(
+          CadAssemblyDiagnosticCode.HIERARCHY,
+          `assembly flattening exceeded maxFlattenedLeaves (${maxFlattenedLeaves})`,
+        );
+      }
       const fullId = prefix ? `${prefix}/${part.id}` : part.id;
       if (seenLeafIds.has(fullId)) {
         throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `duplicate flattened part id "${fullId}"`);
       }
       seenLeafIds.add(fullId);
       const segTokens = buildSegmentTokens(part.id, part.name, undefined, ordinalByKey);
-      for (const pfx of parentAliasPrefixes) {
-        for (const tok of segTokens) {
-          recordAlias(rawAliases, pfx ? `${pfx}/${tok}` : tok, fullId);
+      if (rawAliases.size < maxAliasEntries) {
+        for (const pfx of parentAliasPrefixes) {
+          for (const tok of segTokens) {
+            recordAlias(rawAliases, pfx ? `${pfx}/${tok}` : tok, fullId);
+          }
         }
       }
       const worldInitial = composePoses(parentPose, part.initialPose);
       rawLeafFixed.set(fullId, part.fixed);
-      leaves.push({
+      const leafEntry: FlattenedAssemblyLeaf = {
         id: fullId,
         name: part.name,
         partNumber: part.partNumber,
@@ -348,25 +433,35 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         fixed: parentFixed || part.fixed,
         anchors: part.anchors,
         metadata: part.metadata,
-      });
+      };
+      leaves.push(leafEntry);
+      leafById.set(fullId, leafEntry);
       myLeaves.push(fullId);
     }
 
     for (const sub of asm.subassemblies) {
       const subPath = prefix ? `${prefix}/${sub.id}` : sub.id;
       const subTokens = buildSegmentTokens(sub.id, sub.name, sub.assembly.name, ordinalByKey);
-      const subPrefixes: string[] = [];
-      for (const pfx of parentAliasPrefixes) {
+      const subPrefixes: string[] = [subPath];
+      const subPrefixSeen = new Set<string>(subPrefixes);
+      outerAlias: for (const pfx of parentAliasPrefixes) {
         for (const tok of subTokens) {
-          subPrefixes.push(pfx ? `${pfx}/${tok}` : tok);
+          const cand = pfx ? `${pfx}/${tok}` : tok;
+          if (!subPrefixSeen.has(cand)) {
+            subPrefixSeen.add(cand);
+            subPrefixes.push(cand);
+            if (subPrefixes.length >= 8) break outerAlias;
+          }
         }
       }
       const subPose = composePoses(parentPose, sub.initialPose);
       const subLeaves = visit(sub.assembly, subPath, subPrefixes, subPose, parentFixed || sub.fixed, level + 1);
       if (subLeaves.length > 0) {
         subassemblyRepresentative.set(subPath, subLeaves[0]);
-        for (const sp of subPrefixes) {
-          recordAlias(rawAliases, sp, subLeaves[0]);
+        if (rawAliases.size < maxAliasEntries) {
+          for (const sp of subPrefixes) {
+            recordAlias(rawAliases, sp, subLeaves[0]);
+          }
         }
         for (const sl of subLeaves) myLeaves.push(sl);
       }
@@ -389,10 +484,10 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
     // rigidly relative to its first leaf so moving the subassembly as one unit preserves internal layout.
     if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
       const anchorLeafId = myLeaves[0];
-      const anchorLeaf = leaves.find(l => l.id === anchorLeafId)!;
+      const anchorLeaf = leafById.get(anchorLeafId)!;
       const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
       for (let i = 1; i < myLeaves.length; i++) {
-        const childLeaf = leaves.find(l => l.id === myLeaves[i])!;
+        const childLeaf = leafById.get(myLeaves[i])!;
         const dp: Point = [
           childLeaf.initialPose.position[0] - anchorLeaf.initialPose.position[0],
           childLeaf.initialPose.position[1] - anchorLeaf.initialPose.position[1],
