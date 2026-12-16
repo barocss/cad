@@ -512,18 +512,51 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
         (spec.kind === 'contour-inside' && cutDir === 'climb') ||
         (spec.kind === 'contour-outside' && cutDir === 'conventional');
 
-      for (let zi = 0; zi < zLevels.length; zi++) {
-        const z = zLevels[zi];
+      // For contour-inside with islands, clip loops against tool-expanded islands to prevent gouging (#4473).
+      const expandedIslands: CamXY[][] = [];
+      if (spec.kind === 'contour-inside' && islandsCCW.length > 0) {
+        for (const isl of islandsCCW) {
+          for (const exp of offsetPolygonsCCW(isl, toolR)) {
+            if (exp.length >= 3) expandedIslands.push(exp);
+          }
+        }
+      }
+
+      if (spec.kind === 'contour-inside' && islandsCCW.length > 0) {
+        const safeChains: CamXY[][] = [];
         for (const loop of loops) {
           const ordered = wantCCW ? loop : [...loop].reverse();
-          rapidXY(ordered[0][0], ordered[0][1], zi);
-          pushMove('rapid', [ordered[0][0], ordered[0][1], topZ + 1], zi);
-          pushMove('plunge', [ordered[0][0], ordered[0][1], z], zi);
-          for (let i = 1; i <= ordered.length; i++) {
-            const pt = ordered[i % ordered.length];
-            pushMove('cut', [pt[0], pt[1], z], zi);
+          safeChains.push(
+            ...clipFinishLoopToSafePolylines(ordered, outerCCW, islandsCCW, toolR, expandedIslands),
+          );
+        }
+        for (let zi = 0; zi < zLevels.length; zi++) {
+          const z = zLevels[zi];
+          for (const chain of safeChains) {
+            if (chain.length < 2) continue;
+            rapidXY(chain[0][0], chain[0][1], zi);
+            pushMove('rapid', [chain[0][0], chain[0][1], topZ + 1], zi);
+            pushMove('plunge', [chain[0][0], chain[0][1], z], zi);
+            for (let i = 1; i < chain.length; i++) {
+              pushMove('cut', [chain[i][0], chain[i][1], z], zi);
+            }
+            retractToSafe(zi);
           }
-          retractToSafe(zi);
+        }
+      } else {
+        for (let zi = 0; zi < zLevels.length; zi++) {
+          const z = zLevels[zi];
+          for (const loop of loops) {
+            const ordered = wantCCW ? loop : [...loop].reverse();
+            rapidXY(ordered[0][0], ordered[0][1], zi);
+            pushMove('rapid', [ordered[0][0], ordered[0][1], topZ + 1], zi);
+            pushMove('plunge', [ordered[0][0], ordered[0][1], z], zi);
+            for (let i = 1; i <= ordered.length; i++) {
+              const pt = ordered[i % ordered.length];
+              pushMove('cut', [pt[0], pt[1], z], zi);
+            }
+            retractToSafe(zi);
+          }
         }
       }
     } else {
