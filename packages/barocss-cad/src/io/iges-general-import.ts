@@ -9,6 +9,7 @@
 // Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { splitCurveAtParameterExact } from './step-nurbs-split.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
@@ -1736,7 +1737,114 @@ function buildTrimLoopCurvesFromUv(
   return curves;
 }
 
+function isClampedKnotVector(knots: readonly number[], degree: number): boolean {
+  if (knots.length < 2 * (degree + 1)) return false;
+  const k0 = knots[0];
+  const k1 = knots[knots.length - 1];
+  if (!(k1 > k0)) return false;
+  const eps = 1e-9 * Math.max(1, Math.abs(k0), Math.abs(k1));
+  for (let i = 1; i <= degree; i++) {
+    if (Math.abs(knots[i] - k0) > eps) return false;
+    if (Math.abs(knots[knots.length - 1 - i] - k1) > eps) return false;
+  }
+  return true;
+}
+
+function makeExactIsoCurve(
+  id: string,
+  degree: number,
+  knots: readonly number[],
+  controlPoints: readonly Point[],
+  weights: readonly number[],
+  reverse: boolean,
+): Curve {
+  if (!reverse) {
+    return {
+      kind: 'curve',
+      id,
+      degree,
+      knots: [...knots],
+      controlPoints: controlPoints.map(p => [p[0], p[1], p[2]] as Point),
+      weights: [...weights],
+    };
+  }
+  const k0 = knots[0];
+  const k1 = knots[knots.length - 1];
+  const revKnots: number[] = new Array(knots.length);
+  for (let i = 0; i < knots.length; i++) {
+    revKnots[i] = k0 + k1 - knots[knots.length - 1 - i];
+  }
+  const revPts: Point[] = new Array(controlPoints.length);
+  const revW: number[] = new Array(weights.length);
+  for (let i = 0; i < controlPoints.length; i++) {
+    const src = controlPoints[controlPoints.length - 1 - i];
+    revPts[i] = [src[0], src[1], src[2]];
+    revW[i] = weights[weights.length - 1 - i];
+  }
+  return {
+    kind: 'curve',
+    id,
+    degree,
+    knots: revKnots,
+    controlPoints: revPts,
+    weights: revW,
+  };
+}
+
+function isDegenerateCurve(curve: Curve, tol: number): boolean {
+  const [t0, t1] = curveDomain(curve);
+  const p0 = evaluateCurve(curve, t0);
+  for (const frac of [0.25, 0.5, 0.75, 1]) {
+    if (len(sub(evaluateCurve(curve, t0 + (t1 - t0) * frac), p0)) > tol) return false;
+  }
+  return true;
+}
+
 function buildNaturalBoundaryCurves(surface: Surface, prefix: string, tol: number): Curve[] {
+  const nU = surface.controlPoints.length;
+  const nV = nU > 0 ? surface.controlPoints[0].length : 0;
+  if (
+    nU >= surface.degreeU + 1
+    && nV >= surface.degreeV + 1
+    && isClampedKnotVector(surface.knotsU, surface.degreeU)
+    && isClampedKnotVector(surface.knotsV, surface.degreeV)
+  ) {
+    const wGrid = surface.weights;
+    const rowU = (jv: number): { pts: Point[]; w: number[] } => {
+      const pts: Point[] = new Array(nU);
+      const w: number[] = new Array(nU);
+      for (let i = 0; i < nU; i++) {
+        pts[i] = surface.controlPoints[i][jv];
+        w[i] = wGrid?.[i]?.[jv] ?? 1;
+      }
+      return { pts, w };
+    };
+    const colV = (iu: number): { pts: Point[]; w: number[] } => {
+      const pts: Point[] = new Array(nV);
+      const w: number[] = new Array(nV);
+      for (let j = 0; j < nV; j++) {
+        pts[j] = surface.controlPoints[iu][j];
+        w[j] = wGrid?.[iu]?.[j] ?? 1;
+      }
+      return { pts, w };
+    };
+    const b0 = rowU(0);
+    const b1 = colV(nU - 1);
+    const b2 = rowU(nV - 1);
+    const b3 = colV(0);
+    const raw: Curve[] = [
+      makeExactIsoCurve(`${prefix}_e0`, surface.degreeU, surface.knotsU, b0.pts, b0.w, false),
+      makeExactIsoCurve(`${prefix}_e1`, surface.degreeV, surface.knotsV, b1.pts, b1.w, false),
+      makeExactIsoCurve(`${prefix}_e2`, surface.degreeU, surface.knotsU, b2.pts, b2.w, true),
+      makeExactIsoCurve(`${prefix}_e3`, surface.degreeV, surface.knotsV, b3.pts, b3.w, true),
+    ];
+    const out: Curve[] = [];
+    for (const c of raw) {
+      if (!isDegenerateCurve(c, tol)) out.push(c);
+    }
+    if (out.length >= 1) return out;
+  }
+
   const dom = surfaceDomain(surface);
   const [u0, u1] = dom.u;
   const [v0, v1] = dom.v;
@@ -1817,9 +1925,25 @@ export function importGeneralIGESAsBrep(
   };
 
   const appendLoop = (loopCurves: readonly Curve[], kind: 'outer' | 'inner'): BrepLoopInput | null => {
-    const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    const expanded: Curve[] = [];
     for (let i = 0; i < loopCurves.length; i++) {
       const c = loopCurves[i];
+      const [t0, t1] = curveDomain(c);
+      const p0 = evaluateCurve(c, t0);
+      const p1 = evaluateCurve(c, t1);
+      if (len(sub(p1, p0)) <= tol) {
+        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
+        if (len(sub(pMid, p0)) > tol) {
+          const [cL, cR] = splitCurveAtParameterExact(c, 0.5 * (t0 + t1), `${c.id}_a`, `${c.id}_b`);
+          expanded.push(cL, cR);
+        }
+        continue;
+      }
+      expanded.push(c);
+    }
+    const uses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+    for (let i = 0; i < expanded.length; i++) {
+      const c = expanded[i];
       const [t0, t1] = curveDomain(c);
       const p0 = evaluateCurve(c, t0);
       const p1 = evaluateCurve(c, t1);
@@ -1907,15 +2031,72 @@ export function importGeneralIGESAsBrep(
   }
 
   const sewnEdgeCount = [...edgeUseCount.values()].filter(n => n >= 2).length;
-  const closed = faces.length >= 4 && [...edgeUseCount.values()].every(n => n === 2);
+  const edgeToFaces = new Map<string, number[]>();
+  for (let fi = 0; fi < faces.length; fi++) {
+    for (const lp of faces[fi].loops) {
+      for (const u of lp.uses) {
+        const list = edgeToFaces.get(u.edge);
+        if (list) list.push(fi);
+        else edgeToFaces.set(u.edge, [fi]);
+      }
+    }
+  }
+  const visited = new Uint8Array(faces.length);
+  const shells: { id: string; closed: boolean; faces: BrepFaceInput[] }[] = [];
+  for (let start = 0; start < faces.length; start++) {
+    if (visited[start]) continue;
+    const queue = [start];
+    visited[start] = 1;
+    const compIndices: number[] = [];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      compIndices.push(cur);
+      for (const lp of faces[cur].loops) {
+        for (const u of lp.uses) {
+          const adj = edgeToFaces.get(u.edge);
+          if (!adj) continue;
+          for (const next of adj) {
+            if (!visited[next]) {
+              visited[next] = 1;
+              queue.push(next);
+            }
+          }
+        }
+      }
+    }
+    compIndices.sort((a, b) => a - b);
+    const compFaces = compIndices.map(i => faces[i]);
+    const compEdgeUses = new Map<string, number>();
+    for (const f of compFaces) {
+      for (const lp of f.loops) {
+        for (const u of lp.uses) {
+          compEdgeUses.set(u.edge, (compEdgeUses.get(u.edge) ?? 0) + 1);
+        }
+      }
+    }
+    const compClosed = compFaces.length >= 2
+      && compEdgeUses.size > 0
+      && [...compEdgeUses.values()].every(n => n === 2);
+    shells.push({
+      id: `${idPrefix}_shell`,
+      closed: compClosed,
+      faces: compFaces,
+    });
+  }
+  if (shells.length > 1) {
+    for (let si = 0; si < shells.length; si++) {
+      shells[si].id = `${idPrefix}_shell_${si}`;
+    }
+  }
+  const allClosed = shells.length > 0 && shells.every(s => s.closed);
   const brep = buildBrep({
     source: { family: 'iges', id: idPrefix },
     vertices,
     edges,
     bodies: [{
       id: `${idPrefix}_body`,
-      kind: closed ? 'solid' : 'sheet',
-      shells: [{ id: `${idPrefix}_shell`, closed, faces }],
+      kind: allClosed ? 'solid' : 'sheet',
+      shells,
     }],
   });
   const report = checkBrep(brep);
