@@ -195,29 +195,74 @@ function segmentClearOfObstacles(
   return true;
 }
 
-/** Build a smooth clamped cubic B-spline curve using corner-rounded waypoints as control points. */
-function buildSmoothHarnessCurve(waypoints: readonly Point[], id: string): Curve {
-  // Insert mild quarter-point corner smoothing on interior vertices so bends are smooth C2 without shrinking clearances
-  const cps: Point[] = [waypoints[0]];
-  for (let i = 1; i < waypoints.length - 1; i++) {
-    const prev = waypoints[i - 1];
-    const cur = waypoints[i];
-    const next = waypoints[i + 1];
-    const dPrev = len(sub(cur, prev));
-    const dNext = len(sub(next, cur));
+/** Build a smooth clamped cubic B-spline curve using curvature-aware corner setbacks. */
+function buildSmoothHarnessCurve(
+  waypoints: readonly Point[],
+  id: string,
+  minSweepRadiusMM = 0,
+): Curve {
+  // Deduplicate near-coincident consecutive waypoints first
+  const clean: Point[] = [];
+  for (const pt of waypoints) {
+    if (clean.length === 0 || len(sub(pt, clean[clean.length - 1])) > 1e-3) {
+      clean.push(pt);
+    }
+  }
+  if (clean.length < 2) {
+    clean.push(waypoints[waypoints.length - 1]);
+  }
+
+  const cps: Point[] = [clean[0]];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const prev = clean[i - 1];
+    const cur = clean[i];
+    const next = clean[i + 1];
+    const vPrev = sub(cur, prev);
+    const vNext = sub(next, cur);
+    const dPrev = len(vPrev);
+    const dNext = len(vNext);
     if (dPrev > 1e-4 && dNext > 1e-4) {
       const f1 = Math.min(0.3, 12 / dPrev);
       const f2 = Math.min(0.3, 12 / dNext);
-      cps.push(
-        add(cur, scale(sub(prev, cur), f1)),
-        cur,
-        add(cur, scale(sub(next, cur), f2)),
-      );
+      const l1Default = f1 * dPrev;
+      const l2Default = f2 * dNext;
+      const u1 = scale(vPrev, 1 / dPrev);
+      const u2 = scale(vNext, 1 / dNext);
+      const cosA = Math.max(-1, Math.min(1, dot(u1, u2)));
+      const halfA = Math.acos(cosA) * 0.5;
+      const cosH = Math.max(0.25, Math.cos(halfA));
+      // Minimum setback so the cubic B-spline corner radius stays above minSweepRadiusMM
+      // without self-intersecting the swept bundle tube (#4561), while preserving tight
+      // obstacle-avoidance clearance on normal turns.
+      const neededL = minSweepRadiusMM > 0 && Math.sin(halfA) > 1e-4
+        ? (minSweepRadiusMM * Math.sin(halfA)) / (cosH * cosH)
+        : 0;
+      if (neededL > Math.min(l1Default, l2Default)) {
+        const maxL1 = dPrev * 0.45;
+        const maxL2 = dNext * 0.45;
+        if (neededL <= maxL1 && neededL <= maxL2) {
+          cps.push(
+            add(cur, scale(u1, -neededL)),
+            cur,
+            add(cur, scale(u2, neededL)),
+          );
+        } else {
+          // Short connector stub turning sharply: omit extra pinching control points so the
+          // spline spans the full stub smoothly without dropping below the bundle tube radius.
+          cps.push(cur);
+        }
+      } else {
+        cps.push(
+          add(cur, scale(sub(prev, cur), f1)),
+          cur,
+          add(cur, scale(sub(next, cur), f2)),
+        );
+      }
     } else {
       cps.push(cur);
     }
   }
-  cps.push(waypoints[waypoints.length - 1]);
+  cps.push(clean[clean.length - 1]);
 
   const n = cps.length;
   const degree = Math.min(3, n - 1);
@@ -276,7 +321,7 @@ class MinHeap<T> {
 }
 
 /**
- * CATIA Electrical / SolidWorks Electrical 3D Obstacle-Avoiding Wire Harness Router:
+ * 3D Obstacle-Avoiding Wire Harness Router:
  * Plans a collision-free 3D flexible cable/harness path between start and end connector ports
  * around arbitrary 3D obstacle B-reps using 26-connected A* + visibility string-pulling +
  * C2 cubic B-spline smoothing, auditing minimum bend radius & obstacle clearance.
@@ -474,49 +519,52 @@ export function routeObstacleAvoidingHarness(options: HarnessRoutingOptions): Ha
   waypoints.push(...shortened);
   if (endStubLen > 0) waypoints.push(options.end.position);
 
-  const centerline = buildSmoothHarnessCurve(waypoints, options.id ?? 'wire_harness_centerline');
-
-  // Evaluate exact developed length, min bend radius, and min obstacle surface clearance along the smooth curve
-  const [t0, t1] = curveDomain(centerline);
-  const evalC = curveEvaluator(centerline);
-  const sampleN = 96;
-  const h = (t1 - t0) * 1e-4;
-  let lengthMM = 0;
-  let minAchievedBendRadiusMM = Number.POSITIVE_INFINITY;
-  let minObstacleClearanceMM = Number.POSITIVE_INFINITY;
-  let prevPt: Point | null = null;
-
-  for (let i = 0; i <= sampleN; i++) {
-    const t = t0 + ((t1 - t0) * i) / sampleN;
-    const p = evalC(t);
-    if (prevPt) lengthMM += len(sub(p, prevPt));
-    prevPt = p;
-
-    // Obstacle clearance measured from outer bundle jacket surface (centerlineDist - R_bundle)
-    if (obstacles.length > 0) {
-      const surfDist = signedObstacleSurfaceDist(obstacles, p);
-      const jacketClearance = surfDist - bundleDiameterMM * 0.5;
-      if (jacketClearance < minObstacleClearanceMM) minObstacleClearanceMM = jacketClearance;
-    }
-
-    // Curvature kappa = |c' x c''| / |c'|^3 -> bend radius = 1 / kappa
-    if (i > 0 && i < sampleN) {
-      const pm = evalC(Math.max(t0, t - h));
-      const pp = evalC(Math.min(t1, t + h));
-      const d1 = scale(sub(pp, pm), 1 / (2 * h));
-      const d2 = scale(add(sub(pp, scale(p, 2)), pm), 1 / (h * h));
-      const sp = len(d1);
-      if (sp > 1e-9) {
-        const kappa = len(cross(d1, d2)) / (sp * sp * sp);
-        if (kappa > 1e-7) {
-          const r = 1 / kappa;
-          if (r < minAchievedBendRadiusMM) minAchievedBendRadiusMM = r;
+  const evaluateCurveMetrics = (curve: Curve) => {
+    const [ct0, ct1] = curveDomain(curve);
+    const evalCurve = curveEvaluator(curve);
+    const sampleN = 96;
+    const h = (ct1 - ct0) * 1e-4;
+    let totalLen = 0;
+    let minBendR = Number.POSITIVE_INFINITY;
+    let minClear = Number.POSITIVE_INFINITY;
+    let prevPt: Point | null = null;
+    for (let i = 0; i <= sampleN; i++) {
+      const t = ct0 + ((ct1 - ct0) * i) / sampleN;
+      const p = evalCurve(t);
+      if (prevPt) totalLen += len(sub(p, prevPt));
+      prevPt = p;
+      if (obstacles.length > 0) {
+        const surfDist = signedObstacleSurfaceDist(obstacles, p);
+        const jacketClearance = surfDist - bundleDiameterMM * 0.5;
+        if (jacketClearance < minClear) minClear = jacketClearance;
+      }
+      if (i > 0 && i < sampleN) {
+        const pm = evalCurve(Math.max(ct0, t - h));
+        const pp = evalCurve(Math.min(ct1, t + h));
+        const d1 = scale(sub(pp, pm), 1 / (2 * h));
+        const d2 = scale(add(sub(pp, scale(p, 2)), pm), 1 / (h * h));
+        const sp = len(d1);
+        if (sp > 1e-9) {
+          const kappa = len(cross(d1, d2)) / (sp * sp * sp);
+          if (kappa > 1e-7) {
+            const r = 1 / kappa;
+            if (r < minBendR) minBendR = r;
+          }
         }
       }
     }
-  }
+    return { t0: ct0, t1: ct1, evalC: evalCurve, lengthMM: totalLen, minAchievedBendRadiusMM: minBendR, minObstacleClearanceMM: minClear };
+  };
+
+  let centerline = buildSmoothHarnessCurve(
+    waypoints,
+    options.id ?? 'wire_harness_centerline',
+    bundleDiameterMM * 0.65,
+  );
+  let metrics = evaluateCurveMetrics(centerline);
 
   let brep: Brep | undefined;
+  let brepWarning: string | undefined;
   if (options.buildBrep) {
     const r = bundleDiameterMM * 0.5;
     const segs = 16;
@@ -524,17 +572,38 @@ export function routeObstacleAvoidingHarness(options: HarnessRoutingOptions): Ha
       const a = (2 * Math.PI * i) / segs;
       return [r * Math.cos(a), r * Math.sin(a)];
     });
-    const tStart = unitVec(sub(evalC(t0 + (t1 - t0) * 0.01), evalC(t0)));
-    const hint: Point = Math.abs(tStart[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-    const xAxis = unitVec(sub(hint, scale(tStart, dot(hint, tStart))));
-    const yAxis = unitVec(cross(tStart, xAxis));
-    brep = sweepSolid({
-      id: options.id ?? 'wire_harness',
-      outer,
-      xAxis,
-      yAxis,
-      path: centerline,
-    });
+    const trySweep = (curve: Curve, m: typeof metrics): Brep => {
+      const tStart = unitVec(sub(m.evalC(m.t0 + (m.t1 - m.t0) * 0.01), m.evalC(m.t0)));
+      const hint: Point = Math.abs(tStart[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+      const xAxis = unitVec(sub(hint, scale(tStart, dot(hint, tStart))));
+      const yAxis = unitVec(cross(tStart, xAxis));
+      return sweepSolid({
+        id: options.id ?? 'wire_harness',
+        outer,
+        xAxis,
+        yAxis,
+        path: curve,
+      });
+    };
+    try {
+      brep = trySweep(centerline, metrics);
+    } catch (firstErr) {
+      // Retry with wider bend-radius relaxation when a short connector stub pinched below bundle radius (#4561).
+      const relaxedRadius = Math.max(requiredMinBendRadiusMM, bundleDiameterMM * 1.25);
+      const relaxedCurve = buildSmoothHarnessCurve(
+        waypoints,
+        options.id ?? 'wire_harness_centerline',
+        relaxedRadius,
+      );
+      const relaxedMetrics = evaluateCurveMetrics(relaxedCurve);
+      try {
+        brep = trySweep(relaxedCurve, relaxedMetrics);
+        centerline = relaxedCurve;
+        metrics = relaxedMetrics;
+      } catch (retryErr) {
+        brepWarning = retryErr instanceof Error ? retryErr.message : String(firstErr);
+      }
+    }
   }
 
   return {
@@ -544,11 +613,12 @@ export function routeObstacleAvoidingHarness(options: HarnessRoutingOptions): Ha
     requiredMinBendRadiusMM,
     waypoints,
     centerline,
-    lengthMM,
-    minAchievedBendRadiusMM,
-    minObstacleClearanceMM,
-    bendRadiusSatisfied: minAchievedBendRadiusMM >= requiredMinBendRadiusMM - 1e-3,
-    clearanceSatisfied: minObstacleClearanceMM >= clearanceMM - 0.5,
+    lengthMM: metrics.lengthMM,
+    minAchievedBendRadiusMM: metrics.minAchievedBendRadiusMM,
+    minObstacleClearanceMM: metrics.minObstacleClearanceMM,
+    bendRadiusSatisfied: metrics.minAchievedBendRadiusMM >= requiredMinBendRadiusMM - 1e-3,
+    clearanceSatisfied: metrics.minObstacleClearanceMM >= clearanceMM - 0.5,
     ...(brep ? { brep } : {}),
+    ...(brepWarning ? { reason: brepWarning } : {}),
   };
 }

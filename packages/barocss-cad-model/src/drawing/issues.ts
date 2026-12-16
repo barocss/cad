@@ -186,8 +186,13 @@ class LazyViewGrid {
   }
 }
 
+const MAX_TAGGED_CELLS_PER_SEG = 256;
+const MAX_TAGGED_GRID_CELL_INSERTS = 100_000;
+const MAX_TAGGED_QUERY_CELLS = 256;
+
 class TaggedSegmentGrid {
   private readonly cells = new Map<number, number[]>();
+  private readonly oversized: number[] = [];
   private readonly segs: readonly [XY, XY][];
   private readonly owners: Int32Array;
   private readonly segBoxes: Float64Array;
@@ -195,17 +200,37 @@ class TaggedSegmentGrid {
   private stamp = 0;
 
   constructor(segs: readonly [XY, XY][], owners: readonly number[], private readonly size = 10) {
+    if (!Number.isFinite(size) || !(size > 0)) {
+      throw new RangeError(`TaggedSegmentGrid: cell size must be finite and positive (got ${size})`);
+    }
     this.segs = segs;
     this.owners = Int32Array.from(owners);
     this.segBoxes = new Float64Array(segs.length * 4);
     this.seen = new Uint32Array(segs.length);
+    let totalInserts = 0;
     for (let i = 0; i < segs.length; i++) {
       const [p, q] = segs[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(q[0]) || !Number.isFinite(q[1])) {
+        throw new RangeError(`TaggedSegmentGrid: segment ${i} contains non-finite coordinates`);
+      }
       const sx0 = p[0] < q[0] ? p[0] : q[0], sx1 = p[0] > q[0] ? p[0] : q[0];
       const sy0 = p[1] < q[1] ? p[1] : q[1], sy1 = p[1] > q[1] ? p[1] : q[1];
       const off = i * 4;
       this.segBoxes[off] = sx0; this.segBoxes[off + 1] = sy0; this.segBoxes[off + 2] = sx1; this.segBoxes[off + 3] = sy1;
       const x0 = Math.floor(sx0 / size), x1 = Math.floor(sx1 / size), y0 = Math.floor(sy0 / size), y1 = Math.floor(sy1 / size);
+      const nx = x1 - x0 + 1, ny = y1 - y0 + 1;
+      const cellCount = nx * ny;
+      if (
+        !Number.isFinite(cellCount)
+        || nx > MAX_TAGGED_CELLS_PER_SEG
+        || ny > MAX_TAGGED_CELLS_PER_SEG
+        || cellCount > MAX_TAGGED_CELLS_PER_SEG
+        || totalInserts + cellCount > MAX_TAGGED_GRID_CELL_INSERTS
+      ) {
+        this.oversized.push(i);
+        continue;
+      }
+      totalInserts += cellCount;
       for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
         const k = cellKey(x, y), c = this.cells.get(k);
         if (c) c.push(i); else this.cells.set(k, [i]);
@@ -217,14 +242,30 @@ class TaggedSegmentGrid {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let i = 0; i < 4; i++) {
       const p = box[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) return false;
       if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
       if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
     }
+    const boxes = this.segBoxes;
+    const gx0 = Math.floor(x0 / this.size), gx1 = Math.floor(x1 / this.size);
+    const gy0 = Math.floor(y0 / this.size), gy1 = Math.floor(y1 / this.size);
+    const qCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (!Number.isFinite(qCells) || qCells > MAX_TAGGED_QUERY_CELLS) {
+      for (let i = 0; i < this.segs.length; i++) {
+        const owner = this.owners[i];
+        if (owner === excludeOwner || (allowedMask && !allowedMask[owner])) continue;
+        const off = i * 4;
+        if (boxes[off + 2] < x0 || boxes[off] > x1 || boxes[off + 3] < y0 || boxes[off + 1] > y1) continue;
+        const [p, q] = this.segs[i];
+        if (segmentHitsQuad(p, q, box)) return true;
+      }
+      return false;
+    }
     this.stamp++;
     if (this.stamp >= 0xfffffff0) { this.seen.fill(0); this.stamp = 1; }
-    const st = this.stamp, boxes = this.segBoxes;
-    for (let x = Math.floor(x0 / this.size); x <= Math.floor(x1 / this.size); x++) {
-      for (let y = Math.floor(y0 / this.size); y <= Math.floor(y1 / this.size); y++) {
+    const st = this.stamp;
+    for (let x = gx0; x <= gx1; x++) {
+      for (let y = gy0; y <= gy1; y++) {
         const c = this.cells.get(cellKey(x, y));
         if (!c) continue;
         for (let m = 0; m < c.length; m++) {
@@ -239,6 +280,15 @@ class TaggedSegmentGrid {
           if (segmentHitsQuad(p, q, box)) return true;
         }
       }
+    }
+    for (let m = 0; m < this.oversized.length; m++) {
+      const i = this.oversized[m];
+      const owner = this.owners[i];
+      if (owner === excludeOwner || (allowedMask && !allowedMask[owner])) continue;
+      const off = i * 4;
+      if (boxes[off + 2] < x0 || boxes[off] > x1 || boxes[off + 3] < y0 || boxes[off + 1] > y1) continue;
+      const [p, q] = this.segs[i];
+      if (segmentHitsQuad(p, q, box)) return true;
     }
     return false;
   }
