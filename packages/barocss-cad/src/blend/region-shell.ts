@@ -18,6 +18,7 @@
 import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
+import { brepMassProperties } from '../brep/solid-mass.js';
 import { glueAtSharedFace, withCavities } from '../brep/brep-glue.js';
 import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { brepFromPrismatic, prismaticExtrude } from '../brep/prismatic-solid.js';
@@ -41,7 +42,7 @@ const OUT = 1.37;
 export function regionShellWithReport(body: Brep, t: number, open: ReadonlySet<string>, id: string): { brep: Brep; report: OffsetCavityReport } {
   try { return shellBy(body, t, open, id); }
   catch (cause) {
-    if (cause instanceof BrepError && /CAPABILITY: shell:/.test(cause.message)) throw cause;
+    if (cause instanceof BrepError && (cause.code === 'INPUT' || /CAPABILITY: shell:/.test(cause.message))) throw cause;
     return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`, {
       diagnosticCode: 'SHELL_NOT_CLOSED',
       measured: t,
@@ -95,11 +96,25 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
   // Nothing opened and no recessed planar slabs: every void of `wall` lies strictly inside `body`.
   // When finite planar slabs exist (e.g. pockets/steps), `wall` may also enclose an external air pocket outside `body`,
   // so intersect `body` with `wall` to keep only true interior cavities.
+  const noHollow = (): never => {
+    throw new BrepError('INPUT', `PARAMETER: [WALL_TOO_THIN] shell: a wall of ${t} mm leaves no hollow inside this body`, undefined, undefined, {
+      diagnosticCode: 'WALL_TOO_THIN',
+      measured: t,
+      unit: 'mm',
+      recoveryHint: 'Use a smaller Wall thickness so an interior cavity remains.',
+    });
+  };
   if (!open.size && !parts.planarSlabs.length) {
-    const brep = wall.bodies.flatMap(b => b.shells.slice(1)).reduce((acc, sh, k) => withCavities(acc, voidSolid(wall, sh, `${id}_h${k}`), { family: 'shell', id }), body);
+    const voids = wall.bodies.flatMap(b => b.shells.slice(1));
+    if (!voids.length) noHollow();
+    const brep = voids.reduce((acc, sh, k) => withCavities(acc, voidSolid(wall, sh, `${id}_h${k}`), { family: 'shell', id }), body);
     return { brep, report };
   }
-  return { brep: booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true }), report };
+  const origVol = brepMassProperties(body, 1).volume;
+  const brep = booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true });
+  const outVol = brepMassProperties(brep, 1).volume;
+  if (Number.isFinite(origVol) && origVol > 0 && !(origVol - outVol > 1e-6 * origVol)) noHollow();
+  return { brep, report };
 }
 
 /** A void of a solid (one of its inner shells) as a solid of its own: its faces turned to face out of it. */

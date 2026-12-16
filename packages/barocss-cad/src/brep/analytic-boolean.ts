@@ -3132,17 +3132,18 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       Object.defineProperty(q, 'key', { get: () => p.key, enumerable: true });
     }
     if (trace) trace.pieces.set(q, trace.inputs.get(p.face) ?? trace.unknown);
-    // (A far face kept as it is is frozen: stitch takes its loops and edges from its input; not one through a pole.)
-    if (k === 'keep' && stitchFreezing.on && far.has(p) && !(p.face.surf.kind === 'nurbs' && p.face.surf.poles.length)) { const src = p.face.solid === 0 ? a : b, face = faceById(src).get(p.face.id); if (face) frozen.set(q, { face, brep: src }); }
+    // (A far face kept as it is is frozen: stitch takes its loops and edges from its input; not one through a pole,
+    // and not during a tightened micro-gap retry where all edges must carry the tightened tolerance, #4587.)
+    if (k === 'keep' && stitchFreezing.on && baseTolOverride === undefined && far.has(p) && !(p.face.surf.kind === 'nurbs' && p.face.surf.poles.length)) { const src = p.face.solid === 0 ? a : b, face = faceById(src).get(p.face.id); if (face) frozen.set(q, { face, brep: src }); }
     return [q]; });
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
   const nonManifold: NonManifoldMode = options.nonManifold ?? 'refuse';
-  const inputTol = maxInputTolerance(a, b);
+  const inputTol = baseTolOverride !== undefined ? Math.min(maxInputTolerance(a, b), tol) : maxInputTolerance(a, b);
   const tryTightenedMicroGapRetry = (includeGrazingVertices = false): Brep | null => {
     if (baseTolOverride !== undefined) return null;
-    const microGap = minParallelPlanarMicroGap(A, B, 1e-9, tols.vertexMergeTol * 2, includeGrazingVertices);
+    const microGap = minParallelPlanarMicroGap(A, B, 1e-11, tols.vertexMergeTol * 2, includeGrazingVertices);
     if (microGap === null) return null;
-    const tightenedBaseTol = Math.max(1e-9, microGap / 50);
+    const tightenedBaseTol = Math.max(1e-11, microGap / 50);
     if (!(tightenedBaseTol < tol)) return null;
     try {
       const retry = analyticBoolean(a, b, operation, options, rejudge, trace, exactDomainMap, tightenedBaseTol);
@@ -3186,7 +3187,16 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
         : retainedChord ? 'result with a retained cylinder chord' : 'result after isolated sphere/cone seam checks';
       if (!report.valid) throw new BrepError('GEOMETRY', `analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
     }
-    return nonManifold === 'keep' ? result : touchChecked(result, touchedAt);
+    if (nonManifold === 'keep') return result;
+    try {
+      return touchChecked(result, touchedAt);
+    } catch (err) {
+      if (err instanceof BrepError && err.code === 'TOPOLOGY') {
+        const microRetry = tryTightenedMicroGapRetry(true);
+        if (microRetry) return microRetry;
+      }
+      throw err;
+    }
   }
   if (nonManifold === 'keep') {
     if (!checkBrep(result, { allowNonManifold: true }).valid) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
@@ -3209,7 +3219,15 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (microRetry) return microRetry;
     return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
   }
-  return touchChecked(result, touchedAt);
+  try {
+    return touchChecked(result, touchedAt);
+  } catch (err) {
+    if (err instanceof BrepError && err.code === 'TOPOLOGY') {
+      const microRetry = tryTightenedMicroGapRetry(true);
+      if (microRetry) return microRetry;
+    }
+    throw err;
+  }
 }
 /**
  * A result whose intersection curve crosses itself where the surfaces touch — a cylinder tangent inside a skew one (their

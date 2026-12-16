@@ -1209,7 +1209,8 @@ export function shellSolidResilient(
     checkBudget();
     try {
       const reg = regionShellWithReport(workBody, t, openSet, id);
-      if (checkBrep(reg.brep, { strict: true }).valid) {
+      const regVol = brepMassProperties(reg.brep, 1).volume;
+      if (checkBrep(reg.brep, { strict: true }).valid && origVol - regVol > 1e-6 * origVol) {
         brep = attachOperationLineage(reg.brep, [body], id, 'shell');
         routeUsed = 'region-shell';
       }

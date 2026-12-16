@@ -356,6 +356,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       const f = faceById.get(sh.faces[fi]);
       if (!f) continue;
       const edgeIds = new Set<string>();
+      let maxFaceEdgeTol = 0;
       for (let li = 0; li < f.loops.length; li++) {
         const lp = maps.loops.get(f.loops[li]);
         if (!lp) continue;
@@ -364,6 +365,9 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           const e = ce ? maps.edges.get(ce.edge) : undefined;
           if (!e) continue;
           edgeIds.add(e.id);
+          if (typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) && e.tolerance > maxFaceEdgeTol) {
+            maxFaceEdgeTol = e.tolerance;
+          }
           if (!shellEdges.has(e.id)) shellEdges.set(e.id, e);
         }
       }
@@ -437,7 +441,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       if (outer.length >= 3) {
         planarFaces.push({
           faceId: f.id, origin, normal, uAxis, vAxis,
-          tol: Math.max(fTol, 1e-6),
+          tol: maxFaceEdgeTol > 0 ? maxFaceEdgeTol : 1e-6,
           minX, minY, minZ, maxX, maxY, maxZ, edgeIds, outer, inners,
         });
       }
@@ -475,7 +479,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         const pf = planarFaces[fi];
         if (pf.edgeIds.has(e.id)) continue;
         const eTolRaw = typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) ? e.tolerance : 1e-6;
-        const eTol = Math.max(pf.tol, eTolRaw, 1e-6);
+        const eTol = Math.max(pf.tol, eTolRaw, 1e-10);
         if (
           mid[0] < pf.minX - eTol || mid[0] > pf.maxX + eTol ||
           mid[1] < pf.minY - eTol || mid[1] > pf.maxY + eTol ||
