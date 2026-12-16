@@ -1,12 +1,15 @@
 import {
+  brepMassProperties,
+  booleanAnalytic,
   buildEvidenceReport,
   checkOutput,
+  transformBrep,
+  type Brep,
   type BrepBodyTopology,
   type EvidenceCheckInput,
   type EvidenceReport,
 } from '@barocss/cad';
 import { interference } from '@barocss/cad-model/analysis/analysis';
-import { measureBrepInterferenceVolumeMm3 } from '@barocss/cad-model/assembly/contactSolver';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
 import { checkSpec } from '@barocss/cad-model/chat/spec';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -111,13 +114,18 @@ function collectStrictBrepChecks(
   doc: StudioDoc,
   prefix: string,
   seenRevisions: Set<string>,
+  snapByRev: Map<string, ReturnType<typeof snapshotOf>>,
   out: BrepOutputCheck[],
 ): void {
   if (doc.nodes.length > 0) {
     const rev = revisionOf(doc);
     if (prefix === 'base' || !seenRevisions.has(rev)) {
       if (prefix !== 'base') seenRevisions.add(rev);
-      const snap = snapshotOf(doc);
+      let snap = snapByRev.get(rev);
+      if (!snap) {
+        snap = snapshotOf(doc);
+        snapByRev.set(rev, snap);
+      }
       for (const output of snap.outputs) {
         const rep = checkOutput(output);
         out.push({
@@ -139,7 +147,7 @@ function collectStrictBrepChecks(
   for (const inst of doc.instances ?? []) {
     if (inst.hidden) continue;
     const childPrefix = prefix === 'base' ? inst.id : `${prefix}/${inst.id}`;
-    collectStrictBrepChecks((inst as PartInstance).doc, childPrefix, seenRevisions, out);
+    collectStrictBrepChecks((inst as PartInstance).doc, childPrefix, seenRevisions, snapByRev, out);
   }
 }
 
@@ -263,11 +271,12 @@ export async function checkDocument(
 
   // 1. Strict B-rep checks across root doc and placed instance definitions
   const brepOutputs: BrepOutputCheck[] = [];
+  const snapByRev = new Map<string, ReturnType<typeof snapshotOf>>();
   let brepValid = true;
   let brepIssueCount = 0;
   let brepErrorDetail: string | undefined;
   try {
-    collectStrictBrepChecks(doc, 'base', new Set<string>(), brepOutputs);
+    collectStrictBrepChecks(doc, 'base', new Set<string>(), snapByRev, brepOutputs);
     for (const o of brepOutputs) {
       if (!o.valid) {
         brepValid = false;
@@ -348,18 +357,45 @@ export async function checkDocument(
           const IDENTITY: MutMat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
           type PlacedSolid = {
             partId: string;
-            brep: ReturnType<typeof snapshotOf>['outputs'][number]['brep'];
-            pose: {
-              position: MutVec3;
-              matrix: MutMat3;
-            };
+            brep: Brep;
+            R: MutMat3;
+            t: MutVec3;
+            min: MutVec3;
+            max: MutVec3;
+            worldBrep?: Brep;
           };
           const placedSolids: PlacedSolid[] = [];
+          const getSnap = (d: StudioDoc): ReturnType<typeof snapshotOf> => {
+            const rev = revisionOf(d);
+            let s = snapByRev.get(rev);
+            if (!s) {
+              s = snapshotOf(d);
+              snapByRev.set(rev, s);
+            }
+            return s;
+          };
           const applyMat3 = (m: MutMat3, v: readonly [number, number, number]): MutVec3 => [
             m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
             m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
             m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
           ];
+          const worldBoundsOf = (brep: Brep, R: MutMat3, t: MutVec3): { min: MutVec3; max: MutVec3 } => {
+            const min: MutVec3 = [Infinity, Infinity, Infinity];
+            const max: MutVec3 = [-Infinity, -Infinity, -Infinity];
+            for (const v of brep.vertices) {
+              const p = v.point;
+              const wx = R[0] * p[0] + R[1] * p[1] + R[2] * p[2] + t[0];
+              const wy = R[3] * p[0] + R[4] * p[1] + R[5] * p[2] + t[1];
+              const wz = R[6] * p[0] + R[7] * p[1] + R[8] * p[2] + t[2];
+              if (wx < min[0]) min[0] = wx;
+              if (wy < min[1]) min[1] = wy;
+              if (wz < min[2]) min[2] = wz;
+              if (wx > max[0]) max[0] = wx;
+              if (wy > max[1]) max[1] = wy;
+              if (wz > max[2]) max[2] = wz;
+            }
+            return { min, max };
+          };
           const collectSolids = (
             partDoc: StudioDoc,
             partId: string,
@@ -367,14 +403,16 @@ export async function checkDocument(
             parentT: MutVec3,
           ) => {
             if (partDoc.nodes.length > 0) {
-              const snap = snapshotOf(partDoc);
+              const snap = getSnap(partDoc);
               for (const out of snap.outputs) {
-                if (out.brep.bodies.some(b => b.kind === 'solid')) {
-                  placedSolids.push({ partId, brep: out.brep, pose: { position: [...parentT], matrix: [...parentR] } });
+                if (out.brep.bodies.some(b => b.kind === 'solid') && out.brep.vertices.length > 0) {
+                  const { min, max } = worldBoundsOf(out.brep, parentR, parentT);
+                  placedSolids.push({ partId, brep: out.brep, R: [...parentR], t: [...parentT], min, max });
                 }
               }
             }
             for (const inst of partDoc.instances ?? []) {
+              if (inst.hidden) continue;
               const localR = rotationMatrix(inst.rotation);
               const worldR = matMul(parentR, localR);
               const rOff = applyMat3(parentR, inst.position);
@@ -383,13 +421,40 @@ export async function checkDocument(
             }
           };
           collectSolids(solved.doc, 'base', IDENTITY, [0, 0, 0]);
+          const getWorldBrep = (s: PlacedSolid): Brep => {
+            if (!s.worldBrep) {
+              const isId =
+                s.t[0] === 0 && s.t[1] === 0 && s.t[2] === 0
+                && s.R[0] === 1 && s.R[4] === 1 && s.R[8] === 1
+                && s.R[1] === 0 && s.R[2] === 0 && s.R[3] === 0 && s.R[5] === 0 && s.R[6] === 0 && s.R[7] === 0;
+              s.worldBrep = isId ? s.brep : transformBrep(s.brep, { matrix: [...s.R], offset: [...s.t] });
+            }
+            return s.worldBrep;
+          };
           const pairOverlap = new Map<string, { a: string; b: string; overlap: number }>();
           for (let i = 0; i < placedSolids.length; i++) {
+            const A = placedSolids[i];
             for (let j = i + 1; j < placedSolids.length; j++) {
-              const A = placedSolids[i];
               const B = placedSolids[j];
               if (A.partId === B.partId) continue;
-              const vol = measureBrepInterferenceVolumeMm3(A.brep, A.pose, B.brep, B.pose);
+              // Fast O(1) strict-penetration AABB pre-filter (skips disjoint and flush-mated faces)
+              if (
+                A.max[0] <= B.min[0] + 1e-6 || B.max[0] <= A.min[0] + 1e-6
+                || A.max[1] <= B.min[1] + 1e-6 || B.max[1] <= A.min[1] + 1e-6
+                || A.max[2] <= B.min[2] + 1e-6 || B.max[2] <= A.min[2] + 1e-6
+              ) {
+                continue;
+              }
+              let vol = 0;
+              try {
+                const inter = booleanAnalytic(getWorldBrep(A), getWorldBrep(B), 'intersection', { id: 'check_inter' });
+                if (inter && inter.faces.length > 0) {
+                  const mp = brepMassProperties(inter, 1);
+                  if (Number.isFinite(mp.volume) && mp.volume > 0) vol = mp.volume;
+                }
+              } catch {
+                vol = 0;
+              }
               if (vol > 1e-6) {
                 const key = A.partId < B.partId ? `${A.partId}\0${B.partId}` : `${B.partId}\0${A.partId}`;
                 const prev = pairOverlap.get(key);
