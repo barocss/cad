@@ -433,10 +433,22 @@ function subtractIntervals(
   return current;
 }
 
+const MAX_MILLING_Z_LEVELS = 10_000;
+const MAX_MILLING_SCANLINES = 20_000;
+const MAX_MILLING_WORK_UNITS = 500_000;
+
 function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[] {
   const totalDepth = topZ - bottomZ;
-  if (!(totalDepth > 1e-9)) throw new Error(`bottomZMM (${bottomZ}) must be strictly below topZMM (${topZ})`);
+  if (!(totalDepth > 1e-9)) throw new RangeError(`bottomZMM (${bottomZ}) must be strictly below topZMM (${topZ})`);
+  if (!Number.isFinite(stepdown) || !(stepdown > 0)) {
+    throw new RangeError(`stepdownMM must be a positive finite number (got ${stepdown})`);
+  }
   const count = Math.max(1, Math.ceil(totalDepth / stepdown - 1e-9));
+  if (!Number.isFinite(count) || count > MAX_MILLING_Z_LEVELS) {
+    throw new RangeError(
+      `milling Z-level count (${count}) exceeds safe limit (${MAX_MILLING_Z_LEVELS}) for stepdownMM=${stepdown}`,
+    );
+  }
   const dz = totalDepth / count;
   return Array.from({ length: count }, (_, i) => (i === count - 1 ? bottomZ : topZ - dz * (i + 1)));
 }
@@ -471,6 +483,12 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
   }
   const stepdown = spec.stepdownMM ?? Math.max(0.5, diam * 0.5);
   const stepover = spec.stepoverMM ?? Math.max(0.25, diam * 0.45);
+  if (!Number.isFinite(stepdown) || !(stepdown > 0)) {
+    throw new RangeError(`stepdownMM must be a positive finite number (got ${stepdown})`);
+  }
+  if (!Number.isFinite(stepover) || !(stepover > 0)) {
+    throw new RangeError(`stepoverMM must be a positive finite number (got ${stepover})`);
+  }
   const cutDir: CutDirection = spec.cutDirection ?? 'climb';
   const helicalEntry = spec.helicalEntry ?? true;
   const zLevels = buildZLevels(topZ, bottomZ, stepdown);
@@ -610,6 +628,16 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
       const scanYs: number[] = [];
       const usableSpanY = maxY - minY;
       const numRows = Math.max(1, Math.ceil(usableSpanY / stepover));
+      if (!Number.isFinite(numRows) || numRows > MAX_MILLING_SCANLINES) {
+        throw new RangeError(
+          `pocket scanline count (${numRows}) exceeds safe limit (${MAX_MILLING_SCANLINES}) for stepoverMM=${stepover}`,
+        );
+      }
+      if (zLevels.length * numRows > MAX_MILLING_WORK_UNITS) {
+        throw new RangeError(
+          `pocket pass work (${zLevels.length} Z-levels × ${numRows} scanlines) exceeds safe limit (${MAX_MILLING_WORK_UNITS})`,
+        );
+      }
       const actualStepY = usableSpanY / numRows;
       for (let r = 0; r < numRows; r++) {
         const y = minY + (r + 0.5) * actualStepY;
