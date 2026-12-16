@@ -280,12 +280,51 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
   for (const e of wedges) solid = wedgeChamfer(solid, brep, e, size, at, fail, chamfer);
   if (general.length) {
     const body = solid.kind === 'upright' ? brepFromPrismatic(solid.solid) : solid.brep;
-    if (kind === 'chamfer' && (vertical.length || wedges.length)) {
-      const remaining = new Set(body.edges.map(edge => edge.name));
-      const missing = general.find(name => !remaining.has(name));
-      if (missing !== undefined) fail('SELECTION', `Chamfer intermediate edge ${missing} is unavailable at this distance.`);
+    let resolvedGeneral = general;
+    if (vertical.length || wedges.length) {
+      const remainingNames = new Set(body.edges.map(edge => edge.name));
+      const needsRemap = general.some(name => !remainingNames.has(name));
+      if (needsRemap) {
+        const pairKey = (nm: string) => nm.split('|').map(x => x.replace(/#\d+$/, '')).sort().join('|');
+        const edgeTriplet = (edge: Brep['edges'][number]): readonly [Point, Point, Point] => {
+          const [t0, t1] = curveDomain(edge.curve);
+          return [
+            evaluateCurve(edge.curve, t0),
+            evaluateCurve(edge.curve, 0.5 * (t0 + t1)),
+            evaluateCurve(edge.curve, t1),
+          ];
+        };
+        const usedBodyEdgeIds = new Set<string>();
+        resolvedGeneral = general.map(name => {
+          if (remainingNames.has(name)) return name;
+          const orig = byName.get(name);
+          if (!orig) return name;
+          const [oa, om, ob] = edgeTriplet(orig);
+          const tolMatch = 1e-4 * Math.max(1, len(oa), len(ob));
+          const origPair = pairKey(name);
+          const match = body.edges.find(cand => {
+            if (!cand.name || usedBodyEdgeIds.has(cand.id)) return false;
+            if (pairKey(cand.name) !== origPair) return false;
+            const [ca, cm, cb] = edgeTriplet(cand);
+            if (len(sub(cm, om)) > tolMatch) return false;
+            return (
+              (len(sub(ca, oa)) <= tolMatch && len(sub(cb, ob)) <= tolMatch)
+              || (len(sub(ca, ob)) <= tolMatch && len(sub(cb, oa)) <= tolMatch)
+            );
+          });
+          if (match?.name) {
+            usedBodyEdgeIds.add(match.id);
+            return match.name;
+          }
+          return name;
+        });
+      }
+      if (kind === 'chamfer') {
+        const missing = resolvedGeneral.find(name => !remainingNames.has(name));
+        if (missing !== undefined) fail('SELECTION', `Chamfer intermediate edge ${missing} is unavailable at this distance.`);
+      }
     }
-    try { solid = { kind: 'brep', brep: finishBrepEdges(body, general, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}), ...(cliffOptions ? cliffOptions : {}) }) }; }
+    try { solid = { kind: 'brep', brep: finishBrepEdges(body, resolvedGeneral, size, kind, at, { reports, tangentTargets, singleConvexEdge, ...(radii ? { radii } : {}), ...(shape ? { shape } : {}), ...(chamfer ? { chamfer } : {}), ...(cliffOptions ? cliffOptions : {}) }) }; }
     catch (cause) { failFromBrepError(cause, fail, true); }
   }
   if (targets) {
