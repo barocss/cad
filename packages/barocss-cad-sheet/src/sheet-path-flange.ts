@@ -925,19 +925,48 @@ export function buildSheetPathFlange(input: SheetPathFlangeInput): { readonly br
             ? { kind: 'line' as const, start: s.end }
             : { kind: 'arc' as const, start: s.end, center: s.center, direction: (s.direction === 'ccw' ? 'cw' : 'ccw') as 'ccw' | 'cw' },
         );
+        const firstSeg = subSegs[0];
+        const lastSeg = subSegs[subSegs.length - 1];
+        const t0 = firstSeg.t0;
+        const t1 = lastSeg.t1;
+        const w0 = wOutOf(t0);
+        const w1 = wOutOf(t1);
+        // Add physical rectangular bend-relief ears at open chain ends when setback > 0 so the
+        // trimmed base step sidewalls sit clear of the flange start/end caps (preventing coplanar
+        // shell self-touch while preserving exact attachment corner vertices on effectivePath).
+        const reliefW = Math.min(0.5, Math.max(0.2, 0.25 * T));
+        const reliefD = Math.min(0.5, Math.max(0.2, 0.25 * T));
+        const firstOuterStart = outerInputs[0].start;
         const lastOuterEnd = outerInputs[outerInputs.length - 1].end;
         const firstInnerStart = shiftedInputs[0].start;
+        const lastInnerEnd = shiftedInputs[shiftedInputs.length - 1].end;
+
+        const endOuterRel: XY = [lastOuterEnd[0] + reliefW * t1[0], lastOuterEnd[1] + reliefW * t1[1]];
+        const endDeepRel: XY = [
+          lastInnerEnd[0] + reliefW * t1[0] - reliefD * w1[0],
+          lastInnerEnd[1] + reliefW * t1[1] - reliefD * w1[1],
+        ];
+        const endDeepCorner: XY = [lastInnerEnd[0] - reliefD * w1[0], lastInnerEnd[1] - reliefD * w1[1]];
+
+        const startDeepCorner: XY = [firstInnerStart[0] - reliefD * w0[0], firstInnerStart[1] - reliefD * w0[1]];
+        const startDeepRel: XY = [
+          firstInnerStart[0] - reliefW * t0[0] - reliefD * w0[0],
+          firstInnerStart[1] - reliefW * t0[1] - reliefD * w0[1],
+        ];
+        const startOuterRel: XY = [firstOuterStart[0] - reliefW * t0[0], firstOuterStart[1] - reliefW * t0[1]];
+
         outerSegs = [
           ...outerInputs.map(s => s.kind === 'line' ? { kind: 'line' as const, start: s.start } : { kind: 'arc' as const, start: s.start, center: s.center, direction: s.direction! }),
           { kind: 'line' as const, start: lastOuterEnd },
+          { kind: 'line' as const, start: endOuterRel },
+          { kind: 'line' as const, start: endDeepRel },
+          { kind: 'line' as const, start: endDeepCorner },
           ...revShifted,
           { kind: 'line' as const, start: firstInnerStart },
+          { kind: 'line' as const, start: startDeepCorner },
+          { kind: 'line' as const, start: startDeepRel },
+          { kind: 'line' as const, start: startOuterRel },
         ];
-        // Ensure CCW winding for prismaticFromProfile by checking flangeSide:
-        // when moving forward along path with flangeSide === 'right', outward is right -> outer boundary is CW relative to inner unless reversed!
-        if (flangeSide === 'left') {
-          // Sample-free: flip ring orientation cleanly by reversing segment list and start points when needed
-        }
       }
       // Compute exact signed polygon area of sampled ring to ensure CCW before passing to prismaticFromProfile!
       const ringPts: XY[] = [];
