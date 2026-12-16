@@ -504,7 +504,10 @@ export function nestSheetParts2D(
   const usableMaxX = sheetW - margin, usableMaxY = sheetH - margin;
   const usableW = Math.max(0, usableMaxX - usableMinX);
   const usableH = Math.max(0, usableMaxY - usableMinY);
-  const gridStep = Math.max(1, sheet.gridStepMM ?? Math.max(5, Math.min(usableW, usableH) / 24));
+  const MAX_NEST_GRID_SAMPLES = 256;
+  const baseGridStep = Math.max(1, sheet.gridStepMM ?? Math.max(5, Math.min(usableW, usableH) / 24));
+  const gridStepX = usableW > 0 ? Math.max(baseGridStep, usableW / MAX_NEST_GRID_SAMPLES) : baseGridStep;
+  const gridStepY = usableH > 0 ? Math.max(baseGridStep, usableH / MAX_NEST_GRID_SAMPLES) : baseGridStep;
 
   interface WorkInstance {
     readonly partId: string;
@@ -576,8 +579,20 @@ export function nestSheetParts2D(
         if (vy >= usableMinY && vy <= usableMaxY) candYs.add(vy + clearance);
       }
     }
-    for (let gx = usableMinX; gx < usableMaxX; gx += gridStep) candXs.add(gx);
-    for (let gy = usableMinY; gy < usableMaxY; gy += gridStep) candYs.add(gy);
+    if (usableW > 0 && gridStepX > 0) {
+      const stepsX = Math.min(MAX_NEST_GRID_SAMPLES, Math.floor(usableW / gridStepX));
+      for (let ix = 0; ix <= stepsX; ix++) {
+        const gx = usableMinX + ix * gridStepX;
+        if (gx < usableMaxX) candXs.add(gx);
+      }
+    }
+    if (usableH > 0 && gridStepY > 0) {
+      const stepsY = Math.min(MAX_NEST_GRID_SAMPLES, Math.floor(usableH / gridStepY));
+      for (let iy = 0; iy <= stepsY; iy++) {
+        const gy = usableMinY + iy * gridStepY;
+        if (gy < usableMaxY) candYs.add(gy);
+      }
+    }
 
     const sortedXs = [...candXs].sort((a, b) => a - b);
     const sortedYs = [...candYs].sort((a, b) => a - b);
