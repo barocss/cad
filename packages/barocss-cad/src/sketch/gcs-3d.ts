@@ -644,10 +644,31 @@ function compileSketch3D(sketch: GcsSketch3): {
             const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
             const la = Math.hypot(ax, ay, az);
             const lb = Math.hypot(bx, by, bz);
-            const inv = 1 / Math.max(LEN_EPS, la * lb);
+            if (!(la > LEN_EPS) || !(lb > LEN_EPS)) {
+              out[off] = 1;
+              out[off + 1] = 0;
+              out[off + 2] = 0;
+              return;
+            }
+            const inv = 1 / (la * lb);
             out[off] = (ay * bz - az * by) * inv;
             out[off + 1] = (az * bx - ax * bz) * inv;
             out[off + 2] = (ax * by - ay * bx) * inv;
+          },
+          escapeStationary: (coords, freeSet, basisIndex) => {
+            const ax = coords[a1 * 3] - coords[a0 * 3];
+            const ay = coords[a1 * 3 + 1] - coords[a0 * 3 + 1];
+            const az = coords[a1 * 3 + 2] - coords[a0 * 3 + 2];
+            const bx = coords[b1 * 3] - coords[b0 * 3];
+            const by = coords[b1 * 3 + 1] - coords[b0 * 3 + 1];
+            const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
+            const la = Math.hypot(ax, ay, az);
+            const lb = Math.hypot(bx, by, bz);
+            if (!(la > LEN_EPS) || !(lb > LEN_EPS)) return false;
+            const dotVal = (ax * bx + ay * by + az * bz) / (la * lb);
+            if (Math.abs(dotVal) >= 0.05) return false;
+            return nudgeLineStationary(coords, b0, b1, freeSet, basisIndex)
+              || nudgeLineStationary(coords, a0, a1, freeSet, basisIndex);
           },
         });
         break;
@@ -674,7 +695,26 @@ function compileSketch3D(sketch: GcsSketch3): {
             const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
             const la = Math.hypot(ax, ay, az);
             const lb = Math.hypot(bx, by, bz);
-            out[off] = (ax * bx + ay * by + az * bz) / Math.max(LEN_EPS, la * lb);
+            if (!(la > LEN_EPS) || !(lb > LEN_EPS)) {
+              out[off] = 1;
+              return;
+            }
+            out[off] = (ax * bx + ay * by + az * bz) / (la * lb);
+          },
+          escapeStationary: (coords, freeSet, basisIndex) => {
+            const ax = coords[a1 * 3] - coords[a0 * 3];
+            const ay = coords[a1 * 3 + 1] - coords[a0 * 3 + 1];
+            const az = coords[a1 * 3 + 2] - coords[a0 * 3 + 2];
+            const bx = coords[b1 * 3] - coords[b0 * 3];
+            const by = coords[b1 * 3 + 1] - coords[b0 * 3 + 1];
+            const bz = coords[b1 * 3 + 2] - coords[b0 * 3 + 2];
+            const la = Math.hypot(ax, ay, az);
+            const lb = Math.hypot(bx, by, bz);
+            if (!(la > LEN_EPS) || !(lb > LEN_EPS)) return false;
+            const dotVal = (ax * bx + ay * by + az * bz) / (la * lb);
+            if (Math.abs(dotVal) <= 0.999) return false;
+            return nudgeLineStationary(coords, b0, b1, freeSet, basisIndex)
+              || nudgeLineStationary(coords, a0, a1, freeSet, basisIndex);
           },
         });
         break;
@@ -816,7 +856,16 @@ function compileSketch3D(sketch: GcsSketch3): {
               const bx = coords[s1 * 3] - coords[s0 * 3];
               const by = coords[s1 * 3 + 1] - coords[s0 * 3 + 1];
               const bz = coords[s1 * 3 + 2] - coords[s0 * 3 + 2];
-              const inv = 1 / Math.max(LEN_EPS, Math.hypot(ax, ay, az) * Math.hypot(bx, by, bz));
+              const la = Math.hypot(ax, ay, az);
+              const lb = Math.hypot(bx, by, bz);
+              // Guard against degenerate zero-length line or spline cusp (q1 == q0) falsely converging with residual=0 (#4460)
+              if (!(la > LEN_EPS) || !(lb > LEN_EPS)) {
+                out[off] = 1;
+                out[off + 1] = 0;
+                out[off + 2] = 0;
+                return;
+              }
+              const inv = 1 / (la * lb);
               out[off] = (ay * bz - az * by) * inv;
               out[off + 1] = (az * bx - ax * bz) * inv;
               out[off + 2] = (ax * by - ay * bx) * inv;
@@ -1053,6 +1102,43 @@ function compileSketch3D(sketch: GcsSketch3): {
               coords[a2 * 3], coords[a2 * 3 + 1], coords[a2 * 3 + 2],
             );
             out[off] = circ ? circ.r - target : target;
+          },
+          escapeStationary: (coords, freeSet, basisIndex) => {
+            const circ = circumcircle3D(
+              coords[a0 * 3], coords[a0 * 3 + 1], coords[a0 * 3 + 2],
+              coords[a1 * 3], coords[a1 * 3 + 1], coords[a1 * 3 + 2],
+              coords[a2 * 3], coords[a2 * 3 + 1], coords[a2 * 3 + 2],
+            );
+            if (circ !== null) return false;
+            const movePt = freeSet.has(a1) ? a1 : (freeSet.has(a2) ? a2 : (freeSet.has(a0) ? a0 : -1));
+            if (movePt < 0) return false;
+            const dx = coords[a2 * 3] - coords[a0 * 3];
+            const dy = coords[a2 * 3 + 1] - coords[a0 * 3 + 1];
+            const dz = coords[a2 * 3 + 2] - coords[a0 * 3 + 2];
+            const dLen = Math.hypot(dx, dy, dz);
+            const ux = dLen > LEN_EPS ? dx / dLen : 1;
+            const uy = dLen > LEN_EPS ? dy / dLen : 0;
+            const uz = dLen > LEN_EPS ? dz / dLen : 0;
+            // Pick two orthonormal directions perpendicular to the chord
+            const refX = Math.abs(ux) < 0.9 ? 1 : 0;
+            const refY = Math.abs(ux) < 0.9 ? 0 : 1;
+            const refZ = 0;
+            let e1x = uy * refZ - uz * refY;
+            let e1y = uz * refX - ux * refZ;
+            let e1z = ux * refY - uy * refX;
+            const e1l = Math.hypot(e1x, e1y, e1z) || 1;
+            e1x /= e1l; e1y /= e1l; e1z /= e1l;
+            const e2x = uy * e1z - uz * e1y;
+            const e2y = uz * e1x - ux * e1z;
+            const e2z = ux * e1y - uy * e1x;
+            const bx = basisIndex === 0 ? e1x : e2x;
+            const by = basisIndex === 0 ? e1y : e2y;
+            const bz = basisIndex === 0 ? e1z : e2z;
+            const step = Math.max(1e-2, Math.min(target * 0.1, dLen > LEN_EPS ? dLen * 0.1 : target * 0.1));
+            coords[movePt * 3] += bx * step;
+            coords[movePt * 3 + 1] += by * step;
+            coords[movePt * 3 + 2] += bz * step;
+            return true;
           },
         });
         break;
