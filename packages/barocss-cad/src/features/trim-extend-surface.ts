@@ -23,7 +23,8 @@ import {
   type GFace, type SubdividedPiece,
 } from '../brep/freeform-surface-utils.js';
 import { locateInRegion, regionArea, regionInteriorPoint, segAt as segAtAny, segEnd, segStart, type CurveSegment2 } from '../brep/curved-arrangement.js';
-import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { brepSurfaceArea } from '../brep/solid-mass.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { normalOut, to2, to3 } from '../brep/analytic-surface.js';
 
@@ -544,25 +545,27 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
   };
 }
 
-function triangulatePiece3D(p: SubdividedPiece): { pts3: Point[]; tris: [number, number, number][] } {
-  const sample = (r: readonly CurveSegment2[]) => r.flatMap(s => Array.from({ length: s.kind === 'line' ? 1 : 8 }, (_, k) => segAtAny(s, k / (s.kind === 'line' ? 1 : 8))));
-  let outer = sample(p.region.outer), holes = p.region.holes.map(sample), a = 0;
-  for (let i = 0; i < outer.length; i++) {
-    const q0 = outer[i], q1 = outer[(i + 1) % outer.length];
-    a += q0[0] * q1[1] - q1[0] * q0[1];
+/** Exact Van Oosterom–Strackee solid-angle winding number test against a closed tessellated solid mesh (#4495). */
+function isPointInsideClosedMesh(pt: Point, positions: ArrayLike<number>, indices: ArrayLike<number>): boolean {
+  const px = pt[0], py = pt[1], pz = pt[2];
+  let totalSolidAngle = 0;
+  const triCount = Math.floor(indices.length / 3);
+  for (let t = 0; t < triCount; t++) {
+    const i0 = indices[3 * t] * 3;
+    const i1 = indices[3 * t + 1] * 3;
+    const i2 = indices[3 * t + 2] * 3;
+    const ax = positions[i0] - px, ay = positions[i0 + 1] - py, az = positions[i0 + 2] - pz;
+    const bx = positions[i1] - px, by = positions[i1 + 1] - py, bz = positions[i1 + 2] - pz;
+    const cx = positions[i2] - px, cy = positions[i2 + 1] - py, cz = positions[i2 + 2] - pz;
+    const la = Math.hypot(ax, ay, az);
+    const lb = Math.hypot(bx, by, bz);
+    const lc = Math.hypot(cx, cy, cz);
+    if (la < 1e-12 || lb < 1e-12 || lc < 1e-12) continue;
+    const det = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+    const denom = la * lb * lc + (ax * bx + ay * by + az * bz) * lc + (bx * cx + by * cy + bz * cz) * la + (cx * ax + cy * ay + cz * az) * lb;
+    totalSolidAngle += 2 * Math.atan2(det, denom);
   }
-  if (a < 0) { outer = [...outer].reverse(); holes = holes.map(h => [...h].reverse()); }
-  return { pts3: [...outer, ...holes.flat()].map(uv => to3(p.face, uv)), tris: triangulatePolygonWithHoles(outer, holes) };
-}
-
-/** Measure approximate surface area of subdivided sheet pieces. */
-function piecesSurfaceArea(pieces: readonly SubdividedPiece[], _tol: number): number {
-  let total = 0;
-  for (const p of pieces) {
-    const { pts3, tris } = triangulatePiece3D(p);
-    for (const [i0, i1, i2] of tris) total += 0.5 * len(cross(sub(pts3[i1], pts3[i0]), sub(pts3[i2], pts3[i0])));
-  }
-  return total;
+  return Math.abs(totalSolidAngle) > 2 * Math.PI;
 }
 
 /**
@@ -680,30 +683,13 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
   }
 
   const toolIsSolid = options.tool.kind === 'brep' && options.tool.brep.bodies.some(b => b.kind === 'solid');
-  const toolSolidPieces = toolIsSolid ? subdivideGFaces(toolGFaces.map(face => ({ face, tool: 1 })), tol) : [];
+  const toolSolidMesh = toolIsSolid && options.tool.kind === 'brep'
+    ? tessellateBrep(options.tool.brep, { segmentsPerQuarter: 16 })
+    : null;
 
   const isInsideToolSolid = (pt: Point): boolean => {
-    if (!toolSolidPieces.length) return false;
-    const dir = unit([0.371390676, 0.557086015, 0.742781353]);
-    const hits: number[] = [];
-    for (const p of toolSolidPieces) {
-      const { pts3, tris } = triangulatePiece3D(p);
-      for (const [i0, i1, i2] of tris) {
-        const v0 = pts3[i0], v1 = pts3[i1], v2 = pts3[i2];
-        const e1 = sub(v1, v0), e2 = sub(v2, v0), h = cross(dir, e2), det = dot(e1, h);
-        if (Math.abs(det) < 1e-14) continue;
-        const inv = 1 / det, s = sub(pt, v0), u = inv * dot(s, h);
-        if (u < 0 || u > 1) continue;
-        const q = cross(s, e1), v = inv * dot(dir, q);
-        if (v < 0 || u + v > 1) continue;
-        const t = inv * dot(e2, q);
-        if (t > 1e-9) hits.push(t);
-      }
-    }
-    hits.sort((a, b) => a - b);
-    let c = 0;
-    for (let i = 0; i < hits.length; i++) if (i === 0 || hits[i] - hits[i - 1] > 1e-7) c++;
-    return (c & 1) === 1;
+    if (!toolSolidMesh) return false;
+    return isPointInsideClosedMesh(pt, toolSolidMesh.positions, toolSolidMesh.indices);
   };
 
   let keptPieces: SubdividedPiece[];
@@ -786,7 +772,7 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
       inputFaces: targetEntries.length,
       keptFaces: keptPieces.length,
       cutCount,
-      surfaceArea: piecesSurfaceArea(keptPieces, tol),
+      surfaceArea: brepSurfaceArea(brep),
     },
   };
 }

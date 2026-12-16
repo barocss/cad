@@ -65,16 +65,16 @@ test('(1) open-sheet trim classifies pieces using nearest tool face and local UV
   });
   assert.equal(checkBrep(outside.brep, { strict: true }).valid, true);
   assert.equal(checkBrep(inside.brep, { strict: true }).valid, true);
-  // piecesSurfaceArea samples curved arcs with an 8-step chord polygon per 180° arc (16-gon area = 8 * 144 * sin(pi/8) ≈ 440.85 mm²)
-  const expected16Gon = 8 * 12 * 12 * Math.sin(Math.PI / 8);
+  // report.surfaceArea uses exact brepSurfaceArea (circle area = pi * 12^2 ≈ 452.39 mm², #4495)
+  const expectedCircleArea = Math.PI * 12 * 12;
   const totalArea = 50 * 50; // 2500 mm²
   assert.ok(
-    Math.abs(inside.report.surfaceArea - expected16Gon) < 2,
-    `expected inside area ~${expected16Gon.toFixed(1)}, got ${inside.report.surfaceArea.toFixed(1)}`,
+    Math.abs(inside.report.surfaceArea - expectedCircleArea) < 0.5,
+    `expected inside area ~${expectedCircleArea.toFixed(2)}, got ${inside.report.surfaceArea.toFixed(2)}`,
   );
   assert.ok(
-    Math.abs(outside.report.surfaceArea - (totalArea - expected16Gon)) < 2,
-    `expected outside area ~${(totalArea - expected16Gon).toFixed(1)}, got ${outside.report.surfaceArea.toFixed(1)}`,
+    Math.abs(outside.report.surfaceArea - (totalArea - expectedCircleArea)) < 0.5,
+    `expected outside area ~${(totalArea - expectedCircleArea).toFixed(2)}, got ${outside.report.surfaceArea.toFixed(2)}`,
   );
   // Also verify exact circle radius on trimmed boundary vertices
   for (const v of inside.brep.vertices) {

@@ -314,7 +314,194 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
     }
   }
   checkCoincidentShellVertices(brep, maps, add, ctx?.vertices);
+  checkClosedShellEdgeOnFaceSelfTouch(brep, maps, add);
   return { maximumEdgeSurfaceGapMM };
+}
+
+/**
+ * Rejects closed shells where an edge's interior lies strictly inside a non-incident planar face of
+ * the same shell (e.g. mirroring a drafted/chamfered body across its neutral plane merges the two
+ * coplanar bottom faces while the two drafted walls pinch along a 1D interior edge, #4493).
+ */
+function checkClosedShellEdgeOnFaceSelfTouch(
+  brep: Brep,
+  maps: Maps,
+  add: (kind: string, detail: string) => void,
+): void {
+  const faceById = new Map<string, BrepFace>();
+  for (let fi = 0; fi < brep.faces.length; fi++) faceById.set(brep.faces[fi].id, brep.faces[fi]);
+
+  for (let si = 0; si < brep.shells.length; si++) {
+    const sh = brep.shells[si];
+    if (!sh.closed) continue;
+
+    type PlanarFaceInfo = {
+      readonly faceId: string;
+      readonly origin: Point;
+      readonly normal: Point;
+      readonly uAxis: Point;
+      readonly vAxis: Point;
+      readonly tol: number;
+      readonly minX: number; readonly minY: number; readonly minZ: number;
+      readonly maxX: number; readonly maxY: number; readonly maxZ: number;
+      readonly edgeIds: Set<string>;
+      readonly outer: XY[];
+      readonly inners: XY[][];
+    };
+
+    const planarFaces: PlanarFaceInfo[] = [];
+    const shellEdges = new Map<string, Brep['edges'][number]>();
+
+    for (let fi = 0; fi < sh.faces.length; fi++) {
+      const f = faceById.get(sh.faces[fi]);
+      if (!f) continue;
+      const edgeIds = new Set<string>();
+      for (let li = 0; li < f.loops.length; li++) {
+        const lp = maps.loops.get(f.loops[li]);
+        if (!lp) continue;
+        for (let ci = 0; ci < lp.coedges.length; ci++) {
+          const ce = maps.coedges.get(lp.coedges[ci]);
+          const e = ce ? maps.edges.get(ce.edge) : undefined;
+          if (!e) continue;
+          edgeIds.add(e.id);
+          if (!shellEdges.has(e.id)) shellEdges.set(e.id, e);
+        }
+      }
+      if (f.surface.kind !== 'surface') continue;
+      const s = f.surface;
+      // Detect planar face (either explicit analytic plane or flat degree-1x1 NURBS patch).
+      let origin: Point | null = null;
+      let normal: Point | null = null;
+      const fTol = 1e-6;
+      if (f.analytic?.kind === 'plane') {
+        origin = f.analytic.origin;
+        normal = unit(f.analytic.normal);
+      } else if (s.degreeU === 1 && s.degreeV === 1 && s.controlPoints.length >= 2 && s.controlPoints[0].length >= 2) {
+        const p00 = s.controlPoints[0][0];
+        const p10 = s.controlPoints[s.controlPoints.length - 1][0];
+        const p01 = s.controlPoints[0][s.controlPoints[0].length - 1];
+        const nVec = cross(sub(p10, p00), sub(p01, p00));
+        const nLen = Math.hypot(nVec[0], nVec[1], nVec[2]);
+        if (nLen > 1e-12) {
+          const candN: Point = [nVec[0] / nLen, nVec[1] / nLen, nVec[2] / nLen];
+          let flat = true;
+          const flatTol = Math.max(1e-6, fTol);
+          outerFlat: for (let r = 0; r < s.controlPoints.length; r++) {
+            for (let c = 0; c < s.controlPoints[r].length; c++) {
+              if (Math.abs(dot(sub(s.controlPoints[r][c], p00), candN)) > flatTol) {
+                flat = false;
+                break outerFlat;
+              }
+            }
+          }
+          if (flat) { origin = p00; normal = candN; }
+        }
+      }
+      if (!origin || !normal) continue;
+
+      const ref: Point = Math.abs(normal[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const uAxis = unit(cross(normal, ref));
+      const vAxis = unit(cross(normal, uAxis));
+
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let outer: XY[] = [];
+      const inners: XY[][] = [];
+
+      for (let li = 0; li < f.loops.length; li++) {
+        const lp = maps.loops.get(f.loops[li]);
+        if (!lp) continue;
+        const poly: XY[] = [];
+        for (let ci = 0; ci < lp.coedges.length; ci++) {
+          const ce = maps.coedges.get(lp.coedges[ci]);
+          const e = ce ? maps.edges.get(ce.edge) : undefined;
+          if (!e) continue;
+          const [t0, t1] = curveDomain(e.curve);
+          const ev = curveEvaluator(e.curve);
+          const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 8;
+          for (let k = 0; k < steps; k++) {
+            const frac = ce!.sense === 'forward' ? k / steps : 1 - k / steps;
+            const pt = ev(t0 + (t1 - t0) * frac);
+            if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
+            if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
+            if (pt[2] < minZ) minZ = pt[2]; if (pt[2] > maxZ) maxZ = pt[2];
+            const d = sub(pt, origin);
+            poly.push([dot(d, uAxis), dot(d, vAxis)]);
+          }
+        }
+        if (poly.length >= 3) {
+          if (lp.kind === 'outer') outer = poly;
+          else inners.push(poly);
+        }
+      }
+      if (outer.length >= 3) {
+        planarFaces.push({
+          faceId: f.id, origin, normal, uAxis, vAxis,
+          tol: Math.max(fTol, 1e-6),
+          minX, minY, minZ, maxX, maxY, maxZ, edgeIds, outer, inners,
+        });
+      }
+    }
+
+    if (!planarFaces.length) continue;
+
+    const pointInPoly2D = (px: number, py: number, poly: readonly XY[]): boolean => {
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], yi = poly[i][1];
+        const xj = poly[j][0], yj = poly[j][1];
+        if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) inside = !inside;
+      }
+      return inside;
+    };
+    const minDistSqToPoly2D = (px: number, py: number, poly: readonly XY[]): number => {
+      let best = Infinity;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const ax = poly[j][0], ay = poly[j][1];
+        const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
+        const l2 = dx * dx + dy * dy;
+        const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+        const ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+        const d2 = ex * ex + ey * ey;
+        if (d2 < best) best = d2;
+      }
+      return best;
+    };
+
+    for (const e of shellEdges.values()) {
+      const [t0, t1] = curveDomain(e.curve);
+      const mid = curveEvaluator(e.curve)(0.5 * (t0 + t1));
+      for (let fi = 0; fi < planarFaces.length; fi++) {
+        const pf = planarFaces[fi];
+        if (pf.edgeIds.has(e.id)) continue;
+        const eTolRaw = typeof e.tolerance === 'number' && Number.isFinite(e.tolerance) ? e.tolerance : 1e-6;
+        const eTol = Math.max(pf.tol, eTolRaw, 1e-6);
+        if (
+          mid[0] < pf.minX - eTol || mid[0] > pf.maxX + eTol ||
+          mid[1] < pf.minY - eTol || mid[1] > pf.maxY + eTol ||
+          mid[2] < pf.minZ - eTol || mid[2] > pf.maxZ + eTol
+        ) continue;
+        const dVec = sub(mid, pf.origin);
+        if (Math.abs(dot(dVec, pf.normal)) > eTol) continue;
+        const mu = dot(dVec, pf.uAxis), mv = dot(dVec, pf.vAxis);
+        const bndTol = Math.max(eTol * 2, 1e-4);
+        const bndTolSq = bndTol * bndTol;
+        if (minDistSqToPoly2D(mu, mv, pf.outer) <= bndTolSq) continue;
+        if (!pointInPoly2D(mu, mv, pf.outer)) continue;
+        let inHole = false;
+        for (let hi = 0; hi < pf.inners.length; hi++) {
+          if (minDistSqToPoly2D(mu, mv, pf.inners[hi]) <= bndTolSq || pointInPoly2D(mu, mv, pf.inners[hi])) {
+            inHole = true;
+            break;
+          }
+        }
+        if (!inHole) {
+          add('geometry', `shell ${sh.id} self-touches: edge ${e.id} lies on interior of face ${pf.faceId}`);
+          return;
+        }
+      }
+    }
+  }
 }
 
 /**
