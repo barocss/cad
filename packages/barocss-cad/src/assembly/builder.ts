@@ -305,6 +305,10 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
   const subassemblyRepresentative = new Map<string, string>();
   const rawAliases = new Map<string, string>();
   const seenLeafIds = new Set<string>();
+  const subassemblyLocalFixed = new Map<string, string[]>();
+  const subassemblyHasInternalMates = new Map<string, boolean>();
+  const subassemblyParentFixed = new Map<string, boolean>();
+  const rawLeafFixed = new Map<string, boolean>();
 
   const visit = (
     asm: AssemblyLike,
@@ -330,6 +334,7 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         }
       }
       const worldInitial = composePoses(parentPose, part.initialPose);
+      rawLeafFixed.set(fullId, part.fixed);
       leaves.push({
         id: fullId,
         name: part.name,
@@ -340,9 +345,7 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         material: part.material,
         density: part.density,
         initialPose: worldInitial,
-        // Only root parts with fixed:true are world-grounded; subassembly-local fixed:true
-        // grounds the subassembly internally unless the subassembly itself is mounted fixed (#4319).
-        fixed: prefix ? parentFixed : part.fixed,
+        fixed: parentFixed || part.fixed,
         anchors: part.anchors,
         metadata: part.metadata,
       });
@@ -373,17 +376,23 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
       mates.push(prefix ? prefixMate(prefix, m) : m);
     }
 
+    if (prefix) {
+      subassemblyHasInternalMates.set(prefix, asm.mates.length > 0);
+      subassemblyParentFixed.set(prefix, parentFixed);
+      const localFixedIds = asm.parts
+        .filter(part => part.fixed)
+        .map(part => `${prefix}/${part.id}`);
+      if (localFixedIds.length > 0) subassemblyLocalFixed.set(prefix, localFixedIds);
+    }
+
     // If a non-root subassembly has multiple leaves and NO internal mates of its own, bind its children
     // rigidly relative to its first leaf so moving the subassembly as one unit preserves internal layout.
-    // Likewise, if it DOES have internal mates and multiple locally-fixed parts, rigidly tie those
-    // locally-fixed parts together so they move as one rigid base frame when mounted with fixed:false (#4319).
-    const bindRigidGroup = (groupIds: readonly string[], tag: string): void => {
-      if (groupIds.length <= 1) return;
-      const anchorLeafId = groupIds[0];
+    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
+      const anchorLeafId = myLeaves[0];
       const anchorLeaf = leaves.find(l => l.id === anchorLeafId)!;
       const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
-      for (let i = 1; i < groupIds.length; i++) {
-        const childLeaf = leaves.find(l => l.id === groupIds[i])!;
+      for (let i = 1; i < myLeaves.length; i++) {
+        const childLeaf = leaves.find(l => l.id === myLeaves[i])!;
         const dp: Point = [
           childLeaf.initialPose.position[0] - anchorLeaf.initialPose.position[0],
           childLeaf.initialPose.position[1] - anchorLeaf.initialPose.position[1],
@@ -394,27 +403,94 @@ export function flattenAssembly(root: AssemblyLike): FlattenedAssemblyGraph {
         const relZ = rotateVecByQuat(relRot, [0, 0, 1]);
         const relX = rotateVecByQuat(relRot, [1, 0, 0]);
         mates.push({
-          id: `${prefix}/__${tag}_${i}`,
+          id: `${prefix}/__rigid_${i}`,
           kind: 'rigid',
           orientation: 'aligned',
           targetA: { part: anchorLeafId, origin: relPos, axis: relZ, xAxis: relX },
           targetB: { part: childLeaf.id, origin: [0, 0, 0], axis: [0, 0, 1], xAxis: [1, 0, 0] },
         });
       }
-    };
-    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
-      bindRigidGroup(myLeaves, 'rigid');
-    } else if (prefix && !parentFixed && asm.mates.length > 0) {
-      const localFixedIds = asm.parts
-        .filter(part => part.fixed)
-        .map(part => `${prefix}/${part.id}`);
-      if (localFixedIds.length > 1) bindRigidGroup(localFixedIds, 'local_fixed');
     }
 
     return myLeaves;
   };
 
   visit(root, null, [''], { position: ZERO_POINT, rotation: IDENTITY_QUAT }, false, 0);
+
+  // Scope subassembly-local `fixed: true` parts (#4319 & #4388):
+  // If a non-fixed subassembly is constrained by an ancestor-level cross-boundary mate (connecting a leaf
+  // inside it to a leaf outside it), its internal `fixed: true` parts must NOT be world-grounded (so the
+  // parent mate can move the subassembly as a rigid unit while keeping multiple locally-fixed parts locked
+  // together). Conversely, if NO cross-boundary mate touches that subassembly (e.g. a stationary root-frame
+  // subassembly whose inner base part is marked `fixed: true`), preserve world-grounding so it stays anchored.
+  const resolveRefToLeaf = (ref: string): string => {
+    const rep = subassemblyRepresentative.get(ref);
+    return rep ?? ref;
+  };
+  const isInSub = (leafId: string, subPath: string): boolean =>
+    leafId === subPath || leafId.startsWith(`${subPath}/`);
+  const externallyMatedSubs = new Set<string>();
+  for (const [subPath, isParentFixed] of subassemblyParentFixed) {
+    if (isParentFixed) continue;
+    for (const m of mates) {
+      if (m.id.includes('/__rigid_') || m.id.includes('/__local_fixed_')) continue;
+      if (!('targetA' in m) || !m.targetA || !('targetB' in m) || !m.targetB) continue;
+      const a = resolveRefToLeaf(m.targetA.part);
+      const b = resolveRefToLeaf(m.targetB.part);
+      const aIn = isInSub(a, subPath);
+      const bIn = isInSub(b, subPath);
+      if (aIn !== bIn) {
+        externallyMatedSubs.add(subPath);
+        break;
+      }
+    }
+  }
+  if (externallyMatedSubs.size > 0) {
+    const leafById = new Map(leaves.map(l => [l.id, l]));
+    for (let i = 0; i < leaves.length; i++) {
+      const leaf = leaves[i];
+      if (!leaf.parentPath) continue;
+      if (subassemblyParentFixed.get(leaf.parentPath)) continue;
+      // Check if this leaf's subassembly (or any ancestor subassembly) is externally mated.
+      let sub: string | null = leaf.parentPath;
+      let demote = false;
+      while (sub) {
+        if (externallyMatedSubs.has(sub)) { demote = true; break; }
+        const slash = sub.lastIndexOf('/');
+        sub = slash >= 0 ? sub.slice(0, slash) : null;
+      }
+      if (demote && rawLeafFixed.get(leaf.id)) {
+        leaves[i] = { ...leaf, fixed: false };
+      }
+    }
+    for (const subPath of externallyMatedSubs) {
+      const localFixedIds = subassemblyLocalFixed.get(subPath);
+      if (subassemblyHasInternalMates.get(subPath) && localFixedIds && localFixedIds.length > 1) {
+        const anchorLeafId = localFixedIds[0];
+        const anchorLeaf = leafById.get(anchorLeafId)!;
+        const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
+        for (let i = 1; i < localFixedIds.length; i++) {
+          const childLeaf = leafById.get(localFixedIds[i])!;
+          const dp: Point = [
+            childLeaf.initialPose.position[0] - anchorLeaf.initialPose.position[0],
+            childLeaf.initialPose.position[1] - anchorLeaf.initialPose.position[1],
+            childLeaf.initialPose.position[2] - anchorLeaf.initialPose.position[2],
+          ];
+          const relPos = rotateVecByQuat(invAnchorRot, dp);
+          const relRot = multiplyQuat(invAnchorRot, childLeaf.initialPose.rotation);
+          const relZ = rotateVecByQuat(relRot, [0, 0, 1]);
+          const relX = rotateVecByQuat(relRot, [1, 0, 0]);
+          mates.push({
+            id: `${subPath}/__local_fixed_${i}`,
+            kind: 'rigid',
+            orientation: 'aligned',
+            targetA: { part: anchorLeafId, origin: relPos, axis: relZ, xAxis: relX },
+            targetB: { part: childLeaf.id, origin: [0, 0, 0], axis: [0, 0, 1], xAxis: [1, 0, 0] },
+          });
+        }
+      }
+    }
+  }
   const occurrenceAliases = new Map<string, string>();
   for (const [k, v] of rawAliases) {
     if (v !== AMBIGUOUS_ALIAS) occurrenceAliases.set(k, v);

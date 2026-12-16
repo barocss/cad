@@ -275,6 +275,7 @@ export function generateFiveAxisSwarfToolpath(
   let maxRotaryStepDeg = 0;
   let allClear = true;
 
+  let prevAngles: { readonly primaryDeg: number; readonly cDeg: number } | undefined;
   for (let idx = 0; idx < count; idx++) {
     const b = bottomCurve[idx];
     const t = topCurve[idx];
@@ -283,7 +284,11 @@ export function generateFiveAxisSwarfToolpath(
     const dz = t[2] - b[2];
     const l = Math.hypot(dx, dy, dz) || 1;
     const axis: Cam5Vec3 = [dx / l, dy / l, dz / l];
-    const { aDeg, cDeg } = solveAcTrunnionIk(axis);
+    // Use continuous C-axis unwrapping and vertical-pole singularity hold (#4370).
+    const solved = solveFiveAxisKinematics(axis, 'trunnion-ac', prevAngles);
+    const aDeg = solved.primaryDeg;
+    const cDeg = solved.cDeg;
+    prevAngles = solved;
     const headZ = b[2] + axis[2] * toolLen;
     const clear = headZ >= minHeadZ;
     if (!clear) allClear = false;

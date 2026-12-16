@@ -404,16 +404,25 @@ export function analyzeBoltedJoint(spec: BoltedJointSpec): BoltedJointResult {
   const pMax = Math.max(0, spec.externalAxialLoadMaxN);
   const pMin = Math.min(pMax, Math.max(0, spec.externalAxialLoadMinN ?? 0));
 
-  const maxBoltLoadN = preloadN + jointStiffnessConstantC * pMax;
-  const minMemberClampLoadN = preloadN - (1 - jointStiffnessConstantC) * pMax;
-  const jointRemainsClosed = minMemberClampLoadN > 0;
+  const rawMinClampN = preloadN - (1 - jointStiffnessConstantC) * pMax;
+  const jointRemainsClosed = rawMinClampN > 0;
+  // Once external tension exceeds separation load (Fext > Fsep), members carry zero clamping load
+  // and the bolt carries 100% of the external tensile load (#4392).
+  const minMemberClampLoadN = Math.max(0, rawMinClampN);
+  const maxBoltLoadN = jointRemainsClosed
+    ? preloadN + jointStiffnessConstantC * pMax
+    : Math.max(preloadN, pMax);
+  const minBoltLoadN = preloadN - (1 - jointStiffnessConstantC) * pMin > 0
+    ? preloadN + jointStiffnessConstantC * pMin
+    : Math.max(preloadN, pMin);
 
   // Stresses in MPa (N / mm^2)
   const At = thread.tensileStressAreaMM2;
   const preloadStressMPa = preloadN / At;
   const maxBoltStressMPa = maxBoltLoadN / At;
-  const alternatingStressMPa = (jointStiffnessConstantC * (pMax - pMin)) / (2 * At);
-  const meanStressMPa = preloadStressMPa + (jointStiffnessConstantC * (pMax + pMin)) / (2 * At);
+  const minBoltStressMPa = minBoltLoadN / At;
+  const alternatingStressMPa = (maxBoltStressMPa - minBoltStressMPa) / 2;
+  const meanStressMPa = (maxBoltStressMPa + minBoltStressMPa) / 2;
 
   // Safety factors
   const proofSafetyFactor = maxBoltStressMPa > 0 ? cls.proofStrengthMPa / maxBoltStressMPa : Infinity;

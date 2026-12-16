@@ -223,7 +223,7 @@ export interface DrawingSheetInput {
   readonly views?: readonly DrawingViewKind[];
   /** Explicit uniform drawing scale (e.g. 0.5 for 1:2); if omitted, auto-fits to standard engineering scale. */
   readonly scale?: number;
-  readonly titleBlock: DrawingTitleBlock;
+  readonly titleBlock?: DrawingTitleBlock;
   readonly dimensions?: readonly DrawingDimensionSpec[];
   readonly gdtFrames?: readonly GdtFeatureControlFrame[];
   readonly datums?: readonly DrawingDatumSymbol[];
@@ -239,7 +239,7 @@ export interface DrawingSheetResult {
   readonly projectionStandard: DrawingProjectionStandard;
   readonly scale: number;
   readonly scaleLabel: string;
-  readonly titleBlock: DrawingTitleBlock;
+  readonly titleBlock?: DrawingTitleBlock;
   readonly views: readonly PlacedDrawingView[];
   readonly sections: readonly PlacedSectionView[];
   readonly dimensions: readonly ResolvedDrawingDimension[];
@@ -810,7 +810,7 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
     projectionStandard: standard,
     scale,
     scaleLabel: formatScaleLabel(scale),
-    titleBlock: input.titleBlock,
+    titleBlock: input.titleBlock ?? { title: '' },
     views,
     sections,
     dimensions,
@@ -953,19 +953,20 @@ export function drawingSheetToDxfDocument(drawing: DrawingSheetResult, showHidde
   });
   entities.push({ type: 'line', a: [tbX, tbY + 12], b: [tbX + tbW, tbY + 12], layer: 'TITLEBLOCK' });
   entities.push({ type: 'line', a: [tbX, tbY + 23], b: [tbX + tbW, tbY + 23], layer: 'TITLEBLOCK' });
-  entities.push({ type: 'text', at: [tbX + 4, tbY + 26], height: 4.0, text: drawing.titleBlock.title, layer: 'TITLEBLOCK' });
+  const tb = drawing.titleBlock ?? { title: '' };
+  entities.push({ type: 'text', at: [tbX + 4, tbY + 26], height: 4.0, text: tb.title ?? '', layer: 'TITLEBLOCK' });
   entities.push({
     type: 'text',
     at: [tbX + 4, tbY + 15],
     height: 2.8,
-    text: `P/N: ${drawing.titleBlock.partNumber ?? '-'}  REV: ${drawing.titleBlock.revision ?? 'A'}`,
+    text: `P/N: ${tb.partNumber ?? '-'}  REV: ${tb.revision ?? 'A'}`,
     layer: 'TITLEBLOCK',
   });
   entities.push({
     type: 'text',
     at: [tbX + 4, tbY + 4],
     height: 2.5,
-    text: `SCALE ${drawing.scaleLabel} | ${drawing.projectionStandard.toUpperCase()} | ${drawing.titleBlock.unitsLabel ?? 'MM'}`,
+    text: `SCALE ${drawing.scaleLabel} | ${drawing.projectionStandard.toUpperCase()} | ${tb.unitsLabel ?? 'MM'}`,
     layer: 'TITLEBLOCK',
   });
 
@@ -1181,11 +1182,12 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
   }
 
   // Title Block
+  const tb = drawing.titleBlock ?? { title: '' };
   const { tbX, tbY, tbW, tbH } = drawingTitleBlockBounds(drawing.sheet);
   parts.push(`<rect x="${sx(tbX)}" y="${sy(tbY + tbH)}" width="${tbW.toFixed(2)}" height="${tbH}" fill="#fafafa" stroke="#111" stroke-width="0.35"/>`);
-  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 25)}" font-family="sans-serif" font-size="4.0" font-weight="bold" fill="#111">${escapeXml(drawing.titleBlock.title)}</text>`);
-  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 15)}" font-family="sans-serif" font-size="2.8" fill="#333">P/N: ${escapeXml(drawing.titleBlock.partNumber ?? '-')} | REV: ${escapeXml(drawing.titleBlock.revision ?? 'A')}</text>`);
-  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 6)}" font-family="sans-serif" font-size="2.6" fill="#333">SCALE ${escapeXml(drawing.scaleLabel)} | ${escapeXml(drawing.projectionStandard.toUpperCase())} | ${escapeXml(drawing.titleBlock.unitsLabel ?? 'MM')}</text>`);
+  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 25)}" font-family="sans-serif" font-size="4.0" font-weight="bold" fill="#111">${escapeXml(tb.title ?? '')}</text>`);
+  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 15)}" font-family="sans-serif" font-size="2.8" fill="#333">P/N: ${escapeXml(tb.partNumber ?? '-')} | REV: ${escapeXml(tb.revision ?? 'A')}</text>`);
+  parts.push(`<text x="${sx(tbX + 4)}" y="${sy(tbY + 6)}" font-family="sans-serif" font-size="2.6" fill="#333">SCALE ${escapeXml(drawing.scaleLabel)} | ${escapeXml(drawing.projectionStandard.toUpperCase())} | ${escapeXml(tb.unitsLabel ?? 'MM')}</text>`);
   parts.push(`</svg>`);
   return parts.join('\n');
 }

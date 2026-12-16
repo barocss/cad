@@ -268,7 +268,20 @@ export interface PressureVesselResult {
  * Evaluates exact Lamé thick-walled/thin-walled pressure vessel stresses AND ASME BPVC
  * Section VIII Division 1 (UG-27 / UG-32) minimum required wall thickness and MAWP.
  */
+const VALID_PRESSURE_VESSEL_GEOMETRIES: ReadonlySet<string> = new Set([
+  'cylindrical-shell',
+  'spherical-shell',
+  'hemispherical-head',
+  'ellipsoidal-2to1-head',
+  'torispherical-fd-head',
+]);
+
 export function analyzePressureVessel(spec: PressureVesselSpec): PressureVesselResult {
+  if (!VALID_PRESSURE_VESSEL_GEOMETRIES.has(spec.geometry)) {
+    throw new Error(
+      `Unsupported pressure vessel geometry "${String(spec.geometry)}". Expected one of: ${[...VALID_PRESSURE_VESSEL_GEOMETRIES].join(', ')}.`,
+    );
+  }
   const Di = spec.insideDiameterMM;
   const Ri = Di * 0.5;
   const ca = Math.max(0, spec.corrosionAllowanceMM ?? 0);

@@ -381,13 +381,28 @@ export function flankPoles(rb: number, t0: number, t1: number, N: number, turn: 
         P2 = [P3[0] - beta * Tb[0], P3[1] - beta * Tb[1]];
       } else {
         const h = tb - ta, D0 = involuteD(rb, ta), D3 = involuteD(rb, tb);
-        P1 = [P0[0] + h / 3 * D0[0], P0[1] + h / 3 * D0[1]];
-        P2 = [P3[0] - h / 3 * D3[0], P3[1] - h / 3 * D3[1]];
+        // At base circle t = 0, involuteD = [0, 0] (cusp with O(t^2) radial displacement).
+        // Step along exact unit tangent Ta by a sub-micron epsilon (<= 1e-5 * rb, 1e-3 * chord) so
+        // P1 !== P0 (non-singular dS/du != 0 for booleans) while keeping flank deviation < 1e-5 mm (#4384).
+        const leg0 = Math.hypot(D0[0], D0[1]) * (h / 3);
+        const leg3 = Math.hypot(D3[0], D3[1]) * (h / 3);
+        const chord = Math.hypot(P3[0] - P0[0], P3[1] - P0[1]);
+        const epsLeg = Math.min(1e-5 * rb, 1e-3 * chord);
+        const safeLeg0 = leg0 > 1e-9 * rb ? leg0 : epsLeg;
+        const safeLeg3 = leg3 > 1e-9 * rb ? leg3 : epsLeg;
+        P1 = [P0[0] + safeLeg0 * Ta[0], P0[1] + safeLeg0 * Ta[1]];
+        P2 = [P3[0] - safeLeg3 * Tb[0], P3[1] - safeLeg3 * Tb[1]];
       }
     } else {
       const h = tb - ta, D0 = involuteD(rb, ta), D3 = involuteD(rb, tb);
-      P1 = [P0[0] + h / 3 * D0[0], P0[1] + h / 3 * D0[1]];
-      P2 = [P3[0] - h / 3 * D3[0], P3[1] - h / 3 * D3[1]];
+      const leg0 = Math.hypot(D0[0], D0[1]) * (h / 3);
+      const leg3 = Math.hypot(D3[0], D3[1]) * (h / 3);
+      const chord = Math.hypot(P3[0] - P0[0], P3[1] - P0[1]);
+      const epsLeg = Math.min(1e-5 * rb, 1e-3 * chord);
+      const safeLeg0 = leg0 > 1e-9 * rb ? leg0 : epsLeg;
+      const safeLeg3 = leg3 > 1e-9 * rb ? leg3 : epsLeg;
+      P1 = [P0[0] + safeLeg0 * Ta[0], P0[1] + safeLeg0 * Ta[1]];
+      P2 = [P3[0] - safeLeg3 * Tb[0], P3[1] - safeLeg3 * Tb[1]];
     }
     if (k === 0) put(P0);
     put(P1); put(P2); put(P3);
