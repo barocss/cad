@@ -1466,25 +1466,140 @@ export function coTessellateBrepWatertight(
       }
     }
 
-    const welded = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, weldTol, rawVertexShellIds);
-    const triangleFaceIds: string[] = new Array<string>(Math.floor(welded.indices.length / 3));
-    const faces: WatertightFaceGroup[] = [];
-
+    const weldedRaw = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, weldTol, rawVertexShellIds);
+    const triFaceIdxPerTri: number[] = new Array<number>(Math.floor(weldedRaw.indices.length / 3));
     for (let fi = 0; fi < baseMesh.faces.length; fi++) {
       const mf = baseMesh.faces[fi];
       const triOffset = Math.floor(mf.indexOffset / 3);
       const triCount = Math.floor(mf.indexCount / 3);
-      for (let t = 0; t < triCount; t++) {
-        triangleFaceIds[triOffset + t] = mf.faceId;
+      for (let t = 0; t < triCount; t++) triFaceIdxPerTri[triOffset + t] = fi;
+    }
+
+    // Resolve interior chord collisions between adjacent curved/planar faces (#4584):
+    // when two distinct B-Rep faces share two boundary vertices (u, v) along a curved arc and
+    // each independently emits an internal diagonal chord (u, v), welding merges them into a
+    // 4-incident non-manifold edge. Splitting the internal diagonal inside one face (preferring
+    // a planar face so geometry is unchanged to 0 mm) via a Steiner midpoint restores 2-manifold
+    // incidence and Euler characteristic without touching any boundary edges.
+    const posList = Array.from(weldedRaw.positions);
+    const normList = Array.from(weldedRaw.normals);
+    const shellList = weldedRaw.groupIds ? Array.from(weldedRaw.groupIds) : null;
+    const faceTris: number[][] = Array.from({ length: baseMesh.faces.length }, () => []);
+    for (let t = 0; t < triFaceIdxPerTri.length; t++) {
+      faceTris[triFaceIdxPerTri[t]].push(
+        weldedRaw.indices[t * 3],
+        weldedRaw.indices[t * 3 + 1],
+        weldedRaw.indices[t * 3 + 2],
+      );
+    }
+
+    for (let pass = 0; pass < 8; pass++) {
+      const edgeInc = new Map<string, { fi: number; ti: number; a: number; b: number; opp: number }[]>();
+      for (let fi = 0; fi < faceTris.length; fi++) {
+        const tris = faceTris[fi];
+        for (let t = 0; t < tris.length; t += 3) {
+          const i0 = tris[t], i1 = tris[t + 1], i2 = tris[t + 2];
+          const pairs: readonly [number, number, number][] = [
+            [i0, i1, i2],
+            [i1, i2, i0],
+            [i2, i0, i1],
+          ];
+          for (let k = 0; k < 3; k++) {
+            const [a, b, opp] = pairs[k];
+            const key = a < b ? `${a},${b}` : `${b},${a}`;
+            let list = edgeInc.get(key);
+            if (!list) { list = []; edgeInc.set(key, list); }
+            list.push({ fi, ti: t, a, b, opp });
+          }
+        }
       }
+
+      let splitAny = false;
+      for (const list of edgeInc.values()) {
+        if (list.length <= 2) continue;
+        // Group incident triangles by face index; find a face owning a 2-triangle interior diagonal on this edge.
+        const byFace = new Map<number, typeof list>();
+        for (const rec of list) {
+          let arr = byFace.get(rec.fi);
+          if (!arr) { arr = []; byFace.set(rec.fi, arr); }
+          arr.push(rec);
+        }
+        if (byFace.size < 2) continue;
+        let pickFi = -1;
+        let pickPair: typeof list | null = null;
+        for (const [fi, arr] of byFace) {
+          if (arr.length === 2 && arr[0].a === arr[1].b && arr[0].b === arr[1].a) {
+            const isPlanar = baseMesh.faces[fi].kind === 'planar';
+            if (pickFi < 0 || isPlanar) {
+              pickFi = fi;
+              pickPair = arr;
+              if (isPlanar) break;
+            }
+          }
+        }
+        if (pickFi < 0 || !pickPair) continue;
+
+        const u = pickPair[0].a;
+        const v = pickPair[0].b;
+        const w1 = pickPair[0].opp;
+        const w2 = pickPair[1].opp;
+        const midIdx = posList.length / 3;
+        posList.push(
+          0.5 * (posList[u * 3] + posList[v * 3]),
+          0.5 * (posList[u * 3 + 1] + posList[v * 3 + 1]),
+          0.5 * (posList[u * 3 + 2] + posList[v * 3 + 2]),
+        );
+        const nx = normList[u * 3] + normList[v * 3];
+        const ny = normList[u * 3 + 1] + normList[v * 3 + 1];
+        const nz = normList[u * 3 + 2] + normList[v * 3 + 2];
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen > 1e-12) {
+          normList.push(nx / nLen, ny / nLen, nz / nLen);
+        } else {
+          normList.push(normList[u * 3], normList[u * 3 + 1], normList[u * 3 + 2]);
+        }
+        if (shellList) shellList.push(shellList[u]);
+
+        const tris = faceTris[pickFi];
+        const t0 = pickPair[0].ti;
+        const t1 = pickPair[1].ti;
+        // Replace (u, v, w1) with (u, mid, w1) + (mid, v, w1) and (v, u, w2) with (v, mid, w2) + (mid, u, w2)
+        tris[t0] = u; tris[t0 + 1] = midIdx; tris[t0 + 2] = w1;
+        tris[t1] = v; tris[t1 + 1] = midIdx; tris[t1 + 2] = w2;
+        tris.push(midIdx, v, w1, midIdx, u, w2);
+        splitAny = true;
+        break;
+      }
+      if (!splitAny) break;
+    }
+
+    const totalIdx = faceTris.reduce((acc, a) => acc + a.length, 0);
+    const finalIndices = new Uint32Array(totalIdx);
+    const triangleFaceIds: string[] = new Array<string>(Math.floor(totalIdx / 3));
+    const faces: WatertightFaceGroup[] = [];
+    let writeTri = 0;
+    for (let fi = 0; fi < baseMesh.faces.length; fi++) {
+      const mf = baseMesh.faces[fi];
+      const tris = faceTris[fi];
+      const triCount = Math.floor(tris.length / 3);
+      for (let k = 0; k < tris.length; k++) finalIndices[writeTri * 3 + k] = tris[k];
+      for (let t = 0; t < triCount; t++) triangleFaceIds[writeTri + t] = mf.faceId;
       faces.push({
         faceId: mf.faceId,
         kind: mf.kind,
-        triangleOffset: triOffset,
+        triangleOffset: writeTri,
         triangleCount: triCount,
         cdtFlipCount: 0,
       });
+      writeTri += triCount;
     }
+
+    const welded = {
+      positions: new Float64Array(posList),
+      normals: new Float64Array(normList),
+      indices: finalIndices,
+      ...(shellList ? { groupIds: new Uint32Array(shellList) } : {}),
+    };
 
     // Map each B-Rep edge polyline onto welded global vertex indices via 27-neighbor spatial lookup (#3667).
     const posIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, weldTol));

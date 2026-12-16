@@ -565,17 +565,45 @@ export function resizeCylindricalFeature(
     const newVertices = brep.vertices.map(v =>
       cylVertexIds.has(v.id) ? { ...v, point: scalePt(v.point) } : v,
     );
+    const oldVertexMap = new Map(brep.vertices.map(v => [v.id, v.point]));
+    const newVertexMap = new Map(newVertices.map(v => [v.id, v.point]));
 
     const newEdgeMap = new Map<string, BrepEdge>();
+    const updatedAdjEdgeIds = new Set<string>();
     const newEdges = brep.edges.map(e => {
-      if (!cylEdgeIds.has(e.id)) {
+      if (cylEdgeIds.has(e.id)) {
+        const updated: BrepEdge = {
+          ...e,
+          curve: { ...e.curve, controlPoints: e.curve.controlPoints.map(scalePt) },
+        };
+        newEdgeMap.set(e.id, updated);
+        return updated;
+      }
+      // Sync adjacent non-cylinder edges (e.g., radial split/seam edges on annular caps) whose
+      // endpoints lie in cylVertexIds so they remain attached to the moved vertices (#4583).
+      const move0 = cylVertexIds.has(e.vertices[0]);
+      const move1 = cylVertexIds.has(e.vertices[1]);
+      if (!move0 && !move1) {
         newEdgeMap.set(e.id, e);
         return e;
       }
+      const p0 = newVertexMap.get(e.vertices[0])!;
+      const p1 = newVertexMap.get(e.vertices[1])!;
+      const dp0 = sub(p0, oldVertexMap.get(e.vertices[0])!);
+      const dp1 = sub(p1, oldVertexMap.get(e.vertices[1])!);
+      const cps = e.curve.controlPoints;
+      const n = cps.length;
+      const newCps: Point[] = n <= 2
+        ? [p0, p1]
+        : cps.map((cp, k) => {
+            const t = k / (n - 1);
+            return add(cp, add(scale(dp0, 1 - t), scale(dp1, t)));
+          });
       const updated: BrepEdge = {
         ...e,
-        curve: { ...e.curve, controlPoints: e.curve.controlPoints.map(scalePt) },
+        curve: { ...e.curve, controlPoints: newCps },
       };
+      updatedAdjEdgeIds.add(e.id);
       newEdgeMap.set(e.id, updated);
       return updated;
     });
@@ -606,7 +634,7 @@ export function resizeCylindricalFeature(
               const co = idx.coedgeById.get(cid)!;
               const ed = newEdgeMap.get(co.edge)!;
               for (const cp of ed.curve.controlPoints) pts.push(cp);
-              if (!needsExpand && cylEdgeIds.has(co.edge) && raw.degreeU === 1 && raw.degreeV === 1) {
+              if (!needsExpand && (cylEdgeIds.has(co.edge) || updatedAdjEdgeIds.has(co.edge)) && raw.degreeU === 1 && raw.degreeV === 1) {
                 const pc = affinePcurveOnBilinearPlane(ed.curve, raw, 'tmp');
                 for (const uv of pc.controlPoints) {
                   if (uv[0] < 1e-4 || uv[0] > 1 - 1e-4 || uv[1] < 1e-4 || uv[1] > 1 - 1e-4) {
@@ -645,7 +673,7 @@ export function resizeCylindricalFeature(
           ? { ...co, pcurve: affinePcurveOnBilinearPlane(ed.curve, rebuiltSurf, co.pcurve.id) }
           : co;
       }
-      if (adjPlanarFaceIds.has(lp.face) && cylEdgeIds.has(co.edge)) {
+      if (adjPlanarFaceIds.has(lp.face) && (cylEdgeIds.has(co.edge) || updatedAdjEdgeIds.has(co.edge))) {
         const face = idx.faceById.get(lp.face)!;
         const surf = face.surface as Surface;
         const ed = newEdgeMap.get(co.edge)!;
@@ -743,12 +771,38 @@ export function resizeCylindricalFeature(
   const newVertices = brep.vertices.map(v =>
     newVertexPos.has(v.id) ? { ...v, point: newVertexPos.get(v.id)! } : v,
   );
+  const oldVertexMapOblique = new Map(brep.vertices.map(v => [v.id, v.point]));
+  const newVertexMapOblique = new Map(newVertices.map(v => [v.id, v.point]));
 
   const newEdgeMap = new Map<string, BrepEdge>();
+  const updatedAdjEdgeIdsOblique = new Set<string>();
   const newEdges = brep.edges.map(e => {
     if (!cylEdgeIds.has(e.id)) {
-      newEdgeMap.set(e.id, e);
-      return e;
+      const move0 = newVertexPos.has(e.vertices[0]);
+      const move1 = newVertexPos.has(e.vertices[1]);
+      if (!move0 && !move1) {
+        newEdgeMap.set(e.id, e);
+        return e;
+      }
+      const p0 = newVertexMapOblique.get(e.vertices[0])!;
+      const p1 = newVertexMapOblique.get(e.vertices[1])!;
+      const dp0 = sub(p0, oldVertexMapOblique.get(e.vertices[0])!);
+      const dp1 = sub(p1, oldVertexMapOblique.get(e.vertices[1])!);
+      const cps = e.curve.controlPoints;
+      const n = cps.length;
+      const newCps: Point[] = n <= 2
+        ? [p0, p1]
+        : cps.map((cp, k) => {
+            const t = k / (n - 1);
+            return add(cp, add(scale(dp0, 1 - t), scale(dp1, t)));
+          });
+      const updated: BrepEdge = {
+        ...e,
+        curve: { ...e.curve, controlPoints: newCps },
+      };
+      updatedAdjEdgeIdsOblique.add(e.id);
+      newEdgeMap.set(e.id, updated);
+      return updated;
     }
     const pl = edgePlane.get(e.id);
     let newPts: Point[];
@@ -799,7 +853,7 @@ export function resizeCylindricalFeature(
     if (cylFaceIds.has(lp.face)) {
       return co.pcurve ? { ...co, pcurve: null } : co;
     }
-    if (adjPlanarFaceIds.has(lp.face) && cylEdgeIds.has(co.edge)) {
+    if (adjPlanarFaceIds.has(lp.face) && (cylEdgeIds.has(co.edge) || updatedAdjEdgeIdsOblique.has(co.edge))) {
       const face = idx.faceById.get(lp.face)!;
       const surf = face.surface as Surface;
       const ed = newEdgeMap.get(co.edge)!;
