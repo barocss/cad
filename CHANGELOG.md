@@ -4,6 +4,25 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.34] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #21–#25 (20 Core Kernel, Security/DoS, Assembly, Tessellation, Blend, Interop & CAM Fixes; Zero Open P0s)
+- **P0 OOM / Exponential DAG DoS Hardening (`@barocss/cad`)**:
+  - **SVG `<use>` Acyclic DAG Bomb Guard (#4472, #4484)**: Added cumulative `maxExpandedNodes` (`100_000`) visit cap in `importSvgAsSketch`, rejecting 1.8 KB exponential `<use>` bombs with `BUDGET` in ~118 ms instead of V8 heap OOM.
+  - **Assembly Subassembly DAG Bomb Guard (#4461, #4489)**: Added $O(|V|+|E|)$ memoized pre-flight `countTree` (`maxDepth=64`, `maxFlattenedLeaves=50_000`), `subPrefixes` cap (`8`), `maxAliasEntries`, and $O(1)$ `leafById` lookup in `flattenAssembly`, rejecting 22-level exponential DAGs with `CadAssemblyError(HIERARCHY)` in ~4.5 ms.
+  - **Mesh Hole-Fill `area2` Overflow Guard (#4488, #4490)**: Normalized loop coordinates in `minimumArea`, validated DP split indices `i < k < j`, and guarded finite rim densities in `fillHole`, preventing `K=-1` infinite-loop OOM on `1e150` triangles (~4 ms).
+- **Assembly Grounding, 3D Mate Convergence & Exact Clearance/Interference (`@barocss/cad`)**:
+  - **Internal Drives Inside `fixed: true` Subassemblies (#4395, #4496)**: Preserves local `fixed: true` base parts (or grounds only the first direct part when none is fixed) inside a fixed subassembly without freezing internal `fixed: false` moving parts or child subassemblies.
+  - **Obtuse Axis Alignment & Symmetric Saddle Escape (#4327, #4496)**: Upgraded `writeAxisAlign`/`pushAxisAlign` to monotonic half-angle residuals (`2·sin(θ/2)`) plus deterministic SE(3) stationary-point escape in `runLmLoop`, converging 120°/180° `concentric`, 0° `angle`/`perpendicular`, and `d=0` `distance` mates.
+  - **Exact Winding-Number & Coplanar-Flush Interference (#4439, #4440, #4489)**: Replaced single rational ray-cast with Van Oosterom–Strackee solid-angle generalized winding number and added scale-invariant coplanar filtering + signed plane-straddling tolerance in `assembly-anchors.ts`.
+- **Tessellation, Blend, Boolean & GCS Fixes (`@barocss/cad`)**:
+  - **Watertight Sliver Cascade & Multi-Shell Separation (#4468, #4470, #4491, #4474, #4484)**: Added tight `minSliverAlt` floor in `surfaceTriangles` (fixing SubD box and 45° twisted loft × sphere T-junction/degenerate cascades while keeping exact `WormWheel` counts) and per-shell `vertexShellIds` welding + Union-Find checks in `verifyWatertightCoTessellation`.
+  - **Re-Split Face Naming, Variable-Fillet Knot Clamping & C0 Normal Guard (#4465, #4466, #4467, #4474)**: Fixed repeated `#1#1`/`#1#2` face collisions in `polyhedral-boolean.ts`, `chainPath().pointAt()` upper binary-search bound in `rolling-ball.ts`, and C0 interior knot normals in `setback-audit.ts`.
+  - **2D GCS Curvature Cusp Guard (#4476, #4489)**: Prevented zero-length line / `q1==q0` spline cusp false convergence in `gcs-2d.ts`.
+- **Interop & CAM Hardening (`@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cae`)**:
+  - **DXF, STEP, SVG & 3MF Validation (#4483, #4486, #4485, #4478, #4489, #4490)**: Validated DXF SPLINE knot monotonicity, STEP `<= 0` radii/cone params, overflow-safe SVG huge-arc `1e300` ratios, and 3MF non-finite/Float32-overflow/OOB triangle inputs.
+  - **Gouge-Free CAM Islands, Acute Corner Arc-Joins & `safeZMM` Validation (#4473, #4487, #4477, #4484, #4490)**: Wired island clipping into `contour-inside`, added circumscribed circular arc joins on convex acute corners in `offsetPolygonsCCW`, and validated `safeZMM > topZMM` with lateral-rapid gouge flags.
+
 ## [0.5.33] - 2026-12-16
 
 ### Highlights — Engine Deep QA Batches #13–#20 (52 Core Kernel, Security/DoS, GCS, Surface, Tessellation, Fillet, Sheet, CAE/CAM & Plugin Fixes; `qa:engine` 44/44 PASS)
