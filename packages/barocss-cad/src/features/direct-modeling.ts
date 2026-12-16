@@ -1068,12 +1068,70 @@ export function directMoveFacesWithAutoReblend(
     });
   }
 
-  // Step 1: Sequentially unblend all affected blends to recover a sharp closed manifold
-  let sharpBrep = working;
+  // Step 1: Unblend connected groups of affected blends atomically to recover a sharp closed manifold
+  const loopById0 = new Map(working.loops.map(l => [l.id, l]));
+  const coedgeById0 = new Map(working.coedges.map(c => [c.id, c]));
+  const edgeById0 = new Map(working.edges.map(e => [e.id, e]));
+  const faceVerts0 = new Map<string, Set<string>>();
+  for (const f of working.faces) {
+    const vSet = new Set<string>();
+    for (const lid of f.loops) {
+      const lp = loopById0.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const co = coedgeById0.get(cid);
+        const edge = co ? edgeById0.get(co.edge) : undefined;
+        if (edge) {
+          vSet.add(edge.vertices[0]);
+          vSet.add(edge.vertices[1]);
+        }
+      }
+    }
+    faceVerts0.set(f.id, vSet);
+  }
+  const faceIdByStable0 = new Map(working.faces.map(f => [stableFaceName(f), f.id]));
+  const blendVertSets0 = affectedBlends.map(b => {
+    const verts = new Set<string>();
+    for (const fn of b.faceNames) {
+      const fid = faceIdByStable0.get(fn) ?? fn;
+      for (const v of faceVerts0.get(fid) ?? []) verts.add(v);
+    }
+    return verts;
+  });
+  const unblendParent = affectedBlends.map((_, idx) => idx);
+  const findUnblendRoot = (x: number): number => {
+    while (unblendParent[x] !== x) {
+      unblendParent[x] = unblendParent[unblendParent[x]];
+      x = unblendParent[x];
+    }
+    return x;
+  };
   for (let i = 0; i < affectedBlends.length; i++) {
-    const b = affectedBlends[i];
-    const unb = deleteFacesAndHeal(sharpBrep, b.faceNames, {
-      id: `${opId}_unblend_${i}`,
+    for (let j = i + 1; j < affectedBlends.length; j++) {
+      let shares = false;
+      for (const v of blendVertSets0[i]) {
+        if (blendVertSets0[j].has(v)) { shares = true; break; }
+      }
+      if (shares) {
+        const ri = findUnblendRoot(i), rj = findUnblendRoot(j);
+        if (ri !== rj) unblendParent[rj] = ri;
+      }
+    }
+  }
+  const unblendGroups = new Map<number, ReblendBlendRecord[]>();
+  for (let i = 0; i < affectedBlends.length; i++) {
+    const r = findUnblendRoot(i);
+    let grp = unblendGroups.get(r);
+    if (!grp) { grp = []; unblendGroups.set(r, grp); }
+    grp.push(affectedBlends[i]);
+  }
+
+  let sharpBrep = working;
+  let unblendSeq = 0;
+  for (const grp of unblendGroups.values()) {
+    const grpFaceNames = [...new Set(grp.flatMap(b => b.faceNames))];
+    const unb = deleteFacesAndHeal(sharpBrep, grpFaceNames, {
+      id: `${opId}_unblend_${unblendSeq++}`,
       expandCoaxial: false,
     });
     sharpBrep = ensureNamedFacesAndEdges(unb.brep);
@@ -1092,27 +1150,71 @@ export function directMoveFacesWithAutoReblend(
   const movedSharpCheck = movedRes.check;
   let currentBrep = ensureNamedFacesAndEdges(movedRes.brep);
 
-  // Step 3: Auto-reblend every recorded blend onto the moved sharp intersection edge(s)
+  // Step 3: Auto-reblend recorded blends grouped by matching (kind, sizeMM, continuity) so
+  // adjacent corners and closed loops re-fillet/re-chamfer cleanly in one pass.
   const reblendedEdgeNames: string[] = [];
   const restoredContinuities: ('G1' | 'G2' | 'chamfer')[] = [];
 
-  for (let i = 0; i < affectedBlends.length; i++) {
-    const b = affectedBlends[i];
-    const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
-    if (!edgeName) {
-      throw new BrepError(
-        'GEOMETRY',
-        `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
-      );
+  const reblendGroups: {
+    readonly key: string;
+    readonly kind: 'fillet' | 'chamfer';
+    readonly sizeMM: number;
+    readonly continuity: 'G1' | 'G2';
+    readonly items: ReblendBlendRecord[];
+  }[] = [];
+  const reblendByKey = new Map<string, (typeof reblendGroups)[number]>();
+  for (const b of affectedBlends) {
+    const key = `${b.kind}:${b.sizeMM.toFixed(6)}:${b.continuity}`;
+    let grp = reblendByKey.get(key);
+    if (!grp) {
+      grp = { key, kind: b.kind, sizeMM: b.sizeMM, continuity: b.continuity, items: [] };
+      reblendByKey.set(key, grp);
+      reblendGroups.push(grp);
     }
-    const finishOpts = b.kind === 'fillet' && b.continuity === 'G2'
+    grp.items.push(b);
+  }
+
+  let reblendSeq = 0;
+  for (const grp of reblendGroups) {
+    const finishOpts = grp.kind === 'fillet' && grp.continuity === 'G2'
       ? { shape: { kind: 'g2' as const, tension: g2Tension } }
       : {};
-    currentBrep = ensureNamedFacesAndEdges(
-      finishBrepEdges(currentBrep, [edgeName], b.sizeMM, b.kind, `${opId}_reblend_${i}`, finishOpts),
-    );
-    reblendedEdgeNames.push(edgeName);
-    restoredContinuities.push(b.kind === 'chamfer' ? 'chamfer' : b.continuity);
+    const resolvedEdges: string[] = [];
+    for (const b of grp.items) {
+      const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
+      if (!edgeName) {
+        throw new BrepError(
+          'GEOMETRY',
+          `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
+        );
+      }
+      if (!resolvedEdges.includes(edgeName)) resolvedEdges.push(edgeName);
+    }
+    try {
+      currentBrep = ensureNamedFacesAndEdges(
+        finishBrepEdges(currentBrep, resolvedEdges, grp.sizeMM, grp.kind, `${opId}_reblend_${reblendSeq++}`, finishOpts),
+      );
+      for (let k = 0; k < grp.items.length; k++) {
+        reblendedEdgeNames.push(resolvedEdges[Math.min(k, resolvedEdges.length - 1)]);
+        restoredContinuities.push(grp.kind === 'chamfer' ? 'chamfer' : grp.continuity);
+      }
+    } catch (batchErr) {
+      if (grp.items.length <= 1) throw batchErr;
+      for (const b of grp.items) {
+        const edgeName = findSharedSharpEdgeBetweenSupports(currentBrep, b.supportFaceNames, b.supportNormals);
+        if (!edgeName) {
+          throw new BrepError(
+            'GEOMETRY',
+            `AUTO_REBLEND: support faces [${b.supportFaceNames.join(', ')}] no longer share a sharp edge after face move`,
+          );
+        }
+        currentBrep = ensureNamedFacesAndEdges(
+          finishBrepEdges(currentBrep, [edgeName], grp.sizeMM, grp.kind, `${opId}_reblend_${reblendSeq++}`, finishOpts),
+        );
+        reblendedEdgeNames.push(edgeName);
+        restoredContinuities.push(grp.kind === 'chamfer' ? 'chamfer' : grp.continuity);
+      }
+    }
   }
 
   const finalCheck = checkBrep(currentBrep, { strict: true });

@@ -198,10 +198,19 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
 
     let removedThisPass = 0;
 
+    // Group vertex-adjacent eligible fillet/chamfer chains into connected components so multi-edge
+    // fillet/chamfer loops heal atomically instead of failing one face at a time (#4331).
+    type DefeatureUnit = {
+      readonly kind: RecognizedDirectFeature['kind'];
+      readonly sig: string;
+      readonly faceNames: string[];
+      readonly items: RecognizedDirectFeature[];
+      readonly primary: RecognizedDirectFeature;
+    };
+    const eligibleFeats: RecognizedDirectFeature[] = [];
     for (const feat of ordered) {
       const sig = `${feat.kind}:${[...feat.faceNames].sort().join(',')}`;
       if (failedSignatures.has(sig)) continue;
-
       const verdict = classifyCandidate(feat, options, keepExact, keepBase);
       if (!verdict.eligible) {
         if (!recordedSkipped.has(sig)) {
@@ -215,31 +224,99 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
         }
         continue;
       }
+      eligibleFeats.push(feat);
+    }
 
+    const loopById = new Map(current.loops.map(l => [l.id, l]));
+    const coedgeById = new Map(current.coedges.map(c => [c.id, c]));
+    const edgeById = new Map(current.edges.map(e => [e.id, e]));
+    const faceVerts = new Map<string, Set<string>>();
+    const faceIdByName = new Map<string, string>();
+    for (const f of current.faces) {
+      faceIdByName.set(f.name ?? f.id, f.id);
+      const vSet = new Set<string>();
+      for (const lid of f.loops) {
+        const lp = loopById.get(lid);
+        if (!lp) continue;
+        for (const cid of lp.coedges) {
+          const co = coedgeById.get(cid);
+          const edge = co ? edgeById.get(co.edge) : undefined;
+          if (edge) { vSet.add(edge.vertices[0]); vSet.add(edge.vertices[1]); }
+        }
+      }
+      faceVerts.set(f.id, vSet);
+    }
+    const featVertSets = eligibleFeats.map(feat => {
+      const verts = new Set<string>();
+      for (const fn of feat.faceNames) {
+        const fid = faceIdByName.get(fn) ?? fn;
+        for (const v of faceVerts.get(fid) ?? []) verts.add(v);
+      }
+      return verts;
+    });
+    const ufParent = eligibleFeats.map((_, idx) => idx);
+    const ufFind = (x: number): number => {
+      while (ufParent[x] !== x) { ufParent[x] = ufParent[ufParent[x]]; x = ufParent[x]; }
+      return x;
+    };
+    for (let i = 0; i < eligibleFeats.length; i++) {
+      if (eligibleFeats[i].kind !== 'fillet' && eligibleFeats[i].kind !== 'chamfer') continue;
+      for (let j = i + 1; j < eligibleFeats.length; j++) {
+        if (eligibleFeats[j].kind !== eligibleFeats[i].kind) continue;
+        let shares = false;
+        for (const v of featVertSets[i]) {
+          if (featVertSets[j].has(v)) { shares = true; break; }
+        }
+        if (shares) {
+          const ri = ufFind(i), rj = ufFind(j);
+          if (ri !== rj) ufParent[rj] = ri;
+        }
+      }
+    }
+    const groupedMap = new Map<number, RecognizedDirectFeature[]>();
+    for (let i = 0; i < eligibleFeats.length; i++) {
+      const r = ufFind(i);
+      let grp = groupedMap.get(r);
+      if (!grp) { grp = []; groupedMap.set(r, grp); }
+      grp.push(eligibleFeats[i]);
+    }
+    const units: DefeatureUnit[] = [];
+    for (const grp of groupedMap.values()) {
+      const faceNames = [...new Set(grp.flatMap(f => f.faceNames))];
+      const sig = `${grp[0].kind}:${[...faceNames].sort().join(',')}`;
+      if (failedSignatures.has(sig)) continue;
+      units.push({ kind: grp[0].kind, sig, faceNames, items: grp, primary: grp[0] });
+    }
+
+    for (const unit of units) {
+      const feat = unit.primary;
+      const sig = unit.sig;
       if (dryRun) {
-        removed.push({
-          pass,
-          kind: feat.kind,
-          faceNames: [...feat.faceNames],
-          ...(feat.radiusMM !== undefined ? { radiusMM: feat.radiusMM } : {}),
-          ...(feat.diameterMM !== undefined ? { diameterMM: feat.diameterMM } : {}),
-          ...(feat.widthMM !== undefined ? { widthMM: feat.widthMM } : {}),
-          ...(feat.depthMM !== undefined ? { depthMM: feat.depthMM } : {}),
-          volumeDeltaMM3: 0,
-        });
+        for (const item of unit.items) {
+          removed.push({
+            pass,
+            kind: item.kind,
+            faceNames: [...item.faceNames],
+            ...(item.radiusMM !== undefined ? { radiusMM: item.radiusMM } : {}),
+            ...(item.diameterMM !== undefined ? { diameterMM: item.diameterMM } : {}),
+            ...(item.widthMM !== undefined ? { widthMM: item.widthMM } : {}),
+            ...(item.depthMM !== undefined ? { depthMM: item.depthMM } : {}),
+            volumeDeltaMM3: 0,
+          });
+        }
         continue;
       }
 
       // Verify all target faces still exist on `current` (a prior removal in this pass may have merged/renamed faces)
       const liveNames = new Set(current.faces.map(f => f.name ?? f.id));
-      if (!feat.faceNames.every(fn => liveNames.has(fn))) {
+      if (!unit.faceNames.every(fn => liveNames.has(fn))) {
         // Re-recognize in next pass rather than forcing stale face names
         continue;
       }
 
       const volPrev = brepMassProperties(current, 1).volume;
       try {
-        const res = deleteFacesAndHeal(current, feat.faceNames, {
+        const res = deleteFacesAndHeal(current, unit.faceNames, {
           id: `${idPrefix}_s${stepSeq++}`,
           expandCoaxial: true,
         });
@@ -248,8 +325,8 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
           if (!chk.valid) {
             failedSignatures.add(sig);
             skipped.push({
-              kind: feat.kind,
-              faceNames: [...feat.faceNames],
+              kind: unit.kind,
+              faceNames: [...unit.faceNames],
               reason: 'invalid-brep',
               detail: chk.issues[0] ?? 'healed B-rep failed checkBrep',
             });
@@ -261,8 +338,8 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
         removedThisPass++;
         removed.push({
           pass,
-          kind: feat.kind,
-          faceNames: [...feat.faceNames],
+          kind: unit.kind,
+          faceNames: [...unit.faceNames],
           ...(feat.radiusMM !== undefined ? { radiusMM: feat.radiusMM } : {}),
           ...(feat.diameterMM !== undefined ? { diameterMM: feat.diameterMM } : {}),
           ...(feat.widthMM !== undefined ? { widthMM: feat.widthMM } : {}),
@@ -272,8 +349,8 @@ export function defeatureBrep(brep: Brep, options: DefeatureOptions = {}): Defea
       } catch (cause) {
         failedSignatures.add(sig);
         skipped.push({
-          kind: feat.kind,
-          faceNames: [...feat.faceNames],
+          kind: unit.kind,
+          faceNames: [...unit.faceNames],
           reason: 'heal-failed',
           detail: cause instanceof Error ? cause.message : String(cause),
         });

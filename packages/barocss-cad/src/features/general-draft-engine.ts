@@ -2419,16 +2419,72 @@ export function draftPreFilletedWalls(
     });
   }
 
+  const edgeById = new Map(working.edges.map(e => [e.id, e]));
+  const faceVertsById = new Map<string, Set<string>>();
+  for (const f of working.faces) {
+    const vSet = new Set<string>();
+    for (const lid of f.loops) {
+      const lp = loopById.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const co = coedgeById.get(cid);
+        const edge = co ? edgeById.get(co.edge) : undefined;
+        if (edge) {
+          vSet.add(edge.vertices[0]);
+          vSet.add(edge.vertices[1]);
+        }
+      }
+    }
+    faceVertsById.set(f.id, vSet);
+  }
+  const faceIdByStableName = new Map(working.faces.map(f => [stableFaceName(f), f.id]));
+  const blendVertSets = detectedBlends.map(b => {
+    const verts = new Set<string>();
+    for (const fn of b.faceNames) {
+      const fid = faceIdByStableName.get(fn) ?? fn;
+      for (const v of faceVertsById.get(fid) ?? []) verts.add(v);
+    }
+    return verts;
+  });
+  const parent = detectedBlends.map((_, idx) => idx);
+  const findRoot = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  for (let i = 0; i < detectedBlends.length; i++) {
+    for (let j = i + 1; j < detectedBlends.length; j++) {
+      let shares = false;
+      for (const v of blendVertSets[i]) {
+        if (blendVertSets[j].has(v)) { shares = true; break; }
+      }
+      if (shares) {
+        const ri = findRoot(i), rj = findRoot(j);
+        if (ri !== rj) parent[rj] = ri;
+      }
+    }
+  }
+  const blendGroups = new Map<number, PreFilletedDraftBlendRecord[]>();
+  for (let i = 0; i < detectedBlends.length; i++) {
+    const r = findRoot(i);
+    let grp = blendGroups.get(r);
+    if (!grp) { grp = []; blendGroups.set(r, grp); }
+    grp.push(detectedBlends[i]);
+  }
+
   let sharpBrep = working;
   let unfilletedCount = 0;
-  for (let i = 0; i < detectedBlends.length; i++) {
-    const b = detectedBlends[i];
-    const unb = deleteFacesAndHeal(sharpBrep, b.faceNames, {
-      id: `${opId}_unfillet_${i}`,
+  let grpSeq = 0;
+  for (const grp of blendGroups.values()) {
+    const grpFaceNames = [...new Set(grp.flatMap(b => b.faceNames))];
+    const unb = deleteFacesAndHeal(sharpBrep, grpFaceNames, {
+      id: `${opId}_unfillet_${grpSeq++}`,
       expandCoaxial: false,
     });
     sharpBrep = ensureNamedFacesAndEdges(unb.brep);
-    unfilletedCount++;
+    unfilletedCount += grp.length;
   }
   const sharpIntermediateCheck = checkBrep(sharpBrep, { strict: true });
   if (!sharpIntermediateCheck.valid) {
@@ -2453,26 +2509,71 @@ export function draftPreFilletedWalls(
   const reappliedEdgeNames: string[] = [];
   const restoredContinuities: ('G1' | 'G2' | 'chamfer')[] = [];
 
-  for (let i = 0; i < detectedBlends.length; i++) {
-    const b = detectedBlends[i];
-    const edgeName = findSharedEdgeForReblend(currentBrep, b.supportFaceNames, b.supportNormals);
-    if (!edgeName) {
-      throw new BrepError(
-        'GEOMETRY',
-        `Unable to locate drafted sharp edge between support faces [${b.supportFaceNames.join(', ')}] for re-fillet.`,
-      );
-    }
+  // Group re-applied blends with matching (kind, targetSize, continuity) so adjacent corners
+  // and closed loops fillet/chamfer cleanly in a single topological pass.
+  const reapplyGroups: {
+    readonly key: string;
+    readonly kind: 'fillet' | 'chamfer';
+    readonly targetSize: number;
+    readonly continuity: 'G1' | 'G2';
+    readonly items: PreFilletedDraftBlendRecord[];
+  }[] = [];
+  const reapplyByKey = new Map<string, (typeof reapplyGroups)[number]>();
+  for (const b of detectedBlends) {
     const targetSize = b.kind === 'fillet'
       ? (options.overrideFilletRadiusMM ?? b.sizeMM * radiusScale)
       : b.sizeMM;
-    const finishOpts = b.kind === 'fillet' && b.continuity === 'G2'
+    const key = `${b.kind}:${targetSize.toFixed(6)}:${b.continuity}`;
+    let grp = reapplyByKey.get(key);
+    if (!grp) {
+      grp = { key, kind: b.kind, targetSize, continuity: b.continuity, items: [] };
+      reapplyByKey.set(key, grp);
+      reapplyGroups.push(grp);
+    }
+    grp.items.push(b);
+  }
+
+  let refilletSeq = 0;
+  for (const grp of reapplyGroups) {
+    const finishOpts = grp.kind === 'fillet' && grp.continuity === 'G2'
       ? { shape: { kind: 'g2' as const, tension: g2Tension } }
       : {};
-    currentBrep = ensureNamedFacesAndEdges(
-      finishBrepEdges(currentBrep, [edgeName], targetSize, b.kind, `${opId}_refillet_${i}`, finishOpts),
-    );
-    reappliedEdgeNames.push(edgeName);
-    restoredContinuities.push(b.kind === 'chamfer' ? 'chamfer' : b.continuity);
+    const resolvedEdges: string[] = [];
+    for (const b of grp.items) {
+      const edgeName = findSharedEdgeForReblend(currentBrep, b.supportFaceNames, b.supportNormals);
+      if (!edgeName) {
+        throw new BrepError(
+          'GEOMETRY',
+          `Unable to locate drafted sharp edge between support faces [${b.supportFaceNames.join(', ')}] for re-fillet.`,
+        );
+      }
+      if (!resolvedEdges.includes(edgeName)) resolvedEdges.push(edgeName);
+    }
+    try {
+      currentBrep = ensureNamedFacesAndEdges(
+        finishBrepEdges(currentBrep, resolvedEdges, grp.targetSize, grp.kind, `${opId}_refillet_${refilletSeq++}`, finishOpts),
+      );
+      for (let k = 0; k < grp.items.length; k++) {
+        reappliedEdgeNames.push(resolvedEdges[Math.min(k, resolvedEdges.length - 1)]);
+        restoredContinuities.push(grp.kind === 'chamfer' ? 'chamfer' : grp.continuity);
+      }
+    } catch (batchErr) {
+      if (grp.items.length <= 1) throw batchErr;
+      for (const b of grp.items) {
+        const edgeName = findSharedEdgeForReblend(currentBrep, b.supportFaceNames, b.supportNormals);
+        if (!edgeName) {
+          throw new BrepError(
+            'GEOMETRY',
+            `Unable to locate drafted sharp edge between support faces [${b.supportFaceNames.join(', ')}] for re-fillet.`,
+          );
+        }
+        currentBrep = ensureNamedFacesAndEdges(
+          finishBrepEdges(currentBrep, [edgeName], grp.targetSize, grp.kind, `${opId}_refillet_${refilletSeq++}`, finishOpts),
+        );
+        reappliedEdgeNames.push(edgeName);
+        restoredContinuities.push(grp.kind === 'chamfer' ? 'chamfer' : grp.continuity);
+      }
+    }
   }
 
   const finalCheck = checkBrep(currentBrep, { strict: true });
