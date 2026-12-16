@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateMillingToolpath } from '../dist/index.js';
+import { generateMillingToolpath } from '../src/index.ts';
 
 function pointInPoly(px, py, poly) {
   let inside = false;

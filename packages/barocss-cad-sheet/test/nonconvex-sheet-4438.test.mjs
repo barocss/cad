@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as cad from '@barocss/cad';
-import * as sheet from '../dist/index.js';
+import * as sheet from '../src/index.ts';
 
 sheet.registerCadSheetOperations();
 
