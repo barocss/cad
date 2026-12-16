@@ -1156,45 +1156,117 @@ export function simulateCutZMap(
     return { stockPen, holderPen };
   };
 
+  const MAX_ZMAP_SEGMENT_STEPS = 500_000;
+  const MAX_ZMAP_TOTAL_STEPS = 2_000_000;
+  const clipSegmentXYToBox = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+  ): [number, number] | null => {
+    let t0 = 0;
+    let t1 = 1;
+    const ddx = x1 - x0;
+    const ddy = y1 - y0;
+    const clipAxis = (p: number, q: number): boolean => {
+      if (Math.abs(p) < 1e-12) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+      return true;
+    };
+    if (
+      !clipAxis(-ddx, x0 - minX)
+      || !clipAxis(ddx, maxX - x0)
+      || !clipAxis(-ddy, y0 - minY)
+      || !clipAxis(ddy, maxY - y0)
+    ) {
+      return null;
+    }
+    return [t0, t1];
+  };
+
+  const rapidCheckR = Math.max(R, holderR);
   const stepSize = Math.max(0.25 * Math.min(dx, dy), 0.1 * R);
   const moves = toolpath.moves;
+  for (let i = 0; i < moves.length; i++) {
+    const m = moves[i];
+    if (!Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z)) {
+      throw new RangeError(`simulateCutZMap: move #${i} contains non-finite coordinates`);
+    }
+  }
+  let totalInterpolatedSteps = 0;
   for (let i = 1; i < moves.length; i++) {
     const prev = moves[i - 1];
     const curr = moves[i];
     const len = Math.hypot(curr.x - prev.x, curr.y - prev.y, curr.z - prev.z);
-    const steps = Math.max(1, Math.ceil(len / stepSize));
 
     if (curr.kind === 'rapid') {
-      let worstStockPen = 0;
-      let worstStockPos: CamVec3 = [curr.x, curr.y, curr.z];
-      let worstHolderPen = 0;
-      let worstHolderPos: CamVec3 = [curr.x, curr.y, curr.z];
-      for (let s = 0; s <= steps; s++) {
-        const t = s / steps;
-        const px = prev.x + (curr.x - prev.x) * t;
-        const py = prev.y + (curr.y - prev.y) * t;
-        const pz = prev.z + (curr.z - prev.z) * t;
-        const { stockPen, holderPen } = checkRapidPointAgainstStock(px, py, pz);
-        if (stockPen > worstStockPen) { worstStockPen = stockPen; worstStockPos = [px, py, pz]; }
-        if (holderPen > worstHolderPen) { worstHolderPen = holderPen; worstHolderPos = [px, py, pz]; }
-      }
-      if (worstStockPen > rapidTol) {
-        rapidCollisions.push({
-          moveIndex: i,
-          target: 'stock',
-          position: worstStockPos,
-          penetrationMM: worstStockPen,
-          message: `Rapid move #${i} intersects uncut stock by ${worstStockPen.toFixed(3)} mm`,
-        });
-      }
-      if (worstHolderPen > rapidTol) {
-        rapidCollisions.push({
-          moveIndex: i,
-          target: 'holder-stock',
-          position: worstHolderPos,
-          penetrationMM: worstHolderPen,
-          message: `Rapid move #${i} tool holder intersects uncut stock by ${worstHolderPen.toFixed(3)} mm`,
-        });
+      const clip = clipSegmentXYToBox(
+        prev.x,
+        prev.y,
+        curr.x,
+        curr.y,
+        stock.minX - rapidCheckR,
+        stock.maxX + rapidCheckR,
+        stock.minY - rapidCheckR,
+        stock.maxY + rapidCheckR,
+      );
+      if (clip) {
+        const [tStart, tEnd] = clip;
+        const clippedLen = len * (tEnd - tStart);
+        const steps = Math.max(1, Math.ceil(clippedLen / stepSize));
+        if (!Number.isFinite(steps) || steps > MAX_ZMAP_SEGMENT_STEPS) {
+          throw new RangeError(
+            `simulateCutZMap: move #${i} interpolation steps (${steps}) exceeds safe limit (${MAX_ZMAP_SEGMENT_STEPS})`,
+          );
+        }
+        totalInterpolatedSteps += steps;
+        if (totalInterpolatedSteps > MAX_ZMAP_TOTAL_STEPS) {
+          throw new RangeError(
+            `simulateCutZMap: total interpolation steps (${totalInterpolatedSteps}) exceeds safe limit (${MAX_ZMAP_TOTAL_STEPS})`,
+          );
+        }
+        let worstStockPen = 0;
+        let worstStockPos: CamVec3 = [curr.x, curr.y, curr.z];
+        let worstHolderPen = 0;
+        let worstHolderPos: CamVec3 = [curr.x, curr.y, curr.z];
+        for (let s = 0; s <= steps; s++) {
+          const t = tStart + ((tEnd - tStart) * s) / steps;
+          const px = prev.x + (curr.x - prev.x) * t;
+          const py = prev.y + (curr.y - prev.y) * t;
+          const pz = prev.z + (curr.z - prev.z) * t;
+          const { stockPen, holderPen } = checkRapidPointAgainstStock(px, py, pz);
+          if (stockPen > worstStockPen) { worstStockPen = stockPen; worstStockPos = [px, py, pz]; }
+          if (holderPen > worstHolderPen) { worstHolderPen = holderPen; worstHolderPos = [px, py, pz]; }
+        }
+        if (worstStockPen > rapidTol) {
+          rapidCollisions.push({
+            moveIndex: i,
+            target: 'stock',
+            position: worstStockPos,
+            penetrationMM: worstStockPen,
+            message: `Rapid move #${i} intersects uncut stock by ${worstStockPen.toFixed(3)} mm`,
+          });
+        }
+        if (worstHolderPen > rapidTol) {
+          rapidCollisions.push({
+            moveIndex: i,
+            target: 'holder-stock',
+            position: worstHolderPos,
+            penetrationMM: worstHolderPen,
+            message: `Rapid move #${i} tool holder intersects uncut stock by ${worstHolderPen.toFixed(3)} mm`,
+          });
+        }
       }
       if (stock.fixtures && stock.fixtures.length > 0) {
         checkSegmentFixtures(
@@ -1211,8 +1283,33 @@ export function simulateCutZMap(
       continue;
     }
 
+    const cutClip = clipSegmentXYToBox(
+      prev.x,
+      prev.y,
+      curr.x,
+      curr.y,
+      stock.minX - R,
+      stock.maxX + R,
+      stock.minY - R,
+      stock.maxY + R,
+    );
+    if (!cutClip) continue;
+    const [tStart, tEnd] = cutClip;
+    const clippedLen = len * (tEnd - tStart);
+    const steps = Math.max(1, Math.ceil(clippedLen / stepSize));
+    if (!Number.isFinite(steps) || steps > MAX_ZMAP_SEGMENT_STEPS) {
+      throw new RangeError(
+        `simulateCutZMap: move #${i} interpolation steps (${steps}) exceeds safe limit (${MAX_ZMAP_SEGMENT_STEPS})`,
+      );
+    }
+    totalInterpolatedSteps += steps;
+    if (totalInterpolatedSteps > MAX_ZMAP_TOTAL_STEPS) {
+      throw new RangeError(
+        `simulateCutZMap: total interpolation steps (${totalInterpolatedSteps}) exceeds safe limit (${MAX_ZMAP_TOTAL_STEPS})`,
+      );
+    }
     for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
+      const t = tStart + ((tEnd - tStart) * s) / steps;
       stampToolAt(
         prev.x + (curr.x - prev.x) * t,
         prev.y + (curr.y - prev.y) * t,

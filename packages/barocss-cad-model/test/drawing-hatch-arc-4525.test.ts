@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { hatch } from '../src/drawing/sheetAnnotations';
+import { hatchSectionCircles } from '../src/drawing/svgCircleHatch';
 import { sheetPdf } from '../src/io/pdf';
 import { sheetSvg } from '../src/io/svg';
 import { isRefusal } from '../src/engine/refusal';
@@ -93,5 +94,24 @@ describe('drawing hatch & arc PDF/SVG OOM guards (#4525)', () => {
     assert.ok(pdf.byteLength > 100);
     const svg = sheetSvg(okSheet, 'ok');
     assert.ok(svg.includes('<svg'));
+  });
+});
+
+describe('section circle hatch OOM guard (#4540)', () => {
+  it('rejects tiny spacing (1e-6) and non-positive spacing in hatchSectionCircles with DRAWING_OPTIONS', () => {
+    assert.throws(
+      () => hatchSectionCircles({ center: [0, 0], radii: [50] }, 1e-6, 45),
+      (err: unknown) => isRefusal(err, 'DRAWING_OPTIONS'),
+    );
+    assert.throws(
+      () => hatchSectionCircles({ center: [0, 0], radii: [50] }, 0, 45),
+      (err: unknown) => isRefusal(err, 'DRAWING_OPTIONS'),
+    );
+    assert.throws(
+      () => hatchSectionCircles({ center: [0, 0], radii: [50] }, -2, 45),
+      (err: unknown) => isRefusal(err, 'DRAWING_OPTIONS'),
+    );
+    const ok = hatchSectionCircles({ center: [0, 0], radii: [10, 4] }, 2, 45);
+    assert.ok(ok.length > 0);
   });
 });
