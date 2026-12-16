@@ -30,7 +30,38 @@ export interface SetbackCornerAuditResult {
 
 /** Compute outward surface normal on B-spline or general NURBS surface `S` at `(u, v)`. */
 export function unitSurfaceNormal(surface: Surface, sense: 'forward' | 'reversed', u: number, v: number): Point | null {
-  const { du, dv } = evaluateSurfaceD1(surface, u, v);
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
+  const cu = Math.min(u1, Math.max(u0, u));
+  const cv = Math.min(v1, Math.max(v0, v));
+  let du: Point | null = null;
+  let dv: Point | null = null;
+  try {
+    const d1 = evaluateSurfaceD1(surface, cu, cv);
+    du = d1.du;
+    dv = d1.dv;
+  } catch {
+    // Exact C0 interior knot (e.g. drafted multi-span surface or rational arc seam):
+    // try analytic one-sided interior offset first, then fall back to finite differences (#4467).
+    const epsU = 1e-7 * Math.max(1, u1 - u0);
+    const epsV = 1e-7 * Math.max(1, v1 - v0);
+    const uAlt = cu + epsU <= u1 ? cu + epsU : Math.max(u0, cu - epsU);
+    const vAlt = cv + epsV <= v1 ? cv + epsV : Math.max(v0, cv - epsV);
+    for (const [pu, pv] of [[uAlt, cv], [cu, vAlt], [uAlt, vAlt]] as const) {
+      try {
+        const d1 = evaluateSurfaceD1(surface, pu, pv);
+        du = d1.du;
+        dv = d1.dv;
+        break;
+      } catch { /* try next offset */ }
+    }
+    if (!du || !dv) {
+      const ua = Math.max(u0, cu - epsU), ub = Math.min(u1, cu + epsU);
+      const va = Math.max(v0, cv - epsV), vb = Math.min(v1, cv + epsV);
+      if (!(ub > ua && vb > va)) return null;
+      du = scale(sub(evaluateSurface(surface, ub, cv), evaluateSurface(surface, ua, cv)), 1 / (ub - ua));
+      dv = scale(sub(evaluateSurface(surface, cu, vb), evaluateSurface(surface, cu, va)), 1 / (vb - va));
+    }
+  }
   const n = cross(du, dv);
   const l = len(n);
   if (!(l > 16 * Number.EPSILON * len(du) * len(dv))) return null;

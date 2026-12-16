@@ -307,15 +307,22 @@ export interface ChainPath { readonly length: number; readonly starts: readonly 
 export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[], closed = true, endTangents?: readonly [Point, Point]): ChainPath {
   // (A table of lengths by parameter, 2000 a curve; a point is the curve's own at the interpolated parameter.)
   const K = 2000, rows: { s: number; k: number; t: number }[] = [], starts: number[] = [], evals = curves.map(c => curveEvaluator(c.curve));
+  const domains = curves.map(c => curveDomain(c.curve));
   let s = 0;
   for (const [k, c] of curves.entries()) {
     starts.push(s);
-    const [t0, t1] = curveDomain(c.curve), par = (i: number) => c.reversed ? t1 - (t1 - t0) * i / K : t0 + (t1 - t0) * i / K;
+    const [t0, t1] = domains[k];
+    const par = (i: number) => {
+      if (i <= 0) return c.reversed ? t1 : t0;
+      if (i >= K) return c.reversed ? t0 : t1;
+      const raw = c.reversed ? t1 - (t1 - t0) * i / K : t0 + (t1 - t0) * i / K;
+      return Math.min(t1, Math.max(t0, raw));
+    };
     const ev = evals[k];
     let prev = ev(par(0));
     for (let i = 0; i < K; i++) { rows.push({ s, k, t: par(i) }); const p = ev(par(i + 1)); s += len(sub(p, prev)); prev = p; }
   }
-  const total = s, ends = curves.map(c => { const [t0, t1] = curveDomain(c.curve); return c.reversed ? t0 : t1; });
+  const total = s, ends = curves.map((c, k) => { const [t0, t1] = domains[k]; return c.reversed ? t0 : t1; });
   const lastPoint = evals[curves.length - 1](ends[ends.length - 1]);
   const pointAt = (x: number): Point => {
     // (An open chain's end is its last curve's own end point, exactly: a cap there lies in the end face's plane.)
@@ -323,11 +330,13 @@ export function chainPath(curves: readonly { curve: Curve; reversed: boolean }[]
     // (Wrapped by one remainder, a negative one moved up a turn: (x % L + L) % L sends x an ulp below L to 0 — x + L
     // rounds to 2L — and an open chain's last section went to its start, the tool folding back on itself, D267.)
     const w = x % total, y = w < 0 ? w + total : w;
-    let lo = 0, hi = rows.length - 1;
+    let lo = 0, hi = rows.length;
     while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rows[m].s <= y) lo = m; else hi = m; }
     const a = rows[lo], b = rows[lo + 1] && rows[lo + 1].k === a.k ? rows[lo + 1] : { s: lo + 1 < rows.length ? rows[lo + 1].s : total, k: a.k, t: ends[a.k] };
-    const f = b.s > a.s ? (y - a.s) / (b.s - a.s) : 0;
-    return evals[a.k](a.t + (b.t - a.t) * f);
+    const f = b.s > a.s ? Math.min(1, Math.max(0, (y - a.s) / (b.s - a.s))) : 0;
+    const [tMin, tMax] = domains[a.k];
+    const t = Math.min(tMax, Math.max(tMin, a.t + (b.t - a.t) * f));
+    return evals[a.k](t);
   };
   const h = 1e-6 * total;
   if (closed) return { length: total, starts, at: x => ({ X: pointAt(x), t: unit(sub(pointAt(x + h), pointAt(x - h))) }) };
