@@ -512,7 +512,7 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
       .filter(c => Math.abs(c.sep - thickness) <= tol)
       .sort((a, b) => b.overlap - a.overlap)[0];
     if (!matched) {
-      candidates.sort((a, b) => b.overlap - a.overlap || a.sep - b.sep);
+      candidates.sort((a, b) => a.sep - b.sep || b.overlap - a.overlap);
       fail(
         'PARAMETER',
         `[THICKNESS_MISMATCH] requested thickness ${thickness} mm does not match the detected plate thickness of ${+candidates[0].sep.toFixed(4)} mm on ${faceName}`,
@@ -520,7 +520,7 @@ export function buildSheetConvert(input: SheetConvertInput): SheetConvertResult 
     }
     chosen = matched;
   } else {
-    candidates.sort((a, b) => b.overlap - a.overlap || a.sep - b.sep);
+    candidates.sort((a, b) => a.sep - b.sep || b.overlap - a.overlap);
     chosen = candidates[0];
   }
 

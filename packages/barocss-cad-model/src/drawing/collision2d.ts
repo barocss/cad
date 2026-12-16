@@ -183,23 +183,47 @@ function segmentsCross(a: XY, b: XY, c: XY, d: XY): boolean {
 }
 
 const cellKey = (x: number, y: number) => ((x + 32768) & 0xffff) * 65536 + ((y + 32768) & 0xffff);
+const MAX_CELLS_PER_SEG = 256;
+const MAX_GRID_CELL_INSERTS = 100_000;
+const MAX_QUERY_CELLS = 256;
 
 /** Segments in square cells (sheet mm), to test a box against only those near it. */
 export class SegmentGrid {
   private readonly cells = new Map<number, number[]>();
+  private readonly oversized: number[] = [];
   private readonly segBoxes: Float64Array;
   private readonly seen: Uint32Array;
   private stamp = 0;
   constructor(readonly segs: readonly (readonly [XY, XY])[], private readonly size = 10) {
+    if (!Number.isFinite(size) || !(size > 0)) {
+      throw new RangeError(`SegmentGrid: cell size must be finite and positive (got ${size})`);
+    }
     this.segBoxes = new Float64Array(segs.length * 4);
     this.seen = new Uint32Array(segs.length);
+    let totalInserts = 0;
     for (let i = 0; i < segs.length; i++) {
       const [p, q] = segs[i];
+      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(q[0]) || !Number.isFinite(q[1])) {
+        throw new RangeError(`SegmentGrid: segment ${i} contains non-finite coordinates`);
+      }
       const sx0 = p[0] < q[0] ? p[0] : q[0], sx1 = p[0] > q[0] ? p[0] : q[0];
       const sy0 = p[1] < q[1] ? p[1] : q[1], sy1 = p[1] > q[1] ? p[1] : q[1];
       const off = i * 4;
       this.segBoxes[off] = sx0; this.segBoxes[off + 1] = sy0; this.segBoxes[off + 2] = sx1; this.segBoxes[off + 3] = sy1;
       const x0 = Math.floor(sx0 / size), x1 = Math.floor(sx1 / size), y0 = Math.floor(sy0 / size), y1 = Math.floor(sy1 / size);
+      const nx = x1 - x0 + 1, ny = y1 - y0 + 1;
+      const cellCount = nx * ny;
+      if (
+        !Number.isFinite(cellCount)
+        || nx > MAX_CELLS_PER_SEG
+        || ny > MAX_CELLS_PER_SEG
+        || cellCount > MAX_CELLS_PER_SEG
+        || totalInserts + cellCount > MAX_GRID_CELL_INSERTS
+      ) {
+        this.oversized.push(i);
+        continue;
+      }
+      totalInserts += cellCount;
       for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = cellKey(x, y), c = this.cells.get(k); if (c) c.push(i); else this.cells.set(k, [i]); }
     }
   }
@@ -209,10 +233,24 @@ export class SegmentGrid {
     return this.stamp;
   }
   crosses(p: XY, q: XY): boolean {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(q[0]) || !Number.isFinite(q[1])) return false;
     const px0 = p[0] < q[0] ? p[0] : q[0], px1 = p[0] > q[0] ? p[0] : q[0];
     const py0 = p[1] < q[1] ? p[1] : q[1], py1 = p[1] > q[1] ? p[1] : q[1];
-    const st = this.nextStamp(), boxes = this.segBoxes;
-    for (let x = Math.floor(px0 / this.size); x <= Math.floor(px1 / this.size); x++) for (let y = Math.floor(py0 / this.size); y <= Math.floor(py1 / this.size); y++) {
+    const boxes = this.segBoxes;
+    const gx0 = Math.floor(px0 / this.size), gx1 = Math.floor(px1 / this.size);
+    const gy0 = Math.floor(py0 / this.size), gy1 = Math.floor(py1 / this.size);
+    const qCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (!Number.isFinite(qCells) || qCells > MAX_QUERY_CELLS) {
+      for (let i = 0; i < this.segs.length; i++) {
+        const off = i * 4;
+        if (boxes[off + 2] < px0 || boxes[off] > px1 || boxes[off + 3] < py0 || boxes[off + 1] > py1) continue;
+        const [a, b] = this.segs[i];
+        if (segmentsCross(p, q, a, b)) return true;
+      }
+      return false;
+    }
+    const st = this.nextStamp();
+    for (let x = gx0; x <= gx1; x++) for (let y = gy0; y <= gy1; y++) {
       const c = this.cells.get(cellKey(x, y)); if (!c) continue;
       for (let m = 0; m < c.length; m++) {
         const i = c[m];
@@ -224,13 +262,36 @@ export class SegmentGrid {
         if (segmentsCross(p, q, a, b)) return true;
       }
     }
+    for (let m = 0; m < this.oversized.length; m++) {
+      const i = this.oversized[m];
+      const off = i * 4;
+      if (boxes[off + 2] < px0 || boxes[off] > px1 || boxes[off + 3] < py0 || boxes[off + 1] > py1) continue;
+      const [a, b] = this.segs[i];
+      if (segmentsCross(p, q, a, b)) return true;
+    }
     return false;
   }
   hits(box: Quad): boolean {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const [x, y] of box) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    const st = this.nextStamp(), boxes = this.segBoxes;
-    for (let x = Math.floor(x0 / this.size); x <= Math.floor(x1 / this.size); x++) for (let y = Math.floor(y0 / this.size); y <= Math.floor(y1 / this.size); y++) {
+    for (const [x, y] of box) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    const boxes = this.segBoxes;
+    const gx0 = Math.floor(x0 / this.size), gx1 = Math.floor(x1 / this.size);
+    const gy0 = Math.floor(y0 / this.size), gy1 = Math.floor(y1 / this.size);
+    const qCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
+    if (!Number.isFinite(qCells) || qCells > MAX_QUERY_CELLS) {
+      for (let i = 0; i < this.segs.length; i++) {
+        const off = i * 4;
+        if (boxes[off + 2] < x0 || boxes[off] > x1 || boxes[off + 3] < y0 || boxes[off + 1] > y1) continue;
+        const [p, q] = this.segs[i];
+        if (segmentHitsQuad(p, q, box)) return true;
+      }
+      return false;
+    }
+    const st = this.nextStamp();
+    for (let x = gx0; x <= gx1; x++) for (let y = gy0; y <= gy1; y++) {
       const c = this.cells.get(cellKey(x, y)); if (!c) continue;
       for (let m = 0; m < c.length; m++) {
         const i = c[m];
@@ -241,6 +302,13 @@ export class SegmentGrid {
         const [p, q] = this.segs[i];
         if (segmentHitsQuad(p, q, box)) return true;
       }
+    }
+    for (let m = 0; m < this.oversized.length; m++) {
+      const i = this.oversized[m];
+      const off = i * 4;
+      if (boxes[off + 2] < x0 || boxes[off] > x1 || boxes[off + 3] < y0 || boxes[off + 1] > y1) continue;
+      const [p, q] = this.segs[i];
+      if (segmentHitsQuad(p, q, box)) return true;
     }
     return false;
   }

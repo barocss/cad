@@ -393,23 +393,57 @@ function curvePolyline(c: Curve, tol: number): { points: [number, number][]; dev
   return { points, deviation };
 }
 
+const MAX_DXF_HATCH_SCANLINES = 20_000;
+const MAX_DXF_HATCH_SEGMENTS = 100_000;
+
 /** Lines of a line hatch over straight-sided loops (even–odd), the family through `origin`. */
 export function dxfHatchLines(loops: readonly DxfHatchLoop[], angle: number, spacing: number, origin: DxfXY = [0, 0]): [DxfXY, DxfXY][] {
-  const a = angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a), [ox, oy] = origin;
+  if (!Number.isFinite(spacing) || !(spacing > 0)) {
+    throw new RangeError(`dxfHatchLines: spacing must be finite and positive (got ${spacing})`);
+  }
+  if (!Number.isFinite(angle)) {
+    throw new RangeError(`dxfHatchLines: angle must be finite (got ${angle})`);
+  }
+  const [ox, oy] = origin;
+  if (!Number.isFinite(ox) || !Number.isFinite(oy)) {
+    throw new RangeError('dxfHatchLines: origin coordinates must be finite');
+  }
+  const a = angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
   // In coordinates about the origin turned by −angle the lines are horizontal, at multiples of the spacing.
   const rs = loops.map(l => l.points.map(p => [ca * (p[0] - ox) + sa * (p[1] - oy), -sa * (p[0] - ox) + ca * (p[1] - oy)] as [number, number]));
   let lo = Infinity, hi = -Infinity;
-  for (const r of rs) for (const p of r) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; }
+  for (const r of rs) for (const p of r) {
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+      throw new RangeError('dxfHatchLines: loop vertex coordinates must be finite');
+    }
+    if (p[1] < lo) lo = p[1];
+    if (p[1] > hi) hi = p[1];
+  }
   const out: [DxfXY, DxfXY][] = [];
   if (!(hi >= lo)) return out;
-  for (let k = Math.ceil(lo / spacing); k * spacing <= hi; k++) {
+  const kStart = Math.ceil(lo / spacing);
+  const kEnd = Math.floor(hi / spacing);
+  const scanlineCount = kEnd - kStart + 1;
+  if (!Number.isFinite(scanlineCount) || scanlineCount > MAX_DXF_HATCH_SCANLINES) {
+    throw new RangeError(
+      `dxfHatchLines: hatch requires ${scanlineCount} scanlines (max ${MAX_DXF_HATCH_SCANLINES}); increase spacing or reduce loop extents`,
+    );
+  }
+  for (let k = kStart; k <= kEnd; k++) {
     const y = k * spacing, xs: number[] = [];
     for (const r of rs) for (let i = 0; i < r.length; i++) {
       const p = r[i], q = r[(i + 1) % r.length];
       if ((p[1] <= y) !== (q[1] <= y)) xs.push(p[0] + (y - p[1]) / (q[1] - p[1]) * (q[0] - p[0]));
     }
     xs.sort((m, n) => m - n);
-    for (let i = 0; i + 1 < xs.length; i += 2) if (xs[i + 1] - xs[i] > 1e-12) out.push([[ox + ca * xs[i] - sa * y, oy + sa * xs[i] + ca * y], [ox + ca * xs[i + 1] - sa * y, oy + sa * xs[i + 1] + ca * y]]);
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+      if (xs[i + 1] - xs[i] > 1e-12) {
+        if (out.length >= MAX_DXF_HATCH_SEGMENTS) {
+          throw new RangeError(`dxfHatchLines: exceeded maximum ${MAX_DXF_HATCH_SEGMENTS} output segments`);
+        }
+        out.push([[ox + ca * xs[i] - sa * y, oy + sa * xs[i] + ca * y], [ox + ca * xs[i + 1] - sa * y, oy + sa * xs[i + 1] + ca * y]]);
+      }
+    }
   }
   return out;
 }

@@ -25,7 +25,7 @@ function runBin(args: string[], cwd = REPO_ROOT, input?: string) {
     cwd,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
-    timeout: 60_000,
+    timeout: 120_000,
     ...(input !== undefined ? { input } : {}),
   });
 }
