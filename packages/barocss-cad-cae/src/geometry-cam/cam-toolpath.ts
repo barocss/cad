@@ -1,4 +1,4 @@
-// Fusion 360 / Mastercam / SolidWorks CAM — 2.5D Pocket, Contour & Drill Toolpath Generator + ISO-6983 G-Code (#2278 Item 3):
+// 2.5D Pocket, Contour & Drill Toolpath Generator + ISO-6983 G-Code (#2278 Item 3):
 // Generates multi-level Z-stepdown toolpaths with island avoidance, helical/linear ramp entry,
 // perimeter finish passes, gouge-free verification, cycle-time estimation, and Fanuc/GRBL G-code export.
 import type { Point } from '@barocss/cad';
@@ -124,14 +124,17 @@ function signedDistToPolygon(px: number, py: number, poly: readonly CamXY[]): nu
 }
 
 /**
- * Exact mitered 2D polygon offset for CCW polygons:
+ * Exact 2D polygon offset for CCW polygons with pairwise self-intersection splitting and
+ * side/clearance-verified multi-loop chaining (#4441):
  * `delta > 0` offsets OUTWARD (for outside contours & island expansion);
  * `delta < 0` offsets INWARD (for inside contours & pocket toolpath boundaries).
+ * Narrow channels (< 2*|delta|) split cleanly into disjoint gouge-free CCW loops.
  */
-function offsetPolygonCCW(ccwPoly: readonly CamXY[], delta: number): CamXY[] {
+function offsetPolygonsCCW(ccwPoly: readonly CamXY[], delta: number): CamXY[][] {
   const n = ccwPoly.length;
   if (n < 3) return [];
-  const out: CamXY[] = [];
+  if (Math.abs(delta) < 1e-9) return [[...ccwPoly]];
+  const raw: CamXY[] = [];
 
   for (let i = 0; i < n; i++) {
     const prev = ccwPoly[(i + n - 1) % n];
@@ -156,7 +159,7 @@ function offsetPolygonCCW(ccwPoly: readonly CamXY[], delta: number): CamXY[] {
     const by = n1y + n2y;
     const bLen2 = bx * bx + by * by;
     if (bLen2 < 1e-12) {
-      out.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
+      raw.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
       continue;
     }
     const denom = n1x * bx + n1y * by;
@@ -166,16 +169,207 @@ function offsetPolygonCCW(ccwPoly: readonly CamXY[], delta: number): CamXY[] {
     const miterLen = Math.abs(miterScale) * Math.sqrt(bLen2);
     if (miterLen > maxMiter) {
       // Bevel sharp corner with 2 points along the two offset edges
-      out.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
-      out.push([cur[0] + n2x * delta, cur[1] + n2y * delta]);
+      raw.push([cur[0] + n1x * delta, cur[1] + n1y * delta]);
+      raw.push([cur[0] + n2x * delta, cur[1] + n2y * delta]);
     } else {
-      out.push([cur[0] + bx * miterScale, cur[1] + by * miterScale]);
+      raw.push([cur[0] + bx * miterScale, cur[1] + by * miterScale]);
     }
   }
 
-  // Validate that an inward offset didn't collapse/invert the polygon
-  if (delta < 0 && signedArea(out) <= 1e-6) return [];
-  return out;
+  const m = raw.length;
+  if (m < 3) return [];
+  const splitParams: number[][] = Array.from({ length: m }, () => [0, 1]);
+  const eps = 1e-9;
+  for (let i = 0; i < m; i++) {
+    const a0 = raw[i], a1 = raw[(i + 1) % m];
+    const dax = a1[0] - a0[0], day = a1[1] - a0[1];
+    for (let j = i + 1; j < m; j++) {
+      if (j === i + 1 || (i === 0 && j === m - 1)) continue;
+      const b0 = raw[j], b1 = raw[(j + 1) % m];
+      const dbx = b1[0] - b0[0], dby = b1[1] - b0[1];
+      const denom = dax * dby - day * dbx;
+      if (Math.abs(denom) <= 1e-12) continue;
+      const qpx = b0[0] - a0[0], qpy = b0[1] - a0[1];
+      const t = (qpx * dby - qpy * dbx) / denom;
+      const u = (qpx * day - qpy * dax) / denom;
+      if (t >= -eps && t <= 1 + eps && u >= -eps && u <= 1 + eps) {
+        const tc = Math.max(0, Math.min(1, t));
+        const uc = Math.max(0, Math.min(1, u));
+        if (tc > 1e-7 && tc < 1 - 1e-7) splitParams[i].push(tc);
+        if (uc > 1e-7 && uc < 1 - 1e-7) splitParams[j].push(uc);
+      }
+    }
+  }
+
+  const absD = Math.abs(delta);
+  const distTol = Math.max(1e-4, absD * 1e-4);
+  const wantInside = delta < 0;
+  interface DirSeg { readonly a: CamXY; readonly b: CamXY }
+  const kept: DirSeg[] = [];
+  for (let i = 0; i < m; i++) {
+    const a0 = raw[i], a1 = raw[(i + 1) % m];
+    const ts = splitParams[i].sort((x, y) => x - y);
+    for (let k = 0; k + 1 < ts.length; k++) {
+      if (ts[k + 1] - ts[k] <= 1e-7) continue;
+      const pA: CamXY = [a0[0] + (a1[0] - a0[0]) * ts[k], a0[1] + (a1[1] - a0[1]) * ts[k]];
+      const pB: CamXY = [a0[0] + (a1[0] - a0[0]) * ts[k + 1], a0[1] + (a1[1] - a0[1]) * ts[k + 1]];
+      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) <= 1e-6) continue;
+      let ok = true;
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const sx = pA[0] + (pB[0] - pA[0]) * frac;
+        const sy = pA[1] + (pB[1] - pA[1]) * frac;
+        if (pointInPoly(sx, sy, ccwPoly) !== wantInside) { ok = false; break; }
+        if (distToPolygonBoundary(sx, sy, ccwPoly) < absD - distTol) { ok = false; break; }
+      }
+      if (ok) kept.push({ a: pA, b: pB });
+    }
+  }
+  if (kept.length < 3) return [];
+
+  const used = new Uint8Array(kept.length);
+  const snapTol = 1e-4;
+  const loops: CamXY[][] = [];
+  for (let start = 0; start < kept.length; start++) {
+    if (used[start]) continue;
+    const chain: CamXY[] = [kept[start].a];
+    used[start] = 1;
+    let cur = kept[start].b;
+    let closed = false;
+    for (let guard = 0; guard < kept.length + 2; guard++) {
+      if (Math.hypot(cur[0] - chain[0][0], cur[1] - chain[0][1]) <= snapTol && chain.length >= 3) {
+        closed = true;
+        break;
+      }
+      chain.push(cur);
+      let nextIdx = -1;
+      let bestD = snapTol;
+      for (let j = 0; j < kept.length; j++) {
+        if (used[j]) continue;
+        const d = Math.hypot(kept[j].a[0] - cur[0], kept[j].a[1] - cur[1]);
+        if (d <= bestD) { bestD = d; nextIdx = j; }
+      }
+      if (nextIdx < 0) break;
+      used[nextIdx] = 1;
+      cur = kept[nextIdx].b;
+    }
+    if (closed && chain.length >= 3 && signedArea(chain) > 1e-6) {
+      loops.push(chain);
+    }
+  }
+  return loops;
+}
+
+/**
+ * Analytically clips a closed finish contour loop against clipping polygons and exact tool-radius
+ * vertex circles so every emitted polyline sub-segment maintains clearance >= toolR from outerCCW
+ * and every island in islandsCCW (#4441).
+ */
+function clipFinishLoopToSafePolylines(
+  loop: readonly CamXY[],
+  outerCCW: readonly CamXY[],
+  islandsCCW: readonly (readonly CamXY[])[],
+  toolR: number,
+  clipPolygons: readonly (readonly CamXY[])[],
+): CamXY[][] {
+  if (loop.length < 3) return [];
+  const tol = Math.max(1e-3, toolR * 1e-4);
+  const isSafe = (px: number, py: number): boolean => {
+    if (signedDistToPolygon(px, py, outerCCW) < toolR - tol) return false;
+    for (const isl of islandsCCW) {
+      if (signedDistToPolygon(px, py, isl) > -toolR + tol) return false;
+    }
+    return true;
+  };
+
+  // Collect all vertices of outerCCW and islandsCCW for exact circle-radius intersections.
+  const cornerVerts: CamXY[] = [...outerCCW];
+  for (const isl of islandsCCW) {
+    for (const v of isl) cornerVerts.push(v);
+  }
+  const r2 = toolR * toolR;
+  const keptSegs: { readonly a: CamXY; readonly b: CamXY }[] = [];
+
+  for (let i = 0; i < loop.length; i++) {
+    const a0 = loop[i];
+    const a1 = loop[(i + 1) % loop.length];
+    const dax = a1[0] - a0[0];
+    const day = a1[1] - a0[1];
+    const l2 = dax * dax + day * day;
+    if (l2 <= 1e-12) continue;
+
+    const ts: number[] = [0, 1];
+    // 1. Exact segment-segment intersections with all clipPolygons
+    for (const poly of clipPolygons) {
+      for (let j = 0; j < poly.length; j++) {
+        const b0 = poly[j];
+        const b1 = poly[(j + 1) % poly.length];
+        const dbx = b1[0] - b0[0];
+        const dby = b1[1] - b0[1];
+        const denom = dax * dby - day * dbx;
+        if (Math.abs(denom) <= 1e-12) continue;
+        const qpx = b0[0] - a0[0];
+        const qpy = b0[1] - a0[1];
+        const t = (qpx * dby - qpy * dbx) / denom;
+        const u = (qpx * day - qpy * dax) / denom;
+        if (t > 1e-7 && t < 1 - 1e-7 && u >= -1e-7 && u <= 1 + 1e-7) {
+          ts.push(t);
+        }
+      }
+    }
+    // 2. Exact segment-circle intersections with |P(t) - V|^2 = toolR^2 at every boundary/island corner
+    for (const [vx, vy] of cornerVerts) {
+      const fx = a0[0] - vx;
+      const fy = a0[1] - vy;
+      const b = 2 * (fx * dax + fy * day);
+      const c = fx * fx + fy * fy - r2;
+      const disc = b * b - 4 * l2 * c;
+      if (disc > 0) {
+        const sd = Math.sqrt(disc);
+        const t1 = (-b - sd) / (2 * l2);
+        const t2 = (-b + sd) / (2 * l2);
+        if (t1 > 1e-7 && t1 < 1 - 1e-7) ts.push(t1);
+        if (t2 > 1e-7 && t2 < 1 - 1e-7) ts.push(t2);
+      }
+    }
+
+    ts.sort((x, y) => x - y);
+    for (let k = 0; k + 1 < ts.length; k++) {
+      if (ts[k + 1] - ts[k] <= 1e-6) continue;
+      const pA: CamXY = [a0[0] + dax * ts[k], a0[1] + day * ts[k]];
+      const pB: CamXY = [a0[0] + dax * ts[k + 1], a0[1] + day * ts[k + 1]];
+      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) <= 1e-5) continue;
+      let ok = true;
+      for (const frac of [0.05, 0.25, 0.5, 0.75, 0.95]) {
+        if (!isSafe(pA[0] + (pB[0] - pA[0]) * frac, pA[1] + (pB[1] - pA[1]) * frac)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) keptSegs.push({ a: pA, b: pB });
+    }
+  }
+
+  if (keptSegs.length === 0) return [];
+  // Chain consecutive contiguous segments into continuous polylines (closing across wrap-around if unbroken).
+  const chains: CamXY[][] = [];
+  const snapTol = 1e-4;
+  for (const seg of keptSegs) {
+    const prev = chains[chains.length - 1];
+    if (prev && Math.hypot(prev[prev.length - 1][0] - seg.a[0], prev[prev.length - 1][1] - seg.a[1]) <= snapTol) {
+      prev.push(seg.b);
+    } else {
+      chains.push([seg.a, seg.b]);
+    }
+  }
+  if (chains.length > 1) {
+    const first = chains[0];
+    const last = chains[chains.length - 1];
+    if (Math.hypot(last[last.length - 1][0] - first[0][0], last[last.length - 1][1] - first[0][1]) <= snapTol) {
+      last.push(...first.slice(1));
+      chains.shift();
+    }
+  }
+  return chains;
 }
 
 /** Intersect horizontal scanline y = yVal with a closed polygon, returning sorted x-intervals [xStart, xEnd]. */
@@ -229,7 +423,7 @@ function buildZLevels(topZ: number, bottomZ: number, stepdown: number): number[]
 }
 
 /**
- * Fusion 360 / Mastercam 2.5D Milling Toolpath Generator:
+ * 2.5D Milling Toolpath Generator:
  * Generates multi-pass Z-stepdown pocket clearing (with island avoidance, helical ramp entry,
  * and perimeter finish pass), outside/inside contour milling, or peck-drill toolpaths.
  */
@@ -309,40 +503,49 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
 
     if (spec.kind === 'contour-outside' || spec.kind === 'contour-inside') {
       const offsetDist = spec.kind === 'contour-outside' ? toolR : -toolR;
-      const loop = offsetPolygonCCW(outerCCW, offsetDist);
-      if (loop.length < 3) {
+      const loops = offsetPolygonsCCW(outerCCW, offsetDist);
+      if (loops.length === 0) {
         throw new Error(`tool diameter ${diam} mm is too large to fit inside ${spec.kind} boundary`);
       }
       // Climb milling: CW outside (material on right), CCW inside (material on right)
       const wantCCW =
         (spec.kind === 'contour-inside' && cutDir === 'climb') ||
         (spec.kind === 'contour-outside' && cutDir === 'conventional');
-      const ordered = wantCCW ? loop : [...loop].reverse();
 
       for (let zi = 0; zi < zLevels.length; zi++) {
         const z = zLevels[zi];
-        rapidXY(ordered[0][0], ordered[0][1], zi);
-        pushMove('rapid', [ordered[0][0], ordered[0][1], topZ + 1], zi);
-        pushMove('plunge', [ordered[0][0], ordered[0][1], z], zi);
-        for (let i = 1; i <= ordered.length; i++) {
-          const pt = ordered[i % ordered.length];
-          pushMove('cut', [pt[0], pt[1], z], zi);
+        for (const loop of loops) {
+          const ordered = wantCCW ? loop : [...loop].reverse();
+          rapidXY(ordered[0][0], ordered[0][1], zi);
+          pushMove('rapid', [ordered[0][0], ordered[0][1], topZ + 1], zi);
+          pushMove('plunge', [ordered[0][0], ordered[0][1], z], zi);
+          for (let i = 1; i <= ordered.length; i++) {
+            const pt = ordered[i % ordered.length];
+            pushMove('cut', [pt[0], pt[1], z], zi);
+          }
+          retractToSafe(zi);
         }
-        retractToSafe(zi);
       }
     } else {
-      // 'pocket': Island-aware scanline zig-zag roughing + perimeter & island finish contours!
-      const innerBoundary = offsetPolygonCCW(outerCCW, -toolR);
-      if (innerBoundary.length < 3) {
+      // 'pocket': Island-aware scanline zig-zag roughing + mutually clipped perimeter & island finish contours (#4441)!
+      const innerLoops = offsetPolygonsCCW(outerCCW, -toolR);
+      if (innerLoops.length === 0) {
         throw new Error(`tool diameter ${diam} mm is too large to clear the pocket boundary`);
       }
-      const expandedIslands = islandsCCW.map((isl) => offsetPolygonCCW(isl, toolR));
+      const expandedIslands: CamXY[][] = [];
+      for (const isl of islandsCCW) {
+        for (const exp of offsetPolygonsCCW(isl, toolR)) {
+          if (exp.length >= 3) expandedIslands.push(exp);
+        }
+      }
 
       let minY = Infinity;
       let maxY = -Infinity;
-      for (const [, y] of innerBoundary) {
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
+      for (const innerLoop of innerLoops) {
+        for (const [, y] of innerLoop) {
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
       }
 
       // Build safe scanlines across [minY + eps, maxY - eps]
@@ -357,7 +560,11 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
 
       const rowSegments: { readonly y: number; readonly segs: [number, number][] }[] = [];
       for (const y of scanYs) {
-        let segs = scanlinePolygonIntervals(innerBoundary, y);
+        let segs: [number, number][] = [];
+        for (const innerLoop of innerLoops) {
+          segs.push(...scanlinePolygonIntervals(innerLoop, y));
+        }
+        segs.sort((a, b) => a[0] - b[0]);
         for (const isl of expandedIslands) {
           if (isl.length >= 3) {
             const cuts = scanlinePolygonIntervals(isl, y);
@@ -367,8 +574,23 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
         if (segs.length > 0) rowSegments.push({ y, segs });
       }
 
-      // Climb inside = CCW outer finish loop, CW around islands
-      const finishOuter = cutDir === 'climb' ? innerBoundary : [...innerBoundary].reverse();
+      // Climb inside = CCW outer finish loops, CW around islands; clip both against each other (#4441)
+      const safeOuterChains: CamXY[][] = [];
+      for (const innerLoop of innerLoops) {
+        const finishOuter = cutDir === 'climb' ? innerLoop : [...innerLoop].reverse();
+        safeOuterChains.push(
+          ...clipFinishLoopToSafePolylines(finishOuter, outerCCW, islandsCCW, toolR, expandedIslands),
+        );
+      }
+      const safeIslandChains: CamXY[][] = [];
+      for (let ii = 0; ii < expandedIslands.length; ii++) {
+        const expIsl = expandedIslands[ii];
+        const orderedIsl = cutDir === 'climb' ? [...expIsl].reverse() : expIsl;
+        const otherIslands = expandedIslands.filter((_, idx) => idx !== ii);
+        safeIslandChains.push(
+          ...clipFinishLoopToSafePolylines(orderedIsl, outerCCW, islandsCCW, toolR, [...innerLoops, ...otherIslands]),
+        );
+      }
 
       for (let zi = 0; zi < zLevels.length; zi++) {
         const z = zLevels[zi];
@@ -387,10 +609,14 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
             const canDirectLink =
               curPos[2] <= z + 1e-4 &&
               Math.hypot(startX - curPos[0], startY - curPos[1]) <= stepover * 2.2 &&
-              signedDistToPolygon(0.5 * (curPos[0] + startX), 0.5 * (curPos[1] + startY), outerCCW) >= toolR - 1e-3 &&
-              islandsCCW.every(
-                (isl) => signedDistToPolygon(0.5 * (curPos[0] + startX), 0.5 * (curPos[1] + startY), isl) <= -toolR + 1e-3,
-              );
+              [0.2, 0.4, 0.5, 0.6, 0.8].every((frac) => {
+                const lx = curPos[0] + (startX - curPos[0]) * frac;
+                const ly = curPos[1] + (startY - curPos[1]) * frac;
+                return (
+                  signedDistToPolygon(lx, ly, outerCCW) >= toolR - 1e-3 &&
+                  islandsCCW.every((isl) => signedDistToPolygon(lx, ly, isl) <= -toolR + 1e-3)
+                );
+              });
 
             if (canDirectLink) {
               pushMove('cut', [startX, startY, z], zi);
@@ -424,27 +650,25 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
           flip = !flip;
         }
 
-        // 2. Perimeter finish contour pass around pocket wall
-        if (finishOuter.length >= 3) {
-          rapidXY(finishOuter[0][0], finishOuter[0][1], zi);
-          pushMove('rapid', [finishOuter[0][0], finishOuter[0][1], prevZ + 1], zi);
-          pushMove('plunge', [finishOuter[0][0], finishOuter[0][1], z], zi);
-          for (let i = 1; i <= finishOuter.length; i++) {
-            const pt = finishOuter[i % finishOuter.length];
-            pushMove('cut', [pt[0], pt[1], z], zi);
+        // 2. Clipped perimeter finish contour passes around pocket wall
+        for (const chain of safeOuterChains) {
+          if (chain.length < 2) continue;
+          rapidXY(chain[0][0], chain[0][1], zi);
+          pushMove('rapid', [chain[0][0], chain[0][1], prevZ + 1], zi);
+          pushMove('plunge', [chain[0][0], chain[0][1], z], zi);
+          for (let i = 1; i < chain.length; i++) {
+            pushMove('cut', [chain[i][0], chain[i][1], z], zi);
           }
         }
 
-        // 3. Island finish contour passes
-        for (const expIsl of expandedIslands) {
-          if (expIsl.length < 3) continue;
-          const orderedIsl = cutDir === 'climb' ? [...expIsl].reverse() : expIsl;
-          rapidXY(orderedIsl[0][0], orderedIsl[0][1], zi);
-          pushMove('rapid', [orderedIsl[0][0], orderedIsl[0][1], prevZ + 1], zi);
-          pushMove('plunge', [orderedIsl[0][0], orderedIsl[0][1], z], zi);
-          for (let i = 1; i <= orderedIsl.length; i++) {
-            const pt = orderedIsl[i % orderedIsl.length];
-            pushMove('cut', [pt[0], pt[1], z], zi);
+        // 3. Clipped island finish contour passes
+        for (const chain of safeIslandChains) {
+          if (chain.length < 2) continue;
+          rapidXY(chain[0][0], chain[0][1], zi);
+          pushMove('rapid', [chain[0][0], chain[0][1], prevZ + 1], zi);
+          pushMove('plunge', [chain[0][0], chain[0][1], z], zi);
+          for (let i = 1; i < chain.length; i++) {
+            pushMove('cut', [chain[i][0], chain[i][1], z], zi);
           }
         }
         retractToSafe(zi);
@@ -469,16 +693,26 @@ export function generateMillingToolpath(spec: MillingOperationSpec): MillingTool
     else if (m.kind === 'plunge' || m.kind === 'ramp') plungeDistanceMM += d;
     else cuttingDistanceMM += d;
 
-    if (spec.kind === 'pocket' && outerForCheck && (m.kind === 'cut' || m.kind === 'ramp')) {
-      const mx = 0.5 * (m.from[0] + m.to[0]);
-      const my = 0.5 * (m.from[1] + m.to[1]);
-      for (const [px, py] of [[m.to[0], m.to[1]], [mx, my]] as const) {
-        if (signedDistToPolygon(px, py, outerForCheck) < toolR - 2e-2) {
-          gougeFree = false;
-        }
-        for (const isl of islandsForCheck) {
-          if (signedDistToPolygon(px, py, isl) > -toolR + 2e-2) {
+    if (
+      outerForCheck &&
+      (spec.kind === 'pocket' || spec.kind === 'contour-inside' || spec.kind === 'contour-outside') &&
+      (m.kind === 'cut' || m.kind === 'ramp')
+    ) {
+      for (const frac of [0, 0.25, 0.5, 0.75, 1]) {
+        const px = m.from[0] + (m.to[0] - m.from[0]) * frac;
+        const py = m.from[1] + (m.to[1] - m.from[1]) * frac;
+        if (spec.kind === 'contour-outside') {
+          if (signedDistToPolygon(px, py, outerForCheck) > -toolR + 2e-2) {
             gougeFree = false;
+          }
+        } else {
+          if (signedDistToPolygon(px, py, outerForCheck) < toolR - 2e-2) {
+            gougeFree = false;
+          }
+          for (const isl of islandsForCheck) {
+            if (signedDistToPolygon(px, py, isl) > -toolR + 2e-2) {
+              gougeFree = false;
+            }
           }
         }
       }

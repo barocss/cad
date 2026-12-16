@@ -466,8 +466,8 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
 
   const u = scale(sub(rawB, rawA), 1 / Le);
   const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
-  const faceIds = brep.coedges.filter(c => c.edge === e.id).map(c => loopFace.get(c.loop)!);
-  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!);
+  const coedges = brep.coedges.filter(c => c.edge === e.id);
+  const faces = coedges.map(c => brep.faces.find(x => x.id === loopFace.get(c.loop)!)!);
   const geos = faces.map(x => faceGeometry(x));
   let frame: { n: Point; m: Point; S: number } | null = null;
   for (const [s, k] of [[0, 1], [1, 0]] as const) {
@@ -476,8 +476,10 @@ export function sheetSegmentedFlange(o: SheetSegmentedFlangeInput): Result {
       faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane'
       || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9
     ) continue;
-    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, rawA), ge.n));
-    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) {
+    // Exact local dihedral convexity check (#4438) for non-convex L/U/notched/holed blanks.
+    const tS = coedges[s].sense === 'forward' ? u : scale(u, -1);
+    const inwardS = cross(gs.n, tS);
+    if (dot(inwardS, ge.n) < -0.5 && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) {
       frame = { n: gs.n, m: ge.n, S: s };
       break;
     }

@@ -1613,19 +1613,13 @@ export function sheetFlange(o: { part: Part; sheet: SheetReport; at: string; edg
   const ends = e.curve.controlPoints, rawA = ends[0], rawB = ends[ends.length - 1], Le = len(sub(rawB, rawA));
   const tol = 1e-9 * Math.max(1, ...rawA.map(Math.abs), ...rawB.map(Math.abs));
   if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a flange goes on a straight edge`);
-  const u = scale(sub(rawB, rawA), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
-  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
+  const u = scale(sub(rawB, rawA), 1 / Le);
   // The picked skin S and the thickness face E: both planes, square to each other and the edge; E with an edge along this
   // one T below S over some of its length (the sheet T thick there; E may run on, merged with a flange's end beside it),
-  // the plate behind E.
-  let frame: { n: Point; m: Point; S: number } | null = null;
-  for (const [s, k] of [[0, 1], [1, 0]] as const) {
-    const gs = geos[s], ge = geos[k];
-    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
-    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, rawA), ge.n));
-    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
-  }
-  if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
+  // locally convex at edge e (works on non-convex L/U/notched/holed blanks, #4438).
+  const resolved = resolveSheetEdgeFrame(brep, e, rawA, u, Le, T);
+  if (!resolved) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
+  const { faces, ...frame } = resolved;
   const A = flip ? add(rawA, scale(frame.n, -T)) : rawA;
   const B = flip ? add(rawB, scale(frame.n, -T)) : rawB;
   const n = flip ? scale(frame.n, -1) : frame.n;
@@ -1745,15 +1739,8 @@ export function sheetHem(o: { part: Part; sheet: SheetReport; at: string; edge: 
   const ends = e.curve.controlPoints, rawA = ends[0], rawB = ends[ends.length - 1], Le = len(sub(rawB, rawA));
   const tol = 1e-9 * Math.max(1, ...rawA.map(Math.abs), ...rawB.map(Math.abs));
   if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a hem goes on a straight edge`);
-  const u = scale(sub(rawB, rawA), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
-  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
-  let frame: { n: Point; m: Point; S: number } | null = null;
-  for (const [s, k] of [[0, 1], [1, 0]] as const) {
-    const gs = geos[s], ge = geos[k];
-    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
-    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, rawA), ge.n));
-    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
-  }
+  const u = scale(sub(rawB, rawA), 1 / Le);
+  const frame = resolveSheetEdgeFrame(brep, e, rawA, u, Le, T);
   if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
   const A = flip ? add(rawA, scale(frame.n, -T)) : rawA;
   const B = flip ? add(rawB, scale(frame.n, -T)) : rawB;
@@ -1803,15 +1790,8 @@ export function sheetJog(o: { part: Part; sheet: SheetReport; at: string; edge: 
   const ends = e.curve.controlPoints, rawA = ends[0], rawB = ends[ends.length - 1], Le = len(sub(rawB, rawA));
   const tol = 1e-9 * Math.max(1, ...rawA.map(Math.abs), ...rawB.map(Math.abs));
   if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a jog goes on a straight edge`);
-  const u = scale(sub(rawB, rawA), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
-  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
-  let frame: { n: Point; m: Point; S: number } | null = null;
-  for (const [s, k] of [[0, 1], [1, 0]] as const) {
-    const gs = geos[s], ge = geos[k];
-    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
-    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, rawA), ge.n));
-    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
-  }
+  const u = scale(sub(rawB, rawA), 1 / Le);
+  const frame = resolveSheetEdgeFrame(brep, e, rawA, u, Le, T);
   if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
   const A = flip ? add(rawA, scale(frame.n, -T)) : rawA;
   const B = flip ? add(rawB, scale(frame.n, -T)) : rawB;
@@ -1886,15 +1866,8 @@ export function sheetBend(o: { part: Part; sheet: SheetReport; at: string; edge:
   const ends = e.curve.controlPoints, rawA = ends[0], rawB = ends[ends.length - 1], Le = len(sub(rawB, rawA));
   const tol = 1e-9 * Math.max(1, ...rawA.map(Math.abs), ...rawB.map(Math.abs));
   if (!(e.curve.degree === 1 && ends.length === 2 && Le > tol)) fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not straight: a sheet bend references a straight edge`);
-  const u = scale(sub(rawB, rawA), 1 / Le), loopFace = new Map(brep.loops.map(l => [l.id, l.face])), faceIds = brep.coedges.filter(c => c.edge === e!.id).map(c => loopFace.get(c.loop)!);
-  const faces = faceIds.map(id => brep.faces.find(x => x.id === id)!), geos = faces.map(x => faceGeometry(x));
-  let frame: { n: Point; m: Point; S: number } | null = null;
-  for (const [s, k] of [[0, 1], [1, 0]] as const) {
-    const gs = geos[s], ge = geos[k];
-    if (faces.length !== 2 || gs.kind !== 'plane' || ge.kind !== 'plane' || Math.abs(dot(gs.n, ge.n)) > 1e-9 || Math.abs(dot(gs.n, u)) > 1e-9 || Math.abs(dot(ge.n, u)) > 1e-9) continue;
-    const behind = faceVertices(brep, faces[s].id).map(q => dot(sub(q, rawA), ge.n));
-    if (Math.max(...behind) <= tol && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) { frame = { n: gs.n, m: ge.n, S: s }; break; }
-  }
+  const u = scale(sub(rawB, rawA), 1 / Le);
+  const frame = resolveSheetEdgeFrame(brep, e, rawA, u, Le, T);
   if (!frame) return fail('PARAMETER', `[EDGE_NOT_SHEET] ${e.name} is not an edge between the sheet's skin and its ${T} mm thickness`);
   const A = flip ? add(rawA, scale(frame.n, -T)) : rawA;
   const B = flip ? add(rawB, scale(frame.n, -T)) : rawB;
@@ -2017,6 +1990,41 @@ export function sheetCornerRelief(part: Part, sheet: SheetReport, at: string, co
   if (pieces > 1 || Math.abs(took - want) > 1e-8 * Math.max(want, exactVolume(part.solid))) fail('GEOMETRY', `[CORNER_NOT_CLEAR] the relief at ${e.name} would take ${+took.toPrecision(9)} mm³ (the plate's corner is ${+want.toPrecision(9)}): a flange or a cut is there already, or the size reaches past the plate`);
   return { kind: 'solid', parts: [{ solid: out!, sheet }] };
 }
+/**
+ * Resolves the local skin/thickness frame `(n = skin outward normal, m = thickness outward normal)`
+ * of a straight sheet edge using the exact local B-rep coedge dihedral convexity check
+ * (`dot(cross(gs.n, t_s), ge.n) < -0.5`), supporting non-convex L/U/notched/holed blanks (#4438).
+ */
+export function resolveSheetEdgeFrame(
+  brep: Brep,
+  edge: Brep['edges'][number],
+  rawA: Point,
+  u: Point,
+  Le: number,
+  T: number,
+): { n: Point; m: Point; S: number; faces: Brep['faces'][number][] } | null {
+  const loopFace = new Map(brep.loops.map(l => [l.id, l.face]));
+  const coedges = brep.coedges.filter(c => c.edge === edge.id);
+  if (coedges.length !== 2) return null;
+  const faces = coedges.map(c => brep.faces.find(x => x.id === loopFace.get(c.loop)!)!);
+  const geos = faces.map(x => faceGeometry(x));
+  for (const [s, k] of [[0, 1], [1, 0]] as const) {
+    const gs = geos[s], ge = geos[k];
+    if (
+      gs.kind !== 'plane' || ge.kind !== 'plane'
+      || Math.abs(dot(gs.n, ge.n)) > 1e-9
+      || Math.abs(dot(gs.n, u)) > 1e-9
+      || Math.abs(dot(ge.n, u)) > 1e-9
+    ) continue;
+    const tS = coedges[s].sense === 'forward' ? u : scale(u, -1);
+    const inwardS = cross(gs.n, tS);
+    if (dot(inwardS, ge.n) < -0.5 && hasEdgeBelow(brep, faces[k].id, rawA, u, Le, gs.n, T)) {
+      return { n: gs.n, m: ge.n, S: s, faces };
+    }
+  }
+  return null;
+}
+
 /** Whether a face has a straight edge along u at T below the plane through A (normal n), overlapping [A, A + Le·u]. */
 export function hasEdgeBelow(brep: Brep, face: string, A: Point, u: Point, Le: number, n: Point, T: number): boolean {
   const loops = new Set(brep.loops.filter(l => l.face === face).map(l => l.id)), edges = new Map(brep.edges.map(x => [x.id, x])), tol = 1e-7 * Math.max(1, T);
