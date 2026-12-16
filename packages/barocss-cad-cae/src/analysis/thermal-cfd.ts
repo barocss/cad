@@ -533,7 +533,12 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
   const uIn = Math.max(1e-4, Math.min(0.18, input.inletVelocityLU ?? 0.08));
   const nu = Math.max(0.004, input.viscosityLU ?? 0.02);
   const tau = 3 * nu + 0.5;
-  const omega = 1 / tau;
+  // Two-Relaxation-Time (TRT) D2Q9 collision with magic parameter Lambda = 1/4:
+  // preserves exact kinematic viscosity nu = (tau - 0.5)/3 while stabilizing low-viscosity
+  // laminar flows (viscosityLU = 0.004..0.006, Re ~ 224..280) without BGK checkerboard blowup (#4574).
+  const omegaPlus = 1 / tau;
+  const tauMinus = 0.5 + 0.25 / (tau - 0.5);
+  const omegaMinus = 1 / tauMinus;
   const steps = rawSteps;
   const channelWalls = input.channelWalls ?? true;
 
@@ -557,6 +562,7 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
 
   let f = new Float64Array(nCells * 9);
   let fNext = new Float64Array(nCells * 9);
+  const feqBuf = new Float64Array(9);
 
   // Initialize equilibrium at rest (rho = 1, u = 0)
   for (let i = 0; i < nCells; i++) {
@@ -582,7 +588,7 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
       f[o + 8] = f[o + 6] + 0.5 * (f[o + 2] - f[o + 4]) + (1 / 6) * rhoIn * uIn;
     }
 
-    // 2. Collision & Streaming with half-way bounce-back on solid cells.
+    // 2. TRT Collision & Streaming with half-way bounce-back on solid cells.
     // Boundary populations at an open X edge come from the inlet/outlet
     // conditions, not a second writer in the same streaming slot.
     fNext.fill(0);
@@ -600,18 +606,32 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
           mx += fq * D2Q9_EX[q];
           my += fq * D2Q9_EY[q];
         }
-        const invRho = rho > 1e-12 ? 1 / rho : 1;
+        if (!Number.isFinite(rho) || !(rho > 1e-6) || !Number.isFinite(mx) || !Number.isFinite(my)) {
+          throw new RangeError(`solveLbmCfd2D: numerical divergence detected at step ${step + 1}, cell (${x},${y})`);
+        }
+        const invRho = 1 / rho;
         const ux = mx * invRho;
         const uy = my * invRho;
         const u2 = ux * ux + uy * uy;
+        if (!Number.isFinite(u2) || u2 > 1.0) {
+          throw new RangeError(`solveLbmCfd2D: supersonic/unstable velocity (|u|=${Math.sqrt(u2).toFixed(3)}) at step ${step + 1}, cell (${x},${y})`);
+        }
         rhoArr[i] = rho;
         uxArr[i] = ux;
         uyArr[i] = uy;
 
         for (let q = 0; q < 9; q++) {
           const eu = D2Q9_EX[q] * ux + D2Q9_EY[q] * uy;
-          const feq = D2Q9_W[q] * rho * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * u2);
-          const fPost = f[o + q] + omega * (feq - f[o + q]);
+          feqBuf[q] = D2Q9_W[q] * rho * (1 + 3 * eu + 4.5 * eu * eu - 1.5 * u2);
+        }
+
+        for (let q = 0; q < 9; q++) {
+          const qb = D2Q9_OPP[q];
+          const fPlus = 0.5 * (f[o + q] + f[o + qb]);
+          const fMinus = 0.5 * (f[o + q] - f[o + qb]);
+          const feqPlus = 0.5 * (feqBuf[q] + feqBuf[qb]);
+          const feqMinus = 0.5 * (feqBuf[q] - feqBuf[qb]);
+          const fPost = f[o + q] - omegaPlus * (fPlus - feqPlus) - omegaMinus * (fMinus - feqMinus);
 
           const nxPos = x + D2Q9_EX[q];
           const destY = y + D2Q9_EY[q];
@@ -661,6 +681,9 @@ export function solveLbmCfd2D(input: LbmCfd2DInput): LbmCfd2DResult {
         continue;
       }
       const sp = Math.hypot(uxArr[i], uyArr[i]);
+      if (!Number.isFinite(sp) || !Number.isFinite(rhoArr[i])) {
+        throw new RangeError(`solveLbmCfd2D: non-finite final flow field at cell (${x},${y})`);
+      }
       speed[i] = sp;
       if (sp > maxSpeedLU) maxSpeedLU = sp;
       if (x === 1) { inletRhoSum += rhoArr[i]; inletCount++; }

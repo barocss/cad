@@ -13,7 +13,8 @@ import {
   type BrepEdge,
   type BrepFace,
 } from '../brep/brep-core.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { BarocssError, type KernelDiagnostic } from '../core/barocss-error.js';
+import { transformBrep } from '../brep/brep-transform.js';
 import { computeUnwrappedArcSpan } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { sameAnalyticCarrier } from '../brep/analytic-descriptor.js';
@@ -578,7 +579,7 @@ export function healPostBooleanFilletChains(
   const dropTangentSeams = options.dropTangentSeams ?? true;
   const tangentTolDeg = options.tangentToleranceDeg ?? 2.0;
   const cosTol = Math.cos((tangentTolDeg * Math.PI) / 180);
-  const sliverThresholdMM = options.sliverThresholdMM ?? Math.max(0.05, 1e-3 * topo.scaleMM);
+  const sliverThresholdMM = options.sliverThresholdMM ?? Math.max(1e-7, 1e-3 * topo.scaleMM);
 
   const { edges: rawEdges, unresolved, splitGroups } = resolveCandidateEdges(body, edgeNames, expandSplitPieces, topo);
 
@@ -1701,6 +1702,75 @@ export function filletEdgesResilient(
     throw new BrepError('INPUT', 'SELECTION: select at least one edge to fillet');
   }
 
+  // Scale-invariant normalization for extreme micro (< 1 mm) or macro (> 1000 mm / coords > 5000 mm)
+  // solids so internal blend/profile tolerances remain well-conditioned (#4573).
+  const internalNormalized = (options as { readonly __normalized?: boolean }).__normalized === true;
+  if (!internalNormalized && body.vertices.length > 0) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    let maxCoordAbs = 0;
+    for (const v of body.vertices) {
+      const [x, y, z] = v.point;
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      maxCoordAbs = Math.max(maxCoordAbs, Math.abs(x), Math.abs(y), Math.abs(z));
+    }
+    const spanMM = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const needsNorm =
+      spanMM > 0
+      && (spanMM < 1 || spanMM > 1000 || maxCoordAbs > 5000 || radiusMM < 0.05 || radiusMM > 1000);
+    if (needsNorm) {
+      const normScale = 100 / spanMM;
+      const invScale = spanMM / 100;
+      const cx = 0.5 * (minX + maxX);
+      const cy = 0.5 * (minY + maxY);
+      const cz = 0.5 * (minZ + maxZ);
+      const scaledIn = transformBrep(body, {
+        matrix: [normScale, 0, 0, 0, normScale, 0, 0, 0, normScale],
+        offset: [-cx * normScale, -cy * normScale, -cz * normScale],
+      });
+      const scaledInputWithTol: Brep = {
+        ...scaledIn,
+        vertices: scaledIn.vertices.map(v => ({ ...v, tolerance: Math.max(1e-7, v.tolerance * normScale) })),
+        edges: scaledIn.edges.map(e => ({ ...e, tolerance: Math.max(1e-7, e.tolerance * normScale) })),
+      };
+      const scaledHealOpts = options.healOptions
+        ? {
+            ...options.healOptions,
+            ...(options.healOptions.sliverThresholdMM !== undefined
+              ? { sliverThresholdMM: options.healOptions.sliverThresholdMM * normScale }
+              : {}),
+          }
+        : undefined;
+      const inner = filletEdgesResilient(scaledInputWithTol, edgeNames, radiusMM * normScale, {
+        ...options,
+        ...(scaledHealOpts ? { healOptions: scaledHealOpts } : {}),
+        __normalized: true,
+      } as ResilientFilletOptions);
+      const unscaledRaw = transformBrep(inner.brep, {
+        matrix: [invScale, 0, 0, 0, invScale, 0, 0, 0, invScale],
+        offset: [cx, cy, cz],
+      });
+      const outTol = linearToleranceMM(spanMM);
+      const unscaledBrep: Brep = {
+        ...unscaledRaw,
+        vertices: unscaledRaw.vertices.map(v => ({ ...v, tolerance: Math.max(outTol, v.tolerance * invScale) })),
+        edges: unscaledRaw.edges.map(e => ({ ...e, tolerance: Math.max(outTol, e.tolerance * invScale) })),
+      };
+      const volFactor = invScale * invScale * invScale;
+      return {
+        ...inner,
+        brep: unscaledBrep,
+        radiusMM,
+        volumeBeforeMM3: inner.volumeBeforeMM3 * volFactor,
+        volumeAfterMM3: inner.volumeAfterMM3 * volFactor,
+        volumeDeltaMM3: inner.volumeDeltaMM3 * volFactor,
+        check: checkBrep(unscaledBrep, { strict: true }),
+      };
+    }
+  }
+
   const opId = options.id ?? 'resilient_fillet';
   const allowOverflow = options.allowOverflow ?? true;
   const allowFaceConsumption = options.allowFaceConsumption ?? allowOverflow;
@@ -1909,6 +1979,9 @@ export function filletEdgesResilient(
   }
 
   if (lastError instanceof BrepError) {
+    throw lastError;
+  }
+  if (lastError instanceof BarocssError) {
     throw lastError;
   }
   const firstDiag = analysis.diagnostics[0];
