@@ -16,6 +16,7 @@ import {
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { computeUnwrappedArcSpan } from '../core/kernel-ssot-utils.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
+import { sameAnalyticCarrier } from '../brep/analytic-descriptor.js';
 import {
   classifyClosedSolidShells,
   computeShellSignedVolume,
@@ -381,10 +382,72 @@ function areEdgesTangentAtSharedVertex(
   return false;
 }
 
+function sameFaceSupport(
+  topo: RolloverTopology,
+  fA: BrepFace,
+  fB: BrepFace,
+): boolean {
+  if (fA.id === fB.id) return true;
+  const tol = Math.max(1e-4, 1e-3 * topo.scaleMM);
+  if (fA.analytic && fB.analytic) {
+    return sameAnalyticCarrier(fA.analytic, fB.analytic, tol, { checkOrientation: true });
+  }
+  const gA = topo.geomOf(fA.id);
+  const gB = topo.geomOf(fB.id);
+  if (gA.kind !== gB.kind) return false;
+  if (gA.kind === 'plane' && gB.kind === 'plane') {
+    return dot(gA.n, gB.n) >= 1 - 1e-4 && Math.abs(dot(sub(gB.o, gA.o), gA.n)) <= tol;
+  }
+  if (gA.kind === 'cylinder' && gB.kind === 'cylinder') {
+    if (gA.out !== gB.out) return false;
+    if (Math.abs(dot(gA.a, gB.a)) < 1 - 1e-4) return false;
+    if (Math.abs(gA.r - gB.r) > tol) return false;
+    const diff = sub(gB.c, gA.c);
+    const perp = sub(diff, scale(gA.a, dot(diff, gA.a)));
+    return len(perp) <= tol;
+  }
+  if (gA.kind === 'revolution' && gB.kind === 'revolution') {
+    if (gA.sign !== gB.sign) return false;
+    if (Math.abs(dot(gA.R.a, gB.R.a)) < 1 - 1e-4) return false;
+    const diff = sub(gB.R.c, gA.R.c);
+    const perp = sub(diff, scale(gA.R.a, dot(diff, gA.R.a)));
+    return len(perp) <= tol;
+  }
+  return false;
+}
+
+function sameEdgeFacePairSupport(
+  topo: RolloverTopology,
+  a: BrepEdge,
+  b: BrepEdge,
+): boolean {
+  if (a.id === b.id) return true;
+  const uA = topo.usesOf.get(a.id);
+  const uB = topo.usesOf.get(b.id);
+  if (!uA || !uB || uA.length !== 2 || uB.length !== 2) return false;
+  const matchDirect =
+    sameFaceSupport(topo, uA[0].face, uB[0].face) && sameFaceSupport(topo, uA[1].face, uB[1].face);
+  const matchSwap =
+    !matchDirect &&
+    sameFaceSupport(topo, uA[0].face, uB[1].face) &&
+    sameFaceSupport(topo, uA[1].face, uB[0].face);
+  if (!matchDirect && !matchSwap) return false;
+  const cA = evaluateEdgeDihedral(a, uA).convexity;
+  const cB = evaluateEdgeDihedral(b, uB).convexity;
+  return cA === cB;
+}
+
+function hasFaceDisambiguationSuffix(name: string): boolean {
+  const parts = name.split('|');
+  if (parts.length !== 2) return false;
+  return /#\d+$/.test(parts[0]) || /#\d+$/.test(parts[1]);
+}
+
 function resolveCandidateEdges(
   body: Brep,
   edgeNames: readonly string[],
   expandSplitPieces: boolean,
+  topo: RolloverTopology,
 ): { readonly edges: BrepEdge[]; readonly unresolved: string[]; readonly splitGroups: string[][] } {
   const byExact = new Map<string, BrepEdge>();
   const byBase = new Map<string, BrepEdge[]>();
@@ -427,7 +490,7 @@ function resolveCandidateEdges(
       }
       if (expandSplitPieces && exact.name) {
         const pk = canonicalFacePairKey(exact.name);
-        const siblings = byPairKey.get(pk) ?? [];
+        const siblings = (byPairKey.get(pk) ?? []).filter(sib => sameEdgeFacePairSupport(topo, exact, sib));
         if (siblings.length > 1) {
           const groupNames: string[] = [];
           for (let s = 0; s < siblings.length; s++) {
@@ -445,7 +508,7 @@ function resolveCandidateEdges(
       }
       continue;
     }
-    if (expandSplitPieces) {
+    if (expandSplitPieces && !hasFaceDisambiguationSuffix(query)) {
       const baseMatches = byBase.get(stripNumericPieceSuffix(query)) ?? byPairKey.get(canonicalFacePairKey(query)) ?? [];
       if (baseMatches.length > 0) {
         const groupNames: string[] = [];
@@ -517,7 +580,7 @@ export function healPostBooleanFilletChains(
   const cosTol = Math.cos((tangentTolDeg * Math.PI) / 180);
   const sliverThresholdMM = options.sliverThresholdMM ?? Math.max(0.05, 1e-3 * topo.scaleMM);
 
-  const { edges: rawEdges, unresolved, splitGroups } = resolveCandidateEdges(body, edgeNames, expandSplitPieces);
+  const { edges: rawEdges, unresolved, splitGroups } = resolveCandidateEdges(body, edgeNames, expandSplitPieces, topo);
 
   const keptEdges: BrepEdge[] = [];
   const droppedTangentEdges: string[] = [];
