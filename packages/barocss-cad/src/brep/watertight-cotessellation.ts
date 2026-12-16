@@ -101,6 +101,8 @@ export interface WatertightCoTessellationMesh {
   readonly triangleFaceIds: readonly string[];
   readonly faces: readonly WatertightFaceGroup[];
   readonly edges: readonly WatertightEdgePolyline[];
+  /** Optional per-vertex B-Rep shell index preserving disjoint shell topology when shells touch at a point/line (#4468). */
+  readonly vertexShellIds?: Uint32Array;
 }
 
 export interface TJunctionDiagnostic {
@@ -746,22 +748,40 @@ function cotessWeldPositionsAndIndices(
   rawNormals: Float64Array,
   rawIndices: Uint32Array,
   weldTolMM: number,
+  vertexGroupIds?: ArrayLike<number>,
 ): {
   readonly positions: Float64Array;
   readonly normals: Float64Array;
   readonly indices: Uint32Array;
   readonly oldToNew: Uint32Array;
+  readonly groupIds?: Uint32Array;
 } {
   const nVerts = Math.floor(rawPositions.length / 3);
-  const spatialIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, weldTolMM));
+  const tol = Math.max(1e-9, weldTolMM);
+  const defaultIndex = vertexGroupIds ? null : cotessCreateSpatialWeldIndex(tol);
+  const groupIndices = vertexGroupIds ? new Map<number, CotessSpatialWeldIndex>() : null;
   const oldToNew = new Uint32Array(nVerts);
   const weldedPos: number[] = [];
   const weldedNrm: number[] = [];
+  const weldedGroups: number[] | null = vertexGroupIds ? [] : null;
 
   for (let i = 0; i < nVerts; i++) {
     const x = rawPositions[i * 3];
     const y = rawPositions[i * 3 + 1];
     const z = rawPositions[i * 3 + 2];
+    let spatialIndex: CotessSpatialWeldIndex;
+    let groupId = 0;
+    if (groupIndices && vertexGroupIds) {
+      groupId = i < vertexGroupIds.length ? vertexGroupIds[i] : 0;
+      let gi = groupIndices.get(groupId);
+      if (!gi) {
+        gi = cotessCreateSpatialWeldIndex(tol);
+        groupIndices.set(groupId, gi);
+      }
+      spatialIndex = gi;
+    } else {
+      spatialIndex = defaultIndex!;
+    }
     const existing = spatialIndex.findNearest(x, y, z, weldedPos);
     if (existing >= 0) {
       oldToNew[i] = existing;
@@ -773,6 +793,7 @@ function cotessWeldPositionsAndIndices(
       oldToNew[i] = idx;
       weldedPos.push(x, y, z);
       weldedNrm.push(rawNormals[i * 3], rawNormals[i * 3 + 1], rawNormals[i * 3 + 2]);
+      if (weldedGroups) weldedGroups.push(groupId);
       spatialIndex.insert(x, y, z, idx);
     }
   }
@@ -800,6 +821,7 @@ function cotessWeldPositionsAndIndices(
     normals: new Float64Array(weldedNrm),
     indices: newIndices,
     oldToNew,
+    ...(weldedGroups ? { groupIds: new Uint32Array(weldedGroups) } : {}),
   };
 }
 
@@ -844,12 +866,14 @@ export function verifyWatertightCoTessellation(
     }
   }
 
-  // Weld duplicate positions (so per-face split-normal meshes like BrepMesh are audited on true topological connectivity).
+  // Weld duplicate positions (preserving per-shell separation when `vertexShellIds` is present, #4468).
+  const meshShellIds = (mesh as WatertightCoTessellationMesh).vertexShellIds;
   const welded = cotessWeldPositionsAndIndices(
     mesh.positions,
     mesh.normals ?? new Float64Array(mesh.positions.length),
     mesh.indices,
     weldTol,
+    meshShellIds,
   );
   const pos = welded.positions;
   const idx = welded.indices;
@@ -900,13 +924,37 @@ export function verifyWatertightCoTessellation(
   let openBoundaryEdgeCount = 0;
   let nonManifoldEdgeCount = 0;
   let orientationMismatchEdgeCount = 0;
+  const openEdgeFlags = new Uint8Array(uniqueEdges.length);
+  const openVertexFlags = new Uint8Array(vCount);
+  const compParent = new Int32Array(vCount);
+  for (let i = 0; i < vCount; i++) compParent[i] = i;
+  const findComp = (x: number): number => {
+    let r = x;
+    while (compParent[r] !== r) r = compParent[r];
+    let cur = x;
+    while (compParent[cur] !== r) {
+      const nxt = compParent[cur];
+      compParent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+  const unionComp = (a: number, b: number): void => {
+    const ra = findComp(a);
+    const rb = findComp(b);
+    if (ra !== rb) compParent[rb] = ra;
+  };
 
   for (let i = 0; i < uniqueEdges.length; i++) {
     const [u, v] = uniqueEdges[i];
+    unionComp(u, v);
     const uKey = cotessEdgeKeyPair(u, v);
     const count = undirectedEdgeCounts.get(uKey) ?? 0;
     if (count === 1) {
       openBoundaryEdgeCount++;
+      openEdgeFlags[i] = 1;
+      openVertexFlags[u] = 1;
+      openVertexFlags[v] = 1;
     } else if (count > 2) {
       nonManifoldEdgeCount++;
     } else if (count === 2) {
@@ -970,6 +1018,8 @@ export function verifyWatertightCoTessellation(
       vi: number,
       u: number,
       v: number,
+      edgeComp: number,
+      edgeIsOpen: boolean,
       opps: readonly number[],
       minX: number,
       maxX: number,
@@ -981,6 +1031,9 @@ export function verifyWatertightCoTessellation(
       pB: Point,
     ): void => {
       if (vi === u || vi === v || visitedMark[vi] === stamp) return;
+      // Two disjoint, completely closed manifold shells touching externally at a point or tangent line
+      // do not form a topological T-junction crack (#4468). Any open boundary edge/vertex is still tested globally.
+      if (!edgeIsOpen && openVertexFlags[vi] === 0 && findComp(vi) !== edgeComp) return;
       // If vi is already the opposite vertex of a triangle (u, v, vi) incident to edge (u, v),
       // edges (u, vi) and (vi, v) already close the mesh at vi — not a topological T-junction (#4420, #4422).
       for (let oi = 0; oi < opps.length; oi++) {
@@ -1012,6 +1065,8 @@ export function verifyWatertightCoTessellation(
     for (let ei = 0; ei < uniqueEdges.length; ei++) {
       stamp++;
       const [u, v] = uniqueEdges[ei];
+      const edgeComp = findComp(u);
+      const edgeIsOpen = openEdgeFlags[ei] === 1;
       const opps = edgeOpposites[ei];
       const ax = pos[u * 3], ay = pos[u * 3 + 1], az = pos[u * 3 + 2];
       const bx = pos[v * 3], by = pos[v * 3 + 1], bz = pos[v * 3 + 2];
@@ -1038,7 +1093,7 @@ export function verifyWatertightCoTessellation(
               const list = vBuckets.get(cellKey(gx, gy, gz));
               if (!list) continue;
               for (let k = 0; k < list.length; k++) {
-                testVertexAgainstEdge(list[k], u, v, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+                testVertexAgainstEdge(list[k], u, v, edgeComp, edgeIsOpen, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
               }
             }
           }
@@ -1066,7 +1121,7 @@ export function verifyWatertightCoTessellation(
                 const list = vBuckets.get(ck);
                 if (!list) continue;
                 for (let k = 0; k < list.length; k++) {
-                  testVertexAgainstEdge(list[k], u, v, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
+                  testVertexAgainstEdge(list[k], u, v, edgeComp, edgeIsOpen, opps, minX, maxX, minY, maxY, minZ, maxZ, pA, pB);
                 }
               }
             }
@@ -1234,6 +1289,12 @@ export function coTessellateBrepWatertight(
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
   const coedgeById = new Map<string, (typeof brep.coedges)[number]>();
   for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
+  const faceToShell = new Map<string, number>();
+  for (let si = 0; si < brep.shells.length; si++) {
+    const sh = brep.shells[si];
+    for (let fi = 0; fi < sh.faces.length; fi++) faceToShell.set(sh.faces[fi], si);
+  }
+  const hasMultipleShells = brep.shells.length > 1;
 
   // Stage 2: Attempt pure Edge-First Constrained Delaunay UV path when all faces are planar.
   const allPlanar =
@@ -1324,6 +1385,20 @@ export function coTessellateBrepWatertight(
         };
       });
 
+      const stage2ShellIds = hasMultipleShells ? new Uint32Array(rawPositions.length / 3) : undefined;
+      if (stage2ShellIds) {
+        for (let fi = 0; fi < faces.length; fi++) {
+          const fg = faces[fi];
+          const sid = faceToShell.get(fg.faceId) ?? 0;
+          const endTri = fg.triangleOffset + fg.triangleCount;
+          for (let t = fg.triangleOffset; t < endTri; t++) {
+            stage2ShellIds[rawIndices[t * 3]] = sid;
+            stage2ShellIds[rawIndices[t * 3 + 1]] = sid;
+            stage2ShellIds[rawIndices[t * 3 + 2]] = sid;
+          }
+        }
+      }
+
       mesh = {
         positions: new Float64Array(rawPositions),
         normals: new Float64Array(rawNormals),
@@ -1331,6 +1406,7 @@ export function coTessellateBrepWatertight(
         triangleFaceIds,
         faces,
         edges: edgePolylines,
+        ...(stage2ShellIds ? { vertexShellIds: stage2ShellIds } : {}),
       };
     }
   }
@@ -1377,7 +1453,18 @@ export function coTessellateBrepWatertight(
       }
     }
 
-    const welded = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, weldTol);
+    let rawVertexShellIds: Uint32Array | undefined;
+    if (hasMultipleShells) {
+      rawVertexShellIds = new Uint32Array(Math.floor(baseMesh.positions.length / 3));
+      for (let fi = 0; fi < baseMesh.faces.length; fi++) {
+        const mf = baseMesh.faces[fi];
+        const sid = faceToShell.get(mf.faceId) ?? 0;
+        const endV = mf.vertexOffset + mf.vertexCount;
+        for (let v = mf.vertexOffset; v < endV; v++) rawVertexShellIds[v] = sid;
+      }
+    }
+
+    const welded = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, weldTol, rawVertexShellIds);
     const triangleFaceIds: string[] = new Array<string>(Math.floor(welded.indices.length / 3));
     const faces: WatertightFaceGroup[] = [];
 
@@ -1434,6 +1521,7 @@ export function coTessellateBrepWatertight(
       triangleFaceIds,
       faces,
       edges: edgePolylines,
+      ...(welded.groupIds ? { vertexShellIds: welded.groupIds } : {}),
     };
   }
 

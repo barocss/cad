@@ -69,8 +69,8 @@ interface PFace {
   /** The rings in binary64, projected on the face's (i, j) plane (made when first needed). */
   flat?: Float64Array[];
 }
-/** A persistent name without its `#k` piece number. */
-export const baseName = (name: string) => name.replace(/#\d+$/, '');
+/** A persistent name without its `#k` piece number(s). */
+export const baseName = (name: string) => name.replace(/(?:#\d+)+$/, '');
 function facesOf(brep: Brep, solid: 0 | 1): PFace[] {
   const edges = new Map(brep.edges.map(e => [e.id, e])), coedges = new Map(brep.coedges.map(c => [c.id, c])), loops = new Map(brep.loops.map(l => [l.id, l]));
   const vertices = new Map(brep.vertices.map(v => [v.id, v.point]));
