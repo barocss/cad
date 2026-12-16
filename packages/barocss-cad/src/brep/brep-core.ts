@@ -771,6 +771,9 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
 
   let maximumEdgeSurfaceGapMM = 0;
   if (options.strict) {
+    if (brep.faces.length === 0) {
+      add('topology', 'B-rep has no faces (empty result)');
+    }
     let size = 1; for (const v of brep.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));
     maximumEdgeSurfaceGapMM = strictGeometry(brep, { loops, coedges, edges }, size, add, {
       vertices,

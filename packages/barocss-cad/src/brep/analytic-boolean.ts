@@ -1643,6 +1643,43 @@ function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = fal
     sphereCylinderPair = (A.kind === 'cylinder' && sphere(RB)) || (B.kind === 'cylinder' && sphere(RA));
     if (A.kind === 'plane' && RB) return withPlane(A, RB);
     if (B.kind === 'plane' && RA) return withPlane(B, RA);
+    // Exact analytic Sphere × Sphere (SO(3)-invariant): handles coincident hemispheres (#4310),
+    // disjoint/nested/tangent spheres, and near-tangent/near-coincident transverse circles (#4302)
+    // without falling back to general NURBS SSI marching.
+    if (sphere(RA) && sphere(RB)) {
+      const prA = RA!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+      const prB = RB!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+      const cA = add(RA!.c, scale(RA!.a, prA.c[1]));
+      const cB = add(RB!.c, scale(RB!.a, prB.c[1]));
+      const rA = prA.r, rB = prB.r;
+      const diff = sub(cB, cA);
+      const d = len(diff);
+      if (d <= tol && Math.abs(rA - rB) <= tol) {
+        // Coincident spheres (including opposite hemispheres meeting only along their meridian seam):
+        // split only where one patch's boundary runs strictly inside the other patch.
+        for (const [g, into] of [[fb, fa], [fa, fb]] as const) {
+          for (const ring of regionRings(g.region)) {
+            for (const seg of ring) {
+              const k = curve3Of(g, seg, tol);
+              if (!AT_TENTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
+              if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
+              into.cuts.push(curve2(into, k, tol));
+            }
+          }
+        }
+        return true;
+      }
+      if (d >= rA + rB - tol || d <= Math.abs(rA - rB) + tol) {
+        return true;
+      }
+      const dir = scale(diff, 1 / d);
+      const x = (d * d + rA * rA - rB * rB) / (2 * d);
+      const r2 = rA * rA - x * x;
+      if (r2 > tol * tol) {
+        circle(add(cA, scale(dir, x)), dir, Math.sqrt(r2));
+      }
+      return true;
+    }
     if (RA && RB && len(cross(RA.a, RB.a)) <= 1e-12 && len(cross(sub(RB.c, RA.c), RA.a)) <= tol) {
       // Coaxial: circles where the profiles cross (B's profile in A's meridian coordinates).
       const flip = dot(RA.a, RB.a) < 0 ? -1 : 1, dh = dot(sub(RB.c, RA.c), RA.a), mapB = (p: [number, number]): [number, number] => [p[0], dh + flip * p[1]];

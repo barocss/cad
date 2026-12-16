@@ -1,7 +1,7 @@
 // Tree-shakeable direct B-rep primitive constructors and exporters for `@barocss/cad/api` (#3362).
 // Deliberately avoids importing `part-model.ts` so lightweight consumers (box/cylinder/extrude + mesh + STEP/STL)
 // stay ~100 KB gzipped instead of pulling in all 60+ universal feature evaluators.
-import type { Brep } from '../brep/brep-core.js';
+import { BrepError, type Brep } from '../brep/brep-core.js';
 import { extrudeProfileWithHoles, type ProfileWithHolesInput } from '../brep/brep-sweep.js';
 import { tessellateBrep, type BrepTessellationOptions } from '../brep/brep-tessellate.js';
 import { exportStep, type StepExportOptions } from '../io/step.js';
@@ -35,16 +35,21 @@ export interface BrepStlExportOptions extends BrepTessellationOptions {
 /**
  * Constructs an exact analytic 6-face B-rep box without loading the full `evaluateCadPart` feature engine.
  */
+const MIN_PRIMITIVE_DIM_MM = 1e-6;
+
 export function createBoxBrep(
   width: number,
   depth: number,
   height: number,
   options: BoxBrepOptions = {},
 ): Brep {
-  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(depth) || depth <= 0 || !Number.isFinite(height) || height <= 0) {
-    throw new Error(`createBoxBrep: width, depth, and height must be finite positive numbers (got ${width}, ${depth}, ${height})`);
+  if (!Number.isFinite(width) || width < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(depth) || depth < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(height) || height < MIN_PRIMITIVE_DIM_MM) {
+    throw new BrepError('INPUT', `createBoxBrep: width, depth, and height must be finite positive numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${width}, ${depth}, ${height})`);
   }
   const [x0, y0, z0] = options.origin ?? [0, 0, 0];
+  if (!Number.isFinite(x0) || !Number.isFinite(y0) || !Number.isFinite(z0)) {
+    throw new BrepError('INPUT', `createBoxBrep: origin coordinates must be finite`);
+  }
   const x1 = x0 + width;
   const y1 = y0 + depth;
   return extrudeProfileWithHoles({
@@ -68,10 +73,13 @@ export function createCylinderBrep(
   height: number,
   options: CylinderBrepOptions = {},
 ): Brep {
-  if (!Number.isFinite(radius) || radius <= 0 || !Number.isFinite(height) || height <= 0) {
-    throw new Error(`createCylinderBrep: radius and height must be finite positive numbers (got ${radius}, ${height})`);
+  if (!Number.isFinite(radius) || radius < MIN_PRIMITIVE_DIM_MM || !Number.isFinite(height) || height < MIN_PRIMITIVE_DIM_MM) {
+    throw new BrepError('INPUT', `createCylinderBrep: radius and height must be finite positive numbers >= ${MIN_PRIMITIVE_DIM_MM} mm (got ${radius}, ${height})`);
   }
   const [cx, cy, z0] = options.center ?? [0, 0, 0];
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(z0)) {
+    throw new BrepError('INPUT', `createCylinderBrep: center coordinates must be finite`);
+  }
   return extrudeProfileWithHoles({
     id: options.id ?? 'cylinder',
     outer: [

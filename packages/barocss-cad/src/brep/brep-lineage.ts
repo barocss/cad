@@ -226,13 +226,18 @@ function withLineage(brep: Brep, lineage: BrepLineageTable): Brep {
 }
 
 /** Returns `brep` with `entries` appended after `priorTables`, preserving unfrozen `Brep` identity for WeakMap caches. */
+const AUTO_COMPACT_LINEAGE_THRESHOLD = 1024;
+
 export function appendLineage(
   brep: Brep,
   entries: readonly BrepLineageEntry[],
   ...priorTables: readonly (BrepLineageTable | undefined)[]
 ): Brep {
   const nextTable: BrepLineageTable | undefined = entries.length ? { version: 1, entries } : undefined;
-  const merged = mergeLineageTables(...priorTables, nextTable);
+  let merged = mergeLineageTables(...priorTables, nextTable);
+  if (merged && merged.entries.length > AUTO_COMPACT_LINEAGE_THRESHOLD) {
+    merged = compactLineageTable(merged);
+  }
   return merged ? withLineage(brep, merged) : brep;
 }
 

@@ -216,9 +216,15 @@ export function explodeFacets(b: Brep, at: string, what: string): Brep {
 
 export const rawBrepOf = (part: Part, id: string): Brep => part.solid.kind === 'upright' ? brepFromPrismatic(part.solid.solid, { id }) : part.solid.brep;
 export const brepOf = (part: Part, id: string): Brep => {
-  if (!part.brep) part.brep = resolvePartBrepLineage(part, rawBrepOf(part, id), id, rawBrepOf);
-  else if (part.lineageOp && !part.brep.lineage?.entries.some(e => e.opId === part.lineageOp!.opId && e.opKind === part.lineageOp!.opKind)) {
+  if (!part.brep) {
+    part.brep = resolvePartBrepLineage(part, rawBrepOf(part, id), id, rawBrepOf);
+    // Lineage is now embedded on part.brep; release strong references to ancestor Part objects (#4309).
+    if (part.lineageOp) part.lineageOp = undefined;
+  } else if (part.lineageOp && !part.brep.lineage?.entries.some(e => e.opId === part.lineageOp!.opId && e.opKind === part.lineageOp!.opKind)) {
     part.brep = resolvePartBrepLineage(part, part.brep, id, rawBrepOf);
+    part.lineageOp = undefined;
+  } else if (part.lineageOp) {
+    part.lineageOp = undefined;
   }
   return part.brep;
 };
