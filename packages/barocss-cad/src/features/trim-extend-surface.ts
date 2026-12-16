@@ -22,7 +22,7 @@ import {
   type BrepEdgeInput, type BrepVertexInput,
   type GFace, type SubdividedPiece,
 } from '../brep/freeform-surface-utils.js';
-import { locateInRegion, regionInteriorPoint, segAt as segAtAny, type CurveSegment2 } from '../brep/curved-arrangement.js';
+import { locateInRegion, regionArea, regionInteriorPoint, segAt as segAtAny, segEnd, segStart, type CurveSegment2 } from '../brep/curved-arrangement.js';
 import { triangulatePolygonWithHoles } from '../brep/brep-tessellate.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { normalOut, to2, to3 } from '../brep/analytic-surface.js';
@@ -650,6 +650,33 @@ export function trimSurfaceSheet(options: TrimSurfaceOptions): TrimSurfaceResult
   const pieces = subdivideGFaces(targetEntries, tol);
   if (!pieces.length) {
     throw new TrimExtendError('GEOMETRY', 'trimming produced no valid surface regions');
+  }
+  // Detect dangling partial intersection cuts that form 0-area slit holes or self-retracing spurs
+  // without completely dividing a face, throwing a structured TrimExtendError instead of leaking
+  // self-touching slit loops into strict B-Rep validation (#4406).
+  const ringHasSelfRetracingSpur = (ring: readonly CurveSegment2[]): boolean => {
+    const snap = Math.max(tol * 20, 1e-4);
+    for (let i = 0; i < ring.length; i++) {
+      const a0 = segStart(ring[i]), a1 = segEnd(ring[i]), am = segAtAny(ring[i], 0.5);
+      for (let j = i + 1; j < ring.length; j++) {
+        const b0 = segStart(ring[j]), b1 = segEnd(ring[j]);
+        if (Math.hypot(a0[0] - b1[0], a0[1] - b1[1]) <= snap && Math.hypot(a1[0] - b0[0], a1[1] - b0[1]) <= snap) {
+          const bm = segAtAny(ring[j], 0.5);
+          if (Math.hypot(am[0] - bm[0], am[1] - bm[1]) <= snap) return true;
+        }
+      }
+    }
+    return false;
+  };
+  for (const p of pieces) {
+    if (ringHasSelfRetracingSpur(p.region.outer)) {
+      throw new TrimExtendError('GEOMETRY', 'trim tool intersection does not completely divide the target sheet (dangling partial cut)');
+    }
+    for (const h of p.region.holes) {
+      if (Math.abs(regionArea({ outer: h, holes: [] })) <= tol * tol * 16 || ringHasSelfRetracingSpur(h)) {
+        throw new TrimExtendError('GEOMETRY', 'trim tool intersection does not completely divide the target sheet (dangling partial cut)');
+      }
+    }
   }
 
   const toolIsSolid = options.tool.kind === 'brep' && options.tool.brep.bodies.some(b => b.kind === 'solid');

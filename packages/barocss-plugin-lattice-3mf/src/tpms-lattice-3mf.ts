@@ -441,12 +441,24 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
   const positions = new Float32Array(positionsArr);
   const indices = new Uint32Array(indicesArr);
   let surfaceAreaMM2 = 0;
+  let signedVol6 = 0;
   for (let i = 0; i < indices.length; i += 3) {
     const i0 = indices[i] * 3, i1 = indices[i + 1] * 3, i2 = indices[i + 2] * 3;
-    const ax = positions[i1] - positions[i0], ay = positions[i1 + 1] - positions[i0 + 1], az = positions[i1 + 2] - positions[i0 + 2];
-    const bx = positions[i2] - positions[i0], by = positions[i2 + 1] - positions[i0 + 1], bz = positions[i2 + 2] - positions[i0 + 2];
+    const x0 = positions[i0], y0 = positions[i0 + 1], z0 = positions[i0 + 2];
+    const x1 = positions[i1], y1 = positions[i1 + 1], z1 = positions[i1 + 2];
+    const x2 = positions[i2], y2 = positions[i2 + 1], z2 = positions[i2 + 2];
+    const ax = x1 - x0, ay = y1 - y0, az = z1 - z0;
+    const bx = x2 - x0, by = y2 - y0, bz = z2 - z0;
     surfaceAreaMM2 += 0.5 * Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+    signedVol6 += x0 * (y1 * z2 - z1 * y2) - y0 * (x1 * z2 - z1 * x2) + z0 * (x1 * y2 - y1 * x2);
   }
+  const [bx0, by0, bz0, bx1, by1, bz1] = spec.bounds;
+  const boxVolumeMM3 = (bx1 - bx0) * (by1 - by0) * (bz1 - bz0);
+  // Use exact signed volume of the generated watertight mesh when triangles exist so thin sheet
+  // walls report true physical mesh volume fraction rather than coarse grid-sample bias (#4374).
+  const resolvedVolumeFraction = indices.length > 0 && boxVolumeMM3 > 1e-12
+    ? Math.max(0, Math.min(1, Math.abs(signedVol6 / 6) / boxVolumeMM3))
+    : estimatedVolumeFraction;
 
   return {
     kind: spec.kind,
@@ -456,7 +468,7 @@ export function generateTpmsLatticeMesh(spec: TpmsLatticeSpec): TpmsLatticeResul
     indices,
     vertexCount: positions.length / 3,
     triangleCount: indices.length / 3,
-    estimatedVolumeFraction,
+    estimatedVolumeFraction: resolvedVolumeFraction,
     surfaceAreaMM2,
   };
 }

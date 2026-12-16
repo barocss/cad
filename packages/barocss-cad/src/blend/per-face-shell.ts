@@ -1931,30 +1931,82 @@ function slabForPlanarFace(face: BrepFace, brep: Brep, t: number, growOut: numbe
 
   type Line2 = Extract<CurveSegment2, { kind: 'line' }>;
   const segs: { seg: Line2; grow: number }[] = [];
+  let hasCurvedEdge = false;
+  const samplePts2: XY[] = [];
+  const openLines: { a: XY; b: XY }[] = [];
   for (const cid of l.coedges) {
     const c = coedges.get(cid)!, e = edges.get(c.edge)!;
-    if (e.curve.degree !== 1) return null; // mixed curved loop handled below or via extruded/general
     const vs = e.vertices;
     const pa = to2(vertices.get(c.sense === 'forward' ? vs[0] : vs[1])!.point);
     const pb = to2(vertices.get(c.sense === 'forward' ? vs[1] : vs[0])!.point);
-    segs.push({ seg: { kind: 'line', a: pa, b: pb }, grow: isOpenEdge(e.id) ? 0 : growOut });
+    const open = isOpenEdge(e.id);
+    if (open) openLines.push({ a: pa, b: pb });
+    samplePts2.push(pa, pb);
+    if (e.curve.degree !== 1) {
+      hasCurvedEdge = true;
+      const [t0, t1] = curveDomain(e.curve);
+      for (let k = 1; k <= 7; k++) {
+        samplePts2.push(to2(evaluateCurve(e.curve, t0 + ((t1 - t0) * k) / 8)));
+      }
+      continue;
+    }
+    segs.push({ seg: { kind: 'line', a: pa, b: pb }, grow: open ? 0 : growOut });
   }
-  if (segs.length < 3) return null;
 
-  // Offset each boundary segment OUTWARD in local XY (right normal for CCW loop!) by `segs[i].grow` and intersect adjacent lines.
-  const shifted: Line2[] = segs.map(({ seg, grow }) => {
-    const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], len2 = Math.hypot(dx, dy) || 1;
-    const rightX = dy / len2, rightY = -dx / len2;
-    return { kind: 'line', a: [seg.a[0] + grow * rightX, seg.a[1] + grow * rightY] as XY, b: [seg.b[0] + grow * rightX, seg.b[1] + grow * rightY] as XY };
-  });
-  for (let i = 0; i < shifted.length; i++) {
-    const next = (i + 1) % shifted.length;
-    const hit = intersectLines2D(shifted[i].a, shifted[i].b, shifted[next].a, shifted[next].b);
-    if (!hit) continue;
-    shifted[i] = { ...shifted[i], b: hit };
-    shifted[next] = { ...shifted[next], a: hit };
+  let poly: ProfileSegmentInput[];
+  if (!hasCurvedEdge) {
+    if (segs.length < 3) return null;
+    // Offset each boundary segment OUTWARD in local XY (right normal for CCW loop!) by `segs[i].grow` and intersect adjacent lines.
+    const shifted: Line2[] = segs.map(({ seg, grow }) => {
+      const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], len2 = Math.hypot(dx, dy) || 1;
+      const rightX = dy / len2, rightY = -dx / len2;
+      return { kind: 'line', a: [seg.a[0] + grow * rightX, seg.a[1] + grow * rightY] as XY, b: [seg.b[0] + grow * rightX, seg.b[1] + grow * rightY] as XY };
+    });
+    for (let i = 0; i < shifted.length; i++) {
+      const next = (i + 1) % shifted.length;
+      const hit = intersectLines2D(shifted[i].a, shifted[i].b, shifted[next].a, shifted[next].b);
+      if (!hit) continue;
+      shifted[i] = { ...shifted[i], b: hit };
+      shifted[next] = { ...shifted[next], a: hit };
+    }
+    poly = shifted.map(s => ({ kind: 'line', start: s.a }));
+  } else {
+    // Planar face with curved edges (e.g. side face adjacent to a fillet, #4433):
+    // align a 2D bounding rectangle with the first open edge (if any) and pad non-open sides by
+    // `growOut` while keeping any side lying on an open edge flush (pad 0). A 4-sided rectangle
+    // never self-intersects and covers the entire curved planar face cleanly.
+    let rx = 1, ry = 0;
+    if (openLines.length > 0) {
+      const ol = openLines[0];
+      const dx = ol.b[0] - ol.a[0], dy = ol.b[1] - ol.a[1], l = Math.hypot(dx, dy);
+      if (l > 1e-9) { rx = dx / l; ry = dy / l; }
+    }
+    const sx = -ry, sy = rx;
+    const toBox = (p: XY): XY => [p[0] * rx + p[1] * ry, p[0] * sx + p[1] * sy];
+    const fromBox = (u: number, v: number): XY => [u * rx + v * sx, u * ry + v * sy];
+    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+    for (const p of samplePts2) {
+      const [u, v] = toBox(p);
+      if (u < uMin) uMin = u; if (u > uMax) uMax = u;
+      if (v < vMin) vMin = v; if (v > vMax) vMax = v;
+    }
+    if (!(uMax > uMin + 1e-7 && vMax > vMin + 1e-7)) return null;
+    let padU0 = growOut, padU1 = growOut, padV0 = growOut, padV1 = growOut;
+    for (const ol of openLines) {
+      const a = toBox(ol.a), b = toBox(ol.b);
+      if (Math.abs(a[0] - uMin) <= 1e-4 && Math.abs(b[0] - uMin) <= 1e-4) padU0 = 0;
+      if (Math.abs(a[0] - uMax) <= 1e-4 && Math.abs(b[0] - uMax) <= 1e-4) padU1 = 0;
+      if (Math.abs(a[1] - vMin) <= 1e-4 && Math.abs(b[1] - vMin) <= 1e-4) padV0 = 0;
+      if (Math.abs(a[1] - vMax) <= 1e-4 && Math.abs(b[1] - vMax) <= 1e-4) padV1 = 0;
+    }
+    const a0 = uMin - padU0, a1 = uMax + padU1, b0 = vMin - padV0, b1 = vMax + padV1;
+    poly = [
+      { kind: 'line', start: fromBox(a0, b0) },
+      { kind: 'line', start: fromBox(a1, b0) },
+      { kind: 'line', start: fromBox(a1, b1) },
+      { kind: 'line', start: fromBox(a0, b1) },
+    ];
   }
-  const poly: ProfileSegmentInput[] = shifted.map(s => ({ kind: 'line', start: s.a }));
   const localSlab = brepFromPrismatic(
     prismaticFromProfile({ outer: poly, from: -t, height: t + openMargin }),
     { id },
@@ -2031,29 +2083,82 @@ function perFaceGeneralShell(
         try {
           const fg = faceGeometry(face);
           if (fg.kind === 'cylinder') {
-            const faceVerts: BrepVertex[] = [];
+            const samplePts: Point[] = [];
             for (const lid of face.loops) {
               for (const cid of loops.get(lid)!.coedges) {
                 const c = coedges.get(cid)!;
                 const e = brep.edges.find(ed => ed.id === c.edge)!;
-                faceVerts.push(vertices.get(e.vertices[0])!, vertices.get(e.vertices[1])!);
+                samplePts.push(vertices.get(e.vertices[0])!.point, vertices.get(e.vertices[1])!.point);
+                const [t0, t1] = curveDomain(e.curve);
+                for (let sk = 1; sk <= 7; sk++) {
+                  samplePts.push(evaluateCurve(e.curve, t0 + ((t1 - t0) * sk) / 8));
+                }
               }
             }
-            const zs = faceVerts.map(v => dot(sub(v.point, fg.c), fg.a));
+            const zs = samplePts.map(pt => dot(sub(pt, fg.c), fg.a));
             const zLo = Math.min(...zs) - growOut, zHi = Math.max(...zs) + growOut;
             const innerR = fg.out === 1 ? fg.r - t : Math.max(NEAR_RADIUS_MM, fg.r - openMargin);
             const outerR = fg.out === 1 ? fg.r + openMargin : fg.r + t;
             const ref: Point = Math.abs(fg.a[0]) < 0.8 ? [1, 0, 0] : [0, 1, 0];
             const e1 = unit(cross(ref, fg.a)), e2 = unit(cross(fg.a, e1));
-            const cylLocal = brepFromPrismatic(
-              prismaticFromProfile({
-                outer: [{ kind: 'arc', start: [outerR, 0], center: [0, 0], direction: 'ccw' }],
-                holes: [[{ kind: 'arc', start: [innerR, 0], center: [0, 0], direction: 'cw' }]],
-                from: zLo,
-                height: zHi - zLo,
-              }),
-              { id: `${at}_sl_${slabs.length}` },
-            );
+
+            // Compute minimal angular arc [thetaLo, thetaHi] covered by this cylindrical face so
+            // partial fillet cylinders build an annular sector rather than a 360-degree full tube
+            // whose unused backside intrudes into the interior cavity (#4433).
+            const angles: number[] = [];
+            for (const pt of samplePts) {
+              const rel = sub(pt, fg.c);
+              const px = dot(rel, e1), py = dot(rel, e2);
+              if (Math.hypot(px, py) > 1e-6) {
+                const a = Math.atan2(py, px);
+                angles.push(a < 0 ? a + 2 * Math.PI : a);
+              }
+            }
+            angles.sort((a, b) => a - b);
+            let maxGap = 0;
+            let gapAfterIdx = 0;
+            for (let ai = 0; ai < angles.length; ai++) {
+              const nextA = ai + 1 < angles.length ? angles[ai + 1] : angles[0] + 2 * Math.PI;
+              const gap = nextA - angles[ai];
+              if (gap > maxGap) { maxGap = gap; gapAfterIdx = ai; }
+            }
+            const sweep = 2 * Math.PI - maxGap;
+
+            let cylLocal: Brep;
+            if (angles.length >= 2 && sweep > 1e-4 && sweep < 2 * Math.PI - 0.15) {
+              const thetaLo = angles[(gapAfterIdx + 1) % angles.length];
+              const thetaHi = thetaLo + sweep;
+              const arcPt = (rad: number, th: number): XY => [rad * Math.cos(th), rad * Math.sin(th)];
+              const outerSegs: ProfileSegmentInput[] = [];
+              const nArcs = Math.max(1, Math.ceil(sweep / (Math.PI * 0.75)));
+              for (let k = 0; k < nArcs; k++) {
+                outerSegs.push({ kind: 'arc', start: arcPt(outerR, thetaLo + (sweep * k) / nArcs), center: [0, 0], direction: 'ccw' });
+              }
+              if (innerR > 1e-3) {
+                outerSegs.push({ kind: 'line', start: arcPt(outerR, thetaHi) });
+                for (let k = 0; k < nArcs; k++) {
+                  outerSegs.push({ kind: 'arc', start: arcPt(innerR, thetaHi - (sweep * k) / nArcs), center: [0, 0], direction: 'cw' });
+                }
+                outerSegs.push({ kind: 'line', start: arcPt(innerR, thetaLo) });
+              } else {
+                outerSegs.push({ kind: 'line', start: arcPt(outerR, thetaHi) });
+                outerSegs.push({ kind: 'line', start: [0, 0] });
+              }
+              cylLocal = brepFromPrismatic(
+                prismaticFromProfile({ outer: outerSegs, from: zLo, height: zHi - zLo }),
+                { id: `${at}_sl_${slabs.length}` },
+              );
+            } else {
+              cylLocal = brepFromPrismatic(
+                prismaticFromProfile({
+                  outer: [{ kind: 'arc', start: [outerR, 0], center: [0, 0], direction: 'ccw' }],
+                  holes: innerR > 1e-3 ? [[{ kind: 'arc', start: [innerR, 0], center: [0, 0], direction: 'cw' }]] : [],
+                  from: zLo,
+                  height: zHi - zLo,
+                }),
+                { id: `${at}_sl_${slabs.length}` },
+              );
+            }
             slab = transformBrep(cylLocal, {
               matrix: [e1[0], e2[0], fg.a[0], e1[1], e2[1], fg.a[1], e1[2], e2[2], fg.a[2]],
               offset: fg.c,
