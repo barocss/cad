@@ -475,7 +475,15 @@ function evalConstraints(
       }
       case 'symmetric': {
         const a = getPt(c.pointA), b = getPt(c.pointB), l = getLine(c.axisLineId);
-        const lenL = Math.hypot(l.dx, l.dy) || 1e-12;
+        const rawLen = Math.hypot(l.dx, l.dy);
+        if (!(rawLen > 1e-12)) {
+          // Zero-length degenerate symmetry axis cannot define reflection (#4209): report non-zero conflict residual.
+          const pen = Math.hypot(b.x - a.x, b.y - a.y) + 1;
+          push(c.id, 'sym-mid', pen, []);
+          push(c.id, 'sym-perp', pen, []);
+          break;
+        }
+        const lenL = rawLen;
         const ux = l.dx / lenL, uy = l.dy / lenL;
         // 1. Midpoint of (a, b) lies on axis line l.
         const mx = 0.5 * (a.x + b.x) - l.a.x, my = 0.5 * (a.y + b.y) - l.a.y;
@@ -1043,13 +1051,23 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     readPointXY(layout, ptFallbackMap, vec, id);
 
   const allConstraints = effectiveConstraintsOf(sketch);
+  // Detect non-finite inputs (NaN/Infinity points, radii, or constraint parameters) before LM runs (#4204).
+  const invalidConstraintIds = new Set<string>();
+  let hasNonFiniteInput = sketch.points.some(p => !Number.isFinite(p.x) || !Number.isFinite(p.y))
+    || (sketch.circles ?? []).some(c => !Number.isFinite(c.radius))
+    || (sketch.arcs ?? []).some(a => !Number.isFinite(a.radius));
+  for (const c of allConstraints) {
+    const bad = (c.kind === 'fixed' && (!Number.isFinite(c.x) || !Number.isFinite(c.y)))
+      || ((c.kind === 'distance' || c.kind === 'length' || c.kind === 'angle' || c.kind === 'radius' || c.kind === 'arc-radius') && !Number.isFinite(c.value));
+    if (bad) { invalidConstraintIds.add(c.id); hasNonFiniteInput = true; }
+  }
   const { componentCount, components } = decomposeEffectiveComponents(sketch, allConstraints);
   let totalIterations = 0;
   let constructiveSteps = 0;
   let preventedFlips = 0;
   let maxHomotopySteps = 1;
 
-  for (const comp of components) {
+  for (const comp of hasNonFiniteInput ? [] : components) {
     const vars = comp.varIndices;
     const k = vars.length;
     if (k === 0) continue;
@@ -1291,20 +1309,22 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
   // Final evaluation & structural DOF / redundancy / conflict diagnostics.
   const finalRows = evalConstraints(allConstraints, layout, x);
   const residuals: GcsResidual2[] = [];
-  let maxResidual = 0;
-  const conflictingSet = new Set<string>();
+  let maxResidual = hasNonFiniteInput ? Infinity : 0;
+  const conflictingSet = new Set<string>(invalidConstraintIds);
   const J: number[][] = [];
 
   for (const row of finalRows) {
-    residuals.push({ constraintId: row.constraintId, component: row.component, value: row.residual });
-    if (Math.abs(row.residual) > maxResidual) maxResidual = Math.abs(row.residual);
-    if (Math.abs(row.residual) > tol) conflictingSet.add(row.constraintId);
+    const badRes = !Number.isFinite(row.residual);
+    const absR = badRes ? Infinity : Math.abs(row.residual);
+    residuals.push({ constraintId: row.constraintId, component: row.component, value: badRes ? Infinity : row.residual });
+    if (absR > maxResidual) maxResidual = absR;
+    if (badRes || absR > tol) conflictingSet.add(row.constraintId);
     const jRow = new Array<number>(layout.varCount).fill(0);
-    for (const [idx, val] of row.terms) jRow[idx] += val;
+    for (const [idx, val] of row.terms) jRow[idx] += Number.isFinite(val) ? val : 0;
     J.push(jRow);
   }
 
-  const converged = maxResidual <= tol;
+  const converged = !hasNonFiniteInput && Number.isFinite(maxResidual) && maxResidual <= tol && conflictingSet.size === 0;
   const { rank, order } = qrRank(J, layout.varCount);
   const dof = Math.max(0, layout.varCount - rank);
 

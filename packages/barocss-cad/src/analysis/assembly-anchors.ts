@@ -1165,25 +1165,21 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
 
   let contained = false;
   if (!strictCrossing && aabbOverlap) {
-    // Check if an interior centroid sample of A lies strictly inside B (or vice versa)
-    const sampleA: Point = [
-      0.5 * (prepA.bounds.minX + prepA.bounds.maxX),
-      0.5 * (prepA.bounds.minY + prepA.bounds.maxY),
-      0.5 * (prepA.bounds.minZ + prepA.bounds.maxZ),
-    ];
-    const sampleB: Point = [
-      0.5 * (prepB.bounds.minX + prepB.bounds.maxX),
-      0.5 * (prepB.bounds.minY + prepB.bounds.maxY),
-      0.5 * (prepB.bounds.minZ + prepB.bounds.maxZ),
-    ];
-    if (
-      (isPointStrictlyInsideMesh(sampleA, prepA, touchTol) && isPointStrictlyInsideMesh(sampleA, prepB, touchTol)) ||
-      (isPointStrictlyInsideMesh(sampleB, prepB, touchTol) && isPointStrictlyInsideMesh(sampleB, prepA, touchTol))
-    ) {
-      contained = true;
-      bestSq = 0;
-      bestA = sampleA;
-      bestB = sampleB;
+    const a = prepA.bounds, b = prepB.bounds;
+    const x0 = Math.max(a.minX, b.minX), x1 = Math.min(a.maxX, b.maxX);
+    const y0 = Math.max(a.minY, b.minY), y1 = Math.min(a.maxY, b.maxY);
+    const z0 = Math.max(a.minZ, b.minZ), z1 = Math.min(a.maxZ, b.maxZ);
+    const probe = (pt: Point): boolean => {
+      if (!isPointStrictlyInsideMesh(pt, prepA, touchTol) || !isPointStrictlyInsideMesh(pt, prepB, touchTol)) return false;
+      contained = true; bestSq = 0; bestA = pt; bestB = pt; return true;
+    };
+    const hit = probe([0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)])
+      || probe([0.5 * (a.minX + a.maxX), 0.5 * (a.minY + a.maxY), 0.5 * (a.minZ + a.maxZ)])
+      || probe([0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY), 0.5 * (b.minZ + b.maxZ)]);
+    if (!hit && x1 - x0 > 2 * touchTol && y1 - y0 > 2 * touchTol && z1 - z0 > 2 * touchTol) {
+      for (let i = 0; i < 27; i++) {
+        if (i !== 13 && probe([x0 + (x1 - x0) * ((i % 3) + 1) * 0.25, y0 + (y1 - y0) * ((Math.floor(i / 3) % 3) + 1) * 0.25, z0 + (z1 - z0) * (Math.floor(i / 9) + 1) * 0.25])) break;
+      }
     }
   }
 
