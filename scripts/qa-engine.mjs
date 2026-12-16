@@ -270,6 +270,15 @@ function buildCmd(rt, id, doc, bodies, selection, overrides = {}) {
   const avail = cmd.available(ctx);
   if (!avail.ok) throw new Error(`Command ${id} unavailable: ${avail.reason}`);
   const defaults = cmd.defaults ? cmd.defaults(ctx) : {};
+  const validKeys = new Set([
+    ...Object.keys(defaults),
+    ...((cmd.fields ? cmd.fields(ctx, defaults) : []).map(f => f.key)),
+  ]);
+  for (const key of Object.keys(overrides)) {
+    if (!validKeys.has(key)) {
+      throw new Error(`Command ${id}: unknown override key "${key}" (valid keys: ${[...validKeys].join(', ')})`);
+    }
+  }
   const next = cmd.build(ctx, { ...defaults, ...overrides });
   return rt.withIds(rt.captureSignatures(next, bodies));
 }
@@ -374,13 +383,13 @@ function buildSuites(rt) {
               ],
             });
             let ev = evDoc(doc);
-            doc = runCmd('extrude', ev.doc, ev.bodies, { sketches: [2] }, { height: 8, op: 'cut', direction: 'flip' });
+            doc = runCmd('extrude', ev.doc, ev.bodies, { sketches: [2] }, { h: 8, op: 'cut', direction: 'flip' });
             ev = evDoc(doc, 'pocket cut');
             const floorFace = ev.bodies[0].mesh.faces.findIndex(
               (f, idx) => f.kind === 'plane' && f.normal[2] > 0.99 && Math.abs(faceCenterZ(ev.bodies[0], idx) - 12) < 0.25,
             );
             if (floorFace < 0) throw new Error('Pocket floor face at z=12 not found');
-            doc = runCmd('extrude', ev.doc, ev.bodies, { faces: [{ body: 0, face: floorFace }] }, { height: 6, op: 'join' });
+            doc = runCmd('extrude', ev.doc, ev.bodies, { faces: [{ body: 0, face: floorFace }] }, { h: 6, op: 'join' });
             ev = evDoc(doc, 'pocket floor join extrude');
             const expected = 60 * 40 * 20 - 24 * 16 * 8 + 24 * 16 * 6;
             return assertSolidInvariants(ev.bodies[0], { expectedVolume: expected, envelope: { min: [0, 0, 0], max: [60, 40, 20] } });
@@ -400,10 +409,10 @@ function buildSuites(rt) {
             });
             let ev = evDoc(doc);
             const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
-            doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { thickness: 2.5 });
+            doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { t: 2.5 });
             ev = evDoc(doc, 'shell');
             const sideFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[0] > 0.99);
-            doc = runCmd('hole', ev.doc, ev.bodies, { faces: [{ body: 0, face: sideFace }] }, { diameter: 8 });
+            doc = runCmd('hole', ev.doc, ev.bodies, { faces: [{ body: 0, face: sideFace }] }, { d: 8 });
             ev = evDoc(doc, 'shell + hole');
             return assertSolidInvariants(ev.bodies[0], { envelope: { min: [0, 0, 0], max: [50, 40, 25] } });
           },
@@ -429,15 +438,17 @@ function buildSuites(rt) {
             let ev = evDoc(doc);
             const v0 = ev.bodies[0].volume;
             // 1. Tangent-touching mirror across yz (x=0): produces 2 strict-manifold bodies tangent at (0, 6, z)
-            const tangentDoc = runCmd('mirror', ev.doc, ev.bodies, { bodies: [0] }, { plane: 'yz', keep: true });
+            const tangentDoc = runCmd('mirror', ev.doc, ev.bodies, { bodies: [0] }, { plane: 'yz', result: 'separate' });
             const evTangent = evDoc(tangentDoc, 'mirror tangent');
-            if (evTangent.bodies.length < 1) throw new Error('Mirror produced 0 bodies');
+            if (evTangent.bodies.length !== 2) throw new Error(`Mirror separate expected 2 bodies, got ${evTangent.bodies.length}`);
             const snapT = rt.snapshotOf(tangentDoc);
-            const tBrep = snapT.outputs[snapT.outputs.length - 1].brep;
-            const tChk = rt.cad.checkBrep(tBrep, { strict: true });
-            if (!tChk.valid) throw new Error(`INV-1: tangent mirror B-rep invalid: ${tChk.issues.join('; ')}`);
-            if (Math.abs(evTangent.bodies[0].volume - 2 * v0) > v0 * 0.02) {
-              throw new Error(`INV-2: tangent mirror volume ${evTangent.bodies[0].volume} != 2*${v0}`);
+            for (const out of snapT.outputs) {
+              const tChk = rt.cad.checkBrep(out.brep, { strict: true });
+              if (!tChk.valid) throw new Error(`INV-1: tangent mirror B-rep invalid: ${tChk.issues.join('; ')}`);
+            }
+            const totalTangentVol = evTangent.bodies.reduce((s, b) => s + b.volume, 0);
+            if (Math.abs(totalTangentVol - 2 * v0) > v0 * 0.02) {
+              throw new Error(`INV-2: tangent mirror volume ${totalTangentVol} != 2*${v0}`);
             }
             // 2. Overlapping mirror across x=0 (at: 0): merges cleanly into 1 strict watertight single-shell solid
             const overlapSlot = [
@@ -746,7 +757,7 @@ function buildSuites(rt) {
             let ev = evDoc(doc);
             const v0 = ev.bodies[0].volume;
             const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
-            doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { thickness: 2 });
+            doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { t: 2 });
             ev = evDoc(doc, 'cylinder hollow shell');
             if (ev.bodies[0].volume >= v0) throw new Error('Hollowed cylinder did not reduce volume');
             return assertSolidInvariants(ev.bodies[0], { envelope: { min: [-15, -15, 0], max: [15, 15, 30], tol: 0.1 } });
@@ -772,7 +783,7 @@ function buildSuites(rt) {
             let doc = runCmd('offset-surface', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { distance: 5 });
             ev = evDoc(doc, 'offset-surface');
             const surfIdx = ev.bodies.length - 1;
-            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [surfIdx] }, { thickness: 3, distance: 3, t: 3 });
+            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [surfIdx] }, { t: 3 });
             ev = evDoc(doc, 'thicken');
             const outBody = ev.bodies[ev.bodies.length - 1];
             const expected = (64 * 32 - Math.PI * 16) * 3;
@@ -813,9 +824,9 @@ function buildSuites(rt) {
               ],
             });
             let ev = evDoc(doc);
-            doc = runCmd('surface-extrude', ev.doc, ev.bodies, { sketches: [0] }, { height: 20, depth: 20 });
+            doc = runCmd('surface-extrude', ev.doc, ev.bodies, { sketches: [0] }, { distance: 20 });
             ev = evDoc(doc, 'surface-extrude');
-            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [0] }, { thickness: 2, distance: 2, t: 2 });
+            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [0] }, { t: 2 });
             ev = evDoc(doc, 'thicken curved');
             return assertSolidInvariants(ev.bodies[0]);
           },
@@ -878,7 +889,7 @@ function buildSuites(rt) {
               nodes: [{ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] }],
             });
             let ev = evDoc(doc);
-            doc = runCmd('surface-extrude', ev.doc, ev.bodies, { sketches: [0] }, { height: 15, depth: 15, distance: 15 });
+            doc = runCmd('surface-extrude', ev.doc, ev.bodies, { sketches: [0] }, { distance: 15 });
             ev = evDoc(doc, 'surface-extrude');
             doc = runCmd('cap-surface', ev.doc, ev.bodies, { bodies: [0] });
             ev = evDoc(doc, 'cap-surface');
@@ -895,7 +906,7 @@ function buildSuites(rt) {
               nodes: [{ kind: 'sketch', profile: 'rectangle', min: [10, 0], max: [20, 15] }],
             });
             let ev = evDoc(doc);
-            doc = runCmd('revolve', ev.doc, ev.bodies, { sketches: [0] }, { angle: 360 });
+            doc = runCmd('revolve', ev.doc, ev.bodies, { sketches: [0] }, { deg: 360 });
             ev = evDoc(doc, 'revolve');
             const expected = Math.PI * (20 * 20 - 10 * 10) * 15;
             return assertSolidInvariants(ev.bodies[0], { expectedVolume: expected });
@@ -918,7 +929,7 @@ function buildSuites(rt) {
           run() {
             let doc = withIds({ ...emptyDoc(), nodes: [{ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [43, 26] }] });
             let ev = evDoc(doc);
-            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { thickness: 1.5 });
+            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { t: 1.5 });
             ev = evDoc(doc, 'sheet-plate');
             const edge = ev.bodies[0].mesh.edges.findIndex(
               e => e.straight && Math.abs(e.a[2] - 1.5) < 0.01 && Math.abs(e.b[2] - 1.5) < 0.01 && Math.abs(e.a[1]) < 0.01 && Math.abs(e.b[1]) < 0.01,
@@ -943,7 +954,7 @@ function buildSuites(rt) {
             let doc = runCmd('offset-surface', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { distance: 5 });
             ev = evDoc(doc, 'offset-surface');
             const surfIdx = ev.bodies.length - 1;
-            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [surfIdx] }, { thickness: 3, distance: 3, t: 3 });
+            doc = runCmd('thicken', ev.doc, ev.bodies, { bodies: [surfIdx] }, { t: 3 });
             ev = evDoc(doc, 'thicken');
             const thickIdx = ev.bodies.length - 1;
             const thickTopFace = ev.bodies[thickIdx].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
@@ -971,7 +982,7 @@ function buildSuites(rt) {
           run() {
             let doc = withIds({ ...emptyDoc(), nodes: [{ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] }] });
             let ev = evDoc(doc);
-            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { thickness: 1.5 });
+            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { t: 1.5 });
             ev = evDoc(doc, 'sheet-plate');
             const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
             doc = runCmd('sheet-louver', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] });
@@ -1094,7 +1105,7 @@ function buildSuites(rt) {
             let ev = evDoc(doc);
             const cylFace = ev.bodies[0].mesh.faces.findIndex(isCylFace);
             if (cylFace < 0) throw new Error('Cylinder face not found');
-            doc = runCmd('face-knurl', ev.doc, ev.bodies, { faces: [{ body: 0, face: cylFace }] }, { pattern: 'diamond', teeth: 24 });
+            doc = runCmd('face-knurl', ev.doc, ev.bodies, { faces: [{ body: 0, face: cylFace }] }, { pattern: 'diamond', count: 24 });
             ev = evDoc(doc, 'face-knurl diamond 24T');
             return assertSolidInvariants(ev.bodies[0], { maxTris: 120_000 });
           },
@@ -1212,7 +1223,7 @@ function buildSuites(rt) {
           run() {
             let doc = withIds({ ...emptyDoc(), nodes: [{ kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 25] }] });
             let ev = evDoc(doc);
-            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { thickness: 1.5 });
+            doc = runCmd('sheet-plate', ev.doc, ev.bodies, { sketches: [0] }, { t: 1.5 });
             ev = evDoc(doc);
             const edge = ev.bodies[0].mesh.edges.findIndex(e => e.straight && Math.abs(e.a[2] - 1.5) < 0.01 && Math.abs(e.b[2] - 1.5) < 0.01 && Math.abs(e.a[1]) < 0.01);
             doc = runCmd('sheet-flange', ev.doc, ev.bodies, { edges: [{ body: 0, edge }] }, { length: 15, angle: 90 });
@@ -1353,7 +1364,7 @@ function buildSuites(rt) {
               });
               let ev = evDoc(doc);
               const topFace = ev.bodies[0].mesh.faces.findIndex(f => f.kind === 'plane' && f.normal[2] > 0.99);
-              doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { thickness: t });
+              doc = runCmd('shell', ev.doc, ev.bodies, { faces: [{ body: 0, face: topFace }] }, { t });
               ev = evDoc(doc, `seed ${seed} shell(r=${r}, h=${h}, t=${t})`);
               const st = assertSolidInvariants(ev.bodies[0]);
               totalTris += st.tris;

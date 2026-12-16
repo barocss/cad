@@ -351,9 +351,14 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           }
           return { result: acc, patternSteps };
         };
-        const out = cut(0);
-        const b0 = brepOf({ solid: out.result }, at);
-        const final = (b0.bodies.length === 1 && b0.bodies[0].kind === 'solid' && checkBrep(b0, { strict: true }).valid) ? out : cut(0.05);
+        let final: { result: Solid; patternSteps: PatternStep[] };
+        try {
+          const out = cut(0);
+          const b0 = brepOf({ solid: out.result }, at);
+          final = (b0.bodies.length === 1 && b0.bodies[0].kind === 'solid' && checkBrep(b0, { strict: true }).valid) ? out : cut(0.05);
+        } catch {
+          final = cut(0.05);
+        }
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: final.patternSteps }] };
       };
     }

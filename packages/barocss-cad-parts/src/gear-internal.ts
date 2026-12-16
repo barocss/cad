@@ -204,6 +204,11 @@ export function internalGearDimensions(spec: InternalGearSpec): {
   if (!(x >= MIN_SHIFT && x <= MAX_SHIFT)) throw gearError('UNSUPPORTED_PROFILE_SHIFT', `an internal gear's profile shift ${x}: from ${MIN_SHIFT} to ${MAX_SHIFT} in this stage`);
   const j = spec.toothThicknessReduction ?? 0;
   if (!(Number.isFinite(j) && j >= 0)) throw gearError('INVALID_INPUT', 'toothThicknessReduction must be a number of mm, 0 or more');
+  const helical = spec.helixAngle !== undefined && spec.helixAngle !== 0;
+  const rawModule = helical ? spec.normalModule : spec.module;
+  if (!(typeof rawModule === 'number' && Number.isFinite(rawModule) && rawModule > 0 && rawModule <= 100)) {
+    throw gearError('INVALID_INPUT', `${helical ? 'normalModule' : 'module'} must be a positive finite number up to 100 mm`);
+  }
   const space = spaceSpecOf(spec);
   if (!((space.toothThicknessReduction ?? 0) >= 0)) throw gearError('INVALID_INPUT', `a thickness reduction of ${j} mm: at most ${(j + (space.toothThicknessReduction ?? 0)).toFixed(6)} mm in this stage (a quarter of the shift's tan α)`);
   let sd: ReturnType<typeof spurGearDimensions>;

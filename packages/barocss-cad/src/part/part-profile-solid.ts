@@ -416,8 +416,8 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         }
         const direction = rawDir as (1 | -1 | undefined);
         const hOpt = f.height === undefined ? undefined : dim(f.height as CadPartDim, 'height');
-        if (f.to === undefined && (hOpt === undefined || hOpt === 0)) {
-          fail('PARAMETER', 'height must be non-zero when to is not specified');
+        if (f.to === undefined && (hOpt === undefined || Math.abs(hOpt) < 1e-6)) {
+          fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude when to is not specified');
         }
         const fromObject = f.fromObject === undefined ? undefined : resolvePlaneOrPointBoundary(f.fromObject, 'extrude.fromObject', t, k);
         let toSpec: ExtrudeToSpec | undefined;
@@ -476,7 +476,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       }
 
       const h = dim(f.height as CadPartDim, 'height');
-      if (h === 0) fail('PARAMETER', 'height must not be zero');
+      if (Math.abs(h) < 1e-6) fail('PARAMETER', 'height must be at least 1e-6 mm in magnitude');
       if (draft === 0) return placed(frame, () => {
         const solid = prismaticFromProfile({ outer, ...(regions ? { regions } : {}), ...(holes ? { holes } : {}),
           ...(tags ? { sideTags: tags } : {}), height: Math.abs(h), from: h > 0 ? from : from + h, tag: at });
