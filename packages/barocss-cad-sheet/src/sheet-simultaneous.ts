@@ -543,6 +543,7 @@ function faceLoopPolys(
 
 /** Map a 2D point in normalized flat-pattern coordinates back onto the folded 3D sheet skin. */
 export function mapFlatPointToFolded(tree: SheetBendTree, pt2d: XY): FoldedSheetLocation | null {
+  if (!Number.isFinite(pt2d[0]) || !Number.isFinite(pt2d[1])) return null;
   // Prefer planar face matches first, then cylindrical bend strips
   for (const node of tree.nodes) {
     if (node.kind !== 'plane' || !node.plane) continue;
@@ -601,6 +602,7 @@ export function mapFlatPointToFolded(tree: SheetBendTree, pt2d: XY): FoldedSheet
 
 /** Map a 3D point lying on a named face of the folded sheet into normalized flat-pattern 2D coordinates. */
 export function mapFoldedPointToFlat(tree: SheetBendTree, faceName: string, pt3d: Point): XY | null {
+  if (!Number.isFinite(pt3d[0]) || !Number.isFinite(pt3d[1]) || !Number.isFinite(pt3d[2])) return null;
   const targetBase = baseName(faceName);
   const node = tree.nodes.find(n => n.faceName === faceName || baseName(n.faceName) === targetBase);
   if (!node) return null;

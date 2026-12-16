@@ -433,7 +433,7 @@ function fuzzModifiers(rng) {
   if (mod === 2) {
     // Shell with valid or adversarial wall thickness
     const t = rng() < 0.5 ? pick(rng, [-2, 0, 25, NaN, Infinity]) : randRange(rng, 0.8, 3.5);
-    const p = part('fuzz').box({ w: 24, d: 20, h: 16 }).shell(b => b.faces().top(), { thickness: t });
+    const p = part('fuzz').box({ w: 24, d: 20, h: 16 }).shell(b => b.faces().top(), { t });
     return { caseName: `shell(t=${t})`, brep: evaluateCadPart(p.doc).outputs[0]?.brep };
   }
   if (mod === 3) {

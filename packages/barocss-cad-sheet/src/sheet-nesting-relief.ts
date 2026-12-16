@@ -997,7 +997,31 @@ function dxfLwPolyline(layer: string, pts: readonly XY2D[], closed = true): stri
  * Exports a nested sheet layout into standard ASCII DXF with dedicated laser/CNC cut layers:
  * `SHEET_BORDER`, `CUT_OUTER`, `CUT_INNER`, and `PART_LABEL`.
  */
+function assertFiniteNestedSheet(sheet: NestedSheetSummary, caller: string): void {
+  if (!Number.isFinite(sheet.widthMM) || !(sheet.widthMM > 0) || !Number.isFinite(sheet.heightMM) || !(sheet.heightMM > 0)) {
+    throw new RangeError(`${caller}: sheet widthMM and heightMM must be finite positive numbers (got ${String(sheet.widthMM)}x${String(sheet.heightMM)})`);
+  }
+  for (const pl of sheet.placements) {
+    if (!pl.bounds.every(Number.isFinite)) {
+      throw new RangeError(`${caller}: placement "${pl.partId}" has non-finite bounds`);
+    }
+    for (const pt of pl.outer) {
+      if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+        throw new RangeError(`${caller}: placement "${pl.partId}" has non-finite outer coordinates`);
+      }
+    }
+    for (const hole of pl.holes) {
+      for (const pt of hole) {
+        if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+          throw new RangeError(`${caller}: placement "${pl.partId}" has non-finite hole coordinates`);
+        }
+      }
+    }
+  }
+}
+
 export function exportNestedSheetDxf(sheet: NestedSheetSummary): string {
+  assertFiniteNestedSheet(sheet, 'exportNestedSheetDxf');
   const entities: string[] = [];
   entities.push(dxfLwPolyline('SHEET_BORDER', [
     [0, 0],
@@ -1045,6 +1069,7 @@ const NEST_PALETTE = ['#3b82f6', '#10b981', '#f59e0b', '#a855f7', '#06b6d4', '#e
  * placed part polygons, inner cutout holes, part labels, and utilization header).
  */
 export function exportNestedSheetSvg(sheet: NestedSheetSummary): string {
+  assertFiniteNestedSheet(sheet, 'exportNestedSheetSvg');
   const pad = Math.max(20, sheet.widthMM * 0.03);
   const headerH = Math.max(40, sheet.heightMM * 0.07);
   const vbW = sheet.widthMM + pad * 2;

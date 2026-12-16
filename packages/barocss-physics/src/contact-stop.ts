@@ -153,7 +153,16 @@ function quickselect(order: Uint32Array, centers: Float64Array, axis: number, lo
 export function buildContactStopBvh(mesh: ContactStopMesh, leafSize = 4): ContactStopBvh {
   const P = mesh.positions instanceof Float64Array ? mesh.positions : Float64Array.from(mesh.positions);
   const I = mesh.indices instanceof Uint32Array ? mesh.indices : Uint32Array.from(mesh.indices);
+  const nv = Math.floor(P.length / 3);
   const nt = Math.floor(I.length / 3);
+  if (nt <= 0 || nv < 3) {
+    throw new RangeError(`buildContactStopBvh: mesh must contain at least 1 triangle (got ${nv} vertices, ${nt} triangles)`);
+  }
+  for (let i = 0; i < nv * 3; i++) {
+    if (!Number.isFinite(P[i])) {
+      throw new RangeError(`buildContactStopBvh: non-finite vertex coordinate at index ${i}`);
+    }
+  }
   const leaf = Number.isFinite(leafSize) ? Math.max(1, Math.floor(leafSize)) : 4;
 
   const triNormals = new Float64Array(3 * nt);
@@ -169,6 +178,9 @@ export function buildContactStopBvh(mesh: ContactStopMesh, leafSize = 4): Contac
     const i0 = I[3 * t];
     const i1 = I[3 * t + 1];
     const i2 = I[3 * t + 2];
+    if (i0 >= nv || i1 >= nv || i2 >= nv) {
+      throw new RangeError(`buildContactStopBvh: triangle ${t} has out-of-bounds vertex index (${i0}, ${i1}, ${i2}) for ${nv} vertices`);
+    }
     const a = 3 * i0;
     const b = 3 * i1;
     const c = 3 * i2;
@@ -1750,6 +1762,12 @@ export function minDistanceBetweenBvhs(
   b: ContactStopBvh,
   upperBound = Infinity,
 ): BvhDistanceResult {
+  if (!Number.isFinite(offsetA[0]) || !Number.isFinite(offsetA[1]) || !Number.isFinite(offsetA[2])) {
+    throw new RangeError(`minDistanceBetweenBvhs: offsetA must be finite (got [${offsetA[0]}, ${offsetA[1]}, ${offsetA[2]}])`);
+  }
+  if (Number.isNaN(upperBound) || upperBound < 0) {
+    throw new RangeError(`minDistanceBetweenBvhs: upperBound must be non-negative (got ${String(upperBound)})`);
+  }
   minDistanceBetweenBvhsInternal(
     a, offsetA[0], offsetA[1], offsetA[2], b,
     upperBound, -1, false, 0, 0, 0, -1, -1, distResTmp,

@@ -299,16 +299,38 @@ export function analyzeMoldParting(
   mesh: MoldMeshInput,
   options: MoldDraftAnalysisOptions = {},
 ): MoldPartingAnalysisResult {
-  const pull = normalize3(options.pullDirection ?? [0, 0, 1]);
-  const minDraftDeg = Math.max(0, options.minDraftAngleDeg ?? 1.5);
-  const vertTolDeg = Math.max(0.01, options.verticalToleranceDeg ?? 0.5);
+  const rawPull = options.pullDirection ?? [0, 0, 1];
+  if (!Number.isFinite(rawPull[0]) || !Number.isFinite(rawPull[1]) || !Number.isFinite(rawPull[2]) || Math.hypot(rawPull[0], rawPull[1], rawPull[2]) <= 1e-12) {
+    throw new RangeError('analyzeMoldParting: pullDirection must be a finite non-zero 3D vector');
+  }
+  const rawMinDraft = options.minDraftAngleDeg ?? 1.5;
+  if (!Number.isFinite(rawMinDraft) || rawMinDraft < 0 || rawMinDraft >= 90) {
+    throw new RangeError(`analyzeMoldParting: minDraftAngleDeg must be finite in [0, 90) (got ${String(rawMinDraft)})`);
+  }
+  const rawVertTol = options.verticalToleranceDeg ?? 0.5;
+  if (!Number.isFinite(rawVertTol) || rawVertTol <= 0 || rawVertTol >= 90) {
+    throw new RangeError(`analyzeMoldParting: verticalToleranceDeg must be finite in (0, 90) (got ${String(rawVertTol)})`);
+  }
+  const rawPressure = options.cavityPressureMPa ?? 40;
+  if (!Number.isFinite(rawPressure) || rawPressure <= 0) {
+    throw new RangeError(`analyzeMoldParting: cavityPressureMPa must be finite and positive (got ${String(rawPressure)})`);
+  }
+  const pull = normalize3(rawPull);
+  const minDraftDeg = rawMinDraft;
+  const vertTolDeg = Math.max(0.01, rawVertTol);
   const vertSin = Math.sin((vertTolDeg * Math.PI) / 180);
   const detectUndercuts = options.detectUndercuts ?? true;
-  const cavityPressureMPa = Math.max(1, options.cavityPressureMPa ?? 40);
+  const cavityPressureMPa = Math.max(1, rawPressure);
 
   const pos = mesh.positions;
   const idx = mesh.indices;
+  const vertCount = Math.floor(pos.length / 3);
   const triCount = Math.floor(idx.length / 3);
+  for (let i = 0; i < vertCount * 3; i++) {
+    if (!Number.isFinite(pos[i])) {
+      throw new RangeError(`analyzeMoldParting: non-finite vertex coordinate at index ${i}`);
+    }
+  }
 
   interface TriGeom {
     readonly i: number;

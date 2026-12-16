@@ -272,15 +272,19 @@ export function solveKabschAlignment(
   const pc: [number, number, number] = [0, 0, 0];
   const qc: [number, number, number] = [0, 0, 0];
   for (let i = 0; i < n; i++) {
+    const sp = source[i], tp = target[i];
+    if (!Number.isFinite(sp[0]) || !Number.isFinite(sp[1]) || !Number.isFinite(sp[2]) || !Number.isFinite(tp[0]) || !Number.isFinite(tp[1]) || !Number.isFinite(tp[2])) {
+      throw new RangeError(`solveKabschAlignment: non-finite point coordinate at index ${i}`);
+    }
     const w = weights ? weights[i] : 1;
-    if (w < 0) throw new Error('Point weights must be non-negative.');
+    if (!Number.isFinite(w) || w < 0) throw new Error('Point weights must be finite and non-negative.');
     wSum += w;
-    pc[0] += w * source[i][0];
-    pc[1] += w * source[i][1];
-    pc[2] += w * source[i][2];
-    qc[0] += w * target[i][0];
-    qc[1] += w * target[i][1];
-    qc[2] += w * target[i][2];
+    pc[0] += w * sp[0];
+    pc[1] += w * sp[1];
+    pc[2] += w * sp[2];
+    qc[0] += w * tp[0];
+    qc[1] += w * tp[1];
+    qc[2] += w * tp[2];
   }
   if (wSum <= 0) throw new Error('Sum of weights must be positive.');
   pc[0] /= wSum;
@@ -384,14 +388,32 @@ export function runIcpRegistration(
   if (source.length === 0 || target.length === 0) {
     throw new Error('source and target point clouds must be non-empty.');
   }
+  for (let i = 0; i < source.length; i++) {
+    const p = source[i];
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new RangeError(`runIcpRegistration: non-finite source point at index ${i}`);
+    }
+  }
+  for (let i = 0; i < target.length; i++) {
+    const p = target[i];
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+      throw new RangeError(`runIcpRegistration: non-finite target point at index ${i}`);
+    }
+  }
   const maxIterations = Math.max(1, Math.round(options.maxIterations ?? 50));
   const tolerance = options.tolerance ?? 1e-7;
+  if (!Number.isFinite(tolerance) || tolerance < 0) {
+    throw new RangeError(`runIcpRegistration: tolerance must be finite and non-negative (got ${String(tolerance)})`);
+  }
+  if (options.maxCorrespondenceDistance !== undefined && (!Number.isFinite(options.maxCorrespondenceDistance) || options.maxCorrespondenceDistance <= 0)) {
+    throw new RangeError(`runIcpRegistration: maxCorrespondenceDistance must be finite and positive (got ${String(options.maxCorrespondenceDistance)})`);
+  }
   const maxDistSq =
     options.maxCorrespondenceDistance !== undefined
       ? options.maxCorrespondenceDistance * options.maxCorrespondenceDistance
       : Infinity;
   const trimRatio = options.trimRatio ?? 1.0;
-  if (trimRatio <= 0 || trimRatio > 1) {
+  if (!Number.isFinite(trimRatio) || trimRatio <= 0 || trimRatio > 1) {
     throw new Error('trimRatio must be in (0, 1].');
   }
 
