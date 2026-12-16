@@ -846,10 +846,16 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
   const extent = P.reduce((m, q) => Math.max(m, Math.abs(q[0]), Math.abs(q[1])), 1), rho = Math.max(1e-4 * extent, 1e3 * tol);
   for (const f of faces) {
     if (!f.cap) continue;
-    const at = new Map<number, Set<string>>();
-    for (const l of f.loops) for (const u of l.uses) { const p = Number(u.start.split('_')[0]), ids = at.get(p) ?? new Set<string>(); ids.add(vertexOf(u.start, u.startRoot!)); at.set(p, ids); }
-    // Opposite right-angle sectors occupy exactly half the probe circle and still pinch along the line (D482).
-    for (const [p, ids] of at) if (ids.size > 1 && materialAround(f.cap.region, P[p], rho) >= 0.5)
+    const at = new Map<number, Set<string>>(), innerHits = new Map<number, number>();
+    for (const l of f.loops) for (const u of l.uses) {
+      const p = Number(u.start.split('_')[0]), ids = at.get(p) ?? new Set<string>();
+      ids.add(vertexOf(u.start, u.startRoot!));
+      at.set(p, ids);
+      if (l.kind === 'inner') innerHits.set(p, (innerHits.get(p) ?? 0) + 1);
+    }
+    // Opposite right-angle sectors occupy half the probe circle (D482); two inner holes tangent at one point pinch
+    // even when circular curvature leaves < 0.5 solid fraction in the probe circle, while D195 crescent has innerHits=0.
+    for (const [p, ids] of at) if (ids.size > 1 && (materialAround(f.cap.region, P[p], rho) >= 0.5 || (innerHits.get(p) ?? 0) >= 2))
       throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`);
   }
 

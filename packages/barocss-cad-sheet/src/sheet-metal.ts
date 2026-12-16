@@ -6,14 +6,34 @@ import { isFrom, kernelRefusal, type KernelError } from '@barocss/cad/plugin';
 // neutral layer at R + K·T (K the K-factor, defined by the bend allowance below). These are the closed forms; real K
 // values come from a shop's bend tests and are never built in (D115's data rules).
 
+function assertBendGeometry(name: string, angle: number, radius: number, thickness: number): void {
+  if (!Number.isFinite(angle) || !(angle > 0)) {
+    throw sheetMetalError('PARAMETER', `${name} requires a finite positive bend angle in radians (got ${String(angle)})`);
+  }
+  if (!Number.isFinite(radius) || !(radius >= 0) || !Number.isFinite(thickness) || !(thickness > 0)) {
+    throw sheetMetalError('PARAMETER', `${name} requires finite radius >= 0 and thickness > 0 (got R=${String(radius)}, T=${String(thickness)})`);
+  }
+}
+
 /** The developed length of a bend, θ (radians) at the neutral radius: BA = θ(R + K·T). */
-export const bendAllowance = (angle: number, radius: number, thickness: number, kFactor: number): number => angle * (radius + kFactor * thickness);
+export const bendAllowance = (angle: number, radius: number, thickness: number, kFactor: number): number => {
+  assertBendGeometry('bendAllowance', angle, radius, thickness);
+  if (!Number.isFinite(kFactor) || kFactor < 0 || kFactor > 1) {
+    throw sheetMetalError('PARAMETER', `bendAllowance requires finite kFactor in [0, 1] (got ${String(kFactor)})`);
+  }
+  return angle * (radius + kFactor * thickness);
+};
 /** The outside setback, from a bend's tangent line to its outer virtual sharp: OSSB = (R + T)·tan(θ/2) (undefined for θ >= π). */
-export const outsideSetback = (angle: number, radius: number, thickness: number): number => (
-  angle >= Math.PI - 1e-6 ? Number.NaN : (radius + thickness) * Math.tan(angle / 2)
-);
+export const outsideSetback = (angle: number, radius: number, thickness: number): number => {
+  assertBendGeometry('outsideSetback', angle, radius, thickness);
+  return angle >= Math.PI - 1e-6 ? Number.NaN : (radius + thickness) * Math.tan(angle / 2);
+};
 /** The bend deduction: BD = 2·OSSB − BA (undefined for θ >= π where no outer virtual sharp exists, e.g. 180°/220°/250° hems). */
 export const bendDeduction = (angle: number, radius: number, thickness: number, kFactor: number): number => {
+  assertBendGeometry('bendDeduction', angle, radius, thickness);
+  if (!Number.isFinite(kFactor) || kFactor < 0 || kFactor > 1) {
+    throw sheetMetalError('PARAMETER', `bendDeduction requires finite kFactor in [0, 1] (got ${String(kFactor)})`);
+  }
   const ossb = outsideSetback(angle, radius, thickness);
   return Number.isFinite(ossb) ? 2 * ossb - bendAllowance(angle, radius, thickness, kFactor) : Number.NaN;
 };

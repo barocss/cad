@@ -195,6 +195,9 @@ export function unstitchSurfaceSheet(options: UnstitchSurfaceSheetOptions): Unst
   }
 
   const allPts = src.vertices.map(v => v.point);
+  if (options.tolerance !== undefined && (!Number.isFinite(options.tolerance) || !(options.tolerance > 0))) {
+    throw new UnstitchSurfaceError('PARAMETER', `unstitch tolerance must be a finite positive number (got ${String(options.tolerance)})`);
+  }
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
 
   const faceById = new Map(src.faces.map(f => [f.id, f]));

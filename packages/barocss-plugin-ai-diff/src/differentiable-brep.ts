@@ -257,7 +257,7 @@ interface InternalBoxEnvelope {
 }
 
 function diffBrepFail(message: string): never {
-  throw new BarocssError(`[INVALID_INPUT] ${message}`, 'INVALID_INPUT');
+  throw new BarocssError('INVALID_INPUT', `[INVALID_INPUT] ${message}`);
 }
 
 function diffBrepConst(v: number, n: number): InternalDual {

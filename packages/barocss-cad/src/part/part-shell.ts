@@ -239,7 +239,10 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
             throw cause;
           }
         }
-        return { kind: 'solid', parts: [shellOf(part, thickness, names, at, fail)] };
+        const shelled = shellOf(part, thickness, names, at, fail);
+        const isEmpty = shelled.solid.kind === 'upright' ? shelled.solid.solid.slabs.length === 0 : shelled.solid.brep.bodies.length === 0;
+        if (isEmpty) fail('PARAMETER', 'shell opening leaves no solid body');
+        return { kind: 'solid', parts: [shelled] };
       };
     }
     case 'shell-walls': {
