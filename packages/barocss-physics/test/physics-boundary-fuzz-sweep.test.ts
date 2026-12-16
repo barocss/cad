@@ -86,7 +86,7 @@ test('Sweep #6 contact-stop BVH & swept contact guard NaN/Infinity leafSize, sta
     assert.equal(bvh.triangleCount, 1);
   }
 
-  // Non-finite startOffset or zero/NaN direction must safely return zero-motion no-op
+  // Zero direction returns zero-motion no-op; non-finite startOffset / delta throw RangeError (#4270)
   const zeroDir = querySweptContact({
     moving: unitTriMesh,
     obstacles: [unitTriMesh],
@@ -97,20 +97,24 @@ test('Sweep #6 contact-stop BVH & swept contact guard NaN/Infinity leafSize, sta
   assert.equal(zeroDir.requestedDistance, 0);
   assert.equal(zeroDir.stopped, false);
 
-  const nanOffset = querySweptContact({
-    moving: unitTriMesh,
-    obstacles: [unitTriMesh],
-    delta: [10, 0, 0],
-    startOffset: [Number.NaN, 0, 0],
-  });
-  assert.equal(nanOffset.tHit, 0);
-  assert.equal(nanOffset.requestedDistance, 0);
+  assert.throws(
+    () =>
+      querySweptContact({
+        moving: unitTriMesh,
+        obstacles: [unitTriMesh],
+        delta: [10, 0, 0],
+        startOffset: [Number.NaN, 0, 0],
+      }),
+    RangeError,
+  );
 
-  const infDelta = querySweptContact({
-    moving: unitTriMesh,
-    obstacles: [unitTriMesh],
-    delta: [Infinity, 0, 0],
-  });
-  assert.equal(infDelta.tHit, 0);
-  assert.equal(infDelta.requestedDistance, 0);
+  assert.throws(
+    () =>
+      querySweptContact({
+        moving: unitTriMesh,
+        obstacles: [unitTriMesh],
+        delta: [Infinity, 0, 0],
+      }),
+    RangeError,
+  );
 });
