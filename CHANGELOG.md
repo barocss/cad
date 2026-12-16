@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.39] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #49–#51 (9 Core Boolean, Surface, Sew, SubD, Facet-Boolean & Physics MBD P1 Fixes; Zero Open Engine QA P0s)
+- **Core Boolean, Surface & Sew Kernel Fixes (`@barocss/cad`)**:
+  - **Freeform NURBS Box-Trim Micro-Overshoot Pruning (`trimSurfaceSheet`) (#4576, #4579)**: Pruned microscopic corner-overshoot detours/hairpins (`<= max(50*tol, 1e-3 mm)` in 3D) whose surrounding macroscopic segments already meet at the corner vertex and filtered microscopic corner-sliver holes when macroscopic division succeeded, restoring strict-valid `outside`/`inside` closed-box trimming on freeform NURBS lofts while preserving macroscopic dangling partial-cut rejection (`#4406`).
+  - **Internal Shared Edge-Name Deduplication in `sewBreps` (#4578, #4579)**: Deduplicated preserved internal shared edge names (`uses.length === 2`) via `seenEdgeNames` (`#2`, `#3`, ...) matching face-name deduplication and guarded both against pre-suffixed collisions so sewing 2+ default-id multi-face sheets never fails `assertValidBrep`.
+  - **Coplanar Top 3-Way Boolean Union Associativity (`booleanAnalytic`) (#4283, #4579)**: Included cut endpoints `0` and `1` in `PARTLY_OFF_AT` so `cleanCuts` never drops a cut running mostly along an existing boundary edge while extending past a boundary vertex into the face interior, restoring `(A ∪ B) ∪ C = A ∪ (B ∪ C)` associativity (`< 1e-10 mm³` volume parity).
+  - **Symmetric Micro-Tilt Planar Coplanarity in `booleanAnalytic` (#4249, #4580)**: Made `mergePieces` plane matching strictly symmetric over combined face extents (`len(cross(A.n, B.n)) * combinedDiag <= tol` plus symmetric interior-point checks at `a.key`/`b.key`) and symmetrized `minParallelPlanarMicroGap`, restoring operand-order commutativity across `1e-6 rad`, `0.0005 rad`, and `0.001 rad` micro-rotated overlapping boxes.
+  - **Proactive Near-Coplanar Drift Snapping in `booleanTolerant` (#4333, #4581)**: Executed `coplanar-snapped` proactively before `direct` whenever `near-coplanar-drift` is detected within `nearCoplanarSnapMM` (while immediately propagating `BrepError('INPUT')`), eliminating `1e-5 mm` sliver faces and watertight T-junctions into clean 6-face watertight solids (`tJunctionCount === 0`).
+  - **Watertight SubD, Facet-Boolean & Ruled Loft Boolean Regression Gates (#4315, #4308, #4332, #4580, #4581)**: Locked concave L-shaped quad SubD → NURBS watertight tessellation (`closed: true`, `nonManifoldEdges: 0`), faceted torus & cone frustum `facetBoolean` strict edge tolerances across all 3 operations, and ruled loft × box/cylinder `coTessellateBrepWatertight` (`isWatertight: true`, `eulerCharacteristic: 2`) behind permanent kernel tests.
+- **Physics MBD Numerical Stability & Input Guards (`@barocss/physics`)**:
+  - **Cam-Follower MBD RK4 Spectral Stability & Non-Negative Lift Validation (`simulateCamFollowerMbd`) (#4277, #4580)**: Enforced `segments[i].toLiftMM >= 0` (`RangeError` on base-circle-penetrating negative lift), computed linearized Hertzian contact + spring + damping spectral radius to auto-refine substeps into the explicit RK4 stability region within budget or throw `RangeError` when exceeded, and added an in-loop non-finite divergence guard so `NaN` samples and bogus `maxContactForceN: 0` are never silently returned.
+
 ## [0.5.38] - 2026-12-17
 
 ### Highlights — Engine Deep QA & Assembly Kernel Batches #46–#48 (14 Security/DoS, Assembly, Surface, Blend, SubD, STEP, CFD & Input-Guard Fixes; 2 P0s + 7 P1s + 5 P2s; Zero Open Engine QA P0s)
