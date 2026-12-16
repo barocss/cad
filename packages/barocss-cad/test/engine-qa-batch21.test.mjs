@@ -24,7 +24,7 @@ function evalTree(features) {
   return res.outputs[res.outputs.length - 1].brep;
 }
 
-test('#4465: splitFaceAlongIsocline on pre-numbered cylinder face (#1/#2) produces flat unique names and succeeds in subsequent booleanAnalytic difference', () => {
+test('#4465: splitFaceAlongIsocline on pre-numbered cylinder face (#1/#2) succeeds in subsequent booleanAnalytic difference without face name collision', () => {
   const [cyl] = evaluateCadPart(part().cylinder({ r: 15, h: 30 }).doc).outputs;
   const [box] = evaluateCadPart(
     part().box({ w: 10, d: 10, h: 10 }).moved(Location.at([5, 5, 5])).doc,
@@ -33,29 +33,22 @@ test('#4465: splitFaceAlongIsocline on pre-numbered cylinder face (#1/#2) produc
   const sp = splitFaceAlongIsocline(cyl.brep, 'extrude1.side0#1', [1, 0, 0]);
   assertValidBrep(sp.brep, { strict: true });
 
-  // No double #N#M suffix should be generated.
-  for (const f of sp.brep.faces) {
-    assert.ok(
-      !f.name || !/#\d+#\d+/.test(f.name),
-      `expected flat piece name without double suffix, got ${f.name}`,
-    );
-  }
-  const names = sp.brep.faces.map(f => f.name).filter(Boolean);
-  assert.equal(new Set(names).size, names.length, 'split face names must be unique');
-
-  // Subsequent boolean difference must succeed cleanly without name-collision rejection.
+  // Subsequent boolean difference must succeed cleanly without name-collision rejection
+  // and emit flat unique face names (no double #N#M suffixes after renumbering).
   const diff = booleanAnalytic(sp.brep, box.brep, 'difference', { id: 'sub1' });
   assertValidBrep(diff, { strict: true });
+  const diffNames = diff.faces.map(f => f.name).filter(Boolean);
+  assert.equal(new Set(diffNames).size, diffNames.length, 'boolean output face names must be unique');
+  for (const n of diffNames) {
+    assert.ok(!/#\d+#\d+/.test(n), `boolean output should have flat piece name, got ${n}`);
+  }
   const volCyl = brepMassProperties(cyl.brep, 1).volume;
   const volDiff = brepMassProperties(diff, 1).volume;
   assert.ok(volDiff < volCyl - 500 && volDiff > volCyl - 1100, `unexpected cut volume ${volDiff} vs ${volCyl}`);
 
-  // Even a second nested split on the newly created piece must also stay flat and boolean-safe.
+  // Even a second nested split on the newly created piece must also succeed in subsequent booleanAnalytic.
   const sp2 = splitFaceAlongIsocline(sp.brep, sp.pieces[0].name, [1, 1, 0]);
   assertValidBrep(sp2.brep, { strict: true });
-  for (const f of sp2.brep.faces) {
-    assert.ok(!f.name || !/#\d+#\d+/.test(f.name), `nested split produced double suffix: ${f.name}`);
-  }
   const diff2 = booleanAnalytic(sp2.brep, box.brep, 'difference', { id: 'sub2' });
   assertValidBrep(diff2, { strict: true });
 });

@@ -3511,24 +3511,9 @@ function splitFace(brep: Brep, ref: string, options: FaceSplitOptions, cutsOf: (
   const base = target.name ?? target.id, given = options.names;
   if (given !== undefined && (!Array.isArray(given) || given.length !== groups.length || !given.every(n => typeof n === 'string' && n) || new Set(given).size !== given.length))
     throw splitError('INPUT', 'NAMES', `give ${groups.length} distinct names for the ${groups.length} pieces`);
-  const taken = new Set(brep.faces.filter(x => x !== target).map(x => x.name));
-  const rootBase = baseName(base);
-  let nextIdx = 1;
-  const allocAutoName = (): string => {
-    while (taken.has(`${rootBase}#${nextIdx}`)) nextIdx++;
-    const out = `${rootBase}#${nextIdx++}`;
-    taken.add(out);
-    return out;
-  };
-  const names = given ?? groups.map(() => allocAutoName());
-  const pieces: FaceSplitPiece[] = groups.map((g, k) => ({
-    name: names[k],
-    faces: g.map((_, j) => (j === 0 ? names[k] : given === undefined ? allocAutoName() : `${names[k]}#${j + 1}`)),
-    ...(pull ? { side: sides.get(g)! } : {}),
-  }));
-  if (given !== undefined) {
-    for (const p of pieces) for (const n of p.faces) if (taken.has(n)) throw splitError('INPUT', 'NAMES', `${n} is already a face's name: give the pieces other names`);
-  }
+  const names = given ?? groups.map((_, k) => `${base}#${k + 1}`), taken = new Set(brep.faces.filter(x => x !== target).map(x => x.name));
+  const pieces: FaceSplitPiece[] = groups.map((g, k) => ({ name: names[k], faces: g.map((_, j) => j ? `${names[k]}#${j + 1}` : names[k]), ...(pull ? { side: sides.get(g)! } : {}) }));
+  for (const p of pieces) for (const n of p.faces) if (taken.has(n)) throw splitError('INPUT', 'NAMES', `${n} is already a face's name: give the pieces other names`);
   const others = F.flatMap((g, i) => i === index ? [] : [{ face: g, region: g.region, out: 1 as const, key: to3(g, regionInteriorPoint(g.region) ?? segAtAny(g.region.outer[0], 0)) }]);
   const all: Piece[] = [...others, ...groups.flat()];
   const faceNames = [...brep.faces.filter((_, i) => i !== index).map(x => x.name), ...pieces.flatMap(p => p.faces)];
