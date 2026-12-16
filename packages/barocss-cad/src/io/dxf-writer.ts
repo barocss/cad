@@ -280,17 +280,43 @@ function bulges(b: readonly number[] | undefined, n: number, what: string): void
   for (const x of b) num(x, `${what} bulge`);
 }
 
-function checkCycles(blocks: Map<string, DxfBlock>): void {
+function checkCycles(blocks: Map<string, DxfBlock>): string[] {
   const state = new Map<string, 1 | 2>();
-  const visit = (name: string, path: string[]): void => {
-    const s = state.get(name);
-    if (s === 2) return;
-    if (s === 1) throw dxfWriteError('BLOCK_CYCLE', `blocks insert each other: ${[...path, name].join(' → ')}`);
-    state.set(name, 1);
-    for (const e of blocks.get(name)!.entities) if (e.type === 'insert') visit(e.block, [...path, name]);
-    state.set(name, 2);
-  };
-  for (const name of blocks.keys()) visit(name, []);
+  const postOrder: string[] = [];
+  const stack: Array<{ name: string; entities: readonly DxfEntity[]; index: number }> = [];
+
+  for (const startName of blocks.keys()) {
+    if (state.get(startName) === 2) continue;
+    state.set(startName, 1);
+    stack.push({ name: startName, entities: blocks.get(startName)!.entities, index: 0 });
+
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      let pushed = false;
+      while (frame.index < frame.entities.length) {
+        const e = frame.entities[frame.index++];
+        if (e.type !== 'insert') continue;
+        const s = state.get(e.block);
+        if (s === 1) {
+          const cyclePath = [...stack.map(f => f.name), e.block].join(' → ');
+          throw dxfWriteError('BLOCK_CYCLE', `blocks insert each other: ${cyclePath}`);
+        }
+        if (s === 2) continue;
+        const target = blocks.get(e.block);
+        if (!target) continue;
+        state.set(e.block, 1);
+        stack.push({ name: e.block, entities: target.entities, index: 0 });
+        pushed = true;
+        break;
+      }
+      if (!pushed) {
+        state.set(frame.name, 2);
+        postOrder.push(frame.name);
+        stack.pop();
+      }
+    }
+  }
+  return postOrder;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -410,21 +436,76 @@ function insertXf(t: Xf, e: Extract<DxfEntity, { type: 'insert' }>, base: DxfXY)
   return [t[0] * a + t[1] * cc, t[0] * b + t[1] * d, t[2] * a + t[3] * cc, t[2] * b + t[3] * d, t[0] * ex + t[1] * fy + t[4], t[2] * ex + t[3] * fy + t[5]];
 }
 
-function entityExtents(e: DxfEntity, box: Box, blocks: Map<string, DxfBlock>, t: Xf): void {
-  switch (e.type) {
-    case 'line': put(box, t, e.a[0], e.a[1]); put(box, t, e.b[0], e.b[1]); return;
-    // (A circle's or ellipse's whole square: extents only set the first view.)
-    case 'circle': case 'arc':
-      for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * e.radius, e.center[1] + sy * e.radius);
-      return;
-    case 'ellipse': { const r = Math.hypot(e.major[0], e.major[1]); for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * r, e.center[1] + sy * r); return; }
-    case 'lwpolyline': case 'solid': for (const p of e.points) put(box, t, p[0], p[1]); return;
-    case 'spline': for (const p of e.control) put(box, t, p[0], p[1]); return;
-    case 'text': case 'mtext': put(box, t, e.at[0], e.at[1]); return;
-    case 'hatch': for (const l of e.loops) for (const p of l.points) put(box, t, p[0], p[1]); return;
-    case 'dimension': for (const b of e.block) entityExtents(b, box, blocks, t); return;
-    case 'insert': { const b = blocks.get(e.block)!, inner = insertXf(t, e, b.base ?? [0, 0]); for (const x of b.entities) entityExtents(x, box, blocks, inner); return; }
+function entityExtents(
+  root: DxfEntity,
+  box: Box,
+  blocks: Map<string, DxfBlock>,
+  rootTransform: Xf,
+  blockBoxes?: Map<string, Box>,
+): void {
+  const MAX_EXACT_EXTENT_VISITS = 50_000;
+  const stack: Array<{ e: DxfEntity; t: Xf }> = [{ e: root, t: rootTransform }];
+  let visits = 0;
+
+  while (stack.length > 0) {
+    const { e, t } = stack.pop()!;
+    switch (e.type) {
+      case 'line': put(box, t, e.a[0], e.a[1]); put(box, t, e.b[0], e.b[1]); break;
+      // (A circle's or ellipse's whole square: extents only set the first view.)
+      case 'circle': case 'arc':
+        for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * e.radius, e.center[1] + sy * e.radius);
+        break;
+      case 'ellipse': { const r = Math.hypot(e.major[0], e.major[1]); for (const sx of [-1, 1]) for (const sy of [-1, 1]) put(box, t, e.center[0] + sx * r, e.center[1] + sy * r); break; }
+      case 'lwpolyline': case 'solid': for (const p of e.points) put(box, t, p[0], p[1]); break;
+      case 'spline': for (const p of e.control) put(box, t, p[0], p[1]); break;
+      case 'text': case 'mtext': put(box, t, e.at[0], e.at[1]); break;
+      case 'hatch': for (const l of e.loops) for (const p of l.points) put(box, t, p[0], p[1]); break;
+      case 'dimension':
+        for (let i = e.block.length - 1; i >= 0; i--) stack.push({ e: e.block[i], t });
+        break;
+      case 'insert': {
+        const b = blocks.get(e.block)!;
+        const inner = insertXf(t, e, b.base ?? [0, 0]);
+        if (++visits > MAX_EXACT_EXTENT_VISITS && blockBoxes) {
+          const bb = blockBoxes.get(e.block);
+          if (bb && !bb.empty) {
+            put(box, inner, bb.x0, bb.y0);
+            put(box, inner, bb.x0, bb.y1);
+            put(box, inner, bb.x1, bb.y0);
+            put(box, inner, bb.x1, bb.y1);
+          }
+        } else {
+          for (let i = b.entities.length - 1; i >= 0; i--) stack.push({ e: b.entities[i], t: inner });
+        }
+        break;
+      }
+    }
   }
+}
+
+function computeBlockExtents(blocks: Map<string, DxfBlock>, postOrder: readonly string[]): Map<string, Box> {
+  const out = new Map<string, Box>();
+  for (const name of postOrder) {
+    const b = blocks.get(name)!;
+    const bb = new Box();
+    for (const e of b.entities) {
+      if (e.type === 'insert') {
+        const child = blocks.get(e.block)!;
+        const childBox = out.get(e.block);
+        if (childBox && !childBox.empty) {
+          const inner = insertXf(IDENTITY, e, child.base ?? [0, 0]);
+          put(bb, inner, childBox.x0, childBox.y0);
+          put(bb, inner, childBox.x0, childBox.y1);
+          put(bb, inner, childBox.x1, childBox.y0);
+          put(bb, inner, childBox.x1, childBox.y1);
+        }
+      } else {
+        entityExtents(e, bb, blocks, IDENTITY, out);
+      }
+    }
+    out.set(name, bb);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -662,17 +743,20 @@ export function writeDxf(doc: DxfDocument, options: DxfWriteOptions = {}): DxfWr
     }
   }
   for (const s of styles) { unique(ctx.styles, s.name, 'text style'); if (typeof s.font !== 'string' || !s.font) throw dxfWriteError('BAD_ENTITY', `text style ${s.name} font`); }
+  const blockNames = new Set<string>();
   for (const b of userBlocks) {
     if (b.name.startsWith('*')) throw dxfWriteError('BAD_NAME', `block ${JSON.stringify(b.name)}: names starting * are the writer's own`);
-    const names = new Set(ctx.blocks.keys()); unique(names, b.name, 'block'); ctx.blocks.set(b.name, b);
+    unique(blockNames, b.name, 'block');
+    ctx.blocks.set(b.name, b);
     if (b.base) finite(b.base, `block ${b.name} base`);
   }
   for (const b of userBlocks) for (const e of b.entities) checkEntity(e, ctx, true);
-  checkCycles(ctx.blocks);
+  const blockPostOrder = checkCycles(ctx.blocks);
+  const blockBoxes = computeBlockExtents(ctx.blocks, blockPostOrder);
   for (const e of doc.entities) checkEntity(e, ctx, false);
 
   const box = new Box();
-  for (const e of doc.entities) entityExtents(e, box, ctx.blocks, IDENTITY);
+  for (const e of doc.entities) entityExtents(e, box, ctx.blocks, IDENTITY, blockBoxes);
   const extents = box.empty ? null : { min: [box.x0, box.y0] as [number, number], max: [box.x1, box.y1] as [number, number] };
   const dims = doc.entities.filter((e): e is Extract<DxfEntity, { type: 'dimension' }> => e.type === 'dimension');
   const dimBlocks = dims.map((_, k) => `*D${k + 1}`);

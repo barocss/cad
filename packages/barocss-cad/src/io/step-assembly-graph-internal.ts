@@ -425,20 +425,36 @@ export function resolveStepAssemblyGraph(
     pdOrder.unshift(rootKey);
   }
 
-  // Cycle check + reachable order from rootKey.
-  const visiting = new Set<number>(), visited = new Set<number>(), reachable = new Set<number>();
-  const dfs = (k: number) => {
-    if (visiting.has(k)) refuse('cyclic assembly occurrence graph');
-    if (visited.has(k)) return;
-    visiting.add(k);
-    const node = nodes.get(k);
-    if (!node) refuse(`missing assembly node ${k}`);
-    for (const occ of node!.occurrences) dfs(occ.childKey);
-    visiting.delete(k);
-    visited.add(k);
-    reachable.add(k);
-  };
-  dfs(rootKey);
+  // Iterative 3-color DFS cycle check + reachable set from rootKey (#4523).
+  const state = new Map<number, 1 | 2>();
+  const reachable = new Set<number>();
+  const rootNode = nodes.get(rootKey);
+  if (!rootNode) refuse(`missing assembly node ${rootKey}`);
+  state.set(rootKey, 1);
+  const stack: Array<{ key: number; occurrences: readonly ResolvedAssemblyOccurrence[]; index: number }> = [
+    { key: rootKey, occurrences: rootNode!.occurrences, index: 0 },
+  ];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    let pushed = false;
+    while (frame.index < frame.occurrences.length) {
+      const childKey = frame.occurrences[frame.index++].childKey;
+      const s = state.get(childKey);
+      if (s === 1) refuse('cyclic assembly occurrence graph');
+      if (s === 2) continue;
+      const childNode = nodes.get(childKey);
+      if (!childNode) refuse(`missing assembly node ${childKey}`);
+      state.set(childKey, 1);
+      stack.push({ key: childKey, occurrences: childNode!.occurrences, index: 0 });
+      pushed = true;
+      break;
+    }
+    if (!pushed) {
+      state.set(frame.key, 2);
+      reachable.add(frame.key);
+      stack.pop();
+    }
+  }
 
   // Assign deterministic unique definition ids preserving PRODUCT.id whenever unique.
   const order = pdOrder.filter(k => reachable.has(k));

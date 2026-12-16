@@ -27,7 +27,7 @@ import { BrepError, buildBrep, checkBrep, isFacetFace, lineCurve, mergeBreps, nu
 import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
 import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
-import { coincidentShellVertexIssue } from './brep-check-geometry.js';
+import { coincidentShellVertexIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage, pieceFaceOriginsFromTrace } from './brep-lineage.js';
@@ -2830,7 +2830,13 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
  * between `baseTol` and `vertexMergeTol`, tightening `baseTol` below `gap / 50` keeps `cutPair`,
  * `cleanCuts`, `stitch`, and `selfTouch` mutually consistent.
  */
-function minParallelPlanarMicroGap(A: readonly GFace[], B: readonly GFace[], minFloor: number, maxCeil: number): number | null {
+function minParallelPlanarMicroGap(
+  A: readonly GFace[],
+  B: readonly GFace[],
+  minFloor: number,
+  maxCeil: number,
+  includeGrazingVertices = false,
+): number | null {
   let best = Infinity;
   for (let ia = 0; ia < A.length; ia++) {
     const fa = A[ia];
@@ -2847,6 +2853,32 @@ function minParallelPlanarMicroGap(A: readonly GFace[], B: readonly GFace[], min
       if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
     }
   }
+  if (!includeGrazingVertices) return best < Infinity ? best : null;
+  // Detect grazing planar-face boundary vertex to planar-face micro-gaps from slight rotations (e.g. 0.05 deg, #4471).
+  const checkPlanarVertsAgainstPlanes = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
+    for (let is = 0; is < srcFaces.length; is++) {
+      const fs = srcFaces[is];
+      if (fs.surf.kind !== 'plane') continue;
+      const rings = regionRings(fs.region);
+      for (let ri = 0; ri < rings.length; ri++) {
+        const ring = rings[ri];
+        for (let si = 0; si < ring.length; si++) {
+          const p = to3(fs, segAtAny(ring[si], 0));
+          for (let jd = 0; jd < dstFaces.length; jd++) {
+            const fd = dstFaces[jd];
+            if (fd.surf.kind !== 'plane') continue;
+            if (p[0] < fd.min[0] - maxCeil || p[0] > fd.max[0] + maxCeil
+              || p[1] < fd.min[1] - maxCeil || p[1] > fd.max[1] + maxCeil
+              || p[2] < fd.min[2] - maxCeil || p[2] > fd.max[2] + maxCeil) continue;
+            const gap = Math.abs(dot(fd.surf.n, sub(p, fd.surf.o)));
+            if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+          }
+        }
+      }
+    }
+  };
+  checkPlanarVertsAgainstPlanes(A, B);
+  checkPlanarVertsAgainstPlanes(B, A);
   return best < Infinity ? best : null;
 }
 
@@ -3100,9 +3132,9 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // (A tolerant input's — a fitted offset's, D110, D113 — pieces keep its tolerance: the result is tolerant as its worst.)
   const nonManifold: NonManifoldMode = options.nonManifold ?? 'refuse';
   const inputTol = maxInputTolerance(a, b);
-  const tryTightenedMicroGapRetry = (): Brep | null => {
+  const tryTightenedMicroGapRetry = (includeGrazingVertices = false): Brep | null => {
     if (baseTolOverride !== undefined) return null;
-    const microGap = minParallelPlanarMicroGap(A, B, 1e-9, tols.vertexMergeTol * 2);
+    const microGap = minParallelPlanarMicroGap(A, B, 1e-9, tols.vertexMergeTol * 2, includeGrazingVertices);
     if (microGap === null) return null;
     const tightenedBaseTol = Math.max(1e-9, microGap / 50);
     if (!(tightenedBaseTol < tol)) return null;
@@ -3118,7 +3150,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   try { stitched = stitch(mergePieces(kept, tols, trace), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace, nonManifold); }
   catch (failure) {
     if (failure instanceof StitchIncidenceError) {
-      const microRetry = tryTightenedMicroGapRetry();
+      const microRetry = tryTightenedMicroGapRetry(true);
       if (microRetry) return microRetry;
     }
     if (operation !== 'intersection' || !(failure instanceof StitchIncidenceError) || exactDomainMap
@@ -3182,7 +3214,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
  */
 function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = coincidentShellVertexIssue(result);
+    const pinch = coincidentShellVertexIssue(result) ?? edgeOnFaceShellSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });

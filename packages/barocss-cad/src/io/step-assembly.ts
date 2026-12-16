@@ -127,23 +127,37 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
   const rootDef = byId.get(assembly.rootId);
   if (!rootDef) throw new BrepError('INPUT', `STEP: root definition "${assembly.rootId}" is not in definitions`);
 
-  // Validate DAG (no cycles, all targets exist, all placements valid) and collect reachable definitions.
-  const visiting = new Set<string>(), visited = new Set<string>();
-  const dfs = (id: string) => {
-    if (visiting.has(id)) throw new BrepError('INPUT', `STEP: cyclic assembly definition "${id}"`);
-    if (visited.has(id)) return;
-    visiting.add(id);
-    const def = byId.get(id);
-    if (!def) throw new BrepError('INPUT', `STEP: unknown assembly definition "${id}"`);
-    for (const occ of def.occurrences) {
-      if (!byId.has(occ.definitionId)) throw new BrepError('INPUT', `STEP: occurrence "${occ.id}" references unknown definition "${occ.definitionId}"`);
+  // Validate DAG iteratively (no cycles, all targets exist, all placements valid) and collect reachable definitions in post-order (#4523).
+  const state = new Map<string, 1 | 2>();
+  const visited = new Set<string>();
+  const postOrder: string[] = [];
+  state.set(assembly.rootId, 1);
+  const dfsStack: Array<{ id: string; def: StepAssemblyDefinition; index: number }> = [
+    { id: assembly.rootId, def: rootDef, index: 0 },
+  ];
+  while (dfsStack.length > 0) {
+    const frame = dfsStack[dfsStack.length - 1];
+    let pushed = false;
+    while (frame.index < frame.def.occurrences.length) {
+      const occ = frame.def.occurrences[frame.index++];
+      const childDef = byId.get(occ.definitionId);
+      if (!childDef) throw new BrepError('INPUT', `STEP: occurrence "${occ.id}" references unknown definition "${occ.definitionId}"`);
       validatePlacement(occ.placement, occ.id);
-      dfs(occ.definitionId);
+      const s = state.get(occ.definitionId);
+      if (s === 1) throw new BrepError('INPUT', `STEP: cyclic assembly definition "${occ.definitionId}"`);
+      if (s === 2) continue;
+      state.set(occ.definitionId, 1);
+      dfsStack.push({ id: occ.definitionId, def: childDef, index: 0 });
+      pushed = true;
+      break;
     }
-    visiting.delete(id);
-    visited.add(id);
-  };
-  dfs(assembly.rootId);
+    if (!pushed) {
+      state.set(frame.id, 2);
+      visited.add(frame.id);
+      postOrder.push(frame.id);
+      dfsStack.pop();
+    }
+  }
 
   const reachableDefs = assembly.definitions.filter(d => visited.has(d.id));
   const mode = options.meshes ?? 'auto';
@@ -319,9 +333,8 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       }
     };
     const subtreeCache = new Map<string, SubtreeMass>();
-    const aggregateSubtree = (defId: string): SubtreeMass => {
-      const cached = subtreeCache.get(defId);
-      if (cached) return cached;
+    // Compute subtree mass & bounds iteratively in topological post-order (#4523).
+    for (const defId of postOrder) {
       const def = byId.get(defId)!;
       const prep = prepared.get(defId)!;
       let volume = 0;
@@ -360,7 +373,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       }
 
       for (const occ of def.occurrences) {
-        const child = aggregateSubtree(occ.definitionId);
+        const child = subtreeCache.get(occ.definitionId)!;
         const R = occ.placement.matrix, t = occ.placement.offset;
         if (!isAxisAlignedMatrix(R)) hasObliqueRotation = true;
         if (child.hasObliqueRotation) hasObliqueRotation = true;
@@ -381,7 +394,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
         }
       }
 
-      const result: SubtreeMass = {
+      subtreeCache.set(defId, {
         volume,
         area,
         moment,
@@ -389,12 +402,10 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
         qualifiedBox: qualifiedBox && hasBox,
         instanceCount,
         hasObliqueRotation,
-      };
-      subtreeCache.set(defId, result);
-      return result;
-    };
+      });
+    }
 
-    const rootAgg = aggregateSubtree(assembly.rootId);
+    const rootAgg = subtreeCache.get(assembly.rootId)!;
     let finalBox = rootAgg.box;
     let qualifiedBox = rootAgg.qualifiedBox;
     // For small assemblies (<= 256 expanded leaves) with oblique rotations, compute tight placed bounds directly
@@ -403,7 +414,11 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
       const exactLo: [number, number, number] = [Infinity, Infinity, Infinity];
       const exactHi: [number, number, number] = [-Infinity, -Infinity, -Infinity];
       let exactOk = true;
-      const walkExactBounds = (defId: string, world: StepPlacement) => {
+      const boundsStack: Array<{ defId: string; world: StepPlacement }> = [
+        { defId: assembly.rootId, world: STEP_IDENTITY_PLACEMENT },
+      ];
+      while (boundsStack.length > 0) {
+        const { defId, world } = boundsStack.pop()!;
         const def = byId.get(defId)!;
         const prep = prepared.get(defId)!;
         for (const br of prep.given) {
@@ -419,9 +434,11 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
             exactOk = false;
           }
         }
-        for (const occ of def.occurrences) walkExactBounds(occ.definitionId, composeStepPlacement(world, occ.placement));
-      };
-      walkExactBounds(assembly.rootId, STEP_IDENTITY_PLACEMENT);
+        for (let i = def.occurrences.length - 1; i >= 0; i--) {
+          const occ = def.occurrences[i];
+          boundsStack.push({ defId: occ.definitionId, world: composeStepPlacement(world, occ.placement) });
+        }
+      }
       if (exactOk && Number.isFinite(exactLo[0])) {
         finalBox = { min: exactLo, max: exactHi };
       } else {
