@@ -433,35 +433,141 @@ function accumulateBtDB(
   }
 }
 
+/**
+ * Wilson-Taylor-Beresford 3D Incompatible-Mode Hexahedron (H8-QM6, #4339):
+ * Full 2x2x2 Gauss integration augmented with 3 quadratic bubble modes (1-xi^2, 1-eta^2, 1-zeta^2)
+ * using Taylor's center-Jacobian modification (exact 3D constant-strain patch test), with static
+ * condensation of the 9 internal bubble DOFs. Eliminates both shear locking and Poisson bending
+ * locking while preserving full rank 18/18 (zero hourglass/torsion zero-energy modes even on
+ * 1-element-thick beams and plates).
+ */
+function buildHex8Qm6Stiffness(coords: Float64Array, D: Float64Array): { Ke: Float64Array; volume: number } {
+  const J0 = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < 8; i++) {
+    const sx = HEX8_XI[i] * 0.125, sy = HEX8_ETA[i] * 0.125, sz = HEX8_ZET[i] * 0.125;
+    const x = coords[i * 3], y = coords[i * 3 + 1], z = coords[i * 3 + 2];
+    J0[0] += sx * x; J0[1] += sx * y; J0[2] += sx * z;
+    J0[3] += sy * x; J0[4] += sy * y; J0[5] += sy * z;
+    J0[6] += sz * x; J0[7] += sz * y; J0[8] += sz * z;
+  }
+  const { inv: J0inv, det: detJ0 } = inv3x3(J0);
+
+  const Kuu = new Float64Array(24 * 24);
+  const Kua = new Float64Array(24 * 9);
+  const Kaa = new Float64Array(9 * 9);
+  const Bu = new Float64Array(6 * 24);
+  const Ba = new Float64Array(6 * 9);
+  const DBu = new Float64Array(6 * 24);
+  const DBa = new Float64Array(6 * 9);
+  const dAdx = new Float64Array(3);
+  const dAdy = new Float64Array(3);
+  const dAdz = new Float64Array(3);
+  let volume = 0;
+
+  for (let g = 0; g < 8; g++) {
+    const [xi, eta, zet] = HEX8_GAUSS[g];
+    const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
+    volume += detJ;
+    Bu.fill(0);
+    for (let i = 0; i < 8; i++) {
+      const c = i * 3, gx = dNdx[i], gy = dNdy[i], gz = dNdz[i];
+      Bu[c] = gx; Bu[24 + c + 1] = gy; Bu[48 + c + 2] = gz;
+      Bu[72 + c] = gy; Bu[72 + c + 1] = gx;
+      Bu[96 + c + 1] = gz; Bu[96 + c + 2] = gy;
+      Bu[120 + c] = gz; Bu[120 + c + 2] = gx;
+    }
+    const sc = detJ0 / detJ;
+    const gXi = -2 * xi * sc, gEt = -2 * eta * sc, gZe = -2 * zet * sc;
+    dAdx[0] = J0inv[0] * gXi; dAdx[1] = J0inv[1] * gEt; dAdx[2] = J0inv[2] * gZe;
+    dAdy[0] = J0inv[3] * gXi; dAdy[1] = J0inv[4] * gEt; dAdy[2] = J0inv[5] * gZe;
+    dAdz[0] = J0inv[6] * gXi; dAdz[1] = J0inv[7] * gEt; dAdz[2] = J0inv[8] * gZe;
+    Ba.fill(0);
+    for (let i = 0; i < 3; i++) {
+      const c = i * 3, gx = dAdx[i], gy = dAdy[i], gz = dAdz[i];
+      Ba[c] = gx; Ba[9 + c + 1] = gy; Ba[18 + c + 2] = gz;
+      Ba[27 + c] = gy; Ba[27 + c + 1] = gx;
+      Ba[36 + c + 1] = gz; Ba[36 + c + 2] = gy;
+      Ba[45 + c] = gz; Ba[45 + c + 2] = gx;
+    }
+    for (let r = 0; r < 6; r++) {
+      const rOff = r * 6;
+      for (let c = 0; c < 24; c++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += D[rOff + k] * Bu[k * 24 + c];
+        DBu[r * 24 + c] = s * detJ;
+      }
+      for (let c = 0; c < 9; c++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += D[rOff + k] * Ba[k * 9 + c];
+        DBa[r * 9 + c] = s * detJ;
+      }
+    }
+    for (let i = 0; i < 24; i++) {
+      for (let j = i; j < 24; j++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += Bu[k * 24 + i] * DBu[k * 24 + j];
+        Kuu[i * 24 + j] += s;
+        if (i !== j) Kuu[j * 24 + i] += s;
+      }
+      for (let j = 0; j < 9; j++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += Bu[k * 24 + i] * DBa[k * 9 + j];
+        Kua[i * 9 + j] += s;
+      }
+    }
+    for (let i = 0; i < 9; i++) {
+      for (let j = i; j < 9; j++) {
+        let s = 0;
+        for (let k = 0; k < 6; k++) s += Ba[k * 9 + i] * DBa[k * 9 + j];
+        Kaa[i * 9 + j] += s;
+        if (i !== j) Kaa[j * 9 + i] += s;
+      }
+    }
+  }
+
+  const L = new Float64Array(81);
+  for (let i = 0; i < 9; i++) {
+    for (let j = 0; j <= i; j++) {
+      let s = Kaa[i * 9 + j];
+      for (let k = 0; k < j; k++) s -= L[i * 9 + k] * L[j * 9 + k];
+      if (i === j) {
+        if (!(s > 1e-18)) return { Ke: Kuu, volume };
+        L[i * 9 + j] = Math.sqrt(s);
+      } else {
+        L[i * 9 + j] = s / L[j * 9 + j];
+      }
+    }
+  }
+  const Y = new Float64Array(9 * 24);
+  for (let col = 0; col < 24; col++) {
+    for (let i = 0; i < 9; i++) {
+      let s = Kua[col * 9 + i];
+      for (let k = 0; k < i; k++) s -= L[i * 9 + k] * Y[k * 24 + col];
+      Y[i * 24 + col] = s / L[i * 9 + i];
+    }
+  }
+  const Ke = new Float64Array(Kuu);
+  for (let i = 0; i < 24; i++) {
+    for (let j = i; j < 24; j++) {
+      let d = 0;
+      for (let r = 0; r < 9; r++) d += Y[r * 24 + i] * Y[r * 24 + j];
+      Ke[i * 24 + j] -= d;
+      if (i !== j) Ke[j * 24 + i] -= d;
+    }
+  }
+  return { Ke, volume };
+}
+
 function buildHex8Stiffness(
   coords: Float64Array,
   D: Float64Array,
   formulation: 'standard' | 'sri' = 'standard',
 ): { Ke: Float64Array; volume: number } {
+  if (formulation === 'sri') {
+    return buildHex8Qm6Stiffness(coords, D);
+  }
   const Ke = new Float64Array(24 * 24);
   let volume = 0;
-  if (formulation === 'sri') {
-    // Selective Reduced Integration (SRI): full 2x2x2 Gauss on normal/dilatational rows (0..2),
-    // 1-point center Gauss on shear rows (3..5) to eliminate parasitic bending shear locking.
-    const Dnorm = new Float64Array(36);
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 3; c++) Dnorm[r * 6 + c] = D[r * 6 + c];
-    }
-    const Dshear = new Float64Array(36);
-    Dshear[21] = D[21];
-    Dshear[28] = D[28];
-    Dshear[35] = D[35];
-
-    for (let g = 0; g < 8; g++) {
-      const [xi, eta, zet] = HEX8_GAUSS[g];
-      const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);
-      volume += detJ;
-      accumulateBtDB(Ke, 8, dNdx, dNdy, dNdz, Dnorm, detJ);
-    }
-    const center = hex8ShapeDersAt(0, 0, 0, coords);
-    accumulateBtDB(Ke, 8, center.dNdx, center.dNdy, center.dNdz, Dshear, 8 * center.detJ);
-    return { Ke, volume };
-  }
   for (let g = 0; g < 8; g++) {
     const [xi, eta, zet] = HEX8_GAUSS[g];
     const { dNdx, dNdy, dNdz, detJ } = hex8ShapeDersAt(xi, eta, zet, coords);

@@ -645,8 +645,10 @@ function evalConstraints(
         break;
       }
       case 'curvature-line-spline': {
-        // G1 tangent alignment + G2 zero curvature at cubic Bezier endpoint:
+        // G1 tangent alignment + G2 zero curvature at cubic Bezier endpoint (#4354):
         // At start: P0, P1, P2 collinear with line direction; at end: P3, P2, P1 collinear with line direction.
+        // Formulate both residuals as signed perpendicular distances of q1 and q2 from the line through q0
+        // parallel to L (`(dL x (qk - q0)) / |dL|`) so the Jacobian never vanishes at q1 -> q0 (no cusp attractor).
         const lA = getLine(c.lineId);
         const s = layout.splineMap.get(c.splineId);
         if (!s) throw new Error(`GCS2D: unknown spline '${c.splineId}'`);
@@ -654,19 +656,24 @@ function evalConstraints(
         const q0 = getPt(c.end === 'start' ? p0Id : p3Id);
         const q1 = getPt(c.end === 'start' ? p1Id : p2Id);
         const q2 = getPt(c.end === 'start' ? p2Id : p1Id);
-        const u1x = q1.x - q0.x, u1y = q1.y - q0.y;
-        const u2x = q2.x - q1.x, u2y = q2.y - q1.y;
-        const inv1 = 1 / Math.max(1e-6, Math.hypot(lA.dx, lA.dy) * Math.hypot(u1x, u1y));
-        push(c.id, 'g1-line-spline', (lA.dx * u1y - lA.dy * u1x) * inv1, [
-          [lA.a.ix, -u1y * inv1], [lA.b.ix, u1y * inv1], [lA.a.iy, u1x * inv1], [lA.b.iy, -u1x * inv1],
-          [q0.ix, lA.dy * inv1], [q1.ix, -lA.dy * inv1], [q0.iy, -lA.dx * inv1], [q1.iy, lA.dx * inv1],
-        ]);
-        const inv2 = 1 / Math.max(1e-6, Math.hypot(u1x, u1y) * Math.hypot(u2x, u2y));
-        push(c.id, 'g2-zero-curvature', (u1x * u2y - u1y * u2x) * inv2, [
-          [q0.ix, -u2y * inv2], [q0.iy, u2x * inv2],
-          [q1.ix, (u2y + u1y) * inv2], [q1.iy, -(u2x + u1x) * inv2],
-          [q2.ix, -u1y * inv2], [q2.iy, u1x * inv2],
-        ]);
+        const lx = lA.dx, ly = lA.dy;
+        const lLen = Math.max(1e-6, Math.hypot(lx, ly));
+        const invL = 1 / lLen;
+        const ux = lx * invL, uy = ly * invL;
+        const pushPerp = (label: string, qk: typeof q1) => {
+          const vx = qk.x - q0.x, vy = qk.y - q0.y;
+          const res = (lx * vy - ly * vx) * invL;
+          const dResDLx = (vy - res * ux) * invL;
+          const dResDLy = (-vx - res * uy) * invL;
+          push(c.id, label, res, [
+            [lA.a.ix, -dResDLx], [lA.b.ix, dResDLx],
+            [lA.a.iy, -dResDLy], [lA.b.iy, dResDLy],
+            [q0.ix, uy], [qk.ix, -uy],
+            [q0.iy, -ux], [qk.iy, ux],
+          ]);
+        };
+        pushPerp('g1-line-spline', q1);
+        pushPerp('g2-zero-curvature', q2);
         break;
       }
       case 'curvature-arc-spline': {
