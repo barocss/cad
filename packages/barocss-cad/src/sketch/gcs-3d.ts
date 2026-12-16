@@ -1169,6 +1169,40 @@ export function solveGcs3D(sketch: GcsSketch3, options: GcsSolveOptions3 = {}): 
   }
 
   const coords = Float64Array.from(prep.initialCoords);
+  // Break d = 0 coincident-point stationary singularities on positive distance3d/length3d constraints (#4337)
+  const lineById3 = new Map((sketch.lines ?? []).map(l => [l.id, l]));
+  for (let ci = 0; ci < sketch.constraints.length; ci++) {
+    const c = sketch.constraints[ci];
+    let i0: number | undefined;
+    let i1: number | undefined;
+    let targetDist = 0;
+    if (c.kind === 'distance3d') {
+      i0 = prep.pointIndexById.get(c.pointA);
+      i1 = prep.pointIndexById.get(c.pointB);
+      targetDist = c.value;
+    } else if (c.kind === 'length3d') {
+      const ln = lineById3.get(c.lineId);
+      if (ln) {
+        i0 = prep.pointIndexById.get(ln.startPointId);
+        i1 = prep.pointIndexById.get(ln.endPointId);
+        targetDist = c.value;
+      }
+    }
+    if (i0 === undefined || i1 === undefined || i0 === i1 || !(targetDist > 1e-9)) continue;
+    const d = Math.hypot(
+      coords[i1 * 3] - coords[i0 * 3],
+      coords[i1 * 3 + 1] - coords[i0 * 3 + 1],
+      coords[i1 * 3 + 2] - coords[i0 * 3 + 2],
+    );
+    if (d >= 1e-9) continue;
+    const moveIdx = !sketch.points[i1].fixed ? i1 : (!sketch.points[i0].fixed ? i0 : -1);
+    if (moveIdx < 0) continue;
+    const sign = moveIdx === i1 ? 1 : -1;
+    const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
+    const ang = ci * 1.1;
+    coords[moveIdx * 3] += sign * eps * Math.cos(ang);
+    coords[moveIdx * 3 + 1] += sign * eps * Math.sin(ang);
+  }
   const components = decomposeGcs3DComponents(sketch);
 
   let totalIterations = 0;

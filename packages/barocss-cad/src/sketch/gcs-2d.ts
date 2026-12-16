@@ -1084,6 +1084,48 @@ export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): 
     if (bad) { invalidConstraintIds.add(c.id); hasNonFiniteInput = true; }
   }
   const { componentCount, components } = decomposeEffectiveComponents(sketch, allConstraints);
+
+  // Break d = 0 coincident-point stationary singularities on positive-distance constraints before LM (#4337)
+  // so analytic Jacobians (dx/d, dy/d) never vanish at coincident initial coordinates.
+  if (!hasNonFiniteInput) {
+    const lineById2 = new Map((sketch.lines ?? []).map(l => [l.id, l]));
+    const circleById2 = new Map((sketch.circles ?? []).map(ci => [ci.id, ci]));
+    const arcById2 = new Map((sketch.arcs ?? []).map(a => [a.id, a]));
+    const nudgeCoincidentPair = (idA: string, idB: string, targetDist: number, seedIdx: number) => {
+      if (!(targetDist > 1e-9) || idA === idB) return;
+      const pA = readPointXY(layout, ptFallbackMap, x, idA);
+      const pB = readPointXY(layout, ptFallbackMap, x, idB);
+      if (Math.hypot(pB[0] - pA[0], pB[1] - pA[1]) >= 1e-9) return;
+      const gxB = layout.ptX.get(idB);
+      const gxA = layout.ptX.get(idA);
+      const targetGx = gxB !== undefined ? gxB : gxA;
+      if (targetGx === undefined) return;
+      const sign = gxB !== undefined ? 1 : -1;
+      const eps = Math.min(1e-3, Math.max(1e-5, targetDist * 1e-4));
+      const ang = seedIdx * 1.1;
+      x[targetGx] += sign * eps * Math.cos(ang);
+      x[targetGx + 1] += sign * eps * Math.sin(ang);
+    };
+    for (let ci = 0; ci < allConstraints.length; ci++) {
+      const c = allConstraints[ci];
+      if (c.kind === 'distance') {
+        nudgeCoincidentPair(c.pointA, c.pointB, c.value, ci);
+      } else if (c.kind === 'length') {
+        const ln = lineById2.get(c.lineId);
+        if (ln) nudgeCoincidentPair(ln.startPointId, ln.endPointId, c.value, ci);
+      } else if (c.kind === 'point-on-circle') {
+        const cir = circleById2.get(c.circleId) ?? arcById2.get(c.circleId);
+        if (cir) nudgeCoincidentPair(cir.centerPointId, c.pointId, cir.radius, ci);
+      } else if (c.kind === 'tangent-circle-circle') {
+        const cA = circleById2.get(c.circleA) ?? arcById2.get(c.circleA);
+        const cB = circleById2.get(c.circleB) ?? arcById2.get(c.circleB);
+        if (cA && cB) {
+          const targetD = c.mode === 'internal' ? Math.abs(cA.radius - cB.radius) : cA.radius + cB.radius;
+          nudgeCoincidentPair(cA.centerPointId, cB.centerPointId, targetD, ci);
+        }
+      }
+    }
+  }
   let totalIterations = 0;
   let constructiveSteps = 0;
   let preventedFlips = 0;

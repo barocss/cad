@@ -320,7 +320,92 @@ export function readStl(bytes: Uint8Array, options: ReadStlOptions = {}): Float6
   return Float64Array.from(values);
 }
 
-/** An OBJ file's faces (polygons fanned into triangles; texture and normal indices ignored) in the file's units. */
+/** Ear-clipping triangulation of a 3D planar/near-planar OBJ n-gon projected onto its Newell normal plane (#4372). */
+function triangulateObjPolygon(positions: readonly number[], vs: readonly number[], indices: number[]): void {
+  const m = vs.length;
+  if (m === 3) {
+    indices.push(vs[0], vs[1], vs[2]);
+    return;
+  }
+  // Compute Newell polygon normal
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < m; i++) {
+    const a = vs[i] * 3, b = vs[(i + 1) % m] * 3;
+    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
+    const bx = positions[b], by = positions[b + 1], bz = positions[b + 2];
+    nx += (ay - by) * (az + bz);
+    ny += (az - bz) * (ax + bx);
+    nz += (ax - bx) * (ay + by);
+  }
+  const nLen = Math.hypot(nx, ny, nz);
+  if (!(nLen > 1e-18)) {
+    for (let k = 1; k + 1 < m; k++) indices.push(vs[0], vs[k], vs[k + 1]);
+    return;
+  }
+  nx /= nLen; ny /= nLen; nz /= nLen;
+  // Build orthonormal tangent basis (u, v) so u x v = n (preserves CCW winding)
+  const rx = Math.abs(nx) < 0.9 ? 1 : 0, ry = Math.abs(nx) < 0.9 ? 0 : 1, rz = 0;
+  let ux = ry * nz - rz * ny, uy = rz * nx - rx * nz, uz = rx * ny - ry * nx;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen; uy /= uLen; uz /= uLen;
+  const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
+
+  const px = new Float64Array(m), py = new Float64Array(m);
+  const o0 = vs[0] * 3;
+  const ox = positions[o0], oy = positions[o0 + 1], oz = positions[o0 + 2];
+  for (let i = 0; i < m; i++) {
+    const k = vs[i] * 3;
+    const dx = positions[k] - ox, dy = positions[k + 1] - oy, dz = positions[k + 2] - oz;
+    px[i] = dx * ux + dy * uy + dz * uz;
+    py[i] = dx * vx + dy * vy + dz * vz;
+  }
+  // Ensure positive signed area in 2D projection
+  let area2 = 0;
+  for (let i = 0; i < m; i++) {
+    const j = (i + 1) % m;
+    area2 += px[i] * py[j] - px[j] * py[i];
+  }
+  const orient = area2 >= 0 ? 1 : -1;
+  const cross2 = (a: number, b: number, c: number) =>
+    orient * ((px[b] - px[a]) * (py[c] - py[a]) - (py[b] - py[a]) * (px[c] - px[a]));
+  const pointInTri = (p: number, a: number, b: number, c: number): boolean => {
+    const c1 = cross2(a, b, p), c2 = cross2(b, c, p), c3 = cross2(c, a, p);
+    return c1 >= -1e-12 && c2 >= -1e-12 && c3 >= -1e-12;
+  };
+
+  const poly = Array.from({ length: m }, (_, i) => i);
+  const out: number[] = [];
+  let guard = m * m;
+  while (poly.length > 3 && guard-- > 0) {
+    let clipped = false;
+    const len = poly.length;
+    for (let i = 0; i < len; i++) {
+      const a = poly[(i + len - 1) % len], b = poly[i], c = poly[(i + 1) % len];
+      if (cross2(a, b, c) <= 1e-12) continue;
+      let containsOther = false;
+      for (let j = 0; j < len; j++) {
+        const p = poly[j];
+        if (p === a || p === b || p === c) continue;
+        if (pointInTri(p, a, b, c)) { containsOther = true; break; }
+      }
+      if (containsOther) continue;
+      out.push(vs[a], vs[b], vs[c]);
+      poly.splice(i, 1);
+      clipped = true;
+      break;
+    }
+    if (!clipped) break;
+  }
+  if (poly.length === 3) {
+    out.push(vs[poly[0]], vs[poly[1]], vs[poly[2]]);
+    for (let i = 0; i < out.length; i++) indices.push(out[i]);
+  } else {
+    // Fallback for degenerate/self-intersecting polygons
+    for (let k = 1; k + 1 < m; k++) indices.push(vs[0], vs[k], vs[k + 1]);
+  }
+}
+
+/** An OBJ file's faces (concave-safe ear-clipped n-gons; texture and normal indices ignored) in the file's units. */
 export function readObj(text: string): { positions: number[]; indices: number[] } {
   const positions: number[] = [], indices: number[] = [];
   for (const raw of text.split(/\r?\n/)) {
@@ -333,7 +418,7 @@ export function readObj(text: string): { positions: number[]; indices: number[] 
       const n = positions.length / 3;
       const vs = line.slice(2).trim().split(/\s+/).map(w => { const i = Number(w.split('/')[0]); return i < 0 ? n + i : i - 1; });
       if (vs.length < 3 || vs.some(i => !Number.isInteger(i) || i < 0 || i >= n)) throw meshBrepError(`the OBJ has a face naming a vertex it does not have: ${line}`);
-      for (let k = 1; k + 1 < vs.length; k++) indices.push(vs[0], vs[k], vs[k + 1]);
+      triangulateObjPolygon(positions, vs, indices);
     }
   }
   if (!indices.length) throw meshBrepError('the OBJ has no faces');
