@@ -957,9 +957,14 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
     const compClosed = isComponentClosedManifold(comp);
     if (!compClosed) allShellsClosed = false;
     if (compClosed && mode === 'solid') {
-      const vol = componentSignedVolume(comp, vertexInputById, edgeInputById, tol, `${id}_c${ci}`);
-      if (!(vol > 0)) {
+      const minVol = Math.max(1e-9, tol * tol * tol);
+      let vol = componentSignedVolume(comp, vertexInputById, edgeInputById, tol, `${id}_c${ci}`);
+      if (!(vol > minVol)) {
         comp = flipFacesOrientation(comp);
+        vol = componentSignedVolume(comp, vertexInputById, edgeInputById, tol, `${id}_c${ci}_f`);
+      }
+      if (!Number.isFinite(vol) || !(vol > minVol)) {
+        throw new CapSurfaceError('GEOMETRY', 'capped closed shell encloses zero volume and cannot be promoted to a solid');
       }
     }
     shells.push({

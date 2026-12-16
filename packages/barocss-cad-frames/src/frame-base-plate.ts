@@ -106,6 +106,17 @@ export function buildFrameBasePlate(
       if (!(bx > r + 0.25) || !(by > r + 0.25)) {
         fail('PARAMETER', 'frame-base-plate dimensions are too small for 4-bolt pattern at this boltMargin and boltHoleDiameter');
       }
+      if (cornerRadius > 0) {
+        const dx = Math.max(0, bx - (width / 2 - cornerRadius));
+        const dy = Math.max(0, by - (length / 2 - cornerRadius));
+        const clearanceToCornerArc = cornerRadius - Math.hypot(dx, dy);
+        if (clearanceToCornerArc < r + 0.5) {
+          fail(
+            'PARAMETER',
+            `frame-base-plate cornerRadius (${cornerRadius} mm) interferes with 4-bolt holes at boltMargin=${boltMargin} mm and boltHoleDiameter=${boltHoleDiameter} mm`,
+          );
+        }
+      }
       const centers: readonly XY[] = [
         [-bx, -by],
         [bx, -by],

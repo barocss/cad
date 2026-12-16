@@ -1,6 +1,6 @@
 // Named Part Anchors, Derived B-Rep Mate Connectors, Semantic Anchor Placement,
 // Anchored Assembly Solver, and Exact Interference / Minimum Clearance Analysis (#3363, #3382).
-import type { Brep, BrepFace } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { circleOf, tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
@@ -1192,12 +1192,26 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   };
 }
 
+function assertClearanceBrep(brep: unknown, label: string): asserts brep is Brep {
+  if (
+    !brep
+    || typeof brep !== 'object'
+    || !Array.isArray((brep as Brep).faces)
+    || !Array.isArray((brep as Brep).vertices)
+    || (brep as Brep).faces.length === 0
+  ) {
+    throw new BrepError('INPUT', `measureMinClearance: ${label} must be a non-empty B-rep`);
+  }
+}
+
 /** Measure exact surface-to-surface minimum clearance (mm) and solid interference between two 3D B-Rep solids. */
 export function measureMinClearance(
   brepA: Brep,
   brepB: Brep,
   options: ClearanceOptions = {},
 ): ClearanceResult3D {
+  assertClearanceBrep(brepA, 'brepA');
+  assertClearanceBrep(brepB, 'brepB');
   const segs = options.segmentsPerQuarter ?? 8;
   const touchTol = options.touchToleranceMm ?? 1e-3;
   return measurePreparedClearance(

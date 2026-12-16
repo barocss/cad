@@ -1057,6 +1057,13 @@ export function createAlignedSectionView(
   const dirA2: Vec2Tuple = [dxA / lenA, dyA / lenA];
   const dirB2: Vec2Tuple = [dxB / lenB, dyB / lenB];
   const dotAB = Math.max(-1, Math.min(1, dirA2[0] * dirB2[0] + dirA2[1] * dirB2[1]));
+  if (dotAB > 1 - 1e-6) {
+    throw projectionDiagnosticError(
+      'ALIGNED_SECTION_DEGENERATE_ARM',
+      'Aligned section cutting arms must not be parallel or overlapping (0-degree bend angle).',
+      'Provide armA and armB extending in distinct directions from pivot.',
+    );
+  }
   const bendAngleDeg = (Math.acos(dotAB) * 180) / Math.PI;
 
   // Datum axis: Arm A runs along -U from pivot, unfolded Arm B runs along +U from pivot

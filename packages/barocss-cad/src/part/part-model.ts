@@ -2443,33 +2443,78 @@ function operation(f: CadPartFeature & Record<string, unknown>, t: Tools): () =>
           ?? offsetPrismWallIfAdmitted(brep, face, distance, polygonOffset)
           ?? (boxWallOffset || baseFeatureBacked ? offsetBoxWallIfAdmitted(brep, face, distance) : undefined)
           ?? offsetBoxCapIfAdmitted(brep, face, distance);
-        if (!offset && baseFeatureBacked) {
+        if (!offset) {
+          let draftedErr: unknown;
           try {
             offset = offsetDraftedFace(brep, face, distance);
-          } catch {
+          } catch (cause) {
+            draftedErr = cause;
             offset = undefined;
           }
           if (!offset) {
             const matches = brep.faces.filter(candidate => candidate.name === face);
-            if (matches.length !== 1) return fail('REFERENCE', `Offset face: face ${face} is missing or ambiguous on the base feature.`);
-            const geo = faceGeometry(matches[0]);
-            if (geo.kind !== 'plane') return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
-            try {
-              offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
-            } catch (cause) {
-              if (cause instanceof BrepError) {
-                const msg = cause.message.replace(/^B-rep: /, '');
-                const code = cause.code === 'INPUT' ? 'INPUT'
-                  : msg.startsWith('SELECTION:') ? 'SELECTION'
-                  : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
-                  : 'GEOMETRY';
-                return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+            if (matches.length === 1) {
+              const targetFace = matches[0];
+              const geo = faceGeometry(targetFace);
+              // Support direct planar cap offset on base-feature solids AND vertically filleted/extruded solids
+              // whose adjacent faces are perpendicular planes or parallel-axis cylinders (#4349).
+              let allowTransformFallback = baseFeatureBacked && geo.kind === 'plane';
+              if (!allowTransformFallback && geo.kind === 'plane') {
+                const loopById = new Map(brep.loops.map(l => [l.id, l]));
+                const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
+                const targetEdgeIds = new Set<string>();
+                for (const lid of targetFace.loops) {
+                  for (const cid of loopById.get(lid)?.coedges ?? []) {
+                    const ce = coedgeById.get(cid);
+                    if (ce) targetEdgeIds.add(ce.edge);
+                  }
+                }
+                const adjFaces = brep.faces.filter(cand => {
+                  if (cand.id === targetFace.id) return false;
+                  for (const lid of cand.loops) {
+                    for (const cid of loopById.get(lid)?.coedges ?? []) {
+                      const ce = coedgeById.get(cid);
+                      if (ce && targetEdgeIds.has(ce.edge)) return true;
+                    }
+                  }
+                  return false;
+                });
+                const isNotDraftedMismatch = draftedErr instanceof BrepError
+                  && /tapered|pick a Z-facing cap|drafted cap offset/i.test(draftedErr.message);
+                if (isNotDraftedMismatch && adjFaces.length > 0) {
+                  allowTransformFallback = adjFaces.every(af => {
+                    const ag = faceGeometry(af);
+                    if (ag.kind === 'plane') return Math.abs(dot(ag.n, geo.n)) < 1e-4;
+                    if (ag.kind === 'cylinder') return Math.abs(Math.abs(dot(ag.a, geo.n)) - 1) < 1e-4;
+                    return false;
+                  });
+                }
               }
-              throw cause;
+              if (allowTransformFallback && geo.kind === 'plane') {
+                try {
+                  offset = transformFaceBrep(brep, { faces: [face], mode: 'translate', offset: scale(geo.n, distance) }, at);
+                } catch (cause) {
+                  if (cause instanceof BrepError) {
+                    const msg = cause.message.replace(/^B-rep: /, '');
+                    const code = cause.code === 'INPUT' ? 'INPUT'
+                      : msg.startsWith('SELECTION:') ? 'SELECTION'
+                      : msg.startsWith('CAPABILITY:') ? 'CAPABILITY'
+                      : 'GEOMETRY';
+                    return fail(code, msg.replace(/^(SELECTION|CAPABILITY|PARAMETER|GEOMETRY):\s*/, ''), kernelDiagnosticOf(cause));
+                  }
+                  throw cause;
+                }
+              } else if (baseFeatureBacked) {
+                return fail('CAPABILITY', `Offset face: only planar or admitted cylindrical faces on a base feature can be offset directly.`);
+              }
+            } else if (baseFeatureBacked) {
+              return fail('REFERENCE', `Offset face: face ${face} is missing or ambiguous on the base feature.`);
             }
           }
-        } else if (!offset) {
-          offset = offsetDraftedFace(brep, face, distance);
+          if (!offset) {
+            if (draftedErr !== undefined) throw draftedErr;
+            return fail('GEOMETRY', `Offset face: face ${face} could not be offset.`);
+          }
         }
         return one({ kind: 'brep', brep: offset });
       };
