@@ -1212,6 +1212,10 @@ function rayCrossesTrianglePosX(
   return hitX > ox;
 }
 
+const MAX_VOXEL_FEA_AXIS = 256;
+const MAX_VOXEL_FEA_CELLS = 250_000;
+const MAX_VOXEL_FEA_RAY_TESTS = 50_000_000;
+
 /**
  * Generates a face-connected conforming 3D H8 voxel-hexahedral FEA mesh directly from any
  * watertight B-Rep solid (e.g., L-brackets, gusseted mounts, pocketed housings).
@@ -1242,9 +1246,26 @@ export function voxelizeBrepToHexFeaMesh(
   const nx = Math.max(1, Math.round(spanX / targetVoxelSizeMM));
   const ny = Math.max(1, Math.round(spanY / targetVoxelSizeMM));
   const nz = Math.max(1, Math.round(spanZ / targetVoxelSizeMM));
+  const totalCells = nx * ny * nz;
+  const nTri = idx.length / 3;
+  if (
+    !Number.isFinite(totalCells)
+    || nx > MAX_VOXEL_FEA_AXIS
+    || ny > MAX_VOXEL_FEA_AXIS
+    || nz > MAX_VOXEL_FEA_AXIS
+    || totalCells > MAX_VOXEL_FEA_CELLS
+  ) {
+    throw new RangeError(
+      `voxelizeBrepToHexFeaMesh: voxel grid [${nx}, ${ny}, ${nz}] (${totalCells} cells) exceeds budget (max axis ${MAX_VOXEL_FEA_AXIS}, max cells ${MAX_VOXEL_FEA_CELLS}); increase targetVoxelSizeMM`,
+    );
+  }
+  if (totalCells * nTri > MAX_VOXEL_FEA_RAY_TESTS) {
+    throw new RangeError(
+      `voxelizeBrepToHexFeaMesh: ray-cast workload (${totalCells} cells × ${nTri} triangles) exceeds budget (${MAX_VOXEL_FEA_RAY_TESTS}); increase targetVoxelSizeMM`,
+    );
+  }
   const dx = spanX / nx, dy = spanY / ny, dz = spanZ / nz;
 
-  const nTri = idx.length / 3;
   // Precompute per-triangle YZ bounding boxes for fast ray-cast culling
   const triMinY = new Float64Array(nTri);
   const triMaxY = new Float64Array(nTri);
@@ -1263,7 +1284,6 @@ export function voxelizeBrepToHexFeaMesh(
     triMaxX[t] = Math.max(x0, x1, x2);
   }
 
-  const totalCells = nx * ny * nz;
   const occ = new Uint8Array(totalCells);
   const cellIdx = (ix: number, iy: number, iz: number) => (iz * ny + iy) * nx + ix;
 

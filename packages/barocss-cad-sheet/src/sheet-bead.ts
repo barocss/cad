@@ -576,29 +576,93 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
   const cavitySkinFace = embossSign > 0 ? fBot : fTop;
   const cavitySkinOutNormal = embossSign > 0 ? scale(fTopFrame.normal, -1) : fTopFrame.normal;
 
-  const stPos = (stIdx: number, node: SectionNode): Point => {
-    const seg = stIdx < nSeg ? subSegs[stIdx] : subSegs[nSeg - 1];
+  const trimSegStart = (seg: PathSeg2D, d: number): PathSeg2D => {
+    if (seg.kind === 'line') {
+      const start: XY = [seg.start[0] + d * seg.t0[0], seg.start[1] + d * seg.t0[1]];
+      return { ...seg, start, length: seg.length - d };
+    }
+    const sign = seg.ccw ? 1 : -1;
+    const dAng = (d / seg.radius) * sign;
+    const startAngle = seg.startAngle + dAng;
+    const start: XY = [
+      seg.center[0] + seg.radius * Math.cos(startAngle),
+      seg.center[1] + seg.radius * Math.sin(startAngle),
+    ];
+    const t0: XY = [-Math.sin(startAngle) * sign, Math.cos(startAngle) * sign];
+    return { ...seg, start, startAngle, sweep: seg.sweep - dAng, t0, length: seg.length - d };
+  };
+  const trimSegEnd = (seg: PathSeg2D, d: number): PathSeg2D => {
+    if (seg.kind === 'line') {
+      const end: XY = [seg.end[0] - d * seg.t1[0], seg.end[1] - d * seg.t1[1]];
+      return { ...seg, end, length: seg.length - d };
+    }
+    const sign = seg.ccw ? 1 : -1;
+    const dAng = (d / seg.radius) * sign;
+    const sweep = seg.sweep - dAng;
+    const endAngle = seg.startAngle + sweep;
+    const end: XY = [
+      seg.center[0] + seg.radius * Math.cos(endAngle),
+      seg.center[1] + seg.radius * Math.sin(endAngle),
+    ];
+    const t1: XY = [-Math.sin(endAngle) * sign, Math.cos(endAngle) * sign];
+    return { ...seg, end, sweep, t1, length: seg.length - d };
+  };
+
+  // For flat open ends, inset the inner cavity by sheet thickness T so flat end walls have real
+  // solid thickness instead of zero-thickness coplanar outer/inner caps (which self-touch).
+  let inSubSegs: readonly PathSeg2D[] = subSegs;
+  let inMiterVecs: readonly XY[] = miterVecs;
+  if (endCondition === 'flat' && !path.closed && nSeg > 0) {
+    const trimmed = [...subSegs];
+    const mTrim = [...miterVecs];
+    const d0 = Math.min(T, 0.25 * trimmed[0].length);
+    if (d0 > 1e-3) {
+      trimmed[0] = trimSegStart(trimmed[0], d0);
+      mTrim[0] = perpRight(trimmed[0].t0);
+    }
+    const lastIdx = nSeg - 1;
+    const d1 = Math.min(T, 0.25 * trimmed[lastIdx].length);
+    if (d1 > 1e-3) {
+      trimmed[lastIdx] = trimSegEnd(trimmed[lastIdx], d1);
+      mTrim[nSt - 1] = perpRight(trimmed[lastIdx].t1);
+    }
+    inSubSegs = trimmed;
+    inMiterVecs = mTrim;
+  }
+
+  const stPosFor = (
+    layerSegs: readonly PathSeg2D[],
+    layerMiters: readonly XY[],
+    stIdx: number,
+    node: SectionNode,
+  ): Point => {
+    const seg = stIdx < nSeg ? layerSegs[stIdx] : layerSegs[nSeg - 1];
     const baseXY = stIdx === nSeg && !path.closed ? seg.end : seg.start;
-    const mv = miterVecs[stIdx];
+    const mv = layerMiters[stIdx];
     return to3D(fTopFrame, [baseXY[0] + node.u * mv[0], baseXY[1] + node.u * mv[1]], node.z);
   };
+  const stPos = (stIdx: number, node: SectionNode): Point => stPosFor(subSegs, miterVecs, stIdx, node);
+  const inStPos = (stIdx: number, node: SectionNode): Point => stPosFor(inSubSegs, inMiterVecs, stIdx, node);
 
   const buildShellLayer = (
     layerTag: 'out' | 'in',
     nodes: readonly SectionNode[],
     edgeSpecs: readonly SectionEdgeSpec[],
+    layerSegs: readonly PathSeg2D[],
+    layerMiters: readonly XY[],
   ) => {
+    const posAt = (k: number, nd: SectionNode): Point => stPosFor(layerSegs, layerMiters, k, nd);
     const stV: string[][] = [];
     const stE: string[][] = [];
     const nN = nodes.length;
     for (let k = 0; k < nSt; k++) {
-      const vRow = nodes.map(nd => vPool.getOrAdd(stPos(k, nd)));
+      const vRow = nodes.map(nd => vPool.getOrAdd(posAt(k, nd)));
       stV.push(vRow);
       const eRow: string[] = [];
       const segIdx = k < nSeg ? k : nSeg - 1;
-      const seg = subSegs[segIdx];
+      const seg = layerSegs[segIdx];
       const baseXY = k === nSeg && !path.closed ? seg.end : seg.start;
-      const mv = miterVecs[k];
+      const mv = layerMiters[k];
       const uLen = Math.hypot(mv[0], mv[1]);
       const mvUnit: XY = [mv[0] / uLen, mv[1] / uLen];
       const mvDir3 = dir3D(fTopFrame, mvUnit);
@@ -608,7 +672,7 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
         const eid = `${id}_${layerTag}_st${k}_e${j}`;
         let c: Curve;
         if (es.kind === 'line') {
-          c = coreLineCurve(eid, stPos(k, nodes[es.startIdx]), stPos(k, nodes[es.endIdx]));
+          c = coreLineCurve(eid, posAt(k, nodes[es.startIdx]), posAt(k, nodes[es.endIdx]));
         } else {
           // Oblique elliptical/circular arc in (mv * u, z): transform standard circle points linearly by u -> mv * u!
           const { knots, pts, w } = unitArcNurbs(es.sweep!);
@@ -632,7 +696,7 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
 
     const longE: string[][] = [];
     for (let i = 0; i < nSeg; i++) {
-      const seg = subSegs[i];
+      const seg = layerSegs[i];
       const nextK = (i + 1) % nSt;
       const row: string[] = [];
       for (let j = 0; j < nN; j++) {
@@ -640,7 +704,7 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
         const eid = `${id}_${layerTag}_sg${i}_l${j}`;
         let c: Curve;
         if (seg.kind === 'line') {
-          c = coreLineCurve(eid, stPos(i, nd), stPos(nextK, nd));
+          c = coreLineCurve(eid, posAt(i, nd), posAt(nextK, nd));
         } else {
           const e0: XY = [(seg.start[0] - seg.center[0]) / seg.radius, (seg.start[1] - seg.center[1]) / seg.radius];
           const w0 = perpRight(seg.t0);
@@ -684,7 +748,7 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
           if (es.kind === 'line') {
             const pl = planeSurfaceForPoints(
               `${id}_${layerTag}_f${i}_${j}`,
-              [stPos(i, nodes[es.startIdx]), stPos(i, nodes[es.endIdx]), stPos(nextK, nodes[es.endIdx]), stPos(nextK, nodes[es.startIdx])],
+              [posAt(i, nodes[es.startIdx]), posAt(i, nodes[es.endIdx]), posAt(nextK, nodes[es.endIdx]), posAt(nextK, nodes[es.startIdx])],
               wantOut,
             );
             surface = pl.surface; analytic = pl.analytic; sense = pl.sense;
@@ -753,8 +817,8 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
     return { stV, stE, longE };
   };
 
-  const outLayer = buildShellLayer('out', prof.outerNodes, prof.outerEdges);
-  const inLayer = buildShellLayer('in', prof.innerNodes, prof.innerEdges);
+  const outLayer = buildShellLayer('out', prof.outerNodes, prof.outerEdges, subSegs, miterVecs);
+  const inLayer = buildShellLayer('in', prof.innerNodes, prof.innerEdges, inSubSegs, inMiterVecs);
 
   // Now close BOTH ends (or keep closed if path.closed)!
   const embossHoles: { edge: string; sense: 'forward' | 'reversed' }[][] = [];
@@ -1061,11 +1125,14 @@ export function buildSheetBead(input: SheetBeadInput): { readonly brep: Brep; re
         });
 
         const inBaseEid = `${id}_in_${tag}_base`;
+        const inSeg = inSubSegs[endIdx === 0 ? 0 : nSeg - 1];
+        const inTan = endIdx === 0 ? inSeg.t0 : inSeg.t1;
+        const inOutDirXY: XY = endIdx === 0 ? [-inTan[0], -inTan[1]] : inTan;
+        const inCapOut = scale(dir3D(fTopFrame, inOutDirXY), -1);
         const inNL = prof.innerNodes[0], inNR = prof.innerNodes[prof.innerNodes.length - 1];
         const vInL = inLayer.stV[stIdx][0], vInR = inLayer.stV[stIdx][prof.innerNodes.length - 1];
-        addEdge(inBaseEid, coreLineCurve(inBaseEid, stPos(stIdx, inNR), stPos(stIdx, inNL)), vInR, vInL);
-        const inCapOut = scale(outEndNormal, -1);
-        const inPts = prof.innerNodes.map(nd => stPos(stIdx, nd));
+        addEdge(inBaseEid, coreLineCurve(inBaseEid, inStPos(stIdx, inNR), inStPos(stIdx, inNL)), vInR, vInL);
+        const inPts = prof.innerNodes.map(nd => inStPos(stIdx, nd));
         const inCapPl = planeSurfaceForPoints(`${id}_in_${tag}_cap`, inPts, inCapOut);
         const inUses = [
           ...inLayer.stE[stIdx].map(edge => ({ edge, sense: 'forward' as const })),
