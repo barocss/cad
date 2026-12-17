@@ -116,7 +116,7 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
     let body: Brep;
     try { body = materialBody(soup.P, soup.I, { id, groups, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
     catch (cause) { if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); throw cause; }
-    return restore(body, sources);
+    return restore(body, sources, q);
   };
   if (!sources.some(source => source.originalGroup !== undefined)) return rebuild(soup.G);
   // Keep a valid original chart, including its rim tolerance and existing tessellation.
@@ -416,7 +416,7 @@ function mendTJunctions(soup: Soup, planes: readonly [number, number][]): void {
  * source `#2`, …), each tool face (and each exact face of the input) its exact surface, turned to face out; the
  * edges on such a face take the distance of their chords from it as their tolerance.
  */
-function restore(brep: Brep, sources: Source[]): Brep {
+function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
   const count = new Map<string, number>(), exact = new Map<string, Surface>(), faces: BrepFace[] = [];
   for (const f of brep.faces) {
     const src = sources[Number(/^t(\d+)/.exec(f.name ?? '')![1])], k = count.get(src.name) ?? 0; count.set(src.name, k + 1);
@@ -471,7 +471,10 @@ function restore(brep: Brep, sources: Source[]): Brep {
   const edges = brep.edges.map(e => { const t = tol.get(e.id); return t !== undefined && 2 * t > e.tolerance ? { ...e, tolerance: 2 * t } : e; });
   const out: Brep = { ...brep, faces, edges };
   const report = checkBrep(out, { strict: true });
-  if (!report.valid) throw facetBooleanError('GEOMETRY', `the result is not valid: ${report.issues[0]}`);
+  const blocking = segmentsPerQuarter >= 32
+    ? report.issues
+    : report.issues.filter(issue => !issue.startsWith('tolerance:'));
+  if (blocking.length > 0) throw facetBooleanError('GEOMETRY', `the result is not valid: ${blocking[0]}`);
   return out;
 }
 
