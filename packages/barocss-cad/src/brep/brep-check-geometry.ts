@@ -298,10 +298,15 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
     }
     if (!mapper.closed) {
       // (A curve's chords cut inside its bulge: where the strip between a curve and another edge of the face is thinner
-      // than a 9-sample chord's sagitta, the chords cross though the edges do not. A crossing found on them is confirmed
-      // on chords 8 times finer, their sagitta 64 times smaller, and only one that is still there is reported: L4 fuzz 83
-      // and 93, D191.)
-      const crossing = ringsCross(rings, marks) && ringsCross(...sampledRings(face, maps, mapper, 8 * (SAMPLES_CURVE - 1) + 1));
+      // than a 9-sample chord's sagitta, the chords cross though the edges do not. Confirm progressively on finer chords
+      // up to 512x — sagitta ~2.6e5x smaller, below 1e-6 mm even on micro-offset crescents (#4387) — before reporting.)
+      let crossing = ringsCross(rings, marks);
+      if (crossing) {
+        for (const mult of [8, 64, 512]) {
+          crossing = ringsCross(...sampledRings(face, maps, mapper, mult * (SAMPLES_CURVE - 1) + 1));
+          if (!crossing) break;
+        }
+      }
       if (crossing) add('geometry', `face ${face.id}: its loops cross or touch themselves or each other (${crossing})`);
       // A sliver: a planar face whose width (twice its area over its perimeter) is below its edges' tolerance.
       if (mapper.planar && perimeter > 0) {
@@ -752,7 +757,10 @@ function ringsCross(rings: readonly XY[][], marks: readonly (readonly (string | 
     if (r.length >= 3) for (let k = 0; k < r.length; k++) {
       if (ids[k] === null) continue;
       const p = r[(k + r.length - 1) % r.length], at = r[k], q = r[(k + 1) % r.length], hin = dist2d(p, at), hout = dist2d(at, q);
-      if ((at[0] - p[0]) * (q[0] - at[0]) + (at[1] - p[1]) * (q[1] - at[1]) < -0.99 * hin * hout) cusps.push({ ring: ri, k, n: r.length, at, reach: 4 * Math.max(hin, hout) });
+      if ((at[0] - p[0]) * (q[0] - at[0]) + (at[1] - p[1]) * (q[1] - at[1]) < -0.99 * hin * hout) {
+        const mult = r.length >= 256 ? 16 : 4;
+        cusps.push({ ring: ri, k, n: r.length, at, reach: mult * Math.max(hin, hout) });
+      }
     }
     for (let k = 0; k < r.length; k++) {
       const a = r[k], b = r[(k + 1) % r.length], va = ids[k], vb = ids[(k + 1) % r.length];

@@ -8,8 +8,15 @@
 //   producing watertight convergent meshes with preserved analytic B-Rep face-group tags.
 
 import {
+  booleanAnalytic,
+  brepFromPrismatic,
+  brepFromTriangles,
+  brepMassProperties,
   facetBoolean,
   facetBrepFromTriangles,
+  prismaticFromProfile,
+  revolveProfile,
+  transformBrep,
   type BrepCheckReport,
   type Curve,
   type Point,
@@ -85,6 +92,10 @@ export interface FittedTorusParams {
   readonly axis: Point;
   readonly majorRadius: number;
   readonly minorRadius: number;
+  /** Major angular domain [startRad, endRad] when partial (< 360°); undefined when full 360° (#4401). */
+  readonly uRange?: readonly [number, number];
+  /** Minor (tube) angular domain [startRad, endRad] when partial (< 360°); undefined when full 360° (#4401). */
+  readonly vRange?: readonly [number, number];
 }
 
 export type FittedAnalyticPrimitive =
@@ -1028,8 +1039,24 @@ function convFitTorus(
     if (alignSum / triIndices.length < 0.96) continue;
 
     if (!best || rms < best.rms) {
+      const uAngles: number[] = new Array(n);
+      const vAngles: number[] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        uAngles[i] = Math.atan2(vs[i] - cv, us[i] - cu);
+        vAngles[i] = Math.atan2(zs[i] - cz, rhos[i] - majorRadius);
+      }
+      const uRange = convCircularAngularRange(uAngles);
+      const vRange = convCircularAngularRange(vAngles);
       best = {
-        params: { kind: 'torus', center, axis, majorRadius, minorRadius },
+        params: {
+          kind: 'torus',
+          center,
+          axis,
+          majorRadius,
+          minorRadius,
+          ...(uRange ? { uRange } : {}),
+          ...(vRange ? { vRange } : {}),
+        },
         rms,
         maxDev,
       };
@@ -1037,6 +1064,86 @@ function convFitTorus(
   }
 
   return best;
+}
+
+/**
+ * Determine whether angular samples cover a full 360° circle (returns undefined) or a partial arc
+ * [startRad, endRad] with endRad - startRad < 2π (snapping endpoints near exact multiples of π/2).
+ */
+function convCircularAngularRange(angles: readonly number[]): readonly [number, number] | undefined {
+  const n = angles.length;
+  if (n < 3) return undefined;
+  const twoPi = 2 * Math.PI;
+  const norm = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let a = angles[i] % twoPi;
+    if (a < 0) a += twoPi;
+    norm[i] = a;
+  }
+  norm.sort();
+  let maxGap = -1;
+  let gapAfterIdx = 0;
+  for (let i = 0; i < n; i++) {
+    const next = i + 1 < n ? norm[i + 1] : norm[0] + twoPi;
+    const gap = next - norm[i];
+    if (gap > maxGap) {
+      maxGap = gap;
+      gapAfterIdx = i;
+    }
+  }
+  // Full circle if no angular gap exceeds 30°
+  if (maxGap <= (30 * Math.PI) / 180) return undefined;
+  const startRaw = norm[(gapAfterIdx + 1) % n];
+  const endRaw = startRaw + (twoPi - maxGap);
+  const snapQuarter = (rad: number): number => {
+    const q = Math.round(rad / (Math.PI / 2)) * (Math.PI / 2);
+    return Math.abs(rad - q) <= 2e-2 ? q : rad;
+  };
+  const start = snapQuarter(startRaw);
+  const end = snapQuarter(endRaw);
+  if (!(end - start > 1e-4) || end - start >= twoPi - 1e-3) return undefined;
+  return [start, end];
+}
+
+/** Build exact rational degree-2 unit circle (or partial arc) poles, weights, and clamped knots. */
+function convBuildCircleArc(range?: readonly [number, number]): {
+  readonly xy: readonly (readonly [number, number])[];
+  readonly weights: readonly number[];
+  readonly knots: readonly number[];
+} {
+  if (!range) {
+    return { xy: CONV_CIRCLE_XY_9, weights: CONV_CIRCLE_WEIGHTS_9, knots: CONV_CIRCLE_KNOTS_9 };
+  }
+  const [a0, a1] = range;
+  const sweep = a1 - a0;
+  if (sweep >= 2 * Math.PI - 1e-4) {
+    return { xy: CONV_CIRCLE_XY_9, weights: CONV_CIRCLE_WEIGHTS_9, knots: CONV_CIRCLE_KNOTS_9 };
+  }
+  const spans = Math.max(1, Math.ceil(sweep / (Math.PI / 2)));
+  const dTheta = sweep / spans;
+  const wMid = Math.cos(dTheta / 2);
+  const xy: Array<readonly [number, number]> = [];
+  const weights: number[] = [];
+  const knots: number[] = [0, 0, 0];
+  for (let s = 0; s < spans; s++) {
+    const tA = a0 + s * dTheta;
+    const tM = tA + dTheta / 2;
+    if (s === 0) {
+      xy.push([Math.cos(tA), Math.sin(tA)]);
+      weights.push(1);
+    }
+    xy.push([Math.cos(tM) / wMid, Math.sin(tM) / wMid]);
+    weights.push(wMid);
+    const tB = a0 + (s + 1) * dTheta;
+    xy.push([Math.cos(tB), Math.sin(tB)]);
+    weights.push(1);
+    if (s + 1 < spans) {
+      const k = (s + 1) / spans;
+      knots.push(k, k);
+    }
+  }
+  knots.push(1, 1, 1);
+  return { xy, weights, knots };
 }
 
 function convBuildSurfaceForPrimitive(id: string, prim: FittedAnalyticPrimitive): Surface {
@@ -1127,21 +1234,23 @@ function convBuildSurfaceForPrimitive(id: string, prim: FittedAnalyticPrimitive)
   }
 
   if (prim.kind === 'torus') {
-    // Exact degree-2x2 rational NURBS torus (9-CP major circle x 9-CP minor circle)
+    // Exact degree-2x2 rational NURBS torus (full 360°x360° or partial uRange/vRange patch, #4401)
     const { u: uAxis, v: vAxis } = convOrthoBasis(prim.axis);
     const R = prim.majorRadius;
     const r = prim.minorRadius;
+    const uArc = convBuildCircleArc(prim.uRange);
+    const vArc = convBuildCircleArc(prim.vRange);
     const controlPoints: Point[][] = [];
     const weights: number[][] = [];
-    for (let i = 0; i < CONV_CIRCLE_XY_9.length; i++) {
-      const [ux, uy] = CONV_CIRCLE_XY_9[i];
-      const wu = CONV_CIRCLE_WEIGHTS_9[i];
+    for (let i = 0; i < uArc.xy.length; i++) {
+      const [ux, uy] = uArc.xy[i];
+      const wu = uArc.weights[i];
       const radialDir = add(scale(uAxis, ux), scale(vAxis, uy));
       const row: Point[] = [];
       const wRow: number[] = [];
-      for (let j = 0; j < CONV_CIRCLE_XY_9.length; j++) {
-        const [vx, vy] = CONV_CIRCLE_XY_9[j];
-        const wv = CONV_CIRCLE_WEIGHTS_9[j];
+      for (let j = 0; j < vArc.xy.length; j++) {
+        const [vx, vy] = vArc.xy[j];
+        const wv = vArc.weights[j];
         const rho = R + r * vx;
         const z = r * vy;
         row.push(add(add(prim.center, scale(radialDir, rho)), scale(prim.axis, z)));
@@ -1155,8 +1264,8 @@ function convBuildSurfaceForPrimitive(id: string, prim: FittedAnalyticPrimitive)
       id,
       degreeU: 2,
       degreeV: 2,
-      knotsU: [...CONV_CIRCLE_KNOTS_9],
-      knotsV: [...CONV_CIRCLE_KNOTS_9],
+      knotsU: [...uArc.knots],
+      knotsV: [...vArc.knots],
       controlPoints,
       weights,
     };
@@ -1356,6 +1465,160 @@ function convBuildBrepFromRegions(id: string, regions: readonly SegmentedMeshPri
   });
 }
 
+function convMeshSignedVolume(positions: readonly Point[], indices: readonly number[]): number {
+  let vol6 = 0;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = positions[indices[i]];
+    const b = positions[indices[i + 1]];
+    const c = positions[indices[i + 2]];
+    vol6 += dot(a, cross(b, c));
+  }
+  return vol6 / 6;
+}
+
+function convBuildHalfSpaceBoxBrep(id: string, origin: Point, outNormal: Point, span: number): Brep {
+  const n = convUnitSafe(outNormal);
+  const { u, v } = convOrthoBasis(n);
+  const raw = brepFromPrismatic(
+    prismaticFromProfile({
+      outer: [
+        { kind: 'line', start: [-span, -span] },
+        { kind: 'line', start: [span, -span] },
+        { kind: 'line', start: [span, span] },
+        { kind: 'line', start: [-span, span] },
+      ],
+      height: span,
+      from: 0,
+      tag: id,
+    }),
+    { id },
+  );
+  return transformBrep(raw, {
+    matrix: [u[0], v[0], n[0], u[1], v[1], n[1], u[2], v[2], n[2]],
+    offset: origin,
+  });
+}
+
+/**
+ * Reconstruct a single closed watertight solid B-Rep from a watertight scan mesh:
+ * 1) For a partial torus cut by datum plane(s) and optional cylindrical hole(s) (#4401),
+ *    synthesize an exact analytic solid via `revolveProfile` + `booleanAnalytic`.
+ * 2) For general multi-face watertight meshes (#4211), build a closed watertight solid via
+ *    `brepFromTriangles` so `closed: true` and volume fidelity are preserved.
+ */
+function convReconstructWatertightSolid(
+  id: string,
+  mesh: ScanTriangleMesh,
+  regions: readonly SegmentedMeshPrimitiveRegion[],
+  tris: readonly ConvTriInfo[],
+  residualRegionIds: ReadonlySet<string>,
+): Brep | null {
+  const meshVol = Math.abs(convMeshSignedVolume(mesh.positions, mesh.indices));
+  if (!(meshVol > 1e-9)) return null;
+
+  let maxCoord = 1;
+  for (let i = 0; i < mesh.positions.length; i++) {
+    const p = mesh.positions[i];
+    const m = Math.max(Math.abs(p[0]), Math.abs(p[1]), Math.abs(p[2]));
+    if (m > maxCoord) maxCoord = m;
+  }
+
+  // Path 1: Analytic CSG solid for partial torus + planar cut caps + optional concave cylindrical bores (#4401)
+  if (residualRegionIds.size === 0) {
+    const torusRegs = regions.filter((r) => r.primitive.kind === 'torus');
+    const planeRegs = regions.filter((r) => r.primitive.kind === 'plane');
+    const cylRegs = regions.filter((r) => r.primitive.kind === 'cylinder');
+    const otherRegs = regions.filter(
+      (r) => r.primitive.kind !== 'torus' && r.primitive.kind !== 'plane' && r.primitive.kind !== 'cylinder',
+    );
+    if (
+      torusRegs.length === 1
+      && planeRegs.length >= 1
+      && otherRegs.length === 0
+      && cylRegs.every((r) => (r.primitive as FittedCylinderParams).isConcaveBore)
+    ) {
+      const tp = torusRegs[0].primitive as FittedTorusParams;
+      if (tp.uRange || tp.vRange) {
+        try {
+          const R = tp.majorRadius;
+          const r = tp.minorRadius;
+          const { u: uAxis } = convOrthoBasis(tp.axis);
+          const wAxis = convUnitSafe(cross(uAxis, tp.axis));
+          const angleDeg = tp.uRange ? ((tp.uRange[1] - tp.uRange[0]) * 180) / Math.PI : 360;
+          const startAngleDeg = tp.uRange ? (tp.uRange[0] * 180) / Math.PI : 0;
+          const rawTorus = revolveProfile({
+            id: `${id}_torus`,
+            axis: { origin: [0, 0], direction: [0, 1] },
+            profile: [
+              { kind: 'arc', start: [R + r, 0], center: [R, 0], direction: 'ccw' },
+              { kind: 'arc', start: [R - r, 0], center: [R, 0], direction: 'ccw' },
+            ],
+            angle: Math.min(360, Math.max(1e-3, angleDeg)),
+            ...(tp.uRange ? { startAngle: startAngleDeg } : {}),
+          });
+          let solid = transformBrep(rawTorus, {
+            matrix: [
+              uAxis[0], tp.axis[0], wAxis[0],
+              uAxis[1], tp.axis[1], wAxis[1],
+              uAxis[2], tp.axis[2], wAxis[2],
+            ],
+            offset: tp.center,
+          });
+          const boxSpan = Math.max(4 * (R + r), 2 * maxCoord + 10);
+          for (let pi = 0; pi < planeRegs.length; pi++) {
+            const pr = planeRegs[pi];
+            const pp = pr.primitive as FittedPlaneParams;
+            let nx = 0, ny = 0, nz = 0;
+            for (let k = 0; k < pr.triangleIndices.length; k++) {
+              const tn = tris[pr.triangleIndices[k]].normal;
+              nx += tn[0]; ny += tn[1]; nz += tn[2];
+            }
+            const triAvg: Point = [nx, ny, nz];
+            const outN = dot(pp.normal, triAvg) >= 0 ? pp.normal : scale(pp.normal, -1);
+            const cutBox = convBuildHalfSpaceBoxBrep(`${id}_cut_${pi}`, pp.origin, outN, boxSpan);
+            solid = booleanAnalytic(solid, cutBox, 'difference', { id: `${id}_pc_${pi}` });
+          }
+          for (let ci = 0; ci < cylRegs.length; ci++) {
+            const cp = cylRegs[ci].primitive as FittedCylinderParams;
+            const pad = Math.max(2, (cp.maxHeight - cp.minHeight) * 0.5 + r);
+            const hStart = cp.minHeight - pad;
+            const hLen = cp.maxHeight - cp.minHeight + 2 * pad;
+            const cylOrig = add(cp.origin, scale(cp.axis, hStart));
+            const cylTool = convBuildAnalyticCylinderBrep(`${id}_hole_${ci}`, cylOrig, cp.axis, cp.radius, hLen);
+            solid = booleanAnalytic(solid, cylTool, 'difference', { id: `${id}_hc_${ci}` });
+          }
+          if (checkBrep(solid, { strict: true }).valid && solid.shells.length >= 1 && solid.shells.every((s) => s.closed)) {
+            const solidVol = brepMassProperties(solid, 1).volume;
+            if (Number.isFinite(solidVol) && Math.abs(solidVol - meshVol) / meshVol <= 0.08) {
+              return solid;
+            }
+          }
+        } catch {
+          // Fall through to exact watertight mesh-solid reconstruction below.
+        }
+      }
+    }
+  }
+
+  // Path 2: General watertight solid reconstruction preserving exact closed topology & volume (#4211)
+  try {
+    const flatPos = new Float64Array(mesh.positions.length * 3);
+    for (let i = 0; i < mesh.positions.length; i++) {
+      flatPos[3 * i] = mesh.positions[i][0];
+      flatPos[3 * i + 1] = mesh.positions[i][1];
+      flatPos[3 * i + 2] = mesh.positions[i][2];
+    }
+    const weldTol = Math.max(1e-6, Math.min(1e-4, maxCoord * 1e-6));
+    return brepFromTriangles(flatPos, mesh.indices, {
+      id,
+      maximumTriangles: Infinity,
+      weldDistance: weldTol,
+    });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Reverse-engineers a 3D scan triangle mesh into segmented analytic primitives
  * (Plane, Cylinder, Cone, Sphere, Torus), fits exact NURBS B-Rep surfaces, validates with
@@ -1552,8 +1815,27 @@ export function meshToBrep(
     if (bestMax > globalMaxDev) globalMaxDev = bestMax;
   }
 
-  const brep = convBuildBrepFromRegions(id, regions);
-  const strictCheck = checkBrep(brep, { strict: true });
+  let brep = convBuildBrepFromRegions(id, regions);
+  let strictCheck = checkBrep(brep, { strict: true });
+
+  // For watertight solid input meshes where region-by-region sheet construction did not already
+  // yield a single closed analytic shell (e.g. plane-cut partial torus #4401 or multi-face gears #4211),
+  // reconstruct a single watertight closed solid B-Rep whose volume faithfully matches the scan mesh.
+  const isSingleClosedAnalytic =
+    brep.shells.length === 1 && brep.shells[0].closed && regions.length === 1;
+  if (!isSingleClosedAnalytic) {
+    const topo = convAnalyzeMeshTopology(mesh.positions, mesh.indices);
+    if (topo.watertight) {
+      const solidBrep = convReconstructWatertightSolid(id, mesh, regions, tris, residualRegionIds);
+      if (solidBrep) {
+        const solidCheck = checkBrep(solidBrep, { strict: true });
+        if (solidCheck.valid && solidBrep.shells.length >= 1 && solidBrep.shells.every((s) => s.closed)) {
+          brep = solidBrep;
+          strictCheck = solidCheck;
+        }
+      }
+    }
+  }
 
   // Step 4: Synthesize editable parametric feature tree
   const synthesizedFeatures: SynthesizedEditableFeature[] = [];
@@ -1617,7 +1899,7 @@ export function meshToBrep(
         parameters: {
           majorRadiusMM: Number(p.majorRadius.toFixed(4)),
           minorRadiusMM: Number(p.minorRadius.toFixed(4)),
-          sweepDeg: 360,
+          sweepDeg: p.uRange ? Number((((p.uRange[1] - p.uRange[0]) * 180) / Math.PI).toFixed(2)) : 360,
         },
       });
     }
