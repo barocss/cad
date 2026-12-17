@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { emptyDoc, withNode } from '@barocss/cad-model/doc';
+import { emptyDoc, withNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   OPTIMIZATION_LIFECYCLE_TOOL_NAMES,
   OPTIMIZATION_LIFECYCLE_TOOLS,
@@ -11,8 +11,8 @@ import {
   runParetoSweepWithEvidence,
 } from '../src/optimizationLifecycle.ts';
 
-function makeBoxDoc(height = 20) {
-  let doc = {
+function makeBoxDoc(height = 20): StudioDoc {
+  let doc: StudioDoc = {
     ...emptyDoc(),
     parameters: { h: height, w: 30 },
   };
