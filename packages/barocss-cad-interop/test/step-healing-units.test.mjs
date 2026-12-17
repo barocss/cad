@@ -1,13 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  brepMassProperties,
-  evaluateCadPart,
-  exportStep,
-  exportStepAssembly,
-  importStepAssembly,
-} from '@barocss/cad';
-import { diagnoseAndHealStepSource } from '../src/step-healing.ts';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+async function loadModules() {
+  const testDir = dirname(fileURLToPath(import.meta.url));
+  const healingEntry = resolve(testDir, '../src/step-healing.ts');
+  const cadEntry = resolve(testDir, '../../barocss-cad/src/index.ts');
+  const res = await build({
+    stdin: {
+      contents: `
+        export { brepMassProperties, evaluateCadPart, exportStep, exportStepAssembly, importStepAssembly } from ${JSON.stringify(cadEntry)};
+        export { diagnoseAndHealStepSource } from ${JSON.stringify(healingEntry)};
+      `,
+      resolveDir: testDir,
+      loader: 'js',
+    },
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    target: 'node22',
+    write: false,
+  });
+  const code = res.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+}
 
 function toInchUnit(stepText) {
   return stepText.replace(
@@ -24,7 +42,16 @@ function toInchUnit(stepText) {
   );
 }
 
-test('step-healing does not double-scale INCH single-part or assembly STEP sources (#4691)', () => {
+test('step-healing does not double-scale INCH single-part or assembly STEP sources (#4691)', async () => {
+  const {
+    brepMassProperties,
+    evaluateCadPart,
+    exportStep,
+    exportStepAssembly,
+    importStepAssembly,
+    diagnoseAndHealStepSource,
+  } = await loadModules();
+
   const part = evaluateCadPart({
     format: 'barocss-cad-part',
     version: 1,
