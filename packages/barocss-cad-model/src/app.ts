@@ -37,6 +37,15 @@ export {
   type SelectCommandOptions,
 } from './app/selectionTools';
 export { bomPanelData, bomPanelDataOf, purchaseCsv, type BomPanelData, type MadeLine } from './bom/bom';
+export {
+  extractPcbComponentsFromDoc,
+  mergePcbBomIntoAssemblyBom,
+  mergedBomCsv,
+  type PcbComponentBomInput,
+  type PcbBomLine,
+  type MergePcbBomOptions,
+  type MergedAssemblyBom,
+} from './bom/pcbBomMerge';
 export * from './analysis/engineeringPhysics';
 export * from './analysis/contactStop';
 export {
