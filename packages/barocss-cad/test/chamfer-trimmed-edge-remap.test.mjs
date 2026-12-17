@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, checkBrep, brepMassProperties } from '../src/index.ts';
+import { evaluateCadPart, checkBrep, brepMassProperties } from '../dist/index.js';
 
 function buildLShapeDoc(distance) {
   const baseDoc = {
