@@ -4,7 +4,11 @@ import {
   brepMassProperties,
   brepSurfaceArea,
   checkBrep,
+  extrudeProfileWithHoles,
+  importStep,
+  importStepWithReport,
   sweepSolid,
+  tessellateBrep,
   thickenSolid,
 } from '../dist/index.js';
 
@@ -22,11 +26,25 @@ const flatSurface = {
   weights: [[1, 1], [1, 1]],
 };
 
+const unitBox = extrudeProfileWithHoles({
+  id: 'guard_box',
+  outer: [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [10, 0] },
+    { kind: 'line', start: [10, 10] },
+    { kind: 'line', start: [0, 10] },
+  ],
+  holes: [],
+  height: 10,
+});
+
+const isCodedBrepInput = err => err && err.code === 'INPUT' && err.name === 'BrepError';
+
 test('checkBrep throws coded BrepError(INPUT) for null or malformed B-rep (#4273)', () => {
   for (const bad of [null, undefined, {}, { bodies: [] }]) {
     assert.throws(
       () => checkBrep(bad),
-      err => err && err.code === 'INPUT' && err.name === 'BrepError',
+      isCodedBrepInput,
     );
   }
 });
@@ -44,16 +62,19 @@ test('brepSurfaceArea and brepMassProperties throw coded SOLID_MASS for null or 
   }
 });
 
-test('thickenSolid throws coded BrepError(INPUT) for NaN or non-positive thickness (#4273)', () => {
+test('thickenSolid throws coded BrepError(INPUT) for null request or NaN/non-positive thickness (#4273)', () => {
+  assert.throws(() => thickenSolid(null), isCodedBrepInput);
   for (const thickness of [NaN, 0, -2, Infinity]) {
     assert.throws(
       () => thickenSolid({ surface: flatSurface, thickness }),
-      err => err && err.code === 'INPUT' && err.name === 'BrepError',
+      isCodedBrepInput,
     );
   }
 });
 
-test('sweepSolid throws coded BrepError(INPUT) for zero-length path or too-few profile points (#4273)', () => {
+test('sweepSolid throws coded BrepError(INPUT) for null request, zero-length path, or too-few profile points (#4273)', () => {
+  assert.throws(() => sweepSolid(null), isCodedBrepInput);
+  assert.throws(() => sweepSolid({}), isCodedBrepInput);
   const zeroPath = {
     kind: 'curve',
     id: 'p0',
@@ -69,7 +90,7 @@ test('sweepSolid throws coded BrepError(INPUT) for zero-length path or too-few p
       yAxis: [0, 1, 0],
       path: zeroPath,
     }),
-    err => err && err.code === 'INPUT' && err.name === 'BrepError',
+    isCodedBrepInput,
   );
   assert.throws(
     () => sweepSolid({
@@ -78,6 +99,21 @@ test('sweepSolid throws coded BrepError(INPUT) for zero-length path or too-few p
       yAxis: [0, 1, 0],
       path: zeroPath,
     }),
-    err => err && err.code === 'INPUT' && err.name === 'BrepError',
+    isCodedBrepInput,
   );
+});
+
+test('importStep and importStepWithReport throw coded BrepError(INPUT) for non-string source or null options (#4273)', () => {
+  for (const bad of [null, undefined, 123, {}]) {
+    assert.throws(() => importStep(bad), isCodedBrepInput);
+    assert.throws(() => importStepWithReport(bad), isCodedBrepInput);
+  }
+  assert.throws(() => importStep('', null), isCodedBrepInput);
+});
+
+test('tessellateBrep throws coded BrepError(INPUT) for invalid B-rep or invalid segmentsPerQuarter (#4273)', () => {
+  assert.throws(() => tessellateBrep(null), isCodedBrepInput);
+  for (const badSpq of [0, -3, NaN, 2.5, 999]) {
+    assert.throws(() => tessellateBrep(unitBox, { segmentsPerQuarter: badSpq }), isCodedBrepInput);
+  }
 });

@@ -25,6 +25,7 @@ export interface ThickenSolidRequest {
 
 
 export function thickenSolid(req: ThickenSolidRequest): Brep {
+  if (!req || typeof req !== 'object') throw new BrepError('INPUT', 'thickenSolid: expected a request object');
   const t = req.thickness, n = req.grid ?? 40;
   if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(req.surface), s = req.surface;

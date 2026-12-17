@@ -215,6 +215,12 @@ export function importStepWithReport(
   readonly validation: StepImportValidationReport;
   readonly healReport: HealBrepResult | null;
 } {
+  if (typeof source !== 'string') {
+    stepRefuse('expected a STEP string source');
+  }
+  if (!options || typeof options !== 'object') {
+    stepRefuse('options must be an object');
+  }
   const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
   const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
@@ -434,4 +440,3 @@ export function compareValidationProperties(expected: StepValidationProperties, 
   const centroid = expected.centroid === undefined ? undefined : (() => { const d = Math.hypot(...[0, 1, 2].map(k => actual.centroid[k] - expected.centroid![k])); return { expected: expected.centroid!, actual: actual.centroid, difference: d, limit: 1e-3 * diagonal, ok: d <= 1e-3 * diagonal }; })();
   return { ...(volume ? { volume } : {}), ...(area ? { area } : {}), ...(centroid ? { centroid } : {}), ok: [volume, area, centroid].every(c => !c || c.ok) };
 }
-

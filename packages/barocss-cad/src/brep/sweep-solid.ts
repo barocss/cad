@@ -297,6 +297,9 @@ function sweepSolidWithCorners(
 }
 
 export function sweepSolid(req: SweepSolidRequest): Brep {
+  if (!req || typeof req !== 'object' || !Array.isArray(req.outer)) {
+    throw new BrepError('INPUT', 'sweepSolid: expected a request object with an outer profile array');
+  }
   if (req.outer.length < 3) throw new BrepError('INPUT', 'the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
   const outer0 = area(req.outer) > 0 ? [...req.outer] : [...req.outer].reverse();
