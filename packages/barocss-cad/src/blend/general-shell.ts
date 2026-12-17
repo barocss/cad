@@ -21,6 +21,7 @@ import { withCavities } from '../brep/brep-glue.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
+import { booleanPolyhedra } from '../brep/polyhedral-boolean.js';
 import { circleOf, tessellateBrep } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { isAbortError, reportStageProgress, throwIfCancelled } from '../core/cancel.js';
@@ -898,7 +899,9 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   if (slabs.length > MAX_GENERAL_SHELL_SLABS) {
     refuse(`[SHELL_WALL_UNION] shelling a solid with ${slabs.length} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
   }
-  const shelled = booleanAnalytic(body, joined(slabs, `${id}_wall`), 'intersection', { id, exactEdges: true });
+  const usePolyFast = slabs.length > 10;
+  const wall = joined(slabs, `${id}_wall`, usePolyFast);
+  const shelled = usePolyFast ? booleanShellFast(body, wall, 'intersection', id) : booleanAnalytic(body, wall, 'intersection', { id, exactEdges: true });
   if (!shelled.faces.some(f => f.name?.startsWith(`${id}_`) || f.name?.startsWith(`${id}.`))) {
     const wallMM = t / coordScale;
     throw new BrepError('GEOMETRY', `PARAMETER: shell: a wall of ${wallMM} mm leaves no hollow inside this body`, undefined, undefined, {
@@ -915,14 +918,31 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
  * The slabs' union: balanced divide-and-conquer for larger slab sets (or in-order for small sets), with fallback
  * orders and a wall-clock guard so pathological curved solids fail closed instead of hanging.
  */
-export function joined(slabs: readonly Brep[], id: string): Brep {
+const isPlanarShellBrep = (b: Brep): boolean =>
+  b.faces.every(f => f.surface.kind === 'surface' && f.surface.degreeU === 1 && f.surface.degreeV === 1 && f.surface.controlPoints.length === 2 && f.surface.controlPoints[0].length === 2)
+  && b.edges.every(e => e.curve.degree === 1 && e.curve.controlPoints.length === 2);
+
+/** Use exact polyhedral Boolean when both operands are pure planar polyhedra, falling back to analytic Boolean (#4288). */
+function booleanShellFast(a: Brep, b: Brep, op: 'union' | 'intersection', id: string): Brep {
+  if (isPlanarShellBrep(a) && isPlanarShellBrep(b)) {
+    try {
+      const poly = booleanPolyhedra(a, b, op, { id });
+      if (poly.faces.length > 0 && checkBrep(poly, { strict: true }).valid) return poly;
+    } catch {
+      // Fall back to analytic Boolean on non-planar float drift or polyhedral refusal.
+    }
+  }
+  return booleanAnalytic(a, b, op, { id, exactEdges: true });
+}
+
+export function joined(slabs: readonly Brep[], id: string, usePolyFast = slabs.length > 10): Brep {
   const deadline = Date.now() + SHELL_UNION_BUDGET_MS;
   const union = (a: Brep, b: Brep) => {
     throwIfCancelled();
     if (Date.now() > deadline) {
       refuse(`[SHELL_WALL_UNION] joining ${slabs.length} wall slabs exceeded the ${SHELL_UNION_BUDGET_MS} ms analytic Boolean budget`);
     }
-    return booleanAnalytic(a, b, 'union', { id, exactEdges: true });
+    return usePolyFast ? booleanShellFast(a, b, 'union', id) : booleanAnalytic(a, b, 'union', { id, exactEdges: true });
   };
   const inOrder = (xs: readonly Brep[]) => xs.slice(1).reduce(union, xs[0]);
   const byHalves = (xs: readonly Brep[]): Brep => xs.length === 1 ? xs[0] : union(byHalves(xs.slice(0, xs.length >> 1)), byHalves(xs.slice(xs.length >> 1)));
