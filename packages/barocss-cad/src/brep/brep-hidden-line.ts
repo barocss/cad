@@ -20,7 +20,7 @@ import { cubicExtrusionSilhouette } from './brep-hidden-extrusion-support.js';
 import { createNativeSeamSupport, type NativePolylineSampling, type NativeSeamDescriptor } from './brep-hidden-native-seam-support.js';
 import { runNativeProbeCleanup } from './brep-hidden-native-probe-budget.js';
 import { torusSilhouetteVisibility } from './brep-hidden-torus-support.js';
-import type { Brep } from './brep-core.js';
+import { BrepError, type Brep } from './brep-core.js';
 import { createNativeBandCover } from './brep-hidden-band-cover.js';
 import { sharedConeMeridianNormal } from './brep-hidden-cone-meridian.js';
 import { facetOutline } from './brep-hidden-facet-outline.js';
@@ -180,10 +180,40 @@ function meshOf(b: Brep, perQuarter: number): HiddenMeshSource {
   }
   return source;
 }
+function isFiniteVec3(v: unknown): v is Point {
+  return Array.isArray(v) && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
+}
+
+function assertValidBrepForHiddenLine(brep: unknown, index: number): asserts brep is Brep {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.bodies)
+    || !Array.isArray(b.shells)
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    throw new BrepError('INPUT', `projectBrepHiddenLines: breps[${index}] must be a valid B-rep object`);
+  }
+}
+
 export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineView, options: HiddenLineOptions = {}): BrepProjection {
-  if (options.faceGuides !== undefined && typeof options.faceGuides !== 'boolean') throw new Error('faceGuides must be a boolean.');
+  if (!options || typeof options !== 'object') throw new BrepError('INPUT', 'projectBrepHiddenLines: options must be an object.');
+  if (options.faceGuides !== undefined && typeof options.faceGuides !== 'boolean') throw new BrepError('INPUT', 'faceGuides must be a boolean.');
+  if (!Array.isArray(breps)) throw new BrepError('INPUT', 'projectBrepHiddenLines: breps must be an array of B-reps.');
+  for (let i = 0; i < breps.length; i++) assertValidBrepForHiddenLine(breps[i], i);
+  if (!view || typeof view !== 'object' || !isFiniteVec3(view.toward) || !isFiniteVec3(view.up)) {
+    throw new BrepError('INPUT', 'projectBrepHiddenLines: view must have finite 3D toward and up vectors.');
+  }
+  if (len(view.toward) <= 0 || len(view.up) <= 0) {
+    throw new BrepError('INPUT', 'projectBrepHiddenLines: view toward and up vectors must be non-zero.');
+  }
   const toward = unit(view.toward), right = unit(cross(view.up, toward));
-  if (len(right) < 0.5) throw new Error('The view up direction is parallel to the view direction.');
+  if (len(right) < 0.5) throw new BrepError('INPUT', 'The view up direction is parallel to the view direction.');
   const up = cross(toward, right);
   const circularSupports: ReturnType<typeof circleSilhouetteSupport>[] = [];
   const extrusionSilhouette = cubicExtrusionSilhouette(toward);
