@@ -461,3 +461,21 @@ export {
   type DimensionProvenanceBasis,
   type DimensionProvenanceRecord,
 } from './clarificationProtocol.ts';
+export {
+  ROBOT_MCP_REFUSAL_CODES,
+  ROBOT_MCP_REPORT_SCHEMA,
+  ROBOT_MCP_REPORT_VERSION,
+  ROBOT_MCP_TOOLS,
+  ROBOT_MCP_TOOL_NAMES,
+  handleRobotMcpTool,
+  type RobotExportFileHash,
+  type RobotMcpOutcome,
+  type RobotMcpRefusal,
+  type RobotMcpRefusalCode,
+  type RobotMcpToolCategory,
+  type RobotMcpToolDeps,
+  type RobotMcpToolDescriptor,
+  type RobotMcpToolName,
+  type RobotToolExecutionResult,
+  type RobotToolExecutionSuccess,
+} from './robotMcpTools.ts';
