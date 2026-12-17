@@ -11,6 +11,16 @@
 // file's inline mesh arrays stay as they are.
 import { arrayOf, blobRefs, blobTypeOf, getBlob, missingBlobs, putKnownBlob, sha256, type BlobArray, type BlobType } from './blobs';
 import { readStudioDoc, readStudioDocValue } from './migrate';
+import {
+  MAX_BCAD_SCHEMA,
+  MIN_NATIVE_BCAD_SCHEMA,
+  createBcadBackupSnapshot,
+  migrateStudioDoc,
+  type BcadBackupSnapshot,
+  type BcadMigrationWarning,
+  type MigrateStudioDocOptions,
+  type StudioDocMigrationResult,
+} from './schemaMigration';
 import { loadAssembly, storeAssembly } from './assemblyFile';
 import { withIds } from '../doc/ids';
 import type { StudioDoc } from '../doc/types';
@@ -776,8 +786,120 @@ export async function decodeStudioFile(bytes: Uint8Array): Promise<{ text: strin
   return { text, blobs };
 }
 
-/** A .bcad file read: its blobs into the store, its document checked (engine/migrate.ts), and isolated `plugins/<plugin-id>/` payloads preserved. */
-export async function readStudioFile(bytes: Uint8Array): Promise<ReturnType<typeof readStudioDoc>> {
+export interface ReadStudioFileOptions extends MigrateStudioDocOptions {}
+
+export interface ReadStudioFileSuccess {
+  doc: StudioDoc;
+  notes: string[];
+  migration?: StudioDocMigrationResult;
+  backup?: BcadBackupSnapshot;
+  warnings?: readonly BcadMigrationWarning[];
+  forwardCompatibilityWarning?: string;
+}
+
+const SCHEMA_MIGRATION_TRIGGER_RE =
+  /saved in an older form \(|saved by a newer cad-studio \(schema /;
+
+function isLegacyOrNewerModelCandidate(raw: unknown, nativeError: string): boolean {
+  if (SCHEMA_MIGRATION_TRIGGER_RE.test(nativeError)) return true;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const o = raw as Record<string, unknown>;
+  if (!Array.isArray(o.nodes)) return false;
+  if (o.format === 'barocss-cad-model') {
+    const s = o.schema;
+    if (s === undefined || s === null) return true;
+    if (typeof s === 'number' && Number.isInteger(s) && (s < MIN_NATIVE_BCAD_SCHEMA || s > MAX_BCAD_SCHEMA)) {
+      return true;
+    }
+    return false;
+  }
+  if (o.format === undefined) {
+    const s = o.schema;
+    return s === undefined || s === 0 || s === 1 || s === 2;
+  }
+  return false;
+}
+
+function readStudioTextWithOpenMigration(
+  text: string,
+  options?: ReadStudioFileOptions,
+): ReadStudioFileSuccess | { error: string } {
+  const nativeRead = readStudioDoc(text);
+  if ('doc' in nativeRead) {
+    return nativeRead;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return nativeRead;
+  }
+  let loaded: unknown;
+  try {
+    loaded = loadAssembly(parsed);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+
+  if (!isLegacyOrNewerModelCandidate(loaded, nativeRead.error)) {
+    return nativeRead;
+  }
+
+  const migrated = migrateStudioDoc(loaded, {
+    ...options,
+    onBackupCreated: undefined,
+  });
+
+  const validated = readStudioDocValue(migrated.doc);
+  if ('error' in validated && !migrated.isNewerSchema) {
+    return validated;
+  }
+
+  const finalDoc = 'doc' in validated ? validated.doc : migrated.doc;
+  const extraNotes = 'doc' in validated ? validated.notes : [];
+
+  let finalBackup: BcadBackupSnapshot | null = null;
+  if (migrated.migrated) {
+    finalBackup = createBcadBackupSnapshot(text, migrated.fromSchema, migrated.toSchema, {
+      filePath: options?.filePath,
+      timestamp: options?.timestamp,
+      includeVersionInBackupName: options?.includeVersionInBackupName,
+    });
+    if (options?.onBackupCreated) {
+      options.onBackupCreated(finalBackup);
+    }
+  }
+
+  const combinedNotes = [...migrated.notes];
+  if (migrated.forwardCompatibilityWarning && !combinedNotes.includes(migrated.forwardCompatibilityWarning)) {
+    combinedNotes.push(migrated.forwardCompatibilityWarning);
+  }
+  for (const n of extraNotes) {
+    if (!combinedNotes.includes(n)) combinedNotes.push(n);
+  }
+
+  const finalMigration: StudioDocMigrationResult = {
+    ...migrated,
+    doc: finalDoc,
+    backup: finalBackup,
+  };
+
+  return {
+    doc: finalDoc,
+    notes: combinedNotes,
+    migration: finalMigration,
+    ...(finalBackup ? { backup: finalBackup } : {}),
+    ...(migrated.warnings.length > 0 ? { warnings: migrated.warnings } : {}),
+    ...(migrated.forwardCompatibilityWarning ? { forwardCompatibilityWarning: migrated.forwardCompatibilityWarning } : {}),
+  };
+}
+
+/** A .bcad file read: its blobs into the store, its document checked/migrated (engine/migrate.ts + schemaMigration.ts), and isolated `plugins/<plugin-id>/` payloads preserved. */
+export async function readStudioFile(
+  bytes: Uint8Array,
+  options?: ReadStudioFileOptions,
+): Promise<ReadStudioFileSuccess | { error: string }> {
   let decoded: DecodedStudioContainer;
   try { decoded = await decodeStudioContainer(bytes); }
   catch (e) {
@@ -785,7 +907,7 @@ export async function readStudioFile(bytes: Uint8Array): Promise<ReturnType<type
     if (isRefusal(e)) return { error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
     return { error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
   }
-  const read = readStudioDoc(decoded.text);
+  const read = readStudioTextWithOpenMigration(decoded.text, options);
   if ('error' in read) return read;
   const missing = missingBlobs(read.doc);
   if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
@@ -798,14 +920,15 @@ export async function readStudioFile(bytes: Uint8Array): Promise<ReturnType<type
 /** Decode a .bcad file and hydrate any matching instant-open `display-mesh-cache` chunk and preserved `plugins/<plugin-id>/` entries. */
 export async function readStudioFileWithCache(
   bytes: Uint8Array,
-): Promise<({ doc: StudioDoc; notes: string[]; cachedBodies?: BodyResult[]; pluginEntries?: readonly PluginNamespaceEntrySummary[] }) | { error: string }> {
+  options?: ReadStudioFileOptions,
+): Promise<(ReadStudioFileSuccess & { cachedBodies?: BodyResult[]; pluginEntries?: readonly PluginNamespaceEntrySummary[] }) | { error: string }> {
   let decoded: DecodedStudioContainer;
   try { decoded = await decodeStudioContainer(bytes); }
   catch (e) {
     if (isRefusal(e)) return { error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
     return { error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
   }
-  const read = readStudioDoc(decoded.text);
+  const read = readStudioTextWithOpenMigration(decoded.text, options);
   if ('error' in read) return read;
   const missing = missingBlobs(read.doc);
   if (missing.length) return { error: `This model names mesh data it does not hold (${missing.length} array${missing.length > 1 ? 's' : ''}): it was saved incompletely.` };
@@ -897,7 +1020,7 @@ export async function saveStudioFileWithTrustedCache(
   };
 }
 
-export interface OpenStudioFileWithTrustedCacheOptions {
+export interface OpenStudioFileWithTrustedCacheOptions extends ReadStudioFileOptions {
   readonly cacheStore?: TrustedGeometryCacheStore;
   readonly trustIdentity?: Partial<TrustedCacheIdentity>;
   readonly evalOptions?: CadPartEvaluationOptions;
@@ -910,6 +1033,10 @@ export type OpenStudioFileWithTrustedCacheResult =
       readonly notes: readonly string[];
       readonly state: TrustedModelState;
       readonly pluginEntries: readonly PluginNamespaceEntrySummary[];
+      readonly migration?: StudioDocMigrationResult;
+      readonly backup?: BcadBackupSnapshot;
+      readonly warnings?: readonly BcadMigrationWarning[];
+      readonly forwardCompatibilityWarning?: string;
     }
   | {
       readonly ok: false;
@@ -934,7 +1061,7 @@ export async function openStudioFileWithTrustedCache(
     if (isRefusal(e)) return { ok: false, error: `[${e.code}] This model file could not be read: ${e.message.slice(e.code.length + 3)}.` };
     return { ok: false, error: `This model file could not be read: ${e instanceof Error ? e.message : String(e)}.` };
   }
-  const read = readStudioDoc(decoded.text);
+  const read = readStudioTextWithOpenMigration(decoded.text, options);
   if ('error' in read) return { ok: false, error: read.error };
   const missing = missingBlobs(read.doc);
   if (missing.length) {
@@ -962,6 +1089,10 @@ export async function openStudioFileWithTrustedCache(
         doc,
         notes: read.notes,
         pluginEntries,
+        ...(read.migration ? { migration: read.migration } : {}),
+        ...(read.backup ? { backup: read.backup } : {}),
+        ...(read.warnings ? { warnings: read.warnings } : {}),
+        ...(read.forwardCompatibilityWarning ? { forwardCompatibilityWarning: read.forwardCompatibilityWarning } : {}),
         state: {
           doc,
           snapshot: attempt.snapshot,
@@ -993,6 +1124,10 @@ export async function openStudioFileWithTrustedCache(
           doc,
           notes: read.notes,
           pluginEntries,
+          ...(read.migration ? { migration: read.migration } : {}),
+          ...(read.backup ? { backup: read.backup } : {}),
+          ...(read.warnings ? { warnings: read.warnings } : {}),
+          ...(read.forwardCompatibilityWarning ? { forwardCompatibilityWarning: read.forwardCompatibilityWarning } : {}),
           state: {
             doc,
             snapshot: attempt.snapshot,
@@ -1026,6 +1161,10 @@ export async function openStudioFileWithTrustedCache(
     doc,
     notes: read.notes,
     pluginEntries,
+    ...(read.migration ? { migration: read.migration } : {}),
+    ...(read.backup ? { backup: read.backup } : {}),
+    ...(read.warnings ? { warnings: read.warnings } : {}),
+    ...(read.forwardCompatibilityWarning ? { forwardCompatibilityWarning: read.forwardCompatibilityWarning } : {}),
     state: {
       doc,
       snapshot: coldSnapshot,

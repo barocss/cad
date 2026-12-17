@@ -3,6 +3,7 @@ import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, re
 import { dirname, join, resolve } from 'node:path';
 import { bracketedCode } from '@barocss/cad/api';
 import { readStudioFile, validateSafeSave, validateSafeSaveSync, type EncodeStudioFileOptions, type SafeSaveReport } from '@barocss/cad-model/engine/container';
+import type { BcadMigrationWarning, StudioDocMigrationResult } from '@barocss/cad-model/engine/schemaMigration';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { sha256Hex } from '@barocss/cad-model/util/digest';
@@ -78,10 +79,29 @@ export function toCliRefusal(error: unknown, fallbackCode = 'CLI_ERROR'): CliRef
   };
 }
 
-/** Loads and validates a `.bcad` or JSON Studio document from disk. */
+export interface LoadBcadDocumentOptions {
+  /** Write automatic `.bcad.bak` backup to disk when migrating legacy v0-v2 files (default: `true`). */
+  readonly writeBackupOnMigrate?: boolean;
+  /** Include source schema version in `.bak` filename (e.g. `part.v2.bcad.bak`). */
+  readonly includeVersionInBackupName?: boolean;
+}
+
+export interface LoadedBcadDocument {
+  ok: true;
+  path: string;
+  doc: StudioDoc;
+  notes: string[];
+  backupPath?: string;
+  migration?: StudioDocMigrationResult;
+  warnings?: readonly BcadMigrationWarning[];
+  forwardCompatibilityWarning?: string;
+}
+
+/** Loads and validates (or migrates legacy v0-v2 with `.bak` backup) a `.bcad` or JSON Studio document from disk. */
 export async function loadBcadDocument(
   filePath: string,
-): Promise<{ ok: true; path: string; doc: StudioDoc; notes: string[] } | { ok: false; refusal: CliRefusal }> {
+  options: LoadBcadDocumentOptions = {},
+): Promise<LoadedBcadDocument | { ok: false; refusal: CliRefusal }> {
   const abs = resolve(filePath);
   if (!existsSync(abs)) {
     return {
@@ -95,7 +115,18 @@ export async function loadBcadDocument(
   }
   try {
     const bytes = readFileSync(abs);
-    const loaded = await readStudioFile(bytes);
+    let writtenBackupPath: string | undefined;
+    const shouldWriteBackup = options.writeBackupOnMigrate !== false;
+    const loaded = await readStudioFile(bytes, {
+      filePath: abs,
+      includeVersionInBackupName: options.includeVersionInBackupName,
+      onBackupCreated: (snapshot) => {
+        if (shouldWriteBackup) {
+          const written = writeAtomicBytes(snapshot.backupPath, snapshot.content);
+          writtenBackupPath = written.path;
+        }
+      },
+    });
     if ('error' in loaded) {
       return {
         ok: false,
@@ -111,6 +142,10 @@ export async function loadBcadDocument(
       path: abs,
       doc: loaded.doc,
       notes: loaded.notes ?? [],
+      ...(writtenBackupPath ? { backupPath: writtenBackupPath } : {}),
+      ...(loaded.migration ? { migration: loaded.migration } : {}),
+      ...(loaded.warnings ? { warnings: loaded.warnings } : {}),
+      ...(loaded.forwardCompatibilityWarning ? { forwardCompatibilityWarning: loaded.forwardCompatibilityWarning } : {}),
     };
   } catch (error) {
     return {
