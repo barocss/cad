@@ -31,10 +31,16 @@ import {
   type VentPattern,
   type WebPattern,
 } from '../features/enclosure-features.js';
+import {
+  buildHostFaceSafeEnvelopeBreps,
+  ENCLOSURE_PINCH_RELIEF_SCHEDULE_MM,
+  relieveUprightCutoutTool,
+} from '../features/enclosure-pinch-relief.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import { booleanPrismatic } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { Tools } from './part-model.js';
+import { CadPartError } from './part-runtime.js';
 import type { CadPartDim, CadPartFeature, CadPartPoint2, Frame, Part, PatternStep, Result, Solid } from './part-types.js';
 
 export interface EnclosureHelpers {
@@ -42,6 +48,89 @@ export interface EnclosureHelpers {
   readonly boolean: (a: Solid, b: Solid, op: 'union' | 'difference' | 'intersection', at: string, edgeFitTolerance?: number) => Solid;
   readonly empty: (s: Solid) => boolean;
   readonly exactVolume: (s: Solid) => number;
+}
+
+function isStrictSingleSolid(
+  solid: Solid,
+  brepOf: EnclosureHelpers['brepOf'],
+  empty: EnclosureHelpers['empty'],
+  exactVolume: EnclosureHelpers['exactVolume'],
+  at: string,
+): boolean {
+  if (empty(solid)) return false;
+  const brep = brepOf({ solid }, at);
+  if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid') return false;
+  if (!checkBrep(brep, { strict: true }).valid) return false;
+  const vol = exactVolume(solid);
+  return Number.isFinite(vol) && vol > 0;
+}
+
+function runWithPinchRelief(
+  attempt: (reliefMM: number) => { result: Solid; patternSteps: PatternStep[] } | null,
+  brepOf: EnclosureHelpers['brepOf'],
+  empty: EnclosureHelpers['empty'],
+  exactVolume: EnclosureHelpers['exactVolume'],
+  at: string,
+): { result: Solid; patternSteps: PatternStep[] } {
+  let nominalOut: { result: Solid; patternSteps: PatternStep[] } | null = null;
+  let nominalErr: unknown;
+
+  for (let i = 0; i < ENCLOSURE_PINCH_RELIEF_SCHEDULE_MM.length; i++) {
+    const reliefMM = ENCLOSURE_PINCH_RELIEF_SCHEDULE_MM[i];
+    try {
+      const out = attempt(reliefMM);
+      if (!out) continue;
+      if (reliefMM === 0) nominalOut = out;
+      if (isStrictSingleSolid(out.result, brepOf, empty, exactVolume, at)) {
+        return out;
+      }
+      if (!nominalOut) nominalOut = out;
+    } catch (err) {
+      if (reliefMM === 0) {
+        if (err instanceof CadPartError && err.details?.category !== 'GEOMETRY') {
+          throw err;
+        }
+        nominalErr = err;
+      }
+    }
+  }
+
+  if (nominalOut) return nominalOut;
+  throw nominalErr;
+}
+
+function subtractCuttersWithRelief(
+  sourceSolid: Solid,
+  hostBrep: Brep,
+  frame: ReturnType<typeof resolveEnclosureFaceFrame>,
+  cutters: readonly Brep[],
+  reliefMM: number,
+  booleanOp: EnclosureHelpers['boolean'],
+  empty: EnclosureHelpers['empty'],
+  tagPrefix: string,
+): { result: Solid; patternSteps: PatternStep[] } | null {
+  let effectiveCutters: Solid[] = cutters.map(brep => ({ kind: 'brep', brep }));
+  if (reliefMM > 1e-6) {
+    const envelopes = buildHostFaceSafeEnvelopeBreps(hostBrep, frame, reliefMM, `${tagPrefix}_rel`);
+    if (!envelopes.length) return null;
+    const clippedCutters: Solid[] = [];
+    for (let i = 0; i < effectiveCutters.length; i++) {
+      for (let e = 0; e < envelopes.length; e++) {
+        const envSolid: Solid = { kind: 'brep', brep: envelopes[e] };
+        const clipped = booleanOp(effectiveCutters[i], envSolid, 'intersection', `${tagPrefix}_clip_${i}_${e}`);
+        if (!empty(clipped)) clippedCutters.push(clipped);
+      }
+    }
+    if (!clippedCutters.length) return null;
+    effectiveCutters = clippedCutters;
+  }
+  let acc: Solid = sourceSolid;
+  const patternSteps: PatternStep[] = [];
+  for (let i = 0; i < effectiveCutters.length; i++) {
+    acc = booleanOp(acc, effectiveCutters[i], 'difference', `${tagPrefix}${i}`);
+    patternSteps.push({ op: 'difference', solid: effectiveCutters[i] });
+  }
+  return { result: acc, patternSteps };
 }
 
 function verifyStrictSolid(
@@ -332,33 +421,31 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           ? sketchOuterToFaceRing(sketchRef.outer, sketchRef.frame, frame, fail)
           : buildVentBoundaryRing(explicitBoundary!.kind, explicitBoundary!.center, explicitBoundary!.width, explicitBoundary!.height);
 
-        const cut = (pinchReliefMM: number): { result: Solid; patternSteps: PatternStep[] } => {
-          const tools = buildVentCutoutTools(
-            brep, source.solid.kind === 'upright', frame,
-            { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount, pinchReliefMM },
-            at, fail,
-          );
-          if (tools.upright && source.solid.kind === 'upright') {
-            const cutter: Solid = { kind: 'upright', solid: tools.upright };
-            return { result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') }, patternSteps: [{ op: 'difference', solid: cutter }] };
-          }
-          let acc: Solid = source.solid;
-          const patternSteps: PatternStep[] = [];
-          for (let i = 0; i < tools.general!.length; i++) {
-            const cutter: Solid = { kind: 'brep', brep: tools.general![i] };
-            acc = boolean(acc, cutter, 'difference', `${at}_c${i}`);
-            patternSteps.push({ op: 'difference', solid: cutter });
-          }
-          return { result: acc, patternSteps };
-        };
-        let final: { result: Solid; patternSteps: PatternStep[] };
-        try {
-          const out = cut(0);
-          const b0 = brepOf({ solid: out.result }, at);
-          final = (b0.bodies.length === 1 && b0.bodies[0].kind === 'solid' && checkBrep(b0, { strict: true }).valid) ? out : cut(0.05);
-        } catch {
-          final = cut(0.05);
-        }
+        const final = runWithPinchRelief(
+          (pinchReliefMM) => {
+            const tools = buildVentCutoutTools(
+              brep, source.solid.kind === 'upright', frame,
+              { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount, pinchReliefMM },
+              at, fail,
+            );
+            if (tools.upright && source.solid.kind === 'upright') {
+              const cutter: Solid = { kind: 'upright', solid: tools.upright };
+              return { result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') }, patternSteps: [{ op: 'difference', solid: cutter }] };
+            }
+            let acc: Solid = source.solid;
+            const patternSteps: PatternStep[] = [];
+            for (let i = 0; i < tools.general!.length; i++) {
+              const cutter: Solid = { kind: 'brep', brep: tools.general![i] };
+              acc = boolean(acc, cutter, 'difference', `${at}_c${i}`);
+              patternSteps.push({ op: 'difference', solid: cutter });
+            }
+            return { result: acc, patternSteps };
+          },
+          brepOf,
+          empty,
+          exactVolume,
+          at,
+        );
         return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: final.patternSteps }] };
       };
     }
@@ -511,24 +598,26 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
-        let result: Solid;
-        let patternSteps: PatternStep[];
-        if (tools.upright && source.solid.kind === 'upright') {
-          const cutterSolid: Solid = { kind: 'upright', solid: tools.upright };
-          result = { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') };
-          patternSteps = [{ op: 'difference', solid: cutterSolid }];
-        } else {
-          let acc: Solid = source.solid;
-          const cutters = tools.general!;
-          patternSteps = [];
-          for (let i = 0; i < cutters.length; i++) {
-            const cutterSolid: Solid = { kind: 'brep', brep: cutters[i] };
-            acc = boolean(acc, cutterSolid, 'difference', `${at}_h${i}`);
-            patternSteps.push({ op: 'difference', solid: cutterSolid });
-          }
-          result = acc;
-        }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(result, brepOf, empty, exactVolume, at, 'living-hinge', fail), patternSteps }] };
+        const minSlitArea = Math.max(1e-3, 0.05 * slitWidth * slitWidth);
+        const final = runWithPinchRelief(
+          (reliefMM) => {
+            if (tools.upright && source.solid.kind === 'upright') {
+              const uprightTool = relieveUprightCutoutTool(brep, frame, tools.upright, reliefMM, minSlitArea, `${at}.hinge`);
+              if (!uprightTool) return null;
+              const cutterSolid: Solid = { kind: 'upright', solid: uprightTool };
+              return {
+                result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, uprightTool, 'difference') },
+                patternSteps: [{ op: 'difference', solid: cutterSolid }],
+              };
+            }
+            return subtractCuttersWithRelief(source.solid, brep, frame, tools.general!, reliefMM, boolean, empty, `${at}_h`);
+          },
+          brepOf,
+          empty,
+          exactVolume,
+          at,
+        );
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'living-hinge', fail), patternSteps: final.patternSteps }] };
       };
     }
 
@@ -564,6 +653,22 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
+        if (built.operation === 'difference') {
+          const final = runWithPinchRelief(
+            (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, [built.tool], reliefMM, boolean, empty, `${at}_sg`),
+            brepOf,
+            empty,
+            exactVolume,
+            at,
+          );
+          return {
+            kind: 'solid',
+            parts: [{
+              solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'snap-groove', fail),
+              patternSteps: final.patternSteps,
+            }],
+          };
+        }
         const toolSolid: Solid = { kind: 'brep', brep: built.tool };
         const result = boolean(source.solid, toolSolid, built.operation, at);
         return {
@@ -608,18 +713,18 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
-        let acc: Solid = source.solid;
-        const patternSteps: PatternStep[] = [];
-        for (let i = 0; i < built.cutters.length; i++) {
-          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
-          acc = boolean(acc, cutterSolid, 'difference', `${at}_kh${i}`);
-          patternSteps.push({ op: 'difference', solid: cutterSolid });
-        }
+        const final = runWithPinchRelief(
+          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_kh`),
+          brepOf,
+          empty,
+          exactVolume,
+          at,
+        );
         return {
           kind: 'solid',
           parts: [{
-            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'keyhole-slot', fail),
-            patternSteps,
+            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'keyhole-slot', fail),
+            patternSteps: final.patternSteps,
           }],
         };
       };
@@ -658,18 +763,18 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
-        let acc: Solid = source.solid;
-        const patternSteps: PatternStep[] = [];
-        for (let i = 0; i < built.cutters.length; i++) {
-          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
-          acc = boolean(acc, cutterSolid, 'difference', `${at}_cn${i}`);
-          patternSteps.push({ op: 'difference', solid: cutterSolid });
-        }
+        const final = runWithPinchRelief(
+          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_cn`),
+          brepOf,
+          empty,
+          exactVolume,
+          at,
+        );
         return {
           kind: 'solid',
           parts: [{
-            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'captive-nut-slot', fail),
-            patternSteps,
+            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'captive-nut-slot', fail),
+            patternSteps: final.patternSteps,
           }],
         };
       };
@@ -709,18 +814,18 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           at,
           fail,
         );
-        let acc: Solid = source.solid;
-        const patternSteps: PatternStep[] = [];
-        for (let i = 0; i < built.cutters.length; i++) {
-          const cutterSolid: Solid = { kind: 'brep', brep: built.cutters[i] };
-          acc = boolean(acc, cutterSolid, 'difference', `${at}_pc${i}`);
-          patternSteps.push({ op: 'difference', solid: cutterSolid });
-        }
+        const final = runWithPinchRelief(
+          (reliefMM) => subtractCuttersWithRelief(source.solid, brep, frame, built.cutters, reliefMM, boolean, empty, `${at}_pc`),
+          brepOf,
+          empty,
+          exactVolume,
+          at,
+        );
         return {
           kind: 'solid',
           parts: [{
-            solid: verifyStrictSolid(acc, brepOf, empty, exactVolume, at, 'panel-cutout', fail),
-            patternSteps,
+            solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'panel-cutout', fail),
+            patternSteps: final.patternSteps,
           }],
         };
       };
