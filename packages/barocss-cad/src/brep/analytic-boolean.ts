@@ -61,11 +61,34 @@ export const stitchFreezing = { on: true };
 /** Each Boolean's pieces and their classes (debugging and tests; unset in use). */
 let booleanTrace: ((pieces: { face: string; solid: number; where: string; at: P3; area: number; cuts: number; ends: P3[][]; ring: P3[][]; raw: unknown }[]) => void) | null = null;
 export function setBooleanTrace(f: typeof booleanTrace): void { booleanTrace = f; }
+function assertValidBrepForBoolean(brep: unknown, label: string): asserts brep is Brep {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.bodies)
+    || !Array.isArray(b.shells)
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    throw new BrepError('INPUT', `booleanAnalytic: ${label} must be a valid B-rep object`);
+  }
+}
+
 export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode } = {}): Brep {
+  assertValidBrepForBoolean(a, 'first solid');
+  assertValidBrepForBoolean(b, 'second solid');
+  if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
+    throw new BrepError('INPUT', `booleanAnalytic: unsupported operation "${String(operation)}"`);
+  }
+  const safeOptions = options && typeof options === 'object' ? options : {};
   const trace = faceSourceTrace(a, b);
-  const brep = analyticBoolean(a, b, operation, options, true, trace);
+  const brep = analyticBoolean(a, b, operation, safeOptions, true, trace);
   const receipt = trace.results.get(brep);
-  return attachBooleanLineage(brep, a, b, options.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
+  return attachBooleanLineage(brep, a, b, safeOptions.id ?? `analytic-${operation}`, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
 }
 
 /**
