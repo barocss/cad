@@ -4,6 +4,21 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.42] - 2026-12-17
+
+### Highlights — Engine Deep QA Batches #58–#61 (8 Core Boolean, Tessellation, Facet-Boolean, Shell, Performance & Frames P1 Fixes)
+- **Analytic & Tolerant Boolean, Hybrid Mesh & API Fixes (`@barocss/cad`)**:
+  - **Branch-Cut-Free Cylinder Chart Unwrapping & Strict `booleanTolerant` Finalization (`analytic-boolean.ts`, `tolerant-ssi-boolean.ts`) (#4594, #4607)**: Continuously unwrapped partial cylinder face loops along coedge traversal so `s.ref ± π` never slices an interior edge into a near-360° open chart with a self-crossing UV loop, and upgraded `booleanTolerant` finalization to `checkBrep(..., { strict: true })`.
+  - **Re-Charted Analytic Surface Retention & Strict Validation in `facetBoolean` (`facet-boolean.ts`) (#4600, #4607)**: Preserved re-charted `face.surface !== source.surface` candidates even when rotated 3D cylinders pass AABB checks, tightened curved rim tolerances via `min(sagitta, 0.625 * measured)`, and enforced strict validation in `restore()` (scoping the tolerance cap check to `segmentsPerQuarter >= 32`).
+  - **Empty-Evaluating Boolean Tool Composition (`part.ts`, `kernel.ts`) (#4262, #4617)**: Allowed `Part.union`/`subtract`/`intersect` tool callbacks whose last appended feature is an empty-evaluating Boolean (`B ∩ C = ∅`) to compose without throwing `SELECTION_ONE`, while keeping no-op callbacks (`q => q`) rejected.
+  - **`O(H)` Fast Disjoint Multi-Hole `Part.subtract` (`prismatic-solid.ts`, `part-runtime.ts`) (#4373, #4622)**: Added `tryFastDisjointDifferenceSlab()` for strictly interior disjoint hole rings (`>= 4` holes) and skipped redundant intermediate full-body B-Rep rebuilds/checks, cutting 100-hole `api.part().subtract()` from ~74 s to ~4.88 s (15× faster) with exact volume and strict B-Rep validity.
+- **Tessellation, Watertight Verification & Shell Performance (`@barocss/cad`)**:
+  - **Micro-Edge Consecutive-Station Area Guard & Area-Aware Watertight Verification (`brep-tessellate.ts`, `watertight-cotessellation.ts`) (#4595, #4607)**: Coarsened short multi-span NURBS micro-edges whenever any consecutive 3-station chord triangle falls below `minTriArea`, filtered weld-collapsed index-degenerate triangles in Stage 3, and checked actual `<= 1e-12 mm²` triangle area in `verifyWatertightCoTessellation`.
+  - **Chained Fillet Cylinder Tessellation Sliver-Cascade Guard (`brep-tessellate.ts`) (#4234, #4621)**: Added a sliver-altitude guard (`minAlt = max(2e-5, 2e-6 * maxC)`) in `cylinderTriangles` Rivara bisection, cutting chained top+vertical fillet meshes from 9,298 non-manifold triangles to 578 closed watertight manifold triangles (`nonManifoldEdges: 0`).
+  - **Planar Multi-Slab Shell Union Fast Path (`general-shell.ts`) (#4288, #4622)**: Routed planar shell unions with `> 10` wall slabs through strict-gated `booleanPolyhedra` (with automatic `booleanAnalytic` fallback), reducing all-edge chamfered open shell time from 20.7 s (budget overflow) to ~5.76 s while preserving `<= 10`-slab frozen SHA-256 conformance hashes.
+- **Structural Frames (`@barocss/cad-frames`)**:
+  - **3D Non-Orthogonal `i-beam` Pyramid Truss Joint Bisector Pre-Clip (`part-frame.ts`) (#4428, #4622)**: Attached exact joint bisector half-spaces to `multi: 'order'` / envelope copes and added `subtractWithBisectorFallback()` to pre-clip concave far stubs on tangent line self-touch so all 6 3D pyramid `i-beam` members build cleanly with strict B-Rep validity.
+
 ## [0.5.41] - 2026-12-17
 
 ### Highlights — Engine Deep QA Batches #55–#57 (10 Core Blend, Shell, Surface, Boolean, Sheet-Metal & Convergent-Mesh P1 Fixes; Zero Open Engine QA P0s)
