@@ -1,10 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { AssemblyDslSpec } from '../src/assembly-dsl.ts';
-import {
-  applyAssemblyParameters,
-  diffAssemblyDslSpecs,
-} from '../src/assembly-dsl-bindings.ts';
+import type { AssemblyDslSpec } from '../src/assembly-dsl.js';
+import { loadSource } from '../tests/compile.mjs';
 
 function sampleSpec(): AssemblyDslSpec {
   return {
@@ -28,7 +25,8 @@ function sampleSpec(): AssemblyDslSpec {
 }
 
 describe('assembly-dsl-bindings (#4419)', () => {
-  it('applies parameter bindings to instance transforms, mates, and joints', () => {
+  it('applies parameter bindings to instance transforms, mates, and joints', async t => {
+    const { applyAssemblyParameters, diffAssemblyDslSpecs } = await loadSource(t, 'src/assembly-dsl-bindings.ts');
     const prev = sampleSpec();
     const next = applyAssemblyParameters(
       prev,
@@ -51,7 +49,8 @@ describe('assembly-dsl-bindings (#4419)', () => {
     assert.deepEqual(diff.removedInstances, []);
   });
 
-  it('rejects out-of-range parameters and unknown targets', () => {
+  it('rejects out-of-range parameters and unknown targets', async t => {
+    const { applyAssemblyParameters } = await loadSource(t, 'src/assembly-dsl-bindings.ts');
     const spec = sampleSpec();
     assert.throws(
       () => applyAssemblyParameters(spec, [{ name: 'travel', value: 120, max: 100 }], []),
