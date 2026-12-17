@@ -550,6 +550,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       issueCount: () => issues.length,
       getSurfaceHash,
       getCurveHash,
+      allowNonManifold: nonManifoldAware,
     }).maximumEdgeSurfaceGapMM;
   }
 
