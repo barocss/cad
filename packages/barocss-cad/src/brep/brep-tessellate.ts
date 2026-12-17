@@ -106,10 +106,10 @@ function assertValidBrepForTessellation(brep: Brep): void {
 function clampPerQuarter(options: BrepTessellationOptions = {}): number {
   const raw = options.segmentsPerQuarter;
   if (raw === undefined) return 8;
-  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 64) {
-    throw new BrepError('INPUT', `tessellateBrep: segmentsPerQuarter must be an integer between 1 and 64 (received ${String(raw)})`);
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 256) {
+    throw new BrepError('INPUT', `tessellateBrep: segmentsPerQuarter must be an integer between 1 and 256 (received ${String(raw)})`);
   }
-  return raw;
+  return Math.min(64, raw);
 }
 
 function getOrBuildFullTessellation(brep: Brep, options: BrepTessellationOptions = {}): CachedFullTessellation {
