@@ -173,7 +173,7 @@ export function runPcbImport(input: PcbImportInput): PcbLifecycleOutcome<PcbImpo
       ok: true,
       doc,
       summary: {
-        boardName: input.options?.name ?? 'PCB',
+        boardName: input.options?.fileName ?? 'PCB',
         nodeCount: doc.nodes.length,
         instanceCount: doc.instances?.length ?? 0,
         hasPcbState: Boolean((doc as { pcb?: unknown }).pcb || doc.pcbFitBinding || doc.nodes.length > 0),
@@ -287,7 +287,7 @@ export function handlePcbLifecycleTool(
     case 'pcb_import':
       return runPcbImport({
         source: String(args.source ?? ''),
-        options: typeof args.name === 'string' ? { name: args.name } : undefined,
+        options: typeof args.name === 'string' ? { fileName: args.name } : undefined,
       });
     case 'pcb_fit_check':
       return runPcbFitCheck({
@@ -332,18 +332,18 @@ export function executePcbCliCommand(
       case 'import': {
         const filePath = rest[0];
         if (!filePath) {
-          throw new CliRefusalError(PCB_REFUSAL_CODES.CLI_MISSING_ARG, 'pcb import requires a .kicad_pcb file path.');
+          throw new CliRefusalError({ code: PCB_REFUSAL_CODES.CLI_MISSING_ARG, message: 'pcb import requires a .kicad_pcb file path.' });
         }
         const source = deps.readTextFile(filePath);
-        return runPcbImport({ source, options: { name: filePath } });
+        return runPcbImport({ source, options: { fileName: filePath } });
       }
       case 'fit-check': {
         const [docPath, specPath] = rest;
         if (!docPath || !specPath) {
-          throw new CliRefusalError(
-            PCB_REFUSAL_CODES.CLI_MISSING_ARG,
-            'pcb fit-check requires <doc.json> <fit-spec.json> paths.',
-          );
+          throw new CliRefusalError({
+            code: PCB_REFUSAL_CODES.CLI_MISSING_ARG,
+            message: 'pcb fit-check requires <doc.json> <fit-spec.json> paths.',
+          });
         }
         const doc = JSON.parse(deps.readTextFile(docPath)) as StudioDoc;
         const fitSpec = JSON.parse(deps.readTextFile(specPath));
@@ -352,10 +352,10 @@ export function executePcbCliCommand(
       case 'diff': {
         const [currentPath, candidatePath] = rest;
         if (!currentPath || !candidatePath) {
-          throw new CliRefusalError(
-            PCB_REFUSAL_CODES.CLI_MISSING_ARG,
-            'pcb diff requires <current.json> <candidate.json> paths.',
-          );
+          throw new CliRefusalError({
+            code: PCB_REFUSAL_CODES.CLI_MISSING_ARG,
+            message: 'pcb diff requires <current.json> <candidate.json> paths.',
+          });
         }
         const currentDoc = JSON.parse(deps.readTextFile(currentPath)) as StudioDoc;
         const candidateDoc = JSON.parse(deps.readTextFile(candidatePath)) as StudioDoc;

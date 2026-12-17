@@ -73,7 +73,7 @@ test('pcb_import imports sample .kicad_pcb and refuses empty/invalid input', () 
 });
 
 test('pcb_fit_check keeps untested items separated from pass and refuses invalid spec', () => {
-  const imported = runPcbImport({ source: SAMPLE_KICAD_PCB, options: { name: 'sample.kicad_pcb' } });
+  const imported = runPcbImport({ source: SAMPLE_KICAD_PCB, options: { fileName: 'sample.kicad_pcb' } });
   assert.equal(imported.ok, true);
   if (!imported.ok) return;
 
@@ -91,9 +91,9 @@ test('pcb_fit_check keeps untested items separated from pass and refuses invalid
 });
 
 test('pcb_revision_diff compares two revisions and CLI wrapper handles subcommands', () => {
-  const base = runPcbImport({ source: SAMPLE_KICAD_PCB, options: { name: 'revA.kicad_pcb' } });
+  const base = runPcbImport({ source: SAMPLE_KICAD_PCB, options: { fileName: 'revA.kicad_pcb' } });
   const revBSource = SAMPLE_KICAD_PCB.replace('(at 20 15)', '(at 22 15)');
-  const cand = runPcbImport({ source: revBSource, options: { name: 'revB.kicad_pcb' } });
+  const cand = runPcbImport({ source: revBSource, options: { fileName: 'revB.kicad_pcb' } });
   assert.equal(base.ok, true);
   assert.equal(cand.ok, true);
   if (!base.ok || !cand.ok) return;
