@@ -1,0 +1,71 @@
+{
+  "schema": "agent-plugin-v1",
+  "name": "barocss-cad",
+  "version": "0.5.46",
+  "description": "Official BaroCSS CAD core & outcome workflow skills (parametric 3D B-rep modeling, assemblies, sheet metal, FEA/DFM verification, and STEP/STL/DXF/PDF manufacturing exports) plus stdio MCP server configuration.",
+  "author": {
+    "name": "BaroCSS",
+    "url": "https://github.com/barocss/cad"
+  },
+  "homepage": "https://github.com/barocss/cad",
+  "repository": "https://github.com/barocss/cad",
+  "license": "MIT",
+  "keywords": [
+    "cad",
+    "brep",
+    "step",
+    "stl",
+    "dxf",
+    "fea",
+    "dfm",
+    "sheet-metal",
+    "mcp",
+    "skills"
+  ],
+  "agents": [
+    "claude-code",
+    "codex",
+    "github-copilot",
+    "cursor"
+  ],
+  "skills": [
+    "./skills/barocss-cad",
+    "./skills/barocss-enclosure-to-3d-print",
+    "./skills/barocss-bracket-to-drawing-pdf",
+    "./skills/barocss-assembly-clearance-bom",
+    "./skills/barocss-sheet-metal-to-dxf",
+    "./skills/barocss-step-import-edit-export"
+  ],
+  "plannedSkills": [
+    {
+      "name": "barocss-cnc-cam-release",
+      "status": "planned",
+      "targetIssue": "#3743",
+      "summary": "Feature recognition to 2.5D toolpath, Z-map/machine verification, and gated G-code release."
+    },
+    {
+      "name": "barocss-robot-urdf-mjcf",
+      "status": "planned",
+      "targetIssue": "#3718",
+      "summary": "Kinematic joint chain modeling, actuator sizing, and Sim2Real URDF/MJCF export."
+    },
+    {
+      "name": "barocss-drawing-import-rebuild",
+      "status": "planned",
+      "targetIssue": "#3713",
+      "summary": "2D drawing/DXF interpretation cache, reviewRequired dimension audit, and 3D B-rep reconstruction."
+    }
+  ],
+  "mcpServers": {
+    "barocss-cad": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@barocss/cad-cli",
+        "mcp",
+        "--structured"
+      ]
+    }
+  }
+}

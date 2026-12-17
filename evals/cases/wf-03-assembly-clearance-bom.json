@@ -1,0 +1,136 @@
+{
+  "id": "wf-03-assembly-clearance-bom",
+  "skill": "barocss-assembly-clearance-bom",
+  "domainTopics": [
+    "assemblies",
+    "tolerances",
+    "checking",
+    "exchange"
+  ],
+  "prompt": "Build a two-occurrence mechanical block assembly from a reusable component part with clear 15 mm spacing, verify zero assembly interferences with check, and export multi-body STEP and snapshot BOM.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "insert_linked_design",
+    "check",
+    "export_snapshot",
+    "export_step"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/pillar.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "command": "box",
+        "values": {
+          "w": 20,
+          "d": 20,
+          "h": 30,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    },
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/assembly.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "command": "box",
+        "values": {
+          "w": 80,
+          "d": 30,
+          "h": 10,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    },
+    {
+      "tool": "insert_linked_design",
+      "args": {
+        "sourcePath": "pillar.bcad",
+        "sourceId": "pil",
+        "name": "Left Pillar",
+        "position": [
+          5,
+          5,
+          10
+        ],
+        "grounded": true
+      }
+    },
+    {
+      "tool": "insert_linked_design",
+      "args": {
+        "sourceId": "pil",
+        "name": "Right Pillar",
+        "position": [
+          55,
+          5,
+          10
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/assembly.step",
+        "name": "PillarAssembly"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "assemblyZeroInterference": true,
+    "minInstanceCount": 2,
+    "volumeRangeMm3": [
+      23900,
+      49000
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/assembly.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/assembly.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}

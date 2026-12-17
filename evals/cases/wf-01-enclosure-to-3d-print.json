@@ -1,0 +1,157 @@
+{
+  "id": "wf-01-enclosure-to-3d-print",
+  "skill": "barocss-enclosure-to-3d-print",
+  "domainTopics": [
+    "modeling",
+    "dfm-printing",
+    "checking",
+    "exchange"
+  ],
+  "prompt": "Design a 60x40x24 mm electronics enclosure with 3 mm wall thickness in millimeters, verify additive FDM manufacturability (minWall >= 1.5 mm) and strict B-rep validity, then save and export a verified STL.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "doc_create",
+    "parameter_set",
+    "feature_add",
+    "check",
+    "analyze_dfm",
+    "export_stl"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/enclosure.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "add": {
+          "width": 60,
+          "depth": 40,
+          "height": 24,
+          "wall": 6
+        }
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "features": [
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              0,
+              0
+            ],
+            "max": [
+              60,
+              40
+            ]
+          },
+          {
+            "kind": "extrude",
+            "sketch": 0,
+            "height": 24
+          },
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              6,
+              6
+            ],
+            "max": [
+              54,
+              34
+            ],
+            "plane": {
+              "origin": [
+                0,
+                0,
+                6
+              ],
+              "normal": [
+                0,
+                0,
+                1
+              ],
+              "xAxis": [
+                1,
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "kind": "extrude",
+            "sketch": 2,
+            "height": 19
+          },
+          {
+            "kind": "difference",
+            "parent": {
+              "node": 1,
+              "side": "solid"
+            },
+            "tool": {
+              "node": 3,
+              "side": "solid"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "analyze_dfm",
+      "args": {
+        "minWallMM": 1.5
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    },
+    {
+      "tool": "export_stl",
+      "args": {
+        "out": "$WORKSPACE/enclosure.stl",
+        "meshValidationMode": "refuse"
+      }
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "dfmPassed": true,
+    "volumeRangeMm3": [
+      30000,
+      36000
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/enclosure.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/enclosure.stl",
+        "minBytes": 84
+      }
+    ]
+  }
+}

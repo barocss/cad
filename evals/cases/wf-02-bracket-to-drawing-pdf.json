@@ -1,0 +1,147 @@
+{
+  "id": "wf-02-bracket-to-drawing-pdf",
+  "skill": "barocss-bracket-to-drawing-pdf",
+  "domainTopics": [
+    "modeling",
+    "sketching",
+    "fea-cae",
+    "drawings",
+    "checking"
+  ],
+  "prompt": "Create an aluminum-6061 50x24x12 mm mounting bracket with a central 8 mm bolt hole, verify safety factor >= 1.5 under a 120 N downward tip load via analyze_fea, pass strict check, and export an A4 vector PDF drawing and STEP.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "doc_create",
+    "feature_add",
+    "check",
+    "analyze_fea",
+    "export_drawing",
+    "export_step"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/bracket.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "add": {
+          "len": 50,
+          "wid": 24,
+          "thk": 12
+        }
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "features": [
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              0,
+              0
+            ],
+            "max": [
+              50,
+              24
+            ]
+          },
+          {
+            "kind": "extrude",
+            "sketch": 0,
+            "height": 12
+          },
+          {
+            "kind": "hole",
+            "parent": {
+              "node": 1,
+              "side": "solid"
+            },
+            "center": [
+              25,
+              12
+            ],
+            "radius": 4
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "analyze_fea",
+      "args": {
+        "material": "aluminum-6061",
+        "voxelSizeMM": 6,
+        "fixedFace": "-x",
+        "loadFace": "+x",
+        "loadForceN": [
+          0,
+          0,
+          -120
+        ],
+        "targetSafetyFactor": 1.5
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_drawing",
+      "args": {
+        "format": "pdf",
+        "out": "$WORKSPACE/bracket.pdf",
+        "sheetSize": "A4"
+      }
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/bracket.step",
+        "name": "MountingBracket"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "feaPassed": true,
+    "volumeRangeMm3": [
+      13000,
+      14200
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/bracket.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/bracket.pdf",
+        "minBytes": 100,
+        "magicPrefix": "%PDF-1.4"
+      },
+      {
+        "path": "$WORKSPACE/bracket.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}

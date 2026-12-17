@@ -1,0 +1,150 @@
+{
+  "id": "wf-05-step-import-edit-export",
+  "skill": "barocss-step-import-edit-export",
+  "domainTopics": [
+    "exchange",
+    "modeling",
+    "checking"
+  ],
+  "prompt": "Import an existing 40x30x15 mm STEP block, add a through-cut pocket via boolean difference, verify B-rep validity and expected volume delta with compare_bodies, and export the revised STEP.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "import_step",
+    "feature_add",
+    "check",
+    "compare_bodies",
+    "export_step"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/baseline.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "command": "box",
+        "values": {
+          "w": 40,
+          "d": 30,
+          "h": 15,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/baseline.step",
+        "name": "BaselineBlock"
+      }
+    },
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/edited.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "import_step",
+      "args": {
+        "path": "$WORKSPACE/baseline.step"
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "features": [
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              10,
+              8
+            ],
+            "max": [
+              30,
+              22
+            ]
+          },
+          {
+            "kind": "extrude",
+            "sketch": 1,
+            "height": 15
+          },
+          {
+            "kind": "difference",
+            "parent": {
+              "node": 0,
+              "side": "solid"
+            },
+            "tool": {
+              "node": 2,
+              "side": "solid"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    },
+    {
+      "tool": "compare_bodies",
+      "args": {
+        "pathA": "$WORKSPACE/baseline.bcad",
+        "pathB": "$WORKSPACE/edited.bcad",
+        "spacing": 2
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/edited.step",
+        "name": "EditedBlock"
+      }
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "volumeRangeMm3": [
+      13700,
+      13900
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/edited.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/edited.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}

@@ -1,0 +1,154 @@
+{
+  "id": "wf-04-sheet-metal-to-dxf",
+  "skill": "barocss-sheet-metal-to-dxf",
+  "domainTopics": [
+    "sheet-metal",
+    "sketching",
+    "checking",
+    "exchange"
+  ],
+  "prompt": "Model an 80x50 mm 2 mm thick bent sheet-metal bracket with corner reliefs, two 20 mm 90-degree edge flanges, and a mounting hole, pass strict check, and export DXF and STEP.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "doc_create",
+    "feature_add",
+    "check",
+    "export_asset",
+    "export_step"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/sheet_bracket.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "features": [
+          {
+            "kind": "sketch",
+            "profile": "rectangle",
+            "min": [
+              0,
+              0
+            ],
+            "max": [
+              80,
+              50
+            ]
+          },
+          {
+            "kind": "sheet-base",
+            "sketch": 0,
+            "thickness": 2,
+            "bendRadius": 2,
+            "kFactor": 0.44
+          },
+          {
+            "kind": "sheet-corner-relief",
+            "parent": {
+              "node": 1,
+              "side": "solid"
+            },
+            "edges": [
+              "n1.side0|n1.side1"
+            ],
+            "shape": "square",
+            "size": 4
+          },
+          {
+            "kind": "sheet-flange",
+            "parent": {
+              "node": 2,
+              "side": "solid"
+            },
+            "edges": [
+              "n1.side0|n1.top"
+            ],
+            "length": 20
+          },
+          {
+            "kind": "sheet-flange",
+            "parent": {
+              "node": 3,
+              "side": "solid"
+            },
+            "edges": [
+              "n1.side1|n1.top"
+            ],
+            "length": 20
+          },
+          {
+            "kind": "hole",
+            "parent": {
+              "node": 4,
+              "side": "solid"
+            },
+            "center": [
+              40,
+              25
+            ],
+            "radius": 4
+          }
+        ]
+      }
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "export_asset",
+      "args": {
+        "format": "dxf",
+        "out": "$WORKSPACE/sheet_bracket.dxf"
+      }
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/sheet_bracket.step",
+        "name": "SheetBracket"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "volumeRangeMm3": [
+      10000,
+      16500
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/sheet_bracket.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/sheet_bracket.dxf",
+        "minBytes": 50,
+        "contains": "SECTION"
+      },
+      {
+        "path": "$WORKSPACE/sheet_bracket.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "name": "barocss-cad-marketplace",
+  "owner": {
+    "name": "BaroCSS",
+    "url": "https://github.com/barocss"
+  },
+  "metadata": {
+    "description": "Official BaroCSS CAD core and outcome-workflow skills for Claude Code, Codex, and GitHub Copilot.",
+    "version": "0.5.46"
+  },
+  "plugins": [
+    {
+      "name": "barocss-cad",
+      "source": "./",
+      "description": "Official BaroCSS CAD core & outcome workflow skills (parametric 3D B-rep modeling, assemblies, sheet metal, FEA/DFM verification, and STEP/STL/DXF/PDF manufacturing exports) plus stdio MCP server configuration.",
+      "version": "0.5.46",
+      "license": "MIT",
+      "keywords": [
+        "cad",
+        "brep",
+        "step",
+        "stl",
+        "dxf",
+        "fea",
+        "dfm",
+        "sheet-metal",
+        "mcp",
+        "skills"
+      ],
+      "category": "engineering"
+    }
+  ]
+}
