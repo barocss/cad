@@ -12,7 +12,6 @@ import {
   type BrepLoopInput,
 } from '@barocss/cad';
 import { sewSolid } from '@barocss/cad';
-import { transformBrep } from '@barocss/cad';
 import { brepMassProperties } from '@barocss/cad';
 import { tessellateBrep } from '@barocss/cad';
 import { extrudeProfileWithHoles } from '@barocss/cad';
@@ -462,11 +461,6 @@ export function diagnoseAndHealStepSource(
   const unitInfo = detectStepLengthUnit(stepText);
   const detectedUnits = unitInfo.unit;
   const unitScaleToMM = unitInfo.scaleToMM;
-  const normalizeUnits = (brep: Brep): Brep => (
-    unitScaleToMM === 1
-      ? brep
-      : transformBrep(brep, { matrix: [unitScaleToMM, 0, 0, 0, unitScaleToMM, 0, 0, 0, unitScaleToMM] })
-  );
   const assemblyMode = isStepAssembly(stepText);
   const bodyResults: { name: string; before: StepBrepDiagnosis; after: StepBrepDiagnosis; healed: boolean }[] = [];
   const actionsApplied: string[] = [];
@@ -494,7 +488,7 @@ export function diagnoseAndHealStepSource(
 
     for (const def of asm.definitions) {
       for (let bi = 0; bi < def.breps.length; bi++) {
-        const res = healStepBrep(normalizeUnits(def.breps[bi]), options);
+        const res = healStepBrep(def.breps[bi], options);
         bodyResults.push({
           name: def.breps.length > 1 ? `${def.name} #${bi + 1}` : def.name,
           before: res.before,
@@ -507,7 +501,7 @@ export function diagnoseAndHealStepSource(
   } else {
     const rep = importStepWithReport(stepText, { id: 'step_diag' });
     presentationLossCount = rep.presentationLosses.length;
-    const res = healStepBrep(normalizeUnits(rep.brep), options);
+    const res = healStepBrep(rep.brep, options);
     bodyResults.push({
       name: rep.brep.bodies[0]?.id ?? 'Imported STEP Part',
       before: res.before,

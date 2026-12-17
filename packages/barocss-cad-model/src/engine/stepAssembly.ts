@@ -11,7 +11,7 @@ import {
   type StepAssemblyDefinition,
   type StepSchema,
 } from '@barocss/cad';
-import { emptyDoc, type PartInstance, type Side, type StudioDoc } from '../doc/types';
+import { emptyDoc, type PartInstance, type StudioDoc } from '../doc/types';
 import { withNode } from '../doc/graph';
 import { DEG } from '../util/rotation';
 import { stepLengthUnit, type StepUnit } from './stepUnits';
@@ -134,7 +134,8 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
     for (const br of def.breps) {
       if (br.bodies.some(b => b.kind === 'solid')) vol += brepMassProperties(br, 1).volume;
     }
-    const scaled = vol * unit.to ** 3;
+    // importStepAssembly normalizes definitions and placements to mm (#4691).
+    const scaled = vol;
     ownVolumeCache.set(def.id, scaled);
     return scaled;
   };
@@ -165,16 +166,6 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
         step: partStep,
         ...(solidCount > 1 ? { solids: solidCount } : {}),
       });
-      if (unit.to !== 1) {
-        for (let k = 0; k < solidCount; k++) {
-          doc = withNode(doc, {
-            kind: 'scale',
-            parent: { node: 0, side: solidCount > 1 ? (`part${k}` as Side) : 'solid' },
-            factor: unit.to,
-            pivot: [0, 0, 0],
-          });
-        }
-      }
     }
     if (def.occurrences.length > 0) {
       const usedSiblingIds = new Set<string>();
@@ -186,9 +177,9 @@ function finalizeStudioStepAssembly(asm: StepAssembly, unit: StepUnit, fallbackN
           name: occurrenceDisplayName(occ, childDef),
           doc: childDoc,
           position: [
-            cleanZero(occ.placement.offset[0] * unit.to),
-            cleanZero(occ.placement.offset[1] * unit.to),
-            cleanZero(occ.placement.offset[2] * unit.to),
+            cleanZero(occ.placement.offset[0]),
+            cleanZero(occ.placement.offset[1]),
+            cleanZero(occ.placement.offset[2]),
           ],
           rotation: eulerOfExact(occ.placement.matrix),
           part: {
