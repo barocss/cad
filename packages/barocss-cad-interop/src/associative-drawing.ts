@@ -23,6 +23,31 @@ import {
   type DxfWriteResult,
   type DxfXY,
 } from '@barocss/cad';
+import {
+  distanceToVisiblePartOutlineSheetMM,
+  explodedBalloonsToDxfEntities,
+  prepareExplodedDrawingBreps,
+  projectExplodeTrailsToViews,
+  renderExplodedBalloonsSvg,
+  resolveDrawingBalloons,
+  type DrawingBalloonSpec,
+  type ExplodedDrawingPartSnapshot,
+  type ExplodedDrawingViewSnapshot,
+  type ProjectedExplodeTrail2D,
+  type ResolvedDrawingBalloon,
+} from './exploded-drawing-balloons.js';
+
+export {
+  distanceToVisiblePartOutlineSheetMM,
+  prepareExplodedDrawingBreps,
+  projectExplodeTrailsToViews,
+  resolveDrawingBalloons,
+  type DrawingBalloonSpec,
+  type ExplodedDrawingPartSnapshot,
+  type ExplodedDrawingViewSnapshot,
+  type ProjectedExplodeTrail2D,
+  type ResolvedDrawingBalloon,
+};
 
 export type DrawingSheetSizeId = 'A4' | 'A3' | 'A2' | 'A1' | 'A0' | 'ANSI-A' | 'ANSI-B' | 'ANSI-C' | 'ANSI-D';
 
@@ -229,6 +254,10 @@ export interface DrawingSheetInput {
   readonly datums?: readonly DrawingDatumSymbol[];
   readonly sections?: readonly DrawingSectionSpec[];
   readonly bom?: readonly DrawingBomEntry[];
+  /** Saved exploded view transform snapshot applied consistently to 2D HLR, sections, trails, and balloons (#4416). */
+  readonly explodedSnapshot?: ExplodedDrawingViewSnapshot;
+  /** Optional BOM item balloon specs (or `true` to auto-generate one balloon per `explodedSnapshot.parts` item). */
+  readonly balloons?: boolean | readonly DrawingBalloonSpec[];
   readonly hiddenLineOptions?: HiddenLineOptions;
   /** Include hidden lines on orthographic views (default: true). */
   readonly showHiddenLines?: boolean;
@@ -246,6 +275,8 @@ export interface DrawingSheetResult {
   readonly gdtFrames: readonly ResolvedGdtFrame[];
   readonly datums: readonly { readonly datum: string; readonly atSheetMM: ProjectedXY; readonly leaderToSheetMM: ProjectedXY }[];
   readonly bom: readonly DrawingBomEntry[];
+  readonly balloons?: readonly ResolvedDrawingBalloon[];
+  readonly explodeTrails?: readonly ProjectedExplodeTrail2D[];
   readonly danglingDimensionCount: number;
   readonly danglingAnnotations: readonly { readonly kind: 'gdt' | 'datum'; readonly id: string; readonly view: DrawingViewKind; readonly targetEdge?: string }[];
 }
@@ -468,10 +499,15 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
     ? input.views
     : ['front', 'top', 'right', 'iso'];
 
-  // 1. Project every requested view with exact B-rep HLR
+  // 1. Project every requested view with exact B-rep HLR (applying saved exploded snapshot when present)
+  const explodedPrep = input.explodedSnapshot ? prepareExplodedDrawingBreps(input.explodedSnapshot) : null;
+  const effectiveBreps: readonly Brep[] = explodedPrep ? explodedPrep.breps : input.breps;
+  const effectiveHlrOptions: HiddenLineOptions | undefined = explodedPrep
+    ? { ...input.hiddenLineOptions, prefixes: explodedPrep.prefixes }
+    : input.hiddenLineOptions;
   const rawProjs = new Map<DrawingViewKind, BrepProjection>();
   for (const kind of viewKinds) {
-    rawProjs.set(kind, projectBrepHiddenLines(input.breps, STANDARD_VIEW_DIRECTIONS[kind], input.hiddenLineOptions));
+    rawProjs.set(kind, projectBrepHiddenLines(effectiveBreps, STANDARD_VIEW_DIRECTIONS[kind], effectiveHlrOptions));
   }
 
   // 2. Compute usable drawing area (excluding border and bottom-right title block)
@@ -588,7 +624,7 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
   const sectionRight = sheet.widthMM - m - 12;
   const sectionTop = sheet.heightMM - m - 12;
   for (const sec of input.sections ?? []) {
-    const sliced = sliceBrepsWithPlane(input.breps, sec.planeOrigin, sec.planeNormal, sec.up);
+    const sliced = sliceBrepsWithPlane(effectiveBreps, sec.planeOrigin, sec.planeNormal, sec.up);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const lp of sliced.loops2D) {
       for (const [x, y] of lp) {
@@ -805,6 +841,20 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
     });
   }
 
+  const balloonSpecs: readonly DrawingBalloonSpec[] =
+    Array.isArray(input.balloons)
+      ? input.balloons
+      : input.balloons === true && input.explodedSnapshot
+        ? input.explodedSnapshot.parts.map((p, idx) => ({
+            itemNumber: p.itemNumber ?? idx + 1,
+            partId: p.partId,
+          }))
+        : [];
+  const balloons = resolveDrawingBalloons({ specs: balloonSpecs, views, sheet });
+  const explodeTrails = explodedPrep
+    ? projectExplodeTrailsToViews(explodedPrep.trailEndpoints3D, views, STANDARD_VIEW_DIRECTIONS)
+    : [];
+
   return {
     sheet,
     projectionStandard: standard,
@@ -817,6 +867,8 @@ export function buildDrawingSheet(input: DrawingSheetInput): DrawingSheetResult 
     gdtFrames,
     datums,
     bom: input.bom ?? [],
+    balloons,
+    explodeTrails,
     danglingDimensionCount: dimensions.filter(d => d.status === 'dangling').length,
     danglingAnnotations,
   };
@@ -1037,9 +1089,18 @@ export function drawingSheetToDxfDocument(drawing: DrawingSheetResult, showHidde
     });
   }
 
-  // 7–8. Shared datum and bill-of-materials marks
+  // 7–9. Shared datum, bill-of-materials, explode trails, and item balloons
   for (const d of drawing.datums) entities.push(...drawingDatumMarks(d));
   entities.push(...drawingBomMarks(drawing));
+  if (drawing.balloons?.length || drawing.explodeTrails?.length) {
+    entities.push(
+      ...explodedBalloonsToDxfEntities({
+        balloons: drawing.balloons ?? [],
+        explodeTrails: drawing.explodeTrails ?? [],
+        layer: 'BOM',
+      }),
+    );
+  }
 
   return {
     units: 'mm',
@@ -1179,6 +1240,16 @@ export function exportDrawingSheetSvg(drawing: DrawingSheetResult, showHiddenLin
     parts.push('<g stroke="#333" fill="#222" stroke-width="0.2" font-family="sans-serif" data-bom="true">');
     drawingBomMarks(drawing).forEach(pushAnnotation);
     parts.push('</g>');
+  }
+  if (drawing.balloons?.length || drawing.explodeTrails?.length) {
+    parts.push(
+      ...renderExplodedBalloonsSvg({
+        balloons: drawing.balloons ?? [],
+        explodeTrails: drawing.explodeTrails ?? [],
+        sheetHeightMM: H,
+        escapeXml,
+      }),
+    );
   }
 
   // Title Block
