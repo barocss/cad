@@ -131,7 +131,22 @@ function quadratureOf(brep: Brep, q: number, sphericalAreas?: ReadonlyMap<string
  * theorem along their edges, whole B-spline patches by tensor Gauss, others over their parameter domains),
  * else the area of its fine tessellation.
  */
+function assertValidBrepForMass(brep: Brep, fnName: string): void {
+  if (
+    !brep
+    || typeof brep !== 'object'
+    || !Array.isArray(brep.faces)
+    || !Array.isArray(brep.edges)
+    || !Array.isArray(brep.loops)
+    || !Array.isArray(brep.coedges)
+    || !Array.isArray(brep.vertices)
+  ) {
+    throw solidMassError(`${fnName}: expected a valid B-rep object`);
+  }
+}
+
 export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuarter?: number; readonly quadratureSegments?: number } = {}): number {
+  assertValidBrepForMass(brep, 'brepSurfaceArea');
   assertBoundaryBindings(brep);
   const defaults = options.quadratureSegments === undefined && options.segmentsPerQuarter === undefined;
   if (defaults) {
@@ -162,6 +177,7 @@ export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuart
  * origin over the watertight tessellation (divergence theorem).
  */
 export function brepMassProperties(brep: Brep, density: number, options: { readonly segmentsPerQuarter?: number; readonly quadratureSegments?: number } = {}): MassProperties {
+  assertValidBrepForMass(brep, 'brepMassProperties');
   assertBoundaryBindings(brep);
   const poly = polyhedralIntegrals(brep);
   if (poly && poly[0] > 0) {
