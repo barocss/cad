@@ -1,7 +1,7 @@
 // Analytic boolean stitching, cubic/NURBS curve fitting, surface chart unwrapping, and self-touch checks.
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, type Brep, checkBrep, lineCurve, buildBrep } from './brep-core.js';
-import { coincidentShellVertexIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
+import { closedSolidPinchOrSelfTouchIssue, coincidentShellVertexIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece } from './analytic-descriptor.js';
 import { rulingDirection, cylinderRulingBinding, planarRulingBinding } from './native-chart-boundary.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
@@ -69,7 +69,7 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
  */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = coincidentShellVertexIssue(result) ?? edgeOnFaceShellSelfTouchIssue(result);
+    const pinch = coincidentShellVertexIssue(result) ?? edgeOnFaceShellSelfTouchIssue(result) ?? closedSolidPinchOrSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });

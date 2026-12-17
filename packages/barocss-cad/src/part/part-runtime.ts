@@ -366,7 +366,10 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
       try {
         const probe = brepFromPrismatic(solid, { id: at });
         strictValid = probe.bodies.length > 1 || checkBrep(probe, { strict: true }).valid;
-      } catch {
+      } catch (probeErr) {
+        if (probeErr instanceof BrepError && /touches itself along the vertical line/.test(probeErr.message)) {
+          return { kind: 'upright', solid };
+        }
         strictValid = false;
       }
       if (strictValid) return { kind: 'upright', solid };

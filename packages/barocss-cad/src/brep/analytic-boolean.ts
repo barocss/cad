@@ -335,7 +335,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   const contact = new Set(options.contactFaces ?? []), rounded = new Set((options.contactWith ?? []).map(baseName));
   const finiteStrategy = prepareFiniteContactStrategy(a, b, operation, A, B, contact, rounded, tol, { curve3, offSurface, onCurve, cutPair });
   const finite = finiteStrategy?.plan;
-  const touchedAt: P3[] = [], uncut = new Map<GFace, Set<GFace>>();
+  const touchedAt: P3[] = [], surfaceTouches: { x: P3; n: P3 }[] = [], uncut = new Map<GFace, Set<GFace>>();
   const bvhA = buildFaceBvh(A), bvhB = buildFaceBvh(B);
   const candidatePairs: number[] = [], nB = B.length;
   if (A.length && nB) {
@@ -355,7 +355,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const touching = contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? ''))
       && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
     pairTouching[pi] = touching ? 1 : 0;
-    cutPair(fa, fb, tol, span, touching, touchedAt);
+    cutPair(fa, fb, tol, span, touching, touchedAt, rejudge && !touching ? surfaceTouches : null);
     if (!touching && !(fa.surf.kind === 'plane' && fb.surf.kind === 'plane') && (fa.cuts.length > before || fb.cuts.length > beforeB)) {
       addedByPair.set(pi, { a: fa.cuts.slice(before), b: fb.cuts.slice(beforeB) });
     }
@@ -425,7 +425,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       }
       if (!needsRevisit) continue;
       const prevA = fa.cuts.length, prevB = fb.cuts.length;
-      cutPair(fa, fb, tol, span, false, touchedAt);
+      cutPair(fa, fb, tol, span, false, touchedAt, rejudge ? surfaceTouches : null);
       const rawAddedA = fa.cuts.slice(prevA), rawAddedB = fb.cuts.slice(prevB);
       if (rawAddedA.length || rawAddedB.length) {
         cleanCuts([fa, fb]);
@@ -449,7 +449,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (fromA) return w === 'out' || w === 'opposite' ? 'keep' : null;
     return w === 'in' ? 'flip' : null;
   };
-  const pieces: (Piece & { where: Where })[] = [], touches: { x: P3; n: P3 }[] = [];
+  const pieces: (Piece & { where: Where })[] = [], touches: { x: P3; n: P3 }[] = surfaceTouches.slice();
   const boxA = facesBox(A), boxB = facesBox(B), far = new Set<Piece>();
   for (const f of [...A, ...B]) {
     // (Broad phase: a face with no cut whose box lies broadPhasePadTol clear of the other solid's box is outside it,
