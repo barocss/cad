@@ -8,8 +8,7 @@
  * Also provides lightweight parametric `StudioDoc` builders for a servo U-bracket and
  * a parallel gripper base/finger draft driven by the selected servo's physical envelope.
  */
-import type { StudioDoc } from '../doc/types';
-import { part } from '../api/part';
+import { emptyDoc, type ModelNode, type StudioDoc } from '../doc/types';
 import type { Source, Value } from './actuators';
 
 export interface HobbyServo {
@@ -72,6 +71,100 @@ export interface ParallelGripperOptions {
   readonly fingerThicknessMM?: number;
   readonly baseThicknessMM?: number;
   readonly name?: string;
+}
+
+
+class SolidDocBuilder {
+  private readonly nodes: ModelNode[] = [];
+  private current = -1;
+  private readonly name: string;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  private push(node: Record<string, unknown>): number {
+    const idx = this.nodes.length;
+    this.nodes.push({ ...node, id: `n${idx}` } as ModelNode);
+    return idx;
+  }
+
+  private addBox(w: number, d: number, h: number, x: number, y: number, z: number): number {
+    const sk = this.push({ kind: 'sketch', profile: 'rectangle', min: [x, y], max: [x + w, y + d] });
+    return this.push({
+      kind: 'extrude',
+      sketch: sk,
+      height: h,
+      ...(z !== 0 ? { from: z } : {}),
+      made: { command: 'box', values: { w, d, h, x, y, z } },
+    });
+  }
+
+  private addCylinder(r: number, h: number, x: number, y: number, z: number): number {
+    const sk = this.push({ kind: 'sketch', profile: 'circle', center: [x, y], radius: r });
+    return this.push({
+      kind: 'extrude',
+      sketch: sk,
+      height: h,
+      ...(z !== 0 ? { from: z } : {}),
+      made: { command: 'cylinder', values: { r, h, x, y, z } },
+    });
+  }
+
+  box(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    this.current = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    return this;
+  }
+
+  subtractBox(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'difference',
+      parent: { node: this.current, side: 'solid' },
+      tool: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  unionBox(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'union',
+      left: { node: this.current, side: 'solid' },
+      right: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  unionCylinder(o: { r: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addCylinder(o.r, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'union',
+      left: { node: this.current, side: 'solid' },
+      right: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  subtractCylinder(o: { r: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addCylinder(o.r, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'difference',
+      parent: { node: this.current, side: 'solid' },
+      tool: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  get doc(): StudioDoc {
+    const base = emptyDoc();
+    return {
+      ...base,
+      nodes: this.nodes,
+      outputs: this.current >= 0 ? { [`b${this.current}`]: { node: this.current, side: 'solid' } } : {},
+      nextId: this.nodes.length,
+    };
+  }
 }
 
 const GRAVITY = 9.80665;
@@ -248,23 +341,23 @@ export function buildServoBracketDraft(
   const outerH = wallT + flangeD;
   const boreR = servo.mountingHoleDiameterMM.v / 2;
 
-  return part(options.name?.trim() || `${servo.id}-bracket`)
+  return new SolidDocBuilder(options.name?.trim() || `${servo.id}-bracket`)
     .box({ w: outerL, d: outerW, h: outerH, x: -outerL / 2, y: -outerW / 2, z: 0 })
-    .subtract((p) => p.box({
+    .subtractBox({
       w: outerL - 2 * wallT,
       d: outerW + 2,
       h: flangeD + 1,
       x: -(outerL - 2 * wallT) / 2,
       y: -(outerW + 2) / 2,
       z: wallT,
-    }))
-    .subtract((p) => p.cylinder({
+    })
+    .subtractCylinder({
       r: boreR,
       h: wallT + 2,
       x: 0,
       y: 0,
       z: -1,
-    }))
+    })
     .doc;
 }
 
@@ -286,23 +379,23 @@ export function buildParallelGripperDraft(
   const baseD = Math.max(servo.bodyWidthMM.v, jawW + 4.0);
   const jawOffsetX = jawOpening / 2;
 
-  return part(options.name?.trim() || `${servo.id}-gripper`)
+  return new SolidDocBuilder(options.name?.trim() || `${servo.id}-gripper`)
     .box({ w: baseW, d: baseD, h: baseT, x: -baseW / 2, y: -baseD / 2, z: 0 })
-    .union((p) => p.box({
+    .unionBox({
       w: fingerT,
       d: jawW,
       h: fingerL,
       x: -jawOffsetX - fingerT,
       y: -jawW / 2,
       z: baseT,
-    }))
-    .union((p) => p.box({
+    })
+    .unionBox({
       w: fingerT,
       d: jawW,
       h: fingerL,
       x: jawOffsetX,
       y: -jawW / 2,
       z: baseT,
-    }))
+    })
     .doc;
 }
