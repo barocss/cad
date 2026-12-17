@@ -11,6 +11,7 @@ import {
   lookupBend,
   outsideSetback,
   resolvePressBrakeUnfoldRule,
+  sheetMetalError,
   type BendTable,
   type BendTableUse,
   type PressBrakeUnfoldSpec,
@@ -180,6 +181,11 @@ function validateBendRules(
   rules: { readonly kFactor: number } | { readonly bendTable: BendTable },
   fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
 ): void {
+  if (!rules || typeof rules !== 'object' || (!('kFactor' in rules) && !('bendTable' in rules))) {
+    const msg = 'bend rules must be an object with kFactor or bendTable';
+    if (fail) fail('PARAMETER', msg);
+    throw sheetMetalError('PARAMETER', msg);
+  }
   if ('kFactor' in rules) {
     if (!Number.isFinite(rules.kFactor) || rules.kFactor < 0 || rules.kFactor > 1) {
       const msg = `kFactor (${rules.kFactor}) must be finite and in [0, 1]`;
@@ -222,6 +228,20 @@ export function recognizeSheetBends(
   fail?: (code: 'REFERENCE' | 'GEOMETRY' | 'PARAMETER' | 'CAPABILITY', msg: string) => never,
   options: { readonly din6935RollCorrection?: boolean; readonly rollRatioThreshold?: number } = {},
 ): readonly SheetBendReport[] {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    const msg = 'recognizeSheetBends: expected a valid B-rep object';
+    if (fail) fail('GEOMETRY', msg);
+    throw sheetMetalError('GEOMETRY', msg);
+  }
   validateBendRules(rules, fail);
   if (!Number.isFinite(thickness) || !(thickness > 0)) return [];
   const rollThreshold = options.rollRatioThreshold ?? DIN_6935_ROLL_RATIO_THRESHOLD;
