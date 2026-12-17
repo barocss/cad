@@ -271,6 +271,28 @@ export {
   type SandboxFailureCode,
 } from './kernelOpLifecycle.ts';
 export {
+  PCB_LIFECYCLE_TOOLS,
+  PCB_LIFECYCLE_TOOL_NAMES,
+  PCB_REFUSAL_CODES,
+  executePcbCliCommand,
+  handlePcbLifecycleTool,
+  runPcbFitCheck,
+  runPcbImport,
+  runPcbRevisionDiff,
+  type PcbCliDeps,
+  type PcbFitCheckInput,
+  type PcbFitCheckResult,
+  type PcbImportInput,
+  type PcbImportResult,
+  type PcbLifecycleOutcome,
+  type PcbLifecycleToolName,
+  type PcbMcpToolDescriptor,
+  type PcbRefusalCode,
+  type PcbRefusalResult,
+  type PcbRevisionDiffInput,
+  type PcbRevisionDiffResult,
+} from './pcbLifecycle.ts';
+export {
   OPTIMIZATION_LIFECYCLE_TOOLS,
   OPTIMIZATION_LIFECYCLE_TOOL_NAMES,
   OPTIMIZATION_REFUSAL_CODES,
