@@ -81,7 +81,7 @@ function assertValidBrepForBoolean(brep: unknown, label: string): asserts brep i
 export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode } = {}): Brep {
   assertValidBrepForBoolean(a, 'first solid');
   assertValidBrepForBoolean(b, 'second solid');
-  if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
+  if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') {
     throw new BrepError('INPUT', `booleanAnalytic: unsupported operation "${String(operation)}"`);
   }
   const safeOptions = options && typeof options === 'object' ? options : {};
@@ -335,7 +335,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   const contact = new Set(options.contactFaces ?? []), rounded = new Set((options.contactWith ?? []).map(baseName));
   const finiteStrategy = prepareFiniteContactStrategy(a, b, operation, A, B, contact, rounded, tol, { curve3, offSurface, onCurve, cutPair });
   const finite = finiteStrategy?.plan;
-  const touchedAt: P3[] = [], uncut = new Map<GFace, Set<GFace>>();
+  const touchedAt: P3[] = [], surfaceTouches: { x: P3; n: P3; kind: 'sphere' | 'cylinder' }[] = [], uncut = new Map<GFace, Set<GFace>>();
   const bvhA = buildFaceBvh(A), bvhB = buildFaceBvh(B);
   const candidatePairs: number[] = [], nB = B.length;
   if (A.length && nB) {
@@ -355,7 +355,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const touching = contact.has(fb.id) && (!options.contactWith || rounded.has(fa.name ?? ''))
       && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
     pairTouching[pi] = touching ? 1 : 0;
-    cutPair(fa, fb, tol, span, touching, touchedAt);
+    cutPair(fa, fb, tol, span, touching, touchedAt, surfaceTouches);
     if (!touching && !(fa.surf.kind === 'plane' && fb.surf.kind === 'plane') && (fa.cuts.length > before || fb.cuts.length > beforeB)) {
       addedByPair.set(pi, { a: fa.cuts.slice(before), b: fb.cuts.slice(beforeB) });
     }
@@ -425,7 +425,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       }
       if (!needsRevisit) continue;
       const prevA = fa.cuts.length, prevB = fb.cuts.length;
-      cutPair(fa, fb, tol, span, false, touchedAt);
+      cutPair(fa, fb, tol, span, false, touchedAt, surfaceTouches);
       const rawAddedA = fa.cuts.slice(prevA), rawAddedB = fb.cuts.slice(prevB);
       if (rawAddedA.length || rawAddedB.length) {
         cleanCuts([fa, fb]);
@@ -596,6 +596,32 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (sources) trace.results.set(result, { ...sources, ...(sources.edgeSources ? { edgeSources: unchangedEdgeSources(stitched, result, sources.edgeSources) } : {}) });
   }
   if (finiteStrategy) finiteStrategy.validateResult(result, openByBody);
+  if (nonManifold !== 'keep' && operation === 'difference' && surfaceTouches.length) {
+    const resultFaces = facesOf(result, 0, tol);
+    const touchTol = tols.marchEndSnapTol;
+    const hasTwoTouchingFaces = (x: P3, kind: 'sphere' | 'cylinder'): boolean => {
+      let count = 0;
+      for (let i = 0; i < resultFaces.length; i++) {
+        const rf = result.faces[i];
+        if (rf?.analytic?.kind !== kind) continue;
+        const gf = resultFaces[i];
+        if (x[0] < gf.min[0] - touchTol || x[0] > gf.max[0] + touchTol
+          || x[1] < gf.min[1] - touchTol || x[1] > gf.max[1] + touchTol
+          || x[2] < gf.min[2] - touchTol || x[2] > gf.max[2] + touchTol) continue;
+        if (offSurface(gf, x, touchTol) > touchTol) continue;
+        if (locateInRegion(to2(gf, x), gf.region, touchTol) === 'out') continue;
+        if (++count >= 2) return true;
+      }
+      return false;
+    };
+    for (const t of surfaceTouches) {
+      if (hasTwoTouchingFaces(t.x, t.kind) && selfTouch(result, t.x, t.n, tols)) {
+        const microRetry = tryTightenedMicroGapRetry();
+        if (microRetry) return microRetry;
+        throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
+      }
+    }
+  }
   if (!touches.length) {
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
     const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);
