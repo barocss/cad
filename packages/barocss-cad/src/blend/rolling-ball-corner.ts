@@ -76,7 +76,10 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     // the second's: where the feet are one point — a plane square to the edge — the grown points still sweep an arc, so
     // the tool's wall there is a fan, not a line.)
     const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), wedge = scale(unit(add(fr.n1, fr.n2)), -sigma);
-    const w0 = unit(add(wedge, scale(fr.n1, -sigma))), w1 = unit(add(wedge, scale(fr.n2, -sigma)));
+    let w0 = unit(add(wedge, scale(fr.n1, -sigma))), w1 = unit(add(wedge, scale(fr.n2, -sigma)));
+    // Keep the outer-wall fan advancing in the same sense as the rolling ball's contact along the shared face,
+    // so concave-corner tool walls do not fold back onto themselves (self-intersecting outer wall, #4285).
+    if (dot(sub(w1, w0), sub(b1.pS, b0.pS)) < 0) [w0, w1] = [w1, w0];
     return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, rk, length: Math.max(rk * om, 1e-3 * rk) };
   });
   // The spans in order. A loop: from the end of the last corner round, an edge span (wrapped below 0) and its corner, and
