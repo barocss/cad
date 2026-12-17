@@ -1,0 +1,274 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  CNC_SAFETY_CONTRACT_DOC,
+  GCODE_PREVIEW_BANNER,
+  CNC_VERIFICATION_AID_NOTICE,
+  CamGCodeReleaseGateError,
+  emitGatedGCode,
+  verifyGCodeReleaseBinding,
+  generatePocketToolpath2D,
+  generateProfileToolpath2D,
+} from '../src/index.ts';
+
+const rectPoly = (x0, y0, x1, y1) => [
+  [x0, y0],
+  [x1, y0],
+  [x1, y1],
+  [x0, y1],
+];
+
+const makeCleanPocket = () => {
+  const tool = { number: 1, kind: 'flat-endmill', diameterMM: 4, fluteLengthMM: 12 };
+  const params = { spindleRpm: 12000, feedRateMMPerMin: 800, safeZMM: 6, stepdownMM: 2, stepoverRatio: 0.5 };
+  const tp = generatePocketToolpath2D(tool, params, {
+    boundary: rectPoly(4, 4, 24, 16),
+    topZMM: 0,
+    bottomZMM: -2,
+    finishPerimeter: true,
+  });
+  const stock = {
+    minX: 0,
+    minY: 0,
+    maxX: 30,
+    maxY: 20,
+    stockTopZMM: 0,
+    stockBottomZMM: -5,
+    nx: 40,
+    ny: 30,
+    referenceHeightFn: () => -2,
+    gougeToleranceMM: 0.05,
+  };
+  return { tool, params, tp, stock };
+};
+
+test('#3742 unverified G-code forces preview watermark and is refused in release mode', () => {
+  const { tp } = makeCleanPocket();
+
+  const preview = emitGatedGCode([tp], { programName: 'NO_EVIDENCE', dialect: 'grbl' });
+  assert.equal(preview.policyState, 'preview');
+  assert.equal(preview.notForProduction, true);
+  assert.equal(preview.banner, GCODE_PREVIEW_BANNER);
+  assert.equal(preview.contractDoc, CNC_SAFETY_CONTRACT_DOC);
+  assert.ok(preview.gcode.includes('NOT FOR PRODUCTION'));
+  assert.ok(preview.gcode.includes('POLICY: PREVIEW'));
+  assert.ok(preview.gcode.includes(CNC_SAFETY_CONTRACT_DOC));
+  assert.equal(preview.verification.allPassed, false);
+  assert.equal(preview.evidenceReport.gate.passed, false);
+  assert.ok(preview.blockingReasons.length >= 3);
+  assert.equal(verifyGCodeReleaseBinding(preview).valid, true);
+
+  assert.throws(
+    () => emitGatedGCode([tp], { programName: 'NO_EVIDENCE', dialect: 'grbl', mode: 'release' }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.code, 'CAM_GCODE_RELEASE_REFUSED');
+      assert.equal(err.policyState, 'preview');
+      assert.ok(err.reasons.some(r => r.includes('Z-map')));
+      assert.ok(err.reasons.some(r => r.includes('clearance')));
+      assert.ok(err.reasons.some(r => r.includes('replay')));
+      return true;
+    },
+  );
+});
+
+test('#3742 deliberately injected Z-map gouge is blocked in release mode and watermarked in preview mode', () => {
+  const { tp, stock } = makeCleanPocket();
+  // Reference target surface sits at Z = -0.5 mm while pocket cuts to Z = -2 mm -> intentional gouge.
+  const gougingStock = {
+    ...stock,
+    referenceHeightFn: () => -0.5,
+    gougeToleranceMM: 0.05,
+  };
+
+  const preview = emitGatedGCode([tp], {
+    dialect: 'grbl',
+    mode: 'preview',
+    verification: { stock: gougingStock },
+  });
+  assert.equal(preview.policyState, 'preview');
+  assert.equal(preview.notForProduction, true);
+  assert.equal(preview.verification.zmap.executed, true);
+  assert.equal(preview.verification.zmap.passed, false);
+  assert.ok(preview.verification.zmap.gougeCount > 0);
+  assert.ok(preview.gcode.includes('NOT FOR PRODUCTION'));
+
+  assert.throws(
+    () => emitGatedGCode([tp], {
+      dialect: 'grbl',
+      mode: 'release',
+      verification: { stock: gougingStock },
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.code, 'CAM_GCODE_RELEASE_REFUSED');
+      assert.ok(err.verification.zmap.gougeCount > 0);
+      assert.ok(err.reasons.some(r => /gouge/i.test(r)));
+      return true;
+    },
+  );
+});
+
+test('#3742 deliberately injected rapid-in-stock collision and fixture collision are blocked by release gate', () => {
+  const { tool, params, stock } = makeCleanPocket();
+  // Synthetic toolpath with a lateral rapid move at Z = -1 mm (below stockTopZMM = 0) -> rapid-in-stock crash.
+  const crashingToolpath = {
+    operation: 'profile',
+    tool,
+    params,
+    moves: [
+      { kind: 'rapid', x: 5, y: 5, z: 6 },
+      { kind: 'plunge', x: 5, y: 5, z: -1, feedMMPerMin: 200 },
+      { kind: 'rapid', x: 25, y: 15, z: -1 },
+      { kind: 'rapid', x: 25, y: 15, z: 6 },
+    ],
+    stats: {
+      rapidLengthMM: 30,
+      feedLengthMM: 7,
+      plungeLengthMM: 7,
+      totalLengthMM: 37,
+      estimatedTimeMin: 0.1,
+      chipLoadMM: 0.03,
+      surfaceSpeedMPerMin: 150,
+    },
+  };
+
+  assert.throws(
+    () => emitGatedGCode([crashingToolpath], {
+      dialect: 'grbl',
+      mode: 'release',
+      verification: { stock },
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.ok(err.verification.zmap.rapidCollisionCount > 0);
+      assert.ok(err.reasons.some(r => /rapid/i.test(r)));
+      return true;
+    },
+  );
+
+  // Fixture box obstructing the rapid plane at Z = 6 mm -> clearance & replay fail.
+  const { tp } = makeCleanPocket();
+  const obstructingFixture = [{ id: 'clamp_1', min: [0, 0, 0], max: [30, 20, 10] }];
+  assert.throws(
+    () => emitGatedGCode([tp], {
+      dialect: 'grbl',
+      mode: 'release',
+      verification: {
+        stock,
+        clearance: { fixtures: obstructingFixture, startPosition: [0, 0, 6] },
+        replay: { fixtures: obstructingFixture, startPosition: [0, 0, 6] },
+      },
+    }),
+    err => {
+      assert.ok(err instanceof CamGCodeReleaseGateError);
+      assert.equal(err.verification.clearance.passed, false);
+      assert.equal(err.verification.replay.passed, false);
+      return true;
+    },
+  );
+});
+
+test('#3742 verified clean toolpath promotes preview->verified and release->releasable with tamper-evident SHA-256 binding', () => {
+  const { tp, stock } = makeCleanPocket();
+  const verification = {
+    stock,
+    clearance: { startPosition: [0, 0, 6] },
+    replay: { startPosition: [0, 0, 6] },
+  };
+
+  const verifiedPreview = emitGatedGCode([tp], {
+    programName: 'CLEAN_POCKET',
+    dialect: 'fanuc',
+    mode: 'preview',
+    verification,
+  });
+  assert.equal(verifiedPreview.policyState, 'verified');
+  assert.equal(verifiedPreview.notForProduction, true);
+  assert.equal(verifiedPreview.verification.allPassed, true);
+  assert.equal(verifiedPreview.evidenceReport.gate.passed, true);
+  assert.ok(verifiedPreview.gcode.startsWith('%\nO1000\n(POLICY: VERIFIED'));
+  assert.ok(verifiedPreview.gcode.includes('NOT FOR PRODUCTION'));
+  assert.equal(verifyGCodeReleaseBinding(verifiedPreview).valid, true);
+
+  const releasable = emitGatedGCode([tp], {
+    programName: 'CLEAN_POCKET',
+    dialect: 'grbl',
+    mode: 'release',
+    verification,
+  });
+  assert.equal(releasable.policyState, 'releasable');
+  assert.equal(releasable.notForProduction, false);
+  assert.equal(releasable.banner, undefined);
+  assert.equal(releasable.blockingReasons.length, 0);
+  assert.equal(releasable.verification.allPassed, true);
+  assert.ok(releasable.gcode.includes('POLICY: RELEASABLE'));
+  assert.ok(releasable.gcode.includes(`EVIDENCE SHA256: ${releasable.evidenceSha256}`));
+  assert.match(releasable.gcodeSha256, /^[0-9a-f]{64}$/);
+  assert.match(releasable.evidenceSha256, /^[0-9a-f]{64}$/);
+  assert.match(releasable.releaseBundleSha256, /^[0-9a-f]{64}$/);
+  assert.equal(verifyGCodeReleaseBinding(releasable).valid, true);
+
+  // Tampering with G-code bytes breaks hash binding immediately.
+  const tampered = { ...releasable, gcode: releasable.gcode + 'G0 Z-10\n' };
+  const tamperCheck = verifyGCodeReleaseBinding(tampered);
+  assert.equal(tamperCheck.valid, false);
+  assert.ok(tamperCheck.mismatches.some(m => m.includes('gcodeSha256')));
+});
+
+test('#3742 explicit policy bypass stays preview + notForProduction and records audit trail in header and metadata', () => {
+  const tool = { number: 1, kind: 'flat-endmill', diameterMM: 6 };
+  const params = { spindleRpm: 10000, feedRateMMPerMin: 600, safeZMM: 8, stepdownMM: 2 };
+  const tp = generateProfileToolpath2D(tool, params, {
+    contour: rectPoly(0, 0, 20, 20),
+    topZMM: 0,
+    bottomZMM: -2,
+    side: 'outside',
+  });
+
+  assert.throws(
+    () => emitGatedGCode([tp], { mode: 'release', bypass: { reason: '   ' } }),
+    /bypass\.reason/,
+  );
+
+  const bypassed = emitGatedGCode([tp], {
+    dialect: 'grbl',
+    mode: 'release',
+    bypass: {
+      reason: 'Dry-run air-cut fixture inspection',
+      actor: 'operator-1',
+      timestampIso: '2026-12-17T00:00:00.000Z',
+    },
+  });
+  assert.equal(bypassed.policyState, 'preview');
+  assert.equal(bypassed.notForProduction, true);
+  assert.equal(bypassed.bypass?.bypassed, true);
+  assert.equal(bypassed.bypass?.reason, 'Dry-run air-cut fixture inspection');
+  assert.equal(bypassed.bypass?.actor, 'operator-1');
+  assert.ok(bypassed.gcode.includes('POLICY BYPASS: Dry-run air-cut fixture inspection'));
+  assert.ok(bypassed.gcode.includes('NOT FOR PRODUCTION'));
+  assert.equal(verifyGCodeReleaseBinding(bypassed).valid, true);
+});
+
+test('#3751 CNC safety contract doc exists, replaces legacy README §4 references, and avoids safety-guarantee wording', () => {
+  const repoRoot = resolve(process.cwd(), '../..');
+  const contractPath = resolve(repoRoot, CNC_SAFETY_CONTRACT_DOC);
+  assert.equal(existsSync(contractPath), true);
+  const contractText = readFileSync(contractPath, 'utf8');
+  assert.ok(contractText.includes('NOT a guarantee'));
+  assert.ok(contractText.includes('Operator Responsibility'));
+  assert.ok(contractText.includes('Air-Cut'));
+  assert.ok(contractText.includes('Contract Change Review Process'));
+  assert.ok(contractText.includes('NOT FOR PRODUCTION'));
+
+  const camModelSrc = readFileSync(resolve(repoRoot, 'packages/barocss-cad-model/src/machining/cam.ts'), 'utf8');
+  const camPkgSrc = readFileSync(resolve(repoRoot, 'packages/barocss-cad-model/src/machining/camPackage.ts'), 'utf8');
+  assert.ok(!camModelSrc.includes('README §4'));
+  assert.ok(!camPkgSrc.includes('README §4'));
+  assert.ok(camModelSrc.includes(CNC_SAFETY_CONTRACT_DOC));
+  assert.ok(camPkgSrc.includes(CNC_SAFETY_CONTRACT_DOC));
+
+  assert.ok(CNC_VERIFICATION_AID_NOTICE.includes('not a safety guarantee'));
+});

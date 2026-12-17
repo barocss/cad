@@ -1,5 +1,5 @@
 // G23's data side, B (the S0 in decisions-outer.md, with the GPU lane's additions): CNC8's 2.5D preview as an ordered
-// tool-tip path, for the GPU lane's material-removal preview — NOT FOR PRODUCTION, no G-code (README §4), its banner
+// tool-tip path, for the GPU lane's material-removal preview — NOT FOR PRODUCTION, no G-code (see docs/cnc-safety-contract.md), its banner
 // first. Each setup has one frame (world → machine, column-major 4×4; the tool's axis its +Z) and a program of typed
 // moves: a rapid only at the safe height, then down into the cut by a ramp along the pocket's first loop or by a plunge,
 // the loops fed at each level from the outermost in (linked at depth inside the pocket), a retract back up before the
