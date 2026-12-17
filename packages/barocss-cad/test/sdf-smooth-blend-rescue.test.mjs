@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { booleanAnalytic, evaluateCadPart } from '../dist/index.js';
+import { booleanAnalytic, evaluateCadPart, exportStep } from '../dist/index.js';
 import {
   evaluateSdfSmoothBlendRescue,
   sdfAxisAlignedBox,
@@ -36,6 +36,7 @@ test('SDF smooth-blend rescue prototype evaluates cross-junction limit-ratio ref
     blendSdf: (x, y, z) => sdfPolynomialSmoothMin(dA(x, y, z), dB(x, y, z), 2.5),
     bounds: { min: [-18, -18, -3], max: [18, 18, 13] },
     cellSizeMm: 2.0,
+    exportStep: (brep, name) => exportStep([brep], { name, validationProperties: false }),
   });
 
   assert.equal(result.caseId, 'cross-junction-mixed-v4');
