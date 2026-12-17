@@ -687,6 +687,46 @@ function reverseDirectedLoop(loop: readonly NakedDirectedEdge[]): NakedDirectedE
  * annular openings and multi-shell sheets) and upgrades fully closed shells to watertight solids
  * (when mode === 'solid').
  */
+
+/**
+ * Return true when every face (surface poles and boundary curve poles) in a connected
+ * source component already lies within planeTol of the candidate planar cap loop (#4623).
+ * Capping such a flat unsewn panel would create a coplanar duplicate face that either
+ * self-touches internal edges or encloses zero volume.
+ */
+function isLoopCoplanarWithSourceComponent(
+  loop: PlanarLoopInfo,
+  srcCompFaces: Brep['faces'][number][] | undefined,
+  loopById: Map<string, Brep['loops'][number]>,
+  coedgeById: Map<string, Brep['coedges'][number]>,
+  edgeById: Map<string, Brep['edges'][number]>,
+  planeTol: number,
+): boolean {
+  if (!srcCompFaces || !srcCompFaces.length) return false;
+  for (const face of srcCompFaces) {
+    const cps = face.surface?.controlPoints;
+    if (!cps || !cps.length) return false;
+    for (const row of cps) {
+      for (const pt of row) {
+        if (Math.abs(dot(sub(pt, loop.origin), loop.normal)) > planeTol) return false;
+      }
+    }
+    for (const lid of face.loops) {
+      const lp = loopById.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedgeById.get(cid);
+        const e = ce ? edgeById.get(ce.edge) : undefined;
+        if (!e) continue;
+        for (const pt of e.curve.controlPoints) {
+          if (Math.abs(dot(sub(pt, loop.origin), loop.normal)) > planeTol) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceSheetResult {
   const id = options.id ?? 'cap_surface';
   const mode: CapSurfaceMode = options.mode ?? 'solid';
@@ -782,9 +822,20 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
     throw new CapSurfaceError('GEOMETRY', 'no closed boundary loops found on the open surface');
   }
 
+  // Group source faces by connected component to guard against capping flat panels (#4623).
+  const srcFacesByComp = new Map<number, Brep['faces'][number][]>();
+  for (const face of src.faces) {
+    const compId = srcFaceToComp.get(face.id);
+    if (compId === undefined) continue;
+    const arr = srcFacesByComp.get(compId);
+    if (arr) arr.push(face);
+    else srcFacesByComp.set(compId, [face]);
+  }
+
   // Analyze each closed loop for planarity
   const planarLoops: PlanarLoopInfo[] = [];
   let skippedNonPlanarLoops = 0;
+  let skippedCoplanarLoops = 0;
   let uncappedNakedEdges = unchainedNakedCount;
 
   for (const loop of closedLoops) {
@@ -794,10 +845,21 @@ export function capSurfaceSheet(options: CapSurfaceSheetOptions): CapSurfaceShee
       uncappedNakedEdges += loop.length;
       continue;
     }
+    if (isLoopCoplanarWithSourceComponent(info, srcFacesByComp.get(info.srcCompId), loopById, coedgeById, edgeById, planeTol)) {
+      skippedCoplanarLoops++;
+      uncappedNakedEdges += loop.length;
+      continue;
+    }
     planarLoops.push(info);
   }
 
   if (!planarLoops.length) {
+    if (skippedCoplanarLoops > 0 && skippedNonPlanarLoops === 0) {
+      throw new CapSurfaceError(
+        'GEOMETRY',
+        'open boundary loops are coplanar with their existing faces (stitch disconnected flat panels before capping into a solid)',
+      );
+    }
     throw new CapSurfaceError('GEOMETRY', 'open boundary loops are not planar (use Surface -> Patch for non-planar openings)');
   }
 
