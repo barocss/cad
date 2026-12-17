@@ -304,7 +304,69 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       Lv += segV / 8;
     }
   }
-  const ku = (Lu || 1) / (U[1] - U[0]), kv = (Lv || 1) / (V[1] - V[0]);
+  // Analytical Su × Sv via zero-alloc surfaceD1Into, with inward finite-difference fallback on C0 interior knots
+  // or degenerate derivatives, and inward pole limit matching the established scale threshold.
+  const normalSurface = localNormalSurface(S);
+  const normalAtInto = normalSurface ? surfaceEvaluatorInto(normalSurface) : atInto;
+  const scaleSq = (Lu + Lv + 1) ** 2;
+  const minFdNormal = 1e-20 * scaleSq;
+  const normalAtFd = (u: number, v: number, out: Float64Array): number => {
+    const h = 1e-6, a = inward(u, U, h), b = inward(v, V, h);
+    normalAtInto(a, v, _pa);
+    normalAtInto(u, v, _p0);
+    normalAtInto(u, b, _pb);
+    const ux = _pa[0] - _p0[0], uy = _pa[1] - _p0[1], uz = _pa[2] - _p0[2];
+    const vx = _pb[0] - _p0[0], vy = _pb[1] - _p0[1], vz = _pb[2] - _p0[2];
+    const s = Math.sign(a - u) * Math.sign(b - v);
+    const nx = (uy * vz - uz * vy) * s, ny = (uz * vx - ux * vz) * s, nz = (ux * vy - uy * vx) * s;
+    out[0] = nx; out[1] = ny; out[2] = nz;
+    return Math.hypot(nx, ny, nz);
+  };
+  const normalUnitAt = (u: number, v: number, out: Float64Array): boolean => {
+    const l = normalAtFd(u, v, out);
+    if (l > minFdNormal) {
+      out[0] /= l; out[1] /= l; out[2] /= l;
+      return true;
+    }
+    return false;
+  };
+  // At a pole the normal is the limit from inside the domain.
+  const normalInto = (u: number, v: number, out: Float64Array): void => {
+    if (normalUnitAt(u, v, out)) return;
+    const u2 = inward(u, U, 1e-5), v2 = inward(v, V, 1e-5);
+    if (normalUnitAt(u2, v2, out)) return;
+    const l = normalAtFd(u2, v2, out);
+    if (l > 0) { out[0] /= l; out[1] /= l; out[2] /= l; } else { out[0] = 0; out[1] = 0; out[2] = 0; }
+  };
+  const turning = (along: 0 | 1) => {
+    let worst = 0;
+    for (let j = 0; j <= 8; j++) {
+      let acc = 0;
+      const fixed = along === 0 ? spaced(V, j, 8) : spaced(U, j, 8);
+      if (along === 0) normalInto(spaced(U, 0, 8), fixed, _n0);
+      else normalInto(fixed, spaced(V, 0, 8), _n0);
+      let px = _n0[0], py = _n0[1], pz = _n0[2];
+      for (let i = 1; i <= 8; i++) {
+        if (along === 0) normalInto(spaced(U, i, 8), fixed, _n1);
+        else normalInto(fixed, spaced(V, i, 8), _n1);
+        const cx = _n1[0], cy = _n1[1], cz = _n1[2];
+        acc += Math.acos(Math.min(1, Math.max(-1, px * cx + py * cy + pz * cz)));
+        px = cx; py = cy; pz = cz;
+      }
+      if (acc > worst) worst = acc;
+    }
+    return worst;
+  };
+  const turnU = turning(0), turnV = turning(1);
+  const maxTurnAxis = Math.min(256, Math.max(64, Math.round(Math.PI / 2 / step) * 8));
+  const nu = Math.min(maxTurnAxis, Math.ceil(turnU / step)), nv = Math.min(maxTurnAxis, Math.ceil(turnV / step));
+  // Induced surface + Gauss-map metric (#4208): balance physical arc length with normal-turning scale
+  // R_ref * d(theta) so high-aspect narrow blends/fillets (R >> r) maintain ~1:1 angular step cells
+  // during Delaunay flips and longest-edge bisection instead of subdividing the long rail O(R/r) times.
+  const rCurvRef = Math.max(turnU > 1e-2 ? (Lu || 1) / turnU : 0, turnV > 1e-2 ? (Lv || 1) / turnV : 0);
+  const effLu = rCurvRef > 0 ? Math.hypot(Lu || 1, rCurvRef * turnU) : (Lu || 1);
+  const effLv = rCurvRef > 0 ? Math.hypot(Lv || 1, rCurvRef * turnV) : (Lv || 1);
+  const ku = effLu / (U[1] - U[0]), kv = effLv / (V[1] - V[0]);
   // Adapt UV seed density per direction: exact linear directions (degree 1, 2 poles) converge from 4 intervals,
   // while curved/multi-span directions retain full 24-interval seed density for twisted/helical faces.
   const dirSeeds = (degree: number, poleCount: number): number => (degree <= 1 && poleCount <= 2 ? 4 : 24);
@@ -405,40 +467,6 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     if (retry && matchesPolygonBoundary(outer, holes[0], retry)) tris = retry;
   }
   if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
-  // Analytical Su × Sv via zero-alloc surfaceD1Into, with inward finite-difference fallback on C0 interior knots
-  // or degenerate derivatives, and inward pole limit matching the established scale threshold.
-  const normalSurface = localNormalSurface(S);
-  const normalAtInto = normalSurface ? surfaceEvaluatorInto(normalSurface) : atInto;
-  const scaleSq = (Lu + Lv + 1) ** 2;
-  const minFdNormal = 1e-20 * scaleSq;
-  const normalAtFd = (u: number, v: number, out: Float64Array): number => {
-    const h = 1e-6, a = inward(u, U, h), b = inward(v, V, h);
-    normalAtInto(a, v, _pa);
-    normalAtInto(u, v, _p0);
-    normalAtInto(u, b, _pb);
-    const ux = _pa[0] - _p0[0], uy = _pa[1] - _p0[1], uz = _pa[2] - _p0[2];
-    const vx = _pb[0] - _p0[0], vy = _pb[1] - _p0[1], vz = _pb[2] - _p0[2];
-    const s = Math.sign(a - u) * Math.sign(b - v);
-    const nx = (uy * vz - uz * vy) * s, ny = (uz * vx - ux * vz) * s, nz = (ux * vy - uy * vx) * s;
-    out[0] = nx; out[1] = ny; out[2] = nz;
-    return Math.hypot(nx, ny, nz);
-  };
-  const normalUnitAt = (u: number, v: number, out: Float64Array): boolean => {
-    const l = normalAtFd(u, v, out);
-    if (l > minFdNormal) {
-      out[0] /= l; out[1] /= l; out[2] /= l;
-      return true;
-    }
-    return false;
-  };
-  // At a pole the normal is the limit from inside the domain.
-  const normalInto = (u: number, v: number, out: Float64Array): void => {
-    if (normalUnitAt(u, v, out)) return;
-    const u2 = inward(u, U, 1e-5), v2 = inward(v, V, 1e-5);
-    if (normalUnitAt(u2, v2, out)) return;
-    const l = normalAtFd(u2, v2, out);
-    if (l > 0) { out[0] /= l; out[1] /= l; out[2] /= l; } else { out[0] = 0; out[1] = 0; out[2] = 0; }
-  };
   const cosStep = Math.cos(1.5 * step);
   let nTris = tris.length;
   let triCap = Math.max(64, nTris * 2);
@@ -523,7 +551,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     if (ay > coordScale) coordScale = ay;
     if (az > coordScale) coordScale = az;
   }
-  const minUv = Math.max(1e-4 * (Lu + Lv), 1e-6);
+  const minUv = Math.max(1e-4 * (effLu + effLv), 1e-6);
   const min3d = Math.max(1e-4 * (Lu + Lv), 8e-6 * coordScale, 1e-5);
   const min3dSq = min3d * min3d;
   // Edges at a pole are left out: its normal depends on the direction it is approached from (a cone tip).
@@ -680,29 +708,6 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
       bisects++;
     }
   };
-  // Interior points on a grid about one angular step apart (by the surface's turning along each
-  // direction), inserted Delaunay-wise: a regular mesh, which bisection alone would over-refine.
-  const turning = (along: 0 | 1) => {
-    let worst = 0;
-    for (let j = 0; j <= 8; j++) {
-      let acc = 0;
-      const fixed = along === 0 ? spaced(V, j, 8) : spaced(U, j, 8);
-      if (along === 0) normalInto(spaced(U, 0, 8), fixed, _n0);
-      else normalInto(fixed, spaced(V, 0, 8), _n0);
-      let px = _n0[0], py = _n0[1], pz = _n0[2];
-      for (let i = 1; i <= 8; i++) {
-        if (along === 0) normalInto(spaced(U, i, 8), fixed, _n1);
-        else normalInto(fixed, spaced(V, i, 8), _n1);
-        const cx = _n1[0], cy = _n1[1], cz = _n1[2];
-        acc += Math.acos(Math.min(1, Math.max(-1, px * cx + py * cy + pz * cz)));
-        px = cx; py = cy; pz = cz;
-      }
-      if (acc > worst) worst = acc;
-    }
-    return worst;
-  };
-  const maxTurnAxis = Math.min(256, Math.max(64, Math.round(Math.PI / 2 / step) * 8));
-  const nu = Math.min(maxTurnAxis, Math.ceil(turning(0) / step)), nv = Math.min(maxTurnAxis, Math.ceil(turning(1) / step));
   capacity?.check('turning-axis', face.id, nu); capacity?.check('turning-axis', face.id, nv); capacity?.check('turning-pairs', face.id, Math.max(0, nu - 1) * Math.max(0, nv - 1));
   let boundaryEdges = 0;
   for (const r of ringsUV) boundaryEdges += r.length;
