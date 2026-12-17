@@ -127,5 +127,7 @@ test('runGoalSeekWithEvidence and runParetoSweepWithEvidence return deltas and e
 
   const unknown = await handleOptimizationLifecycleTool('unknown_opt_tool', {});
   assert.equal(unknown.ok, false);
-  assert.equal(unknown.refusal.code, OPTIMIZATION_REFUSAL_CODES.TOOL_UNKNOWN);
+  if (!unknown.ok) {
+    assert.equal(unknown.refusal.code, OPTIMIZATION_REFUSAL_CODES.TOOL_UNKNOWN);
+  }
 });
