@@ -740,3 +740,17 @@ export {
   type MotionFatigueSpecResult,
   type MotionFatigueSolveResult,
 } from './analysis/motion-load-case.js';
+
+export {
+  CAE_MCP_REFUSAL_CODES,
+  CAE_MCP_REPORT_SCHEMA,
+  CAE_MCP_REPORT_VERSION,
+  CAE_MCP_TOOLS,
+  CAE_MCP_TOOL_NAMES,
+  handleCaeAnalysisMcpTool,
+  type CaeMcpRefusal,
+  type CaeMcpRefusalCode,
+  type CaeMcpReport,
+  type CaeMcpToolDescriptor,
+  type CaeMcpToolName,
+} from './mcpAnalysisTools.js';
