@@ -15,10 +15,12 @@
  */
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
+import { kernelDiagnosticOf } from '../core/barocss-error.js';
+import { bracketedCode } from '../api/refusal.js';
 
 export type KernelOpKind = 'fillet' | 'boolean' | 'carve' | 'rebindTnp' | (string & {});
 
-export type KernelOpExecutionMode = 'baseline' | 'shadow-compare' | 'override';
+export type KernelOpExecutionMode = 'baseline' | 'shadow-compare' | 'override' | 'rescue';
 
 export type ShadowDiffVerdict =
   | 'PROMOTE_CANDIDATE'
@@ -27,7 +29,55 @@ export type ShadowDiffVerdict =
   | 'BLOCKED_TOPOLOGY_DRIFT'
   | 'BLOCKED_GEOMETRY_DRIFT'
   | 'BLOCKED_TOPOKEY_DRIFT'
-  | 'BLOCKED_SLOWER_THAN_BASELINE';
+  | 'BLOCKED_SLOWER_THAN_BASELINE'
+  | 'RESCUED'
+  | 'BLOCKED_RESCUE_INVALID';
+
+export interface ShadowBaselineError {
+  readonly code?: string;
+  readonly message: string;
+}
+
+export type RescueVolumeChangeExpectation = 'decrease' | 'increase' | 'any';
+
+export interface RescueValidationResult {
+  readonly passed: boolean;
+  readonly strictValid: boolean;
+  readonly selfIntersectionFree: boolean;
+  readonly volumeChangeMm3: number | null;
+  readonly volumeDirectionOk: boolean;
+  readonly edgeCoverageOk: boolean | null;
+  readonly tangentContinuityOk: boolean | null;
+  readonly issues: readonly string[];
+}
+
+export interface RescueValidationContext<TInput = unknown, TResult = unknown> {
+  readonly op: KernelOpKind;
+  readonly input: TInput;
+  readonly inputBrep: Brep | null;
+  readonly candidateResult: TResult;
+  readonly candidateBrep: Brep | null;
+  readonly baselineError: ShadowBaselineError;
+}
+
+export interface RescueValidationPolicy<TInput = unknown, TResult = unknown> {
+  /** Input B-Rep used to evaluate volume change direction and edge coverage when baseline failed. */
+  readonly inputBrep?: Brep | null;
+  /** Expected sign of `expVolume - inputVolume`. Defaults to `'decrease'` for `'fillet'`, else `'any'`. */
+  readonly expectedVolumeChange?: RescueVolumeChangeExpectation;
+  /** Optional geometric upper bound on `|expVolume - inputVolume|` in mm³. */
+  readonly maxVolumeChangeMm3?: number;
+  /** Optional lower bound on `|expVolume - inputVolume|` in mm³ (e.g., to reject untouched no-op output). */
+  readonly minAbsVolumeChangeMm3?: number;
+  /** Optional requested edge names for verifying selected-edge coverage when baseline failed. */
+  readonly requestedEdges?: readonly string[];
+  /** Optional domain validator returning extra issues or partial check flags (tangent continuity, self-intersection, coverage). */
+  readonly validateRescue?: (
+    ctx: RescueValidationContext<TInput, TResult>,
+  ) => Partial<Pick<RescueValidationResult, 'edgeCoverageOk' | 'tangentContinuityOk' | 'selfIntersectionFree'>> & {
+    readonly issues?: readonly string[];
+  };
+}
 
 export interface KernelOpSpec<TInput = unknown, TResult = unknown> {
   readonly id: string;
@@ -49,6 +99,11 @@ export interface KernelOpSpec<TInput = unknown, TResult = unknown> {
   readonly minSpeedupRatio?: number;
   /** True only if this candidate has passed the CI corpus promotion gate. */
   readonly corpusCertified?: boolean;
+  /**
+   * Optional typed refusal codes (e.g. `['RADIUS_EXCEEDS_FACE']`) this candidate handles in `rescue` mode.
+   * When omitted, the candidate acts as a fallback for any refusal/error on its `op`.
+   */
+  readonly targetRefusalCodes?: readonly string[];
   readonly execute: (input: TInput) => TResult;
 }
 
@@ -74,6 +129,8 @@ export interface ShadowDiffReport {
   readonly baseMs: number;
   readonly expMs: number;
   readonly error?: string;
+  readonly baselineError?: ShadowBaselineError;
+  readonly rescueValidation?: RescueValidationResult;
   readonly issues?: readonly string[];
 }
 
@@ -90,6 +147,8 @@ export interface ShadowRunOptions<TInput, TResult> {
   readonly minTopoKeyStabilityRatio?: number;
   readonly minSpeedupRatio?: number;
   readonly extractBrep?: (result: TResult) => Brep | null;
+  /** Optional rescue-mode baseline-free validation policy. */
+  readonly rescueValidation?: RescueValidationPolicy<TInput, TResult>;
 }
 
 export interface ShadowRunOutcome<TResult> {
@@ -115,6 +174,10 @@ export interface ShadowCandidateSummary {
   readonly p50BaseMs: number;
   readonly p50ExpMs: number;
   readonly p50SpeedupRatio: number;
+  readonly rescueAttemptCount: number;
+  readonly rescuedCount: number;
+  readonly rescueBlockedCount: number;
+  readonly rescueSuccessRate: number;
   readonly verdicts: Readonly<Record<string, number>>;
 }
 
@@ -286,6 +349,170 @@ function inspectBrep(brep: Brep | null): {
  * Stateful, worker-safe Shadow A/B harness for evaluating experimental kernel operations
  * side-by-side against production baselines without risking corrupt user geometry.
  */
+function extractBaselineError(err: unknown): ShadowBaselineError {
+  const diag = kernelDiagnosticOf(err);
+  const message = err instanceof Error ? err.message : String(err);
+  const errCode =
+    err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  const code = diag?.diagnosticCode ?? bracketedCode(message) ?? errCode;
+  return Object.freeze({
+    ...(code ? { code } : {}),
+    message,
+  });
+}
+
+function candidateMatchesRefusalCode(spec: { readonly targetRefusalCodes?: readonly string[] }, refusalCode?: string): boolean {
+  const targets = spec.targetRefusalCodes;
+  if (!targets || targets.length === 0) return true;
+  if (!refusalCode) return false;
+  return targets.includes(refusalCode);
+}
+
+function extractRequestedEdges(input: unknown): readonly string[] | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const edges = (input as { edges?: unknown }).edges;
+  if (!Array.isArray(edges)) return undefined;
+  const names = edges.filter((e): e is string => typeof e === 'string' && e.trim().length > 0);
+  return names.length > 0 ? names : undefined;
+}
+
+function evaluateRescueBrep<TInput, TResult>(
+  op: KernelOpKind,
+  input: TInput,
+  candidateResult: TResult,
+  candidateBrep: Brep | null,
+  baselineError: ShadowBaselineError,
+  policy: RescueValidationPolicy<TInput, TResult> = {},
+): RescueValidationResult {
+  const issues: string[] = [];
+  const expInfo = inspectBrep(candidateBrep);
+  const strictValid = candidateBrep !== null ? expInfo.valid : true;
+  if (candidateBrep !== null && !expInfo.valid) {
+    issues.push(...expInfo.issues);
+  }
+  const hasSelfIntersectionIssue = expInfo.issues.some((msg) => /self[- ]?intersect/i.test(msg));
+  let selfIntersectionFree = !hasSelfIntersectionIssue;
+
+  const inputBrep = policy.inputBrep !== undefined ? policy.inputBrep : defaultExtractBrep(input);
+  let volumeChangeMm3: number | null = null;
+  if (candidateBrep !== null && inputBrep !== null && expInfo.volumeMm3 !== null) {
+    try {
+      const inputMass = brepMassProperties(inputBrep, 1);
+      if (Number.isFinite(inputMass.volume)) {
+        volumeChangeMm3 = expInfo.volumeMm3 - inputMass.volume;
+      }
+    } catch {
+      volumeChangeMm3 = null;
+    }
+  }
+
+  const expectedDirection: RescueVolumeChangeExpectation =
+    policy.expectedVolumeChange ?? (op === 'fillet' ? 'decrease' : 'any');
+  let volumeDirectionOk = true;
+  if (volumeChangeMm3 !== null) {
+    if (expectedDirection === 'decrease' && !(volumeChangeMm3 < -1e-9)) {
+      volumeDirectionOk = false;
+      issues.push(
+        `Rescue volume change ${volumeChangeMm3.toFixed(6)} mm³ must be negative (expected decrease for ${op})`,
+      );
+    } else if (expectedDirection === 'increase' && !(volumeChangeMm3 > 1e-9)) {
+      volumeDirectionOk = false;
+      issues.push(
+        `Rescue volume change ${volumeChangeMm3.toFixed(6)} mm³ must be positive (expected increase for ${op})`,
+      );
+    }
+    if (policy.maxVolumeChangeMm3 !== undefined && Math.abs(volumeChangeMm3) > policy.maxVolumeChangeMm3) {
+      volumeDirectionOk = false;
+      issues.push(
+        `Rescue |volumeChange| ${Math.abs(volumeChangeMm3).toFixed(4)} mm³ exceeded upper bound ${policy.maxVolumeChangeMm3} mm³`,
+      );
+    }
+    if (policy.minAbsVolumeChangeMm3 !== undefined && Math.abs(volumeChangeMm3) < policy.minAbsVolumeChangeMm3) {
+      volumeDirectionOk = false;
+      issues.push(
+        `Rescue |volumeChange| ${Math.abs(volumeChangeMm3).toFixed(4)} mm³ below required minimum ${policy.minAbsVolumeChangeMm3} mm³`,
+      );
+    }
+  } else if (expectedDirection !== 'any' && inputBrep !== null && candidateBrep !== null) {
+    volumeDirectionOk = false;
+    issues.push('Rescue volume change could not be computed for volume-direction check');
+  }
+
+  const requestedEdges = policy.requestedEdges ?? (op === 'fillet' ? extractRequestedEdges(input) : undefined);
+  let edgeCoverageOk: boolean | null = null;
+  if (requestedEdges && requestedEdges.length > 0 && candidateBrep !== null && inputBrep !== null) {
+    const expEdgeNames = new Set(candidateBrep.edges.map((e) => (e.name ?? '').trim()).filter(Boolean));
+    const untouchedCount = requestedEdges.filter((name) => expEdgeNames.has(name)).length;
+    const topologyChanged =
+      candidateBrep.faces.length !== inputBrep.faces.length ||
+      candidateBrep.edges.length !== inputBrep.edges.length;
+    edgeCoverageOk = untouchedCount < requestedEdges.length || topologyChanged;
+    if (!edgeCoverageOk) {
+      issues.push(
+        `Requested edge coverage failed: none of [${requestedEdges.join(', ')}] appear modified/blended`,
+      );
+    }
+  }
+
+  let tangentContinuityOk: boolean | null = null;
+  if (typeof policy.validateRescue === 'function') {
+    const extra = policy.validateRescue({
+      op,
+      input,
+      inputBrep,
+      candidateResult,
+      candidateBrep,
+      baselineError,
+    });
+    if (extra.edgeCoverageOk !== undefined) {
+      edgeCoverageOk = extra.edgeCoverageOk;
+      if (extra.edgeCoverageOk === false) issues.push('Custom rescue validator reported edgeCoverageOk=false');
+    }
+    if (extra.tangentContinuityOk !== undefined) {
+      tangentContinuityOk = extra.tangentContinuityOk;
+      if (extra.tangentContinuityOk === false) {
+        issues.push('Custom rescue validator reported tangentContinuityOk=false');
+      }
+    }
+    if (extra.selfIntersectionFree !== undefined) {
+      selfIntersectionFree = selfIntersectionFree && extra.selfIntersectionFree;
+      if (extra.selfIntersectionFree === false) {
+        issues.push('Custom rescue validator reported selfIntersectionFree=false');
+      }
+    }
+    if (extra.issues && extra.issues.length > 0) {
+      issues.push(...extra.issues);
+    }
+  }
+
+  const missingCandidateBrep = inputBrep !== null && candidateBrep === null;
+  if (missingCandidateBrep) {
+    issues.push('Rescue candidate returned null/non-B-Rep output for a B-Rep input');
+  }
+
+  const passed =
+    strictValid &&
+    !missingCandidateBrep &&
+    selfIntersectionFree &&
+    volumeDirectionOk &&
+    edgeCoverageOk !== false &&
+    tangentContinuityOk !== false &&
+    issues.length === 0;
+
+  return Object.freeze({
+    passed,
+    strictValid: strictValid && !missingCandidateBrep,
+    selfIntersectionFree,
+    volumeChangeMm3,
+    volumeDirectionOk,
+    edgeCoverageOk,
+    tangentContinuityOk,
+    issues: Object.freeze(issues),
+  });
+}
+
 export class KernelOpShadowHarness {
   private readonly reports: ShadowDiffReport[] = [];
   private readonly candidates = new Map<string, KernelOpSpec>();
@@ -333,6 +560,25 @@ export class KernelOpShadowHarness {
       if (c.op === op) return c;
     }
     return undefined;
+  }
+
+  /**
+   * Select the best registered candidate for `op` and `refusalCode` in `rescue` mode.
+   * Prefers candidates declaring an explicit `targetRefusalCodes` match over wildcard candidates.
+   */
+  getRescueCandidate(op: KernelOpKind, refusalCode?: string): KernelOpSpec | undefined {
+    let wildcard: KernelOpSpec | undefined;
+    for (const c of this.candidates.values()) {
+      if (c.op !== op) continue;
+      if (c.targetRefusalCodes && c.targetRefusalCodes.length > 0) {
+        if (refusalCode && c.targetRefusalCodes.includes(refusalCode)) {
+          return c;
+        }
+      } else if (!wildcard) {
+        wildcard = c;
+      }
+    }
+    return wildcard;
   }
 
   /** Record CI corpus certification allowing a candidate to be promoted into `override` mode. */
@@ -403,7 +649,10 @@ export class KernelOpShadowHarness {
     baseline: (input: TInput) => TResult,
     options: Omit<ShadowRunOptions<TInput, TResult>, 'op' | 'input' | 'baseline'> = {},
   ): ShadowRunOutcome<TResult> {
-    const candidate = (options.candidate ?? this.getActiveCandidate(op)) as KernelOpSpec<TInput, TResult> | undefined;
+    const effectiveMode = options.mode ?? options.candidate?.mode ?? this.defaultMode;
+    const candidate = (
+      options.candidate ?? (effectiveMode === 'rescue' ? undefined : this.getActiveCandidate(op))
+    ) as KernelOpSpec<TInput, TResult> | undefined;
     return this.run({
       ...options,
       op,
@@ -434,24 +683,147 @@ export class KernelOpShadowHarness {
     const minSpeedup = options.minSpeedupRatio
       ?? candidate?.minSpeedupRatio;
 
-    if (mode === 'baseline' || !candidate) {
+    if (mode === 'baseline' || (mode !== 'rescue' && !candidate)) {
       const result = options.baseline(options.input);
       return { result, report: null, usedCandidate: false };
     }
 
-    // Measure baseline
+    // Measure baseline (guarded in rescue mode so typed refusals route to matching candidate)
     const t0Base = nowMs();
-    const baseResult = options.baseline(options.input);
-    const baseMs = nowMs() - t0Base;
+    let baseResult: TResult;
+    let baseMs: number;
+    if (mode === 'rescue') {
+      try {
+        baseResult = options.baseline(options.input);
+        baseMs = nowMs() - t0Base;
+      } catch (rawErr) {
+        baseMs = nowMs() - t0Base;
+        const baselineError = extractBaselineError(rawErr);
+        const rescueCandidate = candidate
+          ? (candidateMatchesRefusalCode(candidate, baselineError.code) ? candidate : undefined)
+          : (this.getRescueCandidate(options.op, baselineError.code) as KernelOpSpec<TInput, TResult> | undefined);
+
+        if (!rescueCandidate) {
+          throw rawErr;
+        }
+
+        const t0Exp = nowMs();
+        let expResult: TResult | undefined;
+        let expError: string | undefined;
+        try {
+          expResult = rescueCandidate.execute(options.input);
+        } catch (candErr) {
+          expError = candErr instanceof Error ? candErr.message : String(candErr);
+        }
+        const expMs = nowMs() - t0Exp;
+        const speedupRatio = baseMs / Math.max(expMs, 1e-6);
+
+        if (expError !== undefined) {
+          const invalidValidation: RescueValidationResult = Object.freeze({
+            passed: false,
+            strictValid: false,
+            selfIntersectionFree: true,
+            volumeChangeMm3: null,
+            volumeDirectionOk: false,
+            edgeCoverageOk: null,
+            tangentContinuityOk: null,
+            issues: Object.freeze([expError]),
+          });
+          const report: ShadowDiffReport = Object.freeze({
+            op: options.op,
+            candidateId: rescueCandidate.id,
+            mode,
+            verdict: 'BLOCKED_RESCUE_INVALID',
+            baseValid: false,
+            expValid: false,
+            baseVolumeMm3: null,
+            expVolumeMm3: null,
+            volumeDeltaMm3: null,
+            volumeDriftRatio: null,
+            faceCountDelta: null,
+            edgeCountDelta: null,
+            maxVertexHausdorffMm: null,
+            topoKeyStabilityRatio: null,
+            speedupRatio,
+            baseMs,
+            expMs,
+            error: expError,
+            baselineError,
+            rescueValidation: invalidValidation,
+            issues: [expError],
+          });
+          this.record(report);
+          throw rawErr;
+        }
+
+        const expBrep = extract(expResult as TResult);
+        const expInfo = inspectBrep(expBrep);
+        const rescueValidation = evaluateRescueBrep(
+          options.op,
+          options.input,
+          expResult as TResult,
+          expBrep,
+          baselineError,
+          options.rescueValidation,
+        );
+        const inputBrep = options.rescueValidation?.inputBrep !== undefined
+          ? options.rescueValidation.inputBrep
+          : defaultExtractBrep(options.input);
+        const faceCountDelta =
+          inputBrep !== null && expInfo.faceCount !== null ? expInfo.faceCount - inputBrep.faces.length : null;
+        const edgeCountDelta =
+          inputBrep !== null && expInfo.edgeCount !== null ? expInfo.edgeCount - inputBrep.edges.length : null;
+
+        const report: ShadowDiffReport = Object.freeze({
+          op: options.op,
+          candidateId: rescueCandidate.id,
+          mode,
+          verdict: rescueValidation.passed ? 'RESCUED' : 'BLOCKED_RESCUE_INVALID',
+          baseValid: false,
+          expValid: rescueValidation.strictValid,
+          baseVolumeMm3: null,
+          expVolumeMm3: expInfo.volumeMm3,
+          volumeDeltaMm3: rescueValidation.volumeChangeMm3,
+          volumeDriftRatio: null,
+          faceCountDelta,
+          edgeCountDelta,
+          maxVertexHausdorffMm: null,
+          topoKeyStabilityRatio: null,
+          speedupRatio,
+          baseMs,
+          expMs,
+          baselineError,
+          rescueValidation,
+          ...(rescueValidation.issues.length ? { issues: rescueValidation.issues } : {}),
+        });
+        this.record(report);
+
+        if (!rescueValidation.passed) {
+          throw rawErr;
+        }
+        return { result: expResult as TResult, report, usedCandidate: true };
+      }
+      if (!candidate) {
+        const fallback = this.getActiveCandidate(options.op) as KernelOpSpec<TInput, TResult> | undefined;
+        if (!fallback) {
+          return { result: baseResult, report: null, usedCandidate: false };
+        }
+        return this.run({ ...options, mode: 'shadow-compare', baseline: () => baseResult, candidate: fallback });
+      }
+    } else {
+      baseResult = options.baseline(options.input);
+      baseMs = nowMs() - t0Base;
+    }
     const baseBrep = extract(baseResult);
     const baseInfo = inspectBrep(baseBrep);
 
+    const activeCandidate = candidate as KernelOpSpec<TInput, TResult>;
     // Measure candidate inside crash guard
     const t0Exp = nowMs();
     let expResult: TResult | undefined;
     let expError: string | undefined;
     try {
-      expResult = candidate.execute(options.input);
+      expResult = activeCandidate.execute(options.input);
     } catch (err) {
       expError = err instanceof Error ? err.message : String(err);
     }
@@ -461,7 +833,7 @@ export class KernelOpShadowHarness {
     if (expError !== undefined) {
       const report: ShadowDiffReport = Object.freeze({
         op: options.op,
-        candidateId: candidate.id,
+        candidateId: activeCandidate.id,
         mode,
         verdict: 'BLOCKED_NON_MANIFOLD_OR_CRASH',
         baseValid: baseInfo.valid,
@@ -551,7 +923,7 @@ export class KernelOpShadowHarness {
 
     const report: ShadowDiffReport = Object.freeze({
       op: options.op,
-      candidateId: candidate.id,
+      candidateId: activeCandidate.id,
       mode,
       verdict,
       baseValid: baseInfo.valid,
@@ -576,10 +948,10 @@ export class KernelOpShadowHarness {
     let useExp = mode === 'override' && verdict === 'PROMOTE_CANDIDATE';
     let overrideBlockedReason: string | undefined;
     if (useExp && this.requireCertificationForOverride) {
-      const certified = candidate.corpusCertified === true || this.isCorpusCertified(candidate.id);
+      const certified = activeCandidate.corpusCertified === true || this.isCorpusCertified(activeCandidate.id);
       if (!certified) {
         useExp = false;
-        overrideBlockedReason = `Candidate "${candidate.id}" is not corpus-certified for override mode; pass evaluatePromotionGate() first.`;
+        overrideBlockedReason = `Candidate "${activeCandidate.id}" is not corpus-certified for override mode; pass evaluatePromotionGate() first.`;
       }
     }
 
@@ -596,6 +968,9 @@ export class KernelOpShadowHarness {
     const items = this.reports.filter((r) => r.candidateId === candidateId);
     const verdicts: Record<string, number> = {};
     let promoteCount = 0;
+    let blockedCount = 0;
+    let rescuedCount = 0;
+    let rescueBlockedCount = 0;
     let manifoldPassCount = 0;
     let maxVolumeDriftRatio = 0;
     let maxAbsVolumeDeltaMm3 = 0;
@@ -610,6 +985,13 @@ export class KernelOpShadowHarness {
     for (const r of items) {
       verdicts[r.verdict] = (verdicts[r.verdict] ?? 0) + 1;
       if (r.verdict === 'PROMOTE_CANDIDATE') promoteCount++;
+      else if (r.verdict === 'RESCUED') rescuedCount++;
+      else if (r.verdict === 'BLOCKED_RESCUE_INVALID') {
+        blockedCount++;
+        rescueBlockedCount++;
+      } else if (r.verdict.startsWith('BLOCKED_')) {
+        blockedCount++;
+      }
       if (r.expValid) manifoldPassCount++;
       if (r.volumeDriftRatio !== null && r.volumeDriftRatio > maxVolumeDriftRatio) {
         maxVolumeDriftRatio = r.volumeDriftRatio;
@@ -641,7 +1023,7 @@ export class KernelOpShadowHarness {
       candidateId,
       runCount,
       promoteCount,
-      blockedCount: runCount - promoteCount,
+      blockedCount,
       manifoldPassCount,
       manifoldPassRate: runCount > 0 ? manifoldPassCount / runCount : 0,
       maxVolumeDriftRatio,
@@ -653,6 +1035,12 @@ export class KernelOpShadowHarness {
       p50BaseMs: medianOf(baseTimes),
       p50ExpMs: medianOf(expTimes),
       p50SpeedupRatio: medianOf(speedups),
+      rescueAttemptCount: rescuedCount + rescueBlockedCount,
+      rescuedCount,
+      rescueBlockedCount,
+      rescueSuccessRate: (rescuedCount + rescueBlockedCount) > 0
+        ? rescuedCount / (rescuedCount + rescueBlockedCount)
+        : 0,
       verdicts: Object.freeze(verdicts),
     });
   }
