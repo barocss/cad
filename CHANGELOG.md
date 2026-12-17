@@ -4,6 +4,22 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.47] - 2026-12-17
+
+### Highlights — CAM 2.5D Operations & Safety/Release Gates, Manufacturing Approval Gate, ISO Drawing Callouts & Kernel Input/Boolean Hardening (11 PRs)
+- **CAM & Manufacturing Pipelines (`@barocss/cad-model`, `@barocss/cad-cli`) (#3741, #3742, #3744, #3745, #3746, #3750, #3751, #3711, #4676, #4682, #4694)**:
+  - **2.5D CAM Operations, Dressups, Machine Definitions & Canonical Feature Pipeline (`#3744`, `#3750`, `#3741`, `#4694`)**: Added 2.5D CAM operations and dressups, machine definitions & post-processor converter, and canonical feature-to-toolpath pipeline.
+  - **G-Code Release Gate, CNC Safety Contract, Tool Library Provenance & Post-Processor Config (`#3742`, `#3751`, `#3745`, `#3746`, `#4682`)**: Added deterministic G-code release gating, CNC safety contract enforcement, tool library provenance tracking, and post-processor configuration schemas.
+  - **Manufacturing Job Preparation Gate & Hash-Bound Approval (`#3711`, `#4676`)**: Added manufacturing job preparation validation gate with cryptographic hash-bound approval records.
+- **2D Technical Drawing Callouts (`@barocss/cad-projection`, `@barocss/cad-model`) (#3453, #4273, #4677, #4683)**:
+  - **ISO 1302 Surface Texture & ISO 2553 / AWS A2.4 Weld Callout Symbols (`#3453`, `#4677`)**: Added standardized surface-texture and weld symbol rendering in `@barocss/cad-projection`.
+  - **Drawing `formatNumber` Non-Finite Refusal (`#4273`, `#4683`)**: Refused `NaN`/`Infinity` values in drawing dimension `formatNumber` with structured input errors.
+- **B-Rep Kernel Booleans, Seam Intersections & Coded Input Guards (`@barocss/cad`, `@barocss/cad-sheet`) (#4615, #4636, #4224, #4273, #4678, #4680, #4681, #4686, #4688, #4693)**:
+  - **Near-Tangent Sphere–Torus Seam Intersections (`#4615`, `#4680`)**: Handled near-tangent sphere-to-torus seam intersection cuts without dropping boundary curves.
+  - **Internally Tangent Cylinder Subtract Refusal (`#4636`, `#4686`)**: Refused internally tangent cylinder subtractions cleanly under `nonManifold: 'refuse'`.
+  - **Kernel Boolean Empty-Result Contract (`#4224`, `#4681`)**: Documented and locked the canonical Boolean empty-result contract.
+  - **Coded `INPUT` Guards Across Kernel & Sheet APIs (`#4273`, `#4678`, `#4688`, `#4693`)**: Returned coded `BrepError('INPUT')` errors for invalid inputs across thread-profile builders, `exportIGES`, `importStep`, `thickenSolid`, `sweepSolid`, `booleanAnalytic`, and `recognizeSheetBends`.
+
 ## [0.5.46] - 2026-12-17
 
 ### Highlights — STEP Length-Unit Scaling & Split, Optimization/Spec/Grounding MCP Lifecycle, PCB Enclosure & BOM, TopoKey v2 & Exploded Balloons, Fillet Corpus, Rescue Pipeline & API Input Guards (23 PRs)
