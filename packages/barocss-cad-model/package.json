@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-model",
-  "version": "0.5.40",
+  "version": "0.5.41",
   "private": false,
   "type": "module",
   "sideEffects": false,
