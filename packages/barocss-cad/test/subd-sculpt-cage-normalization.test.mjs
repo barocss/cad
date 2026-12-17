@@ -76,14 +76,23 @@ test('applySubdMirrorSymmetry accepts brepToSubdCage output without NaN corrupti
   assertAllFinitePoints(mirroredWithCreases.cage.positions);
   assert.ok(mirroredWithCreases.weldedCount > 0, 'Vertices on x=0 plane must weld');
   assert.ok(mirroredWithCreases.mirrorVertexPairs.length > 0, 'Off-plane vertices must mirror');
-  assert.equal(mirroredWithCreases.cage.faces.length, cage.faces.length * 2);
-  assert.ok(mirroredWithCreases.cage.creases.length >= cage.creases.length);
+  const coplanarFaces = cage.faces.filter((f) => f.every((vid) => Math.abs(cage.positions[vid * 3]) <= plane.weldToleranceMM));
+  assert.ok(coplanarFaces.length > 0, 'Expected x=0 coplanar faces on [0, 20]^3 box cage');
+  assert.equal(mirroredWithCreases.cage.faces.length, (cage.faces.length - coplanarFaces.length) * 2);
+  assert.ok(mirroredWithCreases.cage.creases.length >= cage.creases.length - coplanarFaces.length * 4);
+  for (const f of mirroredWithCreases.cage.faces) {
+    assert.ok(!f.every((vid) => Math.abs(mirroredWithCreases.cage.positions[vid][0]) <= plane.weldToleranceMM), 'Coplanar symmetry-plane face must be omitted');
+  }
+  // Mirrored closed half-solid must convert cleanly to a strict valid NURBS B-Rep
+  const mirroredNurbs = convertSubdToMinimalNurbsBrep(mirroredWithCreases.cage);
+  assert.equal(checkBrep(mirroredNurbs.brep, { strict: true }).valid, true);
 
   // 2. Flat positions with creases cleared (previously caused silent [NaN, NaN, NaN] corruption)
   const mirroredNoCreases = applySubdMirrorSymmetry({ ...cage, creases: [] }, plane);
   assertAllFinitePoints(mirroredNoCreases.cage.positions);
   assert.equal(mirroredNoCreases.weldedCount, mirroredWithCreases.weldedCount);
   assert.equal(mirroredNoCreases.cage.positions.length, mirroredWithCreases.cage.positions.length);
+  assert.equal(mirroredNoCreases.cage.faces.length, mirroredWithCreases.cage.faces.length);
 });
 
 test('sculptSubdWithSymmetry and bridgeSubdLoops accept flat Float64Array / number[] cages', () => {
