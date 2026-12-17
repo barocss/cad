@@ -21,6 +21,11 @@ import { sheetsIssues } from '@barocss/cad-model/drawing/sheetSet';
 import { readDrawing } from '@barocss/cad-model/drawing/types';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
+import {
+  ANALYSIS_KINDS,
+  verifyAnalysisEvidenceFreshness,
+  type AnalysisKind,
+} from './analysisEvidence.ts';
 import { roundNum, toCliRefusal, type CliRefusal } from './refusal.ts';
 
 export interface BrepOutputCheck {
@@ -55,6 +60,13 @@ export interface CheckDocumentOptions {
   readonly checkerVersion?: string;
   /** Verification surface recorded on the `evidence` report (default `'cli'`). */
   readonly surface?: 'cli' | 'mcp' | 'validator';
+  /** Optional CAE analysis evidence checks to include in `checkDocument` (#4443). */
+  readonly analysis?: {
+    /** Subset of analysis kinds to include (default: all four: fea, dfm, thermal, tolerance). */
+    readonly kinds?: readonly AnalysisKind[];
+    /** Pre-computed hash-bound `EvidenceReport`s verified for freshness against the current doc/spec. */
+    readonly reports?: Partial<Record<AnalysisKind, EvidenceReport>>;
+  };
 }
 
 const DEFAULT_CHECKER_VERSION = 'barocss-cad-check-v1';
@@ -716,6 +728,59 @@ export async function checkDocument(
                 },
               },
   ];
+
+  if (options.analysis) {
+    const selectedKinds = options.analysis.kinds ?? ANALYSIS_KINDS;
+    const reports = options.analysis.reports ?? {};
+    for (const kind of selectedKinds) {
+      const checkId = `analysis:${kind}`;
+      const name = `CAE Analysis (${kind.toUpperCase()})`;
+      const report = reports[kind];
+      if (!report) {
+        evidenceChecks.push({
+          id: checkId,
+          name,
+          status: 'NOT_RUN',
+          gap: 'not_attempted',
+          reason: `Analysis "${kind}" was enabled in check but no evidence report was provided.`,
+        });
+        continue;
+      }
+      const freshness = verifyAnalysisEvidenceFreshness(report, doc, {
+        docCanonical: evidenceInputs.docCanonical,
+        specCanonical: evidenceInputs.specCanonical,
+      });
+      if (!freshness.fresh) {
+        evidenceChecks.push({
+          id: checkId,
+          name,
+          status: 'NOT_RUN',
+          gap: 'cannot_measure',
+          reason: `Stale ${kind} evidence report: ${freshness.staleReasons.join(' ')}`,
+        });
+        continue;
+      }
+      const primary = report.checks.find(c => c.id === checkId) ?? report.checks[0];
+      if (!primary) {
+        evidenceChecks.push({
+          id: checkId,
+          name,
+          status: 'NOT_RUN',
+          gap: 'cannot_measure',
+          reason: `Analysis "${kind}" evidence report contained no checks.`,
+        });
+        continue;
+      }
+      evidenceChecks.push({
+        id: checkId,
+        name: primary.name,
+        status: primary.status,
+        ...(primary.gap ? { gap: primary.gap } : {}),
+        ...(primary.reason ? { reason: primary.reason } : {}),
+        ...(primary.observation ? { observation: primary.observation } : {}),
+      });
+    }
+  }
 
   const evidence = buildEvidenceReport({
     checkerVersion,
