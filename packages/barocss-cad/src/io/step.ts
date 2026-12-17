@@ -96,6 +96,9 @@ export function exportStep(
   input: Brep | readonly Brep[] | { readonly id: string; readonly brep: Brep; readonly cosmeticThreads?: readonly CadPartCosmeticThread[] },
   options: StepExportOptions = {},
 ): string {
+  if (!input || typeof input !== 'object') {
+    throw new BrepError('INPUT', 'STEP export: expected a B-rep, an array of B-reps, or a part output with { id, brep }');
+  }
   if (!Array.isArray(input) && 'brep' in input && 'id' in input) {
     const autoThreads = input.cosmeticThreads?.length && options.semanticPmi?.threads === undefined
       ? cosmeticThreadsToStepPmi(input.cosmeticThreads)
@@ -106,6 +109,12 @@ export function exportStep(
     return exportStep(input.brep, mergedOptions);
   }
   const originals: readonly Brep[] = Array.isArray(input) ? input : [input as Brep];
+  for (let i = 0; i < originals.length; i++) {
+    const item = originals[i];
+    if (!item || typeof item !== 'object' || !Array.isArray(item.bodies) || !Array.isArray(item.faces)) {
+      throw new BrepError('INPUT', `STEP export: expected a valid B-rep at index ${i}`);
+    }
+  }
   const mode = options.meshes ?? 'auto';
   const { given, breps, meshes } = prepareStepBreps(originals, mode, MESH_PLANAR_TRIANGLES, MESH_PLANAR_LIMIT);
   const name = options.name ?? given[0]?.source.id ?? 'part';

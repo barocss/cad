@@ -90,3 +90,22 @@ test('plain closed STEP solid refuses a missing inner trim or missing face witho
   }
   assert.deepEqual(importStep(step), read);
 });
+
+test('#4273: exportStep and tessellateBrep reject invalid inputs with coded BrepError(INPUT)', async () => {
+  const { BrepError, tessellateBrep } = await import('../dist/index.js');
+  const { createBoxBrep } = await import('../dist/api/index.js');
+  const isInputError = err => err instanceof BrepError && err.code === 'INPUT';
+
+  assert.throws(() => exportStep(null), isInputError);
+  assert.throws(() => exportStep(undefined), isInputError);
+  assert.throws(() => exportStep({}), isInputError);
+  assert.throws(() => exportStep([null]), isInputError);
+
+  const box = createBoxBrep(20, 16, 10);
+  assert.throws(() => tessellateBrep(null), isInputError);
+  assert.throws(() => tessellateBrep({}), isInputError);
+  for (const spq of [0, -3, Number.NaN, Number.POSITIVE_INFINITY, 2.5, 65, '8']) {
+    assert.throws(() => tessellateBrep(box, { segmentsPerQuarter: spq }), isInputError, `expected INPUT error for spq=${String(spq)}`);
+  }
+  assert.ok(tessellateBrep(box, { segmentsPerQuarter: 8 }).indices.length > 0);
+});
