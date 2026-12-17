@@ -33,7 +33,31 @@ export function quatOf(R: Mat3): [number, number, number, number] {
 /** The robot as an MJCF model and its mesh files, or what refuses it (the same refusals as URDF). */
 /** A loop's closure as MJCF writes it: its two links and the pin they share (world, mm, at the solved pose). */
 export interface MjcfClosure { a: string; b: string; point: readonly number[] }
-export function exportMjcf(tree: JointTree, partOf: (part: string) => UrdfPart | null, modelName: string, closures: readonly MjcfClosure[] = []): MjcfResult {
+export type MjcfActuatorKind = 'motor' | 'position' | 'velocity';
+export interface MjcfJointExportControl {
+  readonly damping?: number;
+  readonly armature?: number;
+  readonly frictionloss?: number;
+  readonly actuatorKind?: MjcfActuatorKind;
+  readonly kp?: number;
+  readonly kv?: number;
+  readonly gear?: number;
+  readonly ctrlRange?: readonly [number, number];
+}
+export interface MjcfExportOptions {
+  readonly jointControls?: Readonly<Record<string, MjcfJointExportControl>>;
+  readonly defaultDamping?: number;
+  readonly defaultArmature?: number;
+  readonly defaultFrictionloss?: number;
+  readonly defaultActuatorKind?: MjcfActuatorKind;
+}
+export function exportMjcf(
+  tree: JointTree,
+  partOf: (part: string) => UrdfPart | null,
+  modelName: string,
+  closures: readonly MjcfClosure[] = [],
+  options?: MjcfExportOptions,
+): MjcfResult {
   const parts = robotParts(tree, partOf);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
@@ -63,9 +87,17 @@ export function exportMjcf(tree: JointTree, partOf: (part: string) => UrdfPart |
     if (li) { const I = li.inertia; body.push(`${pad}  <inertial pos="${nums(li.comM)}" mass="${num(li.massKg)}" fullinertia="${nums([I[0], I[4], I[8], I[1], I[2], I[5]])}"/>`); }
     else body.push(`${pad}  <inertial pos="0 0 0" mass="1e-9" diaginertia="1e-15 1e-15 1e-15"/>`);
     if (joint && joint.type !== 'fixed') {
+      const jn = names.joints[joint.key];
+      const ctrl = options?.jointControls?.[joint.key] ?? options?.jointControls?.[jn];
+      const damping = ctrl?.damping ?? options?.defaultDamping;
+      const armature = ctrl?.armature ?? options?.defaultArmature;
+      const frictionloss = ctrl?.frictionloss ?? options?.defaultFrictionloss;
       const axis = ap(tr(world.get(link)!.R), joint.axis).map(v => (Math.abs(v) < 1e-12 ? 0 : v)), l = joint.limit, k = joint.type === 'prismatic' ? 1e-3 : 1;
       const range = l?.lower !== undefined && l.upper !== undefined && joint.type !== 'continuous' ? ` range="${num(l.lower * k)} ${num(l.upper * k)}"` : '';
-      body.push(`${pad}  <joint name="${names.joints[joint.key]}" type="${joint.type === 'prismatic' ? 'slide' : 'hinge'}" pos="0 0 0" axis="${nums(axis)}"${range}/>`);
+      const dampAttr = damping !== undefined ? ` damping="${num(damping)}"` : '';
+      const armAttr = armature !== undefined ? ` armature="${num(armature)}"` : '';
+      const fricAttr = frictionloss !== undefined ? ` frictionloss="${num(frictionloss)}"` : '';
+      body.push(`${pad}  <joint name="${jn}" type="${joint.type === 'prismatic' ? 'slide' : 'hinge'}" pos="0 0 0" axis="${nums(axis)}"${range}${dampAttr}${armAttr}${fricAttr}/>`);
     }
     if (m) {
       body.push(`${pad}  <geom name="${n}_visual" type="mesh" mesh="${n}" contype="0" conaffinity="0" group="1"/>`);
@@ -100,8 +132,38 @@ export function exportMjcf(tree: JointTree, partOf: (part: string) => UrdfPart |
   });
   // (The pin in body1's link frame, m: MuJoCo takes body2's point from where it stands at qpos 0, the solved pose.)
   for (const c of closures) { const F = world.get(c.a)!, anchor = ap(tr(F.R), [c.point[0] - F.o[0], c.point[1] - F.o[1], c.point[2] - F.o[2]]).map(v => v / 1000); equality.push(`    <connect name="loop_${names.links[c.a]}_${names.links[c.b]}" body1="${names.links[c.a]}" body2="${names.links[c.b]}" anchor="${nums(anchor)}"/>`); }
+  const actuators: string[] = [];
+  for (const j of tree.joints) {
+    if (j.type === 'fixed' || j.mimic) continue;
+    const jn = names.joints[j.key];
+    const ctrl = options?.jointControls?.[j.key] ?? options?.jointControls?.[jn];
+    const actKind = ctrl?.actuatorKind ?? options?.defaultActuatorKind;
+    if (!actKind) continue;
+    const k = j.type === 'prismatic' ? 1e-3 : 1;
+    const gearAttr = ctrl?.gear !== undefined ? ` gear="${num(ctrl.gear)}"` : '';
+    let range: readonly [number, number] | undefined = ctrl?.ctrlRange;
+    if (!range && j.limit) {
+      if (actKind === 'motor' && j.limit.effort !== undefined && j.limit.effort > 0) {
+        range = [-j.limit.effort, j.limit.effort];
+      } else if (actKind === 'position' && j.limit.lower !== undefined && j.limit.upper !== undefined) {
+        range = [j.limit.lower * k, j.limit.upper * k];
+      } else if (actKind === 'velocity' && j.limit.velocity !== undefined && j.limit.velocity > 0) {
+        range = [-j.limit.velocity * k, j.limit.velocity * k];
+      }
+    }
+    const ctrlAttr = range ? ` ctrllimited="true" ctrlrange="${num(range[0])} ${num(range[1])}"` : '';
+    if (actKind === 'position') {
+      const kpAttr = ctrl?.kp !== undefined ? ` kp="${num(ctrl.kp)}"` : '';
+      actuators.push(`    <position name="${jn}_act" joint="${jn}"${kpAttr}${gearAttr}${ctrlAttr}/>`);
+    } else if (actKind === 'velocity') {
+      const kvAttr = ctrl?.kv !== undefined ? ` kv="${num(ctrl.kv)}"` : '';
+      actuators.push(`    <velocity name="${jn}_act" joint="${jn}"${kvAttr}${gearAttr}${ctrlAttr}/>`);
+    } else {
+      actuators.push(`    <motor name="${jn}_act" joint="${jn}"${gearAttr}${ctrlAttr}/>`);
+    }
+  }
   const xml = ['<?xml version="1.0"?>', `<!-- ${MJCF_EXPORT_VERSION}: barocss CAD Studio. SI units; each body at its link frame (at its joint, Z on the axis); joint values 0 at the pose the mates solve to; a passive model (no damping, friction or actuators). -->`,
     `<mujoco model="${esc(modelName.replace(/[^A-Za-z0-9_-]/g, '_') || 'robot')}">`, '  <compiler angle="radian" meshdir="meshes" autolimits="true"/>', '  <option gravity="0 0 -9.81"/>',
-    ...(assets.length ? ['  <asset>', ...assets, '  </asset>'] : []), '  <worldbody>', ...body, '  </worldbody>', ...(equality.length ? ['  <equality>', ...equality, '  </equality>'] : []), '</mujoco>', ''].join('\n');
+    ...(assets.length ? ['  <asset>', ...assets, '  </asset>'] : []), '  <worldbody>', ...body, '  </worldbody>', ...(equality.length ? ['  <equality>', ...equality, '  </equality>'] : []), ...(actuators.length ? ['  <actuator>', ...actuators, '  </actuator>'] : []), '</mujoco>', ''].join('\n');
   return { ok: true, xml, files, names, notes, frames: world };
 }

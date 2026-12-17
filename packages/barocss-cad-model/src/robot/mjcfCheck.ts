@@ -6,10 +6,19 @@ import { parseXml, type XmlNode } from './urdfCheck';
 import { symmetricEigenvalues3 } from './eigen';
 import type { Vec3 as V3 } from '../doc/refTypes';
 
-export interface MjcfBody { name: string; parent: string | null; pos: V3; quat: [number, number, number, number]; joint?: { name: string; type: string; axis: V3; pos: V3; range?: [number, number] }; inertial?: { pos: V3; mass: number; I: number[] }; meshes: string[] }
+export interface MjcfActuatorSpec {
+  name: string;
+  kind: 'motor' | 'position' | 'velocity';
+  joint: string;
+  kp?: number;
+  kv?: number;
+  gear?: number;
+  ctrlRange?: [number, number];
+}
+export interface MjcfBody { name: string; parent: string | null; pos: V3; quat: [number, number, number, number]; joint?: { name: string; type: string; axis: V3; pos: V3; range?: [number, number]; damping?: number; armature?: number; frictionloss?: number }; inertial?: { pos: V3; mass: number; I: number[] }; meshes: string[] }
 export interface MjcfModel { name: string; bodies: MjcfBody[]; meshes: Map<string, string>; equality: { joint1: string; joint2: string; polycoef: number[] }[];
   /** Loop closures (RM8): body1's anchor (its frame, m) held on body2's point as it stands at qpos 0. */
-  connects: { name: string; body1: string; body2: string; anchor: number[] }[]; angle: string }
+  connects: { name: string; body1: string; body2: string; anchor: number[] }[]; actuators?: MjcfActuatorSpec[]; angle: string }
 const JOINTS = new Set(['hinge', 'slide', 'ball', 'free']);
 
 /** An MJCF model and every way it breaks the structure MuJoCo compiles (empty: none). */
@@ -48,7 +57,25 @@ export function readMjcf(text: string, files?: ReadonlySet<string>): { model: Mj
         if (!JOINTS.has(type)) issues.push(`${j.attrs.name}: type "${type}" is not an MJCF joint type`);
         if (Math.abs(Math.hypot(...axis) - 1) > 1e-9) issues.push(`${j.attrs.name}: its axis is not a unit vector`);
         if (range && !(range[0] < range[1])) issues.push(`${j.attrs.name}: its range is not lower < upper`);
-        joint = { name: j.attrs.name ?? '', type, axis, pos: vec(j.attrs.pos, 3, `${j.attrs.name} pos`, [0, 0, 0]) as V3, ...(range ? { range } : {}) };
+        const parseOptNonNeg = (attr: string): number | undefined => {
+          if (j.attrs[attr] === undefined) return undefined;
+          const val = Number(j.attrs[attr]);
+          if (!Number.isFinite(val) || val < 0) issues.push(`${j.attrs.name}: ${attr} "${j.attrs[attr]}" must be a non-negative number`);
+          return val;
+        };
+        const damping = parseOptNonNeg('damping');
+        const armature = parseOptNonNeg('armature');
+        const frictionloss = parseOptNonNeg('frictionloss');
+        joint = {
+          name: j.attrs.name ?? '',
+          type,
+          axis,
+          pos: vec(j.attrs.pos, 3, `${j.attrs.name} pos`, [0, 0, 0]) as V3,
+          ...(range ? { range } : {}),
+          ...(damping !== undefined ? { damping } : {}),
+          ...(armature !== undefined ? { armature } : {}),
+          ...(frictionloss !== undefined ? { frictionloss } : {}),
+        };
       }
       const inn = child(b, 'inertial');
       let inertial: MjcfBody['inertial'];
@@ -78,7 +105,46 @@ export function readMjcf(text: string, files?: ReadonlySet<string>): { model: Mj
   for (const e of equality) for (const j of [e.joint1, e.joint2]) if (!jointNames.has(j)) issues.push(`equality: no joint ${j}`);
   const connects = (child(root, 'equality')?.children.filter(c => c.name === 'connect') ?? []).map(e => ({ name: e.attrs.name ?? '', body1: e.attrs.body1 ?? '', body2: e.attrs.body2 ?? '', anchor: vec(e.attrs.anchor, 3, 'connect anchor', [0, 0, 0]) }));
   for (const c of connects) { for (const b of [c.body1, c.body2]) if (!bodyNames.has(b)) issues.push(`connect ${c.name}: no body ${b}`); if (c.body1 === c.body2) issues.push(`connect ${c.name}: a body to itself`); }
-  return { model: { name: root.attrs.model ?? '', bodies, meshes, equality, connects, angle }, issues };
+  const ACTUATOR_TAGS = new Set(['motor', 'position', 'velocity']);
+  const actuators: MjcfActuatorSpec[] = [];
+  for (const a of child(root, 'actuator')?.children ?? []) {
+    if (!ACTUATOR_TAGS.has(a.name)) {
+      issues.push(`actuator: unsupported tag <${a.name}>`);
+      continue;
+    }
+    const aName = a.attrs.name ?? '';
+    const aJoint = a.attrs.joint ?? '';
+    if (!aJoint || !jointNames.has(aJoint)) issues.push(`actuator ${aName || a.name}: no joint ${aJoint}`);
+    const ctrlRange = a.attrs.ctrlrange ? (vec(a.attrs.ctrlrange, 2, `${aName} ctrlrange`, [0, 0]) as [number, number]) : undefined;
+    if (ctrlRange && !(ctrlRange[0] <= ctrlRange[1])) issues.push(`actuator ${aName}: ctrlrange lower > upper`);
+    const kp = a.attrs.kp !== undefined ? Number(a.attrs.kp) : undefined;
+    const kv = a.attrs.kv !== undefined ? Number(a.attrs.kv) : undefined;
+    const gear = a.attrs.gear !== undefined ? Number(a.attrs.gear) : undefined;
+    if (kp !== undefined && (!Number.isFinite(kp) || kp < 0)) issues.push(`actuator ${aName}: invalid kp`);
+    if (kv !== undefined && (!Number.isFinite(kv) || kv < 0)) issues.push(`actuator ${aName}: invalid kv`);
+    if (gear !== undefined && (!Number.isFinite(gear) || gear === 0)) issues.push(`actuator ${aName}: invalid gear`);
+    actuators.push({
+      name: aName,
+      kind: a.name as 'motor' | 'position' | 'velocity',
+      joint: aJoint,
+      ...(kp !== undefined ? { kp } : {}),
+      ...(kv !== undefined ? { kv } : {}),
+      ...(gear !== undefined ? { gear } : {}),
+      ...(ctrlRange ? { ctrlRange } : {}),
+    });
+  }
+  return {
+    model: {
+      name: root.attrs.model ?? '',
+      bodies,
+      meshes,
+      equality,
+      connects,
+      ...(actuators.length ? { actuators } : {}),
+      angle,
+    },
+    issues,
+  };
 }
 
 type Pose = { R: number[]; t: V3 };
