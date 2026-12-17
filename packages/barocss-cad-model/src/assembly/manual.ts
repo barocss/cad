@@ -10,7 +10,7 @@
  * - Missing/deleted part references are kept and reported, never silently dropped.
  * - Read-only: never mutates `StudioDoc`.
  */
-import type { AssemblyStepView, StudioDoc } from '../doc/types';
+import type { AssemblyStep, StudioDoc } from '../doc/types';
 import {
   assemblyStepProblems,
   resolveOccurrence,
@@ -47,7 +47,7 @@ export interface AssemblyManualStep {
   readonly name: string;
   readonly note?: string;
   readonly explode: number;
-  readonly view?: AssemblyStepView;
+  readonly view?: AssemblyStep['view'];
   readonly deltaParts: readonly ManualPartLine[];
   readonly installedIds: readonly string[];
   readonly activeIds: readonly string[];
