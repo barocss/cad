@@ -4888,6 +4888,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const e1x = s.e1[0], e1y = s.e1[1], e1z = s.e1[2];
     const e2x = s.e2[0], e2y = s.e2[1], e2z = s.e2[2];
     const sr = s.s * s.r, ref = s.ref;
+    const angleOf = (x: readonly number[]): number => {
+      const dx = x[0] - cx, dy = x[1] - cy, dz = x[2] - cz;
+      return Math.atan2(dx * e2x + dy * e2y + dz * e2z, dx * e1x + dy * e1y + dz * e1z);
+    };
     for (let li = 0; li < faceLoops.length; li++) {
       const ring = faceLoops[li];
       for (let ui = 0; ui < ring.length; ui++) {
@@ -4901,7 +4905,70 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
     // An arc of the cylinder from the smallest to the largest θ (CCW about a) extruded along a: ∂u × ∂v is radial.
-    const th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r), lo = Math.min(th0, th1), hi = Math.max(th0, th1);
+    let th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r);
+    let lo = Math.min(th0, th1), hi = Math.max(th0, th1);
+    // When s.ref ± π cuts through a partial cylinder face (e.g. near-tangent cylinder intersections, #4594),
+    // wrap(th - ref) splits the loop across -π/+π and produces a near-360° open chart with its seam slicing
+    // through an interior edge. Continuously unwrapping each loop along its coedge traversal yields the exact
+    // branch-cut-free angular span [uLo, uHi] whenever the face is null-homotopic on S¹ and spans < 2π.
+    if (faceLoops.length > 0 && faceLoops[0].length > 0) {
+      const unwrapRing = (ring: readonly (typeof faceLoops)[number][number][], seedTh: number | null): { lo: number; hi: number; delta: number } | null => {
+        let curTh: number | null = null;
+        let firstTh = 0;
+        let rLo = Infinity, rHi = -Infinity;
+        for (let ui = 0; ui < ring.length; ui++) {
+          const use = ring[ui];
+          const curve = edgeList[use.index].curve;
+          const cps = curve.controlPoints;
+          const [t0, t1] = curveDomain(curve);
+          const ev = curve.degree > 1 ? curveEvaluator(curve) : null;
+          const nSamp = ev ? Math.max(8, Math.min(32, cps.length)) : Math.max(1, cps.length - 1);
+          let edgeLo = Infinity, edgeHi = -Infinity;
+          for (let k = 0; k <= nSamp; k++) {
+            const frac = use.sense === 'forward' ? k / nSamp : 1 - k / nSamp;
+            const pt = ev ? ev(t0 + (t1 - t0) * frac) : cps[Math.round(frac * (cps.length - 1))];
+            const raw = angleOf(pt);
+            if (curTh === null) {
+              curTh = seedTh === null ? raw : seedTh + wrap(raw - seedTh);
+              firstTh = curTh;
+            } else {
+              curTh += wrap(raw - curTh);
+            }
+            if (curTh < edgeLo) edgeLo = curTh;
+            if (curTh > edgeHi) edgeHi = curTh;
+            if (curTh < rLo) rLo = curTh;
+            if (curTh > rHi) rHi = curTh;
+          }
+          // Also include control points snapped to this edge's continuously unwrapped angle span.
+          if (curTh !== null) {
+            const edgeMid = 0.5 * (edgeLo + edgeHi);
+            for (let ci = 0; ci < cps.length; ci++) {
+              const raw = angleOf(cps[ci]);
+              const uTh = edgeMid + wrap(raw - edgeMid);
+              if (uTh < rLo) rLo = uTh;
+              if (uTh > rHi) rHi = uTh;
+            }
+          }
+        }
+        return curTh === null ? null : { lo: rLo, hi: rHi, delta: curTh - firstTh };
+      };
+      const outerSpan = unwrapRing(faceLoops[0], null);
+      if (outerSpan && Math.abs(outerSpan.delta) < 1e-3 && outerSpan.hi - outerSpan.lo < TWO_PI - 1e-5) {
+        let uLo = outerSpan.lo, uHi = outerSpan.hi;
+        let ok = true;
+        const mid = 0.5 * (uLo + uHi);
+        for (let li = 1; li < faceLoops.length; li++) {
+          const innerSpan = unwrapRing(faceLoops[li], mid);
+          if (!innerSpan || Math.abs(innerSpan.delta) >= 1e-3) { ok = false; break; }
+          if (innerSpan.lo < uLo) uLo = innerSpan.lo;
+          if (innerSpan.hi > uHi) uHi = innerSpan.hi;
+        }
+        if (ok && uHi - uLo < TWO_PI - 1e-5) {
+          lo = uLo;
+          hi = uHi;
+        }
+      }
+    }
     const base: Curve3 = { kind: 'arc', c: add(s.c, scale(s.a, v0)), n: s.a, r: s.r, u: unit(add(scale(s.e1, Math.cos(lo)), scale(s.e2, Math.sin(lo)))), sweep: Math.max(hi - lo, 1e-9) };
     const curve = nurbs(base, `${id}_b${pi}`, arcAt(base, 0), arcAt(base, base.sweep));
     return { surface: { kind: 'surface', id: `${id}_s${pi}`, degreeU: curve.degree, degreeV: 1, knotsU: [...curve.knots], knotsV: [0, 0, 1, 1],

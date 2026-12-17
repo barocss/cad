@@ -1794,12 +1794,12 @@ export function booleanTolerant(
   const finalize = (raw: Brep, strategy: TolerantBooleanStrategy): TolerantBooleanResult => {
     let finalBrep = raw;
     let healedOutput = false;
-    let checkReport = checkBrep(finalBrep);
+    let checkReport = checkBrep(finalBrep, { strict: true });
     if (!checkReport.valid && autoHealResult) {
       const hOut = healTolerantBrep(finalBrep, { maxToleranceMM, reason: 'post-boolean-tolerant-healing' });
       finalBrep = hOut.brep;
       healedOutput = hOut.healedVertexIds.length > 0 || hOut.healedEdgeIds.length > 0;
-      checkReport = hOut.checkReport;
+      checkReport = checkBrep(finalBrep, { strict: true });
     }
     const insp = inspectTolerantBrep(finalBrep);
     const mass = finalBrep.faces.length > 0 ? brepMassProperties(finalBrep, 1) : { volume: 0 };

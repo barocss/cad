@@ -112,6 +112,7 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
   const endChordLen = p.length >= 2 ? Math.hypot(p[p.length - 1][0] - p[0][0], p[p.length - 1][1] - p[0][1], p[p.length - 1][2] - p[0][2]) : 0;
   const isShortMultiSpan = p.length > curve.degree + 4 && brepScale > 0 && endChordLen > 0 && endChordLen <= 1e-3 * brepScale;
   let areaCapN = Infinity;
+  let shortGuard: { ev: (t: number) => Point; minTriArea: number; canCollapseToChord: boolean } | null = null;
   if (p.length > curve.degree + 4 && (turning > Math.PI || isShortMultiSpan)) {
     const ev = curveEvaluator(curve);
     const sampleCount = Math.min(Math.max(16, p.length), 256);
@@ -153,6 +154,7 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
       }
       if (isShortMultiSpan || maxDev <= chordDevTol) {
         areaCapN = Math.max(2, Math.floor(2 * Math.cbrt(singleMidArea / minTriArea)));
+        shortGuard = { ev, minTriArea, canCollapseToChord: maxDev <= chordDevTol };
       }
     }
     if (turning > Math.PI) {
@@ -172,9 +174,40 @@ function edgeParameters(curve: Curve, perQuarter: number, capacity?: NativeMeshP
       turning = Math.min(turning, evalTurning);
     }
   }
-  const n = Math.min(areaCapN, Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter)));
-  capacity?.check('edge-stations', owner, n + 1);
-  return rationalEdgeStations(curve, n + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined) ?? Array.from({ length: n + 1 }, (_, k) => k === n ? t1 : t0 + (t1 - t0) * k / n);
+  let n = Math.min(areaCapN, Math.max(2, Math.ceil(turning / (Math.PI / 2) * perQuarter)));
+  const buildStations = (segCount: number): number[] => {
+    capacity?.check('edge-stations', owner, segCount + 1);
+    return rationalEdgeStations(curve, segCount + 1, capacity ? next => capacity.check('edge-stations', owner, next) : undefined)
+      ?? Array.from({ length: segCount + 1 }, (_, k) => k === segCount ? t1 : t0 + (t1 - t0) * k / segCount);
+  };
+  let stations = buildStations(n);
+  // Exact consecutive-station triangle-area guard for micro-edges (#4595): the asymptotic circular-arc
+  // bound above can overestimate the smallest actual chord triangle when curvature varies along a
+  // micro-edge (e.g. 45° near-tangent cylinder intersections). Coarsen n until every consecutive
+  // station triple stays safely above minTriArea (collapsing to [t0, t1] when within chordDevTol).
+  if (shortGuard && stations.length >= 3) {
+    const { ev, minTriArea, canCollapseToChord } = shortGuard;
+    const hasTinyTriple = (ts: readonly number[]): boolean => {
+      const qs = ts.map(ev);
+      for (let k = 1; k + 1 < qs.length; k++) {
+        const a = qs[k - 1], b = qs[k], c = qs[k + 1];
+        const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const area = 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+        if (area < minTriArea) return true;
+      }
+      return false;
+    };
+    while (n > 2 && hasTinyTriple(stations)) {
+      n = Math.max(2, Math.floor(n / 2));
+      stations = buildStations(n);
+    }
+    if (canCollapseToChord && stations.length >= 3 && hasTinyTriple(stations)) {
+      capacity?.check('edge-stations', owner, 2);
+      return [t0, t1];
+    }
+  }
+  return stations;
 }
 
 /**
