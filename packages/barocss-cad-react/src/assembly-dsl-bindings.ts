@@ -1,7 +1,6 @@
-import {
-  validateAssemblyDsl,
-  type AssemblyDslSpec,
-  type AssemblyTransform,
+import type {
+  AssemblyDslSpec,
+  AssemblyTransform,
 } from './assembly-dsl.js';
 
 export interface AssemblyParameterSpec {
@@ -33,6 +32,15 @@ export interface AssemblyDslDiff {
   readonly changedJoints: readonly string[];
 }
 
+function assertValidSpecBasic(spec: AssemblyDslSpec): void {
+  if (!spec || typeof spec !== 'object' || spec.version !== 1) {
+    throw new Error('AssemblyDslSpec must be a version 1 object');
+  }
+  if (typeof spec.name !== 'string' || spec.name.trim().length === 0) {
+    throw new Error('AssemblyDslSpec name must be a non-empty string');
+  }
+}
+
 function validateParameters(params: readonly AssemblyParameterSpec[]): Map<string, number> {
   const map = new Map<string, number>();
   for (const p of params) {
@@ -61,7 +69,7 @@ export function applyAssemblyParameters(
   parameters: readonly AssemblyParameterSpec[],
   bindings: readonly AssemblyParameterBinding[],
 ): AssemblyDslSpec {
-  validateAssemblyDsl(spec);
+  assertValidSpecBasic(spec);
   const paramMap = validateParameters(parameters);
 
   const instanceTransforms = new Map<string, { position: [number, number, number]; rotationDeg: [number, number, number] }>();
@@ -117,7 +125,7 @@ export function applyAssemblyParameters(
     }
   }
 
-  const next: AssemblyDslSpec = {
+  return {
     ...spec,
     instances: spec.instances.map(inst => {
       if (!touchedInstances.has(inst.id)) return inst;
@@ -137,9 +145,6 @@ export function applyAssemblyParameters(
       return v === j.initial ? j : { ...j, initial: v };
     }),
   };
-
-  validateAssemblyDsl(next);
-  return next;
 }
 
 function diffById<T extends { readonly id: string }>(
@@ -168,8 +173,8 @@ function diffById<T extends { readonly id: string }>(
 }
 
 export function diffAssemblyDslSpecs(prev: AssemblyDslSpec, next: AssemblyDslSpec): AssemblyDslDiff {
-  validateAssemblyDsl(prev);
-  validateAssemblyDsl(next);
+  assertValidSpecBasic(prev);
+  assertValidSpecBasic(next);
   const inst = diffById(prev.instances, next.instances);
   const mates = diffById(prev.mates, next.mates);
   const joints = diffById(prev.joints, next.joints);
