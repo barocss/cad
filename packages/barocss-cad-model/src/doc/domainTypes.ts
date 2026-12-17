@@ -183,7 +183,12 @@ export type Query =
   | { fn: 'subd_deviation'; body?: string; at?: 'all' | 'crease' }
   | { fn: 'keepout'; keepout: string; body?: string }
   | { fn: 'datum_distance'; datum: string; face: unknown }
-  | { fn: 'stability'; minMarginMm?: number; datumZ?: number; includeInstances?: boolean };
+  | { fn: 'stability'; minMarginMm?: number; datumZ?: number; includeInstances?: boolean }
+  | { fn: 'fea_safety_factor'; body?: string }
+  | { fn: 'dfm_score'; body?: string }
+  | { fn: 'unit_cost'; body?: string; quantity?: number }
+  | { fn: 'max_temp'; body?: string }
+  | { fn: 'strain_energy'; body?: string };
 
 export interface Predicate {
   op: '==' | '<=' | '>=' | 'between';

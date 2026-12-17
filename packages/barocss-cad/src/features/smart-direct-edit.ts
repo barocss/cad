@@ -739,44 +739,196 @@ function buildFaceAdjacencyMap(brep: Brep): Map<string, Set<string>> {
 function expandInnerLoopFeatureFaces(
   brep: Brep,
   seedFaceIds: readonly string[],
+  allowUpwardCoaxialStage = true,
 ): readonly string[] {
+  const faceById = new Map<string, BrepFace>();
+  for (let i = 0; i < brep.faces.length; i++) faceById.set(brep.faces[i].id, brep.faces[i]);
   const loopById = new Map<string, BrepLoop>();
   for (let i = 0; i < brep.loops.length; i++) loopById.set(brep.loops[i].id, brep.loops[i]);
-  const coedgeById = new Map<string, BrepCoedge>();
-  for (let i = 0; i < brep.coedges.length; i++) coedgeById.set(brep.coedges[i].id, brep.coedges[i]);
   const edgeById = new Map<string, BrepEdge>();
   for (let i = 0; i < brep.edges.length; i++) edgeById.set(brep.edges[i].id, brep.edges[i]);
 
-  const innerLoopBoundaryEdges = new Set<string>();
-  const hostFacesWithInnerLoops = new Set<string>();
-  for (let i = 0; i < brep.faces.length; i++) {
-    const face = brep.faces[i];
-    for (let li = 0; li < face.loops.length; li++) {
-      const loop = loopById.get(face.loops[li]);
-      if (!loop || loop.kind !== 'inner') continue;
-      hostFacesWithInnerLoops.add(face.id);
-      for (let ci = 0; ci < loop.coedges.length; ci++) {
-        const coedge = coedgeById.get(loop.coedges[ci]);
-        if (coedge && edgeById.has(coedge.edge)) innerLoopBoundaryEdges.add(coedge.edge);
+  let hasInnerLoop = false;
+  for (let i = 0; i < brep.loops.length; i++) {
+    if (brep.loops[i].kind === 'inner') {
+      hasInnerLoop = true;
+      break;
+    }
+  }
+  if (!hasInnerLoop) return seedFaceIds;
+
+  const edgeUses = new Map<string, { readonly faceId: string; readonly loopKind: 'outer' | 'inner' }[]>();
+  for (let i = 0; i < brep.coedges.length; i++) {
+    const ce = brep.coedges[i];
+    if (!edgeById.has(ce.edge)) continue;
+    const lp = loopById.get(ce.loop);
+    if (!lp) continue;
+    let list = edgeUses.get(ce.edge);
+    if (!list) {
+      list = [];
+      edgeUses.set(ce.edge, list);
+    }
+    if (!list.some(u => u.faceId === lp.face && u.loopKind === lp.kind)) {
+      list.push({ faceId: lp.face, loopKind: lp.kind });
+    }
+  }
+
+  // Partition faces into outer-loop-connected stages so intermediate step floors (e.g. counterbore
+  // annular shoulders, whose outer loop attaches to an inner loop of an exterior host face) are not
+  // mistaken for root host faces (#4350).
+  const outerAdj = new Map<string, Set<string>>();
+  for (let i = 0; i < brep.faces.length; i++) outerAdj.set(brep.faces[i].id, new Set<string>());
+  for (const uses of edgeUses.values()) {
+    for (let i = 0; i < uses.length; i++) {
+      if (uses[i].loopKind !== 'outer') continue;
+      for (let j = i + 1; j < uses.length; j++) {
+        if (uses[j].loopKind !== 'outer') continue;
+        outerAdj.get(uses[i].faceId)?.add(uses[j].faceId);
+        outerAdj.get(uses[j].faceId)?.add(uses[i].faceId);
       }
     }
   }
-  if (innerLoopBoundaryEdges.size === 0) return seedFaceIds;
 
-  const adj = buildFaceAdjacencyMap(brep);
-  const visited = new Set<string>(seedFaceIds);
-  const queue: string[] = [...seedFaceIds];
-  while (queue.length > 0) {
-    const curr = queue.shift()!;
-    const neighbors = adj.get(curr);
-    if (!neighbors) continue;
-    for (const next of neighbors) {
-      if (visited.has(next) || hostFacesWithInnerLoops.has(next)) continue;
-      visited.add(next);
-      queue.push(next);
+  const compIdByFace = new Map<string, number>();
+  const compFaces: string[][] = [];
+  for (let i = 0; i < brep.faces.length; i++) {
+    const startId = brep.faces[i].id;
+    if (compIdByFace.has(startId)) continue;
+    const cid = compFaces.length;
+    const members: string[] = [];
+    const q: string[] = [startId];
+    compIdByFace.set(startId, cid);
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      members.push(cur);
+      for (const nxt of outerAdj.get(cur) ?? []) {
+        if (!compIdByFace.has(nxt)) {
+          compIdByFace.set(nxt, cid);
+          q.push(nxt);
+        }
+      }
+    }
+    compFaces.push(members);
+  }
+
+  const hasParentInnerLoop = new Set<number>();
+  for (const uses of edgeUses.values()) {
+    for (let i = 0; i < uses.length; i++) {
+      for (let j = 0; j < uses.length; j++) {
+        if (i === j) continue;
+        const cA = compIdByFace.get(uses[i].faceId);
+        const cB = compIdByFace.get(uses[j].faceId);
+        if (cA !== undefined && cB !== undefined && cA !== cB && uses[i].loopKind === 'outer' && uses[j].loopKind === 'inner') {
+          hasParentInnerLoop.add(cA);
+        }
+      }
     }
   }
-  return Array.from(visited);
+
+  const rootHostFaces = new Set<string>();
+  for (let cid = 0; cid < compFaces.length; cid++) {
+    if (!hasParentInnerLoop.has(cid)) {
+      for (const fid of compFaces[cid]) rootHostFaces.add(fid);
+    }
+  }
+  if (rootHostFaces.size === 0 || seedFaceIds.every(id => rootHostFaces.has(id))) {
+    return seedFaceIds;
+  }
+
+  const faceEdgeUses = new Map<string, { readonly otherFaceId: string; readonly myKind: 'outer' | 'inner'; readonly otherKind: 'outer' | 'inner' }[]>();
+  for (let i = 0; i < brep.faces.length; i++) faceEdgeUses.set(brep.faces[i].id, []);
+  for (const uses of edgeUses.values()) {
+    for (let i = 0; i < uses.length; i++) {
+      for (let j = 0; j < uses.length; j++) {
+        if (i === j) continue;
+        faceEdgeUses.get(uses[i].faceId)?.push({
+          otherFaceId: uses[j].faceId,
+          myKind: uses[i].loopKind,
+          otherKind: uses[j].loopKind,
+        });
+      }
+    }
+  }
+
+  const axisOfFace = (fid: string): { readonly origin: Point; readonly axis: Point } | null => {
+    const f = faceById.get(fid);
+    if (!f) return null;
+    const info = descriptorAxisInfo(analyticOfFace(f) ?? null);
+    return info ? { origin: info.origin, axis: unit(info.axis) } : null;
+  };
+
+  const isCoaxialParentStage = (compId: number, axes: readonly { readonly origin: Point; readonly axis: Point }[]): boolean => {
+    if (axes.length === 0) return false;
+    const members = compFaces[compId];
+    let rotationalMatches = 0;
+    for (let i = 0; i < members.length; i++) {
+      const f = faceById.get(members[i]);
+      if (!f) return false;
+      const desc = analyticOfFace(f) ?? null;
+      const ax = descriptorAxisInfo(desc);
+      if (ax) {
+        const uAx = unit(ax.axis);
+        const ok = axes.some(
+          ref => Math.abs(dot(uAx, ref.axis)) >= 1 - 1e-3 && axisDistanceBetweenLines(ref.origin, ref.axis, ax.origin) <= 1e-2,
+        );
+        if (!ok) return false;
+        rotationalMatches++;
+      } else if (desc && desc.kind === 'plane') {
+        const uN = unit(desc.normal);
+        const ok = axes.some(ref => Math.abs(dot(uN, ref.axis)) >= 1 - 1e-2);
+        if (!ok) return false;
+      } else {
+        return false;
+      }
+    }
+    return rotationalMatches > 0;
+  };
+
+  const visited = new Set<string>(seedFaceIds.filter(id => !rootHostFaces.has(id)));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    // 1. Same-stage (outer <-> outer) and downward child-feature (inner -> outer) traversal
+    const queue: string[] = Array.from(visited);
+    while (queue.length > 0) {
+      const curr = queue.shift()!;
+      for (const link of faceEdgeUses.get(curr) ?? []) {
+        if (visited.has(link.otherFaceId) || rootHostFaces.has(link.otherFaceId)) continue;
+        if (link.otherKind === 'outer' && (link.myKind === 'outer' || link.myKind === 'inner')) {
+          visited.add(link.otherFaceId);
+          queue.push(link.otherFaceId);
+          changed = true;
+        }
+      }
+    }
+    // 2. Upward coaxial compound-hole stage expansion (e.g. lower bore -> counterbore shoulder + upper bore)
+    if (allowUpwardCoaxialStage) {
+      const axes: { readonly origin: Point; readonly axis: Point }[] = [];
+      for (const fid of visited) {
+        const ax = axisOfFace(fid);
+        if (ax) axes.push(ax);
+      }
+      if (axes.length > 0) {
+        for (const curr of Array.from(visited)) {
+          for (const link of faceEdgeUses.get(curr) ?? []) {
+            if (visited.has(link.otherFaceId) || rootHostFaces.has(link.otherFaceId)) continue;
+            if (link.myKind === 'outer' && link.otherKind === 'inner') {
+              const parentComp = compIdByFace.get(link.otherFaceId);
+              if (parentComp !== undefined && isCoaxialParentStage(parentComp, axes)) {
+                for (const pf of compFaces[parentComp]) {
+                  if (!visited.has(pf) && !rootHostFaces.has(pf)) {
+                    visited.add(pf);
+                    changed = true;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return visited.size > 0 ? Array.from(visited) : seedFaceIds;
 }
 
 /**
@@ -817,12 +969,20 @@ export function oneClickDeleteAndPatch(
     if (matched) {
       featureKind = matched.kind;
       recognizedFeatureId = matched.id;
-      const merged = new Set<string>([...seedFaceIds, ...matched.faceIds]);
-      targetFaceIds = Array.from(merged);
+      const merged = Array.from(new Set<string>([...seedFaceIds, ...matched.faceIds]));
+      const compoundExpanded = (matched.kind === 'through-hole' || matched.kind === 'blind-hole' || matched.kind === 'pocket')
+        ? expandInnerLoopFeatureFaces(brep, merged, matched.kind !== 'pocket')
+        : merged;
+      targetFaceIds = compoundExpanded;
     } else {
       const expanded = expandInnerLoopFeatureFaces(brep, seedFaceIds);
       if (expanded.length > seedFaceIds.length) {
-        featureKind = 'rib-or-slot';
+        const allRotationalOrPlanarCap = expanded.some(id => {
+          const f = faceById.get(id);
+          const a = f ? analyticOfFace(f) : undefined;
+          return a?.kind === 'cylinder' || a?.kind === 'cone';
+        });
+        featureKind = allRotationalOrPlanarCap ? 'through-hole' : 'rib-or-slot';
         targetFaceIds = expanded;
       }
     }

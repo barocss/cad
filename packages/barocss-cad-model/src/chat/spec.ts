@@ -15,6 +15,7 @@ import { matchesFaceName, missingNamedEntityMessage, resolveEdge, resolveFace, r
 import { factsOf, physicalTotalsOf } from './observe';
 import { draftAnalysis, interference, materialFact, wallThickness } from '../analysis/analysis';
 import { evaluateDocStability } from '../analysis/engineeringPhysics';
+import { isSharedMetricName, measureSharedMetric, type MeasurementContext } from '../analysis/measurementRegistry';
 import { instantiateLibraryPart } from '@barocss/cad';
 import { checkPlacedSpurGears } from '@barocss/cad-parts';
 import { checkPlacedSpurRack } from '@barocss/cad-parts';
@@ -98,7 +99,7 @@ function printabilityOf(doc: StudioDoc, bodies: readonly BodyResult[], evaluate:
   return r;
 }
 /** A query's measurement, with the faces or bodies it is about; or unknown with why. */
-async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, q: Query): Promise<{ x: number; entities?: string[]; hint?: string; chord?: number } | { unknown: string }> {
+async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, q: Query, measurementContext?: MeasurementContext): Promise<{ x: number; entities?: string[]; hint?: string; chord?: number } | { unknown: string }> {
   const key = 'body' in q ? q.body : undefined;
   if (key !== undefined && !bodies.some(b => b.key === key)) return { unknown: `no body ${key} (bodies: ${bodies.map(b => b.key).join(', ') || 'none'})` };
   switch (q.fn) {
@@ -263,6 +264,10 @@ async function measure(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: 
       return { x: res.marginMm, entities: [...res.bodyIds], hint };
     }
   }
+  if (isSharedMetricName(q.fn)) {
+    const qty = 'quantity' in q ? (q as { quantity?: number }).quantity : undefined;
+    return measureSharedMetric(q.fn, doc, bodies, measurementContext, { body: key, quantity: qty });
+  }
   return { unknown: `unknown query ${(q as { fn: string }).fn}` };
 }
 
@@ -291,7 +296,7 @@ function gearPair(doc: StudioDoc, bodies: readonly BodyResult[], q: Extract<Quer
 }
 
 /** One predicate or engineering check against the part as it stands. */
-export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, p: RequirementCheck): Promise<Outcome> {
+export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, p: RequirementCheck, measurementContext?: MeasurementContext): Promise<Outcome> {
   if (isStabilityCheck(p)) {
     const hasBodies = bodies.length > 0 || (p.includeInstances !== false && (doc.instances?.length ?? 0) > 0);
     if (!hasBodies) return { status: 'fail', measured: 'no body', hint: 'the part has no body yet' };
@@ -324,9 +329,9 @@ export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], ev
   const exactWall = isThickenWallQuery(query.fn);
   const problem = exactWall ? thickenWallPredicateProblem(p, query) : undefined;
   if (problem) return { status: 'unknown', why: problem };
-  if (!bodies.length && p.query.fn !== 'count_solids' && p.query.fn !== 'hole_diameter' && !exactWall)
+  if (!bodies.length && p.query.fn !== 'count_solids' && p.query.fn !== 'hole_diameter' && !exactWall && !isSharedMetricName(p.query.fn))
     return { status: 'fail', measured: 'no body', hint: 'the part has no body yet' };
-  const m = await measure(doc, bodies, evaluate, p.query);
+  const m = await measure(doc, bodies, evaluate, p.query, measurementContext);
   if ('unknown' in m) return { status: 'unknown', why: m.unknown };
   // (A value good to a chord tolerance, A6.3: decided only when it holds, or fails, anywhere within it; else undecided.)
   if (m.chord !== undefined && m.chord > 0 && chordCanChangeVerdict(m.x, m.chord, p)) {
@@ -347,11 +352,11 @@ export async function runCheck(doc: StudioDoc, bodies: readonly BodyResult[], ev
 }
 
 /** Every requirement's predicate against the part: failures in full, passes by count, unknowns with why. */
-export async function checkSpec(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate): Promise<Report & { outcomes: Map<string, Outcome> }> {
+export async function checkSpec(doc: StudioDoc, bodies: readonly BodyResult[], evaluate: Evaluate, measurementContext?: MeasurementContext): Promise<Report & { outcomes: Map<string, Outcome> }> {
   const failures: Failure[] = [], unknowns: Report['unknowns'] = [], outcomes = new Map<string, Outcome>();
   let pass = 0, hard = 0;
   for (const req of doc.requirements ?? []) {
-    const o = await runCheck(doc, bodies, evaluate, req.check); outcomes.set(req.id, o);
+    const o = await runCheck(doc, bodies, evaluate, req.check, measurementContext); outcomes.set(req.id, o);
     if (o.status === 'pass') { pass++; continue; }
     if (o.status === 'unknown') { unknowns.push({ req_id: req.id, why: o.why ?? 'cannot be measured' }); continue; }
     if (req.hard) hard++;

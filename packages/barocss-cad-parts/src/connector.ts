@@ -164,3 +164,61 @@ export function connectorBody(panel: Brep, report: ConnectorReport, id: string):
   if (overlap > 1e-6) fail('CONNECTOR_FIT', `the body overlaps the panel by ${r6(overlap)} mm³: it does not fit its opening (the declared fit is touching at most)`);
   return { brep, overlap: overlap };
 }
+
+/** Built-in standard connector catalog rows with explicit datasheet source citations or estimate flags (#4481). */
+export const BUILTIN_CONNECTOR_ROWS: readonly ConnectorRow[] = [
+  {
+    id: 'usb-c-receptacle',
+    name: 'USB Type-C Receptacle',
+    opening: { shape: 'stadium', width: 9.0, height: 3.2, depth: 3.0 },
+    body: { shape: 'stadium', width: 8.34, height: 2.56, length: 6.5 },
+    keepOut: { margin: 2.0, depth: 18.0 },
+    source: 'USB Type-C Cable and Connector Specification Release 2.3 (Section 3.2.1 receptacle interface 8.34 x 2.56 mm; typical panel cutout clearance)',
+  },
+  {
+    id: 'hdmi-type-a',
+    name: 'HDMI Type A Receptacle',
+    opening: { shape: 'rect', width: 15.0, height: 5.5, cornerRadius: 0.5, depth: 3.0 },
+    body: { shape: 'rect', width: 14.0, height: 4.55, cornerRadius: 0.3, length: 9.5 },
+    keepOut: { margin: 2.5, depth: 25.0 },
+    source: 'HDMI Specification 2.1 (Type A plug envelope ~14.0 x 4.55 mm; panel cutout clearance)',
+  },
+  {
+    id: 'rj45-8p8c',
+    name: 'RJ45 8P8C Modular Jack',
+    opening: { shape: 'rect', width: 16.4, height: 14.0, cornerRadius: 0.4, depth: 3.0 },
+    body: { shape: 'rect', width: 15.8, height: 13.5, cornerRadius: 0.2, length: 16.0 },
+    keepOut: { margin: 2.0, depth: 30.0 },
+    source: 'IEC 60603-7 (8P8C modular jack nominal panel opening ~15.8 x 13.5 mm)',
+  },
+  {
+    id: 'usb-a-receptacle',
+    name: 'USB Standard-A Receptacle',
+    opening: { shape: 'rect', width: 13.2, height: 5.6, cornerRadius: 0.3, depth: 3.0 },
+    body: { shape: 'rect', width: 12.0, height: 4.5, cornerRadius: 0.2, length: 12.0 },
+    keepOut: { margin: 2.0, depth: 25.0 },
+    source: 'USB 3.2 Specification (Standard-A receptacle nominal interface 12.0 x 4.5 mm; panel cutout clearance)',
+  },
+  {
+    id: 'dc-barrel-5.5x2.1',
+    name: 'DC Barrel Jack 5.5x2.1 mm Panel Mount',
+    opening: { shape: 'round', width: 8.0, height: 8.0, depth: 3.0 },
+    body: { shape: 'round', width: 7.2, height: 7.2, length: 10.0 },
+    keepOut: { margin: 2.0, depth: 20.0 },
+    estimate: true,
+  },
+  {
+    id: 'audio-3.5mm',
+    name: '3.5 mm Audio Jack Panel Mount',
+    opening: { shape: 'round', width: 6.2, height: 6.2, depth: 3.0 },
+    body: { shape: 'round', width: 5.8, height: 5.8, length: 12.0 },
+    keepOut: { margin: 1.5, depth: 20.0 },
+    estimate: true,
+  },
+];
+
+/** Lookup a built-in connector row by exact id (case-insensitive). */
+export function getBuiltinConnectorRow(id: string): ConnectorRow | undefined {
+  const key = id.trim().toLowerCase();
+  return BUILTIN_CONNECTOR_ROWS.find(row => row.id.toLowerCase() === key);
+}

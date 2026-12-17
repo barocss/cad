@@ -18,3 +18,5 @@ export type { Motion } from './robot/motion';
 export { motionOf } from './robot/motion';
 export type { Motion as RigidMotion } from './robot/fk';
 export { motionOf as jointMotionOf } from './robot/joints';
+export * from './robot/mjcf';
+export * from './robot/robotImport';

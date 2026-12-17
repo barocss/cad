@@ -4,6 +4,35 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.45] - 2026-12-17
+
+### Highlights — Assembly 1k+ Incremental Solver & Hole Replicate, Shared Measurement Registry, PCB Lifecycle CLI/MCP, Direct Counterbore Delete, Equation Surface Tolerance & Core Module Splits (8 PRs)
+- **Assembly Scale, Hole-Pattern Replication & Exploded 2D Projection (`@barocss/cad`, `@barocss/cad-model`) (#4416, #4418, #4635)**:
+  - **Hole-Pattern Replication, Smart Fasteners & Multi-Exploded 2D Projection (`replicate.ts`, `explode.ts`) (#4416)**: Added `detectCoaxialHolePatterns`, `replicateToHolePattern`, `insertSmartFasteners`, and immutable `buildExplodedViewSnapshot` / `buildMultiExplodedViews` / `projectExplodedViewSnapshot`.
+  - **1,000+ Part Scale, `LazyAssemblyBrepStore` & Incremental Solver (`incremental-solver.ts`, `cad-assembly.ts`) (#4418)**: Added connected-component mate partitioning with dirty-only incremental solving (`solveAssemblyIncremental`), on-demand B-Rep caching/eviction, and raised assembly document scale limits to 1,024 parts / 10,000 instances / 64 hierarchy depth.
+- **Measurement Registry & PCB Lifecycle CLI/MCP (`@barocss/cad-model`, `@barocss/cad-cli`) (#4444, #4475, #4638, #4641)**:
+  - **Shared Measurement Registry (`measurementRegistry.ts`, `spec.ts`, `domainTypes.ts`) (#4444, #4638)**: Added a unified measurement registry for requirements and optimization (`fea_safety_factor`, `dfm_score`, `unit_cost`, `max_temp`, `strain_energy`) with full exhaustive handler coverage.
+  - **PCB Lifecycle MCP/CLI Module (`pcbLifecycle.ts`) (#4475, #4641)**: Exposed PCB lifecycle operations with structured refusal codes over `@barocss/cad-cli`.
+- **Direct Modeling & V-Carve Equation Surface Fixes (`@barocss/cad`, `@barocss/plugin-vcarve-text`) (#4350, #4294, #4646, #4650)**:
+  - **Compound Counterbore Face Expansion in `oneClickDeleteAndPatch` (`smart-direct-edit.ts`) (#4350, #4646)**: Expanded compound counterbore faces cleanly when deleting and patching holes in one click.
+  - **Unmet `toleranceMM` Reporting on 3D Equation Surfaces (`equation-surface-3d.ts`) (#4294, #4650)**: Set `toleranceMet: false` and `valid: false` whenever fitted equation-surface deviation exceeds requested `toleranceMM`.
+- **Unidirectional DAG Module Splits (`@barocss/cad`, `@barocss/plugin-vcarve-text`) (#4647, #4648, #4649)**:
+  - Split `rolling-ball.ts` into 6 unidirectional DAG modules (`#4648`), `brep-core.ts` into 4 unidirectional DAG submodules (`#4649`), and `equation-surface-vcarve.ts` into 4 focused submodules (`#4647`) with zero behavioral drift and full golden oracle parity.
+
+## [0.5.44] - 2026-12-17
+
+### Highlights — Tessellation, Closed-Scan Solid Booleans, Surface Extend Miters, PCB Thermal Reporting, Assembly Mate Seeding & `brep-tessellate.ts` Split (8 Issues)
+- **Tessellation & B-Rep Architecture (`@barocss/cad`) (#4619, #4297, #4243, #4627, #4639)**:
+  - **Unidirectional DAG Split of `brep-tessellate.ts` (#4619, #4627)**: Split the monolithic `brep-tessellate.ts` into clean unidirectional DAG modules (`tessellate-edges.ts`, `tessellate-cylinder.ts`, `tessellate-surface.ts`, `brep-tessellate.ts`) with full golden oracle parity.
+  - **Fillet-Hole Overlap Tessellation & Slot Mirror Watertight Fix (`tessellate-cylinder.ts`, `tessellate-edges.ts`) (#4297, #4243, #4639)**: Fixed fillet-hole overlap triangulation artifacts and eliminated slot-mirror non-manifold seam edges for watertight mesh export.
+- **Convergent-Mesh Closed Scan Solids, Surface Extend & Rotated Subtract Pinches (`@barocss/plugin-convergent-mesh`, `@barocss/cad`) (#4608, #4609, #4618, #4634)**:
+  - **Closed Sphere & Torus Single-Region Scan Solid Reconstruction (#4608)**: Split `convergent-mesh-brep.ts` into `< 32 KB` DAG modules (`convergent-mesh-fit-internal.ts`, `convergent-mesh-solid-internal.ts`) and reconstructed watertight closed full-sphere and full-torus scans into revolved multi-face analytic solids supporting strict `union`/`difference`/`intersection`.
+  - **3D Mitered Cubic NURBS `extendSurfaceSheet` Overshoot & Multi-Shell Preservation (#4609)**: Blended 3D endpoint miter offsets along companion curve samples to eliminate degree-3 control-point corner overshoot and preserved disconnected multi-shell open sheets via `connectedFaceComponents`.
+  - **Boundary-Touching Rotated Box Subtract Vertical Pinch Detection & Regularization (#4618)**: Extracted `prismatic-pinch-internal.ts`, regularized sub-tolerance `1e-6°` drift into strict-valid solids, and surfaced structured `CadPartError('GEOMETRY')` on genuine non-manifold vertical pinches (`1e-5°..15°`).
+- **Assembly & PCB Thermal (`@barocss/cad`, `@barocss/cad-model`) (#4632, #4479, #4640, #4637)**:
+  - **Preserve Initial Placement for `distance(mode: 'point')` Mate Seeding (`solver.ts`) (#4632, #4640)**: Preserved initial part placement when seeding `distance(mode: 'point')` assembly mates.
+  - **PCB Component Thermal Declarations -> 3D Heat Sources & Junction Margin Report (`pcbThermal.ts`, `kicadPcbTypes.ts`) (#4479, #4637)**: Connected declared KiCad PCB component thermal specs (`powerW`, `thetaJaCPerW`/`thetaJcCPerW`, `maxJunctionTempC`, provenance) to auto-placed 3D enclosure heat sources and per-component junction margin reporting via `@barocss/cad-cae`.
+
 ## [0.5.43] - 2026-12-17
 
 ### Highlights — Assembly Kernel P0/P1, Custom Solver Lifecycle, `.bcad` Migration, CAE Evidence Binding, Boolean Fixes & `analytic-boolean.ts` Split (13 Issues)

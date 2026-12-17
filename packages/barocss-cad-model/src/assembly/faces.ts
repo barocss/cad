@@ -5,7 +5,7 @@ import { evaluateCadPart, evaluateNurbs2, faceGeometry, type Brep } from '@baroc
 import { curvedFace, detectSlotsFromFaces, edgeKey, edgePoints, edgeShape, loopCurves, mergeEdges, nurbsEdgeShape, planeMoment } from './shapes';
 import { withBeadRetry } from '../engine/part';
 import { contentKey } from '../engine/evalMemo';
-import { dimNumber, type DocPlane, type LoopSegment, type SketchNode, type StudioDoc } from '../doc/types';
+import { dimNumber, type DocPlane, type LoopSegment, type PartInstance, type SketchNode, type StudioDoc } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { modelOf } from '../engine/directModel';
 import { arcOf } from '../sketch/profile';
@@ -15,7 +15,8 @@ import { segmentsLength, type CurveSegment } from './pathCurve';
 import { clean } from '../engine/placement';
 import { datumWorld, readReferences } from '../engine/datumReferences';
 import { flatOf, occurrenceProblem, pathTable, splitPart } from '../engine/occurrences';
-import { bodyDocOf } from './flexible';
+import { bodyDocOf, savedInstanceOf } from './flexible';
+import { cutBase, cutsOf, partBoxOf } from '../engine/assemblyCut';
 import { isLocalOnlyPart, LOCAL_DATUM_MATE_PLANES } from './frameIsolation';
 
 /** Values within a nanometre of a round number are that number (a circle read back from its NURBS). */
@@ -515,6 +516,62 @@ export function tableOf(doc: StudioDoc): FaceTable {
  * read from it folded as flattenAssembly folds it, as the studio reads it), and a part inside a sub-assembly by its path (`sub1/p2`): its faces
  * by its own names, in the sub-assembly's coordinates (undefined when the path leads nowhere).
  */
+/**
+ * Promotes faces and edges created by Assembly Cuts (`made.command === 'assembly-cut'`) onto deterministic
+ * `assembly-cut:<cutId>.<face>` TopoKey aliases while retaining native evaluated face names (#4414).
+ */
+export function promoteAssemblyCutFaceTable(cutDoc: StudioDoc, rawTable: FaceTable): FaceTable {
+  const toolFeatureToCutId = new Map<string, string>();
+  for (let ni = 0; ni < cutDoc.nodes.length; ni++) {
+    const node = cutDoc.nodes[ni];
+    if (
+      node.kind === 'difference'
+      && node.made?.command === 'assembly-cut'
+      && typeof node.made.values?.cut === 'string'
+    ) {
+      toolFeatureToCutId.set(featureId(cutDoc.nodes, node.tool.node), node.made.values.cut);
+    }
+  }
+  if (toolFeatureToCutId.size === 0) return rawTable;
+  const promoted: FaceTable = { ...rawTable };
+  for (const [key, face] of Object.entries(rawTable)) {
+    const segs = key.split('|');
+    let replaced = false;
+    const mapped = segs.map(seg => {
+      const dotIdx = seg.indexOf('.');
+      if (dotIdx <= 0) return seg;
+      const cutId = toolFeatureToCutId.get(seg.slice(0, dotIdx));
+      if (!cutId) return seg;
+      replaced = true;
+      return `assembly-cut:${cutId}${seg.slice(dotIdx)}`;
+    });
+    if (replaced) promoted[mapped.join('|')] = face;
+  }
+  return promoted;
+}
+
+function tableWithAssemblyCuts(flat: StudioDoc, inst: PartInstance, parent: StudioDoc): FaceTable {
+  const cuts = !inst.doc.instances?.length ? cutsOf(inst, parent) : [];
+  if (!cuts.length) return tableOf(flat);
+  const validCuts = cuts.filter(c => {
+    const p = c?.profile as { kind?: string; radius?: number; w?: number; d?: number } | undefined;
+    const okProfile =
+      (p?.kind === 'circle' && typeof p.radius === 'number' && p.radius > 0)
+      || (p?.kind === 'rectangle' && typeof p.w === 'number' && p.w > 0 && typeof p.d === 'number' && p.d > 0);
+    return okProfile && Array.isArray(c.at) && c.at.length === 3 && Array.isArray(c.dir) && c.dir.some(v => v !== 0);
+  });
+  if (!validCuts.length) return tableOf(flat);
+  try {
+    const box = validCuts.some(c => c.depth === 'through') ? partBoxOf(flat, bodyDocOf(inst)) : null;
+    const cutDoc = cutBase(flat, savedInstanceOf(inst), validCuts, box);
+    const rawTable = tableOf(cutDoc);
+    if (Object.keys(rawTable).length <= Object.keys(ORIGIN_PLANES).length) return tableOf(flat);
+    return promoteAssemblyCutFaceTable(cutDoc, rawTable);
+  } catch {
+    return tableOf(flat);
+  }
+}
+
 export const tablesFor = (doc: StudioDoc) => (part: string): FaceTable | undefined => {
   if (part === BASE) return withDatums(tableOf(doc), doc);
   const { host, path } = splitPart(part), inst = doc.instances?.find(i => i.id === host);
@@ -523,7 +580,7 @@ export const tablesFor = (doc: StudioDoc) => (part: string): FaceTable | undefin
   const body = bodyDocOf(inst);
   let flat = body;
   try { flat = flatOf(body); } catch { /* a document that cannot be folded: its own features, as before */ }
-  const table = tableOf(flat);
+  const table = !path.length && !inst.doc.instances?.length ? tableWithAssemblyCuts(flat, inst, doc) : tableOf(flat);
   if (path.length) return occurrenceProblem(inst.doc, host, path) ? undefined : pathTable(table, body, path);
   // (A sub-assembly's own faces only: a part inside is mated by its path, not by a folded name that moves with its siblings.)
   const resolved = inst.doc.instances?.length ? pathTable(table, body, []) : table;

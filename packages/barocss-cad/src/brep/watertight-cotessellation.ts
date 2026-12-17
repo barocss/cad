@@ -103,6 +103,8 @@ export interface WatertightCoTessellationMesh {
   readonly edges: readonly WatertightEdgePolyline[];
   /** Optional per-vertex B-Rep shell index preserving disjoint shell topology when shells touch at a point/line (#4468). */
   readonly vertexShellIds?: Uint32Array;
+  /** Effective spatial weld tolerance in mm used to weld this mesh without merging distinct near-tangent boundary branches (#4616). */
+  readonly effectiveWeldToleranceMM?: number;
 }
 
 export interface TJunctionDiagnostic {
@@ -842,10 +844,13 @@ export function verifyWatertightCoTessellation(
     throw cotessInputError('mesh must provide positions and indices typed arrays');
   }
 
+  const meshEffectiveWeldTol = (mesh as WatertightCoTessellationMesh).effectiveWeldToleranceMM;
   const weldTol =
     typeof options.weldToleranceMM === 'number' && Number.isFinite(options.weldToleranceMM) && options.weldToleranceMM > 0
       ? options.weldToleranceMM
-      : 1e-6;
+      : typeof meshEffectiveWeldTol === 'number' && Number.isFinite(meshEffectiveWeldTol) && meshEffectiveWeldTol > 0
+        ? meshEffectiveWeldTol
+        : 1e-6;
   const tJuncTol =
     typeof options.tJunctionToleranceMM === 'number' &&
     Number.isFinite(options.tJunctionToleranceMM) &&
@@ -1475,7 +1480,53 @@ export function coTessellateBrepWatertight(
       }
     }
 
-    const weldedRaw = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, weldTol, rawVertexShellIds);
+    const countWeldIssues = (indices: Uint32Array) => {
+      const edgeCounts = new Map<string, number>();
+      let degenerate = 0;
+      for (let t = 0; t + 2 < indices.length; t += 3) {
+        const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+        if (a === b || b === c || c === a) { degenerate++; continue; }
+        const k0 = a < b ? `${a},${b}` : `${b},${a}`;
+        const k1 = b < c ? `${b},${c}` : `${c},${b}`;
+        const k2 = c < a ? `${c},${a}` : `${a},${c}`;
+        edgeCounts.set(k0, (edgeCounts.get(k0) ?? 0) + 1);
+        edgeCounts.set(k1, (edgeCounts.get(k1) ?? 0) + 1);
+        edgeCounts.set(k2, (edgeCounts.get(k2) ?? 0) + 1);
+      }
+      let open = 0, nonManifold = 0;
+      for (const cnt of edgeCounts.values()) {
+        if (cnt === 1) open++;
+        else if (cnt > 2) nonManifold++;
+      }
+      return { open, nonManifold, degenerate };
+    };
+
+    let effectiveWeldTol = weldTol;
+    let weldedRaw = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, effectiveWeldTol, rawVertexShellIds);
+    // When near-tangent boundary branches are separated by <= weldTol (e.g. dy = 1e-6 mm, #4616),
+    // global spatial welding at weldTol can merge distinct branches and create non-manifold edges
+    // even though shared B-Rep edge vertices coincide far more tightly. Adaptively tighten the weld
+    // tolerance down toward 1e-9 mm whenever doing so reduces non-manifold/degenerate artifacts
+    // without opening watertight seams.
+    let bestIssues = countWeldIssues(weldedRaw.indices);
+    if (bestIssues.nonManifold > 0 || bestIssues.degenerate > 0) {
+      let candTol = effectiveWeldTol * 0.1;
+      for (let step = 0; step < 3 && candTol >= 1e-9 - 1e-15; step++, candTol *= 0.1) {
+        const clampedTol = Math.max(1e-9, candTol);
+        const cand = cotessWeldPositionsAndIndices(baseMesh.positions, cleanNormals, baseMesh.indices, clampedTol, rawVertexShellIds);
+        const candIssues = countWeldIssues(cand.indices);
+        const improves =
+          candIssues.open <= bestIssues.open &&
+          (candIssues.nonManifold < bestIssues.nonManifold ||
+            (candIssues.nonManifold === bestIssues.nonManifold && candIssues.degenerate < bestIssues.degenerate));
+        if (improves) {
+          weldedRaw = cand;
+          effectiveWeldTol = clampedTol;
+          bestIssues = candIssues;
+          if (bestIssues.nonManifold === 0 && bestIssues.degenerate === 0 && bestIssues.open === 0) break;
+        }
+      }
+    }
     const triFaceIdxPerTri: number[] = new Array<number>(Math.floor(weldedRaw.indices.length / 3));
     for (let fi = 0; fi < baseMesh.faces.length; fi++) {
       const mf = baseMesh.faces[fi];
@@ -1611,7 +1662,7 @@ export function coTessellateBrepWatertight(
     };
 
     // Map each B-Rep edge polyline onto welded global vertex indices via 27-neighbor spatial lookup (#3667).
-    const posIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, weldTol));
+    const posIndex = cotessCreateSpatialWeldIndex(Math.max(1e-9, effectiveWeldTol));
     for (let i = 0; i < welded.positions.length / 3; i++) {
       posIndex.insert(
         welded.positions[i * 3],
@@ -1648,6 +1699,7 @@ export function coTessellateBrepWatertight(
       faces,
       edges: edgePolylines,
       ...(welded.groupIds ? { vertexShellIds: welded.groupIds } : {}),
+      ...(effectiveWeldTol !== weldTol ? { effectiveWeldToleranceMM: effectiveWeldTol } : {}),
     };
   }
 
@@ -1668,7 +1720,7 @@ export function coTessellateBrepWatertight(
           eulerCharacteristic: 0,
           tJunctionSamples: [],
         }
-      : verifyWatertightCoTessellation(mesh, { weldToleranceMM: weldTol });
+      : verifyWatertightCoTessellation(mesh, { weldToleranceMM: mesh.effectiveWeldToleranceMM ?? weldTol });
 
   return {
     mesh,
