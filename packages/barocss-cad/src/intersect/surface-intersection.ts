@@ -1106,16 +1106,19 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       // recover the actual boundary from a corrected inside point, rather than clamping UV or dropping the seed.
       const tangent = unit(cross(normalOf(A, seed.pa, scratch), normalOf(B, seed.pb, scratch)));
       let recovered: Hit | null = null, passesBy = true;
+      const minSubStep = Math.max(4 * tol, h / 4096);
       for (const sign of [1, -1]) {
         const t = scale(tangent, sign);
-        for (let tries = 0, step = h; tries < 6; tries++, step /= 2) {
+        let sideTailOnCurve = false;
+        for (let tries = 0, step = h; tries < 14 && (tries < 6 || step >= minSubStep); tries++, step /= 2) {
           spend();
           const guess = add(seed.x, scale(t, step)), r = onBoth(A, B, project(A, guess, seed.pa, scratch), project(B, guess, seed.pb, scratch), scratch, { o: guess, n: t });
           const onCurve = !!r && withinTolerance(r) && onPredictionPlane(r, guess, t) && len(sub(r.x, guess)) < step && dot(sub(r.x, seed.x), t) > 0;
           if (onCurve && strictlyInside(r)) { recovered = boundary(r, seed, t, true); break; }
-          if (!onCurve) passesBy = false;
+          sideTailOnCurve = onCurve;
         }
         if (recovered) break;
+        if (!sideTailOnCurve) passesBy = false;
       }
       // Every step both ways, down to 1/32 of one, corrected onto the curve and outside a box: the curve crosses the boxes
       // at the seed alone (through a corner of a domain, a fillet's wall at a boss's upright edge) and has no piece here.
@@ -1132,6 +1135,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
       let closed = false, k = 0, stalled = false;
       let curStep = h;
       const minAdaptStep = 0.2 * h, maxAdaptStep = 2.5 * h;
+      const minMarchSubStep = Math.max(4 * tol, h / 4096);
       const finishAtBoundary = (pa: XY, pb: XY, x: Point, tDir: Point): boolean => {
         const end = finishTangentBoundary(A, B, pa, pb, x, tDir, h, tol, scratch);
         if (!end) return false;
@@ -1165,7 +1169,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // compared with that half: a closed curve passing its start between 0.375 and 0.75 of a step away went round
         // again, traced twice. L4 fuzz 119, D236.)
         let step = options.adaptiveStep ? curStep : h, taken = step, next: ReturnType<typeof onBoth> = null;
-        for (let tries = 0; tries < 6 && !next; tries++, step /= 2) {
+        for (let tries = 0; tries < 14 && (tries < 6 || step >= minMarchSubStep) && !next; tries++, step /= 2) {
           const guess = add(x, scale(t, step));
           const r = onBoth(A, B, project(A, guess, pa, scratch), project(B, guess, pb, scratch), scratch, { o: guess, n: t });
           if (!r || !(len(sub(r.x, guess)) < step) || !withinTolerance(r)) continue;
@@ -1242,11 +1246,23 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     const fwd = march(1);
     if (fwd.closed) { addChain({ points: fwd.pts, tangents: fwd.tans, closed: true, uvA: fwd.uvA, uvB: fwd.uvB, ...(fwd.touched.length ? { touches: fwd.touched } : {}) }); continue; }
     const back = march(-1), touches = [...back.touched, ...fwd.touched];
-    const points = [...back.pts.slice(1).reverse(), ...fwd.pts], tangents = [...back.tans.slice(1).reverse().map(t => scale(t, -1)), ...fwd.tans];
+    // When `seed` lies within `tol` of a patch boundary, `march(-1)` snaps `back.pts[0]` onto the exact
+    // boundary in-place (`back.pts.length === 1`). Carry that snapped boundary endpoint into the merged
+    // chain instead of discarding it via `back.pts.slice(1)` (#4615).
+    const backSnapped = back.pts.length === 1 && back.pts[0] !== seed.x;
+    const bothSnapped = backSnapped && fwd.pts.length === 1 && fwd.pts[0] !== seed.x;
+    const fwdPts = backSnapped && fwd.pts.length > 1 ? [back.pts[0], ...fwd.pts.slice(1)] : fwd.pts;
+    const fwdTans = backSnapped && fwd.pts.length > 1 ? [scale(back.tans[0], -1), ...fwd.tans.slice(1)] : fwd.tans;
+    const fwdUvA = backSnapped && fwd.pts.length > 1 ? [back.uvA[0], ...fwd.uvA.slice(1)] : fwd.uvA;
+    const fwdUvB = backSnapped && fwd.pts.length > 1 ? [back.uvB[0], ...fwd.uvB.slice(1)] : fwd.uvB;
+    const points = bothSnapped ? [back.pts[0], fwd.pts[0]] : [...back.pts.slice(1).reverse(), ...fwdPts];
+    const tangents = bothSnapped ? [scale(back.tans[0], -1), fwd.tans[0]] : [...back.tans.slice(1).reverse().map(t => scale(t, -1)), ...fwdTans];
+    const mergedUvA = bothSnapped ? [back.uvA[0], fwd.uvA[0]] : [...back.uvA.slice(1).reverse(), ...fwdUvA];
+    const mergedUvB = bothSnapped ? [back.uvB[0], fwd.uvB[0]] : [...back.uvB.slice(1).reverse(), ...fwdUvB];
     if (points.length < 2 && fwd.stalled && back.stalled && strictlyInside(seed)) {
       throw new SurfaceIntersectionError('a transversal crossing could not be traced in either direction');
     }
-    if (points.length >= 2) addChain({ points, tangents, closed: false, uvA: [...back.uvA.slice(1).reverse(), ...fwd.uvA], uvB: [...back.uvB.slice(1).reverse(), ...fwd.uvB], ...(touches.length ? { touches } : {}) });
+    if (points.length >= 2) addChain({ points, tangents, closed: false, uvA: mergedUvA, uvB: mergedUvB, ...(touches.length ? { touches } : {}) });
   }
   return chains;
   } finally {
