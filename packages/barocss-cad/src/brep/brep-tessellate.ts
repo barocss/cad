@@ -1566,6 +1566,24 @@ function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, p
       cur = next; [x, y] = [p, q];
     }
     if (cycled || across(cur, x, y) === undefined || width(x, y) <= minBisectWidth) { t++; continue; }
+    // Prevent sliver-fan bisection cascades along near-tangent cylinder-cylinder intersections (#4234).
+    {
+      const px = pts[x][0], py = pts[x][1], pz = pts[x][2];
+      const dx = px - pts[y][0], dy = py - pts[y][1], dz = pz - pts[y][2];
+      const maxC = Math.max(1, Math.abs(px), Math.abs(py), Math.abs(pz), Math.abs(pts[y][0]), Math.abs(pts[y][1]), Math.abs(pts[y][2]));
+      const minAlt = Math.max(2e-5, 2e-6 * maxC);
+      let safe = true;
+      adj.forEachIncident(x, y, ti => {
+        if (!safe) return;
+        const tri = tris[ti], c = tri[0] !== x && tri[0] !== y ? tri[0] : tri[1] !== x && tri[1] !== y ? tri[1] : tri[2];
+        const vx = pts[c][0] - px, vy = pts[c][1] - py, vz = pts[c][2] - pz;
+        const wx = pts[c][0] - pts[y][0], wy = pts[c][1] - pts[y][1], wz = pts[c][2] - pts[y][2];
+        const area2 = Math.hypot(-dy * vz + dz * vy, -dz * vx + dx * vz, -dx * vy + dy * vx);
+        const maxOpp = Math.max(Math.hypot(vx, vy, vz), Math.hypot(wx, wy, wz));
+        if (area2 <= 2 * minAlt * maxOpp) safe = false;
+      });
+      if (!safe) { t++; continue; }
+    }
     bisect(x, y);
   }
   // Wound for the outward normal.
