@@ -37,3 +37,4 @@ export * from './doc/physicalOverride';
 export * from './doc/contactSets';
 export type * from './doc/manufacturingSetupTypes';
 export * from './doc/pluginNamespace';
+export * from './doc/customSolverFeature';
