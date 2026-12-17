@@ -704,7 +704,9 @@ function isLoopCoplanarWithSourceComponent(
 ): boolean {
   if (!srcCompFaces || !srcCompFaces.length) return false;
   for (const face of srcCompFaces) {
-    const cps = face.surface?.controlPoints;
+    const surf = face.surface;
+    if (!surf || !('controlPoints' in surf)) return false;
+    const cps = surf.controlPoints;
     if (!cps || !cps.length) return false;
     for (const row of cps) {
       for (const pt of row) {
