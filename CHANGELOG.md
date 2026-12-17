@@ -4,6 +4,20 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.44] - 2026-12-17
+
+### Highlights — Tessellation, Closed-Scan Solid Booleans, Surface Extend Miters, PCB Thermal Reporting, Assembly Mate Seeding & `brep-tessellate.ts` Split (8 Issues)
+- **Tessellation & B-Rep Architecture (`@barocss/cad`) (#4619, #4297, #4243, #4627, #4639)**:
+  - **Unidirectional DAG Split of `brep-tessellate.ts` (#4619, #4627)**: Split the monolithic `brep-tessellate.ts` into clean unidirectional DAG modules (`tessellate-edges.ts`, `tessellate-cylinder.ts`, `tessellate-surface.ts`, `brep-tessellate.ts`) with full golden oracle parity.
+  - **Fillet-Hole Overlap Tessellation & Slot Mirror Watertight Fix (`tessellate-cylinder.ts`, `tessellate-edges.ts`) (#4297, #4243, #4639)**: Fixed fillet-hole overlap triangulation artifacts and eliminated slot-mirror non-manifold seam edges for watertight mesh export.
+- **Convergent-Mesh Closed Scan Solids, Surface Extend & Rotated Subtract Pinches (`@barocss/plugin-convergent-mesh`, `@barocss/cad`) (#4608, #4609, #4618, #4634)**:
+  - **Closed Sphere & Torus Single-Region Scan Solid Reconstruction (#4608)**: Split `convergent-mesh-brep.ts` into `< 32 KB` DAG modules (`convergent-mesh-fit-internal.ts`, `convergent-mesh-solid-internal.ts`) and reconstructed watertight closed full-sphere and full-torus scans into revolved multi-face analytic solids supporting strict `union`/`difference`/`intersection`.
+  - **3D Mitered Cubic NURBS `extendSurfaceSheet` Overshoot & Multi-Shell Preservation (#4609)**: Blended 3D endpoint miter offsets along companion curve samples to eliminate degree-3 control-point corner overshoot and preserved disconnected multi-shell open sheets via `connectedFaceComponents`.
+  - **Boundary-Touching Rotated Box Subtract Vertical Pinch Detection & Regularization (#4618)**: Extracted `prismatic-pinch-internal.ts`, regularized sub-tolerance `1e-6°` drift into strict-valid solids, and surfaced structured `CadPartError('GEOMETRY')` on genuine non-manifold vertical pinches (`1e-5°..15°`).
+- **Assembly & PCB Thermal (`@barocss/cad`, `@barocss/cad-model`) (#4632, #4479, #4640, #4637)**:
+  - **Preserve Initial Placement for `distance(mode: 'point')` Mate Seeding (`solver.ts`) (#4632, #4640)**: Preserved initial part placement when seeding `distance(mode: 'point')` assembly mates.
+  - **PCB Component Thermal Declarations -> 3D Heat Sources & Junction Margin Report (`pcbThermal.ts`, `kicadPcbTypes.ts`) (#4479, #4637)**: Connected declared KiCad PCB component thermal specs (`powerW`, `thetaJaCPerW`/`thetaJcCPerW`, `maxJunctionTempC`, provenance) to auto-placed 3D enclosure heat sources and per-component junction margin reporting via `@barocss/cad-cae`.
+
 ## [0.5.43] - 2026-12-17
 
 ### Highlights — Assembly Kernel P0/P1, Custom Solver Lifecycle, `.bcad` Migration, CAE Evidence Binding, Boolean Fixes & `analytic-boolean.ts` Split (13 Issues)
