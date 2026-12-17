@@ -11,6 +11,7 @@ import {
 } from '@barocss/cad';
 import { interference } from '@barocss/cad-model/analysis/analysis';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
+import { draftWarning, unconfirmed, unitAssumptions } from '@barocss/cad-model/chat/drafts';
 import { checkSpec } from '@barocss/cad-model/chat/spec';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, snapshotOf, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
@@ -52,6 +53,8 @@ export interface BrepOutputCheck {
 export interface CheckDocumentOptions {
   /** Strict mode: fails gate (`ok: false`, `exitCode: 1`) if any check has status `NOT_RUN`. */
   readonly strict?: boolean;
+  /** Opt-in strict grounding mode: fails gate (`ok: false`, `exitCode: 1`) with `GROUNDING_UNCONFIRMED` if any draft dimension is unconfirmed. */
+  readonly strictGrounding?: boolean;
   /** Allow non-zero solid interference without failing the assembly check gate (default `false`). */
   readonly allowInterference?: boolean;
   /** Optional override for the assembly interference probe (primarily for testing). */
@@ -116,6 +119,12 @@ export interface CheckReport {
     unknownCount: number;
     failures: unknown[];
     unknowns: unknown[];
+  };
+  grounding?: {
+    unconfirmedCount: number;
+    unconfirmedKeys: string[];
+    warnings: string[];
+    strictBlocked: boolean;
   };
   /** Canonical 5-state hash-bound evidence report separating Gate (correctness) from Coverage (progress). */
   evidence: EvidenceReport;
@@ -782,6 +791,28 @@ export async function checkDocument(
     }
   }
 
+  const openDraftDimsForEv = unconfirmed(doc);
+  const draftWarnForEv = draftWarning(doc);
+  if (openDraftDimsForEv.length > 0) {
+    evidenceChecks.push({
+      id: 'grounding',
+      name: 'Dimension Grounding',
+      status: options.strictGrounding === true ? 'FAIL' : 'PASS',
+      observation: {
+        metric: 'unconfirmed_draft_dimensions',
+        observed: openDraftDimsForEv.length,
+        expected: 0,
+        detail: draftWarnForEv ?? `${openDraftDimsForEv.length} unconfirmed draft dimension(s).`,
+      },
+      reason: draftWarnForEv ?? `${openDraftDimsForEv.length} unconfirmed draft dimension(s).`,
+      meta: {
+        unconfirmedCount: openDraftDimsForEv.length,
+        unconfirmedKeys: openDraftDimsForEv.map(d => d.key),
+        strictGrounding: options.strictGrounding === true,
+      },
+    });
+  }
+
   const evidence = buildEvidenceReport({
     checkerVersion,
     surface,
@@ -790,10 +821,34 @@ export async function checkDocument(
     checks: evidenceChecks,
   });
 
+  const strictGrounding = options.strictGrounding === true;
+  const openDraftDims = unconfirmed(doc);
+  const draftWarn = draftWarning(doc);
+  const draftAssumptions = unitAssumptions(doc);
+  const groundingWarnings = [
+    ...(draftWarn ? [draftWarn] : []),
+    ...draftAssumptions,
+  ];
+  const unconfirmedKeys = openDraftDims.map(d => d.key);
+  const strictGroundingFailed = strictGrounding && openDraftDims.length > 0;
+  if (strictGroundingFailed) {
+    refusals.push({
+      code: 'GROUNDING_UNCONFIRMED',
+      message: draftWarn ?? 'Unconfirmed draft dimensions block strict grounding check.',
+      details: { unconfirmedKeys, warnings: groundingWarnings },
+    });
+  }
+  const grounding = {
+    unconfirmedCount: openDraftDims.length,
+    unconfirmedKeys,
+    warnings: groundingWarnings,
+    strictBlocked: strictGroundingFailed,
+  };
+
   const coreOk = brepValid && drawing.ok && assemblyOk;
   const strictNotRunFailed = strict && (evidence.gate.counts.NOT_RUN > 0 || evidence.checks.length === 0);
-  const ok = coreOk && !requirements.hardFail && !strictNotRunFailed;
-  const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed ? 1 : requirements.hardFail ? 3 : 0;
+  const ok = coreOk && !requirements.hardFail && !strictNotRunFailed && !strictGroundingFailed;
+  const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed || strictGroundingFailed ? 1 : requirements.hardFail ? 3 : 0;
 
   return {
     schema: 'barocss-cad-check',
@@ -821,6 +876,7 @@ export async function checkDocument(
       ...(interferenceProbeError !== undefined ? { interferenceProbeError } : {}),
     },
     requirements,
+    grounding,
     evidence,
     refusals,
   };
