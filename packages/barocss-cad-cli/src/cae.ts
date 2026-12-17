@@ -35,6 +35,12 @@ import { analyzeMoldParting } from '@barocss/cad-cae/mold';
 import { analyzeCncMachinability, analyzeWallThicknessField } from '@barocss/cad-cae/geometry-cam';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, snapshotOf, type BodyResult } from '@barocss/cad-model/engine/evaluate';
+import type { EvidenceReport } from '@barocss/cad';
+import {
+  buildAnalysisEvidenceReport,
+  DEFAULT_MESH_CONVERGENCE_POLICY,
+  type MeshConvergencePolicy,
+} from './analysisEvidence.ts';
 import { CliRefusalError, roundNum, toCliRefusal } from './refusal.ts';
 
 export type AxisFaceId = '-x' | '+x' | '-y' | '+y' | '-z' | '+z';
@@ -207,6 +213,8 @@ export interface AnalyzeFeaReport {
   readonly recommendedVoxelSizeMM?: number | null;
   readonly warnings?: readonly string[];
   readonly meshConvergence?: FeaMeshConvergenceReport;
+  readonly meshConvergencePolicy?: MeshConvergencePolicy;
+  readonly evidence?: EvidenceReport;
   readonly heatmapSvg?: string;
 }
 
@@ -417,6 +425,23 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
           meshConvergence,
         }
       : {}),
+    meshConvergencePolicy: DEFAULT_MESH_CONVERGENCE_POLICY,
+    evidence: buildAnalysisEvidenceReport({
+      kind: 'fea',
+      passed,
+      status: safetyStatus === 'pass' ? 'PASS' : safetyStatus === 'fail' ? 'FAIL' : 'NOT_RUN',
+      gap: safetyStatus === 'unconverged' ? 'cannot_measure' : undefined,
+      reason: safetyStatus === 'unconverged' ? 'Mesh refinement sweep did not converge.' : undefined,
+      observation: {
+        metric: 'min_safety_factor',
+        observed: roundNum(solved.minSafetyFactor, 4),
+        expected: roundNum(targetSafetyFactor, 4),
+      },
+      doc,
+      convergenceSweepRun: !!meshConvergence,
+      meshConverged: meshConvergence?.meshConverged,
+      convergenceThresholdPct,
+    }),
     ...(input.includeHeatmapSvg ? { heatmapSvg: renderFeaStressHeatmapSvg(mesh, solved, { title: `${label} von Mises Stress` }) } : {}),
   };
 }
@@ -470,6 +495,8 @@ export interface AnalyzeThermalReport {
   readonly recommendedResolution?: readonly [number, number, number] | null;
   readonly warnings?: readonly string[];
   readonly meshConvergence?: ThermalMeshConvergenceReport;
+  readonly meshConvergencePolicy?: MeshConvergencePolicy;
+  readonly evidence?: EvidenceReport;
 }
 
 const THERMAL_FACE_ALIASES: Readonly<Record<string, ThermalBoundaryFace>> = Object.freeze({
@@ -750,6 +777,21 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
           meshConvergence,
         }
       : {}),
+    meshConvergencePolicy: DEFAULT_MESH_CONVERGENCE_POLICY,
+    evidence: buildAnalysisEvidenceReport({
+      kind: 'thermal',
+      passed,
+      observation: {
+        metric: 'max_temp_c',
+        observed: roundNum(solved.maxTempC, 4),
+        ...(maxAllowedTempC !== null ? { expected: roundNum(maxAllowedTempC, 4) } : {}),
+        unit: 'C',
+      },
+      doc,
+      convergenceSweepRun: !!meshConvergence,
+      meshConverged: meshConvergence?.meshConverged,
+      convergenceThresholdPct,
+    }),
   };
 }
 
@@ -798,6 +840,7 @@ export interface AnalyzeDfmReport {
     readonly recommendedClampingForceKN: number;
   };
   readonly recommendations: readonly string[];
+  readonly evidence?: EvidenceReport;
 }
 
 export function analyzeDfmForDoc(doc: StudioDoc, input: AnalyzeDfmInput = {}): AnalyzeDfmReport {
@@ -885,6 +928,16 @@ export function analyzeDfmForDoc(doc: StudioDoc, input: AnalyzeDfmInput = {}): A
       recommendedClampingForceKN: roundNum(mold.recommendedClampingForceKN, 2),
     },
     recommendations,
+    evidence: buildAnalysisEvidenceReport({
+      kind: 'dfm',
+      passed,
+      observation: {
+        metric: 'dfm_passed',
+        observed: passed,
+        expected: true,
+      },
+      doc,
+    }),
   };
 }
 
@@ -896,6 +949,9 @@ export interface AnalyzeToleranceInput {
   readonly targetCpk?: number;
   readonly monteCarloSamples?: number;
   readonly seed?: number;
+  /** Optional document to bind this tolerance evidence report against. */
+  readonly doc?: StudioDoc;
+  readonly specCanonical?: string;
 }
 
 export interface AnalyzeToleranceReport {
@@ -932,6 +988,7 @@ export interface AnalyzeToleranceReport {
   }[];
   readonly targetCpk: number;
   readonly passed: boolean;
+  readonly evidence?: EvidenceReport;
 }
 
 export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeToleranceReport {
@@ -998,5 +1055,16 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
     })),
     targetCpk: roundNum(targetCpk, 4),
     passed,
+    evidence: buildAnalysisEvidenceReport({
+      kind: 'tolerance',
+      passed,
+      observation: {
+        metric: cpk !== null ? 'cpk' : 'passes_spec',
+        observed: cpk !== null ? roundNum(cpk, 4) : passed,
+        expected: cpk !== null ? roundNum(targetCpk, 4) : true,
+      },
+      doc: input.doc,
+      specCanonical: input.specCanonical,
+    }),
   };
 }
