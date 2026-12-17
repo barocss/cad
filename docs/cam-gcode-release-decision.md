@@ -1,36 +1,33 @@
-# CAM Machine / Post-Processor / G-Code Release Gate Decision (`#4712`)
+# CAM G-code Release Scope Decision
+
+- **Issue**: `#4712`
+- **Status**: Proposed (Gated Preview / Verified Export Policy)
+- **Related Contract**: `docs/cnc-safety-contract.md`
+- **Kernel Modules**:
+  - `packages/barocss-cad-cae/src/cam/machine-definition.ts`
+  - `packages/barocss-cad-cae/src/cam/post-processor.ts`
+  - `packages/barocss-cad-cae/src/cam/gcode-release-gate.ts`
 
 ## Decision
 
-BaroCSS opens G-code generation in **staged mode** rather than unconditional production export:
+Keep production G-code emission **gated by verification evidence** rather than either permanently disabled or unconditionally open:
 
-1. **Default (`preview`, `notForProduction: true`)**: Machine selection, post-processor dialect selection (`fanuc` / `grbl` / `linuxcnc`), and G-code preview text remain available to all users, always stamped with `NOT FOR PRODUCTION` (`GCODE_PREVIEW_BANNER`) and operator responsibility notice (`docs/cnc-safety-contract.md`).
-2. **Verified Preview (`verified`, `notForProduction: true`)**: When all three automated verification checks (`zmap-simulation`, `clearance-validation`, `gcode-replay`) run and pass (`PASS`) under `mode: 'preview'`, the artifact is promoted to `verified` while retaining preview marking until explicitly released.
-3. **Gated Export (`releasable`, `notForProduction: false`)**: Production export requires `mode: 'release'` with:
-   - All three verification checks passing (`gougeCount === 0`, `rapidCollisionCount === 0`, `clearance.ok === true`, `replay.ok === true`) and zero policy bypasses.
-   - SHA-256 hash binding (`gcodeSha256`, `evidenceSha256`, `releaseBundleSha256`) verified via `verifyGCodeReleaseBinding`.
-   - Machine-limit validation (`validateToolpathAgainstMachine` / `validateGCodeAgainstMachine`) passing against the selected machine definition.
-   - Any missing/failed check throws `CamGCodeReleaseGateError` with structured reasons; explicit `bypass.reason` keeps the output in `preview` (`notForProduction: true`) with an audit trail in both header comments and metadata.
+1. **Preview mode (`preview`)**: Allow Studio CAM Beta users to select a machine definition (`machine-definition.ts`) and post-processor dialect (`fanuc` / `grbl` / `linuxcnc` in `post-processor.ts`) and inspect generated G-code with the mandatory `NOT FOR PRODUCTION` banner (`GCODE_PREVIEW_BANNER`).
+2. **Verified mode (`verified`)**: Require passing evidence for all three automated checks enforced by `gcode-release-gate.ts`:
+   - Z-map stock removal simulation (`simulateCutZMap`)
+   - Toolpath clearance validation (`validateCamToolpathClearance`)
+   - Emitted G-code rapid-clearance replay (`validateGCodeRapidClearance`)
+3. **Release mode (`releasable`)**: Require `verified` evidence plus SHA-256 export hash binding (`computeExportSha256`) and operator acknowledgement of `CNC_VERIFICATION_AID_NOTICE`. Unverified programs are refused with explicit check failure reasons; any bypass requires a non-empty audit reason (`CamGCodePolicyBypassInput`).
 
 ## Rationale
 
-- **Competitive clarity without hiding safety limits**: Showing machine/post selection and watermarked preview G-code directly answers the "no G-code" positioning gap while keeping the honest verification boundary from `docs/cnc-safety-contract.md`.
-- **Reuse existing kernel modules**: All required primitives already exist in `@barocss/cad-cae/cam`:
-  - `packages/barocss-cad-cae/src/cam/machine-definition.ts`: `BUILTIN_MACHINE_DEFINITIONS`, `validateToolpathAgainstMachine`, `validateGCodeAgainstMachine`
-  - `packages/barocss-cad-cae/src/cam/post-processor.ts`: `BUILTIN_POST_CONFIGS`, `getBuiltinPostConfig`, `resolvePostConfig`
-  - `packages/barocss-cad-cae/src/cam/gcode-release-gate.ts`: `emitGatedGCode`, `verifyGCodeReleaseBinding`, `CamGCodeReleaseGateError`, `GCODE_PREVIEW_BANNER`
-- **Commercial packaging alignment**: Free/local preview and watermarked inspection stay accessible; cloud-managed job approval, signed release bundles, and audit archives can attach cleanly to `releasable` artifacts (`releaseBundleSha256`).
+- Prevents silent unsafe CNC output while removing the positioning gap caused by hiding already-implemented kernel machine/post/gate modules.
+- Reuses the existing `barocss-cam-gate-v1` policy contract without inventing a separate studio-side gate.
+- Leaves external RS-274 / Haas / Fanuc `.nc` backplotting scoped separately (`#3464`).
 
-## Integration Flow (for `barocss/cad-studio` CAM Beta)
+## Integration Flow
 
-1. Select machine definition from `BUILTIN_MACHINE_DEFINITIONS` (or validated custom JSON via `deserializeMachineDefinition`).
-2. Select post dialect (`fanuc`, `grbl`, `linuxcnc`) via `resolvePostConfig`.
-3. Generate toolpaths via `@barocss/cad-cae/cam` (`buildCamJobFromFeatures` / `cam-toolpath.ts` / `cam-operations-25d.ts`).
-4. Validate toolpath limits via `validateToolpathAgainstMachine`.
-5. Call `emitGatedGCode` with `mode: 'preview'` for inspection or `mode: 'release'` for gated export; validate emitted G-code via `validateGCodeAgainstMachine`.
-6. On refusal (`CamGCodeReleaseGateError` or machine-limit violations), block export and display the returned violation codes/messages directly.
-
-## Out of Scope
-
-- External G-code backplotting remains tracked separately in `#3464`.
-- Automated checks are verification aids only and never certify physical machining safety (`docs/cnc-safety-contract.md`).
+1. Select machine definition and post dialect in Studio CAM Beta.
+2. Generate candidate program through `post-processor.ts`.
+3. Evaluate `gcode-release-gate.ts` policy state (`preview` / `verified` / `releasable`).
+4. Block release export and display structured failure reasons whenever any required check fails.
