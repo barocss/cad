@@ -37,6 +37,7 @@ import {
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, exportStudioStep, partBreps, stlFor, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { meshToStl } from '@barocss/cad-model/engine/stl';
+import { draftWarning, unconfirmed, unitAssumptions } from '@barocss/cad-model/chat/drafts';
 import { drawingInputs } from '@barocss/cad-model/drawing/inputs';
 import { issueContext } from '@barocss/cad-model/drawing/issues';
 import { buildSheets } from '@barocss/cad-model/drawing/sheetSet';
@@ -105,6 +106,8 @@ export interface ExportOptions {
   orientation?: SheetOrientation;
   /** Include dashed hidden edges in drawing exports. Default: `true`. */
   hiddenLines?: boolean;
+  /** Opt-in strict grounding mode: throws `GROUNDING_UNCONFIRMED` if any draft dimension is unconfirmed. */
+  strictGrounding?: boolean;
 }
 
 export interface ExportResult {
@@ -492,7 +495,45 @@ export function buildDocumentStlBytes(
 }
 
 /** Exports an evaluated `StudioDoc` to STEP, STL, GLB, SVG, DXF, or PDF cleanly and atomically. */
+function withGroundingMetadata(
+  result: ExportResult,
+  unconfirmedKeys: readonly string[],
+  groundingWarnings: readonly string[],
+): ExportResult {
+  if (groundingWarnings.length === 0) return result;
+  return {
+    ...result,
+    metadata: {
+      ...(result.metadata ?? {}),
+      warnings: [...groundingWarnings],
+      grounding: {
+        unconfirmedCount: unconfirmedKeys.length,
+        unconfirmedKeys: [...unconfirmedKeys],
+        warnings: [...groundingWarnings],
+      },
+    },
+  };
+}
+
 export function exportDocument(doc: StudioDoc, options: ExportOptions): ExportResult {
+  const openDraftDims = unconfirmed(doc);
+  const draftWarn = draftWarning(doc);
+  const groundingWarnings = [
+    ...(draftWarn ? [draftWarn] : []),
+    ...unitAssumptions(doc),
+  ];
+  const unconfirmedKeys = openDraftDims.map(d => d.key);
+  if (options.strictGrounding === true && openDraftDims.length > 0) {
+    throw new CliRefusalError({
+      code: 'GROUNDING_UNCONFIRMED',
+      message: draftWarn ?? 'Unconfirmed draft dimensions block strict export.',
+      details: { unconfirmedKeys, warnings: groundingWarnings },
+    });
+  }
+  return withGroundingMetadata(exportDocumentInner(doc, options), unconfirmedKeys, groundingWarnings);
+}
+
+function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResult {
   const format = options.format;
   const safeOut = sanitizeExportTargetPath(options.out);
   const docName = sanitizeExportFileStem(
