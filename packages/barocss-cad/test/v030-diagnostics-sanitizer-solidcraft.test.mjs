@@ -91,7 +91,7 @@ test('#26915 #30409 BUDGET refusals carry standardized KernelDiagnostic across D
     },
   );
 
-  // 3. Assembly parts budget (> 4)
+  // 3. Assembly parts budget (> 1024)
   assert.throws(
     () => evaluateCadAssembly({
       schema: 'barocss-cad-assembly',
@@ -101,15 +101,15 @@ test('#26915 #30409 BUDGET refusals carry standardized KernelDiagnostic across D
       lengthUnit: 'mm',
       rotationUnit: 'deg',
       frame: 'assembly-space-xyz',
-      parts: [{}, {}, {}, {}, {}],
+      parts: Array.from({ length: 1025 }, () => ({})),
       instances: [],
     }),
     err => {
       assert.equal(err.code, 'BUDGET');
       const d = kernelDiagnosticOf(err);
       assert.equal(d?.diagnosticCode, 'ASSEMBLY_BUDGET_EXCEEDED');
-      assert.equal(d?.measured, 5);
-      assert.equal(d?.limit, 4);
+      assert.equal(d?.measured, 1025);
+      assert.equal(d?.limit, 1024);
       assert.equal(d?.unit, 'count');
       assert.ok(typeof d?.recoveryHint === 'string' && d.recoveryHint.length > 0);
       return true;
