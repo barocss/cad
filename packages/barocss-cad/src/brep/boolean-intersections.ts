@@ -501,7 +501,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const lo: XY = [minX - mx, minY - my], hi: XY = [maxX + mx, maxY + my], s = f.surf;
       // A patch ends at its domain: the march stops exactly there (its boundary is the face's edge).
       if (s.kind === 'nurbs') { const u0 = s.U[0] * s.ku, u1 = s.U[1] * s.ku, v0 = s.V[0] * s.kv, v1 = s.V[1] * s.kv;
-        lo[0] = Math.max(lo[0], Math.min(u0, u1)); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = Math.max(lo[1], Math.min(v0, v1)); hi[1] = Math.min(hi[0], Math.max(v0, v1)); }
+        lo[0] = Math.max(lo[0], Math.min(u0, u1)); hi[0] = Math.min(hi[0], Math.max(u0, u1)); lo[1] = Math.max(lo[1], Math.min(v0, v1)); hi[1] = Math.min(hi[1], Math.max(v0, v1)); }
       const made: [XY, XY] = [lo, hi]; marchBoxes.set(f, made); return made; };
     const diag = Math.min(len(sub(fa.max, fa.min)), len(sub(fb.max, fb.min)));
     // Two general faces on one surface (a torus and its copy turned about its axis, or a sub-patch sitting
