@@ -881,18 +881,31 @@ function planCorners(spec: CornerSpec, points: readonly Point[], pairs: readonly
     plan.report[first.member].push({ end: endName(first.end), point: p, kind: 'through', with: order[1], extended: run0 });
     // Each next member is trimmed to the envelopes of all before it, each as trimmed itself (its own envelope less the
     // earlier ones, the piece reaching its own way kept): exactly the space the earlier members take, no more.
-    const E = 3 * Rmax + 1, taken: Solid[] = [envelopeAround(P0, points[pairs[first.member][0]], lengths[first.member], { end: first.end }, run0, E, `${at}_env${first.member}`)];
+    const E = 3 * Rmax + 1, taken: { solid: Solid; inDir: Point }[] = [{ solid: envelopeAround(P0, points[pairs[first.member][0]], lengths[first.member], { end: first.end }, run0, E, `${at}_env${first.member}`), inDir: in0 }];
     const capAtJoint = canCapOrderedEnvelope(order.map(m => byMember.get(m)!), points, pairs, lengths, places, there, run0, E);
+    const bisectorBetween = (inSelf: Point, inOther: Point): { o: Point; n: Point } | undefined => {
+      const diff = sub(inSelf, inOther);
+      const l = len(diff);
+      return l > 1e-6 ? { o: there, n: scale(diff, 1 / l) } : undefined;
+    };
     order.slice(1).forEach((m, r) => {
       const e = byMember.get(m)!, inE = e.end ? places[m].u : scale(places[m].u, -1), away = scale(inE, -1);
       plan.extend[m][e.end] = 2 * Rmax + 1;
-      for (const solid of taken) plan.subtract[m].push({ solid, name: `${endName(e.end)}.trim`, keepFrom: there, toward: away });
+      for (const entry of taken) {
+        const bisector = bisectorBetween(inE, entry.inDir);
+        plan.subtract[m].push({ solid: entry.solid, name: `${endName(e.end)}.trim`, keepFrom: there, toward: away, ...(bisector ? { bisector } : {}) });
+      }
       plan.report[m].push({ end: endName(e.end), point: p, kind: 'trim', with: order[r], rank: r + 1, against: order.slice(0, r + 1) });
       if (r + 2 < order.length) {
         // (At the capped joint, D178: the envelope stops at the joint and takes no Boolean; see canCapOrderedEnvelope.)
         let env = envelopeAround(places[m], points[pairs[m][0]], lengths[m], { end: e.end }, capAtJoint ? 0 : plan.extend[m][e.end], E, `${at}_env${m}`);
-        if (!capAtJoint) for (const solid of taken) env = keepFarthest(boolean(env, solid, 'difference', `${at}_env${m}`), there, away);
-        taken.push(env);
+        if (!capAtJoint) {
+          for (const entry of taken) {
+            const bisector = bisectorBetween(inE, entry.inDir);
+            env = keepFarthest(subtractWithBisectorFallback(env, entry.solid, `${at}_env${m}`, undefined, bisector, lengths[m] + 2 * E + 2), there, away);
+          }
+        }
+        taken.push({ solid: env, inDir: inE });
       }
     });
   }
@@ -1011,7 +1024,9 @@ function teeOrButt(plan: EndsPlan, envelope: boolean, PT: MemberPlace, PO: Membe
   }
   if (envelope) {
     plan.extend[O.member][O.end] = 2 * Rmax + 1;
-    plan.subtract[O.member].push({ solid: envelopeAround(PT, T0, LT, where, on, 3 * Rmax + 1, `${id}_m${O.member}_on${T}`), name: `${endName(O.end)}.cope`, keepFrom: at, toward: scale(inO, -1) });
+    const copeDiff = inT ? sub(inO, inT) : null, copeDiffLen = copeDiff ? len(copeDiff) : 0;
+    const copeBisector = copeDiff && copeDiffLen > 1e-6 ? { o: at, n: scale(copeDiff, 1 / copeDiffLen) } : undefined;
+    plan.subtract[O.member].push({ solid: envelopeAround(PT, T0, LT, where, on, 3 * Rmax + 1, `${id}_m${O.member}_on${T}`), name: `${endName(O.end)}.cope`, keepFrom: at, toward: scale(inO, -1), ...(copeBisector ? { bisector: copeBisector } : {}) });
     plan.report[O.member].push({ end: endName(O.end), point: p, kind: 'cope', with: T });
     return;
   }
@@ -1161,7 +1176,37 @@ type MemberEnds = { readonly extend: readonly [number, number]; readonly cuts: r
  * left, the one reaching farthest from `keepFrom` along `toward` (its own length's way) is kept. `mustTouch`: refused
  * `TRIM_MISSES` when nothing is taken.
  */
-type MemberSubtract = { readonly solid: Solid; readonly name: string; readonly keepFrom: Point; readonly toward: Point; readonly mustTouch?: boolean; readonly edgeFitTolerance?: number };
+type MemberSubtract = { readonly solid: Solid; readonly name: string; readonly keepFrom: Point; readonly toward: Point; readonly mustTouch?: boolean; readonly edgeFitTolerance?: number; readonly bisector?: { readonly o: Point; readonly n: Point } };
+
+/**
+ * Subtract a trimming envelope from a member or envelope; if a concave section (e.g. an i-beam) lets the extended
+ * far stub sneak through the cutter's recess and pinch back onto the kept piece along a tangent line (#4428),
+ * pre-clip the far stub on the bisector half-space (keeping the member's own side) and retry the exact difference.
+ */
+function subtractWithBisectorFallback(
+  target: Solid,
+  cutter: Solid,
+  id: string,
+  edgeFitTolerance: number | undefined,
+  bisector: { readonly o: Point; readonly n: Point } | undefined,
+  halfSize: number,
+): Solid {
+  try {
+    return boolean(target, cutter, 'difference', id, edgeFitTolerance);
+  } catch (err) {
+    if (
+      bisector
+      && err instanceof BrepError
+      && /touches itself|touch along a line|touch along an edge/.test(err.message)
+    ) {
+      const x = unit(cross(bisector.n, Math.abs(bisector.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+      const y = cross(bisector.n, x);
+      const clipped = boolean(target, obliqueHalf(bisector.o, bisector.n, x, y, halfSize, true, `${id}_bisect`, `${id}.bisect`), 'intersection', `${id}_clip`);
+      return boolean(clipped, cutter, 'difference', id, edgeFitTolerance);
+    }
+    throw err;
+  }
+}
 /** A solid in several pieces: the one reaching farthest from `from` along `toward` (one piece: itself). */
 function keepFarthest(s: Solid, from: Point, toward: Point): Solid {
   if (s.kind !== 'brep') return s;
@@ -1210,7 +1255,7 @@ function buildMember(given: MemberShape, o: MemberLook & { start: Point; end: Po
   if (cut.kind === 'brep' && cut.brep.bodies.length !== 1) throw new CadPartError('GEOMETRY', o.at, `[TRIM_LEAVES_PIECES] cut at its corners, member ${o.frame?.member ?? ''} is in ${cut.brep.bodies.length} pieces`);
   // Then the solids taken from it (envelopes, bodies): of the pieces left, the one reaching farthest its own way is kept.
   for (const t of o.ends.subtract) {
-    const before = t.mustTouch ? volumeOfSolid(cut) : 0, next = boolean(cut, t.solid, 'difference', `${o.at}_${t.name}`.replace(/\./g, '_'), t.edgeFitTolerance);
+    const before = t.mustTouch ? volumeOfSolid(cut) : 0, next = subtractWithBisectorFallback(cut, t.solid, `${o.at}_${t.name}`.replace(/\./g, '_'), t.edgeFitTolerance, t.bisector, R);
     if (empty(next)) throw new CadPartError('PARAMETER', o.at, `[TRIM_EMPTY] member ${o.frame?.member ?? ''}: nothing is left of it`);
     const pieces = next.kind === 'brep' ? splitBodies(next.brep) : null;
     cut = pieces && pieces.length > 1 ? { kind: 'brep', brep: farthestPiece(pieces, t.keepFrom, t.toward) } : next;

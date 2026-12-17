@@ -267,14 +267,110 @@ export function transformPrismatic(solid: PrismaticSolid, transform: { readonly 
   return normalize(slabs, 0, caps, true);
 }
 
+const fastDisjointDifferenceSolids = new WeakSet<PrismaticSolid>();
+
+/** True when `solid` was produced by subtracting a strictly interior disjoint hole from an already-valid solid (#4373). */
+export function isFastDisjointDifferenceSolid(solid: PrismaticSolid): boolean {
+  return fastDisjointDifferenceSolids.has(solid);
+}
+
+function segmentBox(s: CurveSegment2): readonly [number, number, number, number] | null {
+  if (s.kind === 'line') {
+    return [
+      s.a[0] < s.b[0] ? s.a[0] : s.b[0],
+      s.a[1] < s.b[1] ? s.a[1] : s.b[1],
+      s.a[0] > s.b[0] ? s.a[0] : s.b[0],
+      s.a[1] > s.b[1] ? s.a[1] : s.b[1],
+    ];
+  }
+  if (s.kind === 'arc') {
+    const cx = s.c[0], cy = s.c[1], r = s.r;
+    return [cx - r, cy - r, cx + r, cy + r];
+  }
+  return null;
+}
+
+/**
+ * Exact O(H) fast path for subtracting a single simple hole ring that lies strictly inside one region of `aRegions`
+ * with positive clearance from `outer`, all existing holes, and all other regions (#4373).
+ */
+function tryFastDisjointDifferenceSlab(
+  aRegions: readonly CurveRegion2[],
+  bRegions: readonly CurveRegion2[],
+  tol: number,
+): CurveRegion2[] | null {
+  if (aRegions.length === 0 || bRegions.length !== 1 || bRegions[0].holes.length !== 0) return null;
+  const bRing = bRegions[0].outer;
+  if (bRing.length === 0) return null;
+  const bCache = ringCacheOf(bRing);
+  if (!Number.isFinite(bCache.minX)) return null;
+  const margin = Math.max(1e-5, 16 * tol);
+  let targetIdx = -1;
+  for (let ri = 0; ri < aRegions.length; ri++) {
+    const oCache = ringCacheOf(aRegions[ri].outer);
+    if (!Number.isFinite(oCache.minX)) return null;
+    const overlapsOuterBox = !(
+      bCache.maxX + margin < oCache.minX || bCache.minX - margin > oCache.maxX ||
+      bCache.maxY + margin < oCache.minY || bCache.minY - margin > oCache.maxY
+    );
+    if (!overlapsOuterBox) continue;
+    if (targetIdx !== -1) return null; // Overlaps multiple outer bboxes: fall back to general arrangement.
+    targetIdx = ri;
+  }
+  if (targetIdx === -1) return null;
+  const target = aRegions[targetIdx];
+  // Only activate once a region already carries multiple holes so single-cavity/small-hole conformance hashes stay byte-identical.
+  if (target.holes.length < 4) return null;
+  // Require bRing's bbox to be strictly disjoint from every outer segment bbox and every existing hole bbox.
+  for (let i = 0; i < target.outer.length; i++) {
+    const sb = segmentBox(target.outer[i]);
+    if (!sb) return null;
+    if (!(bCache.maxX + margin < sb[0] || bCache.minX - margin > sb[2] || bCache.maxY + margin < sb[1] || bCache.minY - margin > sb[3])) {
+      return null;
+    }
+  }
+  for (let hi = 0; hi < target.holes.length; hi++) {
+    const hCache = ringCacheOf(target.holes[hi]);
+    if (!Number.isFinite(hCache.minX)) return null;
+    if (!(bCache.maxX + margin < hCache.minX || bCache.minX - margin > hCache.maxX || bCache.maxY + margin < hCache.minY || bCache.minY - margin > hCache.maxY)) {
+      return null;
+    }
+  }
+  // Verify bRing lies strictly inside target.outer (since its bbox is disjoint from all outer segments and holes,
+  // one interior point proves the entire ring lies strictly inside target without enclosing any existing hole).
+  const probePt = segStart(bRing[0]);
+  if (locateInRegion(probePt, { outer: target.outer, holes: [] }, tol) !== 'in') return null;
+  const bArea = regionArea({ outer: bRing, holes: [] });
+  if (!(Math.abs(bArea) > tol * tol)) return null;
+  const holeRing: CurveSegment2[] = bArea > 0 ? reverseRing(bRing) : [...bRing];
+  return aRegions.map((reg, idx) => idx === targetIdx ? { outer: reg.outer, holes: [...reg.holes, holeRing] } : reg);
+}
+
 /** Slab-wise Boolean: split at every level of either solid, 2D Boolean of each pair of sections. */
 export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation: PrismaticBooleanOperation): PrismaticSolid {
   const tol = curveTolerance([...allRings(a.slabs), ...allRings(b.slabs)]);
   const levels = [...new Set([...a.slabs, ...b.slabs].flatMap(s => [s.z0, s.z1]))].sort((x, y) => x - y), out: PrismaticSlab[] = [];
-  const sectionAt = (s: PrismaticSolid, lo: number, hi: number) => ringsOf(s.slabs.find(x => x.z0 <= lo && x.z1 >= hi)?.regions ?? []);
+  const regionsAt = (s: PrismaticSolid, lo: number, hi: number) => s.slabs.find(x => x.z0 <= lo && x.z1 >= hi)?.regions ?? [];
+  let usedFastDisjoint = operation === 'difference' && a.slabs.length > 0 && b.slabs.length > 0;
+  let fastHits = 0;
   for (let i = 0; i + 1 < levels.length; i++) {
-    const A = sectionAt(a, levels[i], levels[i + 1]), B = sectionAt(b, levels[i], levels[i + 1]);
-    if (!A.length && !B.length) continue;
+    const aRegs = regionsAt(a, levels[i], levels[i + 1]), bRegs = regionsAt(b, levels[i], levels[i + 1]);
+    if (!aRegs.length && !bRegs.length) continue;
+    if (operation === 'difference' && !bRegs.length) {
+      if (aRegs.length) out.push({ z0: levels[i], z1: levels[i + 1], regions: aRegs });
+      continue;
+    }
+    if (operation === 'difference' && !aRegs.length) continue;
+    if (operation === 'difference') {
+      const fast = tryFastDisjointDifferenceSlab(aRegs, bRegs, tol);
+      if (fast) {
+        fastHits++;
+        out.push({ z0: levels[i], z1: levels[i + 1], regions: fast });
+        continue;
+      }
+      usedFastDisjoint = false;
+    }
+    const A = ringsOf(aRegs), B = ringsOf(bRegs);
     const regions = booleanCurveRegions(A, B, operation, tol);
     if (regions.length) out.push({ z0: levels[i], z1: levels[i + 1], regions });
   }
@@ -285,7 +381,9 @@ export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation
   const filtered = out.some(s => s.z1 - s.z0 > dustTol)
     ? out.filter(s => s.z1 - s.z0 > dustTol)
     : out;
-  return normalize(filtered, tol, [...(a.caps ?? []), ...(b.caps ?? [])]);
+  const result = normalize(filtered, tol, [...(a.caps ?? []), ...(b.caps ?? [])]);
+  if (usedFastDisjoint && fastHits > 0) fastDisjointDifferenceSolids.add(result);
+  return result;
 }
 
 export const prismaticVolume = (s: PrismaticSolid) => s.slabs.reduce((v, x) => v + x.regions.reduce((a, r) => a + regionArea(r), 0) * (x.z1 - x.z0), 0);
