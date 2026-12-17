@@ -31,6 +31,25 @@ export interface KicadPcbHoleState {
   readonly faceName?: string;
 }
 
+export type KicadPcbThermalProvenance = 'manual' | 'datasheet' | 'estimated';
+
+export interface KicadPcbComponentThermalSpec {
+  /** Dissipated electrical/thermal power in Watts (>= 0). */
+  readonly powerW: number;
+  /** Optional declared junction-to-ambient thermal resistance (deg C / W, > 0). */
+  readonly thetaJaCPerW?: number;
+  /** Optional declared junction-to-case thermal resistance (deg C / W, > 0). */
+  readonly thetaJcCPerW?: number;
+  /** Optional maximum allowable junction temperature in deg C (defaults to 105 deg C when omitted). */
+  readonly maxJunctionTempC?: number;
+  /** Provenance of the declared thermal parameters. */
+  readonly source: KicadPcbThermalProvenance;
+  /** Optional reference note (e.g. datasheet section or measurement setup). */
+  readonly sourceNote?: string;
+  /** Optional ISO-8601 timestamp when the declaration was recorded. */
+  readonly declaredAt?: string;
+}
+
 export interface KicadPcbComponentState {
   readonly id: string;
   readonly instanceId: string;
@@ -43,6 +62,8 @@ export interface KicadPcbComponentState {
   readonly heightMM: number;
   readonly sourceKind: 'step' | 'embedded-step' | 'vrml' | 'embedded-vrml' | 'parametric';
   readonly modelPath?: string;
+  /** Optional declared thermal dissipation and resistance specification (#4479). */
+  readonly thermal?: KicadPcbComponentThermalSpec;
 }
 
 export interface KicadPcbDocState {
