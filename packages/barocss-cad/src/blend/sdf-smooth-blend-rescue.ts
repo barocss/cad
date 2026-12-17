@@ -7,7 +7,6 @@
  */
 
 import { checkBrep, type Brep } from '../brep/brep-core.js';
-import { exportStep } from '../io/step.js';
 import { convertMeshToCad } from '../mesh/mesh-to-cad.js';
 import { repairMesh } from '../mesh/mesh-repair.js';
 import { nearestDistance2, triangleBvh } from '../mesh/triangle-bvh.js';
@@ -36,8 +35,8 @@ export interface SdfSmoothBlendRescueRequest {
   readonly jitterOrigin?: boolean;
   /** Run repairMesh() before convertMeshToCad() (default: true). */
   readonly runMeshRepair?: boolean;
-  /** Verify STEP AP214/AP242 export on restored B-Rep (default: true). */
-  readonly verifyStepExport?: boolean;
+  /** Optional STEP exporter callback (injected by caller to keep Layer 0 blend/ independent of io/). */
+  readonly exportStep?: (brep: Brep, name: string) => string;
 }
 
 export interface SdfSmoothBlendRescueMetrics {
@@ -259,9 +258,9 @@ export function evaluateSdfSmoothBlendRescue(
 
   let stepExportOk = false;
   let stepSizeKb = 0;
-  if (restoredBrep && request.verifyStepExport !== false) {
+  if (restoredBrep && request.exportStep) {
     try {
-      const stepText = exportStep([restoredBrep], { name: request.caseId, validationProperties: false });
+      const stepText = request.exportStep(restoredBrep, request.caseId);
       stepExportOk = stepText.includes('END-ISO-10303-21;');
       stepSizeKb = Number((stepText.length / 1024).toFixed(1));
     } catch {
