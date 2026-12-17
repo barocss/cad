@@ -55,6 +55,8 @@ export interface EquationSurface3DResult {
   readonly refinementPasses: number;
   readonly maxDeviationMM: number;
   readonly rmsDeviationMM: number;
+  readonly toleranceMM: number;
+  readonly toleranceMet: boolean;
   readonly valid: boolean;
   readonly checkReport: BrepCheckReport;
 }
@@ -654,6 +656,7 @@ export function buildEquationSurface3D(req: EquationSurface3DRequest): EquationS
   const surface = eqSurfPlainToKernelSurface(fitted!, `${bodyId}_surface`);
   const brep = eqSurfBuildSingleFaceBrep(surface, bodyId);
   const checkReport = checkBrep(brep, { strict: true });
+  const toleranceMet = maxDev <= tolMM;
 
   return {
     brep,
@@ -664,7 +667,9 @@ export function buildEquationSurface3D(req: EquationSurface3DRequest): EquationS
     refinementPasses: passes,
     maxDeviationMM: maxDev,
     rmsDeviationMM: rmsDev,
-    valid: checkReport.valid,
+    toleranceMM: tolMM,
+    toleranceMet,
+    valid: checkReport.valid && toleranceMet,
     checkReport,
   };
 }
