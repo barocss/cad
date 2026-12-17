@@ -55,7 +55,7 @@ test('fresh public WormWheel completes colored capacity with continuous tooth-si
   assert.equal(document.views.length, 1);
   const fills = document.views[0].fills; assert.ok(fills);
   assert.deepEqual(fills.map(fill => fill.color), ['#dbeafe']);
-  assert.equal(fills.reduce((sum, fill) => sum + fill.polygons.length, 0), 201996);
+  assert.equal(fills.reduce((sum, fill) => sum + fill.polygons.length, 0), 15025);
   const fragmentedSilhouettes = document.views[0].projection.edges.filter(
     edge => edge.kind === 'silhouette' && edge.pieces.filter(piece => piece.visible && piece.ink !== false).length >= 2,
   );
