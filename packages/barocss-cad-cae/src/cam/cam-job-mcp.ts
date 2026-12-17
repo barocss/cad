@@ -447,13 +447,11 @@ export function emitCamJobGCode(
       ? {
           stock: spec.stock,
           clearance: {
-            safeZMM: spec.params.safeZMM,
+            stock: spec.stock,
           },
         }
       : {
-          clearance: {
-            safeZMM: spec.params.safeZMM,
-          },
+          clearance: {},
         },
   });
   return {
