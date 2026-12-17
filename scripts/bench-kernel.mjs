@@ -246,10 +246,10 @@ async function loadKernelModules() {
 function makeBoxPolygon(x0, y0, x1, y1) {
   return {
     outer: [
-      { x: x0, y: y0 },
-      { x: x1, y: y0 },
-      { x: x1, y: y1 },
-      { x: x0, y: y1 },
+      [x0, y0],
+      [x1, y0],
+      [x1, y1],
+      [x0, y1],
     ],
     holes: [],
   };
@@ -257,10 +257,10 @@ function makeBoxPolygon(x0, y0, x1, y1) {
 
 function makeRectProfile(w, h) {
   return [
-    { kind: 'line', from: [0, 0], to: [w, 0] },
-    { kind: 'line', from: [w, 0], to: [w, h] },
-    { kind: 'line', from: [w, h], to: [0, h] },
-    { kind: 'line', from: [0, h], to: [0, 0] },
+    { kind: 'line', start: [0, 0], end: [w, 0] },
+    { kind: 'line', start: [w, 0], end: [w, h] },
+    { kind: 'line', start: [w, h], end: [0, h] },
+    { kind: 'line', start: [0, h], end: [0, 0] },
   ];
 }
 
@@ -300,7 +300,7 @@ export async function runKernelBenchmarks(options = {}) {
 
     let timeline = mod.createCowRollmarkTimeline(boxA, 'initial');
     for (let i = 1; i <= 100; i++) {
-      timeline = mod.commitRollmark(timeline, { id: `rm-${i}` });
+      timeline = mod.commitRollmark(timeline, { featureId: `rm-${i}` });
     }
     const memProfile = mod.measureCowMemoryProfile(timeline);
     const memReduction = Math.round(memProfile.memoryReductionPercent * 100) / 100;
