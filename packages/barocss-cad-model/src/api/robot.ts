@@ -10,6 +10,17 @@ import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjc
 import type { MotionLimits, MotionPath } from '../robot/motion';
 import { GravityExperiment } from './experiment';
 import type { GravityExperimentOptions } from './experimentInput';
+import type { MjcfActuatorKind, MjcfExportOptions, MjcfJointExportControl } from '../robot/mjcf';
+import type { RobotActuatorKind, UrdfExportOptions, UrdfJointExportControl } from '../robot/urdf';
+
+export type {
+  MjcfActuatorKind,
+  MjcfExportOptions,
+  MjcfJointExportControl,
+  RobotActuatorKind,
+  UrdfExportOptions,
+  UrdfJointExportControl,
+};
 
 export class Robot {
   readonly #doc: StudioDoc;
@@ -57,8 +68,8 @@ export class Robot {
   gravityExperiment(options: GravityExperimentOptions): GravityExperiment { return new GravityExperiment(this.#doc, options); }
 
   /** `assembly.urdf` and `assembly.mjcf`: the robot as URDF or MJCF, checked — the tools' replies, each file's data beside it. */
-  urdf(name = 'robot') { return urdfOf(this.#doc, name); }
-  mjcf(name = 'robot') { return mjcfOf(this.#doc, name); }
+  urdf(name = 'robot', options?: UrdfExportOptions) { return urdfOf(this.#doc, name, options); }
+  mjcf(name = 'robot', options?: MjcfExportOptions) { return mjcfOf(this.#doc, name, options); }
   /** The robot as SDF and as USD (.usda), as the studio's Export menu writes them. */
   sdf(name = 'robot') { return sdfOf(this.#doc, name); }
   usd(name = 'robot') { return usdOf(this.#doc, name); }

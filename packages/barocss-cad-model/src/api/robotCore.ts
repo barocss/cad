@@ -15,7 +15,8 @@ import { readMjcf } from '../robot/mjcfCheck';
 import { exportSdf } from '../robot/sdf';
 import { exportUsd } from '../robot/usd';
 import { closeLoops, closureOfDoc, loopCloserOf } from '../robot/loop';
-import type { MjcfClosure } from '../robot/mjcf';
+import type { MjcfClosure, MjcfExportOptions } from '../robot/mjcf';
+import type { UrdfExportOptions } from '../robot/urdf';
 import { readRobot, type JointSettings, type JointTree, type RobotSettings } from '../robot/joints';
 import { checkPath, duration, motionNamed, poseAt, timedPathOf, type Motion, type MotionPath } from '../robot/motion';
 import { isRefusal, problem, type Problem } from '../engine/refusal';
@@ -103,16 +104,16 @@ export function gravityOf(doc: StudioDoc, values: Readonly<Record<string, number
 const fileList = (files: readonly { path: string; data: Uint8Array | string }[]) => files.map(f => ({ path: f.path, bytes: f.data.length, data: f.data }));
 
 /** export_urdf's reply, each file's data beside its path and size. */
-export function urdfOf(doc: StudioDoc, name: string) {
-  const r = urdfVerb(viewOf(doc), name);
+export function urdfOf(doc: StudioDoc, name: string, options?: UrdfExportOptions) {
+  const r = urdfVerb(viewOf(doc), name, undefined, options);
   if (!r.ok) throw refused(`URDF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}`);
   const check = readUrdf(r.urdf, new Set(r.files.map(f => f.path)));
   return { urdf: r.urdf, files: fileList(r.files), notes: r.notes, check: check.issues };
 }
 
 /** export_mjcf's reply, each file's data beside its path and size. */
-export function mjcfOf(doc: StudioDoc, name: string) {
-  const r = mjcfVerb(viewOf(doc), name);
+export function mjcfOf(doc: StudioDoc, name: string, options?: MjcfExportOptions) {
+  const r = mjcfVerb(viewOf(doc), name, undefined, options);
   if (!r.ok) throw refused(`MJCF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}`);
   const check = readMjcf(r.xml, new Set(r.files.map(f => f.path)));
   return { mjcf: r.xml, files: fileList(r.files), notes: r.notes, check: check.issues };

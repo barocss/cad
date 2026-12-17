@@ -51,6 +51,55 @@ export interface MjcfExportOptions {
   readonly defaultFrictionloss?: number;
   readonly defaultActuatorKind?: MjcfActuatorKind;
 }
+const VALID_MJCF_ACTUATOR_KINDS = new Set<string>(['motor', 'position', 'velocity']);
+
+function validateMjcfExportOptions(options?: MjcfExportOptions): { code: UrdfRefusal; message: string }[] {
+  if (!options) return [];
+  const refusals: { code: UrdfRefusal; message: string }[] = [];
+  const checkNonNeg = (label: string, v: number | undefined) => {
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be a non-negative finite number (got ${String(v)})` });
+    }
+  };
+  const checkNonZero = (label: string, v: number | undefined) => {
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v === 0)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be a non-zero finite number (got ${String(v)})` });
+    }
+  };
+  const checkKind = (label: string, k: string | undefined) => {
+    if (k !== undefined && !VALID_MJCF_ACTUATOR_KINDS.has(k)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be 'motor', 'position', or 'velocity' (got ${String(k)})` });
+    }
+  };
+  checkNonNeg('defaultDamping', options.defaultDamping);
+  checkNonNeg('defaultArmature', options.defaultArmature);
+  checkNonNeg('defaultFrictionloss', options.defaultFrictionloss);
+  checkKind('defaultActuatorKind', options.defaultActuatorKind);
+  if (options.jointControls) {
+    for (const [key, ctrl] of Object.entries(options.jointControls)) {
+      if (!ctrl) continue;
+      checkNonNeg(`jointControls[${key}].damping`, ctrl.damping);
+      checkNonNeg(`jointControls[${key}].armature`, ctrl.armature);
+      checkNonNeg(`jointControls[${key}].frictionloss`, ctrl.frictionloss);
+      checkNonNeg(`jointControls[${key}].kp`, ctrl.kp);
+      checkNonNeg(`jointControls[${key}].kv`, ctrl.kv);
+      checkNonZero(`jointControls[${key}].gear`, ctrl.gear);
+      checkKind(`jointControls[${key}].actuatorKind`, ctrl.actuatorKind);
+      if (ctrl.ctrlRange !== undefined) {
+        if (
+          !Array.isArray(ctrl.ctrlRange) || ctrl.ctrlRange.length !== 2
+          || typeof ctrl.ctrlRange[0] !== 'number' || typeof ctrl.ctrlRange[1] !== 'number'
+          || !Number.isFinite(ctrl.ctrlRange[0]) || !Number.isFinite(ctrl.ctrlRange[1])
+          || ctrl.ctrlRange[0] > ctrl.ctrlRange[1]
+        ) {
+          refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] jointControls[${key}].ctrlRange must be a finite [min, max] pair with min <= max` });
+        }
+      }
+    }
+  }
+  return refusals;
+}
+
 export function exportMjcf(
   tree: JointTree,
   partOf: (part: string) => UrdfPart | null,
@@ -58,6 +107,8 @@ export function exportMjcf(
   closures: readonly MjcfClosure[] = [],
   options?: MjcfExportOptions,
 ): MjcfResult {
+  const optRefusals = validateMjcfExportOptions(options);
+  if (optRefusals.length) return { ok: false, refusals: optRefusals };
   const parts = robotParts(tree, partOf);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
@@ -81,6 +132,7 @@ export function exportMjcf(
   const children = new Map<string, typeof tree.joints>();
   for (const j of tree.joints) (children.get(j.parent) ?? children.set(j.parent, []).get(j.parent)!).push(j);
   const body: string[] = [];
+  let hasDynamics = false;
   const write = (link: string, depth: number, pos: V3, R: Mat3, joint?: (typeof tree.joints)[number]) => {
     const pad = '  '.repeat(depth), n = names.links[link], li = inertias.get(link), m = meshes.get(link);
     body.push(`${pad}<body name="${n}" pos="${nums(pos)}" quat="${nums(quatOf(R))}">`);
@@ -94,6 +146,7 @@ export function exportMjcf(
       const frictionloss = ctrl?.frictionloss ?? options?.defaultFrictionloss;
       const axis = ap(tr(world.get(link)!.R), joint.axis).map(v => (Math.abs(v) < 1e-12 ? 0 : v)), l = joint.limit, k = joint.type === 'prismatic' ? 1e-3 : 1;
       const range = l?.lower !== undefined && l.upper !== undefined && joint.type !== 'continuous' ? ` range="${num(l.lower * k)} ${num(l.upper * k)}"` : '';
+      if (damping !== undefined || armature !== undefined || frictionloss !== undefined) hasDynamics = true;
       const dampAttr = damping !== undefined ? ` damping="${num(damping)}"` : '';
       const armAttr = armature !== undefined ? ` armature="${num(armature)}"` : '';
       const fricAttr = frictionloss !== undefined ? ` frictionloss="${num(frictionloss)}"` : '';
@@ -162,7 +215,10 @@ export function exportMjcf(
       actuators.push(`    <motor name="${jn}_act" joint="${jn}"${gearAttr}${ctrlAttr}/>`);
     }
   }
-  const xml = ['<?xml version="1.0"?>', `<!-- ${MJCF_EXPORT_VERSION}: barocss CAD Studio. SI units; each body at its link frame (at its joint, Z on the axis); joint values 0 at the pose the mates solve to; a passive model (no damping, friction or actuators). -->`,
+  const controlNote = hasDynamics || actuators.length > 0
+    ? 'explicit joint dynamics/actuators exported from options'
+    : 'a passive model (no damping, friction or actuators)';
+  const xml = ['<?xml version="1.0"?>', `<!-- ${MJCF_EXPORT_VERSION}: barocss CAD Studio. SI units; each body at its link frame (at its joint, Z on the axis); joint values 0 at the pose the mates solve to; ${controlNote}. -->`,
     `<mujoco model="${esc(modelName.replace(/[^A-Za-z0-9_-]/g, '_') || 'robot')}">`, '  <compiler angle="radian" meshdir="meshes" autolimits="true"/>', '  <option gravity="0 0 -9.81"/>',
     ...(assets.length ? ['  <asset>', ...assets, '  </asset>'] : []), '  <worldbody>', ...body, '  </worldbody>', ...(equality.length ? ['  <equality>', ...equality, '  </equality>'] : []), ...(actuators.length ? ['  <actuator>', ...actuators, '  </actuator>'] : []), '</mujoco>', ''].join('\n');
   return { ok: true, xml, files, names, notes, frames: world };
