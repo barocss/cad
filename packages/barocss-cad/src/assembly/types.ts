@@ -352,6 +352,13 @@ export interface AssemblyInterferencePairDetail {
   readonly allowanceExceeded?: boolean;
 }
 
+export interface AssemblyUncheckedPair {
+  readonly idA: string;
+  readonly idB: string;
+  readonly reason: 'boolean-error' | 'non-finite-volume';
+  readonly message?: string;
+}
+
 export interface AssemblyInterferenceSummary {
   readonly hasInterference: boolean;
   readonly interferingPairCount: number;
@@ -366,6 +373,8 @@ export interface AssemblyInterferenceSummary {
   readonly intentionalPairCount: number;
   /** Overlap volume (mm³) summed over `'collision'` pairs only. */
   readonly totalCollisionVolumeMm3: number;
+  /** Pairs whose exact Boolean overlap check failed or produced a non-finite volume (#4413). */
+  readonly unchecked?: readonly AssemblyUncheckedPair[];
 }
 
 export interface AssemblyClearancePair {

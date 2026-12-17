@@ -27,13 +27,34 @@ export {
 export { solveAssembly } from './solver.js';
 
 export {
+  buildBodyTlas,
+  queryTlasOverlapPairs,
   checkAssemblyInterference,
   measureMinClearance,
   generateAssemblyBom,
   computeExplodedTransforms,
   exportSolvedAssemblyStep,
   importAssemblyFromStep,
+  type BodyTlasNode,
 } from './analysis.js';
+
+export {
+  UNIFIED_BASE_ID,
+  UNIFIED_MATE_KINDS,
+  normalizeBaseId,
+  toUnifiedMateKind,
+  fromUnifiedMateKind,
+  buildUnifiedAssemblyGraph,
+  solveUnifiedAssembly,
+  type SolvedAssemblyState,
+  type UnifiedAssemblyGraph,
+  type UnifiedAssemblyMateEdge,
+  type UnifiedAssemblyNode,
+  type UnifiedAssemblySubassemblyNode,
+  type UnifiedMateKind,
+  type UnifiedMateMetadata,
+  type UnifiedSubassemblyMode,
+} from './unified-ir.js';
 
 export {
   sweepJointContactLimits,
@@ -87,7 +108,9 @@ export {
   rotateVecByQuat,
   transformDirByPose,
   transformPointByPose,
+  type AssemblyConflictSubset,
   type AssemblySolveStatus3D,
+  type AssemblySuggestedFix,
   type Quat4,
   type RigidPose3D,
 } from '../document/assembly-mate-solver.js';
@@ -114,6 +137,7 @@ export type {
   AssemblyInterferenceOptions,
   AssemblyInterferencePairDetail,
   AssemblyInterferenceSummary,
+  AssemblyUncheckedPair,
   AssemblyLike,
   AssemblyLimitViolation,
   AssemblyMate,
