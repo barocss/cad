@@ -81,7 +81,7 @@ function assertValidBrepForBoolean(brep: unknown, label: string): asserts brep i
 export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode } = {}): Brep {
   assertValidBrepForBoolean(a, 'first solid');
   assertValidBrepForBoolean(b, 'second solid');
-  if (operation !== 'union' && operation !== 'intersection' && operation !== 'difference') {
+  if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
     throw new BrepError('INPUT', `booleanAnalytic: unsupported operation "${String(operation)}"`);
   }
   const safeOptions = options && typeof options === 'object' ? options : {};
