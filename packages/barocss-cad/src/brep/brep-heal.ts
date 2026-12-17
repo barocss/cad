@@ -11,6 +11,7 @@ import {
   type AnalyticSurfaceKind,
 } from './analytic-descriptor.js';
 import {
+  BrepError,
   checkBrep,
   growEdgeTolerance,
   growVertexTolerance,
@@ -1979,7 +1980,28 @@ function tightenOversizedTolerancesPass(brep: Brep): Brep {
   return { ...brep, edges: nextEdges, vertices: nextVertices };
 }
 
+function assertValidBrepForHeal(brep: unknown, caller: string): asserts brep is Brep {
+  const b = brep as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.bodies)
+    || !Array.isArray(b.shells)
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    throw new BrepError('INPUT', `${caller}: expected a valid B-rep object`);
+  }
+}
+
 export function healBrep(brep: Brep, options: HealBrepOptions = {}): HealBrepResult {
+  assertValidBrepForHeal(brep, 'healBrep');
+  if (!options || typeof options !== 'object') {
+    throw new BrepError('INPUT', 'healBrep: options must be an object');
+  }
   const stitchToleranceMM = options.stitchToleranceMM ?? 0.05;
   const sliverThresholdMM = options.sliverThresholdMM ?? 0.01;
   const zeroEdgeToleranceMM = options.zeroEdgeToleranceMM ?? 1e-5;
