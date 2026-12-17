@@ -683,7 +683,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
   // each way — and every further lump's pair gets an edge of its own, so each lump is a body on its own, as lumps apart
   // are. In `nonManifold: 'keep'` mode, keep shared 2k-use edges intact for general bodies (#9).)
-  if (!keepNonManifold && !sheetMode) splitTouchingEdges(loops, edges, id, pieces.length);
+  if (nonManifold === 'split') splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
   const vSlots = edges.length * 2;
   const vparent = new Int32Array(vSlots);

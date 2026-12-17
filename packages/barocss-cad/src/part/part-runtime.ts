@@ -382,12 +382,16 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
           ),
         };
       } catch (cause) {
-        // Preserve D195 prismatic tangent crescents (1-slab curved difference touching along one tangent line)
-        // when the 3D analytic Boolean refuses the tangent pinch but the upright prismatic B-rep built cleanly.
+        // Preserve D195 pure arc-only prismatic tangent crescents (e.g. circle minus internally tangent circle)
+        // when the 3D analytic Boolean refuses the tangent pinch, while refusing planar-wall tangent pinch loops
+        // (such as box minus tangent cylinder, #4222) consistently with hole and 3D analytic Booleans.
+        const isPureArcCrescent = solid.slabs.length === 1
+          && solid.slabs[0].regions.length > 0
+          && solid.slabs[0].regions.every(r => r.holes.length === 0 && r.outer.length > 0 && r.outer.every(seg => seg.kind === 'arc'));
         if (
           probeBuilt
           && op === 'difference'
-          && solid.slabs.length === 1
+          && isPureArcCrescent
           && cause instanceof BrepError
           && /the inputs touch along an edge or at a vertex/.test(cause.message)
         ) {

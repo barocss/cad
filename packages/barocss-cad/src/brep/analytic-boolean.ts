@@ -371,7 +371,11 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
     const added = addedByPair.get(pi);
     const fa = A[ia], fb = B[ib];
-    if (added && (added.a.some(g => cutsOf(fa).has(g)) || added.b.some(g => cutsOf(fb).has(g)))) {
+    // Keep marched NURBS pairs eligible for the seeded revisit pass even when Pass 0 found one branch,
+    // so multi-branch intersections (e.g. a twisted sweep patch grazing a cylinder at a second corner)
+    // can recover missed tiny branches once neighbour cuts supply exact endpoints (#4348).
+    const hasNurbs = fa.surf.kind === 'nurbs' || fb.surf.kind === 'nurbs';
+    if (!hasNurbs && added && (added.a.some(g => cutsOf(fa).has(g)) || added.b.some(g => cutsOf(fb).has(g)))) {
       seenCuts[pi] = -1;
     }
   }
@@ -405,7 +409,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
         survivingSet.delete(fa);
         survivingSet.delete(fb);
         if (rawAddedA.some(g => cutsOf(fa).has(g)) || rawAddedB.some(g => cutsOf(fb).has(g))) {
-          seenCuts[pi] = -1;
+          seenCuts[pi] = (fa.surf.kind === 'nurbs' || fb.surf.kind === 'nurbs') ? fa.cuts.length + fb.cuts.length : -1;
           progressed = true;
         } else {
           seenCuts[pi] = fa.cuts.length + fb.cuts.length;
