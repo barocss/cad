@@ -363,7 +363,8 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // Induced surface + Gauss-map metric (#4208): balance physical arc length with normal-turning scale
   // R_ref * d(theta) so high-aspect narrow blends/fillets (R >> r) maintain ~1:1 angular step cells
   // during Delaunay flips and longest-edge bisection instead of subdividing the long rail O(R/r) times.
-  const rCurvRef = Math.max(turnU > 1e-2 ? (Lu || 1) / turnU : 0, turnV > 1e-2 ? (Lv || 1) / turnV : 0);
+  const arcAspect = (Lu > 0 && Lv > 0) ? Math.max(Lu / Lv, Lv / Lu) : 1;
+  const rCurvRef = (arcAspect >= 4 && turnU > 0.2 && turnV > 0.2) ? Math.max(Lu / turnU, Lv / turnV) : 0;
   const effLu = rCurvRef > 0 ? Math.hypot(Lu || 1, rCurvRef * turnU) : (Lu || 1);
   const effLv = rCurvRef > 0 ? Math.hypot(Lv || 1, rCurvRef * turnV) : (Lv || 1);
   const ku = effLu / (U[1] - U[0]), kv = effLv / (V[1] - V[0]);
@@ -551,7 +552,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
     if (ay > coordScale) coordScale = ay;
     if (az > coordScale) coordScale = az;
   }
-  const minUv = Math.max(1e-4 * (effLu + effLv), 1e-6);
+  const minUv = Math.max(1e-4 * (Lu + Lv), 1e-6);
   const min3d = Math.max(1e-4 * (Lu + Lv), 8e-6 * coordScale, 1e-5);
   const min3dSq = min3d * min3d;
   // Edges at a pole are left out: its normal depends on the direction it is approached from (a cone tip).
