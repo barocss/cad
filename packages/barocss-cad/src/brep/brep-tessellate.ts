@@ -89,11 +89,31 @@ interface CachedFullTessellation {
 }
 const fullTessellations = new WeakMap<Brep, Map<number, CachedFullTessellation>>();
 
+function assertValidBrepForTessellation(brep: Brep): void {
+  if (
+    !brep
+    || typeof brep !== 'object'
+    || !Array.isArray(brep.faces)
+    || !Array.isArray(brep.edges)
+    || !Array.isArray(brep.loops)
+    || !Array.isArray(brep.coedges)
+    || !Array.isArray(brep.vertices)
+  ) {
+    throw new BrepError('INPUT', 'tessellateBrep: expected a valid B-rep object');
+  }
+}
+
 function clampPerQuarter(options: BrepTessellationOptions = {}): number {
-  return Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
+  const raw = options.segmentsPerQuarter;
+  if (raw === undefined) return 8;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 64) {
+    throw new BrepError('INPUT', `tessellateBrep: segmentsPerQuarter must be an integer between 1 and 64 (received ${String(raw)})`);
+  }
+  return raw;
 }
 
 function getOrBuildFullTessellation(brep: Brep, options: BrepTessellationOptions = {}): CachedFullTessellation {
+  assertValidBrepForTessellation(brep);
   const perQuarter = clampPerQuarter(options);
   let byQ = fullTessellations.get(brep);
   const existing = byQ?.get(perQuarter);
@@ -180,9 +200,10 @@ export function tessellateBrepWithParameters(brep: Brep, options: BrepTessellati
 /** The key of a mesh segment between two sample points, the same either way round (for `segments`). */
 
 function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Map<string, FaceParameters> | null, only: ReadonlySet<string> | null = null, segments: Map<string, EdgeSegment> | null = null, capacity?: NativeMeshPreparationGuard, retainedEdgeParameters?: Map<BrepEdge, readonly number[]>): BrepMesh {
+  assertValidBrepForTessellation(brep);
   capacity?.check('source-records', '', brep.bodies.length + brep.shells.length + brep.faces.length + brep.loops.length + brep.coedges.length + brep.edges.length + brep.vertices.length);
   assertBoundaryBindings(brep);
-  const perQuarter = Math.max(1, Math.min(64, Math.floor(options.segmentsPerQuarter ?? 8)));
+  const perQuarter = clampPerQuarter(options);
   const edges = new Map(brep.edges.map(e => [e.id, e])), loops = new Map(brep.loops.map(l => [l.id, l])), coedges = new Map(brep.coedges.map(c => [c.id, c]));
   for (const l of brep.loops) for (const id of l.coedges) { const c = coedges.get(id); if (!c || !edges.has(c.edge)) throw new BrepError('TOPOLOGY', `loop ${l.id}: coedge ${id} or its edge is missing`); }
   const edgesOf = new Map(brep.faces.map(f => [f.id, new Set(f.loops.flatMap(l => loops.get(l)!.coedges.map(c => coedges.get(c)!.edge)))]));
