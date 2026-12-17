@@ -276,8 +276,11 @@ export function generateFaceToolpath2D(
   const [minX, minY, maxX, maxY] = bounds;
   const moves: CamMove[] = [];
 
+  const rasterAngleDeg = options.rasterAngleDeg ?? 0;
+  assertFiniteNum(rasterAngleDeg, 'options.rasterAngleDeg');
+
   if (pattern === 'zigzag') {
-    const angleRad = ((options.rasterAngleDeg ?? 0) * Math.PI) / 180;
+    const angleRad = (rasterAngleDeg * Math.PI) / 180;
     const cosA = Math.cos(angleRad);
     const sinA = Math.sin(angleRad);
     const cx = 0.5 * (minX + maxX);
@@ -394,7 +397,14 @@ export function generateHelixBoreToolpath(
   const stockLeave = Math.max(0, params.stockToLeaveMM ?? 0);
   const pitch = options.pitchMM ?? Math.min(Math.max(0.2, params.stepdownMM), Math.max(0.2, tool.diameterMM * 0.25));
   assertPositiveNum(pitch, 'options.pitchMM');
-  const segsPerTurn = Math.max(8, Math.round(options.segmentsPerTurn ?? 24));
+  const rawSegsPerTurn = options.segmentsPerTurn ?? 24;
+  if (!Number.isFinite(rawSegsPerTurn) || !Number.isInteger(rawSegsPerTurn) || rawSegsPerTurn < 8) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.segmentsPerTurn must be a finite integer >= 8 (got ${String(rawSegsPerTurn)})`,
+    );
+  }
+  const segsPerTurn = rawSegsPerTurn;
   const ccw = (options.cutDirection ?? 'climb') === 'climb';
   const finishFloor = options.finishFloorPass ?? true;
   const safeZ = params.safeZMM;
@@ -651,9 +661,33 @@ export function applyDogboneDressup(
     );
   }
   const style: CamDogboneStyle = options.style ?? 'dogbone';
-  const overcut = Math.max(0, options.overcutMM ?? 0.05);
+  const overcut = options.overcutMM ?? 0.05;
+  assertFiniteNum(overcut, 'options.overcutMM');
+  if (overcut < 0) {
+    throw new CamOperationError('INVALID_PARAMS', `options.overcutMM must be non-negative (got ${String(overcut)})`);
+  }
   const minAngle = options.minCornerAngleDeg ?? 60;
   const maxAngle = options.maxCornerAngleDeg ?? 120;
+  assertFiniteNum(minAngle, 'options.minCornerAngleDeg');
+  assertFiniteNum(maxAngle, 'options.maxCornerAngleDeg');
+  if (!(minAngle > 0 && minAngle < 180)) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.minCornerAngleDeg must be strictly between 0 and 180 (got ${String(minAngle)})`,
+    );
+  }
+  if (!(maxAngle > 0 && maxAngle < 180)) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.maxCornerAngleDeg must be strictly between 0 and 180 (got ${String(maxAngle)})`,
+    );
+  }
+  if (minAngle > maxAngle) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.minCornerAngleDeg (${minAngle}) must be <= options.maxCornerAngleDeg (${maxAngle})`,
+    );
+  }
   const R = 0.5 * toolpath.tool.diameterMM;
   // Exact diagonal overcut to clear a 90° corner: R * (sqrt(2) - 1) + overcut
   const dogboneDist = R * (Math.SQRT2 - 1) + overcut;
