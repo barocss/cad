@@ -346,6 +346,14 @@ export class Part<D> {
     if (!(built instanceof Part)) throw refuse('VALUE', 'a Boolean\'s tool callback returns the part with the tool body added');
     const after = built.bodies(), made = after.filter(b => !before.includes(b));
     if (!after.includes(body)) throw refuse('VALUE', `the tool callback changed the body ${body} itself; it only adds the tool`);
+    if (made.length === 0) {
+      const beforeFeatures = this.backend.features(this.#doc);
+      const afterFeatures = this.backend.features(built.#doc);
+      const last = afterFeatures.length > beforeFeatures.length ? afterFeatures[afterFeatures.length - 1] : undefined;
+      if (last && (last.kind === 'intersect' || last.kind === 'union' || last.kind === 'difference')) {
+        return built.next(built.#doc, body).#act(booleanSpec(command, last.id)).#refocus(this.#focus);
+      }
+    }
     if (made.length !== 1) throw refuse('SELECTION_ONE', `a Boolean's tool callback adds one body; it added ${made.length}`);
     return built.next(built.#doc, body).#act(booleanSpec(command, made[0])).#refocus(this.#focus);
   }
