@@ -25,7 +25,7 @@ import { matTranspose as tr, cross as crossV } from '../engine/vec3';
 export const URDF_EXPORT_VERSION = 'barocss-urdf-v1';
 /** A dummy link's mass (kg) and inertia (kg·m²): small enough to change nothing, not zero (a static link in PyBullet). */
 export const DUMMY_MASS = 1e-9, DUMMY_INERTIA = 1e-15;
-export type UrdfRefusal = 'MOTION_UNSUPPORTED' | 'LIMITS_BAD' | 'LIMITS_MISSING' | 'INERTIA' | 'NO_HULL' | 'EMPTY' | 'CAM_UNSUPPORTED' | 'COLLISION_OVERRIDE_INVALID' | 'COLLISION_BODY_MISSING' | FrameCode;
+export type UrdfRefusal = 'MOTION_UNSUPPORTED' | 'LIMITS_BAD' | 'LIMITS_MISSING' | 'INERTIA' | 'NO_HULL' | 'EMPTY' | 'CAM_UNSUPPORTED' | 'COLLISION_OVERRIDE_INVALID' | 'COLLISION_BODY_MISSING' | 'CONTROL_OPTION_INVALID' | FrameCode;
 export interface UrdfPart {
   doc: StudioDoc;
   bodies: readonly BodyResult[];
@@ -144,6 +144,42 @@ export interface UrdfExportOptions {
   readonly defaultMechanicalReduction?: number;
 }
 
+const VALID_ACTUATOR_KINDS = new Set<string>(['motor', 'position', 'velocity']);
+
+function validateUrdfExportOptions(options?: UrdfExportOptions): { code: UrdfRefusal; message: string }[] {
+  if (!options) return [];
+  const refusals: { code: UrdfRefusal; message: string }[] = [];
+  const checkNonNeg = (label: string, v: number | undefined) => {
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be a non-negative finite number (got ${String(v)})` });
+    }
+  };
+  const checkNonZero = (label: string, v: number | undefined) => {
+    if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v === 0)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be a non-zero finite number (got ${String(v)})` });
+    }
+  };
+  const checkKind = (label: string, k: string | undefined) => {
+    if (k !== undefined && !VALID_ACTUATOR_KINDS.has(k)) {
+      refusals.push({ code: 'CONTROL_OPTION_INVALID', message: `[CONTROL_OPTION_INVALID] ${label} must be 'motor', 'position', or 'velocity' (got ${String(k)})` });
+    }
+  };
+  checkNonNeg('defaultDamping', options.defaultDamping);
+  checkNonNeg('defaultFriction', options.defaultFriction);
+  checkNonZero('defaultMechanicalReduction', options.defaultMechanicalReduction);
+  checkKind('defaultActuatorKind', options.defaultActuatorKind);
+  if (options.jointControls) {
+    for (const [key, ctrl] of Object.entries(options.jointControls)) {
+      if (!ctrl) continue;
+      checkNonNeg(`jointControls[${key}].damping`, ctrl.damping);
+      checkNonNeg(`jointControls[${key}].friction`, ctrl.friction);
+      checkNonZero(`jointControls[${key}].mechanicalReduction`, ctrl.mechanicalReduction);
+      checkKind(`jointControls[${key}].actuatorKind`, ctrl.actuatorKind);
+    }
+  }
+  return refusals;
+}
+
 function urdfHardwareInterface(kind: RobotActuatorKind): string {
   switch (kind) {
     case 'position':
@@ -162,6 +198,8 @@ export function exportUrdf(
   robotName: string,
   options?: UrdfExportOptions,
 ): UrdfResult {
+  const optRefusals = validateUrdfExportOptions(options);
+  if (optRefusals.length) return { ok: false, refusals: optRefusals };
   const parts = robotParts(tree, partOf);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
