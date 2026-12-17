@@ -7,7 +7,7 @@ import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
-import type { Brep } from './brep-core.js';
+import { BrepError, type Brep } from './brep-core.js';
 import type { Curve, Point, XY } from '../types.js';
 import { cross, dot, sub } from '../core/vec3.js';
 
@@ -297,7 +297,7 @@ function sweepSolidWithCorners(
 }
 
 export function sweepSolid(req: SweepSolidRequest): Brep {
-  if (req.outer.length < 3) throw new RangeError('the profile needs three or more points');
+  if (req.outer.length < 3) throw new BrepError('INPUT', 'the profile needs three or more points');
   // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
   const outer0 = area(req.outer) > 0 ? [...req.outer] : [...req.outer].reverse();
   let cx = 0, cy = 0; for (const p of outer0) { cx += p[0]; cy += p[1]; } cx /= outer0.length; cy /= outer0.length;
@@ -307,7 +307,7 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   // The path, sampled.
   const [t0, t1] = curveDomain(req.path), probe = Array.from({ length: 65 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / 64));
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
-  if (!(length > 1e-9)) throw new RangeError('the path has no length');
+  if (!(length > 1e-9)) throw new BrepError('INPUT', 'the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   assertNoSelfIntersectingRailPoints(probe, 'sweep path', isClosed);
   const N = req.samples ?? Math.max(32, Math.min(512, Math.ceil(length / Math.max(size / 3, length / 512))));

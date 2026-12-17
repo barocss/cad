@@ -45,7 +45,24 @@ import {
  * `strict` adds the L0 geometric checks (brep-check-geometry.ts): edges on their faces' surfaces, loops
  * not crossing in a face's parameters, no sliver faces, tolerances under a cap of the model's size.
  */
+function assertValidBrepForCheck(brep: Brep): void {
+  if (
+    !brep
+    || typeof brep !== 'object'
+    || !Array.isArray(brep.bodies)
+    || !Array.isArray(brep.shells)
+    || !Array.isArray(brep.faces)
+    || !Array.isArray(brep.loops)
+    || !Array.isArray(brep.coedges)
+    || !Array.isArray(brep.edges)
+    || !Array.isArray(brep.vertices)
+  ) {
+    throw new BrepError('INPUT', 'checkBrep: expected a valid B-rep object');
+  }
+}
+
 export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number; readonly allowNonManifold?: boolean } = {}): BrepCheckReport {
+  assertValidBrepForCheck(brep);
   const issues: string[] = [], add = (kind: string, detail: string) => { if (issues.length < 32) issues.push(`${kind}: ${detail}`); };
   const bodies = index(brep.bodies, 'body', issues), shells = index(brep.shells, 'shell', issues), faces = index(brep.faces, 'face', issues);
   const loops = index(brep.loops, 'loop', issues), coedges = index(brep.coedges, 'coedge', issues), edges = index(brep.edges, 'edge', issues), vertices = index(brep.vertices, 'vertex', issues);

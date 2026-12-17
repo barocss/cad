@@ -26,7 +26,7 @@ export interface ThickenSolidRequest {
 
 export function thickenSolid(req: ThickenSolidRequest): Brep {
   const t = req.thickness, n = req.grid ?? 40;
-  if (!(t > 0)) throw new RangeError('a thickness must be positive');
+  if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(req.surface), s = req.surface;
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
   thickenFoldCheck(s, req.id ?? 'thicken', lo, hi);
@@ -248,7 +248,7 @@ function computeMiterOffsetVector(
  */
 export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
   const t = req.thickness;
-  if (!(t > 0) || !Number.isFinite(t)) throw new RangeError('a thickness must be positive');
+  if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
   const mesh = tessellateBrep(req.brep);
   const rawPos = mesh.positions;
   const rawIdx = mesh.indices;
