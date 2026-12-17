@@ -14,7 +14,8 @@ export type DomainSkillTopic =
   | 'dfm-printing'
   | 'tolerances'
   | 'exchange'
-  | 'checking';
+  | 'checking'
+  | 'mechanical-verification';
 
 export interface DomainSkillMeta {
   readonly topic: DomainSkillTopic;
@@ -95,6 +96,13 @@ export const DOMAIN_SKILL_CATALOG: readonly DomainSkillMeta[] = Object.freeze([
     summary: 'Mandatory B-rep check gate, expectedRevision safety, render_preview, compare_picture, and Safe Save.',
     relativePath: 'skills/barocss-cad/domains/checking.md',
     tags: Object.freeze(['check', 'brep', 'safe-save', 'visual-qa', 'compare-picture']),
+  }),
+  Object.freeze({
+    topic: 'mechanical-verification',
+    title: 'Mechanical Verification Stage Gates & Pre-Manufacturing Re-Run',
+    summary: 'Ordered stage gates (check, tolerance, FEA/thermal/fatigue/DFM, assembly, STEP cross-check), fail-fast rule, and revision-change re-run protocol.',
+    relativePath: 'skills/barocss-cad/domains/mechanical-verification.md',
+    tags: Object.freeze(['verification', 'stage-gate', 'pre-manufacturing', 'revision', 're-run', 'fatigue', 'fea', 'step']),
   }),
 ]);
 
