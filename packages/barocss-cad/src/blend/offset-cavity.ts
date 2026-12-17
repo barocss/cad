@@ -95,7 +95,28 @@ export function offsetCavity(body: Brep, t: number, id: string, label = id): { c
  * band from the edge to its offset, square to the kept face (ruled along its normal): the wall is the union of the faces'
  * normal bands, so taking a face away takes its band. No Boolean.
  */
+function assertValidBrepForOffset(body: unknown, caller: string): asserts body is Brep {
+  const b = body as Partial<Brep> | null | undefined;
+  if (
+    !b
+    || typeof b !== 'object'
+    || !Array.isArray(b.bodies)
+    || !Array.isArray(b.shells)
+    || !Array.isArray(b.faces)
+    || !Array.isArray(b.loops)
+    || !Array.isArray(b.coedges)
+    || !Array.isArray(b.edges)
+    || !Array.isArray(b.vertices)
+  ) {
+    throw new BrepError('INPUT', `${caller}: expected a valid B-rep object`);
+  }
+}
+
 export function offsetShell(body: Brep, t: number, open: ReadonlySet<string>, id: string, label = id): { shell: Brep; report: OffsetCavityReport } {
+  assertValidBrepForOffset(body, 'offsetShell');
+  if (!open || typeof open !== 'object' || typeof open.size !== 'number' || typeof open.has !== 'function') {
+    throw new BrepError('INPUT', 'offsetShell: open must be a Set of face names');
+  }
   if (!open.size) refuse('an opened shell needs a face to open');
   const made = offsetWall(body, t, id, label, open);
   return { shell: made.brep, report: made.report };
@@ -152,7 +173,8 @@ export const SMOOTH_EDGE = SMOOTH;
  * reach out, closed along the region's edges; R11.2c-2, D113).
  */
 function offsetWall(body: Brep, t: number, id: string, label: string, open: ReadonlySet<string>, slab?: { readonly region: ReadonlySet<string> }): { brep: Brep; report: OffsetCavityReport } {
-  if (!(t > 0)) refuse('the wall must be positive');
+  assertValidBrepForOffset(body, 'offsetWall');
+  if (!Number.isFinite(t) || !(t > 0)) refuse('the wall must be positive');
   const opened = slab ? (f: BrepFace) => !slab.region.has(f.id) : (f: BrepFace) => !!f.name && open.has(f.name);
   if (body.faces.every(opened)) refuse('every face is opened');
   if (!slab && !smoothOffsetBody(body, open)) refuse('the offset route takes a closed body whose kept faces are untrimmed patches, planes or cylinders meeting smoothly');
