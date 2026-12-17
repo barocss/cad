@@ -28,24 +28,28 @@ test('robustness: open edges counted by position; a case runs through its stages
   assert.equal(runCase(cad, file, () => {})[0].status, 'WRONG');
 });
 
-test('robustness: a prismatic crescent\'s touch along its tangent line is KNOWN, not INVALID (D195)', () => {
+test('robustness: internally tangent prismatic crescent is refused under nonManifold=refuse (#4636)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rb-test-')), file = join(dir, 'crescent.json');
   const doc = (outer, h, hole, z, hh) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: [outer, { id: 'a', kind: 'extrude', sketch: 'as', height: h },
     { ...hole, id: 'bs', plane: { origin: [0, 0, z], normal: [0, 0, 1], xAxis: [1, 0, 0] } }, { id: 'b', kind: 'extrude', sketch: 'bs', height: hh }, { id: 'd', kind: 'difference', target: 'a', tool: 'b' }] });
-  // A disc tangent inside a disc (prismatic-solid.test's pinned crescent: two vertices at the tangent point); a box less
-  // a cylinder tangent inside two of its sides (L4 fuzz 56: one vertex, two edges up each tangent line).
-  const cases = [
-    ['crescent', doc({ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 }, 4, { kind: 'sketch', profile: 'circle', center: [2, 0], radius: 3 }, -1, 6), ['validate:KNOWN', 'tessellate:KNOWN']],
-    ['box less a tangent cylinder', doc({ id: 'as', kind: 'sketch', profile: 'rectangle', min: [-8, -3], max: [0, 0] }, 8, { kind: 'sketch', profile: 'circle', center: [-2, -2], radius: 2 }, 3, 4), ['tessellate:KNOWN']],
-  ];
-  for (const [name, d, known] of cases) {
-    writeFileSync(file, JSON.stringify(d));
-    const rows = runCase(cad, file, () => {}).map(r => `${r.stage}:${r.status}`);
-    for (const k of known) assert.ok(rows.includes(k), `${name}: ${rows}`);
-    assert.ok(rows.every(r => /:(OK|KNOWN)$/.test(r)), `${name}: ${rows}`);
-  }
-  // Only a prismatic solid's: the same body from any other source is not one.
-  const brep = cad.outputOf(cad.evaluateCadPart(cases[0][1]), 'd').brep;
+  // A disc tangent inside a disc is refused (#4636, D195 exception removed); a box less a cylinder
+  // tangent inside two of its sides remains classified as tessellate:KNOWN.
+  const crescentDoc = doc({ id: 'as', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 }, 4, { kind: 'sketch', profile: 'circle', center: [2, 0], radius: 3 }, -1, 6);
+  writeFileSync(file, JSON.stringify(crescentDoc));
+  const crescentRows = runCase(cad, file, () => {}).map(r => `${r.stage}:${r.status}`);
+  assert.deepEqual(crescentRows, ['evaluate:REFUSED']);
+
+  const boxCylDoc = doc({ id: 'as', kind: 'sketch', profile: 'rectangle', min: [-8, -3], max: [0, 0] }, 8, { kind: 'sketch', profile: 'circle', center: [-2, -2], radius: 2 }, 3, 4);
+  writeFileSync(file, JSON.stringify(boxCylDoc));
+  const boxCylRows = runCase(cad, file, () => {}).map(r => `${r.stage}:${r.status}`);
+  assert.ok(boxCylRows.includes('tessellate:KNOWN'), `box less a tangent cylinder: ${boxCylRows}`);
+  assert.ok(boxCylRows.every(r => /:(OK|KNOWN)$/.test(r)), `box less a tangent cylinder: ${boxCylRows}`);
+
+  // crescentContacts remains scoped strictly to prismatic-family B-reps.
+  const circleArcs = (cx, cy, r) => [{ kind: 'arc', center: [cx, cy], start: [cx + r, cy], end: [cx - r, cy], direction: 'ccw' }, { kind: 'arc', center: [cx, cy], start: [cx - r, cy], end: [cx + r, cy], direction: 'ccw' }];
+  const a = cad.prismaticFromProfile({ outer: circleArcs(0, 0, 5), height: 4, from: 0 });
+  const b = cad.prismaticFromProfile({ outer: circleArcs(2, 0, 3), height: 6, from: -1 });
+  const brep = cad.brepFromPrismatic(cad.booleanPrismatic(a, b, 'difference'), { id: 'd' });
   assert.ok(crescentContacts(brep));
   assert.equal(crescentContacts({ ...brep, source: { ...brep.source, family: 'analytic-boolean' } }), null);
 });
