@@ -12,7 +12,8 @@ import {
   type GoalSeekOptions,
   type GoalSeekResult,
 } from '@barocss/cad-model/engine';
-import { checkSpec, modelHash } from '@barocss/cad-model/chat';
+import { modelHash } from '@barocss/cad-model/chat';
+import { checkSpec } from '@barocss/cad-model/chat/spec';
 import type { Evaluate, Report } from '@barocss/cad-model/engine/schema/spec';
 import { toCliRefusal, type CliRefusal } from './refusal.ts';
 
