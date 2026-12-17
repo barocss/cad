@@ -175,7 +175,7 @@ test('literal shaft: every RIGHT sampled owner has the reviewed full-chain envel
   assert.equal(quality.visibleInkInventory.length, 26);
   assert.equal(new Set(quality.visibleInkInventory.map(item => item.nativeId)).size, 26);
   for (const [kind, count] of [['sampled-profile', 8], ['native-cylinder', 6], ['native-crease', 12]] as const) assert.equal(quality.visibleInkInventory.filter(item => item.kind === kind).length, count);
-  assert.ok(quality.rows.some(row => row.backtracks.length > 0), 'The measured reverse tail is reported, not called ordered');
+  assert.ok(quality.rows.every(row => row.backtracks.length === 0), 'Gauss-map balanced metric eliminates the former reverse tail');
   assert.ok(quality.rows.some(row => row.missingTrimTailLengthMm > 0));
   assert.ok(quality.rows.some(row => row.joins.some(join => join.nearestEndpointGapMm > 1e-8)));
   assert.ok(right.diagnostics.some(item => item.code === 'POLYLINE_APPROXIMATION'));
