@@ -3,7 +3,7 @@ import { nurbsOf } from '../brep/brep-core.js';
 import { evaluateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import type { Point, Surface } from '../types.js';
-import type { SubdControlCage, SubdEdgeCrease } from './subd-minimal-nurbs.js';
+import type { SubdControlCage, SubdControlCageInput, SubdEdgeCrease } from './subd-minimal-nurbs.js';
 
 export interface SubdVertexCrease {
   readonly vertex: number;
@@ -15,6 +15,14 @@ export interface SubdSculptCage extends SubdControlCage {
   readonly vertexCreases?: readonly SubdVertexCrease[];
   readonly lockedVertices?: readonly number[];
 }
+
+/** Input cage accepted by SubD sculpting APIs, including flat-position `brepToSubdCage` output. */
+export type SubdSculptCageInput =
+  | SubdSculptCage
+  | (SubdControlCageInput & {
+      readonly vertexCreases?: readonly SubdVertexCrease[];
+      readonly lockedVertices?: readonly number[];
+    });
 
 export interface BridgeSubdLoopsOptions {
   readonly loopA: readonly number[];
@@ -140,10 +148,77 @@ function edgeKey(a: number, b: number): string {
   return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
 
-function validateCage(cage: SubdSculptCage): void {
-  if (!cage || !Array.isArray(cage.positions) || !Array.isArray(cage.faces)) {
+function normalizeSculptCage(cage: SubdSculptCageInput): SubdSculptCage {
+  if (!cage || !cage.positions || !Array.isArray(cage.faces)) {
     failInvalid('SubD cage must provide positions and faces arrays');
   }
+  const raw = cage.positions as unknown;
+  let positions: Point[];
+  const isFlat = ArrayBuffer.isView(raw) || (Array.isArray(raw) && raw.length > 0 && typeof raw[0] === 'number');
+  if (isFlat) {
+    const arr = raw as ArrayLike<number>;
+    if (arr.length % 3 !== 0) {
+      failInvalid(`Flat cage.positions length (${arr.length}) must be a multiple of 3`);
+    }
+    positions = [];
+    for (let i = 0; i < arr.length; i += 3) {
+      const x = arr[i];
+      const y = arr[i + 1];
+      const z = arr[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+        failInvalid(`Flat cage.positions triplet at vertex ${i / 3} must contain finite numbers`);
+      }
+      positions.push([x, y, z]);
+    }
+  } else if (Array.isArray(raw)) {
+    positions = [];
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      if (!Array.isArray(p) || p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
+        failInvalid(`cage.positions[${i}] must be a finite 3D point`);
+      }
+      positions.push([p[0], p[1], p[2]]);
+    }
+  } else {
+    failInvalid('SubD cage.positions must be a 3D point array or flat numeric array');
+  }
+
+  let creases: SubdEdgeCrease[] | undefined;
+  if (cage.creases !== undefined) {
+    if (!Array.isArray(cage.creases)) {
+      failInvalid('SubD cage.creases must be an array');
+    }
+    creases = [];
+    for (let i = 0; i < cage.creases.length; i++) {
+      const c = cage.creases[i];
+      if (Array.isArray(c)) {
+        const a = c[0];
+        const b = c[1];
+        const s = c.length >= 3 ? Number(c[2]) : 1;
+        if (!Number.isInteger(a) || !Number.isInteger(b) || !Number.isFinite(s)) {
+          failInvalid(`cage.creases[${i}] tuple must contain integer vertex indices and finite sharpness`);
+        }
+        creases.push({ edge: [a, b], sharpness: s });
+      } else if (
+        c &&
+        Array.isArray(c.edge) &&
+        c.edge.length >= 2 &&
+        Number.isInteger(c.edge[0]) &&
+        Number.isInteger(c.edge[1]) &&
+        Number.isFinite(c.sharpness)
+      ) {
+        creases.push({ edge: [c.edge[0], c.edge[1]], sharpness: c.sharpness });
+      } else {
+        failInvalid(`cage.creases[${i}] must be { edge: [a, b], sharpness } or [a, b] tuple`);
+      }
+    }
+  }
+
+  return {
+    ...cage,
+    positions,
+    creases,
+  };
 }
 
 function computeLoopCentroid(positions: readonly Point[], loop: readonly number[]): Point {
@@ -219,10 +294,10 @@ function estimateLoopVertexOutwardTangent(
  * and cubic Hermite curvature tension.
  */
 export function bridgeSubdLoops(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   options: BridgeSubdLoopsOptions,
 ): BridgeSubdLoopsResult {
-  validateCage(cage);
+  const cage = normalizeSculptCage(rawCage);
   if (!options || !Array.isArray(options.loopA) || !Array.isArray(options.loopB)) {
     failInvalid('bridgeSubdLoops requires loopA and loopB vertex index arrays');
   }
@@ -346,10 +421,10 @@ function projectPointOntoPlane(p: Point, origin: Point, unitNormal: Point): Poin
  * centerline vertices within `weldToleranceMM` onto the symmetry plane.
  */
 export function applySubdMirrorSymmetry(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   plane: SubdSymmetryPlane,
 ): SubdMirrorSymmetryResult {
-  validateCage(cage);
+  const cage = normalizeSculptCage(rawCage);
   if (!plane || !Array.isArray(plane.origin) || !Array.isArray(plane.normal)) {
     failInvalid('applySubdMirrorSymmetry requires plane origin and normal');
   }
@@ -429,12 +504,12 @@ export function applySubdMirrorSymmetry(
  * while centerline vertices remain constrained to the plane and locked vertices stay fixed.
  */
 export function sculptSubdWithSymmetry(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   plane: SubdSymmetryPlane,
   deltas: readonly SubdVertexDelta[],
   mirrorVertexPairs?: readonly (readonly [number, number])[],
 ): SubdSculptCage {
-  validateCage(cage);
+  const cage = normalizeSculptCage(rawCage);
   const nLen = vLen(plane.normal);
   if (!Number.isFinite(nLen) || nLen <= 1e-12) {
     failInvalid('Symmetry plane normal must be non-zero');
@@ -512,10 +587,10 @@ function sharpnessToColorHex(s: number): string {
  * within `radiusMM` of `center`, returning updated crease weights and sharpness shading colors.
  */
 export function paintSubdCreaseWeights(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   options: CreaseBrushOptions,
 ): CreaseBrushResult {
-  validateCage(cage);
+  const cage = normalizeSculptCage(rawCage);
   if (!options || !Number.isFinite(options.radiusMM) || options.radiusMM <= 0) {
     failInvalid('paintSubdCreaseWeights requires positive radiusMM');
   }
