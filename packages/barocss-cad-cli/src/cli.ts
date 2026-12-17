@@ -123,8 +123,8 @@ Usage:
   barocss-cad mcp --print-config [--client claude|codex|cursor|all] [--command <bin>] [--doc <file.bcad>] [--workspace <dir>]
       Print ready-to-paste MCP client configuration snippets for Claude Code, Cursor, and OpenAI Codex.
 
-  barocss-cad init [--client claude|codex|all] [--scope user|project] [--workspace <dir>] [--doc <file.bcad>] [--bridge-url <url>] [--dry-run]
-      Install official barocss-cad SKILL.md and register stdio MCP server for Claude Code and/or OpenAI Codex.
+  barocss-cad init [--client claude|codex|copilot|all] [--scope user|project] [--workflows] [--workspace <dir>] [--doc <file.bcad>] [--bridge-url <url>] [--dry-run]
+      Install official barocss-cad SKILL.md (plus optional outcome workflow skills) and register stdio MCP server for Claude Code, OpenAI Codex, and/or GitHub Copilot.
 
   barocss-cad studio [file.bcad|workspaceDir] [--port <n>] [--host <addr>] [--static-dir <dist>]
       Run standalone bi-directional SSE Live CAD Studio bridge for instant MCP sync & selection handoff.
@@ -624,7 +624,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const clientsRaw = getFlagValue(rest, ['--client', '--clients']);
     const clients = parseInitClients(clientsRaw);
     if (!clients) {
-      writeErr(`Unsupported --client "${clientsRaw ?? ''}". Expected claude, codex, claude,codex, or all.`);
+      writeErr(`Unsupported --client "${clientsRaw ?? ''}". Expected claude, codex, copilot, comma-separated list, or all.`);
       return 2;
     }
     const scopeRaw = (getFlagValue(rest, ['--scope']) ?? 'user').toLowerCase();
@@ -638,6 +638,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const docPath = getFlagValue(rest, ['--doc']);
     const bridgeUrl = getFlagValue(rest, ['--bridge-url']);
     const command = getFlagValue(rest, ['--command']);
+    const includeWorkflows = rest.includes('--workflows') || rest.includes('--include-workflows');
     const dryRun = rest.includes('--dry-run');
     try {
       const report = installCadSkillAndMcp({
@@ -649,6 +650,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(docPath ? { docPath } : {}),
         ...(bridgeUrl ? { bridgeUrl } : {}),
         ...(command ? { command } : {}),
+        ...(includeWorkflows ? { includeWorkflows } : {}),
         dryRun,
       });
       writeOut(report);
