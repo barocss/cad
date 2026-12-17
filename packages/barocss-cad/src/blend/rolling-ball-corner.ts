@@ -76,7 +76,12 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
     // the second's: where the feet are one point — a plane square to the edge — the grown points still sweep an arc, so
     // the tool's wall there is a fan, not a line.)
     const fr = edgeNormals(before, next, b0.foot, [undefined, undefined]), wedge = scale(unit(add(fr.n1, fr.n2)), -sigma);
-    const w0 = unit(add(wedge, scale(fr.n1, -sigma))), w1 = unit(add(wedge, scale(fr.n2, -sigma)));
+    // At a concave corner (sigma < 0), fanning w0..w1 by distance g pulls the air-side offset wall
+    // inside the intersection of the two adjacent offset planes, creating a swallowtail (#4285).
+    // Miter both corner ends cleanly to the exact bisector intersection g / cos(halfAngle).
+    const cosHalf = Math.sqrt(Math.max(0.01, (1 + dot(fr.n1, fr.n2)) * 0.5));
+    const miter = sigma < 0 && dot(fr.n1, fr.n2) > 0.1 && dot(fr.n1, fr.n2) < 0.999 ? scale(wedge, 1 / cosHalf) : null;
+    const w0 = miter ?? unit(add(wedge, scale(fr.n1, -sigma))), w1 = miter ?? unit(add(wedge, scale(fr.n2, -sigma)));
     return { k, S, si, before, next, b0, b1, s1, s2, sV, lo, hi, w0, w1, rk, length: Math.max(rk * om, 1e-3 * rk) };
   });
   // The spans in order. A loop: from the end of the last corner round, an edge span (wrapped below 0) and its corner, and
@@ -388,7 +393,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
           sols.push(cornerStation(b, roll.k.side, sigma, roll.rk, b.foot, unit(curveTangent(roll.k.edge, b.t)))); prev = b;
           radiiOf.push(roll.rk);
           sheetsOf.push(roll.k.side === 'A' ? [null, roll.S.sheet] : [roll.S.sheet, null]);
-          const w = slerpUnit(roll.w0, roll.w1, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length);
+          const w = len(sub(roll.w0, roll.w1)) < 1e-12 ? roll.w0 : slerpUnit(roll.w0, roll.w1, (a0 + (a1 - a0) * j / cnt - sp.rho) / sp.length);
           grows.push(roll.k.side === 'A' ? [w, undefined] : [undefined, w]);
         }
         continue;
