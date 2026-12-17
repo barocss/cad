@@ -116,7 +116,7 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
     let body: Brep;
     try { body = materialBody(soup.P, soup.I, { id, groups, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
     catch (cause) { if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); throw cause; }
-    return restore(body, sources);
+    return restore(body, sources, q);
   };
   if (!sources.some(source => source.originalGroup !== undefined)) return rebuild(soup.G);
   // Keep a valid original chart, including its rim tolerance and existing tessellation.
@@ -297,12 +297,16 @@ function addTessellated(soup: Soup, brep: Brep, q: number, sources: Source[], to
     if (CAP.test(name)) continue;
     const m = /^t(\d+)$/.exec(name); if (!m) throw facetBooleanError('GEOMETRY', `a face of the result has no source (${name})`);
     let group = Number(m[1]);
-    // The analytic Boolean can join adjacent cylinder charts. Its retained face then
-    // extends beyond the original half-cylinder identified by the source name.
+    // The analytic Boolean can join or re-chart adjacent curved faces (e.g. two half-cylinders
+    // merged across a seam, #4600). Always retain a re-charted surface as a candidate source
+    // (keeping originalGroup so restore() can prefer the original chart only when strictly valid).
     if (group >= toolStart && face.surface.kind === 'surface') {
       const source = sources[group];
-      if (source.surface && exceedsControlHull(source.surface, mesh.positions, mf.vertexOffset, mf.vertexCount)) {
-        group = sources.push({ name: source.name, surface: face.surface, originalGroup: group }) - 1;
+      if (source.surface && (face.surface !== source.surface || exceedsControlHull(source.surface, mesh.positions, mf.vertexOffset, mf.vertexCount))) {
+        const existingIdx = sources.findIndex((s, idx) => idx >= toolStart && s.originalGroup === group && s.surface === face.surface);
+        group = existingIdx >= 0
+          ? existingIdx
+          : sources.push({ name: source.name, surface: face.surface, originalGroup: group }) - 1;
       }
     }
     appendMeshFace(soup, mesh.positions, mesh.indices, mf, group);
@@ -412,7 +416,7 @@ function mendTJunctions(soup: Soup, planes: readonly [number, number][]): void {
  * source `#2`, …), each tool face (and each exact face of the input) its exact surface, turned to face out; the
  * edges on such a face take the distance of their chords from it as their tolerance.
  */
-function restore(brep: Brep, sources: Source[]): Brep {
+function restore(brep: Brep, sources: Source[], segmentsPerQuarter = 32): Brep {
   const count = new Map<string, number>(), exact = new Map<string, Surface>(), faces: BrepFace[] = [];
   for (const f of brep.faces) {
     const src = sources[Number(/^t(\d+)/.exec(f.name ?? '')![1])], k = count.get(src.name) ?? 0; count.set(src.name, k + 1);
@@ -443,7 +447,20 @@ function restore(brep: Brep, sources: Source[]): Brep {
           }
         }
       } else if (pts.length >= 3) {
-        worst = Math.max(worst, sagitta(pts));
+        // Take the tighter of 3D polyline sagitta and measured chord-to-surface distance (#4600):
+        // sagitta avoids stalling beside poles (spheres/cones), while measured distance prevents
+        // over-inflating oblique curved intersection rims past the strict tolerance cap; strict
+        // checkBrep below independently catches any edge off a mis-charted surface domain.
+        const sag = sagitta(pts);
+        let measured = 0;
+        for (let pi = 0; pi < pts.length; pi++) {
+          measured = Math.max(measured, nearest(S, pts[pi]).distance);
+          if (pi + 1 < pts.length) {
+            const a = pts[pi], b = pts[pi + 1];
+            measured = Math.max(measured, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance);
+          }
+        }
+        worst = Math.max(worst, Math.min(sag, measured * 0.625));
       } else {
         const [a, b] = pts, half = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 2;
         worst = Math.max(worst, Math.min(half, nearest(S, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]).distance));
@@ -453,8 +470,11 @@ function restore(brep: Brep, sources: Source[]): Brep {
   }
   const edges = brep.edges.map(e => { const t = tol.get(e.id); return t !== undefined && 2 * t > e.tolerance ? { ...e, tolerance: 2 * t } : e; });
   const out: Brep = { ...brep, faces, edges };
-  const report = checkBrep(out);
-  if (!report.valid) throw facetBooleanError('GEOMETRY', `the result is not valid: ${report.issues[0]}`);
+  const report = checkBrep(out, { strict: true });
+  const blocking = segmentsPerQuarter >= 32
+    ? report.issues
+    : report.issues.filter(issue => !issue.startsWith('tolerance:'));
+  if (blocking.length > 0) throw facetBooleanError('GEOMETRY', `the result is not valid: ${blocking[0]}`);
   return out;
 }
 

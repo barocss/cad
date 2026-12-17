@@ -895,6 +895,14 @@ export function verifyWatertightCoTessellation(
       degenerateTriangleCount++;
       continue;
     }
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const ux = pos[b * 3] - ax, uy = pos[b * 3 + 1] - ay, uz = pos[b * 3 + 2] - az;
+    const vx = pos[c * 3] - ax, vy = pos[c * 3 + 1] - ay, vz = pos[c * 3 + 2] - az;
+    const area = 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    if (!Number.isFinite(area) || area <= 1e-12) {
+      degenerateTriangleCount++;
+      continue;
+    }
 
     const triEdges: readonly [number, number, number][] = [
       [a, b, c],
@@ -1138,6 +1146,7 @@ export function verifyWatertightCoTessellation(
   const isManifold = nonManifoldEdgeCount === 0 && orientationMismatchEdgeCount === 0;
   const isWatertight =
     nanVertexCount === 0 &&
+    degenerateTriangleCount === 0 &&
     openBoundaryEdgeCount === 0 &&
     nonManifoldEdgeCount === 0 &&
     orientationMismatchEdgeCount === 0 &&
@@ -1486,11 +1495,11 @@ export function coTessellateBrepWatertight(
     const shellList = weldedRaw.groupIds ? Array.from(weldedRaw.groupIds) : null;
     const faceTris: number[][] = Array.from({ length: baseMesh.faces.length }, () => []);
     for (let t = 0; t < triFaceIdxPerTri.length; t++) {
-      faceTris[triFaceIdxPerTri[t]].push(
-        weldedRaw.indices[t * 3],
-        weldedRaw.indices[t * 3 + 1],
-        weldedRaw.indices[t * 3 + 2],
-      );
+      const i0 = weldedRaw.indices[t * 3];
+      const i1 = weldedRaw.indices[t * 3 + 1];
+      const i2 = weldedRaw.indices[t * 3 + 2];
+      if (i0 === i1 || i1 === i2 || i2 === i0) continue;
+      faceTris[triFaceIdxPerTri[t]].push(i0, i1, i2);
     }
 
     for (let pass = 0; pass < 8; pass++) {
