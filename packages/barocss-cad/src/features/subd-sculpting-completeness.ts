@@ -3,7 +3,7 @@ import { nurbsOf } from '../brep/brep-core.js';
 import { evaluateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import type { Point, Surface } from '../types.js';
-import type { SubdControlCage, SubdEdgeCrease } from './subd-minimal-nurbs.js';
+import type { SubdControlCage, SubdControlCageInput, SubdEdgeCrease } from './subd-minimal-nurbs.js';
 
 export interface SubdVertexCrease {
   readonly vertex: number;
@@ -15,6 +15,15 @@ export interface SubdSculptCage extends SubdControlCage {
   readonly vertexCreases?: readonly SubdVertexCrease[];
   readonly lockedVertices?: readonly number[];
 }
+
+/** Input cage accepted by SubD sculpting APIs, including flat-position / tuple-crease `brepToSubdCage` cages. */
+export type SubdSculptCageInput =
+  | SubdSculptCage
+  | (SubdControlCageInput & {
+      readonly vertexCreases?: readonly SubdVertexCrease[];
+      readonly lockedVertices?: readonly number[];
+      readonly weightedCreases?: readonly SubdEdgeCrease[];
+    });
 
 export interface BridgeSubdLoopsOptions {
   readonly loopA: readonly number[];
@@ -140,10 +149,190 @@ function edgeKey(a: number, b: number): string {
   return a < b ? `${a}_${b}` : `${b}_${a}`;
 }
 
-function validateCage(cage: SubdSculptCage): void {
-  if (!cage || !Array.isArray(cage.positions) || !Array.isArray(cage.faces)) {
+function isFinitePoint3(p: unknown): p is Point {
+  return (
+    Array.isArray(p)
+    && p.length >= 3
+    && typeof p[0] === 'number'
+    && typeof p[1] === 'number'
+    && typeof p[2] === 'number'
+    && Number.isFinite(p[0])
+    && Number.isFinite(p[1])
+    && Number.isFinite(p[2])
+  );
+}
+
+function normalizeAndValidateSculptCage(rawCage: SubdSculptCageInput): SubdSculptCage {
+  if (!rawCage || typeof rawCage !== 'object') {
     failInvalid('SubD cage must provide positions and faces arrays');
   }
+  const rawPos = (rawCage as { readonly positions?: unknown }).positions;
+  const isTypedArray = ArrayBuffer.isView(rawPos) && !(rawPos instanceof DataView);
+  if (!Array.isArray(rawPos) && !isTypedArray) {
+    failInvalid('SubD cage must provide positions and faces arrays');
+  }
+  if (!Array.isArray(rawCage.faces)) {
+    failInvalid('SubD cage must provide positions and faces arrays');
+  }
+
+  const positions: Point[] = [];
+  const isFlat = isTypedArray || (Array.isArray(rawPos) && rawPos.length > 0 && typeof rawPos[0] === 'number');
+  if (isFlat) {
+    const arr = rawPos as ArrayLike<number>;
+    if (arr.length % 3 !== 0) {
+      failInvalid(`SubD cage flat positions length (${arr.length}) must be a multiple of 3`);
+    }
+    for (let i = 0; i < arr.length; i += 3) {
+      const x = arr[i];
+      const y = arr[i + 1];
+      const z = arr[i + 2];
+      if (
+        typeof x !== 'number'
+        || typeof y !== 'number'
+        || typeof z !== 'number'
+        || !Number.isFinite(x)
+        || !Number.isFinite(y)
+        || !Number.isFinite(z)
+      ) {
+        failInvalid(`SubD cage flat positions vertex ${i / 3} must have finite 3D coordinates`);
+      }
+      positions.push([x, y, z]);
+    }
+  } else {
+    const pts = rawPos as readonly unknown[];
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
+      if (!isFinitePoint3(pt)) {
+        failInvalid(`SubD cage positions[${i}] must be a finite 3D [x, y, z] point`);
+      }
+      positions.push([pt[0], pt[1], pt[2]]);
+    }
+  }
+
+  const vCount = positions.length;
+  const faces: (readonly number[])[] = [];
+  for (let fi = 0; fi < rawCage.faces.length; fi++) {
+    const f = rawCage.faces[fi];
+    if (!Array.isArray(f) || f.length < 3) {
+      failInvalid(`SubD cage faces[${fi}] must have at least 3 vertex indices`);
+    }
+    for (let k = 0; k < f.length; k++) {
+      const v = f[k];
+      if (!Number.isInteger(v) || v < 0 || v >= vCount) {
+        failInvalid(`SubD cage faces[${fi}][${k}] vertex index ${v} out of range [0, ${vCount - 1}]`);
+      }
+    }
+    faces.push([...f]);
+  }
+
+  const rawWeighted = (rawCage as { readonly weightedCreases?: unknown }).weightedCreases;
+  let creases: SubdEdgeCrease[] | undefined;
+  if (rawCage.creases !== undefined || rawWeighted !== undefined) {
+    const creaseMap = new Map<string, SubdEdgeCrease>();
+    const addCreaseEntry = (entry: unknown, label: string): void => {
+      if (Array.isArray(entry)) {
+        if (entry.length < 2) {
+          failInvalid(`SubD cage ${label} tuple must have at least 2 vertex indices`);
+        }
+        const a = entry[0];
+        const b = entry[1];
+        const rawSharp = entry.length >= 3 ? entry[2] : 1;
+        if (!Number.isInteger(a) || a < 0 || a >= vCount || !Number.isInteger(b) || b < 0 || b >= vCount) {
+          failInvalid(`SubD cage ${label} vertex index out of range [0, ${vCount - 1}]`);
+        }
+        if (typeof rawSharp !== 'number' || !Number.isFinite(rawSharp)) {
+          failInvalid(`SubD cage ${label} sharpness must be a finite number`);
+        }
+        const k = edgeKey(a, b);
+        creaseMap.set(k, { edge: [a, b], sharpness: clamp01(rawSharp) });
+        return;
+      }
+      if (entry && typeof entry === 'object') {
+        const obj = entry as { readonly edge?: unknown; readonly sharpness?: unknown };
+        if (!Array.isArray(obj.edge) || obj.edge.length < 2) {
+          failInvalid(`SubD cage ${label} must provide an edge [a, b] tuple`);
+        }
+        const a = obj.edge[0];
+        const b = obj.edge[1];
+        const rawSharp = obj.sharpness;
+        if (!Number.isInteger(a) || a < 0 || a >= vCount || !Number.isInteger(b) || b < 0 || b >= vCount) {
+          failInvalid(`SubD cage ${label} edge vertex index out of range [0, ${vCount - 1}]`);
+        }
+        if (typeof rawSharp !== 'number' || !Number.isFinite(rawSharp)) {
+          failInvalid(`SubD cage ${label} sharpness must be a finite number`);
+        }
+        const k = edgeKey(a, b);
+        creaseMap.set(k, { edge: [a, b], sharpness: clamp01(rawSharp) });
+        return;
+      }
+      failInvalid(`SubD cage ${label} must be a crease object or [a, b] tuple`);
+    };
+
+    if (rawCage.creases !== undefined) {
+      if (!Array.isArray(rawCage.creases)) {
+        failInvalid('SubD cage creases must be an array when provided');
+      }
+      for (let i = 0; i < rawCage.creases.length; i++) {
+        addCreaseEntry(rawCage.creases[i], `creases[${i}]`);
+      }
+    }
+    if (rawWeighted !== undefined) {
+      if (!Array.isArray(rawWeighted)) {
+        failInvalid('SubD cage weightedCreases must be an array when provided');
+      }
+      for (let i = 0; i < rawWeighted.length; i++) {
+        addCreaseEntry(rawWeighted[i], `weightedCreases[${i}]`);
+      }
+    }
+    creases = Array.from(creaseMap.values());
+  }
+
+  let vertexCreases: SubdVertexCrease[] | undefined;
+  if (rawCage.vertexCreases !== undefined) {
+    if (!Array.isArray(rawCage.vertexCreases)) {
+      failInvalid('SubD cage vertexCreases must be an array when provided');
+    }
+    vertexCreases = [];
+    for (let i = 0; i < rawCage.vertexCreases.length; i++) {
+      const vc = rawCage.vertexCreases[i];
+      if (
+        !vc
+        || typeof vc !== 'object'
+        || !Number.isInteger(vc.vertex)
+        || vc.vertex < 0
+        || vc.vertex >= vCount
+        || typeof vc.sharpness !== 'number'
+        || !Number.isFinite(vc.sharpness)
+      ) {
+        failInvalid(`SubD cage vertexCreases[${i}] must specify a valid vertex index and finite sharpness`);
+      }
+      vertexCreases.push({ vertex: vc.vertex, sharpness: clamp01(vc.sharpness) });
+    }
+  }
+
+  let lockedVertices: number[] | undefined;
+  if (rawCage.lockedVertices !== undefined) {
+    if (!Array.isArray(rawCage.lockedVertices)) {
+      failInvalid('SubD cage lockedVertices must be an array when provided');
+    }
+    lockedVertices = [];
+    for (let i = 0; i < rawCage.lockedVertices.length; i++) {
+      const v = rawCage.lockedVertices[i];
+      if (!Number.isInteger(v) || v < 0 || v >= vCount) {
+        failInvalid(`SubD cage lockedVertices[${i}] vertex index ${v} out of range [0, ${vCount - 1}]`);
+      }
+      lockedVertices.push(v);
+    }
+  }
+
+  return {
+    ...(rawCage.id !== undefined ? { id: rawCage.id } : {}),
+    positions,
+    faces,
+    ...(creases !== undefined ? { creases } : {}),
+    ...(vertexCreases !== undefined ? { vertexCreases } : {}),
+    ...(lockedVertices !== undefined ? { lockedVertices } : {}),
+  };
 }
 
 function computeLoopCentroid(positions: readonly Point[], loop: readonly number[]): Point {
@@ -219,10 +408,10 @@ function estimateLoopVertexOutwardTangent(
  * and cubic Hermite curvature tension.
  */
 export function bridgeSubdLoops(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   options: BridgeSubdLoopsOptions,
 ): BridgeSubdLoopsResult {
-  validateCage(cage);
+  const cage = normalizeAndValidateSculptCage(rawCage);
   if (!options || !Array.isArray(options.loopA) || !Array.isArray(options.loopB)) {
     failInvalid('bridgeSubdLoops requires loopA and loopB vertex index arrays');
   }
@@ -346,12 +535,12 @@ function projectPointOntoPlane(p: Point, origin: Point, unitNormal: Point): Poin
  * centerline vertices within `weldToleranceMM` onto the symmetry plane.
  */
 export function applySubdMirrorSymmetry(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   plane: SubdSymmetryPlane,
 ): SubdMirrorSymmetryResult {
-  validateCage(cage);
-  if (!plane || !Array.isArray(plane.origin) || !Array.isArray(plane.normal)) {
-    failInvalid('applySubdMirrorSymmetry requires plane origin and normal');
+  const cage = normalizeAndValidateSculptCage(rawCage);
+  if (!plane || !isFinitePoint3(plane.origin) || !isFinitePoint3(plane.normal)) {
+    failInvalid('applySubdMirrorSymmetry requires finite 3D plane origin and normal');
   }
   const nLen = vLen(plane.normal);
   if (!Number.isFinite(nLen) || nLen <= 1e-12) {
@@ -429,12 +618,18 @@ export function applySubdMirrorSymmetry(
  * while centerline vertices remain constrained to the plane and locked vertices stay fixed.
  */
 export function sculptSubdWithSymmetry(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   plane: SubdSymmetryPlane,
   deltas: readonly SubdVertexDelta[],
   mirrorVertexPairs?: readonly (readonly [number, number])[],
 ): SubdSculptCage {
-  validateCage(cage);
+  const cage = normalizeAndValidateSculptCage(rawCage);
+  if (!plane || !isFinitePoint3(plane.origin) || !isFinitePoint3(plane.normal)) {
+    failInvalid('sculptSubdWithSymmetry requires finite 3D plane origin and normal');
+  }
+  if (!Array.isArray(deltas)) {
+    failInvalid('sculptSubdWithSymmetry requires a deltas array');
+  }
   const nLen = vLen(plane.normal);
   if (!Number.isFinite(nLen) || nLen <= 1e-12) {
     failInvalid('Symmetry plane normal must be non-zero');
@@ -465,6 +660,9 @@ export function sculptSubdWithSymmetry(
 
   const positions: Point[] = cage.positions.map((p) => [p[0], p[1], p[2]]);
   for (const item of deltas) {
+    if (!item || typeof item !== 'object' || !isFinitePoint3(item.delta)) {
+      failInvalid('sculptSubdWithSymmetry delta entries must specify a finite 3D delta vector');
+    }
     const vid = item.vertex;
     if (!Number.isInteger(vid) || vid < 0 || vid >= positions.length) {
       failInvalid(`Vertex index ${vid} out of range`);
@@ -512,11 +710,14 @@ function sharpnessToColorHex(s: number): string {
  * within `radiusMM` of `center`, returning updated crease weights and sharpness shading colors.
  */
 export function paintSubdCreaseWeights(
-  cage: SubdSculptCage,
+  rawCage: SubdSculptCageInput,
   options: CreaseBrushOptions,
 ): CreaseBrushResult {
-  validateCage(cage);
-  if (!options || !Number.isFinite(options.radiusMM) || options.radiusMM <= 0) {
+  const cage = normalizeAndValidateSculptCage(rawCage);
+  if (!options || !isFinitePoint3(options.center)) {
+    failInvalid('paintSubdCreaseWeights requires a finite 3D brush center');
+  }
+  if (!Number.isFinite(options.radiusMM) || options.radiusMM <= 0) {
     failInvalid('paintSubdCreaseWeights requires positive radiusMM');
   }
   if (!Number.isFinite(options.targetSharpness) || options.targetSharpness < 0 || options.targetSharpness > 1) {
