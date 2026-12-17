@@ -28,6 +28,9 @@ export function thickenSolid(req: ThickenSolidRequest): Brep {
   if (!req || typeof req !== 'object') throw new BrepError('INPUT', 'thickenSolid: expected a request object');
   const t = req.thickness, n = req.grid ?? 40;
   if (!(t > 0) || !Number.isFinite(t)) throw new BrepError('INPUT', 'a thickness must be positive');
+  if (!Number.isInteger(n) || n < 1 || n > 300) {
+    throw new BrepError('INPUT', 'thickenSolid: grid must be a finite integer between 1 and 300');
+  }
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(req.surface), s = req.surface;
   const [lo, hi] = req.side === 'reverse' ? [-t, 0] : req.side === 'both' ? [-t / 2, t / 2] : [0, t];
   thickenFoldCheck(s, req.id ?? 'thicken', lo, hi);
