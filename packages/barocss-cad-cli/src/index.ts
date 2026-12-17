@@ -461,3 +461,21 @@ export {
   type DimensionProvenanceBasis,
   type DimensionProvenanceRecord,
 } from './clarificationProtocol.ts';
+export {
+  MAX_INLINE_TEXT_BYTES,
+  MCP_PROFILE_NAMES,
+  MCP_PROFILE_REFUSAL_CODES,
+  assertNoBinaryInlinePayload,
+  authorizeToolInvocation,
+  isValidMcpProfileName,
+  measureProfileContextCost,
+  reportCapabilities,
+  resolveVisibleTools,
+  type McpProfileName,
+  type McpProfileRefusal,
+  type McpProfileRefusalCode,
+  type McpProfileToolEntry,
+  type McpToolSideEffect,
+  type ProfileContextCost,
+  type ResolveProfileOptions,
+} from './mcpProfiles.ts';
