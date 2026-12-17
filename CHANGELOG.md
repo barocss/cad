@@ -4,6 +4,21 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.45] - 2026-12-17
+
+### Highlights — Assembly 1k+ Incremental Solver & Hole Replicate, Shared Measurement Registry, PCB Lifecycle CLI/MCP, Direct Counterbore Delete, Equation Surface Tolerance & Core Module Splits (8 PRs)
+- **Assembly Scale, Hole-Pattern Replication & Exploded 2D Projection (`@barocss/cad`, `@barocss/cad-model`) (#4416, #4418, #4635)**:
+  - **Hole-Pattern Replication, Smart Fasteners & Multi-Exploded 2D Projection (`replicate.ts`, `explode.ts`) (#4416)**: Added `detectCoaxialHolePatterns`, `replicateToHolePattern`, `insertSmartFasteners`, and immutable `buildExplodedViewSnapshot` / `buildMultiExplodedViews` / `projectExplodedViewSnapshot`.
+  - **1,000+ Part Scale, `LazyAssemblyBrepStore` & Incremental Solver (`incremental-solver.ts`, `cad-assembly.ts`) (#4418)**: Added connected-component mate partitioning with dirty-only incremental solving (`solveAssemblyIncremental`), on-demand B-Rep caching/eviction, and raised assembly document scale limits to 1,024 parts / 10,000 instances / 64 hierarchy depth.
+- **Measurement Registry & PCB Lifecycle CLI/MCP (`@barocss/cad-model`, `@barocss/cad-cli`) (#4444, #4475, #4638, #4641)**:
+  - **Shared Measurement Registry (`measurementRegistry.ts`, `spec.ts`, `domainTypes.ts`) (#4444, #4638)**: Added a unified measurement registry for requirements and optimization (`fea_safety_factor`, `dfm_score`, `unit_cost`, `max_temp`, `strain_energy`) with full exhaustive handler coverage.
+  - **PCB Lifecycle MCP/CLI Module (`pcbLifecycle.ts`) (#4475, #4641)**: Exposed PCB lifecycle operations with structured refusal codes over `@barocss/cad-cli`.
+- **Direct Modeling & V-Carve Equation Surface Fixes (`@barocss/cad`, `@barocss/plugin-vcarve-text`) (#4350, #4294, #4646, #4650)**:
+  - **Compound Counterbore Face Expansion in `oneClickDeleteAndPatch` (`smart-direct-edit.ts`) (#4350, #4646)**: Expanded compound counterbore faces cleanly when deleting and patching holes in one click.
+  - **Unmet `toleranceMM` Reporting on 3D Equation Surfaces (`equation-surface-3d.ts`) (#4294, #4650)**: Set `toleranceMet: false` and `valid: false` whenever fitted equation-surface deviation exceeds requested `toleranceMM`.
+- **Unidirectional DAG Module Splits (`@barocss/cad`, `@barocss/plugin-vcarve-text`) (#4647, #4648, #4649)**:
+  - Split `rolling-ball.ts` into 6 unidirectional DAG modules (`#4648`), `brep-core.ts` into 4 unidirectional DAG submodules (`#4649`), and `equation-surface-vcarve.ts` into 4 focused submodules (`#4647`) with zero behavioral drift and full golden oracle parity.
+
 ## [0.5.44] - 2026-12-17
 
 ### Highlights — Tessellation, Closed-Scan Solid Booleans, Surface Extend Miters, PCB Thermal Reporting, Assembly Mate Seeding & `brep-tessellate.ts` Split (8 Issues)

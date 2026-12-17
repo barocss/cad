@@ -25,7 +25,7 @@ import {
 } from './profile-similarity.js';
 
 export const AI_DIFF_PLUGIN_ID = 'barocss.plugin.ai-diff' as const;
-export const AI_DIFF_PLUGIN_VERSION = '0.5.44' as const;
+export const AI_DIFF_PLUGIN_VERSION = '0.5.45' as const;
 
 export const AI_DIFF_ACTION_IDS = Object.freeze({
   differentiableOptimize: 'barocss.ai-diff.differentiable-optimize',
