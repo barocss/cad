@@ -184,7 +184,7 @@ function isFiniteVec3(v: unknown): v is Point {
   return Array.isArray(v) && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
 }
 
-function assertValidBrepForHiddenLine(brep: unknown, index: number): asserts brep is Brep {
+function assertValidBrepForHiddenLine(brep: unknown, index: number): void {
   const b = brep as Partial<Brep> | null | undefined;
   if (
     !b
@@ -202,11 +202,14 @@ function assertValidBrepForHiddenLine(brep: unknown, index: number): asserts bre
 }
 
 export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineView, options: HiddenLineOptions = {}): BrepProjection {
-  if (!options || typeof options !== 'object') throw new BrepError('INPUT', 'projectBrepHiddenLines: options must be an object.');
+  const rawOptions: unknown = options;
+  if (!rawOptions || typeof rawOptions !== 'object') throw new BrepError('INPUT', 'projectBrepHiddenLines: options must be an object.');
   if (options.faceGuides !== undefined && typeof options.faceGuides !== 'boolean') throw new BrepError('INPUT', 'faceGuides must be a boolean.');
-  if (!Array.isArray(breps)) throw new BrepError('INPUT', 'projectBrepHiddenLines: breps must be an array of B-reps.');
-  for (let i = 0; i < breps.length; i++) assertValidBrepForHiddenLine(breps[i], i);
-  if (!view || typeof view !== 'object' || !isFiniteVec3(view.toward) || !isFiniteVec3(view.up)) {
+  const rawBreps: unknown = breps;
+  if (!Array.isArray(rawBreps)) throw new BrepError('INPUT', 'projectBrepHiddenLines: breps must be an array of B-reps.');
+  for (let i = 0; i < rawBreps.length; i++) assertValidBrepForHiddenLine(rawBreps[i], i);
+  const rawView: unknown = view;
+  if (!rawView || typeof rawView !== 'object' || !isFiniteVec3(view.toward) || !isFiniteVec3(view.up)) {
     throw new BrepError('INPUT', 'projectBrepHiddenLines: view must have finite 3D toward and up vectors.');
   }
   if (len(view.toward) <= 0 || len(view.up) <= 0) {
