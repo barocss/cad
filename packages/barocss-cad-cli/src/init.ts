@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { writeAtomicBytes } from './refusal.ts';
 
-export type InitClient = 'claude' | 'codex';
+export type InitClient = 'claude' | 'codex' | 'copilot';
 export type InitScope = 'user' | 'project';
 
 export interface InitOptions {
@@ -16,6 +16,7 @@ export interface InitOptions {
   bridgeUrl?: string;
   command?: string;
   commandArgsPrefix?: readonly string[];
+  includeWorkflows?: boolean;
   dryRun?: boolean;
 }
 
@@ -66,6 +67,34 @@ export function readBundledSkillMarkdown(): string {
     }
   }
   return FALLBACK_SKILL_MD;
+}
+
+const WORKFLOW_INSTALL_SLUGS = [
+  'barocss-enclosure-to-3d-print',
+  'barocss-bracket-to-drawing-pdf',
+  'barocss-assembly-clearance-bom',
+  'barocss-sheet-metal-to-dxf',
+  'barocss-step-import-edit-export',
+] as const;
+
+/** Loads all bundled skill packages (core `barocss-cad` + outcome workflow skills) available on disk. */
+export function readBundledSkillCollection(): ReadonlyArray<{ readonly slug: string; readonly markdown: string }> {
+  const out: Array<{ readonly slug: string; readonly markdown: string }> = [
+    { slug: 'barocss-cad', markdown: readBundledSkillMarkdown() },
+  ];
+  for (const slug of WORKFLOW_INSTALL_SLUGS) {
+    const candidates = [
+      resolve(import.meta.dirname, `../skills/${slug}/SKILL.md`),
+      resolve(import.meta.dirname, `../../skills/${slug}/SKILL.md`),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) {
+        out.push({ slug, markdown: readFileSync(candidate, 'utf8') });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**
@@ -224,21 +253,23 @@ export function installCadSkillAndMcp(options: InitOptions): InitReport {
     args.push('--bridge-url', options.bridgeUrl.trim());
   }
 
-  const skillMarkdown = readBundledSkillMarkdown();
+  const skillCollection = options.includeWorkflows
+    ? readBundledSkillCollection()
+    : [{ slug: 'barocss-cad', markdown: readBundledSkillMarkdown() }];
   const files: InitFileChange[] = [];
 
   for (const client of clients) {
     if (client === 'claude') {
-      const skillPath =
-        scope === 'project'
-          ? join(project, '.claude', 'skills', 'barocss-cad', 'SKILL.md')
-          : join(home, '.claude', 'skills', 'barocss-cad', 'SKILL.md');
-      files.push({
-        client: 'claude',
-        kind: 'skill',
-        path: skillPath,
-        action: writeIfChanged(skillPath, skillMarkdown, dryRun),
-      });
+      const skillsBase = scope === 'project' ? join(project, '.claude', 'skills') : join(home, '.claude', 'skills');
+      for (const entry of skillCollection) {
+        const skillPath = join(skillsBase, entry.slug, 'SKILL.md');
+        files.push({
+          client: 'claude',
+          kind: 'skill',
+          path: skillPath,
+          action: writeIfChanged(skillPath, entry.markdown, dryRun),
+        });
+      }
 
       const configPath =
         scope === 'project' ? join(project, '.mcp.json') : join(home, '.claude.json');
@@ -251,16 +282,16 @@ export function installCadSkillAndMcp(options: InitOptions): InitReport {
         action: writeIfChanged(configPath, nextJson, dryRun),
       });
     } else if (client === 'codex') {
-      const skillPath =
-        scope === 'project'
-          ? join(project, '.agents', 'skills', 'barocss-cad', 'SKILL.md')
-          : join(home, '.agents', 'skills', 'barocss-cad', 'SKILL.md');
-      files.push({
-        client: 'codex',
-        kind: 'skill',
-        path: skillPath,
-        action: writeIfChanged(skillPath, skillMarkdown, dryRun),
-      });
+      const skillsBase = scope === 'project' ? join(project, '.agents', 'skills') : join(home, '.agents', 'skills');
+      for (const entry of skillCollection) {
+        const skillPath = join(skillsBase, entry.slug, 'SKILL.md');
+        files.push({
+          client: 'codex',
+          kind: 'skill',
+          path: skillPath,
+          action: writeIfChanged(skillPath, entry.markdown, dryRun),
+        });
+      }
 
       const configPath =
         scope === 'project'
@@ -273,6 +304,30 @@ export function installCadSkillAndMcp(options: InitOptions): InitReport {
         kind: 'mcp-config',
         path: configPath,
         action: writeIfChanged(configPath, nextToml, dryRun),
+      });
+    } else if (client === 'copilot') {
+      const skillsBase = scope === 'project' ? join(project, '.github', 'skills') : join(home, '.copilot', 'skills');
+      for (const entry of skillCollection) {
+        const skillPath = join(skillsBase, entry.slug, 'SKILL.md');
+        files.push({
+          client: 'copilot',
+          kind: 'skill',
+          path: skillPath,
+          action: writeIfChanged(skillPath, entry.markdown, dryRun),
+        });
+      }
+
+      const configPath =
+        scope === 'project'
+          ? join(project, '.vscode', 'mcp.json')
+          : join(home, '.copilot', 'mcp-config.json');
+      const existing = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null;
+      const nextJson = upsertClaudeMcpJson(existing, { command, args }, 'barocss-cad');
+      files.push({
+        client: 'copilot',
+        kind: 'mcp-config',
+        path: configPath,
+        action: writeIfChanged(configPath, nextJson, dryRun),
       });
     }
   }
@@ -293,7 +348,7 @@ export function installCadSkillAndMcp(options: InitOptions): InitReport {
   };
 }
 
-/** Parses `--client claude,codex|all` into a validated deduplicated client list. */
+/** Parses `--client claude,codex,copilot|all` into a validated deduplicated client list. */
 export function parseInitClients(raw: string | undefined): InitClient[] | null {
   if (!raw || raw.trim().toLowerCase() === 'all') {
     return ['claude', 'codex'];
@@ -311,6 +366,8 @@ export function parseInitClients(raw: string | undefined): InitClient[] | null {
       out.push('claude');
     } else if (part === 'codex') {
       out.push('codex');
+    } else if (part === 'copilot' || part === 'github-copilot') {
+      out.push('copilot');
     } else {
       return null;
     }

@@ -189,6 +189,12 @@ export {
 export { buildCommandsSchemas, STRUCTURED_MCP_TOOLS, type CommandSchemasCatalog, type StructuredMcpToolSpec } from './schemas.ts';
 export {
   DOMAIN_SKILL_CATALOG,
+  WORKFLOW_SKILL_CATALOG,
+  WORKFLOW_SKILL_SLUGS,
+  listWorkflowSkills,
+  readWorkflowSkill,
+  type WorkflowSkillSlug,
+  type WorkflowSkillMeta,
   DOMAIN_SKILL_TOPICS,
   buildMcpPrintConfig,
   listDomainSkills,

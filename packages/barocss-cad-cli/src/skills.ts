@@ -156,6 +156,124 @@ export function resolveSkillFilePath(relativePath: string): string | null {
   return null;
 }
 
+
+export type WorkflowSkillSlug =
+  | 'barocss-enclosure-to-3d-print'
+  | 'barocss-bracket-to-drawing-pdf'
+  | 'barocss-assembly-clearance-bom'
+  | 'barocss-sheet-metal-to-dxf'
+  | 'barocss-step-import-edit-export';
+
+export interface WorkflowSkillMeta {
+  readonly slug: WorkflowSkillSlug;
+  readonly title: string;
+  readonly summary: string;
+  readonly relativePath: string;
+  readonly domainTopics: readonly DomainSkillTopic[];
+  readonly evalCaseId: string;
+  readonly deliverables: readonly string[];
+}
+
+/** Frozen catalog of outcome-oriented workflow skills (#4687) composing core domain modules. */
+export const WORKFLOW_SKILL_CATALOG: readonly WorkflowSkillMeta[] = Object.freeze([
+  Object.freeze({
+    slug: 'barocss-enclosure-to-3d-print',
+    title: 'Workflow: Enclosure to 3D-Print STL',
+    summary: 'Parametric electronics enclosure -> analyze_dfm additive gate -> strict check -> watertight STL.',
+    relativePath: 'skills/barocss-enclosure-to-3d-print/SKILL.md',
+    domainTopics: Object.freeze(['modeling', 'dfm-printing', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-01-enclosure-to-3d-print',
+    deliverables: Object.freeze(['.bcad', '.stl']),
+  }),
+  Object.freeze({
+    slug: 'barocss-bracket-to-drawing-pdf',
+    title: 'Workflow: Structural Bracket to FEA & 2D Drawing PDF',
+    summary: 'Load-bearing mounting bracket -> analyze_fea safety-factor gate -> multi-view HLR PDF 1.4 & STEP.',
+    relativePath: 'skills/barocss-bracket-to-drawing-pdf/SKILL.md',
+    domainTopics: Object.freeze(['modeling', 'sketching', 'fea-cae', 'drawings', 'checking'] as const),
+    evalCaseId: 'wf-02-bracket-to-drawing-pdf',
+    deliverables: Object.freeze(['.bcad', '.pdf', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-assembly-clearance-bom',
+    title: 'Workflow: Multi-Part Assembly Interference Check & Snapshot BOM',
+    summary: 'Linked occurrences -> strict assembly interference/clearance gate -> snapshot BOM & multi-body STEP.',
+    relativePath: 'skills/barocss-assembly-clearance-bom/SKILL.md',
+    domainTopics: Object.freeze(['assemblies', 'tolerances', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-03-assembly-clearance-bom',
+    deliverables: Object.freeze(['.bcad', '.step', 'snapshot-bom.json']),
+  }),
+  Object.freeze({
+    slug: 'barocss-sheet-metal-to-dxf',
+    title: 'Workflow: Bent Sheet-Metal Part to Shop DXF',
+    summary: 'Uniform-thickness bent sheet metal -> unfold & manifold check gate -> shop DXF & STEP.',
+    relativePath: 'skills/barocss-sheet-metal-to-dxf/SKILL.md',
+    domainTopics: Object.freeze(['sheet-metal', 'sketching', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-04-sheet-metal-to-dxf',
+    deliverables: Object.freeze(['.bcad', '.dxf', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-step-import-edit-export',
+    title: 'Workflow: External STEP Import, Direct Edit & Re-Verification',
+    summary: 'Import external STEP -> direct/parametric feature modification -> compare_bodies delta & verified STEP.',
+    relativePath: 'skills/barocss-step-import-edit-export/SKILL.md',
+    domainTopics: Object.freeze(['exchange', 'modeling', 'checking'] as const),
+    evalCaseId: 'wf-05-step-import-edit-export',
+    deliverables: Object.freeze(['.bcad', '.step']),
+  }),
+]);
+
+export const WORKFLOW_SKILL_SLUGS: readonly WorkflowSkillSlug[] = Object.freeze(
+  WORKFLOW_SKILL_CATALOG.map(entry => entry.slug),
+);
+
+const WORKFLOW_BY_SLUG: ReadonlyMap<string, WorkflowSkillMeta> = new Map(
+  WORKFLOW_SKILL_CATALOG.map(entry => [entry.slug, entry]),
+);
+
+export function listWorkflowSkills(): readonly WorkflowSkillMeta[] {
+  return WORKFLOW_SKILL_CATALOG;
+}
+
+export type ReadWorkflowSkillResult =
+  | { readonly ok: true; readonly meta: WorkflowSkillMeta; readonly markdown: string }
+  | { readonly ok: false; readonly refusal: CliRefusal };
+
+export function readWorkflowSkill(slugRaw: string): ReadWorkflowSkillResult {
+  const normalized = slugRaw.trim().toLowerCase();
+  const meta = WORKFLOW_BY_SLUG.get(normalized);
+  if (!meta) {
+    return {
+      ok: false,
+      refusal: {
+        code: 'UNKNOWN_SKILL',
+        message: `Unknown CAD workflow skill "${slugRaw}". Available workflows: ${WORKFLOW_SKILL_SLUGS.join(', ')}.`,
+        hint: 'Call skill_reference with no arguments to list all core domain skills and outcome workflow skills.',
+        details: {
+          requestedWorkflow: slugRaw,
+          availableWorkflows: [...WORKFLOW_SKILL_SLUGS],
+        },
+      },
+    };
+  }
+  const filePath = resolveSkillFilePath(meta.relativePath);
+  if (!filePath) {
+    return {
+      ok: false,
+      refusal: {
+        code: 'SKILL_FILE_MISSING',
+        message: `Workflow skill markdown "${meta.relativePath}" could not be found in package installation.`,
+        details: { slug: meta.slug, relativePath: meta.relativePath },
+      },
+    };
+  }
+  return {
+    ok: true,
+    meta,
+    markdown: readFileSync(filePath, 'utf8'),
+  };
+}
+
 export function listDomainSkills(): readonly DomainSkillMeta[] {
   return DOMAIN_SKILL_CATALOG;
 }
