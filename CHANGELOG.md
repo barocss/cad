@@ -4,6 +4,32 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.46] - 2026-12-17
+
+### Highlights — STEP Length-Unit Scaling & Split, Optimization/Spec/Grounding MCP Lifecycle, PCB Enclosure & BOM, TopoKey v2 & Exploded Balloons, Fillet Corpus, Rescue Pipeline & API Input Guards (23 PRs)
+- **STEP Interop & Kernel Geometry Fixes (`@barocss/cad`, `@barocss/cad-interop`) (#4613, #4213, #4623, #4616, #4285, #4273)**:
+  - **STEP `LENGTH_UNIT` Scaling & `step-import.ts` Split (`step-length-unit-internal.ts`, `step-import.ts`) (#4613, #4666)**: Applied `GLOBAL_UNIT_ASSIGNED_CONTEXT` `LENGTH_UNIT` scaling (SI prefixes, `INCH`, chained `FOOT`) to all linear STEP quantities before B-Rep/mesh construction and split `step-import.ts` into 7 unidirectional DAG modules.
+  - **Trimmed Straight Chamfer Edge Remapping (`part-finish.ts`) (#4213, #4674)**: Added a collinear trimmed-edge fallback in `finishEdges()` so all-edge chamfers on concave extrusions succeed across distances.
+  - **Coplanar Flat Panel Cap Guard (`#4623`, `#4664`)**: Guarded `capSurfaceSheet` against coplanar flat panel caps.
+  - **Near-Tangent Co-Tessellation & Concave Fillet Fan Orientation (`#4616`, `#4285`, `#4652`)**: Tightened adaptive weld tolerance on near-tangent boundary branches in `coTessellateBrepWatertight` and aligned concave corner outer-wall fan sense to prevent self-folding.
+  - **Coded API Input Refusals (`#4273`, `#4645`, `#4671`)**: Returned coded `BrepError('INPUT')` / `SOLID_MASS` errors for invalid `exportStep`, `tessellateBrep` (with `segmentsPerQuarter` `1..256` clamp), `checkBrep`, `brepMassProperties`, `brepSurfaceArea`, `thickenSolid`, and `sweepSolid` inputs.
+- **Assembly, Drawing & Robotics (`@barocss/cad-model`, `@barocss/cad-interop`, `@barocss/cad-parts`) (#4414, #4416, #4417, #3754, #3719, #4481, #4482, #4480)**:
+  - **TopoKey v2 Mate Rematching, Exploded Drawing Balloons & URDF/MJCF Import (`#4414`, `#4416`, `#4417`, `#4643`)**: Added cut-aware TopoKey v2 mate rematching, exploded view HLR trails/item balloons on drawing sheets, and URDF/MJCF actuator/damping/armature import and validation.
+  - **Assembly Manual Exporter with Delta BOM (`#3754`, `#4665`)**: Added printable HTML assembly manual export with Delta BOM support.
+  - **Feetech STS3215 Hobby Servo Catalogue & Drafts (`#3719`, `#4675`)**: Added STS3215 servo catalogue entries and parametric bracket/gripper drafts.
+  - **PCB-to-Enclosure Tray Draft, BOM Merge & Standard Connectors (`#4480`, `#4481`, `#4482`, `#4656`, `#4658`, `#4662`)**: Added parametric PCB-to-enclosure tray draft generation (`pcbEnclosureDraft.ts`), PCB component merge into assembly BOM by `refdes`, and built-in standard connector catalog rows.
+- **CLI / MCP Lifecycle & Grounding (`@barocss/cad-cli`, `@barocss/cad-model`) (#4447, #4448, #4451, #4596, #4452)**:
+  - **Optimization MCP Lifecycle with Re-Verification & Evidence (`optimizationLifecycle.ts`, `index.ts`) (#4448, #4659)**: Exposed `optimize_goal_seek`, `optimize_multivariate`, and `optimize_pareto_sweep` with baseline deltas, automatic `checkSpec` re-verification, and SHA-256 evidence hashes.
+  - **Brief / Requirements / `check_spec` MCP Lifecycle (`#4447`, `#4668`)**: Exposed structured brief, requirements, and `check_spec` lifecycle tools in `@barocss/cad-cli`.
+  - **Draft Dimension Warnings & `strictGrounding` Gate (`#4451`, `#4663`)**: Added warnings for unconfirmed draft dimensions and an opt-in `strictGrounding` gate.
+  - **Common `stateSummary` Builder & Outcome Ledger (`#4596`, `#4452`, `#4660`, `#4661`)**: Added shared post-edit `stateSummary` builder and outcome ledger record schema with digest verification.
+- **Quality Gates, Corpus, Routing & Build (`@barocss/cad`, `@barocss/cad-model`) (#4602, #4606, #4610, #4611, #3712, #4655)**:
+  - **Fillet Corpus Scoreboard & CI Ratchet (`#4602`, `#4669`)**: Added fillet corpus scoreboard, CI ratchet, and rescue promotion support.
+  - **Privacy-Safe Rescue Pipeline (`#4606`, `#4670`)**: Added privacy-safe rescue collection, clustering, and promotion pipeline.
+  - **External Fit-Case Schema & DFM Window Report (`#3712`, `#4673`)**: Added fit-case schema, provenance guard, DFM window report, and documentation.
+  - **Prompt Rule Audit Harness & Routing Policy (`#4610`, `#4611`, `#4667`, `#4672`)**: Added prompt rule classification catalog/ablation eval harness, model/effort routing policy doc, and task cost ledger schema.
+  - **Workspace `tsc` Build Heap Limit (`#4655`)**: Passed `--max-old-space-size=4096` in `scripts/build-workspace-tsc.mjs` to prevent V8 heap OOM during `@barocss/cad-model` builds.
+
 ## [0.5.45] - 2026-12-17
 
 ### Highlights — Assembly 1k+ Incremental Solver & Hole Replicate, Shared Measurement Registry, PCB Lifecycle CLI/MCP, Direct Counterbore Delete, Equation Surface Tolerance & Core Module Splits (8 PRs)
