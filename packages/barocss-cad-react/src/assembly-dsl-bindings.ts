@@ -2,7 +2,7 @@ import {
   validateAssemblyDsl,
   type AssemblyDslSpec,
   type AssemblyTransform,
-} from './assembly-dsl.ts';
+} from './assembly-dsl.js';
 
 export interface AssemblyParameterSpec {
   readonly name: string;
