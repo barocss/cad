@@ -411,7 +411,7 @@ function patchClearOf(n: Nurbs, s: Plane | Cylinder, gap: number): boolean {
   for (const w of R) if (!(dot(w, h) > s.r + gap)) return false;
   return true;
 }
-export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = false, touched: P3[] | null = null): void {
+export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = false, touched: P3[] | null = null, surfaceTouches: { x: P3; n: P3; kind: 'sphere' | 'cylinder' }[] | null = null): void {
   const tols = booleanTolerancesFromBase(tol);
   const { curveSnapTol, marchStepMinTol, marchTol, broadPhasePadTol } = tols;
   // (Faces the caller says meet only along edges of one lying on the other — a fillet tool's contacts with the faces it
@@ -859,6 +859,19 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         return true;
       }
       if (d >= rA + rB - tol || d <= Math.abs(rA - rB) + tol) {
+        if (surfaceTouches && d > tol && Math.abs(d - Math.abs(rA - rB)) <= tol) {
+          const dir = scale(diff, 1 / d);
+          const sign = Math.abs(d - (rA + rB)) <= tol || rA >= rB ? 1 : -1;
+          const x = add(cA, scale(dir, sign * rA));
+          if (
+            offSurface(fa, x, tol) <= curveSnapTol &&
+            offSurface(fb, x, tol) <= curveSnapTol &&
+            locateInRegion(to2(fa, x), fa.region, curveSnapTol) !== 'out' &&
+            locateInRegion(to2(fb, x), fb.region, curveSnapTol) !== 'out'
+          ) {
+            surfaceTouches.push({ x, n: dir, kind: 'sphere' });
+          }
+        }
         return true;
       }
       const dir = scale(diff, 1 / d);
@@ -1221,7 +1234,20 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     if (D <= tol && Math.abs(A.r - B.r) <= tol) { same(fb, fa); same(fa, fb); return; }
     if (D <= tol || D > A.r + B.r + tol || D < Math.abs(A.r - B.r) - tol) return;
     const x = (D * D + A.r * A.r - B.r * B.r) / (2 * D), h = Math.sqrt(Math.max(0, A.r * A.r - x * x)), ux = scale(dPerp, 1 / D), uy = cross(A.a, ux);
-    for (const sgn of h > tol ? [-1, 1] : [0]) lineCuts(add(A.c, add(scale(ux, x), scale(uy, sgn * h))), A.a);
+    if (h <= tol) {
+      const p0 = add(A.c, scale(ux, x));
+      lineCuts(p0, A.a);
+      if (surfaceTouches && Math.abs(D - Math.abs(A.r - B.r)) <= tol) {
+        const ia = intervals(fa, { kind: 'line', p: p0, d: A.a, lo: -span, hi: span }, tol);
+        if (ia.length) {
+          for (const [lo, hi] of overlaps(ia, intervals(fb, { kind: 'line', p: p0, d: A.a, lo: -span, hi: span }, tol))) {
+            if (hi - lo > tol) surfaceTouches.push({ x: add(p0, scale(A.a, 0.5 * (lo + hi))), n: ux, kind: 'cylinder' });
+          }
+        }
+      }
+      return;
+    }
+    for (const sgn of [-1, 1]) lineCuts(add(A.c, add(scale(ux, x), scale(uy, sgn * h))), A.a);
     return;
   }
   const [P, C] = (A.kind === 'plane' ? [A, B] : [B, A]) as [Plane, Cylinder];
