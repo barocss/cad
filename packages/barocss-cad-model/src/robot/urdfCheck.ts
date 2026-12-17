@@ -63,13 +63,23 @@ export function parseXml(text: string, o: { text?: boolean } = {}): XmlNode {
 }
 
 export interface UrdfLink { name: string; inertial?: { xyz: V3; rpy: V3; mass: number; I: [number, number, number, number, number, number] }; meshes: string[] }
-export interface UrdfJoint { name: string; type: string; parent: string; child: string; xyz: V3; rpy: V3; axis: V3; limit?: { lower?: number; upper?: number; effort?: number; velocity?: number }; mimic?: { joint: string; multiplier: number; offset: number } }
-export interface UrdfModel { name: string; links: UrdfLink[]; joints: UrdfJoint[] }
+export interface UrdfJointDynamics { damping?: number; friction?: number }
+export interface UrdfTransmission {
+  name: string;
+  type: string;
+  joint: string;
+  actuator: string;
+  hardwareInterface: string;
+  actuatorKind: 'motor' | 'position' | 'velocity';
+  mechanicalReduction: number;
+}
+export interface UrdfJoint { name: string; type: string; parent: string; child: string; xyz: V3; rpy: V3; axis: V3; limit?: { lower?: number; upper?: number; effort?: number; velocity?: number }; mimic?: { joint: string; multiplier: number; offset: number }; dynamics?: UrdfJointDynamics }
+export interface UrdfModel { name: string; links: UrdfLink[]; joints: UrdfJoint[]; transmissions?: UrdfTransmission[] }
 const TYPES = new Set(['revolute', 'continuous', 'prismatic', 'fixed', 'floating', 'planar']);
 
 /** A URDF's robot, and every way it breaks the spec's structure (empty: none). */
 export function readUrdf(text: string, files?: ReadonlySet<string>): { model: UrdfModel; issues: string[] } {
-  const issues: string[] = [], root = parseXml(text);
+  const issues: string[] = [], root = parseXml(text, { text: true });
   if (root.name !== 'robot') issues.push(`the root element is <${root.name}>, not <robot>`);
   if (!root.attrs.name) issues.push('<robot> has no name');
   const vec = (s: string | undefined, what: string, d: V3 = [0, 0, 0]): V3 => {
@@ -103,8 +113,16 @@ export function readUrdf(text: string, files?: ReadonlySet<string>): { model: Ur
     if (!parent || !ch) issues.push(`${name}: <parent link> and <child link> are required`);
     const axis = vec(child(j, 'axis')?.attrs.xyz, `${name} axis`, [1, 0, 0]);
     const limit = lim ? { lower: numAttr(lim, 'lower', `${name} limit`), upper: numAttr(lim, 'upper', `${name} limit`), effort: numAttr(lim, 'effort', `${name} limit`), velocity: numAttr(lim, 'velocity', `${name} limit`) } : undefined;
+    const dyn = child(j, 'dynamics');
+    const damping = dyn ? numAttr(dyn, 'damping', `${name} dynamics`) : undefined;
+    const friction = dyn ? numAttr(dyn, 'friction', `${name} dynamics`) : undefined;
+    if (damping !== undefined && damping < 0) issues.push(`${name}: damping ${damping} is negative`);
+    if (friction !== undefined && friction < 0) issues.push(`${name}: friction ${friction} is negative`);
+    const dynamics = dyn && (damping !== undefined || friction !== undefined)
+      ? { ...(damping !== undefined ? { damping } : {}), ...(friction !== undefined ? { friction } : {}) }
+      : undefined;
     const mimic = mim ? { joint: mim.attrs.joint ?? '', multiplier: numAttr(mim, 'multiplier', `${name} mimic`) ?? 1, offset: numAttr(mim, 'offset', `${name} mimic`) ?? 0 } : undefined;
-    return { name, type, parent, child: ch, xyz: vec(o?.attrs.xyz, `${name} origin xyz`), rpy: vec(o?.attrs.rpy, `${name} origin rpy`), axis, ...(limit ? { limit } : {}), ...(mimic ? { mimic } : {}) };
+    return { name, type, parent, child: ch, xyz: vec(o?.attrs.xyz, `${name} origin xyz`), rpy: vec(o?.attrs.rpy, `${name} origin rpy`), axis, ...(limit ? { limit } : {}), ...(mimic ? { mimic } : {}), ...(dynamics ? { dynamics } : {}) };
   });
   // The structure: unique names; joints between links that exist; one parent a link; one root; no cycle.
   const linkNames = new Set<string>();
@@ -131,7 +149,32 @@ export function readUrdf(text: string, files?: ReadonlySet<string>): { model: Ur
     if (ev[2] > ev[0] + ev[1] + tol) issues.push(`${l.name}: its principal moments break the triangle inequality`);
   }
   if (files) for (const l of links) for (const m of l.meshes) if (!files.has(m)) issues.push(`${l.name}: no file ${m}`);
-  return { model: { name: root.attrs.name ?? '', links, joints }, issues };
+  const transmissions: UrdfTransmission[] = root.children.filter(c => c.name === 'transmission').map(t => {
+    const tName = t.attrs.name ?? '';
+    if (!tName) issues.push('a <transmission> has no name');
+    const tType = child(t, 'type')?.text ?? '';
+    const jNode = child(t, 'joint');
+    const aNode = child(t, 'actuator');
+    const jRef = jNode?.attrs.name ?? '';
+    const aRef = aNode?.attrs.name ?? '';
+    if (!jRef || !jointNames.has(jRef)) issues.push(`transmission ${tName}: unknown joint "${jRef}"`);
+    const hw = child(jNode ?? t, 'hardwareInterface')?.text ?? child(aNode ?? t, 'hardwareInterface')?.text ?? 'hardware_interface/EffortJointInterface';
+    const redRaw = child(aNode ?? t, 'mechanicalReduction')?.text;
+    const reduction = redRaw !== undefined ? Number(redRaw) : 1;
+    if (!Number.isFinite(reduction) || reduction === 0) issues.push(`transmission ${tName}: invalid mechanicalReduction "${String(redRaw)}"`);
+    const actuatorKind: 'motor' | 'position' | 'velocity' =
+      /Position/i.test(hw) ? 'position' : /Velocity/i.test(hw) ? 'velocity' : 'motor';
+    return { name: tName, type: tType, joint: jRef, actuator: aRef, hardwareInterface: hw, actuatorKind, mechanicalReduction: reduction };
+  });
+  return {
+    model: {
+      name: root.attrs.name ?? '',
+      links,
+      joints,
+      ...(transmissions.length ? { transmissions } : {}),
+    },
+    issues,
+  };
 }
 
 type M4 = { R: number[]; t: V3 };

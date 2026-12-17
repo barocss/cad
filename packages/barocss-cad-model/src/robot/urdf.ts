@@ -127,7 +127,41 @@ export function robotParts(tree: JointTree, partOf: (part: string) => UrdfPart |
 }
 
 /** The robot as a URDF document and its mesh files, or what refuses it. `partOf(part)`: a part's document, bodies (own coordinates) and placement. */
-export function exportUrdf(tree: JointTree, partOf: (part: string) => UrdfPart | null, robotName: string): UrdfResult {
+export type RobotActuatorKind = 'motor' | 'position' | 'velocity';
+
+export interface UrdfJointExportControl {
+  readonly damping?: number;
+  readonly friction?: number;
+  readonly actuatorKind?: RobotActuatorKind;
+  readonly mechanicalReduction?: number;
+}
+
+export interface UrdfExportOptions {
+  readonly jointControls?: Readonly<Record<string, UrdfJointExportControl>>;
+  readonly defaultDamping?: number;
+  readonly defaultFriction?: number;
+  readonly defaultActuatorKind?: RobotActuatorKind;
+  readonly defaultMechanicalReduction?: number;
+}
+
+function urdfHardwareInterface(kind: RobotActuatorKind): string {
+  switch (kind) {
+    case 'position':
+      return 'hardware_interface/PositionJointInterface';
+    case 'velocity':
+      return 'hardware_interface/VelocityJointInterface';
+    case 'motor':
+    default:
+      return 'hardware_interface/EffortJointInterface';
+  }
+}
+
+export function exportUrdf(
+  tree: JointTree,
+  partOf: (part: string) => UrdfPart | null,
+  robotName: string,
+  options?: UrdfExportOptions,
+): UrdfResult {
   const parts = robotParts(tree, partOf);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
@@ -176,9 +210,40 @@ export function exportUrdf(tree: JointTree, partOf: (part: string) => UrdfPart |
     const k = type === 'prismatic' ? 1e-3 : 1;
     if (type === 'revolute' || type === 'prismatic') out.push(`    <limit lower="${num(l!.lower! * k)}" upper="${num(l!.upper! * k)}" effort="${num(l!.effort!)}" velocity="${num(l!.velocity! * k)}"/>`);
     else if (type === 'continuous' && l?.effort !== undefined && l.velocity !== undefined) out.push(`    <limit effort="${num(l.effort)}" velocity="${num(l.velocity)}"/>`);
+    if (type !== 'fixed') {
+      const ctrl = options?.jointControls?.[j.key] ?? options?.jointControls?.[names.joints[j.key]];
+      const damping = ctrl?.damping ?? options?.defaultDamping;
+      const friction = ctrl?.friction ?? options?.defaultFriction;
+      if (damping !== undefined || friction !== undefined) {
+        const dAttr = damping !== undefined ? ` damping="${num(damping)}"` : '';
+        const fAttr = friction !== undefined ? ` friction="${num(friction)}"` : '';
+        out.push(`    <dynamics${dAttr}${fAttr}/>`);
+      }
+    }
     const mm = mimicInSI(j, tree);
     if (mm) out.push(`    <mimic joint="${names.joints[j.mimic!.joint]}" multiplier="${num(mm.multiplier)}" offset="${num(mm.offset)}"/>`);
     out.push(`  </joint>`);
+  }
+  for (const j of tree.joints) {
+    if (j.type === 'fixed' || j.mimic) continue;
+    const jn = names.joints[j.key];
+    const ctrl = options?.jointControls?.[j.key] ?? options?.jointControls?.[jn];
+    const actKind = ctrl?.actuatorKind ?? options?.defaultActuatorKind;
+    if (!actKind) continue;
+    const hw = urdfHardwareInterface(actKind);
+    const reduction = ctrl?.mechanicalReduction ?? options?.defaultMechanicalReduction ?? 1;
+    out.push(
+      `  <transmission name="${jn}_trans">`,
+      `    <type>transmission_interface/SimpleTransmission</type>`,
+      `    <joint name="${jn}">`,
+      `      <hardwareInterface>${hw}</hardwareInterface>`,
+      `    </joint>`,
+      `    <actuator name="${jn}_act">`,
+      `      <hardwareInterface>${hw}</hardwareInterface>`,
+      `      <mechanicalReduction>${num(reduction)}</mechanicalReduction>`,
+      `    </actuator>`,
+      `  </transmission>`,
+    );
   }
   // (O12: each frame a massless link — the ROS-Industrial tool0 convention — on a fixed joint at its pose in its link's frame.)
   for (const f of parts.frames) {
