@@ -1,4 +1,5 @@
 // Shared ISO 68-1 thread profile geometry and request types used by both the helical and faceted builders.
+import { kernelRefusal } from '../core/barocss-error.js';
 
 export interface ThreadSolidRequest {
   readonly id?: string;
@@ -66,6 +67,9 @@ export function parseThreadToleranceClass(value: string): ParsedThreadToleranceC
 
 /** Fundamental thread triangle height H for pitch and included flank angle (degrees, ISO 68-1 default 60°). */
 export function threadFundamentalHeight(pitch: number, flankAngleDeg = 60): number {
+  if (!(Number.isFinite(pitch) && pitch > 0)) {
+    throw kernelRefusal('thread-profile', 'INPUT', `thread pitch must be a positive finite number (got ${pitch})`);
+  }
   if (!(Number.isFinite(flankAngleDeg) && flankAngleDeg > 0 && flankAngleDeg < 180)) {
     throw new RangeError(`[THREAD_FLANK_ANGLE] flankAngleDeg must lie strictly between 0 and 180 degrees (got ${flankAngleDeg})`);
   }
@@ -75,7 +79,16 @@ export function threadFundamentalHeight(pitch: number, flankAngleDeg = 60): numb
 
 /** The basic profile's radius at a phase along one pitch (0: the middle of a crest). */
 export function isoThreadRadius(d: number, pitch: number, phase: number, flankAngleDeg = 60): number {
+  if (!(Number.isFinite(d) && d > 0)) {
+    throw kernelRefusal('thread-profile', 'INPUT', `thread diameter must be a positive finite number (got ${d})`);
+  }
+  if (!Number.isFinite(phase)) {
+    throw kernelRefusal('thread-profile', 'INPUT', `thread phase must be a finite number (got ${phase})`);
+  }
   const H = threadFundamentalHeight(pitch, flankAngleDeg), rMaj = d / 2, rMin = rMaj - 5 * H / 8;
+  if (!(rMin > 0)) {
+    throw kernelRefusal('thread-profile', 'INPUT', `thread root radius must be positive for diameter ${d}, pitch ${pitch}, flankAngleDeg ${flankAngleDeg}`);
+  }
   let u = phase - Math.floor(phase); if (u > 0.5) u -= 1;
   const a = Math.abs(u), crest = 1 / 16, flank = 0.3125;
   return a <= crest ? rMaj : a <= crest + flank ? rMaj - (rMaj - rMin) * (a - crest) / flank : rMin;

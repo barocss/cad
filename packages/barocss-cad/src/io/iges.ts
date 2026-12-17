@@ -1,3 +1,4 @@
+import { kernelRefusal } from '../core/barocss-error.js'
 import { validateCurve, validateSurface } from '../core/math.js'
 import type { Curve, Model, Surface } from '../types.js'
 
@@ -108,8 +109,8 @@ function surfaceParameters(surface: Surface): string[] {
 
 /** Export explicitly selected native IDs, in caller order. No filesystem access. */
 export function exportIGES(model: Model, ids: string[]): { iges: string; report: IGESExportReport } {
-  if (model.version !== 0 || model.lengthUnit !== 'mm') {
-    throw new RangeError('IGES export requires a version 0 millimetre model')
+  if (!model || typeof model !== 'object' || model.version !== 0 || model.lengthUnit !== 'mm') {
+    throw kernelRefusal('iges', 'INPUT', 'IGES export requires a version 0 millimetre model')
   }
   hollerith(model.name)
   if (!Array.isArray(model.objects) || model.objects.length < 1 || model.objects.length > 16) {
@@ -120,6 +121,9 @@ export function exportIGES(model: Model, ids: string[]): { iges: string; report:
   }
   const byId = new Map<string, Curve | Surface>()
   for (const object of model.objects) {
+    if (!object || typeof object !== 'object') {
+      throw kernelRefusal('iges', 'INPUT', 'Invalid native object')
+    }
     if (typeof object.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(object.id) || object.id.length > 256) {
       throw new RangeError('Invalid native object ID')
     }
