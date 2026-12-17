@@ -265,8 +265,11 @@ test('#3699 (1): meshToBrep emits exact degree-2 rational cylinder/cone/torus su
   assert.equal(torusReg.surface.degreeV, 2);
   assert.ok(Math.abs(torusReg.primitive.majorRadius - 20) < 0.05);
   assert.ok(Math.abs(torusReg.primitive.minorRadius - 6) < 0.05);
-  assert.equal(torusRes.brep.vertices.length, 1, 'double-periodic torus must weld all 4 corners to 1 vertex');
-  assert.equal(torusRes.brep.edges.length, 2, 'double-periodic torus must have 2 shared seam edges');
+  assert.equal(torusRes.brep.bodies[0].kind, 'solid', 'closed watertight torus scan must reconstruct an exact solid body (#4608)');
+  assert.equal(torusRes.brep.shells[0].closed, true);
+  assert.equal(torusRes.brep.faces.length, 4, 'revolved analytic torus solid has 4 non-self-wrapping faces');
+  assert.equal(torusRes.brep.vertices.length, 4);
+  assert.equal(torusRes.brep.edges.length, 8);
   for (const u of [0.125, 0.375, 0.625]) {
     for (const v of [0.125, 0.5, 0.875]) {
       const pt = evaluateSurface(torusReg.surface, u, v);

@@ -21,9 +21,19 @@
 // the names of their two faces.
 import { authoredPrismaticCircles, authoredBrepEdgeRadii } from './authored-circle-nominal.js';
 import {
-  booleanCurveRegions, curveArrangementVertices, intersectSegments, locateInRegion, pointInPolygon, curveTolerance, paramOf, regionArea, regionInteriorPoint, sampleRing, segAt, segDistance, segEnd, segReverse, segStart, segmentsApart,
+  booleanCurveRegions, curveArrangementVertices, intersectSegments, locateInRegion, curveTolerance, paramOf, regionArea, regionInteriorPoint, segAt, segDistance, segEnd, segReverse, segStart, segmentsApart,
   type CurveRegion2, type CurveSegment2, type XY,
 } from './curved-arrangement.js';
+import {
+  PS_GRID_STRIDE,
+  PointSet,
+  hasNonCrescentPinchRegion,
+  inRegion,
+  isTangentCrescentPinchAt,
+  materialAround,
+  ringCacheOf,
+} from './prismatic-pinch-internal.js';
+export { hasNonCrescentPinchRegion, inRegion };
 import { BrepError, buildBrep, lineCurve, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput } from './brep-core.js';
 import { analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { buildProfileLoop, capSurface, extrudedSurface, segmentCurve, type ProfileSegment, type ProfileSegmentInput } from './profile-loop-core.js';
@@ -388,205 +398,10 @@ export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation
 
 export const prismaticVolume = (s: PrismaticSolid) => s.slabs.reduce((v, x) => v + x.regions.reduce((a, r) => a + regionArea(r), 0) * (x.z1 - x.z0), 0);
 
-interface RingInCache {
-  minX: number; minY: number; maxX: number; maxY: number;
-  circle?: { cx: number; cy: number; rIn2: number; rOut2: number };
-  poly?: XY[];
-}
-const ringInCache = new WeakMap<readonly CurveSegment2[], RingInCache>();
-function ringCacheOf(ring: readonly CurveSegment2[]): RingInCache {
-  let cached = ringInCache.get(ring);
-  if (cached) return cached;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  let poly: XY[] | undefined;
-  let circle: { cx: number; cy: number; rIn2: number; rOut2: number } | undefined;
-  let hasCurve = false;
-  if (ring.length === 1 || ring.length === 2) {
-    const s0 = ring[0];
-    if (s0.kind === 'arc') {
-      let ok = true, sweepSum = s0.sweep;
-      const cx = s0.c[0], cy = s0.c[1], r = s0.r;
-      for (let i = 1; i < ring.length; i++) {
-        const si = ring[i];
-        if (si.kind !== 'arc' || si.c[0] !== cx || si.c[1] !== cy || si.r !== r) { ok = false; break; }
-        sweepSum += si.sweep;
-      }
-      if (ok && r > 0 && Math.abs(Math.abs(sweepSum) - 2 * Math.PI) < 1e-9) {
-        // Inscribed 1,440-gon apothem is r * cos(pi / 1440) = 0.99999762 * r;
-        // points strictly inside r * 0.99999 or strictly outside r * 1.00001 are exact without sampling.
-        const rIn = r * 0.99999, rOut = r * 1.00001;
-        circle = { cx, cy, rIn2: rIn * rIn, rOut2: rOut * rOut };
-      }
-    }
-  }
-  for (let i = 0; i < ring.length; i++) {
-    const s = ring[i];
-    if (s.kind === 'line') {
-      const ax = s.a[0], ay = s.a[1], bx = s.b[0], by = s.b[1];
-      if (ax < minX) minX = ax; if (ax > maxX) maxX = ax;
-      if (bx < minX) minX = bx; if (bx > maxX) maxX = bx;
-      if (ay < minY) minY = ay; if (ay > maxY) maxY = ay;
-      if (by < minY) minY = by; if (by > maxY) maxY = by;
-    } else if (s.kind === 'arc') {
-      const cx = s.c[0], cy = s.c[1], r = s.r;
-      if (cx - r < minX) minX = cx - r; if (cx + r > maxX) maxX = cx + r;
-      if (cy - r < minY) minY = cy - r; if (cy + r > maxY) maxY = cy + r;
-    } else {
-      hasCurve = true;
-      break;
-    }
-  }
-  if (hasCurve) {
-    poly = sampleRing(ring, Math.PI / 720);
-    minX = Infinity; minY = Infinity; maxX = -Infinity; maxY = -Infinity;
-    for (let i = 0; i < poly.length; i++) {
-      const x = poly[i][0], y = poly[i][1];
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-    }
-  }
-  cached = { minX, minY, maxX, maxY, circle, poly };
-  ringInCache.set(ring, cached);
-  return cached;
-}
-function pointInCachedRing(p: XY, ring: readonly CurveSegment2[]): boolean {
-  const c = ringCacheOf(ring);
-  const px = p[0], py = p[1];
-  if (px < c.minX || px > c.maxX || py < c.minY || py > c.maxY) return false;
-  const circ = c.circle;
-  if (circ) {
-    const dx = px - circ.cx, dy = py - circ.cy, d2 = dx * dx + dy * dy;
-    if (d2 < circ.rIn2) return true;
-    if (d2 > circ.rOut2) return false;
-  }
-  return pointInPolygon(p, c.poly ??= sampleRing(ring, Math.PI / 720));
-}
-
-export const inRegion = (p: XY, r: CurveRegion2) => pointInCachedRing(p, r.outer) && !r.holes.some(h => pointInCachedRing(p, h));
 /** Whether a point is inside the solid (boundary points either way). */
 export function prismaticContains(s: PrismaticSolid, p: Point): boolean {
   const slab = s.slabs.find(x => x.z0 <= p[2] && p[2] <= x.z1);
   return !!slab && slab.regions.some(r => inRegion([p[0], p[1]], r));
-}
-
-const PS_GRID_BIAS = 33554432;
-const PS_GRID_STRIDE = 67108864;
-function hypotWithin2(dx: number, dy: number, eps: number): boolean {
-  if (dx === 0 && dy === 0) return eps >= 0;
-  const ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-  if (ax > eps || ay > eps) return false;
-  if (eps > 1e-100 && eps < 1e100) {
-    const d2 = dx * dx + dy * dy, eps2 = eps * eps;
-    if (d2 < eps2 * 0.9999999999) return true;
-    if (d2 > eps2 * 1.0000000001) return false;
-  }
-  return Math.hypot(dx, dy) <= eps;
-}
-const PS_SMI_BIAS = 16384;
-class PointSet {
-  readonly points: XY[] = [];
-  private readonly smiGrid = new Map<number, number>();
-  private readonly grid = new Map<number, number>();
-  private readonly fallbackGrid = new Map<string, number>();
-  private readonly overflow: number[][] = [];
-  private readonly cell: number;
-  constructor(readonly eps: number) { this.cell = eps * 64; }
-  private findRaw(raw: number | undefined, px: number, py: number): number {
-    if (raw === undefined) return -1;
-    const pts = this.points, eps = this.eps;
-    if (raw >= 0) {
-      const q = pts[raw];
-      return hypotWithin2(q[0] - px, q[1] - py, eps) ? raw : -1;
-    }
-    const g = this.overflow[-raw - 1];
-    for (let k = 0; k < g.length; k++) {
-      const v = g[k], q = pts[v];
-      if (hypotWithin2(q[0] - px, q[1] - py, eps)) return v;
-    }
-    return -1;
-  }
-  private putSmi(key: number, v: number): void {
-    const prev = this.smiGrid.get(key);
-    if (prev === undefined) { this.smiGrid.set(key, v); return; }
-    if (prev >= 0) { this.smiGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
-    else this.overflow[-prev - 1].push(v);
-  }
-  private putBig(key: number, v: number): void {
-    const prev = this.grid.get(key);
-    if (prev === undefined) { this.grid.set(key, v); return; }
-    if (prev >= 0) { this.grid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
-    else this.overflow[-prev - 1].push(v);
-  }
-  private putFallback(key: string, v: number): void {
-    const prev = this.fallbackGrid.get(key);
-    if (prev === undefined) { this.fallbackGrid.set(key, v); return; }
-    if (prev >= 0) { this.fallbackGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([prev, v]); }
-    else this.overflow[-prev - 1].push(v);
-  }
-  find(p: XY): number {
-    const px = p[0], py = p[1], cell = this.cell, r = 2 * this.eps;
-    const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
-    const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
-    const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
-      return this.findRaw(this.smiGrid.get(((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS)), px, py);
-    }
-    if (gx + x0 >= -PS_SMI_BIAS && gx + x1 < PS_SMI_BIAS && gy + y0 >= -PS_SMI_BIAS && gy + y1 < PS_SMI_BIAS) {
-      for (let i = x0; i <= x1; i++) {
-        const bx = (gx + i + PS_SMI_BIAS) << 15;
-        for (let j = y0; j <= y1; j++) {
-          const hit = this.findRaw(this.smiGrid.get(bx | (gy + j + PS_SMI_BIAS)), px, py);
-          if (hit >= 0) return hit;
-        }
-      }
-      return -1;
-    }
-    for (let i = x0; i <= x1; i++) {
-      const cx = gx + i;
-      for (let j = y0; j <= y1; j++) {
-        const cy = gy + j;
-        const raw = (cx >= -PS_SMI_BIAS && cx < PS_SMI_BIAS && cy >= -PS_SMI_BIAS && cy < PS_SMI_BIAS)
-          ? this.smiGrid.get(((cx + PS_SMI_BIAS) << 15) | (cy + PS_SMI_BIAS))
-          : (cx >= -PS_GRID_BIAS && cx < PS_GRID_BIAS && cy >= -PS_GRID_BIAS && cy < PS_GRID_BIAS)
-            ? this.grid.get((cx + PS_GRID_BIAS) * PS_GRID_STRIDE + (cy + PS_GRID_BIAS))
-            : this.fallbackGrid.get(cx + ',' + cy);
-        const hit = this.findRaw(raw, px, py);
-        if (hit >= 0) return hit;
-      }
-    }
-    return -1;
-  }
-  add(p: XY): number {
-    const px = p[0], py = p[1], cell = this.cell, r = 2 * this.eps;
-    const gx = Math.floor(px / cell), gy = Math.floor(py / cell);
-    const x0 = px - gx * cell <= r ? -1 : 0, x1 = (gx + 1) * cell - px <= r ? 1 : 0;
-    const y0 = py - gy * cell <= r ? -1 : 0, y1 = (gy + 1) * cell - py <= r ? 1 : 0;
-    const pts = this.points;
-    if (x0 === 0 && x1 === 0 && y0 === 0 && y1 === 0 && gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
-      const key = ((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS);
-      const raw = this.smiGrid.get(key);
-      if (raw !== undefined) {
-        const hit = this.findRaw(raw, px, py);
-        if (hit >= 0) return hit;
-        const v = pts.length; pts.push([px, py]);
-        if (raw >= 0) { this.smiGrid.set(key, -(this.overflow.length + 1)); this.overflow.push([raw, v]); }
-        else this.overflow[-raw - 1].push(v);
-        return v;
-      }
-      const v = pts.length; pts.push([px, py]); this.smiGrid.set(key, v); return v;
-    }
-    const f = this.find(p); if (f >= 0) return f;
-    const v = pts.length;
-    pts.push([px, py]);
-    if (gx >= -PS_SMI_BIAS && gx < PS_SMI_BIAS && gy >= -PS_SMI_BIAS && gy < PS_SMI_BIAS) {
-      this.putSmi(((gx + PS_SMI_BIAS) << 15) | (gy + PS_SMI_BIAS), v);
-    } else if (gx >= -PS_GRID_BIAS && gx < PS_GRID_BIAS && gy >= -PS_GRID_BIAS && gy < PS_GRID_BIAS) {
-      this.putBig((gx + PS_GRID_BIAS) * PS_GRID_STRIDE + (gy + PS_GRID_BIAS), v);
-    } else {
-      this.putFallback(gx + ',' + gy, v);
-    }
-    return v;
-  }
 }
 
 /** Prismatic sections are lines, arcs, and NURBS curves. */
@@ -961,8 +776,18 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
     }
     // Opposite right-angle sectors occupy half the probe circle (D482); two inner holes tangent at one point pinch
     // even when circular curvature leaves < 0.5 solid fraction in the probe circle, while D195 crescent has innerHits=0.
-    for (const [p, ids] of at) if (ids.size > 1 && (materialAround(f.cap.region, P[p], rho) >= 0.5 || (innerHits.get(p) ?? 0) >= 2))
-      throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`);
+    for (const [p, ids] of at) {
+      if (
+        ids.size > 1
+        && (
+          materialAround(f.cap.region, P[p], rho) >= 0.5
+          || (innerHits.get(p) ?? 0) >= 2
+          || !isTangentCrescentPinchAt(f.cap.region, P[p], tol)
+        )
+      ) {
+        throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`);
+      }
+    }
   }
 
   // 4d. Shells: faces connected through edges. Positive shells are bodies; negative ones are cavities.
@@ -1031,13 +856,6 @@ export function nameEdges(edges: { curve: Curve; name?: string }[]): void {
     list.sort((a, b) => byPosition(mid(a.curve), mid(b.curve)));
     for (let k = 0; k < list.length; k++) list[k].name = `${base}#${k + 1}`;
   }
-}
-
-/** The share of 16 points on a circle of radius rho about p that lie in the region. */
-function materialAround(region: CurveRegion2, p: XY, rho: number): number {
-  let n = 0;
-  for (let k = 0; k < 16; k++) { const a = (k + 0.5) * Math.PI / 8; if (inRegion([p[0] + rho * Math.cos(a), p[1] + rho * Math.sin(a)], region)) n++; }
-  return n / 16;
 }
 
 function interiorPoint(region: CurveRegion2): XY {

@@ -18,7 +18,7 @@ import {
 import {
   boundedPlaneGFace, brepToGFaces, buildSheetBrepFromPieces, closestPointOnCurve, closestSurfacePointUV,
   curve3FromBrepCurve, curve3ToSegment2, curveTangentAt, fitCompanionCurveInRationalBasis,
-  intersectGFaces, normalizeBrepEdgeNames, projectCurve3CutsToGFace, subdivideGFaces, surfaceFrameAt,
+  intersectGFaces, normalizeBrepEdgeNames, partitionSheetShells, projectCurve3CutsToGFace, subdivideGFaces, surfaceFrameAt,
   type BrepEdgeInput, type BrepVertexInput,
   type GFace, type SubdividedPiece,
 } from '../brep/freeform-surface-utils.js';
@@ -174,6 +174,40 @@ function resolveOpenBoundaryEdges(
   }
 
   throw new TrimExtendError('INPUT', 'extend surface requires boundary `edges` or `side`');
+}
+
+/** Precompute normalized cumulative chord-length fractions along `curve` so corner miter offsets blend without NURBS overshoot (#4609). */
+function buildCurveArcFractionTable(curve: Curve, samples = 64): Float64Array {
+  const [t0, t1] = curveDomain(curve);
+  const table = new Float64Array(samples + 1);
+  let prev = evaluateCurve(curve, t0);
+  let total = 0;
+  for (let k = 1; k <= samples; k++) {
+    const pt = evaluateCurve(curve, t0 + ((t1 - t0) * k) / samples);
+    total += Math.hypot(pt[0] - prev[0], pt[1] - prev[1], pt[2] - prev[2]);
+    table[k] = total;
+    prev = pt;
+  }
+  if (total > 1e-12) {
+    for (let k = 1; k <= samples; k++) table[k] /= total;
+    table[samples] = 1;
+  } else {
+    for (let k = 1; k <= samples; k++) table[k] = k / samples;
+  }
+  return table;
+}
+
+function evalArcFraction(table: Float64Array, uNorm: number): number {
+  if (uNorm <= 0) return 0;
+  if (uNorm >= 1) return 1;
+  const scaled = uNorm * (table.length - 1);
+  const idx = Math.min(table.length - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  return table[idx] + (table[idx + 1] - table[idx]) * frac;
+}
+
+function lerpVec3(a: Point, b: Point, t: number): Point {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 }
 
 /** Extend open sheet boundary edges linearly (tangent) or naturally (curvature-preserving G2 osculating). */
@@ -453,9 +487,12 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     baseCps[0] = vStartBase;
     baseCps[baseCps.length - 1] = vEndBase;
 
+    const arcTable = buildCurveArcFractionTable(baseC);
+    const deltaQ2Start = sub(cStart.point, endInfo[pi].tr0.q2);
+    const deltaQ2End = sub(cEnd.point, endInfo[pi].tr1.q2);
     const q2Cps = fitCompanionCurveInRationalBasis(
       baseC,
-      uNorm => trajectoryAt(prep, uNorm).q2,
+      uNorm => add(trajectoryAt(prep, uNorm).q2, lerpVec3(deltaQ2Start, deltaQ2End, evalArcFraction(arcTable, uNorm))),
       cStart.point,
       cEnd.point,
     );
@@ -487,9 +524,11 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
       // At u=0 and u=1, use exact midpoints when a corner side edge is linear so degree-2 V matches degree-1 side edge identically.
       const startMidPt = cStart.phi <= 1e-5 ? scale(add(vStartBase, cStart.point), 0.5) : cStart.mid;
       const endMidPt = cEnd.phi <= 1e-5 ? scale(add(vEndBase, cEnd.point), 0.5) : cEnd.mid;
+      const deltaQ1Start = sub(startMidPt, endInfo[pi].tr0.q1);
+      const deltaQ1End = sub(endMidPt, endInfo[pi].tr1.q1);
       const q1Cps = fitCompanionCurveInRationalBasis(
         baseC,
-        uNorm => trajectoryAt(prep, uNorm).q1,
+        uNorm => add(trajectoryAt(prep, uNorm).q1, lerpVec3(deltaQ1Start, deltaQ1End, evalArcFraction(arcTable, uNorm))),
         startMidPt,
         endMidPt,
       );
@@ -553,7 +592,7 @@ export function extendSurfaceSheet(options: ExtendSurfaceOptions): ExtendSurface
     source: { family: 'extend-surface', id },
     vertices,
     edges,
-    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: [{ id: `${id}_shell`, closed: false, faces }] }],
+    bodies: [{ id: `${id}_sheet`, kind: 'sheet', shells: partitionSheetShells(faces, id) }],
     tolerance: tol,
   });
   normalizeBrepEdgeNames(brep);
