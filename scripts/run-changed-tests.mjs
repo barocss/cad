@@ -139,6 +139,7 @@ export function planChangedTestRuns(
         'kicad-pcb-import.test.mjs',
         'associative-drawing-1557.test.mjs',
         'drawing-titleblock-4363.test.mjs',
+        'exploded-drawing-balloons-4416.test.mjs',
         'hybrid-reverse-engineering.test.mjs',
         'three-r3f-bridge.test.mjs',
       ]);
