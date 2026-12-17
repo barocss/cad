@@ -26,12 +26,17 @@ const flatSurface = {
   weights: [[1, 1], [1, 1]],
 };
 
-const unitBox = extrudeProfileWithHoles(
-  [[0, 0], [10, 0], [10, 10], [0, 10]],
-  [],
-  10,
-  'guard_box',
-);
+const unitBox = extrudeProfileWithHoles({
+  id: 'guard_box',
+  outer: [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [10, 0] },
+    { kind: 'line', start: [10, 10] },
+    { kind: 'line', start: [0, 10] },
+  ],
+  holes: [],
+  height: 10,
+});
 
 const isCodedBrepInput = err => err && err.code === 'INPUT' && err.name === 'BrepError';
 
