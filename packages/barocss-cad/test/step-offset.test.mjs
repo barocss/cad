@@ -170,4 +170,4 @@ test('offset precision remaining-budget uncertainty is CAPABILITY; proved separa
   assert.throws(() => checkOffsetBoundary(s,line(1-4*epsilon),tolerance,'face','edge'), e => e instanceof BrepError && e.code === 'INPUT' && /not supported yet/.test(e.message));
   assert.throws(() => checkOffsetBoundary(s,line(1-6*epsilon),tolerance,'face','edge'), e => e instanceof BrepError && e.code === 'GEOMETRY');
 });
-test('offset precision preserves ordinary declared-centimetre source geometry', () => supported(cylinderOffsetStep({baseRadius:1,distance:0.2,height:1,unit:'cm'}),1.44*Math.PI,4));
+test('offset precision preserves ordinary declared-centimetre source geometry', () => supported(cylinderOffsetStep({baseRadius:1,distance:0.2,height:1,unit:'cm'}),1440*Math.PI,4));
