@@ -166,8 +166,14 @@ function main() {
   const tempConfig = resolve(pkgRoot, '.build-tsconfig.json');
   writeFileSync(tempConfig, JSON.stringify(config, null, 2));
 
+  const hasHeapLimit = /--max-old-space-size(?:=|\s)/.test(process.env.NODE_OPTIONS ?? '')
+    || process.execArgv.some(arg => arg.startsWith('--max-old-space-size'));
+  const tscArgs = hasHeapLimit
+    ? [TSC_BIN, '-p', tempConfig]
+    : ['--max-old-space-size=4096', TSC_BIN, '-p', tempConfig];
+
   try {
-    const result = spawnSync(process.execPath, [TSC_BIN, '-p', tempConfig], {
+    const result = spawnSync(process.execPath, tscArgs, {
       cwd: pkgRoot,
       stdio: 'inherit',
     });
