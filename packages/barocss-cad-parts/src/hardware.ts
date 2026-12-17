@@ -41,6 +41,11 @@ export {
   type ConnectorSpec,
 } from './connector.js';
 export {
+  STANDARD_CONNECTOR_ROWS,
+  listStandardConnectorRows,
+  getStandardConnectorRow,
+} from './connector-catalog.js';
+export {
   buildPipeFlange,
   type PipeFlangeStyle,
   type PipeFlangeSpec,
