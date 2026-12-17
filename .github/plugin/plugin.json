@@ -1,0 +1,26 @@
+{
+  "name": "barocss-cad",
+  "version": "0.5.46",
+  "description": "Official BaroCSS CAD core & outcome workflow skills (parametric 3D B-rep modeling, assemblies, sheet metal, FEA/DFM verification, and STEP/STL/DXF/PDF manufacturing exports) plus stdio MCP server configuration.",
+  "license": "MIT",
+  "skills": [
+    "skills/barocss-cad/SKILL.md",
+    "skills/barocss-enclosure-to-3d-print/SKILL.md",
+    "skills/barocss-bracket-to-drawing-pdf/SKILL.md",
+    "skills/barocss-assembly-clearance-bom/SKILL.md",
+    "skills/barocss-sheet-metal-to-dxf/SKILL.md",
+    "skills/barocss-step-import-edit-export/SKILL.md"
+  ],
+  "mcpServers": {
+    "barocss-cad": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@barocss/cad-cli",
+        "mcp",
+        "--structured"
+      ]
+    }
+  }
+}

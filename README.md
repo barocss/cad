@@ -48,6 +48,52 @@ console.log(flange.mass({ density: 2.7 }).mass); // grams (Al 6061)
 const stepText = flange.step('MountingFlange');  // ISO 10303 STEP AP214/242
 ```
 
+## Agent Skills & Plugin Marketplace (`Claude Code`, `Codex`, `GitHub Copilot`)
+
+BaroCSS CAD ships **1 core engineering skill** (`barocss-cad` + 10 modular domain guides) and **5 outcome-oriented workflow skills** with a 1:1 regression evaluation harness ([`evals/`](evals/README.md)):
+
+### 1. Install in < 5 Minutes (3 Supported Paths)
+
+- **Path A — Agent Plugin Marketplace** (`plugin.json` / `.claude-plugin/` / `.codex-plugin/` / `.github/plugin/`):
+  ```sh
+  # Claude Code marketplace
+  /plugin marketplace add barocss/cad
+  /plugin install barocss-cad@barocss-cad-marketplace
+
+  # GitHub Copilot CLI / VS Code plugin
+  copilot plugin install barocss/cad
+  ```
+- **Path B — `npx skills` CLI (Claude Code, Codex, Copilot, Cursor)**:
+  ```sh
+  npx skills add barocss/cad
+  # Update installed skills to latest:
+  npx skills update
+  ```
+- **Path C — CLI Bootstrapper or Manual Copy**:
+  ```sh
+  # Automatically installs skills + stdio MCP config (--workflows includes all 5 workflow skills):
+  npx -y @barocss/cad-cli init --client claude,codex,copilot --workflows
+
+  # Or copy directly into your agent skills directory:
+  cp -R skills/barocss-* ~/.claude/skills/      # Claude Code
+  cp -R skills/barocss-* ~/.agents/skills/      # OpenAI Codex
+  cp -R skills/barocss-* .github/skills/        # GitHub Copilot
+  ```
+
+### 2. Shipped & Planned Skill Catalog
+
+| Skill | Layer | Status | Outcome / Deliverables |
+| --- | :---: | :---: | --- |
+| [`barocss-cad`](skills/barocss-cad/SKILL.md) | Core + 10 Domains | **Shipped** | Parametric B-rep modeling, sketching, assemblies, sheet metal, drawings, FEA/DFM, `check` gate & Live Studio bridge |
+| [`barocss-enclosure-to-3d-print`](skills/barocss-enclosure-to-3d-print/SKILL.md) | Workflow | **Shipped** | Parametric enclosure → `analyze_dfm` additive gate → `check` → watertight `.stl` |
+| [`barocss-bracket-to-drawing-pdf`](skills/barocss-bracket-to-drawing-pdf/SKILL.md) | Workflow | **Shipped** | Load-bearing bracket → `analyze_fea` safety factor → A4 HLR `.pdf` & `.step` |
+| [`barocss-assembly-clearance-bom`](skills/barocss-assembly-clearance-bom/SKILL.md) | Workflow | **Shipped** | Multi-part linked occurrences → zero-interference `check` → snapshot BOM & `.step` |
+| [`barocss-sheet-metal-to-dxf`](skills/barocss-sheet-metal-to-dxf/SKILL.md) | Workflow | **Shipped** | Bent sheet-metal bracket/tray → unfold & manifold `check` → shop `.dxf` & `.step` |
+| [`barocss-step-import-edit-export`](skills/barocss-step-import-edit-export/SKILL.md) | Workflow | **Shipped** | External STEP import → feature/direct edit → `compare_bodies` delta & revised `.step` |
+| `barocss-cnc-cam-release` | Workflow | *Planned (`#3743`)* | Feature recognition → 2.5D toolpath → Z-map/machine verification → gated G-code |
+| `barocss-robot-urdf-mjcf` | Workflow | *Planned (`#3718`)* | Kinematic joint chain → actuator sizing → Sim2Real URDF / MuJoCo MJCF bundle |
+| `barocss-drawing-import-rebuild` | Workflow | *Planned (`#3713`)* | 2D drawing digest cache → `reviewRequired` dimension audit → 3D B-rep rebuild |
+
 ## 3 Killer Reference Starters ([`examples/starters/`](examples/starters/))
 
 | Starter | Scenario | SDKs Used | Highlights |

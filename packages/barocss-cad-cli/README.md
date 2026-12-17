@@ -10,3 +10,10 @@ Headless CLI and structured stdio JSON-RPC 2.0 MCP server for external AI coding
 - `barocss-cad commands --schemas`: Machine-readable JSON Schema catalog for all modeling, assembly, inspection, and MCP commands.
 - `barocss-cad run <script.js|->`: Headless parametric build script execution.
 - `barocss-cad mcp [--structured] [--doc <file.bcad>]`: Stdio JSON-RPC 2.0 MCP server (`initialize`, `tools/list`, `tools/call`) with typed `inputSchema`/`outputSchema` and deterministic refusals.
+
+## Agent Skills & Marketplace Installation
+
+- **Plugin Marketplace**: `/plugin marketplace add barocss/cad` (Claude Code) or `copilot plugin install barocss/cad` (GitHub Copilot).
+- **`npx skills` CLI**: `npx skills add barocss/cad` (discovers `skills/barocss-*/SKILL.md`; update via `npx skills update`).
+- **Built-in `init` command**: `barocss-cad init --client claude,codex,copilot --workflows` (installs core + 5 workflow skills and registers the stdio MCP server).
+- **Skill Regression Evals**: `node evals/run-evals.mjs` runs 1:1 MCP workflow evals and before/after pass-rate comparison (`--compare`).
