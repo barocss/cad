@@ -160,6 +160,19 @@ export interface SolvedAssemblyBody3D {
   readonly fixed: boolean;
 }
 
+export interface AssemblyConflictSubset {
+  readonly code: 'ASM_OVERCONSTRAINED_REDUNDANT' | 'ASM_CONFLICTING_SUBSET';
+  readonly kind: 'redundant' | 'contradictory';
+  readonly mateIds: readonly string[];
+  readonly maxResidual: number;
+}
+
+export interface AssemblySuggestedFix {
+  readonly mateId: string;
+  readonly action: 'suppress' | 'relax' | 'adjust-dimension' | 'verify-reference';
+  readonly reason: string;
+}
+
 export interface AssemblySolveResult3D {
   readonly converged: boolean;
   readonly status: AssemblySolveStatus3D;
@@ -173,6 +186,8 @@ export interface AssemblySolveResult3D {
   readonly residuals: readonly AssemblyResidual3D[];
   readonly redundantMateIds: readonly string[];
   readonly conflictingMateIds: readonly string[];
+  readonly conflictingSubsets?: readonly AssemblyConflictSubset[];
+  readonly suggestedFixes?: readonly AssemblySuggestedFix[];
   readonly underConstrainedBodyIds: readonly string[];
 }
 
@@ -1280,8 +1295,59 @@ export function solveAssemblyMates3D(
       continue;
     }
     if (compUnknowns > MAX_EXACT_QR_UNKNOWNS) {
-      const compRes = evalMates(comp.mates, poses);
-      const compRank = Math.min(compUnknowns, compRes.length);
+      // Sparse row-basis Gram-Schmidt orthogonalization avoids dense O(N^3) memory/time blowup
+      // while accurately detecting linear dependence (rank deficiency & redundant mates) past 120 unknowns (#4410).
+      const { residuals: compRes, J: compJ } = computeTangentJacobian(comp.mates, compFree, poses);
+      const basis: Map<number, number>[] = [];
+      let maxRowNorm = 0;
+      const rowNorms = compJ.map(row => {
+        let s = 0;
+        for (let c = 0; c < row.length; c++) {
+          const v = row[c];
+          if (v !== 0) s += v * v;
+        }
+        const n = Math.sqrt(s);
+        if (n > maxRowNorm) maxRowNorm = n;
+        return n;
+      });
+      const absTol = Math.max(1e-12, maxRowNorm * 1e-8);
+      for (let ri = 0; ri < compJ.length; ri++) {
+        if (rowNorms[ri] <= absTol) {
+          const mid = compRes[ri].mateId;
+          if (!conflictingSet.has(mid)) redundantSet.add(mid);
+          continue;
+        }
+        const vec = new Map<number, number>();
+        const row = compJ[ri];
+        for (let c = 0; c < row.length; c++) {
+          if (Math.abs(row[c]) > 1e-15) vec.set(c, row[c]);
+        }
+        for (const b of basis) {
+          let dp = 0;
+          for (const [col, bv] of b) {
+            const rv = vec.get(col);
+            if (rv !== undefined) dp += rv * bv;
+          }
+          if (dp === 0) continue;
+          for (const [col, bv] of b) {
+            const nv = (vec.get(col) ?? 0) - dp * bv;
+            if (Math.abs(nv) > 1e-15) vec.set(col, nv);
+            else vec.delete(col);
+          }
+        }
+        let n2 = 0;
+        for (const v of vec.values()) n2 += v * v;
+        const n = Math.sqrt(n2);
+        if (n > absTol) {
+          const inv = 1 / n;
+          for (const [col, v] of vec) vec.set(col, v * inv);
+          basis.push(vec);
+        } else {
+          const mid = compRes[ri].mateId;
+          if (!conflictingSet.has(mid)) redundantSet.add(mid);
+        }
+      }
+      const compRank = basis.length;
       rank += compRank;
       if (compUnknowns > compRank) {
         for (const id of compFree) underConstrainedSet.add(id);
@@ -1328,6 +1394,44 @@ export function solveAssemblyMates3D(
     return { id: b.id, position: p.position, rotation: p.rotation, fixed: Boolean(b.fixed) };
   });
 
+  const redundantMateIds = [...redundantSet];
+  const conflictingMateIds = [...conflictingSet];
+  const conflictingSubsets: AssemblyConflictSubset[] = [];
+  const suggestedFixes: AssemblySuggestedFix[] = [];
+
+  if (conflictingMateIds.length > 0) {
+    conflictingSubsets.push({
+      code: 'ASM_CONFLICTING_SUBSET',
+      kind: 'contradictory',
+      mateIds: conflictingMateIds,
+      maxResidual,
+    });
+    for (const mateId of conflictingMateIds) {
+      suggestedFixes.push({
+        mateId,
+        action: invalidMateIds.has(mateId) ? 'verify-reference' : 'adjust-dimension',
+        reason: invalidMateIds.has(mateId)
+          ? 'Mate contains non-finite values or a degenerate reference vector.'
+          : `Mate residual exceeds tolerance (${tol.toExponential(2)}).`,
+      });
+    }
+  }
+  if (redundantMateIds.length > 0) {
+    conflictingSubsets.push({
+      code: 'ASM_OVERCONSTRAINED_REDUNDANT',
+      kind: 'redundant',
+      mateIds: redundantMateIds,
+      maxResidual,
+    });
+    for (const mateId of redundantMateIds) {
+      suggestedFixes.push({
+        mateId,
+        action: 'suppress',
+        reason: 'Mate is linearly dependent on other active constraints in its component.',
+      });
+    }
+  }
+
   return {
     converged,
     status,
@@ -1339,8 +1443,10 @@ export function solveAssemblyMates3D(
     iterations: totalIterations,
     maxResidual,
     residuals: finalRes,
-    redundantMateIds: [...redundantSet],
-    conflictingMateIds: [...conflictingSet],
+    redundantMateIds,
+    conflictingMateIds,
+    conflictingSubsets,
+    suggestedFixes,
     underConstrainedBodyIds,
   };
 }

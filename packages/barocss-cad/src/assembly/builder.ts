@@ -485,7 +485,7 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
     }
 
     if (prefix) {
-      subassemblyHasInternalMates.set(prefix, asm.mates.length > 0);
+      subassemblyHasInternalMates.set(prefix, hasMechanism);
       subassemblyParentFixed.set(prefix, parentFixed);
       const localFixedIds = asm.parts
         .filter(part => part.fixed)
@@ -495,7 +495,7 @@ export function flattenAssembly(root: AssemblyLike, options: FlattenAssemblyOpti
 
     // If a non-root subassembly has multiple leaves and NO internal mates of its own, bind its children
     // rigidly relative to its first leaf so moving the subassembly as one unit preserves internal layout.
-    if (prefix && asm.mates.length === 0 && myLeaves.length > 1) {
+    if (prefix && !hasMechanism && myLeaves.length > 1) {
       const anchorLeafId = myLeaves[0];
       const anchorLeaf = leafById.get(anchorLeafId)!;
       const invAnchorRot: Quat4 = [-anchorLeaf.initialPose.rotation[0], -anchorLeaf.initialPose.rotation[1], -anchorLeaf.initialPose.rotation[2], anchorLeaf.initialPose.rotation[3]];
@@ -727,6 +727,73 @@ export class Assembly implements AssemblyLike {
 
   getSubassembly(id: string): AssemblySubassemblyRecord | undefined {
     return this._subassemblies.find(s => s.id === id);
+  }
+
+  /**
+   * Toggle a mounted subassembly's `fixed` state in-place (#4415).
+   * Internal `fixed: false` children remain drivable when the subassembly contains mechanism mates (#4395).
+   */
+  setSubassemblyFixed(id: string, fixed: boolean): this {
+    const idx = this._subassemblies.findIndex(s => s.id === id);
+    if (idx < 0) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.HIERARCHY, `unknown subassembly "${id}" in "${this.name}"`);
+    }
+    this._subassemblies[idx] = { ...this._subassemblies[idx], fixed: fixed === true };
+    return this;
+  }
+
+  /**
+   * Replace an existing part's B-Rep (and optional metadata/anchors) while preserving all mates
+   * targeting that component ID (#4415). Returns the preserved mate IDs and any anchor references
+   * missing on the replacement part.
+   */
+  replaceComponent(
+    id: string,
+    newBrep: Brep,
+    options: Omit<AssemblyPartOptions, 'transform'> = {},
+  ): { readonly preservedMateIds: readonly string[]; readonly missingAnchors: readonly string[] } {
+    const idx = this._parts.findIndex(p => p.id === id);
+    if (idx < 0) {
+      throw new CadAssemblyError(CadAssemblyDiagnosticCode.IDENTITY, `unknown part "${id}" in "${this.name}"`);
+    }
+    const prev = this._parts[idx];
+    const nextAnchors: Record<string, PartAnchor3D> = options.anchors
+      ? Object.fromEntries(options.anchors.map(a => [a.name, a]))
+      : { ...prev.anchors };
+
+    this._parts[idx] = {
+      ...prev,
+      brep: newBrep,
+      name: options.name?.trim() || prev.name,
+      partNumber: options.partNumber?.trim() || prev.partNumber,
+      material: options.material?.trim() || prev.material,
+      density: options.density ?? prev.density,
+      fixed: options.fixed ?? prev.fixed,
+      anchors: nextAnchors,
+      metadata: options.metadata ? { ...prev.metadata, ...options.metadata } : prev.metadata,
+    };
+
+    const preservedMateIds: string[] = [];
+    const missingAnchors = new Set<string>();
+    const inspectTarget = (t: unknown): boolean => {
+      if (!t || typeof t !== 'object' || !('part' in t)) return false;
+      const obj = t as { part?: unknown; anchor?: unknown };
+      if (obj.part !== id) return false;
+      if (typeof obj.anchor === 'string' && !(obj.anchor in nextAnchors)) {
+        missingAnchors.add(obj.anchor);
+      }
+      return true;
+    };
+    for (const m of this._mates) {
+      const hitA = 'targetA' in m && inspectTarget(m.targetA);
+      const hitB = 'targetB' in m && inspectTarget(m.targetB);
+      const hitC = 'centerTarget' in m && inspectTarget((m as { centerTarget: unknown }).centerTarget);
+      if (hitA || hitB || hitC) preservedMateIds.push(m.id);
+    }
+    return {
+      preservedMateIds,
+      missingAnchors: Array.from(missingAnchors),
+    };
   }
 
   /** Flatten this assembly hierarchy into scoped leaf parts and mates. */

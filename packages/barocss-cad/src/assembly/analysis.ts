@@ -38,6 +38,7 @@ import type {
   AssemblyInterferenceOptions,
   AssemblyInterferencePairDetail,
   AssemblyInterferenceSummary,
+  AssemblyUncheckedPair,
   AssemblyLike,
   AssemblySolveResult,
   ExplodedAssemblyResult,
@@ -60,20 +61,150 @@ function aabbOverlapVolume(
   return dx > 0 && dy > 0 && dz > 0 ? dx * dy * dz : 0;
 }
 
-/** The overlap of two bodies: its exact volume and mean depth 2·V/A (#29179); the AABB overlap when the Boolean fails. */
-function exactIntersectionMm3(bodyA: ResolvedAssemblyBody, bodyB: ResolvedAssemblyBody): { readonly volume: number; readonly depth: number } {
+export interface BodyTlasNode {
+  readonly min: Point;
+  readonly max: Point;
+  readonly bodyIndices: readonly number[];
+  readonly left: BodyTlasNode | null;
+  readonly right: BodyTlasNode | null;
+}
+
+function aabbIntersects(
+  a: { readonly min: Point; readonly max: Point },
+  b: { readonly min: Point; readonly max: Point },
+  pad = 0,
+): boolean {
+  return a.max[0] + pad >= b.min[0] && a.min[0] - pad <= b.max[0]
+    && a.max[1] + pad >= b.min[1] && a.min[1] - pad <= b.max[1]
+    && a.max[2] + pad >= b.min[2] && a.min[2] - pad <= b.max[2];
+}
+
+/** Build a balanced Top-Level Acceleration Structure (TLAS) BVH over body AABBs (#4413). */
+export function buildBodyTlas(bodies: readonly { readonly bounds: { readonly min: Point; readonly max: Point } }[], leafSize = 8): BodyTlasNode | null {
+  if (bodies.length === 0) return null;
+  const build = (indices: number[]): BodyTlasNode => {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const idx of indices) {
+      const b = bodies[idx].bounds;
+      if (b.min[0] < minX) minX = b.min[0];
+      if (b.min[1] < minY) minY = b.min[1];
+      if (b.min[2] < minZ) minZ = b.min[2];
+      if (b.max[0] > maxX) maxX = b.max[0];
+      if (b.max[1] > maxY) maxY = b.max[1];
+      if (b.max[2] > maxZ) maxZ = b.max[2];
+    }
+    const min: Point = [minX, minY, minZ];
+    const max: Point = [maxX, maxY, maxZ];
+    if (indices.length <= leafSize) {
+      return { min, max, bodyIndices: indices, left: null, right: null };
+    }
+    const ext = [maxX - minX, maxY - minY, maxZ - minZ];
+    const axis = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : ext[1] >= ext[2] ? 1 : 2;
+    indices.sort((i, j) => {
+      const ci = bodies[i].bounds.min[axis] + bodies[i].bounds.max[axis];
+      const cj = bodies[j].bounds.min[axis] + bodies[j].bounds.max[axis];
+      return ci - cj;
+    });
+    const mid = indices.length >> 1;
+    return {
+      min,
+      max,
+      bodyIndices: [],
+      left: build(indices.slice(0, mid)),
+      right: build(indices.slice(mid)),
+    };
+  };
+  return build(Array.from({ length: bodies.length }, (_, i) => i));
+}
+
+/** Query all unique overlapping body index pairs `[i, j]` (`i < j`) from a TLAS BVH (#4413). */
+export function queryTlasOverlapPairs(
+  bodies: readonly { readonly bounds: { readonly min: Point; readonly max: Point } }[],
+  root: BodyTlasNode | null = buildBodyTlas(bodies),
+  paddingMm = 0,
+): readonly (readonly [number, number])[] {
+  if (!root || bodies.length < 2) return [];
+  const seen = new Set<string>();
+  const out: [number, number][] = [];
+  const pushPair = (a: number, b: number) => {
+    const i = a < b ? a : b;
+    const j = a < b ? b : a;
+    const key = `${i}:${j}`;
+    if (seen.has(key)) return;
+    if (!aabbIntersects(bodies[i].bounds, bodies[j].bounds, paddingMm)) return;
+    seen.add(key);
+    out.push([i, j]);
+  };
+  const visit = (a: BodyTlasNode, b: BodyTlasNode) => {
+    if (!aabbIntersects(a, b, paddingMm)) return;
+    const aLeaf = !a.left || !a.right;
+    const bLeaf = !b.left || !b.right;
+    if (aLeaf && bLeaf) {
+      if (a === b) {
+        for (let i = 0; i < a.bodyIndices.length; i++) {
+          for (let j = i + 1; j < a.bodyIndices.length; j++) {
+            pushPair(a.bodyIndices[i], a.bodyIndices[j]);
+          }
+        }
+      } else {
+        for (const ia of a.bodyIndices) {
+          for (const ib of b.bodyIndices) pushPair(ia, ib);
+        }
+      }
+      return;
+    }
+    if (a === b && a.left && a.right) {
+      visit(a.left, a.left);
+      visit(a.right, a.right);
+      visit(a.left, a.right);
+      return;
+    }
+    if (!aLeaf && a.left && a.right) {
+      visit(a.left, b);
+      visit(a.right, b);
+    } else if (b.left && b.right) {
+      visit(a, b.left);
+      visit(a, b.right);
+    }
+  };
+  visit(root, root);
+  return out;
+}
+
+/** The overlap of two bodies: its exact volume and mean depth 2·V/A (#29179); surfaces unchecked failures (#4413). */
+function exactIntersectionMm3(
+  bodyA: ResolvedAssemblyBody,
+  bodyB: ResolvedAssemblyBody,
+): { readonly volume: number; readonly depth: number; readonly unchecked?: AssemblyUncheckedPair } {
   const boxVol = aabbOverlapVolume(bodyA.bounds, bodyB.bounds);
   if (!(boxVol > 0)) return NO_OVERLAP;
   try {
     const inter = booleanAnalytic(bodyA.brep, bodyB.brep, 'intersection', { id: 'asm_inter' });
     if (!inter.bodies.length || !inter.faces.length) return NO_OVERLAP;
     const vol = brepMassProperties(inter, 1).volume;
-    if (!(Number.isFinite(vol) && vol > 0)) return NO_OVERLAP;
+    if (!Number.isFinite(vol)) {
+      return {
+        volume: boxVol,
+        depth: boxDepth(bodyA, bodyB),
+        unchecked: { idA: bodyA.id, idB: bodyB.id, reason: 'non-finite-volume' },
+      };
+    }
+    if (!(vol > 0)) return NO_OVERLAP;
     let area = 0;
     try { area = brepSurfaceArea(inter); } catch { area = 0; }
     return { volume: vol, depth: Number.isFinite(area) && area > 0 ? (2 * vol) / area : boxDepth(bodyA, bodyB) };
-  } catch {
-    return { volume: boxVol, depth: boxDepth(bodyA, bodyB) };
+  } catch (err) {
+    return {
+      volume: boxVol,
+      depth: boxDepth(bodyA, bodyB),
+      unchecked: {
+        idA: bodyA.id,
+        idB: bodyB.id,
+        reason: 'boolean-error',
+        message: err instanceof Error ? err.message : String(err),
+      },
+    };
   }
 }
 
@@ -149,6 +280,7 @@ export function checkAssemblyInterference(
     throw new BrepError('INPUT', `checkAssemblyInterference: inferPressFitMaxDepthMm must be a finite number > 0 (got ${inferDepth})`);
   }
   const pairs: AssemblyInterferencePairDetail[] = [];
+  const unchecked: AssemblyUncheckedPair[] = [];
   let totalInterferenceVolumeMm3 = 0;
   let interferingPairCount = 0;
   let minClearanceMm = Infinity;
@@ -165,6 +297,7 @@ export function checkAssemblyInterference(
     const hasAabbOverlap = bA && bB ? aabbOverlapVolume(bA.bounds, bB.bounds) > 1e-6 : false;
     if ((interfering || (p.minClearanceMm <= touchTol && hasAabbOverlap)) && computeExactVolume && bA && bB) {
       const overlap = exactIntersectionMm3(bA, bB);
+      if (overlap.unchecked) unchecked.push(overlap.unchecked);
       // Ground-truth solid penetration: positive Boolean intersection volume separates true interference from flush contact.
       if (overlap.volume > 1e-6) {
         interfering = true;
@@ -225,6 +358,7 @@ export function checkAssemblyInterference(
     collisionPairCount,
     intentionalPairCount,
     totalCollisionVolumeMm3,
+    unchecked,
   };
 }
 
