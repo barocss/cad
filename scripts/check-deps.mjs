@@ -67,6 +67,7 @@ const PACKAGES = {
       frames: 2,
       robot: 2,
       routing: 2,
+      procedural: 2,
       subd: 2,
       analysis: 2,
       bom: 2,
