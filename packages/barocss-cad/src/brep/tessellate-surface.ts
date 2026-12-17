@@ -585,7 +585,7 @@ export function surfaceTriangles(face: Brep['faces'][number], rings: Point[][], 
   // bisection of interior edges would otherwise remove.
   const orient = (a: number, b: number, c: number) => { const ax = sx[a], ay = sy[a]; return (sx[b] - ax) * (sy[c] - ay) - (sy[b] - ay) * (sx[c] - ax); };
   const incircle = (a: number, b: number, c: number, d: number) => {
-    const dx = sx[d], dy = sy[d], r0x = sx[a] - dx, r0y = sx[a] - dy, r1x = sx[b] - dx, r1y = sy[b] - dy, r2x = sx[c] - dx, r2y = sy[c] - dy;
+    const dx = sx[d], dy = sy[d], r0x = sx[a] - dx, r0y = sy[a] - dy, r1x = sx[b] - dx, r1y = sy[b] - dy, r2x = sx[c] - dx, r2y = sy[c] - dy;
     return (0 + (r0x * r0x + r0y * r0y) * (r1x * r2y - r1y * r2x) + (r1x * r1x + r1y * r1y) * (r2x * r0y - r2y * r0x) + (r2x * r2x + r2y * r2y) * (r0x * r1y - r0y * r1x)) / 3;
   };
   const flatOf = (a: number, b: number, c: number) => { const l = Math.max(len2(a, b), len2(b, c), len2(c, a)); return Math.abs(orient(a, b, c)) <= 1e-9 * l * l; };
