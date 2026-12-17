@@ -35,6 +35,7 @@ interface StrictCacheContext {
   readonly issueCount: () => number;
   readonly getSurfaceHash: (s: Surface | FacetPatch) => string;
   readonly getCurveHash: (c: Curve) => string;
+  readonly allowNonManifold?: boolean;
 }
 
 function appendCoedgeByEdge(map: Map<string, BrepCoedge[]>, edgeId: string, coedge: BrepCoedge): void {
@@ -320,6 +321,9 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
   }
   checkCoincidentShellVertices(brep, maps, add, ctx?.vertices);
   checkClosedShellEdgeOnFaceSelfTouch(brep, maps, add);
+  if (!ctx?.allowNonManifold) {
+    checkClosedSolidCurvedFaceSelfTouch(brep, maps, size, add, ctx?.vertices);
+  }
   return { maximumEdgeSurfaceGapMM };
 }
 
@@ -816,3 +820,192 @@ function meet(a: XY, b: XY, c: XY, d: XY): boolean {
 const polygonArea = (r: readonly XY[]) => { let s = 0; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
 const dist2 = (a: readonly number[], b: readonly number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 const dist2d = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+/**
+ * Rejects closed solid bodies where two non-adjacent tangent spherical or parallel cylindrical faces
+ * touch in their interior (including an inner cavity shell touching an outer shell at a single point
+ * or along an interior generator line).
+ */
+function checkClosedSolidCurvedFaceSelfTouch(
+  brep: Brep,
+  maps: Maps,
+  size: number,
+  add: (kind: string, detail: string) => void,
+  vertexMap?: ReadonlyMap<string, BrepVertex>,
+): void {
+  const shellById = new Map<string, Brep['shells'][number]>();
+  for (let i = 0; i < brep.shells.length; i++) shellById.set(brep.shells[i].id, brep.shells[i]);
+  const faceById = new Map<string, BrepFace>();
+  for (let i = 0; i < brep.faces.length; i++) faceById.set(brep.faces[i].id, brep.faces[i]);
+
+  let vertices = vertexMap;
+  if (!vertices) {
+    const built = new Map<string, BrepVertex>();
+    for (let i = 0; i < brep.vertices.length; i++) built.set(brep.vertices[i].id, brep.vertices[i]);
+    vertices = built;
+  }
+
+  const baseTol = 1e-5 * Math.max(1, size);
+  const mapperCache = new Map<string, Mapper>();
+  const getMapper = (f: BrepFace): Mapper => {
+    let m = mapperCache.get(f.id);
+    if (!m) { m = surfaceMapper(f); mapperCache.set(f.id, m); }
+    return m;
+  };
+  const sharesEdge = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => {
+    const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+    for (const id of small) if (big.has(id)) return true;
+    return false;
+  };
+  const pointInPoly2D = (p: XY, ring: readonly XY[]): boolean => {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const a = ring[i], b = ring[j];
+      if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) {
+        inside = !inside;
+      }
+    }
+    return inside;
+  };
+  const onTrimmedFace = (f: BrepFace, p: Point, tol: number): boolean => {
+    if (f.surface.kind !== 'surface') return false;
+    const m = getMapper(f);
+    const q = m.uv(p, null);
+    if (m.gap(p, q) > tol) return false;
+    if (m.closed) return true;
+    const [rings] = sampledRings(f, maps, m, SAMPLES_CURVE);
+    if (!rings.length) return true;
+    const qp: XY = [q[0] * m.ku, q[1] * m.kv];
+    let inside = false;
+    for (let i = 0; i < rings.length; i++) {
+      if (pointInPoly2D(qp, rings[i])) inside = !inside;
+    }
+    return inside;
+  };
+
+  for (let bi = 0; bi < brep.bodies.length; bi++) {
+    const body = brep.bodies[bi];
+    if (body.kind !== 'solid') continue;
+    const bodyShells = body.shells.map(sid => shellById.get(sid)).filter((s): s is Brep['shells'][number] => Boolean(s));
+    if (!bodyShells.length || bodyShells.some(s => !s.closed)) continue;
+
+    type CurvedEntry = {
+      readonly face: BrepFace;
+      readonly edgeIds: Set<string>;
+      readonly tol: number;
+    };
+    const spheres: CurvedEntry[] = [];
+    const cylinders: CurvedEntry[] = [];
+
+    for (const sh of bodyShells) {
+      for (const fid of sh.faces) {
+        const f = faceById.get(fid);
+        if (!f || f.surface.kind !== 'surface' || !f.analytic) continue;
+        if (f.analytic.kind !== 'sphere' && f.analytic.kind !== 'cylinder') continue;
+        const edgeIds = new Set<string>();
+        let maxEdgeTol = 0;
+        for (const lid of f.loops) {
+          const lp = maps.loops.get(lid);
+          if (!lp) continue;
+          for (const cid of lp.coedges) {
+            const ce = maps.coedges.get(cid);
+            const e = ce ? maps.edges.get(ce.edge) : undefined;
+            if (!e) continue;
+            edgeIds.add(e.id);
+            if (e.tolerance > maxEdgeTol) maxEdgeTol = e.tolerance;
+          }
+        }
+        const entry: CurvedEntry = { face: f, edgeIds, tol: Math.max(baseTol, maxEdgeTol) };
+        if (f.analytic.kind === 'sphere') spheres.push(entry);
+        else cylinders.push(entry);
+      }
+    }
+
+    // 1. Tangent spheres (internal or external).
+    for (let i = 0; i < spheres.length; i++) {
+      const a = spheres[i];
+      const sA = a.face.analytic!;
+      if (sA.kind !== 'sphere') continue;
+      for (let j = i + 1; j < spheres.length; j++) {
+        const b = spheres[j];
+        const sB = b.face.analytic!;
+        if (sB.kind !== 'sphere' || sharesEdge(a.edgeIds, b.edgeIds)) continue;
+        const tol = Math.max(a.tol, b.tol);
+        const diff = sub(sB.center, sA.center);
+        const d = Math.hypot(diff[0], diff[1], diff[2]);
+        if (d <= tol) continue;
+        if (sA.outward === sB.outward) continue;
+        if (Math.abs(d - Math.abs(sA.radius - sB.radius)) > tol) continue;
+        const dir: Point = [diff[0] / d, diff[1] / d, diff[2] / d];
+        const sign = sA.radius >= sB.radius ? 1 : -1;
+        const pt: Point = [
+          sA.center[0] + dir[0] * sign * sA.radius,
+          sA.center[1] + dir[1] * sign * sA.radius,
+          sA.center[2] + dir[2] * sign * sA.radius,
+        ];
+        if (onTrimmedFace(a.face, pt, tol) && onTrimmedFace(b.face, pt, tol)) {
+          add('geometry', `body ${body.id}: non-adjacent tangent spherical faces ${a.face.id} and ${b.face.id} self-touch at (${pt.map(v => +v.toFixed(4)).join(', ')})`);
+        }
+      }
+    }
+
+    // 2. Tangent parallel cylinders (internal or external).
+    const axialRange = (entry: CurvedEntry, origin: Point, axis: Point): [number, number] | null => {
+      let lo = Infinity, hi = -Infinity;
+      for (const eid of entry.edgeIds) {
+        const e = maps.edges.get(eid);
+        if (!e) continue;
+        for (const vid of e.vertices) {
+          const v = vertices.get(vid);
+          if (!v) continue;
+          const z = dot(sub(v.point, origin), axis);
+          if (z < lo) lo = z;
+          if (z > hi) hi = z;
+        }
+        const [t0, t1] = curveDomain(e.curve);
+        const at = curveEvaluator(e.curve);
+        const mid = at(0.5 * (t0 + t1));
+        const zm = dot(sub(mid, origin), axis);
+        if (zm < lo) lo = zm;
+        if (zm > hi) hi = zm;
+      }
+      return lo < hi ? [lo, hi] : null;
+    };
+    for (let i = 0; i < cylinders.length; i++) {
+      const a = cylinders[i];
+      const cA = a.face.analytic!;
+      if (cA.kind !== 'cylinder') continue;
+      const aA = unit(cA.axis);
+      for (let j = i + 1; j < cylinders.length; j++) {
+        const b = cylinders[j];
+        const cB = b.face.analytic!;
+        if (cB.kind !== 'cylinder' || sharesEdge(a.edgeIds, b.edgeIds)) continue;
+        const aB = unit(cB.axis);
+        const cr = cross(aA, aB);
+        if (Math.hypot(cr[0], cr[1], cr[2]) > 1e-6) continue;
+        const tol = Math.max(a.tol, b.tol);
+        const diff = sub(cB.origin, cA.origin);
+        const along = dot(diff, aA);
+        const dPerp: Point = [diff[0] - aA[0] * along, diff[1] - aA[1] * along, diff[2] - aA[2] * along];
+        const D = Math.hypot(dPerp[0], dPerp[1], dPerp[2]);
+        if (D <= tol) continue;
+        if (cA.outward === cB.outward) continue;
+        if (Math.abs(D - Math.abs(cA.radius - cB.radius)) > tol) continue;
+        const ux: Point = [dPerp[0] / D, dPerp[1] / D, dPerp[2] / D];
+        const x = (D * D + cA.radius * cA.radius - cB.radius * cB.radius) / (2 * D);
+        const p0: Point = [cA.origin[0] + ux[0] * x, cA.origin[1] + ux[1] * x, cA.origin[2] + ux[2] * x];
+        const rA = axialRange(a, p0, aA);
+        const rB = axialRange(b, p0, aA);
+        if (!rA || !rB) continue;
+        const lo = Math.max(rA[0], rB[0]);
+        const hi = Math.min(rA[1], rB[1]);
+        if (hi - lo <= tol) continue;
+        const zMid = 0.5 * (lo + hi);
+        const pt: Point = [p0[0] + aA[0] * zMid, p0[1] + aA[1] * zMid, p0[2] + aA[2] * zMid];
+        if (onTrimmedFace(a.face, pt, tol) && onTrimmedFace(b.face, pt, tol)) {
+          add('geometry', `body ${body.id}: non-adjacent tangent cylindrical faces ${a.face.id} and ${b.face.id} self-touch at (${pt.map(v => +v.toFixed(4)).join(', ')})`);
+        }
+      }
+    }
+  }
+}
