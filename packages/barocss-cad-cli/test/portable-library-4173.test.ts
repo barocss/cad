@@ -216,6 +216,7 @@ describe('portableLibrary (barocss-library/1)', () => {
       assert.equal(scanned.stats.skippedRemovedEntries, 1);
 
       const restored = store.restoreRemovedItem('material', secondDelete.fileName);
+      if (restored.item.kind !== 'material') assert.fail('Expected restored item to be a material');
       assert.equal(restored.item.densityKgM3, 1250);
       assert.equal(store.scanLibrary().materials.length, 1);
     });
