@@ -87,6 +87,8 @@ export interface CamToolpath {
   readonly params: CamCutParams;
   readonly moves: readonly CamMove[];
   readonly stats: CamToolpathStats;
+  /** Optional profile side metadata set by `generateProfileToolpath2D` for downstream dressups. */
+  readonly profileSide?: 'outside' | 'inside' | 'on';
 }
 
 export interface CamProfileOptions {
@@ -604,6 +606,7 @@ export function generateProfileToolpath2D(
       params,
       moves: [],
       stats: estimateToolpathStats([], params.feedRateMMPerMin, params.rapidRateMMPerMin),
+      profileSide: side,
     };
   }
 
@@ -639,6 +642,7 @@ export function generateProfileToolpath2D(
     params,
     moves,
     stats: estimateToolpathStats(moves, feed, params.rapidRateMMPerMin),
+    profileSide: side,
   };
 }
 
