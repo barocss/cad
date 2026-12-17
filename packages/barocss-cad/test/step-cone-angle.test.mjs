@@ -89,8 +89,8 @@ for (const tessellated of [false, true]) test(`active DEGREE leaves a pure ${tes
     assert.deepEqual(brep, importStep(legacy));
     assert.equal(checkBrep(brep, { strict: true }).valid, true);
     assert.deepEqual(brep.faces.map(face => face.name).sort(), ['bottom', 'front', 'left', 'slope']);
-    const scale = cm ? 10 : 1, { volume, centroid } = brepMassProperties(brep, 1);
-    assert.ok(Math.abs(volume * scale ** 3 - 32) < 1e-8);
-    assert.ok(centroid.every((axis, index) => Math.abs(axis * scale - [1, 1.5, 2][index]) < 1e-8));
+    const { volume, centroid } = brepMassProperties(brep, 1);
+    assert.ok(Math.abs(volume - 32) < 1e-8);
+    assert.ok(centroid.every((axis, index) => Math.abs(axis - [1, 1.5, 2][index]) < 1e-8));
   }
 });
