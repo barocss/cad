@@ -466,7 +466,10 @@ export function generateAndCheckPcbEnclosureDraft(
   evaluate: (doc: StudioDoc) => {
     readonly rootBodies?: readonly BodyResult[];
     readonly instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>;
-  } = (doc) => ({ rootBodies: evaluateDoc(doc, 1).bodies }),
+  } = (doc) => {
+    const res = evaluateDoc(doc, 1);
+    return { rootBodies: res.ok ? res.bodies : [] };
+  },
   manifest?: PcbStepManifest | null,
 ): PcbEnclosureDraftFitResult {
   const draft = generatePcbEnclosureDraft(input, options);

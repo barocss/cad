@@ -87,6 +87,8 @@ test('generateAndCheckPcbEnclosureDraft evaluates solid tray and returns explici
   });
 
   const evaluated = evaluateDoc(result.doc, 1);
+  assert.equal(evaluated.ok, true);
+  if (!evaluated.ok) return;
   assert.equal(evaluated.bodies.length, 1);
   assert.ok(evaluated.bodies[0].mesh.positions.length > 0, 'tray mesh should be non-empty');
 
