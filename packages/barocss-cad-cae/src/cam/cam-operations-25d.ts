@@ -219,6 +219,15 @@ function validateCommon(tool: CamToolSpec, params: CamCutParams, topZ: number): 
       throw new CamOperationError('INVALID_PARAMS', 'params.stockToLeaveMM must be non-negative');
     }
   }
+  if (
+    params.stepoverRatio !== undefined
+    && (!Number.isFinite(params.stepoverRatio) || params.stepoverRatio <= 0 || params.stepoverRatio > 1)
+  ) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `params.stepoverRatio must be finite in (0, 1] (got ${String(params.stepoverRatio)})`,
+    );
+  }
 }
 
 // ---- 1. Face Milling (`face-2d`) ----
@@ -266,6 +275,8 @@ export function generateFaceToolpath2D(
   const R = 0.5 * tool.diameterMM;
   const overhang = options.overhangMM ?? R;
   assertFiniteNum(overhang, 'options.overhangMM');
+  const rasterAngleDeg = options.rasterAngleDeg ?? 0;
+  assertFiniteNum(rasterAngleDeg, 'options.rasterAngleDeg');
   const stepover = Math.max(0.1, tool.diameterMM * Math.max(0.05, Math.min(1, params.stepoverRatio ?? 0.65)));
   const safeZ = params.safeZMM;
   const retractZ = params.retractZMM ?? Math.min(safeZ, options.topZMM + 2);
@@ -277,7 +288,7 @@ export function generateFaceToolpath2D(
   const moves: CamMove[] = [];
 
   if (pattern === 'zigzag') {
-    const angleRad = ((options.rasterAngleDeg ?? 0) * Math.PI) / 180;
+    const angleRad = (rasterAngleDeg * Math.PI) / 180;
     const cosA = Math.cos(angleRad);
     const sinA = Math.sin(angleRad);
     const cx = 0.5 * (minX + maxX);
@@ -394,7 +405,20 @@ export function generateHelixBoreToolpath(
   const stockLeave = Math.max(0, params.stockToLeaveMM ?? 0);
   const pitch = options.pitchMM ?? Math.min(Math.max(0.2, params.stepdownMM), Math.max(0.2, tool.diameterMM * 0.25));
   assertPositiveNum(pitch, 'options.pitchMM');
-  const segsPerTurn = Math.max(8, Math.round(options.segmentsPerTurn ?? 24));
+  let segsPerTurn = 24;
+  if (options.segmentsPerTurn !== undefined) {
+    if (
+      !Number.isFinite(options.segmentsPerTurn)
+      || !Number.isInteger(options.segmentsPerTurn)
+      || options.segmentsPerTurn < 3
+    ) {
+      throw new CamOperationError(
+        'INVALID_PARAMS',
+        `options.segmentsPerTurn must be a finite integer >= 3 (got ${String(options.segmentsPerTurn)})`,
+      );
+    }
+    segsPerTurn = Math.max(8, options.segmentsPerTurn);
+  }
   const ccw = (options.cutDirection ?? 'climb') === 'climb';
   const finishFloor = options.finishFloorPass ?? true;
   const safeZ = params.safeZMM;
@@ -651,13 +675,42 @@ export function applyDogboneDressup(
     );
   }
   const style: CamDogboneStyle = options.style ?? 'dogbone';
-  const overcut = Math.max(0, options.overcutMM ?? 0.05);
+  const overcut = options.overcutMM ?? 0.05;
+  assertFiniteNum(overcut, 'options.overcutMM');
+  if (overcut < 0) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.overcutMM must be finite and non-negative (got ${String(overcut)})`,
+    );
+  }
   const minAngle = options.minCornerAngleDeg ?? 60;
   const maxAngle = options.maxCornerAngleDeg ?? 120;
+  if (!Number.isFinite(minAngle) || !(minAngle > 0 && minAngle < 180)) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.minCornerAngleDeg must be finite in (0, 180) (got ${String(minAngle)})`,
+    );
+  }
+  if (!Number.isFinite(maxAngle) || !(maxAngle > 0 && maxAngle < 180)) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.maxCornerAngleDeg must be finite in (0, 180) (got ${String(maxAngle)})`,
+    );
+  }
+  if (minAngle > maxAngle) {
+    throw new CamOperationError(
+      'INVALID_PARAMS',
+      `options.minCornerAngleDeg (${minAngle}) must be <= options.maxCornerAngleDeg (${maxAngle})`,
+    );
+  }
   const R = 0.5 * toolpath.tool.diameterMM;
   // Exact diagonal overcut to clear a 90° corner: R * (sqrt(2) - 1) + overcut
   const dogboneDist = R * (Math.SQRT2 - 1) + overcut;
   const tboneDist = R + overcut;
+
+  // Material wraps around the cutter at convex corners of an inside/pocket loop (+1),
+  // and only at reflex inward-notch corners of an outside profile loop (-1).
+  const targetTurnSign = (toolpath.operation === 'profile-2d' && toolpath.profileSide === 'outside') ? -1 : 1;
 
   const src = toolpath.moves;
   const out: CamMove[] = [];
@@ -665,60 +718,113 @@ export function applyDogboneDressup(
   const seenZoneKey = new Set<string>();
   let reliefCount = 0;
 
-  for (let i = 0; i < src.length; i++) {
-    const curr = src[i];
-    out.push(curr);
+  let i = 0;
+  while (i < src.length) {
+    const anchor = src[i];
+    out.push(anchor);
 
-    // Check if curr is a sharp corner between two coplanar horizontal feed moves
-    if (i === 0 || i + 1 >= src.length) continue;
-    const prev = src[i - 1];
-    const next = src[i + 1];
-    if (curr.kind !== 'feed' || next.kind !== 'feed') continue;
-    if (Math.abs(prev.z - curr.z) > 1e-6 || Math.abs(next.z - curr.z) > 1e-6) continue;
-
-    const v1x = curr.x - prev.x, v1y = curr.y - prev.y;
-    const l1 = Math.hypot(v1x, v1y);
-    const v2x = next.x - curr.x, v2y = next.y - curr.y;
-    const l2 = Math.hypot(v2x, v2y);
-    if (l1 < 0.25 || l2 < 0.25) continue;
-
-    const u1x = v1x / l1, u1y = v1y / l1;
-    const u2x = v2x / l2, u2y = v2y / l2;
-    const dotVal = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
-    const turnAngleDeg = (Math.acos(dotVal) * 180) / Math.PI;
-    if (turnAngleDeg < minAngle || turnAngleDeg > maxAngle) continue;
-
-    // Outward bisector points into the corner apex: direction = u1 - u2 normalized
-    const bx = u1x - u2x;
-    const by = u1y - u2y;
-    const bLen = Math.hypot(bx, by);
-    if (bLen < 1e-6) continue;
-
-    let rx: number;
-    let ry: number;
-    if (style === 'dogbone') {
-      rx = curr.x + (bx / bLen) * dogboneDist;
-      ry = curr.y + (by / bLen) * dogboneDist;
-    } else if (style === 't-bone-x') {
-      const sx = bx >= 0 ? 1 : -1;
-      rx = curr.x + sx * tboneDist;
-      ry = curr.y;
-    } else {
-      const sy = by >= 0 ? 1 : -1;
-      rx = curr.x;
-      ry = curr.y + sy * tboneDist;
+    let endIdx = i;
+    while (
+      endIdx + 1 < src.length
+      && src[endIdx + 1].kind === 'feed'
+      && Math.abs(src[endIdx + 1].z - anchor.z) <= 1e-6
+    ) {
+      endIdx++;
     }
 
-    const feed = curr.feedMMPerMin ?? toolpath.params.feedRateMMPerMin;
-    out.push({ kind: 'feed', x: rx, y: ry, z: curr.z, feedMMPerMin: feed });
-    out.push({ kind: 'feed', x: curr.x, y: curr.y, z: curr.z, feedMMPerMin: feed });
-    reliefCount++;
-
-    const zKey = `${Math.round(rx * 100)},${Math.round(ry * 100)}`;
-    if (!seenZoneKey.has(zKey)) {
-      seenZoneKey.add(zKey);
-      reliefZones.push({ x: rx, y: ry, radiusMM: R + overcut + 0.1 });
+    if (endIdx === i) {
+      i++;
+      continue;
     }
+
+    const segCount = endIdx - i;
+    const isClosedLoop = segCount >= 3
+      && Math.hypot(src[endIdx].x - anchor.x, src[endIdx].y - anchor.y) <= 1e-4;
+
+    let windingSign = 0;
+    if (isClosedLoop) {
+      const loopPts: CamXY2D[] = [];
+      for (let k = i; k < endIdx; k++) {
+        loopPts.push([src[k].x, src[k].y]);
+      }
+      const area = signedArea2D(loopPts);
+      if (Math.abs(area) > 1e-6) {
+        windingSign = area > 0 ? 1 : -1;
+      }
+    }
+
+    for (let k = i + 1; k <= endIdx; k++) {
+      const curr = src[k];
+      out.push(curr);
+
+      if (windingSign === 0) continue;
+
+      const prev = src[k - 1];
+      let next = k < endIdx ? src[k + 1] : src[i + 1];
+      if (k === endIdx) {
+        for (let m = i + 1; m <= endIdx; m++) {
+          if (Math.hypot(src[m].x - curr.x, src[m].y - curr.y) > 1e-6) {
+            next = src[m];
+            break;
+          }
+        }
+      }
+
+      const v1x = curr.x - prev.x;
+      const v1y = curr.y - prev.y;
+      const l1 = Math.hypot(v1x, v1y);
+      const v2x = next.x - curr.x;
+      const v2y = next.y - curr.y;
+      const l2 = Math.hypot(v2x, v2y);
+      if (l1 < 0.25 || l2 < 0.25) continue;
+
+      const u1x = v1x / l1;
+      const u1y = v1y / l1;
+      const u2x = v2x / l2;
+      const u2y = v2y / l2;
+
+      const cross = u1x * u2y - u1y * u2x;
+      const signedTurn = windingSign * cross;
+      if (signedTurn * targetTurnSign <= 1e-6) continue;
+
+      const dotVal = Math.max(-1, Math.min(1, u1x * u2x + u1y * u2y));
+      const turnAngleDeg = (Math.acos(dotVal) * 180) / Math.PI;
+      if (turnAngleDeg < minAngle || turnAngleDeg > maxAngle) continue;
+
+      // Bisector points into the corner apex: direction = u1 - u2 normalized
+      const bx = u1x - u2x;
+      const by = u1y - u2y;
+      const bLen = Math.hypot(bx, by);
+      if (bLen < 1e-6) continue;
+
+      let rx: number;
+      let ry: number;
+      if (style === 'dogbone') {
+        rx = curr.x + (bx / bLen) * dogboneDist;
+        ry = curr.y + (by / bLen) * dogboneDist;
+      } else if (style === 't-bone-x') {
+        const sx = bx >= 0 ? 1 : -1;
+        rx = curr.x + sx * tboneDist;
+        ry = curr.y;
+      } else {
+        const sy = by >= 0 ? 1 : -1;
+        rx = curr.x;
+        ry = curr.y + sy * tboneDist;
+      }
+
+      const feed = curr.feedMMPerMin ?? toolpath.params.feedRateMMPerMin;
+      out.push({ kind: 'feed', x: rx, y: ry, z: curr.z, feedMMPerMin: feed });
+      out.push({ kind: 'feed', x: curr.x, y: curr.y, z: curr.z, feedMMPerMin: feed });
+      reliefCount++;
+
+      const zKey = `${Math.round(rx * 100)},${Math.round(ry * 100)}`;
+      if (!seenZoneKey.has(zKey)) {
+        seenZoneKey.add(zKey);
+        reliefZones.push({ x: rx, y: ry, radiusMM: R + overcut + 0.1 });
+      }
+    }
+
+    i = endIdx + 1;
   }
 
   return {
@@ -751,6 +857,14 @@ export function applyTabDressup(
   }
   assertPositiveNum(options.widthMM, 'options.widthMM');
   assertPositiveNum(options.heightMM, 'options.heightMM');
+  if (options.count !== undefined) {
+    if (!Number.isFinite(options.count) || !Number.isInteger(options.count) || options.count < 1) {
+      throw new CamOperationError(
+        'INVALID_PARAMS',
+        `options.count must be a finite integer >= 1 (got ${String(options.count)})`,
+      );
+    }
+  }
 
   const moves = toolpath.moves;
   if (moves.length < 2) {
