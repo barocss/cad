@@ -13,6 +13,12 @@ import {
   type CamPostTemplateContext,
   type CamPostUnits,
 } from './post-processor.js';
+import {
+  validateGCodeAgainstMachine,
+  validateToolpathAgainstMachine,
+  type CamMachineDefinition,
+  type CamMachineViolation,
+} from './machine-definition.js';
 
 import {
   assertFinite,
@@ -27,7 +33,7 @@ const MAX_ZMAP_CELLS = 1_000_000;
 export type CamXY2D = readonly [number, number];
 export type CamVec3 = readonly [number, number, number];
 
-export type CamToolKind = 'flat-endmill' | 'ball-nose' | 'bull-nose' | 'drill';
+export type CamToolKind = 'flat-endmill' | 'ball-nose' | 'bull-nose' | 'drill' | 'chamfer-mill' | 'v-bit';
 
 export interface CamToolSpec {
   readonly number?: number;
@@ -35,6 +41,10 @@ export interface CamToolSpec {
   readonly diameterMM: number;
   /** Corner radius for bull-nose endmills in mm (0 for flat, diameter/2 for ball-nose). */
   readonly cornerRadiusMM?: number;
+  /** Included tip angle in degrees for chamfer-mill / v-bit tools (default: 90). */
+  readonly includedAngleDeg?: number;
+  /** Flat tip diameter in mm for chamfer-mill / v-bit tools (default: 0). */
+  readonly tipDiameterMM?: number;
   readonly flutes?: number;
   readonly fluteLengthMM?: number;
 }
@@ -72,7 +82,7 @@ export interface CamToolpathStats {
 }
 
 export interface CamToolpath {
-  readonly operation: 'profile-2d' | 'pocket-2d' | 'drill' | 'surface-lace-3d';
+  readonly operation: 'profile-2d' | 'pocket-2d' | 'drill' | 'surface-lace-3d' | 'face-2d' | 'helix-bore' | 'deburr';
   readonly tool: CamToolSpec;
   readonly params: CamCutParams;
   readonly moves: readonly CamMove[];
@@ -160,6 +170,8 @@ export interface CamClearanceOptions {
   readonly startPosition?: CamVec3;
   readonly clearanceMarginMM?: number;
   readonly flagDiagonalRapidDescent?: boolean;
+  /** Optional machine definition (#3750) for travel-envelope/feed/spindle validation. */
+  readonly machine?: CamMachineDefinition;
 }
 
 export interface CamClearanceValidationResult {
@@ -167,6 +179,7 @@ export interface CamClearanceValidationResult {
   readonly rapidMovesChecked: number;
   readonly collisions: readonly CamRapidCollision[];
   readonly maxPenetrationMM: number;
+  readonly machineViolations?: readonly CamMachineViolation[];
 }
 
 export interface CamGCodeReplayOptions {
@@ -177,6 +190,8 @@ export interface CamGCodeReplayOptions {
   readonly dialect?: CamPostDialect;
   readonly postConfig?: CamPostConfig | CamPostConfigOverride;
   readonly units?: CamPostUnits;
+  /** Optional machine definition (#3750) for G-code travel-envelope/feed/spindle/ATC validation. */
+  readonly machine?: CamMachineDefinition;
 }
 
 export interface CamGCodeValidationResult {
@@ -186,6 +201,7 @@ export interface CamGCodeValidationResult {
   readonly feedMovesChecked: number;
   readonly collisions: readonly CamRapidCollision[];
   readonly modalErrors: readonly string[];
+  readonly machineViolations?: readonly CamMachineViolation[];
 }
 
 export interface CamZMapSpec {
@@ -208,6 +224,8 @@ export interface CamZMapSpec {
   readonly holder?: CamToolHolderSpec;
   /** Penetration threshold for flagging rapid-in-stock collisions (default: 0.05 mm). */
   readonly rapidClearanceToleranceMM?: number;
+  /** Optional 2D circular zones (e.g. dogbone corner reliefs, #3744) excluded from gouge alerts. */
+  readonly ignoreGougeCircles?: readonly { readonly x: number; readonly y: number; readonly radiusMM: number }[];
 }
 
 export interface CamCutSimulationResult {
@@ -844,6 +862,13 @@ function toolProfileHeight(tool: CamToolSpec, d: number): number {
     const dr = d - flatR;
     return cr - Math.sqrt(Math.max(0, cr * cr - dr * dr));
   }
+  if (tool.kind === 'chamfer-mill' || tool.kind === 'v-bit') {
+    const tipR = Math.max(0, 0.5 * (tool.tipDiameterMM ?? 0));
+    if (d <= tipR) return 0;
+    const halfRad = (((tool.includedAngleDeg ?? 90) * 0.5) * Math.PI) / 180;
+    const tanHalf = Math.max(1e-3, Math.tan(halfRad));
+    return (d - tipR) / tanHalf;
+  }
   return 0; // flat-endmill / drill
 }
 
@@ -1424,8 +1449,13 @@ export function simulateCutZMap(
         const refZ = stock.referenceHeightFn(cx, cy);
         const gouge = refZ - z;
         if (gouge > gougeTol) {
-          gougeCount++;
-          if (gouge > maxGougeDepthMM) maxGougeDepthMM = gouge;
+          const excluded = stock.ignoreGougeCircles?.some(
+            c => Math.hypot(cx - c.x, cy - c.y) <= c.radiusMM + 1e-6,
+          ) ?? false;
+          if (!excluded) {
+            gougeCount++;
+            if (gouge > maxGougeDepthMM) maxGougeDepthMM = gouge;
+          }
         }
       }
     }
@@ -1729,11 +1759,15 @@ export function validateCamToolpathClearance(
     if (c.penetrationMM > maxPenetrationMM) maxPenetrationMM = c.penetrationMM;
   }
 
+  const machineRes = options.machine
+    ? validateToolpathAgainstMachine(toolpath, options.machine)
+    : undefined;
   return {
-    ok: collisions.length === 0,
+    ok: collisions.length === 0 && (machineRes ? machineRes.ok : true),
     rapidMovesChecked,
     collisions,
     maxPenetrationMM,
+    ...(machineRes ? { machineViolations: machineRes.violations } : {}),
   };
 }
 
@@ -1873,13 +1907,17 @@ export function validateGCodeRapidClearance(
     modalErrors.push(`Missing explicit unit modal word (${expectedUnits === 'inch' ? 'G20' : 'G21'}) for post "${config.id}"`);
   }
 
+  const machineRes = options.machine
+    ? validateGCodeAgainstMachine(gcode, options.machine)
+    : undefined;
   return {
-    ok: collisions.length === 0 && modalErrors.length === 0,
+    ok: collisions.length === 0 && modalErrors.length === 0 && (machineRes ? machineRes.ok : true),
     totalBlocks,
     rapidMovesChecked,
     feedMovesChecked,
     collisions,
     modalErrors,
+    ...(machineRes ? { machineViolations: machineRes.violations } : {}),
   };
 }
 
@@ -1933,3 +1971,63 @@ export {
   type CamChatterSummary,
   type CamFeedsSpeedsRecommendation,
 } from './tool-library.js';
+
+export {
+  CamOperationError,
+  generateFaceToolpath2D,
+  generateHelixBoreToolpath,
+  generateDeburrToolpath,
+  applyDogboneDressup,
+  applyTabDressup,
+  type CamOperationErrorCode,
+  type CamFacePattern,
+  type CamFaceOptions,
+  type CamHelixHoleSpec,
+  type CamHelixBoreOptions,
+  type CamDeburrOptions,
+  type CamDogboneStyle,
+  type CamDogboneOptions,
+  type CamGougeExclusionCircle,
+  type CamDogboneResult,
+  type CamTabOptions,
+  type CamTabPlacement,
+  type CamTabResult,
+} from './cam-operations-25d.js';
+
+export {
+  CAM_MACHINE_DEFINITION_SCHEMA,
+  BUILTIN_MACHINE_DEFINITIONS,
+  serializeMachineDefinition,
+  deserializeMachineDefinition,
+  validateToolpathAgainstMachine,
+  validateGCodeAgainstMachine,
+  convertVectricPostProcessor,
+  type CamAxisLimits,
+  type CamRotaryAxisLimits,
+  type CamMachineAxesSpec,
+  type CamMachineLimitsSpec,
+  type CamMachineToolMagazineSpec,
+  type CamMachineReviewStatus,
+  type CamMachineDefinition,
+  type CamMachineViolationCode,
+  type CamMachineViolation,
+  type CamMachineValidationResult,
+  type CamPostConversionItem,
+  type CamPostConversionReport,
+  type CamPostConversionResult,
+} from './machine-definition.js';
+
+export {
+  CAM_PIPELINE_JOB_SCHEMA,
+  validateContourForOffset,
+  buildCamJobFromFeatures,
+  type CamPipelineFeatureKind,
+  type CamPipelineFeatureInput,
+  type CamPipelineInput,
+  type CamPipelineOperationEntry,
+  type CamPipelineSkippedFeature,
+  type CamPipelineSetupGroup,
+  type CamPipelineValidationSummary,
+  type CamPipelineJob,
+  type SafeOffsetResult,
+} from './cam-pipeline.js';

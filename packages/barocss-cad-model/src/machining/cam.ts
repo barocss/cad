@@ -165,3 +165,5 @@ export function camSvg(p: CamPreview, setup: string): string {
     ...pockets.flatMap(o => o.loops.map(l => `<polygon points="${l.map(q => `${q[0]},${y(q[1])}`).join(' ')}" fill="none" stroke="#06c" stroke-width="0.3"/>`)),
     ...drills.map(d => `<circle cx="${r6(dot(d.at, Xu))}" cy="${y(dot(d.at, Yu))}" r="${r6(d.diameter / 2)}" fill="none" stroke="#c60" stroke-width="0.3"/>`), '</svg>', ''].join('\n');
 }
+
+export { buildCamJobFromDoc, type DocCamPipelineOptions } from './camPipeline';
