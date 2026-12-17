@@ -164,3 +164,25 @@ test('the meshes carry their display lines: the selectable edges as segment pair
   for (let k = 2; k < cyl.lines.length; k += 3) z.push(cyl.lines[k]);
   assert.ok(cyl.lines.length > 0 && z.every(v => v === 0 || v === 10), 'every line point on the bottom or top rim');
 });
+
+test('Boolean tool callbacks that evaluate to an empty solid compose without SELECTION_ONE (#4262)', () => {
+  const emptyTool = q => q
+    .box({ w: 10, d: 10, h: 10, x: 0, y: 0, z: 0 })
+    .intersect(r => r.box({ w: 10, d: 10, h: 10, x: 100, y: 100, z: 0 }));
+  const base = part('a').box({ w: 30, d: 30, h: 20 });
+  const baseVol = base.mass({ density: 1 }).volume;
+
+  const inter = base.intersect(emptyTool);
+  assert.deepEqual(inter.bodies(), []);
+
+  const uni = base.union(emptyTool);
+  assert.equal(uni.bodies().length, 1);
+  assert.equal(uni.mass({ density: 1 }).volume, baseVol);
+
+  const sub = base.subtract(emptyTool);
+  assert.equal(sub.bodies().length, 1);
+  assert.equal(sub.mass({ density: 1 }).volume, baseVol);
+
+  // A no-op tool callback still refuses with SELECTION_ONE.
+  assert.throws(() => base.subtract(q => q), e => e instanceof BarocssError && e.code === 'SELECTION_ONE');
+});

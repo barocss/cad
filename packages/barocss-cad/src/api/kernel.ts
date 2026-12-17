@@ -131,8 +131,13 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
     }
     case 'offset-face':
       return [{ id: nextId(doc, 'offset-face'), kind: 'offset-face', target: target(), face: spec.face, distance: spec.values.distance }];
-    case 'union': case 'difference': case 'intersect':
-      return [{ id: nextId(doc, spec.command), kind: spec.command, target: target(), tool: output(doc, spec.tool).id }];
+    case 'union': case 'difference': case 'intersect': {
+      const toolFeature = doc.features.find(f => f.id === spec.tool);
+      const toolId = toolFeature && (toolFeature.kind === 'intersect' || toolFeature.kind === 'union' || toolFeature.kind === 'difference')
+        ? toolFeature.id
+        : output(doc, spec.tool).id;
+      return [{ id: nextId(doc, spec.command), kind: spec.command, target: target(), tool: toolId }];
+    }
     case 'linear-pattern': {
       const { axis, spacing, count } = spec.values;
       return [{ id: nextId(doc, 'linear-pattern'), kind: 'linear-pattern', target: target(), axis, spacing, count }];
