@@ -5,7 +5,7 @@ import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './p
 import { equationCurveParameters } from '../sketch/equation-curve.js';
 import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
-import { brepFromPrismatic, booleanPrismatic, isFastDisjointDifferenceSolid, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
+import { brepFromPrismatic, booleanPrismatic, hasNonCrescentPinchRegion, isFastDisjointDifferenceSolid, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import { booleanPolyhedra } from '../brep/polyhedral-boolean.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
@@ -360,7 +360,8 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
     // Validate single-body multi-slab or curved upright results so binary64 rounding pinches / self-touching tangent
     // holes fall through to the exact 3D analytic Boolean instead of returning a corrupt B-rep (preserving D204
     // multi-body touching lumps and skipping >128-seg biarcs).
-    if ((solid.slabs.length > 1 || !lineOnly(solid)) && segCount(solid) <= 128 && !isFastDisjointDifferenceSolid(solid)) {
+    const hasNonCrescentPinch = !isFastDisjointDifferenceSolid(solid) && hasNonCrescentPinchRegion(solid);
+    if (hasNonCrescentPinch || ((solid.slabs.length > 1 || !lineOnly(solid)) && segCount(solid) <= 128 && !isFastDisjointDifferenceSolid(solid))) {
       let strictValid = false;
       let probeBuilt = false;
       try {
@@ -390,6 +391,7 @@ export function booleanImpl(a: Solid, b: Solid, op: 'union' | 'difference' | 'in
           && solid.slabs[0].regions.every(r => r.holes.length === 0 && r.outer.length > 0 && r.outer.every(seg => seg.kind === 'arc'));
         if (
           probeBuilt
+          && !hasNonCrescentPinch
           && op === 'difference'
           && isPureArcCrescent
           && cause instanceof BrepError
