@@ -14,13 +14,15 @@ import { refusal } from '../engine/refusal';
 import type { Evaluate } from '../engine/evalMemo';
 import { nextFreeId } from '../util/ids';
 import type { Edited } from './edit';
+import { solveAssembly } from './mates';
+import { tablesFor } from './faces';
 
 export { cutsOf };
 
 type Tuple3 = [number, number, number];
-const positive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+function positive(v: unknown): v is number { return typeof v === 'number' && Number.isFinite(v) && v > 0; }
 /** A cut as it is named in words: its name, else its id. */
-const nameOfCut = (c: Pick<AssemblyCut, 'id' | 'name'>) => c.name ? `${c.name} (${c.id})` : c.id;
+function nameOfCut(c: Pick<AssemblyCut, 'id' | 'name'>): string { return c.name ? `${c.name} (${c.id})` : c.id; }
 
 /** Why a cut's own values are not good (plain words naming the cut), or undefined: what Open refuses a file over. */
 export function assemblyCutShapeProblem(cut: AssemblyCut): string | undefined {
@@ -77,7 +79,7 @@ export function cutBlockedBy(doc: Pick<StudioDoc, 'assemblyCuts' | 'instances'>,
 export const cutBlockedWords = (cut: AssemblyCut, what: string) => `${what} would make a sub-assembly of a part that cut ${nameOfCut(cut)} cuts: delete that cut, or take the part off its targets, first.`;
 
 /** The part as it stands uncut, unplaced: what a cut is taken from. */
-const uncutOf = (inst: PartInstance, doc: StudioDoc): StudioDoc => placedBase(inst, { ...doc, assemblyCuts: undefined });
+function uncutOf(inst: PartInstance, doc: StudioDoc): StudioDoc { return placedBase(inst, { ...doc, assemblyCuts: undefined }); }
 /**
  * Why a cut (made in `doc`) cannot be taken: some part it cuts would not build with it, would lose a body, or is longer along a through cut's axis
  * than the kernel's 10,000 mm length lets one tool reach (use a depth, or cut it in two). Built synchronously, so the editing operations refuse
@@ -99,10 +101,14 @@ export function assemblyCutTrialProblem(doc: StudioDoc, cut: AssemblyCut): strin
 
 export type AddAssemblyCutOptions = Omit<AssemblyCut, 'id'>;
 export interface EditAssemblyCutOptions { id: string; name?: string | null; profile?: AssemblyCut['profile']; at?: Tuple3; dir?: Tuple3; depth?: number | 'through'; targets?: string[] }
-const copy = (c: AssemblyCut): AssemblyCut => ({ ...c, profile: { ...c.profile }, at: [...c.at], dir: [...c.dir], targets: [...c.targets] });
+function copy(c: AssemblyCut): AssemblyCut { return { ...c, profile: { ...c.profile }, at: [...c.at], dir: [...c.dir], targets: [...c.targets] }; }
 function withCuts(doc: StudioDoc, cuts: AssemblyCut[]): Edited {
   const next: StudioDoc = { ...doc, assemblyCuts: cuts.length ? cuts : undefined };
   if (!cuts.length) delete next.assemblyCuts;
+  if (next.mates?.length && next.instances?.length) {
+    const solved = solveAssembly(next.instances, next.mates, tablesFor(next), doc.instances);
+    return { doc: { ...next, instances: [...solved.instances] }, problems: solved.problems };
+  }
   return { doc: next, problems: [] };
 }
 function find(doc: StudioDoc, id: string): AssemblyCut {

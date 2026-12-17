@@ -133,3 +133,5 @@ export {
 export * from './assembly/contactSets';
 export * from './assembly/contactSolver';
 export * from './assembly/linkedDesign';
+export * from './assembly/tnpMateRematch';
+export * from './assembly/replicateHoles';
