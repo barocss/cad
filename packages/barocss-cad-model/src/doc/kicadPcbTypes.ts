@@ -62,6 +62,10 @@ export interface KicadPcbComponentState {
   readonly heightMM: number;
   readonly sourceKind: 'step' | 'embedded-step' | 'vrml' | 'embedded-vrml' | 'parametric';
   readonly modelPath?: string;
+  /** Optional manufacturer part number for BOM aggregation (#4482). */
+  readonly mpn?: string;
+  /** Optional do-not-populate flag for BOM exclusion (#4482). */
+  readonly dnp?: boolean;
   /** Optional declared thermal dissipation and resistance specification (#4479). */
   readonly thermal?: KicadPcbComponentThermalSpec;
 }
