@@ -4,6 +4,25 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.43] - 2026-12-17
+
+### Highlights — Assembly Kernel P0/P1, Custom Solver Lifecycle, `.bcad` Migration, CAE Evidence Binding, Boolean Fixes & `analytic-boolean.ts` Split (13 Issues)
+- **Assembly Kernel P0/P1 Batch (`@barocss/cad`, `@barocss/cad-model`) (#4408, #4410, #4413, #4415, #4625)**:
+  - **Unified Assembly IR (`@barocss/cad-model`) (#4408)**: Added unified `assemblyIr.ts` intermediate representation bridging Studio Assembly structures with kernel solver graphs.
+  - **Sparse QR IIS Diagnostics (`@barocss/cad`) (#4410)**: Added deterministic sparse QR Irreducible Inconsistent Subsystem (IIS) diagnostics to report minimal conflicting mate/joint constraint subsets.
+  - **TLAS BVH & Unchecked-Pair Diagnostics (`@barocss/cad`) (#4413)**: Added Top-Level Acceleration Structure (TLAS) BVH broadphase for assembly clearance/interference queries along with explicit unchecked-pair reporting.
+  - **2-Level Fixed Subassembly & `replaceComponent` (`@barocss/cad`, `@barocss/cad-model`) (#4415)**: Supported nested 2-level fixed subassembly rigid transforms and safe in-place `replaceComponent` with topology reference reconciliation.
+- **Custom Solver Infrastructure & Kernel Op Lifecycle (`@barocss/cad`, `@barocss/cad-model`, `@barocss/cad-cli`) (#4598, #4599, #4601, #4626)**:
+  - **`ShadowHarness` Rescue Mode (`@barocss/cad`) (#4598)**: Added shadow-execution rescue harness mode for controlled solver validation and fallback isolation.
+  - **`CustomSolverFeature` SHA-256 Verification (`@barocss/cad-model`) (#4599)**: Added deterministic SHA-256 integrity verification on `CustomSolverFeature` payloads before evaluation.
+  - **CLI/MCP `KernelOpLifecycleManager` & Worker Sandbox (`@barocss/cad-cli`) (#4601)**: Added lifecycle management and Worker-thread sandboxing for custom kernel operations exposed over CLI/MCP.
+- **`.bcad` Schema Migration & CAE Evidence Integrity (`@barocss/cad-model`, `@barocss/cad-cae`, `@barocss/cad-cli`) (#4449, #4443, #4629, #4630)**:
+  - **`.bcad` v0–v4 Migration Pipeline + `.bak` Backup (`@barocss/cad-model`) (#4449, #4629)**: Added deterministic v0→v4 `.bcad` schema migrators and automatic `.bak` backup creation on open prior to upgrading legacy documents.
+  - **CAE `EvidenceReport` SHA-256 Binding & Strict Gate (`@barocss/cad-cae`, `@barocss/cad-cli`) (#4443, #4630)**: Bound `EvidenceReport` artifacts to geometry/mesh SHA-256 digests and added an optional `check --strict` CLI verification gate.
+- **Analytic & Tolerant Boolean Fixes & Architecture (`@barocss/cad`) (#4348, #4274, #4222, #4620, #4628, #4631)**:
+  - **Helical Oil Groove Multi-Branch NURBS Revisit, `nonManifold: 'refuse'` & Tangent-Subtract Pinch Refusal (#4348, #4274, #4222, #4631)**: Fixed multi-branch NURBS revisit splitting for helical oil grooves, fixed `nonManifold: 'refuse'` enforcement, and refused tangent-subtract pinch degeneracies with structured diagnostics.
+  - **Unidirectional 5-Module DAG Split of `analytic-boolean.ts` (#4620, #4628)**: Refactored `analytic-boolean.ts` into a pure 5-module unidirectional DAG (`runtime-sccs=0`) with 23/23 export parity and zero behavioral change.
+
 ## [0.5.42] - 2026-12-17
 
 ### Highlights — Engine Deep QA Batches #58–#61 (8 Core Boolean, Tessellation, Facet-Boolean, Shell, Performance & Frames P1 Fixes)
