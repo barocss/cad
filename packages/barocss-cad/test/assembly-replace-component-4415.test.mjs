@@ -56,3 +56,69 @@ test('ASM-12 (#4415 / #4395): fixed 2-level subassembly preserves internal fixed
   root.setSubassemblyFixed('base_sub', false);
   assert.equal(root.getSubassembly('base_sub')?.fixed, false);
 });
+
+test('#4632: distance(mode: "point") mate preserves satisfied initial placement and orientation instead of teleporting along zAxis', () => {
+  const base = api.createBoxBrep(18, 14, 6);
+  const peg = api.createBoxBrep(6, 6, 8);
+  const initPos = [32, 7, 0];
+  const expectedDist = Math.hypot(32 - 9, 7 - 7, 0 - 6);
+
+  const a = asm.createAssembly('dist_point_seed')
+    .addPart('base', base, {
+      fixed: true,
+      anchors: [asm.definePartAnchor({ name: 'top', origin: [9, 7, 6], zAxis: [0, 0, 1], xAxis: [1, 0, 0] })],
+    })
+    .addPart('peg', peg, {
+      fixed: false,
+      transform: { position: initPos },
+      anchors: [asm.definePartAnchor({ name: 'bottom', origin: [0, 0, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] })],
+    })
+    .addMate({
+      id: 'm_dist',
+      kind: 'distance',
+      mode: 'point',
+      targetA: { part: 'base', anchor: 'top' },
+      targetB: { part: 'peg', anchor: 'bottom' },
+      distanceMm: expectedDist,
+    });
+
+  const solved = asm.solveAssembly(a);
+  assert.equal(solved.ok, true);
+  const pose = solved.poses.peg;
+  assert.ok(pose);
+  assert.ok(
+    Math.hypot(
+      pose.position[0] - initPos[0],
+      pose.position[1] - initPos[1],
+      pose.position[2] - initPos[2],
+    ) < 1e-6,
+    `expected peg near ${initPos}, got ${pose.position}`,
+  );
+  // Also confirm unsatisfied point-distance projects radially rather than snapping onto +Z.
+  const aUnsat = asm.createAssembly('dist_point_unsat')
+    .addPart('base', base, {
+      fixed: true,
+      anchors: [asm.definePartAnchor({ name: 'top', origin: [0, 0, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] })],
+    })
+    .addPart('peg', peg, {
+      fixed: false,
+      transform: { position: [20, 0, 0] },
+      anchors: [asm.definePartAnchor({ name: 'bottom', origin: [0, 0, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] })],
+    })
+    .addMate({
+      id: 'm_dist_10',
+      kind: 'distance',
+      mode: 'point',
+      targetA: { part: 'base', anchor: 'top' },
+      targetB: { part: 'peg', anchor: 'bottom' },
+      distanceMm: 10,
+    });
+
+  const solvedUnsat = asm.solveAssembly(aUnsat);
+  assert.equal(solvedUnsat.ok, true);
+  const poseUnsat = solvedUnsat.poses.peg;
+  assert.ok(poseUnsat);
+  assert.ok(Math.abs(poseUnsat.position[0] - 10) < 1e-5, `expected X=10, got ${poseUnsat.position}`);
+  assert.ok(Math.abs(poseUnsat.position[1]) < 1e-5, `expected Y=0, got ${poseUnsat.position}`);
+  assert.ok(Math.abs(poseUnsat.position[2]) < 1e-5, `expected Z=0, got ${poseUnsat.position}`);
+});

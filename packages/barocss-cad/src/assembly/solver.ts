@@ -725,6 +725,29 @@ function seedInitialPoses(
       const movingPart: AnchoredPart = { id: nextId, brep: nextLeaf.brep, anchors: { __b: nextAnchor } };
       let seedOffset = forward ? cm.seedOffsetMm : -cm.seedOffsetMm;
       let seedSpin = forward ? cm.seedSpinDeg : -cm.seedSpinDeg;
+      // For pure Euclidean point-distance mates (spherical DOF), preserve the user's initial orientation
+      // and project radially along the existing anchorA->anchorB vector instead of teleporting onto zAxis (#4632).
+      if (cm.spec.kind === 'distance' && (cm.spec.mode ?? 'planar') === 'point') {
+        const targetWorld = transformPartAnchor(curAnchor, curPose);
+        const movingWorld = transformPartAnchor(nextAnchor, nextLeaf.initialPose);
+        const targetDist = cm.solverMates[0]?.kind === 'distance'
+          ? cm.solverMates[0].value
+          : Math.abs(seedOffset);
+        const delta = sub(movingWorld.origin, targetWorld.origin);
+        const curDist = len(delta);
+        const shift: Point = Math.abs(curDist - targetDist) <= 1e-9
+          ? [0, 0, 0]
+          : curDist > 1e-9
+            ? scale(delta, (targetDist - curDist) / curDist)
+            : scale(targetWorld.zAxis, targetDist);
+        poses.set(nextId, {
+          position: add(nextLeaf.initialPose.position, shift),
+          rotation: nextLeaf.initialPose.rotation,
+        });
+        seeded.add(nextId);
+        queue.push(nextId);
+        continue;
+      }
       // For undriven free revolute/slider mates, preserve the user's initial relative spin/offset
       // instead of overwriting with spin=0 / offset=0 (prevents ±90° closed-loop branch flips, #4356).
       const isFreeRevolute = cm.spec.kind === 'revolute'
