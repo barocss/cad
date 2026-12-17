@@ -104,8 +104,11 @@ test('#4273: exportStep and tessellateBrep reject invalid inputs with coded Brep
   const box = createBoxBrep(20, 16, 10);
   assert.throws(() => tessellateBrep(null), isInputError);
   assert.throws(() => tessellateBrep({}), isInputError);
-  for (const spq of [0, -3, Number.NaN, Number.POSITIVE_INFINITY, 2.5, 65, '8']) {
+  for (const spq of [0, -3, Number.NaN, Number.POSITIVE_INFINITY, 2.5, 257, '8']) {
     assert.throws(() => tessellateBrep(box, { segmentsPerQuarter: spq }), isInputError, `expected INPUT error for spq=${String(spq)}`);
   }
   assert.ok(tessellateBrep(box, { segmentsPerQuarter: 8 }).indices.length > 0);
+  // Torture/compare callers pass up to 256; clamp cleanly instead of throwing.
+  assert.ok(tessellateBrep(box, { segmentsPerQuarter: 128 }).indices.length > 0);
+  assert.ok(tessellateBrep(box, { segmentsPerQuarter: 256 }).indices.length > 0);
 });
