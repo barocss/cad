@@ -103,11 +103,9 @@ test('a scaled STEP reference counts the actual solids before adding any scale n
     return evaluated;
   });
   assert.equal(result.isError, false, result.content);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].doc.nodes.map(node => node.kind), ['import']);
-  assert.deepEqual(calls[0].volumes.map(volume => Math.round(volume ?? 0)), [24, 12, 8]);
-  assert.deepEqual(calls[1].doc.nodes.slice(1).map(node => node.kind === 'scale' && [node.parent.side, node.factor]), [['part0', 10], ['part1', 10], ['part2', 10]]);
-  assert.deepEqual(calls[1].volumes.map(volume => Math.round(volume ?? 0)), [24000, 12000, 8000]);
+  assert.deepEqual(calls[0].volumes.map(volume => Math.round(volume ?? 0)), [24000, 12000, 8000]);
   const accepted = result.state.doc.references?.references[0];
   assert.ok(accepted);
   assert.equal(accepted.solids, 3);

@@ -174,7 +174,7 @@ function inches(step: string) {
 
 test('reconstructs active SI centimetres into the same physical native millimetre plate', () => {
   const step = centimetres(geometry), source = editableStepSource('Centimetres', step), before = encodeStudioFile(source);
-  assert.deepEqual(source.nodes.map(node => node.kind), ['import', 'scale']);
+  assert.deepEqual(source.nodes.map(node => node.kind), ['import']);
   assert.equal(stepGeometryRecipeKey(step, 'cm'), stepGeometryRecipeKey(geometry));
   const result = editableStepCopy(source, true);
   assert.ok('doc' in result && result.named, JSON.stringify(result));
@@ -197,10 +197,9 @@ test('refuses wrong active centimetre context, manual scaling and normalized car
   assert.notEqual(stepGeometryRecipeKey(badVector, 'cm'), stepGeometryRecipeKey(geometry));
   for (const altered of [shadow, twoUnits, badVector])
     assert.ok('error' in editableStepCopy(editableStepSource('Wrong centimetre evidence', altered)));
-  const source = editableStepSource('Centimetres', step), scale = source.nodes[1];
-  assert.ok(scale.kind === 'scale');
-  assert.ok('error' in editableStepCopy({ ...source, nodes: [source.nodes[0], { ...scale, pivot: [1, 0, 0] }] }));
-  assert.ok('error' in editableStepCopy(imported(step)));
+  const source = editableStepSource('Centimetres', step);
+  assert.ok('error' in editableStepCopy(withNode(source, { kind: 'scale', parent: { node: 0, side: 'solid' }, factor: 10, pivot: [1, 0, 0] })));
+  assert.ok('error' in editableStepCopy(withNode(source, { kind: 'scale', parent: { node: 0, side: 'solid' }, factor: 10, pivot: [0, 0, 0] })));
   assert.ok('error' in editableStepCopy(editableStepSource('Centimetre shaft', centimetres(stepOf(shaft([20, 12], [12, 8]))))));
 });
 

@@ -101,14 +101,13 @@ export function bodyUnitProvenance(doc: StudioDoc, body: BodyResult): UnitProven
       const scaleNode = chain.find((n): n is Extract<ModelNode, { kind: 'scale' }> => n.kind === 'scale');
       const factor = scaleNode && typeof scaleNode.factor === 'number' && Number.isFinite(scaleNode.factor)
         ? scaleNode.factor : stepUnit.to;
-      const scaled = Math.abs(factor - 1) > 1e-9 && Boolean(scaleNode);
+      // Kernel importStep normalizes declared non-mm STEP length units directly to mm.
+      const scaled = Math.abs(factor - 1) > 1e-9;
       const summary = !stepUnit.declared
         ? `${appliedUnit} (assumed from STEP; MMGS)`
         : scaled
           ? `${stepUnit.name} ×${formatFactor(factor)} → ${appliedUnit}`
-          : stepUnit.to !== 1
-            ? `${stepUnit.name} (unscaled ×${formatFactor(stepUnit.to)} in ${appliedUnit})`
-            : `${stepUnit.name} → ${appliedUnit} (1:1)`;
+          : `${stepUnit.name} → ${appliedUnit} (1:1)`;
       return {
         appliedUnit,
         appliedSystem,

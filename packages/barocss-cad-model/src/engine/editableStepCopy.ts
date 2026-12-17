@@ -71,9 +71,9 @@ export function editableStepCopy(source: StudioDoc, includeNamed = false): Edita
     return ERR_STEP_SIZE_LIMIT;
   try {
     const unit = stepLengthUnit(node.step);
-    const sourceUnit = sourceShape === 'cm' && unit.to === 10 ? 'cm'
-      : sourceShape === 'in' && unit.to === MM_PER_INCH ? 'in' : undefined;
-    if (!unit.declared || !(sourceUnit || unit.to === 1 && sourceShape === 'raw'))
+    const sourceUnit = unit.to === 10 ? 'cm'
+      : unit.to === MM_PER_INCH ? 'in' : undefined;
+    if (!unit.declared || !(sourceUnit || unit.to === 1))
       return ERR_STEP_UNIT;
     const originalKey = stepGeometryRecipeKey(node.step, sourceUnit);
     const outputs = partBreps(source);

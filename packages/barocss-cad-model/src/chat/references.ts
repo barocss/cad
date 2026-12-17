@@ -60,19 +60,18 @@ export { REFERENCE_PREFIX, datumWorld, isReferenceName, readReferences };
 const nextId = (prefix: string, taken: readonly { id: string }[]) => nextFreeId(prefix, new Set(taken.map(x => x.id)));
 
 // ——— evaluation
-/** The reference as a document of its own: one import (scaled to mm when the file says another unit) or one mesh node. */
+/** The reference as a document of its own: one import (kernel-normalized to mm) or one mesh node. */
 export function referenceDoc(ref: Reference): StudioDoc {
-  if ('step' in ref.source) return stepReferenceDoc(ref, ref.source.step, stepLengthUnit(ref.source.step).to);
+  if ('step' in ref.source) {
+    stepLengthUnit(ref.source.step);
+    return stepReferenceDoc(ref, ref.source.step);
+  }
   return { ...emptyDoc(), nodes: [{ id: ref.id, kind: 'mesh', name: ref.name, unit: 'mm', positions: ref.source.mesh.positions, indices: ref.source.mesh.indices, representation: 'facets' } as ModelNode] };
 }
 
-function stepReferenceDoc(ref: Reference, step: string, factor: number): StudioDoc {
+function stepReferenceDoc(ref: Reference, step: string): StudioDoc {
   const count = ref.solids ?? 1;
-  let doc: StudioDoc = { ...emptyDoc(), nodes: [{ id: ref.id, kind: 'import', name: ref.name, step, ...(count > 1 ? { solids: count } : {}) }] };
-  if (factor !== 1) for (let i = 0; i < count; i++) {
-    doc = withNode(doc, { kind: 'scale', parent: { node: 0, side: count > 1 ? `part${i}` : 'solid' }, factor, pivot: [0, 0, 0] });
-  }
-  return doc;
+  return { ...emptyDoc(), nodes: [{ id: ref.id, kind: 'import', name: ref.name, step, ...(count > 1 ? { solids: count } : {}) }] };
 }
 
 const matrixOf = (at: Placement) => rotationMatrix(at.rotation) as unknown as number[];
@@ -417,11 +416,10 @@ export async function runReferenceTool(doc: StudioDoc, bodies: readonly BodyResu
       let local: BodyResult[];
       if ('step' in ref.source) {
         const { step } = ref.source;
-        const factor = stepLengthUnit(step).to;
-        // Select the kernel's per-solid import mode before adding scale nodes for the returned bodies.
-        const unscaled = await readReference(ref, stepReferenceDoc({ ...ref, solids: 2 }, step, 1), evaluate);
-        if (unscaled.length > 1) ref.solids = unscaled.length;
-        local = await readReference(ref, stepReferenceDoc(ref, step, factor), evaluate);
+        stepLengthUnit(step);
+        // Kernel importStep normalizes declared STEP length units to mm; count solids in one pass.
+        local = await readReference(ref, stepReferenceDoc({ ...ref, solids: 2 }, step), evaluate);
+        if (local.length > 1) ref.solids = local.length;
       } else local = await referenceLocal(ref, evaluate);
       return { doc: put({ ...set, references: [...set.references, ref] }), content: { ok: true, id: ref.id, bodies: local.length, faces: local.reduce((s, b) => s + b.mesh.faces.length, 0) }, changed: true, summary: `reference ${ref.id} (${ref.name})` };
     }
