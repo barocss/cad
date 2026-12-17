@@ -2,7 +2,7 @@
 // Connects recognized machining features (pocket, hole, slot, step, profile) from @barocss/cad-model
 // into @barocss/cad-cae/cam toolpath generators, clearance/machine validation, and deterministic job outputs.
 
-import { createHash } from 'node:crypto';
+import { computeExportSha256 } from '@barocss/cad';
 import {
   generateDrillToolpath,
   generatePocketToolpath2D,
@@ -384,7 +384,7 @@ export function buildCamJobFromFeatures(input: CamPipelineInput): CamPipelineJob
     })),
     skipped: skipped.map(s => ({ featureId: s.featureId, code: s.code })),
   });
-  const jobHash = createHash('sha256').update(canonicalHashPayload).digest('hex');
+  const jobHash = computeExportSha256(canonicalHashPayload);
 
   return {
     schema: CAM_PIPELINE_JOB_SCHEMA,
