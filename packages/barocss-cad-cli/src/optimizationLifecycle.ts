@@ -12,8 +12,10 @@ import {
   type GoalSeekOptions,
   type GoalSeekResult,
 } from '@barocss/cad-model/engine';
-import { checkSpec, modelHash } from '@barocss/cad-model/chat/spec';
-import type { Evaluate, Report } from '@barocss/cad-model/engine/schema/spec';
+import { checkSpec, modelHash } from '@barocss/cad-model/chat';
+
+type OptimizationSpecReport = Awaited<ReturnType<typeof checkSpec>>;
+type OptimizationEvaluate = Parameters<typeof checkSpec>[2];
 import { toCliRefusal, type CliRefusal } from './refusal.ts';
 
 export const OPTIMIZATION_REFUSAL_CODES = {
@@ -110,9 +112,9 @@ export interface OptimizationEvidence {
   readonly verifiedAt: string;
   readonly requirementCheck: {
     readonly ran: boolean;
-    readonly summary?: Report['summary'];
-    readonly failures?: Report['failures'];
-    readonly unknowns?: Report['unknowns'];
+    readonly summary?: OptimizationSpecReport['summary'];
+    readonly failures?: OptimizationSpecReport['failures'];
+    readonly unknowns?: OptimizationSpecReport['unknowns'];
     readonly skippedReason?: string;
   };
 }
@@ -158,7 +160,7 @@ export interface ParetoSweepInput {
   readonly constraints?: readonly BehavioralConstraint[];
   readonly stepsPerVariable?: number;
   readonly quality?: number;
-  readonly evaluate?: Evaluate;
+  readonly evaluate?: OptimizationEvaluate;
 }
 
 export interface ParetoSweepLifecycleResult {
@@ -218,7 +220,7 @@ async function buildEvidence(
   baselineDoc: StudioDoc,
   optimizedDoc: StudioDoc,
   deltaPayload: unknown,
-  evaluate?: Evaluate,
+  evaluate?: OptimizationEvaluate,
 ): Promise<OptimizationEvidence> {
   const baselineModelHash = modelHash(baselineDoc);
   const optimizedModelHash = modelHash(optimizedDoc);
@@ -277,7 +279,7 @@ function withParams(doc: StudioDoc, values: Readonly<Record<string, number>>): S
 /** Run parametric goal-seek, compute baseline delta, re-verify requirements, and attach evidence hash. */
 export async function runGoalSeekWithEvidence(
   doc: StudioDoc,
-  options: GoalSeekOptions & { readonly evaluate?: Evaluate },
+  options: GoalSeekOptions & { readonly evaluate?: OptimizationEvaluate },
 ): Promise<OptimizationOutcome<GoalSeekLifecycleResult>> {
   if (!doc || typeof doc !== 'object') {
     return makeRefusal(OPTIMIZATION_REFUSAL_CODES.INVALID_INPUT, 'A valid StudioDoc is required.');
@@ -299,7 +301,7 @@ export async function runGoalSeekWithEvidence(
 /** Run multivariate behavioral optimization, compute baseline delta, re-verify requirements, and attach evidence hash. */
 export async function runMultivariateOptimizationWithEvidence(
   doc: StudioDoc,
-  options: BehavioralOptimizationOptions & { readonly evaluate?: Evaluate },
+  options: BehavioralOptimizationOptions & { readonly evaluate?: OptimizationEvaluate },
 ): Promise<OptimizationOutcome<MultivariateLifecycleResult>> {
   if (!doc || typeof doc !== 'object') {
     return makeRefusal(OPTIMIZATION_REFUSAL_CODES.INVALID_INPUT, 'A valid StudioDoc is required.');
@@ -460,7 +462,7 @@ export async function runParetoSweepWithEvidence(
 export async function handleOptimizationLifecycleTool(
   name: string,
   args: Record<string, unknown>,
-  evaluate?: Evaluate,
+  evaluate?: OptimizationEvaluate,
 ): Promise<
   OptimizationOutcome<
     GoalSeekLifecycleResult | MultivariateLifecycleResult | ParetoSweepLifecycleResult
