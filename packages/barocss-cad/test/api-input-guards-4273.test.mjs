@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  booleanAnalytic,
   brepMassProperties,
   brepSurfaceArea,
   checkBrep,
@@ -116,4 +117,11 @@ test('tessellateBrep throws coded BrepError(INPUT) for invalid B-rep or invalid 
   for (const badSpq of [0, -3, NaN, 2.5, 999]) {
     assert.throws(() => tessellateBrep(unitBox, { segmentsPerQuarter: badSpq }), isCodedBrepInput);
   }
+});
+
+test('booleanAnalytic throws coded BrepError(INPUT) for null/malformed B-reps or invalid operation (#4273)', () => {
+  assert.throws(() => booleanAnalytic(null, unitBox, 'union'), isCodedBrepInput);
+  assert.throws(() => booleanAnalytic(unitBox, null, 'difference'), isCodedBrepInput);
+  assert.throws(() => booleanAnalytic({}, unitBox, 'intersection'), isCodedBrepInput);
+  assert.throws(() => booleanAnalytic(unitBox, unitBox, 'xor'), isCodedBrepInput);
 });

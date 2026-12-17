@@ -315,6 +315,67 @@ export {
 } from './cam/tool-library.js';
 
 export {
+  CamOperationError,
+  generateFaceToolpath2D,
+  generateHelixBoreToolpath,
+  generateDeburrToolpath,
+  applyDogboneDressup,
+  applyTabDressup,
+  type CamOperationErrorCode,
+  type CamFacePattern,
+  type CamFaceOptions,
+  type CamHelixHoleSpec,
+  type CamHelixBoreOptions,
+  type CamDeburrOptions,
+  type CamDogboneStyle,
+  type CamDogboneOptions,
+  type CamGougeExclusionCircle,
+  type CamDogboneResult,
+  type CamTabOptions,
+  type CamTabPlacement,
+  type CamTabResult,
+} from './cam/cam-operations-25d.js';
+
+export {
+  CAM_MACHINE_DEFINITION_SCHEMA,
+  BUILTIN_MACHINE_DEFINITIONS,
+  serializeMachineDefinition,
+  deserializeMachineDefinition,
+  validateToolpathAgainstMachine,
+  validateGCodeAgainstMachine,
+  convertVectricPostProcessor,
+  type CamAxisLimits,
+  type CamRotaryAxisLimits,
+  type CamMachineAxesSpec,
+  type CamMachineLimitsSpec,
+  type CamMachineToolMagazineSpec,
+  type CamMachineReviewStatus,
+  type CamMachineDefinition,
+  type CamMachineViolationCode,
+  type CamMachineViolation,
+  type CamMachineValidationResult,
+  type CamPostConversionItem,
+  type CamPostConversionReport,
+  type CamPostConversionResult,
+} from './cam/machine-definition.js';
+
+export {
+  CAM_PIPELINE_JOB_SCHEMA,
+  validateContourForOffset,
+  buildCamJobFromFeatures,
+  type CamPipelineFeatureKind,
+  type CamPipelineFeatureInput,
+  type CamPipelineInput,
+  type CamPipelineOperationEntry,
+  type CamPipelineSkippedFeature,
+  type CamPipelineSetupGroup,
+  type CamPipelineValidationSummary,
+  type CamPipelineJob,
+  type SafeOffsetResult,
+} from './cam/cam-pipeline.js';
+
+
+export {
   checkPcbEnclosureClearance,
   analyzePcbThermalPath,
   routeWireHarness3D,
