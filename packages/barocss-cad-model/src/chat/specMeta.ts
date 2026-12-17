@@ -66,7 +66,7 @@ export function meetsHoleDiameterMm(diameterMm: number, p: Predicate): ReturnTyp
   return { ok, delta: p.unit === 'in' ? delta / MM_PER_INCH : delta };
 }
 
-const FNS = ['bbox', 'volume', 'mass', 'count_solids', 'count_faces_of_kind', 'distance_between', 'radius', 'hole_diameter', 'radial_wall', 'planar_wall', 'min_wall', 'draft_min', 'clearance', 'gear_center_distance', 'gear_backlash', 'gear_contact_ratio', 'gear_clearance', 'library_check', 'hole_alignment', 'overhang_area', 'print_rule', 'subd_deviation', 'keepout', 'datum_distance', 'stability'];
+const FNS = ['bbox', 'volume', 'mass', 'count_solids', 'count_faces_of_kind', 'distance_between', 'radius', 'hole_diameter', 'radial_wall', 'planar_wall', 'min_wall', 'draft_min', 'clearance', 'gear_center_distance', 'gear_backlash', 'gear_contact_ratio', 'gear_clearance', 'library_check', 'hole_alignment', 'overhang_area', 'print_rule', 'subd_deviation', 'keepout', 'datum_distance', 'stability', 'fea_safety_factor', 'dfm_score', 'unit_cost', 'max_temp', 'strain_energy'];
 
 function isThickenWallFn(fn: unknown): boolean {
   return fn === 'radial_wall' || fn === 'planar_wall';
