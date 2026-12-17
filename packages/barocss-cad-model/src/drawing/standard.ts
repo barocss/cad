@@ -5,6 +5,7 @@
 // (§1.6.1 zeros, unidirectional text, datum targets, concentricity and symmetry removed), ASME Y14.3 (projection).
 
 import { decimalAt, decimalValue, tickNumber, type DecimalValue } from './decimal';
+import { refusal } from '../engine/refusal';
 import { INCH_FRACTION_DENOMINATORS, type DrawingStandard, type DrawingUnits, type InchFractionDenominator, type UnitPrecision, type UnitSettings } from '../doc/drawingTypes';
 
 export { INCH_FRACTION_DENOMINATORS };
@@ -50,6 +51,9 @@ export const presetOf = (standard: DrawingStandard | undefined): StandardPreset 
 
 /** A value to the sheet's 0.01 mm: zeros as the preset's number rule says (default: 0.5, 12, 1.25). */
 export function formatNumber(v: number, rule: StandardPreset['number'] = PLAIN.number): string {
+  if (typeof v !== 'number' || !Number.isFinite(v)) {
+    throw refusal('VALUE', `formatNumber: expected a finite number (got ${String(v)})`);
+  }
   const r = Math.round(v * 100) / 100;
   let s: string;
   if (rule.trailingZeros === 'keep') s = r.toFixed(2);
