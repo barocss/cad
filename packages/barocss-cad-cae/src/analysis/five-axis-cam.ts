@@ -33,7 +33,34 @@ const round3 = (v: number): number => roundTo(v, 3);
 
 export type FiveAxisKinematicsKind = 'trunnion-ac' | 'head-head-bc';
 
+import type { CamToolLibraryEntry } from '../cam/tool-library.js';
+import type { CamCoolantMode, CamPostUnits } from '../cam/post-processor.js';
+import { MM_PER_INCH } from '../cam/post-processor.js';
+
 export type FiveAxisRtcpDialect = 'fanuc-g43.4' | 'siemens-traori';
+
+export interface FiveAxisPostOptions {
+  /** Program number for Fanuc O-word (e.g. `'5001'`). */
+  readonly programNumber?: string;
+  /** Header program comment / job title. */
+  readonly programComment?: string;
+  /** Spindle speed in RPM (derived from job/tool library; never hardcoded). */
+  readonly spindleRpm?: number;
+  /** Tool number in magazine (derived from `tool.number` or explicit override). */
+  readonly toolNumber?: number;
+  /** Named tool identifier for Siemens `T="..."` (derived from `tool.name` or explicit override). */
+  readonly toolName?: string;
+  /** Optional tool library entry (#3745) supplying tool number, name, and default spindle speed. */
+  readonly tool?: CamToolLibraryEntry;
+  /** Output coordinate units (`mm` -> G21/G71, `inch` -> G20/G70). */
+  readonly units?: CamPostUnits;
+  /** Optional coolant mode (`off`, `flood`, `mist`, `both`). */
+  readonly coolant?: CamCoolantMode;
+  /** Optional release gate policy state inserted into header comment. */
+  readonly policyState?: string;
+  /** Optional job SHA-256 hash inserted into header comment. */
+  readonly jobHash?: string;
+}
 
 export interface FiveAxisWaypoint {
   readonly tipMM: Cam5Vec3;
@@ -330,32 +357,75 @@ export function generateFiveAxisSwarfToolpath(
 }
 
 /**
- * Post-processes 5-axis waypoints into Fanuc RTCP (`G43.4 H1`) or Siemens (`TRAORI` with `A3/B3/C3`).
+ * Post-processes 5-axis waypoints into Fanuc RTCP (`G43.4 H{n}`) or Siemens (`TRAORI` with `A3/B3/C3`).
+ * Tool number/name, spindle speed, units, coolant, and policy metadata come from `options` / tool library (#3746).
  */
 export function postProcessFiveAxisRtcp(
   waypoints: readonly FiveAxisWaypoint[],
   dialect: FiveAxisRtcpDialect,
   feedMMPerMin = 950,
+  options: FiveAxisPostOptions = {},
 ): readonly string[] {
-  const lines: string[] =
-    dialect === 'fanuc-g43.4'
-      ? ['O5001 (IMPELLER 5-AXIS RTCP)', 'G90 G21 G17 G40', 'T01 M06', 'S14000 M03', 'G43.4 H1']
-      : ['; SIEMENS 840D 5-AXIS TRAORI', 'G90 G71 G17', 'T="BALL_R3_TAPER" M6', 'S14000 M3', 'TRAORI', 'ORIWKS', 'ORIVECT'];
+  if (!Number.isFinite(feedMMPerMin) || !(feedMMPerMin > 0)) {
+    throw new RangeError(`postProcessFiveAxisRtcp: feedMMPerMin must be finite and positive (got ${String(feedMMPerMin)})`);
+  }
+  const units: CamPostUnits = options.units ?? 'mm';
+  const scale = units === 'inch' ? 1 / MM_PER_INCH : 1;
+  const toolNumber = Math.max(1, Math.round(options.toolNumber ?? options.tool?.number ?? 1));
+  const toolNumberPad = String(toolNumber).padStart(2, '0');
+  const rawToolName = options.toolName ?? options.tool?.name ?? `T${toolNumberPad}`;
+  const safeToolName = rawToolName.replace(/[\r\n\0"]+/g, '_').trim() || `T${toolNumberPad}`;
+  const spindleRpm = Math.round(options.spindleRpm ?? 10000);
+  if (!Number.isFinite(spindleRpm) || spindleRpm < 0) {
+    throw new RangeError(`postProcessFiveAxisRtcp: spindleRpm must be finite and non-negative (got ${String(spindleRpm)})`);
+  }
+  const progNum = (options.programNumber ?? '1000').replace(/\D/g, '').slice(0, 4) || '1000';
+  const progComment = (options.programComment ?? 'BAROCSS 5-AXIS RTCP').replace(/[\r\n\0()]+/g, ' ').trim();
+  const coolant: CamCoolantMode = options.coolant ?? 'off';
+  const feedOut = units === 'inch' ? Number((feedMMPerMin * scale).toFixed(3)) : feedMMPerMin;
+
+  const lines: string[] = [];
+  if (dialect === 'fanuc-g43.4') {
+    lines.push(`O${progNum} (${progComment})`);
+    if (options.policyState || options.jobHash) {
+      lines.push(`(POLICY: ${(options.policyState ?? 'preview').toUpperCase()} | JOB: ${options.jobHash ?? 'UNBOUND'})`);
+    }
+    lines.push(`G90 ${units === 'inch' ? 'G20' : 'G21'} G17 G40`);
+    lines.push(`T${toolNumberPad} M06`);
+    lines.push(`S${spindleRpm} M03`);
+    if (coolant === 'flood' || coolant === 'both') lines.push('M08');
+    if (coolant === 'mist' || coolant === 'both') lines.push('M07');
+    lines.push(`G43.4 H${toolNumber}`);
+  } else {
+    lines.push(`; ${progComment}`);
+    if (options.policyState || options.jobHash) {
+      lines.push(`; POLICY: ${(options.policyState ?? 'preview').toUpperCase()} | JOB: ${options.jobHash ?? 'UNBOUND'}`);
+    }
+    lines.push(`G90 ${units === 'inch' ? 'G70' : 'G71'} G17`);
+    lines.push(`T="${safeToolName}" M6`);
+    lines.push(`S${spindleRpm} M3`);
+    if (coolant === 'flood' || coolant === 'both') lines.push('M8');
+    if (coolant === 'mist' || coolant === 'both') lines.push('M7');
+    lines.push('TRAORI', 'ORIWKS', 'ORIVECT');
+  }
 
   for (const wp of waypoints) {
     const [x, y, z] = wp.tipMM;
     if (dialect === 'fanuc-g43.4') {
       lines.push(
-        `G1 X${x.toFixed(3)} Y${y.toFixed(3)} Z${z.toFixed(3)} A${wp.aDeg.toFixed(3)} C${wp.cDeg.toFixed(3)} F${feedMMPerMin}`,
+        `G1 X${(x * scale).toFixed(3)} Y${(y * scale).toFixed(3)} Z${(z * scale).toFixed(3)} A${wp.aDeg.toFixed(3)} C${wp.cDeg.toFixed(3)} F${feedOut}`,
       );
     } else {
       const [i, j, k] = wp.toolAxis;
       lines.push(
-        `G1 X${x.toFixed(3)} Y${y.toFixed(3)} Z${z.toFixed(3)} A3=${i.toFixed(4)} B3=${j.toFixed(4)} C3=${k.toFixed(4)} F${feedMMPerMin}`,
+        `G1 X${(x * scale).toFixed(3)} Y${(y * scale).toFixed(3)} Z${(z * scale).toFixed(3)} A3=${i.toFixed(4)} B3=${j.toFixed(4)} C3=${k.toFixed(4)} F${feedOut}`,
       );
     }
   }
 
+  if (coolant !== 'off') {
+    lines.push(dialect === 'fanuc-g43.4' ? 'M09' : 'M9');
+  }
   lines.push(dialect === 'fanuc-g43.4' ? 'G49' : 'TRAFOOF', 'M05', 'M30');
   return lines;
 }
@@ -627,8 +697,16 @@ export function runImpeller12Blade5AxisBenchmark(): Impeller5AxisBenchmarkResult
   const rawDynamics = evaluateRotaryDynamics(rawWaypoints, feedMMPerMin, maxAccelLimit);
   const smoothedDynamics = evaluateRotaryDynamics(smoothedWaypoints, feedMMPerMin, maxAccelLimit);
 
-  const gcodeFanucG434 = postProcessFiveAxisRtcp(smoothedWaypoints, 'fanuc-g43.4', feedMMPerMin);
-  const gcodeSiemensTraori = postProcessFiveAxisRtcp(smoothedWaypoints, 'siemens-traori', feedMMPerMin);
+  const benchmarkPostOptions: FiveAxisPostOptions = {
+    programNumber: '5001',
+    programComment: 'IMPELLER 5-AXIS RTCP',
+    toolNumber: 1,
+    toolName: 'BALL_R3_TAPER',
+    spindleRpm: 14000,
+    coolant: 'flood',
+  };
+  const gcodeFanucG434 = postProcessFiveAxisRtcp(smoothedWaypoints, 'fanuc-g43.4', feedMMPerMin, benchmarkPostOptions);
+  const gcodeSiemensTraori = postProcessFiveAxisRtcp(smoothedWaypoints, 'siemens-traori', feedMMPerMin, benchmarkPostOptions);
 
   // Benchmark 1,000 frames of 5-axis machine kinematics simulation (target >= 60fps -> < 16.67 ms/frame)
   const simFrames = 1000;

@@ -1,4 +1,18 @@
-// #1561: 2.5D / 3-Axis CAM Toolpath Generator, Stock Z-Map Cut Simulation & ISO/GRBL G-Code Post-Processor.
+// #1561: 2.5D / 3-Axis CAM Toolpath Generator, Stock Z-Map Cut Simulation & ISO/GRBL/LinuxCNC G-Code Post-Processor.
+import {
+  MM_PER_INCH,
+  formatPostComment,
+  renderPostTemplate,
+  resolveOperationCoolant,
+  resolvePostConfig,
+  sanitizePostComment,
+  type CamCoolantMode,
+  type CamPostConfig,
+  type CamPostConfigOverride,
+  type CamPostDialect,
+  type CamPostTemplateContext,
+  type CamPostUnits,
+} from './post-processor.js';
 
 import {
   assertFinite,
@@ -160,7 +174,9 @@ export interface CamGCodeReplayOptions {
   readonly holder?: CamToolHolderSpec;
   readonly startPosition?: CamVec3;
   readonly clearanceMarginMM?: number;
-  readonly dialect?: 'fanuc' | 'grbl';
+  readonly dialect?: CamPostDialect;
+  readonly postConfig?: CamPostConfig | CamPostConfigOverride;
+  readonly units?: CamPostUnits;
 }
 
 export interface CamGCodeValidationResult {
@@ -214,8 +230,18 @@ export interface CamCutSimulationResult {
 
 export interface CamGCodeOptions {
   readonly programName?: string;
-  /** Stock Grbl supports one preinstalled tool; no automatic tool-change command is emitted. */
-  readonly dialect?: 'fanuc' | 'grbl';
+  /** Built-in dialect preset (`fanuc`, `grbl`, `linuxcnc`). Stock Grbl enforces one preinstalled tool. */
+  readonly dialect?: CamPostDialect;
+  /** Optional data-driven post-processor config or partial override (#3746). */
+  readonly postConfig?: CamPostConfig | CamPostConfigOverride;
+  /** Optional unit override (`mm` -> G21, `inch` -> G20). */
+  readonly units?: CamPostUnits;
+  /** Optional default coolant mode override (`off`, `flood`, `mist`, `both`). */
+  readonly coolant?: CamCoolantMode;
+  /** Optional per-operation coolant overrides keyed by `toolpath.operation`. */
+  readonly coolantOverrides?: Readonly<Record<string, CamCoolantMode>>;
+  /** Optional release-gate metadata substituted into header templates (`{policyState}`, `{jobHash}`, `{evidenceHash}`). */
+  readonly templateContext?: Partial<Pick<CamPostTemplateContext, 'policyState' | 'jobHash' | 'evidenceHash' | 'notForProduction'>>;
   readonly lineNumbers?: boolean;
   readonly includeComments?: boolean;
   readonly decimals?: number;
@@ -1424,17 +1450,33 @@ export function simulateCutZMap(
   };
 }
 
-// ---- ISO / Fanuc / GRBL G-Code Post-Processor ----
+// ---- Data-Driven ISO / Fanuc / GRBL / LinuxCNC G-Code Post-Processor (#3746) ----
 
 /**
- * Emits modal-optimized ISO / Fanuc / GRBL G-code from one or more CAM toolpaths.
+ * Low-level modal-optimized G-code emitter driven by `CamPostConfig` (Fanuc, GRBL, LinuxCNC, or custom).
+ * User-facing emission paths must use `emitGatedGCode` per `docs/cnc-safety-contract.md`.
  */
 export function emitGCode(
   toolpaths: readonly CamToolpath[],
   options: CamGCodeOptions = {},
 ): string {
-  const dialect = options.dialect ?? 'grbl';
-  if (dialect === 'grbl') {
+  const baseInput: CamPostConfigOverride = options.postConfig
+    ? {
+        ...options.postConfig,
+        ...(options.dialect ? { dialect: options.dialect } : {}),
+        ...(options.units ? { units: options.units } : {}),
+        ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
+      }
+    : {
+        dialect: options.dialect ?? 'grbl',
+        ...(options.units ? { units: options.units } : {}),
+        ...(options.decimals !== undefined ? { decimals: options.decimals } : {}),
+      };
+  const config = resolvePostConfig(baseInput);
+  const unitCode: 'G21' | 'G20' = config.units === 'inch' ? 'G20' : 'G21';
+  const coordScale = config.units === 'inch' ? 1 / MM_PER_INCH : 1;
+
+  if (config.toolChange.requireSingleTool) {
     const active = toolpaths.filter(tp => tp.moves.length > 0);
     const tool = active[0]?.tool;
     if (tool && active.some(({ tool: other }) =>
@@ -1443,7 +1485,8 @@ export function emitGCode(
       || other.fluteLengthMM !== tool.fluteLengthMM
     )) throw new RangeError('Stock Grbl preview requires one preinstalled tool; split programs by tool');
   }
-  const decimals = Math.max(1, Math.min(6, Math.floor(options.decimals ?? 3)));
+
+  const decimals = config.decimals;
   const useN = options.lineNumbers ?? false;
   const comments = options.includeComments ?? true;
   const fmt = (v: number) => {
@@ -1452,26 +1495,68 @@ export function emitGCode(
     }
     return Number(v.toFixed(decimals)).toFixed(decimals).replace(/\.?0+$/, '') || '0';
   };
-  const sanitizeComment = (raw: string): string =>
-    String(raw).replace(/[\r\n\0()]+/g, ' ').replace(/\s+/g, ' ').trim();
 
   const lines: string[] = [];
   let lineNo = 10;
   const push = (cmd: string) => {
-    lines.push(useN ? `N${lineNo} ${cmd}` : cmd);
+    const trimmed = cmd.trim();
+    if (!trimmed) return;
+    lines.push(useN ? `N${lineNo} ${trimmed}` : trimmed);
     lineNo += 10;
   };
 
-  if (dialect === 'fanuc') {
+  const templateCtx: CamPostTemplateContext = {
+    programName: sanitizePostComment(options.programName ?? 'BAROCSS_CAM') || 'BAROCSS_CAM',
+    dialect: config.dialect,
+    postId: config.id,
+    units: config.units,
+    unitCode,
+    policyState: options.templateContext?.policyState,
+    jobHash: options.templateContext?.jobHash,
+    evidenceHash: options.templateContext?.evidenceHash,
+    notForProduction: options.templateContext?.notForProduction,
+    coolantOff: config.coolant.offCode,
+    spindleStop: config.spindle.stopCode,
+  };
+
+  if (config.programPercentDelimiters) {
     lines.push('%');
-    if (options.programName) lines.push(`O${options.programName.replace(/\D/g, '').slice(0, 4) || '1000'}`);
+  }
+  if (config.programNumberPrefix && options.programName) {
+    lines.push(`${config.programNumberPrefix}${options.programName.replace(/\D/g, '').slice(0, 4) || config.defaultProgramNumber}`);
   }
   if (comments) {
-    lines.push(`(${sanitizeComment(options.programName ?? 'BAROCSS_CAM') || 'BAROCSS_CAM'} - ${dialect.toUpperCase()})`);
+    for (const tpl of config.headerTemplate) {
+      const rendered = renderPostTemplate(tpl, templateCtx).trim();
+      if (rendered) {
+        lines.push(formatPostComment(rendered, config.commentStyle));
+      }
+    }
   }
-  push(dialect === 'grbl' ? 'G90 G21 G17 G94' : 'G90 G21 G17');
+  for (const safeLine of config.safeStartBlock) {
+    push(renderPostTemplate(safeLine, templateCtx));
+  }
 
   let lastToolNum = -1;
+  let activeCoolant: CamCoolantMode = 'off';
+
+  const emitCoolantTransition = (nextMode: CamCoolantMode) => {
+    if (nextMode === activeCoolant) return;
+    if (activeCoolant !== 'off' && nextMode === 'off') {
+      push(config.coolant.offCode);
+    } else if (nextMode === 'flood') {
+      if (activeCoolant === 'mist') push(config.coolant.offCode);
+      push(config.coolant.floodCode);
+    } else if (nextMode === 'mist') {
+      if (activeCoolant === 'flood') push(config.coolant.offCode);
+      push(config.coolant.mistCode);
+    } else if (nextMode === 'both') {
+      if (activeCoolant !== 'mist') push(config.coolant.mistCode);
+      if (activeCoolant !== 'flood') push(config.coolant.floodCode);
+    }
+    activeCoolant = nextMode;
+  };
+
   for (const tp of toolpaths) {
     const first = tp.moves[0];
     if (!first) continue;
@@ -1501,19 +1586,35 @@ export function emitGCode(
     if (!Number.isFinite(tNum) || tNum < 0) {
       throw new RangeError(`emitGCode: tool.number must be a finite non-negative integer (got ${String(tNum)})`);
     }
+    const opCoolant = resolveOperationCoolant(config, tp.operation, options.coolant, options.coolantOverrides);
+
     if (comments) {
-      lines.push(`(OP: ${sanitizeComment(tp.operation)}, T${Math.round(tNum)} ${sanitizeComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm)`);
+      lines.push(formatPostComment(
+        `OP: ${sanitizePostComment(tp.operation)}, T${Math.round(tNum)} ${sanitizePostComment(tp.tool.kind)} D${fmt(tp.tool.diameterMM)}mm`,
+        config.commentStyle,
+      ));
     }
-    if (dialect === 'fanuc' && tNum !== lastToolNum) {
-      push(`T${tNum} M06`);
+    if (config.toolChange.supported && tNum !== lastToolNum) {
+      const toolCtx: CamPostTemplateContext = {
+        ...templateCtx,
+        toolNumber: Math.round(tNum),
+        toolName: `${tp.tool.kind}_D${fmt(tp.tool.diameterMM)}`,
+      };
+      if (config.toolChange.format) {
+        push(renderPostTemplate(config.toolChange.format, toolCtx));
+      }
+      if (config.toolChange.lengthOffsetFormat) {
+        push(renderPostTemplate(config.toolChange.lengthOffsetFormat, toolCtx));
+      }
       lastToolNum = tNum;
     }
-    push(`S${Math.round(tp.params.spindleRpm)} M3`);
+    push(`S${Math.round(tp.params.spindleRpm)} ${config.spindle.cwCode}`);
+    emitCoolantTransition(opCoolant);
 
     // Do not rely on controller-specific interpolation of an initial XYZ rapid.
     // Establish the configured clearance before issuing any lateral travel.
-    push(`G0 Z${fmt(clearanceZ)}`);
-    push(`G0 X${fmt(first.x)} Y${fmt(first.y)}`);
+    push(`G0 Z${fmt(clearanceZ * coordScale)}`);
+    push(`G0 X${fmt(first.x * coordScale)} Y${fmt(first.y * coordScale)}`);
     let lastG = 'G0';
     let lastX = first.x;
     let lastY = first.y;
@@ -1523,13 +1624,13 @@ export function emitGCode(
     const emitSingleMove = (g: 'G0' | 'G1', x: number, y: number, z: number, feed?: number) => {
       const parts: string[] = [];
       if (g !== lastG) { parts.push(g); lastG = g; }
-      if (Math.abs(x - lastX) > 1e-6) { parts.push(`X${fmt(x)}`); lastX = x; }
-      if (Math.abs(y - lastY) > 1e-6) { parts.push(`Y${fmt(y)}`); lastY = y; }
-      if (Math.abs(z - lastZ) > 1e-6) { parts.push(`Z${fmt(z)}`); lastZ = z; }
+      if (Math.abs(x - lastX) > 1e-6) { parts.push(`X${fmt(x * coordScale)}`); lastX = x; }
+      if (Math.abs(y - lastY) > 1e-6) { parts.push(`Y${fmt(y * coordScale)}`); lastY = y; }
+      if (Math.abs(z - lastZ) > 1e-6) { parts.push(`Z${fmt(z * coordScale)}`); lastZ = z; }
       if (g === 'G1') {
         const f = feed ?? tp.params.feedRateMMPerMin;
         if (lastF === null || Math.abs(f - lastF) > 1e-6) {
-          parts.push(`F${fmt(f)}`);
+          parts.push(`F${fmt(f * coordScale)}`);
           lastF = f;
         }
       }
@@ -1556,9 +1657,15 @@ export function emitGCode(
     }
   }
 
-  push('M5');
-  push('M30');
-  if (dialect === 'fanuc') lines.push('%');
+  if (activeCoolant !== 'off') {
+    push(config.coolant.offCode);
+    activeCoolant = 'off';
+  }
+  for (const footLine of config.footerTemplate) {
+    const rendered = renderPostTemplate(footLine, templateCtx).trim();
+    if (rendered) push(rendered);
+  }
+  if (config.programPercentDelimiters) lines.push('%');
   return lines.join('\n') + '\n';
 }
 
@@ -1642,7 +1749,19 @@ export function validateGCodeRapidClearance(
 ): CamGCodeValidationResult {
   const fixtures = options.fixtures ?? [];
   const margin = Math.max(0, options.clearanceMarginMM ?? 0);
-  const dialect = options.dialect ?? 'grbl';
+  const config = resolvePostConfig(
+    options.postConfig
+      ? {
+          ...options.postConfig,
+          ...(options.dialect ? { dialect: options.dialect } : {}),
+          ...(options.units ? { units: options.units } : {}),
+        }
+      : {
+          dialect: options.dialect ?? 'grbl',
+          ...(options.units ? { units: options.units } : {}),
+        },
+  );
+  const expectedUnits: CamPostUnits | null = options.units ?? (options.postConfig?.units ?? null);
   const collisions: CamRapidCollision[] = [];
   const modalErrors: string[] = [];
 
@@ -1652,6 +1771,9 @@ export function validateGCodeRapidClearance(
   let motion: 'G0' | 'G1' | null = null;
   let absoluteMode = true;
   let feedModePerMin = false;
+  let unitScaleToMM = config.units === 'inch' ? MM_PER_INCH : 1;
+  let sawUnitWord = false;
+  let coolantOn = false;
   let totalBlocks = 0;
   let rapidMovesChecked = 0;
   let feedMovesChecked = 0;
@@ -1672,22 +1794,49 @@ export function validateGCodeRapidClearance(
     for (const tok of tokens) {
       if (tok === 'G0' || tok === 'G00') motion = 'G0';
       else if (tok === 'G1' || tok === 'G01') motion = 'G1';
-      else if (tok === 'G90') absoluteMode = true;
+      else if (tok === 'G20') {
+        sawUnitWord = true;
+        unitScaleToMM = MM_PER_INCH;
+        if (expectedUnits === 'mm') {
+          modalErrors.push(`Line ${lineIdx + 1}: Unit mismatch — emitted G20 (inch) but post config expects mm (G21)`);
+        }
+      } else if (tok === 'G21') {
+        sawUnitWord = true;
+        unitScaleToMM = 1;
+        if (expectedUnits === 'inch') {
+          modalErrors.push(`Line ${lineIdx + 1}: Unit mismatch — emitted G21 (mm) but post config expects inch (G20)`);
+        }
+      } else if (tok === 'G90') absoluteMode = true;
       else if (tok === 'G91') absoluteMode = false;
       else if (tok === 'G94') feedModePerMin = true;
       else if (tok === 'G93') feedModePerMin = false;
-      else if (dialect === 'grbl' && (tok === 'M6' || tok === 'M06')) {
-        modalErrors.push(`Line ${lineIdx + 1}: Stock Grbl does not support automatic tool change (${tok})`);
+      else if (!config.toolChange.supported && (tok === 'M6' || tok === 'M06')) {
+        modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support automatic tool change (${tok})`);
+      } else if (tok === 'M7' || tok === 'M07') {
+        if (!config.coolant.supportedModes.includes('mist') && !config.coolant.supportedModes.includes('both')) {
+          modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support mist coolant (${tok})`);
+        }
+        coolantOn = true;
+      } else if (tok === 'M8' || tok === 'M08') {
+        if (!config.coolant.supportedModes.includes('flood') && !config.coolant.supportedModes.includes('both')) {
+          modalErrors.push(`Line ${lineIdx + 1}: Post "${config.id}" does not support flood coolant (${tok})`);
+        }
+        coolantOn = true;
+      } else if (tok === 'M9' || tok === 'M09') {
+        coolantOn = false;
+      } else if ((tok === 'M30' || tok === 'M02' || tok === 'M2') && coolantOn) {
+        modalErrors.push(`Line ${lineIdx + 1}: Program ended (${tok}) while coolant was still active (missing ${config.coolant.offCode})`);
       } else if (/^[XYZ]-?\d/.test(tok) || /^[XYZ]\./.test(tok)) {
         const val = Number(tok.slice(1));
         if (!Number.isFinite(val)) {
           modalErrors.push(`Line ${lineIdx + 1}: Non-finite coordinate word ${tok}`);
           continue;
         }
+        const valMM = val * unitScaleToMM;
         hasAxis = true;
-        if (tok[0] === 'X') targetX = absoluteMode ? val : pos[0] + val;
-        else if (tok[0] === 'Y') targetY = absoluteMode ? val : pos[1] + val;
-        else if (tok[0] === 'Z') targetZ = absoluteMode ? val : pos[2] + val;
+        if (tok[0] === 'X') targetX = absoluteMode ? valMM : pos[0] + valMM;
+        else if (tok[0] === 'Y') targetY = absoluteMode ? valMM : pos[1] + valMM;
+        else if (tok[0] === 'Z') targetZ = absoluteMode ? valMM : pos[2] + valMM;
       }
     }
 
@@ -1713,11 +1862,15 @@ export function validateGCodeRapidClearance(
       }
     } else if (motion === 'G1') {
       feedMovesChecked++;
-      if (dialect === 'grbl' && !feedModePerMin) {
+      if (config.requireFeedModePerMin && !feedModePerMin) {
         modalErrors.push(`Line ${lineIdx + 1}: G1 feed move issued without G94 units-per-minute feed mode`);
       }
     }
     pos = [targetX, targetY, targetZ];
+  }
+
+  if (expectedUnits !== null && !sawUnitWord) {
+    modalErrors.push(`Missing explicit unit modal word (${expectedUnits === 'inch' ? 'G20' : 'G21'}) for post "${config.id}"`);
   }
 
   return {
@@ -1729,3 +1882,54 @@ export function validateGCodeRapidClearance(
     modalErrors,
   };
 }
+
+export {
+  CAM_POST_CONFIG_SCHEMA,
+  MM_PER_INCH,
+  BUILTIN_POST_CONFIGS,
+  getBuiltinPostConfig,
+  resolvePostConfig,
+  createCustomPostConfig,
+  renderPostTemplate,
+  formatPostComment,
+  sanitizePostComment,
+  resolveOperationCoolant,
+  serializePostConfig,
+  deserializePostConfig,
+  type CamPostDialect,
+  type CamPostUnits,
+  type CamCoolantMode,
+  type CamCommentStyle,
+  type CamPostToolChangeConfig,
+  type CamPostCoolantConfig,
+  type CamPostSpindleConfig,
+  type CamPostConfig,
+  type CamPostConfigOverride,
+  type CamPostTemplateContext,
+} from './post-processor.js';
+
+export {
+  CAM_TOOL_LIBRARY_SCHEMA,
+  BUILTIN_CAM_TOOL_ENTRIES,
+  createDefaultToolLibrary,
+  createToolLibrary,
+  upsertLibraryTool,
+  removeLibraryTool,
+  resolveLibraryTool,
+  toCamToolSpec,
+  serializeToolLibrary,
+  deserializeToolLibrary,
+  recommendCuttingParameters,
+  type CamLibraryToolKind,
+  type CamToolSubstrate,
+  type CamToolLibraryEntry,
+  type CamToolLibrary,
+  type CamParamProvenanceSource,
+  type CamProvenancedValue,
+  type CamCuttingWarningCode,
+  type CamCuttingWarning,
+  type CamMachineEnvelopeLimits,
+  type CamFeedsSpeedsRequest,
+  type CamChatterSummary,
+  type CamFeedsSpeedsRecommendation,
+} from './tool-library.js';

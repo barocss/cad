@@ -2,7 +2,7 @@
 // pocket (CNC7a), contour-parallel loops — the floor's outline offset inward by the tool's radius, then by the stepover,
 // until it closes up — at each step-down level from the top to the floor; for each hole, a drill point (its entry, axis,
 // depth, diameter). No G-code, no feeds or speeds, no collision checking, no islands cleared around, no stock model:
-// README §4 forbids production G-code, and every file this writes says so first (an SVG's first line, the JSON's first key). Slots and steps (open on a
+// docs/cnc-safety-contract.md governs preview vs. gated G-code release and forbids unverified production G-code, and every file this writes says so first (an SVG's first line, the JSON's first key). Slots and steps (open on a
 // side) are listed, not previewed. The tool's diameter is given or an estimate; the stepover and step-down are
 // estimates of the tool's diameter (40 %, 50 %), said.
 import type { StudioDoc } from '../doc/types';
