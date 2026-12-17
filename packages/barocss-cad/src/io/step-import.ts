@@ -215,6 +215,12 @@ export function importStepWithReport(
   readonly validation: StepImportValidationReport;
   readonly healReport: HealBrepResult | null;
 } {
+  if (typeof source !== 'string') {
+    stepRefuse('expected a STEP string source');
+  }
+  if (!options || typeof options !== 'object') {
+    stepRefuse('options must be an object');
+  }
   const maxBytes = options.maxBytes ?? DEFAULT_STEP_MAX_BYTES;
   const maxEntities = options.maxEntities ?? DEFAULT_STEP_MAX_ENTITIES;
   if (!Number.isInteger(maxBytes) || maxBytes < 1) {
@@ -235,10 +241,7 @@ export function importStepWithReport(
       context: { howToRaise: 'Pass { maxEntities: <count> } in StepImportOptions.' },
     });
   }
-  if (typeof source !== 'string') {
-    stepRefuse(`expected STEP source string (got ${source === null ? 'null' : typeof source})`);
-  }
-  const sourceBytes = source.length;
+  const sourceBytes = typeof source === 'string' ? source.length : 0;
   if (sourceBytes > maxBytes) {
     throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${sourceBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
       diagnosticCode: 'STEP_BUDGET_EXCEEDED',
@@ -437,4 +440,3 @@ export function compareValidationProperties(expected: StepValidationProperties, 
   const centroid = expected.centroid === undefined ? undefined : (() => { const d = Math.hypot(...[0, 1, 2].map(k => actual.centroid[k] - expected.centroid![k])); return { expected: expected.centroid!, actual: actual.centroid, difference: d, limit: 1e-3 * diagonal, ok: d <= 1e-3 * diagonal }; })();
   return { ...(volume ? { volume } : {}), ...(area ? { area } : {}), ...(centroid ? { centroid } : {}), ok: [volume, area, centroid].every(c => !c || c.ok) };
 }
-
