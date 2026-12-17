@@ -190,6 +190,11 @@ const QUERY_ALLOWED_KEYS: Readonly<Record<Query['fn'], ReadonlySet<string>>> = {
   keepout: new Set(['fn', 'keepout', 'body']),
   datum_distance: new Set(['fn', 'datum', 'face']),
   stability: new Set(['fn', 'minMarginMm', 'datumZ', 'includeInstances']),
+  fea_safety_factor: new Set(['fn', 'body']),
+  dfm_score: new Set(['fn', 'body']),
+  unit_cost: new Set(['fn', 'body', 'quantity']),
+  max_temp: new Set(['fn', 'body']),
+  strain_energy: new Set(['fn', 'body']),
 };
 
 function unexpectedKey(obj: Record<string, unknown>, allowed: ReadonlySet<string>): string | null {
@@ -368,6 +373,11 @@ function rebindQuery(rawQuery: Record<string, unknown>, reqId: string, ctx: Requ
     case 'volume':
     case 'mass':
     case 'min_wall':
+    case 'fea_safety_factor':
+    case 'dfm_score':
+    case 'unit_cost':
+    case 'max_temp':
+    case 'strain_energy':
       return rebindOptionalBody();
     case 'count_faces_of_kind':
       if (rawQuery.kind !== 'plane' && rawQuery.kind !== 'curved') {
