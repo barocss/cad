@@ -15,7 +15,6 @@ import {
   buildSnapFitTool,
   buildSnapGrooveTools,
   buildVentBoundaryRing,
-  buildVentCutoutTools,
   resolveEnclosureFaceFrame,
   worldToFrame2D,
   type CableGrommetStyle,
@@ -32,6 +31,7 @@ import {
   type WebPattern,
 } from '../features/enclosure-features.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
+import { prepareVentCutoutPlan, VENT_RELIEF_LADDER } from '../features/vent-cutout-relief.js';
 import { booleanPrismatic } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import type { Tools } from './part-model.js';
@@ -332,15 +332,21 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           ? sketchOuterToFaceRing(sketchRef.outer, sketchRef.frame, frame, fail)
           : buildVentBoundaryRing(explicitBoundary!.kind, explicitBoundary!.center, explicitBoundary!.width, explicitBoundary!.height);
 
-        const cut = (pinchReliefMM: number): { result: Solid; patternSteps: PatternStep[] } => {
-          const tools = buildVentCutoutTools(
-            brep, source.solid.kind === 'upright', frame,
-            { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount, pinchReliefMM },
-            at, fail,
-          );
+        const plan = prepareVentCutoutPlan(
+          brep,
+          source.solid.kind === 'upright',
+          frame,
+          { boundaryRing, pattern, rimWidth, sparWidth, slotWidth, depth, angleDeg, spokeCount },
+          at,
+          fail,
+        );
+        const runTools = (tools: NonNullable<ReturnType<typeof plan.buildCandidateTools>>): { result: Solid; patternSteps: PatternStep[] } => {
           if (tools.upright && source.solid.kind === 'upright') {
             const cutter: Solid = { kind: 'upright', solid: tools.upright };
-            return { result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') }, patternSteps: [{ op: 'difference', solid: cutter }] };
+            return {
+              result: { kind: 'upright', solid: booleanPrismatic(source.solid.solid, tools.upright, 'difference') },
+              patternSteps: [{ op: 'difference', solid: cutter }],
+            };
           }
           let acc: Solid = source.solid;
           const patternSteps: PatternStep[] = [];
@@ -351,15 +357,31 @@ export function enclosureOperation(f: CadPartFeature & Record<string, unknown>, 
           }
           return { result: acc, patternSteps };
         };
-        let final: { result: Solid; patternSteps: PatternStep[] };
-        try {
-          const out = cut(0);
-          const b0 = brepOf({ solid: out.result }, at);
-          final = (b0.bodies.length === 1 && b0.bodies[0].kind === 'solid' && checkBrep(b0, { strict: true }).valid) ? out : cut(0.05);
-        } catch {
-          final = cut(0.05);
+
+        let chosen: { result: Solid; patternSteps: PatternStep[] } | null = null;
+        let lastAttempt: { result: Solid; patternSteps: PatternStep[] } | null = null;
+        let lastError: unknown = null;
+        for (const candidate of VENT_RELIEF_LADDER) {
+          const tools = plan.buildCandidateTools(candidate);
+          if (!tools) continue;
+          try {
+            const out = runTools(tools);
+            lastAttempt = out;
+            const b = brepOf({ solid: out.result }, at);
+            if (b.bodies.length === 1 && b.bodies[0].kind === 'solid' && checkBrep(b, { strict: true }).valid) {
+              chosen = out;
+              break;
+            }
+          } catch (err) {
+            lastError = err;
+          }
         }
-        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(final.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: final.patternSteps }] };
+        if (!chosen) {
+          if (lastAttempt) chosen = lastAttempt;
+          else if (lastError) throw lastError;
+          else return fail('GEOMETRY', 'vent could not produce a valid manifold solid on the selected face');
+        }
+        return { kind: 'solid', parts: [{ solid: verifyStrictSolid(chosen.result, brepOf, empty, exactVolume, at, 'vent', fail), patternSteps: chosen.patternSteps }] };
       };
     }
 
