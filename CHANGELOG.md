@@ -29,15 +29,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **External Fit-Case Schema & DFM Window Report (`#3712`, `#4673`)**: Added fit-case schema, provenance guard, DFM window report, and documentation.
   - **Prompt Rule Audit Harness & Routing Policy (`#4610`, `#4611`, `#4667`, `#4672`)**: Added prompt rule classification catalog/ablation eval harness, model/effort routing policy doc, and task cost ledger schema.
   - **Workspace `tsc` Build Heap Limit (`#4655`)**: Passed `--max-old-space-size=4096` in `scripts/build-workspace-tsc.mjs` to prevent V8 heap OOM during `@barocss/cad-model` builds.
-```
-
-### Remaining 38 Version Files + `CHANGELOG.md` Checklist
-- [x] `examples/starters/ai-code-to-step-loop/package.json`
-- [x] `examples/starters/dxf-cnc-quoter/package.json`
-- [x] `examples/starters/react-product-configurator/package.json`
-- [ ] `CHANGELOG.md` (`170,469 B` — prepend section above)
-- [ ] `packages/barocss-cad-cli/src/mcp.ts` (`157,266 B` — `'0.5.45'` → `'0.5.46'`)
-- [ ] Remaining 37 lockstep files (`packages/*/package.json`, `plugin.ts`/`plugin-v3.ts`, `library.ts`, `trustedCache.ts`, 6 plugin `README.md`s)
 
 ## [0.5.45] - 2026-12-17
 
