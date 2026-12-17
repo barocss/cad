@@ -29,6 +29,7 @@ import {
   type StepSchema,
 } from './step-assembly-graph-internal.js';
 import { importStepSolidsFromData, parseStepData, stepFrameOf, stepRefuse } from './step-import.js';
+import { resolveStepLengthScaleToMM, scaleStepDataToMillimetres } from './step-length-unit-internal.js';
 import type { StepExportOptions } from './step.js';
 import { reportStageProgress, runCancelableStepsAsync, throwIfCancelled, withOperationCancel, type CadAbortSignal, type CadOperationProgress } from '../core/cancel.js';
 
@@ -492,7 +493,9 @@ export function isStepAssembly(source: string): boolean {
 function* importStepAssemblySteps(source: string, options: StepAssemblyImportOptions = {}): Generator<void, StepAssembly, void> {
   const id = options.id ?? 'step';
   const schema = readStepSchema(source);
-  const data = parseStepData(source);
+  const rawData = parseStepData(source);
+  // Normalize STEP entities to mm before resolving assembly placements so breps and offsets share one unit (#4691).
+  const data = scaleStepDataToMillimetres(rawData, resolveStepLengthScaleToMM(rawData));
 
   if (!hasStepAssemblyStructure(data)) {
     const brep = importStepSolidsFromData(data, id);
