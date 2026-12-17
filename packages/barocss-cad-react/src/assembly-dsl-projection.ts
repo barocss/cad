@@ -222,7 +222,7 @@ function isInstanceActive(
 
 export function capturePublishedElements(
   spec: AssemblyDslSpec,
-  revision = 1,
+  revision: number = 1,
 ): readonly PublishedElementSnapshot[] {
   if (!spec || typeof spec !== 'object' || spec.version !== 1) {
     throw new Error('capturePublishedElements requires a version 1 AssemblyDslSpec');
@@ -292,7 +292,7 @@ export function updateInContextProjections(
   previous: readonly PublishedElementSnapshot[],
   next: readonly PublishedElementSnapshot[],
   nextRevision: number,
-  tolerance = DEFAULT_TOLERANCE,
+  tolerance: number = DEFAULT_TOLERANCE,
 ): ProjectionUpdateReport {
   assertValidRevision(nextRevision, 'nextRevision');
   if (!Number.isFinite(tolerance) || tolerance < 0) {
