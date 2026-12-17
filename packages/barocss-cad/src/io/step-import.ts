@@ -235,7 +235,10 @@ export function importStepWithReport(
       context: { howToRaise: 'Pass { maxEntities: <count> } in StepImportOptions.' },
     });
   }
-  const sourceBytes = typeof source === 'string' ? source.length : 0;
+  if (typeof source !== 'string') {
+    stepRefuse(`expected STEP source string (got ${source === null ? 'null' : typeof source})`);
+  }
+  const sourceBytes = source.length;
   if (sourceBytes > maxBytes) {
     throw kernelRefusal('step-import', 'BUDGET', `STEP input size ${sourceBytes} bytes exceeds limit ${maxBytes} bytes.`, undefined, {
       diagnosticCode: 'STEP_BUDGET_EXCEEDED',

@@ -109,8 +109,8 @@ function surfaceParameters(surface: Surface): string[] {
 
 /** Export explicitly selected native IDs, in caller order. No filesystem access. */
 export function exportIGES(model: Model, ids: string[]): { iges: string; report: IGESExportReport } {
-  if (!model || typeof model !== 'object' || model.version !== 0 || model.lengthUnit !== 'mm') {
-    throw kernelRefusal('iges', 'INPUT', 'IGES export requires a version 0 millimetre model')
+  if (!model || typeof model !== 'object' || model.version !== 0 || model.lengthUnit !== 'mm' || typeof model.name !== 'string' || !Array.isArray(model.objects)) {
+    throw kernelRefusal('iges', 'INPUT', 'IGES export requires a version 0 millimetre model with name and objects')
   }
   hollerith(model.name)
   if (!Array.isArray(model.objects) || model.objects.length < 1 || model.objects.length > 16) {
