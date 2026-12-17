@@ -8,7 +8,7 @@ import {
   buildSectionCapUniformBuffer,
   computeCapQuadBasis,
   normalizeSectionPlanes,
-} from '../src/viewer/section-cap';
+} from '../src/viewer/section-cap.ts';
 
 describe('section-cap (#3475)', () => {
   it('normalizes 1-3 section planes and rejects invalid counts or zero normals', () => {
