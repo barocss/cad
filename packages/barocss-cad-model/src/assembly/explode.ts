@@ -93,3 +93,141 @@ export function movedBody(b: BodyResult, d: Vec3): BodyResult {
   const mesh: DisplayMesh = { ...m, positions: P, edgeLines: L, faces: m.faces.map(f => ({ ...withoutNativeFaces(f), centroid: add(f.centroid) })), edges, bounds: { min: add(m.bounds.min), max: add(m.bounds.max) } };
   return { ...b, mesh, ...(b.centroid ? { centroid: add(b.centroid) } : {}) };
 }
+
+export interface ExplodedViewConfig {
+  readonly id: string;
+  readonly name: string;
+  readonly factor: number;
+  readonly overrides?: readonly ExplodeAxisOverride[];
+}
+
+export interface ExplodedViewSnapshot {
+  readonly id: string;
+  readonly name: string;
+  readonly factor: number;
+  readonly offsets: ReadonlyMap<string, Vec3>;
+  readonly trails: readonly ExplodeTrailLine[];
+  readonly instances: readonly { readonly id: string; readonly bodies: readonly BodyResult[] }[];
+}
+
+export interface ProjectedExplodedTrail2D {
+  readonly instanceId: string;
+  readonly from: readonly [number, number];
+  readonly to: readonly [number, number];
+  readonly lengthMM: number;
+}
+
+export interface ProjectedExplodedView2D {
+  readonly viewId: string;
+  readonly name: string;
+  readonly viewDirection: Vec3;
+  readonly trails: readonly ProjectedExplodedTrail2D[];
+  readonly instanceCenters2D: ReadonlyMap<string, readonly [number, number]>;
+  readonly bounds2D: { readonly minX: number; readonly minY: number; readonly maxX: number; readonly maxY: number };
+}
+
+/**
+ * Builds an immutable exploded-view snapshot (moved display bodies + 3D trail lines) for a named
+ * configuration without mutating the assembled placements (#4416).
+ */
+export function buildExplodedViewSnapshot(
+  config: ExplodedViewConfig,
+  part: readonly BodyResult[],
+  instances: readonly { id: string; bodies: readonly BodyResult[] }[],
+): ExplodedViewSnapshot {
+  const offsets = explodeStepOffsets(part, instances, config.factor, config.overrides ?? []);
+  const trails = explodeTrailLines(instances, offsets);
+  const movedInstances = instances.map(inst => {
+    const d = offsets.get(inst.id);
+    return {
+      id: inst.id,
+      bodies: d ? inst.bodies.map(body => movedBody(body, d)) : [...inst.bodies],
+    };
+  });
+  return {
+    id: config.id,
+    name: config.name,
+    factor: config.factor,
+    offsets,
+    trails,
+    instances: movedInstances,
+  };
+}
+
+/**
+ * Builds multiple independent exploded-view snapshots from a single assembled state (#4416).
+ */
+export function buildMultiExplodedViews(
+  configs: readonly ExplodedViewConfig[],
+  part: readonly BodyResult[],
+  instances: readonly { id: string; bodies: readonly BodyResult[] }[],
+): ExplodedViewSnapshot[] {
+  return configs.map(cfg => buildExplodedViewSnapshot(cfg, part, instances));
+}
+
+/**
+ * Projects an exploded-view snapshot (exploded instance centers + trail lines) onto a 2D drawing plane
+ * perpendicular to `viewDirection` (default isometric `[1, 1, 1]`) (#4416).
+ */
+export function projectExplodedViewSnapshot(
+  snapshot: ExplodedViewSnapshot,
+  viewDirection: Vec3 = [1, 1, 1],
+): ProjectedExplodedView2D {
+  const len = Math.hypot(viewDirection[0], viewDirection[1], viewDirection[2]);
+  const dir: Vec3 = len > 1e-12
+    ? [viewDirection[0] / len, viewDirection[1] / len, viewDirection[2] / len]
+    : [0, 0, 1];
+  // Construct orthonormal right (u) and up (v) basis vectors for the projection plane.
+  const worldUp: Vec3 = Math.abs(dir[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+  const rx = worldUp[1] * dir[2] - worldUp[2] * dir[1];
+  const ry = worldUp[2] * dir[0] - worldUp[0] * dir[2];
+  const rz = worldUp[0] * dir[1] - worldUp[1] * dir[0];
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  const u: Vec3 = [rx / rLen, ry / rLen, rz / rLen];
+  const v: Vec3 = [
+    dir[1] * u[2] - dir[2] * u[1],
+    dir[2] * u[0] - dir[0] * u[2],
+    dir[0] * u[1] - dir[1] * u[0],
+  ];
+  const project = (p: Vec3): readonly [number, number] => [
+    p[0] * u[0] + p[1] * u[1] + p[2] * u[2],
+    p[0] * v[0] + p[1] * v[1] + p[2] * v[2],
+  ];
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const expand = (pt: readonly [number, number]) => {
+    if (pt[0] < minX) minX = pt[0];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[0] > maxX) maxX = pt[0];
+    if (pt[1] > maxY) maxY = pt[1];
+  };
+
+  const trails: ProjectedExplodedTrail2D[] = snapshot.trails.map(t => {
+    const from = project(t.from);
+    const to = project(t.to);
+    expand(from);
+    expand(to);
+    return { instanceId: t.instanceId, from, to, lengthMM: t.lengthMM };
+  });
+
+  const instanceCenters2D = new Map<string, readonly [number, number]>();
+  for (const inst of snapshot.instances) {
+    if (!inst.bodies.length) continue;
+    const c2 = project(centre(inst.bodies));
+    instanceCenters2D.set(inst.id, c2);
+    expand(c2);
+  }
+
+  if (!Number.isFinite(minX)) {
+    minX = minY = maxX = maxY = 0;
+  }
+
+  return {
+    viewId: snapshot.id,
+    name: snapshot.name,
+    viewDirection: dir,
+    trails,
+    instanceCenters2D,
+    bounds2D: { minX, minY, maxX, maxY },
+  };
+}

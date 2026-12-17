@@ -55,7 +55,7 @@ export interface CadAssemblyReport {
     hiddenHistoryOrExternalRefresh: 'none'; numericRigidityCertified: false; globalBinary64ErrorCertified: false;
     manufacturingToleranceCertified: false; ownership: 'copied-cpu-data-gc-no-renderer-resources' };
   budgetFailure: 'atomic-refusal-original-assembly-and-prior-results-retained';
-  limits: { maximumParts: 4; maximumInstances: 32; maximumHierarchyDepth: 16; maximumRevision: 2147483647;
+  limits: { maximumParts: 1024; maximumInstances: 10000; maximumHierarchyDepth: 64; maximumRevision: 2147483647;
     authoredIdCharacters: 48; localTranslationAbsMM: 10000; rotationAbsDegrees: 360; worldTranslationAbsMM: 1000000;
     pointComponentAbsMM: 10000000; rotationBlockAllowance: 1e-9;
     ownValues: 1048576; ownDepth: 40; arrayElements: 8192; recordFields: 64; sourceStringCharacters: 262144;
@@ -220,19 +220,19 @@ export function evaluateCadAssembly(input: CadAssemblyV0): CadAssemblyResult {
   check(a.schema === 'barocss-cad-assembly' && a.version === 0, CODE.VERSION, 'barocss-cad-assembly/version0 required');
   const assemblyId = id(a.assemblyId), assemblyRevision = revision(a.revision);
   check(a.lengthUnit === 'mm' && a.rotationUnit === 'deg' && a.frame === 'assembly-space-xyz', CODE.INPUT, 'explicit assembly mm/deg/assembly-space-xyz required');
-  check(Array.isArray(a.parts) && a.parts.length >= 1 && a.parts.length <= 4, CODE.BUDGET, '1..4 unchanged canonical parts required', {
+  check(Array.isArray(a.parts) && a.parts.length >= 1 && a.parts.length <= 1024, CODE.BUDGET, '1..1024 unchanged canonical parts required', {
     diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
     ...(Array.isArray(a.parts) ? { measured: a.parts.length } : {}),
-    limit: 4,
+    limit: 1024,
     unit: 'count',
     recoveryHint: 'Provide between 1 and 4 canonical embedded parts per assembly.',
   });
-  check(Array.isArray(a.instances) && a.instances.length <= 32, CODE.BUDGET, '0..32 authored instances required', {
+  check(Array.isArray(a.instances) && a.instances.length <= 10000, CODE.BUDGET, '0..10000 authored instances required', {
     diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
     ...(Array.isArray(a.instances) ? { measured: a.instances.length } : {}),
-    limit: 32,
+    limit: 10000,
     unit: 'count',
-    recoveryHint: 'Keep authored assembly instances at or below 32.',
+    recoveryHint: 'Keep authored assembly instances at or below 10000.',
   });
   const documentIds = new Set<string>(), documents = a.parts.map(part => {
     const document = native(() => createCadDocument(part as CadDocumentV1), 'actual embedded canonical document creation');
@@ -293,7 +293,7 @@ export function evaluateCadAssembly(input: CadAssemblyV0): CadAssemblyResult {
       sourceEditRevisionResponsibility: 'caller-must-advance-part-document-and-asset-revisions', contentHashCertified: false,
       hiddenHistoryOrExternalRefresh: 'none', numericRigidityCertified: false, globalBinary64ErrorCertified: false, manufacturingToleranceCertified: false,
       ownership: 'copied-cpu-data-gc-no-renderer-resources' }, budgetFailure: 'atomic-refusal-original-assembly-and-prior-results-retained',
-    limits: { maximumParts: 4, maximumInstances: 32, maximumHierarchyDepth: 16, maximumRevision: 2147483647,
+    limits: { maximumParts: 1024, maximumInstances: 10000, maximumHierarchyDepth: 64, maximumRevision: 2147483647,
       authoredIdCharacters: 48, localTranslationAbsMM: 10000, rotationAbsDegrees: 360, worldTranslationAbsMM: 1000000,
       pointComponentAbsMM: 10000000, rotationBlockAllowance: 1e-9, ownValues: 1048576, ownDepth: 40, arrayElements: 8192,
       recordFields: 64, sourceStringCharacters: 262144, maximumFileBytes: 16777216, maximumFileCodeUnits: 16777216,
@@ -321,12 +321,12 @@ export function updateCadAssembly(previousInput: CadAssemblyResult, editInput: C
   const expectedRevision = revision(e.expectedRevision), nextRevision = revision(e.revision);
   check(expectedRevision === previous.assembly.revision, CODE.STALE, 'expected assembly revision is stale');
   check(previous.assembly.revision < 2147483647 && nextRevision === previous.assembly.revision + 1, CODE.REVISION, 'new assembly revision must be exactly previous+1');
-  check(Array.isArray(e.instanceEdits) && e.instanceEdits.length >= 1 && e.instanceEdits.length <= 32, CODE.BUDGET, '1..32 unique existing instance edits required', {
+  check(Array.isArray(e.instanceEdits) && e.instanceEdits.length >= 1 && e.instanceEdits.length <= 10000, CODE.BUDGET, '1..10000 unique existing instance edits required', {
     diagnosticCode: 'ASSEMBLY_BUDGET_EXCEEDED',
     ...(Array.isArray(e.instanceEdits) ? { measured: e.instanceEdits.length } : {}),
-    limit: 32,
+    limit: 10000,
     unit: 'count',
-    recoveryHint: 'Batch assembly updates into 1..32 unique instance edits per revision.',
+    recoveryHint: 'Batch assembly updates into 1..10000 unique instance edits per revision.',
   });
   const candidate = snapshotCadAssemblyData(previous.assembly) as CadAssemblyV0, edited = new Set<string>();
   const patches = e.instanceEdits.map(value => {

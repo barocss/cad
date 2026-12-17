@@ -162,3 +162,24 @@ export type {
   RigidTransformInput,
   SliderMateSpec,
 } from './types.js';
+
+export {
+  extractCylindricalHolesFromBrep,
+  matchHolePatternForReplicate,
+  generateSmartFastenerMates,
+  flattenSmartFastenerMates,
+  type CylindricalHoleCandidate,
+  type HolePatternMatchOptions,
+  type SmartFastenerSeedSpec,
+  type GeneratedSmartFastenerPlacement,
+} from './replicate.js';
+
+export {
+  LazyAssemblyBrepStore,
+  partitionAssemblyComponents,
+  solveAssemblyIncremental,
+  type LazyBrepProxyDescriptor,
+  type AssemblyConnectedComponent,
+  type IncrementalAssemblySolveOptions,
+  type IncrementalAssemblySolveReport,
+} from './incremental-solver.js';
