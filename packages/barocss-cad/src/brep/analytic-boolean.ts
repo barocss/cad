@@ -149,7 +149,7 @@ export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBoole
   const receipt = trace.results.get(raw);
   const opId = options.id ?? `analytic-${operation}`;
   if (receipt) {
-    const brep = attachBooleanLineage(raw, a, b, opId, operation, receipt ? pieceFaceOriginsFromTrace(a, b, receipt.faceSources) : undefined);
+    const brep = attachBooleanLineage(raw, a, b, opId, operation, pieceFaceOriginsFromTrace(a, b, receipt.faceSources));
     return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
   }
   const brep = attachBooleanLineage(raw, a, b, opId, operation);
