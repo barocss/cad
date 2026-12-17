@@ -30,6 +30,8 @@ export {
   connectorSectionArea,
   connectorFrame,
   connectorKeepOut,
+  BUILTIN_CONNECTOR_ROWS,
+  getBuiltinConnectorRow,
   connectorOpening,
   connectorBody,
   connectorError,
