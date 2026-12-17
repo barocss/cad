@@ -144,13 +144,22 @@ export function edgeParameters(curve: Curve, perQuarter: number, capacity?: Nati
       // by three consecutive stations has area ≈ 4 L h / n³ = 8 * singleMidArea / n³ (exact at n = 2).
       // If even n = 2 falls below minTriArea AND the curve lies within chordDevTol of its chord,
       // emit [t0, t1]; otherwise cap n so boundary chord triangles stay above minTriArea (#4389).
-      if (maxDev <= chordDevTol && singleMidArea < minTriArea) {
+      const minMicroSegLen = 1e-4 * Math.min(1, refScale);
+      if (maxDev <= chordDevTol && (singleMidArea < minTriArea || (isShortMultiSpan && chordLen <= 2 * minMicroSegLen))) {
         capacity?.check('edge-stations', owner, 2);
         return [t0, t1];
       }
       if (isShortMultiSpan || maxDev <= chordDevTol) {
         areaCapN = Math.max(2, Math.floor(2 * Math.cbrt(singleMidArea / minTriArea)));
         shortGuard = { ev, minTriArea, canCollapseToChord: maxDev <= chordDevTol };
+        if (isShortMultiSpan && maxDev <= 10 * chordDevTol) {
+          const lenCapN = Math.floor(chordLen / minMicroSegLen);
+          if (lenCapN <= 1) {
+            capacity?.check('edge-stations', owner, 2);
+            return [t0, t1];
+          }
+          areaCapN = Math.min(areaCapN, lenCapN);
+        }
       }
     }
     if (turning > Math.PI) {
