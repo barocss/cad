@@ -96,3 +96,20 @@ export {
   type LDrawRoundTripError,
   type LDrawVec3,
 } from './ldraw.js';
+export {
+  exportUrdfRobot,
+  importUrdfRobot,
+  verifyUrdfRoundTrip,
+  type ImportedRobotInertial,
+  type ImportedRobotJoint,
+  type ImportedRobotJointLimit,
+  type ImportedRobotJointMimic,
+  type ImportedRobotJointType,
+  type ImportedRobotLink,
+  type ImportedRobotMeshRef,
+  type ImportedRobotModel,
+  type ImportedRobotPose,
+  type ImportedRobotVec3,
+  type RobotImportNote,
+  type UrdfRoundTripReport,
+} from './robot-import.js';
