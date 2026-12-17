@@ -6,7 +6,7 @@ import {
   evaluateFilletCorpus,
   evaluateFilletCorpusRatchet,
   promoteRescueCaseToCorpus,
-} from '../src/fillet-corpus.ts';
+} from '../dist/fillet-corpus.js';
 
 describe('fillet corpus scoreboard and CI ratchet (#4602)', () => {
   it('computes overall success rate, refusal distribution, and axis breakdowns', async () => {

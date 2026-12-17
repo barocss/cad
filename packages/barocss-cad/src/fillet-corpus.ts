@@ -218,7 +218,7 @@ export async function evaluateFilletCorpus(
   cases: readonly FilletCorpusCase[],
   runner: (corpusCase: FilletCorpusCase) => FilletCaseExecution | Promise<FilletCaseExecution>,
 ): Promise<FilletCorpusScoreboard> {
-  const suiteStart = performance.now();
+  const suiteStart = Date.now();
   const results: FilletCorpusCaseResult[] = [];
   const refusalCounts: Record<string, number> = {};
   const byAxis = {
@@ -233,7 +233,7 @@ export async function evaluateFilletCorpus(
   let failed = 0;
 
   for (const corpusCase of cases) {
-    const t0 = performance.now();
+    const t0 = Date.now();
     let exec: FilletCaseExecution;
     try {
       exec = await runner(corpusCase);
@@ -249,16 +249,17 @@ export async function evaluateFilletCorpus(
         message: error instanceof Error ? error.message : String(error),
       };
     }
-    const durationMs = Math.max(0, performance.now() - t0);
+    const durationMs = Math.max(0, Date.now() - t0);
     const valid = exec.valid !== undefined ? Boolean(exec.valid) : Boolean(exec.ok);
     const ok = Boolean(exec.ok) && valid;
-    const refusalCode = ok ? null : (exec.refusalCode ?? 'UNKNOWN_REFUSAL');
-
+    let refusalCode: string | null = null;
     if (ok) {
       passed += 1;
     } else {
       failed += 1;
-      refusalCounts[refusalCode] = (refusalCounts[refusalCode] ?? 0) + 1;
+      const code = exec.refusalCode ?? 'UNKNOWN_REFUSAL';
+      refusalCode = code;
+      refusalCounts[code] = (refusalCounts[code] ?? 0) + 1;
     }
 
     const { axes } = corpusCase;
@@ -295,7 +296,7 @@ export async function evaluateFilletCorpus(
     refusalCounts,
     byAxis,
     cases: results,
-    durationMs: Math.max(0, performance.now() - suiteStart),
+    durationMs: Math.max(0, Date.now() - suiteStart),
   };
 }
 
