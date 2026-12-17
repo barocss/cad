@@ -26,6 +26,7 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
      - `tolerances` — `analyze_tolerance` worst-case & RSS stack-up, Cpk, datum chains
      - `exchange` — STEP, STL, GLB, DXF, SVG, PDF export/import & timeline script replay
      - `checking` — strict `check` gate, `expectedRevision` safety, `compare_picture`, Safe Save
+     - `mechanical-verification` — end-to-end stage gates (design -> check -> tolerance -> FEA/thermal/fatigue/DFM -> assembly -> STEP cross-check) & pre-manufacturing revision re-run rules
 
 3. **Model Parametrically & Edit Directly (Never Hardcode Critical Dimensions)**
    - Define named design variables first using `parameter_set` (e.g., `width`, `depth`, `height`, `wall`, `hole_d`, `fillet_r`).

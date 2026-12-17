@@ -21,7 +21,7 @@ const PKG_ROOT = resolve(import.meta.dirname, '..');
 test('Issue #3382: every modular domain skill in DOMAIN_SKILL_CATALOG exists on disk and is packed in @barocss/cad-cli', () => {
   assert.ok(Object.isFrozen(DOMAIN_SKILL_CATALOG));
   assert.ok(Object.isFrozen(DOMAIN_SKILL_TOPICS));
-  assert.equal(DOMAIN_SKILL_CATALOG.length, 10);
+  assert.equal(DOMAIN_SKILL_CATALOG.length, 11);
 
   const pkg = JSON.parse(readFileSync(resolve(PKG_ROOT, 'package.json'), 'utf8')) as { files?: string[] };
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('skills'), 'package.json files must include "skills"');
@@ -42,7 +42,7 @@ test('Issue #3382: every modular domain skill in DOMAIN_SKILL_CATALOG exists on 
     assert.ok(master.includes(`\`${entry.topic}\``), `master SKILL.md index must list topic "${entry.topic}"`);
   }
 
-  // Verify npm pack --dry-run includes SKILL.md and all 10 domain skill files in the published tarball:
+  // Verify npm pack --dry-run includes SKILL.md and all 11 domain skill files in the published tarball:
   const pack = spawnSync('npm', ['pack', '--dry-run', '--json'], { cwd: PKG_ROOT, encoding: 'utf8' });
   assert.equal(pack.status, 0, `npm pack --dry-run failed: ${pack.stderr}`);
   const parsed = JSON.parse(pack.stdout) as Array<{ files: Array<{ path: string }> }>;
@@ -136,4 +136,42 @@ test('Issue #3382: barocss-cad mcp --print-config emits ready-to-paste Claude, C
   // Invalid client exits 2
   const badCode = await runCli(['mcp', '--print-config', '--client', 'unknown']);
   assert.equal(badCode, 2);
+});
+
+test('Issue #3733: mechanical-verification domain skill loads via skill_reference with stage gates, fail-fast, and revision re-run rules', async () => {
+  assert.ok(DOMAIN_SKILL_TOPICS.includes('mechanical-verification'));
+
+  const loaded = readDomainSkill('mechanical-verification');
+  assert.equal(loaded.ok, true);
+  if (!loaded.ok) return;
+
+  const md = loaded.markdown;
+  assert.ok(md.includes('Stage-Gate Pipeline'), 'must document ordered stage-gate pipeline');
+  assert.ok(md.includes('Fail-Fast Rule'), 'must document stop-on-failure fail-fast rule');
+  assert.ok(md.includes('Revision-Change Invalidation'), 'must document revision-change invalidation & pre-manufacturing re-run rule');
+  for (const tool of ['export_snapshot', 'check', 'analyze_tolerance', 'analyze_fea', 'analyze_thermal', 'analyze_dfm', 'export_step', 'import_step', 'compare_bodies', 'doc_save']) {
+    assert.ok(md.includes(`\`${tool}\``), `must map MCP tool ${tool}`);
+  }
+  for (const refTopic of ['checking', 'tolerances', 'fea-cae', 'dfm-printing', 'assemblies', 'exchange']) {
+    assert.ok(md.includes(`\`${refTopic}\``), `must cross-reference domain ${refTopic}`);
+  }
+
+  const schema = STRUCTURED_MCP_TOOLS.find(t => t.name === 'skill_reference');
+  assert.ok(schema, 'STRUCTURED_MCP_TOOLS must include skill_reference');
+  const topicProp = (schema.inputSchema.properties as Record<string, { enum?: string[] }>).topic;
+  assert.ok(Array.isArray(topicProp.enum) && topicProp.enum.includes('mechanical-verification'));
+
+  const dispatcher = await createMcpDispatcher();
+  const resp = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 3733,
+    method: 'tools/call',
+    params: { name: 'skill_reference', arguments: { topic: 'mechanical-verification' } },
+  });
+  const body = (resp?.result as { isError: boolean; structuredContent: Record<string, unknown> });
+  assert.equal(body.isError, false);
+  assert.equal(body.structuredContent.ok, true);
+  assert.equal(body.structuredContent.mode, 'topic');
+  assert.equal(body.structuredContent.topic, 'mechanical-verification');
+  assert.equal(body.structuredContent.markdown, md);
 });
