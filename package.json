@@ -30,7 +30,8 @@
     "audit:corpus": "node packages/barocss-cad/scripts/audit-industrial-corpus.mjs",
     "test:stress": "node packages/barocss-cad/scripts/stress-gate.mjs",
     "audit:hygiene": "node scripts/audit-sdk-code-hygiene.mjs",
-    "check:hygiene": "node scripts/audit-sdk-code-hygiene.mjs --check"
+    "check:hygiene": "node scripts/audit-sdk-code-hygiene.mjs --check",
+    "bench:kernel": "node scripts/bench-kernel.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.35.0",
