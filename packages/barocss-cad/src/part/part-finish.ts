@@ -246,22 +246,38 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
       if (edge.vertices[1] === vertexId) { const q = evaluateCurve(edge.curve, t1); return unit(sub(evaluateCurve(edge.curve, t1 - h), q)); }
       return null;
     };
-    const generalEdges = general.map(n => byName.get(n)!);
-    const tangentToGeneralAt = (w: Brep['edges'][number], v: string) => {
-      const wt = endTangent(w, v); if (!wt) return false;
-      const wf = facesOfEdge(w.id);
-      return generalEdges.some(g => {
-        if (!g.vertices.includes(v)) return false;
-        const gt = endTangent(g, v); if (!gt || dot(wt, gt) > -1 + 1e-9) return false;
-        const gf = facesOfEdge(g.id);
-        return [...wf].some(f => gf.has(f));
+    const tangentPeers = (edge: Brep['edges'][number], v: string): Brep['edges'][number][] => {
+      const et = endTangent(edge, v);
+      if (!et) return [];
+      const ef = facesOfEdge(edge.id);
+      return brep.edges.filter(cand => {
+        if (cand.id === edge.id || !cand.vertices.includes(v)) return false;
+        const ct = endTangent(cand, v);
+        if (!ct || dot(et, ct) > -1 + 1e-9) return false;
+        const cf = facesOfEdge(cand.id);
+        return [...ef].some(f => cf.has(f));
       });
     };
+    // Any straight wedge edge lying on a tangent chain reachable from `general` will be swept by
+    // finishBrepEdges's own tangent-chain expansion; promote it into `general` up front so wedgeChamfer
+    // does not pre-notch the adjacent cylinder before the general pass runs (#4198).
+    const reachableIds = new Set<string>(general.map(n => byName.get(n)!.id));
+    const queue: Brep['edges'][number][] = general.map(n => byName.get(n)!);
+    while (queue.length > 0) {
+      const cur = queue.pop()!;
+      for (const v of new Set(cur.vertices)) {
+        for (const peer of tangentPeers(cur, v)) {
+          if (!reachableIds.has(peer.id)) {
+            reachableIds.add(peer.id);
+            queue.push(peer);
+          }
+        }
+      }
+    }
     for (let i = wedges.length - 1; i >= 0; i--) {
       const w = wedges[i];
-      if (w.vertices[0] !== w.vertices[1] && tangentToGeneralAt(w, w.vertices[0]) && tangentToGeneralAt(w, w.vertices[1])) {
+      if (reachableIds.has(w.id)) {
         general.push(w.name!);
-        generalEdges.push(w);
         wedges.splice(i, 1);
       }
     }
