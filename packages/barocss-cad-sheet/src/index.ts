@@ -98,7 +98,6 @@ export {
   buildSheetConvert,
   buildSheetRecognize,
   measureSheetBody,
-  recognizeSheetBends,
   type MeasuredSheetBend,
   type SheetBodyMeasurement,
   type SheetConvertInput,
@@ -107,6 +106,7 @@ export {
   type SheetRecognizeNewRuleSpec,
   type SheetRecognizeResult,
 } from './sheet-convert.js';
+export { recognizeSheetBends } from './sheet-bend-guard.js';
 
 export {
   resolveJogStepHeight,
