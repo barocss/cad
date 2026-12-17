@@ -10,8 +10,7 @@
  * - Side-wall panel cutouts for each connector `refdes` along its board edge (`+X`/`-X`/`+Y`/`-Y`).
  * - Optional automatic read-only fit validation via `checkPcbEnclosureFit`.
  */
-import type { StudioDoc } from '../doc/types';
-import { part } from '../api/part';
+import { emptyDoc, type ModelNode, type StudioDoc } from '../doc/types';
 import { evaluateDoc, type BodyResult } from '../engine/evaluate';
 import {
   checkPcbEnclosureFit,
@@ -125,6 +124,100 @@ export interface PcbEnclosureDraftResult {
 
 export interface PcbEnclosureDraftFitResult extends PcbEnclosureDraftResult {
   readonly fitReport: PcbEnclosureFitReport;
+}
+
+
+class SolidDocBuilder {
+  private readonly nodes: ModelNode[] = [];
+  private current = -1;
+  private readonly name: string;
+
+  constructor(name: string) {
+    this.name = name;
+  }
+
+  private push(node: Record<string, unknown>): number {
+    const idx = this.nodes.length;
+    this.nodes.push({ ...node, id: `n${idx}` } as ModelNode);
+    return idx;
+  }
+
+  private addBox(w: number, d: number, h: number, x: number, y: number, z: number): number {
+    const sk = this.push({ kind: 'sketch', profile: 'rectangle', min: [x, y], max: [x + w, y + d] });
+    return this.push({
+      kind: 'extrude',
+      sketch: sk,
+      height: h,
+      ...(z !== 0 ? { from: z } : {}),
+      made: { command: 'box', values: { w, d, h, x, y, z } },
+    });
+  }
+
+  private addCylinder(r: number, h: number, x: number, y: number, z: number): number {
+    const sk = this.push({ kind: 'sketch', profile: 'circle', center: [x, y], radius: r });
+    return this.push({
+      kind: 'extrude',
+      sketch: sk,
+      height: h,
+      ...(z !== 0 ? { from: z } : {}),
+      made: { command: 'cylinder', values: { r, h, x, y, z } },
+    });
+  }
+
+  box(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    this.current = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    return this;
+  }
+
+  subtractBox(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'difference',
+      parent: { node: this.current, side: 'solid' },
+      tool: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  unionBox(o: { w: number; d: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addBox(o.w, o.d, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'union',
+      left: { node: this.current, side: 'solid' },
+      right: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  unionCylinder(o: { r: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addCylinder(o.r, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'union',
+      left: { node: this.current, side: 'solid' },
+      right: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  subtractCylinder(o: { r: number; h: number; x: number; y: number; z: number }): this {
+    const tool = this.addCylinder(o.r, o.h, o.x, o.y, o.z);
+    this.current = this.push({
+      kind: 'difference',
+      parent: { node: this.current, side: 'solid' },
+      tool: { node: tool, side: 'solid' },
+    });
+    return this;
+  }
+
+  get doc(): StudioDoc {
+    const base = emptyDoc();
+    return {
+      ...base,
+      nodes: this.nodes,
+      outputs: this.current >= 0 ? { [`b${this.current}`]: { node: this.current, side: 'solid' } } : {},
+      nextId: this.nodes.length,
+    };
+  }
 }
 
 const DEFAULTS = {
@@ -247,16 +340,16 @@ export function generatePcbEnclosureDraft(
   const warnings: string[] = [];
 
   // 1. Base tray outer solid minus inner cavity
-  let tray = part(baseTargetName)
+  const tray = new SolidDocBuilder(baseTargetName)
     .box({ w: outerW, d: outerD, h: outerH, x: outerMinX, y: outerMinY, z: 0 })
-    .subtract(p => p.box({
+    .subtractBox({
       w: innerW,
       d: innerD,
       h: outerH - floorT + 1,
       x: innerMinX,
       y: innerMinY,
       z: floorT,
-    }));
+    });
 
   // 2. Mounting standoffs & bores
   const standoffs: StandoffDraftSummary[] = [];
@@ -288,9 +381,9 @@ export function generatePcbEnclosureDraft(
       warnings.push(`Standoff ${hole.id} approaches or intersects inner cavity wall.`);
     }
 
-    tray = tray
-      .union(p => p.cylinder({ r: outerDia / 2, h: standoffH, x: cx, y: cy, z: floorT }))
-      .subtract(p => p.cylinder({ r: boreDia / 2, h: standoffH + 1, x: cx, y: cy, z: floorT }));
+    tray
+      .unionCylinder({ r: outerDia / 2, h: standoffH, x: cx, y: cy, z: floorT })
+      .subtractCylinder({ r: boreDia / 2, h: standoffH + 1, x: cx, y: cy, z: floorT });
 
     standoffs.push({
       id: hole.id,
@@ -372,14 +465,14 @@ export function generatePcbEnclosureDraft(
         break;
     }
 
-    tray = tray.subtract(p => p.box({
+    tray.subtractBox({
       w: boxMax[0] - boxMin[0],
       d: boxMax[1] - boxMin[1],
       h: boxMax[2] - boxMin[2],
       x: boxMin[0],
       y: boxMin[1],
       z: boxMin[2],
-    }));
+    });
 
     cutouts.push({
       id: portId,
