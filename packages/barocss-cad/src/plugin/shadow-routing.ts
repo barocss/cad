@@ -19,6 +19,7 @@ import {
   type KernelOpExecutionMode,
   type KernelOpShadowHarness,
   type KernelOpSpec,
+  type RescueValidationPolicy,
   type ShadowRunOutcome,
 } from './shadow-harness.js';
 
@@ -51,6 +52,7 @@ export interface ShadowRouteCallOptions<TInput, TResult> {
   readonly maxHausdorffMm?: number;
   readonly minTopoKeyStabilityRatio?: number;
   readonly minSpeedupRatio?: number;
+  readonly rescueValidation?: RescueValidationPolicy<TInput, TResult>;
 }
 
 /** Route a real B-Rep edge fillet/chamfer (`finishBrepEdges`) through the Shadow A/B Harness. */
