@@ -534,25 +534,53 @@ export function applySubdMirrorSymmetry(
     }
   }
 
-  const faces: (readonly number[])[] = cage.faces.map((f) => [...f]);
+  // Omit faces lying completely on the symmetry plane so closed half-solids do not
+  // create duplicated internal coplanar partitions (non-manifold) when welded.
+  const keptOrigFaces: (readonly number[])[] = [];
+  const droppedEdges = new Set<string>();
   for (const f of cage.faces) {
+    if (f.length > 0 && f.every((vid) => mirrorMap[vid] === vid)) {
+      for (let i = 0; i < f.length; i++) {
+        droppedEdges.add(edgeKey(f[i], f[(i + 1) % f.length]));
+      }
+      continue;
+    }
+    keptOrigFaces.push(f);
+  }
+
+  const faces: (readonly number[])[] = keptOrigFaces.map((f) => [...f]);
+  for (const f of keptOrigFaces) {
     // Reverse winding of mirrored face to preserve consistent outward orientation
     const mf = f.map((vid) => mirrorMap[vid]).reverse();
     faces.push(mf);
   }
 
-  // Mirror creases as well
-  const creases: SubdEdgeCrease[] = cage.creases ? cage.creases.map((c) => ({ edge: [c.edge[0], c.edge[1]], sharpness: c.sharpness })) : [];
+  const remainingEdges = new Set<string>();
+  if (droppedEdges.size > 0) {
+    for (const f of faces) {
+      for (let i = 0; i < f.length; i++) {
+        remainingEdges.add(edgeKey(f[i], f[(i + 1) % f.length]));
+      }
+    }
+  }
+
+  // Mirror creases as well, pruning creases orphaned by removed coplanar faces
+  const creases: SubdEdgeCrease[] = [];
   if (cage.creases) {
-    const seen = new Set(creases.map((c) => edgeKey(c.edge[0], c.edge[1])));
-    for (const c of cage.creases) {
-      const ma = mirrorMap[c.edge[0]];
-      const mb = mirrorMap[c.edge[1]];
-      const k = edgeKey(ma, mb);
+    const seen = new Set<string>();
+    const addCrease = (a: number, b: number, sharpness: number) => {
+      const k = edgeKey(a, b);
+      if (droppedEdges.has(k) && !remainingEdges.has(k)) return;
       if (!seen.has(k)) {
         seen.add(k);
-        creases.push({ edge: [ma, mb], sharpness: c.sharpness });
+        creases.push({ edge: [a, b], sharpness });
       }
+    };
+    for (const c of cage.creases) {
+      addCrease(c.edge[0], c.edge[1], c.sharpness);
+    }
+    for (const c of cage.creases) {
+      addCrease(mirrorMap[c.edge[0]], mirrorMap[c.edge[1]], c.sharpness);
     }
   }
 
