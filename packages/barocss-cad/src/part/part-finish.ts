@@ -302,7 +302,7 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
           const [oa, om, ob] = edgeTriplet(orig);
           const tolMatch = 1e-4 * Math.max(1, len(oa), len(ob));
           const origPair = pairKey(name);
-          const match = body.edges.find(cand => {
+          let match = body.edges.find(cand => {
             if (!cand.name || usedBodyEdgeIds.has(cand.id)) return false;
             if (pairKey(cand.name) !== origPair) return false;
             const [ca, cm, cb] = edgeTriplet(cand);
@@ -312,6 +312,38 @@ export function finishEdges(part: Part, names: string[], size: number, kind: 'ch
               || (len(sub(ca, ob)) <= tolMatch && len(sub(cb, oa)) <= tolMatch)
             );
           });
+          // Fallback for straight edges trimmed by preceding vertical/wedge chamfers (#4213):
+          // the surviving edge keeps the same face-pair key and stays collinear within [oa, ob],
+          // even though its endpoints shifted inward by the chamfer distance.
+          if (!match) {
+            const origVec = sub(ob, oa);
+            const origLen = len(origVec);
+            if (origLen > tolMatch) {
+              const dir = [origVec[0] / origLen, origVec[1] / origLen, origVec[2] / origLen] as Point;
+              const proj = (pt: Point) => {
+                const v = sub(pt, oa);
+                const t = dot(v, dir);
+                const perp = Math.sqrt(Math.max(0, dot(v, v) - t * t));
+                return { t, perp };
+              };
+              const omProj = proj(om);
+              if (omProj.perp <= tolMatch) {
+                let bestLen = -1;
+                for (const cand of body.edges) {
+                  if (!cand.name || usedBodyEdgeIds.has(cand.id)) continue;
+                  if (pairKey(cand.name) !== origPair) continue;
+                  const [ca, cm, cb] = edgeTriplet(cand);
+                  const pa = proj(ca), pm = proj(cm), pb = proj(cb);
+                  if (pa.perp > tolMatch || pm.perp > tolMatch || pb.perp > tolMatch) continue;
+                  const lo = Math.min(pa.t, pb.t), hi = Math.max(pa.t, pb.t);
+                  const segLen = hi - lo;
+                  if (segLen <= tolMatch) continue;
+                  if (lo < -tolMatch || hi > origLen + tolMatch) continue;
+                  if (segLen > bestLen) { bestLen = segLen; match = cand; }
+                }
+              }
+            }
+          }
           if (match?.name) {
             usedBodyEdgeIds.add(match.id);
             return match.name;
