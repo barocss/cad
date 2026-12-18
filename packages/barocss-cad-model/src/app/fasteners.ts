@@ -14,83 +14,31 @@ import { bodyKeyFor } from '../doc/ids';
 import type { Command, Ctx, Field, HandleSpec, PlacedHole, Values } from './commands';
 import { nextInstanceId } from '../assembly/takenIds';
 import { coded, refusal } from '../engine/refusal';
+import {
+  FASTENER_KINDS,
+  fastenerFit,
+  fastenerName,
+  fastenerThread,
+  holeFit,
+  isThreadedFastener,
+  jointLength,
+  lengthsOf,
+  nutJointNeed,
+  sizeForHole,
+  type FastenerKind,
+  type FastenerSize,
+  type FastenerSizes,
+  type HoleFit,
+} from '../util/fasteners';
 
-import type { FastenerSize, FastenerSizes } from '../doc/rowTypes';
-export type { FastenerSize, FastenerSizes };
-export type FastenerKind = 'hex-bolt' | 'socket-screw' | 'csk-screw' | 'hex-nut' | 'washer';
-export const FASTENER_KINDS: { value: FastenerKind; label: string; standard: string }[] = [
-  { value: 'hex-bolt', label: 'Hex head bolt', standard: 'ISO 4017' },
-  { value: 'socket-screw', label: 'Socket head cap screw', standard: 'ISO 4762' },
-  { value: 'csk-screw', label: 'Countersunk socket screw', standard: 'ISO 10642' },
-  { value: 'hex-nut', label: 'Hex nut', standard: 'ISO 4032' },
-  { value: 'washer', label: 'Plain washer', standard: 'ISO 7089' },
-];
-/** The lengths a kind comes in at a size (ISO 4017 for hex bolts, ISO 4762 for cap screws, ISO 10642 for countersunk screws). */
-export const lengthsOf = (kind: string, size: FastenerSize) => kind === 'socket-screw' ? size.capLengths : kind === 'csk-screw' ? size.cskLengths : size.lengths;
+export { FASTENER_KINDS, fastenerFit, fastenerName, fastenerThread, holeFit, jointLength, lengthsOf, nutJointNeed, sizeForHole };
+export type { FastenerKind, FastenerSize, FastenerSizes, HoleFit };
+
 /** The lengths offered at a size by its row (no size chosen yet: M6's, else the first row's, as the field has always shown);
  *  no rows: none. */
 function lengthsOfSize(kind: string, sizes: FastenerSizes, size: string): number[] {
   const row = sizes[size] ?? sizes.M6 ?? Object.values(sizes)[0];
   return row ? lengthsOf(kind, row) : [];
-}
-
-/** How a hole of diameter `hd` takes a size: a clearance hole (its ISO 273 series), a tap drill, or neither. */
-export type HoleFit = { fit: 'clearance'; series: 'fine' | 'medium' | 'coarse' } | { fit: 'tapped' } | { fit: 'tight' } | { fit: 'loose' };
-const CLEARANCE_SERIES = ['fine', 'medium', 'coarse'] as const;
-const HOLE_FIT_TAPPED: HoleFit = { fit: 'tapped' };
-const HOLE_FIT_TIGHT: HoleFit = { fit: 'tight' };
-const HOLE_FIT_LOOSE: HoleFit = { fit: 'loose' };
-const HOLE_FIT_CLEARANCE: Readonly<Record<'fine' | 'medium' | 'coarse', HoleFit>> = {
-  fine: { fit: 'clearance', series: 'fine' },
-  medium: { fit: 'clearance', series: 'medium' },
-  coarse: { fit: 'clearance', series: 'coarse' },
-};
-
-export function holeFit(size: FastenerSize, hd: number): HoleFit {
-  if (hd >= size.tap - 0.15 && hd <= size.tap + 0.2) return HOLE_FIT_TAPPED;
-  const [f, m, c] = size.clearance;
-  if (hd < f - 0.05) return HOLE_FIT_TIGHT;
-  if (hd > c + 0.5) return HOLE_FIT_LOOSE;
-  const series = CLEARANCE_SERIES[[f, m, c].reduce((b, x, i, a) => Math.abs(x - hd) < Math.abs(a[b] - hd) ? i : b, 0)];
-  return HOLE_FIT_CLEARANCE[series];
-}
-/** The size a hole is for: the one whose clearance (ISO 273) or tap drill it is nearest (Ø5 is M6's tap drill, not a loose M4). */
-export function sizeForHole(hd: number, sizes: FastenerSizes): { size: string; fit: HoleFit } | null {
-  let best: { size: string; fit: HoleFit; off: number } | null = null;
-  for (const [name, size] of Object.entries(sizes)) {
-    const fit = holeFit(size, hd); if (fit.fit !== 'clearance' && fit.fit !== 'tapped') continue;
-    const off = fit.fit === 'tapped' ? Math.abs(hd - size.tap) : Math.min(...size.clearance.map(c => Math.abs(hd - c)));
-    if (!best || off < best.off - 1e-9) best = { size: name, fit, off };
-  }
-  return best && { size: best.size, fit: best.fit };
-}
-/** What a through bolt with a washer and nut needs: the grip, the washer, the nut and two pitches beyond it. */
-export const nutJointNeed = (size: FastenerSize, grip: number) => Math.round((grip + size.wh + size.m + 2 * size.pitch) * 1000) / 1000;
-/** The length a joint takes (the shortest that does), or null when none in the catalogue does. */
-export function jointLength(v: Values, sizes: FastenerSizes): number | null {
-  const size = sizes[String(v.size)]; if (!size) return null;
-  const ls = lengthsOf(String(v.kind), size), grip = Number(v.grip), depth = Number(v.holeDepth);
-  if (v.joint === 'nut') { if (!(grip > 0)) return null; const need = nutJointNeed(size, grip); return ls.find(l => l >= need) ?? null; }
-  if (v.joint === 'tapped' && depth > 0) {
-    // Engaging 1.5 d where it can (a through hole no more than its depth is needed; a blind one keeps 2 pitches clear at the bottom).
-    const most = String(v.through) === '1' ? Infinity : depth - 2 * size.pitch, want = Math.min(1.5 * size.d, depth, most);
-    return ls.find(l => l >= want && l <= most) ?? [...ls].reverse().find(l => l <= most) ?? ls[0] ?? null; // (the shortest, flagged, when none keeps clear)
-  }
-  return null;
-}
-const threaded = (kind: string) => kind === 'hex-bolt' || kind === 'socket-screw' || kind === 'csk-screw';
-
-/** What a fastener is, in words: "Hex head bolt ISO 4017 M8×1.25 × 30, cosmetic right-hand thread". */
-export function fastenerName(v: Values, sizes: FastenerSizes): string {
-  const kind = FASTENER_KINDS.find(k => k.value === v.kind) ?? FASTENER_KINDS[0], size = sizes[String(v.size)];
-  if (!size) return kind.label;
-  const thread = `M${size.d}×${size.pitch}`;
-  return `${kind.label} ${kind.standard} ${v.kind === 'washer' ? `${size.d}` : thread}${threaded(String(v.kind)) ? ` × ${v.length}` : ''}`;
-}
-/** The cosmetic thread a fastener carries (none for a washer): size, pitch, hand and where along its axis. */
-export function fastenerThread(v: Values, sizes: FastenerSizes): { d: number; pitch: number; hand: 'right'; length: number; internal: boolean } | null {
-  const size = sizes[String(v.size)]; if (!size || v.kind === 'washer') return null;
-  return { d: size.d, pitch: size.pitch, hand: 'right', length: v.kind === 'hex-nut' ? size.m : Number(v.length), internal: v.kind === 'hex-nut' };
 }
 
 /** Corner points of a regular hexagon by across-flats `s` about (x, y), a flat at the bottom. */
@@ -114,12 +62,12 @@ function buildFastener(doc: StudioDoc, v: Values, sizes: FastenerSizes): { doc: 
   const size = sizes[String(v.size)]; if (!size) throw coded('FASTENER_SIZE_ROW', noSizeRow(String(v.size)));
   const x = Number(v.x), y = Number(v.y), z = Number(v.z), len = Number(v.length), at = (h: number) => (h ? { from: h } : {}), kind = String(v.kind);
   const holeD = Number(v.holeD);
-  if (threaded(kind) && Number.isFinite(holeD) && holeD > 0 && holeFit(size, holeD).fit === 'tight')
+  if (isThreadedFastener(kind) && Number.isFinite(holeD) && holeD > 0 && holeFit(size, holeD).fit === 'tight')
     throw refusal('FASTENER_HOLE_FIT', `Ø${holeD} is too small for M${size.d}: clearance Ø${size.clearance[0]}+, tap drill Ø${size.tap}. Choose a fitting size or place the fastener away from this hole.`);
   if (![x, y, z].every(Number.isFinite)) throw refusal('FASTENER_POSITION', 'Give the fastener a position (X, Y and Z in mm).');
   const ls = lengthsOf(kind, size);
-  if (threaded(kind) && !ls.includes(len)) throw refusal('FASTENER_LENGTH', `${String(v.size)} ${kind === 'hex-bolt' ? 'bolts' : 'screws'} come ${ls[0]}–${ls[ls.length - 1]} mm long (${ls.join(', ')}).`);
-  const nut = threaded(kind) && v.joint === 'nut', grip = Number(v.grip);
+  if (isThreadedFastener(kind) && !ls.includes(len)) throw refusal('FASTENER_LENGTH', `${String(v.size)} ${kind === 'hex-bolt' ? 'bolts' : 'screws'} come ${ls[0]}–${ls[ls.length - 1]} mm long (${ls.join(', ')}).`);
+  const nut = isThreadedFastener(kind) && v.joint === 'nut', grip = Number(v.grip);
   if (nut) {
     if (!(grip > 0) || !Number.isFinite(grip)) throw refusal('FASTENER_GRIP', 'Give the joint its grip: the thickness the bolt clamps (mm).');
     const need = nutJointNeed(size, grip);
@@ -184,30 +132,6 @@ function buildFastener(doc: StudioDoc, v: Values, sizes: FastenerSizes): { doc: 
   return { doc: d, extra };
 }
 
-/** The fit of a placed fastener, in words, for its steps: the hole, then the joint. */
-export function fastenerFit(v: Values, sizes: FastenerSizes): { label: string; text: string; done: boolean }[] {
-  const size = sizes[String(v.size)], kind = String(v.kind); if (!size || !threaded(kind)) return [];
-  const out: { label: string; text: string; done: boolean }[] = [], hd = Number(v.holeD), M = `M${size.d}`;
-  if (hd > 0) {
-    const f = holeFit(size, hd), want = v.joint === 'tapped' ? 'tapped' : 'clearance';
-    const text = f.fit === 'clearance' ? `Ø${hd}: clearance for ${M}, ISO 273 ${f.series} (Ø${size.clearance.join(' / ')})`
-      : f.fit === 'tapped' ? `Ø${hd}: the tap drill of ${M} (Ø${size.tap}) — a tapped hole`
-        : f.fit === 'tight' ? `Ø${hd} is too small for ${M}: clearance Ø${size.clearance[0]}+, tap drill Ø${size.tap}` : `Ø${hd} is looser than ISO 273 coarse Ø${size.clearance[2]} for ${M}`;
-    out.push({ label: 'Hole', text: f.fit === want || v.joint === 'free' && f.fit === 'clearance' ? text : f.fit === 'clearance' || f.fit === 'tapped' ? `${text} — not what a ${v.joint === 'tapped' ? 'tapped' : 'through'} joint wants` : text, done: f.fit === want || (v.joint === 'free' && f.fit === 'clearance') });
-  }
-  if (kind === 'csk-screw') out.push({ label: 'Head', text: `sinks into a 90° countersink Ø${size.cdk} (ISO 10642 head, ${size.ck} deep) — make the hole Countersunk, Ø${size.cdk} or a little more`, done: true });
-  const len = Number(v.length);
-  if (v.joint === 'nut') {
-    const need = nutJointNeed(size, Number(v.grip));
-    out.push({ label: 'Joint', text: `through ${v.grip} mm, washer + nut: needs ${need} mm (grip + ${size.wh} + ${size.m} + 2 pitches), ${len} mm ${len >= need ? 'reaches' : 'is too short'}`, done: len >= need });
-  } else if (v.joint === 'tapped') {
-    const depth = Number(v.holeDepth), engaged = depth > 0 ? Math.min(len, depth) : len, blind = depth > 0 && String(v.through) !== '1';
-    const bottom = blind ? depth - len : Infinity, ok = engaged >= size.d && bottom >= 2 * size.pitch;
-    out.push({ label: 'Joint', text: `tapped: engages ${engaged} mm (${Math.round(engaged / size.d * 10) / 10} d; about 1 d in steel, 1.5 d in aluminium is the usual guide)${blind ? `, ${Math.round(bottom * 100) / 100} mm clear of the bottom` : ''} — sizes only, not a strength check`, done: ok });
-  }
-  return out;
-}
-
 const ok = { ok: true as const };
 const NO_FASTENER_SIZES = { ok: false as const, reason: NO_SIZES };
 const JOINTS = [{ value: 'free', label: 'On its own' }, { value: 'nut', label: 'Through, washer + nut' }, { value: 'tapped', label: 'Into a tapped hole' }];
@@ -217,7 +141,7 @@ const FASTENER_KIND_FIELD: Field = {
   kind: 'choice',
   options: FASTENER_KINDS.map(k => ({ value: k.value, label: `${k.label} (${k.standard})` })),
 };
-const FASTENER_JOINT_FIELD: Field = { key: 'joint', label: 'Joint', kind: 'choice', options: JOINTS, when: x => threaded(String(x.kind)) };
+const FASTENER_JOINT_FIELD: Field = { key: 'joint', label: 'Joint', kind: 'choice', options: JOINTS, when: x => isThreadedFastener(String(x.kind)) };
 const FASTENER_MODEL_FIELD: Field = {
   key: 'model',
   label: 'Thread',
@@ -225,7 +149,7 @@ const FASTENER_MODEL_FIELD: Field = {
   options: [{ value: 'cosmetic', label: 'Cosmetic (drawn)' }, { value: 'modelled', label: 'Modelled (helix)' }],
   when: x => x.kind === 'hex-bolt' || x.kind === 'hex-nut',
 };
-const FASTENER_GRIP_FIELD: Field = { key: 'grip', label: 'Grip', kind: 'mm', min: 0.5, when: x => threaded(String(x.kind)) && x.joint === 'nut' };
+const FASTENER_GRIP_FIELD: Field = { key: 'grip', label: 'Grip', kind: 'mm', min: 0.5, when: x => isThreadedFastener(String(x.kind)) && x.joint === 'nut' };
 const FASTENER_X_FIELD: Field = { key: 'x', label: 'Axis at X', kind: 'mm' };
 const FASTENER_Y_FIELD: Field = { key: 'y', label: 'Axis at Y', kind: 'mm' };
 const FASTENER_Z_FIELD: Field = { key: 'z', label: 'Seat at Z', kind: 'mm' };
@@ -243,7 +167,7 @@ export const fastenerCommand: Command = {
   fields: (ctx, v) => [
     FASTENER_KIND_FIELD,
     { key: 'size', label: 'Size', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch}` })), empty: NO_SIZES },
-    { key: 'length', label: 'Length', kind: 'choice', options: lengthsOfSize(String(v?.kind), fastenerSizesOf(ctx.doc), String(v?.size)).map(l => ({ value: String(l), label: `${l} mm` })), when: x => threaded(String(x.kind)) },
+    { key: 'length', label: 'Length', kind: 'choice', options: lengthsOfSize(String(v?.kind), fastenerSizesOf(ctx.doc), String(v?.size)).map(l => ({ value: String(l), label: `${l} mm` })), when: x => isThreadedFastener(String(x.kind)) },
     FASTENER_JOINT_FIELD,
     FASTENER_MODEL_FIELD,
     FASTENER_GRIP_FIELD,
@@ -261,12 +185,12 @@ export const fastenerCommand: Command = {
       && Number.isFinite(Number(previous[key])) && Number.isFinite(Number(v[key])) && Number(previous[key]) !== Number(v[key])))
       v = { ...v, holeD: 0, holeDepth: 0, through: '0' };
     const sizes = fastenerSizesOf(ctx.doc);
-    if (changed.includes('holeD') && Number(v.holeD) > 0 && threaded(String(v.kind))) {
+    if (changed.includes('holeD') && Number(v.holeD) > 0 && isThreadedFastener(String(v.kind))) {
       const fit = sizeForHole(Number(v.holeD), sizes);
       if (fit) v = { ...v, size: fit.size, joint: fit.fit.fit === 'tapped' ? 'tapped' : String(v.through) === '1' ? 'nut' : 'free', grip: Number(v.holeDepth) };
     }
     const size = sizes[String(v.size)]; if (!size) return v;
-    if (threaded(String(v.kind)) && v.joint !== 'free' && changed.some(k => JOINT_LENGTH_TRIGGER_KEYS.has(k))) {
+    if (isThreadedFastener(String(v.kind)) && v.joint !== 'free' && changed.some(k => JOINT_LENGTH_TRIGGER_KEYS.has(k))) {
       const l = jointLength(v, sizes); if (l !== null) return { ...v, length: String(l) };
     }
     if (!changed.includes('size') && !changed.includes('kind') && !changed.includes('holeD')) return v;
