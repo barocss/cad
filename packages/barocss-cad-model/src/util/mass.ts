@@ -1,8 +1,13 @@
 // Mass properties as the Body panel shows them: a body's mass and inertia in its own material (the kernel
 // works them out for aluminium; both scale with density), inertia about its centre of mass or another
 // point (the parallel-axis rule), and several bodies' combined mass and centre of mass.
-import type { BodyResult } from '../engine/evaluate';
 import type { Vec3 as V3 } from '../doc/refTypes';
+
+type BodyMassInput = {
+  readonly volume: number | null;
+  readonly centroid?: V3 | null;
+  readonly inertia?: readonly (readonly number[])[] | null;
+};
 
 /** g/cm³: the density the kernel's mass and inertia are for (aluminium); a material's figures scale by its own over this. */
 export const KERNEL_DENSITY = 2.7;
@@ -10,7 +15,7 @@ export const KERNEL_DENSITY = 2.7;
 export const massGOf = (volume: number, gPerCm3: number) => volume * gPerCm3 / 1000;
 
 /** A body's mass (g) and inertia about its centre of mass (g·mm²) in a material of `gPerCm3`. */
-export function bodyMass(b: BodyResult, gPerCm3: number): { mass: number; centroid: V3; inertia: number[][] } | null {
+export function bodyMass(b: BodyMassInput, gPerCm3: number): { mass: number; centroid: V3; inertia: number[][] } | null {
   if (b.volume === null || !b.centroid || !b.inertia) return null;
   // Kernel and public inertia are both g·mm²; only the density ratio changes the value.
   const k = gPerCm3 / KERNEL_DENSITY;
