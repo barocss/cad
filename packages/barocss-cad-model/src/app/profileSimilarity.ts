@@ -8,23 +8,193 @@
  *   provenance (`id`, `rev`, `source` including origin/license/confirmation/recipe) in one
  *   revision-guarded commit that survives Undo/Redo and `.bcad` Save/fresh Open.
  */
-import {
-  PROFILE_SIMILARITY_DESCRIPTOR_VERSION,
-  PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
-  buildProfileSimilarityIndex,
-  queryProfileSimilarity,
-  type ProfileSimilarityCandidate,
-  type ProfileSimilarityIndex,
-  type ProfileSimilarityInput,
-  type ProfileSimilarityMode,
-  type ProfileSimilarityQueryOptions,
-  type ProfileSimilarityQueryResult,
-  type ProfileSimilaritySegment,
-} from '@barocss/plugin-ai-diff';
+import { EXTENSION_KEYS, getExtension } from '../util/extensions';
 import type { LoopSegment } from '../sketch/profile';
 import type { PartInstance, SketchNode, StudioDoc } from '../doc/types';
 import { revisionOf } from '../util/revision';
 import { nextInstanceId } from '../assembly/takenIds';
+
+
+const PROFILE_SIMILARITY_DESCRIPTOR_VERSION = 'profile-sim-v1';
+const PROFILE_SIMILARITY_MANUFACTURING_NOTICE =
+  'NOT FOR PRODUCTION — profile similarity ranks local geometric candidates only and does not certify part interchangeability, drawing accuracy, or manufacturing sign-off.';
+
+export type ProfileSimilarityPoint2 = readonly [number, number];
+
+export type ProfileSimilaritySegment =
+  | { readonly kind: 'line'; readonly start: ProfileSimilarityPoint2; readonly end?: ProfileSimilarityPoint2 }
+  | {
+      readonly kind: 'arc';
+      readonly start: ProfileSimilarityPoint2;
+      readonly end?: ProfileSimilarityPoint2;
+      readonly center: ProfileSimilarityPoint2;
+      readonly direction: 'ccw' | 'cw';
+    }
+  | { readonly kind: string; readonly start?: ProfileSimilarityPoint2; readonly [key: string]: unknown };
+
+export type ProfileSimilarityMode = 'original-size' | 'shape-only';
+
+export type ProfileSimilarityRejectionCode =
+  | 'UNKNOWN_UNITS'
+  | 'UNSUPPORTED_GEOMETRY'
+  | 'OPEN_PROFILE'
+  | 'DEGENERATE_PROFILE'
+  | 'SELF_INTERSECTING'
+  | 'INVALID_HOLE';
+
+export type ProfileSimilarityCandidateReason =
+  | 'SIZE_MISMATCH'
+  | 'MIRROR_ASYMMETRIC'
+  | 'HOLE_COUNT_MISMATCH'
+  | 'HOLE_POSITION_MISMATCH'
+  | 'OUTLINE_SHAPE_MISMATCH'
+  | 'NATIVE_UNVERIFIED';
+
+export interface ProfileSimilarityInput {
+  readonly docId: string;
+  readonly profileId: string;
+  readonly name: string;
+  readonly sourceRevision: string;
+  readonly units?: string;
+  readonly outer: readonly ProfileSimilaritySegment[];
+  readonly holes?: readonly (readonly ProfileSimilaritySegment[])[];
+  readonly closed?: boolean;
+  readonly license?: string | null;
+  readonly origin?: 'local-doc' | 'local-library' | 'workspace-fixture';
+  readonly confirmed?: boolean;
+  readonly recipe?: string;
+  readonly manufacturingStatus?: 'NOT_FOR_PRODUCTION' | 'HOLD';
+}
+
+export interface ProfileSimilarityExclusion {
+  readonly docId: string;
+  readonly profileId: string;
+  readonly name: string;
+  readonly sourceRevision: string;
+  readonly code: ProfileSimilarityRejectionCode;
+  readonly reason: string;
+}
+
+export interface ProfileSimilarityIndex {
+  readonly descriptorVersion: string;
+  readonly builtAtMs: number;
+  readonly entries: readonly unknown[];
+  readonly excluded: readonly ProfileSimilarityExclusion[];
+  readonly metrics: {
+    readonly buildMs: number;
+    readonly totalInputCount: number;
+    readonly indexedCount: number;
+    readonly excludedCount: number;
+  };
+}
+
+export interface ProfileSimilarityStaleEntry {
+  readonly key: string;
+  readonly docId: string;
+  readonly profileId: string;
+  readonly name: string;
+  readonly indexedRevision: string;
+  readonly currentRevision: string | null;
+  readonly reason: 'DELETED' | 'REVISION_CHANGED';
+}
+
+export interface ProfileSimilarityAlignment {
+  readonly rotationDeg: number;
+  readonly translationMM: readonly [number, number];
+  readonly scaleFactor: number;
+}
+
+export interface ProfileSimilarityCandidate {
+  readonly key: string;
+  readonly docId: string;
+  readonly profileId: string;
+  readonly name: string;
+  readonly sourceRevision: string;
+  readonly units: 'mm' | 'in';
+  readonly license: string | null;
+  readonly origin: 'local-doc' | 'local-library' | 'workspace-fixture';
+  readonly confirmed: boolean;
+  readonly recipe?: string;
+  readonly manufacturingStatus: 'NOT_FOR_PRODUCTION' | 'HOLD';
+  readonly coarseScore: number;
+  readonly score: number;
+  readonly verificationStatus: 'verified-match' | 'verified-non-match' | 'unverified';
+  readonly unverifiedReason?: string;
+  readonly rejectionReasons: readonly ProfileSimilarityCandidateReason[];
+  readonly mirrorDetected: boolean;
+  readonly mirrorScore: number;
+  readonly alignment: ProfileSimilarityAlignment;
+  readonly diff: Record<string, unknown>;
+}
+
+export interface ProfileSimilarityQueryOptions {
+  readonly mode?: ProfileSimilarityMode;
+  readonly threshold?: number;
+  readonly maxResults?: number;
+  readonly maxAllowedSamplingErrorMM?: number;
+  readonly expectedDescriptorVersion?: string;
+  readonly currentCorpusRevisions?: Readonly<Record<string, string | null>>;
+  readonly currentQueryRevision?: string;
+  readonly querySequence?: number;
+  readonly latestQuerySequence?: number;
+  readonly signal?: { readonly aborted: boolean };
+  readonly forceNativeVerificationError?: string;
+}
+
+export interface ProfileSimilarityQueryResult {
+  readonly status: 'ok' | 'stale-index' | 'stale-query' | 'cancelled' | 'invalid-query' | 'descriptor-mismatch';
+  readonly statusCode?: string;
+  readonly statusReason?: string;
+  readonly mode: ProfileSimilarityMode;
+  readonly threshold: number;
+  readonly descriptorVersion: string;
+  readonly querySequence: number;
+  readonly manufacturingNotice: string;
+  readonly queryProvenance: {
+    readonly docId: string;
+    readonly profileId: string;
+    readonly name: string;
+    readonly sourceRevision: string;
+    readonly units?: string;
+    readonly areaMM2?: number;
+    readonly netAreaMM2?: number;
+    readonly perimeterMM?: number;
+    readonly holeCount?: number;
+    readonly samplingErrorMM?: number;
+  };
+  readonly matches: readonly ProfileSimilarityCandidate[];
+  readonly rejectedCandidates: readonly ProfileSimilarityCandidate[];
+  readonly staleEntries: readonly ProfileSimilarityStaleEntry[];
+  readonly excludedEntries: readonly ProfileSimilarityExclusion[];
+  readonly metrics: {
+    readonly coarseMs: number;
+    readonly verifyMs: number;
+    readonly totalMs: number;
+    readonly evaluatedCount: number;
+    readonly coarseCandidateCount: number;
+    readonly verifiedCount?: number;
+    readonly unverifiedCount?: number;
+  };
+}
+
+export interface AiDiffProfileSimilarityExtension {
+  readonly buildProfileSimilarityIndex?: (inputs: readonly ProfileSimilarityInput[]) => ProfileSimilarityIndex;
+  readonly queryProfileSimilarity?: (
+    index: ProfileSimilarityIndex,
+    query: ProfileSimilarityInput,
+    options?: ProfileSimilarityQueryOptions,
+  ) => ProfileSimilarityQueryResult;
+}
+
+function requireProfileSimilarityExtension(): Required<AiDiffProfileSimilarityExtension> {
+  const ext = getExtension<AiDiffProfileSimilarityExtension>(EXTENSION_KEYS.aiDiff);
+  if (!ext?.buildProfileSimilarityIndex || !ext?.queryProfileSimilarity) {
+    throw new Error(
+      `Extension "${EXTENSION_KEYS.aiDiff}" is not registered with profile similarity methods. Call registerExtension("${EXTENSION_KEYS.aiDiff}", impl) first.`,
+    );
+  }
+  return ext as Required<AiDiffProfileSimilarityExtension>;
+}
 
 export interface StudioSimilarityCorpusItem {
   readonly docId: string;
@@ -529,7 +699,7 @@ export function buildStudioCorpusSimilarityIndex(
   }
 
   return {
-    index: buildProfileSimilarityIndex(inputs),
+    index: requireProfileSimilarityExtension().buildProfileSimilarityIndex(inputs),
     revisions,
   };
 }
@@ -582,7 +752,7 @@ export function searchStudioProfileSimilarity(
     closed: false,
   };
 
-  const result = queryProfileSimilarity(built.index, queryInput, {
+  const result = requireProfileSimilarityExtension().queryProfileSimilarity(built.index, queryInput, {
     ...(options.queryOptions ?? {}),
     mode: options.mode ?? 'original-size',
     threshold: options.threshold ?? 0.85,

@@ -5,19 +5,51 @@ import {
   computeParameterImpact,
   renderCopilotFeatureDagSvg,
   synthesizeParametricGraph,
+  type Brep,
   type CopilotDfmViolation,
   type CopilotFeatureGraph,
   type CopilotRepairReport,
 } from '@barocss/cad';
-import {
-  compileCopilotGraphToBrep,
-  runCopilot30PromptBenchmark,
-  type Copilot30PromptBenchmarkReport,
-  type CopilotBrepCompilationResult,
-} from '@barocss/plugin-ai-diff';
+import { EXTENSION_KEYS, getExtension } from '../util/extensions';
 import { emptyDoc, prefixDoc } from '../engine/doc';
 import { evaluateDoc } from '../engine/evaluate';
 import type { ModelNode, StudioDoc } from '../doc/types';
+
+
+export interface CopilotBrepCompilationResult {
+  readonly brep: Brep;
+  readonly check: unknown;
+  readonly recoveredGeometry: boolean;
+  readonly recoveryNotes: readonly string[];
+  readonly faceCount: number;
+  readonly holeCountBuilt: number;
+}
+
+export interface Copilot30PromptBenchmarkReport {
+  readonly totalPrompts: number;
+  readonly firstPassBrepValidCount: number;
+  readonly firstPassBrepValidRatePct: number;
+  readonly dfmViolationsDetectedTotal: number;
+  readonly dfmViolationsResolvedTotal: number;
+  readonly dfmResolutionRatePct: number;
+  readonly standardLibraryMappedCount: number;
+  readonly qualified: boolean;
+}
+
+export interface AiDiffCopilotExtension {
+  readonly compileCopilotGraphToBrep?: (graph: CopilotFeatureGraph) => CopilotBrepCompilationResult;
+  readonly runCopilot30PromptBenchmark?: (prompts?: readonly string[]) => Copilot30PromptBenchmarkReport;
+}
+
+function requireAiDiffCopilotExtension(): Required<AiDiffCopilotExtension> {
+  const ext = getExtension<AiDiffCopilotExtension>(EXTENSION_KEYS.aiDiff);
+  if (!ext?.compileCopilotGraphToBrep || !ext?.runCopilot30PromptBenchmark) {
+    throw new Error(
+      `Extension "${EXTENSION_KEYS.aiDiff}" is not registered with AI Copilot B-Rep compiler methods. Call registerExtension("${EXTENSION_KEYS.aiDiff}", impl) first.`,
+    );
+  }
+  return ext as Required<AiDiffCopilotExtension>;
+}
 
 export interface CopilotPromptPreset {
   readonly id: string;
@@ -256,6 +288,7 @@ export function evaluateCopilotPromptLive(
   const repairedFeatureIds = applyAutoDfmFix
     ? repair.violationsBefore.map(v => v.featureId)
     : [];
+  const { compileCopilotGraphToBrep } = requireAiDiffCopilotExtension();
   const compilation = compileCopilotGraphToBrep(activeGraph);
   const dagSvg = renderCopilotFeatureDagSvg(activeGraph, {
     violations: activeViolations,
@@ -490,6 +523,7 @@ export function compileCopilotGraphToStudioDoc(
   readonly dagSvg: string;
 } {
   const violations = checkCopilotGraphDfm(graph);
+  const { compileCopilotGraphToBrep } = requireAiDiffCopilotExtension();
   const compilation = compileCopilotGraphToBrep(graph);
   const dagSvg = renderCopilotFeatureDagSvg(graph, {
     violations,
@@ -552,6 +586,7 @@ export interface CopilotStressSuiteReport {
 }
 
 export function runAiCopilotStressSuite(): CopilotStressSuiteReport {
+  const { compileCopilotGraphToBrep, runCopilot30PromptBenchmark } = requireAiDiffCopilotExtension();
   const benchmark = runCopilot30PromptBenchmark();
 
   let negPassed = 0;
