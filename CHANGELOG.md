@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.49] - 2026-12-18
+
+### Highlights — Workspace Modularization (`@barocss/cad/spi`, `@barocss/cad-solver`, `@barocss/cad-drawing`, `@barocss/cad-agent`), Plugin DIP Decoupling & Manufacturing/CAE/MCP Validators (33 commits, `#4840`–`#4894`)
+- **Workspace Package Architecture & Public Subpath Surface (`@barocss/cad`, `@barocss/cad-solver`, `@barocss/cad-drawing`, `@barocss/cad-agent`, `@barocss/cad-model`)**:
+  - **Formal `@barocss/cad/spi` Export & 23-Package MIT SDK Suite (`#4852`, `#4894`)**: Exposed `@barocss/cad/spi` as a formal subpath export in `packages/barocss-cad` and extracted three standalone cycle-free MIT workspace packages — `@barocss/cad-solver` (2D/3D GCS, planar region & vector-network topology, freehand ink inference, SE(3) assembly mate solver), `@barocss/cad-drawing` (associative 2D engineering views, GD&T annotations, title blocks, diagnostics, SVG/PDF/DXF sheet exporters), and `@barocss/cad-agent` (unified AI agent tool dispatch, MCP JSON Schema catalog, brief/spec verification, timeline scripts, multi-view visual review) — while preserving backward-compatible re-export shims.
+  - **Plugin Dependency Inversion & Upward-Layer DAG Cleanup (`#4852`, `#4862`–`#4867`, `#4871`, `#4888`, `#4894`)**: Added a Tier-0 extension registry in `@barocss/cad-model` to invert direct runtime dependencies on `@barocss/plugin-*` packages into CLI/runtime registration paths (retaining full end-to-end PLY/E57 point-cloud integration tests), cut upward-layer imports, and eliminated sketch runtime strongly connected components (`0` new runtime SCCs; `@barocss/cad` at `0` runtime SCCs).
+  - **Cohesive Domain Decomposition Across B-Rep & Model Layers (`#4852`, `#4854`–`#4861`, `#4872`, `#4874`–`#4876`, `#4879`–`#4881`, `#4885`, `#4889`)**: Split 110 KB+ monolith modules across B-Rep healing, NURBS span basis, mass-boundary checks, blend/edge-finish diagnostics, and part-model/types in `@barocss/cad`, as well as engine evaluators, sketch graph operations, feature specs/graphs, mechanical edit fields, commands, and pure `util/*` body/thread/fastener/cut-list/mass helpers in `@barocss/cad-model`.
+- **CAE, CAM, Additive Manufacturing & MCP Parity (`@barocss/cad-cae`, `@barocss/plugin-lattice-3mf`, `@barocss/plugin-vcarve-text`, `@barocss/cad-cli`)**:
+  - **Assembly Design-Rules Validator (`#4841`, `#4849`)**: Added deterministic assembly design-rules validation checks in `@barocss/cad-cae`.
+  - **Additive Overhang & V-Carve Ball-Nose Helpers (`#4842`, `#4848`)**: Added overhang assessment and layer-count helpers in `@barocss/plugin-lattice-3mf`, and ball-nose scallop height, stepover, and effective radius helpers in `@barocss/plugin-vcarve-text`.
+  - **MCP Tool Catalog Parity Checker (`#4787`, `#4840`)**: Added a pure TypeScript parity checker verifying MCP catalog definitions against registered CLI/runtime tools in `@barocss/cad-cli`.
+
 ## [0.5.48] - 2026-12-18
 
 ### Highlights — Major Multi-Domain Platform Milestone (117 PRs, `#4651` · `#4692`–`#4836`: Kernel B-Rep/Sketch/SubD/STEP Fixes, GPU Shaders, CAM/CAE/Sim2Real, Sheet/Frames/Parts/Plastics Helpers, React Assembly DSL, Interop & MCP Lifecycle Contracts)
