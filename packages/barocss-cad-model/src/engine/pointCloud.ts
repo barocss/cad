@@ -122,7 +122,7 @@ export interface PointCloudParsed {
   readonly normals?: Float32Array;
   readonly intensity?: Float32Array;
   readonly scalars: Readonly<Record<string, PointCloudScalarChannel>>;
-  readonly bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] };
+  readonly bounds: { min: [number, number, number]; max: [number, number, number] };
   readonly warnings: readonly string[];
 }
 export interface ConvergentMeshExtension {
