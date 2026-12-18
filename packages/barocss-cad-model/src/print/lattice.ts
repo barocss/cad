@@ -3,7 +3,7 @@
 // separate facet body named `lattice` — the shell's B-rep unchanged (option B: a lattice mesh is far past the kernel's
 // mesh Boolean). Its loose fragments dropped; each empty region it leaves (a sheet gyroid's two labyrinths) drained.
 import { marchingTetrahedra, meshVolume, VOXEL_CORNERS, VOXEL_TETRAHEDRA, voxelNode } from '@barocss/cad';
-import { evaluateTpmsField, type TpmsKind } from '@barocss/plugin-lattice-3mf';
+import { EXTENSION_KEYS, getExtension } from '../util/extensions';
 import { withNode } from '../doc/graph';
 import type { BodyRef, ModelNode, StudioDoc } from '../doc/types';
 import { evaluatePart, type BodyResult } from '../engine/evaluate';
@@ -19,7 +19,10 @@ const MAX_DRAIN_ROUNDS = 64;
 // cell (L³) are trim-boundary slivers (e.g., gyroid corner caps or drain-rim chips), not structural lattice components.
 const SLIVER_VOLUME_FRACTION = 0.01;
 const SLIVER_CELL_FRACTION = 0.02;
-export type { TpmsKind };
+export type TpmsKind = 'gyroid' | 'schwarz-p' | 'schwarz-d' | 'lidinoid';
+export interface Lattice3mfExtension {
+  readonly evaluateTpmsField?: (kind: TpmsKind, x: number, y: number, z: number, cellSizeMM: number) => number;
+}
 export const TPMS_KINDS: readonly TpmsKind[] = ['gyroid', 'schwarz-p', 'schwarz-d', 'lidinoid'];
 export interface LatticeOptions { cell: number; k: number; h?: number; kind?: TpmsKind }
 export interface LatticeReport {
@@ -42,7 +45,16 @@ export interface LatticeReport {
 
 /** Evaluate the selected TPMS implicit field at p, phased at o with period L. */
 export function tpmsFieldValue(kind: TpmsKind, p: ArrayLike<number>, o: ArrayLike<number>, L: number): number {
-  return evaluateTpmsField(kind, p[0] - o[0], p[1] - o[1], p[2] - o[2], L);
+  const ext = getExtension<Lattice3mfExtension>(EXTENSION_KEYS.lattice3mf);
+  if (ext?.evaluateTpmsField) {
+    return ext.evaluateTpmsField(kind, p[0] - o[0], p[1] - o[1], p[2] - o[2], L);
+  }
+  if (kind === 'gyroid') {
+    return gyroid(p, o, L);
+  }
+  throw new Error(
+    `TPMS kind "${kind}" requires extension "${EXTENSION_KEYS.lattice3mf}" (evaluateTpmsField) to be registered via registerExtension().`,
+  );
 }
 /** The gyroid at p, its phase at o and period L. */
 export function gyroid(p: ArrayLike<number>, o: ArrayLike<number>, L: number): number {

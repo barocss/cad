@@ -3,16 +3,167 @@ import {
   booleanAnalytic,
   type Brep,
 } from '@barocss/cad';
-import {
-  analyzeAmManifoldAndSupports,
-  build3mfPackageFiles,
-  generateTpmsLatticeMesh,
-  runSimpTopologyOptimization2D,
-  type AmManifoldDfmReport,
-  type SimpTopoOptResult,
-  type TpmsKind,
-} from '@barocss/plugin-lattice-3mf';
+import type { TpmsKind } from '../print/lattice';
 import type { StudioDoc } from '../doc/types';
+import { EXTENSION_KEYS, getExtension } from '../util/extensions';
+
+export interface IndexedTriangleMesh3D {
+  readonly positions: Float32Array;
+  readonly indices: Uint32Array;
+  readonly vertexCount: number;
+  readonly triangleCount: number;
+}
+
+export interface TpmsLatticeSpec {
+  readonly kind: TpmsKind;
+  readonly mode?: 'sheet' | 'network';
+  readonly bounds: readonly [number, number, number, number, number, number];
+  readonly cellSizeMM: number | readonly [number, number, number];
+  readonly isoThreshold?: number;
+  readonly thresholdFn?: (x: number, y: number, z: number) => number;
+  readonly domainSdf?: (x: number, y: number, z: number) => number;
+  readonly resolution?: readonly [number, number, number];
+}
+
+export interface TpmsLatticeResult extends IndexedTriangleMesh3D {
+  readonly kind: TpmsKind;
+  readonly mode: 'sheet' | 'network';
+  readonly bounds: readonly [number, number, number, number, number, number];
+  readonly estimatedVolumeFraction: number;
+  readonly surfaceAreaMM2: number;
+}
+
+export interface AmPrintabilityReport {
+  readonly triangleCount: number;
+  readonly bounds: readonly [number, number, number, number, number, number];
+  readonly buildHeightMM: number;
+  readonly surfaceAreaMM2: number;
+  readonly signedVolumeMM3: number;
+  readonly overhangTriangleCount: number;
+  readonly overhangAreaMM2: number;
+  readonly overhangFraction: number;
+  readonly estimatedSupportVolumeMM3: number;
+  readonly indexedComponentCount: number;
+  readonly connectivity: 'empty' | 'single-indexed-component' | 'multiple-indexed-components';
+  readonly printabilityScore: number;
+}
+
+export interface AmTreeSupportNode {
+  readonly base: readonly [number, number, number];
+  readonly tip: readonly [number, number, number];
+  readonly heightMM: number;
+  readonly radiusMM: number;
+}
+
+export interface AmManifoldDfmReport {
+  readonly printability: AmPrintabilityReport;
+  readonly boundaryEdgeCount: number;
+  readonly nonManifoldEdgeCount: number;
+  readonly watertight: boolean;
+  readonly treeSupports: readonly AmTreeSupportNode[];
+  readonly escapePathsClear: boolean;
+}
+
+export interface SimpTopoOptSpec {
+  readonly nx: number;
+  readonly ny: number;
+  readonly targetVolumeFraction: number;
+  readonly penalization?: number;
+  readonly filterRadius?: number;
+  readonly maxIterations?: number;
+  readonly loadCase?: 'cantilever' | 'mbb-bracket';
+}
+
+export interface SimpTopoOptResult {
+  readonly nx: number;
+  readonly ny: number;
+  readonly densities: Float64Array;
+  readonly volumeFraction: number;
+  readonly massReductionPct: number;
+  readonly initialCompliance: number;
+  readonly finalCompliance: number;
+  readonly stiffnessPerMassGainPct: number;
+  readonly iterations: number;
+  readonly svg: string;
+}
+
+export interface ThreeMfBeamSpec {
+  readonly v1: number;
+  readonly v2: number;
+  readonly r1?: number;
+  readonly r2?: number;
+}
+
+export interface ThreeMfBeamLatticeInput {
+  readonly radiusMM: number;
+  readonly minLengthMM?: number;
+  readonly capMode?: 'sphere' | 'hemisphere' | 'butt';
+  readonly beams: readonly ThreeMfBeamSpec[];
+}
+
+export interface ThreeMfBaseMaterial {
+  readonly name: string;
+  readonly displayColor: string;
+}
+
+export interface ThreeMfObjectInput {
+  readonly id?: number;
+  readonly name?: string;
+  readonly mesh: IndexedTriangleMesh3D;
+  readonly beamLattice?: ThreeMfBeamLatticeInput;
+  readonly materialIndex?: number;
+}
+
+export interface ThreeMfBuildOptions {
+  readonly title?: string;
+  readonly designer?: string;
+  readonly application?: string;
+  readonly unit?: 'millimeter' | 'micron' | 'centimeter' | 'inch' | 'foot' | 'meter';
+  readonly decimals?: number;
+  readonly materials?: readonly ThreeMfBaseMaterial[];
+  readonly maxTriangles?: number;
+  readonly maxBytes?: number;
+}
+
+export interface ThreeMfPackageFiles {
+  readonly contentTypesXml: string;
+  readonly relsXml: string;
+  readonly modelXml: string;
+  readonly files: Readonly<Record<string, string>>;
+}
+
+export interface AdditiveLattice3mfExtension {
+  readonly generateTpmsLatticeMesh?: (spec: TpmsLatticeSpec) => TpmsLatticeResult;
+  readonly analyzeAmManifoldAndSupports?: (
+    mesh: IndexedTriangleMesh3D,
+    options?: {
+      readonly buildDirection?: readonly [number, number, number];
+      readonly maxOverhangDeg?: number;
+      readonly bedToleranceMM?: number;
+      readonly supportSpacingMM?: number;
+    },
+  ) => AmManifoldDfmReport;
+  readonly runSimpTopologyOptimization2D?: (spec: SimpTopoOptSpec) => SimpTopoOptResult;
+  readonly build3mfPackageFiles?: (
+    objects: readonly ThreeMfObjectInput[],
+    options?: ThreeMfBuildOptions,
+  ) => ThreeMfPackageFiles;
+}
+
+function requireLattice3mfAdditiveExtension(): Required<AdditiveLattice3mfExtension> {
+  const ext = getExtension<AdditiveLattice3mfExtension>(EXTENSION_KEYS.lattice3mf);
+  if (
+    !ext?.generateTpmsLatticeMesh
+    || !ext?.analyzeAmManifoldAndSupports
+    || !ext?.runSimpTopologyOptimization2D
+    || !ext?.build3mfPackageFiles
+  ) {
+    throw new Error(
+      `Extension "${EXTENSION_KEYS.lattice3mf}" is not registered with additive TPMS/SIMP/3MF methods. Call registerExtension("${EXTENSION_KEYS.lattice3mf}", impl) first.`,
+    );
+  }
+  return ext as Required<AdditiveLattice3mfExtension>;
+}
 
 export interface AdditiveLatticePreset {
   readonly id: string;
@@ -110,6 +261,7 @@ export function evaluateAdditiveTpmsLive(
   if (hit) return hit;
 
   const brep = buildAeroBracketBrep(preset);
+  const { analyzeAmManifoldAndSupports, build3mfPackageFiles, generateTpmsLatticeMesh, runSimpTopologyOptimization2D } = requireLattice3mfAdditiveExtension();
   const simp = runSimpTopologyOptimization2D({
     nx: 24,
     ny: 12,
@@ -201,6 +353,7 @@ export function buildAdditiveBracketStudioDoc(
 }
 
 export function runAdditiveTpmsStressSuite(): AdditiveTpmsStressReport {
+  const { analyzeAmManifoldAndSupports, runSimpTopologyOptimization2D } = requireLattice3mfAdditiveExtension();
   const all = ADDITIVE_LATTICE_PRESETS.map(p => evaluateAdditiveTpmsLive(p));
   const primary = all[0];
 
