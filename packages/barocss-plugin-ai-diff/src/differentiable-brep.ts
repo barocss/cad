@@ -6,7 +6,7 @@
  * sensitivities (∂point/∂p, ∂normal/∂p, ∂volume/∂p, ∂surfaceArea/∂p, ∂CoM/∂p, ∂clearance/∂p)
  * and a gradient-guided parametric CAD optimizer (`optimizeParametricCadWithGradients`).
  */
-import { BarocssError } from '@barocss/cad/plugin';
+import { BarocssError } from '@barocss/cad/spi';
 
 // ─── Public Types ────────────────────────────────────────────────────────────
 

@@ -678,6 +678,7 @@ async function buildPluginBundleCode(entryPath: string): Promise<{
 function resolveCadPackagePaths(pluginDir: string): {
   readonly cadMainUrl: string;
   readonly cadPluginUrl: string;
+  readonly cadSpiUrl: string;
 } {
   // 1. Check built workspace dist/ walking up from CLI root, module location, pluginDir, and process.cwd()
   const roots = [
@@ -691,18 +692,22 @@ function resolveCadPackagePaths(pluginDir: string): {
     for (let depth = 0; depth < 6; depth++) {
       const wsMain = join(cur, 'packages', 'barocss-cad', 'dist', 'index.js');
       const wsPlugin = join(cur, 'packages', 'barocss-cad', 'dist', 'plugin', 'index.js');
+      const wsSpi = join(cur, 'packages', 'barocss-cad', 'dist', 'spi', 'index.js');
       if (existsSync(wsMain) && existsSync(wsPlugin)) {
         return {
           cadMainUrl: pathToFileURL(wsMain).href,
           cadPluginUrl: pathToFileURL(wsPlugin).href,
+          cadSpiUrl: pathToFileURL(existsSync(wsSpi) ? wsSpi : wsPlugin).href,
         };
       }
       const nmMain = join(cur, 'node_modules', '@barocss', 'cad', 'dist', 'index.js');
       const nmPlugin = join(cur, 'node_modules', '@barocss', 'cad', 'dist', 'plugin', 'index.js');
+      const nmSpi = join(cur, 'node_modules', '@barocss', 'cad', 'dist', 'spi', 'index.js');
       if (existsSync(nmMain) && existsSync(nmPlugin)) {
         return {
           cadMainUrl: pathToFileURL(nmMain).href,
           cadPluginUrl: pathToFileURL(nmPlugin).href,
+          cadSpiUrl: pathToFileURL(existsSync(nmSpi) ? nmSpi : nmPlugin).href,
         };
       }
       const parent = dirname(cur);
@@ -723,15 +728,25 @@ function resolveCadPackagePaths(pluginDir: string): {
       const pkgRoot = dirname(pkgJsonPath);
       const distMain = join(pkgRoot, 'dist', 'index.js');
       const distPlugin = join(pkgRoot, 'dist', 'plugin', 'index.js');
+      const distSpi = join(pkgRoot, 'dist', 'spi', 'index.js');
       if (existsSync(distMain) && existsSync(distPlugin)) {
         return {
           cadMainUrl: pathToFileURL(distMain).href,
           cadPluginUrl: pathToFileURL(distPlugin).href,
+          cadSpiUrl: pathToFileURL(existsSync(distSpi) ? distSpi : distPlugin).href,
         };
+      }
+      const resolvedPlugin = req.resolve('@barocss/cad/plugin');
+      let resolvedSpi = resolvedPlugin;
+      try {
+        resolvedSpi = req.resolve('@barocss/cad/spi');
+      } catch {
+        // fallback to plugin surface
       }
       return {
         cadMainUrl: pathToFileURL(req.resolve('@barocss/cad')).href,
-        cadPluginUrl: pathToFileURL(req.resolve('@barocss/cad/plugin')).href,
+        cadPluginUrl: pathToFileURL(resolvedPlugin).href,
+        cadSpiUrl: pathToFileURL(resolvedSpi).href,
       };
     } catch {
       // try next resolver
@@ -744,8 +759,10 @@ function rewriteCadImportsForSandbox(
   code: string,
   cadMainUrl: string,
   cadPluginUrl: string,
+  cadSpiUrl: string,
 ): string {
   return code
+    .replace(/from\s+['"]@barocss\/cad\/spi['"]/g, `from ${JSON.stringify(cadSpiUrl)}`)
     .replace(/from\s+['"]@barocss\/cad\/plugin['"]/g, `from ${JSON.stringify(cadPluginUrl)}`)
     .replace(/from\s+['"]@barocss\/cad['"]/g, `from ${JSON.stringify(cadMainUrl)}`);
 }
@@ -759,7 +776,7 @@ function executePluginInIsolatedChild(
 ): PluginRuntimeCheckReport {
   const tempDir = mkdtempSync(join(tmpdir(), 'barocss-plugin-verify-'));
   try {
-    const { cadMainUrl, cadPluginUrl } = resolveCadPackagePaths(pluginDir);
+    const { cadMainUrl, cadPluginUrl, cadSpiUrl } = resolveCadPackagePaths(pluginDir);
     const sandboxPluginPath = join(tempDir, 'plugin.mjs');
     const runnerPath = join(tempDir, 'runner.mjs');
     const allowedFetchOrigins = extractAllowedFetchOrigins(permissions);
@@ -771,7 +788,7 @@ function executePluginInIsolatedChild(
 
     writeFileSync(
       sandboxPluginPath,
-      rewriteCadImportsForSandbox(bundleCode, cadMainUrl, cadPluginUrl),
+      rewriteCadImportsForSandbox(bundleCode, cadMainUrl, cadPluginUrl, cadSpiUrl),
       { encoding: 'utf8', mode: 0o600, flag: 'wx' },
     );
 

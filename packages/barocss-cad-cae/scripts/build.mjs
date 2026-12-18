@@ -13,6 +13,7 @@ config.compilerOptions.paths = {
   '@barocss/cad/io': ['../barocss-cad/dist/io/index.d.ts'],
   '@barocss/cad/mesh': ['../barocss-cad/dist/mesh/index.d.ts'],
   '@barocss/cad/plugin': ['../barocss-cad/dist/plugin/index.d.ts'],
+    '@barocss/cad/spi': ['../barocss-cad/dist/spi/index.d.ts'],
 };
 
 rmSync(resolve(root, 'dist'), { recursive: true, force: true });

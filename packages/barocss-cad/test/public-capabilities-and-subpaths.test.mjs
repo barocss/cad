@@ -8,12 +8,13 @@ import * as brepSubpath from '../dist/brep/index.js';
 import * as ioSubpath from '../dist/io/index.js';
 import * as meshSubpath from '../dist/mesh/index.js';
 import * as pluginSubpath from '../dist/plugin/index.js';
+import * as spiSubpath from '../dist/spi/index.js';
 import * as workerSubpath from '../dist/worker/index.js';
 
 test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './worker']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './worker']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
 
   assert.equal(typeof apiSubpath.part, 'function');
   assert.equal(typeof assemblySubpath.createAssembly, 'function');
@@ -27,6 +28,12 @@ test('layered public subpaths expose expected runtime symbols and stable exports
   assert.equal(typeof pluginSubpath.definePartOperation, 'function');
   assert.equal(typeof pluginSubpath.PartOperationRegistry.register, 'function');
   assert.equal(typeof pluginSubpath.kernelDiagnosticOf, 'function');
+  assert.equal(typeof spiSubpath.definePartOperation, 'function');
+  assert.equal(typeof spiSubpath.defineCadPlugin, 'function');
+  assert.equal(typeof spiSubpath.defineCadPluginV3, 'function');
+  assert.equal(typeof spiSubpath.PartOperationRegistry.register, 'function');
+  assert.equal(typeof spiSubpath.kernelDiagnosticOf, 'function');
+  assert.equal('booleanAnalytic' in spiSubpath, false);
   assert.equal(typeof workerSubpath.createCadWorkerClient, 'function');
   assert.equal(typeof brepSubpath.queryFaceEditCapabilities, 'function');
   assert.equal(typeof brepSubpath.applyExactSemicylinderFaceEdit, 'function');

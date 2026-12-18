@@ -1,0 +1,80 @@
+{
+  "name": "@barocss/cad-solver",
+  "version": "0.5.48",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "2D/3D geometric constraint solver (GCS), planar region & vector-network topology solver, freehand ink constraint inference, and SE(3) assembly mate solver",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-solver"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-solver#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./sketch": {
+      "types": "./src/sketch.ts",
+      "import": "./src/sketch.ts"
+    },
+    "./assembly": {
+      "types": "./src/assembly.ts",
+      "import": "./src/assembly.ts"
+    },
+    "./ink": {
+      "types": "./src/ink.ts",
+      "import": "./src/ink.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./sketch": {
+        "types": "./dist/sketch.d.ts",
+        "import": "./dist/sketch.js"
+      },
+      "./assembly": {
+        "types": "./dist/assembly.d.ts",
+        "import": "./dist/assembly.js"
+      },
+      "./ink": {
+        "types": "./dist/ink.d.ts",
+        "import": "./dist/ink.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:library": "node ../../scripts/build-workspace-tsc.mjs --clean-dist",
+    "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-solver.tsbuildinfo",
+    "lint": "eslint src",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.4",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.2"
+  }
+}

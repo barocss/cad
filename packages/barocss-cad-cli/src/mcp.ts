@@ -47,14 +47,14 @@ import {
 import type { CollisionOverride, PhysicalOverride } from '@barocss/cad-model/doc/physicalOverride';
 import { applyInlineParamDefinition, parseInlineParamDefinition } from '@barocss/cad-model/engine/inlineParameter';
 import { resolveShopTree } from '@barocss/cad-model/engine/shopRows';
-import { dispatchTool, type ChatState } from '@barocss/cad-model/chat/tools';
+import { dispatchTool, type ChatState } from '@barocss/cad-agent/tools';
 import {
   exportTimelineScript,
   replayTimelineScript,
   type TimelineScriptDocument,
   type TimelineScriptFormat,
-} from '@barocss/cad-model/chat/timelineScript';
-import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
+} from '@barocss/cad-agent/timeline';
+import { renderViews, type PictureCamera, type PictureViewId } from '@barocss/cad-agent/views';
 import {
   executeDeleteFaceHealAction,
   executeInverseEditAction,
@@ -149,7 +149,7 @@ import {
   writeAtomicBytes,
   type CliRefusal,
 } from './refusal.ts';
-import type { DefinedCadPlugin } from '@barocss/cad/plugin';
+import type { DefinedCadPlugin } from '@barocss/cad/spi';
 import {
   WasmPluginApprovalStore,
   WasmPluginError,
@@ -189,7 +189,7 @@ export interface McpOptions {
   stepLogPath?: string;
   /** Optional plugin paths or package specifiers to load & register (`--plugin`). */
   pluginSpecifiers?: readonly string[];
-  /** Optional programmatic `@barocss/cad/plugin` v2 definitions to register on startup. */
+  /** Optional programmatic `@barocss/cad/spi` v2 definitions to register on startup. */
   plugins?: readonly DefinedCadPlugin[];
   /** Whether to also load specifiers from `BAROCSS_CAD_PLUGINS` env var (default `true`). */
   loadEnvPlugins?: boolean;

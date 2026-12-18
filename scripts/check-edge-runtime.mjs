@@ -30,7 +30,7 @@ const NODE_BUILTINS = new Set([
 
 /** All 13 browser/edge-safe publishable SDK packages (excludes Node CLI `@barocss/cad-cli`). */
 export const EDGE_SAFE_PACKAGES = Object.freeze([
-  { name: '@barocss/cad', dir: 'packages/barocss-cad', entry: 'dist/index.js', subpaths: ['dist/api/index.js', 'dist/assembly/index.js', 'dist/brep/index.js', 'dist/io/index.js', 'dist/mesh/index.js', 'dist/worker/index.js'] },
+  { name: '@barocss/cad', dir: 'packages/barocss-cad', entry: 'dist/index.js', subpaths: ['dist/api/index.js', 'dist/assembly/index.js', 'dist/brep/index.js', 'dist/io/index.js', 'dist/mesh/index.js', 'dist/spi/index.js', 'dist/worker/index.js'] },
   { name: '@barocss/cad-projection', dir: 'packages/barocss-cad-projection', entry: 'dist/index.js', subpaths: ['dist/pdf.js', 'dist/dxf.js'] },
   { name: '@barocss/cad-sheet', dir: 'packages/barocss-cad-sheet', entry: 'dist/index.js' },
   { name: '@barocss/cad-frames', dir: 'packages/barocss-cad-frames', entry: 'dist/index.js' },
@@ -42,6 +42,9 @@ export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/viewer', dir: 'packages/barocss-viewer', entry: 'dist/index.js' },
   { name: '@barocss/cad-react', dir: 'packages/barocss-cad-react', entry: 'dist/index.js' },
   { name: '@barocss/cad-model', dir: 'packages/barocss-cad-model', entry: 'dist/doc.js', subpaths: ['dist/api.js', 'dist/engine.js'] },
+  { name: '@barocss/cad-solver', dir: 'packages/barocss-cad-solver', entry: 'dist/index.js', subpaths: ['dist/sketch.js', 'dist/assembly.js', 'dist/ink.js'] },
+  { name: '@barocss/cad-drawing', dir: 'packages/barocss-cad-drawing', entry: 'dist/index.js', subpaths: ['dist/sheets.js', 'dist/views.js', 'dist/issues.js', 'dist/io.js'] },
+  { name: '@barocss/cad-agent', dir: 'packages/barocss-cad-agent', entry: 'dist/index.js', subpaths: ['dist/tools.js', 'dist/schemas.js', 'dist/spec.js', 'dist/brief.js', 'dist/timeline.js'] },
   { name: '@barocss/plugin-runtime', dir: 'packages/barocss-plugin-runtime', entry: 'dist/index.js' },
 ]);
 

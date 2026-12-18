@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
+import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/spi';
 import * as coreCad from '@barocss/cad';
 import {
   AssemblyStreamingCache,

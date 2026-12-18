@@ -108,18 +108,16 @@
     "@barocss/cad-cae": "workspace:*",
     "@barocss/cad-frames": "workspace:*",
     "@barocss/cad-interop": "workspace:*",
-    "@barocss/cad-projection": "workspace:*",
     "@barocss/cad-parts": "workspace:*",
+    "@barocss/cad-projection": "workspace:*",
     "@barocss/cad-sheet": "workspace:*",
+    "@barocss/cad-solver": "workspace:*",
     "@barocss/physics": "workspace:*",
-    "@barocss/plugin-ai-diff": "workspace:*",
-    "@barocss/plugin-convergent-mesh": "workspace:*",
-    "@barocss/plugin-lattice-3mf": "workspace:*",
-    "@barocss/plugin-vcarve-text": "workspace:*",
     "zod": "4.6.5"
   },
   "devDependencies": {
-    "typescript": "5.9.2",
-    "@types/node": "26.6.4"
+    "@barocss/plugin-convergent-mesh": "workspace:*",
+    "@types/node": "26.6.4",
+    "typescript": "5.9.2"
   }
 }

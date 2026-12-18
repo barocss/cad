@@ -12,7 +12,7 @@ import {
   type GoalSeekOptions,
   type GoalSeekResult,
 } from '@barocss/cad-model/engine';
-import { checkSpec, modelHash } from '@barocss/cad-model/chat';
+import { checkSpec, modelHash } from '@barocss/cad-agent/spec';
 
 type OptimizationSpecReport = Awaited<ReturnType<typeof checkSpec>>;
 type OptimizationEvaluate = Parameters<typeof checkSpec>[2];

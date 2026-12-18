@@ -1,4 +1,4 @@
-import { encodePngBytes, renderPictureView, type PictureCamera, type PictureViewId } from '@barocss/cad-model/chat/views';
+import { encodePngBytes, renderPictureView, type PictureCamera, type PictureViewId } from '@barocss/cad-agent/views';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { sha256Hex } from '@barocss/cad-model/util/digest';

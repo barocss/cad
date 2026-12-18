@@ -12,7 +12,7 @@ import {
   type KernelOpRunReport,
   type RegisteredCandidateRecord,
 } from '../src/kernelOpLifecycle.ts';
-import type { ShadowCandidateSummary, ShadowDiffReport, ShadowPromotionDecision } from '@barocss/cad/plugin';
+import type { ShadowCandidateSummary, ShadowDiffReport, ShadowPromotionDecision } from '@barocss/cad/spi';
 
 test('#4601: MCP lifecycle loop registers candidate, runs rescue in sandbox, and queries reports + promotion gate', async () => {
   assert.ok(KERNEL_OP_LIFECYCLE_TOOL_NAMES.includes('kernel_op_register_candidate'));

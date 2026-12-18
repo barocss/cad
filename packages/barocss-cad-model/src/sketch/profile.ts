@@ -1,7 +1,7 @@
 // Sketch geometry shared by the viewport, the sketch panel and Finish sketch.
 // An outline is a closed chain of points; segment i runs from point i to point i+1 and is a line
 // (bulge 0) or a circular arc. Bulge is the DXF convention: tan(sweep / 4), positive = counter-clockwise.
-import { diagnoseXYNumericalSketchMobility, solveXYNumericalSketchPoints, type XYNumericalSketchDocumentV0 } from '@barocss/cad';
+import { diagnoseXYNumericalSketchMobility, solveXYNumericalSketchPoints, type XYNumericalSketchDocumentV0 } from '@barocss/cad-solver/sketch';
 import { ruleTerms, type SketchRule } from './terms';
 import type { SketchLinearPattern } from './linearPattern';
 import { rectilinearConflict } from './conflict';

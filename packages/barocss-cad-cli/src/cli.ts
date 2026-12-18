@@ -5,14 +5,14 @@ import {
   replayTimelineScript,
   TIMELINE_SCRIPT_SCHEMA,
   type TimelineScriptFormat,
-} from '@barocss/cad-model/chat/timelineScript';
+} from '@barocss/cad-agent/timeline';
 import { cadCommandRegistry } from '@barocss/cad-model/commands/commandRegistry';
 import {
   COMMAND_SCRIPT_SCHEMA,
   exportDocumentToCommandScript,
   runCommandScript,
 } from '@barocss/cad-model/commands/commandScript';
-import { dispatchTool } from '@barocss/cad-model/chat/tools';
+import { dispatchTool } from '@barocss/cad-agent/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';

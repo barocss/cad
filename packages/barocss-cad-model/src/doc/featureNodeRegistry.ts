@@ -10,7 +10,7 @@ import type {
   FeatureNodeCategory,
   FeatureNodeNamedRefSpec,
   FeatureNodeSpec,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 import type { ModelNode } from './nodeTypes';
 
 export type { FeatureNodeCategory, FeatureNodeNamedRefSpec, FeatureNodeSpec };

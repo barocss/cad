@@ -38,6 +38,9 @@ export const STRICT_ZERO_LAYER0_DIRS = new Set(LAYER0_DIRS);
 export const HARD_FORBIDDEN_INTERNAL_DIRS = new Set(['part', 'io']);
 
 export const FORBIDDEN_DOMAIN_PACKAGES = Object.freeze([
+  '@barocss/cad-solver',
+  '@barocss/cad-drawing',
+  '@barocss/cad-agent',
   '@barocss/cad-parts',
   '@barocss/cad-sheet',
   '@barocss/cad-frames',

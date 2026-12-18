@@ -11,15 +11,15 @@ import {
 } from '@barocss/cad';
 import { interference } from '@barocss/cad-model/analysis/analysis';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
-import { draftWarning, unconfirmed, unitAssumptions } from '@barocss/cad-model/chat/drafts';
-import { checkSpec } from '@barocss/cad-model/chat/spec';
+import { draftWarning, unconfirmed, unitAssumptions } from '@barocss/cad-agent/brief';
+import { checkSpec } from '@barocss/cad-agent/spec';
 import type { PartInstance, StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, snapshotOf, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { matMul, rotationMatrix } from '@barocss/cad-model/engine/placement';
-import { drawingInputs } from '@barocss/cad-model/drawing/inputs';
-import { drawingIssues, issueContext } from '@barocss/cad-model/drawing/issues';
-import { sheetsIssues } from '@barocss/cad-model/drawing/sheetSet';
-import { readDrawing } from '@barocss/cad-model/drawing/types';
+import { drawingInputs } from '@barocss/cad-drawing/issues';
+import { drawingIssues, issueContext } from '@barocss/cad-drawing/issues';
+import { sheetsIssues } from '@barocss/cad-drawing/sheets';
+import { readDrawing } from '@barocss/cad-drawing/sheets';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import {

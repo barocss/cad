@@ -28,7 +28,7 @@ import { registerDirectMoveEdgeOperation } from './directMoveEdgeOp';
 import { extractSketchEdgeChain, type SketchEdgeSource } from './sketchEdgeExtract';
 import { isBuiltinNodeKind, isPluginNodeRegistered, isValidFallbackBrep, type PluginNodeFallbackSnapshot } from '../doc/pluginNodeResolve';
 import { getFeatureNodeSpec } from '../doc/featureNodeRegistry';
-import { PartOperationRegistry, registerPartOperation } from '@barocss/cad/plugin';
+import { PartOperationRegistry, registerPartOperation } from '@barocss/cad/spi';
 import { cross, dot, unit } from './vec3';
 import { bearingContextOf, bearingDependencyKey, bearingHousingRef, bearingHousingTarget, withBearingContext } from './bearingContext';
 import { bearingInExternalHousing } from './bearingHousing';

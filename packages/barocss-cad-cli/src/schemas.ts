@@ -1,11 +1,11 @@
 import { commands, type Command, type Ctx, type Field } from '@barocss/cad-model/app/commands';
-import { annotationsOf, outputSchemaOf, type JsonSchema, type ToolAnnotations } from '@barocss/cad-model/chat/contract';
-import { CHAT_COMMANDS, COMMAND_DOCS } from '@barocss/cad-model/chat/part/features';
-import { TOOLS } from '@barocss/cad-model/chat/toolDefinitions';
-import { TOOLS_V2 } from '@barocss/cad-model/chat/toolset';
+import { annotationsOf, outputSchemaOf, type JsonSchema, type ToolAnnotations } from '@barocss/cad-agent/schemas';
+import { CHAT_COMMANDS, COMMAND_DOCS } from '@barocss/cad-agent/schemas';
+import { TOOLS } from '@barocss/cad-agent/schemas';
+import { TOOLS_V2 } from '@barocss/cad-agent/schemas';
 import { cadCommandRegistry, type CadCommandMetadata } from '@barocss/cad-model/commands/commandRegistry';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
-import { coreToolJsonSchemas } from '@barocss/cad-model/schema/tools';
+import { coreToolJsonSchemas } from '@barocss/cad-agent/schemas';
 import { DOMAIN_SKILL_TOPICS } from './skills.ts';
 
 export interface StructuredMcpToolSpec {

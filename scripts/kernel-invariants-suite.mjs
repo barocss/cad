@@ -24,6 +24,9 @@ const PACKAGES_DIR = join(ROOT, 'packages');
 
 const PACKAGE_DIST_MAP = new Map([
   ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
+  ['@barocss/cad-solver', join(PACKAGES_DIR, 'barocss-cad-solver/dist')],
+  ['@barocss/cad-drawing', join(PACKAGES_DIR, 'barocss-cad-drawing/dist')],
+  ['@barocss/cad-agent', join(PACKAGES_DIR, 'barocss-cad-agent/dist')],
   ['@barocss/cad-model', join(PACKAGES_DIR, 'barocss-cad-model/dist')],
   ['@barocss/cad-sheet', join(PACKAGES_DIR, 'barocss-cad-sheet/dist')],
   ['@barocss/cad-frames', join(PACKAGES_DIR, 'barocss-cad-frames/dist')],

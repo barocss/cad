@@ -8,6 +8,7 @@ config.compilerOptions.rootDir = './src';
 config.compilerOptions.paths = {
   '@barocss/cad': ['../barocss-cad/dist/index.d.ts'],
   '@barocss/cad/plugin': ['../barocss-cad/dist/plugin/index.d.ts'],
+    '@barocss/cad/spi': ['../barocss-cad/dist/spi/index.d.ts'],
 };
 
 rmSync(resolve(root, 'dist'), { recursive: true, force: true });

@@ -1,5 +1,5 @@
 /**
- * Dynamic `@barocss/cad/plugin` v2 tool discovery & execution for `@barocss/cad-cli` MCP server.
+ * Dynamic `@barocss/cad/spi` v2 tool discovery & execution for `@barocss/cad-cli` MCP server.
  *
  * Supports:
  * - CLI `--plugin <path-or-specifier>` (repeatable)
@@ -28,7 +28,7 @@ import {
   type DefinedCadPlugin,
   type PluginJsonSchema,
   type PluginMcpToolSchema,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 
 export interface McpPluginToolDescriptor {
   readonly name: string;
@@ -279,7 +279,7 @@ async function importLocalPluginFile(filePath: string): Promise<Record<string, u
 }
 
 /**
- * Dynamically load a `@barocss/cad/plugin` v2 module from a local file path, plugin directory,
+ * Dynamically load a `@barocss/cad/spi` v2 module from a local file path, plugin directory,
  * `file://` URL, or installed npm package specifier.
  */
 export async function loadCadPluginFromSpecifier(
@@ -315,7 +315,7 @@ export async function loadCadPluginFromSpecifier(
   const candidate = mod.default ?? mod.plugin;
   if (!isDefinedCadPlugin(candidate)) {
     throw new TypeError(
-      `Plugin "${trimmed}" does not export a valid @barocss/cad/plugin v2 DefinedCadPlugin (expected default or named \`plugin\` export with spiVersion: 2)`,
+      `Plugin "${trimmed}" does not export a valid @barocss/cad/spi v2 DefinedCadPlugin (expected default or named \`plugin\` export with spiVersion: 2)`,
     );
   }
   return candidate;
@@ -337,7 +337,7 @@ function collectCandidatePlugins(
 }
 
 /**
- * Discover all MCP tool definitions currently exposed by registered `@barocss/cad/plugin` v2
+ * Discover all MCP tool definitions currently exposed by registered `@barocss/cad/spi` v2
  * plugins in `CadPluginRegistry` (plus any dispatcher-local `extraPlugins`).
  */
 export function discoverPluginMcpTools(
@@ -461,7 +461,7 @@ export function executePluginMcpTool(
   }
 
   // Bridge dual-module-graph registrations cleanly when an external ESM plugin imported a
-  // different physical copy of `@barocss/cad/plugin` than this CLI host.
+  // different physical copy of `@barocss/cad/spi` than this CLI host.
   let tempDispose: (() => void) | null = null;
   if (!PartOperationRegistry.has(matchedOpKind)) {
     tempDispose = PartOperationRegistry.register(matchedOpKind, matchedHandler, {

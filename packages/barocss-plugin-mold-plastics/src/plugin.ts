@@ -1,13 +1,13 @@
 /**
- * Official `@barocss/cad/plugin` SPI v3 manifest for `@barocss/plugin-mold-plastics`.
+ * Official `@barocss/cad/spi` SPI v3 manifest for `@barocss/plugin-mold-plastics`.
  *
- * Depends strictly one-way on public `@barocss/cad` / `@barocss/cad/plugin` exports.
+ * Depends strictly one-way on public `@barocss/cad` / `@barocss/cad/spi` exports.
  */
 import {
   PLUGIN_SPI_V3_VERSION,
   defineCadPluginV3,
   type CadPluginV3,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 import {
   buildMoldPartingAndShutOffs,
   buildMoldToolingSplit,

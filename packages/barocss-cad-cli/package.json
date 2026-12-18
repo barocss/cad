@@ -52,10 +52,17 @@
   },
   "dependencies": {
     "@barocss/cad": "workspace:*",
+    "@barocss/cad-agent": "workspace:*",
     "@barocss/cad-cae": "workspace:*",
+    "@barocss/cad-drawing": "workspace:*",
     "@barocss/cad-model": "workspace:*",
     "@barocss/cad-projection": "workspace:*",
-    "@barocss/plugin-runtime": "workspace:*"
+    "@barocss/cad-solver": "workspace:*",
+    "@barocss/plugin-ai-diff": "workspace:*",
+    "@barocss/plugin-convergent-mesh": "workspace:*",
+    "@barocss/plugin-lattice-3mf": "workspace:*",
+    "@barocss/plugin-runtime": "workspace:*",
+    "@barocss/plugin-vcarve-text": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "26.6.4",
