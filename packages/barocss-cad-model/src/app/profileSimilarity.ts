@@ -849,8 +849,4 @@ export function insertSimilarPartCopy(
 export {
   PROFILE_SIMILARITY_DESCRIPTOR_VERSION,
   PROFILE_SIMILARITY_MANUFACTURING_NOTICE,
-  type ProfileSimilarityCandidate,
-  type ProfileSimilarityIndex,
-  type ProfileSimilarityMode,
-  type ProfileSimilarityQueryResult,
 };
