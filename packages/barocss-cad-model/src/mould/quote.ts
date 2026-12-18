@@ -6,7 +6,7 @@
 // called complete while anything is.
 import type { StudioDoc } from '../doc/types';
 import { exportStudioStep, type BodyResult } from '../engine/evaluate';
-import { lookOf, partMaterial } from '../app/bodies';
+import { lookOf, partMaterial } from '../util/bodyLook';
 import { massBoundOf, massProperties } from '../analysis/analysis';
 import { materialData, processProfile } from '../doc/materials';
 import { printability, type PrintabilityReport } from '../print/rules';

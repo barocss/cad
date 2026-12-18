@@ -3,7 +3,7 @@
 // accepted geometry by stable side/vertex IDs (`polygon.ids` / `sideTags.outer`), never by bare array index.
 import type { P2 } from './profile';
 import { withIds } from './entityIds';
-import { commitDimension, distanceKey, isSettled, removeConstraint, type EditResult, type Polygon } from './rules';
+import { commitDimension, distanceKey, isSettled, removeConstraint, type EditResult, type Polygon } from './rulesCore';
 
 import type { ReferenceDimensionKind, SketchReferenceDimension } from '../doc/sketchTypes';
 export type { ReferenceDimensionKind, SketchReferenceDimension } from '../doc/sketchTypes';

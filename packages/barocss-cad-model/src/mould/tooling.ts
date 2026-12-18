@@ -13,7 +13,7 @@ import type { StudioDoc, Axis } from '../doc/types';
 import { withNode } from '../doc/graph';
 import { evaluateDoc, partBreps, type BodyResult } from '../engine/evaluate';
 import type { Vec3 } from '../engine/mesh';
-import { refOf } from '../app/bodyRef';
+import { refOf } from '../doc/bodyRef';
 import { pointTriangleDistance2, rayHit, triangleBvh } from '@barocss/cad';
 import { partingLine, type Half, type PartingReport } from './parting';
 import type { UndercutRegion } from './undercut';

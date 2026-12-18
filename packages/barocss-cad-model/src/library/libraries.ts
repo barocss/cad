@@ -17,7 +17,7 @@ import tslot20 from './builtin/tslot-20.json';
 import enclosure from './builtin/enclosure.json';
 import { checkLibraryForSharing, estimateCount, licenseOf, sharingRefusal, type LibraryCheck } from './sharing';
 import { materialContext, materialData } from './materials';
-import { materialIdOf } from '../app/bodies';
+import { materialIdOf } from '../util/bodyLook';
 import { tslotInterfaces } from '../frames/interfaces';
 import { castingProfileOf } from '../engine/castingRuleRows';
 import { nextFreeId } from '../util/ids';

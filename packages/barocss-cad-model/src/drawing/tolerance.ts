@@ -15,7 +15,7 @@
 // assumption, said so). A ± tolerance with the same effect on each of two axes is T / (2√2) (the square inside the
 // round zone). Values are rounded down to 0.01 mm (tighter, never looser). Holes the data does not place: an estimate.
 import { axisOf, holesOf } from './auto';
-import { sizeForHole, type FastenerSizes } from '../app/fasteners';
+import { sizeForHole, type FastenerSizes } from '../util/fasteners';
 import { datumMarks, projectionOf } from './sheet';
 import { presetFor } from './standard';
 import { fixAll, issueContext, marksClear, type IssueContext, type SheetInputs } from './issues';

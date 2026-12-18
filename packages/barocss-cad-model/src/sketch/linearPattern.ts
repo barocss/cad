@@ -2,7 +2,7 @@
 // The seed circle and pattern definition are the sole authority: derived copies
 // (ordinals 1..count-1) are recomputed from the seed and never stored as independent circles.
 import { insideRing, segmentDistance } from '../engine/geom2';
-import { sampleOutline, type P2 } from './profile';
+import { sampleOutline, type P2 } from './outlineGeometry';
 
 import type { SketchLinearPattern } from '../doc/sketchTypes';
 export type { SketchLinearPattern, SketchPatternAxis } from '../doc/sketchTypes';

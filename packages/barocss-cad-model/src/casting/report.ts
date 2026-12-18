@@ -7,7 +7,7 @@ import { unitVec3 as unit } from '../util/math-helpers-internal.js';
 // for the process is unknown and said so.
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { partMaterial } from '../app/bodies';
+import { partMaterial } from '../util/bodyLook';
 import { materialData, type CastFamily, type ProcessProfile, type ProcessThreshold } from '../doc/materials';
 import { castingProfileOf, hasCastingRules, noCastingRules } from '../engine/castingRuleRows';
 import { wallsOf } from '../mould/walls';

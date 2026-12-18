@@ -3,7 +3,7 @@
 // diameter) the same way round its tap drill — hidden lines along a bore seen from the side, clipped to
 // effective thread depth with a thin termination line when partial, plus ISO/ANSI callout annotations (#3858).
 import type { BrepProjection } from '@barocss/cad';
-import type { FaceThread } from '../app/threads';
+import type { FaceThread } from '../util/threads';
 import type { Mark } from './sheet';
 import { toSheet, type ViewPlacement } from './views';
 import type { XY } from './types';

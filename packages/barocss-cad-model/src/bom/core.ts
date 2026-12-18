@@ -7,7 +7,7 @@ import { toPartDocument } from '../engine/part';
 import type { PartInstance, StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import { massBoundOf, massProperties } from '../analysis/analysis';
-import { materialIdOf, partMaterial } from '../app/bodies';
+import { materialIdOf, partMaterial } from '../util/bodyLook';
 import { bodyLookOf as lookOf } from '../doc/lookKey';
 import { validatePhysicalOverride, type PhysicalProvenance } from '../doc/physicalOverride';
 import { elementLines, madeBodies } from '../engine/elements';
@@ -19,7 +19,7 @@ import { r6 } from '../util/round';
 import { looksDocOf } from '../assembly/looks';
 import { cutDocOf, withCutNodes } from '../assembly/cuts';
 import { cutShapeOf } from '../engine/assemblyCut';
-import { rootOf } from '../app/lookKey';
+import { rootOf } from '../doc/lookKey';
 import { refusal } from '../engine/refusal';
 
 // Equal feature text can resolve different local/parent rows. Compare the converted geometry for row-backed parts.

@@ -9,7 +9,7 @@
 // axes, points.
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { partMaterial } from '../app/bodies';
+import { partMaterial } from '../util/bodyLook';
 import { materialData, type ProcessProfile } from '../doc/materials';
 import { wallsOf } from '../mould/walls';
 import { accessOf, type Access } from './access';

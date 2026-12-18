@@ -1,4 +1,4 @@
-import { duplicateBody } from '../chat/features';
+import { duplicateBody } from '../engine/featureDuplicate';
 import { circularPatternCountRange, circularPatternStep } from '../engine/circularPatternSpan';
 import { withNode } from '../doc/graph';
 import type { Axis } from '../doc/types';

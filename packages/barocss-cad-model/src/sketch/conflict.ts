@@ -14,7 +14,8 @@
 // So s = 4t contains every equation's acceptance region (the audit measured the largest kernel-accepted
 // deviation at 0.696·s). A conflict of the relaxed system therefore proves that no configuration the kernel
 // could accept exists.
-import { inferredHV, type OutlineConstraints, type P2 } from './profile';
+import { inferredHV, type P2 } from './outlineGeometry';
+import type { OutlineConstraints } from './profile';
 
 export type ConflictProof = { proven: true } | { proven: false; why: 'outside-class' | 'feasible' | 'budget' };
 

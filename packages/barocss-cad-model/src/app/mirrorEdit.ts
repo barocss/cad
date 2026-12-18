@@ -3,7 +3,7 @@ import type { StudioDoc } from '../doc/types';
 import { evaluateDoc } from '../engine/evaluate';
 import { bodyKeyFor } from '../doc/ids';
 import { refusal } from '../engine/refusal';
-import { replaceRange } from '../chat/features';
+import { replaceRange } from '../engine/featureDuplicate';
 import { canonical } from '../util/revision';
 import { appendMirrorRecipe, mirrorRecipeValues } from './mirrorRecipe';
 import type { Command, Field } from './commands';

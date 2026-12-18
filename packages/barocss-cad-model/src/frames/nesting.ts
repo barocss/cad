@@ -7,7 +7,7 @@
 // that, or the search's node budget spent, by first-fit-decreasing, its gap to the lower bound said. The waste is exact:
 // the bars' length less the pieces' and the kerfs'.
 import type { FrameStockRow, StudioDoc } from '../doc/types';
-import type { PartCutList } from '../app/cutList';
+import type { PartCutList } from '../util/cutList';
 
 export type { FrameStockRow };
 export interface NestPiece { readonly item: number; readonly key: string; readonly name: string; readonly section: string; readonly length: number }

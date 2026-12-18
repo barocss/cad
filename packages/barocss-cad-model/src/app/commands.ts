@@ -48,7 +48,7 @@ import { extendedConstructionPlaneCommands } from './constructionPlaneCommands';
 import { fastenerCommand } from './fasteners';
 import { mountCommand } from './mounts';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
-import { duplicateBody } from '../chat/features';
+import { duplicateBody } from '../engine/featureDuplicate';
 import { HOLE_PLANE, type Axis, type HolePattern, type ModelNode } from '../doc/types';
 import { withNode } from '../doc/graph';
 import { planeText } from '../doc/labels';

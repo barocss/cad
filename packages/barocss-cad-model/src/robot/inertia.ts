@@ -16,11 +16,11 @@ import {
 } from '../doc/physicalOverride';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { lookOf, materialIdOf } from '../app/bodyLook';
+import { lookOf, materialIdOf } from '../util/bodyLook';
 import { MATERIALS_DATA, materialData, materialOf, type WebSource } from '../doc/materials';
 import { rotationMatrix } from '../engine/placement';
 import type { JointTree } from './joints';
-import { KERNEL_DENSITY } from '../app/mass';
+import { KERNEL_DENSITY } from '../util/mass';
 
 // (The one Mat3, engine/placement's: 9 numbers, row-major, its columns the frame's axes.)
 import type { Mat3 } from '../engine/placement';
