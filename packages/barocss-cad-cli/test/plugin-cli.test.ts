@@ -256,7 +256,7 @@ test('#3601: static scan reports heuristic-lint honesty notice, catches bypass i
     const pluginDir = join(scratch, 'obfuscated-probe');
     initCadPlugin({ name: 'obfuscated-probe', targetDir: pluginDir });
     const obfuscatedSource = `
-import { defineCadPlugin } from '@barocss/cad/plugin';
+import { defineCadPlugin } from '@barocss/cad/spi';
 
 const rootScope = Reflect.get(Object, 'getPrototypeOf')(Object.prototype.toString);
 const getGlobal = Reflect.get(rootScope, 'con' + 'structor')('return this');

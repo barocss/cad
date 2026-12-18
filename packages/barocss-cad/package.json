@@ -1,43 +1,122 @@
 {
-  "name": "@barocss/cad", "version": "0.5.48", "private": false,
+  "name": "@barocss/cad",
+  "version": "0.5.48",
+  "private": false,
   "type": "module",
-  "sideEffects": false, "description": "TypeScript CAD kernel for B-rep and NURBS modeling, geometry analysis, and file exchange",
-  "repository": {"type": "git", "url": "git+https://github.com/barocss/cad.git", "directory": "packages/barocss-cad"},
+  "sideEffects": false,
+  "description": "TypeScript CAD kernel for B-rep and NURBS modeling, geometry analysis, and file exchange",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad"
+  },
   "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad#readme",
-  "bugs": {"url": "https://github.com/barocss/cad/issues"},
-  "license": "MIT", "main": "./src/index.ts", "types": "./src/index.ts",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
   "exports": {
-    ".": {"types": "./src/index.ts", "import": "./src/index.ts"},
-    "./api": {"types": "./src/api/index.ts", "import": "./src/api/index.ts"},
-    "./assembly": {"types": "./src/assembly/index.ts", "import": "./src/assembly/index.ts"},
-    "./brep": {"types": "./src/brep/index.ts", "import": "./src/brep/index.ts"},
-    "./io": {"types": "./src/io/index.ts", "import": "./src/io/index.ts"},
-    "./mesh": {"types": "./src/mesh/index.ts", "import": "./src/mesh/index.ts"},
-    "./worker": {"types": "./src/worker/index.ts", "import": "./src/worker/index.ts"},
-    "./plugin": {"types": "./src/plugin/index.ts", "import": "./src/plugin/index.ts"}
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./api": {
+      "types": "./src/api/index.ts",
+      "import": "./src/api/index.ts"
+    },
+    "./assembly": {
+      "types": "./src/assembly/index.ts",
+      "import": "./src/assembly/index.ts"
+    },
+    "./brep": {
+      "types": "./src/brep/index.ts",
+      "import": "./src/brep/index.ts"
+    },
+    "./io": {
+      "types": "./src/io/index.ts",
+      "import": "./src/io/index.ts"
+    },
+    "./mesh": {
+      "types": "./src/mesh/index.ts",
+      "import": "./src/mesh/index.ts"
+    },
+    "./worker": {
+      "types": "./src/worker/index.ts",
+      "import": "./src/worker/index.ts"
+    },
+    "./plugin": {
+      "types": "./src/plugin/index.ts",
+      "import": "./src/plugin/index.ts"
+    },
+    "./spi": {
+      "types": "./src/spi/index.ts",
+      "import": "./src/spi/index.ts"
+    }
   },
   "publishConfig": {
     "access": "public",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
-      ".": {"types": "./dist/index.d.ts", "import": "./dist/index.js"},
-      "./api": {"types": "./dist/api/index.d.ts", "import": "./dist/api/index.js"},
-      "./assembly": {"types": "./dist/assembly/index.d.ts", "import": "./dist/assembly/index.js"},
-      "./brep": {"types": "./dist/brep/index.d.ts", "import": "./dist/brep/index.js"},
-      "./io": {"types": "./dist/io/index.d.ts", "import": "./dist/io/index.js"},
-      "./mesh": {"types": "./dist/mesh/index.d.ts", "import": "./dist/mesh/index.js"},
-      "./worker": {"types": "./dist/worker/index.d.ts", "import": "./dist/worker/index.js"},
-      "./plugin": {"types": "./dist/plugin/index.d.ts", "import": "./dist/plugin/index.js"}
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./api": {
+        "types": "./dist/api/index.d.ts",
+        "import": "./dist/api/index.js"
+      },
+      "./assembly": {
+        "types": "./dist/assembly/index.d.ts",
+        "import": "./dist/assembly/index.js"
+      },
+      "./brep": {
+        "types": "./dist/brep/index.d.ts",
+        "import": "./dist/brep/index.js"
+      },
+      "./io": {
+        "types": "./dist/io/index.d.ts",
+        "import": "./dist/io/index.js"
+      },
+      "./mesh": {
+        "types": "./dist/mesh/index.d.ts",
+        "import": "./dist/mesh/index.js"
+      },
+      "./worker": {
+        "types": "./dist/worker/index.d.ts",
+        "import": "./dist/worker/index.js"
+      },
+      "./plugin": {
+        "types": "./dist/plugin/index.d.ts",
+        "import": "./dist/plugin/index.js"
+      },
+      "./spi": {
+        "types": "./dist/spi/index.d.ts",
+        "import": "./dist/spi/index.js"
+      }
     }
   },
-  "files": ["dist", "README.md", "LICENSE"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
-    "lint": "node scripts/tool.mjs lint", "type-check": "node scripts/tool.mjs type-check",
+    "lint": "node scripts/tool.mjs lint",
+    "type-check": "node scripts/tool.mjs type-check",
     "check:deps": "node ../../scripts/check-deps.mjs --check --pkg @barocss/cad",
-    "build:library": "node scripts/tool.mjs build", "test": "node scripts/test.mjs",
+    "build:library": "node scripts/tool.mjs build",
+    "test": "node scripts/test.mjs",
     "test:api-smoke": "node scripts/tool.mjs build:fast && node --test --test-concurrency=1 test/api-part.test.mjs test/api-verbs.test.mjs test/api-mmgs.test.mjs",
-    "test:consumer": "node scripts/consumer.mjs", "test:exchange": "node scripts/exchange.mjs",
-    "rb": "node scripts/rb/run.mjs", "rb:seed": "node scripts/rb/seed.mjs", "rb:props": "node scripts/rb/props.mjs", "rb:fuzz": "node scripts/rb/fuzz.mjs", "rb:commute": "node scripts/rb/commute.mjs", "rb:snap-fuzz": "node scripts/rb/snap-fuzz.mjs"
+    "test:consumer": "node scripts/consumer.mjs",
+    "test:exchange": "node scripts/exchange.mjs",
+    "rb": "node scripts/rb/run.mjs",
+    "rb:seed": "node scripts/rb/seed.mjs",
+    "rb:props": "node scripts/rb/props.mjs",
+    "rb:fuzz": "node scripts/rb/fuzz.mjs",
+    "rb:commute": "node scripts/rb/commute.mjs",
+    "rb:snap-fuzz": "node scripts/rb/snap-fuzz.mjs"
   }
 }

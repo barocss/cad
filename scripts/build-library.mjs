@@ -30,6 +30,7 @@ const SHARED_BUILD_SCRIPTS = Object.freeze([
 
 const LIBRARIES = Object.freeze([
   { id: 'barocss-cad', dir: 'packages/barocss-cad', deps: [] },
+  { id: 'barocss-cad-solver', dir: 'packages/barocss-cad-solver', deps: ['barocss-cad'] },
   { id: 'barocss-cad-cae', dir: 'packages/barocss-cad-cae', deps: ['barocss-cad'] },
   { id: 'barocss-cad-frames', dir: 'packages/barocss-cad-frames', deps: ['barocss-cad'] },
   { id: 'barocss-cad-sheet', dir: 'packages/barocss-cad-sheet', deps: ['barocss-cad'] },
@@ -40,9 +41,11 @@ const LIBRARIES = Object.freeze([
   { id: 'barocss-cad-projection', dir: 'packages/barocss-cad-projection', deps: ['barocss-cad', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-plugin-vcarve-text'] },
   { id: 'barocss-viewer', dir: 'packages/barocss-viewer', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-gpu'] },
   { id: 'barocss-cad-react', dir: 'packages/barocss-cad-react', deps: ['barocss-cad', 'barocss-cad-projection', 'barocss-viewer'] },
-  { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics', 'barocss-plugin-ai-diff', 'barocss-plugin-convergent-mesh', 'barocss-plugin-lattice-3mf', 'barocss-plugin-vcarve-text'] },
+  { id: 'barocss-cad-model', dir: 'packages/barocss-cad-model', deps: ['barocss-cad', 'barocss-cad-solver', 'barocss-cad-cae', 'barocss-cad-frames', 'barocss-cad-sheet', 'barocss-cad-parts', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-physics'] },
+  { id: 'barocss-cad-drawing', dir: 'packages/barocss-cad-drawing', deps: ['barocss-cad', 'barocss-cad-interop', 'barocss-cad-projection', 'barocss-cad-model'] },
+  { id: 'barocss-cad-agent', dir: 'packages/barocss-cad-agent', deps: ['barocss-cad', 'barocss-cad-model', 'barocss-cad-drawing'] },
   { id: 'barocss-plugin-runtime', dir: 'packages/barocss-plugin-runtime', deps: ['barocss-cad-model'] },
-  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', deps: ['barocss-cad', 'barocss-cad-cae', 'barocss-cad-model', 'barocss-plugin-runtime'] },
+  { id: 'barocss-cad-cli', dir: 'packages/barocss-cad-cli', deps: ['barocss-cad', 'barocss-cad-solver', 'barocss-cad-cae', 'barocss-cad-projection', 'barocss-cad-model', 'barocss-cad-drawing', 'barocss-cad-agent', 'barocss-plugin-runtime', 'barocss-plugin-ai-diff', 'barocss-plugin-convergent-mesh', 'barocss-plugin-lattice-3mf', 'barocss-plugin-vcarve-text'] },
   { id: 'barocss-plugin-plm-streaming', dir: 'packages/barocss-plugin-plm-streaming', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-ai-diff', dir: 'packages/barocss-plugin-ai-diff', deps: ['barocss-cad'] },
   { id: 'barocss-plugin-mold-plastics', dir: 'packages/barocss-plugin-mold-plastics', deps: ['barocss-cad'] },

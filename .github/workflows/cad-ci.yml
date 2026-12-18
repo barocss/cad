@@ -61,7 +61,7 @@ jobs:
       - run: pnpm check:deps
       - run: pnpm check:microkernel
       - run: pnpm check:antipatterns
-      - name: Type-check all 20 MIT SDK & plugin packages
+      - name: Type-check all 23 MIT SDK & plugin packages
         run: pnpm type-check
       - name: Type-check @barocss/cad-interop world-reader source contract
         run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-contract.json
@@ -87,6 +87,7 @@ jobs:
           path: |
             .libbuild
             packages/barocss-cad/dist
+            packages/barocss-cad-solver/dist
             packages/barocss-cad-cae/dist
             packages/barocss-cad-frames/dist
             packages/barocss-cad-sheet/dist
@@ -98,6 +99,8 @@ jobs:
             packages/barocss-viewer/dist
             packages/barocss-cad-react/dist
             packages/barocss-cad-model/dist
+            packages/barocss-cad-drawing/dist
+            packages/barocss-cad-agent/dist
             packages/barocss-cad-cli/dist
             packages/barocss-plugin-plm-streaming/dist
             packages/barocss-plugin-ai-diff/dist
@@ -110,7 +113,7 @@ jobs:
           restore-keys: |
             libbuild-sdk-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'scripts/build-library.mjs', 'scripts/build-workspace-tsc.mjs') }}-
             libbuild-sdk-${{ runner.os }}-
-      - name: Build all 20 MIT SDK & plugin libraries
+      - name: Build all 23 MIT SDK & plugin libraries
         run: pnpm build:library
       - name: Type-check @barocss/cad-interop world-reader physical dist contract
         run: pnpm --filter @barocss/cad-interop exec tsc -p tsconfig.world-reader-physical.json
@@ -163,6 +166,7 @@ jobs:
             "cad-react::pnpm --filter @barocss/cad-react test" \
             "cad-parts-frames::pnpm --filter @barocss/cad-parts exec node scripts/test.mjs anchored-parts.test.mjs && pnpm --filter @barocss/cad-frames exec node scripts/test.mjs standard-sections-cutlist.test.mjs && pnpm --filter @barocss/cad-sheet exec node scripts/test.mjs sheet-convert-mixed-bend-radii.test.mjs" \
             "cad-cli::pnpm --filter @barocss/cad-cli test" \
+            "cad-separated-packages::pnpm --filter @barocss/cad-solver test && pnpm --filter @barocss/cad-drawing test && pnpm --filter @barocss/cad-agent test" \
             "plugin-plm-streaming::pnpm --filter @barocss/plugin-plm-streaming test" \
             "plugin-wave2::pnpm --filter @barocss/plugin-ai-diff test && pnpm --filter @barocss/plugin-mold-plastics test" \
             "plugin-wave3::pnpm --filter @barocss/plugin-convergent-mesh test && pnpm --filter @barocss/plugin-lattice-3mf test && pnpm --filter @barocss/plugin-vcarve-text test && pnpm --filter @barocss/plugin-runtime test" \

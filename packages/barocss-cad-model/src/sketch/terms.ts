@@ -1,7 +1,7 @@
 // Explicit sketch constraints and point-to-point dimensions as the kernel's numerical solver terms.
 // Edges and points are an outline's segment and point indices (see profile.ts); horizontal and vertical
 // edges are kept in the outline's own `hv` lists, so they are not rules.
-import type { solveXYNumericalSketch } from '@barocss/cad';
+import type { solveXYNumericalSketch } from '@barocss/cad-solver/sketch';
 import { endpointPerpendicular, hasEndpointMarker } from './endpointPerpendicular';
 import { patternOffset, type SketchLinearPattern } from './linearPattern';
 

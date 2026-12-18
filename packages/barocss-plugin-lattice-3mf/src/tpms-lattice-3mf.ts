@@ -1,6 +1,6 @@
 // #1564: Additive Manufacturing TPMS Implicit Lattice Generator (Gyroid / Schwarz-P / Schwarz-D / Lidinoid),
 // Marching-Tetrahedra Extraction, Overhang/Support Printability Analyzer, and 3MF Core Spec XML Builder.
-import { kernelRefusal } from '@barocss/cad/plugin';
+import { kernelRefusal } from '@barocss/cad/spi';
 
 export type TpmsKind = 'gyroid' | 'schwarz-p' | 'schwarz-d' | 'lidinoid';
 export type TpmsSolidMode = 'sheet' | 'network';

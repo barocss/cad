@@ -11,7 +11,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
-import { renderViews } from '@barocss/cad-model/chat/views';
+import { renderViews } from '@barocss/cad-agent/views';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { revisionOf } from '@barocss/cad-model/util/revision';

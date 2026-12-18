@@ -17,7 +17,7 @@ import {
   PartOperationRegistry,
   registerPartOperation,
   type CadPluginV3,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 import { attachCadPluginV3ToModelRegistry, getFeatureNodeSpec } from './featureNodeRegistry';
 import { featureId } from './ids';
 import type { ModelNode, PluginNodeFallbackSnapshot } from './nodeTypes';

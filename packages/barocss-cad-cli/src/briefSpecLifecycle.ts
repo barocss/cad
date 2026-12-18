@@ -1,8 +1,8 @@
 // Structured MCP/CLI lifecycle helpers for recording/reading design briefs,
 // setting requirements, and running check_spec by reusing chat implementations (#4447).
-import { briefGaps, patchBrief, saidIn } from '@barocss/cad-model/chat/brief';
-import { checkSpec } from '@barocss/cad-model/chat/spec';
-import { checkNameOf, checkRequirement, expectedOf, modelHash } from '@barocss/cad-model/chat/specMeta';
+import { briefGaps, patchBrief, saidIn } from '@barocss/cad-agent/brief';
+import { checkSpec } from '@barocss/cad-agent/spec';
+import { checkNameOf, checkRequirement, expectedOf, modelHash } from '@barocss/cad-agent/spec';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import type { Requirement } from '@barocss/cad-model/engine/schema/spec';

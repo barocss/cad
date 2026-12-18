@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateCadPart, outputOf, type Brep } from '@barocss/cad';
-import { runShadowFillet } from '@barocss/cad/plugin';
+import { runShadowFillet } from '@barocss/cad/spi';
 import {
   computeSolverContentHash,
   createCustomSolverFeature,

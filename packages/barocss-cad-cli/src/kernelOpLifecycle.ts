@@ -21,7 +21,7 @@ import {
   type ShadowDiffReport,
   type ShadowPromotionDecision,
   type ShadowPromotionPolicy,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 
 export const REFUSAL_CASE_BUNDLE_SCHEMA = 'barocss-refusal-case-bundle' as const;
 export const REFUSAL_CASE_BUNDLE_VERSION = 1 as const;

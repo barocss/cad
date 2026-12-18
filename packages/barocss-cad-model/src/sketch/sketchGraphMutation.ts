@@ -1,4 +1,4 @@
-import type { GcsDragTarget2 } from '@barocss/cad';
+import type { GcsDragTarget2 } from '@barocss/cad-solver/sketch';
 import type { P2 } from './profile';
 import { evaluateSketchDimensionExpression } from './sketchGraphSolverExtras';
 import { addNetworkEdge, addNetworkVertex, deleteNetworkEdge, detectVectorNetworkRegions, setNetworkRegionBinding, splitNetworkEdge, type RegionFeatureRole, type VectorNetworkEdgeKind } from './vectorNetwork';

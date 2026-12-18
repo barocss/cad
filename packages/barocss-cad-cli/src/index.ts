@@ -1,3 +1,4 @@
+export { registerDefaultCliExtensions } from './extensions.ts';
 export { runCli, CLI_USAGE } from './cli.ts';
 export { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 export {

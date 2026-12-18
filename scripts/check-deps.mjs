@@ -50,6 +50,7 @@ const PACKAGES = {
       assembly: 5,
       worker: 5,
       plugin: 5,
+      spi: 5,
     },
   },
   '@barocss/cad-model': {

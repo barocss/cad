@@ -18,7 +18,7 @@ import {
   type SafeExprAst,
   type Surface,
 } from '@barocss/cad';
-import { BarocssError } from '@barocss/cad/plugin';
+import { BarocssError } from '@barocss/cad/spi';
 
 // ─── Public Types: 3D Parametric Equation Surfaces ───────────────────────────
 

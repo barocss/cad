@@ -36,6 +36,28 @@ importers:
 
   packages/barocss-cad: {}
 
+  packages/barocss-cad-agent:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+      '@barocss/cad-drawing':
+        specifier: workspace:*
+        version: link:../barocss-cad-drawing
+      '@barocss/cad-model':
+        specifier: workspace:*
+        version: link:../barocss-cad-model
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   packages/barocss-cad-cae:
     dependencies:
       '@barocss/cad':
@@ -54,18 +76,64 @@ importers:
       '@barocss/cad':
         specifier: workspace:*
         version: link:../barocss-cad
+      '@barocss/cad-agent':
+        specifier: workspace:*
+        version: link:../barocss-cad-agent
       '@barocss/cad-cae':
         specifier: workspace:*
         version: link:../barocss-cad-cae
+      '@barocss/cad-drawing':
+        specifier: workspace:*
+        version: link:../barocss-cad-drawing
       '@barocss/cad-model':
         specifier: workspace:*
         version: link:../barocss-cad-model
       '@barocss/cad-projection':
         specifier: workspace:*
         version: link:../barocss-cad-projection
+      '@barocss/cad-solver':
+        specifier: workspace:*
+        version: link:../barocss-cad-solver
+      '@barocss/plugin-ai-diff':
+        specifier: workspace:*
+        version: link:../barocss-plugin-ai-diff
+      '@barocss/plugin-convergent-mesh':
+        specifier: workspace:*
+        version: link:../barocss-plugin-convergent-mesh
+      '@barocss/plugin-lattice-3mf':
+        specifier: workspace:*
+        version: link:../barocss-plugin-lattice-3mf
       '@barocss/plugin-runtime':
         specifier: workspace:*
         version: link:../barocss-plugin-runtime
+      '@barocss/plugin-vcarve-text':
+        specifier: workspace:*
+        version: link:../barocss-plugin-vcarve-text
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
+  packages/barocss-cad-drawing:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+      '@barocss/cad-interop':
+        specifier: workspace:*
+        version: link:../barocss-cad-interop
+      '@barocss/cad-model':
+        specifier: workspace:*
+        version: link:../barocss-cad-model
+      '@barocss/cad-projection':
+        specifier: workspace:*
+        version: link:../barocss-cad-projection
     devDependencies:
       '@types/node':
         specifier: 26.6.4
@@ -138,25 +206,19 @@ importers:
       '@barocss/cad-sheet':
         specifier: workspace:*
         version: link:../barocss-cad-sheet
+      '@barocss/cad-solver':
+        specifier: workspace:*
+        version: link:../barocss-cad-solver
       '@barocss/physics':
         specifier: workspace:*
         version: link:../barocss-physics
-      '@barocss/plugin-ai-diff':
-        specifier: workspace:*
-        version: link:../barocss-plugin-ai-diff
-      '@barocss/plugin-convergent-mesh':
-        specifier: workspace:*
-        version: link:../barocss-plugin-convergent-mesh
-      '@barocss/plugin-lattice-3mf':
-        specifier: workspace:*
-        version: link:../barocss-plugin-lattice-3mf
-      '@barocss/plugin-vcarve-text':
-        specifier: workspace:*
-        version: link:../barocss-plugin-vcarve-text
       zod:
         specifier: 4.6.5
         version: 4.6.5
     devDependencies:
+      '@barocss/plugin-convergent-mesh':
+        specifier: workspace:*
+        version: link:../barocss-plugin-convergent-mesh
       '@types/node':
         specifier: 26.6.4
         version: 26.6.4
@@ -245,6 +307,22 @@ importers:
       '@types/node':
         specifier: 26.6.4
         version: 26.6.4
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
+  packages/barocss-cad-solver:
+    dependencies:
+      '@barocss/cad':
+        specifier: workspace:*
+        version: link:../barocss-cad
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.4
+        version: 26.6.4
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
       typescript:
         specifier: 5.9.2
         version: 5.9.2

@@ -1,11 +1,11 @@
 /**
- * Official `@barocss/cad/plugin` SPI v3 manifest for `@barocss/plugin-lattice-3mf`.
+ * Official `@barocss/cad/spi` SPI v3 manifest for `@barocss/plugin-lattice-3mf`.
  */
 import {
   PLUGIN_SPI_V3_VERSION,
   defineCadPluginV3,
   type CadPluginV3,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 import {
   analyzeAmManifoldAndSupports,
   analyzeAmPrintability,

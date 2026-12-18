@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep } from '@barocss/cad';
-import { CadPluginHostV3, PartOperationRegistry } from '@barocss/cad/plugin';
+import { CadPluginHostV3, PartOperationRegistry } from '@barocss/cad/spi';
 import { buildHexStandoff, cadPartsPluginV3 } from '@barocss/cad-parts';
 import { bendAllowance, cadSheetPluginV3 } from '@barocss/cad-sheet';
 import { buildFrameCornerBracket, cadFramesPluginV3 } from '@barocss/cad-frames';

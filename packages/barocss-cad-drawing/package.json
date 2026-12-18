@@ -1,0 +1,107 @@
+{
+  "name": "@barocss/cad-drawing",
+  "version": "0.5.48",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "2D associative engineering drawings, orthographic/section/detail/flat-pattern views, GD&T annotations, title blocks, diagnostics, and SVG/PDF/DXF sheet exporters",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-drawing"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-drawing#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./sheets": {
+      "types": "./src/sheets.ts",
+      "import": "./src/sheets.ts"
+    },
+    "./views": {
+      "types": "./src/views.ts",
+      "import": "./src/views.ts"
+    },
+    "./dimensions": {
+      "types": "./src/dimensions.ts",
+      "import": "./src/dimensions.ts"
+    },
+    "./tolerance": {
+      "types": "./src/tolerance.ts",
+      "import": "./src/tolerance.ts"
+    },
+    "./issues": {
+      "types": "./src/issues.ts",
+      "import": "./src/issues.ts"
+    },
+    "./io": {
+      "types": "./src/io.ts",
+      "import": "./src/io.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./sheets": {
+        "types": "./dist/sheets.d.ts",
+        "import": "./dist/sheets.js"
+      },
+      "./views": {
+        "types": "./dist/views.d.ts",
+        "import": "./dist/views.js"
+      },
+      "./dimensions": {
+        "types": "./dist/dimensions.d.ts",
+        "import": "./dist/dimensions.js"
+      },
+      "./tolerance": {
+        "types": "./dist/tolerance.d.ts",
+        "import": "./dist/tolerance.js"
+      },
+      "./issues": {
+        "types": "./dist/issues.d.ts",
+        "import": "./dist/issues.js"
+      },
+      "./io": {
+        "types": "./dist/io.d.ts",
+        "import": "./dist/io.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:library": "node ../../scripts/build-workspace-tsc.mjs --clean-dist",
+    "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-drawing.tsbuildinfo",
+    "lint": "eslint src",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*",
+    "@barocss/cad-interop": "workspace:*",
+    "@barocss/cad-model": "workspace:*",
+    "@barocss/cad-projection": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.4",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.2"
+  }
+}

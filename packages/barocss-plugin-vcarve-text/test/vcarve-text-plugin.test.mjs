@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as coreCad from '@barocss/cad';
-import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/plugin';
+import { CadPluginHostV3, PLUGIN_SPI_V3_VERSION } from '@barocss/cad/spi';
 import {
   VCARVE_TEXT_ACTION_IDS,
   VCARVE_TEXT_PLUGIN_ID,

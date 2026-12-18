@@ -1,0 +1,106 @@
+{
+  "name": "@barocss/cad-agent",
+  "version": "0.5.48",
+  "private": false,
+  "type": "module",
+  "sideEffects": false,
+  "description": "Unified CAD AI agent tool dispatch, MCP JSON Schema catalog, design brief/spec verification, timeline scripts, and multi-view visual review",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/barocss/cad.git",
+    "directory": "packages/barocss-cad-agent"
+  },
+  "homepage": "https://github.com/barocss/cad/tree/main/packages/barocss-cad-agent#readme",
+  "bugs": {
+    "url": "https://github.com/barocss/cad/issues"
+  },
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts"
+    },
+    "./tools": {
+      "types": "./src/tools.ts",
+      "import": "./src/tools.ts"
+    },
+    "./schemas": {
+      "types": "./src/schemas.ts",
+      "import": "./src/schemas.ts"
+    },
+    "./spec": {
+      "types": "./src/spec.ts",
+      "import": "./src/spec.ts"
+    },
+    "./brief": {
+      "types": "./src/brief.ts",
+      "import": "./src/brief.ts"
+    },
+    "./timeline": {
+      "types": "./src/timeline.ts",
+      "import": "./src/timeline.ts"
+    },
+    "./views": {
+      "types": "./src/views.ts",
+      "import": "./src/views.ts"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./tools": {
+        "types": "./dist/tools.d.ts",
+        "import": "./dist/tools.js"
+      },
+      "./schemas": {
+        "types": "./dist/schemas.d.ts",
+        "import": "./dist/schemas.js"
+      },
+      "./spec": {
+        "types": "./dist/spec.d.ts",
+        "import": "./dist/spec.js"
+      },
+      "./brief": {
+        "types": "./dist/brief.d.ts",
+        "import": "./dist/brief.js"
+      },
+      "./timeline": {
+        "types": "./dist/timeline.d.ts",
+        "import": "./dist/timeline.js"
+      },
+      "./views": {
+        "types": "./dist/views.d.ts",
+        "import": "./dist/views.js"
+      }
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:library": "node ../../scripts/build-workspace-tsc.mjs --clean-dist",
+    "type-check": "tsc -p tsconfig.json --noEmit --incremental --tsBuildInfoFile ../../.tsbuild/standalone/barocss-cad-agent.tsbuildinfo",
+    "lint": "eslint src",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@barocss/cad": "workspace:*",
+    "@barocss/cad-drawing": "workspace:*",
+    "@barocss/cad-model": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.4",
+    "esbuild": "0.25.12",
+    "typescript": "5.9.2"
+  }
+}

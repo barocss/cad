@@ -1,4 +1,4 @@
-import { diagnoseMinimalConflictGcs2D, solveGcs2D, type GcsArc2, type GcsConstraint2, type GcsDragTarget2, type GcsLine2, type GcsPoint2, type GcsSketch2, type GcsSpline2 } from '@barocss/cad';
+import { diagnoseMinimalConflictGcs2D, solveGcs2D, type GcsArc2, type GcsConstraint2, type GcsDragTarget2, type GcsLine2, type GcsPoint2, type GcsSketch2, type GcsSpline2 } from '@barocss/cad-solver/sketch';
 import { arcOf, type P2 } from './profile';
 import { evaluateSketchDimensionExpression, reflectPointAcrossLine } from './sketchGraphSolverExtras';
 import type { VectorNetworkEdge, VectorNetworkVertex } from './vectorNetwork';

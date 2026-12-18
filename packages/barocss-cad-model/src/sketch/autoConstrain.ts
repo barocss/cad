@@ -3,7 +3,7 @@
 // Infers geometric constraints (Horizontal, Vertical, Parallel, Perpendicular, Equal Length,
 // Tangent joints, Concentric, Equal Radius) from drawn sketch geometry and verifies every candidate
 // incrementally through `solveGcs2D` so no redundant or conflicting constraint is ever added.
-import { solveGcs2D, type GcsSolveStatus2 } from '@barocss/cad';
+import { solveGcs2D, type GcsSolveStatus2 } from '@barocss/cad-solver/sketch';
 import { polygonToGcsSketch } from './gcsBridge';
 import { arcOf, type ArcPair } from './profile';
 import type { Polygon } from './rules';

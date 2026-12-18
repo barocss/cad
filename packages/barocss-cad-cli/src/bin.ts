@@ -1,3 +1,4 @@
+import { registerDefaultCliExtensions } from './extensions.ts';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -92,6 +93,7 @@ async function ensureVcarveTextExtension(): Promise<void> {
 }
 
 export async function runCli(argv: readonly string[]): Promise<number> {
+  registerDefaultCliExtensions();
   await ensureVcarveTextExtension();
   return runBaseCli(argv);
 }

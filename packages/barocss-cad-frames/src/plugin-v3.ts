@@ -5,7 +5,7 @@ import {
   type FeatureNodeSpec,
   type PartOperationHandler,
   type SelectionActionSpec,
-} from '@barocss/cad/plugin';
+} from '@barocss/cad/spi';
 import {
   buildFrameCornerBracket,
   type FrameCornerBracketGussetStyle,
