@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encodeBinaryE57 } from '@barocss/plugin-convergent-mesh';
+import { encodeBinaryE57, readPointCloud } from '@barocss/plugin-convergent-mesh';
+import { EXTENSION_KEYS, registerExtension } from '../src/util/extensions';
+
+registerExtension(EXTENSION_KEYS.convergentMesh, { readPointCloud });
 import {
   emptyDoc,
   encodeStudioFile,
