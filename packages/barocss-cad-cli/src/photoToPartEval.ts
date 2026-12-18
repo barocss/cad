@@ -35,8 +35,20 @@ export interface PhotoToPartEvaluationReport {
   readonly blockerCounts: readonly { readonly blocker: PhotoPartBlocker; readonly count: number }[];
 }
 
-function isDifficulty(value: unknown): value is PhotoPartDifficulty {
-  return value === 'simple' || value === 'bracket' || value === 'housing';
+function getTierAcc(
+  tierAcc: Record<PhotoPartDifficulty, { total: number; completed: number; featSum: number; errSum: number }>,
+  difficulty: unknown,
+): { total: number; completed: number; featSum: number; errSum: number } | null {
+  switch (difficulty) {
+    case 'simple':
+      return tierAcc.simple;
+    case 'bracket':
+      return tierAcc.bracket;
+    case 'housing':
+      return tierAcc.housing;
+    default:
+      return null;
+  }
 }
 
 function isBlocker(value: unknown): value is PhotoPartBlocker {
@@ -79,7 +91,8 @@ export function evaluatePhotoToPartCorpus(
     if (typeof c.caseId !== 'string' || c.caseId.length === 0) {
       throw new RangeError(`cases[${i}].caseId must be a non-empty string`);
     }
-    if (!isDifficulty(c.difficulty)) {
+    const tier = getTierAcc(tierAcc, c.difficulty);
+    if (!tier) {
       throw new RangeError(`cases[${i}].difficulty is unsupported: ${String(c.difficulty)}`);
     }
     if (!Number.isInteger(c.featureCount) || c.featureCount < 0) {
@@ -93,7 +106,6 @@ export function evaluatePhotoToPartCorpus(
     }
 
     const ok = c.historyPropagated && c.compareError <= c.maxAllowedError && c.featureCount > 0;
-    const tier = tierAcc[c.difficulty];
     tier.total += 1;
     tier.featSum += c.featureCount;
     tier.errSum += c.compareError;
