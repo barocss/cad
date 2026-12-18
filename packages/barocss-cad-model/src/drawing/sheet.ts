@@ -1,6 +1,6 @@
 // The sheet as a display list in sheet millimetres (y down): orchestrates views, sections, details,
 // annotations, tables, label collision avoidance, and crossing breaks, while re-exporting sheet primitives.
-import type { FaceThread } from '../app/threads';
+import type { FaceThread } from '../util/threads';
 import type { Bom } from '../bom/core';
 import type { StudioDoc } from '../doc/types';
 import type { WeldJoint } from '../frames/welds';

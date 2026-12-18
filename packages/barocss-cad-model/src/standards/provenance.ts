@@ -4,7 +4,7 @@
 // estimates said so. A GPL, share-alike, non-commercial or unknown licence is refused for a table: such data is not
 // mixed in. Prompts and tool descriptions name standards only by their numbers (a test holds them to an allowlist).
 // A legal review before release is the owner's step (README §0), not done here.
-import { FASTENER_KINDS } from '../app/fasteners';
+import { FASTENER_KINDS } from '../util/fasteners';
 import type { StudioDoc } from '../doc/types';
 import { GENERAL_TOLERANCE, POSITION_ESTIMATE_MM } from '../drawing/tolerance';
 import { MATERIALS_DATA } from '../library/materials';

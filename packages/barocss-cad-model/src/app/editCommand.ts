@@ -17,7 +17,7 @@ import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
 import { planeOf, profileMiddle } from './profiles';
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
-import { replaceRange } from '../chat/features';
+import { replaceRange } from '../engine/featureDuplicate';
 import { commands, type Command, type Ctx, type Field, type HandleSpec, type Selection, type Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
 import { closedFilletDisplayFace, closedFilletDragLimit } from '../engine/nativeFilletTorus';

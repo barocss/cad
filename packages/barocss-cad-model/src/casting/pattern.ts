@@ -3,7 +3,7 @@
 // scale); written as a document (its STEP is the pattern's) and `pattern.json`, the factors, their bands and pages.
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
-import { materialIdOf } from '../app/bodies';
+import { materialIdOf } from '../util/bodyLook';
 import { materialData } from '../doc/materials';
 import { castingProfileOf, hasCastingRules, noCastingRules } from '../engine/castingRuleRows';
 import { dispatchTool, type ChatState } from '../chat/tools';

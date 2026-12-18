@@ -8,13 +8,13 @@ import type { StudioDoc } from '../doc/types';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { DisplayMesh, Vec3 } from '../engine/mesh';
 import { bodyKeyFor } from '../doc/ids';
-import { bodyMaterialOf, lookOf } from '../app/bodyLook';
+import { bodyMaterialOf, lookOf } from '../util/bodyLook';
 import { normalizeInertiaTensorLocal, validatePhysicalOverride } from '../doc/physicalOverride';
 import { refusal } from '../engine/refusal';
 import { draftField } from './draft';
 import { refOf } from '../doc/bodyRef';
 import { r3Signed as r3 } from '../util/round';
-import { KERNEL_DENSITY, massGOf } from '../app/mass';
+import { KERNEL_DENSITY, massGOf } from '../util/mass';
 
 const v3 = (v: readonly number[]) => v.map(r3) as Vec3;
 type Evaluate = (doc: StudioDoc) => Promise<EvalResult | null>;

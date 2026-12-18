@@ -9,7 +9,7 @@ import type { ModelNode, PartInstance, StudioDoc } from '../doc/types';
 import type { Evaluate } from '../engine/evalMemo';
 import { elementLines } from '../engine/elements';
 import { massProperties } from '../analysis/analysis';
-import { partMaterial } from '../app/bodies';
+import { partMaterial } from '../util/bodyLook';
 import { materialData } from '../doc/materials';
 import { bomBodies, bomViewOf, cacheBomEvaluation, deriveBom, lumpsField, massBoundField, type Bom, type BomLine, type BomView } from './core';
 import type { EvalResult } from '../engine/evaluate';

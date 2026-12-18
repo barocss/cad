@@ -4,7 +4,7 @@
 // drawing page, read 2026-10-21). The STEP carries no semantic PMI (AP242): that is the kernel's STEP writer, queued
 // for the kernel lane, and not judged here — the drawing is the document a shop quotes and machines from.
 import type { StudioDoc } from '../doc/types';
-import { partMaterial } from '../app/bodies';
+import { partMaterial } from '../util/bodyLook';
 import type { BodyResult } from '../engine/evaluate';
 import { materialData, type WebSource } from '../doc/materials';
 import { drawingInputs } from '../drawing/inputs';
