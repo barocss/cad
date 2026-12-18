@@ -2,14 +2,15 @@
 // first made by — its first solid, found by following each feature back to what it was built on — so a
 // box keeps its colour when holes and fillets are added to it.
 import { featureLabel } from '../doc/labels';
-import { parentsOf } from '../doc/graph';
-import { isSketchNode, type ModelNode, type StudioDoc } from '../doc/types';
+import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { commands } from './commands';
 import { refOf } from './bodyRef';
 import { BODY_COLOURS, bodyMaterialOf, lookKey, lookKeyChain, lookOf, materialIdOf, ownLookKey, partMaterial, rootOf, withLook } from './bodyLook';
 
 export { BODY_COLOURS, bodyMaterialOf, lookKey, lookKeyChain, lookOf, materialIdOf, ownLookKey, partMaterial, rootOf, withLook };
+export { bodySteps, describeChange, lastFeature, rgbOf } from '../util/bodies';
+
 /** What a body is called: its own name, else the shape or feature it was first made by (and its part). */
 export function bodyName(doc: StudioDoc, body: BodyResult): string {
   const own = lookOf(doc, body).name; if (own) return own;
@@ -24,44 +25,4 @@ export function bodyName(doc: StudioDoc, body: BodyResult): string {
   const base = made ? commands.find(c => c.id === made.command)?.label ?? made.command : node ? featureLabel(node, root, doc.nodes) : body.key;
   // (A frame's bodies are its members, FR2.)
   return side ? `${base} · ${side.startsWith('part') ? `${node?.kind === 'frame' ? 'member' : 'solid'} ${Number(side.slice(4)) + 1}` : side}` : base;
-}
-/** The newest feature on a body, when it is not the one it was first made by (shown beside its name). */
-export function lastFeature(doc: StudioDoc, body: BodyResult): string | null {
-  if (!/^b\d+/.test(body.key)) return null;
-  const top = refOf(body).node, node = doc.nodes[top];
-  return node && rootOf(doc.nodes, top) !== top && !('made' in node && node.made) ? featureLabel(node, top, doc.nodes) : null;
-}
-/** A colour as 0…1 RGB. */
-export const rgbOf = (hex: string): [number, number, number] => { const v = parseInt(hex.replace('#', ''), 16); return [(v >> 16 & 255) / 255, (v >> 8 & 255) / 255, (v & 255) / 255]; };
-
-/**
- * What a change to the document did, in a few words (the undo and redo buttons say what they undo):
- * features added, deleted or edited, or a body's look changed.
- */
-export function describeChange(before: StudioDoc, after: StudioDoc): string {
-  const a = before.nodes, b = after.nodes, label = (n: StudioDoc['nodes'][number], i: number, all: StudioDoc['nodes']) => featureLabel(n, i, all);
-  // (Edits keep the nodes they leave alone: the same object is the same node, without writing it out.)
-  const differ = (x: unknown, y: unknown) => x !== y && JSON.stringify(x) !== JSON.stringify(y);
-  const frozenBase = b.find(n => n.kind === 'base-feature' && !a.includes(n));
-  if (frozenBase) return 'Remove History';
-  if (b.length > a.length) { const i = b.length - 1; return label(b[i], i, b); }
-  if (b.length < a.length) { const gone = a.findIndex((n, i) => differ(n, b[i])); const i = gone < 0 ? a.length - 1 : gone; return `delete ${label(a[i], i, a)}`; }
-  const i = a === b ? -1 : b.findIndex((n, k) => differ(n, a[k]));
-  if (i >= 0) return `edit ${label(b[i], i, b)}`;
-  if (differ(before.bodies ?? {}, after.bodies ?? {})) return 'body look';
-  return 'change';
-}
-
-/** The features a body was built up by, first to last (its main line: each feature's first solid input; sketches left out). */
-export function bodySteps(nodes: readonly ModelNode[], top: number): number[] {
-  const out: number[] = [];
-  for (let i = top, guard = 0; nodes[i] && guard < 4096; guard++) {
-    // (A shape of several steps shows as itself: skip over its inner steps.)
-    out.push(i);
-    const n = nodes[i], inner = 'made' in n && n.made?.nodes ? n.made.nodes - 1 : 0;
-    const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]) && !(inner && p >= i - inner));
-    if (!solids.length) break;
-    i = solids[0];
-  }
-  return out.reverse();
 }
