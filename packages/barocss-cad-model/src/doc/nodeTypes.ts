@@ -22,7 +22,6 @@ import type {
   PointCloudColorMode,
   PointCloudColormap,
 } from '@barocss/cad';
-import type { PointCloudFormat } from '@barocss/plugin-convergent-mesh';
 import type { FontSource, TextFontSource, TextStyle } from './fontSource';
 import type { BearingHousingRef, PocketFloorBinding, RevolveAxisRef, Sig } from './refTypes';
 import type { BoundConstraint3D } from './renderTypes';
@@ -1082,7 +1081,7 @@ export type ModelFrameSegment = [number, number] | { from: number; to: number; t
 export interface ModelFrameBend { point: number; radius: Dim }
 export const frameSegmentEnds = (segment: ModelFrameSegment): [number, number] => Array.isArray(segment) ? segment : [segment.from, segment.to];
 
-export type PointCloudFileFormat = PointCloudFormat;
+export type PointCloudFileFormat = 'ply' | 'xyz' | 'pts' | 'e57';
 export type PointCloudDisplayColorMode = PointCloudColorMode;
 export type PointCloudDisplayColormap = PointCloudColormap;
 export type PointCloudDisplayAxis = PointCloudAxis;
