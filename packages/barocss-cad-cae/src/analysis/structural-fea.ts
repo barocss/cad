@@ -641,17 +641,29 @@ function structuralBoundaryMask(input: FeaSolveInput, nodesPerElement: number): 
     }
   };
   const finiteVec = (v: FeaVec3, location: string) => {
-    if (v.length !== 3 || !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
+    if (!Array.isArray(v) || v.length !== 3 || !Number.isFinite(v[0]) || !Number.isFinite(v[1]) || !Number.isFinite(v[2])) {
       throw new RangeError(`FEA ${location} needs three finite components`);
     }
   };
+  if (input.loads !== undefined && !Array.isArray(input.loads)) {
+    throw new RangeError('FEA loads must be an array of { nodeIndex, forceN } entries');
+  }
   for (const [i, load] of (input.loads ?? []).entries()) {
+    if (!load || typeof load !== 'object') {
+      throw new RangeError(`FEA loads[${i}] must be an object with nodeIndex and forceN`);
+    }
     checkNode(load.nodeIndex, `loads[${i}].nodeIndex`);
     finiteVec(load.forceN, `loads[${i}].forceN`);
   }
   if (input.gravityMPerS2) finiteVec(input.gravityMPerS2, 'gravityMPerS2');
+  if (!Array.isArray(input.constraints)) {
+    throw new RangeError('FEA constraints must be an array of { nodeIndex, fixX?, fixY?, fixZ? } entries');
+  }
   const mask = new Uint8Array(n * 3);
   for (const [i, support] of input.constraints.entries()) {
+    if (!support || typeof support !== 'object') {
+      throw new RangeError(`FEA constraints[${i}] must be an object with nodeIndex`);
+    }
     checkNode(support.nodeIndex, `constraints[${i}].nodeIndex`);
     const g = support.nodeIndex * 3;
     if (support.fixX ?? true) mask[g] = 1;
