@@ -32,6 +32,10 @@ export interface ReferenceSurvivalReport {
   readonly failureBuckets: readonly FailureBucketSummary[];
 }
 
+function isReferenceKind(value: unknown): value is ReferenceKind {
+  return value === 'mate' || value === 'dimension' || value === 'drawing' || value === 'feature';
+}
+
 function classifyOutcome(entry: HistoryEditReferenceCase): ReferenceOutcome {
   if (entry.afterSig === null || entry.afterSig.length === 0) {
     return 'broken';
@@ -78,13 +82,14 @@ export function evaluateReferenceSurvivalCorpus(
     if (typeof entry.beforeSig !== 'string' || entry.beforeSig.length === 0) {
       throw new RangeError(`cases[${i}].beforeSig must be a non-empty string`);
     }
-    if (!Object.prototype.hasOwnProperty.call(byKind, entry.kind)) {
+    if (!isReferenceKind(entry.kind)) {
       throw new RangeError(`cases[${i}].kind is unsupported: ${String(entry.kind)}`);
     }
 
+    const kindBucket = byKind[entry.kind];
     const outcome = classifyOutcome(entry);
-    byKind[entry.kind].total += 1;
-    byKind[entry.kind][outcome] += 1;
+    kindBucket.total += 1;
+    kindBucket[outcome] += 1;
 
     if (outcome === 'survived') survived += 1;
     else if (outcome === 'rematched') rematched += 1;
