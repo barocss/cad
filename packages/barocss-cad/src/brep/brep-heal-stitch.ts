@@ -33,7 +33,7 @@ import {
   tryFitCone,
   tryFitTorus,
 } from './brep-heal-fit.js';
-import type { HealBrepOptions, StitchedEdgePair } from './brep-heal.js';
+import type { HealBrepOptions, MergedVertexRecord, StitchedEdgePair } from './brep-heal.js';
 
 export function findDisjointRoot(parent: Map<string, string>, id: string): string {
   let curr = id;
