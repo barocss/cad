@@ -20,7 +20,7 @@ import { cross, dot, sub } from '../core/vec3.js';
 import { gauss } from '../core/quadrature.js';
 import { balancedQuadraticRule } from './balanced-quadratic-stations.js';
 import { compressedChordRules, type SpanRule } from './compressed-edge-stations.js';
-import { patchPoint, patchPointPoly, ruledChordRules, spanBases, spans, uSums, uSumsPoly } from './brep-mass-basis.js';
+import { accumulateLocalScalar, patchPoint, patchPointPoly, ruledChordRules, spanBases, spans, uSums, uSumsPoly } from './brep-mass-basis.js';
 
 type XY = readonly [number, number];
 /** Dunavant's degree-8 rule on the unit triangle (16 points): barycentric (a, b, c) and weight (sum 1). */
@@ -45,13 +45,6 @@ function accumulate(I: number[], p: Point, n: Point, w: number) {
   accumulateLocalScalar(I, p[0] - centre[0], p[1] - centre[1], p[2] - centre[2], n[0], n[1], n[2], w);
 }
 /** All face fields use the same body origin; the closed body's integrals move back only once. */
-function accumulateLocalScalar(I: number[], x: number, y: number, z: number, n0: number, n1: number, n2: number, w: number) {
-  const nx = n0 * w, ny = n1 * w, nz = n2 * w;
-  const x2 = x * x, y2 = y * y, z2 = z * z;
-  I[0] += x * nx; I[1] += x2 / 2 * nx; I[2] += y2 / 2 * ny; I[3] += z2 / 2 * nz;
-  I[4] += x2 * x / 3 * nx; I[5] += y2 * y / 3 * ny; I[6] += z2 * z / 3 * nz;
-  I[7] += x2 * y / 2 * nx; I[8] += x2 * z / 2 * nx; I[9] += y2 * z / 2 * ny;
-}
 const _spu = new Float64Array(3);
 const _smu = new Float64Array(3);
 const _sp0 = new Float64Array(3);

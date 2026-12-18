@@ -1,5 +1,14 @@
 import { compressedChordRules, type SpanRule } from './compressed-edge-stations.js';
+import { sub } from '../core/vec3.js';
 import type { Point, Surface } from '../types.js';
+
+export function accumulateLocalScalar(I: number[], x: number, y: number, z: number, n0: number, n1: number, n2: number, w: number) {
+  const nx = n0 * w, ny = n1 * w, nz = n2 * w;
+  const x2 = x * x, y2 = y * y, z2 = z * z;
+  I[0] += x * nx; I[1] += x2 / 2 * nx; I[2] += y2 / 2 * ny; I[3] += z2 / 2 * nz;
+  I[4] += x2 * x / 3 * nx; I[5] += y2 * y / 3 * ny; I[6] += z2 * z / 3 * nz;
+  I[7] += x2 * y / 2 * nx; I[8] += x2 * z / 2 * nx; I[9] += y2 * z / 2 * ny;
+}
 export function ruledChordRules(surface: Surface, alongV: boolean, rule: SpanRule) {
   const degree = alongV ? surface.degreeV : surface.degreeU, transverse = alongV ? surface.degreeU : surface.degreeV;
   if (transverse !== 1 || (degree !== 2 && degree !== 3)) return;
