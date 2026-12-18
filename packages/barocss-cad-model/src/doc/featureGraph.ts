@@ -1,5 +1,7 @@
-import { offsetFaceGroup, parentsOf } from './graph';
+import { offsetFaceGroup, parentsOf, usesOf } from './graph';
+import { nodesOfName } from './ids';
 import type { ModelNode } from './nodeTypes';
+import { named } from './renameNode';
 import type { StudioDoc } from './types';
 
 export function bodyNodes(nodes: readonly ModelNode[], top: number): number[] {
