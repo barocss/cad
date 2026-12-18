@@ -34,18 +34,26 @@ import { firstProblem, isRefusal, refusal } from '../engine/refusal';
 import { shellNodeFieldsProblem } from '../engine/shellCornerPolicy';
 import { mirrorReplacementProblem } from '../engine/mirrorReplacement';
 
-const FRAME_SEGMENT_KEYS: readonly string[] = ['from', 'to', 'through', 'center'];
-const FRAME_BEND_KEYS: readonly string[] = ['point', 'radius'];
-const FRAME_FOLLOW_PART_KEYS: readonly string[] = ['part', 'sketch', 'revision'];
-const FRAME_OVERRIDE_KEYS: readonly string[] = ['member', 'section', 'anchor', 'offset', 'roll', 'mirror'];
-const FRAME_CORNER_KINDS: readonly string[] = ['mitre', 'butt', 'cope', 'order', 'none'];
-const FRAME_CORNER_HOLESAW_KEYS: readonly string[] = ['kind', 'diameter', 'offset'];
-const FRAME_CORNER_V_KEYS: readonly string[] = ['kind', 'depth', 'angle'];
-const FRAME_CORNER_TOP_KEYS: readonly string[] = ['default', 'multi', 'tee', 'at', 'gap'];
-const FRAME_CORNER_DEFAULT_KINDS: readonly string[] = ['mitre', 'butt', 'none'];
-const FRAME_CORNER_MULTI_KINDS: readonly string[] = ['order', 'none'];
-const FRAME_CORNER_TEE_KINDS: readonly string[] = ['butt', 'cope', 'none'];
-const FRAME_CORNER_ENTRY_KEYS: readonly string[] = ['point', 'kind', 'through', 'trim', 'order', 'gap', 'notch'];
+import {
+  FRAME_BEND_KEYS,
+  FRAME_CORNER_DEFAULT_KINDS,
+  FRAME_CORNER_ENTRY_KEYS,
+  FRAME_CORNER_HOLESAW_KEYS,
+  FRAME_CORNER_KINDS,
+  FRAME_CORNER_MULTI_KINDS,
+  FRAME_CORNER_TEE_KINDS,
+  FRAME_CORNER_TOP_KEYS,
+  FRAME_CORNER_V_KEYS,
+  FRAME_FOLLOW_PART_KEYS,
+  FRAME_OVERRIDE_KEYS,
+  FRAME_SEGMENT_KEYS,
+  MEMBER_SECTIONS,
+  MEMBER_SECTION_HELP,
+  ON_PLANE,
+  PROFILE,
+  SPECS,
+  type Spec,
+} from '../doc/featureSpecs';
 import { surfaceEmbossNodeProblem } from '../engine/surfaceEmboss';
 import {
   dimWithParametersSchema,
@@ -61,220 +69,12 @@ import {
 import { resolveEquationCurveInput, equationCurveError } from '../sketch/equationCurve';
 import { isObj, isVec3 } from '../util/guards';
 
-type Spec = Record<string, string>;
-/** `?` marks an optional field. */
-const SPECS: Record<string, Spec> = {
-  'plane-along-path': { 'name?': 'text', source: 'any', 't?': 'num', 'distanceMm?': 'dim', 'fromEnd?': 'bool', 'flip?': 'bool' },
-  'tangent-plane': { 'name?': 'text', source: 'any', 'angleDeg?': 'dim', 'elevationDeg?': 'dim', 'referencePoint?': 'any', 'parallelPlane?': 'any', 'flip?': 'bool' },
-  'plane-at-angle': { 'name?': 'text', axis: 'any', angleDeg: 'dim', 'referencePlane?': 'any', 'flip?': 'bool' },
-  'three-point-plane': { 'name?': 'text', points: 'any', 'flip?': 'bool' },
-  midplane: { 'name?': 'text', a: 'any', b: 'any', 'alternate?': 'bool', 'flip?': 'bool' },
-  text: { text: 'text', 'font?': 'any', size: 'dim', 'height?': 'dim', 'style?': 'enum:outline|single-line|skeleton', 'strokeWidth?': 'dim', 'tolerance?': 'num', 'tracking?': 'dim', 'plane?': 'plane' },
-  bearing: { row: 'text', shaft: 'shaft-node', step: 'positive-index', against: 'enum:start|end', 'housing?': 'body-node', 'housingRef?': 'housing-ref', 'shaftClass?': 'text', 'housingClass?': 'text' },
-  extrude: { sketch: 'sketch', height: 'dim', 'from?': 'dim', 'draft?': 'num', 'cutDepth?': 'enum:through', 'thin?': 'any' },
-  'thin-extrude': {
-    'sketch?': 'sketch',
-    'edgeIndices?': 'any',
-    'curves?': 'any',
-    'path?': 'open-points',
-    'plane?': 'plane',
-    'planeRef?': 'any',
-    'closed?': 'bool',
-    wallThickness: 'dim',
-    'wallSide?': 'enum:one-side|other-side|symmetric',
-    'endCap?': 'enum:miter|round|square',
-    'extent?': 'enum:blind|symmetric|two-sided|to-object',
-    'height?': 'dim',
-    'height2?': 'dim',
-    'from?': 'dim',
-    'draft?': 'num',
-    'draft2?': 'num',
-    'toObject?': 'any',
-    'op?': 'enum:new|join|cut|intersect',
-    'target?': 'ref',
-  },
-  revolve: { sketch: 'sketch', axis: 'enum:x|y', 'origin?': 'dim2', angle: 'num' },
-  sweep: { sketch: 'sketch', path: 'path' },
-  'sweep-curve': { sketch: 'sketch', name: 'text', 'mode?': 'enum:exact|exact-straight', path: 'any', 'pathNode?': 'num', 'pathPiece?': 'num', 'guide?': 'any', 'sectionLaw?': 'any', 'frameLaw?': 'any' },
-  loft: { sections: 'sections', 'smooth?': 'bool', 'guide?': 'loft-guide', 'guides?': 'loft-guide-pair' },
-  'carve-views': { views: 'sketches1', 'autoAlignCenters?': 'bool', 'extrusionMarginMM?': 'dim', 'softFilletRadius?': 'dim' },
-  gear: { module: 'dim', 'helixAngle?': 'num', 'hand?': 'enum:right|left', teeth: 'positive-index', faceWidth: 'dim', 'profileShift?': 'num', 'bore?': 'dim', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', 'mesh?': 'any', generator: 'enum:spur-gear@0|spur-gear@1', 'toolTipRadius?': 'dim' },
-  'internal-gear': { module: 'dim', 'helixAngle?': 'num', 'hand?': 'enum:right|left', teeth: 'positive-index', faceWidth: 'dim', rim: 'dim', 'profileShift?': 'num', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', generator: 'enum:internal-gear@0|internal-gear@1', 'shiftDefault?': 'bool', 'cutter?': 'any' },
-  'bevel-gear': { module: 'dim', teeth: 'positive-index', mateTeeth: 'positive-index', 'shaftAngle?': 'num', faceWidth: 'dim', 'bore?': 'dim', 'thicknessReduction?': 'dim', center: 'dim2', 'from?': 'num', 'rotation?': 'num', 'mesh?': 'any', generator: 'enum:bevel-gear@0', 'spiral?': 'any' },
-  spring: { 'type?': 'enum:extension|torsion', wire: 'dim', diameter: 'dim', activeCoils: 'pos', 'pitch?': 'dim', 'freeLength?': 'dim', hand: 'enum:right|left', 'ends?': 'enum:open|closed|closed-ground', 'shearModulus?': 'num', 'shearModulusEstimate?': 'bool', 'load?': 'num', 'hooks?': 'enum:machine-loop|crossover', 'initialTension?': 'num', 'legLengths?': 'dim2', 'youngsModulus?': 'num', 'youngsModulusEstimate?': 'bool', 'moment?': 'num', center: 'dim2', 'from?': 'num', 'rotation?': 'num', generator: 'enum:spring@0' },
-  translate: { parent: 'ref', offset: 'dim3' },
-  rotate: { parent: 'ref', axis: 'enum:x|y|z', angle: 'num', 'pivot?': 'dim3' },
-  mirror: { parent: 'ref', plane: 'enum:xy|xz|yz', 'keep?': 'bool' },
-  scale: { parent: 'ref', factor: 'pos', 'pivot?': 'dim3' },
-  align: { version: 'any', parent: 'ref', source: 'any', target: 'any', gap: 'num', lineUp: 'enum:touch|centre' },
-  'linear-pattern': { parent: 'ref', axis: 'enum:x|y|z', spacing: 'dim', count: 'count', 'result?': 'enum:one|separate' },
-  'fill-feature-pattern': { parent: 'ref', 'source?': 'any', region: 'any', anchor: 'any', spacing: 'dim', count: 'positive-index', spacing2: 'dim', count2: 'positive-index' },
-  'curve-feature-pattern': { parent: 'ref', 'source?': 'any', path: 'any', spacing: 'dim', count: 'positive-index' },
-  'curve-body-pattern': { parent: 'ref', path: 'any', spacingMode: 'enum:count|spacing|ratios', 'count?': 'positive-index', 'spacing?': 'dim', 'ratios?': 'any', 'startOffset?': 'dim', 'endOffset?': 'dim', orientation: 'enum:follow-tangent|keep-orientation|surface-normal', 'bankDeg?': 'num', 'anchor?': 'enum:center|origin|relative', 'result?': 'enum:one|separate' },
-  'rectangular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'positive-index', axis2: 'enum:x|y|z', spacing2: 'dim', count2: 'positive-index' },
-  'linear-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
-  'circular-pattern': { parent: 'ref', axis: 'enum:x|y|z', angle: 'num', count: 'count', 'span?': 'num', 'pivot?': 'dim3' },
-  union: { left: 'ref', right: 'ref' },
-  intersect: { left: 'ref', right: 'ref', 'keepTool?': 'bool' },
-  difference: { parent: 'ref', tool: 'ref', 'keepTool?': 'bool' },
-  rib: { parent: 'ref', min: 'dim3', max: 'dim3' },
-  'rectangular-relief': { parent: 'ref', min: 'dim2', max: 'dim2', depth: 'dim', mode: 'enum:emboss|engrave' },
-  'mounting-boss': { parent: 'ref', face: 'text', center: 'dim2', outerDiameter: 'dim', height: 'dim', 'holeDiameter?': 'dim', 'holeDepth?': 'dim', 'draft?': 'num', 'ribCount?': 'num', 'ribThickness?': 'dim', 'ribHeight?': 'dim', 'ribLength?': 'dim', 'ribAngle?': 'num' },
-  'lip-groove': { parent: 'ref', face: 'text', lipHeight: 'dim', lipThickness: 'dim', 'clearance?': 'dim', 'side?': 'enum:outer|inner', 'mode?': 'enum:lip|groove' },
-  'snap-fit': { parent: 'ref', face: 'text', position: 'dim2', 'direction?': 'num', baseThickness: 'dim', tipThickness: 'dim', beamLength: 'dim', width: 'dim', hookUndercut: 'dim', 'entryAngle?': 'num', 'retentionAngle?': 'num' },
-  'snap-groove': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:pocket|window|loop', width: 'dim', height: 'dim', 'depth?': 'dim', 'wallThickness?': 'dim', 'leadIn?': 'dim', 'angle?': 'num' },
-  'keyhole-slot': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:through|stepped', headDiameter: 'dim', neckWidth: 'dim', slotLength: 'dim', 'depth?': 'dim', 'ledgeThickness?': 'dim', 'angle?': 'num' },
-  'captive-nut-slot': { parent: 'ref', face: 'text', center: 'dim2', 'entry?': 'enum:top|side', acrossFlats: 'dim', nutDepth: 'dim', 'boltDiameter?': 'dim', 'seatDepth?': 'dim', 'slotLength?': 'dim', 'depth?': 'dim', 'angle?': 'num' },
-  'panel-cutout': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:double-d|d-flat|keyed', diameter: 'dim', 'flatSpan?': 'dim', 'keyWidth?': 'dim', 'keyDepth?': 'dim', 'mountHoleDiameter?': 'dim', 'mountHoleSpacing?': 'dim', 'depth?': 'dim', 'angle?': 'num' },
-  'cable-grommet': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:round|slot|twin', boreDiameter: 'dim', 'span?': 'dim', 'flangeDiameter?': 'dim', 'flangeDepth?': 'dim', 'collarHeight?': 'dim', 'collarWall?': 'dim', 'depth?': 'dim', 'angle?': 'num' },
-  vent: { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', pattern: 'enum:linear|honeycomb|radial', 'rimWidth?': 'dim', sparWidth: 'dim', slotWidth: 'dim', 'depth?': 'dim', 'angle?': 'num', 'spokeCount?': 'num' },
-  web: { parent: 'ref', face: 'text', pattern: 'enum:grid|cross|diagonal|radial', 'rows?': 'num', 'columns?': 'num', 'spokeCount?': 'num', ribThickness: 'dim', height: 'dim', 'draft?': 'num', 'margin?': 'dim', 'angle?': 'num' },
-  'plastic-rest': { parent: 'ref', face: 'text', center: 'dim2', 'shape?': 'enum:rectangle|stadium|circle', 'mode?': 'enum:raised|recessed|stepped', width: 'dim', 'length?': 'dim', height: 'dim', 'cornerRadius?': 'dim', 'angle?': 'num', 'draft?': 'num', 'rimWidth?': 'dim', 'recessDepth?': 'dim' },
-  'living-hinge': { parent: 'ref', face: 'text', center: 'dim2', 'pattern?': 'enum:staggered|straight|lattice', hingeLength: 'dim', hingeWidth: 'dim', slitWidth: 'dim', slitPitch: 'dim', bridgeWidth: 'dim', 'depth?': 'dim', 'angle?': 'num' },
-  'frame-base-plate': { parent: 'ref', face: 'text', center: 'dim2', width: 'dim', length: 'dim', thickness: 'dim', 'cornerRadius?': 'dim', 'boltPattern?': 'enum:4-bolt|2-bolt|none', 'boltHoleDiameter?': 'dim', 'boltMargin?': 'dim', 'angle?': 'num', 'join?': 'bool' },
-  'frame-lug': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:single|clevis', width: 'dim', height: 'dim', thickness: 'dim', holeDiameter: 'dim', 'clevisGap?': 'dim', 'angle?': 'num', 'join?': 'bool' },
-  'frame-splice': { parent: 'ref', face: 'text', center: 'dim2', length: 'dim', width: 'dim', thickness: 'dim', 'chamfer?': 'dim', boltDiameter: 'dim', 'boltsPerSide?': 'int', 'boltRows?': 'int', 'seamSpan?': 'dim', 'boltPitch?': 'dim', 'rowGauge?': 'dim', 'angle?': 'num', 'join?': 'bool' },
-  'frame-clamp': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:u-strap|p-clip', tubeDiameter: 'dim', bandWidth: 'dim', thickness: 'dim', earLength: 'dim', 'boltHoleDiameter?': 'dim', 'standoff?': 'dim', 'angle?': 'num', 'join?': 'bool' },
-  'pipe-flange': { 'style?': 'enum:slip-on|weld-neck|blind', outerDiameter: 'dim', flangeThickness: 'dim', 'boreDiameter?': 'dim', boltCircleDiameter: 'dim', 'boltCount?': 'num', boltHoleDiameter: 'dim', 'raisedFaceDiameter?': 'dim', 'raisedFaceHeight?': 'dim', 'hubDiameter?': 'dim', 'hubHeight?': 'dim', 'neckDiameter?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'lobed-knob': { outerDiameter: 'dim', gripHeight: 'dim', 'lobeCount?': 'num', 'scallopRadius?': 'dim', 'scallopDepth?': 'dim', 'hubDiameter?': 'dim', 'hubHeight?': 'dim', 'boreDiameter?': 'dim', 'boreDepth?': 'dim', 'pocketSide?': 'enum:top|bottom|none', 'hexAcrossFlats?': 'dim', 'hexDepth?': 'dim', 'topChamfer?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'ratchet-wheel': { outerDiameter: 'dim', toothCount: 'num', toothDepth: 'dim', thickness: 'dim', 'tipLand?': 'dim', 'rakeAngle?': 'num', 'hand?': 'enum:ccw|cw', 'hubDiameter?': 'dim', 'hubHeight?': 'dim', 'boreDiameter?': 'dim', 'keywayWidth?': 'dim', 'keywayDepth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'geneva-wheel': { slotCount: 'num', centerDistance: 'dim', pinDiameter: 'dim', 'slotClearance?': 'dim', thickness: 'dim', 'lockingRadius?': 'dim', 'hubDiameter?': 'dim', 'hubHeight?': 'dim', 'boreDiameter?': 'dim', 'keywayWidth?': 'dim', 'keywayDepth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  handwheel: { outerDiameter: 'dim', 'rimDiameter?': 'dim', 'spokeCount?': 'num', 'spokeWidth?': 'dim', 'spokeThickness?': 'dim', 'hubDiameter?': 'dim', 'hubHeight?': 'dim', 'boreDiameter?': 'dim', 'keywayWidth?': 'dim', 'keywayDepth?': 'dim', 'handleHeight?': 'dim', 'handleDiameter?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'eye-bolt': { 'style?': 'enum:bolt|nut', eyeInnerDiameter: 'dim', ringDiameter: 'dim', shoulderDiameter: 'dim', shoulderHeight: 'dim', 'shankDiameter?': 'dim', 'shankLength?': 'dim', 'boreDiameter?': 'dim', 'boreDepth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'shaft-collar': { 'style?': 'enum:set-screw|split-clamp', boreDiameter: 'dim', outerDiameter: 'dim', width: 'dim', 'chamfer?': 'dim', 'screwDiameter?': 'dim', 'screwCount?': 'num', 'slitWidth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  bellcrank: { 'armAngle?': 'num', arm1Length: 'dim', arm2Length: 'dim', thickness: 'dim', 'pivotOuterDiameter?': 'dim', 'pivotBoreDiameter?': 'dim', 'endOuterDiameter?': 'dim', 'endBoreDiameter?': 'dim', 'hubHeight?': 'dim', 'slotLength?': 'dim', 'slotWidth?': 'dim', 'keywayWidth?': 'dim', 'keywayDepth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  't-slot-nut': { 'style?': 'enum:din-508|extrusion', flangeWidth: 'dim', flangeThickness: 'dim', neckWidth: 'dim', neckHeight: 'dim', length: 'dim', 'boreDiameter?': 'dim', 'boreDepth?': 'dim', 'neckBevel?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'clevis-fork': { forkLength: 'dim', forkWidth: 'dim', forkHeight: 'dim', slotWidth: 'dim', slotDepth: 'dim', 'pinBoreDiameter?': 'dim', 'shankDiameter?': 'dim', 'shankLength?': 'dim', 'rodBoreDiameter?': 'dim', 'rodBoreDepth?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  turnbuckle: { 'style?': 'enum:open-body|hex-body', bodyLength: 'dim', bodyWidth: 'dim', 'bodyHeight?': 'dim', 'windowLength?': 'dim', 'windowWidth?': 'dim', 'bossDiameter?': 'dim', 'bossLength?': 'dim', 'boreDiameter?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'jaw-coupling': { outerDiameter: 'dim', hubLength: 'dim', jawHeight: 'dim', 'jawCount?': 'num', 'jawInnerDiameter?': 'dim', 'jawFillRatio?': 'num', 'boreDiameter?': 'dim', 'keywayWidth?': 'dim', 'keywayDepth?': 'dim', 'setScrewDiameter?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'pillow-block': { boreDiameter: 'dim', housingOuterDiameter: 'dim', centerHeight: 'dim', housingWidth: 'dim', baseLength: 'dim', baseWidth: 'dim', baseThickness: 'dim', 'boltSpacing?': 'dim', 'boltHoleDiameter?': 'dim', 'boltSlotLength?': 'dim', 'greaseBossHeight?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'frame-corner-bracket': { 'gussetStyle?': 'enum:twin-side|center|none', legLength: 'dim', legHeight: 'dim', width: 'dim', wallThickness: 'dim', 'gussetThickness?': 'dim', 'boltDiameter?': 'dim', 'slotLength?': 'dim', 'holesPerLeg?': 'num', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'wing-nut': { 'boreDiameter?': 'dim', 'boreDepth?': 'dim', hubDiameter: 'dim', hubHeight: 'dim', 'flangeDiameter?': 'dim', 'flangeHeight?': 'dim', wingSpan: 'dim', wingHeight: 'dim', wingThickness: 'dim', 'wingTipRadius?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'rod-end': { 'shankStyle?': 'enum:male|female', boreDiameter: 'dim', ballWidth: 'dim', headDiameter: 'dim', headThickness: 'dim', centerToEnd: 'dim', shankDiameter: 'dim', 'shankBoreDiameter?': 'dim', 'shankBoreDepth?': 'dim', 'wrenchFlat?': 'dim', 'center?': 'dim2', 'from?': 'dim', 'rotation?': 'num' },
-  'cell-grid': { parent: 'ref', face: 'text', mode: 'enum:raised|cut', cellShape: 'enum:diamond|hex|square|circle|sketch', 'cellSketch?': 'sketch', 'pitch?': 'dim', 'pitchX?': 'dim', 'pitchY?': 'dim', 'cellSize?': 'dim', 'wallWidth?': 'dim', 'ribWidth?': 'dim', 'web?': 'dim', 'stagger?': 'num', 'cellAngle?': 'num', 'flip?': 'bool', 'cellOrigin?': 'dim2', 'clip?': 'enum:whole|free', 'minClippedAreaRatio?': 'num', 'depth?': 'dim', 'through?': 'bool', 'draft?': 'num', 'margin?': 'dim', 'angle?': 'num', 'sketch?': 'sketch', 'boundary?': 'enum:rectangle|circle', 'center?': 'dim2', 'width?': 'dim', 'height?': 'dim', 'maxCells?': 'num' },
-  'offset-face': { parent: 'ref', faces: 'names1', 'distance?': 'num', 'target?': 'any' },
-  'cylindrical-wrap': { parent: 'ref', faces: 'names1', rectangle: 'any', height: 'dim' },
-  'project-curve': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'curves?': 'any', mode: 'enum:along-direction|closest-point', 'direction?': 'vec3', 'trimToFace?': 'bool', 'name?': 'text' },
-  'surface-emboss': { parent: 'ref', faces: 'names1', 'sketch?': 'sketch', 'sketches?': 'any', 'text?': 'any', mode: 'enum:emboss|deboss|split-face', 'depth?': 'dim', 'projection?': 'enum:along-direction|closest-point', 'direction?': 'vec3', 'tolerance?': 'num', 'name?': 'text' },
-  // (B2: thickness and side are listed only so their refusal names exact thicken, #2258.)
-  'band-surface': { 'version?': 'any', a: 'any', b: 'any', 'flip?': 'bool', 'thickness?': 'any', 'side?': 'any' },
-  'blend-surface': { 'version?': 'any', a: 'any', b: 'any', 'continuity?': 'enum:g0|g1|g2', 'bulge1?': 'num', 'bulge2?': 'num', 'flipA?': 'bool', 'flipB?': 'bool', 'reverse?': 'bool' },
-  'network-surface': { 'version?': 'any', 'uCurves?': 'any', 'vCurves?': 'any', 'uSides?': 'any', 'vSides?': 'any', 'intersectionTolerance?': 'num', 'width?': 'dim', 'depth?': 'dim', 'uCrown?': 'dim', 'vCrown?': 'dim', 'centerHeight?': 'dim', 'twist?': 'num', 'origin?': 'vec3', 'xAxis?': 'vec3', 'normal?': 'vec3', 'mode?': 'enum:smooth|ruled', 'uSamples?': 'num', 'vSamples?': 'num', 'flip?': 'bool' },
-  'surface-patch': { version: 'any', 'sides?': 'any', 'curves?': 'any', 'continuity?': 'enum:C0|G1', 'bulge?': 'num' },
-  'surface-extrude': { version: 'any', 'sketch?': 'sketch', 'edgeIndices?': 'any', 'parent?': 'ref', 'edges?': 'any', 'directionAxis?': 'any', 'referenceFace?': 'text', distance: 'dim', 'direction?': 'enum:one|symmetric|two', 'distance2?': 'dim', 'draftAngle?': 'num', 'flip?': 'bool' },
-  'surface-revolve': { version: 'any', sketch: 'sketch', 'axis?': 'any', 'angle?': 'num', 'direction?': 'enum:one|symmetric|two', 'angle2?': 'num', 'flip?': 'bool' },
-  'rail-revolve': { 'version?': 'any', profile: 'sketch', rail: 'sketch', 'axis?': 'any', 'scaleMode?': 'enum:radial-proportional|rigid-offset', 'referenceRadius?': 'dim', 'capEnds?': 'bool', 'solid?': 'bool' },
-  'surface-loft': { version: 'any', sections: 'any', 'smooth?': 'bool', 'closed?': 'bool' },
-  'surface-sweep': { version: 'any', profile: 'sketch', path: 'sketch', 'orientation?': 'enum:perpendicular|parallel', 'twistAngle?': 'num', 'endScale?': 'num' },
-  'offset-surface': { version: 'any', parent: 'ref', faces: 'names', distance: 'dim', 'flip?': 'bool' },
-  'ruled-surface': { version: 'any', 'parent?': 'ref', 'edges?': 'any', 'referenceFace?': 'text', 'curves?': 'any', 'referenceNormal?': 'vec3', 'directionMode?': 'enum:normal|tangent|direction', length: 'dim', 'draftAngle?': 'num', 'direction?': 'vec3', 'flip?': 'bool', 'cornerMode?': 'enum:miter|split' },
-  'trim-surface': { version: 'any', parent: 'ref', tool: 'any', 'keep?': 'any' },
-  'extend-surface': { version: 'any', parent: 'ref', 'edges?': 'any', 'side?': 'enum:u-min|u-max|v-min|v-max', distance: 'dim', 'mode?': 'enum:linear|natural' },
-  'cap-surface': { version: 'any', parent: 'ref', 'mode?': 'enum:solid|sheet' },
-  'reverse-surface': { version: 'any', parent: 'ref' },
-  'unstitch-surface': { version: 'any', parent: 'ref', 'faces?': 'any', 'pieces?': 'int' },
-  'untrim-surface': { version: 'any', parent: 'ref', 'faces?': 'any', 'mode?': 'enum:internal|all', 'keepParent?': 'bool' },
-  'boundary-fill': { version: 'any', tools: 'any', 'select?': 'any', 'consume?': 'bool' },
-  'text-relief': { parent: 'ref', faces: 'names1', text: 'text', 'font?': 'any', size: 'dim', depth: 'dim', at: 'dim2', mode: 'enum:emboss|engrave', 'style?': 'enum:outline|single-line|skeleton', 'strokeWidth?': 'dim', 'tolerance?': 'num', 'tracking?': 'dim' },
-  'profile-relief': { parent: 'ref', faces: 'names1', sketches: 'sketches1', depth: 'dim', mode: 'enum:emboss|engrave', 'clearance?': 'num' },
-  split: { parent: 'ref', at: 'dim', axis: 'enum:x|y|z' },
-  defeature: { parent: 'ref', 'removeHoles?': 'any', 'removeFillets?': 'any', 'removeChamfers?': 'any', 'removePockets?': 'any', 'removeBosses?': 'any', 'keepFaces?': 'names' },
-  'split-line': { parent: 'ref', faces: 'names1', mode: 'enum:intersection|silhouette|projection', 'planeAxis?': 'enum:x|y|z', 'planeOffset?': 'dim', 'pullAxis?': 'enum:x|y|z', 'sketch?': 'sketch' },
-  sew: { names: 'any', 'surfaces?': 'any', 'targets?': 'any', 'tolerance?': 'num' },
-  thicken: { name: 'text', surface: 'any', thickness: 'dim', 'side?': 'enum:normal|reverse|both', 'mode?': 'enum:sampled|exact-planar|exact-cylinder' },
-  shell: { parent: 'ref', thickness: 'dim', open: 'names', 'join?': 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
-  'shell-corner': { version: 'num', parent: 'ref', thickness: 'dim', open: 'names', join: 'enum:sharp|arc', 'floorThickness?': 'pos', 'ceilingThickness?': 'pos' },
-  'shell-walls': { 'version?': 'num', parent: 'ref', 'opening?': 'any', 'secondOpening?': 'text', 'thirdOpening?': 'text', 'fourthOpening?': 'text', 'open?': 'names', walls: 'any', 'join?': 'enum:sharp|arc', 'sigs?': 'any' },
-  draft: { parent: 'ref', faces: 'names1', angle: 'num', 'angle2?': 'num', 'pull?': 'draft-pull', 'neutral?': 'dim', 'hingeEdge?': 'text' },
-  'full-round': { parent: 'ref', faces: 'names1', 'along?': 'enum:x|y' },
-  'face-fillet': { parent: 'ref', faces: 'names1', radius: 'dim' },
-  'face-dome': { parent: 'ref', face: 'text', height: 'pos', 'shape?': 'enum:elliptical|spherical', 'direction?': 'enum:convex|concave', 'inset?': 'num', 'continuous?': 'bool' },
-  'face-thread': { parent: 'ref', face: 'text', pitch: 'pos', 'diameter?': 'pos', 'length?': 'pos', 'end?': 'enum:+|-', 'relief?': 'num', 'clearance?': 'num', 'hand?': 'enum:left', 'flankAngle?': 'dim', 'toleranceClass?': 'text', 'startOffset?': 'dim' },
-  'crush-rib': { parent: 'ref', face: 'text', 'count?': 'num', 'profile?': 'enum:pointed|flat', 'height?': 'dim', 'width?': 'dim', 'leadIn?': 'dim', 'length?': 'dim', 'startOffset?': 'dim', 'angle?': 'num', 'end?': 'enum:+|-' },
-  'transform-face': { parent: 'ref', faces: 'names1', mode: 'enum:translate|rotate|normal-offset|resize-cylinder', 'distance?': 'dim', 'offset?': 'dim3', 'pivot?': 'dim3', 'axis?': 'any', 'angle?': 'dim', 'radius?': 'dim' },
-  // (R9, D85: a mesh body simplified; its keep and bounds are values.)
-  decimate: { parent: 'ref', 'ratio?': 'num', 'triangles?': 'count', 'maxError?': 'num', 'featureAngle?': 'num' },
-  'convert-mesh-to-cad': { parent: 'ref', 'planarAngle?': 'num', 'smoothAngle?': 'num', 'residualTolerance?': 'num', 'keepUnrecognizedFacets?': 'bool' },
-  'base-feature': { name: 'text', brep: 'any', 'units?': 'enum:mm' },
-  'fit-mesh-section': { target: 'ref', 'plane?': 'any', 'planeRef?': 'any', 'offset?': 'dim', 'lineTolerance?': 'num', 'arcTolerance?': 'num', 'minCircleVertices?': 'count' },
-  chamfer: { parent: 'ref', edges: 'names1', distance: 'dim', 'distance2?': 'dim', 'angle?': 'num', 'flip?': 'bool', 'overflow?': 'enum:auto|none' },
-  // (`radii`: a varying radius, R10.5a, D100; `section`: a conic or G2 section, R10.5b, D103.)
-  fillet: { parent: 'ref', edges: 'names1', 'radius?': 'dim', 'radii?': 'radii', 'section?': 'section', 'keepTopEdge?': 'bool', 'rollOver?': 'bool', 'overflow?': 'enum:auto|none' },
-  'blind-drill-hole': { parent: 'ref', center: 'dim2', radius: 'dim', depth: 'dim', face: 'text', 'pointAngle?': 'num' },
-  hole: { parent: 'ref', center: 'dim2', radius: 'dim', 'axis?': 'enum:x|y|z', 'side?': 'enum:min|max', 'depth?': 'dim', 'thread?': 'text', 'pattern?': 'any', 'face?': 'text', 'countersink?': 'num', 'csk?': 'num', 'plane?': 'plane', 'planeRef?': 'any' },
-  // (R12.1, D116: sheet metal, its rules on each feature.)
-  'sheet-base': { sketch: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'reverse?': 'bool' },
-  'sheet-corner-relief': { parent: 'ref', edges: 'names1', shape: 'enum:square|round', size: 'dim' },
-  'sheet-flange': { parent: 'ref', edges: 'names1', length: 'dim', 'angleDegrees?': 'num', 'bendRadius?': 'dim', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside', 'offsets?': 'dim2', 'relief?': 'any', 'cornerOverlap?': 'enum:butt|partial|full', 'cornerGap?': 'dim', 'gap?': 'dim', 'overlapRatio?': 'num', 'flip?': 'bool' },
-  'sheet-hem': { parent: 'ref', edges: 'names1', 'hemType?': 'enum:open|closed|teardrop|rolled', 'length?': 'dim', 'gap?': 'dim', 'radius?': 'dim', 'angle?': 'num', 'offsets?': 'dim2', 'flip?': 'bool' },
-  'sheet-jog': { parent: 'ref', edges: 'names1', 'offset?': 'dim', 'length?': 'dim', 'angle?': 'num', 'bendRadius?': 'dim', 'offsets?': 'dim2', 'flip?': 'bool' },
-  'sheet-bend': { parent: 'ref', edges: 'names1', 'distance?': 'dim', 'angle?': 'num', 'bendRadius?': 'dim', 'offsets?': 'dim2', 'flip?': 'bool' },
-  'sheet-path-flange': { 'parent?': 'ref', 'edges?': 'names1', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', 'plane?': 'plane', 'side?': 'enum:left|right', 'direction?': 'enum:up|down', 'width?': 'dim', 'height?': 'dim', 'length?': 'dim', 'angle?': 'num', 'angleDegrees?': 'num', 'thickness?': 'dim', 'bendRadius?': 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'measure?': 'enum:outer|inner|tangent', 'position?': 'enum:material-inside|material-outside|bend-outside' },
-  'sheet-bead': { parent: 'ref', face: 'text', 'sketch?': 'sketch', 'segments?': 'path-segments', 'path?': 'points2', 'closed?': 'bool', width: 'dim', depth: 'dim', 'draftAngle?': 'num', 'filletRadius?': 'dim', 'endCondition?': 'enum:rounded|lance|flat', 'direction?': 'enum:up|down' },
-  'sheet-louver': { parent: 'ref', face: 'text', center: 'dim2', length: 'dim', width: 'dim', height: 'dim', 'count?': 'num', 'spacing?': 'dim', 'angle?': 'num', 'direction?': 'enum:up|down' },
-  'sheet-bridge-lance': { parent: 'ref', face: 'text', center: 'dim2', length: 'dim', width: 'dim', height: 'dim', 'legAngle?': 'num', 'count?': 'num', 'spacing?': 'dim', 'angle?': 'num', 'direction?': 'enum:up|down' },
-  'sheet-knockout': { parent: 'ref', face: 'text', center: 'dim2', diameter: 'dim', 'outerDiameter?': 'dim', 'kerfWidth?': 'dim', 'tabCount?': 'num', 'tabWidth?': 'dim', 'angle?': 'num', 'depth?': 'dim' },
-  'sheet-card-guide': { parent: 'ref', face: 'text', center: 'dim2', 'style?': 'enum:lanced|embossed', length: 'dim', slotWidth: 'dim', railHeight: 'dim', 'railWidth?': 'dim', 'leadIn?': 'dim', 'angle?': 'num' },
-  'sheet-half-shear': { parent: 'ref', face: 'text', center: 'dim2', 'shape?': 'enum:round|obround', diameter: 'dim', 'slotLength?': 'dim', depth: 'dim', 'chamfer?': 'dim', 'recess?': 'bool', 'direction?': 'enum:up|down', 'angle?': 'num' },
-  'sheet-lance-tab': { parent: 'ref', face: 'text', center: 'dim2', length: 'dim', width: 'dim', 'bendAngle?': 'num', 'holeDiameter?': 'dim', 'direction?': 'enum:up|down', 'angle?': 'num' },
-  'sheet-flat-cut': { parent: 'ref', shape: 'enum:circle|rectangle|slot', center: 'dim2', 'diameter?': 'dim', 'width?': 'dim', 'height?': 'dim', 'length?': 'dim', 'angleDeg?': 'num', 'fixedFace?': 'text' },
-  'sheet-dimple': { parent: 'ref', face: 'text', center: 'dim2', 'shape?': 'enum:round|rectangle|hex', size: 'dim', 'length?': 'dim', depth: 'dim', 'draftAngle?': 'num', 'holeDiameter?': 'dim', 'angle?': 'num', 'direction?': 'enum:up|down' },
-  'sheet-convert': { parent: 'ref', face: 'text', 'thickness?': 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any' },
-  'sheet-gusset': { parent: 'ref', face: 'text', width: 'dim', leg1: 'dim', 'leg2?': 'dim', 'profile?': 'enum:triangular|flat', 'stamped?': 'bool', 'count?': 'num', 'spacing?': 'dim', 'offset?': 'dim' },
-  'sheet-lofted-flange': { sketchA: 'sketch', sketchB: 'sketch', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any', 'forming?': 'enum:bent|formed', 'facetsPerQuarter?': 'num', 'side?': 'enum:outside|inside|midplane', 'seamGap?': 'dim' },
-  'sheet-perforate': { parent: 'ref', face: 'text', 'boundarySketch?': 'sketch', 'sketch?': 'sketch', 'profiles?': 'any', 'plane?': 'plane', pattern: 'enum:hex|round|square|slotted', holeSize: 'dim', 'slotLength?': 'dim', pitch: 'dim', 'pitchY?': 'dim', 'margin?': 'dim', 'bendMargin?': 'dim', 'angleDegrees?': 'num' },
-  'tab-and-slot': { plateA: 'ref', edges: 'names1', plateB: 'ref', faces: 'names1', length: 'dim', height: 'dim', 'count?': 'count', 'pitch?': 'dim', 'edgeOffset?': 'num', 'clearance?': 'num', 'through?': 'bool', 'slotDepth?': 'dim' },
-  'finger-joint': { plateA: 'ref', plateB: 'ref', 'fingerCount?': 'count', 'fingerWidth?': 'dim', 'clearance?': 'num', 'startWithTab?': 'bool' },
-  dogbone: { parent: 'ref', 'edges?': 'names', 'faces?': 'names', bitDiameter: 'dim', 'style?': 'enum:classic-dogbone|t-bone|minimal', 'flip?': 'bool' },
-  // (FR1, D123: a structural member, its section by kind and dimensions — none defaulted — or a closed sketch.)
-  // (FR2, D124: a frame on a skeleton; overrides set members apart.)
-  // (FRf, O121: a skeleton several frames follow; a frame on one — or on a sketch's straight edges — names it in `follows`.)
-  skeleton: { points: 'points3', segments: 'segments', 'name?': 'text', 'constraints?': 'any' },
-  frame: { 'follows?': 'frame-follows', 'points?': 'points3', 'segments?': 'frame-segments', 'bends?': 'frame-bends', section: 'member-section', 'anchor?': 'enum:centroid|origin|bottom-left|bottom|bottom-right|left|center|right|top-left|top|top-right', 'offset?': 'dim2', 'roll?': 'num', 'mirror?': 'bool', 'up?': 'vec3', 'overrides?': 'frame-overrides', 'corners?': 'frame-corners', 'trims?': 'frame-trims' },
-  'frame-member': { section: 'member-section', start: 'dim3', end: 'dim3', 'anchor?': 'enum:centroid|origin|bottom-left|bottom|bottom-right|left|center|right|top-left|top|top-right', 'offset?': 'dim2', 'roll?': 'num', 'up?': 'vec3' },
-  'weld-bead': { frame: 'frame-node', on: 'any', leg: 'dim', 'inner?': 'bool' },
-  'sheet-contour': { path: 'points2', 'plane?': 'plane', side: 'enum:left|right', width: 'dim', thickness: 'dim', bendRadius: 'dim', 'kFactor?': 'num', 'bendTable?': 'any' },
-};
-/** A member's section kinds and their fields (FR1, D123). */
-const MEMBER_SECTIONS: Record<string, Spec> = {
-  'rect-tube': { width: 'dim', height: 'dim', wall: 'dim', outerRadius: 'dim', 'innerRadius?': 'dim' },
-  'round-tube': { diameter: 'dim', wall: 'dim' },
-  angle: { legX: 'dim', legY: 'dim', thickness: 'dim', rootRadius: 'dim', toeRadius: 'dim' },
-  channel: { height: 'dim', width: 'dim', web: 'dim', flange: 'dim', rootRadius: 'dim', 'toeRadius?': 'dim', 'flangeSlope?': 'dim' },
-  'i-beam': { height: 'dim', width: 'dim', web: 'dim', flange: 'dim', rootRadius: 'dim', toeRadius: 'dim', flangeSlope: 'dim' },
-  tslot: { size: 'dim', cells: 'enum:1|2', 'openSlots?': 'num', opening: 'dim', lip: 'dim', undercut: 'dim', depth: 'dim', bore: 'dim' },
-  sketch: { sketch: 'sketch' },
-  // (FRc, O117: a row of the document's section library by its id.)
-  library: { id: 'library-row' },
-};
-const MEMBER_SECTION_HELP = 'a section {"kind": "rect-tube" | "round-tube" | "angle" | "channel" | "i-beam" | "tslot" | "sketch", …its dimensions} or {"kind": "library", "id"} (a row of the section library)';
 interface CheckContext {
   readonly libraryIds: ReadonlySet<string>;
   readonly parts: readonly PartInstance[] | null;
 }
 const EMPTY_CHECK_CONTEXT: CheckContext = { libraryIds: new Set(), parts: [] };
 const NODE_EXTRA_FIELD_SET: ReadonlySet<string> = new Set(NODE_EXTRA_FIELDS);
-const PROFILE: Record<string, Spec> = {
-  rectangle: { min: 'dim2', max: 'dim2' },
-  circle: { center: 'dim2', radius: 'dim' },
-  polygon: { points: 'points', 'closed?': 'bool' },
-  loop: { segments: 'loop', 'end?': 'dim2', 'closed?': 'bool' },
-  curve: { curves: 'any', 'closed?': 'bool' },
-  'equation-curve': {
-    mode: 'enum:parametric|explicit',
-    'xExpr?': 'text',
-    yExpr: 'text',
-    'tMin?': 'dim',
-    'tMax?': 'dim',
-    'xMin?': 'dim',
-    'xMax?': 'dim',
-    'rangeUnit?': 'enum:mm|cm|m|in|ft|deg|rad',
-    'samples?': 'num',
-    'close?': 'enum:none|chord|x-axis|y-axis',
-  },
-  text: { texts: 'any' },
-};
-const ON_PLANE: Spec = { 'plane?': 'plane', 'planeRef?': 'any', 'regions?': 'loops', 'holes?': 'loops', 'texts?': 'any', 'sideTags?': 'any' };
 
 /** A body reference as the agent writes it (`node` an index), with the body's key (by its stable id). */
 const refText = (r: BodyRef, nodes: readonly ModelNode[]) => `{node ${r.node}, side ${r.side}} (body ${bodyKeyFor(nodes, r.node, r.side)})`;
