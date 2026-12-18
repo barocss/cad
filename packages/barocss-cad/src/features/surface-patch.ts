@@ -787,9 +787,7 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     }
   }
 
-  // Case 1: Planar loop with zero bulge and (C0 or coplanar G1).
-  const isPlanar = plane.maxDeviation <= Math.max(tol * 20, 2e-4 * scaleSize);
-  if (isPlanar && Math.abs(bulge) <= 1e-9 && (continuity === 'C0' || !hasAdj || coplanarAdj)) {
+  const tryPlanarCap = (): SurfacePatchResult | undefined => {
     let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
     for (const p of samplePts) {
       const d = sub(p, center);
@@ -801,21 +799,27 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     const { surface, analytic } = buildPlaneSurface(`${id}_s0`, center, plane.e1, plane.e2, u0 - pad, u1 + pad, v0 - pad, v1 + pad);
     const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
     const strict = checkBrep(brep, { strict: true });
-    if (strict.valid) {
-      const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, resolvedSense, segs, center, tol) : 0;
-      return {
-        brep,
-        report: {
-          continuityRequested: continuity,
-          continuityAchieved: continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0',
-          sides: segs.length,
-          faces: 1,
-          planar: true,
-          maxBoundaryGap: maxGap,
-          maxNormalDeviationDeg,
-        },
-      };
-    }
+    if (!strict.valid) return undefined;
+    const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, resolvedSense, segs, center, tol) : 0;
+    return {
+      brep,
+      report: {
+        continuityRequested: continuity,
+        continuityAchieved: continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0',
+        sides: segs.length,
+        faces: 1,
+        planar: true,
+        maxBoundaryGap: maxGap,
+        maxNormalDeviationDeg,
+      },
+    };
+  };
+
+  // Case 1: Planar loop with zero bulge and (C0 or coplanar G1).
+  const isPlanar = plane.maxDeviation <= Math.max(tol * 20, 2e-4 * scaleSize);
+  if (isPlanar && Math.abs(bulge) <= 1e-9 && (continuity === 'C0' || !hasAdj || coplanarAdj)) {
+    const planarRes = tryPlanarCap();
+    if (planarRes) return planarRes;
   }
 
   // Align plane.normal consistently with adjacent face normals if G1 edges exist.
@@ -985,6 +989,9 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     if (strict.valid && maxGap <= Math.max(tol * 50, 5e-4 * scaleSize)) {
       const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
       const achieved: PatchContinuity = continuity === 'G1' && (!hasAdj || maxNormalDeviationDeg <= 2.5) ? 'G1' : 'C0';
+      if (isPlanar && Math.abs(bulge) <= 1e-9 && continuity === 'G1' && achieved === 'C0') {
+        break;
+      }
       return {
         brep,
         report: {
@@ -998,6 +1005,11 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
         },
       };
     }
+  }
+
+  if (isPlanar && Math.abs(bulge) <= 1e-9) {
+    const planarRes = tryPlanarCap();
+    if (planarRes) return planarRes;
   }
 
   if (segs.length >= 3) {
