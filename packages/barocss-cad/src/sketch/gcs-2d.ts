@@ -1120,6 +1120,11 @@ function presolveConstructiveCluster(
  * Owen/Fudos–Hoffmann rigid-cluster pre-pass, and damped analytic-Jacobian Levenberg-Marquardt.
  */
 export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsSolveResult2 {
+  for (const pt of sketch.points) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      throw new RangeError(`GCS2D: point '${pt.id}' coordinates must be finite numbers`);
+    }
+  }
   const tol = options.tolerance ?? 1e-7;
   const maxIter = options.maxIterations ?? 80;
   const { layout, x0 } = buildLayout(sketch);
