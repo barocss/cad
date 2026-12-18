@@ -5,15 +5,40 @@ import {
   type ExplodeTextCurveMode,
   type ExplodedProfilePrimitive,
 } from '@barocss/cad';
-import {
-  explodeTextContours,
-  type ExplodedTextComponent,
-} from '@barocss/plugin-vcarve-text';
+import { EXTENSION_KEYS, getExtension } from '../../util/extensions';
 import { resolveDim } from '../../doc/dim';
 import type { LoopSegment, SketchTextItem } from '../../doc/types';
 import { nextHangulLayoutScalar } from './layoutText';
 import { readFontSource } from './source';
 import type { TrueTypeFont } from './trueType';
+
+export interface ExplodedTextComponent {
+  readonly outer: readonly ExplodedProfilePrimitive[];
+  readonly holes: readonly (readonly ExplodedProfilePrimitive[])[];
+  readonly outerLoop: readonly unknown[];
+  readonly holeLoops: readonly (readonly unknown[])[];
+  readonly cubicCurves: readonly Curve[];
+}
+
+export interface ExplodedTextContoursResult {
+  readonly components: readonly ExplodedTextComponent[];
+  readonly cubicCurves: readonly Curve[];
+  readonly bounds: { readonly min: readonly [number, number]; readonly max: readonly [number, number] };
+}
+
+export interface VcarveTextExtension {
+  readonly explodeTextContours?: (
+    contours: readonly (readonly unknown[])[],
+    options?: {
+      readonly scale?: number;
+      readonly origin?: readonly [number, number];
+      readonly angleDeg?: number;
+      readonly curveMode?: ExplodeTextCurveMode;
+      readonly tolerance?: number;
+      readonly idPrefix?: string;
+    },
+  ) => ExplodedTextContoursResult;
+}
 
 const MAX_COORDINATE = CadNumericPolicy.coordinateAbs;
 const MAX_SCALARS = 256;
@@ -98,6 +123,14 @@ export function explodeFontText(
   const sinA = Math.sin(angleRad);
   const scale = size / font.metrics.unitsPerEm;
 
+  const vcarveExt = getExtension<VcarveTextExtension>(EXTENSION_KEYS.vcarveText);
+  if (!vcarveExt?.explodeTextContours) {
+    fail(
+      'FONT_EXPLODE_PLUGIN_MISSING',
+      `Extension "${EXTENSION_KEYS.vcarveText}" (explodeTextContours) is not registered. Call registerExtension("${EXTENSION_KEYS.vcarveText}", impl) before exploding text contours.`,
+    );
+  }
+
   const glyphs: ExplodedFontGlyph[] = [];
   const allComponents: ExplodedTextComponent[] = [];
   const allCubicCurves: Curve[] = [];
@@ -119,7 +152,7 @@ export function explodeFontText(
       finiteCoord(at[0] + originX * cosA),
       finiteCoord(at[1] + originX * sinA),
     ];
-    const exploded = explodeTextContours(glyph.contours, {
+    const exploded = vcarveExt.explodeTextContours(glyph.contours, {
       scale,
       origin: placedOrigin,
       angleDeg,
