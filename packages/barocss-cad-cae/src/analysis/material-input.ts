@@ -1,0 +1,125 @@
+export interface FeaMaterialInputLike {
+  readonly id?: string;
+  readonly name?: string;
+  readonly youngsModulusMPa: number;
+  readonly poissonsRatio?: number;
+  readonly poissonRatio?: number;
+  readonly yieldStrengthMPa?: number;
+  readonly densityKgPerM3?: number;
+}
+
+export interface NormalizedFeaMaterialInput {
+  readonly id?: string;
+  readonly name?: string;
+  readonly youngsModulusMPa: number;
+  readonly poissonsRatio: number;
+  readonly poissonRatio: number;
+  readonly yieldStrengthMPa?: number;
+  readonly densityKgPerM3?: number;
+}
+
+export interface FeaBoundaryInputLike<TConstraint, TLoad> {
+  readonly constraints?: readonly TConstraint[];
+  readonly fixedConstraints?: readonly TConstraint[];
+  readonly loads?: readonly TLoad[];
+  readonly referenceLoads?: readonly TLoad[];
+}
+
+export interface NormalizedFeaBoundaryInput<TConstraint, TLoad> {
+  readonly constraints: readonly TConstraint[];
+  readonly loads: readonly TLoad[];
+}
+
+const RATIO_TOLERANCE = 1e-12;
+
+/**
+ * Resolves Poisson's ratio from either `poissonsRatio` or `poissonRatio`,
+ * rejecting conflicting values or numbers outside (-1, 0.5).
+ */
+export function resolvePoissonsRatio(
+  input: Pick<FeaMaterialInputLike, 'poissonsRatio' | 'poissonRatio'>,
+): number {
+  if (!input || typeof input !== 'object') {
+    throw new RangeError('material input must be an object');
+  }
+  const plural = input.poissonsRatio;
+  const singular = input.poissonRatio;
+
+  if (plural !== undefined && singular !== undefined) {
+    if (
+      typeof plural !== 'number' ||
+      typeof singular !== 'number' ||
+      !Number.isFinite(plural) ||
+      !Number.isFinite(singular) ||
+      Math.abs(plural - singular) > RATIO_TOLERANCE
+    ) {
+      throw new RangeError(
+        `conflicting poissonsRatio (${String(plural)}) and poissonRatio (${String(singular)})`,
+      );
+    }
+  }
+
+  const resolved = plural ?? singular;
+  if (typeof resolved !== 'number' || !Number.isFinite(resolved) || !(resolved > -1 && resolved < 0.5)) {
+    throw new RangeError(`poissonsRatio/poissonRatio must be finite in (-1, 0.5) (got ${String(resolved)})`);
+  }
+  return resolved;
+}
+
+/**
+ * Normalizes an FEA material object so both `poissonsRatio` and `poissonRatio`
+ * aliases are validated and exposed consistently.
+ */
+export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): NormalizedFeaMaterialInput {
+  if (!input || typeof input !== 'object') {
+    throw new RangeError('material input must be an object');
+  }
+  if (typeof input.youngsModulusMPa !== 'number' || !Number.isFinite(input.youngsModulusMPa) || !(input.youngsModulusMPa > 0)) {
+    throw new RangeError(`youngsModulusMPa must be finite and positive (got ${String(input.youngsModulusMPa)})`);
+  }
+  if (input.yieldStrengthMPa !== undefined && (typeof input.yieldStrengthMPa !== 'number' || !Number.isFinite(input.yieldStrengthMPa) || !(input.yieldStrengthMPa > 0))) {
+    throw new RangeError(`yieldStrengthMPa must be finite and positive (got ${String(input.yieldStrengthMPa)})`);
+  }
+  if (input.densityKgPerM3 !== undefined && (typeof input.densityKgPerM3 !== 'number' || !Number.isFinite(input.densityKgPerM3) || !(input.densityKgPerM3 > 0))) {
+    throw new RangeError(`densityKgPerM3 must be finite and positive (got ${String(input.densityKgPerM3)})`);
+  }
+
+  const nu = resolvePoissonsRatio(input);
+  return {
+    id: input.id,
+    name: input.name,
+    youngsModulusMPa: input.youngsModulusMPa,
+    poissonsRatio: nu,
+    poissonRatio: nu,
+    yieldStrengthMPa: input.yieldStrengthMPa,
+    densityKgPerM3: input.densityKgPerM3,
+  };
+}
+
+/**
+ * Normalizes constraint and load field aliases across structural, modal, and
+ * linear buckling FEA APIs (`constraints`/`fixedConstraints`, `loads`/`referenceLoads`).
+ */
+export function normalizeFeaBoundaryInput<TConstraint, TLoad>(
+  input: FeaBoundaryInputLike<TConstraint, TLoad>,
+): NormalizedFeaBoundaryInput<TConstraint, TLoad> {
+  if (!input || typeof input !== 'object') {
+    throw new RangeError('boundary input must be an object');
+  }
+  if (input.constraints !== undefined && input.fixedConstraints !== undefined) {
+    throw new RangeError('provide either constraints or fixedConstraints, not both');
+  }
+  if (input.loads !== undefined && input.referenceLoads !== undefined) {
+    throw new RangeError('provide either loads or referenceLoads, not both');
+  }
+
+  const constraints = input.constraints ?? input.fixedConstraints ?? [];
+  const loads = input.loads ?? input.referenceLoads ?? [];
+  if (!Array.isArray(constraints)) {
+    throw new RangeError('constraints/fixedConstraints must be an array');
+  }
+  if (!Array.isArray(loads)) {
+    throw new RangeError('loads/referenceLoads must be an array');
+  }
+  return { constraints, loads };
+}
