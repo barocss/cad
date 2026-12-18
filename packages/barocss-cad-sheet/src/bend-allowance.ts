@@ -118,15 +118,31 @@ export function computeDevelopedFlatLength(input: DevelopedFlatLengthInput): num
       `bends length (${input.bends.length}) must equal flangeLengths length - 1 (${input.flangeLengths.length - 1})`,
     );
   }
+  const metrics = input.bends.map((bend) => computeBendMetrics(bend));
+  const eps = 1e-9;
   let totalFlange = 0;
   for (let i = 0; i < input.flangeLengths.length; i++) {
     const length = input.flangeLengths[i];
     assertFinitePositive(`flangeLengths[${i}]`, length);
+    const leftSetback = i > 0 ? metrics[i - 1].outsideSetback : 0;
+    const rightSetback = i < metrics.length ? metrics[i].outsideSetback : 0;
+    const minRequired = leftSetback + rightSetback;
+    if (length < minRequired - eps) {
+      throw new RangeError(
+        `flangeLengths[${i}] (${length}) must be >= required outside setback (${minRequired})`,
+      );
+    }
     totalFlange += length;
   }
   let totalDeduction = 0;
-  for (const bend of input.bends) {
-    totalDeduction += computeBendDeduction(bend);
+  for (const m of metrics) {
+    totalDeduction += m.bendDeduction;
   }
-  return totalFlange - totalDeduction;
+  const flatLength = totalFlange - totalDeduction;
+  if (!Number.isFinite(flatLength) || flatLength <= 0) {
+    throw new RangeError(
+      `developed flat length must be a finite positive number, received ${flatLength}`,
+    );
+  }
+  return flatLength;
 }
