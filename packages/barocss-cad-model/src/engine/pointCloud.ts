@@ -19,11 +19,7 @@ import {
   type PointCloudScalarChannel,
   type PointCloudScreenHit,
 } from '@barocss/cad';
-import {
-  PointCloudImportError,
-  readPointCloud,
-  type ParsePointCloudOptions,
-} from '@barocss/plugin-convergent-mesh';
+import { EXTENSION_KEYS, getExtension } from '../util/extensions';
 import { featureId, serialOf } from '../doc/ids';
 import type {
   ModelNode,
@@ -109,17 +105,52 @@ function emptyPointCloudDisplayMesh(bounds: PointCloudBounds): DisplayMesh {
   };
 }
 
+
+export type PointCloudFormat = 'ply' | 'xyz' | 'pts' | 'e57';
+export type PointCloudUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft';
+export interface ParsePointCloudOptions {
+  readonly filename?: string;
+  readonly format?: PointCloudFormat;
+  readonly unit?: PointCloudUnit;
+}
+export interface PointCloudParsed {
+  readonly format: PointCloudFormat;
+  readonly pointCount: number;
+  readonly unit: PointCloudUnit;
+  readonly positions: Float32Array | Float64Array;
+  readonly colors?: Uint8Array;
+  readonly normals?: Float32Array;
+  readonly intensity?: Float32Array;
+  readonly scalars: Readonly<Record<string, PointCloudScalarChannel>>;
+  readonly bounds: { min: [number, number, number]; max: [number, number, number] };
+  readonly warnings: readonly string[];
+}
+export interface ConvergentMeshExtension {
+  readonly readPointCloud?: (
+    input: string | ArrayBuffer | Uint8Array,
+    options?: ParsePointCloudOptions,
+  ) => PointCloudParsed;
+}
+
 /** Parse a PLY, XYZ/CSV, PTS, or E57 file and store its numeric arrays cleanly as deduplicated blobs. */
 export async function importPointCloudFile(
   input: string | ArrayBuffer | Uint8Array,
   options: ParsePointCloudOptions & { name?: string; display?: PointCloudDisplaySettings } = {},
 ): Promise<ImportedPointCloudResult> {
-  let parsed;
+  const ext = getExtension<ConvergentMeshExtension>(EXTENSION_KEYS.convergentMesh);
+  if (!ext?.readPointCloud) {
+    throw refusal(
+      'BAD_VALUE',
+      `Extension "${EXTENSION_KEYS.convergentMesh}" (readPointCloud) is not registered. Call registerExtension("${EXTENSION_KEYS.convergentMesh}", impl) before importing point clouds.`,
+    );
+  }
+  let parsed: PointCloudParsed;
   try {
-    parsed = readPointCloud(input, options);
+    parsed = ext.readPointCloud(input, options);
   } catch (err) {
-    if (err instanceof PointCloudImportError) {
-      throw refusal('BAD_VALUE', err.message, { code: err.code, format: err.format });
+    if (err instanceof Error && err.name === 'PointCloudImportError') {
+      const importErr = err as Error & { code?: string; format?: PointCloudFormat };
+      throw refusal('BAD_VALUE', importErr.message, { code: importErr.code, format: importErr.format });
     }
     throw err;
   }
