@@ -1608,8 +1608,10 @@ export function fitSurfaceForPiece(
         if (vv < v0) v0 = vv; if (vv > v1) v1 = vv;
       }
     }
-    const th0 = Math.min(u0, u1) / (surf.s * surf.r);
-    const th1 = Math.max(u0, u1) / (surf.s * surf.r);
+    const tA = u0 / (surf.s * surf.r);
+    const tB = u1 / (surf.s * surf.r);
+    const th0 = Math.min(tA, tB);
+    const th1 = Math.max(tA, tB);
     const dTh = Math.max(1e-4, th1 - th0);
     const vStart = add(surf.c, scale(surf.a, v0));
     const dv = scale(surf.a, Math.max(1e-4, v1 - v0));
