@@ -1,14 +1,16 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dist, dot, scale, sub, unit } from '../core/vec3.js';
 import type { Point, Surface, XY } from '../types.js';
-import type { Brep, BrepFace, BrepVertex } from './brep-core.js';
-import {
-  normalAt,
-  planeMapper,
-  segmentDistance,
-  surfaceMapper,
-  type Maps,
-} from './brep-check-geometry.js';
+import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
+import type { Maps } from './brep-check-geometry.js';
+
+let _pinchDeps!: PinchCheckDeps;
+export interface PinchCheckDeps {
+  normalAt: (face: Brep['faces'][number], x: Point) => Point | null;
+  planeMapper: (face: BrepFace) => { uv(p: Point, hint: XY | null): XY; gap(p: Point, q: XY): number; closed: boolean; planar: boolean; ku: number; kv: number } | null;
+  surfaceMapper: (face: BrepFace) => { uv(p: Point, hint: XY | null): XY; gap(p: Point, q: XY): number; closed: boolean; planar: boolean; ku: number; kv: number };
+  segmentDistance: (x: Point, a: Point, b: Point) => number;
+}
 
 const BCG_X_AXIS: Point = [1, 0, 0];
 const BCG_Y_AXIS: Point = [0, 1, 0];
@@ -54,7 +56,7 @@ function orientedFaceNormalAt(face: BrepFace, pt: Point): Point | null {
     }
   }
   if (face.surface.kind !== 'surface') return null;
-  const n = normalAt(face, pt);
+  const n = _pinchDeps.normalAt(face, pt);
   if (!n) return null;
   return face.sense === 'forward' ? n : [-n[0], -n[1], -n[2]];
 }
@@ -82,7 +84,7 @@ function inferCurvedCarrier(face: BrepFace): CurvedCarrier | null {
     if (a.kind === 'cylinder') return { kind: 'cylinder', origin: a.origin, axis: unit(a.axis), radius: a.radius, outward: a.outward };
     return null;
   }
-  if (face.surface.kind !== 'surface' || planeMapper(face) !== null) return null;
+  if (face.surface.kind !== 'surface' || _pinchDeps.planeMapper(face) !== null) return null;
   const S = face.surface;
   const at = surfaceEvaluator(S);
   const { u: U, v: V } = surfaceDomain(S);
@@ -175,7 +177,7 @@ function minDistToFaceBoundaryEdges(face: BrepFace, pt: Point, maps: Maps): numb
       let prev = ev(t0);
       for (let k = 1; k <= steps; k++) {
         const cur = ev(t0 + ((t1 - t0) * k) / steps);
-        const d = segmentDistance(pt, prev, cur);
+        const d = _pinchDeps.segmentDistance(pt, prev, cur);
         if (d < best) best = d;
         prev = cur;
       }
@@ -206,7 +208,7 @@ function pointOnTrimmedSphereFace(
   if (face.loops.length === 0) return true;
   if (minDistToFaceBoundaryEdges(face, pt, maps) <= bndTol) return true;
   if (face.surface.kind !== 'surface') return false;
-  const mapper = surfaceMapper(face);
+  const mapper = _pinchDeps.surfaceMapper(face);
   const q = mapper.uv(pt, null);
   if (mapper.gap(pt, q) > Math.max(tol * 4, 1e-5)) return false;
 
@@ -400,12 +402,15 @@ function cylinderGeneratorIntervals(
  *      (e.g. off-seam internally tangent cylinders or internally tangent outer/cavity spheres, #4689).
  * Open sheet bodies (D194) and general bodies (#9) are intentionally excluded.
  */
+let _deps: PinchCheckDeps;
 export function checkClosedSolidPinchAndCurvedSelfTouch(
+  deps: PinchCheckDeps,
   brep: Brep,
   maps: Maps,
   report: (kind: string, detail: string) => void,
   vertexMap?: ReadonlyMap<string, BrepVertex>,
 ): void {
+  _pinchDeps = deps;
   let vertices = vertexMap;
   if (!vertices) {
     const built = new Map<string, BrepVertex>();
@@ -529,7 +534,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
 
             const vPt = vObj.point;
             const nf = orientedFaceNormalAt(f, vPt);
-            const fPlanar = f.analytic?.kind === 'plane' || (f.surface.kind === 'surface' && planeMapper(f) !== null);
+            const fPlanar = f.analytic?.kind === 'plane' || (f.surface.kind === 'surface' && _pinchDeps.planeMapper(f) !== null);
             if (nf) {
               // Exclude multi-patch smooth carrier seams (e.g. a hole touching a sphere's meridian seam, #798).
               let nonSeamRuns = 0;
@@ -538,7 +543,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
                 let allSameSmoothCarrier = run.length > 0;
                 for (let gi = 0; gi < run.length; gi++) {
                   const g = run[gi];
-                  const gPlanar = g.analytic?.kind === 'plane' || (g.surface.kind === 'surface' && planeMapper(g) !== null);
+                  const gPlanar = g.analytic?.kind === 'plane' || (g.surface.kind === 'surface' && _pinchDeps.planeMapper(g) !== null);
                   const ng = orientedFaceNormalAt(g, vPt);
                   if (g === f || gPlanar !== fPlanar || !ng || dot(nf, ng) <= 1 - 1e-3) {
                     allSameSmoothCarrier = false;

@@ -321,7 +321,7 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
   }
   checkCoincidentShellVertices(brep, maps, add, ctx?.vertices);
   checkClosedShellEdgeOnFaceSelfTouch(brep, maps, add);
-  checkClosedSolidPinchAndCurvedSelfTouch(brep, maps, add, ctx?.vertices);
+  checkClosedSolidPinchAndCurvedSelfTouch({ normalAt, planeMapper, segmentDistance, surfaceMapper }, brep, maps, add, ctx?.vertices);
   return { maximumEdgeSurfaceGapMM };
 }
 
@@ -605,6 +605,7 @@ export function closedSolidPinchOrSelfTouchIssue(brep: Brep): string | null {
   for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
   let issue: string | null = null;
   checkClosedSolidPinchAndCurvedSelfTouch(
+    { normalAt, planeMapper, segmentDistance, surfaceMapper },
     brep,
     { loops, coedges, edges },
     (_kind, detail) => {
