@@ -1885,7 +1885,7 @@ function runSingleExternalDialect(spec, sdk) {
       if (Math.abs(ucs.unitScaleToMM - 25.4) > 1e-6) {
         throw new Error(`Expected unitScaleToMM=25.4, got ${ucs.unitScaleToMM}`);
       }
-      const volMm3 = brepMassProperties(brep, 1).volume * ucs.unitScaleToMM ** 3;
+      const volMm3 = brepMassProperties(brep, 1).volume;
       const relErr = Math.abs(volMm3 - spec.expectedVolumeMm3) / spec.expectedVolumeMm3;
       if (relErr > 0.005) throw new Error(`Imperial volume drift ${(relErr * 100).toFixed(3)}% (got ${volMm3.toFixed(2)})`);
       detail = `faces=${brep.faces.length}, unitScale=${ucs.unitScaleToMM}mm/in, vol=${volMm3.toFixed(1)}mm3`;
