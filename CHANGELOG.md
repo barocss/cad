@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.51] - 2026-12-19
+
+### Highlights — Dual-BVH High-Poly Overlapping Clearance & Fast Large-Assembly Clash Mode (`#4923`, `#4924`)
+- **Dual-BVH Mesh Clearance & Large-Assembly Curved Boolean Skip (`@barocss/cad`)**:
+  - **Flat Typed-Array Triangle BVH & Crossing Early Exit (`#4923`, `#4924`)**: Added per-body flat binary Triangle BVH (`FlatMeshBvh`), per-triangle chord sagitta tracking (`triSagitta`), and `O(log T)` BVH interior-point ray/margin checks in `measurePreparedClearance`, terminating Dual-BVH traversal immediately upon `strictCrossing` and probing lower-triangle-count solids first.
+  - **Planar-Crossing, Deep-Witness & Fast Large-Assembly CSG Skip (`#4923`, `#4924`)**: Skipped expensive 3D NURBS/B-Rep `booleanAnalytic` CSG on zero-sagitta planar crossings, deep interior penetrations beyond `maxCurvedSagittaMm + touchTol`, and `computeExactVolume: false` large-assembly runs, cutting 108-part (`5,778`-pair, `74,170`-triangle) interference/clearance analysis from `> 180,000 ms` down to `617.5 ms` and 38-part (`703`-pair) down to `240.5 ms`.
+
 ## [0.5.50] - 2026-12-19
 
 ### Highlights — Assembly Clearance & Interference Pruning, Large-Assembly GLB Packet Limit Lift & Loft Plane Diagnostics (3 commits, `#4904`–`#4908`)
