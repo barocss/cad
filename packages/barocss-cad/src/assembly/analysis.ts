@@ -264,16 +264,17 @@ export function checkAssemblyInterference(
   const resolvedIgnorePairs = options.ignorePairs?.map(
     ([a, b]) => [resolveId(a), resolveId(b)] as readonly [string, string],
   );
+  const computeExactVolume = options.computeExactVolume !== false;
   const rawReport = checkAnchoredInterference(
     solved.resolvedBodies.map(b => ({ id: b.id, brep: b.brep })),
     {
       segmentsPerQuarter: options.segmentsPerQuarter,
       touchToleranceMm: options.touchToleranceMm,
       ignorePairs: resolvedIgnorePairs,
+      exactCurvedBoolean: computeExactVolume,
     },
   );
   const touchTol = options.touchToleranceMm ?? 1e-3;
-  const computeExactVolume = options.computeExactVolume !== false;
   const intended = intentionalIndex(options.intentional, resolveId);
   const inferDepth = options.inferPressFitMaxDepthMm;
   if (inferDepth !== undefined && !(Number.isFinite(inferDepth) && inferDepth > 0)) {

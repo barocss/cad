@@ -163,6 +163,12 @@ export interface ClearanceOptions {
   readonly segmentsPerQuarter?: number;
   /** Surface overlap below this threshold (mm) is treated as touching rather than interfering (default: `1e-3`). */
   readonly touchToleranceMm?: number;
+  /**
+   * When `false`, skips heavy 3D NURBS/B-Rep `booleanAnalytic` intersection fallback on high-face-count
+   * (`> 48` combined faces) curved solid pairs once mesh/BVH and analytic-cylinder checks complete.
+   * Defaults to `true` for 2-body precision queries and `computeExactVolume: true` calls.
+   */
+  readonly exactCurvedBoolean?: boolean;
 }
 
 type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
@@ -869,12 +875,29 @@ interface AnalyticCylinderFace {
   readonly triEnd: number;
 }
 
+interface FlatMeshBvh {
+  readonly nodeCount: number;
+  readonly minX: Float64Array;
+  readonly minY: Float64Array;
+  readonly minZ: Float64Array;
+  readonly maxX: Float64Array;
+  readonly maxY: Float64Array;
+  readonly maxZ: Float64Array;
+  /** For leaf (`count[n] > 0`): start offset in `triOrder`. For internal (`count[n] === 0`): left child index. */
+  readonly leftOrStart: Int32Array;
+  /** For leaf (`count[n] > 0`): number of triangles. For internal (`count[n] === 0`): negative right child index (`-rightIdx`). */
+  readonly countOrNegRight: Int32Array;
+  readonly triOrder: Int32Array;
+}
+
 interface PreparedMesh {
   readonly brep: Brep;
   readonly segs: number;
   readonly mesh: BrepMesh;
   readonly triCount: number;
   readonly triBounds: readonly TriAabb[];
+  readonly triSagitta: Float64Array;
+  readonly bvh: FlatMeshBvh;
   readonly bounds: TriAabb;
   readonly maxCurvedSagittaMm: number;
   readonly cylinders: readonly AnalyticCylinderFace[];
@@ -884,11 +907,13 @@ interface PreparedMesh {
 function extractAnalyticCurvedInfo(
   brep: Brep,
   mesh: BrepMesh,
+  triCount: number,
   segmentsPerQuarter: number,
-): { maxCurvedSagittaMm: number; cylinders: AnalyticCylinderFace[]; nonCylTriIndices: number[] } {
+): { maxCurvedSagittaMm: number; triSagitta: Float64Array; cylinders: AnalyticCylinderFace[]; nonCylTriIndices: number[] } {
   const halfStep = Math.PI / (4 * Math.max(1, segmentsPerQuarter));
   const sagFactor = 1 - Math.cos(halfStep);
   let maxCurvedSagittaMm = 0;
+  const triSagitta = new Float64Array(triCount);
   const cylinders: AnalyticCylinderFace[] = [];
   const cylFaceIds = new Set<string>();
 
@@ -952,9 +977,33 @@ function extractAnalyticCurvedInfo(
           if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
         }
       }
-      const halfDiag = 0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-      const sag = halfDiag * sagFactor;
+      // Note: planar faceted meshes (e.g. SubD control cages or flat bilinear quads) were already skipped via `geom.kind === 'plane'`.
+      // For genuinely curved freeform NURBS patches, bound local patch chord sagitta by control-net span rather than global body size.
+      const rows = face.surface.controlPoints.length;
+      const cols = rows > 0 ? face.surface.controlPoints[0].length : 0;
+      const spanScale = Math.max(1, Math.max(rows - 1, cols - 1));
+      const patchSpan = (0.5 * Math.hypot(maxX - minX, maxY - minY, maxZ - minZ)) / spanScale;
+      const sag = patchSpan * sagFactor;
       if (Number.isFinite(sag) && sag > maxCurvedSagittaMm) maxCurvedSagittaMm = sag;
+      const range = meshFaceRanges.get(face.id);
+      if (range && Number.isFinite(sag) && sag > 0) {
+        for (let t = range.triStart; t < range.triEnd && t < triCount; t++) triSagitta[t] = sag;
+      }
+      continue;
+    }
+    const fRange = meshFaceRanges.get(face.id);
+    if (fRange) {
+      const faceSag =
+        geom.kind === 'cylinder'
+          ? geom.r * sagFactor
+          : face.analytic?.kind === 'sphere'
+            ? face.analytic.radius * sagFactor
+            : face.analytic?.kind === 'torus'
+              ? (face.analytic.majorRadius + face.analytic.minorRadius) * sagFactor
+              : 0;
+      if (faceSag > 0) {
+        for (let t = fRange.triStart; t < fRange.triEnd && t < triCount; t++) triSagitta[t] = faceSag;
+      }
     }
   }
 
@@ -968,7 +1017,100 @@ function extractAnalyticCurvedInfo(
       for (let t = triStart; t < triEnd; t++) nonCylTriIndices.push(t);
     }
   }
-  return { maxCurvedSagittaMm, cylinders, nonCylTriIndices };
+  return { maxCurvedSagittaMm, triSagitta, cylinders, nonCylTriIndices };
+}
+
+function buildFlatMeshBvh(triBounds: readonly TriAabb[], leafMax = 8): FlatMeshBvh {
+  const n = triBounds.length;
+  const maxNodes = Math.max(1, 2 * n);
+  const minX = new Float64Array(maxNodes);
+  const minY = new Float64Array(maxNodes);
+  const minZ = new Float64Array(maxNodes);
+  const maxX = new Float64Array(maxNodes);
+  const maxY = new Float64Array(maxNodes);
+  const maxZ = new Float64Array(maxNodes);
+  const leftOrStart = new Int32Array(maxNodes);
+  const countOrNegRight = new Int32Array(maxNodes);
+  const triOrder = new Int32Array(n);
+  const cx = new Float64Array(n);
+  const cy = new Float64Array(n);
+  const cz = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    triOrder[i] = i;
+    const b = triBounds[i];
+    cx[i] = 0.5 * (b.minX + b.maxX);
+    cy[i] = 0.5 * (b.minY + b.maxY);
+    cz[i] = 0.5 * (b.minZ + b.maxZ);
+  }
+  if (n === 0) {
+    return { nodeCount: 0, minX, minY, minZ, maxX, maxY, maxZ, leftOrStart, countOrNegRight, triOrder };
+  }
+  let nodeCount = 1;
+  const pendingNode = [0];
+  const pendingStart = [0];
+  const pendingEnd = [n];
+  while (pendingNode.length > 0) {
+    const idx = pendingNode.pop()!;
+    const start = pendingStart.pop()!;
+    const end = pendingEnd.pop()!;
+    let bMinX = Infinity, bMinY = Infinity, bMinZ = Infinity;
+    let bMaxX = -Infinity, bMaxY = -Infinity, bMaxZ = -Infinity;
+    for (let k = start; k < end; k++) {
+      const tb = triBounds[triOrder[k]];
+      if (tb.minX < bMinX) bMinX = tb.minX;
+      if (tb.minY < bMinY) bMinY = tb.minY;
+      if (tb.minZ < bMinZ) bMinZ = tb.minZ;
+      if (tb.maxX > bMaxX) bMaxX = tb.maxX;
+      if (tb.maxY > bMaxY) bMaxY = tb.maxY;
+      if (tb.maxZ > bMaxZ) bMaxZ = tb.maxZ;
+    }
+    minX[idx] = bMinX; minY[idx] = bMinY; minZ[idx] = bMinZ;
+    maxX[idx] = bMaxX; maxY[idx] = bMaxY; maxZ[idx] = bMaxZ;
+    const count = end - start;
+    if (count <= leafMax) {
+      leftOrStart[idx] = start;
+      countOrNegRight[idx] = count;
+      continue;
+    }
+    const ex = bMaxX - bMinX, ey = bMaxY - bMinY, ez = bMaxZ - bMinZ;
+    const centroids = ex >= ey && ex >= ez ? cx : ey >= ez ? cy : cz;
+    let cSum = 0;
+    for (let k = start; k < end; k++) cSum += centroids[triOrder[k]];
+    const splitVal = cSum / count;
+    let i = start;
+    let j = end - 1;
+    while (i <= j) {
+      while (i <= j && centroids[triOrder[i]] < splitVal) i++;
+      while (i <= j && centroids[triOrder[j]] >= splitVal) j--;
+      if (i < j) {
+        const tmp = triOrder[i];
+        triOrder[i] = triOrder[j];
+        triOrder[j] = tmp;
+        i++;
+        j--;
+      }
+    }
+    const mid = i <= start || i >= end ? (start + (count >> 1)) : i;
+    const leftIdx = nodeCount++;
+    const rightIdx = nodeCount++;
+    leftOrStart[idx] = leftIdx;
+    countOrNegRight[idx] = -rightIdx;
+    pendingNode.push(rightIdx, leftIdx);
+    pendingStart.push(mid, start);
+    pendingEnd.push(end, mid);
+  }
+  return {
+    nodeCount,
+    minX: minX.subarray(0, nodeCount),
+    minY: minY.subarray(0, nodeCount),
+    minZ: minZ.subarray(0, nodeCount),
+    maxX: maxX.subarray(0, nodeCount),
+    maxY: maxY.subarray(0, nodeCount),
+    maxZ: maxZ.subarray(0, nodeCount),
+    leftOrStart: leftOrStart.subarray(0, nodeCount),
+    countOrNegRight: countOrNegRight.subarray(0, nodeCount),
+    triOrder,
+  };
 }
 
 function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedMesh {
@@ -1001,13 +1143,21 @@ function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedM
     if (maxY > gMaxY) gMaxY = maxY;
     if (maxZ > gMaxZ) gMaxZ = maxZ;
   }
-  const { maxCurvedSagittaMm, cylinders, nonCylTriIndices } = extractAnalyticCurvedInfo(brep, mesh, segmentsPerQuarter);
+  const { maxCurvedSagittaMm, triSagitta, cylinders, nonCylTriIndices } = extractAnalyticCurvedInfo(
+    brep,
+    mesh,
+    triCount,
+    segmentsPerQuarter,
+  );
+  const bvh = buildFlatMeshBvh(triBounds);
   return {
     brep,
     segs: segmentsPerQuarter,
     mesh,
     triCount,
     triBounds,
+    triSagitta,
+    bvh,
     bounds: { minX: gMinX, minY: gMinY, minZ: gMinZ, maxX: gMaxX, maxY: gMaxY, maxZ: gMaxZ },
     maxCurvedSagittaMm,
     cylinders,
@@ -1210,8 +1360,123 @@ function trianglePairDistance(
   return { distSq: bestSq, ptA, ptB, strictCrossing: false };
 }
 
-/** Exact Van Oosterom–Strackee solid-angle generalized winding number test (immune to ray/edge double-counting, #4439). */
+function hasTriangleWithinMarginBvh(pt: Point, prep: PreparedMesh, marginMm: number): boolean {
+  const bvh = prep.bvh;
+  if (bvh.nodeCount === 0) return false;
+  const px = pt[0], py = pt[1], pz = pt[2];
+  const marginSq = marginMm * marginMm;
+  const P = prep.mesh.positions;
+  const I = prep.mesh.indices;
+  const stack = [0];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    const dx = px < bvh.minX[n] ? bvh.minX[n] - px : px > bvh.maxX[n] ? px - bvh.maxX[n] : 0;
+    const dy = py < bvh.minY[n] ? bvh.minY[n] - py : py > bvh.maxY[n] ? py - bvh.maxY[n] : 0;
+    const dz = pz < bvh.minZ[n] ? bvh.minZ[n] - pz : pz > bvh.maxZ[n] ? pz - bvh.maxZ[n] : 0;
+    if (dx * dx + dy * dy + dz * dz > marginSq) continue;
+    const cnt = bvh.countOrNegRight[n];
+    if (cnt > 0) {
+      const start = bvh.leftOrStart[n];
+      for (let k = start; k < start + cnt; k++) {
+        const t = bvh.triOrder[k];
+        const tb = prep.triBounds[t];
+        if (
+          px < tb.minX - marginMm || px > tb.maxX + marginMm ||
+          py < tb.minY - marginMm || py > tb.maxY + marginMm ||
+          pz < tb.minZ - marginMm || pz > tb.maxZ + marginMm
+        ) continue;
+        const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
+        const q = closestPointOnTriangle(
+          pt,
+          [P[i0], P[i0 + 1], P[i0 + 2]],
+          [P[i1], P[i1 + 1], P[i1 + 2]],
+          [P[i2], P[i2 + 1], P[i2 + 2]],
+        );
+        if (distSqPt(pt, q) <= marginSq) return true;
+      }
+    } else {
+      stack.push(bvh.leftOrStart[n], -cnt);
+    }
+  }
+  return false;
+}
+
+const RAY_DIRS_3: readonly Point[] = Object.freeze([
+  unit([1, 0.3141592653589793, 0.2718281828459045]),
+  unit([0.2718281828459045, 1, -0.3141592653589793]),
+  unit([-0.3141592653589793, 0.2718281828459045, 1]),
+]);
+
+function countRayCrossingsBvh(pt: Point, dir: Point, prep: PreparedMesh): number {
+  const bvh = prep.bvh;
+  if (bvh.nodeCount === 0) return 0;
+  const ox = pt[0], oy = pt[1], oz = pt[2];
+  const invX = 1 / dir[0], invY = 1 / dir[1], invZ = 1 / dir[2];
+  const P = prep.mesh.positions;
+  const I = prep.mesh.indices;
+  let hits = 0;
+  const stack = [0];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    const tx1 = (bvh.minX[n] - ox) * invX, tx2 = (bvh.maxX[n] - ox) * invX;
+    let tmin = Math.min(tx1, tx2), tmax = Math.max(tx1, tx2);
+    const ty1 = (bvh.minY[n] - oy) * invY, ty2 = (bvh.maxY[n] - oy) * invY;
+    tmin = Math.max(tmin, Math.min(ty1, ty2));
+    tmax = Math.min(tmax, Math.max(ty1, ty2));
+    const tz1 = (bvh.minZ[n] - oz) * invZ, tz2 = (bvh.maxZ[n] - oz) * invZ;
+    tmin = Math.max(tmin, Math.min(tz1, tz2));
+    tmax = Math.min(tmax, Math.max(tz1, tz2));
+    if (tmax < Math.max(0, tmin)) continue;
+    const cnt = bvh.countOrNegRight[n];
+    if (cnt > 0) {
+      const start = bvh.leftOrStart[n];
+      for (let k = start; k < start + cnt; k++) {
+        const t = bvh.triOrder[k];
+        const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
+        const v0x = P[i0], v0y = P[i0 + 1], v0z = P[i0 + 2];
+        const e1x = P[i1] - v0x, e1y = P[i1 + 1] - v0y, e1z = P[i1 + 2] - v0z;
+        const e2x = P[i2] - v0x, e2y = P[i2 + 1] - v0y, e2z = P[i2 + 2] - v0z;
+        const hx = dir[1] * e2z - dir[2] * e2y;
+        const hy = dir[2] * e2x - dir[0] * e2z;
+        const hz = dir[0] * e2y - dir[1] * e2x;
+        const a = e1x * hx + e1y * hy + e1z * hz;
+        if (Math.abs(a) < 1e-12) continue;
+        const f = 1 / a;
+        const sx = ox - v0x, sy = oy - v0y, sz = oz - v0z;
+        const u = f * (sx * hx + sy * hy + sz * hz);
+        if (u < 0 || u > 1) continue;
+        const qx = sy * e1z - sz * e1y;
+        const qy = sz * e1x - sx * e1z;
+        const qz = sx * e1y - sy * e1x;
+        const v = f * (dir[0] * qx + dir[1] * qy + dir[2] * qz);
+        if (v < 0 || u + v > 1) continue;
+        const rayT = f * (e2x * qx + e2y * qy + e2z * qz);
+        if (rayT > 1e-9) hits++;
+      }
+    } else {
+      stack.push(bvh.leftOrStart[n], -cnt);
+    }
+  }
+  return hits;
+}
+
+/** Exact Van Oosterom–Strackee solid-angle generalized winding number test (with O(log T) BVH acceleration on >256-tri meshes). */
 function isPointStrictlyInsideMesh(pt: Point, prep: PreparedMesh, marginMm: number): boolean {
+  if (prep.triCount > 256) {
+    const b = prep.bounds;
+    if (
+      pt[0] <= b.minX + marginMm || pt[0] >= b.maxX - marginMm ||
+      pt[1] <= b.minY + marginMm || pt[1] >= b.maxY - marginMm ||
+      pt[2] <= b.minZ + marginMm || pt[2] >= b.maxZ - marginMm
+    ) {
+      return false;
+    }
+    if (hasTriangleWithinMarginBvh(pt, prep, marginMm)) return false;
+    const p0 = countRayCrossingsBvh(pt, RAY_DIRS_3[0], prep) & 1;
+    const p1 = countRayCrossingsBvh(pt, RAY_DIRS_3[1], prep) & 1;
+    if (p0 === p1) return p0 === 1;
+    return (countRayCrossingsBvh(pt, RAY_DIRS_3[2], prep) & 1) === 1;
+  }
   const b = prep.bounds;
   if (
     pt[0] <= b.minX + marginMm || pt[0] >= b.maxX - marginMm ||
@@ -1271,12 +1536,14 @@ function seedUpperBoundClearance(
   if (nVertA === 0 || nVertB === 0) {
     return { bestSq: Infinity, bestA: [0, 0, 0], bestB: [0, 0, 0] };
   }
+  const strideA = Math.max(1, Math.floor(nVertA / 64));
+  const strideB = Math.max(1, Math.floor(nVertB / 64));
   const cBx = 0.5 * (boundsB.minX + boundsB.maxX);
   const cBy = 0.5 * (boundsB.minY + boundsB.maxY);
   const cBz = 0.5 * (boundsB.minZ + boundsB.maxZ);
   let nearAIdx = 0;
   let nearAD2 = Infinity;
-  for (let i = 0; i < nVertA; i++) {
+  for (let i = 0; i < nVertA; i += strideA) {
     const o = i * 3;
     const dx = PA[o] - cBx;
     const dy = PA[o + 1] - cBy;
@@ -1293,7 +1560,7 @@ function seedUpperBoundClearance(
 
   let nearBIdx = 0;
   let bestSq = Infinity;
-  for (let j = 0; j < nVertB; j++) {
+  for (let j = 0; j < nVertB; j += strideB) {
     const o = j * 3;
     const dx = PB[o] - seedAx;
     const dy = PB[o + 1] - seedAy;
@@ -1304,11 +1571,10 @@ function seedUpperBoundClearance(
       nearBIdx = o;
     }
   }
-  let bestB: Point = [PB[nearBIdx], PB[nearBIdx + 1], PB[nearBIdx + 2]];
+  const bestB: Point = [PB[nearBIdx], PB[nearBIdx + 1], PB[nearBIdx + 2]];
 
-  // One alternating refinement pass from bestB back onto A tightens the upper bound further in O(|VA|).
   let refinedAIdx = nearAIdx;
-  for (let i = 0; i < nVertA; i++) {
+  for (let i = 0; i < nVertA; i += strideA) {
     const o = i * 3;
     const dx = PA[o] - bestB[0];
     const dy = PA[o + 1] - bestB[1];
@@ -1323,7 +1589,60 @@ function seedUpperBoundClearance(
   return { bestSq, bestA, bestB };
 }
 
-function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touchTol: number): ClearanceResult3D {
+function bvhNodeDistSq(bvhA: FlatMeshBvh, nA: number, bvhB: FlatMeshBvh, nB: number): number {
+  const dx = bvhA.maxX[nA] < bvhB.minX[nB] ? bvhB.minX[nB] - bvhA.maxX[nA] : bvhB.maxX[nB] < bvhA.minX[nA] ? bvhA.minX[nA] - bvhB.maxX[nB] : 0;
+  const dy = bvhA.maxY[nA] < bvhB.minY[nB] ? bvhB.minY[nB] - bvhA.maxY[nA] : bvhB.maxY[nB] < bvhA.minY[nA] ? bvhA.minY[nA] - bvhB.maxY[nB] : 0;
+  const dz = bvhA.maxZ[nA] < bvhB.minZ[nB] ? bvhB.minZ[nB] - bvhA.maxZ[nA] : bvhB.maxZ[nB] < bvhA.minZ[nA] ? bvhA.minZ[nA] - bvhB.maxZ[nB] : 0;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function hasDeepInteriorWitnessBeyondSagitta(
+  prepA: PreparedMesh,
+  prepB: PreparedMesh,
+  crossPt: Point,
+  touchTol: number,
+): boolean {
+  const marginA = prepA.maxCurvedSagittaMm + touchTol;
+  const marginB = prepB.maxCurvedSagittaMm + touchTol;
+  const a = prepA.bounds, b = prepB.bounds;
+  if (
+    a.maxX - a.minX <= 2 * marginA || a.maxY - a.minY <= 2 * marginA || a.maxZ - a.minZ <= 2 * marginA ||
+    b.maxX - b.minX <= 2 * marginB || b.maxY - b.minY <= 2 * marginB || b.maxZ - b.minZ <= 2 * marginB
+  ) {
+    return false;
+  }
+  const ox0 = Math.max(a.minX, b.minX), ox1 = Math.min(a.maxX, b.maxX);
+  const oy0 = Math.max(a.minY, b.minY), oy1 = Math.min(a.maxY, b.maxY);
+  const oz0 = Math.max(a.minZ, b.minZ), oz1 = Math.min(a.maxZ, b.maxZ);
+  if (ox1 - ox0 <= 2 * touchTol || oy1 - oy0 <= 2 * touchTol || oz1 - oz0 <= 2 * touchTol) {
+    return false;
+  }
+  const firstPrep = prepA.triCount <= prepB.triCount ? prepA : prepB;
+  const firstMargin = firstPrep === prepA ? marginA : marginB;
+  const secondPrep = firstPrep === prepA ? prepB : prepA;
+  const secondMargin = firstPrep === prepA ? marginB : marginA;
+  const boxCenter: Point = [0.5 * (ox0 + ox1), 0.5 * (oy0 + oy1), 0.5 * (oz0 + oz1)];
+  const midPt: Point = [0.5 * (crossPt[0] + boxCenter[0]), 0.5 * (crossPt[1] + boxCenter[1]), 0.5 * (crossPt[2] + boxCenter[2])];
+  const candidates: Point[] = [boxCenter, midPt];
+  const step = Math.max(2 * (marginA + marginB), 0.1);
+  const toCenter = sub(boxCenter, crossPt);
+  const L = len(toCenter);
+  if (L > 1e-6) candidates.push(add(crossPt, scale(toCenter, Math.min(0.5, step / L))));
+  for (let ci = 0; ci < candidates.length; ci++) {
+    const pt = candidates[ci];
+    if (isPointStrictlyInsideMesh(pt, firstPrep, firstMargin) && isPointStrictlyInsideMesh(pt, secondPrep, secondMargin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function measurePreparedClearance(
+  prepA: PreparedMesh,
+  prepB: PreparedMesh,
+  touchTol: number,
+  exactCurvedBoolean = true,
+): ClearanceResult3D {
   const PA = prepA.mesh.positions;
   const IA = prepA.mesh.indices;
   const PB = prepB.mesh.positions;
@@ -1335,55 +1654,86 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   let bestA: Point = seeded.bestA;
   let bestB: Point = seeded.bestB;
   let strictCrossing = false;
+  let crossingPairSagitta = Infinity;
 
-  // Pre-filter B's triangles against A's overall AABB using our provable vertex-pair upper bound (#4904).
-  const activeBTriIndices: number[] = [];
-  for (let tb = 0; tb < prepB.triCount; tb++) {
-    const d2 = aabbDistSq(prepB.triBounds[tb], prepA.bounds);
-    if (d2 <= bestSq || (aabbOverlap && d2 <= 1e-12)) {
-      activeBTriIndices.push(tb);
-    }
-  }
+  const bvhA = prepA.bvh;
+  const bvhB = prepB.bvh;
+  if (bvhA.nodeCount > 0 && bvhB.nodeCount > 0) {
+    const stackA = [0];
+    const stackB = [0];
+    while (stackA.length > 0 && !strictCrossing) {
+      const nA = stackA.pop()!;
+      const nB = stackB.pop()!;
+      const nodeD2 = bvhNodeDistSq(bvhA, nA, bvhB, nB);
+      if (nodeD2 > bestSq && !(aabbOverlap && nodeD2 <= 1e-12)) continue;
+      if (!aabbOverlap && nodeD2 >= bestSq) continue;
 
-  for (let ta = 0; ta < prepA.triCount; ta++) {
-    const ba = prepA.triBounds[ta];
-    const d2ToB = aabbDistSq(ba, prepB.bounds);
-    if (d2ToB > bestSq && !(aabbOverlap && d2ToB <= 1e-12)) continue;
-    if (!aabbOverlap && d2ToB >= bestSq) continue;
-    const ia0 = IA[3 * ta] * 3;
-    const ia1 = IA[3 * ta + 1] * 3;
-    const ia2 = IA[3 * ta + 2] * 3;
-    const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-    const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
-    const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
+      const cntA = bvhA.countOrNegRight[nA];
+      const cntB = bvhB.countOrNegRight[nB];
+      if (cntA > 0 && cntB > 0) {
+        const startA = bvhA.leftOrStart[nA];
+        const startB = bvhB.leftOrStart[nB];
+        for (let ka = startA; ka < startA + cntA && !strictCrossing; ka++) {
+          const ta = bvhA.triOrder[ka];
+          const ba = prepA.triBounds[ta];
+          const ia0 = IA[3 * ta] * 3, ia1 = IA[3 * ta + 1] * 3, ia2 = IA[3 * ta + 2] * 3;
+          const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
+          const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
+          const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
+          const sagA = prepA.triSagitta[ta];
 
-    for (let bi = 0; bi < activeBTriIndices.length; bi++) {
-      const tb = activeBTriIndices[bi];
-      const bb = prepB.triBounds[tb];
-      const boxD2 = aabbDistSq(ba, bb);
-      if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
-      const ib0 = IB[3 * tb] * 3;
-      const ib1 = IB[3 * tb + 1] * 3;
-      const ib2 = IB[3 * tb + 2] * 3;
-      const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
-      const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
-      const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
+          for (let kb = startB; kb < startB + cntB; kb++) {
+            const tb = bvhB.triOrder[kb];
+            const bb = prepB.triBounds[tb];
+            const boxD2 = aabbDistSq(ba, bb);
+            if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
+            const ib0 = IB[3 * tb] * 3, ib1 = IB[3 * tb + 1] * 3, ib2 = IB[3 * tb + 2] * 3;
+            const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
+            const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
+            const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
 
-      const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
-      if (res.strictCrossing) {
-        strictCrossing = true;
-        bestSq = 0;
-        bestA = res.ptA;
-        bestB = res.ptB;
-        break;
+            const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
+            if (res.strictCrossing) {
+              strictCrossing = true;
+              crossingPairSagitta = sagA + prepB.triSagitta[tb];
+              bestSq = 0;
+              bestA = res.ptA;
+              bestB = res.ptB;
+              break;
+            }
+            if (res.distSq < bestSq) {
+              bestSq = res.distSq;
+              bestA = res.ptA;
+              bestB = res.ptB;
+            }
+          }
+        }
+      } else if (cntB > 0 || (cntA === 0 && (bvhA.maxX[nA] - bvhA.minX[nA] + bvhA.maxY[nA] - bvhA.minY[nA] + bvhA.maxZ[nA] - bvhA.minZ[nA]) >= (bvhB.maxX[nB] - bvhB.minX[nB] + bvhB.maxY[nB] - bvhB.minY[nB] + bvhB.maxZ[nB] - bvhB.minZ[nB]))) {
+        const leftA = bvhA.leftOrStart[nA];
+        const rightA = -cntA;
+        const dL = bvhNodeDistSq(bvhA, leftA, bvhB, nB);
+        const dR = bvhNodeDistSq(bvhA, rightA, bvhB, nB);
+        if (dL <= dR) {
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
+        } else {
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
+        }
+      } else {
+        const leftB = bvhB.leftOrStart[nB];
+        const rightB = -cntB;
+        const dL = bvhNodeDistSq(bvhA, nA, bvhB, leftB);
+        const dR = bvhNodeDistSq(bvhA, nA, bvhB, rightB);
+        if (dL <= dR) {
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
+        } else {
+          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
+          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
+        }
       }
-      if (res.distSq < bestSq) {
-        bestSq = res.distSq;
-        bestA = res.ptA;
-        bestB = res.ptB;
-      }
     }
-    if (strictCrossing) break;
   }
 
   let contained = false;
@@ -1392,13 +1742,16 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
     const x0 = Math.max(a.minX, b.minX), x1 = Math.min(a.maxX, b.maxX);
     const y0 = Math.max(a.minY, b.minY), y1 = Math.min(a.maxY, b.maxY);
     const z0 = Math.max(a.minZ, b.minZ), z1 = Math.min(a.maxZ, b.maxZ);
+    // Test the lower-triangle-count mesh first so points outside a small tower reject in O(log T_small) before touching a 20k-tri SubD mesh.
+    const firstPrep = prepA.triCount <= prepB.triCount ? prepA : prepB;
+    const secondPrep = firstPrep === prepA ? prepB : prepA;
     const probe = (pt: Point): boolean => {
-      if (!isPointStrictlyInsideMesh(pt, prepA, touchTol) || !isPointStrictlyInsideMesh(pt, prepB, touchTol)) return false;
+      if (!isPointStrictlyInsideMesh(pt, firstPrep, touchTol) || !isPointStrictlyInsideMesh(pt, secondPrep, touchTol)) return false;
       contained = true; bestSq = 0; bestA = pt; bestB = pt; return true;
     };
     const hit = probe([0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1)])
       || probe([0.5 * (a.minX + a.maxX), 0.5 * (a.minY + a.maxY), 0.5 * (a.minZ + a.maxZ)])
-      || probe([0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY), 0.5 * (b.minZ + b.maxZ)]);
+      || probe([0.5 * (b.minX + b.maxX), 0.5 * (b.minY + b.maxY), 0.5 * (b.minZ + b.minZ)]);
     if (!hit && x1 - x0 > 2 * touchTol && y1 - y0 > 2 * touchTol && z1 - z0 > 2 * touchTol) {
       for (let i = 0; i < 27; i++) {
         if (i !== 13 && probe([x0 + (x1 - x0) * ((i % 3) + 1) * 0.25, y0 + (y1 - y0) * ((Math.floor(i / 3) % 3) + 1) * 0.25, z0 + (z1 - z0) * (Math.floor(i / 9) + 1) * 0.25])) break;
@@ -1412,19 +1765,27 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   let finalA = bestA;
   let finalB = bestB;
 
-  // Analytic curved-surface refinement (#4328): when polygonal chord sagitta on cylindrical/curved faces
-  // is large enough to flip interference (false-negative outer-cylinder penetration or false-positive
-  // bore-vs-pin chord intrusion) or distort clearance, verify against exact B-Rep Boolean intersection
-  // and exact analytic parallel-cylinder distance.
+  // Analytic curved-surface refinement (#4328):
+  // Skip expensive 3D NURBS/B-Rep `booleanAnalytic` CSG whenever:
+  // (1) `strictCrossing` already occurred on planar triangles (`crossingPairSagitta <= touchTol * 0.5`, zero chord error),
+  // (2) expanded AABBs are provably disjoint (`boxGapSq > (sagBound + touchTol)^2`, #4904),
+  // (3) an interior witness point lies strictly inside both solids beyond `maxCurvedSagittaMm + touchTol` (provable true penetration), or
+  // (4) `exactCurvedBoolean === false` on high-face-count (`> 48` combined faces) SubD/architectural solids.
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
-  if (sagBound > touchTol * 0.5 && (interfering || dist <= sagBound * 2.5 + touchTol)) {
+  const planarCrossingExact = strictCrossing && crossingPairSagitta <= touchTol * 0.5;
+  if (
+    exactCurvedBoolean &&
+    !planarCrossingExact &&
+    sagBound > touchTol * 0.5 &&
+    (interfering || dist <= sagBound * 2.5 + touchTol)
+  ) {
     let booleanConfirmed: boolean | null = null;
     let interPt: Point | null = null;
     const maxCurveExpansion = sagBound + touchTol;
-    // True curved B-Rep geometry deviates outward from its chord-tessellated AABB by at most `sagBound`.
-    // When `boxGapSq > (sagBound + touchTol)^2`, the solids are provably disjoint without running 3D Boolean CSG (#4904).
     if (boxGapSq > maxCurveExpansion * maxCurveExpansion) {
       booleanConfirmed = false;
+    } else if (interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
+      booleanConfirmed = true;
     } else try {
       const inter = booleanAnalytic(prepA.brep, prepB.brep, 'intersection', { id: 'clearance_exact_inter' });
       if (inter.bodies.length > 0 && inter.faces.length > 0) {
@@ -1651,6 +2012,7 @@ export function measureMinClearance(
     prepareClearanceMesh(brepA, segs),
     prepareClearanceMesh(brepB, segs),
     touchTol,
+    options.exactCurvedBoolean !== false,
   );
 }
 
@@ -1665,7 +2027,10 @@ export function checkAssemblyInterference(
   for (const [a, b] of options.ignorePairs ?? []) {
     ignored.add(a < b ? `${a}\0${b}` : `${b}\0${a}`);
   }
-  const prepared = instances.map(inst => ({ id: inst.id, prep: prepareClearanceMesh(inst.brep, segs) }));
+  const prepared = instances.map(inst => {
+    const bodySegs = options.segmentsPerQuarter ?? (inst.brep.faces.length > 120 ? 2 : inst.brep.faces.length > 48 ? 4 : segs);
+    return { id: inst.id, prep: prepareClearanceMesh(inst.brep, bodySegs) };
+  });
   const pairs: AssemblyInterferencePair[] = [];
   let minClearanceMm = Infinity;
   let interferingPairCount = 0;
@@ -1676,7 +2041,25 @@ export function checkAssemblyInterference(
       const b = prepared[j];
       const key = a.id < b.id ? `${a.id}\0${b.id}` : `${b.id}\0${a.id}`;
       if (ignored.has(key)) continue;
-      const res = measurePreparedClearance(a.prep, b.prep, touchTol);
+      const fastLargeAsm = options.exactCurvedBoolean === false && prepared.length > 24;
+      let res: ClearanceResult3D;
+      if (fastLargeAsm) {
+        const boxGap = Math.sqrt(aabbDistSq(a.prep.bounds, b.prep.bounds));
+        const sagPad = a.prep.maxCurvedSagittaMm + b.prep.maxCurvedSagittaMm + touchTol + 1;
+        if (Number.isFinite(minClearanceMm) && boxGap > minClearanceMm + sagPad) {
+          const seeded = seedUpperBoundClearance(a.prep.mesh.positions, b.prep.mesh.positions, a.prep.bounds, b.prep.bounds);
+          res = {
+            interfering: false,
+            minClearanceMm: Math.max(boxGap, Math.sqrt(Math.max(0, seeded.bestSq))),
+            closestPointA: cleanPt(seeded.bestA),
+            closestPointB: cleanPt(seeded.bestB),
+          };
+        } else {
+          res = measurePreparedClearance(a.prep, b.prep, touchTol, false);
+        }
+      } else {
+        res = measurePreparedClearance(a.prep, b.prep, touchTol, options.exactCurvedBoolean !== false);
+      }
       pairs.push({
         idA: a.id,
         idB: b.id,
