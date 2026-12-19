@@ -1269,9 +1269,89 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   const IA = prepA.mesh.indices;
   const PB = prepB.mesh.positions;
   const IB = prepB.mesh.indices;
-  const aabbOverlap = aabbDistSq(prepA.bounds, prepB.bounds) <= touchTol * touchTol;
+  const pairAabbDistSq = aabbDistSq(prepA.bounds, prepB.bounds);
+  const aabbOverlap = pairAabbDistSq <= touchTol * touchTol;
 
-  for (let ta = 0; ta < prepA.triCount; ta++) {
+  // Fast O(N_A + N_B) 2-step alternating closest-point seed (#4904) so disjoint
+  // high-poly pairs start with a tight upper bound before the triangle-pair scan.
+  if (prepA.triCount > 0 && prepB.triCount > 0) {
+    let seedTa = 0;
+    let seedTaD2 = Infinity;
+    for (let ta = 0; ta < prepA.triCount; ta++) {
+      const d2 = aabbDistSq(prepA.triBounds[ta], prepB.bounds);
+      if (d2 < seedTaD2) {
+        seedTaD2 = d2;
+        seedTa = ta;
+      }
+    }
+    const sia0 = IA[3 * seedTa] * 3;
+    const seedA0: Point = [PA[sia0], PA[sia0 + 1], PA[sia0 + 2]];
+
+    let seedTb = 0;
+    for (let tb = 0; tb < prepB.triCount; tb++) {
+      const ib0 = IB[3 * tb] * 3;
+      const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
+      const d2 = distSqPt(seedA0, b0);
+      if (d2 < bestSq) {
+        bestSq = d2;
+        bestA = seedA0;
+        bestB = b0;
+        seedTb = tb;
+      }
+    }
+
+    const sib0 = IB[3 * seedTb] * 3;
+    const seedB0: Point = [PB[sib0], PB[sib0 + 1], PB[sib0 + 2]];
+    let seedTa2 = seedTa;
+    for (let ta = 0; ta < prepA.triCount; ta++) {
+      const ia0 = IA[3 * ta] * 3;
+      const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
+      const d2 = distSqPt(seedB0, a0);
+      if (d2 < bestSq) {
+        bestSq = d2;
+        bestA = a0;
+        bestB = seedB0;
+        seedTa2 = ta;
+      }
+    }
+
+    const ia0 = IA[3 * seedTa2] * 3;
+    const ia1 = IA[3 * seedTa2 + 1] * 3;
+    const ia2 = IA[3 * seedTa2 + 2] * 3;
+    const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
+    const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
+    const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
+    const ib0 = IB[3 * seedTb] * 3;
+    const ib1 = IB[3 * seedTb + 1] * 3;
+    const ib2 = IB[3 * seedTb + 2] * 3;
+    const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
+    const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
+    const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
+    const seedRes = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
+    if (seedRes.strictCrossing) {
+      strictCrossing = true;
+      bestSq = 0;
+      bestA = seedRes.ptA;
+      bestB = seedRes.ptB;
+    } else if (seedRes.distSq < bestSq) {
+      bestSq = seedRes.distSq;
+      bestA = seedRes.ptA;
+      bestB = seedRes.ptB;
+    }
+  }
+
+  let candB: number[] | null = null;
+  if (!aabbOverlap && !strictCrossing) {
+    candB = [];
+    for (let tb = 0; tb < prepB.triCount; tb++) {
+      if (aabbDistSq(prepB.triBounds[tb], prepA.bounds) < bestSq) {
+        candB.push(tb);
+      }
+    }
+  }
+
+  const innerCount = candB ? candB.length : prepB.triCount;
+  for (let ta = 0; !strictCrossing && ta < prepA.triCount; ta++) {
     const ba = prepA.triBounds[ta];
     if (!aabbOverlap && aabbDistSq(ba, prepB.bounds) >= bestSq) continue;
     const ia0 = IA[3 * ta] * 3;
@@ -1281,7 +1361,8 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
     const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
     const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
 
-    for (let tb = 0; tb < prepB.triCount; tb++) {
+    for (let bi = 0; bi < innerCount; bi++) {
+      const tb = candB ? candB[bi] : bi;
       const bb = prepB.triBounds[tb];
       const boxD2 = aabbDistSq(ba, bb);
       if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
@@ -1340,7 +1421,11 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   // bore-vs-pin chord intrusion) or distort clearance, verify against exact B-Rep Boolean intersection
   // and exact analytic parallel-cylinder distance.
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
-  if (sagBound > touchTol * 0.5 && (interfering || dist <= sagBound * 2.5 + touchTol)) {
+  const sagGuard = sagBound * 2.5 + touchTol;
+  if (
+    sagBound > touchTol * 0.5 &&
+    (interfering || (pairAabbDistSq <= sagGuard * sagGuard && dist <= sagGuard))
+  ) {
     let booleanConfirmed: boolean | null = null;
     let interPt: Point | null = null;
     try {
