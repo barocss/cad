@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.50] - 2026-12-19
+
+### Highlights — Assembly Clearance & Interference Pruning, Large-Assembly GLB Packet Limit Lift & Loft Plane Diagnostics (3 commits, `#4904`–`#4908`)
+- **Assembly Interference & Minimum Clearance Performance (`@barocss/cad-model`)**:
+  - **Triangle-Level AABB Disjoint Pruning & Non-Blocking Clearance (`#4904`, `#4907`, `#4908`)**: Added per-triangle AABB overlap pre-filtering inside `checkAssemblyInterference` to prune disjoint triangle pairs before exact Möller/exact-volume intersection tests, and eliminated redundant exact-volume Boolean recomputation inside `measureMinClearance` (bringing 48-body assembly interference + minimum-clearance evaluation down to ~37 ms).
+- **Large-Assembly GLB Interop & Feature Diagnostics (`@barocss/cad-interop`, `@barocss/cad-model`)**:
+  - **4,096-Packet Multi-Mesh Preview GLB Export (`#4905`, `#4906`, `#4908`)**: Raised the packet cap in `encodeCadPreviewGlb` from `32` to `4,096` preview packets so large multi-occurrence assemblies (38–108+ bodies) export cleanly to binary glTF 2.0 (`.glb`) without hitting the legacy 32-packet guard.
+  - **Coplanar Loft Sketch-Plane Diagnostic (`#4905`, `#4906`, `#4908`)**: Clarified `loft` validation error messages when two or more profile sections lie on the same or non-offset sketch plane, guiding callers to offset profile planes along the loft normal.
+
 ## [0.5.49] - 2026-12-18
 
 ### Highlights — Workspace Modularization (`@barocss/cad/spi`, `@barocss/cad-solver`, `@barocss/cad-drawing`, `@barocss/cad-agent`), Plugin DIP Decoupling & Manufacturing/CAE/MCP Validators (33 commits, `#4840`–`#4894`)
