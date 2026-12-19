@@ -1260,100 +1260,96 @@ function isPointStrictlyInsideMesh(pt: Point, prep: PreparedMesh, marginMm: numb
   return Math.abs(totalSolidAngle) > 2 * Math.PI;
 }
 
-function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touchTol: number): ClearanceResult3D {
+function seedUpperBoundClearance(
+  PA: ArrayLike<number>,
+  PB: ArrayLike<number>,
+  boundsA: TriAabb,
+  boundsB: TriAabb,
+): { readonly bestSq: number; readonly bestA: Point; readonly bestB: Point } {
+  const nVertA = Math.floor(PA.length / 3);
+  const nVertB = Math.floor(PB.length / 3);
+  if (nVertA === 0 || nVertB === 0) {
+    return { bestSq: Infinity, bestA: [0, 0, 0], bestB: [0, 0, 0] };
+  }
+  const cBx = 0.5 * (boundsB.minX + boundsB.maxX);
+  const cBy = 0.5 * (boundsB.minY + boundsB.maxY);
+  const cBz = 0.5 * (boundsB.minZ + boundsB.maxZ);
+  let nearAIdx = 0;
+  let nearAD2 = Infinity;
+  for (let i = 0; i < nVertA; i++) {
+    const o = i * 3;
+    const dx = PA[o] - cBx;
+    const dy = PA[o + 1] - cBy;
+    const dz = PA[o + 2] - cBz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < nearAD2) {
+      nearAD2 = d2;
+      nearAIdx = o;
+    }
+  }
+  const seedAx = PA[nearAIdx];
+  const seedAy = PA[nearAIdx + 1];
+  const seedAz = PA[nearAIdx + 2];
+
+  let nearBIdx = 0;
   let bestSq = Infinity;
-  let bestA: Point = [0, 0, 0];
-  let bestB: Point = [0, 0, 0];
-  let strictCrossing = false;
+  for (let j = 0; j < nVertB; j++) {
+    const o = j * 3;
+    const dx = PB[o] - seedAx;
+    const dy = PB[o + 1] - seedAy;
+    const dz = PB[o + 2] - seedAz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestSq) {
+      bestSq = d2;
+      nearBIdx = o;
+    }
+  }
+  let bestB: Point = [PB[nearBIdx], PB[nearBIdx + 1], PB[nearBIdx + 2]];
+
+  // One alternating refinement pass from bestB back onto A tightens the upper bound further in O(|VA|).
+  let refinedAIdx = nearAIdx;
+  for (let i = 0; i < nVertA; i++) {
+    const o = i * 3;
+    const dx = PA[o] - bestB[0];
+    const dy = PA[o + 1] - bestB[1];
+    const dz = PA[o + 2] - bestB[2];
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestSq) {
+      bestSq = d2;
+      refinedAIdx = o;
+    }
+  }
+  const bestA: Point = [PA[refinedAIdx], PA[refinedAIdx + 1], PA[refinedAIdx + 2]];
+  return { bestSq, bestA, bestB };
+}
+
+function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touchTol: number): ClearanceResult3D {
   const PA = prepA.mesh.positions;
   const IA = prepA.mesh.indices;
   const PB = prepB.mesh.positions;
   const IB = prepB.mesh.indices;
-  const pairAabbDistSq = aabbDistSq(prepA.bounds, prepB.bounds);
-  const aabbOverlap = pairAabbDistSq <= touchTol * touchTol;
+  const boxGapSq = aabbDistSq(prepA.bounds, prepB.bounds);
+  const aabbOverlap = boxGapSq <= touchTol * touchTol;
+  const seeded = seedUpperBoundClearance(PA, PB, prepA.bounds, prepB.bounds);
+  let bestSq = seeded.bestSq;
+  let bestA: Point = seeded.bestA;
+  let bestB: Point = seeded.bestB;
+  let strictCrossing = false;
 
-  // Fast O(N_A + N_B) 2-step alternating closest-point seed (#4904) so disjoint
-  // high-poly pairs start with a tight upper bound before the triangle-pair scan.
-  if (prepA.triCount > 0 && prepB.triCount > 0) {
-    let seedTa = 0;
-    let seedTaD2 = Infinity;
-    for (let ta = 0; ta < prepA.triCount; ta++) {
-      const d2 = aabbDistSq(prepA.triBounds[ta], prepB.bounds);
-      if (d2 < seedTaD2) {
-        seedTaD2 = d2;
-        seedTa = ta;
-      }
-    }
-    const sia0 = IA[3 * seedTa] * 3;
-    const seedA0: Point = [PA[sia0], PA[sia0 + 1], PA[sia0 + 2]];
-
-    let seedTb = 0;
-    for (let tb = 0; tb < prepB.triCount; tb++) {
-      const ib0 = IB[3 * tb] * 3;
-      const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
-      const d2 = distSqPt(seedA0, b0);
-      if (d2 < bestSq) {
-        bestSq = d2;
-        bestA = seedA0;
-        bestB = b0;
-        seedTb = tb;
-      }
-    }
-
-    const sib0 = IB[3 * seedTb] * 3;
-    const seedB0: Point = [PB[sib0], PB[sib0 + 1], PB[sib0 + 2]];
-    let seedTa2 = seedTa;
-    for (let ta = 0; ta < prepA.triCount; ta++) {
-      const ia0 = IA[3 * ta] * 3;
-      const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-      const d2 = distSqPt(seedB0, a0);
-      if (d2 < bestSq) {
-        bestSq = d2;
-        bestA = a0;
-        bestB = seedB0;
-        seedTa2 = ta;
-      }
-    }
-
-    const ia0 = IA[3 * seedTa2] * 3;
-    const ia1 = IA[3 * seedTa2 + 1] * 3;
-    const ia2 = IA[3 * seedTa2 + 2] * 3;
-    const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-    const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
-    const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
-    const ib0 = IB[3 * seedTb] * 3;
-    const ib1 = IB[3 * seedTb + 1] * 3;
-    const ib2 = IB[3 * seedTb + 2] * 3;
-    const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
-    const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
-    const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
-    const seedRes = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
-    if (seedRes.strictCrossing) {
-      strictCrossing = true;
-      bestSq = 0;
-      bestA = seedRes.ptA;
-      bestB = seedRes.ptB;
-    } else if (seedRes.distSq < bestSq) {
-      bestSq = seedRes.distSq;
-      bestA = seedRes.ptA;
-      bestB = seedRes.ptB;
+  // Pre-filter B's triangles against A's overall AABB using our provable vertex-pair upper bound (#4904).
+  const activeBTriIndices: number[] = [];
+  for (let tb = 0; tb < prepB.triCount; tb++) {
+    const d2 = aabbDistSq(prepB.triBounds[tb], prepA.bounds);
+    if (d2 <= bestSq || (aabbOverlap && d2 <= 1e-12)) {
+      activeBTriIndices.push(tb);
     }
   }
 
-  let candB: number[] | null = null;
-  if (!aabbOverlap && !strictCrossing) {
-    candB = [];
-    for (let tb = 0; tb < prepB.triCount; tb++) {
-      if (aabbDistSq(prepB.triBounds[tb], prepA.bounds) < bestSq) {
-        candB.push(tb);
-      }
-    }
-  }
-
-  const innerCount = candB ? candB.length : prepB.triCount;
-  for (let ta = 0; !strictCrossing && ta < prepA.triCount; ta++) {
+  for (let ta = 0; ta < prepA.triCount; ta++) {
     const ba = prepA.triBounds[ta];
-    if (!aabbOverlap && aabbDistSq(ba, prepB.bounds) >= bestSq) continue;
+    const d2ToB = aabbDistSq(ba, prepB.bounds);
+    if (d2ToB > bestSq && !(aabbOverlap && d2ToB <= 1e-12)) continue;
+    if (!aabbOverlap && d2ToB >= bestSq) continue;
     const ia0 = IA[3 * ta] * 3;
     const ia1 = IA[3 * ta + 1] * 3;
     const ia2 = IA[3 * ta + 2] * 3;
@@ -1361,8 +1357,8 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
     const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
     const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
 
-    for (let bi = 0; bi < innerCount; bi++) {
-      const tb = candB ? candB[bi] : bi;
+    for (let bi = 0; bi < activeBTriIndices.length; bi++) {
+      const tb = activeBTriIndices[bi];
       const bb = prepB.triBounds[tb];
       const boxD2 = aabbDistSq(ba, bb);
       if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
@@ -1421,14 +1417,15 @@ function measurePreparedClearance(prepA: PreparedMesh, prepB: PreparedMesh, touc
   // bore-vs-pin chord intrusion) or distort clearance, verify against exact B-Rep Boolean intersection
   // and exact analytic parallel-cylinder distance.
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
-  const sagGuard = sagBound * 2.5 + touchTol;
-  if (
-    sagBound > touchTol * 0.5 &&
-    (interfering || (pairAabbDistSq <= sagGuard * sagGuard && dist <= sagGuard))
-  ) {
+  if (sagBound > touchTol * 0.5 && (interfering || dist <= sagBound * 2.5 + touchTol)) {
     let booleanConfirmed: boolean | null = null;
     let interPt: Point | null = null;
-    try {
+    const maxCurveExpansion = sagBound + touchTol;
+    // True curved B-Rep geometry deviates outward from its chord-tessellated AABB by at most `sagBound`.
+    // When `boxGapSq > (sagBound + touchTol)^2`, the solids are provably disjoint without running 3D Boolean CSG (#4904).
+    if (boxGapSq > maxCurveExpansion * maxCurveExpansion) {
+      booleanConfirmed = false;
+    } else try {
       const inter = booleanAnalytic(prepA.brep, prepB.brep, 'intersection', { id: 'clearance_exact_inter' });
       if (inter.bodies.length > 0 && inter.faces.length > 0) {
         const vol = brepMassProperties(inter, 1).volume;
