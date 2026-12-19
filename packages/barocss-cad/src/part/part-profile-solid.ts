@@ -683,7 +683,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       });
       // The sections stack along one sketch plane's normal.
       const frame = sections[0].frame;
-      if (sections.some(x => JSON.stringify(x.frame) !== JSON.stringify(frame))) fail('INPUT', 'loft sections must be sketched on the same plane');
+      if (sections.some(x => JSON.stringify(x.frame) !== JSON.stringify(frame))) fail('INPUT', 'loft sections must be sketched on the same plane (share one base sketch plane when using section z-offsets, or provide oriented section frames)');
       const holeCount = sections[0].holes?.length ?? 0;
       sections.forEach((s, i) => {
         if ((s.holes?.length ?? 0) !== holeCount) {

@@ -23,6 +23,7 @@ const UNSIGNED_INT = 5125;
 const ARRAY_BUFFER = 34962;
 const ELEMENT_ARRAY_BUFFER = 34963;
 const NATIVE_GLB_MAX_BYTES = 1024 * 1024;
+export const MAX_GLB_PREVIEW_PACKETS = 4096;
 
 export interface CadPreviewGlbOptions {
   /** Emit normalized `[0, 1]` face-unwrapped `TEXCOORD_0` alongside preserved `_CAD_UV` (#4066). */
@@ -108,7 +109,7 @@ function lookupSurfaceMaterial(
 /** Encode one or more CAD preview packets as a self-contained glTF 2.0 binary asset. */
 export function encodeCadPreviewGlb(input: unknown, options?: CadPreviewGlbOptions): ArrayBuffer {
   const sources = Array.isArray(input) ? input : [input];
-  if (sources.length < 1 || sources.length > 32) throw new RangeError('GLB needs 1..32 preview packets');
+  if (sources.length < 1 || sources.length > MAX_GLB_PREVIEW_PACKETS) throw new RangeError(`GLB needs 1..${MAX_GLB_PREVIEW_PACKETS} preview packets`);
   const meshes: PreparedCadMesh[] = sources.map(source => prepareCadPreviewMesh(source, 0.001));
   const names = new Set(meshes.map(mesh => mesh.surfaceId));
   if (names.size !== meshes.length) throw new RangeError('GLB surfaceId values must be unique');
@@ -131,7 +132,7 @@ export function encodeCadPreviewGlbWithReport(
   options: CadPreviewGlbOptions = {},
 ): CadPreviewGlbExportResult {
   const sources = Array.isArray(input) ? input : [input];
-  if (sources.length < 1 || sources.length > 32) throw new RangeError('GLB needs 1..32 preview packets');
+  if (sources.length < 1 || sources.length > MAX_GLB_PREVIEW_PACKETS) throw new RangeError(`GLB needs 1..${MAX_GLB_PREVIEW_PACKETS} preview packets`);
   const meshes: PreparedCadMesh[] = sources.map(source => prepareCadPreviewMesh(source, 0.001));
   const names = new Set(meshes.map(mesh => mesh.surfaceId));
   if (names.size !== meshes.length) throw new RangeError('GLB surfaceId values must be unique');
