@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { copyCadPreviewPacket, prepareCadPreviewMesh } from '../dist/packet.js';
 import {
+  MAX_GLB_PREVIEW_PACKETS,
   encodeCadPreviewGlb,
   encodeCadPreviewGlbWithReport,
 } from '../dist/glb-preview.js';
@@ -225,6 +226,37 @@ test('#4066 GLB TEXCOORD_0 UV atlas, preserved _CAD_UV, PBR material/COLOR_0 map
         plate: [1, Number.NaN, 0, 1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1],
       },
     }),
+    RangeError,
+  );
+});
+
+test('#4905 encodes 108+ distinct preview packets as valid glTF 2.0 binary and enforces MAX_GLB_PREVIEW_PACKETS', () => {
+  assert.equal(MAX_GLB_PREVIEW_PACKETS, 4096);
+  const packetCount = 108;
+  const packets = Array.from({ length: packetCount }, (_, i) => square(`part_${i}`, i * 10));
+
+  const bytes = encodeCadPreviewGlb(packets);
+  const { json } = parseGlb(bytes);
+  assert.equal(json.asset.version, '2.0');
+  assert.equal(json.scenes[0].nodes.length, packetCount);
+  assert.equal(json.meshes.length, packetCount);
+  assert.equal(json.nodes[0].extras.barocss.surfaceId, 'part_0');
+  assert.equal(json.nodes[packetCount - 1].extras.barocss.surfaceId, `part_${packetCount - 1}`);
+  for (const bufferView of json.bufferViews) assert.equal(bufferView.byteOffset % 4, 0);
+
+  const reported = encodeCadPreviewGlbWithReport(packets, { textureUv: false });
+  const reportedGlb = parseGlb(reported.glb);
+  assert.equal(reportedGlb.json.meshes.length, packetCount);
+  assert.equal(reported.report.surfaces.length, packetCount);
+
+  assert.throws(() => encodeCadPreviewGlb([]), /GLB needs 1\.\.4096 preview packets/);
+  assert.throws(() => encodeCadPreviewGlbWithReport([]), /GLB needs 1\.\.4096 preview packets/);
+  assert.throws(
+    () => encodeCadPreviewGlb(Array.from({ length: MAX_GLB_PREVIEW_PACKETS + 1 }, (_, i) => square(`overflow_${i}`, 0))),
+    RangeError,
+  );
+  assert.throws(
+    () => encodeCadPreviewGlbWithReport(Array.from({ length: MAX_GLB_PREVIEW_PACKETS + 1 }, (_, i) => square(`overflow_${i}`, 0))),
     RangeError,
   );
 });
