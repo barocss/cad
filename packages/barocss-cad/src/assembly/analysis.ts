@@ -385,9 +385,10 @@ export function measureMinClearance(
   }
   if ('resolvedBodies' in first) {
     const rawOpts = (second ?? {}) as AssemblyInterferenceOptions;
+    // Surface-to-surface clearance queries do not require exact 3D Boolean overlap volumes unless explicitly requested (#4904).
     const opts: AssemblyInterferenceOptions = {
       ...rawOpts,
-      computeExactVolume: rawOpts.computeExactVolume === true,
+      computeExactVolume: rawOpts.computeExactVolume ?? false,
     };
     const report = checkAssemblyInterference(first, opts);
     const pairs: AssemblyClearancePair[] = report.pairs.map(p => ({
