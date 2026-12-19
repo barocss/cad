@@ -384,7 +384,11 @@ export function measureMinClearance(
     throw new BrepError('INPUT', 'measureMinClearance: first argument must be a solved assembly or valid B-rep');
   }
   if ('resolvedBodies' in first) {
-    const opts = (second ?? {}) as AssemblyInterferenceOptions;
+    const rawOpts = (second ?? {}) as AssemblyInterferenceOptions;
+    const opts: AssemblyInterferenceOptions = {
+      ...rawOpts,
+      computeExactVolume: rawOpts.computeExactVolume === true,
+    };
     const report = checkAssemblyInterference(first, opts);
     const pairs: AssemblyClearancePair[] = report.pairs.map(p => ({
       idA: p.idA,
