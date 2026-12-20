@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.58] - 2026-12-21
+
+### Highlights — Analytic Fillet/Union Cylinder `convertMeshToCad`, External Mesh Check/Repair CLI+MCP & Native `image/png` Vision MCP Blocks (`#4279`, `#4895`, `#4946`, `#4957`)
+- **Analytic Mesh-to-B-Rep Reverse Engineering (`@barocss/cad`)**:
+  - **Tangent Fillet Wall & Boolean-Union/Pierced Cylinder Recognition (`#4279`, `#4957`)**: Separated tangent `2..4`-triangle flat walls (`patchWidth >= 2.8 * nbWidth` across smooth boundary edges) from curved/freeform quad strips, enforced true axis-line coaxiality in `detectCirclePair`, aligned `computeEdgeTolerance` cap with `checkBrep`'s `scaleMM`, and added axial winding classification (`|sum dPhi| > pi`) plus hole-avoiding seam orientation so `fillet-box`, parallel offset `union-cyl` (`> 180 deg` major arcs), and perpendicular `cross-cyl` Steinmetz loops reconstruct with `unrecTris = 0` and `strict: true` across `spq = 4, 8, 16`.
+- **External Mesh Inspection & Repair CLI + Structured MCP + Agent Vision (`@barocss/cad-cli`, `@barocss/cad-model`)**:
+  - **`mesh-check` / `mesh-repair` CLI & `mesh_check` / `mesh_repair` MCP Tools (`#4895`, `#4957`)**: Added `checkMeshFile` and `repairMeshFileToPath` supporting `.stl` and `.obj` across `mm|cm|m|in`, detailed defect breakdown (`holes`, `nonManifoldEdges`, `inconsistentEdges`, `degenerate`, `duplicates`, `floaters`, `selfIntersections`), `OVERWRITE_FORBIDDEN` source-file immutability guard, post-repair disk re-diagnosis, and explicit `unrepairableDefects` / `needsHumanReview` stopping signals, documented in `domains/exchange.md` and `domains/checking.md`.
+  - **Native `image/png` MCP Content Blocks (`#4946`, `#4957`)**: Updated `render_preview` and `compare_picture` to emit standard MCP `{ type: 'image', data, mimeType: 'image/png' }` content blocks alongside a base64-free text summary in `content[0]` whenever inline output is active (preserving image blocks across `paramWarnings` and `--compact` post-processing) while maintaining `structuredContent` compatibility and `out` / `diffOut` file-only omission semantics; trimmed all `FriendlyError` hints in `errors.ts` to `<= 120` chars.
+
 ## [0.5.57] - 2026-12-21
 
 ### Highlights — Simultaneous SE(3) Closed-Loop Document Mate Solver & Cached Snapshot Rebuild Report Integrity (`#4845`, `#4942`, `#4955`)

@@ -1,6 +1,6 @@
 {
   "name": "@barocss/cad-agent",
-  "version": "0.5.57",
+  "version": "0.5.58",
   "private": false,
   "type": "module",
   "sideEffects": false,
