@@ -3,8 +3,8 @@ import { curveDomain, curveEvaluator } from '../core/math.js';
 import { add, dot, len, scale, sub, unit } from '../core/vec3.js';
 import type { Curve } from '../types.js';
 import { type Curve3, type P3, arcAt, paramAt } from './analytic-surface.js';
-import { INNER_QUARTERS, lineCurve, midOf, part } from './boolean-geometry.js';
-import { BrepError } from './brep-core.js';
+import { INNER_QUARTERS, midOf, part } from './boolean-geometry.js';
+import { BrepError, lineCurve } from './brep-core.js';
 
 /** An input edge's curve between two of its parameters (either order), exactly, its ends at the stitched vertices p, q. */
 function pieceOf(src: Curve, t0: number, t1: number, id: string, p: P3, q: P3): Curve {
@@ -35,8 +35,8 @@ const FIT_REFINEMENT_PIECES: readonly number[] = Object.freeze([21, 32, 64]); //
 const FIT_MAX_DEPTH = 14;
 type FitTangentMode = 'five-point' | 'catmull' | 'fd';
 /** 3-point Gauss–Legendre nodes and weights on [0, 1] for exact oblique-line Green's integrals in cylinder domains. */
-const GL3_U: readonly number[] = Object.freeze([0.11270166537925831, 0.5, 0.8872983346207417]);
-const GL3_W: readonly number[] = Object.freeze([0.2777777777777778, 0.4444444444444444, 0.2777777777777778]);
+export const GL3_U: readonly number[] = Object.freeze([0.11270166537925831, 0.5, 0.8872983346207417]);
+export const GL3_W: readonly number[] = Object.freeze([0.2777777777777778, 0.4444444444444444, 0.2777777777777778]);
 /** A C¹ cubic Bézier chain through the curve (Hermite data at n + 1 points), adaptively refined when a single 16-span fit exceeds `tol`. */
 function fitCubic(k: Extract<Curve3, { kind: 'param' }>, id: string, p: P3, q: P3, tol: number, strict = false, endTol = tol): Curve {
   let best = fitWith(k, id, p, q, FIT_PIECES, strict, strict ? 'five-point' : 'fd');
@@ -172,4 +172,3 @@ export function fitPieces(k: Curve3, tol: number, depth = 0, strict = false): Cu
   const m = k.t0 + (k.t1 - k.t0) * splitFrac;
   return [...fitPieces({ ...k, t1: m }, tol, depth + 1, strict), ...fitPieces({ ...k, t0: m }, tol, depth + 1, strict)];
 }
-
