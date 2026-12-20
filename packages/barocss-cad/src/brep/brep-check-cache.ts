@@ -173,8 +173,8 @@ export function setCachedEdgeEndpointGap(key: string, g0: number, g1: number): v
 // 2. Coedge pcurve sampling (stores raw maxGap across pcurveSamples, checked against e.tolerance at lookup)
 const pcurveSampleCache = new Map<string, number>();
 
-export function pcurveSampleKey(surfaceDigest: string, coedge: BrepCoedge, curveHash: string, samples: number): string {
-  const pcurveHash = pcurveDigest(coedge.pcurve!);
+export function pcurveSampleKey(surfaceDigest: string, coedge: BrepCoedge, curveHash: string, samples: number, cachedPcurveHash?: string): string {
+  const pcurveHash = cachedPcurveHash ?? pcurveDigest(coedge.pcurve!);
   compositeHasher.reset();
   compositeHasher.str(surfaceDigest);
   compositeHasher.str(coedge.sense);

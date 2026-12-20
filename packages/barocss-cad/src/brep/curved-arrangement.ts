@@ -1,10 +1,10 @@
 import { ToleranceLedger, type ToleranceGrowthRecord, type TolerancePolicyMode } from '../exact-proof/certified-predicates.js';
 import type { XY } from '../types.js';
-import { type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, TWO_PI, segStart, segEnd, segAt, GL8, areas, polyline, sampled, samples, denseSamples, ringBox, outsideBy, surelyOff, CURVE_SAMPLES, DENSE_US, segArea, ringArea, sampleRing, polyBox, pointOutsidePolyBox, pointInPolygon, paramOf, pointWithinSeg, segDistance } from './curved-arrangement-primitives.js';
-import { boxInto, boxS, halves, traced } from './curved-arrangement-intersections.js';
+import { type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, TWO_PI, segStart, segEnd, segAt, GL8, polyline, samples, denseSamples, ringBox, outsideBy, surelyOff, CURVE_SAMPLES, DENSE_US, segArea, ringArea, sampleRing, polyBox, pointOutsidePolyBox, pointInPolygon, paramOf, pointWithinSeg, segDistance } from './curved-arrangement-primitives.js';
+import { boxInto, boxS, halves } from './curved-arrangement-intersections.js';
 import { arrange, BVH2_STACK, buildCycleBvh2D } from './curved-arrangement-faces.js';
-export { type CurveEval2, type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, isCurvedArrangementError, segStart, segEnd, segAt, segReverse, segIntegral, regionBox, segArea, ringArea, regionArea, sampleRing, pointInPolygon, paramOf, segDistance } from './curved-arrangement-primitives.js';
-export { intersectSegments, segmentsApart, curveTolerance } from './curved-arrangement-intersections.js';
+export { type CurveEval2, type CurveSegment2, type CurveRegion2, regionRings, type CurveBooleanOperation, curvedArrangementError, isCurvedArrangementError, segStart, segEnd, segAt, segReverse, segIntegral, regionBox, outsideBy, segArea, ringArea, regionArea, sampleRing, pointInPolygon, paramOf, segDistance } from './curved-arrangement-primitives.js';
+export { intersectSegments, segmentsApart, boxInto, curveTolerance } from './curved-arrangement-intersections.js';
 export { curveArrangementVertices } from './curved-arrangement-faces.js';
 export type { XY };
 

@@ -43,7 +43,7 @@ export type { AnalyticBooleanOperation, FaceGeometry, FaceSplit, FaceSplitPiece,
 export { createCylindricalBoreCheck } from './cylindrical-bore.js';
 export { convexHull, HullError, type ConvexHull, type HullErrorCode } from './convex-hull.js';
 export { convexDistance } from './convex-distance.js';
-export { tessellateBrep, triangulatePolygonWithHoles } from './brep-tessellate.js';
+export { tessellateBrep, tessellateBrepForTransfer, triangulatePolygonWithHoles } from './brep-tessellate.js';
 export type { BrepMesh, BrepMeshFace, BrepMeshEdge, BrepTessellationOptions } from './brep-tessellate.js';
 export { projectBrepHiddenLines } from './brep-hidden-line.js';
 export type {

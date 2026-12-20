@@ -2,10 +2,10 @@
 // surfaces of the faces using it, no loop crosses itself or another loop of its face (in the face's
 // parameters), no face is a sliver (narrower than its tolerance allows), and no tolerance has grown past a cap
 // of the model's size. Kept out of the builders' own checks (assertValidBrep): they cost point inversions.
-import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto } from '../core/math.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Curve, FacetPatch, Point, Surface, XY } from '../types.js';
-import { add, cross, dist, dot, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, sub, unit } from '../core/vec3.js';
 import { rationalEdgeStations } from './compressed-edge-stations.js';
 import {
   beginStrictLensKey,
@@ -77,10 +77,25 @@ export function planeMapper(face: BrepFace): Mapper | null {
   return { uv: p => { const d = sub(p, p00); return [dot(d, e1), dot(d, e2)]; }, gap: p => Math.abs(dot(sub(p, p00), nn)), closed: false, planar: true, ku: 1, kv: 1 };
 }
 
+const _lmQ = new Float64Array(3);
+const _lmQa = new Float64Array(3);
+const _lmQb = new Float64Array(3);
+const _lmNq = new Float64Array(3);
+const _gapQ = new Float64Array(3);
+
 /** Any other patch: Newton from the nearest of a 16 × 16 grid; closed when its sides meet (a seam) or collapse (a pole). */
 export function surfaceMapper(face: BrepFace): Mapper {
-  const S = face.surface as Surface, at = surfaceEvaluator(S), { u: U, v: V } = surfaceDomain(S), N = 16, grid: { a: number; b: number; p: Point }[] = [];
-  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) { const a = U[0] + (U[1] - U[0]) * i / N, b = V[0] + (V[1] - V[0]) * j / N; grid.push({ a, b, p: at(a, b) }); }
+  const S = face.surface as Surface, atInto = surfaceEvaluatorInto(S), { u: U, v: V } = surfaceDomain(S), N = 16;
+  const grid: { a: number; b: number; p: Point }[] = new Array((N + 1) * (N + 1));
+  let gi = 0;
+  for (let i = 0; i <= N; i++) {
+    const a = U[0] + (U[1] - U[0]) * i / N;
+    for (let j = 0; j <= N; j++) {
+      const b = V[0] + (V[1] - V[0]) * j / N;
+      atInto(a, b, _gapQ);
+      grid[gi++] = { a, b, p: [_gapQ[0], _gapQ[1], _gapQ[2]] };
+    }
+  }
   let size = 1; for (const g of grid) size = Math.max(size, Math.abs(g.p[0]), Math.abs(g.p[1]), Math.abs(g.p[2]));
   let seamU = 0, seamV = 0;
   for (let k = 0; k <= N; k++) { seamU = Math.max(seamU, dist(grid[k].p, grid[N * (N + 1) + k].p)); seamV = Math.max(seamV, dist(grid[k * (N + 1)].p, grid[k * (N + 1) + N].p)); }
@@ -94,7 +109,19 @@ export function surfaceMapper(face: BrepFace): Mapper {
   const pole = (line: { p: Point }[]) => line.every(g => dist(g.p, line[0].p) < 1e-9 * size);
   const polar = new Set([row(0), row(N), column(0), column(N)].filter(pole).flat());
   const seeds = grid.filter(g => !polar.has(g));
-  return { uv: (p, hint) => nearestUV(at, U, V, seeds.length ? seeds : grid, p, hint), gap: (p, q) => dist(at(q[0], q[1]), p), closed, planar: false, ku: 1 / Math.max(1e-300, U[1] - U[0]), kv: 1 / Math.max(1e-300, V[1] - V[0]) };
+  const activeSeeds = seeds.length ? seeds : grid;
+  const stopTol = 1e-13 * size;
+  return {
+    uv: (p, hint) => nearestUV(atInto, U, V, activeSeeds, p, hint, stopTol),
+    gap: (p, q) => {
+      atInto(q[0], q[1], _gapQ);
+      return Math.hypot(_gapQ[0] - p[0], _gapQ[1] - p[1], _gapQ[2] - p[2]);
+    },
+    closed,
+    planar: false,
+    ku: 1 / Math.max(1e-300, U[1] - U[0]),
+    kv: 1 / Math.max(1e-300, V[1] - V[0]),
+  };
 }
 /**
  * The parameters of the surface point nearest p: damped Newton (Levenberg–Marquardt, finite differences) from
@@ -102,37 +129,92 @@ export function surfaceMapper(face: BrepFace): Mapper {
  * best; a step is taken only when it brings the point nearer, so a pole (where the derivatives vanish) cannot
  * throw it off.
  */
-function nearestUV(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], grid: readonly { a: number; b: number; p: Point }[], p: Point, hint: XY | null): XY {
-  const near: number[] = [], nd: number[] = [];
+function nearestUV(
+  atInto: (u: number, v: number, out: Float64Array) => void,
+  U: readonly number[],
+  V: readonly number[],
+  grid: readonly { a: number; b: number; p: Point }[],
+  p: Point,
+  hint: XY | null,
+  stopTol: number,
+): XY {
+  let i0 = -1, i1 = -1, i2 = -1, i3 = -1;
+  let d0 = Infinity, d1 = Infinity, d2 = Infinity, d3 = Infinity;
+  const px = p[0], py = p[1], pz = p[2];
   for (let i = 0; i < grid.length; i++) {
-    const d = dist2(grid[i].p, p);
-    if (near.length === 4 && d >= nd[3]) continue;
-    let k = near.length < 4 ? near.length : 3;
-    while (k > 0 && nd[k - 1] > d) k--;
-    near.splice(k, 0, i); nd.splice(k, 0, d); if (near.length > 4) { near.pop(); nd.pop(); }
+    const gp = grid[i].p;
+    const dx = gp[0] - px, dy = gp[1] - py, dz = gp[2] - pz;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d >= d3) continue;
+    if (d < d0) { d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d0; i1 = i0; d0 = d; i0 = i; }
+    else if (d < d1) { d3 = d2; i3 = i2; d2 = d1; i2 = i1; d1 = d; i1 = i; }
+    else if (d < d2) { d3 = d2; i3 = i2; d2 = d; i2 = i; }
+    else { d3 = d; i3 = i; }
   }
-  let best: XY = [grid[near[0]].a, grid[near[0]].b], bd = Math.sqrt(nd[0]);
-  const starts: XY[] = near.map(i => [grid[i].a, grid[i].b] as XY); if (hint) starts.unshift(hint);
-  for (const s of starts) { const q = descend(at, U, V, s[0], s[1], p), d = dist(at(q[0], q[1]), p); if (d < bd) { bd = d; best = q; } if (bd === 0) break; }
+  let best: XY = [grid[i0].a, grid[i0].b], bd = Math.sqrt(d0);
+  if (hint) {
+    const q = descend(atInto, U, V, hint[0], hint[1], p);
+    atInto(q[0], q[1], _gapQ);
+    const d = Math.hypot(_gapQ[0] - px, _gapQ[1] - py, _gapQ[2] - pz);
+    if (d < bd) { bd = d; best = q; }
+    if (bd <= stopTol) return best;
+  }
+  const nearIdx = [i0, i1, i2, i3];
+  for (let k = 0; k < 4; k++) {
+    const idx = nearIdx[k];
+    if (idx < 0) break;
+    const g = grid[idx];
+    const q = descend(atInto, U, V, g.a, g.b, p);
+    atInto(q[0], q[1], _gapQ);
+    const d = Math.hypot(_gapQ[0] - px, _gapQ[1] - py, _gapQ[2] - pz);
+    if (d < bd) { bd = d; best = q; }
+    if (bd <= stopTol) break;
+  }
   return best;
 }
 /** Levenberg–Marquardt on |S(a, b) − p|² from (a, b), within the domain. */
-function descend(at: (u: number, v: number) => Point, U: readonly number[], V: readonly number[], a: number, b: number, p: Point): XY {
-  let q = at(a, b), f = dist2(q, p), lambda = 1e-6;
+function descend(
+  atInto: (u: number, v: number, out: Float64Array) => void,
+  U: readonly number[],
+  V: readonly number[],
+  a: number,
+  b: number,
+  p: Point,
+): XY {
+  const px = p[0], py = p[1], pz = p[2];
+  const u0 = U[0], u1 = U[1], v0 = V[0], v1 = V[1];
+  const spanU = u1 - u0, spanV = v1 - v0;
+  const ha = 1e-7 * spanU, hb = 1e-7 * spanV;
+  atInto(a, b, _lmQ);
+  let qx = _lmQ[0], qy = _lmQ[1], qz = _lmQ[2];
+  let f = (qx - px) * (qx - px) + (qy - py) * (qy - py) + (qz - pz) * (qz - pz);
+  let lambda = 1e-6;
   for (let it = 0; it < 60 && f > 0; it++) {
-    const ha = 1e-7 * (U[1] - U[0]), hb = 1e-7 * (V[1] - V[0]), ia = a + ha <= U[1] ? ha : -ha, ib = b + hb <= V[1] ? hb : -hb;
-    const qa = at(a + ia, b), qb = at(a, b + ib);
-    const Su: Point = [(qa[0] - q[0]) / ia, (qa[1] - q[1]) / ia, (qa[2] - q[2]) / ia], Sv: Point = [(qb[0] - q[0]) / ib, (qb[1] - q[1]) / ib, (qb[2] - q[2]) / ib], r = sub(p, q);
-    const g11 = dot(Su, Su), g12 = dot(Su, Sv), g22 = dot(Sv, Sv), r1 = dot(r, Su), r2 = dot(r, Sv), scale = g11 + g22 || 1;
+    const ia = a + ha <= u1 ? ha : -ha, ib = b + hb <= v1 ? hb : -hb;
+    const invIa = 1 / ia, invIb = 1 / ib;
+    atInto(a + ia, b, _lmQa);
+    atInto(a, b + ib, _lmQb);
+    const sux = (_lmQa[0] - qx) * invIa, suy = (_lmQa[1] - qy) * invIa, suz = (_lmQa[2] - qz) * invIa;
+    const svx = (_lmQb[0] - qx) * invIb, svy = (_lmQb[1] - qy) * invIb, svz = (_lmQb[2] - qz) * invIb;
+    const rx = px - qx, ry = py - qy, rz = pz - qz;
+    const g11 = sux * sux + suy * suy + suz * suz;
+    const g12 = sux * svx + suy * svy + suz * svz;
+    const g22 = svx * svx + svy * svy + svz * svz;
+    const r1 = rx * sux + ry * suy + rz * suz;
+    const r2 = rx * svx + ry * svy + rz * svz;
+    const sc = g11 + g22 || 1;
     let moved = false;
     for (let tries = 0; tries < 12 && !moved; tries++) {
-      const d11 = g11 + lambda * scale, d22 = g22 + lambda * scale, det = d11 * d22 - g12 * g12;
+      const d11 = g11 + lambda * sc, d22 = g22 + lambda * sc, det = d11 * d22 - g12 * g12;
       if (!(Math.abs(det) > 1e-300)) { lambda *= 10; continue; }
-      const na = Math.min(U[1], Math.max(U[0], a + (r1 * d22 - r2 * g12) / det)), nb = Math.min(V[1], Math.max(V[0], b + (d11 * r2 - g12 * r1) / det));
-      const nq = at(na, nb), nf = dist2(nq, p);
+      const na = Math.min(u1, Math.max(u0, a + (r1 * d22 - r2 * g12) / det));
+      const nb = Math.min(v1, Math.max(v0, b + (d11 * r2 - g12 * r1) / det));
+      atInto(na, nb, _lmNq);
+      const nqx = _lmNq[0], nqy = _lmNq[1], nqz = _lmNq[2];
+      const nf = (nqx - px) * (nqx - px) + (nqy - py) * (nqy - py) + (nqz - pz) * (nqz - pz);
       if (nf < f) {
-        const step = Math.max(Math.abs(na - a) / (U[1] - U[0]), Math.abs(nb - b) / (V[1] - V[0]));
-        a = na; b = nb; q = nq; f = nf; lambda = Math.max(1e-12, lambda / 10);
+        const step = Math.max(Math.abs(na - a) / spanU, Math.abs(nb - b) / spanV);
+        a = na; b = nb; qx = nqx; qy = nqy; qz = nqz; f = nf; lambda = Math.max(1e-12, lambda / 10);
         if (step < 1e-15) return [a, b];
         moved = true;
       } else lambda *= 10;
@@ -354,6 +436,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       readonly edgeIds: Set<string>;
       readonly outer: XY[];
       readonly inners: XY[][];
+      readonly innerBoxes: Float64Array;
     };
 
     const planarFaces: PlanarFaceInfo[] = [];
@@ -427,17 +510,26 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           const ce = maps.coedges.get(lp.coedges[ci]);
           const e = ce ? maps.edges.get(ce.edge) : undefined;
           if (!e) continue;
-          const [t0, t1] = curveDomain(e.curve);
-          const ev = curveEvaluator(e.curve);
-          const steps = e.curve.degree <= 1 && e.curve.controlPoints.length <= 2 ? 1 : 8;
+          const c = e.curve;
+          const steps = c.degree <= 1 && c.controlPoints.length <= 2 ? 1 : 8;
+          let fallbackEv: ((t: number) => Point) | undefined;
+          let t0 = 0, t1 = 1;
+          if (!canEvalClampedFast(c)) {
+            [t0, t1] = curveDomain(c);
+            fallbackEv = curveEvaluator(c);
+          }
+          const forward = ce!.sense === 'forward';
           for (let k = 0; k < steps; k++) {
-            const frac = ce!.sense === 'forward' ? k / steps : 1 - k / steps;
-            const pt = ev(t0 + (t1 - t0) * frac);
+            const frac = forward ? k / steps : 1 - k / steps;
+            const pt = fallbackEv ? fallbackEv(t0 + (t1 - t0) * frac) : evalClampedFast(c, frac);
             if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
             if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
             if (pt[2] < minZ) minZ = pt[2]; if (pt[2] > maxZ) maxZ = pt[2];
-            const d = sub(pt, origin);
-            poly.push([dot(d, uAxis), dot(d, vAxis)]);
+            const dx = pt[0] - origin[0], dy = pt[1] - origin[1], dz = pt[2] - origin[2];
+            poly.push([
+              dx * uAxis[0] + dy * uAxis[1] + dz * uAxis[2],
+              dx * vAxis[0] + dy * vAxis[1] + dz * vAxis[2],
+            ]);
           }
         }
         if (poly.length >= 3) {
@@ -446,10 +538,22 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         }
       }
       if (outer.length >= 3) {
+        const innerBoxes = new Float64Array(inners.length * 4);
+        for (let hi = 0; hi < inners.length; hi++) {
+          const hp = inners[hi];
+          let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+          for (let pi = 0; pi < hp.length; pi++) {
+            const u = hp[pi][0], v = hp[pi][1];
+            if (u < u0) u0 = u; if (u > u1) u1 = u;
+            if (v < v0) v0 = v; if (v > v1) v1 = v;
+          }
+          const off = hi * 4;
+          innerBoxes[off] = u0; innerBoxes[off + 1] = v0; innerBoxes[off + 2] = u1; innerBoxes[off + 3] = v1;
+        }
         planarFaces.push({
           faceId: f.id, origin, normal, uAxis, vAxis,
           tol: maxFaceEdgeTol > 0 ? maxFaceEdgeTol : 1e-6,
-          minX, minY, minZ, maxX, maxY, maxZ, edgeIds, outer, inners,
+          minX, minY, minZ, maxX, maxY, maxZ, edgeIds, outer, inners, innerBoxes,
         });
       }
     }
@@ -480,8 +584,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
     };
 
     for (const e of shellEdges.values()) {
-      const [t0, t1] = curveDomain(e.curve);
-      const mid = curveEvaluator(e.curve)(0.5 * (t0 + t1));
+      const mid = evalEdgeMidpointFast(e.curve);
       for (let fi = 0; fi < planarFaces.length; fi++) {
         const pf = planarFaces[fi];
         if (pf.edgeIds.has(e.id)) continue;
@@ -500,7 +603,10 @@ function checkClosedShellEdgeOnFaceSelfTouch(
         if (minDistSqToPoly2D(mu, mv, pf.outer) <= bndTolSq) continue;
         if (!pointInPoly2D(mu, mv, pf.outer)) continue;
         let inHole = false;
+        const ib = pf.innerBoxes;
         for (let hi = 0; hi < pf.inners.length; hi++) {
+          const off = hi * 4;
+          if (mu < ib[off] - bndTol || mu > ib[off + 2] + bndTol || mv < ib[off + 1] - bndTol || mv > ib[off + 3] + bndTol) continue;
           if (minDistSqToPoly2D(mu, mv, pf.inners[hi]) <= bndTolSq || pointInPoly2D(mu, mv, pf.inners[hi])) {
             inHole = true;
             break;
@@ -587,6 +693,85 @@ function checkCoincidentShellVertices(
       }
     }
   }
+}
+
+function canEvalClampedFast(c: Curve): boolean {
+  if (c.kind !== 'curve') return false;
+  if (c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && c.knots.length === 4
+    && c.weights[0] === 1 && c.weights[1] === 1 && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && c.knots[1] < c.knots[2]) {
+    return true;
+  }
+  return c.degree === 2 && c.controlPoints.length === 3 && c.weights.length === 3 && c.knots.length === 6
+    && c.weights[0] === 1 && c.weights[2] === 1 && c.weights[1] > 0
+    && c.knots[0] === c.knots[2] && c.knots[3] === c.knots[5] && c.knots[2] < c.knots[3];
+}
+
+function evalClampedFast(c: Curve, frac: number): Point {
+  const cp = c.controlPoints;
+  if (c.degree === 1) {
+    const p0 = cp[0], p1 = cp[1];
+    if (frac <= 0) return p0;
+    if (frac >= 1) return p1;
+    return [p0[0] + (p1[0] - p0[0]) * frac, p0[1] + (p1[1] - p0[1]) * frac, p0[2] + (p1[2] - p0[2]) * frac];
+  }
+  const p0 = cp[0], p1 = cp[1], p2 = cp[2];
+  if (frac <= 0) return p0;
+  if (frac >= 1) return p2;
+  const u = 1 - frac;
+  const b0 = u * u, b1 = 2 * u * frac * c.weights[1], b2 = frac * frac;
+  const invW = 1 / (b0 + b1 + b2);
+  return [
+    (b0 * p0[0] + b1 * p1[0] + b2 * p2[0]) * invW,
+    (b0 * p0[1] + b1 * p1[1] + b2 * p2[1]) * invW,
+    (b0 * p0[2] + b1 * p1[2] + b2 * p2[2]) * invW,
+  ];
+}
+
+function evalEdgeMidpointFast(c: Curve): Point {
+  if (canEvalClampedFast(c)) return evalClampedFast(c, 0.5);
+  const [t0, t1] = curveDomain(c);
+  return curveEvaluator(c)(0.5 * (t0 + t1));
+}
+
+/** Combined self-touch and pinch check for untouched analytic Boolean outputs, sharing topology index maps once. */
+export function untouchedBooleanSelfTouchIssue(brep: Brep): string | null {
+  const vIssue = coincidentShellVertexIssue(brep);
+  if (vIssue !== null) return vIssue;
+  let hasClosedShell = false;
+  for (let i = 0; i < brep.shells.length; i++) {
+    if (brep.shells[i].closed) { hasClosedShell = true; break; }
+  }
+  let hasClosedSolid = false;
+  for (let i = 0; i < brep.bodies.length; i++) {
+    if (brep.bodies[i].kind === 'solid') { hasClosedSolid = true; break; }
+  }
+  const needEdgeOnFace = hasClosedShell && brep.faces.length >= 4;
+  const needPinch = hasClosedSolid && brep.faces.length >= 2;
+  if (!needEdgeOnFace && !needPinch) return null;
+  const loops = new Map<string, Brep['loops'][number]>();
+  for (let i = 0; i < brep.loops.length; i++) loops.set(brep.loops[i].id, brep.loops[i]);
+  const coedges = new Map<string, Brep['coedges'][number]>();
+  for (let i = 0; i < brep.coedges.length; i++) coedges.set(brep.coedges[i].id, brep.coedges[i]);
+  const edges = new Map<string, Brep['edges'][number]>();
+  for (let i = 0; i < brep.edges.length; i++) edges.set(brep.edges[i].id, brep.edges[i]);
+  const vertices = new Map<string, Brep['vertices'][number]>();
+  for (let i = 0; i < brep.vertices.length; i++) vertices.set(brep.vertices[i].id, brep.vertices[i]);
+  let issue: string | null = null;
+  const capture = (_kind: string, detail: string) => { if (issue === null) issue = detail; };
+  if (needEdgeOnFace) {
+    checkClosedShellEdgeOnFaceSelfTouch(brep, { loops, coedges, edges }, capture);
+    if (issue !== null) return issue;
+  }
+  if (needPinch) {
+    checkClosedSolidPinchAndCurvedSelfTouch(
+      { normalAt, planeMapper, segmentDistance, surfaceMapper },
+      brep,
+      { loops, coedges, edges },
+      capture,
+      vertices,
+    );
+  }
+  return issue;
 }
 
 export function closedSolidPinchOrSelfTouchIssue(brep: Brep): string | null {
@@ -683,7 +868,7 @@ export function coincidentShellVertexIssue(brep: Brep): string | null {
  * of them a seam to a face tangent to it (normals within 1e-4 rad at its middle).
  */
 function lensGap(
-  brep: Brep,
+  _brep: Brep,
   face: Brep['faces'][number],
   maps: Maps,
   faceByLoop: ReadonlyMap<string, BrepFace>,
@@ -843,5 +1028,4 @@ function meet(a: XY, b: XY, c: XY, d: XY): boolean {
   return on(a, b, c, o1) || on(a, b, d, o2) || on(c, d, a, o3) || on(c, d, b, o4);
 }
 const polygonArea = (r: readonly XY[]) => { let s = 0; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; s += a[0] * b[1] - b[0] * a[1]; } return s / 2; };
-const dist2 = (a: readonly number[], b: readonly number[]) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
 const dist2d = (a: XY, b: XY) => Math.hypot(a[0] - b[0], a[1] - b[1]);
