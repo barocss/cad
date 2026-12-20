@@ -27,6 +27,13 @@ export {
   type ComparedBodySourceInfo,
 } from './compareBodies.ts';
 export {
+  checkMeshFile,
+  repairMeshFileToPath,
+  type MeshCheckFileReport,
+  type MeshDefectCounts,
+  type MeshRepairFileReport,
+} from './meshCheckRepair.ts';
+export {
   comparePictureAgainstModel,
   decodePreAlignmentMask,
   extractForegroundSilhouette,

@@ -84,7 +84,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Choose a guide that connects different corners, or add an intermediate section.' },
   { text: /loft: two guides require guide [12] endpoints to exactly match/,
     title: 'A guide misses a section anchor',
-    hint: 'Attach Guide 1 to the min-X anchor and Guide 2 to the max-X anchor (min-Y base corners, or −X/+X conic antipodes), from lower to upper section.' },
+    hint: 'Attach Guide 1 to min-X and Guide 2 to max-X anchors (base corners or −X/+X antipodes), lower to upper.' },
   { text: /loft: two guides need both guides to match the middle (?:rectangle front corners|conic antipodes|section base corners) exactly/,
     title: 'A guide misses the middle section',
     hint: 'Midpoints (t = 0.5) must meet the middle section anchors (Guide 1 min-X, Guide 2 max-X).' },
@@ -359,7 +359,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Use a common-weight cubic loop with matching velocity and acceleration at every span join and at the seam.' },
   { text: /OPEN_SWEEP_RAIL/i,
     title: 'This rail cannot form a fitted Sweep',
-    hint: 'Use an open, smooth nonplanar degree 3–5 NURBS rail (up to 20 spans) with valid clamped knot multiplicity (≤ degree per knot).' },
+    hint: 'Use an open, smooth nonplanar degree 3–5 NURBS rail (≤ 20 spans) with clamped knot multiplicity.' },
   { text: /\[OPEN_SWEEP_PROFILE\] Fitted closed sweep/i,
     title: 'This section cannot form a fitted closed Sweep',
     hint: 'Use one square with straight sides and no holes.' },
@@ -694,7 +694,7 @@ const rules: { code?: string | readonly string[]; text?: RegExp; title: string; 
     hint: 'Intersect keeps only shared 3D volume. Move the bodies so they overlap before running Intersect.' },
   { text: /result's boundary touches itself/i,
     title: 'The cut leaves a zero-thickness tangent wall',
-    hint: 'A curved face of one body grazes a face of the other at a zero-thickness contact. Offset one body slightly (e.g. ±1–2 mm) so it clears or cuts cleanly through.' },
+    hint: 'A curved face grazes another at zero thickness. Offset one body slightly (±1–2 mm) to clear or cut through.' },
   // The curved-face Boolean only suspects a touch: two crossing rings fail the same way.
   { text: /analytic Boolean: the result is not a manifold solid/i,
     title: 'These bodies could not be joined into one solid',
@@ -880,7 +880,7 @@ function friendlyFromDiagnostic(diagnostic: KernelDiagnostic): { title: string; 
     case 'SEW_INDETERMINATE_CORNER':
       return {
         title: 'Sew cannot resolve a corner at this tolerance',
-        hint: 'The corner gap is too close to the weld limit to decide reliably. Check the source edges or choose a tolerance with a clear margin.',
+        hint: 'Corner gap is too close to the weld limit. Check source edges or pick a tolerance with clear margin.',
       };
     case 'SEW_UNMATCHED_EDGES': {
       const ctx = diagnostic.context;
@@ -967,7 +967,7 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
     if (/normal must oppose/i.test(reason)) {
       return {
         title: 'Target face faces the wrong way',
-        hint: 'Pick a parallel planar face whose outward normal faces back toward the sketch (for example, the underside of a body above it, or flip the sketch plane).',
+        hint: 'Pick a parallel planar face whose outward normal faces back toward the sketch, or flip the sketch plane.',
       };
     }
     if (/ahead of the source/i.test(reason)) {
@@ -979,7 +979,7 @@ function friendlyLegacyProseFallback(detail: string, code: string | undefined, c
     if (/contain the entire projected|strictly contain/i.test(reason)) {
       return {
         title: 'Profile extends past the target face',
-        hint: 'The picked end face must cover the whole projected sketch footprint (clear of any holes). Resize the sketch or pick a larger opposing face.',
+        hint: 'The target face must cover the entire projected sketch footprint (clear of holes). Resize or pick a larger face.',
       };
     }
     if (/native plane parallel/i.test(reason)) {

@@ -107,6 +107,8 @@ import {
   resolveBodyFromDoc,
   runBodyComparison,
 } from './compareBodies.ts';
+import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
+import type { MeshRepairSteps } from '@barocss/cad';
 import {
   comparePictureAgainstModel,
   type BinaryMaskInput,
@@ -392,9 +394,23 @@ function makeSessionBaseState(session: McpSession): ChatState {
   return makeChatState(session.doc, currentEv.ok ? currentEv.bodies : []);
 }
 
-function toolOk(structured: Record<string, unknown>) {
+type McpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string };
+
+function toolOk(
+  structured: Record<string, unknown>,
+  options?: { textSummary?: Record<string, unknown>; images?: readonly { data: string; mimeType?: string }[] },
+) {
+  const textPayload = options?.textSummary ?? structured;
+  const content: McpContentBlock[] = [{ type: 'text', text: JSON.stringify(textPayload) }];
+  for (const img of options?.images ?? []) {
+    if (img.data) {
+      content.push({ type: 'image', data: img.data, mimeType: img.mimeType ?? 'image/png' });
+    }
+  }
   return {
-    content: [{ type: 'text', text: JSON.stringify(structured) }],
+    content,
     structuredContent: structured,
     isError: false,
   };
@@ -1289,15 +1305,23 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           savedPath = writeAtomicBytes(safePngOut, pngBytes).path;
         }
         const includeInline = !savedPath || args.includeInline === true;
-        return toolOk({
+        const summaryPayload = {
           ok: true,
           imageSha256: rendered.imageSha256,
           bytes: pngBytes.byteLength,
-          ...(includeInline ? { image: rendered.image } : {}),
           out: savedPath,
           views: rendered.views,
           notes: rendered.notes,
-        });
+        };
+        return toolOk(
+          {
+            ...summaryPayload,
+            ...(includeInline ? { image: rendered.image } : {}),
+          },
+          includeInline
+            ? { textSummary: summaryPayload, images: [{ data: rendered.image, mimeType: 'image/png' }] }
+            : undefined,
+        );
       }
 
       case 'export_script': {
@@ -1501,6 +1525,8 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           mask = args.mask as BinaryMaskInput;
         }
 
+        const hasDiffOut = typeof args.diffOut === 'string' && args.diffOut.trim().length > 0;
+        const includeDiffImage = typeof args.includeDiffImage === 'boolean' ? args.includeDiffImage : !hasDiffOut;
         const report = await comparePictureAgainstModel(target.doc, ev.bodies, {
           referenceBytes,
           ...(view ? { view } : {}),
@@ -1513,10 +1539,18 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(segmentationMode ? { segmentationMode } : {}),
           ...(backgroundColor ? { backgroundColor } : {}),
           ...(mask !== undefined ? { mask } : {}),
-          ...(typeof args.diffOut === 'string' && args.diffOut.trim() ? { diffOut: scopePath(session, args.diffOut) } : {}),
-          ...(typeof args.includeDiffImage === 'boolean' ? { includeDiffImage: args.includeDiffImage } : {}),
+          ...(hasDiffOut ? { diffOut: scopePath(session, args.diffOut as string) } : {}),
+          includeDiffImage,
         });
-        return toolOk(report as unknown as Record<string, unknown>);
+        const reportRecord = report as unknown as Record<string, unknown>;
+        if (typeof report.diffImage === 'string' && report.diffImage.length > 0) {
+          const { diffImage: _omittedBase64, ...textSummary } = reportRecord;
+          return toolOk(reportRecord, {
+            textSummary,
+            images: [{ data: report.diffImage, mimeType: 'image/png' }],
+          });
+        }
+        return toolOk(reportRecord);
       }
 
       case 'workspace_list': {
@@ -3279,6 +3313,59 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           savedPath: committed.path,
         });
       }
+      case 'mesh_check': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: '`path` is required and must point to an .stl or .obj file.' });
+        }
+        const safePath = scopePath(session, args.path.trim());
+        const report = checkMeshFile(safePath, {
+          ...(typeof args.unit === 'string' ? { unit: args.unit } : {}),
+          strict: args.strict === true,
+        });
+        return toolOk({ ok: true, ...report });
+      }
+      case 'mesh_repair': {
+        if (typeof args.path !== 'string' || !args.path.trim()) {
+          return toolRefusal({ code: 'VALUE', message: '`path` is required and must point to an .stl or .obj file.' });
+        }
+        if (typeof args.out !== 'string' || !args.out.trim()) {
+          return toolRefusal({ code: 'VALUE', message: '`out` is required and must be a distinct output .stl or .obj file path.' });
+        }
+        const safeIn = scopePath(session, args.path.trim());
+        const safeOut = scopePath(session, args.out.trim());
+        let steps: MeshRepairSteps | undefined;
+        if (isRecord(args.steps)) {
+          const s = args.steps;
+          steps = {
+            ...(typeof s.weld === 'boolean' ? { weld: s.weld } : {}),
+            ...(typeof s.degenerate === 'boolean' ? { degenerate: s.degenerate } : {}),
+            ...(typeof s.fins === 'boolean' ? { fins: s.fins } : {}),
+            ...(typeof s.orient === 'boolean' ? { orient: s.orient } : {}),
+            ...(typeof s.fill === 'boolean'
+              ? { fill: s.fill }
+              : isRecord(s.fill)
+                ? {
+                    fill: {
+                      ...(Array.isArray(s.fill.skip) ? { skip: s.fill.skip.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0) } : {}),
+                      ...(typeof s.fill.coarseness === 'number' ? { coarseness: s.fill.coarseness } : {}),
+                    },
+                  }
+                : {}),
+            ...(s.floaters === false
+              ? { floaters: false }
+              : isRecord(s.floaters) && typeof s.floaters.minFraction === 'number'
+                ? { floaters: { minFraction: s.floaters.minFraction } }
+                : {}),
+            ...(typeof s.weldDistance === 'number' ? { weldDistance: s.weldDistance } : {}),
+          };
+        }
+        const report = repairMeshFileToPath(safeIn, safeOut, {
+          ...(typeof args.unit === 'string' ? { unit: args.unit } : {}),
+          strict: args.strict === true,
+          ...(steps ? { steps } : {}),
+        });
+        return toolOk({ ok: true, ...report });
+      }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
         if (pluginRes) return pluginRes;
@@ -3529,6 +3616,7 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
           callResult = await handleToolCall(session, toolName, rawArgs);
           if (callResult.isError !== true) {
             let finalStructured = callResult.structuredContent as Record<string, unknown>;
+            const mutated = paramCheckResult.warnings.length > 0 || session.compact;
             if (paramCheckResult.warnings.length > 0) {
               finalStructured = {
                 ...finalStructured,
@@ -3538,11 +3626,32 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
             if (session.compact) {
               finalStructured = compactMcpPayload(finalStructured) as Record<string, unknown>;
             }
-            callResult = {
-              ...callResult,
-              structuredContent: finalStructured,
-              content: [{ type: 'text', text: JSON.stringify(finalStructured) }],
-            };
+            if (mutated) {
+              const extraBlocks = (callResult.content as readonly McpContentBlock[]).filter(
+                (block): block is Extract<McpContentBlock, { type: 'image' }> => block.type === 'image',
+              );
+              let nextText = JSON.stringify(finalStructured);
+              if (extraBlocks.length > 0 && callResult.content[0]?.type === 'text') {
+                try {
+                  let parsedSummary = JSON.parse(callResult.content[0].text) as Record<string, unknown>;
+                  if (paramCheckResult.warnings.length > 0) {
+                    parsedSummary = { ...parsedSummary, paramWarnings: [...paramCheckResult.warnings] };
+                  }
+                  if (session.compact) {
+                    parsedSummary = compactMcpPayload(parsedSummary) as Record<string, unknown>;
+                  }
+                  nextText = JSON.stringify(parsedSummary);
+                } catch {
+                  // fall back to nextText
+                }
+              }
+              const nextContent: McpContentBlock[] = [{ type: 'text', text: nextText }, ...extraBlocks];
+              callResult = {
+                content: nextContent,
+                structuredContent: finalStructured,
+                isError: false,
+              };
+            }
           }
         }
         const elapsedMs = Number((performance.now() - startMs).toFixed(3));

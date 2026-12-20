@@ -607,18 +607,57 @@ function segmentAndFitMesh(
         }
       }
 
-      // Guard against claiming small quad strips / curved corners (<= 4 tris) on a curved surface as flat planes
-      const hasNonPlanarSmoothNeighbor = patch.some(t => {
+      // Guard against claiming small quad strips / curved corners (<= 4 tris) on a curved surface as flat planes.
+      // Single triangles (patch.length < 2) inside a smooth component are never independent flat walls, while a true
+      // 2..4-triangle tangent flat wall (e.g. box side wall between fillets) is substantially wider perpendicular to
+      // every smooth boundary edge than the adjacent curved facet strip (ratio >= 2.8x vs ~1.0x on curved/wavy grids).
+      let hasNarrowSmoothBoundary = false;
+      let hasAnySmoothNeighbor = false;
+      for (const t of patch) {
+        const tv = [mesh.tris[3 * t], mesh.tris[3 * t + 1], mesh.tris[3 * t + 2]];
         for (let s = 0; s < 3; s++) {
           const nb = geom.neighbors[3 * t + s];
           if (nb >= 0 && inComp.has(nb) && !patchSet.has(nb)) {
             const d = geom.normals[3 * t] * geom.normals[3 * nb] + geom.normals[3 * t + 1] * geom.normals[3 * nb + 1] + geom.normals[3 * t + 2] * geom.normals[3 * nb + 2];
-            if (d >= cosSmooth && d < cosCompoundPlanar) return true;
+            if (d >= cosSmooth && d < cosCompoundPlanar) {
+              hasAnySmoothNeighbor = true;
+              if (patch.length < 2) {
+                hasNarrowSmoothBoundary = true;
+                break;
+              }
+              if (patch.length <= 4) {
+                const u = tv[s], v = tv[(s + 1) % 3];
+                const pu: Point = [mesh.positions[3 * u], mesh.positions[3 * u + 1], mesh.positions[3 * u + 2]];
+                const pv: Point = [mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]];
+                const eVec = sub(pv, pu);
+                const eLen = len(eVec);
+                if (eLen <= 1e-12) {
+                  hasNarrowSmoothBoundary = true;
+                  break;
+                }
+                const eDir = scale(eVec, 1 / eLen);
+                const nbWidth = (2 * geom.areas[nb]) / eLen;
+                let patchWidth = 0;
+                for (const ptTri of patch) {
+                  for (let k = 0; k < 3; k++) {
+                    const vi = mesh.tris[3 * ptTri + k];
+                    if (vi === u || vi === v) continue;
+                    const p: Point = [mesh.positions[3 * vi], mesh.positions[3 * vi + 1], mesh.positions[3 * vi + 2]];
+                    const w = len(cross(sub(p, pu), eDir));
+                    if (w > patchWidth) patchWidth = w;
+                  }
+                }
+                if (!(patchWidth >= 2.8 * nbWidth)) {
+                  hasNarrowSmoothBoundary = true;
+                  break;
+                }
+              }
+            }
           }
         }
-        return false;
-      });
-      if (hasNonPlanarSmoothNeighbor && patch.length <= 4) continue;
+        if (hasNarrowSmoothBoundary) break;
+      }
+      if (hasAnySmoothNeighbor && patch.length <= 4 && (patch.length < 2 || hasNarrowSmoothBoundary)) continue;
 
       const finalPlane = evalPlaneFit(mesh, geom, patch, uniqueVerticesOf(mesh, patch));
       if (!finalPlane || finalPlane.maxErr > strictCompoundPlaneTol) continue;
@@ -1004,7 +1043,7 @@ function buildComponentBrep(
 
   const computeEdgeTolerance = (c: Curve, mA: RegionModel, mB: RegionModel): number => {
     let worst = 0;
-    const cap = 0.85e-3 * Math.max(1, mesh.extentMM);
+    const cap = 0.85e-3 * Math.max(1, mesh.scaleMM);
     const checkPt = (pt: Point) => {
       for (const m of [mA, mB]) {
         const dn = surfaceDistanceAndNormal(m, pt);
@@ -1069,16 +1108,29 @@ function buildComponentBrep(
       const aA = axisOf(mA), aB = axisOf(mB);
       if (aA && aB && Math.abs(dot(aA, aB)) > 0.999) {
         const ax = aA;
-        let hMean = 0, rMean = 0;
-        const refO = mA.kind === 'cylinder' ? mA.origin : mA.kind === 'cone' ? mA.apex : (mA as SphereModel).center;
-        for (const p of pts) {
-          const q = sub(p, refO), h = dot(q, ax);
-          hMean += h;
-          rMean += len(sub(q, scale(ax, h)));
+        const refOA = mA.kind === 'cylinder' ? mA.origin : mA.kind === 'cone' ? mA.apex : (mA as SphereModel).center;
+        const refOB = mB.kind === 'cylinder' ? mB.origin : mB.kind === 'cone' ? mB.apex : (mB as SphereModel).center;
+        const axisOffset = len(cross(sub(refOB, refOA), ax));
+        const coaxialTol = Math.max(1e-3, 4 * residualTol);
+        if (axisOffset <= coaxialTol && pts.length > 0) {
+          let hMean = 0, rMean = 0;
+          let hMin = Infinity, hMax = -Infinity, rMin = Infinity, rMax = -Infinity;
+          for (const p of pts) {
+            const q = sub(p, refOA), h = dot(q, ax);
+            const r = len(sub(q, scale(ax, h)));
+            hMean += h;
+            rMean += r;
+            if (h < hMin) hMin = h;
+            if (h > hMax) hMax = h;
+            if (r < rMin) rMin = r;
+            if (r > rMax) rMax = r;
+          }
+          hMean /= pts.length;
+          rMean /= pts.length;
+          if (rMean > 1e-5 && (hMax - hMin) <= coaxialTol && (rMax - rMin) <= coaxialTol) {
+            return { center: add(refOA, scale(ax, hMean)), normal: ax, radius: rMean };
+          }
         }
-        hMean /= pts.length;
-        rMean /= pts.length;
-        return rMean > 1e-5 ? { center: add(refO, scale(ax, hMean)), normal: ax, radius: rMean } : null;
       }
       if (mA.kind === 'sphere' && mB.kind === 'sphere') {
         const dVec = sub(mB.center, mA.center), dLen = len(dVec);
@@ -1117,11 +1169,74 @@ function buildComponentBrep(
     return add(base, scale(cy.axis, h));
   };
 
+  /** Signed azimuthal winding (in radians, ~ ±2*pi if chain wraps axis, ~ 0 if side hole) around (refO, axis). */
+  const chainAxisWinding = (vIndices: readonly number[], refO: Point, axis: Point, U: Point, V: Point): number => {
+    const n = vIndices.length > 1 && vIndices[0] === vIndices[vIndices.length - 1] ? vIndices.length - 1 : vIndices.length;
+    if (n < 3) return 0;
+    const phiAt = (vi: number) => {
+      const p = rawPos(vi), q = sub(p, refO);
+      return Math.atan2(dot(q, V), dot(q, U));
+    };
+    let prev = phiAt(vIndices[0]);
+    let total = 0;
+    for (let i = 1; i <= n; i++) {
+      const curr = phiAt(vIndices[i % n]);
+      let d = curr - prev;
+      while (d > Math.PI) d -= TAU;
+      while (d <= -Math.PI) d += TAU;
+      total += d;
+      prev = curr;
+    }
+    return total;
+  };
+
   // Canonical frame map for periodic revolution regions so seam lines align across coaxial steps
+  // (and rotate clear of localized side holes on pierced T-junction / cross-pipe cylinders, #4279).
   const revFrameOf = new Map<number, { a: Point; e1: Point; e2: Point }>();
   for (const reg of effectiveRegions) {
     if (reg.model.kind === 'cylinder' || reg.model.kind === 'cone') {
-      revFrameOf.set(reg.id, canonicalFrame(reg.model.axis));
+      const axis = reg.model.axis;
+      const refO = reg.model.kind === 'cylinder' ? reg.model.origin : reg.model.apex;
+      const base = canonicalFrame(axis);
+      const closedSideHoles = regionChains[reg.id].filter(
+        ch => !ch.hasCornerEnds && Math.abs(chainAxisWinding(ch.vIndices, refO, axis, base.e1, base.e2)) < Math.PI,
+      );
+      if (closedSideHoles.length > 0) {
+        const holePhis: number[] = [];
+        for (const ch of closedSideHoles) {
+          for (let i = 0; i < ch.vIndices.length - 1; i++) {
+            const q = sub(rawPos(ch.vIndices[i]), refO);
+            holePhis.push(normalizeAngle(Math.atan2(dot(q, base.e2), dot(q, base.e1))));
+          }
+        }
+        const angDistPi = (a: number, b: number) => {
+          const d = Math.abs(((a - b) % Math.PI + Math.PI) % Math.PI);
+          return Math.min(d, Math.PI - d);
+        };
+        let bestTheta = 0, bestClearance = -1;
+        for (let step = 0; step < 72; step++) {
+          const theta = (step * Math.PI) / 72;
+          let minClr = Infinity;
+          for (const hp of holePhis) {
+            const clr = angDistPi(hp, theta);
+            if (clr < minClr) minClr = clr;
+          }
+          if (minClr > bestClearance + 1e-9) {
+            bestClearance = minClr;
+            bestTheta = theta;
+          }
+        }
+        if (bestTheta > 1e-6 && bestClearance > 0.05) {
+          const c = Math.cos(bestTheta), s = Math.sin(bestTheta);
+          const e1 = unit(add(scale(base.e1, c), scale(base.e2, s)));
+          const e2 = unit(cross(axis, e1));
+          revFrameOf.set(reg.id, { a: axis, e1, e2 });
+        } else {
+          revFrameOf.set(reg.id, base);
+        }
+      } else {
+        revFrameOf.set(reg.id, base);
+      }
     } else if (reg.model.kind === 'sphere') {
       // Pick pole direction from boundary normal if present, else global +Z
       const ch = regionChains[reg.id][0];
@@ -1295,17 +1410,67 @@ function buildComponentBrep(
         continue;
       }
 
-      // General analytic closed loop: split in two halves
+      // General analytic closed loop: split in two halves (aligning splitVerts to phi=0 / phi=pi if it wraps a cylinder/cone axis)
       const ring = ch.vIndices.slice(0, -1).map(vi => projectCornerToAnalytic(rawPos(vi), [mA, mB], Math.max(0.5, 4 * residualTol)));
-      const halfIdx = Math.max(1, Math.floor(ring.length / 2));
-      const v0 = newFreeVertex(ring[0]), v1 = newFreeVertex(ring[halfIdx]);
-      const c1 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, ring.slice(0, halfIdx + 1));
-      const ge1 = addEdge(v0.id, v1.id, snapEndpointsToVertices(c1, v0.point, v1.point), computeEdgeTolerance(c1, mA, mB));
-      const c2 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, [...ring.slice(halfIdx), ring[0]]);
-      const ge2 = addEdge(v1.id, v0.id, snapEndpointsToVertices(c2, v1.point, v0.point), computeEdgeTolerance(c2, mA, mB));
-      builtChainEdges.set(canonKey, {
-        forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
-      });
+      let wrappingRevReg = -1;
+      for (const candReg of [ch.regA, ch.regB]) {
+        const cm = effectiveRegions[candReg].model;
+        const fr = revFrameOf.get(candReg);
+        if ((cm.kind === 'cylinder' || cm.kind === 'cone') && fr) {
+          const refO = cm.kind === 'cylinder' ? cm.origin : cm.apex;
+          if (Math.abs(chainAxisWinding(ch.vIndices, refO, fr.a, fr.e1, fr.e2)) > Math.PI) {
+            wrappingRevReg = candReg;
+            break;
+          }
+        }
+      }
+      if (wrappingRevReg >= 0 && ring.length >= 4) {
+        const fr = revFrameOf.get(wrappingRevReg)!;
+        const cm = effectiveRegions[wrappingRevReg].model as CylinderModel | ConeModel;
+        const refO = cm.kind === 'cylinder' ? cm.origin : cm.apex;
+        const angDist = (a: number, b: number) => {
+          let d = Math.abs(normalizeAngle(a) - normalizeAngle(b));
+          if (d > Math.PI) d = TAU - d;
+          return d;
+        };
+        const phis = ring.map(pt => {
+          const q = sub(pt, refO);
+          return normalizeAngle(Math.atan2(dot(q, fr.e2), dot(q, fr.e1)));
+        });
+        let idx0 = 0, best0 = Infinity;
+        for (let i = 0; i < phis.length; i++) {
+          const d = angDist(phis[i], 0);
+          if (d < best0) { best0 = d; idx0 = i; }
+        }
+        let idxPi = (idx0 + Math.floor(ring.length / 2)) % ring.length, bestPi = Infinity;
+        for (let i = 0; i < phis.length; i++) {
+          if (i === idx0) continue;
+          const d = angDist(phis[i], Math.PI);
+          if (d < bestPi) { bestPi = d; idxPi = i; }
+        }
+        const rot = [...ring.slice(idx0), ...ring.slice(0, idx0)];
+        const splitAt = (idxPi - idx0 + ring.length) % ring.length;
+        const v0 = newFreeVertex(rot[0]), v1 = newFreeVertex(rot[splitAt]);
+        const c1 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, rot.slice(0, splitAt + 1));
+        const ge1 = addEdge(v0.id, v1.id, snapEndpointsToVertices(c1, v0.point, v1.point), computeEdgeTolerance(c1, mA, mB));
+        const c2 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, [...rot.slice(splitAt), rot[0]]);
+        const ge2 = addEdge(v1.id, v0.id, snapEndpointsToVertices(c2, v1.point, v0.point), computeEdgeTolerance(c2, mA, mB));
+        builtChainEdges.set(canonKey, {
+          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+          axisFrame: fr,
+          splitVerts: [v0, v1],
+        });
+      } else {
+        const halfIdx = Math.max(1, Math.floor(ring.length / 2));
+        const v0 = newFreeVertex(ring[0]), v1 = newFreeVertex(ring[halfIdx]);
+        const c1 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, ring.slice(0, halfIdx + 1));
+        const ge1 = addEdge(v0.id, v1.id, snapEndpointsToVertices(c1, v0.point, v1.point), computeEdgeTolerance(c1, mA, mB));
+        const c2 = interpBsplineCurve3(`${idPrefix}_e${edges.length}`, [...ring.slice(halfIdx), ring[0]]);
+        const ge2 = addEdge(v1.id, v0.id, snapEndpointsToVertices(c2, v1.point, v0.point), computeEdgeTolerance(c2, mA, mB));
+        builtChainEdges.set(canonKey, {
+          forwardEdges: [{ edge: ge1, sense: 'forward' }, { edge: ge2, sense: 'forward' }],
+        });
+      }
     }
   }
 
@@ -1454,11 +1619,29 @@ function buildComponentBrep(
         continue;
       }
 
-      // Check if all boundary chains are closed 360-deg periodic loops (possibly plus 1 pole apex for cone/dome)
+      // Check if all boundary chains are closed periodic loops (axial end loops + optional side hole loops on cylinder/cone)
       const allPeriodicClosed = chains.length > 0 && chains.every(ch => !ch.hasCornerEnds);
-      if (allPeriodicClosed && (chains.length === 2 || chains.length === 1)) {
-        // Compute axial height & split closed loops into half0 (0..pi) and half1 (pi..2pi)
-        const loopInfo = chains.map(ch => {
+      const wrappingChains = allPeriodicClosed
+        ? (m.kind === 'cylinder' || m.kind === 'cone'
+          ? chains.filter(ch => Math.abs(chainAxisWinding(ch.vIndices, refOrigin, axis, U, V)) > Math.PI)
+          : chains)
+        : [];
+      const sideHoleChains = allPeriodicClosed && (m.kind === 'cylinder' || m.kind === 'cone')
+        ? chains.filter(ch => Math.abs(chainAxisWinding(ch.vIndices, refOrigin, axis, U, V)) <= Math.PI)
+        : [];
+      const sideHolesCleanlySplit = sideHoleChains.every(ch => {
+        let inHalf0 = 0, inHalf1 = 0;
+        for (let i = 0; i < ch.vIndices.length - 1; i++) {
+          const q = sub(rawPos(ch.vIndices[i]), refOrigin);
+          const phi = normalizeAngle(Math.atan2(dot(q, V), dot(q, U)));
+          if (phi < 0.03 || Math.abs(phi - Math.PI) < 0.03 || phi > TAU - 0.03) return false;
+          if (phi < Math.PI) inHalf0++; else inHalf1++;
+        }
+        return inHalf0 === 0 || inHalf1 === 0;
+      });
+      if (allPeriodicClosed && sideHolesCleanlySplit && (wrappingChains.length === 2 || (wrappingChains.length === 1 && sideHoleChains.length === 0))) {
+        // Compute axial height & split closed wrapping loops into half0 (0..pi) and half1 (pi..2pi)
+        const loopInfo = wrappingChains.map(ch => {
           const uses = chainUsesForRegion(ch);
           // Evaluate midpoint of each half-edge to find which azimuth half it belongs to ([0, pi] vs [pi, 2*pi])
           const phiOfEdge = (u: { edge: string; sense: 'forward' | 'reversed' }) => {
@@ -1536,7 +1719,19 @@ function buildComponentBrep(
             const rawUses = makeChain(k);
             // Fix winding if edge order didn't match endpoints cleanly: stitch directly by vertex matching
             const uses = orientUses(rawUses, outwardMid);
-            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }] });
+            const innerHoleLoops: GraphLoopRef[] = [];
+            for (const hCh of sideHoleChains) {
+              const q0 = sub(rawPos(hCh.vIndices[0]), refOrigin);
+              const hPhi = normalizeAngle(Math.atan2(dot(q0, V), dot(q0, U)));
+              const halfOfHole = hPhi < Math.PI ? 0 : 1;
+              if (halfOfHole === k) {
+                innerHoleLoops.push({
+                  kind: 'inner',
+                  uses: orientUses(chainUsesForRegion(hCh), scale(outwardMid, -1)),
+                });
+              }
+            }
+            faces.push({ id: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, surface: surf, sense: senseFor(surf, outwardMid), analytic: desc, loops: [{ kind: 'outer', uses }, ...innerHoleLoops] });
             faceReports.push({ faceId: fid, name: `${faceNamePrefix}${m.kind}${reg.id}#${k + 1}`, kind: m.kind, triangleCount: Math.ceil(reg.tris.length / 2), maxVertexErrorMM: reg.maxErr, rmsVertexErrorMM: reg.rmsErr, analytic: desc });
           }
           continue;

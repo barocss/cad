@@ -28,6 +28,8 @@ import {
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
 import { checkDocument } from './check.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
+import { checkMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
+import type { MeshRepairSteps } from '@barocss/cad';
 import {
   EXPORT_FORMATS,
   exportDocument,
@@ -79,6 +81,12 @@ Usage:
 
   barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]
       Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
+
+  barocss-cad mesh-check <file.stl|obj> [--unit mm|cm|m|in] [--strict] [--out <report.json>]
+      Diagnose an external triangle mesh file (holes, non-manifold edges, inconsistent winding, fins, floaters, degenerate/duplicate triangles, self-intersections) with non-zero exit on failure.
+
+  barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]
+      Repair a triangle mesh file into a separate output file (never overwrites source) and emit post-repair re-diagnosis JSON.
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
@@ -1658,6 +1666,95 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return 0;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'COMPARE_BODIES_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'mesh-check') {
+    const valueFlags = new Set(['--unit', '--out', '-o']);
+    const positionals: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const meshPath = positionals[0];
+    if (!meshPath) {
+      writeErr('Usage: barocss-cad mesh-check <file.stl|obj> [--unit mm|cm|m|in] [--strict] [--out <report.json>]');
+      return 2;
+    }
+    const unit = getFlagValue(rest, ['--unit']);
+    const outReport = getFlagValue(rest, ['--out', '-o']);
+    const strict = rest.includes('--strict');
+    try {
+      const report = checkMeshFile(meshPath, { ...(unit ? { unit } : {}), strict });
+      const payload = { ok: report.passed, ...report };
+      if (outReport) {
+        writeAtomicBytes(resolve(outReport), Buffer.from(JSON.stringify(payload, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(payload);
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_CHECK_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'mesh-repair') {
+    const valueFlags = new Set(['--unit', '--out', '-o', '--floater-min-fraction', '--weld-distance']);
+    const positionals: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const meshPath = positionals[0];
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    if (!meshPath || !outPath) {
+      writeErr('Usage: barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]');
+      return 2;
+    }
+    const unit = getFlagValue(rest, ['--unit']);
+    const strict = rest.includes('--strict');
+    const floaterFracRaw = getFlagValue(rest, ['--floater-min-fraction']);
+    const weldDistRaw = getFlagValue(rest, ['--weld-distance']);
+    try {
+      let floaterMinFraction: number | undefined;
+      if (floaterFracRaw !== undefined) {
+        const n = Number(floaterFracRaw);
+        if (!Number.isFinite(n) || n < 0 || n > 1) {
+          throw new Error(`--floater-min-fraction must be a number in [0, 1] (got "${floaterFracRaw}").`);
+        }
+        floaterMinFraction = n;
+      }
+      let weldDistance: number | undefined;
+      if (weldDistRaw !== undefined) {
+        const n = Number(weldDistRaw);
+        if (!Number.isFinite(n) || n <= 0) {
+          throw new Error(`--weld-distance must be a positive finite number in mm (got "${weldDistRaw}").`);
+        }
+        weldDistance = n;
+      }
+      const steps: MeshRepairSteps = {
+        weld: !rest.includes('--no-weld'),
+        degenerate: !rest.includes('--no-degenerate'),
+        fins: !rest.includes('--no-fins'),
+        orient: !rest.includes('--no-orient'),
+        fill: !rest.includes('--no-fill'),
+        floaters: rest.includes('--no-floaters') ? false : { minFraction: floaterMinFraction ?? 0.01 },
+        ...(weldDistance !== undefined ? { weldDistance } : {}),
+      };
+      const report = repairMeshFileToPath(meshPath, outPath, {
+        ...(unit ? { unit } : {}),
+        strict,
+        steps,
+      });
+      writeOut({ ok: report.passed, ...report });
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_REPAIR_FAILED') });
       return 1;
     }
   }
