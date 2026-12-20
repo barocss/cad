@@ -31,7 +31,6 @@ import {
 import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 import { TAU, refuse, named, type Edge, type StraightCliffPlan } from './edge-finish-diagnostics.js';
-import { parseUnitOrthoCornerLH, parseUnitOrthoCornerRH } from './unit-ortho-corner-data.js';
 
 const UNIT_ORTHO_CORNER_ID = '__ortho_corner_unit__';
 const UNIT_ORTHO_V_RH: Point = [-1, -1, -1];
@@ -95,8 +94,8 @@ export function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: str
       const u1 = outs[1];
       const u2 = rh ? outs[2] : scale(outs[2], -1);
       const template = rh
-        ? (cachedUnitOrthoCornerRH ??= parseUnitOrthoCornerRH())
-        : (cachedUnitOrthoCornerLH ??= parseUnitOrthoCornerLH());
+        ? (cachedUnitOrthoCornerRH ??= buildCornerTool(UNIT_ORTHO_V_RH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_RH, 1, UNIT_ORTHO_CORNER_ID))
+        : (cachedUnitOrthoCornerLH ??= buildCornerTool(UNIT_ORTHO_V_LH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_LH, 1, UNIT_ORTHO_CORNER_ID));
       const renamed = transformBrep(
         template,
         {
@@ -109,13 +108,6 @@ export function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: str
     }
   }
   return buildCornerTool(V, C, outs, r, id);
-}
-
-/** @internal Rebuilds the unit orthogonal corner template cold for bit-identity verification tests. */
-export function buildUnitOrthoCornerCold(rh: boolean): Brep {
-  return rh
-    ? buildCornerTool(UNIT_ORTHO_V_RH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_RH, 1, UNIT_ORTHO_CORNER_ID)
-    : buildCornerTool(UNIT_ORTHO_V_LH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_LH, 1, UNIT_ORTHO_CORNER_ID);
 }
 
 /** A tetrahedron as a planar B-rep, faces pointing out. */
