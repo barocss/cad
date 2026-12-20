@@ -59,7 +59,7 @@ export const arcAt = (k: Extract<Curve3, { kind: 'arc' }>, phi: number): P3 => {
   const ux = k.u[0], uy = k.u[1], uz = k.u[2];
   const nx = k.n[0], ny = k.n[1], nz = k.n[2];
   const vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
-  return [k.c[0] + ux * cp + vx * sp, k.c[1] + uy * cp + vy * sp, k.c[2] + uz * cp + vz * sp];
+  return [k.c[0] + (ux * cp + vx * sp), k.c[1] + (uy * cp + vy * sp), k.c[2] + (uz * cp + vz * sp)];
 };
 
 const _paramD1 = new Float64Array(9), _paramP0 = new Float64Array(3), _paramP1 = new Float64Array(3), _paramP2 = new Float64Array(3);
@@ -340,12 +340,7 @@ export function canonicalFrame(axis: P3): { a: P3; e1: P3; e2: P3 } {
   e1 = unit(e1); return { a, e1, e2: cross(a, e1) };
 }
 /** x in [−π, π). */
-export const wrap = (x: number): number => {
-  if (x >= -Math.PI && x < Math.PI) return x;
-  if (x >= Math.PI && x < 3 * Math.PI) return x - TWO_PI;
-  if (x < -Math.PI && x >= -3 * Math.PI) return x + TWO_PI;
-  return ((x + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
-};
+export const wrap = (x: number): number => ((x + Math.PI) % TWO_PI + TWO_PI) % TWO_PI - Math.PI;
 export function to2XYZInto(f: { surf: Surf }, x0: number, x1: number, x2: number, out: [number, number]): void {
   const s = f.surf;
   if (s.kind === 'plane') {
