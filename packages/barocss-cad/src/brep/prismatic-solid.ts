@@ -21,7 +21,7 @@
 // the names of their two faces.
 import { authoredPrismaticCircles, authoredBrepEdgeRadii } from './authored-circle-nominal.js';
 import {
-  booleanCurveRegions, curveArrangementVertices, intersectSegments, locateInRegion, curveTolerance, paramOf, regionArea, regionInteriorPoint, segAt, segDistance, segEnd, segReverse, segStart, segmentsApart,
+  booleanCurveRegions, boxInto, curveArrangementVertices, intersectSegments, locateInRegion, curveTolerance, paramOf, regionArea, regionInteriorPoint, segAt, segDistance, segEnd, segReverse, segStart, segmentsApart,
   type CurveRegion2, type CurveSegment2, type XY,
 } from './curved-arrangement.js';
 import {
@@ -186,12 +186,39 @@ function differenceCurveLoopsByNesting(
   const allOuters: (readonly CurveSegment2[])[] = [...outers];
   const remainingHoles: (readonly CurveSegment2[])[] = [];
   if (holes.length > 1) {
+    const tmpBox = new Float64Array(4);
+    const fillRingBoxes = (rings: readonly (readonly CurveSegment2[])[]): Float64Array => {
+      const out = new Float64Array(rings.length * 4);
+      for (let ri = 0; ri < rings.length; ri++) {
+        const ring = rings[ri];
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let si = 0; si < ring.length; si++) {
+          boxInto(ring[si], tmpBox);
+          if (tmpBox[0] < x0) x0 = tmpBox[0];
+          if (tmpBox[1] < y0) y0 = tmpBox[1];
+          if (tmpBox[2] > x1) x1 = tmpBox[2];
+          if (tmpBox[3] > y1) y1 = tmpBox[3];
+        }
+        const o = ri * 4;
+        out[o] = x0; out[o + 1] = y0; out[o + 2] = x1; out[o + 3] = y1;
+      }
+      return out;
+    };
+    const pad = 4 * tol;
+    const boxEncloses = (cb: Float64Array, ci: number, ib: Float64Array, ii: number): boolean => {
+      const co = ci * 4, io = ii * 4;
+      return cb[co] - pad <= ib[io] && cb[co + 2] + pad >= ib[io + 2]
+        && cb[co + 1] - pad <= ib[io + 1] && cb[co + 3] + pad >= ib[io + 3];
+    };
+    const holeBoxes = fillRingBoxes(holes);
+    const outerBoxes0 = fillRingBoxes(outers);
     const holeAreas = holes.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
     const outerAreas0 = outers.map(ring => Math.abs(regionArea({ outer: ring, holes: [] })));
     const holeEnclosingOuterCount = holes.map((h, hi) => {
       let c = 0;
       for (let oi = 0; oi < outers.length; oi++) {
-        if (ringStrictlyContains(outers[oi], h, outerAreas0[oi], holeAreas[hi], tol)) c++;
+        if (boxEncloses(outerBoxes0, oi, holeBoxes, hi)
+          && ringStrictlyContains(outers[oi], h, outerAreas0[oi], holeAreas[hi], tol)) c++;
       }
       return c;
     });
@@ -201,6 +228,7 @@ function differenceCurveLoopsByNesting(
         if (j === i) continue;
         // Only count enclosing holes that lie inside the exact same set of explicit outer loops.
         if (holeEnclosingOuterCount[j] === holeEnclosingOuterCount[i]
+          && boxEncloses(holeBoxes, j, holeBoxes, i)
           && ringStrictlyContains(holes[j], holes[i], holeAreas[j], holeAreas[i], tol)) {
           containingHoles++;
         }
@@ -223,7 +251,10 @@ function differenceCurveLoopsByNesting(
     }
     return d;
   });
-  const maxDepth = Math.max(...outerDepth);
+  let maxDepth = 0;
+  for (let i = 0; i < outerDepth.length; i++) {
+    if (outerDepth[i] > maxDepth) maxDepth = outerDepth[i];
+  }
   if (maxDepth === 0) return booleanCurveRegions(allOuters, remainingHoles, 'difference', tol);
   const holesByDepth = new Map<number, (readonly CurveSegment2[])[]>();
   for (const h of remainingHoles) {

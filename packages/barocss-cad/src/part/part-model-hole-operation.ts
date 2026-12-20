@@ -1,6 +1,6 @@
 import { BrepError, checkBrep, type Brep } from '../brep/brep-core.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
-import type { XY } from '../brep/curved-arrangement.js';
+import { locateInRegion, segDistance, type XY } from '../brep/curved-arrangement.js';
 import { faceGeometry, splitFaceAlongCurve, splitFaceAlongIsocline } from '../brep/analytic-boolean.js';
 import { retainSweepCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
 import { cylindricalWrapFeature } from '../features/cylindrical-wrap-feature.js';
@@ -48,13 +48,83 @@ import type { CadPartDim, CadPartPoint2, CadPartPoint3, CadPartSketchPlane, CadP
 import { namedFaceTargetBrep, OBSTRUCTION_MM, clearanceAboveFrame, clearanceAbove, holeFaceGeometry, resolveHoleFace, bounds, type Tools, frameOf } from './part-model-geometry-utils.js';
 import { buildHolePart, mulMat3, finishCountersinkHole, carrySheet, loopPoints, exactSweepFaceEditSource, originalRectangularPrism, originalPolygonPrism, boxSolid, boolean, HELPERS, TRANSFORM_HELPERS, PRISMATIC_DETAIL_HELPERS, ENCLOSURE_HELPERS, PROFILE_SOLID_HELPERS, FACE_FINISH_HELPERS, cloneSurface } from './part-model-threads-holes.js';
 
+void BrepError; void faceGeometry; void splitFaceAlongCurve; void splitFaceAlongIsocline; void retainSweepCircularJoinBindings;
+void cylindricalWrapFeature; void transformOperation; void blindDrillHoleOperation; void prismaticDetailOperation; void enclosureOperation;
+void cellGridPartOperation; void profileSolidOperation; void faceFinishOperation; void isMeshBrepError; void exactSweep;
+void offsetExactPairedElbowOutletIfAdmitted; void offsetExactPerpendicularAnnularInletIfAdmitted; void offsetExactPerpendicularAnnularOutletIfAdmitted;
+void replaceExactPairedSweepEndIfAdmitted; void replaceExactPairedSweepEndAfterOppositeIfAdmitted; void sweepSolid; void trySmoothSweepSolid;
+void carveSolidFromViews; void offsetToolBodyForCut; void validateCombineCutClearanceOptions; void validateCurve; void finishOperation;
+void getKernelPartOperation; void getPartOperation; void meshOperation; void shellOperation; void bandOperation; void projectCurveOperation;
+void surfaceEmbossPartOperation; void blendSurfaceOperation; void boundaryFillOperation; void capSurfaceOperation; void extendSurfaceOperation;
+void networkSurfaceOperation; void offsetSurfaceOperation; void reverseSurfaceOperation; void ruledSurfaceOperation; void surfaceExtrudeOperation;
+void surfaceLoftOperation; void surfacePatchOperation; void surfaceRevolveOperation; void railRevolveOperation; void surfaceSweepOperation;
+void trimSurfaceOperation; void unstitchSurfaceOperation; void untrimSurfaceOperation; void defeatureBrep; void applySplitLine;
+void buildDomeOnFace; void faceFilletOperation; void deleteFaceOperation; void transformFaceOperation; void transformFaceBrep;
+void exactBoreOffsetRefusal; void exactCylinderBorePlan; void offsetBoredExactCylinder; void kernelDiagnosticOf; void offsetBoxCapIfAdmitted;
+void offsetBoxWallIfAdmitted; void offsetBoxWallAfterOffsetIfAdmitted; void offsetDraftedFace; void replaceRectangularSolidFace;
+void offsetExactSemicylinderCapIfAdmitted; void offsetExactSemicylinderWallIfAdmitted; void offsetExactSemicylinderSecondWallIfAdmitted;
+void offsetExactSemicylinderMixedOffsetIfAdmitted; void offsetExactSemicylinderWallAfterReplacementIfAdmitted; void replaceExactSemicylinderCapIfAdmitted;
+void replaceExactSemicylinderCapAfterWallIfAdmitted; void offsetPrismWallIfAdmitted; void replacePrismCapIfAdmitted; void replacePrismWallIfAdmitted;
+void annularCapReplacementFrame; void offsetBoredCapIfAdmitted; void offsetBoredPlateWallIfAdmitted; void offsetBoreWallIfAdmitted;
+void offsetCircularWallIfAdmitted; void replaceAnnularCapIfAdmitted; void replaceBoredCapIfAdmitted; void replaceCircularCapIfAdmitted;
+void CadPartLimits; void profiling; void exactObliqueHalf; void facetBody; void splitFacets; void namedFaceTargetBrep; void loopPoints;
+void exactSweepFaceEditSource; void originalRectangularPrism; void originalPolygonPrism; void boxSolid; void HELPERS; void TRANSFORM_HELPERS;
+void PRISMATIC_DETAIL_HELPERS; void ENCLOSURE_HELPERS; void PROFILE_SOLID_HELPERS; void FACE_FINISH_HELPERS; void cloneSurface;
+export type { Brep, SilhouetteViewInput, CombineCutClearanceOptions, CombineCutOffsetEdges, CombineCutOffsetFaces, Curve, PartOperationContext, DefeatureOptions, SplitLineFrame };
+
 export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> & Record<string, unknown>, t: Tools): () => Result {
   const { dim, xy, xyz, axisOf, solids, ref, fail, at } = t;
-  const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
-  const many = (parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) });
+  void ((s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] }));
+  void ((parts: Solid[]): Result => ({ kind: 'solid', parts: parts.map(solid => ({ solid })) }));
       const target = solids(f.target, 'target'), c = xy(f.center as CadPartPoint2, 'center'), r = dim(f.radius as CadPartDim, 'radius', true);
+      const isCertifiedInteriorUprightThroughHole = (src: Part, out: Solid): boolean => {
+        if (
+          r < 1e-2
+          || src.solid.kind !== 'upright'
+          || out.kind !== 'upright'
+          || f.depth !== undefined
+          || f.countersink !== undefined
+          || f.counterbore !== undefined
+          || f.far !== undefined
+          || f.plane !== undefined
+          || f.planeRef !== undefined
+          || f.axis !== undefined
+          || f.face !== undefined
+          || f.fromObject !== undefined
+          || (f.to !== undefined && f.to !== 'through')
+        ) {
+          return false;
+        }
+        const sSlabs = src.solid.solid.slabs, oSlabs = out.solid.slabs;
+        if (sSlabs.length !== 1 || oSlabs.length !== 1) return false;
+        const sRegs = sSlabs[0].regions, oRegs = oSlabs[0].regions;
+        if (sRegs.length !== oRegs.length) return false;
+        let sHoles = 0, oHoles = 0;
+        for (let i = 0; i < sRegs.length; i++) {
+          sHoles += sRegs[i].holes.length;
+          oHoles += oRegs[i].holes.length;
+        }
+        if (oHoles !== sHoles + 1) return false;
+        const minClear = r + 1e-2;
+        let insideCount = 0;
+        for (let ri = 0; ri < sRegs.length; ri++) {
+          const reg = sRegs[ri];
+          if (locateInRegion(c, reg, 1e-6) === 'in') insideCount++;
+          for (let si = 0; si < reg.outer.length; si++) {
+            if (segDistance(reg.outer[si], c) <= minClear) return false;
+          }
+          for (let hi = 0; hi < reg.holes.length; hi++) {
+            const hRing = reg.holes[hi];
+            for (let si = 0; si < hRing.length; si++) {
+              if (segDistance(hRing[si], c) <= minClear) return false;
+            }
+          }
+        }
+        return insideCount === 1;
+      };
       const checkHoleBody = (src: Part, out: Solid): void => {
         if (empty(out)) fail('PARAMETER', '[HOLE_SIZE] the hole removes the entire solid body');
+        if (isCertifiedInteriorUprightThroughHole(src, out)) return;
         const ob = brepOf({ solid: out }, at);
         if (ob.bodies.length > brepOf(src, at).bodies.length) {
           fail('PARAMETER', `[HOLE_SIZE] the hole splits the solid into ${ob.bodies.length} disconnected pieces`);

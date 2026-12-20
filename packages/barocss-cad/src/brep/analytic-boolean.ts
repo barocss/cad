@@ -27,7 +27,7 @@ import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
 import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
 import { attachBooleanLineage, pieceFaceOriginsFromTrace, attachOperationLineage } from './brep-lineage.js';
 import { needsStrategyFaceTrace, runPreBooleanStrategies, prepareFiniteContactStrategy, runPostBooleanStrategies } from './boolean-strategies.js';
-import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance } from './curved-arrangement.js';
+import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance } from './curved-arrangement.js';
 import { baseName } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
@@ -35,11 +35,57 @@ import { booleanTolerancesFromBase, booleanTolerancesMM, type BooleanTolerances 
 import { add, scale, unit, len, sub, dot, cross } from '../core/vec3.js';
 import { Bvh2 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
-import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3 } from './analytic-surface.js';
-import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, overlaps, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, cached, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3 } from './boolean-geometry.js';
-import { cutPair, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
+import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
+import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3, hypotWithin3 } from './boolean-geometry.js';
+import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
 import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, lazyKeptPiece, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
+
+const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
+
+function segSampleBoxSingle(s: CurveSegment2): readonly [number, number, number, number] {
+  if (s.kind === 'line') {
+    return [
+      s.a[0] < s.b[0] ? s.a[0] : s.b[0],
+      s.a[1] < s.b[1] ? s.a[1] : s.b[1],
+      s.a[0] > s.b[0] ? s.a[0] : s.b[0],
+      s.a[1] > s.b[1] ? s.a[1] : s.b[1],
+    ];
+  }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let k = 0; k <= 8; k++) {
+    const p = segAtAny(s, k / 8);
+    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+    if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+  }
+  return [x0, y0, x1, y1];
+}
+
+function holeSampleBoxOf(segs: readonly CurveSegment2[]): readonly [number, number, number, number] {
+  let cachedBox = _holeSampleBoxCache.get(segs);
+  if (!cachedBox) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si];
+      if (s.kind === 'line') {
+        if (s.a[0] < x0) x0 = s.a[0]; if (s.a[0] > x1) x1 = s.a[0];
+        if (s.a[1] < y0) y0 = s.a[1]; if (s.a[1] > y1) y1 = s.a[1];
+        if (s.b[0] < x0) x0 = s.b[0]; if (s.b[0] > x1) x1 = s.b[0];
+        if (s.b[1] < y0) y0 = s.b[1]; if (s.b[1] > y1) y1 = s.b[1];
+      } else {
+        for (let k = 0; k <= 8; k++) {
+          const p = segAtAny(s, k / 8);
+          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
+          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+        }
+      }
+    }
+    cachedBox = [x0, y0, x1, y1];
+    _holeSampleBoxCache.set(segs, cachedBox);
+  }
+  return cachedBox;
+}
+
 export type { FaceGeometry } from './analytic-surface.js';
 export { regionRings } from './curved-arrangement.js';
 export {
@@ -50,6 +96,60 @@ export { stitch } from './boolean-stitch.js';
 
 /** Where a cut is tested for lying along its face's boundary, and where, then, for running off it too (D258, #4283). */
 const ON_BOUNDARY_AT = [0.2, 0.5, 0.8], PARTLY_OFF_AT = [0, 0.05, 0.1, 0.35, 0.65, 0.9, 0.95, 1];
+const ALL_BOUNDARY_CHECK_AT = [0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.95, 1];
+
+function pointNearCurve3(eb: Curve3, p: P3, eps: number): boolean {
+  if (eb.kind === 'line') {
+    const dx = eb.q[0] - eb.p[0], dy = eb.q[1] - eb.p[1], dz = eb.q[2] - eb.p[2];
+    const l2 = dx * dx + dy * dy + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((p[0] - eb.p[0]) * dx + (p[1] - eb.p[1]) * dy + (p[2] - eb.p[2]) * dz) / l2)) : 0;
+    return hypotWithin3(p[0] - eb.p[0] - dx * t, p[1] - eb.p[1] - dy * t, p[2] - eb.p[2] - dz * t, eps);
+  }
+  if (eb.kind === 'arc') {
+    const dx = p[0] - eb.c[0], dy = p[1] - eb.c[1], dz = p[2] - eb.c[2];
+    const h = dx * eb.n[0] + dy * eb.n[1] + dz * eb.n[2];
+    if (Math.abs(h) > eps) return false;
+    const ix = dx - eb.n[0] * h, iy = dy - eb.n[1] * h, iz = dz - eb.n[2] * h;
+    if (Math.abs(Math.hypot(ix, iy, iz) - eb.r) > eps) return false;
+    const vx = eb.n[1] * eb.u[2] - eb.n[2] * eb.u[1];
+    const vy = eb.n[2] * eb.u[0] - eb.n[0] * eb.u[2];
+    const vz = eb.n[0] * eb.u[1] - eb.n[1] * eb.u[0];
+    let phi = Math.atan2(ix * vx + iy * vy + iz * vz, ix * eb.u[0] + iy * eb.u[1] + iz * eb.u[2]);
+    const angPad = eps / Math.max(eb.r, 1e-12);
+    if (phi < -angPad) phi += TWO_PI;
+    return phi >= -angPad && phi <= eb.sweep + angPad;
+  }
+  const e0 = startOf(eb), e1 = endOf(eb);
+  return hypotWithin3(p[0] - e0[0], p[1] - e0[1], p[2] - e0[2], eps)
+    || hypotWithin3(p[0] - e1[0], p[1] - e1[1], p[2] - e1[2], eps)
+    || onCurve(eb, p, eps) !== null;
+}
+
+function isNurbsCutWhollyOnBoundary3D(f: GFace, g: CurveSegment2, curveSnapTol: number): boolean {
+  if (f.surf.kind !== 'nurbs' || g.kind !== 'curve' || typeof g.src !== 'function' || !f.rawEdges3?.length) return false;
+  const src = g.src as (t: number) => P3;
+  const t0 = g.t0, dt = g.t1 - t0, eps = 0.25 * curveSnapTol;
+  const raw = f.rawEdges3;
+  const pMid = src(t0 + 0.5 * dt);
+  let primary = -1;
+  for (let ei = 0; ei < raw.length; ei++) {
+    if (pointNearCurve3(raw[ei], pMid, eps)) { primary = ei; break; }
+  }
+  if (primary < 0) return false;
+  for (let k = 0; k < ALL_BOUNDARY_CHECK_AT.length; k++) {
+    const u = ALL_BOUNDARY_CHECK_AT[k];
+    if (u === 0.5) continue;
+    const p = src(t0 + dt * u);
+    if (pointNearCurve3(raw[primary], p, eps)) continue;
+    let hit = false;
+    for (let ei = 0; ei < raw.length; ei++) {
+      if (ei !== primary && pointNearCurve3(raw[ei], p, eps)) { hit = true; break; }
+    }
+    if (!hit) return false;
+  }
+  return true;
+}
+
 /** Whether far faces kept whole are frozen in the stitch (D283). A switch for the differential test against the full
  * rebuild (test/incremental-stitch-differential.test.mjs) only; not exported from the package. */
 export const stitchFreezing = { on: true };
@@ -123,17 +223,17 @@ export function booleanAnalyticBatch(
     let placed = false;
     for (let g = 0; g < batches.length; g++) {
       const group = batches[g];
-      let overlaps = false;
+      let overlapsBox = false;
       for (let j = 0; j < group.length; j++) {
         const bj = group[j] * 6;
         if (ax0 <= boxes[bj + 3] && ax1 >= boxes[bj]
           && ay0 <= boxes[bj + 4] && ay1 >= boxes[bj + 1]
           && az0 <= boxes[bj + 5] && az1 >= boxes[bj + 2]) {
-          overlaps = true;
+          overlapsBox = true;
           break;
         }
       }
-      if (!overlaps) { group.push(i); placed = true; break; }
+      if (!overlapsBox) { group.push(i); placed = true; break; }
     }
     if (!placed) batches.push([i]);
   }
@@ -343,6 +443,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (candidatePairs.length > 1) candidatePairs.sort((x, y) => x - y);
   }
   const pairTouching = new Uint8Array(candidatePairs.length);
+  const pairMarched = new Uint8Array(candidatePairs.length);
   const addedByPair = new Map<number, { a: CurveSegment2[]; b: CurveSegment2[] }>();
   for (let pi = 0; pi < candidatePairs.length; pi++) {
     throwIfCancelled();
@@ -356,6 +457,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       && (finiteContactOn(fa, fb.id) || edgeOnSurface(fb, fa, tol));
     pairTouching[pi] = touching ? 1 : 0;
     cutPair(fa, fb, tol, span, touching, touchedAt, rejudge && !touching ? surfaceTouches : null);
+    pairMarched[pi] = lastCutPairUsedMarch() ? 1 : 0;
     if (!touching && !(fa.surf.kind === 'plane' && fb.surf.kind === 'plane') && (fa.cuts.length > before || fb.cuts.length > beforeB)) {
       addedByPair.set(pi, { a: fa.cuts.slice(before), b: fb.cuts.slice(beforeB) });
     }
@@ -374,7 +476,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   // A cut made twice (a face's edge on the other surface, and a coplanar face's boundary) is kept once,
   // the exact copy (a line or an arc) over a fitted one.
   const cleanCuts = (faces: readonly GFace[]) => {
-    for (const f of faces) f.cuts = f.cuts.flatMap(g => !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
+    for (const f of faces) f.cuts = f.cuts.flatMap(g => isNurbsCutWhollyOnBoundary3D(f, g, tols.curveSnapTol) ? []
+      : !ON_BOUNDARY_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [g]
       : PARTLY_OFF_AT.every(u => locateInRegion(segAtAny(g, u), f.region, tols.curveSnapTol) === 'boundary') ? [] : offBoundary(f, { source: 0, seg: g }, tols).map(c => c.seg));
     for (const f of faces) f.cuts = dedupeCuts(f.cuts, tol, f.surf.kind === 'plane');
   };
@@ -391,12 +494,13 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   };
   const seenCuts = new Int32Array(candidatePairs.length);
   for (let pi = 0; pi < candidatePairs.length; pi++) {
+    if (!pairMarched[pi]) {
+      seenCuts[pi] = -1;
+      continue;
+    }
     const packed = candidatePairs[pi], ia = Math.floor(packed / nB), ib = packed - ia * nB;
     const added = addedByPair.get(pi);
     const fa = A[ia], fb = B[ib];
-    // Keep marched NURBS pairs eligible for the seeded revisit pass even when Pass 0 found one branch,
-    // so multi-branch intersections (e.g. a twisted sweep patch grazing a cylinder at a second corner)
-    // can recover missed tiny branches once neighbour cuts supply exact endpoints (#4348).
     const hasNurbs = fa.surf.kind === 'nurbs' || fb.surf.kind === 'nurbs';
     if (!hasNurbs && added && (added.a.some(g => cutsOf(fa).has(g)) || added.b.some(g => cutsOf(fb).has(g)))) {
       seenCuts[pi] = -1;
@@ -458,8 +562,8 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       const kFar = keep({ face: f, where: 'out' });
       if (!booleanTrace && kFar === null) continue;
       const srcFace = faceById(f.solid === 0 ? a : b).get(f.id);
-      const cached = srcFace ? frozenFaceCache.get(srcFace) : undefined;
-      const meta = cached && cached.tol === tol && cached.exactDomainMap === exactDomainMap ? cached : undefined;
+      const cachedMeta = srcFace ? frozenFaceCache.get(srcFace) : undefined;
+      const meta = cachedMeta && cachedMeta.tol === tol && cachedMeta.exactDomainMap === exactDomainMap ? cachedMeta : undefined;
       const deferNurbsArea = kFar === 'keep' && stitchFreezing.on && !booleanTrace && f.surf.kind === 'nurbs' && !f.surf.poles.length
         && (f.max[0] - f.min[0] > tol || f.max[1] - f.min[1] > tol || f.max[2] - f.min[2] > tol);
       if (!meta?.nonZeroArea && !deferNurbsArea) {
@@ -479,34 +583,38 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       // Preserving untouched holes verbatim avoids re-running 2D arrangement on fine grazing-bore
       // loops far from the current cut (which can otherwise desynchronize micro-edges against frozen neighbours).
       const holePad = Math.max(tols.curveSnapTol, 1e-3);
-      const segsBox = (segs: readonly CurveSegment2[]): [number, number, number, number] => {
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const s of segs) {
-          const steps = s.kind === 'line' ? 1 : 8;
-          for (let k = 0; k <= steps; k++) {
-            const p = segAtAny(s, k / steps);
-            if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-            if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-          }
-        }
-        return [x0, y0, x1, y1];
-      };
-      const cutBoxes = f.cuts.map(c => segsBox([c]));
+      const cutBoxes = f.cuts.map(segSampleBoxSingle);
       const touchedHoles: (readonly CurveSegment2[])[] = [];
       const untouchedHoles: (readonly CurveSegment2[])[] = [];
       for (const h of f.region.holes) {
-        const hb = segsBox(h);
-        const overlapsCut = cutBoxes.some(cb =>
-          hb[0] <= cb[2] + holePad && hb[2] >= cb[0] - holePad &&
-          hb[1] <= cb[3] + holePad && hb[3] >= cb[1] - holePad,
-        );
+        const hb = holeSampleBoxOf(h);
+        let overlapsCut = false;
+        for (let ci = 0; ci < cutBoxes.length; ci++) {
+          const cb = cutBoxes[ci];
+          if (hb[0] <= cb[2] + holePad && hb[2] >= cb[0] - holePad && hb[1] <= cb[3] + holePad && hb[3] >= cb[1] - holePad) {
+            overlapsCut = true;
+            break;
+          }
+        }
         if (overlapsCut) touchedHoles.push(h);
         else untouchedHoles.push(h);
       }
       const splitRegions = curveFaceRegions([f.region.outer, ...touchedHoles], f.cuts, tol);
       if (untouchedHoles.length) {
+        const holeMid: XY[] = new Array(untouchedHoles.length);
+        for (let hi = 0; hi < untouchedHoles.length; hi++) {
+          const h = untouchedHoles[hi];
+          holeMid[hi] = h.length > 0 ? segAtAny(h[0], 0.5) : [NaN, NaN];
+        }
         regions = splitRegions.map(r => {
-          const extra = untouchedHoles.filter(h => h.length > 0 && locateInRegion(segAtAny(h[0], 0.5), r, tol) === 'in');
+          const rb = regionBox(r);
+          const extra: (readonly CurveSegment2[])[] = [];
+          for (let hi = 0; hi < untouchedHoles.length; hi++) {
+            const h = untouchedHoles[hi];
+            if (h.length > 0 && !outsideBy(rb, holeMid[hi], tol) && locateInRegion(holeMid[hi], r, tol) === 'in') {
+              extra.push(h);
+            }
+          }
           return extra.length ? { outer: r.outer, holes: r.holes.concat(extra) } : r;
         });
       } else {
@@ -573,7 +681,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     return null;
   };
   let stitched: Brep;
-  try { stitched = stitch(mergePieces(kept, tols, trace), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace, nonManifold); }
+  try { stitched = stitch(mergePieces(kept, tols, trace, frozen), id, tols, exactEdges, inputTol, undefined, edgeFit, frozen, trace, nonManifold); }
   catch (failure) {
     if (failure instanceof StitchIncidenceError) {
       const microRetry = tryTightenedMicroGapRetry(true);

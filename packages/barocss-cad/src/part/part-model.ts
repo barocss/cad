@@ -14,7 +14,12 @@ export {
   planarBoolean, volumeOfSolid, affine, moveAll, movedMass, sweepBrep,
 } from './part-runtime.js';
 export type { CadPartDim, CadPartAxis, CadPartPoint2, CadPartPoint3, CadPartLoopSegment, CadPartPathSegment, CadPartSketchPlane, CadPartPlaneAlongPathSource, CadPartCurvedFaceTarget, CadPartPlanarTarget, CadPartAxisSource, CadPartPointSource, CadPartSideTags, CadPartFeature, CadPartSheetK, CadPartDocument, CadPartLoftSection, CadPartSweepStep, CadPartFrameCorners, CadPartFrameNotch, CadPartFrameTrim, CadPartFrameOverride, CadPartFrameSegment, CadPartSection, CadPartErrorCode, CadPartBeadSharing, CadPartOutput, CadPartOutputDiagnostic, CadPartCurveOutput, CadPartSnapshot, Solid, Finish, Part, RackPlacement, GearPlacement, WormPlacement, BevelGearPlacement, SweepStep, Result, CadPartEvaluationOptions, CadPartProfileCalls, CadPartFeatureProfile } from './part-types.js';
-export type { Frame };
+export type { Frame, Cache };
+
+/** Extract the internal Feature-DAG evaluation cache bound to an evaluated `CadPartSnapshot` for worker session reuse. */
+export function snapshotCacheOf(snapshot: CadPartSnapshot): Cache | undefined {
+  return snapshotState.get(snapshot)?.cache;
+}
 
 export function evaluateCadPart(input: CadPartDocument, previous?: Cache, options: CadPartEvaluationOptions = {}): CadPartSnapshot {
   return withPartRuntime(options, () =>

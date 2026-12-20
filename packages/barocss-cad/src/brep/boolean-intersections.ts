@@ -1,7 +1,7 @@
 // Pairwise analytic surface intersection curves, boundary/pole extensions, and cut deduplication.
 import { type Revolution, revolutionOf, patchMargin, patchMarginXYZ, profileCrossings } from '../nurbs/surfaces/surface-revolution.js';
 import { isolatedSphereConeSeams } from './sphere-cone-seams.js';
-import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApart, intersectSegments, paramOf as paramOfCurve, locateInRegion, segAt as segAtAny } from './curved-arrangement.js';
+import { type CurveSegment2, type CurveEval2, type XY, regionRings, segmentsApart, boxInto, intersectSegments, paramOf as paramOfCurve, locateInRegion, segAt as segAtAny } from './curved-arrangement.js';
 import { type IntersectionChain, type Patch, intersectPatches, SurfaceIntersectionError, chainCurve } from '../intersect/surface-intersection.js';
 import { booleanTolerancesFromBase, type BooleanTolerances } from '../numeric-policy.js';
 import { add, scale, dot, sub, cross, unit, len } from '../core/vec3.js';
@@ -71,6 +71,87 @@ function betweenSamples(margin: (t: number) => number, lo: number, hi: number, N
 /** One root of a crossing-cylinder quadratic as a curve in the smaller cylinder's angle. */
 const branchOf = (point: (th: number, sign: number) => P3, sign: number) => (th: number) => point(th, sign);
 
+const _ringUnionBoxes = new WeakMap<readonly CurveSegment2[], Float64Array>();
+const _tmpSegBox = new Float64Array(4);
+const _prBox = new Float64Array(4);
+
+function unionBoxOfRing(ring: readonly CurveSegment2[]): Float64Array {
+  let b = _ringUnionBoxes.get(ring);
+  if (!b) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < ring.length; i++) {
+      boxInto(ring[i], _tmpSegBox);
+      if (_tmpSegBox[0] < x0) x0 = _tmpSegBox[0];
+      if (_tmpSegBox[1] < y0) y0 = _tmpSegBox[1];
+      if (_tmpSegBox[2] > x1) x1 = _tmpSegBox[2];
+      if (_tmpSegBox[3] > y1) y1 = _tmpSegBox[3];
+    }
+    b = new Float64Array(4);
+    b[0] = x0; b[1] = y0; b[2] = x1; b[3] = y1;
+    _ringUnionBoxes.set(ring, b);
+  }
+  return b;
+}
+
+function fastEndpointSurelyOff(into: { surf: Surf }, x: P3, limit: number): boolean {
+  const s = into.surf;
+  if (s.kind === 'nurbs') {
+    const dx = Math.max(s.hullMin[0] - x[0], 0, x[0] - s.hullMax[0]);
+    const dy = Math.max(s.hullMin[1] - x[1], 0, x[1] - s.hullMax[1]);
+    const dz = Math.max(s.hullMin[2] - x[2], 0, x[2] - s.hullMax[2]);
+    return dx * dx + dy * dy + dz * dz > limit * limit;
+  }
+  return offSurface(into, x, limit) > limit;
+}
+
+function revCarrierDist(rev: Revolution, x: P3): number {
+  const dx = x[0] - rev.c[0], dy = x[1] - rev.c[1], dz = x[2] - rev.c[2];
+  const h = dx * rev.a[0] + dy * rev.a[1] + dz * rev.a[2];
+  const rho = Math.hypot(dx - rev.a[0] * h, dy - rev.a[1] * h, dz - rev.a[2] * h);
+  const pr = rev.profile;
+  if (pr.kind === 'arc') {
+    return Math.abs(Math.hypot(rho - pr.c[0], h - pr.c[1]) - pr.r);
+  }
+  const dr = pr.q[0] - pr.p[0], dh = pr.q[1] - pr.p[1], lenPr = Math.hypot(dr, dh);
+  return lenPr > 1e-15 ? Math.abs((rho - pr.p[0]) * dh - (h - pr.p[1]) * dr) / lenPr : Math.hypot(rho - pr.p[0], h - pr.p[1]);
+}
+
+function axisArcDisjoint(
+  c: number, e1: number, e2: number, r: number,
+  t0: number, span: number, ct0: number, st0: number, ct1: number, st1: number,
+  boxLo: number, boxHi: number, tol: number,
+): boolean {
+  const v0 = c + r * (e1 * ct0 + e2 * st0);
+  const v1 = c + r * (e1 * ct1 + e2 * st1);
+  let lo = v0 < v1 ? v0 : v1;
+  let hi = v0 > v1 ? v0 : v1;
+  const amp = r * Math.hypot(e1, e2);
+  if (amp > 0) {
+    let pk = Math.atan2(e2, e1) - t0;
+    pk -= Math.floor(pk / TWO_PI) * TWO_PI;
+    if (pk <= span) hi = c + amp;
+    let tr = pk + Math.PI;
+    if (tr >= TWO_PI) tr -= TWO_PI;
+    if (tr <= span) lo = c - amp;
+  }
+  return hi < boxLo - 2 * tol || lo > boxHi + 2 * tol;
+}
+
+function subArcDisjointFromBox(
+  c0: number, c1: number, c2: number,
+  e1x: number, e1y: number, e1z: number,
+  e2x: number, e2y: number, e2z: number,
+  r: number, t0: number, t1: number,
+  bMin: P3, bMax: P3, tol: number,
+): boolean {
+  const span = t1 - t0;
+  if (span >= TWO_PI - 1e-9) return false;
+  const ct0 = Math.cos(t0), st0 = Math.sin(t0), ct1 = Math.cos(t1), st1 = Math.sin(t1);
+  return axisArcDisjoint(c0, e1x, e2x, r, t0, span, ct0, st0, ct1, st1, bMin[0], bMax[0], tol)
+    || axisArcDisjoint(c1, e1y, e2y, r, t0, span, ct0, st0, ct1, st1, bMin[1], bMax[1], tol)
+    || axisArcDisjoint(c2, e1z, e2z, r, t0, span, ct0, st0, ct1, st1, bMin[2], bMax[2], tol);
+}
+
 // ---- intersections ---------------------------------------------------------------------------------
 /** Parameter intervals of a curve (line: t along d from p; circle: φ from the frame's e1) inside a face. */
 type Probe = { kind: 'line'; p: P3; d: P3; lo: number; hi: number } | { kind: 'circle'; c: P3; n: P3; e1: P3; r: number; lo: number } | { kind: 'param'; at: (t: number) => P3; lo: number; hi: number };
@@ -106,8 +187,16 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     const rings = regionRings(f.region);
     // (Against a plane face's straight edges a shallow graze inside a chord is looked for too, by bisection: RB K9, D187.
     // Not on a cylinder's domain lines: a cut running along a rounded tube's ruling would cross it at its rounding noise.)
-    const graze = f.surf.kind === 'plane';
-    for (const pr of pieces) for (const ring of rings) for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol, graze && g.kind === 'line')) params.push(pr.t0 + (pr.t1 - pr.t0) * paramOfCurve(pr, x));
+    const graze = f.surf.kind === 'plane', m4 = 4 * tol;
+    for (const pr of pieces) {
+      boxInto(pr, _prBox);
+      const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
+      for (const ring of rings) {
+        const rb = unionBoxOfRing(ring);
+        if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
+        for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol, graze && g.kind === 'line')) params.push(pr.t0 + (pr.t1 - pr.t0) * paramOfCurve(pr, x));
+      }
+    }
     return insideIntervals(f, params, at, tol, strict);
   }
   if (k.kind === 'line') {
@@ -133,10 +222,26 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
     if (f.surf.kind === 'cylinder') { const c = f.surf; past = probe.flatMap(g => wrappedPast(g, c)); }
     params.push(k.lo, norm(s0), norm(s0 + Math.PI), k.lo + TWO_PI);
   }
-  const rings = regionRings(f.region), found: P3[] = [], { curveSnapTol } = booleanTolerancesFromBase(tol);
-  for (const pr of probe) for (const ring of rings) for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); found.push(y); params.push(param(y)); }
+  const rings = regionRings(f.region), found: P3[] = [], { curveSnapTol } = booleanTolerancesFromBase(tol), m4 = 4 * tol;
+  for (const pr of probe) {
+    boxInto(pr, _prBox);
+    const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
+    for (const ring of rings) {
+      const rb = unionBoxOfRing(ring);
+      if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
+      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); found.push(y); params.push(param(y)); }
+    }
+  }
   // (Only crossings the halves did not find: on a face round the whole turn the seam's is found by both.)
-  for (const pr of past) for (const ring of rings) for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => len(sub(q, y)) <= curveSnapTol)) params.push(param(y)); }
+  for (const pr of past) {
+    boxInto(pr, _prBox);
+    const px0 = _prBox[0], py0 = _prBox[1], px1 = _prBox[2], py1 = _prBox[3];
+    for (const ring of rings) {
+      const rb = unionBoxOfRing(ring);
+      if (rb[0] - px1 > m4 || px0 - rb[2] > m4 || rb[1] - py1 > m4 || py0 - rb[3] > m4) continue;
+      for (const g of ring) if (!segmentsApart(pr, g, tol)) for (const x of intersectSegments(pr, g, tol)) { const y = to3(f, x); if (!found.some(q => len(sub(q, y)) <= curveSnapTol)) params.push(param(y)); }
+    }
+  }
   return insideIntervals(f, params, at, tol, strict);
 }
 /** The parts of a line along U in a cylinder's domain that run past its window's ends, each moved by a turn into the window. */
@@ -168,11 +273,6 @@ function throughPole(k: Extract<Curve3, { kind: 'param' }>, fa: GFace, fb: GFace
   }
   return null;
 }
-/**
- * An open chain whose end stops short of a pole on both surfaces — a cone's apex on the other face — goes on to it.
- * (There one surface's normal is undefined, so the march stops a step's fraction away. The cut then ended 1e-4 short of
- * the domain's side at the pole and did not divide the face. L4 fuzz 158, D208.)
- */
 /**
  * An open chain marched with `skipNear: alongWithin` can terminate a fraction of a step short of a
  * tangent shared curve in `along` (where `nA × nB → 0`, e.g. a swept cylinder meeting its own tangent
@@ -299,12 +399,6 @@ function toPoles(chain: IntersectionChain, fa: GFace, fb: GFace, boxA: readonly 
       if (f.surf.kind !== 'nurbs') continue;
       const pole = f.surf.poles.find(o => len(sub(o.point, x)) > tol && len(sub(o.point, x)) <= reach && offSurface(g, o.point, curveSnapTol) <= tol);
       if (!pole) continue;
-      // (A march that ran a little past the pole before it stopped — 4.4e-4 mm, where the patch's side collapses to it — is
-      // cut back to its point nearest the pole first. The pole put after the overshoot made a hook: the cut passed the
-      // pole, turned and came back to it, and the search for the nearest point on it found its own end 1.8e-4 off, so the
-      // end lay on no edge and the piece's ring stayed open. Only a short overshoot, within broadPhasePadTol. L4 fuzz
-      // 20261024 #154, D269.)
-      // (Past it: the pole behind the last point, as the march ran.)
       let k = i;
       const march = points, behind = (j: number, from: number) => dot(sub(march[j], march[from]), sub(pole.point, march[j])) < 0;
       const overshootStep = (j: number, from: number) => len(sub(march[j], pole.point)) <= reach
@@ -369,8 +463,11 @@ export function insideIntervals(f: GFace, params: number[], at: (t: number) => P
 const contactCuts = new WeakMap<GFace, Set<unknown>>();
 /** Whether one of f's boundary edges lies on g's surface. */
 export function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
-  for (const ring of regionRings(f.region)) for (const seg of ring) {
-    const k = curve3Of(f, seg, tol);
+  const edgeCurves3: readonly Curve3[] = f.surf.kind === 'nurbs' && f.rawEdges3
+    ? f.rawEdges3
+    : regionRings(f.region).flatMap(ring => ring.map(seg => curve3Of(f, seg, tol)));
+  for (let i = 0; i < edgeCurves3.length; i++) {
+    const k = edgeCurves3[i];
     if (AT_QUARTERS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) return true;
   }
   return false;
@@ -411,7 +508,11 @@ function patchClearOf(n: Nurbs, s: Plane | Cylinder, gap: number): boolean {
   for (const w of R) if (!(dot(w, h) > s.r + gap)) return false;
   return true;
 }
+let _lastCutPairUsedMarch = false;
+export function lastCutPairUsedMarch(): boolean { return _lastCutPairUsedMarch; }
+
 export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = false, touched: P3[] | null = null, surfaceTouches: { x: P3; n: P3 }[] | null = null): void {
+  _lastCutPairUsedMarch = false;
   const tols = booleanTolerancesFromBase(tol);
   const { curveSnapTol, marchStepMinTol, marchTol, broadPhasePadTol } = tols;
   // (Faces the caller says meet only along edges of one lying on the other — a fillet tool's contacts with the faces it
@@ -419,33 +520,38 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   if (touching) {
     // (As the edges are: made exact arcs, neighbouring pieces' ends would move apart by their fit. An edge shared by
     // two contact faces — the fillet and its wall — is one cut: two copies of a curve would cross all along it.)
-    for (const [f, g] of [[fa, fb], [fb, fa]] as const) for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const k = curve3Of(f, seg, tol), key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
-      if (key && seen.has(key)) continue;
-      const finite = k.kind === 'param' && k.src ? g.finiteContacts?.get(k.src) : undefined;
-      if (finite && k.kind === 'param') {
-        let added = false, clipped = false;
-        for (const [a, b] of finite.ranges) {
-          const lo = Math.max(Math.min(k.t0, k.t1), a), hi = Math.min(Math.max(k.t0, k.t1), b);
-          if (!(hi > lo)) continue;
-          const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
-          if (len(sub(startOf(piece), endOf(piece))) <= tol) continue;
-          g.cuts.push(curve2(g, piece, tol)); added = true;
-          clipped ||= lo > Math.min(k.t0, k.t1) || hi < Math.max(k.t0, k.t1);
+    for (const [f, g] of [[fa, fb], [fb, fa]] as const) {
+      const edgeCurves3: readonly Curve3[] = f.surf.kind === 'nurbs' && f.rawEdges3
+        ? f.rawEdges3
+        : regionRings(f.region).flatMap(ring => ring.map(seg => curve3Of(f, seg, tol)));
+      for (let ei = 0; ei < edgeCurves3.length; ei++) {
+        const k = edgeCurves3[ei], key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
+        if (key && seen.has(key)) continue;
+        const finite = k.kind === 'param' && k.src ? g.finiteContacts?.get(k.src) : undefined;
+        if (finite && k.kind === 'param') {
+          let added = false, clipped = false;
+          for (const [a, b] of finite.ranges) {
+            const lo = Math.max(Math.min(k.t0, k.t1), a), hi = Math.min(Math.max(k.t0, k.t1), b);
+            if (!(hi > lo)) continue;
+            const piece = { ...k, t0: k.t1 > k.t0 ? lo : hi, t1: k.t1 > k.t0 ? hi : lo };
+            if (len(sub(startOf(piece), endOf(piece))) <= tol) continue;
+            g.cuts.push(curve2(g, piece, tol)); added = true;
+            clipped ||= lo > Math.min(k.t0, k.t1) || hi < Math.max(k.t0, k.t1);
+          }
+          if (key && added) { seen.add(key); contactCuts.set(g, seen); }
+          if (clipped) for (const owner of finite.owners) g.clippedContactOwners?.add(owner);
+          continue;
         }
-        if (key && added) { seen.add(key); contactCuts.set(g, seen); }
-        if (clipped) for (const owner of finite.owners) g.clippedContactOwners?.add(owner);
-        continue;
+        if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) continue;
+        const c2 = curve2(g, k, tol);
+        if (g.surf.kind === 'plane' && INNER_3.every(u => locateInRegion(segAtAny(c2, u), g.region, curveSnapTol) === 'out')) {
+          // A contact can cross a planar trim near the end of a loft patch, beyond all the interior samples.
+          // Check its intervals before dropping it. The arrangement takes the whole cut and clips it to the face.
+          const overlapsFace = intervals(g, { kind: 'param', at: u => pointOf(k, u), lo: 0, hi: 1 }, tol);
+          if (!overlapsFace.length) continue;
+        }
+        g.cuts.push(c2); if (key) { seen.add(key); contactCuts.set(g, seen); }
       }
-      if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) continue;
-      const c2 = curve2(g, k, tol);
-      if (g.surf.kind === 'plane' && INNER_3.every(u => locateInRegion(segAtAny(c2, u), g.region, curveSnapTol) === 'out')) {
-        // A contact can cross a planar trim near the end of a loft patch, beyond all the interior samples.
-        // Check its intervals before dropping it. The arrangement takes the whole cut and clips it to the face.
-        const overlapsFace = intervals(g, { kind: 'param', at: u => pointOf(k, u), lo: 0, hi: 1 }, tol);
-        if (!overlapsFace.length) continue;
-      }
-      g.cuts.push(c2); if (key) { seen.add(key); contactCuts.set(g, seen); }
     }
     return;
   }
@@ -490,6 +596,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   // General surfaces (and degenerate cylinder pairs): march the intersection over both faces' domain
   // boxes, then clip as any curve.
   const march = (): void => {
+    _lastCutPairUsedMarch = true;
     // (Broad phase: a patch whose control points keep clear of the other surface — a plane, or the infinite cylinder —
     // by broadPhasePadTol lies clear of it (the patch lies in their hull), so nothing here can find a point on both: no
     // edge on the other surface, no seed, no traced chain. The march is skipped.)
@@ -551,7 +658,9 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // intersection as it is: a cut of the other face; the march then skips seeds on it.
     const along: Curve3[] = [];
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) if (f.surf.kind === 'nurbs') for (const ring of regionRings(f.region)) for (const seg of ring) {
-      const k = exactly(curve3Of(f, seg, tol), tol);
+      const rawK = curve3Of(f, seg, tol);
+      if (fastEndpointSurelyOff(g, pointOf(rawK, 0), 3 * tol) || fastEndpointSurelyOff(g, pointOf(rawK, 1), 3 * tol)) continue;
+      const k = exactly(rawK, tol);
       if (AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) { g.cuts.push(curve2(g, k, tol)); along.push(k); }
     }
     const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || len(sub(x, startOf(k))) <= r || len(sub(x, endOf(k))) <= r);
@@ -708,7 +817,9 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         const ip = intervals(fastFace, { kind: 'circle', c: centre, n, e1, r, lo: 0 }, tol, true);
         if (!ip.length) return;
         for (const [p0, p1] of ip) {
+          if (subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, p0, p1, other.min, other.max, tol)) continue;
           for (const [l, h] of onCirclePatches(p0, p1)) {
+            if ((l > p0 || h < p1) && subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, l, h, other.min, other.max, tol)) continue;
             for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
               if (len(sub(at(b), at(a))) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: unit(sub(at(a), centre)), sweep: b - a });
           }
@@ -732,18 +843,29 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       const c2 = curve2(into, k, tol);
       into.cuts.push(useWindow ? intoWindow(into, c2, tol) : c2);
     };
-    const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean) => {
+    const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean, carrierRev: Revolution | null = null) => {
+      const carrierLim = Math.max(4 * tol, 1e-5);
       for (const [a, b] of spans) {
         const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
         if (Math.max(len(sub(p1, p0)), len(sub(pm, p0))) <= tol) continue;
+        if (carrierRev && (revCarrierDist(carrierRev, pm) > carrierLim || revCarrierDist(carrierRev, p0) > carrierLim || revCarrierDist(carrierRev, p1) > carrierLim)) continue;
         pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
       }
     };
     const edgesOn = (g: GFace, into: GFace) => {
       const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
       const revList = rev?.patch ? [rev] : null;
+      const pad2 = 2 * tol;
       for (const ring of regionRings(g.region)) for (const seg of ring) {
-        const k = exactly(curve3Of(g, seg, tol), tol);
+        const rawK = curve3Of(g, seg, tol);
+        if (rawK.kind === 'line') {
+          const p = rawK.p, q = rawK.q;
+          if (Math.max(p[0], q[0]) < into.min[0] - pad2 || Math.min(p[0], q[0]) > into.max[0] + pad2
+            || Math.max(p[1], q[1]) < into.min[1] - pad2 || Math.min(p[1], q[1]) > into.max[1] + pad2
+            || Math.max(p[2], q[2]) < into.min[2] - pad2 || Math.min(p[2], q[2]) > into.max[2] + pad2) continue;
+        }
+        if (!revList && (fastEndpointSurelyOff(into, pointOf(rawK, 0), 3 * tol) || fastEndpointSurelyOff(into, pointOf(rawK, 1), 3 * tol))) continue;
+        const k = exactly(rawK, tol);
         if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
           if (into.surf.kind === 'cylinder') {
             const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
@@ -754,11 +876,15 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           pushEdgeOn(into, k, false);
           continue;
         }
-        if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true);
+        if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true, revList[0]);
       }
     };
     const withPlane = (P: Plane, R: Revolution): boolean => {
       const fp = P === A ? fa : fb, fr = P === A ? fb : fa;
+      const po0 = dot(P.n, P.o);
+      const dMin0 = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po0;
+      const dMax0 = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po0;
+      if (dMin0 > tol || dMax0 < -tol) return true;
       const along = dot(P.n, R.a);
       const reach = R.profile.kind === 'line' ? Math.max(R.profile.p[0], R.profile.q[0], tol) : Math.max(R.profile.c[0] + R.profile.r, tol);
       if (Math.sqrt(Math.max(0, 1 - along * along)) * reach <= tol) {
@@ -1064,6 +1190,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     }
     return false;
   }
+  if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol))) return;
   if ((A.kind === 'nurbs' || B.kind === 'nurbs') && revolutionCuts()) return;
   if (A.kind === 'nurbs' || B.kind === 'nurbs') { march(); return; }
   if (A.kind === 'plane' && B.kind === 'plane') {
@@ -1188,8 +1315,6 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         // walls are tangent. Each root t±(θ) is continuous but turns a corner at the touch, so each is cut
         // into pieces between consecutive double zeros: every piece then ends exactly at a touch point, and
         // the faces' arrangements and the stitch meet the four pieces there, not a curve passing through.
-        // (A fillet's tool touching along its tangent edges — on edges of both faces — comes out as the
-        // march made it; a touch outside either face is left to the march.)
         if (Math.abs(A.r - B.r) > tol) {
           let inside = false;
           for (const th of doubles) {
@@ -1198,7 +1323,6 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           }
           if (inside) {
             doubles.sort((a, b) => a - b);
-            // (The result's boundary can touch itself there: checked strictly at the end, `touchChecked`.)
             if (touched) for (const th of doubles) touched.push(point(th, 1));
             for (const sign of [-1, 1]) for (let k = 0; k < doubles.length; k++)
               paramCuts(branchOf(point, sign), doubles[k], k + 1 < doubles.length ? doubles[k + 1] : doubles[0] + TWO_PI);
@@ -1261,9 +1385,6 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     const n = unit(sub(P.n, scale(C.a, along))), delta = dot(n, sub(C.c, P.o));
     if (Math.abs(delta) > C.r + tol) return;
     const foot = sub(C.c, scale(n, delta)), w = unit(cross(C.a, n)), h = Math.sqrt(Math.max(0, C.r * C.r - delta * delta));
-    // (A plane tangent to the wall touches it along one ruling: on either side the wall lies to one side of the plane, so
-    // the ruling divides neither face — cut in, it left a slit in the plane, two uses of one line, its loops touching.
-    // L4 fuzz 191, D189. As a circle where a profile only touches a plane, above.)
     if (h <= tol) return;
     for (const sgn of [-1, 1]) lineCuts(add(foot, scale(w, sgn * h)), C.a);
     return;
@@ -1279,8 +1400,6 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   paramCuts(th => { const rho = add(scale(C.e1, Math.cos(th)), scale(C.e2, Math.sin(th))), base = add(C.c, scale(rho, C.r)); return add(base, scale(C.a, (dP - dot(P.n, base)) / along)); }, C.ref - Math.PI, C.ref + Math.PI);
 }
 
-/** Distance from x to a face's (untrimmed) surface. */
-/** Distance in a domain from a point to a line or arc cut. */
 /**
  * A marched cut between t0 and t1 with its ends moved onto the exact points where they cross a boundary edge of either
  * face (that edge meeting the other face's surface). The march traces the curve to its own tolerance (100 × tol), so
@@ -1315,7 +1434,7 @@ function edgeCrossing(k: Curve3, g: GFace, x: P3, r: number, tol: number): P3 | 
   const h = 1e-6, speed = len(sub(pointOf(k, Math.min(1, u0 + h)), pointOf(k, Math.max(0, u0 - h)))) / (Math.min(1, u0 + h) - Math.max(0, u0 - h));
   if (!(speed > 0)) return null;
   const off = (u: number) => offSurface(g, pointOf(k, u), Infinity);
-  lo = Math.max(0, u0 - 2 * r / speed); hi = Math.min(1, u0 + 2 * r / speed);
+  lo = Math.max(0, u0 - 2 * r / speed); hi = Math.min(0 + 1, u0 + 2 * r / speed);
   // (An edge lying on that surface — a face's edge in the plane it is cut by — crosses it nowhere in particular.)
   if (off(lo) <= tol && off(hi) <= tol) return null;
   for (let it = 0; it < 100 && hi - lo > 1e-16; it++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (off(m1) < off(m2)) hi = m2; else lo = m1; }
@@ -1332,41 +1451,154 @@ function cutDistance(g: CurveSegment2, p: XY): number {
   }
   return Infinity;
 }
-export function dedupeCuts(cuts: CurveSegment2[], tol: number, planar = false): CurveSegment2[] {
-  const exact = cuts.filter(g => g.kind !== 'curve'), eps = booleanTolerancesFromBase(tol).curveSnapTol, at = (g: CurveSegment2, u: number) => segAtAny(g, u);
-  const same = (g: CurveSegment2, h: CurveSegment2) => { const d = (x: XY, y: XY) => Math.hypot(x[0] - y[0], x[1] - y[1]) <= eps; return d(at(g, 0.5), at(h, 0.5)) && ((d(at(g, 0), at(h, 0)) && d(at(g, 1), at(h, 1))) || (d(at(g, 0), at(h, 1)) && d(at(g, 1), at(h, 0)))); };
-  const curves = cuts.filter(g => g.kind === 'curve'), lengths = new Map(curves.map(g => [g, polyLength(g)])), rank = (g: CurveSegment2) => g.kind !== 'curve' ? 0 : ((g as { exact?: boolean }).exact ? 4 : 0) + ((g as { srcCurve?: Curve }).srcCurve ? 2 : 0) + (g.src ? 1 : 0);
-  const apart = (g: CurveSegment2, h: CurveSegment2) => [0, 0.25, 0.5, 0.75, 1].every(u => curveDistance(h, at(g, u)) <= tol);
-  return cuts.filter((g, i) => {
-    if (g.kind === 'curve') {
-      if (exact.length && INNER_TENTHS.every(u => { const p = at(g, u); return exact.some(e => cutDistance(e, p) <= eps); })) return false;
-      // (Along a longer curve cut, end to end — a face's edge in the plane, copied whole as the coplanar face's boundary and
-      // again up to where it leaves the other face — it is that cut again: two copies of one curve, apart by rounding
-      // along it, would cross all along it, R10.B, D99.)
-      const lg = lengths.get(g)!;
-      // (On a plane, the same length and within rounding all along — one edge copied twice, the coplanar face's boundary
-      // and that edge lying in the plane — one copy is kept, the most exact (an exact curve, then one with its own 3D curve, then
-      // the earlier): the arrangement cut the two at every sample where they "crossed" and lost the cycles there.)
-      return !curves.some(h => h !== g && ((lengths.get(h)! > lg + eps && AT_QUARTERS.every(u => curveDistance(h, at(g, u)) <= eps))
-        || (planar && Math.abs(lengths.get(h)! - lg) <= eps && (rank(h) > rank(g) || (rank(h) === rank(g) && cuts.indexOf(h) < i)) && apart(g, h))));
+
+interface CurvePolyInfo {
+  readonly seg: CurveSegment2;
+  readonly pts: Float64Array;
+  readonly length: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly maxChord: number;
+  readonly rank: number;
+  readonly origIdx: number;
+}
+
+function buildCurvePolyInfo(g: CurveSegment2, origIdx: number): CurvePolyInfo {
+  const pts = new Float64Array(130);
+  const p0 = segAtAny(g, 0);
+  let px = p0[0], py = p0[1];
+  pts[0] = px; pts[1] = py;
+  let x0 = px, y0 = py, x1 = px, y1 = py;
+  let L = 0, maxChord = 0;
+  for (let i = 1; i <= 64; i++) {
+    const q = segAtAny(g, i / 64), qx = q[0], qy = q[1];
+    pts[i * 2] = qx; pts[i * 2 + 1] = qy;
+    if (qx < x0) x0 = qx; if (qx > x1) x1 = qx;
+    if (qy < y0) y0 = qy; if (qy > y1) y1 = qy;
+    const ch = Math.hypot(qx - px, qy - py);
+    L += ch;
+    if (ch > maxChord) maxChord = ch;
+    px = qx; py = qy;
+  }
+  const rank = ((g as { exact?: boolean }).exact ? 4 : 0) + ((g as { srcCurve?: Curve }).srcCurve ? 2 : 0) + (g.src ? 1 : 0);
+  return { seg: g, pts, length: L, x0, y0, x1, y1, maxChord, rank, origIdx };
+}
+
+/** Exact threshold predicate equivalent to `curveDistance(info.seg, p) <= limit` using cached 65-sample polyline + AABB. */
+function curveDistanceWithin(info: CurvePolyInfo, px: number, py: number, limit: number): boolean {
+  const pad = limit + info.maxChord;
+  if (px < info.x0 - pad || px > info.x1 + pad || py < info.y0 - pad || py > info.y1 + pad) return false;
+  const pts = info.pts;
+  const lim2 = limit * limit;
+  let bestI = 0, d0Sq = Infinity;
+  for (let i = 0; i <= 64; i++) {
+    const dx = pts[i * 2] - px, dy = pts[i * 2 + 1] - py;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < d0Sq) {
+      d0Sq = d2;
+      bestI = i;
     }
-    return !cuts.slice(0, i).some(h => h.kind !== 'curve' && same(h, g));
-  });
-}
-/** A curve cut's length along a 64-point polyline. */
-function polyLength(g: CurveSegment2): number {
-  let L = 0, p = segAtAny(g, 0);
-  for (let i = 1; i <= 64; i++) { const q = segAtAny(g, i / 64); L += Math.hypot(q[0] - p[0], q[1] - p[1]); p = q; }
-  return L;
-}
-/** The distance from p to a curve cut: nearest of 64 samples, refined by golden section either side. */
-function curveDistance(g: CurveSegment2, p: XY): number {
-  const d = (u: number) => { const q = segAtAny(g, u); return Math.hypot(q[0] - p[0], q[1] - p[1]); };
-  let u0 = 0, d0 = Infinity;
-  for (let i = 0; i <= 64; i++) { const x = d(i / 64); if (x < d0) { d0 = x; u0 = i / 64; } }
+  }
+  if (d0Sq <= lim2) return true;
+  if (d0Sq > pad * pad) return false;
+  const g = info.seg;
+  const d = (u: number) => { const q = segAtAny(g, u); return Math.hypot(q[0] - px, q[1] - py); };
+  const u0 = bestI / 64;
   let lo = Math.max(0, u0 - 1 / 64), hi = Math.min(1, u0 + 1 / 64);
   for (let it = 0; it < 60; it++) { const m1 = lo + (hi - lo) * 0.382, m2 = lo + (hi - lo) * 0.618; if (d(m1) < d(m2)) hi = m2; else lo = m1; }
-  return Math.min(d0, d((lo + hi) / 2));
+  return Math.min(Math.sqrt(d0Sq), d((lo + hi) / 2)) <= limit;
+}
+
+export function dedupeCuts(cuts: CurveSegment2[], tol: number, planar = false): CurveSegment2[] {
+  if (cuts.length <= 1) return cuts.slice();
+  const eps = booleanTolerancesFromBase(tol).curveSnapTol;
+  const exact: CurveSegment2[] = [];
+  const curveInfos: CurvePolyInfo[] = [];
+  const infoByCurve = new Map<CurveSegment2, CurvePolyInfo>();
+  for (let i = 0; i < cuts.length; i++) {
+    const g = cuts[i];
+    if (g.kind === 'curve') {
+      const info = buildCurvePolyInfo(g, i);
+      curveInfos.push(info);
+      infoByCurve.set(g, info);
+    } else {
+      exact.push(g);
+    }
+  }
+  let exactBoxes: Float64Array | null = null;
+  if (exact.length > 0 && curveInfos.length > 0) {
+    exactBoxes = new Float64Array(exact.length * 4);
+    for (let ei = 0; ei < exact.length; ei++) {
+      const e = exact[ei], o = ei * 4;
+      if (e.kind === 'line') {
+        exactBoxes[o] = Math.min(e.a[0], e.b[0]) - eps;
+        exactBoxes[o + 1] = Math.min(e.a[1], e.b[1]) - eps;
+        exactBoxes[o + 2] = Math.max(e.a[0], e.b[0]) + eps;
+        exactBoxes[o + 3] = Math.max(e.a[1], e.b[1]) + eps;
+      } else if (e.kind === 'arc') {
+        const r = Math.abs(e.r) + eps;
+        exactBoxes[o] = e.c[0] - r;
+        exactBoxes[o + 1] = e.c[1] - r;
+        exactBoxes[o + 2] = e.c[0] + r;
+        exactBoxes[o + 3] = e.c[1] + r;
+      }
+    }
+  }
+  const at = (g: CurveSegment2, u: number) => segAtAny(g, u);
+  const same = (g: CurveSegment2, h: CurveSegment2) => {
+    const d = (x: XY, y: XY) => Math.hypot(x[0] - y[0], x[1] - y[1]) <= eps;
+    return d(at(g, 0.5), at(h, 0.5)) && ((d(at(g, 0), at(h, 0)) && d(at(g, 1), at(h, 1))) || (d(at(g, 0), at(h, 1)) && d(at(g, 1), at(h, 0))));
+  };
+  const apart = (gi: CurvePolyInfo, hi: CurvePolyInfo) => {
+    const gp = gi.pts;
+    return curveDistanceWithin(hi, gp[0], gp[1], tol)
+      && curveDistanceWithin(hi, gp[32], gp[33], tol)
+      && curveDistanceWithin(hi, gp[64], gp[65], tol)
+      && curveDistanceWithin(hi, gp[96], gp[97], tol)
+      && curveDistanceWithin(hi, gp[128], gp[129], tol);
+  };
+  const quartersWithin = (gi: CurvePolyInfo, hi: CurvePolyInfo) => {
+    const gp = gi.pts;
+    return curveDistanceWithin(hi, gp[0], gp[1], eps)
+      && curveDistanceWithin(hi, gp[32], gp[33], eps)
+      && curveDistanceWithin(hi, gp[64], gp[65], eps)
+      && curveDistanceWithin(hi, gp[96], gp[97], eps)
+      && curveDistanceWithin(hi, gp[128], gp[129], eps);
+  };
+  return cuts.filter((g, i) => {
+    if (g.kind === 'curve') {
+      if (exact.length && exactBoxes) {
+        let allOnExact = true;
+        for (let ti = 0; ti < INNER_TENTHS.length; ti++) {
+          const p = at(g, INNER_TENTHS[ti]), px = p[0], py = p[1];
+          let hit = false;
+          for (let ei = 0; ei < exact.length; ei++) {
+            const o = ei * 4;
+            if (px < exactBoxes[o] || px > exactBoxes[o + 2] || py < exactBoxes[o + 1] || py > exactBoxes[o + 3]) continue;
+            if (cutDistance(exact[ei], p) <= eps) { hit = true; break; }
+          }
+          if (!hit) { allOnExact = false; break; }
+        }
+        if (allOnExact) return false;
+      }
+      const gi = infoByCurve.get(g)!;
+      const lg = gi.length;
+      for (let ci = 0; ci < curveInfos.length; ci++) {
+        const hi = curveInfos[ci];
+        if (hi === gi) continue;
+        if (hi.length > lg + eps && quartersWithin(gi, hi)) return false;
+        if (planar && Math.abs(hi.length - lg) <= eps && (hi.rank > gi.rank || (hi.rank === gi.rank && hi.origIdx < i)) && apart(gi, hi)) return false;
+      }
+      return true;
+    }
+    for (let j = 0; j < i; j++) {
+      const h = cuts[j];
+      if (h.kind !== 'curve' && same(h, g)) return false;
+    }
+    return true;
+  });
 }
 
 /** Whether the meridian point (ρ, h) lies at an end of a revolution patch's profile. */

@@ -46,6 +46,8 @@ export interface GFace {
   /** Original tool contact subranges enclosed on this finite, coefficient-bound stock wall. */
   finiteContacts?: ReadonlyMap<Curve, FiniteContactRange>;
   clippedContactOwners?: Set<string>;
+  /** Raw 3D boundary edge curves extracted before 2D NURBS domain tabulation. */
+  rawEdges3?: readonly Curve3[];
 }
 /** A 3D curve piece: a segment, or an arc about c in the plane ⊥ n from u through `sweep` (≥ 0, CCW about n). */
 export type Curve3 = { kind: 'line'; p: P3; q: P3 } | { kind: 'arc'; c: P3; n: P3; r: number; u: P3; sweep: number }

@@ -1,6 +1,6 @@
 import { BrepError } from './brep-core.js';
 import { turn, type Triangle } from './brep-planar-boundary.js';
-import type { NativeMeshPreparationGuard } from './brep-tessellate.js';
+import type { NativeMeshPreparationGuard } from './tessellate-edges.js';
 import type { XY } from '../types.js';
 
 
@@ -168,112 +168,272 @@ export function triangulatePolygon(outer: readonly XY[], holes: readonly (readon
       return { hole: h, right, rightIdx, rightAt, hx0, hy0, hx1, hy1 };
     });
     holeEntries.sort((a, b) => b.right - a.right);
-    // (The ring's points by position, kept as holes join it: a hole point shared with the ring is found
-    // without a scan of the ring.)
-    const onRing = new Set<string>();
-    for (let i = 0; i < ring.length; i++) { const p = pts[ring[i]]; onRing.add(`${p[0]},${p[1]}`); }
-    let dist = new Float64Array(pts.length + 2 * holeRings.length);
-    const order: number[] = [];
+    // Doubly-linked active ring + 2D uniform vertex & boundary-segment spatial grids so 2,000-hole
+    // plates bridge in O(N + H) instead of O(H * N log N) while picking the exact same bridge node.
+    const maxNodes = pts.length + 2 * holeEntries.length + 4;
+    const bPt = new Int32Array(maxNodes);
+    const bPrev = new Int32Array(maxNodes);
+    const bNext = new Int32Array(maxNodes);
+    const bOrder = new Int32Array(maxNodes);
+    let nodeCount = ring.length;
+    for (let i = 0; i < nodeCount; i++) {
+      bPt[i] = ring[i];
+      bPrev[i] = i === 0 ? nodeCount - 1 : i - 1;
+      bNext[i] = i === nodeCount - 1 ? 0 : i + 1;
+      bOrder[i] = i;
+    }
+    let orderDirty = false;
+    const ensureOrder = (): void => {
+      if (!orderDirty) return;
+      let cur = 0, idx = 0;
+      do {
+        bOrder[cur] = idx++;
+        cur = bNext[cur];
+      } while (cur !== 0);
+      orderDirty = false;
+    };
+
+    const gRes = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(pts.length))));
+    const gCell = Math.max(x1 - x0, y1 - y0, 1e-300) / gRes;
+    const gNx = Math.floor((x1 - x0) / gCell) + 1;
+    const gNy = Math.floor((y1 - y0) / gCell) + 1;
+    const gCol = (x: number) => Math.min(gNx - 1, Math.max(0, Math.floor((x - x0) / gCell)));
+    const gRow = (y: number) => Math.min(gNy - 1, Math.max(0, Math.floor((y - y0) / gCell)));
+
+    // Active ring node grid (stores linked-list node IDs so duplicate bridge occurrences stay distinct).
+    const vCells = new Array<number[] | undefined>(gNx * gNy);
+    const vGridInsert = (node: number): void => {
+      const p = pts[bPt[node]];
+      const key = gRow(p[1]) * gNx + gCol(p[0]);
+      const list = vCells[key];
+      if (list) list.push(node);
+      else vCells[key] = [node];
+    };
+    for (let i = 0; i < nodeCount; i++) vGridInsert(i);
+
+    // Boundary segment grid containing all initial outer + hole segments plus each bridge segment added.
+    const maxSegs = pts.length + holeEntries.length + 4;
+    const segA = new Int32Array(maxSegs);
+    const segB = new Int32Array(maxSegs);
+    const segSeen = new Int32Array(maxSegs);
+    let segCount = 0;
+    let segQueryStamp = 0;
+    const eCells = new Array<number[] | undefined>(gNx * gNy);
+    const eGridInsert = (ia: number, ib: number): void => {
+      const sid = segCount++;
+      segA[sid] = ia;
+      segB[sid] = ib;
+      const pa = pts[ia], pb = pts[ib];
+      const c0 = gCol(pa[0] < pb[0] ? pa[0] : pb[0]), c1 = gCol(pa[0] > pb[0] ? pa[0] : pb[0]);
+      const r0 = gRow(pa[1] < pb[1] ? pa[1] : pb[1]), r1 = gRow(pa[1] > pb[1] ? pa[1] : pb[1]);
+      for (let r = r0; r <= r1; r++) {
+        const ro = r * gNx;
+        for (let c = c0; c <= c1; c++) {
+          const list = eCells[ro + c];
+          if (list) list.push(sid);
+          else eCells[ro + c] = [sid];
+        }
+      }
+    };
+    for (let i = 0; i < ring.length; i++) eGridInsert(ring[i], ring[i + 1 < ring.length ? i + 1 : 0]);
+    for (let hi = 0; hi < holeEntries.length; hi++) {
+      const hr = holeEntries[hi].hole, hl = hr.length;
+      for (let i = 0; i < hl; i++) eGridInsert(hr[i], hr[i + 1 < hl ? i + 1 : 0]);
+    }
+
+    const isBridgeBlocked = (M: XY, V: XY): boolean => {
+      const mx = M[0], my = M[1], vx = V[0], vy = V[1];
+      const bx0 = mx < vx ? mx : vx, bx1 = mx > vx ? mx : vx;
+      const by0 = my < vy ? my : vy, by1 = my > vy ? my : vy;
+      const c0 = gCol(bx0), c1 = gCol(bx1), r0 = gRow(by0), r1 = gRow(by1);
+      const stamp = ++segQueryStamp;
+      for (let r = r0; r <= r1; r++) {
+        const ro = r * gNx;
+        for (let c = c0; c <= c1; c++) {
+          const list = eCells[ro + c];
+          if (!list) continue;
+          for (let li = 0; li < list.length; li++) {
+            const sid = list[li];
+            if (segSeen[sid] === stamp) continue;
+            segSeen[sid] = stamp;
+            const pA = pts[segA[sid]], pB = pts[segB[sid]];
+            if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
+              if (crosses(M, V, pA, pB)) return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
+    const spliceAfterNode = (targetNode: number, insertPts: readonly number[]): void => {
+      const after = bNext[targetNode];
+      let prevNode = targetNode;
+      for (let i = 0; i < insertPts.length; i++) {
+        const nd = nodeCount++;
+        bPt[nd] = insertPts[i];
+        bPrev[nd] = prevNode;
+        bNext[prevNode] = nd;
+        vGridInsert(nd);
+        prevNode = nd;
+      }
+      bNext[prevNode] = after;
+      bPrev[after] = prevNode;
+      orderDirty = true;
+    };
+
+    const occBuf: number[] = [];
+    const shellCandNodes: number[] = [];
+    const shellCandDists: number[] = [];
+    const cmpByOrder = (a: number, b: number): number => bOrder[a] - bOrder[b];
+    const cmpShellCand = (ia: number, ib: number): number => {
+      const dd = shellCandDists[ia] - shellCandDists[ib];
+      if (dd !== 0) return dd;
+      ensureOrder();
+      return bOrder[shellCandNodes[ia]] - bOrder[shellCandNodes[ib]];
+    };
+    const considerCell = (col: number, row: number, mx: number, my: number, M: XY, MA: XY, MB: XY, maxDist: number): void => {
+      const list = vCells[row * gNx + col];
+      if (!list) return;
+      for (let li = 0; li < list.length; li++) {
+        const nd = list[li];
+        const V = pts[bPt[nd]], vx = V[0], vy = V[1];
+        if (vx === mx && vy === my) continue;
+        if (rightwardBridge && vx < mx) continue;
+        const d = Math.hypot(vx - mx, vy - my);
+        if (d === 0 || d > maxDist) continue;
+        const A = pts[bPt[bPrev[nd]]], B = pts[bPt[bNext[nd]]];
+        if (!inWedge(A, V, B, M) || !inWedge(MA, M, MB, V)) continue;
+        shellCandNodes.push(nd);
+        shellCandDists.push(d);
+      }
+    };
+
     for (let h = 0; h < holeEntries.length; h++) {
       const entry = holeEntries[h], hole = entry.hole, hLen = hole.length;
-      const rotate = (at: number) => hole.slice(at).concat(hole.slice(0, at));
       let joined = false;
       for (let j = 0; j < hLen && !joined; j++) {
         const M = pts[hole[j]];
-        if (!onRing.has(`${M[0]},${M[1]}`)) continue;
+        const cellList = vCells[gRow(M[1]) * gNx + gCol(M[0])];
+        if (!cellList) continue;
+        occBuf.length = 0;
+        for (let ci = 0; ci < cellList.length; ci++) {
+          const nd = cellList[ci];
+          if (same(pts[bPt[nd]], M)) occBuf.push(nd);
+        }
+        if (occBuf.length === 0) continue;
         const MA = pts[hole[(j - 1 + hLen) % hLen]], MB = pts[hole[(j + 1) % hLen]];
-        // A point just inside the material next to M (right of both hole edges: the hole runs clockwise).
         const nIn0 = M[1] - MA[1], nIn1 = MA[0] - M[0], nOut0 = MB[1] - M[1], nOut1 = M[0] - MB[0];
         const lIn = Math.hypot(nIn0, nIn1) || 1, lOut = Math.hypot(nOut0, nOut1) || 1;
         const s = 1e-9 * Math.sqrt(eps / 1e-12);
         const probe: XY = [M[0] - (nIn0 / lIn + nOut0 / lOut) * s, M[1] - (nIn1 / lIn + nOut1 / lOut) * s];
-        const rLen = ring.length;
-        const occurrences: number[] = [];
-        for (let k = 0; k < rLen; k++) if (same(pts[ring[k]], M)) occurrences.push(k);
-        let k: number | undefined;
-        if (occurrences.length === 1) {
-          k = occurrences[0];
+        let chosenOcc = -1;
+        if (occBuf.length === 1) {
+          chosenOcc = occBuf[0];
         } else {
-          for (let oi = 0; oi < occurrences.length; oi++) {
-            const idx = occurrences[oi];
-            if (inWedge(pts[ring[(idx - 1 + rLen) % rLen]], M, pts[ring[(idx + 1) % rLen]], probe)) { k = idx; break; }
+          ensureOrder();
+          occBuf.sort(cmpByOrder);
+          for (let oi = 0; oi < occBuf.length; oi++) {
+            const nd = occBuf[oi];
+            if (inWedge(pts[bPt[bPrev[nd]]], M, pts[bPt[bNext[nd]]], probe)) { chosenOcc = nd; break; }
           }
         }
-        if (k === undefined) continue;
-        const r = rotate(j);
-        ring = ring.slice(0, k + 1).concat(r.slice(1), [r[0]], ring.slice(k + 1));
+        if (chosenOcc < 0) continue;
+        const ins: number[] = new Array(hLen);
+        for (let q = 1; q < hLen; q++) ins[q - 1] = hole[(j + q) % hLen];
+        ins[hLen - 1] = hole[j];
+        spliceAfterNode(chosenOcc, ins);
         joined = true;
       }
-      if (joined) { for (let j = 0; j < hLen; j++) { const p = pts[hole[j]]; onRing.add(`${p[0]},${p[1]}`); } continue; }
+      if (joined) continue;
+
       const mi = entry.rightIdx, at = entry.rightAt, M = pts[mi], mx = M[0], my = M[1];
       const MA = pts[hole[(at - 1 + hLen) % hLen]], MB = pts[hole[(at + 1) % hLen]];
-      // The nearest ring vertex that passes (the first by index among equally near ones): pre-filter by
-      // direction and interior wedges before measuring distance and sorting, so only valid bridge targets are sorted.
-      const rLen = ring.length;
-      if (rLen > dist.length) dist = new Float64Array(rLen);
-      order.length = 0;
-      for (let k = 0; k < rLen; k++) {
-        const V = pts[ring[k]], vx = V[0], vy = V[1];
-        if (vx === mx && vy === my) continue;
-        if (rightwardBridge && vx < mx) continue;
-        const A = pts[ring[k === 0 ? rLen - 1 : k - 1]], B = pts[ring[k === rLen - 1 ? 0 : k + 1]];
-        if (!inWedge(A, V, B, M) || !inWedge(MA, M, MB, V)) continue;
-        dist[k] = Math.hypot(vx - mx, vy - my);
-        order.push(k);
+      const mc = gCol(mx), mr = gRow(my);
+      const maxShell = Math.max(mc, gNx - 1 - mc, mr, gNy - 1 - mr);
+
+      let chosenNode = -1;
+      let bestDist = Infinity;
+
+      for (let s = 0; s <= maxShell; s++) {
+        if (s >= 2 && bestDist < Infinity) {
+          const visCLo = Math.max(0, mc - (s - 1));
+          const visCHi = Math.min(gNx - 1, mc + (s - 1));
+          const visRLo = Math.max(0, mr - (s - 1));
+          const visRHi = Math.min(gNy - 1, mr + (s - 1));
+          const xLo = visCLo <= 0 ? -Infinity : x0 + visCLo * gCell;
+          const xHi = visCHi >= gNx - 1 ? Infinity : x0 + (visCHi + 1) * gCell;
+          const yLo = visRLo <= 0 ? -Infinity : y0 + visRLo * gCell;
+          const yHi = visRHi >= gNy - 1 ? Infinity : y0 + (visRHi + 1) * gCell;
+          const minOutside = Math.min(
+            rightwardBridge ? Infinity : mx - xLo,
+            xHi - mx,
+            my - yLo,
+            yHi - my,
+          );
+          if (bestDist < minOutside) break;
+        }
+
+        shellCandNodes.length = 0;
+        shellCandDists.length = 0;
+        const cLo = Math.max(rightwardBridge ? mc : 0, mc - s), cHi = Math.min(gNx - 1, mc + s);
+        if (s === 0) {
+          considerCell(mc, mr, mx, my, M, MA, MB, bestDist);
+        } else {
+          if (mr - s >= 0) {
+            for (let c = cLo; c <= cHi; c++) considerCell(c, mr - s, mx, my, M, MA, MB, bestDist);
+          }
+          if (mr + s < gNy) {
+            for (let c = cLo; c <= cHi; c++) considerCell(c, mr + s, mx, my, M, MA, MB, bestDist);
+          }
+          const rInnerLo = Math.max(0, mr - s + 1), rInnerHi = Math.min(gNy - 1, mr + s - 1);
+          if (!rightwardBridge && mc - s >= 0) {
+            for (let r = rInnerLo; r <= rInnerHi; r++) considerCell(mc - s, r, mx, my, M, MA, MB, bestDist);
+          }
+          if (mc + s < gNx) {
+            for (let r = rInnerLo; r <= rInnerHi; r++) considerCell(mc + s, r, mx, my, M, MA, MB, bestDist);
+          }
+        }
+
+        if (shellCandNodes.length === 0) continue;
+        // Sort this shell's candidates by distance, breaking ties lazily by exact ring traversal order.
+        const cIdx: number[] = new Array(shellCandNodes.length);
+        for (let ci = 0; ci < shellCandNodes.length; ci++) cIdx[ci] = ci;
+        if (cIdx.length > 1) cIdx.sort(cmpShellCand);
+        for (let ci = 0; ci < cIdx.length; ci++) {
+          const idx = cIdx[ci];
+          const d = shellCandDists[idx];
+          if (d > bestDist) break;
+          const nd = shellCandNodes[idx];
+          if (d === bestDist && chosenNode >= 0) {
+            ensureOrder();
+            if (bOrder[nd] >= bOrder[chosenNode]) continue;
+          }
+          if (!isBridgeBlocked(M, pts[bPt[nd]])) {
+            chosenNode = nd;
+            bestDist = d;
+          }
+        }
       }
-      const d = dist;
-      order.sort((x, y) => d[x] - d[y] || x - y);
-      let chosen = -1;
-      for (let oi = 0; oi < order.length; oi++) {
-        const k = order[oi];
-        if (dist[k] === 0) continue;
-        const V = pts[ring[k]], vx = V[0], vy = V[1];
-        const bx0 = mx < vx ? mx : vx, bx1 = mx > vx ? mx : vx;
-        const by0 = my < vy ? my : vy, by1 = my > vy ? my : vy;
-        let blocked = false;
-        let pA = pts[ring[0]];
-        for (let e = 0; e < rLen; e++) {
-          const pB = pts[ring[e + 1 < rLen ? e + 1 : 0]];
-          if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
-            if (crosses(M, V, pA, pB)) { blocked = true; break; }
-          }
-          pA = pB;
-        }
-        if (!blocked) {
-          pA = pts[hole[0]];
-          for (let e = 0; e < hLen; e++) {
-            const pB = pts[hole[e + 1 < hLen ? e + 1 : 0]];
-            if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
-              if (crosses(M, V, pA, pB)) { blocked = true; break; }
-            }
-            pA = pB;
-          }
-        }
-        if (!blocked) {
-          for (let oh = h + 1; oh < holeEntries.length; oh++) {
-            const oe = holeEntries[oh];
-            if (oe.hx1 < bx0 || oe.hx0 > bx1 || oe.hy1 < by0 || oe.hy0 > by1) continue;
-            const other = oe.hole, oLen = other.length;
-            pA = pts[other[0]];
-            for (let e = 0; e < oLen; e++) {
-              const pB = pts[other[e + 1 < oLen ? e + 1 : 0]];
-              if (!((pA[0] > bx1 && pB[0] > bx1) || (pA[0] < bx0 && pB[0] < bx0) || (pA[1] > by1 && pB[1] > by1) || (pA[1] < by0 && pB[1] < by0))) {
-                if (crosses(M, V, pA, pB)) { blocked = true; break; }
-              }
-              pA = pB;
-            }
-            if (blocked) break;
-          }
-        }
-        if (!blocked) { chosen = k; break; }
-      }
-      if (chosen < 0) {
+
+      if (chosenNode < 0) {
         if (rightwardBridge) return null;
         throw new BrepError('GEOMETRY', 'A hole is not inside its face boundary');
       }
-      const rotated = rotate(at);
-      ring = ring.slice(0, chosen + 1).concat(rotated, [mi], ring.slice(chosen));
-      for (let j = 0; j < hLen; j++) { const p = pts[hole[j]]; onRing.add(`${p[0]},${p[1]}`); }
+      const chosenPt = bPt[chosenNode];
+      eGridInsert(chosenPt, mi);
+      const ins: number[] = new Array(hLen + 2);
+      for (let q = 0; q < hLen; q++) ins[q] = hole[(at + q) % hLen];
+      ins[hLen] = mi;
+      ins[hLen + 1] = chosenPt;
+      spliceAfterNode(chosenNode, ins);
+    }
+
+    ring = new Array<number>(nodeCount);
+    let curNode = 0;
+    for (let i = 0; i < nodeCount; i++) {
+      ring[i] = bPt[curNode];
+      curNode = bNext[curNode];
     }
   }
   // The ring's points on a grid (each occurrence), so that an ear is tested against the points near it only.

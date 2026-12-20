@@ -557,6 +557,7 @@ export interface FrozenFaceMeta {
   readonly max: P3;
   nonZeroArea?: boolean;
   key?: P3;
+  cylSpan?: [number, number];
 }
 export const frozenFaceCache = new WeakMap<BrepFaceRecord, FrozenFaceMeta>();
 function cloneCachedSurf(meta: FrozenFaceMeta, face: BrepFaceRecord): Surf {
@@ -585,6 +586,7 @@ function cloneFrozenMeta(prev: FrozenFaceMeta): FrozenFaceMeta {
     max: prev.max,
     ...(prev.nonZeroArea === undefined ? {} : { nonZeroArea: prev.nonZeroArea }),
     ...(prev.key === undefined ? {} : { key: prev.key }),
+    ...(prev.cylSpan === undefined ? {} : { cylSpan: prev.cylSpan }),
   };
 }
 export function propagateFrozenFaceCache(
@@ -611,17 +613,18 @@ export function propagateFrozenFaceCache(
 function makeLazyGFace(
   solid: 0 | 1, surf: Surf, buildRegion: () => CurveRegion2, min: P3, max: P3,
   id: string, name: string | undefined, nativeRulings: readonly Curve[],
-  analytic?: AnalyticSurfaceDescriptor,
+  analytic?: AnalyticSurfaceDescriptor, rawEdges3?: readonly Curve3[],
 ): GFace {
-  let cached: CurveRegion2 | null = null;
+  let cachedRegion: CurveRegion2 | null = null;
   const f = {
     solid, surf, out: 1 as const, min, max, cuts: [] as CurveSegment2[], id,
     ...(name === undefined ? {} : { name }),
     ...(analytic === undefined ? {} : { analytic }),
     ...(nativeRulings.length ? { nativeRulings } : {}),
+    ...(rawEdges3?.length ? { rawEdges3 } : {}),
   } as GFace;
   Object.defineProperty(f, 'region', {
-    get: () => cached ?? (cached = buildRegion()),
+    get: () => cachedRegion ?? (cachedRegion = buildRegion()),
     enumerable: true,
     configurable: true,
   });
@@ -639,7 +642,18 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
     let pair = edgeCache.get(edgeId);
     if (!pair) {
       const c = edges.get(edgeId)!.curve;
-      const [t0, t1] = curveDomain(c), p = evaluateCurve(c, t0), q = evaluateCurve(c, t1);
+      const deg = c.degree, cp = c.controlPoints, w = c.weights, last = cp.length - 1;
+      let t0: number, t1: number, p: P3, q: P3;
+      if (c.kind === 'curve' && deg >= 1 && last >= deg && c.knots.length === last + deg + 2 && w.length === last + 1
+        && c.knots[0] === c.knots[deg] && c.knots[last + 1] === c.knots[last + deg + 1]
+        && w[0] === 1 && w[last] === 1) {
+        t0 = c.knots[deg]; t1 = c.knots[last + 1];
+        const p0 = cp[0], p1 = cp[last];
+        p = [p0[0], p0[1], p0[2]];
+        q = [p1[0], p1[1], p1[2]];
+      } else {
+        [t0, t1] = curveDomain(c); p = evaluateCurve(c, t0); q = evaluateCurve(c, t1);
+      }
       if (c.degree === 1 && c.controlPoints.length === 2) {
         pair = { fwd: { kind: 'line', p, q }, rev: { kind: 'line', p: q, q: p } };
       } else {
@@ -713,8 +727,17 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
       if (surf.kind === 'nurbs') for (const row of surfaceOfFace(face).controlPoints) for (const p of row) for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], p[k]); max[k] = Math.max(max[k], p[k]); }
       frozenFaceCache.set(face, { tol, exactDomainMap, surf, ...(initRef === undefined ? {} : { initRef }), min, max });
     }
+    const rawLoops = ordered.map(lid => loops.get(lid)!.coedges.map(cid => {
+      const c = coedges.get(cid)!;
+      return { k: edgeCurve3(c.edge, c.sense === 'forward'), edge: c.edge };
+    }));
+    const rawEdges3: Curve3[] = [];
+    for (let li = 0; li < rawLoops.length; li++) {
+      const loop = rawLoops[li];
+      for (let ci = 0; ci < loop.length; ci++) rawEdges3.push(loop[ci].k);
+    }
     const buildRegion = (): CurveRegion2 => {
-      let rings = ordered.map(lid => loops.get(lid)!.coedges.map(cid => { const c = coedges.get(cid)!; return map(edgeCurve3(c.edge, c.sense === 'forward'), c.edge); }));
+      let rings = rawLoops.map(loop => loop.map(({ k, edge }) => map(k, edge)));
       // A loop through a pole jumps along that side of the domain: the side joins the two ends.
       if (surf.kind === 'nurbs' && surf.poles.length) rings = rings.map(ring => ring.flatMap((seg, i) => {
         const a = segAtAny(seg, 1), b = segAtAny(ring[(i + 1) % ring.length], 0);
@@ -731,7 +754,7 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
           && nativeRulingMatches(edge.curve, face.surface as Surface, use.pcurve, roundoff)
           && nativeRulingMatches(edge.curve, peer.surface, twin.pcurve, roundoff) ? [edge.curve] : [];
       })) : [];
-    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : baseName(face.name), nativeRulings, face.analytic);
+    return makeLazyGFace(solid, surf, buildRegion, min, max, face.id, face.name === undefined ? undefined : baseName(face.name), nativeRulings, face.analytic, rawEdges3);
   });
 }
 export const inBox = (p: XY, box: readonly [XY, XY], tol: number) => p[0] >= box[0][0] - tol && p[0] <= box[1][0] + tol && p[1] >= box[0][1] - tol && p[1] <= box[1][1] + tol;
@@ -742,19 +765,47 @@ export class Refused extends BrepError { constructor(detail: string) { super('GE
 /** A parametric curve that is a segment or a circular arc (to within `tol`), as one (exact domain maps, fast arrangements). */
 export function exactly(k: Curve3, tol: number): Curve3 {
   if (k.kind !== 'param') return k;
-  const P = Array.from({ length: 17 }, (_, i) => paramAt(k, i / 16)), a = P[0], b = P[16], m = P[8];
+  const a = paramAt(k, 0), m = paramAt(k, 0.5), b = paramAt(k, 1);
   const ab = sub(b, a), l = len(ab);
-  if (l > tol && P.every(p => len(cross(sub(p, a), ab)) / l <= tol)) return { kind: 'line', p: a, q: b };
+  let p4: P3 | undefined;
+  let rest: (P3 | undefined)[] | undefined;
+  const sampleAt = (i: number): P3 => {
+    if (i === 0) return a;
+    if (i === 8) return m;
+    if (i === 16) return b;
+    if (i === 4) return p4 ?? (p4 = paramAt(k, 0.25));
+    if (!rest) rest = new Array<P3 | undefined>(17);
+    let q = rest[i];
+    if (!q) { q = paramAt(k, i / 16); rest[i] = q; }
+    return q;
+  };
+  if (l > tol && len(cross(sub(m, a), ab)) / l <= tol) {
+    const q4 = sampleAt(4);
+    if (len(cross(sub(q4, a), ab)) / l <= tol) {
+      let lineOk = true;
+      for (let i = 1; i < 16; i++) {
+        if (i === 4 || i === 8) continue;
+        if (len(cross(sub(sampleAt(i), a), ab)) / l > tol) { lineOk = false; break; }
+      }
+      if (lineOk) return { kind: 'line', p: a, q: b };
+    }
+  }
   // The circle through its ends and middle (a closed curve through a quarter instead).
   // (Turning from the start through the middle to the end; a closed curve through its quarter to its middle — taken the
   // other way round, the turn of a whole circle came out reversed, D149.)
-  const closed = len(sub(b, a)) <= tol, u = closed ? sub(P[4], a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = dot(n, n);
+  const closed = len(sub(b, a)) <= tol, u = closed ? sub(sampleAt(4), a) : sub(m, a), v = closed ? sub(m, a) : sub(b, a), n = cross(u, v), nn = dot(n, n);
   if (nn <= tol * tol * tol * tol) return k;
   const c = add(a, scale(add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / (2 * nn))), r = len(sub(a, c));
-  if (!P.every(p => Math.abs(len(sub(p, c)) - r) <= tol && Math.abs(dot(sub(p, c), unit(n))) <= tol)) return k;
+  const N = unit(n);
+  const onCircle = (p: P3): boolean => Math.abs(len(sub(p, c)) - r) <= tol && Math.abs(dot(sub(p, c), N)) <= tol;
+  if (!onCircle(a) || !onCircle(m) || !onCircle(b) || !onCircle(sampleAt(4))) return k;
+  for (let i = 1; i < 16; i++) {
+    if (i === 4 || i === 8) continue;
+    if (!onCircle(sampleAt(i))) return k;
+  }
   // CCW about the normal from the start through the curve.
-  const N = unit(n), U = unit(sub(a, c)), V = cross(N, U), ang = (p: P3) => { const d = sub(p, c); return Math.atan2(dot(d, V), dot(d, U)); };
-  let sweep = ((ang(b) % TWO_PI) + TWO_PI) % TWO_PI; const mid = ((ang(P[8]) % TWO_PI) + TWO_PI) % TWO_PI;
+  const U = unit(sub(a, c)), V = cross(N, U), ang = (p: P3) => { const d = sub(p, c); return Math.atan2(dot(d, V), dot(d, U)); };
+  let sweep = ((ang(b) % TWO_PI) + TWO_PI) % TWO_PI; const mid = ((ang(m) % TWO_PI) + TWO_PI) % TWO_PI;
   if (sweep <= tol / r || mid > sweep) sweep = len(sub(b, a)) <= tol ? TWO_PI : sweep;
   if (mid > sweep) return k;
   const arc: Curve3 = { kind: 'arc', c, n: N, r, u: U, sweep };
@@ -773,7 +824,7 @@ export function offSurface(g: { surf: Surf }, x: P3, limit: number): number {
   if (s.kind === 'nurbs') {
     const dx = Math.max(s.hullMin[0] - x[0], 0, x[0] - s.hullMax[0]), dy = Math.max(s.hullMin[1] - x[1], 0, x[1] - s.hullMax[1]), dz = Math.max(s.hullMin[2] - x[2], 0, x[2] - s.hullMax[2]), out = Math.hypot(dx, dy, dz);
     if (out > limit) return out;
-    return len(sub(to3(g, to2(g, x)), x));
+    const p = nurbsParam(s, x); return len(sub(s.ev(p[0], p[1]), x));
   }
   const d = sub(x, s.c); return Math.abs(len(sub(d, scale(s.a, dot(d, s.a)))) - s.r);
 }

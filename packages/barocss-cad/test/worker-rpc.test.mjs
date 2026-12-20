@@ -41,6 +41,8 @@ test('Issue #3361: @barocss/cad/worker executes evaluatePart, tessellate, checkB
     assert.equal(CAD_WORKER_PROTOCOL_ID, 'barocss-cad-worker-rpc');
     assert.equal(CAD_WORKER_PROTOCOL_VERSION, 1);
     assert.ok(Object.isFrozen(DEFAULT_CAD_WORKER_METHOD_NAMES));
+    assert.ok(DEFAULT_CAD_WORKER_METHOD_NAMES.includes('evaluateAndTessellatePart'));
+    assert.ok(DEFAULT_CAD_WORKER_METHOD_NAMES.includes('resetCadPartSession'));
 
     const pong = await client.ping();
     assert.deepEqual(pong, { ok: true, protocolVersion: 1 });
@@ -83,6 +85,85 @@ test('Issue #3361: @barocss/cad/worker executes evaluatePart, tessellate, checkB
     assert.equal(dxfIn.document.entities.length, 1);
     assert.equal(client.pendingCount(), 0);
     assert.equal(handler.activeJobCount(), 0);
+  } finally {
+    client.dispose();
+    handler.dispose();
+    pair.close();
+  }
+});
+
+test('CAD Studio pipeline: worker retains session Feature-DAG cache, fuses evaluateAndTessellatePart(omitBrep), and transfers ArrayBuffers detach-safely', async () => {
+  const pair = makePair();
+  const observedTransfers = [];
+  const wrappedWorkerPort = {
+    postMessage: (msg, transfer) => {
+      if (Array.isArray(transfer) && transfer.length > 0) {
+        observedTransfers.push(transfer.length);
+      }
+      pair.workerPort.postMessage(msg, transfer);
+    },
+    addEventListener: pair.workerPort.addEventListener.bind(pair.workerPort),
+    removeEventListener: pair.workerPort.removeEventListener.bind(pair.workerPort),
+    start: pair.workerPort.start?.bind(pair.workerPort),
+  };
+
+  const handler = createCadWorkerHandler(wrappedWorkerPort, {}, { maxCachedSessions: 2 });
+  const client = createCadWorkerClient(pair.clientPort);
+
+  const makeDoc = holeRadius => ({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: { r: holeRadius },
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'plate', kind: 'extrude', sketch: 'sk', height: 10 },
+      { id: 'h1', kind: 'hole', target: 'plate', center: [20, 20], radius: 4 },
+      { id: 'h2', kind: 'hole', target: 'h1', center: [42, 20], radius: { parameter: 'r' } },
+    ],
+  });
+
+  try {
+    // 1. Initial fused evaluation + tessellation with omitBrep: true
+    const first = await client.evaluateAndTessellatePart(makeDoc(5), {
+      sessionId: 'studio-tab-1',
+      omitBrep: true,
+      tessellateOptions: { segmentsPerQuarter: 8 },
+    });
+    assert.equal(first.meshes.length, 1);
+    assert.equal(first.meshes[0].id, 'h2');
+    assert.ok(first.meshes[0].mesh.positions instanceof Float64Array);
+    assert.ok(first.meshes[0].mesh.normals instanceof Float64Array);
+    assert.ok(first.meshes[0].mesh.indices instanceof Uint32Array);
+    assert.ok(first.meshes[0].mesh.indices.length > 0);
+    assert.equal('brep' in first.snapshot.outputs[0], false, 'omitBrep must strip heavy Brep graph from viewport RPC');
+    assert.ok(observedTransfers.length >= 1 && observedTransfers[0] === 3, 'positions, normals, and indices ArrayBuffers must transfer zero-copy');
+
+    // 2. Follow-up parameter edit reuses unchanged upstream features ('plate', 'h1') from worker session cache
+    const second = await client.evaluateAndTessellatePart(makeDoc(6), {
+      sessionId: 'studio-tab-1',
+      omitBrep: true,
+      tessellateOptions: { segmentsPerQuarter: 8 },
+    });
+    assert.ok(second.snapshot.recomputation.reused.includes('plate'));
+    assert.ok(second.snapshot.recomputation.reused.includes('h1'));
+    assert.ok(second.snapshot.recomputation.evaluated.includes('h2'));
+    assert.ok(second.meshes[0].mesh.positions.length > 0, 'repeated transfers must never leave cached tessellation buffers detached');
+
+    // 3. Repeating the exact same document reuses all solid features AND still transfers live mesh buffers cleanly
+    const third = await client.evaluateAndTessellatePart(makeDoc(6), {
+      sessionId: 'studio-tab-1',
+      omitBrep: true,
+    });
+    assert.ok(third.snapshot.recomputation.reused.includes('h2'));
+    assert.equal(third.meshes[0].mesh.indices.length, second.meshes[0].mesh.indices.length);
+
+    // 4. Explicit resetSession clears cached Feature-DAG state
+    const resetRes = await client.resetSession({ sessionId: 'studio-tab-1' });
+    assert.deepEqual(resetRes, { ok: true, cleared: 1 });
+    const afterReset = await client.evaluatePart(makeDoc(6), { sessionId: 'studio-tab-1' });
+    assert.equal(afterReset.recomputation.reused.length, 0);
+    assert.ok(afterReset.outputs[0].brep.faces.length > 0);
   } finally {
     client.dispose();
     handler.dispose();

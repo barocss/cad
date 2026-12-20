@@ -1,5 +1,5 @@
 import { BrepError, type Brep, type BrepCoedge } from './brep-core.js';
-import { surfaceDomain, surfaceEvaluator, surfaceEvaluatorInto, surfaceD1Into } from '../core/math.js';
+import { surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
 import { cross, dot, sub, unit } from '../core/vec3.js';
 import { type Triangle } from './brep-planar-boundary.js';
@@ -58,7 +58,6 @@ const _pa = new Float64Array(3);
 const _pb = new Float64Array(3);
 const _n0 = new Float64Array(3);
 const _n1 = new Float64Array(3);
-const _uvTmp = new Float64Array(2);
 const _rfTmp = new Float64Array(3);
 
 
@@ -267,17 +266,41 @@ export function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [numbe
     return dx * dx + dy * dy;
   };
 
-  const maxPasses = Math.min(tris.length, 64);
-  for (let pass = 0; pass < maxPasses; pass++) {
-    // Map directed edge `u->v` -> triangle index
-    const dirEdgeToTri = new Map<string, number>();
+  const stride = Math.max(1, pts.length);
+  let dirEdgeToTri: Map<number, number> | null = null;
+  const ensureEdgeMap = (): Map<number, number> => {
+    if (dirEdgeToTri) return dirEdgeToTri;
+    const m = new Map<number, number>();
     for (let t = 0; t < tris.length; t++) {
       const [a, b, c] = tris[t];
-      dirEdgeToTri.set(`${a}>${b}`, t);
-      dirEdgeToTri.set(`${b}>${c}`, t);
-      dirEdgeToTri.set(`${c}>${a}`, t);
+      m.set(a * stride + b, t);
+      m.set(b * stride + c, t);
+      m.set(c * stride + a, t);
     }
+    dirEdgeToTri = m;
+    return m;
+  };
+  const applyFlip = (m: Map<number, number>, t: number, adjIdx: number, u: number, mid: number, v: number, d: number): void => {
+    const [a0, b0, c0] = tris[t];
+    const [a1, b1, c1] = tris[adjIdx];
+    if (m.get(a0 * stride + b0) === t) m.delete(a0 * stride + b0);
+    if (m.get(b0 * stride + c0) === t) m.delete(b0 * stride + c0);
+    if (m.get(c0 * stride + a0) === t) m.delete(c0 * stride + a0);
+    if (m.get(a1 * stride + b1) === adjIdx) m.delete(a1 * stride + b1);
+    if (m.get(b1 * stride + c1) === adjIdx) m.delete(b1 * stride + c1);
+    if (m.get(c1 * stride + a1) === adjIdx) m.delete(c1 * stride + a1);
+    tris[t] = [u, mid, d];
+    tris[adjIdx] = [mid, v, d];
+    m.set(u * stride + mid, t);
+    m.set(mid * stride + d, t);
+    m.set(d * stride + u, t);
+    m.set(mid * stride + v, adjIdx);
+    m.set(v * stride + d, adjIdx);
+    m.set(d * stride + mid, adjIdx);
+  };
 
+  const maxPasses = Math.min(tris.length, 64);
+  for (let pass = 0; pass < maxPasses; pass++) {
     let flipped = false;
     for (let t = 0; t < tris.length; t++) {
       const tri = tris[t];
@@ -289,6 +312,8 @@ export function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [numbe
       // Altitude / base < 1e-5 => collinear boundary sliver
       if (a2 > 1e-5 * maxD2) continue;
 
+      const edgeMap = ensureEdgeMap();
+
       // Rotate so the longest edge is `v -> u` and `mid` is the collinear vertex between `u` and `v`.
       let u: number, mid: number, v: number;
       if (dCA >= dAB && dCA >= dBC) { u = a; mid = b; v = c; }
@@ -296,7 +321,7 @@ export function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [numbe
       else { u = c; mid = a; v = b; }
 
       // Look for adjacent triangle sharing opposite directed edge `u -> v` (i.e. `[u, v, d]`).
-      const adjIdx = dirEdgeToTri.get(`${u}>${v}`);
+      const adjIdx = edgeMap.get(u * stride + v);
       if (adjIdx === undefined || adjIdx === t) continue;
       const adj = tris[adjIdx];
       let d = -1;
@@ -310,14 +335,12 @@ export function eliminatePlanarCollinearSlivers(pts: readonly XY[], tris: [numbe
       const oAdj = orient(u, v, d);
       // Preserve sign of the non-degenerate neighbor and ensure both new triangles are strictly non-degenerate.
       if (oAdj > 0 && o1 > a2 && o2 > a2 && o1 > 1e-5 * Math.max(dist2(u, mid), dist2(mid, d), dist2(d, u)) * 0.01 && o2 > 1e-5 * Math.max(dist2(mid, v), dist2(v, d), dist2(d, mid)) * 0.01) {
-        tris[t] = [u, mid, d];
-        tris[adjIdx] = [mid, v, d];
+        applyFlip(edgeMap, t, adjIdx, u, mid, v, d);
         flipped = true;
         break;
       }
       if (oAdj < 0 && -o1 > a2 && -o2 > a2 && -o1 > 1e-7 * maxD2 && -o2 > 1e-7 * maxD2) {
-        tris[t] = [u, mid, d];
-        tris[adjIdx] = [mid, v, d];
+        applyFlip(edgeMap, t, adjIdx, u, mid, v, d);
         flipped = true;
         break;
       }

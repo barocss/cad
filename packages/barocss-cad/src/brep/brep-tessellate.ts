@@ -16,12 +16,12 @@ import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 //                      turns by more than 1.5 steps bisected conformingly
 //   other faces        refused (BrepError GEOMETRY): poles, seams inside one face, edges off the surface
 import { BrepError, type Brep, type BrepCoedge, type BrepEdge } from './brep-core.js';
-import { curveEvaluator, evaluateCurve, curveDomain, surfaceDomain, surfaceEvaluator } from '../core/math.js';
+import { curveEvaluator, curveDomain, surfaceEvaluator } from '../core/math.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import type { Point, Surface, XY } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
-import { matchesPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits, turn } from './brep-planar-boundary.js';
-import { hasDisjointSimpleRings, triangulatePolygon } from './polygon-triangulate.js';
+import { matchesPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits } from './brep-planar-boundary.js';
+import { triangulatePolygon } from './polygon-triangulate.js';
 import {
   circleOf,
   edgeParameters,
@@ -56,7 +56,6 @@ import {
   type CylinderFrame,
 } from './tessellate-cylinder.js';
 import {
-  inward,
   isSmoothPatch,
   polesOf,
   surfaceTriangles,
@@ -88,6 +87,16 @@ interface CachedFullTessellation {
   readonly edgeParameters: Map<BrepEdge, readonly number[]>;
 }
 const fullTessellations = new WeakMap<Brep, Map<number, CachedFullTessellation>>();
+
+function isDetachedBuffer(buf: ArrayBufferLike): boolean {
+  return (buf as { readonly detached?: boolean }).detached === true;
+}
+
+function hasLiveMeshBuffers(mesh: BrepMesh): boolean {
+  return !isDetachedBuffer(mesh.positions.buffer)
+    && !isDetachedBuffer(mesh.normals.buffer)
+    && !isDetachedBuffer(mesh.indices.buffer);
+}
 
 function assertValidBrepForTessellation(brep: Brep): void {
   if (
@@ -122,6 +131,7 @@ function getOrBuildFullTessellation(brep: Brep, options: BrepTessellationOptions
     && existing.facesRef === brep.faces
     && existing.edgesRef === brep.edges
     && existing.verticesRef === brep.vertices
+    && hasLiveMeshBuffers(existing.mesh)
   ) {
     return existing;
   }
@@ -148,6 +158,33 @@ function getOrBuildFullTessellation(brep: Brep, options: BrepTessellationOptions
 
 export function tessellateBrep(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh {
   return getOrBuildFullTessellation(brep, options).mesh;
+}
+
+/**
+ * Produce a `BrepMesh` whose `positions`, `normals`, and `indices` `ArrayBuffer`s are freshly owned
+ * and safe to transfer zero-copy across a Worker / `MessagePort` `postMessage(..., transfer)` boundary
+ * without detaching cached entries in `fullTessellations`.
+ */
+export function tessellateBrepForTransfer(brep: Brep, options: BrepTessellationOptions = {}): BrepMesh {
+  assertValidBrepForTessellation(brep);
+  const perQuarter = clampPerQuarter(options);
+  const existing = fullTessellations.get(brep)?.get(perQuarter);
+  if (
+    existing
+    && existing.facesRef === brep.faces
+    && existing.edgesRef === brep.edges
+    && existing.verticesRef === brep.vertices
+    && hasLiveMeshBuffers(existing.mesh)
+  ) {
+    return {
+      positions: existing.mesh.positions.slice(),
+      normals: existing.mesh.normals.slice(),
+      indices: existing.mesh.indices.slice(),
+      faces: existing.mesh.faces,
+      edges: existing.mesh.edges,
+    };
+  }
+  return tessellate(brep, options, null, null, null);
 }
 
 /** Retain the final native stations of the same mesh, including any shared-edge refinement. */
@@ -181,6 +218,7 @@ export function tessellateBrepWithParameters(brep: Brep, options: BrepTessellati
       && cached.facesRef === brep.faces
       && cached.edgesRef === brep.edges
       && cached.verticesRef === brep.vertices
+      && hasLiveMeshBuffers(cached.mesh)
     ) {
       const faces: BrepMeshFace[] = [];
       for (let i = 0; i < cached.mesh.faces.length; i++) {

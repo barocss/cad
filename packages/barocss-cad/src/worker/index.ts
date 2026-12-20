@@ -5,19 +5,25 @@ import { BarocssError, KernelError, type KernelErrorDetails, type RefusalWhere }
 import {
   CadOperationAbortError,
   isAbortError,
+  throwIfCancelled,
   withOperationCancel,
   type CadAbortSignal,
   type CadOperationProgress,
 } from '../core/cancel.js';
 import { ComputeJobCancelledError } from '../core/worker-compute-offload.js';
 import { checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
-import { tessellateBrep, type BrepMesh, type BrepTessellationOptions } from '../brep/brep-tessellate.js';
+import {
+  tessellateBrep,
+  tessellateBrepForTransfer,
+  type BrepMesh,
+  type BrepTessellationOptions,
+} from '../brep/brep-tessellate.js';
 import { exportStep, type StepExportOptions } from '../io/step.js';
 import { importGeneralIGES, type IGESGeneralImportOptions, type IGESGeneralImportResult } from '../io/iges-general-import.js';
 import { parseDxf, type DxfImportOptions, type DxfImportResult } from '../io/dxf-import.js';
 import { writeDxf, type DxfDocument, type DxfWriteOptions, type DxfWriteResult } from '../io/dxf-writer.js';
-import { evaluateCadPartAsync } from '../part/part-model.js';
-import type { CadPartDocument, CadPartEvaluationOptions, CadPartSnapshot } from '../part/part-types.js';
+import { evaluateCadPartAsync, snapshotCacheOf, type Cache } from '../part/part-model.js';
+import type { CadPartDocument, CadPartEvaluationOptions, CadPartOutput, CadPartSnapshot } from '../part/part-types.js';
 
 export type CadWorkerCheckBrepOptions = Parameters<typeof checkBrep>[1];
 
@@ -27,6 +33,8 @@ export const CAD_WORKER_PROTOCOL_VERSION = 1;
 export const DEFAULT_CAD_WORKER_METHOD_NAMES: readonly string[] = Object.freeze([
   'ping',
   'evaluateCadPart',
+  'evaluateAndTessellatePart',
+  'resetCadPartSession',
   'tessellateBrep',
   'checkBrep',
   'exportStep',
@@ -113,8 +121,14 @@ export type CadWorkerMethodHandler<TPayload = unknown, TResult = unknown> = (
 ) => TResult | Promise<TResult>;
 
 export interface CadWorkerHandlerOptions {
-  /** Include the built-in CAD kernel RPC methods (`evaluateCadPart`, `tessellateBrep`, `exportStep`, etc.). Default: `true`. */
+  /** Include the built-in CAD kernel RPC methods (`evaluateCadPart`, `evaluateAndTessellatePart`, `tessellateBrep`, etc.). Default: `true`. */
   readonly includeDefaultMethods?: boolean;
+  /** Retain per-session incremental Feature-DAG caches across `evaluateCadPart` / `evaluateAndTessellatePart` calls. Default: `true`. */
+  readonly cacheSession?: boolean;
+  /** Maximum number of distinct `sessionId` Feature-DAG caches retained by LRU eviction. Default: `8`. */
+  readonly maxCachedSessions?: number;
+  /** Transfer owned `BrepMesh` `ArrayBuffer`s (`positions`, `normals`, `indices`) zero-copy via `postMessage(..., transfer)`. Default: `true`. */
+  readonly transferMeshBuffers?: boolean;
 }
 
 export interface CadWorkerHandlerHandle {
@@ -133,6 +147,40 @@ export interface CadWorkerCallOptions {
   readonly transfer?: readonly unknown[];
 }
 
+export interface CadWorkerSessionEvalOptions {
+  /** Logical editing session key for incremental Feature-DAG cache reuse (default: `'default'`). */
+  readonly sessionId?: string;
+  /** Reuse and update the worker's session Feature-DAG cache on this call (defaults to handler `cacheSession`, `true`). */
+  readonly useSessionCache?: boolean;
+  /** Clear any prior Feature-DAG cache for `sessionId` before evaluating this call. */
+  readonly resetSessionCache?: boolean;
+}
+
+export interface CadWorkerEvaluatedPartMesh {
+  readonly id: string;
+  readonly feature: string;
+  readonly representation: CadPartOutput['representation'];
+  readonly mesh: BrepMesh;
+}
+
+export interface CadWorkerOmittedBrepOutput extends Omit<CadPartOutput, 'brep'> {
+  readonly brep?: undefined;
+}
+
+export interface CadWorkerOmittedBrepSnapshot extends Omit<CadPartSnapshot, 'outputs'> {
+  readonly outputs: readonly CadWorkerOmittedBrepOutput[];
+}
+
+export interface CadWorkerEvaluateAndTessellateResult {
+  readonly snapshot: CadPartSnapshot | CadWorkerOmittedBrepSnapshot;
+  readonly meshes: readonly CadWorkerEvaluatedPartMesh[];
+}
+
+export interface CadWorkerResetSessionResult {
+  readonly ok: true;
+  readonly cleared: number;
+}
+
 export interface CadWorkerClientOptions {
   /** Default timeout in milliseconds applied when a call does not specify `timeoutMs`. */
   readonly defaultTimeoutMs?: number;
@@ -147,8 +195,20 @@ export interface CadWorkerClient {
   ping(options?: CadWorkerCallOptions): Promise<{ readonly ok: true; readonly protocolVersion: number }>;
   evaluatePart(
     doc: CadPartDocument,
-    options?: CadWorkerCallOptions & Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'>,
+    options?: CadWorkerCallOptions & CadWorkerSessionEvalOptions & Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'>,
   ): Promise<CadPartSnapshot>;
+  evaluateAndTessellatePart(
+    doc: CadPartDocument,
+    options?: CadWorkerCallOptions &
+      CadWorkerSessionEvalOptions &
+      Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'> & {
+        readonly tessellateOptions?: BrepTessellationOptions;
+        readonly omitBrep?: boolean;
+      },
+  ): Promise<CadWorkerEvaluateAndTessellateResult>;
+  resetSession(
+    options?: CadWorkerCallOptions & { readonly sessionId?: string; readonly all?: boolean },
+  ): Promise<CadWorkerResetSessionResult>;
   tessellate(
     brep: Brep,
     options?: CadWorkerCallOptions & { readonly tessellateOptions?: BrepTessellationOptions },
@@ -318,20 +378,157 @@ interface MutableCancelSignal {
   reason: unknown;
 }
 
-function createDefaultHandlers(): Record<string, CadWorkerMethodHandler> {
+function omitOutputBrep(out: CadPartOutput): CadWorkerOmittedBrepOutput {
+  const copy: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(out)) {
+    if (k !== 'brep') copy[k] = v;
+  }
+  return Object.freeze(copy) as unknown as CadWorkerOmittedBrepOutput;
+}
+
+function collectMeshTransferBuffers(mesh: BrepMesh, out: ArrayBuffer[]): void {
+  const candidates: readonly ArrayBufferLike[] = [
+    mesh.positions.buffer,
+    mesh.normals.buffer,
+    mesh.indices.buffer,
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const buf = candidates[i];
+    if (buf instanceof ArrayBuffer && buf.byteLength > 0 && !(buf as { readonly detached?: boolean }).detached) {
+      out.push(buf);
+    }
+  }
+}
+
+function createDefaultHandlers(
+  handlerOptions: CadWorkerHandlerOptions,
+  ownedTransferables: WeakMap<object, readonly ArrayBuffer[]>,
+  sessionCaches: Map<string, Cache>,
+): Record<string, CadWorkerMethodHandler> {
+  const defaultUseCache = handlerOptions.cacheSession !== false;
+  const maxSessions = Math.max(1, Math.floor(handlerOptions.maxCachedSessions ?? 8));
+  const useTransfer = handlerOptions.transferMeshBuffers !== false;
+
+  const getSessionCache = (sessionId: string): Cache | undefined => {
+    const existing = sessionCaches.get(sessionId);
+    if (!existing) return undefined;
+    // Refresh LRU order.
+    sessionCaches.delete(sessionId);
+    sessionCaches.set(sessionId, existing);
+    return existing;
+  };
+
+  const setSessionCache = (sessionId: string, cache: Cache | undefined): void => {
+    if (!cache) return;
+    if (sessionCaches.has(sessionId)) sessionCaches.delete(sessionId);
+    sessionCaches.set(sessionId, cache);
+    while (sessionCaches.size > maxSessions) {
+      const oldest = sessionCaches.keys().next().value;
+      if (oldest === undefined) break;
+      sessionCaches.delete(oldest);
+    }
+  };
+
+  const evaluateWithSession = async (
+    doc: CadPartDocument,
+    rawOptions: (CadWorkerSessionEvalOptions & Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'>) | undefined,
+    ctx: CadWorkerHandlerContext,
+  ): Promise<CadPartSnapshot> => {
+    const {
+      sessionId = 'default',
+      useSessionCache,
+      resetSessionCache,
+      ...evalOptions
+    } = rawOptions ?? {};
+    if (resetSessionCache) {
+      sessionCaches.delete(sessionId);
+    }
+    const useCache = useSessionCache ?? defaultUseCache;
+    const prevCache = useCache ? getSessionCache(sessionId) : undefined;
+    const snapshot = await evaluateCadPartAsync(doc, prevCache, {
+      ...evalOptions,
+      signal: ctx.signal,
+      onProgress: ctx.reportProgress,
+    });
+    if (useCache) {
+      setSessionCache(sessionId, snapshotCacheOf(snapshot));
+    }
+    return snapshot;
+  };
+
   return {
     ping: () => ({ ok: true as const, protocolVersion: CAD_WORKER_PROTOCOL_VERSION }),
     evaluateCadPart: (payload, ctx) => {
-      const p = payload as { readonly doc: CadPartDocument; readonly options?: Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'> };
-      return evaluateCadPartAsync(p.doc, undefined, {
-        ...(p.options ?? {}),
-        signal: ctx.signal,
-        onProgress: ctx.reportProgress,
-      });
+      const p = payload as {
+        readonly doc: CadPartDocument;
+        readonly options?: CadWorkerSessionEvalOptions & Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'>;
+      };
+      return evaluateWithSession(p.doc, p.options, ctx);
+    },
+    evaluateAndTessellatePart: async (payload, ctx) => {
+      const p = payload as {
+        readonly doc: CadPartDocument;
+        readonly options?: CadWorkerSessionEvalOptions & Omit<CadPartEvaluationOptions, 'signal' | 'onProgress'>;
+        readonly tessellateOptions?: BrepTessellationOptions;
+        readonly omitBrep?: boolean;
+      };
+      const snapshot = await evaluateWithSession(p.doc, p.options, ctx);
+      const meshes: CadWorkerEvaluatedPartMesh[] = [];
+      const transferBuffers: ArrayBuffer[] = [];
+      const total = snapshot.outputs.length;
+      for (let i = 0; i < total; i++) {
+        throwIfCancelled(ctx.signal);
+        const out = snapshot.outputs[i];
+        const mesh = useTransfer
+          ? tessellateBrepForTransfer(out.brep, p.tessellateOptions)
+          : tessellateBrep(out.brep, p.tessellateOptions);
+        if (useTransfer) collectMeshTransferBuffers(mesh, transferBuffers);
+        meshes.push({
+          id: out.id,
+          feature: out.feature,
+          representation: out.representation,
+          mesh,
+        });
+        ctx.reportProgress({
+          stage: 'tessellate',
+          completed: i + 1,
+          total,
+          fraction: total > 0 ? (i + 1) / total : 1,
+          detail: out.id,
+        });
+      }
+      const snapshotOut: CadPartSnapshot | CadWorkerOmittedBrepSnapshot = p.omitBrep
+        ? Object.freeze({
+            ...snapshot,
+            outputs: Object.freeze(snapshot.outputs.map(omitOutputBrep)),
+          })
+        : snapshot;
+      const result: CadWorkerEvaluateAndTessellateResult = { snapshot: snapshotOut, meshes };
+      if (useTransfer && transferBuffers.length > 0) {
+        ownedTransferables.set(result, transferBuffers);
+      }
+      return result;
+    },
+    resetCadPartSession: payload => {
+      const p = (payload ?? {}) as { readonly sessionId?: string; readonly all?: boolean };
+      if (p.all || p.sessionId === undefined) {
+        const cleared = sessionCaches.size;
+        sessionCaches.clear();
+        return { ok: true as const, cleared };
+      }
+      const existed = sessionCaches.delete(p.sessionId);
+      return { ok: true as const, cleared: existed ? 1 : 0 };
     },
     tessellateBrep: payload => {
       const p = payload as { readonly brep: Brep; readonly options?: BrepTessellationOptions };
-      return tessellateBrep(p.brep, p.options);
+      if (!useTransfer) return tessellateBrep(p.brep, p.options);
+      const mesh = tessellateBrepForTransfer(p.brep, p.options);
+      const transferBuffers: ArrayBuffer[] = [];
+      collectMeshTransferBuffers(mesh, transferBuffers);
+      if (transferBuffers.length > 0) {
+        ownedTransferables.set(mesh, transferBuffers);
+      }
+      return mesh;
     },
     checkBrep: payload => {
       const p = payload as { readonly brep: Brep; readonly options?: CadWorkerCheckBrepOptions };
@@ -359,16 +556,19 @@ function createDefaultHandlers(): Record<string, CadWorkerMethodHandler> {
 /**
  * Attach a non-blocking CAD RPC handler to a Worker global scope (`self`), `MessagePort`, or
  * Node `worker_threads` `parentPort`. Automatically wires cooperative cancellation, progress
- * forwarding, and structured `KernelError` serialization.
+ * forwarding, session Feature-DAG caching, zero-copy `BrepMesh` `ArrayBuffer` transferables,
+ * and structured `KernelError` serialization.
  */
 export function createCadWorkerHandler(
   endpoint: CadWorkerEndpoint,
   customHandlers: Readonly<Record<string, CadWorkerMethodHandler>> = {},
   options: CadWorkerHandlerOptions = {},
 ): CadWorkerHandlerHandle {
+  const ownedTransferables = new WeakMap<object, readonly ArrayBuffer[]>();
+  const sessionCaches = new Map<string, Cache>();
   const registry = new Map<string, CadWorkerMethodHandler>();
   if (options.includeDefaultMethods !== false) {
-    for (const [name, fn] of Object.entries(createDefaultHandlers())) {
+    for (const [name, fn] of Object.entries(createDefaultHandlers(options, ownedTransferables, sessionCaches))) {
       registry.set(name, fn);
     }
   }
@@ -379,8 +579,41 @@ export function createCadWorkerHandler(
   const activeJobs = new Map<number, { readonly signal: MutableCancelSignal; readonly controller?: AbortController }>();
   let disposed = false;
 
-  const post = (msg: CadWorkerMessage) => {
-    if (!disposed) endpoint.postMessage(msg);
+  const post = (msg: CadWorkerMessage, rawResultValue?: unknown) => {
+    if (disposed) return;
+    if (
+      options.transferMeshBuffers !== false &&
+      msg.kind === 'result' &&
+      typeof rawResultValue === 'object' &&
+      rawResultValue !== null
+    ) {
+      const owned = ownedTransferables.get(rawResultValue);
+      if (owned && owned.length > 0) {
+        const unique: ArrayBuffer[] = [];
+        const seen = new Set<ArrayBuffer>();
+        for (let i = 0; i < owned.length; i++) {
+          const buf = owned[i];
+          if (
+            buf instanceof ArrayBuffer &&
+            buf.byteLength > 0 &&
+            !(buf as { readonly detached?: boolean }).detached &&
+            !seen.has(buf)
+          ) {
+            seen.add(buf);
+            unique.push(buf);
+          }
+        }
+        if (unique.length > 0) {
+          try {
+            endpoint.postMessage(msg, unique);
+            return;
+          } catch {
+            // Fall back to standard structured clone if a custom structural mock endpoint rejects transfer lists.
+          }
+        }
+      }
+    }
+    endpoint.postMessage(msg);
   };
 
   const unsubscribe = subscribeEndpoint(endpoint, raw => {
@@ -445,13 +678,16 @@ export function createCadWorkerHandler(
           });
           return;
         }
-        post({
-          protocol: CAD_WORKER_PROTOCOL_ID,
-          version: CAD_WORKER_PROTOCOL_VERSION,
-          kind: 'result',
-          jobId,
+        post(
+          {
+            protocol: CAD_WORKER_PROTOCOL_ID,
+            version: CAD_WORKER_PROTOCOL_VERSION,
+            kind: 'result',
+            jobId,
+            value,
+          },
           value,
-        });
+        );
       })
       .catch(err => {
         const wasCancelled = mutableSignal.aborted || signal.aborted;
@@ -478,6 +714,7 @@ export function createCadWorkerHandler(
         active.controller?.abort(active.signal.reason);
       }
       activeJobs.clear();
+      sessionCaches.clear();
       unsubscribe();
     },
   };
@@ -494,8 +731,8 @@ interface PendingRpcJob {
 
 /**
  * Create a non-blocking typed RPC client over a Web `Worker`, `MessagePort`, or Node `worker_threads`
- * port with `AbortSignal` cancellation, progress callbacks, timeouts, and structured `KernelError`
- * reconstruction.
+ * port with `AbortSignal` cancellation, progress callbacks, timeouts, session Feature-DAG reuse,
+ * fused viewport evaluation + tessellation, and structured `KernelError` reconstruction.
  */
 export function createCadWorkerClient(
   endpoint: CadWorkerEndpoint,
@@ -640,6 +877,38 @@ export function createCadWorkerClient(
       return call(
         'evaluateCadPart',
         { doc, options: evalOptions },
+        { signal, onProgress, timeoutMs, transfer },
+      );
+    },
+    evaluateAndTessellatePart: (doc, options) => {
+      const {
+        signal,
+        onProgress,
+        timeoutMs,
+        transfer,
+        tessellateOptions,
+        omitBrep,
+        ...evalOptions
+      } = options ?? {};
+      return call(
+        'evaluateAndTessellatePart',
+        {
+          doc,
+          options: evalOptions,
+          ...(tessellateOptions !== undefined ? { tessellateOptions } : {}),
+          ...(omitBrep !== undefined ? { omitBrep } : {}),
+        },
+        { signal, onProgress, timeoutMs, transfer },
+      );
+    },
+    resetSession: options => {
+      const { signal, onProgress, timeoutMs, transfer, sessionId, all } = options ?? {};
+      return call(
+        'resetCadPartSession',
+        {
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(all !== undefined ? { all } : {}),
+        },
         { signal, onProgress, timeoutMs, transfer },
       );
     },
