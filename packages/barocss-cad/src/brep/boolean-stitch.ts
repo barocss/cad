@@ -155,6 +155,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
+  const vertexOf = (x: P3) => canon(set.find(x));
   // Split at every vertex lying on a curve (T-junctions between neighbouring pieces).
   const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
   const edgeCurveOf = (rec: { k?: Curve3; curve?: Curve }): Curve3 => rec.k ?? (rec.k = curve3(rec.curve!, true));
@@ -192,7 +193,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     const R = records(z.brep), vIdx = addedVertex.get(z.brep)!; let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
     for (const loop of frozenLoops(z)) for (const c of loop) {
       if (seen.has(c.edge)) continue;
-      const e = R.edges.get(c.edge)!, a = canon(vIdx.get(e.vertices[0])!), b = canon(vIdx.get(e.vertices[1])!);
+      const e = R.edges.get(c.edge)!, a = vertexOf(R.vertices.get(e.vertices[0])!.point as P3), b = vertexOf(R.vertices.get(e.vertices[1])!.point as P3);
       if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
       const i = edges.length, lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
       edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve });
