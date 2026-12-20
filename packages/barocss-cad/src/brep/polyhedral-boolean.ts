@@ -369,7 +369,9 @@ export function booleanPolyhedra(a: Brep, b: Brep, operation: PolyhedralBooleanO
   const opId = options.id ?? `boolean-${operation}`;
   const result = stitch(kept, opId), report = checkBrep(result);
   // Solids that touch only along an edge or at a vertex give a non-manifold result; refuse it plainly.
-  if (!report.valid) throw new BrepError('TOPOLOGY', `polyhedral Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report);
+  if (!report.valid) throw new BrepError('TOPOLOGY', `polyhedral Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, {
+    diagnosticCode: 'NON_MANIFOLD_TANGENT_CONTACT', measured: 0, limit: 1e-6, unit: 'mm', context: { contactKind: 'non-manifold-edge-pinch', minClearanceMM: 1e-6 },
+  });
   return attachBooleanLineage(result, a, b, opId, operation);
 }
 

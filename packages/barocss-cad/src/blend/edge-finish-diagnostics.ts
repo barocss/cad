@@ -78,7 +78,8 @@ export function refuseIfTangentEdge(e: Edge, uses: readonly Use[]): void {
  * construction runs, matching `fillet`'s typed `TANGENT_FACES` refusal.
  */
 export function guardTangentEdges(body: Brep, names: readonly string[]): void {
-  const byName = new Map(body.edges.map(e => [e.name, e]));
+  const byName = new Map<string | undefined, Edge>();
+  for (const e of body.edges) { byName.set(e.id, e); if (e.name) byName.set(e.name, e); }
   const selected: Edge[] = [], selectedIds = new Set<string>();
   for (const name of names) {
     const e = byName.get(name);
@@ -108,12 +109,29 @@ export function contactLeavesFaceDiagnostic(edgeName: string | undefined, size: 
     ? { diagnosticCode: 'CONTACT_LEAVES_FACE', entityIds: [edgeName], measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' }
     : { diagnosticCode: 'CONTACT_LEAVES_FACE', measured: size, unit: 'mm', recoveryHint: 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.' };
 }
-export function radiusExceedsFaceDiagnostic(entityIds: string | readonly string[], measured: number, limit: number, recoveryHint?: string): KernelDiagnostic {
+export function radiusExceedsFaceDiagnostic(entityIds: string | readonly string[], measured: number, limit: number, recoveryHint?: string, extraContext?: Readonly<Record<string, unknown>>): KernelDiagnostic {
   const ids = typeof entityIds === 'string' ? [entityIds] : entityIds;
   const hint = recoveryHint ?? 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.';
-  return Number.isFinite(limit) && limit > 0
-    ? { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: ids, measured, limit: +limit.toFixed(6), unit: 'mm', recoveryHint: hint }
-    : { diagnosticCode: 'RADIUS_EXCEEDS_FACE', entityIds: ids, measured, unit: 'mm', recoveryHint: hint };
+  if (Number.isFinite(limit) && limit > 0) {
+    const safeMax = +limit.toFixed(6);
+    return {
+      diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+      entityIds: ids,
+      measured,
+      limit: safeMax,
+      unit: 'mm',
+      recoveryHint: hint,
+      context: { safeMax, ...(extraContext ?? {}) },
+    };
+  }
+  return {
+    diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+    entityIds: ids,
+    measured,
+    unit: 'mm',
+    recoveryHint: hint,
+    ...(extraContext ? { context: extraContext } : {}),
+  };
 }
 export function vertexBlendDiagnostic(edgeName: string | undefined): KernelDiagnostic {
   return edgeName

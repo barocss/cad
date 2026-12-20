@@ -816,7 +816,9 @@ export function brepFromPrismatic(solid: PrismaticSolid, options: { readonly id?
           || !isTangentCrescentPinchAt(f.cap.region, P[p], tol)
         )
       ) {
-        throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`);
+        throw new BrepError('GEOMETRY', `the solid touches itself along the vertical line at (${P[p].map(x => +x.toFixed(4))}): two of its walls meet there from outside each other`, undefined, undefined, {
+          diagnosticCode: 'NON_MANIFOLD_TANGENT_CONTACT', measured: 0, limit: 1e-6, unit: 'mm', location: [P[p][0], P[p][1], f.cap.z], context: { contactKind: 'tangent-surface-self-touch', minClearanceMM: 1e-6 },
+        });
       }
     }
   }

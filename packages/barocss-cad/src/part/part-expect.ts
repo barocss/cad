@@ -4,6 +4,8 @@
 // it) the feature refuses, typed ([REFERENCE_MOVED]), when the name now resolves to other geometry — never building on
 // another edge. Without `expect` nothing here runs.
 import type { Brep, BrepFace } from '../brep/brep-core.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
+import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { revolutionOf } from '../nurbs/surfaces/surface-revolution.js';
@@ -45,7 +47,7 @@ export function storedNames(f: { readonly kind: string } & Record<string, unknow
   if (f.kind === 'ruled-surface' || f.kind === 'extend-surface') {
     return { names: Array.isArray(f.edges) ? f.edges.filter((x): x is string => typeof x === 'string') : [], edges: true };
   }
-  if (f.kind === 'offset-face' || f.kind === 'delete-face' || f.kind === 'replace-face' || f.kind === 'cell-grid') return { names: typeof f.face === 'string' ? [f.face] : [], edges: false };
+  if (f.kind === 'hole' || f.kind === 'offset-face' || f.kind === 'delete-face' || f.kind === 'replace-face' || f.kind === 'cell-grid') return { names: typeof f.face === 'string' ? [f.face] : [], edges: false };
   if (f.kind === 'shell-walls') return {
     names: f.walls && typeof f.walls === 'object'
       ? [
@@ -142,8 +144,23 @@ export function faceSignatures(brep: Brep, nativePlanar = false, logicalFaces?: 
       groupAreas.set(name, total);
       continue;
     }
-    // (Under its name, and its base name as the display shows a face numbered #k when it is the only one.)
-    for (const name of face.name.split('+')) { out.set(name, sig); const base = name.replace(/#\d+$/, ''); if (!out.has(base)) out.set(base, sig); }
+    // (Under its name, and its area-weighted base name for split periodic #1/#2 seam halves as Studio's display merges them.)
+    for (const name of face.name.split('+')) {
+      out.set(name, sig);
+      const base = name.replace(/#\d+$/, '');
+      if (base !== name) {
+        const previous = out.get(base);
+        const total = (groupAreas.get(base) ?? 0) + area;
+        if (previous && total > 0) {
+          const fraction = area / total;
+          const blend = (axis: number) => previous.at[axis] + fraction * (sig.at[axis] - previous.at[axis]);
+          out.set(base, { ...sig, at: [blend(0), blend(1), blend(2)] });
+        } else {
+          out.set(base, sig);
+        }
+        groupAreas.set(base, total);
+      }
+    }
   }
   return out;
 }
@@ -165,13 +182,16 @@ function radiusOf(face: BrepFace): number | undefined {
  * expectation, or (b) another one alike it is clearly nearer the expectation (at half the named one's distance or less).
  * A name not on the body is left to the feature's own refusal.
  */
-export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edges: boolean, kind: string, fail: (code: CadPartErrorCode, detail: string) => never, logicalFaces?: ReadonlyMap<string, { readonly name: string }>): void {
+export function checkExpected(brep: Brep, expect: ReadonlyMap<string, Sig>, edges: boolean, kind: string, fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never, logicalFaces?: ReadonlyMap<string, { readonly name: string }>): void {
   const sigs = edges ? edgeSignatures(brep) : faceSignatures(brep, kind === 'offset-face' || kind === 'replace-face' || kind === 'transform-face', logicalFaces), what = edges ? 'edge' : 'face';
+  const failMoved = (name: string, old: Sig, now: Sig, why: string) =>
+    fail('REFERENCE', moved(kind, what, name, old, now, why), buildBrokenReferenceDiagnostic(brep, what, name, { expected: old, diagnosticCode: 'REFERENCE_MOVED', featureKind: kind, excludeId: name }));
   for (const [name, old] of expect) {
     const now = sigs.get(name); if (!now) continue;
-    if (!alike(old, now, edges)) fail('REFERENCE', moved(kind, what, name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way'));
+    if (!alike(old, now, edges)) failMoved(name, old, now, old.kind !== now.kind ? `; it is a ${now.kind} ${what} now, was ${old.kind}` : old.radius !== now.radius ? `; its radius ${now.radius ?? 'none'}, was ${old.radius ?? 'none'}` : '; it faces another way');
     const d = dist(now.at, old.at);
-    for (const [other, s] of sigs) if (other !== name && d > 0 && alike(old, s, edges) && CLEARLY_NEARER * dist(s.at, old.at) <= d) fail('REFERENCE', moved(kind, what, name, old, now, `; ${other} is at ${fmt(s.at)}`));
+    const baseName = name.replace(/#\d+$/, '');
+    for (const [other, s] of sigs) if (other !== name && other.replace(/#\d+$/, '') !== baseName && d > 0 && alike(old, s, edges) && CLEARLY_NEARER * dist(s.at, old.at) <= d) failMoved(name, old, now, `; ${other} is at ${fmt(s.at)}`);
   }
 }
 const moved = (kind: string, what: string, name: string, old: Sig, now: Sig, why: string) => `[REFERENCE_MOVED] ${kind} ${what} ${name} is no longer the ${what} it named (was at ${fmt(old.at)}, now at ${fmt(now.at)}${why})`;

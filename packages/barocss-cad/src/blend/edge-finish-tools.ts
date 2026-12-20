@@ -211,7 +211,7 @@ export function translationalTool(body: Brep, e: Brep['edges'][number], uses: Us
     fs = filletSection([0, 0], sec[0], sec[1], size, size * 0.5, e.name ?? e.id, scaleMM);
     label = `a fillet of ${size} mm`;
   }
-  fitsFaces(body, e, uses, { kind: 'straight', P, d: along, u, v, L }, sec, [0, 0], fs.contacts, label, scaleMM, fs.convex);
+  fitsFaces(body, e, uses, { kind: 'straight', P, d: along, u, v, L }, sec, [0, 0], fs.contacts, label, scaleMM, fs.convex, size);
   // Past each end, as a straight edge's tool.
   const t = Math.max(...fs.contacts.map(c => Math.hypot(c[0], c[1]))), extent = (t + 2 * fs.g) * 2, zq = dot(sub(Q, P), z);
   const [z0, z1] = zq > 0 ? [-reach[0] * extent, L + reach[1] * extent] : [-L - reach[1] * extent, reach[0] * extent];
@@ -221,6 +221,19 @@ export function translationalTool(body: Brep, e: Brep['edges'][number], uses: Us
 }
 
 /** The least ρ (first coordinate) of a closed profile of lines and arcs: its points, and each arc's leftmost point when it passes it. */
+function circleAxisDiagnostic(id: string, kind: EdgeFinishKind, size: number, t: number, R: number): KernelDiagnostic {
+  const safeMax = +(t > 0 ? size * (R / t) : R).toFixed(6), rad = +R.toFixed(6);
+  return {
+    diagnosticCode: 'RADIUS_EXCEEDS_CIRCLE',
+    entityIds: [id],
+    measured: +size.toFixed(6),
+    limit: safeMax,
+    unit: 'mm',
+    recoveryHint: `Use a ${kind} size strictly smaller than ${safeMax} mm.`,
+    context: { safeMax, circleRadiusMM: rad },
+  };
+}
+
 function leastRho(profile: readonly ProfileSegmentInput[]): number {
   let least = Infinity;
   profile.forEach((s, i) => {
@@ -420,14 +433,14 @@ export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P
   } else {
     fs = filletSection(X, sec[0], sec[1], size, size * 0.5, e.name ?? e.id, scaleMM);
     for (let k = 0; k < 8 && leastRho(fs.profile) < -1e-9 * R; k++) fs = filletSection(X, sec[0], sec[1], size, fs.g / 2, e.name ?? e.id, scaleMM);
-    if (leastRho(fs.profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the fillet reaches the axis`);
+    if (leastRho(fs.profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the fillet reaches the axis`, circleAxisDiagnostic(e.name ?? e.id, kind, size, size, R));
   }
   const circleChart: Chart = { kind: 'circle', c: centre, a: axis, er0, et0, sweep };
   const supportTurnAwayIdx = kind === 'fillet' && closed && !fs.convex
     ? concaveSupportTurnAwayIndex(body, e, uses, circleChart, sec, X, fs.contacts, scaleMM)
     : -1;
   if (supportTurnAwayIdx < 0) {
-    fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex);
+    fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex, size);
   }
   // Snap points within rounding of the axis onto it.
   const snap = (x: XY): XY => [Math.abs(x[0]) <= 1e-9 * R ? 0 : x[0], x[1]];
@@ -460,7 +473,7 @@ export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P
         // Fall through to canonical RADIUS_EXCEEDS_FACE refusal below.
       }
     }
-    fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex);
+    fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex, size);
   }
   return { brep: taggedTool, convex: fs.convex };
 }
@@ -578,14 +591,14 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
 
   let supportTurnAwayIdx = -1;
   if (!cliffTags) {
-    if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`);
-    if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`);
+    if (tip < 1e-9 * R) refuse('PARAMETER', `edge ${e.name}: a ${kind} of ${+t.toFixed(6)} mm does not fit inside a circle of radius ${+R.toFixed(6)} mm (a full round, as large as the circle, is not supported yet)`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
+    if (minRho(profile) < -1e-9 * R) refuse('PARAMETER', `edge ${e.name}: the ${kind} reaches the axis`, circleAxisDiagnostic(e.name ?? e.id, kind, size, t, R));
     supportTurnAwayIdx = kind === 'fillet' && closed && !convex
       ? concaveSupportTurnAwayIndex(body, e, uses, ch, sec, [R, 0], contacts, scaleMM)
       : -1;
     // It must fit on both faces (D88): its contacts, leg along each face from the edge, within their true reach.
     if (supportTurnAwayIdx < 0) {
-      fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex);
+      fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
     }
   }
   // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
@@ -620,7 +633,7 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
         // Fall through to canonical RADIUS_EXCEEDS_FACE refusal below.
       }
     }
-    fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex);
+    fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
   }
   return { brep: resultTool, convex };
 }

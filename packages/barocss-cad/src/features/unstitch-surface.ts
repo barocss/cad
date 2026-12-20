@@ -216,11 +216,16 @@ export function unstitchSurfaceSheet(options: UnstitchSurfaceSheetOptions): Unst
   } else {
     const selectedSet = new Set<string>();
     for (const refName of requested) {
-      const matched = src.faces.find(f => f.name === refName || f.id === refName);
-      if (!matched) {
+      let matched = src.faces.filter(f => f.name === refName || f.id === refName);
+      if (!matched.length) {
+        matched = src.faces.filter(
+          f => typeof f.name === 'string' && f.name.startsWith(refName + '#') && /^#\d+$/.test(f.name.slice(refName.length)),
+        );
+      }
+      if (!matched.length) {
         throw new UnstitchSurfaceError('REFERENCE', `face "${refName}" not found on target body`);
       }
-      selectedSet.add(matched.id);
+      for (const f of matched) selectedSet.add(f.id);
     }
     detachedIds = src.faces.filter(f => selectedSet.has(f.id)).map(f => f.id);
     remainingIds = src.faces.filter(f => !selectedSet.has(f.id)).map(f => f.id);

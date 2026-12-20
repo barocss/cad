@@ -1,4 +1,7 @@
 import { checkBrep } from '../brep/brep-core.js';
+import { nonManifoldContactDiagnostic } from '../brep/boolean-geometry.js';
+import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
+import { expectOf } from './part-expect.js';
 import { brepFromPrismatic, prismaticFromProfile } from '../features/prismatic-solid.js';
 import { locateInRegion, segDistance, type XY } from '../brep/curved-arrangement.js';
 import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
@@ -107,7 +110,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
     const rep = checkBrep(ob, { strict: true });
     if (!rep.valid) {
       const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
-      if (fatal) fail('GEOMETRY', `hole produced an invalid solid: ${fatal}`);
+      if (fatal) fail('GEOMETRY', `hole produced an invalid solid: ${fatal}`, nonManifoldContactDiagnostic('tangent-surface-self-touch'));
     }
   };
   const checkHoleCut = (src: Part, out: Solid, where: string): void => {
@@ -124,6 +127,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
   const explicitAxis = f.axis === undefined ? null : axisOf(f.axis);
   const named = f.face === undefined ? null : f.face;
   if (named !== null && (typeof named !== 'string' || !named)) fail('INPUT', 'face must be a face name');
+  const holeExpect = expectOf(f, fail);
   const given = f.side;
   if (given !== undefined && given !== 'min' && given !== 'max') fail('INPUT', 'side must be min or max');
   const csk = f.countersink === undefined ? null : dim(f.countersink as CadPartDim, 'countersink', true);
@@ -246,7 +250,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
         let faceAt: number | null = null;
         if (named !== null) {
           const match = targetBreps[0].faces.find(x => x.name === named || (x.name ?? '').split('#')[0] === named);
-          if (!match) return fail('REFERENCE', `no face ${named} on the target`);
+          if (!match) return fail('REFERENCE', `no face ${named} on the target`, buildBrokenReferenceDiagnostic(targetBreps[0], 'face', named, { expected: holeExpect?.get(named), featureKind: 'hole' }));
           const g = holeFaceGeometry(match);
           if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
           faceAt = dot(sub(g.o, pf.o), n);
@@ -265,7 +269,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
           sFaceStart = side === 'max' ? -faceAt : faceAt;
         }
       } else {
-        const start = named === null ? null : resolveHoleFace(targetBreps[0], named, explicitAxis, fail);
+        const start = named === null ? null : resolveHoleFace(targetBreps[0], named, explicitAxis, fail, holeExpect?.get(named));
         if (start?.kind === 'oblique') {
           if (given !== undefined) fail('INPUT', `side ${given} cannot be used with oblique face ${named}, which drills inward along its normal`);
           drillDir = scale(start.normal, -1);
@@ -499,7 +503,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       let faceSide: 'min' | 'max' | null = null;
       if (named !== null) {
         const match = targetBrep.faces.find(x => x.name === named || (x.name ?? '').split('#')[0] === named);
-        if (!match) return fail('REFERENCE', `no face ${named} on the target`);
+        if (!match) return fail('REFERENCE', `no face ${named} on the target`, buildBrokenReferenceDiagnostic(targetBrep, 'face', named, { expected: holeExpect?.get(named), featureKind: 'hole' }));
         const g = holeFaceGeometry(match);
         if (g.kind !== 'plane' || Math.abs(Math.abs(dot(g.n, n)) - 1) > 1e-6) return fail('SELECTION', `${named} is not parallel to the hole plane`);
         faceAt = dot(sub(g.o, o), n);
@@ -534,7 +538,7 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
     // face's outward normal — cardinal ±X/±Y/±Z or any oblique planar face (#1168). From a named face the tool
     // reaches past it by 1 % of the depth, at most 1 mm, and at most half the free space above the face over the
     // hole (D148b: a lip or an overhang there stays whole); from the extreme, 1 mm as before.)
-    const start = named === null ? null : resolveHoleFace(brepOf(p, at), named, explicitAxis, fail);
+    const start = named === null ? null : resolveHoleFace(brepOf(p, at), named, explicitAxis, fail, holeExpect?.get(named));
     if (start?.kind === 'oblique') {
       if (given !== undefined) fail('INPUT', `side ${given} cannot be used with oblique face ${named}, which drills inward along its normal`);
       const { origin, uAxis, vAxis, normal, planeDist } = start;

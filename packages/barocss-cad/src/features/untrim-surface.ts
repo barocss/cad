@@ -126,7 +126,12 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   const targetFaceIds = new Set<string>();
   if (requested.length) {
     for (const sel of requested) {
-      const matched = src.faces.filter(f => f.name === sel || f.id === sel);
+      let matched = src.faces.filter(f => f.name === sel || f.id === sel);
+      if (!matched.length) {
+        matched = src.faces.filter(
+          f => typeof f.name === 'string' && f.name.startsWith(sel + '#') && /^#\d+$/.test(f.name.slice(sel.length)),
+        );
+      }
       if (!matched.length) {
         throw new UntrimSurfaceError('REFERENCE', `face "${sel}" was not found on the target body`);
       }

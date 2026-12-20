@@ -292,6 +292,7 @@ export function clearanceAbove(brep: Brep, k: number, dir: 1 | -1, face: number,
 type HoleStart =
   | { readonly kind: 'cardinal'; readonly axis: CadPartAxis; readonly k: number; readonly at: number; readonly side: 'min' | 'max' }
   | { readonly kind: 'oblique'; readonly origin: Point; readonly uAxis: Point; readonly vAxis: Point; readonly normal: Point; readonly planeDist: number };
+import { buildBrokenReferenceDiagnostic, type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
 export function holeFaceGeometry(face: BrepFace) {
   const scaleMM = face.surface.kind === 'surface' ? Math.max(1, geometryScaleMM(...face.surface.controlPoints)) : 1;
   return faceGeometry(face, scaleMM);
@@ -303,10 +304,10 @@ export function holeFaceGeometry(face: BrepFace) {
  * cardinal normals (±X, ±Y, ±Z) resolve to the corresponding coordinate axis and side; arbitrary oblique
  * planar faces resolve to a canonical right-handed plane frame (horizontal uAxis, up-slope vAxis, outward normal).
  */
-export function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartAxis | null, fail: (code: CadPartErrorCode, detail: string) => never): HoleStart {
+export function resolveHoleFace(brep: Brep, name: string, explicitAxis: CadPartAxis | null, fail: (code: CadPartErrorCode, detail: string, diagnostic?: KernelDiagnostic) => never, expectedHint?: BrokenReferenceExpectedHint): HoleStart {
   const exact = brep.faces.filter(x => x.name === name);
   const matched = exact.length ? exact : brep.faces.filter(x => (x.name ?? '').split('#')[0] === name);
-  if (!matched.length) return fail('REFERENCE', `no face ${name} on the target`);
+  if (!matched.length) return fail('REFERENCE', `no face ${name} on the target`, buildBrokenReferenceDiagnostic(brep, 'face', name, { expected: expectedHint, featureKind: 'hole' }));
   let baseOrigin: Point | null = null, baseNormal: Point | null = null;
   for (const face of matched) {
     const g = holeFaceGeometry(face);

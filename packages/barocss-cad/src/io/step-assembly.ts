@@ -19,15 +19,8 @@ import {
   writeValidationProperties,
   writeValidationPropertyValues,
 } from './step-internal.js';
-import {
-  composeStepPlacement,
-  hasStepAssemblyStructure,
-  readStepSchema,
-  resolveStepAssemblyGraph,
-  STEP_IDENTITY_PLACEMENT,
-  type StepPlacement,
-  type StepSchema,
-} from './step-assembly-graph-internal.js';
+import { readStepSchema, resolveStepAssemblyGraph, composeStepPlacement, hasStepAssemblyStructure, STEP_IDENTITY_PLACEMENT, type StepPlacement, type StepSchema } from './step-assembly-graph-internal.js';
+import { writeSurfaceColours } from './step-colours.js';
 import { importStepSolidsFromData, parseStepData, stepFrameOf, stepRefuse } from './step-import.js';
 import { resolveStepLengthScaleToMM, scaleStepDataToMillimetres } from './step-length-unit-internal.js';
 import type { StepExportOptions } from './step.js';
@@ -201,6 +194,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
   }
   const written = new Map<string, WrittenDef>();
   const allProducts: string[] = [];
+  const colours = new Map<string, string>();
 
   for (const def of reachableDefs) {
     const idLabel = unicodeNameText(def.id);
@@ -218,6 +212,13 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
     const surfaces: string[] = [];
     for (const brep of prep.breps) {
       const shapes = b.shapesOf(brep);
+      const bodyHex = options.surfaceColour ? options.surfaceColour(brep) : brep.bodies[0]?.color;
+      if (bodyHex) for (const item of [...shapes.solids, ...shapes.surfaces]) colours.set(item, bodyHex);
+      for (const face of brep.faces) {
+        const faceHex = options.surfaceColour ? options.surfaceColour(brep, face) : face.color;
+        const stepRef = shapes.faceIds.get(face.id);
+        if (faceHex && stepRef) colours.set(stepRef, faceHex);
+      }
       solids.push(...shapes.solids);
       surfaces.push(...shapes.surfaces);
     }
@@ -262,6 +263,7 @@ export function exportStepAssembly(assembly: StepAssemblyInput, options: StepAss
   }
 
   add_(`PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(${allProducts.join(',')}))`);
+  writeSurfaceColours(add_, context, colours);
 
   // Emit ordered NEXT_ASSEMBLY_USAGE_OCCURRENCE + ITEM_DEFINED_TRANSFORMATION + CONTEXT_DEPENDENT_SHAPE_REPRESENTATION.
   for (const def of reachableDefs) {

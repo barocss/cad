@@ -31,6 +31,7 @@ export interface SemanticEntityInvariantSignature {
   readonly neighborKinds: readonly string[];
   readonly neighborNormals: readonly Point[];
   readonly adjacentEntityIds: readonly string[];
+  readonly bounds?: { readonly min: Point; readonly max: Point };
 }
 
 export interface SemanticTnpScoreBreakdown {
@@ -48,6 +49,9 @@ export interface SemanticTnpRebindCandidate {
   readonly score: number;
   readonly breakdown: SemanticTnpScoreBreakdown;
   readonly centroidDistanceMM: number;
+  readonly centroid: Point;
+  readonly normal: Point | null;
+  readonly bounds: { readonly min: Point; readonly max: Point };
 }
 
 export interface SemanticTnpHealOptions {
@@ -220,21 +224,35 @@ function estimateEdgeLengthMM(edge: BrepEdge): number {
 function estimateFaceAreaAndCentroid(
   face: BrepFace,
   index: BrepTopologyIndex,
-): { readonly centroid: Point; readonly areaMM2: number } {
+): { readonly centroid: Point; readonly areaMM2: number; readonly bounds: { readonly min: Point; readonly max: Point } } {
   const polygon: Point[] = [];
-  if (face.loops.length > 0) {
-    const outer = index.loopById.get(face.loops[0]);
-    if (outer) {
-      for (let ci = 0; ci < outer.coedges.length; ci++) {
-        const coedge = index.coedgeById.get(outer.coedges[ci]);
-        if (!coedge) continue;
-        const edge = index.edgeById.get(coedge.edge);
-        if (!edge) continue;
-        const [t0, t1] = curveDomain(edge.curve);
-        const startT = coedge.sense === 'forward' ? t0 : t1;
-        const midT = 0.5 * (t0 + t1);
-        polygon.push(evaluateCurve(edge.curve, startT));
-        polygon.push(evaluateCurve(edge.curve, midT));
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const grow = (p: Point) => {
+    if (p[0] < minX) minX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[2] < minZ) minZ = p[2];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] > maxY) maxY = p[1];
+    if (p[2] > maxZ) maxZ = p[2];
+  };
+  for (let li = 0; li < face.loops.length; li++) {
+    const lp = index.loopById.get(face.loops[li]);
+    if (!lp) continue;
+    for (let ci = 0; ci < lp.coedges.length; ci++) {
+      const coedge = index.coedgeById.get(lp.coedges[ci]);
+      if (!coedge) continue;
+      const edge = index.edgeById.get(coedge.edge);
+      if (!edge) continue;
+      const [t0, t1] = curveDomain(edge.curve);
+      const startT = coedge.sense === 'forward' ? t0 : t1;
+      const midT = 0.5 * (t0 + t1);
+      const p0 = evaluateCurve(edge.curve, startT);
+      const pm = evaluateCurve(edge.curve, midT);
+      grow(p0);
+      grow(pm);
+      if (li === 0) {
+        polygon.push(p0, pm);
       }
     }
   }
@@ -255,9 +273,11 @@ function estimateFaceAreaAndCentroid(
       let sy = 0;
       let sz = 0;
       for (let i = 0; i < count; i++) {
-        sx += pos[i * 3];
-        sy += pos[i * 3 + 1];
-        sz += pos[i * 3 + 2];
+        const p: Point = [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
+        grow(p);
+        sx += p[0];
+        sy += p[1];
+        sz += p[2];
       }
       centroid = [sx / count, sy / count, sz / count];
     } else {
@@ -266,8 +286,12 @@ function estimateFaceAreaAndCentroid(
   } else {
     const dom = surfaceDomain(face.surface);
     centroid = evaluateSurface(face.surface, 0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]));
+    grow(centroid);
   }
-  return { centroid, areaMM2 };
+  const bounds = Number.isFinite(minX)
+    ? { min: [minX, minY, minZ] as Point, max: [maxX, maxY, maxZ] as Point }
+    : { min: centroid, max: centroid };
+  return { centroid, areaMM2, bounds };
 }
 
 function descriptorNormalOrAxis(desc: AnalyticSurfaceDescriptor | null | undefined): Point | undefined {
@@ -343,7 +367,7 @@ export function areCoaxialSeamTwins(
 
 function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
   const desc = analyticOfFace(face);
-  const { centroid, areaMM2 } = estimateFaceAreaAndCentroid(face, index);
+  const { centroid, areaMM2, bounds } = estimateFaceAreaAndCentroid(face, index);
   const relativeCentroid = normalizePointToBox(centroid, index.min, index.max);
   const surfaceKind = desc ? desc.kind : (face.surface.kind === 'facets' ? 'facet' : 'nurbs');
   const normalOrAxis = descriptorNormalOrAxis(desc);
@@ -381,6 +405,7 @@ function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex)
     neighborKinds,
     neighborNormals,
     adjacentEntityIds: adjIds,
+    bounds,
   };
 }
 
@@ -389,6 +414,18 @@ function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex)
   const p0 = evaluateCurve(edge.curve, t0);
   const pMid = evaluateCurve(edge.curve, 0.5 * (t0 + t1));
   const p1 = evaluateCurve(edge.curve, t1);
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (let s = 0; s <= 4; s++) {
+    const pt = evaluateCurve(edge.curve, t0 + ((t1 - t0) * s) / 4);
+    if (pt[0] < minX) minX = pt[0];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[2] < minZ) minZ = pt[2];
+    if (pt[0] > maxX) maxX = pt[0];
+    if (pt[1] > maxY) maxY = pt[1];
+    if (pt[2] > maxZ) maxZ = pt[2];
+  }
+  const bounds = { min: [minX, minY, minZ] as Point, max: [maxX, maxY, maxZ] as Point };
   const lengthMM = estimateEdgeLengthMM(edge);
   const chordDir = safeUnitPoint(sub(p1, p0));
   const surfaceKind = edge.curve.degree === 1 ? 'line' : 'curve';
@@ -430,6 +467,7 @@ function captureEdgeSignatureFromIndex(edge: BrepEdge, index: BrepTopologyIndex)
     neighborKinds,
     neighborNormals,
     adjacentEntityIds: adjFaceIds,
+    bounds,
   };
 }
 
@@ -622,6 +660,9 @@ function scoreSemanticCandidate(
       totalScore,
     },
     centroidDistanceMM,
+    centroid: candidate.centroid,
+    normal: candidate.normalOrAxis ?? null,
+    bounds: candidate.bounds ?? { min: candidate.centroid, max: candidate.centroid },
   };
 }
 
@@ -675,6 +716,28 @@ function buildHealingDiagnostic(
         margin,
         candidateCount: topCandidates.length,
         topBreakdown: topCandidates[0]?.breakdown ?? null,
+        candidates: topCandidates.map(c => ({
+          id: c.entityName ?? c.entityId,
+          entityId: c.entityId,
+          ...(c.entityName !== undefined ? { name: c.entityName } : {}),
+          score: Number(c.score.toFixed(6)),
+          centroid: c.centroid,
+          normal: c.normal,
+          bounds: c.bounds,
+        })),
+      },
+      brokenReference: {
+        missingTargetId: originalRef,
+        expectedKind: kind,
+        candidates: topCandidates.map(c => ({
+          id: c.entityName ?? c.entityId,
+          entityId: c.entityId,
+          ...(c.entityName !== undefined ? { name: c.entityName } : {}),
+          score: Number(c.score.toFixed(6)),
+          centroid: c.centroid,
+          normal: c.normal,
+          bounds: c.bounds,
+        })),
       },
     },
   };

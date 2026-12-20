@@ -1,6 +1,7 @@
 // Shared tolerances, types, 2D/3D curve & surface mapping utilities, face extraction, and source tracing for analytic booleans.
 import { resolveCollapseTolerance } from '../core/kernel-ssot-utils.js';
 import { type BrepFace, type Brep, BrepError, nurbsOf as surfaceOfFace } from './brep-core.js';
+import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import { nativeRulingMatches } from './native-chart-boundary.js';
 import type { BooleanStrategyFaceSource } from './boolean-strategies.js';
@@ -759,9 +760,23 @@ export function facesOf(brep: Brep, solid: 0 | 1, tol: number, exactDomainMap = 
 }
 export const inBox = (p: XY, box: readonly [XY, XY], tol: number) => p[0] >= box[0][0] - tol && p[0] <= box[1][0] + tol && p[1] >= box[0][1] - tol && p[1] <= box[1][1] + tol;
 export const overlaps = (A: [number, number][], B: [number, number][]) => A.flatMap(([a0, a1]) => B.flatMap(([b0, b1]) => { const lo = Math.max(a0, b0), hi = Math.min(a1, b1); return hi > lo ? [[lo, hi] as [number, number]] : []; }));
+export function nonManifoldContactDiagnostic(
+  contactKind: 'tangent-surface-self-touch' | 'non-manifold-edge-pinch' | 'non-manifold-vertex-pinch',
+  location?: readonly [number, number, number],
+): KernelDiagnostic {
+  return {
+    diagnosticCode: 'NON_MANIFOLD_TANGENT_CONTACT',
+    measured: 0,
+    limit: 1e-6,
+    unit: 'mm',
+    ...(location ? { location } : {}),
+    recoveryHint: 'Offset tool by >= 1e-6 mm to avoid zero-thickness contact.',
+    context: { contactKind, minClearanceMM: 1e-6 },
+  };
+}
 export class DegenerateRays extends BrepError { constructor() { super('GEOMETRY', 'analytic Boolean: every test ray was degenerate'); } }
-export class StitchIncidenceError extends BrepError { constructor(detail: string) { super('TOPOLOGY', detail); } }
-export class Refused extends BrepError { constructor(detail: string) { super('GEOMETRY', 'analytic Boolean: ' + detail); } }
+export class StitchIncidenceError extends BrepError { constructor(detail: string, diagnostic?: KernelDiagnostic) { super('TOPOLOGY', detail, undefined, undefined, diagnostic); } }
+export class Refused extends BrepError { constructor(detail: string, diagnostic?: KernelDiagnostic) { super('GEOMETRY', 'analytic Boolean: ' + detail, undefined, undefined, diagnostic); } }
 /** A parametric curve that is a segment or a circular arc (to within `tol`), as one (exact domain maps, fast arrangements). */
 export function exactly(k: Curve3, tol: number): Curve3 {
   if (k.kind !== 'param') return k;

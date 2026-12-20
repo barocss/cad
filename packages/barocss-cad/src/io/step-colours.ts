@@ -33,23 +33,41 @@ function stepValueAsList(value: StepValue | undefined): StepValue[] {
   return Array.isArray(value) ? value : value !== undefined ? [value] : [];
 }
 
+function rgbHexOf(data: Map<number, StepEntity>, colour: StepValue | undefined): string | undefined {
+  const rgb = stepEntityArgs(data, colour, 'COLOUR_RGB').slice(1);
+  if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
+    return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
+  }
+  return undefined;
+}
+
 function extractHexFromStyleItem(data: Map<number, StepEntity>, styleVal: StepValue): string | undefined {
+  const direct = rgbHexOf(data, styleVal);
+  if (direct) return direct;
   const psa = stepEntityArgs(data, styleVal, 'PRESENTATION_STYLE_ASSIGNMENT');
   const candidates = psa.length > 0 ? stepValueAsList(psa[0]) : [styleVal];
   for (const usageVal of candidates) {
-    const [side, style] = stepEntityArgs(data, usageVal, 'SURFACE_STYLE_USAGE');
-    if (!side || typeof side !== 'object' || !('enum' in side)) continue;
-    if (side.enum !== 'BOTH' && side.enum !== 'POSITIVE' && side.enum !== 'NEGATIVE') continue;
-    const [, surfaces] = stepEntityArgs(data, style, 'SURFACE_SIDE_STYLE');
+    const ssu = stepEntityArgs(data, usageVal, 'SURFACE_STYLE_USAGE');
+    if (ssu.length >= 2) {
+      const side = ssu[0];
+      if (!side || typeof side !== 'object' || !('enum' in side)) continue;
+      if (side.enum !== 'BOTH' && side.enum !== 'POSITIVE' && side.enum !== 'NEGATIVE') continue;
+    }
+    const styleTarget = ssu.length >= 2 ? ssu[1] : usageVal;
+    const [, surfaces] = stepEntityArgs(data, styleTarget, 'SURFACE_SIDE_STYLE');
     for (const surfVal of stepValueAsList(surfaces)) {
+      const renderArgs = stepEntityArgs(data, surfVal, 'SURFACE_STYLE_RENDERING_WITH_PROPERTIES');
+      const renderBase = renderArgs.length >= 2 ? renderArgs : stepEntityArgs(data, surfVal, 'SURFACE_STYLE_RENDERING');
+      if (renderBase.length >= 2) {
+        const hex = rgbHexOf(data, renderBase[1]);
+        if (hex) return hex;
+      }
       const [area] = stepEntityArgs(data, surfVal, 'SURFACE_STYLE_FILL_AREA');
       const [, fills] = stepEntityArgs(data, area, 'FILL_AREA_STYLE');
       for (const fillVal of stepValueAsList(fills)) {
         const [, colour] = stepEntityArgs(data, fillVal, 'FILL_AREA_STYLE_COLOUR');
-        const rgb = stepEntityArgs(data, colour, 'COLOUR_RGB').slice(1);
-        if (rgb.length === 3 && rgb.every((x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1)) {
-          return '#' + rgb.map(x => Math.round(x * 255).toString(16).padStart(2, '0')).join('');
-        }
+        const hex = rgbHexOf(data, colour);
+        if (hex) return hex;
       }
     }
   }

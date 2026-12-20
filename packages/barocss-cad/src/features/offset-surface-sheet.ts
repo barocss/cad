@@ -298,7 +298,12 @@ export function offsetSurfaceSheet(opts: OffsetSurfaceSheetOptions): OffsetSurfa
   const pickedFaces: BrepFace[] = [];
   const seenFaceIds = new Set<string>();
   for (const req of opts.faces) {
-    const matches = opts.brep.faces.filter(f => f.name === req || f.id === req);
+    let matches = opts.brep.faces.filter(f => f.name === req || f.id === req);
+    if (!matches.length) {
+      matches = opts.brep.faces.filter(
+        f => typeof f.name === 'string' && f.name.startsWith(req + '#') && /^#\d+$/.test(f.name.slice(req.length)),
+      );
+    }
     if (!matches.length) {
       throw new OffsetSurfaceSheetError('REFERENCE', `face "${req}" does not exist on source body`);
     }

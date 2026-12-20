@@ -630,6 +630,14 @@ export {
   type SemanticTnpHealReceipt,
   type SemanticTnpBatchHealResult,
 } from './brep/semantic-tnp-heal.js';
+export {
+  buildBrokenReferenceDiagnostic,
+  type BrokenReferenceEntityKind,
+  type BrokenReferenceExpectedHint,
+  type BrokenReferenceCandidate,
+  type BrokenReferenceContext,
+  type BuildBrokenReferenceDiagnosticOptions,
+} from './brep/tnp-reference-diagnostics.js';
 export { measureBrepEdgeContinuity } from './brep/edge-continuity.js';
 export type { BrepEdgeContinuityRefusal, BrepEdgeContinuityResult, BrepEdgeCurvatureResult, BrepEdgeContinuityOptions } from './brep/edge-continuity.js';
 export { BrepEditor, BrepEulerError } from './brep/brep-euler.js';
