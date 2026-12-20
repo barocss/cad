@@ -28,7 +28,7 @@ function block(w: number, d: number, h: number, holes: Hole[]): StudioDoc {
 function sliderCrank(e: number, boreFirst = false): { doc: StudioDoc; W0: [number, number, number]; P0: [number, number, number]; L: number; yb: number } {
   const dx = Math.sqrt(70 * 70 - e * e), yb = 30 + e;
   const base = block(260, 80, 10, [{ axis: 'z', center: [30, 30], radius: 5 }]);
-  const crank = block(40, 10, 5, [{ axis: 'z', center: [5, 5], radius: 5 }, { axis: 'z', center: [35, 5], radius: 2.5 }]);
+  const crank = block(40, 10, 5, [{ axis: 'z', center: [5, 5], radius: 3.5 }, { axis: 'z', center: [35, 5], radius: 2.5 }]);
   const rod = block(dx + 10, 10 + e, 5, [{ axis: 'z', center: [5, 5], radius: 2.5 }, { axis: 'z', center: [5 + dx, 5 + e], radius: 2 }]);
   const piston = block(20, 20, 20, [{ axis: 'z', center: [10, 10], radius: 2 }, { axis: 'x', center: [10, 10], radius: 3 }]);
   const cylinder = block(40, 20, 20, [{ axis: 'x', center: [10, 10], radius: 3 }]);
