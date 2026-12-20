@@ -187,6 +187,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         baseCursor = ref(baseCursor.target, 'base-feature offset parent').author;
       }
       const baseFeatureBacked = baseCursor?.kind === 'base-feature';
+      const filletedBacked = baseCursor?.kind === 'fillet';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
         && originalPolygonPrism(f.target, target[0], t, 'Offset polygon stock');
@@ -294,7 +295,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
               // Support direct planar cap offset on base-feature solids AND vertically filleted/extruded solids
               // whose adjacent faces are perpendicular planes or parallel-axis cylinders (#4349).
               let allowTransformFallback = baseFeatureBacked && geo.kind === 'plane';
-              if (!allowTransformFallback && geo.kind === 'plane') {
+              if (!allowTransformFallback && filletedBacked && geo.kind === 'plane') {
                 const loopById = new Map(brep.loops.map(l => [l.id, l]));
                 const coedgeById = new Map(brep.coedges.map(c => [c.id, c]));
                 const targetEdgeIds = new Set<string>();
@@ -317,12 +318,20 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
                 const isNotDraftedMismatch = draftedErr instanceof BrepError
                   && /tapered|pick a Z-facing cap|drafted cap offset/i.test(draftedErr.message);
                 if (isNotDraftedMismatch && adjFaces.length > 0) {
+                  let hasAdjacentPlane = false;
+                  let hasAdjacentCylinder = false;
                   allowTransformFallback = adjFaces.every(af => {
                     const ag = faceGeometry(af);
-                    if (ag.kind === 'plane') return Math.abs(dot(ag.n, geo.n)) < 1e-4;
-                    if (ag.kind === 'cylinder') return Math.abs(Math.abs(dot(ag.a, geo.n)) - 1) < 1e-4;
+                    if (ag.kind === 'plane') {
+                      hasAdjacentPlane = true;
+                      return Math.abs(dot(ag.n, geo.n)) < 1e-4;
+                    }
+                    if (ag.kind === 'cylinder') {
+                      hasAdjacentCylinder = true;
+                      return Math.abs(Math.abs(dot(ag.a, geo.n)) - 1) < 1e-4;
+                    }
                     return false;
-                  });
+                  }) && hasAdjacentPlane && hasAdjacentCylinder;
                 }
               }
               if (allowTransformFallback && geo.kind === 'plane') {

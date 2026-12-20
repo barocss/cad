@@ -1370,7 +1370,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     : [{ outer: orient(ring), holes: [] }];
 
   let inner: CurveRegion2[] = [];
-  try { inner = erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol); }
+  try { inner = erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol, false); }
   catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
 
   // Clip eroded hollow strictly to the profile half-plane (rho >= tol) so opened inner-radius walls never cross the axis.
@@ -1480,7 +1480,22 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
   const id = input.id!, ring = sectionRing(input.profile, input.sideTags), tags = new Set(ring.map(g => g.tag!)), tol = curveTolerance([ring]);
-  const openTags = new Set(open.map(n => { const tag = n.startsWith(id + '.') ? n.slice(id.length + 1).replace(/#\d+$/, '') : ''; if (!tags.has(tag)) fail('SELECTION', `no face named ${n} to open; faces: ${[...tags].map(x => `${id}.${x}`).slice(0, 12).join(', ')}`); return tag; }));
+  const chartHalves = new Map<string, Set<string>>();
+  const openTags = new Set(open.map(n => {
+    const raw = n.startsWith(id + '.') ? n.slice(id.length + 1) : '';
+    const m = /^(.*)#(\d+)$/.exec(raw);
+    const tag = m ? m[1] : raw;
+    if (!tags.has(tag)) fail('SELECTION', `no face named ${n} to open; faces: ${[...tags].map(x => `${id}.${x}`).slice(0, 12).join(', ')}`);
+    let set = chartHalves.get(tag);
+    if (!set) { set = new Set(); chartHalves.set(tag, set); }
+    set.add(m ? `#${m[2]}` : '*');
+    return tag;
+  }));
+  for (const [tag, set] of chartHalves) {
+    if (!set.has('*') && !(set.size === 2 && set.has('#1') && set.has('#2'))) {
+      fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`);
+    }
+  }
   // The axis, its side the profile is on, and the mirror across it.
   const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy), d: XY = [dx / dl, dy / dl], A = input.axis.origin, nrm: XY = [-d[1], d[0]];
   const side = Math.sign(ring.reduce((acc, g) => { const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)]; return acc + (p[0] - A[0]) * nrm[0] + (p[1] - A[1]) * nrm[1]; }, 0)) || 1;
@@ -1495,7 +1510,7 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
     whole = booleanCurveRegions(ringsOfRegions(whole), [...holeRings, ...holeMirrors], 'difference', tol);
   }
   let inner: CurveRegion2[] = [];
-  try { inner = erodeSection(whole, t, tag => !!tag && openTags.has(tag), () => 'wall', tol); }
+  try { inner = erodeSection(whole, t, tag => !!tag && openTags.has(tag), () => 'wall', tol, false); }
   catch (cause) { if (cause instanceof Error && /only straight walls/.test(cause.message)) fail('CAPABILITY', cause.message); throw cause; }
   // The profile's half of it.
   const L = 4 * Math.max(1, ...ring.flatMap(g => g.kind === 'line' ? [...g.a, ...g.b].map(Math.abs) : [Math.abs(g.c[0]) + g.r, Math.abs(g.c[1]) + g.r]), Math.abs(A[0]), Math.abs(A[1]));

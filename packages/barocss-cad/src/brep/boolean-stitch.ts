@@ -601,7 +601,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
           if (innerSpan.lo < uLo) uLo = innerSpan.lo;
           if (innerSpan.hi > uHi) uHi = innerSpan.hi;
         }
-        if (ok && uHi - uLo < TWO_PI - 1e-5) {
+        if (ok && uHi - uLo < TWO_PI - 1e-5 && uHi - uLo < hi - lo - 1e-5) {
           lo = uLo;
           hi = uHi;
         }

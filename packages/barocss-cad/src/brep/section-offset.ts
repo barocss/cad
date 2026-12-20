@@ -454,10 +454,17 @@ function openArcGrowthRings(g: Extract<CurveSegment2, { kind: 'arc' }>, t: numbe
 }
 
 /**
- * The section's regions eroded by `t`. `open(tag)` names the segments whose wall is removed (straight or curved);
- * `wallTag(tag)` tags the new wall facing a segment.
+ * The section's regions eroded by `t`. `open(tag)` names the segments whose wall is removed (straight, or curved
+ * when `allowOpenArc` is true); `wallTag(tag)` tags the new wall facing a segment.
  */
-export function erodeSection(regions: readonly CurveRegion2[], t: number, open: (tag: string | undefined) => boolean, wallTag: (tag: string | undefined) => string, tol: number): CurveRegion2[] {
+export function erodeSection(
+  regions: readonly CurveRegion2[],
+  t: number,
+  open: (tag: string | undefined) => boolean,
+  wallTag: (tag: string | undefined) => string,
+  tol: number,
+  allowOpenArc = true,
+): CurveRegion2[] {
   const norm = normalizeRegionsToLineArc(regions, tol);
   const fast = tryDirectSmoothErode(norm, t, open, wallTag, tol);
   if (fast) return fast;
@@ -473,10 +480,13 @@ export function erodeSection(regions: readonly CurveRegion2[], t: number, open: 
         if (g.kind === 'line') {
           const d: XY = [g.b[0] - g.a[0], g.b[1] - g.a[1]], l = Math.hypot(d[0], d[1]), m: XY = [d[1] / l * (2 * t + 1), -d[0] / l * (2 * t + 1)];
           grown.push([{ kind: 'line', a: g.b, b: g.a, tag: g.tag }, { kind: 'line', a: g.a, b: [g.a[0] + m[0], g.a[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.a[0] + m[0], g.a[1] + m[1]], b: [g.b[0] + m[0], g.b[1] + m[1]], tag: g.tag }, { kind: 'line', a: [g.b[0] + m[0], g.b[1] + m[1]], b: g.b, tag: g.tag }]);
-        } else if (g.kind === 'arc') {
-          grown.push(...openArcGrowthRings(g, t));
+        } else if (allowOpenArc && g.kind === 'arc') {
+          const arcRings = openArcGrowthRings(g, t);
+          for (let ri = 0; ri < arcRings.length; ri++) grown.push(arcRings[ri]);
         } else {
-          throw new Error(`only straight or arc walls can be left open (${g.tag ?? 'a curved wall'})`);
+          throw new Error(allowOpenArc
+            ? `only straight or arc walls can be left open (${g.tag ?? 'a curved wall'})`
+            : `only straight walls can be left open (${g.tag ?? 'a curved wall'})`);
         }
         continue;
       }
