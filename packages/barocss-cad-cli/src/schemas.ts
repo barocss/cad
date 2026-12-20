@@ -2341,6 +2341,116 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['identical', 'verdict', 'toleranceMM', 'a', 'b', 'difference', 'maxDeviationMM', 'meanDeviationMM', 'sampling', 'onlyInA', 'onlyInB', 'warnings']),
     annotations: { title: 'Compare 3D Bodies', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'mesh_check',
+    title: 'Diagnose External Triangle Mesh File (.stl / .obj)',
+    description:
+      'Inspect an external STL or OBJ triangle mesh file for holes, non-manifold edges, inconsistent winding, fins, floaters, degenerate/duplicate triangles, and self-intersections, separating repairable defects from unrepairable defects requiring human review.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', minLength: 1, description: 'Path to the input .stl or .obj mesh file.' },
+        unit: { type: 'string', enum: ['mm', 'cm', 'm', 'in'], description: 'Source file unit scaled to mm (default: "mm").' },
+        strict: { type: 'boolean', description: 'When true, fail `passed` on any hygiene defect (degenerate, duplicates, floaters) in addition to topological defects (default: false).' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      version: { type: 'integer' },
+      path: { type: 'string' },
+      format: { type: 'string', enum: ['stl', 'obj'] },
+      unit: { type: 'string' },
+      strict: { type: 'boolean' },
+      sizeMM: { type: 'array', items: { type: 'number' } },
+      diagnosis: { type: 'object' },
+      defects: { type: 'object' },
+      repairableDefectCount: { type: 'integer' },
+      unrepairableDefectCount: { type: 'integer' },
+      totalDefectCount: { type: 'integer' },
+      unrepairableDefects: { type: 'array', items: { type: 'string' } },
+      needsHumanReview: { type: 'boolean' },
+      passed: { type: 'boolean' },
+    }, ['path', 'format', 'unit', 'strict', 'diagnosis', 'defects', 'repairableDefectCount', 'unrepairableDefectCount', 'totalDefectCount', 'passed']),
+    annotations: { title: 'Diagnose Mesh File', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'mesh_repair',
+    title: 'Repair External Triangle Mesh File (.stl / .obj) & Re-Diagnose',
+    description:
+      'Repair an external STL or OBJ mesh file (weld, degenerate/duplicate removal, fin pruning, winding orientation, Liepa hole filling, floater removal), write the repaired mesh to a separate output file without modifying the source file, and return post-repair re-diagnosis counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', minLength: 1, description: 'Path to the input .stl or .obj mesh file.' },
+        out: { type: 'string', minLength: 1, description: 'Distinct output path (.stl or .obj) for the repaired mesh; never overwrites `path`.' },
+        unit: { type: 'string', enum: ['mm', 'cm', 'm', 'in'], description: 'Source file unit scaled to mm (default: "mm").' },
+        strict: { type: 'boolean', description: 'Evaluate `passed` under strict zero-defect mode on the post-repair re-diagnosis (default: false).' },
+        steps: {
+          type: 'object',
+          description: 'Optional repair stage overrides (defaults to all stages enabled).',
+          properties: {
+            weld: { type: 'boolean' },
+            degenerate: { type: 'boolean' },
+            fins: { type: 'boolean' },
+            orient: { type: 'boolean' },
+            fill: {
+              oneOf: [
+                { type: 'boolean' },
+                {
+                  type: 'object',
+                  properties: {
+                    skip: { type: 'array', items: { type: 'integer', minimum: 0 } },
+                    coarseness: { type: 'number', exclusiveMinimum: 0 },
+                  },
+                  additionalProperties: false,
+                },
+              ],
+            },
+            floaters: {
+              oneOf: [
+                { type: 'boolean', enum: [false] },
+                {
+                  type: 'object',
+                  properties: {
+                    minFraction: { type: 'number', minimum: 0, maximum: 1 },
+                  },
+                  required: ['minFraction'],
+                  additionalProperties: false,
+                },
+              ],
+            },
+            weldDistance: { type: 'number', exclusiveMinimum: 0 },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ['path', 'out'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      version: { type: 'integer' },
+      inputPath: { type: 'string' },
+      out: { type: 'string' },
+      format: { type: 'string', enum: ['stl', 'obj'] },
+      unit: { type: 'string' },
+      strict: { type: 'boolean' },
+      bytes: { type: 'integer' },
+      sha256: { type: 'string' },
+      steps: { type: 'object' },
+      before: { type: 'object' },
+      repairReport: { type: 'object' },
+      after: { type: 'object' },
+      repairableDefectsRemaining: { type: 'integer' },
+      unrepairableDefectsRemaining: { type: 'integer' },
+      unrepairableDefects: { type: 'array', items: { type: 'string' } },
+      needsHumanReview: { type: 'boolean' },
+      passed: { type: 'boolean' },
+    }, ['inputPath', 'out', 'format', 'bytes', 'sha256', 'before', 'repairReport', 'after', 'repairableDefectsRemaining', 'unrepairableDefectsRemaining', 'passed']),
+    annotations: { title: 'Repair Mesh File', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
@@ -2502,6 +2612,18 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       name: 'compare-bodies',
       usage: 'barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]',
       description: 'Surface-sampling 3D B-Rep body comparison with bidirectional deviation metrics, connected onlyInA/onlyInB regions, and honest boolean volume provenance.',
+    },
+    {
+      name: 'mesh-check',
+      usage: 'barocss-cad mesh-check <file.stl|obj> [--unit mm|cm|m|in] [--strict] [--out <report.json>]',
+      description: 'Diagnose an external STL or OBJ triangle mesh file for topological and hygiene defects with CI/agent exit-code gating.',
+      exitCodes: { 0: 'Mesh passed inspection', 1: 'Mesh defects found or invalid file', 2: 'Usage error' },
+    },
+    {
+      name: 'mesh-repair',
+      usage: 'barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters]',
+      description: 'Repair an external STL or OBJ mesh file into a separate output file and re-diagnose post-repair defects.',
+      exitCodes: { 0: 'Repaired mesh passed re-diagnosis', 1: 'Unrepairable/remaining defects or refusal', 2: 'Usage error' },
     },
     {
       name: 'export',
