@@ -1,4 +1,5 @@
 import { BrepError, type Brep, checkBrep } from './brep-core.js';
+import { closedSolidPinchOrSelfTouchIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import { len, sub } from '../core/vec3.js';
 import type { P3 } from './analytic-surface.js';
@@ -8,7 +9,7 @@ import { Refused, curve3, nearCurve, onCurve } from './boolean-geometry.js';
 function untouchedSelfTouch(result: Brep): string | null {
   const verts = result.vertices, vLen = verts.length;
   if (vLen < 2) return null;
-  let maxVertTol = 1e-6;
+  let maxVertTol = 1e-12;
   for (let i = 0; i < vLen; i++) {
     const vt = verts[i].tolerance;
     if (vt > maxVertTol) maxVertTol = vt;
@@ -26,20 +27,20 @@ function untouchedSelfTouch(result: Brep): string | null {
   }
   const vBvh = buildVertexBvh(vPts), near: number[] = [], eList = result.edges;
   for (let i = 0; i < eList.length; i++) {
-    const e = eList[i], eTol = Math.max(e.tolerance, 1e-6), k = curve3(e.curve, true), hits = nearCurve(vBvh, k, eTol, near);
+    const e = eList[i], eTol = e.tolerance, k = curve3(e.curve, true), hits = nearCurve(vBvh, k, eTol, near);
     for (let hi = 0; hi < hits.length; hi++) {
       const vi = hits[hi], vid = verts[vi].id;
-      if (vid !== e.vertices[0] && vid !== e.vertices[1] && onCurve(k, vPts[vi], eTol) !== null) {
+      if (vid !== e.vertices[0] && vid !== e.vertices[1] && onCurve(k, vPts[vi], Math.min(eTol, verts[vi].tolerance)) !== null) {
         return `vertex ${vid} touches non-incident edge ${e.id}`;
       }
     }
   }
   return null;
 }
-/** Validates self-touching Boolean results (D205, D238, D248), using fast spatial indexing when `touchedAt` is empty. */
+/** Validates self-touching Boolean results (D205, D238, D248), using fast spatial indexing before shell/solid checks when `touchedAt` is empty. */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = untouchedSelfTouch(result);
+    const pinch = untouchedSelfTouch(result) ?? edgeOnFaceShellSelfTouchIssue(result) ?? closedSolidPinchOrSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });
