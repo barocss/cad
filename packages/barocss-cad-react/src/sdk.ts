@@ -7,12 +7,24 @@ export {
 export {
   useCadWorkerDocument,
   useCadSelection,
+  workerMeshesToDisplayMeshes,
 } from './sdk-worker-hooks.js';
 export type {
   CadDocumentEvaluator,
+  CadWorkerMeshPayload,
+  CadWorkerEvaluatedMeshEntry,
+  CadWorkerOmittedBrepOutputLike,
+  CadWorkerSnapshotLike,
+  CadWorkerEvaluateAndTessellateLikeResult,
+  CadWorkerDocumentEvalCallOptions,
+  CadWorkerDocumentTessellateCallOptions,
+  CadWorkerDocumentResetSessionCallOptions,
+  CadWorkerDocumentClient,
+  WorkerDisplayMeshesOptions,
   UseCadDocumentOptions,
   UseCadDocumentResult,
   UseCadWorkerDocumentOptions,
+  UseCadWorkerDocumentResult,
   CadSelectionKind,
   CadSelectionItem,
   UseCadSelectionOptions,
@@ -51,7 +63,6 @@ export {
   extractDrawingHit,
 } from './sdk-drawing.js';
 export type {
-  CadDrawingBreakViewSpec,
   CadDrawingEdgeKind,
   CadDrawingEdgeHit,
   CadDrawingItemHit,
