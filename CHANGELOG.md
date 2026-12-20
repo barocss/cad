@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.54] - 2026-12-21
+
+### Highlights — B-Rep Boundary/Grazing/TNP Hardening (`#4942` Track 2), Seam-Split Periodic Surface Offset/Unstitch/Untrim & STEP AP214/AP242 Golden Corpus Gate (`#4919`, `#4942` Track 3, `#4949`)
+- **B-Rep Kernel Boundary, Grazing Boolean, TNP & Periodic Surface Hardening (`@barocss/cad`)**:
+  - **Exact-Boundary Fillet/Chamfer Orientation Symmetry & Complete `safeMax` Metadata (`#4942`, `#4949`)**: Unified upright-vertical and horizontal corner fillet/chamfer exact-boundary consumption margins (`1e-5` mm) so `R = W` and `R = W - 1 µm` succeed symmetrically across orientations while `R = W + 10 µm` deterministically refuses with `RADIUS_EXCEEDS_FACE` and exact `context.safeMax`; added opposing-chamfer budget validation (`d1 + d2 > W`) and `safeMax` metadata across asymmetric chamfers, trihedral corners, and cylinder caps.
+  - **Grazing Boolean Seam Micro-Gap Retry & `NON_MANIFOLD_TANGENT_CONTACT` (`#4942`, `#4949`)**: Added sub-micrometer (`<= 2 µm`) analytic/polyhedral grazing retry across seam-aligned and non-seam cylindrical/planar walls, and structured `NON_MANIFOLD_TANGENT_CONTACT` diagnostics on exact zero-thickness interior/exterior tangency.
+  - **Layer-0 Persistent TNP Retention & Broken-Reference Candidate Ranking (`#4942`, `#4949`)**: Added `tnp-reference-diagnostics.ts` (`TNP_BROKEN_REFERENCE` / `TNP_DRIFTED_REFERENCE` with ranked `{ id, score, centroid, normal, bounds }` candidates) and verified 100% semantic reference retention across parametric dimension/topology edits.
+  - **Seam-Split Periodic Surface Resolution (`#4949`)**: Resolved base periodic face names (e.g. `cyl.side0`) against their `#1/#2` seam-split B-Rep halves in `offset-surface`, `unstitch-surface`, `untrim-surface`, and `part-expect` area-weighted composite signatures so cylindrical surface offset/copy (`+5 mm`, `-2 mm`, `0 mm`) and unstitch succeed cleanly.
+- **STEP AP214/AP242 Golden Corpus & Loss Classification Gate (`@barocss/cad`, `@barocss/cad-interop`)**:
+  - **AP242 Surface Color Reader, Golden STEP Corpus & Loss Gate (`#4919`, `#4942`, `#4949`)**: Added AP242 `SURFACE_STYLE_RENDERING_WITH_PROPERTIES` color extraction, 3 CC0-1.0 golden STEP fixtures (AP214 mm, AP242 multi-part assembly mm, AP214 imperial INCH assembly), `step-corpus-loss.ts`, and `step-corpus-benchmark.ts` enforcing `< 0.1%` volume/mass error, zero silent entity drops, and downstream B-Rep edit round-trips.
+
 ## [0.5.53] - 2026-12-20
 
 ### Highlights — Zero Known B-Rep Kernel Failures (`#4942` Track 1) & Fused Zero-Copy React Worker Pipeline (`#4941`, `#4943`)
