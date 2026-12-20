@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.57] - 2026-12-21
+
+### Highlights — Simultaneous SE(3) Closed-Loop Document Mate Solver & Cached Snapshot Rebuild Report Integrity (`#4845`, `#4942`, `#4955`)
+- **Assembly Closed-Loop Document Mate Solver (`@barocss/cad-model`)**:
+  - **Simultaneous SE(3) Closed-Loop Routing (`#4845`, `#4942`, `#4955`)**: Added `reconcileClosedLoopSubgraphs` (`closedLoopDocSolver.ts`) wired into `solveAssembly` (`mates.ts`) so multi-link closed kinematic loops anchored to `base` or `grounded` parts (four-bar linkages, crank-sliders, parallel grippers) solve simultaneously via `solveClosedLoopMechanism` (`1e-8 mm` closure tolerance) instead of refusing with `It closes a loop` or sequential DAG `Conflicts with Concentric` errors.
+  - **Driver Pose Preservation, Link Mobility & Unreachable Diagnostics (`#4845`, `#4955`)**: Preserves user-driven ground-hinged link poses via 2-stage solving with collinear dead-center escape, classifies per-link rotary vs sliding `freedom` (`{ turns: 0, slides: 1 }` on crank-slider pistons), and appends exact residual diagnostics (`residual X.XX mm — check link lengths or dead-center limits`) when an anchored loop is geometrically unreachable while preserving `LOOP_REASON` on unanchored floating cycles.
+- **Evaluation Cache Rebuild Profiling (`@barocss/cad-model`)**:
+  - **Cached Snapshot `reused` Feature Accounting (`#4955`)**: Fixed `evaluateDoc` and `evaluateDocAsync` (`evaluate.ts`) so `partSnapshotCache` hits report `evaluated: []`, full `reused` feature sets, and zeroed kernel call counters in `rebuildReport` (`O10`) while preserving `CadPartSnapshot` object identity in `reevaluate`.
+
 ## [0.5.56] - 2026-12-21
 
 ### Highlights — Authored-Order Assembly Mate Precedence, Built-In Library License Hygiene & Standards Provenance Allowlist (`#4942`, `#4953`)
