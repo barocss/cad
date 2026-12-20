@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.53] - 2026-12-20
+
+### Highlights — Zero Known B-Rep Kernel Failures (`#4942` Track 1) & Fused Zero-Copy React Worker Pipeline (`#4941`, `#4943`)
+- **B-Rep Kernel Boundary & Admission Hardening (`@barocss/cad`)**:
+  - **Zero Known B-Rep Kernel Test Failures (`#4942`, `#4943`)**: Scoped planar-cap `transformFaceBrep` fallback strictly to filleted-backed solids combining perpendicular planes and parallel-axis cylinders (`box-wall-offset`), enforced straight-wall and complete `{'#1', '#2'}` split-chart capability guards on revolved shells (`capsule-shell`), restored canonical `wrap`/`arcAt` grouping with wraparound-only `unwrapRing` cylinder re-charting (`part-closed-l-shell-caps`), and deduplicated sub-tolerance near-terminal rolling-ball breaks with monotonic `<= 2048` station refinement (`api-variable-fillet`, `open-circular-variable-fillet`).
+- **Fused Zero-Copy Worker Evaluation & Viewport Hooks (`@barocss/cad-react`)**:
+  - **Single-RPC Worker Evaluation, Tessellation & Session DAG Cache (`#4941`)**: Connected `useCadWorkerDocument`, `workerMeshesToDisplayMeshes`, and `<CadViewport />` directly to `CadWorkerClient.evaluateAndTessellatePart` with per-session Feature-DAG cache reuse, `AbortController` supersession cancellation, and `omitBrep: true` `2d-svg` fallback while preserving zero runtime kernel imports on the main thread.
+
 ## [0.5.52] - 2026-12-20
 
 ### Highlights — K1–K6 Analytic Boolean/Tessellation Throughput, Zero-Copy Worker RPC, CAE Closed-Loop Mechanism Corpus & Mesh Topology (`#4851`, `#4853`, `#4932`, `#4935`)
