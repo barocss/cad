@@ -7,6 +7,7 @@
 // reason; nothing is fitted or iterated, so a solved assembly stays put when it is solved again.
 import { connectorOf, validateBallOptions, validateFastenedOptions, validateUniversalOptions, validateCylindricalOptions, validatePathOptions, validateSlotOptions, validateGearOptions, validateRackPinionOptions, validateScrewOptions } from './connectors';
 import { computeFreeSlideBasis, isLinkMateKind, isRackFace, localFaceFrame, resolveScrewTerm, captureLinkHome as captureLinkHomeImpl, prepareCouplingEdit, solveLinkCouplings, solveMechanicalLinkDrag as solveMechanicalLinkDragImpl } from './mechanicalLinks';
+import { reconcileClosedLoopSubgraphs } from './closedLoopDocSolver';
 import { isRefusal, refusal } from '../engine/refusal';
 import type { PartInstance } from '../doc/types';
 import { hostOf, occurrenceProblem, splitPart } from '../engine/occurrences';
@@ -651,6 +652,23 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
       }
     }
   }
+  reconcileClosedLoopSubgraphs({
+    basePartId: BASE,
+    loopReason: LOOP_REASON,
+    planesAligned,
+    instances,
+    allMates: mates,
+    valid,
+    faces,
+    placed,
+    out,
+    problems,
+    freedom,
+    hinges,
+    freeSlides,
+    moved,
+    before,
+  });
   const freedomAxes: Record<string, FreedomAxes> = {};
   for (const [id, f] of Object.entries(freedom)) {
     freedomAxes[id] = {

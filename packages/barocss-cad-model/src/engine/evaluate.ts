@@ -298,25 +298,25 @@ async function snapshotForDocAsync(
   options?: EvalOperationOptions,
   yieldTick?: () => Promise<void>,
   requireProfile = false,
-): Promise<CadPartSnapshot> {
+): Promise<{ snapshot: CadPartSnapshot; cachedHit: boolean }> {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   const build = () => partSnapshotAsync(
     doc,
     part => seed ? reevaluateAsync(seed, { document: part }, evalOpts, yieldTick) : evaluateCadPartAsync(part, undefined, evalOpts, yieldTick),
     yieldTick,
   );
-  if (bearingContextOf(doc)) return build();
+  if (bearingContextOf(doc)) return { snapshot: await build(), cachedHit: false };
   const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
   const hit = partSnapshotCache.get(key);
   if (hit && (!requireProfile || hit.profile)) {
     partSnapshotCache.delete(key);
     partSnapshotCache.set(key, hit);
-    return hit;
+    return { snapshot: hit, cachedHit: true };
   }
   const built = await build();
   rememberPartSnapshot(key, built);
   rememberSeed(doc, built);
-  return built;
+  return { snapshot: built, cachedHit: false };
 }
 
 // Unchanged features keep their B-rep objects from one evaluation to the next: their tessellation (per
@@ -512,14 +512,22 @@ function bodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, revision:
 
 /** The main part's evaluation profiles its features (O10; a reused snapshot keeps the option). */
 const PROFILED = { profile: true } as const;
-export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadPartSnapshot {
+const ZERO_PROFILE_CALLS = Object.freeze({
+  booleans: 0,
+  finishes: 0,
+  planarBooleans: 0,
+  shells: 0,
+  sweeps: 0,
+  tessellations: 0,
+});
+function snapshotOfWithHit(doc: StudioDoc, options?: EvalOperationOptions): { snapshot: CadPartSnapshot; cachedHit: boolean } {
   if (options?.signal?.aborted) throw new CadOperationAbortError();
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
   if (bearingContextOf(doc)) {
     const seed = seedForDoc(doc);
     const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
     rememberSeed(doc, built);
-    return built;
+    return { snapshot: built, cachedHit: false };
   }
   const key = evaluationKey(doc) + pluginEvaluationKeySuffix(doc);
   const hit = partSnapshotCache.get(key);
@@ -527,20 +535,34 @@ export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadP
     partSnapshotCache.delete(key);
     partSnapshotCache.set(key, hit);
     rememberSeed(doc, hit);
-    return hit;
+    return { snapshot: hit, cachedHit: true };
   }
   const seed = seedForDoc(doc);
   const built = partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, evalOpts) : evaluateCadPart(part, undefined, evalOpts));
   rememberPartSnapshot(key, built);
   rememberSeed(doc, built);
-  return built;
+  return { snapshot: built, cachedHit: false };
 }
-export function snapshotOfAsync(doc: StudioDoc, options?: EvalOperationOptions, yieldTick?: () => Promise<void>): Promise<CadPartSnapshot> {
+export function snapshotOf(doc: StudioDoc, options?: EvalOperationOptions): CadPartSnapshot {
+  return snapshotOfWithHit(doc, options).snapshot;
+}
+export async function snapshotOfAsync(doc: StudioDoc, options?: EvalOperationOptions, yieldTick?: () => Promise<void>): Promise<CadPartSnapshot> {
   const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
   const seed = seedForDoc(doc);
-  return snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick, true);
+  return (await snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick, true)).snapshot;
 }
-const rebuildOf = (s: CadPartSnapshot): RebuildData | undefined => s.profile && { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
+function rebuildOf(s: CadPartSnapshot, cachedHit = false): RebuildData | undefined {
+  if (!s.profile) return undefined;
+  if (!cachedHit) {
+    return { evaluated: s.recomputation.evaluated, reused: s.recomputation.reused, profile: s.profile };
+  }
+  const reusedSet = new Set<string>([...s.recomputation.evaluated, ...s.recomputation.reused]);
+  const cachedProfile: Record<string, CadPartFeatureProfile> = {};
+  for (const id of Object.keys(s.profile)) {
+    cachedProfile[id] = { wallTime: 0, calls: ZERO_PROFILE_CALLS };
+  }
+  return { evaluated: [], reused: [...reusedSet], profile: cachedProfile };
+}
 
 /** A failed evaluation: its refusal in words, and the time it took (every evaluation's catch). */
 function failed(revision: number, cause: unknown, t0: number, doc?: StudioDoc): EvalResult {
@@ -631,6 +653,7 @@ function finalizeDocResult(
   refineDisplay: boolean,
   screwWinding?: number,
   smoothDisplay = false,
+  cachedHit = false,
 ): EvalResult {
   if (refineDisplay && quality === 8 && result.bodies.length === 1 && snapshot.outputs.length === 1) {
     const body = result.bodies[0], node = body.ref ? doc.nodes[body.ref.node] : undefined;
@@ -681,7 +704,7 @@ function finalizeDocResult(
   return {
     ...result,
     ...(pluginDiagnostics.length > 0 ? { pluginDiagnostics } : {}),
-    rebuild: rebuildOf(snapshot),
+    rebuild: rebuildOf(snapshot, cachedHit),
     ...(screwWinding === undefined ? {} : { checkedScrewWinding: screwWinding }),
   };
 }
@@ -694,11 +717,11 @@ export function evaluateDoc(doc: StudioDoc, revision: number, quality = 8, refin
     const [frameFinding] = validateDocumentFrameIsolation(doc);
     if (frameFinding) throw refusal(frameFinding.code, frameFinding.reason);
     doc = skeletonsNow(doc);
-    const snapshot = snapshotOf(doc, options);
+    const { snapshot, cachedHit } = snapshotOfWithHit(doc, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
-    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true);
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true, cachedHit);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
@@ -722,11 +745,12 @@ export async function evaluateDocAsync(
     const [frameFinding] = validateDocumentFrameIsolation(doc);
     if (frameFinding) throw refusal(frameFinding.code, frameFinding.reason);
     doc = skeletonsNow(doc);
-    const snapshot = await snapshotOfAsync(doc, options, yieldTick);
+    const evalOpts = options ? { ...PROFILED, ...options } : PROFILED;
+    const { snapshot, cachedHit } = await snapshotForDocAsync(doc, seedForDoc(doc), evalOpts, options, yieldTick, true);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     last = snapshot;
     const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
-    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true);
+    return finalizeDocResult(doc, snapshot, result, revision, quality, refineDisplay, screwWinding, options?.smoothDisplay === true, cachedHit);
   } catch (cause) {
     if (isAbortError(cause)) throw cause;
     return failed(revision, cause, t0, doc);
@@ -879,7 +903,7 @@ export async function evaluatePreviewAsync(
     const evalOpts = options ? { ...PREVIEW, ...options } : PREVIEW;
     const slotLast = lastPreview[slot];
     const seed = slotLast ?? last ?? lastParts.get('refs') ?? null;
-    const snapshot = await snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick);
+    const { snapshot } = await snapshotForDocAsync(doc, seed, evalOpts, options, yieldTick);
     lastPreview[slot] = snapshot;
     if (slot === 'preview' && cutFeature && emptyExtrudeCut(snapshot, doc, cutFeature)) {
       return emptyExtrudeCutRefusal(revision, t0, cutFeature);
@@ -951,7 +975,7 @@ export async function evaluatePartAsync(
     doc = skeletonsNow(doc);
     const slotLast = lastParts.get(slot);
     const seed = slotLast ?? last ?? lastPreview.preview ?? null;
-    const snapshot = await snapshotForDocAsync(doc, seed, options, options, yieldTick);
+    const { snapshot } = await snapshotForDocAsync(doc, seed, options, options, yieldTick);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     lastParts.set(slot, snapshot);
     const result = await partResultAsync(doc, snapshot, revision, quality, shopRows, t0, options, yieldTick);
