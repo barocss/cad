@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.52] - 2026-12-20
+
+### Highlights — K1–K6 Analytic Boolean/Tessellation Throughput, Zero-Copy Worker RPC, CAE Closed-Loop Mechanism Corpus & Mesh Topology (`#4851`, `#4853`, `#4932`, `#4935`)
+- **Analytic Boolean, Stitching, Tessellation & Worker RPC Throughput (`@barocss/cad`)**:
+  - **Bit-Identical K1–K6 Boolean/Tessellation Throughput & Zero-Copy Worker RPC (`#4935`)**: Eliminated redundant 3D boundary NURBS tabulations, upgraded hole tessellation to `O(N + H)`, added allocation-free Levenberg–Marquardt surface evaluators, fast clamped B-Rep validation, pairwise intersection pruning with precomputed `CurvePolyInfo` cut deduplication, lazy in-memory unit orthogonal trihedral corner fillet templates, and session-cached zero-copy worker RPC transfers while keeping the bundle well within the gzip budget.
+  - **Analytic Boolean Stitching & Spatial Self-Touch Optimization (`#4932`)**: Split boolean stitch helpers (`boolean-stitch-cleanup`, `boolean-stitch-curve-fit`, `boolean-stitch-self-touch`) and added `O((V + E) log V)` spatial self-touch routing with exact per-entity tolerances and `PointSet3.find` frozen-edge vertex resolution to preserve bit-identical manifoldness.
+- **CAE Closed-Loop Mechanism Corpus & Convergent Mesh Topology (`@barocss/cad-cae`, `@barocss/plugin-convergent-mesh`)**:
+  - **Closed-Loop Mechanism Accuracy Corpus & Regression Gate (`#4853`)**: Added closed-loop mechanism accuracy corpus evaluator (`closed-loop-corpus.ts`) and regression gate (`#4846`).
+  - **Indexed Triangle Mesh Topology Analyzer (`#4851`)**: Added indexed triangle mesh topology analyzer (`mesh-topology.ts`) for manifoldness, boundary-loop, and non-manifold edge diagnostics.
+
 ## [0.5.51] - 2026-12-19
 
 ### Highlights — Dual-BVH High-Poly Overlapping Clearance & Fast Large-Assembly Clash Mode (`#4923`, `#4924`)
