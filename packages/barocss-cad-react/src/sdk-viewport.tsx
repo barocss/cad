@@ -230,15 +230,16 @@ function cloneDisplayBody(
  * Caches per-`Brep` tessellation internally via WeakMap so unchanged bodies across
  * incremental re-evaluations avoid redundant tessellation, while returning fresh
  * caller-owned typed-array copies isolated from cache state.
- * Returns `null` if the snapshot has no output bodies.
+ * Returns `null` if the snapshot has no output bodies or when worker `omitBrep: true`
+ * stripped raw `Brep` payloads in favor of pre-tessellated worker display meshes.
  */
 export function snapshotToDisplayMeshes(
   snapshot: CadPartSnapshot,
-  revision = 1,
+  revision: number = 1,
   options?: BrepTessellationOptions,
   budget?: DisplayMeshBudgetProfile,
 ): ViewerDisplayMeshInputV0 | null {
-  if (snapshot.outputs.length === 0) return null;
+  if (snapshot.outputs.length === 0 || snapshot.outputs.some(output => !output.brep)) return null;
   const bodies = snapshot.outputs.map(output =>
     cloneDisplayBody(output.id, cachedDisplayBody(output.brep, options)),
   );
@@ -565,7 +566,12 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
     setHlrFallbackFailed(true);
   }, []);
 
-  const canTry2DHlrFallback = Boolean(initError && fallbackTo2D && snapshot && !errorFallback);
+  const hasOmittedBrep = Boolean(
+    snapshot && snapshot.outputs.length > 0 && snapshot.outputs.some(output => !output.brep),
+  );
+  const canTry2DHlrFallback = Boolean(
+    initError && fallbackTo2D && snapshot && !hasOmittedBrep && !errorFallback,
+  );
   const show2DHlrFallback = Boolean(canTry2DHlrFallback && !hlrFallbackFailed);
   const canTry2DSvgMeshFallback = Boolean(
     initError && fallbackTo2D && !show2DHlrFallback && resolvedMeshes && !errorFallback,

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { CadWorkerClient } from '@barocss/cad/worker';
 import {
   Part,
   Box,
@@ -22,7 +23,9 @@ import {
 } from '../../src/dsl.js';
 import {
   useCadDocument,
+  useCadWorkerDocument,
   useCadSelection,
+  workerMeshesToDisplayMeshes,
   CadDrawing,
   CadViewport,
   renderCadDrawingSvg,
@@ -100,6 +103,29 @@ export function SdkTypeCheck() {
       />
       <CadViewport snapshot={cad.snapshot} width={640} height={480} />
     </>
+  );
+}
+
+export function WorkerSdkTypeCheck(workerClient: CadWorkerClient) {
+  const workerDoc = useCadWorkerDocument(doc, {
+    client: workerClient,
+    sessionId: 'studio-part-1',
+    omitBrep: true,
+    tessellationOptions: { segmentsPerQuarter: 12 },
+  });
+  const converted = workerMeshesToDisplayMeshes(workerDoc.meshes, {
+    revision: 1,
+    budget: 'production',
+  });
+  void workerDoc.resetSession();
+  void converted;
+  return (
+    <CadViewport
+      snapshot={workerDoc.snapshot}
+      meshes={workerDoc.displayMeshes}
+      width={640}
+      height={480}
+    />
   );
 }
 
