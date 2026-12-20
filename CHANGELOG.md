@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.56] - 2026-12-21
+
+### Highlights — Authored-Order Assembly Mate Precedence, Built-In Library License Hygiene & Standards Provenance Allowlist (`#4942`, `#4953`)
+- **Assembly Mate Solver & Built-In Catalog Hygiene (`@barocss/cad-model`)**:
+  - **Chronological Prefix Maximality for Sign-Free Mates (`#4942`, `#4953`)**: Preserved authored-order precedence in `solveOne` (`trySolveDirectionSubset([...accepted, term])`) so compatible sign-free `Concentric`, `Slot`, `Screw`, and `roundPair` mates retain full multi-mate solvability while an incompatible later mate (e.g. `Coincident 2`) is deterministically rejected citing the earlier mate (`Conflicts with Concentric 1`) instead of reporting a self-contradiction.
+  - **Built-In Library License & A6.5 Standards Allowlist Hygiene (`#4953`)**: Normalized `enclosure.json`, `materials.json`, and `tslot-20.json` license fields to clean `"CC0-1.0"` strings and removed untracked standard designators from user-parameterized geometric feature command docs (`standards.test.ts` 100% green).
+
 ## [0.5.55] - 2026-12-21
 
 ### Highlights — Unattached Sketch `Extrude`/`Revolve` Booleans, Multi-Region `Revolve`, Curved Coedge Self-Touch Precision & 10-Part Mechanical E2E Suite (`#4942`, `#4951`)
