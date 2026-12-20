@@ -1,0 +1,207 @@
+{
+  "schema": "barocss-step-golden-corpus-manifest",
+  "version": 1,
+  "entries": [
+    {
+      "id": "flanged-bearing-housing-ap214-mm",
+      "file": "01-flanged-bearing-housing-ap214-mm.step",
+      "title": "AP214 Flanged Bearing Housing with Cylindrical Boss & Mounting Bores (mm)",
+      "sha256": "e4a2c7e521574c28467e4e8470017c9cf35f99c564bd385cfd9d331ed0460b89",
+      "provenance": {
+        "author": "BaroCSS CAD Corpus",
+        "originatingSystem": "GENERIC_MCAD_AP214",
+        "createdIsoDate": "2026-12-20T00:00:00Z",
+        "license": "CC0-1.0",
+        "notes": "Authored clean-room ISO 10303-214 mechanical housing fixture with body/face COLOUR_RGB styles, PRESENTATION_LAYER_ASSIGNMENT, and FLATNESS_TOLERANCE records."
+      },
+      "expectedSchema": "AP214",
+      "expectedSourceUnits": "mm",
+      "expectedUnitScaleToMM": 1,
+      "expectedSolidDefinitionCount": 1,
+      "expectedPlacedOccurrenceCount": 1,
+      "expectedHierarchyDepth": 0,
+      "densityGPerCm3": 2.7,
+      "expectedTotalVolumeMM3": 93387.609211,
+      "expectedTotalMassG": 252.146545,
+      "maxVolumeMassRelError": 0.001,
+      "expectedWorldBoundsMM": {
+        "min": [
+          -40,
+          -40,
+          0
+        ],
+        "max": [
+          40,
+          40,
+          30
+        ]
+      },
+      "boundsToleranceMM": 0.05,
+      "expectedPartNames": [
+        "FLANGED_BEARING_HOUSING_M24"
+      ],
+      "expectedColorsHex": [
+        "#2563eb",
+        "#e2e8f0"
+      ],
+      "expectedLosses": [
+        {
+          "category": "presentation-layer",
+          "count": 1
+        },
+        {
+          "category": "semantic-pmi-unapplied",
+          "count": 1
+        }
+      ],
+      "downstreamModification": {
+        "kind": "boolean-cut-box",
+        "targetPartName": "FLANGED_BEARING_HOUSING_M24",
+        "minMM": [
+          25,
+          -5,
+          8
+        ],
+        "maxMM": [
+          35,
+          5,
+          14
+        ],
+        "expectedRemovedVolumeMM3": 400
+      }
+    },
+    {
+      "id": "shaft-collar-clamp-assembly-ap242-mm",
+      "file": "02-shaft-collar-clamp-assembly-ap242-mm.step",
+      "title": "AP242 Hierarchical Shaft-Collar Clamp Assembly (Depth 2, 8 Occurrences, mm)",
+      "sha256": "99c98029232596880167b4f812d47413cc2c3cd583e080bd3567c9595d371cba",
+      "provenance": {
+        "author": "BaroCSS CAD Corpus",
+        "originatingSystem": "INDUSTRIAL_STEP_AP242",
+        "createdIsoDate": "2026-12-20T00:00:00Z",
+        "license": "CC0-1.0",
+        "notes": "Authored clean-room ISO 10303-242 multi-level NEXT_ASSEMBLY_USAGE_OCCURRENCE assembly with rotated placements and AP242 SURFACE_STYLE_RENDERING_WITH_PROPERTIES + FILL_AREA colors."
+      },
+      "expectedSchema": "AP242",
+      "expectedSourceUnits": "mm",
+      "expectedUnitScaleToMM": 1,
+      "expectedSolidDefinitionCount": 4,
+      "expectedPlacedOccurrenceCount": 8,
+      "expectedHierarchyDepth": 2,
+      "densityGPerCm3": 7.85,
+      "expectedTotalVolumeMM3": 124653.092874,
+      "expectedTotalMassG": 978.526779,
+      "maxVolumeMassRelError": 0.001,
+      "expectedWorldBoundsMM": {
+        "min": [
+          0,
+          -30,
+          0
+        ],
+        "max": [
+          120,
+          30,
+          53
+        ]
+      },
+      "boundsToleranceMM": 0.05,
+      "expectedPartNames": [
+        "SHAFT_COLLAR_CLAMP_ASSEMBLY",
+        "SPLIT_COLLAR_SUBASSEMBLY",
+        "SLOTTED_BASE_MOUNT_BRACKET",
+        "PRECISION_DRIVE_SHAFT_D20",
+        "CLAMP_COLLAR_RING",
+        "RETENTION_DOWEL_PIN_M6"
+      ],
+      "expectedColorsHex": [
+        "#10b981",
+        "#475569",
+        "#94a3b8",
+        "#d97706"
+      ],
+      "expectedLosses": [],
+      "downstreamModification": {
+        "kind": "hole",
+        "targetPartName": "SLOTTED_BASE_MOUNT_BRACKET",
+        "centerXYMM": [
+          60,
+          0
+        ],
+        "radiusMM": 6,
+        "zMinMM": -1,
+        "zMaxMM": 11,
+        "expectedRemovedVolumeMM3": 1130.973355
+      }
+    },
+    {
+      "id": "imperial-actuator-clevis-assembly-ap214-inch",
+      "file": "03-imperial-actuator-clevis-assembly-ap214-inch.step",
+      "title": "AP214 Imperial (INCH) Actuator Clevis Assembly (Depth 2, 4 Occurrences, x25.4 mm)",
+      "sha256": "6ff0b7777edda8d869962324f21da1fe377dddbaf90f2cf90a0f84649dbd079c",
+      "provenance": {
+        "author": "BaroCSS CAD Corpus",
+        "originatingSystem": "GENERIC_MCAD_AP214",
+        "createdIsoDate": "2026-12-20T00:00:00Z",
+        "license": "CC0-1.0",
+        "notes": "Authored clean-room ISO 10303-214 imperial CONVERSION_BASED_UNIT(INCH) multi-level assembly with reusable bronze sleeve bushings and RGB colors."
+      },
+      "expectedSchema": "AP214",
+      "expectedSourceUnits": "inch",
+      "expectedUnitScaleToMM": 25.4,
+      "expectedSolidDefinitionCount": 3,
+      "expectedPlacedOccurrenceCount": 4,
+      "expectedHierarchyDepth": 2,
+      "densityGPerCm3": 7.8,
+      "expectedTotalVolumeMM3": 29809.1838,
+      "expectedTotalMassG": 232.511634,
+      "maxVolumeMassRelError": 0.001,
+      "expectedWorldBoundsMM": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          50.8,
+          38.1,
+          50.8
+        ]
+      },
+      "boundsToleranceMM": 0.05,
+      "expectedPartNames": [
+        "IMPERIAL_ACTUATOR_CLEVIS_ASM",
+        "CLEVIS_PIVOT_PIN_KIT",
+        "CLEVIS_MOUNT_YOKE_2IN",
+        "HARDENED_CLEVIS_PIN_0P5IN",
+        "SLEEVE_BUSHING_0P75OD"
+      ],
+      "expectedColorsHex": [
+        "#64748b",
+        "#dc2626",
+        "#eab308"
+      ],
+      "expectedLosses": [
+        {
+          "category": "unit-conversion",
+          "count": 1
+        },
+        {
+          "category": "presentation-layer",
+          "count": 1
+        }
+      ],
+      "downstreamModification": {
+        "kind": "fillet",
+        "targetPartName": "CLEVIS_MOUNT_YOKE_2IN",
+        "edgeAxis": "z",
+        "edgeNearPointMM": [
+          0,
+          0,
+          6.35
+        ],
+        "radiusMM": 2.54,
+        "expectedRemovedVolumeMM3": 17.58347
+      }
+    }
+  ]
+}

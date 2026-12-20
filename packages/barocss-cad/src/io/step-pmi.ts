@@ -74,7 +74,7 @@ export interface Ap242FlatnessVerificationResult {
   readonly mismatches: readonly string[];
 }
 
-const UNSUPPORTED_PMI_TYPES = new Set([
+const UNSUPPORTED_PMI_TYPES = /* @__PURE__ */ new Set([
   'DIMENSIONAL_SIZE', 'DIMENSIONAL_SIZE_WITH_PATH', 'DIMENSIONAL_LOCATION', 'DIMENSIONAL_LOCATION_WITH_PATH',
   'ANGULAR_SIZE', 'ANGULAR_LOCATION', 'PLUS_MINUS_TOLERANCE',
   'ANGULARITY_TOLERANCE', 'CIRCULAR_RUNOUT_TOLERANCE', 'COAXIALITY_TOLERANCE', 'CONCENTRICITY_TOLERANCE',
@@ -387,7 +387,7 @@ export type StepGeometricToleranceKind =
 export type StepMaterialCondition = 'RFS' | 'MMC' | 'LMC';
 export type StepDimensionKind = 'linear' | 'diameter' | 'radius';
 
-export const STEP_SEMANTIC_GDT_ENTITY_BY_KIND: Readonly<Record<StepGeometricToleranceKind, string>> = Object.freeze({
+export const STEP_SEMANTIC_GDT_ENTITY_BY_KIND: Readonly<Record<StepGeometricToleranceKind, string>> = /* @__PURE__ */ Object.freeze({
   flatness: 'FLATNESS_TOLERANCE',
   perpendicularity: 'PERPENDICULARITY_TOLERANCE',
   position: 'POSITION_TOLERANCE',
@@ -398,7 +398,7 @@ export const STEP_SEMANTIC_GDT_ENTITY_BY_KIND: Readonly<Record<StepGeometricTole
   'surface-profile': 'SURFACE_PROFILE_TOLERANCE',
 });
 
-const STEP_GDT_KIND_BY_ENTITY: Readonly<Record<string, StepGeometricToleranceKind>> = Object.freeze({
+const STEP_GDT_KIND_BY_ENTITY: Readonly<Record<string, StepGeometricToleranceKind>> = /* @__PURE__ */ Object.freeze({
   FLATNESS_TOLERANCE: 'flatness',
   PERPENDICULARITY_TOLERANCE: 'perpendicularity',
   POSITION_TOLERANCE: 'position',

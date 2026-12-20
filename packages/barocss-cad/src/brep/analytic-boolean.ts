@@ -36,7 +36,7 @@ import { add, scale, unit, len, sub, dot, cross } from '../core/vec3.js';
 import { Bvh2 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
 import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
-import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3, hypotWithin3 } from './boolean-geometry.js';
+import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, nonManifoldContactDiagnostic, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3, hypotWithin3 } from './boolean-geometry.js';
 import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
 import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, lazyKeptPiece, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
@@ -357,29 +357,46 @@ function minParallelPlanarMicroGap(
   includeGrazingVertices = false,
 ): number | null {
   let best = Infinity;
+  const takeGap = (gap: number) => {
+    if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+  };
   for (let ia = 0; ia < A.length; ia++) {
     const fa = A[ia];
-    if (fa.surf.kind !== 'plane') continue;
-    const na = fa.surf.n, oa = fa.surf.o;
+    const sa = fa.surf;
     for (let ib = 0; ib < B.length; ib++) {
       const fb = B[ib];
-      if (fb.surf.kind !== 'plane') continue;
       if (fa.max[0] + maxCeil < fb.min[0] || fb.max[0] + maxCeil < fa.min[0]
         || fa.max[1] + maxCeil < fb.min[1] || fb.max[1] + maxCeil < fa.min[1]
         || fa.max[2] + maxCeil < fb.min[2] || fb.max[2] + maxCeil < fa.min[2]) continue;
-      if (Math.abs(dot(na, fb.surf.n)) < 1 - 1e-10) continue;
-      const gapAB = Math.abs(dot(na, sub(fb.surf.o, oa)));
-      const gapBA = Math.abs(dot(fb.surf.n, sub(oa, fb.surf.o)));
-      const gap = Math.max(gapAB, gapBA);
-      if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+      const sb = fb.surf;
+      if (sa.kind === 'plane' && sb.kind === 'plane') {
+        if (Math.abs(dot(sa.n, sb.n)) < 1 - 1e-10) continue;
+        const gapAB = Math.abs(dot(sa.n, sub(sb.o, sa.o)));
+        const gapBA = Math.abs(dot(sb.n, sub(sa.o, sb.o)));
+        takeGap(Math.max(gapAB, gapBA));
+      } else if (sa.kind === 'plane' && sb.kind === 'cylinder') {
+        if (Math.abs(dot(sa.n, sb.a)) > 1e-10) continue;
+        const dCenter = Math.abs(dot(sa.n, sub(sb.c, sa.o)));
+        takeGap(Math.abs(dCenter - sb.r));
+      } else if (sa.kind === 'cylinder' && sb.kind === 'plane') {
+        if (Math.abs(dot(sb.n, sa.a)) > 1e-10) continue;
+        const dCenter = Math.abs(dot(sb.n, sub(sa.c, sb.o)));
+        takeGap(Math.abs(dCenter - sa.r));
+      } else if (sa.kind === 'cylinder' && sb.kind === 'cylinder') {
+        if (Math.abs(Math.abs(dot(sa.a, sb.a)) - 1) > 1e-10) continue;
+        const dc = sub(sb.c, sa.c);
+        const along = dot(dc, sa.a);
+        const dAxis = len(sub(dc, scale(sa.a, along)));
+        takeGap(Math.abs(dAxis - (sa.r + sb.r)));
+        takeGap(Math.abs(dAxis - Math.abs(sa.r - sb.r)));
+      }
     }
   }
   if (!includeGrazingVertices) return best < Infinity ? best : null;
-  // Detect grazing planar-face boundary vertex to planar-face micro-gaps from slight rotations (e.g. 0.05 deg, #4471).
-  const checkPlanarVertsAgainstPlanes = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
+  // Detect grazing boundary-vertex to planar-face micro-gaps (e.g. slight rotations #4471 or cylinder seam vertices).
+  const checkVertsAgainstPlanes = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
     for (let is = 0; is < srcFaces.length; is++) {
       const fs = srcFaces[is];
-      if (fs.surf.kind !== 'plane') continue;
       const rings = regionRings(fs.region);
       for (let ri = 0; ri < rings.length; ri++) {
         const ring = rings[ri];
@@ -391,15 +408,14 @@ function minParallelPlanarMicroGap(
             if (p[0] < fd.min[0] - maxCeil || p[0] > fd.max[0] + maxCeil
               || p[1] < fd.min[1] - maxCeil || p[1] > fd.max[1] + maxCeil
               || p[2] < fd.min[2] - maxCeil || p[2] > fd.max[2] + maxCeil) continue;
-            const gap = Math.abs(dot(fd.surf.n, sub(p, fd.surf.o)));
-            if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+            takeGap(Math.abs(dot(fd.surf.n, sub(p, fd.surf.o))));
           }
         }
       }
     }
   };
-  checkPlanarVertsAgainstPlanes(A, B);
-  checkPlanarVertsAgainstPlanes(B, A);
+  checkVertsAgainstPlanes(A, B);
+  checkVertsAgainstPlanes(B, A);
   return best < Infinity ? best : null;
 }
 
@@ -736,20 +752,23 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   for (const t of touches) {
     const self = selfTouch(result, t.x, t.n, tols);
     if (self) {
-      const microRetry = tryTightenedMicroGapRetry();
+      const microRetry = tryTightenedMicroGapRetry(true);
       if (microRetry) return microRetry;
-      throw new Refused(`the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`);
+      throw new Refused(
+        `the result's boundary touches itself at (${t.x.map(v => +v.toFixed(4)).join(', ')}), where one surface only touches another: not a manifold solid (the inputs touch along an edge or at a vertex)`,
+        nonManifoldContactDiagnostic('tangent-surface-self-touch', [t.x[0], t.x[1], t.x[2]]),
+      );
     }
   }
   if (!checkBrep(result, { strict: true }).valid || openByBody(result)) {
-    const microRetry = tryTightenedMicroGapRetry();
+    const microRetry = tryTightenedMicroGapRetry(true);
     if (microRetry) return microRetry;
     return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
   }
   try {
     return touchChecked(result, touchedAt);
   } catch (err) {
-    if (err instanceof BrepError && err.code === 'TOPOLOGY') {
+    if (err instanceof BrepError && (err.code === 'TOPOLOGY' || err instanceof Refused)) {
       const microRetry = tryTightenedMicroGapRetry(true);
       if (microRetry) return microRetry;
     }

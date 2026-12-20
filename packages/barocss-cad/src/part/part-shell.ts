@@ -2,6 +2,7 @@
 // there. Since D361 the shell helpers (`shellOf` and the rest) live here too and reach part-model.ts's values through a
 // function-level import. The dispatcher calls `shellOperation` for those kinds.
 import { BrepError, buildBrep, checkBrep, isFacetFace, mergeBreps, nurbsOf, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput } from '../brep/brep-core.js';
+import { buildBrokenReferenceDiagnostic, type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
 import { draftedExtrusion } from '../features/drafted-extrusion.js';
@@ -240,7 +241,7 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
             throw cause;
           }
         }
-        const shelled = shellOf(part, thickness, names, at, fail);
+        const shelled = shellOf(part, thickness, names, at, fail, expect);
         const isEmpty = shelled.solid.kind === 'upright' ? shelled.solid.solid.slabs.length === 0 : shelled.solid.brep.bodies.length === 0;
         if (isEmpty) fail('PARAMETER', 'shell opening leaves no solid body');
         const shelledBrep = brepOf({ solid: shelled.solid }, at);
@@ -456,7 +457,7 @@ function originalClosedLShellLimit(reference: string, part: Part, t: Tools): num
  * bottom), and taken away; open side walls let the hollow run through them.
  */
 /** The shell of a part, by how it was made (its mass exact when that can be). */
-export function shellOf(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): Part {
+export function shellOf(part: Part, t: number, open: string[], at: string, fail: Tools['fail'], expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): Part {
   if (profiling) profiling.shells++;
   // A mesh body (facet faces): its cavity its triangles offset in, the wall it achieves measured (R11.3, D114).
   const s = part.solid;
@@ -485,7 +486,7 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
       return { solid: affine(inner.solid, m, o), ...(inner.mass ? { mass: (d: number) => movedMass(inner.mass!(d), m, o) } : {}) };
     }
   }
-  const made = shellPart(part, t, open, at, fail);
+  const made = shellPart(part, t, open, at, fail, expect);
   return { solid: made.solid, ...(made.shellOffset ? { shellOffset: made.shellOffset } : {}) };
 }
 
@@ -1042,9 +1043,9 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
 /** The slab route's refusals of a face's kind or trim, which the offset route may take instead (other refusals stand). */
 const OFFSET_ROUTE = /freeform faces joined to others|trimmed by a curve other than its rulings and circles|bounded by a curve that is not a line or an arc/;
 /** General B-Rep shell pipeline: slab-based generalShell, then smooth offsetShell/offsetCavity, then regionShell. */
-function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } {
+function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fail: Tools['fail'], expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): { solid: Solid; shellOffset?: OffsetCavityReport } {
   const body = brepOf(part, 'target'), names = new Set(body.faces.map(f => f.name ?? ''));
-  for (const n of open) if (!names.has(n)) fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`);
+  for (const n of open) if (!names.has(n)) fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(body, 'face', n, { expected: expect?.get(n), featureKind: 'shell' }));
   const openings = new Set(open);
   const limit = openings.size === 1 ? boxShellWallLimit(body, open[0]) : undefined;
   if (limit !== undefined && t >= limit)
@@ -1100,9 +1101,9 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
 }
 
 /** Try the general B-Rep shell pipeline as a fallback when a specialized fast-path refuses with CAPABILITY. */
-function tryShellGeneral(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } | null {
+function tryShellGeneral(part: Part, t: number, open: string[], at: string, fail: Tools['fail'], expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): { solid: Solid; shellOffset?: OffsetCavityReport } | null {
   try {
-    const res = shellGeneralBrep(part, t, open, at, fail);
+    const res = shellGeneralBrep(part, t, open, at, fail, expect);
     if (res.solid.kind === 'brep' && !checkBrep(res.solid.brep, { strict: true }).valid) return null;
     return res;
   } catch (cause) {
@@ -1111,20 +1112,20 @@ function tryShellGeneral(part: Part, t: number, open: string[], at: string, fail
   }
 }
 
-function shellPart(part: Part, t: number, open: string[], at: string, fail: Tools['fail']): { solid: Solid; shellOffset?: OffsetCavityReport } {
+function shellPart(part: Part, t: number, open: string[], at: string, fail: Tools['fail'], expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): { solid: Solid; shellOffset?: OffsetCavityReport } {
   if (part.solid.kind === 'upright') {
     try {
       const h = hollowOf(part.solid.solid, t, open, at, fail);
       return { solid: { kind: 'upright', solid: booleanPrismatic(part.solid.solid, h.hollow, 'difference') } };
     } catch (cause) {
       if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) {
-        const fallback = tryShellGeneral(part, t, open, at, fail);
+        const fallback = tryShellGeneral(part, t, open, at, fail, expect);
         if (fallback) return fallback;
       }
       throw cause;
     }
   }
-  if (!part.history) return shellGeneralBrep(part, t, open, at, fail);
+  if (!part.history) return shellGeneralBrep(part, t, open, at, fail, expect);
   // A finished body: its hollow is the base's hollow with the same finishes, offset by the wall — a
   // rolling ball of radius r less the wall rounds the offset of a convex edge rounded r (sharp when r
   // is not more than the wall); an equal chamfer d on a corner of angle α becomes d + t(1 − 1/sin(α/2))/cos(α/2).
@@ -1167,7 +1168,7 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
     return { solid: boolean(part.solid, inner, 'difference', at) };
   } catch (cause) {
     if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) {
-      const fallback = tryShellGeneral(part, t, open, at, fail);
+      const fallback = tryShellGeneral(part, t, open, at, fail, expect);
       if (fallback) return fallback;
     }
     throw cause;
@@ -1360,7 +1361,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     if (n === endName) { openEnd = true; continue; }
     const tag = n.startsWith(id + '.') ? n.slice(id.length + 1).replace(/#\d+$/, '') : '';
     if (sideTags.has(tag)) { openSideTags.add(tag); continue; }
-    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName, ...[...sideTags].map(x => `${id}.${x}`)].slice(0, 12).join(', ')}`);
+    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName, ...[...sideTags].map(x => `${id}.${x}`)].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(brepOf(part, 'target'), 'face', n, { featureKind: 'shell' }));
   }
 
   const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
@@ -1552,7 +1553,7 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
       if (fb) return fb;
       fail('CAPABILITY', `only a swept body's end faces can be opened yet (${startName}, ${endName})`);
     }
-    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`);
+    fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName].join(', ')}`, buildBrokenReferenceDiagnostic(brep, 'face', n, { featureKind: 'shell' }));
   }
   // Purely straight planar sweeps with polygonal holes prefer sharp mitered planar offsets via generalShell when available.
   if (swept.holes?.length && steps.every(s => s.kind === 'straight')

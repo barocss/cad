@@ -307,15 +307,18 @@ export function faceReach(body: Brep, faceId: string, edge: Brep['edges'][number
   return planeReach(body, faceId, edge, P, Q, w, s, removes);
 }
 /** Refuses a fillet whose contact on a face lies past the face's true reach. */
-export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch: Chart, sides: SectionSide[], X: XY, contacts: XY[], what: string, scaleMM: number, removes: boolean): void {
+export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch: Chart, sides: SectionSide[], X: XY, contacts: XY[], what: string, scaleMM: number, removes: boolean, inputSize?: number): void {
   sides.forEach((side, k) => {
     const lim = { smooth: Infinity }, need = acrossOf(side, X, contacts[k]), reach = trueReach(body, uses[k].face.id, e, ch, side, X, scaleMM, removes, lim);
-    const slack = side.curve.kind === 'line' ? 1e-6 * scaleMM : 1e-9;
+    const slack = side.curve.kind === 'line' ? 1e-7 * scaleMM : 1e-9;
     // (Past a smooth edge onto another surface: no closed form — the rolling ball rolls on over it, R10.4a.)
     if (need > reach + slack && lim.smooth <= reach + slack) throw new Overflow(e.id);
     if (need > reach + slack) {
       const unitOf = (x: number) => side.curve.kind === 'line' ? `${+x.toFixed(6)} mm` : `${+(x * 180 / Math.PI).toFixed(6)}°`;
       const faceName = uses[k].face.name ?? uses[k].face.id;
+      const safeMax = inputSize !== undefined && need > 0 && Number.isFinite(reach)
+        ? +(inputSize * (reach / need)).toFixed(6)
+        : (side.curve.kind === 'line' && Number.isFinite(reach) ? +reach.toFixed(6) : undefined);
       refuseFillet('RADIUS_EXCEEDS_FACE', `edge ${e.name}: ${what} reaches ${unitOf(need)} into face ${faceName}, which reaches only ${unitOf(reach)} across the edge`, {
         diagnosticCode: 'RADIUS_EXCEEDS_FACE',
         entityIds: [e.name ?? e.id, faceName],
@@ -323,6 +326,7 @@ export function fitsFaces(body: Brep, e: Brep['edges'][number], uses: Use[], ch:
         limit: side.curve.kind === 'line' ? +reach.toFixed(6) : +(reach * 180 / Math.PI).toFixed(6),
         unit: side.curve.kind === 'line' ? 'mm' : 'deg',
         recoveryHint: 'It must fit on both faces meeting at the edge, all along it (where a face narrows, there). Use a smaller size.',
+        ...(safeMax !== undefined && safeMax > 0 ? { context: { safeMax } } : {}),
       });
     }
   });
@@ -688,6 +692,7 @@ export function findCompetingFilletOnPlane(
   size: number,
   tol: number,
   scaleMM: number,
+  kind: EdgeFinishKind = 'fillet',
 ): CompetingFilletConflict | null {
   if (candidates.length < 2) return null;
   const faceGeo = geoOf(face, scaleMM);
@@ -735,7 +740,8 @@ export function findCompetingFilletOnPlane(
   }
   if (items.length < 2) return null;
 
-  const slack = 1e3 * tol;
+  const slack = 100 * tol;
+  const paramNoun = kind === 'chamfer' ? 'distance' : 'radius';
   const faceName = face.name ?? face.id;
   let best: CompetingFilletConflict | null = null;
 
@@ -784,7 +790,7 @@ export function findCompetingFilletOnPlane(
           faceName,
           entityIds: [e1Name, e2Name, faceName],
           limit,
-          message: `edges ${e1Name} and ${e2Name} on face ${faceName}: fillet ${+size.toFixed(6)} mm exceeds available face span (max radius ${+limit.toFixed(6)} mm)`,
+          message: `edges ${e1Name} and ${e2Name} on face ${faceName}: ${kind} ${+size.toFixed(6)} mm exceeds available face span (max ${paramNoun} ${+limit.toFixed(6)} mm)`,
         };
       }
     }
@@ -818,7 +824,7 @@ export function findCompetingFilletOnPlane(
           faceName,
           entityIds: entities,
           limit,
-          message: `edges ${edgeNames.join(', ')} consume face ${faceName}: fillet ${+size.toFixed(6)} mm exceeds available face span (max radius ${+limit.toFixed(6)} mm)`,
+          message: `edges ${edgeNames.join(', ')} consume face ${faceName}: ${kind} ${+size.toFixed(6)} mm exceeds available face span (max ${paramNoun} ${+limit.toFixed(6)} mm)`,
         };
       }
     }

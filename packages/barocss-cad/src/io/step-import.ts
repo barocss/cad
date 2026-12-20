@@ -63,7 +63,7 @@ export interface StepPresentationLossEntry {
 
 // Disclose only explicit metadata record families, never infer PMI from an entity name string or a
 // SHAPE_ASPECT (also used for non-PMI geometry). This is not a validation or exhaustive loss inventory.
-const STEP_PMI_LOSS_TYPES = new Set([
+const STEP_PMI_LOSS_TYPES = /* @__PURE__ */ new Set([
   'DIMENSIONAL_SIZE', 'DIMENSIONAL_SIZE_WITH_PATH', 'DIMENSIONAL_LOCATION', 'DIMENSIONAL_LOCATION_WITH_PATH',
   'ANGULAR_SIZE', 'ANGULAR_LOCATION', 'GEOMETRIC_TOLERANCE', 'PLUS_MINUS_TOLERANCE',
   'ANGULARITY_TOLERANCE', 'CIRCULAR_RUNOUT_TOLERANCE', 'COAXIALITY_TOLERANCE', 'CONCENTRICITY_TOLERANCE',
@@ -88,7 +88,7 @@ export interface StepPresentationLossSummary {
   readonly semanticPmi: number;
 }
 
-const stepPresentationCandidates = new RegExp(
+const stepPresentationCandidates = /* @__PURE__ */ new RegExp(
   `\\b(?:PRESENTATION_LAYER_ASSIGNMENT|${[...STEP_PMI_LOSS_TYPES].join('|')})\\s*(?:\\(|/\\*)`, 'i',
 );
 
@@ -184,35 +184,16 @@ function resolveSplitProfile(option: NonNullable<StepImportOptions['splitPatches
   return { profile, maxDegree: degree, maxPolesPerDirection: perDir, maxCurvePoles: curvePoles, maxSurfacePoles: surfacePoles };
 }
 
-/** Reads the solids of a STEP file as one B-rep. */
-export function importStep(
+function importStepGeometryCore(
   source: string,
-  options: StepImportOptions = {},
-): Brep {
-  return importStepWithReport(source, options).brep;
-}
-
-export interface StepImportValidationReport {
-  readonly valid: boolean;
-  readonly issues: readonly string[];
-  readonly failingEdgeIndices: readonly number[];
-  readonly diagnostic: KernelDiagnostic | null;
-}
-
-
-/** Reads the solids of a STEP file together with optional knot-insertion patch splits, offset approximations, and scoped unapplied presentation metadata. */
-export function importStepWithReport(
-  source: string,
-  options: StepImportOptions = {},
+  options: StepImportOptions,
+  trackFaceMap: boolean,
 ): {
-  readonly brep: Brep;
+  readonly finalBrep: Brep;
+  readonly data: Map<number, StepEntity>;
+  readonly faceIdByStepEntity: Map<number, string>;
   readonly splitReport: StepPatchSplitReport | null;
-  readonly offsetApproximations: readonly StepOffsetApproximationEntry[];
-  readonly presentationLosses: readonly StepPresentationLossEntry[];
-  readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
-  readonly pmiReport: StepPmiInspectionReport;
-  readonly semanticPmi: StepSemanticPmiReport;
-  readonly validation: StepImportValidationReport;
+  readonly offsetApproximations: StepOffsetApproximationEntry[];
   readonly healReport: HealBrepResult | null;
 } {
   if (typeof source !== 'string') {
@@ -255,30 +236,10 @@ export function importStepWithReport(
   const resolved = options.splitPatches !== undefined ? resolveSplitProfile(options.splitPatches) : undefined;
   const splits: StepPatchSplitEntry[] = [];
   const offsetApproximations: StepOffsetApproximationEntry[] = [];
-  let presentationLosses: StepPresentationLossEntry[] = [];
-  const extractedSchema = extractStepSchema(source);
-  let pmiReport: StepPmiInspectionReport = {
-    schema: extractedSchema,
-    isAp242: false,
-    supportedTypes: ['FLATNESS_TOLERANCE'],
-    flatness: [],
-    unsupportedPmi: [],
-    invalidFlatness: [],
-  };
-  let semanticPmi: StepSemanticPmiReport = {
-    schema: extractedSchema,
-    isAp242: false,
-    datums: [],
-    tolerances: [],
-    dimensions: [],
-    threads: [],
-    material: null,
-    faceColors: {},
-    bodyColors: [],
-    invalidEntries: [],
-  };
   const faceIdByStepEntity = new Map<number, string>();
+  const faceMapArg = trackFaceMap ? faceIdByStepEntity : undefined;
   const collector: SplitCollector | undefined = resolved ? { profile: resolved, splits, onPatchSplit: options.onPatchSplit } : undefined;
+  let scaledData = new Map<number, StepEntity>();
   const brep = withOperationCancel({ signal: options.signal, onProgress: options.onProgress }, () => {
     const rawData = parseStepData(source), id = options.id ?? 'step';
     if (rawData.size > maxEntities) {
@@ -292,7 +253,7 @@ export function importStepWithReport(
       });
     }
     const data = scaleStepDataToMillimetres(rawData, resolveStepLengthScaleToMM(rawData));
-    presentationLosses = stepPresentationLosses(data);
+    scaledData = data;
     if (hasStepAssemblyStructure(data)) {
       const graph = resolveStepAssemblyGraph(data, v => stepFrameOf(data, v), stepRefuse);
       const cache = new Map<number, { brep: Brep; approx: StepOffsetApproximationEntry[] } | null>();
@@ -302,7 +263,7 @@ export function importStepWithReport(
         const node = graph.nodes.get(key)!;
         if (!node.solidRefs.length && !node.meshRefs.length) { cache.set(key, null); return null; }
         const approx: StepOffsetApproximationEntry[] = [];
-        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector, approx, faceIdByStepEntity);
+        const b = importStepSolidsFromData(data, `${id}_d${key}`, { solids: new Set(node.solidRefs), meshes: new Set(node.meshRefs) }, collector, approx, faceMapArg);
         const entry = { brep: b, approx };
         cache.set(key, entry);
         return entry;
@@ -332,14 +293,10 @@ export function importStepWithReport(
       };
       visit(graph.rootKey, STEP_IDENTITY_PLACEMENT);
       if (!placed.length) stepRefuse('no solid (MANIFOLD_SOLID_BREP, TESSELLATED_SOLID) in the file');
-      pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
-      semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
       reportStageProgress('Complete', totalDefs, totalDefs);
       return placed.length === 1 ? placed[0] : renumberDuplicateNames(mergeBreps(placed, { family: 'step', id }));
     }
-    const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations, faceIdByStepEntity);
-    pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
-    semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
+    const result = importStepSolidsFromData(data, id, undefined, collector, offsetApproximations, faceMapArg);
     reportStageProgress('Complete', 1, 1);
     return result;
   });
@@ -349,6 +306,46 @@ export function importStepWithReport(
     ? healBrep(brep, options.autoHeal === true ? {} : options.autoHeal)
     : null;
   const finalBrep = healReport ? healReport.brep : brep;
+  return { finalBrep, data: scaledData, faceIdByStepEntity, splitReport, offsetApproximations, healReport };
+}
+
+/** Reads the solids of a STEP file as one B-rep. */
+export function importStep(
+  source: string,
+  options: StepImportOptions = {},
+): Brep {
+  return importStepGeometryCore(source, options, false).finalBrep;
+}
+
+export interface StepImportValidationReport {
+  readonly valid: boolean;
+  readonly issues: readonly string[];
+  readonly failingEdgeIndices: readonly number[];
+  readonly diagnostic: KernelDiagnostic | null;
+}
+
+
+/** Reads the solids of a STEP file together with optional knot-insertion patch splits, offset approximations, and scoped unapplied presentation metadata. */
+export function importStepWithReport(
+  source: string,
+  options: StepImportOptions = {},
+): {
+  readonly brep: Brep;
+  readonly splitReport: StepPatchSplitReport | null;
+  readonly offsetApproximations: readonly StepOffsetApproximationEntry[];
+  readonly presentationLosses: readonly StepPresentationLossEntry[];
+  readonly flatnessPmi: readonly StepFlatnessPmiRecord[];
+  readonly pmiReport: StepPmiInspectionReport;
+  readonly semanticPmi: StepSemanticPmiReport;
+  readonly validation: StepImportValidationReport;
+  readonly healReport: HealBrepResult | null;
+} {
+  const { finalBrep, data, faceIdByStepEntity, splitReport, offsetApproximations, healReport } =
+    importStepGeometryCore(source, options, true);
+  const extractedSchema = extractStepSchema(source);
+  const presentationLosses = stepPresentationLosses(data);
+  const pmiReport = readFlatnessPmiFromData(data, extractedSchema, faceIdByStepEntity);
+  const semanticPmi = readSemanticPmiFromData(data, extractedSchema, faceIdByStepEntity);
   const checkReport = healReport ? healReport.checkReport : checkBrep(finalBrep);
   const failingEdgeIndices = extractFailingEdgeIndices(finalBrep, checkReport, 8);
   const validation: StepImportValidationReport = {

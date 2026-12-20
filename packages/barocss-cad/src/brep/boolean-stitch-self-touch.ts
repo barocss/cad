@@ -3,7 +3,7 @@ import { closedSolidPinchOrSelfTouchIssue, edgeOnFaceShellSelfTouchIssue } from 
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import { len, sub } from '../core/vec3.js';
 import type { P3 } from './analytic-surface.js';
-import { Refused, curve3, nearCurve, onCurve } from './boolean-geometry.js';
+import { Refused, curve3, nearCurve, nonManifoldContactDiagnostic, onCurve } from './boolean-geometry.js';
 
 /** Fast O((V + E) log V) vertex-pinch and vertex-on-edge self-touch check when no tangential surface touch was recorded. */
 function untouchedSelfTouch(result: Brep): string | null {
@@ -43,12 +43,23 @@ export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
     const pinch = untouchedSelfTouch(result) ?? edgeOnFaceShellSelfTouchIssue(result) ?? closedSolidPinchOrSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
-      throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });
+      throw new BrepError(
+        'TOPOLOGY',
+        `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`,
+        { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] },
+        undefined,
+        nonManifoldContactDiagnostic('non-manifold-vertex-pinch'),
+      );
     }
     return result;
   }
   const strict = checkBrep(result, { strict: true });
-  if (!strict.valid) throw new Refused(`the inputs touch at (${touchedAt[0].map(v => +v.toFixed(4)).join(', ')}), where their curve crosses itself, and the result there is not a manifold solid: ${strict.issues[0]}`);
+  if (!strict.valid) {
+    throw new Refused(
+      `the inputs touch at (${touchedAt[0].map(v => +v.toFixed(4)).join(', ')}), where their curve crosses itself, and the result there is not a manifold solid: ${strict.issues[0]}`,
+      nonManifoldContactDiagnostic('tangent-surface-self-touch', [touchedAt[0][0], touchedAt[0][1], touchedAt[0][2]]),
+    );
+  }
   return result;
 }
 /** Build a 3D point BVH over stitched vertices for O(log V) T-junction queries. */

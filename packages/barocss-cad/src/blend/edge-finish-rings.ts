@@ -194,6 +194,8 @@ export function validateStraightPlanarFillets(
   geom: (fid: string) => Geo,
   allowCliff = false,
   allowSmoothOverflow = false,
+  kind: EdgeFinishKind = 'fillet',
+  chamfer?: ChamferProfile,
 ): Map<string, StraightCliffPlan> {
   let bestRefusal: { message: string; diagnostic: KernelDiagnostic; limit: number } | null = null;
   let overflowEdgeId: string | null = null;
@@ -223,18 +225,22 @@ export function validateStraightPlanarFillets(
     const alpha = Math.acos(Math.max(-1, Math.min(1, dot(sides[0].w, sides[1].w))));
     const half = alpha / 2;
     const setbackFactor = 1 / Math.tan(half);
-    const back = size * setbackFactor;
+    const [leg0, leg1] = kind === 'chamfer'
+      ? chamferLegs(uses[0].face.name, uses[1].face.name, alpha, size, chamfer, e.name ?? e.id)
+      : [size * setbackFactor, size * setbackFactor];
+    const back0 = leg0, back1 = leg1;
+    const reachSlack = 100 * tol;
     let cliff: StraightCliffPlan | undefined;
 
     if (!generalEdges?.includes(e.id)) {
       const lim = { smooth: Infinity };
       const w0 = planeReach(body, uses[0].face.id, e, E0.x, E1.x, sides[0].w, scaleMM, convex, lim);
       const w1 = planeReach(body, uses[1].face.id, e, E0.x, E1.x, sides[1].w, scaleMM, convex, lim);
-      if (back > w0 + 1e3 * tol || back > w1 + 1e3 * tol) {
-        if ((back <= w0 + 1e3 * tol || lim.smooth <= w0 + 1e3 * tol) && (back <= w1 + 1e3 * tol || lim.smooth <= w1 + 1e3 * tol)) {
+      if (back0 > w0 + reachSlack || back1 > w1 + reachSlack) {
+        if (kind === 'fillet' && (back0 <= w0 + reachSlack || lim.smooth <= w0 + reachSlack) && (back1 <= w1 + reachSlack || lim.smooth <= w1 + reachSlack)) {
           if (!overflowEdgeId) overflowEdgeId = e.id;
         } else {
-          if (allowCliff) {
+          if (allowCliff && kind === 'fillet') {
             const u = sides[0].w;
             const perp = sub(sides[1].w, scale(u, dot(sides[1].w, u)));
             if (len(perp) > 1e-12) {
@@ -268,9 +274,11 @@ export function validateStraightPlanarFillets(
             }
           }
           if (!cliff) {
-            const minWall = Math.min(w0, w1);
-            const limit = minWall * Math.tan(half);
-            const message = `edge ${e.name}: fillet ${+size.toFixed(6)} mm is too large for walls of ${+w0.toFixed(6)} and ${+w1.toFixed(6)} mm`;
+            const limit = kind === 'chamfer'
+              ? Math.min(leg0 > 0 ? size * (w0 / leg0) : Infinity, leg1 > 0 ? size * (w1 / leg1) : Infinity)
+              : Math.min(w0, w1) * Math.tan(half);
+            const shownSize = kind === 'chamfer' ? Math.max(leg0, leg1) : size;
+            const message = `edge ${e.name}: ${kind} ${+shownSize.toFixed(6)} mm is too large for walls of ${+w0.toFixed(6)} and ${+w1.toFixed(6)} mm`;
             if (!bestRefusal || limit < bestRefusal.limit) {
               bestRefusal = { message, diagnostic: radiusExceedsFaceDiagnostic([e.name ?? e.id], size, limit), limit };
             }
@@ -283,7 +291,9 @@ export function validateStraightPlanarFillets(
     for (let k = 0; k < 2; k++) {
       const faceId = uses[k].face.id;
       if (cliff && faceId === cliff.narrowFaceId) continue;
-      const factor = cliff ? cliff.result.wideContact / size : setbackFactor;
+      const factor = kind === 'chamfer'
+        ? (k === 0 ? leg0 : leg1) / size
+        : (cliff ? cliff.result.wideContact / size : setbackFactor);
       let list = byFace.get(faceId);
       if (!list) { list = []; byFace.set(faceId, list); }
       list.push({ edge: e, faceId, p0: E0.x, p1: E1.x, w: sides[k].w, setbackFactor: factor, run });
@@ -293,9 +303,10 @@ export function validateStraightPlanarFillets(
   for (const face of body.faces) {
     const cands = byFace.get(face.id);
     if (!cands || cands.length < 2) continue;
-    const conflict = findCompetingFilletOnPlane(body, face, cands, size, tol, scaleMM);
+    const conflict = findCompetingFilletOnPlane(body, face, cands, size, tol, scaleMM, kind);
     if (conflict && (!bestRefusal || conflict.limit < bestRefusal.limit)) {
-      const hint = `Use a fillet radius of at most ${+conflict.limit.toFixed(6)} mm so competing fillets do not exceed face ${conflict.faceName}.`;
+      const paramLabel = kind === 'chamfer' ? 'chamfer distance' : 'fillet radius';
+      const hint = `Use a ${paramLabel} of at most ${+conflict.limit.toFixed(6)} mm so competing ${kind}s do not exceed face ${conflict.faceName}.`;
       bestRefusal = {
         message: conflict.message,
         diagnostic: radiusExceedsFaceDiagnostic(conflict.entityIds, size, conflict.limit, hint),

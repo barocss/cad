@@ -22,6 +22,7 @@
 // NOT_ANALYTIC_PAIR). Every finish must fit on its faces: its contact at most each face's true reach across
 // the edge, the least over the edge's length (D88; it replaced the farthest control point, an upper bound).
 import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepFace } from '../brep/brep-core.js';
+import { buildBrokenReferenceDiagnostic } from '../brep/tnp-reference-diagnostics.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
@@ -83,7 +84,8 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   const reports = options.reports;
   const { scaleMM, geom, usesOf, atVertex, ends, faces, facesOf, continues } = finishTopology(body);
   const tol = 1e-9 * scaleMM;
-  const byName = new Map(body.edges.map(e => [e.name, e]));
+  const byName = new Map<string | undefined, Brep['edges'][number]>();
+  for (const e of body.edges) { byName.set(e.id, e); if (e.name) byName.set(e.name, e); }
   // (Where the body's faces on a cylinder meet each other: the straight edges along its axis between two of them, as
   // vectors from its axis, D94.)
   const seamsOf = (g: Extract<FaceGeometry, { kind: 'cylinder' }>): Point[] => {
@@ -105,7 +107,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   const propagatedSeedRadius = new Map<string, number>();
   for (const name of names) {
     const e = byName.get(name);
-    if (!e) refuse('SELECTION', `no edge named ${name}; edges: ${body.edges.slice(0, 12).map(x => x.name).join(', ')}${body.edges.length > 12 ? ', …' : ''}`);
+    if (!e) refuse('SELECTION', `no edge named ${name}; edges: ${body.edges.slice(0, 12).map(x => x.name).join(', ')}${body.edges.length > 12 ? ', …' : ''}`, buildBrokenReferenceDiagnostic(body, 'edge', name, { featureKind: kind }));
     chain.set(e!.id, e!);
     if (rawEdgeRadiiMap) {
       const namedR = (e!.name !== undefined && Object.prototype.hasOwnProperty.call(rawEdgeRadiiMap, e!.name))
@@ -331,6 +333,18 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // edge's tool then stops at the plane through that centre square to the edge (where its cylinder
   // touches the sphere), and a corner tool (the cone from the centre to the vertex, less the ball)
   // fills the corner.
+  const setbackDiag = (edgeId: string, need: number, L: number): KernelDiagnostic => {
+    const safeMax = need > 0 ? +(size * (L / need)).toFixed(6) : 0;
+    return {
+      diagnosticCode: 'CORNER_SETBACK_EXCEEDS_EDGE',
+      entityIds: [edgeId],
+      measured: +size.toFixed(6),
+      ...(safeMax > 0 ? { limit: safeMax } : {}),
+      unit: 'mm',
+      recoveryHint: safeMax > 0 ? `Use a fillet radius strictly smaller than ${safeMax} mm.` : 'Use a smaller fillet radius.',
+      context: { safeMax, edgeLengthMM: +L.toFixed(6), requiredSetbackMM: +need.toFixed(6) },
+    };
+  };
   const trims = new Map<string, number[]>();
   if (kind === 'fillet' && !options.radii && !(options.shape && options.shape.kind !== 'circular')) for (const [v, incident] of atVertex) {
     const here = incident.filter(e => chain.has(e.id) && !skip.has(e.id));
@@ -347,7 +361,7 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const outs = here.map(e => ends(e).find(x => x.v === v)!.out), setbacks = outs.map(d => dot(sub(C, V), d));
     here.forEach((e, k) => {
       const L = len(sub(ends(e)[1].x, ends(e)[0].x));
-      if (!(setbacks[k] > 0) || setbacks[k] >= L) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm does not fit (the corner needs ${+setbacks[k].toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`);
+      if (!(setbacks[k] > 0) || setbacks[k] >= L) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm does not fit (the corner needs ${+setbacks[k].toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, setbacks[k], L));
       const t = trims.get(e.id) ?? [0, 0]; t[ends(e)[0].v === v ? 0 : 1] = setbacks[k]; trims.set(e.id, t);
     });
     // (Added, a concave corner's tool is kept within g of the air side of each face: its cone reaches well past V, and
@@ -359,12 +373,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
   // Corner blends at both ends of one edge must leave some of it between them.
   for (const [eid, [t0, t1]] of trims) {
     const e = body.edges.find(x => x.id === eid)!, [E0, E1] = ends(e), L = len(sub(E1.x, E0.x));
-    if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`);
+    if (t0 + t1 >= L - tol) refuse('PARAMETER', `edge ${e.name}: a fillet of ${size} mm is too large (the corners at its ends need ${+(t0 + t1).toFixed(6)} mm of a ${+L.toFixed(6)} mm edge)`, setbackDiag(e.name ?? e.id, t0 + t1, L));
   }
   const allowOverflow = options.overflow === 'auto';
   const allowCliff = kind === 'fillet' && !!(options.keepTopEdge || options.rollOver || allowOverflow);
-  const cliffPlans = kind === 'fillet' && !options.radii
-    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff, allowOverflow)
+  const cliffPlans = (kind === 'fillet' && !options.radii) || (kind === 'chamfer' && !allowOverflow)
+    ? validateStraightPlanarFillets(body, chain, skip, options.generalEdges, size, tol, scaleMM, usesOf, atVertex, ends, facesOf, continues, geom, allowCliff, allowOverflow, kind, options.chamfer)
     : new Map<string, StraightCliffPlan>();
   // R10.3a (D92): two finished edges meeting at an inside corner of the face they share, where the edge between their
   // other faces (not finished) turns the other way to the fillet — convex for a concave fillet (a lug's corner standing

@@ -819,3 +819,19 @@ export function runIndustrialStepStressSuite(): IndustrialStepStressSuiteResult 
     scenarios,
   };
 }
+
+export {
+  computeStepSha256Hex,
+  evaluateStepCorpusEntry,
+  evaluateStepGoldenCorpus,
+  type StepCorpusEntryEvaluationResult,
+  type StepDownstreamModificationReport,
+  type StepDownstreamModificationSpec,
+  type StepGoldenCorpusEntryExpectation,
+  type StepGoldenCorpusManifest,
+  type StepGoldenCorpusProvenance,
+  type StepGoldenCorpusSuiteReport,
+  type StepImportLossClassificationReport,
+  type StepImportLossEntry,
+  type StepLossCategory,
+} from './step-corpus-benchmark.js';

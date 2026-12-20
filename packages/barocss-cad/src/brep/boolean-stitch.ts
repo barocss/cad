@@ -12,7 +12,7 @@ import { add, scale, unit, sub, len, dot, cross } from '../core/vec3.js';
 import { Bvh3, SpatialHash3 } from '../core/bvh.js';
 import type { Curve, Surface } from '../types.js';
 import { type P3, type Curve3, arcAt, paramAt, type Surf, wrap, nurbsParam, to3, type GFace, normalOut, TWO_PI } from './analytic-surface.js';
-import { Refused, INNER_QUARTERS, midOf, curve3, onCurve, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, nearCurve, part, StitchIncidenceError, buildFaceBvh, DegenerateRays, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources } from './boolean-geometry.js';
+import { Refused, INNER_QUARTERS, midOf, curve3, onCurve, pointOf, type Piece, type FrozenFace, type BooleanFaceSourceTrace, type NonManifoldMode, PointSet3, startOf, endOf, curve3Of, exactly, hypotWithin3, nearCurve, part, StitchIncidenceError, nonManifoldContactDiagnostic, buildFaceBvh, DegenerateRays, propagateFrozenFaceCache, type BooleanEdgeSource, recordFaceSources } from './boolean-geometry.js';
 import { faceViewOf, classify, clearWhere } from './boolean-regions.js';
 
 const _volP: [number, number] = [0, 0], _volA: [number, number] = [0, 0], _volB: [number, number] = [0, 0];
@@ -313,7 +313,12 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold sheet (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses)`);
       }
     } else if (cnt !== 2 || useSense0[e] === useSense1[e]) {
-      throw new StitchIncidenceError(`analytic Boolean: the result is not a manifold solid (edge ${e} from ${P[edges[e].v[0]].map(x => +x.toFixed(4))} to ${P[edges[e].v[1]].map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`);
+      const p0 = P[edges[e].v[0]], p1 = P[edges[e].v[1]];
+      const mid: [number, number, number] = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+      throw new StitchIncidenceError(
+        `analytic Boolean: the result is not a manifold solid (edge ${e} from ${p0.map(x => +x.toFixed(4))} to ${p1.map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`,
+        nonManifoldContactDiagnostic('non-manifold-edge-pinch', mid),
+      );
     }
   }
   // Shells by connectivity, signed volume by the divergence theorem (exact on these pieces).
@@ -709,7 +714,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     tolerance: Math.max(tol, inputTol) });
   // Solids that touch at a vertex give a non-manifold result; refuse it plainly (unless `nonManifold: 'keep'`).
   const report = checkBrep(result, keepNonManifold ? { allowNonManifold: true } : undefined);
-  if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report);
+  if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report, undefined, nonManifoldContactDiagnostic('non-manifold-edge-pinch'));
   if (collapsed && !keepNonManifold) {
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
