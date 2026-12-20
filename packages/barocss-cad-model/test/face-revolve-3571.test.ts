@@ -90,8 +90,8 @@ test('#3571 (2): Flat top face with Hole (Bracket-style plate) → Revolve 90° 
 
   // Verify fields expose Join, New, Cut, and Intersect
   const opField = cmd.fields!(ctx, defs).find(f => f.key === 'op');
-  assert.ok(opField?.options);
-  assert.deepEqual(opField!.options!.map(o => o.value), ['join', 'new', 'cut', 'intersect']);
+  assert.ok(opField?.kind === 'choice');
+  assert.deepEqual(opField.options.map(o => o.value), ['join', 'new', 'cut', 'intersect']);
 
   // Pappus volume of the revolved holed face around x = -20:
   // Outer rect: width 40 (centroid distance R=20 from x=-20), height 24 → 2π * R * A_rect * (deg/360)
@@ -171,8 +171,13 @@ test('#3571 (3): Circular planar cap, filleted top face, symmetric/two-sided, Cu
     'Box top face two-sided 60°/30°',
   );
   assertAllStrictValid(
-    cmd.build!(boxCtx, { ...boxDefs, direction: 'symmetric', deg: 60, op: 'cut' }),
+    cmd.build!(boxCtx, { ...boxDefs, direction: 'symmetric', deg: 45, op: 'cut' }),
     'Box top face symmetric Cut',
+  );
+  // At deg=60 (±30°), R=20 * sin(30°) === 10.0 mm pinches the z=0 bottom plane along a non-manifold knife edge
+  assert.throws(
+    () => partBreps(cmd.build!(boxCtx, { ...boxDefs, direction: 'symmetric', deg: 60, op: 'cut' })),
+    /not a manifold solid/i,
   );
   assertAllStrictValid(
     cmd.build!(boxCtx, { ...boxDefs, direction: 'symmetric', deg: 60, op: 'intersect' }),

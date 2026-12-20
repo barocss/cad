@@ -10,7 +10,7 @@ import { evaluateDoc, type BodyResult, type VolumeEvaluation } from '../engine/e
 import { exactSemicylinderCapSource, exactSemicylinderRadialBoreSource, exactSemicylinderSecondOffset, exactSemicylinderWallAfterReplacement, isExactCylinderFaceEditChain, isAnnularReplacementSource, isBoredPlateHole, isBoredPlateOffsetSource, isBoxCapOffsetSource, isCylinderReplacementSource, sweepOffsetPlaneSource, isStraightHexagonalExtrusion, isStraightPolygonOffsetSource } from '../doc/validateFaceEdits';
 import { featureLabel, offsetFaceEndLabel } from '../doc/labels';
 import { prefixDoc, withNode } from '../doc/graph';
-import type { BodyRef, LoopSegment, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
+import type { BodyRef, DocPlane, LoopSegment, ModelNode, SketchNode, StudioDoc, SweepCurvePath } from '../doc/types';
 import type { Vec3 } from '../engine/mesh';
 import { toLocal, toWorld } from '../sketch/plane';
 import { boundParameters, framedLoftSections, loftSections, pickedSketches, planeOf, profileMiddle, sampleLoop, twoGuideLoftSections } from './profiles';
@@ -37,9 +37,11 @@ import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick
 import { captureOffsetPlane, offsetFields, offsetPlaneStep, pickOffsetPlane, resetOffsetPlane } from './offsetPlanePick';
 
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
+import { insideRing, signedArea } from '../engine/geom2';
+import { resolveDrivenSketch } from '../sketch/driven';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import { offsetShapes } from '../sketch/offset';
-import { loopOf, shapeNode } from '../sketch/loops';
+import { loopOf, ringDistance, shapeNode } from '../sketch/loops';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const NEED_PROFILE_NO = no('Finish a sketch first, or pick one sketch (in the viewport or the History).');
@@ -54,7 +56,9 @@ export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null
       ? resolveFitMeshSectionSketch(ctx.doc, i)
       : raw.kind === 'sketch' && raw.pocketFloor
         ? currentPocketSketch(ctx.doc, i)
-        : raw as SketchNode;
+        : raw.kind === 'driven-sketch'
+          ? resolveDrivenSketch(raw, ctx.doc.parameters)
+          : raw as SketchNode;
     return { index: i, node: resolveSketchPlaneRef(ctx.doc, resolved) };
   }
   catch { return null; }
@@ -110,17 +114,33 @@ function planeAxes(node: SketchNode): {
   return { origin: p.origin, xAxis: x, yAxis: y, normal: n };
 }
 
+function pushSampledLoopWithArcExtrema(loop: readonly LoopSegment[], pts: [number, number][]): void {
+  if (!loop.length) return;
+  pts.push(...sampleLoop(loop));
+  const n = loop.length;
+  for (let i = 0; i < n; i++) {
+    const seg = loop[i];
+    if (seg.kind === 'arc') {
+      const a: [number, number] = [Number(seg.start[0]), Number(seg.start[1])];
+      const next = loop[(i + 1) % n];
+      const b: [number, number] = [Number(next.start[0]), Number(next.start[1])];
+      pts.push(...arcInteriorExtrema(seg, a, b));
+    }
+  }
+}
+
 function sketchBounds2D(
   node: SketchNode,
   params?: Readonly<Record<string, number>>,
 ): { readonly minU: number; readonly maxU: number; readonly minV: number; readonly maxV: number } | null {
   try {
+    const resolved = resolveSketchDims(node, params ?? {});
     const pts: [number, number][] = [];
-    const outer = loopOf(node, params);
-    if (outer.length) pts.push(...sampleLoop(outer));
-    if (node.regions?.length) {
-      for (const region of node.regions) {
-        if (region.length) pts.push(...sampleLoop(region));
+    const outer = loopOf(resolved, params);
+    pushSampledLoopWithArcExtrema(outer, pts);
+    if (resolved.regions?.length) {
+      for (const region of resolved.regions) {
+        pushSampledLoopWithArcExtrema(region, pts);
       }
     }
     let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
@@ -175,7 +195,7 @@ function overlappingSolidOf(ctx: Ctx, node: SketchNode): { ref: BodyRef; index: 
   for (let i = 0; i < ctx.bodies.length; i++) {
     const body = ctx.bodies[i];
     const ref = body.ref;
-    if (!ref || ref.side !== 'solid' || body.topology?.kind === 'sheet' || body.band || body.role) continue;
+    if (!ref || body.topology?.kind === 'sheet' || body.band || body.role) continue;
     if (looks?.[lookKey(ctx.doc.nodes, body)]?.hidden) continue;
     const bb = projectBoundsToPlane(body.mesh.bounds, axes);
     if (bb.maxU < sk.minU - tol || bb.minU > sk.maxU + tol || bb.maxV < sk.minV - tol || bb.minV > sk.maxV + tol) continue;
@@ -369,6 +389,7 @@ const OFFSET_FACE_UNSUPPORTED_NO = no('Pick a supported planar face, cylinder wa
 const OFFSET_FACE_BORE_WALL_NO = no('Pick the original outer wall of the radial through-bore semicylinder.');
 const OFFSET_FACE_SEMICYLINDER_NO = no('Pick an original axial cap or cylindrical wall of an Exact semicylinder.');
 const OFFSET_FACE_PAIR_NO = no('Pick the other original wall, or pair an original wall with the upper cap.');
+const REVOLVE_MULTI_REGION_NO = no('Select one sketch region to revolve, or select the whole sketch in the Browser.');
 const REVOLVE_OPEN_SKETCH_NO = no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
 const REVOLVE_MULTI_SKETCH_NO = no('Select one finished sketch to revolve.');
 const REVOLVE_CURVED_FACE_NO = no('Pick a flat face: a curved one has no plane to revolve.');
@@ -532,11 +553,28 @@ function explicitExtrudeJoin(op: Values[string] | undefined): op is string {
   return typeof op === 'string' && op.startsWith('join:');
 }
 
+function canUseLegacyExtrudeJoin(ctx: Ctx, v?: Values): boolean {
+  if (!ctx.extrudeJoinLooks || !isIndependentExtrudeJoinProfile(ctx)) return false;
+  const probeValues: Values = v ?? { direction: 'one-side', h: 8, draft: 0, depth: 'distance' };
+  const scope = extrudeJoinScope(ctx, probeValues);
+  if (!scope) return false;
+  const sk = sketchBounds2D(scope.sketch, ctx.doc.parameters);
+  if (!sk) return false;
+  const { min, max } = scope.target.mesh.bounds;
+  const ox = scope.sketch.plane?.origin[0] ?? 0;
+  const oy = scope.sketch.plane?.origin[1] ?? 0;
+  const oz = scope.sketch.plane?.origin[2] ?? 0;
+  if (ox + sk.maxU <= min[0] + 1e-6 || ox + sk.minU >= max[0] - 1e-6 || oy + sk.maxV <= min[1] + 1e-6 || oy + sk.minV >= max[1] - 1e-6) {
+    return false;
+  }
+  return oz < max[2] - 1e-6 && oz + scope.height > min[2] + 1e-6;
+}
+
 function independentExtrudeJoinFields(ctx: Ctx, v: Values | undefined): Field[] {
   const selected = v?.op;
   const pinned = explicitExtrudeJoin(selected);
   const evidence = v && currentExtrudeJoin(ctx, v);
-  if (!pinned && !evidence && (!ctx.extrudeJoinLooks || !isIndependentExtrudeJoinProfile(ctx))) return [];
+  if (!pinned && !evidence && !canUseLegacyExtrudeJoin(ctx, v)) return [];
   const options = [{ value: 'new', label: 'New body' }];
   if (evidence) {
     const { nodes } = ctx.doc, root = rootOf(nodes, evidence.targetRef.node);
@@ -548,7 +586,7 @@ function independentExtrudeJoinFields(ctx: Ctx, v: Values | undefined): Field[] 
   return [{ key: 'op', label: 'Operation', kind: 'choice', options, when: values => values.depth !== 'to-face' || explicitExtrudeJoin(values.op) }];
 }
 
-const supportsExtrudeDirection = (v: Values) => v.op !== 'cut' && v.depth !== 'to-face' && regionValue(v) === null;
+const supportsExtrudeDirection = (v: Values) => v.depth !== 'to-face' && !(v.op === 'cut' && v.depth === 'through') && regionValue(v) === null;
 
 export const extrudeCommand: Command = {
   id: 'extrude', label: 'Extrude', icon: 'cad-extrude', shortcut: 'E', group: 'create', keywords: 'pull push pad boss cut pocket press symmetric midplane',
@@ -595,13 +633,13 @@ export const extrudeCommand: Command = {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
     const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
     const baseObj = p ? baseOf(ctx, p.node) : null;
-    const legacyJoinActive = !baseObj && (Boolean(ctx.extrudeJoinLooks && isIndependentExtrudeJoinProfile(ctx)) || Boolean(ctx.extrudeJoin));
+    const legacyJoinActive = !baseObj && (canUseLegacyExtrudeJoin(ctx) || Boolean(ctx.extrudeJoin));
     const inferredTarget = !baseObj && !legacyJoinActive && p ? overlappingSolidOf(ctx, p.node) : null;
     const opDefaults: Values = baseObj
       ? { op: isFacePocketSketch(ctx, p!, baseObj) ? 'cut' : 'join', depth: 'distance' }
       : inferredTarget
         ? { op: 'new', depth: 'distance' }
-        : isIndependentExtrudeJoinProfile(ctx)
+        : legacyJoinActive || (!ctx.extrudeJoinLooks && isIndependentExtrudeJoinProfile(ctx))
           ? { op: 'new' }
           : {};
     return { direction: 'one-side', h: 8, h2: 4, from: 0, draft: 0, ...(p && !p.fresh && p.node.regions?.length ? { region } : {}), ...(canExtrudeToFace(ctx, p) ? { depth: 'distance' } : {}),
@@ -666,20 +704,24 @@ export const extrudeCommand: Command = {
     const base = baseOf(ctx, p.node);
     const target = base ?? overlappingSolidOf(ctx, p.node);
     const cutSign = extrudeCutSign(ctx, p.node, target, !!base);
+    const targetPlaneBounds = through && !base && target
+      ? projectBoundsToPlane(ctx.bodies[target.index].mesh.bounds, planeAxes(p.node))
+      : null;
+    const midplaneThrough = !!targetPlaneBounds && targetPlaneBounds.minW < -1e-4 && targetPlaneBounds.maxW > 1e-4;
     const height = through ? throughDepth(ctx, p.node, target, cutSign) : Number(v.h), draft = Number(v.draft);
     const from = v.from === undefined ? 0 : Number(v.from);
     if (!Number.isFinite(from)) throw refusal('VALUE', 'Start offset must be a finite number.');
     if (cut && (!Number.isFinite(height) || height <= 0)) throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
-    const direction = !cut && v.direction !== undefined ? String(v.direction) : 'one-side';
+    const direction = !through && v.direction !== undefined ? String(v.direction) : 'one-side';
     if (direction !== 'one-side' && direction !== 'symmetric' && direction !== 'two-sided') {
       throw refusal('VALUE', 'Extrude Direction must be one-side, symmetric, or two-sided.');
     }
     let extrudeHeight = height;
     let extrudeFrom = from;
-    if (!cut && direction === 'symmetric') {
+    if (direction === 'symmetric') {
       if (!Number.isFinite(height) || height <= 0) throw refusal('VALUE', 'Symmetric Extrude Distance must be greater than 0 mm.');
       extrudeFrom = from - height / 2;
-    } else if (!cut && direction === 'two-sided') {
+    } else if (direction === 'two-sided') {
       const h2 = v.h2 === undefined ? 4 : Number(v.h2);
       if (!Number.isFinite(height) || height <= 0) throw refusal('VALUE', 'Two-sided Extrude Distance must be greater than 0 mm.');
       if (!Number.isFinite(h2) || h2 <= 0) throw refusal('VALUE', 'Two-sided Extrude Distance 2 must be greater than 0 mm.');
@@ -688,13 +730,24 @@ export const extrudeCommand: Command = {
     }
     const persistentThrough = through && !!base && persistThroughCut(ctx, p.node, draft);
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
-    // A cut goes into the target body (down from a host face, or along `cutSign * normal` for overlapping datum sketches).
-    const node: ModelNode = cut
-      ? (cutSign > 0
-        ? { kind: 'extrude', sketch: p.index, height, ...(draft ? { draft } : {}) }
-        : (draft ? { kind: 'extrude', sketch: p.index, height: -height, draft }
-          : { kind: 'extrude', sketch: p.index, height, from: -height, ...(persistentThrough ? { cutDepth: 'through' } : {}) }))
-      : { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
+    // A cut goes into the target body (down from a host face, along `cutSign * normal`, or symmetrically/through-both-sides).
+    let node: ModelNode;
+    if (cut) {
+      if (midplaneThrough && targetPlaneBounds) {
+        const lo = Math.floor(targetPlaneBounds.minW) - 1, hi = Math.ceil(targetPlaneBounds.maxW) + 1;
+        node = { kind: 'extrude', sketch: p.index, height: hi - lo, from: lo, ...(draft ? { draft } : {}) };
+      } else if (direction === 'symmetric' || direction === 'two-sided') {
+        node = { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
+      } else if (cutSign > 0) {
+        node = { kind: 'extrude', sketch: p.index, height, ...(from ? { from } : {}), ...(draft ? { draft } : {}) };
+      } else {
+        node = draft
+          ? { kind: 'extrude', sketch: p.index, height: -height, ...(from ? { from: -from } : {}), draft }
+          : { kind: 'extrude', sketch: p.index, height, from: -from - height, ...(persistentThrough ? { cutDepth: 'through' } : {}) };
+      }
+    } else {
+      node = { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
+    }
     return combine(withNode(doc, node), join?.targetRef ?? target?.ref ?? null, join ? 'join' : v.op);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
@@ -714,8 +767,8 @@ export const extrudeCommand: Command = {
     const target = base ?? overlappingSolidOf(ctx, p.node);
     const cutSign = extrudeCutSign(ctx, p.node, target, !!base);
     const sign = region === null && v.op === 'cut' ? cutSign : 1;
-    const from = region === null && v.op !== 'cut' && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
-    if (region === null && v.op !== 'cut' && v.direction === 'symmetric') {
+    const from = region === null && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
+    if (region === null && v.direction === 'symmetric') {
       const tip = from + h / 2;
       return [{
         key: 'h',
@@ -725,7 +778,7 @@ export const extrudeCommand: Command = {
         min: 0.1,
       }];
     }
-    if (region === null && v.op !== 'cut' && v.direction === 'two-sided') {
+    if (region === null && v.direction === 'two-sided') {
       const h2 = v.h2 === undefined ? 4 : Number(v.h2);
       const tip1 = from + h, tip2 = from - h2;
       return [
@@ -743,7 +796,7 @@ export const extrudeCommand: Command = {
         },
       ];
     }
-    const tipDist = from + sign * h;
+    const tipDist = sign * from + sign * h;
     const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut') && from === 0;
     return [{
       key: 'h',
@@ -1084,10 +1137,185 @@ function safeFaceRevolveAxis(
   }
 }
 
+function extractSketchRegionNode(
+  rawSource: ModelNode | undefined,
+  resolvedSource: SketchNode,
+  regionIndex: number,
+  params?: Readonly<Record<string, number>>,
+): SketchNode {
+  const resolved = resolveSketchDims(resolvedSource, params ?? {});
+  const allOuters = [loopOf(resolved, params), ...(resolved.regions ?? [])];
+  if (!Number.isInteger(regionIndex) || regionIndex < 0 || regionIndex >= allOuters.length || !allOuters[regionIndex]?.length) {
+    throw refusal('BAD_REFERENCE', 'Select one valid region of a finished sketch.');
+  }
+  const outer = allOuters[regionIndex];
+  const outerRings = allOuters.map(loop => sampleLoop(loop));
+  const outerAreas = outerRings.map(ring => Math.abs(signedArea(ring)));
+  const matchedHoles: LoopSegment[][] = [];
+  const matchedHoleIndices: number[] = [];
+  for (let hi = 0; hi < (resolved.holes?.length ?? 0); hi++) {
+    const hole = resolved.holes![hi];
+    if (!hole.length) continue;
+    const holeRing = sampleLoop(hole);
+    if (!holeRing.length) continue;
+    let bestParent = -1;
+    let bestArea = Infinity;
+    for (let oi = 0; oi < outerRings.length; oi++) {
+      const cand = outerRings[oi];
+      const probe = holeRing.find(pt => ringDistance(pt, cand) > 1e-6) ?? holeRing[0];
+      if (insideRing(probe, cand) && outerAreas[oi] < bestArea) {
+        bestArea = outerAreas[oi];
+        bestParent = oi;
+      }
+    }
+    if (bestParent === regionIndex) {
+      matchedHoles.push(hole);
+      matchedHoleIndices.push(hi);
+    }
+  }
+  const rawOuterTags = regionIndex === 0 ? resolved.sideTags?.outer : resolved.sideTags?.regions?.[regionIndex - 1];
+  const outerTags = rawOuterTags?.length === outer.length ? [...rawOuterTags] : undefined;
+  const holeTagsList = matchedHoleIndices.map((hi, idx) => {
+    const tags = resolved.sideTags?.holes?.[hi];
+    return tags?.length === matchedHoles[idx].length ? [...tags] : undefined;
+  });
+  const allHoleTagsValid = matchedHoles.length > 0 && holeTagsList.every((t): t is string[] => Array.isArray(t));
+  const sideTags = outerTags
+    ? {
+        outer: outerTags,
+        ...(allHoleTagsValid ? { holes: holeTagsList } : {}),
+      }
+    : undefined;
+  const planePlacement: { planeRef?: number; plane?: DocPlane } = rawSource?.kind === 'sketch' && rawSource.planeRef !== undefined
+    ? { planeRef: rawSource.planeRef }
+    : resolvedSource.plane
+      ? { plane: structuredClone(resolvedSource.plane) }
+      : {};
+  return {
+    kind: 'sketch',
+    profile: 'loop',
+    segments: structuredClone(outer),
+    ...(matchedHoles.length ? { holes: structuredClone(matchedHoles) } : {}),
+    ...(sideTags ? { sideTags } : {}),
+    ...planePlacement,
+  };
+}
+
+function inferredRevolveTarget(
+  ctx: Ctx,
+  node: SketchNode,
+  v?: Values,
+  rawSource?: ModelNode,
+): { ref: BodyRef; index: number } | null {
+  if (node.on || !ctx.bodies.length) return null;
+  const selectedRegion = node.regions?.length && v ? regionValue(v) : null;
+  let activeNode = node;
+  if (selectedRegion !== null && Number.isSafeInteger(selectedRegion)) {
+    try {
+      activeNode = extractSketchRegionNode(rawSource, node, selectedRegion, ctx.doc.parameters);
+    } catch {
+      return null;
+    }
+  }
+  const direct = overlappingSolidOf(ctx, activeNode);
+  try {
+    const resolved = resolveSketchDims(activeNode, ctx.doc.parameters);
+    const pts2d: [number, number][] = [];
+    pushSampledLoopWithArcExtrema(loopOf(resolved, ctx.doc.parameters), pts2d);
+    if (resolved.regions?.length) {
+      for (const reg of resolved.regions) pushSampledLoopWithArcExtrema(reg, pts2d);
+    }
+    if (!pts2d.length) return direct;
+    let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+    for (const [u, pv] of pts2d) {
+      if (!Number.isFinite(u) || !Number.isFinite(pv)) continue;
+      if (u < minU) minU = u;
+      if (u > maxU) maxU = u;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+    }
+    if (!Number.isFinite(minU) || !Number.isFinite(maxU) || !Number.isFinite(minV) || !Number.isFinite(maxV)) return direct;
+    const plane = planeOf(activeNode);
+    const ax = revolveAxis(v ?? { axis: 'y', axisOffset: 0 });
+    const centre = toWorld(plane, ax.o);
+    const tip = toWorld(plane, [ax.o[0] + ax.d[0], ax.o[1] + ax.d[1]]);
+    const worldAxis: Vec3 = [tip[0] - centre[0], tip[1] - centre[1], tip[2] - centre[2]];
+    const cornersWorld: Vec3[] = [
+      toWorld(plane, [minU, minV]),
+      toWorld(plane, [maxU, minV]),
+      toWorld(plane, [maxU, maxV]),
+      toWorld(plane, [minU, maxV]),
+      toWorld(plane, [(minU + maxU) * 0.5, (minV + maxV) * 0.5]),
+    ];
+    const deg = v && Number.isFinite(Number(v.deg)) ? Math.min(360, Math.max(0, Number(v.deg))) : 360;
+    const deg2 = v && Number.isFinite(Number(v.deg2)) ? Math.min(360, Math.max(0, Number(v.deg2))) : 90;
+    const dir = String(v?.direction ?? 'one-side');
+    const angles: number[] = [];
+    if (!v || deg >= 360) {
+      for (let k = 0; k < 24; k++) angles.push(k * 15);
+    } else if (dir === 'symmetric') {
+      const steps = 16;
+      for (let k = 0; k <= steps; k++) angles.push(-deg * 0.5 + (deg * k) / steps);
+    } else if (dir === 'two-sided') {
+      const span = Math.min(360, deg + deg2);
+      const steps = 16;
+      for (let k = 0; k <= steps; k++) {
+        angles.push(-deg2 + (span * k) / steps);
+        angles.push(-deg + (span * k) / steps);
+      }
+    } else {
+      const steps = 16;
+      for (let k = 0; k <= steps; k++) {
+        const a = (deg * k) / steps;
+        angles.push(a, -a);
+      }
+    }
+    let rMin0 = Infinity, rMin1 = Infinity, rMin2 = Infinity;
+    let rMax0 = -Infinity, rMax1 = -Infinity, rMax2 = -Infinity;
+    for (const cw of cornersWorld) {
+      for (const ang of angles) {
+        const p = rotatePointAboutAxis(cw, centre, worldAxis, ang);
+        if (p[0] < rMin0) rMin0 = p[0]; if (p[0] > rMax0) rMax0 = p[0];
+        if (p[1] < rMin1) rMin1 = p[1]; if (p[1] > rMax1) rMax1 = p[1];
+        if (p[2] < rMin2) rMin2 = p[2]; if (p[2] > rMax2) rMax2 = p[2];
+      }
+    }
+    const looks = (ctx.extrudeJoinLooks ?? ctx.doc).bodies;
+    const tol = 1e-4;
+    let best: { ref: BodyRef; index: number; isDirect: boolean; overlapScore: number } | null = null;
+    for (let i = 0; i < ctx.bodies.length; i++) {
+      const body = ctx.bodies[i];
+      const ref = body.ref;
+      if (!ref || body.topology?.kind === 'sheet' || body.band || body.role) continue;
+      if (looks?.[lookKey(ctx.doc.nodes, body)]?.hidden) continue;
+      const { min, max } = body.mesh.bounds;
+      if (max[0] < rMin0 - tol || min[0] > rMax0 + tol || max[1] < rMin1 - tol || min[1] > rMax1 + tol || max[2] < rMin2 - tol || min[2] > rMax2 + tol) {
+        continue;
+      }
+      const ox = Math.max(0, Math.min(max[0], rMax0) - Math.max(min[0], rMin0));
+      const oy = Math.max(0, Math.min(max[1], rMax1) - Math.max(min[1], rMin1));
+      const oz = Math.max(0, Math.min(max[2], rMax2) - Math.max(min[2], rMin2));
+      const overlapScore = ox * oy * oz;
+      const isDirect = direct?.index === i;
+      if (
+        !best
+        || (isDirect && !best.isDirect)
+        || (isDirect === best.isDirect && (overlapScore > best.overlapScore + 1e-6 || (Math.abs(overlapScore - best.overlapScore) <= 1e-6 && i > best.index)))
+      ) {
+        best = { ref, index: i, isDirect, overlapScore };
+      }
+    }
+    return best ? { ref: best.ref, index: best.index } : direct;
+  } catch {
+    return direct;
+  }
+}
+
 export const revolveCommand: Command = {
   id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring symmetric two-sided',
   hint: 'Turn a flat face or a finished sketch about an axis (one side, symmetric, or two-sided): a sketch axis or a straight edge you click',
   available: ctx => {
+    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return REVOLVE_MULTI_REGION_NO;
     const p = extrudeProfile(ctx);
     if (p) {
       if (p.node.profile === 'text') return NO_TEXT_SKETCH;
@@ -1102,7 +1330,8 @@ export const revolveCommand: Command = {
     const p = extrudeProfile(ctx);
     const dir = String(v?.direction ?? 'one-side');
     const deg1 = Number(v?.deg ?? 360), deg2 = Number(v?.deg2 ?? 90);
-    return [
+    const hasOp = !!(p && (baseOf(ctx, p.node) || inferredRevolveTarget(ctx, p.node, v, ctx.doc.nodes[p.index])));
+    const fields: Field[] = [
       v?.dx !== undefined ? REVOLVE_AXIS_WITH_EDGE_FIELD : REVOLVE_AXIS_FIELD,
       REVOLVE_AXIS_OFFSET_FIELD,
       REVOLVE_DIRECTION_FIELD,
@@ -1123,17 +1352,33 @@ export const revolveCommand: Command = {
         step: 15,
         when: vals => vals.direction === 'two-sided',
       },
-      ...revolveOpFields(!!(p && baseOf(ctx, p.node))),
+      ...revolveOpFields(hasOp),
     ];
+    if (p && !p.fresh && p.node.regions?.length) {
+      fields.unshift({
+        key: 'region',
+        label: 'Region',
+        kind: 'choice',
+        options: [
+          { value: 'all', label: 'All regions' },
+          ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` })),
+        ],
+      });
+    }
+    return fields;
   },
   defaults: ctx => {
-    const p = extrudeProfile(ctx);
-    const hasBase = !!(p && baseOf(ctx, p.node));
+    const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
+    const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : 'all';
+    const regionDefaults: Values = p && !p.fresh && p.node.regions?.length ? { region } : {};
+    const baseObj = p ? baseOf(ctx, p.node) : null;
     if (p?.fresh) {
       const safe = safeFaceRevolveAxis(p.node, ctx.doc.parameters);
-      return { axis: safe.axis, axisOffset: safe.axisOffset, direction: 'one-side', deg: 90, deg2: 90, ...(hasBase ? { op: 'join' } : {}) };
+      return { axis: safe.axis, axisOffset: safe.axisOffset, direction: 'one-side', deg: 90, deg2: 90, ...(baseObj ? { op: 'join' } : {}) };
     }
-    return { axis: 'y', axisOffset: 0, direction: 'one-side', deg: 360, deg2: 90, ...(hasBase ? { op: 'new' } : {}) };
+    const baseDefaults: Values = { axis: 'y', axisOffset: 0, direction: 'one-side', deg: 360, deg2: 90, ...regionDefaults };
+    const hasOp = !!baseObj || !!(p && inferredRevolveTarget(ctx, p.node, baseDefaults, ctx.doc.nodes[p.index]));
+    return { ...baseDefaults, ...(hasOp ? { op: 'new' } : {}) };
   },
   derive: (_ctx, v, changed) => {
     if (!changed.includes('direction')) return v;
@@ -1154,7 +1399,17 @@ export const revolveCommand: Command = {
   },
   steps: (ctx, v) => {
     const p = extrudeProfile(ctx);
-    const profileText = p?.fresh ? 'the picked face' : p ? `Sketch ${p.index + 1}` : 'pick a flat face or a finished sketch';
+    let profileText = 'pick a flat face or a finished sketch';
+    if (p?.fresh) profileText = 'the picked face';
+    else if (p) {
+      profileText = `Sketch ${p.index + 1}`;
+      if (p.node.regions?.length) {
+        const selected = regionValue(v);
+        if (Number.isFinite(selected)) profileText += ` · Region ${Number(selected) + 1}`;
+        else if (selected !== null) profileText += ' · Choose a region';
+        else profileText += ` · all ${p.node.regions.length + 1} regions`;
+      }
+    }
     return [{ label: 'Profile', text: profileText, done: !!p },
       { label: 'Axis', text: v.axis === 'edge' ? `edge ${String(v.edgeName ?? '')} · ${v.sourceFeature ? 'linked' : 'fixed'}` : `sketch ${String(v.axis).toUpperCase()} — or click a straight edge in the sketch plane`, done: true }];
   },
@@ -1178,6 +1433,9 @@ export const revolveCommand: Command = {
     return next;
   },
   build: (ctx, v) => {
+    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) {
+      throw refusal('BAD_REFERENCE', 'Select one sketch region to revolve, or select the whole sketch in the Browser.');
+    }
     const p = extrudeProfile(ctx)!, ax = revolveAxis(v);
     const hasOffset = v.axis !== 'edge' && (ax.o[0] !== 0 || ax.o[1] !== 0);
     const dir = v.direction === 'symmetric' || v.direction === 'two-sided' ? v.direction : undefined;
@@ -1190,22 +1448,77 @@ export const revolveCommand: Command = {
       : dir === 'two-sided'
         ? { direction: 'two-sided' as const, angle2: deg2 }
         : {};
-    const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
-    const node: ModelNode = v.axis === 'edge'
-      ? { kind: 'revolve', sketch: p.index, axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
-      : { kind: 'revolve', sketch: p.index, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
-    if (node.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
-      const link = pickedRevolveAxisReference(doc, p.index, v);
-      if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
-      node.axisRef = link;
+    const makeRevolveNode = (currentDoc: StudioDoc, sketchIdx: number): ModelNode => {
+      const revNode: ModelNode = v.axis === 'edge'
+        ? { kind: 'revolve', sketch: sketchIdx, axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
+        : { kind: 'revolve', sketch: sketchIdx, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
+      if (revNode.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
+        const link = pickedRevolveAxisReference(currentDoc, sketchIdx, v);
+        if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
+        revNode.axisRef = link;
+      }
+      return revNode;
+    };
+    const rawSource = ctx.doc.nodes[p.index];
+    const targetRef = baseOf(ctx, p.node)?.ref ?? inferredRevolveTarget(ctx, p.node, v, rawSource)?.ref ?? null;
+    if (!p.fresh && p.node.regions?.length) {
+      const selectedRegion = regionValue(v);
+      if (selectedRegion !== null) {
+        if (!Number.isSafeInteger(selectedRegion)) throw refusal('BAD_REFERENCE', 'Select one region of a finished sketch.');
+        const singleNode = extractSketchRegionNode(rawSource, p.node, selectedRegion, ctx.doc.parameters);
+        let doc = withNode(ctx.doc, singleNode);
+        const sketchIdx = doc.nodes.length - 1;
+        doc = withNode(doc, makeRevolveNode(doc, sketchIdx));
+        return combine(doc, targetRef, v.op);
+      }
+      const totalRegions = p.node.regions.length + 1;
+      let doc = ctx.doc;
+      const revRefs: BodyRef[] = [];
+      for (let r = 0; r < totalRegions; r++) {
+        const singleNode = extractSketchRegionNode(rawSource, p.node, r, ctx.doc.parameters);
+        doc = withNode(doc, singleNode);
+        const sketchIdx = doc.nodes.length - 1;
+        doc = withNode(doc, makeRevolveNode(doc, sketchIdx));
+        revRefs.push({ node: doc.nodes.length - 1, side: 'solid' });
+      }
+      if (!targetRef || v.op === undefined || v.op === 'new') {
+        return doc;
+      }
+      if (v.op === 'cut') {
+        let currentTarget = targetRef;
+        for (const tool of revRefs) {
+          doc = withNode(doc, { kind: 'difference', parent: currentTarget, tool });
+          currentTarget = { node: doc.nodes.length - 1, side: 'solid' };
+        }
+        return doc;
+      }
+      let combinedTool = revRefs[0];
+      for (let r = 1; r < revRefs.length; r++) {
+        doc = withNode(doc, { kind: 'union', left: combinedTool, right: revRefs[r] });
+        combinedTool = { node: doc.nodes.length - 1, side: 'solid' };
+      }
+      return combine(doc, targetRef, v.op);
     }
-    return combine(withNode(doc, node), baseOf(ctx, p.node)?.ref ?? null, v.op);
+    const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+    const node = makeRevolveNode(doc, p.index);
+    return combine(withNode(doc, node), targetRef, v.op);
   },
   // The angle: an arc about the axis, from the profile's middle; plus an offset handle when using Sketch X/Y.
   handles: (ctx, v) => {
     const p = extrudeProfile(ctx); if (!p) return [];
-    const plane = planeOf(p.node), ax = revolveAxis(v);
-    let m: [number, number]; try { m = profileMiddle(p.node, ctx.doc.parameters); } catch { return []; }
+    let activeProfile = p.node;
+    if (!p.fresh && p.node.regions?.length) {
+      const selectedRegion = regionValue(v);
+      if (selectedRegion !== null && Number.isSafeInteger(selectedRegion)) {
+        try {
+          activeProfile = extractSketchRegionNode(ctx.doc.nodes[p.index], p.node, selectedRegion, ctx.doc.parameters);
+        } catch {
+          return [];
+        }
+      }
+    }
+    const plane = planeOf(activeProfile), ax = revolveAxis(v);
+    let m: [number, number]; try { m = profileMiddle(activeProfile, ctx.doc.parameters); } catch { return []; }
     const t = (m[0] - ax.o[0]) * ax.d[0] + (m[1] - ax.o[1]) * ax.d[1], foot: [number, number] = [ax.o[0] + ax.d[0] * t, ax.o[1] + ax.d[1] * t];
     const centre = toWorld(plane, foot), from = toWorld(plane, m), tip = toWorld(plane, [foot[0] + ax.d[0], foot[1] + ax.d[1]]);
     const axis: [number, number, number] = [tip[0] - centre[0], tip[1] - centre[1], tip[2] - centre[2]];

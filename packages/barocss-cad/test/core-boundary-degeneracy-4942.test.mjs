@@ -546,3 +546,71 @@ test('3. Seam-split periodic cylinder lateral face resolves cleanly in offset-su
   ]));
   assert.ok(unstitchSnap.outputs.length >= 2, 'expected unstitched cylinder lateral sheet + remaining caps');
 });
+
+test('#4942 Wave 3: narrow 0.25 mm curved annular seal groove with indexed inner hub notches passes strict edge-on-face check without chord-sagitta false positive while exact knife-edge pinch still refuses', () => {
+  const a = (22.5 * Math.PI) / 180;
+  const snap = evaluateCadPart(makeDoc([
+    { id: 's0', kind: 'sketch', profile: 'rectangle', min: [-40, -40], max: [40, 40] },
+    { id: 'b0', kind: 'extrude', sketch: 's0', height: 10 },
+    {
+      id: 'sg',
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 0],
+      radius: 30,
+      holes: [[{ kind: 'arc', start: [29.75, 0], center: [0, 0], direction: 'ccw' }]],
+      plane: { origin: [0, 0, 5], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'eg', kind: 'extrude', sketch: 'sg', height: 6 },
+    { id: 'd1', kind: 'difference', target: 'b0', tool: 'eg' },
+    {
+      id: 'sn1',
+      kind: 'sketch',
+      profile: 'rectangle',
+      min: [25, -1],
+      max: [29.85, 0],
+      plane: { origin: [0, 0, 5], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'en1', kind: 'extrude', sketch: 'sn1', height: 6 },
+    { id: 'd2', kind: 'difference', target: 'd1', tool: 'en1' },
+    {
+      id: 'sn2',
+      kind: 'sketch',
+      profile: 'polygon',
+      points: [
+        [25 * Math.cos(a), 25 * Math.sin(a)],
+        [29.85 * Math.cos(a), 29.85 * Math.sin(a)],
+        [29.85 * Math.cos(a + 0.04), 29.85 * Math.sin(a + 0.04)],
+        [25 * Math.cos(a + 0.04), 25 * Math.sin(a + 0.04)],
+      ],
+      plane: { origin: [0, 0, 5], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'en2', kind: 'extrude', sketch: 'sn2', height: 6 },
+    { id: 'd3', kind: 'difference', target: 'd2', tool: 'en2' },
+  ]));
+  assertStrictManifold(snap);
+
+  // Genuine knife-edge pinch (20 * sin(30°) === 10.0 mm touching bottom z=0 plane along x = 10√3) must still refuse with NON_MANIFOLD_TANGENT_CONTACT
+  assert.throws(
+    () =>
+      evaluateCadPart(makeDoc([
+        { id: 'sb', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 12] },
+        { id: 'box', kind: 'extrude', sketch: 'sb', height: 10 },
+        {
+          id: 'sr',
+          kind: 'sketch',
+          profile: 'rectangle',
+          min: [0, 0],
+          max: [20, 12],
+          plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        },
+        { id: 'rev', kind: 'revolve', sketch: 'sr', axis: { origin: [0, 0], direction: 'y' }, angle: 60, startAngle: -30 },
+        { id: 'pinch', kind: 'difference', target: 'box', tool: 'rev' },
+      ])),
+    (err) => {
+      const d = kernelDiagnosticOf(err);
+      assert.equal(d?.diagnosticCode, 'NON_MANIFOLD_TANGENT_CONTACT');
+      return true;
+    },
+  );
+});

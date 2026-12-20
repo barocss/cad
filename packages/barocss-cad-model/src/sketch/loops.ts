@@ -424,11 +424,16 @@ export function openProfileOf(
   all: SketchShape[],
   plane: SketchPlane = xyPlane(),
   parameters: Readonly<Record<string, number>> = {},
+  options?: { allowNested?: boolean; autoRegions?: boolean; selectedRegionIds?: readonly string[] },
 ): { node: SketchNode } | { error: string } {
   const shapes = withIds(all).filter(s => !s.construction);
   const openShapes = shapes.filter(s => (s.kind === 'polygon' && !s.closed && !s.pending) || s.kind === 'bezier');
-  if (!openShapes.length) return profileOf(all, parameters);
+  if (!openShapes.length) return profileOf(all, parameters, options);
   if (shapes.length > 1) {
+    const closedRes = profileOf(all, parameters, options);
+    if (!('error' in closedRes)) return closedRes;
+    const autoRes = profileOfRegions(all, options?.selectedRegionIds);
+    if (!('error' in autoRes)) return { node: autoRes.node };
     return { error: 'Open-path Thin Extrude requires one continuous open polyline, arc, spline, or curve in the sketch.' };
   }
   const node = openShapeNode(openShapes[0], plane, parameters);
@@ -482,8 +487,10 @@ export function profileOf(
     }
     return { error: 'Draw a closed rectangle, circle, slot or outline on the sketch plane.' };
   }
+  const hasOpenDivider = options?.autoRegions === true
+    && all.some(s => !s.construction && ((s.kind === 'polygon' && !s.closed && !s.pending) || s.kind === 'bezier'));
   if (closed.length === 1) {
-    if (options?.autoRegions && shapes.some(s => s.kind === 'polygon' && !s.closed)) {
+    if (hasOpenDivider) {
       const auto = profileOfRegions(all);
       if (!('error' in auto) && auto.regions.length > 1) return { node: auto.node };
     }
@@ -509,6 +516,10 @@ export function profileOf(
   const outers = ordered.filter(x => x.depth % 2 === 0).map(x => x.item);
   const holes = ordered.filter(x => x.depth % 2 === 1).map(x => x.item);
   if (!outers.length) return { error: 'Every shape lies inside another: draw the outer shape so it encloses the others.' };
+  if (hasOpenDivider) {
+    const auto = profileOfRegions(all);
+    if (!('error' in auto) && auto.regions.length > outers.length) return { node: auto.node };
+  }
   const [main, ...rest] = outers;
   const node = { ...main.node, ...(rest.length ? { regions: rest.map(x => loopOf(x.node, parameters)) } : {}), ...(holes.length ? { holes: holes.map(x => loopOf(x.node, parameters)) } : {}) } as SketchNode;
   return { node: tagged(node, main.s, rest.map(x => x.s), holes.map(x => x.s), parameters) };
