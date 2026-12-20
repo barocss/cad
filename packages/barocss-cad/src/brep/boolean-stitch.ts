@@ -1,7 +1,7 @@
 // Analytic boolean stitching, cubic/NURBS curve fitting, surface chart unwrapping, and self-touch checks.
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, type Brep, checkBrep, lineCurve, buildBrep } from './brep-core.js';
-import { closedSolidPinchOrSelfTouchIssue, coincidentShellVertexIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
+import { untouchedBooleanSelfTouchIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece } from './analytic-descriptor.js';
 import { rulingDirection, cylinderRulingBinding, planarRulingBinding } from './native-chart-boundary.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
@@ -69,7 +69,7 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
  */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = coincidentShellVertexIssue(result) ?? edgeOnFaceShellSelfTouchIssue(result) ?? closedSolidPinchOrSelfTouchIssue(result);
+    const pinch = untouchedBooleanSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });
@@ -518,7 +518,22 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const ringsOf = (p: Piece) => regionRings(p.region).map(r => r.flatMap(g => { const k = curve3Of(p.face, g, solveTol); return point(k) ? [] : open(exactEdges && k.kind === 'param' && k.exact ? exactly(k, solveTol) : k).flatMap(x => x.kind === 'param' && x.src ? [x] : fitPieces(x, fitTol, 0, edgeFitTolerance !== undefined)); }));
   // (A frozen face's input records, its loops outer first.)
   const recordsOf = new Map<Brep, { edges: Map<string, Brep['edges'][number]>; vertices: Map<string, Brep['vertices'][number]>; loops: Map<string, Brep['loops'][number]>; coedges: Map<string, Brep['coedges'][number]> }>();
-  const records = (b: Brep) => { let r = recordsOf.get(b); if (!r) { r = { edges: new Map(b.edges.map(e => [e.id, e])), vertices: new Map(b.vertices.map(v => [v.id, v])), loops: new Map(b.loops.map(l => [l.id, l])), coedges: new Map(b.coedges.map(c => [c.id, c])) }; recordsOf.set(b, r); } return r; };
+  const records = (b: Brep) => {
+    let r = recordsOf.get(b);
+    if (!r) {
+      const eMap = new Map<string, Brep['edges'][number]>();
+      for (let i = 0; i < b.edges.length; i++) { const e = b.edges[i]; eMap.set(e.id, e); }
+      const vMap = new Map<string, Brep['vertices'][number]>();
+      for (let i = 0; i < b.vertices.length; i++) { const v = b.vertices[i]; vMap.set(v.id, v); }
+      const lMap = new Map<string, Brep['loops'][number]>();
+      for (let i = 0; i < b.loops.length; i++) { const l = b.loops[i]; lMap.set(l.id, l); }
+      const cMap = new Map<string, Brep['coedges'][number]>();
+      for (let i = 0; i < b.coedges.length; i++) { const c = b.coedges[i]; cMap.set(c.id, c); }
+      r = { edges: eMap, vertices: vMap, loops: lMap, coedges: cMap };
+      recordsOf.set(b, r);
+    }
+    return r;
+  };
   const loopsOf = new Map<FrozenFace, Brep['coedges'][number][][]>();
   const frozenLoops = (z: FrozenFace) => { let L = loopsOf.get(z); if (!L) { const R = records(z.brep), outer = z.face.loops.find(l => R.loops.get(l)!.kind === 'outer')!; L = [outer, ...z.face.loops.filter(l => l !== outer)].map(l => R.loops.get(l)!.coedges.map(c => R.coedges.get(c)!)); loopsOf.set(z, L); } return L; };
   // (A frozen face stays frozen only where its rebuilt boundary would be its input loops one for one — no curve left out,
@@ -534,14 +549,14 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   });
   // (Frozen faces' vertices go in as their pieces come, at their input points. Non-frozen curve endpoint IDs are cached
   // in ringEnds so alias merging and loop building avoid redundant startOf/endOf + PointSet3.find calls.)
-  const addedVertex = new Map<Brep, Set<string>>();
+  const addedVertex = new Map<Brep, Map<string, number>>();
   const ringEnds: (Int32Array[] | null)[] = new Array(rings.length);
   for (let pi = 0; pi < rings.length; pi++) {
     const z = frozenAt[pi];
     if (z) {
       ringEnds[pi] = null;
-      const R = records(z.brep); let seen = addedVertex.get(z.brep); if (!seen) { seen = new Set(); addedVertex.set(z.brep, seen); }
-      for (const loop of frozenLoops(z)) for (const c of loop) for (const v of R.edges.get(c.edge)!.vertices) if (!seen.has(v)) { seen.add(v); set.add(R.vertices.get(v)!.point as P3); }
+      const R = records(z.brep); let seen = addedVertex.get(z.brep); if (!seen) { seen = new Map(); addedVertex.set(z.brep, seen); }
+      for (const loop of frozenLoops(z)) for (const c of loop) for (const v of R.edges.get(c.edge)!.vertices) if (!seen.has(v)) seen.set(v, set.add(R.vertices.get(v)!.point as P3));
       continue;
     }
     const ps = rings[pi];
@@ -575,7 +590,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
-  const vertexOf = (x: P3) => canon(set.find(x));
   // Split at every vertex lying on a curve (T-junctions between neighbouring pieces).
   const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
   const edgeCurveOf = (rec: { k?: Curve3; curve?: Curve }): Curve3 => rec.k ?? (rec.k = curve3(rec.curve!, true));
@@ -616,10 +630,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const frozenEdge = new Map<Brep, Map<string, number>>();
   pieces.forEach((_, pi) => {
     const z = frozenAt[pi]; if (!z) return;
-    const R = records(z.brep); let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
+    const R = records(z.brep), vIdx = addedVertex.get(z.brep)!; let seen = frozenEdge.get(z.brep); if (!seen) { seen = new Map(); frozenEdge.set(z.brep, seen); }
     for (const loop of frozenLoops(z)) for (const c of loop) {
       if (seen.has(c.edge)) continue;
-      const e = R.edges.get(c.edge)!, a = vertexOf(R.vertices.get(e.vertices[0])!.point as P3), b = vertexOf(R.vertices.get(e.vertices[1])!.point as P3);
+      const e = R.edges.get(c.edge)!, a = canon(vIdx.get(e.vertices[0])!), b = canon(vIdx.get(e.vertices[1])!);
       if (a === b) throw new BrepError('TOPOLOGY', 'analytic Boolean: a frozen face has a closed edge');
       const i = edges.length, lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
       edges.push({ id: `${id}_e${i}`, v: [a, b], by: -1, curve: e.curve });
