@@ -5,9 +5,8 @@ import { locateInRegion, type CurveRegion2, segAt as segAtAny, type XY, regionBo
 import type { BooleanTolerances } from '../numeric-policy.js';
 import { add, scale, sub, unit, cross, dot, len } from '../core/vec3.js';
 import { Bvh3, Bvh2 } from '../core/bvh.js';
-import { minOf, maxOf } from '../core/extent.js';
 import { type P3, to2, type GFace, to3, normalOut, type Nurbs, type Cylinder, TWO_PI } from './analytic-surface.js';
-import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece } from './boolean-geometry.js';
+import { facesOf, offSurface, buildFaceBvh, DegenerateRays, type Where, appendAll, _abP1, _abP0, _abP2, type FrozenFaceMeta, type Piece, type SourcedCut, type BooleanFaceSourceTrace, curve2, curve3Of, sourcesOfCluster, sourcesOfPiece, frozenFaceCache, type FrozenFace } from './boolean-geometry.js';
 
 /**
  * Whether a result's boundary touches itself at x (normal n of a surface there): the points a step either side along n
@@ -506,7 +505,7 @@ function clustersOf(boxes: readonly (readonly number[])[]): number[][] {
 }
 /** A bucket key of four integers (collisions only cost a check). */
 const planeKey = (a: number, b: number, c: number, d: number) => (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791) ^ Math.imul(d, 2654435761)) >>> 0;
-export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: BooleanFaceSourceTrace): Piece[] {
+export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: BooleanFaceSourceTrace, frozen?: ReadonlyMap<Piece, FrozenFace>): Piece[] {
   const tol = tols.baseTol;
   const facing = (p: Piece): P3 => { const s = p.face.surf; return s.kind === 'plane' ? scale(s.n, p.out) : s.kind === 'cylinder' ? scale(s.a, s.s * p.out) : [0, 0, 0]; };
   const same = (a: Piece, b: Piece) => {
@@ -582,7 +581,7 @@ export function mergePieces(pieces: Piece[], tols: BooleanTolerances, trace?: Bo
     if (list) list.push(groups.length); else planes.set(k, [groups.length]);
     groups.push([p]);
   }
-  return groups.flatMap(group => joinPieces(group, tols, true, trace));
+  return groups.flatMap(group => joinPieces(group, tols, true, trace, frozen));
 }
 /** Clone a GFace with an updated bounding box (helper outside iteration callbacks for code-shape). */
 function withFaceBox(face: GFace, min: P3, max: P3): GFace {
@@ -593,7 +592,7 @@ function withFaceName(face: GFace, name: string | undefined): GFace {
   return name === face.name ? face : { ...face, name };
 }
 /** One group's pieces (one plane or cylinder) joined into as few faces as their union makes. */
-function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, trace?: BooleanFaceSourceTrace): Piece[] {
+function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, trace?: BooleanFaceSourceTrace, frozen?: ReadonlyMap<Piece, FrozenFace>): Piece[] {
   if (group.length === 1) return group;
   const tol = tols.baseTol, first = group[0], s0 = first.face.surf;
   let host: GFace = { ...first.face, cuts: [] };
@@ -601,10 +600,34 @@ function joinPieces(group: Piece[], tols: BooleanTolerances, split: boolean, tra
     // Angular coverage: each piece's θ interval (exact in its own domain), joined around the circle;
     // the domain's seam goes in the middle of the largest uncovered gap.
     const spans = group.map(p => {
-      const sf = p.face.surf as Cylinder, us: number[] = [];
-      for (const ring of regionRings(p.region)) for (const g of ring) for (let i = 0; i <= 16; i++) { const q = segAtAny(g, i / 16); us.push(q[0]); }
-      const a = minOf(us) / (sf.s * sf.r), b = maxOf(us) / (sf.s * sf.r);
-      return [Math.min(a, b), Math.max(a, b)] as [number, number];
+      const sf = p.face.surf as Cylinder;
+      const z = frozen?.get(p);
+      const meta = z ? frozenFaceCache.get(z.face) : undefined;
+      if (meta && meta.tol === tol && meta.cylSpan !== undefined && meta.initRef === sf.ref) {
+        return [meta.cylSpan[0], meta.cylSpan[1]] as [number, number];
+      }
+      let minU = Infinity, maxU = -Infinity;
+      for (const ring of regionRings(p.region)) {
+        for (const g of ring) {
+          if (g.kind === 'line') {
+            const u0 = g.a[0], u1 = g.b[0];
+            if (u0 < minU) minU = u0;
+            if (u0 > maxU) maxU = u0;
+            if (u1 < minU) minU = u1;
+            if (u1 > maxU) maxU = u1;
+          } else {
+            for (let i = 0; i <= 16; i++) {
+              const u = segAtAny(g, i / 16)[0];
+              if (u < minU) minU = u;
+              if (u > maxU) maxU = u;
+            }
+          }
+        }
+      }
+      const a = minU / (sf.s * sf.r), b = maxU / (sf.s * sf.r);
+      const span: [number, number] = [Math.min(a, b), Math.max(a, b)];
+      if (meta && meta.tol === tol && meta.initRef === sf.ref) meta.cylSpan = span;
+      return span;
     });
     if (spans.some(([a, b]) => b - a >= TWO_PI - 1e-9)) return group;
     const norm = spans.map(([a, b]) => { const a0 = ((a % TWO_PI) + TWO_PI) % TWO_PI; return [a0, a0 + (b - a)] as [number, number]; }).sort((x, y) => x[0] - y[0]);
