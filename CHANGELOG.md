@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.55] - 2026-12-21
+
+### Highlights — Unattached Sketch `Extrude`/`Revolve` Booleans, Multi-Region `Revolve`, Curved Coedge Self-Touch Precision & 10-Part Mechanical E2E Suite (`#4942`, `#4951`)
+- **Unattached Datum/Offset Sketch Booleans & Multi-Region `Revolve` (`@barocss/cad-model`)**:
+  - **Unattached `Extrude` & `Revolve` Boolean (`Join` / `Cut` / `Intersect`) Unblocking (`#4942`, `#4951`)**: Scoped `canUseLegacyExtrudeJoin` so `ctx.extrudeJoinLooks` no longer blocks `overlappingSolidOf` on non-upright B-Rep solids, offset planes at or above the solid, or perpendicular/angled datum sketches (`XZ`, `YZ`, `Offset Plane`); added midplane symmetric `Through all` `Extrude Cut` across both sides of a solid, `driven-sketch` resolution in `oneProfile`, and 3D swept-bounding-box target resolution (`inferredRevolveTarget`) for unattached `Revolve` (`Join` / `New` / `Cut` / `Intersect`).
+  - **Multi-Region & Mixed Open+Closed Sketch `Revolve` (`#4942`, `#4951`)**: Preserved closed regions when open dangling curves coexist with closed shapes in `openProfileOf` / `profileOf`, and added `Region` selection (`All regions` / individual region) plus `extractSketchRegionNode` to `revolveCommand` so multi-region sketches revolve cleanly without `CAPABILITY` refusals.
+  - **10-Part Real Mechanical Engineering E2E Benchmark (`#4942`, `#4951`)**: Added `real-mechanical-parts-e2e-4942.test.ts` validating strict B-Rep manifoldness, upstream parametric edit rebuilds, and `0.00000%` STEP AP214 round-trip volume fidelity across 10 mechanical parts (L-bracket, flanged drive shaft, injection-molded enclosure, hydraulic cross-bore manifold, square-to-round duct, swept pipe elbow, half-moon cam plate, heat sink fin array, clevis fork yoke, and surface-to-solid hybrid cover).
+- **B-Rep Kernel Curved Coedge Self-Touch Precision (`@barocss/cad`)**:
+  - **Exact Curved NURBS Coedge Trim Refinement in `checkClosedShellEdgeOnFaceSelfTouch` (`#4942`, `#4951`)**: Added NURBS control-point convex-hull AABB padding, 32-step coarse loop sampling, and on-demand local `64 × 64` curved-trim refinement (`< 3 nm` sagitta), eliminating false `NON_MANIFOLD_TANGENT_CONTACT` refusals on valid narrow (`0.25 mm`) curved seal grooves while preserving exact knife-edge pinch detection.
+
 ## [0.5.54] - 2026-12-21
 
 ### Highlights — B-Rep Boundary/Grazing/TNP Hardening (`#4942` Track 2), Seam-Split Periodic Surface Offset/Unstitch/Untrim & STEP AP214/AP242 Golden Corpus Gate (`#4919`, `#4942` Track 3, `#4949`)
