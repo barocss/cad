@@ -461,11 +461,19 @@ export function insideIntervals(f: GFace, params: number[], at: (t: number) => P
 
 /** The source curves already cut into a face along a contact (each once). */
 const contactCuts = new WeakMap<GFace, Set<unknown>>();
+function collectFaceEdgeCurves3(f: GFace, tol: number): readonly Curve3[] {
+  if (f.surf.kind === 'nurbs' && f.rawEdges3) return f.rawEdges3;
+  const out: Curve3[] = [];
+  const rings = regionRings(f.region);
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri];
+    for (let si = 0; si < ring.length; si++) out.push(curve3Of(f, ring[si], tol));
+  }
+  return out;
+}
 /** Whether one of f's boundary edges lies on g's surface. */
 export function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
-  const edgeCurves3: readonly Curve3[] = f.surf.kind === 'nurbs' && f.rawEdges3
-    ? f.rawEdges3
-    : regionRings(f.region).flatMap(ring => ring.map(seg => curve3Of(f, seg, tol)));
+  const edgeCurves3 = collectFaceEdgeCurves3(f, tol);
   for (let i = 0; i < edgeCurves3.length; i++) {
     const k = edgeCurves3[i];
     if (AT_QUARTERS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) return true;
@@ -521,9 +529,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // (As the edges are: made exact arcs, neighbouring pieces' ends would move apart by their fit. An edge shared by
     // two contact faces — the fillet and its wall — is one cut: two copies of a curve would cross all along it.)
     for (const [f, g] of [[fa, fb], [fb, fa]] as const) {
-      const edgeCurves3: readonly Curve3[] = f.surf.kind === 'nurbs' && f.rawEdges3
-        ? f.rawEdges3
-        : regionRings(f.region).flatMap(ring => ring.map(seg => curve3Of(f, seg, tol)));
+      const edgeCurves3 = collectFaceEdgeCurves3(f, tol);
       for (let ei = 0; ei < edgeCurves3.length; ei++) {
         const k = edgeCurves3[ei], key = (k.kind === 'param' && k.src) || null, seen = contactCuts.get(g) ?? new Set<unknown>();
         if (key && seen.has(key)) continue;
@@ -1453,7 +1459,7 @@ function cutDistance(g: CurveSegment2, p: XY): number {
 }
 
 interface CurvePolyInfo {
-  readonly seg: CurveSegment2;
+  readonly seg: Extract<CurveSegment2, { kind: 'curve' }>;
   readonly pts: Float64Array;
   readonly length: number;
   readonly x0: number;
@@ -1465,7 +1471,7 @@ interface CurvePolyInfo {
   readonly origIdx: number;
 }
 
-function buildCurvePolyInfo(g: CurveSegment2, origIdx: number): CurvePolyInfo {
+function buildCurvePolyInfo(g: Extract<CurveSegment2, { kind: 'curve' }>, origIdx: number): CurvePolyInfo {
   const pts = new Float64Array(130);
   const p0 = segAtAny(g, 0);
   let px = p0[0], py = p0[1];
