@@ -5,7 +5,7 @@
  "name": "Enclosure elements",
  "libraryVersion": "0.7.0",
  "units": "mm",
- "license": "CC0-1.0 (written for BaroCSS; legal review before release)",
+ "license": "CC0-1.0",
  "provenance": "Written for BaroCSS from common plastic-design practice; no standard's or catalogue's text or tables. Every proportion is flagged an estimate: verify with your process (moulding or printing). Rule thresholds come from the material library's process profiles (D67).",
  "parts": [
   {

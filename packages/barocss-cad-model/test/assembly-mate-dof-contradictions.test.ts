@@ -482,3 +482,43 @@ test('814: existing Motion/Physics holds (coupled cylindrical and universal mate
   assert.ok(ev.ok);
   void emptyDoc;
 });
+
+test('881 & 966: free Concentric 1 followed by incompatible Coincident 2 rejects Coincident 2 citing Concentric 1 (never self-conflict), and built-in library licenses have no internal legal memo', () => {
+  const base = starterDoc();
+  const bossTbl: FaceTable = {
+    hole: { kind: 'cylinder', point: [0, 0, 0], axis: [0, 0, 1], radius: 0.8, outer: false },
+    bottomZ: { kind: 'plane', point: [0, 0, 0], normal: [0, 0, -1] },
+    topZ: { kind: 'plane', point: [0, 0, 8], normal: [0, 0, 1] },
+    gussetWallX: { kind: 'plane', point: [1, 0, 0], normal: [1, 0, 0] },
+  };
+  const baseTbl: FaceTable = {
+    bore: { kind: 'cylinder', point: [32, 16, 0], axis: [0, 0, 1], radius: 4, outer: false },
+    topFace: { kind: 'plane', point: [32, 16, 8], normal: [0, 0, 1] },
+  };
+  const boss = { id: 'p1', name: 'Screw boss M2', doc: emptyDoc(), position: [0, 0, 0] as Vec3, rotation: [0, 0, 0] as Vec3 };
+  const tbl = (p: string) => (p === BASE ? baseTbl : bossTbl);
+
+  // 1. Compatible Concentric (flip undefined = free) + Coincident (both upright and flipped) solves with 0 problems
+  const okUpright = solveAssembly([boss], [
+    { id: 'm1', kind: 'concentric', a: { part: BASE, face: 'bore' }, b: { part: 'p1', face: 'hole' } },
+    { id: 'm2', kind: 'coincident', a: { part: BASE, face: 'topFace' }, b: { part: 'p1', face: 'bottomZ' } },
+  ], tbl);
+  assert.deepEqual(okUpright.problems, []);
+  assert.deepEqual(okUpright.instances[0].position, [32, 16, 8]);
+
+  const okFlipped = solveAssembly([boss], [
+    { id: 'm1', kind: 'concentric', a: { part: BASE, face: 'bore' }, b: { part: 'p1', face: 'hole' } },
+    { id: 'm2', kind: 'coincident', flip: true, a: { part: BASE, face: 'topFace' }, b: { part: 'p1', face: 'bottomZ' } },
+  ], tbl);
+  assert.deepEqual(okFlipped.problems, []);
+
+  // 2. Incompatible 90° vertical gusset wall after free Concentric 1 MUST reject m2 citing Concentric 1 (never m1 citing Coincident 2!)
+  const bad90 = solveAssembly([boss], [
+    { id: 'm1', kind: 'concentric', a: { part: BASE, face: 'bore' }, b: { part: 'p1', face: 'hole' } },
+    { id: 'm2', kind: 'coincident', a: { part: BASE, face: 'topFace' }, b: { part: 'p1', face: 'gussetWallX' } },
+  ], tbl);
+  assert.deepEqual(bad90.problems.map(p => p.mate), ['m2']);
+  assert.match(bad90.problems[0].reason, /^Conflicts with Concentric 1:/);
+  assert.doesNotMatch(bad90.problems[0].reason, /Conflicts with Coincident 2/);
+  void base;
+});

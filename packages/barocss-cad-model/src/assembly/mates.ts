@@ -780,45 +780,93 @@ function solveOne(inst: PartInstance, terms: Term[], label: (m: Mate) => string,
   // (A sphere's mates and free-orientation path mates hold position only: no direction.)
   const turning = terms.filter(t => t.fixed.kind !== 'sphere' && t.moving.kind !== 'sphere' && !positionOnlyPath(t));
   const angles = turning.filter(cone);
-  for (const term of [...turning.filter(t => !free(t) && !cone(t)), ...turning.filter(free)]) {
-    const directions = term.mate.kind === 'fastened'
-      ? [{ u: (term.moving as Plane).normal, v: mul((term.fixed as Plane).normal, term.mate.flip ? -1 : 1) }, { u: (term.moving as Plane).x!, v: (term.fixed as Plane).x! }]
-      : term.mate.kind === 'path'
-        ? [{ u: (term.moving as Plane).x!, v: term.pathSample!.tangent }, { u: (term.moving as Plane).normal, v: term.pathSample!.normal }]
-        : [directionOf(term)];
-    const count = dirs.length;
-    const previousFrame: Mat3 | null = frame;
-    let rejected = false;
-    for (const { u, v: v0 } of directions) {
-      const misfit = (v: Vec3): string | null => {
-        if (frame) {
-          const off = len(sub(apply(frame, u), v));
-          return off > DIR_TOL ? `${dirs.map(d => label(d.mate)).filter((x, i, all) => all.indexOf(x) === i).join(' and ')}: they turn ${partName} so this face points ${fmtNum(degBetween(dot(apply(frame, u), v)))}° away from where it must.` : null;
-        }
-        const d = dirs.find(d => Math.abs(dot(u, d.u) - dot(v, d.v)) > DIR_TOL);
-        if (!d) return null;
-        // The same face (or a parallel one) already pointed by that mate: say how far this one would turn it.
-        const c = dot(u, d.u);
-        if (Math.abs(c) > 1 - DIR_TOL) {
-          const turn = fmtNum(degBetween(dot(v, d.v) * Math.sign(c)));
-          return d.mate.b.face === term.mate.b.face ? `${label(d.mate)}: it already sets which way this face of ${partName} points, and this mate would turn it ${turn}° from there.`
-            : `${label(d.mate)}: it already sets which way a face of ${partName} parallel to this one points, and this mate would turn them ${turn}° from there.`;
-        }
-        return `${label(d.mate)}: on ${partName} its face is ${fmtNum(degBetween(c))}° from that mate's face, but the faces they mate to are ${fmtNum(degBetween(dot(v, d.v)))}° apart.`;
-      };
-      let v = v0, conflict = misfit(v0);
-      if (free(term)) {
-        const back = mul(v0, -1), fitsBack = !misfit(back);
-        const nearer = dot(apply(frame ?? Rcur, u), v0) >= 0 ? v0 : back;
-        v = conflict ? back : fitsBack ? nearer : v0;
-        if (!conflict || fitsBack) conflict = null;
-      }
-      if (conflict) { problems.push({ mate: term.mate.id, reason: `Conflicts with ${conflict}` }); rejected = true; break; }
-      dirs.push({ u, v, mate: term.mate });
-      // Two independent directions fix the rotation: the frame they span on the part onto their partners' frame.
-      if (!frame && len(cross(u, dirs[0].u)) > 1e-6) frame = matMul(orthoFrame(dirs[0].v, v), transpose(orthoFrame(dirs[0].u, u)));
+  const directionsOfTerm = (term: Term) => term.mate.kind === 'fastened'
+    ? [{ u: (term.moving as Plane).normal, v: mul((term.fixed as Plane).normal, term.mate.flip ? -1 : 1) }, { u: (term.moving as Plane).x!, v: (term.fixed as Plane).x! }]
+    : term.mate.kind === 'path'
+      ? [{ u: (term.moving as Plane).x!, v: term.pathSample!.tangent }, { u: (term.moving as Plane).normal, v: term.pathSample!.normal }]
+      : [directionOf(term)];
+  const misfitAgainst = (
+    curDirs: readonly { u: Vec3; v: Vec3; mate: Mate }[],
+    curFrame: Mat3 | null,
+    term: Term,
+    u: Vec3,
+    v: Vec3,
+  ): string | null => {
+    if (curFrame) {
+      const off = len(sub(apply(curFrame, u), v));
+      return off > DIR_TOL ? `${curDirs.map(d => label(d.mate)).filter((x, i, all) => all.indexOf(x) === i).join(' and ')}: they turn ${partName} so this face points ${fmtNum(degBetween(dot(apply(curFrame, u), v)))}° away from where it must.` : null;
     }
-    if (rejected) { dirs.splice(count); frame = previousFrame; } else accepted.push(term);
+    const d = curDirs.find(d => Math.abs(dot(u, d.u) - dot(v, d.v)) > DIR_TOL);
+    if (!d) return null;
+    // The same face (or a parallel one) already pointed by that mate: say how far this one would turn it.
+    const c = dot(u, d.u);
+    if (Math.abs(c) > 1 - DIR_TOL) {
+      const turn = fmtNum(degBetween(dot(v, d.v) * Math.sign(c)));
+      return d.mate.b.face === term.mate.b.face ? `${label(d.mate)}: it already sets which way this face of ${partName} points, and this mate would turn it ${turn}° from there.`
+        : `${label(d.mate)}: it already sets which way a face of ${partName} parallel to this one points, and this mate would turn them ${turn}° from there.`;
+    }
+    return `${label(d.mate)}: on ${partName} its face is ${fmtNum(degBetween(c))}° from that mate's face, but the faces they mate to are ${fmtNum(degBetween(dot(v, d.v)))}° apart.`;
+  };
+  const trySolveDirectionSubset = (
+    subset: readonly Term[],
+  ): { ok: true; dirs: { u: Vec3; v: Vec3; mate: Mate }[]; frame: Mat3 | null } | { ok: false } => {
+    const subDirs: { u: Vec3; v: Vec3; mate: Mate }[] = [];
+    let subFrame: Mat3 | null = null;
+    for (const candidate of [...subset.filter(t => !free(t)), ...subset.filter(free)]) {
+      for (const { u, v: v0 } of directionsOfTerm(candidate)) {
+        let v = v0;
+        let conflict = misfitAgainst(subDirs, subFrame, candidate, u, v0);
+        if (free(candidate)) {
+          const back = mul(v0, -1);
+          const fitsBack = !misfitAgainst(subDirs, subFrame, candidate, u, back);
+          const nearer = dot(apply(subFrame ?? Rcur, u), v0) >= 0 ? v0 : back;
+          v = conflict ? back : fitsBack ? nearer : v0;
+          if (!conflict || fitsBack) conflict = null;
+        }
+        if (conflict) return { ok: false };
+        subDirs.push({ u, v, mate: candidate.mate });
+        // Two independent directions fix the rotation: the frame they span on the part onto their partners' frame.
+        if (!subFrame && len(cross(u, subDirs[0].u)) > 1e-6) {
+          subFrame = matMul(orthoFrame(subDirs[0].v, v), transpose(orthoFrame(subDirs[0].u, u)));
+        }
+      }
+    }
+    return { ok: true, dirs: subDirs, frame: subFrame };
+  };
+  for (const term of turning.filter(t => !cone(t))) {
+    const solvedSubset = trySolveDirectionSubset([...accepted, term]);
+    if (solvedSubset.ok) {
+      dirs.length = 0;
+      dirs.push(...solvedSubset.dirs);
+      frame = solvedSubset.frame;
+      accepted.push(term);
+      continue;
+    }
+    // Chronological conflict attribution: `accepted` was consistent, so `term` is the conflicting mate
+    // and its diagnostic must cite the already-accepted mate(s), never `term` itself.
+    const tempDirs = dirs.slice();
+    let tempFrame = frame;
+    let conflict: string | null = null;
+    for (const { u, v: v0 } of directionsOfTerm(term)) {
+      let v = v0;
+      let c = misfitAgainst(tempDirs, tempFrame, term, u, v0);
+      if (free(term)) {
+        const back = mul(v0, -1);
+        const fitsBack = !misfitAgainst(tempDirs, tempFrame, term, u, back);
+        const nearer = dot(apply(tempFrame ?? Rcur, u), v0) >= 0 ? v0 : back;
+        v = c ? back : fitsBack ? nearer : v0;
+        if (!c || fitsBack) c = null;
+      }
+      if (c) {
+        conflict = c;
+        break;
+      }
+      tempDirs.push({ u, v, mate: term.mate });
+      if (!tempFrame && len(cross(u, tempDirs[0].u)) > 1e-6) {
+        tempFrame = matMul(orthoFrame(tempDirs[0].v, v), transpose(orthoFrame(tempDirs[0].u, u)));
+      }
+    }
+    if (conflict) problems.push({ mate: term.mate.id, reason: `Conflicts with ${conflict}` });
   }
   // One direction (or parallel ones): the smallest turn from where the part stands.
   let R = frame ?? (dirs.length ? matMul(turnOnto(unit(apply(Rcur, dirs[0].u)), unit(dirs[0].v)), Rcur) : Rcur);

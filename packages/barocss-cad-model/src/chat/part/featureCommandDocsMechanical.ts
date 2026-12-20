@@ -5,7 +5,7 @@ import { accept } from '../toolKit';
 
 export const MECHANICAL_COMMAND_DOCS: Record<string, { selection: string; values: Record<string, string> }> = {
   'rod-end': {
-    selection: 'none: creates a standalone ISO 12240-4 spherical rod end bearing (Heim joint) solid with protruding ball race, forged eye, hex wrench collar, and male or female shank',
+    selection: 'none: creates a standalone spherical rod end bearing joint solid with protruding ball race, forged eye, hex wrench collar, and male or female shank',
     values: { shankStyle: 'male (external stud shank) | female (internally tapped barrel shank)', boreDiameter: 'spherical ball coaxial through-bore diameter in mm', ballWidth: 'axial protruding width of inner ball race along Z in mm', headDiameter: 'outer forged eye housing diameter in mm', headThickness: 'axial eye housing thickness along Z in mm', centerToEnd: 'distance from eye bore center to shank end along +X in mm', shankDiameter: 'shank outer diameter in mm', shankBoreDiameter: 'female shank internal bore diameter in mm (female style only)', shankBoreDepth: 'female shank internal bore depth in mm (female style only)', wrenchFlat: 'hexagonal wrench collar across-flats width in mm (0 = none)', rotation: 'rotation about Z in degrees', x: 'eye center X in mm', y: 'eye center Y in mm', z: 'base Z in mm' },
   },
   'cell-grid': {

@@ -5,7 +5,7 @@
  "name": "T-slot 20 series",
  "libraryVersion": "0.1.0",
  "units": "mm",
- "license": "CC0-1.0 (written for BaroCSS; legal review before release)",
+ "license": "CC0-1.0",
  "provenance": "Written for this library from the shape of a typical 20-series B-type slot-6 system. No supplier's data was copied; every cross-section dimension is flagged an estimate, to be verified against the chosen supplier's datasheet.",
  "parts": [
   {
