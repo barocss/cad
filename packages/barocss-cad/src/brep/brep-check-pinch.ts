@@ -1,6 +1,6 @@
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { add, cross, dist, dot, scale, sub, unit } from '../core/vec3.js';
-import type { Point, Surface, XY } from '../types.js';
+import type { Point, XY } from '../types.js';
 import type { Brep, BrepCoedge, BrepFace, BrepVertex } from './brep-core.js';
 import type { Maps } from './brep-check-geometry.js';
 
@@ -402,7 +402,6 @@ function cylinderGeneratorIntervals(
  *      (e.g. off-seam internally tangent cylinders or internally tangent outer/cavity spheres, #4689).
  * Open sheet bodies (D194) and general bodies (#9) are intentionally excluded.
  */
-let _deps: PinchCheckDeps;
 export function checkClosedSolidPinchAndCurvedSelfTouch(
   deps: PinchCheckDeps,
   brep: Brep,
@@ -631,6 +630,7 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
       readonly maxX: number; readonly maxY: number; readonly maxZ: number;
     };
     const curvedFaces: CurvedFaceInfo[] = [];
+    let maxCurvedTol = 1e-6;
     for (let si = 0; si < bodyShells.length; si++) {
       const sh = bodyShells[si];
       for (let fi = 0; fi < sh.faces.length; fi++) {
@@ -668,98 +668,116 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             if (p[2] < minZ) minZ = p[2]; if (p[2] > maxZ) maxZ = p[2];
           }
         }
+        if (maxTol > maxCurvedTol) maxCurvedTol = maxTol;
         curvedFaces.push({ face: f, carrier, edgeIds, vertIds, tol: maxTol, minX, minY, minZ, maxX, maxY, maxZ });
       }
     }
 
-    for (let i = 0; i < curvedFaces.length; i++) {
-      const A = curvedFaces[i];
-      for (let j = i + 1; j < curvedFaces.length; j++) {
-        const B = curvedFaces[j];
-        if (A.carrier.kind !== B.carrier.kind) continue;
-        const pTol = Math.max(A.tol, B.tol, 1e-6);
-        if (
-          A.maxX + pTol < B.minX || B.maxX + pTol < A.minX
-          || A.maxY + pTol < B.minY || B.maxY + pTol < A.minY
-          || A.maxZ + pTol < B.minZ || B.maxZ + pTol < A.minZ
-        ) continue;
-        let sharesEdge = false;
-        for (const eid of A.edgeIds) {
-          if (B.edgeIds.has(eid)) { sharesEdge = true; break; }
-        }
-        if (sharesEdge) continue;
-        const bndTol = Math.max(pTol * 4, 1e-5);
-
-        if (A.carrier.kind === 'sphere' && B.carrier.kind === 'sphere') {
-          const cA = A.carrier.center, cB = B.carrier.center;
-          const rA = A.carrier.radius, rB = B.carrier.radius;
-          const diff = sub(cB, cA);
-          const d = Math.hypot(diff[0], diff[1], diff[2]);
-          if (d <= pTol) continue;
-          const extTan = Math.abs(d - (rA + rB)) <= pTol;
-          const intTan = Math.abs(d - Math.abs(rA - rB)) <= pTol;
-          if (!extTan && !intTan) continue;
-          const dir: Point = [diff[0] / d, diff[1] / d, diff[2] / d];
-          const sgn = extTan || rA >= rB ? 1 : -1;
-          const P = add(cA, scale(dir, sgn * rA));
-          const nA = scale(dir, sgn * A.carrier.outward);
-          const nB = scale(dir, (extTan ? -1 : sgn) * B.carrier.outward);
-          if (dot(nA, nB) >= -0.95) continue;
-          let atSharedVertex = false;
-          for (const vid of A.vertIds) {
-            if (!B.vertIds.has(vid)) continue;
-            const sv = vertices.get(vid);
-            if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
-          }
-          if (atSharedVertex) continue;
+    if (curvedFaces.length >= 2) {
+      const nCurved = curvedFaces.length;
+      const order = new Array<number>(nCurved);
+      for (let i = 0; i < nCurved; i++) order[i] = i;
+      order.sort((ia, ib) => curvedFaces[ia].minX - curvedFaces[ib].minX);
+      let bestI = nCurved, bestJ = nCurved, bestDetail: string | null = null;
+      for (let oi = 0; oi < nCurved; oi++) {
+        const idx0 = order[oi], F0 = curvedFaces[idx0];
+        const xLimit = F0.maxX + maxCurvedTol;
+        for (let oj = oi + 1; oj < nCurved; oj++) {
+          const idx1 = order[oj], F1 = curvedFaces[idx1];
+          if (F1.minX > xLimit) break;
+          if (F0.carrier.kind !== F1.carrier.kind) continue;
+          const origI = idx0 < idx1 ? idx0 : idx1, origJ = idx0 < idx1 ? idx1 : idx0;
+          if (origI > bestI || (origI === bestI && origJ >= bestJ)) continue;
+          const A = curvedFaces[origI], B = curvedFaces[origJ];
+          const pTol = Math.max(A.tol, B.tol, 1e-6);
           if (
-            pointOnTrimmedSphereFace(A.face, A.carrier, P, maps, pTol, bndTol)
-            && pointOnTrimmedSphereFace(B.face, B.carrier, P, maps, pTol, bndTol)
-          ) {
-            report('geometry', `body ${body.id} self-touches at (${+P[0].toFixed(4)}, ${+P[1].toFixed(4)}, ${+P[2].toFixed(4)}) between non-adjacent spherical faces ${A.face.id} and ${B.face.id}`);
-            return;
+            A.maxX + pTol < B.minX || B.maxX + pTol < A.minX
+            || A.maxY + pTol < B.minY || B.maxY + pTol < A.minY
+            || A.maxZ + pTol < B.minZ || B.maxZ + pTol < A.minZ
+          ) continue;
+          let sharesEdge = false;
+          for (const eid of A.edgeIds) {
+            if (B.edgeIds.has(eid)) { sharesEdge = true; break; }
           }
-        } else if (A.carrier.kind === 'cylinder' && B.carrier.kind === 'cylinder') {
-          const axA = A.carrier.axis, axB = B.carrier.axis;
-          const axCross = cross(axA, axB);
-          if (Math.hypot(axCross[0], axCross[1], axCross[2]) > 1e-4) continue;
-          const diff = sub(B.carrier.origin, A.carrier.origin);
-          const dPerp = sub(diff, scale(axA, dot(diff, axA)));
-          const D = Math.hypot(dPerp[0], dPerp[1], dPerp[2]);
-          if (D <= pTol) continue;
-          const rA = A.carrier.radius, rB = B.carrier.radius;
-          if (Math.abs(D - Math.abs(rA - rB)) > pTol) continue;
-          const ux: Point = [dPerp[0] / D, dPerp[1] / D, dPerp[2] / D];
-          const sgn = rA >= rB ? 1 : -1;
-          const p0 = add(A.carrier.origin, scale(ux, sgn * rA));
-          const nA = scale(ux, sgn * A.carrier.outward);
-          const nB = scale(ux, sgn * B.carrier.outward);
-          if (dot(nA, nB) >= -0.95) continue;
-          const ia = cylinderGeneratorIntervals(A.face, A.carrier, p0, axA, maps, pTol, bndTol);
-          if (!ia.length) continue;
-          const ib = cylinderGeneratorIntervals(B.face, B.carrier, p0, axA, maps, pTol, bndTol);
-          if (!ib.length) continue;
-          for (let ai = 0; ai < ia.length; ai++) {
-            for (let bi2 = 0; bi2 < ib.length; bi2++) {
-              const lo = ia[ai][0] > ib[bi2][0] ? ia[ai][0] : ib[bi2][0];
-              const hi = ia[ai][1] < ib[bi2][1] ? ia[ai][1] : ib[bi2][1];
-              if (hi - lo <= bndTol) continue;
-              const P = add(p0, scale(axA, 0.5 * (lo + hi)));
-              let atSharedVertex = false;
-              for (const vid of A.vertIds) {
-                if (!B.vertIds.has(vid)) continue;
-                const sv = vertices.get(vid);
-                if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
+          if (sharesEdge) continue;
+          const bndTol = Math.max(pTol * 4, 1e-5);
+
+          if (A.carrier.kind === 'sphere' && B.carrier.kind === 'sphere') {
+            const cA = A.carrier.center, cB = B.carrier.center;
+            const rA = A.carrier.radius, rB = B.carrier.radius;
+            const diff = sub(cB, cA);
+            const d = Math.hypot(diff[0], diff[1], diff[2]);
+            if (d <= pTol) continue;
+            const extTan = Math.abs(d - (rA + rB)) <= pTol;
+            const intTan = Math.abs(d - Math.abs(rA - rB)) <= pTol;
+            if (!extTan && !intTan) continue;
+            const dir: Point = [diff[0] / d, diff[1] / d, diff[2] / d];
+            const sgn = extTan || rA >= rB ? 1 : -1;
+            const P = add(cA, scale(dir, sgn * rA));
+            const nA = scale(dir, sgn * A.carrier.outward);
+            const nB = scale(dir, (extTan ? -1 : sgn) * B.carrier.outward);
+            if (dot(nA, nB) >= -0.95) continue;
+            let atSharedVertex = false;
+            for (const vid of A.vertIds) {
+              if (!B.vertIds.has(vid)) continue;
+              const sv = vertices.get(vid);
+              if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
+            }
+            if (atSharedVertex) continue;
+            if (
+              pointOnTrimmedSphereFace(A.face, A.carrier, P, maps, pTol, bndTol)
+              && pointOnTrimmedSphereFace(B.face, B.carrier, P, maps, pTol, bndTol)
+            ) {
+              bestI = origI;
+              bestJ = origJ;
+              bestDetail = `body ${body.id} self-touches at (${+P[0].toFixed(4)}, ${+P[1].toFixed(4)}, ${+P[2].toFixed(4)}) between non-adjacent spherical faces ${A.face.id} and ${B.face.id}`;
+            }
+          } else if (A.carrier.kind === 'cylinder' && B.carrier.kind === 'cylinder') {
+            const axA = A.carrier.axis, axB = B.carrier.axis;
+            const axCross = cross(axA, axB);
+            if (Math.hypot(axCross[0], axCross[1], axCross[2]) > 1e-4) continue;
+            const diff = sub(B.carrier.origin, A.carrier.origin);
+            const dPerp = sub(diff, scale(axA, dot(diff, axA)));
+            const D = Math.hypot(dPerp[0], dPerp[1], dPerp[2]);
+            if (D <= pTol) continue;
+            const rA = A.carrier.radius, rB = B.carrier.radius;
+            if (Math.abs(D - Math.abs(rA - rB)) > pTol) continue;
+            const ux: Point = [dPerp[0] / D, dPerp[1] / D, dPerp[2] / D];
+            const sgn = rA >= rB ? 1 : -1;
+            const p0 = add(A.carrier.origin, scale(ux, sgn * rA));
+            const nA = scale(ux, sgn * A.carrier.outward);
+            const nB = scale(ux, sgn * B.carrier.outward);
+            if (dot(nA, nB) >= -0.95) continue;
+            const ia = cylinderGeneratorIntervals(A.face, A.carrier, p0, axA, maps, pTol, bndTol);
+            if (!ia.length) continue;
+            const ib = cylinderGeneratorIntervals(B.face, B.carrier, p0, axA, maps, pTol, bndTol);
+            if (!ib.length) continue;
+            outerGen: for (let ai = 0; ai < ia.length; ai++) {
+              for (let bi2 = 0; bi2 < ib.length; bi2++) {
+                const lo = ia[ai][0] > ib[bi2][0] ? ia[ai][0] : ib[bi2][0];
+                const hi = ia[ai][1] < ib[bi2][1] ? ia[ai][1] : ib[bi2][1];
+                if (hi - lo <= bndTol) continue;
+                const P = add(p0, scale(axA, 0.5 * (lo + hi)));
+                let atSharedVertex = false;
+                for (const vid of A.vertIds) {
+                  if (!B.vertIds.has(vid)) continue;
+                  const sv = vertices.get(vid);
+                  if (sv && dist(sv.point, P) <= bndTol) { atSharedVertex = true; break; }
+                }
+                if (atSharedVertex) continue;
+                bestI = origI;
+                bestJ = origJ;
+                bestDetail = `body ${body.id} self-touches along tangent generator through (${+P[0].toFixed(4)}, ${+P[1].toFixed(4)}, ${+P[2].toFixed(4)}) between non-adjacent cylindrical faces ${A.face.id} and ${B.face.id}`;
+                break outerGen;
               }
-              if (atSharedVertex) continue;
-              report('geometry', `body ${body.id} self-touches along tangent generator through (${+P[0].toFixed(4)}, ${+P[1].toFixed(4)}, ${+P[2].toFixed(4)}) between non-adjacent cylindrical faces ${A.face.id} and ${B.face.id}`);
-              return;
             }
           }
         }
       }
+      if (bestDetail !== null) {
+        report('geometry', bestDetail);
+        return;
+      }
     }
   }
 }
-
-/** Returns the first closed-solid non-manifold loop pinch or non-adjacent curved surface self-contact detail, or null if manifold. */

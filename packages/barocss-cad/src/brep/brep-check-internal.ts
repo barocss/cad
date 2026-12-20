@@ -2,6 +2,7 @@
 import { faceBoundaryContradiction } from './brep-boundary-binding-internal.js';
 import { indexOpenBodyGenus, openBodyGenus } from './brep-open-genus-internal.js';
 import { validateCurve, validateSurface, curveEvaluator, surfaceEvaluatorInto } from '../core/math.js';
+import { CadNurbsLimits, CadNumericPolicy } from '../numeric-policy.js';
 import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { cross, dist as distance, dot } from '../core/vec3.js';
 import { strictGeometry } from './brep-check-geometry.js';
@@ -13,6 +14,7 @@ import {
   getCachedEdgeEndpointGap,
   getCachedPcurveGap,
   hasCachedFaceWinding,
+  pcurveDigest,
   pcurveSampleKey,
   setCachedEdgeEndpointGap,
   setCachedFaceWinding,
@@ -45,6 +47,26 @@ import {
  * `strict` adds the L0 geometric checks (brep-check-geometry.ts): edges on their faces' surfaces, loops
  * not crossing in a face's parameters, no sliver faces, tolerances under a cap of the model's size.
  */
+const MAX_COORD_ABS = CadNumericPolicy.geometryCoordinateAbs;
+
+function isValidFastCurveId(id: string): boolean {
+  if (typeof id !== 'string' || id.length === 0) return false;
+  const c0 = id.charCodeAt(0);
+  if (!((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122) || c0 === 95)) return false;
+  for (let i = 1; i < id.length; i++) {
+    const ch = id.charCodeAt(i);
+    if (!((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 95 || ch === 45)) return false;
+  }
+  return true;
+}
+
+function isValidFastPoint(p: Point): boolean {
+  return Array.isArray(p) && p.length === 3
+    && Number.isFinite(p[0]) && Math.abs(p[0]) <= MAX_COORD_ABS
+    && Number.isFinite(p[1]) && Math.abs(p[1]) <= MAX_COORD_ABS
+    && Number.isFinite(p[2]) && Math.abs(p[2]) <= MAX_COORD_ABS;
+}
+
 function assertValidBrepForCheck(brep: Brep): void {
   if (
     !brep
@@ -133,6 +155,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   const outerLoopByFace = new Map<string, BrepLoop>(), ownedLoops = new Set<string>();
   const surfaceHashCache = new Map<Surface | FacetPatch, string>();
   const curveHashCache = new Map<Curve, string>();
+  const pcurveHashCache = new Map<Curve, string>();
   const getSurfaceHash = (s: Surface | FacetPatch): string => {
     let h = surfaceHashCache.get(s);
     if (h === undefined) { h = brepSurfaceDigest(s); surfaceHashCache.set(s, h); }
@@ -141,6 +164,11 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   const getCurveHash = (c: Curve): string => {
     let h = curveHashCache.get(c);
     if (h === undefined) { h = curveDigest(c); curveHashCache.set(c, h); }
+    return h;
+  };
+  const getPcurveHash = (c: Curve): string => {
+    let h = pcurveHashCache.get(c);
+    if (h === undefined) { h = pcurveDigest(c); pcurveHashCache.set(c, h); }
     return h;
   };
   for (let fi = 0; fi < brep.faces.length; fi++) {
@@ -168,23 +196,41 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
   for (let ei = 0; ei < brep.edges.length; ei++) {
     const e = brep.edges[ei];
     const pv0 = vertices.get(e.vertices[0]), pv1 = vertices.get(e.vertices[1]);
-    // Fast path for clamped unit-weight 2-point straight edges: direct O(1) validation avoids curve hashing + map lookup.
+    // Fast path for clamped unit-weight 2-point straight edges and clamped 3-point quadratic rational arcs.
     if (pv0 && pv1) {
       const c = e.curve;
-      if (c.kind === 'curve' && c.degree === 1 && c.controlPoints.length === 2 && c.weights.length === 2 && c.knots.length === 4
-        && c.weights[0] === 1 && c.weights[1] === 1
-        && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2]) {
-        const p0 = c.controlPoints[0], p1 = c.controlPoints[1];
-        if (p0.length === 3 && p1.length === 3
-          && Number.isFinite(p0[0]) && Number.isFinite(p0[1]) && Number.isFinite(p0[2])
-          && Number.isFinite(p1[0]) && Number.isFinite(p1[1]) && Number.isFinite(p1[2])) {
-          const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
-          if (g0 > maximumVertexGap) maximumVertexGap = g0;
-          if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
-          const g1 = Math.hypot(p1[0] - pv1.point[0], p1[1] - pv1.point[1], p1[2] - pv1.point[2]);
-          if (g1 > maximumVertexGap) maximumVertexGap = g1;
-          if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
-          continue;
+      if (c && c.kind === 'curve' && isValidFastCurveId(c.id)) {
+        if (c.degree === 1 && Array.isArray(c.controlPoints) && c.controlPoints.length === 2
+          && Array.isArray(c.weights) && c.weights.length === 2 && Array.isArray(c.knots) && c.knots.length === 4
+          && c.weights[0] === 1 && c.weights[1] === 1
+          && c.knots[0] === c.knots[1] && c.knots[2] === c.knots[3] && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[2]) && c.knots[1] < c.knots[2]) {
+          const p0 = c.controlPoints[0], p1 = c.controlPoints[1];
+          if (isValidFastPoint(p0) && isValidFastPoint(p1)) {
+            const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
+            if (g0 > maximumVertexGap) maximumVertexGap = g0;
+            if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
+            const g1 = Math.hypot(p1[0] - pv1.point[0], p1[1] - pv1.point[1], p1[2] - pv1.point[2]);
+            if (g1 > maximumVertexGap) maximumVertexGap = g1;
+            if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+            continue;
+          }
+        } else if (c.degree === 2 && Array.isArray(c.controlPoints) && c.controlPoints.length === 3
+          && Array.isArray(c.weights) && c.weights.length === 3 && Array.isArray(c.knots) && c.knots.length === 6
+          && c.weights[0] === 1 && c.weights[2] === 1
+          && Number.isFinite(c.weights[1]) && c.weights[1] >= CadNurbsLimits.minWeight && c.weights[1] <= CadNurbsLimits.maxWeight
+          && c.knots[0] === c.knots[1] && c.knots[1] === c.knots[2]
+          && c.knots[3] === c.knots[4] && c.knots[4] === c.knots[5]
+          && Number.isFinite(c.knots[0]) && Number.isFinite(c.knots[3]) && c.knots[2] < c.knots[3]) {
+          const p0 = c.controlPoints[0], p1 = c.controlPoints[1], p2 = c.controlPoints[2];
+          if (isValidFastPoint(p0) && isValidFastPoint(p1) && isValidFastPoint(p2)) {
+            const g0 = Math.hypot(p0[0] - pv0.point[0], p0[1] - pv0.point[1], p0[2] - pv0.point[2]);
+            if (g0 > maximumVertexGap) maximumVertexGap = g0;
+            if (g0 > Math.max(pv0.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g0} mm from vertex ${pv0.id}`);
+            const g1 = Math.hypot(p2[0] - pv1.point[0], p2[1] - pv1.point[1], p2[2] - pv1.point[2]);
+            if (g1 > maximumVertexGap) maximumVertexGap = g1;
+            if (g1 > Math.max(pv1.tolerance, e.tolerance)) add('geometry', `edge ${e.id} end is ${g1} mm from vertex ${pv1.id}`);
+            continue;
+          }
         }
       }
     }
@@ -363,7 +409,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
     const p0 = c.pcurve.knots[c.pcurve.degree], p1 = c.pcurve.knots[c.pcurve.controlPoints.length];
     if (p0 !== t0 || p1 !== t1) { add('geometry', `coedge ${c.id} pcurve domain differs from its edge`); continue; }
     const S = face.surface;
-    const pcKey = pcurveSampleKey(getSurfaceHash(S), c, getCurveHash(edge.curve), samples);
+    const pcKey = pcurveSampleKey(getSurfaceHash(S), c, getCurveHash(edge.curve), samples, getPcurveHash(c.pcurve));
     const cachedGap = getCachedPcurveGap(pcKey);
     if (cachedGap !== undefined && cachedGap <= edge.tolerance) {
       if (cachedGap > maximumPcurveGap) maximumPcurveGap = cachedGap;
@@ -447,10 +493,15 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
       const A = facetVectorArea(f.surface), B: Point = [0, 0, 0];
       for (const l of f.loops) for (const c of loops.get(l)?.coedges ?? []) {
         const ce = coedges.get(c), e = ce && edges.get(ce.edge); if (!ce || !e) continue;
-        const p = ce.sense === 'forward' ? e.curve.controlPoints : [...e.curve.controlPoints].reverse();
+        const p = ce.sense === 'forward' ? e.curve.controlPoints : e.curve.controlPoints.slice().reverse();
         for (let i = 0; i + 1 < p.length; i++) { const x = cross(p[i], p[i + 1]); B[0] += x[0] / 2; B[1] += x[1] / 2; B[2] += x[2] / 2; }
       }
-      const s = f.sense === 'forward' ? 1 : -1, b = f.surface.bounds, size = Math.max(1, ...Array.from(b, Math.abs));
+      const s = f.sense === 'forward' ? 1 : -1, b = f.surface.bounds;
+      let size = 1;
+      for (let bi = 0; bi < b.length; bi++) {
+        const ab = Math.abs(b[bi]);
+        if (ab > size) size = ab;
+      }
       if (Math.hypot(B[0] - s * A[0], B[1] - s * A[1], B[2] - s * A[2]) > 1e-9 * size * size * Math.max(1, f.surface.indices.length / 3) ** 0.5) add('orientation', `face ${f.id}: its boundary does not run round its facets`);
       continue;
     }
