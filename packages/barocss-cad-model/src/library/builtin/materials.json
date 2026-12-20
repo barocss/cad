@@ -3,7 +3,7 @@
  "version": 1,
  "id": "barocss-materials",
  "libraryVersion": "0.7.0",
- "license": "CC0-1.0 (written for BaroCSS; legal review before release)",
+ "license": "CC0-1.0",
  "provenance": "Typical values per material family and process rules of thumb, written for BaroCSS; no datasheet's, catalogue's or standard's text or tables. Every value is an estimate with a source id: verify against your grade's datasheet and your process.",
  "sources": {
   "S-TYP": "BaroCSS typical value for the material family, written for this table (not a grade's datasheet, not a standard's table): verify against your grade's datasheet",
