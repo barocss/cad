@@ -1,7 +1,6 @@
 // Analytic boolean stitching, cubic/NURBS curve fitting, surface chart unwrapping, and self-touch checks.
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import { BrepError, type Brep, checkBrep, lineCurve, buildBrep } from './brep-core.js';
-import { untouchedBooleanSelfTouchIssue } from './brep-check-geometry.js';
 import { analyticDescriptorForPiece } from './analytic-descriptor.js';
 import { rulingDirection, cylinderRulingBinding, planarRulingBinding } from './native-chart-boundary.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
@@ -22,13 +21,7 @@ const VOL_GL8: readonly (readonly [number, number])[] = (() => {
   const w = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763];
   return [...x.map((v, i) => [(1 - v) / 2, w[i] / 2] as const), ...x.map((v, i) => [(1 + v) / 2, w[i] / 2] as const)];
 })();
-/**
- * A piece's sampled domain polygon triangulated; one whose outer ring passes a point twice — a piece pinched at a vertex,
- * two lobes meeting there within the tolerance — is cut there into simple rings, each triangulated; a lobe turning
- * the other way (a hole touching the boundary at that point) is triangulated reversed and counts negatively. (Ear clipping failed on the pinch. L4
- * fuzz 137, D209.) A hole goes with the lobe it lies in (a cylinder wall's piece whose cut loop touches the seam, with the
- * ball's own cut as a hole beside it: L4 fuzz 20261023 #110, D270).
- */
+/** Triangulates a piece's sampled domain polygon, splitting pinched outer rings into simple lobes (D209, D270). */
 function triangulatePinched(outer: readonly XY[], holes: readonly (readonly XY[])[], tol: number): [number, number, number][] {
   try { return triangulatePolygonWithHoles(outer, holes); } catch (e) {
     if (!(e instanceof BrepError)) throw e;
@@ -41,12 +34,10 @@ function triangulatePinched(outer: readonly XY[], holes: readonly (readonly XY[]
     rings.push(stack);
     if (rings.length < 2) throw e;
     const out: [number, number, number][] = [], areas = rings.map(r => { let area = 0; for (let i = 0; i < r.length; i++) { const a = outer[r[i]], b = outer[r[(i + 1) % r.length]]; area += a[0] * b[1] - b[0] * a[1]; } return area; });
-    // (Each hole with the counter-clockwise lobe holding its first point; its indices are the caller's, after the outer ring's.)
     const owner = holes.map(h => rings.findIndex((r, k) => areas[k] > 0 && inRing(h[0], r, outer)));
     if (owner.some(k => k < 0)) throw e;
     const starts: number[] = []; let at = outer.length; for (const h of holes) { starts.push(at); at += h.length; }
     rings.forEach((r, k) => {
-      // (A lobe turning the other way is a hole touching the boundary there: its triangles count negatively.)
       const area = areas[k], ring = area < 0 ? r.slice().reverse() : r, mine = holes.map((_, j) => j).filter(j => owner[j] === k);
       const index = ring.concat(mine.flatMap(j => holes[j].map((_, i) => starts[j] + i)));
       for (const [a, b, c] of triangulatePolygonWithHoles(ring.map(q => outer[q]), mine.map(j => holes[j]))) out.push(area < 0 ? [index[a], index[c], index[b]] : [index[a], index[b], index[c]]);
@@ -60,16 +51,34 @@ function inRing(p: XY, ring: readonly number[], pts: readonly XY[]): boolean {
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const a = pts[ring[i]], b = pts[ring[j]]; if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; }
   return c;
 }
-/**
- * A result whose intersection curve crosses itself where the surfaces touch — a cylinder tangent inside a skew one (their
- * curve's loops cut at the touch, above), or a march through such a point (D238) — checked strictly: its boundary can
- * touch itself at that point alone (L4 fuzz 20261025 case 126, shrunk: a wall's loop touching itself, D248). One lump
- * touching itself is not a manifold solid (D205's ruling): refused, typed. A valid one (lumps meeting there, or no contact
- * left) is returned. (`touchedAt`: the touch points; none, no check.)
- */
+/** Fast O((V + E) log V) vertex-pinch and vertex-on-edge self-touch check when no tangential surface touch was recorded. */
+function untouchedSelfTouch(result: Brep): string | null {
+  const tol = Math.max(result.tolerance, 1e-6), verts = result.vertices, vLen = verts.length;
+  if (vLen < 2) return null;
+  const vHash = new SpatialHash3(tol * 4), vPts: P3[] = new Array(vLen);
+  for (let i = 0; i < vLen; i++) {
+    const p = verts[i].point as P3;
+    vPts[i] = p;
+    const hit = vHash.findFirstInRadius(p[0], p[1], p[2], tol, k => len(sub(vPts[k], p)) <= tol);
+    if (hit >= 0) return `vertices ${verts[hit].id} and ${verts[i].id} coincide within tolerance`;
+    vHash.insert(p[0], p[1], p[2], i);
+  }
+  const vBvh = buildVertexBvh(vPts), near: number[] = [], eList = result.edges;
+  for (let i = 0; i < eList.length; i++) {
+    const e = eList[i], k = curve3(e.curve, true), hits = nearCurve(vBvh, k, tol, near);
+    for (let hi = 0; hi < hits.length; hi++) {
+      const vi = hits[hi], vid = verts[vi].id;
+      if (vid !== e.vertices[0] && vid !== e.vertices[1] && onCurve(k, vPts[vi], tol) !== null) {
+        return `vertex ${vid} touches non-incident edge ${e.id}`;
+      }
+    }
+  }
+  return null;
+}
+/** Validates self-touching Boolean results (D205, D238, D248), using fast spatial indexing when `touchedAt` is empty. */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = untouchedBooleanSelfTouchIssue(result);
+    const pinch = untouchedSelfTouch(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): geometry: ${pinch}`, { ...report, valid: false, issues: [...report.issues, `geometry: ${pinch}`] });
@@ -181,11 +190,7 @@ function fitWith(
     for (let i = 0; i <= n; i++) samples.push(at(i / n));
     handles = [];
     if (mode === 'five-point') {
-      // Fourth-order five-point tangents on the actual Bezier grid. A handle is
-      // (span / 3) * derivative: the grid spacing cancels to 1/36. Subtract the
-      // local point before weighting, without dividing coordinate noise by 1e-6.
-      // Reuse each handle on both sides of a node to retain the C1 chain.
-      // (Plain loops, the stencils at module level: this runs per fitted edge, D182.)
+      // Fourth-order five-point tangents on the actual Bezier grid (D182).
       for (let i = 0; i <= n; i++) {
         const p0 = samples[i], start = Math.max(0, Math.min(n - 4, i - 2));
         const coefficients = i === 0 ? FIVE_POINT_START : i === 1 ? FIVE_POINT_SECOND : i === n - 1 ? FIVE_POINT_PENULTIMATE : i === n ? FIVE_POINT_END : FIVE_POINT_CENTRAL;
@@ -194,8 +199,7 @@ function fitWith(
         handles.push([hx, hy, hz]);
       }
     } else {
-      // Local second-order Bessel / Catmull-Rom tangents (1/6 of centered chord; 3-point one-sided at ends):
-      // avoids 5-point Gibbs overshoot across piecewise C1 junctions in marched curves.
+      // Local second-order Bessel / Catmull-Rom tangents.
       for (let i = 0; i <= n; i++) {
         if (i === 0) {
           const s0 = samples[0], s1 = samples[1], s2 = samples[2];
@@ -217,8 +221,6 @@ function fitWith(
       let h0 = handles ? handles[i] : scale(d(u0), du);
       let h1 = handles ? handles[i + 1] : scale(d(u1), du);
       if (!handles) {
-        // Guard finite-difference Hermite handles against derivative blow-up at grazing/sqrt branch points
-        // (e.g. tangent cylinder×cylinder cusps where |d(u)| → ∞ and a huge handle creates a backwards loop).
         const chordVec = sub(P1, P0), chord = len(chordVec);
         if (len(h0) > 2 * chord) h0 = scale(chordVec, 1 / 3);
         if (len(h1) > 2 * chord) h1 = scale(chordVec, 1 / 3);
@@ -594,16 +596,10 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   const edges: { id: string; k?: Curve3; v: [number, number]; mid?: P3; by: number; curve?: Curve }[] = [], between = new Map<number, number[]>();
   const edgeCurveOf = (rec: { k?: Curve3; curve?: Curve }): Curve3 => rec.k ?? (rec.k = curve3(rec.curve!, true));
   const edgeMidOf = (rec: { k?: Curve3; mid?: P3; curve?: Curve }): P3 => rec.mid ?? (rec.mid = midOf(edgeCurveOf(rec)));
-  // (A traced curve met again by the piece that made it is two curves within the tolerance of each other — a lens the
-  // inputs' graze left, collapsed into one edge used both ways by one face. Such a result is checked strictly before it
-  // is returned: RB K9, D186. A seam met twice only adds that check.)
   let piece = -1, collapsed = 0;
   const EDGE_KEY_STRIDE = 67108864;
   const edgeOf = (k: Curve3, a: number, b: number) => {
     const lo = a < b ? a : b, hi = a < b ? b : a, key = lo * EDGE_KEY_STRIDE + hi, list = between.get(key);
-    // The same curve from either face: a parametric piece's midpoint depends on the face that
-    // parametrized it, so it is looked for on the other copy rather than compared.
-    // A traced curve is within its tracing tolerance of the exact one it copies.
     let e = -1;
     let mid: P3 | undefined;
     if (list !== undefined) {
@@ -680,12 +676,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       return out;
     });
   });
-  // (A planar piece's loop that runs out along an edge and straight back along it — a cut ending inside the face, the tip
-  // it cut off too small to keep — bounds nothing there: both uses go, and the edge with them; a hole that is nothing
-  // else — a slit where a body touches the face along a line — goes whole. Planes, and cylinders off their seam: a seam
-  // of a periodic face is met both ways, a cone's even one after the other at its apex. L4 fuzz seed 20261024 #41,
-  // 20261023 #149, D201. On a cylinder: a ruling lying along another face's edge cut the wall there and divided nothing,
-  // a slit up the wall; the commutativity check's 20261024 #96, D273.)
   loops.forEach((ls, pi) => {
     const f = pieces[pi].face;
     if (frozenAt[pi]) return;
@@ -694,9 +684,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   });
   const keepNonManifold = nonManifold === 'keep';
   const sheetMode = nonManifold === 'sheet';
-  // (Lumps touching along a curve: its edge uses are paired by lump — the pieces joined through every edge used once
-  // each way — and every further lump's pair gets an edge of its own, so each lump is a body on its own, as lumps apart
-  // are. In `nonManifold: 'keep'` mode, keep shared 2k-use edges intact for general bodies (#9).)
   if (nonManifold === 'split') splitTouchingEdges(loops, edges, id, pieces.length);
   // Vertices: one per disc of faces around a point in solid/split modes; shared geometric vertex in `keep` mode (#9).
   const vSlots = edges.length * 2;
@@ -747,11 +734,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       }
     }
   }
-  // (#30866: the two sides of a lens thinner than the two operands' curve tolerances together — two edges between the
-  // same two vertices, each used once, by two faces, run opposite ways, and lying within tolA + tolB of each other all
-  // along — are collapsed into one edge used both ways, rather than refused as an open edge. The rollback guard: a pair
-  // apart anywhere by more than that is left as it is (and refused below), and a collapsed result is checked strictly
-  // before it is returned, as the merged slivers above are.)
   if (!keepNonManifold && !sheetMode) collapsed += collapseThinLensEdges(edges, loops, useCount, usePiece0, usePiece1, useSense0, useSense1, fwdCount, revCount, e => edgeCurveOf(edges[e]), 2 * Math.max(curveSnapTol, inputTol));
   let hasNonManifoldEdge = false;
   for (let e = 0; e < edgeLen; e++) {
@@ -824,8 +806,7 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     return s.s * acc / 3;
   };
   const shells = new Map<number, number[]>(); pieces.forEach((_, i) => { const r = find(i), list = shells.get(r); if (list) list.push(i); else shells.set(r, [i]); });
-  // Drop detached 0-volume degenerate 1-face spur shells (e.g. a single non-spherical face whose
-  // only loop traverses one open edge forward and backward, #4368) when real shells exist.
+  // Drop detached 0-volume degenerate 1-face spur shells (#4368) when real shells exist.
   const droppedSpurPieces = new Set<number>();
   if (!sheetMode && shells.size > 1) {
     const spurRoots: number[] = [];
@@ -837,10 +818,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
         ring => ring.length === 2 && ring[0].index === ring[1].index && ring[0].sense !== ring[1].sense,
       );
       if (!allSpurLoops) continue;
-      // A single plane or cylinder (Gaussian curvature K = 0) can never bound a closed 3D solid
-      // shell; after collapseThinLensEdges its pre-collapse 2D region can still report a tiny
-      // residual integral even though its collapsed boundary is a single forward/reversed spur.
-      // For NURBS, guard by volume so real closed 1-face spheres (polar seam) are always kept.
       const sk = pieces[pi].face.surf.kind;
       if (sk !== 'nurbs' || Math.abs(volume(pi)) <= Math.max(1e-9, tol * tol * tol)) {
         spurRoots.push(root);
@@ -860,9 +837,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     if (!entry) { const faces = asFaces(members); entry = { faces, bvh: buildFaceBvh(faces) }; shellIndexCache.set(members, entry); }
     return entry;
   };
-  // With general surfaces the volume is approximate (domain-triangulated pieces): its sign comes from
-  // whether a point just outside a face lies within the shell (a cavity's faces face its void); exact
-  // triangulated volume is evaluated lazily only on a vote tie or multi-body cavity nesting tie-break.
   const reach = P.reduce((r, x) => Math.max(r, len(x)), 1);
   interface ShellGroup { readonly members: number[]; volume: number; unsure: boolean; readonly getVolume?: () => number }
   const groups: ShellGroup[] = sheetMode ? [] : [...shells.values()].map(m => {
@@ -870,7 +844,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const v = m.reduce((acc, i) => acc + volume(i), 0);
       return { members: m, volume: v, unsure: Math.abs(v) <= tol * reach * m.reduce((acc, i) => acc + regionLength(pieces[i].region), 0) };
     }
-    // (A point by a seam or an edge can be misjudged: several pieces vote, the volume's sign breaks a tie.)
     const { faces, bvh } = shellIndex(m), voters = m.filter((_, k) => k % Math.max(1, Math.floor(m.length / 7)) === 0).slice(0, 7);
     const votes = voters.reduce((acc, i) => { const p = pieces[i], x = p.key, n = normalOut(Object.assign({}, p.face, { out: p.out }), x); return acc + (classify(add(x, scale(n, broadPhasePadTol)), null, faces, tols, bvh) === 'in' ? 1 : -1); }, 0);
     let cachedVol: number | undefined;
@@ -950,10 +923,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     };
   });
   nameEdges(edgeList);
-  // (A planar face whose boundary passes one point at two vertices: two of the inputs touch along a line there, apart,
-  // and the body they make touches itself along it — not a manifold solid, though every edge is used once each way. Its
-  // face's loops touch there: refused, typed, rather than returned failing the strict check. The commutativity check's
-  // 20261024 #51 and 20261023 #114, D275.)
   const vertexPoints = new Map<string, P3>();
   for (let vi = 0; vi < vertexList.length; vi++) vertexPoints.set(vertexList[vi].id, vertexList[vi].point);
   let hadPinchedFace = false;
@@ -1017,10 +986,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     // An arc of the cylinder from the smallest to the largest θ (CCW about a) extruded along a: ∂u × ∂v is radial.
     let th0 = Math.min(u0, u1) / (s.s * s.r), th1 = Math.max(u0, u1) / (s.s * s.r);
     let lo = Math.min(th0, th1), hi = Math.max(th0, th1);
-    // When s.ref ± π cuts through a partial cylinder face (e.g. near-tangent cylinder intersections, #4594),
-    // wrap(th - ref) splits the loop across -π/+π and produces a near-360° open chart with its seam slicing
-    // through an interior edge. Continuously unwrapping each loop along its coedge traversal yields the exact
-    // branch-cut-free angular span [uLo, uHi] whenever the face is null-homotopic on S¹ and spans < 2π.
     if (faceLoops.length > 0 && faceLoops[0].length > 0) {
       const unwrapRing = (ring: readonly (typeof faceLoops)[number][number][], seedTh: number | null): { lo: number; hi: number; delta: number } | null => {
         let curTh: number | null = null;
@@ -1049,7 +1014,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
             if (curTh < rLo) rLo = curTh;
             if (curTh > rHi) rHi = curTh;
           }
-          // Also include control points snapped to this edge's continuously unwrapped angle span.
           if (curTh !== null) {
             const edgeMid = 0.5 * (edgeLo + edgeHi);
             for (let ci = 0; ci < cps.length; ci++) {
@@ -1092,8 +1056,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       kind: li === 0 ? 'outer' as const : 'inner' as const,
       uses: uses2.map(u => {
         const edge = edgeList[u.index].curve;
-        // The Boolean rebuilds the retained cylinder or planar peer. Rebind its inherited whole
-        // ruling to that final chart, never copy the old UV coordinates onto the new surface.
         const pcurve = inherited?.some(source => rulingDirection(edge, source.controlPoints, roundoff) !== undefined)
           ? cylinderRulingBinding(edge, chart.surface, roundoff) ?? planarRulingBinding(edge, chart.surface, roundoff) : undefined;
         return pcurve ? { edge: u.edge, sense: u.sense, pcurve } : { edge: u.edge, sense: u.sense };
@@ -1184,7 +1146,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
   // Solids that touch at a vertex give a non-manifold result; refuse it plainly (unless `nonManifold: 'keep'`).
   const report = checkBrep(result, keepNonManifold ? { allowNonManifold: true } : undefined);
   if (!report.valid) throw new BrepError('TOPOLOGY', `analytic Boolean: the result is not a manifold solid (the inputs touch along an edge or at a vertex): ${report.issues[0]}`, report);
-  // A collapsed sliver (above) can leave a face's loops crossing — a wrong body, its volume off: refused, typed (D186).
   if (collapsed && !keepNonManifold) {
     const strict = checkBrep(result, { strict: true });
     if (!strict.valid) throw new BrepError('GEOMETRY', `analytic Boolean: the inputs graze within ${+(vertexMergeTol).toPrecision(3)} mm (the merge radius) and the sliver between them cannot be built: ${strict.issues[0]}`, strict);
@@ -1196,7 +1157,6 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
       const outputIds = new Set(result.edges.map(edge => edge.id));
       for (const edge of edges) {
         if (!outputIds.has(edge.id)) continue;
-        // The first selected edge wins in edgeOf. A later coincident native copy does not supply its provenance.
         let curve: Curve, t0: number, t1: number;
         if (edge.curve) { curve = edge.curve; [t0, t1] = curveDomain(curve); }
         else if (edge.k?.kind === 'param' && edge.k.src) { curve = edge.k.src; t0 = edge.k.t0; t1 = edge.k.t1; }
