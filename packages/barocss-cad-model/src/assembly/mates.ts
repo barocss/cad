@@ -653,6 +653,9 @@ export function solveAssembly(instances: readonly PartInstance[], mates: readonl
     }
   }
   reconcileClosedLoopSubgraphs({
+    basePartId: BASE,
+    loopReason: LOOP_REASON,
+    planesAligned,
     instances,
     allMates: mates,
     valid,

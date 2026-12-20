@@ -14,7 +14,7 @@ import {
   type MechanismJoint,
   type MechanismSolveResult,
 } from './mechanismSolver';
-import { BASE, LOOP_REASON, planesAligned, type Freedom, type Mate, type MateFace, type Problem } from './mates';
+import type { Freedom, Mate, MateFace, Problem } from './mates';
 
 const IDENTITY_MAT3: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const CLOSURE_TOL_MM = 1e-8;
@@ -52,6 +52,7 @@ function buildJointsForComponent(
   rawMatesById: ReadonlyMap<string, Mate>,
   faces: ReadonlyMap<string, { as: Mate['kind']; a: MateFace; b: MateFace }>,
   poseOf: (partId: string) => { R: Mat3; t: Vec3 },
+  planesAligned: (m: Mate) => boolean,
 ): MechanismJoint[] | null {
   const consumed = new Set<string>();
   const joints: MechanismJoint[] = [];
@@ -261,6 +262,9 @@ function trySolveWithCollinearEscape(
 }
 
 export interface ClosedLoopDocReconcileContext {
+  readonly basePartId: string;
+  readonly loopReason: string;
+  readonly planesAligned: (m: Mate) => boolean;
   readonly instances: readonly PartInstance[];
   readonly allMates: readonly Mate[];
   readonly valid: readonly Mate[];
@@ -276,7 +280,23 @@ export interface ClosedLoopDocReconcileContext {
 }
 
 export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext): void {
-  const { instances, allMates, valid, faces, placed, out, problems, freedom, hinges, freeSlides, moved, before } = ctx;
+  const {
+    basePartId,
+    loopReason,
+    planesAligned,
+    instances,
+    allMates,
+    valid,
+    faces,
+    placed,
+    out,
+    problems,
+    freedom,
+    hinges,
+    freeSlides,
+    moved,
+    before,
+  } = ctx;
   if (problems.length === 0 || valid.length < 3) return;
 
   const byId = new Map(instances.map(i => [i.id, i]));
@@ -285,7 +305,7 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
   const problemMateIds = new Set(problems.map(p => p.mate));
 
   const isMovableTopBody = (partRef: string): boolean => {
-    if (!partRef || partRef === BASE || partRef.includes('/')) return false;
+    if (!partRef || partRef === basePartId || partRef.includes('/')) return false;
     const inst = byId.get(partRef);
     if (!inst || inst.grounded) return false;
     return moved.has(partRef);
@@ -334,8 +354,8 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
     if (
       compMates.some(m => {
         if (m.a.part.includes('/') || m.b.part.includes('/')) return true;
-        const ia = m.a.part === BASE ? undefined : byId.get(m.a.part);
-        const ib = m.b.part === BASE ? undefined : byId.get(m.b.part);
+        const ia = m.a.part === basePartId ? undefined : byId.get(m.a.part);
+        const ib = m.b.part === basePartId ? undefined : byId.get(m.b.part);
         return Boolean((ia?.doc.instances?.length ?? 0) > 0 || (ib?.doc.instances?.length ?? 0) > 0);
       })
     ) {
@@ -366,12 +386,12 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
     const poseOf = (partId: string): { R: Mat3; t: Vec3 } => {
       const p = placed.get(partId);
       if (p) return p;
-      if (partId === BASE) return { R: IDENTITY_MAT3, t: [0, 0, 0] };
+      if (partId === basePartId) return { R: IDENTITY_MAT3, t: [0, 0, 0] };
       const inst = byId.get(partId);
       return inst ? { R: rotationMatrix(inst.rotation), t: [...inst.position] as Vec3 } : { R: IDENTITY_MAT3, t: [0, 0, 0] };
     };
 
-    const joints = buildJointsForComponent(compMates, rawMatesById, faces, poseOf);
+    const joints = buildJointsForComponent(compMates, rawMatesById, faces, poseOf, planesAligned);
     if (!joints) continue;
 
     const fixedBodies: MechanismBody[] = [...compFixedSet].map(fid => {
@@ -440,10 +460,10 @@ export function reconcileClosedLoopSubgraphs(ctx: ClosedLoopDocReconcileContext)
       for (let pi = 0; pi < problems.length; pi++) {
         const prob = problems[pi]!;
         if (!compMateIdSet.has(prob.mate)) continue;
-        if (prob.reason.startsWith(LOOP_REASON)) {
+        if (prob.reason.startsWith(loopReason)) {
           problems[pi] = {
             mate: prob.mate,
-            reason: `${LOOP_REASON}: ${diagSuffix}`,
+            reason: `${loopReason}: ${diagSuffix}`,
           };
         } else if (!prob.reason.includes('closed-loop mechanism cannot close')) {
           problems[pi] = {
