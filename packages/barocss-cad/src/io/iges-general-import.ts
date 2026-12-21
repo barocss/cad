@@ -8,7 +8,10 @@
 //   186 (Manifold Solid B-Rep Object — MSBO)
 // Unsupported entities are explicitly counted and reported in `skippedEntities` and `warnings` (never silently lost).
 import { isFrom, kernelRefusal, type KernelDiagnostic, type KernelError } from '../core/barocss-error.js';
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { buildBrep, checkBrep, lineCurve, loopVectorArea, surfaceNormalAtCentre, type Brep, type BrepFaceInput, type BrepLoopInput } from '../brep/brep-core.js';
+import { brepQuadratureIntegrals } from '../brep/brep-mass-quadrature.js';
+import { tessellateBrep } from '../brep/brep-tessellate.js';
+import { polyhedralIntegrals } from '../brep/solid-mass.js';
 import { splitCurveAtParameterExact } from './step-nurbs-split.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -1857,6 +1860,146 @@ function buildNaturalBoundaryCurves(surface: Surface, prefix: string, tol: numbe
   return buildTrimLoopCurvesFromUv(surface, uvRing, prefix, tol);
 }
 
+function flipFaceInputOrientation(f: BrepFaceInput): BrepFaceInput {
+  return {
+    ...f,
+    sense: f.sense === 'forward' ? 'reversed' : 'forward',
+    loops: f.loops.map(lp => ({
+      ...lp,
+      uses: [...lp.uses].reverse().map(u => ({
+        ...u,
+        sense: u.sense === 'forward' ? 'reversed' : 'forward',
+      })),
+    })),
+  };
+}
+
+function initialFaceSenseForOuterLoop(
+  surface: Surface,
+  outer: BrepLoopInput,
+  edgeById: ReadonlyMap<string, { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string] }>,
+): 'forward' | 'reversed' {
+  const uses: { readonly curve: Curve; readonly sense: 'forward' | 'reversed' }[] = [];
+  for (const u of outer.uses) {
+    const e = edgeById.get(u.edge);
+    if (!e) return 'forward';
+    uses.push({ curve: e.curve, sense: u.sense });
+  }
+  const area = loopVectorArea(uses);
+  const normal = surfaceNormalAtCentre(surface);
+  if (len(area) > 1e-9 && len(normal) > 1e-12 && dot(area, normal) < 0) {
+    return 'reversed';
+  }
+  return 'forward';
+}
+
+function orientComponentMobius(compFaces: readonly BrepFaceInput[]): BrepFaceInput[] {
+  if (compFaces.length <= 1) return [...compFaces];
+  const edgeUses = new Map<string, { faceIdx: number; sense: 'forward' | 'reversed' }[]>();
+  for (let fi = 0; fi < compFaces.length; fi++) {
+    for (const lp of compFaces[fi].loops) {
+      for (const u of lp.uses) {
+        const list = edgeUses.get(u.edge);
+        if (list) list.push({ faceIdx: fi, sense: u.sense });
+        else edgeUses.set(u.edge, [{ faceIdx: fi, sense: u.sense }]);
+      }
+    }
+  }
+  const adj: { neighbor: number; sameSense: boolean }[][] = Array.from({ length: compFaces.length }, () => []);
+  for (const list of edgeUses.values()) {
+    if (list.length !== 2) continue;
+    const [a, b] = list;
+    if (a.faceIdx === b.faceIdx) continue;
+    const sameSense = a.sense === b.sense;
+    adj[a.faceIdx].push({ neighbor: b.faceIdx, sameSense });
+    adj[b.faceIdx].push({ neighbor: a.faceIdx, sameSense });
+  }
+  const assigned = new Int8Array(compFaces.length);
+  for (let seed = 0; seed < compFaces.length; seed++) {
+    if (assigned[seed] !== 0) continue;
+    assigned[seed] = 1;
+    const queue = [seed];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++];
+      for (const { neighbor, sameSense } of adj[cur]) {
+        const desired = sameSense ? -assigned[cur] : assigned[cur];
+        if (assigned[neighbor] === 0) {
+          assigned[neighbor] = desired;
+          queue.push(neighbor);
+        }
+      }
+    }
+  }
+  return compFaces.map((f, i) => (assigned[i] === -1 ? flipFaceInputOrientation(f) : f));
+}
+
+function computeClosedShellSignedVolume(
+  compFaces: readonly BrepFaceInput[],
+  vertexById: ReadonlyMap<string, { readonly id: string; readonly point: Point }>,
+  edgeById: ReadonlyMap<string, { readonly id: string; readonly curve: Curve; readonly vertices: readonly [string, string] }>,
+  shellId: string,
+): number | null {
+  const usedEdgeIds = new Set<string>();
+  const usedVertIds = new Set<string>();
+  const compEdges: { id: string; curve: Curve; vertices: [string, string] }[] = [];
+  const compVerts: { id: string; point: Point }[] = [];
+  for (const f of compFaces) {
+    for (const lp of f.loops) {
+      for (const u of lp.uses) {
+        if (usedEdgeIds.has(u.edge)) continue;
+        usedEdgeIds.add(u.edge);
+        const e = edgeById.get(u.edge);
+        if (!e) return null;
+        compEdges.push({ id: e.id, curve: e.curve, vertices: [e.vertices[0], e.vertices[1]] });
+        for (const vid of e.vertices) {
+          if (!usedVertIds.has(vid)) {
+            usedVertIds.add(vid);
+            const v = vertexById.get(vid);
+            if (!v) return null;
+            compVerts.push({ id: v.id, point: v.point });
+          }
+        }
+      }
+    }
+  }
+  try {
+    const tmp = buildBrep({
+      source: { family: 'iges', id: `${shellId}_orient` },
+      vertices: compVerts,
+      edges: compEdges,
+      bodies: [{
+        id: `${shellId}_body`,
+        kind: 'solid',
+        shells: [{ id: shellId, closed: true, faces: compFaces }],
+      }],
+    });
+    const poly = polyhedralIntegrals(tmp);
+    if (poly && Number.isFinite(poly[0]) && Math.abs(poly[0]) > 1e-12) return poly[0];
+    const quad = brepQuadratureIntegrals(tmp, 8);
+    if (quad && Number.isFinite(quad.integrals[0]) && Math.abs(quad.integrals[0]) > 1e-12) return quad.integrals[0];
+    const mesh = tessellateBrep(tmp, { segmentsPerQuarter: 8 });
+    const p = mesh.positions;
+    const ix = mesh.indices;
+    if (p.length >= 3 && ix.length >= 3) {
+      const ox = p[0], oy = p[1], oz = p[2];
+      let vol6 = 0;
+      for (let t = 0; t < ix.length; t += 3) {
+        const i0 = ix[t] * 3, i1 = ix[t + 1] * 3, i2 = ix[t + 2] * 3;
+        const ax = p[i0] - ox, ay = p[i0 + 1] - oy, az = p[i0 + 2] - oz;
+        const bx = p[i1] - ox, by = p[i1 + 1] - oy, bz = p[i1 + 2] - oz;
+        const cx = p[i2] - ox, cy = p[i2 + 1] - oy, cz = p[i2 + 2] - oz;
+        vol6 += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+      }
+      const vol = vol6 / 6;
+      if (Number.isFinite(vol) && Math.abs(vol) > 1e-12) return vol;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Import an ASCII IGES 5.3 file (including Type 124 chained transforms, Type 142 curves on
  * parametric surface, Type 144 trimmed parametric surfaces with outer/inner hole loops, Type 186
@@ -1893,12 +2036,17 @@ export function importGeneralIGESAsBrep(
   const faces: BrepFaceInput[] = [];
   const edgeUseCount = new Map<string, number>();
 
+  const vertexById = new Map<string, { id: string; point: Point }>();
+  const edgeById = new Map<string, { id: string; curve: Curve; vertices: [string, string] }>();
+
   const weldVertex = (pt: Point): string => {
     for (let i = 0; i < vertices.length; i++) {
       if (len(sub(vertices[i].point, pt)) <= tol) return vertices[i].id;
     }
     const vid = `${idPrefix}_v${vertices.length}`;
-    vertices.push({ id: vid, point: [pt[0], pt[1], pt[2]] });
+    const vRec = { id: vid, point: [pt[0], pt[1], pt[2]] as Point };
+    vertices.push(vRec);
+    vertexById.set(vid, vRec);
     return vid;
   };
 
@@ -1919,7 +2067,9 @@ export function importGeneralIGESAsBrep(
       }
     }
     const eid = `${idPrefix}_e${edges.length}`;
-    edges.push({ id: eid, curve: { ...curve, id: `${eid}_c` }, vertices: [vStart, vEnd] });
+    const eRec = { id: eid, curve: { ...curve, id: `${eid}_c` }, vertices: [vStart, vEnd] as [string, string] };
+    edges.push(eRec);
+    edgeById.set(eid, eRec);
     edgeUseCount.set(eid, 1);
     return { edge: eid, sense: 'forward' };
   };
@@ -1997,11 +2147,12 @@ export function importGeneralIGESAsBrep(
       if (inner) loops.push(inner);
     }
 
+    const faceSurf = { ...tf.surface, id: `${idPrefix}_s${faces.length}` };
     faces.push({
       id: `${idPrefix}_f${faces.length}`,
       name: tf.label || tf.id,
-      surface: { ...tf.surface, id: `${idPrefix}_s${faces.length}` },
-      sense: 'forward',
+      surface: faceSurf,
+      sense: initialFaceSenseForOuterLoop(faceSurf, outer, edgeById),
       loops,
     });
   }
@@ -2010,11 +2161,12 @@ export function importGeneralIGESAsBrep(
     const surf = iges.surfaces[si];
     const outer = appendLoop(buildNaturalBoundaryCurves(surf, `${idPrefix}_u${si}`, tol), 'outer');
     if (!outer) continue;
+    const faceSurf = { ...surf, id: `${idPrefix}_s${faces.length}` };
     faces.push({
       id: `${idPrefix}_f${faces.length}`,
       name: iges.surfaceLabels[surf.id] || surf.id,
-      surface: { ...surf, id: `${idPrefix}_s${faces.length}` },
-      sense: 'forward',
+      surface: faceSurf,
+      sense: initialFaceSenseForOuterLoop(faceSurf, outer, edgeById),
       loops: [outer],
     });
   }
@@ -2066,21 +2218,38 @@ export function importGeneralIGESAsBrep(
     }
     compIndices.sort((a, b) => a - b);
     const compFaces = compIndices.map(i => faces[i]);
-    const compEdgeUses = new Map<string, number>();
-    for (const f of compFaces) {
+    // Step A: Möbius coedge orientation propagation across 2-manifold shared edges (#4990).
+    let orientedFaces = orientComponentMobius(compFaces);
+    const compEdgeSenses = new Map<string, { fwd: number; rev: number }>();
+    for (const f of orientedFaces) {
       for (const lp of f.loops) {
         for (const u of lp.uses) {
-          compEdgeUses.set(u.edge, (compEdgeUses.get(u.edge) ?? 0) + 1);
+          const rec = compEdgeSenses.get(u.edge) ?? { fwd: 0, rev: 0 };
+          if (u.sense === 'forward') rec.fwd++;
+          else rec.rev++;
+          compEdgeSenses.set(u.edge, rec);
         }
       }
     }
-    const compClosed = compFaces.length >= 2
-      && compEdgeUses.size > 0
-      && [...compEdgeUses.values()].every(n => n === 2);
+    const compClosed = orientedFaces.length >= 2
+      && compEdgeSenses.size > 0
+      && [...compEdgeSenses.values()].every(r => r.fwd === 1 && r.rev === 1);
+    // Step B: Positive-volume outward orientation for closed shells only (#4990).
+    if (compClosed) {
+      const signedVol = computeClosedShellSignedVolume(
+        orientedFaces,
+        vertexById,
+        edgeById,
+        `${idPrefix}_shell_${shells.length}`,
+      );
+      if (signedVol !== null && signedVol < 0) {
+        orientedFaces = orientedFaces.map(flipFaceInputOrientation);
+      }
+    }
     shells.push({
       id: `${idPrefix}_shell`,
       closed: compClosed,
-      faces: compFaces,
+      faces: orientedFaces,
     });
   }
   if (shells.length > 1) {
