@@ -10,7 +10,7 @@ const mesh = (n: number): DisplayMesh => ({ positions: new Float32Array(3 * n).f
 const result = (...meshes: DisplayMesh[]): EvalResult => ({ ok: true, revision: 1, wallTime: 0, bodies: meshes.map((m, i) => ({ key: `b${i}`, mesh: m, volume: i, mass: null } as never)) });
 const bytes = (t: readonly unknown[]) => t.reduce((n: number, b) => n + (b as ArrayBuffer).byteLength, 0);
 
-test('B12 protocol: a mesh sent once in a slot goes back as a token; the client gives the same mesh back; slots apart; a refusal forgets the slot; a token not held is an error', () => {
+test('B12 protocol: a mesh sent once in a slot goes back as a token; the client gives the same mesh back; slots apart; a refusal preserves the slot; a token not held is an error', () => {
   const send = new MeshSender(), get = new MeshReceiver(), A = mesh(10), B = mesh(20), C = mesh(30);
   let out = send.pack('evaluate', result(A, B));
   assert.equal(out.transfer.length, 12);
@@ -35,12 +35,14 @@ test('B12 protocol: a mesh sent once in a slot goes back as a token; the client 
   // Only the last reply's meshes are held: A left 'evaluate' with the reply before, so it is sent again.
   out = send.pack('evaluate', result(A));
   assert.equal(out.transfer.length, 6);
-  get.unpack('evaluate', out.result);
-  // A refusal empties the slot on both sides.
+  const r4 = get.unpack('evaluate', out.result);
+  // A transient refusal preserves the slot on both sides so unchanged meshes still travel as tokens.
   const fail: EvalResult = { ok: false, revision: 2, wallTime: 0, error: { title: 'x', hint: '', detail: '' } as never };
   get.unpack('evaluate', send.pack('evaluate', fail).result);
   out = send.pack('evaluate', result(A));
-  assert.equal(out.transfer.length, 6);
+  assert.equal(out.transfer.length, 0);
+  const r5 = get.unpack('evaluate', out.result);
+  assert.ok(r4.ok && r5.ok && r5.bodies[0].mesh === r4.bodies[0].mesh);
   // A receiver out of step says so rather than guessing.
   const fresh = new MeshReceiver(), again = send.pack('evaluate', result(A));
   assert.throws(() => fresh.unpack('evaluate', again.result), /does not hold/);

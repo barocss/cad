@@ -230,7 +230,11 @@ export const coreModelingAndBlendCommands: Command[] = [
       // sits in the body — a boss's top inside a shell), are kept so a later depth edit drills in from that face. A
       // counterbore is a second, wider hole to its depth on the same centre.
       const verifyHole = (nextDoc: typeof ctx.doc, holeNodeIndex: number): typeof ctx.doc => {
+        if (ctx.preview) return nextDoc;
         const evaluated = evaluateDoc(nextDoc, 0);
+        if (!evaluated.ok && evaluated.error.code === 'HOLE_SIZE') {
+          throw refusal('HOLE_SIZE', evaluated.error.detail.replace(/^\[HOLE_SIZE\]\s*/, '') || evaluated.error.title);
+        }
         if (evaluated.ok) {
           const hit = evaluated.bodies.find(b => refOf(b).node === holeNodeIndex);
           if (!hit || (typeof hit.volume === 'number' && !(hit.volume > 1e-9))) {
