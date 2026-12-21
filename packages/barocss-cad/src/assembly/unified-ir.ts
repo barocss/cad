@@ -174,18 +174,34 @@ function extractMateMetadata(mate: AssemblyMate): UnifiedMateMetadata {
       return { axialLocked: true, limitsDeg: mate.limitsDeg };
     case 'slider':
       return { spinLocked: true, limitsMm: mate.limitsMm };
+    case 'cylindrical':
+      return {
+        ...(mate.axialOffsetMm !== undefined ? { axialLocked: true } : {}),
+        ...(mate.angleDeg !== undefined ? { spinLocked: true } : {}),
+        ...(mate.limitsDeg ? { limitsDeg: mate.limitsDeg } : {}),
+        ...(mate.limitsMm ? { limitsMm: mate.limitsMm } : {}),
+      };
+    case 'universal':
+      return mate.limitsDeg ? { limitsDeg: mate.limitsDeg } : {};
     case 'gear':
       return { couplerVariant: 'gear' };
     case 'belt-pulley':
       return { couplerVariant: 'belt-pulley' };
     case 'width':
       return { symmetricWidth: true };
+    case 'cam':
+      return { camVariant: 'cam' };
     case 'cam-follower':
       return { camVariant: 'cam-follower' };
     case 'slot':
-      return { limitsMm: mate.limitsMm };
+      return mate.limitsMm ? { limitsMm: mate.limitsMm } : {};
+    case 'path':
+      return mate.limitsMm ? { limitsMm: mate.limitsMm } : {};
     case 'screw':
-      return { limitsMm: mate.limitsMm };
+      return {
+        ...(mate.limitsDeg ? { limitsDeg: mate.limitsDeg } : {}),
+        ...(mate.limitsMm ? { limitsMm: mate.limitsMm } : {}),
+      };
     default:
       return {};
   }
@@ -259,12 +275,50 @@ export function buildUnifiedAssemblyGraph(
   const subassemblies: UnifiedAssemblySubassemblyNode[] = [];
   collectSubassemblies(assembly, null, subassemblies);
 
+  const movingPartOfReferencedMate = (refId: string | undefined): string => {
+    if (!refId) return UNIFIED_BASE_ID;
+    const ref = flat.mates.find(m => m.id === refId);
+    if (!ref) return UNIFIED_BASE_ID;
+    if ('targetB' in ref && ref.targetB) {
+      const b = targetPartId(ref.targetB);
+      if (b !== UNIFIED_BASE_ID) return b;
+    }
+    if ('followerTarget' in ref && ref.followerTarget) {
+      const f = targetPartId(ref.followerTarget);
+      if (f !== UNIFIED_BASE_ID) return f;
+    }
+    if ('targetA' in ref && ref.targetA) return targetPartId(ref.targetA);
+    return UNIFIED_BASE_ID;
+  };
+
   const mates: UnifiedAssemblyMateEdge[] = flat.mates.map(mate => {
     let partA: string = UNIFIED_BASE_ID;
     let partB: string = UNIFIED_BASE_ID;
-    if ('targetA' in mate && 'targetB' in mate) {
+    if ('targetA' in mate && mate.targetA && 'targetB' in mate && mate.targetB) {
       partA = targetPartId(mate.targetA);
       partB = targetPartId(mate.targetB);
+    } else if (mate.kind === 'slot') {
+      partA = targetPartId(mate.slotTarget);
+      partB = targetPartId(mate.followerTarget);
+    } else if (mate.kind === 'path') {
+      partA = targetPartId(mate.pathTarget ?? mate.targetA);
+      partB = targetPartId(mate.followerTarget ?? mate.targetB);
+    } else if (mate.kind === 'width') {
+      partA = targetPartId(mate.widthTargets[0]);
+      partB = targetPartId(mate.tabTargets[0]);
+    } else if ('driverMateId' in mate && mate.driverMateId && 'drivenMateId' in mate && mate.drivenMateId) {
+      partA = movingPartOfReferencedMate(mate.driverMateId);
+      partB = movingPartOfReferencedMate(mate.drivenMateId);
+    } else if ('pinionMateId' in mate && mate.pinionMateId && 'rackMateId' in mate && mate.rackMateId) {
+      partA = movingPartOfReferencedMate(mate.pinionMateId);
+      partB = movingPartOfReferencedMate(mate.rackMateId);
+    } else if ((mate.kind === 'cam' || mate.kind === 'cam-follower') && mate.camMateId) {
+      partA = movingPartOfReferencedMate(mate.camMateId);
+      partB = mate.followerMateId
+        ? movingPartOfReferencedMate(mate.followerMateId)
+        : mate.targetB
+          ? targetPartId(mate.targetB)
+          : UNIFIED_BASE_ID;
     } else if ('sourceMateId' in mate && 'targetMateId' in mate) {
       const src = flat.mates.find(m => m.id === (mate as { sourceMateId?: string }).sourceMateId);
       const dst = flat.mates.find(m => m.id === (mate as { targetMateId?: string }).targetMateId);

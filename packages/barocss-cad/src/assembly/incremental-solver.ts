@@ -102,13 +102,38 @@ export interface AssemblyConnectedComponent {
   readonly mateIds: readonly string[];
 }
 
-function mateReferencedPartIds(mate: AssemblyMate): readonly string[] {
+function mateReferencedPartIds(mate: AssemblyMate, mateById?: ReadonlyMap<string, AssemblyMate>): readonly string[] {
   const out: string[] = [];
   if ('targetA' in mate && mate.targetA && 'part' in mate.targetA) {
     out.push(mate.targetA.part);
   }
   if ('targetB' in mate && mate.targetB && 'part' in mate.targetB) {
     out.push(mate.targetB.part);
+  }
+  if ('slotTarget' in mate && mate.slotTarget && 'part' in mate.slotTarget) {
+    out.push(mate.slotTarget.part);
+  }
+  if ('pathTarget' in mate && mate.pathTarget && 'part' in mate.pathTarget) {
+    out.push(mate.pathTarget.part);
+  }
+  if ('followerTarget' in mate && mate.followerTarget && 'part' in mate.followerTarget) {
+    out.push(mate.followerTarget.part);
+  }
+  if ('widthTargets' in mate && mate.widthTargets) {
+    out.push(mate.widthTargets[0].part, mate.widthTargets[1].part);
+  }
+  if ('tabTargets' in mate && mate.tabTargets) {
+    out.push(mate.tabTargets[0].part, mate.tabTargets[1].part);
+  }
+  if (mateById) {
+    const refIds: (string | undefined)[] = [];
+    if ('driverMateId' in mate) refIds.push(mate.driverMateId, mate.drivenMateId);
+    if ('pinionMateId' in mate) refIds.push(mate.pinionMateId, mate.rackMateId);
+    if ('camMateId' in mate) refIds.push(mate.camMateId, mate.followerMateId);
+    for (const rid of refIds) {
+      const ref = rid ? mateById.get(rid) : undefined;
+      if (ref && ref !== mate) out.push(...mateReferencedPartIds(ref));
+    }
   }
   if ('partA' in mate && typeof (mate as { partA?: unknown }).partA === 'string') {
     out.push((mate as { partA: string }).partA);
@@ -148,8 +173,9 @@ export function partitionAssemblyComponents(
   for (const leaf of graph.leaves) {
     parent.set(leaf.id, leaf.id);
   }
+  const mateById = new Map(graph.mates.map((m) => [m.id, m]));
   for (const mate of graph.mates) {
-    const refs = mateReferencedPartIds(mate).filter((id) => parent.has(id));
+    const refs = mateReferencedPartIds(mate, mateById).filter((id) => parent.has(id));
     for (let i = 1; i < refs.length; i++) {
       union(refs[0], refs[i]);
     }
@@ -165,7 +191,7 @@ export function partitionAssemblyComponents(
 
   const matesByRoot = new Map<string, string[]>();
   for (const mate of graph.mates) {
-    const refs = mateReferencedPartIds(mate).filter((id) => parent.has(id));
+    const refs = mateReferencedPartIds(mate, mateById).filter((id) => parent.has(id));
     if (refs.length === 0) continue;
     const r = find(refs[0]);
     const list = matesByRoot.get(r);

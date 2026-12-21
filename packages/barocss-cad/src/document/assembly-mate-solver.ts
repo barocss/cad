@@ -46,6 +46,26 @@ export type AssemblyMate3D =
     }
   | {
       readonly id: string;
+      readonly kind: 'point-on-plane';
+      readonly bodyA: string;
+      readonly pointA: Point;
+      readonly normalA: Point;
+      readonly bodyB: string;
+      readonly pointB: Point;
+      readonly offset?: number;
+    }
+  | {
+      readonly id: string;
+      readonly kind: 'line-distance';
+      readonly bodyA: string;
+      readonly originA: Point;
+      readonly axisA: Point;
+      readonly bodyB: string;
+      readonly pointB: Point;
+      readonly value: number;
+    }
+  | {
+      readonly id: string;
       readonly kind: 'concentric';
       readonly bodyA: string;
       readonly originA: Point;
@@ -448,6 +468,8 @@ function mateResidualCount(m: AssemblyMate3D): number {
   switch (m.kind) {
     case 'coincident-point': return 3;
     case 'coincident-plane': return 3;
+    case 'point-on-plane': return 1;
+    case 'line-distance': return 1;
     case 'concentric': return 4;
     case 'distance': return 1;
     case 'parallel': return 2;
@@ -511,6 +533,24 @@ function evalSingleMateValues(
       out[offset] = (b[0] - a[0]) * nA[0] + (b[1] - a[1]) * nA[1] + (b[2] - a[2]) * nA[2] - offsetVal;
       writeAxisAlign(offset + 1, nA, nB, m.orientation ?? 'anti-aligned');
       return 3;
+    }
+    case 'point-on-plane': {
+      const a = transformPointByPose(pA, m.pointA);
+      const b = transformPointByPose(pB, m.pointB);
+      const nA = transformDirByPose(pA, m.normalA);
+      const offsetVal = m.offset ?? 0;
+      out[offset] = (b[0] - a[0]) * nA[0] + (b[1] - a[1]) * nA[1] + (b[2] - a[2]) * nA[2] - offsetVal;
+      return 1;
+    }
+    case 'line-distance': {
+      const oA = transformPointByPose(pA, m.originA);
+      const aA = transformDirByPose(pA, m.axisA);
+      const b = transformPointByPose(pB, m.pointB);
+      const dx = b[0] - oA[0], dy = b[1] - oA[1], dz = b[2] - oA[2];
+      const along = dx * aA[0] + dy * aA[1] + dz * aA[2];
+      const rx = dx - along * aA[0], ry = dy - along * aA[1], rz = dz - along * aA[2];
+      out[offset] = Math.hypot(rx, ry, rz) - m.value;
+      return 1;
     }
     case 'concentric': {
       const oA = transformPointByPose(pA, m.originA);
@@ -651,6 +691,24 @@ function evalMates(
         const dist = dot3(sub3(b, a), nA) - offset;
         out.push({ mateId: m.id, component: 'plane_dist', value: dist });
         pushAxisAlign(m.id, 'normal', nA, nB, m.orientation ?? 'anti-aligned');
+        break;
+      }
+      case 'point-on-plane': {
+        const a = transformPointByPose(pA, m.pointA);
+        const b = transformPointByPose(pB, m.pointB);
+        const nA = transformDirByPose(pA, m.normalA);
+        const offset = m.offset ?? 0;
+        out.push({ mateId: m.id, component: 'plane_dist', value: dot3(sub3(b, a), nA) - offset });
+        break;
+      }
+      case 'line-distance': {
+        const oA = transformPointByPose(pA, m.originA);
+        const aA = transformDirByPose(pA, m.axisA);
+        const b = transformPointByPose(pB, m.pointB);
+        const diff = sub3(b, oA);
+        const along = dot3(diff, aA);
+        const radial = Math.hypot(diff[0] - along * aA[0], diff[1] - along * aA[1], diff[2] - along * aA[2]);
+        out.push({ mateId: m.id, component: 'line_dist', value: radial - m.value });
         break;
       }
       case 'concentric': {
@@ -897,6 +955,8 @@ export function solveAssemblyMates3D(
   const validMateKinds = new Set<string>([
     'coincident-point',
     'coincident-plane',
+    'point-on-plane',
+    'line-distance',
     'concentric',
     'distance',
     'parallel',

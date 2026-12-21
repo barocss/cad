@@ -1089,7 +1089,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           const worldCoedges = new Map(worldBrep.coedges.map(c => [c.id, c]));
           const worldLoops = new Map(worldBrep.loops.map(l => [l.id, l]));
           const resolvedFaces = names.map(name => worldBrep.faces.find(x => x.name === name || (x.name ?? '').split('#')[0] === name));
-          const allPlanar = resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
+          const allResolved = resolvedFaces.every(face => face !== undefined);
+          const allPlanar = allResolved && resolvedFaces.every(face => face !== undefined && faceGeometry(face).kind === 'plane');
           const pullVec: Point = pull === 'x' ? [1, 0, 0] : pull === '-x' ? [-1, 0, 0]
             : pull === 'y' ? [0, 1, 0] : pull === '-y' ? [0, -1, 0]
               : pull === '-z' ? [0, 0, -1] : [0, 0, 1];
@@ -1129,7 +1130,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
               const drafted = draftPlanarWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
               if (drafted) return one({ kind: 'brep', brep: drafted });
             }
-          } else if (!allPlanar) {
+          } else if (allResolved && !allPlanar) {
             // Preserve legacy cardinal-pull refusals on translated/rotated/post-Hole/placed full-circle cylinder halves.
             const facesByEdge = new Map<string, typeof worldBrep.faces[number][]>();
             for (const face of worldBrep.faces) {

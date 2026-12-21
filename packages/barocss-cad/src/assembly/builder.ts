@@ -161,15 +161,19 @@ function prefixMate(prefix: string, mate: AssemblyMate): AssemblyMate {
       return {
         ...mate,
         id,
-        driverMateId: `${prefix}/${mate.driverMateId}`,
-        drivenMateId: `${prefix}/${mate.drivenMateId}`,
+        driverMateId: mate.driverMateId ? `${prefix}/${mate.driverMateId}` : undefined,
+        drivenMateId: mate.drivenMateId ? `${prefix}/${mate.drivenMateId}` : undefined,
+        targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
+        targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
       };
     case 'rack-pinion':
       return {
         ...mate,
         id,
-        pinionMateId: `${prefix}/${mate.pinionMateId}`,
-        rackMateId: `${prefix}/${mate.rackMateId}`,
+        pinionMateId: mate.pinionMateId ? `${prefix}/${mate.pinionMateId}` : undefined,
+        rackMateId: mate.rackMateId ? `${prefix}/${mate.rackMateId}` : undefined,
+        targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
+        targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
       };
     case 'belt-pulley':
       return {
@@ -201,11 +205,21 @@ function prefixMate(prefix: string, mate: AssemblyMate): AssemblyMate {
         slotTarget: prefixMateTarget(prefix, mate.slotTarget),
         followerTarget: prefixMateTarget(prefix, mate.followerTarget),
       };
+    case 'path':
+      return {
+        ...mate,
+        id,
+        pathTarget: mate.pathTarget ? prefixMateTarget(prefix, mate.pathTarget) : undefined,
+        followerTarget: mate.followerTarget ? prefixMateTarget(prefix, mate.followerTarget) : undefined,
+        targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
+        targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
+      };
+    case 'cam':
     case 'cam-follower':
       return {
         ...mate,
         id,
-        camMateId: `${prefix}/${mate.camMateId}`,
+        camMateId: mate.camMateId ? `${prefix}/${mate.camMateId}` : undefined,
         followerMateId: mate.followerMateId ? `${prefix}/${mate.followerMateId}` : undefined,
         targetA: mate.targetA ? prefixMateTarget(prefix, mate.targetA) : undefined,
         targetB: mate.targetB ? prefixMateTarget(prefix, mate.targetB) : undefined,
@@ -788,7 +802,15 @@ export class Assembly implements AssemblyLike {
       const hitA = 'targetA' in m && inspectTarget(m.targetA);
       const hitB = 'targetB' in m && inspectTarget(m.targetB);
       const hitC = 'centerTarget' in m && inspectTarget((m as { centerTarget: unknown }).centerTarget);
-      if (hitA || hitB || hitC) preservedMateIds.push(m.id);
+      const hitSlot = 'slotTarget' in m && (inspectTarget(m.slotTarget) || inspectTarget(m.followerTarget));
+      const hitPath = 'pathTarget' in m && (inspectTarget(m.pathTarget) || inspectTarget(m.followerTarget));
+      const hitWidth =
+        'widthTargets' in m &&
+        (inspectTarget(m.widthTargets[0]) ||
+          inspectTarget(m.widthTargets[1]) ||
+          inspectTarget(m.tabTargets[0]) ||
+          inspectTarget(m.tabTargets[1]));
+      if (hitA || hitB || hitC || hitSlot || hitPath || hitWidth) preservedMateIds.push(m.id);
     }
     return {
       preservedMateIds,

@@ -11,10 +11,18 @@ const KMC_CONSISTENCY_TOL = 1e-6;
 export interface GearCouplerSpec {
   readonly id: string;
   readonly kind: 'gear';
-  /** Revolute mate ID of the driving gear. */
-  readonly driverMateId: string;
-  /** Revolute mate ID of the driven gear. */
-  readonly drivenMateId: string;
+  /** Revolute mate ID of the driving gear (coupler mode). */
+  readonly driverMateId?: string;
+  /** Revolute mate ID of the driven gear (coupler mode). */
+  readonly drivenMateId?: string;
+  /** Optional direct mate targets (direct gear-axis pair mode when `driverMateId` / `drivenMateId` are omitted). */
+  readonly targetA?: AssemblyMateTarget;
+  readonly targetB?: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation;
+  /** Optional pitch radius of driving gear in mm (direct mode pitch-circle tangency). */
+  readonly driverRadiusMm?: number;
+  /** Optional pitch radius of driven gear in mm (direct mode pitch-circle tangency). */
+  readonly drivenRadiusMm?: number;
   /** Positive transmission ratio `k = |Δθ_driven / Δθ_driver|` (or omit when providing `driverTeeth` & `drivenTeeth`). */
   readonly ratio?: number;
   /** Tooth count of the driving gear (`ratio = driverTeeth / drivenTeeth`). */
@@ -34,10 +42,14 @@ export interface GearCouplerSpec {
 export interface RackPinionCouplerSpec {
   readonly id: string;
   readonly kind: 'rack-pinion';
-  /** Revolute mate ID of the pinion gear (degrees). */
-  readonly pinionMateId: string;
-  /** Slider mate ID of the translating rack (mm). */
-  readonly rackMateId: string;
+  /** Revolute mate ID of the pinion gear in degrees (coupler mode). */
+  readonly pinionMateId?: string;
+  /** Slider mate ID of the translating rack in mm (coupler mode). */
+  readonly rackMateId?: string;
+  /** Optional direct mate targets (direct pinion/rack mode when `pinionMateId` / `rackMateId` are omitted). */
+  readonly targetA?: AssemblyMateTarget;
+  readonly targetB?: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation;
   /** Pitch radius `r` in mm (`x = r · θ_rad`). */
   readonly pitchRadiusMm?: number;
   /** Pitch diameter `D = 2r` in mm (alternative to `pitchRadiusMm`). */
@@ -194,19 +206,50 @@ export type CamProfileSpec =
       readonly periodic?: boolean;
     };
 
+export interface PathMateSpec {
+  readonly id: string;
+  readonly kind: 'path';
+  /** Reference frame on the path carrier (`xAxis` = path tangent, `zAxis` = path normal). */
+  readonly pathTarget?: AssemblyMateTarget;
+  /** Follower target constrained to move along the path. */
+  readonly followerTarget?: AssemblyMateTarget;
+  /** Direct target aliases (`targetA` = path carrier, `targetB` = follower). */
+  readonly targetA?: AssemblyMateTarget;
+  readonly targetB?: AssemblyMateTarget;
+  /** Optional 3D polyline waypoints in the path carrier's local frame. */
+  readonly waypoints?: readonly (readonly [number, number, number])[];
+  /** Total linear/arc path length in mm when `waypoints` is omitted (default: 20). */
+  readonly pathLengthMm?: number;
+  /** Optional circular-arc path radius in mm (omitted = straight path when `waypoints` is omitted). */
+  readonly pathRadiusMm?: number;
+  /** Optional driven arc-length position along the path in mm. */
+  readonly positionMm?: number;
+  /** Optional normalized parametric position `t` in `[0, 1]` along the path. */
+  readonly parametricT?: number;
+  /** Align follower frame tangent to the path (default: true). */
+  readonly followTangent?: boolean;
+  /** Axial offset along path normal in mm (default: 0). */
+  readonly axialOffsetMm?: number;
+  readonly orientation?: AnchorMateOrientation;
+  readonly spinDeg?: number;
+  readonly limitsMm?: readonly [number, number];
+}
+
 export interface CamFollowerMateSpec {
   readonly id: string;
-  readonly kind: 'cam-follower';
-  /** Revolute mate ID of the rotating cam (degrees). */
-  readonly camMateId: string;
+  readonly kind: 'cam-follower' | 'cam';
+  /** Revolute mate ID of the rotating cam in degrees (optional in standalone geometric cam contact mode). */
+  readonly camMateId?: string;
   /** Slider (or oscillating revolute) mate ID of the follower driven by cam lift. */
   readonly followerMateId?: string;
   /** Optional direct follower targets when `followerMateId` is omitted. */
   readonly targetA?: AssemblyMateTarget;
   readonly targetB?: AssemblyMateTarget;
   readonly orientation?: AnchorMateOrientation;
-  /** Deterministic cam lift law `L(θ)`. */
-  readonly profile: CamProfileSpec;
+  /** Deterministic cam lift law `L(θ)` (defaults to zero/baseOffset contact when omitted in standalone mode). */
+  readonly profile?: CamProfileSpec;
+  /** Optional cam angle in degrees for standalone geometric cam evaluation (default: 0). */
+  readonly angleDeg?: number;
   /** Base offset added to cam lift in mm (default: 0). */
   readonly baseOffsetMm?: number;
   /** Phase shift added to cam angle before evaluating `profile` in degrees (default: 0). */
@@ -215,16 +258,19 @@ export interface CamFollowerMateSpec {
   readonly scaleFactor?: number;
 }
 
+export type CamMateSpec = CamFollowerMateSpec & { readonly kind: 'cam' };
+
 export type MechanicalCouplerMate =
   | GearCouplerSpec
   | RackPinionCouplerSpec
   | ScrewCouplerSpec
   | BeltPulleyCouplerSpec
+  | CamMateSpec
   | CamFollowerMateSpec;
 
 export interface CouplerEvaluationRecord {
   readonly mateId: string;
-  readonly kind: 'gear' | 'rack-pinion' | 'screw' | 'belt-pulley' | 'cam-follower';
+  readonly kind: 'gear' | 'rack-pinion' | 'screw' | 'belt-pulley' | 'cam-follower' | 'cam';
   readonly driverMateId: string;
   readonly drivenMateId: string;
   readonly driverValue: number;
@@ -275,6 +321,16 @@ function kmc_jointLimitOf(mate: AssemblyMate): JointLimitInfo | null {
     const min = mate.limitsMm ? Math.max(-halfLen, mate.limitsMm[0]) : -halfLen;
     const max = mate.limitsMm ? Math.min(halfLen, mate.limitsMm[1]) : halfLen;
     return { min, max, unit: 'mm', kind: 'slot' };
+  }
+  if (mate.kind === 'path' && mate.limitsMm) {
+    return { min: mate.limitsMm[0], max: mate.limitsMm[1], unit: 'mm', kind: 'path' };
+  }
+  if (mate.kind === 'universal' && mate.limitsDeg) {
+    return { min: mate.limitsDeg[0], max: mate.limitsDeg[1], unit: 'deg', kind: 'universal' };
+  }
+  if (mate.kind === 'cylindrical') {
+    if (mate.limitsMm) return { min: mate.limitsMm[0], max: mate.limitsMm[1], unit: 'mm', kind: 'cylindrical' };
+    if (mate.limitsDeg) return { min: mate.limitsDeg[0], max: mate.limitsDeg[1], unit: 'deg', kind: 'cylindrical' };
   }
   if (mate.kind === 'screw' && !mate.driverMateId && !mate.drivenMateId && (mate.limitsDeg || mate.limitsMm)) {
     const lead = kmc_resolveScrewLeadMm(mate);
@@ -457,14 +513,20 @@ export function evaluateCamLiftMm(profile: CamProfileSpec, angleDeg: number): nu
 }
 
 export function kmc_isCouplerOnlyMate(mate: AssemblyMate): boolean {
-  if (mate.kind === 'gear' || mate.kind === 'rack-pinion' || mate.kind === 'belt-pulley') {
+  if (mate.kind === 'belt-pulley') {
     return true;
+  }
+  if (mate.kind === 'gear') {
+    return Boolean(mate.driverMateId && mate.drivenMateId);
+  }
+  if (mate.kind === 'rack-pinion') {
+    return Boolean(mate.pinionMateId && mate.rackMateId);
   }
   if (mate.kind === 'screw') {
     return Boolean(mate.driverMateId && mate.drivenMateId);
   }
-  if (mate.kind === 'cam-follower') {
-    return Boolean(mate.followerMateId);
+  if (mate.kind === 'cam-follower' || mate.kind === 'cam') {
+    return Boolean(mate.camMateId && mate.followerMateId);
   }
   return false;
 }
@@ -494,6 +556,14 @@ function kmc_seedJointValues(
     } else if (m.kind === 'slot') {
       if (m.positionMm !== undefined) values.set(m.id, m.positionMm);
       else if (m.fraction !== undefined) values.set(m.id, (m.fraction - 0.5) * m.slotLengthMm);
+    } else if (m.kind === 'path') {
+      if (m.positionMm !== undefined) values.set(m.id, m.positionMm);
+      else if (m.parametricT !== undefined) values.set(m.id, (m.parametricT - 0.5) * (m.pathLengthMm ?? 20));
+    } else if (m.kind === 'universal' && m.angleDeg !== undefined) {
+      values.set(m.id, m.angleDeg);
+    } else if (m.kind === 'cylindrical') {
+      if (m.axialOffsetMm !== undefined) values.set(m.id, m.axialOffsetMm);
+      else if (m.angleDeg !== undefined) values.set(m.id, m.angleDeg);
     } else if (m.kind === 'screw' && !m.driverMateId && !m.drivenMateId) {
       if (m.angleDeg !== undefined) values.set(m.id, m.angleDeg);
       else if (m.travelMm !== undefined) {
@@ -522,7 +592,7 @@ export function propagateKinematicCouplers(
   const forwardEdges: KmcEdge[] = [];
 
   for (const m of mates) {
-    if (m.kind === 'gear') {
+    if (m.kind === 'gear' && m.driverMateId && m.drivenMateId) {
       if (!mateById.has(m.driverMateId) || !mateById.has(m.drivenMateId)) {
         throw new CadAssemblyError(
           CadAssemblyDiagnosticCode.REFERENCE,
@@ -559,7 +629,7 @@ export function propagateKinematicCouplers(
       kmc_addEdge(adj, rev);
       kmc_addEdge(affineAdj, fwd);
       kmc_addEdge(affineAdj, rev);
-    } else if (m.kind === 'rack-pinion') {
+    } else if (m.kind === 'rack-pinion' && m.pinionMateId && m.rackMateId) {
       if (!mateById.has(m.pinionMateId) || !mateById.has(m.rackMateId)) {
         throw new CadAssemblyError(
           CadAssemblyDiagnosticCode.REFERENCE,
@@ -666,12 +736,15 @@ export function propagateKinematicCouplers(
       kmc_addEdge(adj, rev);
       kmc_addEdge(affineAdj, fwd);
       kmc_addEdge(affineAdj, rev);
-    } else if (m.kind === 'cam-follower' && m.followerMateId) {
+    } else if ((m.kind === 'cam-follower' || m.kind === 'cam') && m.camMateId && m.followerMateId) {
       if (!mateById.has(m.camMateId) || !mateById.has(m.followerMateId)) {
         throw new CadAssemblyError(
           CadAssemblyDiagnosticCode.REFERENCE,
-          `cam-follower mate "${m.id}" references unknown mate "${!mateById.has(m.camMateId) ? m.camMateId : m.followerMateId}"`,
+          `${m.kind} mate "${m.id}" references unknown mate "${!mateById.has(m.camMateId) ? m.camMateId : m.followerMateId}"`,
         );
+      }
+      if (!m.profile) {
+        throw new CadAssemblyError(CadAssemblyDiagnosticCode.INPUT, `${m.kind} coupler "${m.id}" requires a cam profile`);
       }
       const baseOff = m.baseOffsetMm ?? 0;
       const phase = m.phaseOffsetDeg ?? 0;
@@ -679,7 +752,7 @@ export function propagateKinematicCouplers(
       const profile = m.profile;
       const fwd: KmcEdge = {
         couplerId: m.id,
-        kind: 'cam-follower',
+        kind: m.kind,
         from: m.camMateId,
         to: m.followerMateId,
         unit: 'mm',

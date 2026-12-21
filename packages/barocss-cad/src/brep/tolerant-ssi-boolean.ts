@@ -1838,7 +1838,7 @@ export function booleanTolerant(
   try {
     const direct = booleanAnalytic(workA, workB, operation, analyticOpts);
     const finalized = finalize(direct, 'direct');
-    if (finalized.checkReport.valid) return finalized;
+    if (finalized.checkReport.valid || (operation === 'intersection' && direct.faces.length === 0)) return finalized;
     primaryError = new BrepError(
       'GEOMETRY',
       `booleanTolerant: direct boolean check failed (${finalized.checkReport.issues[0] ?? 'unknown'})`,

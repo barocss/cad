@@ -68,11 +68,13 @@ export {
   propagateKinematicCouplers,
   type BeltPulleyCouplerSpec,
   type CamFollowerMateSpec,
+  type CamMateSpec,
   type CamProfileSpec,
   type CouplerEvaluationRecord,
   type CouplerPropagationResult,
   type GearCouplerSpec,
   type MechanicalCouplerMate,
+  type PathMateSpec,
   type RackPinionCouplerSpec,
   type ScrewCouplerSpec,
   type SlotMateSpec,
@@ -125,6 +127,7 @@ export {
 } from '../io/step-assembly.js';
 
 export type {
+  AngleMateSpec,
   AssemblyBomMode,
   AssemblyBomOptions,
   AssemblyBomReport,
@@ -149,18 +152,24 @@ export type {
   AssemblySolveResult,
   AssemblySubassemblyOptions,
   AssemblySubassemblyRecord,
+  BallMateSpec,
   CoincidentMateSpec,
   ConcentricMateSpec,
+  CylindricalMateSpec,
   DistanceMateSpec,
   ExplodedAssemblyResult,
   ExplodedTransformOptions,
   ExportSolvedAssemblyStepOptions,
+  FastenedMateSpec,
+  LockMateSpec,
   Matrix4,
   ResolvedAssemblyBody,
   RevoluteMateSpec,
   RigidMateSpec,
   RigidTransformInput,
   SliderMateSpec,
+  TangentMateSpec,
+  UniversalMateSpec,
 } from './types.js';
 
 export {
