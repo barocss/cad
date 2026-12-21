@@ -822,7 +822,7 @@ function previewBodyOf(o: CadPartSnapshot['outputs'][number], doc: StudioDoc, re
     ? previewSectionCapsForNode<SectionCapEvidence>({ node: atNode, nodeIndex: at, brep: o.brep, mesh, doc })
     : [];
   const lineage = o.lineage ?? o.brep.lineage;
-  return { ...owner, topology: nativeBodyTopology(o.brep), ...(lineage ? { lineage } : {}), ...(o.cosmeticThreads?.length ? { cosmeticThreads: o.cosmeticThreads } : {}), family: o.representation, mesh,
+  return { ...owner, topology: topologyOf(o.brep), ...(lineage ? { lineage } : {}), ...(o.cosmeticThreads?.length ? { cosmeticThreads: o.cosmeticThreads } : {}), family: o.representation, mesh,
     ...(caps.length ? { sectionCaps: caps } : {}),
     ...(slot === 'preview' && o.filletTargets ? { filletTargets: o.filletTargets } : {}),
     ...(slot === 'preview' && o.chamferTargets ? { chamferTargets: o.chamferTargets } : {}),

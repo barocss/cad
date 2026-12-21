@@ -42,7 +42,7 @@ export class MeshSender {
   private nextCloud = 1;
   /** The reply for `slot` and the buffers it transfers; a mesh posted is a copy (the kept one stays whole). */
   pack(slot: string, result: EvalResult): { result: WireResult; transfer: Transfer[] } {
-    if (!result.ok) { this.sent.set(slot, new Map()); this.sentClouds.set(slot, new Map()); return { result, transfer: [] }; }
+    if (!result.ok) { return { result, transfer: [] }; }
     const before = this.sent.get(slot), now = new Map<DisplayMesh, number>();
     const beforeClouds = this.sentClouds.get(slot), nowClouds = new Map<PointCloudBodyData, number>();
     const transferSet = new Set<Transfer>();
@@ -100,7 +100,7 @@ export class MeshReceiver {
   private held = new Map<string, Map<number, DisplayMesh>>();
   private heldClouds = new Map<string, Map<number, PointCloudBodyData>>();
   unpack(slot: string, wire: WireResult): EvalResult {
-    if (!wire.ok) { this.held.set(slot, new Map()); this.heldClouds.set(slot, new Map()); return wire; }
+    if (!wire.ok) { return wire; }
     const before = this.held.get(slot), now = new Map<number, DisplayMesh>();
     const beforeClouds = this.heldClouds.get(slot), nowClouds = new Map<number, PointCloudBodyData>();
     const bodies: BodyResult[] = wire.bodies.map(body => {

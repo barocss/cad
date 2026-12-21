@@ -401,10 +401,11 @@ const THIN_EXTRUDE_HOLES_NO = no('Thin extrude operates on open chains or closed
 const THIN_EXTRUDE_MULTI_SKETCH_NO = no('Select one open or closed sketch for Thin extrude.');
 const THIN_EXTRUDE_NO_PROFILE_NO = no('Finish an open or closed sketch (or pick a direct curve) first.');
 /** The new solid (the last node) joined to, cut from, or intersected with the base body as Operation says. */
-function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
+function combine(doc: StudioDoc, base: BodyRef | null, op: unknown, preview?: boolean): StudioDoc {
   const tool = { node: doc.nodes.length - 1, side: 'solid' as const };
   if (base && op === 'join') {
     const nextDoc = withNode(doc, { kind: 'union', left: base, right: tool });
+    if (preview) return nextDoc;
     const unionIndex = nextDoc.nodes.length - 1;
     const evaluated = evaluateDoc(nextDoc, 0);
     const merged = evaluated.ok ? evaluated.bodies.find(body => refOf(body).node === unionIndex) : undefined;
@@ -420,6 +421,7 @@ function combine(doc: StudioDoc, base: BodyRef | null, op: unknown): StudioDoc {
   if (base && op === 'cut') return withNode(doc, { kind: 'difference', parent: base, tool });
   if (base && op === 'intersect') {
     const nextDoc = withNode(doc, { kind: 'intersect', left: base, right: tool });
+    if (preview) return nextDoc;
     const intersectIndex = nextDoc.nodes.length - 1;
     const evaluated = evaluateDoc(nextDoc, 0);
     if (!evaluated.ok) {
@@ -748,7 +750,7 @@ export const extrudeCommand: Command = {
     } else {
       node = { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
     }
-    return combine(withNode(doc, node), join?.targetRef ?? target?.ref ?? null, join ? 'join' : v.op);
+    return combine(withNode(doc, node), join?.targetRef ?? target?.ref ?? null, join ? 'join' : v.op, ctx.preview);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
   handles: (ctx, v) => {
@@ -1469,7 +1471,7 @@ export const revolveCommand: Command = {
         let doc = withNode(ctx.doc, singleNode);
         const sketchIdx = doc.nodes.length - 1;
         doc = withNode(doc, makeRevolveNode(doc, sketchIdx));
-        return combine(doc, targetRef, v.op);
+        return combine(doc, targetRef, v.op, ctx.preview);
       }
       const totalRegions = p.node.regions.length + 1;
       let doc = ctx.doc;
@@ -1497,11 +1499,11 @@ export const revolveCommand: Command = {
         doc = withNode(doc, { kind: 'union', left: combinedTool, right: revRefs[r] });
         combinedTool = { node: doc.nodes.length - 1, side: 'solid' };
       }
-      return combine(doc, targetRef, v.op);
+      return combine(doc, targetRef, v.op, ctx.preview);
     }
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
     const node = makeRevolveNode(doc, p.index);
-    return combine(withNode(doc, node), targetRef, v.op);
+    return combine(withNode(doc, node), targetRef, v.op, ctx.preview);
   },
   // The angle: an arc about the axis, from the profile's middle; plus an offset handle when using Sketch X/Y.
   handles: (ctx, v) => {
@@ -1669,7 +1671,7 @@ export const pipeCommand: Command = {
       doc = withNode(doc, hollowSketch);
       sketchIndex = doc.nodes.length - 1;
     }
-    return combine(withNode(doc, { kind: 'sweep', sketch: sketchIndex, path: [{ kind: 'straight', length: run1 }, { kind: 'bend', radius: Number(v.bend), angle: Number(v.bendAngle), toward: v.toward as 'x' }, { kind: 'straight', length: run2 }] }), baseOf(ctx, p.node)?.ref ?? null, v.op);
+    return combine(withNode(doc, { kind: 'sweep', sketch: sketchIndex, path: [{ kind: 'straight', length: run1 }, { kind: 'bend', radius: Number(v.bend), angle: Number(v.bendAngle), toward: v.toward as 'x' }, { kind: 'straight', length: run2 }] }), baseOf(ctx, p.node)?.ref ?? null, v.op, ctx.preview);
   },
 };
 
@@ -2077,7 +2079,7 @@ export const sweepCurveCommand: Command = {
         mode, ...(guide ? { guide } : {}), ...(sectionLaw ? { sectionLaw } : {}), ...(frameLaw ? { frameLaw } : {}) });
     }
     return combine(withNode(ctx.doc, { kind: 'sweep-curve', sketch: p.index, name: path.name, path: path.path,
-      ...(path.pathNode !== undefined ? { pathNode: path.pathNode, ...(path.pathPiece !== undefined ? { pathPiece: path.pathPiece } : {}) } : {}) }), baseOf(ctx, p.node)?.ref ?? null, v.op);
+      ...(path.pathNode !== undefined ? { pathNode: path.pathNode, ...(path.pathPiece !== undefined ? { pathPiece: path.pathPiece } : {}) } : {}) }), baseOf(ctx, p.node)?.ref ?? null, v.op, ctx.preview);
   },
 };
 
@@ -2282,7 +2284,7 @@ export const thinExtrudeCommand: Command = {
     };
     const targetRef = op !== 'new' ? thinTargetRef(ctx, p, v) : null;
     if (op !== 'new' && !targetRef) throw refusal('VALUE', `Thin extrude '${op}' needs a target solid body.`);
-    return combine(withNode(doc, node), targetRef, op);
+    return combine(withNode(doc, node), targetRef, op, ctx.preview);
   },
   handles: (ctx, v) => {
     if (v.extent === 'to-object') return [];
