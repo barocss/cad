@@ -708,6 +708,7 @@ interface UvFilter {
   readonly uMax: number;
   readonly vMin: number;
   readonly vMax: number;
+  readonly boxPad: number;
   readonly strictPad: number;
 }
 
@@ -721,29 +722,8 @@ function buildUvFilter(uv: readonly XY[], tris: readonly (readonly [number, numb
     if (q[1] < vMin) vMin = q[1];
     if (q[1] > vMax) vMax = q[1];
   }
-  // Find boundary edges (directed triangle edge without reverse pair) to gauge curved-trim UV chord sagitta.
-  const edgeSet = new Set<string>();
-  for (let t = 0; t < tris.length; t++) {
-    const tr = tris[t];
-    edgeSet.add(`${tr[0]}:${tr[1]}`);
-    edgeSet.add(`${tr[1]}:${tr[2]}`);
-    edgeSet.add(`${tr[2]}:${tr[0]}`);
-  }
-  let maxBoundSeg = 0;
-  const isBoundaryTri = new Uint8Array(tris.length);
-  for (let t = 0; t < tris.length; t++) {
-    const tr = tris[t];
-    const b01 = !edgeSet.has(`${tr[1]}:${tr[0]}`);
-    const b12 = !edgeSet.has(`${tr[2]}:${tr[1]}`);
-    const b20 = !edgeSet.has(`${tr[0]}:${tr[2]}`);
-    if (b01 || b12 || b20) isBoundaryTri[t] = 1;
-    if (b01) maxBoundSeg = Math.max(maxBoundSeg, Math.hypot(uv[tr[1]][0] - uv[tr[0]][0], uv[tr[1]][1] - uv[tr[0]][1]));
-    if (b12) maxBoundSeg = Math.max(maxBoundSeg, Math.hypot(uv[tr[2]][0] - uv[tr[1]][0], uv[tr[2]][1] - uv[tr[1]][1]));
-    if (b20) maxBoundSeg = Math.max(maxBoundSeg, Math.hypot(uv[tr[0]][0] - uv[tr[2]][0], uv[tr[0]][1] - uv[tr[2]][1]));
-  }
   const uvDiag = Math.max(1e-12, Math.hypot(uMax - uMin, vMax - vMin));
-  const boundaryPad = Math.max(1e-7 * uvDiag, 0.05 * maxBoundSeg);
-  const interiorPad = 1e-8 * uvDiag;
+  const boxPad = 1e-7 * uvDiag;
   const triVerts = new Float64Array(tris.length * 6);
   const triBoxes = new Float64Array(tris.length * 4);
   for (let t = 0; t < tris.length; t++) {
@@ -753,30 +733,50 @@ function buildUvFilter(uv: readonly XY[], tris: readonly (readonly [number, numb
     triVerts[vo] = p0[0]; triVerts[vo + 1] = p0[1];
     triVerts[vo + 2] = p1[0]; triVerts[vo + 3] = p1[1];
     triVerts[vo + 4] = p2[0]; triVerts[vo + 5] = p2[1];
-    const pad = isBoundaryTri[t] ? boundaryPad : interiorPad;
     const bo = t * 4;
-    triBoxes[bo] = Math.min(p0[0], p1[0], p2[0]) - pad;
-    triBoxes[bo + 1] = Math.min(p0[1], p1[1], p2[1]) - pad;
-    triBoxes[bo + 2] = Math.max(p0[0], p1[0], p2[0]) + pad;
-    triBoxes[bo + 3] = Math.max(p0[1], p1[1], p2[1]) + pad;
+    triBoxes[bo] = Math.min(p0[0], p1[0], p2[0]) - boxPad;
+    triBoxes[bo + 1] = Math.min(p0[1], p1[1], p2[1]) - boxPad;
+    triBoxes[bo + 2] = Math.max(p0[0], p1[0], p2[0]) + boxPad;
+    triBoxes[bo + 3] = Math.max(p0[1], p1[1], p2[1]) + boxPad;
   }
   return {
     triVerts,
     triBoxes,
     nTris: tris.length,
-    uMin: uMin - boundaryPad,
-    uMax: uMax + boundaryPad,
-    vMin: vMin - boundaryPad,
-    vMax: vMax + boundaryPad,
+    uMin: uMin - boxPad,
+    uMax: uMax + boxPad,
+    vMin: vMin - boxPad,
+    vMax: vMax + boxPad,
+    boxPad,
     strictPad: 1e-9 * uvDiag,
   };
 }
 
 function uvBoxOverlapsFilter(u0: number, v0: number, u1: number, v1: number, f: UvFilter): boolean {
   if (u1 < f.uMin || u0 > f.uMax || v1 < f.vMin || v0 > f.vMax) return false;
-  const boxes = f.triBoxes;
-  for (let t = 0, bo = 0; t < f.nTris; t++, bo += 4) {
-    if (u1 >= boxes[bo] && u0 <= boxes[bo + 2] && v1 >= boxes[bo + 1] && v0 <= boxes[bo + 3]) return true;
+  const boxes = f.triBoxes, verts = f.triVerts, pad = f.boxPad;
+  for (let t = 0, bo = 0, vo = 0; t < f.nTris; t++, bo += 4, vo += 6) {
+    if (u1 < boxes[bo] || u0 > boxes[bo + 2] || v1 < boxes[bo + 1] || v0 > boxes[bo + 3]) continue;
+    const ax = verts[vo], ay = verts[vo + 1];
+    const bx = verts[vo + 2], by = verts[vo + 3];
+    const cx = verts[vo + 4], cy = verts[vo + 5];
+    const area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (area2 === 0) continue;
+    const sgn = area2 > 0 ? 1 : -1;
+    // 2D SAT: test the 3 outward triangle edge normals against the nearest AABB corner.
+    let nx = sgn * (by - ay), ny = -sgn * (bx - ax);
+    let qx = nx >= 0 ? u0 : u1, qy = ny >= 0 ? v0 : v1;
+    if (nx * (qx - ax) + ny * (qy - ay) > pad * Math.hypot(nx, ny)) continue;
+
+    nx = sgn * (cy - by); ny = -sgn * (cx - bx);
+    qx = nx >= 0 ? u0 : u1; qy = ny >= 0 ? v0 : v1;
+    if (nx * (qx - bx) + ny * (qy - by) > pad * Math.hypot(nx, ny)) continue;
+
+    nx = sgn * (ay - cy); ny = -sgn * (ax - cx);
+    qx = nx >= 0 ? u0 : u1; qy = ny >= 0 ? v0 : v1;
+    if (nx * (qx - cx) + ny * (qy - cy) > pad * Math.hypot(nx, ny)) continue;
+
+    return true;
   }
   return false;
 }
@@ -882,6 +882,115 @@ function polishSurfaceExtremum(
   return best;
 }
 
+function hasInteriorC0Crease(surface: Surface, dir: 'u' | 'v', t0: number, t1: number): boolean {
+  const knots = dir === 'u' ? surface.knotsU : surface.knotsV;
+  const degree = dir === 'u' ? surface.degreeU : surface.degreeV;
+  const pts = surface.controlPoints;
+  const nU = pts.length;
+  const nV = pts[0]?.length ?? 0;
+  if (degree <= 1) return true;
+  const eps = 1e-12 * Math.max(1, Math.abs(t0), Math.abs(t1));
+  let i = 0;
+  while (i < knots.length) {
+    const k = knots[i];
+    let mult = 1;
+    while (i + mult < knots.length && Math.abs(knots[i + mult] - k) <= eps) mult++;
+    if (k > t0 + eps && k < t1 - eps && mult >= degree) {
+      // For a multiplicity-p knot, the B-spline interpolates control point index `cpIdx = i - 1`
+      // (the end of the left Bézier span and start of the right Bézier span when mult === degree).
+      if (mult > degree) return true;
+      const cpIdx = i - 1;
+      const limit = dir === 'u' ? nU : nV;
+      if (cpIdx <= 0 || cpIdx >= limit - 1) return true;
+      const crossCount = dir === 'u' ? nV : nU;
+      for (let j = 0; j < crossCount; j++) {
+        const pPrev = dir === 'u' ? pts[cpIdx - 1][j] : pts[j][cpIdx - 1];
+        const pCurr = dir === 'u' ? pts[cpIdx][j] : pts[j][cpIdx];
+        const pNext = dir === 'u' ? pts[cpIdx + 1][j] : pts[j][cpIdx + 1];
+        const dlx = pCurr[0] - pPrev[0], dly = pCurr[1] - pPrev[1], dlz = pCurr[2] - pPrev[2];
+        const drx = pNext[0] - pCurr[0], dry = pNext[1] - pCurr[1], drz = pNext[2] - pCurr[2];
+        const lLen = Math.hypot(dlx, dly, dlz);
+        const rLen = Math.hypot(drx, dry, drz);
+        if (lLen > 1e-12 && rLen > 1e-12) {
+          const cosA = (dlx * drx + dly * dry + dlz * drz) / (lLen * rLen);
+          if (cosA < 1 - 1e-6) return true;
+        }
+      }
+    }
+    i += mult;
+  }
+  return false;
+}
+
+function hwIsMonotone(hw: Float64Array, nu: number, nv: number, checkU: boolean, checkV: boolean): boolean {
+  if (!checkU && !checkV) return false;
+  let minVal = Infinity, maxVal = -Infinity;
+  let minW = Infinity, maxW = -Infinity;
+  for (let i = 0; i < hw.length; i += 2) {
+    const w = hw[i + 1];
+    if (!(w > 0)) return false;
+    const v = hw[i] / w;
+    if (v < minVal) minVal = v;
+    if (v > maxVal) maxVal = v;
+    if (w < minW) minW = w;
+    if (w > maxW) maxW = w;
+  }
+  const c = 0.5 * (minVal + maxVal);
+  let minR = Infinity, maxR = -Infinity;
+  for (let i = 0; i < hw.length; i += 2) {
+    const r = hw[i] - c * hw[i + 1];
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+  }
+  const stride = nv * 2;
+  if (checkU && nu >= 2) {
+    let minDR = Infinity, maxDR = -Infinity;
+    let minDW = Infinity, maxDW = -Infinity;
+    for (let i = 0; i < nu - 1; i++) {
+      for (let j = 0; j < nv; j++) {
+        const idx0 = i * stride + j * 2;
+        const idx1 = idx0 + stride;
+        const dr = (hw[idx1] - c * hw[idx1 + 1]) - (hw[idx0] - c * hw[idx0 + 1]);
+        const dw = hw[idx1 + 1] - hw[idx0 + 1];
+        if (dr < minDR) minDR = dr;
+        if (dr > maxDR) maxDR = dr;
+        if (dw < minDW) minDW = dw;
+        if (dw > maxDW) maxDW = dw;
+      }
+    }
+    const rw0 = minR * minDW, rw1 = minR * maxDW, rw2 = maxR * minDW, rw3 = maxR * maxDW;
+    const minRW = Math.min(rw0, rw1, rw2, rw3);
+    const maxRW = Math.max(rw0, rw1, rw2, rw3);
+    const minDrW = minDR >= 0 ? minDR * minW : minDR * maxW;
+    const maxDrW = maxDR >= 0 ? maxDR * maxW : maxDR * minW;
+    if (minDrW > maxRW || maxDrW < minRW) return true;
+  }
+  if (checkV && nv >= 2) {
+    let minDR = Infinity, maxDR = -Infinity;
+    let minDW = Infinity, maxDW = -Infinity;
+    for (let i = 0; i < nu; i++) {
+      const base = i * stride;
+      for (let j = 0; j < nv - 1; j++) {
+        const idx0 = base + j * 2;
+        const idx1 = idx0 + 2;
+        const dr = (hw[idx1] - c * hw[idx1 + 1]) - (hw[idx0] - c * hw[idx0 + 1]);
+        const dw = hw[idx1 + 1] - hw[idx0 + 1];
+        if (dr < minDR) minDR = dr;
+        if (dr > maxDR) maxDR = dr;
+        if (dw < minDW) minDW = dw;
+        if (dw > maxDW) maxDW = dw;
+      }
+    }
+    const rw0 = minR * minDW, rw1 = minR * maxDW, rw2 = maxR * minDW, rw3 = maxR * maxDW;
+    const minRW = Math.min(rw0, rw1, rw2, rw3);
+    const maxRW = Math.max(rw0, rw1, rw2, rw3);
+    const minDrW = minDR >= 0 ? minDR * minW : minDR * maxW;
+    const maxDrW = maxDR >= 0 ? maxDR * maxW : maxDR * minW;
+    if (minDrW > maxRW || maxDrW < minRW) return true;
+  }
+  return false;
+}
+
 function optimizeSurfacePatches(
   surface: Surface,
   patches: readonly SurfaceBezierPatch[],
@@ -892,21 +1001,28 @@ function optimizeSurfacePatches(
   const evInto = surfaceEvaluatorInto(surface);
   const d1Into = surfaceD1Into(surface);
   const origin = surface.controlPoints[0][0];
+  const { u: [domU0, domU1], v: [domV0, domV1] } = surfaceDomain(surface);
+  // For trimmed faces, all boundary curves are already enclosed by curveBoundsInto(e.curve),
+  // so any interior extremum exceeding boundary bounds must be a stationary point (∇S_axis = 0)
+  // in every C¹ parameter direction.
+  const pruneMonotoneU = uvFilter !== null && !hasInteriorC0Crease(surface, 'u', domU0, domU1);
+  const pruneMonotoneV = uvFilter !== null && !hasInteriorC0Crease(surface, 'v', domV0, domV1);
 
-  // Filter patches against UV trim region (if present) and seed sample witnesses.
+  // Filter patches against UV trim region (if present) and seed sample witnesses for untrimmed surfaces.
   const activePatches: SurfaceBezierPatch[] = [];
   for (let pi = 0; pi < patches.length; pi++) {
     const patch = patches[pi];
     if (uvFilter && !uvBoxOverlapsFilter(patch.u0, patch.v0, patch.u1, patch.v1, uvFilter)) continue;
     activePatches.push(patch);
-    const um = 0.5 * (patch.u0 + patch.u1), vm = 0.5 * (patch.v0 + patch.v1);
-    for (let iu = 0; iu < 3; iu++) {
-      const u = iu === 0 ? patch.u0 : iu === 1 ? um : patch.u1;
-      for (let iv = 0; iv < 3; iv++) {
-        const v = iv === 0 ? patch.v0 : iv === 1 ? vm : patch.v1;
-        if (uvFilter && !pointInsideUvFilter(u, v, uvFilter)) continue;
-        evInto(u, v, _surfEvalTmp);
-        growPoint(lo, hi, _surfEvalTmp);
+    if (!uvFilter) {
+      const um = 0.5 * (patch.u0 + patch.u1), vm = 0.5 * (patch.v0 + patch.v1);
+      for (let iu = 0; iu < 3; iu++) {
+        const u = iu === 0 ? patch.u0 : iu === 1 ? um : patch.u1;
+        for (let iv = 0; iv < 3; iv++) {
+          const v = iv === 0 ? patch.v0 : iv === 1 ? vm : patch.v1;
+          evInto(u, v, _surfEvalTmp);
+          growPoint(lo, hi, _surfEvalTmp);
+        }
       }
     }
   }
@@ -919,6 +1035,9 @@ function optimizeSurfacePatches(
     Number.isFinite(hi[2] - lo[2]) ? hi[2] - lo[2] : 1,
   );
   const tol = SURFACE_BNB_REL_TOL * boxScale;
+  const domUSpan = Math.max(1e-12, domU1 - domU0);
+  const domVSpan = Math.max(1e-12, domV1 - domV0);
+  const stationaryGradTol = 1e-6 * boxScale;
 
   for (let axis = 0 as 0 | 1 | 2; axis < 3; axis = (axis + 1) as 0 | 1 | 2) {
     for (let signIdx = 0; signIdx < 2; signIdx++) {
@@ -942,6 +1061,9 @@ function optimizeSurfacePatches(
             hw[idx++] = q[3];
           }
         }
+        if ((pruneMonotoneU || pruneMonotoneV) && hwIsMonotone(hw, patch.nu, patch.nv, pruneMonotoneU, pruneMonotoneV)) {
+          continue;
+        }
         const bound = hwUpperBound(hw, offset);
         if (bound > best + tol) {
           maxHeapPush(heap, { hw, u0: patch.u0, u1: patch.u1, v0: patch.v0, v1: patch.v1, bound, depth: 0 });
@@ -964,12 +1086,23 @@ function optimizeSurfacePatches(
         }
         nodes++;
         const um = 0.5 * (top.u0 + top.u1), vm = 0.5 * (top.v0 + top.v1);
-        if (!uvFilter || pointInsideUvFilter(um, vm, uvFilter)) {
+        if (!uvFilter) {
           evInto(um, vm, _surfEvalTmp);
           growPoint(lo, hi, _surfEvalTmp);
           const val = dir * _surfEvalTmp[axis];
           if (val > best) {
-            best = polishSurfaceExtremum(evInto, d1Into, um, vm, top.u0, top.u1, top.v0, top.v1, axis, dir, val, uvFilter, lo, hi);
+            best = polishSurfaceExtremum(evInto, d1Into, um, vm, top.u0, top.u1, top.v0, top.v1, axis, dir, val, null, lo, hi);
+          }
+        } else if (pointInsideUvFilter(um, vm, uvFilter)) {
+          if (d1Into(um, vm, _surfD1Tmp)) {
+            const gradU = Math.abs(_surfD1Tmp[3 + axis]) * domUSpan;
+            const gradV = Math.abs(_surfD1Tmp[6 + axis]) * domVSpan;
+            if ((!pruneMonotoneU || gradU <= stationaryGradTol) && (!pruneMonotoneV || gradV <= stationaryGradTol)) {
+              evInto(um, vm, _surfEvalTmp);
+              growPoint(lo, hi, _surfEvalTmp);
+              const val = dir * _surfEvalTmp[axis];
+              if (val > best) best = val;
+            }
           }
         }
         if (top.bound <= best + tol) {
@@ -981,21 +1114,25 @@ function optimizeSurfacePatches(
         const splitAxis = chooseSplitAxis(top.hw, nu, nv);
         if (splitAxis === 'u') {
           const { left, right } = splitHwInU(top.hw, nu, nv, work);
-          if (!uvFilter || uvBoxOverlapsFilter(top.u0, top.v0, um, top.v1, uvFilter)) {
+          if ((!uvFilter || uvBoxOverlapsFilter(top.u0, top.v0, um, top.v1, uvFilter))
+            && !((pruneMonotoneU || pruneMonotoneV) && hwIsMonotone(left, nu, nv, pruneMonotoneU, pruneMonotoneV))) {
             const bL = hwUpperBound(left, offset);
             if (bL > best + tol) maxHeapPush(heap, { hw: left, u0: top.u0, u1: um, v0: top.v0, v1: top.v1, bound: bL, depth: top.depth + 1 });
           }
-          if (!uvFilter || uvBoxOverlapsFilter(um, top.v0, top.u1, top.v1, uvFilter)) {
+          if ((!uvFilter || uvBoxOverlapsFilter(um, top.v0, top.u1, top.v1, uvFilter))
+            && !((pruneMonotoneU || pruneMonotoneV) && hwIsMonotone(right, nu, nv, pruneMonotoneU, pruneMonotoneV))) {
             const bR = hwUpperBound(right, offset);
             if (bR > best + tol) maxHeapPush(heap, { hw: right, u0: um, u1: top.u1, v0: top.v0, v1: top.v1, bound: bR, depth: top.depth + 1 });
           }
         } else {
           const { left, right } = splitHwInV(top.hw, nu, nv, work);
-          if (!uvFilter || uvBoxOverlapsFilter(top.u0, top.v0, top.u1, vm, uvFilter)) {
+          if ((!uvFilter || uvBoxOverlapsFilter(top.u0, top.v0, top.u1, vm, uvFilter))
+            && !((pruneMonotoneU || pruneMonotoneV) && hwIsMonotone(left, nu, nv, pruneMonotoneU, pruneMonotoneV))) {
             const bL = hwUpperBound(left, offset);
             if (bL > best + tol) maxHeapPush(heap, { hw: left, u0: top.u0, u1: top.u1, v0: top.v0, v1: vm, bound: bL, depth: top.depth + 1 });
           }
-          if (!uvFilter || uvBoxOverlapsFilter(top.u0, vm, top.u1, top.v1, uvFilter)) {
+          if ((!uvFilter || uvBoxOverlapsFilter(top.u0, vm, top.u1, top.v1, uvFilter))
+            && !((pruneMonotoneU || pruneMonotoneV) && hwIsMonotone(right, nu, nv, pruneMonotoneU, pruneMonotoneV))) {
             const bR = hwUpperBound(right, offset);
             if (bR > best + tol) maxHeapPush(heap, { hw: right, u0: top.u0, u1: top.u1, v0: vm, v1: top.v1, bound: bR, depth: top.depth + 1 });
           }

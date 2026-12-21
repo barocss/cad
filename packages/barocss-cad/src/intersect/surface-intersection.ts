@@ -1306,21 +1306,40 @@ export function chainCurve(chain: IntersectionChain, on?: { readonly A: Patch; r
       if (turn > 0.999999 && len(sub(dir, t0)) < 1e-4) { P.push(x1); T.push(t1); return; }
       const seedA: XY = [(a0[0] + a1[0]) * 0.5, (a0[1] + a1[1]) * 0.5];
       const seedB: XY = [(b0[0] + b1[0]) * 0.5, (b0[1] + b1[1]) * 0.5];
-      let r = onBoth(on.A, on.B, project(on.A, x, seedA, scratch), project(on.B, x, seedB, scratch), scratch, { o: x, n: dir });
+      const projA = project(on.A, x, seedA, scratch);
+      const projB = project(on.B, x, seedB, scratch);
+      let r = onBoth(on.A, on.B, projA, projB, scratch, { o: x, n: dir });
       if (!r || !nearBox(on.A, r.pa) || !nearBox(on.B, r.pb)) {
         r = onBoth(on.A, on.B, project(on.A, x, a0, scratch), project(on.B, x, b0, scratch), scratch, { o: x, n: dir });
       }
       if (r && len(sub(r.x, x)) < d * 0.5 && nearBox(on.A, r.pa) && nearBox(on.B, r.pb)) {
         const c = cross(normalOf(on.A, r.pa, scratch), normalOf(on.B, r.pb, scratch));
         const cl = len(c);
-        // Skip near-tangent intersections (small |nA x nB|) where onBoth across branches shifts cusps;
-        // enter adaptive refinement only past 3 * baseTol (leaving mild arcs untouched), then refine to baseTol.
-        if (len(sub(r.x, x)) > (depth === 0 ? 3 * fitTol : fitTol) && cl > 0.05) {
+        const tolNow = depth === 0 ? 3 * fitTol : fitTol;
+        let needRefine = len(sub(r.x, x)) > tolNow && cl > 0.05;
+        // Near a saddle (e.g. torus inner equator, #4994) |nA x nB| drops below 0.05; only refine
+        // when the Hermite midpoint itself actually deviates off either surface (not mere tangential
+        // drift along a grazing fillet contact) and r.x stays cleanly between endpoints on both surfaces.
+        if (!needRefine && cl > 1e-3 && cl <= 0.05 && len(sub(r.x, x)) > tolNow) {
+          const surfDev = Math.max(len(sub(x, on.A.at(projA))), len(sub(x, on.B.at(projB))));
+          const chord = sub(x1, x0);
+          if (
+            surfDev > tolNow
+            && dot(sub(r.x, x0), chord) > 0
+            && dot(sub(x1, r.x), chord) > 0
+            && len(sub(on.A.at(r.pa), on.B.at(r.pb))) <= fitTol
+          ) {
+            needRefine = true;
+          }
+        }
+        if (needRefine) {
           const rt = scale(c, 1 / cl);
-          const tMid = dot(rt, dir) < 0 ? scale(rt, -1) : rt;
-          refine(x0, t0, a0, b0, r.x, tMid, r.pa, r.pb, depth + 1);
-          refine(r.x, tMid, r.pa, r.pb, x1, t1, a1, b1, depth + 1);
-          return;
+          if (cl > 0.05 || Math.abs(dot(rt, dir)) > 0.5) {
+            const tMid = dot(rt, dir) < 0 ? scale(rt, -1) : rt;
+            refine(x0, t0, a0, b0, r.x, tMid, r.pa, r.pb, depth + 1);
+            refine(r.x, tMid, r.pa, r.pb, x1, t1, a1, b1, depth + 1);
+            return;
+          }
         }
       }
       P.push(x1); T.push(t1);

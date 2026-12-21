@@ -179,10 +179,53 @@ function sweepSolidWithCorners(
       const v2 = sub(T[k + 1], tL), c2 = dot(v2, v2);
       X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
     }
-    assertSweepNoFoldOver(loops[0], P, T, X);
     spans.push({ P, T, X, length: spanLengths[s] });
     curX = X[ns];
     prevTOut = T[ns];
+  }
+
+  // Reconcile closed-loop spherical holonomy twist smoothly along cumulative arc length (#4989).
+  if (isClosed && spans.length > 0) {
+    const first = spans[0];
+    const lastSpan = spans[spans.length - 1];
+    const lastIdx = lastSpan.X.length - 1;
+    let closingX = rotateFrameVector(lastSpan.X[lastIdx], lastSpan.T[lastIdx], first.T[0]);
+    closingX = unit(sub(closingX, along(zeroOrigin, dot(closingX, first.T[0]), first.T[0])));
+    const y0 = unit(cross(first.T[0], first.X[0]));
+    const twist = Math.atan2(dot(closingX, y0), dot(closingX, first.X[0]));
+    if (Math.abs(twist) > 1e-10) {
+      let totalArcLen = 0;
+      const spanCumS: number[][] = [];
+      for (let s = 0; s < spans.length; s++) {
+        const sp = spans[s];
+        const cum: number[] = [totalArcLen];
+        for (let k = 1; k < sp.P.length; k++) {
+          totalArcLen += Math.hypot(...sub(sp.P[k], sp.P[k - 1]));
+          cum.push(totalArcLen);
+        }
+        spanCumS.push(cum);
+      }
+      if (totalArcLen > 1e-12) {
+        for (let s = 0; s < spans.length; s++) {
+          const sp = spans[s];
+          const cum = spanCumS[s];
+          for (let k = 0; k < sp.X.length; k++) {
+            const ang = -twist * (cum[k] / totalArcLen);
+            if (Math.abs(ang) <= 1e-15) continue;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const yk = unit(cross(sp.T[k], sp.X[k]));
+            sp.X[k] = unit([
+              ca * sp.X[k][0] + sa * yk[0],
+              ca * sp.X[k][1] + sa * yk[1],
+              ca * sp.X[k][2] + sa * yk[2],
+            ]);
+          }
+        }
+      }
+    }
+  }
+  for (const sp of spans) {
+    assertSweepNoFoldOver(loops[0], sp.P, sp.T, sp.X);
   }
 
   // Compute exact 3D miter plane ring at each interior corner (and closing seam if closed & kinked).
