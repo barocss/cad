@@ -41,4 +41,26 @@ test('a body’s steps: its features from first to last, a several-step shape as
   const f = commands.find(c => c.id === 'fastener')!, blank = { doc: { ...withSampleRows(doc), nodes: [] }, bodies: [], selection: { faces: [], edges: [], bodies: [] } };
   doc = f.build!(blank, { ...f.defaults!(blank), x: 0, y: 0, z: 0 });
   assert.deepEqual(bodySteps(doc.nodes, doc.nodes.length - 1), [doc.nodes.length - 1], 'a bolt is one step');
+
+  // Joined boss extrude (union right-hand branch) appears in bodySteps and reflects edited height immediately.
+  const { featureLabel } = await import('../src/doc/labels');
+  let bossDoc = rectanglePart(40, 20, 8);
+  bossDoc = withNode(bossDoc, { kind: 'sketch', profile: 'circle', center: [20, 10], radius: 6, plane: { origin: [0, 0, 8], normal: [0, 0, 1], xAxis: [1, 0, 0] } });
+  bossDoc = withNode(bossDoc, { kind: 'extrude', sketch: 2, height: 14 });
+  bossDoc = withNode(bossDoc, { kind: 'union', left: { node: 1, side: 'solid' }, right: { node: 3, side: 'solid' } });
+  assert.deepEqual(bodySteps(bossDoc.nodes, 4), [1, 3, 4]);
+  assert.deepEqual(bodySteps(bossDoc.nodes, 4).map(k => featureLabel(bossDoc.nodes[k], k, bossDoc.nodes)), ['Extrude 8', 'Cylinder 14', 'Union']);
+
+  const editedNodes = bossDoc.nodes.map((n, k) => (k === 3 && n.kind === 'extrude' ? { ...n, height: 18 } : n));
+  assert.deepEqual(bodySteps(editedNodes, 4).map(k => featureLabel(editedNodes[k], k, editedNodes)), ['Extrude 8', 'Cylinder 18', 'Union']);
+
+  // Boolean subtract with keepTool: true leaves the separate tool solid out of the target body's step chain.
+  const keepToolDoc = withNode(
+    withNode(
+      withNode(rectanglePart(40, 20, 8), { kind: 'sketch', profile: 'circle', center: [20, 10], radius: 4 }),
+      { kind: 'extrude', sketch: 2, height: 12 },
+    ),
+    { kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' }, keepTool: true },
+  );
+  assert.deepEqual(bodySteps(keepToolDoc.nodes, 4), [1, 4]);
 });
