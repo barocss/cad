@@ -159,7 +159,7 @@ export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuart
   const sphericalAreas = defaults ? sphericalTrimAreas(brep) : undefined;
   const Q = sphericalAreas?.size ? quadrature(brep, q, sphericalAreas) : q > 0 ? quadrature(brep, q) : null;
   if (Q && Q.integrals[10] > 0) return Q.integrals[10];
-  const curved = brep.faces.some(f => f.surface.kind === 'surface' && (f.surface.degreeU > 1 || f.surface.degreeV > 1));
+  const curved = brep.faces.some(f => f.surface.kind === 'surface' && !planar(f.surface));
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: curved ? options.segmentsPerQuarter ?? 64 : 1 }), p = mesh.positions, ix = mesh.indices;
   let area = 0;
   for (let t = 0; t < ix.length; t += 3) {
@@ -187,7 +187,7 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
     // The tensor is already centroidal. Restore only the centroid, without rebuilding large world raw moments.
     return { ...props, centroid: [props.centroid[0] + local.origin[0], props.centroid[1] + local.origin[1], props.centroid[2] + local.origin[2]] };
   }
-  const curved = brep.faces.some(f => f.surface.kind === 'surface' && (f.surface.degreeU > 1 || f.surface.degreeV > 1));
+  const curved = brep.faces.some(f => f.surface.kind === 'surface' && !planar(f.surface));
   const q = options.quadratureSegments ?? 8;
   if (curved && q > 0) {
     // The spherical correction leaves volume and inertia unchanged. Mass can reuse either mode.
