@@ -3,7 +3,7 @@
 import { BrepError, type Brep, type BrepCoedge, type BrepFace } from '../brep/brep-core.js';
 import { planar } from '../brep/brep-tessellate.js';
 import { measureBrepEdgeContinuity } from '../brep/edge-continuity.js';
-import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
+import { curveD1Evaluator, nudgeOffSingularInteriorKnot, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
@@ -373,46 +373,6 @@ export function analyzeSurfaceCurvature(
     curvatureCombU: sampleIsoComb(true),
     curvatureCombV: sampleIsoComb(false),
   };
-}
-
-/**
- * Nudge parameter `t` away from an exact interior knot of multiplicity >= `minMult`
- * (e.g. C0 interior knots for D1 where `minMult = degree`, or C1/C0 knots for D2 where `minMult = degree - 1`)
- * so one-sided derivatives evaluate cleanly without throwing in `basisD1`/`basisD2` (#4569).
- */
-function nudgeOffSingularInteriorKnot(
-  knots: readonly number[],
-  degree: number,
-  t: number,
-  minMult: number,
-): number {
-  if (degree < 1 || minMult < 1 || knots.length <= 2 * (degree + 1)) return t;
-  const lo = knots[degree];
-  const hi = knots[knots.length - 1 - degree];
-  const span = hi - lo;
-  if (!(span > 0)) return t;
-  const tol = Math.max(1e-11, span * 1e-9);
-  const start = degree + 1;
-  const end = knots.length - 1 - degree;
-  let i = start;
-  while (i < end) {
-    const val = knots[i];
-    let j = i + 1;
-    while (j < end && Math.abs(knots[j] - val) <= tol) j++;
-    const mult = j - i;
-    if (mult >= minMult && val > lo + tol && val < hi - tol && Math.abs(t - val) <= tol) {
-      const prev = knots[i - 1];
-      const next = knots[j];
-      const leftW = val - prev;
-      const rightW = next - val;
-      const epsLeft = Math.min(span * 1e-6, leftW * 0.25);
-      const epsRight = Math.min(span * 1e-6, rightW * 0.25);
-      if (epsLeft > tol) return val - epsLeft;
-      if (epsRight > tol) return val + epsRight;
-    }
-    i = j;
-  }
-  return t;
 }
 
 /** Fast deterministic closest-point UV inversion on a NURBS surface (coarse grid + damped Gauss-Newton). */

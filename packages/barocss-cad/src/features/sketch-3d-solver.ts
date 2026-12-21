@@ -1,6 +1,6 @@
 import type { Curve, Point, Surface } from '../types.js';
 import { evaluateCurve, evaluateSurface } from '../core/math.js';
-import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
+import { evaluateCurveD1, evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../core/second-derivatives.js';
 import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
 import {
@@ -825,6 +825,18 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
   return deg === 2 && controlPoints.length === 3 ? elevateBezierToCubic(solved) : solved;
 }
 
+function safeEvaluateSurfaceD1(surface: Surface, u: number, v: number) {
+  const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
+  const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
+  return evaluateSurfaceD1(surface, su, sv);
+}
+
+function safeEvaluateSurfaceD2(surface: Surface, u: number, v: number) {
+  const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, Math.max(1, surface.degreeU - 1));
+  const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, Math.max(1, surface.degreeV - 1));
+  return evaluateSurfaceD2(surface, su, sv);
+}
+
 function geodesicAccelerationUv(
   surface: Surface,
   u: number,
@@ -832,7 +844,7 @@ function geodesicAccelerationUv(
   du: number,
   dv: number,
 ): [number, number] {
-  const d2 = evaluateSurfaceD2(surface, u, v);
+  const d2 = safeEvaluateSurfaceD2(surface, u, v);
   const Su = d2.du;
   const Sv = d2.dv;
   const E = vDot(Su, Su);
@@ -863,7 +875,7 @@ function traceGeodesicUv(
   let u = clampVal(startUv[0], u0, u1);
   let v = clampVal(startUv[1], v0, v1);
 
-  const d1Init = evaluateSurfaceD1(surface, u, v);
+  const d1Init = safeEvaluateSurfaceD1(surface, u, v);
   const v3Init = vAdd(vScale(d1Init.du, initialDirUv[0]), vScale(d1Init.dv, initialDirUv[1]));
   const speed0 = vLen(v3Init);
   if (speed0 <= 1e-12) {
@@ -930,7 +942,7 @@ function traceGeodesicUv(
     du += (ds / 6) * (a1u + 2 * a2u + 2 * a3u + a4u);
     dv += (ds / 6) * (a1v + 2 * a2v + 2 * a3v + a4v);
 
-    const d1Now = evaluateSurfaceD1(surface, u, v);
+    const d1Now = safeEvaluateSurfaceD1(surface, u, v);
     const vel3 = vAdd(vScale(d1Now.du, du), vScale(d1Now.dv, dv));
     const spd = vLen(vel3);
     if (spd > 1e-12) {
@@ -1038,7 +1050,7 @@ export function buildCurveOnFace3D(spec: Sketch3DCurveOnFaceSpec): Sketch3DCurve
     if (dev > maxSurfaceDeviationMM) maxSurfaceDeviationMM = dev;
 
     if (curve.degree >= 2) {
-      const d1s = evaluateSurfaceD1(surface, u, v);
+      const d1s = safeEvaluateSurfaceD1(surface, u, v);
       const surfNormal = vNorm(vCross(d1s.du, d1s.dv));
       const d1c = evaluateCurveD1(curve, t);
       const d2c = evaluateCurveD2(curve, t);
@@ -1437,7 +1449,7 @@ function applyConstraintStep(
       if (a.fixed) return;
       const kinA = curveEndpointKinematics(a.curve, c.endA);
       const cp = closestPointOnSurface(c.surface, kinA.point);
-      const d1s = evaluateSurfaceD1(c.surface, cp.u, cp.v);
+      const d1s = safeEvaluateSurfaceD1(c.surface, cp.u, cp.v);
       const surfN = vNorm(vCross(d1s.du, d1s.dv));
       if (vLen(surfN) <= 0.5) return;
       const projT = vNorm(vSub(kinA.tangent, vScale(surfN, vDot(kinA.tangent, surfN))));
@@ -1558,7 +1570,7 @@ function evaluateConstraintDiagnostic(
     const kinA = curveEndpointKinematics(a.curve, c.endA);
     if (c.surface !== undefined && c.entityB === undefined) {
       const cp = closestPointOnSurface(c.surface, kinA.point);
-      const d1s = evaluateSurfaceD1(c.surface, cp.u, cp.v);
+      const d1s = safeEvaluateSurfaceD1(c.surface, cp.u, cp.v);
       const surfN = vNorm(vCross(d1s.du, d1s.dv));
       const sinAng = clampVal(Math.abs(vDot(kinA.tangent, surfN)), 0, 1);
       const angleErrorDeg = (Math.asin(sinAng) * 180) / Math.PI;
