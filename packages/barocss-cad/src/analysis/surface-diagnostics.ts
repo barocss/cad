@@ -1,6 +1,7 @@
 // Class-A B-Rep Surface Curvature, Zebra Reflection & Edge G0/G1/G2 Continuity Diagnostics (Track C2 / v0.5.0).
 // Deterministic, zero-WASM surface & edge quality inspection over any manifold B-Rep face or edge.
 import { BrepError, type Brep, type BrepCoedge, type BrepFace } from '../brep/brep-core.js';
+import { planar } from '../brep/brep-tessellate.js';
 import { measureBrepEdgeContinuity } from '../brep/edge-continuity.js';
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
@@ -153,7 +154,7 @@ function resolveFace(brep: Brep, faceIdOrName: string): BrepFace {
 function inferSurfaceKind(face: BrepFace): SurfaceDiagnosticsKind {
   const a = face.analytic;
   if (a) return a.kind;
-  if (face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 1) {
+  if (face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 1 && planar(face.surface) !== null) {
     return 'plane';
   }
   return 'nurbs';
