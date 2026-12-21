@@ -109,11 +109,12 @@ Usage:
   barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <step-ap242|urdf|mjcf|sdf|usd>] [--factor <f>] [--summary] [--dof-free-only] [--out <path>]
       Evaluate B-Rep assembly occurrences, pairwise interference/clearance (3-state PASS/FAIL/NOT_RUN), kinematic reach, BOM, and multi-format export.
 
-  barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
+  barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf|png|turntable --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
+                     [--theme dark|light] [--width <px>] [--height <px>] [--ssaa 1|2] [--frames <n>] [--fps <n>] [--explode <factor>] [--azimuth <deg>] [--elevation <deg>]
                      [--view front|top|right|left|back|bottom|iso] [--four-views] [--sheet-size A4|A3|ANSI-B|...] [--orientation landscape|portrait] [--no-hidden-lines]
                      [--break-start <mm> --break-end <mm> [--break-gap <mm>] [--break-orientation vertical|horizontal] [--break-style zigzag|curved|straight] [--break-view <id>]] [--break <json>]
-      Export evaluated part/assembly/drawing (with optional curved-edge ISO Break View) to a deterministic artifact.
+      Export evaluated part/assembly/drawing or zero-browser 3D studio PBR PNG / 360° turntable (.png strip or .mp4) to a deterministic artifact.
 
   barocss-cad export-variants <file.bcad> --out-dir <dir> [--format step|stl|3mf|dxf|pdf|glb|svg] [--formats <csv>] [--rows <csv>] [--filter <text>]
                               [--template '{design}_{configName}_{rowId}.{ext}'] [--design <name>] [--fail-fast] [--no-verify] [--verify-mode refuse|warn]
@@ -392,6 +393,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const valueFlags = new Set([
       '--format', '-f', '--out', '-o', '--body', '--sheet', '--name',
       '--verify-mode', '--mesh-validation',
+      '--theme', '--width', '--height', '--ssaa', '--frames', '--fps', '--explode', '--azimuth', '--elevation',
       '--view', '--sheet-size', '--orientation',
       '--break', '--break-start', '--break-end', '--break-gap', '--break-orientation', '--break-style', '--break-view',
     ]);
@@ -404,6 +406,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const noVerify = rest.includes('--no-verify');
     const verifyModeRaw = getFlagValue(rest, ['--verify-mode'])?.toLowerCase();
     const meshValidationRaw = getFlagValue(rest, ['--mesh-validation'])?.toLowerCase();
+    const themeRaw = getFlagValue(rest, ['--theme'])?.toLowerCase();
+    const widthRaw = getFlagValue(rest, ['--width']);
+    const heightRaw = getFlagValue(rest, ['--height']);
+    const ssaaRaw = getFlagValue(rest, ['--ssaa']);
+    const framesRaw = getFlagValue(rest, ['--frames']);
+    const fpsRaw = getFlagValue(rest, ['--fps']);
+    const explodeRaw = getFlagValue(rest, ['--explode']);
+    const azimuthRaw = getFlagValue(rest, ['--azimuth']);
+    const elevationRaw = getFlagValue(rest, ['--elevation']);
     const viewRaw = getFlagValue(rest, ['--view'])?.toLowerCase();
     const fourViews = rest.includes('--four-views');
     const sheetSizeRaw = getFlagValue(rest, ['--sheet-size'])?.toUpperCase();
@@ -418,7 +429,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const breakViewRaw = getFlagValue(rest, ['--break-view'])?.toLowerCase();
 
     if (!file || !formatRaw || !outPath) {
-      writeErr('usage: barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path>');
+      writeErr('usage: barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf|png|turntable --out <path>');
       return 2;
     }
     if (!EXPORT_FORMATS.includes(formatRaw as ExportFormat)) {
@@ -451,6 +462,42 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     }
     if (meshValidationRaw !== undefined && meshValidationRaw !== 'refuse' && meshValidationRaw !== 'warn' && meshValidationRaw !== 'off') {
       writeErr(`Invalid --mesh-validation "${meshValidationRaw}". Expected refuse, warn, or off.`);
+      return 2;
+    }
+    if (themeRaw !== undefined && themeRaw !== 'dark' && themeRaw !== 'light') {
+      writeErr(`Invalid --theme "${themeRaw}". Expected dark or light.`);
+      return 2;
+    }
+    const parseOptInt = (raw: string | undefined, flag: string, min: number, max: number): number | 'err' | undefined => {
+      if (raw === undefined) return undefined;
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < min || n > max) {
+        writeErr(`Invalid ${flag} "${raw}" (expected integer in ${min}..${max}).`);
+        return 'err';
+      }
+      return n;
+    };
+    const parseOptFloat = (raw: string | undefined, flag: string, min?: number): number | 'err' | undefined => {
+      if (raw === undefined) return undefined;
+      const n = Number(raw);
+      if (!Number.isFinite(n) || (min !== undefined && n < min)) {
+        writeErr(`Invalid ${flag} "${raw}" (expected finite number${min !== undefined ? ` >= ${min}` : ''}).`);
+        return 'err';
+      }
+      return n;
+    };
+    const width = parseOptInt(widthRaw, '--width', 32, 4096);
+    const height = parseOptInt(heightRaw, '--height', 32, 4096);
+    const ssaa = parseOptInt(ssaaRaw, '--ssaa', 1, 2);
+    const frames = parseOptInt(framesRaw, '--frames', 2, 120);
+    const fps = parseOptInt(fpsRaw, '--fps', 1, 60);
+    const explode = parseOptFloat(explodeRaw, '--explode', 0);
+    const azimuthDeg = parseOptFloat(azimuthRaw, '--azimuth');
+    const elevationDeg = parseOptFloat(elevationRaw, '--elevation');
+    if (
+      width === 'err' || height === 'err' || ssaa === 'err' || frames === 'err' || fps === 'err'
+      || explode === 'err' || azimuthDeg === 'err' || elevationDeg === 'err'
+    ) {
       return 2;
     }
 
@@ -495,6 +542,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
         ...(noVerify ? { verify: false } : {}),
         ...(verifyModeRaw === 'refuse' || verifyModeRaw === 'warn' ? { verifyMode: verifyModeRaw } : {}),
         ...(meshValidationRaw === 'refuse' || meshValidationRaw === 'warn' || meshValidationRaw === 'off' ? { meshValidationMode: meshValidationRaw } : {}),
+        ...(themeRaw === 'dark' || themeRaw === 'light' ? { theme: themeRaw } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(ssaa === 1 || ssaa === 2 ? { ssaa } : {}),
+        ...(frames !== undefined ? { frames } : {}),
+        ...(fps !== undefined ? { fps } : {}),
+        ...(explode !== undefined ? { explode } : {}),
+        ...(azimuthDeg !== undefined ? { azimuthDeg } : {}),
+        ...(elevationDeg !== undefined ? { elevationDeg } : {}),
         ...(viewRaw && isValidDrawingView(viewRaw) ? { view: viewRaw } : {}),
         ...(fourViews ? { fourViews: true } : {}),
         ...(sheetSizeRaw && isValidSheetSizeName(sheetSizeRaw) ? { sheetSize: sheetSizeRaw } : {}),

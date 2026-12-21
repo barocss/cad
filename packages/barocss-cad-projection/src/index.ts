@@ -71,6 +71,24 @@ export { explodedTextProjectionItems, projectExplodedText } from './text-curves.
 export type { ExplodedTextProjectionItemsOptions, ExplodedTextProjectionItemsResult, ProjectExplodedTextResult } from './text-curves.js';
 export { inspectBreps, inspectionMeshesFromBreps, renderInspectionSheet } from './inspect.js';
 export type { InspectionFaceMeta, InspectionLabelMode, InspectionMesh, InspectionOptions, InspectionResult, InspectionShading, InspectionViewInput, InspectionViewStats } from './inspect.js';
+export {
+  ArenaStudioRenderer,
+  DEFAULT_STUDIO_PREVIEW_PALETTE,
+  renderStudioPreview,
+  renderStudioPreviewRgba,
+  renderStudioTurntableStrip,
+  renderStudioTurntableStripRgba,
+  studioPreviewMeshesFromBreps,
+  type StudioPreviewFaceRange,
+  type StudioPreviewMesh,
+  type StudioPreviewOptions,
+  type StudioPreviewPngResult,
+  type StudioPreviewRgbaResult,
+  type StudioPreviewTheme,
+  type StudioTurntableOptions,
+  type StudioTurntablePngResult,
+  type StudioTurntableRgbaResult,
+} from './studio-preview.js';
 export { renderVisualDiff } from './diff.js';
 export type { VisualDiffOptions, VisualDiffResult, VisualDiffViewSummary } from './diff.js';
 export { explodeBreps, explodeProjectionItems, computeExplodeTrails, explodeBrepsWithTrails } from './explode.js';

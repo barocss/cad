@@ -52,6 +52,10 @@
     "./dxf": {
       "types": "./src/dxf.ts",
       "import": "./src/dxf.ts"
+    },
+    "./studio-preview": {
+      "types": "./src/studio-preview.ts",
+      "import": "./src/studio-preview.ts"
     }
   },
   "files": [
@@ -157,6 +161,10 @@
       "./dxf": {
         "types": "./dist/dxf.d.ts",
         "import": "./dist/dxf.js"
+      },
+      "./studio-preview": {
+        "types": "./dist/studio-preview.d.ts",
+        "import": "./dist/studio-preview.js"
       }
     }
   },
