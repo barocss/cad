@@ -1227,6 +1227,12 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (args.meshValidationMode !== undefined && args.meshValidationMode !== 'refuse' && args.meshValidationMode !== 'warn' && args.meshValidationMode !== 'off') {
           return toolRefusal({ code: 'VALUE', message: '`meshValidationMode` must be "refuse", "warn", or "off".' });
         }
+        if (args.theme !== undefined && args.theme !== 'dark' && args.theme !== 'light') {
+          return toolRefusal({ code: 'VALUE', message: '`theme` must be "dark" or "light".' });
+        }
+        if (args.ssaa !== undefined && args.ssaa !== 1 && args.ssaa !== 2) {
+          return toolRefusal({ code: 'VALUE', message: '`ssaa` must be 1 or 2.' });
+        }
         const target = await resolveTargetDoc(session, args.path);
         const safeOut = scopePath(session, args.out);
         const breakView = args.breakView !== undefined ? parseBreakViewOptions(args.breakView) : undefined;
@@ -1237,6 +1243,15 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
           ...(typeof args.name === 'string' ? { name: args.name } : {}),
           ...(args.meshValidationMode !== undefined ? { meshValidationMode: args.meshValidationMode as 'refuse' | 'warn' | 'off' } : {}),
+          ...(args.theme === 'dark' || args.theme === 'light' ? { theme: args.theme } : {}),
+          ...(typeof args.width === 'number' ? { width: args.width } : {}),
+          ...(typeof args.height === 'number' ? { height: args.height } : {}),
+          ...(args.ssaa === 1 || args.ssaa === 2 ? { ssaa: args.ssaa } : {}),
+          ...(typeof args.frames === 'number' ? { frames: args.frames } : {}),
+          ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
+          ...(typeof args.explode === 'number' ? { explode: args.explode } : {}),
+          ...(typeof args.azimuthDeg === 'number' ? { azimuthDeg: args.azimuthDeg } : {}),
+          ...(typeof args.elevationDeg === 'number' ? { elevationDeg: args.elevationDeg } : {}),
           ...(breakView ? { breakView } : {}),
         });
         return toolOk({ ...res });

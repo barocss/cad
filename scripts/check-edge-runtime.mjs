@@ -31,7 +31,7 @@ const NODE_BUILTINS = new Set([
 /** All 13 browser/edge-safe publishable SDK packages (excludes Node CLI `@barocss/cad-cli`). */
 export const EDGE_SAFE_PACKAGES = Object.freeze([
   { name: '@barocss/cad', dir: 'packages/barocss-cad', entry: 'dist/index.js', subpaths: ['dist/api/index.js', 'dist/assembly/index.js', 'dist/brep/index.js', 'dist/io/index.js', 'dist/mesh/index.js', 'dist/spi/index.js', 'dist/worker/index.js'] },
-  { name: '@barocss/cad-projection', dir: 'packages/barocss-cad-projection', entry: 'dist/index.js', subpaths: ['dist/pdf.js', 'dist/dxf.js'] },
+  { name: '@barocss/cad-projection', dir: 'packages/barocss-cad-projection', entry: 'dist/index.js', subpaths: ['dist/pdf.js', 'dist/dxf.js', 'dist/studio-preview.js'] },
   { name: '@barocss/cad-sheet', dir: 'packages/barocss-cad-sheet', entry: 'dist/index.js' },
   { name: '@barocss/cad-frames', dir: 'packages/barocss-cad-frames', entry: 'dist/index.js' },
   { name: '@barocss/cad-parts', dir: 'packages/barocss-cad-parts', entry: 'dist/index.js' },
@@ -132,7 +132,7 @@ async function runWorkerSandboxEndToEnd() {
     import { createAssembly, definePartAnchor, solveAssembly, checkAssemblyInterference, generateAssemblyBom } from '${resolve(ROOT, 'packages/barocss-cad/dist/assembly/index.js')}';
     import { exportStep, importStep } from '${resolve(ROOT, 'packages/barocss-cad/dist/io/index.js')}';
     import { analyzeDfm } from '${resolve(ROOT, 'packages/barocss-cad-cae/dist/analysis/dfm.js')}';
-    import { projectFourViews, renderPdf, exportDrawingDxf } from '${resolve(ROOT, 'packages/barocss-cad-projection/dist/index.js')}';
+    import { projectFourViews, renderPdf, exportDrawingDxf, studioPreviewMeshesFromBreps, renderStudioPreviewRgba } from '${resolve(ROOT, 'packages/barocss-cad-projection/dist/index.js')}';
 
     export function runEdgeCadPipeline() {
       // Guard: confirm strict Worker sandbox has ZERO Node globals
@@ -183,9 +183,14 @@ async function runWorkerSandboxEndToEnd() {
       const pdf = renderPdf(proj, { sheet: 'A4', scale: '1:1' });
       const dxf = exportDrawingDxf(proj, { sheet: 'A4', scale: '1:1' });
 
-      // 5. STEP AP242 Export & Re-Import Roundtrip
+      // 5. STEP AP242 Export & Re-Import Roundtrip + Zero-Browser Studio 3D PBR Preview
       const stepText = exportStep(bracketBrep, { schema: 'AP242' });
       const imported = importStep(stepText);
+      const pbrPreview = renderStudioPreviewRgba(studioPreviewMeshesFromBreps([bracketBrep]), {
+        width: 160,
+        height: 120,
+        ssaa: 1,
+      });
 
       return {
         volumeMm3: bracketMass.volume,
@@ -199,6 +204,7 @@ async function runWorkerSandboxEndToEnd() {
         pdfBytes: pdf.bytes.length,
         dxfHasSection: dxf.text.includes('SECTION'),
         stepFaces: imported.faces.length,
+        studioPreviewVisiblePixels: pbrPreview.visiblePixels,
       };
     }
   `;
@@ -271,6 +277,7 @@ async function runWorkerSandboxEndToEnd() {
     result.pdfValid === true && result.pdfBytes > 500,
     result.dxfHasSection === true,
     result.stepFaces > 0,
+    result.studioPreviewVisiblePixels > 100,
   ];
   return {
     ok: checks.every(Boolean),
