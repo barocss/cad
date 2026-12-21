@@ -535,16 +535,16 @@ export function checkClosedSolidPinchAndCurvedSelfTouch(
             const nf = orientedFaceNormalAt(f, vPt);
             const fPlanar = f.analytic?.kind === 'plane' || (f.surface.kind === 'surface' && _pinchDeps.planeMapper(f) !== null);
             if (nf) {
-              // Exclude multi-patch smooth carrier seams (e.g. a hole touching a sphere's meridian seam, #798).
+              // Exclude multi-patch smooth carrier seams and co-oriented G1 tangent blends (e.g. a hole touching a sphere's
+              // meridian seam #798, or a planar cap's G1-tangent convex fillet seam grazing a transverse hole rim).
               let nonSeamRuns = 0;
               for (let ri = 0; ri < runs.length; ri++) {
                 const run = runs[ri];
                 let allSameSmoothCarrier = run.length > 0;
                 for (let gi = 0; gi < run.length; gi++) {
                   const g = run[gi];
-                  const gPlanar = g.analytic?.kind === 'plane' || (g.surface.kind === 'surface' && _pinchDeps.planeMapper(g) !== null);
                   const ng = orientedFaceNormalAt(g, vPt);
-                  if (g === f || gPlanar !== fPlanar || !ng || dot(nf, ng) <= 1 - 1e-3) {
+                  if (g === f || !ng || dot(nf, ng) <= 1 - 1e-3) {
                     allSameSmoothCarrier = false;
                     break;
                   }
