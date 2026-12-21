@@ -519,7 +519,7 @@ function fair(P: number[], T: number[], rim: Set<number>): void {
  * pair's centroids). Through a uniform grid over the triangles' boxes (a cell about twice a mean edge): a pair is
  * tested once, in the first cell their boxes share.
  */
-export function selfIntersections(P: Float64Array, I: Uint32Array): { count: number; at: Point[] } {
+export function selfIntersections(P: Float64Array, I: Uint32Array, outTris?: Set<number>): { count: number; at: Point[] } {
   const nt = I.length / 3; if (nt < 2) return { count: 0, at: [] };
   const box = new Float64Array(6 * nt), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   let edge = 0;
@@ -556,6 +556,7 @@ export function selfIntersections(P: Float64Array, I: Uint32Array): { count: num
       if (at0(Math.max(box[6 * a], box[6 * b]), 0) !== cx || at0(Math.max(box[6 * a + 1], box[6 * b + 1]), 1) !== cy || at0(Math.max(box[6 * a + 2], box[6 * b + 2]), 2) !== cz) continue;
       if (shareCorner(I, a, b) || apart(planes, box, P, I, a, b) || apart(planes, box, P, I, b, a) || !trianglesCross(P, I, a, b)) continue;
       count++;
+      if (outTris) { outTris.add(a); outTris.add(b); }
       if (at.length < 64) { const p: Point = [0, 0, 0]; for (let j2 = 0; j2 < 3; j2++) for (let k = 0; k < 3; k++) p[k] += (P[3 * I[3 * a + j2] + k] + P[3 * I[3 * b + j2] + k]) / 6; at.push(p); }
     }
   }

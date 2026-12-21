@@ -176,9 +176,20 @@ export function brepSurfaceArea(brep: Brep, options: { readonly segmentsPerQuart
  * give the same value on both). Otherwise, or when that cannot integrate a face, tetrahedra from the
  * origin over the watertight tessellation (divergence theorem).
  */
-export function brepMassProperties(brep: Brep, density: number, options: { readonly segmentsPerQuarter?: number; readonly quadratureSegments?: number } = {}): MassProperties {
+export function brepMassProperties(brep: Brep, density: number, options: { readonly segmentsPerQuarter?: number; readonly quadratureSegments?: number; readonly allowEmpty?: boolean } = {}): MassProperties {
   assertValidBrepForMass(brep, 'brepMassProperties');
   assertBoundaryBindings(brep);
+  if (options.allowEmpty && brep.faces.length === 0) {
+    if (!(typeof density === 'number' && Number.isFinite(density) && density > 0)) throw solidMassError('a positive finite density is required');
+    return {
+      volume: 0,
+      mass: 0,
+      centroid: [0, 0, 0],
+      inertia: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+      method: 'planar-exact',
+      siInertia: buildIntegralSIInertia(density, [0, 0, 0, 0, 0, 0]),
+    };
+  }
   const poly = polyhedralIntegrals(brep);
   if (poly && poly[0] > 0) {
     const local = polyhedralFrames.get(poly);

@@ -178,7 +178,7 @@ function assertValidBrepForBoolean(brep: unknown, label: string): asserts brep i
   }
 }
 
-export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode } = {}): Brep {
+export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode; /** Allow returning an empty B-rep when disjoint intersection or full subtraction removes all material (default `true`). When `false`, throws `BrepError` with `reason: 'EMPTY_RESULT'`. */ readonly allowEmpty?: boolean } = {}): Brep {
   assertValidBrepForBoolean(a, 'first solid');
   assertValidBrepForBoolean(b, 'second solid');
   if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
@@ -258,7 +258,7 @@ export function booleanAnalyticBatch(
   }
   return acc;
 }
-type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode };
+type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode; readonly allowEmpty?: boolean };
 /**
  * INTERNAL: the ordinary Boolean plus exhaustive possible input-face sources for each returned face.
  * Not exported from the package entrypoint or stored in B-rep JSON. A merged face may list extra sources from its
@@ -775,6 +775,18 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   if (operation === 'intersection' && result.bodies.length === 0 && baseTolOverride === undefined) {
     const microRetry = tryTightenedMicroGapRetry(false);
     if (microRetry) return microRetry;
+  }
+  if (options.allowEmpty === false && result.bodies.length === 0) {
+    throw new BrepError(
+      'GEOMETRY',
+      `analytic Boolean: ${operation} produced an empty solid`,
+      undefined,
+      'EMPTY_RESULT',
+      {
+        diagnosticCode: 'EMPTY_RESULT',
+        recoveryHint: 'Pass { allowEmpty: true } or verify solid overlap before calling booleanAnalytic.',
+      },
+    );
   }
   if (!touches.length) {
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
