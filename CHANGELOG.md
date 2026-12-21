@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.66] - 2026-12-21
+
+### Fixed
+- **`@barocss/cad` (`analytic-boolean.ts`)**: Extended `checkVertsAgainstPlanes` with a Liang-Barsky 1D interval slab clip on boundary segments against planar face AABBs so cylinder seam edges spanning shorter planar tool faces trigger the tightened micro-gap retry cleanly without `StitchIncidenceError` across `delta in [0, 1e-4]` (#4986, #4987).
+- **`@barocss/cad-projection` (`dxf.ts`)**: Converted circular arc angles from radians to degrees (`* 180 / Math.PI`) before writing DXF `ARC` group codes `50`/`51` in `projectedCurveToDxfEntities` and `sa_appendShopAnnotationsDxf` (#4985, #4987).
+- **`@barocss/cad-model` (`directHistoryBridge.ts`)**: Fixed `promoteDirectEditToParameter` for single-face `offset-face` edits to upgrade to schema-valid `transform-face(mode: 'translate')` along the face outward unit normal scaled by `{ parameter }` (#4987).
+
 ## [0.5.65] - 2026-12-21
 
 ### Highlights — `mergeBreps` Topology ID Isolation & `WeakMap` Cache Safety, Trimmed-Loop TopoKey v3 Semantic TNP Healing, Adaptive Focal-Sheet NURBS Shell Fold Guard & Pratt Algebraic Fillet Arc Fit (`#4942`, `#4825`, `#4983`)
