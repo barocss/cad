@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.71] - 2026-12-22
+
+### B-Rep Blend & Topological Naming Fixes
+- **Partial-Revolve Conical Frustum Cap-Edge Fillet** (#5018, closes #5015): Added `subCurve3` and `onSurfaceSpan` clipping for bounded NURBS faces in `boolean-intersections.ts` so partial-revolve cap-edge fillets succeed cleanly with strict-valid 2-manifold B-Reps.
+- **Rolling-Ball Sheet Knot-Domain Hardening** (#5018, closes #5012): Hardened `wrap`, `clampDomain`, `sheetD1Into`, `invertOn`, and `solveStation` against non-finite parameters and IEEE-754 boundary rounding.
+- **Area-Weighted Face Centroid & Curved Face Area** (#5018, closes #5016, #5011): Upgraded `fingerprintBrep` to exact Signed Green's Theorem / arc-length centroids and `captureSemanticEntitySignature` to exact facet/single-face tessellated areas.
+
 ## [0.5.70] - 2026-12-22
 
 ### B-Rep, Projection & Mesh-to-CAD Fixes
