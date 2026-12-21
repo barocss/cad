@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.63] - 2026-12-21
+
+### Highlights — AnTT Formal B-Rep Conformance Gate, Zero-Browser 3D Studio PBR Preview & Turntable Export, Unbound Assembly `NOT_RUN` Refusal & Lockstep Release CI Fast-Path (`#4942`, `#4965`, `#4968`, `#4976`, `#4977`, `#4978`)
+- **Formal B-Rep Specification & Differential Conformance Gate (`@barocss/cad`)**:
+  - **AnTT Formal Topology/Manifold/Analytic Invariants (`#4942`, `#4976`)**: Added formal executable B-Rep topological, manifold, and analytic surface/curve conformance specifications (`docs/specs/antt/`) and wired continuous differential conformance suites into CI.
+- **Zero-Browser 3D Studio PBR Preview & 360-Degree Turntable Export (`@barocss/cad-projection`, `@barocss/cad-cli`)**:
+  - **Pure Software Studio PBR Rasterizer & CLI Export (`#4977`)**: Added `renderStudioPreviewPng` and `renderStudioTurntableSheetPng` (`@barocss/cad-projection`) with 3-point studio lighting, Schlick GGX PBR shading, soft contact ground shadow, and anti-aliased feature silhouettes, exposed via `barocss-cad export --format png|turntable` (`--preset`, `--frames`, `--columns`, `--width`, `--height`).
+- **Assembly Interference & Kinematic Reach Integrity (`@barocss/cad-cli`)**:
+  - **Unbound Probe Refusal, 3-State `PASS | FAIL | NOT_RUN` & Real B-Rep Evaluator Binding (`#4965`, `#4978`)**: Refused unbound `assembly_check_interference` (`ASSEMBLY_GEOMETRY_EVALUATOR_UNBOUND`) and `assembly_joint_reach` (`ASSEMBLY_KINEMATIC_EVALUATOR_UNBOUND`) calls with `details.status: 'NOT_RUN'` (`gap: 'cannot_measure'`), enforced 3-state `'PASS' | 'FAIL' | 'NOT_RUN'` verdicts across interference and reach reports, and bound real `@barocss/cad/assembly` B-Rep evaluation (`createBrepAssemblyRobotToolDeps`, `createStudioDocAssemblyRobotSession`) plus `barocss-cad assembly <subcommand>`.
+- **CI Release Fast-Path (`barocss/cad`)**:
+  - **Pure Lockstep Release-Bump CI Fast-Path (`#4968`)**: Added `isPureLockstepReleaseDiff` in `scripts/ci-affected.mjs` and a dedicated `release-check` job in `cad-ci.yml` so pure lockstep version-bump PRs validate manifests, constants, release-pack exports, and `CHANGELOG.md` in ~15 seconds without re-running full library builds or test matrices.
+
 ## [0.5.62] - 2026-12-21
 
 ### Highlights — Multi-Body Boolean Self-Touch Invariance, Micro-Gap & Skew-Cylinder Neck Scaling & Native 16-Kind `UnifiedMateKind` SE(3) Solver (`#4942`, `#4966`)
