@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.72] - 2026-12-22
+
+### Interactive Preview Performance
+- **Preview Sync-Eval Bypass & Topology/MeshWire Caching** (#5020): Added `Ctx.preview` bypass so `combine()` and `verifyHole()` skip main-thread synchronous `evaluateDoc()` during live preview (retaining full validation on commit), cached `topologyOf(o.brep)` in `previewBodyOf()`, and preserved `MeshWire` slot caches across transient preview errors.
+
 ## [0.5.71] - 2026-12-22
 
 ### B-Rep Blend & Topological Naming Fixes
