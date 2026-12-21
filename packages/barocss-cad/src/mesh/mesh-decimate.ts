@@ -23,7 +23,7 @@ export interface DecimateOptions {
   readonly ratio?: number;
   /** Make no collapse whose quadric bound (the square root of its cost) passes this (mm). */
   readonly maxError?: number;
-  /** A dihedral angle past this (degrees, default 40) makes an edge a crease, kept as a feature line. */
+  /** A dihedral angle past this (degrees, default 30) makes an edge a crease, kept as a feature line. */
   readonly feature?: number;
   /** Per triangle, a group (any integer); edges between groups are feature lines, and every triangle keeps its group. */
   readonly groups?: ArrayLike<number>;
@@ -52,11 +52,21 @@ const FEATURE_WEIGHT = 100;
 const SMOOTH_COS = 0.94;
 /** A triangle is refused when its normal turns by more than this (cos 75°) or its area falls to nothing. */
 const FLIP_COS = 0.26;
+/** Bend threshold (1 - cos(angle)) above which a curved crease rim is penalized to protect small circular holes. */
+const RIM_BEND_THRESHOLD = 0.05;
+/** Triangle quality factor 2 * sqrt(3) so q = 4 * sqrt(3) * area / (a² + b² + c²) = TWO_SQRT3 * |cross| / sum(e²). */
+const TWO_SQRT3 = 2 * Math.sqrt(3);
+/** Minimum post-collapse triangle quality before rejecting needle-forming sliver collapses. */
+const SLIVER_Q_MIN = 0.05;
+/** Strict coplanarity threshold for post-pass Delaunay edge-flipping (~1.15°). */
+const COPLANAR_COS = 0.9998;
+/** Maximum sweeps of coplanar Delaunay edge-flipping. */
+const MAX_FLIP_SWEEPS = 4;
 
 interface State {
   P: Float64Array; T: Uint32Array; G: Int32Array | null; nv: number; nt: number;
   alive: Uint8Array; vAlive: Uint8Array; head: Int32Array; next: Int32Array;
-  Q: Float64Array; cosFeature: number; tiny2: number;
+  Q: Float64Array; cosFeature: number; tiny2: number; scale2: number;
   // Each vertex's cheapest collapse: its partner, where the kept vertex goes, its cost; the heap of vertices by cost.
   best: Int32Array; at: Float64Array; cost: Float64Array; heap: Int32Array; pos: Int32Array; size: number;
   mark: Int32Array; stamp: number; ring: Int32Array; ringN: number;
@@ -117,7 +127,7 @@ export function decimateMesh(positions: ArrayLike<number>, indices: ArrayLike<nu
   const scale = Math.max(1e-9, hi0 - lo0);
   const s: State = {
     P, T, G, nv, nt, alive: new Uint8Array(nt).fill(1), vAlive: new Uint8Array(nv), head: new Int32Array(nv).fill(-1), next: new Int32Array(3 * nt).fill(-1),
-    Q: new Float64Array(10 * nv), cosFeature: Math.cos((options.feature ?? 40) * Math.PI / 180), tiny2: (scale * 1e-9) ** 2,
+    Q: new Float64Array(10 * nv), cosFeature: Math.cos((options.feature ?? 30) * Math.PI / 180), tiny2: (scale * 1e-9) ** 2, scale2: scale * scale,
     best: new Int32Array(nv).fill(-1), at: new Float64Array(3 * nv), cost: new Float64Array(nv).fill(Infinity), heap: new Int32Array(nv), pos: new Int32Array(nv).fill(-1), size: 0,
     mark: new Int32Array(nv), stamp: 0, ring: new Int32Array(64), ringN: 0, ringR: new Int32Array(64), ringU: new Int32Array(64), fdeg: new Int8Array(nv).fill(-1),
     N: new Float64Array(3 * nt), R: new Float64Array(3 * nv), slot: new Int32Array(nv), fCount: new Int32Array(64), fN: new Float64Array(6 * 64), fG: new Int32Array(64), fFeat: new Uint8Array(64), flips: 0, topology: 0,
@@ -161,6 +171,7 @@ export function decimateMesh(positions: ArrayLike<number>, indices: ArrayLike<nu
   }
   const outP = new Float64Array(3 * m);
   for (let v = 0; v < nv; v++) if (remap[v] >= 0) { outP[3 * remap[v]] = P[3 * v]; outP[3 * remap[v] + 1] = P[3 * v + 1]; outP[3 * remap[v] + 2] = P[3 * v + 2]; }
+  if (collapses > 0 && triangles >= 2) coplanarDelaunayFlip(outP, outT, outG, m, triangles, s.tiny2);
   const measured = options.measure === false ? undefined : (() => {
     const a = meshDistance(positions, indices, outP, outT), b = meshDistance(outP, outT, positions, indices);
     const samples = a.samples + b.samples;
@@ -201,13 +212,14 @@ function addFeaturePenalties(s: State): void {
       // penalty: it still only slides along itself, but straightens as cheaply as the surface lets it.)
       if (s.fCount[i] === 2 && s.fN[6 * i] * s.fN[6 * i + 3] + s.fN[6 * i + 1] * s.fN[6 * i + 4] + s.fN[6 * i + 2] * s.fN[6 * i + 5] > SMOOTH_COS) continue;
       const e0 = P[3 * b] - P[3 * a], e1 = P[3 * b + 1] - P[3 * a + 1], e2 = P[3 * b + 2] - P[3 * a + 2];
+      const creaseWeight = FEATURE_WEIGHT * Math.max(1, e0 * e0 + e1 * e1 + e2 * e2);
       for (let k = 0; k < Math.min(2, s.fCount[i]); k++) {
         const o = 6 * i + 3 * k, nx = s.fN[o], ny = s.fN[o + 1], nz = s.fN[o + 2];
         let x = ny * e2 - nz * e1, y = nz * e0 - nx * e2, z = nx * e1 - ny * e0;
         const l = Math.hypot(x, y, z); if (!(l > 0)) continue;
         x /= l; y /= l; z /= l;
         const d = -(x * P[3 * a] + y * P[3 * a + 1] + z * P[3 * a + 2]);
-        addQuadric(s.Q, a, x, y, z, d, FEATURE_WEIGHT); addQuadric(s.Q, b, x, y, z, d, FEATURE_WEIGHT);
+        addQuadric(s.Q, a, x, y, z, d, creaseWeight); addQuadric(s.Q, b, x, y, z, d, creaseWeight);
       }
     }
   }
@@ -355,7 +367,7 @@ const STRAIGHT_CREASE_COS = 0.9999; // ~0.81 deg collinearity threshold for stra
 /** Where u and v would go (into `place`) and its cost; Infinity when the feature rules forbid the collapse. */
 function price(s: State, u: number, v: number): number {
   const fu = featureDegree(s, u), fv = featureDegree(s, v), P = s.P;
-  let from = -1;
+  let from = -1, rimPenalty = 0;
   if (fu && fv) {
     // Both on feature lines: only along one (the edge itself a feature), and a corner or end stays.
     if (!featureEdge(s, u, v) || (fu !== 2 && fv !== 2)) return Infinity;
@@ -365,15 +377,25 @@ function price(s: State, u: number, v: number): number {
       // lies strictly on a straight crease continuation, pin the bend vertex so sliding never dents the crease.
       const uPrev = otherFeatureNeighbour(s, u, v);
       const vNext = otherFeatureNeighbour(s, v, u);
-      const uStraight = uPrev >= 0 && creaseCollinearityCos(P, uPrev, u, v) >= STRAIGHT_CREASE_COS;
-      const vStraight = vNext >= 0 && creaseCollinearityCos(P, u, v, vNext) >= STRAIGHT_CREASE_COS;
+      const cosU = uPrev >= 0 ? creaseCollinearityCos(P, uPrev, u, v) : 1;
+      const cosV = vNext >= 0 ? creaseCollinearityCos(P, u, v, vNext) : 1;
+      const uStraight = uPrev >= 0 && cosU >= STRAIGHT_CREASE_COS;
+      const vStraight = vNext >= 0 && cosV >= STRAIGHT_CREASE_COS;
       if (!uStraight && vStraight) from = u;
       else if (uStraight && !vStraight) from = v;
+      else {
+        // Penalize collapsing high-curvature curved crease rims (e.g. small circular bolt holes) so they do not
+        // collapse ahead of flat or lower-curvature regions.
+        const maxBend = Math.max(1 - cosU, 1 - cosV);
+        if (maxBend > RIM_BEND_THRESHOLD) {
+          rimPenalty = FEATURE_WEIGHT * 0.05 * (maxBend - RIM_BEND_THRESHOLD) * s.scale2;
+        }
+      }
     }
   } else if (fu) from = u; else if (fv) from = v;
   if (from >= 0) { place[0] = P[3 * from]; place[1] = P[3 * from + 1]; place[2] = P[3 * from + 2]; return costAt(s.Q, u, v, place[0], place[1], place[2]); }
   // Sliding along a feature line: on the edge itself (the quadric's least along it), so the line keeps to where it ran.
-  if (fu && fv) return onSegment(s, u, v);
+  if (fu && fv) return onSegment(s, u, v) + rimPenalty;
   // The quadric's minimum, when its 3 × 3 part is well conditioned; else the better of the ends and the middle.
   const Q = s.Q, a = 10 * u, b = 10 * v;
   const m0 = Q[a] + Q[b], m1 = Q[a + 1] + Q[b + 1], m2 = Q[a + 2] + Q[b + 2], m4 = Q[a + 4] + Q[b + 4], m5 = Q[a + 5] + Q[b + 5], m7 = Q[a + 7] + Q[b + 7];
@@ -470,6 +492,18 @@ function flipFree(s: State, v: number, u: number, x: number, y: number, z: numbe
     const l0 = Math.hypot(n0[0], n0[1], n0[2]), l1 = Math.hypot(n1x, n1y, n1z);
     if (!(l1 * l1 > s.tiny2 * 4)) return false;
     if (l0 > 0 && (n0[0] * n1x + n0[1] * n1y + n0[2] * n1z) < FLIP_COS * l0 * l1) return false;
+    // Reject needle-forming sliver collapses when a well-shaped triangle drops precipitously in quality.
+    const pqx = P[3 * q] - P[3 * p], pqy = P[3 * q + 1] - P[3 * p + 1], pqz = P[3 * q + 2] - P[3 * p + 2];
+    const pq2 = pqx * pqx + pqy * pqy + pqz * pqz;
+    const e2After = (ux * ux + uy * uy + uz * uz) + (wx * wx + wy * wy + wz * wz) + pq2;
+    const qAfter = e2After > 0 ? (TWO_SQRT3 * l1) / e2After : 0;
+    if (qAfter < SLIVER_Q_MIN) {
+      const bpx = P[3 * p] - P[3 * v], bpy = P[3 * p + 1] - P[3 * v + 1], bpz = P[3 * p + 2] - P[3 * v + 2];
+      const bqx = P[3 * q] - P[3 * v], bqy = P[3 * q + 1] - P[3 * v + 1], bqz = P[3 * q + 2] - P[3 * v + 2];
+      const e2Before = (bpx * bpx + bpy * bpy + bpz * bpz) + (bqx * bqx + bqy * bqy + bqz * bqz) + pq2;
+      const qBefore = e2Before > 0 ? (TWO_SQRT3 * l0) / e2Before : 0;
+      if (qBefore >= SLIVER_Q_MIN * 1.5 || qAfter < qBefore * 0.5) return false;
+    }
     // (Nor facing away from the surface its corners stand for: a fold built up over many collapses. v's corner
     // counts as v and u merged.)
     const R = s.R, rp = 3 * p, rq = 3 * q;
@@ -554,4 +588,120 @@ function siftDown(s: State, i: number): void {
     h[i] = h[c]; s.pos[h[i]] = i; i = c;
   }
   h[i] = v; s.pos[v] = i;
+}
+
+// ---- Post-pass: coplanar Delaunay edge-flipping ----------------------------------------------------------------------
+
+/** Triangle shape quality 4 * sqrt(3) * area / (a² + b² + c²) in [0, 1]. */
+function triQuality(P: Float64Array, a: number, b: number, c: number, normLen: number): number {
+  const abx = P[3 * b] - P[3 * a], aby = P[3 * b + 1] - P[3 * a + 1], abz = P[3 * b + 2] - P[3 * a + 2];
+  const acx = P[3 * c] - P[3 * a], acy = P[3 * c + 1] - P[3 * a + 1], acz = P[3 * c + 2] - P[3 * a + 2];
+  const bcx = P[3 * c] - P[3 * b], bcy = P[3 * c + 1] - P[3 * b + 1], bcz = P[3 * c + 2] - P[3 * b + 2];
+  const e2 = (abx * abx + aby * aby + abz * abz) + (acx * acx + acy * acy + acz * acz) + (bcx * bcx + bcy * bcy + bcz * bcz);
+  return e2 > 0 ? (TWO_SQRT3 * normLen) / e2 : 0;
+}
+
+/**
+ * Coplanar Delaunay edge-flipping on strictly coplanar, same-group, convex interior quads.
+ * Eliminates needle sliver diagonals across planar faces while preserving manifold topology, winding, and volume.
+ */
+function coplanarDelaunayFlip(P: Float64Array, T: Uint32Array, G: Int32Array | null, nv: number, nt: number, tiny2: number): void {
+  interface EdgeEntry { a: number; b: number; t1: number; t2: number; count: number }
+  const edgeKey = (u: number, v: number): number => (u < v ? u * nv + v : v * nv + u);
+  const edges = new Map<number, EdgeEntry>();
+
+  const registerEdge = (u: number, v: number, t: number): void => {
+    const key = edgeKey(u, v);
+    let e = edges.get(key);
+    if (!e) {
+      edges.set(key, { a: u, b: v, t1: t, t2: -1, count: 1 });
+    } else {
+      e.count++;
+      if (e.count === 2) e.t2 = t;
+    }
+  };
+
+  const replaceEdgeTri = (u: number, v: number, oldT: number, newT: number): void => {
+    const e = edges.get(edgeKey(u, v));
+    if (!e) return;
+    if (e.t1 === oldT) e.t1 = newT;
+    else if (e.t2 === oldT) e.t2 = newT;
+  };
+
+  for (let t = 0; t < nt; t++) {
+    const a = T[3 * t], b = T[3 * t + 1], c = T[3 * t + 2];
+    registerEdge(a, b, t);
+    registerEdge(b, c, t);
+    registerEdge(c, a, t);
+  }
+
+  const minArea2Sq = tiny2 * 4;
+  const nA = new Float64Array(3), nB = new Float64Array(3);
+  const nA2 = new Float64Array(3), nB2 = new Float64Array(3);
+
+  for (let sweep = 0; sweep < MAX_FLIP_SWEEPS; sweep++) {
+    let flipped = 0;
+    const keys = Array.from(edges.keys());
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const e = edges.get(key);
+      if (!e || e.count !== 2 || e.t2 < 0) continue;
+      const t1 = e.t1, t2 = e.t2;
+      if (G && G[t1] !== G[t2]) continue;
+
+      // Identify shared directed edge a -> b in t1 (opposite c) and b -> a in t2 (opposite d).
+      const o1 = 3 * t1, o2 = 3 * t2;
+      let a = -1, b = -1, c = -1, d = -1;
+      for (let k = 0; k < 3; k++) {
+        const u = T[o1 + k], v = T[o1 + (k + 1) % 3], w = T[o1 + (k + 2) % 3];
+        if ((u === e.a && v === e.b) || (u === e.b && v === e.a)) { a = u; b = v; c = w; break; }
+      }
+      if (a < 0) continue;
+      for (let k = 0; k < 3; k++) {
+        const u = T[o2 + k], v = T[o2 + (k + 1) % 3], w = T[o2 + (k + 2) % 3];
+        if (u === b && v === a) { d = w; break; }
+      }
+      if (d < 0 || c === d || c === a || c === b || d === a || d === b) continue;
+
+      // Prevent duplicate / non-manifold edge creation.
+      if (edges.has(edgeKey(c, d))) continue;
+
+      // Check strict coplanarity of (a, b, c) and (b, a, d).
+      normalOf(P, a, b, c, nA);
+      normalOf(P, b, a, d, nB);
+      const lA = Math.hypot(nA[0], nA[1], nA[2]), lB = Math.hypot(nB[0], nB[1], nB[2]);
+      if (!(lA * lA > minArea2Sq && lB * lB > minArea2Sq)) continue;
+      const dotAB = (nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2]) / (lA * lB);
+      if (dotAB <= COPLANAR_COS) continue;
+
+      // Reference unit normal of the coplanar quad.
+      let rx = nA[0] / lA + nB[0] / lB, ry = nA[1] / lA + nB[1] / lB, rz = nA[2] / lA + nB[2] / lB;
+      const rl = Math.hypot(rx, ry, rz);
+      if (!(rl > 0)) continue;
+      rx /= rl; ry /= rl; rz /= rl;
+
+      // Candidate flipped triangles: t1' = (a, d, c), t2' = (d, b, c).
+      normalOf(P, a, d, c, nA2);
+      normalOf(P, d, b, c, nB2);
+      const lA2 = Math.hypot(nA2[0], nA2[1], nA2[2]), lB2 = Math.hypot(nB2[0], nB2[1], nB2[2]);
+      if (!(lA2 * lA2 > minArea2Sq && lB2 * lB2 > minArea2Sq)) continue;
+      if ((nA2[0] * rx + nA2[1] * ry + nA2[2] * rz) / lA2 <= COPLANAR_COS) continue;
+      if ((nB2[0] * rx + nB2[1] * ry + nB2[2] * rz) / lB2 <= COPLANAR_COS) continue;
+
+      // Strict minimum triangle quality improvement.
+      const minQBefore = Math.min(triQuality(P, a, b, c, lA), triQuality(P, b, a, d, lB));
+      const minQAfter = Math.min(triQuality(P, a, d, c, lA2), triQuality(P, d, b, c, lB2));
+      if (!(minQAfter > minQBefore + 1e-6)) continue;
+
+      // Commit the edge flip.
+      T[o1] = a; T[o1 + 1] = d; T[o1 + 2] = c;
+      T[o2] = d; T[o2 + 1] = b; T[o2 + 2] = c;
+      edges.delete(key);
+      edges.set(edgeKey(c, d), { a: c, b: d, t1, t2, count: 2 });
+      replaceEdgeTri(a, d, t2, t1);
+      replaceEdgeTri(b, c, t1, t2);
+      flipped++;
+    }
+    if (flipped === 0) break;
+  }
 }
