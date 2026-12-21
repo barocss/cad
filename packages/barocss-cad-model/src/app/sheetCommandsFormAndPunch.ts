@@ -112,25 +112,143 @@ export function sheetBeadPick(ctx: Parameters<Command['available']>[0]) {
   return { body, face, faceIndex: sel[0].face, faceName: face.nativePlaneName ?? face.name.split('+')[0], sketch };
 }
 
-function defaultBeadPathOnFace(body: BodyResult, faceIndex: number, width: number): [[number, number], [number, number]] {
+interface FaceTriangulation2D {
+  readonly frame: ReturnType<typeof sheetFaceFrame>;
+  readonly minU: number;
+  readonly maxU: number;
+  readonly minV: number;
+  readonly maxV: number;
+  readonly triangles: readonly (readonly [[number, number], [number, number], [number, number]])[];
+  readonly boundaries: readonly (readonly [[number, number], [number, number]])[];
+}
+
+function extractSheetFaceTriangulation2D(body: BodyResult, faceIndex: number): FaceTriangulation2D | null {
   const face = body.mesh.faces[faceIndex];
-  const n = unitVec(face?.exact?.kind === 'plane' ? face.exact.n : face?.normal ?? [0, 0, 1]);
-  const origin: Vec3 = face?.exact?.kind === 'plane' ? face.exact.o : (face?.centroid ?? [0, 0, 0]);
-  const seed: Vec3 = Math.abs(n[0]) < 0.85 ? [1, 0, 0] : [0, 1, 0];
-  const uAxis = unitVec(sub(seed, scale(n, dot(seed, n))));
-  const vAxis = unitVec(cross(n, uAxis));
-  const { positions, faceOfVertex } = body.mesh;
+  if (!face) return null;
+  const frame = sheetFaceFrame(face);
+  const { positions, indices, faceOfVertex } = body.mesh;
+  const triangles: [[number, number], [number, number], [number, number]][] = [];
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-  for (let i = 0; i < faceOfVertex.length; i++) {
-    if (faceOfVertex[i] !== faceIndex) continue;
-    const d = sub([positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]], origin);
-    const u = dot(d, uAxis), v = dot(d, vAxis);
-    if (u < minU) minU = u; if (u > maxU) maxU = u;
-    if (v < minV) minV = v; if (v > maxV) maxV = v;
+  const project = (vi: number): [number, number] => {
+    const d = sub([positions[vi * 3], positions[vi * 3 + 1], positions[vi * 3 + 2]], frame.origin);
+    const u = dot(d, frame.uAxis), v = dot(d, frame.vAxis);
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+    return [u, v];
+  };
+  const qKey = (p: [number, number]) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`;
+  const halfEdges = new Map<string, [[number, number], [number, number]]>();
+  const allDirected = new Set<string>();
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+    if (
+      Math.round(faceOfVertex[i0]) !== faceIndex
+      || Math.round(faceOfVertex[i1]) !== faceIndex
+      || Math.round(faceOfVertex[i2]) !== faceIndex
+    ) {
+      continue;
+    }
+    const p0 = project(i0), p1 = project(i1), p2 = project(i2);
+    triangles.push([p0, p1, p2]);
+    for (const [a, b] of [[p0, p1], [p1, p2], [p2, p0]] as const) {
+      const ka = qKey(a), kb = qKey(b);
+      if (ka === kb) continue;
+      const dirKey = `${ka}>${kb}`;
+      allDirected.add(dirKey);
+      halfEdges.set(dirKey, [a, b]);
+    }
   }
+  if (!triangles.length || !Number.isFinite(minU) || !Number.isFinite(maxU)) return null;
+  const boundaries: [[number, number], [number, number]][] = [];
+  for (const [dirKey, seg] of halfEdges) {
+    const sep = dirKey.indexOf('>');
+    const revKey = `${dirKey.slice(sep + 1)}>${dirKey.slice(0, sep)}`;
+    if (!allDirected.has(revKey)) boundaries.push(seg);
+  }
+  return { frame, minU, maxU, minV, maxV, triangles, boundaries };
+}
+
+function pointInFaceTriangulation(tri2d: FaceTriangulation2D, u: number, v: number, margin: number): boolean {
+  let insideAny = false;
+  for (const [a, b, c] of tri2d.triangles) {
+    const c1 = (b[0] - a[0]) * (v - a[1]) - (b[1] - a[1]) * (u - a[0]);
+    const c2 = (c[0] - b[0]) * (v - b[1]) - (c[1] - b[1]) * (u - b[0]);
+    const c3 = (a[0] - c[0]) * (v - c[1]) - (a[1] - c[1]) * (u - c[0]);
+    if ((c1 >= -1e-5 && c2 >= -1e-5 && c3 >= -1e-5) || (c1 <= 1e-5 && c2 <= 1e-5 && c3 <= 1e-5)) {
+      insideAny = true;
+      break;
+    }
+  }
+  if (!insideAny) return false;
+  if (margin <= 0) return true;
+  const marginSq = margin * margin;
+  for (const [a, b] of tri2d.boundaries) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const lenSq = dx * dx + dy * dy;
+    let t = lenSq > 1e-12 ? ((u - a[0]) * dx + (v - a[1]) * dy) / lenSq : 0;
+    if (t < 0) t = 0;
+    else if (t > 1) t = 1;
+    const px = a[0] + t * dx - u, py = a[1] + t * dy - v;
+    if (px * px + py * py < marginSq) return false;
+  }
+  return true;
+}
+
+function defaultBeadPathOnFace(body: BodyResult, faceIndex: number, width: number): [[number, number], [number, number]] {
+  const tri2d = extractSheetFaceTriangulation2D(body, faceIndex);
+  if (!tri2d) {
+    const face = body.mesh.faces[faceIndex];
+    const c = face ? sheetFaceFrame(face).centerUV : [0, 0];
+    return [[c[0] - 4, c[1]], [c[0] + 4, c[1]]];
+  }
+  const { minU, maxU, minV, maxV } = tri2d;
+  const spanU = maxU - minU, spanV = maxV - minV;
   const midU = (minU + maxU) / 2, midV = (minV + maxV) / 2;
-  const span = Math.max(4, Math.min(maxU - minU - width * 1.4, (maxU - minU) * 0.55));
-  return [[+(midU - span / 2).toFixed(3), +midV.toFixed(3)], [+(midU + span / 2).toFixed(3), +midV.toFixed(3)]];
+  const baseSpan = Math.max(4, Math.min(spanU - width * 1.4, spanU * 0.55));
+  const margin = Math.max(0.8, width * 0.55);
+  const segmentClear = (a: [number, number], b: [number, number]): boolean => {
+    for (let k = 0; k <= 8; k++) {
+      const t = k / 8;
+      const u = a[0] + (b[0] - a[0]) * t;
+      const v = a[1] + (b[1] - a[1]) * t;
+      if (!pointInFaceTriangulation(tri2d, u, v, margin)) return false;
+    }
+    return true;
+  };
+  if (segmentClear([midU - baseSpan / 2, midV], [midU + baseSpan / 2, midV])) {
+    return [[+(midU - baseSpan / 2).toFixed(3), +midV.toFixed(3)], [+(midU + baseSpan / 2).toFixed(3), +midV.toFixed(3)]];
+  }
+  const uOffsets = [0, -0.25, 0.25, -0.3, 0.3, -0.2, 0.2, -0.35, 0.35];
+  const vOffsets = [0, 0.25, -0.25, 0.33, -0.33, 0.18, -0.18];
+  for (const spanFactor of [1, 0.7, 0.5, 0.35]) {
+    const span = Math.max(4, baseSpan * spanFactor);
+    for (const uf of uOffsets) {
+      const cu = midU + uf * spanU;
+      for (const vf of vOffsets) {
+        const cv = midV + vf * spanV;
+        const p0: [number, number] = [cu - span / 2, cv];
+        const p1: [number, number] = [cu + span / 2, cv];
+        if (segmentClear(p0, p1)) {
+          return [[+p0[0].toFixed(3), +p0[1].toFixed(3)], [+p1[0].toFixed(3), +p1[1].toFixed(3)]];
+        }
+      }
+    }
+    const vSpan = Math.max(4, Math.min(spanV - width * 1.4, spanV * 0.55) * spanFactor);
+    for (const uf of uOffsets) {
+      const cu = midU + uf * spanU;
+      for (const vf of vOffsets) {
+        const cv = midV + vf * spanV;
+        const p0: [number, number] = [cu, cv - vSpan / 2];
+        const p1: [number, number] = [cu, cv + vSpan / 2];
+        if (segmentClear(p0, p1)) {
+          return [[+p0[0].toFixed(3), +p0[1].toFixed(3)], [+p1[0].toFixed(3), +p1[1].toFixed(3)]];
+        }
+      }
+    }
+  }
+  return [[+(midU - baseSpan / 2).toFixed(3), +midV.toFixed(3)], [+(midU + baseSpan / 2).toFixed(3), +midV.toFixed(3)]];
 }
 
 export function unitVec(v: Vec3): Vec3 {
@@ -245,7 +363,14 @@ export const sheetBeadCommand: Command = {
   hint: 'Form a stiffening bead along a sketch path (or centered across a picked sheet face)',
   available: ctx => sheetBeadPick(ctx) ? ok : SHEET_BEAD_NO_FACE,
   fields: () => SHEET_BEAD_FIELDS,
-  defaults: () => SHEET_BEAD_DEFAULTS,
+  defaults: ctx => {
+    const p = sheetBeadPick(ctx);
+    const T = p?.body.sheet?.thickness ?? 1.5;
+    if (T <= 2) return SHEET_BEAD_DEFAULTS;
+    const depth = Math.max(2.5, Math.ceil((0.76 * (T + 1) + 0.6) * 2) / 2);
+    const width = Math.max(8, Math.ceil((2 * (T + 1) + 1) * 2) / 2);
+    return { ...SHEET_BEAD_DEFAULTS, width, depth };
+  },
   handles: (ctx, v): HandleSpec[] => {
     const p = sheetBeadPick(ctx);
     if (!p) return [];
@@ -316,6 +441,98 @@ export function sheetFaceFrame(face: DisplayMesh['faces'][number]) {
   return { origin: o, uAxis, vAxis, normal: n, centerUV: [Math.round(dot(d, uAxis) * 10) / 10, Math.round(dot(d, vAxis) * 10) / 10] as [number, number] };
 }
 
+function defaultLouverDefaultsOnFace(
+  p: NonNullable<ReturnType<typeof sheetBeadPick>> | null,
+  T: number,
+) {
+  const height = Math.max(4, Math.ceil((T + 2.5) * 2) / 2);
+  const uv: [number, number] = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
+  const canonical = {
+    length: 24,
+    width: 8,
+    height,
+    count: 3,
+    spacing: 12,
+    angle: 0,
+    direction: 'up',
+    u: uv[0],
+    v: uv[1],
+  };
+  if (!p) return canonical;
+  const tri2d = extractSheetFaceTriangulation2D(p.body, p.faceIndex);
+  if (!tri2d) return canonical;
+
+  const clearMargin = Math.max(0.6, T * 0.35);
+  const minLength = Math.max(6, Math.ceil((2 * T + 3) * 2) / 2);
+  const stackFits = (cu: number, cv: number, length: number, width: number, count: number, spacing: number): boolean => {
+    if (length < minLength || width < 2.5) return false;
+    const halfL = length / 2, halfW = width / 2;
+    for (let idx = 0; idx < count; idx++) {
+      const shiftV = count > 1 ? (idx - (count - 1) / 2) * spacing : 0;
+      const vCenter = cv + shiftV;
+      const samples: [number, number][] = [
+        [cu - halfL, vCenter - halfW],
+        [cu + halfL, vCenter - halfW],
+        [cu + halfL, vCenter + halfW],
+        [cu - halfL, vCenter + halfW],
+        [cu, vCenter - halfW],
+        [cu, vCenter + halfW],
+        [cu - halfL, vCenter],
+        [cu + halfL, vCenter],
+        [cu, vCenter],
+      ];
+      for (const [su, sv] of samples) {
+        if (!pointInFaceTriangulation(tri2d, su, sv, clearMargin)) return false;
+      }
+    }
+    return true;
+  };
+
+  if (stackFits(uv[0], uv[1], 24, 8, 3, 12)) return canonical;
+
+  const { minU, maxU, minV, maxV } = tri2d;
+  const spanU = maxU - minU, spanV = maxV - minV;
+  const roundHalf = (x: number) => Math.max(3, Math.floor(x * 2) / 2);
+  const candidatesUV: [number, number][] = [[uv[0], uv[1]]];
+  const gridSteps = 7;
+  for (let iu = 1; iu <= gridSteps; iu++) {
+    const cu = Math.round((minU + (spanU * iu) / (gridSteps + 1)) * 10) / 10;
+    for (let iv = 1; iv <= gridSteps; iv++) {
+      const cv = Math.round((minV + (spanV * iv) / (gridSteps + 1)) * 10) / 10;
+      candidatesUV.push([cu, cv]);
+    }
+  }
+  candidatesUV.sort((a, b) => Math.hypot(a[0] - uv[0], a[1] - uv[1]) - Math.hypot(b[0] - uv[0], b[1] - uv[1]));
+
+  const sizeTiers: readonly [number, number, number, number][] = [
+    [Math.max(minLength, Math.min(24, roundHalf(spanU * 0.45))), 6, 3, 9],
+    [Math.max(minLength, Math.min(20, roundHalf(spanU * 0.36))), 6, 2, 9],
+    [Math.max(minLength, Math.min(18, roundHalf(spanU * 0.32))), 5, 2, 8],
+    [Math.max(minLength, Math.min(20, roundHalf(spanU * 0.35))), 6, 1, 10],
+    [Math.max(minLength, Math.min(16, roundHalf(spanU * 0.28))), 4.5, 1, 8],
+    [minLength, 3.5, 1, 6],
+  ];
+
+  for (const [length, width, count, spacing] of sizeTiers) {
+    for (const [cu, cv] of candidatesUV) {
+      if (stackFits(cu, cv, length, width, count, spacing)) {
+        return {
+          length,
+          width,
+          height,
+          count,
+          spacing,
+          angle: 0,
+          direction: 'up',
+          u: cu,
+          v: cv,
+        };
+      }
+    }
+  }
+  return canonical;
+}
+
 /**
  * Stamped Directional Louver (#2535): forms one or a linear stack of directional ventilation louvers on a planar sheet face.
  */
@@ -327,18 +544,7 @@ export const sheetLouverCommand: Command = {
   defaults: ctx => {
     const p = sheetBeadPick(ctx);
     const T = p?.body.sheet?.thickness ?? 1.5;
-    const uv = p ? sheetFaceFrame(p.face).centerUV : [0, 0];
-    return {
-      length: 24,
-      width: 8,
-      height: Math.max(4, Math.ceil((T + 2.5) * 2) / 2),
-      count: 3,
-      spacing: 12,
-      angle: 0,
-      direction: 'up',
-      u: uv[0],
-      v: uv[1],
-    };
+    return defaultLouverDefaultsOnFace(p, T);
   },
   handles: (ctx, v): HandleSpec[] => {
     const p = sheetBeadPick(ctx);

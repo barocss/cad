@@ -70,7 +70,7 @@ import { splitPlaneHandle } from './splitPlaneHandle';
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
 import type { Vec3 as V3 } from '../doc/refTypes';
 import { type Ctx, type Values, type Command, type HandleSpec, ok, singlePrintTargetBody, no, r1, rectangularCutSource } from './commandsTypesAndContext';
-import { priorRectangularCutProblem, holeAxis, MIRROR_AXIS, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, oriented, remembered, splitNormal, splitPlaneOfPick, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome, boundsOverlap3D, areBodyBoundsConnected, oneModelBody } from './commandsFaceAndBlendBuilders';
+import { priorRectangularCutProblem, resolvedFeaturePatternSource, holeAxis, MIRROR_AXIS, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, oriented, remembered, splitNormal, splitPlaneOfPick, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome, boundsOverlap3D, areBodyBoundsConnected, oneModelBody } from './commandsFaceAndBlendBuilders';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, SCALE_FIELDS, DUPLICATE_FIELDS, SPLIT_FIELDS, HOLLOW_FIELDS, LATTICE_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, LINEAR_FEATURE_PATTERN_DEFAULTS, RECT_FEATURE_PATTERN_DEFAULTS, HOLLOW_DEFAULTS, LATTICE_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, MIRROR_SOLID_FIELDS, MIRROR_SHEET_FIELDS, SPLIT_BED_TAIL_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_SCALE_BODY, NO_MIRROR_BODY, NO_COPY_BODY, NO_HOLLOW_SELECT, NO_HOLLOW_EMPTY, NO_LATTICE_MULTI, NO_LATTICE_EMPTY, NO_LATTICE_NOT_HOLLOW, NO_SPLIT_BED_SELECT, NO_SPLIT_BED_EMPTY, NO_INTERFERENCE, NO_ASSEMBLY_CUT, NO_SUBD_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_HOLE_TILTED, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES, NO_FILLET_SHEET, NO_SPLIT_BODY, NO_SPLIT_SHEET, SPLIT_PLANE_PICK_ERROR, NO_BOOLEAN_UNION_BODIES, NO_BOOLEAN_PAIR_BODIES, NO_BOOLEAN_SHEET, NO_INTERSECT_OVERLAP, NO_UNION_DISJOINT, NO_SUBTRACT_KEEP_TOOL_BODIES } from './commandsFieldSchemas';
 export { type FaceSel, type EdgeSel, type VertexSel, type Selection, type Ctx, type Values, type Field, shownFields, type Command, patchValues, givenValues, type HandleSpec, carrySelection, type PlacedHole } from './commandsTypesAndContext';
 export { buildDraft, buildFaceFillet, buildFullRound, buildFaceThread, buildFaceDome } from './commandsFaceAndBlendBuilders';
@@ -199,11 +199,12 @@ const allCommands: Command[] = [
   },
   {
     id: 'linear-feature-pattern', label: 'Linear cut pattern', icon: 'cad-pattern-linear', hint: 'Repeat the cut along an axis', group: 'pattern', keywords: 'feature cut repeat subtract',
-    available: ctx => { const why = priorRectangularCutProblem(ctx, 'Linear cut pattern'); return why ? no(why.message) : ok; },
+    available: ctx => { const why = priorRectangularCutProblem(ctx, 'Linear cut pattern', true); return why ? no(why.message) : ok; },
     fields: ctx => {
-      const body = oneBody(ctx), earlier = body && rectangularCutSource(ctx, refOf(body));
+      const body = oneBody(ctx), earlier = body && resolvedFeaturePatternSource(ctx, refOf(body), true);
+      const earlierIsHole = !!(earlier && (ctx.doc.nodes[earlier.node]?.kind === 'hole' || ctx.doc.nodes[earlier.node]?.kind === 'blind-drill-hole'));
       const options = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }];
-      if (!earlier) options.push({ value: 'z', label: 'Z' });
+      if (!earlier || earlierIsHole) options.push({ value: 'z', label: 'Z' });
       return [{ key: 'axis', label: 'Direction', kind: 'choice', options },
         { key: 'spacing', label: 'Spacing', kind: 'mm', min: earlier ? -10000 : 0, max: 10000 },
         { key: 'count', label: 'Count', kind: 'count', min: 2, max: 64 }];
@@ -214,7 +215,7 @@ const allCommands: Command[] = [
       const dir: V3 = v.axis === 'y' ? [0, 1, 0] : v.axis === 'z' ? [0, 0, 1] : [1, 0, 0];
       const sp = Number(v.spacing ?? 20);
       const c = centreOf(b);
-      const earlier = rectangularCutSource(ctx, refOf(b));
+      const earlier = resolvedFeaturePatternSource(ctx, refOf(b), true);
       return [{
         key: 'spacing',
         at: [c[0] + dir[0] * sp, c[1] + dir[1] * sp, b.mesh.bounds.max[2] + dir[2] * sp],
@@ -225,11 +226,12 @@ const allCommands: Command[] = [
       }];
     },
     build: (ctx, v) => {
-      const why = priorRectangularCutProblem(ctx, 'Linear cut pattern'); if (why) throw why;
-      const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
+      const why = priorRectangularCutProblem(ctx, 'Linear cut pattern', true); if (why) throw why;
+      const parent = refOf(oneBody(ctx)!), source = resolvedFeaturePatternSource(ctx, parent, true);
+      const earlierIsHole = !!(source && (ctx.doc.nodes[source.node]?.kind === 'hole' || ctx.doc.nodes[source.node]?.kind === 'blind-drill-hole'));
       const axis = v.axis, spacing = Number(v.spacing), count = Number(v.count);
       if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw refusal('VALUE', 'Direction must be X, Y or Z.');
-      if (source && axis === 'z') throw refusal('VALUE', 'An earlier Linear cut pattern source needs direction X or Y.');
+      if (source && !earlierIsHole && axis === 'z') throw refusal('VALUE', 'An earlier Linear cut pattern source needs direction X or Y.');
       if (!Number.isFinite(spacing) || spacing === 0 || Math.abs(spacing) > 10000 || !source && spacing < 0)
         throw refusal('VALUE', source ? 'Spacing must be nonzero with magnitude at most 10000 mm.' : 'Spacing must be positive and at most 10000 mm.');
       if (!Number.isInteger(count) || count < 2 || count > 64) throw refusal('VALUE', 'Count must be a whole number from 2 to 64, including the original cut.');
@@ -288,11 +290,12 @@ const allCommands: Command[] = [
   },
   {
     id: 'rectangular-feature-pattern', label: 'Rectangular cut pattern', icon: 'cad-pattern-linear', hint: 'Repeat the cut along two global axes', group: 'pattern', keywords: 'feature cut repeat subtract',
-    available: ctx => { const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern'); return why ? no(why.message) : ok; },
+    available: ctx => { const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern', true); return why ? no(why.message) : ok; },
     fields: ctx => {
-      const body = oneBody(ctx), earlier = body && rectangularCutSource(ctx, refOf(body));
+      const body = oneBody(ctx), earlier = body && resolvedFeaturePatternSource(ctx, refOf(body), true);
+      const earlierIsHole = !!(earlier && (ctx.doc.nodes[earlier.node]?.kind === 'hole' || ctx.doc.nodes[earlier.node]?.kind === 'blind-drill-hole'));
       const options = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }];
-      if (!earlier) options.push({ value: 'z', label: 'Z' });
+      if (!earlier || earlierIsHole) options.push({ value: 'z', label: 'Z' });
       return [
         { key: 'axis', label: 'First direction', kind: 'choice', options },
         { key: 'spacing', label: 'First spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count', label: 'First count', kind: 'count', min: 1, max: 64 },
@@ -313,7 +316,7 @@ const allCommands: Command[] = [
       ];
     },
     build: (ctx, v) => {
-      const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern'); if (why) throw why;
+      const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern', true); if (why) throw why;
       const axis = v.axis, spacing = Number(v.spacing), count = Number(v.count);
       const axis2 = v.axis2, spacing2 = Number(v.spacing2), count2 = Number(v.count2);
       if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw refusal('VALUE', 'Direction must be X, Y or Z.');
@@ -322,8 +325,9 @@ const allCommands: Command[] = [
       if (axis2 !== 'x' && axis2 !== 'y' && axis2 !== 'z' || axis === axis2) throw refusal('VALUE', 'Select two different global directions X, Y or Z.');
       if (!Number.isFinite(spacing2) || spacing2 <= 0 || spacing2 > 10000) throw refusal('VALUE', 'Second spacing must be positive and at most 10000 mm.');
       if (!Number.isInteger(count2) || count2 < 1 || count2 > 64 || !Number.isSafeInteger(count * count2) || count * count2 > 64) throw refusal('VALUE', 'Each count must be from 1 to 64, and their product must be at most 64, including the original cut.');
-      const parent = refOf(oneBody(ctx)!), source = rectangularCutSource(ctx, parent);
-      if (source && (axis === 'z' || axis2 === 'z')) throw refusal('VALUE', 'An earlier Rectangular cut pattern source needs both X and Y directions.');
+      const parent = refOf(oneBody(ctx)!), source = resolvedFeaturePatternSource(ctx, parent, true);
+      const earlierIsHole = !!(source && (ctx.doc.nodes[source.node]?.kind === 'hole' || ctx.doc.nodes[source.node]?.kind === 'blind-drill-hole'));
+      if (source && !earlierIsHole && (axis === 'z' || axis2 === 'z')) throw refusal('VALUE', 'An earlier Rectangular cut pattern source needs both X and Y directions.');
       return withNode(ctx.doc, { kind: 'rectangular-feature-pattern', parent, ...(source ? { source: { ...source } } : {}), axis, spacing, count, axis2, spacing2, count2 });
     },
   },

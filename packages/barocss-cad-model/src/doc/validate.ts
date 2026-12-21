@@ -349,13 +349,45 @@ export function isFeaturePatternTargetKind(kind: string): boolean {
   return FEATURE_PATTERN_TARGET_KINDS.has(kind as ModelNode['kind']);
 }
 
+const PLACING_FEATURE_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
+  'translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'linear-span-pattern', 'circular-pattern', 'curve-body-pattern',
+]);
+
+/** True when `prototype` names an earlier unsuppressed/unheld hole or blind-drill-hole on `parent`'s unplaced solid lineage. */
+export function isEarlierHoleFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
+  if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
+    || Object.keys(prototype).some(key => key !== 'node' && key !== 'side')) return false;
+  const sourceIndex = prototype.node as number;
+  if (sourceIndex < 0 || sourceIndex >= parent.node) return false;
+  const holeNode = nodes[sourceIndex];
+  if (!holeNode || (holeNode.kind !== 'hole' && holeNode.kind !== 'blind-drill-hole') || holeNode.suppressed || holeNode.held !== undefined) return false;
+  const parentNode = nodes[parent.node];
+  if (!parentNode || parent.side !== 'solid' || parentNode.suppressed || parentNode.held !== undefined) return false;
+  if (!leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return false;
+  const visited = new Set<number>();
+  const reaches = (idx: number): boolean => {
+    if (idx === sourceIndex) return true;
+    if (visited.has(idx)) return false;
+    visited.add(idx);
+    const cur = nodes[idx];
+    if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) return false;
+    if (!('parent' in cur) || !cur.parent || typeof cur.parent !== 'object' || !('node' in cur.parent) || cur.parent.side !== 'solid') return false;
+    const pIdx = cur.parent.node;
+    return Number.isSafeInteger(pIdx) && pIdx >= 0 && pIdx < idx && reaches(pIdx);
+  };
+  return reaches(parent.node);
+}
+
 /** Shared target-admission check for feature patterns accepting cuts, holes, union bosses, or detail features. */
-export function featurePatternTargetProblem(parent: unknown, nodes: readonly ModelNode[], label: string): string | null {
+export function featurePatternTargetProblem(parent: unknown, nodes: readonly ModelNode[], label: string, source?: unknown): string | null {
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) {
     return `[BAD_REFERENCE] ${label} needs one current solid feature reference.`;
   }
-  const source = nodes[parent.node as number];
-  if (!source || !isFeaturePatternTargetKind(source.kind) || source.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) {
+  if (source !== undefined && isEarlierHoleFeaturePatternSource(source, parent as unknown as BodyRef, nodes)) {
+    return null;
+  }
+  const targetNode = nodes[parent.node as number];
+  if (!targetNode || !isFeaturePatternTargetKind(targetNode.kind) || targetNode.suppressed || !leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) {
     return `[BAD_REFERENCE] ${label} needs a current unsuppressed cut, hole, union boss, or detail feature body.`;
   }
   return null;
@@ -372,19 +404,21 @@ export function rectangularFeaturePatternProblem(node: Record<string, unknown>, 
     const value = resolveDim(node[key], parameters);
     if (value === null || value <= 0 || value > 10000) return `[VALUE] Rectangular cut pattern ${key} must be positive and at most 10000.`;
   }
-  const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Rectangular cut pattern');
+  const parentProblem = featurePatternTargetProblem(node.parent, nodes, 'Rectangular cut pattern', node.source);
   if (parentProblem) return parentProblem;
   const parent = node.parent as unknown as BodyRef;
-  const problem = rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes);
+  const problem = rectangularFeaturePatternSourceProblem(node.source, parent, nodes, 'Rectangular cut pattern', true);
   if (problem) return problem;
-  if (node.source !== undefined && (node.axis === 'z' || node.axis2 === 'z'))
+  const holeSource = node.source !== undefined && isEarlierHoleFeaturePatternSource(node.source, parent, nodes);
+  if (node.source !== undefined && !holeSource && (node.axis === 'z' || node.axis2 === 'z'))
     return '[VALUE] An earlier Rectangular cut pattern source needs both X and Y directions.';
   return null;
 }
 
-/** An explicit prototype is an earlier Difference; it is never consumed again. */
-export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern'): string | null {
+/** An explicit prototype is an earlier Difference (or an earlier Hole on Linear/Rectangular feature patterns); it is never consumed again. */
+export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern', allowEarlierHole = false): string | null {
   if (prototype !== undefined) {
+    if (allowEarlierHole && isEarlierHoleFeaturePatternSource(prototype, parent, nodes)) return null;
     const bad = `[BAD_REFERENCE] ${label} source must be an earlier unsuppressed solid Difference in the current target's direct Difference chain.`;
     if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
       || Object.keys(prototype).some(key => key !== 'node' && key !== 'side') || (prototype.node as number) < 0
@@ -411,17 +445,19 @@ export function rectangularFeaturePatternSourceProblem(prototype: unknown, paren
 export function priorLinearFeaturePatternProblem(node: Record<string, unknown>, nodes: readonly ModelNode[], parameters: Record<string, number>): string | null {
   const allowed = new Set(['kind', 'parent', 'source', 'axis', 'spacing', 'count', ...NODE_EXTRA_FIELDS]);
   if (Object.keys(node).some(key => !allowed.has(key))) return '[VALUE] Linear cut pattern contains an unknown field.';
-  if (node.axis !== 'x' && node.axis !== 'y') return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
+  const parent = node.parent;
+  if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||
+    !leafBodies(nodes).some(ref => ref.node === parent.node && ref.side === 'solid'))
+    return '[BAD_REFERENCE] Linear cut pattern needs a current solid Difference reference.';
+  const holeSource = isEarlierHoleFeaturePatternSource(node.source, parent as unknown as BodyRef, nodes);
+  if (holeSource ? !['x', 'y', 'z'].includes(String(node.axis)) : (node.axis !== 'x' && node.axis !== 'y'))
+    return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
   if (typeof node.count !== 'number' || !Number.isSafeInteger(node.count) || node.count < 2 || node.count > 64)
     return '[VALUE] Linear cut pattern count must be a whole number from 2 to 64 including the original cut.';
   const spacing = resolveDim(node.spacing, parameters);
   if (spacing === null || spacing === 0 || Math.abs(spacing) > 10000)
     return '[VALUE] Linear cut pattern spacing must be nonzero with magnitude at most 10000.';
-  const parent = node.parent;
-  if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||
-    !leafBodies(nodes).some(ref => ref.node === parent.node && ref.side === 'solid'))
-    return '[BAD_REFERENCE] Linear cut pattern needs a current solid Difference reference.';
-  return rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes, 'Linear cut pattern');
+  return rectangularFeaturePatternSourceProblem(node.source, parent as unknown as BodyRef, nodes, 'Linear cut pattern', true);
 }
 
 /** Check Rectangular and explicit-source Linear patterns in saved and nested recipes. */

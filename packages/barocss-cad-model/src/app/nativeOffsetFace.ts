@@ -11,6 +11,7 @@ import { refusal } from '../engine/refusal';
 import { toSig, type Sig } from '../engine/references';
 import { signaturesOf } from '../engine/rematch';
 import { canonical, modelContent } from '../util/revision';
+import { stripSeamSuffix } from '../util/ids';
 import { refOf } from './bodyRef';
 import type { Ctx } from './commands';
 import type { XY } from '../doc/drawingTypes';
@@ -338,7 +339,9 @@ function nativeOffsetBody(ctx: Ctx, body: BodyResult, display: ReturnType<typeof
   const matches = partBreps(ctx.doc).filter(candidate => candidate.key === body.key);
   if (matches.length !== 1) return missing('the selected native body is missing or ambiguous.');
   const { brep } = matches[0];
-  const faces = brep.faces.filter(face => face.id === display.id && face.name === display.name);
+  const faces = brep.faces.filter(
+    face => face.id === display.id && (face.name === display.name || stripSeamSuffix(face.name ?? '') === display.name),
+  );
   if (faces.length !== 1) return missing('the selected native face is missing, merged, or ambiguous.');
   return { brep, selected: faces[0] };
 }

@@ -146,6 +146,48 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
+      if (source !== undefined && (pattern === 'linear' || pattern === 'rectangular')) {
+        const label = `${pattern} feature pattern source`;
+        const previous = ref(source, label), prototype = previous.author;
+        if (
+          author
+          && (prototype?.kind === 'hole' || prototype?.kind === 'blind-drill-hole')
+          && selected.part === null
+          && previous.part === null
+          && source === previous.id
+          && selected.id !== previous.id
+          && !('suppressed' in author && author.suppressed)
+          && !('suppressed' in prototype && prototype.suppressed)
+        ) {
+          const used = consumed.get(selected.id);
+          if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
+          if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) {
+            return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
+          }
+          const selectedBrep = brepOf({ solid: selected.result.parts[0].solid }, selected.id);
+          if (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid') {
+            return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
+          }
+          const PLACING_KINDS = new Set(['translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'circular-pattern', 'curve-body-pattern']);
+          const visited = new Set<string>();
+          const walkToHole = (curId: string): boolean => {
+            if (curId === previous.id) return true;
+            if (visited.has(curId)) return false;
+            visited.add(curId);
+            const curFeat = doc.features.find(feat => feat.id === curId) as (CadPartFeature & Record<string, unknown>) | undefined;
+            if (!curFeat || ('suppressed' in curFeat && curFeat.suppressed) || PLACING_KINDS.has(curFeat.kind)) return false;
+            const parentRef = typeof curFeat.target === 'string' ? curFeat.target : typeof curFeat.parent === 'string' ? curFeat.parent : undefined;
+            if (!parentRef) return false;
+            const resolvedParent = ref(parentRef, `${label} ancestor`);
+            if (resolvedParent.part !== null) return false;
+            return walkToHole(resolvedParent.id);
+          };
+          if (walkToHole(selected.id) && previous.result.kind === 'solid' && previous.result.parts.length === 1 && previous.result.parts[0].patternSteps?.length) {
+            const steps = previous.result.parts[0].patternSteps;
+            return { seed: solids(r, 'target')[0], resolveSteps: () => steps };
+          }
+        }
+      }
       if (!author || !ADMITTED_PATTERN_TARGET_KINDS.has(author.kind)) return fail('REFERENCE', 'feature pattern target must be a difference, union, hole, or detail feature');
       if ('suppressed' in author && author.suppressed) {
         return fail('REFERENCE', author.kind === 'difference' ? 'feature pattern target must be an unsuppressed difference' : `feature pattern target must be an unsuppressed ${author.kind}`);
