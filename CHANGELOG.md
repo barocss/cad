@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.65] - 2026-12-21
+
+### Highlights — `mergeBreps` Topology ID Isolation & `WeakMap` Cache Safety, Trimmed-Loop TopoKey v3 Semantic TNP Healing, Adaptive Focal-Sheet NURBS Shell Fold Guard & Pratt Algebraic Fillet Arc Fit (`#4942`, `#4825`, `#4983`)
+- **Multi-Tool Boolean `mergeBreps` Topology & Cache Isolation (`@barocss/cad`)**:
+  - **Automatic Colliding Topology Re-Namespacing & Fresh `BrepFace` Records (`#4942`, `#4983`)**: Upgraded `mergeBreps` (`brep-build-internal.ts`) to detect colliding body/shell/face/loop/coedge/edge/vertex IDs across unprefixed inputs (such as multiple `brepFromPrismatic` tools on `+X`/`-X`/`+Y`/`-Y`/`-Z` and oblique planes), re-namespace colliding topological IDs while preserving semantic `.name` labels verbatim, and allocate fresh `BrepFace` objects so `WeakMap` caches (`frozenFaceCache`) never alias across merged batch and sequential Boolean evaluations.
+- **TopoKey v3 Trimmed-Loop Semantic TNP Healing (`@barocss/cad`)**:
+  - **Signed Green's Theorem Trimmed-Loop Centroids, Pick-Point Island Disambiguation & Coupled Belief Propagation (`#4825`, `#4983`)**: Upgraded `estimateFaceAreaAndCentroid` (`semantic-tnp-heal.ts`) from untrimmed NURBS midpoint evaluation to exact trimmed-loop Signed Green's Theorem area/centroid (`outer +`, `inner -`), added optional `pickPoint` / `relativePickPoint` island containment scoring, prevented false name-collision `'exact-match'` hijacking after upstream vertex insertions unless the name-matched entity is also the #1 geometric winner, replaced the discontinuous `15°` normal cliff with a C0-continuous draft ramp (`15°..32°`), and upgraded `healBrokenSemanticReferencesBatch` with 2-round coupled topological incidence belief propagation (`face-adj-face`, `edge ∈ ∂face`).
+- **Adaptive Focal-Sheet NURBS Shell Feasibility & Pratt Fillet Circle Fit (`@barocss/cad`)**:
+  - **Off-Grid Freeform NURBS Swallowtail Fold Detection & Unbiased Partial-Arc Fit (`#4942`, `#4983`)**: Replaced fixed `7×7` UV sampling in `analyzeShellFeasibility` and `approximateOffsetSurface` (`shell-offset-analysis.ts`) with knot-span-aware multi-start adaptive principal-curvature search (`60/60` off-grid curvature ridges caught), and upgraded `fitCircle2D` (`mesh-to-cad-segmentation.ts`) to Pratt algebraic circle initialization with Gauss-Newton polish for unbiased `90°` G1-tangent cylindrical fillet recognition.
+
 ## [0.5.64] - 2026-12-21
 
 ### Highlights — Drawing Section Auto-Dimension Attribution & Scale Relayout, Contrast-Pair Checker Qualification & FEA/Interference/Clearance Freshness Fingerprinting (`#4942`, `#4969`, `#4970`, `#4980`)
