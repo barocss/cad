@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.61] - 2026-12-21
+
+### Highlights — Co-Oriented $G^1$ Seam Pinch Guard, Planar Wall `Draft` Fallback & Sub-ULP NURBS Interval Restriction (`#4942`, `#4963`)
+- **B-Rep Pinch Diagnostics, Face-Finish `Draft` & 2D NURBS Interval Splitting (`@barocss/cad`)**:
+  - **Co-Oriented $G^1$ Carrier Seam Exclusion in Strict Pinch Check (`#4942`, `#4963`)**: Removed the mixed planar/curved `gPlanar !== fPlanar` exclusion guard in `brep-check-pinch.ts` while retaining `dot(nf, ng) > 1 - 1e-3`, so co-oriented $G^1$ convex fillet seams (`180 deg` solid dihedral) grazing transverse hole rims (`90 deg` solid wedge) pass `checkBrep({ strict: true })` without false `NON_MANIFOLD_TANGENT_CONTACT` refusals while genuine zero-thickness knife edges and internal tangent cavities still refuse.
+  - **Planar Wall `Draft` Fallback Adjacent to $G^1$ Tangent Corner Cylinders (`#4942`, `#4963`)**: Caught `DRAFT_INVALID_CHAIN_TRANSITION` from `draftTangentCurvedWallGroup` inside the `allPlanar === true` branch of `part-face-finish.ts` so single/group planar wall Draft adjacent to rounded-corner cylinders falls back cleanly to analytic `draftWedge` + `booleanAnalytic`, while partial curved tangent-chain Draft (`!allPlanar`) continues to refuse with `DRAFT_INVALID_CHAIN_TRANSITION`.
+  - **Sub-ULP NURBS Knot Snapping & Original-Domain Interval Restriction (`#4942`, `#4963`)**: Snapped `splitNurbs2At` split parameters within `1e-12 * (dom1 - dom0)` to existing interior knots with unified exact multiplicity lookup and performed two-sided `restrictNurbs2Interval` splits in original knot coordinates before final `[0, 1]` normalization, eliminating `Endpoint multiplicity must equal degree + 1` failures on open NURBS curve wall Draft `#6` SSI boundary intersections.
+
 ## [0.5.60] - 2026-12-21
 
 ### Highlights — Structured MCP & CLI KiCad PCB Lifecycle Tools, Rounded-Rect Top Chamfer B-Rep/Mesh Guard & Joined Boss Feature Ancestry (`#4890`, `#4198`, `#4942`, `#4961`)
