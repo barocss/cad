@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.69] - 2026-12-22
+
+### Mesh Decimation Quality
+- **Crease & Circular Hole-Rim QEM Protection** (#5006): Tightened default crease feature angle to `30°`, weighted perpendicular crease plane quadrics by `edgeLen²`, and added curved crease rim curvature protection so small circular bolt holes stay round during decimation.
+- **Triangle Sliver Rejection & Coplanar Delaunay Edge-Flip** (#5006): Added shape-quality guard `q = 4√3·A / (a² + b² + c²)` in `flipFree()` and a 4-sweep coplanar convex-quad Delaunay edge-flip post-pass (NEMA-17 bracket at `ratio: 0.5`: overall `minQ` 41×, top-face `minQ` 6.4×, watertight 2-manifold).
+
 ## [0.5.68] - 2026-12-21
 
 ### Fixed
