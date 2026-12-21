@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { rectanglePart } from '@barocss/cad-model/engine/doc';
+import { partBreps } from '@barocss/cad-model/engine/evaluate';
+import { createBrepAssemblyRobotToolDeps } from '../src/assemblyRobotEvaluator.ts';
 import {
   ASSEMBLY_EXPORT_FORMATS,
   ASSEMBLY_MATE_KINDS,
@@ -57,15 +60,28 @@ describe('assemblyRobotLifecycle (#4412 ASM-09)', () => {
     );
     assert.equal(handleAssemblyRobotTool('assembly_set_joint', { jointId: 'j1', value: 45 }, state).ok, true);
 
-    // 3. Interference check (including unchecked) & BOM
-    const interference = handleAssemblyRobotTool('assembly_check_interference', { minClearanceMm: 0.5 }, state);
+    // 3. Interference check with bound real B-Rep evaluator & BOM
+    const boxBrep = (w: number, d: number, h: number) => partBreps(rectanglePart(w, d, h))[0]!.brep;
+    const deps = createBrepAssemblyRobotToolDeps({
+      partBreps: {
+        base: boxBrep(20, 20, 10),
+        link: boxBrep(30, 8, 8),
+        pin: boxBrep(4, 4, 12),
+      },
+    });
+    state.occurrences[1] = { ...state.occurrences[1], position: [40, 0, 0] };
+    state.occurrences[2] = { ...state.occurrences[2], position: [90, 0, 0] };
+    state.occurrences[3] = { ...state.occurrences[3], position: [140, 0, 0] };
+
+    const interference = handleAssemblyRobotTool('assembly_check_interference', { minClearanceMm: 0.5 }, state, deps);
     assert.equal(interference.ok, true);
     if (interference.ok) {
-      assert.ok(Array.isArray(interference.data.unchecked));
-      assert.ok((interference.data.unchecked as string[]).length > 0);
+      assert.equal(interference.data.status, 'PASS');
+      assert.deepEqual(interference.data.interferences, []);
+      assert.deepEqual(interference.data.unchecked, []);
     }
 
-    const bom = handleAssemblyRobotTool('assembly_bom', {}, state);
+    const bom = handleAssemblyRobotTool('assembly_bom', {}, state, deps);
     assert.equal(bom.ok, true);
     if (bom.ok) {
       assert.equal(bom.data.totalInstances, 4);
@@ -77,10 +93,13 @@ describe('assemblyRobotLifecycle (#4412 ASM-09)', () => {
       ]);
     }
 
-    // 4. Export STEP AP242 and URDF
-    const stepExp = executeAssemblyRobotCli('assembly export', { format: 'step-ap242' }, state);
-    const urdfExp = executeAssemblyRobotCli('assembly export', { format: 'urdf' }, state);
+    // 4. Export STEP AP242 (real ISO-10303-21 payload) and URDF
+    const stepExp = executeAssemblyRobotCli('assembly export', { format: 'step-ap242' }, state, deps);
+    const urdfExp = executeAssemblyRobotCli('assembly export', { format: 'urdf' }, state, deps);
     assert.equal(stepExp.ok, true);
+    if (stepExp.ok) {
+      assert.match(String(stepExp.data.payload), /ISO-10303-21;/);
+    }
     assert.equal(urdfExp.ok, true);
   });
 
@@ -92,6 +111,8 @@ describe('assemblyRobotLifecycle (#4412 ASM-09)', () => {
       handleAssemblyRobotTool('assembly_create_occurrence', { path: '../bad', partId: 'p' }, state),
       handleAssemblyRobotTool('assembly_add_mate', { id: 'm1', kind: 'invalid_kind', fromPath: 'A:1', toPath: 'B:1' }, state),
       handleAssemblyRobotTool('assembly_set_joint', { jointId: 'missing', value: 10 }, state),
+      handleAssemblyRobotTool('assembly_check_interference', { minClearanceMm: 0 }, state),
+      handleAssemblyRobotTool('assembly_joint_reach', { target: [10, 0, 0] }, state),
       handleAssemblyRobotTool('assembly_export', { format: 'obj' }, state),
     ];
 
