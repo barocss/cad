@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.62] - 2026-12-21
+
+### Highlights — Multi-Body Boolean Self-Touch Invariance, Micro-Gap & Skew-Cylinder Neck Scaling & Native 16-Kind `UnifiedMateKind` SE(3) Solver (`#4942`, `#4966`)
+- **B-Rep Boolean Boundary & Cache Hardening (`@barocss/cad`)**:
+  - **Per-Shell/Per-Body Untouched Self-Touch Check (`#4942`, `#4966`)**: Replaced global cross-body `untouchedSelfTouch` in `boolean-stitch-self-touch.ts` with `untouchedBooleanSelfTouchIssue`, restoring strict validity across multi-body, `nonManifold: 'split'`, and point/line-tangent boolean solids.
+  - **In-Place `FacetPatch` Mutation `checkBrep` Cache Invalidation (`#4942`, `#4966`)**: Hashed typed `positions` and `indices` directly into `surfaceHasher` in `brep-check-cache.ts` so in-place `FacetPatch` edits immediately invalidate cached validation results.
+  - **Tiered Micro-Gap Retry, Skew-Cylinder Neck Scaling & Disjoint Tolerant Intersection (`#4942`, `#4966`)**: Tiered `tryTightenedMicroGapRetry` (`1e-9` floor before `1e-11`), added `sqrt(2 * rMin * radGap / sinAx)` turnaround neck scaling for skew/perpendicular cylinder micro-offsets, recovered `1 um` cylinder-lens intersections, accepted empty `0`-volume disjoint `booleanTolerant(..., 'intersection')` outputs, and guarded `draft` non-planar refusal on `allResolved` so unknown faces report `REFERENCE`.
+- **Native 16-Kind `UnifiedMateKind` SE(3) Solver & Lossless `UnifiedAssemblyGraph` IR (`@barocss/cad/assembly`)**:
+  - **First-Class 16-Kind Assembly Mate Specs & Exact DOFs (`#4942`, `#4966`)**: Added native specs, `SE(3)` Lie-algebra compilation (`point-on-plane`, `line-distance`), BFS pose seeding, and geometric residual evaluation for all 16 canonical `UnifiedMateKind`s (`coincident`, `concentric`, `distance`, `angle`, `tangent`, `lock`, `cam`, `fastened`, `ball`, `universal`, `cylindrical`, `path`, `slot`, `gear`, `rack-pinion`, `screw`) with exact DOFs (`ball` = 3, `universal` = 2, `cylindrical` = 2, `angle` = 5, surface-aware `tangent` = 3/4/5, `lock`/`fastened` = 0, `slot`/`path`/`screw` = 1) and lossless `buildUnifiedAssemblyGraph` / `partitionAssemblyComponents` part-edge resolution.
+
 ## [0.5.61] - 2026-12-21
 
 ### Highlights — Co-Oriented $G^1$ Seam Pinch Guard, Planar Wall `Draft` Fallback & Sub-ULP NURBS Interval Restriction (`#4942`, `#4963`)

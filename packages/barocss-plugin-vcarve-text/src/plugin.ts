@@ -16,7 +16,7 @@ import {
 } from './explode-text.js';
 
 export const VCARVE_TEXT_PLUGIN_ID = 'barocss.plugin.vcarve-text' as const;
-export const VCARVE_TEXT_PLUGIN_VERSION = '0.5.61' as const;
+export const VCARVE_TEXT_PLUGIN_VERSION = '0.5.62' as const;
 
 export const VCARVE_TEXT_ACTION_IDS = Object.freeze({
   equationSurface: 'barocss.vcarve-text.equation-surface',
