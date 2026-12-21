@@ -58,8 +58,8 @@ export interface TrustedCacheKey extends TrustedCacheIdentity {
 
 /** Default deterministic runtime identity for `@barocss/cad-model` trusted caches. */
 export const DEFAULT_TRUSTED_CACHE_IDENTITY: TrustedCacheIdentity = Object.freeze({
-  kernelVersion: '0.5.64',
-  buildCommitSha: '0.5.64-main',
+  kernelVersion: '0.5.65',
+  buildCommitSha: '0.5.65-main',
   evaluatorTarget: 'barocss-cad-ts',
   platform: 'portable',
 });
