@@ -4,6 +4,15 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.60] - 2026-12-21
+
+### Highlights — Structured MCP & CLI KiCad PCB Lifecycle Tools, Rounded-Rect Top Chamfer B-Rep/Mesh Guard & Joined Boss Feature Ancestry (`#4890`, `#4198`, `#4942`, `#4961`)
+- **KiCad PCB Lifecycle Structured MCP & Headless CLI (`@barocss/cad-cli`)**:
+  - **`pcb_import` / `pcb_fit_check` / `pcb_revision_diff` MCP Tools & `barocss-cad pcb` CLI (`#4890`, `#4961`)**: Registered `pcb_import`, `pcb_fit_check`, and `pcb_revision_diff` in `STRUCTURED_MCP_TOOLS` (`tools/list` under `toolExposure: 'full'` and `commands --schemas` while keeping `CORE_MCP_TOOL_NAMES` strictly at 10 tools), wired `tools/call` and `barocss-cad pcb <import|fit-check|diff>` with sandboxed file paths (`path`, `docPath`, `fitSpecPath`, `manifestPath`, `currentPath`, `candidatePath`, `out`), multi-level `evaluateStepAssemblyBodies` B-Rep evaluation (`evaluateBodies: true` / `--evaluate`), strict untested-vs-pass isolation (`neverReportedAsPass: true`), and standardized `PCB_*` refusal codes.
+- **B-Rep Top Chamfer Hygiene & Model Tree Feature Ancestry (`@barocss/cad-model`)**:
+  - **Rounded-Rectangle Extrusion Top Chamfer Regression Guard (`#4198`, `#4961`)**: Added strict manifoldness (`checkBrep(..., { strict: true })`) and zero-fin / zero-inverted-triangle mesh regression coverage across CCW and CW `40x21` `R4` rounded-rectangle `10 mm` extrusions under `1.5 mm` and `2.0 mm` top chamfers (single straight edge, opposite straight edges, single corner arc, and full 8-edge top loop).
+  - **Consumed Boolean Branch Traversal in `bodySteps` (`#4961`)**: Updated `bodySteps(nodes, top)` to traverse consumed Boolean solid branches in post-order DFS (excluding `keepTool: true` separate tool solids and compound `made.nodes` inner steps) so joined boss extrusions (`Cylinder 14` -> `Cylinder 18`) appear in the Model Tree feature list and immediately reflect edited labels.
+
 ## [0.5.59] - 2026-12-21
 
 ### Highlights — Multi-Region Pocket Floor `Extrude`, Cutout-Aware Sheet `Louver`/`Bead` 2D Placement, 256-Target `Sew`, `Draft` Signature Stability & Earlier `Hole` Cut Patterns (`#4942`, `#4959`)
