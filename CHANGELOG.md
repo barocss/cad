@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.70] - 2026-12-22
+
+### B-Rep, Projection & Mesh-to-CAD Fixes
+- **Multi-Ring Planar Face Crossing-Chord Repair** (#5013, closes #5010): Added `matchesMultiRingPolygonBoundary` and enabled `requestMultiRingCrossingChordSplits` for hole-containing planar faces during tessellation/filleting, plus distinct cylindrical triangulation error messages.
+- **Slanted Orthogonal Stepped Section Views** (#5013, closes #5009): Removed cardinal-axis snapping in `createSteppedSectionView` so rotated orthogonal stepped paths generate accurate `cutSolids` and hatches, while non-orthogonal bends throw `STEPPED_SECTION_NON_ORTHOGONAL_PATH`.
+- **Disjoint Intersection Empty B-Rep Contract** (#5013, closes #5007): Added `EMPTY_RESULT` error reason and `allowEmpty` option to `checkBrep`, `brepMassProperties`, and `booleanAnalytic`.
+- **Bounded Noisy STL-to-STEP Pre-Repair** (#5013, closes #5003): Added localized bounded self-intersection repair in `preprocessMesh` / `convertMeshToCad` so `0.05 mm` scan-noisy STLs reconstruct cleanly while deeply self-intersecting meshes still refuse with `SELF_INTERSECTING_MESH`.
+
 ## [0.5.69] - 2026-12-22
 
 ### Mesh Decimation Quality
