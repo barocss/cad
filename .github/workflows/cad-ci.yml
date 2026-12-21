@@ -22,6 +22,7 @@ jobs:
       run_libs_build: ${{ steps.affected.outputs.run_libs_build }}
       run_tests: ${{ steps.affected.outputs.run_tests }}
       run_projection: ${{ steps.affected.outputs.run_projection }}
+      run_release_check: ${{ steps.affected.outputs.run_release_check }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +35,78 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_SHA: ${{ github.sha }}
         run: node scripts/ci-affected.mjs --github-output "$GITHUB_OUTPUT"
+
+  release-check:
+    needs: changes
+    if: needs.changes.outputs.run_release_check == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: Verify lockstep release manifests, version constants & CHANGELOG entry
+        run: |
+          VER="$(node -p "JSON.parse(require('node:fs').readFileSync('packages/barocss-cad/package.json', 'utf8')).version")"
+          node scripts/release-notes.mjs --check --tag "v${VER}"
+          node scripts/check-release-pack.mjs
+          node -e "
+            const fs = require('node:fs');
+            const ver = process.argv[1];
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+            if (!changelog.includes('[' + ver + ']') && !changelog.includes(' ' + ver)) {
+              console.error('CHANGELOG.md is missing an entry for version ' + ver);
+              process.exit(1);
+            }
+            const jsonChecks = [
+              'plugin.json',
+              '.claude-plugin/plugin.json',
+              '.codex-plugin/plugin.json',
+              '.github/plugin/plugin.json',
+            ];
+            for (const rel of jsonChecks) {
+              if (!fs.existsSync(rel)) continue;
+              const got = JSON.parse(fs.readFileSync(rel, 'utf8')).version;
+              if (got !== ver) {
+                console.error(rel + ' version mismatch: expected ' + ver + ', got ' + got);
+                process.exit(1);
+              }
+            }
+            if (fs.existsSync('.claude-plugin/marketplace.json')) {
+              const mp = JSON.parse(fs.readFileSync('.claude-plugin/marketplace.json', 'utf8'));
+              const mpVers = [mp.metadata?.version, ...(mp.plugins ?? []).map(p => p.version)].filter(Boolean);
+              for (const got of mpVers) {
+                if (got !== ver) {
+                  console.error('.claude-plugin/marketplace.json version mismatch: expected ' + ver + ', got ' + got);
+                  process.exit(1);
+                }
+              }
+            }
+            const tsConstantFiles = [
+              'packages/barocss-cad/src/features/library.ts',
+              'packages/barocss-cad-cli/src/mcp.ts',
+              'packages/barocss-cad-model/src/engine/trustedCache.ts',
+              'packages/barocss-cad-frames/src/plugin-v3.ts',
+              'packages/barocss-cad-parts/src/plugin-v3.ts',
+              'packages/barocss-cad-sheet/src/plugin-v3.ts',
+              'packages/barocss-plugin-ai-diff/src/plugin.ts',
+              'packages/barocss-plugin-convergent-mesh/src/plugin.ts',
+              'packages/barocss-plugin-lattice-3mf/src/plugin.ts',
+              'packages/barocss-plugin-mold-plastics/src/plugin.ts',
+              'packages/barocss-plugin-plm-streaming/src/plugin.ts',
+              'packages/barocss-plugin-vcarve-text/src/plugin.ts',
+            ];
+            for (const rel of tsConstantFiles) {
+              if (!fs.existsSync(rel)) continue;
+              const src = fs.readFileSync(rel, 'utf8');
+              if (!src.includes(\"'\" + ver + \"'\") && !src.includes('\"' + ver + '\"')) {
+                console.error(rel + ' is missing lockstep version literal ' + ver);
+                process.exit(1);
+              }
+            }
+            console.log('release-check OK: verified CHANGELOG.md, plugin manifests, and version constants at v' + ver);
+          " "${VER}"
 
   type-check:
     needs: changes
