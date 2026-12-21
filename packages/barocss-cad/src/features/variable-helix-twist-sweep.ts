@@ -6,7 +6,7 @@ import type { Curve, Point, Surface } from '../types.js';
 import { BarocssError } from '../core/barocss-error.js';
 import { evalSafeExpressionAst, parseSafeExpression, type SafeExprAst } from '../core/safe-expression.js';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { evaluateSurfaceD1 } from '../core/derivatives.js';
+import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import {
   buildBrep,
   checkBrep,
@@ -476,6 +476,44 @@ function sweepTransportRmf(
     : helixOrthonormalBasis(T).u;
 }
 
+function sweepEvalSurfaceD1Safe(surface: Surface, u: number, v: number) {
+  const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
+  const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
+  return evaluateSurfaceD1(surface, su, sv);
+}
+
+function sweepFindClosedTwistShift(
+  profPts: readonly PlainPoint[],
+  twistDeltaRad: number,
+  maxProfRadius: number,
+): number | null {
+  const twoPi = 2 * Math.PI;
+  const delta = ((twistDeltaRad % twoPi) + twoPi) % twoPi;
+  if (Math.min(delta, twoPi - delta) <= 1e-4) {
+    return 0;
+  }
+  const nProf = profPts.length;
+  const c = Math.cos(delta);
+  const s = Math.sin(delta);
+  const tol = 1e-4 * Math.max(1e-6, maxProfRadius);
+  for (let shift = 1; shift < nProf; shift++) {
+    let allMatch = true;
+    for (let k = 0; k < nProf; k++) {
+      const x = profPts[k][0];
+      const y = profPts[k][1];
+      const rx = x * c - y * s;
+      const ry = x * s + y * c;
+      const target = profPts[(k + shift) % nProf];
+      if (Math.hypot(rx - target[0], ry - target[1]) > tol) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return shift;
+  }
+  return null;
+}
+
 function sweepGuideNormalAtPoint(
   guide: Surface,
   target: PlainPoint,
@@ -526,7 +564,7 @@ function sweepGuideNormalAtPoint(
   const spanU = Math.max(uMax - uMin, 1e-12);
   const spanV = Math.max(vMax - vMin, 1e-12);
   for (let iter = 0; iter < 8; iter++) {
-    const d1 = evaluateSurfaceD1(guide, bestU, bestV);
+    const d1 = sweepEvalSurfaceD1Safe(guide, bestU, bestV);
     const rx = d1.point[0] - target[0];
     const ry = d1.point[1] - target[1];
     const rz = d1.point[2] - target[2];
@@ -570,12 +608,12 @@ function sweepGuideNormalAtPoint(
     if (!improved) break;
   }
 
-  const d1Final = evaluateSurfaceD1(guide, bestU, bestV);
+  const d1Final = sweepEvalSurfaceD1Safe(guide, bestU, bestV);
   let crossN = sweepCross(d1Final.du, d1Final.dv);
   if (Math.hypot(crossN[0], crossN[1], crossN[2]) <= 1e-12) {
     const nudgeU = bestU + (0.5 * (uMin + uMax) - bestU) * 1e-4;
     const nudgeV = bestV + (0.5 * (vMin + vMax) - bestV) * 1e-4;
-    const d1Nudge = evaluateSurfaceD1(guide, nudgeU, nudgeV);
+    const d1Nudge = sweepEvalSurfaceD1Safe(guide, nudgeU, nudgeV);
     crossN = sweepCross(d1Nudge.du, d1Nudge.dv);
   }
   return { normal: sweepNormalize(crossN), u: bestU, v: bestV };
@@ -666,6 +704,11 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
 
   const profPts = sweepBuildProfile2D(req.profile);
   const nProf = profPts.length;
+  let maxProfRadius = 1;
+  for (let k = 0; k < nProf; k++) {
+    const r = Math.hypot(profPts[k][0], profPts[k][1]);
+    if (r > maxProfRadius) maxProfRadius = r;
+  }
   const twistStartRad = sweepEvalTwistRad(req.twistLaw, 0, twistAst);
   const twistMidRad = sweepEvalTwistRad(req.twistLaw, 0.5, twistAst);
   const twistEndRad = sweepEvalTwistRad(req.twistLaw, 1, twistAst);
@@ -683,6 +726,18 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   const isClosedSpine =
     Math.hypot(pSpine1[0] - pSpine0[0], pSpine1[1] - pSpine0[1], pSpine1[2] - pSpine0[2]) <= 1e-6;
   const segCount = isClosedSpine ? stationCount : stationCount - 1;
+
+  let closeShift = 0;
+  if (isClosedSpine) {
+    if (Math.abs(endScale - startScale) > 1e-6) {
+      helixFail('Closed spine sweep requires startScale === endScale for periodic closure');
+    }
+    const matchedShift = sweepFindClosedTwistShift(profPts, twistEndRad - twistStartRad, maxProfRadius);
+    if (matchedShift === null) {
+      helixFail('Closed spine twist span must be a multiple of 360° or match a rotational symmetry of the 2D profile');
+    }
+    closeShift = matchedShift;
+  }
 
   const spinePts: PlainPoint[] = [];
   const tangents: PlainPoint[] = [];
@@ -793,11 +848,6 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   }
 
   const rings: PlainPoint[][] = [];
-  let maxProfRadius = 1;
-  for (let k = 0; k < nProf; k++) {
-    const r = Math.hypot(profPts[k][0], profPts[k][1]);
-    if (r > maxProfRadius) maxProfRadius = r;
-  }
 
   let profArea2D = 0;
   for (let k = 0; k < nProf; k++) {
@@ -865,12 +915,14 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   }
   for (let i = 0; i < segCount; i++) {
     const iNext = (i + 1) % stationCount;
+    const shift = isClosedSpine && i === stationCount - 1 ? closeShift : 0;
     for (let k = 0; k < nProf; k++) {
+      const kTarget = (k + shift) % nProf;
       const eid = `el_${i}_${k}`;
       edges.push({
         id: eid,
-        vertices: [`v_${i}_${k}`, `v_${iNext}_${k}`],
-        curve: lineCurve(`${bodyId}_${eid}`, rings[i][k], rings[iNext][k]),
+        vertices: [`v_${i}_${k}`, `v_${iNext}_${kTarget}`],
+        curve: lineCurve(`${bodyId}_${eid}`, rings[i][k], rings[iNext][kTarget]),
       });
     }
   }
@@ -878,12 +930,15 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
   const faces: BrepFaceInput[] = [];
   for (let i = 0; i < segCount; i++) {
     const iNext = (i + 1) % stationCount;
+    const shift = isClosedSpine && i === stationCount - 1 ? closeShift : 0;
     for (let k = 0; k < nProf; k++) {
       const kn = (k + 1) % nProf;
+      const kTarget = (k + shift) % nProf;
+      const knTarget = (kn + shift) % nProf;
       const p00 = rings[i][k];
       const p10 = rings[i][kn];
-      const p11 = rings[iNext][kn];
-      const p01 = rings[iNext][k];
+      const p11 = rings[iNext][knTarget];
+      const p01 = rings[iNext][kTarget];
       const fid = `wall_${i}_${k}`;
       faces.push({
         id: fid,
@@ -895,7 +950,7 @@ export function buildTwistLawSweepSolid(req: TwistLawSweepRequest): TwistLawSwee
             uses: [
               { edge: `er_${i}_${k}`, sense: 'forward' },
               { edge: `el_${i}_${kn}`, sense: 'forward' },
-              { edge: `er_${iNext}_${k}`, sense: 'reversed' },
+              { edge: `er_${iNext}_${kTarget}`, sense: 'reversed' },
               { edge: `el_${i}_${k}`, sense: 'reversed' },
             ],
           },
