@@ -691,7 +691,7 @@ export interface FitOutcome<M extends RegionModel> {
   readonly normalRmsErr: number;
 }
 
-/** 2D algebraic Kasa + Gauss-Newton geometric circle fit. */
+/** 2D algebraic Pratt (with Kasa fallback) + Gauss-Newton geometric circle fit (unbiased on partial 90° fillet arcs). */
 export function fitCircle2D(pts: readonly [number, number][]): { cx: number; cy: number; radius: number } | null {
   const n = pts.length;
   if (n < 3) return null;
@@ -699,20 +699,56 @@ export function fitCircle2D(pts: readonly [number, number][]): { cx: number; cy:
   for (const [x, y] of pts) { mx += x; my += y; }
   mx /= n; my /= n;
 
-  // Algebraic Kasa fit on shifted coords
-  let sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
+  // Algebraic Pratt fit on shifted coords (B^2 + C^2 - 4AD = 1 gradient constraint prevents partial-arc shrinkage bias)
+  let mxx = 0, mxy = 0, myy = 0, mxz = 0, myz = 0, mzz = 0;
   for (const [px, py] of pts) {
     const x = px - mx, y = py - my, z = x * x + y * y;
-    sxx += x * x; sxy += x * y; syy += y * y;
-    sxz += x * z; syz += y * z;
+    mxx += x * x; mxy += x * y; myy += y * y;
+    mxz += x * z; myz += y * z; mzz += z * z;
   }
-  const sol = solveLinear([[2 * sxx, 2 * sxy], [2 * sxy, 2 * syy]], [sxz, syz]);
-  if (!sol) return null;
-  let cx = mx + sol[0], cy = my + sol[1];
-  let r2 = 0;
-  for (const [px, py] of pts) r2 += (px - cx) ** 2 + (py - cy) ** 2;
-  let radius = Math.sqrt(r2 / n);
-  if (!(radius > 1e-6 && Number.isFinite(radius))) return null;
+  const sxx = mxx, sxy = mxy, syy = myy, sxz = mxz, syz = myz;
+  mxx /= n; mxy /= n; myy /= n; mxz /= n; myz /= n; mzz /= n;
+
+  let cx = NaN, cy = NaN, radius = NaN;
+  const mz = mxx + myy;
+  const covXY = mxx * myy - mxy * mxy;
+  const varZ = mzz - mz * mz;
+  const a2 = 4 * covXY - 3 * mz * mz - mzz;
+  const a1 = varZ * mz + 4 * covXY * mz - mxz * mxz - myz * myz;
+  const a0 = mxz * (mxz * myy - myz * mxy) + myz * (myz * mxx - mxz * mxy) - varZ * covXY;
+  let eta = 0;
+  for (let it = 0; it < 20; it++) {
+    const yVal = a0 + eta * (a1 + eta * (a2 + 4 * eta * eta));
+    const dy = a1 + eta * (2 * a2 + 16 * eta * eta);
+    if (Math.abs(dy) < 1e-18) break;
+    const next = eta - yVal / dy;
+    if (!Number.isFinite(next)) break;
+    if (Math.abs(next - eta) < 1e-12) { eta = next < 0 ? 0 : next; break; }
+    eta = next < 0 ? 0 : next;
+  }
+  const detPratt = eta * eta - eta * mz + covXY;
+  if (Math.abs(detPratt) > 1e-14) {
+    const xLoc = (mxz * (myy - eta) - myz * mxy) / (2 * detPratt);
+    const yLoc = (myz * (mxx - eta) - mxz * mxy) / (2 * detPratt);
+    const rPratt = Math.sqrt(Math.max(0, xLoc * xLoc + yLoc * yLoc + mz + 2 * eta));
+    if (rPratt > 1e-6 && Number.isFinite(rPratt)) {
+      cx = mx + xLoc;
+      cy = my + yLoc;
+      radius = rPratt;
+    }
+  }
+
+  // Fallback to algebraic Kasa if Pratt pencil was nearly collinear
+  if (!Number.isFinite(radius) || !(radius > 1e-6)) {
+    const sol = solveLinear([[2 * sxx, 2 * sxy], [2 * sxy, 2 * syy]], [sxz, syz]);
+    if (!sol) return null;
+    cx = mx + sol[0];
+    cy = my + sol[1];
+    let r2 = 0;
+    for (const [px, py] of pts) r2 += (px - cx) ** 2 + (py - cy) ** 2;
+    radius = Math.sqrt(r2 / n);
+    if (!(radius > 1e-6 && Number.isFinite(radius))) return null;
+  }
 
   // Gauss-Newton refinement minimizing sum (dist_i - R)^2
   for (let iter = 0; iter < 15; iter++) {

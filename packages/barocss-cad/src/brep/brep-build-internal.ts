@@ -170,11 +170,102 @@ export function growEdgeTolerance(
 /** A straight edge curve between two points, domain [0, 1]. */
 export const lineCurve = (id: string, a: Point, b: Point): Curve => ({ kind: 'curve', id, degree: 1, knots: [0, 0, 1, 1], controlPoints: [[...a] as Point, [...b] as Point], weights: [1, 1] });
 
-/** Several B-reps (with disjoint ids) as one B-rep holding all of their bodies. */
+function brepHasAnySeenId(b: Brep, seen: ReadonlySet<string>): boolean {
+  for (let i = 0; i < b.bodies.length; i++) if (seen.has(b.bodies[i].id)) return true;
+  for (let i = 0; i < b.shells.length; i++) if (seen.has(b.shells[i].id)) return true;
+  for (let i = 0; i < b.faces.length; i++) if (seen.has(b.faces[i].id)) return true;
+  for (let i = 0; i < b.loops.length; i++) if (seen.has(b.loops[i].id)) return true;
+  for (let i = 0; i < b.coedges.length; i++) if (seen.has(b.coedges[i].id)) return true;
+  for (let i = 0; i < b.edges.length; i++) if (seen.has(b.edges[i].id)) return true;
+  for (let i = 0; i < b.vertices.length; i++) if (seen.has(b.vertices[i].id)) return true;
+  return false;
+}
+
+function registerBrepIds(b: Brep, seen: Set<string>): void {
+  for (let i = 0; i < b.bodies.length; i++) seen.add(b.bodies[i].id);
+  for (let i = 0; i < b.shells.length; i++) seen.add(b.shells[i].id);
+  for (let i = 0; i < b.faces.length; i++) seen.add(b.faces[i].id);
+  for (let i = 0; i < b.loops.length; i++) seen.add(b.loops[i].id);
+  for (let i = 0; i < b.coedges.length; i++) seen.add(b.coedges[i].id);
+  for (let i = 0; i < b.edges.length; i++) seen.add(b.edges[i].id);
+  for (let i = 0; i < b.vertices.length; i++) seen.add(b.vertices[i].id);
+}
+
+function prefixCollidingBrepIds(b: Brep, prefix: string): Brep {
+  const ownIds = new Set<string>();
+  registerBrepIds(b, ownIds);
+  const mapRef = (id: string): string => (ownIds.has(id) ? prefix + id : id);
+  const lineage: BrepLineageTable | undefined = b.lineage
+    ? {
+        ...b.lineage,
+        entries: b.lineage.entries.map(e => ({
+          ...e,
+          sourceEntityIds: e.sourceEntityIds.map(mapRef),
+          targetEntityIds: e.targetEntityIds.map(mapRef),
+        })),
+      }
+    : undefined;
+  return {
+    ...b,
+    bodies: b.bodies.map(bd => ({ ...bd, id: prefix + bd.id, shells: bd.shells.map(s => prefix + s) })),
+    shells: b.shells.map(sh => ({ ...sh, id: prefix + sh.id, body: prefix + sh.body, faces: sh.faces.map(f => prefix + f) })),
+    faces: b.faces.map(fc => ({ ...fc, id: prefix + fc.id, shell: prefix + fc.shell, loops: fc.loops.map(l => prefix + l) })),
+    loops: b.loops.map(lp => ({ ...lp, id: prefix + lp.id, face: prefix + lp.face, coedges: lp.coedges.map(c => prefix + c) })),
+    coedges: b.coedges.map(ce => ({
+      ...ce,
+      id: prefix + ce.id,
+      edge: prefix + ce.edge,
+      loop: prefix + ce.loop,
+      next: prefix + ce.next,
+      prev: prefix + ce.prev,
+      twin: ce.twin === null ? null : prefix + ce.twin,
+    })),
+    edges: b.edges.map(ed => ({ ...ed, id: prefix + ed.id, vertices: [prefix + ed.vertices[0], prefix + ed.vertices[1]] as const })),
+    vertices: b.vertices.map(vx => ({ ...vx, id: prefix + vx.id })),
+    ...(lineage ? { lineage } : {}),
+  };
+}
+
+/**
+ * Several B-reps merged into one B-rep holding all of their bodies.
+ * Automatically re-namespaces colliding topology IDs (while preserving semantic `.name` labels and
+ * allocating fresh `BrepFace` records so WeakMap caches such as `frozenFaceCache` never alias across inputs).
+ */
 export function mergeBreps(breps: readonly Brep[], source: Brep['source']): Brep {
-  const lineage = mergeLineageTables(...breps.map(b => b.lineage));
+  let normalized: readonly Brep[] = breps;
+  if (breps.length > 1) {
+    const seen = new Set<string>();
+    const baseTag = typeof source === 'object' && source !== null && 'id' in source && typeof source.id === 'string' && source.id.length > 0
+      ? source.id
+      : 'merged';
+    let cloned: Brep[] | null = null;
+    for (let bi = 0; bi < breps.length; bi++) {
+      const cur = breps[bi];
+      if (bi > 0 && brepHasAnySeenId(cur, seen)) {
+        if (!cloned) cloned = breps.slice(0, bi);
+        let attempt = 0;
+        let pfx = `${baseTag}_m${bi}:`;
+        while (
+          (cur.bodies.length > 0 && seen.has(pfx + cur.bodies[0].id)) ||
+          (cur.faces.length > 0 && seen.has(pfx + cur.faces[0].id)) ||
+          (cur.vertices.length > 0 && seen.has(pfx + cur.vertices[0].id))
+        ) {
+          attempt++;
+          pfx = `${baseTag}_m${bi}_${attempt}:`;
+        }
+        const renamed = prefixCollidingBrepIds(cur, pfx);
+        registerBrepIds(renamed, seen);
+        cloned.push(renamed);
+      } else {
+        registerBrepIds(cur, seen);
+        if (cloned) cloned.push(cur);
+      }
+    }
+    if (cloned) normalized = cloned;
+  }
+  const lineage = mergeLineageTables(...normalized.map(b => b.lineage));
   return { format: 'barocss-brep', version: 0, lengthUnit: 'mm', source,
-    bodies: breps.flatMap(b => b.bodies), shells: breps.flatMap(b => b.shells), faces: breps.flatMap(b => b.faces), loops: breps.flatMap(b => b.loops),
-    coedges: breps.flatMap(b => b.coedges), edges: breps.flatMap(b => b.edges), vertices: breps.flatMap(b => b.vertices),
+    bodies: normalized.flatMap(b => b.bodies), shells: normalized.flatMap(b => b.shells), faces: normalized.flatMap(b => b.faces), loops: normalized.flatMap(b => b.loops),
+    coedges: normalized.flatMap(b => b.coedges), edges: normalized.flatMap(b => b.edges), vertices: normalized.flatMap(b => b.vertices),
     ...(lineage ? { lineage } : {}) };
 }
