@@ -4,6 +4,7 @@ import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { analyticOfFace, type AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
 import type { Brep, BrepCoedge, BrepEdge, BrepFace, BrepLoop } from './brep-core.js';
+import { tessellateBrepWithParameters } from './brep-tessellate.js';
 
 export type SemanticTnpEntityKind = 'face' | 'edge';
 
@@ -111,6 +112,7 @@ export interface SemanticTnpBatchHealResult {
 }
 
 interface BrepTopologyIndex {
+  readonly brep: Brep;
   readonly min: Point;
   readonly max: Point;
   readonly diagonalMM: number;
@@ -196,6 +198,7 @@ function buildBrepTopologyIndex(brep: Brep): BrepTopologyIndex {
   }
 
   return {
+    brep,
     min,
     max,
     diagonalMM,
@@ -281,6 +284,7 @@ function estimateFaceAreaAndCentroid(
 
   if (face.surface.kind === 'facets') {
     const pos = face.surface.positions;
+    const idx = face.surface.indices;
     const count = Math.floor(pos.length / 3);
     let centroid: Point = [0, 0, 0];
     let areaMM2 = 0;
@@ -293,7 +297,22 @@ function estimateFaceAreaAndCentroid(
       }
       centroid = [sx / count, sy / count, sz / count];
     }
-    if (loopPolys.length > 0) {
+    // Exact mesh triangle area sum (and area-weighted centroid) so concavity and inner holes are exact (#5011).
+    let ax = 0, ay = 0, az = 0;
+    for (let t = 0; t + 2 < idx.length; t += 3) {
+      const ia = idx[t] * 3, ib = idx[t + 1] * 3, ic = idx[t + 2] * 3;
+      if (ia + 2 >= pos.length || ib + 2 >= pos.length || ic + 2 >= pos.length) continue;
+      const ux = pos[ib] - pos[ia], uy = pos[ib + 1] - pos[ia + 1], uz = pos[ib + 2] - pos[ia + 2];
+      const vx = pos[ic] - pos[ia], vy = pos[ic + 1] - pos[ia + 1], vz = pos[ic + 2] - pos[ia + 2];
+      const triArea = 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+      areaMM2 += triArea;
+      ax += ((pos[ia] + pos[ib] + pos[ic]) / 3) * triArea;
+      ay += ((pos[ia + 1] + pos[ib + 1] + pos[ic + 1]) / 3) * triArea;
+      az += ((pos[ia + 2] + pos[ib + 2] + pos[ic + 2]) / 3) * triArea;
+    }
+    if (areaMM2 > 1e-12) {
+      centroid = [ax / areaMM2, ay / areaMM2, az / areaMM2];
+    } else if (loopPolys.length > 0) {
       const outer = loopPolys[0].poly;
       const anchor = outer[0];
       for (let i = 1; i < outer.length - 1; i++) {
@@ -367,14 +386,30 @@ function estimateFaceAreaAndCentroid(
     }
   }
 
-  // Curved surfaces: arc-length-weighted trimmed boundary centroid when non-degenerate loops exist
-  // (keeps split curved sub-faces distinct while preserving exact axial center on seam-split bores/bosses).
+  // Curved surfaces: compute area from single-face tessellation (respecting surface curvature and inner holes, #5011)
+  // and arc-length-weighted trimmed boundary centroid when non-degenerate loops exist.
   let areaMM2 = 0;
-  if (loopPolys.length > 0) {
-    const outer = loopPolys[0].poly;
-    const anchor = outer[0];
-    for (let i = 1; i < outer.length - 1; i++) {
-      areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+  try {
+    const { mesh } = tessellateBrepWithParameters(index.brep, { segmentsPerQuarter: 16 }, new Set([face.id]));
+    const mf = mesh.faces.find(f => f.faceId === face.id);
+    if (mf && mf.indexCount >= 3) {
+      const pos = mesh.positions, ix = mesh.indices;
+      const end = mf.indexOffset + mf.indexCount;
+      for (let t = mf.indexOffset; t + 2 < end; t += 3) {
+        const ia = ix[t] * 3, ib = ix[t + 1] * 3, ic = ix[t + 2] * 3;
+        const ux = pos[ib] - pos[ia], uy = pos[ib + 1] - pos[ia + 1], uz = pos[ib + 2] - pos[ia + 2];
+        const vx = pos[ic] - pos[ia], vy = pos[ic + 1] - pos[ia + 1], vz = pos[ic + 2] - pos[ia + 2];
+        areaMM2 += 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+      }
+    }
+  } catch {
+    // Fallback to chord fan only when a malformed/un-tessellatable face cannot be meshed.
+    if (loopPolys.length > 0) {
+      const outer = loopPolys[0].poly;
+      const anchor = outer[0];
+      for (let i = 1; i < outer.length - 1; i++) {
+        areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+      }
     }
   }
   let centroid: Point;
