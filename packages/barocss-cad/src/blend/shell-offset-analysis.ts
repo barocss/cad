@@ -73,6 +73,199 @@ export interface ApproximateOffsetResult {
   readonly folded: boolean;
 }
 
+function isPolynomialUnitWeightSurface(S: Surface): boolean {
+  for (let i = 0; i < S.weights.length; i++) {
+    const row = S.weights[i];
+    for (let j = 0; j < row.length; j++) {
+      if (row[j] !== 1) return false;
+    }
+  }
+  return true;
+}
+
+function fastPolynomialPrincipalCurvatures(S: Surface, uIn: number, vIn: number): [number, number] | null {
+  const p = S.degreeU;
+  const q = S.degreeV;
+  const nU = S.controlPoints.length;
+  const nV = nU > 0 ? S.controlPoints[0].length : 0;
+  if (nU === 0 || nV === 0) return null;
+  const u0 = S.knotsU[p], u1 = S.knotsU[nU];
+  const v0 = S.knotsV[q], v1 = S.knotsV[nV];
+  const epsU = 1e-12 * Math.max(1, u1 - u0);
+  const epsV = 1e-12 * Math.max(1, v1 - v0);
+  const u = Math.min(u1 - epsU, Math.max(u0, uIn));
+  const v = Math.min(v1 - epsV, Math.max(v0, vIn));
+
+  const bu = bsplineBasisDers(S.knotsU, p, nU, u, 2);
+  const bv = bsplineBasisDers(S.knotsV, q, nV, v, 2);
+  const nu0Arr = bu.ders[0], nu1Arr = bu.ders[1], nu2Arr = bu.ders[2];
+  const nv0Arr = bv.ders[0], nv1Arr = bv.ders[1], nv2Arr = bv.ders[2];
+
+  let Sux = 0, Suy = 0, Suz = 0;
+  let Svx = 0, Svy = 0, Svz = 0;
+  let Suux = 0, Suuy = 0, Suuz = 0;
+  let Suvx = 0, Suvy = 0, Suvz = 0;
+  let Svvx = 0, Svvy = 0, Svvz = 0;
+
+  for (let a = 0; a <= p; a++) {
+    const row = S.controlPoints[bu.span - p + a];
+    const nu0 = nu0Arr[a];
+    const nu1 = nu1Arr ? nu1Arr[a] : 0;
+    const nu2 = nu2Arr ? nu2Arr[a] : 0;
+    for (let b = 0; b <= q; b++) {
+      const pt = row[bv.span - q + b];
+      const nv0 = nv0Arr[b];
+      const nv1 = nv1Arr ? nv1Arr[b] : 0;
+      const nv2 = nv2Arr ? nv2Arr[b] : 0;
+      const px = pt[0], py = pt[1], pz = pt[2];
+
+      const w10 = nu1 * nv0, w01 = nu0 * nv1;
+      const w20 = nu2 * nv0, w11 = nu1 * nv1, w02 = nu0 * nv2;
+      Sux += w10 * px; Suy += w10 * py; Suz += w10 * pz;
+      Svx += w01 * px; Svy += w01 * py; Svz += w01 * pz;
+      Suux += w20 * px; Suuy += w20 * py; Suuz += w20 * pz;
+      Suvx += w11 * px; Suvy += w11 * py; Suvz += w11 * pz;
+      Svvx += w02 * px; Svvy += w02 * py; Svvz += w02 * pz;
+    }
+  }
+
+  const nx = Suy * Svz - Suz * Svy;
+  const ny = Suz * Svx - Sux * Svz;
+  const nz = Sux * Svy - Suy * Svx;
+  const nl = Math.hypot(nx, ny, nz);
+  if (!(nl > 1e-15)) return null;
+  const invN = 1 / nl;
+  const ux = nx * invN, uy = ny * invN, uz = nz * invN;
+
+  const E = Sux * Sux + Suy * Suy + Suz * Suz;
+  const F = Sux * Svx + Suy * Svy + Suz * Svz;
+  const G = Svx * Svx + Svy * Svy + Svz * Svz;
+  const denom = E * G - F * F;
+  if (!(denom > 1e-18)) return null;
+  const L = Suux * ux + Suuy * uy + Suuz * uz;
+  const M = Suvx * ux + Suvy * uy + Suvz * uz;
+  const N = Svvx * ux + Svvy * uy + Svvz * uz;
+
+  const K = (L * N - M * M) / denom;
+  const H = (E * N - 2 * F * M + G * L) / (2 * denom);
+  const disc = Math.sqrt(Math.max(0, H * H - K));
+  return [H + disc, H - disc];
+}
+
+function collectAdaptiveSeedParams(minP: number, maxP: number, knots: readonly number[], degree: number, baseGrid: number): number[] {
+  const span = maxP - minP;
+  if (!(span > 0)) return [minP];
+  const samples: number[] = [];
+  for (let i = 0; i < baseGrid; i++) {
+    samples.push(minP + span * ((i + 0.5) / baseGrid));
+  }
+  // Include interior knot-span midpoints so localized narrow B-spline ridges never hide between uniform samples
+  const endIdx = knots.length - degree - 1;
+  for (let k = degree; k < endIdx; k++) {
+    const ka = knots[k], kb = knots[k + 1];
+    if (kb - ka > 1e-9 * span) {
+      samples.push(0.5 * (ka + kb));
+    }
+  }
+  samples.sort((a, b) => a - b);
+  const deduped: number[] = [];
+  const minGap = 1e-4 * span;
+  for (let i = 0; i < samples.length; i++) {
+    if (deduped.length === 0 || samples[i] - deduped[deduped.length - 1] > minGap) {
+      deduped.push(samples[i]);
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Multi-start Adaptive Focal-Sheet Principal-Curvature Search:
+ * Combines a knot-span-aware UV lattice with top-K multi-start pattern-search hill climbing
+ * to isolate the true global maximum directional principal curvature `max_{u,v} (dirSign * k_i(u,v))`.
+ * Prevents off-grid freeform NURBS curvature ridges from slipping past `analyzeShellFeasibility`.
+ */
+function maxDirectionalSurfaceCurvature(S: Surface, dirSign: number): number {
+  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
+  const spanU = u1 - u0;
+  const spanV = v1 - v0;
+  if (!(spanU > 0) || !(spanV > 0) || dirSign === 0) return 0;
+
+  const isPoly = isPolynomialUnitWeightSurface(S);
+  const baseGrid = isPoly ? 23 : 15;
+  const topK = isPoly ? 6 : 4;
+  const refineSteps = isPoly ? 12 : 9;
+  const padU = 5e-4 * spanU;
+  const padV = 5e-4 * spanV;
+  const loU = u0 + padU, hiU = u1 - padU;
+  const loV = v0 + padV, hiV = v1 - padV;
+
+  const evalDirK = (u: number, v: number): number => {
+    const uc = Math.min(hiU, Math.max(loU, u));
+    const vc = Math.min(hiV, Math.max(loV, v));
+    if (isPoly) {
+      const ks = fastPolynomialPrincipalCurvatures(S, uc, vc);
+      if (!ks) return 0;
+      return Math.max(0, dirSign * ks[0], dirSign * ks[1]);
+    }
+    try {
+      const curv = evaluateSurfaceCurvature(S, uc, vc);
+      return Math.max(
+        0,
+        dirSign * curv.principalCurvaturesPer[0],
+        dirSign * curv.principalCurvaturesPer[1],
+      );
+    } catch {
+      return 0;
+    }
+  };
+
+  const uSeeds = collectAdaptiveSeedParams(u0, u1, S.knotsU, S.degreeU, baseGrid);
+  const vSeeds = collectAdaptiveSeedParams(v0, v1, S.knotsV, S.degreeV, baseGrid);
+  const candidates: { u: number; v: number; k: number }[] = [];
+  for (let i = 0; i < uSeeds.length; i++) {
+    const u = uSeeds[i];
+    for (let j = 0; j < vSeeds.length; j++) {
+      const v = vSeeds[j];
+      const k = evalDirK(u, v);
+      if (k > 0) candidates.push({ u, v, k });
+    }
+  }
+  if (candidates.length === 0) return 0;
+  candidates.sort((a, b) => b.k - a.k);
+
+  let maxK = candidates[0].k;
+  const dirs: readonly (readonly [number, number])[] = [
+    [1, 0], [-1, 0], [0, 1], [0, -1],
+    [1, 1], [-1, -1], [1, -1], [-1, 1],
+  ];
+  const starts = Math.min(topK, candidates.length);
+  for (let s = 0; s < starts; s++) {
+    let { u, v, k } = candidates[s];
+    let stepU = (0.5 * spanU) / baseGrid;
+    let stepV = (0.5 * spanV) / baseGrid;
+    for (let it = 0; it < refineSteps; it++) {
+      let improved = false;
+      for (let d = 0; d < dirs.length; d++) {
+        const nu = Math.min(hiU, Math.max(loU, u + dirs[d][0] * stepU));
+        const nv = Math.min(hiV, Math.max(loV, v + dirs[d][1] * stepV));
+        const nk = evalDirK(nu, nv);
+        if (nk > k) {
+          u = nu;
+          v = nv;
+          k = nk;
+          improved = true;
+        }
+      }
+      if (!improved) {
+        stepU *= 0.5;
+        stepV *= 0.5;
+      }
+    }
+    if (k > maxK) maxK = k;
+  }
+  return maxK;
+}
+
 function faceMinInwardRadius(face: BrepFace): { readonly kind: ShellFaceOffsetReport['surfaceKind']; readonly minRadiusMM: number } {
   if (face.surface.kind === 'facets') return { kind: 'facet', minRadiusMM: Infinity };
   try {
@@ -92,26 +285,10 @@ function faceMinInwardRadius(face: BrepFace): { readonly kind: ShellFaceOffsetRe
     }
   }
 
-  // Freeform NURBS: sample interior grid with exact native second-fundamental-form curvature.
+  // Freeform NURBS: adaptive focal-sheet search (`-senseSign * k > 0` bends toward `-n_out`).
   const S = face.surface as Surface;
-  const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(S);
   const senseSign = face.sense === 'reversed' ? -1 : 1;
-  let maxInwardK = 0;
-  const G = 7;
-  for (let i = 0; i < G; i++) {
-    const u = u0 + (u1 - u0) * ((i + 0.5) / G);
-    for (let j = 0; j < G; j++) {
-      const v = v0 + (v1 - v0) * ((j + 0.5) / G);
-      try {
-        const curv = evaluateSurfaceCurvature(S, u, v);
-        // Inward offset moves along `-n_out`. Curvature bending toward `-n_out` has `-senseSign * k > 0`.
-        for (const k of curv.principalCurvaturesPer) {
-          const inwardK = -senseSign * k;
-          if (inwardK > maxInwardK) maxInwardK = inwardK;
-        }
-      } catch { /* skip singular pole sample */ }
-    }
-  }
+  const maxInwardK = maxDirectionalSurfaceCurvature(S, -senseSign);
   return { kind: 'nurbs', minRadiusMM: maxInwardK > 1e-9 ? 1 / maxInwardK : Infinity };
 }
 
@@ -310,7 +487,9 @@ export function approximateOffsetSurface(
   const rhsY = new Float64Array(nTotal);
   const rhsZ = new Float64Array(nTotal);
 
-  let maxSameSideK = 0;
+  const maxSameSideK = offsetMM !== 0
+    ? maxDirectionalSurfaceCurvature(surface, Math.sign(offsetMM) * senseSign)
+    : 0;
   for (let i = 0; i < M; i++) {
     const sU = i / (M - 1);
     const u = u0 + (u1 - u0) * sU;
@@ -324,18 +503,6 @@ export function approximateOffsetSurface(
       const n = safeUnitSurfaceNormal(surface, sense, u, v);
       if (!n) throw new BrepError('GEOMETRY', `approximateOffsetSurface: degenerate normal at (${u}, ${v})`);
       const target = add(p, scale(n, offsetMM));
-
-      // Check curvature folding along the offset direction (`sign(offsetMM) * n`).
-      if (offsetMM !== 0 && i > 0 && i < M - 1 && j > 0 && j < M - 1) {
-        try {
-          const curv = evaluateSurfaceCurvature(surface, u, v);
-          const dirSign = Math.sign(offsetMM) * senseSign;
-          for (const k of curv.principalCurvaturesPer) {
-            const effK = dirSign * k;
-            if (effK > maxSameSideK) maxSameSideK = effK;
-          }
-        } catch { /* ignore boundary singularity */ }
-      }
 
       const w = (i === 0 || i === M - 1 || j === 0 || j === M - 1) ? 4 : 1;
       const entries: { idx: number; val: number }[] = [];

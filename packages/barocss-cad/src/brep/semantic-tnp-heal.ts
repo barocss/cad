@@ -31,7 +31,15 @@ export interface SemanticEntityInvariantSignature {
   readonly neighborKinds: readonly string[];
   readonly neighborNormals: readonly Point[];
   readonly adjacentEntityIds: readonly string[];
+  /** Boundary edge IDs bounding a face (`edge ∈ ∂face`), enabling coupled face-edge incidence verification in batch healing. */
+  readonly boundaryEdgeIds?: readonly string[];
+  /** Optional world-space user pick anchor on the entity for co-surface Boolean split island disambiguation. */
+  readonly pickPoint?: Point;
+  /** Optional normalized `[0, 1]^3` pick anchor inside the B-Rep AABB for co-surface split island containment. */
+  readonly relativePickPoint?: Point;
   readonly bounds?: { readonly min: Point; readonly max: Point };
+  /** Normalized `[0, 1]^3` trimmed entity bounding box inside the B-Rep AABB. */
+  readonly relativeBounds?: { readonly min: Point; readonly max: Point };
 }
 
 export interface SemanticTnpScoreBreakdown {
@@ -224,8 +232,13 @@ function estimateEdgeLengthMM(edge: BrepEdge): number {
 function estimateFaceAreaAndCentroid(
   face: BrepFace,
   index: BrepTopologyIndex,
-): { readonly centroid: Point; readonly areaMM2: number; readonly bounds: { readonly min: Point; readonly max: Point } } {
-  const polygon: Point[] = [];
+  desc?: AnalyticSurfaceDescriptor | null,
+): {
+  readonly centroid: Point;
+  readonly areaMM2: number;
+  readonly bounds: { readonly min: Point; readonly max: Point };
+  readonly boundaryEdgeIds: readonly string[];
+} {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   const grow = (p: Point) => {
@@ -236,52 +249,154 @@ function estimateFaceAreaAndCentroid(
     if (p[1] > maxY) maxY = p[1];
     if (p[2] > maxZ) maxZ = p[2];
   };
+
+  const loopPolys: { readonly kind: 'outer' | 'inner'; readonly poly: Point[] }[] = [];
+  const boundaryEdgeSet = new Set<string>();
   for (let li = 0; li < face.loops.length; li++) {
     const lp = index.loopById.get(face.loops[li]);
     if (!lp) continue;
+    const poly: Point[] = [];
     for (let ci = 0; ci < lp.coedges.length; ci++) {
       const coedge = index.coedgeById.get(lp.coedges[ci]);
       if (!coedge) continue;
       const edge = index.edgeById.get(coedge.edge);
       if (!edge) continue;
+      boundaryEdgeSet.add(edge.id);
       const [t0, t1] = curveDomain(edge.curve);
-      const startT = coedge.sense === 'forward' ? t0 : t1;
-      const midT = 0.5 * (t0 + t1);
-      const p0 = evaluateCurve(edge.curve, startT);
-      const pm = evaluateCurve(edge.curve, midT);
-      grow(p0);
-      grow(pm);
-      if (li === 0) {
-        polygon.push(p0, pm);
+      const steps = edge.curve.degree === 1 && edge.curve.controlPoints.length === 2 ? 2 : 8;
+      for (let s = 0; s < steps; s++) {
+        const frac = coedge.sense === 'forward' ? s / steps : 1 - s / steps;
+        const p = evaluateCurve(edge.curve, t0 + (t1 - t0) * frac);
+        grow(p);
+        poly.push(p);
       }
+      const pEnd = evaluateCurve(edge.curve, coedge.sense === 'forward' ? t1 : t0);
+      grow(pEnd);
+    }
+    if (poly.length >= 3) {
+      loopPolys.push({ kind: lp.kind, poly });
     }
   }
-  let areaMM2 = 0;
-  if (polygon.length >= 3) {
-    const anchor = polygon[0];
-    for (let i = 1; i < polygon.length - 1; i++) {
-      areaMM2 += 0.5 * len(cross(sub(polygon[i], anchor), sub(polygon[i + 1], anchor)));
-    }
-  }
+  const boundaryEdgeIds = Array.from(boundaryEdgeSet);
 
-  let centroid: Point;
   if (face.surface.kind === 'facets') {
     const pos = face.surface.positions;
     const count = Math.floor(pos.length / 3);
+    let centroid: Point = [0, 0, 0];
+    let areaMM2 = 0;
     if (count > 0) {
-      let sx = 0;
-      let sy = 0;
-      let sz = 0;
+      let sx = 0, sy = 0, sz = 0;
       for (let i = 0; i < count; i++) {
         const p: Point = [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]];
         grow(p);
-        sx += p[0];
-        sy += p[1];
-        sz += p[2];
+        sx += p[0]; sy += p[1]; sz += p[2];
       }
       centroid = [sx / count, sy / count, sz / count];
+    }
+    if (loopPolys.length > 0) {
+      const outer = loopPolys[0].poly;
+      const anchor = outer[0];
+      for (let i = 1; i < outer.length - 1; i++) {
+        areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+      }
+    }
+    const bounds = Number.isFinite(minX)
+      ? { min: [minX, minY, minZ] as Point, max: [maxX, maxY, maxZ] as Point }
+      : { min: centroid, max: centroid };
+    return { centroid, areaMM2, bounds, boundaryEdgeIds };
+  }
+
+  // Planar faces: exact Signed Green's Theorem over trimmed outer (+) and inner hole (-) loops!
+  // Eliminates untrimmed NURBS `evaluateSurface(0.5, 0.5)` aliasing when Boolean cuts split a face into co-surface islands.
+  let planeNormal: Point | undefined = desc?.kind === 'plane' ? safeUnitPoint(desc.normal) : undefined;
+  if (!planeNormal && !desc && face.surface.kind === 'surface' && face.surface.degreeU === 1 && face.surface.degreeV === 1 && loopPolys.length > 0) {
+    // Newell's polygon normal for degree-(1,1) bilinear planar faces without explicit analytic descriptor
+    const outer = loopPolys[0].poly;
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < outer.length; i++) {
+      const c = outer[i], n = outer[(i + 1) % outer.length];
+      nx += (c[1] - n[1]) * (c[2] + n[2]);
+      ny += (c[2] - n[2]) * (c[0] + n[0]);
+      nz += (c[0] - n[0]) * (c[1] + n[1]);
+    }
+    planeNormal = safeUnitPoint([nx, ny, nz]);
+  }
+
+  if (planeNormal && loopPolys.length > 0) {
+    const refOrigin = loopPolys[0].poly[0];
+    const seed: Point = Math.abs(planeNormal[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const uAx = safeUnitPoint(cross(seed, planeNormal)) ?? [1, 0, 0];
+    const vAx = cross(planeNormal, uAx);
+
+    let totalSignedA = 0;
+    let cx2 = 0;
+    let cy2 = 0;
+    for (let li = 0; li < loopPolys.length; li++) {
+      const lp = loopPolys[li];
+      const nPts = lp.poly.length;
+      let a2 = 0, mx = 0, my = 0;
+      for (let i = 0; i < nPts; i++) {
+        const d0 = sub(lp.poly[i], refOrigin);
+        const d1 = sub(lp.poly[(i + 1) % nPts], refOrigin);
+        const x0 = dot(d0, uAx), y0 = dot(d0, vAx);
+        const x1 = dot(d1, uAx), y1 = dot(d1, vAx);
+        const cr = x0 * y1 - x1 * y0;
+        a2 += cr;
+        mx += (x0 + x1) * cr;
+        my += (y0 + y1) * cr;
+      }
+      const sgn = lp.kind === 'inner' ? -Math.sign(a2 || 1) : Math.sign(a2 || 1);
+      totalSignedA += 0.5 * a2 * sgn;
+      cx2 += (mx / 6) * sgn;
+      cy2 += (my / 6) * sgn;
+    }
+
+    if (Math.abs(totalSignedA) > 1e-9) {
+      const areaMM2 = Math.abs(totalSignedA);
+      const uc = cx2 / totalSignedA;
+      const vc = cy2 / totalSignedA;
+      const centroid: Point = [
+        refOrigin[0] + uAx[0] * uc + vAx[0] * vc,
+        refOrigin[1] + uAx[1] * uc + vAx[1] * vc,
+        refOrigin[2] + uAx[2] * uc + vAx[2] * vc,
+      ];
+      const bounds = Number.isFinite(minX)
+        ? { min: [minX, minY, minZ] as Point, max: [maxX, maxY, maxZ] as Point }
+        : { min: centroid, max: centroid };
+      return { centroid, areaMM2, bounds, boundaryEdgeIds };
+    }
+  }
+
+  // Curved surfaces: arc-length-weighted trimmed boundary centroid when non-degenerate loops exist
+  // (keeps split curved sub-faces distinct while preserving exact axial center on seam-split bores/bosses).
+  let areaMM2 = 0;
+  if (loopPolys.length > 0) {
+    const outer = loopPolys[0].poly;
+    const anchor = outer[0];
+    for (let i = 1; i < outer.length - 1; i++) {
+      areaMM2 += 0.5 * len(cross(sub(outer[i], anchor), sub(outer[i + 1], anchor)));
+    }
+  }
+  let centroid: Point;
+  if (loopPolys.length > 0 && boundaryEdgeIds.length >= 2) {
+    let sx = 0, sy = 0, sz = 0, wSum = 0;
+    for (let li = 0; li < loopPolys.length; li++) {
+      const poly = loopPolys[li].poly;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        const segLen = dist(a, b);
+        sx += 0.5 * (a[0] + b[0]) * segLen;
+        sy += 0.5 * (a[1] + b[1]) * segLen;
+        sz += 0.5 * (a[2] + b[2]) * segLen;
+        wSum += segLen;
+      }
+    }
+    if (wSum > 1e-9) {
+      centroid = [sx / wSum, sy / wSum, sz / wSum];
     } else {
-      centroid = [0, 0, 0];
+      const dom = surfaceDomain(face.surface);
+      centroid = evaluateSurface(face.surface, 0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]));
+      grow(centroid);
     }
   } else {
     const dom = surfaceDomain(face.surface);
@@ -291,7 +406,7 @@ function estimateFaceAreaAndCentroid(
   const bounds = Number.isFinite(minX)
     ? { min: [minX, minY, minZ] as Point, max: [maxX, maxY, maxZ] as Point }
     : { min: centroid, max: centroid };
-  return { centroid, areaMM2, bounds };
+  return { centroid, areaMM2, bounds, boundaryEdgeIds };
 }
 
 function descriptorNormalOrAxis(desc: AnalyticSurfaceDescriptor | null | undefined): Point | undefined {
@@ -365,10 +480,19 @@ export function areCoaxialSeamTwins(
     : Math.abs(axial) <= Math.max(scaleMM * 0.5, 1e-2);
 }
 
-function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex): SemanticEntityInvariantSignature {
+function captureFaceSignatureFromIndex(
+  face: BrepFace,
+  index: BrepTopologyIndex,
+  pickPoint?: Point,
+): SemanticEntityInvariantSignature {
   const desc = analyticOfFace(face);
-  const { centroid, areaMM2, bounds } = estimateFaceAreaAndCentroid(face, index);
+  const { centroid, areaMM2, bounds, boundaryEdgeIds } = estimateFaceAreaAndCentroid(face, index, desc);
   const relativeCentroid = normalizePointToBox(centroid, index.min, index.max);
+  const relativeBounds = {
+    min: normalizePointToBox(bounds.min, index.min, index.max),
+    max: normalizePointToBox(bounds.max, index.min, index.max),
+  };
+  const relativePickPoint = pickPoint ? normalizePointToBox(pickPoint, index.min, index.max) : undefined;
   const surfaceKind = desc ? desc.kind : (face.surface.kind === 'facets' ? 'facet' : 'nurbs');
   const normalOrAxis = descriptorNormalOrAxis(desc);
   const axisOrigin = descriptorAxisOrigin(desc, centroid);
@@ -405,7 +529,11 @@ function captureFaceSignatureFromIndex(face: BrepFace, index: BrepTopologyIndex)
     neighborKinds,
     neighborNormals,
     adjacentEntityIds: adjIds,
+    boundaryEdgeIds,
+    ...(pickPoint ? { pickPoint } : {}),
+    ...(relativePickPoint ? { relativePickPoint } : {}),
     bounds,
+    relativeBounds,
   };
 }
 
@@ -479,13 +607,18 @@ export function captureSemanticEntitySignature(
   brep: Brep,
   kind: SemanticTnpEntityKind,
   entityRef: string,
+  options?: { readonly pickPoint?: Point; readonly relativePickPoint?: Point },
 ): SemanticEntityInvariantSignature | null {
   const index = buildBrepTopologyIndex(brep);
   if (kind === 'face') {
     for (let i = 0; i < brep.faces.length; i++) {
       const f = brep.faces[i];
       if (f.id === entityRef || f.name === entityRef) {
-        return captureFaceSignatureFromIndex(f, index);
+        const sig = captureFaceSignatureFromIndex(f, index, options?.pickPoint);
+        if (options?.relativePickPoint && !sig.relativePickPoint) {
+          return { ...sig, relativePickPoint: options.relativePickPoint };
+        }
+        return sig;
       }
     }
     return null;
@@ -493,7 +626,17 @@ export function captureSemanticEntitySignature(
   for (let i = 0; i < brep.edges.length; i++) {
     const e = brep.edges[i];
     if (e.id === entityRef || e.name === entityRef) {
-      return captureEdgeSignatureFromIndex(e, index);
+      const sig = captureEdgeSignatureFromIndex(e, index);
+      if (options?.pickPoint || options?.relativePickPoint) {
+        const relativePickPoint = options.relativePickPoint
+          ?? (options.pickPoint ? normalizePointToBox(options.pickPoint, index.min, index.max) : undefined);
+        return {
+          ...sig,
+          ...(options.pickPoint ? { pickPoint: options.pickPoint } : {}),
+          ...(relativePickPoint ? { relativePickPoint } : {}),
+        };
+      }
+      return sig;
     }
   }
   return null;
@@ -544,10 +687,12 @@ function edgeNeighborNormalSimilarity(a: readonly Point[], b: readonly Point[], 
   if (a.length === 0 && b.length === 0) return 1;
   if (a.length === 0 || b.length === 0) return 0.5;
   const tiltLimit = Math.max(1, maxTiltDeg);
+  const draftLimit = Math.max(tiltLimit + 17, 32);
   const pairAlign = (u: Point, v: Point): number => {
     const d = Math.max(-1, Math.min(1, dot(u, v)));
     const deg = (Math.acos(d) * 180) / Math.PI;
     if (deg <= tiltLimit) return 0.90 + 0.10 * (1 - deg / tiltLimit);
+    if (deg <= draftLimit) return 0.90 - 0.22 * ((deg - tiltLimit) / (draftLimit - tiltLimit));
     const s = clamp01(0.5 * (d + 1));
     return 0.6 * s * s;
   };
@@ -588,7 +733,22 @@ function scoreSemanticCandidate(
   const relDist = dist(expRel, candRel);
   const relProx = Math.exp(-relDist * 3.0);
   // Calibrated relative-BBox weighting (#3576/#3588): survives uniform resize, non-uniform stretch, and large translation shifts.
-  const centroidProximity = 0.80 * relProx + 0.20 * metricProx;
+  let centroidProximity = 0.80 * relProx + 0.20 * metricProx;
+
+  // When a normalized user pick anchor is captured (`relativePickPoint`) and the candidate carries trimmed
+  // `relativeBounds`, blend trimmed-island containment so co-surface Boolean splits select the island under the pick!
+  if (expected.relativePickPoint && candidate.relativeBounds) {
+    let gap2 = 0;
+    for (let k = 0; k < 3; k++) {
+      const v = expected.relativePickPoint[k];
+      const lo = candidate.relativeBounds.min[k] - 0.02;
+      const hi = candidate.relativeBounds.max[k] + 0.02;
+      if (v < lo) gap2 += (lo - v) * (lo - v);
+      else if (v > hi) gap2 += (v - hi) * (v - hi);
+    }
+    const pickContainment = Math.exp(-6.0 * Math.sqrt(gap2));
+    centroidProximity = 0.55 * centroidProximity + 0.45 * pickContainment;
+  }
 
   let normalAxisAlignment = 0.5;
   if (expected.normalOrAxis && candidate.normalOrAxis) {
@@ -599,8 +759,12 @@ function scoreSemanticCandidate(
       : Math.min(1, Math.abs(rawDot));
     const angleDeg = (Math.acos(signedAlign) * 180) / Math.PI;
     const tiltLimit = Math.max(1, maxTiltDeg);
+    const draftLimit = Math.max(tiltLimit + 17, 32);
     if (angleDeg <= tiltLimit) {
       normalAxisAlignment = 0.90 + 0.10 * (1 - angleDeg / tiltLimit);
+    } else if (angleDeg <= draftLimit) {
+      // Smooth C0 draft ramp (15° -> 32°) so upstream 20°–26° draft insertions survive TNP healing without a 15° cliff.
+      normalAxisAlignment = 0.90 - 0.22 * ((angleDeg - tiltLimit) / (draftLimit - tiltLimit));
     } else {
       const cosFactor = expected.kind === 'face' && expected.surfaceKind === 'plane'
         ? clamp01(0.5 * (signedAlign + 1))
@@ -763,51 +927,29 @@ export function healSemanticSignatureAgainstCandidates(
   const scaleMM = options.scaleMM ?? 10.0;
   const originalRef = signature.entityName ?? signature.entityId;
 
-  // 1. Check exact ID/name match first, guarded by both auto-accept score and positional proximity (#3600)
-  // so a reused ID/name on a distant sibling face/edge cannot silently pass as an exact match.
-  for (let i = 0; i < candidateSignatures.length; i++) {
-    const candSig = candidateSignatures[i];
-    if (candSig.kind !== signature.kind) continue;
-    if (candSig.entityId === signature.entityId || (signature.entityName && candSig.entityName === signature.entityName)) {
-      const scored = scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg);
-      if (scored.score >= autoAcceptConfidence && scored.breakdown.centroidProximity >= minAutoAcceptProximity) {
-        const diagnostic = buildHealingDiagnostic(
-          originalRef,
-          signature.kind,
-          'exact-match',
-          candSig.entityId,
-          candSig.entityName ?? null,
-          scored.score,
-          1.0,
-          autoAcceptConfidence,
-          candSig.centroid,
-          [scored],
-        );
-        return {
-          originalRef,
-          kind: signature.kind,
-          status: 'exact-match',
-          reboundEntityId: candSig.entityId,
-          reboundEntityName: candSig.entityName ?? null,
-          confidence: scored.score,
-          margin: 1.0,
-          topCandidates: [scored],
-          diagnostic,
-        };
-      }
-    }
-  }
+  // 1. Score all geometric candidates first (eliminates blind name-collision hijack when an upstream sketch
+  //    vertex insertion shifts an interior step riser onto `extrude1.side1` while the true outer wall moves to `side3`).
+  const isExactIdOrName = (candSig: SemanticEntityInvariantSignature): boolean =>
+    candSig.entityId === signature.entityId || Boolean(signature.entityName && candSig.entityName === signature.entityName);
 
-  // 2. Score all geometric candidates
-  const scoredPairs: { readonly scored: SemanticTnpRebindCandidate; readonly sig: SemanticEntityInvariantSignature }[] = [];
+  const scoredPairs: { readonly scored: SemanticTnpRebindCandidate; readonly sig: SemanticEntityInvariantSignature; readonly exactIdOrName: boolean }[] = [];
   for (let i = 0; i < candidateSignatures.length; i++) {
     const candSig = candidateSignatures[i];
     if (candSig.kind !== signature.kind) continue;
     if (reservedIds?.has(candSig.entityId)) continue;
-    scoredPairs.push({
-      scored: scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg),
-      sig: candSig,
-    });
+    const exact = isExactIdOrName(candSig);
+    let scored = scoreSemanticCandidate(signature, candSig, scaleMM, maxTiltDeg);
+    // Soft lineage prior (+0.02) ONLY when geometric position & area already strongly agree, breaking exact geometric
+    // ties in favor of persistent names without letting a shifted interior riser hijack an outer wall.
+    if (exact && scored.breakdown.centroidProximity >= 0.75 && scored.breakdown.areaRadiusRatio >= 0.50) {
+      const boosted = clamp01(scored.score + 0.02);
+      scored = {
+        ...scored,
+        score: boosted,
+        breakdown: { ...scored.breakdown, totalScore: boosted },
+      };
+    }
+    scoredPairs.push({ scored, sig: candSig, exactIdOrName: exact });
   }
 
   scoredPairs.sort((a, b) =>
@@ -832,6 +974,40 @@ export function healSemanticSignatureAgainstCandidates(
       competitor = other.scored;
       break;
     }
+  }
+
+  // 2. Exact ID/name match succeeds ONLY when the matching entity is also the #1 geometric winner
+  //    (no competing face/edge outscored it) and satisfies auto-accept confidence + positional proximity (#3600).
+  if (
+    bestPair
+    && bestPair.exactIdOrName
+    && bestPair.scored.score >= autoAcceptConfidence
+    && bestPair.scored.breakdown.centroidProximity >= minAutoAcceptProximity
+  ) {
+    const exactMargin = competitor ? bestPair.scored.score - competitor.score : 1.0;
+    const diagnostic = buildHealingDiagnostic(
+      originalRef,
+      signature.kind,
+      'exact-match',
+      bestPair.sig.entityId,
+      bestPair.sig.entityName ?? null,
+      bestPair.scored.score,
+      exactMargin,
+      autoAcceptConfidence,
+      bestPair.sig.centroid,
+      topCandidates,
+    );
+    return {
+      originalRef,
+      kind: signature.kind,
+      status: 'exact-match',
+      reboundEntityId: bestPair.sig.entityId,
+      reboundEntityName: bestPair.sig.entityName ?? null,
+      confidence: bestPair.scored.score,
+      margin: exactMargin,
+      topCandidates,
+      diagnostic,
+    };
   }
 
   const confidence = best ? best.score : 0;
@@ -922,38 +1098,252 @@ export function healBrokenSemanticReference(
   return healSingleReferenceWithIndex(targetBrep, index, signature, options);
 }
 
+function signaturesAreIncident(
+  a: SemanticEntityInvariantSignature,
+  b: SemanticEntityInvariantSignature,
+): 'face-adj-face' | 'face-bounds-edge' | 'edge-bounds-face' | null {
+  if (a.kind === 'face' && b.kind === 'face') {
+    if (a.adjacentEntityIds.includes(b.entityId) || b.adjacentEntityIds.includes(a.entityId)) {
+      return 'face-adj-face';
+    }
+    return null;
+  }
+  if (a.kind === 'face' && b.kind === 'edge') {
+    if (b.adjacentEntityIds.includes(a.entityId) || (a.boundaryEdgeIds?.includes(b.entityId) ?? false)) {
+      return 'face-bounds-edge';
+    }
+    return null;
+  }
+  if (a.kind === 'edge' && b.kind === 'face') {
+    if (a.adjacentEntityIds.includes(b.entityId) || (b.boundaryEdgeIds?.includes(a.entityId) ?? false)) {
+      return 'edge-bounds-face';
+    }
+    return null;
+  }
+  return null;
+}
+
 /**
- * Batch-heals multiple broken downstream face/edge references onto `targetBrep` while preventing
- * duplicate bindings across distinct references, returning all receipts and `KernelDiagnostic` entries.
+ * Batch-heals multiple broken downstream face/edge references onto `targetBrep` using coupled topological
+ * incidence consistency (`face-adj-face` and `edge ∈ ∂face`) and highest-margin-first conflict-free assignment,
+ * preventing duplicate bindings while returning all receipts in input order.
  */
 export function healBrokenSemanticReferencesBatch(
   targetBrep: Brep,
   signatures: readonly SemanticEntityInvariantSignature[],
   options: SemanticTnpHealOptions = {},
 ): SemanticTnpBatchHealResult {
+  if (signatures.length === 0) {
+    return {
+      receipts: [],
+      diagnostics: [],
+      summary: { total: 0, exactMatch: 0, autoHealed: 0, needsReview: 0, unrecoverable: 0 },
+    };
+  }
   const index = buildBrepTopologyIndex(targetBrep);
+  const scaleMM = options.scaleMM ?? Math.max(index.diagonalMM * 0.25, 1.0);
+  const maxTiltDeg = options.maxTiltDeg ?? TOPOKEY_V2_HEAL_DEFAULTS.maxTiltDeg;
+  const reviewConfidence = options.reviewConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.reviewConfidence;
+  const autoAcceptConfidence = options.autoAcceptConfidence ?? TOPOKEY_V2_HEAL_DEFAULTS.autoAcceptConfidence;
+  const minMargin = options.minMargin ?? TOPOKEY_V2_HEAL_DEFAULTS.minMargin;
+  const minAutoAcceptProximity = options.minAutoAcceptProximity ?? TOPOKEY_V2_HEAL_DEFAULTS.minAutoAcceptProximity;
+  const maxCandidates = options.maxCandidates ?? 3;
+  const coaxialEquiv = options.coaxialSeamEquivalence ?? TOPOKEY_V2_HEAL_DEFAULTS.coaxialSeamEquivalence;
+
+  const faceCandidates: SemanticEntityInvariantSignature[] = [];
+  for (let i = 0; i < targetBrep.faces.length; i++) {
+    faceCandidates.push(captureFaceSignatureFromIndex(targetBrep.faces[i], index));
+  }
+  const edgeCandidates: SemanticEntityInvariantSignature[] = [];
+  for (let i = 0; i < targetBrep.edges.length; i++) {
+    edgeCandidates.push(captureEdgeSignatureFromIndex(targetBrep.edges[i], index));
+  }
+
+  // Detect topological incidence constraints among requested batch signatures
+  const relations: { readonly i: number; readonly j: number }[] = [];
+  for (let i = 0; i < signatures.length; i++) {
+    for (let j = i + 1; j < signatures.length; j++) {
+      if (signaturesAreIncident(signatures[i], signatures[j]) !== null) {
+        relations.push({ i, j });
+      }
+    }
+  }
+
+  // Pre-score unary candidates for every signature
+  const perSigPool = signatures.map(sig => (sig.kind === 'face' ? faceCandidates : edgeCandidates));
+  let beliefs = signatures.map((sig, sIdx) => {
+    const pool = perSigPool[sIdx];
+    return pool.map(candSig => {
+      const exact = candSig.entityId === sig.entityId || Boolean(sig.entityName && candSig.entityName === sig.entityName);
+      let scored = scoreSemanticCandidate(sig, candSig, scaleMM, maxTiltDeg);
+      if (exact && scored.breakdown.centroidProximity >= 0.75 && scored.breakdown.areaRadiusRatio >= 0.50) {
+        const boosted = clamp01(scored.score + 0.02);
+        scored = { ...scored, score: boosted, breakdown: { ...scored.breakdown, totalScore: boosted } };
+      }
+      return { scored, sig: candSig, exactIdOrName: exact };
+    });
+  });
+
+  // 2-round bounded belief propagation over coupled incidence constraints (`face-adj-face`, `edge ∈ ∂face`)
+  if (relations.length > 0) {
+    for (let iter = 0; iter < 2; iter++) {
+      const deltas = beliefs.map(row => new Float64Array(row.length));
+      const degCounts = new Int32Array(signatures.length);
+      for (let r = 0; r < relations.length; r++) {
+        const { i, j } = relations[r];
+        degCounts[i]++;
+        degCounts[j]++;
+        const rowA = beliefs[i];
+        const rowB = beliefs[j];
+        for (let bIdx = 0; bIdx < rowB.length; bIdx++) {
+          const candB = rowB[bIdx].sig;
+          let bestCompatible = 0;
+          for (let aIdx = 0; aIdx < rowA.length; aIdx++) {
+            if (rowA[aIdx].scored.score < reviewConfidence) continue;
+            if (signaturesAreIncident(rowA[aIdx].sig, candB) !== null && rowA[aIdx].scored.score > bestCompatible) {
+              bestCompatible = rowA[aIdx].scored.score;
+            }
+          }
+          if (bestCompatible >= reviewConfidence) deltas[j][bIdx] += 0.06 * bestCompatible;
+        }
+        for (let aIdx = 0; aIdx < rowA.length; aIdx++) {
+          const candA = rowA[aIdx].sig;
+          let bestCompatible = 0;
+          for (let bIdx = 0; bIdx < rowB.length; bIdx++) {
+            if (rowB[bIdx].scored.score < reviewConfidence) continue;
+            if (signaturesAreIncident(candA, rowB[bIdx].sig) !== null && rowB[bIdx].scored.score > bestCompatible) {
+              bestCompatible = rowB[bIdx].scored.score;
+            }
+          }
+          if (bestCompatible >= reviewConfidence) deltas[i][aIdx] += 0.06 * bestCompatible;
+        }
+      }
+      beliefs = beliefs.map((row, sIdx) => {
+        const dCount = Math.max(1, degCounts[sIdx]);
+        return row.map((entry, cIdx) => {
+          const inc = deltas[sIdx][cIdx] / dCount;
+          if (inc <= 0) return entry;
+          const nextScore = clamp01(entry.scored.score + inc);
+          return {
+            ...entry,
+            scored: {
+              ...entry.scored,
+              score: nextScore,
+              breakdown: { ...entry.scored.breakdown, totalScore: nextScore },
+            },
+          };
+        });
+      });
+    }
+  }
+
+  // Order batch resolution from highest non-coaxial margin to lowest so unambiguous anchors lock first
+  const order = signatures.map((_, idx) => idx);
+  if (relations.length > 0 && order.length > 1) {
+    const initMargins = beliefs.map(row => {
+      const sorted = row.slice().sort((a, b) => b.scored.score - a.scored.score);
+      if (sorted.length === 0) return 0;
+      const top = sorted[0];
+      for (let k = 1; k < sorted.length; k++) {
+        if (coaxialEquiv && areCoaxialSeamTwins(top.sig, sorted[k].sig, scaleMM, maxTiltDeg)) continue;
+        return top.scored.score - sorted[k].scored.score;
+      }
+      return top.scored.score >= 0.99 ? 1.0 : 0;
+    });
+    order.sort((a, b) => initMargins[b] - initMargins[a] || a - b);
+  }
+
   const reservedFaceIds = new Set<string>();
   const reservedEdgeIds = new Set<string>();
-  const receipts: SemanticTnpHealReceipt[] = [];
-  const diagnostics: KernelDiagnostic[] = [];
+  const receipts = new Array<SemanticTnpHealReceipt>(signatures.length);
+
+  for (let oi = 0; oi < order.length; oi++) {
+    const sIdx = order[oi];
+    const sig = signatures[sIdx];
+    const originalRef = sig.entityName ?? sig.entityId;
+    const reserved = sig.kind === 'face' ? reservedFaceIds : reservedEdgeIds;
+    const scoredPairs = beliefs[sIdx]
+      .filter(p => !reserved.has(p.sig.entityId))
+      .sort((a, b) =>
+        b.scored.score - a.scored.score
+        || a.scored.centroidDistanceMM - b.scored.centroidDistanceMM
+        || (a.scored.entityName ?? a.scored.entityId).localeCompare(b.scored.entityName ?? b.scored.entityId),
+      );
+
+    const topCandidates = scoredPairs.slice(0, maxCandidates).map(p => p.scored);
+    const bestPair = scoredPairs[0] ?? null;
+    const best = bestPair?.scored ?? null;
+    let competitor: SemanticTnpRebindCandidate | null = null;
+    if (bestPair) {
+      for (let k = 1; k < scoredPairs.length; k++) {
+        if (coaxialEquiv && areCoaxialSeamTwins(bestPair.sig, scoredPairs[k].sig, scaleMM, maxTiltDeg)) continue;
+        competitor = scoredPairs[k].scored;
+        break;
+      }
+    }
+
+    let receipt: SemanticTnpHealReceipt;
+    if (
+      bestPair
+      && bestPair.exactIdOrName
+      && bestPair.scored.score >= autoAcceptConfidence
+      && bestPair.scored.breakdown.centroidProximity >= minAutoAcceptProximity
+    ) {
+      const exactMargin = competitor ? bestPair.scored.score - competitor.score : 1.0;
+      const diagnostic = buildHealingDiagnostic(
+        originalRef, sig.kind, 'exact-match', bestPair.sig.entityId, bestPair.sig.entityName ?? null,
+        bestPair.scored.score, exactMargin, autoAcceptConfidence, bestPair.sig.centroid, topCandidates,
+      );
+      receipt = {
+        originalRef, kind: sig.kind, status: 'exact-match',
+        reboundEntityId: bestPair.sig.entityId, reboundEntityName: bestPair.sig.entityName ?? null,
+        confidence: bestPair.scored.score, margin: exactMargin, topCandidates, diagnostic,
+      };
+    } else {
+      const confidence = best ? best.score : 0;
+      const isExactLoneMatch =
+        best !== null
+        && competitor === null
+        && confidence >= 0.99
+        && best.breakdown.centroidProximity >= 0.99
+        && best.centroidDistanceMM <= Math.max(1e-3, scaleMM * 1e-4);
+      const margin = best && competitor ? best.score - competitor.score : isExactLoneMatch ? 1.0 : 0;
+      const hasPositionalSupport = best !== null && best.breakdown.centroidProximity >= minAutoAcceptProximity;
+      let status: SemanticTnpHealStatus = 'unrecoverable';
+      if (best && (competitor || isExactLoneMatch) && confidence >= autoAcceptConfidence && margin >= minMargin && hasPositionalSupport) {
+        status = 'auto-healed';
+      } else if (best && confidence >= reviewConfidence) {
+        status = 'needs-review';
+      }
+      const reboundEntityId = status === 'unrecoverable' ? null : best?.entityId ?? null;
+      const reboundEntityName = status === 'unrecoverable' ? null : best?.entityName ?? null;
+      const diagnostic = buildHealingDiagnostic(
+        originalRef, sig.kind, status, reboundEntityId, reboundEntityName,
+        confidence, margin, autoAcceptConfidence, sig.centroid, topCandidates,
+      );
+      receipt = {
+        originalRef, kind: sig.kind, status, reboundEntityId, reboundEntityName,
+        confidence, margin, topCandidates, diagnostic,
+      };
+    }
+
+    if (receipt.reboundEntityId && (receipt.status === 'exact-match' || receipt.status === 'auto-healed')) {
+      reserved.add(receipt.reboundEntityId);
+    }
+    receipts[sIdx] = receipt;
+  }
 
   let exactMatch = 0;
   let autoHealed = 0;
   let needsReview = 0;
   let unrecoverable = 0;
-
-  for (let i = 0; i < signatures.length; i++) {
-    const sig = signatures[i];
-    const reserved = sig.kind === 'face' ? reservedFaceIds : reservedEdgeIds;
-    const receipt = healSingleReferenceWithIndex(targetBrep, index, sig, options, reserved);
-    if (receipt.reboundEntityId && (receipt.status === 'exact-match' || receipt.status === 'auto-healed')) {
-      reserved.add(receipt.reboundEntityId);
-    }
-    receipts.push(receipt);
-    diagnostics.push(receipt.diagnostic);
-    if (receipt.status === 'exact-match') exactMatch++;
-    else if (receipt.status === 'auto-healed') autoHealed++;
-    else if (receipt.status === 'needs-review') needsReview++;
+  const diagnostics: KernelDiagnostic[] = [];
+  for (let i = 0; i < receipts.length; i++) {
+    const r = receipts[i];
+    diagnostics.push(r.diagnostic);
+    if (r.status === 'exact-match') exactMatch++;
+    else if (r.status === 'auto-healed') autoHealed++;
+    else if (r.status === 'needs-review') needsReview++;
     else unrecoverable++;
   }
 
