@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.64] - 2026-12-21
+
+### Highlights — Drawing Section Auto-Dimension Attribution & Scale Relayout, Contrast-Pair Checker Qualification & FEA/Interference/Clearance Freshness Fingerprinting (`#4942`, `#4969`, `#4970`, `#4980`)
+- **2D Drawing Section Auto-Dimension, Scale Preservation, Relayout & View-Crossing Diagnostics (`@barocss/cad-model/drawing`)**:
+  - **Section Cut Attribution & ISO 128-24 Center-Line Clearance (`#4980`)**: Added `sectionCutLevels` and updated `planAutoDimensions` so interior straight `SECTION_CUT` edges are attributed directly to placed section views (`section:A`) without duplicating levels on orthographic views sharing the 3D axis, widened cutting-plane dimension clearance beyond the `5 mm` inward thick end tick (`+ 6.5 mm`), and split `pen: 'center'` cutting-plane lines around `avoidGroups` dimension text boxes so `40×40×24` shelled parts keep `1:2` / `1:1` scale instead of shrinking to `1:5`.
+  - **Scale-Change Relayout & Dimension Bar View-Crossing Check (`#4980`)**: Exported `relayoutAutoDimensionsForScale` to rescale `d.auto` dimension offsets proportionally (`prevScale / nextScale`) across `Custom` <-> `Auto` scale changes, propagated `section:*` room needs through `views.ts` and `layout.ts`, and added `barCrossesView` in `drawingIssues` to flag `TEXT_OVER_LINES` whenever a dimension bar crosses another view's placement box or slices across visible interior lines in its own view.
+- **Contrast-Pair Checker Qualification (`@barocss/cad`)**:
+  - **Known-Good / Known-Bad Qualification & Readiness Gating (`#4969`, `#4980`)**: Added `CHECKER_QUALIFICATION_STATUSES` (`'qualified' | 'unqualified' | 'qualification_failed'`), `CheckerContrastPair`, `CheckerQualificationRecord`, `qualifyCheckerWithContrastPair`, `evaluateQualifiedReadiness`, and optional `requiredQualificationCheckIds` / `qualifications` integration in `buildEvidenceReport`, catching false-clear (`knownBad -> PASS`) and unbound/unobserved (`NOT_RUN` / unobserved `PASS`) checkers, invalidating records on `checkerVersion` changes, and excluding unqualified/failed-qualification `PASS` entries from `qualifiedPassCount` and `effectiveReadinessPassed`.
+- **Freshness Scope Expansion for FEA, Interference & Clearance (`@barocss/cad-model`, `@barocss/cad-cli`)**:
+  - **Simulation & Pose Input Digests, Stamped Producers & Strict CLI/MCP Invalidation (`#4970`, `#4980`)**: Extended `ResultKind` (`'fea' | 'interference' | 'clearance'`) and `InputName` (`'simulation' | 'pose'`), added `simulationInput` (excluding visual-only `displayField`), `poseInput` (with `poseOverride` support and excluding visual-only `ghost`/`opacity`), synchronous `inputFreshnessOf`, and stamped producers (`feaResult`, `interferenceResult`, `clearanceResult`) exported via `@barocss/cad-model/app`, and extended CLI/MCP `ANALYSIS_KINDS` (`interference`, `clearance`) stale invalidation.
+
 ## [0.5.63] - 2026-12-21
 
 ### Highlights — AnTT Formal B-Rep Conformance Gate, Zero-Browser 3D Studio PBR Preview & Turntable Export, Unbound Assembly `NOT_RUN` Refusal & Lockstep Release CI Fast-Path (`#4942`, `#4965`, `#4968`, `#4976`, `#4977`, `#4978`)
