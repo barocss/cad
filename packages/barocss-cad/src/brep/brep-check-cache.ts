@@ -69,21 +69,9 @@ class DigestHasher {
 }
 
 const scratchHasher = new DigestHasher();
-const arrayHasher = new DigestHasher();
 const surfaceHasher = new DigestHasher();
 const compositeHasher = new DigestHasher();
 const lensHasher = new DigestHasher();
-let facetArrayHashes = new WeakMap<object, string>();
-
-function hashArrayOnce(arr: ArrayLike<number> & object): string {
-  const existing = facetArrayHashes.get(arr);
-  if (existing !== undefined) return existing;
-  arrayHasher.reset();
-  arrayHasher.numArray(arr);
-  const d = arrayHasher.digest();
-  facetArrayHashes.set(arr, d);
-  return d;
-}
 
 export function curveDigest(curve: Curve): string {
   scratchHasher.reset();
@@ -115,14 +103,12 @@ export function pcurveDigest(curve: Curve): string {
 
 export function brepSurfaceDigest(surface: Surface | FacetPatch): string {
   if (surface.kind === 'facets') {
-    const posHash = hashArrayOnce(surface.positions);
-    const idxHash = hashArrayOnce(surface.indices);
     surfaceHasher.reset();
     surfaceHasher.str('facets');
     surfaceHasher.int(surface.bounds.length);
     for (let i = 0; i < surface.bounds.length; i++) surfaceHasher.num(surface.bounds[i]);
-    surfaceHasher.str(posHash);
-    surfaceHasher.str(idxHash);
+    surfaceHasher.numArray(surface.positions);
+    surfaceHasher.numArray(surface.indices);
     return surfaceHasher.digest();
   }
   surfaceHasher.reset();
@@ -317,7 +303,6 @@ export function setCachedStrictLens(key: string): void {
 }
 
 export function clearBrepCheckCache(): void {
-  facetArrayHashes = new WeakMap<object, string>();
   edgeEndpointCache.clear();
   pcurveSampleCache.clear();
   faceWindingCache.clear();

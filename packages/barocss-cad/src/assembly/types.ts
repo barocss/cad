@@ -19,8 +19,10 @@ import type { Point } from '../types.js';
 import type {
   BeltPulleyCouplerSpec,
   CamFollowerMateSpec,
+  CamMateSpec,
   CouplerEvaluationRecord,
   GearCouplerSpec,
+  PathMateSpec,
   RackPinionCouplerSpec,
   ScrewCouplerSpec,
   SlotMateSpec,
@@ -75,9 +77,16 @@ export type AssemblyMateTarget =
 
 export type AssemblyMateKind =
   | 'rigid'
+  | 'fastened'
+  | 'lock'
   | 'coincident'
   | 'concentric'
   | 'distance'
+  | 'angle'
+  | 'tangent'
+  | 'ball'
+  | 'universal'
+  | 'cylindrical'
   | 'revolute'
   | 'slider'
   | 'gear'
@@ -86,6 +95,8 @@ export type AssemblyMateKind =
   | 'belt-pulley'
   | 'width'
   | 'slot'
+  | 'path'
+  | 'cam'
   | 'cam-follower';
 
 export interface RigidMateSpec {
@@ -166,11 +177,105 @@ export interface SliderMateSpec {
   readonly spinDeg?: number;
 }
 
+export interface FastenedMateSpec {
+  readonly id: string;
+  readonly kind: 'fastened';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation;
+  readonly offsetMm?: number;
+  readonly spinDeg?: number;
+  readonly lateralOffsetMm?: readonly [number, number];
+}
+
+export interface LockMateSpec {
+  readonly id: string;
+  readonly kind: 'lock';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation;
+  readonly offsetMm?: number;
+  readonly spinDeg?: number;
+  readonly lateralOffsetMm?: readonly [number, number];
+  /** When true, locks the two parts at their current relative initial pose instead of snapping anchorA to anchorB. */
+  readonly preserveCurrentRelativePose?: boolean;
+}
+
+export interface AngleMateSpec {
+  readonly id: string;
+  readonly kind: 'angle';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  /** Target included angle between `targetA` and `targetB` axes/normals in degrees (`[0, 180]`). */
+  readonly angleDeg: number;
+}
+
+export interface TangentMateSpec {
+  readonly id: string;
+  readonly kind: 'tangent';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation;
+  /** Additional signed gap/clearance from exact tangency in mm (default: 0). */
+  readonly offsetMm?: number;
+  /** Optional explicit radius override for curved surface A in mm (auto-derived for B-Rep cylindrical/spherical faces). */
+  readonly radiusAMm?: number;
+  /** Optional explicit radius override for curved surface B in mm (auto-derived for B-Rep cylindrical/spherical faces). */
+  readonly radiusBMm?: number;
+  /** Internal tangency (`|R_A - R_B|` or `-R`) when true; external tangency (`R_A + R_B` or `+R`) by default. */
+  readonly inside?: boolean;
+}
+
+export interface BallMateSpec {
+  readonly id: string;
+  readonly kind: 'ball';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  /** Optional axial offset of socket center along `targetA.zAxis` in mm (default: 0). */
+  readonly offsetMm?: number;
+  /** Optional lateral `[dx, dy]` offset of socket center in `targetA`'s XY plane in mm (default: `[0, 0]`). */
+  readonly lateralOffsetMm?: readonly [number, number];
+}
+
+export interface UniversalMateSpec {
+  readonly id: string;
+  readonly kind: 'universal';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  /** Optional driven input shaft spin angle in degrees around `targetA.zAxis`. */
+  readonly angleDeg?: number;
+  /** Optional angular travel limits `[minDeg, maxDeg]`. */
+  readonly limitsDeg?: readonly [number, number];
+}
+
+export interface CylindricalMateSpec {
+  readonly id: string;
+  readonly kind: 'cylindrical';
+  readonly targetA: AssemblyMateTarget;
+  readonly targetB: AssemblyMateTarget;
+  readonly orientation?: AnchorMateOrientation | 'any';
+  /** Optional driven axial position along `targetA.zAxis` in mm (free axial slide when omitted). */
+  readonly axialOffsetMm?: number;
+  /** Optional driven spin angle around `targetA.zAxis` in degrees (free spin when omitted). */
+  readonly angleDeg?: number;
+  /** Optional linear travel limits `[minMm, maxMm]`. */
+  readonly limitsMm?: readonly [number, number];
+  /** Optional angular travel limits `[minDeg, maxDeg]`. */
+  readonly limitsDeg?: readonly [number, number];
+}
+
 export type AssemblyMate =
   | RigidMateSpec
+  | FastenedMateSpec
+  | LockMateSpec
   | CoincidentMateSpec
   | ConcentricMateSpec
   | DistanceMateSpec
+  | AngleMateSpec
+  | TangentMateSpec
+  | BallMateSpec
+  | UniversalMateSpec
+  | CylindricalMateSpec
   | RevoluteMateSpec
   | SliderMateSpec
   | GearCouplerSpec
@@ -179,6 +284,8 @@ export type AssemblyMate =
   | BeltPulleyCouplerSpec
   | WidthCenterMateSpec
   | SlotMateSpec
+  | PathMateSpec
+  | CamMateSpec
   | CamFollowerMateSpec;
 
 export interface AssemblyPartOptions {
@@ -245,7 +352,7 @@ export interface AssemblySolveOptions {
 
 export interface AssemblyLimitViolation {
   readonly mateId: string;
-  readonly kind: 'revolute' | 'slider' | 'slot' | 'screw';
+  readonly kind: 'revolute' | 'slider' | 'slot' | 'path' | 'screw' | 'cylindrical' | 'universal';
   readonly value: number;
   readonly min: number;
   readonly max: number;

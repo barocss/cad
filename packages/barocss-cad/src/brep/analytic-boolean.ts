@@ -383,12 +383,23 @@ function minParallelPlanarMicroGap(
         const dCenter = Math.abs(dot(sb.n, sub(sa.c, sb.o)));
         takeGap(Math.abs(dCenter - sa.r));
       } else if (sa.kind === 'cylinder' && sb.kind === 'cylinder') {
-        if (Math.abs(Math.abs(dot(sa.a, sb.a)) - 1) > 1e-10) continue;
         const dc = sub(sb.c, sa.c);
-        const along = dot(dc, sa.a);
-        const dAxis = len(sub(dc, scale(sa.a, along)));
-        takeGap(Math.abs(dAxis - (sa.r + sb.r)));
-        takeGap(Math.abs(dAxis - Math.abs(sa.r - sb.r)));
+        const axCross = cross(sa.a, sb.a);
+        const sinAx = len(axCross);
+        if (sinAx <= 1e-10) {
+          const dAxis = len(sub(dc, scale(sa.a, dot(dc, sa.a))));
+          takeGap(Math.abs(dAxis - (sa.r + sb.r)));
+          takeGap(Math.abs(dAxis - Math.abs(sa.r - sb.r)));
+        } else {
+          const dAxis = Math.abs(dot(dc, axCross)) / sinAx;
+          const rMin = Math.min(sa.r, sb.r);
+          for (const radGap of [Math.abs(dAxis - (sa.r + sb.r)), Math.abs(dAxis - Math.abs(sa.r - sb.r))]) {
+            if (radGap > 1e-12 && radGap <= maxCeil) {
+              // Skew-cylinder turnaround half-neck scales as sqrt(2 * rMin * radGap / sinAx).
+              takeGap(0.25 * Math.sqrt((2 * rMin * radGap) / sinAx));
+            }
+          }
+        }
       }
     }
   }
@@ -684,15 +695,17 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
   const inputTol = baseTolOverride !== undefined ? Math.min(maxInputTolerance(a, b), tol) : maxInputTolerance(a, b);
   const tryTightenedMicroGapRetry = (includeGrazingVertices = false): Brep | null => {
     if (baseTolOverride !== undefined) return null;
-    const microGap = minParallelPlanarMicroGap(A, B, 1e-11, tols.vertexMergeTol * 2, includeGrazingVertices);
-    if (microGap === null) return null;
-    const tightenedBaseTol = Math.max(1e-11, microGap / 50);
-    if (!(tightenedBaseTol < tol)) return null;
-    try {
-      const retry = analyticBoolean(a, b, operation, options, rejudge, trace, exactDomainMap, tightenedBaseTol);
-      if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
-    } catch (retryFailure) {
-      if (!(retryFailure instanceof BrepError)) throw retryFailure;
+    for (const minFloor of [1e-9, 1e-11] as const) {
+      const microGap = minParallelPlanarMicroGap(A, B, minFloor, tols.vertexMergeTol * 2, includeGrazingVertices);
+      if (microGap === null) continue;
+      const tightenedBaseTol = Math.max(minFloor, microGap / 50);
+      if (!(tightenedBaseTol < tol)) continue;
+      try {
+        const retry = analyticBoolean(a, b, operation, options, rejudge, trace, exactDomainMap, tightenedBaseTol);
+        if (retry.bodies.length && checkBrep(retry, { strict: true }).valid && !openByBody(retry)) return retry;
+      } catch (retryFailure) {
+        if (!(retryFailure instanceof BrepError)) throw retryFailure;
+      }
     }
     return null;
   };
@@ -720,6 +733,10 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (sources) trace.results.set(result, { ...sources, ...(sources.edgeSources ? { edgeSources: unchangedEdgeSources(stitched, result, sources.edgeSources) } : {}) });
   }
   if (finiteStrategy) finiteStrategy.validateResult(result, openByBody);
+  if (operation === 'intersection' && result.bodies.length === 0 && baseTolOverride === undefined) {
+    const microRetry = tryTightenedMicroGapRetry(false);
+    if (microRetry) return microRetry;
+  }
   if (!touches.length) {
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
     const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);

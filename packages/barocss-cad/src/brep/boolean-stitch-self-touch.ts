@@ -1,46 +1,13 @@
 import { BrepError, type Brep, checkBrep } from './brep-core.js';
-import { closedSolidPinchOrSelfTouchIssue, edgeOnFaceShellSelfTouchIssue } from './brep-check-geometry.js';
-import { Bvh3, SpatialHash3 } from '../core/bvh.js';
-import { len, sub } from '../core/vec3.js';
+import { untouchedBooleanSelfTouchIssue } from './brep-check-geometry.js';
+import { Bvh3 } from '../core/bvh.js';
 import type { P3 } from './analytic-surface.js';
-import { Refused, curve3, nearCurve, nonManifoldContactDiagnostic, onCurve } from './boolean-geometry.js';
+import { Refused, nonManifoldContactDiagnostic } from './boolean-geometry.js';
 
-/** Fast O((V + E) log V) vertex-pinch and vertex-on-edge self-touch check when no tangential surface touch was recorded. */
-function untouchedSelfTouch(result: Brep): string | null {
-  const verts = result.vertices, vLen = verts.length;
-  if (vLen < 2) return null;
-  let maxVertTol = 1e-12;
-  for (let i = 0; i < vLen; i++) {
-    const vt = verts[i].tolerance;
-    if (vt > maxVertTol) maxVertTol = vt;
-  }
-  const vHash = new SpatialHash3(maxVertTol * 4), vPts: P3[] = new Array(vLen);
-  for (let i = 0; i < vLen; i++) {
-    const v = verts[i], p = v.point as P3, ta = v.tolerance;
-    vPts[i] = p;
-    const hit = vHash.findFirstInRadius(p[0], p[1], p[2], ta, k => {
-      const pairTol = ta < verts[k].tolerance ? ta : verts[k].tolerance;
-      return len(sub(vPts[k], p)) <= pairTol;
-    });
-    if (hit >= 0) return `vertices ${verts[hit].id} and ${v.id} coincide within tolerance`;
-    vHash.insert(p[0], p[1], p[2], i);
-  }
-  const vBvh = buildVertexBvh(vPts), near: number[] = [], eList = result.edges;
-  for (let i = 0; i < eList.length; i++) {
-    const e = eList[i], eTol = e.tolerance, k = curve3(e.curve, true), hits = nearCurve(vBvh, k, eTol, near);
-    for (let hi = 0; hi < hits.length; hi++) {
-      const vi = hits[hi], vid = verts[vi].id;
-      if (vid !== e.vertices[0] && vid !== e.vertices[1] && onCurve(k, vPts[vi], Math.min(eTol, verts[vi].tolerance)) !== null) {
-        return `vertex ${vid} touches non-incident edge ${e.id}`;
-      }
-    }
-  }
-  return null;
-}
-/** Validates self-touching Boolean results (D205, D238, D248), using fast spatial indexing before shell/solid checks when `touchedAt` is empty. */
+/** Validates self-touching Boolean results (D205, D238, D248), checking coincident vertices, edge-on-face, and solid pinches per shell/body when `touchedAt` is empty. */
 export function touchChecked(result: Brep, touchedAt: readonly P3[]): Brep {
   if (!touchedAt.length) {
-    const pinch = untouchedSelfTouch(result) ?? edgeOnFaceShellSelfTouchIssue(result) ?? closedSolidPinchOrSelfTouchIssue(result);
+    const pinch = untouchedBooleanSelfTouchIssue(result);
     if (pinch) {
       const report = checkBrep(result);
       throw new BrepError(
