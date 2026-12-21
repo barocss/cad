@@ -425,6 +425,7 @@ export {
 export {
   ASSEMBLY_EXPORT_FORMATS,
   ASSEMBLY_MATE_KINDS,
+  ASSEMBLY_PROBE_STATUSES,
   ASSEMBLY_ROBOT_CLI_TO_MCP,
   ASSEMBLY_ROBOT_LIFECYCLE_TOOLS,
   ASSEMBLY_ROBOT_LIFECYCLE_TOOL_NAMES,
@@ -437,9 +438,12 @@ export {
   normalizeOccurrenceSlashPath,
   resolveOccurrenceSlashPath,
   type AssemblyExportFormat,
+  type AssemblyInterferenceProbeReport,
   type AssemblyMateKind,
   type AssemblyMateRecord,
   type AssemblyOccurrenceRecord,
+  type AssemblyProbeStatus,
+  type AssemblyReachProbeReport,
   type AssemblyRobotLifecycleToolName,
   type AssemblyRobotMcpToolDescriptor,
   type AssemblyRobotOutcome,
@@ -448,6 +452,12 @@ export {
   type AssemblyRobotState,
   type AssemblyRobotToolDeps,
 } from './assemblyRobotLifecycle.ts';
+export {
+  createBrepAssemblyRobotToolDeps,
+  createStudioDocAssemblyRobotSession,
+  type BrepAssemblyEvaluatorOptions,
+  type StudioDocAssemblyRobotSession,
+} from './assemblyRobotEvaluator.ts';
 export {
   CLARIFICATION_MCP_TOOLS,
   CLARIFICATION_MCP_TOOL_NAMES,

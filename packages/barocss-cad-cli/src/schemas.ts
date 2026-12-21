@@ -2709,6 +2709,12 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       exitCodes: { 0: 'PCB command completed', 1: 'Refusal or fit failure', 2: 'Usage error' },
     },
     {
+      name: 'assembly',
+      usage: 'barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <fmt>] [--strict] [--out <path>]',
+      description: 'Evaluate B-Rep assembly occurrences, 3-state interference/clearance (PASS/FAIL/NOT_RUN), kinematic reach, BOM, and STEP AP242/robot exports.',
+      exitCodes: { 0: 'Assembly probe completed without failure', 1: 'Refusal, unbound evaluator, interference FAIL, or strict NOT_RUN', 2: 'Usage error' },
+    },
+    {
       name: 'export',
       usage: 'barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path>',
       description: 'Export evaluated part, assembly, or drawing to deterministic file formats.',
