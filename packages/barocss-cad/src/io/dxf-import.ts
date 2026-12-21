@@ -1778,13 +1778,6 @@ function composeInsertXf(parent: Xf2, at: DxfXY, scaleX: number, scaleY: number,
   ];
 }
 
-function xfScaleAndAngle(t: Xf2): { scale: number; angleRad: number; det: number } {
-  const scale = Math.hypot(t[0], t[2]);
-  const angleRad = Math.atan2(t[2], t[0]);
-  const det = t[0] * t[3] - t[1] * t[2];
-  return { scale, angleRad, det };
-}
-
 function dist2(a: DxfXY, b: DxfXY): number {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
 }
@@ -1796,28 +1789,42 @@ function ellipseSpanRad(start: number, end: number): number {
   return span > 0 ? span : TWO_PI;
 }
 
-function evalEllipse(center: DxfXY, major: DxfXY, ratio: number, t: number): [number, number] {
+/** Evaluates a conic parameterized by conjugate semi-diameters: C + U cos(t) + V sin(t). */
+function evalConic(center: DxfXY, u: DxfXY, v: DxfXY, t: number): [number, number] {
   const ct = Math.cos(t);
   const st = Math.sin(t);
-  const minorX = -major[1] * ratio;
-  const minorY = major[0] * ratio;
-  return [center[0] + major[0] * ct + minorX * st, center[1] + major[1] * ct + minorY * st];
+  return [center[0] + u[0] * ct + v[0] * st, center[1] + u[1] * ct + v[1] * st];
+}
+
+/** Checks whether conjugate semi-diameters (U, V) define a circle (conformal/isometric image). */
+function isConformalConic(u: DxfXY, v: DxfXY): { conformal: boolean; radius: number; cross: number; maxR: number } {
+  const ru = Math.hypot(u[0], u[1]);
+  const rv = Math.hypot(v[0], v[1]);
+  const maxR = Math.max(ru, rv);
+  const dot = u[0] * v[0] + u[1] * v[1];
+  const cross = u[0] * v[1] - u[1] * v[0];
+  const conformal =
+    ru > 1e-12 &&
+    rv > 1e-12 &&
+    Math.abs(ru - rv) <= 1e-9 * Math.max(1, maxR) &&
+    Math.abs(dot) <= 1e-9 * ru * rv;
+  return { conformal, radius: (ru + rv) / 2, cross, maxR };
 }
 
 /**
- * Converts a 2D elliptical arc into exact rational quadratic NURBS segments (each span <= 90°).
- * Affine-invariant and exact to machine precision everywhere on the ellipse.
+ * Converts a 2D conic arc P(t) = C + U cos(t) + V sin(t) over [start, start + span]
+ * into exact rational quadratic NURBS segments (each |pieceSpan| <= 90°).
+ * Affine-invariant and exact to machine precision for arbitrary anisotropic/sheared/mirrored transforms.
  */
-function ellipseToNurbsSegments(
+function conicToNurbsSegments(
   center: DxfXY,
-  major: DxfXY,
-  ratio: number,
+  u: DxfXY,
+  v: DxfXY,
   start: number,
   span: number,
 ): DxfSketchSegment[] {
-  const pieces = Math.max(1, Math.ceil(span / (Math.PI / 2) - 1e-12));
-  const minorX = -major[1] * ratio;
-  const minorY = major[0] * ratio;
+  const absSpan = Math.abs(span);
+  const pieces = Math.max(1, Math.ceil(absSpan / (Math.PI / 2) - 1e-12));
   const segs: DxfSketchSegment[] = [];
   for (let k = 0; k < pieces; k++) {
     const t0 = start + (span * k) / pieces;
@@ -1825,14 +1832,14 @@ function ellipseToNurbsSegments(
     const h = (t1 - t0) / 2;
     const tm = (t0 + t1) / 2;
     const cosH = Math.cos(h);
-    const p0: [number, number] = evalEllipse(center, major, ratio, t0);
-    const p2: [number, number] = evalEllipse(center, major, ratio, t1);
+    const p0: [number, number] = evalConic(center, u, v, t0);
+    const p2: [number, number] = evalConic(center, u, v, t1);
     const invCos = 1 / cosH;
     const cm = Math.cos(tm) * invCos;
     const sm = Math.sin(tm) * invCos;
     const p1: [number, number] = [
-      center[0] + major[0] * cm + minorX * sm,
-      center[1] + major[1] * cm + minorY * sm,
+      center[0] + u[0] * cm + v[0] * sm,
+      center[1] + u[1] * cm + v[1] * sm,
     ];
     segs.push({
       kind: 'nurbs',
@@ -1847,28 +1854,51 @@ function ellipseToNurbsSegments(
   return segs;
 }
 
-function ellipseToPolylineSegments(
+function conicToPolylineSegments(
   center: DxfXY,
-  major: DxfXY,
-  ratio: number,
+  u: DxfXY,
+  v: DxfXY,
   start: number,
   span: number,
   chordTol: number,
 ): DxfSketchSegment[] {
-  const maxR = Math.hypot(major[0], major[1]);
+  const absSpan = Math.abs(span);
+  const maxR = Math.max(Math.hypot(u[0], u[1]), Math.hypot(v[0], v[1]));
   const dTheta = maxR > chordTol ? 2 * Math.acos(Math.max(-1, 1 - chordTol / maxR)) : Math.PI / 4;
-  const count = Math.max(8, Math.min(2048, Math.ceil(span / Math.max(1e-3, dTheta))));
+  const count = Math.max(8, Math.min(2048, Math.ceil(absSpan / Math.max(1e-3, dTheta))));
   const segs: DxfSketchSegment[] = [];
-  let prev = evalEllipse(center, major, ratio, start);
+  let prev = evalConic(center, u, v, start);
   for (let k = 1; k <= count; k++) {
     const t = k === count ? start + span : start + (span * k) / count;
-    const next = evalEllipse(center, major, ratio, t);
+    const next = evalConic(center, u, v, t);
     if (dist2(prev, next) > 1e-12) {
       segs.push({ kind: 'line', start: prev, end: next });
       prev = next;
     }
   }
   return segs;
+}
+
+function snapSegmentEndpoints(segs: DxfSketchSegment[], p0: DxfXY, p1: DxfXY): DxfSketchSegment[] {
+  if (segs.length === 0) return segs;
+  const out = [...segs];
+  const first = out[0];
+  if (first.kind === 'nurbs') {
+    const cp = [...first.controlPoints];
+    cp[0] = p0;
+    out[0] = { ...first, start: p0, controlPoints: cp };
+  } else if (first.kind === 'line') {
+    out[0] = { ...first, start: p0 };
+  }
+  const last = out[out.length - 1];
+  if (last.kind === 'nurbs') {
+    const cp = [...last.controlPoints];
+    cp[cp.length - 1] = p1;
+    out[out.length - 1] = { ...last, end: p1, controlPoints: cp };
+  } else if (last.kind === 'line') {
+    out[out.length - 1] = { ...last, end: p1 };
+  }
+  return out;
 }
 
 function bulgeToSegment(p0: DxfXY, p1: DxfXY, bulge: number, warnings?: DxfImportWarning[]): DxfSketchSegment | null {
@@ -2365,6 +2395,103 @@ export function dxfToSketchCurves(
 
   const rootXf: Xf2 = scaleApplied === 1 ? IDENTITY_XF : [scaleApplied, 0, 0, scaleApplied, 0, 0];
 
+  const pushSegmentCurves = (segs: readonly DxfSketchSegment[], layer: string, sourceType: string) => {
+    for (const s of segs) {
+      if (s.kind === 'nurbs') {
+        curves.push({
+          kind: 'nurbs',
+          layer,
+          sourceType,
+          start: s.start,
+          end: s.end,
+          degree: s.degree,
+          knots: s.knots,
+          controlPoints: s.controlPoints,
+          ...(s.weights ? { weights: s.weights } : {}),
+          closed: false,
+        });
+      } else if (s.kind === 'line') {
+        curves.push({ kind: 'line', layer, sourceType, start: s.start, end: s.end, closed: false });
+      } else if (s.kind === 'arc') {
+        const radius = dist2(s.start, s.center);
+        const startAngle = normDeg(Math.atan2(s.start[1] - s.center[1], s.start[0] - s.center[0]) * RAD_TO_DEG);
+        const endAngle = normDeg(Math.atan2(s.end[1] - s.center[1], s.end[0] - s.center[0]) * RAD_TO_DEG);
+        curves.push({
+          kind: 'arc',
+          layer,
+          sourceType,
+          center: s.center,
+          radius,
+          start: s.start,
+          end: s.end,
+          startAngle,
+          endAngle,
+          direction: s.direction,
+          closed: false,
+        });
+      }
+    }
+  };
+
+  const emitConic = (
+    center: DxfXY,
+    u: DxfXY,
+    v: DxfXY,
+    startRad: number,
+    spanRad: number,
+    isClosed: boolean,
+    layer: string,
+    sourceType: string,
+  ) => {
+    const { conformal, radius, cross, maxR } = isConformalConic(u, v);
+    if (!(maxR > 1e-12)) return;
+    if (conformal) {
+      if (isClosed) {
+        curves.push({ kind: 'circle', layer, sourceType, center, radius, closed: true });
+        const pRight: [number, number] = [center[0] + radius, center[1]];
+        const pLeft: [number, number] = [center[0] - radius, center[1]];
+        closedLoops.push({
+          segments: [
+            { kind: 'arc', start: pRight, end: pLeft, center, direction: 'ccw' },
+            { kind: 'arc', start: pLeft, end: pRight, center, direction: 'ccw' },
+          ],
+          layers: [layer],
+        });
+        return;
+      }
+      const startPt = evalConic(center, u, v, startRad);
+      const endPt = evalConic(center, u, v, startRad + spanRad);
+      const direction: 'ccw' | 'cw' = cross * spanRad >= 0 ? 'ccw' : 'cw';
+      const startAngle = normDeg(Math.atan2(startPt[1] - center[1], startPt[0] - center[0]) * RAD_TO_DEG);
+      const endAngle = normDeg(Math.atan2(endPt[1] - center[1], endPt[0] - center[0]) * RAD_TO_DEG);
+      curves.push({
+        kind: 'arc',
+        layer,
+        sourceType,
+        center,
+        radius,
+        start: startPt,
+        end: endPt,
+        startAngle,
+        endAngle,
+        direction,
+        closed: false,
+      });
+      openItems.push({ segment: { kind: 'arc', start: startPt, end: endPt, center, direction }, layer });
+      return;
+    }
+    const segs =
+      ellipseMode === 'polyline'
+        ? conicToPolylineSegments(center, u, v, startRad, spanRad, chordTolerance)
+        : conicToNurbsSegments(center, u, v, startRad, spanRad);
+    pushSegmentCurves(segs, layer, sourceType);
+    if (isClosed && segs.length >= 2) {
+      closedLoops.push({ segments: snapClosedLoop(segs), layers: [layer] });
+    } else {
+      for (const s of segs) openItems.push({ segment: s, layer });
+    }
+  };
+
   const emitPolyline = (
     points: readonly DxfXY[],
     bulges: readonly number[] | undefined,
@@ -2373,38 +2500,59 @@ export function dxfToSketchCurves(
     sourceType: string,
     xf: Xf2,
   ) => {
-    const { det } = xfScaleAndAngle(xf);
-    const flipped = det < 0;
     const tPts = points.map(p => applyXf(xf, p));
     const segCount = closed ? tPts.length : tPts.length - 1;
     const segs: DxfSketchSegment[] = [];
     for (let i = 0; i < segCount; i++) {
+      const lp0 = points[i];
+      const lp1 = points[(i + 1) % points.length];
       const p0 = tPts[i];
       const p1 = tPts[(i + 1) % tPts.length];
       const rawBulge = bulges?.[i] ?? 0;
-      const bulge = flipped ? -rawBulge : rawBulge;
-      const seg = bulgeToSegment(p0, p1, bulge, warnings);
-      if (!seg) continue;
-      segs.push(seg);
-      if (seg.kind === 'line') {
-        curves.push({ kind: 'line', layer, sourceType, start: seg.start, end: seg.end, closed: false });
-      } else if (seg.kind === 'arc') {
-        const radius = dist2(seg.start, seg.center);
-        const startAngle = normDeg(Math.atan2(seg.start[1] - seg.center[1], seg.start[0] - seg.center[0]) * RAD_TO_DEG);
-        const endAngle = normDeg(Math.atan2(seg.end[1] - seg.center[1], seg.end[0] - seg.center[0]) * RAD_TO_DEG);
-        curves.push({
-          kind: 'arc',
-          layer,
-          sourceType,
-          center: seg.center,
-          radius,
-          start: seg.start,
-          end: seg.end,
-          startAngle,
-          endAngle,
-          direction: seg.direction,
-          closed: false,
-        });
+      if (!Number.isFinite(rawBulge)) {
+        warnings.push({ code: 'DEGENERATE_ARC', entityType: 'LWPOLYLINE', detail: `Skipped LWPOLYLINE arc segment with non-finite bulge (${rawBulge}).` });
+        continue;
+      }
+      if (Math.abs(rawBulge) <= 1e-12) {
+        if (dist2(p0, p1) <= 1e-12) continue;
+        const lineSeg: DxfSketchSegment = { kind: 'line', start: p0, end: p1 };
+        segs.push(lineSeg);
+        curves.push({ kind: 'line', layer, sourceType, start: p0, end: p1, closed: false });
+        continue;
+      }
+      const localSeg = bulgeToSegment(lp0, lp1, rawBulge, warnings);
+      if (!localSeg) continue;
+      if (localSeg.kind === 'line') {
+        if (dist2(p0, p1) <= 1e-12) continue;
+        const lineSeg: DxfSketchSegment = { kind: 'line', start: p0, end: p1 };
+        segs.push(lineSeg);
+        curves.push({ kind: 'line', layer, sourceType, start: p0, end: p1, closed: false });
+        continue;
+      }
+      if (localSeg.kind !== 'arc') continue;
+      const localCenter = localSeg.center;
+      const localR = Math.hypot(lp0[0] - localCenter[0], lp0[1] - localCenter[1]);
+      const center = applyXf(xf, localCenter);
+      const u = applyXfVec(xf, [localR, 0]);
+      const v = applyXfVec(xf, [0, localR]);
+      const { conformal, cross, maxR } = isConformalConic(u, v);
+      if (!(maxR > 1e-12)) continue;
+      if (conformal) {
+        if (dist2(p0, p1) <= 1e-12) continue;
+        const direction: 'ccw' | 'cw' = (cross >= 0 ? rawBulge : -rawBulge) > 0 ? 'ccw' : 'cw';
+        const arcSeg: DxfSketchSegment = { kind: 'arc', start: p0, end: p1, center, direction };
+        segs.push(arcSeg);
+        pushSegmentCurves([arcSeg], layer, sourceType);
+      } else {
+        const startRad = Math.atan2(lp0[1] - localCenter[1], lp0[0] - localCenter[0]);
+        const spanRad = 4 * Math.atan(rawBulge);
+        const rawPieceSegs =
+          ellipseMode === 'polyline'
+            ? conicToPolylineSegments(center, u, v, startRad, spanRad, chordTolerance)
+            : conicToNurbsSegments(center, u, v, startRad, spanRad);
+        const pieceSegs = snapSegmentEndpoints(rawPieceSegs, p0, p1);
+        for (const ps of pieceSegs) segs.push(ps);
+        pushSegmentCurves(pieceSegs, layer, sourceType);
       }
     }
     if (segs.length === 0) return;
@@ -2460,7 +2608,6 @@ export function dxfToSketchCurves(
 
     if (layerFilter && !layerFilter.has(layer.toUpperCase())) return;
 
-    const { scale, angleRad, det } = xfScaleAndAngle(xf);
     switch (e.type) {
       case 'line': {
         const a = applyXf(xf, e.a);
@@ -2472,45 +2619,19 @@ export function dxfToSketchCurves(
       }
       case 'circle': {
         const center = applyXf(xf, e.center);
-        const radius = e.radius * scale;
-        if (!(radius > 1e-12)) return;
-        curves.push({ kind: 'circle', layer, sourceType: 'CIRCLE', center, radius, closed: true });
-        const pRight: [number, number] = [center[0] + radius, center[1]];
-        const pLeft: [number, number] = [center[0] - radius, center[1]];
-        closedLoops.push({
-          segments: [
-            { kind: 'arc', start: pRight, end: pLeft, center, direction: 'ccw' },
-            { kind: 'arc', start: pLeft, end: pRight, center, direction: 'ccw' },
-          ],
-          layers: [layer],
-        });
+        const u = applyXfVec(xf, [e.radius, 0]);
+        const v = applyXfVec(xf, [0, e.radius]);
+        emitConic(center, u, v, 0, TWO_PI, true, layer, 'CIRCLE');
         return;
       }
       case 'arc': {
         const center = applyXf(xf, e.center);
-        const radius = e.radius * scale;
-        if (!(radius > 1e-12)) return;
-        const rotDeg = angleRad * RAD_TO_DEG;
-        const a0Deg = det < 0 ? normDeg(rotDeg - e.end) : normDeg(e.start + rotDeg);
-        const a1Deg = det < 0 ? normDeg(rotDeg - e.start) : normDeg(e.end + rotDeg);
-        const a0 = a0Deg * DEG_TO_RAD;
-        const a1 = a1Deg * DEG_TO_RAD;
-        const startPt: [number, number] = [center[0] + radius * Math.cos(a0), center[1] + radius * Math.sin(a0)];
-        const endPt: [number, number] = [center[0] + radius * Math.cos(a1), center[1] + radius * Math.sin(a1)];
-        curves.push({
-          kind: 'arc',
-          layer,
-          sourceType: 'ARC',
-          center,
-          radius,
-          start: startPt,
-          end: endPt,
-          startAngle: a0Deg,
-          endAngle: a1Deg,
-          direction: 'ccw',
-          closed: false,
-        });
-        openItems.push({ segment: { kind: 'arc', start: startPt, end: endPt, center, direction: 'ccw' }, layer });
+        const u = applyXfVec(xf, [e.radius, 0]);
+        const v = applyXfVec(xf, [0, e.radius]);
+        const rawSpanDeg = ((e.end - e.start) % 360 + 360) % 360;
+        const spanDeg = rawSpanDeg > 1e-12 ? rawSpanDeg : 360;
+        const isFull = Math.abs(spanDeg - 360) <= 1e-9;
+        emitConic(center, u, v, e.start * DEG_TO_RAD, spanDeg * DEG_TO_RAD, isFull, layer, 'ARC');
         return;
       }
       case 'lwpolyline': {
@@ -2519,36 +2640,11 @@ export function dxfToSketchCurves(
       }
       case 'ellipse': {
         const center = applyXf(xf, e.center);
-        const major = applyXfVec(xf, e.major);
+        const u = applyXfVec(xf, e.major);
+        const v = applyXfVec(xf, [-e.major[1] * e.ratio, e.major[0] * e.ratio]);
         const span = ellipseSpanRad(e.start, e.end);
         const isClosed = Math.abs(span - TWO_PI) <= 1e-9;
-        const segs =
-          ellipseMode === 'polyline'
-            ? ellipseToPolylineSegments(center, major, e.ratio, e.start, span, chordTolerance)
-            : ellipseToNurbsSegments(center, major, e.ratio, e.start, span);
-        for (const s of segs) {
-          if (s.kind === 'nurbs') {
-            curves.push({
-              kind: 'nurbs',
-              layer,
-              sourceType: 'ELLIPSE',
-              start: s.start,
-              end: s.end,
-              degree: s.degree,
-              knots: s.knots,
-              controlPoints: s.controlPoints,
-              ...(s.weights ? { weights: s.weights } : {}),
-              closed: false,
-            });
-          } else if (s.kind === 'line') {
-            curves.push({ kind: 'line', layer, sourceType: 'ELLIPSE', start: s.start, end: s.end, closed: false });
-          }
-        }
-        if (isClosed && segs.length >= 2) {
-          closedLoops.push({ segments: snapClosedLoop(segs), layers: [layer] });
-        } else {
-          for (const s of segs) openItems.push({ segment: s, layer });
-        }
+        emitConic(center, u, v, e.start, span, isClosed, layer, 'ELLIPSE');
         return;
       }
       case 'spline': {

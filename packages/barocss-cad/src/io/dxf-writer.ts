@@ -253,7 +253,10 @@ function checkEntity(e: DxfEntity, ctx: Context, inBlock: boolean): void {
       return;
     case 'insert':
       if (!ctx.blocks.has(e.block)) throw dxfWriteError('UNKNOWN_BLOCK', `insert of ${JSON.stringify(e.block)}`);
-      finite(e.at, 'insert point'); if (e.scale !== undefined) positive(e.scale, 'insert scale'); if (e.rotation !== undefined) num(e.rotation, 'insert rotation');
+      finite(e.at, 'insert point');
+      if (e.scale !== undefined) nonZero(e.scale, 'insert scale');
+      if (e.scaleY !== undefined) nonZero(e.scaleY, 'insert scaleY');
+      if (e.rotation !== undefined) num(e.rotation, 'insert rotation');
       return;
     case 'dimension': {
       if (inBlock) throw dxfWriteError('BAD_ENTITY', 'a dimension inside a block');
@@ -274,6 +277,7 @@ function checkEntity(e: DxfEntity, ctx: Context, inBlock: boolean): void {
 }
 function num(x: number, what: string): void { if (!Number.isFinite(x)) throw dxfWriteError('NOT_FINITE', `${what} is ${x}`); }
 function positive(x: number, what: string): void { if (!(Number.isFinite(x) && x > 0)) throw dxfWriteError('BAD_ENTITY', `${what} is ${x}`); }
+function nonZero(x: number, what: string): void { if (!(Number.isFinite(x) && x !== 0)) throw dxfWriteError('BAD_ENTITY', `${what} is ${x}`); }
 function bulges(b: readonly number[] | undefined, n: number, what: string): void {
   if (!b) return;
   if (b.length !== n) throw dxfWriteError('BAD_ENTITY', `${what}: ${b.length} bulges for ${n} points`);
@@ -681,11 +685,15 @@ function writeEntity(w: Writer, e: DxfEntity): void {
       o.g(98, 0);
       return;
     }
-    case 'insert':
+    case 'insert': {
       head(w, 'INSERT', e, 'AcDbBlockReference'); o.g(2, e.block); o.xyz(10, e.at);
-      if (e.scale !== undefined && e.scale !== 1) { o.g(41, e.scale); o.g(42, e.scale); o.g(43, e.scale); }
+      const sx = e.scale ?? 1, sy = e.scaleY ?? sx;
+      if (sx !== 1) o.g(41, sx);
+      if (sy !== 1) o.g(42, sy);
+      if (sx === sy && sx !== 1 && sx > 0) o.g(43, sx);
       if (e.rotation) o.g(50, deg(e.rotation));
       return;
+    }
     case 'dimension': {
       const g = e.geometry, name = w.dimBlocks[w.dimIndex++];
       const type = g.kind === 'linear' ? 0 : g.kind === 'aligned' ? 1 : g.kind === 'angular' ? 2 : g.kind === 'diameter' ? 3 : 4;
