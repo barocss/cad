@@ -289,8 +289,8 @@ function projectedCurveToDxfEntities(
     const p0y = uy * Math.cos(t0) + vy * Math.sin(t0);
     const p1x = ux * Math.cos(t1) + vx * Math.sin(t1);
     const p1y = uy * Math.cos(t1) + vy * Math.sin(t1);
-    const a0 = Math.atan2(p0y, p0x);
-    const a1 = Math.atan2(p1y, p1x);
+    const a0 = Math.atan2(p0y, p0x) * (180 / Math.PI);
+    const a1 = Math.atan2(p1y, p1x) * (180 / Math.PI);
     const ccw = det * sweep > 0;
     return [
       {
@@ -763,8 +763,8 @@ function sa_appendShopAnnotationsDxf(out: DxfEntity[], compiled: CompiledShopAnn
       type: 'arc',
       center: [a.cx, a.cy],
       radius: a.r,
-      start: a.startAngleRad,
-      end: a.endAngleRad,
+      start: a.startAngleRad * (180 / Math.PI),
+      end: a.endAngleRad * (180 / Math.PI),
       layer: a.layer,
     });
   }
