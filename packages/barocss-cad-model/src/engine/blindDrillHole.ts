@@ -18,7 +18,7 @@ export function blindDrillHoleFieldsProblem(node: Record<string, unknown>): stri
     || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) return 'Blind drill hole: select one solid.';
   if (!Array.isArray(node.center) || node.center.length !== 2 || !node.center.every(dimension)) return 'Blind drill hole: enter a finite XY centre.';
   if (!positive(node.radius) || !positive(node.depth)) return 'Blind drill hole: diameter and cylindrical depth must be positive.';
-  if (typeof node.face !== 'string' || !node.face || node.face.includes('+')) return 'Blind drill hole: select a +Z planar face.';
+  if (typeof node.face !== 'string' || !node.face || node.face.includes('+')) return 'Blind drill hole: select a planar face.';
   if (node.pointAngle !== undefined && (typeof node.pointAngle !== 'number' || !Number.isFinite(node.pointAngle) || node.pointAngle < 60 || node.pointAngle > 170)) {
     return 'Blind drill hole: point angle must be between 60° and 170°.';
   }

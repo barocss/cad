@@ -15,7 +15,15 @@ export function circularPatternSpanProblem(input: unknown): string | null {
     seen.add(doc);
     if (Array.isArray(doc.nodes)) for (const node of doc.nodes) {
       if (!record(node) || node.kind !== 'circular-pattern' || node.span === undefined) continue;
-      if (typeof node.span !== 'number' || !Number.isFinite(node.span) || node.axis !== 'z') return '[VALUE] Circular body pattern spread must be a finite number on axis Z.';
+      if (typeof node.span !== 'number' || !Number.isFinite(node.span) || (node.axis !== 'z' && node.axis !== 'x' && node.axis !== 'y')) {
+        return '[VALUE] Circular body pattern spread must be a finite number on axis X, Y or Z.';
+      }
+      if (node.axisVector !== undefined) {
+        const av = node.axisVector;
+        if (!Array.isArray(av) || av.length !== 3 || !av.every(x => typeof x === 'number' && Number.isFinite(x)) || !(Math.hypot(av[0], av[1], av[2]) > 1e-12)) {
+          return '[VALUE] Circular body pattern axisVector must be a non-zero 3D vector.';
+        }
+      }
       // Count admission belongs to the native pattern. Metadata must not admit or clamp invalid counts.
       if (typeof node.count !== 'number' || !Number.isInteger(node.count) || node.count < 1 || node.count > 64) continue;
       if (typeof node.angle !== 'number' || !Number.isFinite(node.angle) || node.angle !== circularPatternStep(node.span, node.count)) return '[VALUE] Circular body pattern spread does not match its count and angle.';
@@ -26,8 +34,8 @@ export function circularPatternSpanProblem(input: unknown): string | null {
   return null;
 }
 /** Count limits for authored circular body-pattern inputs. Saved native nodes have their own admission. */
-export function circularPatternCountRange(axis: string) {
-  return { min: 2, max: axis === 'z' ? 36 : 4 };
+export function circularPatternCountRange(_axis: string) {
+  return { min: 2, max: 36 };
 }
 
 export interface CircularPatternOverlapDiagnostic {

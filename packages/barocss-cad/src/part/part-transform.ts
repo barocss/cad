@@ -18,7 +18,8 @@ import type { Brep, BrepFace } from '../brep/brep-core.js';
 import type { BrepAffine } from '../brep/brep-transform.js';
 import { add } from '../core/vec3.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { isRecord } from './part-runtime.js';
+import { holeFaceGeometry } from './part-model-geometry-utils.js';
+import { isRecord, rotationAboutVector } from './part-runtime.js';
 import type { SheetReport } from './part-sheet-types.js';
 import type { Point } from '../types.js';
 import type { CadPartAxis, CadPartDim, CadPartFeature, CadPartPoint3, Part, PatternStep, Result, Solid } from './part-types.js';
@@ -258,55 +259,110 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       return () => carryRigidSheet(moveAll(target, identity, o, true), brepOf, at);
     }
     case 'rotate': {
-      const target = solids(f.target, 'target'), axis = axisOf(f.axis);
+      const target = solids(f.target, 'target');
+      const axisVec = f.axisVector !== undefined ? xyz(f.axisVector as CadPartPoint3, 'axisVector') : null;
+      if (axisVec !== null && !(Math.hypot(axisVec[0], axisVec[1], axisVec[2]) > 1e-12)) {
+        fail('INPUT', 'axisVector must be a non-zero 3D vector');
+      }
+      const axis = axisVec === null ? axisOf(f.axis) : null;
       const deg = isRecord(f.angle) ? dim(f.angle as CadPartDim, 'angle') : f.angle as number;
       const pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
       if (typeof deg !== 'number' || !Number.isFinite(deg) || Math.abs(deg) > 3600) fail('INPUT', 'angle must be a finite number of degrees');
       return () => {
-        const { m, o } = rotation(axis, deg, pivot);
+        const { m, o } = axisVec !== null ? rotationAboutVector(axisVec, deg, pivot) : rotation(axis!, deg, pivot);
         return carryRigidSheet(moveAll(target, m, o), brepOf, at);
       };
     }
     case 'mirror': {
       const target = solids(f.target, 'target'), plane = f.plane;
-      let p0: Point = [0, 0, 0], nRaw: Point;
-      if (plane === 'xy' || plane === 'xz' || plane === 'yz') {
-        nRaw = plane === 'xy' ? [0, 0, 1] : plane === 'xz' ? [0, 1, 0] : [1, 0, 0];
-      } else if (isRecord(plane) && Array.isArray(plane.origin) && Array.isArray(plane.normal)) {
-        p0 = xyz(plane.origin as CadPartPoint3, 'plane.origin');
-        nRaw = xyz(plane.normal as CadPartPoint3, 'plane.normal');
-      } else {
-        return fail('INPUT', 'plane must be xy, xz or yz');
+      if (f.result !== undefined && f.result !== 'combined' && f.result !== 'separate' && f.result !== 'reflected') {
+        fail('INPUT', 'mirror result must be "combined", "separate", or "reflected"');
       }
-      const nLen = Math.hypot(nRaw[0], nRaw[1], nRaw[2]);
-      if (!(nLen > 1e-12)) fail('INPUT', 'mirror plane normal must be non-zero');
-      const [nx, ny, nz] = [nRaw[0] / nLen, nRaw[1] / nLen, nRaw[2] / nLen];
-      const d2 = 2 * (p0[0] * nx + p0[1] * ny + p0[2] * nz);
-      const m: BrepAffine['matrix'] = [
-        1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz,
-        -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz,
-        -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz,
-      ];
-      const o: Point = [d2 * nx, d2 * ny, d2 * nz];
-      if (f.keep === false) return () => carryRigidSheet(moveAll(target, m, o), brepOf, at);
-      if (!f.keep) return () => moveAll(target, m, o);
-      return () => many(target.flatMap(p => {
-        const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
-        const mirrored = affine(p.solid, m, o, n => n + suffix);
-        const merged = boolean(p.solid, mirrored, 'union', at);
-        const mergedBrep = brepOf({ solid: merged }, at);
-        const rep = checkBrep(mergedBrep, { strict: true });
-        if (!rep.valid) {
-          const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
-          if (fatal) fail('GEOMETRY', `mirror produced a non-manifold solid: ${fatal}`);
+      const buildHouseholder = (p0: Point, nRaw: Point) => {
+        const nLen = Math.hypot(nRaw[0], nRaw[1], nRaw[2]);
+        if (!(nLen > 1e-12)) fail('INPUT', 'mirror plane normal must be non-zero');
+        const nx = nRaw[0] / nLen, ny = nRaw[1] / nLen, nz = nRaw[2] / nLen;
+        const d2 = 2 * (p0[0] * nx + p0[1] * ny + p0[2] * nz);
+        const m: BrepAffine['matrix'] = [
+          1 - 2 * nx * nx, -2 * nx * ny, -2 * nx * nz,
+          -2 * ny * nx, 1 - 2 * ny * ny, -2 * ny * nz,
+          -2 * nz * nx, -2 * nz * ny, 1 - 2 * nz * nz,
+        ];
+        const o: Point = [d2 * nx, d2 * ny, d2 * nz];
+        return { p0, nx, ny, nz, m, o };
+      };
+      let staticReflection: ReturnType<typeof buildHouseholder> | null = null;
+      let dynamicFaceName: string | null = null;
+      if (f.planeRef !== undefined) {
+        if (typeof f.planeRef !== 'string' || !f.planeRef) fail('INPUT', 'planeRef must be a construction plane feature id');
+        const owner = t.ref(f.planeRef, 'planeRef');
+        if (owner.part !== null || owner.result.kind !== 'plane') {
+          fail('REFERENCE', `planeRef: ${String(f.planeRef)} is not a construction plane`);
         }
-        // When original and mirrored copies did not fuse into a single body (bodies > 1)
-        // yet still touch tangentially on the mirror plane (0D vertex pinch or 1D seam line),
-        // keeping them inside one compound solid creates a non-manifold edge/vertex on the
-        // mirror plane (#4207). Emit them as separate strict-manifold bodies instead.
-        if (mergedBrep.bodies.length > 1) {
-          const onPlane = (pt: Point): boolean =>
-            Math.abs((pt[0] - p0[0]) * nx + (pt[1] - p0[1]) * ny + (pt[2] - p0[2]) * nz) <= 1e-4;
+        const pf = (owner.result as Extract<Result, { kind: 'plane' }>).frame;
+        staticReflection = buildHouseholder(pf.o, [pf.m[2], pf.m[5], pf.m[8]]);
+      } else if (f.planeFace !== undefined) {
+        if (typeof f.planeFace !== 'string' || !f.planeFace) fail('INPUT', 'planeFace must be a planar face name');
+        dynamicFaceName = f.planeFace;
+      } else if (plane === 'xy' || plane === 'xz' || plane === 'yz') {
+        const nRaw: Point = plane === 'xy' ? [0, 0, 1] : plane === 'xz' ? [0, 1, 0] : [1, 0, 0];
+        staticReflection = buildHouseholder([0, 0, 0], nRaw);
+      } else if (isRecord(plane) && Array.isArray(plane.origin) && Array.isArray(plane.normal)) {
+        const p0 = xyz(plane.origin as CadPartPoint3, 'plane.origin');
+        const nRaw = xyz(plane.normal as CadPartPoint3, 'plane.normal');
+        staticReflection = buildHouseholder(p0, nRaw);
+      } else {
+        return fail('INPUT', 'plane must be xy, xz, yz, { origin, normal }, planeFace, or planeRef');
+      }
+      const resolveReflection = () => {
+        if (staticReflection) return staticReflection;
+        if (!target.length) return buildHouseholder([0, 0, 0], [1, 0, 0]);
+        const srcBrep = brepOf(target[0], `${at}_src`);
+        const exact = srcBrep.faces.filter(x => x.name === dynamicFaceName);
+        const matched = exact.length ? exact : srcBrep.faces.filter(x => (x.name ?? '').split('#')[0] === dynamicFaceName);
+        if (!matched.length) return fail('REFERENCE', `no face ${dynamicFaceName} on the mirror target`);
+        const g = holeFaceGeometry(matched[0]);
+        if (g.kind !== 'plane') return fail('SELECTION', `${dynamicFaceName} is not a planar face`);
+        return buildHouseholder(g.o, g.n);
+      };
+      const reflectedOnly = f.keep === false || f.result === 'reflected';
+      if (reflectedOnly) {
+        return () => {
+          const { m, o } = resolveReflection();
+          return carryRigidSheet(moveAll(target, m, o), brepOf, at);
+        };
+      }
+      if (!f.keep && f.result === undefined) {
+        return () => {
+          const { m, o } = resolveReflection();
+          return moveAll(target, m, o);
+        };
+      }
+      if (f.result === 'separate') {
+        return () => {
+          const { m, o } = resolveReflection();
+          return many(target.flatMap(p => {
+            const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
+            const mirrored = affine(p.solid, m, o, n => n + suffix);
+            return [p.solid, mirrored];
+          }));
+        };
+      }
+      return () => {
+        const { p0, nx, ny, nz, m, o } = resolveReflection();
+        return many(target.flatMap(p => {
+          const [suffix] = copySuffixes(p.solid, p.solid, at, ['m']);
+          const mirrored = affine(p.solid, m, o, n => n + suffix);
+          const merged = boolean(p.solid, mirrored, 'union', at);
+          const mergedBrep = brepOf({ solid: merged }, at);
+          const rep = checkBrep(mergedBrep, { strict: true });
+          if (!rep.valid) {
+            const fatal = rep.issues.find(issue => /self-touches|loops cross|sliver/i.test(issue));
+            if (fatal) fail('GEOMETRY', `mirror produced a non-manifold solid: ${fatal}`);
+          }
+          if (mergedBrep.bodies.length > 1) {
+            const onPlane = (pt: Point): boolean =>
+              Math.abs((pt[0] - p0[0]) * nx + (pt[1] - p0[1]) * ny + (pt[2] - p0[2]) * nz) <= 1e-4;
           let tangentTouch = false;
           for (let vi = 0; vi < mergedBrep.vertices.length && !tangentTouch; vi++) {
             if (onPlane(mergedBrep.vertices[vi].point)) tangentTouch = true;
@@ -323,10 +379,11 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
               }
             }
           }
-          if (tangentTouch) return [p.solid, mirrored];
-        }
-        return [merged];
-      }));
+            if (tangentTouch) return [p.solid, mirrored];
+          }
+          return [merged];
+        }));
+      };
     }
     case 'scale': {
       const target = solids(f.target, 'target');
@@ -367,14 +424,31 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
     }
     case 'linear-pattern': {
       // (A pattern of an empty result — an intersection that met nothing — is empty, as the Booleans take it: D190.)
-      const target = solids(f.target, 'target', true), axis = axisOf(f.axis), spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
+      const target = solids(f.target, 'target', true);
+      let unitDir: Point;
+      if (f.direction !== undefined) {
+        const rawDir = xyz(f.direction as CadPartPoint3, 'direction');
+        const dirLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]);
+        if (!(dirLen > 1e-12)) fail('INPUT', 'direction must be a non-zero 3D vector');
+        unitDir = [rawDir[0] / dirLen, rawDir[1] / dirLen, rawDir[2] / dirLen];
+      } else {
+        const axis = axisOf(f.axis);
+        const dir: Point = [0, 0, 0];
+        dir['xyz'.indexOf(axis)] = 1;
+        unitDir = dir;
+      }
+      const spacing = dim(f.spacing as CadPartDim, 'spacing'), count = integer(f.count, 'count', 1, CadPartLimits.copies);
       if (spacing === 0) fail('PARAMETER', 'spacing must not be zero');
       if (f.result !== undefined && f.result !== 'one' && f.result !== 'separate') fail('INPUT', 'result must be "one" or "separate"');
       return () => {
         const all = target.map(p => p.solid);
         const suffixes = all.length ? copySuffixes(all, all, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1))) : [];
         const out = target.flatMap(p =>
-          Array.from({ length: count }, (_, k) => { if (!k) return p.solid; const o: Point = [0, 0, 0]; o['xyz'.indexOf(axis)] = spacing * k; return affine(p.solid, identity, o, n => `${n}${suffixes[k - 1]}`); }),
+          Array.from({ length: count }, (_, k) => {
+            if (!k) return p.solid;
+            const o: Point = [unitDir[0] * spacing * k, unitDir[1] * spacing * k, unitDir[2] * spacing * k];
+            return affine(p.solid, identity, o, n => `${n}${suffixes[k - 1]}`);
+          }),
         );
         return many(f.result === 'separate' || !out.length ? out : [unionAll(out, at)]);
       };
@@ -561,14 +635,36 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
       };
     }
     case 'circular-pattern': {
-      const target = solids(f.target, 'target', true), axis = axisOf(f.axis), deg = f.angle as number, count = integer(f.count, 'count', 1, CadPartLimits.copies);
+      const target = solids(f.target, 'target', true);
+      const axisVec = f.axisVector !== undefined ? xyz(f.axisVector as CadPartPoint3, 'axisVector') : null;
+      if (axisVec !== null && !(Math.hypot(axisVec[0], axisVec[1], axisVec[2]) > 1e-12)) {
+        fail('INPUT', 'axisVector must be a non-zero 3D vector');
+      }
+      const axis = axisVec === null ? axisOf(f.axis) : null;
+      const deg = f.angle as number, count = integer(f.count, 'count', 1, CadPartLimits.copies);
       const pivot = f.pivot === undefined ? [0, 0, 0] as Point : xyz(f.pivot as CadPartPoint3, 'pivot');
       if (typeof deg !== 'number' || !Number.isFinite(deg) || deg === 0 || Math.abs(deg) > 360) fail('INPUT', 'angle must be a nonzero step of at most 360°');
-      if (axis !== 'z' && Math.round(deg / 90) * 90 !== deg) fail('CAPABILITY', 'patterns about X or Y must step by multiples of 90°');
-      return () => many(target.map(p => {
-        const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
-        return unionAll(Array.from({ length: count }, (_, k) => k ? rotate(p.solid, axis, deg * k, pivot, n => `${n}${suffixes[k - 1]}`) : p.solid), at);
-      }));
+      if (f.result !== undefined && f.result !== 'one' && f.result !== 'separate') fail('INPUT', 'result must be "one" or "separate"');
+      return () => {
+        const rotateCopy = (solid: Solid, stepDeg: number, rename: (n: string) => string): Solid => {
+          if (axisVec !== null) {
+            const { m, o } = rotationAboutVector(axisVec, stepDeg, pivot);
+            return affine(solid, m, o, rename);
+          }
+          return rotate(solid, axis!, stepDeg, pivot, rename);
+        };
+        if (f.result === 'separate') {
+          const all = target.map(p => p.solid);
+          const suffixes = all.length ? copySuffixes(all, all, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1))) : [];
+          return many(target.flatMap(p =>
+            Array.from({ length: count }, (_, k) => k ? rotateCopy(p.solid, deg * k, n => `${n}${suffixes[k - 1]}`) : p.solid),
+          ));
+        }
+        return many(target.map(p => {
+          const suffixes = copySuffixes(p.solid, p.solid, at, Array.from({ length: count - 1 }, (_, i) => String(i + 1)));
+          return unionAll(Array.from({ length: count }, (_, k) => k ? rotateCopy(p.solid, deg * k, n => `${n}${suffixes[k - 1]}`) : p.solid), at);
+        }));
+      };
     }
     default: return fail('INPUT', `unknown transform or pattern kind ${f.kind}`);
   }

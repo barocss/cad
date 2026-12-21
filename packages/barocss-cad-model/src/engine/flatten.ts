@@ -408,6 +408,12 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
       ...node,
       views: node.views.map(v => v + k),
     };
+    case 'mirror': return {
+      ...node,
+      parent: ref(node.parent),
+      ...(node.planeFace ? { planeFace: name(node.planeFace) } : {}),
+      ...(node.planeRef !== undefined ? { planeRef: node.planeRef + k } : {}),
+    };
     case 'fit-mesh-section': return {
       ...node,
       target: ref(node.target),

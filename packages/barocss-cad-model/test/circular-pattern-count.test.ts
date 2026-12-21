@@ -17,28 +17,27 @@ function setup(): Ctx {
   assert.ok(result.ok);
   return { doc, bodies: result.bodies, selection: { faces: [], edges: [], bodies: [0] } };
 }
-const inputs = (ctx: Ctx, axis: string, count: Values['count'], result: string): Values =>
-  ({ ...command.defaults!(ctx), axis, count, result });
-const invalid = (error: unknown) => isRefusal(error, 'VALUE') && /90°.*whole-number Count from 2 to 4/.test(error.message);
+const inputs = (ctx: Ctx, axis: string, count: Values['count'], result: string, span: number = 360): Values =>
+  ({ ...command.defaults!(ctx), axis, count, span, result });
+const invalid = (error: unknown) => isRefusal(error, 'VALUE') && /whole-number Count from 2 to 36/.test(error.message);
 
-test('both X/Y result modes reject unsupported counts before constructing any copies', () => {
+test('X, Y and Z result modes reject out-of-range or non-integer counts before constructing any copies', () => {
   const ctx = setup(), before = structuredClone(ctx.doc);
-  for (const axis of axes) for (const mode of modes) {
-    for (const count of [5, 9, 36, 2.5, 0, 1, -4, Infinity, -Infinity, NaN, '', 'unknown']) {
+  for (const axis of [...axes, 'z'] as const) for (const mode of modes) {
+    for (const count of [0, 1, -4, 2.5, 37, Infinity, -Infinity, NaN, '', 'unknown']) {
       assert.throws(() => command.build!(ctx, inputs(ctx, axis, count, mode)), invalid);
       assert.deepEqual(ctx.doc, before);
     }
   }
 });
 
-test('axis-sensitive Count fields keep the raw values and the existing Z range and spread', () => {
-  const ctx = setup(), original = { ...inputs(ctx, 'z', 9, 'one'), span: -720, px: 2, py: 3 };
+test('Count fields share the 2..36 range across X, Y and Z and support non-90° X/Y spreads', () => {
+  const ctx = setup(), original = { ...inputs(ctx, 'z', 9, 'one', -720), px: 2, py: 3 };
   for (const axis of [...axes, 'z']) {
     const values: Values = { ...original, axis };
     const field = command.fields!(ctx, values).find(field => field.key === 'count');
     assert.ok(field?.kind === 'count');
-    assert.deepEqual([field.min, field.max, values.count], [2, axis === 'z' ? 36 : 4, 9]);
-    if (axis !== 'z') assert.throws(() => command.build!(ctx, values), invalid);
+    assert.deepEqual([field.min, field.max, values.count], [2, 36, 9]);
   }
   const result = command.build!(ctx, original).nodes.at(-1);
   assert.ok(result?.kind === 'circular-pattern');
@@ -46,16 +45,18 @@ test('axis-sensitive Count fields keep the raw values and the existing Z range a
   assert.equal(result.span, -720);
   assert.equal(result.angle, -90);
   assert.deepEqual(result.pivot, [2, 3, 0]);
+
+  for (const axis of axes) {
+    const sixDoc = command.build!(ctx, inputs(ctx, axis, 6, 'one', 360));
+    const ev = evaluateDoc(sixDoc, 1);
+    assert.ok(ev.ok);
+    assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 6 * 192) < 1e-4);
+  }
 });
 
-test('both Z result modes refuse invalid counts and accept both field bounds', () => {
+test('Z result modes accept both field bounds (2 and 36)', () => {
   const ctx = setup(), before = structuredClone(ctx.doc);
   for (const mode of modes) {
-    for (const count of [0, 1, -4, 2.5, 37, Infinity, -Infinity, NaN, '', 'unknown']) {
-      assert.throws(() => command.build!(ctx, inputs(ctx, 'z', count, mode)),
-        error => isRefusal(error, 'VALUE') && /whole-number Count from 2 to 36/.test(error.message));
-      assert.deepEqual(ctx.doc, before);
-    }
     for (const count of [2, 36]) {
       const doc = command.build!(ctx, inputs(ctx, 'z', count, mode));
       assert.equal(Object.keys(doc.outputs).length, mode === 'one' ? 1 : count);
@@ -75,10 +76,11 @@ function corners(axis: typeof axes[number], count: number): Set<string> {
   return expected;
 }
 
-test('supported counts preserve native quarter-turn corners, disjoint solids and output ownership', () => {
+test('90°-step X/Y spreads preserve exact integer quarter-turn corners, disjoint solids and output ownership', () => {
   const ctx = setup();
   for (const axis of axes) for (const mode of modes) for (const count of [2, 3, 4]) {
-    const doc = command.build!(ctx, inputs(ctx, axis, count, mode));
+    const span = count === 4 ? 360 : (count - 1) * 90;
+    const doc = command.build!(ctx, inputs(ctx, axis, count, mode, span));
     assert.deepEqual(doc.nodes.slice(0, 2), ctx.doc.nodes);
     const native = partBreps(doc), evaluated = evaluateDoc(doc, 1);
     assert.ok(evaluated.ok);

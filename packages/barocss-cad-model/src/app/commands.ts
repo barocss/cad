@@ -123,45 +123,118 @@ const allCommands: Command[] = [
   snapMoveCommand,
   placeOnFaceCommand,
   {
-    id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click a flat face for its plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect',
+    id: 'mirror', label: 'Mirror', icon: 'cad-mirror', hint: 'A mirrored copy across a plane: click any flat face or construction plane, or drag the arrow', shortcut: 'M', group: 'pattern', keywords: 'symmetry reflect oblique associative',
     available: ctx => oneModelBody(ctx) ? ok : NO_MIRROR_BODY,
     fields: ctx => (oneBody(ctx)?.sheet ? MIRROR_SHEET_FIELDS : MIRROR_SOLID_FIELDS),
     // Across its own +X face by default: the copy lands beside it, touching.
-    defaults: ctx => {
+    defaults: (ctx): Values => {
       const b = oneBody(ctx);
-      return { plane: 'yz', at: b ? r1(b.mesh.bounds.max[0]) : 0, result: 'combined' };
+      return b?.sheet
+        ? { plane: 'yz', at: r1(b.mesh.bounds.max[0]), result: 'combined' }
+        : { plane: 'yz', nx: 1, ny: 1, nz: 0, at: b ? r1(b.mesh.bounds.max[0]) : 0, planeMode: 'fixed', result: 'combined' };
     },
     derive: (ctx, v, changed) => {
-      if (changed.includes('plane') || changed.includes('at')) v = { ...v, planeFace: '' };
+      if (changed.some(k => ['plane', 'at', 'nx', 'ny', 'nz'].includes(k))) {
+        const next: Values = { ...v, planeFace: '' };
+        delete next.planeRef;
+        if (next.planeMode !== undefined) next.planeMode = 'fixed';
+        v = next;
+      }
       const b = oneBody(ctx);
-      if (!b || !changed.includes('plane')) return v;
-      return { ...v, at: r1(b.mesh.bounds.max[MIRROR_AXIS[String(v.plane)]]) };
+      if (!b || !changed.some(k => ['plane', 'nx', 'ny', 'nz'].includes(k))) return v;
+      if (v.plane === 'n') {
+        const c = centreOf(b), n = splitNormal(v);
+        return n ? { ...v, at: r1(n[0] * c[0] + n[1] * c[1] + n[2] * c[2]) } : v;
+      }
+      const axisIdx = MIRROR_AXIS[String(v.plane)];
+      return axisIdx === undefined ? v : { ...v, at: r1(b.mesh.bounds.max[axisIdx]) };
     },
     steps: (ctx, v) => [...(v.pickPlane === 'yes'
-      ? [{ label: 'Pick plane', text: 'Click an original planar face normal to X, Y or Z. Cancel plane pick restores the previous preview.', done: false },
+      ? [{ label: 'Pick plane', text: 'Click any planar face (including tilted faces). Cancel plane pick restores the previous preview.', done: false },
         ...(v.planeFace ? [{ label: 'Previous face', text: String(v.planeFace), done: false }] : [])]
-      : v.planeFace ? [{ label: 'Plane face', text: String(v.planeFace), done: true },
-        { label: 'Fixed plane', text: 'Uses this face’s current plane position. Later face changes do not move the mirror plane.', done: true }] : []),
+      : v.planeFace
+        ? [{ label: 'Plane face', text: String(v.planeFace), done: true },
+          v.planeMode === 'associative'
+            ? { label: 'Associative plane', text: 'Follows this face when earlier features move or tilt it.', done: true }
+            : { label: 'Fixed plane', text: 'Uses this face’s current plane position. Later face changes do not move the mirror plane.', done: true }]
+        : v.planeRef !== undefined && v.planeMode === 'associative'
+          ? [{ label: 'Associative plane', text: 'Follows the referenced construction plane when earlier features change.', done: true }]
+          : v.plane === 'n' && splitNormal(v)
+            ? [{ label: 'Plane', text: `${planeText(splitNormal(v)!)} = ${Number(v.at)}`, done: true }]
+            : []),
       ...(oneBody(ctx)?.sheet ? [{ label: 'Flat pattern', text: v.result === 'reflected'
         ? `${mirrorReplacementPlane} Flat-pattern availability depends on the evaluated result.`
         : 'Original and reflection creates a solid result without a sheet-metal flat pattern.', done: false }] : []),
     ],
-    onPick: (ctx, v, hit) => {
+    onPick: (ctx, v, hit): Values | { error: string } => {
       const face = hit.face && ctx.bodies[hit.face.body]?.mesh.faces[hit.face.face];
-      if (!face?.nativePlaneName || !face.nativeAxisPlane) return { error: 'Pick an original planar face normal to X, Y or Z.' };
-      const { axis, at } = face.nativeAxisPlane;
-      const values: Values = { ...v, plane: { x: 'yz', y: 'xz', z: 'xy' }[axis], at, planeFace: face.nativePlaneName };
-      return values;
+      if (!face || face.kind !== 'plane') return { error: 'Pick a planar face on a solid body.' };
+      if (oneBody(ctx)?.sheet) {
+        if (!face.nativePlaneName || !face.nativeAxisPlane) return { error: 'Pick an original planar face normal to X, Y or Z.' };
+        const { axis, at } = face.nativeAxisPlane;
+        return { ...v, plane: { x: 'yz', y: 'xz', z: 'xy' }[axis], at, planeFace: face.nativePlaneName };
+      }
+      if (face.nativePlaneName && face.nativeAxisPlane) {
+        const { axis, at } = face.nativeAxisPlane;
+        return { ...v, plane: { x: 'yz', y: 'xz', z: 'xy' }[axis], at, planeFace: face.nativePlaneName };
+      }
+      const n = splitNormal({ nx: face.normal[0], ny: face.normal[1], nz: face.normal[2] });
+      if (!n) return { error: 'Selected planar face has a degenerate normal.' };
+      const at = Math.round((n[0] * face.centroid[0] + n[1] * face.centroid[1] + n[2] * face.centroid[2]) * 1000) / 1000;
+      const faceName = face.nativePlaneName || face.name.split('+')[0];
+      const roundComp = (x: number) => Math.round(x * 1e6) / 1e6;
+      return {
+        ...v,
+        plane: 'n',
+        nx: roundComp(n[0]),
+        ny: roundComp(n[1]),
+        nz: roundComp(n[2]),
+        at,
+        ...(faceName ? { planeFace: faceName } : {}),
+      };
     },
     handles: (ctx, v) => {
-      const b = oneBody(ctx); if (!b) return [];
-      const k = MIRROR_AXIS[String(v.plane)], at = centreOf(b), dir: [number, number, number] = [0, 0, 0]; dir[k] = 1; at[k] = Number(v.at);
+      const b = oneBody(ctx); if (!b || v.planeMode === 'associative') return [];
+      if (v.plane === 'n') {
+        const normal = splitNormal(v);
+        return normal ? splitPlaneHandle(b.mesh.bounds, normal, Number(v.at)) : [];
+      }
+      const k = MIRROR_AXIS[String(v.plane)];
+      if (k === undefined) return [];
+      const at = centreOf(b), dir: [number, number, number] = [0, 0, 0]; dir[k] = 1; at[k] = Number(v.at);
       return [{ key: 'at', at, dir, step: 0.5 }];
     },
-    // The kernel mirrors across planes through the origin: a plane elsewhere is reached by a move there and back.
+    // The kernel mirrors across planes through the origin or { origin, normal }, or associatively across planeFace / planeRef.
     build: (ctx, v) => {
       const selected = oneBody(ctx)!;
       const body = refOf(selected);
+      const hasAssocRef = !selected.sheet && v.planeMode === 'associative' && (
+        (typeof v.planeRef === 'number' && Number.isInteger(v.planeRef) && v.planeRef >= 0) ||
+        (typeof v.planeFace === 'string' && v.planeFace.length > 0)
+      );
+      if (hasAssocRef) {
+        const assoc = typeof v.planeRef === 'number' && Number.isInteger(v.planeRef) && v.planeRef >= 0
+          ? { planeRef: v.planeRef }
+          : { planeFace: String(v.planeFace) };
+        if (v.result === 'separate') {
+          return duplicateBody(ctx.doc, body, copy => ({ kind: 'mirror', parent: copy, ...assoc, keep: false })).doc;
+        }
+        return withNode(ctx.doc, { kind: 'mirror', parent: body, ...assoc, keep: v.result === 'reflected' ? false : true });
+      }
+      if (!selected.sheet && v.plane === 'n') {
+        const n = splitNormal(v);
+        if (!n) throw refusal('VALUE', 'Give the mirror plane a direction: its normal must not be zero.');
+        const atNum = Number(v.at);
+        if (!Number.isFinite(atNum)) throw refusal('VALUE', 'Enter a finite number for Plane at.');
+        const customPlane = {
+          origin: [n[0] * atNum, n[1] * atNum, n[2] * atNum] as [number, number, number],
+          normal: n,
+        };
+        if (v.result === 'separate') {
+          return duplicateBody(ctx.doc, body, copy => ({ kind: 'mirror', parent: copy, plane: customPlane, keep: false })).doc;
+        }
+        return withNode(ctx.doc, { kind: 'mirror', parent: body, plane: customPlane, keep: v.result === 'reflected' ? false : true });
+      }
       if (v.result === 'separate') {
         if (selected.sheet) throw refusal('SHEET_PICK', 'Select a non-sheet body for Separate bodies.');
         const { plane, at } = mirrorRecipeValues(v);

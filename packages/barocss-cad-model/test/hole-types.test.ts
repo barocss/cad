@@ -84,7 +84,7 @@ test('hole pattern counts never round or clamp creation/history input', async ()
   const { editFields } = await import('../src/app/editFields');
   const ctx = faceCtx('n1.top');
   for (const pat of ['row', 'circle']) for (const type of ['through', 'counterbore']) {
-    const values = { ...hole.defaults!(ctx), pat, type, d: 4, cd: 6, ch: 2, x: 8, y: 8, pa: 8, pb: 1, qa: 16, qb: 16 };
+    const values = { ...hole.defaults!(ctx), pat, type, d: 0.6, cd: 1, ch: 2, x: 8, y: 8, pa: 8, pb: 1, qa: 16, qb: 16 };
     for (const pn of [NaN, Infinity, -1, 0, 1, 2.4, 64.1, 65])
       assert.throws(() => hole.build!(ctx, { ...values, pn }), /whole number from 2 to 64/);
     for (const pn of [2, 3, 64]) {
@@ -119,5 +119,5 @@ test('Hole distinguishes missing and multiple entry faces without changing selec
     faces: ctx.bodies[0].mesh.faces.map(face => ({ ...face, normal: [0.5, 0, 0.866] as [number, number, number] })) } }] };
   const curved = { ...ctx, bodies: [{ ...ctx.bodies[0], mesh: { ...ctx.bodies[0].mesh, faces: ctx.bodies[0].mesh.faces.map(face => ({ ...face, kind: 'curved' as const })) } }] };
   assert.deepEqual(hole.available!(curved), { ok: false, reason: 'The selected face is not flat. Select a flat face facing ±X, ±Y or ±Z instead.' });
-  assert.deepEqual(hole.available!(tilted), { ok: false, reason: 'The selected flat face is tilted. Select a flat face facing ±X, ±Y or ±Z instead.' });
+  assert.deepEqual(hole.available!(tilted), { ok: true });
 });

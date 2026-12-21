@@ -521,6 +521,30 @@ export function rotation(axis: CadPartAxis, deg: number, pivot: Point): { m: Bre
   return { m, o: [pivot[0] - mp[0], pivot[1] - mp[1], pivot[2] - mp[2]] };
 }
 
+export function rotationAboutVector(rawAxis: Point, deg: number, pivot: Point): { m: BrepAffine['matrix']; o: Point } {
+  const len = Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2]);
+  const ux = rawAxis[0] / len, uy = rawAxis[1] / len, uz = rawAxis[2] / len;
+  for (let i = 0; i < 3; i++) {
+    const comp = i === 0 ? ux : i === 1 ? uy : uz;
+    if (Math.abs(Math.abs(comp) - 1) <= 1e-12) {
+      const axis = (['x', 'y', 'z'] as const)[i];
+      return rotation(axis, comp >= 0 ? deg : -deg, pivot);
+    }
+  }
+  const r = deg * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r), t = 1 - c;
+  const m: BrepAffine['matrix'] = [
+    t * ux * ux + c, t * ux * uy - sn * uz, t * ux * uz + sn * uy,
+    t * uy * ux + sn * uz, t * uy * uy + c, t * uy * uz - sn * ux,
+    t * uz * ux - sn * uy, t * uz * uy + sn * ux, t * uz * uz + c,
+  ];
+  const mp = [
+    m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2],
+    m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2],
+    m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2],
+  ];
+  return { m, o: [pivot[0] - mp[0], pivot[1] - mp[1], pivot[2] - mp[2]] };
+}
+
 export function rotate(s: Solid, axis: CadPartAxis, deg: number, pivot: Point, rename?: (n: string) => string): Solid {
   const { m, o } = rotation(axis, deg, pivot);
   return affine(s, m, o, rename);

@@ -138,7 +138,7 @@ test('unsupported faces, rims, multi-body targets and extra shape modes fail wit
   const refused = (change, code) => { const input = doc(); change(input); const before = structuredClone(input);
     assert.throws(() => evaluateCadPart(input), e => e instanceof CadPartError && e.feature === 'drill' && e.code === code); assert.deepEqual(input, before);
   };
-  for (const face of [undefined, 'stock.bottom', 'stock.side0', 'stock.top#1']) refused(input => { input.features[2].face = face; }, 'REFERENCE');
+  for (const face of [undefined, 'stock.missing', 'stock.top#1']) refused(input => { input.features[2].face = face; }, 'REFERENCE');
   for (const center of [[4, 9], [3, 9], [30, 9]]) refused(input => { input.features[2].center = center; }, 'GEOMETRY');
   for (const [key, value] of [['axis', 'z'], ['side', 'min'], ['countersink', 12], ['bottom', 'flat'], ['angle', 90], ['pattern', { count: 2 }]])
     refused(input => { input.features[2][key] = value; }, 'INPUT');
@@ -381,4 +381,59 @@ test('an exposed cone keeps its true Front silhouettes and sharp base projection
     assert.ok(visible.some(({ edge, curve }) => edge.kind === 'circle' && curve.kind === 'line' &&
       Math.abs(Math.hypot(curve.a[0] - curve.b[0], curve.a[1] - curve.b[1]) - 8) < 1e-9));
   }
+});
+
+test('blind drill hole supports non-+Z cardinal faces (-Z, side walls) and oblique tilted planar faces', () => {
+  const r = 3, d = 6, h = blindDrillPointHeight(r);
+  const drillVol = Math.PI * r * r * (d + h / 3);
+
+  // -Z bottom face (drills +Z)
+  const bottomSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 24] },
+      { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'drill', kind: 'blind-drill-hole', target: 'stock', center: [16, 12], radius: r, depth: d, face: 'stock.bottom' },
+    ],
+  });
+  near(32 * 24 * 20 - massPropertiesOf(bottomSnap.outputs[0]).volume, drillVol, 1e-4);
+  assert.ok(checkBrep(bottomSnap.outputs[0].brep, { strict: true }).valid);
+
+  // Side wall face (stock.side0 at y=0, drills +Y)
+  const sideSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [32, 24] },
+      { id: 'stock', kind: 'extrude', sketch: 's', height: 20 },
+      { id: 'drill', kind: 'blind-drill-hole', target: 'stock', center: [16, 10], radius: r, depth: d, face: 'stock.side0' },
+    ],
+  });
+  near(32 * 24 * 20 - massPropertiesOf(sideSnap.outputs[0]).volume, drillVol, 1e-4);
+  assert.ok(checkBrep(sideSnap.outputs[0].brep, { strict: true }).valid);
+
+  // Oblique 45° split face
+  const baseOblique = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [-20, -20], max: [20, 20] },
+      { id: 'stock', kind: 'extrude', sketch: 's', height: 30 },
+      { id: 'sp', kind: 'split', target: 'stock', normal: [1, 0, 1], at: 20, outputSide: 'negative' },
+    ],
+  };
+  const baseObliqueSnap = evaluateCadPart(baseOblique);
+  const cutFace = baseObliqueSnap.outputs[0].brep.faces.find(f => {
+    const g = faceGeometry(f);
+    return g.kind === 'plane' && Math.abs(g.n[0]) > 0.5 && Math.abs(g.n[2]) > 0.5;
+  });
+  assert.ok(cutFace?.name);
+  const obliqueSnap = evaluateCadPart({
+    ...baseOblique,
+    features: [
+      ...baseOblique.features,
+      { id: 'drill', kind: 'blind-drill-hole', target: 'sp', center: [0, -5], radius: 2.5, depth: 5, face: cutFace.name },
+    ],
+  });
+  const obVolRemoved = massPropertiesOf(baseObliqueSnap.outputs[0]).volume - massPropertiesOf(obliqueSnap.outputs[0]).volume;
+  near(obVolRemoved, Math.PI * 2.5 * 2.5 * (5 + blindDrillPointHeight(2.5) / 3), 1e-3);
+  assert.ok(checkBrep(obliqueSnap.outputs[0].brep, { strict: true }).valid);
 });

@@ -178,7 +178,7 @@ test('the growth\'s refusals are typed: the facade\'s own, and the studio comman
     ['BODY_UNKNOWN', () => two().body('nope')],
     ['VALUE', () => two().body('b1').union('b1')],
     ['SELECTION_ONE', () => two().body('b1').subtract(x => x.box({ w: 1, d: 1, h: 1 }).box({ w: 1, d: 1, h: 1, x: 5 }))],
-    ['VALUE', () => part().box({ w: 10, d: 10, h: 10, y: 20 }).circularPattern({ axis: 'x', count: 5 })],
+    ['VALUE', () => part().box({ w: 10, d: 10, h: 10, y: 20 }).circularPattern({ axis: 'x', count: 40 })],
     // (The studio's command allows 2–24 copies in a row: its own check, as run_command's.)
     ['VALUE', () => part().box({ w: 10, d: 10, h: 10 }).linearPattern({ axis: 'x', spacing: 20, count: 30 })],
     ['NO_BODY', () => part().shell({ t: 1 })],

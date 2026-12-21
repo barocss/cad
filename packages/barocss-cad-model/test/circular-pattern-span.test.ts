@@ -99,8 +99,10 @@ test('legacy absence preserves exact old count arithmetic and serialization; X/Y
   assert.deepEqual(count(old, 0), old, 'UI invalid Count preserves the legacy node'); assert.ok(!Object.hasOwn(pattern(count(old, 2)), 'span'));
   assert.deepEqual(await saved(old), old);
   for (const axis of ['x', 'y']) {
-    assert.throws(() => create(270, 9, axis), error => isRefusal(error, 'VALUE'));
-    const doc = create(270, 4, axis); assert.equal(pattern(doc).count, 4); assert.equal(pattern(doc).angle, 90);
+    assert.throws(() => create(270, 40, axis), error => isRefusal(error, 'VALUE'));
+    const spreadDoc = create(270, 9, axis); assert.equal(pattern(spreadDoc).count, 9); assert.equal(pattern(spreadDoc).span, 270); assert.equal(pattern(spreadDoc).angle, 33.75);
+    const doc = legacy(create(270, 4, axis)); delete pattern(doc).pivot;
+    assert.equal(pattern(doc).count, 4); assert.equal(pattern(doc).angle, 90);
     assert.ok(!Object.hasOwn(pattern(doc), 'span')); assert.equal(pattern(count(doc, 2)).angle, 90);
     assert.deepEqual(await saved(doc), doc);
   }
@@ -126,7 +128,7 @@ for (const schema of [3, 4] as const) test(`schema${schema} Save/load retains pa
 test('typed read and direct compile reject malformed or contradictory metadata, including suppressed and nested nodes', () => {
   const bad = [
     { span: null }, { span: '270' }, { span: { parameter: 's' } }, { span: NaN }, { span: Infinity }, { span: -Infinity },
-    { axis: 'x' }, { angle: 180 }, { span: 180 }, { angle: NaN }, { count: 1, angle: 270 }, { suppressed: true, angle: 180 },
+    { axis: 'bogus' }, { angle: 180 }, { span: 180 }, { angle: NaN }, { count: 1, angle: 270 }, { suppressed: true, angle: 180 },
   ];
   const baselines = [inSchema(create(270), 3), inSchema(create(270), 4)];
   for (const patch of bad) {

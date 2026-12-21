@@ -681,22 +681,32 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.far !== undefined ? { far: structuredClone(node.far) } : {}),
     } as CadPartFeature;
     case 'translate': return { ...at, kind: 'translate', target: ref(node.parent), offset: node.offset };
-    case 'rotate': return { ...at, kind: 'rotate', target: ref(node.parent), axis: node.axis, angle: node.angle, ...(node.pivot ? { pivot: node.pivot } : {}) };
+    case 'rotate': return { ...at, kind: 'rotate', target: ref(node.parent), ...(node.axisVector ? { axisVector: node.axisVector } : { axis: node.axis }), angle: node.angle, ...(node.pivot ? { pivot: node.pivot } : {}) };
     case 'mirror': {
       const problem = mirrorReplacementProblem(node);
       if (problem) throw refusal('SHEET_VALUE', problem);
-      return { ...at, kind: 'mirror', target: ref(node.parent), plane: node.plane, keep: node.keep ?? true };
+      return {
+        ...at,
+        kind: 'mirror',
+        target: ref(node.parent),
+        ...(node.planeRef !== undefined
+          ? { planeRef: id(node.planeRef) }
+          : node.planeFace
+            ? { planeFace: node.planeFace }
+            : { plane: node.plane ?? 'yz' }),
+        keep: node.keep ?? true,
+      } as CadPartFeature;
     }
     case 'scale': return { ...at, kind: 'scale', target: ref(node.parent), factor: node.factor,
       ...(node.scaleX !== undefined ? { scaleX: node.scaleX } : {}),
       ...(node.scaleY !== undefined ? { scaleY: node.scaleY } : {}),
       ...(node.scaleZ !== undefined ? { scaleZ: node.scaleZ } : {}),
       ...(node.pivot ? { pivot: node.pivot } : {}) };
-    case 'linear-pattern': return { ...at, kind: 'linear-pattern', target: ref(node.parent), axis: node.axis, spacing: node.spacing, count: node.count, ...(node.result !== undefined ? { result: node.result } : {}) };
+    case 'linear-pattern': return { ...at, kind: 'linear-pattern', target: ref(node.parent), ...(node.direction ? { direction: node.direction } : { axis: node.axis }), spacing: node.spacing, count: node.count, ...(node.result !== undefined ? { result: node.result } : {}) } as CadPartFeature;
     case 'linear-span-pattern': {
       const result = linearSpanPatternInput(node, index);
       if ('code' in result) throw coded(result.code, result.message);
-      return { ...at, kind: 'linear-pattern', target: ref(node.parent), axis: node.axis, spacing: result.spacing, count: node.count };
+      return { ...at, kind: 'linear-pattern', target: ref(node.parent), ...(node.direction ? { direction: node.direction } : { axis: node.axis }), spacing: result.spacing, count: node.count } as CadPartFeature;
     }
     case 'linear-feature-pattern': return { ...at, kind: 'linear-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), axis: node.axis, spacing: node.spacing, count: node.count };
@@ -735,7 +745,7 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
     }
     case 'rectangular-feature-pattern': return { ...at, kind: 'rectangular-feature-pattern', target: ref(node.parent),
       ...(node.source ? { source: ref(node.source) } : {}), axis: node.axis, spacing: node.spacing, count: node.count, axis2: node.axis2, spacing2: node.spacing2, count2: node.count2 };
-    case 'circular-pattern': return { ...at, kind: 'circular-pattern', target: ref(node.parent), axis: node.axis, angle: node.angle, count: node.count, ...(node.pivot ? { pivot: node.pivot } : {}) };
+    case 'circular-pattern': return { ...at, kind: 'circular-pattern', target: ref(node.parent), ...(node.axisVector ? { axisVector: node.axisVector } : { axis: node.axis }), angle: node.angle, count: node.count, ...(node.pivot ? { pivot: node.pivot } : {}) } as CadPartFeature;
     case 'split': return { ...at, kind: 'split', target: ref(node.parent), ...(node.normal ? { normal: node.normal } : { axis: node.axis }), at: node.at, ...(node.outputSide ? { outputSide: node.outputSide } : {}) };
     case 'carve-views': return {
       ...at,

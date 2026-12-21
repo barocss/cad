@@ -139,7 +139,10 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       return [{ id: nextId(doc, spec.command), kind: spec.command, target: target(), tool: toolId }];
     }
     case 'linear-pattern': {
-      const { axis, spacing, count } = spec.values;
+      const { axis, spacing, count, dx, dy, dz } = spec.values;
+      if (axis === 'n') {
+        return [{ id: nextId(doc, 'linear-pattern'), kind: 'linear-pattern', target: target(), direction: [dx ?? 1, dy ?? 0, dz ?? 0], spacing, count }];
+      }
       return [{ id: nextId(doc, 'linear-pattern'), kind: 'linear-pattern', target: target(), axis, spacing, count }];
     }
     case 'linear-feature-pattern': {
@@ -160,8 +163,13 @@ function featuresOf(doc: CadPartDocument, spec: FeatureSpec, body: string | null
       return [{ id: nextId(doc, 'curve-feature-pattern'), kind: 'curve-feature-pattern', target: target(), path: spec.path as RawNurbsPath, spacing, count }];
     }
     case 'circular-pattern': {
-      const { axis, count, span, px, py } = spec.values;
-      return [{ id: nextId(doc, 'circular-pattern'), kind: 'circular-pattern', target: target(), axis, angle: axis === 'z' ? step(span, count) : 90, count, ...(axis === 'z' && (px || py) ? { pivot: [px, py, 0] } : {}) }];
+      const { axis, count, span, px, py, pz = 0, ax, ay, az } = spec.values;
+      const pivot: [number, number, number] = axis === 'x' ? [0, py, pz] : axis === 'y' ? [px, 0, pz] : [px, py, pz];
+      const hasPivot = pivot[0] !== 0 || pivot[1] !== 0 || pivot[2] !== 0;
+      if (axis === 'n') {
+        return [{ id: nextId(doc, 'circular-pattern'), kind: 'circular-pattern', target: target(), axisVector: [ax ?? 0, ay ?? 0, az ?? 1], angle: step(span, count), count, ...(hasPivot ? { pivot } : {}) }];
+      }
+      return [{ id: nextId(doc, 'circular-pattern'), kind: 'circular-pattern', target: target(), axis, angle: step(span, count), count, ...(hasPivot ? { pivot } : {}) }];
     }
     case 'mirror': {
       // (As the studio writes it: the kernel mirrors across planes through the origin, so a plane elsewhere is a move
