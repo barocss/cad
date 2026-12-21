@@ -1,0 +1,132 @@
+-- Formalization & Inductive Machine-Checked Proof of @barocss/cad Euler Operators
+-- (`packages/barocss-cad/src/brep/brep-euler.ts`: mvfs, mev, mef, kemr, kfmrh).
+--
+-- Proves in non-negative natural arithmetic (ℕ, zero signed-underflow loopholes):
+--   1. Euler-Poincaré Manifold Invariant: V + 2*F + 2*G ≡ E + L + 2*S
+--      (algebraically equivalent to V - E + F - (L - F) = 2*(S - G))
+--   2. Twin Half-Edge Conservation:       C ≡ 2*E
+--   3. Loop-Dominates-Face Bound:         F ≤ L   (ensuring inner ring count R = L - F ≥ 0)
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+record pub TopoCounts : Type 0 where
+  V : ℕ   -- Vertices
+  E : ℕ   -- Undirected B-Rep edges
+  C : ℕ   -- Directed half-edges (coedges)
+  L : ℕ   -- Boundary loops (outer + inner hole rings)
+  F : ℕ   -- Parametric surface faces
+  S : ℕ   -- Disconnected manifold shells
+  G : ℕ   -- Total topological genus (through-holes)
+
+-- Euler-Poincaré relation arranged without subtraction over ℕ:
+-- V - E + 2F - L = 2(S - G)  <==>  V + 2F + 2G ≡ E + L + 2S
+abbrev pub EulerBalanced : TopoCounts → Type 0
+EulerBalanced t = t.V + 2 * t.F + 2 * t.G ≡ t.E + t.L + 2 * t.S
+
+-- Exact operator count transitions mirroring `BrepEditor` in `brep-euler.ts`:
+pub step_mvfs : TopoCounts → TopoCounts
+step_mvfs t = record t {
+  V = t.V + 1;
+  L = t.L + 1;
+  F = t.F + 1;
+  S = t.S + 1
+}
+
+pub step_mev : TopoCounts → TopoCounts
+step_mev t = record t {
+  V = t.V + 1;
+  E = t.E + 1;
+  C = t.C + 2
+}
+
+pub step_mef : TopoCounts → TopoCounts
+step_mef t = record t {
+  E = t.E + 1;
+  C = t.C + 2;
+  L = t.L + 1;
+  F = t.F + 1
+}
+
+-- Precondition `1 ≤ t.E` (requires an existing strut/bridge edge whose two coedges share one loop)
+pub step_kemr : TopoCounts → TopoCounts
+step_kemr t = record t {
+  E = t.E - 1;
+  C = t.C - 2;
+  L = t.L + 1
+}
+
+-- Precondition `2 ≤ t.F` (kills one ringless face and attaches its outer loop as an inner ring of `into`, +1 genus)
+pub step_kfmrh : TopoCounts → TopoCounts
+step_kfmrh t = record t {
+  F = t.F - 1;
+  G = t.G + 1
+}
+
+-- Stepwise preservation lemmas (each discharged automatically by AnTT's linear solver `omega`)
+pub mvfs_preserves_euler : (t : TopoCounts) → EulerBalanced t → EulerBalanced (step_mvfs t)
+unfolding step_mvfs
+mvfs_preserves_euler t h = omega h
+
+pub mev_preserves_euler : (t : TopoCounts) → EulerBalanced t → EulerBalanced (step_mev t)
+unfolding step_mev
+mev_preserves_euler t h = omega h
+
+pub mef_preserves_euler : (t : TopoCounts) → EulerBalanced t → EulerBalanced (step_mef t)
+unfolding step_mef
+mef_preserves_euler t h = omega h
+
+pub kemr_preserves_euler : (t : TopoCounts) → 1 ≤ t.E → EulerBalanced t → EulerBalanced (step_kemr t)
+unfolding step_kemr
+kemr_preserves_euler t he h = omega (he, h)
+
+pub kfmrh_preserves_euler : (t : TopoCounts) → 1 ≤ t.F → EulerBalanced t → EulerBalanced (step_kfmrh t)
+unfolding step_kfmrh
+kfmrh_preserves_euler t hf h = omega (hf, h)
+
+-- Inductive derivation tree of any legal B-Rep topological program starting from empty space
+data pub EulerTrace : Type 0 where
+  empty_brep : EulerTrace
+  do_mvfs    : EulerTrace → EulerTrace
+  do_mev     : (tr : EulerTrace) → EulerTrace
+  do_mef     : (tr : EulerTrace) → EulerTrace
+  do_kemr    : (tr : EulerTrace) → 1 ≤ (counts tr).E → EulerTrace
+  do_kfmrh   : (tr : EulerTrace) → 2 ≤ (counts tr).F → EulerTrace
+
+pub counts : EulerTrace → TopoCounts
+counts empty_brep = record { V = 0; E = 0; C = 0; L = 0; F = 0; S = 0; G = 0 }
+counts (do_mvfs tr) = step_mvfs (counts tr)
+counts (do_mev tr) = step_mev (counts tr)
+counts (do_mef tr) = step_mef (counts tr)
+counts (do_kemr tr _) = step_kemr (counts tr)
+counts (do_kfmrh tr _) = step_kfmrh (counts tr)
+
+-- Master Theorem 1: Every legal EulerTrace satisfies the Euler-Poincaré manifold equation.
+pub trace_euler_poincare : (tr : EulerTrace) → EulerBalanced (counts tr)
+unfolding counts step_mvfs step_mev step_mef step_kemr step_kfmrh
+trace_euler_poincare empty_brep = refl
+trace_euler_poincare (do_mvfs tr) = omega (trace_euler_poincare tr)
+trace_euler_poincare (do_mev tr) = omega (trace_euler_poincare tr)
+trace_euler_poincare (do_mef tr) = omega (trace_euler_poincare tr)
+trace_euler_poincare (do_kemr tr he) = omega (he, trace_euler_poincare tr)
+trace_euler_poincare (do_kfmrh tr hf) = omega (hf, trace_euler_poincare tr)
+
+-- Master Theorem 2: Twin half-edge conservation (C ≡ 2 * E) holds across every trace.
+pub trace_twin_coedges : (tr : EulerTrace) → (counts tr).C ≡ 2 * (counts tr).E
+unfolding counts step_mvfs step_mev step_mef step_kemr step_kfmrh
+trace_twin_coedges empty_brep = refl
+trace_twin_coedges (do_mvfs tr) = omega (trace_twin_coedges tr)
+trace_twin_coedges (do_mev tr) = omega (trace_twin_coedges tr)
+trace_twin_coedges (do_mef tr) = omega (trace_twin_coedges tr)
+trace_twin_coedges (do_kemr tr he) = omega (he, trace_twin_coedges tr)
+trace_twin_coedges (do_kfmrh tr hf) = omega (hf, trace_twin_coedges tr)
+
+-- Master Theorem 3: Loop count always dominates face count (F ≤ L), so inner ring count R = L - F ≥ 0.
+pub trace_loops_ge_faces : (tr : EulerTrace) → (counts tr).F ≤ (counts tr).L
+unfolding counts step_mvfs step_mev step_mef step_kemr step_kfmrh
+trace_loops_ge_faces empty_brep = omega
+trace_loops_ge_faces (do_mvfs tr) = omega (trace_loops_ge_faces tr)
+trace_loops_ge_faces (do_mev tr) = omega (trace_loops_ge_faces tr)
+trace_loops_ge_faces (do_mef tr) = omega (trace_loops_ge_faces tr)
+trace_loops_ge_faces (do_kemr tr _) = omega (trace_loops_ge_faces tr)
+trace_loops_ge_faces (do_kfmrh tr hf) = omega (hf, trace_loops_ge_faces tr)

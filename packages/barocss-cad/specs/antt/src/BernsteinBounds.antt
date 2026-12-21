@@ -1,0 +1,61 @@
+-- Formalization of @barocss/cad Bernstein Subdivision Bounds & Conservative BVH Culling
+-- (`packages/barocss-cad/src/brep/bernstein-vector-bound.ts`, `brep-bounds.ts`, `brep-hidden-bvh.ts`).
+
+from Prim.Native.Nat use min, max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+record pub Span : Type 0 where
+  lo : ℕ
+  hi : ℕ
+  ordered : lo ≤ hi
+
+abbrev pub InSpan : ℕ → Span → Type 0
+InSpan x s = (s.lo ≤ x) × (x ≤ s.hi)
+
+-- Soundness of BVH / NURBS interval culling: if `a.hi < b.lo`, no point can belong to both `a` and `b`.
+pub disjoint_spans_sound :
+    (a b : Span) (x y : ℕ) → a.hi < b.lo → InSpan x a → InSpan y b → x ≡ y → ⊥
+disjoint_spans_sound a b x y hsep hxa hyb heq =
+    omega (hsep, hxa.0, hxa.1, hyb.0, hyb.1, heq)
+
+-- De Casteljau midpoint subdivision stays strictly inside the parent control-polygon hull:
+pub midpoint : ℕ → ℕ → ℕ
+midpoint p q = (p + q) / 2
+
+pub midpoint_in_span :
+    (s : Span) (p q : ℕ) → InSpan p s → InSpan q s → InSpan (midpoint p q) s
+unfolding midpoint
+midpoint_in_span s p q hp hq = (omega (hp.0, hq.0), omega (hp.1, hq.1))
+
+-- Recursive cubic Bézier De Casteljau left-half apex `m0123` stays enclosed in parent span `s`:
+pub cubic_left_subdivision_enclosed :
+    (s : Span) (p0 p1 p2 p3 : ℕ)
+    → InSpan p0 s → InSpan p1 s → InSpan p2 s → InSpan p3 s
+    → InSpan (midpoint (midpoint (midpoint p0 p1) (midpoint p1 p2))
+                       (midpoint (midpoint p1 p2) (midpoint p2 p3))) s
+cubic_left_subdivision_enclosed s p0 p1 p2 p3 h0 h1 h2 h3 =
+    let m01   = midpoint_in_span s p0 p1 h0 h1 in
+    let m12   = midpoint_in_span s p1 p2 h1 h2 in
+    let m23   = midpoint_in_span s p2 p3 h2 h3 in
+    let m012  = midpoint_in_span s (midpoint p0 p1) (midpoint p1 p2) m01 m12 in
+    let m123  = midpoint_in_span s (midpoint p1 p2) (midpoint p2 p3) m12 m23 in
+    midpoint_in_span s (midpoint (midpoint p0 p1) (midpoint p1 p2))
+                       (midpoint (midpoint p1 p2) (midpoint p2 p3)) m012 m123
+
+-- Recursive cubic Bézier De Casteljau right-half shoulder `m123` stays enclosed in parent span `s`:
+pub cubic_right_subdivision_enclosed :
+    (s : Span) (p1 p2 p3 : ℕ)
+    → InSpan p1 s → InSpan p2 s → InSpan p3 s
+    → InSpan (midpoint (midpoint p1 p2) (midpoint p2 p3)) s
+cubic_right_subdivision_enclosed s p1 p2 p3 h1 h2 h3 =
+    let m12 = midpoint_in_span s p1 p2 h1 h2 in
+    let m23 = midpoint_in_span s p2 p3 h2 h3 in
+    midpoint_in_span s (midpoint p1 p2) (midpoint p2 p3) m12 m23
+
+-- Projected Bernstein lower-bound margin positivity (`bernsteinVectorLowerBound` line 8):
+-- Whenever every projected pole satisfies `threshold < lower` and `lower ≤ proj`,
+-- `proj - threshold` is strictly positive (`1 ≤ proj - threshold`).
+pub projected_lower_bound_positive :
+    (threshold lower proj : ℕ) → threshold < lower → lower ≤ proj → 1 ≤ proj - threshold
+projected_lower_bound_positive threshold lower proj hlt hle =
+    omega (hlt, hle)
