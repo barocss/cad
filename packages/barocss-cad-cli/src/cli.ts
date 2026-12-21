@@ -77,6 +77,12 @@ import {
   runPcbImport,
   runPcbRevisionDiff,
 } from './pcbLifecycle.ts';
+import {
+  ASSEMBLY_ROBOT_REFUSAL_CODES,
+  createEmptyAssemblyRobotState,
+  executeAssemblyRobotCli,
+} from './assemblyRobotLifecycle.ts';
+import { createStudioDocAssemblyRobotSession } from './assemblyRobotEvaluator.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -99,6 +105,9 @@ Usage:
   barocss-cad pcb fit-check <doc.bcad|json> <fit-spec.json> [--evaluate] [--out <report.json>]
   barocss-cad pcb diff <current.bcad|json> <candidate.bcad|json> [--current-rev <rev>] [--candidate-rev <rev>] [--tolerance <mm>] [--out <report.json>]
       Import KiCad .kicad_pcb files, verify PCB-to-enclosure mechanical fit (keeping untested items distinct from pass), and compare PCB revisions.
+
+  barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <step-ap242|urdf|mjcf|sdf|usd>] [--factor <f>] [--summary] [--dof-free-only] [--out <path>]
+      Evaluate B-Rep assembly occurrences, pairwise interference/clearance (3-state PASS/FAIL/NOT_RUN), kinematic reach, BOM, and multi-format export.
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf|png|turntable --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
@@ -1945,6 +1954,66 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return fallback.ok ? 0 : 2;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, PCB_REFUSAL_CODES.CLI_MISSING_ARG) });
+      return 1;
+    }
+  }
+
+  if (sub === 'assembly') {
+    const asmSub = rest[0];
+    if (!asmSub) {
+      writeOut({
+        ok: false,
+        refusal: {
+          code: ASSEMBLY_ROBOT_REFUSAL_CODES.CLI_MISSING_ARG,
+          message: 'assembly requires a subcommand (list, check-interference, joint-reach, bom, explode, export).',
+        },
+      });
+      return 2;
+    }
+    const asmRest = rest.slice(1);
+    const valueFlags = new Set(['--doc', '--out', '-o', '--min-clearance', '--target', '--format', '--factor']);
+    const docArg = getFlagValue(asmRest, ['--doc']) ?? firstPositional(asmRest, valueFlags);
+    const outPath = getFlagValue(asmRest, ['--out', '-o']);
+    try {
+      let state = createEmptyAssemblyRobotState();
+      let deps: ReturnType<typeof createStudioDocAssemblyRobotSession>['deps'] | undefined;
+      if (docArg) {
+        const loaded = await loadBcadDocument(resolve(docArg), { writeBackupOnMigrate: false });
+        if (!loaded.ok) {
+          writeOut(loaded);
+          return 1;
+        }
+        const session = createStudioDocAssemblyRobotSession(loaded.doc);
+        state = session.state;
+        deps = session.deps;
+      }
+      const toolArgs: Record<string, unknown> = {
+        ...(asmRest.includes('--summary') ? { summary: true } : {}),
+        ...(asmRest.includes('--dof-free-only') ? { dof_free_only: true } : {}),
+      };
+      const minClearanceRaw = getFlagValue(asmRest, ['--min-clearance']);
+      if (minClearanceRaw !== undefined) toolArgs.minClearanceMm = Number(minClearanceRaw);
+      const factorRaw = getFlagValue(asmRest, ['--factor']);
+      if (factorRaw !== undefined) toolArgs.factor = Number(factorRaw);
+      const formatRaw = getFlagValue(asmRest, ['--format']);
+      if (formatRaw !== undefined) toolArgs.format = formatRaw;
+      const targetRaw = getFlagValue(asmRest, ['--target']);
+      if (targetRaw !== undefined) {
+        toolArgs.target = targetRaw.split(',').map((s) => Number(s.trim()));
+      }
+      const outcome = executeAssemblyRobotCli(`assembly ${asmSub}`, toolArgs, state, deps);
+      if (outPath && outcome.ok) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(outcome, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(outcome);
+      if (!outcome.ok) return 1;
+      const probeStatus = (outcome.data as { status?: string }).status;
+      if (probeStatus === 'FAIL' || (asmRest.includes('--strict') && probeStatus === 'NOT_RUN')) {
+        return 1;
+      }
+      return 0;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, ASSEMBLY_ROBOT_REFUSAL_CODES.CLI_MISSING_ARG) });
       return 1;
     }
   }

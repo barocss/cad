@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  auditAnttSpecDirectory,
+  runAnttConformanceSuite,
+} from './check-antt-invariants.mjs';
+
+test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/antt with zero holes', () => {
+  const res = auditAnttSpecDirectory(undefined, { skipNative: true });
+  assert.equal(res.ok, true, `unexpected spec audit issues: ${res.issues.join('; ')}`);
+  assert.deepEqual(res.modulesChecked, ['BernsteinBounds', 'BooleanAndDepth', 'BrepEuler', 'Lib']);
+  assert.equal(res.theoremsVerified, 13);
+});
+
+test('auditAnttSpecDirectory rejects proof holes (?, {! !}), axioms, proved = False, and missing modules', t => {
+  const scratch = mkdtempSync(join(tmpdir(), 'barocss-antt-audit-test-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+  mkdirSync(join(scratch, 'src'), { recursive: true });
+  writeFileSync(
+    join(scratch, 'antt-project.json'),
+    JSON.stringify({ name: 'bad-spec', version: '0.1.0', src: 'src', root: 'Lib' }),
+  );
+  writeFileSync(join(scratch, 'src/Lib.antt'), 'pub mod Toy\npub mod MissingMod\n');
+  writeFileSync(
+    join(scratch, 'src/Toy.antt'),
+    [
+      'pub hole_thm : ℕ → ℕ',
+      'hole_thm n = ?',
+      'axiom fake_eq : 0 ≡ 1',
+      'proved = False',
+    ].join('\n'),
+  );
+
+  const res = auditAnttSpecDirectory(scratch, {
+    skipNative: true,
+    requiredTheorems: { Toy: ['hole_thm', 'missing_thm'] },
+  });
+  assert.equal(res.ok, false);
+  assert.ok(res.issues.some(msg => msg.includes('MissingMod')));
+  assert.ok(res.issues.some(msg => msg.includes('Incomplete proof hole')));
+  assert.ok(res.issues.some(msg => msg.includes('axiom')));
+  assert.ok(res.issues.some(msg => msg.includes('proved = False')));
+  assert.ok(res.issues.some(msg => msg.includes('missing_thm')));
+});
+
+test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, booleanAnalytic, and rasterDepthTriangle', async () => {
+  const report = await runAnttConformanceSuite({
+    eulerSeeds: 120,
+    bernsteinSeeds: 300,
+    rasterTriangles: 50,
+    skipNative: true,
+  });
+  assert.equal(report.ok, true, `conformance violations: ${report.violations.join('; ')}`);
+  assert.ok(report.euler.mutationsVerified > 4000);
+  assert.ok(report.euler.maxGenusVerified >= 3);
+  assert.equal(report.euler.maxShellsVerified, 3);
+  assert.equal(report.bernstein.hullEnclosureChecks, 300 * 3 * 6);
+  assert.ok(report.bernstein.certifiedPositiveCurves > 50);
+  assert.equal(report.booleanAndDepth.nestedShellCount, 3);
+  assert.ok(report.booleanAndDepth.nestedVolumeErrorMm3 < 1e-3);
+});

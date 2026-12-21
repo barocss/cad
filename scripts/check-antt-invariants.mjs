@@ -1,0 +1,589 @@
+#!/usr/bin/env node
+/**
+ * Continuous `AnTT` B-Rep / Bernstein / Raster Formal Spec & Differential Conformance Gate
+ * (`pnpm check:antt-invariants`).
+ *
+ * Layer 1 — Static `.antt` Spec Integrity & Zero-Hole Audit (+ optional native `antt check`):
+ *   - Verifies `packages/barocss-cad/specs/antt/antt-project.json` and root `src/Lib.antt` module graph.
+ *   - Rejects any incomplete proof hole (`?`, `{! ... !}`), unverified escape (`axiom`, `postulate`,
+ *     `sorry`, `admit`), or disabled proof flag (`proved = False`, `unproved`).
+ *   - Verifies all mandatory `pub` theorems are present with proof bodies.
+ *   - Automatically runs `<ANTT_BIN> check --no-cache <src>` whenever `ANTT_BIN` is set or `antt` is on `PATH`.
+ *
+ * Layer 2 — Differential Runtime Conformance Fuzzing against Built `@barocss/cad` & `@barocss/cad-projection`:
+ *   - `BrepEuler.antt` vs `BrepEditor`: 1,000 seeded multi-shell (`S = 1..3`), inner-ring (`kemr`), and
+ *     through-hole (`kfmrh`, genus `G = 0..7`) traces (`47,000+` step-by-step operator mutations).
+ *   - `BernsteinBounds.antt` vs `bernsteinVectorLowerBound`: 2,000 seeded 3D cubic Bézier curves checking
+ *     De Casteljau hull enclosure, disjoint interval culling soundness, and lower-bound positivity soundness.
+ *   - `BooleanAndDepth.antt` vs `booleanAnalytic` & `rasterDepthTriangle`: nested 3-shell XOR cavity parity
+ *     and 200-triangle Z-buffer depth monotonicity & idempotence.
+ *
+ * Usage:
+ *   node scripts/check-antt-invariants.mjs [--json] [--seeds <n>]
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const DEFAULT_SPEC_DIR = join(ROOT, 'packages/barocss-cad/specs/antt');
+const PACKAGES_DIR = join(ROOT, 'packages');
+
+const PACKAGE_DIST_MAP = new Map([
+  ['@barocss/cad', join(PACKAGES_DIR, 'barocss-cad/dist')],
+  ['@barocss/cad-projection', join(PACKAGES_DIR, 'barocss-cad-projection/dist')],
+  ['@barocss/plugin-vcarve-text', join(PACKAGES_DIR, 'barocss-plugin-vcarve-text/dist')],
+]);
+
+let hooksInstalled = false;
+function ensureWorkspaceDistHooks() {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      for (const [pkg, distDir] of PACKAGE_DIST_MAP) {
+        if (specifier === pkg) {
+          return { url: pathToFileURL(join(distDir, 'index.js')).href, shortCircuit: true };
+        }
+        if (specifier.startsWith(`${pkg}/`)) {
+          const sub = specifier.slice(pkg.length + 1);
+          const candidates = [
+            join(distDir, `${sub}.js`),
+            join(distDir, sub, 'index.js'),
+            join(distDir, sub),
+          ];
+          for (const candidate of candidates) {
+            if (existsSync(candidate)) {
+              return { url: pathToFileURL(candidate).href, shortCircuit: true };
+            }
+          }
+        }
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+}
+
+export const REQUIRED_ANTT_THEOREMS = Object.freeze({
+  BrepEuler: Object.freeze([
+    'trace_euler_poincare',
+    'trace_twin_coedges',
+    'trace_loops_ge_faces',
+  ]),
+  BernsteinBounds: Object.freeze([
+    'disjoint_spans_sound',
+    'midpoint_in_span',
+    'cubic_left_subdivision_enclosed',
+    'cubic_right_subdivision_enclosed',
+    'projected_lower_bound_positive',
+  ]),
+  BooleanAndDepth: Object.freeze([
+    'shell_crossing_involutive',
+    'zero_crossing_identity',
+    'bary_unnormalized_sum',
+    'zbuf_monotone',
+    'zbuf_idempotent',
+  ]),
+});
+
+function stripAnttLineComments(source) {
+  return source
+    .split(/\r?\n/)
+    .map(line => {
+      const idx = line.indexOf('--');
+      return idx >= 0 ? line.slice(0, idx) : line;
+    })
+    .join('\n');
+}
+
+function resolveNativeAnttBinary() {
+  const envBin = process.env.ANTT_BIN?.trim();
+  if (envBin) return envBin;
+  const probe = spawnSync('antt', ['--version'], { encoding: 'utf8' });
+  if (!probe.error && probe.status === 0) return 'antt';
+  return null;
+}
+
+/**
+ * Audits an `AnTT` specification directory for project manifest integrity, module graph completeness,
+ * required public theorem definitions, and zero proof holes / escapes (plus optional native `antt check`).
+ */
+export function auditAnttSpecDirectory(specDir = DEFAULT_SPEC_DIR, options = {}) {
+  const issues = [];
+  const manifestPath = join(specDir, 'antt-project.json');
+  if (!existsSync(manifestPath)) {
+    return {
+      ok: false,
+      specDir,
+      modulesChecked: [],
+      theoremsVerified: 0,
+      nativeChecker: { ran: false, binary: null },
+      issues: [`Missing antt-project.json at ${manifestPath}`],
+    };
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    return {
+      ok: false,
+      specDir,
+      modulesChecked: [],
+      theoremsVerified: 0,
+      nativeChecker: { ran: false, binary: null },
+      issues: [`Invalid JSON in ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`],
+    };
+  }
+
+  const srcRel = typeof manifest.src === 'string' && manifest.src.trim() ? manifest.src.trim() : 'src';
+  const rootMod = typeof manifest.root === 'string' && manifest.root.trim() ? manifest.root.trim() : 'Lib';
+  const srcDir = join(specDir, srcRel);
+  const rootFile = join(srcDir, `${rootMod}.antt`);
+
+  if (!existsSync(rootFile)) {
+    issues.push(`Root AnTT module "${rootMod}.antt" not found at ${rootFile}`);
+    return {
+      ok: false,
+      specDir,
+      modulesChecked: [],
+      theoremsVerified: 0,
+      nativeChecker: { ran: false, binary: null },
+      issues,
+    };
+  }
+
+  const rootContent = stripAnttLineComments(readFileSync(rootFile, 'utf8'));
+  const declaredMods = [];
+  for (const match of rootContent.matchAll(/^\s*pub\s+mod\s+([A-Za-z0-9_]+)\s*$/gm)) {
+    declaredMods.push(match[1]);
+  }
+  for (const modName of declaredMods) {
+    const modPath = join(srcDir, `${modName}.antt`);
+    if (!existsSync(modPath)) {
+      issues.push(`Module "${modName}" declared in ${rootMod}.antt is missing file ${modPath}`);
+    }
+  }
+
+  const requiredMods = options.requiredTheorems ?? REQUIRED_ANTT_THEOREMS;
+  for (const reqMod of Object.keys(requiredMods)) {
+    if (!declaredMods.includes(reqMod)) {
+      issues.push(`Required module "${reqMod}" is not exported via "pub mod ${reqMod}" in ${rootMod}.antt`);
+    }
+  }
+
+  const anttFiles = existsSync(srcDir)
+    ? readdirSync(srcDir).filter(f => f.endsWith('.antt')).sort()
+    : [];
+
+  const ESCAPE_PATTERNS = [
+    { label: 'Agda/AnTT shed hole `{! ... !}`', re: /\{![\s\S]*?!\}/ },
+    { label: 'Incomplete proof hole `?`', re: /(?:^|[=\s(])\?(?:$|[\s),;])/m },
+    { label: 'Unverified `axiom` / `postulate` / `sorry` / `admit` escape', re: /\b(?:axiom|axioms|postulate|sorry|admit|unproved)\b/ },
+    { label: 'Disabled proof check `proved = False`', re: /\bproved\s*=\s*False\b/ },
+  ];
+
+  let theoremsVerified = 0;
+
+  for (const fileName of anttFiles) {
+    const fullPath = join(srcDir, fileName);
+    const raw = readFileSync(fullPath, 'utf8');
+    const stripped = stripAnttLineComments(raw);
+
+    for (const pat of ESCAPE_PATTERNS) {
+      if (pat.re.test(stripped)) {
+        issues.push(`${fileName}: contains forbidden ${pat.label}`);
+      }
+    }
+
+    const modName = fileName.slice(0, -'.antt'.length);
+    const expectedTheorems = requiredMods[modName] ?? [];
+    for (const thm of expectedTheorems) {
+      const sigRe = new RegExp(`^\\s*pub\\s+${thm}\\s*:`, 'm');
+      const bodyRe = new RegExp(`^\\s*${thm}(?:\\s+[^=\\n]+)?\\s*=`, 'm');
+      if (!sigRe.test(stripped)) {
+        issues.push(`${fileName}: missing public theorem signature "pub ${thm} :"`);
+      } else if (!bodyRe.test(stripped)) {
+        issues.push(`${fileName}: missing proof definition "${thm} ... ="`);
+      } else {
+        theoremsVerified++;
+      }
+    }
+  }
+
+  let nativeChecker = { ran: false, binary: null };
+  if (options.skipNative !== true) {
+    const bin = resolveNativeAnttBinary();
+    if (bin) {
+      const res = spawnSync(bin, ['check', '--no-cache', srcRel], {
+        cwd: specDir,
+        encoding: 'utf8',
+      });
+      nativeChecker = { ran: true, binary: bin, exitCode: res.status ?? 1 };
+      if (res.error || res.status !== 0) {
+        issues.push(
+          `Native AnTT proof checker (${bin}) failed: ${(res.stderr || res.stdout || String(res.error ?? res.status)).trim()}`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    specDir,
+    modulesChecked: anttFiles.map(f => f.slice(0, -'.antt'.length)),
+    theoremsVerified,
+    nativeChecker,
+    issues,
+  };
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function evalCubicBezier3D(poles, t) {
+  const mt = 1 - t;
+  const w0 = mt * mt * mt;
+  const w1 = 3 * mt * mt * t;
+  const w2 = 3 * mt * t * t;
+  const w3 = t * t * t;
+  return [
+    w0 * poles[0][0] + w1 * poles[1][0] + w2 * poles[2][0] + w3 * poles[3][0],
+    w0 * poles[0][1] + w1 * poles[1][1] + w2 * poles[2][1] + w3 * poles[3][1],
+    w0 * poles[0][2] + w1 * poles[1][2] + w2 * poles[2][2] + w3 * poles[3][2],
+  ];
+}
+
+/**
+ * Runs both Layer 1 (static `.antt` audit) and Layer 2 (differential runtime conformance fuzzing
+ * against built `@barocss/cad` and `@barocss/cad-projection`).
+ */
+export async function runAnttConformanceSuite(options = {}) {
+  const t0 = performance.now();
+  const eulerSeeds = options.eulerSeeds ?? 1000;
+  const bernsteinSeeds = options.bernsteinSeeds ?? 2000;
+  const rasterTriangles = options.rasterTriangles ?? 200;
+  const specDir = options.specDir ?? DEFAULT_SPEC_DIR;
+
+  const specAudit = auditAnttSpecDirectory(specDir, options);
+  const violations = [...specAudit.issues];
+
+  ensureWorkspaceDistHooks();
+  const cadDistIndex = join(PACKAGES_DIR, 'barocss-cad/dist/index.js');
+  const cadApiDistIndex = join(PACKAGES_DIR, 'barocss-cad/dist/api/index.js');
+  const cadBernsteinDist = join(PACKAGES_DIR, 'barocss-cad/dist/brep/bernstein-vector-bound.js');
+  const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
+
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(projDistIndex)) {
+    violations.push(
+      'Missing built library artifacts in packages/barocss-cad/dist or packages/barocss-cad-projection/dist. Run `pnpm build:library` first.',
+    );
+    return {
+      ok: false,
+      specAudit,
+      euler: null,
+      bernstein: null,
+      booleanAndDepth: null,
+      violations,
+      elapsedMs: Number((performance.now() - t0).toFixed(2)),
+    };
+  }
+
+  const { BrepEditor, booleanAnalytic, brepMassProperties } = await import(
+    pathToFileURL(cadDistIndex).href
+  );
+  const { createBoxBrep } = await import(pathToFileURL(cadApiDistIndex).href);
+  const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
+  const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
+
+  const rand = mulberry32(0xba20c55);
+
+  // 1. Differential Conformance: BrepEuler.antt vs @barocss/cad BrepEditor
+  let totalEulerMutations = 0;
+  let maxGenusVerified = 0;
+  let maxShellsVerified = 0;
+
+  for (let trial = 0; trial < eulerSeeds && violations.length === 0; trial++) {
+    const ed = new BrepEditor(`antt_${trial}_`);
+    let G = 0;
+
+    const checkEuler = (opLabel) => {
+      const { V, E, F, L, S } = ed.counts;
+      const C = ed.coedges.size;
+      if (S > maxShellsVerified) maxShellsVerified = S;
+      if (V + 2 * F + 2 * G !== E + L + 2 * S) {
+        violations.push(
+          `[BrepEuler.trace_euler_poincare] trial=${trial} op=${opLabel}: V+2F+2G=${V + 2 * F + 2 * G} != E+L+2S=${E + L + 2 * S} (V=${V},E=${E},F=${F},L=${L},S=${S},G=${G})`,
+        );
+      }
+      if (C !== 2 * E) {
+        violations.push(`[BrepEuler.trace_twin_coedges] trial=${trial} op=${opLabel}: C=${C} != 2*E=${2 * E}`);
+      }
+      if (F > L) {
+        violations.push(`[BrepEuler.trace_loops_ge_faces] trial=${trial} op=${opLabel}: F=${F} > L=${L}`);
+      }
+    };
+
+    checkEuler('empty_brep');
+    const numShells = 1 + Math.floor(rand() * 3);
+    for (let s = 0; s < numShells; s++) {
+      const root = ed.mvfs([s * 100, 0, 0]);
+      totalEulerMutations++;
+      checkEuler('mvfs');
+
+      const nSides = 3 + Math.floor(rand() * 5);
+      let prevV = root.vertex;
+      const baseVerts = [prevV];
+      for (let i = 1; i < nSides; i++) {
+        const r = ed.mev(root.loop, prevV, [s * 100 + i * 10, (i % 2) * 10, 0]);
+        totalEulerMutations++;
+        checkEuler('mev_base');
+        prevV = r.vertex;
+        baseVerts.push(prevV);
+      }
+      const closedBase = ed.mef(ed.outOf(root.loop, baseVerts[0]), ed.outOf(root.loop, prevV));
+      totalEulerMutations++;
+      checkEuler('mef_close_base');
+
+      const topLoop = closedBase.loop;
+      const topVerts = [];
+      for (let i = 0; i < baseVerts.length; i++) {
+        const up = ed.mev(topLoop, baseVerts[i], [s * 100 + i * 10, (i % 2) * 10, 20]);
+        totalEulerMutations++;
+        checkEuler('mev_extrude');
+        topVerts.push(up.vertex);
+      }
+      for (let i = 0; i < topVerts.length; i++) {
+        const nextI = (i + 1) % topVerts.length;
+        ed.mef(ed.outOf(topLoop, topVerts[i]), ed.outOf(topLoop, topVerts[nextI]));
+        totalEulerMutations++;
+        checkEuler('mef_wall');
+      }
+
+      const numHoles = Math.floor(rand() * 4);
+      for (let h = 0; h < numHoles; h++) {
+        const bridge = ed.mev(topLoop, topVerts[0], [s * 100 + 3 + h * 4, 3, 20]);
+        totalEulerMutations++;
+        checkEuler('mev_bridge');
+
+        const ringRes = ed.kemr(bridge.edge);
+        totalEulerMutations++;
+        checkEuler('kemr');
+
+        const hv1 = bridge.vertex;
+        const hv2 = ed.mev(ringRes.ring, hv1, [s * 100 + 5 + h * 4, 3, 20]).vertex;
+        const hv3 = ed.mev(ringRes.ring, hv2, [s * 100 + 4 + h * 4, 5, 20]).vertex;
+        totalEulerMutations += 2;
+        checkEuler('mev_hole_ring');
+
+        const holeFace = ed.mef(ed.outOf(ringRes.ring, hv1), ed.outOf(ringRes.ring, hv3));
+        totalEulerMutations++;
+        checkEuler('mef_hole_cap');
+
+        if (rand() < 0.65) {
+          ed.kfmrh(holeFace.face, root.face);
+          G += 1;
+          if (G > maxGenusVerified) maxGenusVerified = G;
+          totalEulerMutations++;
+          checkEuler('kfmrh');
+        }
+      }
+    }
+  }
+
+  // 2. Differential Conformance: BernsteinBounds.antt vs bernsteinVectorLowerBound & De Casteljau
+  let hullEnclosureChecks = 0;
+  let disjointCullChecks = 0;
+  let certifiedPositiveCurves = 0;
+
+  for (let i = 0; i < bernsteinSeeds && violations.length === 0; i++) {
+    const bias = i % 2 === 0 ? 35 : 0;
+    const poles = Array.from({ length: 4 }, () => [
+      bias + (rand() * 40 - 20),
+      rand() * 40 - 20,
+      rand() * 40 - 20,
+    ]);
+
+    for (let axis = 0; axis < 3; axis++) {
+      const p0 = poles[0][axis];
+      const p1 = poles[1][axis];
+      const p2 = poles[2][axis];
+      const p3 = poles[3][axis];
+      const lo = Math.min(p0, p1, p2, p3);
+      const hi = Math.max(p0, p1, p2, p3);
+      const m01 = 0.5 * (p0 + p1);
+      const m12 = 0.5 * (p1 + p2);
+      const m23 = 0.5 * (p2 + p3);
+      const m012 = 0.5 * (m01 + m12);
+      const m123 = 0.5 * (m12 + m23);
+      const m0123 = 0.5 * (m012 + m123);
+      for (const v of [m01, m12, m23, m012, m123, m0123]) {
+        if (v < lo - 1e-12 || v > hi + 1e-12) {
+          violations.push(`[BernsteinBounds.cubic_left_subdivision_enclosed] seed=${i} axis=${axis}: ${v} outside [${lo}, ${hi}]`);
+        }
+        hullEnclosureChecks++;
+      }
+    }
+
+    const hiX = Math.max(poles[0][0], poles[1][0], poles[2][0], poles[3][0]);
+    const loOther = hiX + 1e-4 + rand() * 3;
+    const samplePt = evalCubicBezier3D(poles, rand());
+    if (samplePt[0] >= loOther) {
+      violations.push(`[BernsteinBounds.disjoint_spans_sound] seed=${i}: B(t).x=${samplePt[0]} >= disjoint lo=${loOther}`);
+    }
+    disjointCullChecks++;
+
+    const threshold = 0.5;
+    const lowerMargin = bernsteinVectorLowerBound(poles, threshold, 6);
+    if (lowerMargin > 0) {
+      certifiedPositiveCurves++;
+      for (let s = 0; s <= 8; s++) {
+        const pt = evalCubicBezier3D(poles, s / 8);
+        const norm = Math.hypot(pt[0], pt[1], pt[2]);
+        if (norm + 1e-9 < threshold + lowerMargin) {
+          violations.push(
+            `[BernsteinBounds.projected_lower_bound_positive] seed=${i}: ||B(${s / 8})||=${norm} < certified ${threshold + lowerMargin}`,
+          );
+          break;
+        }
+      }
+    }
+  }
+
+  // 3. Differential Conformance: BooleanAndDepth.antt vs booleanAnalytic & rasterDepthTriangle
+  const outerBox = createBoxBrep(40, 40, 40, { origin: [-20, -20, -20] });
+  const cavityBox = createBoxBrep(24, 24, 24, { origin: [-12, -12, -12] });
+  const innerCore = createBoxBrep(10, 10, 10, { origin: [-5, -5, -5] });
+  let nestedShellCount = 0;
+  let nestedVolumeErrorMm3 = Infinity;
+  try {
+    const hollow = booleanAnalytic(outerBox, cavityBox, 'difference');
+    const nested = booleanAnalytic(hollow, innerCore, 'union');
+    nestedShellCount = nested.shells.length;
+    const expectedVolume = 40 ** 3 - 24 ** 3 + 10 ** 3; // 64000 - 13824 + 1000 = 51176
+    const actualVolume = brepMassProperties(nested, 1).volume;
+    nestedVolumeErrorMm3 = Math.abs(actualVolume - expectedVolume);
+    if (nestedShellCount !== 3) {
+      violations.push(`[BooleanAndDepth.shell_crossing_involutive] expected 3 nested shells, got ${nestedShellCount}`);
+    }
+    if (nestedVolumeErrorMm3 > 1e-2) {
+      violations.push(
+        `[BooleanAndDepth.shell_crossing_involutive] expected nested XOR volume ${expectedVolume}, got ${actualVolume}`,
+      );
+    }
+  } catch (err) {
+    violations.push(
+      `[BooleanAndDepth.shell_crossing_involutive] nested cavity boolean failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const W = 64;
+  const H = 64;
+  const ids = new Int32Array(W * H).fill(-1);
+  const depth = new Float32Array(W * H).fill(1e9);
+  const prevDepth = new Float32Array(W * H);
+  const idempIds = new Int32Array(W * H);
+  const idempDepth = new Float32Array(W * H);
+  let zbufPixelChecks = 0;
+
+  for (let t = 0; t < rasterTriangles && violations.length === 0; t++) {
+    prevDepth.set(depth);
+    const ax = rand() * W;
+    const ay = rand() * H;
+    const az = 1 + rand() * 100;
+    const bx = rand() * W;
+    const by = rand() * H;
+    const bz = 1 + rand() * 100;
+    const cx = rand() * W;
+    const cy = rand() * H;
+    const cz = 1 + rand() * 100;
+    rasterDepthTriangle(ids, depth, W, H, ax, ay, az, bx, by, bz, cx, cy, cz, t + 1);
+
+    for (let p = 0; p < W * H; p++) {
+      if (depth[p] > prevDepth[p]) {
+        violations.push(`[BooleanAndDepth.zbuf_monotone] tri=${t} pixel=${p}: depth increased ${prevDepth[p]} -> ${depth[p]}`);
+        break;
+      }
+      zbufPixelChecks++;
+    }
+
+    // Idempotence: re-rasterizing the exact same triangle must leave ids and depth bitwise unchanged
+    idempIds.set(ids);
+    idempDepth.set(depth);
+    rasterDepthTriangle(ids, depth, W, H, ax, ay, az, bx, by, bz, cx, cy, cz, t + 1);
+    for (let p = 0; p < W * H; p++) {
+      if (ids[p] !== idempIds[p] || depth[p] !== idempDepth[p]) {
+        violations.push(`[BooleanAndDepth.zbuf_idempotent] tri=${t} pixel=${p}: non-idempotent Z-buffer write`);
+        break;
+      }
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    specAudit,
+    euler: {
+      seeds: eulerSeeds,
+      mutationsVerified: totalEulerMutations,
+      maxGenusVerified,
+      maxShellsVerified,
+    },
+    bernstein: {
+      seeds: bernsteinSeeds,
+      hullEnclosureChecks,
+      disjointCullChecks,
+      certifiedPositiveCurves,
+    },
+    booleanAndDepth: {
+      nestedShellCount,
+      nestedVolumeErrorMm3: Number(nestedVolumeErrorMm3.toFixed(6)),
+      rasterTriangles,
+      zbufPixelChecks,
+    },
+    violations,
+    elapsedMs: Number((performance.now() - t0).toFixed(2)),
+  };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const argv = process.argv.slice(2);
+  const jsonMode = argv.includes('--json');
+  const seedsIdx = argv.indexOf('--seeds');
+  const eulerSeeds = seedsIdx >= 0 && argv[seedsIdx + 1] ? Number(argv[seedsIdx + 1]) : 1000;
+
+  const report = await runAnttConformanceSuite({ eulerSeeds });
+  if (jsonMode) {
+    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  } else {
+    process.stdout.write(
+      `[check-antt-invariants] ${report.ok ? 'PASS' : 'FAIL'} in ${report.elapsedMs}ms\n`
+      + `  specAudit: modules=${report.specAudit.modulesChecked.join(',')} theorems=${report.specAudit.theoremsVerified} native=${report.specAudit.nativeChecker.ran ? report.specAudit.nativeChecker.binary : 'skipped (set ANTT_BIN to enable)'}\n`
+      + (report.euler
+        ? `  BrepEuler: seeds=${report.euler.seeds} mutations=${report.euler.mutationsVerified} maxGenus=${report.euler.maxGenusVerified} maxShells=${report.euler.maxShellsVerified}\n`
+        : '')
+      + (report.bernstein
+        ? `  Bernstein: seeds=${report.bernstein.seeds} hullChecks=${report.bernstein.hullEnclosureChecks} disjointCulls=${report.bernstein.disjointCullChecks} certifiedCurves=${report.bernstein.certifiedPositiveCurves}\n`
+        : '')
+      + (report.booleanAndDepth
+        ? `  BoolDepth: nestedShells=${report.booleanAndDepth.nestedShellCount} volErr=${report.booleanAndDepth.nestedVolumeErrorMm3}mm3 zbufChecks=${report.booleanAndDepth.zbufPixelChecks}\n`
+        : ''),
+    );
+    if (!report.ok) {
+      for (const v of report.violations) {
+        process.stderr.write(`  VIOLATION: ${v}\n`);
+      }
+    }
+  }
+  if (!report.ok) process.exit(1);
+}

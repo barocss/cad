@@ -14,9 +14,15 @@ export const ASSEMBLY_ROBOT_REFUSAL_CODES = {
   JOINT_NOT_FOUND: 'ASSEMBLY_JOINT_NOT_FOUND',
   JOINT_OUT_OF_RANGE: 'ASSEMBLY_JOINT_OUT_OF_RANGE',
   IK_UNREACHABLE: 'ASSEMBLY_IK_UNREACHABLE',
+  GEOMETRY_EVALUATOR_UNBOUND: 'ASSEMBLY_GEOMETRY_EVALUATOR_UNBOUND',
+  KINEMATIC_EVALUATOR_UNBOUND: 'ASSEMBLY_KINEMATIC_EVALUATOR_UNBOUND',
   EXPORT_UNSUPPORTED_FORMAT: 'ASSEMBLY_EXPORT_UNSUPPORTED_FORMAT',
   EXPORT_FAILED: 'ASSEMBLY_EXPORT_FAILED',
 } as const;
+
+export const ASSEMBLY_PROBE_STATUSES = ['PASS', 'FAIL', 'NOT_RUN'] as const;
+
+export type AssemblyProbeStatus = (typeof ASSEMBLY_PROBE_STATUSES)[number];
 
 export type AssemblyRobotRefusalCode =
   (typeof ASSEMBLY_ROBOT_REFUSAL_CODES)[keyof typeof ASSEMBLY_ROBOT_REFUSAL_CODES];
@@ -111,6 +117,9 @@ export const ASSEMBLY_ROBOT_LIFECYCLE_TOOLS: readonly AssemblyRobotMcpToolDescri
         partId: { type: 'string', description: 'Referenced part definition identifier.' },
         grounded: { type: 'boolean', description: 'Whether the occurrence is grounded (0 DOF).' },
         dof: { type: 'number', description: 'Optional initial degrees of freedom (defaults to 0 when grounded, else 6).' },
+        position: { type: 'array', description: 'Optional initial [x, y, z] placement in millimeters.' },
+        rotationDeg: { type: 'array', description: 'Optional initial [rx, ry, rz] Euler angles in degrees.' },
+        linkLengthMm: { type: 'number', description: 'Optional kinematic link length in millimeters.' },
       },
     },
   },
@@ -229,6 +238,9 @@ export interface AssemblyOccurrenceRecord {
   readonly grounded: boolean;
   readonly dof: number;
   readonly parentPath: string | null;
+  readonly position?: readonly [number, number, number];
+  readonly rotationDeg?: readonly [number, number, number];
+  readonly linkLengthMm?: number;
 }
 
 export interface AssemblyMateRecord {
@@ -325,20 +337,46 @@ export type AssemblyRobotOutcome<T = Record<string, unknown>> =
   | { readonly ok: true; readonly tool: AssemblyRobotLifecycleToolName; readonly data: T }
   | { readonly ok: false; readonly refusal: AssemblyRobotRefusal };
 
+export interface AssemblyInterferenceProbeReport {
+  readonly status?: AssemblyProbeStatus;
+  readonly interferences: readonly string[];
+  readonly clearances: readonly string[];
+  readonly unchecked: readonly string[];
+  readonly measuredPairCount?: number;
+  readonly totalInterferenceVolumeMm3?: number;
+  readonly minMeasuredClearanceMm?: number | null;
+  readonly unboundOccurrences?: readonly string[];
+}
+
+export interface AssemblyReachProbeReport {
+  readonly status?: AssemblyProbeStatus;
+  readonly reachable: boolean | null;
+  readonly distanceMm: number;
+  readonly maxReachMm?: number;
+  readonly unboundReason?: string;
+}
+
 export interface AssemblyRobotToolDeps {
   readonly exportModel?: (state: AssemblyRobotState, format: AssemblyExportFormat) => string;
   readonly checkInterference?: (
     state: AssemblyRobotState,
     minClearanceMm: number,
-  ) => {
-    readonly interferences: readonly string[];
-    readonly clearances: readonly string[];
-    readonly unchecked: readonly string[];
-  };
+  ) => AssemblyInterferenceProbeReport;
   readonly solveReach?: (
     state: AssemblyRobotState,
     target: readonly [number, number, number],
-  ) => { readonly reachable: boolean; readonly distanceMm: number };
+  ) => AssemblyReachProbeReport;
+}
+
+function parseOptionalVec3Tuple(raw: unknown): readonly [number, number, number] | undefined {
+  if (
+    Array.isArray(raw)
+    && raw.length === 3
+    && raw.every((n) => typeof n === 'number' && Number.isFinite(n))
+  ) {
+    return [raw[0] as number, raw[1] as number, raw[2] as number];
+  }
+  return undefined;
 }
 
 const MATE_KIND_SET: ReadonlySet<string> = new Set(ASSEMBLY_MATE_KINDS);
@@ -400,12 +438,21 @@ export function handleAssemblyRobotTool(
         : grounded
           ? 0
           : 6;
+      const position = parseOptionalVec3Tuple(rawArgs.position);
+      const rotationDeg = parseOptionalVec3Tuple(rawArgs.rotationDeg);
+      const linkLengthMm =
+        typeof rawArgs.linkLengthMm === 'number' && Number.isFinite(rawArgs.linkLengthMm) && rawArgs.linkLengthMm >= 0
+          ? rawArgs.linkLengthMm
+          : undefined;
       const occurrence: AssemblyOccurrenceRecord = {
         path: parsed.path,
         partId,
         grounded,
         dof,
         parentPath: parsed.parentPath,
+        ...(position ? { position } : {}),
+        ...(rotationDeg ? { rotationDeg } : {}),
+        ...(linkLengthMm !== undefined ? { linkLengthMm } : {}),
       };
       state.occurrences.push(occurrence);
       return { ok: true, tool: 'assembly_create_occurrence', data: { occurrence } };
@@ -540,20 +587,75 @@ export function handleAssemblyRobotTool(
         };
       }
       const vec = target as [number, number, number];
-      const result = deps?.solveReach
-        ? deps.solveReach(state, vec)
-        : { reachable: true, distanceMm: Math.hypot(vec[0], vec[1], vec[2]) };
+      if (!deps?.solveReach) {
+        return {
+          ok: false,
+          refusal: createAssemblyRobotRefusal(
+            ASSEMBLY_ROBOT_REFUSAL_CODES.KINEMATIC_EVALUATOR_UNBOUND,
+            'Cannot run assembly_joint_reach: no kinematic reachability evaluator is bound (probe status: NOT_RUN).',
+            {
+              details: {
+                status: 'NOT_RUN' satisfies AssemblyProbeStatus,
+                gap: 'cannot_measure',
+                reason: 'kinematic_evaluator_unbound',
+                target: vec,
+                occurrenceCount: state.occurrences.length,
+                mateCount: state.mates.length,
+              },
+              hint: 'Bind a kinematic reachability evaluator via createBrepAssemblyRobotToolDeps(...) or pass deps.solveReach.',
+            },
+          ),
+        };
+      }
+      const result = deps.solveReach(state, vec);
+      if (result.status === 'NOT_RUN' || result.reachable === null) {
+        return {
+          ok: false,
+          refusal: createAssemblyRobotRefusal(
+            ASSEMBLY_ROBOT_REFUSAL_CODES.KINEMATIC_EVALUATOR_UNBOUND,
+            result.unboundReason ?? 'Cannot run assembly_joint_reach: kinematic chain geometry is unbound (probe status: NOT_RUN).',
+            {
+              details: {
+                status: 'NOT_RUN' satisfies AssemblyProbeStatus,
+                gap: 'cannot_measure',
+                reason: result.unboundReason ?? 'kinematic_chain_unbound',
+                target: vec,
+                distanceMm: result.distanceMm,
+                ...(result.maxReachMm !== undefined ? { maxReachMm: result.maxReachMm } : {}),
+              },
+              hint: 'Bind grounded base and link B-Rep solids (or linkLengthMm) before evaluating TCP reachability.',
+            },
+          ),
+        };
+      }
       if (!result.reachable) {
         return {
           ok: false,
           refusal: createAssemblyRobotRefusal(
             ASSEMBLY_ROBOT_REFUSAL_CODES.IK_UNREACHABLE,
             `Target [${vec.join(', ')}] is outside kinematic reach.`,
-            { details: { target: vec, distanceMm: result.distanceMm } },
+            {
+              details: {
+                status: 'FAIL' satisfies AssemblyProbeStatus,
+                gap: 'failed',
+                target: vec,
+                distanceMm: result.distanceMm,
+                ...(result.maxReachMm !== undefined ? { maxReachMm: result.maxReachMm } : {}),
+              },
+            },
           ),
         };
       }
-      return { ok: true, tool: 'assembly_joint_reach', data: { target: vec, ...result } };
+      return {
+        ok: true,
+        tool: 'assembly_joint_reach',
+        data: {
+          ...result,
+          status: 'PASS' satisfies AssemblyProbeStatus,
+          target: vec,
+          reachable: true,
+        },
+      };
     }
 
     case 'assembly_check_interference': {
@@ -561,19 +663,64 @@ export function handleAssemblyRobotTool(
         typeof rawArgs.minClearanceMm === 'number' && Number.isFinite(rawArgs.minClearanceMm)
           ? rawArgs.minClearanceMm
           : 0;
-      const report = deps?.checkInterference
-        ? deps.checkInterference(state, minClearanceMm)
-        : {
-            interferences: [],
-            clearances: [],
-            unchecked: state.occurrences.length > 1 ? ['geometry_evaluator_unbound'] : [],
-          };
+      if (!deps?.checkInterference) {
+        return {
+          ok: false,
+          refusal: createAssemblyRobotRefusal(
+            ASSEMBLY_ROBOT_REFUSAL_CODES.GEOMETRY_EVALUATOR_UNBOUND,
+            'Cannot run assembly_check_interference: no B-Rep geometry evaluator is bound (probe status: NOT_RUN).',
+            {
+              details: {
+                status: 'NOT_RUN' satisfies AssemblyProbeStatus,
+                gap: 'cannot_measure',
+                reason: 'geometry_evaluator_unbound',
+                minClearanceMm,
+                occurrenceCount: state.occurrences.length,
+              },
+              hint: 'Bind a B-Rep geometry evaluator via createBrepAssemblyRobotToolDeps(...) or pass deps.checkInterference.',
+            },
+          ),
+        };
+      }
+      const report = deps.checkInterference(state, minClearanceMm);
+      if ((report.unboundOccurrences?.length ?? 0) > 0) {
+        return {
+          ok: false,
+          refusal: createAssemblyRobotRefusal(
+            ASSEMBLY_ROBOT_REFUSAL_CODES.GEOMETRY_EVALUATOR_UNBOUND,
+            `Cannot run assembly_check_interference: missing B-Rep geometry for ${report.unboundOccurrences!.length} occurrence(s) (probe status: NOT_RUN).`,
+            {
+              details: {
+                status: 'NOT_RUN' satisfies AssemblyProbeStatus,
+                gap: 'cannot_measure',
+                reason: 'missing_occurrence_brep',
+                unboundOccurrences: [...report.unboundOccurrences!],
+                minClearanceMm,
+                occurrenceCount: state.occurrences.length,
+              },
+              hint: 'Provide evaluated B-Rep solids for every occurrence path or partId in createBrepAssemblyRobotToolDeps(...).',
+            },
+          ),
+        };
+      }
+      const status: AssemblyProbeStatus =
+        report.interferences.length > 0
+          ? 'FAIL'
+          : report.status === 'NOT_RUN' || report.unchecked.length > 0 || state.occurrences.length === 0
+            ? 'NOT_RUN'
+            : 'PASS';
       return {
         ok: true,
         tool: 'assembly_check_interference',
         data: {
-          minClearanceMm,
           ...report,
+          status,
+          ...(status === 'NOT_RUN'
+            ? { gap: state.occurrences.length === 0 ? 'not_attempted' : 'cannot_measure' }
+            : status === 'FAIL'
+              ? { gap: 'failed' }
+              : {}),
+          minClearanceMm,
         },
       };
     }

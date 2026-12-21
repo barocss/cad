@@ -1,0 +1,50 @@
+-- Formalization of Nested Cavity Shell XOR Parity (`analytic-boolean.ts` #3347)
+-- and Z-Buffer / Barycentric Rasterizer Invariants (`raster.ts`, `studio-preview.ts`).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.Path use refl, ◌≡◌
+
+-- ============================================================================
+-- 1. Nested Cavity Shell XOR Parity (`packages/barocss-cad/src/features/analytic-boolean.ts`)
+-- ============================================================================
+
+pub xor_parity : Bool → Bool → Bool
+xor_parity false b = b
+xor_parity true false = true
+xor_parity true true = false
+
+-- Crossing a closed manifold shell twice (enter + exit) restores outside/inside classification
+pub shell_crossing_involutive : (inside : Bool) → xor_parity true (xor_parity true inside) ≡ inside
+unfolding xor_parity
+shell_crossing_involutive false = refl
+shell_crossing_involutive true = refl
+
+-- Zero crossings preserve the current classification
+pub zero_crossing_identity : (inside : Bool) → xor_parity false inside ≡ inside
+unfolding xor_parity
+zero_crossing_identity inside = refl
+
+-- ============================================================================
+-- 2. Screen-Space Barycentric Conservation & Z-Buffer Monotonicity
+--    (`packages/barocss-cad-projection/src/raster.ts` & `studio-preview.ts`)
+-- ============================================================================
+
+-- Unnormalized barycentric edge weights `w0, w1` with `w2 = area - (w0 + w1)` conserve total triangle area
+-- whenever the interior point satisfies `w0 + w1 ≤ area`:
+pub bary_unnormalized_sum :
+    (w0 w1 area : ℕ) → w0 + w1 ≤ area → w0 + w1 + (area - (w0 + w1)) ≡ area
+bary_unnormalized_sum w0 w1 area h = omega h
+
+-- Depth buffer update rule: write new depth `d` iff `d ≤ old`
+pub zbuf_update : ℕ → ℕ → ℕ
+zbuf_update old d = cond (leb d old) d old
+
+pub zbuf_monotone : (old d : ℕ) → zbuf_update old d ≤ old
+unfolding zbuf_update
+zbuf_monotone old d = grind
+
+pub zbuf_idempotent : (old d : ℕ) → zbuf_update (zbuf_update old d) d ≡ zbuf_update old d
+unfolding zbuf_update
+zbuf_idempotent old d = grind

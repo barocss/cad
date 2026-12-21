@@ -275,3 +275,13 @@ test('non-version edits, version drift, or non-allowlisted files reject release 
     false,
   );
 });
+
+test('AnTT formal spec and conformance script edits trigger run_libs_build and run_tests', () => {
+  const specOnly = classifyChangedFiles(['packages/barocss-cad/specs/antt/src/BrepEuler.antt']);
+  assert.equal(specOnly.run_libs_build, true);
+  assert.equal(specOnly.run_tests, true);
+
+  const gateScript = classifyChangedFiles(['scripts/check-antt-invariants.mjs']);
+  assert.equal(gateScript.run_libs_build, true);
+  assert.equal(gateScript.run_tests, true);
+});
