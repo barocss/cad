@@ -184,6 +184,7 @@ export function referencesOf(source: StudioDoc, readOnly = false): { doc: Studio
     const n = node as unknown as Record<string, unknown> & Named;
     const hinge = node.kind === 'draft' ? node.hingeEdge : undefined;
     const nativeFace = node.kind === 'replace-face' || hinge !== undefined ? 'plane'
+      : node.kind === 'draft' && node.faces.some(f => /#\d+$/.test(f)) ? true
       : node.kind === 'offset-face' || node.kind === 'transform-face' ? node.sigs?.[node.faces[0]]?.k === 'curved' ? 'individual' : 'plane'
       : node.kind === 'delete-face' ? node.sigs?.[node.faces[0]]?.k === 'plane' ? 'plane' : 'individual'
       : node.kind === 'cylindrical-wrap' ? true : undefined;
@@ -411,7 +412,11 @@ export function captureSignatures(doc: StudioDoc, bodies: readonly BodyResult[],
     if (ref.sig || ref.noteTarget) continue;
     // A legacy near-only target must remain unresolved, even when another reference needs capture.
     if (ref.datumTarget && (!ref.targetEndpoint || ref.rematched)) continue;
-    const body = ref.parent ? bodies.find(b => b.key === bodyKeyFor(out.nodes, ref.parent!.node, ref.parent!.side)) : undefined;
+    const body = ref.parent
+      ? bodies.find(b => b.ref
+        ? (b.ref.node === ref.parent!.node && b.ref.side === ref.parent!.side)
+        : b.key === bodyKeyFor(out.nodes, ref.parent!.node, ref.parent!.side))
+      : undefined;
     const sig = candidatesOf(ref, bodies, new Map(ref.node !== null && ref.parent ? [[parentKey(ref.node, ref.parent), body]] : []), tables)?.get(ref.name);
     if (sig) { ref.setSig(toSig(sig)); changed = true; }
   }

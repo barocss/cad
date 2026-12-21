@@ -101,7 +101,8 @@ export function meshOperation(f: CadPartFeature & Record<string, unknown>, t: To
       const tol = f.tolerance as unknown;
       if (tol !== undefined && !(typeof tol === 'number' && Number.isFinite(tol) && tol > 0 && tol <= 1)) fail('INPUT', 'tolerance must be a number of mm above 0, at most 1');
       if (Array.isArray(f.targets)) {
-        if (f.targets.length < 2 || f.targets.length > CadPartLimits.edges) fail('INPUT', 'targets must list 2 to 64 surface body references');
+        const maxSewTargets = CadPartLimits.sewTargets ?? 256;
+        if (f.targets.length < 2 || f.targets.length > maxSewTargets) fail('INPUT', `targets must list 2 to ${maxSewTargets} surface body references`);
         const breps = (f.targets as unknown[]).map((ref, idx) => {
           const picked = solids(ref, `sew target ${idx}`);
           if (picked.length !== 1) fail('REFERENCE', `sew target ${idx}: expected a single body (name as id/k)`);

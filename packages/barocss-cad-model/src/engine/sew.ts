@@ -1,3 +1,4 @@
+import { CadPartLimits } from '@barocss/cad';
 import { sewSpec, type RawNurbsSurface } from '@barocss/cad/api';
 import type { ModelNode, StudioDoc } from '../doc/types';
 import { directNow } from './directModule';
@@ -83,14 +84,15 @@ export function sewNodeProblem(node: Record<string, unknown>): string | null {
   try {
     if (node.targets !== undefined) {
       const targets = node.targets;
+      const maxSewTargets = CadPartLimits.sewTargets ?? 256;
       if (
         !Array.isArray(targets)
         || Object.getPrototypeOf(targets) !== Array.prototype
         || targets.length < 2
-        || targets.length > 64
+        || targets.length > maxSewTargets
         || Reflect.ownKeys(targets).length !== targets.length + 1
       ) {
-        return 'Sew: targets must be 2 to 64 sheet body references.';
+        return `Sew: targets must be 2 to ${maxSewTargets} sheet body references.`;
       }
       const seen = new Set<string>();
       for (let i = 0; i < targets.length; i++) {

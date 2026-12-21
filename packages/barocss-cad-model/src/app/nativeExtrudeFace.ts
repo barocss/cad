@@ -2,6 +2,7 @@ import { CadNumericPolicy, checkBrep, type Brep, type Curve } from '@barocss/cad
 import type { SketchNode } from '../doc/types';
 import { partBreps } from '../engine/evaluate';
 import { isRefusal } from '../engine/refusal';
+import { stripSeamSuffix } from '../util/ids';
 import type { Ctx } from './commands';
 import { resolveNativeOffsetFace } from './nativeOffsetFace';
 
@@ -45,7 +46,9 @@ function currentUnsupportedProfile(ctx: Ctx): boolean {
   for (const candidate of partBreps(ctx.doc)) if (candidate.key === body.key) { brep = candidate.brep; matches++; }
   if (matches !== 1 || !brep) return false;
   let faces = 0;
-  for (const candidate of brep.faces) if (candidate.id === face.id && candidate.name === face.name) faces++;
+  for (const candidate of brep.faces) {
+    if (candidate.id === face.id && (candidate.name === face.name || stripSeamSuffix(candidate.name ?? '') === face.name)) faces++;
+  }
   return faces === 1 && finiteGeometry(brep) && checkBrep(brep, { strict: true }).valid;
 }
 

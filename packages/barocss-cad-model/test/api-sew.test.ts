@@ -129,7 +129,9 @@ test('target-mode sew node validation checks bounds, BodyRef shape, distinctness
   };
   assert.equal(checkNode(valid, [], {}), null);
   assert.equal(checkNode({ ...valid, tolerance: 0.05 }, [], {}), null);
-  const tooMany = Array.from({ length: 65 }, (_, i) => ({ node: 0, side: `part${i}` }));
+  const maxTargets = Array.from({ length: 76 }, (_, i) => ({ node: 0, side: `part${i}` }));
+  assert.equal(checkNode({ ...valid, targets: maxTargets, names: maxTargets.map((_, i) => `s${i}`) }, [], {}), null);
+  const tooMany = Array.from({ length: 257 }, (_, i) => ({ node: 0, side: `part${i}` }));
   const badCases: Record<string, unknown>[] = [
     { ...valid, targets: [] },
     { ...valid, targets: [{ node: 0, side: 'part0' }], names: ['sheet0'] },

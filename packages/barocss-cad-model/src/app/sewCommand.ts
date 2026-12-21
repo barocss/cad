@@ -1,3 +1,4 @@
+import { CadPartLimits } from '@barocss/cad';
 import type { Command, Ctx, Field, Values } from './commands';
 import { withNode } from '../doc/graph';
 import type { BodyResult } from '../engine/evaluate';
@@ -9,10 +10,12 @@ const OK = { ok: true as const };
 const SEW_FIELDS: readonly Field[] = [{ key: 'tol', label: SEW_TOLERANCE_LABEL, kind: 'mm', min: 0, max: 1 }];
 const SEW_DEFAULTS: Values = { tol: 0 };
 
+const MAX_SEW_SHEETS = CadPartLimits.sewTargets ?? 256;
+
 function selectedSheetBodies(ctx: Ctx): BodyResult[] | null {
   if (ctx.sewSnapshot || ctx.direct?.length) return null;
   const picked = selectedBodies(ctx.selection);
-  if (picked.length < 2 || picked.length > 64) return null;
+  if (picked.length < 2 || picked.length > MAX_SEW_SHEETS) return null;
   const sheets: BodyResult[] = [];
   for (const bi of picked) {
     const body = ctx.bodies[bi];
@@ -34,7 +37,7 @@ export const sewCommand: Command = {
     try { resolveSewSnapshot(ctx); return OK; }
     catch (error) {
       if (!ctx.direct?.length && !ctx.sewSnapshot) {
-        return { ok: false, reason: 'Select 2 to 64 open surface bodies (Shift-click to add) to sew into a closed solid.' };
+        return { ok: false, reason: `Select 2 to ${MAX_SEW_SHEETS} open surface bodies (Shift-click to add) to sew into a closed solid.` };
       }
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }
