@@ -1,6 +1,6 @@
 // Native-face finishing cases moved unchanged from part-model.ts. Runtime helpers stay with their original owner.
 import { checkBrep, isFacetFace, type Brep } from '../brep/brep-core.js';
-import { MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
+import { kernelDiagnosticOf, MESH_FACE_CONVERT_DIAGNOSTIC } from '../core/barocss-error.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { prismaticFromProfile, type PrismaticSolid } from '../features/prismatic-solid.js';
 import { isMeshBrepError } from '../mesh/mesh-brep.js';
@@ -1109,8 +1109,14 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             const touchesCurvedWall = resolvedFaces.some(face => face?.loops.some(lid => worldLoops.get(lid)!.coedges.some(cid =>
               (facesByEdge.get(worldCoedges.get(cid)!.edge) ?? []).some(nbr => !selectedIds.has(nbr.id) && faceGeometry(nbr).kind !== 'plane'))));
             if (touchesCurvedWall) {
-              const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
-              if (drafted) return one({ kind: 'brep', brep: drafted });
+              try {
+                const drafted = draftTangentCurvedWallGroup(worldBrep, names, pullVec, zN, a, at, fail);
+                if (drafted) return one({ kind: 'brep', brep: drafted });
+              } catch (cause) {
+                if (kernelDiagnosticOf(cause)?.diagnosticCode !== 'DRAFT_INVALID_CHAIN_TRANSITION') {
+                  throw cause;
+                }
+              }
             }
             const edgeSets = resolvedFaces.map(face => new Set(face!.loops.flatMap(lid => worldLoops.get(lid)!.coedges.map(cid => worldCoedges.get(cid)!.edge))));
             let hasAdjacent = false;

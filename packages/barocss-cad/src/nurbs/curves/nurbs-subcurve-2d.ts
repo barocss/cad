@@ -540,8 +540,11 @@ function homToCurve(
   };
 }
 
-/** Exact split of a clamped 2D NURBS curve at strictly interior parameter `u` into normalized `[0, 1]` halves. */
-export function splitNurbs2At(c: NurbsCurve2, u: number): [
+function splitNurbs2AtInternal(
+  c: NurbsCurve2,
+  u: number,
+  normalize: boolean,
+): [
   { degree: number; knots: number[]; controlPoints: [number, number][]; weights: number[] },
   { degree: number; knots: number[]; controlPoints: [number, number][]; weights: number[] },
 ] {
@@ -554,17 +557,30 @@ export function splitNurbs2At(c: NurbsCurve2, u: number): [
     throw new RangeError(`Split parameter ${u} must lie strictly inside [${dom0}, ${dom1}]`);
   }
   const n = hom.length - 1;
+  const knotSnapTol = 1e-12 * (dom1 - dom0);
+  let uSplit = u;
+  let bestDist = knotSnapTol;
+  for (let i = p + 1; i <= n; i++) {
+    const ki = knots[i];
+    if (ki > dom0 && ki < dom1) {
+      const dist = Math.abs(ki - u);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        uSplit = ki;
+      }
+    }
+  }
   let mult = 0;
   for (let i = p + 1; i <= n; i++) {
-    if (knots[i] === u) mult++;
+    if (knots[i] === uSplit) mult++;
   }
   const need = Math.max(0, p - mult);
   for (let r = 0; r < need; r++) {
-    ({ knots, hom } = insertKnotOnceHomogeneous(p, knots, hom, u));
+    ({ knots, hom } = insertKnotOnceHomogeneous(p, knots, hom, uSplit));
   }
   let kEnd = -1;
   for (let i = p + 1; i < hom.length; i++) {
-    if (Math.abs(knots[i] - u) <= 1e-14 * Math.max(1, Math.abs(u))) kEnd = i;
+    if (knots[i] === uSplit) kEnd = i;
   }
   if (kEnd < p + 1) throw new RangeError('Failed to locate split multiplicity');
   const splitIdx = kEnd - p;
@@ -575,9 +591,17 @@ export function splitNurbs2At(c: NurbsCurve2, u: number): [
   // Snap exact junction weights and points to avoid LSB split differences.
   rightHom[0] = [...leftHom[leftHom.length - 1]];
   return [
-    homToCurve(p, leftKnots, leftHom, true),
-    homToCurve(p, rightKnots, rightHom, true),
+    homToCurve(p, leftKnots, leftHom, normalize),
+    homToCurve(p, rightKnots, rightHom, normalize),
   ];
+}
+
+/** Exact split of a clamped 2D NURBS curve at strictly interior parameter `u` into normalized `[0, 1]` halves. */
+export function splitNurbs2At(c: NurbsCurve2, u: number): [
+  { degree: number; knots: number[]; controlPoints: [number, number][]; weights: number[] },
+  { degree: number; knots: number[]; controlPoints: [number, number][]; weights: number[] },
+] {
+  return splitNurbs2AtInternal(c, u, true);
 }
 
 /** Split any NURBS curve into consecutive chunks each with at most `maxPoles` control points and at least `minChunks` pieces. */
@@ -638,21 +662,17 @@ export function restrictNurbs2Interval(
   const rev = tA > tB;
   const u0 = rev ? tB : tA;
   const u1 = rev ? tA : tB;
-  const tol = 1e-12 * Math.max(1, Math.abs(dom0), Math.abs(dom1));
+  const tol = Math.max(1e-12 * (dom1 - dom0), 1e-14 * Math.max(1, Math.abs(dom0), Math.abs(dom1)));
   let cur: NurbsCurve2 = c;
   if (u0 > dom0 + tol) {
-    const [, right] = splitNurbs2At(cur, u0);
-    // Map u1 proportionally after normalization.
-    const nextDom = nurbs2Domain(right);
-    const u1Mapped = u1 >= dom1 - tol
-      ? nextDom[1]
-      : nextDom[0] + ((u1 - u0) / (dom1 - u0)) * (nextDom[1] - nextDom[0]);
+    const [, right] = splitNurbs2AtInternal(cur, u0, false);
+    const [nextDom0, nextDom1] = nurbs2Domain(right);
     cur = right;
-    if (u1Mapped < nextDom[1] - tol) {
-      cur = splitNurbs2At(cur, u1Mapped)[0];
+    if (u1 > nextDom0 + tol && u1 < nextDom1 - tol) {
+      cur = splitNurbs2AtInternal(cur, u1, false)[0];
     }
   } else if (u1 < dom1 - tol) {
-    cur = splitNurbs2At(cur, u1)[0];
+    cur = splitNurbs2AtInternal(cur, u1, false)[0];
   }
   const chunks = splitNurbs2ToMaxPoles(cur, maxPoles, 1);
   return rev ? chunks.reverse().map(reverseNurbs2) : chunks;
