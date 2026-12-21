@@ -31,6 +31,7 @@ export {
 } from './drawing/flatPatternView';
 export * from './drawing/tolerance';
 export * from './drawing/layout';
+export { autoDimensions, relayoutAutoDimensionsForScale, retainedDimensions, sectionCutLevels, type AutoDimensionReport } from './drawing/auto';
 export * from './drawing/table';
 export {
   familyTableSource,

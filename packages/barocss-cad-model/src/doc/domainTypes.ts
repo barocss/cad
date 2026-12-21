@@ -330,8 +330,30 @@ export interface Bom {
   plateQty?: number;
 }
 
-export type ResultKind = 'requirement' | 'check_spec' | 'keepout' | 'mass' | 'inertia' | 'dfm' | 'bom' | 'drawing';
-export type InputName = 'model' | 'material' | 'process' | 'interfaces' | 'references' | 'requirement' | 'requirements' | 'drafts' | 'drawing';
+export type ResultKind =
+  | 'requirement'
+  | 'check_spec'
+  | 'keepout'
+  | 'mass'
+  | 'inertia'
+  | 'dfm'
+  | 'bom'
+  | 'drawing'
+  | 'fea'
+  | 'interference'
+  | 'clearance';
+export type InputName =
+  | 'model'
+  | 'material'
+  | 'process'
+  | 'interfaces'
+  | 'references'
+  | 'requirement'
+  | 'requirements'
+  | 'drafts'
+  | 'drawing'
+  | 'simulation'
+  | 'pose';
 export type ResultStatus = 'ok' | 'failed' | 'unsupported' | 'non_converged';
 
 export interface Fingerprint {

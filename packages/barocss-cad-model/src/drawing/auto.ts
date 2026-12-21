@@ -221,6 +221,22 @@ export function levels(pr: BrepProjection, k: 0 | 1): Mark[] {
   return out.slice();
 }
 
+/** Straight visible section-cut edges across `k` (constant along it): interior features exposed by the section plane (#1149). */
+export function sectionCutLevels(pr: BrepProjection, k: 0 | 1): Mark[] {
+  const out: Mark[] = [];
+  for (const e of pr.edges) {
+    if (!e.ends || e.circle || (e.kind !== 'line' && e.kind !== 'silhouette') || !e.pieces.some(p => p.visible) || FRAME_BORE.test(e.name)) continue;
+    if (!e.name.split('|').some(f => SECTION_CUT.test(f))) continue;
+    const a = e.ends[0], b = e.ends[1];
+    const ax = a[0] * pr.right[0] + a[1] * pr.right[1] + a[2] * pr.right[2], ay = a[0] * pr.up[0] + a[1] * pr.up[1] + a[2] * pr.up[2];
+    const bx = b[0] * pr.right[0] + b[1] * pr.right[1] + b[2] * pr.right[2], by = b[0] * pr.up[0] + b[1] * pr.up[1] + b[2] * pr.up[2];
+    const pa = k === 0 ? ax : ay, pb = k === 0 ? bx : by, qa = k === 0 ? ay : ax, qb = k === 0 ? by : bx;
+    if (Math.abs(pa - pb) > SAME || Math.abs(qa - qb) <= SAME) continue;
+    out.push({ x: pa, ref: { edge: e.name, at: 'end', near: [a[0], a[1], a[2]] }, hole: false });
+  }
+  return out;
+}
+
 /** Runs of three or more hole positions at one pitch (sorted, distinct). */
 function pitchRuns(xs: readonly number[]): [number, number][] {
   const runs: [number, number][] = [];
@@ -293,6 +309,52 @@ function planAutoDimensions(
   const holes = holesOf(views, callout, locationOwner), planned: Partial<Record<DimView, Planned[]>> & Record<ViewId, Planned[]> = { front: [], top: [], right: [], iso: [] };
   // (O146: the keyseats' and the keyways' sizes, each in the view — or, O148 X2, the section — that shows it best.)
   for (const p of keyPlans(views, layout, elements, planReport, sections)) (planned[p.dim.view] ??= []).push(p);
+  // (#1149: interior wall/cavity/floor levels exposed on a placed section cut plane belong on that section view,
+  //  so ortho views sharing the same 3D projection axis do not duplicate and crowd those interior rows.)
+  const sectionCoveredLevels: { axis: readonly number[]; offsetFromMin: number }[] = [];
+  const placedSecs = sections.filter(x => layout.sections?.some(p => p.section === x.id));
+  for (const sec of placedSecs) {
+    const secId: SectionRef = `section:${sec.id}`;
+    const pr = sec.projection, snaps = snapPoints(pr);
+    const lo = [extreme(snaps, 0, false), extreme(snaps, 1, false)] as const;
+    for (const k of [0, 1] as const) {
+      const atMin = lo[k];
+      const extent = k === 0 ? pr.max[0] - pr.min[0] : pr.max[1] - pr.min[1];
+      const okMin = !!atMin && Math.abs(atMin.at[k] - pr.min[k]) <= 1e-6 * Math.max(1, extent);
+      if (!okMin) continue;
+      const cutMarks = sectionCutLevels(pr, k)
+        .filter(m => m.x > pr.min[k] + SAME && m.x < pr.max[k] - SAME)
+        .sort((a, b) => a.x - b.x);
+      const distinct: Mark[] = [];
+      for (const m of cutMarks) {
+        if (!distinct.some(prev => Math.abs(prev.x - m.x) <= SAME)) distinct.push(m);
+      }
+      if (!distinct.length) continue;
+      const list = (planned[secId] ??= []);
+      const axis = k === 0 ? pr.right : pr.up;
+      for (const m of distinct) {
+        list.push({
+          dim: linear(secId, atMin!.ref, m.ref, k),
+          row: 1 + Math.abs(m.x - pr.min[k]),
+          kind: 'levels',
+          along: k === 0 ? 'u' : 'v',
+          span: [atMin!.at, pointOf(m.x, k, pr)],
+        });
+        sectionCoveredLevels.push({ axis, offsetFromMin: m.x - pr.min[k] });
+      }
+    }
+  }
+  const coveredBySection = (pr: BrepProjection, k: 0 | 1, x: number): boolean => {
+    if (!sectionCoveredLevels.length) return false;
+    const orthoAxis = k === 0 ? pr.right : pr.up;
+    for (const cov of sectionCoveredLevels) {
+      const d = dot3(orthoAxis, cov.axis);
+      if (Math.abs(Math.abs(d) - 1) > 1e-6) continue;
+      const offset = d > 0 ? x - pr.min[k] : pr.max[k] - x;
+      if (Math.abs(offset - cov.offsetFromMin) <= SAME) return true;
+    }
+    return false;
+  };
   for (const id of ORTHO) {
     // (A view not shown (R14.3) gets nothing; a hole that shows round only there is the issue list's VIEW_NEEDED.)
     if (layout.views[id].hidden) continue;
@@ -315,7 +377,11 @@ function planAutoDimensions(
       // Positions: levels (top: both ways; front: heights) and this view's holes, from the low extreme.
       const wantLevels = id === 'top' || (id === 'front' && k === 1);
       if (!okMin || (!wantLevels && !mine.length && !rings.length)) { if (mine.length && !okMin) skipped.push({ view: id, what: `${mine.length} hole position${mine.length > 1 ? 's' : ''} ${k === 0 ? 'across' : 'up'}`, why: 'no edge end at the view’s extreme to measure from' }); continue; }
-      const marks: Mark[] = [...(wantLevels ? levels(pr, k) : []), ...mine.map(h => ({ x: h.at[k], ref: h.ref, hole: true })), ...rings.filter(r => r.centre).map(r => ({ x: r.at[k], ref: r.centre!, hole: true }))]
+      const marks: Mark[] = [
+        ...(wantLevels ? levels(pr, k).filter(m => !coveredBySection(pr, k, m.x)) : []),
+        ...mine.map(h => ({ x: h.at[k], ref: h.ref, hole: true })),
+        ...rings.filter(r => r.centre).map(r => ({ x: r.at[k], ref: r.centre!, hole: true })),
+      ]
         .filter(m => m.x > pr.min[k] + SAME && m.x < pr.max[k] - SAME);
       // Keep each independent centre target, even when coordinates match. A hole's centre takes precedence over an edge level.
       marks.sort((a, b) => a.x - b.x || Number(b.hole) - Number(a.hole));
@@ -436,6 +502,61 @@ export function autoDimensions(views: DrawingViews, layout: SheetLayout, setting
     });
   }
   return { dimensions: out, report };
+}
+
+/**
+ * Rescales `d.auto` dimension model-space `place` offsets outside their view's `[min, max]` box
+ * proportionally (`prevScale / nextScale`) when sheet scale changes (#1149), so paper-space row
+ * offsets (`10 mm + 8 mm * k`) stay invariant instead of shooting off-sheet or crossing views.
+ */
+export function relayoutAutoDimensionsForScale(
+  settings: DrawingSettings,
+  views: DrawingViews,
+  prevScale: number,
+  nextScale: number,
+  sections: readonly SheetSection[] = [],
+): DrawingSettings {
+  if (!(prevScale > 0) || !(nextScale > 0) || Math.abs(prevScale - nextScale) <= 1e-9 || !settings.dimensions.length) {
+    return settings;
+  }
+  const ratio = prevScale / nextScale;
+  const dimViews: Partial<Record<DimView, BrepProjection>> = {
+    ...views,
+    ...Object.fromEntries(sections.map(x => [`section:${x.id}`, x.projection])),
+  };
+  const rescaleCoord = (val: number, lo: number, hi: number): number => {
+    if (val > hi) return hi + (val - hi) * ratio;
+    if (val < lo) return lo - (lo - val) * ratio;
+    return val;
+  };
+  let changed = false;
+  const nextDims = settings.dimensions.map(d => {
+    if (!d.auto || !('place' in d) || !Array.isArray(d.place)) return d;
+    const pr = dimViews[d.view];
+    if (!pr) return d;
+    let nextPlace: XY = d.place;
+    if (d.kind === 'linear') {
+      if (d.orient === 'horizontal') {
+        const ny = rescaleCoord(d.place[1], pr.min[1], pr.max[1]);
+        if (Math.abs(ny - d.place[1]) > 1e-9) nextPlace = [d.place[0], ny];
+      } else if (d.orient === 'vertical') {
+        const nx = rescaleCoord(d.place[0], pr.min[0], pr.max[0]);
+        if (Math.abs(nx - d.place[0]) > 1e-9) nextPlace = [nx, d.place[1]];
+      } else {
+        const nx = rescaleCoord(d.place[0], pr.min[0], pr.max[0]);
+        const ny = rescaleCoord(d.place[1], pr.min[1], pr.max[1]);
+        if (Math.abs(nx - d.place[0]) > 1e-9 || Math.abs(ny - d.place[1]) > 1e-9) nextPlace = [nx, ny];
+      }
+    } else {
+      const nx = rescaleCoord(d.place[0], pr.min[0], pr.max[0]);
+      const ny = rescaleCoord(d.place[1], pr.min[1], pr.max[1]);
+      if (Math.abs(nx - d.place[0]) > 1e-9 || Math.abs(ny - d.place[1]) > 1e-9) nextPlace = [nx, ny];
+    }
+    if (nextPlace === d.place) return d;
+    changed = true;
+    return { ...d, place: nextPlace };
+  });
+  return changed ? { ...settings, dimensions: nextDims } : settings;
 }
 
 function pointOf(x: number, k: 0 | 1, pr: BrepProjection): XY { return k === 0 ? [x, pr.min[1]] : [pr.min[0], x]; }

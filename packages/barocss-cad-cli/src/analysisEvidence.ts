@@ -16,7 +16,14 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 
-export const ANALYSIS_KINDS = Object.freeze(['fea', 'dfm', 'thermal', 'tolerance'] as const);
+export const ANALYSIS_KINDS = Object.freeze([
+  'fea',
+  'dfm',
+  'thermal',
+  'tolerance',
+  'interference',
+  'clearance',
+] as const);
 export type AnalysisKind = (typeof ANALYSIS_KINDS)[number];
 
 export const ANALYSIS_EVIDENCE_CHECKER_VERSION = 'barocss-cad-cae-v1';
@@ -49,6 +56,8 @@ const ANALYSIS_DISPLAY_NAMES: Readonly<Record<AnalysisKind, string>> = Object.fr
   dfm: 'DFM Manufacturability Analysis',
   thermal: 'Thermal Conduction Analysis',
   tolerance: 'Tolerance Stack-Up Analysis',
+  interference: 'Assembly Interference Check',
+  clearance: 'Assembly Clearance Check',
 });
 
 /** Canonical doc + spec input bindings matching `checkDocument` verbatim. */

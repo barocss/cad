@@ -41,8 +41,55 @@ const ownMaterial = ([k, l]: [string, { material?: string }]) => [k, l.material 
 // (Roadmap 10 ①: an occurrence's own materials are an input of the result, as the part's are: its document read with them over it,
 // and the materials it sets for parts inside a sub-assembly. An occurrence with no look is digested as it was.)
 const partMaterial = (i: NonNullable<StudioDoc['instances']>[number]) => { const nested = nestedMaterialLooks(i); return nested.length ? [i.id, materialInput(materialLooksDocOf(i)), nested] as const : [i.id, materialInput(materialLooksDocOf(i))] as const; };
-/** The material: each body's own (only its `material`: never its colour, appearance or name), the brief's, each part's. */
-export function materialInput(doc: StudioDoc): string { return digestOf({ own: Object.entries(doc.bodies ?? {}).map(ownMaterial), brief: briefMaterial(doc) ?? null, parts: (doc.instances ?? []).map(partMaterial) }); }
+/** The material: each body's own (only its `material`: never its colour, appearance or name), the brief's, each part's, and simulation study material override (#4970). */
+export function materialInput(doc: StudioDoc): string {
+  return digestOf({
+    own: Object.entries(doc.bodies ?? {}).map(ownMaterial),
+    brief: briefMaterial(doc) ?? null,
+    parts: (doc.instances ?? []).map(partMaterial),
+    ...(doc.simulation?.material ? { simulationMaterial: doc.simulation.material } : {}),
+  });
+}
+/** Simulation study solver fingerprint: loads, boundary constraints, gravity, mesh/safety parameters — excludes visual `displayField` (#4970). */
+export function simulationInput(doc: StudioDoc): string {
+  const sim = doc.simulation;
+  if (!sim) return digestOf(null);
+  return digestOf({
+    version: sim.version,
+    fixedFaces: sim.fixedFaces,
+    loads: sim.loads,
+    gravity: sim.gravity ?? false,
+    targetSafetyFactor: sim.targetSafetyFactor ?? null,
+    meshDivisions: sim.meshDivisions ?? null,
+    telemetryBindings: sim.telemetryBindings ?? null,
+  });
+}
+/** Assembly placement & kinematic pose fingerprint: placed occurrence poses, mates, named positions, contact sets, and robot joints — excludes pure visual ghost/opacity (#4970). */
+export function poseInput(doc: StudioDoc, poseOverride?: unknown): string {
+  return digestOf({
+    instances: (doc.instances ?? []).map(i => [
+      i.id,
+      i.position,
+      i.rotation,
+      i.hidden ?? false,
+      i.grounded ?? false,
+      i.rigidity ?? (i.flexible ? 'flexible' : 'rigid'),
+      i.joints ?? null,
+      i.jointExpressions ?? null,
+      i.expressions ?? null,
+      i.collisionOverride ?? null,
+    ]),
+    mates: doc.mates ?? [],
+    instancePatterns: doc.instancePatterns ?? null,
+    instanceMirrors: doc.instanceMirrors ?? null,
+    assemblyCuts: doc.assemblyCuts ?? null,
+    activeAssemblyPositionId: doc.activeAssemblyPositionId ?? null,
+    assemblyPositions: doc.assemblyPositions ?? null,
+    contactSets: doc.contactSets ?? null,
+    robot: doc.robot ?? null,
+    ...(poseOverride !== undefined ? { poseOverride } : {}),
+  });
+}
 const INPUTS: Record<Exclude<InputName, 'requirement'>, (doc: StudioDoc) => string> = {
   model: modelInput, material: materialInput,
   process: doc => digestOf({ process: doc.process ?? null, printer: doc.printer ?? null, print: doc.print ?? null, mould: doc.mould ?? null, machining: doc.machining ?? null, casting: doc.casting ?? null, brief: doc.brief?.process ?? null }),
@@ -51,12 +98,20 @@ const INPUTS: Record<Exclude<InputName, 'requirement'>, (doc: StudioDoc) => stri
   requirements: doc => digestOf(doc.requirements ?? []),
   drafts: doc => digestOf(doc.drafts ?? null),
   drawing: doc => digestOf(doc.drawing ?? null),
+  simulation: simulationInput,
+  pose: doc => poseInput(doc),
 };
-const inputOf = (doc: StudioDoc, name: InputName, subject: string) => (name === 'requirement' ? digestOf((doc.requirements ?? []).find(r => r.id === subject) ?? null) : INPUTS[name](doc));
+const inputOf = (doc: StudioDoc, name: InputName, subject: string, poseOverride?: unknown) =>
+  name === 'requirement'
+    ? digestOf((doc.requirements ?? []).find(r => r.id === subject) ?? null)
+    : name === 'pose'
+      ? poseInput(doc, poseOverride)
+      : INPUTS[name](doc);
 /** What each kind reads. */
 export const READS: Record<ResultKind, readonly InputName[]> = {
   requirement: ['model', 'requirement'], check_spec: ['model', 'material', 'process', 'references', 'requirements', 'drafts'], keepout: ['model', 'references'],
   mass: ['model', 'material'], inertia: ['model', 'material'], dfm: ['model', 'process', 'material'], bom: ['model', 'material', 'interfaces'], drawing: ['model', 'drawing'],
+  fea: ['model', 'material', 'simulation'], interference: ['model', 'pose'], clearance: ['model', 'pose', 'references'],
 };
 /** What a requirement's query reads besides its model and itself. */
 const QUERY_READS: Partial<Record<Query['fn'], readonly InputName[]>> = { mass: ['material'], stability: ['material'], library_check: ['material', 'process'], print_rule: ['process', 'material'], overhang_area: ['process'], keepout: ['references'], datum_distance: ['references'] };
@@ -88,12 +143,12 @@ function resultPartDoc(doc: StudioDoc, kind: ResultKind, part?: string): StudioD
 }
 
 /** A result stamped with what it read. */
-export function stamp(doc: StudioDoc, bodies: readonly BodyResult[], r: Omit<Result, 'fingerprint' | 'value' | 'number'> & { value?: unknown; number?: number | null }, o: { reads?: readonly InputName[]; faces?: readonly string[]; refs?: readonly string[] } = {}): Result {
+export function stamp(doc: StudioDoc, bodies: readonly BodyResult[], r: Omit<Result, 'fingerprint' | 'value' | 'number'> & { value?: unknown; number?: number | null }, o: { reads?: readonly InputName[]; faces?: readonly string[]; refs?: readonly string[]; poseOverride?: unknown } = {}): Result {
   const source = resultPartDoc(doc, r.kind, r.part);
   if (!source && nestedRequirementPart(r.kind, r.part)) throw refusal('NO_PART', `No current part ${r.part} for requirement results.`);
   const d = source ?? doc, names = [...new Set([...READS[r.kind], ...(o.reads ?? [])])].sort();
   const inputs: Fingerprint['inputs'] = {};
-  for (const n of names) inputs[n] = inputOf(d, n, r.subject);
+  for (const n of names) inputs[n] = inputOf(d, n, r.subject, o.poseOverride);
   const fingerprint: Fingerprint = { inputs };
   if (o.faces?.length) { const sigs = faceSignatures(bodies), faces: Record<string, Sig> = {}; for (const f of o.faces) { const s = sigs.get(f); if (s) faces[f] = toSig(s); } if (Object.keys(faces).length) fingerprint.faces = faces; }
   if (o.refs?.length) fingerprint.refs = [...o.refs];
@@ -104,15 +159,29 @@ export function stamp(doc: StudioDoc, bodies: readonly BodyResult[], r: Omit<Res
 // ——— freshness
 export interface Unresolved { face: string; why: 'gone' | 'ambiguous' | 'renamed' | 'reference'; candidates: string[]; message: string }
 export interface Freshness { state: 'current' | 'stale' | 'unresolved'; changed: InputName[]; unresolved: Unresolved[] }
+/** Synchronous input-digest freshness check for UI/CLI/MCP consumers when face/reference B-Rep rematch is not required (#4970). */
+export function inputFreshnessOf(r: Result, doc: StudioDoc, o: { poseOverride?: unknown } = {}): Freshness {
+  const changed: InputName[] = [], unresolved: Unresolved[] = [];
+  const scope = r.part && nestedRequirementPart(r.kind, r.part) ? nestedRequirementScope(doc, r.part) : null;
+  if (scope && 'error' in scope) {
+    return { state: 'unresolved', changed, unresolved: [{ face: r.part!, why: scope.why, candidates: [], message: scope.error }] };
+  }
+  const d = scope ? nestedRequirementDoc(doc, scope) : partDoc(doc, r.part);
+  if (!d) return { state: 'unresolved', changed, unresolved: [{ face: r.part!, why: 'gone', candidates: [], message: `the part ${r.part} is gone` }] };
+  for (const [n, dg] of Object.entries(r.fingerprint.inputs) as [InputName, string][]) {
+    if (inputOf(d, n, r.subject, o.poseOverride) !== dg) changed.push(n);
+  }
+  return { state: changed.length ? 'stale' : 'current', changed, unresolved };
+}
 /** A result against the document as it is: each input's digest again, each face matched again by A1's one matcher. */
-export async function freshnessOf(r: Result, doc: StudioDoc, evaluate: Evaluate): Promise<Freshness> {
+export async function freshnessOf(r: Result, doc: StudioDoc, evaluate: Evaluate, o: { poseOverride?: unknown } = {}): Promise<Freshness> {
   const changed: InputName[] = [], unresolved: Unresolved[] = [];
   const scope = r.part && nestedRequirementPart(r.kind, r.part) ? nestedRequirementScope(doc, r.part) : null;
   if (scope && 'error' in scope)
     return { state: 'unresolved', changed, unresolved: [{ face: r.part!, why: scope.why, candidates: [], message: scope.error }] };
   const d = scope ? nestedRequirementDoc(doc, scope) : partDoc(doc, r.part);
   if (!d) return { state: 'unresolved', changed, unresolved: [{ face: r.part!, why: 'gone', candidates: [], message: `the part ${r.part} is gone` }] };
-  for (const [n, dg] of Object.entries(r.fingerprint.inputs) as [InputName, string][]) if (inputOf(d, n, r.subject) !== dg) changed.push(n);
+  for (const [n, dg] of Object.entries(r.fingerprint.inputs) as [InputName, string][]) if (inputOf(d, n, r.subject, o.poseOverride) !== dg) changed.push(n);
   const needBodies = !!r.fingerprint.faces || !!r.fingerprint.refs?.length;
   const e = needBodies ? await evaluate(d) : null, bodies = e?.ok ? e.bodies : [];
   if (r.fingerprint.faces) {
@@ -286,4 +355,107 @@ export function drawingResult(doc: StudioDoc, run: string): Result {
   if ('error' in r) return stamp(doc, [], { ...base, status: 'failed', why: r.error });
   const issues = (r.content as { issues: { code: string; severity: string }[] }).issues;
   return stamp(doc, [], { ...base, status: 'ok', verdict: issues.some(i => i.severity === 'error') ? 'fail' : 'pass', number: issues.length, value: issues });
+}
+
+/** Stamped FEA / thermal / modal simulation result bound to `['model', 'material', 'simulation']` fingerprints (#4970). */
+export function feaResult(
+  doc: StudioDoc,
+  run: string,
+  outcome: {
+    readonly subject?: string;
+    readonly status: ResultStatus;
+    readonly verdict?: Result['verdict'];
+    readonly number?: number | null;
+    readonly value?: unknown;
+    readonly why?: string;
+    readonly bodies?: readonly BodyResult[];
+    readonly faces?: readonly string[];
+  },
+): Result {
+  const subject = outcome.subject ?? 'study';
+  return stamp(
+    doc,
+    outcome.bodies ?? [],
+    {
+      id: resultId('fea', subject, run),
+      kind: 'fea',
+      subject,
+      run,
+      status: outcome.status,
+      verdict: outcome.verdict,
+      number: outcome.number,
+      value: outcome.value,
+      ...(outcome.why ? { why: outcome.why } : {}),
+    },
+    { ...(outcome.faces?.length ? { faces: outcome.faces } : {}) },
+  );
+}
+
+/** Stamped interference check result bound to `['model', 'pose']` fingerprints (#4970). */
+export function interferenceResult(
+  doc: StudioDoc,
+  run: string,
+  outcome: {
+    readonly subject?: string;
+    readonly status: ResultStatus;
+    readonly clashes?: number;
+    readonly value?: unknown;
+    readonly why?: string;
+    readonly poseOverride?: unknown;
+  },
+): Result {
+  const subject = outcome.subject ?? 'assembly';
+  const ok = outcome.status === 'ok';
+  const clashes = ok ? (outcome.clashes ?? 0) : null;
+  return stamp(
+    doc,
+    [],
+    {
+      id: resultId('interference', subject, run),
+      kind: 'interference',
+      subject,
+      run,
+      status: outcome.status,
+      ...(ok ? { verdict: (clashes ?? 0) === 0 ? ('pass' as const) : ('fail' as const) } : {}),
+      number: clashes,
+      value: outcome.value ?? (ok ? { clashes } : null),
+      ...(outcome.why ? { why: outcome.why } : {}),
+    },
+    { poseOverride: outcome.poseOverride },
+  );
+}
+
+/** Stamped clearance check result bound to `['model', 'pose', 'references']` fingerprints (#4970). */
+export function clearanceResult(
+  doc: StudioDoc,
+  run: string,
+  outcome: {
+    readonly subject?: string;
+    readonly status: ResultStatus;
+    readonly minClearanceMm?: number | null;
+    readonly thresholdMm?: number;
+    readonly value?: unknown;
+    readonly why?: string;
+    readonly poseOverride?: unknown;
+  },
+): Result {
+  const subject = outcome.subject ?? 'assembly';
+  const ok = outcome.status === 'ok' && typeof outcome.minClearanceMm === 'number' && Number.isFinite(outcome.minClearanceMm);
+  const threshold = outcome.thresholdMm ?? 0;
+  return stamp(
+    doc,
+    [],
+    {
+      id: resultId('clearance', subject, run),
+      kind: 'clearance',
+      subject,
+      run,
+      status: outcome.status === 'ok' && !ok ? 'failed' : outcome.status,
+      ...(ok ? { verdict: outcome.minClearanceMm! >= threshold ? ('pass' as const) : ('fail' as const) } : {}),
+      number: ok ? outcome.minClearanceMm! : null,
+      value: outcome.value ?? (ok ? { minClearanceMm: outcome.minClearanceMm, thresholdMm: threshold } : null),
+      ...(outcome.why ? { why: outcome.why } : {}),
+    },
+    { poseOverride: outcome.poseOverride },
+  );
 }
