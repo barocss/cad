@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.67] - 2026-12-21
+
+### Fixed
+- **`@barocss/cad-projection` (`section-views.ts`)**: Separated `loops: outerLoops` from `holes: holeLoops` in `sv_extractCutPlaneHatches` so downstream DXF/PDF/SVG/Canvas hatch exporters no longer duplicate inner hole loops and cancel them under even-odd parity (#4992, #4995).
+- **`@barocss/cad` (`brep-enclosing-bounds.ts`)**: Removed `0.05 * maxBoundSeg` outward UV filter bloat in `buildUvFilter`, upgraded UV overlap checks to exact 2D SAT, and added rational Bézier monotonicity pruning with geometric G¹ check for trimmed faces — eliminating `+0.808 mm` trimmed-torus STEP round-trip BBox leakage (#4993, #4995).
+- **`@barocss/cad` (`sweep-solid.ts`)**: Added closed-loop 3D spherical holonomy twist reconciliation along cumulative arc length in `sweepSolidWithCorners`, eliminating straight-span pinch and self-touching hollow shells (#4989, #4995).
+- **`@barocss/cad` (`surface-intersection.ts`)**: Extended `chainCurve` adaptive Hermite midpoint subdivision into low-`|nA × nB|` saddle regions (`1e-3 < cl <= 0.05`), cutting torus inner-equator saddle SSI edge-surface gap from `5.48e-5 mm` to `5.71e-8 mm` (#4994, #4995).
+- **`@barocss/cad` (`iges-general-import.ts`)**: Added `initialFaceSenseForOuterLoop`, Möbius coedge propagation (`orientComponentMobius`), and closed-shell positive-volume orientation so mixed-UV and all-inward-UV IGES solids import as strictly valid positive-volume B-Reps (#4990, #4996).
+- **`@barocss/cad` (`dxf-writer.ts`, `dxf-import.ts`)**: Enabled finite non-zero `scale`/`scaleY` (including negative mirror scales) in `writeDxf` and implemented exact affine conjugate-diameter conversion across `CIRCLE`, `ARC`, `LWPOLYLINE` bulges, and `ELLIPSE` in `dxf-import.ts` (#4991, #4996).
+
 ## [0.5.66] - 2026-12-21
 
 ### Fixed
