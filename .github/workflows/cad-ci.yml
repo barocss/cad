@@ -203,6 +203,8 @@ jobs:
           node --test scripts/check-validator-meta.test.mjs
           node --test scripts/check-kernel-antipatterns.test.mjs
           pnpm check:kernel-invariants
+          pnpm check:antt-invariants
+          node --test scripts/check-antt-invariants.test.mjs
 
   test:
     needs: changes

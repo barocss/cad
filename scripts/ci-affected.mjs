@@ -290,11 +290,13 @@ export function classifyChangedFiles(files, { forceAll = false } = {}) {
     // Library build lane: package sources/manifests/build scripts (skip on pure tests/scripts outside build).
     if (
       /^packages\/[^/]+\/(?:src\/|package\.json$|tsconfig[^/]*\.json$|scripts\/build\.mjs$|build-[^/]+\.mjs$)/.test(file) ||
+      file.startsWith('packages/barocss-cad/specs/') ||
       file.startsWith('packages/barocss-cad-interop/examples/') ||
       file === 'scripts/build-library.mjs' ||
       file === 'scripts/build-workspace-tsc.mjs' ||
       file.startsWith('scripts/validator-meta') ||
-      file.startsWith('scripts/check-validator-meta')
+      file.startsWith('scripts/check-validator-meta') ||
+      file.startsWith('scripts/check-antt-invariants')
     ) {
       run_libs_build = true;
       run_apps_build = true;

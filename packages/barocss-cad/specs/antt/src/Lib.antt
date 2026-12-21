@@ -1,0 +1,7 @@
+-- Root AnTT formal specification module for @barocss/cad B-Rep, NURBS/Bernstein,
+-- Boolean Cavity Parity, and Z-Buffer Rasterizer invariants.
+-- Follows official anthropics/rattle `skills/antt/SKILL.md` module conventions (Apache-2.0).
+
+pub mod BrepEuler
+pub mod BernsteinBounds
+pub mod BooleanAndDepth
