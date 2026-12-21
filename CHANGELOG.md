@@ -4,6 +4,17 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.59] - 2026-12-21
+
+### Highlights — Multi-Region Pocket Floor `Extrude`, Cutout-Aware Sheet `Louver`/`Bead` 2D Placement, 256-Target `Sew`, `Draft` Signature Stability & Earlier `Hole` Cut Patterns (`#4942`, `#4959`)
+- **Direct Face `Extrude` / `Offset Face` & Sheet-Metal Form Placement (`@barocss/cad-model`)**:
+  - **Multi-Region Pocket Floor Direct `Extrude` & `Offset Face` (`#4959`)**: Matched `stripSeamSuffix(face.name ?? '') === display.name` alongside `face.id === display.id` in `nativeExtrudeFace.ts` and `nativeOffsetFace.ts` so split/boolean pocket floor faces with suffixed native lineage (`#1`, `#2`) resolve cleanly without false `BAD_REFERENCE` refusals.
+  - **Cutout-Aware 2D Sheet `Louver` & `Bead` Placement + Friendly Overflow Hint (`#4959`)**: Added planar sheet face triangulation 2D `(u, v)` projection and 2D candidate search (`defaultBeadPathOnFace`, `defaultLouverDefaultsOnFace`, including full semicircular capsule end-cap margins and thickness-calibrated bead depth/width on thick converted plates) so default `Louver` and `Bead` placements avoid center holes and opposite edges, and mapped `LOUVER_EXCEEDS_FACE` to concise `FriendlyError` (`title: 'Louver footprint exceeds sheet face'`, `<= 120` chars).
+- **Target-Mode `Sew`, `Draft` Lineage Signatures & Earlier `Hole` Cut Patterns (`@barocss/cad`, `@barocss/cad-model`)**:
+  - **256-Surface Target-Mode `Sew` Limit (`#4959`)**: Raised `CadPartLimits.sewTargets` and `MAX_SEW_SURFACES` from `64` to `256` so `Unstitch -> Sew` round-trips succeed on multi-arc thickened curved sheet solids (`> 64` faces), and aligned `api-sew.test.mjs` with the `1e-5` zero-gap seam entity tolerance clamp (`#4381`).
+  - **`Draft` Pre-Modifier Signature Capture & Upstream `captureSignatures` Guard (`#4959`)**: Enabled `nativeFace = true` on `draft` nodes so half-cylinder `#1`/`#2` draft targets capture pre-draft signatures on creation, and guarded `captureSignatures` against stamping post-modifier body faces onto upstream unsigned nodes during downstream `Split` / `Linear pattern` commits.
+  - **Earlier `Hole` Ancestor Source for `Linear` & `Rectangular` Cut Patterns (`#4959`)**: Admitted earlier unsuppressed `hole` / `blind-drill-hole` ancestors on the same solid lineage (when no placing transform intervenes) as `source` in `linear-feature-pattern` and `rectangular-feature-pattern`, and auto-resolved a picked `Hole` cylindrical/floor face on the active body to that feature source even after downstream `Fillet`/`Chamfer`/`Draft` modifiers.
+
 ## [0.5.58] - 2026-12-21
 
 ### Highlights — Analytic Fillet/Union Cylinder `convertMeshToCad`, External Mesh Check/Repair CLI+MCP & Native `image/png` Vision MCP Blocks (`#4279`, `#4895`, `#4946`, `#4957`)
