@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.68] - 2026-12-21
+
+### Fixed
+- **`@barocss/cad` (`solid-mass.ts`, `surface-diagnostics.ts`)**: Replaced degree-only curvature checks with `!planar(f.surface)` in `brepMassProperties`/`brepSurfaceArea` and gated `inferSurfaceKind` `'plane'` on `planar(face.surface) !== null`, restoring machine-precision chiral volume parity (`<= 1e-9`) on non-planar degree 1×1 bilinear saddle patches (#4998, #5001).
+- **`@barocss/cad` (`derivatives.ts`, `sketch-3d-solver.ts`, `variable-helix-twist-sweep.ts`)**: Promoted `nudgeOffSingularInteriorKnot` to `core/derivatives.ts` and guarded `evaluateSurfaceD1`/`evaluateSurfaceD2` in `buildCurveOnFace3D` (UV & geodesic) and `guide-surface` sweep so interior rational multi-knots (`u = 0.5`) never throw `DERIVATIVE` (#4999, #5004).
+- **`@barocss/cad` (`variable-helix-twist-sweep.ts`)**: Added closed-spine scale periodicity validation (`startScale === endScale`) and cyclic rotational-symmetry vertex shift matching (`sweepFindClosedTwistShift`) for 180°/90° Möbius closed-spine twist sweeps (#5000, #5004).
+
 ## [0.5.67] - 2026-12-21
 
 ### Fixed
