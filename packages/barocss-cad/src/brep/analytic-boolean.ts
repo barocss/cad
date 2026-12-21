@@ -404,7 +404,8 @@ function minParallelPlanarMicroGap(
     }
   }
   if (!includeGrazingVertices) return best < Infinity ? best : null;
-  // Detect grazing boundary-vertex to planar-face micro-gaps (e.g. slight rotations #4471 or cylinder seam vertices).
+  // Detect grazing boundary-vertex and spanning boundary-segment to planar-face micro-gaps
+  // (e.g. slight rotations #4471 or cylinder seam edges spanning a shorter planar tool face #4986).
   const checkVertsAgainstPlanes = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
     for (let is = 0; is < srcFaces.length; is++) {
       const fs = srcFaces[is];
@@ -412,14 +413,52 @@ function minParallelPlanarMicroGap(
       for (let ri = 0; ri < rings.length; ri++) {
         const ring = rings[ri];
         for (let si = 0; si < ring.length; si++) {
-          const p = to3(fs, segAtAny(ring[si], 0));
+          const seg = ring[si];
+          const p0 = to3(fs, segAtAny(seg, 0));
+          const p1 = to3(fs, segAtAny(seg, 1));
+          const pm = seg.kind === 'line' ? null : to3(fs, segAtAny(seg, 0.5));
+          let sMinX = Math.min(p0[0], p1[0]), sMaxX = Math.max(p0[0], p1[0]);
+          let sMinY = Math.min(p0[1], p1[1]), sMaxY = Math.max(p0[1], p1[1]);
+          let sMinZ = Math.min(p0[2], p1[2]), sMaxZ = Math.max(p0[2], p1[2]);
+          if (pm) {
+            if (pm[0] < sMinX) sMinX = pm[0];
+            if (pm[0] > sMaxX) sMaxX = pm[0];
+            if (pm[1] < sMinY) sMinY = pm[1];
+            if (pm[1] > sMaxY) sMaxY = pm[1];
+            if (pm[2] < sMinZ) sMinZ = pm[2];
+            if (pm[2] > sMaxZ) sMaxZ = pm[2];
+          }
+          const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
           for (let jd = 0; jd < dstFaces.length; jd++) {
             const fd = dstFaces[jd];
             if (fd.surf.kind !== 'plane') continue;
-            if (p[0] < fd.min[0] - maxCeil || p[0] > fd.max[0] + maxCeil
-              || p[1] < fd.min[1] - maxCeil || p[1] > fd.max[1] + maxCeil
-              || p[2] < fd.min[2] - maxCeil || p[2] > fd.max[2] + maxCeil) continue;
-            takeGap(Math.abs(dot(fd.surf.n, sub(p, fd.surf.o))));
+            const lo0 = fd.min[0] - maxCeil, hi0 = fd.max[0] + maxCeil;
+            const lo1 = fd.min[1] - maxCeil, hi1 = fd.max[1] + maxCeil;
+            const lo2 = fd.min[2] - maxCeil, hi2 = fd.max[2] + maxCeil;
+            if (sMaxX < lo0 || sMinX > hi0 || sMaxY < lo1 || sMinY > hi1 || sMaxZ < lo2 || sMinZ > hi2) continue;
+            // Liang-Barsky 1D interval slab clip of chord p0 -> p1 against [fd.min - maxCeil, fd.max + maxCeil].
+            let tEnter = 0, tExit = 1;
+            const clipAxis = (pStart: number, dAxis: number, lo: number, hi: number): boolean => {
+              if (Math.abs(dAxis) <= 1e-15) return pStart >= lo && pStart <= hi;
+              const inv = 1 / dAxis;
+              let tA = (lo - pStart) * inv;
+              let tB = (hi - pStart) * inv;
+              if (tA > tB) { const tmp = tA; tA = tB; tB = tmp; }
+              if (tA > tEnter) tEnter = tA;
+              if (tB < tExit) tExit = tB;
+              return tEnter <= tExit;
+            };
+            if (clipAxis(p0[0], dx, lo0, hi0) && clipAxis(p0[1], dy, lo1, hi1) && clipAxis(p0[2], dz, lo2, hi2)) {
+              const pEnter: [number, number, number] = [p0[0] + tEnter * dx, p0[1] + tEnter * dy, p0[2] + tEnter * dz];
+              takeGap(Math.abs(dot(fd.surf.n, sub(pEnter, fd.surf.o))));
+              if (tExit > tEnter + 1e-12) {
+                const pExit: [number, number, number] = [p0[0] + tExit * dx, p0[1] + tExit * dy, p0[2] + tExit * dz];
+                takeGap(Math.abs(dot(fd.surf.n, sub(pExit, fd.surf.o))));
+              }
+            }
+            if (pm && pm[0] >= lo0 && pm[0] <= hi0 && pm[1] >= lo1 && pm[1] <= hi1 && pm[2] >= lo2 && pm[2] <= hi2) {
+              takeGap(Math.abs(dot(fd.surf.n, sub(pm, fd.surf.o))));
+            }
           }
         }
       }
