@@ -77,7 +77,7 @@ export interface BrepCheckReport {
  * A B-rep refusal: its code, and for a refusal a caller acts on, a typed `reason` (never the message's wording):
  * `NOT_PLANAR_WITHIN_FLOAT` — the polyhedral Boolean's face whose vertices are coplanar only to binary64 (FR3b, D126).
  */
-export type BrepErrorReason = 'NOT_PLANAR_WITHIN_FLOAT';
+export type BrepErrorReason = 'NOT_PLANAR_WITHIN_FLOAT' | 'EMPTY_RESULT';
 export class BrepError extends KernelError {
   constructor(readonly code: 'INPUT' | 'TOPOLOGY' | 'GEOMETRY', detail: string, readonly report?: BrepCheckReport, readonly reason?: BrepErrorReason, diagnostic?: KernelDiagnostic) {
     super(('B-rep: ' + detail).slice(0, 1024), diagnostic ? { details: { diagnostic } } : undefined);

@@ -99,14 +99,20 @@ export function requestMultiRingCrossingChordSplits(
   return scheduled ? 'split' : 'blocked';
 }
 
-/** A retry must use every original segment once and each interior segment twice in opposite directions. */
-export function matchesPolygonBoundary(outer: readonly XY[], hole: readonly XY[], tris: readonly Triangle[]): boolean {
-  const points = [...outer, ...hole], boundary = new Set<string>();
+/** A retry must use every original ring segment once and each interior segment twice in opposite directions. */
+export function matchesMultiRingPolygonBoundary(outer: readonly XY[], holes: readonly (readonly XY[])[], tris: readonly Triangle[]): boolean {
+  const points: XY[] = [...outer];
+  const boundary = new Set<string>();
   const addRing = (first: number, length: number) => {
     for (let i = 0; i < length; i++) boundary.add(`${first + i}:${first + (i + 1) % length}`);
   };
   addRing(0, outer.length);
-  addRing(outer.length, hole.length);
+  for (const hole of holes) {
+    if (!hole.length) continue;
+    const first = points.length;
+    points.push(...hole);
+    addRing(first, hole.length);
+  }
   const edges = new Set<string>();
   for (const [a, b, c] of tris) {
     if (turn(points[a], points[b], points[c]) < 0) return false;
@@ -122,4 +128,9 @@ export function matchesPolygonBoundary(outer: readonly XY[], hole: readonly XY[]
     if (!edges.has(`${b}:${a}`)) return false;
   }
   return true;
+}
+
+/** A retry must use every original segment once and each interior segment twice in opposite directions. */
+export function matchesPolygonBoundary(outer: readonly XY[], hole: readonly XY[], tris: readonly Triangle[]): boolean {
+  return matchesMultiRingPolygonBoundary(outer, hole.length ? [hole] : [], tris);
 }

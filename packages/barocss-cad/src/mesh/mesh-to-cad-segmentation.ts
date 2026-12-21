@@ -30,6 +30,10 @@ export interface ConvertMeshToCadOptions {
   readonly minCurvedTriangles?: number;
   /** Run triangle-triangle self-intersection preflight validation before conversion. Default: `true`. */
   readonly checkSelfIntersections?: boolean;
+  /** Attempt bounded localized vertex relaxation to resolve shallow scan-noise self-intersections before throwing `SELF_INTERSECTING_MESH`. Default: `true`. */
+  readonly repairSelfIntersections?: boolean;
+  /** Maximum per-vertex displacement (mm) allowed during localized self-intersection pre-repair. Default: `min(0.25, max(0.05, 0.01 * extentMM))`. */
+  readonly maxSelfIntersectionRepairDisplacementMM?: number;
 }
 
 export type RecognizedPrimitiveKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'facets';
@@ -169,6 +173,7 @@ export interface TriMesh {
   readonly isVoid: boolean;
   readonly parentOuterIndex: number | null;
   readonly bbox: readonly [number, number, number, number, number, number];
+  readonly repairWarnings?: readonly string[];
 }
 
 export interface RegionInfo {
@@ -232,12 +237,118 @@ export function extractInputSoup(input: MeshToCadInput): { positions: Float64Arr
   return extractMeshTriangles(input, 'convertMeshToCad', { tessellateAnalytic: false });
 }
 
+/** Bounded localized Laplacian relaxation for shallow scan-noise self-intersections (#5003). */
+function tryRepairLocalizedSelfIntersections(
+  posArr: Float64Array,
+  tris: Uint32Array,
+  initialBadTris: Set<number>,
+  initialCount: number,
+  extentMM: number,
+  maxDispOverride?: number,
+): { repaired: boolean; iterations: number; maxDisplacementMM: number; residualCount: number } {
+  const nVerts = posArr.length / 3;
+  const nTris = tris.length / 3;
+  // Only attempt bounded pre-repair when self-intersections are small and localized.
+  const maxEligiblePairs = Math.max(32, Math.floor(nTris * 0.15));
+  if (initialCount > maxEligiblePairs) {
+    return { repaired: false, iterations: 0, maxDisplacementMM: 0, residualCount: initialCount };
+  }
+  const initialVerts = new Set<number>();
+  for (const t of initialBadTris) {
+    initialVerts.add(tris[3 * t]);
+    initialVerts.add(tris[3 * t + 1]);
+    initialVerts.add(tris[3 * t + 2]);
+  }
+  if (initialVerts.size > Math.max(24, Math.floor(nVerts * 0.25))) {
+    return { repaired: false, iterations: 0, maxDisplacementMM: 0, residualCount: initialCount };
+  }
+
+  const maxDispMM = maxDispOverride !== undefined && Number.isFinite(maxDispOverride) && maxDispOverride > 0
+    ? maxDispOverride
+    : Math.min(0.25, Math.max(0.05, 0.01 * extentMM));
+  const maxDispSq = maxDispMM * maxDispMM;
+
+  // Build 1-ring vertex adjacency.
+  const neighbors: Set<number>[] = Array.from({ length: nVerts }, () => new Set<number>());
+  for (let i = 0; i < tris.length; i += 3) {
+    const a = tris[i], b = tris[i + 1], c = tris[i + 2];
+    neighbors[a].add(b); neighbors[a].add(c);
+    neighbors[b].add(a); neighbors[b].add(c);
+    neighbors[c].add(a); neighbors[c].add(b);
+  }
+
+  const orig = Float64Array.from(posArr);
+  const work = Float64Array.from(posArr);
+  let badTris = initialBadTris;
+  let residualCount = initialCount;
+  const maxIters = 12;
+
+  for (let iter = 1; iter <= maxIters; iter++) {
+    const active = new Set<number>();
+    for (const t of badTris) {
+      const a = tris[3 * t], b = tris[3 * t + 1], c = tris[3 * t + 2];
+      active.add(a); active.add(b); active.add(c);
+      if (iter >= 3) {
+        for (const nb of neighbors[a]) active.add(nb);
+        for (const nb of neighbors[b]) active.add(nb);
+        for (const nb of neighbors[c]) active.add(nb);
+      }
+    }
+
+    const next = Float64Array.from(work);
+    const lambda = 0.5;
+    for (const v of active) {
+      const nbs = neighbors[v];
+      if (!nbs.size) continue;
+      let ax = 0, ay = 0, az = 0;
+      for (const nb of nbs) {
+        const o = 3 * nb;
+        ax += work[o]; ay += work[o + 1]; az += work[o + 2];
+      }
+      const inv = 1 / nbs.size;
+      const o = 3 * v;
+      let nx = work[o] + lambda * (ax * inv - work[o]);
+      let ny = work[o + 1] + lambda * (ay * inv - work[o + 1]);
+      let nz = work[o + 2] + lambda * (az * inv - work[o + 2]);
+      const dx = nx - orig[o], dy = ny - orig[o + 1], dz = nz - orig[o + 2];
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > maxDispSq) {
+        const s = maxDispMM / Math.sqrt(dSq);
+        nx = orig[o] + dx * s;
+        ny = orig[o + 1] + dy * s;
+        nz = orig[o + 2] + dz * s;
+      }
+      next[o] = nx; next[o + 1] = ny; next[o + 2] = nz;
+    }
+    work.set(next);
+
+    const nextBad = new Set<number>();
+    const si = selfIntersections(work, tris, nextBad);
+    residualCount = si.count;
+    if (si.count === 0) {
+      let maxDisp = 0;
+      for (let v = 0; v < nVerts; v++) {
+        const o = 3 * v;
+        const d = Math.hypot(work[o] - orig[o], work[o + 1] - orig[o + 1], work[o + 2] - orig[o + 2]);
+        if (d > maxDisp) maxDisp = d;
+      }
+      posArr.set(work);
+      return { repaired: true, iterations: iter, maxDisplacementMM: maxDisp, residualCount: 0 };
+    }
+    badTris = nextBad;
+  }
+
+  return { repaired: false, iterations: maxIters, maxDisplacementMM: maxDispMM, residualCount };
+}
+
 /** Weld coincident vertices, remove degenerate triangles, validate watertightness & self-intersections, and orient closed shells consistently outward. */
 export function preprocessMesh(
   rawPos: Float64Array,
   rawIdx: Uint32Array | null,
   weldOpt?: number,
   checkSelfIntersections = true,
+  repairSelfIntersections = true,
+  maxSelfIntersectionRepairDisplacementMM?: number,
 ): TriMesh[] {
   const nRawVerts = rawPos.length / 3;
   if (!Number.isInteger(nRawVerts) || nRawVerts < 3) {
@@ -530,27 +641,86 @@ export function preprocessMesh(
       }
     }
     const posArr = Float64Array.from(pos);
+    let cExtent = Math.max(1e-3, cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+    let finalVol = absVol;
+    let finalArea = areaSum;
+    let finalDiag = cDiag;
+    const repairWarnings: string[] = [];
     if (checkSelfIntersections) {
-      const si = selfIntersections(posArr, tris);
+      const badTris = new Set<number>();
+      const si = selfIntersections(posArr, tris, badTris);
       if (si.count > 0) {
-        throw meshBrepError(
-          `convertMeshToCad: self-intersecting triangle mesh detected (${si.count} intersecting triangle pair(s))`,
-          {
-            diagnosticCode: 'SELF_INTERSECTING_MESH',
-            measured: si.count,
-            limit: 0,
-            unit: 'count',
-            ...(si.at[0] ? { location: si.at[0] } : {}),
-            recoveryHint: 'Resolve or remesh self-intersecting triangles before converting to an analytic B-Rep solid.',
-            context: {
-              intersectionPairCount: si.count,
-              sampleLocations: si.at.slice(0, 16),
+        let repaired = false;
+        let repairInfo: { iterations: number; maxDisplacementMM: number; residualCount: number } | null = null;
+        if (repairSelfIntersections) {
+          const attempt = tryRepairLocalizedSelfIntersections(
+            posArr,
+            tris,
+            badTris,
+            si.count,
+            cExtent,
+            maxSelfIntersectionRepairDisplacementMM,
+          );
+          repairInfo = attempt;
+          if (attempt.repaired) {
+            // Recompute volume, area, and bounds after bounded relaxation and verify shell remained valid.
+            let rVol6 = 0, rArea = 0;
+            let rMinX = Infinity, rMinY = Infinity, rMinZ = Infinity, rMaxX = -Infinity, rMaxY = -Infinity, rMaxZ = -Infinity;
+            for (let i = 0; i < posArr.length; i += 3) {
+              if (posArr[i] < rMinX) rMinX = posArr[i]; if (posArr[i] > rMaxX) rMaxX = posArr[i];
+              if (posArr[i + 1] < rMinY) rMinY = posArr[i + 1]; if (posArr[i + 1] > rMaxY) rMaxY = posArr[i + 1];
+              if (posArr[i + 2] < rMinZ) rMinZ = posArr[i + 2]; if (posArr[i + 2] > rMaxZ) rMaxZ = posArr[i + 2];
+            }
+            for (let i = 0; i < tris.length; i += 3) {
+              const a = 3 * tris[i], b = 3 * tris[i + 1], c = 3 * tris[i + 2];
+              const ax = posArr[a], ay = posArr[a + 1], az = posArr[a + 2];
+              const bx = posArr[b], by = posArr[b + 1], bz = posArr[b + 2];
+              const cx = posArr[c], cy = posArr[c + 1], cz = posArr[c + 2];
+              rVol6 += ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+              const ux = bx - ax, uy = by - ay, uz = bz - az;
+              const vx = cx - ax, vy = cy - ay, vz = cz - az;
+              rArea += 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+            }
+            const rDiag = Math.hypot(rMaxX - rMinX, rMaxY - rMinY, rMaxZ - rMinZ);
+            if (rVol6 > 6e-12 * Math.max(1, rDiag * rDiag * rDiag)) {
+              repaired = true;
+              cMinX = rMinX; cMinY = rMinY; cMinZ = rMinZ;
+              cMaxX = rMaxX; cMaxY = rMaxY; cMaxZ = rMaxZ;
+              cExtent = Math.max(1e-3, cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
+              finalVol = rVol6 / 6;
+              finalArea = rArea;
+              finalDiag = rDiag;
+              repairWarnings.push(
+                `Repaired ${si.count} localized self-intersecting triangle pair(s) in ${attempt.iterations} iteration(s) (max vertex displacement ${attempt.maxDisplacementMM.toFixed(4)} mm).`,
+              );
+            }
+          }
+        }
+        if (!repaired) {
+          throw meshBrepError(
+            `convertMeshToCad: self-intersecting triangle mesh detected (${si.count} intersecting triangle pair(s))`,
+            {
+              diagnosticCode: 'SELF_INTERSECTING_MESH',
+              measured: si.count,
+              limit: 0,
+              unit: 'count',
+              ...(si.at[0] ? { location: si.at[0] } : {}),
+              recoveryHint: 'Resolve or remesh self-intersecting triangles before converting to an analytic B-Rep solid.',
+              context: {
+                intersectionPairCount: si.count,
+                sampleLocations: si.at.slice(0, 16),
+                ...(repairInfo ? {
+                  repairAttempted: true,
+                  repairIterations: repairInfo.iterations,
+                  residualPairCount: repairInfo.residualCount,
+                  maxDisplacementBudgetMM: repairInfo.maxDisplacementMM,
+                } : {}),
+              },
             },
-          },
-        );
+          );
+        }
       }
     }
-    const cExtent = Math.max(1e-3, cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
     const a0 = 3 * tris[0], b0 = 3 * tris[1], c0 = 3 * tris[2];
     const samplePt: Point = [
       (posArr[a0] + posArr[b0] + posArr[c0]) / 3,
@@ -563,12 +733,13 @@ export function preprocessMesh(
       vertexCount: pos.length / 3,
       tris,
       triCount: members.length,
-      scaleMM: Math.max(1e-3, cDiag),
+      scaleMM: Math.max(1e-3, finalDiag),
       extentMM: cExtent,
-      volumeMM3: absVol,
-      areaMM2: areaSum,
+      volumeMM3: finalVol,
+      areaMM2: finalArea,
       bbox,
       samplePt,
+      ...(repairWarnings.length ? { repairWarnings } : {}),
     };
   });
 
@@ -607,6 +778,7 @@ export function preprocessMesh(
       isVoid,
       parentOuterIndex,
       bbox: comp.bbox,
+      ...(comp.repairWarnings ? { repairWarnings: comp.repairWarnings } : {}),
     };
   });
 }

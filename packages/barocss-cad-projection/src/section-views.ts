@@ -877,14 +877,14 @@ export function createSteppedSectionView(
   }
 
   // Primary horizontal direction of the section view in parent 2D coordinates, derived from
-  // the first non-degenerate cutting segment rather than overall first->last span so tall
-  // perpendicular offset steps never rotate the primary cutting axis onto the step risers.
-  let u2: Vec2Tuple = [primaryDx / primaryLen, primaryDy / primaryLen];
-  if (Math.abs(u2[0]) >= Math.abs(u2[1])) {
-    u2 = [u2[0] >= 0 ? 1 : -1, 0];
-  } else {
-    u2 = [0, u2[1] >= 0 ? 1 : -1];
-  }
+  // the first non-degenerate cutting segment without snapping to cardinal axes so rotated
+  // stepped cutting planes remain exact and never silently shift off the solid.
+  const rawUx = primaryDx / primaryLen;
+  const rawUy = primaryDy / primaryLen;
+  const u2: Vec2Tuple = [
+    Math.abs(rawUx) < 1e-12 ? 0 : rawUx,
+    Math.abs(rawUy) < 1e-12 ? 0 : rawUy,
+  ];
   const viewSide = options.viewDirection === 'right' ? -1 : 1;
   // leftV2 is strictly 90° CCW from u2 so (uAxis3, leftVAxis3, zAxis3) is ALWAYS right-handed (det = +1).
   const leftV2: Vec2Tuple = [u2[1] === 0 ? 0 : -u2[1], u2[0] === 0 ? 0 : u2[0]];
@@ -921,12 +921,26 @@ export function createSteppedSectionView(
   for (let i = 0; i + 1 < options.path.length; i++) {
     const a = options.path[i];
     const b = options.path[i + 1];
+    const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (segLen <= 1e-6) continue;
     const au = a[0] * u2[0] + a[1] * u2[1];
     const bu = b[0] * u2[0] + b[1] * u2[1];
     const aLeftV = a[0] * leftV2[0] + a[1] * leftV2[1];
     const bLeftV = b[0] * leftV2[0] + b[1] * leftV2[1];
-    // Skip pure offset-step riser segments (parallel to viewing direction)
-    if (Math.abs(bu - au) <= 1e-4) continue;
+    const du = Math.abs(bu - au);
+    const dLeftV = Math.abs(bLeftV - aLeftV);
+    const orthoTol = 1e-4 * Math.max(1, segLen);
+    // Skip pure offset-step riser segments (perpendicular to the primary cutting axis)
+    if (du <= orthoTol) continue;
+    // Reject non-orthogonal slanted segments that are neither parallel nor perpendicular to u2.
+    if (dLeftV > orthoTol) {
+      throw projectionDiagnosticError(
+        'STEPPED_SECTION_NON_ORTHOGONAL_PATH',
+        `Stepped section path segment ${i} is neither parallel nor perpendicular to the primary cutting axis (off-plane drift ${dLeftV.toFixed(4)} mm).`,
+        'Use orthogonal cutting and riser segments for createSteppedSectionView, or use createAlignedSectionView for angled cutting paths.',
+        { measured: dLeftV, limit: orthoTol, unit: 'mm' },
+      );
+    }
 
     const uMin = Math.min(au, bu);
     const uMax = Math.max(au, bu);

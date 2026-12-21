@@ -83,7 +83,7 @@ function assertValidBrepForCheck(brep: Brep): void {
   }
 }
 
-export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number; readonly allowNonManifold?: boolean } = {}): BrepCheckReport {
+export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number; readonly strict?: boolean; readonly requireGrowthReasonAboveMM?: number; readonly allowNonManifold?: boolean; readonly allowEmpty?: boolean } = {}): BrepCheckReport {
   assertValidBrepForCheck(brep);
   const issues: string[] = [], add = (kind: string, detail: string) => { if (issues.length < 32) issues.push(`${kind}: ${detail}`); };
   const bodies = index(brep.bodies, 'body', issues), shells = index(brep.shells, 'shell', issues), faces = index(brep.faces, 'face', issues);
@@ -592,7 +592,7 @@ export function checkBrep(brep: Brep, options: { readonly pcurveSamples?: number
 
   let maximumEdgeSurfaceGapMM = 0;
   if (options.strict) {
-    if (brep.faces.length === 0) {
+    if (brep.faces.length === 0 && !options.allowEmpty) {
       add('topology', 'B-rep has no faces (empty result)');
     }
     let size = 1; for (const v of brep.vertices) for (const x of v.point) size = Math.max(size, Math.abs(x));

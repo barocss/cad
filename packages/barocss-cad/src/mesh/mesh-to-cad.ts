@@ -1994,9 +1994,17 @@ export function convertMeshToCad(
   const minCurvedTriangles = options.minCurvedTriangles ?? 6;
   const keepUnrecognizedFacets = options.keepUnrecognizedFacets ?? true;
   const checkSelfIntersections = options.checkSelfIntersections ?? true;
+  const repairSelfIntersections = options.repairSelfIntersections ?? true;
 
   const { positions: rawPos, indices: rawIdx } = extractInputSoup(input);
-  const components = preprocessMesh(rawPos, rawIdx, options.weldToleranceMM, checkSelfIntersections);
+  const components = preprocessMesh(
+    rawPos,
+    rawIdx,
+    options.weldToleranceMM,
+    checkSelfIntersections,
+    repairSelfIntersections,
+    options.maxSelfIntersectionRepairDisplacementMM,
+  );
 
   const builtBreps: Brep[] = [];
   const allFaceReports: RecognizedFaceReport[] = [];
@@ -2008,6 +2016,7 @@ export function convertMeshToCad(
 
   for (let c = 0; c < components.length; c++) {
     const mesh = components[c];
+    if (mesh.repairWarnings?.length) warnings.push(...mesh.repairWarnings);
     totalWeldedVerts += mesh.vertexCount;
     volumeMeshMm3 += mesh.signedVolumeMM3;
     areaMeshMm2 += mesh.areaMM2;

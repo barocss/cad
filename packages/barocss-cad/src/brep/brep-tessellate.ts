@@ -20,7 +20,7 @@ import { curveEvaluator, curveDomain, surfaceEvaluator } from '../core/math.js';
 import { surfaceD1Evaluator } from '../core/derivatives.js';
 import type { Point, Surface, XY } from '../types.js';
 import { add as add3, cross, dot, scale as scale3, sub, unit } from '../core/vec3.js';
-import { matchesPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits } from './brep-planar-boundary.js';
+import { matchesMultiRingPolygonBoundary, requestCrossingChordSplits, requestMultiRingCrossingChordSplits } from './brep-planar-boundary.js';
 import { triangulatePolygon } from './polygon-triangulate.js';
 import {
   circleOf,
@@ -496,26 +496,34 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
       if (plane) {
         const normal: Point = [plane.normal[0] * sign, plane.normal[1] * sign, plane.normal[2] * sign], e2 = cross(normal, plane.e1);
         const to2 = (p: Point): XY => { const d = sub(p, plane.origin); return [dot(d, plane.e1), dot(d, e2)]; };
-        const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1)), holes = innerIds.map(ring);
+        const outline = boundary(outerId), outer = outline.flatMap(c => along(c).slice(0, -1));
+        const holeOutlines = innerIds.map(boundary);
+        const holes = holeOutlines.map(cs => cs.flatMap(c => along(c).slice(0, -1)));
         const flatOuter = outer.map(to2);
-        const tris = triangulatePolygon(flatOuter, holes.map(h => h.map(to2)), undefined, false, capacity, face.id);
-        if (!holes.length && (!tris || repairedPlanar.has(face.id))) {
-          // Independently sampled curves can cross as chords on a narrow planar trim. Only retry
-          // single-ring failures and propagate added stations through the existing shared-edge pass.
-          remainingCrossingChecks -= Math.max(0, flatOuter.length * (flatOuter.length - 3) / 2);
+        const flatHoles = holes.map(h => h.map(to2));
+        const tris = triangulatePolygon(flatOuter, flatHoles, undefined, false, capacity, face.id);
+        if (!tris || repairedPlanar.has(face.id)) {
+          // Independently sampled curves can cross as chords on a narrow planar trim (with or without holes).
+          // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 6.
+          const allRings = holes.length ? [flatOuter, ...flatHoles] : [flatOuter];
+          const totalRingPts = holes.length ? allRings.reduce((sum, r) => sum + r.length, 0) : flatOuter.length;
+          remainingCrossingChecks -= Math.max(0, totalRingPts * (totalRingPts - 3) / 2);
           const retry = remainingCrossingChecks >= 0
-            ? requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits) : 'blocked';
+            ? (holes.length
+              ? requestMultiRingCrossingChordSplits(allRings, [outline, ...holeOutlines], edges, params, facetEdges, splits)
+              : requestCrossingChordSplits(flatOuter, outline, edges, params, facetEdges, splits))
+            : 'blocked';
           if (retry === 'split' && planarRounds < 6) {
             repairedPlanar.add(face.id);
             planarSplit = true;
             continue;
           }
-          if (retry !== 'clear' || !tris || !matchesPolygonBoundary(flatOuter, [], tris)) {
+          if (retry !== 'clear' || !tris || !matchesMultiRingPolygonBoundary(flatOuter, flatHoles, tris)) {
             throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
           }
         }
         if (!tris) throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
-        const flatAll = [...flatOuter, ...holes.flatMap(h => h.map(to2))];
+        const flatAll = [...flatOuter, ...flatHoles.flat()];
         eliminatePlanarCollinearSlivers(flatAll, tris);
         emit(face.id, 'planar', [...outer, ...holes.flat()], tris, normal);
         continue;
@@ -537,7 +545,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
             curvedSplit = true;
             continue;
           }
-          throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
+          throw new BrepError('GEOMETRY', 'Cylindrical face could not be triangulated');
         }
         const { pts, tris, uv } = cylRes;
         splitTakenDiagonals(face.id, pts, uv, tris, null, parts.reduce((n, r) => n + r.reduce((m, c) => m + c.points.length, 0), 0), frame.at, segIndex, diagonals, capacity);
