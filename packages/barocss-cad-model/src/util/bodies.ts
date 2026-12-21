@@ -36,16 +36,22 @@ export function describeChange(before: StudioDoc, after: StudioDoc): string {
   return 'change';
 }
 
-/** The features a body was built up by, first to last (its main line: each feature's first solid input; sketches left out). */
+/** The features a body was built up by, first to last (including joined/consumed tool branches; sketches and compound inner steps left out). */
 export function bodySteps(nodes: readonly ModelNode[], top: number): number[] {
   const out: number[] = [];
-  for (let i = top, guard = 0; nodes[i] && guard < 4096; guard++) {
+  const visited = new Set<number>();
+  const visit = (i: number, depth: number): void => {
+    const n = nodes[i];
+    if (!n || visited.has(i) || depth > 4096) return;
+    visited.add(i);
     // (A shape of several steps shows as itself: skip over its inner steps.)
+    const inner = 'made' in n && n.made?.nodes ? n.made.nodes - 1 : 0;
+    const allSolids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]) && !(inner && p >= i - inner));
+    const keepToolSeparate = (n.kind === 'difference' || n.kind === 'intersect') && Boolean(n.keepTool);
+    const solids = keepToolSeparate ? allSolids.slice(0, 1) : allSolids;
+    for (const p of solids) visit(p, depth + 1);
     out.push(i);
-    const n = nodes[i], inner = 'made' in n && n.made?.nodes ? n.made.nodes - 1 : 0;
-    const solids = parentsOf(n).filter(p => nodes[p] && !isSketchNode(nodes[p]) && !(inner && p >= i - inner));
-    if (!solids.length) break;
-    i = solids[0];
-  }
-  return out.reverse();
+  };
+  visit(top, 0);
+  return out;
 }

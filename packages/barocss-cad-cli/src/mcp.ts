@@ -181,6 +181,11 @@ import {
   getRenderJobStatus,
   startRenderJob,
 } from './renderJobs.ts';
+import {
+  PCB_REFUSAL_CODES,
+  handlePcbLifecycleTool,
+  runPcbFitCheck,
+} from './pcbLifecycle.ts';
 
 export interface McpOptions {
   structured?: boolean;
@@ -3365,6 +3370,118 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           ...(steps ? { steps } : {}),
         });
         return toolOk({ ok: true, ...report });
+      }
+      case 'pcb_import': {
+        let sourceText = typeof args.source === 'string' ? args.source : '';
+        let inferredName = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined;
+        if (!sourceText.trim() && typeof args.path === 'string' && args.path.trim()) {
+          const safePath = scopePath(session, args.path.trim());
+          if (!existsSync(safePath)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.IMPORT_EMPTY_SOURCE, message: `KiCad PCB file not found: ${args.path}` });
+          }
+          sourceText = readFileSync(safePath, 'utf8');
+          if (!inferredName) inferredName = args.path.trim();
+        }
+        const res = handlePcbLifecycleTool('pcb_import', {
+          source: sourceText,
+          ...(inferredName ? { name: inferredName } : {}),
+        });
+        if (!res.ok) return toolRefusal(res.refusal);
+        let savedOut: string | undefined;
+        if (typeof args.out === 'string' && args.out.trim() && 'doc' in res) {
+          savedOut = scopePath(session, args.out.trim());
+          writeAtomicBytes(savedOut, Buffer.from(JSON.stringify(res.doc, null, 2) + '\n', 'utf8'));
+        }
+        return toolOk({ ...res, ...(savedOut ? { out: savedOut } : {}) });
+      }
+      case 'pcb_fit_check': {
+        let docObj: StudioDoc | undefined = isRecord(args.doc) ? (args.doc as unknown as StudioDoc) : undefined;
+        if (!docObj && typeof args.docPath === 'string' && args.docPath.trim()) {
+          const safeDocPath = scopePath(session, args.docPath.trim());
+          if (!existsSync(safeDocPath)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.FIT_NO_PCB_DATA, message: `StudioDoc file not found: ${args.docPath}` });
+          }
+          const loaded = await loadBcadDocument(safeDocPath, { writeBackupOnMigrate: false });
+          if (!loaded.ok) return toolRefusal(loaded.refusal);
+          docObj = loaded.doc;
+        }
+        let fitSpecVal: unknown = args.fitSpec;
+        if (fitSpecVal === undefined && typeof args.fitSpecPath === 'string' && args.fitSpecPath.trim()) {
+          const safeSpecPath = scopePath(session, args.fitSpecPath.trim());
+          if (!existsSync(safeSpecPath)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.FIT_INVALID_SPEC, message: `Fit spec file not found: ${args.fitSpecPath}` });
+          }
+          try {
+            fitSpecVal = JSON.parse(readFileSync(safeSpecPath, 'utf8'));
+          } catch (err) {
+            return toolRefusal(toCliRefusal(err, PCB_REFUSAL_CODES.FIT_INVALID_SPEC));
+          }
+        }
+        let manifestVal: unknown = args.manifest;
+        if (manifestVal === undefined && typeof args.manifestPath === 'string' && args.manifestPath.trim()) {
+          const safeManifestPath = scopePath(session, args.manifestPath.trim());
+          if (!existsSync(safeManifestPath)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.FIT_INVALID_SPEC, message: `PCB manifest file not found: ${args.manifestPath}` });
+          }
+          try {
+            manifestVal = JSON.parse(readFileSync(safeManifestPath, 'utf8'));
+          } catch (err) {
+            return toolRefusal(toCliRefusal(err, PCB_REFUSAL_CODES.FIT_INVALID_SPEC));
+          }
+        }
+        const rootBodies: readonly BodyResult[] | undefined = Array.isArray(args.rootBodies)
+          ? (args.rootBodies as BodyResult[])
+          : undefined;
+        const res = runPcbFitCheck({
+          doc: docObj as StudioDoc,
+          fitSpec: fitSpecVal,
+          ...(manifestVal !== undefined ? { manifest: manifestVal } : {}),
+          ...(args.evaluateBodies === true ? { evaluateBodies: true } : {}),
+          ...(rootBodies ? { rootBodies } : {}),
+        });
+        if (!res.ok) return toolRefusal(res.refusal);
+        let savedOut: string | undefined;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          savedOut = scopePath(session, args.out.trim());
+          writeAtomicBytes(savedOut, Buffer.from(JSON.stringify(res, null, 2) + '\n', 'utf8'));
+        }
+        return toolOk({ ...res, ...(savedOut ? { out: savedOut } : {}) });
+      }
+      case 'pcb_revision_diff': {
+        let currentDocObj: StudioDoc | undefined = isRecord(args.currentDoc) ? (args.currentDoc as unknown as StudioDoc) : undefined;
+        if (!currentDocObj && typeof args.currentPath === 'string' && args.currentPath.trim()) {
+          const safeCur = scopePath(session, args.currentPath.trim());
+          if (!existsSync(safeCur)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.REVISION_DIFF_FAILED, message: `Baseline StudioDoc file not found: ${args.currentPath}` });
+          }
+          const loadedCur = await loadBcadDocument(safeCur, { writeBackupOnMigrate: false });
+          if (!loadedCur.ok) return toolRefusal(loadedCur.refusal);
+          currentDocObj = loadedCur.doc;
+        }
+        let candidateDocObj: StudioDoc | undefined = isRecord(args.candidateDoc) ? (args.candidateDoc as unknown as StudioDoc) : undefined;
+        if (!candidateDocObj && typeof args.candidatePath === 'string' && args.candidatePath.trim()) {
+          const safeCand = scopePath(session, args.candidatePath.trim());
+          if (!existsSync(safeCand)) {
+            return toolRefusal({ code: PCB_REFUSAL_CODES.REVISION_DIFF_FAILED, message: `Candidate StudioDoc file not found: ${args.candidatePath}` });
+          }
+          const loadedCand = await loadBcadDocument(safeCand, { writeBackupOnMigrate: false });
+          if (!loadedCand.ok) return toolRefusal(loadedCand.refusal);
+          candidateDocObj = loadedCand.doc;
+        }
+        const res = handlePcbLifecycleTool('pcb_revision_diff', {
+          currentDoc: currentDocObj,
+          candidateDoc: candidateDocObj,
+          ...(typeof args.currentRevision === 'string' ? { currentRevision: args.currentRevision } : {}),
+          ...(typeof args.candidateRevision === 'string' ? { candidateRevision: args.candidateRevision } : {}),
+          ...(typeof args.toleranceMM === 'number' ? { toleranceMM: args.toleranceMM } : {}),
+        });
+        if (!res.ok) return toolRefusal(res.refusal);
+        let savedOut: string | undefined;
+        if (typeof args.out === 'string' && args.out.trim()) {
+          savedOut = scopePath(session, args.out.trim());
+          writeAtomicBytes(savedOut, Buffer.from(JSON.stringify(res, null, 2) + '\n', 'utf8'));
+        }
+        return toolOk({ ...res, ...(savedOut ? { out: savedOut } : {}) });
       }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());

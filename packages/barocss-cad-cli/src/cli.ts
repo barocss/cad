@@ -14,7 +14,7 @@ import {
 } from '@barocss/cad-model/commands/commandScript';
 import { dispatchTool } from '@barocss/cad-agent/tools';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
-import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
+import { evaluateDoc, type BodyResult, type EvalResult } from '@barocss/cad-model/engine/evaluate';
 import { applyDesignForm, listDesignForms } from '@barocss/cad-model/engine/designForms';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
@@ -70,6 +70,13 @@ import {
   loadWasmPluginArchiveFromPath,
   testWasmPluginPackage,
 } from './wasm-plugin-cli.ts';
+import {
+  PCB_REFUSAL_CODES,
+  executePcbCliCommand,
+  runPcbFitCheck,
+  runPcbImport,
+  runPcbRevisionDiff,
+} from './pcbLifecycle.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -87,6 +94,11 @@ Usage:
 
   barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters] [--floater-min-fraction <f>] [--weld-distance <mm>]
       Repair a triangle mesh file into a separate output file (never overwrites source) and emit post-repair re-diagnosis JSON.
+
+  barocss-cad pcb import <board.kicad_pcb> [--name <title>] [--out <doc.bcad>]
+  barocss-cad pcb fit-check <doc.bcad|json> <fit-spec.json> [--evaluate] [--out <report.json>]
+  barocss-cad pcb diff <current.bcad|json> <candidate.bcad|json> [--current-rev <rev>] [--candidate-rev <rev>] [--tolerance <mm>] [--out <report.json>]
+      Import KiCad .kicad_pcb files, verify PCB-to-enclosure mechanical fit (keeping untested items distinct from pass), and compare PCB revisions.
 
   barocss-cad export <file.bcad> --format step|stl|glb|svg|dxf|pdf --out <path> [--body <key>] [--sheet <n>] [--name <title>]
                      [--no-verify] [--verify-mode refuse|warn] [--mesh-validation refuse|warn|off]
@@ -1755,6 +1767,128 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.passed ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_REPAIR_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'pcb' || sub === 'pcb-import' || sub === 'pcb-fit-check' || sub === 'pcb-revision-diff') {
+    const pcbArgs = sub === 'pcb'
+      ? rest
+      : [sub === 'pcb-import' ? 'import' : sub === 'pcb-fit-check' ? 'fit-check' : 'diff', ...rest];
+    const pcbSub = pcbArgs[0];
+    const pcbRest = pcbArgs.slice(1);
+    const valueFlags = new Set(['--out', '-o', '--name', '--current-rev', '--candidate-rev', '--tolerance', '--manifest']);
+    const positionals: string[] = [];
+    for (let i = 0; i < pcbRest.length; i++) {
+      const tok = pcbRest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const outPath = getFlagValue(pcbRest, ['--out', '-o']);
+    try {
+      if (pcbSub === 'import') {
+        const boardPath = positionals[0];
+        if (!boardPath) {
+          writeOut({ ok: false, refusal: { code: PCB_REFUSAL_CODES.CLI_MISSING_ARG, message: 'pcb import requires a .kicad_pcb file path.' } });
+          return 2;
+        }
+        const name = getFlagValue(pcbRest, ['--name']) ?? boardPath;
+        const source = readFileSync(resolve(boardPath), 'utf8');
+        const res = runPcbImport({ source, options: { fileName: name } });
+        if (!res.ok) {
+          writeOut(res);
+          return 1;
+        }
+        if (outPath) {
+          writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(res.doc, null, 2) + '\n', 'utf8'));
+        }
+        writeOut({ ...res, ...(outPath ? { out: resolve(outPath) } : {}) });
+        return 0;
+      }
+      if (pcbSub === 'fit-check') {
+        const [docPath, specPath] = positionals;
+        if (!docPath || !specPath) {
+          writeOut({ ok: false, refusal: { code: PCB_REFUSAL_CODES.CLI_MISSING_ARG, message: 'pcb fit-check requires <doc.bcad|json> <fit-spec.json> paths.' } });
+          return 2;
+        }
+        const loaded = await loadBcadDocument(resolve(docPath), { writeBackupOnMigrate: false });
+        if (!loaded.ok) {
+          writeOut(loaded);
+          return 1;
+        }
+        const loadedDoc = loaded.doc;
+        const fitSpec = JSON.parse(readFileSync(resolve(specPath), 'utf8'));
+        const manifestFlag = getFlagValue(pcbRest, ['--manifest']);
+        const manifest = manifestFlag ? JSON.parse(readFileSync(resolve(manifestFlag), 'utf8')) : undefined;
+        const res = runPcbFitCheck({
+          doc: loadedDoc,
+          fitSpec,
+          ...(manifest !== undefined ? { manifest } : {}),
+          ...(pcbRest.includes('--evaluate') ? { evaluateBodies: true } : {}),
+        });
+        if (!res.ok) {
+          writeOut(res);
+          return 1;
+        }
+        if (outPath) {
+          writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(res, null, 2) + '\n', 'utf8'));
+        }
+        writeOut({ ...res, ...(outPath ? { out: resolve(outPath) } : {}) });
+        return res.status === 'fail' ? 1 : 0;
+      }
+      if (pcbSub === 'diff') {
+        const [curPath, candPath] = positionals;
+        if (!curPath || !candPath) {
+          writeOut({ ok: false, refusal: { code: PCB_REFUSAL_CODES.CLI_MISSING_ARG, message: 'pcb diff requires <current.bcad|json> <candidate.bcad|json> paths.' } });
+          return 2;
+        }
+        const loadedCur = await loadBcadDocument(resolve(curPath), { writeBackupOnMigrate: false });
+        if (!loadedCur.ok) {
+          writeOut(loadedCur);
+          return 1;
+        }
+        const loadedCand = await loadBcadDocument(resolve(candPath), { writeBackupOnMigrate: false });
+        if (!loadedCand.ok) {
+          writeOut(loadedCand);
+          return 1;
+        }
+        const currentDoc = loadedCur.doc;
+        const candidateDoc = loadedCand.doc;
+        const currentRevision = getFlagValue(pcbRest, ['--current-rev']);
+        const candidateRevision = getFlagValue(pcbRest, ['--candidate-rev']);
+        const tolRaw = getFlagValue(pcbRest, ['--tolerance']);
+        let toleranceMM: number | undefined;
+        if (tolRaw !== undefined) {
+          const n = Number(tolRaw);
+          if (!Number.isFinite(n) || n <= 0) {
+            writeOut({ ok: false, refusal: { code: PCB_REFUSAL_CODES.REVISION_DIFF_FAILED, message: `--tolerance must be a positive number in mm (got "${tolRaw}").` } });
+            return 1;
+          }
+          toleranceMM = n;
+        }
+        const res = runPcbRevisionDiff({
+          currentDoc,
+          candidateDoc,
+          ...(currentRevision ? { currentRevision } : {}),
+          ...(candidateRevision ? { candidateRevision } : {}),
+          ...(toleranceMM !== undefined ? { toleranceMM } : {}),
+        });
+        if (!res.ok) {
+          writeOut(res);
+          return 1;
+        }
+        if (outPath) {
+          writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(res, null, 2) + '\n', 'utf8'));
+        }
+        writeOut({ ...res, ...(outPath ? { out: resolve(outPath) } : {}) });
+        return 0;
+      }
+      const fallback = executePcbCliCommand(pcbArgs, { readTextFile: p => readFileSync(resolve(p), 'utf8') });
+      writeOut(fallback);
+      return fallback.ok ? 0 : 2;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, PCB_REFUSAL_CODES.CLI_MISSING_ARG) });
       return 1;
     }
   }

@@ -2451,6 +2451,83 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     }, ['inputPath', 'out', 'format', 'bytes', 'sha256', 'before', 'repairReport', 'after', 'repairableDefectsRemaining', 'unrepairableDefectsRemaining', 'passed']),
     annotations: { title: 'Repair Mesh File', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'pcb_import',
+    title: 'Import KiCad PCB',
+    description: 'Import a KiCad .kicad_pcb file text or disk path into a StudioDoc PCB state with standardized refusal codes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: 'Raw .kicad_pcb file content (provide `source` or `path`).' },
+        path: { type: 'string', description: 'Path to a .kicad_pcb file on disk (provide `source` or `path`).' },
+        name: { type: 'string', description: 'Optional display name for the imported PCB document.' },
+        out: { type: 'string', description: 'Optional output .bcad / .json path to write the imported StudioDoc.' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      path: { type: ['string', 'null'] },
+      out: { type: ['string', 'null'] },
+      bytes: { type: 'integer' },
+      sha256: { type: 'string' },
+      doc: { type: 'object' },
+      summary: { type: 'object' },
+    }, ['doc', 'summary']),
+    annotations: { title: 'Import KiCad PCB', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'pcb_fit_check',
+    title: 'Check PCB Enclosure Fit',
+    description: 'Check PCB-to-enclosure fit and separate numeric pass/fail checks from untested items.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        doc: { type: 'object', description: 'StudioDoc containing PCB data and enclosure geometry (or pass `docPath`).' },
+        docPath: { type: 'string', description: 'Optional path to a .bcad / .json StudioDoc file on disk.' },
+        fitSpec: { type: 'object', description: 'PcbEnclosureFitSpec JSON specification (or pass `fitSpecPath`).' },
+        fitSpecPath: { type: 'string', description: 'Optional path to a PcbEnclosureFitSpec JSON file on disk.' },
+        manifest: { type: 'object', description: 'Optional PcbStepManifest JSON object for populated component verification.' },
+        manifestPath: { type: 'string', description: 'Optional path to a PcbStepManifest JSON file on disk.' },
+        rootBodies: { type: 'array', items: { type: 'object' }, description: 'Optional evaluated root BodyResult list.' },
+        evaluateBodies: { type: 'boolean', description: 'When true, evaluate root and instance B-Rep bodies from `doc` before checking fit.' },
+        out: { type: 'string', description: 'Optional output JSON path to write the fit report.' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      status: { type: 'string', enum: ['pass', 'fail', 'untested'] },
+      report: { type: 'object' },
+      counts: { type: 'object' },
+      untested: { type: 'object' },
+      out: { type: ['string', 'null'] },
+    }, ['status', 'report', 'counts', 'untested']),
+    annotations: { title: 'Check PCB Enclosure Fit', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'pcb_revision_diff',
+    title: 'Diff PCB Revisions',
+    description: 'Compare two PCB StudioDoc revisions and report board, hole, and component deltas.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        currentDoc: { type: 'object', description: 'Baseline StudioDoc (or pass `currentPath`).' },
+        currentPath: { type: 'string', description: 'Optional path to baseline .bcad / .json StudioDoc.' },
+        candidateDoc: { type: 'object', description: 'Candidate StudioDoc revision (or pass `candidatePath`).' },
+        candidatePath: { type: 'string', description: 'Optional path to candidate .bcad / .json StudioDoc.' },
+        currentRevision: { type: 'string', description: 'Optional baseline revision label.' },
+        candidateRevision: { type: 'string', description: 'Optional candidate revision label.' },
+        toleranceMM: { type: 'number', description: 'Optional geometric comparison tolerance in mm.' },
+        out: { type: 'string', description: 'Optional output JSON path to write the diff report.' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      report: { type: 'object' },
+      summary: { type: 'object' },
+      out: { type: ['string', 'null'] },
+    }, ['report', 'summary']),
+    annotations: { title: 'Diff PCB Revisions', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 function fieldToSchema(field: Field, docText?: string): Record<string, unknown> {
@@ -2624,6 +2701,12 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       usage: 'barocss-cad mesh-repair <file.stl|obj> --out <repaired.stl|obj> [--unit mm|cm|m|in] [--strict] [--no-weld] [--no-degenerate] [--no-fins] [--no-orient] [--no-fill] [--no-floaters]',
       description: 'Repair an external STL or OBJ mesh file into a separate output file and re-diagnose post-repair defects.',
       exitCodes: { 0: 'Repaired mesh passed re-diagnosis', 1: 'Unrepairable/remaining defects or refusal', 2: 'Usage error' },
+    },
+    {
+      name: 'pcb',
+      usage: 'barocss-cad pcb <import|fit-check|diff> <args...> [--out <path>]',
+      description: 'Import KiCad .kicad_pcb boards into StudioDoc, run enclosure fit checks with untested separation, and diff PCB revisions.',
+      exitCodes: { 0: 'PCB command completed', 1: 'Refusal or fit failure', 2: 'Usage error' },
     },
     {
       name: 'export',

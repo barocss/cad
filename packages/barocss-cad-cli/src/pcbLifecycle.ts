@@ -9,6 +9,11 @@ import {
   type PcbFitCheckStatus,
 } from '@barocss/cad-model/io/pcbEnclosureFit';
 import {
+  evaluateStepAssemblyBodies,
+  parsePcbStepManifest,
+  type PcbStepManifest,
+} from '@barocss/cad-model/io/pcbStepCheck';
+import {
   comparePcbRevisions,
   type ComparePcbRevisionsInput,
   type PcbRevisionDiffReport,
@@ -49,13 +54,15 @@ export interface PcbMcpToolDescriptor {
 export const PCB_LIFECYCLE_TOOLS: readonly PcbMcpToolDescriptor[] = [
   {
     name: 'pcb_import',
-    description: 'Import a KiCad .kicad_pcb file text into a StudioDoc PCB state with standardized refusal codes.',
+    description: 'Import a KiCad .kicad_pcb file text or disk path into a StudioDoc PCB state with standardized refusal codes.',
     inputSchema: {
       type: 'object',
-      required: ['source'],
+      required: [],
       properties: {
-        source: { type: 'string', description: 'Raw .kicad_pcb file content.' },
+        source: { type: 'string', description: 'Raw .kicad_pcb file content (provide `source` or `path`).' },
+        path: { type: 'string', description: 'Path to a .kicad_pcb file on disk (provide `source` or `path`).' },
         name: { type: 'string', description: 'Optional display name for the imported PCB document.' },
+        out: { type: 'string', description: 'Optional output .bcad / .json path to write the imported StudioDoc.' },
       },
     },
   },
@@ -64,11 +71,17 @@ export const PCB_LIFECYCLE_TOOLS: readonly PcbMcpToolDescriptor[] = [
     description: 'Check PCB-to-enclosure fit and separate numeric pass/fail checks from untested items.',
     inputSchema: {
       type: 'object',
-      required: ['doc', 'fitSpec'],
+      required: [],
       properties: {
-        doc: { type: 'object', description: 'StudioDoc containing PCB data and enclosure geometry.' },
-        fitSpec: { type: 'object', description: 'PcbEnclosureFitSpec JSON specification.' },
+        doc: { type: 'object', description: 'StudioDoc containing PCB data and enclosure geometry (or pass `docPath`).' },
+        docPath: { type: 'string', description: 'Optional path to a .bcad / .json StudioDoc file on disk.' },
+        fitSpec: { type: 'object', description: 'PcbEnclosureFitSpec JSON specification (or pass `fitSpecPath`).' },
+        fitSpecPath: { type: 'string', description: 'Optional path to a PcbEnclosureFitSpec JSON file on disk.' },
+        manifest: { type: 'object', description: 'Optional PcbStepManifest JSON object for populated component verification.' },
+        manifestPath: { type: 'string', description: 'Optional path to a PcbStepManifest JSON file on disk.' },
         rootBodies: { type: 'array', description: 'Optional evaluated root BodyResult list.' },
+        evaluateBodies: { type: 'boolean', description: 'When true, evaluate root and instance B-Rep bodies from `doc` before checking fit.' },
+        out: { type: 'string', description: 'Optional output JSON path to write the fit report.' },
       },
     },
   },
@@ -77,13 +90,16 @@ export const PCB_LIFECYCLE_TOOLS: readonly PcbMcpToolDescriptor[] = [
     description: 'Compare two PCB StudioDoc revisions and report board, hole, and component deltas.',
     inputSchema: {
       type: 'object',
-      required: ['currentDoc', 'candidateDoc'],
+      required: [],
       properties: {
-        currentDoc: { type: 'object', description: 'Baseline StudioDoc.' },
-        candidateDoc: { type: 'object', description: 'Candidate StudioDoc revision.' },
+        currentDoc: { type: 'object', description: 'Baseline StudioDoc (or pass `currentPath`).' },
+        currentPath: { type: 'string', description: 'Optional path to baseline .bcad / .json StudioDoc.' },
+        candidateDoc: { type: 'object', description: 'Candidate StudioDoc revision (or pass `candidatePath`).' },
+        candidatePath: { type: 'string', description: 'Optional path to candidate .bcad / .json StudioDoc.' },
         currentRevision: { type: 'string', description: 'Optional baseline revision label.' },
         candidateRevision: { type: 'string', description: 'Optional candidate revision label.' },
         toleranceMM: { type: 'number', description: 'Optional geometric comparison tolerance in mm.' },
+        out: { type: 'string', description: 'Optional output JSON path to write the diff report.' },
       },
     },
   },
@@ -108,6 +124,8 @@ export interface PcbImportResult {
 export interface PcbFitCheckInput {
   readonly doc: StudioDoc;
   readonly fitSpec: PcbEnclosureFitSpec | string | unknown;
+  readonly manifest?: PcbStepManifest | string | unknown;
+  readonly evaluateBodies?: boolean;
   readonly rootBodies?: readonly BodyResult[];
   readonly instanceBodies?: ReadonlyMap<string, readonly BodyResult[]>;
 }
@@ -208,14 +226,28 @@ export function runPcbFitCheck(input: PcbFitCheckInput): PcbLifecycleOutcome<Pcb
     return makeRefusal(PCB_REFUSAL_CODES.FIT_INVALID_SPEC, refusal.message);
   }
 
+  let parsedManifest: PcbStepManifest | undefined;
+  if (input.manifest !== undefined && input.manifest !== null) {
+    try {
+      parsedManifest = parsePcbStepManifest(input.manifest);
+    } catch (error) {
+      const refusal = toCliRefusal(error, PCB_REFUSAL_CODES.FIT_INVALID_SPEC);
+      return makeRefusal(PCB_REFUSAL_CODES.FIT_INVALID_SPEC, refusal.message);
+    }
+  }
+
   try {
+    const evaluated = input.evaluateBodies && !input.rootBodies && !input.instanceBodies
+      ? evaluateStepAssemblyBodies(input.doc)
+      : {
+          rootBodies: input.rootBodies ?? [],
+          instanceBodies: input.instanceBodies ?? new Map(),
+        };
     const report = checkPcbEnclosureFit(
       input.doc,
-      {
-        rootBodies: input.rootBodies ?? [],
-        instanceBodies: input.instanceBodies ?? new Map(),
-      },
+      evaluated,
       parsedSpec,
+      parsedManifest,
     );
 
     const passCount = report.summary.holesPass + report.summary.portsPass + report.summary.plugsPass;
