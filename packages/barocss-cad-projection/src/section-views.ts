@@ -543,7 +543,7 @@ function sv_extractCutPlaneHatches(
       if (outerLoops.length > 0) {
         hatches.push({
           viewId,
-          loops: [...outerLoops, ...holeLoops],
+          loops: outerLoops,
           ...(holeLoops.length > 0 ? { holes: holeLoops } : {}),
           material: options.material ?? 'steel',
           ...(options.angleDeg !== undefined ? { angleDeg: options.angleDeg } : {}),
