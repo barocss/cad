@@ -23,7 +23,7 @@ import {
 import { meshClearance } from './mesh-clearance.js';
 
 export const LATTICE_3MF_PLUGIN_ID = 'barocss.plugin.lattice-3mf' as const;
-export const LATTICE_3MF_PLUGIN_VERSION = '0.5.63' as const;
+export const LATTICE_3MF_PLUGIN_VERSION = '0.5.64' as const;
 
 export const LATTICE_3MF_ACTION_IDS = Object.freeze({
   tpmsLattice: 'barocss.lattice-3mf.generate-tpms',
