@@ -1,4 +1,4 @@
-// Shapr3D / Plasticity-style Direct-First + History-Backed Hybrid Manipulation Bridge (#2192 Item 4).
+// Direct-First + History-Backed Hybrid Manipulation Bridge (#2192 Item 4).
 // Converts direct face/edge manipulations (push-pull, move, rotate, fillet, chamfer, delete-face)
 // into clean, coalesced, optionally parameterized History nodes on StudioDoc, and supports
 // collapsing/freezing History chains into exact lossless `base-feature` B-rep checkpoints.
@@ -9,6 +9,7 @@ import {
   type ModelNode,
   type StudioDoc,
 } from '../doc/types';
+import { prefixDoc } from '../doc/graph';
 import { featureId } from '../doc/ids';
 import { evaluateDoc, snapshotOf } from './evaluate';
 import { captureSignatures } from './references';
@@ -422,16 +423,49 @@ export function promoteDirectEditToParameter(
     nodes[nodeIndex] = { ...node, distance: { parameter: parameterName } };
   } else if (node.kind === 'offset-face' && typeof node.distance === 'number') {
     parameters[parameterName] = node.distance;
-    // Upgrade single-face numeric offset-face into parameterized transform-face(normal-offset)
-    nodes[nodeIndex] = {
-      id: (node as { id?: string }).id,
-      kind: 'transform-face',
-      name: (node as { name?: string }).name ?? 'Parameterized Offset',
-      parent: node.parent,
-      faces: [...node.faces],
-      mode: 'normal-offset',
-      distance: { parameter: parameterName },
-    } as ModelNode;
+    if (node.faces.length === 1) {
+      // Single-face normal push/pull promotes cleanly to axis-projected `transform-face(mode: 'translate')`
+      // since kernel `normal-offset` requires >= 2 faces and `featureSpecs` forbids extra keys like `name`.
+      const faceTarget = node.faces[0];
+      let normal: [number, number, number] = [0, 0, 1];
+      const parentEv = evaluateDoc(prefixDoc(doc, nodeIndex), 0);
+      if (parentEv.ok) {
+        const parentBody = parentEv.bodies.find(
+          b => b.ref?.node === node.parent.node && b.ref.side === node.parent.side,
+        ) ?? parentEv.bodies[0];
+        const matchedFace = parentBody?.mesh.faces.find(
+          f => (f.nativePlaneName ?? f.name.split('+')[0]) === faceTarget || f.name === faceTarget,
+        );
+        if (matchedFace?.normal) {
+          const [nx, ny, nz] = matchedFace.normal;
+          const nLen = Math.hypot(nx, ny, nz);
+          if (nLen > 1e-9) normal = [nx / nLen, ny / nLen, nz / nLen];
+        }
+      }
+      const axisDim = (c: number): Dim => {
+        if (Math.abs(c) <= 1e-7) return 0;
+        if (Math.abs(c - 1) <= 1e-6) return { parameter: parameterName };
+        if (Math.abs(c + 1) <= 1e-6) return { expr: `-${parameterName}` };
+        return { expr: `${Number(c.toFixed(8))} * ${parameterName}` };
+      };
+      nodes[nodeIndex] = {
+        ...((node as { id?: string }).id ? { id: (node as { id?: string }).id } : {}),
+        kind: 'transform-face',
+        parent: node.parent,
+        faces: [...node.faces],
+        mode: 'translate',
+        offset: [axisDim(normal[0]), axisDim(normal[1]), axisDim(normal[2])],
+      } as ModelNode;
+    } else {
+      nodes[nodeIndex] = {
+        ...((node as { id?: string }).id ? { id: (node as { id?: string }).id } : {}),
+        kind: 'transform-face',
+        parent: node.parent,
+        faces: [...node.faces],
+        mode: 'normal-offset',
+        distance: { parameter: parameterName },
+      } as ModelNode;
+    }
   } else {
     throw refusal('VALUE', `Node ${nodeIndex} (${node.kind}) cannot be directly promoted to a scalar parameter.`);
   }
@@ -440,7 +474,7 @@ export function promoteDirectEditToParameter(
 }
 
 /**
- * Shapr3D-style History Collapse / Freeze: evaluates `outputKey` to an exact lossless native B-rep
+ * History Collapse / Freeze: evaluates `outputKey` to an exact lossless native B-rep
  * and replaces its History chain with a single clean `base-feature` checkpoint (when sole output,
  * compacts the entire node array to 1 node!).
  */

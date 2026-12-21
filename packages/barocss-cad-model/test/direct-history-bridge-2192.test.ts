@@ -126,5 +126,15 @@ describe('Shapr3D / Plasticity Direct-First + History-Backed Hybrid Bridge (#219
     assert.equal(postFreeze.doc.nodes.length, 2);
     const volAfter = brepMassProperties(snapshotOf(postFreeze.doc).outputs[0].brep, 1).volume;
     assert.ok(Math.abs((volAfter - volBeforeFreeze) - 60 * 40 * 5) < 0.2);
+
+    // Promote the single-face post-freeze push-pull to a live parameter and drive geometry parametrically!
+    const promoted = promoteDirectEditToParameter(postFreeze.doc, postFreeze.nodeIndex, 'PULL_1');
+    assert.equal(promoted.parameters.PULL_1, 5);
+    assert.equal(evaluateDoc(promoted, 1).ok, true);
+    const driven: StudioDoc = { ...promoted, parameters: { ...promoted.parameters, PULL_1: 8 } };
+    const evDriven = evaluateDoc(driven, 2);
+    assert.equal(evDriven.ok, true);
+    const volDriven = brepMassProperties(snapshotOf(driven).outputs[0].brep, 1).volume;
+    assert.ok(Math.abs((volDriven - volBeforeFreeze) - 60 * 40 * 8) < 0.5);
   });
 });

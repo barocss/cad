@@ -818,3 +818,44 @@ test('#31005 width-wrapped multi-line drawing notes (maxWidthMm) render consiste
   const parsed = parseDxf(dxf.text, { strict: true });
   assert.equal(parsed.warnings.length, 0);
 });
+
+test('Wave 14 (#4942): projected circular arcs and shop-annotation arcs export in DXF degrees (codes 50/51), never raw radians', () => {
+  // Build a plate with a 90° filleted corner (radius 10 mm) so orthographic projection produces exact 90° circular arcs.
+  const filleted = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'b0', kind: 'extrude', sketch: 's0', height: 12 },
+      { id: 'f0', kind: 'fillet', target: 'b0', edges: ['b0.side0|b0.side1'], radius: 10 },
+    ],
+  });
+  const proj = projectFourViews(filleted.outputs.map(o => o.brep));
+  const dxfDoc = buildDrawingDxfDocument({ projection: proj, titleBlock: { title: 'Fillet Arc Degree Check' } });
+  const arcEntities = dxfDoc.dxfDocument.entities.filter(
+    (e): e is Extract<typeof dxfDoc.dxfDocument.entities[number], { type: 'arc' }> => e.type === 'arc',
+  );
+  assert.ok(arcEntities.length >= 1, 'expected at least one projected DXF ARC entity for the 90° corner fillet');
+  for (const arc of arcEntities) {
+    const rawSweep = ((arc.end - arc.start) % 360 + 360) % 360;
+    assert.ok(
+      Math.abs(rawSweep - 90) < 1.0,
+      `expected 90° DXF arc sweep (degrees), got ${rawSweep.toFixed(4)}° (start=${arc.start}, end=${arc.end})`,
+    );
+  }
+  const dxf = exportDrawingDxf({ projection: proj, titleBlock: { title: 'Fillet Arc Degree Check' } });
+  const parsed = parseDxf(dxf.text, { strict: true });
+  assert.equal(parsed.warnings.length, 0);
+  // Also verify raw ASCII DXF ARC group codes 50/51 carry degrees (~90° sweep), never radians (~1.57°).
+  const arcBlocks = dxf.text.split(/\r?\n\s*0\r?\nARC\r?\n/).slice(1);
+  assert.ok(arcBlocks.length >= 1, 'expected raw ARC block in exported DXF text');
+  for (const block of arcBlocks) {
+    const m50 = /\r?\n\s*50\r?\n([^\r\n]+)/.exec(block);
+    const m51 = /\r?\n\s*51\r?\n([^\r\n]+)/.exec(block);
+    assert.ok(m50 && m51, 'ARC block must contain group codes 50 and 51');
+    const sweepDeg = ((Number(m51[1]) - Number(m50[1])) % 360 + 360) % 360;
+    assert.ok(Math.abs(sweepDeg - 90) < 1.0, `raw DXF ARC codes 50/51 sweep must be ~90°, got ${sweepDeg.toFixed(4)}°`);
+  }
+});
