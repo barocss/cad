@@ -16,10 +16,19 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
   const same = (a: readonly number[], b: readonly number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) <= 1e-9 * size;
   const pu = P[0].every((q, j) => same(q, P[P.length - 1][j]) && W[0][j] === W[P.length - 1][j]), pv = P.every((row, i) => same(row[0], row[row.length - 1]) && W[i][0] === W[i][row.length - 1]);
   const evInto = surfaceEvaluatorInto(S), tmp = new Float64Array(3);
-  const wrap = (x: number, a: number, b: number) => a + ((((x - a) % (b - a)) + (b - a)) % (b - a));
-  const atInto = pu || pv
-    ? (u: number, v: number, out: Float64Array | number[]) => evInto(pu ? wrap(u, u0, u1) : u, pv ? wrap(v, v0, v1) : v, out)
-    : evInto;
+  const wrap = (x: number, a: number, b: number) => {
+    if (!Number.isFinite(x)) return a;
+    const span = b - a;
+    if (!(span > 0)) return a;
+    const w = a + ((((x - a) % span) + span) % span);
+    return w < a ? a : w > b ? b : w;
+  };
+  const clampDomain = (x: number, a: number, b: number) => {
+    if (!Number.isFinite(x)) return 0.5 * (a + b);
+    return x < a ? a : x > b ? b : x;
+  };
+  const atInto = (u: number, v: number, out: Float64Array | number[]) =>
+    evInto(pu ? wrap(u, u0, u1) : clampDomain(u, u0, u1), pv ? wrap(v, v0, v1) : clampDomain(v, v0, v1), out);
   const at = (u: number, v: number): Point => { atInto(u, v, tmp); return [tmp[0], tmp[1], tmp[2]]; };
   let d1Fn: ((u: number, v: number, out: Float64Array | number[]) => boolean) | null = null;
   const getD1 = (): ((u: number, v: number, out: Float64Array | number[]) => boolean) => {
@@ -37,8 +46,14 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed'): Sheet {
   };
   return { S, at, atInto, get d1Into() { return getD1(); }, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv };
 }
-export const clampU = (s: Sheet, u: number) => s.pu ? u : Math.min(s.u1, Math.max(s.u0, u));
-export const clampV = (s: Sheet, v: number) => s.pv ? v : Math.min(s.v1, Math.max(s.v0, v));
+export const clampU = (s: Sheet, u: number) => {
+  if (!Number.isFinite(u)) return 0.5 * (s.u0 + s.u1);
+  return s.pu ? u : Math.min(s.u1, Math.max(s.u0, u));
+};
+export const clampV = (s: Sheet, v: number) => {
+  if (!Number.isFinite(v)) return 0.5 * (s.v0 + s.v1);
+  return s.pv ? v : Math.min(s.v1, Math.max(s.v0, v));
+};
 function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void {
   if (s.atInto) s.atInto(u, v, out);
   else { const q = s.at(u, v); out[0] = q[0]; out[1] = q[1]; out[2] = q[2]; }
@@ -50,17 +65,20 @@ function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   const uu = clampU(s, u), vv = clampV(s, v);
   const hu = s.hu, inv2hu = 1 / (2 * hu);
   if (!s.pu && uu - hu < s.u0) {
-    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu + 2 * hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
+    const u1 = Math.min(s.u1, uu + hu), u2 = Math.min(s.u1, uu + 2 * hu);
+    sheetRawAtInto(s, u1, vv, _rbP1); sheetRawAtInto(s, u2, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (-3 * _rbP0[0] + 4 * _rbP1[0] - _rbP2[0]) * inv2hu;
     out[4] = (-3 * _rbP0[1] + 4 * _rbP1[1] - _rbP2[1]) * inv2hu;
     out[5] = (-3 * _rbP0[2] + 4 * _rbP1[2] - _rbP2[2]) * inv2hu;
   } else if (!s.pu && uu + hu > s.u1) {
-    sheetRawAtInto(s, uu - hu, vv, _rbP1); sheetRawAtInto(s, uu - 2 * hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
+    const u1 = Math.max(s.u0, uu - hu), u2 = Math.max(s.u0, uu - 2 * hu);
+    sheetRawAtInto(s, u1, vv, _rbP1); sheetRawAtInto(s, u2, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (3 * _rbP0[0] - 4 * _rbP1[0] + _rbP2[0]) * inv2hu;
     out[4] = (3 * _rbP0[1] - 4 * _rbP1[1] + _rbP2[1]) * inv2hu;
     out[5] = (3 * _rbP0[2] - 4 * _rbP1[2] + _rbP2[2]) * inv2hu;
   } else {
-    sheetRawAtInto(s, uu + hu, vv, _rbP1); sheetRawAtInto(s, uu - hu, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
+    const up = s.pu ? uu + hu : Math.min(s.u1, uu + hu), um = s.pu ? uu - hu : Math.max(s.u0, uu - hu);
+    sheetRawAtInto(s, up, vv, _rbP1); sheetRawAtInto(s, um, vv, _rbP2); sheetRawAtInto(s, uu, vv, _rbP0);
     out[3] = (_rbP1[0] - _rbP2[0]) * inv2hu;
     out[4] = (_rbP1[1] - _rbP2[1]) * inv2hu;
     out[5] = (_rbP1[2] - _rbP2[2]) * inv2hu;
@@ -68,17 +86,20 @@ function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   out[0] = _rbP0[0]; out[1] = _rbP0[1]; out[2] = _rbP0[2];
   const hv = s.hv, inv2hv = 1 / (2 * hv);
   if (!s.pv && vv - hv < s.v0) {
-    sheetRawAtInto(s, uu, vv + hv, _rbP1); sheetRawAtInto(s, uu, vv + 2 * hv, _rbP2);
+    const v1 = Math.min(s.v1, vv + hv), v2 = Math.min(s.v1, vv + 2 * hv);
+    sheetRawAtInto(s, uu, v1, _rbP1); sheetRawAtInto(s, uu, v2, _rbP2);
     out[6] = (-3 * _rbP0[0] + 4 * _rbP1[0] - _rbP2[0]) * inv2hv;
     out[7] = (-3 * _rbP0[1] + 4 * _rbP1[1] - _rbP2[1]) * inv2hv;
     out[8] = (-3 * _rbP0[2] + 4 * _rbP1[2] - _rbP2[2]) * inv2hv;
   } else if (!s.pv && vv + hv > s.v1) {
-    sheetRawAtInto(s, uu, vv - hv, _rbP1); sheetRawAtInto(s, uu, vv - 2 * hv, _rbP2);
+    const v1 = Math.max(s.v0, vv - hv), v2 = Math.max(s.v0, vv - 2 * hv);
+    sheetRawAtInto(s, uu, v1, _rbP1); sheetRawAtInto(s, uu, v2, _rbP2);
     out[6] = (3 * _rbP0[0] - 4 * _rbP1[0] + _rbP2[0]) * inv2hv;
     out[7] = (3 * _rbP0[1] - 4 * _rbP1[1] + _rbP2[1]) * inv2hv;
     out[8] = (3 * _rbP0[2] - 4 * _rbP1[2] + _rbP2[2]) * inv2hv;
   } else {
-    sheetRawAtInto(s, uu, vv + hv, _rbP1); sheetRawAtInto(s, uu, vv - hv, _rbP2);
+    const vp = s.pv ? vv + hv : Math.min(s.v1, vv + hv), vm = s.pv ? vv - hv : Math.max(s.v0, vv - hv);
+    sheetRawAtInto(s, uu, vp, _rbP1); sheetRawAtInto(s, uu, vm, _rbP2);
     out[6] = (_rbP1[0] - _rbP2[0]) * inv2hv;
     out[7] = (_rbP1[1] - _rbP2[1]) * inv2hv;
     out[8] = (_rbP1[2] - _rbP2[2]) * inv2hv;
@@ -157,6 +178,7 @@ function invertSeedGrid(s: Sheet): Float64Array {
 export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
   const x0 = x[0], x1 = x[1], x2 = x[2];
   let u = clampU(s, hint?.[0] ?? 0), v = clampV(s, hint?.[1] ?? 0);
+  if (!Number.isFinite(x0) || !Number.isFinite(x1) || !Number.isFinite(x2)) return [u, v];
   if (!hint) {
     const grid = invertSeedGrid(s);
     let best = Infinity, bestI = -1, bestJ = -1, idx = 0;
@@ -192,7 +214,10 @@ export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
     } else if (g22 > 1e-300) {
       du = 0; dv = r2 / g22;
     } else break;
-    u = clampU(s, u + du); v = clampV(s, v + dv);
+    if (!Number.isFinite(du) || !Number.isFinite(dv)) break;
+    const nextU = clampU(s, u + du), nextV = clampV(s, v + dv);
+    if (!Number.isFinite(nextU) || !Number.isFinite(nextV)) break;
+    u = nextU; v = nextV;
     if (Math.abs(du) <= tolU && Math.abs(dv) <= tolV) break;
   }
   return [u, v];
@@ -279,6 +304,7 @@ export function solveStation(A: Sheet, sA: number, B: Sheet, sB: number, r: numb
     _stA[4] = -f0; _stA[9] = -f1; _stA[14] = -f2; _stA[19] = -f3;
     if (!solve4Into(_stA, _stStep)) return null;
     const s0 = _stStep[0], s1 = _stStep[1], s2 = _stStep[2], s3 = _stStep[3];
+    if (!Number.isFinite(s0) || !Number.isFinite(s1) || !Number.isFinite(s2) || !Number.isFinite(s3)) return null;
     // Damped: halve the step until the residual falls.
     let lambda = 1, nq0 = q0, nq1 = q1, nq2 = q2, nq3 = q3;
     let nf0 = f0, nf1 = f1, nf2 = f2, nf3 = f3, nfNorm = fNorm;

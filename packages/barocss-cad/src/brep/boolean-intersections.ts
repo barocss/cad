@@ -471,12 +471,59 @@ function collectFaceEdgeCurves3(f: GFace, tol: number): readonly Curve3[] {
   }
   return out;
 }
-/** Whether one of f's boundary edges lies on g's surface. */
+function subCurve3(k: Curve3, uLo: number, uHi: number): Curve3 {
+  if (k.kind === 'line') return { ...k, p: pointOf(k, uLo), q: pointOf(k, uHi) };
+  if (k.kind === 'arc') {
+    const ang = k.sweep * uLo, ca = Math.cos(ang), sa = Math.sin(ang);
+    const v = cross(k.n, k.u);
+    return { ...k, u: add(scale(k.u, ca), scale(v, sa)), sweep: k.sweep * (uHi - uLo) };
+  }
+  return { ...k, t0: k.t0 + (k.t1 - k.t0) * uLo, t1: k.t0 + (k.t1 - k.t0) * uHi };
+}
+/**
+ * For a bounded NURBS face `g`, find the maximal sub-interval `[uLo, uHi] ⊆ [0, 1]` where curve `k` lies on `g`
+ * within `tol` (used when a rolling-ball fillet tool's contact edge extends past the finite domain of `g`, #5015).
+ */
+function onSurfaceSpan(k: Curve3, g: GFace, tol: number): [number, number] | null {
+  const N = 8;
+  let first = -1, last = -1;
+  for (let i = 0; i <= N; i++) {
+    if (offSurface(g, pointOf(k, i / N), tol) <= tol) {
+      if (first < 0) first = i;
+      last = i;
+    }
+  }
+  if (first < 0) return null;
+  let uLo = first / N;
+  if (first > 0) {
+    let lo = (first - 1) / N, hi = uLo;
+    for (let it = 0; it < 40; it++) {
+      const mid = 0.5 * (lo + hi);
+      if (offSurface(g, pointOf(k, mid), tol) <= tol) hi = mid; else lo = mid;
+    }
+    uLo = hi;
+  }
+  let uHi = last / N;
+  if (last < N) {
+    let lo = uHi, hi = (last + 1) / N;
+    for (let it = 0; it < 40; it++) {
+      const mid = 0.5 * (lo + hi);
+      if (offSurface(g, pointOf(k, mid), tol) <= tol) lo = mid; else hi = mid;
+    }
+    uHi = lo;
+  }
+  if (!(uHi - uLo > 1e-6)) return null;
+  if (!(len(sub(pointOf(k, uLo), pointOf(k, uHi))) > tol)) return null;
+  if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, uLo + (uHi - uLo) * u), tol) <= tol)) return null;
+  return [uLo, uHi];
+}
+/** Whether one of f's boundary edges lies on g's surface (wholly, or on a non-degenerate sub-span of a bounded NURBS face). */
 export function edgeOnSurface(f: GFace, g: GFace, tol: number): boolean {
   const edgeCurves3 = collectFaceEdgeCurves3(f, tol);
   for (let i = 0; i < edgeCurves3.length; i++) {
     const k = edgeCurves3[i];
     if (AT_QUARTERS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) return true;
+    if (g.surf.kind === 'nurbs' && onSurfaceSpan(k, g, tol) !== null) return true;
   }
   return false;
 }
@@ -548,12 +595,18 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           if (clipped) for (const owner of finite.owners) g.clippedContactOwners?.add(owner);
           continue;
         }
-        if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) continue;
-        const c2 = curve2(g, k, tol);
+        let cutK: Curve3 = k;
+        if (!AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) {
+          if (g.surf.kind !== 'nurbs') continue;
+          const spanOn = onSurfaceSpan(k, g, tol);
+          if (!spanOn) continue;
+          cutK = subCurve3(k, spanOn[0], spanOn[1]);
+        }
+        const c2 = curve2(g, cutK, tol);
         if (g.surf.kind === 'plane' && INNER_3.every(u => locateInRegion(segAtAny(c2, u), g.region, curveSnapTol) === 'out')) {
           // A contact can cross a planar trim near the end of a loft patch, beyond all the interior samples.
           // Check its intervals before dropping it. The arrangement takes the whole cut and clips it to the face.
-          const overlapsFace = intervals(g, { kind: 'param', at: u => pointOf(k, u), lo: 0, hi: 1 }, tol);
+          const overlapsFace = intervals(g, { kind: 'param', at: u => pointOf(cutK, u), lo: 0, hi: 1 }, tol);
           if (!overlapsFace.length) continue;
         }
         g.cuts.push(c2); if (key) { seen.add(key); contactCuts.set(g, seen); }

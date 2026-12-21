@@ -6,6 +6,7 @@
 // for downstream topological reference resolution.
 import type { Brep, BrepFace } from './brep-core.js';
 import type { Point } from '../types.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
@@ -352,8 +353,10 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
   const edgeFace1: (string | undefined)[] = new Array(edgeCountTotal);
   let edgeFaceExtra: Map<number, string[]> | null = null;
   const coedgeV0 = new Map<string, Point>();
+  const coedgeById = new Map<string, Brep['coedges'][number]>();
   for (let i = 0; i < brep.coedges.length; i++) {
     const c = brep.coedges[i];
+    coedgeById.set(c.id, c);
     const ei = edgeIndex.get(c.edge);
     if (ei !== undefined) {
       const p0 = c.sense === 'reversed' ? edgeV1[ei] : edgeV0[ei];
@@ -390,28 +393,138 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
     const f: BrepFace = brep.faces[i];
     const key = faceKeyById.get(f.id)!;
     let edgeCount = 0, ptCount = 0;
-    let cx = 0, cy = 0, cz = 0;
+    let vxSum = 0, vySum = 0, vzSum = 0;
+    const loopPolys: { readonly kind: 'outer' | 'inner'; readonly poly: Point[] }[] = [];
     for (let li = 0; li < f.loops.length; li++) {
       const loop = loops.get(f.loops[li]);
       if (!loop) continue;
       const coIds = loop.coedges;
       edgeCount += coIds.length;
+      const poly: Point[] = [];
       for (let ci = 0; ci < coIds.length; ci++) {
-        const v0 = coedgeV0.get(coIds[ci]);
+        const coId = coIds[ci];
+        const v0 = coedgeV0.get(coId);
         if (v0 !== undefined) {
-          cx += v0[0]; cy += v0[1]; cz += v0[2];
+          vxSum += v0[0]; vySum += v0[1]; vzSum += v0[2];
           ptCount++;
         }
+        const co = coedgeById.get(coId);
+        const ei = co !== undefined ? edgeIndex.get(co.edge) : undefined;
+        if (co !== undefined && ei !== undefined) {
+          const edge = brep.edges[ei];
+          if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
+            if (v0 !== undefined) poly.push(v0);
+          } else {
+            const [t0, t1] = curveDomain(edge.curve);
+            const steps = 8;
+            for (let s = 0; s < steps; s++) {
+              const frac = co.sense === 'forward' ? s / steps : 1 - s / steps;
+              poly.push(evaluateCurve(edge.curve, t0 + (t1 - t0) * frac));
+            }
+          }
+        } else if (v0 !== undefined) {
+          poly.push(v0);
+        }
+      }
+      if (poly.length >= 3) {
+        loopPolys.push({ kind: loop.kind, poly });
       }
     }
     const n = ptCount || 1;
+    let centroid: Point = [vxSum / n, vySum / n, vzSum / n];
+    if (loopPolys.length > 0) {
+      // Newell's normal on outer loop to detect planar faces cleanly without surface descriptor overhead.
+      const outer = loopPolys[0].poly;
+      let nx = 0, ny = 0, nz = 0;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let k = 0; k < outer.length; k++) {
+        const c = outer[k], nxt = outer[(k + 1) % outer.length];
+        nx += (c[1] - nxt[1]) * (c[2] + nxt[2]);
+        ny += (c[2] - nxt[2]) * (c[0] + nxt[0]);
+        nz += (c[0] - nxt[0]) * (c[1] + nxt[1]);
+        if (c[0] < minX) minX = c[0]; if (c[0] > maxX) maxX = c[0];
+        if (c[1] < minY) minY = c[1]; if (c[1] > maxY) maxY = c[1];
+        if (c[2] < minZ) minZ = c[2]; if (c[2] > maxZ) maxZ = c[2];
+      }
+      const nLen = Math.hypot(nx, ny, nz);
+      const diag = Math.max(1, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+      let computed = false;
+      if (nLen > 1e-12) {
+        const nux = nx / nLen, nuy = ny / nLen, nuz = nz / nLen;
+        const ref = outer[0];
+        const flatTol = 1e-4 * diag;
+        let isPlanar = true;
+        for (let k = 1; k < outer.length; k++) {
+          const p = outer[k];
+          const off = (p[0] - ref[0]) * nux + (p[1] - ref[1]) * nuy + (p[2] - ref[2]) * nuz;
+          if (Math.abs(off) > flatTol) { isPlanar = false; break; }
+        }
+        if (isPlanar) {
+          // Exact Signed Green's Theorem over outer (+) and inner hole (-) loops (#5016).
+          const sx = Math.abs(nuz) < 0.9 ? 0 : 1, sy = 0, sz = Math.abs(nuz) < 0.9 ? 1 : 0;
+          let ux = sy * nuz - sz * nuy, uy = sz * nux - sx * nuz, uz = sx * nuy - sy * nux;
+          const uLen = Math.hypot(ux, uy, uz) || 1;
+          ux /= uLen; uy /= uLen; uz /= uLen;
+          const vx = nuy * uz - nuz * uy, vy = nuz * ux - nux * uz, vz = nux * uy - nuy * ux;
+          let totalSignedA = 0, cx2 = 0, cy2 = 0;
+          for (let li = 0; li < loopPolys.length; li++) {
+            const lp = loopPolys[li];
+            const pts = lp.poly;
+            let a2 = 0, mx = 0, my = 0;
+            for (let k = 0; k < pts.length; k++) {
+              const p0 = pts[k], p1 = pts[(k + 1) % pts.length];
+              const d0x = p0[0] - ref[0], d0y = p0[1] - ref[1], d0z = p0[2] - ref[2];
+              const d1x = p1[0] - ref[0], d1y = p1[1] - ref[1], d1z = p1[2] - ref[2];
+              const x0 = d0x * ux + d0y * uy + d0z * uz;
+              const y0 = d0x * vx + d0y * vy + d0z * vz;
+              const x1 = d1x * ux + d1y * uy + d1z * uz;
+              const y1 = d1x * vx + d1y * vy + d1z * vz;
+              const cr = x0 * y1 - x1 * y0;
+              a2 += cr;
+              mx += (x0 + x1) * cr;
+              my += (y0 + y1) * cr;
+            }
+            const sgn = lp.kind === 'inner' ? -Math.sign(a2 || 1) : Math.sign(a2 || 1);
+            totalSignedA += 0.5 * a2 * sgn;
+            cx2 += (mx / 6) * sgn;
+            cy2 += (my / 6) * sgn;
+          }
+          if (Math.abs(totalSignedA) > 1e-9) {
+            const uc = cx2 / totalSignedA, vc = cy2 / totalSignedA;
+            centroid = [
+              ref[0] + ux * uc + vx * vc,
+              ref[1] + uy * uc + vy * vc,
+              ref[2] + uz * uc + vz * vc,
+            ];
+            computed = true;
+          }
+        }
+      }
+      if (!computed) {
+        // Curved faces: arc-length-weighted boundary centroid (robust against clustered small-feature vertices).
+        let sx = 0, sy = 0, sz = 0, wSum = 0;
+        for (let li = 0; li < loopPolys.length; li++) {
+          const pts = loopPolys[li].poly;
+          for (let k = 0; k < pts.length; k++) {
+            const a = pts[k], b = pts[(k + 1) % pts.length];
+            const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            sx += 0.5 * (a[0] + b[0]) * segLen;
+            sy += 0.5 * (a[1] + b[1]) * segLen;
+            sz += 0.5 * (a[2] + b[2]) * segLen;
+            wSum += segLen;
+          }
+        }
+        if (wSum > 1e-9) centroid = [sx / wSum, sy / wSum, sz / wSum];
+      }
+    }
     faces[i] = {
       key,
       id: f.id,
       base: stripPieceSuffix(key),
       loopCount: f.loops.length,
       edgeCount,
-      centroid: [cx / n, cy / n, cz / n],
+      centroid,
       tolerance: maxTol,
       q,
       faceLoops: f.loops,
