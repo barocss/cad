@@ -141,11 +141,11 @@ export function cuttingPlane(layout: SheetLayout, views: DrawingViews, section: 
         }
         if (Number.isFinite(minDimX) && minDimX < vx0 - basePadMm + 3) {
           const maxSafe = Math.max(basePadMm, vx0 - fx0 - 6);
-          padAMm = Math.min(maxSafe, Math.max(basePadMm, vx0 - minDimX + 5));
+          padAMm = Math.min(maxSafe, Math.max(basePadMm, vx0 - minDimX + 6.5));
         }
         if (Number.isFinite(maxDimX) && maxDimX > vx1 + basePadMm - 3) {
           const maxSafe = Math.max(basePadMm, fx1 - vx1 - 6);
-          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimX - vx1 + 5));
+          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimX - vx1 + 6.5));
         }
       } else {
         const xLine = toSheet(w, [pr.right[k] * plane, pr.max[1]])[0];
@@ -162,11 +162,11 @@ export function cuttingPlane(layout: SheetLayout, views: DrawingViews, section: 
         }
         if (Number.isFinite(minDimY) && minDimY < vy0 - basePadMm + 3) {
           const maxSafe = Math.max(basePadMm, vy0 - fy0 - 6);
-          padAMm = Math.min(maxSafe, Math.max(basePadMm, vy0 - minDimY + 5));
+          padAMm = Math.min(maxSafe, Math.max(basePadMm, vy0 - minDimY + 6.5));
         }
         if (Number.isFinite(maxDimY) && maxDimY > vy1 + basePadMm - 3) {
           const maxSafe = Math.max(basePadMm, fy1 - vy1 - 6);
-          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimY - vy1 + 5));
+          padBMm = Math.min(maxSafe, Math.max(basePadMm, maxDimY - vy1 + 6.5));
         }
       }
     }
@@ -174,7 +174,66 @@ export function cuttingPlane(layout: SheetLayout, views: DrawingViews, section: 
   const padA = padAMm / w.scale, padB = padBMm / w.scale;
   const a = across ? toSheet(w, [pr.min[0] - padA, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.max[1] + padA]);
   const b = across ? toSheet(w, [pr.max[0] + padB, pr.up[k] * plane]) : toSheet(w, [pr.right[k] * plane, pr.min[1] - padB]);
-  marks.push({ kind: 'line', a, b, pen: 'center' });
+  const totalLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const dir: XY = totalLen > 1e-9 ? [(b[0] - a[0]) / totalLen, (b[1] - a[1]) / totalLen] : (across ? [1, 0] : [0, 1]);
+  // Break the thin chain-line portion outside the 5 mm thick end ticks around dimension numerals (#1149, ISO 128-24).
+  const gaps: [number, number][] = [];
+  if (avoidGroups?.length && totalLen > 11) {
+    const tickGuard = 5.2;
+    for (const g of avoidGroups) {
+      if (g.role !== 'dimension' || g.view !== showing) continue;
+      for (const m of g.marks) {
+        if (m.kind !== 'text') continue;
+        const tb = markBounds(m);
+        if (!tb) continue;
+        const pad = 1.0;
+        const bx0 = tb[0] - pad, by0 = tb[1] - pad, bx1 = tb[2] + pad, by1 = tb[3] + pad;
+        if (across) {
+          if (a[1] < by0 || a[1] > by1) continue;
+          const s0 = Math.max(tickGuard, (bx0 - a[0]) * dir[0]);
+          const s1 = Math.min(totalLen - tickGuard, (bx1 - a[0]) * dir[0]);
+          if (s1 > s0 + 0.2) gaps.push([s0, s1]);
+        } else {
+          if (a[0] < bx0 || a[0] > bx1) continue;
+          const s0 = Math.max(tickGuard, (by0 - a[1]) * dir[1]);
+          const s1 = Math.min(totalLen - tickGuard, (by1 - a[1]) * dir[1]);
+          const lo = Math.min(s0, s1), hi = Math.max(s0, s1);
+          if (hi > lo + 0.2) gaps.push([lo, hi]);
+        }
+      }
+    }
+  }
+  if (!gaps.length) {
+    marks.push({ kind: 'line', a, b, pen: 'center' });
+  } else {
+    gaps.sort((x, y) => x[0] - y[0]);
+    const merged: [number, number][] = [];
+    for (const [g0, g1] of gaps) {
+      const last = merged[merged.length - 1];
+      if (last && g0 <= last[1] + 0.5) last[1] = Math.max(last[1], g1);
+      else merged.push([g0, g1]);
+    }
+    let cur = 0;
+    for (const [g0, g1] of merged) {
+      if (g0 > cur + 0.2) {
+        marks.push({
+          kind: 'line',
+          a: [a[0] + dir[0] * cur, a[1] + dir[1] * cur],
+          b: [a[0] + dir[0] * g0, a[1] + dir[1] * g0],
+          pen: 'center',
+        });
+      }
+      cur = Math.max(cur, g1);
+    }
+    if (totalLen > cur + 0.2) {
+      marks.push({
+        kind: 'line',
+        a: [a[0] + dir[0] * cur, a[1] + dir[1] * cur],
+        b,
+        pen: 'center',
+      });
+    }
+  }
   const t: XY = across ? [1, 0] : [0, 1];
   for (const [end, inward] of [[a, 1], [b, -1]] as const) {
     marks.push({ kind: 'line', a: end, b: [end[0] + inward * 5 * t[0], end[1] + inward * 5 * t[1]], pen: 'frame' });

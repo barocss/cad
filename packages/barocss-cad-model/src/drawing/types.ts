@@ -384,10 +384,16 @@ export function readDrawing(raw: unknown): DrawingSettings {
 function readRoom(raw: unknown): ViewRoom | null {
   if (!raw || typeof raw !== 'object') return null;
   const out: ViewRoom = {};
-  for (const v of ALL_VIEW_IDS) {
+  const keys = [...ALL_VIEW_IDS, ...Object.keys(raw as Record<string, unknown>).filter(isSectionRef)];
+  for (const v of keys) {
     const sides = (raw as Record<string, unknown>)[v];
     if (!sides || typeof sides !== 'object') continue;
-    for (const k of ROOM_SIDES) { const x = (sides as Record<string, unknown>)[k]; if (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 200) (out[v] ??= {})[k] = x; }
+    for (const k of ROOM_SIDES) {
+      const x = (sides as Record<string, unknown>)[k];
+      if (typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 200) {
+        ((out as Record<string, Partial<Record<(typeof ROOM_SIDES)[number], number>>>)[v] ??= {})[k] = x;
+      }
+    }
   }
   return Object.keys(out).length ? out : null;
 }

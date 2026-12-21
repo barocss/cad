@@ -96,9 +96,14 @@ export function frontByInformation(views: DrawingViews, settings: DrawingSetting
 /** Room for each side: the larger of what it had and what its rows took, to the next half millimetre. */
 function grown(room: ViewRoom, needs: AutoDimensionReport['needs']): ViewRoom {
   const out: ViewRoom = {};
-  for (const v of VIEW_IDS) for (const k of ROOM_SIDES) {
-    const x = Math.max(room[v]?.[k] ?? 0, needs[v]?.[k] ?? 0);
-    if (x > 0) (out[v] ??= {})[k] = Math.ceil(x * 2) / 2;
+  const keys = new Set<string>([...VIEW_IDS, ...Object.keys(room), ...Object.keys(needs)]);
+  for (const v of keys) {
+    const rView = (room as Record<string, Partial<Record<(typeof ROOM_SIDES)[number], number>>>)[v];
+    const nView = (needs as Record<string, Partial<Record<(typeof ROOM_SIDES)[number], number>>>)[v];
+    for (const k of ROOM_SIDES) {
+      const x = Math.max(rView?.[k] ?? 0, nView?.[k] ?? 0);
+      if (x > 0) ((out as Record<string, Partial<Record<(typeof ROOM_SIDES)[number], number>>>)[v] ??= {})[k] = Math.ceil(x * 2) / 2;
+    }
   }
   return out;
 }

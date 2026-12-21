@@ -187,8 +187,13 @@ export function layoutSheet(views: DrawingViews, settings: DrawingSettings, sect
   const secBreaks = (x: SectionExtent, s?: number) => x.aligned ? [] : breaksOf(x.view, s);
   const secSpan = (x: SectionExtent, s?: number) => spanThrough(x.min, x.max, secBreaks(x, s));
   const widthOf = (x: SectionExtent, s?: number) => { const e = secSpan(x, s); return e.u[1] - e.u[0]; };
-  const secGap = room ? Math.max(GAP, need('front', 'below') + LABEL_ROOM + ROOM_CLEAR) : GAP;
-  const secH = (s?: number) => Math.max(0, ...below.map(x => { const e = secSpan(x, s); return e.v[1] - e.v[0]; })), extraH = (s: number) => below.length ? s * secH(s) + secGap : 0;
+  const secNeed = (secId: string, sideKey: 'above' | 'below' | 'left' | 'right') =>
+    (settings.room as Record<string, Partial<Record<'above' | 'below' | 'left' | 'right', number>>> | undefined)?.[`section:${secId}`]?.[sideKey] ?? 0;
+  const maxBelowSecAbove = below.length ? Math.max(0, ...below.map(x => secNeed(x.id, 'above'))) : 0;
+  const maxBelowSecBelow = below.length ? Math.max(0, ...below.map(x => secNeed(x.id, 'below'))) : 0;
+  const secGap = room ? Math.max(GAP, need('front', 'below') + LABEL_ROOM + maxBelowSecAbove + ROOM_CLEAR) : GAP;
+  const secH = (s?: number) => Math.max(0, ...below.map(x => { const e = secSpan(x, s); return e.v[1] - e.v[0]; })),
+    extraH = (s: number) => below.length ? s * secH(s) + secGap + (room && maxBelowSecBelow > 0 ? maxBelowSecBelow + LABEL_ROOM : 0) : 0;
   const sideW = (s: number) => beside.reduce((w, x) => w + s * widthOf(x, s) + GAP, 0);
   // (Two or more in the row: their widths count, one after another; one alone keeps to its view's column.)
   const rowW = (s: number) => below.length > 1 ? below.reduce((w, x) => w + s * widthOf(x, s), 0) + GAP * (below.length - 1) : 0;

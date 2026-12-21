@@ -438,9 +438,47 @@ function collectCollisionIssues(
     if (p.owner.kind !== 'dimension') continue;
     const ownClash = linearPayloadGeometryClash(ctx, p.owner.id, p.owner.view);
     if (flagged.has(`dimension:${p.owner.id}`) && !ownClash) continue;
-    if (ownClash || p.boxes.some(b => viewGrid.hits(b) || placedLinesGrid.hitsExcluding(b, i, isDimWeldBalloon) || hitsOtherView(b, p.owner.view))) {
+    const dimGroup = sheet.groups.find(g => g.role === 'dimension' && g.id === p.owner.id && g.view === p.owner.view);
+    const ownPlacement =
+      p.owner.view && p.owner.view !== 'dimetric' && p.owner.view !== 'trimetric'
+        ? placementOf(layout, sheet, p.owner.view)
+        : undefined;
+    const barCrossesView = (() => {
+      if (!dimGroup) return false;
+      const otherRects = otherViewAreas(layout, sheet, p.owner.view);
+      for (const m of dimGroup.marks) {
+        if (m.kind !== 'line' || m.role !== 'dimension') continue;
+        const dx = m.b[0] - m.a[0], dy = m.b[1] - m.a[1], len = Math.hypot(dx, dy);
+        if (len <= 3.2) continue;
+        const ux = dx / len, uy = dy / len;
+        const sa: XY = [m.a[0] + ux * 1.5, m.a[1] + uy * 1.5];
+        const sb: XY = [m.b[0] - ux * 1.5, m.b[1] - uy * 1.5];
+        for (const [rx0, ry0, rx1, ry1] of otherRects) {
+          const q: Quad = [[rx0, ry0], [rx1, ry0], [rx1, ry1], [rx0, ry1]];
+          if (segmentHitsQuad(sa, sb, q)) return true;
+        }
+        if (ownPlacement) {
+          const [vx0, vy0, vx1, vy1] = ownPlacement.box;
+          const midX = (sa[0] + sb[0]) / 2, midY = (sa[1] + sb[1]) / 2;
+          const insideOwnView = midX > vx0 + 1.5 && midX < vx1 - 1.5 && midY > vy0 + 1.5 && midY < vy1 - 1.5;
+          if (insideOwnView) {
+            const nx = -uy * 0.25, ny = ux * 0.25;
+            const barQuad: Quad = [
+              [sa[0] - nx, sa[1] - ny],
+              [sb[0] - nx, sb[1] - ny],
+              [sb[0] + nx, sb[1] + ny],
+              [sa[0] + nx, sa[1] + ny],
+            ];
+            if (viewGrid.hits(barQuad)) return true;
+          }
+        }
+      }
+      return false;
+    })();
+    if (ownClash || barCrossesView || p.boxes.some(b => viewGrid.hits(b) || placedLinesGrid.hitsExcluding(b, i, isDimWeldBalloon) || hitsOtherView(b, p.owner.view))) {
       flagged.add(`dimension:${p.owner.id}`);
-      out.push({ code: 'TEXT_OVER_LINES', severity: 'error', message: `The text of ${name(p.owner, sheet)} lies over lines of the drawing.`, ...ids([p]), at: center(p.boxes[0]), ...(skipFixes ? {} : ownClash ? verifiedAutoLinearMove(ctx, p.owner.id, p.owner.view, evalIssues) : fixFor(ctx, p, placed, realViewGrid(), evalIssues)) });
+      const atPt = p.boxes[0] ? center(p.boxes[0]) : (p.points[0] ?? [0, 0]);
+      out.push({ code: 'TEXT_OVER_LINES', severity: 'error', message: `The text of ${name(p.owner, sheet)} lies over lines of the drawing.`, ...ids([p]), at: atPt, ...(skipFixes ? {} : ownClash ? verifiedAutoLinearMove(ctx, p.owner.id, p.owner.view, evalIssues) : fixFor(ctx, p, placed, realViewGrid(), evalIssues)) });
     }
   }
   const [fx0, fy0, fx1, fy1] = layout.frame, [tx0, ty0, tx1, ty1] = layout.title;

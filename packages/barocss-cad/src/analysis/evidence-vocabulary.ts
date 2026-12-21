@@ -11,6 +11,20 @@ export const EVIDENCE_CONTRACT_VERSION = 'barocss-evidence-v1' as const;
 export const EVIDENCE_STATUSES = Object.freeze(['PASS', 'FAIL', 'SKIP', 'ERROR', 'NOT_RUN'] as const);
 export type EvidenceStatus = (typeof EVIDENCE_STATUSES)[number];
 
+/**
+ * Checker contrast-pair qualification statuses (#4969), kept explicitly distinct from
+ * per-target execution statuses (`PASS | FAIL | SKIP | ERROR | NOT_RUN`):
+ * - `'qualified'`: checker proved both `knownGood -> PASS` (with observation) and `knownBad -> FAIL` at this `checkerVersion`.
+ * - `'unqualified'`: checker declared qualification requirement, but has no current-version qualification record (version mismatch or never qualified).
+ * - `'qualification_failed'`: checker failed contrast-pair qualification (e.g., passed `knownBad`, or returned unbound `NOT_RUN`/`SKIP`/`ERROR`).
+ */
+export const CHECKER_QUALIFICATION_STATUSES = Object.freeze([
+  'qualified',
+  'unqualified',
+  'qualification_failed',
+] as const);
+export type CheckerQualificationStatus = (typeof CHECKER_QUALIFICATION_STATUSES)[number];
+
 export const EVIDENCE_GAP_KINDS = Object.freeze([
   'cannot_measure',
   'cannot_build',
@@ -128,6 +142,45 @@ export interface EvidenceCheckEntry {
   readonly reason?: string;
   readonly durationMs?: number;
   readonly meta?: Readonly<Record<string, unknown>>;
+  readonly qualificationStatus?: CheckerQualificationStatus;
+}
+
+export interface CheckerContrastPair<TInput = unknown> {
+  readonly pairId: string;
+  readonly checkerId: string;
+  readonly knownGood: TInput;
+  readonly knownBad: TInput;
+  readonly description?: string;
+}
+
+export interface CheckerQualificationRecord {
+  readonly pairId: string;
+  readonly checkerId: string;
+  readonly checkerVersion: string;
+  readonly qualifiedAt: string;
+  readonly status: 'qualified' | 'qualification_failed';
+  readonly expected: {
+    readonly knownGood: 'PASS';
+    readonly knownBad: 'FAIL';
+  };
+  readonly actual: {
+    readonly knownGood: EvidenceStatus;
+    readonly knownBad: EvidenceStatus;
+  };
+  readonly failureReason?: string;
+}
+
+export interface EvidenceQualificationSummary {
+  readonly requiredCheckIds: readonly string[];
+  readonly records: readonly CheckerQualificationRecord[];
+  /** Count of PASS checks that are either non-gated or backed by a matching-version `'qualified'` record. */
+  readonly qualifiedPassCount: number;
+  /** Required checks that reported PASS without a matching-version qualification record (`'unqualified'`). */
+  readonly unqualifiedPassIds: readonly string[];
+  /** Required checks whose contrast-pair qualification record failed (`'qualification_failed'`). */
+  readonly failedQualificationIds: readonly string[];
+  /** Readiness aggregation pass verdict: true iff `gate.passed` AND zero unqualified/failed-qualification PASSes. */
+  readonly effectiveReadinessPassed: boolean;
 }
 
 export interface EvidenceInputBindings {
@@ -202,6 +255,7 @@ export interface EvidenceReport {
   readonly gate: EvidenceGateSummary;
   readonly coverage: EvidenceCoverageSummary;
   readonly gaps: EvidenceGapSummary;
+  readonly qualification?: EvidenceQualificationSummary;
 }
 
 export interface BuildEvidenceReportInput {
@@ -210,6 +264,10 @@ export interface BuildEvidenceReportInput {
   readonly checks: readonly EvidenceCheckInput[];
   readonly inputs: EvidenceInputBindings;
   readonly strict?: boolean;
+  /** Optional check IDs requiring contrast-pair qualification before their PASS counts toward readiness (#4969). */
+  readonly requiredQualificationCheckIds?: readonly string[];
+  /** Optional contrast-pair qualification records recorded for declared checkers (#4969). */
+  readonly qualifications?: readonly CheckerQualificationRecord[];
 }
 
 export interface EvidenceFreshnessInput {
@@ -425,13 +483,39 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
 
   const seenIds = new Set<string>();
   const checks: EvidenceCheckEntry[] = [];
+  const trimmedCheckerVer = input.checkerVersion.trim();
+  const hasQualConfig =
+    (input.requiredQualificationCheckIds?.length ?? 0) > 0 || (input.qualifications?.length ?? 0) > 0;
+  const requiredQualSet = new Set<string>(
+    (input.requiredQualificationCheckIds ?? []).map(id => id.trim()).filter(Boolean),
+  );
+  const qualByChecker = new Map<string, CheckerQualificationRecord>();
+  for (const rec of input.qualifications ?? []) {
+    qualByChecker.set(rec.checkerId.trim(), rec);
+  }
+
   for (const raw of input.checks) {
-    const entry = createEvidenceCheck(raw);
-    if (seenIds.has(entry.id)) {
-      throw evidenceError('INVALID_INPUT', `Duplicate evidence check id "${entry.id}".`, undefined, 'INVALID_INPUT');
+    const baseEntry = createEvidenceCheck(raw);
+    if (seenIds.has(baseEntry.id)) {
+      throw evidenceError('INVALID_INPUT', `Duplicate evidence check id "${baseEntry.id}".`, undefined, 'INVALID_INPUT');
     }
-    seenIds.add(entry.id);
-    checks.push(entry);
+    seenIds.add(baseEntry.id);
+    let qualificationStatus: CheckerQualificationStatus | undefined;
+    if (requiredQualSet.has(baseEntry.id) || qualByChecker.has(baseEntry.id)) {
+      const rec = qualByChecker.get(baseEntry.id);
+      if (!rec || rec.checkerVersion !== trimmedCheckerVer) {
+        qualificationStatus = 'unqualified';
+      } else if (rec.status === 'qualification_failed') {
+        qualificationStatus = 'qualification_failed';
+      } else {
+        qualificationStatus = 'qualified';
+      }
+    }
+    checks.push(
+      qualificationStatus
+        ? Object.freeze({ ...baseEntry, qualificationStatus })
+        : baseEntry,
+    );
   }
 
   const counts: Record<EvidenceStatus, number> = {
@@ -475,10 +559,45 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
     blockingChecks.length === 0
     && (!strict || total > 0);
 
+  let qualification: EvidenceQualificationSummary | undefined;
+  if (hasQualConfig) {
+    const unqualifiedPassIds: string[] = [];
+    const failedQualificationIds: string[] = [];
+    let qualifiedPassCount = 0;
+    for (const c of checks) {
+      if (c.qualificationStatus === 'qualification_failed') {
+        failedQualificationIds.push(c.id);
+      } else if (c.status === 'PASS') {
+        if (c.qualificationStatus === 'unqualified') {
+          unqualifiedPassIds.push(c.id);
+        } else {
+          qualifiedPassCount++;
+        }
+      }
+    }
+    // Also surface required checkers whose qualification failed even if the check itself wasn't PASS
+    for (const reqId of requiredQualSet) {
+      const rec = qualByChecker.get(reqId);
+      if (rec && rec.checkerVersion === trimmedCheckerVer && rec.status === 'qualification_failed' && !failedQualificationIds.includes(reqId)) {
+        failedQualificationIds.push(reqId);
+      }
+    }
+    const effectiveReadinessPassed =
+      gatePassed && unqualifiedPassIds.length === 0 && failedQualificationIds.length === 0;
+    qualification = Object.freeze({
+      requiredCheckIds: Object.freeze([...requiredQualSet]),
+      records: Object.freeze([...(input.qualifications ?? [])]),
+      qualifiedPassCount,
+      unqualifiedPassIds: Object.freeze(unqualifiedPassIds),
+      failedQualificationIds: Object.freeze(failedQualificationIds),
+      effectiveReadinessPassed,
+    });
+  }
+
   return Object.freeze({
     schema: 'barocss-evidence-report' as const,
     contract: EVIDENCE_CONTRACT_VERSION,
-    checkerVersion: input.checkerVersion.trim(),
+    checkerVersion: trimmedCheckerVer,
     surface: input.surface,
     strict,
     inputHashes,
@@ -508,6 +627,7 @@ export function buildEvidenceReport(input: BuildEvidenceReportInput): EvidenceRe
       byKind: Object.freeze(byKind),
       entries: Object.freeze(gapEntries),
     }),
+    ...(qualification ? { qualification } : {}),
   });
 }
 
@@ -665,5 +785,188 @@ export function buildOracleEvidenceReport(input: {
     checks,
     inputs: input.inputs,
     strict: input.strict,
+  });
+}
+
+function finalizeContrastPairRecord(
+  pairId: string,
+  checkerId: string,
+  checkerVersion: string,
+  qualifiedAt: string,
+  goodRaw: EvidenceCheckInput | Error,
+  badRaw: EvidenceCheckInput | Error,
+): CheckerQualificationRecord {
+  const reasons: string[] = [];
+  let goodStatus: EvidenceStatus = 'ERROR';
+  let badStatus: EvidenceStatus = 'ERROR';
+
+  if (goodRaw instanceof Error) {
+    reasons.push(`knownGood threw: ${goodRaw.message}`);
+  } else {
+    try {
+      const validatedGood = createEvidenceCheck(goodRaw);
+      goodStatus = validatedGood.status;
+      if (validatedGood.status !== 'PASS') {
+        reasons.push(`knownGood expected PASS with measured observation, got ${validatedGood.status}${validatedGood.reason ? ` (${validatedGood.reason})` : ''}`);
+      }
+    } catch (err) {
+      goodStatus = 'ERROR';
+      reasons.push(`knownGood invalid check output: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  if (badRaw instanceof Error) {
+    reasons.push(`knownBad threw instead of returning measured FAIL: ${badRaw.message}`);
+  } else {
+    try {
+      const validatedBad = createEvidenceCheck(badRaw);
+      badStatus = validatedBad.status;
+      if (validatedBad.status !== 'FAIL') {
+        reasons.push(
+          `knownBad expected measured FAIL, got ${validatedBad.status}${
+            validatedBad.status === 'PASS'
+              ? ' (false-clear: checker failed to detect known defect)'
+              : validatedBad.status === 'NOT_RUN' || validatedBad.status === 'SKIP'
+                ? ' (unbound or unexecuted checker cannot qualify)'
+                : ''
+          }`,
+        );
+      }
+    } catch (err) {
+      badStatus = 'ERROR';
+      reasons.push(`knownBad invalid check output: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const passed = reasons.length === 0 && goodStatus === 'PASS' && badStatus === 'FAIL';
+  return Object.freeze({
+    pairId: pairId.trim(),
+    checkerId: checkerId.trim(),
+    checkerVersion: checkerVersion.trim(),
+    qualifiedAt,
+    status: passed ? ('qualified' as const) : ('qualification_failed' as const),
+    expected: Object.freeze({ knownGood: 'PASS' as const, knownBad: 'FAIL' as const }),
+    actual: Object.freeze({ knownGood: goodStatus, knownBad: badStatus }),
+    ...(reasons.length > 0 ? { failureReason: reasons.join('; ') } : {}),
+  });
+}
+
+/**
+ * Execute a contrast-pair qualification probe (`knownGood -> PASS`, `knownBad -> FAIL`)
+ * for a checker at a pinned `checkerVersion` (#4969).
+ * Catches always-pass / false-clear checkers AND unbound/empty (`NOT_RUN` / unobserved `PASS`) checkers.
+ */
+export function qualifyCheckerWithContrastPair<TInput>(input: {
+  readonly pair: CheckerContrastPair<TInput>;
+  readonly checkerVersion: string;
+  readonly runCheck: (sample: TInput, role: 'knownGood' | 'knownBad') => EvidenceCheckInput;
+  readonly qualifiedAt?: string;
+}): CheckerQualificationRecord {
+  if (!input.pair?.pairId?.trim() || !input.pair?.checkerId?.trim()) {
+    throw evidenceError('INVALID_INPUT', 'Contrast pair requires non-empty pairId and checkerId.', undefined, 'INVALID_INPUT');
+  }
+  if (!input.checkerVersion?.trim()) {
+    throw evidenceError('INVALID_INPUT', 'checkerVersion must be a non-empty string.', undefined, 'INVALID_INPUT');
+  }
+  const qualifiedAt = input.qualifiedAt ?? new Date().toISOString();
+  let goodOut: EvidenceCheckInput | Error;
+  let badOut: EvidenceCheckInput | Error;
+  try {
+    goodOut = input.runCheck(input.pair.knownGood, 'knownGood');
+  } catch (err) {
+    goodOut = err instanceof Error ? err : new Error(String(err));
+  }
+  try {
+    badOut = input.runCheck(input.pair.knownBad, 'knownBad');
+  } catch (err) {
+    badOut = err instanceof Error ? err : new Error(String(err));
+  }
+  return finalizeContrastPairRecord(
+    input.pair.pairId,
+    input.pair.checkerId,
+    input.checkerVersion,
+    qualifiedAt,
+    goodOut,
+    badOut,
+  );
+}
+
+/**
+ * Evaluate readiness aggregation of an existing `EvidenceReport` against contrast-pair qualification records (#4969).
+ * Any required check whose PASS lacks a `'qualified'` record at the exact `currentCheckerVersion` (default `report.checkerVersion`)
+ * is classified as `'unqualified'` or `'qualification_failed'` (distinct from `FAIL`/`SKIP`/`NOT_RUN`) and excluded from `qualifiedPassCount`.
+ */
+export function evaluateQualifiedReadiness(
+  report: EvidenceReport,
+  options: {
+    readonly requiredCheckIds: readonly string[];
+    readonly qualifications: readonly CheckerQualificationRecord[];
+    readonly currentCheckerVersion?: string;
+  },
+): EvidenceQualificationSummary & {
+  readonly checkStatuses: Readonly<Record<string, CheckerQualificationStatus>>;
+} {
+  const targetVer = (options.currentCheckerVersion ?? report.checkerVersion).trim();
+  const requiredSet = new Set(options.requiredCheckIds.map(id => id.trim()).filter(Boolean));
+  const byChecker = new Map<string, CheckerQualificationRecord>();
+  for (const rec of options.qualifications) {
+    byChecker.set(rec.checkerId.trim(), rec);
+  }
+  const checkStatuses: Record<string, CheckerQualificationStatus> = {};
+  const unqualifiedPassIds: string[] = [];
+  const failedQualificationIds: string[] = [];
+  let qualifiedPassCount = 0;
+
+  for (const c of report.checks) {
+    if (requiredSet.has(c.id) || byChecker.has(c.id)) {
+      const rec = byChecker.get(c.id);
+      const qStatus: CheckerQualificationStatus =
+        !rec || rec.checkerVersion !== targetVer
+          ? 'unqualified'
+          : rec.status === 'qualification_failed'
+            ? 'qualification_failed'
+            : 'qualified';
+      checkStatuses[c.id] = qStatus;
+      if (qStatus === 'qualification_failed') {
+        failedQualificationIds.push(c.id);
+      } else if (c.status === 'PASS') {
+        if (qStatus === 'unqualified') unqualifiedPassIds.push(c.id);
+        else qualifiedPassCount++;
+      }
+    } else if (c.status === 'PASS') {
+      qualifiedPassCount++;
+    }
+  }
+
+  for (const reqId of requiredSet) {
+    if (!(reqId in checkStatuses)) {
+      const rec = byChecker.get(reqId);
+      const qStatus: CheckerQualificationStatus =
+        !rec || rec.checkerVersion !== targetVer
+          ? 'unqualified'
+          : rec.status === 'qualification_failed'
+            ? 'qualification_failed'
+            : 'qualified';
+      checkStatuses[reqId] = qStatus;
+      if (qStatus === 'qualification_failed' && !failedQualificationIds.includes(reqId)) {
+        failedQualificationIds.push(reqId);
+      }
+    }
+  }
+
+  const effectiveReadinessPassed =
+    report.gate.passed
+    && report.checkerVersion === targetVer
+    && unqualifiedPassIds.length === 0
+    && failedQualificationIds.length === 0;
+
+  return Object.freeze({
+    requiredCheckIds: Object.freeze([...requiredSet]),
+    records: Object.freeze([...options.qualifications]),
+    qualifiedPassCount,
+    unqualifiedPassIds: Object.freeze(unqualifiedPassIds),
+    failedQualificationIds: Object.freeze(failedQualificationIds),
+    effectiveReadinessPassed,
+    checkStatuses: Object.freeze(checkStatuses),
   });
 }
