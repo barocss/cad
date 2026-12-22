@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-mold-plastics",
-  "version": "0.5.72",
+  "version": "0.5.73",
   "private": false,
   "type": "module",
   "sideEffects": false,
