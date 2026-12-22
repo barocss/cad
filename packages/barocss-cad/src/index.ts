@@ -1437,6 +1437,8 @@ export {
   FeatureGraphCrdt,
   computeGeometryDiff,
   resolveReviewPin,
+  resolveReviewPinWithLineage,
+  reconcileMergedFeatureGraph,
   type HlcTimestamp,
   type CrdtFeatureEntry,
   type CrdtFeatureOp,
@@ -1444,6 +1446,20 @@ export {
   type GeometryDiffReport,
   type ReviewPinComment,
   type FaceAnchoredReviewPin,
+  type TnpEntityKind,
+  type TnpRebindStatus,
+  type TnpRefResolutionContext,
+  type TnpRefResolutionResult,
+  type UnresolvedFeatureRef,
+  type SplitRebindCandidate,
+  type FeatureGraphInvariantReason,
+  type FeatureGraphInvariantViolation,
+  type BrepValidationSummary,
+  type ReconcileFeatureGraphOptions,
+  type FeatureGraphReconciliationReport,
+  type ReviewPinResolutionStatus,
+  type ReviewPinLineageResolution,
+  type ResolvedReviewPinWithLineage,
 } from './document/crdt-collab.js';
 
 export {
@@ -1452,10 +1468,14 @@ export {
   anchorReviewPinOnBrep,
   rebindReviewPinOnBrep,
   renderBrepRevisionDiffSvg,
+  reconcileFeatureGraphWithBrep,
+  resolveReviewPinWithBrepLineage,
   type BrepFaceDiffEntry,
   type BrepRevisionDiffReport,
   type TnpAnchoredReviewPin,
   type TnpReboundPinResult,
+  type ReconcileFeatureGraphWithBrepOptions,
+  type ReviewPinBrepLineageOptions,
 } from './analysis/brep-revision-diff.js';
 
 export {

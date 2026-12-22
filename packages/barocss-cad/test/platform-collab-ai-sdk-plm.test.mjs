@@ -4,6 +4,10 @@ import {
   FeatureGraphCrdt,
   computeGeometryDiff,
   resolveReviewPin,
+  resolveReviewPinWithLineage,
+  resolveReviewPinWithBrepLineage,
+  reconcileMergedFeatureGraph,
+  reconcileFeatureGraphWithBrep,
   computeBrepFingerprint,
   computeBrepRevisionDiff,
   anchorReviewPinOnBrep,
@@ -301,4 +305,286 @@ test('#1579 61-node acoustic diffuser incremental dirty-propagation (<50ms), Gra
 
   const svg = renderNodeGraphSvg(ampDragged, incAmp);
   assert.ok(svg.startsWith('<svg') && svg.includes('NODE GRAPH'));
+});
+
+test('#5002 reconcileMergedFeatureGraph rebinds unique splits, flags ambiguous splits & deleted refs, and resolves review pins with lineage', () => {
+  const peerA = new FeatureGraphCrdt('peer-A');
+  const peerB = new FeatureGraphCrdt('peer-B');
+
+  const initBase = peerA.upsertFeature('extrude1', 'extrude', { width: 40, depth: 30, height: 12 }, 1, 1000);
+  const initRib = peerA.upsertFeature('rib1', 'extrude', { width: 10, depth: 30, height: 6 }, 2, 1001);
+  peerB.mergeState([initBase, initRib]);
+
+  // Peer A deletes rib1 while Peer B concurrently adds features referencing rib1 and split faces on extrude1
+  const opDeleteRib = peerA.deleteFeature('rib1', 1010);
+  const opBoss = peerB.upsertFeature('boss1', 'cylinder', {
+    parentId: 'extrude1',
+    targetFace: 'extrude1.side0',
+    radius: 4,
+    height: 5,
+  }, 3, 1011);
+  const opPocket = peerB.upsertFeature('pocket1', 'pocket', {
+    parentId: 'extrude1',
+    targetFace: 'extrude1.top',
+    diameter: 8,
+    depth: 4,
+  }, 4, 1012);
+  const opFillet = peerB.upsertFeature('fillet1', 'fillet', {
+    parentId: 'rib1',
+    targetFace: 'rib1.top',
+    radius: 1.5,
+  }, 5, 1013);
+  const opChamfer = peerB.upsertFeature('chamfer1', 'chamfer', {
+    parentId: 'ghost_feature',
+    distance: 1,
+  }, 6, 1014);
+
+  peerA.mergeState([opBoss, opPocket, opFillet, opChamfer]);
+  peerB.mergeState([opDeleteRib]);
+
+  // CRDT convergence remains 100% intact
+  assert.equal(peerA.stateDigest(), peerB.stateDigest());
+
+  const tnpResolver = (ref) => {
+    if (ref === 'extrude1.side0') {
+      return {
+        status: 'disambiguated',
+        resolvedId: 'extrude1.side0#0',
+        candidateIds: ['extrude1.side0#0'],
+        confidence: 0.94,
+      };
+    }
+    if (ref === 'extrude1.top') {
+      return {
+        status: 'ambiguous',
+        resolvedId: null,
+        candidateIds: ['extrude1.top#1', 'extrude1.top#0'],
+        confidence: 0.62,
+      };
+    }
+    if (ref === 'rib1.top') {
+      return { status: 'deleted', resolvedId: null, candidateIds: [], confidence: 0 };
+    }
+    return { status: 'unique', resolvedId: ref, candidateIds: [ref], confidence: 1 };
+  };
+
+  const reportA = peerA.reconcile({ resolveTnpRef: tnpResolver });
+  const reportB = peerB.reconcile({ resolveTnpRef: tnpResolver });
+
+  assert.deepEqual(reportA, reportB, 'reconciliation output must be identical across peers');
+  assert.equal(reportA.valid, false);
+
+  // Unique/disambiguated split is rebound cleanly on boss1
+  const reboundBoss = reportA.reboundFeatures.find(f => f.id === 'boss1');
+  assert.equal(reboundBoss?.params.targetFace, 'extrude1.side0#0');
+  const bossCandidate = reportA.splitRebindCandidates.find(c => c.featureId === 'boss1');
+  assert.equal(bossCandidate?.status, 'disambiguated');
+  assert.equal(bossCandidate?.reboundId, 'extrude1.side0#0');
+
+  // Ambiguous split is NOT auto-rebound and reports sorted candidateIds
+  const reboundPocket = reportA.reboundFeatures.find(f => f.id === 'pocket1');
+  assert.equal(reboundPocket?.params.targetFace, 'extrude1.top');
+  const pocketCandidate = reportA.splitRebindCandidates.find(c => c.featureId === 'pocket1');
+  assert.equal(pocketCandidate?.status, 'ambiguous');
+  assert.equal(pocketCandidate?.reboundId, null);
+  assert.deepEqual(pocketCandidate?.candidateIds, ['extrude1.top#0', 'extrude1.top#1']);
+  assert.ok(
+    reportA.unresolvedRefs.some(
+      r => r.featureId === 'pocket1' && r.status === 'ambiguous' && r.candidateIds.join(',') === 'extrude1.top#0,extrude1.top#1',
+    ),
+  );
+
+  // Deleted upstream feature & deleted face + missing upstream feature are flagged
+  assert.ok(reportA.unresolvedRefs.some(r => r.featureId === 'fillet1' && r.paramKey === 'parentId' && r.status === 'deleted'));
+  assert.ok(reportA.unresolvedRefs.some(r => r.featureId === 'fillet1' && r.paramKey === 'targetFace' && r.status === 'deleted'));
+  assert.ok(reportA.unresolvedRefs.some(r => r.featureId === 'chamfer1' && r.paramKey === 'parentId' && r.status === 'missing'));
+
+  // Review pin lineage resolution across all 4 states
+  const basePin = {
+    id: 'pin-5002',
+    faceTnpId: 'extrude1.top',
+    localUv: [0.5, 0.5],
+    worldPositionMM: [20, 15, 12],
+    author: 'alice',
+    resolved: false,
+    comments: [{ id: 'c1', author: 'alice', text: 'Verify flatness', timestampMs: 1000 }],
+  };
+
+  const pinUnique = resolveReviewPinWithLineage(basePin, () => ({
+    status: 'unique',
+    resolvedFaceTnpId: 'extrude1.top',
+    worldPositionMM: [20, 15, 16],
+    confidence: 1,
+  }));
+  assert.equal(pinUnique.attached, true);
+  assert.equal(pinUnique.status, 'unique');
+  assert.deepEqual(pinUnique.pin.worldPositionMM, [20, 15, 16]);
+
+  const pinDisambig = resolveReviewPinWithLineage(basePin, () => ({
+    status: 'disambiguated',
+    resolvedFaceTnpId: 'extrude1.top#0',
+    worldPositionMM: [10, 15, 12],
+    candidateIds: ['extrude1.top#1', 'extrude1.top#0'],
+    confidence: 0.91,
+  }));
+  assert.equal(pinDisambig.attached, true);
+  assert.equal(pinDisambig.status, 'disambiguated');
+  assert.equal(pinDisambig.pin.faceTnpId, 'extrude1.top#0');
+  assert.deepEqual(pinDisambig.candidateIds, ['extrude1.top#0', 'extrude1.top#1']);
+
+  const pinAmbig = resolveReviewPinWithLineage(basePin, () => ({
+    status: 'ambiguous',
+    candidateIds: ['extrude1.top#1', 'extrude1.top#0'],
+    confidence: 0.52,
+  }));
+  assert.equal(pinAmbig.attached, false);
+  assert.equal(pinAmbig.status, 'ambiguous');
+  assert.deepEqual(pinAmbig.candidateIds, ['extrude1.top#0', 'extrude1.top#1']);
+
+  const pinDeleted = resolveReviewPinWithLineage(basePin, () => ({
+    status: 'deleted',
+  }));
+  assert.equal(pinDeleted.attached, false);
+  assert.equal(pinDeleted.status, 'deleted');
+  assert.deepEqual(pinDeleted.candidateIds, []);
+
+  // Real B-Rep lineage mode via resolveReviewPinWithBrepLineage({ beforeBrep, afterBrep })
+  const beforeBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 12, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const afterBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [40, 30] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 20, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const brepPin = resolveReviewPinWithBrepLineage(
+    { ...basePin, faceTnpId: 'ex.top', worldPositionMM: [20, 15, 12] },
+    { beforeBrep, afterBrep },
+  );
+  assert.equal(brepPin.attached, true);
+  assert.ok(brepPin.status === 'unique' || brepPin.status === 'disambiguated');
+  assert.ok(Math.abs(brepPin.pin.worldPositionMM[2] - 20) < 1e-3);
+});
+
+test('#5002 reconcileMergedFeatureGraph catches cross-feature dimensional conflicts, non-finite params & invalid rebuilt B-Rep', () => {
+  const peerA = new FeatureGraphCrdt('peer-A');
+  const peerB = new FeatureGraphCrdt('peer-B');
+
+  const initBase = peerA.upsertFeature('extrude1', 'extrude', { width: 20, depth: 20, height: 10 }, 1, 2000);
+  peerB.mergeState([initBase]);
+
+  // Concurrent conflict: Peer A shrinks extrude1.width to 8, Peer B adds hole1 with diameter 12
+  const opShrink = peerA.updateFeatureParam('extrude1', 'width', 8, 2010);
+  const opHole = peerB.upsertFeature('hole1', 'hole', {
+    parentId: 'extrude1',
+    diameter: 12,
+    depth: 10,
+  }, 2, 2012);
+  const opBadParams = peerB.upsertFeature('bad1', 'extrude', {
+    parentId: 'bad1',
+    width: Number.NaN,
+    height: -5,
+  }, 3, 2015);
+
+  peerA.mergeState([opHole, opBadParams]);
+  peerB.mergeState([opShrink]);
+  assert.equal(peerA.stateDigest(), peerB.stateDigest());
+
+  // Build an intentionally corrupted B-Rep so checkBrep(brep, { strict: true }) fails
+  const validBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [8, 20] },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 10, from: 0 },
+    ],
+  }).outputs[0].brep;
+  const corruptedBrep = {
+    ...validBrep,
+    vertices: validBrep.vertices.map((v, idx) => (idx === 0 ? { ...v, point: [v.point[0] + 5, v.point[1], v.point[2]] } : v)),
+  };
+
+  const report = reconcileFeatureGraphWithBrep(peerA, {
+    rebuildBrep: () => corruptedBrep,
+  });
+
+  assert.equal(report.valid, false);
+  assert.equal(report.brepCheck?.valid, false);
+
+  const dimConflict = report.invariantViolations.find(
+    v => v.featureId === 'hole1' && v.reason === 'cross-feature-dimension-conflict',
+  );
+  assert.ok(dimConflict, 'expected cross-feature-dimension-conflict for hole1.diameter >= extrude1.width');
+  assert.equal(dimConflict.relatedFeatureId, 'extrude1');
+  assert.ok(dimConflict.affectedParams.includes('diameter'));
+  assert.ok(dimConflict.affectedParams.includes('extrude1.width'));
+
+  assert.ok(report.invariantViolations.some(v => v.featureId === 'bad1' && v.reason === 'non-finite-parameter'));
+  assert.ok(report.invariantViolations.some(v => v.featureId === 'bad1' && v.reason === 'non-positive-extent'));
+  assert.ok(report.invariantViolations.some(v => v.featureId === 'bad1' && v.reason === 'self-reference'));
+
+  const brepViolation = report.invariantViolations.find(v => v.reason === 'invalid-rebuilt-brep');
+  assert.ok(brepViolation, 'expected invalid-rebuilt-brep violation');
+  assert.ok(Array.isArray(brepViolation.brepErrors) && brepViolation.brepErrors.length > 0);
+
+  // Clean valid graph + valid B-Rep passes strictly
+  const clean = new FeatureGraphCrdt('peer-clean');
+  clean.upsertFeature('extrude1', 'extrude', { width: 20, depth: 20, height: 10 }, 1, 3000);
+  clean.upsertFeature('hole1', 'hole', { parentId: 'extrude1', diameter: 6, depth: 10 }, 2, 3001);
+  const cleanReport = reconcileFeatureGraphWithBrep(clean, { rebuildBrep: () => validBrep });
+  assert.equal(cleanReport.valid, true);
+  assert.equal(cleanReport.brepCheck?.valid, true);
+  assert.equal(cleanReport.unresolvedRefs.length, 0);
+  assert.equal(cleanReport.invariantViolations.length, 0);
+});
+
+test('#5002 reconcileMergedFeatureGraph is 100% commutative and order-independent across all merge permutations', () => {
+  const peerA = new FeatureGraphCrdt('peer-A');
+  const peerB = new FeatureGraphCrdt('peer-B');
+  const peerC = new FeatureGraphCrdt('peer-C');
+
+  const opInit = peerA.upsertFeature('base', 'extrude', { width: 10, depth: 20, height: 15 }, 1, 4000);
+  peerB.mergeState([opInit]);
+  peerC.mergeState([opInit]);
+
+  const opA = peerA.updateFeatureParam('base', 'width', 6, 4010);
+  const opB = peerB.upsertFeature('hole', 'hole', { parentId: 'base', targetFace: 'base.top', diameter: 8, depth: 10 }, 2, 4011);
+  const opC = peerC.upsertFeature('fillet', 'fillet', { parentId: 'base', targetEdge: 'base.e0', radius: 4 }, 3, 4012);
+
+  const perms = [
+    [opA, opB, opC],
+    [opA, opC, opB],
+    [opB, opA, opC],
+    [opB, opC, opA],
+    [opC, opA, opB],
+    [opC, opB, opA],
+  ];
+
+  const resolveTnpRef = (ref) => {
+    if (ref === 'base.top') return { status: 'ambiguous', candidateIds: ['base.top#1', 'base.top#0'], confidence: 0.5 };
+    if (ref === 'base.e0') return { status: 'rebound', resolvedId: 'base.e0#0', candidateIds: ['base.e0#0'], confidence: 0.99 };
+    return { status: 'unique', resolvedId: ref, candidateIds: [ref], confidence: 1 };
+  };
+
+  let baselineDigest = null;
+  let baselineJson = null;
+  for (const perm of perms) {
+    const crdt = new FeatureGraphCrdt('observer');
+    crdt.mergeState([opInit, ...perm]);
+    const digest = crdt.stateDigest();
+    const report = reconcileMergedFeatureGraph(crdt.getAllFeatures(), { resolveTnpRef });
+    const json = JSON.stringify(report);
+    if (baselineDigest === null) {
+      baselineDigest = digest;
+      baselineJson = json;
+    } else {
+      assert.equal(digest, baselineDigest);
+      assert.equal(json, baselineJson);
+    }
+  }
 });
