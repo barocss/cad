@@ -9,6 +9,7 @@ import {
   transformBrep,
   checkBrep,
   brepMassProperties,
+  tessellateBrep,
   analyzeFilletOverflow,
   filletEdgesResilient,
   BrepError,
@@ -236,4 +237,35 @@ test('#5036: oversized fillet (r > hole r) on curved cylinder-cylinder intersect
   );
   const elapsedMs = Date.now() - t0;
   assert.ok(elapsedMs < 5000, `#5036 refusal must be fast (< 5000 ms), took ${elapsedMs} ms`);
+});
+
+test('#5042: clipTool deduplicates wrapped seam angles (0 and 2*pi) on tilted cylinder cut through 360° revolve (seed 7201)', () => {
+  const body0 = revolveProfile({
+    id: 'rv_7201',
+    profile: [
+      { kind: 'line', start: [10, 0], end: [24, 0] },
+      { kind: 'line', start: [24, 0], end: [24, 21] },
+      { kind: 'line', start: [10, 21], end: [10, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const rx = -0.2841865686699748, c = Math.cos(rx), s = Math.sin(rx);
+  let tool = createCylinderBrep(2.2, 44, { id: 't0', center: [0, 0, -22] });
+  tool = transformBrep(tool, { matrix: [1, 0, 0, 0, c, -s, 0, s, c], offset: [6.3, 8.1, 4] }, '_tr');
+  const body1 = booleanAnalytic(body0, tool, 'difference', { id: 'b0' });
+  const edge = body1.edges.find(ed => ed.name === 'b0.face#1|rv_7201.side0');
+  assert.ok(edge, 'target edge b0.face#1|rv_7201.side0 must exist');
+  const res = filletEdgesResilient(body1, [edge.name], 0.5, { id: 'fi1' });
+  const chk = checkBrep(res.brep, { strict: true });
+  assert.equal(chk.valid, true, `#5042 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  const volMp = brepMassProperties(res.brep, 1).volume;
+  const fine = tessellateBrep(res.brep, { segmentsPerQuarter: 16 });
+  let volFine = 0;
+  for (let t = 0; t < fine.indices.length; t += 3) {
+    const a = fine.indices[t] * 3, b = fine.indices[t + 1] * 3, d = fine.indices[t + 2] * 3;
+    const P = fine.positions;
+    volFine += (P[a] * (P[b + 1] * P[d + 2] - P[b + 2] * P[d + 1]) + P[a + 1] * (P[b + 2] * P[d] - P[b] * P[d + 2]) + P[a + 2] * (P[b] * P[d + 1] - P[b + 1] * P[d])) / 6;
+  }
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5042 volume parity: ${volMp} vs ${volFine}`);
 });

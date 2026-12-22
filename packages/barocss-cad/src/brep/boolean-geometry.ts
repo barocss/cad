@@ -122,21 +122,27 @@ export function curve2(f: { surf: Surf }, k: Curve3, tol: number, tag?: string):
   }
   if (k.kind === 'line') {
     const a = to2(f, k.p), b = to2(f, k.q);
-    if (s.kind === 'cylinder' && Math.abs(a[0] - b[0]) > Math.max(tol, 1e-9 * s.r)) {
-      // A retained short chord can be within the native tolerance of the wall without being a generator.
-      // Its radial squared distance is a convex quadratic: endpoints give the maximum, its vertex the minimum.
-      const radial = (x: P3): P3 => { const d = sub(x, s.c); return sub(d, scale(s.a, dot(d, s.a))); };
-      const p = radial(k.p), q = radial(k.q), radialStep = sub(q, p);
-      const radialStepSquared = dot(radialStep, radialStep);
-      const nearest = radialStepSquared ? Math.min(1, Math.max(0, -dot(p, radialStep) / radialStepSquared)) : 0;
-      const minRadius = len(add(p, scale(radialStep, nearest))), maxRadius = Math.max(len(p), len(q));
-      if (!(s.r > tol && Math.abs(a[0] - b[0]) < Math.PI * s.r
-        && Math.max(Math.abs(minRadius - s.r), Math.abs(maxRadius - s.r)) <= tol))
-        throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
-      const chord = sub(k.q, k.p);
-      const at = (u: number): P3 => add(k.p, scale(chord, u));
-      s.mappedChord = true;
-      return { kind: 'curve', f: cached(u => to2(f, at(u))), t0: 0, t1: 1, src: at, exact: true, ...t } as CurveSegment2 & { exact: true };
+    if (s.kind === 'cylinder') {
+      const circ = 2 * Math.PI * s.r;
+      const rawDU = Math.abs(a[0] - b[0]);
+      const dU = circ > 0 ? Math.min(rawDU, Math.abs(circ - rawDU)) : rawDU;
+      if (dU > Math.max(tol, 1e-9 * s.r)) {
+        // A retained short chord or stitched generator can be within the stitch's vertex-merge radius of the wall.
+        // Its radial squared distance is a convex quadratic: endpoints give the maximum, its vertex the minimum.
+        const radial = (x: P3): P3 => { const d = sub(x, s.c); return sub(d, scale(s.a, dot(d, s.a))); };
+        const p = radial(k.p), q = radial(k.q), radialStep = sub(q, p);
+        const radialStepSquared = dot(radialStep, radialStep);
+        const nearest = radialStepSquared ? Math.min(1, Math.max(0, -dot(p, radialStep) / radialStepSquared)) : 0;
+        const minRadius = len(add(p, scale(radialStep, nearest))), maxRadius = Math.max(len(p), len(q));
+        const reach = booleanTolerancesFromBase(tol).vertexMergeTol;
+        if (!(s.r > tol && dU < Math.PI * s.r
+          && Math.max(Math.abs(minRadius - s.r), Math.abs(maxRadius - s.r)) <= reach))
+          throw new BrepError('GEOMETRY', 'analytic Boolean: a straight edge on a cylinder runs across its axis direction');
+        const chord = sub(k.q, k.p);
+        const at = (u: number): P3 => add(k.p, scale(chord, u));
+        s.mappedChord = true;
+        return { kind: 'curve', f: cached(u => to2(f, at(u))), t0: 0, t1: 1, src: at, exact: true, ...t } as CurveSegment2 & { exact: true };
+      }
     }
     return { kind: 'line', a, b: s.kind === 'cylinder' ? [a[0], b[1]] : b, ...t };
   }
@@ -194,7 +200,7 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
     if (s.poles.length) { nearPoles(F, isBreak, s.poles, at3, t0, span, s.size); n = F.length - 1; }
     const p: XY[] = [], P3s: P3[] = [], dl: (XY | null)[] = [], dr: (XY | null)[] = [];
     const lo = Math.min(t0, t1), hi = Math.max(t0, t1);
-    const fit3dTol = 10 * linearToleranceMM(s.size), fit3dTol2 = fit3dTol * fit3dTol;
+    const fit3dTol = 2 * linearToleranceMM(s.size), fit3dTol2 = fit3dTol * fit3dTol;
     const uMin = Math.min(s.U[0] * s.ku, s.U[1] * s.ku), uMax = Math.max(s.U[0] * s.ku, s.U[1] * s.ku);
     const vMin = Math.min(s.V[0] * s.kv, s.V[1] * s.kv), vMax = Math.max(s.V[0] * s.kv, s.V[1] * s.kv);
     const domainPad = 1e-12 * (s.size + 1);
@@ -302,8 +308,6 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       }
       sampleInto(F[i], isBreak[i], i);
     }
-    const tolUConst = 1e-3 * (Math.abs(uMax - uMin) + 1);
-    const tolVConst = 1e-3 * (Math.abs(vMax - vMin) + 1);
     const intervalOvershoots = (p0: XY, r0: XY, p1: XY, l1: XY, H: number, P0: P3, P1: P3, xm: number): boolean => {
       if (!inDomain(p0[0], p0[1]) || !inDomain(p1[0], p1[1])) return false;
       let pmCached: P3 | null = null;
@@ -326,12 +330,6 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       const qm1 = 0.5 * (p0[1] + p1[1]) + 0.125 * (r0[1] - l1[1]) * H;
       if (!inDomain(qm0, qm1)) return true;
       if (!inDomain(p0[0] + r0[0] * H / 3, p0[1] + r0[1] * H / 3) || !inDomain(p1[0] - l1[0] * H / 3, p1[1] - l1[1] * H / 3)) return true;
-      const dp0 = p1[0] - p0[0], dp1 = p1[1] - p0[1];
-      const tolU = 0.5 * Math.abs(dp0) + tolUConst;
-      const tolV = 0.5 * Math.abs(dp1) + tolVConst;
-      const skewed = Math.abs(r0[0] * H - dp0) > tolU || Math.abs(l1[0] * H - dp0) > tolU
-        || Math.abs(r0[1] * H - dp1) > tolV || Math.abs(l1[1] * H - dp1) > tolV;
-      if (!skewed) return false;
       const pm = pmCached ?? at3(xm);
       return eval3Err2(qm0, qm1, pm) > fit3dTol2;
     };
