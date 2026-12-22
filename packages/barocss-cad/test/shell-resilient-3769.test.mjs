@@ -13,6 +13,7 @@ import {
   kernelDiagnosticOf,
   BrepError,
 } from '../dist/index.js';
+import { createBoxBrep } from '../dist/api/index.js';
 import {
   detectLoopInversion,
   auditBrepTrimLoopInversions,
@@ -352,4 +353,23 @@ test('6. #3769: auditBrepTrimLoopInversions handles periodic seam-split pcurve l
   const invFindings = auditBrepTrimLoopInversions(invertedSheet);
   assert.equal(invFindings.length, 1, 'inverted periodic seam-split loop must still be caught');
   assert.equal(invFindings[0].faceName, 'cyl.patch');
+});
+
+test('7. #5035: shellSolidResilient / generalShell honours openFaces face.id on unnamed faces from createBoxBrep', () => {
+  const box = createBoxBrep(80, 50, 18, { id: 'base', origin: [-40, -25, 0] });
+  const bot = box.faces.find(f => f.surface.controlPoints.flat().every(p => Math.abs(p[2]) < 1e-6));
+  assert.ok(bot, 'bottom face must exist');
+  assert.equal(bot.name, undefined, 'createBoxBrep faces are unnamed');
+
+  const res = shellSolidResilient(box, { thicknessMM: 2.5, openFaces: [bot.id], id: 'sh0' });
+  assert.equal(res.collapseAnalysis.keptFaceCount, 5);
+  assert.equal(res.brep.shells.length, 1, 'open-bottom shell must be a single open-cavity solid shell, not a 2-shell closed cavity');
+  assert.equal(res.brep.faces.length, 11, 'open-bottom box shell must have 11 faces (5 outer + 5 inner + 1 rim)');
+  assert.equal(res.strictValid, true);
+  assert.equal(checkBrep(res.brep, { strict: true }).valid, true);
+  const expectedOpenVol = 80 * 50 * 18 - 75 * 45 * 15.5; // 19687.5 mm^3
+  assert.ok(
+    Math.abs(res.shelledVolumeMM3 - expectedOpenVol) / expectedOpenVol < 1e-2,
+    `expected open shell volume ${expectedOpenVol}, got ${res.shelledVolumeMM3}`,
+  );
 });

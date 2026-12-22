@@ -111,6 +111,17 @@ function unfoldRunTriangles(tris: [number, number, number][], uv: readonly XY[],
     }
   }
 }
+function pointInRing2D(p: XY, ring: readonly XY[]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const a = ring[i], b = ring[j];
+    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderFrame, parts: { points: Point[]; seam: boolean }[][], step: number, capacity?: NativeMeshPreparationGuard): { pts: Point[]; tris: [number, number, number][]; uv: XY[] } | { crossingRings: XY[][] } {
   if (capacity) { let count = 0; for (const r of parts) for (const c of r) count += c.points.length; capacity.check('boundary', face.id, count); capacity.check('face-points', face.id, count); }
   const rings = parts.map(r => r.flatMap(c => c.points)), pts: Point[] = rings.flat(), outward = frame0.outwardRadial === (face.sense === 'forward');
@@ -156,25 +167,58 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
         th = outerCenterTheta + wrapPi(th - outerCenterTheta);
       }
       thetas[0] = th;
-      let sumTh = th;
+      let minTh = th, maxTh = th;
       for (let i = 1; i < ring.length; i++) {
         const raw = rawTheta(ring[i]);
         // Snap by an exact integer turn instead of accumulating (th + wrapPi(raw - th)),
         // so revisiting a shared 3D vertex (e.g. a figure-8 pinch) yields bit-identical U.
         th = raw + TAU_C * Math.round((th - raw) / TAU_C);
         thetas[i] = th;
-        sumTh += th;
+        if (th < minTh) minTh = th;
+        if (th > maxTh) maxTh = th;
       }
       const closeStep = wrapPi(rawTheta(ring[0]) - th);
       const netTurn = (th + closeStep) - thetas[0];
       if (Math.abs(netTurn) < Math.PI) {
-        if (ri === 0) outerCenterTheta = sumTh / ring.length;
-        else {
-          const ringMean = sumTh / ring.length;
-          const shift = TAU_C * Math.round((outerCenterTheta - ringMean) / TAU_C);
-          if (shift !== 0) for (let i = 0; i < thetas.length; i++) thetas[i] += shift;
+        if (ri === 0) {
+          // Use the geometric angular midpoint of the outer loop's span rather than a vertex-density-biased
+          // mean so holes near the far end of a >180° cylindrical face are not wrapped into the wrong ±2π period (#5037).
+          outerCenterTheta = 0.5 * (minTh + maxTh);
+          unwrappedRings.push(ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY));
+        } else {
+          const ringMid = 0.5 * (minTh + maxTh);
+          const baseShift = TAU_C * Math.round((outerCenterTheta - ringMid) / TAU_C);
+          if (baseShift !== 0) for (let i = 0; i < thetas.length; i++) thetas[i] += baseShift;
+          let ringUV: XY[] = ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY);
+          const outerRing = unwrappedRings[0];
+          if (outerRing && outerRing.length >= 3) {
+            const countInside = (uShift: number): number => {
+              let count = 0;
+              for (let i = 0; i < ringUV.length; i++) {
+                if (pointInRing2D([ringUV[i][0] + uShift, ringUV[i][1]], outerRing)) count++;
+              }
+              return count;
+            };
+            let bestK = 0;
+            let bestCount = countInside(0);
+            if (bestCount < ringUV.length) {
+              const periodU = r * TAU_C;
+              for (const k of [-1, 1, -2, 2]) {
+                const c = countInside(k * periodU);
+                if (c > bestCount) {
+                  bestCount = c;
+                  bestK = k;
+                  if (bestCount === ringUV.length) break;
+                }
+              }
+              if (bestK !== 0) {
+                const du = bestK * periodU;
+                ringUV = ringUV.map(([u, v]) => [u + du, v] as XY);
+              }
+            }
+          }
+          unwrappedRings.push(ringUV);
         }
-        unwrappedRings.push(ring.map((p, i) => [r * thetas[i], dot(sub(p, frame0.c), frame0.a)] as XY));
       } else {
         // Non-zero winding loop without explicit seam: fall back to default chart.
         unwrappedRings.push(ring.map(p => frame0.uv(p)));
@@ -191,7 +235,15 @@ export function cylinderTriangles(face: Brep['faces'][number], frame0: CylinderF
   // samples along a straight run are never convex ears, so no zero-area triangles).
   let off = 0; const ringsUV = rings.map(r => { const out = uv.slice(off, off + r.length).map(flat); off += r.length; return out; });
   const uWidth = (a: XY, b: XY, c: XY) => Math.max(a[0], b[0], c[0]) - Math.min(a[0], b[0], c[0]);
-  const rawTris = triangulatePolygon(ringsUV[0], ringsUV.slice(1), uWidth, false, capacity, face.id);
+  let rawTris: [number, number, number][] | null;
+  try {
+    rawTris = triangulatePolygon(ringsUV[0], ringsUV.slice(1), uWidth, false, capacity, face.id);
+  } catch (e) {
+    if (e instanceof BrepError && e.code === 'GEOMETRY' && e.message.includes('hole is not inside')) {
+      return { crossingRings: ringsUV };
+    }
+    throw e;
+  }
   if (!rawTris) {
     return { crossingRings: ringsUV };
   }

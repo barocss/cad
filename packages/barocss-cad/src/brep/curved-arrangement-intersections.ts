@@ -204,7 +204,18 @@ export function intersectSegments(s: CurveSegment2, t: CurveSegment2, eps: numbe
         if (Math.abs(den) < 1e-300) continue;
         const ex = rx - px, ey = ry - py;
         const a = (ex * d2y - ey * d2x) / den, b = (ex * d1y - ey * d1x) / den;
-        if (a < -0.25 || a > 1.25 || b < -0.25 || b > 1.25) continue;
+        if (a < -0.25 || a > 1.25 || b < -0.25 || b > 1.25) {
+          // When one curve's chords are much longer than the other's (e.g. a full-turn quartic
+          // against a short trimmed boundary edge), the longer chord's sagitta can push the linear
+          // chord intersection past [-0.25, 1.25] in the shorter chord's parameter units (#5032).
+          // Accept if the overshoot in actual 2D distance stays within 25% of the longer chord.
+          const aOut = a < 0 ? -a : a > 1 ? a - 1 : 0;
+          const bOut = b < 0 ? -b : b > 1 ? b - 1 : 0;
+          const lenA2 = d1x * d1x + d1y * d1y;
+          const lenB2 = d2x * d2x + d2y * d2y;
+          const maxLen2 = lenA2 > lenB2 ? lenA2 : lenB2;
+          if (aOut * aOut * lenA2 > 0.0625 * maxLen2 || bOut * bOut * lenB2 > 0.0625 * maxLen2) continue;
+        }
         let u = (i + Math.min(1, Math.max(0, a))) / ns, v = (j + Math.min(1, Math.max(0, b))) / nt;
         const fromEnd = u === 1 || v === 1;
         for (let it = 0; it < 30; it++) {
