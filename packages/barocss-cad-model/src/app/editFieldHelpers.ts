@@ -156,7 +156,12 @@ export function holeEndField(index: number): EditField {
       const hole = editableHoleEnd(nodes, index);
       if (!hole || (value !== 'through' && value !== 'blind') || (hole.depth === undefined ? 'through' : 'blind') === value) return [...nodes];
       const next = { ...hole };
-      if (value === 'blind') next.depth = 6; else delete next.depth;
+      if (value === 'blind') {
+        next.depth = 6;
+        if (hole.plane && !hole.fromObject) next.fromObject = { plane: hole.plane };
+      } else {
+        delete next.depth;
+      }
       return nodes.map((node, i) => i === index ? next : node);
     },
   };

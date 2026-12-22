@@ -271,7 +271,7 @@ export function editFields(
           const val = f.get(n, createDimContext(params));
           return Number.isFinite(val) ? f.set(n, val, createDimContext(params)) : null;
         }
-        if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
+        if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'circular-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
           || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
         if (n[i]?.kind === 'fill-feature-pattern' && (f.key === 'anchorX' || f.key === 'anchorY')) return null;
         if (n[i]?.kind === 'extrude' && f.key === 'draft' && isSketchAnchoredCut(n, i)) return null;
@@ -293,7 +293,7 @@ export function editFields(
         return setAt(base, probed.at1, dim) as ModelNode[];
       },
       bind: (n: Nodes, name: string, optionScale = 1) => {
-        if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
+        if (((n[i]?.kind === 'linear-feature-pattern' || n[i]?.kind === 'circular-feature-pattern' || n[i]?.kind === 'curve-feature-pattern') && f.key === 'count')
           || ((n[i]?.kind === 'rectangular-feature-pattern' || n[i]?.kind === 'fill-feature-pattern') && (f.key === 'count' || f.key === 'count2'))) return null;
         if (n[i]?.kind === 'fill-feature-pattern' && (f.key === 'anchorX' || f.key === 'anchorY')) return null;
         if (n[i]?.kind === 'extrude' && f.key === 'draft' && isSketchAnchoredCut(n, i)) return null;

@@ -21,7 +21,7 @@ export function duplicateBody(doc: StudioDoc, body: BodyRef, offset: [number, nu
     // A copied Revolve shares its earlier axis source unless its body graph already copies that source.
     const next = node.kind === 'extrude' && node.cutDepth === 'through'
       ? usesOf(node, nodes)
-      : (node.kind === 'linear-feature-pattern' || node.kind === 'rectangular-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
+      : (node.kind === 'linear-feature-pattern' || node.kind === 'circular-feature-pattern' || node.kind === 'rectangular-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
         ? usesOf(node, nodes)
         : parentsOf(node);
     stack.push(...next);

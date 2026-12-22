@@ -188,9 +188,37 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
 
 /** A hole's centre (a puck on its face) and diameter (an arrow at the rim), where it goes in. */
 function holeHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): HandleSpec[] {
-  const h = nodes[index] as Extract<ModelNode, { kind: 'hole' }>, axis = h.axis ?? 'z', k = 'xyz'.indexOf(axis);
-  const [a, b] = ({ z: [0, 1], x: [1, 2], y: [0, 2] } as const)[axis], c = h.center.map(num), r = num(h.radius);
+  const h = nodes[index] as Extract<ModelNode, { kind: 'hole' }>;
+  const c = h.center.map(num), r = num(h.radius);
   if (![...c, r].every(Number.isFinite)) return [];
+  if (h.plane) {
+    const p = h.plane;
+    const nLen = Math.hypot(p.normal[0], p.normal[1], p.normal[2]) || 1;
+    const xLen = Math.hypot(p.xAxis[0], p.xAxis[1], p.xAxis[2]) || 1;
+    const n: V3 = [p.normal[0] / nLen, p.normal[1] / nLen, p.normal[2] / nLen];
+    const u: V3 = [p.xAxis[0] / xLen, p.xAxis[1] / xLen, p.xAxis[2] / xLen];
+    const vRaw: V3 = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+    const vLen = Math.hypot(vRaw[0], vRaw[1], vRaw[2]) || 1;
+    const v: V3 = [vRaw[0] / vLen, vRaw[1] / vLen, vRaw[2] / vLen];
+    const pt = (cu: number, cv: number, depthOff = 0): V3 => [
+      p.origin[0] + u[0] * cu + v[0] * cv - n[0] * depthOff,
+      p.origin[1] + u[1] * cu + v[1] * cv - n[1] * depthOff,
+      p.origin[2] + u[2] * cu + v[2] * cv - n[2] * depthOff,
+    ];
+    const out: HandleSpec[] = [
+      { key: 'c0', at: pt(c[0], c[1]), dir: u, pair: { key: 'c1', dir: v } },
+      { key: 'dia', at: pt(c[0] + r, c[1]), dir: u, scale: 2, min: 0.5, step: 0.5 },
+    ];
+    if (h.depth !== undefined) {
+      const depth = num(h.depth);
+      if (Number.isFinite(depth)) {
+        out.push({ key: 'depth', at: pt(c[0], c[1], depth), dir: [-n[0], -n[1], -n[2]], min: 0.5, step: 0.5 });
+      }
+    }
+    return out;
+  }
+  const axis = h.axis ?? 'z', k = 'xyz'.indexOf(axis);
+  const [a, b] = ({ z: [0, 1], x: [1, 2], y: [0, 2] } as const)[axis];
   const entry = h.face ? namedHoleEntry(ctx.doc, index) : undefined;
   if (h.face && !h.side && !entry) return [];
   const side = h.side ?? entry?.side ?? 'max';

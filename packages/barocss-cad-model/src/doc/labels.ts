@@ -384,6 +384,7 @@ export function featureLabel(node: ModelNode, index: number, nodes: readonly Mod
     case 'linear-pattern': return `Pattern ×${node.count}`;
     case 'linear-span-pattern': return `Pattern ×${node.count} · span ${n(node.span)}`;
     case 'linear-feature-pattern': return `Cut pattern ×${node.count}`;
+    case 'circular-feature-pattern': return `Circular pattern ×${node.count}`;
     case 'fill-feature-pattern': return `Fill cut pattern ${node.count} × ${node.count2}`;
     case 'curve-feature-pattern': return `Path cut pattern ×${node.count}`;
     case 'curve-body-pattern': return node.spacingMode === 'count' ? `Curve pattern ×${node.count ?? 1}`

@@ -35,7 +35,8 @@ import { profileReliefCommand } from './profileReliefCommand';
 import { fastenerCommand } from './fasteners';
 import { mountCommand } from './mounts';
 import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows';
-import { HOLE_PLANE, type HolePattern } from '../doc/types';
+import { HOLE_PLANE, type DocPlane, type HolePattern } from '../doc/types';
+import { resolveHoleSupportPlane, type HoleFaceInput } from './tangentPlaneHole';
 import { withNode } from '../doc/graph';
 import { evaluateDoc } from '../engine/evaluate';
 import { shellCommand } from './shellCommand';
@@ -46,7 +47,216 @@ import { coded, refusal } from '../engine/refusal';
 import { decodeDraftPullValue, draftAngle2, draftInputs, draftNeutral, draftNeutralDefault, draftNeutralStep, draftPulls, encodeDraftPullVector } from './draftInputs';
 import { holeCircleCentreProblem, holeRowSpacingProblem } from './holePatternInput';
 import type { Vec3 as V3 } from '../doc/refTypes';
+import type { BodyResult } from '../engine/evaluate';
 import { type Values, type Command, type HandleSpec, ok, no, r1 } from './commandsTypesAndContext';
+
+type CurvedHoleFrame = {
+  readonly plane: DocPlane;
+  readonly uAxis: V3;
+  readonly vAxis: V3;
+  readonly normal: V3;
+  readonly faceKind: HoleFaceInput['kind'];
+};
+
+function holeUnit3(v: readonly number[]): V3 | null {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  if (!Number.isFinite(l) || l <= 1e-9) return null;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function holeCross3(a: readonly number[], b: readonly number[]): V3 {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function holeRotateAroundAxis(v: readonly number[], axisUnit: readonly number[], deg: number): V3 {
+  if (!Number.isFinite(deg) || Math.abs(deg) <= 1e-12) return [v[0], v[1], v[2]];
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.cos(rad), s = Math.sin(rad), t = 1 - c;
+  const [ux, uy, uz] = axisUnit;
+  const [vx, vy, vz] = v;
+  const d = ux * vx + uy * vy + uz * vz;
+  const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+  return [
+    vx * c + cx * s + ux * d * t,
+    vy * c + cy * s + uy * d * t,
+    vz * c + cz * s + uz * d * t,
+  ];
+}
+
+function sampleFaceVertex(
+  body: BodyResult,
+  faceIndex: number,
+  pick?: readonly [number, number, number],
+  axisRef?: { readonly c: readonly number[]; readonly a: readonly number[] },
+): { point: V3; normal: V3 } | null {
+  const m = body.mesh;
+  const P = m.positions, N = m.normals, fov = m.faceOfVertex;
+  let bestPoint: V3 | null = null;
+  let bestNormal: V3 | null = null;
+  let bestScore = Infinity;
+
+  let midS = 0;
+  if (!pick && axisRef) {
+    let tMin = Infinity, tMax = -Infinity;
+    for (let i = 0; i < fov.length; i++) {
+      if (fov[i] !== faceIndex) continue;
+      const s = (P[3 * i] - axisRef.c[0]) * axisRef.a[0]
+        + (P[3 * i + 1] - axisRef.c[1]) * axisRef.a[1]
+        + (P[3 * i + 2] - axisRef.c[2]) * axisRef.a[2];
+      if (s < tMin) tMin = s;
+      if (s > tMax) tMax = s;
+    }
+    if (Number.isFinite(tMin) && Number.isFinite(tMax)) midS = 0.5 * (tMin + tMax);
+  }
+
+  for (let i = 0; i < fov.length; i++) {
+    if (fov[i] !== faceIndex) continue;
+    const nUnit = holeUnit3([N[3 * i], N[3 * i + 1], N[3 * i + 2]]);
+    if (!nUnit) continue;
+    const pt: V3 = [P[3 * i], P[3 * i + 1], P[3 * i + 2]];
+    let score: number;
+    if (pick) {
+      const dx = pt[0] - pick[0], dy = pt[1] - pick[1], dz = pt[2] - pick[2];
+      score = dx * dx + dy * dy + dz * dz;
+    } else if (axisRef) {
+      const s = (pt[0] - axisRef.c[0]) * axisRef.a[0]
+        + (pt[1] - axisRef.c[1]) * axisRef.a[1]
+        + (pt[2] - axisRef.c[2]) * axisRef.a[2];
+      score = Math.abs(s - midS) - 1e-4 * pt[0];
+    } else {
+      score = -pt[0];
+    }
+    if (score < bestScore) {
+      bestScore = score;
+      bestPoint = pt;
+      bestNormal = nUnit;
+    }
+  }
+  return bestPoint && bestNormal ? { point: bestPoint, normal: bestNormal } : null;
+}
+
+function resolveCurvedHolePlane(
+  body: BodyResult,
+  faceIndex: number,
+  pick?: readonly [number, number, number],
+  angleDeg = 0,
+): CurvedHoleFrame | null {
+  const face = body.mesh.faces[faceIndex];
+  if (!face || face.kind === 'plane') return null;
+
+  if (face.exact?.kind === 'cylinder') {
+    const axis = holeUnit3(face.exact.a);
+    if (!axis || !(face.exact.r > 1e-9)) return null;
+    const c = face.exact.c;
+    const r = face.exact.r;
+    let input: HoleFaceInput;
+    if (pick) {
+      const dx = pick[0] - c[0], dy = pick[1] - c[1], dz = pick[2] - c[2];
+      const proj = dx * axis[0] + dy * axis[1] + dz * axis[2];
+      const rx = dx - axis[0] * proj, ry = dy - axis[1] * proj, rz = dz - axis[2] * proj;
+      const rUnit = holeUnit3([rx, ry, rz]);
+      if (rUnit) {
+        const rRot = holeRotateAroundAxis(rUnit, axis, angleDeg);
+        const axPt: V3 = [c[0] + axis[0] * proj, c[1] + axis[1] * proj, c[2] + axis[2] * proj];
+        const pickPoint: V3 = [axPt[0] + rRot[0] * r, axPt[1] + rRot[1] * r, axPt[2] + rRot[2] * r];
+        input = { kind: 'cylinder', axisOrigin: c, axisDirection: axis, radiusMM: r, pickPoint };
+      } else {
+        const fallback: V3 = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const fDot = fallback[0] * axis[0] + fallback[1] * axis[1] + fallback[2] * axis[2];
+        const baseRadial = holeUnit3([fallback[0] - axis[0] * fDot, fallback[1] - axis[1] * fDot, fallback[2] - axis[2] * fDot]);
+        if (!baseRadial) return null;
+        const rRot = holeRotateAroundAxis(baseRadial, axis, angleDeg);
+        const cProj = (face.centroid[0] - c[0]) * axis[0] + (face.centroid[1] - c[1]) * axis[1] + (face.centroid[2] - c[2]) * axis[2];
+        const axOrigin: V3 = [c[0] + axis[0] * cProj, c[1] + axis[1] * cProj, c[2] + axis[2] * cProj];
+        input = { kind: 'cylinder', axisOrigin: axOrigin, axisDirection: axis, radiusMM: r, radialHint: rRot };
+      }
+    } else {
+      const fallback: V3 = Math.abs(axis[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      const fDot = fallback[0] * axis[0] + fallback[1] * axis[1] + fallback[2] * axis[2];
+      const baseRadial = holeUnit3([fallback[0] - axis[0] * fDot, fallback[1] - axis[1] * fDot, fallback[2] - axis[2] * fDot]);
+      if (!baseRadial) return null;
+      const rRot = holeRotateAroundAxis(baseRadial, axis, angleDeg);
+      const cProj = (face.centroid[0] - c[0]) * axis[0] + (face.centroid[1] - c[1]) * axis[1] + (face.centroid[2] - c[2]) * axis[2];
+      const axOrigin: V3 = [c[0] + axis[0] * cProj, c[1] + axis[1] * cProj, c[2] + axis[2] * cProj];
+      input = { kind: 'cylinder', axisOrigin: axOrigin, axisDirection: axis, radiusMM: r, radialHint: rRot };
+    }
+    const res = resolveHoleSupportPlane(input);
+    if (!res.ok) return null;
+    const flip = face.exact.out === -1 ? -1 : 1;
+    const normal: V3 = [res.plane.normal[0] * flip, res.plane.normal[1] * flip, res.plane.normal[2] * flip];
+    // Orient xAxis circumferentially so local Y (vAxis = normal × xAxis) aligns with the cylinder axis.
+    const xAxis = holeUnit3(holeCross3(axis, normal));
+    if (!xAxis) return null;
+    const vAxis = holeUnit3(holeCross3(normal, xAxis));
+    if (!vAxis) return null;
+    const origin: V3 = [res.plane.origin[0], res.plane.origin[1], res.plane.origin[2]];
+    return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'cylinder' };
+  }
+
+  if (!face.exact && !face.revolutionAxis && typeof face.radius === 'number' && face.radius > 1e-9) {
+    const sample = sampleFaceVertex(body, faceIndex, pick);
+    if (!sample) return null;
+    const center: V3 = [
+      sample.point[0] - sample.normal[0] * face.radius,
+      sample.point[1] - sample.normal[1] * face.radius,
+      sample.point[2] - sample.normal[2] * face.radius,
+    ];
+    let pt: V3 = pick ? [pick[0], pick[1], pick[2]] : sample.point;
+    if (Number.isFinite(angleDeg) && Math.abs(angleDeg) > 1e-12) {
+      const rel: V3 = [pt[0] - center[0], pt[1] - center[1], pt[2] - center[2]];
+      const rotAxis: V3 = Math.abs(sample.normal[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+      const rotRel = holeRotateAroundAxis(rel, rotAxis, angleDeg);
+      pt = [center[0] + rotRel[0], center[1] + rotRel[1], center[2] + rotRel[2]];
+    }
+    const res = resolveHoleSupportPlane({ kind: 'sphere', center, radiusMM: face.radius, pickPoint: pt });
+    if (!res.ok) return null;
+    const origin: V3 = [res.plane.origin[0], res.plane.origin[1], res.plane.origin[2]];
+    const normal: V3 = [res.plane.normal[0], res.plane.normal[1], res.plane.normal[2]];
+    const xAxis: V3 = [res.plane.uAxis[0], res.plane.uAxis[1], res.plane.uAxis[2]];
+    const vAxis: V3 = [res.plane.vAxis[0], res.plane.vAxis[1], res.plane.vAxis[2]];
+    return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'sphere' };
+  }
+
+  if (!face.exact && face.revolutionAxis) {
+    const axis = holeUnit3(face.revolutionAxis.a);
+    if (!axis) return null;
+    const sample = sampleFaceVertex(body, faceIndex, pick, { c: face.revolutionAxis.c, a: axis });
+    if (!sample) return null;
+    let pt: V3 = pick ? [pick[0], pick[1], pick[2]] : sample.point;
+    let sn: V3 = sample.normal;
+    if (Number.isFinite(angleDeg) && Math.abs(angleDeg) > 1e-12) {
+      const c = face.revolutionAxis.c;
+      const rotRel = holeRotateAroundAxis([pt[0] - c[0], pt[1] - c[1], pt[2] - c[2]], axis, angleDeg);
+      pt = [c[0] + rotRel[0], c[1] + rotRel[1], c[2] + rotRel[2]];
+      sn = holeRotateAroundAxis(sn, axis, angleDeg);
+    }
+    const res = resolveHoleSupportPlane({ kind: 'cone', pickPoint: pt, surfaceNormal: sn });
+    if (!res.ok) return null;
+    const origin: V3 = [res.plane.origin[0], res.plane.origin[1], res.plane.origin[2]];
+    const normal: V3 = [res.plane.normal[0], res.plane.normal[1], res.plane.normal[2]];
+    const xAxis: V3 = [res.plane.uAxis[0], res.plane.uAxis[1], res.plane.uAxis[2]];
+    const vAxis: V3 = [res.plane.vAxis[0], res.plane.vAxis[1], res.plane.vAxis[2]];
+    return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'cone' };
+  }
+
+  if (pick) {
+    const sample = sampleFaceVertex(body, faceIndex, pick);
+    if (!sample) return null;
+    const res = resolveHoleSupportPlane({ kind: 'freeform', pickPoint: pick, surfaceNormal: sample.normal });
+    if (!res.ok) return null;
+    const origin: V3 = [res.plane.origin[0], res.plane.origin[1], res.plane.origin[2]];
+    const normal: V3 = [res.plane.normal[0], res.plane.normal[1], res.plane.normal[2]];
+    const xAxis: V3 = [res.plane.uAxis[0], res.plane.uAxis[1], res.plane.uAxis[2]];
+    const vAxis: V3 = [res.plane.vAxis[0], res.plane.vAxis[1], res.plane.vAxis[2]];
+    return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'freeform' };
+  }
+
+  return null;
+}
 import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_HOLE_TILTED, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES, NO_FILLET_SHEET } from './commandsFieldSchemas';
 
@@ -141,18 +351,36 @@ export const coreModelingAndBlendCommands: Command[] = [
   fastenerCommand,
   mountCommand,
   {
-    id: 'hole', label: 'Hole', icon: 'cad-hole', hint: 'A round hole into a flat face: through, to a depth, counterbored, countersunk or tapped', shortcut: 'H', group: 'create', keywords: 'drill bore through side cross counterbore blind countersink countersunk csk tapped thread tap',
+    id: 'hole', label: 'Hole', icon: 'cad-hole', hint: 'A round hole into a flat or curved face: through, to a depth, counterbored, countersunk or tapped', shortcut: 'H', group: 'create', keywords: 'drill bore through side cross counterbore blind countersink countersunk csk tapped thread tap curved tangent',
     available: ctx => {
       if (ctx.selection.faces.length === 0) return NO_HOLE_NO_FACE;
       if (ctx.selection.faces.length > 1) return NO_HOLE_MULTI_FACE;
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
       if (body.topology?.kind === 'sheet') return NO_HOLE_SHEET;
-      if (face.kind !== 'plane') return NO_HOLE_NOT_FLAT;
+      if (face.kind !== 'plane') {
+        return resolveCurvedHolePlane(body, f.face, ctx.pick) ? ok : NO_HOLE_NOT_FLAT;
+      }
       if (!holeAxis(face.normal)) return NO_HOLE_TILTED;
       return ok;
     },
     fields: ctx => {
-      const f = ctx.selection.faces[0], { axis, side } = holeAxis(ctx.bodies[f.body].mesh.faces[f.face].normal)!, [a, b] = HOLE_PLANE[axis];
+      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
+      const flat = face.kind === 'plane' ? holeAxis(face.normal) : null;
+      if (!flat) {
+        return [{ key: 'type', label: 'Type', kind: 'choice', options: HOLE_TYPE_BASE_OPTIONS },
+          { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
+          { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
+          { key: 'tend', label: 'Ends', kind: 'choice', options: HOLE_TEND_OPTIONS, when: v => v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink' },
+          { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind') },
+          { key: 'csd', label: 'Countersink Ø', kind: 'mm', min: 1, when: v => v.type === 'countersink' },
+          { key: 'csa', label: 'Countersink angle', kind: 'deg', min: 30, max: 150, step: 1, when: v => v.type === 'countersink' },
+          { key: 'cd', label: 'Counterbore Ø', kind: 'mm', min: 1, when: v => v.type === 'counterbore' },
+          { key: 'ch', label: 'Counterbore depth', kind: 'mm', min: 0.5, when: v => v.type === 'counterbore' },
+          { key: 'angleDeg', label: 'Angle', kind: 'deg', min: -360, max: 360, step: 15 },
+          { key: 'x', label: 'Tangent offset', kind: 'mm' },
+          { key: 'y', label: 'Axial offset', kind: 'mm' }];
+      }
+      const { axis, side } = flat, [a, b] = HOLE_PLANE[axis];
       return [{ key: 'type', label: 'Type', kind: 'choice', options: axis === 'z' && side === 'max' ? HOLE_TYPE_WITH_DRILL_OPTIONS : HOLE_TYPE_BASE_OPTIONS },
         { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
         { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
@@ -169,8 +397,11 @@ export const coreModelingAndBlendCommands: Command[] = [
         { key: 'cd', label: 'Counterbore Ø', kind: 'mm', min: 1, when: v => v.type === 'counterbore' }, { key: 'ch', label: 'Counterbore depth', kind: 'mm', min: 0.5, when: v => v.type === 'counterbore' },
         { key: 'x', label: 'Centre ' + a.toUpperCase(), kind: 'mm' }, { key: 'y', label: 'Centre ' + b.toUpperCase(), kind: 'mm' }];
     },
-    defaults: ctx => {
+    defaults: (ctx): Values => {
       const f = ctx.selection.faces[0]; const body = ctx.bodies[f.body]; const face = body.mesh.faces[f.face];
+      if (face.kind !== 'plane') {
+        return { type: 'through', d: 6, depth: 6, drillDepth: 6, pointAngle: 118, cd: 10, ch: 3, csd: 12, csa: 90, thread: 'M6', tend: 'through', angleDeg: 0, x: 0, y: 0, pat: 'one', pn: 4, pa: 10, pb: 0, qa: 0, qb: 0 };
+      }
       const [a, b] = HOLE_PLANE[holeAxis(face.normal)!.axis].map(k => 'xyz'.indexOf(k));
       const [px, py] = ctx.pick ? [ctx.pick[a], ctx.pick[b]] : smartHoleCenter2D(body.mesh, f.face, a, b);
       const snap = ctx.pick && typeof ctx.holeSnapStep === 'number' && Number.isFinite(ctx.holeSnapStep) && ctx.holeSnapStep >= 0
@@ -207,7 +438,65 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     // The centre (a puck that slides it on the face) and the diameter, at the rim along the face's first axis.
     handles: (ctx, v) => {
-      const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face], h = holeAxis(face.normal); if (!h) return [];
+      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
+      if (face.kind !== 'plane') {
+        const curved = resolveCurvedHolePlane(body, f.face, ctx.pick, Number(v.angleDeg ?? 0));
+        if (!curved) return [];
+        const { plane, uAxis, vAxis, normal } = curved;
+        const xOff = Number(v.x ?? 0), yOff = Number(v.y ?? 0), d = Number(v.d ?? 6);
+        const centre: V3 = [
+          plane.origin[0] + uAxis[0] * xOff + vAxis[0] * yOff,
+          plane.origin[1] + uAxis[1] * xOff + vAxis[1] * yOff,
+          plane.origin[2] + uAxis[2] * xOff + vAxis[2] * yOff,
+        ];
+        const rim: V3 = [
+          centre[0] + uAxis[0] * (d / 2),
+          centre[1] + uAxis[1] * (d / 2),
+          centre[2] + uAxis[2] * (d / 2),
+        ];
+        const down: V3 = [-normal[0], -normal[1], -normal[2]];
+        const deep = (key: string, by: number, off: number): HandleSpec => ({
+          key,
+          at: [
+            centre[0] + down[0] * by + uAxis[0] * off,
+            centre[1] + down[1] * by + uAxis[1] * off,
+            centre[2] + down[2] * by + uAxis[2] * off,
+          ],
+          dir: [...down],
+          min: 0.5,
+          step: 0.5,
+        });
+        const out: HandleSpec[] = [
+          { key: 'x', at: centre, dir: [...uAxis], pair: { key: 'y', dir: [...vAxis] } },
+          { key: 'd', at: rim, dir: [...uAxis], scale: 2, min: 0.5, step: 0.5 },
+        ];
+        if (v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind')) {
+          out.push(deep('depth', Number(v.depth ?? 6), 0));
+        }
+        if (v.type === 'countersink') {
+          const csd = Number(v.csd ?? 12);
+          out.push({
+            key: 'csd',
+            at: [centre[0] - uAxis[0] * (csd / 2), centre[1] - uAxis[1] * (csd / 2), centre[2] - uAxis[2] * (csd / 2)],
+            dir: [-uAxis[0], -uAxis[1], -uAxis[2]],
+            scale: 2, min: 1, step: 0.5,
+          });
+        }
+        if (v.type === 'counterbore') {
+          const cd = Number(v.cd ?? 10), ch = Number(v.ch ?? 3);
+          out.push(
+            {
+              key: 'cd',
+              at: [centre[0] - uAxis[0] * (cd / 2), centre[1] - uAxis[1] * (cd / 2), centre[2] - uAxis[2] * (cd / 2)],
+              dir: [-uAxis[0], -uAxis[1], -uAxis[2]],
+              scale: 2, min: 1, step: 0.5,
+            },
+            deep('ch', ch, -(cd + d) / 4),
+          );
+        }
+        return out;
+      }
+      const h = holeAxis(face.normal); if (!h) return [];
       const [a, b] = HOLE_PLANE[h.axis].map(k => 'xyz'.indexOf(k)), at: [number, number, number] = [...face.centroid] as [number, number, number], dir: [number, number, number] = [0, 0, 0];
       at[a] = Number(v.x) + Number(v.d) / 2; at[b] = Number(v.y); dir[a] = 1;
       const centre: [number, number, number] = [...at], dir2: [number, number, number] = [0, 0, 0]; centre[a] = Number(v.x); dir2[b] = 1;
@@ -225,7 +514,7 @@ export const coreModelingAndBlendCommands: Command[] = [
       return out;
     },
     build: (ctx, v) => {
-      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], picked = body.mesh.faces[f.face], { axis, side } = holeAxis(picked.normal)!;
+      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], picked = body.mesh.faces[f.face];
       // Through by default; the side, and the picked face by name (D148: depths and countersinks from its plane, wherever it
       // sits in the body — a boss's top inside a shell), are kept so a later depth edit drills in from that face. A
       // counterbore is a second, wider hole to its depth on the same centre.
@@ -247,6 +536,37 @@ export const coreModelingAndBlendCommands: Command[] = [
         }
         return nextDoc;
       };
+      if (picked.kind !== 'plane') {
+        const angleDeg = v.angleDeg === undefined ? 0 : Number(v.angleDeg);
+        const curved = resolveCurvedHolePlane(body, f.face, ctx.pick, Number.isFinite(angleDeg) ? angleDeg : 0);
+        if (!curved) throw refusal('VALUE', 'Could not resolve a tangent plane on the selected curved face.');
+        if (v.type === 'blind-drill') throw refusal('VALUE', 'Select a flat +Z top face for blind drill point holes.');
+        if (v.type === 'counterbore' && !(Number(v.cd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The counterbore must be wider than the hole.');
+        if (v.type === 'countersink' && !(Number(v.csd) > Number(v.d))) throw refusal('HOLE_SIZE', 'The countersink must be wider than the hole.');
+        const csa = v.csa === undefined ? 90 : Number(v.csa);
+        if (v.type === 'countersink' && !(Number.isFinite(csa) && csa > 0 && csa < 180)) throw refusal('HOLE_SIZE', 'The countersink angle must be strictly between 0° and 180°.');
+        const cskDepth = v.type === 'countersink' ? (Number(v.csd) - Number(v.d)) / (2 * Math.tan((csa * Math.PI) / 360)) : 0;
+        if (v.type === 'tapped' && !fastenerSizesOf(ctx.doc)[String(v.thread)]) throw coded('FASTENER_SIZE_ROW', noSizeRow(String(v.thread)));
+        const tapped = v.type === 'tapped' && fastenerSizesOf(ctx.doc)[String(v.thread)];
+        const blind = v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind');
+        if (v.type === 'counterbore' && blind && !(Number(v.depth) > Number(v.ch))) throw refusal('HOLE_SIZE', 'The hole depth must be greater than the counterbore depth.');
+        if (v.type === 'countersink' && blind && !(Number(v.depth) > cskDepth)) throw refusal('HOLE_SIZE', `The hole depth must be greater than the ${csa}° countersink depth.`);
+        const needsFromPlane = blind || v.type === 'counterbore' || v.type === 'countersink';
+        const doc = withNode(ctx.doc, {
+          kind: 'hole',
+          parent: refOf(body),
+          center: [Number(v.x ?? 0), Number(v.y ?? 0)] as [number, number],
+          radius: Number(v.d) / 2,
+          plane: curved.plane,
+          ...(needsFromPlane ? { fromObject: { plane: curved.plane } } : {}),
+          ...(blind ? { depth: Number(v.depth) } : {}),
+          ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}),
+          ...(v.type === 'counterbore' ? { counterbore: { diameter: Number(v.cd), depth: Number(v.ch) } } : {}),
+          ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}),
+        });
+        return verifyHole(doc, doc.nodes.length - 1);
+      }
+      const { axis, side } = holeAxis(picked.normal)!;
       const at = { center: [Number(v.x), Number(v.y)] as [number, number], ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: picked.name.split('+')[0] };
       if (v.type === 'blind-drill') {
         if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select a flat +Z top face.');

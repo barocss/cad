@@ -96,14 +96,32 @@ function copySuffixes(seed: Solid | readonly Solid[], source: Solid | readonly S
   return scoped;
 }
 
+function axisAngleRotation(axisDir: Point, deg: number, pivot: Point): { m: BrepAffine['matrix']; o: Point } {
+  const rad = (deg * Math.PI) / 180;
+  const snap = (v: number) => Math.abs(v) < 1e-12 ? 0 : v;
+  const c = snap(Math.cos(rad)), s = snap(Math.sin(rad)), t = 1 - c;
+  const [ux, uy, uz] = axisDir;
+  const m: BrepAffine['matrix'] = [
+    snap(t * ux * ux + c), snap(t * ux * uy - s * uz), snap(t * ux * uz + s * uy),
+    snap(t * ux * uy + s * uz), snap(t * uy * uy + c), snap(t * uy * uz - s * ux),
+    snap(t * ux * uz - s * uy), snap(t * uy * uz + s * ux), snap(t * uz * uz + c),
+  ];
+  const o: Point = [
+    pivot[0] - (m[0] * pivot[0] + m[1] * pivot[1] + m[2] * pivot[2]),
+    pivot[1] - (m[3] * pivot[0] + m[4] * pivot[1] + m[5] * pivot[2]),
+    pivot[2] - (m[6] * pivot[0] + m[7] * pivot[1] + m[8] * pivot[2]),
+  ];
+  return { m, o };
+}
+
 /**
- * Apply patterned feature steps (difference/union/hole/detail) across copy offsets and emit
+ * Apply patterned feature steps (difference/union/hole/detail) across copy transforms and emit
  * a non-fatal diagnostic when copies produce zero volume change or detached bodies.
  */
 function applyFeaturePatternSteps(
   seed: Part,
   steps: readonly PatternStep[],
-  copies: readonly { readonly offset: Point; readonly rawSuffix: string }[],
+  copies: readonly { readonly matrix?: BrepAffine['matrix']; readonly offset: Point; readonly rawSuffix: string }[],
   requestedMultiple: boolean,
   at: string,
   k: TransformHelpers,
@@ -129,9 +147,10 @@ function applyFeaturePatternSteps(
   const suffixes = copySuffixes(seed.solid, steps.map(s => s.solid), at, copies.map(c => c.rawSuffix));
   let current = seed.solid;
   for (let idx = 0; idx < copies.length; idx++) {
+    const matrix = copies[idx].matrix ?? identity;
     const offset = copies[idx].offset, suffix = suffixes[idx];
     for (const step of steps) {
-      current = boolean(current, affine(step.solid, identity, offset, n => `${n}${suffix}`), step.op, at);
+      current = boolean(current, affine(step.solid, matrix, offset, n => `${n}${suffix}`), step.op, at);
     }
   }
   return {
@@ -512,6 +531,33 @@ export function transformOperation(f: CadPartFeature & Record<string, unknown>, 
           else allOut.push(unionAll(copies, at));
         }
         return many(allOut);
+      };
+    }
+    case 'circular-feature-pattern': {
+      const { seed, resolveSteps } = t.cutSource(f.target, f.source, 'linear');
+      const count = integer(f.count, 'count', 1, CadPartLimits.copies);
+      const span = f.span === undefined ? 360 : dim(f.span as CadPartDim, 'span', true);
+      if (!(span > 0 && span <= 360)) fail('PARAMETER', 'circular feature pattern span must be in (0, 360] degrees');
+      const isFull = f.full !== undefined ? Boolean(f.full) : span >= 360;
+      const pivot: Point = f.pivot === undefined ? [0, 0, 0] : xyz(f.pivot as CadPartPoint3, 'pivot');
+      let axisDir: Point;
+      if (f.axisVector !== undefined) {
+        const raw = xyz(f.axisVector as CadPartPoint3, 'axisVector');
+        const len = Math.hypot(raw[0], raw[1], raw[2]);
+        if (!(len > 1e-9)) fail('INPUT', 'circular feature pattern axisVector must have nonzero length');
+        axisDir = [raw[0] / len, raw[1] / len, raw[2] / len];
+      } else {
+        const axis = axisOf(f.axis);
+        axisDir = axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+      }
+      return () => {
+        const copies = Array.from({ length: Math.max(0, count - 1) }, (_, idx) => {
+          const i = idx + 1;
+          const angleDeg = isFull ? (360 * i) / count : (span * i) / (count - 1);
+          const { m, o } = axisAngleRotation(axisDir, angleDeg, pivot);
+          return { matrix: m, offset: o, rawSuffix: String(i) };
+        });
+        return applyFeaturePatternSteps(seed, resolveSteps(at), copies, count > 1, at, k);
       };
     }
     case 'circular-pattern': {
