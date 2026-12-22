@@ -59,7 +59,7 @@ export interface FeatureInvalidCase { id: string; input: CadPartDocument; catego
 export function invalidFeatureInputs(id: FeatureCaseId): FeatureInvalidCase[] {
   const input = featureInput(id);
   const invalid: Record<FeatureCaseId, { feature: string; patch: Record<string, unknown>; category: string; messagePattern: string }> = {
-    mirror: { feature: 'm', patch: { plane: 'invalid' }, category: 'INPUT', messagePattern: 'plane must be xy, xz or yz' },
+    mirror: { feature: 'm', patch: { plane: 'invalid' }, category: 'INPUT', messagePattern: 'plane must be xy, xz, yz, \\{ origin, normal \\}, planeFace, or planeRef' },
     scale: { feature: 'k', patch: { factor: 0 }, category: 'INPUT', messagePattern: 'factor must be a positive number at most 1000' },
     'linear-pattern-touching': { feature: 'p', patch: { spacing: 0 }, category: 'PARAMETER', messagePattern: 'spacing must not be zero' },
     'linear-feature-pattern': { feature: 'repeat', patch: { spacing: 0 }, category: 'PARAMETER', messagePattern: 'spacing must not be zero' },
