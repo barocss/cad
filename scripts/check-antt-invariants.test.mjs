@@ -18,8 +18,9 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'BrepEuler',
     'Lib',
     'Prelude',
+    'RevolveShellAndFeatureDag',
   ]);
-  assert.equal(res.theoremsVerified, 23);
+  assert.equal(res.theoremsVerified, 36);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -28,7 +29,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 50, `expected >= 50 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 70, `expected >= 70 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -81,4 +82,8 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.ok(report.booleanAndDepth.nestedVolumeErrorMm3 < 1e-3);
   assert.ok(report.stitchAndCurvature.stitchedManifoldEdgesVerified >= 60);
   assert.equal(report.stitchAndCurvature.spatialWeldPairsVerified, 500);
+  assert.equal(report.revolveShellAndDag.revolveChecksVerified, 8);
+  assert.equal(report.revolveShellAndDag.shellOpenGenusVerified, 1);
+  assert.ok(report.revolveShellAndDag.lineageEdgesVerified >= 7);
+  assert.equal(report.revolveShellAndDag.patternCountChecksVerified, 5);
 });

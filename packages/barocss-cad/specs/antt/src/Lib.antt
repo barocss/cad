@@ -6,3 +6,4 @@ pub mod BrepEuler
 pub mod BernsteinBounds
 pub mod BooleanAndDepth
 pub mod BooleanStitchAndCurvature
+pub mod RevolveShellAndFeatureDag

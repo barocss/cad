@@ -12,8 +12,8 @@ from barocss-cad-invariants.Prelude use inl, inr, refl, ◌≡◌, ◌⊎◌
 -- ============================================================================
 
 pub record EdgeUse : Type 0 where
-  fwd : ℕ   -- Forward half-edge (coedge) incidences on undirected edge
-  rev : ℕ   -- Reverse half-edge (coedge) incidences on undirected edge
+  pub fwd : ℕ   -- Forward half-edge (coedge) incidences on undirected edge
+  pub rev : ℕ   -- Reverse half-edge (coedge) incidences on undirected edge
 
 abbrev pub ManifoldEdge : EdgeUse → Type 0
 ManifoldEdge e = (e.fwd ≡ 1) × (e.rev ≡ 1)

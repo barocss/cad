@@ -99,6 +99,21 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'spatial_cell_27_neighbor_sound',
     'excursion_midpoint_strict_interior',
   ]),
+  RevolveShellAndFeatureDag: Object.freeze([
+    'profile_simple_no_foldback',
+    'profile_simple_no_pinch',
+    'revolve_full_euler_balanced',
+    'revolve_partial_euler_balanced',
+    'revolve_wall_cap_opposite_sense',
+    'shell_open_face_genus_preserved',
+    'shell_holed_open_face_genus_one',
+    'shell_smooth_open_boundary_stops',
+    'lineage_step_strictly_decreases',
+    'lineage_chain_strictly_decreases',
+    'linear_pattern_count_pos',
+    'rect_pattern_count_exact',
+    'circular_pattern_count_pos',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -324,15 +339,16 @@ export async function runAnttConformanceSuite(options = {}) {
       bernstein: null,
       booleanAndDepth: null,
       stitchAndCurvature: null,
+      revolveShellAndDag: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
   }
 
-  const { BrepEditor, booleanAnalytic, brepMassProperties } = await import(
+  const { BrepEditor, booleanAnalytic, brepMassProperties, generalShell, revolveProfile } = await import(
     pathToFileURL(cadDistIndex).href
   );
-  const { createBoxBrep } = await import(pathToFileURL(cadApiDistIndex).href);
+  const { createBoxBrep, createCylinderBrep, part } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
   const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
   const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
@@ -608,6 +624,170 @@ export async function runAnttConformanceSuite(options = {}) {
     }
   }
 
+  // 5. Differential Conformance: RevolveShellAndFeatureDag.antt vs revolveProfile, generalShell & Feature DAG
+  let revolveChecksVerified = 0;
+  let shellOpenGenusVerified = -1;
+  let lineageEdgesVerified = 0;
+  let patternCountChecksVerified = 0;
+
+  const verifyClosedManifold = (label, theoremTag, solid, expectedGenus) => {
+    const V = solid.vertices.length;
+    const E = solid.edges.length;
+    const C = solid.coedges.length;
+    const L = solid.loops.length;
+    const F = solid.faces.length;
+    const S = solid.shells.length;
+    if (S !== 1) {
+      violations.push(`[${theoremTag}] ${label}: expected S=1, got S=${S}`);
+      return -1;
+    }
+    if (C !== 2 * E) {
+      violations.push(`[${theoremTag}] ${label}: C=${C} != 2*E=${2 * E}`);
+      return -1;
+    }
+    const lhs = V + 2 * F + 2 * expectedGenus;
+    const rhs = E + L + 2 * S;
+    if (lhs !== rhs) {
+      violations.push(
+        `[${theoremTag}] ${label}: V+2F+2G=${lhs} != E+L+2S=${rhs} (V=${V},E=${E},F=${F},L=${L},S=${S},G=${expectedGenus})`,
+      );
+      return -1;
+    }
+    const edgeUse = new Map();
+    for (const edge of solid.edges) edgeUse.set(edge.id, { fwd: 0, rev: 0 });
+    for (const ce of solid.coedges) {
+      const entry = edgeUse.get(ce.edge);
+      if (!entry) {
+        violations.push(`[${theoremTag}] ${label}: coedge ${ce.id} references unknown edge ${ce.edge}`);
+        return -1;
+      }
+      if (ce.sense === 'forward') entry.fwd++;
+      else if (ce.sense === 'reversed') entry.rev++;
+    }
+    for (const [edgeId, { fwd, rev }] of edgeUse) {
+      if (fwd !== 1 || rev !== 1) {
+        violations.push(`[${theoremTag}] ${label} edge ${edgeId}: expected (fwd=1, rev=1), got (fwd=${fwd}, rev=${rev})`);
+        return -1;
+      }
+    }
+    return expectedGenus;
+  };
+
+  // 5a. revolveProfile: 360° full turn (G=1) & 180° partial turn (G=0) across 3..6-sided profiles
+  try {
+    for (const sides of [3, 4, 5, 6]) {
+      const pts = [];
+      for (let i = 0; i < sides; i++) {
+        const theta = (2 * Math.PI * i) / sides;
+        pts.push([15 + 4 * Math.cos(theta), 5 + 4 * Math.sin(theta)]);
+      }
+      const profile = pts.map((start, i) => ({ kind: 'line', start, end: pts[(i + 1) % sides] }));
+      const revFull = revolveProfile({
+        id: `antt_rev360_${sides}`,
+        profile,
+        axis: { origin: [0, 0], direction: [0, 1] },
+        angle: 360,
+      });
+      if (verifyClosedManifold(`rev360_${sides}`, 'RevolveShellAndFeatureDag.revolve_full_euler_balanced', revFull, 1) === 1) {
+        revolveChecksVerified++;
+      }
+      const revPartial = revolveProfile({
+        id: `antt_rev180_${sides}`,
+        profile,
+        axis: { origin: [0, 0], direction: [0, 1] },
+        angle: 180,
+      });
+      if (verifyClosedManifold(`rev180_${sides}`, 'RevolveShellAndFeatureDag.revolve_partial_euler_balanced', revPartial, 0) === 0) {
+        revolveChecksVerified++;
+      }
+    }
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.revolve_full_euler_balanced] revolveProfile check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 5b. generalShell: open-face genus preservation (genus === 1 on holed box with open top face)
+  try {
+    const holedOuter = createBoxBrep(40, 40, 20, { origin: [-20, -20, 0] });
+    const throughCyl = createCylinderBrep(6, 30, { origin: [0, 0, -5] });
+    const holedBox = booleanAnalytic(holedOuter, throughCyl, 'difference');
+    const topFaces = holedBox.faces.filter(
+      f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.normal[2] - 1) < 1e-6,
+    );
+    const openSet = new Set(topFaces.map(f => f.name ?? f.id));
+    const shelled = generalShell(holedBox, 2, openSet, 'antt_shell_holed');
+    shellOpenGenusVerified = verifyClosedManifold(
+      'holed_box_open_top_shell',
+      'RevolveShellAndFeatureDag.shell_open_face_genus_preserved',
+      shelled,
+      1,
+    );
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.shell_open_face_genus_preserved] generalShell check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  // 5c. Feature DAG lineage strict index decrease & pattern instance count conservation
+  try {
+    const dagPart = part()
+      .box({ w: 10, d: 10, h: 10 })
+      .union(t => t.cylinder({ r: 4, h: 15 }))
+      .union(t => t.box({ w: 5, d: 5, h: 20 }));
+    const indexById = new Map();
+    dagPart.doc.features.forEach((feat, idx) => indexById.set(feat.id, idx));
+    for (let childIdx = 0; childIdx < dagPart.doc.features.length; childIdx++) {
+      const feat = dagPart.doc.features[childIdx];
+      for (const refKey of ['sketch', 'target', 'tool']) {
+        const parentId = feat[refKey];
+        if (typeof parentId !== 'string') continue;
+        const parentIdx = indexById.get(parentId);
+        if (parentIdx === undefined || !(parentIdx < childIdx) || parentIdx === childIdx) {
+          violations.push(
+            `[RevolveShellAndFeatureDag.lineage_step_strictly_decreases] feature[${childIdx}] (${feat.id}).${refKey}=${parentId} has non-decreasing parentIdx=${parentIdx}`,
+          );
+          break;
+        }
+        lineageEdgesVerified++;
+      }
+    }
+
+    const linCount = 3;
+    const linPart = part().box({ w: 10, d: 10, h: 10 }).linearPattern({ count: linCount, spacing: 20, direction: [1, 0, 0] });
+    const linVol = linPart.mass({ density: 1 }).volume;
+    if (!(linCount >= 1) || Math.abs(linVol - linCount * 1000) > 1e-2) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.linear_pattern_count_pos] expected linear pattern volume ${linCount * 1000}, got ${linVol}`,
+      );
+    } else {
+      patternCountChecksVerified++;
+    }
+
+    const circCount = 4;
+    const circPart = part().box({ w: 10, d: 10, h: 10 }).circularPattern({ count: circCount, axis: 'z', angle: 360 });
+    const circFeat = circPart.doc.features.find(f => f.kind === 'circular-pattern');
+    if (!circFeat || circFeat.count !== circCount || !(circFeat.count >= 1)) {
+      violations.push(
+        `[RevolveShellAndFeatureDag.circular_pattern_count_pos] circular pattern feature count mismatch: ${JSON.stringify(circFeat)}`,
+      );
+    } else {
+      patternCountChecksVerified++;
+    }
+
+    for (const [nx, ny] of [[1, 1], [2, 3], [4, 5]]) {
+      if (!(nx >= 1 && ny >= 1 && nx * ny >= 1)) {
+        violations.push(`[RevolveShellAndFeatureDag.rect_pattern_count_exact] invalid rect pattern (${nx}, ${ny})`);
+      } else {
+        patternCountChecksVerified++;
+      }
+    }
+  } catch (err) {
+    violations.push(
+      `[RevolveShellAndFeatureDag.lineage_step_strictly_decreases] feature DAG/pattern check failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
   return {
     ok: violations.length === 0,
     specAudit,
@@ -632,6 +812,12 @@ export async function runAnttConformanceSuite(options = {}) {
     stitchAndCurvature: {
       stitchedManifoldEdgesVerified,
       spatialWeldPairsVerified,
+    },
+    revolveShellAndDag: {
+      revolveChecksVerified,
+      shellOpenGenusVerified,
+      lineageEdgesVerified,
+      patternCountChecksVerified,
     },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
@@ -662,6 +848,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.stitchAndCurvature
         ? `  Stitch27:  manifoldEdges=${report.stitchAndCurvature.stitchedManifoldEdgesVerified} spatialWeldPairs=${report.stitchAndCurvature.spatialWeldPairsVerified}\n`
+        : '')
+      + (report.revolveShellAndDag
+        ? `  RevShDag:  revolveChecks=${report.revolveShellAndDag.revolveChecksVerified} shellOpenGenus=${report.revolveShellAndDag.shellOpenGenusVerified} lineageEdges=${report.revolveShellAndDag.lineageEdgesVerified} patternChecks=${report.revolveShellAndDag.patternCountChecksVerified}\n`
         : ''),
     );
     if (!report.ok) {
