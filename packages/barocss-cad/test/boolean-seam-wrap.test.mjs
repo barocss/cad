@@ -396,3 +396,80 @@ test('#5055: mirrored torus union with single cylinder stitches cleanly (seed 11
   const volFine = fineMeshVolume(out);
   assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5055 volume parity: ${volMp} vs ${volFine}`);
 });
+
+test('#5058: single cone frustum union with axis-aligned box near cone asymptote stitches cleanly (seed 12745)', () => {
+  const rawCone = revolveProfile({
+    id: 's12745_p',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [8.71682115085423, 0] },
+      { kind: 'line', start: [5.622355884852327, 20.999188762623817] },
+      { kind: 'line', start: [0, 20.999188762623817] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const cone = transformBrep(rawCone, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, -10.499594381311909, 0] });
+  const r = 1.9122366923606025;
+  const sx = r * 1.8, sy = r * 1.8, sz = 25.650878306478262;
+  const tool = transformBrep(createBoxBrep(sx, sy, sz, { id: 's12745_t0' }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-sx / 2, -sy / 2, -sz / 2] });
+  const sp = 8.966893383534625;
+  const d = [-0.3708566204280921, -0.581118233445274, -0.724408010614252];
+  const inst = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-0.5 * sp * d[0], -0.5 * sp * d[1], -0.5 * sp * d[2]] });
+  const out = booleanAnalytic(cone, inst, 'union', { id: 's12745_u0' });
+  const chk = checkBrep(out, { strict: true });
+  assert.equal(chk.valid, true, `#5058 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.bodies.length, 1);
+  assert.equal(out.shells.length, 1);
+  const volMp = brepMassProperties(out, 1).volume;
+  const volFine = fineMeshVolume(out);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5058 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5059: single unrotated torus union with Z-axis cylinder at equator stitches cleanly (seed 12967)', () => {
+  const torus = makeRevolvedTorus(12.775808295002207, 5.371473392937332, 's12967_p');
+  const h = 36.27206860855222;
+  const tool = transformBrep(createCylinderBrep(2.8086016765795647, h, { id: 's12967_t0' }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -h / 2] });
+  const sp = 6.933423594804481;
+  const d = [-0.6724980125073206, -0.7400966365923292, 0.0018416510053658726];
+  const inst = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-0.5 * sp * d[0], -0.5 * sp * d[1], -0.5 * sp * d[2]] });
+  const out = booleanAnalytic(torus, inst, 'union', { id: 's12967_u0' });
+  const chk = checkBrep(out, { strict: true });
+  assert.equal(chk.valid, true, `#5059 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.bodies.length, 1);
+  assert.equal(out.shells.length, 1);
+  const volMp = brepMassProperties(out, 1).volume;
+  const volFine = fineMeshVolume(out);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5059 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5065: box union cylinder pattern minus box pattern preserves wrapped cylinder seam intervals (seed 16276)', () => {
+  const makeCenteredBox = (sx, sy, sz, id) =>
+    transformBrep(createBoxBrep(sx, sy, sz, { id }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-sx / 2, -sy / 2, -sz / 2] });
+  const makeCenteredCyl = (r, h, id) =>
+    transformBrep(createCylinderBrep(r, h, { id }), { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -h / 2] });
+  let body = makeCenteredBox(27.67178761959076, 20.303031999617815, 14.77610493497923, 's16276_p');
+  const ops = [
+    { count: 2, sp: 4.993009509984404, d: [-0.07949522184208035, 0.4902192084118724, -0.4076564759016037], r: 2.7061385050881652, h: 34.162403374910355, boolOp: 'union', kind: 'cyl' },
+    { count: 3, sp: 8.907764291856438, d: [0.41615651175379753, -0.3208872633986175, -0.35201190831139684], r: 3.1747205653460697, h: 31.39651621878147, boolOp: 'difference', kind: 'box' },
+  ];
+  for (let i = 0; i < ops.length; i++) {
+    const { count, sp, d, r, h, boolOp, kind } = ops[i];
+    const dl = Math.hypot(...d);
+    const baseTool = kind === 'cyl'
+      ? makeCenteredCyl(r, h, `s16276_t${i}`)
+      : makeCenteredBox(r * 1.8, r * 1.8, h, `s16276_t${i}`);
+    for (let k = 0; k < count; k++) {
+      const s = ((k - (count - 1) / 2) * sp) / dl;
+      const inst = transformBrep(baseTool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [s * d[0], s * d[1], s * d[2]] });
+      body = booleanAnalytic(body, inst, boolOp, { id: `s16276_${i}_${k}` });
+    }
+  }
+  const chk = checkBrep(body, { strict: true });
+  assert.equal(chk.valid, true, `#5065 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(body.bodies.length, 1);
+  assert.equal(body.shells.length, 1);
+  const volMp = brepMassProperties(body, 1).volume;
+  const volFine = fineMeshVolume(body);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5065 volume parity: ${volMp} vs ${volFine}`);
+});

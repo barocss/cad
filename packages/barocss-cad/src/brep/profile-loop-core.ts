@@ -465,15 +465,55 @@ function segmentSamples(s: ProfileSegment, step: number): XY[] {
 function sampleLoop(loop: readonly ProfileSegment[], step: number): XY[] { return loop.flatMap(s => segmentSamples(s, step)); }
 
 function checkSimple(loop: readonly ProfileSegment[], tol: number) {
+  const tol2 = tol * tol;
+  // Reject repeated/coincident profile vertices (figure-8 pinch vertices).
+  for (let i = 0; i < loop.length; i++) {
+    const p = loop[i].start;
+    for (let j = i + 1; j < loop.length; j++) {
+      if (dist(p, loop[j].start) <= tol) fail('SELF_INTERSECTION', 'The loop touches itself at a vertex');
+    }
+  }
   const pts = sampleLoop(loop, Math.PI / 18); const n = pts.length;
   const cross = (o: XY, a: XY, b: XY) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const ptSegDistSq = (p: XY, s0: XY, s1: XY): number => {
+    const sx = s1[0] - s0[0], sy = s1[1] - s0[1];
+    const len2 = sx * sx + sy * sy;
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((p[0] - s0[0]) * sx + (p[1] - s0[1]) * sy) / len2)) : 0;
+    const dx = p[0] - (s0[0] + t * sx), dy = p[1] - (s0[1] + t * sy);
+    return dx * dx + dy * dy;
+  };
+  // Reject adjacent 180-degree collinear foldbacks (antiparallel overlap).
+  for (let i = 0; i < n; i++) {
+    const a = pts[i], b = pts[(i + 1) % n], c = pts[(i + 2) % n];
+    const ux = b[0] - a[0], uy = b[1] - a[1];
+    const vx = c[0] - b[0], vy = c[1] - b[1];
+    const lu = Math.hypot(ux, uy), lv = Math.hypot(vx, vy);
+    if (lu > tol && lv > tol && ux * vx + uy * vy < 0) {
+      const cr = Math.abs(ux * vy - uy * vx);
+      if (cr <= tol * Math.max(lu, lv)) fail('SELF_INTERSECTION', 'Adjacent segments fold back onto each other');
+    }
+  }
   for (let i = 0; i < n; i++) {
     const a = pts[i], b = pts[(i + 1) % n];
+    const abMinX = Math.min(a[0], b[0]), abMaxX = Math.max(a[0], b[0]);
+    const abMinY = Math.min(a[1], b[1]), abMaxY = Math.max(a[1], b[1]);
+    const abLen = dist(a, b);
     for (let j = i + 2; j < n; j++) {
       if (i === 0 && j === n - 1) continue;
       const c = pts[j], d = pts[(j + 1) % n];
-      const d1 = cross(c, d, a), d2 = cross(c, d, b), d3 = cross(a, b, c), d4 = cross(a, b, d);
-      if (((d1 > tol && d2 < -tol) || (d1 < -tol && d2 > tol)) && ((d3 > tol && d4 < -tol) || (d3 < -tol && d4 > tol))) fail('SELF_INTERSECTION', 'The loop crosses itself');
+      if (abMaxX + tol < Math.min(c[0], d[0]) || Math.max(c[0], d[0]) + tol < abMinX) continue;
+      if (abMaxY + tol < Math.min(c[1], d[1]) || Math.max(c[1], d[1]) + tol < abMinY) continue;
+      const cdLen = dist(c, d);
+      if (abLen > 0 && cdLen > 0) {
+        const d1 = cross(c, d, a) / cdLen, d2 = cross(c, d, b) / cdLen;
+        const d3 = cross(a, b, c) / abLen, d4 = cross(a, b, d) / abLen;
+        if (((d1 > tol && d2 < -tol) || (d1 < -tol && d2 > tol)) && ((d3 > tol && d4 < -tol) || (d3 < -tol && d4 > tol))) {
+          fail('SELF_INTERSECTION', 'The loop crosses itself');
+        }
+      }
+      if (ptSegDistSq(a, c, d) <= tol2 || ptSegDistSq(b, c, d) <= tol2 || ptSegDistSq(c, a, b) <= tol2 || ptSegDistSq(d, a, b) <= tol2) {
+        fail('SELF_INTERSECTION', 'The loop touches or overlaps itself');
+      }
     }
   }
 }

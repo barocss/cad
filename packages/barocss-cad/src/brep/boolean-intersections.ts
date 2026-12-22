@@ -1044,8 +1044,51 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
             if (Math.abs(den) < 1e-12) return [Infinity, Infinity, Infinity];
             const h = (d - rho0 * ne) / den; return add(R.c, add(scale(R.a, h), scale(e, rho0 + k * h)));
           };
-          const th0 = R.patch.th0;
-          for (const [l, h] of onPatches(at, th0 - 1e-9, th0 + R.patch.span + 1e-9))
+          const th0 = R.patch.th0, th1 = th0 + R.patch.span;
+          const loBound = th0 - 1e-9, hiBound = th1 + 1e-9;
+          // Exact analytic θ-intervals where h(θ) lies on the cone frustum [hMin, hMax], so narrow
+          // hyperbola branches near asymptotes (den = na + k·n·e(θ) ≈ 0) are never missed by grid sampling.
+          const n1 = dot(P.n, R.e1), n2 = dot(P.n, R.e2), nPerp = Math.hypot(n1, n2);
+          const hMin = Math.min(pr.p[1], pr.q[1]), hMax = Math.max(pr.p[1], pr.q[1]);
+          const hPad = 1e-7 * Math.max(1, hMax - hMin);
+          let spans: [number, number][];
+          if (nPerp > 1e-12) {
+            const alpha = Math.atan2(n2, n1);
+            const breaks: number[] = [loBound, hiBound];
+            const addCosRoots = (val: number) => {
+              if (!Number.isFinite(val) || Math.abs(val) > 1 + 1e-12) return;
+              const a = Math.acos(Math.max(-1, Math.min(1, val)));
+              for (const raw of [alpha + a, alpha - a]) {
+                let t = raw;
+                while (t < loBound) t += TWO_PI;
+                while (t > hiBound) t -= TWO_PI;
+                if (t > loBound && t < hiBound) breaks.push(t);
+                if (t + TWO_PI > loBound && t + TWO_PI < hiBound) breaks.push(t + TWO_PI);
+              }
+            };
+            if (Math.abs(k) > 1e-12) addCosRoots(-na / (k * nPerp));
+            for (const [rEnd, hEnd] of [pr.p, pr.q] as const) {
+              if (rEnd > 1e-12) addCosRoots((d - na * hEnd) / (rEnd * nPerp));
+            }
+            breaks.sort((x, y) => x - y);
+            const uniq: number[] = [breaks[0]];
+            for (let i = 1; i < breaks.length; i++) if (breaks[i] - uniq[uniq.length - 1] > 1e-12) uniq.push(breaks[i]);
+            spans = [];
+            for (let i = 0; i + 1 < uniq.length; i++) {
+              const l = uniq[i], r = uniq[i + 1], mid = 0.5 * (l + r);
+              const ne = n1 * Math.cos(mid) + n2 * Math.sin(mid), den = na + k * ne;
+              if (Math.abs(den) < 1e-12) continue;
+              const hMid = (d - rho0 * ne) / den;
+              const rhoMid = rho0 + k * hMid;
+              if (hMid >= hMin - hPad && hMid <= hMax + hPad && rhoMid >= -hPad) {
+                if (spans.length && l - spans[spans.length - 1][1] <= 1e-12) spans[spans.length - 1][1] = r;
+                else spans.push([l, r]);
+              }
+            }
+          } else {
+            spans = onPatches(at, loBound, hiBound);
+          }
+          for (const [l, h] of spans)
             for (const [a, b] of overlaps(intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true), intervals(fb, { kind: 'param', at, lo: l, hi: h }, tol, true)))
               if (len(sub(at(b), at(a))) > tol) addCut({ kind: 'param', at, t0: a, t1: b, exact: true });
           return true;

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { revolveProfile, revolveMassProperties } from '../dist/features/revolve.js';
-import { BrepError, assertValidBrep } from '../dist/brep/brep-core.js';
+import { BrepError, assertValidBrep, checkBrep } from '../dist/brep/brep-core.js';
 import { brepMassProperties } from '../dist/brep/solid-mass.js';
 
 // Same relative criterion as the existing FRk4 revolve tests; no new tolerance.
@@ -78,4 +78,129 @@ test('revolve axis admission: semicircle endpoint poles with an axial diameter r
     { kind: 'line', start: [origin[0] + 2 * d[0], origin[1] + 2 * d[1]] },
   ];
   validVolume({ id: 'r', profile: endpointProfile, axis: { origin, direction: d.map(v => 7 * v) }, angle: 360 }, 2 * Math.PI - Math.PI ** 2 / 2);
+});
+
+test('#5061: checkSimple rejects adjacent 180° foldbacks and collinear overlaps while accepting valid collinear split edges', () => {
+  // Adjacent 180° foldback: [5,0] -> [10,0] -> [7,0]
+  assert.throws(
+    () => revolveProfile({
+      id: 'collinear_overlap',
+      profile: [
+        { kind: 'line', start: [5, 0] },
+        { kind: 'line', start: [10, 0] },
+        { kind: 'line', start: [7, 0] },
+        { kind: 'line', start: [7, 5] },
+        { kind: 'line', start: [5, 5] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    }),
+    e => e?.code === 'SELF_INTERSECTION',
+  );
+  // Non-adjacent collinear overlap (closed U touching its own opposite wall)
+  assert.throws(
+    () => revolveProfile({
+      id: 'non_adj_collinear',
+      profile: [
+        { kind: 'line', start: [5, 0] },
+        { kind: 'line', start: [10, 0] },
+        { kind: 'line', start: [10, 5] },
+        { kind: 'line', start: [8, 5] },
+        { kind: 'line', start: [8, 0] },
+        { kind: 'line', start: [6, 0] },
+        { kind: 'line', start: [6, 5] },
+        { kind: 'line', start: [5, 5] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    }),
+    e => e?.code === 'SELF_INTERSECTION',
+  );
+  // Valid same-direction collinear split edge: [5,0] -> [7,0] -> [10,0] -> [10,5] -> [5,5]
+  const validInput = {
+    id: 'collinear_valid',
+    profile: [
+      { kind: 'line', start: [5, 0] },
+      { kind: 'line', start: [7, 0] },
+      { kind: 'line', start: [10, 0] },
+      { kind: 'line', start: [10, 5] },
+      { kind: 'line', start: [5, 5] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  };
+  const b = revolveProfile(validInput);
+  assert.equal(checkBrep(b, { strict: true }).valid, true);
+  const expectedVol = Math.PI * (10 ** 2 - 5 ** 2) * 5;
+  assert.ok(Math.abs(brepMassProperties(b, 1).volume - expectedVol) < 1e-2);
+});
+
+test('#5062: checkSimple rejects figure-8 pinch vertices and T-junction vertex touches', () => {
+  assert.throws(
+    () => revolveProfile({
+      id: 'fig8_pinch',
+      profile: [
+        { kind: 'line', start: [2, 0] },
+        { kind: 'line', start: [6, 0] },
+        { kind: 'line', start: [6, 4] },
+        { kind: 'line', start: [10, 4] },
+        { kind: 'line', start: [10, 8] },
+        { kind: 'line', start: [6, 8] },
+        { kind: 'line', start: [6, 4] },
+        { kind: 'line', start: [2, 4] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    }),
+    e => e?.code === 'SELF_INTERSECTION',
+  );
+  // T-junction: interior vertex [6, 0] touches non-adjacent bottom edge [2, 0] -> [10, 0]
+  assert.throws(
+    () => revolveProfile({
+      id: 'tjunction_touch',
+      profile: [
+        { kind: 'line', start: [2, 0] },
+        { kind: 'line', start: [10, 0] },
+        { kind: 'line', start: [10, 4] },
+        { kind: 'line', start: [6, 0] },
+        { kind: 'line', start: [2, 4] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: 360,
+    }),
+    e => e?.code === 'SELF_INTERSECTION',
+  );
+});
+
+test('#5063: revolveProfile preserves manifold orientation for valid cubic Bézier arch with crossed control polygon', () => {
+  for (const cfg of [
+    { id: 'valid_nurbs_arch_360', angle: 360, startAngle: 0 },
+    { id: 'valid_nurbs_arch_180', angle: 180, startAngle: -45 },
+  ]) {
+    const input = {
+      id: cfg.id,
+      profile: [
+        {
+          kind: 'nurbs',
+          start: [5, 0],
+          degree: 3,
+          knots: [0, 0, 0, 0, 1, 1, 1, 1],
+          controlPoints: [[5, 0], [20, 15], [5, 15], [20, 0]],
+          weights: [1, 1, 1, 1],
+        },
+        { kind: 'line', start: [20, 0] },
+        { kind: 'line', start: [20, -5] },
+        { kind: 'line', start: [5, -5] },
+      ],
+      axis: { origin: [0, 0], direction: [0, 1] },
+      angle: cfg.angle,
+      startAngle: cfg.startAngle,
+    };
+    const b = revolveProfile(input);
+    const ck = checkBrep(b, { strict: true });
+    assert.equal(ck.valid, true, `${cfg.id}: ${ck.issues.join('; ')}`);
+    const vBrep = brepMassProperties(b, 1).volume;
+    const vExact = revolveMassProperties(input, 1).volume;
+    assert.ok(vBrep > 0 && Math.abs(vBrep - vExact) < 1e-2, `${cfg.id} volume parity: ${vBrep} vs ${vExact}`);
+  }
 });
