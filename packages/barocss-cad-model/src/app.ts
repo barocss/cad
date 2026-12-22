@@ -24,6 +24,16 @@ export {
   type SnapTargetSpec,
 } from './app/alignCommand';
 export {
+  DEFAULT_TANGENT_CHAIN_MAX_TURN_DEG,
+  edgeChain,
+  expandTangentEdgeSelection,
+  extractDisplayEdgePolyline,
+  polylineMidpoint,
+  diagnoseEdgeRadiusBottlenecks,
+  type EdgeBottleneckReason,
+  type EdgeRadiusBottleneck,
+} from './app/edgeChain';
+export {
   DEFAULT_SHARP_EDGE_ANGLE_DEG,
   edgeLoop,
   edgeDihedralAngleDeg,

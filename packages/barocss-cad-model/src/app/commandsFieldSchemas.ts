@@ -67,8 +67,8 @@ export const LATTICE_FIELDS: readonly Field[] = [
 
 export const FACE_FILLET_DEFAULTS: Values = { r: 2 };
 export const FULL_ROUND_DEFAULTS: Values = { along: 'auto' };
-export const CHAMFER_DEFAULTS: Values = Object.freeze({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', overflow: 'none' });
-export const FILLET_DEFAULTS: Values = Object.freeze({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, rollOver: 'no', keepTopEdge: 'no', overflow: 'none' });
+export const CHAMFER_DEFAULTS: Values = Object.freeze({ profile: 'equal', distance: 2, distance2: 4, angle: 30, flip: 'no', tangentPropagation: 'yes', overflow: 'none' });
+export const FILLET_DEFAULTS: Values = Object.freeze({ radius: 3, endRadius: 0, stationMode: 'ends', stationAt: 50, stationRadius: 3, station2At: 75, station2Radius: 3, shape: 'circular', rho: 0.5, tension: 0.5, tangentPropagation: 'yes', rollOver: 'no', keepTopEdge: 'no', overflow: 'none' });
 export const CONVERT_MESH_TO_CAD_DEFAULTS: Values = { planarAngle: 2.5, smoothAngle: 42, keepUnrecognizedFacets: 'keep' };
 export const LINEAR_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 20, count: 3 };
 export const RECT_FEATURE_PATTERN_DEFAULTS: Values = { axis: 'x', spacing: 16, count: 3, axis2: 'y', spacing2: 16, count2: 2 };
@@ -285,16 +285,27 @@ const CHAMFER_STD_FIELDS: Field[] = [
   { key: 'angle', label: 'Angle', kind: 'deg', min: 0, max: 90, when: v => v.profile === 'distance-angle' },
   { key: 'flip', label: 'Direction', kind: 'choice', options: CHAMFER_FLIP_OPTIONS, when: v => v.profile === 'two-distance' || v.profile === 'distance-angle' },
 ];
+const TANGENT_PROPAGATION_OPTIONS = Object.freeze([
+  { value: 'yes', label: 'On' },
+  { value: 'no', label: 'Off' },
+]);
+export const EDGE_TANGENT_PROPAGATION_FIELD: Field = Object.freeze({
+  key: 'tangentPropagation',
+  label: 'Tangent propagation',
+  kind: 'choice',
+  options: TANGENT_PROPAGATION_OPTIONS,
+});
 const EDGE_OVERFLOW_OPTIONS = Object.freeze([
   { value: 'none', label: 'Strict' },
   { value: 'auto', label: 'Auto consume' },
 ]);
 const CHAMFER_STD_FIELDS_OVERFLOW: Field = { key: 'overflow', label: 'Face overflow', kind: 'choice', options: EDGE_OVERFLOW_OPTIONS };
-export const CHAMFER_EQUAL_FIELDS: readonly Field[] = Object.freeze([...CHAMFER_STD_FIELDS, CHAMFER_STD_FIELDS_OVERFLOW]);
+export const CHAMFER_EQUAL_FIELDS: readonly Field[] = Object.freeze([...CHAMFER_STD_FIELDS, EDGE_TANGENT_PROPAGATION_FIELD, CHAMFER_STD_FIELDS_OVERFLOW]);
 export const CHAMFER_TWO_DIST_FIELDS: readonly Field[] = Object.freeze([
   CHAMFER_STD_FIELDS[0],
   { key: 'distance', label: 'Distance 1', kind: 'mm', min: 0 },
   ...CHAMFER_STD_FIELDS.slice(2),
+  EDGE_TANGENT_PROPAGATION_FIELD,
   CHAMFER_STD_FIELDS_OVERFLOW,
 ]);
 
@@ -314,6 +325,7 @@ export const FILLET_TAIL_FIELDS: readonly Field[] = [
   { key: 'shape', label: 'Section', kind: 'choice', options: FILLET_SHAPE_OPTIONS },
   { key: 'rho', label: 'Rho', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'conic' },
   { key: 'tension', label: 'Tension', kind: 'ratio', min: 0, max: 1, step: 0.05, when: v => v.shape === 'g2' },
+  EDGE_TANGENT_PROPAGATION_FIELD,
   { key: 'rollOver', label: 'Step roll-over', kind: 'choice', options: FILLET_ROLLOVER_OPTIONS },
   { key: 'keepTopEdge', label: 'Keep top edge', kind: 'choice', options: FILLET_KEEP_TOP_OPTIONS },
   { key: 'overflow', label: 'Face overflow', kind: 'choice', options: EDGE_OVERFLOW_OPTIONS },
