@@ -87,6 +87,18 @@ export const REQUIRED_ANTT_THEOREMS = Object.freeze({
     'zbuf_monotone',
     'zbuf_idempotent',
   ]),
+  BooleanStitchAndCurvature: Object.freeze([
+    'stitch_manifold_pairing',
+    'stitch_open_edge_not_manifold',
+    'stitch_same_sense_fwd_not_manifold',
+    'stitch_same_sense_rev_not_manifold',
+    'stitch_nonmanifold_three_plus_not_manifold',
+    'fillet_radius_below_min_curvature',
+    'fillet_radius_below_min_implies_both',
+    'fillet_radius_exceeds_min_curvature',
+    'spatial_cell_27_neighbor_sound',
+    'excursion_midpoint_strict_interior',
+  ]),
 });
 
 function stripAnttLineComments(source) {
@@ -214,7 +226,7 @@ export function auditAnttSpecDirectory(specDir = DEFAULT_SPEC_DIR, options = {})
     }
   }
 
-  let nativeChecker = { ran: false, binary: null };
+  let nativeChecker = { ran: false, binary: null, admittedDeclarations: 0, rejectedDeclarations: 0 };
   if (options.skipNative !== true) {
     const bin = resolveNativeAnttBinary();
     if (bin) {
@@ -222,10 +234,25 @@ export function auditAnttSpecDirectory(specDir = DEFAULT_SPEC_DIR, options = {})
         cwd: specDir,
         encoding: 'utf8',
       });
-      nativeChecker = { ran: true, binary: bin, exitCode: res.status ?? 1 };
+      const combinedOutput = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+      const summaryMatches = [...combinedOutput.matchAll(/(\d+)\s+declaration\(s\)\s+admitted,\s+(\d+)\s+not/g)];
+      const lastSummary = summaryMatches.length > 0 ? summaryMatches[summaryMatches.length - 1] : null;
+      const admittedDeclarations = lastSummary ? Number(lastSummary[1]) : 0;
+      const rejectedDeclarations = lastSummary ? Number(lastSummary[2]) : 0;
+      nativeChecker = {
+        ran: true,
+        binary: bin,
+        exitCode: res.status ?? 1,
+        admittedDeclarations,
+        rejectedDeclarations,
+      };
       if (res.error || res.status !== 0) {
         issues.push(
           `Native AnTT proof checker (${bin}) failed: ${(res.stderr || res.stdout || String(res.error ?? res.status)).trim()}`,
+        );
+      } else if (admittedDeclarations <= 0 || rejectedDeclarations > 0) {
+        issues.push(
+          `Native AnTT proof checker (${bin}) did not admit declarations cleanly: admitted=${admittedDeclarations}, rejected=${rejectedDeclarations}`,
         );
       }
     }
@@ -283,9 +310,10 @@ export async function runAnttConformanceSuite(options = {}) {
   const cadDistIndex = join(PACKAGES_DIR, 'barocss-cad/dist/index.js');
   const cadApiDistIndex = join(PACKAGES_DIR, 'barocss-cad/dist/api/index.js');
   const cadBernsteinDist = join(PACKAGES_DIR, 'barocss-cad/dist/brep/bernstein-vector-bound.js');
+  const cadWelderDist = join(PACKAGES_DIR, 'barocss-cad/dist/core/spatial-vertex-welder.js');
   const projDistIndex = join(PACKAGES_DIR, 'barocss-cad-projection/dist/index.js');
 
-  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(projDistIndex)) {
+  if (!existsSync(cadDistIndex) || !existsSync(cadApiDistIndex) || !existsSync(cadBernsteinDist) || !existsSync(cadWelderDist) || !existsSync(projDistIndex)) {
     violations.push(
       'Missing built library artifacts in packages/barocss-cad/dist or packages/barocss-cad-projection/dist. Run `pnpm build:library` first.',
     );
@@ -295,6 +323,7 @@ export async function runAnttConformanceSuite(options = {}) {
       euler: null,
       bernstein: null,
       booleanAndDepth: null,
+      stitchAndCurvature: null,
       violations,
       elapsedMs: Number((performance.now() - t0).toFixed(2)),
     };
@@ -305,6 +334,7 @@ export async function runAnttConformanceSuite(options = {}) {
   );
   const { createBoxBrep } = await import(pathToFileURL(cadApiDistIndex).href);
   const { bernsteinVectorLowerBound } = await import(pathToFileURL(cadBernsteinDist).href);
+  const { SpatialVertexIndex27 } = await import(pathToFileURL(cadWelderDist).href);
   const { rasterDepthTriangle } = await import(pathToFileURL(projDistIndex).href);
 
   const rand = mulberry32(0xba20c55);
@@ -467,6 +497,7 @@ export async function runAnttConformanceSuite(options = {}) {
   const innerCore = createBoxBrep(10, 10, 10, { origin: [-5, -5, -5] });
   let nestedShellCount = 0;
   let nestedVolumeErrorMm3 = Infinity;
+  let stitchedManifoldEdgesVerified = 0;
   try {
     const hollow = booleanAnalytic(outerBox, cavityBox, 'difference');
     const nested = booleanAnalytic(hollow, innerCore, 'union');
@@ -482,10 +513,57 @@ export async function runAnttConformanceSuite(options = {}) {
         `[BooleanAndDepth.shell_crossing_involutive] expected nested XOR volume ${expectedVolume}, got ${actualVolume}`,
       );
     }
+
+    // 4a. Differential Conformance: BooleanStitchAndCurvature.stitch_manifold_pairing
+    for (const [label, solid] of [['hollow', hollow], ['nested', nested]]) {
+      const edgeUse = new Map();
+      for (const edge of solid.edges) {
+        edgeUse.set(edge.id, { fwd: 0, rev: 0 });
+      }
+      for (const ce of solid.coedges) {
+        const entry = edgeUse.get(ce.edge);
+        if (!entry) {
+          violations.push(`[BooleanStitchAndCurvature.stitch_manifold_pairing] ${label}: coedge ${ce.id} references unknown edge ${ce.edge}`);
+          break;
+        }
+        if (ce.sense === 'forward') entry.fwd++;
+        else if (ce.sense === 'reversed') entry.rev++;
+      }
+      for (const [edgeId, { fwd, rev }] of edgeUse) {
+        if (fwd !== 1 || rev !== 1) {
+          violations.push(
+            `[BooleanStitchAndCurvature.stitch_manifold_pairing] ${label} edge ${edgeId}: expected (fwd=1, rev=1), got (fwd=${fwd}, rev=${rev})`,
+          );
+          break;
+        }
+        stitchedManifoldEdgesVerified++;
+      }
+    }
   } catch (err) {
     violations.push(
       `[BooleanAndDepth.shell_crossing_involutive] nested cavity boolean failed: ${err instanceof Error ? err.message : String(err)}`,
     );
+  }
+
+  // 4b. Differential Conformance: BooleanStitchAndCurvature.spatial_cell_27_neighbor_sound
+  const spatialWeldTrials = 500;
+  let spatialWeldPairsVerified = 0;
+  const weldTol = 1e-3;
+  for (let i = 0; i < spatialWeldTrials && violations.length === 0; i++) {
+    const idx = new SpatialVertexIndex27(weldTol);
+    const k = Math.floor(rand() * 2000) - 1000;
+    // Straddle both integer cell boundaries `k * tol` and half-cell boundaries `(k + 0.5) * tol`
+    const boundary = (i % 2 === 0 ? k : k + 0.5) * weldTol;
+    const eps = 1e-9;
+    const a = idx.getOrInsert(boundary - eps, boundary + eps, boundary - eps);
+    const b = idx.getOrInsert(boundary + eps, boundary - eps, boundary + eps);
+    if (a !== b || idx.size !== 1) {
+      violations.push(
+        `[BooleanStitchAndCurvature.spatial_cell_27_neighbor_sound] trial=${i}: split vertex across boundary ${boundary} (a=${a}, b=${b}, size=${idx.size})`,
+      );
+      break;
+    }
+    spatialWeldPairsVerified++;
   }
 
   const W = 64;
@@ -551,6 +629,10 @@ export async function runAnttConformanceSuite(options = {}) {
       rasterTriangles,
       zbufPixelChecks,
     },
+    stitchAndCurvature: {
+      stitchedManifoldEdgesVerified,
+      spatialWeldPairsVerified,
+    },
     violations,
     elapsedMs: Number((performance.now() - t0).toFixed(2)),
   };
@@ -568,7 +650,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   } else {
     process.stdout.write(
       `[check-antt-invariants] ${report.ok ? 'PASS' : 'FAIL'} in ${report.elapsedMs}ms\n`
-      + `  specAudit: modules=${report.specAudit.modulesChecked.join(',')} theorems=${report.specAudit.theoremsVerified} native=${report.specAudit.nativeChecker.ran ? report.specAudit.nativeChecker.binary : 'skipped (set ANTT_BIN to enable)'}\n`
+      + `  specAudit: modules=${report.specAudit.modulesChecked.join(',')} theorems=${report.specAudit.theoremsVerified} native=${report.specAudit.nativeChecker.ran ? `${report.specAudit.nativeChecker.binary} (admitted=${report.specAudit.nativeChecker.admittedDeclarations}, rejected=${report.specAudit.nativeChecker.rejectedDeclarations})` : 'skipped (set ANTT_BIN to enable)'}\n`
       + (report.euler
         ? `  BrepEuler: seeds=${report.euler.seeds} mutations=${report.euler.mutationsVerified} maxGenus=${report.euler.maxGenusVerified} maxShells=${report.euler.maxShellsVerified}\n`
         : '')
@@ -577,6 +659,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         : '')
       + (report.booleanAndDepth
         ? `  BoolDepth: nestedShells=${report.booleanAndDepth.nestedShellCount} volErr=${report.booleanAndDepth.nestedVolumeErrorMm3}mm3 zbufChecks=${report.booleanAndDepth.zbufPixelChecks}\n`
+        : '')
+      + (report.stitchAndCurvature
+        ? `  Stitch27:  manifoldEdges=${report.stitchAndCurvature.stitchedManifoldEdgesVerified} spatialWeldPairs=${report.stitchAndCurvature.spatialWeldPairsVerified}\n`
         : ''),
     );
     if (!report.ok) {
