@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateCadPart, tessellateBrep, checkOutput, massPropertiesOf, revolveProfile, booleanAnalytic, transformBrep, checkBrep, brepMassProperties, finishBrepEdges } from '../dist/index.js';
+import { evaluateCadPart, tessellateBrep, checkOutput, massPropertiesOf, revolveProfile, booleanAnalytic, transformBrep, checkBrep, brepMassProperties, finishBrepEdges, filletEdgesResilient } from '../dist/index.js';
 import { createBoxBrep, createCylinderBrep } from '../dist/api/index.js';
 import { oracle } from '../scripts/rb/fuzz-oracle.mjs';
 import { documentOf } from '../scripts/rb/fuzz-gen.mjs';
@@ -168,4 +168,98 @@ test('#5039: partial-revolve ring union tilted cylinder minus vertical hole patt
   assert.equal(watertight, true, '#5039 fine tessellation must be watertight');
   const volMp = brepMassProperties(body, 1).volume;
   assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5039 volume parity: ${volMp} vs ${volFine}`);
+});
+
+function fineMeshVolume(brep) {
+  const fine = tessellateBrep(brep, { segmentsPerQuarter: 16 });
+  const P = fine.positions, I = fine.indices;
+  let vol = 0;
+  for (let t = 0; t < I.length; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    vol += (P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) + P[a + 1] * (P[b + 2] * P[c] - P[b] * P[c + 2]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c])) / 6;
+  }
+  return vol;
+}
+
+test('#5045: overlapping linear cylinder pattern cuts through 360° revolve preserve stitched cylinder generators (seed 8048)', () => {
+  let body = revolveProfile({
+    id: 'rv_8048',
+    profile: [
+      { kind: 'line', start: [24.19, 0], end: [68.9, 0] },
+      { kind: 'line', start: [68.9, 0], end: [68.9, 28.78] },
+      { kind: 'line', start: [24.19, 28.78], end: [24.19, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  for (const [i, cx] of [[-14.27], [0], [14.27]].map((v, idx) => [idx, v[0]])) {
+    body = booleanAnalytic(body, createCylinderBrep(4.41, 100, { id: `lp1_${i}`, center: [cx, 0, -25] }), 'difference', { id: `b1_${i}` });
+  }
+  for (const [i, cx] of [[-13.11], [0]].map((v, idx) => [idx, v[0]])) {
+    body = booleanAnalytic(body, createCylinderBrep(4.06, 100, { id: `lp2_${i}`, center: [cx, 0, -25] }), 'difference', { id: `b2_${i}` });
+  }
+  const chk = checkBrep(body, { strict: true });
+  assert.equal(chk.valid, true, `#5045 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  const volMp = brepMassProperties(body, 1).volume;
+  const volFine = fineMeshVolume(body);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5045 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5046: SO(3)-rotated & mirrored torus minus tilted cylinder resolves near-tangent saddle cleanly (seed 10043)', () => {
+  const rotMat = (rx, ry, rz) => {
+    const cx = Math.cos(rx), sx = Math.sin(rx), cy = Math.cos(ry), sy = Math.sin(ry), cz = Math.cos(rz), sz = Math.sin(rz);
+    return [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx, sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx, -sy, cy * sx, cy * cx];
+  };
+  let torus = revolveProfile({
+    id: 'tr_10043',
+    profile: [
+      { kind: 'arc', start: [6, 0], end: [18, 0], center: [12, 0], direction: 'ccw' },
+      { kind: 'arc', start: [18, 0], end: [6, 0], center: [12, 0], direction: 'ccw' },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  torus = transformBrep(torus, { matrix: rotMat(-0.18316529178991914, 0.20981446327641606, 0.2962531403638422), offset: [0, 0, 0] }, '_r0');
+  torus = transformBrep(torus, { matrix: [-1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, '_m0');
+  let cyl = createCylinderBrep(2.5, 50, { id: 't1', center: [0, 0, -25] });
+  cyl = transformBrep(cyl, { matrix: rotMat(-0.05370305757969618, -0.009278069250285625, 0), offset: [-5.2, -1.7, 4] }, '_tr');
+  const out = booleanAnalytic(torus, cyl, 'difference', { id: 'b1' });
+  const chk = checkBrep(out, { strict: true });
+  assert.equal(chk.valid, true, `#5046 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.bodies.length, 1);
+  assert.equal(out.shells.length, 1);
+  const volMp = brepMassProperties(out, 1).volume;
+  const volFine = fineMeshVolume(out);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5046 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5033: circular cylinder pattern cut through filleted partial-revolve ring keeps edges strictly on surface (seed 3869)', () => {
+  let body = revolveProfile({
+    id: 'rv',
+    profile: [
+      { kind: 'line', start: [8.846458132378757, 0], end: [24.312062649987638, 0] },
+      { kind: 'line', start: [24.312062649987638, 0], end: [22.312062649987638, 26.76372366398573] },
+      { kind: 'line', start: [22.312062649987638, 26.76372366398573], end: [8.846458132378757, 26.76372366398573] },
+      { kind: 'line', start: [8.846458132378757, 26.76372366398573], end: [8.846458132378757, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 310,
+  });
+  body = filletEdgesResilient(body, ['rv.side0#1|rv.start'], 0.8336782980244606, { id: 'f0' }).brep;
+  assert.equal(checkBrep(body, { strict: true }).valid, true, '#5033 post-fillet strict check');
+  for (let p = 0; p < 3; p++) {
+    const a = (p * 2 * Math.PI) / 3;
+    body = booleanAnalytic(
+      body,
+      createCylinderBrep(2.7031893669627607, 40, { id: `cp1_${p}`, center: [7.951265302719548 * Math.cos(a), 7.951265302719548 * Math.sin(a), -4] }),
+      'difference',
+      { id: `cpc1_${p}` },
+    );
+  }
+  const chk = checkBrep(body, { strict: true });
+  assert.equal(chk.valid, true, `#5033 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.ok(chk.maximumEdgeSurfaceGap < 1e-5, `#5033 expected edge-surface gap < 1e-5 mm, got ${chk.maximumEdgeSurfaceGap}`);
+  const volMp = brepMassProperties(body, 1).volume;
+  const volFine = fineMeshVolume(body);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5033 volume parity: ${volMp} vs ${volFine}`);
 });

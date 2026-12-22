@@ -1176,10 +1176,14 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           // Do not bridge a singular C0 cusp where a surface normal flips abruptly (e.g. stepping past a cone apex),
           // while allowing smooth tight bends (e.g. springs and helical gears) to march normally.
           const nA1 = normalOf(A, r.pa, scratch), nB1 = normalOf(B, r.pb, scratch);
+          const rc = cross(nA1, nB1);
+          const rcLen = len(rc);
           if (dot(nA0, nA1) < 0.5 || dot(nB0, nB1) < 0.5) {
-            const rc = cross(nA1, nB1);
-            if (len(rc) >= 1e-4 && Math.abs(dot(unit(rc), t)) < 0.7) continue;
+            if (rcLen >= 1e-4 && Math.abs(dot(unit(rc), t)) < 0.7) continue;
           }
+          // Halve step near tight U-turns and near-tangent saddles so a large predictor never
+          // jumps across a narrow gap onto an adjacent branch or reverses direction.
+          if (rcLen >= 1e-4 && step > 2 * minMarchSubStep && dot(scale(unit(rc), sign), t) < 0.7) continue;
           next = r; taken = step;
         }
         // No step down to 1/32 corrects onto both surfaces: the chain ends at its last point, each of which is on both

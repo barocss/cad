@@ -489,7 +489,17 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
   // (Its faces split where the body's faces on that cylinder are — at their seams — so the pieces the tool lays on the
   // body's cylinder match the body's own, not straddle a seam of it.)
   const e1 = clip.seams.length ? unit(sub(clip.seams[0], scale(a, dot(clip.seams[0], a)))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dot(sub(kept, clip.c), a);
-  const angles = [...new Set(clip.seams.map(q => { const x = Math.atan2(dot(q, e2), dot(q, e1)); return Math.round(((x % TAU) + TAU) % TAU * 1e12) / 1e12; }))].sort((p, q) => p - q);
+  const angleTol = Math.max(1e-5, 1e-5 / Math.max(clip.r, 1e-6));
+  const rawAngles = clip.seams.map(q => {
+    let t = ((Math.atan2(dot(q, e2), dot(q, e1)) % TAU) + TAU) % TAU;
+    if (t >= TAU - angleTol) t = 0;
+    return t;
+  }).sort((p, q) => p - q);
+  const angles: number[] = [];
+  for (const t of rawAngles) {
+    if (!angles.length || t - angles[angles.length - 1] > angleTol) angles.push(t);
+  }
+  while (angles.length > 1 && TAU - angles[angles.length - 1] + angles[0] <= angleTol) angles.pop();
   if (!angles.length) angles.push(0);
   const outer = angles.map(t => ({ kind: 'arc' as const, start: [clip.r * Math.cos(t), clip.r * Math.sin(t)] as XY, center: [0, 0] as XY, direction: 'ccw' as const }));
   const prism = brepFromPrismatic(prismaticFromProfile({ outer, height: size, from: 0, tag: `${id}_cyl` }), { id: `${id}_cyl` });
