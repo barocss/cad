@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.79] - 2026-12-22
+
+- **Raised-Boss Additive Feature Pattern Core (barocss/cad-studio#1211)**: Generalized `cutSource` and unplaced solid lineage (`union.left` / `intersect.left`) for `linear`, `rectangular`, and `circular` feature patterns (X/Y/Z axes) across earlier `union` raised bosses and `patternSteps`-bearing detail features (including `profile-relief`), and exported `isEarlierFeaturePatternSource`, `resolvePickedFeaturePatternSource`, and `resolveFeaturePatternSourceFromNames` for 3D boss-face/edge picking.
+- **Smooth-Open-Plane Shell Slab Overhang Fix (`general-shell.ts`, `shell-resilient.ts`)**: Treated G1 smooth edges adjacent to open planar faces as stop boundaries and boundary supports in `analyzeCurvatureCollapse`, fixing crescent-cutout top-face overhang on filleted holed solids (`genus=1`, exact wall volume `8141.31 mm³`).
+
 ## [0.5.78] - 2026-12-22
 
 - **Core Performance (#5076, #5040)**: Achieved 43.6x–59x speedup on `shellSolidResilient` / `intersectPatches` (`26,204 ms -> 601 ms` closed / `441 ms` open) by validating surfaces once per patch, fusing point+normal evaluation, and reusing quadrant corner samples (#5076); reduced chained `booleanAnalytic` / `brep-lineage` runtime by 23%–28.8% (`fingerprintBrep` `6.6% -> 1.9%` CPU) via lazy centroids/bboxes, 8-sample curve `WeakMap`, and 96-bit packed `DigestHasher` keys (#5040).
