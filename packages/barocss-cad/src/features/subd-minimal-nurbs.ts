@@ -8,7 +8,7 @@
 //   that sew into watertight B-Rep solids verified by checkBrep({ strict: true }) & checkEdgeContinuity().
 
 import {
-  checkEdgeContinuity,
+  checkBrepEdgesContinuityBatch,
   type EdgeContinuityCheckResult,
 } from '../analysis/surface-diagnostics.js';
 import {
@@ -1009,14 +1009,19 @@ export function convertSubdToMinimalNurbsBrep(
         while (extended) {
           extended = false;
           const tail = chain[chain.length - 1];
-          for (let j = 0; j < rawPatches.length; j++) {
-            if (consumed[j]) continue;
-            const aligned = subdAlignRegularNeighbor(topo, tail, rawPatches[j]);
-            if (aligned) {
-              consumed[j] = true;
-              chain.push(aligned);
-              extended = true;
-              break;
+          const sharedKey = subdEdgeKey(tail.quad[1], tail.quad[2]);
+          const adjFaces = topo.edgeKeyToFaces.get(sharedKey);
+          if (adjFaces) {
+            for (let ai = 0; ai < adjFaces.length; ai++) {
+              const j = adjFaces[ai];
+              if (j === tail.faceIndex || consumed[j]) continue;
+              const aligned = subdAlignRegularNeighbor(topo, tail, rawPatches[j]);
+              if (aligned) {
+                consumed[j] = true;
+                chain.push(aligned);
+                extended = true;
+                break;
+              }
             }
           }
         }
@@ -1052,12 +1057,10 @@ export function convertSubdToMinimalNurbsBrep(
   }
   const strictCheck = checkBrep(brep, { strict: true });
 
-  const edgeContinuity: EdgeContinuityCheckResult[] = [];
-  if (verifyContinuity && isClosedCage) {
-    for (let ei = 0; ei < brep.edges.length; ei++) {
-      edgeContinuity.push(checkEdgeContinuity(brep, brep.edges[ei].id));
-    }
-  }
+  const edgeContinuity: EdgeContinuityCheckResult[] =
+    verifyContinuity && isClosedCage
+      ? checkBrepEdgesContinuityBatch(brep, brep.edges.map((e) => e.id))
+      : [];
 
   return {
     brep,

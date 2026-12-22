@@ -473,3 +473,63 @@ test('#5065: box union cylinder pattern minus box pattern preserves wrapped cyli
   const volFine = fineMeshVolume(body);
   assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5065 volume parity: ${volMp} vs ${volFine}`);
 });
+
+test('#5090: revolveProfile classifies near-horizontal/near-vertical ~5e-10 tilted lines as plane/cylinder and filletEdgesResilient on cone unioned with 3-box pattern stitches cleanly (seed 22151)', () => {
+  // Direct unit check: 5e-10 rad tilt must not emit a degenerate near-0 / near-pi/2 cone descriptor.
+  const tiltedRev = revolveProfile({
+    id: 'rev_5090_tilt',
+    profile: [
+      { kind: 'line', start: [4.37, 7.21] },
+      { kind: 'line', start: [5.45, 7.21 + 6e-10] },
+      { kind: 'line', start: [5.45 + 4e-10, 7.92] },
+      { kind: 'line', start: [4.37, 7.92 - 6e-10] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 60,
+  });
+  const tiltedChk = checkBrep(tiltedRev, { strict: true });
+  assert.equal(tiltedChk.valid, true, `tilted revolve strict check failed: ${tiltedChk.issues.join('; ')}`);
+  assert.ok(tiltedRev.faces.every(f => f.analytic?.kind !== 'cone'), 'near-axis-aligned revolve walls must classify as plane/cylinder, not degenerate cone');
+  assert.ok(tiltedRev.faces.some(f => f.analytic?.kind === 'cylinder'), 'near-vertical revolve wall must classify as cylinder');
+
+  // Exact seed=22151 regression: frustum cone unioned with 3-box linear pattern, then filletEdgesResilient.
+  const rawCone = revolveProfile({
+    id: 's22151_p',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [15.428299548104405, 0] },
+      { kind: 'line', start: [5.09417001910944, 14.434381245169789] },
+      { kind: 'line', start: [0, 14.434381245169789] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  let body = transformBrep(rawCone, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, -7.2171906225848945, 0] });
+  const sp = 8.849826558493078;
+  const d = [0.13586177164688706, -0.526045034173876, -0.020242549013346434];
+  const dl = Math.hypot(...d);
+  const r = 2.129124573408626;
+  const sx = r * 1.8, sy = r * 1.8, sz = 30.47391388937831;
+  const baseTool = transformBrep(createBoxBrep(sx, sy, sz, { id: 's22151_t0' }), {
+    matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    offset: [-sx / 2, -sy / 2, -sz / 2],
+  });
+  for (let k = 0; k < 3; k++) {
+    const s = ((k - 1) * sp) / dl;
+    const inst = transformBrep(baseTool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [s * d[0], s * d[1], s * d[2]] });
+    body = booleanAnalytic(body, inst, 'union');
+  }
+  const preChk = checkBrep(body, { strict: true });
+  assert.equal(preChk.valid, true, `#5090 pre-fillet strict check failed: ${preChk.issues.join('; ')}`);
+  const preVol = brepMassProperties(body, 1).volume;
+
+  const res = filletEdgesResilient(body, ['s22151_p.side1#2|s22151_p.side2#2'], 1.4074735303409398);
+  const postChk = checkBrep(res.brep, { strict: true });
+  assert.equal(postChk.valid, true, `#5090 post-fillet strict check failed: ${postChk.issues.join('; ')}`);
+  assert.equal(res.brep.bodies.length, 1);
+  assert.equal(res.brep.shells.length, 1);
+  const postVol = brepMassProperties(res.brep, 1).volume;
+  const volFine = fineMeshVolume(res.brep);
+  assert.ok(postVol > 0 && postVol < preVol, `#5090 convex fillet must remove material: ${postVol} vs ${preVol}`);
+  assert.ok(Math.abs(postVol - volFine) / postVol < 1e-2, `#5090 volume parity: ${postVol} vs ${volFine}`);
+});
