@@ -5,8 +5,8 @@
 // Chamfer, Shell, and Pattern operations, and provides deterministic forward/backward lineage queries
 // for downstream topological reference resolution.
 import type { Brep, BrepFace } from './brep-core.js';
-import type { Point } from '../types.js';
-import { curveDomain, evaluateCurve } from '../core/math.js';
+import type { Curve, Point } from '../types.js';
+import { curveDomain, curveEvaluator } from '../core/math.js';
 
 export type BrepLineageRelation = 'retained' | 'modified' | 'split' | 'merged' | 'generated' | 'deleted';
 export type BrepLineageEntityKind = 'face' | 'edge';
@@ -223,7 +223,10 @@ function withLineage(brep: Brep, lineage: BrepLineageTable): Brep {
     (brep as { lineage?: BrepLineageTable }).lineage = lineage;
     return brep;
   }
-  return { ...brep, lineage };
+  const next: Brep = { ...brep, lineage };
+  const fp = brepFingerprintCache.get(brep);
+  if (fp) brepFingerprintCache.set(next, fp);
+  return next;
 }
 
 /** Returns `brep` with `entries` appended after `priorTables`, preserving unfrozen `Brep` identity for WeakMap caches. */
@@ -235,6 +238,19 @@ export function appendLineage(
   ...priorTables: readonly (BrepLineageTable | undefined)[]
 ): Brep {
   const nextTable: BrepLineageTable | undefined = entries.length ? { version: 1, entries } : undefined;
+  if (nextTable) {
+    const opIds = new Set<string>();
+    let allDistinct = true;
+    // Fast check: deriveOperationLineage emits unique entries for a single opId; register meta if single-op.
+    const firstOp = entries[0].opId;
+    opIds.add(firstOp);
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i].opId !== firstOp) { allDistinct = false; break; }
+    }
+    if (allDistinct) {
+      lineageTableMeta.set(nextTable, { opIds, entryCount: entries.length, prefixTables: [] });
+    }
+  }
   let merged = mergeLineageTables(...priorTables, nextTable);
   if (merged && merged.entries.length > AUTO_COMPACT_LINEAGE_THRESHOLD) {
     merged = compactLineageTable(merged);
@@ -265,8 +281,11 @@ export function renameLineageTable(
 }
 
 interface BrepTopologyIndex {
+  readonly brep: Brep;
   readonly loops: ReadonlyMap<string, Brep['loops'][number]>;
   readonly coedgeV0: ReadonlyMap<string, Point>;
+  readonly coedgeById: ReadonlyMap<string, Brep['coedges'][number]>;
+  readonly edgeIndex: ReadonlyMap<string, number>;
 }
 
 interface BrepFingerprint {
@@ -281,11 +300,11 @@ interface FaceFingerprint {
   readonly base: string;
   readonly loopCount: number;
   readonly edgeCount: number;
-  readonly centroid: Point;
   readonly tolerance: number;
   readonly q: number;
   readonly faceLoops: readonly string[];
   readonly topology: BrepTopologyIndex;
+  _centroid?: Point;
   vertexHash?: string;
   vertexPoints?: readonly Point[];
 }
@@ -320,6 +339,151 @@ function sameEndpoints(a0: Point, a1: Point, b0: Point, b1: Point, tol: number):
 }
 
 const brepFingerprintCache = new WeakMap<Brep, BrepFingerprint>();
+const curveSamples8Cache = new WeakMap<Curve, readonly Point[]>();
+
+function sampledCurvePoints8(curve: Curve): readonly Point[] {
+  let pts = curveSamples8Cache.get(curve);
+  if (pts) return pts;
+  const [t0, t1] = curveDomain(curve);
+  const ev = curveEvaluator(curve);
+  const arr: Point[] = new Array(9);
+  for (let s = 0; s <= 8; s++) arr[s] = ev(t0 + (t1 - t0) * (s / 8));
+  curveSamples8Cache.set(curve, arr);
+  return arr;
+}
+
+function faceCentroid(fp: FaceFingerprint): Point {
+  if (fp._centroid !== undefined) return fp._centroid;
+  const { brep, loops, coedgeV0, coedgeById, edgeIndex } = fp.topology;
+  const faceLoops = fp.faceLoops;
+  let ptCount = 0;
+  let vxSum = 0, vySum = 0, vzSum = 0;
+  const loopPolys: { readonly kind: 'outer' | 'inner'; readonly poly: Point[] }[] = [];
+  for (let li = 0; li < faceLoops.length; li++) {
+    const loop = loops.get(faceLoops[li]);
+    if (!loop) continue;
+    const coIds = loop.coedges;
+    const poly: Point[] = [];
+    for (let ci = 0; ci < coIds.length; ci++) {
+      const coId = coIds[ci];
+      const v0 = coedgeV0.get(coId);
+      if (v0 !== undefined) {
+        vxSum += v0[0]; vySum += v0[1]; vzSum += v0[2];
+        ptCount++;
+      }
+      const co = coedgeById.get(coId);
+      const ei = co !== undefined ? edgeIndex.get(co.edge) : undefined;
+      if (co !== undefined && ei !== undefined) {
+        const edge = brep.edges[ei];
+        if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
+          if (v0 !== undefined) poly.push(v0);
+        } else {
+          const samples = sampledCurvePoints8(edge.curve);
+          if (co.sense === 'forward') {
+            for (let s = 0; s < 8; s++) poly.push(samples[s]);
+          } else {
+            for (let s = 0; s < 8; s++) poly.push(samples[8 - s]);
+          }
+        }
+      } else if (v0 !== undefined) {
+        poly.push(v0);
+      }
+    }
+    if (poly.length >= 3) {
+      loopPolys.push({ kind: loop.kind, poly });
+    }
+  }
+  const n = ptCount || 1;
+  let centroid: Point = [vxSum / n, vySum / n, vzSum / n];
+  if (loopPolys.length > 0) {
+    // Newell's normal on outer loop to detect planar faces cleanly without surface descriptor overhead.
+    const outer = loopPolys[0].poly;
+    let nx = 0, ny = 0, nz = 0;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let k = 0; k < outer.length; k++) {
+      const c = outer[k], nxt = outer[(k + 1) % outer.length];
+      nx += (c[1] - nxt[1]) * (c[2] + nxt[2]);
+      ny += (c[2] - nxt[2]) * (c[0] + nxt[0]);
+      nz += (c[0] - nxt[0]) * (c[1] + nxt[1]);
+      if (c[0] < minX) minX = c[0]; if (c[0] > maxX) maxX = c[0];
+      if (c[1] < minY) minY = c[1]; if (c[1] > maxY) maxY = c[1];
+      if (c[2] < minZ) minZ = c[2]; if (c[2] > maxZ) maxZ = c[2];
+    }
+    const nLen = Math.hypot(nx, ny, nz);
+    const diag = Math.max(1, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
+    let computed = false;
+    if (nLen > 1e-12) {
+      const nux = nx / nLen, nuy = ny / nLen, nuz = nz / nLen;
+      const ref = outer[0];
+      const flatTol = 1e-4 * diag;
+      let isPlanar = true;
+      for (let k = 1; k < outer.length; k++) {
+        const p = outer[k];
+        const off = (p[0] - ref[0]) * nux + (p[1] - ref[1]) * nuy + (p[2] - ref[2]) * nuz;
+        if (Math.abs(off) > flatTol) { isPlanar = false; break; }
+      }
+      if (isPlanar) {
+        // Exact Signed Green's Theorem over outer (+) and inner hole (-) loops (#5016).
+        const sx = Math.abs(nuz) < 0.9 ? 0 : 1, sy = 0, sz = Math.abs(nuz) < 0.9 ? 1 : 0;
+        let ux = sy * nuz - sz * nuy, uy = sz * nux - sx * nuz, uz = sx * nuy - sy * nux;
+        const uLen = Math.hypot(ux, uy, uz) || 1;
+        ux /= uLen; uy /= uLen; uz /= uLen;
+        const vx = nuy * uz - nuz * uy, vy = nuz * ux - nux * uz, vz = nux * uy - nuy * ux;
+        let totalSignedA = 0, cx2 = 0, cy2 = 0;
+        for (let li = 0; li < loopPolys.length; li++) {
+          const lp = loopPolys[li];
+          const pts = lp.poly;
+          let a2 = 0, mx = 0, my = 0;
+          for (let k = 0; k < pts.length; k++) {
+            const p0 = pts[k], p1 = pts[(k + 1) % pts.length];
+            const d0x = p0[0] - ref[0], d0y = p0[1] - ref[1], d0z = p0[2] - ref[2];
+            const d1x = p1[0] - ref[0], d1y = p1[1] - ref[1], d1z = p1[2] - ref[2];
+            const x0 = d0x * ux + d0y * uy + d0z * uz;
+            const y0 = d0x * vx + d0y * vy + d0z * vz;
+            const x1 = d1x * ux + d1y * uy + d1z * uz;
+            const y1 = d1x * vx + d1y * vy + d1z * vz;
+            const cr = x0 * y1 - x1 * y0;
+            a2 += cr;
+            mx += (x0 + x1) * cr;
+            my += (y0 + y1) * cr;
+          }
+          const sgn = lp.kind === 'inner' ? -Math.sign(a2 || 1) : Math.sign(a2 || 1);
+          totalSignedA += 0.5 * a2 * sgn;
+          cx2 += (mx / 6) * sgn;
+          cy2 += (my / 6) * sgn;
+        }
+        if (Math.abs(totalSignedA) > 1e-9) {
+          const uc = cx2 / totalSignedA, vc = cy2 / totalSignedA;
+          centroid = [
+            ref[0] + ux * uc + vx * vc,
+            ref[1] + uy * uc + vy * vc,
+            ref[2] + uz * uc + vz * vc,
+          ];
+          computed = true;
+        }
+      }
+    }
+    if (!computed) {
+      // Curved faces: arc-length-weighted boundary centroid (robust against clustered small-feature vertices).
+      let sx = 0, sy = 0, sz = 0, wSum = 0;
+      for (let li = 0; li < loopPolys.length; li++) {
+        const pts = loopPolys[li].poly;
+        for (let k = 0; k < pts.length; k++) {
+          const a = pts[k], b = pts[(k + 1) % pts.length];
+          const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+          sx += 0.5 * (a[0] + b[0]) * segLen;
+          sy += 0.5 * (a[1] + b[1]) * segLen;
+          sz += 0.5 * (a[2] + b[2]) * segLen;
+          wSum += segLen;
+        }
+      }
+      if (wSum > 1e-9) centroid = [sx / wSum, sy / wSum, sz / wSum];
+    }
+  }
+  fp._centroid = centroid;
+  return centroid;
+}
 
 function fingerprintBrep(brep: Brep): BrepFingerprint {
   const cached = brepFingerprintCache.get(brep);
@@ -386,137 +550,16 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
       coedgeV0.delete(c.id);
     }
   }
-  const topology: BrepTopologyIndex = { loops, coedgeV0 };
+  const topology: BrepTopologyIndex = { brep, loops, coedgeV0, coedgeById, edgeIndex };
   const q = Math.max(1e-5, maxTol * 20);
   const faces: FaceFingerprint[] = new Array(brep.faces.length);
   for (let i = 0; i < brep.faces.length; i++) {
     const f: BrepFace = brep.faces[i];
     const key = faceKeyById.get(f.id)!;
-    let edgeCount = 0, ptCount = 0;
-    let vxSum = 0, vySum = 0, vzSum = 0;
-    const loopPolys: { readonly kind: 'outer' | 'inner'; readonly poly: Point[] }[] = [];
+    let edgeCount = 0;
     for (let li = 0; li < f.loops.length; li++) {
       const loop = loops.get(f.loops[li]);
-      if (!loop) continue;
-      const coIds = loop.coedges;
-      edgeCount += coIds.length;
-      const poly: Point[] = [];
-      for (let ci = 0; ci < coIds.length; ci++) {
-        const coId = coIds[ci];
-        const v0 = coedgeV0.get(coId);
-        if (v0 !== undefined) {
-          vxSum += v0[0]; vySum += v0[1]; vzSum += v0[2];
-          ptCount++;
-        }
-        const co = coedgeById.get(coId);
-        const ei = co !== undefined ? edgeIndex.get(co.edge) : undefined;
-        if (co !== undefined && ei !== undefined) {
-          const edge = brep.edges[ei];
-          if (edge.curve.degree === 1 && edge.curve.controlPoints.length === 2) {
-            if (v0 !== undefined) poly.push(v0);
-          } else {
-            const [t0, t1] = curveDomain(edge.curve);
-            const steps = 8;
-            for (let s = 0; s < steps; s++) {
-              const frac = co.sense === 'forward' ? s / steps : 1 - s / steps;
-              poly.push(evaluateCurve(edge.curve, t0 + (t1 - t0) * frac));
-            }
-          }
-        } else if (v0 !== undefined) {
-          poly.push(v0);
-        }
-      }
-      if (poly.length >= 3) {
-        loopPolys.push({ kind: loop.kind, poly });
-      }
-    }
-    const n = ptCount || 1;
-    let centroid: Point = [vxSum / n, vySum / n, vzSum / n];
-    if (loopPolys.length > 0) {
-      // Newell's normal on outer loop to detect planar faces cleanly without surface descriptor overhead.
-      const outer = loopPolys[0].poly;
-      let nx = 0, ny = 0, nz = 0;
-      let minX = Infinity, minY = Infinity, minZ = Infinity;
-      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-      for (let k = 0; k < outer.length; k++) {
-        const c = outer[k], nxt = outer[(k + 1) % outer.length];
-        nx += (c[1] - nxt[1]) * (c[2] + nxt[2]);
-        ny += (c[2] - nxt[2]) * (c[0] + nxt[0]);
-        nz += (c[0] - nxt[0]) * (c[1] + nxt[1]);
-        if (c[0] < minX) minX = c[0]; if (c[0] > maxX) maxX = c[0];
-        if (c[1] < minY) minY = c[1]; if (c[1] > maxY) maxY = c[1];
-        if (c[2] < minZ) minZ = c[2]; if (c[2] > maxZ) maxZ = c[2];
-      }
-      const nLen = Math.hypot(nx, ny, nz);
-      const diag = Math.max(1, Math.hypot(maxX - minX, maxY - minY, maxZ - minZ));
-      let computed = false;
-      if (nLen > 1e-12) {
-        const nux = nx / nLen, nuy = ny / nLen, nuz = nz / nLen;
-        const ref = outer[0];
-        const flatTol = 1e-4 * diag;
-        let isPlanar = true;
-        for (let k = 1; k < outer.length; k++) {
-          const p = outer[k];
-          const off = (p[0] - ref[0]) * nux + (p[1] - ref[1]) * nuy + (p[2] - ref[2]) * nuz;
-          if (Math.abs(off) > flatTol) { isPlanar = false; break; }
-        }
-        if (isPlanar) {
-          // Exact Signed Green's Theorem over outer (+) and inner hole (-) loops (#5016).
-          const sx = Math.abs(nuz) < 0.9 ? 0 : 1, sy = 0, sz = Math.abs(nuz) < 0.9 ? 1 : 0;
-          let ux = sy * nuz - sz * nuy, uy = sz * nux - sx * nuz, uz = sx * nuy - sy * nux;
-          const uLen = Math.hypot(ux, uy, uz) || 1;
-          ux /= uLen; uy /= uLen; uz /= uLen;
-          const vx = nuy * uz - nuz * uy, vy = nuz * ux - nux * uz, vz = nux * uy - nuy * ux;
-          let totalSignedA = 0, cx2 = 0, cy2 = 0;
-          for (let li = 0; li < loopPolys.length; li++) {
-            const lp = loopPolys[li];
-            const pts = lp.poly;
-            let a2 = 0, mx = 0, my = 0;
-            for (let k = 0; k < pts.length; k++) {
-              const p0 = pts[k], p1 = pts[(k + 1) % pts.length];
-              const d0x = p0[0] - ref[0], d0y = p0[1] - ref[1], d0z = p0[2] - ref[2];
-              const d1x = p1[0] - ref[0], d1y = p1[1] - ref[1], d1z = p1[2] - ref[2];
-              const x0 = d0x * ux + d0y * uy + d0z * uz;
-              const y0 = d0x * vx + d0y * vy + d0z * vz;
-              const x1 = d1x * ux + d1y * uy + d1z * uz;
-              const y1 = d1x * vx + d1y * vy + d1z * vz;
-              const cr = x0 * y1 - x1 * y0;
-              a2 += cr;
-              mx += (x0 + x1) * cr;
-              my += (y0 + y1) * cr;
-            }
-            const sgn = lp.kind === 'inner' ? -Math.sign(a2 || 1) : Math.sign(a2 || 1);
-            totalSignedA += 0.5 * a2 * sgn;
-            cx2 += (mx / 6) * sgn;
-            cy2 += (my / 6) * sgn;
-          }
-          if (Math.abs(totalSignedA) > 1e-9) {
-            const uc = cx2 / totalSignedA, vc = cy2 / totalSignedA;
-            centroid = [
-              ref[0] + ux * uc + vx * vc,
-              ref[1] + uy * uc + vy * vc,
-              ref[2] + uz * uc + vz * vc,
-            ];
-            computed = true;
-          }
-        }
-      }
-      if (!computed) {
-        // Curved faces: arc-length-weighted boundary centroid (robust against clustered small-feature vertices).
-        let sx = 0, sy = 0, sz = 0, wSum = 0;
-        for (let li = 0; li < loopPolys.length; li++) {
-          const pts = loopPolys[li].poly;
-          for (let k = 0; k < pts.length; k++) {
-            const a = pts[k], b = pts[(k + 1) % pts.length];
-            const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-            sx += 0.5 * (a[0] + b[0]) * segLen;
-            sy += 0.5 * (a[1] + b[1]) * segLen;
-            sz += 0.5 * (a[2] + b[2]) * segLen;
-            wSum += segLen;
-          }
-        }
-        if (wSum > 1e-9) centroid = [sx / wSum, sy / wSum, sz / wSum];
-      }
+      if (loop) edgeCount += loop.coedges.length;
     }
     faces[i] = {
       key,
@@ -524,7 +567,6 @@ function fingerprintBrep(brep: Brep): BrepFingerprint {
       base: stripPieceSuffix(key),
       loopCount: f.loops.length,
       edgeCount,
-      centroid,
       tolerance: maxTol,
       q,
       faceLoops: f.loops,
@@ -592,10 +634,34 @@ function faceVertexHash(fp: FaceFingerprint): string {
   return hash;
 }
 
+function faceSameCurveReferences(a: FaceFingerprint, b: FaceFingerprint): boolean {
+  const loopsA = a.faceLoops, loopsB = b.faceLoops;
+  if (loopsA.length !== loopsB.length) return false;
+  const topA = a.topology, topB = b.topology;
+  const edgesA = topA.brep.edges, edgesB = topB.brep.edges;
+  for (let li = 0; li < loopsA.length; li++) {
+    const la = topA.loops.get(loopsA[li]);
+    const lb = topB.loops.get(loopsB[li]);
+    if (!la || !lb || la.kind !== lb.kind || la.coedges.length !== lb.coedges.length) return false;
+    const caIds = la.coedges, cbIds = lb.coedges;
+    for (let ci = 0; ci < caIds.length; ci++) {
+      const ca = topA.coedgeById.get(caIds[ci]);
+      const cb = topB.coedgeById.get(cbIds[ci]);
+      if (!ca || !cb || ca.sense !== cb.sense) return false;
+      const eia = topA.edgeIndex.get(ca.edge);
+      const eib = topB.edgeIndex.get(cb.edge);
+      if (eia === undefined || eib === undefined) return false;
+      if (edgesA[eia].curve !== edgesB[eib].curve) return false;
+    }
+  }
+  return true;
+}
+
 function faceUnchanged(a: FaceFingerprint, b: FaceFingerprint): boolean {
   if (a.loopCount !== b.loopCount || a.edgeCount !== b.edgeCount) return false;
+  if (faceSameCurveReferences(a, b)) return true;
   const tol = Math.max(1e-5, a.tolerance * 20, b.tolerance * 20);
-  if (!samePoint(a.centroid, b.centroid, tol)) return false;
+  if (!samePoint(faceCentroid(a), faceCentroid(b), tol)) return false;
   const ptsA = faceVertexPoints(a), ptsB = faceVertexPoints(b);
   if (ptsA.length !== ptsB.length) return false;
   if (ptsA.length <= 32) {
@@ -673,9 +739,11 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
     }
   }
 
-  // Scale-invariant bounding boxes for disambiguating same-base multi-face / multi-edge ties (#1544).
-  const inBox = brepBoundingBoxOfMany(inputs);
-  const outBox = brepBoundingBox(output);
+  // Scale-invariant bounding boxes for disambiguating same-base multi-face / multi-edge ties (#1544), computed lazily.
+  let inBoxCache: ReturnType<typeof brepBoundingBoxOfMany> | undefined;
+  let outBoxCache: ReturnType<typeof brepBoundingBox> | undefined;
+  const getInBox = () => (inBoxCache ??= brepBoundingBoxOfMany(inputs));
+  const getOutBox = () => (outBoxCache ??= brepBoundingBox(output));
   const outFp = fingerprintBrep(output);
 
   // ---- Face lineage ----
@@ -718,13 +786,15 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
           srcs = [sameBase[0].key];
         } else if (sameBase && sameBase.length > 1) {
           // Pick closest scale-invariant carrier among same-base input faces (relative bbox + normal cosine).
-          const outRel = normalizePointInBox(outF.centroid, outBox);
+          const inBox = getInBox();
+          const outBox = getOutBox();
+          const outRel = normalizePointInBox(faceCentroid(outF), outBox);
           const outNorm = newellNormalOfFace(outF);
           let best = sameBase[0];
           let bestCost = Infinity;
           for (let j = 0; j < sameBase.length; j++) {
             const c = sameBase[j];
-            const cRel = normalizePointInBox(c.centroid, inBox);
+            const cRel = normalizePointInBox(faceCentroid(c), inBox);
             const relDist = Math.hypot(cRel[0] - outRel[0], cRel[1] - outRel[1], cRel[2] - outRel[2]);
             const cNorm = newellNormalOfFace(c);
             const normPen = outNorm && cNorm ? 0.5 * (1 - Math.max(-1, Math.min(1, outNorm[0] * cNorm[0] + outNorm[1] * cNorm[1] + outNorm[2] * cNorm[2]))) : 0;
@@ -856,6 +926,8 @@ export function deriveOperationLineage(options: DeriveOperationLineageOptions): 
           matchedSrc = candidates[0];
         } else if (candidates && candidates.length > 1) {
           // Disambiguate multiple edges between the same two faces by scale-invariant relative midpoint proximity (#1544).
+          const inBox = getInBox();
+          const outBox = getOutBox();
           const outMid: Point = [(outE.p0[0] + outE.p1[0]) / 2, (outE.p0[1] + outE.p1[1]) / 2, (outE.p0[2] + outE.p1[2]) / 2];
           const outRel = normalizePointInBox(outMid, outBox);
           let best = candidates[0], bestDist = Infinity;
@@ -1612,7 +1684,8 @@ export function captureEntitySignature(
     const rawFace = idx.rawFaceById.get(face.id);
     const surfaceKind = rawFace?.analytic?.kind ?? (rawFace?.surface && 'kind' in rawFace.surface ? String(rawFace.surface.kind) : undefined);
     const normal = newellNormalOfFace(face);
-    const centroid: Point = [face.centroid[0], face.centroid[1], face.centroid[2]];
+    const fc = faceCentroid(face);
+    const centroid: Point = [fc[0], fc[1], fc[2]];
     return {
       kind: 'face',
       entityId: face.key,
@@ -1974,28 +2047,36 @@ function computeRemapCandidates(
  */
 export function compactLineageTable(table: BrepLineageTable): BrepLineageTable {
   if (!table.entries.length) return table;
-  const seenEntities = new Set<string>();
+  const seenFaces = new Set<string>();
+  const seenEdges = new Set<string>();
+  const seenOther = new Set<string>();
   const compacted: BrepLineageEntry[] = [];
   for (let i = 0; i < table.entries.length; i++) {
     const e = table.entries[i];
-    const kindPrefix = e.entityKind ?? '';
+    const seen = e.entityKind === 'face' ? seenFaces : e.entityKind === 'edge' ? seenEdges : seenOther;
     const isIdentityRetained =
       e.relation === 'retained'
       && e.sourceEntityIds.length === 1
       && e.targetEntityIds.length === 1
       && e.sourceEntityIds[0] === e.targetEntityIds[0];
     if (isIdentityRetained) {
-      const k = `${kindPrefix}|${e.sourceEntityIds[0]}`;
-      if (seenEntities.has(k)) continue;
-      seenEntities.add(k);
+      const id = e.sourceEntityIds[0];
+      if (seen.has(id)) continue;
+      seen.add(id);
       compacted.push(e);
       continue;
     }
-    for (let s = 0; s < e.sourceEntityIds.length; s++) seenEntities.add(`${kindPrefix}|${e.sourceEntityIds[s]}`);
-    for (let t = 0; t < e.targetEntityIds.length; t++) seenEntities.add(`${kindPrefix}|${e.targetEntityIds[t]}`);
+    for (let s = 0; s < e.sourceEntityIds.length; s++) seen.add(e.sourceEntityIds[s]);
+    for (let t = 0; t < e.targetEntityIds.length; t++) seen.add(e.targetEntityIds[t]);
     compacted.push(e);
   }
-  return compacted.length === table.entries.length ? table : { version: 1, entries: compacted };
+  const out: BrepLineageTable = compacted.length === table.entries.length ? table : { version: 1, entries: compacted };
+  if (out !== table) {
+    const opIds = new Set<string>();
+    for (let i = 0; i < compacted.length; i++) opIds.add(compacted[i].opId);
+    lineageTableMeta.set(out, { opIds, entryCount: compacted.length, prefixTables: [] });
+  }
+  return out;
 }
 
 // ---- Merge Alias Table & Split Face Neighborhood Qualification (#2173 Part 1) ----

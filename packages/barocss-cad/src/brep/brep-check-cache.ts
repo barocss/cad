@@ -64,7 +64,14 @@ class DigestHasher {
   }
 
   digest(): string {
-    return `${this.h1.toString(36)}_${this.h2.toString(36)}_${this.h3.toString(36)}`;
+    return String.fromCharCode(
+      this.h1 & 0xffff,
+      this.h1 >>> 16,
+      this.h2 & 0xffff,
+      this.h2 >>> 16,
+      this.h3 & 0xffff,
+      this.h3 >>> 16,
+    );
   }
 }
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   brepMassProperties,
   checkBrep,
+  decodeStepPart21String,
   evaluateCadPart,
   exportStep,
   importStep,
@@ -142,4 +143,21 @@ test('#205 unit scaling & external reader negative controls: metre fixture scale
     { id: 'DUP', name: 'A', origin: [0, 0, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] },
     { id: 'DUP', name: 'B', origin: [1, 0, 0], zAxis: [0, 0, 1], xAxis: [1, 0, 0] },
   ] }), /duplicate stable id/i);
+});
+
+test('#5075 decodeStepPart21String unescapes doubled apostrophes, doubled backslashes, and hex directives in one left-to-right pass', () => {
+  assert.equal(decodeStepPart21String("hello ''world''"), "hello 'world'");
+  assert.equal(decodeStepPart21String('back\\\\slash'), 'back\\slash');
+  assert.equal(decodeStepPart21String("C:\\\\Users\\\\O''Brien\\\\part.step"), "C:\\Users\\O'Brien\\part.step");
+  // Escaped backslash preceding \X must NOT be misparsed as a hex escape:
+  assert.equal(decodeStepPart21String('\\\\X\\41'), '\\X\\41');
+  assert.equal(decodeStepPart21String('\\\\\\\\X\\\\41'), '\\\\X\\41');
+  assert.equal(decodeStepPart21String('\\\\X2\\\\0041\\\\X0\\\\'), '\\X2\\0041\\X0\\');
+  // Combined \X4\, \X2\, \X\, '', and \\ in a single string:
+  assert.equal(
+    decodeStepPart21String("O''Brien\\\\\\X2\\0041\\X0\\-\\X4\\0001F600\\X0\\-\\X\\2B"),
+    "O'Brien\\A-😀-+",
+  );
+  // Plain strings without escapes return unchanged:
+  assert.equal(decodeStepPart21String('F_SETUP'), 'F_SETUP');
 });

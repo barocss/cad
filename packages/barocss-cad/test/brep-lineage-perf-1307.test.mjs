@@ -4,8 +4,10 @@ import { performance } from 'node:perf_hooks';
 import {
   ancestorsOfEntity,
   attachBooleanLineage,
+  booleanAnalytic,
   booleanPolyhedra,
   brepFromTriangles,
+  brepMassProperties,
   checkBrep,
   evaluateCadPart,
   traceEntityLineage,
@@ -184,4 +186,54 @@ test('booleanPolyhedra and deriveOperationLineage scale linearly on multi-thousa
   const boolRatio = r4k.boolMs / Math.max(r1k.boolMs, 1);
   assert.ok(linRatio < 8, `4k/1k lineage scaling ratio ${linRatio.toFixed(2)}x (expected < 8x, O(F^2) would be ~16x)`);
   assert.ok(boolRatio < 8, `4k/1k boolean scaling ratio ${boolRatio.toFixed(2)}x (expected < 8x, O(F^2) would be ~12-16x)`);
+});
+
+test('chained booleanAnalytic hole plate preserves exact volume, strict validity, and deterministic lineage without O(N^2) re-fingerprinting (#5040)', () => {
+  const makeHolePlate = (side) => {
+    const N = side * side, pitch = 10, W = (side + 1) * pitch;
+    const t0 = performance.now();
+    let plate = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: `pl_${side}_sk`, kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [W, W] },
+        { id: `pl_${side}`, kind: 'extrude', sketch: `pl_${side}_sk`, height: 8, from: 0 },
+      ],
+    }).outputs[0].brep;
+    for (let i = 0; i < side; i++) {
+      for (let j = 0; j < side; j++) {
+        const h = evaluateCadPart({
+          format: 'barocss-cad-part',
+          version: 1,
+          units: 'mm',
+          parameters: {},
+          features: [
+            { id: `h_${side}_${i}_${j}_sk`, kind: 'sketch', profile: 'circle', center: [(i + 1) * pitch, (j + 1) * pitch], radius: 2.2 },
+            { id: `h_${side}_${i}_${j}`, kind: 'extrude', sketch: `h_${side}_${i}_${j}_sk`, height: 12, from: -2 },
+          ],
+        }).outputs[0].brep;
+        plate = booleanAnalytic(plate, h, 'difference', { id: `pc_${side}_${i}_${j}` });
+      }
+    }
+    const ms = performance.now() - t0;
+    const expectedVol = W * W * 8 - N * Math.PI * 2.2 * 2.2 * 8;
+    return { plate, ms, expectedVol, N };
+  };
+
+  const r5 = makeHolePlate(5);
+  const r10 = makeHolePlate(10);
+
+  assert.equal(r5.plate.faces.length, 56);
+  assert.equal(r10.plate.faces.length, 206);
+  assert.equal(checkBrep(r10.plate, { strict: true }).valid, true);
+  assert.equal(validateLineageTable(r10.plate.lineage), null);
+  const actualVol10 = brepMassProperties(r10.plate, 1).volume;
+  assert.ok(
+    Math.abs(actualVol10 - r10.expectedVol) < 1e-2,
+    `10x10 hole plate volume mismatch: expected ${r10.expectedVol.toFixed(4)}, got ${actualVol10.toFixed(4)}`,
+  );
+  // 100 holes (4x N) should stay well under 4s on dev/CI machines.
+  assert.ok(r10.ms < 4000, `10x10 chained booleanAnalytic took ${r10.ms.toFixed(0)}ms (expected < 4000ms)`);
 });

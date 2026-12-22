@@ -5,7 +5,7 @@
  */
 import type { Curve, Point, Surface, XY } from '../types.js';
 import type { ToleranceGrowthRecord } from '../exact-proof/certified-predicates.js';
-import { evaluateCurve, evaluateSurface } from '../core/math.js';
+import { evaluateCurve, evaluateSurface, surfaceD1Into, surfaceEvaluatorInto } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import {
@@ -247,13 +247,21 @@ function surfacePairKind(a: Surface, b: Surface, faceA?: BrepFace, faceB?: BrepF
 function buildSurfacePatch(surface: Surface): Patch {
   const box = surfaceDomain(surface);
   const [lo, hi] = box;
+  const evalInto = surfaceEvaluatorInto(surface);
+  const d1Into = surfaceD1Into(surface);
+  const ptBuf = new Float64Array(3);
   const clampU = (u: number): number => (u < lo[0] ? lo[0] : u > hi[0] ? hi[0] : u);
   const clampV = (v: number): number => (v < lo[1] ? lo[1] : v > hi[1] ? hi[1] : v);
   const patch: Patch & { readonly d1: (p: XY, out: Float64Array | number[]) => boolean } = {
     box,
-    at: (p: XY): Point => evaluateSurface(surface, clampU(p[0]), clampV(p[1])),
+    at: (p: XY): Point => {
+      evalInto(clampU(p[0]), clampV(p[1]), ptBuf);
+      return [ptBuf[0], ptBuf[1], ptBuf[2]];
+    },
     d1: (p: XY, out: Float64Array | number[]): boolean => {
-      const r = safeSurfaceD1(surface, clampU(p[0]), clampV(p[1]));
+      const cu = clampU(p[0]), cv = clampV(p[1]);
+      if (d1Into(cu, cv, out)) return true;
+      const r = safeSurfaceD1(surface, cu, cv);
       out[0] = r.point[0]; out[1] = r.point[1]; out[2] = r.point[2];
       out[3] = r.du[0]; out[4] = r.du[1]; out[5] = r.du[2];
       out[6] = r.dv[0]; out[7] = r.dv[1]; out[8] = r.dv[2];
