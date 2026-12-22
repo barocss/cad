@@ -43,44 +43,71 @@ import { stitch, touchChecked } from './boolean-stitch.js';
 
 const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
 
-function segSampleBoxSingle(s: CurveSegment2): readonly [number, number, number, number] {
+const HALF_PI = Math.PI * 0.5;
+
+function extendBoxWithSeg(s: CurveSegment2, box: [number, number, number, number]): void {
   if (s.kind === 'line') {
-    return [
-      s.a[0] < s.b[0] ? s.a[0] : s.b[0],
-      s.a[1] < s.b[1] ? s.a[1] : s.b[1],
-      s.a[0] > s.b[0] ? s.a[0] : s.b[0],
-      s.a[1] > s.b[1] ? s.a[1] : s.b[1],
-    ];
+    if (s.a[0] < box[0]) box[0] = s.a[0]; if (s.a[0] > box[2]) box[2] = s.a[0];
+    if (s.a[1] < box[1]) box[1] = s.a[1]; if (s.a[1] > box[3]) box[3] = s.a[1];
+    if (s.b[0] < box[0]) box[0] = s.b[0]; if (s.b[0] > box[2]) box[2] = s.b[0];
+    if (s.b[1] < box[1]) box[1] = s.b[1]; if (s.b[1] > box[3]) box[3] = s.b[1];
+    return;
   }
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let k = 0; k <= 8; k++) {
-    const p = segAtAny(s, k / 8);
-    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-    if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
+  if (s.kind === 'arc') {
+    const cx = s.c[0], cy = s.c[1], r = s.r, t0 = s.t0, sw = s.sweep;
+    if (Math.abs(sw) >= TWO_PI - 1e-12) {
+      if (cx - r < box[0]) box[0] = cx - r; if (cx + r > box[2]) box[2] = cx + r;
+      if (cy - r < box[1]) box[1] = cy - r; if (cy + r > box[3]) box[3] = cy + r;
+      return;
+    }
+    const xA = cx + r * Math.cos(t0), yA = cy + r * Math.sin(t0);
+    const xB = cx + r * Math.cos(t0 + sw), yB = cy + r * Math.sin(t0 + sw);
+    if (xA < box[0]) box[0] = xA; if (xA > box[2]) box[2] = xA;
+    if (yA < box[1]) box[1] = yA; if (yA > box[3]) box[3] = yA;
+    if (xB < box[0]) box[0] = xB; if (xB > box[2]) box[2] = xB;
+    if (yB < box[1]) box[1] = yB; if (yB > box[3]) box[3] = yB;
+    const sweepsCardinal = (ang: number): boolean => {
+      if (sw >= 0) {
+        const d = ((ang - t0) % TWO_PI + TWO_PI) % TWO_PI;
+        return d <= sw;
+      }
+      const d = ((t0 - ang) % TWO_PI + TWO_PI) % TWO_PI;
+      return d <= -sw;
+    };
+    if (sweepsCardinal(0) && cx + r > box[2]) box[2] = cx + r;
+    if (sweepsCardinal(HALF_PI) && cy + r > box[3]) box[3] = cy + r;
+    if (sweepsCardinal(Math.PI) && cx - r < box[0]) box[0] = cx - r;
+    if (sweepsCardinal(3 * HALF_PI) && cy - r < box[1]) box[1] = cy - r;
+    return;
   }
-  return [x0, y0, x1, y1];
+  let prev = segAtAny(s, 0);
+  if (prev[0] < box[0]) box[0] = prev[0]; if (prev[0] > box[2]) box[2] = prev[0];
+  if (prev[1] < box[1]) box[1] = prev[1]; if (prev[1] > box[3]) box[3] = prev[1];
+  for (let k = 1; k <= 16; k++) {
+    const p = segAtAny(s, k / 16);
+    const pad = 0.26 * Math.max(Math.abs(p[0] - prev[0]), Math.abs(p[1] - prev[1]));
+    const lx0 = (p[0] < prev[0] ? p[0] : prev[0]) - pad;
+    const lx1 = (p[0] > prev[0] ? p[0] : prev[0]) + pad;
+    const ly0 = (p[1] < prev[1] ? p[1] : prev[1]) - pad;
+    const ly1 = (p[1] > prev[1] ? p[1] : prev[1]) + pad;
+    if (lx0 < box[0]) box[0] = lx0; if (lx1 > box[2]) box[2] = lx1;
+    if (ly0 < box[1]) box[1] = ly0; if (ly1 > box[3]) box[3] = ly1;
+    prev = p;
+  }
+}
+
+function segSampleBoxSingle(s: CurveSegment2): readonly [number, number, number, number] {
+  const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+  extendBoxWithSeg(s, box);
+  return box;
 }
 
 function holeSampleBoxOf(segs: readonly CurveSegment2[]): readonly [number, number, number, number] {
   let cachedBox = _holeSampleBoxCache.get(segs);
   if (!cachedBox) {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (let si = 0; si < segs.length; si++) {
-      const s = segs[si];
-      if (s.kind === 'line') {
-        if (s.a[0] < x0) x0 = s.a[0]; if (s.a[0] > x1) x1 = s.a[0];
-        if (s.a[1] < y0) y0 = s.a[1]; if (s.a[1] > y1) y1 = s.a[1];
-        if (s.b[0] < x0) x0 = s.b[0]; if (s.b[0] > x1) x1 = s.b[0];
-        if (s.b[1] < y0) y0 = s.b[1]; if (s.b[1] > y1) y1 = s.b[1];
-      } else {
-        for (let k = 0; k <= 8; k++) {
-          const p = segAtAny(s, k / 8);
-          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-        }
-      }
-    }
-    cachedBox = [x0, y0, x1, y1];
+    const box: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let si = 0; si < segs.length; si++) extendBoxWithSeg(segs[si], box);
+    cachedBox = box;
     _holeSampleBoxCache.set(segs, cachedBox);
   }
   return cachedBox;

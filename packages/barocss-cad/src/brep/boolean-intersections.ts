@@ -182,8 +182,17 @@ export function intervals(f: GFace, k: Probe, tol: number, strict = false): [num
       return fn;
     };
     const domEval = f.surf.kind === 'nurbs' ? null : makeDomEval();
-    const pieces = ranges.map(([a, b]) => f.surf.kind === 'nurbs' ? { ...(curve2(f, { kind: 'param', at, t0: a, t1: b }, tol) as Extract<CurveSegment2, { kind: 'curve' }>), t0: a, t1: b } : { kind: 'curve' as const, f: domEval!, t0: a, t1: b });
-    for (const [a, b] of ranges) params.push(a, b);
+    const probeRanges = f.surf.kind === 'nurbs'
+      ? ranges
+      : ranges.flatMap(([a, b]): [number, number][] => {
+          const spanAB = Math.abs(b - a);
+          const sub = spanAB > Math.PI + 1e-9 ? Math.min(8, Math.max(2, Math.ceil(spanAB / (Math.PI / 2) - 1e-9))) : 1;
+          if (sub <= 1) return [[a, b]];
+          const dt = (b - a) / sub;
+          return Array.from({ length: sub }, (_, idx) => [a + dt * idx, idx === sub - 1 ? b : a + dt * (idx + 1)] as [number, number]);
+        });
+    const pieces = probeRanges.map(([a, b]) => f.surf.kind === 'nurbs' ? { ...(curve2(f, { kind: 'param', at, t0: a, t1: b }, tol) as Extract<CurveSegment2, { kind: 'curve' }>), t0: a, t1: b } : { kind: 'curve' as const, f: domEval!, t0: a, t1: b });
+    for (const [a, b] of probeRanges) params.push(a, b);
     const rings = regionRings(f.region);
     // (Against a plane face's straight edges a shallow graze inside a chord is looked for too, by bisection: RB K9, D187.
     // Not on a cylinder's domain lines: a cut running along a rounded tube's ruling would cross it at its rounding noise.)

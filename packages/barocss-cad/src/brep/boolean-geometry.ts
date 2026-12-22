@@ -302,8 +302,6 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       }
       sampleInto(F[i], isBreak[i], i);
     }
-    const tolUConst = 1e-3 * (Math.abs(uMax - uMin) + 1);
-    const tolVConst = 1e-3 * (Math.abs(vMax - vMin) + 1);
     const intervalOvershoots = (p0: XY, r0: XY, p1: XY, l1: XY, H: number, P0: P3, P1: P3, xm: number): boolean => {
       if (!inDomain(p0[0], p0[1]) || !inDomain(p1[0], p1[1])) return false;
       let pmCached: P3 | null = null;
@@ -326,12 +324,6 @@ function tabulated(s: Nurbs, g: (x: number) => XY, gAt: (x: number, P: P3) => XY
       const qm1 = 0.5 * (p0[1] + p1[1]) + 0.125 * (r0[1] - l1[1]) * H;
       if (!inDomain(qm0, qm1)) return true;
       if (!inDomain(p0[0] + r0[0] * H / 3, p0[1] + r0[1] * H / 3) || !inDomain(p1[0] - l1[0] * H / 3, p1[1] - l1[1] * H / 3)) return true;
-      const dp0 = p1[0] - p0[0], dp1 = p1[1] - p0[1];
-      const tolU = 0.5 * Math.abs(dp0) + tolUConst;
-      const tolV = 0.5 * Math.abs(dp1) + tolVConst;
-      const skewed = Math.abs(r0[0] * H - dp0) > tolU || Math.abs(l1[0] * H - dp0) > tolU
-        || Math.abs(r0[1] * H - dp1) > tolV || Math.abs(l1[1] * H - dp1) > tolV;
-      if (!skewed) return false;
       const pm = pmCached ?? at3(xm);
       return eval3Err2(qm0, qm1, pm) > fit3dTol2;
     };
