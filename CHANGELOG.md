@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.78] - 2026-12-22
+
+- **Core Performance (#5076, #5040)**: Achieved 43.6x–59x speedup on `shellSolidResilient` / `intersectPatches` (`26,204 ms -> 601 ms` closed / `441 ms` open) by validating surfaces once per patch, fusing point+normal evaluation, and reusing quadrant corner samples (#5076); reduced chained `booleanAnalytic` / `brep-lineage` runtime by 23%–28.8% (`fingerprintBrep` `6.6% -> 1.9%` CPU) via lazy centroids/bboxes, 8-sample curve `WeakMap`, and 96-bit packed `DigestHasher` keys (#5040).
+- **Core B-Rep Revolve, Boolean & STEP Fixes (#5058, #5059, #5061, #5062, #5063, #5065, #5075)**: Hardened `checkSimple` against 180° foldbacks and figure-8 pinch vertices (#5061, #5062), replaced heuristic `revolveOuterProfile` orientation with exact analytical frame orientation for crossed-control-polygon cubic Bézier arches (#5063), added closed-form cone-plane conic `θ` roots (#5058), fixed `joinPieces` wrap-around interval absorption (#5065), verified #5059, and fixed `decodeStepPart21String` `''` / `\\\\` unescaping (#5075).
+
 ## [0.5.77] - 2026-12-22
 
 - **Core B-Rep Boolean, Fillet, Surface Intersection & Enclosure Fixes (#5033, #5042, #5045, #5046, #5049, #5050, #5051, #5052, #5053, #5054, #5055)**: Fixed `clipTool` mod-2π seam dedup (#5042), `curve2` cylinder wrap & mergeTol (#5045), `intersectPatches` tangent turning-angle step-halving (#5046/#5050/#5051/#5055) & Hermite domain-wall excursion detection (#5049), `tabulated()` C0 knot subdivision (#5033, 385x tighter edge-surface gap), `measureWallThickness` normal normalization (#5052), acute rolling-ball apex unfolding & consistent `loftTool` orientation (#5053), and boundary-curve grazing intersection fallback (#5054).
