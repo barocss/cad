@@ -1,6 +1,8 @@
 // Curated domain entrypoint (`@barocss/cad-model/robot`): robot joints, kinematics, dynamics, motion, sweep, workspace, preview, and URDF/MJCF outputs.
 export * from './robot/joints';
 export * from './robot/fk';
+export * from './robot/frames';
+export * from './robot/ik';
 export * from './robot/inertia';
 export * from './robot/dynamics';
 export * from './robot/actuators';
