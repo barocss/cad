@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import {
   AssemblySceneRenderer,
   planAssemblyIndirectBatches,
+  planAssemblyPackedBatches,
 } from '../dist/viewer/index.js';
+import {
+  createGpuDrivenCullScratch,
+  executeGpuDrivenCullPass,
+  executePackedGpuDrivenCullPass,
+} from '../dist/index.js';
 
 function perspectiveColMajor(fovYRad, aspect, near, far) {
   const f = 1 / Math.tan(fovYRad / 2);
@@ -123,6 +129,8 @@ test('planAssemblyIndirectBatches compacts 10,000 assembly parts into 4 indirect
   assert.equal(plan.naiveDrawCalls, 10000);
   assert.equal(plan.drawCallReductionPct, 99.96);
   assert.equal(plan.packedMatrixBytes, 10000 * 16 * 4);
+  assert.equal(plan.packedInstances.instanceCount, 10000);
+  assert.equal(plan.packedInstances.byteLength, 10000 * 64);
 });
 
 test('AssemblySceneRenderer performs frustum + Hi-Z occlusion culling across 10,000 parts and encodes indirect draws', () => {
@@ -202,4 +210,113 @@ test('AssemblySceneRenderer performs frustum + Hi-Z occlusion culling across 10,
   assert.equal(recordedDraws.length, emitted);
   assert.equal(recordedDraws[0].buf, sentinelBuf);
   assert.equal(recordedDraws[0].offset, 0);
+});
+
+test('setPackedBatches + executePackedGpuDrivenCullPass match setParts telemetry bit-for-bit with zero-copy matrices & arena reuse', () => {
+  const count = 10000;
+  const localBounds = [-0.7, -0.7, 0, 0.7, 0.7, 1.4];
+  const worldMatrices = new Float32Array(count * 16);
+  const parts = [];
+
+  for (let y = 0; y < 100; y++) {
+    for (let x = 0; x < 100; x++) {
+      const idx = y * 100 + x;
+      const wx = (x - 50) * 2.5;
+      const wy = y * 2.5 + 4;
+      const off = idx * 16;
+      worldMatrices[off] = 1;
+      worldMatrices[off + 5] = 1;
+      worldMatrices[off + 10] = 1;
+      worldMatrices[off + 12] = wx;
+      worldMatrices[off + 13] = wy;
+      worldMatrices[off + 14] = 0;
+      worldMatrices[off + 15] = 1;
+
+      parts.push({
+        id: `rack/m_${idx}`,
+        geometryId: 'mesh-0',
+        materialId: 'opacity-1.000',
+        indexCount: 240,
+        worldBounds: [wx - 0.7, wy - 0.7, 0, wx + 0.7, wy + 0.7, 1.4],
+        worldMatrix: worldMatrices.subarray(off, off + 16),
+      });
+    }
+  }
+
+  const refRenderer = new AssemblySceneRenderer({ enableHiZ: true, minScreenPixels: 0.75 });
+  const packedRenderer = new AssemblySceneRenderer({ enableHiZ: true, minScreenPixels: 0.75 });
+
+  const refPlan = refRenderer.setParts(parts);
+  const packedPlan = packedRenderer.setPackedBatches([
+    {
+      geometryId: 'mesh-0',
+      materialId: 'opacity-1.000',
+      indexCount: 240,
+      localBounds,
+      worldMatrices,
+      idPrefix: 'rack/m_',
+    },
+  ]);
+
+  // Zero-copy matrix sharing check
+  assert.equal(packedPlan.batches[0].worldMatrices, worldMatrices);
+  assert.equal(packedPlan.visibleInputParts, refPlan.visibleInputParts);
+  assert.equal(packedPlan.packedMatrixBytes, refPlan.packedMatrixBytes);
+
+  const dw = 64, dh = 64;
+  const depthBuf = new Float32Array(dw * dh).fill(1.0);
+  for (let py = 14; py < 52; py++) {
+    for (let px = 16; px < 48; px++) depthBuf[py * dw + px] = 0.08;
+  }
+  refRenderer.updateDepthPyramid(depthBuf, dw, dh, false);
+  packedRenderer.updateDepthPyramid(depthBuf, dw, dh, false);
+
+  const camera = makeCamera([0, -24, 16], [0, 45, 0], 1280, 720);
+  const refFrame = refRenderer.prepareFrame(camera);
+  const packedFrame = packedRenderer.prepareFrame(camera);
+
+  assert.equal(packedFrame.telemetry.visibleParts, refFrame.telemetry.visibleParts);
+  assert.equal(packedFrame.telemetry.frustumCulled, refFrame.telemetry.frustumCulled);
+  assert.equal(packedFrame.telemetry.hiZOccluded, refFrame.telemetry.hiZOccluded);
+  assert.equal(packedFrame.telemetry.subPixelCulled, refFrame.telemetry.subPixelCulled);
+  assert.equal(packedFrame.telemetry.indirectDrawCalls, refFrame.telemetry.indirectDrawCalls);
+
+  // Also verify direct executeGpuDrivenCullPass vs executePackedGpuDrivenCullPass with reusable scratch
+  const scratch = createGpuDrivenCullScratch();
+  const directAoS = executeGpuDrivenCullPass(refPlan.templates, refPlan.instances, camera, {
+    hiZPyramid: refRenderer.getDepthPyramid(),
+    minScreenPixels: 0.75,
+  });
+  const directSoA1 = executePackedGpuDrivenCullPass(packedPlan.templates, packedPlan.packedInstances, camera, {
+    hiZPyramid: packedRenderer.getDepthPyramid(),
+    minScreenPixels: 0.75,
+  }, scratch);
+  const firstScratchBacking = scratch.visibleInstanceIndices.buffer;
+  const directSoA2 = executePackedGpuDrivenCullPass(packedPlan.templates, packedPlan.packedInstances, camera, {
+    hiZPyramid: packedRenderer.getDepthPyramid(),
+    minScreenPixels: 0.75,
+  }, scratch);
+  assert.equal(scratch.visibleInstanceIndices.buffer, firstScratchBacking, 'scratch ArrayBuffer must be reused across frames');
+  assert.deepEqual(directSoA2.stats, directAoS.stats);
+  assert.deepEqual([...directSoA1.indirectArgs], [...directAoS.indirectArgs]);
+
+  // Verify arena ArrayBuffer reuse when calling setPackedBatches again with <= capacity
+  const firstArenaBuffer = packedPlan.packedInstances.float32.buffer;
+  const smallerBuilt = planAssemblyPackedBatches([
+    {
+      geometryId: 'mesh-0',
+      materialId: 'opacity-1.000',
+      indexCount: 240,
+      localBounds,
+      worldMatrices: worldMatrices.subarray(0, 5000 * 16),
+      idPrefix: 'rack/m_',
+    },
+  ], firstArenaBuffer);
+  assert.equal(smallerBuilt.arenaBuffer, firstArenaBuffer, 'instance arena ArrayBuffer must be reused without reallocation');
+  assert.equal(smallerBuilt.plan.visibleInputParts, 5000);
+
+  // Verify lazy instanceIds and lazy instances getters work on demand
+  assert.equal(packedPlan.batches[0].instanceIds[42], 'rack/m_42');
+  assert.equal(packedPlan.instances[42].instanceId, 'rack/m_42');
+  assert.equal(packedRenderer.classifyInstances(camera)[42].instanceId, 'rack/m_42');
 });

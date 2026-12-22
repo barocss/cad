@@ -359,12 +359,59 @@ function extractFrustumPlanesWebGpu(vp: GpuMat4ColMajor): readonly FrustumPlane[
   ];
 }
 
+export interface GpuDrivenCullScratch {
+  indirectArgs: Uint32Array;
+  batchFirstInstance: Uint32Array;
+  visibleInstanceIndices: Uint32Array;
+}
+
+export function createGpuDrivenCullScratch(): GpuDrivenCullScratch {
+  return {
+    indirectArgs: new Uint32Array(0),
+    batchFirstInstance: new Uint32Array(0),
+    visibleInstanceIndices: new Uint32Array(0),
+  };
+}
+
 function isAabbOutsideFrustum(b: GpuAabb3, planes: readonly FrustumPlane[]): boolean {
   for (let i = 0; i < planes.length; i++) {
     const p = planes[i];
     const px = p.a >= 0 ? b[3] : b[0];
     const py = p.b >= 0 ? b[4] : b[1];
     const pz = p.c >= 0 ? b[5] : b[2];
+    if (p.a * px + p.b * py + p.c * pz + p.d < 0) return true;
+  }
+  return false;
+}
+
+function isPackedAabbOutsideFrustum(
+  f32: Float32Array,
+  base: number,
+  planes: readonly FrustumPlane[],
+): boolean {
+  const cx = f32[base + 8];
+  const cy = f32[base + 9];
+  const cz = f32[base + 10];
+  const r = f32[base + 11];
+  const rOut = r * 1.000004 + 1e-5;
+  const rIn = r * 0.999996 - 1e-5;
+  let allStrictlyInside = true;
+
+  for (let i = 0; i < 6; i++) {
+    const p = planes[i];
+    const dist = p.a * cx + p.b * cy + p.c * cz + p.d;
+    if (dist < -rOut) return true;
+    if (dist < rIn) allStrictlyInside = false;
+  }
+  if (allStrictlyInside) return false;
+
+  const b0 = f32[base], b1 = f32[base + 1], b2 = f32[base + 2];
+  const b3 = f32[base + 4], b4 = f32[base + 5], b5 = f32[base + 6];
+  for (let i = 0; i < 6; i++) {
+    const p = planes[i];
+    const px = p.a >= 0 ? b3 : b0;
+    const py = p.b >= 0 ? b4 : b1;
+    const pz = p.c >= 0 ? b5 : b2;
     if (p.a * px + p.b * py + p.c * pz + p.d < 0) return true;
   }
   return false;
@@ -390,23 +437,51 @@ export function testAabbHiZOcclusion(
   pyramid: HiZPyramid,
   depthBias = 1e-4,
 ): boolean {
+  return testAabbCoordsHiZOcclusion(
+    bounds[0], bounds[1], bounds[2],
+    bounds[3], bounds[4], bounds[5],
+    viewProj,
+    pyramid,
+    depthBias,
+  );
+}
+
+function testAabbCoordsHiZOcclusion(
+  b0: number,
+  b1: number,
+  b2: number,
+  b3: number,
+  b4: number,
+  b5: number,
+  vp: GpuMat4ColMajor,
+  pyramid: HiZPyramid,
+  depthBias: number,
+): boolean {
   let minU = Infinity;
   let maxU = -Infinity;
   let minV = Infinity;
   let maxV = -Infinity;
   let nearestZ = pyramid.reverseZ ? -Infinity : Infinity;
 
+  const vp0 = vp[0], vp1 = vp[1], vp2 = vp[2], vp3 = vp[3];
+  const vp4 = vp[4], vp5 = vp[5], vp6 = vp[6], vp7 = vp[7];
+  const vp8 = vp[8], vp9 = vp[9], vp10 = vp[10], vp11 = vp[11];
+  const vp12 = vp[12], vp13 = vp[13], vp14 = vp[14], vp15 = vp[15];
+
   for (let c = 0; c < 8; c++) {
-    const x = (c & 1) ? bounds[3] : bounds[0];
-    const y = (c & 2) ? bounds[4] : bounds[1];
-    const z = (c & 4) ? bounds[5] : bounds[2];
-    const [cx, cy, cz, cw] = projectPointClip(viewProj, x, y, z);
-    // If any corner crosses behind the camera plane, conservatively report NOT occluded
+    const x = (c & 1) ? b3 : b0;
+    const y = (c & 2) ? b4 : b1;
+    const z = (c & 4) ? b5 : b2;
+    const cw = vp3 * x + vp7 * y + vp11 * z + vp15;
     if (cw <= 1e-5) return false;
+    const cx = vp0 * x + vp4 * y + vp8 * z + vp12;
+    const cy = vp1 * x + vp5 * y + vp9 * z + vp13;
+    const cz = vp2 * x + vp6 * y + vp10 * z + vp14;
     const invW = 1 / cw;
     const ndcX = cx * invW;
     const ndcY = cy * invW;
-    const ndcZ = Math.max(0, Math.min(1, cz * invW));
+    const rawZ = cz * invW;
+    const ndcZ = rawZ < 0 ? 0 : rawZ > 1 ? 1 : rawZ;
     const u = ndcX * 0.5 + 0.5;
     const v = 0.5 - ndcY * 0.5;
     if (u < minU) minU = u;
@@ -420,10 +495,10 @@ export function testAabbHiZOcclusion(
     }
   }
 
-  minU = Math.max(0, Math.min(1, minU));
-  maxU = Math.max(0, Math.min(1, maxU));
-  minV = Math.max(0, Math.min(1, minV));
-  maxV = Math.max(0, Math.min(1, maxV));
+  minU = minU < 0 ? 0 : minU > 1 ? 1 : minU;
+  maxU = maxU < 0 ? 0 : maxU > 1 ? 1 : maxU;
+  minV = minV < 0 ? 0 : minV > 1 ? 1 : minV;
+  maxV = maxV < 0 ? 0 : maxV > 1 ? 1 : maxV;
 
   const spanPx = Math.max((maxU - minU) * pyramid.width, (maxV - minV) * pyramid.height);
   const mip = Math.min(
@@ -431,17 +506,18 @@ export function testAabbHiZOcclusion(
     Math.max(0, Math.ceil(Math.log2(Math.max(1, spanPx)))),
   );
   const lvl = pyramid.levels[mip];
+  const scale = 1 / (2 ** mip);
 
-  const x0 = Math.min(lvl.width - 1, Math.max(0, Math.floor(minU * pyramid.width / (2 ** mip))));
-  const x1 = Math.min(lvl.width - 1, Math.max(0, Math.floor(maxU * pyramid.width / (2 ** mip))));
-  const y0 = Math.min(lvl.height - 1, Math.max(0, Math.floor(minV * pyramid.height / (2 ** mip))));
-  const y1 = Math.min(lvl.height - 1, Math.max(0, Math.floor(maxV * pyramid.height / (2 ** mip))));
+  const x0 = Math.min(lvl.width - 1, Math.max(0, Math.floor(minU * pyramid.width * scale)));
+  const x1 = Math.min(lvl.width - 1, Math.max(0, Math.floor(maxU * pyramid.width * scale)));
+  const y0 = Math.min(lvl.height - 1, Math.max(0, Math.floor(minV * pyramid.height * scale)));
+  const y1 = Math.min(lvl.height - 1, Math.max(0, Math.floor(maxV * pyramid.height * scale)));
 
-  // Sample conservative depth across the covered mip footprint (at most 2x2 texels at chosen mip)
   let hizDepth = pyramid.reverseZ ? Infinity : -Infinity;
   for (let ty = y0; ty <= y1; ty++) {
+    const rowOff = ty * lvl.width;
     for (let tx = x0; tx <= x1; tx++) {
-      const d = lvl.data[ty * lvl.width + tx];
+      const d = lvl.data[rowOff + tx];
       if (!(d >= 0 && d <= 1)) return false;
       if (pyramid.reverseZ) {
         if (d < hizDepth) hizDepth = d;
@@ -456,9 +532,14 @@ export function testAabbHiZOcclusion(
     : nearestZ - depthBias > hizDepth;
 }
 
-function estimateProjectedDiameterPx(
-  bounds: GpuAabb3,
-  viewProj: GpuMat4ColMajor,
+function estimateAabbCoordsDiameterPx(
+  b0: number,
+  b1: number,
+  b2: number,
+  b3: number,
+  b4: number,
+  b5: number,
+  vp: GpuMat4ColMajor,
   viewportWidth: number,
   viewportHeight: number,
 ): number {
@@ -466,14 +547,20 @@ function estimateProjectedDiameterPx(
   let maxU = -Infinity;
   let minV = Infinity;
   let maxV = -Infinity;
+  const vp0 = vp[0], vp1 = vp[1], vp3 = vp[3];
+  const vp4 = vp[4], vp5 = vp[5], vp7 = vp[7];
+  const vp8 = vp[8], vp9 = vp[9], vp11 = vp[11];
+  const vp12 = vp[12], vp13 = vp[13], vp15 = vp[15];
+
   for (let c = 0; c < 8; c++) {
-    const x = (c & 1) ? bounds[3] : bounds[0];
-    const y = (c & 2) ? bounds[4] : bounds[1];
-    const z = (c & 4) ? bounds[5] : bounds[2];
-    const [cx, cy, , cw] = projectPointClip(viewProj, x, y, z);
+    const x = (c & 1) ? b3 : b0;
+    const y = (c & 2) ? b4 : b1;
+    const z = (c & 4) ? b5 : b2;
+    const cw = vp3 * x + vp7 * y + vp11 * z + vp15;
     if (cw <= 1e-5) return Math.max(viewportWidth, viewportHeight);
-    const u = (cx / cw) * 0.5 + 0.5;
-    const v = 0.5 - (cy / cw) * 0.5;
+    const invW = 1 / cw;
+    const u = (vp0 * x + vp4 * y + vp8 * z + vp12) * invW * 0.5 + 0.5;
+    const v = 0.5 - (vp1 * x + vp5 * y + vp9 * z + vp13) * invW * 0.5;
     if (u < minU) minU = u;
     if (u > maxU) maxU = u;
     if (v < minV) minV = v;
@@ -515,14 +602,15 @@ export function executeGpuDrivenCullPass(
     const batchIdx = inst.batchIndex;
     if (batchIdx < 0 || batchIdx >= templates.length || inst.flags === 0) continue;
 
-    if (isAabbOutsideFrustum(inst.bounds, planes)) {
+    const b = inst.bounds;
+    if (isAabbOutsideFrustum(b, planes)) {
       frustumCulled++;
       continue;
     }
 
     if (minPx > 0) {
-      const diamPx = estimateProjectedDiameterPx(
-        inst.bounds,
+      const diamPx = estimateAabbCoordsDiameterPx(
+        b[0], b[1], b[2], b[3], b[4], b[5],
         camera.viewProj,
         camera.viewportWidth,
         camera.viewportHeight,
@@ -533,7 +621,12 @@ export function executeGpuDrivenCullPass(
       }
     }
 
-    if (pyramid && testAabbHiZOcclusion(inst.bounds, camera.viewProj, pyramid, depthBias)) {
+    if (pyramid && testAabbCoordsHiZOcclusion(
+      b[0], b[1], b[2], b[3], b[4], b[5],
+      camera.viewProj,
+      pyramid,
+      depthBias,
+    )) {
       hiZOccluded++;
       continue;
     }
@@ -568,6 +661,145 @@ export function executeGpuDrivenCullPass(
       visibleInstances,
       activeBatchCount,
       totalBatchCount: templates.length,
+      cullRatio: total > 0 ? 1 - visibleInstances / total : 0,
+    },
+  };
+}
+
+/**
+ * Zero-allocation strided GPU-driven culling & indirect draw compaction pass operating
+ * directly on a `64-byte`-stride `PackedGpuInstanceBuffer` (and optional reusable `scratch`
+ * buffers) without allocating per-instance JS objects or per-frame output `Uint32Array`s.
+ */
+export function executePackedGpuDrivenCullPass(
+  templates: readonly GpuIndirectDrawTemplate[],
+  packedInstances: PackedGpuInstanceBuffer,
+  camera: GpuDrivenCullCamera,
+  options: GpuDrivenCullOptions = {},
+  scratch?: GpuDrivenCullScratch,
+): GpuDrivenCullResult {
+  const batchCount = templates.length;
+  const neededArgs = batchCount * DRAW_INDEXED_INDIRECT_STRIDE_U32;
+
+  let indirectArgs: Uint32Array;
+  let batchFirstInstance: Uint32Array;
+  if (scratch) {
+    if (scratch.indirectArgs.length < neededArgs) {
+      scratch.indirectArgs = new Uint32Array(Math.max(neededArgs, scratch.indirectArgs.length * 2));
+    }
+    if (scratch.batchFirstInstance.length < batchCount) {
+      scratch.batchFirstInstance = new Uint32Array(Math.max(batchCount, scratch.batchFirstInstance.length * 2));
+    }
+    indirectArgs = scratch.indirectArgs.subarray(0, neededArgs);
+    batchFirstInstance = scratch.batchFirstInstance.subarray(0, batchCount);
+  } else {
+    indirectArgs = new Uint32Array(neededArgs);
+    batchFirstInstance = new Uint32Array(batchCount);
+  }
+
+  let totalCapacity = 0;
+  for (let i = 0; i < batchCount; i++) {
+    const t = templates[i];
+    const base = i * DRAW_INDEXED_INDIRECT_STRIDE_U32;
+    batchFirstInstance[i] = totalCapacity >>> 0;
+    indirectArgs[base + 0] = Math.max(0, Math.floor(t.indexCount)) >>> 0;
+    indirectArgs[base + 1] = 0;
+    indirectArgs[base + 2] = Math.max(0, Math.floor(t.firstIndex)) >>> 0;
+    indirectArgs[base + 3] = Math.floor(t.baseVertex) >>> 0;
+    indirectArgs[base + 4] = totalCapacity >>> 0;
+    totalCapacity += Math.max(0, Math.floor(t.maxInstances));
+  }
+
+  let visibleInstanceIndices: Uint32Array;
+  if (scratch) {
+    if (scratch.visibleInstanceIndices.length < totalCapacity) {
+      scratch.visibleInstanceIndices = new Uint32Array(
+        Math.max(totalCapacity, Math.floor(scratch.visibleInstanceIndices.length * 1.5)),
+      );
+    }
+    visibleInstanceIndices = scratch.visibleInstanceIndices.subarray(0, totalCapacity);
+  } else {
+    visibleInstanceIndices = new Uint32Array(totalCapacity);
+  }
+
+  const planes = extractFrustumPlanesWebGpu(camera.viewProj);
+  const minPx = Math.max(0, options.minScreenPixels ?? 0.75);
+  const depthBias = Math.max(0, options.occlusionDepthBias ?? 1e-4);
+  const pyramid = options.hiZPyramid;
+  const f32 = packedInstances.float32;
+  const u32 = packedInstances.uint32;
+  const total = packedInstances.instanceCount;
+
+  let frustumCulled = 0;
+  let subPixelCulled = 0;
+  let hiZOccluded = 0;
+  let visibleInstances = 0;
+
+  for (let i = 0; i < total; i++) {
+    const base = i * GPU_INSTANCE_STRIDE_WORDS;
+    const batchIdx = u32[base + 3];
+    const flags = u32[base + 7];
+    if (batchIdx >= batchCount || flags === 0) continue;
+
+    if (isPackedAabbOutsideFrustum(f32, base, planes)) {
+      frustumCulled++;
+      continue;
+    }
+
+    if (minPx > 0) {
+      const diamPx = estimateAabbCoordsDiameterPx(
+        f32[base], f32[base + 1], f32[base + 2],
+        f32[base + 4], f32[base + 5], f32[base + 6],
+        camera.viewProj,
+        camera.viewportWidth,
+        camera.viewportHeight,
+      );
+      if (diamPx < minPx) {
+        subPixelCulled++;
+        continue;
+      }
+    }
+
+    if (pyramid && testAabbCoordsHiZOcclusion(
+      f32[base], f32[base + 1], f32[base + 2],
+      f32[base + 4], f32[base + 5], f32[base + 6],
+      camera.viewProj,
+      pyramid,
+      depthBias,
+    )) {
+      hiZOccluded++;
+      continue;
+    }
+
+    const argBase = batchIdx * DRAW_INDEXED_INDIRECT_STRIDE_U32;
+    const localSlot = indirectArgs[argBase + 1];
+    if (localSlot < templates[batchIdx].maxInstances) {
+      const globalSlot = batchFirstInstance[batchIdx] + localSlot;
+      visibleInstanceIndices[globalSlot] = u32[base + 13];
+      indirectArgs[argBase + 1] = (localSlot + 1) >>> 0;
+      visibleInstances++;
+    }
+  }
+
+  let activeBatchCount = 0;
+  for (let b = 0; b < batchCount; b++) {
+    if (indirectArgs[b * DRAW_INDEXED_INDIRECT_STRIDE_U32 + 1] > 0) {
+      activeBatchCount++;
+    }
+  }
+
+  return {
+    indirectArgs,
+    visibleInstanceIndices,
+    batchFirstInstance,
+    stats: {
+      totalInstances: total,
+      frustumCulled,
+      subPixelCulled,
+      hiZOccluded,
+      visibleInstances,
+      activeBatchCount,
+      totalBatchCount: batchCount,
       cullRatio: total > 0 ? 1 - visibleInstances / total : 0,
     },
   };
