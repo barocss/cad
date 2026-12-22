@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-ai-diff",
-  "version": "0.5.74",
+  "version": "0.5.75",
   "private": false,
   "type": "module",
   "sideEffects": false,

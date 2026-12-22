@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.75] - 2026-12-22
+
+### Added
+- **cad-model**: Added associative 3D-to-2D sketch `Project` & `Intersect` reference bindings (`SketchProjectedRef`), automatic parametric re-projection during `evaluateDoc`, broken-link diagnostics (`inspectSketchProjections`), and `breakSketchProjectionLink` (#5029).
+
 ## [0.5.74] - 2026-12-22
 
 ### Added
