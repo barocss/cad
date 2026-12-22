@@ -105,12 +105,46 @@ export async function checkAssembly(doc: StudioDoc, evaluate: Evaluate, options:
   return { verdict: deciding.some(f => f.code !== 'PARTS_TOUCH' && f.code !== 'BEAD_ACCOUNTING_INCOMPLETE') ? 'fail' : deciding.length ? 'undecided' : 'pass', findings, mass, ...(accounting ? { beadAccounting: accounting } : {}) };
 }
 
-/** What declares two parts' contact: a hole pattern both share (its mating faces), or a mate between them; else null. */
-export function declaredContact(doc: StudioDoc, a: string, b: string): string | null {
+function directDeclaredContact(doc: StudioDoc, a: string, b: string): string | null {
   const p = readInterfaces(doc.interfaces).holePatterns.find(x => x.parts.includes(a) && x.parts.includes(b));
   if (p) return `the hole pattern ${p.id}`;
   const m = (doc.mates ?? []).find(x => (hostOf(x.a.part) === a && hostOf(x.b.part) === b) || (hostOf(x.a.part) === b && hostOf(x.b.part) === a));
   return m ? `the mate ${m.id}` : null;
+}
+
+function seedLineageOf(doc: StudioDoc, id: string): { chain: string[]; root: string; via: string[] } {
+  const chain = [id], via: string[] = [], seen = new Set<string>([id]);
+  let cur = id;
+  while (cur !== 'base') {
+    const inst = (doc.instances ?? []).find(i => i.id === cur);
+    if (!inst) break;
+    let next: string | undefined;
+    if (inst.pattern) {
+      const pat = (doc.instancePatterns ?? []).find(p => p.id === inst.pattern!.id);
+      if (pat?.seed) { next = pat.seed; via.push(`pattern ${pat.id}`); }
+    } else if (inst.mirror?.seed) {
+      next = inst.mirror.seed; via.push(`mirror ${inst.mirror.id}`);
+    }
+    if (!next || seen.has(next)) break;
+    seen.add(next); chain.push(next); cur = next;
+  }
+  return { chain, root: chain[chain.length - 1], via };
+}
+
+/** What declares two parts' contact: a hole pattern both share, a mate between them, or contact inherited by a patterned/mirrored occurrence from its seed; else null. */
+export function declaredContact(doc: StudioDoc, a: string, b: string): string | null {
+  const direct = directDeclaredContact(doc, a, b);
+  if (direct) return direct;
+  const la = seedLineageOf(doc, a), lb = seedLineageOf(doc, b);
+  if (la.root === lb.root) return null;
+  const via = [...la.via, ...lb.via];
+  if (!via.length) return null;
+  for (const ca of la.chain) for (const cb of lb.chain) {
+    if (ca === a && cb === b) continue;
+    const inherited = directDeclaredContact(doc, ca, cb);
+    if (inherited) return `${inherited} (inherited via ${via.join(', ')})`;
+  }
+  return null;
 }
 
 // ——— the BOM agent: read-only, on a built view
