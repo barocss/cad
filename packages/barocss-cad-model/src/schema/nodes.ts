@@ -226,6 +226,8 @@ const HoleFarSeatSchema = z.union([
 export const ExtrudeNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('extrude'),
   sketch: NonNegativeIntSchema,
+  region: NonNegativeIntSchema.optional(),
+  regions: z.array(NonNegativeIntSchema).min(1).max(256).optional(),
   height: DimSchema.optional(),
   from: DimSchema.optional(),
   fromObject: TerminationBoundarySchema.optional(),
@@ -272,6 +274,8 @@ export const ThinExtrudeNodeSchema = NodeExtrasSchema.extend({
 export const RevolveNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('revolve'),
   sketch: NonNegativeIntSchema,
+  region: NonNegativeIntSchema.optional(),
+  regions: z.array(NonNegativeIntSchema).min(1).max(256).optional(),
   axis: z.enum(['x', 'y']),
   origin: Dim2Schema.optional(),
   angle: FiniteNumberSchema.optional(),
@@ -280,6 +284,8 @@ export const RevolveNodeSchema = NodeExtrasSchema.extend({
   dir: Vec2Schema.optional(),
   fromObject: TerminationBoundarySchema.optional(),
   to: TerminationBoundarySchema.optional(),
+  op: z.enum(['new', 'join', 'cut', 'intersect']).optional(),
+  target: BodyRefSchema.optional(),
   made: MadeSchema.optional(),
 });
 
