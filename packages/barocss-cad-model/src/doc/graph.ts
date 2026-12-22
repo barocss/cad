@@ -126,6 +126,7 @@ export function parentsOf(node: ModelNode): number[] {
       node.sketch,
       ...boundaryDeps(node.fromObject),
       ...boundaryDeps(node.to),
+      ...(node.target ? [node.target.node] : []),
     ];
     case 'region-extrude': case 'face-end-extrude': case 'sheet-base': return [node.sketch];
     case 'sweep': return node.parentBranch !== undefined ? [node.sketch, node.parentBranch.sweepNode] : [node.sketch];

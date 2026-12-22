@@ -5,6 +5,7 @@ import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { StitchIncidenceError } from '../brep/boolean-geometry.js';
 import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
 import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
 import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
@@ -386,6 +387,50 @@ export type EndClip =
  * `kept`'s side of a cylinder or sphere — inside or outside it. Kept outside a cylinder or sphere (a hole's wall,
  * a boss's), the tool's run past must not reach across it: refused when narrower than twice the run.
  */
+function clipNearEnd(
+  tool: Brep,
+  solid: Brep,
+  inside: boolean,
+  size: number,
+  id: string,
+  opId: string,
+  end?: { x: Point; out: Point; back: number },
+): Brep {
+  if (!end) return booleanAnalytic(tool, solid, inside ? 'intersection' : 'difference', { id: opId });
+  const op = inside ? 'difference' : 'intersection';
+  const backScale = Math.max(1, Math.abs(end.back));
+  const attempts: ReadonlyArray<readonly [number, number]> = [
+    [0, 0],
+    [1e-3 * backScale, 0],
+    [-1e-3 * backScale, 0],
+    [5e-3 * backScale, 0],
+    [-5e-3 * backScale, 0],
+    [2e-2 * backScale, 1e-2],
+    [-2e-2 * backScale, -1e-2],
+  ];
+  let lastError: unknown;
+  for (const [dBack, dSize] of attempts) {
+    const back = end.back + dBack;
+    if (back <= 0) continue;
+    try {
+      const beyond = halfSpace(add(end.x, scale(end.out, back)), scale(end.out, -1), size + dSize, `${id}_near`);
+      const remove = booleanAnalytic(beyond, solid, op, { id: `${id}_rm` });
+      return booleanAnalytic(tool, remove, 'difference', { id: opId });
+    } catch (err) {
+      if (!(err instanceof StitchIncidenceError)) throw err;
+      lastError = err;
+    }
+  }
+  try {
+    return booleanAnalytic(tool, solid, inside ? 'intersection' : 'difference', { id: opId });
+  } catch (err) {
+    if (err instanceof StitchIncidenceError) {
+      refuse('CAPABILITY', `the fillet end clip produces a non-manifold tangent contact at the terminating surface (${err.message})`);
+    }
+    throw lastError;
+  }
+}
+
 export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: number, id: string, opId: string, end?: { x: Point; out: Point; back: number }): Brep {
   if (clip.kind === 'plane') {
     const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : scale(clip.n, -1);
@@ -414,10 +459,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
       matrix: [e1[0], a[0], e3[0], e1[1], a[1], e3[1], e1[2], a[2], e3[2]],
       offset: [clip.c[0], clip.c[1], clip.c[2]],
     });
-    if (!end) return booleanAnalytic(tool, cone, inside ? 'intersection' : 'difference', { id: opId });
-    const beyond = halfSpace(add(end.x, scale(end.out, end.back)), scale(end.out, -1), size, `${id}_near`);
-    const remove = booleanAnalytic(beyond, cone, inside ? 'difference' : 'intersection', { id: `${id}_rm` });
-    return booleanAnalytic(tool, remove, 'difference', { id: opId });
+    return clipNearEnd(tool, cone, inside, size, id, opId, end);
   }
   if (clip.kind === 'sphere') {
     const inside = len(sub(kept, clip.c)) < clip.r;
@@ -440,10 +482,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
       matrix: [e1[0], axis[0], e3[0], e1[1], axis[1], e3[1], e1[2], axis[2], e3[2]],
       offset: [clip.c[0], clip.c[1], clip.c[2]],
     });
-    if (!end) return booleanAnalytic(tool, sph, inside ? 'intersection' : 'difference', { id: opId });
-    const beyond = halfSpace(add(end.x, scale(end.out, end.back)), scale(end.out, -1), size, `${id}_near`);
-    const remove = booleanAnalytic(beyond, sph, inside ? 'difference' : 'intersection', { id: `${id}_rm` });
-    return booleanAnalytic(tool, remove, 'difference', { id: opId });
+    return clipNearEnd(tool, sph, inside, size, id, opId, end);
   }
   const a = unit(clip.a), d = sub(kept, clip.c), inside = len(sub(d, scale(a, dot(d, a)))) < clip.r;
   if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
@@ -457,10 +496,7 @@ export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, r
   const cyl = transformBrep(prism, { matrix: [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], offset: add(clip.c, scale(a, dc - size / 2)) as Point });
   // (Only near this end: beyond a plane `back` in from it along the edge, the cylinder's far side — a whole-tool cut would
   // trim the tool's other end too, where it may lie across a seam of the body's faces.)
-  if (!end) return booleanAnalytic(tool, cyl, inside ? 'intersection' : 'difference', { id: opId });
-  const beyond = halfSpace(add(end.x, scale(end.out, end.back)), scale(end.out, -1), size, `${id}_near`);
-  const remove = booleanAnalytic(beyond, cyl, inside ? 'difference' : 'intersection', { id: `${id}_rm` });
-  return booleanAnalytic(tool, remove, 'difference', { id: opId });
+  return clipNearEnd(tool, cyl, inside, size, id, opId, end);
 }
 export function halfSpace(o: Point, n: Point, size: number, id: string): Brep {
   const m = unit(n), e1 = unit(Math.abs(m[0]) < 0.9 ? cross([1, 0, 0], m) : cross([0, 1, 0], m)), e2 = cross(m, e1), h = size / 2;

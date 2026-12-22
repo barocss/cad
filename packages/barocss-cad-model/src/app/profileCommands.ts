@@ -30,6 +30,7 @@ import { lookKey, rootOf } from './lookKey';
 import { refusal } from '../engine/refusal';
 import { sketchEdgeSelectionMidpoint, type SketchEdgeSource } from '../engine/sketchEdgeExtract';
 import { captureExtrudeRegion, resolveExtrudeRegion } from '../engine/regionExtrude';
+import { extractSketchRegionNode } from '../engine/sketchRegions';
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
 import { currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
 import { throughCutPlane, throughCutSide } from '../engine/throughCut';
@@ -37,18 +38,22 @@ import { extrudeEndFaceTarget, extrudeEndFaceValues } from './extrudeEndFacePick
 import { captureOffsetPlane, offsetFields, offsetPlaneStep, pickOffsetPlane, resetOffsetPlane } from './offsetPlanePick';
 
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
-import { insideRing, signedArea } from '../engine/geom2';
 import { resolveDrivenSketch } from '../sketch/driven';
 import { mainShape, resolveSketchDims } from '../sketch/reopen';
 import { offsetShapes } from '../sketch/offset';
-import { loopOf, ringDistance, shapeNode } from '../sketch/loops';
+import { loopOf, shapeNode } from '../sketch/loops';
 
 const ok = { ok: true as const }, no = (reason: string) => ({ ok: false as const, reason });
 const NEED_PROFILE_NO = no('Finish a sketch first, or pick one sketch (in the viewport or the History).');
 
 /** The sketch a single-profile command works on, or why there is none. */
 export function oneProfile(ctx: Ctx): { index: number; node: SketchNode } | null {
-  const [i, ...rest] = pickedSketches(ctx.doc.nodes, ctx.selection.sketches);
+  const sketchSelection = ctx.selection.sketches?.length
+    ? ctx.selection.sketches
+    : ctx.selection.profileRegions !== undefined
+      ? [ctx.selection.profileRegions.sketch]
+      : undefined;
+  const [i, ...rest] = pickedSketches(ctx.doc.nodes, sketchSelection);
   if (i === undefined || rest.length) return null;
   const raw = ctx.doc.nodes[i];
   try {
@@ -380,7 +385,6 @@ const THIN_EXTRUDE_OP_FIELD: Field = {
 const isOpenSketch = (n: SketchNode): boolean => ((n.profile === 'polygon' || n.profile === 'loop') && n.closed === false) || n.profile === 'curve';
 const TEXT_SKETCH_REASON = 'This sketch contains unexploded text: run Explode text first to turn it into profile curves.';
 const NO_TEXT_SKETCH = no(TEXT_SKETCH_REASON);
-const EXTRUDE_MULTI_REGION_NO = no('Select one sketch region to extrude, or select the whole sketch in the Browser.');
 const EXTRUDE_OPEN_SKETCH_NO = no('This sketch is open: use Thin extrude for constant-thickness walls from open curves.');
 const EXTRUDE_MULTI_SKETCH_NO = no('Select one finished sketch to extrude.');
 const EXTRUDE_CURVED_FACE_NO = no('Pick a flat face: a curved one has no plane to pull along.');
@@ -389,7 +393,6 @@ const OFFSET_FACE_UNSUPPORTED_NO = no('Pick a supported planar face, cylinder wa
 const OFFSET_FACE_BORE_WALL_NO = no('Pick the original outer wall of the radial through-bore semicylinder.');
 const OFFSET_FACE_SEMICYLINDER_NO = no('Pick an original axial cap or cylindrical wall of an Exact semicylinder.');
 const OFFSET_FACE_PAIR_NO = no('Pick the other original wall, or pair an original wall with the upper cap.');
-const REVOLVE_MULTI_REGION_NO = no('Select one sketch region to revolve, or select the whole sketch in the Browser.');
 const REVOLVE_OPEN_SKETCH_NO = no('This sketch is open: close the loop to revolve, or use Thin extrude for open curves.');
 const REVOLVE_MULTI_SKETCH_NO = no('Select one finished sketch to revolve.');
 const REVOLVE_CURVED_FACE_NO = no('Pick a flat face: a curved one has no plane to revolve.');
@@ -471,8 +474,34 @@ function canExtrudeToFace(ctx: Ctx, p: ReturnType<typeof extrudeProfile>): boole
 
 const fixedExtrudeDepth = (v: Values) => v.depth !== 'to-face' && !(v.op === 'cut' && v.depth === 'through');
 
-const regionValue = (v: Values) => v.region === undefined || v.region === 'all' ? null
-  : /^(0|[1-9]\d*)$/.test(String(v.region)) ? Number(v.region) : NaN;
+const regionValues = (v: Values): number[] | null => {
+  if (v.region === undefined || v.region === 'all') return null;
+  if (Array.isArray(v.region)) {
+    const parsed = v.region.map(x => (/^(0|[1-9]\d*)$/.test(String(x)) ? Number(x) : NaN));
+    if (parsed.some(n => !Number.isSafeInteger(n))) return [NaN];
+    const unique = [...new Set(parsed)].sort((a, b) => a - b);
+    return unique.length ? unique : null;
+  }
+  const raw = String(v.region).trim();
+  if (raw.includes(',')) {
+    const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
+    const parsed = parts.map(s => (/^(0|[1-9]\d*)$/.test(s) ? Number(s) : NaN));
+    if (!parsed.length || parsed.some(n => !Number.isSafeInteger(n))) return [NaN];
+    return [...new Set(parsed)].sort((a, b) => a - b);
+  }
+  return /^(0|[1-9]\d*)$/.test(raw) ? [Number(raw)] : [NaN];
+};
+
+const regionValue = (v: Values) => {
+  const list = regionValues(v);
+  if (list === null) return null;
+  return list.length === 1 ? list[0] : NaN;
+};
+
+const isLegacySingleRegion = (v: Values) => {
+  const list = regionValues(v);
+  return list !== null && list.length === 1;
+};
 
 const hasRegionExtrude = (ctx: Ctx, sketch: number) => ctx.doc.nodes.some(node => node.kind === 'region-extrude' && node.sketch === sketch);
 
@@ -588,13 +617,12 @@ function independentExtrudeJoinFields(ctx: Ctx, v: Values | undefined): Field[] 
   return [{ key: 'op', label: 'Operation', kind: 'choice', options, when: values => values.depth !== 'to-face' || explicitExtrudeJoin(values.op) }];
 }
 
-const supportsExtrudeDirection = (v: Values) => v.depth !== 'to-face' && !(v.op === 'cut' && v.depth === 'through') && regionValue(v) === null;
+const supportsExtrudeDirection = (v: Values) => v.depth !== 'to-face' && !(v.op === 'cut' && v.depth === 'through') && !isLegacySingleRegion(v);
 
 export const extrudeCommand: Command = {
   id: 'extrude', label: 'Extrude', icon: 'cad-extrude', shortcut: 'E', group: 'create', keywords: 'pull push pad boss cut pocket press symmetric midplane',
   hint: 'Pull a flat face or a finished sketch along its normal (one side, symmetric, or two-sided): drag the arrow or type the distance',
   available: ctx => {
-    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return EXTRUDE_MULTI_REGION_NO;
     const p = extrudeProfile(ctx);
     if (p) {
       if (p.node.profile === 'text') return NO_TEXT_SKETCH;
@@ -615,17 +643,30 @@ export const extrudeCommand: Command = {
       { key: 'h', label: 'Distance', kind: 'mm', min: 0.1, when: fixedExtrudeDepth },
       { key: 'h2', label: 'Distance 2', kind: 'mm', min: 0.1, when: v => supportsExtrudeDirection(v) && v.direction === 'two-sided' },
       { key: 'from', label: 'Start offset', kind: 'mm', step: 1, when: supportsExtrudeDirection },
-      { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.depth !== 'to-face' && regionValue(v) === null },
-      ...opFields(hasOp).map(field => ({ ...field, when: (v: Values) => v.depth !== 'to-face' && regionValue(v) === null })),
+      { key: 'draft', label: 'Draft', kind: 'deg', min: -60, max: 60, step: 1, when: v => v.depth !== 'to-face' && !isLegacySingleRegion(v) },
+      ...opFields(hasOp).map(field => ({ ...field, when: (v: Values) => v.depth !== 'to-face' && !isLegacySingleRegion(v) })),
       ...legacyJoin,
     ];
-    if (p && !p.fresh && p.node.regions?.length) fields.unshift({ key: 'region', label: 'Region', kind: 'choice',
-      options: [
-        ...(hasRegionExtrude(ctx, p.index) ? [{ value: '', label: 'Choose a region' }] : []),
-        { value: 'all', label: 'All regions' },
-        ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` }))] });
+    if (p && !p.fresh && p.node.regions?.length) {
+      const picked = ctx.selection.profileRegions;
+      const pickedMulti = picked?.sketch === p.index && picked.indices.length > 1
+        ? [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b)
+        : null;
+      const valueMulti = values ? regionValues(values) : null;
+      const multi = valueMulti && valueMulti.length > 1 && valueMulti.every(Number.isSafeInteger)
+        ? valueMulti
+        : pickedMulti && pickedMulti.length > 1
+          ? pickedMulti
+          : null;
+      fields.unshift({ key: 'region', label: 'Region', kind: 'choice',
+        options: [
+          ...(hasRegionExtrude(ctx, p.index) ? [{ value: '', label: 'Choose a region' }] : []),
+          { value: 'all', label: 'All regions' },
+          ...(multi ? [{ value: multi.join(','), label: `Selected regions (${multi.map(i => i + 1).join(', ')})` }] : []),
+          ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` }))] });
+    }
     if (base || (inferredTarget && values?.op === 'cut')) {
-      fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_THROUGH_OPTIONS, when: v => v.op === 'cut' && regionValue(v) === null });
+      fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_THROUGH_OPTIONS, when: v => v.op === 'cut' && !isLegacySingleRegion(v) });
     } else if (canExtrudeToFace(ctx, p) && !explicitExtrudeJoin(values?.op)) {
       fields.push({ key: 'depth', label: 'Depth', kind: 'choice', options: EXTRUDE_DEPTH_TO_FACE_OPTIONS });
     }
@@ -633,7 +674,14 @@ export const extrudeCommand: Command = {
   },
   defaults: ctx => {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
-    const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
+    const pickedIndices = p && picked?.sketch === p.index && picked.indices.length
+      ? [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b)
+      : [];
+    const region = pickedIndices.length > 1
+      ? pickedIndices.join(',')
+      : pickedIndices.length === 1
+        ? String(pickedIndices[0])
+        : p && hasRegionExtrude(ctx, p.index) ? '' : 'all';
     const baseObj = p ? baseOf(ctx, p.node) : null;
     const legacyJoinActive = !baseObj && (canUseLegacyExtrudeJoin(ctx) || Boolean(ctx.extrudeJoin));
     const inferredTarget = !baseObj && !legacyJoinActive && p ? overlappingSolidOf(ctx, p.node) : null;
@@ -651,7 +699,7 @@ export const extrudeCommand: Command = {
     const regionChanged = changed.includes('region');
     if (!regionChanged && (!changed.includes('depth') || (v.endBody === undefined && v.endFace === undefined))) return v;
     const next = { ...v };
-    if (regionChanged && regionValue(next) !== null && next.depth !== undefined) next.depth = 'distance';
+    if (regionChanged && regionValues(next) !== null && next.depth !== undefined) next.depth = 'distance';
     delete next.endBody;
     delete next.endFace;
     return next;
@@ -662,8 +710,9 @@ export const extrudeCommand: Command = {
     if (p?.fresh) text = 'the picked face';
     else if (p) {
       text = `Sketch ${p.index + 1}`;
-      const selected = regionValue(v);
-      if (Number.isFinite(selected)) text += ` · Region ${Number(selected) + 1}`;
+      const selected = regionValues(v);
+      if (selected && selected.length > 1 && selected.every(Number.isSafeInteger)) text += ` · Regions ${selected.map(i => i + 1).join(', ')}`;
+      else if (selected && selected.length === 1 && Number.isSafeInteger(selected[0])) text += ` · Region ${selected[0] + 1}`;
       else if (selected !== null) text += ' · Choose a region';
       else if (p.node.regions?.length) text += ` · all ${p.node.regions.length + 1} regions`;
     }
@@ -683,16 +732,30 @@ export const extrudeCommand: Command = {
     return next ?? { error: 'Pick one original planar face of a current solid.' };
   },
   build: (ctx, v) => {
-    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) throw refusal('BAD_REFERENCE', 'Select one sketch region to extrude, or select the whole sketch in the Browser.');
     const join = explicitExtrudeJoin(v.op) ? currentExtrudeJoin(ctx, v) : null;
     if (explicitExtrudeJoin(v.op) && (!join || v.op !== `join:${join.targetKey}`)) {
       throw refusal('BAD_REFERENCE', 'The selected body needs a verified overlap at this distance. Choose New body or restore the overlap.');
     }
-    const region = regionValue(v);
-    if (region !== null) {
-      const p = extrudeProfile(ctx);
-      if (!p || p.fresh || !Number.isSafeInteger(region)) throw refusal('BAD_REFERENCE', 'Select one region of a finished sketch.');
-      return withNode(ctx.doc, captureExtrudeRegion(ctx.doc.nodes, p.index, region, ctx.doc.parameters, Number(v.h)));
+    const p0 = extrudeProfile(ctx);
+    const picked = ctx.selection.profileRegions;
+    let selectedRegions = regionValues(v);
+    if (selectedRegions === null && v.region === undefined && p0 && !p0.fresh && picked?.sketch === p0.index && picked.indices.length > 1) {
+      selectedRegions = [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b);
+    }
+    if (selectedRegions !== null && selectedRegions.some(r => !Number.isSafeInteger(r))) {
+      throw refusal('BAD_REFERENCE', 'Select one or more valid regions of a finished sketch.');
+    }
+    if (selectedRegions !== null && selectedRegions.length === 1) {
+      const region = selectedRegions[0];
+      if (!p0 || p0.fresh) throw refusal('BAD_REFERENCE', 'Select one region of a finished sketch.');
+      const wantsAdvancedOp = (v.op !== undefined && v.op !== 'new') || Number(v.draft) !== 0 || (v.from !== undefined && Number(v.from) !== 0) || (v.direction !== undefined && v.direction !== 'one-side');
+      if (!wantsAdvancedOp) {
+        try {
+          return withNode(ctx.doc, captureExtrudeRegion(ctx.doc.nodes, p0.index, region, ctx.doc.parameters, Number(v.h)));
+        } catch {
+          // Non-rectangle or untagged single region: fall through to atomic `extrude` with `region`.
+        }
+      }
     }
     if (v.depth === 'to-face') {
       const profile = extrudeProfile(ctx);
@@ -732,35 +795,50 @@ export const extrudeCommand: Command = {
     }
     const persistentThrough = through && !!base && persistThroughCut(ctx, p.node, draft);
     const doc = p.fresh ? withNode(ctx.doc, p.node) : ctx.doc;
+    const regionFields = selectedRegions !== null
+      ? (selectedRegions.length === 1 ? { region: selectedRegions[0] } : { regions: selectedRegions })
+      : {};
+    const targetRef = join?.targetRef ?? target?.ref ?? null;
+    const resolvedOp: 'join' | 'cut' | 'intersect' | undefined = join
+      ? 'join'
+      : v.op === 'join' || v.op === 'cut' || v.op === 'intersect'
+        ? v.op
+        : undefined;
+    const atomicBoolFields = selectedRegions !== null && targetRef && resolvedOp
+      ? { op: resolvedOp, target: targetRef }
+      : {};
     // A cut goes into the target body (down from a host face, along `cutSign * normal`, or symmetrically/through-both-sides).
     let node: ModelNode;
     if (cut) {
       if (midplaneThrough && targetPlaneBounds) {
         const lo = Math.floor(targetPlaneBounds.minW) - 1, hi = Math.ceil(targetPlaneBounds.maxW) + 1;
-        node = { kind: 'extrude', sketch: p.index, height: hi - lo, from: lo, ...(draft ? { draft } : {}) };
+        node = { kind: 'extrude', sketch: p.index, ...regionFields, height: hi - lo, from: lo, ...(draft ? { draft } : {}), ...atomicBoolFields };
       } else if (direction === 'symmetric' || direction === 'two-sided') {
-        node = { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
+        node = { kind: 'extrude', sketch: p.index, ...regionFields, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}), ...atomicBoolFields };
       } else if (cutSign > 0) {
-        node = { kind: 'extrude', sketch: p.index, height, ...(from ? { from } : {}), ...(draft ? { draft } : {}) };
+        node = { kind: 'extrude', sketch: p.index, ...regionFields, height, ...(from ? { from } : {}), ...(draft ? { draft } : {}), ...atomicBoolFields };
       } else {
         node = draft
-          ? { kind: 'extrude', sketch: p.index, height: -height, ...(from ? { from: -from } : {}), draft }
-          : { kind: 'extrude', sketch: p.index, height, from: -from - height, ...(persistentThrough ? { cutDepth: 'through' } : {}) };
+          ? { kind: 'extrude', sketch: p.index, ...regionFields, height: -height, ...(from ? { from: -from } : {}), draft, ...atomicBoolFields }
+          : { kind: 'extrude', sketch: p.index, ...regionFields, height, from: -from - height, ...(persistentThrough ? { cutDepth: 'through' } : {}), ...atomicBoolFields };
       }
     } else {
-      node = { kind: 'extrude', sketch: p.index, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}) };
+      node = { kind: 'extrude', sketch: p.index, ...regionFields, height: extrudeHeight, ...(extrudeFrom ? { from: extrudeFrom } : {}), ...(draft ? { draft } : {}), ...atomicBoolFields };
     }
-    return combine(withNode(doc, node), join?.targetRef ?? target?.ref ?? null, join ? 'join' : v.op, ctx.preview);
+    if (selectedRegions !== null) {
+      return withNode(doc, node);
+    }
+    return combine(withNode(doc, node), targetRef, join ? 'join' : v.op, ctx.preview);
   },
   // The distance: an arrow from the profile's middle along the normal (into the body for a cut).
   handles: (ctx, v) => {
     const p = extrudeProfile(ctx); if (!p || !fixedExtrudeDepth(v)) return [];
-    const region = regionValue(v), h = Number(v.h);
+    const selectedRegions = regionValues(v), h = Number(v.h);
+    const singleLegacy = isLegacySingleRegion(v);
     let profile = p.node, c: Vec3;
     try {
-      if (region !== null) {
-        const recipe = captureExtrudeRegion(ctx.doc.nodes, p.index, region, ctx.doc.parameters, h);
-        profile = resolveExtrudeRegion(recipe, ctx.doc.nodes, ctx.doc.parameters);
+      if (selectedRegions !== null && selectedRegions.length > 0 && Number.isSafeInteger(selectedRegions[0])) {
+        profile = extractSketchRegionNode(ctx.doc.nodes[p.index], p.node, selectedRegions[0], ctx.doc.parameters);
       }
       c = toWorld(planeOf(profile), profileMiddle(profile, ctx.doc.parameters));
     } catch { return []; }
@@ -768,9 +846,9 @@ export const extrudeCommand: Command = {
     const base = baseOf(ctx, p.node);
     const target = base ?? overlappingSolidOf(ctx, p.node);
     const cutSign = extrudeCutSign(ctx, p.node, target, !!base);
-    const sign = region === null && v.op === 'cut' ? cutSign : 1;
-    const from = region === null && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
-    if (region === null && v.direction === 'symmetric') {
+    const sign = !singleLegacy && v.op === 'cut' ? cutSign : 1;
+    const from = !singleLegacy && Number.isFinite(Number(v.from)) ? Number(v.from) : 0;
+    if (!singleLegacy && v.direction === 'symmetric') {
       const tip = from + h / 2;
       return [{
         key: 'h',
@@ -780,7 +858,7 @@ export const extrudeCommand: Command = {
         min: 0.1,
       }];
     }
-    if (region === null && v.direction === 'two-sided') {
+    if (!singleLegacy && v.direction === 'two-sided') {
       const h2 = v.h2 === undefined ? 4 : Number(v.h2);
       const tip1 = from + h, tip2 = from - h2;
       return [
@@ -799,7 +877,7 @@ export const extrudeCommand: Command = {
       ];
     }
     const tipDist = sign * from + sign * h;
-    const canFlip = region === null && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut') && from === 0;
+    const canFlip = !singleLegacy && !!baseOf(ctx, p.node) && (v.op === 'join' || v.op === 'cut') && from === 0;
     return [{
       key: 'h',
       at: [c[0] + n[0] * tipDist, c[1] + n[1] * tipDist, c[2] + n[2] * tipDist],
@@ -1139,70 +1217,6 @@ function safeFaceRevolveAxis(
   }
 }
 
-function extractSketchRegionNode(
-  rawSource: ModelNode | undefined,
-  resolvedSource: SketchNode,
-  regionIndex: number,
-  params?: Readonly<Record<string, number>>,
-): SketchNode {
-  const resolved = resolveSketchDims(resolvedSource, params ?? {});
-  const allOuters = [loopOf(resolved, params), ...(resolved.regions ?? [])];
-  if (!Number.isInteger(regionIndex) || regionIndex < 0 || regionIndex >= allOuters.length || !allOuters[regionIndex]?.length) {
-    throw refusal('BAD_REFERENCE', 'Select one valid region of a finished sketch.');
-  }
-  const outer = allOuters[regionIndex];
-  const outerRings = allOuters.map(loop => sampleLoop(loop));
-  const outerAreas = outerRings.map(ring => Math.abs(signedArea(ring)));
-  const matchedHoles: LoopSegment[][] = [];
-  const matchedHoleIndices: number[] = [];
-  for (let hi = 0; hi < (resolved.holes?.length ?? 0); hi++) {
-    const hole = resolved.holes![hi];
-    if (!hole.length) continue;
-    const holeRing = sampleLoop(hole);
-    if (!holeRing.length) continue;
-    let bestParent = -1;
-    let bestArea = Infinity;
-    for (let oi = 0; oi < outerRings.length; oi++) {
-      const cand = outerRings[oi];
-      const probe = holeRing.find(pt => ringDistance(pt, cand) > 1e-6) ?? holeRing[0];
-      if (insideRing(probe, cand) && outerAreas[oi] < bestArea) {
-        bestArea = outerAreas[oi];
-        bestParent = oi;
-      }
-    }
-    if (bestParent === regionIndex) {
-      matchedHoles.push(hole);
-      matchedHoleIndices.push(hi);
-    }
-  }
-  const rawOuterTags = regionIndex === 0 ? resolved.sideTags?.outer : resolved.sideTags?.regions?.[regionIndex - 1];
-  const outerTags = rawOuterTags?.length === outer.length ? [...rawOuterTags] : undefined;
-  const holeTagsList = matchedHoleIndices.map((hi, idx) => {
-    const tags = resolved.sideTags?.holes?.[hi];
-    return tags?.length === matchedHoles[idx].length ? [...tags] : undefined;
-  });
-  const allHoleTagsValid = matchedHoles.length > 0 && holeTagsList.every((t): t is string[] => Array.isArray(t));
-  const sideTags = outerTags
-    ? {
-        outer: outerTags,
-        ...(allHoleTagsValid ? { holes: holeTagsList } : {}),
-      }
-    : undefined;
-  const planePlacement: { planeRef?: number; plane?: DocPlane } = rawSource?.kind === 'sketch' && rawSource.planeRef !== undefined
-    ? { planeRef: rawSource.planeRef }
-    : resolvedSource.plane
-      ? { plane: structuredClone(resolvedSource.plane) }
-      : {};
-  return {
-    kind: 'sketch',
-    profile: 'loop',
-    segments: structuredClone(outer),
-    ...(matchedHoles.length ? { holes: structuredClone(matchedHoles) } : {}),
-    ...(sideTags ? { sideTags } : {}),
-    ...planePlacement,
-  };
-}
-
 function inferredRevolveTarget(
   ctx: Ctx,
   node: SketchNode,
@@ -1210,11 +1224,11 @@ function inferredRevolveTarget(
   rawSource?: ModelNode,
 ): { ref: BodyRef; index: number } | null {
   if (node.on || !ctx.bodies.length) return null;
-  const selectedRegion = node.regions?.length && v ? regionValue(v) : null;
+  const selectedRegions = node.regions?.length && v ? regionValues(v) : null;
   let activeNode = node;
-  if (selectedRegion !== null && Number.isSafeInteger(selectedRegion)) {
+  if (selectedRegions !== null && selectedRegions.length === 1 && Number.isSafeInteger(selectedRegions[0])) {
     try {
-      activeNode = extractSketchRegionNode(rawSource, node, selectedRegion, ctx.doc.parameters);
+      activeNode = extractSketchRegionNode(rawSource, node, selectedRegions[0], ctx.doc.parameters);
     } catch {
       return null;
     }
@@ -1317,7 +1331,6 @@ export const revolveCommand: Command = {
   id: 'revolve', label: 'Revolve', icon: 'cad-revolve', group: 'create', keywords: 'lathe turn torus ring symmetric two-sided',
   hint: 'Turn a flat face or a finished sketch about an axis (one side, symmetric, or two-sided): a sketch axis or a straight edge you click',
   available: ctx => {
-    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) return REVOLVE_MULTI_REGION_NO;
     const p = extrudeProfile(ctx);
     if (p) {
       if (p.node.profile === 'text') return NO_TEXT_SKETCH;
@@ -1357,12 +1370,23 @@ export const revolveCommand: Command = {
       ...revolveOpFields(hasOp),
     ];
     if (p && !p.fresh && p.node.regions?.length) {
+      const picked = ctx.selection.profileRegions;
+      const pickedMulti = picked?.sketch === p.index && picked.indices.length > 1
+        ? [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b)
+        : null;
+      const valueMulti = v ? regionValues(v) : null;
+      const multi = valueMulti && valueMulti.length > 1 && valueMulti.every(Number.isSafeInteger)
+        ? valueMulti
+        : pickedMulti && pickedMulti.length > 1
+          ? pickedMulti
+          : null;
       fields.unshift({
         key: 'region',
         label: 'Region',
         kind: 'choice',
         options: [
           { value: 'all', label: 'All regions' },
+          ...(multi ? [{ value: multi.join(','), label: `Selected regions (${multi.map(i => i + 1).join(', ')})` }] : []),
           ...Array.from({ length: p.node.regions.length + 1 }, (_, i) => ({ value: String(i), label: `Region ${i + 1}` })),
         ],
       });
@@ -1371,7 +1395,14 @@ export const revolveCommand: Command = {
   },
   defaults: ctx => {
     const p = extrudeProfile(ctx), picked = ctx.selection.profileRegions;
-    const region = p && picked?.sketch === p.index && picked.indices.length === 1 ? String(picked.indices[0]) : 'all';
+    const pickedIndices = p && picked?.sketch === p.index && picked.indices.length
+      ? [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b)
+      : [];
+    const region = pickedIndices.length > 1
+      ? pickedIndices.join(',')
+      : pickedIndices.length === 1
+        ? String(pickedIndices[0])
+        : 'all';
     const regionDefaults: Values = p && !p.fresh && p.node.regions?.length ? { region } : {};
     const baseObj = p ? baseOf(ctx, p.node) : null;
     if (p?.fresh) {
@@ -1406,8 +1437,9 @@ export const revolveCommand: Command = {
     else if (p) {
       profileText = `Sketch ${p.index + 1}`;
       if (p.node.regions?.length) {
-        const selected = regionValue(v);
-        if (Number.isFinite(selected)) profileText += ` · Region ${Number(selected) + 1}`;
+        const selected = regionValues(v);
+        if (selected && selected.length > 1 && selected.every(Number.isSafeInteger)) profileText += ` · Regions ${selected.map(i => i + 1).join(', ')}`;
+        else if (selected && selected.length === 1 && Number.isSafeInteger(selected[0])) profileText += ` · Region ${selected[0] + 1}`;
         else if (selected !== null) profileText += ' · Choose a region';
         else profileText += ` · all ${p.node.regions.length + 1} regions`;
       }
@@ -1435,9 +1467,6 @@ export const revolveCommand: Command = {
     return next;
   },
   build: (ctx, v) => {
-    if ((ctx.selection.profileRegions?.indices.length ?? 0) > 1) {
-      throw refusal('BAD_REFERENCE', 'Select one sketch region to revolve, or select the whole sketch in the Browser.');
-    }
     const p = extrudeProfile(ctx)!, ax = revolveAxis(v);
     const hasOffset = v.axis !== 'edge' && (ax.o[0] !== 0 || ax.o[1] !== 0);
     const dir = v.direction === 'symmetric' || v.direction === 'two-sided' ? v.direction : undefined;
@@ -1450,10 +1479,14 @@ export const revolveCommand: Command = {
       : dir === 'two-sided'
         ? { direction: 'two-sided' as const, angle2: deg2 }
         : {};
-    const makeRevolveNode = (currentDoc: StudioDoc, sketchIdx: number): ModelNode => {
+    const makeRevolveNode = (
+      currentDoc: StudioDoc,
+      sketchIdx: number,
+      extra?: { readonly regions?: readonly number[]; readonly op?: 'new' | 'join' | 'cut' | 'intersect'; readonly target?: BodyRef },
+    ): ModelNode => {
       const revNode: ModelNode = v.axis === 'edge'
-        ? { kind: 'revolve', sketch: sketchIdx, axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
-        : { kind: 'revolve', sketch: sketchIdx, axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
+        ? { kind: 'revolve', sketch: sketchIdx, ...(extra ?? {}), axis: 'x', origin: ax.o, dir: ax.d, angle: deg, ...dirFields }
+        : { kind: 'revolve', sketch: sketchIdx, ...(extra ?? {}), axis: v.axis === 'x' ? 'x' : 'y', ...(hasOffset ? { origin: ax.o } : {}), angle: deg, ...dirFields };
       if (revNode.kind === 'revolve' && v.axis === 'edge' && typeof v.sourceFeature === 'string' && typeof v.edgeName === 'string') {
         const link = pickedRevolveAxisReference(currentDoc, sketchIdx, v);
         if (!link) throw refusal('BAD_REFERENCE', 'The linked Revolve axis is unavailable.');
@@ -1464,10 +1497,24 @@ export const revolveCommand: Command = {
     const rawSource = ctx.doc.nodes[p.index];
     const targetRef = baseOf(ctx, p.node)?.ref ?? inferredRevolveTarget(ctx, p.node, v, rawSource)?.ref ?? null;
     if (!p.fresh && p.node.regions?.length) {
-      const selectedRegion = regionValue(v);
-      if (selectedRegion !== null) {
-        if (!Number.isSafeInteger(selectedRegion)) throw refusal('BAD_REFERENCE', 'Select one region of a finished sketch.');
-        const singleNode = extractSketchRegionNode(rawSource, p.node, selectedRegion, ctx.doc.parameters);
+      const picked = ctx.selection.profileRegions;
+      let selectedRegions = regionValues(v);
+      if (selectedRegions === null && v.region === undefined && picked?.sketch === p.index && picked.indices.length > 1) {
+        selectedRegions = [...new Set(picked.indices.filter(i => Number.isSafeInteger(i) && i >= 0))].sort((a, b) => a - b);
+      }
+      if (selectedRegions !== null) {
+        if (selectedRegions.some(r => !Number.isSafeInteger(r))) {
+          throw refusal('BAD_REFERENCE', 'Select one or more valid regions of a finished sketch.');
+        }
+        if (selectedRegions.length > 1) {
+          const op = v.op === 'join' || v.op === 'cut' || v.op === 'intersect' ? v.op : undefined;
+          const node = makeRevolveNode(ctx.doc, p.index, {
+            regions: selectedRegions,
+            ...(op && targetRef ? { op, target: targetRef } : {}),
+          });
+          return withNode(ctx.doc, node);
+        }
+        const singleNode = extractSketchRegionNode(rawSource, p.node, selectedRegions[0], ctx.doc.parameters);
         let doc = withNode(ctx.doc, singleNode);
         const sketchIdx = doc.nodes.length - 1;
         doc = withNode(doc, makeRevolveNode(doc, sketchIdx));
@@ -1510,10 +1557,10 @@ export const revolveCommand: Command = {
     const p = extrudeProfile(ctx); if (!p) return [];
     let activeProfile = p.node;
     if (!p.fresh && p.node.regions?.length) {
-      const selectedRegion = regionValue(v);
-      if (selectedRegion !== null && Number.isSafeInteger(selectedRegion)) {
+      const selectedRegions = regionValues(v);
+      if (selectedRegions !== null && selectedRegions.length > 0 && Number.isSafeInteger(selectedRegions[0])) {
         try {
-          activeProfile = extractSketchRegionNode(ctx.doc.nodes[p.index], p.node, selectedRegion, ctx.doc.parameters);
+          activeProfile = extractSketchRegionNode(ctx.doc.nodes[p.index], p.node, selectedRegions[0], ctx.doc.parameters);
         } catch {
           return [];
         }

@@ -1328,6 +1328,8 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | {
       kind: 'extrude';
       sketch: number;
+      region?: number;
+      regions?: readonly number[];
       height?: Dim;
       from?: Dim;
       fromObject?: TerminationBoundaryNode;
@@ -1364,7 +1366,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
       made?: Made;
     }
   | FaceEndExtrudeNode
-  | { kind: 'revolve'; sketch: number; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle?: number; direction?: 'one-side' | 'symmetric' | 'two-sided' | 1 | -1; angle2?: number; dir?: [number, number]; axisRef?: RevolveAxisRef; fromObject?: TerminationBoundaryNode; to?: TerminationBoundaryNode; made?: Made }
+  | { kind: 'revolve'; sketch: number; region?: number; regions?: readonly number[]; axis: 'x' | 'y'; origin?: [Dim, Dim]; angle?: number; direction?: 'one-side' | 'symmetric' | 'two-sided' | 1 | -1; angle2?: number; dir?: [number, number]; axisRef?: RevolveAxisRef; fromObject?: TerminationBoundaryNode; to?: TerminationBoundaryNode; op?: 'new' | 'join' | 'cut' | 'intersect'; target?: BodyRef; made?: Made }
   | { kind: 'translate'; parent: BodyRef; offset: [Dim, Dim, Dim]; made?: Made }
   | { kind: 'rotate'; parent: BodyRef; axis: Axis; angle: number; pivot?: [Dim, Dim, Dim]; made?: Made }
   | { kind: 'mirror'; parent: BodyRef; plane: 'xy' | 'xz' | 'yz'; keep?: boolean; made?: Made }

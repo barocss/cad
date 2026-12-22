@@ -145,6 +145,7 @@ function shiftNode(node: ModelNode, k: number, s: number): ModelNode {
     case 'revolve': return {
       ...node,
       sketch: node.sketch + k,
+      ...(node.target ? { target: ref(node.target) } : {}),
       ...(node.axisRef ? { axisRef: { ...node.axisRef, sourceFeature: id(node.axisRef.sourceFeature), edge: name(node.axisRef.edge) } } : {}),
       ...(node.fromObject ? { fromObject: shiftBoundary(node.fromObject, k) } : {}),
       ...(node.to ? { to: shiftBoundary(node.to, k) } : {}),

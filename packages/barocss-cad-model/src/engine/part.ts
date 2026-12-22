@@ -13,6 +13,7 @@ import { alignDocumentProblem } from './alignRecipe';
 import { faceEndExtrudeHeight, faceEndExtrudeProblem } from './faceEndExtrude';
 import { throughCutHeight, throughCutProblem } from './throughCut';
 import { regionExtrudeProblem, resolveExtrudeRegion } from './regionExtrude';
+import { extractSketchRegionNode, normalizedNodeRegions } from './sketchRegions';
 import { linearSpanPatternProblem } from './linearSpanPattern';
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';
@@ -63,6 +64,56 @@ registerDirectMoveEdgeOperation();
 
 export { beltFeature, bodyKeyOf, helixOf } from './partConversionState';
 export { featureOf } from './partFeatureMechanical';
+
+/**
+ * Emits kernel Boolean features combining `toolIds` (1 or more extruded/revolved region solids)
+ * under `op` (`new` | `join` | `cut` | `intersect`) with optional `targetRef`, ensuring the final
+ * emitted feature carries `featureId` so the entire multi-region operation stays ONE atomic node.
+ */
+function emitMultiBodyCombine(
+  features: CadPartFeature[],
+  finalId: string,
+  toolIds: readonly string[],
+  op: 'new' | 'join' | 'cut' | 'intersect',
+  targetRef?: string,
+): void {
+  if (!toolIds.length) return;
+  if (!targetRef || op === 'new') {
+    let acc = toolIds[0];
+    for (let k = 1; k < toolIds.length; k++) {
+      const uid = k === toolIds.length - 1 ? finalId : `${finalId}_u${k}`;
+      features.push({ id: uid, kind: 'union', target: acc, tool: toolIds[k] });
+      acc = uid;
+    }
+    return;
+  }
+  if (op === 'join') {
+    let acc = targetRef;
+    for (let k = 0; k < toolIds.length; k++) {
+      const uid = k === toolIds.length - 1 ? finalId : `${finalId}_j${k}`;
+      features.push({ id: uid, kind: 'union', target: acc, tool: toolIds[k] });
+      acc = uid;
+    }
+    return;
+  }
+  if (op === 'cut') {
+    let acc = targetRef;
+    for (let k = 0; k < toolIds.length; k++) {
+      const did = k === toolIds.length - 1 ? finalId : `${finalId}_c${k}`;
+      features.push({ id: did, kind: 'difference', target: acc, tool: toolIds[k] });
+      acc = did;
+    }
+    return;
+  }
+  // op === 'intersect': union all region tools first (if 2+), then intersect with target.
+  let toolAll = toolIds[0];
+  for (let k = 1; k < toolIds.length; k++) {
+    const uid = `${finalId}_u${k}`;
+    features.push({ id: uid, kind: 'union', target: toolAll, tool: toolIds[k] });
+    toolAll = uid;
+  }
+  features.push({ id: finalId, kind: 'intersect', target: targetRef, tool: toolAll });
+}
 
 /** Validate the persisted binding before any native prefix evaluation. */
 function associationSource(doc: StudioDoc, index: number): number {
@@ -396,16 +447,80 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push({ ...native, id: sketch }, { id: feature, kind: 'extrude', sketch, height: node.height });
       return;
     }
-    if (node.kind === 'revolve' && node.axisRef !== undefined) {
-      if (node.suppressed) { gone.add(i); return; }
-      const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
-      if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
-      const prefix = features.slice(0, end);
-      if (hasText) checkTextExpansion(prefix);
-      const resolved = { ...node, ...resolveRevolveAxis(doc, i, node, prefix) };
-      delete resolved.axisRef;
-      features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
-      return;
+    if (node.kind === 'revolve') {
+      const selectedRegions = normalizedNodeRegions(node);
+      const op = node.op ?? 'new';
+      const hasBoolOp = op !== 'new' && node.target !== undefined;
+      if (selectedRegions !== null || hasBoolOp || node.axisRef !== undefined) {
+        if (node.suppressed) {
+          if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
+          else gone.add(i);
+          return;
+        }
+        if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
+          gone.add(i);
+          return;
+        }
+        let resolvedRevolve: Extract<ModelNode, { kind: 'revolve' }> = node;
+        if (node.axisRef !== undefined) {
+          const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
+          if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
+          const prefix = features.slice(0, end);
+          if (hasText) checkTextExpansion(prefix);
+          resolvedRevolve = { ...node, ...resolveRevolveAxis(doc, i, node, prefix) };
+          delete resolvedRevolve.axisRef;
+        }
+        if (selectedRegions === null && !hasBoolOp) {
+          features.push(...featuresOf(resolvedRevolve, i, CadPartLimits.features - features.length));
+          return;
+        }
+        const feature = id(i);
+        const pureRevolve: Extract<ModelNode, { kind: 'revolve' }> = { ...resolvedRevolve };
+        delete pureRevolve.region;
+        delete pureRevolve.regions;
+        delete pureRevolve.op;
+        delete pureRevolve.target;
+
+        const toolIds: string[] = [];
+        if (selectedRegions !== null) {
+          const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
+          const resolvedSource = rawSource?.kind === 'driven-sketch'
+            ? resolveDrivenSketch(rawSource, workingParams)
+            : rawSource?.kind === 'fit-mesh-section'
+              ? resolveFitMeshSectionSketch(doc, node.sketch)
+              : rawSource as SketchNode | undefined;
+          if (!resolvedSource || resolvedSource.kind !== 'sketch') {
+            throw refusal('BAD_REFERENCE', 'Region Revolve requires a valid finished sketch.');
+          }
+          const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
+          const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : Math.max(0, regionSketches.length - 1));
+          if (features.length + needed > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Multi-region Revolve: the native feature limit was reached.');
+          }
+          for (let k = 0; k < regionSketches.length; k++) {
+            const regSketchId = `${feature}_r${k}`;
+            const regRevId = regionSketches.length === 1 && !hasBoolOp ? feature : `${feature}_v${k}`;
+            const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
+            const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
+            features.push(
+              { ...nativeSketch, id: regSketchId },
+              { ...nativeRev, id: regRevId, sketch: regSketchId } as CadPartFeature,
+            );
+            toolIds.push(regRevId);
+          }
+          if (regionSketches.length === 1 && !hasBoolOp) return;
+        } else {
+          if (features.length + 2 > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Revolve boolean: the native feature limit was reached.');
+          }
+          const singleRevId = `${feature}_v0`;
+          const nativeRev = resolveFeatureDims(featureOf(pureRevolve, i));
+          features.push({ ...nativeRev, id: singleRevId } as CadPartFeature);
+          toolIds.push(singleRevId);
+        }
+        emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
+        return;
+      }
     }
     if (node.kind === 'align') {
       if (node.suppressed) {
@@ -431,14 +546,87 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push(featureOf({ kind: 'extrude', sketch: node.sketch, height }, i));
       return;
     }
-    if (node.kind === 'extrude' && node.cutDepth === 'through') {
-      const sketch = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch] as SketchNode;
-      const target = sketch.on!;
-      if (node.suppressed || gone.has(target.node)) { gone.add(i); return; }
-      if (hasText) checkTextExpansion(features);
-      const height = throughCutHeight(doc, features, ref(target), sketch.plane);
-      features.push({ id: id(i), kind: 'extrude', sketch: id(node.sketch), height, from: -height });
-      return;
+    if (node.kind === 'extrude') {
+      const selectedRegions = normalizedNodeRegions(node);
+      if (selectedRegions !== null) {
+        const op = node.op ?? 'new';
+        const hasBoolOp = op !== 'new' && node.target !== undefined;
+        if (node.suppressed) {
+          if (hasBoolOp && node.target && !gone.has(node.target.node)) pass(i, node.target);
+          else gone.add(i);
+          return;
+        }
+        if (gone.has(node.sketch) || (hasBoolOp && node.target && gone.has(node.target.node))) {
+          gone.add(i);
+          return;
+        }
+        const rawSource = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch];
+        const resolvedSource = rawSource?.kind === 'driven-sketch'
+          ? resolveDrivenSketch(rawSource, workingParams)
+          : rawSource?.kind === 'fit-mesh-section'
+            ? resolveFitMeshSectionSketch(doc, node.sketch)
+            : rawSource as SketchNode | undefined;
+        if (!resolvedSource || resolvedSource.kind !== 'sketch') {
+          throw refusal('BAD_REFERENCE', 'Region Extrude requires a valid finished sketch.');
+        }
+        let baseExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...node };
+        if (node.cutDepth === 'through') {
+          const target = resolvedSource.on!;
+          if (gone.has(target.node)) { gone.add(i); return; }
+          if (hasText) checkTextExpansion(features);
+          const throughH = throughCutHeight(doc, features, ref(target), resolvedSource.plane);
+          baseExtrude = { ...node, height: throughH, from: -throughH };
+          delete baseExtrude.cutDepth;
+        }
+        delete baseExtrude.region;
+        delete baseExtrude.regions;
+
+        const feature = id(i);
+        const regionSketches = selectedRegions.map(r => extractSketchRegionNode(rawSource, resolvedSource, r, workingParams));
+        if (regionSketches.length === 1) {
+          if (features.length + 2 > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Region Extrude: the native feature limit was reached.');
+          }
+          const regSketchId = `${feature}_r0`;
+          const nativeSketch = resolveFeatureDims(featureOf(regionSketches[0], i));
+          const nativeExt = resolveFeatureDims(featureOf(baseExtrude, i));
+          features.push(
+            { ...nativeSketch, id: regSketchId },
+            { ...nativeExt, id: feature, sketch: regSketchId } as CadPartFeature,
+          );
+          return;
+        }
+        const needed = regionSketches.length * 2 + (hasBoolOp ? regionSketches.length + 1 : regionSketches.length - 1);
+        if (features.length + needed > CadPartLimits.features) {
+          throw refusal('LIMIT', 'Multi-region Extrude: the native feature limit was reached.');
+        }
+        const pureExtrude: Extract<ModelNode, { kind: 'extrude' }> = { ...baseExtrude };
+        delete pureExtrude.op;
+        delete pureExtrude.target;
+        const toolIds: string[] = [];
+        for (let k = 0; k < regionSketches.length; k++) {
+          const regSketchId = `${feature}_r${k}`;
+          const regExtId = `${feature}_e${k}`;
+          const nativeSketch = resolveFeatureDims(featureOf(regionSketches[k], i));
+          const nativeExt = resolveFeatureDims(featureOf(pureExtrude, i));
+          features.push(
+            { ...nativeSketch, id: regSketchId },
+            { ...nativeExt, id: regExtId, sketch: regSketchId } as CadPartFeature,
+          );
+          toolIds.push(regExtId);
+        }
+        emitMultiBodyCombine(features, feature, toolIds, op, hasBoolOp ? ref(node.target!) : undefined);
+        return;
+      }
+      if (node.cutDepth === 'through') {
+        const sketch = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch] as SketchNode;
+        const target = sketch.on!;
+        if (node.suppressed || gone.has(target.node)) { gone.add(i); return; }
+        if (hasText) checkTextExpansion(features);
+        const height = throughCutHeight(doc, features, ref(target), sketch.plane);
+        features.push({ id: id(i), kind: 'extrude', sketch: id(node.sketch), height, from: -height });
+        return;
+      }
     }
     if (node.kind === 'sketch') {
       // (B1: a band sketch is regenerated from its construction sources, parameters resolved, wherever it is evaluated.)
