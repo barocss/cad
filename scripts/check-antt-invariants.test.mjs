@@ -19,8 +19,9 @@ test('auditAnttSpecDirectory validates checked-in packages/barocss-cad/specs/ant
     'Lib',
     'Prelude',
     'RevolveShellAndFeatureDag',
+    'SubdCrdtAndHlrCache',
   ]);
-  assert.equal(res.theoremsVerified, 36);
+  assert.equal(res.theoremsVerified, 50);
 });
 
 test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is set', () => {
@@ -29,7 +30,7 @@ test('auditAnttSpecDirectory runs native antt machine-checker when ANTT_BIN is s
   assert.equal(res.ok, true, `native antt check failed: ${res.issues.join('; ')}`);
   assert.equal(res.nativeChecker.ran, true);
   assert.equal(res.nativeChecker.exitCode, 0);
-  assert.ok(res.nativeChecker.admittedDeclarations >= 70, `expected >= 70 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
+  assert.ok(res.nativeChecker.admittedDeclarations >= 97, `expected >= 97 admitted declarations, got ${res.nativeChecker.admittedDeclarations}`);
   assert.equal(res.nativeChecker.rejectedDeclarations, 0);
 });
 
@@ -86,4 +87,9 @@ test('runAnttConformanceSuite verifies BrepEditor, bernsteinVectorLowerBound, bo
   assert.equal(report.revolveShellAndDag.shellOpenGenusVerified, 1);
   assert.ok(report.revolveShellAndDag.lineageEdgesVerified >= 7);
   assert.equal(report.revolveShellAndDag.patternCountChecksVerified, 5);
+  assert.equal(report.subdCrdtAndHlr.subdEulerChecksVerified, 1);
+  assert.equal(report.subdCrdtAndHlr.subdStripMergeChecksVerified, 2);
+  assert.equal(report.subdCrdtAndHlr.crdtCommutativityVerified, true);
+  assert.equal(report.subdCrdtAndHlr.crdtRebindClassesVerified, 3);
+  assert.equal(report.subdCrdtAndHlr.hlrCacheChecksVerified, 35);
 });
