@@ -196,6 +196,16 @@ export function evaluationKey(doc: StudioDoc): string {
   evaluationKeys.set(doc, key);
   return key;
 }
+const geometrySnapshotKeys = new WeakMap<StudioDoc, string>();
+/** Geometry-only snapshot key (omits shop-row provenance origin labels that do not affect CadPartSnapshot). */
+export function geometrySnapshotKey(doc: StudioDoc): string {
+  const hit = geometrySnapshotKeys.get(doc);
+  if (hit !== undefined) return hit;
+  const part = evaluatedPart(doc);
+  const key = `${nodesKey(doc.nodes)}\u0002${partKey(part, true, undefined, bearingDependencyKey(part))}`;
+  geometrySnapshotKeys.set(doc, key);
+  return key;
+}
 function evaluateKept(doc: StudioDoc, evaluate: Evaluate, kept: Map<string, Promise<EvalResult | null>>, screwWinding?: number): Promise<EvalResult | null> {
   const modelKey = evaluationKey(doc);
   const key = screwWinding === undefined ? modelKey : `screw-winding:${screwWinding}:${modelKey}`;

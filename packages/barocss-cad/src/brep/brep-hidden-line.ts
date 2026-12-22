@@ -170,6 +170,95 @@ function geometryOfFace(face: Brep['faces'][number]): ReturnType<typeof faceGeom
 type HiddenMeshSource = NativeLoftMesh & { readonly parameters?: ReadonlyMap<string, FaceParameters> };
 // A B-rep's tessellation per quality, made once: a drawing projects the same part in several views.
 const meshCache = new WeakMap<Brep, Map<number, HiddenMeshSource>>();
+interface PrecomputedOccluderMesh {
+  readonly lo: readonly [number, number, number];
+  readonly hi: readonly [number, number, number];
+  readonly faceSag: Float64Array;
+  readonly faceSpan: Float64Array;
+  readonly triAt: Float64Array;
+  readonly triArea3: Float64Array;
+}
+const precomputedOccluderMeshes = new WeakMap<object, PrecomputedOccluderMesh>();
+function precomputedOccluderMeshOf(m: HiddenMeshSource['mesh']): PrecomputedOccluderMesh {
+  let cached = precomputedOccluderMeshes.get(m);
+  if (cached) return cached;
+  const X = m.positions, I = m.indices, N = m.normals;
+  let lo0 = Infinity, lo1 = Infinity, lo2 = Infinity;
+  let hi0 = -Infinity, hi1 = -Infinity, hi2 = -Infinity;
+  for (let k = 0; k < X.length; k += 3) {
+    const x = X[k], y = X[k + 1], z = X[k + 2];
+    if (x < lo0) lo0 = x;
+    if (x > hi0) hi0 = x;
+    if (y < lo1) lo1 = y;
+    if (y > hi1) hi1 = y;
+    if (z < lo2) lo2 = z;
+    if (z > hi2) hi2 = z;
+  }
+  const faceCount = m.faces.length;
+  const faceSag = new Float64Array(faceCount);
+  const faceSpan = new Float64Array(faceCount);
+  let totalTris = 0;
+  for (let fi = 0; fi < faceCount; fi++) totalTris += Math.floor(m.faces[fi].indexCount / 3);
+  const triAt = new Float64Array(totalTris * 3);
+  const triArea3 = new Float64Array(totalTris);
+  let triIdx = 0;
+  for (let fi = 0; fi < faceCount; fi++) {
+    const f = m.faces[fi];
+    let sag = 0, span = 0;
+    const end = f.indexOffset + f.indexCount;
+    for (let t = f.indexOffset; t < end; t += 3) {
+      const i0 = I[t], i1 = I[t + 1], i2 = I[t + 2];
+      const o0 = i0 * 3, o1 = i1 * 3, o2 = i2 * 3;
+      const x0 = X[o0], y0 = X[o0 + 1], z0 = X[o0 + 2];
+      const x1 = X[o1], y1 = X[o1 + 1], z1 = X[o1 + 2];
+      const x2 = X[o2], y2 = X[o2 + 1], z2 = X[o2 + 2];
+      const nx0 = N[o0], ny0 = N[o0 + 1], nz0 = N[o0 + 2];
+      const nx1 = N[o1], ny1 = N[o1 + 1], nz1 = N[o1 + 2];
+      const nx2 = N[o2], ny2 = N[o2 + 1], nz2 = N[o2 + 2];
+      const nl0 = Math.hypot(nx0, ny0, nz0), nl1 = Math.hypot(nx1, ny1, nz1), nl2 = Math.hypot(nx2, ny2, nz2);
+
+      const e01x = x1 - x0, e01y = y1 - y0, e01z = z1 - z0;
+      const l01 = Math.hypot(e01x, e01y, e01z);
+      const d01 = nl0 * nl1;
+      const c01 = d01 > 0 ? (nx0 * nx1 + ny0 * ny1 + nz0 * nz1) / d01 : 0;
+      const s01 = l01 * Math.acos(c01 < -1 ? -1 : c01 > 1 ? 1 : c01) * 0.125;
+      if (s01 > sag) sag = s01;
+      if (l01 > span) span = l01;
+
+      const e12x = x2 - x1, e12y = y2 - y1, e12z = z2 - z1;
+      const l12 = Math.hypot(e12x, e12y, e12z);
+      const d12 = nl1 * nl2;
+      const c12 = d12 > 0 ? (nx1 * nx2 + ny1 * ny2 + nz1 * nz2) / d12 : 0;
+      const s12 = l12 * Math.acos(c12 < -1 ? -1 : c12 > 1 ? 1 : c12) * 0.125;
+      if (s12 > sag) sag = s12;
+      if (l12 > span) span = l12;
+
+      const e20x = x0 - x2, e20y = y0 - y2, e20z = z0 - z2;
+      const l20 = Math.hypot(e20x, e20y, e20z);
+      const d20 = nl2 * nl0;
+      const c20 = d20 > 0 ? (nx2 * nx0 + ny2 * ny0 + nz2 * nz0) / d20 : 0;
+      const s20 = l20 * Math.acos(c20 < -1 ? -1 : c20 > 1 ? 1 : c20) * 0.125;
+      if (s20 > sag) sag = s20;
+      if (l20 > span) span = l20;
+
+      const e02x = x2 - x0, e02y = y2 - y0, e02z = z2 - z0;
+      const cx = e01y * e02z - e01z * e02y;
+      const cy = e01z * e02x - e01x * e02z;
+      const cz = e01x * e02y - e01y * e02x;
+      triArea3[triIdx] = Math.hypot(cx, cy, cz);
+      const atOff = triIdx * 3;
+      triAt[atOff] = (x0 + x1 + x2) / 3;
+      triAt[atOff + 1] = (y0 + y1 + y2) / 3;
+      triAt[atOff + 2] = (z0 + z1 + z2) / 3;
+      triIdx++;
+    }
+    faceSag[fi] = sag;
+    faceSpan[fi] = span;
+  }
+  cached = { lo: [lo0, lo1, lo2], hi: [hi0, hi1, hi2], faceSag, faceSpan, triAt, triArea3 };
+  precomputedOccluderMeshes.set(m, cached);
+  return cached;
+}
 function meshOf(b: Brep, perQuarter: number): HiddenMeshSource {
   let byQuality = meshCache.get(b); if (!byQuality) meshCache.set(b, byQuality = new Map());
   let source = byQuality.get(perQuarter);
@@ -247,10 +336,13 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   const proveLoftRim = createLoftRimBinder(toward);
   const proveAxialRim = createAxialTorusRimProof(toward);
   const reserveBandCover = createNativeBandCover(breps, right, up, toward);
+  const precomputed = meshes.map(precomputedOccluderMeshOf);
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  for (const m of meshes) {
-    const X = m.positions;
-    for (let k = 0; k < X.length; k += 3) for (let c = 0; c < 3; c++) { lo[c] = Math.min(lo[c], X[k + c]); hi[c] = Math.max(hi[c], X[k + c]); }
+  for (const pm of precomputed) {
+    for (let c = 0; c < 3; c++) {
+      if (pm.lo[c] < lo[c]) lo[c] = pm.lo[c];
+      if (pm.hi[c] > hi[c]) hi[c] = pm.hi[c];
+    }
   }
   for (const trace of options.curves ?? []) {
     curveDomain(trace.curve); // Validate before any visibility work or public result.
@@ -260,25 +352,47 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
   // Faces are numbered across all B-reps (mesh face order); `faceSag`: how far a face's facets stand off
   // its surface, from each facet side's length and the turn of the normals along it (chord · turn / 8).
   const faceBase: number[] = [];
-  for (const m of meshes) {
+  const rx = right[0], ry = right[1], rz = right[2];
+  const ux = up[0], uy = up[1], uz = up[2];
+  const tx = toward[0], ty = toward[1], tz = toward[2];
+  const minArea2 = 1e-12 * size * size;
+  for (let mi = 0; mi < meshes.length; mi++) {
+    const m = meshes[mi], pm = precomputed[mi];
     faceBase.push(faceSag.length);
-    const X = m.positions, I = m.indices, N = m.normals;
-    const turn = (i: number, j: number) => { const a: Point = [N[i * 3], N[i * 3 + 1], N[i * 3 + 2]], b: Point = [N[j * 3], N[j * 3 + 1], N[j * 3 + 2]]; return Math.acos(Math.max(-1, Math.min(1, dot(a, b) / (len(a) * len(b) || 1)))); };
-    for (const f of m.faces) {
-      const fi = faceSag.length; let sag = 0, span = 0;
-      for (let t = f.indexOffset; t < f.indexOffset + f.indexCount; t += 3) {
-        const ix = [I[t], I[t + 1], I[t + 2]], v = ix.map(i => [X[i * 3], X[i * 3 + 1], X[i * 3 + 2]] as Point);
-        for (let k = 0; k < 3; k++) { const l = len(sub(v[(k + 1) % 3], v[k])); sag = Math.max(sag, l * turn(ix[k], ix[(k + 1) % 3]) / 8); span = Math.max(span, l); }
-        const q = v.map(P);
-        const area = (q[1][0] - q[0][0]) * (q[2][1] - q[0][1]) - (q[2][0] - q[0][0]) * (q[1][1] - q[0][1]);
-        if (Math.abs(area) <= 1e-12 * size * size) continue; // seen edge-on: covers nothing
-        tris.push(q[0][0], q[0][1], D(v[0]), q[1][0], q[1][1], D(v[1]), q[2][0], q[2][1], D(v[2]));
-        triFace.push(fi); triAt.push((v[0][0] + v[1][0] + v[2][0]) / 3, (v[0][1] + v[1][1] + v[2][1]) / 3, (v[0][2] + v[1][2] + v[2][2]) / 3);
-        triVerts.push(ix[0], ix[1], ix[2]);
-        const area3 = len(cross(sub(v[1], v[0]), sub(v[2], v[0])));
-        triCos.push(area3 > 0 ? Math.min(1, Math.abs(area) / area3) : 1);
+    const X = m.positions, I = m.indices;
+    let triIdx = 0;
+    for (let lfi = 0; lfi < m.faces.length; lfi++) {
+      const f = m.faces[lfi];
+      const fi = faceSag.length;
+      const end = f.indexOffset + f.indexCount;
+      for (let t = f.indexOffset; t < end; t += 3) {
+        const i0 = I[t], i1 = I[t + 1], i2 = I[t + 2];
+        const o0 = i0 * 3, o1 = i1 * 3, o2 = i2 * 3;
+        const x0 = X[o0], y0 = X[o0 + 1], z0 = X[o0 + 2];
+        const x1 = X[o1], y1 = X[o1 + 1], z1 = X[o1 + 2];
+        const x2 = X[o2], y2 = X[o2 + 1], z2 = X[o2 + 2];
+        const q0x = x0 * rx + y0 * ry + z0 * rz, q0y = x0 * ux + y0 * uy + z0 * uz;
+        const q1x = x1 * rx + y1 * ry + z1 * rz, q1y = x1 * ux + y1 * uy + z1 * uz;
+        const q2x = x2 * rx + y2 * ry + z2 * rz, q2y = x2 * ux + y2 * uy + z2 * uz;
+        const area = (q1x - q0x) * (q2y - q0y) - (q2x - q0x) * (q1y - q0y);
+        const absArea = area < 0 ? -area : area;
+        if (absArea > minArea2) {
+          tris.push(
+            q0x, q0y, x0 * tx + y0 * ty + z0 * tz,
+            q1x, q1y, x1 * tx + y1 * ty + z1 * tz,
+            q2x, q2y, x2 * tx + y2 * ty + z2 * tz,
+          );
+          triFace.push(fi);
+          const atOff = triIdx * 3;
+          triAt.push(pm.triAt[atOff], pm.triAt[atOff + 1], pm.triAt[atOff + 2]);
+          triVerts.push(i0, i1, i2);
+          const area3 = pm.triArea3[triIdx];
+          triCos.push(area3 > 0 ? Math.min(1, absArea / area3) : 1);
+        }
+        triIdx++;
       }
-      faceSag.push(sag); faceSpan.push(span);
+      faceSag.push(pm.faceSag[lfi]);
+      faceSpan.push(pm.faceSpan[lfi]);
     }
   }
   const nurbsMiss = createNurbsSurfaceMissCertifier({ breps, meshSources, right, up, toward, size });
@@ -353,13 +467,24 @@ export function projectBrepHiddenLines(breps: readonly Brep[], view: HiddenLineV
           faceVertexBuckets.set(faceId, buckets);
         }
         const cx = Math.floor(p[0] * invBucket), cy = Math.floor(p[1] * invBucket), cz = Math.floor(p[2] * invBucket);
-        for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-          const list = buckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
-          if (!list) continue;
-          for (let i = 0; i < list.length; i++) {
-            const v = list[i];
+        const centerList = buckets.get(`${cx},${cy},${cz}`);
+        if (centerList) {
+          for (let i = 0; i < centerList.length; i++) {
+            const v = centerList[i];
             const d = Math.abs(X[v * 3] - p[0]) + Math.abs(X[v * 3 + 1] - p[1]) + Math.abs(X[v * 3 + 2] - p[2]);
             if (d < bestD) { bestD = d; best = v; }
+          }
+        }
+        if (bestD > 1e-12) {
+          for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+            if (dx === 0 && dy === 0 && dz === 0) continue;
+            const list = buckets.get(`${cx + dx},${cy + dy},${cz + dz}`);
+            if (!list) continue;
+            for (let i = 0; i < list.length; i++) {
+              const v = list[i];
+              const d = Math.abs(X[v * 3] - p[0]) + Math.abs(X[v * 3 + 1] - p[1]) + Math.abs(X[v * 3 + 2] - p[2]);
+              if (d < bestD) { bestD = d; best = v; }
+            }
           }
         }
       }

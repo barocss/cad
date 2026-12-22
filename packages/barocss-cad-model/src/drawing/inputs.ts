@@ -20,7 +20,7 @@ import { threadsOf } from '../app/threads';
 import { fastenerSizesOf } from '../engine/fastenerSizeRows';
 import { forSheet, sheetCount, sheetName } from './sheets';
 import { issueContext, type SheetInputs } from './issues';
-import { ALL_VIEW_IDS, readDrawing, sectionsOf, type DrawingSettings } from './types';
+import { ALL_VIEW_IDS, VIEW_IDS, readDrawing, sectionsOf, type DrawingSettings, type SheetViewId } from './types';
 import { evaluateDrawingViewWithState, type DrawingViewStateDiagnostic } from './viewState';
 import { resolveFlatPatternForDoc, type SheetFlatPatternInput } from './flatPatternView';
 
@@ -46,6 +46,16 @@ export function drawingInputs(doc: StudioDoc, settings: DrawingSettings = readDr
   return readDrawingInputs(doc, settings);
 }
 
+function requiredViewsFor(settings: DrawingSettings): SheetViewId[] {
+  const views = new Set<SheetViewId>(VIEW_IDS);
+  const add = (v: string | undefined) => { if (v === 'dimetric' || v === 'trimetric') views.add(v); };
+  for (const v of settings.views ?? []) add(v);
+  for (const sh of settings.sheets ?? []) for (const v of sh.views) add(v);
+  if (settings.viewStates) for (const v of Object.keys(settings.viewStates)) add(v);
+  for (const n of settings.notes ?? []) add(n.leader?.view);
+  return [...views];
+}
+
 export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, includeBom = true): DrawingReadInputs | string {
   const sourceDoc = doc;
   let authored = doc;
@@ -54,7 +64,11 @@ export function readDrawingInputs(doc: StudioDoc, settings: DrawingSettings, inc
   const selectedScope = drawingScopeOf(settings);
   const b = brepsFor(doc, { made, ...(selectedScope.kind === 'part' && selectedScope.body ? { body: selectedScope.body } : {}) });
   if ('error' in b) return `The part could not be evaluated: ${b.error}`;
-  const r = projectViews(b.breps, b.prefixes, { tangentEdges: !!settings.tangent, ...(settings.orientation ? { orientation: settings.orientation } : {}) });
+  const r = projectViews(b.breps, b.prefixes, {
+    tangentEdges: !!settings.tangent,
+    ...(settings.orientation ? { orientation: settings.orientation } : {}),
+    views: requiredViewsFor(settings),
+  });
   if (!r.ok) return r.empty ? 'There is no body to draw yet.' : `The views could not be projected: ${r.error}`;
   const viewStateDiagnostics: DrawingViewStateDiagnostic[] = [];
   if (settings.viewStates) {

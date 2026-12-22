@@ -114,3 +114,22 @@ test('balloons keep clear of a table pinned by `at`: the BOM table pinned where 
   // (The table where it was pinned may meet a view's name — that is the person's placing, said as ever; no balloon is in it.)
   assert.deepEqual(drawingIssues(c2).filter(x => /OVERLAP|OVER_LINES|BALLOON/.test(x.code) && /balloon/i.test(x.message)).map(x => x.message), []);
 });
+
+test('drawingInputs projects dimetric/trimetric views only when requested and reuses cached views across repeated calls', () => {
+  const doc = asm(part());
+  const baseSettings = { ...readDrawing(doc.drawing), scope: { kind: 'assembly' as const }, sheet: 'A3' as const, balloons: true, tables: [{ id: 'bom', from: 'bom' as const }] };
+  const standard = drawingInputs(doc, baseSettings);
+  assert.ok(typeof standard !== 'string', typeof standard === 'string' ? standard : '');
+  assert.equal(standard.views.dimetric, undefined, 'dimetric must not be projected unless requested');
+  assert.equal(standard.views.trimetric, undefined, 'trimetric must not be projected unless requested');
+
+  const again = drawingInputs(doc, baseSettings);
+  assert.ok(typeof again !== 'string', typeof again === 'string' ? again : '');
+  assert.equal(again.views.front, standard.views.front, 'front projection should be reused from cache for identical B-reps');
+  assert.equal(again.views.iso, standard.views.iso, 'iso projection should be reused from cache for identical B-reps');
+
+  const withAxon = drawingInputs(doc, { ...baseSettings, views: ['front', 'top', 'dimetric', 'trimetric'] });
+  assert.ok(typeof withAxon !== 'string', typeof withAxon === 'string' ? withAxon : '');
+  assert.ok(withAxon.views.dimetric && withAxon.views.dimetric.edges.length > 0, 'dimetric must be projected when requested');
+  assert.ok(withAxon.views.trimetric && withAxon.views.trimetric.edges.length > 0, 'trimetric must be projected when requested');
+});

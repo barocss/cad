@@ -12,9 +12,8 @@ import { evaluateDoc, type BodyResult, type EvalResult } from '../engine/evaluat
 import { PROCESSES } from '../engine/schema/brief';
 import { MATERIALS_DATA, processProfile } from '../library/materials';
 import { printability } from '../print/rules';
-import { drawingInputs, runDrawingTool } from '../chat/drawing';
+import { drawingInputs, drawingIssuesWithContext, runDrawingTool } from '../chat/drawing';
 import { runOutputTool } from '../chat/outputs';
-import { issueContext } from '../drawing/issues';
 import { sheetSvg } from '../io/svg';
 import { sheetDxf } from '../io/dxf';
 import { sheetPdf, pdfMissing } from '../io/pdf';
@@ -78,13 +77,12 @@ export function drawingDoc(doc: StudioDoc, tool: 'set_drawing' | 'auto_dimension
 
 /** The part's drawing: drawing_issues' reply (the sheet and its issues), and the sheet as the drawing workspace exports it — SVG, DXF (R2000) and PDF. */
 export function drawingOf(doc: StudioDoc) {
-  const r = runDrawingTool(doc, 'drawing_issues', {});
-  if ('error' in r) throw refused(r.error, 'DRAWING');
   const i = drawingInputs(doc);
   if (typeof i === 'string') throw refused(i, 'DRAWING');
-  const ctx = issueContext(i), title = i.settings.title ?? 'part', dxf = sheetDxf(ctx.sheet, ctx.layout);
+  const { ctx, content } = drawingIssuesWithContext(i);
+  const title = i.settings.title ?? 'part', dxf = sheetDxf(ctx.sheet, ctx.layout);
   return {
-    ...(r.content as { sheet: Record<string, unknown>; issues: { code: string; severity: string; message: string; fix?: string }[] }),
+    ...(content as { sheet: Record<string, unknown>; issues: { code: string; severity: string; message: string; fix?: string }[] }),
     svg: sheetSvg(ctx.sheet, title), dxf: dxf.text, pdf: sheetPdf(ctx.sheet, title),
     /** Characters the PDF's font has not got (they print as ?). */
     pdfMissing: pdfMissing(ctx.sheet),
