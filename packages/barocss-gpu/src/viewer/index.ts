@@ -55,7 +55,9 @@ export {
 export {
   AssemblySceneRenderer,
   planAssemblyIndirectBatches,
+  planAssemblyPackedBatches,
   type AssemblyPartInstance,
+  type AssemblyPackedBatchInput,
   type CompactedAssemblyBatch,
   type AssemblyIndirectBatchPlan,
   type SceneHighlightState,
