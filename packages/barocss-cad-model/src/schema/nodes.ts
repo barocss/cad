@@ -375,6 +375,18 @@ export const LinearPatternNodeSchema = NodeExtrasSchema.extend({
   result: z.enum(['one', 'separate']).optional(),
 });
 
+export const CircularFeaturePatternNodeSchema = NodeExtrasSchema.extend({
+  kind: z.literal('circular-feature-pattern'),
+  parent: BodyRefSchema,
+  source: BodyRefSchema.optional(),
+  axis: AxisSchema,
+  axisVector: Vec3Schema.optional(),
+  pivot: Dim3Schema.optional(),
+  count: PatternCountSchema,
+  span: DimSchema.optional(),
+  full: z.boolean().optional(),
+});
+
 export const CircularPatternNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('circular-pattern'),
   parent: BodyRefSchema,
@@ -1714,6 +1726,7 @@ export const NonSketchFeatureNodeSchema = z.discriminatedUnion('kind', [
   MirrorNodeSchema,
   ScaleNodeSchema,
   LinearPatternNodeSchema,
+  CircularFeaturePatternNodeSchema,
   CircularPatternNodeSchema,
   CurveBodyPatternNodeSchema,
   UnionNodeSchema,

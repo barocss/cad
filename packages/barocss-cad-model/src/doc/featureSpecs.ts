@@ -63,6 +63,7 @@ export const SPECS: Record<string, Spec> = {
   'curve-body-pattern': { parent: 'ref', path: 'any', spacingMode: 'enum:count|spacing|ratios', 'count?': 'positive-index', 'spacing?': 'dim', 'ratios?': 'any', 'startOffset?': 'dim', 'endOffset?': 'dim', orientation: 'enum:follow-tangent|keep-orientation|surface-normal', 'bankDeg?': 'num', 'anchor?': 'enum:center|origin|relative', 'result?': 'enum:one|separate' },
   'rectangular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'positive-index', axis2: 'enum:x|y|z', spacing2: 'dim', count2: 'positive-index' },
   'linear-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', spacing: 'dim', count: 'count' },
+  'circular-feature-pattern': { parent: 'ref', 'source?': 'any', axis: 'enum:x|y|z', 'axisVector?': 'any', 'pivot?': 'dim3', count: 'count', 'span?': 'dim', 'full?': 'bool' },
   'circular-pattern': { parent: 'ref', axis: 'enum:x|y|z', angle: 'num', count: 'count', 'span?': 'num', 'pivot?': 'dim3' },
   union: { left: 'ref', right: 'ref' },
   intersect: { left: 'ref', right: 'ref', 'keepTool?': 'bool' },

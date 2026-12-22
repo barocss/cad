@@ -131,7 +131,7 @@ export function renumber(node: ModelNode, map: (i: number) => number): ModelNode
     if (n.planeRef !== undefined) n.planeRef = map(n.planeRef);
   }
   if (n.kind === 'align') n.target = 'plane' in n.target ? { plane: map(n.target.plane) } : { ...n.target, body: ref(n.target.body) };
-  if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source) {
+  if ((n.kind === 'rectangular-feature-pattern' || n.kind === 'linear-feature-pattern' || n.kind === 'circular-feature-pattern' || n.kind === 'fill-feature-pattern' || n.kind === 'curve-feature-pattern') && n.source) {
     n.source = ref(n.source);
   }
   if (n.kind === 'replace-face' || n.kind === 'face-end-extrude' || (n.kind === 'offset-face' && n.target)) {

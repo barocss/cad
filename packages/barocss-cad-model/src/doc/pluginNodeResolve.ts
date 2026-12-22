@@ -32,7 +32,7 @@ export const BUILTIN_MODEL_NODE_KINDS: ReadonlySet<string> = new Set([
   'defeature', 'split-line', 'transform-face', 'direct-move-edge', 'text', 'text-relief', 'profile-relief',
   'sketch', 'extrude', 'thin-extrude', 'region-extrude', 'face-end-extrude', 'revolve', 'decimate',
   'translate', 'rotate', 'align', 'place-on-face', 'mirror', 'scale', 'linear-pattern', 'linear-span-pattern',
-  'linear-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
+  'linear-feature-pattern', 'circular-feature-pattern', 'rectangular-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
   'fill-feature-pattern', 'circular-pattern', 'union', 'intersect', 'difference', 'rib', 'rectangular-relief',
   'mounting-boss', 'lip-groove', 'snap-fit', 'snap-groove', 'keyhole-slot', 'captive-nut-slot', 'panel-cutout',
   'cable-grommet', 'vent', 'web', 'plastic-rest', 'living-hinge', 'cell-grid', 'split', 'split-face', 'separate',

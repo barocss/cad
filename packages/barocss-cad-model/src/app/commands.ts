@@ -239,6 +239,53 @@ const allCommands: Command[] = [
     },
   },
   {
+    id: 'circular-feature-pattern', label: 'Circular feature pattern', icon: 'cad-pattern-circular', hint: 'Repeat a hole, cut, or boss radially around an axis', group: 'pattern', keywords: 'circular polar radial feature cut hole boss pattern repeat',
+    available: ctx => { const why = priorRectangularCutProblem(ctx, 'Circular feature pattern', true); return why ? no(why.message) : ok; },
+    fields: () => [
+      { key: 'axis', label: 'Axis', kind: 'choice', options: [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }, { value: 'z', label: 'Z' }] },
+      { key: 'count', label: 'Count', kind: 'count', min: 2, max: 64 },
+      { key: 'span', label: 'Span', kind: 'deg', min: 1, max: 360, step: 15 },
+      { key: 'px', label: 'Pivot X', kind: 'mm' },
+      { key: 'py', label: 'Pivot Y', kind: 'mm' },
+      { key: 'pz', label: 'Pivot Z', kind: 'mm' },
+    ],
+    defaults: ctx => {
+      const b = oneBody(ctx);
+      const c = b ? centreOf(b) : [0, 0, 0] as V3;
+      return { axis: 'z', count: 6, span: 360, px: r1(c[0]), py: r1(c[1]), pz: 0 };
+    },
+    handles: (ctx, v) => {
+      const b = oneBody(ctx); if (!b) return [];
+      const px = Number(v.px ?? 0), py = Number(v.py ?? 0), pz = Number(v.pz ?? 0);
+      const axis: V3 = v.axis === 'x' ? [1, 0, 0] : v.axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+      const radius = Math.max(8, Math.hypot(b.mesh.bounds.max[0] - b.mesh.bounds.min[0], b.mesh.bounds.max[1] - b.mesh.bounds.min[1]) * 0.35);
+      const from: V3 = v.axis === 'x' ? [px, py + radius, pz] : [px + radius, py, pz];
+      return [{ key: 'span', at: from, dir: axis, min: 1, max: 360, step: 15, unit: '°', arc: { centre: [px, py, pz], axis, from } }];
+    },
+    build: (ctx, v) => {
+      const why = priorRectangularCutProblem(ctx, 'Circular feature pattern', true); if (why) throw why;
+      const parent = refOf(oneBody(ctx)!), source = resolvedFeaturePatternSource(ctx, parent, true);
+      const axis = v.axis;
+      if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw refusal('VALUE', 'Axis must be X, Y or Z.');
+      const count = Number(v.count);
+      if (!Number.isInteger(count) || count < 2 || count > 64) throw refusal('VALUE', 'Count must be a whole number from 2 to 64, including the original feature.');
+      const span = v.span === undefined ? 360 : Number(v.span);
+      if (!Number.isFinite(span) || span <= 0 || span > 360) throw refusal('VALUE', 'Span must be between 1° and 360°.');
+      const px = Number(v.px ?? 0), py = Number(v.py ?? 0), pz = Number(v.pz ?? 0);
+      const hasPivot = (Number.isFinite(px) && px !== 0) || (Number.isFinite(py) && py !== 0) || (Number.isFinite(pz) && pz !== 0);
+      return withNode(ctx.doc, {
+        kind: 'circular-feature-pattern',
+        parent,
+        ...(source ? { source: { ...source } } : {}),
+        axis,
+        ...(hasPivot ? { pivot: [px, py, pz] as [number, number, number] } : {}),
+        count,
+        span,
+        full: span >= 360,
+      });
+    },
+  },
+  {
     id: 'fill-feature-pattern', label: 'Fill cut pattern', icon: 'cad-pattern-linear', hint: 'Capture a straight world XY mask with at most 16 total vertices. Later sketch edits do not change it. The original cut stays; added reference points inside or on holes are skipped. Cuts may cross boundaries.', group: 'pattern', keywords: 'fill region feature cut repeat subtract',
     available: ctx => { const why = priorRectangularCutProblem(ctx, 'Fill cut pattern'); return why ? no(why.message) : ok; },
     fields: ctx => [...(ctx.fillPatternRegion ? [] : [{ key: 'region', label: 'Region snapshot', kind: 'choice' as const, options: eligibleFillPatternRegions(ctx.doc), empty: 'Add a closed straight world XY sketch with at most 16 outer and hole vertices in total.' }]),

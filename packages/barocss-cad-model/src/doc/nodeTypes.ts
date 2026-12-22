@@ -1223,6 +1223,18 @@ export type CurveBodyPatternPath =
   | { skeleton: number }
   | { body: BodyRef; edges: string[]; face?: string }
   | SweepCurvePath;
+export interface CircularFeaturePatternNode {
+  kind: 'circular-feature-pattern';
+  parent: BodyRef;
+  source?: BodyRef;
+  axis: Axis;
+  axisVector?: [number, number, number];
+  pivot?: [Dim, Dim, Dim];
+  count: number;
+  span?: Dim;
+  full?: boolean;
+}
+
 export interface CurveBodyPatternNode {
   kind: 'curve-body-pattern';
   parent: BodyRef;
@@ -1376,6 +1388,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'linear-pattern'; parent: BodyRef; axis: Axis; spacing: Dim; count: number; result?: 'one' | 'separate' }
   | { kind: 'linear-span-pattern'; parent: BodyRef; axis: Axis; span: number; count: number }
   | { kind: 'linear-feature-pattern'; parent: BodyRef; source?: BodyRef; axis: Axis; spacing: Dim; count: number }
+  | CircularFeaturePatternNode
   | { kind: 'fill-feature-pattern'; parent: BodyRef; source?: BodyRef; region: FillFeaturePatternRegion; anchor: readonly [number, number]; spacing: Dim; count: number; spacing2: Dim; count2: number }
   | { kind: 'curve-feature-pattern'; parent: BodyRef; source?: BodyRef; path: CurveFeaturePatternPath; spacing: Dim; count: number }
   | CurveBodyPatternNode

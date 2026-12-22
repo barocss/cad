@@ -196,6 +196,22 @@ export function editFieldsCorePatternsAndPlastic(
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));
       number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: v }));
       break;
+    case 'circular-feature-pattern':
+      out.push({ kind: 'choice', key: 'axis', label: 'Axis', options: AXIS_XYZ_OPTIONS, get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
+      number('count', 'Count', undefined, n => (n as typeof node).count, (n, v) => ({ ...(n as typeof node), count: Math.max(2, Math.min(64, Math.round(v))) }), { min: 2, max: 64 });
+      number('span', 'Span', '°', (n, ctx) => ctx.num((n as typeof node).span ?? 360), (n, v) => {
+        const clamped = Math.max(1, Math.min(360, v));
+        return { ...(n as typeof node), span: clamped, full: clamped >= 360 };
+      }, { min: 1, max: 360 });
+      (['X', 'Y', 'Z'] as const).forEach((label, k) => number('pivot' + label, 'Pivot ' + label, 'mm',
+        (n, ctx) => ctx.num((n as typeof node).pivot?.[k] ?? 0),
+        (n, v) => {
+          const cur = n as typeof node;
+          const pivot: [Dim, Dim, Dim] = cur.pivot ? [...cur.pivot] : [0, 0, 0];
+          pivot[k] = v;
+          return { ...cur, pivot };
+        }));
+      break;
     case 'linear-pattern':
       out.push({ kind: 'choice', key: 'axis', label: 'Direction', options: axes(isJoinedBossPatternSource(nodes, i) ? ['x', 'y'] : ['x', 'y', 'z']), get: n => self<typeof node>(n).axis, set: (n, v) => replace(n, i, { ...self<typeof node>(n), axis: v as Axis }) });
       number('spacing', 'Spacing', 'mm', (n, ctx) => ctx.num((n as typeof node).spacing), (n, v) => ({ ...(n as typeof node), spacing: v }));

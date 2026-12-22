@@ -425,7 +425,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
     case 'face-fillet': return faceFilletOperation(f, t);
     case 'blind-drill-hole': return blindDrillHoleOperation(f, t, { brepOf, boolean, bounds, clearanceAbove });
     case 'hole': return holePartOperation(f, t);
-    case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
+    case 'translate': case 'rotate': case 'mirror': case 'scale': case 'linear-pattern': case 'linear-feature-pattern': case 'circular-feature-pattern': case 'rectangular-feature-pattern': case 'fill-feature-pattern': case 'curve-feature-pattern': case 'curve-body-pattern': case 'circular-pattern': return transformOperation(f, t, TRANSFORM_HELPERS);
     case 'defeature': {
       const target = solids(f.target, 'target');
       if (target.length !== 1) fail('SELECTION', 'defeature takes one solid body');

@@ -449,6 +449,8 @@ export type CadPartModelingFeature = Base & (
   | { readonly kind: 'scale'; readonly target: string; readonly factor: CadPartDim; readonly scaleX?: CadPartDim; readonly scaleY?: CadPartDim; readonly scaleZ?: CadPartDim; readonly pivot?: CadPartPoint3 }
   /** `count` copies (the original included) joined into one body, or kept as separate bodies when `result === 'separate'`. */
   | { readonly kind: 'linear-pattern'; readonly target: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number; readonly result?: 'one' | 'separate' }
+  /** Repeat an active difference/union/hole/detail feature rotated around an axis through `pivot` (default origin); count includes the original feature. */
+  | { readonly kind: 'circular-feature-pattern'; readonly target: string; readonly source?: string; readonly axis: CadPartAxis; readonly axisVector?: CadPartPoint3; readonly pivot?: CadPartPoint3; readonly count: number; readonly span?: CadPartDim; readonly full?: boolean }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; count includes the original cut. */
   | { readonly kind: 'linear-feature-pattern'; readonly target: string; readonly source?: string; readonly axis: CadPartAxis; readonly spacing: CadPartDim; readonly count: number }
   /** Repeat an active difference tool, or an original rectangular difference's tool across a contiguous chain of same-stock rectangular cuts via source; both counts include the original cut. */

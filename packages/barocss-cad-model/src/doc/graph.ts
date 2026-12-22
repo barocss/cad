@@ -43,7 +43,7 @@ export const usesOf = (node: ModelNode, nodes?: readonly ModelNode[]): number[] 
     ? [...new Set([...parentsOf(node), ...(nodes ? nodes.flatMap((_, i) => featureId(nodes, i) === node.axisRef!.sourceFeature ? [i] : []) : [])])]
   : node.kind === 'align' ? [node.parent.node, 'plane' in node.target ? node.target.plane : node.target.body.node]
   : node.kind === 'hole' ? parentsOf(node)
-  : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
+  : (node.kind === 'rectangular-feature-pattern' || node.kind === 'linear-feature-pattern' || node.kind === 'circular-feature-pattern' || node.kind === 'fill-feature-pattern' || node.kind === 'curve-feature-pattern') && node.source
     ? [node.parent.node, node.source.node]
   : node.kind === 'curve-body-pattern'
     ? [node.parent.node, ...('sketch' in node.path ? [node.path.sketch] : 'skeleton' in node.path ? [node.path.skeleton] : 'body' in node.path && node.path.body.node !== node.parent.node ? [node.path.body.node] : [])]
