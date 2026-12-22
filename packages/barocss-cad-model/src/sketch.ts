@@ -58,6 +58,15 @@ export {
 } from './sketch/extend';
 export * from './sketch/mirror';
 export * from './sketch/project3d';
+export {
+  resolveAssociativeSketchProjections,
+  type AssociativeProjectionStatus,
+  type ResolveAssociativeSketchProjectionsResult,
+} from './engine/associativeSketchProjection';
+export {
+  inspectSketchProjections,
+  breakSketchProjectionLink,
+} from './engine/part';
 export * from './sketch/clipboard';
 export * from './sketch/circularPattern';
 export * from './sketch/parametricConstraints';

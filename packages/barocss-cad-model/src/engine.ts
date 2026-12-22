@@ -13,6 +13,11 @@ export { placementOf, rotationSteps } from './engine/placement';
 export { evaluationKey } from './engine/evalMemo';
 export { meshToStl, meshToNamedFaceAsciiStl, lumpStls } from './engine/stl';
 export * from './engine/part';
+export {
+  resolveAssociativeSketchProjections,
+  type AssociativeProjectionStatus,
+  type ResolveAssociativeSketchProjectionsResult,
+} from './engine/associativeSketchProjection';
 export * from './engine/shellCornerPolicy';
 export * from './engine/mesh';
 export * from './engine/pointCloud';

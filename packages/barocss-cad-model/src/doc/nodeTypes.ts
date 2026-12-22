@@ -866,7 +866,32 @@ export interface DerivedSketchLinkMeta {
   readonly status?: DerivedSketchLinkStatus;
 }
 
-type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; derivedLink?: DerivedSketchLinkMeta; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
+/** Target binding inside a `SketchNode` driven by an associative 3D-to-2D projection reference. */
+export type SketchProjectedTarget =
+  | { readonly kind: 'circle' }
+  | { readonly kind: 'rectangle' }
+  | { readonly kind: 'segment'; readonly loop: 'outer' | 'region' | 'hole' | 'open'; readonly loopIndex?: number; readonly segmentIndex: number }
+  | { readonly kind: 'loop'; readonly loop: 'outer' | 'region' | 'hole'; readonly loopIndex?: number };
+
+/** Persistent associative 3D-to-2D sketch projection/intersection link (#1195). */
+export interface SketchProjectedRef {
+  /** Stable ID for this projected link (matches sketch shape/segment provenance). */
+  readonly id: string;
+  /** Projection mode: orthogonal edge/circle projection or plane-face intersection. */
+  readonly mode: 'project' | 'intersect';
+  /** Upstream source body reference (feature node index + optional split/output tag). */
+  readonly sourceBody: BodyRef;
+  /** Persistent topology name of the referenced 3D edge or face (e.g. `n1.top|n1.side0` or `n1.side2`). */
+  readonly entityName: string;
+  /** Entity kind on the upstream body. */
+  readonly entityKind: 'edge' | 'face';
+  /** Target binding in the sketch node: which outer/region/hole/open segment or circle this projection drives. */
+  readonly target: SketchProjectedTarget;
+  /** Optional last-known resolved 2D signature / status. */
+  readonly broken?: boolean;
+}
+
+type OnPlane = { pocketFloor?: PocketFloorBinding; association?: PlanarFaceOutlineInsetAssociation; derivedLink?: DerivedSketchLinkMeta; projectedRefs?: readonly SketchProjectedRef[]; plane?: DocPlane; planeRef?: number; regions?: LoopSegment[][]; regionLengths?: RegionLengths[]; holes?: LoopSegment[][]; holeOutlines?: HoleOutline[]; outline?: SketchOutline; offsets?: SketchOffsetSpec[]; offsetSeq?: number; references?: SketchReferenceDimension[]; on?: BodyRef; construction?: unknown[]; texts?: SketchTextItem[]; sideTags?: { outer: string[]; regions?: string[][]; holes?: string[][] } };
 export interface ThinExtrudeCurveInput {
   degree: number;
   knots: number[];

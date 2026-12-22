@@ -54,6 +54,32 @@ export const SketchOffsetSpecSchema = z.object({
   tags: z.array(z.array(z.string().min(1))).optional(),
 }).strict();
 
+export const SketchProjectedTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('circle') }).strict(),
+  z.object({ kind: z.literal('rectangle') }).strict(),
+  z.object({
+    kind: z.literal('segment'),
+    loop: z.enum(['outer', 'region', 'hole', 'open']),
+    loopIndex: NonNegativeIntSchema.optional(),
+    segmentIndex: NonNegativeIntSchema,
+  }).strict(),
+  z.object({
+    kind: z.literal('loop'),
+    loop: z.enum(['outer', 'region', 'hole']),
+    loopIndex: NonNegativeIntSchema.optional(),
+  }).strict(),
+]);
+
+export const SketchProjectedRefSchema = z.object({
+  id: z.string().min(1),
+  mode: z.enum(['project', 'intersect']),
+  sourceBody: BodyRefSchema,
+  entityName: z.string().min(1),
+  entityKind: z.enum(['edge', 'face']),
+  target: SketchProjectedTargetSchema,
+  broken: z.boolean().optional(),
+}).strict();
+
 const OnPlaneFields = {
   plane: DocPlaneSchema.optional(),
   planeRef: NonNegativeIntSchema.optional(),
@@ -63,6 +89,7 @@ const OnPlaneFields = {
   texts: z.array(SketchTextItemSchema).optional(),
   offsets: z.array(SketchOffsetSpecSchema).max(64).optional(),
   offsetSeq: NonNegativeIntSchema.optional(),
+  projectedRefs: z.array(SketchProjectedRefSchema).max(256).optional(),
   sideTags: z.object({
     outer: z.array(z.string()),
     regions: z.array(z.array(z.string())).optional(),

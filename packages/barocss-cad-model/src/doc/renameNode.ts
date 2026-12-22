@@ -54,8 +54,10 @@ export function renameNode(node: ModelNode, rename: (id: string) => string): Mod
   if (node.kind === 'revolve' && node.axisRef) return withExtras({
     ...node, axisRef: { ...node.axisRef, sourceFeature: rename(node.axisRef.sourceFeature), edge: r(node.axisRef.edge) },
   });
-  if (node.kind === 'sketch' && node.pocketFloor) return withExtras({
-    ...node, pocketFloor: { ...node.pocketFloor, sourceFeature: rename(node.pocketFloor.sourceFeature), face: r(node.pocketFloor.face) },
+  if (node.kind === 'sketch' && (node.pocketFloor || node.projectedRefs?.length)) return withExtras({
+    ...node,
+    ...(node.pocketFloor ? { pocketFloor: { ...node.pocketFloor, sourceFeature: rename(node.pocketFloor.sourceFeature), face: r(node.pocketFloor.face) } } : {}),
+    ...(node.projectedRefs?.length ? { projectedRefs: node.projectedRefs.map(pr => ({ ...pr, entityName: r(pr.entityName) })) } : {}),
   });
   if (node.kind === 'thin-extrude' && node.toObject?.kind === 'body' && node.toObject.faces?.length) {
     return withExtras({ ...node, toObject: { ...node.toObject, faces: node.toObject.faces.map(r) } });
