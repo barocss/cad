@@ -13,6 +13,7 @@ import { alignDocumentProblem } from './alignRecipe';
 import { faceEndExtrudeHeight, faceEndExtrudeProblem } from './faceEndExtrude';
 import { throughCutHeight, throughCutProblem } from './throughCut';
 import { regionExtrudeProblem, resolveExtrudeRegion } from './regionExtrude';
+import { extractSketchRegionsNode, normalizeSketchRegionIndices } from './sketchRegions';
 import { linearSpanPatternProblem } from './linearSpanPattern';
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';
@@ -396,15 +397,79 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
       features.push({ ...native, id: sketch }, { id: feature, kind: 'extrude', sketch, height: node.height });
       return;
     }
-    if (node.kind === 'revolve' && node.axisRef !== undefined) {
-      if (node.suppressed) { gone.add(i); return; }
-      const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
-      if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
-      const prefix = features.slice(0, end);
-      if (hasText) checkTextExpansion(prefix);
-      const resolved = { ...node, ...resolveRevolveAxis(doc, i, node, prefix) };
-      delete resolved.axisRef;
-      features.push(...featuresOf(resolved, i, CadPartLimits.features - features.length));
+    const resolveSketchSourceForRegions = (sketchIdx: number): { raw: ModelNode; resolved: SketchNode } => {
+      const raw = pocketSketches.get(sketchIdx) ?? doc.nodes[sketchIdx];
+      if (!raw || gone.has(sketchIdx)) throw refusal('BAD_REFERENCE', 'The source sketch is unavailable.');
+      if (raw.kind === 'fit-mesh-section') return { raw, resolved: resolveFitMeshSectionSketch(doc, sketchIdx) };
+      if (raw.kind === 'driven-sketch') return { raw, resolved: resolveDrivenSketch(raw, params) };
+      if (raw.kind !== 'sketch') throw refusal('BAD_REFERENCE', `Feature ${sketchIdx} is not a sketch.`);
+      if (raw.association !== undefined) {
+        const assocSrc = associationSource(doc, sketchIdx), assocEnd = prefixEnds.get(assocSrc + 1);
+        if (gone.has(assocSrc) || assocEnd === undefined) throw associationError('the source solid is unavailable in the evaluated prefix.');
+        if (hasText) checkTextExpansion(features.slice(0, assocEnd));
+        const assoc = associativeProfile(doc, sketchIdx, features.slice(0, assocEnd));
+        const clean = { ...assoc };
+        delete clean.association;
+        return { raw, resolved: clean };
+      }
+      if (raw.profile === 'band') {
+        const banded = bandProfile(raw, params, sketchIdx);
+        return { raw, resolved: banded.offsets?.length ? resolveSketchDims(banded, params) : banded };
+      }
+      return { raw, resolved: raw.offsets?.length ? resolveSketchDims(raw, params) : raw };
+    };
+    if (node.kind === 'revolve' && (node.axisRef !== undefined || node.regions?.length)) {
+      if (node.suppressed || gone.has(node.sketch)) { gone.add(i); return; }
+      let resolvedRev = { ...node };
+      if (node.axisRef !== undefined) {
+        const source = linkedRevolveSource(doc, i, node), end = prefixEnds.get(source + 1);
+        if (end === undefined || gone.has(source)) throw refusal('BAD_REFERENCE', 'The Revolve axis source is unavailable.');
+        const prefix = features.slice(0, end);
+        if (hasText) checkTextExpansion(prefix);
+        resolvedRev = { ...resolvedRev, ...resolveRevolveAxis(doc, i, node, prefix) };
+        delete resolvedRev.axisRef;
+      }
+      if (!resolvedRev.regions?.length) {
+        features.push(...featuresOf(resolvedRev, i, CadPartLimits.features - features.length));
+        return;
+      }
+      const { raw, resolved: resolvedSketch } = resolveSketchSourceForRegions(node.sketch);
+      const totalRegions = 1 + (resolvedSketch.regions?.length ?? 0);
+      const indices = normalizeSketchRegionIndices(resolvedRev.regions, totalRegions);
+      if (!indices) throw refusal('BAD_REFERENCE', 'Revolve: selected sketch region index is out of range.');
+      const cleanRev = { ...resolvedRev };
+      delete cleanRev.regions;
+      const feature = id(i);
+      if (indices.length === 1) {
+        if (features.length + 2 > CadPartLimits.features) throw refusal('LIMIT', 'Revolve: the native feature limit was reached.');
+        const skId = `${feature}_reg`;
+        const single = extractSketchRegionsNode(raw, resolvedSketch, indices, params);
+        const nativeSketch = resolveFeatureDims(featureOf(single, i));
+        const nativeRev = featuresOf(cleanRev, i, CadPartLimits.features - features.length - 1).map(f =>
+          f.kind === 'revolve' ? ({ ...f, sketch: skId } as CadPartFeature) : f,
+        );
+        features.push({ ...nativeSketch, id: skId } as CadPartFeature, ...nativeRev);
+        return;
+      }
+      if (features.length + indices.length * 3 > CadPartLimits.features) {
+        throw refusal('LIMIT', 'Revolve: the native feature limit was reached.');
+      }
+      const revIds: string[] = [];
+      for (let k = 0; k < indices.length; k++) {
+        const skId = `${feature}_rs${k}`;
+        const rvId = `${feature}_rr${k}`;
+        const single = extractSketchRegionsNode(raw, resolvedSketch, [indices[k]], params);
+        const nativeSketch = resolveFeatureDims(featureOf(single, i));
+        const baseRev = resolveFeatureDims(featureOf(cleanRev, i)) as CadPartFeature & { sketch: string };
+        features.push({ ...nativeSketch, id: skId } as CadPartFeature, { ...baseRev, id: rvId, sketch: skId } as CadPartFeature);
+        revIds.push(rvId);
+      }
+      let accId = revIds[0];
+      for (let k = 1; k < revIds.length; k++) {
+        const uId = k === revIds.length - 1 ? feature : `${feature}_ru${k}`;
+        features.push({ id: uId, kind: 'union', target: accId, tool: revIds[k] } as CadPartFeature);
+        accId = uId;
+      }
       return;
     }
     if (node.kind === 'align') {
@@ -434,9 +499,17 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
     if (node.kind === 'extrude' && node.cutDepth === 'through') {
       const sketch = pocketSketches.get(node.sketch) ?? doc.nodes[node.sketch] as SketchNode;
       const target = sketch.on!;
-      if (node.suppressed || gone.has(target.node)) { gone.add(i); return; }
+      if (node.suppressed || gone.has(node.sketch) || gone.has(target.node)) { gone.add(i); return; }
       if (hasText) checkTextExpansion(features);
       const height = throughCutHeight(doc, features, ref(target), sketch.plane);
+      if (node.regions?.length) {
+        const feature = id(i), skId = `${feature}_reg`;
+        const { raw, resolved: resolvedSketch } = resolveSketchSourceForRegions(node.sketch);
+        const subset = extractSketchRegionsNode(raw, resolvedSketch, node.regions, params);
+        const nativeSketch = resolveFeatureDims(featureOf(subset, i));
+        features.push({ ...nativeSketch, id: skId } as CadPartFeature, { id: feature, kind: 'extrude', sketch: skId, height, from: -height } as CadPartFeature);
+        return;
+      }
       features.push({ id: id(i), kind: 'extrude', sketch: id(node.sketch), height, from: -height });
       return;
     }
@@ -533,6 +606,65 @@ function buildPartDocument(doc: StudioDoc, before?: number): CadPartDocument {
         return;
       }
       if (node.op && node.op !== 'new' && node.target && gone.has(node.target.node)) { gone.add(i); return; }
+    }
+    if (node.kind === 'extrude' && (node.regions?.length || Boolean(node.draft))) {
+      const missingRef = gone.has(node.sketch) || boundaryGone(node.fromObject) || boundaryGone(node.to);
+      if (node.suppressed || missingRef) {
+        if (node.op && node.op !== 'new' && node.target && !gone.has(node.target.node)) pass(i, node.target);
+        else gone.add(i);
+        return;
+      }
+      const { raw, resolved: resolvedSketch } = resolveSketchSourceForRegions(node.sketch);
+      const totalRegions = 1 + (resolvedSketch.regions?.length ?? 0);
+      const hasExplicit = Boolean(node.regions?.length);
+      const multiDraft = Boolean(node.draft) && (hasExplicit ? node.regions!.length > 1 : totalRegions > 1);
+      if (hasExplicit || multiDraft) {
+        const indices = hasExplicit
+          ? normalizeSketchRegionIndices(node.regions!, totalRegions)
+          : Array.from({ length: totalRegions }, (_, k) => k);
+        if (!indices) throw refusal('BAD_REFERENCE', 'Extrude: selected sketch region index is out of range.');
+        const cleanEx = { ...node };
+        delete cleanEx.regions;
+        const feature = id(i);
+        if (Boolean(node.draft) && indices.length > 1) {
+          if (features.length + indices.length * 3 + 1 > CadPartLimits.features) {
+            throw refusal('LIMIT', 'Extrude: the native feature limit was reached.');
+          }
+          const directBool = cleanEx.op && cleanEx.op !== 'new' && cleanEx.target ? { op: cleanEx.op, target: cleanEx.target } : null;
+          const toolEx = { ...cleanEx };
+          delete toolEx.op;
+          delete toolEx.target;
+          const exIds: string[] = [];
+          for (let k = 0; k < indices.length; k++) {
+            const skId = `${feature}_rs${k}`;
+            const exId = `${feature}_re${k}`;
+            const single = extractSketchRegionsNode(raw, resolvedSketch, [indices[k]], params);
+            const nativeSketch = resolveFeatureDims(featureOf(single, i));
+            const baseEx = resolveFeatureDims(featureOf(toolEx, i)) as CadPartFeature & { sketch: string };
+            features.push({ ...nativeSketch, id: skId } as CadPartFeature, { ...baseEx, id: exId, sketch: skId } as CadPartFeature);
+            exIds.push(exId);
+          }
+          let accId = exIds[0];
+          for (let k = 1; k < exIds.length; k++) {
+            const isLast = k === exIds.length - 1;
+            const uId = isLast && !directBool ? feature : `${feature}_ru${k}`;
+            features.push({ id: uId, kind: 'union', target: accId, tool: exIds[k] } as CadPartFeature);
+            accId = uId;
+          }
+          if (directBool) {
+            const bKind = directBool.op === 'join' ? 'union' : directBool.op === 'cut' ? 'difference' : 'intersect';
+            features.push({ id: feature, kind: bKind, target: ref(directBool.target), tool: accId } as CadPartFeature);
+          }
+          return;
+        }
+        if (features.length + 2 > CadPartLimits.features) throw refusal('LIMIT', 'Extrude: the native feature limit was reached.');
+        const skId = `${feature}_reg`;
+        const subset = extractSketchRegionsNode(raw, resolvedSketch, indices, params);
+        const nativeSketch = resolveFeatureDims(featureOf(subset, i));
+        const nativeEx = convert(cleanEx, i).map(f => ({ ...f, sketch: skId } as CadPartFeature));
+        features.push({ ...nativeSketch, id: skId } as CadPartFeature, ...nativeEx);
+        return;
+      }
     }
     if (node.kind === 'thin-extrude') {
       const missingRef = (node.sketch !== undefined && gone.has(node.sketch))

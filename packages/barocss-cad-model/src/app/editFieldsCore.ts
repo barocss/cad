@@ -1,3 +1,4 @@
+import { formatRegionSelectionLabel, formatRegionSelectionValue, parseRegionSelectionValue } from '../engine/sketchRegions';
 // Core feature-editor fields for construction planes, sketches, extrusions, revolves, sweeps, and lofts.
 import { withExtrusionHeight } from '../doc/graph';
 import { type ModelNode } from '../doc/types';
@@ -258,8 +259,38 @@ export function editFieldsCore(
       number('h', 'Distance', 'mm', (n, ctx) => ctx.num((n as typeof node).height), (n, height) => ({ ...(n as typeof node), height }));
       break;
     case 'extrude': {
+      const exSrc = nodes[node.sketch];
+      if (exSrc?.kind === 'sketch' && exSrc.regions?.length) {
+        const total = exSrc.regions.length + 1;
+        const curVal = node.regions?.length ? formatRegionSelectionValue(node.regions, total) : 'all';
+        const opts: { value: string; label: string }[] = [{ value: 'all', label: 'All regions' }];
+        if (node.regions && node.regions.length > 1 && curVal !== 'all') {
+          opts.push({ value: curVal, label: formatRegionSelectionLabel(node.regions) });
+        }
+        for (let rIdx = 0; rIdx < total; rIdx++) opts.push({ value: String(rIdx), label: `Region ${rIdx + 1}` });
+        out.push({
+          kind: 'choice', key: 'region', label: 'Region', options: opts,
+          get: n => {
+            const cur = self<typeof node>(n);
+            return cur.regions?.length ? formatRegionSelectionValue(cur.regions, total) : 'all';
+          },
+          set: (n, value) => {
+            const cur = self<typeof node>(n);
+            const parsed = parseRegionSelectionValue(value, total);
+            if (parsed.kind === 'all') {
+              const next = { ...cur };
+              delete next.regions;
+              return replace(n, i, next);
+            }
+            if (parsed.kind === 'subset') {
+              return replace(n, i, { ...cur, regions: parsed.indices });
+            }
+            return [...n];
+          },
+        });
+      }
       if (editableCutDepth(nodes, i)) out.push(cutDepthModeField(i));
-      out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      if (!node.regions?.length) out.push(...sketchFields(nodes, node.sketch, '', parameters));
       if (node.cutDepth === 'through' || (node.to !== undefined && node.height === undefined)) break;
       out.push({
         kind: 'number', key: 'h', label: 'Distance', unit: 'mm',
@@ -328,8 +359,38 @@ export function editFieldsCore(
         kind: 'number', key: 'fixedAxisPosition', label: fixedAxis.coordinate === 0 ? 'Axis X' : 'Axis Y', unit: 'mm',
         get: ns => fixedRevolveAxisPosition(ns, i)?.value ?? NaN, set: (ns, value) => setFixedRevolveAxisPosition(ns, i, value),
       });
+      const rvSrc = nodes[node.sketch];
+      if (rvSrc?.kind === 'sketch' && rvSrc.regions?.length) {
+        const total = rvSrc.regions.length + 1;
+        const curVal = node.regions?.length ? formatRegionSelectionValue(node.regions, total) : 'all';
+        const opts: { value: string; label: string }[] = [{ value: 'all', label: 'All regions' }];
+        if (node.regions && node.regions.length > 1 && curVal !== 'all') {
+          opts.push({ value: curVal, label: formatRegionSelectionLabel(node.regions) });
+        }
+        for (let rIdx = 0; rIdx < total; rIdx++) opts.push({ value: String(rIdx), label: `Region ${rIdx + 1}` });
+        out.push({
+          kind: 'choice', key: 'region', label: 'Region', options: opts,
+          get: n => {
+            const cur = self<typeof node>(n);
+            return cur.regions?.length ? formatRegionSelectionValue(cur.regions, total) : 'all';
+          },
+          set: (n, value) => {
+            const cur = self<typeof node>(n);
+            const parsed = parseRegionSelectionValue(value, total);
+            if (parsed.kind === 'all') {
+              const next = { ...cur };
+              delete next.regions;
+              return replace(n, i, next);
+            }
+            if (parsed.kind === 'subset') {
+              return replace(n, i, { ...cur, regions: parsed.indices });
+            }
+            return [...n];
+          },
+        });
+      }
       if (editableRevolveSketchAxis(nodes, i)) out.push(revolveSketchAxisField(i));
-      out.push(...sketchFields(nodes, node.sketch, '', parameters));
+      if (!node.regions?.length) out.push(...sketchFields(nodes, node.sketch, '', parameters));
       out.push({
         kind: 'choice', key: 'direction', label: 'Direction',
         options: REVOLVE_DIRECTION_OPTIONS,

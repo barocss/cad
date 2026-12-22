@@ -543,7 +543,9 @@ export function deleteFeature(doc: StudioDoc, index: number): { doc: StudioDoc; 
   if (nodes.some(node => node.kind === 'rounded-rectangle-inset') && (removed.has(0) || removed.has(1) || removed.has(2))) {
     return { error: 'Rounded inset: deleting a feature in this stored recipe is not supported; detach it first.' };
   }
-  if (nodes[index].kind !== 'region-extrude') {
+  const isSubsetConsumer = nodes[index].kind === 'region-extrude'
+    || ((nodes[index].kind === 'extrude' || nodes[index].kind === 'revolve') && Boolean(nodes[index].regions?.length));
+  if (!isSubsetConsumer) {
     for (const s of parentsOf(nodes[index])) if ((nodes[s]?.kind === 'sketch' || nodes[s]?.kind === 'driven-sketch') && users(s).every(k => k === index)) removed.add(s);
   }
   // The explicit target is independent of the geometry source. A removed index must not bind it to a different body.

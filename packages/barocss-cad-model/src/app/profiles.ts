@@ -45,8 +45,15 @@ export function boundParameters(nodes: readonly ModelNode[], picked: readonly nu
 }
 
 /** Sketch nodes no later node uses: the profiles waiting for a feature. */
+export function isRegionSubsetFeature(node: ModelNode | undefined): boolean {
+  return !!node && (
+    node.kind === 'region-extrude'
+    || ((node.kind === 'extrude' || node.kind === 'revolve') && Array.isArray(node.regions) && node.regions.length > 0)
+  );
+}
+
 export function unusedSketches(nodes: readonly ModelNode[], includeRegionSources = false): number[] {
-  const used = new Set(nodes.flatMap(node => includeRegionSources && node.kind === 'region-extrude' ? [] : parentsOf(node)));
+  const used = new Set(nodes.flatMap(node => includeRegionSources && isRegionSubsetFeature(node) ? [] : parentsOf(node)));
   return nodes.flatMap((n, i) => (n.kind === 'sketch' || n.kind === 'driven-sketch' || n.kind === 'fit-mesh-section') && !used.has(i) ? [i] : []);
 }
 /** The sketches a profile command works on: the picked ones, else the newest unused one. */

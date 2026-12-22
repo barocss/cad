@@ -16,6 +16,7 @@ import { toWorld } from '../sketch/plane';
 import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
 import { planeOf, profileMiddle } from './profiles';
+import { sketchRegionSubsetCenter } from '../engine/sketchRegions';
 import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import { replaceRange } from '../engine/featureDuplicate';
 import { commands, type Command, type Ctx, type Field, type HandleSpec, type Selection, type Values } from './commands';
@@ -66,7 +67,9 @@ function extrudeHandles(nodes: readonly ModelNode[], index: number, params: Read
   const top = cut ? -Math.abs(h) : from + h, mid = from + h / 2;
   const sign = cut ? -1 : Math.sign(h) || 1, scale = cut ? 1 : sign, out: HandleSpec[] = [];
   let c: [number, number] | null = null;
-  if (sk.profile === 'rectangle') {
+  if (e.regions?.length) {
+    c = sketchRegionSubsetCenter(sk, e.regions, params);
+  } else if (sk.profile === 'rectangle') {
     const [x0, y0] = sk.min.map(num), [x1, y1] = sk.max.map(num);
     if ([x0, y0, x1, y1].every(Number.isFinite)) {
       out.push({ key: 'w', at: at(x1, (y0 + y1) / 2, mid), dir: [...x] as V3, min: 1 }, { key: 'd', at: at((x0 + x1) / 2, y1, mid), dir: y, min: 1 });
@@ -75,6 +78,8 @@ function extrudeHandles(nodes: readonly ModelNode[], index: number, params: Read
   } else if (sk.profile === 'circle') {
     const [cx, cy] = sk.center.map(num), r = num(sk.radius);
     if ([cx, cy, r].every(Number.isFinite)) { out.push({ key: 'dia', at: at(cx + r, cy, mid), dir: [...x] as V3, scale: 2, min: 0.5, step: 0.5 }); c = [cx, cy]; }
+  } else {
+    c = sketchRegionSubsetCenter(sk, null, params);
   }
   if (c) out.push({ key: 'h', at: at(c[0], c[1], top), dir: [n[0] * sign, n[1] * sign, n[2] * sign], scale, min: scale > 0 ? 0.1 : -Infinity, ...(scale < 0 ? { max: -0.1 } : {}) });
   return out;
@@ -157,7 +162,8 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
   if (!sk || sk.kind !== 'sketch') return [];
   const plane = planeOf(sk), o: [number, number] = r.origin ? [num(r.origin[0]), num(r.origin[1])] : [0, 0];
   const d0: [number, number] = r.dir ?? (r.axis === 'x' ? [1, 0] : [0, 1]), l = Math.hypot(d0[0], d0[1]) || 1, d: [number, number] = [d0[0] / l, d0[1] / l];
-  let m: [number, number]; try { m = profileMiddle(sk, params); } catch { return []; }
+  let m: [number, number] | null = r.regions?.length ? sketchRegionSubsetCenter(sk, r.regions, params) : null;
+  if (!m) { try { m = profileMiddle(sk, params); } catch { return []; } }
   const t = (m[0] - o[0]) * d[0] + (m[1] - o[1]) * d[1], foot: [number, number] = [o[0] + d[0] * t, o[1] + d[1] * t];
   const centre = toWorld(plane, foot), from = toWorld(plane, m), tip = toWorld(plane, [foot[0] + d[0], foot[1] + d[1]]), axis: V3 = [tip[0] - centre[0], tip[1] - centre[1], tip[2] - centre[2]];
   if (Math.hypot(from[0] - centre[0], from[1] - centre[1], from[2] - centre[2]) < 1e-6) return [];
