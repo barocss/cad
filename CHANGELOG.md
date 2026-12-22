@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.80] - 2026-12-23
+
+- **GPU Assembly Scene Performance (#5066)**: Added zero-object `AssemblySceneRenderer.setPackedBatches` and strided culling arena in `@barocss/gpu` for 210k+ part assemblies.
+- **Robotics & Assembly Contact Fixes (#5068/#5072, #5069/#5073, #5070/#5079)**: Inherited seed declared contact on patterned and mirrored occurrences in `checkAssembly`, dynamically sized IK Jacobian scratch buffers for 7+ DOF redundant chains and exported IK from `@barocss/cad-model/robot`, and added 9-DOF industrial robot workcell FK/IK/RNEA dynamics integration suite.
+- **Fillet/Chamfer Tangent Propagation & Bottleneck Diagnostics (#5024)**: Added tangent propagation field schema and bottleneck edge diagnostics in `@barocss/cad-model`.
+
 ## [0.5.79] - 2026-12-22
 
 - **Raised-Boss Additive Feature Pattern Core (barocss/cad-studio#1211)**: Generalized `cutSource` and unplaced solid lineage (`union.left` / `intersect.left`) for `linear`, `rectangular`, and `circular` feature patterns (X/Y/Z axes) across earlier `union` raised bosses and `patternSteps`-bearing detail features (including `profile-relief`), and exported `isEarlierFeaturePatternSource`, `resolvePickedFeaturePatternSource`, and `resolveFeaturePatternSourceFromNames` for 3D boss-face/edge picking.
