@@ -1,5 +1,6 @@
 // #1563: Real B-Rep TNP v3 Revision Diff, Face-Anchored 3D Review Pin Rebinding & Visual Diff SVG Overlay.
 import type { Brep, BrepFace } from '../brep/brep-core.js';
+import { checkBrep } from '../brep/brep-check-internal.js';
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import {
   captureEntitySignature,
@@ -8,7 +9,17 @@ import {
 } from '../brep/brep-lineage.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
-import type { FaceAnchoredReviewPin } from '../document/crdt-collab.js';
+import {
+  reconcileMergedFeatureGraph,
+  resolveReviewPinWithLineage,
+  type CrdtFeatureEntry,
+  type FaceAnchoredReviewPin,
+  type FeatureGraphCrdt,
+  type FeatureGraphReconciliationReport,
+  type ReconcileFeatureGraphOptions,
+  type ResolvedReviewPinWithLineage,
+  type TnpRefResolutionResult,
+} from '../document/crdt-collab.js';
 
 export interface BrepFaceDiffEntry {
   readonly faceId: string;
@@ -518,4 +529,122 @@ export function renderBrepRevisionDiffSvg(
     `<text x="${W - 14}" y="${H - 8}" fill="#38bdf8" font-family="monospace" font-size="9" text-anchor="end">● TNP v3 Pins (${pins.filter(p => p.attached).length}/${pins.length})</text>`,
     `</svg>`,
   ].join('');
+}
+
+export interface ReconcileFeatureGraphWithBrepOptions
+  extends Omit<ReconcileFeatureGraphOptions<Brep>, 'checkBrep'> {
+  /** Optional prior B-Rep for built-in TNP v3 lineage resolution (`resolveEntityV3`). */
+  readonly beforeBrep?: Brep;
+  /** Optional post-merge B-Rep for built-in TNP v3 lineage resolution (`resolveEntityV3`). */
+  readonly afterBrep?: Brep;
+}
+
+export interface ReviewPinBrepLineageOptions {
+  readonly beforeBrep: Brep;
+  readonly afterBrep: Brep;
+  readonly resolveFaceCentroid?: (
+    faceTnpId: string,
+    uv: readonly [number, number],
+  ) => readonly [number, number, number] | null;
+}
+
+/**
+ * B-Rep-integrated CRDT post-merge reconciliation (#5002): wires `resolveEntityV3` (TNP v3 lineage)
+ * and `checkBrep(rebuiltBrep, { strict: true })` directly into `reconcileMergedFeatureGraph`.
+ */
+export function reconcileFeatureGraphWithBrep(
+  featuresOrCrdt: readonly CrdtFeatureEntry[] | FeatureGraphCrdt,
+  options: ReconcileFeatureGraphWithBrepOptions = {},
+): FeatureGraphReconciliationReport {
+  const features = Array.isArray(featuresOrCrdt)
+    ? featuresOrCrdt
+    : (featuresOrCrdt as FeatureGraphCrdt).getAllFeatures();
+  const { beforeBrep, afterBrep, resolveTnpRef: customResolve, ...rest } = options;
+
+  const resolveTnpRef: ReconcileFeatureGraphOptions<Brep>['resolveTnpRef'] = (ref, ctx) => {
+    if (customResolve) {
+      const custom = customResolve(ref, ctx);
+      if (custom) return custom;
+    }
+    if (!beforeBrep || !afterBrep) return null;
+    const v3 = resolveEntityV3(beforeBrep, afterBrep, ref, { kind: ctx.entityKind });
+    if (v3.status === 'unique') {
+      return {
+        status: 'unique',
+        resolvedId: v3.target,
+        candidateIds: v3.targets,
+        confidence: v3.confidence,
+      } satisfies TnpRefResolutionResult;
+    }
+    if (v3.status === 'disambiguated' || v3.status === 'recovered') {
+      return {
+        status: 'disambiguated',
+        resolvedId: v3.target,
+        candidateIds: v3.targets,
+        confidence: v3.confidence,
+      } satisfies TnpRefResolutionResult;
+    }
+    if (v3.status === 'ambiguous') {
+      return {
+        status: 'ambiguous',
+        resolvedId: null,
+        candidateIds: v3.targets,
+        confidence: v3.confidence,
+        reason: `Ambiguous ${ctx.entityKind} split for "${ref}"`,
+      } satisfies TnpRefResolutionResult;
+    }
+    if (v3.status === 'deleted') {
+      return {
+        status: 'deleted',
+        resolvedId: null,
+        candidateIds: [],
+        confidence: 0,
+        reason: `Referenced ${ctx.entityKind} "${ref}" was deleted in post-merge topology`,
+      } satisfies TnpRefResolutionResult;
+    }
+    return {
+      status: 'unresolved',
+      resolvedId: null,
+      candidateIds: [],
+      confidence: 0,
+      reason: `Referenced ${ctx.entityKind} "${ref}" could not be resolved in post-merge topology`,
+    } satisfies TnpRefResolutionResult;
+  };
+
+  return reconcileMergedFeatureGraph<Brep>(features, {
+    ...rest,
+    resolveTnpRef,
+    checkBrep: (brep, checkOpts) => checkBrep(brep, checkOpts),
+  });
+}
+
+/**
+ * Re-anchors a face-attached review pin across two B-Rep revisions using TNP v3 `resolveEntityV3`,
+ * returning explicit `'unique' | 'disambiguated' | 'ambiguous' | 'deleted'` status and `candidateIds` (#5002).
+ */
+export function resolveReviewPinWithBrepLineage(
+  pin: FaceAnchoredReviewPin,
+  options: ReviewPinBrepLineageOptions,
+): ResolvedReviewPinWithLineage {
+  return resolveReviewPinWithLineage(pin, (faceTnpId, uv) => {
+    const v3 = resolveEntityV3(options.beforeBrep, options.afterBrep, faceTnpId, { kind: 'face' });
+    if (v3.status === 'deleted' || v3.status === 'missing') {
+      return { status: 'deleted', candidateIds: [], confidence: 0 };
+    }
+    if (v3.status === 'ambiguous' || !v3.target) {
+      return { status: 'ambiguous', candidateIds: v3.targets, confidence: v3.confidence };
+    }
+    const target = v3.target;
+    const customPos = options.resolveFaceCentroid?.(target, uv);
+    const sig = captureEntitySignature(options.afterBrep, target, 'face');
+    const worldPositionMM = customPos
+      ?? (sig && sig.kind === 'face' ? sig.centroid : undefined);
+    return {
+      status: v3.status === 'unique' ? 'unique' : 'disambiguated',
+      resolvedFaceTnpId: target,
+      worldPositionMM,
+      candidateIds: v3.targets,
+      confidence: v3.confidence,
+    };
+  });
 }
