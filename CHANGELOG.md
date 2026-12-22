@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.82] - 2026-12-23
+
+### Performance
+- **4.75× Faster Multi-Part Assembly Drawing & HLR Projection** (#5044, #5085): Cut 19-part `engine-1cyl` A3 assembly drawing generation from `32,643 ms → 6,878 ms` (`drawing()` `17,452 ms → 232 ms`, 75.2× faster) with 100% byte-identical SVG/PDF/DXF output via on-demand view projection, bounded per-view HLR LRU cache, unified B-Rep/placement memoization (`PART_SNAPSHOT_CACHE_LIMIT = 64`), and allocation-free HLR hot-loop precomputation.
+
 ## [0.5.81] - 2026-12-23
 
 ### Added
