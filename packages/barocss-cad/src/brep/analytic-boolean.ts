@@ -27,7 +27,7 @@ import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
 import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
 import { attachBooleanLineage, pieceFaceOriginsFromTrace, attachOperationLineage } from './brep-lineage.js';
 import { needsStrategyFaceTrace, runPreBooleanStrategies, prepareFiniteContactStrategy, runPostBooleanStrategies } from './boolean-strategies.js';
-import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance } from './curved-arrangement.js';
+import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance, boxInto } from './curved-arrangement.js';
 import { baseName } from './polyhedral-boolean.js';
 import { validateCurve, curveDomain, curveEvaluator } from '../core/math.js';
 import { surfaceIsoclines, chainNeighbours, catmullRom } from '../nurbs/surfaces/surface-isocline.js';
@@ -42,23 +42,11 @@ import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, cl
 import { stitch, touchChecked } from './boolean-stitch.js';
 
 const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
+const _segBoxTmp = new Float64Array(4);
 
 function segSampleBoxSingle(s: CurveSegment2): readonly [number, number, number, number] {
-  if (s.kind === 'line') {
-    return [
-      s.a[0] < s.b[0] ? s.a[0] : s.b[0],
-      s.a[1] < s.b[1] ? s.a[1] : s.b[1],
-      s.a[0] > s.b[0] ? s.a[0] : s.b[0],
-      s.a[1] > s.b[1] ? s.a[1] : s.b[1],
-    ];
-  }
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (let k = 0; k <= 8; k++) {
-    const p = segAtAny(s, k / 8);
-    if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-    if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-  }
-  return [x0, y0, x1, y1];
+  boxInto(s, _segBoxTmp);
+  return [_segBoxTmp[0], _segBoxTmp[1], _segBoxTmp[2], _segBoxTmp[3]];
 }
 
 function holeSampleBoxOf(segs: readonly CurveSegment2[]): readonly [number, number, number, number] {
@@ -66,19 +54,11 @@ function holeSampleBoxOf(segs: readonly CurveSegment2[]): readonly [number, numb
   if (!cachedBox) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let si = 0; si < segs.length; si++) {
-      const s = segs[si];
-      if (s.kind === 'line') {
-        if (s.a[0] < x0) x0 = s.a[0]; if (s.a[0] > x1) x1 = s.a[0];
-        if (s.a[1] < y0) y0 = s.a[1]; if (s.a[1] > y1) y1 = s.a[1];
-        if (s.b[0] < x0) x0 = s.b[0]; if (s.b[0] > x1) x1 = s.b[0];
-        if (s.b[1] < y0) y0 = s.b[1]; if (s.b[1] > y1) y1 = s.b[1];
-      } else {
-        for (let k = 0; k <= 8; k++) {
-          const p = segAtAny(s, k / 8);
-          if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0];
-          if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1];
-        }
-      }
+      boxInto(segs[si], _segBoxTmp);
+      if (_segBoxTmp[0] < x0) x0 = _segBoxTmp[0];
+      if (_segBoxTmp[1] < y0) y0 = _segBoxTmp[1];
+      if (_segBoxTmp[2] > x1) x1 = _segBoxTmp[2];
+      if (_segBoxTmp[3] > y1) y1 = _segBoxTmp[3];
     }
     cachedBox = [x0, y0, x1, y1];
     _holeSampleBoxCache.set(segs, cachedBox);

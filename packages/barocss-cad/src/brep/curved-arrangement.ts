@@ -8,6 +8,20 @@ export { intersectSegments, segmentsApart, boxInto, curveTolerance } from './cur
 export { curveArrangementVertices } from './curved-arrangement-faces.js';
 export type { XY };
 
+function pointInRingExact(p: XY, ring: readonly CurveSegment2[]): boolean {
+  const xs = crossingsAt([ring], p[1]);
+  let right = 0;
+  for (let i = 0; i < xs.length; i++) if (xs[i] > p[0]) right++;
+  return (right & 1) === 1;
+}
+
+function ringHasCurvedSeg(ring: readonly CurveSegment2[]): boolean {
+  for (let i = 0; i < ring.length; i++) {
+    if (ring[i].kind !== 'line') return true;
+  }
+  return false;
+}
+
 function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
   const { points, edges, half, cycles, segOfHalf } = arr;
   // Each edge's signed area is computed once; the reverse half-edge contributes its exact negation.
@@ -40,7 +54,23 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
     // Ascending area order (stable on ties) returns the smallest enclosing positive cycle on first hit.
     posCycles.sort((a, b) => areas[a] - areas[b]);
     const posBoxes = new Array<readonly [number, number, number, number] | undefined>(cycles.length);
-    const posPolys = new Array<{ poly: XY[]; box: readonly [number, number, number, number] } | undefined>(cycles.length);
+    const posPolys = new Array<{ ring: CurveSegment2[]; curved: boolean; poly?: XY[]; box?: readonly [number, number, number, number] } | undefined>(cycles.length);
+    const pointInPosCycle = (p: XY, k: number): boolean => {
+      let entry = posPolys[k];
+      if (!entry) {
+        const ring = cycles[k].map(segOfHalf);
+        const curved = ringHasCurvedSeg(ring);
+        if (curved) {
+          entry = { ring, curved: true };
+        } else {
+          const poly = sampleRing(ring);
+          entry = { ring, curved: false, poly, box: polyBox(poly) };
+        }
+        posPolys[k] = entry;
+      }
+      if (entry.curved) return pointInRingExact(p, entry.ring);
+      return !pointOutsidePolyBox(p, entry.box!) && pointInPolygon(p, entry.poly!);
+    };
     const boxOfPos = (k: number): readonly [number, number, number, number] => {
       let cb = posBoxes[k];
       if (!cb) {
@@ -91,13 +121,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
               if (cycleComp[k] === mine) continue;
               const fb = rank * 4;
               if (py < flatBoxes[fb + 1] || py >= flatBoxes[fb + 3] || px < flatBoxes[fb] || px > flatBoxes[fb + 2]) continue;
-              let polyEntry = posPolys[k];
-              if (!polyEntry) {
-                const poly = sampleRing(cycles[k].map(segOfHalf));
-                polyEntry = { poly, box: polyBox(poly) };
-                posPolys[k] = polyEntry;
-              }
-              if (!pointOutsidePolyBox(p, polyEntry.box) && pointInPolygon(p, polyEntry.poly)) {
+              if (pointInPosCycle(p, k)) {
                 bestRank = rank;
                 best = k;
               }
@@ -125,13 +149,7 @@ function regions(arr: ReturnType<typeof arrange>, polygonCount: number) {
           if (cycleComp[k] === mine) continue;
           const cb = boxOfPos(k);
           if (pointOutsidePolyBox(p, cb)) continue;
-          let sp = posPolys[k];
-          if (!sp) {
-            const poly = sampleRing(cycles[k].map(segOfHalf));
-            sp = { poly, box: polyBox(poly) };
-            posPolys[k] = sp;
-          }
-          if (!pointOutsidePolyBox(p, sp.box) && pointInPolygon(p, sp.poly)) { best = k; break; }
+          if (pointInPosCycle(p, k)) { best = k; break; }
         }
         faceOfCycle[i] = best;
       }
@@ -246,6 +264,15 @@ export function booleanCurveRegions(a: readonly (readonly CurveSegment2[])[], b:
     const outerOrder = outers.map((_, i) => i).sort((x, y) => outers[x].area - outers[y].area);
     const checkOuter = (k: number, mid: XY, p0: XY, hole: CurveSegment2[], getProbe: () => XY[]): boolean => {
       const o = outers[k];
+      if (ringHasCurvedSeg(o.outer)) {
+        if (!pointInRingExact(mid, o.outer)) return false;
+        if (pointInRingExact(p0, o.outer)) return true;
+        const probe = getProbe();
+        for (let pi = 0; pi < probe.length; pi++) {
+          if (pointInRingExact(probe[pi], o.outer)) return true;
+        }
+        return false;
+      }
       let sp = o.sampled;
       if (!sp) {
         const poly = sampleRing(o.outer);

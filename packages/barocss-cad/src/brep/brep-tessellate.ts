@@ -501,7 +501,17 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         const holes = holeOutlines.map(cs => cs.flatMap(c => along(c).slice(0, -1)));
         const flatOuter = outer.map(to2);
         const flatHoles = holes.map(h => h.map(to2));
-        const tris = triangulatePolygon(flatOuter, flatHoles, undefined, false, capacity, face.id);
+        let tris: ReturnType<typeof triangulatePolygon> = null;
+        let holeError: BrepError | null = null;
+        try {
+          tris = triangulatePolygon(flatOuter, flatHoles, undefined, false, capacity, face.id);
+        } catch (e) {
+          if (holes.length > 0 && planarRounds < 6 && e instanceof BrepError && e.message === 'B-rep: A hole is not inside its face boundary') {
+            holeError = e;
+          } else {
+            throw e;
+          }
+        }
         if (!tris || repairedPlanar.has(face.id)) {
           // Independently sampled curves can cross as chords on a narrow planar trim (with or without holes).
           // Propagate added stations through the existing shared-edge pass and retry up to planarRounds < 6.
@@ -518,6 +528,7 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
             planarSplit = true;
             continue;
           }
+          if (holeError) throw holeError;
           if (retry !== 'clear' || !tris || !matchesMultiRingPolygonBoundary(flatOuter, flatHoles, tris)) {
             throw new BrepError('GEOMETRY', 'Planar face could not be triangulated');
           }

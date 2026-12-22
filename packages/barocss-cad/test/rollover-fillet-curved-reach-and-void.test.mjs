@@ -13,6 +13,7 @@ import {
   filletEdgesResilient,
   BrepError,
 } from '../dist/index.js';
+import { createCylinderBrep } from '../dist/api/index.js';
 
 function makeBox(x0, y0, z0, x1, y1, z1, tag = 'box') {
   return brepFromPrismatic(
@@ -204,4 +205,35 @@ test('5. Multi-shell hollow solid with enclosed inner void shell fillets cleanly
     () => filletEdgesResilient(openShellBrep, ['outer.side0|outer.top'], 2.0),
     err => err instanceof BrepError && /CAPABILITY/.test(err.message),
   );
+});
+
+test('#5036: oversized fillet (r > hole r) on curved cylinder-cylinder intersection fails fast with RADIUS_EXCEEDS_CURVATURE (seed 3885)', () => {
+  let body = revolveProfile({
+    id: 'rv',
+    profile: [
+      { kind: 'line', start: [11.379616441670805, 0], end: [27.384568160865456, 0] },
+      { kind: 'line', start: [27.384568160865456, 0], end: [25.384568160865456, 24.4760899618268] },
+      { kind: 'line', start: [25.384568160865456, 24.4760899618268], end: [11.379616441670805, 24.4760899618268] },
+      { kind: 'line', start: [11.379616441670805, 24.4760899618268], end: [11.379616441670805, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 309,
+  });
+  for (let p = 0; p < 4; p++) {
+    const a = (p * 2 * Math.PI) / 4;
+    body = booleanAnalytic(
+      body,
+      createCylinderBrep(1.5447333441115916, 40, { id: `cp0_${p}`, center: [11.572969735600054 * Math.cos(a), 11.572969735600054 * Math.sin(a), -4] }),
+      'difference',
+      { id: `cpc0_${p}` },
+    );
+  }
+  assert.equal(checkBrep(body, { strict: true }).valid, true);
+  const t0 = Date.now();
+  assert.throws(
+    () => filletEdgesResilient(body, ['cpc0_0.face|rv.side3#12'], 1.9112712342757732, { id: 'f1' }),
+    err => err instanceof BrepError && err.code === 'INPUT' && /RADIUS_EXCEEDS_CURVATURE/.test(err.message),
+  );
+  const elapsedMs = Date.now() - t0;
+  assert.ok(elapsedMs < 5000, `#5036 refusal must be fast (< 5000 ms), took ${elapsedMs} ms`);
 });
