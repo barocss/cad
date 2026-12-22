@@ -29,7 +29,7 @@ flowchart LR
 ## 2. Installation & Requirements
 
 - **Runtime**: Node.js `>= 22.19.0`, modern browsers, or Web Workers (pure ESM, `"type": "module"`, `"sideEffects": false`).
-- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.74`).
+- **Peer / Workspace Dependency**: `@barocss/cad` (`0.5.75`).
 - **License**: MIT.
 
 ### Install from GitHub Release Tarballs
@@ -37,8 +37,8 @@ flowchart LR
 ```json
 {
   "dependencies": {
-    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.74/barocss-cad-0.5.74.tgz",
-    "@barocss/plugin-mold-plastics": "https://github.com/barocss/cad/releases/download/v0.5.74/barocss-plugin-mold-plastics-0.5.74.tgz"
+    "@barocss/cad": "https://github.com/barocss/cad/releases/download/v0.5.75/barocss-cad-0.5.75.tgz",
+    "@barocss/plugin-mold-plastics": "https://github.com/barocss/cad/releases/download/v0.5.75/barocss-plugin-mold-plastics-0.5.75.tgz"
   }
 }
 ```
