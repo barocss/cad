@@ -182,12 +182,12 @@ export function parentsOf(node: ModelNode): number[] {
       const sk = node.boundarySketch ?? node.sketch;
       return sk !== undefined ? [node.parent.node, sk] : [node.parent.node];
     }
-    case 'hole': return [
+    case 'hole': return [...new Set([
       node.parent.node,
       ...(node.planeRef !== undefined ? [node.planeRef] : []),
       ...boundaryDeps(node.fromObject),
       ...boundaryDeps(node.to),
-    ];
+    ])];
     case 'fit-mesh-section': return node.planeRef !== undefined ? [node.target.node, node.planeRef] : [node.target.node];
     default: {
       const rec = node as unknown as { parent?: BodyRef; sketch?: number };

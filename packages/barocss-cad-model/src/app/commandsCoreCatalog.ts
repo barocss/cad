@@ -49,6 +49,7 @@ import type { Vec3 as V3 } from '../doc/refTypes';
 import { type Values, type Command, type HandleSpec, ok, no, r1 } from './commandsTypesAndContext';
 import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_HOLE_TILTED, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES, NO_FILLET_SHEET } from './commandsFieldSchemas';
+import { evaluateCurvedHoleFrame, projectPointToCurvedHoleValues, resolveCurvedFaceHoleSupport } from './tangentPlaneHole';
 
 export const coreModelingAndBlendCommands: Command[] = [
   {
@@ -141,18 +142,49 @@ export const coreModelingAndBlendCommands: Command[] = [
   fastenerCommand,
   mountCommand,
   {
-    id: 'hole', label: 'Hole', icon: 'cad-hole', hint: 'A round hole into a flat face: through, to a depth, counterbored, countersunk or tapped', shortcut: 'H', group: 'create', keywords: 'drill bore through side cross counterbore blind countersink countersunk csk tapped thread tap',
+    id: 'hole', label: 'Hole', icon: 'cad-hole', hint: 'A round hole into a flat or curved (cylindrical, conical, spherical) face: through, to a depth, counterbored, countersunk or tapped', shortcut: 'H', group: 'create', keywords: 'drill bore through side cross radial cylinder cone sphere tangent counterbore blind countersink countersunk csk tapped thread tap',
     available: ctx => {
       if (ctx.selection.faces.length === 0) return NO_HOLE_NO_FACE;
       if (ctx.selection.faces.length > 1) return NO_HOLE_MULTI_FACE;
       const f = ctx.selection.faces[0], body = ctx.bodies[f.body], face = body.mesh.faces[f.face];
       if (body.topology?.kind === 'sheet') return NO_HOLE_SHEET;
-      if (face.kind !== 'plane') return NO_HOLE_NOT_FLAT;
+      if (face.kind !== 'plane') return resolveCurvedFaceHoleSupport(ctx) ? ok : NO_HOLE_NOT_FLAT;
       if (!holeAxis(face.normal)) return NO_HOLE_TILTED;
       return ok;
     },
     fields: ctx => {
-      const f = ctx.selection.faces[0], { axis, side } = holeAxis(ctx.bodies[f.body].mesh.faces[f.face].normal)!, [a, b] = HOLE_PLANE[axis];
+      const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face];
+      if (face.kind !== 'plane') {
+        const curved = resolveCurvedFaceHoleSupport(ctx);
+        const cKind = curved?.carrier.kind ?? 'cylinder';
+        const angleLabel = cKind === 'sphere' ? 'Azimuth' : 'Angular position';
+        const xLabel = cKind === 'sphere' ? 'Offset U' : 'Tangential offset';
+        const yLabel = cKind === 'cylinder' ? 'Axial offset' : cKind === 'cone' ? 'Slant offset' : 'Offset V';
+        return [
+          { key: 'type', label: 'Type', kind: 'choice', options: HOLE_TYPE_WITH_DRILL_OPTIONS },
+          { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
+          { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
+          { key: 'tend', label: 'Ends', kind: 'choice', options: HOLE_TEND_OPTIONS, when: v => v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink' },
+          { key: 'depth', label: 'Depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind') },
+          { key: 'drillDepth', label: 'Cylindrical depth', kind: 'mm', min: 0.5, when: v => v.type === 'blind-drill' },
+          { key: 'pointAngle', label: 'Drill point angle', kind: 'deg', min: 60, max: 170, step: 1, when: v => v.type === 'blind-drill' },
+          { key: 'csd', label: 'Countersink Ø', kind: 'mm', min: 1, when: v => v.type === 'countersink' },
+          { key: 'csa', label: 'Countersink angle', kind: 'deg', min: 30, max: 150, step: 1, when: v => v.type === 'countersink' },
+          { key: 'cd', label: 'Counterbore Ø', kind: 'mm', min: 1, when: v => v.type === 'counterbore' },
+          { key: 'ch', label: 'Counterbore depth', kind: 'mm', min: 0.5, when: v => v.type === 'counterbore' },
+          { key: 'pat', label: 'Copies', kind: 'choice', options: HOLE_PAT_OPTIONS, when: v => v.type !== 'blind-drill' },
+          { key: 'pn', label: 'Count', kind: 'count', min: 2, max: 64, when: v => v.type !== 'blind-drill' && v.pat !== 'one' && v.pat !== undefined },
+          { key: 'pa', label: 'Step U', kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' },
+          { key: 'pb', label: 'Step V', kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'row' },
+          { key: 'qa', label: 'Circle centre U', kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'circle' },
+          { key: 'qb', label: 'Circle centre V', kind: 'mm', when: v => v.type !== 'blind-drill' && v.pat === 'circle' },
+          { key: 'angleDeg', label: angleLabel, kind: 'deg', min: -360, max: 360, step: 5 },
+          ...(cKind === 'sphere' ? [{ key: 'elevationDeg', label: 'Elevation', kind: 'deg' as const, min: -90, max: 90, step: 5 }] : []),
+          { key: 'y', label: yLabel, kind: 'mm' },
+          { key: 'x', label: xLabel, kind: 'mm' },
+        ];
+      }
+      const { axis, side } = holeAxis(face.normal)!, [a, b] = HOLE_PLANE[axis];
       return [{ key: 'type', label: 'Type', kind: 'choice', options: axis === 'z' && side === 'max' ? HOLE_TYPE_WITH_DRILL_OPTIONS : HOLE_TYPE_BASE_OPTIONS },
         { key: 'd', label: 'Diameter', kind: 'mm', min: 0.5 },
         { key: 'thread', label: 'Thread', kind: 'choice', options: Object.entries(fastenerSizesOf(ctx.doc)).map(([m, s]) => ({ value: m, label: `${m} × ${s.pitch} (drill Ø${s.tap})` })), empty: NO_SIZES, when: v => v.type === 'tapped' },
@@ -169,8 +201,44 @@ export const coreModelingAndBlendCommands: Command[] = [
         { key: 'cd', label: 'Counterbore Ø', kind: 'mm', min: 1, when: v => v.type === 'counterbore' }, { key: 'ch', label: 'Counterbore depth', kind: 'mm', min: 0.5, when: v => v.type === 'counterbore' },
         { key: 'x', label: 'Centre ' + a.toUpperCase(), kind: 'mm' }, { key: 'y', label: 'Centre ' + b.toUpperCase(), kind: 'mm' }];
     },
-    defaults: ctx => {
+    defaults: (ctx): Values => {
       const f = ctx.selection.faces[0]; const body = ctx.bodies[f.body]; const face = body.mesh.faces[f.face];
+      if (face.kind !== 'plane') {
+        const curved = resolveCurvedFaceHoleSupport(ctx);
+        const refR = curved
+          ? (curved.carrier.kind === 'cone'
+              ? Math.max(2, curved.carrier.radius + curved.carrier.sMid * Math.tan(curved.carrier.halfAngle))
+              : curved.carrier.radius)
+          : 10;
+        const d = refR >= 10 ? 8 : Math.max(1, Math.min(8, r1(refR * 0.75)));
+        const depth = refR >= 8 ? 6 : Math.max(1, Math.min(6, r1(refR * 0.85)));
+        const cd = d === 8 ? 14 : Math.max(d + 2, r1(d * 1.6));
+        const csd = d === 8 ? 16 : Math.max(d + 2, r1(d * 1.8));
+        const ch = depth >= 6 ? 4 : Math.max(0.5, r1(depth * 0.45));
+        return {
+          type: 'through',
+          d,
+          depth,
+          drillDepth: depth,
+          pointAngle: 118,
+          cd,
+          ch,
+          csd,
+          csa: 90,
+          thread: 'M6',
+          tend: 'through',
+          angleDeg: curved?.initial.angleDeg ?? 0,
+          elevationDeg: curved?.initial.elevationDeg ?? 0,
+          x: curved?.initial.x ?? 0,
+          y: curved?.initial.y ?? 0,
+          pat: 'one',
+          pn: 4,
+          pa: 10,
+          pb: 0,
+          qa: 0,
+          qb: 0,
+        };
+      }
       const [a, b] = HOLE_PLANE[holeAxis(face.normal)!.axis].map(k => 'xyz'.indexOf(k));
       const [px, py] = ctx.pick ? [ctx.pick[a], ctx.pick[b]] : smartHoleCenter2D(body.mesh, f.face, a, b);
       const snap = ctx.pick && typeof ctx.holeSnapStep === 'number' && Number.isFinite(ctx.holeSnapStep) && ctx.holeSnapStep >= 0
@@ -178,6 +246,23 @@ export const coreModelingAndBlendCommands: Command[] = [
       const coordinate = (value: number) => snap === 0 ? value : Math.round(value / snap) * snap;
       // (A bolt circle about the face's middle, a row along its first axis.)
       return { type: 'through', d: 8, depth: 6, drillDepth: 6, pointAngle: 118, cd: 14, ch: 4, csd: 16, csa: 90, thread: 'M6', tend: 'through', x: coordinate(px), y: coordinate(py), pat: 'one', pn: 4, pa: 10, pb: 0, qa: r1(face.centroid[a]), qb: r1(face.centroid[b]) };
+    },
+    onPick: (ctx, v, hit) => {
+      const curved = resolveCurvedFaceHoleSupport(ctx);
+      if (!curved) return null;
+      let pt: [number, number, number] | null = null;
+      if (hit.vertex) pt = [hit.vertex.at[0], hit.vertex.at[1], hit.vertex.at[2]];
+      else if (hit.edge) {
+        const edge = ctx.bodies[hit.edge.body]?.mesh.edges[hit.edge.edge];
+        if (edge) pt = edge.nativeCircle ? [...edge.nativeCircle.centre] : [0.5 * (edge.a[0] + edge.b[0]), 0.5 * (edge.a[1] + edge.b[1]), 0.5 * (edge.a[2] + edge.b[2])];
+      } else if (hit.face) {
+        const pf = ctx.bodies[hit.face.body]?.mesh.faces[hit.face.face];
+        if (pf) pt = [pf.centroid[0], pf.centroid[1], pf.centroid[2]];
+      }
+      if (!pt) return null;
+      const snap = typeof ctx.holeSnapStep === 'number' && Number.isFinite(ctx.holeSnapStep) && ctx.holeSnapStep >= 0 ? ctx.holeSnapStep : 0;
+      const projected = projectPointToCurvedHoleValues(curved.carrier, pt, curved.face.normal, snap);
+      return { ...v, angleDeg: projected.angleDeg, elevationDeg: projected.elevationDeg, x: projected.x, y: projected.y };
     },
     // Tapped: the diameter is the thread's tap drill.
     derive: (ctx, v, changed) => {
@@ -187,6 +272,7 @@ export const coreModelingAndBlendCommands: Command[] = [
     },
     steps: (ctx, v) => {
       const pick = ctx.selection.faces[0], face = ctx.bodies[pick.body].mesh.faces[pick.face];
+      const curved = face.kind !== 'plane' ? resolveCurvedFaceHoleSupport(ctx) : null;
       const size = fastenerSizesOf(ctx.doc)[String(v.thread)];
       const radius = Number(v.d) / 2, drillDepth = Number(v.drillDepth), pointAngle = v.pointAngle === undefined ? 118 : Number(v.pointAngle);
       const validPoint = Number.isFinite(pointAngle) && pointAngle >= 60 && pointAngle <= 170;
@@ -203,11 +289,104 @@ export const coreModelingAndBlendCommands: Command[] = [
           const cskDepth = validAngle ? (Number(v.csd) - Number(v.d)) / (2 * Math.tan((csa * Math.PI) / 360)) : Infinity;
           return [{ label: 'Countersink', text: `Ø${v.csd} × ${validAngle ? csa : '?'}° on a Ø${v.d}${v.tend === 'blind' ? ` × ${v.depth} deep` : ''} hole`, done: validAngle && Number(v.csd) > Number(v.d) && (v.tend !== 'blind' || Number(v.depth) > cskDepth) }];
         })() : [];
-      return [{ label: 'Entry face', text: face.name.split('+')[0], done: true }, ...details];
+      const entryText = curved
+        ? `${face.name.split('+')[0]} (auto-tangent plane on ${curved.carrier.kind})`
+        : face.name.split('+')[0];
+      return [{ label: 'Entry face', text: entryText, done: true }, ...details];
     },
     // The centre (a puck that slides it on the face) and the diameter, at the rim along the face's first axis.
     handles: (ctx, v) => {
-      const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face], h = holeAxis(face.normal); if (!h) return [];
+      const f = ctx.selection.faces[0], face = ctx.bodies[f.body].mesh.faces[f.face];
+      if (face.kind !== 'plane') {
+        const curved = resolveCurvedFaceHoleSupport(ctx);
+        if (!curved) return [];
+        const frame = evaluateCurvedHoleFrame(curved, v);
+        const u = Number(v.x ?? 0), w = Number(v.y ?? 0), d = Number(v.d ?? 8);
+        const centre: [number, number, number] = [
+          frame.origin[0] + frame.uAxis[0] * u + frame.vAxis[0] * w,
+          frame.origin[1] + frame.uAxis[1] * u + frame.vAxis[1] * w,
+          frame.origin[2] + frame.uAxis[2] * u + frame.vAxis[2] * w,
+        ];
+        const rim: [number, number, number] = [
+          centre[0] + frame.uAxis[0] * (d / 2),
+          centre[1] + frame.uAxis[1] * (d / 2),
+          centre[2] + frame.uAxis[2] * (d / 2),
+        ];
+        const down: [number, number, number] = [-frame.normal[0], -frame.normal[1], -frame.normal[2]];
+        const negU: [number, number, number] = [-frame.uAxis[0], -frame.uAxis[1], -frame.uAxis[2]];
+        const out: HandleSpec[] = [
+          { key: 'x', at: centre, dir: [...frame.uAxis], pair: { key: 'y', dir: [...frame.vAxis] } },
+          { key: 'd', at: rim, dir: [...frame.uAxis], scale: 2, min: 0.5, step: 0.5 },
+        ];
+        const deep = (key: string, by: number, off: number): HandleSpec => ({
+          key,
+          at: [
+            centre[0] + down[0] * by + frame.uAxis[0] * off,
+            centre[1] + down[1] * by + frame.uAxis[1] * off,
+            centre[2] + down[2] * by + frame.uAxis[2] * off,
+          ],
+          dir: [...down],
+          min: 0.5,
+          step: 0.5,
+        });
+        if (v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind')) {
+          out.push(deep('depth', Number(v.depth), 0));
+        }
+        if (v.type === 'blind-drill') out.push(deep('drillDepth', Number(v.drillDepth), 0));
+        if (v.type === 'countersink') {
+          const cskRim: [number, number, number] = [
+            centre[0] - frame.uAxis[0] * (Number(v.csd) / 2),
+            centre[1] - frame.uAxis[1] * (Number(v.csd) / 2),
+            centre[2] - frame.uAxis[2] * (Number(v.csd) / 2),
+          ];
+          out.push({ key: 'csd', at: cskRim, dir: negU, scale: 2, min: 1, step: 0.5 });
+        }
+        if (v.type === 'counterbore') {
+          const cbRim: [number, number, number] = [
+            centre[0] - frame.uAxis[0] * (Number(v.cd) / 2),
+            centre[1] - frame.uAxis[1] * (Number(v.cd) / 2),
+            centre[2] - frame.uAxis[2] * (Number(v.cd) / 2),
+          ];
+          out.push(
+            { key: 'cd', at: cbRim, dir: negU, scale: 2, min: 1, step: 0.5 },
+            deep('ch', Number(v.ch), -(Number(v.cd) + d) / 4),
+          );
+        }
+        if (curved.carrier.kind === 'cylinder' || curved.carrier.kind === 'cone') {
+          const zeroFrame = evaluateCurvedHoleFrame(curved, { ...v, angleDeg: 0 });
+          const ax: [number, number, number] = [curved.carrier.axis[0], curved.carrier.axis[1], curved.carrier.axis[2]];
+          const axisCentre: [number, number, number] = [
+            curved.carrier.origin[0] + ax[0] * curved.carrier.sMid,
+            curved.carrier.origin[1] + ax[1] * curved.carrier.sMid,
+            curved.carrier.origin[2] + ax[2] * curved.carrier.sMid,
+          ];
+          const rArc = Math.max(12, Math.hypot(
+            zeroFrame.origin[0] - axisCentre[0],
+            zeroFrame.origin[1] - axisCentre[1],
+            zeroFrame.origin[2] - axisCentre[2],
+          ) + 4);
+          const radDir = curved.carrier.outward === -1
+            ? [-zeroFrame.normal[0], -zeroFrame.normal[1], -zeroFrame.normal[2]]
+            : [zeroFrame.normal[0], zeroFrame.normal[1], zeroFrame.normal[2]];
+          const rLen = Math.hypot(radDir[0], radDir[1], radDir[2]) || 1;
+          const from: [number, number, number] = [
+            axisCentre[0] + (radDir[0] / rLen) * rArc,
+            axisCentre[1] + (radDir[1] / rLen) * rArc,
+            axisCentre[2] + (radDir[2] / rLen) * rArc,
+          ];
+          out.push({
+            key: 'angleDeg',
+            at: from,
+            dir: ax,
+            min: -360,
+            max: 360,
+            step: 5,
+            arc: { centre: axisCentre, axis: ax, from, worldPlane: true },
+          });
+        }
+        return out;
+      }
+      const h = holeAxis(face.normal); if (!h) return [];
       const [a, b] = HOLE_PLANE[h.axis].map(k => 'xyz'.indexOf(k)), at: [number, number, number] = [...face.centroid] as [number, number, number], dir: [number, number, number] = [0, 0, 0];
       at[a] = Number(v.x) + Number(v.d) / 2; at[b] = Number(v.y); dir[a] = 1;
       const centre: [number, number, number] = [...at], dir2: [number, number, number] = [0, 0, 0]; centre[a] = Number(v.x); dir2[b] = 1;
@@ -225,10 +404,7 @@ export const coreModelingAndBlendCommands: Command[] = [
       return out;
     },
     build: (ctx, v) => {
-      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], picked = body.mesh.faces[f.face], { axis, side } = holeAxis(picked.normal)!;
-      // Through by default; the side, and the picked face by name (D148: depths and countersinks from its plane, wherever it
-      // sits in the body — a boss's top inside a shell), are kept so a later depth edit drills in from that face. A
-      // counterbore is a second, wider hole to its depth on the same centre.
+      const f = ctx.selection.faces[0], body = ctx.bodies[f.body], picked = body.mesh.faces[f.face];
       const verifyHole = (nextDoc: typeof ctx.doc, holeNodeIndex: number): typeof ctx.doc => {
         if (ctx.preview) return nextDoc;
         const evaluated = evaluateDoc(nextDoc, 0);
@@ -247,6 +423,90 @@ export const coreModelingAndBlendCommands: Command[] = [
         }
         return nextDoc;
       };
+      if (picked.kind !== 'plane') {
+        const curved = resolveCurvedFaceHoleSupport(ctx);
+        if (!curved) throw refusal('VALUE', 'Select a flat, cylindrical, conical, or spherical face for the hole.');
+        const dia = Number(v.d);
+        if (!Number.isFinite(dia) || dia <= 0) throw refusal('VALUE', 'Hole diameter must be greater than 0 mm.');
+        if (v.type === 'counterbore' && !(Number(v.cd) > dia)) throw refusal('HOLE_SIZE', 'The counterbore must be wider than the hole.');
+        if (v.type === 'countersink' && !(Number(v.csd) > dia)) throw refusal('HOLE_SIZE', 'The countersink must be wider than the hole.');
+        const csa = v.csa === undefined ? 90 : Number(v.csa);
+        if (v.type === 'countersink' && !(Number.isFinite(csa) && csa > 0 && csa < 180)) throw refusal('HOLE_SIZE', 'The countersink angle must be strictly between 0° and 180°.');
+        const cskDepth = v.type === 'countersink' ? (Number(v.csd) - dia) / (2 * Math.tan((csa * Math.PI) / 360)) : 0;
+        if (v.type === 'tapped' && !fastenerSizesOf(ctx.doc)[String(v.thread)]) throw coded('FASTENER_SIZE_ROW', noSizeRow(String(v.thread)));
+        const tapped = v.type === 'tapped' && fastenerSizesOf(ctx.doc)[String(v.thread)];
+        const blind = v.type === 'blind' || ((v.type === 'tapped' || v.type === 'counterbore' || v.type === 'countersink') && v.tend === 'blind');
+        if (v.type === 'counterbore') {
+          const ch = Number(v.ch);
+          if (!Number.isFinite(ch) || ch <= 0) throw refusal('VALUE', 'Counterbore depth must be greater than 0 mm.');
+          if (blind && !(Number(v.depth) > ch)) throw refusal('HOLE_SIZE', 'The hole depth must be greater than the counterbore depth.');
+        }
+        if (v.type === 'countersink' && blind && !(Number(v.depth) > cskDepth)) {
+          throw refusal('HOLE_SIZE', `The hole depth must be greater than the ${csa}° countersink depth.`);
+        }
+        let holeDepth: number | undefined;
+        if (v.type === 'blind-drill') {
+          if (v.pat !== undefined && v.pat !== 'one') throw refusal('VALUE', 'A blind drill point supports one hole.');
+          const drillDepth = Number(v.drillDepth);
+          if (!Number.isFinite(drillDepth) || drillDepth <= 0) throw refusal('VALUE', 'Cylindrical depth must be greater than 0 mm.');
+          const pointAngle = v.pointAngle === undefined ? 118 : Number(v.pointAngle);
+          if (!Number.isFinite(pointAngle) || pointAngle < 60 || pointAngle > 170) {
+            throw refusal('VALUE', 'Drill point angle must be between 60° and 170°.');
+          }
+          holeDepth = Math.round((drillDepth + blindDrillPointHeight(dia / 2, pointAngle)) * 1e6) / 1e6;
+        } else if (blind) {
+          const dVal = Number(v.depth);
+          if (!Number.isFinite(dVal) || dVal <= 0) throw refusal('VALUE', 'Hole depth must be greater than 0 mm.');
+          holeDepth = dVal;
+        }
+        const count = Number(v.pn);
+        if (v.type !== 'blind-drill' && v.pat !== 'one' && v.pat !== undefined && !(Number.isInteger(count) && count >= 2 && count <= 64)) {
+          throw refusal('HOLE_PATTERN', 'Count must be a whole number from 2 to 64. Choose One hole for a single hole.');
+        }
+        const pattern: HolePattern | undefined = v.type !== 'blind-drill' && v.pat === 'row'
+          ? { count, step: [Number(v.pa), Number(v.pb)] }
+          : v.type !== 'blind-drill' && v.pat === 'circle'
+            ? { count, about: [Number(v.qa), Number(v.qb)] }
+            : undefined;
+        const rowProblem = pattern && 'step' in pattern && holeRowSpacingProblem(pattern.step, dia);
+        if (rowProblem) throw refusal('HOLE_PATTERN', rowProblem);
+        const circleProblem = pattern && 'about' in pattern && holeCircleCentreProblem([Number(v.x), Number(v.y)], pattern.about);
+        if (circleProblem) throw refusal('HOLE_PATTERN', circleProblem);
+        const pat = pattern ? { pattern } : {};
+        const frame = evaluateCurvedHoleFrame(curved, v);
+        const center: [number, number] = [Number(v.x ?? 0), Number(v.y ?? 0)];
+        let baseDoc = ctx.doc;
+        let planeFields: { planeRef: number; fromObject: { planeRef: number } } | { plane: typeof frame.plane; fromObject: { plane: typeof frame.plane } };
+        if (curved.associativeReady && body.ref && curved.faceNames.length > 0) {
+          baseDoc = withNode(baseDoc, {
+            kind: 'tangent-plane',
+            source: { parent: refOf(body), faces: [...curved.faceNames] },
+            angleDeg: frame.angleDeg,
+            ...(curved.carrier.kind === 'sphere' && Math.abs(frame.elevationDeg) > 1e-9 ? { elevationDeg: frame.elevationDeg } : {}),
+          });
+          const tpIdx = baseDoc.nodes.length - 1;
+          planeFields = { planeRef: tpIdx, fromObject: { planeRef: tpIdx } };
+        } else {
+          planeFields = { plane: frame.plane, fromObject: { plane: frame.plane } };
+        }
+        const holeDoc = withNode(baseDoc, {
+          kind: 'hole',
+          parent: refOf(body),
+          center,
+          radius: dia / 2,
+          ...planeFields,
+          ...(holeDepth !== undefined ? { depth: holeDepth } : {}),
+          ...(v.type === 'counterbore' ? { counterbore: { diameter: Number(v.cd), depth: Number(v.ch) } } : {}),
+          ...(v.type === 'countersink' ? { countersink: Number(v.csd), ...(csa !== 90 ? { countersinkAngle: csa } : {}) } : {}),
+          ...(tapped ? { thread: `${v.thread}×${tapped.pitch}` } : {}),
+          ...pat,
+        });
+        return verifyHole(holeDoc, holeDoc.nodes.length - 1);
+      }
+      const { axis, side } = holeAxis(picked.normal)!;
+      // Through by default; the side, and the picked face by name (D148: depths and countersinks from its plane, wherever it
+      // sits in the body — a boss's top inside a shell), are kept so a later depth edit drills in from that face. A
+      // counterbore is a second, wider hole to its depth on the same centre.
       const at = { center: [Number(v.x), Number(v.y)] as [number, number], ...(axis === 'z' ? {} : { axis }), ...(side === 'min' ? { side } : {}), face: picked.name.split('+')[0] };
       if (v.type === 'blind-drill') {
         if (axis !== 'z' || side !== 'max') throw refusal('VALUE', 'Select a flat +Z top face.');

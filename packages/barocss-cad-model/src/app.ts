@@ -3,6 +3,21 @@ export * from './app/commands';
 export { BlendSurfaceEdit } from './app/blendSurfaceCommand';
 export * from './app/planeAlongPathCommand';
 export * from './app/constructionPlaneCommands';
+export {
+  resolveHoleSupportPlane,
+  buildTangentPlaneHolePlan,
+  projectPointToCurvedHoleValues,
+  resolveCurvedFaceHoleSupport,
+  evaluateCurvedHoleFrame,
+  type HoleFaceInput,
+  type OrthonormalPlaneFrame,
+  type HoleSupportErrorCode,
+  type HoleSupportResolution,
+  type TangentPlaneHoleSpec,
+  type TangentPlaneHolePlan,
+  type CurvedHoleSupport,
+  type EvaluatedCurvedHoleFrame,
+} from './app/tangentPlaneHole';
 export * from './app/bodies';
 export * from './app/bodyRef';
 export * from './app/profileCommands';

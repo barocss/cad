@@ -76,12 +76,72 @@ export function editFieldsCoreHolesAndFinishes(
       number('depth', 'Cylindrical depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
       number('pointAngle', 'Drill point angle', '°', n => (n as typeof node).pointAngle ?? 118, (n, v) => ({ ...(n as typeof node), pointAngle: v }));
       break;
-    case 'hole':
+    case 'hole': {
       if (editableHoleEnd(nodes, i)) out.push(holeEndField(i));
       if (node.thread) out.push(holeThreadField(nodes, i, scope));
       number('dia', 'Diameter', 'mm', (n, ctx) => ctx.num((n as typeof node).radius) * 2, (n, v) => ({ ...(n as typeof node), radius: v / 2 }));
-      HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number('c' + k, 'Centre ' + axis.toUpperCase(), 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => { const c = [...(n as typeof node).center] as [Dim, Dim]; c[k] = v; return { ...(n as typeof node), center: c }; }));
+      const linkedPlaneIdx = node.planeRef;
+      const linkedTangent = linkedPlaneIdx !== undefined && nodes[linkedPlaneIdx]?.kind === 'tangent-plane'
+        ? nodes[linkedPlaneIdx] as Extract<ModelNode, { kind: 'tangent-plane' }>
+        : undefined;
+      if (linkedTangent && linkedPlaneIdx !== undefined && (linkedTangent.angleDeg !== undefined || (!linkedTangent.referencePoint && !linkedTangent.parallelPlane))) {
+        out.push({
+          kind: 'number',
+          key: 'angleDeg',
+          label: linkedTangent.elevationDeg !== undefined ? 'Azimuth' : 'Angular position',
+          unit: '°',
+          get: (ns, ctx) => {
+            const tp = ns[linkedPlaneIdx];
+            return tp?.kind === 'tangent-plane' && ctx ? ctx.num(tp.angleDeg ?? 0) : (tp?.kind === 'tangent-plane' ? Number(tp.angleDeg ?? 0) : 0);
+          },
+          set: (ns, value) => {
+            const tp = ns[linkedPlaneIdx];
+            if (!tp || tp.kind !== 'tangent-plane' || !Number.isFinite(value)) return [...ns];
+            return replace(ns, linkedPlaneIdx, { ...tp, angleDeg: value });
+          },
+        });
+        if (linkedTangent.elevationDeg !== undefined) {
+          out.push({
+            kind: 'number',
+            key: 'elevationDeg',
+            label: 'Elevation',
+            unit: '°',
+            get: (ns, ctx) => {
+              const tp = ns[linkedPlaneIdx];
+              return tp?.kind === 'tangent-plane' && ctx ? ctx.num(tp.elevationDeg ?? 0) : (tp?.kind === 'tangent-plane' ? Number(tp.elevationDeg ?? 0) : 0);
+            },
+            set: (ns, value) => {
+              const tp = ns[linkedPlaneIdx];
+              if (!tp || tp.kind !== 'tangent-plane' || !Number.isFinite(value)) return [...ns];
+              return replace(ns, linkedPlaneIdx, { ...tp, elevationDeg: Math.max(-90, Math.min(90, value)) });
+            },
+          });
+        }
+      }
+      const centerLabels: readonly [string, string] = linkedTangent
+        ? ['Tangential offset', 'Axial offset']
+        : (node.plane !== undefined || node.planeRef !== undefined)
+          ? ['Centre U', 'Centre V']
+          : [
+              'Centre ' + HOLE_PLANE[node.axis ?? 'z'][0].toUpperCase(),
+              'Centre ' + HOLE_PLANE[node.axis ?? 'z'][1].toUpperCase(),
+            ];
+      centerLabels.forEach((labelText, k) => number('c' + k, labelText, 'mm', (n, ctx) => ctx.num((n as typeof node).center[k]), (n, v) => {
+        const c = [...(n as typeof node).center] as [Dim, Dim];
+        c[k] = v;
+        return { ...(n as typeof node), center: c };
+      }));
       if (node.depth !== undefined) number('depth', 'Depth', 'mm', (n, ctx) => ctx.num((n as typeof node).depth), (n, v) => ({ ...(n as typeof node), depth: v }));
+      if (node.counterbore !== undefined) {
+        number('cbDia', 'Counterbore Ø', 'mm', (n, ctx) => ctx.num((n as typeof node).counterbore!.diameter), (n, v) => ({
+          ...(n as typeof node),
+          counterbore: { ...(n as typeof node).counterbore!, diameter: v },
+        }));
+        number('cbDepth', 'Counterbore depth', 'mm', (n, ctx) => ctx.num((n as typeof node).counterbore!.depth), (n, v) => ({
+          ...(n as typeof node),
+          counterbore: { ...(n as typeof node).counterbore!, depth: v },
+        }));
+      }
       if (node.countersink !== undefined) {
         number('csk', 'Countersink Ø', 'mm', n => (n as typeof node).countersink ?? 0, (n, v) => ({ ...(n as typeof node), countersink: v }));
         number('csa', 'Countersink angle', '°', n => (n as typeof node).countersinkAngle ?? 90, (n, v) => ({ ...(n as typeof node), countersinkAngle: v }));
@@ -95,7 +155,10 @@ export function editFieldsCoreHolesAndFinishes(
           if (selector === 'step') return 'step' in pattern ? pattern.step : undefined;
           return 'about' in pattern ? pattern.about : undefined;
         };
-        HOLE_PLANE[node.axis ?? 'z'].forEach((axis, k) => number(selector + k, label + axis.toUpperCase(), 'mm',
+        const patAxes: readonly [string, string] = (node.plane !== undefined || node.planeRef !== undefined)
+          ? ['U', 'V']
+          : [HOLE_PLANE[node.axis ?? 'z'][0].toUpperCase(), HOLE_PLANE[node.axis ?? 'z'][1].toUpperCase()];
+        patAxes.forEach((axisLabel, k) => number(selector + k, label + axisLabel, 'mm',
           n => coordinates((n as typeof node).pattern)?.[k] ?? NaN,
           (n, value) => {
             const hole = n as typeof node, pattern = hole.pattern;
@@ -107,6 +170,7 @@ export function editFieldsCoreHolesAndFinishes(
           }));
       }
       break;
+    }
     case 'fillet':
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletRadiusMode(nodes, i)) out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: FILLET_RADIUS_MODE_OPTIONS, get: ns => filletRadiusMode(ns, i)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value) });
       if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));

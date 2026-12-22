@@ -376,22 +376,28 @@ export function holePartOperation(f: Extract<CadPartFeature, { kind: 'hole' }> &
       // Ensure right-handed orthonormal frame (uAxis, wAxis, drillDir)
       const wAxis = unit(cross(drillDir, uAxis));
       const uOrtho = unit(cross(wAxis, drillDir));
-      // For flat fromObject, only add a 0.5 mm coplanar-clearing lead-in when behind sStart is outside all target solids;
-      // if fromObject sits inside solid material, start strictly at sStart to avoid a 0.5 mm overcut (#3984).
+      // For flat fromObject, only add a coplanar-clearing lead-in when the hole center behind sStart is outside all target solids;
+      // if the center behind fromObject sits inside solid material, start strictly at sStart to avoid a 0.5 mm overcut (#3984).
+      // On a concave curved bore tangent plane, the center behind sStart is in empty bore air while outer rim probes dip into
+      // the curved wall, so extend lead-in by max(0.5, rProbe) to clear the full concave entry sagitta cleanly (#1193).
       let flatFromBackPad = 0.5;
       if (fromBoundary && !tiltedStartPlane) {
         const probeS = sStart - 1e-3;
         const probeCenter = add(axisOrigin, scale(drillDir, probeS));
-        const rProbe = r * 0.9;
-        const behindProbes: Point[] = [
-          probeCenter,
-          add(probeCenter, scale(uOrtho, rProbe)),
-          add(probeCenter, scale(uOrtho, -rProbe)),
-          add(probeCenter, scale(wAxis, rProbe)),
-          add(probeCenter, scale(wAxis, -rProbe)),
-        ];
-        if (targetBreps.some(tb => behindProbes.some(pt => isPointInsideBrep(pt, tb)))) {
+        const centerInside = targetBreps.some(tb => isPointInsideBrep(probeCenter, tb));
+        if (centerInside) {
           flatFromBackPad = 0;
+        } else {
+          const rProbe = (nearSeat ? Math.max(r, nearSeat.diameter / 2) : r) * 0.95;
+          const rimProbes: Point[] = [
+            add(probeCenter, scale(uOrtho, rProbe)),
+            add(probeCenter, scale(uOrtho, -rProbe)),
+            add(probeCenter, scale(wAxis, rProbe)),
+            add(probeCenter, scale(wAxis, -rProbe)),
+          ];
+          if (targetBreps.some(tb => rimProbes.some(pt => isPointInsideBrep(pt, tb)))) {
+            flatFromBackPad = Math.max(0.5, rProbe);
+          }
         }
       }
       const sCutter0 = isThrough && !fromBoundary

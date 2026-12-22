@@ -16,7 +16,7 @@ import { toWorld } from '../sketch/plane';
 import { refusal } from '../engine/refusal';
 import { editFields, isSketchAnchoredCut } from './editFields';
 import { planeOf, profileMiddle } from './profiles';
-import { resolveSketchPlaneRef } from './resolveSketchPlaneRef';
+import { resolveConstructionPlaneRefToDocPlane, resolveSketchPlaneRef } from './resolveSketchPlaneRef';
 import { replaceRange } from '../engine/featureDuplicate';
 import { commands, type Command, type Ctx, type Field, type HandleSpec, type Selection, type Values } from './commands';
 import type { BodyResult } from '../engine/evaluate';
@@ -188,9 +188,55 @@ function revolveHandles(nodes: readonly ModelNode[], index: number, params?: Rea
 
 /** A hole's centre (a puck on its face) and diameter (an arrow at the rim), where it goes in. */
 function holeHandles(ctx: Ctx, nodes: readonly ModelNode[], index: number): HandleSpec[] {
-  const h = nodes[index] as Extract<ModelNode, { kind: 'hole' }>, axis = h.axis ?? 'z', k = 'xyz'.indexOf(axis);
-  const [a, b] = ({ z: [0, 1], x: [1, 2], y: [0, 2] } as const)[axis], c = h.center.map(num), r = num(h.radius);
+  const h = nodes[index] as Extract<ModelNode, { kind: 'hole' }>;
+  const c = h.center.map(v => dimNumber(v, ctx.doc.parameters));
+  const r = dimNumber(h.radius, ctx.doc.parameters);
   if (![...c, r].every(Number.isFinite)) return [];
+  if (h.plane !== undefined || h.planeRef !== undefined) {
+    let resolvedPlane = h.plane;
+    if (!resolvedPlane && h.planeRef !== undefined) {
+      resolvedPlane = resolveConstructionPlaneRefToDocPlane({ ...ctx.doc, nodes: [...nodes] }, h.planeRef, ctx.doc) ?? undefined;
+    }
+    if (!resolvedPlane) return [];
+    const n = resolvedPlane.normal;
+    const uAxis: V3 = [...resolvedPlane.xAxis];
+    const vAxis: V3 = [
+      n[1] * uAxis[2] - n[2] * uAxis[1],
+      n[2] * uAxis[0] - n[0] * uAxis[2],
+      n[0] * uAxis[1] - n[1] * uAxis[0],
+    ];
+    const centre: V3 = [
+      resolvedPlane.origin[0] + uAxis[0] * c[0] + vAxis[0] * c[1],
+      resolvedPlane.origin[1] + uAxis[1] * c[0] + vAxis[1] * c[1],
+      resolvedPlane.origin[2] + uAxis[2] * c[0] + vAxis[2] * c[1],
+    ];
+    const rim: V3 = [
+      centre[0] + uAxis[0] * r,
+      centre[1] + uAxis[1] * r,
+      centre[2] + uAxis[2] * r,
+    ];
+    const out: HandleSpec[] = [
+      { key: 'c0', at: centre, dir: uAxis, pair: { key: 'c1', dir: vAxis } },
+      { key: 'dia', at: rim, dir: uAxis, scale: 2, min: 0.5, step: 0.5 },
+    ];
+    const inwardSign = h.side === 'min' ? 1 : -1;
+    const down: V3 = [n[0] * inwardSign, n[1] * inwardSign, n[2] * inwardSign];
+    if (h.depth !== undefined) {
+      const depth = dimNumber(h.depth, ctx.doc.parameters);
+      if (Number.isFinite(depth)) {
+        out.push({
+          key: 'depth',
+          at: [centre[0] + down[0] * depth, centre[1] + down[1] * depth, centre[2] + down[2] * depth],
+          dir: down,
+          min: 0.5,
+          step: 0.5,
+        });
+      }
+    }
+    return out;
+  }
+  const axis = h.axis ?? 'z', k = 'xyz'.indexOf(axis);
+  const [a, b] = ({ z: [0, 1], x: [1, 2], y: [0, 2] } as const)[axis];
   const entry = h.face ? namedHoleEntry(ctx.doc, index) : undefined;
   if (h.face && !h.side && !entry) return [];
   const side = h.side ?? entry?.side ?? 'max';
