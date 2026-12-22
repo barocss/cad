@@ -6,7 +6,7 @@ import type { Brep, BrepFace } from '../brep/brep-core.js';
 import { BrepError } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { bsplineBasisDers, clampedUniformKnots, solveSpdSystem } from '../brep/freeform-surface-utils.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto, validateSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { unitSurfaceNormal } from '../brep/setback-audit.js';
@@ -16,7 +16,7 @@ import {
   type Patch,
   type SynchronizedIntersectionCurve,
 } from '../intersect/surface-intersection.js';
-import type { Curve, Point, Surface } from '../types.js';
+import type { Curve, Point, Surface, XY } from '../types.js';
 
 const NEAR_RADIUS_MM = 0.01;
 const MAX_OFFSET_POLES = 16;
@@ -949,14 +949,24 @@ export function approximateTrimmedOffsetSurface(
 
 function surfaceToPatch(surface: Surface): Patch {
   const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(surface);
-  return {
-    at: ([u, v]) => evaluateSurface(
-      surface,
-      Math.max(u0, Math.min(u1, u)),
-      Math.max(v0, Math.min(v1, v)),
-    ),
+  const evalInto = surfaceEvaluatorInto(surface);
+  const d1Into = surfaceD1Into(surface);
+  const ptBuf = new Float64Array(3);
+  const patch: Patch & { readonly d1: (p: XY, out: Float64Array | number[]) => boolean } = {
+    at: ([u, v]) => {
+      const cu = u < u0 ? u0 : u > u1 ? u1 : u;
+      const cv = v < v0 ? v0 : v > v1 ? v1 : v;
+      evalInto(cu, cv, ptBuf);
+      return [ptBuf[0], ptBuf[1], ptBuf[2]];
+    },
+    d1: ([u, v], out) => {
+      const cu = u < u0 ? u0 : u > u1 ? u1 : u;
+      const cv = v < v0 ? v0 : v > v1 ? v1 : v;
+      return d1Into(cu, cv, out);
+    },
     box: [[u0, v0], [u1, v1]],
   };
+  return patch;
 }
 
 /**

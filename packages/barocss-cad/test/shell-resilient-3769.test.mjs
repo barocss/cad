@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 
 import {
+  booleanAnalytic,
   evaluateCadPart,
   buildBrep,
   lineCurve,
@@ -10,6 +12,7 @@ import {
   brepMassProperties,
   pruneLocalOffsetSelfIntersections,
   shellSolidResilient,
+  transformBrep,
   kernelDiagnosticOf,
   BrepError,
 } from '../dist/index.js';
@@ -372,4 +375,61 @@ test('7. #5035: shellSolidResilient / generalShell honours openFaces face.id on 
     Math.abs(res.shelledVolumeMM3 - expectedOpenVol) / expectedOpenVol < 1e-2,
     `expected open shell volume ${expectedOpenVol}, got ${res.shelledVolumeMM3}`,
   );
+});
+
+test('8. #5076: shellSolidResilient on rotated 10-face box minus 2 cylinders (seed=16071) completes well under 5s with strict-valid B-rep', () => {
+  const ensureNames = b => ({
+    ...b,
+    faces: b.faces.map((f, i) => (f.name ? f : { ...f, name: f.id || `F${i}` })),
+  });
+  const rotMat = (axis, angle) => {
+    const l = Math.hypot(...axis);
+    const [x, y, z] = axis.map(v => v / l);
+    const c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
+    return [
+      t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+      t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+      t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+    ];
+  };
+  let body = evaluateCadPart(doc([
+    { id: 's16071_p_sk', kind: 'sketch', profile: 'rectangle', min: [-24.180520549416542 / 2, -26.440223217010498 / 2], max: [24.180520549416542 / 2, 26.440223217010498 / 2] },
+    { id: 's16071_p', kind: 'extrude', sketch: 's16071_p_sk', height: 14.402652518358082, from: -14.402652518358082 / 2 },
+  ])).outputs[0].brep;
+  const sp = 7.850927912862971;
+  const d = [-0.18180842185392976, 0.9454690339043736, -0.6081265425309539];
+  const dl = Math.hypot(...d);
+  const baseTool = evaluateCadPart(doc([
+    { id: 's16071_t0_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 2.59335681470111 },
+    { id: 's16071_t0', kind: 'extrude', sketch: 's16071_t0_sk', height: 26.665298875421286, from: -26.665298875421286 / 2 },
+  ])).outputs[0].brep;
+  for (let k = 0; k < 2; k++) {
+    const s = ((k - 0.5) * sp) / dl;
+    const inst = ensureNames(transformBrep(baseTool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [s * d[0], s * d[1], s * d[2]] }));
+    body = ensureNames(booleanAnalytic(body, inst, 'difference'));
+  }
+  body = ensureNames(transformBrep(body, { matrix: rotMat([-0.5725564470732525, 0.765745711779195, 0.29293791118021595], 0.5238847322711099), offset: [0, 0, 0] }));
+  assert.equal(body.faces.length, 10);
+
+  const t0 = performance.now();
+  const shOpen = shellSolidResilient(body, { thicknessMM: 1.5, openFaces: [body.faces[0].name] });
+  const openMs = performance.now() - t0;
+
+  assert.ok(openMs < 5000, `seed=16071 open shellSolidResilient took ${openMs.toFixed(0)}ms (expected < 5000ms; previously >26000ms)`);
+  assert.equal(shOpen.strictValid, true);
+  assert.equal(checkBrep(shOpen.brep, { strict: true }).valid, true);
+  assert.equal(shOpen.brep.shells.length, 1);
+  assert.equal(shOpen.brep.faces.length, 17);
+  assert.ok(shOpen.shelledVolumeMM3 > 3000 && shOpen.shelledVolumeMM3 < 4600, `unexpected open shelled volume ${shOpen.shelledVolumeMM3}`);
+
+  const t1 = performance.now();
+  const shClosed = shellSolidResilient(body, { thicknessMM: 1.5 });
+  const closedMs = performance.now() - t1;
+
+  assert.ok(closedMs < 5000, `seed=16071 closed shellSolidResilient took ${closedMs.toFixed(0)}ms (expected < 5000ms; previously >26000ms)`);
+  assert.equal(shClosed.strictValid, true);
+  assert.equal(checkBrep(shClosed.brep, { strict: true }).valid, true);
+  assert.equal(shClosed.brep.shells.length, 2);
+  assert.equal(shClosed.brep.faces.length, 18);
+  assert.ok(Math.abs(shClosed.shelledVolumeMM3 - 4081.2671) < 1e-2, `unexpected closed shelled volume ${shClosed.shelledVolumeMM3}`);
 });

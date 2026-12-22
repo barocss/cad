@@ -138,24 +138,61 @@ export function writeNamedCoordinateSystems(
 
 /** Decodes STEP Part 21 string escape sequences (`\X4\...\X0\`, `\X2\...\X0\`, `\X\xx`, `''`, `\\`). */
 export function decodeStepPart21String(raw: string): string {
-  let out = raw;
-  out = out.replace(/\\X4\\([0-9A-Fa-f]+)\\X0\\/g, (_, hex: string) => {
-    let chars = '';
-    for (let i = 0; i + 8 <= hex.length; i += 8) {
-      const cp = parseInt(hex.slice(i, i + 8), 16);
-      if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) chars += String.fromCodePoint(cp);
+  if (!raw.includes('\\') && !raw.includes("''")) return raw;
+  const n = raw.length;
+  let out = '';
+  let i = 0;
+  while (i < n) {
+    const ch = raw[i];
+    if (ch === "'" && i + 1 < n && raw[i + 1] === "'") {
+      out += "'";
+      i += 2;
+      continue;
     }
-    return chars;
-  });
-  out = out.replace(/\\X2\\([0-9A-Fa-f]+)\\X0\\/g, (_, hex: string) => {
-    let chars = '';
-    for (let i = 0; i + 4 <= hex.length; i += 4) {
-      const cu = parseInt(hex.slice(i, i + 4), 16);
-      if (Number.isFinite(cu)) chars += String.fromCharCode(cu);
+    if (ch === '\\') {
+      if (i + 1 < n && raw[i + 1] === '\\') {
+        out += '\\';
+        i += 2;
+        continue;
+      }
+      if (raw.startsWith('\\X4\\', i)) {
+        const end = raw.indexOf('\\X0\\', i + 4);
+        if (end > i + 4) {
+          const hex = raw.slice(i + 4, end);
+          if (/^[0-9A-Fa-f]+$/.test(hex)) {
+            for (let j = 0; j + 8 <= hex.length; j += 8) {
+              const cp = parseInt(hex.slice(j, j + 8), 16);
+              if (Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff) out += String.fromCodePoint(cp);
+            }
+            i = end + 4;
+            continue;
+          }
+        }
+      } else if (raw.startsWith('\\X2\\', i)) {
+        const end = raw.indexOf('\\X0\\', i + 4);
+        if (end > i + 4) {
+          const hex = raw.slice(i + 4, end);
+          if (/^[0-9A-Fa-f]+$/.test(hex)) {
+            for (let j = 0; j + 4 <= hex.length; j += 4) {
+              const cu = parseInt(hex.slice(j, j + 4), 16);
+              if (Number.isFinite(cu)) out += String.fromCharCode(cu);
+            }
+            i = end + 4;
+            continue;
+          }
+        }
+      } else if (raw.startsWith('\\X\\', i) && i + 5 <= n) {
+        const hex = raw.slice(i + 3, i + 5);
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          out += String.fromCharCode(parseInt(hex, 16));
+          i += 5;
+          continue;
+        }
+      }
     }
-    return chars;
-  });
-  out = out.replace(/\\X\\([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    out += ch;
+    i++;
+  }
   return out;
 }
 

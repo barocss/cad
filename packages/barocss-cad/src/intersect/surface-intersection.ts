@@ -1042,26 +1042,45 @@ export function intersectPatches(A: Patch, B: Patch, options: {
   // Adaptive local subdivision seeding (#1543): catch small sub-cell loops missed by the coarse grid.
   if (options.adaptiveSeeds) {
     const maxSubDepth = 4;
+    type SdSample = { readonly uvQ: XY; readonly sd: number; readonly inQ: boolean };
     const subdivideForSeeds = (P: Patch, GP: FlatPatchGrid, Q: Patch, GQ: FlatPatchGrid, pIsA: boolean): void => {
       const qMin = GQ.min, qMax = GQ.max;
-      const evalSd = (p: Point, qSeed: XY): { uvQ: XY; sd: number; inQ: boolean } => {
+      let subCellsLeft = Math.max(4096, n * n * 12);
+      const evalSd = (p: Point, qSeed: XY): SdSample => {
         const uvQ = project(Q, p, qSeed, scratch);
-        const q3 = Q.at(uvQ);
-        const nQ = normalOf(Q, uvQ, scratch);
-        return { uvQ, sd: dot(sub(p, q3), nQ), inQ: inside(Q, uvQ, 0.05) };
+        const normD = scratch.normD;
+        derivativesInto(Q, uvQ[0], uvQ[1], normD, scratch);
+        const dux = normD[3], duy = normD[4], duz = normD[5];
+        const dvx = normD[6], dvy = normD[7], dvz = normD[8];
+        const nx = duy * dvz - duz * dvy;
+        const ny = duz * dvx - dux * dvz;
+        const nz = dux * dvy - duy * dvx;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        const sd = ((p[0] - normD[0]) * nx + (p[1] - normD[1]) * ny + (p[2] - normD[2]) * nz) / nLen;
+        return { uvQ, sd, inQ: inside(Q, uvQ, 0.05) };
       };
-      const probeCell = (u0: number, v0: number, u1: number, v1: number, p00: Point, p10: Point, p11: Point, p01: Point, depth: number): void => {
+      const probeCell = (
+        u0: number, v0: number, u1: number, v1: number,
+        p00: Point, p10: Point, p11: Point, p01: Point,
+        depth: number,
+        c00?: SdSample, c10?: SdSample, c11?: SdSample, c01?: SdSample,
+      ): void => {
+        if (subCellsLeft <= 0) return;
         const cMinX = Math.min(p00[0], p10[0], p11[0], p01[0]), cMaxX = Math.max(p00[0], p10[0], p11[0], p01[0]);
         const cMinY = Math.min(p00[1], p10[1], p11[1], p01[1]), cMaxY = Math.max(p00[1], p10[1], p11[1], p01[1]);
         const cMinZ = Math.min(p00[2], p10[2], p11[2], p01[2]), cMaxZ = Math.max(p00[2], p10[2], p11[2], p01[2]);
         const diag = Math.hypot(cMaxX - cMinX, cMaxY - cMinY, cMaxZ - cMinZ);
         const pad = Math.max(diag, tol);
         if (cMaxX + pad < qMin[0] || cMinX - pad > qMax[0] || cMaxY + pad < qMin[1] || cMinY - pad > qMax[1] || cMaxZ + pad < qMin[2] || cMinZ - pad > qMax[2]) return;
+        subCellsLeft--;
         const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1);
         const pc = P.at([um, vm]);
-        const qSeed = nearestGridUV(GQ, pc);
+        const qSeed = c00 ? c00.uvQ : nearestGridUV(GQ, pc);
         const sc = evalSd(pc, qSeed);
-        const s00 = evalSd(p00, sc.uvQ), s10 = evalSd(p10, sc.uvQ), s11 = evalSd(p11, sc.uvQ), s01 = evalSd(p01, sc.uvQ);
+        const s00 = c00 ?? evalSd(p00, sc.uvQ);
+        const s10 = c10 ?? evalSd(p10, sc.uvQ);
+        const s11 = c11 ?? evalSd(p11, sc.uvQ);
+        const s01 = c01 ?? evalSd(p01, sc.uvQ);
         const samples: { uvP: XY; p: Point; sd: number; uvQ: XY; inQ: boolean }[] = [
           { uvP: [u0, v0], p: p00, ...s00 },
           { uvP: [u1, v0], p: p10, ...s10 },
@@ -1098,7 +1117,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
           raw.push(pIsA ? { x: xCross, ua: uvP, ub: uvQ } : { x: xCross, ua: uvQ, ub: uvP });
           return;
         }
-        if (depth >= maxSubDepth || minAbsSd > 2 * pad) return;
+        if (depth >= maxSubDepth || minAbsSd > 2 * pad || subCellsLeft <= 0) return;
         const avgCorner: Point = [
           0.25 * (p00[0] + p10[0] + p11[0] + p01[0]),
           0.25 * (p00[1] + p10[1] + p11[1] + p01[1]),
@@ -1107,10 +1126,11 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         const flatness = len(sub(pc, avgCorner));
         if (depth >= 1 && flatness <= 1e-4 * pad) return;
         const pm0 = P.at([um, v0]), pm1 = P.at([um, v1]), p0m = P.at([u0, vm]), p1m = P.at([u1, vm]);
-        probeCell(u0, v0, um, vm, p00, pm0, pc, p0m, depth + 1);
-        probeCell(um, v0, u1, vm, pm0, p10, p1m, pc, depth + 1);
-        probeCell(um, vm, u1, v1, pc, p1m, p11, pm1, depth + 1);
-        probeCell(u0, vm, um, v1, p0m, pc, pm1, p01, depth + 1);
+        const sm0 = evalSd(pm0, sc.uvQ), sm1 = evalSd(pm1, sc.uvQ), s0m = evalSd(p0m, sc.uvQ), s1m = evalSd(p1m, sc.uvQ);
+        probeCell(u0, v0, um, vm, p00, pm0, pc, p0m, depth + 1, s00, sm0, sc, s0m);
+        probeCell(um, v0, u1, vm, pm0, p10, p1m, pc, depth + 1, sm0, s10, s1m, sc);
+        probeCell(um, vm, u1, v1, pc, p1m, p11, pm1, depth + 1, sc, s1m, s11, sm1);
+        probeCell(u0, vm, um, v1, p0m, pc, pm1, p01, depth + 1, s0m, sc, sm1, s01);
       };
       const data = GP.data, stride = (n + 1) * 5;
       for (let i = 0; i < n; i++) {

@@ -436,9 +436,9 @@ function checkClosedShellEdgeOnFaceSelfTouch(
       readonly minX: number; readonly minY: number; readonly minZ: number;
       readonly maxX: number; readonly maxY: number; readonly maxZ: number;
       readonly edgeIds: Set<string>;
-      readonly outer: XY[];
-      readonly inners: XY[][];
-      readonly innerBoxes: Float64Array;
+      outer: XY[] | null;
+      inners: XY[][] | null;
+      innerBoxes: Float64Array | null;
     };
 
     const planarFaces: PlanarFaceInfo[] = [];
@@ -501,10 +501,48 @@ function checkClosedShellEdgeOnFaceSelfTouch(
 
       let minX = Infinity, minY = Infinity, minZ = Infinity;
       let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      let hasCurvedTrim = false;
+      let hasOuterLoop = false;
+
+      // Conservative 3D AABB from NURBS curve control points (convex hull property):
+      // avoids sampling every curved hole loop at 32 steps when no non-incident edge is coplanar (#5040).
+      for (let li = 0; li < f.loops.length; li++) {
+        const lp = maps.loops.get(f.loops[li]);
+        if (!lp) continue;
+        if (lp.kind === 'outer') hasOuterLoop = true;
+        for (let ci = 0; ci < lp.coedges.length; ci++) {
+          const ce = maps.coedges.get(lp.coedges[ci]);
+          const e = ce ? maps.edges.get(ce.edge) : undefined;
+          if (!e) continue;
+          const c = e.curve;
+          if (!(c.degree <= 1 && c.controlPoints.length <= 2)) hasCurvedTrim = true;
+          for (let cpi = 0; cpi < c.controlPoints.length; cpi++) {
+            const cp = c.controlPoints[cpi];
+            if (cp[0] < minX) minX = cp[0]; if (cp[0] > maxX) maxX = cp[0];
+            if (cp[1] < minY) minY = cp[1]; if (cp[1] > maxY) maxY = cp[1];
+            if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
+          }
+        }
+      }
+      if (hasOuterLoop && minX <= maxX) {
+        planarFaces.push({
+          face: f, faceId: f.id, hasCurvedTrim, origin, normal, uAxis, vAxis,
+          tol: maxFaceEdgeTol > 0 ? maxFaceEdgeTol : 1e-6,
+          minX, minY, minZ, maxX, maxY, maxZ, edgeIds,
+          outer: null, inners: null, innerBoxes: null,
+        });
+      }
+    }
+
+    if (!planarFaces.length) continue;
+
+    const ensureFaceLoops = (pf: PlanarFaceInfo): { outer: XY[]; inners: XY[][]; innerBoxes: Float64Array } => {
+      if (pf.outer !== null && pf.inners !== null && pf.innerBoxes !== null) {
+        return { outer: pf.outer, inners: pf.inners, innerBoxes: pf.innerBoxes };
+      }
       let outer: XY[] = [];
       const inners: XY[][] = [];
-      let hasCurvedTrim = false;
-
+      const { face: f, origin, uAxis, vAxis } = pf;
       for (let li = 0; li < f.loops.length; li++) {
         const lp = maps.loops.get(f.loops[li]);
         if (!lp) continue;
@@ -515,15 +553,6 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           if (!e) continue;
           const c = e.curve;
           const isLine = c.degree <= 1 && c.controlPoints.length <= 2;
-          if (!isLine) {
-            hasCurvedTrim = true;
-            for (let cpi = 0; cpi < c.controlPoints.length; cpi++) {
-              const cp = c.controlPoints[cpi];
-              if (cp[0] < minX) minX = cp[0]; if (cp[0] > maxX) maxX = cp[0];
-              if (cp[1] < minY) minY = cp[1]; if (cp[1] > maxY) maxY = cp[1];
-              if (cp[2] < minZ) minZ = cp[2]; if (cp[2] > maxZ) maxZ = cp[2];
-            }
-          }
           const steps = isLine ? 1 : 32;
           let fallbackEv: ((t: number) => Point) | undefined;
           let t0 = 0, t1 = 1;
@@ -535,9 +564,6 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           for (let k = 0; k < steps; k++) {
             const frac = forward ? k / steps : 1 - k / steps;
             const pt = fallbackEv ? fallbackEv(t0 + (t1 - t0) * frac) : evalClampedFast(c, frac);
-            if (pt[0] < minX) minX = pt[0]; if (pt[0] > maxX) maxX = pt[0];
-            if (pt[1] < minY) minY = pt[1]; if (pt[1] > maxY) maxY = pt[1];
-            if (pt[2] < minZ) minZ = pt[2]; if (pt[2] > maxZ) maxZ = pt[2];
             const dx = pt[0] - origin[0], dy = pt[1] - origin[1], dz = pt[2] - origin[2];
             poly.push([
               dx * uAxis[0] + dy * uAxis[1] + dz * uAxis[2],
@@ -550,28 +576,23 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           else inners.push(poly);
         }
       }
-      if (outer.length >= 3) {
-        const innerBoxes = new Float64Array(inners.length * 4);
-        for (let hi = 0; hi < inners.length; hi++) {
-          const hp = inners[hi];
-          let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
-          for (let pi = 0; pi < hp.length; pi++) {
-            const u = hp[pi][0], v = hp[pi][1];
-            if (u < u0) u0 = u; if (u > u1) u1 = u;
-            if (v < v0) v0 = v; if (v > v1) v1 = v;
-          }
-          const off = hi * 4;
-          innerBoxes[off] = u0; innerBoxes[off + 1] = v0; innerBoxes[off + 2] = u1; innerBoxes[off + 3] = v1;
+      const innerBoxes = new Float64Array(inners.length * 4);
+      for (let hi = 0; hi < inners.length; hi++) {
+        const hp = inners[hi];
+        let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+        for (let pi = 0; pi < hp.length; pi++) {
+          const u = hp[pi][0], v = hp[pi][1];
+          if (u < u0) u0 = u; if (u > u1) u1 = u;
+          if (v < v0) v0 = v; if (v > v1) v1 = v;
         }
-        planarFaces.push({
-          face: f, faceId: f.id, hasCurvedTrim, origin, normal, uAxis, vAxis,
-          tol: maxFaceEdgeTol > 0 ? maxFaceEdgeTol : 1e-6,
-          minX, minY, minZ, maxX, maxY, maxZ, edgeIds, outer, inners, innerBoxes,
-        });
+        const off = hi * 4;
+        innerBoxes[off] = u0; innerBoxes[off + 1] = v0; innerBoxes[off + 2] = u1; innerBoxes[off + 3] = v1;
       }
-    }
-
-    if (!planarFaces.length) continue;
+      pf.outer = outer;
+      pf.inners = inners;
+      pf.innerBoxes = innerBoxes;
+      return { outer, inners, innerBoxes };
+    };
 
     const pointInPoly2D = (px: number, py: number, poly: readonly XY[]): boolean => {
       let inside = false;
@@ -655,7 +676,7 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           else fineInners.push(poly);
         }
       }
-      return { outer: fineOuter.length >= 3 ? fineOuter : pf.outer, inners: fineInners };
+      return { outer: fineOuter.length >= 3 ? fineOuter : ensureFaceLoops(pf).outer, inners: fineInners };
     };
 
     for (const e of shellEdges.values()) {
@@ -692,14 +713,16 @@ function checkClosedShellEdgeOnFaceSelfTouch(
           }
           continue;
         }
-        if (minDistSqToPoly2D(mu, mv, pf.outer) <= bndTolSq) continue;
-        if (!pointInPoly2D(mu, mv, pf.outer)) continue;
+        const loops2d = ensureFaceLoops(pf);
+        if (loops2d.outer.length < 3) continue;
+        if (minDistSqToPoly2D(mu, mv, loops2d.outer) <= bndTolSq) continue;
+        if (!pointInPoly2D(mu, mv, loops2d.outer)) continue;
         let inHole = false;
-        const ib = pf.innerBoxes;
-        for (let hi = 0; hi < pf.inners.length; hi++) {
+        const ib = loops2d.innerBoxes;
+        for (let hi = 0; hi < loops2d.inners.length; hi++) {
           const off = hi * 4;
           if (mu < ib[off] - bndTol || mu > ib[off + 2] + bndTol || mv < ib[off + 1] - bndTol || mv > ib[off + 3] + bndTol) continue;
-          if (minDistSqToPoly2D(mu, mv, pf.inners[hi]) <= bndTolSq || pointInPoly2D(mu, mv, pf.inners[hi])) {
+          if (minDistSqToPoly2D(mu, mv, loops2d.inners[hi]) <= bndTolSq || pointInPoly2D(mu, mv, loops2d.inners[hi])) {
             inHole = true;
             break;
           }
