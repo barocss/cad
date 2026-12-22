@@ -13,7 +13,7 @@ import { alignDocumentProblem } from './alignRecipe';
 import { faceEndExtrudeHeight, faceEndExtrudeProblem } from './faceEndExtrude';
 import { throughCutHeight, throughCutProblem } from './throughCut';
 import { regionExtrudeProblem, resolveExtrudeRegion } from './regionExtrude';
-import { extractSketchRegionNode, normalizedNodeRegions } from './sketchRegions';
+import { extractSketchRegionNode, normalizedNodeRegions } from './regionExtrude';
 import { linearSpanPatternProblem } from './linearSpanPattern';
 import { assertJoinedBossPattern } from './joinedBossPattern';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';

@@ -30,7 +30,7 @@ import { lookKey, rootOf } from './lookKey';
 import { refusal } from '../engine/refusal';
 import { sketchEdgeSelectionMidpoint, type SketchEdgeSource } from '../engine/sketchEdgeExtract';
 import { captureExtrudeRegion, resolveExtrudeRegion } from '../engine/regionExtrude';
-import { extractSketchRegionNode } from '../engine/sketchRegions';
+import { extractSketchRegionNode } from '../engine/regionExtrude';
 import { isFaceEndExtrudeSketch } from '../engine/faceEndExtrude';
 import { currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
 import { throughCutPlane, throughCutSide } from '../engine/throughCut';
