@@ -4,6 +4,14 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.84] - 2026-12-23
+
+### Performance
+- **5.39× Faster SubD-to-NURBS Conversion** (#5089, #5091): Pre-validated zero-alloc `PreparedSurfaceEval` (`surfaceEvaluatorInto`/`surfaceD1Into`), shared per-batch continuity indexing, and O(1) strip-neighbor lookup cut `cube_384f` from `12,011 ms → 2,226 ms` (5.39×), `torus_384f` from `12,224 ms → 2,374 ms` (5.15×), and `cube_96f` from `2,926 ms → 696 ms` (4.20×).
+
+### Fixed
+- **Revolved Cone-Rim Fillet `STITCH_OPEN_EDGE` Fix** (#5090, #5091): Relaxed planar-annulus and cylindrical-wall classification threshold in `brep/revolve.ts` from `1e-12` to `1e-8 * Math.max(1, ...)` so sub-nanoradian axis drift no longer triggers degenerate cones and SSI fragmentation (`seed=22151` now completes in `1,297 ms` with strict B-Rep validity).
+
 ## [0.5.83] - 2026-12-23
 
 ### Fixed
