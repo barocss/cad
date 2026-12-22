@@ -197,15 +197,30 @@ export function analyzeCurvatureCollapse(
     const collapseKind: CurvatureCollapseKind =
       !Number.isFinite(rem) || rem >= SLIVER_BAND_MM
         ? 'healthy'
-        : rem > 0
+        : rem > 1e-7
           ? 'sliver-collapse'
           : 'full-collapse';
 
     const neighbors = [...(adj.get(fr.faceId) ?? [])];
+    const faceObj = faceById.get(fr.faceId);
     const supportNames: string[] = [];
     for (const nid of neighbors) {
       const nf = faceById.get(nid);
-      if (!nf || isFaceOpen(nf, openSet)) continue;
+      if (!nf) continue;
+      if (isFaceOpen(nf, openSet)) {
+        // An open planar face meeting a fillet cylinder (axis ⟂ normal) or torus (axis ∥ normal)
+        // smoothly acts as the second boundary support for a collapsing rim blend.
+        const na = nf.analytic;
+        const fa = faceObj?.analytic;
+        if (na?.kind === 'plane' && fa) {
+          const isSmoothOpenCyl = fa.kind === 'cylinder' && Math.abs(dot(na.normal, fa.axis)) < 1e-3;
+          const isSmoothOpenTorus = fa.kind === 'torus' && Math.abs(dot(na.normal, fa.axis)) > 1 - 1e-3;
+          if (isSmoothOpenCyl || isSmoothOpenTorus) {
+            supportNames.push(nf.name ?? nf.id);
+          }
+        }
+        continue;
+      }
       const nRep = reportByFaceId.get(nid);
       if (!nRep) continue;
       const nRem = Number.isFinite(nRep.minInwardCurvatureRadiusMM)

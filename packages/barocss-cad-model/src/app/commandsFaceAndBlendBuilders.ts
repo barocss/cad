@@ -3,7 +3,7 @@ import { parseThreadToleranceClass } from '@barocss/cad';
 import { fastenerSizesOf } from '../engine/fastenerSizeRows';
 import type { Axis, FilletSection, StudioDoc } from '../doc/types';
 import { leafBodies, withNode } from '../doc/graph';
-import { isEarlierHoleFeaturePatternSource, isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem } from '../doc/validate';
+import { isEarlierFeaturePatternSource, isFeaturePatternTargetKind, rectangularFeaturePatternSourceProblem, resolveFeaturePatternSourceFromNames, resolvePickedFeaturePatternSource } from '../doc/validate';
 import type { BodyResult } from '../engine/evaluate';
 import { circularFilletPair, closedCircularFilletPair } from './circularFilletPair';
 import { closedFilletDragLimit } from '../engine/nativeFilletTorus';
@@ -12,40 +12,37 @@ import { oneBody, refOf } from './bodyRef';
 import { ELLIPSE_SIDE_EDGE_REFUSAL, ellipseSideEdge } from '../sketch/ellipse';
 import { roundFaceAxis } from './measure';
 import { clampThinWallEdgeSize, qualifyDraftFaces } from './commandQualification';
-import { featureId, nodeIndexOf } from '../doc/ids';
+import { featureId } from '../doc/ids';
 import { coded, refusal } from '../engine/refusal';
 import { decodeDraftPullValue, draftBodyEnd, draftPullUnit, originalCylinderDraftSelection, type DraftPullValue, type DraftPullVector } from './draftInputs';
 import type { Vec3 as V3 } from '../doc/refTypes';
 import { type FaceSel, type Ctx, type Values, type Command, type HandleSpec, ok, rectangularCutSource } from './commandsTypesAndContext';
 
-/** Resolve an earlier hole/blind-drill-hole source from either `ctx.rectangularCutSource` or a picked hole face/edge on the active body. */
-export function resolvedFeaturePatternSource(ctx: Ctx, parent: typeof refOf extends (b: BodyResult) => infer R ? R : never, allowEarlierHole = false) {
+/** Resolve an earlier hole, union raised boss, or detail source from either `ctx.rectangularCutSource` or a picked 3D face/edge on the active body. */
+export function resolvedFeaturePatternSource(ctx: Ctx, parent: typeof refOf extends (b: BodyResult) => infer R ? R : never, allowEarlierGeneral = false) {
   const explicit = rectangularCutSource(ctx, parent);
-  if (explicit || !allowEarlierHole) return explicit;
+  if (explicit) {
+    if (!allowEarlierGeneral) return explicit;
+    if (isEarlierFeaturePatternSource(explicit, parent, ctx.doc.nodes)) return explicit;
+    return resolvePickedFeaturePatternSource(explicit.node, parent, ctx.doc.nodes) ?? explicit;
+  }
+  if (!allowEarlierGeneral) return undefined;
   const sel = ctx.selection;
   const face = sel.faces.length === 1 && !sel.edges.length ? ctx.bodies[sel.faces[0].body]?.mesh.faces[sel.faces[0].face] : undefined;
   const edge = sel.edges.length === 1 && !sel.faces.length ? ctx.bodies[sel.edges[0].body]?.mesh.edges[sel.edges[0].edge] : undefined;
   const names = face ? face.name.split('+') : edge ? edge.names.flatMap(n => n.split('|')) : [];
-  const owners = names.flatMap(n => {
-    const m = /^(n\d+)\./.exec(n);
-    const idx = m ? nodeIndexOf(ctx.doc.nodes, m[1]) : -1;
-    return idx >= 0 ? [idx] : [];
-  });
-  if (!owners.length) return undefined;
-  const owner = Math.max(...owners);
-  if (owner >= parent.node) return undefined;
-  const candidate = { node: owner, side: 'solid' as const };
-  return isEarlierHoleFeaturePatternSource(candidate, parent, ctx.doc.nodes) ? candidate : undefined;
+  if (!names.length) return undefined;
+  return resolveFeaturePatternSourceFromNames(names, parent, ctx.doc.nodes);
 }
 
-/** A feature pattern follows the active cut, hole, union boss, or detail producer (or an earlier picked hole), never an older body or direct geometry. */
-function linearCutProblem(ctx: Ctx, allowEarlierHole = false) {
+/** A feature pattern follows the active cut, hole, union boss, or detail producer (or an earlier picked hole/boss/detail), never an older body or direct geometry. */
+function linearCutProblem(ctx: Ctx, allowEarlierGeneral = false) {
   if (ctx.direct?.length) return refusal('DIRECT_PICK', 'Select one solid feature result, not a direct curve or surface.');
   const body = oneBody(ctx);
   if (!body) return refusal('ONE_BODY', 'Select one feature result to repeat.');
   const parent = refOf(body), node = ctx.doc.nodes[parent.node];
-  const source = resolvedFeaturePatternSource(ctx, parent, allowEarlierHole);
-  if (source && allowEarlierHole && isEarlierHoleFeaturePatternSource(source, parent, ctx.doc.nodes)) {
+  const source = resolvedFeaturePatternSource(ctx, parent, allowEarlierGeneral);
+  if (source && allowEarlierGeneral && isEarlierFeaturePatternSource(source, parent, ctx.doc.nodes)) {
     return null;
   }
   if (parent.side !== 'solid' || !node || !isFeaturePatternTargetKind(node.kind) || node.suppressed || !leafBodies(ctx.doc.nodes).some(r => r.node === parent.node && r.side === parent.side))
@@ -53,11 +50,11 @@ function linearCutProblem(ctx: Ctx, allowEarlierHole = false) {
   return null;
 }
 
-export function priorRectangularCutProblem(ctx: Ctx, label: string, allowEarlierHole = false) {
-  const current = linearCutProblem(ctx, allowEarlierHole); if (current) return current;
+export function priorRectangularCutProblem(ctx: Ctx, label: string, allowEarlierGeneral = false) {
+  const current = linearCutProblem(ctx, allowEarlierGeneral); if (current) return current;
   const parent = refOf(oneBody(ctx)!);
-  const source = resolvedFeaturePatternSource(ctx, parent, allowEarlierHole);
-  const why = rectangularFeaturePatternSourceProblem(source, parent, ctx.doc.nodes, label, allowEarlierHole);
+  const source = resolvedFeaturePatternSource(ctx, parent, allowEarlierGeneral);
+  const why = rectangularFeaturePatternSourceProblem(source, parent, ctx.doc.nodes, label, allowEarlierGeneral);
   return why ? coded('BAD_REFERENCE', why) : null;
 }
 

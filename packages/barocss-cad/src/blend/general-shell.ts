@@ -502,6 +502,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
     refuse(`[SHELL_WALL_UNION] shelling a solid with ${shapes.size} analytic wall slabs exceeds the interactive slab-union limit (${MAX_GENERAL_SHELL_SLABS}); simplify or shell before adding fine faceted/biarc detail`);
   }
   const meets = edgeMeets(body, shapes);
+  const allMeets = open.size > 0 ? edgeMeets(body, allShapes) : meets;
   const facesOfEdge = new Map<string, BrepFace[]>();
   for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) {
     const eid = coedges.get(cid)!.edge;
@@ -585,7 +586,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
   /** A face's loops as point chains, each coedge as its curve in its direction (and its edge). */
   const usesOf = (f: BrepFace) => f.loops.map(lid => { const l = loops.get(lid)!; return { outer: l.kind === 'outer', uses: l.coedges.map(cid => { const c = coedges.get(cid)!; return { curve: edges.get(c.edge)!.curve, forward: c.sense === 'forward', edge: c.edge }; }) }; });
   const ends = (u: { curve: Curve; forward: boolean }) => { const [t0, t1] = curveDomain(u.curve), a = evaluateCurve(u.curve, t0), b = evaluateCurve(u.curve, t1), m = evaluateCurve(u.curve, (t0 + t1) / 2); return u.forward ? { s: a, m, e: b } : { s: b, m, e: a }; };
-  const stops = (edge: string) => stopsAt(meets.get(edge), join);
+  const stops = (edge: string) => stopsAt(meets.get(edge), join) || allMeets.get(edge)?.kind === 'smooth';
   const slabs: Brep[] = [], revolutions: { R: Revolution; face: BrepFace; name: string; sh: Shape }[] = [];
   let usedObliqueGeometry = false;
   // Faces on one plane (or one cylinder) — a face split by an earlier Boolean — share one slab.
@@ -802,6 +803,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
       if (tag !== undefined) {
         const m = meets.get(tag);
         if (m) return growthAcross(m, t, join);
+        if (allMeets.get(tag)?.kind === 'smooth') return 0;
         // Opened edge meeting a non-bounding drafted plane obliquely: grow enough for the inner offset to reach the opening.
         const adj = facesOfEdge.get(tag)?.find(g => isOpenFace(g, open));
         if (adj) {

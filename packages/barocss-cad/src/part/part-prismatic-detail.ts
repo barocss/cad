@@ -1,5 +1,5 @@
 // Prismatic detail operation cases, moved unchanged from part-model.ts. Shared geometry/state stays with its owner.
-import { profileRelief, type ReliefSketch } from '../features/profile-relief.js';
+import { profileReliefWithTool, type ReliefSketch } from '../features/profile-relief.js';
 import { checkBrep, type Brep } from '../brep/brep-core.js';
 import type { PrismaticSolid } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
@@ -16,7 +16,6 @@ interface PrismaticDetailHelpers {
   readonly empty: (s: Solid) => boolean;
   readonly exactVolume: (s: Solid) => number;
 }
-const one = (s: Solid): Result => ({ kind: 'solid', parts: [{ solid: s }] });
 
 /** Resolve the same inputs now and return the same deferred operation closure. */
 export function prismaticDetailOperation(f: CadPartFeature & Record<string, unknown>, t: Tools, k: PrismaticDetailHelpers): () => Result {
@@ -62,7 +61,13 @@ export function prismaticDetailOperation(f: CadPartFeature & Record<string, unkn
         if (sketch.kind !== 'sketch') fail('REFERENCE', 'profile relief component references must name sketches');
         sketches.push(sketch as Extract<Result, { kind: 'sketch' }>);
       }
-      return () => one({ kind: 'upright', solid: profileRelief((source as Extract<Solid, { kind: 'upright' }>).solid, brepOf(target[0], at), face as string, sketches, depth, mode as 'emboss' | 'engrave', f.clearance as number | undefined, at, fail) });
+      return () => {
+        const { solid, tool } = profileReliefWithTool((source as Extract<Solid, { kind: 'upright' }>).solid, brepOf(target[0], at), face as string, sketches, depth, mode as 'emboss' | 'engrave', f.clearance as number | undefined, at, fail);
+        return {
+          kind: 'solid',
+          parts: [{ solid: { kind: 'upright', solid }, patternSteps: [{ op: mode === 'emboss' ? 'union' : 'difference', solid: { kind: 'upright', solid: tool } }] }],
+        };
+      };
     }
     case 'rectangular-relief': {
       const target = solids(f.target, 'target'), min = xy(f.min as CadPartPoint2, 'min'), max = xy(f.max as CadPartPoint2, 'max'), depth = dim(f.depth as CadPartDim, 'depth', true), mode = f.mode;

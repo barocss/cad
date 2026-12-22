@@ -434,6 +434,11 @@ function sectionBoundary(regions: readonly CurveRegion2[], ctx: Context): Bounda
 }
 /** Bounded support on one selected cap. `requested` is additional clearance above native policy, default zero. */
 export function profileRelief(source: PrismaticSolid, sourceBrep: Brep, face: string, sketches: readonly ReliefSketch[], depth: number, mode: 'emboss' | 'engrave', requested: number | undefined, id: string, fail: Fail): PrismaticSolid {
+  return profileReliefWithTool(source, sourceBrep, face, sketches, depth, mode, requested, id, fail).solid;
+}
+
+/** Bounded support on one selected cap, also returning the relief tool solid for feature patterning. */
+export function profileReliefWithTool(source: PrismaticSolid, sourceBrep: Brep, face: string, sketches: readonly ReliefSketch[], depth: number, mode: 'emboss' | 'engrave', requested: number | undefined, id: string, fail: Fail): { readonly solid: PrismaticSolid; readonly tool: PrismaticSolid } {
   const ctx = new Context(fail), q = ctx.q;
   if (source.slabs.length !== 1) fail('CAPABILITY', 'profile relief requires one line-only upright slab');
   if (mode !== 'emboss' && mode !== 'engrave') fail('INPUT', 'profile relief mode must be emboss or engrave');
@@ -522,5 +527,6 @@ export function profileRelief(source: PrismaticSolid, sourceBrep: Brep, face: st
   const bound = q.add(q.add(before.error, after.error), q.add(levelError, subtractionError)), allowed = q.mul(totalArea, q.from(tolerance));
   if (!(Number.isFinite(delta) && delta > 0) || q.compare(bound, allowed) > 0 || q.compare(bound, intended) >= 0 || q.compare(geometricChange, q.mul(totalArea, effective)) !== 0) fail('GEOMETRY', 'profile relief mass error cannot be bounded by ink area times the existing linear policy');
   ctx.finish(q);
-  return result;
+  const tool: PrismaticSolid = { kind: 'prismatic-solid', slabs: [{ z0: bottom, z1: top, regions }], caps };
+  return { solid: result, tool };
 }
