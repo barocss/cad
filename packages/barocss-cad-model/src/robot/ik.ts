@@ -69,8 +69,14 @@ function symmetricEigenvalues(n: number, out: Float64Array): void {
 }
 
 // ——— the problem: its Jacobian and error at q
-interface Problem { tree: JointTree; path: Joint[]; keys: string[]; link: string; tool: readonly number[]; target: Motion; xs: [number, number, number]; /** 6: the pose; 3: the position only. */ rows: number }
-const J = new Float64Array(36), ERR = new Float64Array(6), EIG = new Float64Array(6);
+interface Problem { tree: JointTree; path: Joint[]; keys: string[]; scales: number[]; link: string; tool: readonly number[]; target: Motion; xs: [number, number, number]; /** 6: the pose; 3: the position only. */ rows: number }
+const scalesOf = (tree: JointTree, keys: readonly string[]): number[] => keys.map(key => tree.joints.find(j => j.key === key)?.type === 'prismatic' ? 1000 : 1);
+let J = new Float64Array(36), DQ = new Float64Array(6 * 8);
+const ERR = new Float64Array(6), EIG = new Float64Array(6);
+function ensureScratch(n: number): void {
+  if (J.length < 6 * n) J = new Float64Array(6 * n);
+  if (DQ.length < n) DQ = new Float64Array(n);
+}
 /** Rotation vector of R* Rᵀ (radians), into ERR[3..5]: the turn still to make. */
 function rotationError(Rt: Float64Array, R: Float64Array): number {
   // (M = Rt · Rᵀ.)
@@ -94,7 +100,7 @@ function evaluateAt(p: Problem, q: Readonly<Record<string, number>>, jac: boolea
   ERR[0] = (p.xs[0] - x[0]) / 1000; ERR[1] = (p.xs[1] - x[1]) / 1000; ERR[2] = (p.xs[2] - x[2]) / 1000;
   const ang = p.rows === 6 ? rotationError(p.target.R, D.R) : 0;
   if (jac) {
-    const n = p.keys.length; J.fill(0, 0, 6 * n);
+    const n = p.keys.length; ensureScratch(n); J.fill(0, 0, 6 * n);
     for (const j of p.path) {
       if (j.type === 'fixed') continue;
       // (A follower's column into its root joint's, × its rate there: a gear's multiplier, a cam's lift rate, O24 a.)
@@ -102,7 +108,7 @@ function evaluateAt(p: Problem, q: Readonly<Record<string, number>>, jac: boolea
       if (col < 0) continue;
       const P = fk.motions.get(j.parent)!, R = P.R, a = j.axis, o = j.origin;
       const w0 = R[0] * a[0] + R[1] * a[1] + R[2] * a[2], w1 = R[3] * a[0] + R[4] * a[1] + R[5] * a[2], w2 = R[6] * a[0] + R[7] * a[1] + R[8] * a[2];
-      if (j.type === 'prismatic') { J[col] += k * w0 / 1000; J[n + col] += k * w1 / 1000; J[2 * n + col] += k * w2 / 1000; continue; }
+      if (j.type === 'prismatic') { J[col] += k * w0; J[n + col] += k * w1; J[2 * n + col] += k * w2; continue; }
       const p0 = R[0] * o[0] + R[1] * o[1] + R[2] * o[2] + P.t[0], p1 = R[3] * o[0] + R[4] * o[1] + R[5] * o[2] + P.t[1], p2 = R[6] * o[0] + R[7] * o[1] + R[8] * o[2] + P.t[2];
       const r0 = (x[0] - p0) / 1000, r1 = (x[1] - p1) / 1000, r2 = (x[2] - p2) / 1000;
       J[col] += k * (w1 * r2 - w2 * r1); J[n + col] += k * (w2 * r0 - w0 * r2); J[2 * n + col] += k * (w0 * r1 - w1 * r0);
@@ -119,10 +125,9 @@ function singularValues(n: number, rows: number): [number, number] {
   symmetricEigenvalues(m, EIG);
   return [Math.sqrt(Math.max(0, EIG[0])), Math.sqrt(Math.max(0, EIG[m - 1]))];
 }
-const DQ = new Float64Array(6 * 8);
 /** One LM descent from q (changed in place); returns iterations used. */
 function descend(p: Problem, q: Record<string, number>, lambda0: number): number {
-  const n = p.keys.length; let lam = lambda0, [em, er] = evaluateAt(p, q, true), it = 0;
+  const n = p.keys.length; ensureScratch(n); let lam = lambda0, [em, er] = evaluateAt(p, q, true), it = 0;
   const trial: Record<string, number> = { ...q };
   for (; it < MAX_ITER && (em > STOP_M || er > STOP_RAD); it++) {
     // (y = (J Jᵀ + λ² I)⁻¹ e, Δq = Jᵀ y, on the problem's rows.)
@@ -131,7 +136,7 @@ function descend(p: Problem, q: Record<string, number>, lambda0: number): number
     for (let i = 0; i < m; i++) Y[i] = ERR[i];
     if (!choleskySolve(m, Y)) { lam *= 4; continue; }
     for (let k = 0; k < n; k++) { let s = 0; for (let i = 0; i < m; i++) s += J[i * n + k] * Y[i]; DQ[k] = s; }
-    for (let k = 0; k < n; k++) trial[p.keys[k]] = clamp(p, p.keys[k], q[p.keys[k]] + DQ[k]);
+    for (let k = 0; k < n; k++) trial[p.keys[k]] = clamp(p, p.keys[k], q[p.keys[k]] + DQ[k] * p.scales[k]);
     const [tm, tr] = evaluateAt(p, trial, false);
     if (tm * tm + tr * tr < em * em + er * er) {
       for (const key of p.keys) q[key] = trial[key];
@@ -183,7 +188,7 @@ export function solveIk(tree: JointTree, target: IkTarget, start: Readonly<Recor
   if (!keys.length) throw refusal('NO_JOINTS', `nothing moves ${target.link}`);
   const tool = target.tool ?? path[path.length - 1].origin, m = target.motion;
   const xs: [number, number, number] = [m.R[0] * tool[0] + m.R[1] * tool[1] + m.R[2] * tool[2] + m.t[0], m.R[3] * tool[0] + m.R[4] * tool[1] + m.R[5] * tool[2] + m.t[1], m.R[6] * tool[0] + m.R[7] * tool[1] + m.R[8] * tool[2] + m.t[2]];
-  const p: Problem = { tree, path, keys, link: target.link, tool, target: m, xs, rows: target.mode === 'position' ? 3 : 6 };
+  const p: Problem = { tree, path, keys, scales: scalesOf(tree, keys), link: target.link, tool, target: m, xs, rows: target.mode === 'position' ? 3 : 6 };
   seedRandom(m);
   let best: { q: Record<string, number>; em: number; er: number } | null = null, iterations = 0, restarts = 0;
   for (let s = 0; s < SEEDS; s++) {
@@ -200,7 +205,7 @@ export function solveIk(tree: JointTree, target: IkTarget, start: Readonly<Recor
 /** σmin / σmax of the Jacobian at q (the singularity measure alone). */
 export function jacobianConditioning(tree: JointTree, link: string, q: Readonly<Record<string, number>>, tool?: readonly number[], mode: 'pose' | 'position' = 'pose'): { sigmaMin: number; sigmaMax: number; singular: boolean } {
   const path = pathTo(tree, link), keys = unknownsOf(path), t = tool ?? path[path.length - 1].origin, fk = forwardKinematics(tree, q), D = fk.motions.get(link)!;
-  const p: Problem = { tree, path, keys, link, tool: t, target: D, xs: [0, 0, 0], rows: mode === 'position' ? 3 : 6 };
+  const p: Problem = { tree, path, keys, scales: scalesOf(tree, keys), link, tool: t, target: D, xs: [0, 0, 0], rows: mode === 'position' ? 3 : 6 };
   evaluateAt(p, q, true); const [smin, smax] = singularValues(keys.length, p.rows);
   return { sigmaMin: smin, sigmaMax: smax, singular: !(smax > 0) || smin / smax < SINGULAR_RATIO };
 }
@@ -211,7 +216,7 @@ export function toolProbe(tree: JointTree, link: string, tool?: readonly number[
   const path = pathTo(tree, link), keys = unknownsOf(path);
   if (!keys.length) throw refusal('NO_JOINTS', `nothing moves link ${link}`);
   const t = tool ?? path[path.length - 1].origin, D = forwardKinematics(tree, {}).motions.get(link)!;
-  return { problem: { tree, path, keys, link, tool: t, target: D, xs: [0, 0, 0], rows: 3 }, n: keys.length };
+  return { problem: { tree, path, keys, scales: scalesOf(tree, keys), link, tool: t, target: D, xs: [0, 0, 0], rows: 3 }, n: keys.length };
 }
 /**
  * The tool point (world, mm, into `x`) and its manipulability at q: w = √det(J Jᵀ) of the position Jacobian (m per rad or
