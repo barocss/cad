@@ -4,6 +4,12 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.81] - 2026-12-23
+
+### Added
+- **Oblique Blind-Drill Holes, 3D-Axis Circular & Vector Linear Patterns, Associative Mirror** (#5022): Tilted and non-+Z blind-drill holes, X/Y & arbitrary 3D-axis circular patterns, vector linear patterns, and associative mirror across planes/faces.
+- **Native AnTT Machine-Checked Verification Expansion** (#5083): Expanded `packages/barocss-cad/specs/antt` to 7 modules, 76 admitted declarations, and 36 required theorems (0 rejected, 0 holes, 0 axioms) covering `revolveProfile`, `generalShell` open-face genus preservation & G1 smooth open-boundary stop, and Feature DAG lineage acyclicity / pattern count conservation.
+
 ## [0.5.80] - 2026-12-23
 
 - **GPU Assembly Scene Performance (#5066)**: Added zero-object `AssemblySceneRenderer.setPackedBatches` and strided culling arena in `@barocss/gpu` for 210k+ part assemblies.

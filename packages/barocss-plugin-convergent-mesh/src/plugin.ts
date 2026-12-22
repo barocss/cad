@@ -17,7 +17,7 @@ import {
 } from './point-cloud.js';
 
 export const CONVERGENT_MESH_PLUGIN_ID = 'barocss.plugin.convergent-mesh' as const;
-export const CONVERGENT_MESH_PLUGIN_VERSION = '0.5.80' as const;
+export const CONVERGENT_MESH_PLUGIN_VERSION = '0.5.81' as const;
 
 export const CONVERGENT_MESH_ACTION_IDS = Object.freeze({
   meshToBrep: 'barocss.convergent-mesh.mesh-to-brep',
