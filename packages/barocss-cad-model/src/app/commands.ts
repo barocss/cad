@@ -51,6 +51,7 @@ import { fastenerSizesOf, NO_SIZES, noSizeRow } from '../engine/fastenerSizeRows
 import { duplicateBody } from '../engine/featureDuplicate';
 import { HOLE_PLANE, type Axis, type HolePattern, type ModelNode } from '../doc/types';
 import { withNode } from '../doc/graph';
+import { isEarlierFeaturePatternSource } from '../doc/validate';
 import { planeText } from '../doc/labels';
 import { evaluateDoc, type BodyResult } from '../engine/evaluate';
 import { shellCommand } from './shellCommand';
@@ -202,9 +203,9 @@ const allCommands: Command[] = [
     available: ctx => { const why = priorRectangularCutProblem(ctx, 'Linear cut pattern', true); return why ? no(why.message) : ok; },
     fields: ctx => {
       const body = oneBody(ctx), earlier = body && resolvedFeaturePatternSource(ctx, refOf(body), true);
-      const earlierIsHole = !!(earlier && (ctx.doc.nodes[earlier.node]?.kind === 'hole' || ctx.doc.nodes[earlier.node]?.kind === 'blind-drill-hole'));
+      const earlierGeneral = !!(earlier && body && isEarlierFeaturePatternSource(earlier, refOf(body), ctx.doc.nodes));
       const options = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }];
-      if (!earlier || earlierIsHole) options.push({ value: 'z', label: 'Z' });
+      if (!earlier || earlierGeneral) options.push({ value: 'z', label: 'Z' });
       return [{ key: 'axis', label: 'Direction', kind: 'choice', options },
         { key: 'spacing', label: 'Spacing', kind: 'mm', min: earlier ? -10000 : 0, max: 10000 },
         { key: 'count', label: 'Count', kind: 'count', min: 2, max: 64 }];
@@ -228,10 +229,10 @@ const allCommands: Command[] = [
     build: (ctx, v) => {
       const why = priorRectangularCutProblem(ctx, 'Linear cut pattern', true); if (why) throw why;
       const parent = refOf(oneBody(ctx)!), source = resolvedFeaturePatternSource(ctx, parent, true);
-      const earlierIsHole = !!(source && (ctx.doc.nodes[source.node]?.kind === 'hole' || ctx.doc.nodes[source.node]?.kind === 'blind-drill-hole'));
+      const earlierGeneral = !!(source && isEarlierFeaturePatternSource(source, parent, ctx.doc.nodes));
       const axis = v.axis, spacing = Number(v.spacing), count = Number(v.count);
       if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw refusal('VALUE', 'Direction must be X, Y or Z.');
-      if (source && !earlierIsHole && axis === 'z') throw refusal('VALUE', 'An earlier Linear cut pattern source needs direction X or Y.');
+      if (source && !earlierGeneral && axis === 'z') throw refusal('VALUE', 'An earlier Linear cut pattern source needs direction X or Y.');
       if (!Number.isFinite(spacing) || spacing === 0 || Math.abs(spacing) > 10000 || !source && spacing < 0)
         throw refusal('VALUE', source ? 'Spacing must be nonzero with magnitude at most 10000 mm.' : 'Spacing must be positive and at most 10000 mm.');
       if (!Number.isInteger(count) || count < 2 || count > 64) throw refusal('VALUE', 'Count must be a whole number from 2 to 64, including the original cut.');
@@ -340,9 +341,9 @@ const allCommands: Command[] = [
     available: ctx => { const why = priorRectangularCutProblem(ctx, 'Rectangular cut pattern', true); return why ? no(why.message) : ok; },
     fields: ctx => {
       const body = oneBody(ctx), earlier = body && resolvedFeaturePatternSource(ctx, refOf(body), true);
-      const earlierIsHole = !!(earlier && (ctx.doc.nodes[earlier.node]?.kind === 'hole' || ctx.doc.nodes[earlier.node]?.kind === 'blind-drill-hole'));
+      const earlierGeneral = !!(earlier && body && isEarlierFeaturePatternSource(earlier, refOf(body), ctx.doc.nodes));
       const options = [{ value: 'x', label: 'X' }, { value: 'y', label: 'Y' }];
-      if (!earlier || earlierIsHole) options.push({ value: 'z', label: 'Z' });
+      if (!earlier || earlierGeneral) options.push({ value: 'z', label: 'Z' });
       return [
         { key: 'axis', label: 'First direction', kind: 'choice', options },
         { key: 'spacing', label: 'First spacing', kind: 'mm', min: 0, max: 10000 }, { key: 'count', label: 'First count', kind: 'count', min: 1, max: 64 },
@@ -373,8 +374,8 @@ const allCommands: Command[] = [
       if (!Number.isFinite(spacing2) || spacing2 <= 0 || spacing2 > 10000) throw refusal('VALUE', 'Second spacing must be positive and at most 10000 mm.');
       if (!Number.isInteger(count2) || count2 < 1 || count2 > 64 || !Number.isSafeInteger(count * count2) || count * count2 > 64) throw refusal('VALUE', 'Each count must be from 1 to 64, and their product must be at most 64, including the original cut.');
       const parent = refOf(oneBody(ctx)!), source = resolvedFeaturePatternSource(ctx, parent, true);
-      const earlierIsHole = !!(source && (ctx.doc.nodes[source.node]?.kind === 'hole' || ctx.doc.nodes[source.node]?.kind === 'blind-drill-hole'));
-      if (source && !earlierIsHole && (axis === 'z' || axis2 === 'z')) throw refusal('VALUE', 'An earlier Rectangular cut pattern source needs both X and Y directions.');
+      const earlierGeneral = !!(source && isEarlierFeaturePatternSource(source, parent, ctx.doc.nodes));
+      if (source && !earlierGeneral && (axis === 'z' || axis2 === 'z')) throw refusal('VALUE', 'An earlier Rectangular cut pattern source needs both X and Y directions.');
       return withNode(ctx.doc, { kind: 'rectangular-feature-pattern', parent, ...(source ? { source: { ...source } } : {}), axis, spacing, count, axis2, spacing2, count2 });
     },
   },

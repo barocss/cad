@@ -1,6 +1,7 @@
 // Acceptance validators for text, profile-relief, weld-bead, band-surface, cylindrical-wrap, rectangular/linear feature patterns, and direct face edits.
 import { CadPartLimits } from '@barocss/cad';
 import { leafBodies } from './graph';
+import { nodeIndexOf } from './ids';
 import { BAND_MAX_EDGES, NODE_EXTRA_FIELDS, resolveDim, type BodyRef, type ModelNode } from './types';
 import { assemblyDocumentCountProblem, textDimension, textRecord, textSizingProblem, textSourceProblem, textVector } from './validateHelpers';
 import { surfaceEmbossNodeProblem, surfaceEmbossOrderProblem } from './surfaceEmboss';
@@ -330,6 +331,7 @@ export const FEATURE_PATTERN_TARGET_KINDS: ReadonlySet<ModelNode['kind']> = new 
   'blind-drill-hole',
   'rib',
   'rectangular-relief',
+  'profile-relief',
   'mounting-boss',
   'lip-groove',
   'snap-fit',
@@ -353,29 +355,109 @@ const PLACING_FEATURE_KINDS: ReadonlySet<ModelNode['kind']> = new Set([
   'translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'linear-span-pattern', 'circular-pattern', 'curve-body-pattern',
 ]);
 
-/** True when `prototype` names an earlier unsuppressed/unheld hole or blind-drill-hole on `parent`'s unplaced solid lineage. */
-export function isEarlierHoleFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
+function singleSolidBaseIndex(node: ModelNode | undefined, idx: number): number | null {
+  if (!node) return null;
+  const baseRef = 'parent' in node && node.parent && typeof node.parent === 'object' && 'node' in node.parent
+    ? node.parent
+    : (node.kind === 'union' || node.kind === 'intersect') && 'left' in node && node.left && typeof node.left === 'object' && 'node' in node.left
+      ? node.left
+      : undefined;
+  if (!baseRef || baseRef.side !== 'solid') return null;
+  const pIdx = baseRef.node;
+  return Number.isSafeInteger(pIdx) && pIdx >= 0 && pIdx < idx ? pIdx : null;
+}
+
+function unplacedSolidLineage(parent: BodyRef, nodes: readonly ModelNode[]): Set<number> | null {
+  const parentNode = nodes[parent.node];
+  if (!parentNode || parent.side !== 'solid' || parentNode.suppressed || parentNode.held !== undefined) return null;
+  if (!leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return null;
+  const lineage = new Set<number>();
+  let curIdx: number | null = parent.node;
+  while (curIdx !== null && !lineage.has(curIdx)) {
+    const cur = nodes[curIdx];
+    if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) break;
+    lineage.add(curIdx);
+    curIdx = singleSolidBaseIndex(cur, curIdx);
+  }
+  return lineage;
+}
+
+/** True when `prototype` names an earlier unsuppressed/unheld hole, union boss, or patternable detail feature on `parent`'s unplaced solid lineage. */
+export function isEarlierFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
   if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
     || Object.keys(prototype).some(key => key !== 'node' && key !== 'side')) return false;
   const sourceIndex = prototype.node as number;
   if (sourceIndex < 0 || sourceIndex >= parent.node) return false;
-  const holeNode = nodes[sourceIndex];
-  if (!holeNode || (holeNode.kind !== 'hole' && holeNode.kind !== 'blind-drill-hole') || holeNode.suppressed || holeNode.held !== undefined) return false;
-  const parentNode = nodes[parent.node];
-  if (!parentNode || parent.side !== 'solid' || parentNode.suppressed || parentNode.held !== undefined) return false;
-  if (!leafBodies(nodes).some(r => r.node === parent.node && r.side === 'solid')) return false;
+  const sourceNode = nodes[sourceIndex];
+  if (!sourceNode || sourceNode.kind === 'difference' || !FEATURE_PATTERN_TARGET_KINDS.has(sourceNode.kind)
+    || sourceNode.suppressed || sourceNode.held !== undefined) return false;
+  const lineage = unplacedSolidLineage(parent, nodes);
+  return !!lineage && lineage.has(sourceIndex);
+}
+
+/** True when `prototype` names an earlier unsuppressed/unheld hole or blind-drill-hole on `parent`'s unplaced solid lineage. */
+export function isEarlierHoleFeaturePatternSource(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[]): boolean {
+  if (!isEarlierFeaturePatternSource(prototype, parent, nodes)) return false;
+  const sourceNode = nodes[(prototype as BodyRef).node];
+  return sourceNode?.kind === 'hole' || sourceNode?.kind === 'blind-drill-hole';
+}
+
+function solidFeedsBranch(ownerIndex: number, branchRoot: number, nodes: readonly ModelNode[]): boolean {
   const visited = new Set<number>();
-  const reaches = (idx: number): boolean => {
-    if (idx === sourceIndex) return true;
-    if (visited.has(idx)) return false;
-    visited.add(idx);
-    const cur = nodes[idx];
-    if (!cur || cur.suppressed || cur.held !== undefined || PLACING_FEATURE_KINDS.has(cur.kind)) return false;
-    if (!('parent' in cur) || !cur.parent || typeof cur.parent !== 'object' || !('node' in cur.parent) || cur.parent.side !== 'solid') return false;
-    const pIdx = cur.parent.node;
-    return Number.isSafeInteger(pIdx) && pIdx >= 0 && pIdx < idx && reaches(pIdx);
-  };
-  return reaches(parent.node);
+  let cur: number | null = branchRoot;
+  while (cur !== null && !visited.has(cur)) {
+    if (cur === ownerIndex) return true;
+    visited.add(cur);
+    const node = nodes[cur];
+    if (!node || node.suppressed || node.held !== undefined) return false;
+    cur = singleSolidBaseIndex(node, cur);
+  }
+  return false;
+}
+
+/**
+ * Resolve an owner node index (e.g. from a picked 3D boss-tool face/edge `n3.top`) to an earlier
+ * patternable feature source on `parent`'s unplaced solid lineage (such as its consuming `union` `n4`).
+ * Returns `undefined` if `ownerIndex` resolves to `parent.node` itself or is not an earlier patternable source.
+ */
+export function resolvePickedFeaturePatternSource(ownerIndex: number, parent: BodyRef, nodes: readonly ModelNode[]): BodyRef | undefined {
+  if (!Number.isSafeInteger(ownerIndex) || ownerIndex < 0 || ownerIndex >= parent.node) return undefined;
+  const lineage = unplacedSolidLineage(parent, nodes);
+  if (!lineage) return undefined;
+  if (lineage.has(ownerIndex)) {
+    const direct: BodyRef = { node: ownerIndex, side: 'solid' };
+    return isEarlierFeaturePatternSource(direct, parent, nodes) ? direct : undefined;
+  }
+  // Walk consuming union nodes on `parent`'s lineage to map boss-tool faces/edges (e.g. n3.*) to their union (n4).
+  for (const unionIdx of lineage) {
+    if (unionIdx <= ownerIndex) continue;
+    const u = nodes[unionIdx];
+    if (!u || u.kind !== 'union' || u.suppressed || u.held !== undefined) continue;
+    if (!textRecord(u.right) || !Number.isSafeInteger(u.right.node) || u.right.side !== 'solid') continue;
+    if (solidFeedsBranch(ownerIndex, u.right.node as number, nodes)) {
+      if (unionIdx === parent.node) return undefined;
+      const resolved: BodyRef = { node: unionIdx, side: 'solid' };
+      return isEarlierFeaturePatternSource(resolved, parent, nodes) ? resolved : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve picked 3D face/edge topological names (e.g. `['n3.top']` or `['n5.face#1', 'n3.side0']`)
+ * to an earlier patternable feature source on `parent`'s unplaced solid lineage.
+ */
+export function resolveFeaturePatternSourceFromNames(names: readonly string[], parent: BodyRef, nodes: readonly ModelNode[]): BodyRef | undefined {
+  const owners = [...new Set(names.flatMap(n => {
+    const m = /^(n\d+)\./.exec(n);
+    const idx = m ? nodeIndexOf(nodes, m[1]) : -1;
+    return idx >= 0 && idx < parent.node ? [idx] : [];
+  }))].sort((a, b) => b - a);
+  for (const owner of owners) {
+    const resolved = resolvePickedFeaturePatternSource(owner, parent, nodes);
+    if (resolved) return resolved;
+  }
+  return undefined;
 }
 
 /** Shared target-admission check for feature patterns accepting cuts, holes, union bosses, or detail features. */
@@ -383,7 +465,7 @@ export function featurePatternTargetProblem(parent: unknown, nodes: readonly Mod
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side')) {
     return `[BAD_REFERENCE] ${label} needs one current solid feature reference.`;
   }
-  if (source !== undefined && isEarlierHoleFeaturePatternSource(source, parent as unknown as BodyRef, nodes)) {
+  if (source !== undefined && isEarlierFeaturePatternSource(source, parent as unknown as BodyRef, nodes)) {
     return null;
   }
   const targetNode = nodes[parent.node as number];
@@ -409,16 +491,16 @@ export function rectangularFeaturePatternProblem(node: Record<string, unknown>, 
   const parent = node.parent as unknown as BodyRef;
   const problem = rectangularFeaturePatternSourceProblem(node.source, parent, nodes, 'Rectangular cut pattern', true);
   if (problem) return problem;
-  const holeSource = node.source !== undefined && isEarlierHoleFeaturePatternSource(node.source, parent, nodes);
-  if (node.source !== undefined && !holeSource && (node.axis === 'z' || node.axis2 === 'z'))
+  const generalSource = node.source !== undefined && isEarlierFeaturePatternSource(node.source, parent, nodes);
+  if (node.source !== undefined && !generalSource && (node.axis === 'z' || node.axis2 === 'z'))
     return '[VALUE] An earlier Rectangular cut pattern source needs both X and Y directions.';
   return null;
 }
 
-/** An explicit prototype is an earlier Difference (or an earlier Hole on Linear/Rectangular feature patterns); it is never consumed again. */
-export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern', allowEarlierHole = false): string | null {
+/** An explicit prototype is an earlier Difference (or an earlier hole / union boss / detail feature on Linear/Rectangular/Circular feature patterns); it is never consumed again. */
+export function rectangularFeaturePatternSourceProblem(prototype: unknown, parent: BodyRef, nodes: readonly ModelNode[], label = 'Rectangular cut pattern', allowEarlierGeneral = false): string | null {
   if (prototype !== undefined) {
-    if (allowEarlierHole && isEarlierHoleFeaturePatternSource(prototype, parent, nodes)) return null;
+    if (allowEarlierGeneral && isEarlierFeaturePatternSource(prototype, parent, nodes)) return null;
     const bad = `[BAD_REFERENCE] ${label} source must be an earlier unsuppressed solid Difference in the current target's direct Difference chain.`;
     if (!textRecord(prototype) || !Number.isSafeInteger(prototype.node) || prototype.side !== 'solid'
       || Object.keys(prototype).some(key => key !== 'node' && key !== 'side') || (prototype.node as number) < 0
@@ -449,8 +531,8 @@ export function priorLinearFeaturePatternProblem(node: Record<string, unknown>, 
   if (!textRecord(parent) || !Number.isSafeInteger(parent.node) || parent.side !== 'solid' || Object.keys(parent).some(key => key !== 'node' && key !== 'side') ||
     !leafBodies(nodes).some(ref => ref.node === parent.node && ref.side === 'solid'))
     return '[BAD_REFERENCE] Linear cut pattern needs a current solid Difference reference.';
-  const holeSource = isEarlierHoleFeaturePatternSource(node.source, parent as unknown as BodyRef, nodes);
-  if (holeSource ? !['x', 'y', 'z'].includes(String(node.axis)) : (node.axis !== 'x' && node.axis !== 'y'))
+  const generalSource = isEarlierFeaturePatternSource(node.source, parent as unknown as BodyRef, nodes);
+  if (generalSource ? !['x', 'y', 'z'].includes(String(node.axis)) : (node.axis !== 'x' && node.axis !== 'y'))
     return '[VALUE] An earlier Linear cut pattern source needs direction X or Y.';
   if (typeof node.count !== 'number' || !Number.isSafeInteger(node.count) || node.count < 2 || node.count > 64)
     return '[VALUE] Linear cut pattern count must be a whole number from 2 to 64 including the original cut.';

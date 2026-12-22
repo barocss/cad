@@ -6,6 +6,14 @@ import { emptyDoc, withNode } from '../src/engine/doc';
 import { evaluateDoc, partBreps } from '../src/engine/evaluate';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
 import { commandById, type Ctx } from '../src/app/commands';
+import {
+  FEATURE_PATTERN_TARGET_KINDS,
+  isEarlierFeaturePatternSource,
+  isEarlierHoleFeaturePatternSource,
+  resolveFeaturePatternSourceFromNames,
+  resolvePickedFeaturePatternSource,
+} from '../src/doc/validate';
+import { resolvedFeaturePatternSource } from '../src/app/commandsFaceAndBlendBuilders';
 import { runTool } from '../src/chat/tools';
 import type { DocPlane } from '../src/doc/types';
 
@@ -219,4 +227,60 @@ test('Issue #1177 repro 2: off-plane axis patterns on YZ plate warn cleanly whil
     count2: 2,
   });
   assertStrictValidSingleBody(offPlaneFill, 21600, true);
+});
+
+test('#1211: earlier raised-boss union, union.left lineage traversal, 3D boss-face picking, and profile-relief target admission', () => {
+  assert.equal(FEATURE_PATTERN_TARGET_KINDS.has('profile-relief'), true);
+
+  // Build: n0/n1 base plate -> n2 hole -> n3/n4 raised boss -> n5 union(left: n2, right: n4) -> n6 second hole
+  let d = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-50, -40], max: [50, 40] });
+  d = withNode(d, { kind: 'extrude', sketch: 0, height: 10 }); // n1
+  d = withNode(d, { kind: 'hole', parent: { node: 1, side: 'solid' }, center: [-38, 28], radius: 3 }); // n2
+  d = withNode(d, { kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [-32, -22] }); // n3
+  d = withNode(d, { kind: 'extrude', sketch: 3, height: 6, from: 10 }); // n4 (boss tool)
+  d = withNode(d, { kind: 'union', left: { node: 2, side: 'solid' }, right: { node: 4, side: 'solid' } }); // n5 (raised boss union)
+  d = withNode(d, { kind: 'hole', parent: { node: 5, side: 'solid' }, center: [38, 28], radius: 3 }); // n6 (downstream hole)
+
+  const parentRef = { node: 6, side: 'solid' as const };
+  // 1. Lineage traversal crosses union.left to reach earlier hole n2 AND reaches earlier union boss n5
+  assert.equal(isEarlierHoleFeaturePatternSource({ node: 2, side: 'solid' }, parentRef, d.nodes), true);
+  assert.equal(isEarlierFeaturePatternSource({ node: 5, side: 'solid' }, parentRef, d.nodes), true);
+
+  // 2. 3D boss-tool face/edge picking (n4.top, n4.side0, n6.face|n4.side0) resolves to consuming union n5
+  assert.deepEqual(resolvePickedFeaturePatternSource(4, parentRef, d.nodes), { node: 5, side: 'solid' });
+  assert.deepEqual(resolveFeaturePatternSourceFromNames(['n4.top'], parentRef, d.nodes), { node: 5, side: 'solid' });
+  assert.deepEqual(resolveFeaturePatternSourceFromNames(['n6.side0', 'n4.side0'], parentRef, d.nodes), { node: 5, side: 'solid' });
+
+  // 3. Command availability & build via 3D boss-face pick across Linear, Rectangular, and Circular Feature Patterns
+  const evaluated = evaluateDoc(d, 1);
+  assert.ok(evaluated.ok, evaluated.ok ? '' : evaluated.error.detail);
+  const body = evaluated.bodies[0];
+  const bossFaceIdx = body.mesh.faces.findIndex(f => f.name.startsWith('n4.'));
+  assert.ok(bossFaceIdx >= 0, 'expected a 3D face prefixed with boss tool n4.');
+  const ctx: Ctx = {
+    doc: d,
+    bodies: evaluated.bodies,
+    selection: { bodies: [0], faces: [{ body: 0, face: bossFaceIdx }], edges: [], vertices: [] },
+  };
+  assert.deepEqual(resolvedFeaturePatternSource(ctx, parentRef, true), { node: 5, side: 'solid' });
+
+  const linCmd = commandById('linear-feature-pattern')!;
+  const rectCmd = commandById('rectangular-feature-pattern')!;
+  const circCmd = commandById('circular-feature-pattern')!;
+  assert.equal(linCmd.available(ctx).ok, true);
+  assert.equal(rectCmd.available(ctx).ok, true);
+  assert.equal(circCmd.available(ctx).ok, true);
+
+  const plateVol = 100 * 80 * 10;
+  const bossVol = 8 * 8 * 6;
+  const twoHolesVol = 2 * Math.PI * 9 * 10;
+
+  const linDoc = linCmd.build(ctx, { axis: 'x', spacing: 18, count: 3 });
+  assertStrictValidSingleBody(linDoc, plateVol + 3 * bossVol - twoHolesVol, false);
+
+  const rectDoc = rectCmd.build(ctx, { axis: 'x', spacing: 18, count: 2, axis2: 'y', spacing2: 20, count2: 2 });
+  assertStrictValidSingleBody(rectDoc, plateVol + 4 * bossVol - twoHolesVol, false);
+
+  const circDoc = circCmd.build(ctx, { axis: 'z', count: 2, span: 180, px: 0, py: 0, pz: 0 });
+  assertStrictValidSingleBody(circDoc, plateVol + 2 * bossVol - twoHolesVol, false);
 });

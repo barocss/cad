@@ -332,3 +332,61 @@ test('24: thick-wall holed block shells cleanly and invalid thickness throws Bre
     err => err instanceof BrepError && err.code === 'INPUT',
   );
 });
+
+test('25: holed block (40x30x20, Ø12 through-hole) -> Fillet R2 all 16 sharp edges -> Shell 2mm open top opens cleanly with genus 1 and exact wall volume', () => {
+  const holed = evalLast([
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 'e1', kind: 'extrude', sketch: 'sk1', height: 20 },
+    { id: 'h1', kind: 'hole', target: 'e1', face: 'e1.top', center: [0, 0], radius: 6, depth: 20 },
+  ]);
+  const loopToFace = new Map();
+  for (const f of holed.faces) for (const lid of f.loops) loopToFace.set(lid, f.id);
+  const edgeToFaces = new Map();
+  for (const c of holed.coedges) {
+    const fid = loopToFace.get(c.loop);
+    if (!edgeToFaces.has(c.edge)) edgeToFaces.set(c.edge, new Set());
+    edgeToFaces.get(c.edge).add(fid);
+  }
+  const faceById = new Map(holed.faces.map(f => [f.id, f]));
+  const sharpEdgeNames = holed.edges.filter(e => {
+    const fids = [...(edgeToFaces.get(e.id) ?? [])];
+    if (fids.length !== 2) return false;
+    const f0 = faceById.get(fids[0]), f1 = faceById.get(fids[1]);
+    return !(f0.analytic?.kind === 'cylinder' && f1.analytic?.kind === 'cylinder');
+  }).map(e => e.name);
+  assert.equal(sharpEdgeNames.length, 16, 'expected 16 sharp edges on holed block');
+
+  const filleted = evalLast([
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 'e1', kind: 'extrude', sketch: 'sk1', height: 20 },
+    { id: 'h1', kind: 'hole', target: 'e1', face: 'e1.top', center: [0, 0], radius: 6, depth: 20 },
+    { id: 'f1', kind: 'fillet', target: 'h1', edges: sharpEdgeNames, radius: 2 },
+  ]);
+  const filletedVol = brepMassProperties(filleted, 1).volume;
+  // Exact inner cavity when R = t = 2: 36x26x18 prism minus center boss Ø16 (R=8) x 18
+  const expectedShellVol = filletedVol - (36 * 26 * 18 - Math.PI * 64 * 18);
+
+  // Path A: evaluateCadPart (generalShell)
+  const shelledPart = evalLast([
+    { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15] },
+    { id: 'e1', kind: 'extrude', sketch: 'sk1', height: 20 },
+    { id: 'h1', kind: 'hole', target: 'e1', face: 'e1.top', center: [0, 0], radius: 6, depth: 20 },
+    { id: 'f1', kind: 'fillet', target: 'h1', edges: sharpEdgeNames, radius: 2 },
+    { id: 'sh1', kind: 'shell', target: 'f1', open: ['e1.top'], thickness: 2 },
+  ]);
+  const chkPart = checkBrep(shelledPart, { strict: true });
+  assert.equal(chkPart.valid, true, `strict checkBrep failed: ${chkPart.issues.join('; ')}`);
+  assert.equal(chkPart.topology[0]?.genus, 1, `expected genus 1 (single through-hole), got ${chkPart.topology[0]?.genus}`);
+  const z20PlanesPart = shelledPart.faces.filter(
+    f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.origin[2] - 20) < 0.05 && Math.abs(f.analytic.normal[2]) > 0.9,
+  );
+  assert.equal(z20PlanesPart.length, 0, 'top face Z=20 must be completely open (zero partial crescent remnants)');
+  const volPart = brepMassProperties(shelledPart, 1).volume;
+  assert.ok(Math.abs(volPart - expectedShellVol) < 1e-2, `expected wall volume ~${expectedShellVol.toFixed(2)}, got ${volPart.toFixed(2)}`);
+
+  // Path B: shellSolidResilient directly on the filleted B-rep
+  const res = shellSolidResilient(filleted, { thicknessMM: 2, openFaces: ['e1.top'] });
+  assertStrictShelled(res);
+  assert.equal(checkBrep(res.brep, { strict: true }).topology[0]?.genus, 1);
+  assert.ok(Math.abs(res.shelledVolumeMM3 - expectedShellVol) < 1e-2, `expected wall volume ~${expectedShellVol.toFixed(2)}, got ${res.shelledVolumeMM3.toFixed(2)}`);
+});

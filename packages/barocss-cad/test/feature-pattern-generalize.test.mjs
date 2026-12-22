@@ -278,3 +278,70 @@ test('zero-effect off-plane axis patterns on non-XY bodies emit clear warning di
   assert.equal(checkBrep(offUnion.outputs[0].brep, { strict: true }).valid, true);
   assert.equal(offUnion.outputs[0].diagnostics?.[0]?.code, 'FEATURE_PATTERN_DISJOINT_COPIES');
 });
+
+test('#1211: earlier raised-boss union and profile-relief sources pattern cleanly after downstream fillet/hole across linear, rectangular, and circular patterns', () => {
+  const plateVol = 100 * 80 * 10;
+  const bossVol = 8 * 8 * 6;
+  const holeVol = Math.PI * 9 * 10;
+
+  // Base plate + raised boss union + downstream hole
+  const bossThenHole = [
+    { id: 'plateSk', kind: 'sketch', profile: 'rectangle', min: [-50, -40], max: [50, 40] },
+    { id: 'plate', kind: 'extrude', sketch: 'plateSk', height: 10 },
+    { id: 'bossSk', kind: 'sketch', profile: 'rectangle', min: [-40, -30], max: [-32, -22] },
+    { id: 'boss', kind: 'extrude', sketch: 'bossSk', from: 10, height: 6 },
+    { id: 'u1', kind: 'union', target: 'plate', tool: 'boss' },
+    { id: 'h1', kind: 'hole', target: 'u1', face: 'plate.top', center: [35, 25], radius: 3, depth: 10 },
+  ];
+
+  // Linear pattern of earlier union boss after downstream hole
+  const linSnap = evaluateCadPart(docOf([
+    ...bossThenHole,
+    { id: 'pat', kind: 'linear-feature-pattern', target: 'h1', source: 'u1', axis: 'x', spacing: 18, count: 3 },
+  ]));
+  strictOutput(linSnap, plateVol + 3 * bossVol - holeVol, 1);
+
+  // Rectangular pattern of earlier union boss after downstream hole
+  const rectSnap = evaluateCadPart(docOf([
+    ...bossThenHole,
+    { id: 'pat', kind: 'rectangular-feature-pattern', target: 'h1', source: 'u1', axis: 'x', spacing: 18, count: 2, axis2: 'y', spacing2: 20, count2: 2 },
+  ]));
+  strictOutput(rectSnap, plateVol + 4 * bossVol - holeVol, 1);
+
+  // Circular pattern of earlier union boss after downstream hole
+  const bossThenCenterHole = [
+    { id: 'cylSk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 40 },
+    { id: 'cyl', kind: 'extrude', sketch: 'cylSk', height: 10 },
+    { id: 'bossSk', kind: 'sketch', profile: 'circle', center: [24, 0], radius: 4 },
+    { id: 'boss', kind: 'extrude', sketch: 'bossSk', from: 10, height: 6 },
+    { id: 'u1', kind: 'union', target: 'cyl', tool: 'boss' },
+    { id: 'h1', kind: 'hole', target: 'u1', face: 'cyl.top', center: [0, 0], radius: 6, depth: 10 },
+  ];
+  const cylBaseVol = Math.PI * 40 * 40 * 10 - Math.PI * 6 * 6 * 10;
+  const roundBossVol = Math.PI * 4 * 4 * 6;
+  const circSnap = evaluateCadPart(docOf([
+    ...bossThenCenterHole,
+    { id: 'pat', kind: 'circular-feature-pattern', target: 'h1', source: 'u1', axis: 'z', count: 4, span: 360, full: true },
+  ]));
+  strictOutput(circSnap, cylBaseVol + 4 * roundBossVol, 1);
+
+  // Profile-relief (emboss) admitted directly AND as earlier source after downstream hole
+  const reliefBase = [
+    { id: 'plateSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] },
+    { id: 'plate', kind: 'extrude', sketch: 'plateSk', height: 10 },
+    { id: 'relSk', kind: 'sketch', profile: 'rectangle', min: [8, 12], max: [16, 22] },
+    { id: 'rel', kind: 'profile-relief', target: 'plate', faces: ['plate.top'], sketches: ['relSk'], depth: 3, mode: 'emboss' },
+  ];
+  const relDirect = evaluateCadPart(docOf([
+    ...reliefBase,
+    { id: 'pat', kind: 'linear-feature-pattern', target: 'rel', axis: 'x', spacing: 18, count: 3 },
+  ]));
+  strictOutput(relDirect, 80 * 40 * 10 + 3 * (8 * 10 * 3), 0);
+
+  const relAfterHole = evaluateCadPart(docOf([
+    ...reliefBase,
+    { id: 'h1', kind: 'hole', target: 'rel', face: 'plate.top', center: [68, 20], radius: 3, depth: 10 },
+    { id: 'pat', kind: 'linear-feature-pattern', target: 'h1', source: 'rel', axis: 'x', spacing: 18, count: 3 },
+  ]));
+  strictOutput(relAfterHole, 80 * 40 * 10 + 3 * (8 * 10 * 3) - Math.PI * 9 * 10, 1);
+});

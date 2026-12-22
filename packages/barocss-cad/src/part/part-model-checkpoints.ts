@@ -149,9 +149,14 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
       if (source !== undefined && (pattern === 'linear' || pattern === 'rectangular')) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
+        const isEarlierGeneralSource = !!(
+          prototype
+          && prototype.kind !== 'difference'
+          && ADMITTED_PATTERN_TARGET_KINDS.has(prototype.kind)
+        );
         if (
           author
-          && (prototype?.kind === 'hole' || prototype?.kind === 'blind-drill-hole')
+          && isEarlierGeneralSource
           && selected.part === null
           && previous.part === null
           && source === previous.id
@@ -170,7 +175,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           }
           const PLACING_KINDS = new Set(['translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'circular-pattern', 'curve-body-pattern']);
           const visited = new Set<string>();
-          const walkToHole = (curId: string): boolean => {
+          const walkToSource = (curId: string): boolean => {
             if (curId === previous.id) return true;
             if (visited.has(curId)) return false;
             visited.add(curId);
@@ -180,11 +185,21 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
             if (!parentRef) return false;
             const resolvedParent = ref(parentRef, `${label} ancestor`);
             if (resolvedParent.part !== null) return false;
-            return walkToHole(resolvedParent.id);
+            return walkToSource(resolvedParent.id);
           };
-          if (walkToHole(selected.id) && previous.result.kind === 'solid' && previous.result.parts.length === 1 && previous.result.parts[0].patternSteps?.length) {
-            const steps = previous.result.parts[0].patternSteps;
-            return { seed: solids(r, 'target')[0], resolveSteps: () => steps };
+          if (walkToSource(selected.id)) {
+            if (prototype.kind === 'union') {
+              const base = solids(prototype.target, `${prototype.kind} target`, true), tool = solids(prototype.tool, `${prototype.kind} tool`, true);
+              if (base.length !== 1) return fail('REFERENCE', `feature pattern ${prototype.kind} must have one base solid`);
+              return {
+                seed: solids(r, 'target')[0],
+                resolveSteps: (id: string) => tool.length ? [{ op: 'union', solid: unionAll(tool.map(p => p.solid), id) }] : [],
+              };
+            }
+            if (previous.result.kind === 'solid' && previous.result.parts.length === 1 && previous.result.parts[0].patternSteps?.length) {
+              const steps = previous.result.parts[0].patternSteps;
+              return { seed: solids(r, 'target')[0], resolveSteps: () => steps };
+            }
           }
         }
       }
