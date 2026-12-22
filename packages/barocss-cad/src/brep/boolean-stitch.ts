@@ -315,8 +315,36 @@ function stitchWith(pieces: Piece[], id: string, tols: BooleanTolerances, exactE
     } else if (cnt !== 2 || useSense0[e] === useSense1[e]) {
       const p0 = P[edges[e].v[0]], p1 = P[edges[e].v[1]];
       const mid: [number, number, number] = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]), 0.5 * (p0[2] + p1[2])];
+      const p0Str = p0.map(x => +x.toFixed(4));
+      const p1Str = p1.map(x => +x.toFixed(4));
+      if (cnt === 1) {
+        throw new StitchIncidenceError(
+          `analytic Boolean: the result is not a manifold solid (open edge ${e} from ${p0Str} to ${p1Str} has 1 use)`,
+          {
+            diagnosticCode: 'STITCH_OPEN_EDGE',
+            measured: 1,
+            limit: 2,
+            unit: 'count',
+            location: mid,
+            context: { edgeIndex: e, useCount: 1 },
+          },
+        );
+      }
+      if (cnt === 2) {
+        throw new StitchIncidenceError(
+          `analytic Boolean: the result is not a manifold solid (same-sense edge ${e} from ${p0Str} to ${p1Str} has 2 uses with identical orientation)`,
+          {
+            diagnosticCode: 'STITCH_SAME_SENSE_EDGE',
+            measured: 2,
+            limit: 2,
+            unit: 'count',
+            location: mid,
+            context: { edgeIndex: e, useCount: 2, sense: useSense0[e] },
+          },
+        );
+      }
       throw new StitchIncidenceError(
-        `analytic Boolean: the result is not a manifold solid (edge ${e} from ${p0.map(x => +x.toFixed(4))} to ${p1.map(x => +x.toFixed(4))} has ${cnt} uses; the inputs touch along an edge or at a vertex)`,
+        `analytic Boolean: the result is not a manifold solid (edge ${e} from ${p0Str} to ${p1Str} has ${cnt} uses; the inputs touch along an edge or at a vertex)`,
         nonManifoldContactDiagnostic('non-manifold-edge-pinch', mid),
       );
     }

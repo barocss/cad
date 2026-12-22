@@ -263,3 +263,136 @@ test('#5033: circular cylinder pattern cut through filleted partial-revolve ring
   const volFine = fineMeshVolume(body);
   assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5033 volume parity: ${volMp} vs ${volFine}`);
 });
+
+function axisAngleMat(axis, angle) {
+  const l = Math.hypot(axis[0], axis[1], axis[2]);
+  const [x, y, z] = [axis[0] / l, axis[1] / l, axis[2] / l];
+  const c = Math.cos(angle), s = Math.sin(angle), t = 1 - c;
+  return [
+    t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+    t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+    t * x * z - s * y, t * y * z + s * x, t * z * z + c,
+  ];
+}
+
+function mirrorMat(normal) {
+  const l = Math.hypot(normal[0], normal[1], normal[2]);
+  const [x, y, z] = [normal[0] / l, normal[1] / l, normal[2] / l];
+  return [
+    1 - 2 * x * x, -2 * x * y, -2 * x * z,
+    -2 * x * y, 1 - 2 * y * y, -2 * y * z,
+    -2 * x * z, -2 * y * z, 1 - 2 * z * z,
+  ];
+}
+
+function makeRevolvedTorus(R, r, id) {
+  return revolveProfile({
+    id,
+    profile: [
+      { kind: 'arc', start: [R - r, 0], end: [R + r, 0], center: [R, 0], direction: 'ccw' },
+      { kind: 'arc', start: [R + r, 0], end: [R - r, 0], center: [R, 0], direction: 'ccw' },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+}
+
+test('#5049: disjoint circular cylinder pattern grazing cone frustum rims detects brief box excursion (seed 10544)', () => {
+  let body = revolveProfile({
+    id: 's10544_p',
+    profile: [
+      { kind: 'line', start: [0, 0], end: [13.719332111999393, 0] },
+      { kind: 'line', start: [13.719332111999393, 0], end: [9.57832201061007, 22.380170533433557] },
+      { kind: 'line', start: [9.57832201061007, 22.380170533433557], end: [0, 22.380170533433557] },
+      { kind: 'line', start: [0, 22.380170533433557], end: [0, 0] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  body = transformBrep(body, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, -11.190085266716779, 0] }, '_t');
+  const tool = createCylinderBrep(3.0324892803095285, 36.83479258790612, {
+    id: 's10544_cp0',
+    center: [8.159004933899269, 0, -36.83479258790612 / 2],
+  });
+  for (let k = 0; k < 4; k++) {
+    const inst = transformBrep(tool, { matrix: axisAngleMat([0, 0, 1], (k / 4) * Math.PI * 2), offset: [0, 0, 0] }, `_r${k}`);
+    body = booleanAnalytic(body, inst, 'difference', { id: `s10544_c${k}` });
+  }
+  const chk = checkBrep(body, { strict: true });
+  assert.equal(chk.valid, true, `#5049 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(body.bodies.length, 1);
+  assert.equal(body.shells.length, 1);
+  const volMp = brepMassProperties(body, 1).volume;
+  const volFine = fineMeshVolume(body);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5049 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5050: single cylinder cut across torus crown stitches cleanly with opposite coedge senses (seed 11371)', () => {
+  const body = makeRevolvedTorus(10.443543990142643, 4.298167291694243, 's11371_p');
+  const tool = createCylinderBrep(1.8836635674582796, 39.19371798262, {
+    id: 's11371_t1',
+    center: [0, 0, -39.19371798262 / 2],
+  });
+  const sp = 4.260306125273928;
+  const d = [-0.33069152748925873, -0.5668055302473191, -0.7545691515877628];
+  const inst = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-sp * d[0], -sp * d[1], -sp * d[2]] }, '_tr');
+  const out = booleanAnalytic(body, inst, 'difference', { id: 's11371_c0' });
+  const chk = checkBrep(out, { strict: true });
+  assert.equal(chk.valid, true, `#5050 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.bodies.length, 1);
+  assert.equal(out.shells.length, 1);
+  const volMp = brepMassProperties(out, 1).volume;
+  const volFine = fineMeshVolume(out);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5050 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5051: SO(3)-rotated torus minus 3 overlapping linear cylinders produces strict 2-shell solid (seed 10721)', () => {
+  let body = makeRevolvedTorus(11.976902298629284, 2.9017939731220332, 's10721_p');
+  body = transformBrep(
+    body,
+    { matrix: axisAngleMat([0.6840074234516185, 0.41477048483943363, 0.6000827356032995], 3.776436721829948), offset: [0, 0, 0] },
+    '_r0',
+  );
+  const tool = createCylinderBrep(2.369974050228484, 39.68301846459508, {
+    id: 's10721_t1',
+    center: [0, 0, -39.68301846459508 / 2],
+  });
+  const sp = 4.1628740632440895;
+  const d = [-0.05428229303917313, -0.9915665054452037, 0.11768304016125669];
+  for (let k = 0; k < 3; k++) {
+    const s = (k - 1) * sp;
+    const inst = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [s * d[0], s * d[1], s * d[2]] }, `_t${k}`);
+    body = booleanAnalytic(body, inst, 'difference', { id: `s10721_c${k}` });
+  }
+  const chk = checkBrep(body, { strict: true });
+  assert.equal(chk.valid, true, `#5051 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(body.bodies.length, 2);
+  assert.equal(body.shells.length, 2);
+  const volMp = brepMassProperties(body, 1).volume;
+  const volFine = fineMeshVolume(body);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5051 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5055: mirrored torus union with single cylinder stitches cleanly (seed 11954)', () => {
+  let body = makeRevolvedTorus(9.621799409622326, 3.1889062145028335, 's11954_p');
+  body = transformBrep(
+    body,
+    { matrix: mirrorMat([-0.9000184687766706, 0.06885280068447808, -0.4303789582435473]), offset: [0, 0, 0] },
+    '_m0',
+  );
+  const tool = createCylinderBrep(2.6571434068959205, 37.30515218898654, {
+    id: 's11954_t2',
+    center: [0, 0, -37.30515218898654 / 2],
+  });
+  const sp = 4.0387063913512975;
+  const d = [-0.1612747799388897, -0.0017797875498115278, -0.9869079378097737];
+  const inst = transformBrep(tool, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [-0.5 * sp * d[0], -0.5 * sp * d[1], -0.5 * sp * d[2]] }, '_tr');
+  const out = booleanAnalytic(body, inst, 'union', { id: 's11954_u0' });
+  const chk = checkBrep(out, { strict: true });
+  assert.equal(chk.valid, true, `#5055 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(out.bodies.length, 1);
+  assert.equal(out.shells.length, 1);
+  const volMp = brepMassProperties(out, 1).volume;
+  const volFine = fineMeshVolume(out);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5055 volume parity: ${volMp} vs ${volFine}`);
+});

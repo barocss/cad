@@ -120,6 +120,106 @@ function derivativesInto(P: Patch, u: number, v: number, out: Float64Array, s: M
   out[3] = (a[0] - b[0]) * inv2hu; out[4] = (a[1] - b[1]) * inv2hu; out[5] = (a[2] - b[2]) * inv2hu;
   out[6] = (c[0] - d[0]) * inv2hv; out[7] = (c[1] - d[1]) * inv2hv; out[8] = (c[2] - d[2]) * inv2hv;
 }
+function uvVelocity(P: Patch, uv: XY, tangent3D: Point, s: MarchScratch): [number, number] | null {
+  const d = s.projD;
+  derivativesInto(P, uv[0], uv[1], d, s);
+  const dux = d[3], duy = d[4], duz = d[5];
+  const dvx = d[6], dvy = d[7], dvz = d[8];
+  const g11 = dux * dux + duy * duy + duz * duz;
+  const g12 = dux * dvx + duy * dvy + duz * dvz;
+  const g22 = dvx * dvx + dvy * dvy + dvz * dvz;
+  const det = g11 * g22 - g12 * g12;
+  if (!(Math.abs(det) > 1e-300)) return null;
+  const r1 = tangent3D[0] * dux + tangent3D[1] * duy + tangent3D[2] * duz;
+  const r2 = tangent3D[0] * dvx + tangent3D[1] * dvy + tangent3D[2] * dvz;
+  return [(r1 * g22 - r2 * g12) / det, (g11 * r2 - g12 * r1) / det];
+}
+
+/**
+ * Detects when a marching step between two strictly-inside points arches briefly outside
+ * either patch's domain box and re-enters before the step ends (e.g. grazing across a cone rim).
+ * Uses the unique interior Hermite cubic extremum on any wall where the UV velocity changes sign.
+ */
+function findBoxExcursion(
+  A: Patch,
+  B: Patch,
+  prev: { pa: XY; pb: XY; x: Point },
+  next: { pa: XY; pb: XY; x: Point },
+  t0: Point,
+  t1: Point,
+  s: MarchScratch,
+  withinTolerance: (h: { pa: XY; pb: XY; x: Point }) => boolean,
+  strictlyInside: (h: { pa: XY; pb: XY; x: Point }) => boolean,
+): { pa: XY; pb: XY; x: Point } | null {
+  const chord = len(sub(next.x, prev.x));
+  if (!(chord > 1e-12)) return null;
+  let bestS = Infinity;
+  let bestHit: { pa: XY; pb: XY; x: Point } | null = null;
+  const T0 = scale(t0, chord);
+  const T1 = scale(t1, chord);
+  for (let pi = 0; pi < 2; pi++) {
+    const P = pi === 0 ? A : B;
+    const p0 = pi === 0 ? prev.pa : prev.pb;
+    const p1 = pi === 0 ? next.pa : next.pb;
+    if (!inside(P, p1)) continue;
+    const stepUv = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    const [[u0, v0], [u1, v1]] = P.box;
+    const nearU = Math.min(p0[0], p1[0]) - u0 < stepUv || u1 - Math.max(p0[0], p1[0]) < stepUv;
+    const nearV = Math.min(p0[1], p1[1]) - v0 < stepUv || v1 - Math.max(p0[1], p1[1]) < stepUv;
+    if (!nearU && !nearV) continue;
+    const vel0 = uvVelocity(P, p0, T0, s);
+    const vel1 = uvVelocity(P, p1, T1, s);
+    if (!vel0 || !vel1) continue;
+    for (let ax = 0; ax < 2; ax++) {
+      if ((ax === 0 && !nearU) || (ax === 1 && !nearV)) continue;
+      const m0 = vel0[ax], m1 = vel1[ax];
+      const approachingHigh = m0 > 0 && m1 < 0;
+      const approachingLow = m0 < 0 && m1 > 0;
+      if (!approachingHigh && !approachingLow) continue;
+      const q0 = p0[ax], q1 = p1[ax];
+      const lo = P.box[0][ax], hi = P.box[1][ax];
+      const qa = 6 * (q0 - q1) + 3 * (m0 + m1);
+      const qb = 6 * (q1 - q0) - 4 * m0 - 2 * m1;
+      const qc = m0;
+      let sStar: number;
+      if (Math.abs(qa) < 1e-12 * (Math.abs(qb) + Math.abs(qc) + 1)) {
+        sStar = Math.abs(qb) > 1e-30 ? -qc / qb : -1;
+      } else {
+        const disc = Math.max(0, qb * qb - 4 * qa * qc);
+        const sq = Math.sqrt(disc);
+        const r1 = (-qb - sq) / (2 * qa), r2 = (-qb + sq) / (2 * qa);
+        sStar = (r1 > 0 && r1 < 1) ? r1 : r2;
+      }
+      if (!(sStar > 1e-6 && sStar < 1 - 1e-6) || sStar >= bestS) continue;
+      const s2 = sStar * sStar, s3 = s2 * sStar;
+      const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + sStar, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+      const qStar = h00 * q0 + h10 * m0 + h01 * q1 + h11 * m1;
+      const span = Math.max(1, hi - lo);
+      if (approachingHigh ? qStar < hi - 1e-12 * span : qStar > lo + 1e-12 * span) continue;
+      const guessStar: Point = [
+        h00 * prev.x[0] + h10 * T0[0] + h01 * next.x[0] + h11 * T1[0],
+        h00 * prev.x[1] + h10 * T0[1] + h01 * next.x[1] + h11 * T1[1],
+        h00 * prev.x[2] + h10 * T0[2] + h01 * next.x[2] + h11 * T1[2],
+      ];
+      const dh00 = 6 * s2 - 6 * sStar, dh10 = 3 * s2 - 4 * sStar + 1, dh01 = -6 * s2 + 6 * sStar, dh11 = 3 * s2 - 2 * sStar;
+      const tanVec: Point = [
+        dh00 * prev.x[0] + dh10 * T0[0] + dh01 * next.x[0] + dh11 * T1[0],
+        dh00 * prev.x[1] + dh10 * T0[1] + dh01 * next.x[1] + dh11 * T1[1],
+        dh00 * prev.x[2] + dh10 * T0[2] + dh01 * next.x[2] + dh11 * T1[2],
+      ];
+      const tanNorm = len(tanVec) > 1e-12 ? unit(tanVec) : t0;
+      const paSeed: XY = [prev.pa[0] + sStar * (next.pa[0] - prev.pa[0]), prev.pa[1] + sStar * (next.pa[1] - prev.pa[1])];
+      const pbSeed: XY = [prev.pb[0] + sStar * (next.pb[0] - prev.pb[0]), prev.pb[1] + sStar * (next.pb[1] - prev.pb[1])];
+      const mid = onBoth(A, B, project(A, guessStar, paSeed, s), project(B, guessStar, pbSeed, s), s, { o: guessStar, n: tanNorm });
+      if (mid && withinTolerance(mid) && !strictlyInside(mid) && dot(sub(mid.x, prev.x), t0) > 0) {
+        bestS = sStar;
+        bestHit = mid;
+      }
+    }
+  }
+  return bestHit;
+}
+
 const inside = (P: Patch, p: XY, slack = 0) => p[0] >= P.box[0][0] - slack && p[0] <= P.box[1][0] + slack && p[1] >= P.box[0][1] - slack && p[1] <= P.box[1][1] + slack;
 /** Within a hundredth of each side's length of the patch's box. */
 const nearBox = (P: Patch, p: XY) => { const [[u0, v0], [u1, v1]] = P.box, su = 0.01 * (u1 - u0), sv = 0.01 * (v1 - v0); return p[0] >= u0 - su && p[0] <= u1 + su && p[1] >= v0 - sv && p[1] <= v1 + sv; };
@@ -1197,6 +1297,18 @@ export function intersectPatches(A: Patch, B: Patch, options: {
         // dropping that piece of the intersection unseen. SolidCraft #30691.)
         if (!next && k === 0 && len(c) >= 5e-3) stalled = true;
         if (!next) break;
+        // Check whether the smooth curve arched briefly outside either patch's domain box and
+        // re-entered within this step (even if the step exited the *other* patch's box after re-entry).
+        {
+          const rcNext = cross(normalOf(A, next.pa, scratch), normalOf(B, next.pb, scratch));
+          if (len(rcNext) >= 1e-4) {
+            const t1 = scale(unit(rcNext), sign);
+            if (dot(t, t1) > 0) {
+              const excursion = findBoxExcursion(A, B, { pa, pb, x }, next, t, t1, scratch, withinTolerance, strictlyInside);
+              if (excursion) next = excursion;
+            }
+          }
+        }
         // Leaving a box: cut the step at the box edge (bisection on the fraction of the step).
         if (!strictlyInside(next)) {
           let last: Hit = boundary({ pa, pb, x }, next, t), endTan: Point | null = null;
