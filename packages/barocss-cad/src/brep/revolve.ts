@@ -316,12 +316,13 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
     const c = profileCurves[i], [t0, t1] = curveDomain(c), mid = evaluateCurve(c, (t0 + t1) / 2), ahead = evaluateCurve(c, (t0 + t1) / 2 + (t1 - t0) * 1e-4);
     const tan = unit(sub(ahead, mid)), right: Point = [tan[1], -tan[0], 0]; // outward in the sketch plane (material on the left)
     const [nh, nr] = [dot(right, D), dot(right, S)], [h0, r0] = toHR(seg.start), [h1, r1] = toHR(seg.end);
-    const isPlanarAnnulus = seg.kind === 'line' && Math.abs(h1 - h0) <= 1e-12 * Math.max(1, Math.abs(h0));
+    const isPlanarAnnulus = seg.kind === 'line' && Math.abs(h1 - h0) <= 1e-8 * Math.max(1, Math.abs(h0), Math.abs(h1), Math.abs(r1 - r0));
+    const hAnnulus = 0.5 * (h0 + h1);
     let wallAnalytic: AnalyticSurfaceDescriptor | undefined;
     if (seg.kind === 'line') {
       if (isPlanarAnnulus) {
-        wallAnalytic = analyticPlane(add(A0, scale(D, h0)), scale(D, nh >= 0 ? 1 : -1));
-      } else if (Math.abs(r1 - r0) <= 1e-12 * Math.max(1, r0, r1)) {
+        wallAnalytic = analyticPlane(add(A0, scale(D, hAnnulus)), scale(D, nh >= 0 ? 1 : -1));
+      } else if (Math.abs(r1 - r0) <= 1e-8 * Math.max(1, r0, r1, Math.abs(h1 - h0))) {
         const radius = (r0 + r1) / 2;
         if (radius > 0) wallAnalytic = analyticCylinder(A0, D, radius, nr >= 0 ? 1 : -1);
       } else {
@@ -346,7 +347,7 @@ function revolveOuterProfile(input: RevolveInput, clearance?: SweepClearance, pr
       const ring = (h: number, r: number) => arc.pts.map(([x, y]): Point => { const X = x * c0 - y * s0, Y = x * s0 + y * c0; return add(add(A0, scale(D, h)), add(scale(S, r * X), scale(z, r * Y))); });
       if (isPlanarAnnulus) {
         // Across the axis: a planar annulus sector, as a bilinear patch over its bounds in its plane.
-        const rmax = Math.max(r0, r1) / Math.cos(Math.min(Math.PI / 2, phi1 - phi0) / 2) * 1.01, centre = add(A0, scale(D, h0));
+        const rmax = Math.max(r0, r1) / Math.cos(Math.min(Math.PI / 2, phi1 - phi0) / 2) * 1.01, centre = add(A0, scale(D, hAnnulus));
         const e1 = S, e2 = z, p = (a: number, b: number): Point => add(centre, add(scale(e1, a), scale(e2, b)));
         surface = { kind: 'surface', id: `${id}_f${i}_${k}`, degreeU: 1, degreeV: 1, knotsU: [0, 0, 1, 1], knotsV: [0, 0, 1, 1], controlPoints: [[p(-rmax, -rmax), p(-rmax, rmax)], [p(rmax, -rmax), p(rmax, rmax)]], weights: [[1, 1], [1, 1]] };
       } else {

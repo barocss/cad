@@ -1,11 +1,11 @@
 // Class-A B-Rep Surface Curvature, Zebra Reflection & Edge G0/G1/G2 Continuity Diagnostics (Track C2 / v0.5.0).
 // Deterministic, zero-WASM surface & edge quality inspection over any manifold B-Rep face or edge.
-import { BrepError, type Brep, type BrepCoedge, type BrepFace } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop } from '../brep/brep-core.js';
 import { planar } from '../brep/brep-tessellate.js';
 import { measureBrepEdgeContinuity } from '../brep/edge-continuity.js';
-import { curveD1Evaluator, nudgeOffSingularInteriorKnot, surfaceD1Evaluator } from '../core/derivatives.js';
-import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
+import { curveD1Evaluator, nudgeOffSingularInteriorKnot, surfaceD1Evaluator, type SurfaceD1Result } from '../core/derivatives.js';
+import { curveD1Into, curveDomain, curveEvaluator, surfaceD1Into, surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
+import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import type { Point, Surface } from '../types.js';
@@ -166,11 +166,12 @@ function signedOutwardNormalCurvature(
   u: number,
   v: number,
   direction3D: Point,
+  d2Eval?: (u: number, v: number) => SurfaceD2Result,
 ): { readonly point: Point; readonly normal: Point; readonly kappa: number } | null {
   try {
     const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, Math.max(1, surface.degreeU - 1));
     const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, Math.max(1, surface.degreeV - 1));
-    const d2 = evaluateSurfaceD2(surface, su, sv);
+    const d2 = (d2Eval ?? surfaceD2Evaluator(surface))(su, sv);
     const rawN = cross(d2.du, d2.dv);
     const nLen = len(rawN);
     if (!(nLen > 1e-12)) return null;
@@ -324,6 +325,7 @@ export function analyzeSurfaceCurvature(
   const uMid = 0.5 * (u0 + u1);
   const vMid = 0.5 * (v0 + v1);
 
+  const combD2Eval = surfaceD2Evaluator(surface);
   const sampleIsoComb = (alongU: boolean): SurfaceCurvatureCombSample[] => {
     const out: SurfaceCurvatureCombSample[] = [];
     const [p0, p1] = alongU ? dom.u : dom.v;
@@ -333,9 +335,9 @@ export function analyzeSurfaceCurvature(
       const u = alongU ? param : uMid;
       const v = alongU ? vMid : param;
       try {
-        const d2 = evaluateSurfaceD2(surface, u, v);
+        const d2 = combD2Eval(u, v);
         const dir = alongU ? d2.du : d2.dv;
-        const measured = signedOutwardNormalCurvature(surface, senseSign, u, v, dir);
+        const measured = signedOutwardNormalCurvature(surface, senseSign, u, v, dir, combD2Eval);
         if (measured) {
           const absCurv = Math.abs(measured.kappa);
           out.push({
@@ -375,20 +377,62 @@ export function analyzeSurfaceCurvature(
   };
 }
 
+interface PreparedSurfaceEval {
+  readonly surface: Surface;
+  readonly u0: number;
+  readonly u1: number;
+  readonly v0: number;
+  readonly v1: number;
+  readonly evalInto: (u: number, v: number, out: Float64Array | number[]) => void;
+  readonly d1Into: (u: number, v: number, out: Float64Array | number[]) => boolean;
+  d1Fallback?: (u: number, v: number) => SurfaceD1Result;
+  d2Eval?: (u: number, v: number) => SurfaceD2Result;
+}
+
+function createPreparedSurfaceEval(surface: Surface): PreparedSurfaceEval {
+  const evalInto = surfaceEvaluatorInto(surface);
+  const d1Into = surfaceD1Into(surface);
+  return {
+    surface,
+    u0: surface.knotsU[surface.degreeU],
+    u1: surface.knotsU[surface.controlPoints.length],
+    v0: surface.knotsV[surface.degreeV],
+    v1: surface.knotsV[surface.controlPoints[0].length],
+    evalInto,
+    d1Into,
+  };
+}
+
+function evalPreparedD1Into(prep: PreparedSurfaceEval, u: number, v: number, out: Float64Array): void {
+  if (prep.d1Into(u, v, out)) return;
+  prep.d1Fallback ??= surfaceD1Evaluator(prep.surface);
+  const ev = prep.d1Fallback(u, v);
+  out[0] = ev.point[0]; out[1] = ev.point[1]; out[2] = ev.point[2];
+  out[3] = ev.du[0]; out[4] = ev.du[1]; out[5] = ev.du[2];
+  out[6] = ev.dv[0]; out[7] = ev.dv[1]; out[8] = ev.dv[2];
+}
+
+function getPreparedD2(prep: PreparedSurfaceEval): (u: number, v: number) => SurfaceD2Result {
+  prep.d2Eval ??= surfaceD2Evaluator(prep.surface);
+  return prep.d2Eval;
+}
+
+const PROJ_TMP_PT = new Float64Array(3);
+const PROJ_TMP_D1 = new Float64Array(9);
+
 /** Fast deterministic closest-point UV inversion on a NURBS surface (coarse grid + damped Gauss-Newton). */
-function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly [number, number]): readonly [number, number] {
-  const dom = surfaceDomain(surface);
-  const u0 = dom.u[0], u1 = dom.u[1], v0 = dom.v[0], v1 = dom.v[1];
-  const d1 = surfaceD1Evaluator(surface);
+function projectPointOnSurface(prep: PreparedSurfaceEval, target: Point, seed?: readonly [number, number]): readonly [number, number] {
+  const { surface, u0, u1, v0, v1, evalInto } = prep;
+  const tx = target[0], ty = target[1], tz = target[2];
 
   let bestU = u0;
   let bestV = v0;
   let bestDist2 = Infinity;
 
   if (seed) {
-    const p = evaluateSurface(surface, seed[0], seed[1]);
-    const r = sub(p, target);
-    bestDist2 = dot(r, r);
+    evalInto(seed[0], seed[1], PROJ_TMP_PT);
+    const rx = PROJ_TMP_PT[0] - tx, ry = PROJ_TMP_PT[1] - ty, rz = PROJ_TMP_PT[2] - tz;
+    bestDist2 = rx * rx + ry * ry + rz * rz;
     bestU = seed[0];
     bestV = seed[1];
   }
@@ -396,13 +440,15 @@ function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly 
   // Always do a small grid probe if no tight seed is available
   if (bestDist2 > 1e-4) {
     const N = 8;
+    const spanU = u1 - u0;
+    const spanV = v1 - v0;
     for (let i = 0; i <= N; i++) {
-      const u = u0 + ((u1 - u0) * i) / N;
+      const u = u0 + (spanU * i) / N;
       for (let j = 0; j <= N; j++) {
-        const v = v0 + ((v1 - v0) * j) / N;
-        const p = evaluateSurface(surface, u, v);
-        const r = sub(p, target);
-        const d2 = dot(r, r);
+        const v = v0 + (spanV * j) / N;
+        evalInto(u, v, PROJ_TMP_PT);
+        const rx = PROJ_TMP_PT[0] - tx, ry = PROJ_TMP_PT[1] - ty, rz = PROJ_TMP_PT[2] - tz;
+        const d2 = rx * rx + ry * ry + rz * rz;
         if (d2 < bestDist2) {
           bestDist2 = d2;
           bestU = u;
@@ -417,15 +463,17 @@ function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly 
   for (let iter = 0; iter < 16; iter++) {
     const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
     const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
-    const ev = d1(su, sv);
-    const r = sub(ev.point, target);
-    const curD2 = dot(r, r);
+    evalPreparedD1Into(prep, su, sv, PROJ_TMP_D1);
+    const rx = PROJ_TMP_D1[0] - tx, ry = PROJ_TMP_D1[1] - ty, rz = PROJ_TMP_D1[2] - tz;
+    const curD2 = rx * rx + ry * ry + rz * rz;
     if (curD2 <= 1e-24) break;
-    const j00 = dot(ev.du, ev.du);
-    const j01 = dot(ev.du, ev.dv);
-    const j11 = dot(ev.dv, ev.dv);
-    const g0 = dot(ev.du, r);
-    const g1 = dot(ev.dv, r);
+    const dux = PROJ_TMP_D1[3], duy = PROJ_TMP_D1[4], duz = PROJ_TMP_D1[5];
+    const dvx = PROJ_TMP_D1[6], dvy = PROJ_TMP_D1[7], dvz = PROJ_TMP_D1[8];
+    const j00 = dux * dux + duy * duy + duz * duz;
+    const j01 = dux * dvx + duy * dvy + duz * dvz;
+    const j11 = dvx * dvx + dvy * dvy + dvz * dvz;
+    const g0 = dux * rx + duy * ry + duz * rz;
+    const g1 = dvx * rx + dvy * ry + dvz * rz;
     const det = j00 * j11 - j01 * j01;
     if (!(det > 1e-24)) break;
     const du = -(j11 * g0 - j01 * g1) / det;
@@ -435,9 +483,9 @@ function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly 
     for (let ls = 0; ls < 6; ls++) {
       const nu = Math.max(u0, Math.min(u1, u + step * du));
       const nv = Math.max(v0, Math.min(v1, v + step * dv));
-      const np = evaluateSurface(surface, nu, nv);
-      const nr = sub(np, target);
-      if (dot(nr, nr) < curD2) {
+      evalInto(nu, nv, PROJ_TMP_PT);
+      const nrx = PROJ_TMP_PT[0] - tx, nry = PROJ_TMP_PT[1] - ty, nrz = PROJ_TMP_PT[2] - tz;
+      if (nrx * nrx + nry * nry + nrz * nrz < curD2) {
         u = nu;
         v = nv;
         accepted = true;
@@ -451,22 +499,57 @@ function projectPointOnSurface(surface: Surface, target: Point, seed?: readonly 
   return [u, v] as const;
 }
 
-function faceOfCoedge(brep: Brep, coedge: BrepCoedge): BrepFace | undefined {
-  const loop = brep.loops.find(l => l.id === coedge.loop);
-  if (!loop) return undefined;
-  return brep.faces.find(f => f.id === loop.face);
+interface BrepDiagnosticsIndex {
+  readonly edgeById: Map<string, BrepEdge>;
+  readonly edgeByName: Map<string, BrepEdge>;
+  readonly coedgesByEdge: Map<string, BrepCoedge[]>;
+  readonly loopById: Map<string, BrepLoop>;
+  readonly faceById: Map<string, BrepFace>;
 }
 
-/**
- * Inspect geometric continuity (`G0` position, `G1` tangent normal angle, and `G2` transverse
- * normal curvature jump) across a B-Rep edge between its two adjacent smooth faces.
- */
-export function checkEdgeContinuity(
+function buildBrepDiagnosticsIndex(brep: Brep): BrepDiagnosticsIndex {
+  const edgeById = new Map<string, BrepEdge>();
+  const edgeByName = new Map<string, BrepEdge>();
+  for (const e of brep.edges) {
+    edgeById.set(e.id, e);
+    if (e.name !== undefined && !edgeByName.has(e.name)) edgeByName.set(e.name, e);
+  }
+  const coedgesByEdge = new Map<string, BrepCoedge[]>();
+  for (const c of brep.coedges) {
+    let arr = coedgesByEdge.get(c.edge);
+    if (!arr) {
+      arr = [];
+      coedgesByEdge.set(c.edge, arr);
+    }
+    arr.push(c);
+  }
+  const loopById = new Map<string, BrepLoop>();
+  for (const l of brep.loops) loopById.set(l.id, l);
+  const faceById = new Map<string, BrepFace>();
+  for (const f of brep.faces) faceById.set(f.id, f);
+  return { edgeById, edgeByName, coedgesByEdge, loopById, faceById };
+}
+
+function faceOfCoedge(brep: Brep, coedge: BrepCoedge, index?: BrepDiagnosticsIndex): BrepFace | undefined {
+  const loop = index ? index.loopById.get(coedge.loop) : brep.loops.find(l => l.id === coedge.loop);
+  if (!loop) return undefined;
+  return index ? index.faceById.get(loop.face) : brep.faces.find(f => f.id === loop.face);
+}
+
+const EDGE_TMP_D1 = new Float64Array(6);
+const FACE_A_TMP_D1 = new Float64Array(9);
+const FACE_B_TMP_D1 = new Float64Array(9);
+
+function checkEdgeContinuityInternal(
   brep: Brep,
   edgeId: string,
-  options: EdgeContinuityCheckOptions = {},
+  options: EdgeContinuityCheckOptions,
+  index?: BrepDiagnosticsIndex,
+  surfaceCache?: Map<Surface, PreparedSurfaceEval>,
 ): EdgeContinuityCheckResult {
-  const edge = brep.edges.find(e => e.id === edgeId) ?? brep.edges.find(e => e.name === edgeId);
+  const edge = index
+    ? (index.edgeById.get(edgeId) ?? index.edgeByName.get(edgeId))
+    : (brep.edges.find(e => e.id === edgeId) ?? brep.edges.find(e => e.name === edgeId));
   if (!edge) {
     throw new BrepError('INPUT', `checkEdgeContinuity: no edge matching "${edgeId}"`);
   }
@@ -476,9 +559,9 @@ export function checkEdgeContinuity(
   const g1TolDeg = options.g1ToleranceDeg ?? DEFAULT_G1_TOL_DEG;
   const g2TolPerMM = options.g2TolerancePerMM ?? DEFAULT_G2_TOL_PER_MM;
 
-  const coedges = brep.coedges.filter(c => c.edge === edge.id);
+  const coedges = index ? (index.coedgesByEdge.get(edge.id) ?? []) : brep.coedges.filter(c => c.edge === edge.id);
   const faces = coedges
-    .map(c => faceOfCoedge(brep, c))
+    .map(c => faceOfCoedge(brep, c, index))
     .filter((f): f is BrepFace => f !== undefined);
   const adjacentFaces: EdgeContinuityFaceRef[] = faces.map(f => ({
     id: f.id,
@@ -514,18 +597,34 @@ export function checkEdgeContinuity(
     return makeUnsupported('faceted-geometry');
   }
 
-  // Consult exact native pcurve continuity when available for cross-checking high-precision G2 fillets.
-  const nativeMeasured = measureBrepEdgeContinuity(brep, edge.id, { curvature: true });
   const surfA = faceA.surface;
   const surfB = faceB.surface;
   const senseA: 1 | -1 = faceA.sense === 'reversed' ? -1 : 1;
   const senseB: 1 | -1 = faceB.sense === 'reversed' ? -1 : 1;
   const pcurveA = coedges[0].pcurve;
   const pcurveB = coedges[1].pcurve;
-  const [t0, t1] = curveDomain(edge.curve);
-  const edgeD1 = curveD1Evaluator(edge.curve);
-  const d1A = surfaceD1Evaluator(surfA);
-  const d1B = surfaceD1Evaluator(surfB);
+
+  const getPrep = (surf: Surface): PreparedSurfaceEval => {
+    if (surfaceCache) {
+      let cached = surfaceCache.get(surf);
+      if (!cached) {
+        cached = createPreparedSurfaceEval(surf);
+        surfaceCache.set(surf, cached);
+      }
+      return cached;
+    }
+    return createPreparedSurfaceEval(surf);
+  };
+
+  const prepA = getPrep(surfA);
+  const prepB = getPrep(surfB);
+  const edgeD1Into = curveD1Into(edge.curve);
+  let edgeD1Fallback: ((t: number) => { point: Point; derivative: Point }) | undefined;
+  const t0 = edge.curve.knots[edge.curve.degree];
+  const t1 = edge.curve.knots[edge.curve.controlPoints.length];
+
+  const prepPcurveA = pcurveA ? { domain: curveDomain(pcurveA), evalAt: curveEvaluator(pcurveA) } : null;
+  const prepPcurveB = pcurveB ? { domain: curveDomain(pcurveB), evalAt: curveEvaluator(pcurveB) } : null;
 
   const samples: EdgeContinuitySample[] = [];
   let maxGap = 0;
@@ -539,24 +638,40 @@ export function checkEdgeContinuity(
     const rawParam = t0 + (t1 - t0) * frac;
     const param = nudgeOffSingularInteriorKnot(edge.curve.knots, edge.curve.degree, rawParam, edge.curve.degree);
     const evalFrac = t1 > t0 ? (param - t0) / (t1 - t0) : frac;
-    const ed = edgeD1(param);
-    const pt = ed.point;
+    let pt: Point;
+    let edgeDeriv: Point;
+    if (edgeD1Into(param, EDGE_TMP_D1)) {
+      pt = [EDGE_TMP_D1[0], EDGE_TMP_D1[1], EDGE_TMP_D1[2]];
+      edgeDeriv = [EDGE_TMP_D1[3], EDGE_TMP_D1[4], EDGE_TMP_D1[5]];
+    } else {
+      edgeD1Fallback ??= curveD1Evaluator(edge.curve);
+      const ed = edgeD1Fallback(param);
+      pt = ed.point;
+      edgeDeriv = ed.derivative;
+    }
 
-    const resolveUv = (surf: Surface, pcurve: typeof pcurveA, sense: BrepCoedge['sense'], seed: readonly [number, number] | undefined): readonly [number, number] => {
-      if (pcurve) {
-        const [p0, p1] = curveDomain(pcurve);
-        const q = evaluateCurve(pcurve, p0 + (p1 - p0) * (sense === 'forward' ? evalFrac : 1 - evalFrac));
+    const resolveUv = (
+      prep: PreparedSurfaceEval,
+      prepPcurve: { domain: [number, number]; evalAt: (t: number) => Point } | null,
+      sense: BrepCoedge['sense'],
+      seed: readonly [number, number] | undefined,
+    ): readonly [number, number] => {
+      if (prepPcurve) {
+        const [p0, p1] = prepPcurve.domain;
+        const q = prepPcurve.evalAt(p0 + (p1 - p0) * (sense === 'forward' ? evalFrac : 1 - evalFrac));
         const cand: readonly [number, number] = [q[0], q[1]];
         try {
-          if (dist(pt, evaluateSurface(surf, cand[0], cand[1])) <= g0TolMM) return cand;
+          prep.evalInto(cand[0], cand[1], PROJ_TMP_PT);
+          const dx = pt[0] - PROJ_TMP_PT[0], dy = pt[1] - PROJ_TMP_PT[1], dz = pt[2] - PROJ_TMP_PT[2];
+          if (dx * dx + dy * dy + dz * dz <= g0TolMM * g0TolMM) return cand;
         } catch {
           // Fall back to direct closest-point surface projection when pcurve parameterization differs from edge.
         }
       }
-      return projectPointOnSurface(surf, pt, seed);
+      return projectPointOnSurface(prep, pt, seed);
     };
-    const uvA = resolveUv(surfA, pcurveA, coedges[0].sense, seedA);
-    const uvB = resolveUv(surfB, pcurveB, coedges[1].sense, seedB);
+    const uvA = resolveUv(prepA, prepPcurveA, coedges[0].sense, seedA);
+    const uvB = resolveUv(prepB, prepPcurveB, coedges[1].sense, seedB);
     seedA = uvA;
     seedB = uvB;
 
@@ -564,11 +679,18 @@ export function checkEdgeContinuity(
     const vA = nudgeOffSingularInteriorKnot(surfA.knotsV, surfA.degreeV, uvA[1], surfA.degreeV);
     const uB = nudgeOffSingularInteriorKnot(surfB.knotsU, surfB.degreeU, uvB[0], surfB.degreeU);
     const vB = nudgeOffSingularInteriorKnot(surfB.knotsV, surfB.degreeV, uvB[1], surfB.degreeV);
-    const evA = d1A(uA, vA);
-    const evB = d1B(uB, vB);
-    const gap = Math.max(dist(pt, evA.point), dist(pt, evB.point), dist(evA.point, evB.point));
-    const nARaw = cross(evA.du, evA.dv);
-    const nBRaw = cross(evB.du, evB.dv);
+    evalPreparedD1Into(prepA, uA, vA, FACE_A_TMP_D1);
+    evalPreparedD1Into(prepB, uB, vB, FACE_B_TMP_D1);
+    const ptA: Point = [FACE_A_TMP_D1[0], FACE_A_TMP_D1[1], FACE_A_TMP_D1[2]];
+    const ptB: Point = [FACE_B_TMP_D1[0], FACE_B_TMP_D1[1], FACE_B_TMP_D1[2]];
+    const duA: Point = [FACE_A_TMP_D1[3], FACE_A_TMP_D1[4], FACE_A_TMP_D1[5]];
+    const dvA: Point = [FACE_A_TMP_D1[6], FACE_A_TMP_D1[7], FACE_A_TMP_D1[8]];
+    const duB: Point = [FACE_B_TMP_D1[3], FACE_B_TMP_D1[4], FACE_B_TMP_D1[5]];
+    const dvB: Point = [FACE_B_TMP_D1[6], FACE_B_TMP_D1[7], FACE_B_TMP_D1[8]];
+
+    const gap = Math.max(dist(pt, ptA), dist(pt, ptB), dist(ptA, ptB));
+    const nARaw = cross(duA, dvA);
+    const nBRaw = cross(duB, dvB);
     const nALen = len(nARaw);
     const nBLen = len(nBRaw);
     if (!(nALen > 1e-12 && nBLen > 1e-12)) continue;
@@ -583,14 +705,14 @@ export function checkEdgeContinuity(
     let curvSecond: number | null = null;
     let curvJump: number | null = null;
 
-    if (angleDeg <= g1TolDeg && len(ed.derivative) > 1e-12) {
-      const edgeTan = unit(ed.derivative);
+    if (angleDeg <= g1TolDeg && len(edgeDeriv) > 1e-12) {
+      const edgeTan = unit(edgeDeriv);
       const nAvg = unit(add(nA, nB));
       const transverse = cross(nAvg, edgeTan);
       if (len(transverse) > 1e-12) {
         const dirPerp = unit(transverse);
-        const kA = signedOutwardNormalCurvature(surfA, senseA, uvA[0], uvA[1], dirPerp);
-        const kB = signedOutwardNormalCurvature(surfB, senseB, uvB[0], uvB[1], dirPerp);
+        const kA = signedOutwardNormalCurvature(surfA, senseA, uvA[0], uvA[1], dirPerp, getPreparedD2(prepA));
+        const kB = signedOutwardNormalCurvature(surfB, senseB, uvB[0], uvB[1], dirPerp, getPreparedD2(prepB));
         if (kA && kB) {
           curvFirst = kA.kappa;
           curvSecond = kB.kappa;
@@ -619,13 +741,15 @@ export function checkEdgeContinuity(
     return makeUnsupported('derivative-unavailable');
   }
 
-  // Prefer native exact pcurve curvature difference when it measured cleanly at even tighter tolerance.
-  if (
-    nativeMeasured.status === 'measured'
-    && nativeMeasured.curvature?.status === 'measured'
-    && maxCurvJump === null
-  ) {
-    maxCurvJump = nativeMeasured.curvature.maximumDifference;
+  // Consult exact native pcurve continuity lazily only when sampled curvature was unavailable.
+  if (maxCurvJump === null) {
+    const nativeMeasured = measureBrepEdgeContinuity(brep, edge.id, { curvature: true });
+    if (
+      nativeMeasured.status === 'measured'
+      && nativeMeasured.curvature?.status === 'measured'
+    ) {
+      maxCurvJump = nativeMeasured.curvature.maximumDifference;
+    }
   }
 
   const maxAngleDeg = maxAngleRad * RAD_TO_DEG;
@@ -659,4 +783,34 @@ export function checkEdgeContinuity(
     samples,
     diagnosticSummary: `${summaryPrefix} (max gap ${maxGap.toFixed(4)} mm, max tangent ${maxAngleDeg.toFixed(3)}°${curvText})`,
   };
+}
+
+/**
+ * Inspect geometric continuity (`G0` position, `G1` tangent normal angle, and `G2` transverse
+ * normal curvature jump) across a B-Rep edge between its two adjacent smooth faces.
+ */
+export function checkEdgeContinuity(
+  brep: Brep,
+  edgeId: string,
+  options: EdgeContinuityCheckOptions = {},
+): EdgeContinuityCheckResult {
+  return checkEdgeContinuityInternal(brep, edgeId, options);
+}
+
+/**
+ * Batch-inspect edge continuity across multiple edges of the same B-Rep, sharing pre-validated
+ * surface evaluators across adjacent edges to avoid redundant `validateSurface`/`validateKnots`.
+ */
+export function checkBrepEdgesContinuityBatch(
+  brep: Brep,
+  edgeIds: readonly string[],
+  options: EdgeContinuityCheckOptions = {},
+): EdgeContinuityCheckResult[] {
+  const index = buildBrepDiagnosticsIndex(brep);
+  const surfaceCache = new Map<Surface, PreparedSurfaceEval>();
+  const results: EdgeContinuityCheckResult[] = new Array(edgeIds.length);
+  for (let i = 0; i < edgeIds.length; i++) {
+    results[i] = checkEdgeContinuityInternal(brep, edgeIds[i], options, index, surfaceCache);
+  }
+  return results;
 }

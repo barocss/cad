@@ -188,3 +188,29 @@ test('SubD-to-NURBS APIs reject invalid cages with [INVALID_INPUT] (#3497)', () 
     /\[INVALID_INPUT\]/,
   );
 });
+
+test('#5089: high-density SubD-to-NURBS conversion (cube_384f) avoids redundant validateSurface overhead and preserves strict validity', () => {
+  const h = 6;
+  const cube = {
+    id: 'cube_5089',
+    positions: [
+      [-h, -h, -h], [h, -h, -h], [h, h, -h], [-h, h, -h],
+      [-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h],
+    ],
+    faces: [
+      [0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4],
+      [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+    ],
+  };
+  const c384 = subdivideCatmullClarkWithCreases(cube, 3);
+  assert.equal(c384.faces.length, 384);
+  const t0 = performance.now();
+  const res = convertSubdToMinimalNurbsBrep(c384);
+  const elapsedMs = performance.now() - t0;
+  assert.equal(res.strictCheck.valid, true, `cube_384f strict check failed: ${res.strictCheck.issues.join('; ')}`);
+  assert.equal(res.brep.faces.length, 1536);
+  assert.equal(res.brep.edges.length, 3072);
+  assert.equal(res.edgeContinuity.length, 3072);
+  assert.ok(res.edgeContinuity.every((e) => e.isG0 && e.isG1), 'all 3072 smooth SubD edges must be G1 continuous');
+  assert.ok(elapsedMs < 10_000, `cube_384f conversion regressed: ${elapsedMs.toFixed(1)} ms (limit 10000 ms)`);
+});

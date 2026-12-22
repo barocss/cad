@@ -1,5 +1,5 @@
-import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
-import { curveDomain, surfaceDomain } from '../core/math.js';
+import { curveD1Evaluator, surfaceD1Evaluator, type CurveD1Result, type SurfaceD1Result } from '../core/derivatives.js';
+import { curveD1Into, curveDomain, surfaceD1Into, surfaceDomain } from '../core/math.js';
 import { surfaceD2Evaluator, type SurfaceD2Result } from '../core/second-derivatives.js';
 import { add, cross, dist, dot, len, scale, sub, unit } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -93,11 +93,52 @@ function faceIdentity(face: BrepFace): FaceIdentity {
   return face.name === undefined ? { id: face.id } : { id: face.id, name: face.name };
 }
 
-function prepareSide(pcurve: Curve, surface: Surface, sense: BrepFace['sense'], surfaceAt = surfaceD1Evaluator(surface)) {
+const CONT_CURVE_TMP = new Float64Array(6);
+const CONT_SURF_TMP = new Float64Array(9);
+
+function makeFastCurveD1(curve: Curve): (parameter: number) => CurveD1Result {
+  const fast = curveD1Into(curve);
+  let fallback: ((parameter: number) => CurveD1Result) | undefined;
+  return (parameter: number): CurveD1Result => {
+    if (fast(parameter, CONT_CURVE_TMP)) {
+      return {
+        point: [CONT_CURVE_TMP[0], CONT_CURVE_TMP[1], CONT_CURVE_TMP[2]],
+        derivative: [CONT_CURVE_TMP[3], CONT_CURVE_TMP[4], CONT_CURVE_TMP[5]],
+      };
+    }
+    fallback ??= curveD1Evaluator(curve);
+    return fallback(parameter);
+  };
+}
+
+function makeFastSurfaceD1(surface: Surface): (u: number, v: number) => SurfaceD1Result {
+  const fast = surfaceD1Into(surface);
+  let fallback: ((u: number, v: number) => SurfaceD1Result) | undefined;
+  return (u: number, v: number): SurfaceD1Result => {
+    if (fast(u, v, CONT_SURF_TMP)) {
+      return {
+        point: [CONT_SURF_TMP[0], CONT_SURF_TMP[1], CONT_SURF_TMP[2]],
+        du: [CONT_SURF_TMP[3], CONT_SURF_TMP[4], CONT_SURF_TMP[5]],
+        dv: [CONT_SURF_TMP[6], CONT_SURF_TMP[7], CONT_SURF_TMP[8]],
+      };
+    }
+    fallback ??= surfaceD1Evaluator(surface);
+    return fallback(u, v);
+  };
+}
+
+function prepareSide(pcurve: Curve, surface: Surface, sense: BrepFace['sense'], surfaceAt?: (u: number, v: number) => SurfaceD1Result) {
+  const resolvedSurfaceAt = surfaceAt ?? makeFastSurfaceD1(surface);
+  const domain = surfaceAt
+    ? surfaceDomain(surface)
+    : {
+      u: [surface.knotsU[surface.degreeU], surface.knotsU[surface.controlPoints.length]] as [number, number],
+      v: [surface.knotsV[surface.degreeV], surface.knotsV[surface.controlPoints[0].length]] as [number, number],
+    };
   return {
-    uvAt: curveD1Evaluator(pcurve),
-    surfaceAt,
-    domain: surfaceDomain(surface),
+    uvAt: makeFastCurveD1(pcurve),
+    surfaceAt: resolvedSurfaceAt,
+    domain,
     orientation: sense === 'forward' ? 1 : -1,
   };
 }
@@ -226,7 +267,7 @@ export function measureBrepEdgeContinuity(
         return refuse('binding-mismatch');
       }
     }
-    const edgeAt = curveD1Evaluator(edge.curve);
+    const edgeAt = makeFastCurveD1(edge.curve);
     const sides = [
       prepareSide(firstBinding, firstFace.surface, firstFace.sense, halfRingMeridianD1(brep, edge, firstFace, secondFace, firstBinding)),
       prepareSide(secondBinding, secondFace.surface, secondFace.sense, halfRingMeridianD1(brep, edge, secondFace, firstFace, secondBinding)),
