@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.83] - 2026-12-23
+
+### Fixed
+- **CRDT Topological Split Rebinding & Cross-Feature Geometric Invariant Reconciliation** (#5002, #5087): Added deterministic post-merge `reconcileMergedFeatureGraph`, `resolveReviewPinWithLineage`, `reconcileFeatureGraphWithBrep`, and `resolveReviewPinWithBrepLineage` so concurrent CRDT merges preserve commutativity while detecting dangling deleted/missing upstream refs, rebinding unambiguous TNP splits, flagging ambiguous splits with candidate IDs, and validating cross-feature dimensional bounds and `checkBrep(..., { strict: true })`.
+
 ## [0.5.82] - 2026-12-23
 
 ### Performance
