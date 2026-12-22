@@ -207,9 +207,11 @@ export function resolveEnclosureFaceFrame(brep: Brep, faceName: string, fail: En
 
 /** Measure local wall thickness directly behind a point on a planar face by BVH raycasting inward. */
 export function measureWallThickness(brep: Brep, point3D: Point, normal: Point, probes: readonly Point[] = []): number {
+  const nLen = len(normal);
+  if (!Number.isFinite(nLen) || nLen <= 1e-12) return Infinity;
   const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 });
   const bvh = triangleBvh(mesh.positions, mesh.indices);
-  const inward = scale(normal, -1);
+  const inward = scale(normal, -1 / nLen);
   const offset = 1e-3;
   const pts = [point3D, ...probes];
   let best = Infinity;

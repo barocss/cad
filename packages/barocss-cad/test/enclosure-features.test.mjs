@@ -9,6 +9,8 @@ import {
   importStep,
   tessellateBrep,
 } from '../dist/index.js';
+import { createBoxBrep } from '../dist/api/index.js';
+import { measureWallThickness } from '../dist/features/enclosure-features.js';
 
 const doc = (features, parameters = {}) => ({
   format: 'barocss-cad-part',
@@ -277,4 +279,25 @@ test('enclosure features: parametric updates and invalid parameter refusals', ()
     { id: 'plate', kind: 'extrude', sketch: 'sk', height: 3 },
     { id: 'v', kind: 'vent', target: 'plate', face: 'plate.top', boundary: 'rectangle', center: [25, 25], width: 20, height: 20, pattern: 'linear', rimWidth: 12, sparWidth: 2, slotWidth: 3 },
   ])), /rimWidth is too large/);
+});
+
+test('#5052: measureWallThickness normalizes non-unit normal vectors and guards degenerate normals', () => {
+  const box = createBoxBrep(40, 30, 20, { id: 'box_5052' });
+  assert.equal(checkBrep(box, { strict: true }).valid, true);
+
+  const tUnit = measureWallThickness(box, [0, 0, 20], [0, 0, 1]);
+  const tDouble = measureWallThickness(box, [0, 0, 20], [0, 0, 2]);
+  const tHalf = measureWallThickness(box, [0, 0, 20], [0, 0, 0.5]);
+  const tLarge = measureWallThickness(box, [0, 0, 20], [0, 0, 100]);
+
+  assert.ok(Math.abs(tUnit - 20) <= 1e-2, `unit normal expected 20 ± 1e-2, got ${tUnit}`);
+  assert.ok(Math.abs(tDouble - 20) <= 1e-2, `|normal|=2 expected 20 ± 1e-2, got ${tDouble}`);
+  assert.ok(Math.abs(tHalf - 20) <= 1e-2, `|normal|=0.5 expected 20 ± 1e-2, got ${tHalf}`);
+  assert.ok(Math.abs(tLarge - 20) <= 1e-2, `|normal|=100 expected 20 ± 1e-2, got ${tLarge}`);
+  assert.ok(Math.abs(tDouble - tUnit) <= 1e-9, `non-unit normal should match unit normal exactly`);
+  assert.ok(Math.abs(tHalf - tUnit) <= 1e-9, `half normal should match unit normal exactly`);
+
+  assert.equal(measureWallThickness(box, [0, 0, 20], [0, 0, 0]), Infinity);
+  assert.equal(measureWallThickness(box, [0, 0, 20], [0, 0, Number.NaN]), Infinity);
+  assert.equal(measureWallThickness(box, [0, 0, 20], [0, 0, Number.POSITIVE_INFINITY]), Infinity);
 });
