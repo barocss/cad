@@ -7,7 +7,7 @@ import type { Curve, Point, Surface, XY } from '../types.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath } from './rolling-contact-fit.js';
 import { finiteRuledContactChart, finiteRuledEndContact, registerFiniteRuledRollingTool, type FiniteRuledContactChart } from '../brep/finite-ruled-contact.js';
 import {
-  chamferSectionOf, invertOn, norm, normalOn, offsetPoint, pointOn, sectionAt, sectionOf, shapeAt, solveChamferStation, solveStation,
+  chamferSectionOf, invertOn, norm, normalOn, offsetPoint, pointOn, sectionAt, sectionOf, shapeAt, solveChamferStation, solveStation, unfoldSectionApexes,
   type Section, type Sheet, type Station,
 } from './rolling-ball-sheet.js';
 import { arcMiddle, distanceTo, facesOut, loftTool } from './rolling-ball-loft.js';
@@ -245,11 +245,12 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
         sols.push(st); radiusOf.push(rAt(x)); sOf.push(x); sheetsOf.push([A.sheet, B.sheet]); ownersOf.push([A.face.id, B.face.id]);
       }
     }
-    const sections = sols.map((st, j) => makeSection(st, sOf[j], sheetsOf[j][0], sheetsOf[j][1]));
-    if (sections.some(x => !x)) {
+    const rawSections = sols.map((st, j) => makeSection(st, sOf[j], sheetsOf[j][0], sheetsOf[j][1]));
+    if (rawSections.some(x => !x)) {
       throw new BrepError('GEOMETRY', `SELECTION: [TANGENT_FACES] edge ${name}: the ${kindLabel}'s section degenerates (its faces nearly tangent)`);
     }
-    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections as Section[], id, cuts, closed);
+    const sections = chamfer ? (rawSections as Section[]) : unfoldSectionApexes(rawSections as Section[], sols, g, closed);
+    const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections, id, cuts, closed);
     const patchSupportFaces = crossedSupport ? contactStations.map(index => ownersOf[index]) : undefined;
     const patchSheets = crossedSupport ? contactStations.map(index => sheetsOf[index]) : undefined;
     const { contact, turn, patchContacts } = contactsOf(brep, id, As, Bs, [], patchSheets);

@@ -734,7 +734,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // Ends of curves already found on either face (from their other neighbours) that lie on both surfaces.
     const given = [fa, fb].flatMap(f => f.cuts.flatMap(g => [0, 1].map(u => to3(f, segAtAny(g, u))))).filter(x => offSurface(fa, x, marchTol) <= marchTol && offSurface(fb, x, marchTol) <= marchTol);
     const reach = Math.max(diag / 80, marchStepMinTol);
-    try { chains = intersectPatches(PA, PB, { step: reach, tolerance: marchTol, ...(along.length ? { skip: onAlong, skipNear: alongWithin } : {}), ...(given.length ? { seeds: given } : {}) }); }
+    const runIntersect = (seeds: readonly P3[]) => intersectPatches(PA, PB, { step: reach, tolerance: marchTol, ...(along.length ? { skip: onAlong, skipNear: alongWithin } : {}), ...(seeds.length ? { seeds } : {}) });
+    try { chains = runIntersect(given); }
     catch (e) {
       if (!(e instanceof SurfaceIntersectionError)) throw e;
       const detail = e.message.replace(/^Surface intersection: /, '');
@@ -745,6 +746,59 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         if (isolated) { fa.isolatedSeam = true; return; }
       }
       throw new Refused(`the surfaces of ${fa.name ?? 'a face'} and ${fb.name ?? 'a face'} meet along a curve that cannot be traced (${detail})`);
+    }
+    // Boundary-curve grazing fallback (#5054): when the coarse grid finds no chains (`chains.length === 0`),
+    // a short grazing arc (< reach, e.g. a fillet torus grazing a hole lip by sub-micrometre depth) may have been
+    // stepped over. Refine local minima of `offSurface` along boundary segments and retry with any grazing seeds.
+    if (!chains.length) {
+      const grazeSeeds: P3[] = [...given];
+      const grazeSearchTol = marchTol * 20;
+      const nGrazeSamples = 16;
+      const grazePhi = 0.6180339887498949;
+      const ds = new Float64Array(nGrazeSamples + 1);
+      for (const [f, g] of [[fa, fb], [fb, fa]] as const) {
+        for (const ring of regionRings(f.region)) {
+          for (const seg of ring) {
+            const rawK = curve3Of(f, seg, tol);
+            let hasNear = false;
+            for (let si = 0; si <= nGrazeSamples; si++) {
+              const d = offSurface(g, pointOf(rawK, si / nGrazeSamples), grazeSearchTol);
+              ds[si] = d;
+              if (d <= grazeSearchTol) hasNear = true;
+            }
+            if (!hasNear) continue;
+            for (let si = 0; si <= nGrazeSamples; si++) {
+              const d = ds[si];
+              if (d > grazeSearchTol) continue;
+              if (si > 0 && d > ds[si - 1]) continue;
+              if (si < nGrazeSamples && d > ds[si + 1]) continue;
+              let lo = Math.max(0, (si - 1) / nGrazeSamples), hi = Math.min(1, (si + 1) / nGrazeSamples);
+              let x1 = hi - grazePhi * (hi - lo), x2 = lo + grazePhi * (hi - lo);
+              let f1 = offSurface(g, pointOf(rawK, x1), grazeSearchTol);
+              let f2 = offSurface(g, pointOf(rawK, x2), grazeSearchTol);
+              for (let it = 0; it < 24; it++) {
+                if (f1 < f2) {
+                  hi = x2; x2 = x1; f2 = f1;
+                  x1 = hi - grazePhi * (hi - lo);
+                  f1 = offSurface(g, pointOf(rawK, x1), grazeSearchTol);
+                } else {
+                  lo = x1; x1 = x2; f1 = f2;
+                  x2 = lo + grazePhi * (hi - lo);
+                  f2 = offSurface(g, pointOf(rawK, x2), grazeSearchTol);
+                }
+              }
+              const ptMin = pointOf(rawK, 0.5 * (lo + hi));
+              if (offSurface(fa, ptMin, marchTol) <= marchTol && offSurface(fb, ptMin, marchTol) <= marchTol) {
+                if (along.length && alongWithin(ptMin, curveSnapTol)) continue;
+                if (!grazeSeeds.some(q => len(sub(q, ptMin)) <= marchTol)) grazeSeeds.push(ptMin);
+              }
+            }
+          }
+        }
+      }
+      if (grazeSeeds.length > given.length) {
+        try { chains = runIntersect(grazeSeeds); } catch { /* leave chains empty if grazing seed is isolated touch */ }
+      }
     }
     for (const chain of chains) {
       // A chain running along such an edge is that edge again. The marcher itself only converges to

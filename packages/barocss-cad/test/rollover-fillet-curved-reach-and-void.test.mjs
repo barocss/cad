@@ -269,3 +269,91 @@ test('#5042: clipTool deduplicates wrapped seam angles (0 and 2*pi) on tilted cy
   }
   assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5042 volume parity: ${volMp} vs ${volFine}`);
 });
+
+function fineTessellatedVolume(brep) {
+  const fine = tessellateBrep(brep, { segmentsPerQuarter: 16 });
+  let volFine = 0;
+  for (let t = 0; t < fine.indices.length; t += 3) {
+    const a = fine.indices[t] * 3, b = fine.indices[t + 1] * 3, d = fine.indices[t + 2] * 3;
+    const P = fine.positions;
+    volFine += (P[a] * (P[b + 1] * P[d + 2] - P[b + 2] * P[d + 1])
+      + P[a + 1] * (P[b + 2] * P[d] - P[b] * P[d + 2])
+      + P[a + 2] * (P[b] * P[d + 1] - P[b + 1] * P[d])) / 6;
+  }
+  return volFine;
+}
+
+function rotZ(brep, angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return transformBrep(brep, { matrix: [c, -s, 0, s, c, 0, 0, 0, 1], offset: [0, 0, 0] });
+}
+
+test('#5053: rolling-ball fillet on sphere with 3 cylinder holes unfolds acute apex spine & preserves consistent tube orientation (seed 11047)', () => {
+  const rSphere = 11.64620349695906;
+  let body = revolveProfile({
+    id: 's11047_p',
+    profile: [
+      { kind: 'arc', start: [0, -rSphere], end: [0, rSphere], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, rSphere], end: [0, -rSphere] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const hCyl = 39.01035449281335;
+  const tool = createCylinderBrep(1.659241737984121, hCyl, {
+    id: 's11047_cp0',
+    center: [5.773109683999792, 0, -hCyl / 2],
+  });
+  for (let k = 0; k < 3; k++) {
+    body = booleanAnalytic(body, rotZ(tool, (k / 3) * Math.PI * 2), 'difference');
+  }
+  assert.equal(checkBrep(body, { strict: true }).valid, true);
+
+  const edgeName = body.edges[0].name;
+  const res = filletEdgesResilient(body, [edgeName], 1.535893845651299, { id: 'f_5053' });
+  const chk = checkBrep(res.brep, { strict: true });
+  assert.equal(chk.valid, true, `#5053 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  assert.equal(res.brep.bodies.length, 1);
+
+  const volMp = brepMassProperties(res.brep, 1).volume;
+  const volFine = fineTessellatedVolume(res.brep);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5053 volume parity: ${volMp} vs ${volFine}`);
+});
+
+test('#5054: fillet on cylinder rim grazing 4 hole lips (exact + rotated-seam) seeds grazing SSI and produces valid manifold solid (seed 11650)', () => {
+  const hMain = 19.24954004958272;
+  const hTool = 33.47945799306035;
+  const rFillet = 1.5403987361118197;
+
+  // 1. Exact seed 11650 repro (fillet torus grazes hole lip by 1.25e-4 mm radially, 5.07e-9 mm vertically)
+  let body = createCylinderBrep(10.456246844725683, hMain, { id: 's11650_p', center: [0, 0, -hMain / 2] });
+  const tool = createCylinderBrep(2.9398546067997815, hTool, {
+    id: 's11650_cp0',
+    center: [5.976118553429842, 0, -hTool / 2],
+  });
+  for (let k = 0; k < 4; k++) {
+    body = booleanAnalytic(body, rotZ(tool, (k / 4) * Math.PI * 2), 'difference');
+  }
+  assert.equal(checkBrep(body, { strict: true }).valid, true);
+
+  const res = filletEdgesResilient(body, [body.edges[0].name], rFillet, { id: 'f_5054' });
+  const chk = checkBrep(res.brep, { strict: true });
+  assert.equal(chk.valid, true, `#5054 strict checkBrep failed: ${chk.issues.join('; ')}`);
+  const volMp = brepMassProperties(res.brep, 1).volume;
+  const volFine = fineTessellatedVolume(res.brep);
+  assert.ok(volMp > 0 && Math.abs(volMp - volFine) / volMp < 1e-2, `#5054 volume parity: ${volMp} vs ${volFine}`);
+
+  // 2. Adversarial rotated-seam variant: rotate each hole 37° about its own axis so no seam vertex sits at the grazing point
+  let bodyRot = createCylinderBrep(10.456246844725683, hMain, { id: 's11650_rot_p', center: [0, 0, -hMain / 2] });
+  const holeOrigin = rotZ(createCylinderBrep(2.9398546067997815, hTool, { id: 's11650_rot_cp0', center: [0, 0, -hTool / 2] }), (37 * Math.PI) / 180);
+  const holeShifted = transformBrep(holeOrigin, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [5.976118553429842, 0, 0] });
+  for (let k = 0; k < 4; k++) {
+    bodyRot = booleanAnalytic(bodyRot, rotZ(holeShifted, (k / 4) * Math.PI * 2), 'difference');
+  }
+  const resRot = filletEdgesResilient(bodyRot, [bodyRot.edges[0].name], rFillet, { id: 'f_5054_rot' });
+  const chkRot = checkBrep(resRot.brep, { strict: true });
+  assert.equal(chkRot.valid, true, `#5054 rotated-seam strict checkBrep failed: ${chkRot.issues.join('; ')}`);
+  const volMpRot = brepMassProperties(resRot.brep, 1).volume;
+  const volFineRot = fineTessellatedVolume(resRot.brep);
+  assert.ok(volMpRot > 0 && Math.abs(volMpRot - volFineRot) / volMpRot < 1e-2, `#5054 rotated-seam volume parity: ${volMpRot} vs ${volFineRot}`);
+});
