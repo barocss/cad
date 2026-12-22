@@ -4,6 +4,10 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.76] - 2026-12-22
+
+- **Core B-Rep Boolean, Shell & Tessellation P1 Fixes (#5032, #5034, #5035, #5036, #5037, #5038, #5039)**: Fixed `generalShell` `face.id` openFaces matching (#5035), `cylinderTriangles` UV hole wrap (#5037), asymmetric-chord boolean crossing (#5032/#5038), exact curved AABB in `analytic-boolean` (#5034), analytic curved ring containment & hole crossing-chord split (#5039), and early cylinder-cylinder curvature feasibility refusal (#5036, 175s -> 195ms).
+
 ## [0.5.75] - 2026-12-22
 
 ### Added
