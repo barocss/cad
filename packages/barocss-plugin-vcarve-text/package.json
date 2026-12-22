@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-vcarve-text",
-  "version": "0.5.76",
+  "version": "0.5.77",
   "private": false,
   "type": "module",
   "sideEffects": false,

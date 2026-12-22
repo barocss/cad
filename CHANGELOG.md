@@ -4,6 +4,11 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.77] - 2026-12-22
+
+- **Core B-Rep Boolean, Fillet, Surface Intersection & Enclosure Fixes (#5033, #5042, #5045, #5046, #5049, #5050, #5051, #5052, #5053, #5054, #5055)**: Fixed `clipTool` mod-2π seam dedup (#5042), `curve2` cylinder wrap & mergeTol (#5045), `intersectPatches` tangent turning-angle step-halving (#5046/#5050/#5051/#5055) & Hermite domain-wall excursion detection (#5049), `tabulated()` C0 knot subdivision (#5033, 385x tighter edge-surface gap), `measureWallThickness` normal normalization (#5052), acute rolling-ball apex unfolding & consistent `loftTool` orientation (#5053), and boundary-curve grazing intersection fallback (#5054).
+- **Machine-Checked Native AnTT Specs**: Verified all 6 AnTT modules (53 declarations admitted, 0 rejected, 0 holes, 0 axioms) with native `antt`, adding `BooleanStitchAndCurvature.antt` and 27-neighbor / manifold stitch differential checks.
+
 ## [0.5.76] - 2026-12-22
 
 - **Core B-Rep Boolean, Shell & Tessellation P1 Fixes (#5032, #5034, #5035, #5036, #5037, #5038, #5039)**: Fixed `generalShell` `face.id` openFaces matching (#5035), `cylinderTriangles` UV hole wrap (#5037), asymmetric-chord boolean crossing (#5032/#5038), exact curved AABB in `analytic-boolean` (#5034), analytic curved ring containment & hole crossing-chord split (#5039), and early cylinder-cylinder curvature feasibility refusal (#5036, 175s -> 195ms).
